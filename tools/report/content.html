@@ -35,6 +35,7 @@
 <h3>実機で確かめてほしいこと</h3>
 <p class="lead">自動のテストでは確かめられない手触り・見え方。確かめたら PROGRESS か Issue に一言。</p>
 <div class="checkgrid">
+<div class="checkgroup"><h3>自動保存（#124）</h3><ul class="checks"><li>描いて 10 秒ほど待ち、ymcad を強制終了（<code>pkill -9 ymcad</code>）→ もう一度起動すると、開き直すかを聞かれるか。出ている時刻が合っているか</li><li>Wayland: ほかの作業スペースへ移る・最小化しても控えが書かれるか。最小化したまま閉じると、保存の確認が出るか</li><li>WSL: 描いて待ってから <code>wsl --shutdown</code> → 起動し直したときの言い回し（「別のパソコンか…」と出ないか）</li><li>何もしていないときの CPU 使用率（<code>top</code> で 0 に近いか）</li></ul></div>
 <div class="checkgroup"><h3>コンポーネントの編集（#131）</h3><ul class="checks"><li>前に開けなくなった <code>.ymc</code> があれば、開けるか</li><li>EDITCOMP で編集している途中に保存して、開き直したときの見え方</li></ul></div>
 <div class="checkgroup"><h3>ポリラインの円弧・角丸（#120）</h3><ul class="checks"><li><code>PL</code> の途中で <code>A</code> を打って、長穴や角丸を描く手触り</li><li>カーソルを真後ろ近くに持っていくと、とても大きな円弧になる。邪魔に感じるか</li><li>円弧の真ん中のグリップを引いて形を変える感触</li><li>円・円弧・破線のなめらかさ</li></ul></div>
 <div class="checkgroup"><h3>DXF を開く（#110）</h3><ul class="checks"><li><b>前に開けなかった・上手く表示されなかった DXF</b> が開けるか、日本語のレイヤ名が読めるか（まだ出ないものがあれば、その図面の話を聞かせてほしい）</li><li>「シフト JIS（cp932）として読み込みました…」などの案内の長さと言い回し</li></ul></div>
@@ -79,7 +80,7 @@
 <tr><td>OFFSET</td><td><a href="https://github.com/yukimasui/ymcad/issues/122">#122</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>コピー・貼り付け（別のウィンドウへも）</td><td><a href="https://github.com/yukimasui/ymcad/issues/125">#125</a></td><td><span class="pill wait">#116 のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>計測（距離・面積・図形の情報）</td><td><a href="https://github.com/yukimasui/ymcad/issues/126">#126</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
-<tr><td>自動保存と、落ちたあとの復帰</td><td><a href="https://github.com/yukimasui/ymcad/issues/124">#124</a></td><td><span class="pill run">再レビュー中</span></td><td></td><td class="note">落ちても、直前の図面を次の起動で開ける。元のファイルは保存するまで変わらない</td></tr>
+<tr><td>自動保存と、落ちたあとの復帰</td><td><a href="https://github.com/yukimasui/ymcad/issues/124">#124</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">手を止めて 5 秒、描き続けていても 60 秒に 1 回、別の場所に控えを書く。落ちても、次に起動したときに開き直せる。<b>元のファイルは、保存するまで変わらない</b>。最小化したウィンドウを閉じると確認なしで終わっていた不具合と、何もしていなくても描き続けて CPU を使っていたのも直した（ADR-0063）</td></tr>
 <tr><td>ハッチング（DXF の塗りの表示も）</td><td><a href="https://github.com/yukimasui/ymcad/issues/127">#127</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>作図・編集コマンドの追加（円・円弧の作り方、配列、つなぐ・切る ほか）</td><td><a href="https://github.com/yukimasui/ymcad/issues/129">#129</a></td><td><span class="pill wait">順に</span></td><td></td><td class="note"></td></tr>
 <tr><td>印刷・PDF</td><td><a href="https://github.com/yukimasui/ymcad/issues/128">#128</a></td><td><span class="pill wait">文字とハッチングのあと</span></td><td></td><td class="note"></td></tr>
@@ -180,6 +181,9 @@
 <tr><td class="num">73</td><td><span class="area">コンポーネントの編集</span><br><span class="sub">#131</span></td><td>コンポーネントの中で使っているレイヤは<b>消せない</b>（使っているコンポーネントの名前を出す）</td><td>中の図形をレイヤ 0 に移して消す</td></tr>
 <tr><td class="num">74</td><td><span class="area">コンポーネントの編集</span><br><span class="sub">#131</span></td><td>終えられない編集（自分を中に入れた・中身が空）を保存すると、配置が外れて図形がばらになる。そのとき<b>だけ</b>、警告の色で知らせて「未保存」のままにする</td><td>その間は保存を断る</td></tr>
 <tr><td class="num">75</td><td><span class="area">コンポーネントの編集</span><br><span class="sub">#131</span></td><td>編集の途中で、別のコンポーネントの編集には入れない（先に ENDCOMP）</td><td>入れ子で編集できるようにする</td></tr>
+<tr><td class="num">76</td><td><span class="area">自動保存</span><br><span class="sub">#124</span></td><td>呼び名は「自動保存」。元のファイルには書かず、別の場所に控えを置く</td><td>「復旧用の控え」など、上書きと間違えない名前にする</td></tr>
+<tr><td class="num">77</td><td><span class="area">自動保存</span><br><span class="sub">#124</span></td><td>控えを捨てるのは 2 段階（もう一度押すと消える）。1 回の起動で開き直せるのは 1 枚で、残りは次の起動でまた出る</td><td>1 回で消す / まとめて開く</td></tr>
+<tr><td class="num">78</td><td><span class="area">自動保存</span><br><span class="sub">#124</span></td><td><code>.dxf</code> に保存しただけでも「保存した」とみなし、控えを消す（DXF は一部の情報が落ちる）</td><td><code>.ymc</code> に保存するまで控えを残す</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
