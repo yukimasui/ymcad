@@ -1,20 +1,24 @@
-//! コマンドの途中で、図面を離れる操作（新規・開く・終了）を頼んだとき（Issue #140）。
+//! コマンドの途中で、図面を離れる操作（新規・開く・終了）と保存を頼んだとき（Issue #140）。
 //!
 //! POLYLINE の区間は、確定するまで図面に入らない。離れる前に入れておかないと、変更の無い図面では
-//! 確認も出ずに消え、未保存の図面では「保存する」を選んでもファイルに入らない。
+//! 確認も出ずに消え、未保存の図面では「保存する」を選んでもファイルに入らない。保存はコマンドを
+//! 中断しないので入れず、入っていないことを伝える。
 
 use std::path::Path;
 
 use cad_core::{native, Document, Geometry};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::basic_keys::ctrl_z;
 use super::file_dialog::{
-    app_with_fake_dialogs, ctrl, draw_a_line, lines_of, request_close, write_drawing,
+    app_with_fake_dialogs, ctrl, ctrl_shift, draw_a_line, lines_of, request_close, write_drawing,
 };
 use super::open_file::{drop_files, open};
 use super::redo_ids::run;
-use super::{click, frame, hover, lines, preedit, press, settle, CadApp, LineKind, P1, P2};
+use super::{
+    click, frame, hover, lines, preedit, press, press_ribbon, settle, CadApp, LineKind, P1, P2,
+};
 use crate::file_dialog::{DialogReply, DialogRequest, FakeDialogs};
 use crate::test_util::TempDir;
 
@@ -155,9 +159,9 @@ fn a_command_with_nothing_to_keep_goes_on() {
     }
 }
 
-/// 断った操作と保存では、描きかけに触らない。
+/// 断った操作では、描きかけに触らない。
 #[test]
-fn refused_requests_and_saving_do_not_touch_what_is_being_drawn() {
+fn refused_requests_do_not_touch_what_is_being_drawn() {
     // 変換中の新規・開くは断る。
     let (mut h, _) = two_segments_in();
     frame(&mut h, [preedit("にほ")]);
@@ -174,17 +178,72 @@ fn refused_requests_and_saving_do_not_touch_what_is_being_drawn() {
     run(&mut h, "L");
     assert_eq!(command(&h), Some("LINE"));
 
-    // 保存は描きかけを入れない。保存先を選んでいる間の ✕ は断る。
-    let dir = TempDir::new("leave_not");
-    let path = dir.join("a.ymc");
-    let (mut h, fake) = two_segments_in();
+    // 保存先を選んでいる間の ✕ は断る。
+    let (mut h, _) = two_segments_in();
     ctrl(&mut h, egui::Key::S);
     assert!(h.state().files.is_choosing_file(), "前提");
     request_close(&mut h);
     assert!(!h.state().quitting);
     assert_still_drawing(&h, "保存先を選んでいる間の ✕");
-    assert!(fake.reply(DialogReply::Picked(path.clone())));
+}
+
+/// 保存はコマンドを中断せず、描きかけも入れない。「保存しました」だけだと入ったと思うので、入って
+/// いないことを伝える。どの保存でも、結果が後から届くときも同じ。
+#[test]
+fn saving_midway_says_what_is_not_in_the_file() {
+    let dir = TempDir::new("save_midway");
+    let [a, b] = ["a.ymc", "b.ymc"].map(|name| dir.join(name));
+    let warned = |h: &Harness<'_, CadApp>, times: usize, what: &str| {
+        let warning = "注意: 描きかけの図形は、まだ保存に入っていません\
+                       （Enter で終えてから、もう一度保存してください）";
+        let expected = vec![warning; times];
+        assert_eq!(lines_of(h, LineKind::Warning), expected, "{what}");
+    };
+
+    let (mut h, fake) = two_segments_in();
+    ctrl(&mut h, egui::Key::S);
+    warned(&h, 0, "保存先を選んでいる間");
+    assert!(fake.reply(DialogReply::Picked(a.clone())));
     settle(&mut h);
-    assert!(saved(&path).entities().is_empty());
+    warned(&h, 1, "名前の無い図面");
+    ctrl(&mut h, egui::Key::S);
+    warned(&h, 2, "Ctrl+S");
+    press_ribbon(&mut h, "SAVE");
+    warned(&h, 3, "保存のボタン");
+    ctrl_shift(&mut h, egui::Key::S);
+    assert!(fake.reply(DialogReply::Picked(b.clone())));
+    settle(&mut h);
+    warned(&h, 4, "名前を付けて保存");
+    for path in [&a, &b] {
+        assert!(saved(path).entities().is_empty());
+    }
     assert_still_drawing(&h, "保存した後");
+
+    // 保存した後でも、終わろうとすれば残して聞く。残した後の保存には入っている。
+    assert!(!h.state().doc.is_dirty(), "前提");
+    request_close(&mut h);
+    assert!(h.state().files.is_confirming());
+    press(&mut h, egui::Key::Escape);
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(polylines(&saved(&b)), [3]);
+    warned(&h, 4, "入っている");
+
+    // LINE の引いた線は、もう図面に入っている。
+    let (mut h, fake) = app_with_fake_dialogs();
+    midway(&mut h, "L", [P1, P2]);
+    ctrl(&mut h, egui::Key::S);
+    let line = dir.join("line.ymc");
+    assert!(fake.reply(DialogReply::Picked(line.clone())));
+    settle(&mut h);
+    assert_eq!(saved(&line).entities().len(), 1);
+    assert_eq!(command(&h), Some("LINE"));
+    warned(&h, 0, "LINE の途中");
+
+    // 保存しなかったとき。
+    let (mut h, _) = two_segments_in();
+    ctrl(&mut h, egui::Key::S);
+    let give_up = h.get_by_label("待つのをやめる").rect().center();
+    click(&mut h, give_up);
+    assert!(!h.state().files.is_modal(), "前提");
+    warned(&h, 0, "待つのをやめた");
 }

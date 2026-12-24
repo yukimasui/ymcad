@@ -582,10 +582,16 @@ impl Session {
     /// ファイルにも入る（Issue #140）。残すものの無いコマンドまで中断すると、確認の窓を閉じて戻っても、
     /// LINE などの続きが引けなくなる。
     pub fn keep_drawn(&mut self, doc: &mut Document) {
-        let keeps = |tool: &dyn Tool| tool.keep_on_cancel(&self.ctx(doc)).is_some();
-        if self.tool.as_deref().is_some_and(keeps) {
+        if self.has_drawn_to_keep(doc) {
             self.interrupt(doc);
         }
+    }
+
+    /// 描きかけのうち、形になっているのに、まだ図面に入っていない分があるか（[`Tool::keep_on_cancel`]）。
+    #[must_use]
+    pub fn has_drawn_to_keep(&self, doc: &Document) -> bool {
+        let keeps = |tool: &dyn Tool| tool.keep_on_cancel(&self.ctx(doc)).is_some();
+        self.tool.as_deref().is_some_and(keeps)
     }
 
     /// 実行中コマンドを中断し、選択を解除する。

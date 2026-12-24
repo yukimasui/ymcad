@@ -1751,6 +1751,14 @@ impl CadApp {
             if let Some(note) = self.recent.add(&path) {
                 self.session.cmdline.info(note);
             }
+            // 保存はコマンドを中断しないので、描きかけはファイルに入っていない。黙っていると、入ったと
+            // 思ってしまう（Issue #140）。開いたときは、コマンドがもう終わっている。
+            if self.session.has_drawn_to_keep(&self.doc) {
+                self.session.cmdline.warn(
+                    "注意: 描きかけの図形は、まだ保存に入っていません\
+                     （Enter で終えてから、もう一度保存してください）",
+                );
+            }
         }
         if let Some(old) = self.files.take_reopened() {
             self.autosave.take_over(old);
