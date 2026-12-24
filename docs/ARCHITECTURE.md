@@ -49,7 +49,7 @@ src/
 │   ├── stack.rs      UndoStack
 │   ├── basic.rs      AddEntities, DeleteEntities
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
-└── document.rs       Document。DocumentCopy — 履歴を持たない写し。保存や別スレッドでの書き出しに使う（ADR-0067）
+└── document.rs       Document
 ```
 
 ## `cad-app`
