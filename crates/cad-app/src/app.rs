@@ -763,6 +763,11 @@ impl CadApp {
     fn canvas(&mut self, ui: &mut egui::Ui) {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+        if response.rect != self.viewport.rect() {
+            // カーソルの下の座標が変わる。ステータスバーは先に描いてあるので、もう 1 回描かないと、
+            // 次に何か起きるまで前の座標が残る。
+            ui.ctx().request_repaint();
+        }
         self.viewport.set_rect(response.rect);
 
         // 初回だけ図面範囲へ合わせる。以降はユーザーの操作に任せる。

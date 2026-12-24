@@ -6,10 +6,13 @@ use std::time::Duration;
 
 use cad_core::command::AddLayer;
 use cad_core::AciColor;
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::file_dialog::{ctrl, draw_a_line};
-use super::{app, click, hover, press, settle, type_text, CadApp, P1, P2};
+use super::{
+    app, app_with_dynamic, click, frame, hover, key, press, settle, type_text, CadApp, P1, P2,
+};
 
 /// 最後のフレームで、ウィンドウに出した指示。
 fn commands(h: &Harness<'_, CadApp>) -> Vec<egui::ViewportCommand> {
@@ -47,6 +50,27 @@ fn nothing_is_repainted_while_idle() {
     }
     ctrl(&mut h, egui::Key::A);
     assert_rests(&mut h, "選んで、パネルを出した後");
+}
+
+/// 履歴が伸びて作図領域が縮んだら、ステータスバーの座標も合わせてから休む。
+#[test]
+fn the_shown_coordinates_follow_the_canvas_before_resting() {
+    for dynamic in [false, true] {
+        let mut h = app_with_dynamic(dynamic);
+        hover(&mut h, P1);
+        let before = h.state().cursor_model;
+        frame(&mut h, [egui::Event::Text("L".to_owned())]);
+        frame(&mut h, key(egui::Key::Enter));
+        h.run(); // 本物の画面と同じく、頼まれている間だけ描く
+        let at = h.state().cursor_model.expect("作図領域の上にある");
+        assert_ne!(before, Some(at), "前提: 作図領域が縮んだ");
+        let width = h.state().coord_width;
+        let coords = format!("X {:>width$.4}  Y {:>width$.4}", at.x, at.y);
+        assert!(
+            h.query_by_label(&coords).is_some(),
+            "動的入力 {dynamic}: {coords}"
+        );
+    }
 }
 
 /// タイトルは、変わったときに 1 回だけ付け替える（送るたびに egui が描き直しを頼む）。
