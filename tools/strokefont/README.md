@@ -16,7 +16,7 @@ echo "ab2728702f90d2ae900309f299dc3c2b075010888a1a8a67fbd5b4c6aff713a0  NotoSans
 python3 -m venv venv
 venv/bin/pip install fonttools==4.69.1 numpy==2.5.5 scipy==1.18.1 pillow==13.0.0
 
-# 3. 作る（リポジトリの直下で。4 コアで 10 分ほど）
+# 3. 作る（リポジトリの直下で。4 コアで 10〜15 分）
 /tmp/strokefont/venv/bin/python tools/strokefont/build.py --jobs 4 \
     /tmp/strokefont/NotoSansCJKjp-VF.otf crates/cad-core/assets/strokefont
 

@@ -11,15 +11,15 @@
 
 use crate::geom::Point2;
 use std::cmp::Ordering;
+use std::fmt;
 
 /// フォントのデータのライセンス（SIL Open Font License 1.1）の全文。
 ///
 /// データは実行ファイルに埋め込まれるので、配布物からこの文と [`COPYRIGHT`] が読めるようにしておくこと。
 pub const LICENSE: &str = include_str!("../../assets/strokefont/OFL.txt");
 
-/// 元のフォントの著作権表示。
-pub const COPYRIGHT: &str =
-    "© 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.";
+/// フォントのデータの由来と、元のフォントの著作権表示。
+pub const COPYRIGHT: &str = include_str!("../../assets/strokefont/COPYRIGHT.txt");
 
 /// データの上での、大文字の高さ。座標はこの目盛の整数で入っている。
 const CAP_HEIGHT: u16 = 84;
@@ -77,9 +77,10 @@ fn is_invisible(c: char) -> bool {
 }
 
 /// 1 文字の形。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Glyph {
     advance: u8,
+    /// 線のデータ。長さを持たず、点の数が 0 の所で終わる（切れ端はフォントの末尾まで続いている）。
     strokes: &'static [u8],
 }
 
@@ -105,8 +106,17 @@ impl Glyph {
     }
 }
 
+impl fmt::Debug for Glyph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Glyph")
+            .field("advance", &self.advance())
+            .field("strokes", &self.strokes().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
 /// 1 本の折れ線。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Stroke {
     xy: &'static [u8],
 }
@@ -121,8 +131,14 @@ impl Stroke {
     }
 }
 
+impl fmt::Debug for Stroke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.points()).finish()
+    }
+}
+
 /// フォントのデータを、索引と字形に分けたもの。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct Font {
     index: &'static [u8],
     data: &'static [u8],
@@ -381,7 +397,7 @@ mod tests {
 
     #[test]
     fn solid_symbols_are_filled_with_lines() {
-        // 「■」は「□」と同じ外側の線を持ち、その中が 2 目盛おきの横線で埋まっている。
+        // 「■」は「□」と同じ外側の線を持ち、その中が 1 目盛おきの横線で埋まっている。
         for (solid, hollow) in [('■', '□'), ('●', '○'), ('▲', '△'), ('▼', '▽'), ('◆', '◇')]
         {
             let (a, b) = (extent(solid), extent(hollow));
@@ -389,8 +405,10 @@ mod tests {
                 (a.0 - b.0).abs() < 0.03 && (a.1 - b.1).abs() < 0.03,
                 "{solid}{hollow}"
             );
-            assert!(directions(solid).1 > directions(hollow).1 + 25, "{solid}");
+            assert!(directions(solid).1 > directions(hollow).1 + 60, "{solid}");
         }
+        // 小数点は、輪が中まで詰まっている。
+        assert!(points('.').len() >= 3);
     }
 
     #[test]
@@ -428,9 +446,17 @@ mod tests {
     }
 
     #[test]
+    fn debug_output_shows_only_that_glyph() {
+        // 線のデータはフォントの末尾まで続く切れ端なので、そのまま出すと数 MB になる。
+        let shown = format!("{:?}", glyph('一'));
+        assert!(shown.starts_with("Glyph { advance: 1.36"), "{shown}");
+        assert!(shown.len() < 200, "{} バイト", shown.len());
+    }
+
+    #[test]
     fn license_and_copyright_can_be_shown() {
         assert!(LICENSE.contains("SIL OPEN FONT LICENSE Version 1.1"));
-        // 添えてある説明と同じ文であること。
-        assert!(include_str!("../../assets/strokefont/README.md").contains(COPYRIGHT));
+        assert!(COPYRIGHT.contains("© 2014-2021 Adobe"));
+        assert!(COPYRIGHT.contains("Reserved Font Name 'Source'"));
     }
 }
