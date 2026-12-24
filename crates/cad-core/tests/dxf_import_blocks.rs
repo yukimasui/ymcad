@@ -453,7 +453,7 @@ fn attributes_after_insert_are_skipped() {
     let doc = &report.document;
     assert_eq!(instances(doc).len(), 1);
     assert_eq!(doc.entities().len(), 2, "INSERT と後ろの LINE");
-    assert!(warning_with(&report, "ATTRIB").contains("ATTRIB 2 件"));
+    assert!(warning_with(&report, "飛ばしました").ends_with(": 属性 2 件"));
 }
 
 /// 循環（A → B → A と自己参照 C → C）は飛ばして警告し、解決は有限で終わる。
@@ -550,6 +550,95 @@ fn layout_and_unreferenced_anonymous_blocks_are_not_defined() {
     assert_eq!(names, vec!["*U2", "LIBRARY"]);
 }
 
+/// 用紙（レイアウト）の図形は読まないので、数えて伝える。用紙そのものの枠だけなら、何も言わない。
+#[test]
+fn shapes_on_layouts_are_reported_as_missing() {
+    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let paper = |name: &str, body: &str| block(name, (0.0, 0.0), body);
+    // ビューポートの番号（69）と、映す範囲の高さ（45）。空なら書かない。
+    let viewports = |all: &[(&str, &str)]| {
+        let given = |code, value: &str| match value {
+            "" => String::new(),
+            _ => g(code, value),
+        };
+        let one = |(number, view): &(&str, &str)| {
+            of("VIEWPORT") + &g(67, 1) + &g(41, "297.0") + &given(69, number) + &given(45, view)
+        };
+        all.iter().map(one).collect::<String>()
+    };
+    // 用紙そのものの枠と、縮尺を決めて置いたもの。
+    let (sheet, plan) = ("297.0", "14850.0");
+
+    // 図枠: 線 4 本・ポリライン・文字・属性の付いたブロック参照。
+    let frame = line((0.0, 0.0), (9.0, 0.0)).repeat(4)
+        + &of("POLYLINE")
+        + &of("VERTEX").repeat(3)
+        + &of("SEQEND")
+        + &of("TEXT")
+        + &of("INSERT")
+        + &g(2, "NOPE")
+        + &g(66, 1)
+        + &of("ATTRIB")
+        + &of("SEQEND");
+    let blocks = paper("*Paper_Space", &viewports(&[("0", sheet)]))
+        + &paper("*PAPER_SPACE0", &(viewports(&[("0", sheet)]) + &frame))
+        + &paper("$PAPER_SPACE", &of("TEXT"));
+    let report = read_ok(&dxf(&blocks, &line((0.0, 0.0), (1.0, 0.0))));
+    assert_eq!(report.document.entities().len(), 1);
+    assert_eq!(
+        report.warnings,
+        ["用紙（レイアウト）の図形 9 件は読み込みませんでした"]
+    );
+    let names = |lost: &[read::Lost]| {
+        let lost = lost.iter().map(|l| (l.name.clone(), l.count));
+        lost.collect::<Vec<_>>()
+    };
+    let expected = ("用紙（レイアウト）の図形".to_owned(), 9);
+    assert_eq!(names(&report.lost), [expected]);
+    let unread = [
+        ("ATTRIB", 1),
+        ("INSERT", 1),
+        ("LINE", 4),
+        ("POLYLINE", 1),
+        ("TEXT", 2),
+    ];
+    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+
+    for (all, placed) in [
+        (&[][..], 0),
+        (&[("1", sheet)], 0),
+        (&[("1", "")], 0),
+        (&[("1", sheet), ("2", plan)], 1),
+        (&[("2", plan), ("1", sheet), ("3", plan)], 2),
+        // まだ開いたことのない用紙。どの番号も 1 より小さい。
+        (&[("", sheet)], 0),
+        (&[("0", sheet)], 0),
+        (&[("-1", sheet)], 0),
+        (&[("0", sheet), ("0", plan), ("0", plan)], 2),
+        // 枠が無く、利用者が置いたものだけ。
+        (&[("", plan)], 1),
+        (&[("0", plan)], 1),
+        (&[("0", "")], 1),
+        (&[("0", plan), ("0", sheet)], 2),
+        (&[("3", sheet)], 1),
+    ] {
+        let viewports = viewports(all);
+        for (text, name) in [
+            (dxf("", &viewports), "ビューポート"),
+            (
+                dxf(&paper("*Paper_Space1", &viewports), ""),
+                "用紙（レイアウト）の図形",
+            ),
+        ] {
+            let report = read_ok(&text);
+            let expected = (placed > 0).then(|| (name.to_owned(), placed));
+            assert_eq!(names(&report.lost), Vec::from_iter(expected), "{all:?}");
+            assert_eq!(report.warnings.len(), usize::from(placed > 0), "{all:?}");
+            assert_eq!(report.unread.values().sum::<usize>(), placed, "{all:?}");
+        }
+    }
+}
+
 /// 外部参照（フラグ 4）は定義にせず、参照は警告する。
 #[test]
 fn xref_blocks_are_not_read() {
@@ -602,22 +691,64 @@ fn zero_scale_insert_is_skipped_with_a_warning() {
     warning_with(&report, "倍率が 0");
 }
 
-/// 読まなかった種類は 1 行にまとめ、件数を添える。
+/// 読まなかった種類は 1 行にまとめ、人に見せる名前で数える。DXF の種類名でも数えておく。
 #[test]
 fn unread_entity_kinds_are_summarised_in_one_line() {
-    let text = |s: &str| g(0, "TEXT") + &g(8, "0") + &g(1, s);
-    let ents = text("a") + &text("b") + &g(0, "MTEXT") + &g(8, "0");
+    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let ents = of("TEXT") + &of("MTEXT") + &of("TEXT") + &of("DIMENSION") + &of("OLE2FRAME");
     let report = read_ok(&dxf("", &ents));
-    let w = warning_with(&report, "TEXT 2 件");
-    assert!(w.contains("MTEXT 1 件"), "{w}");
     assert_eq!(
-        report
-            .warnings
-            .iter()
-            .filter(|w| w.contains("TEXT"))
-            .count(),
-        1
+        report.warnings,
+        ["読み込めない種類の図形は飛ばしました: 文字 3 件、OLE2FRAME 1 件、寸法 1 件"]
     );
+    let unread = [
+        ("DIMENSION", 1),
+        ("MTEXT", 1),
+        ("OLE2FRAME", 1),
+        ("TEXT", 2),
+    ];
+    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+}
+
+/// 上書きすると元のファイルから消えるものを、名前と数で渡す（ADR-0075）。
+#[test]
+fn what_the_drawing_lacks_is_listed_with_counts() {
+    let text = g(0, "TEXT") + &g(8, "0") + &g(1, "a");
+    let wide = g(0, "LWPOLYLINE")
+        + &g(8, "0")
+        + &g(43, 0.5)
+        + &g(10, 0.0)
+        + &g(20, 0.0)
+        + &g(10, 1.0)
+        + &g(20, 0.0);
+    let blocks = block("A", (0.0, 0.0), &line((0.0, 0.0), (1.0, 0.0)))
+        + &block("A", (0.0, 0.0), "")
+        + &block_with_flags("X", 4, (0.0, 0.0), "");
+    let ents = text.repeat(4)
+        + &wide.repeat(3)
+        + &insert("NOPE", (0.0, 0.0), "")
+        + &insert("A", (0.0, 0.0), &g(41, 0.0))
+        + &insert("X", (0.0, 0.0), "")
+        + &insert("A", (0.0, 0.0), &g(41, 2.0))
+        + &circle((0.0, 0.0), 1.0, &(g(210, 1.0) + &g(230, 1.0)));
+    let lost = read_ok(&dxf(&blocks, &ents)).lost;
+    let lost: Vec<_> = lost.iter().map(|l| (l.name.as_str(), l.count)).collect();
+    assert_eq!(
+        lost,
+        [
+            ("文字", 4),
+            ("ポリラインの太さ", 3),
+            ("ブロック参照", 2),
+            ("傾いた図形", 1),
+            ("外部参照", 1),
+            ("ブロックの定義", 1),
+            ("ブロックのまとまり", 1),
+        ]
+    );
+
+    // 色を置き換えただけなら、消えるものは無い（警告は出る）。
+    let byblock = read_ok(&dxf("", &circle((0.0, 0.0), 1.0, &g(62, 0))));
+    assert_eq!((byblock.warnings.len(), byblock.lost.len()), (1, 0));
 }
 
 /// 定義の中の図形にも同じ読み込み（ポリライン・円弧）を使う。

@@ -86,7 +86,7 @@ impl Desk {
 
 /// `now` に 1 フレーム回し、書き終わるまで待つ。返すのは案内。
 fn frame(autosave: &mut Autosave, doc: &Document, now: f64) -> Option<String> {
-    let (note, _) = autosave.tick(doc, None, now);
+    let (note, _) = autosave.tick(doc, &Baseline::default(), None, now);
     let finished = autosave.wait_for_jobs(now);
     note.or(finished)
 }
@@ -208,9 +208,9 @@ fn saving_while_writing_leaves_nothing_behind() {
     let mut autosave = desk.start(100);
     let mut doc = drawing(1);
     autosave.hurry();
-    autosave.tick(&doc, None, 0.0);
+    autosave.tick(&doc, &Baseline::default(), None, 0.0);
     doc.mark_saved(Some(desk.dir.join("a.ymc")));
-    autosave.tick(&doc, None, 0.25);
+    autosave.tick(&doc, &Baseline::default(), None, 0.25);
     autosave.wait_for_jobs(0.5);
     assert!(desk.files().is_empty());
 }
@@ -228,16 +228,25 @@ fn only_a_decided_exit_removes_it() {
     };
 
     let (mut autosave, doc) = written(100);
-    assert_eq!(autosave.finish(&doc, None, true), None);
+    assert_eq!(
+        autosave.finish(&doc, &Baseline::default(), None, true),
+        None
+    );
     assert!(desk.files().is_empty(), "保存しないと決めた");
 
     let (mut autosave, mut doc) = written(200);
     doc.mark_saved(Some(desk.dir.join("a.ymc")));
-    assert_eq!(autosave.finish(&doc, None, false), None);
+    assert_eq!(
+        autosave.finish(&doc, &Baseline::default(), None, false),
+        None
+    );
     assert!(desk.files().is_empty(), "保存した");
 
     let (mut autosave, doc) = written(300);
-    assert_eq!(autosave.finish(&doc, None, false), None);
+    assert_eq!(
+        autosave.finish(&doc, &Baseline::default(), None, false),
+        None
+    );
     assert_eq!(
         desk.entities("300-7-1"),
         2,
@@ -269,7 +278,7 @@ fn running_ones_are_left_alone() {
 
     doc_a.mark_saved(Some(desk.dir.join("a.ymc")));
     frame(&mut a, &doc_a, 10.0);
-    assert_eq!(a.finish(&doc_a, None, true), None);
+    assert_eq!(a.finish(&doc_a, &Baseline::default(), None, true), None);
     assert_eq!(desk.files(), ["200-7-1.info", "200-7-1.ymc"]);
 
     desk.kill(200, b);
@@ -279,13 +288,6 @@ fn running_ones_are_left_alone() {
     assert!(found[0].ended);
 }
 
-fn inherited(old: Id) -> Inherited {
-    Inherited {
-        id: Some(old),
-        base: None,
-    }
-}
-
 /// 保存したのと同じフレームでまた変えても、前の自動保存に次の保存先が付かない。
 #[test]
 fn a_change_right_after_saving_starts_a_new_one() {
@@ -293,10 +295,8 @@ fn a_change_right_after_saving_starts_a_new_one() {
     let mut autosave = desk.start(100);
     let mut doc = drawing(1);
     settle(&mut autosave, &doc, 0.0);
-    let saved = desk.dir.join("a.ymc");
-    std::fs::write(&saved, "保存した図面").expect("書ける");
-    doc.mark_saved(Some(saved.clone()));
-    autosave.synced_with(&saved);
+    doc.mark_saved(Some(desk.dir.join("a.ymc")));
+    autosave.discard();
     draw(&mut doc);
     frame(&mut autosave, &doc, 10.0);
     assert!(desk.files().is_empty(), "保存する前の自動保存は残さない");
@@ -318,7 +318,9 @@ fn taking_a_snapshot_of_a_large_drawing_fits_in_a_frame() {
         draw_on(&mut doc, layers[n % layers.len()]);
     }
     let id = FakeProc::new().start(100, 7).id(1);
-    let avg = average_time(20, || drop(Snapshot::take(id, None, None, &doc, None)));
+    let avg = average_time(20, || {
+        drop(Snapshot::take(id, None, &doc, &Baseline::default(), None))
+    });
     println!("snapshot of 10,000 entities: {avg:?}");
     assert!(avg.as_millis() < 16, "{avg:?}");
 }
@@ -345,7 +347,7 @@ fn the_old_one_is_kept_until_the_new_one_is_written() {
         .expect("ある");
     let (mut doc, _) = doc.expect("開ける");
     doc.mark_unsaved(None);
-    autosave.take_over(inherited(old));
+    autosave.take_over(Inherited(Some(old)));
     frame(&mut autosave, &doc, 0.0);
     assert_eq!(desk.entities("100-7-1"), 3, "書けていないので残す");
 
@@ -374,7 +376,7 @@ fn saving_a_reopened_drawing_removes_the_old_one_too() {
     desk.kill(100, crashed);
 
     let mut autosave = desk.start(200);
-    autosave.take_over(inherited(old));
+    autosave.take_over(Inherited(Some(old)));
     doc.mark_saved(Some(desk.dir.join("a.ymc")));
     frame(&mut autosave, &doc, 0.0);
     assert!(desk.files().is_empty());
@@ -427,10 +429,16 @@ fn nothing_is_written_when_turned_off_or_without_a_place() {
         ..Settings::default()
     });
     settle(&mut autosave, &doc, 0.0);
-    assert_eq!(autosave.finish(&doc, None, false), None);
+    assert_eq!(
+        autosave.finish(&doc, &Baseline::default(), None, false),
+        None
+    );
     let mut nowhere = Autosave::default();
     settle(&mut nowhere, &doc, 0.0);
-    assert_eq!(nowhere.finish(&doc, None, false), None);
+    assert_eq!(
+        nowhere.finish(&doc, &Baseline::default(), None, false),
+        None
+    );
     assert!(desk.files().is_empty());
 }
 

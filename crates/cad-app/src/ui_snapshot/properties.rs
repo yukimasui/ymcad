@@ -302,6 +302,25 @@ fn ui_snapshot_properties_layer_panel_long_names() {
     shot(&mut h, "properties_o_layer_long_names");
 }
 
+/// 図形の載っているレイヤの 🗑 を指したとき（図形も消えることが出る）と、消した後（警告の色で残る）。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_layer_delete() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut h = harness();
+    draw(h.state_mut().parts_mut().0);
+    type_text(&mut h, "LA");
+    press(&mut h, egui::Key::Enter);
+    // 1 つ目の行はレイヤ 0（消せない）、2 つ目が「壁」。
+    let delete = h.get_all_by_label("🗑").nth(1).expect("壁の行").rect();
+    h.hover_at(delete.center());
+    h.run_steps(20);
+    shot(&mut h, "layer_delete_hover");
+    super::click(&mut h, delete.center());
+    shot(&mut h, "layer_delete_done");
+}
+
 // ---- 数値の編集（段階 2） ------------------------------------------------------
 
 /// 行の項目名 `label` と同じ高さにある数値の欄の中心（同じ名前のラベルがステータスバーなどに
@@ -421,7 +440,10 @@ fn ui_snapshot_properties_crowded_with_a_reason() {
 /// コンポーネント「窓」（線分 1 本・ポリライン 1 本）の編集に入った状態。線分の終点 X に `幅`、
 /// 始点 Y に長い式、ポリラインの頂点 2 の Y に `高さ` を束縛してある。インスタンスは (100, 100) に
 /// `rotation_deg` 度回して置く。返り値は（線分, ポリライン）。
-fn in_component_edit(h: &mut Harness<'static, CadApp>, rotation_deg: f64) -> (EntityId, EntityId) {
+pub(super) fn in_component_edit(
+    h: &mut Harness<'static, CadApp>,
+    rotation_deg: f64,
+) -> (EntityId, EntityId) {
     let (doc, _) = h.state_mut().parts_mut();
     doc.apply(Box::new(DefineComponent::new(
         "COMPONENT",

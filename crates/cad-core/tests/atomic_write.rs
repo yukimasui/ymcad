@@ -105,10 +105,8 @@ fn failed_save_leaves_the_existing_file_untouched() {
 
     let err = dxf::write::write_to_file(&sample_doc(), &target)
         .expect_err("ディレクトリへは保存できないので失敗するはず");
-    assert!(
-        matches!(err, cad_core::CadError::Io(_)),
-        "入出力エラーとして報告されること: {err:?}"
-    );
+    let why = "同じ名前のフォルダーがあります";
+    assert_eq!(err, cad_core::CadError::Io(why.to_owned()));
 
     // 保存先は手つかずで、中身も無事。
     assert!(target.is_dir(), "保存先が壊されていないこと");
@@ -133,6 +131,24 @@ fn save_into_a_missing_directory_is_an_error() {
         .expect_err("親ディレクトリが無いので失敗するはず");
     assert!(matches!(err, cad_core::CadError::Io(_)), "{err:?}");
     assert!(!path.exists(), "ファイルが作られていないこと");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 名前が長すぎるときも、英語のエラーのまま見せない。一時ファイルの名前だけが長すぎるときも同じ。
+#[test]
+fn a_name_that_is_too_long_is_said_so() {
+    let dir = test_dir("long");
+    let too_long = cad_core::CadError::Io("名前が長すぎます".to_owned());
+    for chars in [82, 84] {
+        let path = dir.join("図".repeat(chars) + ".dxf");
+        let err = dxf::write::write_to_file(&sample_doc(), &path);
+        assert_eq!(err, Err(too_long.clone()), "{chars} 字");
+        assert_no_temp_files(&dir);
+    }
+    let path = dir.join("図".repeat(84) + ".dxf");
+    let read = dxf::read::read_from_file(&path);
+    assert_eq!(read.err(), Some(too_long));
 
     let _ = fs::remove_dir_all(&dir);
 }

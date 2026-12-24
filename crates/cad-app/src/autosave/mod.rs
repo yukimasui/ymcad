@@ -19,9 +19,8 @@
 //! - ここ … いつ書くか、いつ消すか
 //! - [`snapshot`] … 書く図面の写し / [`worker`] … 書き込みのスレッド
 //! - [`store`] … ファイルの形と一覧 / [`launch`] … 書いた ymcad が動いているか
-//! - [`recovery`] … 起動したときの窓 / [`clock`] … 「今日 14:32」
+//! - [`recovery`] … 起動したときの窓
 
-mod clock;
 mod launch;
 mod recovery;
 mod snapshot;
@@ -29,7 +28,7 @@ mod store;
 mod worker;
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cad_core::Document;
 
@@ -42,6 +41,7 @@ pub use store::Place;
 use snapshot::Snapshot;
 use worker::{Job, Worker};
 
+use crate::baseline::Baseline;
 use crate::editing::EditSession;
 use crate::settings::Settings;
 
@@ -120,16 +120,11 @@ impl Schedule {
     }
 }
 
-/// 復帰の窓で開いた図面から引き継ぐもの。
-#[derive(Clone, Debug)]
-pub struct Inherited {
-    /// 自分のものとして書き終えたら消す自動保存。
-    ///
-    /// まだ動いているかもしれない ymcad のものなら `None`（写すだけにして、消さない）。
-    id: Option<Id>,
-    /// 元のファイルの更新時刻（[`Autosave::base`]）。
-    base: Option<String>,
-}
+/// 復帰の窓で開いた自動保存。自分のものとして書き終えたら消す。
+///
+/// まだ動いているかもしれない ymcad のものなら `None`（写すだけにして、消さない）。
+#[derive(Clone, Copy, Debug)]
+pub struct Inherited(Option<Id>);
 
 /// いまの図面の自動保存。
 #[derive(Debug)]
@@ -146,11 +141,6 @@ pub struct Autosave {
     written: bool,
     /// 復帰の窓で開いた、前の起動の自動保存。いまの図面を自分の番号で書き終えたら消す。
     inherited: Option<Id>,
-    /// 元のファイルの更新時刻。図面と中身が同じだったとき（開いた・保存したとき）のもの。
-    ///
-    /// 自動保存のたびに調べ直さない。元のファイルがつながらない共有フォルダにあると、調べるだけで
-    /// 何分も返ってこないことがあり、自動保存まで止まってしまう。
-    base: Option<String>,
     schedule: Schedule,
 }
 
@@ -165,7 +155,6 @@ impl Default for Autosave {
             serial: 1,
             written: false,
             inherited: None,
-            base: None,
             schedule: Schedule::default(),
         }
     }
@@ -242,11 +231,15 @@ impl Autosave {
 
     /// 毎フレーム呼ぶ。書く時機なら図面を写し、書き込みのスレッドへ渡す。
     ///
+    /// `baseline` は一緒に書いておく。ここでは元のファイルを調べ直さない。つながらない共有フォルダに
+    /// あると、調べるだけで何分も返ってこないことがあり、自動保存まで止まってしまう。
+    ///
     /// `now` は秒で数える時計。返すのは、続けて書けなかったときの案内（1 回だけ）と、
     /// 次に呼んでほしい秒数。
     pub fn tick(
         &mut self,
         doc: &Document,
+        baseline: &Baseline,
         editing: Option<&EditSession>,
         now: f64,
     ) -> (Option<String>, Option<f64>) {
@@ -261,7 +254,7 @@ impl Autosave {
         }
         let mut wait = self.schedule.wait(doc.revision(), self.interval, now);
         if wait.is_some_and(|w| w <= 0.0) {
-            self.write(doc, editing);
+            self.write(doc, baseline, editing);
             wait = Some(POLL_SECONDS);
         }
         (note, wait)
@@ -273,7 +266,7 @@ impl Autosave {
         self.place.is_some() && (self.on || self.inherited.is_some())
     }
 
-    fn write(&mut self, doc: &Document, editing: Option<&EditSession>) {
+    fn write(&mut self, doc: &Document, baseline: &Baseline, editing: Option<&EditSession>) {
         let Some(place) = &self.place else {
             return;
         };
@@ -283,8 +276,7 @@ impl Autosave {
             self.serial += 1;
         }
         let id = place.launch().id(self.serial);
-        let base = self.base.clone();
-        let snapshot = Snapshot::take(id, self.inherited, base, doc, editing);
+        let snapshot = Snapshot::take(id, self.inherited, doc, baseline, editing);
         self.written = true;
         self.schedule.start(doc.revision());
         self.send(Job::Write(Box::new(snapshot)));
@@ -345,27 +337,18 @@ impl Autosave {
         }
     }
 
-    /// 元のファイル `source` を開いた、または `source` に保存した。
-    ///
-    /// 図面と中身が同じになったので、それまでの自動保存は要らない。同じフレームで続けて図面が
-    /// 変わると [`Self::tick`] は保存に気づかないので、ここで受ける。
-    pub fn synced_with(&mut self, source: &Path) {
-        self.discard();
-        self.base = store::modified(source);
-    }
-
     /// 復帰の窓で開いた自動保存を引き継ぐ。すぐに自分の番号で書き、書き終えたら古いほうを消す。
     ///
     /// 開いた直後に落ちても失わないように、書き終えるまでは古いほうを残す。
-    pub fn take_over(&mut self, old: Inherited) {
-        self.inherited = old.id;
-        self.base = old.base;
+    pub fn take_over(&mut self, Inherited(old): Inherited) {
+        self.inherited = old;
         self.hurry();
     }
 
     /// いまの図面の自動保存を消す。
     ///
-    /// **呼んでよいのは、利用者が保存したか、保存しないと決めた後だけ。**
+    /// **呼んでよいのは、利用者が保存したか、保存しないと決めた後だけ。** 保存した後は、すぐに呼ぶ。
+    /// 同じフレームで続けて図面が変わると、[`Self::tick`] は保存したことに気づかない。
     pub fn discard(&mut self) {
         if let Some(old) = self.inherited.take() {
             self.send(Job::Remove(old));
@@ -390,13 +373,14 @@ impl Autosave {
     pub fn finish(
         &mut self,
         doc: &Document,
+        baseline: &Baseline,
         editing: Option<&EditSession>,
         decided: bool,
     ) -> Option<String> {
         if decided || !doc.is_dirty() {
             self.discard();
         } else if self.wants_to_write() && self.schedule.stored != Some(doc.revision()) {
-            self.write(doc, editing);
+            self.write(doc, baseline, editing);
         }
         let mut worker = self.worker.take()?;
         worker.finish();

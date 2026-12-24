@@ -400,7 +400,9 @@ fn a_drawing_saved_during_an_edit_is_the_same_as_after_endcomp() {
             assert!(!h.state().doc.is_dirty(), "{what}");
             let told = lines_of(&h, LineKind::Info);
             assert!(told.last().is_some_and(|l| l.contains(note)), "{told:?}");
-            assert!(lines_of(&h, LineKind::Warning).is_empty(), "{what}");
+            let warned = lines_of(&h, LineKind::Warning).join("\n");
+            assert_eq!(warned.is_empty(), extension == "ymc", "{what}: {warned}");
+            assert!(!warned.contains("編集"), "{what}: {warned}");
             assert_eq!(drawing(&h), before, "{what}");
             assert_eq!(h.state().doc.history().len(), steps, "{what}");
             assert!(h.state().session.editing().is_some(), "{what}");
@@ -423,7 +425,7 @@ fn a_drawing_saved_during_an_edit_is_the_same_as_after_endcomp() {
 // ---- 終えられない編集の保存 --------------------------------------------------------
 
 /// 「枠」の中に「枠」が入ったまま保存した後の警告と、その直し方。
-const SAVED_LOOSE: &str = "注意: 「枠」の編集を終えられないまま保存しました。\
+const SAVED_LOOSE: &str = "「枠」の編集を終えられないまま保存しました。\
     開き直すと配置が外れて、中身はばらの図形になります";
 const HOW_TO_FIX: &str = "コンポーネント「枠」の中に「枠」自身は入れられません。\
     編集中に置いた（複写した）「枠」を消すか、U で戻して ENDCOMP してから、保存し直してください";
@@ -452,6 +454,10 @@ fn last_lines(h: &Harness<'_, CadApp>, n: usize) -> Vec<(LineKind, String)> {
 fn saving_an_edit_that_cannot_end_warns_and_leaves_the_drawing_unsaved() {
     let dir = TempDir::new("edit_saved_loose");
     let warning = format!("{SAVED_LOOSE}\n  {HOW_TO_FIX}");
+    // DXF で失われるもの。直し方と離れないように、編集の警告より先に出る。
+    let of_dxf = "グループ 1 個は DXF R12 に無いため失われます（図形は残ります）\n  \
+        コンポーネント 1 件のパラメータは DXF R12 に無いため失われます\
+        （パラメータで変えた形は、元の形に戻ります）\n  ";
     // 決まっている保存先へ書いたときと、別の名前にしたとき。3 つ目の入り口（終了の前の確認）は
     // `saving_from_the_prompt_goes_on_even_if_the_edit_cannot_end` で見る。
     let old_names = ["間取り", "名前を付ける前"];
@@ -476,7 +482,9 @@ fn saving_an_edit_that_cannot_end_warns_and_leaves_the_drawing_unsaved() {
             };
             assert_eq!(saved.0, LineKind::Info, "{what}");
             assert!(saved.1.starts_with("保存しました: "), "{what}: {saved:?}");
-            assert_eq!(warned, &(LineKind::Warning, warning.clone()), "{what}");
+            let first = if extension == "dxf" { of_dxf } else { "" };
+            let expected = format!("注意: {first}{warning}");
+            assert_eq!(warned, &(LineKind::Warning, expected.clone()), "{what}");
             assert_eq!(drawing(&h), before, "図面は編集中のまま（{what}）");
             if extension == "ymc" {
                 let opened = native::read::read_from_file(&path).expect("開ける");
@@ -487,7 +495,10 @@ fn saving_an_edit_that_cannot_end_warns_and_leaves_the_drawing_unsaved() {
             run(&mut h, "ENDCOMP");
             ctrl(&mut h, egui::Key::S);
             assert!(!h.state().doc.is_dirty(), "{what}");
-            assert_eq!(lines_of(&h, LineKind::Warning), [&*warning], "{what}");
+            let warned = lines_of(&h, LineKind::Warning);
+            assert_eq!(warned[0], expected, "{what}");
+            let again = warned.iter().filter(|w| w.contains(SAVED_LOOSE)).count();
+            assert_eq!(again, 1, "直したら言わない（{what}）");
             assert_eq!(errors(&h), Vec::<String>::new(), "{what}");
             request_close(&mut h);
             assert!(h.state().quitting, "もう聞かずに終わる（{what}）");
@@ -589,7 +600,8 @@ fn saving_from_the_prompt_goes_on_even_if_the_edit_cannot_end() {
                 panic!("{what}: {told:?}")
             };
             assert!(saved.1.starts_with("保存しました: "), "{what}: {told:?}");
-            assert_eq!(warned, &(LineKind::Warning, SAVED_LOOSE.to_owned()));
+            let loose = format!("注意: {SAVED_LOOSE}");
+            assert_eq!(warned, &(LineKind::Warning, loose), "{what}");
             let quits = h.state().quitting;
             assert_eq!(next.len(), usize::from(!quits), "{what}: {told:?}");
             std::fs::remove_file(&mine).expect("次も同じ名前で書く");

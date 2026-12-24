@@ -210,6 +210,12 @@ fn contents(doc: &Document) -> Vec<u8> {
     write_to_bytes(doc)
 }
 
+/// 図面に無いものの、名前と数。
+fn lost(report: &ReadReport) -> Vec<(&str, usize)> {
+    let lost = report.lost.iter();
+    lost.map(|l| (l.name.as_str(), l.count)).collect()
+}
+
 /// 乱れの無い見本を読んだもの。
 fn expected() -> ReadReport {
     let report = read_from_str(&utf8()).unwrap();
@@ -223,7 +229,8 @@ fn expected() -> ReadReport {
         .collect();
     assert_eq!(blocks, [("ドア", 2), ("WINDOW", 1)]);
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-    assert!(report.warnings[0].contains("TEXT"));
+    assert!(report.warnings[0].contains("文字 1 件"));
+    assert_eq!(lost(&report), [("文字", 1)]);
     report
 }
 
@@ -337,11 +344,14 @@ fn binary_file_is_the_same_drawing_as_text() {
 
 // ---- 乱れた並び -----------------------------------------------------------------
 
-/// 意味が 1 通りに決まる乱れ。どれも乱れの無いファイルと同じ図面になり、警告も増えない。
+/// 意味が 1 通りに決まる乱れと、注釈（999）。どれも、無いファイルと同じ図面になり、警告も増えない。
 #[test]
 fn harmless_disorder_is_read_as_if_it_were_clean() {
     let clean = utf8();
     let lf = clean.replace("\r\n", "\n");
+    let comment = "999\r\nSECTION\r\n";
+    let pairs: Vec<&str> = clean.split_inclusive('\n').collect();
+    let pairs = pairs.chunks(2).map(<[&str]>::concat);
     let cases = [
         ("EOF の後ろに Ctrl-Z", format!("{clean}\u{1a}")),
         ("EOF の後ろに空行と 0", format!("{clean}\r\n\r\n  0\r\n")),
@@ -367,12 +377,21 @@ fn harmless_disorder_is_read_as_if_it_were_clean() {
             "指数が d",
             clean.replace("\r\n12.5\r\n", "\r\n125.0d-1\r\n"),
         ),
+        (
+            "どの組の前にも注釈",
+            pairs.map(|pair| comment.to_owned() + &pair).collect(),
+        ),
+        (
+            "セクションの名前の前に、長い注釈",
+            clean.replace("  2\r\nENT", &(comment.repeat(100_000) + "  2\r\nENT")),
+        ),
     ];
     let expected = expected();
     for (what, text) in cases {
         assert_ne!(text, clean, "{what}: 見本が変わっていない");
         let (report, _) = open(text.as_bytes());
         assert_eq!(report.warnings, expected.warnings, "{what}");
+        assert_eq!(report.lost, expected.lost, "{what}");
         assert_eq!(
             contents(&report.document),
             contents(&expected.document),
@@ -387,7 +406,7 @@ fn broken(holes: &str) -> String {
 }
 
 /// 終わりの行（`ENDSEC` など）が欠けていても、ほかに欠けた所が無ければ同じ図面になる。ただし、穴のあいた
-/// ファイルかもしれないので、欠けている数を警告の先頭で伝える。
+/// ファイルかもしれないので、欠けている数を警告の先頭で伝え、図面に無いものにも数える。
 #[test]
 fn missing_end_lines_are_read_with_a_warning() {
     let clean = utf8();
@@ -412,6 +431,8 @@ fn missing_end_lines_are_read_with_a_warning() {
             let hole = format!("区切りの行（ENDSEC など）が {missing} か所で欠けています");
             assert_eq!(report.warnings[0], broken(&hole), "{end:?}");
             assert_eq!(report.warnings[1..], expected.warnings, "{end:?}");
+            let missing = ("壊れている所", missing);
+            assert_eq!(lost(&report), [missing, ("文字", 1)], "{end:?}");
         }
     }
 }
@@ -434,7 +455,47 @@ fn a_file_without_an_entities_section_opens_with_a_warning() {
     ] {
         let (report, _) = open([&text[..from], &text[shapes..]].concat().as_bytes());
         assert_eq!(report.warnings[0], broken(&holes));
+        assert_eq!(lost(&report), [("壊れている所", 1)]);
     }
+}
+
+/// 区切り・セクション・図形の名前が 1 文字壊れても、始まりの組が抜けても、図形やコンポーネントを黙って
+/// 失わない。元と同じ図面になるか、図面に無いものがあると言う。
+#[test]
+fn broken_names_never_lose_shapes_silently() {
+    let clean = expected();
+    let text = utf8();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut said = 0;
+    let mut check = |broken: &[&str], what: &str| {
+        let (report, _) = open(broken.join("\n").as_bytes());
+        if report.lost == clean.lost {
+            let (read, all) = (contents(&report.document), contents(&clean.document));
+            assert_eq!(read, all, "{what}");
+        } else {
+            said += 1;
+        }
+    };
+    for (at, line) in lines.iter().enumerate().skip(1).step_by(2) {
+        let names_section = at > 2 && lines[at - 2] == "SECTION";
+        // レイヤ 1 枚の色などが既定に戻ることは、言わない。
+        if *line == "LAYER" || (lines[at - 1].trim() != "0" && !names_section) {
+            continue;
+        }
+        let what = format!("{} 行目の {line}", at + 1);
+        for i in 0..line.len() {
+            let name = [&line[..i], "?", &line[i + 1..]].concat();
+            let mut broken = lines.clone();
+            broken[at] = &name;
+            check(&broken, &format!("{what} が {name}"));
+        }
+        // ほかの図形の見出しが抜けると、前の図形の続きと見分けられない。
+        if names_section || matches!(*line, "SECTION" | "BLOCK" | "POLYLINE") {
+            let broken = [&lines[..at - 1], &lines[at + 1..]].concat();
+            check(&broken, &format!("{what} が無い"));
+        }
+    }
+    assert!(said > 100, "{said}");
 }
 
 /// 切断面の図形（`SECTION`）を、次のセクションの始まりと取り違えない。後ろの図形が消えてしまう。
@@ -511,6 +572,20 @@ fn an_empty_file_is_an_error() {
     }
 }
 
+/// DWG は、名前を `.dxf` や `.ymc` に変えたものでも、開き方を伝える。
+#[test]
+fn a_dwg_says_how_to_open_it() {
+    let dwg = b"AC1032\0\0\0\0\0\x03";
+    let as_dxf = read_from_bytes(dwg).unwrap_err();
+    let as_ymc = cad_core::native::read::read_from_bytes(dwg).unwrap_err();
+    for err in [as_dxf, as_ymc] {
+        assert_eq!(
+            err.to_string(),
+            "DWG は読めません。元の CAD で DXF に書き出してから開いてください"
+        );
+    }
+}
+
 // ---- 途中で切れたファイル -----------------------------------------------------------
 
 /// 図形を 1 つずつ文字にしたもの。
@@ -576,6 +651,8 @@ fn a_file_without_eof_opens_with_a_warning() {
              その前までの図形 7 個を読み込みました。元のファイルをもらい直してください",
             "{end:?}"
         );
+        let missing = [("書きかけの図形", 1), ("文字", 1)];
+        assert_eq!(lost(&report), missing, "{end:?}");
     }
 }
 

@@ -103,10 +103,13 @@ pub fn read_from_bytes(bytes: &[u8]) -> Result<Document> {
 /// # Errors
 ///
 /// 識別子が違う、バージョンが新しすぎる、途中で尽きている、未知のタグがある等の場合
-/// [`CadError::Format`]。図面として組み立てられない場合はその由のエラー。
+/// [`CadError::Format`]。中身が DWG なら [`CadError::Dwg`]。図面として組み立てられない場合はその由のエラー。
 pub fn read_with_warnings(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
     let mut r = Reader::new(bytes);
 
+    if crate::dxf::is_dwg(bytes) {
+        return Err(CadError::Dwg);
+    }
     let magic = r.take(MAGIC.len())?;
     if magic != MAGIC.as_slice() {
         return Err(r.error_at(0, "ymcad の図面ファイルではありません"));
@@ -236,7 +239,7 @@ pub fn read_from_file(path: &Path) -> Result<Document> {
 /// ファイルが読めない場合 [`CadError::Io`]、内容が形式として成立しない場合
 /// [`CadError::Format`]。
 pub fn read_file_with_warnings(path: &Path) -> Result<(Document, Vec<String>)> {
-    let bytes = std::fs::read(path).map_err(|e| CadError::Io(e.to_string()))?;
+    let bytes = std::fs::read(path).map_err(|e| CadError::cannot_read(&e))?;
     let (mut doc, warnings) = read_with_warnings(&bytes)?;
     doc.mark_saved(Some(path.to_path_buf()));
     Ok((doc, warnings))

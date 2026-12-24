@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use cad_core::{native, Document};
 
 use super::launch::{Id, Launch};
+use crate::baseline::{Baseline, Missing};
 use crate::storage::Staged;
 
 /// 図面のことを書いたファイルの拡張子。
@@ -34,8 +35,8 @@ pub enum Component {
 pub struct Info {
     /// 元のファイル。まだ保存したことの無い図面は `None`。
     pub source: Option<PathBuf>,
-    /// 図面と中身が同じだったとき（開いた・保存したとき）の、元のファイルの更新時刻（[`modified`]）。
-    pub source_modified: Option<String>,
+    /// 元のファイルを、開いた・保存したときの控え。
+    pub baseline: Baseline,
     pub component: Option<Component>,
     /// 書いた ymcad が動いていた所（[`Launch::machine`]）。
     pub machine: String,
@@ -53,8 +54,14 @@ impl Info {
         if let Some(source) = &self.source {
             put("source", source.as_os_str().as_bytes());
         }
-        if let Some(modified) = &self.source_modified {
+        if let Some(modified) = &self.baseline.modified {
             put("source_modified", modified.as_bytes());
+        }
+        // 無いことも書く。この項目を書かない版（ADR-0075 より前）のものと見分けるため。
+        match &self.baseline.missing {
+            Missing::Nothing => put("source_only", b""),
+            Missing::Listed(list) => put("source_only", list.as_bytes()),
+            Missing::Unknown => {}
         }
         match &self.component {
             Some(Component::Finished(name)) => put("component", name.as_bytes()),
@@ -76,7 +83,10 @@ impl Info {
             return None;
         }
         let mut source = None;
-        let mut source_modified = None;
+        let mut baseline = Baseline {
+            modified: None,
+            missing: Missing::Unknown,
+        };
         let mut component = None;
         let mut machine = None;
         let mut saved_at = None;
@@ -94,7 +104,9 @@ impl Info {
             }
             let value = String::from_utf8(value).ok()?;
             match name {
-                "source_modified" => source_modified = Some(value),
+                "source_modified" => baseline.modified = Some(value),
+                "source_only" if value.is_empty() => baseline.missing = Missing::Nothing,
+                "source_only" => baseline.missing = Missing::Listed(value),
                 "component" => component = Some(Component::Finished(value)),
                 "loose_component" => component = Some(Component::Loose(value)),
                 "emptied_component" => component = Some(Component::Emptied(value)),
@@ -106,7 +118,7 @@ impl Info {
         }
         Some(Self {
             source,
-            source_modified,
+            baseline,
             component,
             machine: machine?,
             saved_at: saved_at?,
@@ -147,16 +159,6 @@ fn unescape(text: &str) -> Option<Vec<u8>> {
         out.extend_from_slice(rest.as_bytes());
     }
     Some(out)
-}
-
-/// ファイルの更新時刻。同じかどうかだけを比べる。無ければ `None`。
-///
-/// 自動保存の時刻との前後では比べない。共有フォルダの時計はこのパソコンとずれていることがあり、
-/// 古い版を時刻ごとコピーして戻すと、更新時刻は自動保存より前になる。
-#[must_use]
-pub fn modified(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some(format!("{}.{:09}", meta.mtime(), meta.mtime_nsec()))
 }
 
 /// 読んだ図面と、壊れたところを直して開いたときの警告。
@@ -353,7 +355,10 @@ mod tests {
     fn info(source: Option<&[u8]>) -> Info {
         Info {
             source: source.map(|b| PathBuf::from(OsString::from_vec(b.to_vec()))),
-            source_modified: source.map(|_| "1.000000002".to_owned()),
+            baseline: Baseline {
+                modified: source.map(|_| "1.000000002".to_owned()),
+                missing: Missing::Nothing,
+            },
             component: None,
             machine: "pc pid:[1]".to_owned(),
             saved_at: 1_800_000_000,
@@ -376,14 +381,21 @@ mod tests {
             "/d/\u{85}\u{2028}.ymc".as_bytes(),
         ];
         for source in sources {
-            for component in [
-                None,
-                Some(Component::Finished("窓\n = %".to_owned())),
-                Some(Component::Loose(String::new())),
-                Some(Component::Emptied("窓".to_owned())),
+            for (component, missing) in [
+                (None, Missing::Nothing),
+                (
+                    Some(Component::Finished("窓\n = %".to_owned())),
+                    Missing::Listed("文字 5・寸法 3".to_owned()),
+                ),
+                (Some(Component::Loose(String::new())), Missing::Unknown),
+                (
+                    Some(Component::Emptied("窓".to_owned())),
+                    Missing::Listed("A\n = %".to_owned()),
+                ),
             ] {
                 let mut i = info(Some(source));
                 i.component = component;
+                i.baseline.missing = missing;
                 assert_eq!(Info::parse(i.render().as_bytes()), Some(i));
             }
         }

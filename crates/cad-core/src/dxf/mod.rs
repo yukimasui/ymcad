@@ -16,6 +16,14 @@ pub mod write;
 /// 本プロトタイプが書き出す DXF のバージョン文字列（`$ACADVER` の値）。
 pub const ACAD_VERSION: &str = "AC1009";
 
+/// 中身が DWG（AutoCAD のバイナリの図面）か。先頭に版の番号 `AC10xx` がある。
+///
+/// 読めないことに変わりは無いが、拡張子だけ `.dxf` にしたものを渡されることがあるので、
+/// 「DXF ではない」でなく、どうすれば開けるかを言う（[`CadError::Dwg`](crate::CadError::Dwg)）。
+pub(crate) fn is_dwg(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"AC10")
+}
+
 /// ラジアン → 度。DXF の角度（`ARC` のグループコード 50/51 など）はすべて度で表現される。
 ///
 /// **ラジアン⇔度の変換はこの関数と [`deg_to_rad`] の 2 箇所だけに閉じ込める。**
