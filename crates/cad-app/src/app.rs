@@ -1093,7 +1093,9 @@ impl CadApp {
         let events = primary_events(ui);
         if matches!(events[..], [(_, true), ..]) {
             self.rect_drag = None;
-            self.ignore_release = false;
+            // 作図領域の外（パネルや確認の窓）を押したのなら、離しても何もしない。egui はまだ前の
+            // ドラッグの続きと見ていて、外で離した知らせもここへ届ける。
+            self.ignore_release = !response.contains_pointer();
         }
         // 最初に離した位置。離した後も、同じフレームの中でカーソルは動く。
         let released_at = events.iter().find(|(_, down)| !down).map(|(pos, _)| *pos);

@@ -8,6 +8,7 @@ use cad_core::geom::{Line, Point2};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 use egui_kittest::Harness;
 
+use super::grips::selected_line;
 use super::redo_ids::run;
 use super::{app, click, frame, hover, press, settle, CadApp, P1, P2};
 
@@ -279,6 +280,46 @@ fn a_lost_release_does_not_eat_the_next_click() {
             click(&mut h, on);
         }
         assert_eq!(selected(&h), ids[1..2], "1 フレームで {at_once}");
+    }
+}
+
+/// 離した知らせが届かないまま作図領域の外をクリックしても、図面には何もしない。グリップはその位置で
+/// 確定せず、LINE の点も入らない。どちらも、続きを作図領域でクリックできる。
+#[test]
+fn a_click_outside_after_a_lost_release_leaves_the_drawing_alone() {
+    let moved = egui::Event::PointerMoved;
+    for grip in [true, false] {
+        let (mut h, id) = selected_line();
+        let line = |h: &Harness<'_, CadApp>| match h.state().doc.entities().get(id).unwrap().geom {
+            Geometry::Line(line) => line,
+            _ => unreachable!(),
+        };
+        let before = line(&h);
+        if !grip {
+            press(&mut h, egui::Key::Escape);
+            run(&mut h, "L");
+            click(&mut h, P1);
+        }
+        let from = if grip { screen(&h, before.b) } else { P2 };
+        frame(&mut h, [moved(from), button(from, true)]);
+        frame(&mut h, [moved(from + egui::vec2(30.0, 30.0))]);
+        frame(&mut h, [egui::Event::PointerGone]);
+        let canvas = h.state().viewport.rect();
+        for outside in [
+            canvas.center_bottom() + egui::vec2(0.0, 30.0),
+            canvas.right_center() + egui::vec2(60.0, 0.0),
+        ] {
+            assert!(!canvas.contains(outside), "前提");
+            click(&mut h, outside);
+            assert_eq!(h.state().doc.entities().ids().count(), 1, "グリップ {grip}");
+            assert_eq!(line(&h).b, before.b, "グリップ {grip}");
+            assert_eq!(h.state().session.is_gripping(), grip);
+        }
+
+        click(&mut h, P2 + egui::vec2(0.0, 40.0));
+        assert_eq!(line(&h).b != before.b, grip, "続けてクリックすれば確定する");
+        let count = h.state().doc.entities().ids().count();
+        assert_eq!(count, if grip { 1 } else { 2 });
     }
 }
 
