@@ -106,7 +106,8 @@ python3 tools/validate_ymc.py /tmp/sample.ymc --verbose
 
 x86_64 の Linux 向けです。どの方法でも、アプリの一覧に ymcad が出て、`.ymc` をダブルクリックで
 開けるようになります。`.dxf` は「別のアプリで開く」の候補に加わるだけで、既定のアプリは変えません
-（ほかに開けるアプリが無い環境では、ymcad が選ばれます）。
+（ほかに開けるアプリが無い環境では、ymcad が選ばれます）。配るパッケージには、使っている部品の
+ライセンス表示 `THIRD-PARTY-LICENSES.txt` が入っています。
 
 `tar.gz` と `.deb` は、版のタグを打つと [Releases](https://github.com/yukimasui/ymcad/releases) に
 付きます。まだ版が無いときは「自分で作る」で入れてください。
@@ -125,7 +126,13 @@ sudo apt install ./ymcad_0.1.0_amd64.deb   # 版の数字はダウンロード�
 tar -xzf ymcad-0.1.0-x86_64-linux.tar.gz
 cd ymcad-0.1.0-x86_64-linux
 ./install.sh              # ~/.local へ入れる。--prefix <場所> で変えられる
-./install.sh --uninstall  # 入れたものだけを消す（図面と設定は残る）
+```
+
+`sudo` は要りません。外すときは、同じフォルダーで次を流します（入れたものだけを消します。
+図面と設定は残ります。別の場所へ入れた場合は `--prefix` も同じものを付けます）。
+
+```bash
+./install.sh --uninstall
 ```
 
 ### 自分で作る
@@ -162,8 +169,8 @@ sudo dnf install google-noto-sans-cjk-fonts    # Fedora
 sudo pacman -S noto-fonts-cjk                  # Arch
 ```
 
-Noto Sans CJK のよくある置き場所を調べ、無ければ fontconfig（`fc-match`）に聞き、それでも
-無ければ `~/.local/share/fonts` や `/usr/share/fonts` などから名前で探します。
+Noto Sans CJK のよくある置き場所を調べ、無ければ `~/.local/share/fonts` や `/usr/share/fonts`
+などから日本語の書体を名前で探し、それも無ければ fontconfig（`fc-match`）に聞きます。
 
 ファイルを開く・保存するダイアログは xdg-desktop-portal（GNOME・KDE などのデスクトップには
 入っています）を使い、無ければ zenity を使います。**WSL** やデスクトップ環境の無い構成では

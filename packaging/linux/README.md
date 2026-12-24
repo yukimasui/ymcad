@@ -7,6 +7,7 @@
 | `ymcad.desktop` | アプリの一覧に出すための定義 |
 | `ymcad-mime.xml` | `.ymc`（`application/x-ymcad`）の登録 |
 | `ymcad.metainfo.xml` | ソフトウェアセンター向けの説明（AppStream） |
+| `third-party-licenses.py` | 依存クレートと同梱フォントのライセンス表示を作る（`build-tarball.sh` が使う） |
 | `icons/` | `ymcad.svg` と、そこから作った PNG |
 
 配り方と ID の決め方は `docs/DECISIONS.md` の ADR-0065。ID はすべて `ymcad`
