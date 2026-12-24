@@ -82,6 +82,8 @@ RANGES = [
     (0xFF01, 0xFF9F),  # 全角・半角（FFA0〜FFDC はハングル）
     (0xFFE0, 0xFFEE),
 ]
+# JIS に無いが、人名や店名で使う漢字（「吉」「第」の異体字）。JIS にあるものは `jisx0213_kanji` で足す。
+NAMES = "𠮷㐧"
 
 # ベースライン・小文字の高さ・大文字の高さをそろえる範囲（上付きの「²³¹」は除く）。
 LATIN = [
@@ -110,7 +112,7 @@ def jisx0208() -> list[str]:
 
 
 def jisx0213_kanji() -> list[int]:
-    """第 3・第 4 水準の漢字のうち、`RANGES` に無いもの（「𠮷」「𠮟」など、人名・地名で使う）。"""
+    """第 3・第 4 水準の漢字のうち、`RANGES` に無いもの（「𠮟」「𡈽」など）。"""
     found = set()
     for plane in (b"", b"\x8f"):
         for a in range(0xA1, 0xFF):
@@ -222,7 +224,7 @@ def main() -> int:
     if hashlib.sha256(args.font.read_bytes()).hexdigest() != SOURCE_SHA256:
         print("注意: README に書いたものと違うフォントです。結果も変わります", file=sys.stderr)
     source = Source(str(args.font))
-    wanted = [*(u for a, b in RANGES for u in range(a, b + 1)), *jisx0213_kanji()]
+    wanted = [*(u for a, b in RANGES for u in range(a, b + 1)), *jisx0213_kanji(), *map(ord, NAMES)]
     wanted = sorted(u for u in wanted if u in source.names)
 
     began = time.time()
