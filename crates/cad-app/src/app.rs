@@ -168,7 +168,7 @@ impl Storage {
     }
 
     /// `launch` の ymcad として読む（テストで、強制終了した ymcad を作るため）。
-    fn open_as(places: Places, launch: std::io::Result<Launch>) -> Self {
+    pub fn open_as(places: Places, launch: std::io::Result<Launch>) -> Self {
         let (settings_store, settings, note) = SettingsStore::load(places.settings);
         let (autosave, recovery, autosave_note) = Autosave::open(places.autosave, launch);
         Self {

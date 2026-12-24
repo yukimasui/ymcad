@@ -230,9 +230,12 @@ impl Recovery {
                 ui.set_width(560.0); // 捨てるかを確かめる 1 行が折り返さない幅
                 ui.heading("保存せずに終わった図面があります");
                 ui.add_space(6.0);
-                ui.label("自動保存した内容を開いて、続きを作図できます。元のファイルは、保存するまで変わりません。");
+                ui.label("自動保存した内容を開いて、続きを作図できます。");
+                ui.label("元のファイルは、保存するまで変わりません。");
                 if self.rows.len() > 1 {
-                    ui.label("開けるのは 1 つずつです。残りは、次に ymcad を起動したときにまた出ます。");
+                    ui.label(
+                        "開けるのは 1 つずつです。残りは、次に ymcad を起動したときにまた出ます。",
+                    );
                 }
                 egui::ScrollArea::vertical()
                     .max_height(ui.ctx().content_rect().height() * 0.5)

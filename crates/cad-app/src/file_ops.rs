@@ -566,7 +566,13 @@ impl FileOps {
             autosave::Choice::Opened(reopened) => {
                 *doc = reopened.doc;
                 self.reopened = Some(reopened.inherited);
-                FileOutcome::Opened(reopened.message)
+                let mut msg = reopened.message;
+                // Ctrl+S で元の .dxf に書き戻すことになるので、開いたときと同じ注意をする。
+                if doc.path().is_some_and(is_dxf) {
+                    msg.push_str("\n  注意: ");
+                    msg.push_str(dxf_open_notice(false));
+                }
+                FileOutcome::Opened(msg)
             }
             autosave::Choice::Closed { then: Some(path) } => self.open(doc, &path),
             autosave::Choice::Closed { then: None } => FileOutcome::Nothing,

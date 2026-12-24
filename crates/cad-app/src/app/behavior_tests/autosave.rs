@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use cad_core::command::{AddLayer, DeleteEntities, InsertInstance, SetCurrentLayer};
 use cad_core::component::Placement;
 use cad_core::geom::Point2;
-use cad_core::{native, AciColor, Command, Document, LayerId};
+use cad_core::{dxf, native, AciColor, Command, Document, LayerId};
 use eframe::App as _;
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
@@ -616,6 +616,19 @@ fn an_edit_that_cannot_be_finished_is_kept_as_loose_shapes() {
             "{info}"
         );
     }
+}
+
+/// 元が .dxf なら、Ctrl+S で .dxf に書き戻すことを、開いたときと同じように伝える。
+#[test]
+fn a_leftover_of_a_dxf_carries_the_same_notice_as_opening_one() {
+    let pc = Pc::new();
+    let source = pc.dir.join("a.dxf");
+    dxf::write::write_to_file(&Document::new(), &source).expect("書ける");
+    pc.crash(100, Some(&source));
+    let mut h = pc.start(200, None);
+    push(&mut h, "開く", 0);
+    let info = lines_of(&h, LineKind::Info).join("\n");
+    assert!(info.contains("DXF R12 は交換用の形式です"), "{info}");
 }
 
 /// 自動保存を切ってあっても、残っているものは出し、開いたら引き継ぐ。
