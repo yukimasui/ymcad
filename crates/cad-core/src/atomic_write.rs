@@ -74,7 +74,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
-        return Err(io_error(e));
+        return Err(CadError::cannot_write(&e));
     }
     // ディレクトリを開けない・同期できない所もある（読めないディレクトリ、ネットワークの
     // ファイルシステム）。もう置き換わっていて `path` を開けば新しい内容が読めるので、
@@ -88,8 +88,9 @@ fn resolve_link(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path).map_err(|e| {
             CadError::Io(format!(
-                "シンボリックリンク {} の指す先をたどれません: {e}",
-                path.display()
+                "シンボリックリンク {} の指す先をたどれません: {}",
+                path.display(),
+                CadError::cannot_read(&e)
             ))
         }),
         // 無い（新しいファイル）・読めない場合は、後の手順がそのまま扱う。
@@ -99,8 +100,8 @@ fn resolve_link(path: &Path) -> Result<PathBuf> {
 
 /// 書いてディスクへ届かせる。
 fn write_and_sync(file: &mut File, bytes: &[u8]) -> Result<()> {
-    file.write_all(bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    written.map_err(|e| CadError::cannot_write(&e))
 }
 
 /// 失敗した経路で一時ファイルを捨てる。
@@ -129,10 +130,10 @@ fn create_temp(path: &Path) -> Result<(File, PathBuf)> {
                 // 取り残された一時ファイルとぶつかった。別の名前で試す。
                 last = Some(e);
             }
-            Err(e) => return Err(io_error(e)),
+            Err(e) => return Err(CadError::cannot_write(&e)),
         }
     }
-    Err(io_error(last.unwrap_or_else(|| {
+    Err(CadError::cannot_write(&last.unwrap_or_else(|| {
         std::io::Error::other("一時ファイル名を決められませんでした")
     })))
 }
@@ -158,11 +159,6 @@ fn parent_dir(path: &Path) -> PathBuf {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     }
-}
-
-/// `std::io::Error` を [`CadError`] へ包む。
-fn io_error(e: std::io::Error) -> CadError {
-    CadError::Io(e.to_string())
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use cad_core::{dxf, native, Document};
+use cad_core::{dxf, native, CadError, Document};
 
 use overwrite::Overwrite;
 
@@ -67,6 +67,9 @@ const DXF_EXTENSION: &str = "dxf";
 
 /// ネイティブ形式の拡張子。
 const NATIVE_EXTENSION: &str = native::EXTENSION;
+
+/// いまの場所に保存できなかったときに、次にすること。
+const SAVE_ELSEWHERE: &str = "別の名前で保存してください（Ctrl+Shift+S）";
 
 /// パスが交換用形式（DXF）を指しているか。
 ///
@@ -412,6 +415,9 @@ impl FileOps {
                 self.used.push(path.to_path_buf());
                 FileOutcome::Opened(notice)
             }
+            Err(_) if path.try_exists().is_ok_and(|exists| !exists) => {
+                FileOutcome::Failed(format!("見つかりません: {}", path.display()))
+            }
             Err(e) => {
                 FileOutcome::Failed(format!("読み込みに失敗しました: {}: {e}", path.display()))
             }
@@ -448,8 +454,7 @@ impl FileOps {
     ) -> FileOutcome {
         if self.autosaves.as_ref().is_some_and(|a| a.owns(&path)) {
             return FileOutcome::Failed(format!(
-                "自動保存のファイルには保存できません（ymcad が後で消すため）: {}\n  \
-                 別の名前で保存してください（Ctrl+Shift+S）",
+                "自動保存のファイルには保存できません（ymcad が後で消すため）: {}\n  {SAVE_ELSEWHERE}",
                 path.display()
             ));
         }
@@ -460,6 +465,13 @@ impl FileOps {
         }
         let saved = match write(doc, editing, &path) {
             Ok(saved) => saved,
+            // 書けない場所だったなら、別の場所には書ける。図面のせいなら、どこにも書けない。
+            Err(e @ CadError::Io(_)) => {
+                return FileOutcome::Failed(format!(
+                    "保存に失敗しました: {}: {e}\n  {SAVE_ELSEWHERE}",
+                    path.display()
+                ))
+            }
             Err(e) => return FileOutcome::Failed(format!("保存に失敗しました: {e}")),
         };
         // ファイルの中身が、図面と同じになった。

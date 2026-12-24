@@ -1082,7 +1082,7 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
 ///
 /// ファイルが読めない場合 [`CadError::Io`]。中身は [`read_from_bytes`] と同じ。
 pub fn read_from_file(path: &Path) -> Result<ReadReport> {
-    let bytes = std::fs::read(path).map_err(|e| CadError::Io(e.to_string()))?;
+    let bytes = std::fs::read(path).map_err(|e| CadError::cannot_read(&e))?;
     let (mut report, _) = read_from_bytes(&bytes)?;
     report.document.mark_saved(Some(path.to_path_buf()));
     Ok(report)

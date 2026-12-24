@@ -28,26 +28,39 @@ fn a_file_given_at_startup_opens() {
     assert!(!h.state().doc.is_dirty());
 }
 
-/// 無いファイル・壊れたファイルでも空の図面のまま、理由が履歴に出る。
+/// 無いファイル・壊れたファイルなどでも空の図面のまま、理由が履歴に出る。
 #[test]
 fn a_missing_or_broken_file_leaves_an_empty_drawing_and_says_why() {
     let dir = TempDir::new("open_bad");
-    let broken = dir.join("broken.ymc");
-    std::fs::write(&broken, "これは図面ではない").expect("書ける");
-    for path in [dir.join("nai.ymc"), broken] {
+    std::fs::write(dir.join("broken.ymc"), "これは図面ではない").expect("書ける");
+    std::fs::write(dir.join("autocad.dxf"), b"AC1032\0\0\0").expect("書ける");
+    std::fs::create_dir(dir.join("folder.ymc")).expect("作れる");
+    for (name, before, after) in [
+        ("nai.ymc", "見つかりません: ", ""),
+        (
+            "broken.ymc",
+            "読み込みに失敗しました: ",
+            ": 0 バイト目: ymcad の図面ファイルではありません",
+        ),
+        (
+            "autocad.dxf",
+            "読み込みに失敗しました: ",
+            ": DWG は読めません。元の CAD で DXF に書き出してから開いてください",
+        ),
+        (
+            "folder.ymc",
+            "読み込みに失敗しました: ",
+            ": ファイルではなく、フォルダーです",
+        ),
+    ] {
+        let path = dir.join(name);
         let mut h = app();
         open(&mut h, &path);
         assert!(lines(&h).is_empty());
         assert_eq!(h.state().doc.path(), None, "題名にファイル名を付けない");
         assert_eq!(h.state().window_title(), "名称未設定 — ymcad");
-        let errors = lines_of(&h, LineKind::Error);
-        assert!(
-            errors
-                .iter()
-                .any(|l| l.contains("読み込みに失敗しました")
-                    && l.contains(&path.display().to_string())),
-            "{errors:?}"
-        );
+        let why = format!("{before}{}{after}", path.display());
+        assert_eq!(lines_of(&h, LineKind::Error), [why]);
     }
 }
 
@@ -259,9 +272,16 @@ fn dropping_something_else_is_refused() {
     drop_files(&mut h, &[&path]);
     assert!(!h.state().files.is_modal(), "確認も出さない");
     assert_eq!(lines(&h).len(), 1);
-    assert!(lines_of(&h, LineKind::Error)
-        .iter()
-        .any(|l| l.contains(".ymc か .dxf を落としてください")));
+    // ymcad では開けない CAD の図面は、どうすれば開けるかを言う。
+    drop_files(&mut h, &[&dir.join("図面.DWG")]);
+    assert_eq!(
+        lines_of(&h, LineKind::Error),
+        [
+            "「memo.txt」は開けません。.ymc か .dxf を落としてください",
+            "「図面.DWG」は開けません。DWG は読めません。\
+             元の CAD で DXF に書き出してから開いてください",
+        ]
+    );
 }
 
 #[test]

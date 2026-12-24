@@ -1753,8 +1753,16 @@ impl CadApp {
             }
             None => {
                 if let Some(path) = paths.first() {
+                    let dwg = path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+                    let what_to_do = if dwg {
+                        cad_core::CadError::Dwg.to_string()
+                    } else {
+                        ".ymc か .dxf を落としてください".to_owned()
+                    };
                     self.session.cmdline.error(format!(
-                        "「{}」は開けません。.ymc か .dxf を落としてください",
+                        "「{}」は開けません。{what_to_do}",
                         file_ops::name_of(path)
                     ));
                 }

@@ -1,6 +1,7 @@
 //! エラー型。
 
 use std::fmt;
+use std::io;
 
 /// `cad-core` の共通 Result 型。
 pub type Result<T, E = CadError> = std::result::Result<T, E>;
@@ -59,8 +60,8 @@ pub enum CadError {
     /// DWG のファイル。ymcad では読めない。
     Dwg,
 
-    /// ファイルの読み書きに失敗した（`std::io::Error` はこの型が要求する
-    /// `Eq` を実装しないため、メッセージだけを文字列として保持する）。
+    /// ファイルの読み書きに失敗した。中身は人に見せる理由（`std::io::Error` はこの型が要求する
+    /// `Eq` を実装しないので、持てない）。
     Io(String),
 
     /// DXF などの構文として成立しない入力。`line` は 1 始まりの行番号
@@ -83,6 +84,40 @@ pub enum CadError {
         /// 人間向けの説明。
         message: String,
     },
+}
+
+// OS の文（`No such file or directory (os error 2)`）では、何をすればよいか分かりにくい。よくある理由は
+// 日本語にする。
+impl CadError {
+    /// ファイルを読めなかった。
+    pub(crate) fn cannot_read(e: &io::Error) -> Self {
+        use io::ErrorKind as Kind;
+        let why = match e.kind() {
+            Kind::NotFound | Kind::NotADirectory => "ファイルが見つかりません",
+            Kind::IsADirectory => "ファイルではなく、フォルダーです",
+            Kind::PermissionDenied => "読む権限がありません",
+            _ => return Self::other_io(e),
+        };
+        Self::Io(why.to_owned())
+    }
+
+    /// ファイルを書けなかった。
+    pub(crate) fn cannot_write(e: &io::Error) -> Self {
+        use io::ErrorKind as Kind;
+        let why = match e.kind() {
+            Kind::NotFound | Kind::NotADirectory => "保存先のフォルダーが見つかりません",
+            Kind::IsADirectory => "同じ名前のフォルダーがあります",
+            Kind::PermissionDenied => "書く権限がありません",
+            Kind::ReadOnlyFilesystem => "書き込めない場所です（読み取り専用）",
+            Kind::StorageFull | Kind::QuotaExceeded => "空き容量が足りません",
+            _ => return Self::other_io(e),
+        };
+        Self::Io(why.to_owned())
+    }
+
+    fn other_io(e: &io::Error) -> Self {
+        Self::Io(format!("入出力エラー: {e}"))
+    }
 }
 
 impl fmt::Display for CadError {
@@ -117,7 +152,7 @@ impl fmt::Display for CadError {
                 f,
                 "DWG は読めません。元の CAD で DXF に書き出してから開いてください"
             ),
-            Self::Io(msg) => write!(f, "入出力エラー: {msg}"),
+            Self::Io(why) => write!(f, "{why}"),
             Self::Parse { line, message } => write!(f, "{line} 行目: {message}"),
             Self::Format { offset, message } => {
                 write!(f, "{offset} バイト目: {message}")

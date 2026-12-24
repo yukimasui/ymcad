@@ -105,10 +105,8 @@ fn failed_save_leaves_the_existing_file_untouched() {
 
     let err = dxf::write::write_to_file(&sample_doc(), &target)
         .expect_err("ディレクトリへは保存できないので失敗するはず");
-    assert!(
-        matches!(err, cad_core::CadError::Io(_)),
-        "入出力エラーとして報告されること: {err:?}"
-    );
+    let why = "同じ名前のフォルダーがあります";
+    assert_eq!(err, cad_core::CadError::Io(why.to_owned()));
 
     // 保存先は手つかずで、中身も無事。
     assert!(target.is_dir(), "保存先が壊されていないこと");

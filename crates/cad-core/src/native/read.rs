@@ -239,7 +239,7 @@ pub fn read_from_file(path: &Path) -> Result<Document> {
 /// ファイルが読めない場合 [`CadError::Io`]、内容が形式として成立しない場合
 /// [`CadError::Format`]。
 pub fn read_file_with_warnings(path: &Path) -> Result<(Document, Vec<String>)> {
-    let bytes = std::fs::read(path).map_err(|e| CadError::Io(e.to_string()))?;
+    let bytes = std::fs::read(path).map_err(|e| CadError::cannot_read(&e))?;
     let (mut doc, warnings) = read_with_warnings(&bytes)?;
     doc.mark_saved(Some(path.to_path_buf()));
     Ok((doc, warnings))
