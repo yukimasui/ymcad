@@ -16,7 +16,7 @@
 use crate::component::{place, Placement};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_2pi};
-use crate::geom::{Point2, Polyline, Vec2, Xline};
+use crate::geom::{ArcSegment, Point2, Polyline, Vec2, Xline};
 
 /// 円・円弧を楕円へ写すときのポリライン近似の細かさ（半径に対するサジッタの比）。
 ///
@@ -259,9 +259,11 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
             m.apply(l.b),
         ))),
         Geometry::Polyline(p) => {
-            // 平らな弧の半径は、弧そのものよりずっと大きい。半径だけを目安にすると
-            // 弧の高さより粗くなってふくらみが消えるので、弧の長さとの小さいほうを使う。
-            let points = p.tessellate_by(|a| a.radius().min(a.length()) * ELLIPSE_SAGITTA_RATIO);
+            // 平らな弧の半径は、弧そのものよりずっと大きい。半径だけを目安にすると弧の高さより
+            // 粗くなってふくらみが消えるので、差し渡しの半分（弧の長さの半分で代える）を上限にする。
+            // 円の半径も差し渡しの半分なので、どの弧も画面いっぱいに見たときの粗さがそろう。
+            let half_size = |a: &ArcSegment| a.radius().min(a.length() / 2.0);
+            let points = p.tessellate_by(|a| half_size(a) * ELLIPSE_SAGITTA_RATIO);
             Some(Geometry::Polyline(Polyline::new(map(&points), p.closed)))
         }
         Geometry::Circle(c) => {

@@ -256,6 +256,25 @@ fn unequal_scales_turn_arcs_into_fine_chords() {
     assert!((35.9..=36.001).contains(&far), "右端 {far}");
 }
 
+/// 平らな弧の半径は、弧そのものよりずっと大きい。半径だけを目安に割ると、弧がまっすぐになる。
+#[test]
+fn unequal_scales_keep_the_rise_of_flat_arcs() {
+    // 弦長 200・高さ 2 の弧。半径は (100² + 2²) / (2 × 2) = 2501 で、中心は弦の 2499 下。
+    let lid = [(0.0, 0.0, -0.02), (200.0, 0.0, 0.0)];
+    let blocks = block("LID", &lwpolyline(&lid, false, ""));
+    let ins = insert("LID", (0.0, 0.0), &(g(41, 1.0) + &g(42, 5.0)));
+    let poly = only(&dxf(&blocks, &ins));
+
+    // 縦を 1/5 に戻すと、頂点は円の上にあり、弦は弧から離れても差し渡しの半分の 1/1000 まで。
+    let back: Vec<Point2> = poly.points().map(|v| p(v.x, v.y / 5.0)).collect();
+    let from_center = |v: Point2| v.dist(p(100.0, -2499.0));
+    assert!(back.iter().all(|&v| eq_len(from_center(v), 2501.0)));
+    for chord in back.windows(2) {
+        let gap = 2501.0 - from_center(chord[0].lerp(chord[1], 0.5));
+        assert!(gap <= 0.1001, "弦が弧から {gap} 離れている（{chord:?}）");
+    }
+}
+
 // ---- 曲線あてはめ・3D -----------------------------------------------------------
 
 /// スプラインをあてはめた線では、曲線の外にある制御点を結ばない。
@@ -331,18 +350,25 @@ fn widths_are_dropped_with_a_warning() {
         + &(g(8, "0") + &g(90, 2) + &g(70, 0))
         + &(g(10, 0.0) + &g(20, 0.0) + &g(40, 0.0) + &g(41, 2.0))
         + &(g(10, 5.0) + &g(20, 0.0));
+    // 既定の太さは無く、1 つ目の頂点だけが持つ `POLYLINE`。
+    let tapered_r12 = polyline(0, &vertices, "").replacen(
+        &g(20, 0.0),
+        &(g(20, 0.0) + &g(40, 0.0) + &g(41, 2.0)),
+        1,
+    );
     let ents = lwpolyline(&plain, false, &g(43, 0.5))
         + &polyline(0, &vertices, &(g(40, 0.5) + &g(41, 0.5)))
         + &tapered
+        + &tapered_r12
         // 太さ 0 と、太さの指定が無いものは数えない。
         + &lwpolyline(&plain, false, &g(43, 0.0))
         + &polyline(0, &vertices, &(g(40, 0.0) + &g(41, 0.0)))
         + &lwpolyline(&plain, false, "");
     let report = read_ok(&dxf("", &ents));
-    assert_eq!(report.document.entities().len(), 6, "線としては全部読む");
+    assert_eq!(report.document.entities().len(), 7, "線としては全部読む");
     assert_eq!(
         warning_with(&report, "太さ"),
-        "ポリラインの太さは表示しません（3 本）"
+        "ポリラインの太さは表示しません（4 本）"
     );
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
 }

@@ -1153,8 +1153,14 @@ mod tests {
         bad(poly(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], true));
         bad(poly(&[(0.0, 0.0, 1.0)], true));
         for bulge in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            bad(poly(&[(0.0, 0.0, bulge), (1.0, 0.0, 0.0)], false));
-            bad(poly(&[(0.0, 0.0, 0.0), (1.0, 0.0, bulge)], true));
+            for g in [
+                poly(&[(0.0, 0.0, bulge), (1.0, 0.0, 0.0)], false),
+                poly(&[(0.0, 0.0, 0.0), (1.0, 0.0, bulge)], true),
+            ] {
+                // 「弧が大きすぎる」でなく、壊れているのが値そのものだと分かる理由で断る。
+                let reason = g.validate().unwrap_err().to_string();
+                assert!(reason.contains("有限"), "{g:?}: {reason}");
+            }
         }
         // 開いた線の最後のふくらみは使わないので、0 にそろっていないものは断る。
         bad(poly(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.5)], false));
