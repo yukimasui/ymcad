@@ -410,10 +410,11 @@ fn show_row(
         }
     };
 
-    // 長い名前・場所は末尾を省く（ホバーで全部出る）。
-    ui.add(egui::Label::new(egui::RichText::new(&row.name).strong()).truncate());
+    // 長い名前・場所も、折り返して全部出す。末尾を省くと、いちばん見分けの付くところが消えるうえ、
+    // ホバーで出る全文がボタンを隠す。
+    ui.add(egui::Label::new(egui::RichText::new(&row.name).strong()).wrap());
     if let Some(dir) = row.source.as_deref().and_then(Path::parent) {
-        ui.add(egui::Label::new(egui::RichText::new(dir.to_string_lossy()).weak()).truncate());
+        ui.add(egui::Label::new(egui::RichText::new(dir.to_string_lossy()).weak()).wrap());
     }
     match &row.entities {
         Ok(count) => {

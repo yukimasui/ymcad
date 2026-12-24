@@ -41,6 +41,9 @@ impl Pc {
         doc.mark_unsaved(source.clone());
         let launch = Ok(self.proc.start(pid, 7));
         let (mut autosave, _, _) = Autosave::open(Some(self.place()), launch);
+        if let Some(source) = &source {
+            autosave.synced_with(source);
+        }
         assert_eq!(autosave.finish(&doc, None, false), None);
         self.proc.stop(pid);
         source
