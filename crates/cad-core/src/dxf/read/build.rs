@@ -87,7 +87,7 @@ fn block_key(name: &str) -> String {
 }
 
 /// モデル空間・ペーパー空間を表すブロック名か。
-fn is_layout_block(name: &str) -> bool {
+pub(super) fn is_layout_block(name: &str) -> bool {
     let upper = name.to_uppercase();
     [
         "*MODEL_SPACE",
@@ -164,6 +164,8 @@ struct ExpansionHits {
 struct Log {
     /// 読むときに数えたもの（`ENTITIES` と、定義にしたブロックのぶん）。
     tally: Tally,
+    /// 用紙（レイアウト）の図形。どれも読まないので、`tally` とは分けて伝える。
+    layouts: Tally,
     /// 縦横の倍率が違うので展開した `INSERT` の数。
     expanded: usize,
     /// 倍率 0 などで潰れるので読まなかった `INSERT` の数。
@@ -223,6 +225,7 @@ impl Log {
             // 形は残るが、ばらの図形になる。
             ("ブロックのまとまり", self.expanded),
             ("ポリラインの太さ", self.tally.wide),
+            ("用紙（レイアウト）の図形", self.layout_entities()),
         ];
         let mut lost = lost::by_name(&self.tally.unread);
         lost.extend(
@@ -235,6 +238,11 @@ impl Log {
         lost
     }
 
+    /// 用紙（レイアウト）の図形の数。
+    fn layout_entities(&self) -> usize {
+        self.layouts.unread.values().sum()
+    }
+
     fn warnings(&self) -> Vec<String> {
         let mut w = Vec::new();
         if !self.tally.unread.is_empty() {
@@ -245,6 +253,12 @@ impl Log {
             w.push(format!(
                 "読み込めない種類の図形は飛ばしました: {}",
                 kinds.join("、")
+            ));
+        }
+        if self.layout_entities() > 0 {
+            w.push(format!(
+                "用紙（レイアウト）の図形 {} 件は読み込みませんでした",
+                self.layout_entities()
             ));
         }
         if self.expanded > 0 {
@@ -375,6 +389,7 @@ impl<'a> BlockTable<'a> {
             }
             let key = block_key(&b.name);
             if is_layout_block(&b.name) {
+                log.layouts.absorb(&b.tally);
                 layouts.insert(key);
                 continue;
             }
@@ -940,10 +955,12 @@ pub(super) fn build_document(
     doc.clear_history();
     doc.mark_saved(None);
 
+    let (warnings, lost) = (log.warnings(), log.lost());
+    log.tally.absorb(&log.layouts);
     Ok(ReadReport {
         document: doc,
-        warnings: log.warnings(),
-        lost: log.lost(),
+        warnings,
+        lost,
         unread: log.tally.unread,
     })
 }

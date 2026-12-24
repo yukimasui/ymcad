@@ -26,13 +26,22 @@ const LOST: &str = "読み込まなかったもの: 文字 2・寸法 1";
 /// 別の所で変わったとき。
 const CHANGED: &str = "開いたあとに、別の所でこのファイルが変わっています";
 
-/// 線 1 本のほかに、ymcad が読まない図形のある DXF を書き、中身を返す。
-fn write_dxf_with_texts(path: &Path) -> Vec<u8> {
-    let line = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n9\n21\n9\n";
-    let texts = "0\nTEXT\n8\n0\n1\n台所\n0\nMTEXT\n8\n0\n1\n居間\n0\nDIMENSION\n8\n0\n";
-    let text = format!("0\nSECTION\n2\nENTITIES\n{line}{texts}0\nENDSEC\n0\nEOF\n");
+/// DXF の線 1 本。
+const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n9\n21\n9\n";
+
+/// セクション（名前と中身）を並べた DXF を書き、ファイルの中身を返す。
+fn write_dxf(path: &Path, sections: &[(&str, &str)]) -> Vec<u8> {
+    let section = |(name, body)| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n");
+    let sections: String = sections.iter().copied().map(section).collect();
+    let text = sections + "0\nEOF\n";
     std::fs::write(path, &text).expect("書ける");
     text.into_bytes()
+}
+
+/// 線 1 本のほかに、ymcad が読まない図形のある DXF を書き、中身を返す。
+fn write_dxf_with_texts(path: &Path) -> Vec<u8> {
+    let texts = "0\nTEXT\n8\n0\n1\n台所\n0\nMTEXT\n8\n0\n1\n居間\n0\nDIMENSION\n8\n0\n";
+    write_dxf(path, &[("ENTITIES", &format!("{DXF_LINE}{texts}"))])
 }
 
 fn bytes(path: &Path) -> Vec<u8> {
@@ -110,6 +119,47 @@ fn what_the_dxf_would_lose_is_shown_and_enter_saves_as_ymc() {
     draw_more(&mut h);
     ctrl(&mut h, egui::Key::S);
     assert_saved(&h, &ymc);
+}
+
+/// 図形のセクションの名前が壊れた DXF と、用紙（レイアウト）に図枠のある DXF も、黙って上書きしない。
+/// 用紙そのものの枠だけなら聞かない。
+#[test]
+fn damage_and_shapes_on_layouts_are_asked_about_too() {
+    let dir = TempDir::new("overwrite_unseen");
+    let lines = DXF_LINE.repeat(5);
+    let sheet = "0\nVIEWPORT\n67\n1\n69\n1\n";
+    let paper = |body: &str| format!("0\nBLOCK\n2\n*Paper_Space0\n{sheet}{body}0\nENDBLK\n");
+    let (frame, empty) = (paper(&lines), paper(""));
+    for (sections, said, asked) in [
+        (
+            [("BLOCKS", ""), ("ENTITIEZ", lines.as_str())],
+            "図形が足りないかもしれません",
+            "壊れている所 1",
+        ),
+        (
+            [("BLOCKS", &frame), ("ENTITIES", DXF_LINE)],
+            "用紙（レイアウト）の図形 5 件は読み込みませんでした",
+            "用紙（レイアウト）の図形 5",
+        ),
+        ([("BLOCKS", &empty), ("ENTITIES", DXF_LINE)], "", ""),
+    ] {
+        let path = dir.join("a.dxf");
+        let original = write_dxf(&path, &sections);
+        let (mut h, _) = edit(&path);
+        let warnings = lines_of(&h, LineKind::Warning).join("\n");
+        ctrl(&mut h, egui::Key::S);
+        if asked.is_empty() {
+            assert_eq!(warnings, "");
+            assert_saved(&h, &path);
+            continue;
+        }
+        assert!(warnings.contains(said), "{warnings}");
+        assert!(shows(&h, LOSES), "{asked}");
+        assert!(shows(&h, &format!("読み込まなかったもの: {asked}")));
+        press(&mut h, egui::Key::Escape);
+        assert_back(&h);
+        assert_eq!(bytes(&path), original, "{asked}");
+    }
 }
 
 /// 「DXF に上書き」を選んだら、その図面ではもう聞かない。別の図面を開いたら、また聞く。

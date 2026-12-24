@@ -550,6 +550,80 @@ fn layout_and_unreferenced_anonymous_blocks_are_not_defined() {
     assert_eq!(names, vec!["*U2", "LIBRARY"]);
 }
 
+/// 用紙（レイアウト）の図形は読まないので、数えて伝える。用紙そのものの枠だけなら、何も言わない。
+#[test]
+fn shapes_on_layouts_are_reported_as_missing() {
+    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let viewport = |number: &str| of("VIEWPORT") + &g(67, 1) + number;
+    let numbered = |numbers: &[i32]| {
+        let viewports = numbers.iter().map(|n| viewport(&g(69, n)));
+        viewports.collect::<String>()
+    };
+    let paper = |name: &str, body: &str| block(name, (0.0, 0.0), body);
+
+    // 図枠: 線 4 本・ポリライン・文字・属性の付いたブロック参照。
+    let frame = line((0.0, 0.0), (9.0, 0.0)).repeat(4)
+        + &of("POLYLINE")
+        + &of("VERTEX").repeat(3)
+        + &of("SEQEND")
+        + &of("TEXT")
+        + &of("INSERT")
+        + &g(2, "NOPE")
+        + &g(66, 1)
+        + &of("ATTRIB")
+        + &of("SEQEND");
+    let blocks = paper("*Paper_Space", &numbered(&[0]))
+        + &paper("*PAPER_SPACE0", &(numbered(&[0]) + &frame))
+        + &paper("$PAPER_SPACE", &of("TEXT"));
+    let report = read_ok(&dxf(&blocks, &line((0.0, 0.0), (1.0, 0.0))));
+    assert_eq!(report.document.entities().len(), 1);
+    assert_eq!(
+        report.warnings,
+        ["用紙（レイアウト）の図形 9 件は読み込みませんでした"]
+    );
+    let names = |lost: &[read::Lost]| {
+        let lost = lost.iter().map(|l| (l.name.clone(), l.count));
+        lost.collect::<Vec<_>>()
+    };
+    let expected = ("用紙（レイアウト）の図形".to_owned(), 9);
+    assert_eq!(names(&report.lost), [expected]);
+    let unread = [
+        ("ATTRIB", 1),
+        ("INSERT", 1),
+        ("LINE", 4),
+        ("POLYLINE", 1),
+        ("TEXT", 2),
+    ];
+    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+
+    for (viewports, placed) in [
+        (String::new(), 0),
+        (viewport(""), 0),
+        (numbered(&[1]), 0),
+        (numbered(&[-1]), 0),
+        // まだ開いたことのない用紙。どの番号も 0 のまま。
+        (numbered(&[0, 0, 0]), 2),
+        (numbered(&[1, 2]), 1),
+        (numbered(&[2, 1, 3]), 2),
+        // 利用者が置いたものだけ。
+        (numbered(&[3]), 1),
+    ] {
+        for (text, name) in [
+            (dxf("", &viewports), "ビューポート"),
+            (
+                dxf(&paper("*Paper_Space1", &viewports), ""),
+                "用紙（レイアウト）の図形",
+            ),
+        ] {
+            let report = read_ok(&text);
+            let expected = (placed > 0).then(|| (name.to_owned(), placed));
+            assert_eq!(names(&report.lost), Vec::from_iter(expected), "{viewports}");
+            assert_eq!(report.warnings.len(), usize::from(placed > 0));
+            assert_eq!(report.unread.values().sum::<usize>(), placed);
+        }
+    }
+}
+
 /// 外部参照（フラグ 4）は定義にせず、参照は警告する。
 #[test]
 fn xref_blocks_are_not_read() {

@@ -10,7 +10,8 @@
 //!   書き出さないが、他アプリが吐いた `LWPOLYLINE` も受け付ける）。頂点のふくらみ（42）は
 //!   円弧の区間になる。太さは表示しないので、あれば警告する。
 //! - `BLOCKS` セクションのブロックはコンポーネント定義に、`INSERT` はインスタンスにする
-//!   （Issue #109、ADR-0050）。組み立ては [`build`] を参照。
+//!   （Issue #109、ADR-0050）。組み立ては [`build`] を参照。用紙（レイアウト）のブロックは、中身を数えて
+//!   警告するだけ。
 //! - 押し出し方向（210/220/230）が `(0, 0, -1)` の図形は OCS の X が反転しているので、
 //!   ワールドへ移すときに Y 軸で鏡像にする。Z 軸から傾いた押し出しは 2D に落とせないので
 //!   読まずに警告する。`LINE` の座標はワールド座標（WCS）なので押し出し方向に関係しない。
@@ -19,7 +20,7 @@
 //! - ファイルはバイト列で受け取る（[`read_from_bytes`]）。文字コードは [`encoding`] で決め、バイナリ形式は
 //!   [`binary`] でテキスト形式の並びに直すので、ここから先は 1 つの読み方だけを持つ（ADR-0070）。
 //! - 並びの乱れは、形が 1 通りに決まるものだけ直して読む（`EOF` の後ろのごみ・小数点のカンマ・指数の `D`）。
-//! - 途中で切れたファイルは、切れる前までを読む。終わりの行（`ENDSEC` や `SEQEND`）が欠けたものと、
+//! - 途中で切れたファイルは、切れる前までを読む。区切りの行（`SECTION` や `SEQEND`）が欠けたものと、
 //!   `ENTITIES` の無いものも読む。どれも図形が足りないかもしれないので、警告する。
 //! - 行の組がずれているものと、数値としてパースできない値は、[`CadError::Parse`] で場所を報告する。
 //!   続きを読むと、形の違う図面を黙って見せることになるため。
@@ -53,9 +54,10 @@ pub struct ReadReport {
     /// 近似・欠落の警告。
     pub warnings: Vec<String>,
     /// 元のファイルにあって `document` に無いもの。空でなければ、`document` で元のファイルを上書きすると
-    /// 消えるものがある（ADR-0075）。大事な順に並ぶ（途中で切れた所、あとは多い順）。
+    /// 消えるものがある（ADR-0075）。大事な順に並ぶ（途中で切れた所と壊れている所、あとは多い順）。
     pub lost: Vec<Lost>,
     /// 読まなかった図形の、DXF の種類名（`MTEXT`）と数。元のファイルと突き合わせるときに使う。
+    /// 用紙（レイアウト）の図形も入るので、`LINE` のように読める種類のこともある。
     pub unread: BTreeMap<String, usize>,
 }
 
@@ -153,8 +155,10 @@ struct Reader<'a> {
     in_polyline: bool,
     /// [`ENDS`] のそれぞれで、始まりだけが出てきていて、終わりがまだか。
     open: [bool; ENDS.len()],
-    /// 終わりの行（`ENDSEC` や `SEQEND`）が無いまま、次のものが始まった数。
-    missing_ends: usize,
+    /// いちばん新しいレコードの見出し。
+    record: &'a str,
+    /// 欠けているか名前の壊れた、区切りの行の数。
+    broken: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -164,7 +168,8 @@ impl<'a> Reader<'a> {
             next: None,
             in_polyline: false,
             open: [false; ENDS.len()],
-            missing_ends: 0,
+            record: "",
+            broken: 0,
         };
         reader.advance()?;
         Ok(reader)
@@ -183,7 +188,7 @@ impl<'a> Reader<'a> {
         let mut record = self.next.map_or("EOF", |p| p.value);
         if self.in_polyline && !matches!(record, "VERTEX" | "SEQEND") {
             record = "SEQEND";
-            self.missing_ends += 1;
+            self.broken += 1;
             self.next = Some(Pair {
                 code: 0,
                 value: record,
@@ -197,12 +202,15 @@ impl<'a> Reader<'a> {
         self.in_polyline = record == "POLYLINE" || (self.in_polyline && record == "VERTEX");
         for (open, (begin, end)) in self.open.iter_mut().zip(ENDS) {
             if record == end {
+                // 同じ終わりの行が続くだけなら、余分なだけで、抜けた中身は無い。
+                self.broken += usize::from(!*open && self.record != end);
                 *open = false;
             } else if record == begin && (begin != "SECTION" || self.lines.names_section()) {
-                self.missing_ends += usize::from(*open);
+                self.broken += usize::from(*open);
                 *open = true;
             }
         }
+        self.record = record;
         Ok(())
     }
 
@@ -519,6 +527,8 @@ struct BlockRecord {
 struct Tally {
     /// 読まなかった種類と件数。
     unread: BTreeMap<String, usize>,
+    /// ビューポートの件数（用紙そのものの枠も含む）。
+    viewports: usize,
     /// BYBLOCK を BYLAYER に寄せた件数。
     byblock: usize,
     /// 押し出し方向が傾いていて読まなかった件数。
@@ -532,6 +542,17 @@ struct Tally {
 impl Tally {
     fn skip(&mut self, kind: &str) {
         *self.unread.entry(kind.to_owned()).or_default() += 1;
+    }
+
+    /// 次のビューポートが、用紙そのものの枠か。
+    ///
+    /// CAD が用紙ごとに 1 つ持たせるもので、利用者が置いたものではない。番号（69）は 1。まだ開いたことの
+    /// ない用紙ではどのビューポートも 0 以下で、最初の 1 つが枠。
+    fn next_viewport_is_sheet(&mut self, attrs: &[Pair<'_>]) -> bool {
+        self.viewports += 1;
+        let number = attrs.iter().find(|p| p.code == 69);
+        let number = number.and_then(|p| p.value.parse().ok()).unwrap_or(0);
+        number == 1 || (number < 1 && self.viewports == 1)
     }
 
     fn absorb(&mut self, other: &Self) {
@@ -894,18 +915,19 @@ fn parse_entity(
         "POLYLINE" => parse_polyline(reader, tally),
         "LWPOLYLINE" => parse_lwpolyline(reader, tally),
         "INSERT" => parse_insert(reader, tally),
-        // 対になる相手の無い SEQEND は中身が無いので数えない。
-        "SEQEND" => {
-            let _ = reader.read_attrs()?;
-            Ok(None)
-        }
-        _ => {
-            // 知らないエンティティ種別は読み飛ばし、種類ごとに数える。
-            let _ = reader.read_attrs()?;
-            tally.skip(kind);
-            Ok(None)
-        }
+        _ => skip_entity(reader, kind, tally).map(|()| None),
     }
+}
+
+/// 図形 1 つを、種類だけ数えて読み飛ばす。
+fn skip_entity(reader: &mut Reader<'_>, kind: &str, tally: &mut Tally) -> Result<()> {
+    // ポリラインの頂点は、ポリラインで数えてある。
+    let is_part = kind == "SEQEND" || (kind == "VERTEX" && reader.in_polyline);
+    let attrs = reader.read_attrs()?;
+    if !is_part && !(kind == "VIEWPORT" && tally.next_viewport_is_sheet(&attrs)) {
+        tally.skip(kind);
+    }
+    Ok(())
 }
 
 fn parse_entities(
@@ -955,12 +977,18 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
         tally: Tally::default(),
     };
 
+    // 用紙の図形は図面に入れないので、数えるだけ。
+    let is_layout = build::is_layout_block(&block.name);
     while reader.next.is_some_and(|p| p.value != "BLOCK") {
         let Some(p) = reader.next_record()?.filter(|p| p.value != "ENDBLK") else {
             break;
         };
-        let entity = parse_entity(reader, p.value, &mut block.tally)?;
-        block.entities.extend(entity);
+        if is_layout {
+            skip_entity(reader, p.value, &mut block.tally)?;
+        } else {
+            let entity = parse_entity(reader, p.value, &mut block.tally)?;
+            block.entities.extend(entity);
+        }
     }
     Ok(block)
 }
@@ -1031,7 +1059,9 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
                 has_entities = true;
                 parse_entities(&mut reader, &mut entity_records, &mut entity_tally)?;
             }
-            _ => {}
+            Some("HEADER" | "CLASSES" | "OBJECTS" | "THUMBNAILIMAGE" | "ACDSDATA") => {}
+            // 名前が壊れている。中身は読めない。
+            _ => reader.broken += 1,
         }
     }
 
@@ -1061,10 +1091,10 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
         report.lost.insert(0, Lost::new("書きかけの図形", 1));
         return Ok(report);
     }
-    let missing_ends = reader.missing_ends + reader.open.iter().filter(|open| **open).count();
+    let broken = reader.broken + reader.open.iter().filter(|open| **open).count();
     let mut holes = String::new();
-    if missing_ends > 0 {
-        holes += &format!("区切りの行（ENDSEC など）が {missing_ends} か所で欠けています。");
+    if broken > 0 {
+        holes += &format!("区切りの行（ENDSEC など）が {broken} か所で欠けています。");
     }
     if !has_entities {
         holes += "図形のセクション（ENTITIES）がありません。";
@@ -1072,6 +1102,8 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
     if !holes.is_empty() {
         holes += "ファイルが壊れていて、図形が足りないかもしれません";
         report.warnings.insert(0, holes);
+        let count = broken.max(1);
+        report.lost.insert(0, Lost::new("壊れている所", count));
     }
     Ok(report)
 }
