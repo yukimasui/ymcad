@@ -923,6 +923,10 @@ impl Tool for ExtendTool {
     }
 }
 
+/// 角丸めと面取りで、線分以外を指したときの断り。
+const LINES_ONLY: &str =
+    "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
+
 /// 角丸めと面取りの共通のツール。
 ///
 /// どちらも「値を決める → 2 本の線分をクリック」という同じ流れなので 1 つにまとめる。
@@ -1076,6 +1080,11 @@ impl Tool for CornerTool {
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
 
             StepInput::Entity { id, at } => {
+                // 指したその場で断る。1 本目に受け付けると、矩形の隣の辺を指しても（同じ図形なので）
+                // 「別の線分を」としか出ず、矩形には使えないことが分からない。
+                if line_of(ctx.doc, id).is_none() {
+                    return StepOutcome::Reject(LINES_ONLY.to_owned());
+                }
                 let Some((first_id, pick1)) = self.first else {
                     self.first = Some((id, at));
                     return StepOutcome::Continue;

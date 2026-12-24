@@ -2970,6 +2970,51 @@ mod flow_tests {
             .any(|l| l.text.contains("別の線分をクリック")));
     }
 
+    /// 線分以外は、1 本目でも 2 本目でも、指したその場で断る（Issue #140）。案内のとおり EXPLODE すれば使える。
+    #[test]
+    fn corners_refuse_anything_but_lines_at_once() {
+        for name in ["F", "CHA"] {
+            let (mut s, mut doc) = setup();
+            for text in ["REC", "0,0", "50,50", "C", "100,0", "5"] {
+                feed(&mut s, &mut doc, text);
+            }
+            draw_line(&mut s, &mut doc, "0,80", "50,80");
+            let refused = |s: &Session| {
+                let text =
+                    "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
+                let lines = s.cmdline.history();
+                lines
+                    .filter(|l| l.kind == LineKind::Error && l.text == text)
+                    .count()
+            };
+
+            feed(&mut s, &mut doc, name);
+            click(&mut s, &mut doc, 25.0, 0.0);
+            assert_eq!(refused(&s), 1, "{name}: 矩形");
+            click(&mut s, &mut doc, 105.0, 0.0);
+            assert_eq!(refused(&s), 2, "{name}: 円");
+            assert!(s.prompt().starts_with("1 本目"), "{name}");
+            click(&mut s, &mut doc, 25.0, 80.0);
+            click(&mut s, &mut doc, 50.0, 25.0);
+            assert_eq!(refused(&s), 3, "{name}: 2 本目の矩形");
+            assert!(
+                s.prompt().starts_with("2 本目"),
+                "{name}: 1 本目は覚えたまま"
+            );
+            s.cancel();
+            assert_eq!(doc.entities().len(), 3, "{name}: 図面は変わらない");
+
+            feed(&mut s, &mut doc, "X");
+            click(&mut s, &mut doc, 25.0, 0.0);
+            enter(&mut s, &mut doc);
+            feed(&mut s, &mut doc, name);
+            click(&mut s, &mut doc, 25.0, 0.0);
+            click(&mut s, &mut doc, 50.0, 25.0);
+            assert_eq!(refused(&s), 3, "{name}");
+            assert_eq!(doc.entities().len(), 2 + 4 + 1, "{name}: 角ができた");
+        }
+    }
+
     /// 半径や距離に 0 以下を入れたら断られること。
     #[test]
     fn corner_values_must_be_positive() {
