@@ -1,6 +1,6 @@
 //! 図形そのものを切り貼りするコマンド（TRIM / EXTEND / FILLET / CHAMFER）。
 
-use super::{Command, EditCtx};
+use super::{Command, Created, EditCtx};
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::corner::{chamfer, fillet, CornerResult};
@@ -99,8 +99,8 @@ pub struct TrimEntity {
     at: Point2,
     /// Undo 用に、取り除いた元の要素を控える。
     removed: Option<(EntityId, Entity)>,
-    /// 適用で作られた要素。Undo で消す。
-    created: Vec<EntityId>,
+    /// 残った部分として作った要素。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl TrimEntity {
@@ -112,14 +112,14 @@ impl TrimEntity {
             target,
             at,
             removed: None,
-            created: Vec::new(),
+            created: Created::new(),
         }
     }
 
     /// 適用後に作られた要素の ID。適用前は空。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        &self.created
+        self.created.ids()
     }
 }
 
@@ -135,7 +135,6 @@ fn cutters_except(ctx: &EditCtx<'_>, exclude: EntityId) -> Vec<Geometry> {
 impl Command for TrimEntity {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.removed = None;
-        self.created.clear();
 
         let entity = ctx
             .entities()
@@ -150,24 +149,24 @@ impl Command for TrimEntity {
         let keep = trim_line(&line, &cutters, self.at)
             .ok_or(CadError::NotEditable("切断する交点が見つかりません"))?;
 
+        // 先に作る。作れなければ、まだ何も変えていないうちに失敗する。
+        let pieces = keep
+            .into_iter()
+            .filter(|seg| !seg.is_degenerate())
+            .map(|seg| {
+                let mut piece = entity.clone();
+                piece.geom = Geometry::Line(seg);
+                piece
+            });
+        self.created.add_all(ctx, pieces)?;
+
         let removed = ctx.remove_entity(self.target)?;
         self.removed = Some((self.target, removed));
-
-        for seg in keep {
-            if seg.is_degenerate() {
-                continue;
-            }
-            let mut piece = entity.clone();
-            piece.geom = Geometry::Line(seg);
-            self.created.push(ctx.add_entity(piece));
-        }
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        for id in self.created.drain(..).rev() {
-            ctx.remove_entity(id)?;
-        }
+        self.created.remove_all(ctx)?;
         if let Some((id, entity)) = self.removed.take() {
             ctx.restore_entity(id, entity)?;
         }
@@ -249,8 +248,8 @@ pub struct CornerEntities {
     kind: CornerKind,
     /// Undo 用に、実行前の 2 線分を控える。
     originals: Vec<(EntityId, Geometry)>,
-    /// 挟んだ図形。Undo で消す。
-    created: Option<EntityId>,
+    /// 挟んだ図形。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 /// 角の処理の種類。
@@ -281,14 +280,14 @@ impl CornerEntities {
             pick2,
             kind,
             originals: Vec::new(),
-            created: None,
+            created: Created::new(),
         }
     }
 
     /// 適用後に挟まれた図形の ID。適用前は `None`。
     #[must_use]
     pub fn created(&self) -> Option<EntityId> {
-        self.created
+        self.created.first()
     }
 
     fn line_of(ctx: &EditCtx<'_>, id: EntityId) -> Result<(Entity, Line)> {
@@ -309,7 +308,6 @@ impl CornerEntities {
 impl Command for CornerEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.originals.clear();
-        self.created = None;
 
         if self.first == self.second {
             return Err(CadError::NotEditable("同じ線分が 2 回指定されました"));
@@ -333,24 +331,23 @@ impl Command for CornerEntities {
             }
         };
 
+        // 間に挟む図形は 1 本目の属性を引き継ぐ。
+        // 先に作る。作れなければ、まだ何も変えていないうちに失敗する。
+        let mut piece = entity1;
+        piece.geom = bridge;
+        self.created.add(ctx, piece)?;
+
         // 2 線分を切り詰める。
         for (id, line) in [(self.first, result.first), (self.second, result.second)] {
             let slot = ctx.entity_mut(id)?;
             self.originals.push((id, slot.geom.clone()));
             slot.geom = Geometry::Line(line);
         }
-
-        // 間に挟む図形は 1 本目の属性を引き継ぐ。
-        let mut piece = entity1;
-        piece.geom = bridge;
-        self.created = Some(ctx.add_entity(piece));
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        if let Some(id) = self.created.take() {
-            ctx.remove_entity(id)?;
-        }
+        self.created.remove_all(ctx)?;
         for (id, geom) in self.originals.drain(..).rev() {
             ctx.entity_mut(id)?.geom = geom;
         }

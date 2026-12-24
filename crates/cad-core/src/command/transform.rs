@@ -1,9 +1,28 @@
 //! 変形系のコマンド（MOVE / COPY / ROTATE / SCALE / MIRROR とそれぞれの複製版）。
 
-use super::{Command, EditCtx};
-use crate::entity::{EntityId, Geometry};
+use super::{Command, Created, EditCtx};
+use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::{Line, Point2, Vec2};
+
+/// `sources` を 1 つずつ `make` に通した複製。1 つでも無ければエラー。
+///
+/// 作る前に全部そろえるので、足りない元があっても図面はまだ変わっていない。
+fn copies_of(
+    ctx: &EditCtx<'_>,
+    sources: &[EntityId],
+    make: impl Fn(&Entity) -> Entity,
+) -> Result<Vec<Entity>> {
+    sources
+        .iter()
+        .map(|id| {
+            ctx.entities()
+                .get(*id)
+                .map(&make)
+                .ok_or(CadError::EntityNotFound)
+        })
+        .collect()
+}
 
 /// 選択した要素を平行移動する。
 #[derive(Debug)]
@@ -74,8 +93,8 @@ pub struct CopyEntities {
     name: &'static str,
     sources: Vec<EntityId>,
     delta: Vec2,
-    /// 適用時に作られた要素の ID。
-    created: Vec<EntityId>,
+    /// 作った複製。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl CopyEntities {
@@ -86,45 +105,25 @@ impl CopyEntities {
             name,
             sources,
             delta,
-            created: Vec::new(),
+            created: Created::new(),
         }
     }
 
     /// 適用後に作られた要素の ID。適用前は空。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        &self.created
+        self.created.ids()
     }
 }
 
 impl Command for CopyEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.created.clear();
-        for id in &self.sources {
-            match ctx.entities().get(*id) {
-                Some(e) => {
-                    let copy = e.translated(self.delta);
-                    self.created.push(ctx.add_entity(copy));
-                }
-                None => {
-                    // ここまでに作った複製を取り除いてから Err を返す（all-or-nothing）。
-                    for cid in self.created.drain(..).rev() {
-                        let _ = ctx.remove_entity(cid);
-                    }
-                    return Err(CadError::EntityNotFound);
-                }
-            }
-        }
-        Ok(())
+        let copies = copies_of(ctx, &self.sources, |e| e.translated(self.delta))?;
+        self.created.add_all(ctx, copies)
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 作成と逆順に取り除く。
-        for id in self.created.drain(..).rev() {
-            ctx.remove_entity(id)?;
-        }
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -203,8 +202,8 @@ pub struct RotateCopyEntities {
     sources: Vec<EntityId>,
     center: Point2,
     angle: f64,
-    /// 適用時に作られた要素の ID。
-    created: Vec<EntityId>,
+    /// 作った複製。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl RotateCopyEntities {
@@ -216,45 +215,25 @@ impl RotateCopyEntities {
             sources,
             center,
             angle,
-            created: Vec::new(),
+            created: Created::new(),
         }
     }
 
     /// 適用後に作られた要素の ID。適用前は空。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        &self.created
+        self.created.ids()
     }
 }
 
 impl Command for RotateCopyEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.created.clear();
-        for id in &self.sources {
-            match ctx.entities().get(*id) {
-                Some(e) => {
-                    let copy = e.rotated(self.center, self.angle);
-                    self.created.push(ctx.add_entity(copy));
-                }
-                None => {
-                    // ここまでに作った複製を取り除いてから Err を返す（all-or-nothing）。
-                    for cid in self.created.drain(..).rev() {
-                        let _ = ctx.remove_entity(cid);
-                    }
-                    return Err(CadError::EntityNotFound);
-                }
-            }
-        }
-        Ok(())
+        let copies = copies_of(ctx, &self.sources, |e| e.rotated(self.center, self.angle))?;
+        self.created.add_all(ctx, copies)
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 作成と逆順に取り除く。
-        for id in self.created.drain(..).rev() {
-            ctx.remove_entity(id)?;
-        }
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -333,8 +312,8 @@ pub struct ScaleCopyEntities {
     sources: Vec<EntityId>,
     center: Point2,
     factor: f64,
-    /// 適用時に作られた要素の ID。
-    created: Vec<EntityId>,
+    /// 作った複製。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl ScaleCopyEntities {
@@ -346,45 +325,25 @@ impl ScaleCopyEntities {
             sources,
             center,
             factor,
-            created: Vec::new(),
+            created: Created::new(),
         }
     }
 
     /// 適用後に作られた要素の ID。適用前は空。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        &self.created
+        self.created.ids()
     }
 }
 
 impl Command for ScaleCopyEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.created.clear();
-        for id in &self.sources {
-            match ctx.entities().get(*id) {
-                Some(e) => {
-                    let copy = e.scaled(self.center, self.factor);
-                    self.created.push(ctx.add_entity(copy));
-                }
-                None => {
-                    // ここまでに作った複製を取り除いてから Err を返す（all-or-nothing）。
-                    for cid in self.created.drain(..).rev() {
-                        let _ = ctx.remove_entity(cid);
-                    }
-                    return Err(CadError::EntityNotFound);
-                }
-            }
-        }
-        Ok(())
+        let copies = copies_of(ctx, &self.sources, |e| e.scaled(self.center, self.factor))?;
+        self.created.add_all(ctx, copies)
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 作成と逆順に取り除く。
-        for id in self.created.drain(..).rev() {
-            ctx.remove_entity(id)?;
-        }
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -460,8 +419,8 @@ pub struct MirrorCopyEntities {
     name: &'static str,
     sources: Vec<EntityId>,
     axis: Line,
-    /// 適用時に作られた要素の ID。
-    created: Vec<EntityId>,
+    /// 作った複製。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl MirrorCopyEntities {
@@ -472,45 +431,25 @@ impl MirrorCopyEntities {
             name,
             sources,
             axis,
-            created: Vec::new(),
+            created: Created::new(),
         }
     }
 
     /// 適用後に作られた要素の ID。適用前は空。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        &self.created
+        self.created.ids()
     }
 }
 
 impl Command for MirrorCopyEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.created.clear();
-        for id in &self.sources {
-            match ctx.entities().get(*id) {
-                Some(e) => {
-                    let copy = e.mirrored(&self.axis);
-                    self.created.push(ctx.add_entity(copy));
-                }
-                None => {
-                    // ここまでに作った複製を取り除いてから Err を返す（all-or-nothing）。
-                    for cid in self.created.drain(..).rev() {
-                        let _ = ctx.remove_entity(cid);
-                    }
-                    return Err(CadError::EntityNotFound);
-                }
-            }
-        }
-        Ok(())
+        let copies = copies_of(ctx, &self.sources, |e| e.mirrored(&self.axis))?;
+        self.created.add_all(ctx, copies)
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 作成と逆順に取り除く。
-        for id in self.created.drain(..).rev() {
-            ctx.remove_entity(id)?;
-        }
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -711,12 +650,12 @@ mod tests {
         cmd.undo(&mut ctx).unwrap();
         assert_eq!(ctx.entities().len(), 1);
 
-        // Redo: 再度 execute しても新しい複製が作られること。
+        // Redo: 初回と同じ ID で作り直されること。後のコマンドが ID で指しているので、
+        // 変わると後のコマンドの Redo が失敗する（Issue #92）。
         cmd.execute(&mut ctx).unwrap();
         assert_eq!(ctx.entities().len(), 2);
         assert!(ctx.entities().contains(cmd.created()[0]));
-        // スロットは再利用しない方針なので、新しい ID は前回のものとは異なる。
-        assert_ne!(cmd.created()[0], first_created);
+        assert_eq!(cmd.created()[0], first_created);
     }
 
     #[test]
@@ -880,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn rotate_copy_redo_after_undo_creates_again() {
+    fn rotate_copy_redo_after_undo_creates_again_with_the_same_id() {
         let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
         let a = entities.insert(line_entity(1.0));
         let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
@@ -895,7 +834,7 @@ mod tests {
         cmd.execute(&mut ctx).unwrap();
         assert_eq!(ctx.entities().len(), 2);
         assert!(ctx.entities().contains(cmd.created()[0]));
-        assert_ne!(cmd.created()[0], first_created);
+        assert_eq!(cmd.created()[0], first_created);
     }
 
     #[test]
@@ -1060,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn scale_copy_redo_after_undo_creates_again() {
+    fn scale_copy_redo_after_undo_creates_again_with_the_same_id() {
         let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
         let a = entities.insert(line_entity(2.0));
         let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
@@ -1075,7 +1014,7 @@ mod tests {
         cmd.execute(&mut ctx).unwrap();
         assert_eq!(ctx.entities().len(), 2);
         assert!(ctx.entities().contains(cmd.created()[0]));
-        assert_ne!(cmd.created()[0], first_created);
+        assert_eq!(cmd.created()[0], first_created);
     }
 
     #[test]
@@ -1238,7 +1177,7 @@ mod tests {
     }
 
     #[test]
-    fn mirror_copy_redo_after_undo_creates_again() {
+    fn mirror_copy_redo_after_undo_creates_again_with_the_same_id() {
         let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
         let a = entities.insert(line_entity(1.0));
         let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
@@ -1253,7 +1192,7 @@ mod tests {
         cmd.execute(&mut ctx).unwrap();
         assert_eq!(ctx.entities().len(), 2);
         assert!(ctx.entities().contains(cmd.created()[0]));
-        assert_ne!(cmd.created()[0], first_created);
+        assert_eq!(cmd.created()[0], first_created);
     }
 
     #[test]

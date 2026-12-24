@@ -355,13 +355,11 @@ pub(super) mod tests {
         assert_eq!(s.doc.entities().len(), 7);
         assert_eq!(s.doc.history().undo_name(), Some("ADD"));
 
-        // redo で ID は振り直されるので、一覧から取り直して形を確かめる。
-        let list = ok(&mut s, "list_entities", json!({}));
-        let ids: Vec<String> = list["entities"]
+        let ids: Vec<String> = r["ids"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| e["id"].as_str().unwrap().to_owned())
+            .map(|id| id.as_str().unwrap().to_owned())
             .collect();
         let circle = geometry_of(&mut s, &ids[1]);
         assert_eq!(circle["radius"], 10.0, "式の文字列");

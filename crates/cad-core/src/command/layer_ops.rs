@@ -1,6 +1,6 @@
 //! レイヤ操作のコマンド（追加・属性変更・改名・現在レイヤ切替・削除・移動）。
 
-use super::{Command, EditCtx};
+use super::{Command, Created, EditCtx};
 use crate::entity::{Entity, EntityId};
 use crate::error::{CadError, Result};
 use crate::layer::{AciColor, Layer, LayerId, LineType};
@@ -10,8 +10,8 @@ use crate::layer::{AciColor, Layer, LayerId, LineType};
 pub struct AddLayer {
     name: String,
     color: AciColor,
-    /// 適用後に割り当てられた ID。適用前は `None`。
-    created: Option<LayerId>,
+    /// 作ったレイヤ。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Layer>,
 }
 
 impl AddLayer {
@@ -21,30 +21,26 @@ impl AddLayer {
         Self {
             name: name.into(),
             color,
-            created: None,
+            created: Created::new(),
         }
     }
 
     /// 適用後に割り当てられた ID。適用前は `None`。
     #[must_use]
     pub fn created(&self) -> Option<LayerId> {
-        self.created
+        self.created.first()
     }
 }
 
 impl Command for AddLayer {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
         let layer = Layer::new(self.name.clone(), self.color);
-        self.created = Some(ctx.add_layer(layer));
+        self.created.add(ctx, layer)?;
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        if let Some(id) = self.created.take() {
-            ctx.remove_layer(id)?;
-        }
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -430,18 +426,45 @@ mod tests {
         assert!(cmd.created().is_none());
     }
 
+    /// Redo で同じ `LayerId` になること（Issue #92）。
+    ///
+    /// 変わると、このレイヤを指す後のコマンドの Redo が失敗し、このレイヤに描いた図形が
+    /// 存在しないレイヤに付いたまま戻る。
     #[test]
-    fn add_layer_redo_after_undo_recreates() {
+    fn add_layer_redo_after_undo_recreates_with_the_same_id() {
+        let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
+        let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
+
+        let mut cmd = AddLayer::new("WALL", AciColor::RED);
+        cmd.execute(&mut ctx).unwrap();
+        let first = cmd.created();
+        cmd.undo(&mut ctx).unwrap();
+        cmd.execute(&mut ctx).unwrap();
+
+        assert_eq!(cmd.created(), first);
+        let id = cmd.created().expect("Redo 後も Some のはず");
+        assert_eq!(ctx.layers().get(id).unwrap().name, "WALL");
+        assert_eq!(ctx.layers().by_name("WALL"), Some(id));
+    }
+
+    /// Redo の直前に同じ名前のレイヤがあれば、何も変えずに失敗すること。
+    #[test]
+    fn add_layer_redo_is_refused_when_the_name_is_taken() {
         let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
         let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
 
         let mut cmd = AddLayer::new("WALL", AciColor::RED);
         cmd.execute(&mut ctx).unwrap();
         cmd.undo(&mut ctx).unwrap();
-        cmd.execute(&mut ctx).unwrap();
+        let other = ctx.add_layer(Layer::new("WALL", AciColor::WHITE));
 
-        let id = cmd.created().expect("Redo 後も Some のはず");
-        assert_eq!(ctx.layers().get(id).unwrap().name, "WALL");
+        assert!(matches!(
+            cmd.execute(&mut ctx),
+            Err(CadError::NotEditable(_))
+        ));
+        assert!(cmd.created().is_none());
+        assert_eq!(ctx.layers().len(), 2, "レイヤ 0 と、先にあった WALL だけ");
+        assert_eq!(ctx.layers().by_name("WALL"), Some(other));
     }
 
     // ---- SetLayerProperties --------------------------------------------

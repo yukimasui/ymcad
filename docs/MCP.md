@@ -73,23 +73,19 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | 結果 | 成功は `structuredContent`（オブジェクト）と、同じ JSON の text の両方で返します |
 | 図面の変更 | 図面を変える道具は、**1 回の呼び出しで Undo 1 回ぶん**（`undo` の 1 回 = 呼び出し 1 回）。**1 つでも不正な値があれば何も変えません**（一部だけ処理しない） |
 | 編集できない図形 | **非表示・ロック中のレイヤの図形**を対象にすると、呼び出しごと拒みます（アプリでも選べない図形なので）。置く・移す先のレイヤも同じ。`update_layer` で表示する・ロックを外してから |
-| 新しい図形の ID | `add_entities` は `ids`、複製（`copy` / `keep_original`）は `created` に、入力と同じ順で返します。**`undo` の後に `redo` すると、作り直された図形の ID は変わります**（取り消してやり直した図形は新しく作られるため。消した図形を `undo` で戻すと同じ ID です）。下の「redo で ID が変わることの影響」も読んでください |
-| インスタンスの ID | `insert_component` の `id` と `define_component` の `instance` は、**`undo` → `redo` でも同じ ID** です（この 2 つの道具の中で ID を保っています） |
+| 新しい図形の ID | `add_entities` は `ids`、複製（`copy` / `keep_original`）は `created` に、入力と同じ順で返します。インスタンスは `insert_component` の `id` と `define_component` の `instance` です |
+| `undo` / `redo` と ID | **`undo` で戻した図形も、`redo` で作り直した図形も、前と同じ ID です。** 下の「undo / redo と ID」も読んでください |
 
-### redo で ID が変わることの影響（Issue #92）
+### undo / redo と ID
 
-cad-core の `AddEntities`（`add_entities` と複製）と `AddLayer`（`add_layer`）は、やり直しのたびに新しい ID を振ります
-（アプリでも同じ。[Issue #92](https://github.com/yukimasui/ymcad/issues/92) で直す予定）。そのため、**作った図形・レイヤを
-後の呼び出しが使っていると、`redo{steps: 2}` のようなまとめてのやり直しが壊れます**。
+- 作った図形・レイヤを後の呼び出しが使っていても、`undo{steps: 2}` → `redo{steps: 2}` のようにまとめて行き来できます
+  （`add_entities` → `move_entities`、`add_layer` → そのレイヤに `add_entities`、`add_entities` → `define_component{from_ids}` など）。
+  `redo` した後に ID を取り直す必要はありません
+- `undo` で消えた図形の ID は、`redo` するまで使えません。`redo` せずに別の変更をすると、やり直しの履歴が消えてもう戻りません
+  （そこで作った図形には新しい ID が付き、前の ID が別の図形を指すことはありません）
 
-- **後の呼び出しのやり直しが失敗する**: `add_entities` → その ID で `move_entities` → `undo{steps:2}` → `redo{steps:2}` は、
-  2 回目のやり直しが「エンティティが見つかりません」で失敗します。失敗した操作はやり直しの列から消え、もう戻せません
-- **図形が黙って存在しないレイヤに付く**: `add_layer` → そのレイヤに `add_entities` → `undo{steps:2}` → `redo{steps:2}` は、
-  失敗を返さずに図形の `layer` が `null` になります（どの道具からも変えられず、保存するとレイヤ 0 として書かれます）
-
-避け方: 作ってすぐ後の操作を取り消したいときは、`undo` / `redo` をまたがず、消して作り直す（`delete_entities` →
-`add_entities`）か、`undo` の後は `redo` せずに呼び直してください。`redo` した後は `list_entities` / `list_layers` で
-ID とレイヤを取り直してください。`insert_component` / `define_component` で置いたインスタンスはこの影響を受けません。
+以前は、作った図形・レイヤの ID が `redo` のたびに変わり、後の呼び出しのやり直しが失敗したり、図形の `layer` が
+`null` になったりしていました（[Issue #92](https://github.com/yukimasui/ymcad/issues/92)、ADR-0051 で直しました）。
 
 ## 道具
 

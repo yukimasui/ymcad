@@ -22,6 +22,7 @@ mod hint;
 mod hint_actions;
 mod hover;
 mod properties;
+mod redo_ids;
 mod rename;
 mod replaced_caches;
 mod select_all;
