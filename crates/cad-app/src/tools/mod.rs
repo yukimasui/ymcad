@@ -286,6 +286,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 途中でやめる（`Esc`）ときに図面へ残す分と、残したことの案内。既定は `None`（残すものが無い）。
+    ///
+    /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
+    /// 引くたびに図面へ入る LINE は、やめても引いた分が残っているので要らない。
+    fn keep_on_cancel(&self, _ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
+        None
+    }
+
     /// グリップ編集（Issue #30、ADR-0045）のツールなら自身。既定は `None`。
     ///
     /// `Session` はこれで、グリップ編集だけの扱い（取り消しても選択を残す・空の Enter と `U` で

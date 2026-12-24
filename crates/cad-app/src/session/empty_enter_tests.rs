@@ -1,4 +1,5 @@
 //! コマンドの途中の空の `Enter`（右クリックも同じ。ADR-0052）が、描きかけを黙って捨てないこと（Issue #140）。
+//! 同じ段階を全部通して、`Esc` で残るものも見る。
 //!
 //! 終えるか続けるかは `Session` が 1 か所で決める（`steps::finish_by_enter`）。全部のコマンドの全部の段階で
 //! 確かめるので、ツールを足したときに台本（`step_back_tests::scripts`）を足せば、ここにも入る。
@@ -71,6 +72,43 @@ fn an_empty_enter_never_drops_anything_silently() {
             );
         }
     }
+}
+
+/// `Esc` は、どのコマンドのどの段階でも図面を変えずに終える。**POLYLINE だけは、引いた区間を `Enter` で
+/// 終えたときと同じ形で残す**（LINE は引くたびに図面に入っているので、もともと残る）。
+#[test]
+fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
+    let shapes = |doc: &Document| -> Vec<Geometry> {
+        let entities = doc.entities().iter();
+        entities.map(|(_, e)| e.geom.clone()).collect()
+    };
+    let mut kept = 0;
+    for ((name, prompt), places) in stages() {
+        for script in places {
+            let what = format!("{name} {prompt:?} {script:?}");
+            let (mut s, mut doc) = replay(&script);
+            let before = shapes(&doc);
+            s.handle_submission(Submission::Cancel, &mut doc);
+            assert_eq!(s.active_command(), None, "{what}");
+            if name != "POLYLINE" {
+                assert_eq!(shapes(&doc), before, "{what}");
+                assert_eq!(last_line(&s), cancelled(), "{what}");
+                continue;
+            }
+            let (mut finished, mut expected) = replay(&script);
+            empty_enter(&mut finished, &mut expected);
+            assert_eq!(shapes(&doc), shapes(&expected), "{what}");
+            if shapes(&doc) == before {
+                assert_eq!(last_line(&s), cancelled(), "{what}");
+            } else {
+                assert!(last_line(&s)
+                    .1
+                    .ends_with("区間を残しました（Ctrl+Z で消せます）"));
+                kept += 1;
+            }
+        }
+    }
+    assert!(kept > 3, "前提: 区間を引いた段階がある（{kept}）");
 }
 
 /// 描きかけの途中では、終えずに要るものを頼む。状態は変わらず、続きを指せる。`Esc` では終わる。

@@ -472,7 +472,8 @@ enum NextSegment {
 
 /// 連結ポリライン。`Enter` で確定、`C` で閉じる。`A` / `L` で次の区間を円弧・線分に切り替える。
 ///
-/// LINE と違い、確定するまで 1 本も図面に入らない（全体で 1 要素になるため）。
+/// LINE と違い、確定するまで 1 本も図面に入らない（全体で 1 要素になるため）。途中の `Esc` では、
+/// 引いた区間までを確定する（[`Tool::keep_on_cancel`]）。
 ///
 /// 円弧は直前の区間になめらかにつなぐ。最初の区間には「直前の向き」が無いので、
 /// 途中の点を聞いて 3 点で決める（`S` でいつでもこの引き方にできる）。
@@ -555,14 +556,21 @@ impl Tool for PolylineTool {
             StepInput::Entity { .. } => {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
-            StepInput::Enter | StepInput::SelectionReady => {
-                let poly = Polyline::with_bulges(std::mem::take(&mut self.vertices), false);
-                if poly.is_degenerate() {
-                    return StepOutcome::Finish;
-                }
-                add_one_and_finish("POLYLINE", Geometry::Polyline(poly), ctx)
-            }
+            StepInput::Enter | StepInput::SelectionReady => match self.so_far() {
+                Some(poly) => add_one_and_finish("POLYLINE", Geometry::Polyline(poly), ctx),
+                None => StepOutcome::Finish,
+            },
         }
+    }
+
+    /// `Enter` で終えたときと同じ形を残す。全部消えると、引き直すしかない（LINE は 1 本ずつ残る）。
+    fn keep_on_cancel(&self, ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
+        let poly = self.so_far()?;
+        let note = format!(
+            "ここまでの {} 区間を残しました（Ctrl+Z で消せます）",
+            poly.segment_count()
+        );
+        Some((adding("POLYLINE", Geometry::Polyline(poly), ctx), note))
     }
 
     fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
@@ -585,6 +593,12 @@ impl PolylineTool {
         "真後ろへは円弧をつなげません。別の点か、S か L で引いてください";
     /// 面を囲めないときの案内。
     const TOO_FEW: &'static str = "閉じるには頂点が 3 つ以上必要です（円弧があれば 2 つ）";
+
+    /// ここまでに引いた、開いた形。まだ 1 区間も引いていなければ `None`。
+    fn so_far(&self) -> Option<Polyline> {
+        let poly = Polyline::with_bulges(self.vertices.clone(), false);
+        (!poly.is_degenerate()).then_some(poly)
+    }
 
     fn last_vertex(&self) -> Option<Point2> {
         self.vertices.last().map(|v| v.point)

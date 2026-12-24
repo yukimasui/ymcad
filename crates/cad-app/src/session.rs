@@ -522,7 +522,7 @@ impl Session {
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         match submission {
             Submission::None => {}
-            Submission::Cancel => self.cancel(),
+            Submission::Cancel => self.interrupt(doc),
             Submission::Empty => self.handle_empty_enter(doc),
             Submission::Text(text) => {
                 self.cmdline.push_line(LineKind::Input, format!("> {text}"));
@@ -551,7 +551,26 @@ impl Session {
         }
     }
 
-    /// `Esc`。実行中コマンドを中断し、選択を解除する。
+    /// 利用者が途中でやめた（`Esc`。ほかのコマンドを始めるボタンも同じ）。
+    ///
+    /// 描きかけのうち、もう形になっている分があれば図面に残してから（[`Tool::keep_on_cancel`]）、
+    /// [`Self::cancel`] する。
+    fn interrupt(&mut self, doc: &mut Document) {
+        let kept = self.tool.as_ref().and_then(|tool| {
+            let (cmd, note) = tool.keep_on_cancel(&self.ctx(doc))?;
+            Some((cmd, note, tool.name()))
+        });
+        if let Some((cmd, note, name)) = kept {
+            if self.apply(cmd, name, doc) {
+                self.cmdline.info(note);
+                // 残したので「取り消し」とは言わない。
+                self.end_tool();
+            }
+        }
+        self.cancel();
+    }
+
+    /// 実行中コマンドを中断し、選択を解除する。
     ///
     /// **グリップを掴んでいる間は、グリップだけを取り消して選択は残す**（Issue #30 ユーザー判断 3）。
     /// 選択の解除は次の `Esc`（何も実行していないときの `Esc`）。リボンやコマンド名で別のコマンドを
@@ -755,7 +774,7 @@ impl Session {
     /// - コマンドラインで打った名前 … `handle_submission` → `handle_text` → [`Self::start`]
     /// - リボン … ここ → [`Self::start`]（同じ先へ合流する）
     /// - パネルの「配置」 … [`Self::start_tool_directly`]（名前では作れない、対象の定義が
-    ///   決まったツールを渡す）。こちらは何も実行していなくても `cancel` する
+    ///   決まったツールを渡す）。こちらは何も実行していなくても `interrupt` する
     pub fn start_command_from_ui(&mut self, name: &str, doc: &mut Document) {
         if self.cmdline.is_composing() {
             self.cmdline
@@ -775,7 +794,7 @@ impl Session {
             return;
         }
         if busy {
-            self.cancel();
+            self.interrupt(doc);
         } else {
             self.cmdline.clear_input();
         }
@@ -797,7 +816,7 @@ impl Session {
     /// パネルのボタンから、名前を打たせずにコマンドを始めるために使う。
     /// コマンドラインから起動したときと同じ経路（`begin_tool`）を通す。
     pub fn start_tool_directly(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
-        self.cancel();
+        self.interrupt(doc);
         self.begin_tool(tool, doc);
     }
 

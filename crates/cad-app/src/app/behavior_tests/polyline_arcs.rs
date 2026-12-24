@@ -11,8 +11,13 @@ use cad_core::{Entity, EntityId, Geometry, LayerId};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::basic_keys::ctrl_z;
 use super::file_dialog::lines_of;
-use super::{app, click, frame, hover, key_with, press, settle, type_text, CadApp, LineKind, P1};
+use super::redo_ids::run;
+use super::{
+    app, click, frame, hover, key_with, press, press_ribbon, settle, type_text, CadApp, LineKind,
+    P1,
+};
 use crate::grips::Handle;
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -201,6 +206,59 @@ fn the_panel_shows_the_length_along_the_arc() {
         h.query_by_label(&format!("{length:.4}")).is_some(),
         "{length:.4} が出る"
     );
+}
+
+/// 途中の `Esc` は、ここまでに引いた区間を 1 本のポリラインとして残す（Issue #140）。`Ctrl+Z` 1 回で消える。
+/// リボンでほかのコマンドを始めたときも同じ。始点だけなら、残すものが無い。
+#[test]
+fn escape_midway_keeps_the_segments_drawn_so_far() {
+    let started = |points: &[Point2]| {
+        let mut h = app();
+        hover(&mut h, P1);
+        run(&mut h, "PL");
+        for at in points {
+            click_at(&mut h, *at);
+        }
+        h
+    };
+    let only = |h: &Harness<'_, CadApp>| {
+        let ids: Vec<EntityId> = h.state().doc.entities().ids().collect();
+        assert_eq!(ids.len(), 1, "1 本だけ");
+        polyline(h, ids[0])
+    };
+    let told = |h: &Harness<'_, CadApp>| lines_of(h, LineKind::Info).pop().expect("案内");
+
+    let mut h = started(&[p(100.0, 100.0), p(200.0, 100.0), p(200.0, 180.0)]);
+    run(&mut h, "A");
+    click_at(&mut h, p(120.0, 200.0));
+    // 4 つ目の区間は、円弧の途中の点を指しただけ。
+    run(&mut h, "S");
+    click_at(&mut h, p(80.0, 160.0));
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().session.active_command(), None);
+    assert_eq!(
+        told(&h),
+        "ここまでの 3 区間を残しました（Ctrl+Z で消せます）"
+    );
+    let kept = only(&h);
+    assert!(!kept.closed && kept.vertices.len() == 4, "{kept:?}");
+    assert!(kept.vertices[2].bulge != 0.0, "円弧のまま: {kept:?}");
+    ctrl_z(&mut h);
+    assert!(h.state().doc.entities().is_empty(), "1 回で消える");
+
+    let mut h = started(&[p(100.0, 100.0), p(200.0, 100.0)]);
+    press_ribbon(&mut h, "LINE");
+    assert_eq!(h.state().session.active_command(), Some("LINE"));
+    assert_eq!(only(&h).vertices.len(), 2);
+    assert_eq!(
+        told(&h),
+        "ここまでの 1 区間を残しました（Ctrl+Z で消せます）"
+    );
+
+    let mut h = started(&[p(100.0, 100.0)]);
+    press(&mut h, egui::Key::Escape);
+    assert!(h.state().doc.entities().is_empty());
+    assert_eq!(told(&h), "*取り消し*");
 }
 
 /// 円弧を引いている間のラバーバンドは、弦ではなく弧の形で画面に出る。直交（F8）を効かせて
