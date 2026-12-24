@@ -115,7 +115,8 @@ fn assert_attached_is_clear(h: &Harness<'_, CadApp>, cursor: egui::Pos2, what: &
 /// どのフレームでも入力欄の矩形が 1px も変わらない。**
 ///
 /// 候補を入力欄と同じ `Area` に入れていると、候補の高さと幅のぶん `Area` が大きくなり、
-/// 次のフレームで置き直されて入力欄が上・左へ跳ねる（直す前の実測で最大 212px）。
+/// 次のフレームで置き直されて入力欄が上・左へ跳ねる（直す前の実測で最大 212px。
+/// 日本語フォントがあると一覧の幅が広く、画面の中央で `S` を打っても左へ 660px 跳ねた）。
 #[test]
 fn input_box_never_moves_while_candidates_come_and_go() {
     let mut h = app_with_dynamic(true);

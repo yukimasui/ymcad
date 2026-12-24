@@ -133,13 +133,13 @@ fn place_axis(anchor: f32, extent: f32, lo: f32, hi: f32) -> f32 {
     } else {
         anchor - CURSOR_OFFSET_PX - extent
     };
-    // 順番が大事。先に右下端で抑え、最後に左上端で抑えると、
-    // 領域より大きいときに左上が優先される。
-    start.min(hi - extent).max(lo)
+    fit_into(start, extent, lo, hi)
 }
 
 /// `start` から長さ `extent` の区間を `lo..hi` に収まるよう寄せる（入らなければ `lo` 側）。
 fn fit_into(start: f32, extent: f32, lo: f32, hi: f32) -> f32 {
+    // 順番が大事。先に右下端で抑え、最後に左上端で抑えると、
+    // 領域より大きいときに左上が優先される。
     start.min(hi - extent).max(lo)
 }
 
