@@ -305,7 +305,7 @@ fn a_change_right_after_saving_starts_a_new_one() {
 }
 
 /// 1 万図形・1000 レイヤでも、操作を止めるのは写しを作る間だけで、1 フレーム（16ms）に収まる。
-/// ディスクの仕事は別のスレッド。
+/// `.ymc` にするのとディスクの仕事は別のスレッド。
 #[test]
 fn taking_a_snapshot_of_a_large_drawing_fits_in_a_frame() {
     let mut doc = Document::new();
