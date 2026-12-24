@@ -14,10 +14,7 @@
 //! 扱う値はすべて画面上の論理 px。
 
 use super::command_help;
-use super::dynamic::{Bounds, Point, Size, CURSOR_OFFSET_PX};
-
-/// 入力欄の枠とヒントの間のすき間 [px]。
-pub const GAP_PX: f32 = 6.0;
+use super::dynamic::{cursor_zone, far_sides, Bounds, Point, Size};
 
 /// ヒントの中身。
 ///
@@ -72,11 +69,12 @@ pub fn allowed(s: Situation) -> bool {
 /// ヒントの左上の位置を決める。どこにも入らなければ `None`（出さない）。
 ///
 /// - `input_box` … 入力欄の枠（カーソル横の `Area`）の、このフレームの矩形
+/// - `attached` … 枠に付属する表示（コマンド候補とエラー）の、このフレームの矩形。無ければ `None`
 /// - `cursor` … 枠の基準にしたカーソル位置
 /// - `size` … ヒントの大きさ
 /// - `bounds` … 収める領域（キャンバス）
 ///
-/// 置き方:
+/// 置き方（「枠」は、付属の表示が出ていれば**それと合わせた矩形**。Issue #93）:
 ///
 /// 1. **縦方向で、カーソルから遠い側。** 枠がカーソルの下にあれば枠の下、上にあれば枠の上。
 ///    左端は枠にそろえ、領域からはみ出すぶんだけ横へ寄せる
@@ -84,82 +82,32 @@ pub fn allowed(s: Situation) -> bool {
 ///    左にあれば枠の左。上端は枠にそろえ、はみ出すぶんだけ縦へ寄せる
 /// 3. どちらも入らなければ出さない
 ///
-/// どの置き方でも、**領域の内側**にあり、**枠にもカーソルの周り**（カーソルから
-/// [`CURSOR_OFFSET_PX`] 以内。スナップマーカーと十字の範囲）**にも重ならない**ときだけ採る。
+/// どの置き方でも、**領域の内側**にあり、**入力欄の枠・付属の表示・カーソルの周り**
+/// （[`cursor_zone`]）**のどれにも重ならない**ときだけ採る。
 #[must_use]
-pub fn place_hint(input_box: Bounds, cursor: Point, size: Size, bounds: Bounds) -> Option<Point> {
-    let below = center_y(input_box) >= cursor.y;
-    let right = center_x(input_box) >= cursor.x;
-
-    let vertical = Point {
-        x: fit_into(input_box.left, size.w, bounds.left, bounds.right),
-        y: if below {
-            input_box.bottom + GAP_PX
-        } else {
-            input_box.top - GAP_PX - size.h
-        },
-    };
-    let horizontal = Point {
-        x: if right {
-            input_box.right + GAP_PX
-        } else {
-            input_box.left - GAP_PX - size.w
-        },
-        y: fit_into(input_box.top, size.h, bounds.top, bounds.bottom),
-    };
-
-    let cursor_zone = Bounds {
-        left: cursor.x - CURSOR_OFFSET_PX,
-        top: cursor.y - CURSOR_OFFSET_PX,
-        right: cursor.x + CURSOR_OFFSET_PX,
-        bottom: cursor.y + CURSOR_OFFSET_PX,
-    };
-    [vertical, horizontal].into_iter().find(|p| {
-        let r = rect_at(*p, size);
-        contains(bounds, r) && !overlaps(r, input_box) && !overlaps(r, cursor_zone)
-    })
-}
-
-/// `start` から長さ `extent` の区間を `lo..hi` に収まるよう寄せる（入らなければ `lo` 側）。
-/// 入りきらないかどうかは呼び出し側の [`contains`] で判定する。
-fn fit_into(start: f32, extent: f32, lo: f32, hi: f32) -> f32 {
-    start.min(hi - extent).max(lo)
-}
-
-fn center_x(r: Bounds) -> f32 {
-    (r.left + r.right) / 2.0
-}
-
-fn center_y(r: Bounds) -> f32 {
-    (r.top + r.bottom) / 2.0
-}
-
-fn rect_at(p: Point, size: Size) -> Bounds {
-    Bounds {
-        left: p.x,
-        top: p.y,
-        right: p.x + size.w,
-        bottom: p.y + size.h,
-    }
-}
-
-/// `inner` が `outer` の内側にあるか（辺が重なるのは内側に数える）。
-fn contains(outer: Bounds, inner: Bounds) -> bool {
-    inner.left >= outer.left
-        && inner.top >= outer.top
-        && inner.right <= outer.right
-        && inner.bottom <= outer.bottom
-}
-
-/// 2 つの矩形が重なるか（辺が接するだけなら重ならない）。
-fn overlaps(a: Bounds, b: Bounds) -> bool {
-    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+pub fn place_hint(
+    input_box: Bounds,
+    attached: Option<Bounds>,
+    cursor: Point,
+    size: Size,
+    bounds: Bounds,
+) -> Option<Point> {
+    let block = attached.map_or(input_box, |a| input_box.union(a));
+    far_sides(block, input_box, cursor, size, bounds)
+        .into_iter()
+        .find(|p| {
+            let r = Bounds::at(*p, size);
+            bounds.contains(r)
+                && !r.overlaps(input_box)
+                && !attached.is_some_and(|a| r.overlaps(a))
+                && !r.overlaps(cursor_zone(cursor))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmdline::dynamic;
+    use crate::cmdline::dynamic::{self, CURSOR_OFFSET_PX, GAP_PX};
 
     const CANVAS: Bounds = Bounds {
         left: 0.0,
@@ -167,7 +115,7 @@ mod tests {
         right: 1000.0,
         bottom: 700.0,
     };
-    /// 入力欄の枠の大きさ（候補が出ているくらい）。
+    /// 入力欄の枠の大きさ（長いプロンプトが折り返しているくらい）。
     const BOX: Size = Size { w: 300.0, h: 120.0 };
     /// ヒントの大きさ。
     const HINT: Size = Size { w: 280.0, h: 50.0 };
@@ -178,19 +126,16 @@ mod tests {
 
     /// 動的入力と同じ置き方で枠を置き、その矩形を返す。
     fn box_at(cursor: Point, size: Size) -> Bounds {
-        rect_at(dynamic::place(cursor, size, CANVAS), size)
+        Bounds::at(dynamic::place(cursor, size, CANVAS), size)
     }
 
     fn assert_clear(hint: Bounds, input_box: Bounds, cursor: Point, what: &str) {
-        assert!(contains(CANVAS, hint), "{what}: キャンバスの内側 {hint:?}");
-        assert!(!overlaps(hint, input_box), "{what}: 枠に重ならない");
-        let zone = Bounds {
-            left: cursor.x - CURSOR_OFFSET_PX,
-            top: cursor.y - CURSOR_OFFSET_PX,
-            right: cursor.x + CURSOR_OFFSET_PX,
-            bottom: cursor.y + CURSOR_OFFSET_PX,
-        };
-        assert!(!overlaps(hint, zone), "{what}: カーソルの周りに重ならない");
+        assert!(CANVAS.contains(hint), "{what}: キャンバスの内側 {hint:?}");
+        assert!(!hint.overlaps(input_box), "{what}: 枠に重ならない");
+        assert!(
+            !hint.overlaps(cursor_zone(cursor)),
+            "{what}: カーソルの周りに重ならない"
+        );
     }
 
     /// ふだん（枠がカーソルの右下）は枠の下に、左端をそろえて出す。
@@ -198,7 +143,7 @@ mod tests {
     fn below_the_box_normally() {
         let cursor = pt(300.0, 200.0);
         let b = box_at(cursor, BOX);
-        let p = place_hint(b, cursor, HINT, CANVAS).expect("入る");
+        let p = place_hint(b, None, cursor, HINT, CANVAS).expect("入る");
         assert_eq!(p, pt(b.left, b.bottom + GAP_PX));
     }
 
@@ -208,7 +153,7 @@ mod tests {
         let cursor = pt(300.0, 650.0);
         let b = box_at(cursor, BOX);
         assert!(b.bottom < cursor.y, "前提: 枠はカーソルの上");
-        let p = place_hint(b, cursor, HINT, CANVAS).expect("入る");
+        let p = place_hint(b, None, cursor, HINT, CANVAS).expect("入る");
         assert_eq!(p, pt(b.left, b.top - GAP_PX - HINT.h));
     }
 
@@ -219,7 +164,7 @@ mod tests {
         let cursor = pt(300.0, 700.0 - BOX.h - CURSOR_OFFSET_PX - 10.0);
         let b = box_at(cursor, BOX);
         assert!(b.top > cursor.y, "前提: 枠はカーソルの下");
-        let p = place_hint(b, cursor, HINT, CANVAS).expect("入る");
+        let p = place_hint(b, None, cursor, HINT, CANVAS).expect("入る");
         assert_eq!(p.x, b.right + GAP_PX, "枠の右");
         assert_eq!(p.y, b.top, "上端は枠にそろえる");
     }
@@ -230,7 +175,7 @@ mod tests {
         let cursor = pt(950.0, 700.0 - BOX.h - CURSOR_OFFSET_PX - 10.0);
         let b = box_at(cursor, BOX);
         assert!(b.right < cursor.x, "前提: 枠はカーソルの左");
-        let p = place_hint(b, cursor, HINT, CANVAS).expect("入る");
+        let p = place_hint(b, None, cursor, HINT, CANVAS).expect("入る");
         assert_eq!(p.x, b.left - GAP_PX - HINT.w, "枠の左");
     }
 
@@ -240,7 +185,7 @@ mod tests {
         let wide = Size { w: 600.0, h: 50.0 };
         let cursor = pt(500.0, 200.0);
         let b = box_at(cursor, BOX);
-        let p = place_hint(b, cursor, wide, CANVAS).expect("入る");
+        let p = place_hint(b, None, cursor, wide, CANVAS).expect("入る");
         assert_eq!(p.x + wide.w, CANVAS.right, "右端に寄せる");
         assert_eq!(p.y, b.bottom + GAP_PX);
     }
@@ -254,7 +199,7 @@ mod tests {
             right: 400.0,
             bottom: CANVAS.bottom - GAP_PX - HINT.h,
         };
-        let p = place_hint(b, pt(80.0, 180.0), HINT, CANVAS).expect("入る");
+        let p = place_hint(b, None, pt(80.0, 180.0), HINT, CANVAS).expect("入る");
         assert_eq!(p.y + HINT.h, CANVAS.bottom);
     }
 
@@ -266,7 +211,10 @@ mod tests {
             h: 2000.0,
         };
         let cursor = pt(500.0, 300.0);
-        assert_eq!(place_hint(box_at(cursor, BOX), cursor, huge, CANVAS), None);
+        assert_eq!(
+            place_hint(box_at(cursor, BOX), None, cursor, huge, CANVAS),
+            None
+        );
 
         // キャンバスいっぱいに近い枠。上下にも左右にも余地が無い。
         let big_box = Bounds {
@@ -275,7 +223,7 @@ mod tests {
             right: 990.0,
             bottom: 690.0,
         };
-        assert_eq!(place_hint(big_box, pt(5.0, 35.0), HINT, CANVAS), None);
+        assert_eq!(place_hint(big_box, None, pt(5.0, 35.0), HINT, CANVAS), None);
     }
 
     /// キャンバスのどこにカーソルがあっても、出すなら必ず内側で、枠にもカーソルにも重ならない。
@@ -293,9 +241,9 @@ mod tests {
                 for bs in boxes {
                     let b = box_at(cursor, bs);
                     for hs in hints {
-                        if let Some(p) = place_hint(b, cursor, hs, CANVAS) {
+                        if let Some(p) = place_hint(b, None, cursor, hs, CANVAS) {
                             shown += 1;
-                            assert_clear(rect_at(p, hs), b, cursor, &format!("{x},{y}"));
+                            assert_clear(Bounds::at(p, hs), b, cursor, &format!("{x},{y}"));
                         }
                     }
                 }
@@ -304,6 +252,104 @@ mod tests {
             y += 20.0;
         }
         assert!(shown > 0, "前提: どこかでは出ている");
+    }
+
+    /// 付属の表示（候補の一覧）が枠の下に出ていれば、ヒントはさらにその下。
+    /// 上へ回り込んでいれば、枠の上の一覧のさらに上。
+    #[test]
+    fn beyond_the_attached_list_on_the_far_side() {
+        let list = Size { w: 420.0, h: 120.0 };
+        let small_box = Size { w: 300.0, h: 50.0 };
+
+        let cursor = pt(300.0, 200.0);
+        let b = box_at(cursor, small_box);
+        let a = Bounds::at(pt(b.left, b.bottom + GAP_PX), list);
+        let p = place_hint(b, Some(a), cursor, HINT, CANVAS).expect("入る");
+        assert_eq!(p, pt(b.left, a.bottom + GAP_PX), "一覧の下");
+
+        let cursor = pt(300.0, 650.0);
+        let b = box_at(cursor, small_box);
+        assert!(b.bottom < cursor.y, "前提: 枠はカーソルの上");
+        let a = Bounds::at(pt(b.left, b.top - GAP_PX - list.h), list);
+        let p = place_hint(b, Some(a), cursor, HINT, CANVAS).expect("入る");
+        assert_eq!(p, pt(b.left, a.top - GAP_PX - HINT.h), "一覧の上");
+    }
+
+    /// 付属の表示がカーソルを挟んだ反対側（カーソルの上）にあっても、ヒントは枠の下。
+    /// 枠と一覧を合わせた矩形の中央はカーソルより上に来るので、それで側を決めると、
+    /// カーソルの上（一覧のさらに上）へ回ってしまう。
+    #[test]
+    fn the_side_is_decided_by_the_input_box_not_by_the_union() {
+        let cursor = pt(300.0, 400.0);
+        let b = box_at(cursor, Size { w: 300.0, h: 50.0 });
+        let list = Size { w: 420.0, h: 200.0 };
+        let a = Bounds::at(pt(b.left, cursor.y - CURSOR_OFFSET_PX - list.h), list);
+        assert!(b.union(a).center().y < cursor.y, "前提: 合わせた中央は上");
+        let p = place_hint(b, Some(a), cursor, HINT, CANVAS).expect("入る");
+        assert_eq!(p, pt(b.left, b.bottom + GAP_PX));
+    }
+
+    /// 付属の表示が枠の右にあって下にも入らなければ、一覧のさらに右。そこにも入らなければ出さない。
+    #[test]
+    fn beside_the_attached_list_or_nowhere() {
+        let cursor = pt(100.0, 700.0 - 50.0 - CURSOR_OFFSET_PX - 10.0);
+        let b = box_at(cursor, Size { w: 300.0, h: 50.0 });
+        assert!(b.top > cursor.y, "前提: 枠はカーソルの下");
+        let list = |w| {
+            let size = Size { w, h: 120.0 };
+            Bounds::at(pt(b.right + GAP_PX, CANVAS.bottom - size.h), size)
+        };
+
+        let a = list(200.0);
+        let p = place_hint(b, Some(a), cursor, HINT, CANVAS).expect("入る");
+        assert_eq!(p, pt(a.right + GAP_PX, a.top), "一覧の右");
+
+        assert_eq!(
+            place_hint(b, Some(list(420.0)), cursor, HINT, CANVAS),
+            None,
+            "一覧の右に余地が無ければ出さない"
+        );
+    }
+
+    /// 枠・付属の表示・ヒントを実際と同じ順（枠 → 付属の表示 → ヒント）で置くと、キャンバスの
+    /// どこにカーソルがあっても、出したヒントは 3 つ（枠・付属の表示・カーソル）のどれにも重ならない。
+    #[test]
+    fn never_overlaps_the_attached_list_anywhere() {
+        let boxes = [Size { w: 301.0, h: 52.0 }, Size { w: 480.0, h: 90.0 }];
+        let lists = [
+            Size { w: 500.0, h: 121.0 },
+            Size { w: 420.0, h: 60.0 },
+            Size { w: 200.0, h: 25.0 },
+        ];
+        let hints = [HINT, Size { w: 380.0, h: 80.0 }];
+        let (mut shown, mut hidden) = (0, 0);
+        let mut y = CANVAS.top;
+        while y <= CANVAS.bottom {
+            let mut x = CANVAS.left;
+            while x <= CANVAS.right {
+                let cursor = pt(x, y);
+                for bs in boxes {
+                    let b = box_at(cursor, bs);
+                    for ls in lists {
+                        let a = Bounds::at(dynamic::place_attached(b, cursor, ls, CANVAS), ls);
+                        for hs in hints {
+                            let Some(p) = place_hint(b, Some(a), cursor, hs, CANVAS) else {
+                                hidden += 1;
+                                continue;
+                            };
+                            shown += 1;
+                            let r = Bounds::at(p, hs);
+                            let what = format!("{x},{y} 一覧 {a:?}");
+                            assert_clear(r, b, cursor, &what);
+                            assert!(!r.overlaps(a), "{what}: 付属の表示に重ならない {r:?}");
+                        }
+                    }
+                }
+                x += 20.0;
+            }
+            y += 20.0;
+        }
+        assert!(shown > 0 && hidden > 0, "前提: 出る所も出ない所もある");
     }
 
     #[test]

@@ -61,12 +61,24 @@ const DIM_FIELD_WIDTH: f32 = 110.0;
 const LOCK_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
 /// 錠前を描く正方形の一辺 [px]。形は 16 単位の格子で定義し、この大きさへ拡大縮小する。
 const LOCK_SIZE: f32 = 16.0;
-/// ヒント（Issue #27）の `Area` の ID。入力欄の `Area` とは別にする（ADR-0048）。
-const HINT_AREA_ID: &str = "ymcad_dyn_hint";
-/// ヒントの大きさを測るための、見えない `Area` の ID（ADR-0048 決定 3）。
-const HINT_MEASURE_AREA_ID: &str = "ymcad_dyn_hint_measure";
-/// ヒントの最大幅 [px]。長い説明はここで折り返す。
-const HINT_MAX_WIDTH: f32 = 380.0;
+/// コマンド候補とエラーの行（入力欄の枠に付属する表示）の `Area`。入力欄の `Area` とは別にする
+/// （ADR-0053）。
+///
+/// 入力欄の枠より後ろに描く。ふだんは重ならないが、作図領域がとても狭くて重なるときに、
+/// 打っている文字を隠さないため。
+const ATTACHED_AREA: SideArea = SideArea {
+    id: "ymcad_dyn_attached",
+    measure_id: "ymcad_dyn_attached_measure",
+    order: egui::Order::Middle,
+    max_width: DYN_MAX_WIDTH,
+};
+/// ヒント（Issue #27）の `Area`。入力欄の `Area` とは別にする（ADR-0048）。
+const HINT_AREA: SideArea = SideArea {
+    id: "ymcad_dyn_hint",
+    measure_id: "ymcad_dyn_hint_measure",
+    order: egui::Order::Foreground,
+    max_width: 380.0,
+};
 /// ヒントの背景の不透明度。入力欄の枠（[`DYN_BACKGROUND_OPACITY`]）より薄くして、主従を分ける。
 const HINT_BACKGROUND_OPACITY: f32 = 0.6;
 /// ヒントの文字の大きさ [pt]。入力欄の文字より一回り小さくする。
@@ -300,6 +312,9 @@ pub struct CommandLine {
     /// 直近に描いたカーソル横の枠（`Area`）の矩形（テスト用）。
     #[cfg(test)]
     floating_rect: Option<egui::Rect>,
+    /// このフレームで見せた付属の表示（テスト用）。出さなかったフレームは `None`。
+    #[cfg(test)]
+    attached_shown: Option<ShownAttached>,
 }
 
 /// 動的入力のそばのヒント（Issue #27、ADR-0048）の状態。
@@ -310,14 +325,11 @@ struct HintView {
     /// 実行中のコマンドの段階と作図補助の状態（[`CommandLine::set_hint_stage`]）。
     stage: Option<(actions::Stage, actions::Assists)>,
     // 前のフレームの中身や大きさは持たない。大きさは毎フレーム、見えない `Area` で測り直す
-    // （[`CommandLine::show_hint`]）。なので動的入力をオフにしたフレーム（`show_floating` が
+    // （[`SideArea::show`]）。なので動的入力をオフにしたフレーム（`show_floating` が
     // 早めに戻る）にも、片付けるべき状態が残らない。段階 2 で中身の種類が増えても同じ。
     /// このフレームで見せたヒント（テスト用）。出さなかったフレームは `None`。
     #[cfg(test)]
     shown: Option<ShownHint>,
-    /// このフレームで測った `Area` の中が見えていたか（テスト用）。測っていなければ `None`。
-    #[cfg(test)]
-    measure_visible: Option<bool>,
 }
 
 /// このフレームで見せたヒント（テスト用）。
@@ -325,13 +337,18 @@ struct HintView {
 #[derive(Clone, Debug)]
 pub struct ShownHint {
     pub hint: Hint,
-    /// 描いた `Area` の矩形。
-    pub rect: egui::Rect,
-    /// 置き場所を決めるのに使った大きさ。描いた矩形の大きさと一致しなければ、
-    /// 大きさを知らずに置いている（枠やカーソルに重なりうる）。
-    pub placed_size: Size,
-    /// 中が実際に見えていたか（egui が初めて出す `Area` は 1 フレーム見せずに測る）。
-    pub visible: bool,
+    pub area: ShownArea,
+}
+
+/// このフレームで見せた付属の表示（コマンド候補とエラーの行。テスト用）。
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub struct ShownAttached {
+    /// コマンド候補の一覧があるか。
+    pub suggestions: bool,
+    /// エラーの行があるか。
+    pub error: bool,
+    pub area: ShownArea,
 }
 
 /// カーソル横に出す直近のエラー。
@@ -418,13 +435,13 @@ impl CommandLine {
                 stage: None,
                 #[cfg(test)]
                 shown: None,
-                #[cfg(test)]
-                measure_visible: None,
             },
             #[cfg(test)]
             input_rect: None,
             #[cfg(test)]
             floating_rect: None,
+            #[cfg(test)]
+            attached_shown: None,
         }
     }
 
@@ -606,8 +623,8 @@ impl CommandLine {
         #[cfg(test)]
         {
             self.hint.shown = None;
-            self.hint.measure_visible = None;
             self.floating_rect = None;
+            self.attached_shown = None;
         }
         let now = ctx.input(|i| i.time);
         if let Some(e) = &mut self.recent_error {
@@ -873,65 +890,111 @@ impl CommandLine {
                     ui.multiply_opacity(0.0);
                 }
                 // Area の中身の最大幅は前フレームの大きさになっているので、
-                // 広げないと候補やエラーが前フレームの幅で折り返される。
+                // 広げないと長いプロンプトが前フレームの幅で折り返される。
                 ui.set_max_width(DYN_MAX_WIDTH);
-                let fill = ui
-                    .visuals()
-                    .window_fill
-                    .gamma_multiply(DYN_BACKGROUND_OPACITY);
-                let stroke = ui.visuals().window_stroke;
-                egui::Frame::new()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(4)
-                    .inner_margin(egui::Margin::same(6))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(prompt).color(ui.visuals().strong_text_color()),
-                        );
-                        ui.horizontal(|ui| {
-                            if fields {
-                                self.show_dimension_fields(ui, live);
-                            } else {
-                                self.show_input(ui, DYN_INPUT_WIDTH, None);
-                            }
-                            // `[変換中]` は入力欄の後ろに置く。前に置くと入力欄が右へずれる。
-                            // 変換していないときも幅は確保して見えなくするだけにする。
-                            // 変換が始まって Area が広がると、キャンバスの右端寄りでは
-                            // `constrain_to` が次のフレームで Area を左へ押し戻し、
-                            // 入力欄（と候補ウィンドウ）が跳ねる。
-                            ui.add_visible(
-                                self.composing,
-                                egui::Label::new(
-                                    egui::RichText::new(COMPOSING_BADGE)
-                                        .monospace()
-                                        .color(COMPOSING_COLOR),
-                                ),
-                            );
-                        });
-                        // ここから下は入力欄の位置に影響しない。
-                        self.show_suggestions(ui);
-                        if let (Some(_), Some(e)) = (error_remaining, &self.recent_error) {
-                            ui.colored_label(ERROR_COLOR, egui::RichText::new(&e.text).monospace());
+                floating_frame(ui).show(ui, |ui| {
+                    ui.label(egui::RichText::new(prompt).color(ui.visuals().strong_text_color()));
+                    ui.horizontal(|ui| {
+                        if fields {
+                            self.show_dimension_fields(ui, live);
+                        } else {
+                            self.show_input(ui, DYN_INPUT_WIDTH, None);
                         }
+                        // `[変換中]` は入力欄の後ろに置く。前に置くと入力欄が右へずれる。
+                        // 変換していないときも幅は確保して見えなくするだけにする。
+                        // 変換が始まって Area が広がると、キャンバスの右端寄りでは
+                        // `constrain_to` が次のフレームで Area を左へ押し戻し、
+                        // 入力欄（と候補ウィンドウ）が跳ねる。
+                        ui.add_visible(
+                            self.composing,
+                            egui::Label::new(
+                                egui::RichText::new(COMPOSING_BADGE)
+                                    .monospace()
+                                    .color(COMPOSING_COLOR),
+                            ),
+                        );
                     });
+                    // **ここに、出たり消えたりするものを足さない**（候補・エラー・ヒントなど）。
+                    // 入力欄より後ろ（下）でも、Area の大きさが変われば次のフレームで置き直され、
+                    // 作図領域の下端・右端寄りで入力欄が跳ねる（Issue #93）。
+                });
             });
         #[cfg(test)]
         {
             self.floating_rect = Some(area.response.rect);
         }
 
-        // ヒントは入力欄の枠を描き終えてから、その矩形の外側に別の `Area` で出す。
-        // 入力欄の枠の位置・大きさには一切影響しない（ADR-0048）。
-        self.show_hint(
-            ctx,
-            prompt,
-            canvas,
-            area.response.rect,
-            anchor,
+        // 候補・エラーとヒントは、入力欄の枠を描き終えてから、その矩形の外側に別の `Area` で出す。
+        // 入力欄の枠の位置・大きさには一切影響しない（ADR-0048・ADR-0053）。
+        let floating = FloatingBox {
+            rect: area.response.rect,
             visible,
-            fields,
-        );
+            cursor: anchor,
+            canvas,
+        };
+        let attached = self.show_attached(ctx, &floating, error_remaining.is_some());
+        self.show_hint(ctx, prompt, &floating, attached, fields);
+    }
+
+    /// 入力欄の枠に付属する表示（コマンド候補とエラーの行）を、枠のそばに出す（Issue #93、ADR-0053）。
+    /// 出したものの矩形を返す。
+    ///
+    /// **入力欄とは別の `Area`** に出すので、候補が増減しても、エラーが出て消えても、入力欄は動かない。
+    /// 置き場所は [`dynamic::place_attached`]。`Enter` で何が実行されるかを見せるものなので、
+    /// ヒントと違って必ずどこかに出す。
+    ///
+    /// **変換中は候補を出さない。** 入力欄のすぐ下に出る変換候補のウィンドウと重なるうえ、
+    /// 変換中は候補の操作も止まっている（ADR-0002）。エラーは残す（読み終わる前に消えないように）。
+    ///
+    /// `error_shown` … 直近のエラーがまだ表示期間内か。
+    fn show_attached(
+        &mut self,
+        ctx: &egui::Context,
+        floating: &FloatingBox,
+        error_shown: bool,
+    ) -> Option<Bounds> {
+        let suggestions = self.suggestions.is_visible() && !self.composing;
+        let error = self.recent_error.as_ref().filter(|_| error_shown);
+        if !floating.visible || self.modal_open || !(suggestions || error.is_some()) {
+            return None;
+        }
+        let shown = ATTACHED_AREA.show(
+            ctx,
+            floating.canvas,
+            |size| {
+                Some(dynamic::place_attached(
+                    bounds_of(floating.rect),
+                    floating.cursor,
+                    size,
+                    floating.bounds(),
+                ))
+            },
+            |ui| {
+                floating_frame(ui).show(ui, |ui| {
+                    if suggestions {
+                        ui.scope(|ui| self.suggestion_rows(ui));
+                    }
+                    if let Some(e) = error {
+                        ui.colored_label(ERROR_COLOR, egui::RichText::new(&e.text).monospace());
+                    }
+                });
+            },
+        )?;
+        #[cfg(test)]
+        {
+            self.attached_shown = Some(ShownAttached {
+                suggestions,
+                error: error.is_some(),
+                area: shown,
+            });
+        }
+        Some(bounds_of(shown.rect))
+    }
+
+    /// このフレームで見せた付属の表示（テスト用）。出さなかったフレームは `None`。
+    #[cfg(test)]
+    pub fn attached_shown(&self) -> Option<&ShownAttached> {
+        self.attached_shown.as_ref()
     }
 
     /// いま出すヒントの中身。出すものが無ければ `None`。
@@ -1013,30 +1076,22 @@ impl CommandLine {
 
     /// 動的入力の枠のそばにヒントを出す（Issue #27、ADR-0048）。
     ///
-    /// - `box_rect` … このフレームで描いた入力欄の枠（カーソル横の `Area`）の矩形
-    /// - `cursor` … 枠の基準にしたカーソル位置
-    /// - `box_visible` … 枠が見えているか（何もしていなければ見えない）
+    /// `attached` … このフレームで描いた付属の表示（候補・エラー）の矩形。ヒントはその外側に置く。
     ///
-    /// **入力欄とは別の `Area`**（`interactable(false)` でクリックは素通し）。
-    /// 大きさは、置く前に**このフレームの中身を見えない別の `Area` で描いて測る**。
-    /// 見せる `Area` の大きさは前フレームの実寸なので、中身が変わったフレームにそれを使うと、
-    /// 古い大きさで置いて枠やカーソルに重なりうる（ADR-0048 決定 3）。
+    /// 入力欄とは別の `Area` に、測ってから置く（[`SideArea::show`]）。
     /// どこにも入らなければ出さない（[`hint::place_hint`]）。
-    #[allow(clippy::too_many_arguments)]
     fn show_hint(
         &mut self,
         ctx: &egui::Context,
         prompt: &str,
-        canvas: egui::Rect,
-        box_rect: egui::Rect,
-        cursor: Point,
-        box_visible: bool,
+        floating: &FloatingBox,
+        attached: Option<Bounds>,
         fields: bool,
     ) {
         let situation = hint::Situation {
             enabled: self.hint.enabled,
             dynamic: self.dynamic.frame_enabled,
-            box_visible,
+            box_visible: floating.visible,
             composing: self.composing,
             modal_open: self.modal_open,
         };
@@ -1047,39 +1102,25 @@ impl CommandLine {
             return;
         };
 
-        let measured = draw_hint(
+        let _shown = HINT_AREA.show(
             ctx,
-            egui::Id::new(HINT_MEASURE_AREA_ID),
-            canvas.left_top(),
-            &content,
-            true,
+            floating.canvas,
+            |size| {
+                hint::place_hint(
+                    bounds_of(floating.rect),
+                    attached,
+                    floating.cursor,
+                    size,
+                    floating.bounds(),
+                )
+            },
+            |ui| draw_hint(ui, &content),
         );
         #[cfg(test)]
         {
-            self.hint.measure_visible = Some(measured.visible);
-        }
-        let size = Size {
-            w: measured.rect.width(),
-            h: measured.rect.height(),
-        };
-        let Some(pos) = hint::place_hint(bounds_of(box_rect), cursor, size, bounds_of(canvas))
-        else {
-            return;
-        };
-        let _drawn = draw_hint(
-            ctx,
-            egui::Id::new(HINT_AREA_ID),
-            egui::pos2(pos.x, pos.y),
-            &content,
-            false,
-        );
-        #[cfg(test)]
-        {
-            self.hint.shown = Some(ShownHint {
+            self.hint.shown = _shown.map(|area| ShownHint {
                 hint: content,
-                rect: _drawn.rect,
-                placed_size: size,
-                visible: _drawn.visible,
+                area,
             });
         }
     }
@@ -1091,7 +1132,7 @@ impl CommandLine {
         self.hint
             .shown
             .as_ref()
-            .filter(|s| s.visible)
+            .filter(|s| s.area.visible)
             .map(|s| &s.hint)
     }
 
@@ -1101,20 +1142,20 @@ impl CommandLine {
         self.hint
             .shown
             .as_ref()
-            .filter(|s| s.visible)
-            .map(|s| s.rect)
+            .filter(|s| s.area.visible)
+            .map(|s| s.area.rect)
     }
 
-    /// このフレームで描いたヒントの詳細（テスト用）。
+    /// このフレームで描いたヒントの `Area` の詳細（テスト用）。
     #[cfg(test)]
-    pub fn hint_drawn(&self) -> Option<&ShownHint> {
-        self.hint.shown.as_ref()
+    pub fn hint_drawn(&self) -> Option<&ShownArea> {
+        self.hint.shown.as_ref().map(|s| &s.area)
     }
 
-    /// このフレームで測った `Area` の中が見えていたか（テスト用）。
+    /// ヒントを測った `Area` の中が見えていたか（テスト用）。
     #[cfg(test)]
     pub fn hint_measure_visible(&self) -> Option<bool> {
-        self.hint.measure_visible
+        self.hint_drawn().map(|a| a.measure_visible)
     }
 
     /// このフレームで描いたカーソル横の枠の矩形（テスト用）。
@@ -1309,7 +1350,19 @@ impl CommandLine {
         enter.then(|| Submission::Text(String::new())) // 中身は呼び出し側で詰める
     }
 
-    /// 候補一覧を描く。
+    /// 候補一覧を画面下のコマンドラインに描く（動的入力がオフのとき）。
+    ///
+    /// 動的入力がオンのときは、同じ行をカーソル横に出す（[`Self::show_attached`]）。
+    fn show_suggestions(&self, ui: &mut egui::Ui) {
+        if !self.suggestions.is_visible() {
+            return;
+        }
+        egui::Frame::group(ui.style())
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| self.suggestion_rows(ui));
+    }
+
+    /// 候補の行と、下に添えるキーの説明を描く。
     ///
     /// **`Enter` で実行される行が必ず分かる**ようにするのが目的。
     /// 未選択でも先頭候補が実行されるので、そのことが見えていないと
@@ -1317,66 +1370,55 @@ impl CommandLine {
     ///
     /// 目印は行頭の `⏎` と背景の 2 つ。**背景色とは別の視覚チャンネル**を併用するので、
     /// テーマや配色に関わらず読み取れる。
-    fn show_suggestions(&self, ui: &mut egui::Ui) {
-        if !self.suggestions.is_visible() {
-            return;
-        }
+    fn suggestion_rows(&self, ui: &mut egui::Ui) {
         let effective = self.suggestions.effective_index(&self.input);
 
-        egui::Frame::group(ui.style())
-            .inner_margin(egui::Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for (index, spec) in self.suggestions.items.iter().enumerate() {
-                    let runs = effective == Some(index);
-                    let picked = self.suggestions.selected == Some(index);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (index, spec) in self.suggestions.items.iter().enumerate() {
+            let runs = effective == Some(index);
+            let picked = self.suggestions.selected == Some(index);
 
-                    // 明示的に選んだ行は濃く、既定で選ばれている行は薄く敷く。
-                    // Frame の fill なので背景が文字の下に来る
-                    // （行を描いた後に rect_filled すると文字の上に乗ってしまう）。
-                    let fill = if picked {
-                        ui.visuals().selection.bg_fill
-                    } else if runs {
-                        ui.visuals().selection.bg_fill.gamma_multiply(0.35)
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    };
+            // 明示的に選んだ行は濃く、既定で選ばれている行は薄く敷く。
+            // Frame の fill なので背景が文字の下に来る
+            // （行を描いた後に rect_filled すると文字の上に乗ってしまう）。
+            let fill = if picked {
+                ui.visuals().selection.bg_fill
+            } else if runs {
+                ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+            } else {
+                egui::Color32::TRANSPARENT
+            };
 
-                    egui::Frame::new()
-                        .fill(fill)
-                        .corner_radius(2)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let name_color = if runs {
-                                    ui.visuals().strong_text_color()
-                                } else {
-                                    ui.visuals().text_color()
-                                };
-                                let weak = ui.visuals().weak_text_color();
+            egui::Frame::new()
+                .fill(fill)
+                .corner_radius(2)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let name_color = if runs {
+                            ui.visuals().strong_text_color()
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                        let weak = ui.visuals().weak_text_color();
 
-                                // Enter で走る行の目印。幅を固定して桁が揃うようにする。
-                                ui.monospace(
-                                    egui::RichText::new(if runs { "⏎ " } else { "  " })
-                                        .color(name_color),
-                                );
-                                ui.monospace(
-                                    egui::RichText::new(format!("{:<10}", spec.name))
-                                        .color(name_color),
-                                );
-                                let alias = spec.alias_text();
-                                ui.monospace(
-                                    egui::RichText::new(format!("{alias:<10}")).color(weak),
-                                );
-                                ui.monospace(egui::RichText::new(spec.summary).color(weak));
-                            });
-                        });
-                }
-                ui.monospace(
-                    egui::RichText::new("Enter で ⏎ の行を実行  ↑↓ 選択  Tab 補完")
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
-                );
-            });
+                        // Enter で走る行の目印。幅を固定して桁が揃うようにする。
+                        ui.monospace(
+                            egui::RichText::new(if runs { "⏎ " } else { "  " }).color(name_color),
+                        );
+                        ui.monospace(
+                            egui::RichText::new(format!("{:<10}", spec.name)).color(name_color),
+                        );
+                        let alias = spec.alias_text();
+                        ui.monospace(egui::RichText::new(format!("{alias:<10}")).color(weak));
+                        ui.monospace(egui::RichText::new(spec.summary).color(weak));
+                    });
+                });
+        }
+        ui.monospace(
+            egui::RichText::new("Enter で ⏎ の行を実行  ↑↓ 選択  Tab 補完")
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
     }
 
     fn show_history(&self, ui: &mut egui::Ui) {
@@ -1408,67 +1450,176 @@ fn bounds_of(r: egui::Rect) -> Bounds {
     }
 }
 
-/// [`draw_hint`] の結果。
-struct DrawnHint {
-    /// 描いた `Area` の矩形（このフレームの中身の大きさ）。
+/// このフレームで描いた、カーソル横の入力欄の枠。そばに出すもの（付属の表示・ヒント）を置く基準。
+#[derive(Clone, Copy, Debug)]
+struct FloatingBox {
+    /// 枠（入力欄の `Area`）の矩形。
     rect: egui::Rect,
-    /// 中が見えていたか。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 枠が見えているか（何もしていなければ見えない）。
     visible: bool,
+    /// 枠の基準にしたカーソル位置。
+    cursor: Point,
+    /// 収める領域（作図領域）。
+    canvas: egui::Rect,
 }
 
-/// ヒントの `Area` を描く。
+impl FloatingBox {
+    /// そばに出すものを収める領域。作図領域を、縁が整数になるよう内側へ 1px 未満縮めたもの。
+    ///
+    /// 作図領域の下端は、画面下の履歴の高さしだいで端数になる。`Area` の位置は整数の px に
+    /// 丸められるので、端数の縁にそろえて置くと、丸めたぶん縁からはみ出す。
+    fn bounds(&self) -> Bounds {
+        Bounds {
+            left: self.canvas.left().ceil(),
+            top: self.canvas.top().ceil(),
+            right: self.canvas.right().floor(),
+            bottom: self.canvas.bottom().floor(),
+        }
+    }
+}
+
+/// カーソル横の枠の見た目。入力欄の枠と付属の表示で同じにして、ひとまとまりに見せる。
+fn floating_frame(ui: &egui::Ui) -> egui::Frame {
+    let visuals = ui.visuals();
+    egui::Frame::new()
+        .fill(visuals.window_fill.gamma_multiply(DYN_BACKGROUND_OPACITY))
+        .stroke(visuals.window_stroke)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::same(6))
+}
+
+/// 入力欄の枠のそばに出す、入力欄とは別の `Area`（付属の表示とヒント）。
 ///
-/// `measuring` … 大きさを測るだけ（中を見えなくする）。測るのは見せるのとは別の ID の `Area` で、
-/// 置く前に毎フレーム行う（ADR-0048 決定 3）。`Area` の大きさは描き終えた時点の中身から決まるので、
-/// その矩形がこのフレームの中身の大きさになる。`Area::sizing_pass` は使わない（毎フレーム再描画を
-/// 予約してしまう）。中身は軽い（ラベル数行とアイコン）ので、2 回描いても負担にならない。
-///
-/// 見せる `Area` は入力欄の `Area` とは別の ID。`interactable(false)` でクリックとホバーを
-/// 下（キャンバス）へ素通しする。位置は [`hint::place_hint`] がキャンバスの内側で決めて
-/// いるので、egui に押し戻させない（`constrain(false)`。押し戻されると枠に重なりうる）。
-fn draw_hint(
-    ctx: &egui::Context,
-    id: egui::Id,
-    pos: egui::Pos2,
-    content: &Hint,
-    measuring: bool,
-) -> DrawnHint {
-    let mut visible = false;
-    let rect = egui::Area::new(id)
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .constrain(false)
-        .interactable(false)
-        .fade_in(false)
-        .show(ctx, |ui| {
-            if measuring {
-                ui.set_invisible();
-            }
-            visible = ui.is_visible();
-            // Area の中身の最大幅は前フレームの大きさになっているので広げる。
-            // 測る Area と見せる Area で折り返しの幅が同じになるよう、どちらもここで決める。
-            ui.set_max_width(HINT_MAX_WIDTH);
-            let fill = ui
-                .visuals()
-                .window_fill
-                .gamma_multiply(HINT_BACKGROUND_OPACITY);
-            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-            egui::Frame::new()
-                .fill(fill)
-                .stroke(stroke)
-                .corner_radius(4)
-                .inner_margin(egui::Margin::same(5))
-                .show(ui, |ui| match content {
-                    Hint::Command { name, description } => {
-                        show_command_hint(ui, name, description);
-                    }
-                    Hint::Actions(actions) => show_actions_hint(ui, actions),
-                });
+/// 別の `Area` にするのは、中身が増減しても入力欄の `Area` の大きさが変わらないようにするため。
+/// 大きさが変わると、作図領域の端で置き直されて入力欄が跳ねる（ADR-0048・ADR-0053）。
+struct SideArea {
+    /// 見せる `Area` の ID。
+    id: &'static str,
+    /// 大きさを測るための、見えない `Area` の ID。
+    measure_id: &'static str,
+    /// 重なりの順。
+    order: egui::Order,
+    /// 中身の最大幅 [px]。長い行はここで折り返す。
+    max_width: f32,
+}
+
+/// [`SideArea`] を描いた結果。
+#[derive(Clone, Copy, Debug)]
+pub struct ShownArea {
+    /// 描いた矩形（このフレームの中身の大きさ）。
+    pub rect: egui::Rect,
+    /// 置き場所を決めるのに使った大きさ。描いた矩形の大きさと一致しなければ、
+    /// 大きさを知らずに置いている（枠やカーソルに重なりうる）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub placed_size: Size,
+    /// 中が実際に見えていたか。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub visible: bool,
+    /// 測った `Area` の中が見えていたか（見えてはいけない）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub measure_visible: bool,
+}
+
+impl SideArea {
+    /// 中身を測り、`place` が決めた位置に、**同じフレームで**描く。`place` が `None` なら出さない。
+    ///
+    /// 大きさは、置く前に**このフレームの中身を見えない別の `Area` で描いて測る**（ADR-0048 決定 3）。
+    /// 見せる `Area` の大きさは前フレームの実寸なので、中身が変わったフレームにそれを使うと、
+    /// 古い大きさで置いて枠やカーソルに重なりうる。`Area::sizing_pass` は使わない（毎フレーム
+    /// 再描画を予約してしまう）。中身は軽い（ラベル数行とアイコン）ので、2 回描いても負担にならない。
+    ///
+    /// `canvas` … 収める領域（作図領域）。はみ出したぶんはここで切る。
+    fn show(
+        &self,
+        ctx: &egui::Context,
+        canvas: egui::Rect,
+        place: impl FnOnce(Size) -> Option<Point>,
+        contents: impl Fn(&mut egui::Ui),
+    ) -> Option<ShownArea> {
+        let (measured, measure_visible) =
+            self.draw(ctx, canvas, canvas.left_top(), true, &contents);
+        let placed_size = Size {
+            w: measured.width(),
+            h: measured.height(),
+        };
+        let pos = place(placed_size)?;
+        let (rect, visible) = self.draw(ctx, canvas, egui::pos2(pos.x, pos.y), false, &contents);
+        Some(ShownArea {
+            rect,
+            placed_size,
+            visible,
+            measure_visible,
         })
-        .response
-        .rect;
-    DrawnHint { rect, visible }
+    }
+
+    /// `Area` を 1 つ描き、その矩形と、中が見えていたかを返す。
+    ///
+    /// `measuring` … 大きさを測るだけ（中を見えなくする）。
+    ///
+    /// `interactable(false)` でクリックとホバーを下（作図領域）へ素通しする。位置は呼び出し側が
+    /// 作図領域の内側で決めているので、egui に押し戻させない（`constrain(false)`。押し戻されると
+    /// 枠に重なりうる）。
+    fn draw(
+        &self,
+        ctx: &egui::Context,
+        canvas: egui::Rect,
+        pos: egui::Pos2,
+        measuring: bool,
+        contents: impl Fn(&mut egui::Ui),
+    ) -> (egui::Rect, bool) {
+        let id = egui::Id::new(if measuring { self.measure_id } else { self.id });
+        let area = || {
+            egui::Area::new(id)
+                .order(self.order)
+                .fixed_pos(pos)
+                .constrain_to(canvas)
+                .constrain(false)
+                .interactable(false)
+                .fade_in(false)
+        };
+        // egui は、初めて出す `Area` を大きさを測るために 1 フレーム見せない。空で 1 回出して
+        // それを済ませ、起動してから最初に出すときも、中身を最初のフレームから見せる。
+        if egui::AreaState::load(ctx, id).is_none() {
+            area().show(ctx, |_| {});
+        }
+        let mut visible = false;
+        let rect = area()
+            .show(ctx, |ui| {
+                if measuring {
+                    ui.set_invisible();
+                }
+                visible = ui.is_visible();
+                // Area の中身の最大幅は前フレームの大きさになっているので広げる。
+                // 測る Area と見せる Area で折り返しの幅が同じになるよう、どちらもここで決める。
+                ui.set_max_width(self.max_width);
+                contents(ui);
+                // 大きさの端数を切り上げて、縁にそろえて置いたときの位置も整数にする
+                // （[`FloatingBox::bounds`] と同じ理由）。
+                let used = ui.min_rect();
+                ui.expand_to_include_rect(egui::Rect::from_min_size(used.min, used.size().ceil()));
+            })
+            .response
+            .rect;
+        (rect, visible)
+    }
+}
+
+/// ヒントの中身を、枠ごと描く。
+fn draw_hint(ui: &mut egui::Ui, content: &Hint) {
+    let fill = ui
+        .visuals()
+        .window_fill
+        .gamma_multiply(HINT_BACKGROUND_OPACITY);
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::same(5))
+        .show(ui, |ui| match content {
+            Hint::Command { name, description } => show_command_hint(ui, name, description),
+            Hint::Actions(actions) => show_actions_hint(ui, actions),
+        });
 }
 
 /// 「今できること」のヒント。キーを強く、意味を普通の色で、` · ` で区切って折り返す。
