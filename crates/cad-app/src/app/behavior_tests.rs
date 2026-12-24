@@ -15,6 +15,7 @@ use egui_kittest::Harness;
 use super::CadApp;
 use crate::cmdline::LineKind;
 
+mod autosave;
 mod component_names;
 mod file_dialog;
 mod grips;

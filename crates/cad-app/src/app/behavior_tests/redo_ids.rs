@@ -219,7 +219,7 @@ fn redo_moves_the_instance_made_by_component_again() {
 
 /// (100, 100)-(130, 100) の線 1 本の定義（終点 X に式 `幅`）と、それを置いた図面。
 /// インスタンスの上の点も返す。
-fn with_bound_component(h: &mut Harness<'_, CadApp>) -> (DefinitionId, Point2) {
+pub(super) fn with_bound_component(h: &mut Harness<'_, CadApp>) -> (DefinitionId, Point2) {
     let doc = &mut h.state_mut().doc;
     let line = Line::new(Point2::ORIGIN, Point2::new(30.0, 0.0));
     doc.apply(Box::new(DefineComponent::new(
@@ -254,7 +254,7 @@ fn with_bound_component(h: &mut Harness<'_, CadApp>) -> (DefinitionId, Point2) {
 }
 
 /// EDITCOMP で `at` のインスタンスの編集に入る。
-fn enter_edit(h: &mut Harness<'_, CadApp>, at: Point2) {
+pub(super) fn enter_edit(h: &mut Harness<'_, CadApp>, at: Point2) {
     run(h, "EDITCOMP");
     click_model(h, at);
     assert!(h.state().session.editing().is_some(), "前提: 編集中");

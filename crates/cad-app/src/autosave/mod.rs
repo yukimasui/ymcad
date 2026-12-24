@@ -33,6 +33,8 @@ use std::path::PathBuf;
 
 use cad_core::Document;
 
+#[cfg(test)]
+pub use launch::FakeProc;
 pub use launch::{Id, Launch};
 pub use recovery::{Choice, Recovery};
 

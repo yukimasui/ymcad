@@ -1,0 +1,650 @@
+//! 自動保存と、急に終わった図面を開き直す窓（Issue #124、ADR-0063）。
+//!
+//! 本物のプロセスは落とせないので、作り物の `/proc` で「動いている・終わった」を作る。
+
+use std::path::{Path, PathBuf};
+
+use cad_core::command::{AddLayer, DeleteEntities, InsertInstance, SetCurrentLayer};
+use cad_core::component::Placement;
+use cad_core::geom::Point2;
+use cad_core::{native, AciColor, Command, Document, LayerId};
+use eframe::App as _;
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::Harness;
+
+use super::file_dialog::{ctrl, draw_a_line, lines_of, request_close, write_drawing};
+use super::redo_ids::{enter_edit, with_bound_component};
+use super::{app, click, frame, lines, press, settle, type_text, CadApp, P1, P2};
+use crate::app::Storage;
+use crate::autosave::FakeProc;
+use crate::cmdline::LineKind;
+use crate::storage::Places;
+use crate::test_util::TempDir;
+
+const TITLE: &str = "保存せずに終わった図面があります";
+
+/// 1 台のパソコン。ymcad を何度も始めて、強制終了できる。
+struct Pc {
+    dir: TempDir,
+    proc: FakeProc,
+}
+
+impl Pc {
+    fn new() -> Self {
+        Self {
+            dir: TempDir::new("autosave_ui"),
+            proc: FakeProc::new(),
+        }
+    }
+
+    /// プロセス番号 `pid` の ymcad を、`file` を指定して始める（`main.rs` と同じ順）。
+    fn start(&self, pid: u32, file: Option<&Path>) -> Harness<'static, CadApp> {
+        let places = Places {
+            settings: None,
+            recent: None,
+            autosave: Some(self.dir.join("autosave")),
+        };
+        let storage = Storage::open_as(places, Ok(self.proc.start(pid, 7)));
+        let mut h = app();
+        h.state_mut().use_storage(storage);
+        if let Some(file) = file {
+            h.state_mut().open_path(file);
+        }
+        settle(&mut h);
+        h
+    }
+
+    /// 強制終了する。`on_exit` は呼ばれない。
+    fn kill(&self, pid: u32, h: Harness<'static, CadApp>) {
+        drop(h);
+        self.proc.stop(pid);
+    }
+
+    /// `source` を開いて線を 1 本足し、自動保存された後に落ちた、という状態を作る。
+    fn crash(&self, pid: u32, source: Option<&Path>) {
+        let mut h = self.start(pid, source);
+        if shows(&h, TITLE) {
+            press(&mut h, egui::Key::Escape);
+        }
+        draw_line(&mut h, 0.0);
+        wait(&mut h);
+        self.kill(pid, h);
+    }
+
+    /// 自動保存のファイルの名前（`.ymc` だけ）。
+    fn drawings(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.join("autosave"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.expect("読める").file_name().into_string().expect("文字"))
+            .filter_map(|name| Some(name.strip_suffix(".ymc")?.to_owned()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn drawing(&self, name: &str) -> Document {
+        let path = self.dir.join(&format!("autosave/{name}.ymc"));
+        native::read::read_from_file(&path).expect("開ける")
+    }
+}
+
+/// 元のファイルの中身と更新時刻。
+fn fingerprint(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified());
+    (std::fs::read(path).expect("ある"), modified.expect("ある"))
+}
+
+/// 線を 1 本足す。`dy` は画面の上でずらす量。
+fn draw_line(h: &mut Harness<'_, CadApp>, dy: f32) {
+    type_text(h, "L");
+    press(h, egui::Key::Enter);
+    click(h, P1 + egui::vec2(0.0, dy));
+    click(h, P2 + egui::vec2(0.0, dy));
+    press(h, egui::Key::Escape);
+}
+
+/// 6 秒待つ（テストの 1 フレームは 0.25 秒）。書き込みは別のスレッドなので、済むまで少し待つ。
+fn wait(h: &mut Harness<'_, CadApp>) {
+    h.run_steps(24);
+    finish_writing(h);
+}
+
+/// 頼んだ書き込み・削除が済むのを待つ。
+fn finish_writing(h: &mut Harness<'_, CadApp>) {
+    let now = h.ctx.input(|i| i.time);
+    let note = h.state_mut().autosave.wait_for_jobs(now);
+    assert_eq!(note, None);
+}
+
+fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+
+/// `label` のボタンのうち `nth` 番目を押す。
+fn push(h: &mut Harness<'_, CadApp>, label: &str, nth: usize) {
+    h.get_all_by_label(label).nth(nth).expect("ある").click();
+    settle(h);
+}
+
+fn count(h: &Harness<'_, CadApp>, label: &str) -> usize {
+    h.query_all_by_label(label).count()
+}
+
+/// 描いて数秒で落ちても、起動し直して続きから描け、Ctrl+S で元のファイルに保存できる。
+/// 元のファイルは、保存するまで 1 バイトも変わらない。
+#[test]
+fn a_crashed_drawing_is_offered_and_can_be_saved_to_its_file() {
+    let pc = Pc::new();
+    let source = pc.dir.join("図面/間取り.ymc");
+    std::fs::create_dir_all(source.parent().expect("ある")).expect("作れる");
+    write_drawing(&source, 2);
+    let before = fingerprint(&source);
+    pc.crash(100, Some(&source));
+    assert_eq!(
+        fingerprint(&source),
+        before,
+        "自動保存は元のファイルに触らない"
+    );
+
+    let mut h = pc.start(200, None);
+    assert!(shows(&h, TITLE));
+    assert!(shows(&h, "間取り.ymc"));
+    assert!(shows(
+        &h,
+        &source.parent().expect("ある").display().to_string()
+    ));
+    assert!(shows(&h, "自動保存: 今日 "));
+    assert!(shows(&h, "図形 3 個"));
+    assert!(!shows(&h, "元のファイル は"));
+    assert!(lines(&h).is_empty(), "選ぶまで開かない");
+
+    push(&mut h, "開く", 0);
+    assert!(!shows(&h, TITLE));
+    assert_eq!(lines(&h).len(), 3);
+    assert_eq!(h.state().doc.path(), Some(source.as_path()));
+    assert!(h.state().doc.is_dirty());
+    assert_eq!(h.state().window_title(), "*間取り.ymc — ymcad");
+    let info = lines_of(&h, LineKind::Info).join("\n");
+    assert!(info.contains("自動保存から開きました"), "{info}");
+    assert!(!info.contains("注意"), "{info}");
+    wait(&mut h);
+    assert_eq!(fingerprint(&source), before, "開いただけでは変わらない");
+    assert_eq!(pc.drawings(), ["200-7-1"], "この起動の自動保存になった");
+
+    ctrl(&mut h, egui::Key::S);
+    finish_writing(&mut h);
+    let saved = native::read::read_from_file(&source).expect("開ける");
+    assert_eq!(saved.entities().len(), 3, "元のファイルに保存できる");
+    assert!(pc.drawings().is_empty(), "保存したので要らない");
+}
+
+/// 残っているものが無ければ、何も出さない。描いている間も邪魔をしない。
+#[test]
+fn nothing_is_shown_without_leftovers() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    assert!(!h.state().files.is_modal());
+    draw_a_line(&mut h);
+    wait(&mut h);
+    assert_eq!(pc.drawings(), ["100-7-1"]);
+    let mut told = lines_of(&h, LineKind::Info);
+    told.extend(lines_of(&h, LineKind::Error));
+    assert!(
+        !told.join("\n").contains("自動保存"),
+        "うまくいっている間は言わない: {told:?}"
+    );
+}
+
+/// 同時に動いている ymcad のものは出さない。それぞれが自分のものだけを消す。
+#[test]
+fn two_running_at_once_do_not_see_each_other() {
+    let pc = Pc::new();
+    let mut a = pc.start(100, None);
+    draw_a_line(&mut a);
+    wait(&mut a);
+    let mut b = pc.start(200, None);
+    assert!(!shows(&b, TITLE), "a は動いている");
+    draw_a_line(&mut b);
+    wait(&mut b);
+    assert_eq!(pc.drawings(), ["100-7-1", "200-7-1"]);
+
+    request_close(&mut b);
+    push(&mut b, "保存しない", 0);
+    b.state_mut().on_exit();
+    assert_eq!(pc.drawings(), ["100-7-1"], "a のものは残る");
+}
+
+/// 「保存しない」を選んで終わる・新規にする・別の図面を開くときに消える。やめたら残る。
+#[test]
+fn choosing_not_to_save_removes_it_and_cancelling_keeps_it() {
+    let pc = Pc::new();
+    let other = pc.dir.join("other.ymc");
+    write_drawing(&other, 5);
+    let asks: [fn(&mut Harness<'_, CadApp>, &Path); 3] = [
+        |h, _| request_close(h),
+        |h, _| ctrl(h, egui::Key::N),
+        |h, other| {
+            h.state_mut().open_path(other);
+            settle(h);
+        },
+    ];
+    for (pid, ask) in (100..).zip(asks) {
+        let mut h = pc.start(pid, None);
+        draw_a_line(&mut h);
+        wait(&mut h);
+        let name = format!("{pid}-7-1");
+
+        ask(&mut h, &other);
+        press(&mut h, egui::Key::Escape);
+        wait(&mut h);
+        assert_eq!(pc.drawings(), [name], "キャンセルしたら残る");
+
+        ask(&mut h, &other);
+        push(&mut h, "保存しない", 0);
+        finish_writing(&mut h);
+        if pid == 100 {
+            assert!(h.state().quitting, "前提: 終わる");
+            h.state_mut().on_exit();
+        }
+        assert!(pc.drawings().is_empty(), "{pid}");
+    }
+}
+
+/// 保存しないと決めても、次の図面を開けなかったら、今の図面はそのまま。自動保存も残る。
+#[test]
+fn failing_to_open_the_next_drawing_keeps_it() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    draw_a_line(&mut h);
+    wait(&mut h);
+    h.state_mut().open_path(&pc.dir.join("nai.ymc"));
+    settle(&mut h);
+    push(&mut h, "保存しない", 0);
+    wait(&mut h);
+    assert_eq!(lines(&h).len(), 1, "前提: 図面は残っている");
+    assert_eq!(pc.drawings(), ["100-7-1"]);
+}
+
+/// 利用者が決めていない終わり方（閉じる確認を出せないまま終わったなど）では、最後の変更まで残す。
+#[test]
+fn an_exit_nobody_confirmed_keeps_the_latest_changes() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    draw_a_line(&mut h);
+    h.state_mut().on_exit();
+    assert_eq!(pc.drawing("100-7-1").entities().len(), 1);
+}
+
+/// ウィンドウから離れた・隠れたときは、5 秒待たずに書く（戻るまで描き直されないことがある）。
+#[test]
+fn leaving_or_hiding_the_window_writes_at_once() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    draw_a_line(&mut h);
+    assert!(pc.drawings().is_empty(), "前提: まだ書いていない");
+    frame(&mut h, [egui::Event::WindowFocused(false)]);
+    finish_writing(&mut h);
+    assert_eq!(pc.drawing("100-7-1").entities().len(), 1);
+
+    draw_line(&mut h, 60.0);
+    let viewports = &mut h.input_mut().viewports;
+    let root = viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.minimized = Some(true);
+    h.step();
+    finish_writing(&mut h);
+    assert_eq!(pc.drawing("100-7-1").entities().len(), 2);
+}
+
+/// 引数のファイルより先に窓が出る。「あとで」なら、何も消さずに指定のファイルを開く。
+#[test]
+fn later_keeps_everything_and_opens_the_given_file() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let given = pc.dir.join("given.ymc");
+    write_drawing(&given, 4);
+
+    let mut h = pc.start(200, Some(&given));
+    assert!(shows(&h, TITLE));
+    assert!(lines(&h).is_empty(), "まだ開かない");
+    press(&mut h, egui::Key::Escape);
+    assert!(!h.state().files.is_modal());
+    assert_eq!(lines(&h).len(), 4);
+    assert!(!h.state().doc.is_dirty());
+    assert_eq!(pc.drawings(), ["100-7-1"]);
+    pc.kill(200, h);
+
+    let mut h = pc.start(300, None);
+    assert!(shows(&h, TITLE), "次の起動でまた出る");
+    push(&mut h, "あとで (Esc)", 0);
+    assert!(!h.state().files.is_modal());
+    assert_eq!(pc.drawings(), ["100-7-1"]);
+}
+
+/// 引数のファイルを開かずに自動保存を開いたら、そのことを伝える。同じ図面なら言わない。
+#[test]
+fn opening_a_leftover_instead_of_the_given_file_says_so() {
+    let pc = Pc::new();
+    let source = pc.dir.join("a.ymc");
+    let other = pc.dir.join("b.ymc");
+    write_drawing(&source, 2);
+    write_drawing(&other, 5);
+    for (pid, given, told) in [(100, &source, false), (200, &other, true)] {
+        pc.crash(pid, Some(&source));
+        let mut h = pc.start(pid + 1, Some(given));
+        push(&mut h, "開く", 0);
+        assert_eq!(lines(&h).len(), 3);
+        assert_eq!(h.state().doc.path(), Some(source.as_path()));
+        let info = lines_of(&h, LineKind::Info).join("\n");
+        let note = format!("指定されたファイルは開いていません: {}", other.display());
+        assert_eq!(info.contains(&note), told, "{info}");
+        assert!(!info.contains("指定されたファイル") || told, "{info}");
+        ctrl(&mut h, egui::Key::S);
+        write_drawing(&source, 2);
+        pc.kill(pid + 1, h);
+    }
+}
+
+/// 開いた直後に落ちても失わない。
+#[test]
+fn a_crash_right_after_reopening_loses_nothing() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let mut h = pc.start(200, None);
+    h.get_by_label("開く").click();
+    h.run_steps(2);
+    assert_eq!(lines(&h).len(), 1, "前提: 開いた");
+    pc.kill(200, h);
+
+    let h = pc.start(300, None);
+    assert!(shows(&h, TITLE));
+    assert_eq!(count(&h, "開く"), 1, "同じ図面が 2 つにならない");
+}
+
+/// 「捨てる」は確かめてから。同じ場所を続けて押しても、Enter を続けて押しても捨てない。
+#[test]
+fn discarding_asks_again_and_cannot_happen_by_accident() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let mut h = pc.start(200, None);
+    let rect = h.get_by_label("捨てる").rect();
+    for x in [0.05, 0.5, 0.95] {
+        let pos = egui::pos2(rect.left() + rect.width() * x, rect.center().y);
+        for _ in 0..5 {
+            click(&mut h, pos);
+        }
+        assert_eq!(pc.drawings(), ["100-7-1"], "続けて押しても捨てない");
+        assert!(shows(&h, "ほかには保存されていません"), "確かめている");
+        // Esc は、確かめている間は取り消すだけ。
+        press(&mut h, egui::Key::Escape);
+        assert!(shows(&h, TITLE), "窓は閉じない");
+        assert_eq!(count(&h, "捨てない"), 0);
+    }
+
+    // キーで選ぶ。取り消したので「捨てる」にフォーカスがある。確かめるときの既定は「捨てない」。
+    for asking in [true, false, true, false] {
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(count(&h, "捨てない") == 1, asking);
+    }
+    assert_eq!(pc.drawings(), ["100-7-1"], "Enter を続けて押しても捨てない");
+
+    push(&mut h, "捨てる", 0);
+    push(&mut h, "捨てる", 0);
+    assert!(pc.drawings().is_empty());
+    assert!(!h.state().files.is_modal(), "1 つも無くなったら閉じる");
+}
+
+/// 窓が出たら Enter で最初の図面が開く。その Enter はコマンドラインには渡らない。
+#[test]
+fn enter_opens_the_first_one() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let mut h = pc.start(200, None);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(lines(&h).len(), 1);
+    assert!(!h.state().session.has_active_tool());
+}
+
+/// 2 つ残っていたら、選んだものだけを開く。もう 1 つは次の起動でまた出る。
+#[test]
+fn only_the_chosen_one_is_opened() {
+    let pc = Pc::new();
+    let source = pc.dir.join("a.ymc");
+    write_drawing(&source, 2);
+    pc.crash(100, Some(&source));
+    pc.crash(200, None);
+    let mut h = pc.start(300, None);
+    assert_eq!(count(&h, "開く"), 2);
+    assert!(shows(&h, "開けるのは 1 つずつです"));
+    let nth = usize::from(
+        h.get_by_label("a.ymc").rect().top() > h.get_by_label("名称未設定").rect().top(),
+    );
+    push(&mut h, "開く", nth);
+    assert_eq!(lines(&h).len(), 3);
+    wait(&mut h);
+    assert_eq!(pc.drawings(), ["200-7-1", "300-7-1"]);
+
+    let h = pc.start(400, None);
+    assert_eq!(count(&h, "開く"), 1);
+    assert!(shows(&h, "名称未設定"));
+    assert!(!shows(&h, "a.ymc"), "300 が開いている");
+}
+
+/// 元のファイルが後で変わっていたら、開く前にも開いた後にも伝える。
+#[test]
+fn a_changed_or_missing_source_is_pointed_out() {
+    let pc = Pc::new();
+    let source = pc.dir.join("a.ymc");
+    write_drawing(&source, 2);
+    pc.crash(100, Some(&source));
+    // 更新時刻が必ず変わるように、書き直してから時刻もずらす。
+    write_drawing(&source, 9);
+    let changed = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .and_then(|f| f.set_modified(changed))
+        .expect("変えられる");
+    let note = "元のファイルは、この自動保存のあとで変更されています";
+    let mut h = pc.start(200, None);
+    assert!(shows(&h, note), "古い時刻に戻されていても気づく");
+    push(&mut h, "開く", 0);
+    assert!(lines_of(&h, LineKind::Info).join("\n").contains(note));
+    pc.kill(200, h);
+
+    std::fs::remove_file(&source).expect("消せる");
+    let mut h = pc.start(300, None);
+    assert!(shows(&h, "元のファイルが見つかりません"));
+    push(&mut h, "開く", 0);
+    assert_eq!(h.state().doc.path(), Some(source.as_path()));
+    ctrl(&mut h, egui::Key::S);
+    assert!(source.exists(), "同じ場所に保存し直せる");
+}
+
+/// 壊れていても勝手に消さない。理由を見て、捨てるかを選べる。
+#[test]
+fn a_broken_one_is_shown_with_the_reason() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    std::fs::write(pc.dir.join("autosave/100-7-1.ymc"), "壊れた").expect("書ける");
+    let mut h = pc.start(200, None);
+    assert!(shows(&h, "読めませんでした: "));
+    assert_eq!(count(&h, "開く"), 0);
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(pc.drawings(), ["100-7-1"]);
+    pc.kill(200, h);
+
+    let mut h = pc.start(300, None);
+    push(&mut h, "捨てる", 0);
+    push(&mut h, "捨てる", 0);
+    assert!(pc.drawings().is_empty());
+}
+
+/// 図面のことを書いたほうだけが壊れていれば、名前の無い図面として開ける。
+#[test]
+fn a_drawing_without_its_info_opens_as_untitled() {
+    let pc = Pc::new();
+    let source = pc.dir.join("a.ymc");
+    write_drawing(&source, 2);
+    pc.crash(100, Some(&source));
+    std::fs::write(pc.dir.join("autosave/100-7-1.info"), "source = /").expect("書ける");
+    let mut h = pc.start(200, None);
+    assert!(shows(&h, "元のファイルがどれだったか分かりません"));
+    push(&mut h, "開く", 0);
+    assert_eq!(lines(&h).len(), 3);
+    assert_eq!(h.state().doc.path(), None, "違う場所に保存しない");
+    assert!(h.state().doc.is_dirty());
+}
+
+/// 窓を出している間に、ほかの ymcad が開いた。
+#[test]
+fn one_taken_by_another_ymcad_is_reported() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let mut a = pc.start(200, None);
+    let mut b = pc.start(300, None);
+    push(&mut a, "開く", 0);
+    wait(&mut a);
+    push(&mut b, "開く", 0);
+    assert!(shows(&b, "もうありません"));
+    assert!(lines(&b).is_empty());
+    push(&mut b, "あとで (Esc)", 0);
+    assert_eq!(pc.drawings(), ["200-7-1"]);
+}
+
+/// 窓を出したまま ✕ で終わっても、何も消えない。
+#[test]
+fn closing_the_app_from_the_window_keeps_them() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let mut h = pc.start(200, None);
+    request_close(&mut h);
+    assert!(h.state().quitting);
+    h.state_mut().on_exit();
+    assert_eq!(pc.drawings(), ["100-7-1"]);
+}
+
+/// 窓が出ている間は、作図もファイル操作も受け付けない。
+#[test]
+fn the_window_is_modal() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let mut h = pc.start(200, None);
+    ctrl(&mut h, egui::Key::O);
+    ctrl(&mut h, egui::Key::N);
+    type_text(&mut h, "L");
+    click(&mut h, P1 - egui::vec2(400.0, 200.0));
+    assert!(shows(&h, TITLE), "背景のクリックでは閉じない");
+    assert!(!h.state().files.is_choosing_file());
+    assert!(!h.state().session.has_active_tool());
+}
+
+/// コンポーネントの編集中に落ちたら、そこで ENDCOMP したのと同じ図面が開く。
+#[test]
+fn an_unfinished_component_edit_reopens_as_if_finished() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    let (def, on_instance) = with_bound_component(&mut h);
+    // 終えたときの配置は、現在のレイヤに載る。
+    let doc = &mut h.state_mut().doc;
+    doc.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+        .expect("足せる");
+    let wall = doc.layers().by_name("壁").expect("ある");
+    doc.apply(Box::new(SetCurrentLayer::new(wall)))
+        .expect("選べる");
+    draw_line(&mut h, 0.0);
+    enter_edit(&mut h, on_instance);
+    draw_line(&mut h, 60.0);
+    wait(&mut h);
+    let autosaved = std::fs::read(pc.dir.join("autosave/100-7-1.ymc")).expect("ある");
+
+    type_text(&mut h, "ENDCOMP");
+    press(&mut h, egui::Key::Enter);
+    let doc = &h.state().doc;
+    let contents = doc.definitions().get(def).expect("ある");
+    assert_eq!(
+        (contents.entities.len(), contents.bindings.len()),
+        (2, 1),
+        "前提: 編集で足した線と、元からの式"
+    );
+    assert_eq!(autosaved, native::write::write_to_bytes(doc));
+
+    // 終える前に落ちたことにする。
+    std::fs::write(pc.dir.join("autosave/100-7-1.ymc"), autosaved).expect("書ける");
+    pc.kill(100, h);
+    let mut h = pc.start(200, None);
+    push(&mut h, "開く", 0);
+    let info = lines_of(&h, LineKind::Info).join("\n");
+    assert!(
+        info.contains("コンポーネント「窓」は、編集を終えた状態で開きました"),
+        "{info}"
+    );
+    assert!(h.state().session.editing().is_none());
+}
+
+/// 終えられない編集（自分自身を中に置いた・中身を全部消した）でも、描いたものは残す。
+#[test]
+fn an_edit_that_cannot_be_finished_is_kept_as_loose_shapes() {
+    for (pid, delete) in [(100, false), (200, true)] {
+        let pc = Pc::new();
+        let mut h = pc.start(pid, None);
+        let (def, on_instance) = with_bound_component(&mut h);
+        enter_edit(&mut h, on_instance);
+        let doc = &mut h.state_mut().doc;
+        let command: Box<dyn Command> = if delete {
+            Box::new(DeleteEntities::new("ERASE", doc.entities().ids().collect()))
+        } else {
+            Box::new(InsertInstance::new(
+                "INSERT",
+                def,
+                Placement::at(Point2::new(500.0, 0.0)),
+                LayerId::ZERO,
+            ))
+        };
+        doc.apply(command).expect("できる");
+        let shapes = doc.entities().len();
+        wait(&mut h);
+        assert!(lines_of(&h, LineKind::Error).is_empty(), "邪魔をしない");
+        pc.kill(pid, h);
+
+        let mut h = pc.start(300, None);
+        push(&mut h, "開く", 0);
+        assert_eq!(h.state().doc.entities().len(), shapes);
+        let info = lines_of(&h, LineKind::Info).join("\n");
+        assert!(
+            info.contains("「窓」の中身は、ばらの図形のままです"),
+            "{info}"
+        );
+    }
+}
+
+/// 自動保存を切ってあっても、残っているものは出し、開いたら引き継ぐ。
+#[test]
+fn turned_off_it_still_offers_what_was_left() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let settings: PathBuf = pc.dir.join("settings.conf");
+    std::fs::write(&settings, "autosave = off\n").expect("書ける");
+    let places = Places {
+        settings: Some(settings.clone()),
+        recent: None,
+        autosave: Some(pc.dir.join("autosave")),
+    };
+    let mut h = app();
+    let storage = Storage::open_as(places, Ok(pc.proc.start(200, 7)));
+    h.state_mut().use_storage(storage);
+    settle(&mut h);
+    push(&mut h, "開く", 0);
+    wait(&mut h);
+    assert_eq!(pc.drawings(), ["200-7-1"], "引き継いだ");
+    draw_line(&mut h, 60.0);
+    wait(&mut h);
+    assert_eq!(
+        pc.drawing("200-7-1").entities().len(),
+        1,
+        "この先は書かない"
+    );
+    h.state_mut().on_exit();
+    let text = std::fs::read_to_string(&settings).expect("ある");
+    assert!(text.contains("autosave = off"), "設定は変えない: {text}");
+}

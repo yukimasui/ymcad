@@ -66,7 +66,7 @@ impl Snapshot {
         let drawing = match &finished {
             Some(drawing) => drawing,
             None => {
-                self.read_back()?;
+                read_back(&self.drawing, self.entities)?;
                 &self.drawing
             }
         };
@@ -86,15 +86,15 @@ impl Snapshot {
         }
         Ok(())
     }
+}
 
-    /// 写したバイト列を図面に戻す。図形の数が合わなければ失敗にする。
-    fn read_back(&self) -> Result<Document, String> {
-        let doc = read_drawing(&self.drawing)?;
-        if doc.entities().len() == self.entities {
-            Ok(doc)
-        } else {
-            Err("書き出した内容から、図形が抜けています".to_owned())
-        }
+/// 書き出したバイト列を図面に戻す。図形の数が `entities` と違えば失敗にする。
+fn read_back(drawing: &[u8], entities: usize) -> Result<Document, String> {
+    let doc = read_drawing(drawing)?;
+    if doc.entities().len() == entities {
+        Ok(doc)
+    } else {
+        Err("書き出した内容から、図形が抜けています".to_owned())
     }
 }
 
@@ -140,7 +140,7 @@ impl Unfinished {
             return None;
         }
         // 読み戻した図面の並びは、書いた図面の並びと同じ。
-        let mut doc = snapshot.read_back().ok()?;
+        let mut doc = read_back(&snapshot.drawing, snapshot.entities).ok()?;
         let ids: Vec<EntityId> = doc.entities().ids().collect();
         let members = self
             .members
@@ -159,7 +159,36 @@ impl Unfinished {
         )))
         .ok()?;
         let drawing = native::write::write_to_bytes(&doc);
-        read_drawing(&drawing).ok()?;
+        read_back(&drawing, doc.entities().len()).ok()?;
         Some(drawing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::launch::FakeProc;
+    use super::super::tests::drawing;
+    use super::*;
+    use crate::test_util::TempDir;
+
+    /// 読み戻せないものは書かない。開けない内容で、前に書いたものを消さない。
+    #[test]
+    fn what_cannot_be_read_back_is_not_written() {
+        let dir = TempDir::new("snapshot");
+        let launch = FakeProc::new().start(100, 7);
+        let id = launch.id(1);
+        let place = Place::new(dir.path().to_path_buf(), launch);
+        let take = |lines| Snapshot::take(id, None, &drawing(lines), None);
+        take(2).store(&place).expect("書ける");
+
+        let mut broken = take(3);
+        broken.drawing.truncate(broken.drawing.len() - 1);
+        assert!(broken.store(&place).is_err());
+        let mut missing = take(3);
+        missing.drawing = take(1).drawing;
+        assert!(missing.store(&place).is_err(), "図形が抜けている");
+
+        let kept = place.open(id).expect("ある").expect("開ける");
+        assert_eq!(kept.entities().len(), 2, "前に書いたものが残る");
     }
 }

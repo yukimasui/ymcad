@@ -72,7 +72,7 @@ fn ctrl_shift(h: &mut Harness<'_, CadApp>, k: egui::Key) {
 }
 
 /// ウィンドウの ✕ ボタン（終了の要求）。
-fn request_close(h: &mut Harness<'_, CadApp>) {
+pub(super) fn request_close(h: &mut Harness<'_, CadApp>) {
     h.input_mut()
         .viewports
         .entry(egui::ViewportId::ROOT)
