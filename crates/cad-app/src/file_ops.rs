@@ -59,6 +59,15 @@ fn is_dxf(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(DXF_EXTENSION))
 }
 
+/// 図面として開ける拡張子（`.ymc` / `.dxf`）か。ドロップを受けるかの判断に使う。
+#[must_use]
+pub fn is_drawing(path: &Path) -> bool {
+    is_dxf(path)
+        || path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(NATIVE_EXTENSION))
+}
+
 /// ユーザーが要求したファイル操作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileAction {

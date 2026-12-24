@@ -58,6 +58,10 @@ const DRAG_THRESHOLD_PX: f32 = 4.0;
 /// 動的入力がオフで効いていない間の、ステータスバーの `HINT` の ON の色の濃さ（Issue #27）。
 const HINT_DORMANT_OPACITY: f32 = 0.45;
 
+/// ファイルを掴んでいる間の案内。
+const DROP_HINT: &str = "ここに落とすと開きます";
+const DROP_REFUSED_HINT: &str = ".ymc か .dxf を落としてください";
+
 /// 直近の描画時間を保持して平均と最大を出す。
 ///
 /// 「10,000 要素で 60fps」という性能目標に対する実測値を画面に出すために使う。
@@ -676,6 +680,8 @@ impl CadApp {
             render::draw_selection_rect(&painter, rect, mode);
         }
 
+        self.drop_overlay(ui, &painter, response.rect);
+
         self.draw_timer.push(started.elapsed());
 
         if response.dragged_by(egui::PointerButton::Middle) {
@@ -1211,6 +1217,8 @@ impl CadApp {
             }
         }
 
+        self.handle_dropped_files(ctx);
+
         // ウィンドウの ✕ ボタン。未保存なら一旦止めて確認する。
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             if self.files.is_choosing_file() {
@@ -1238,6 +1246,78 @@ impl CadApp {
         if self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    /// ウィンドウへ落とされたファイルを開く（1 つ目だけ）。モーダルが出ている間は受けない。
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        if self.files.is_modal() {
+            return;
+        }
+        let (first, count) = ctx.input(|i| {
+            let files = &i.raw.dropped_files;
+            (files.first().map(|f| f.path().to_path_buf()), files.len())
+        });
+        let Some(path) = first else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        if count > 1 {
+            self.session.cmdline.info(format!(
+                "落とされた {count} 個のうち、1 つ目の「{name}」だけを開きます"
+            ));
+        }
+        if file_ops::is_drawing(&path) {
+            self.open_path(&path);
+        } else {
+            self.session.cmdline.error(format!(
+                "「{name}」は開けません。.ymc か .dxf を落としてください"
+            ));
+        }
+    }
+
+    /// ファイルを掴んでウィンドウの上にいる間、落とすとどうなるかを作図領域に重ねて出す。
+    fn drop_overlay(&self, ui: &egui::Ui, painter: &egui::Painter, canvas: egui::Rect) {
+        if self.files.is_modal() {
+            return;
+        }
+        // 開くのは 1 つ目だけなので、1 つ目で決める。パスが分からないときは落とせる側にする。
+        let Some(openable) = ui.input(|i| {
+            i.raw
+                .hovered_files
+                .first()
+                .map(|f| f.path.as_deref().is_none_or(file_ops::is_drawing))
+        }) else {
+            return;
+        };
+        let (text, color) = if openable {
+            (DROP_HINT, ui.visuals().selection.stroke.color)
+        } else {
+            (DROP_REFUSED_HINT, ui.visuals().warn_fg_color)
+        };
+        painter.rect_filled(canvas, 0.0, egui::Color32::from_black_alpha(100));
+        painter.rect_stroke(
+            canvas.shrink(8.0),
+            6.0,
+            egui::Stroke::new(2.0, color),
+            egui::StrokeKind::Inside,
+        );
+        egui::Area::new(egui::Id::new("drop_overlay"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .fixed_pos(canvas.center())
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).size(20.0).color(color))
+                            .extend(),
+                    );
+                });
+            });
     }
 
     /// ウィンドウタイトル。ファイル名と未保存マークを出す。

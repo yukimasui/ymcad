@@ -1,6 +1,9 @@
 //! パスを指定して開く（起動時の引数・ドロップ・最近使ったファイル）。Issue #118。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use egui_kittest::kittest::Queryable as _;
 
 use super::file_dialog::{draw_a_line, lines_of, write_drawing};
 use super::{app, lines, press, CadApp};
@@ -156,4 +159,121 @@ fn opening_an_empty_drawing_keeps_the_view() {
         h.state().viewport.scale(),
         scale
     ));
+}
+
+/// 落とされたファイルの代わり。
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn drop_files(h: &mut egui_kittest::Harness<'_, CadApp>, paths: &[&Path]) {
+    for path in paths {
+        h.input_mut()
+            .dropped_files
+            .push(Arc::new(Dropped(path.to_path_buf())));
+    }
+    h.step();
+    super::settle(h);
+}
+
+fn hover_file(h: &mut egui_kittest::Harness<'_, CadApp>, path: Option<&Path>) {
+    h.input_mut().hovered_files = path
+        .into_iter()
+        .map(|p| egui::HoveredFile {
+            path: Some(p.to_path_buf()),
+            ..Default::default()
+        })
+        .collect();
+    super::settle(h);
+}
+
+fn shows(h: &egui_kittest::Harness<'_, CadApp>, text: &str) -> bool {
+    h.query_by_label(text).is_some()
+}
+
+#[test]
+fn dropping_a_file_opens_it() {
+    let dir = TempDir::new("drop");
+    let path = dir.join("a.ymc");
+    write_drawing(&path, 2);
+    let mut h = app();
+    drop_files(&mut h, &[&path]);
+    assert_eq!(h.state().doc.path(), Some(path.as_path()));
+    assert_eq!(lines(&h).len(), 2);
+    assert_fitted(&h);
+}
+
+#[test]
+fn dropping_over_unsaved_changes_asks_first_and_ignores_more_drops() {
+    let dir = TempDir::new("drop_dirty");
+    let (a, b) = (dir.join("a.ymc"), dir.join("b.ymc"));
+    write_drawing(&a, 2);
+    write_drawing(&b, 3);
+    let mut h = app();
+    draw_a_line(&mut h);
+    drop_files(&mut h, &[&a]);
+    assert!(h.state().files.is_confirming());
+    assert_eq!(lines(&h).len(), 1, "まだ開かない");
+    // 確認の間に落としても受けず、掴んでいる案内も出さない。
+    hover_file(&mut h, Some(&b));
+    assert!(!shows(&h, "ここに落とすと開きます"));
+    hover_file(&mut h, None);
+    drop_files(&mut h, &[&b]);
+    h.get_by_label("保存しない").click();
+    super::settle(&mut h);
+    assert_eq!(h.state().doc.path(), Some(a.as_path()), "先に落とした方");
+}
+
+#[test]
+fn dropping_two_files_opens_the_first_and_says_so() {
+    let dir = TempDir::new("drop_two");
+    let (a, b) = (dir.join("a.ymc"), dir.join("b.ymc"));
+    write_drawing(&a, 2);
+    write_drawing(&b, 3);
+    let mut h = app();
+    drop_files(&mut h, &[&a, &b]);
+    assert_eq!(h.state().doc.path(), Some(a.as_path()));
+    let infos = lines_of(&h, LineKind::Info);
+    assert!(
+        infos
+            .iter()
+            .any(|l| l.contains("2 個のうち、1 つ目の「a.ymc」だけ")),
+        "{infos:?}"
+    );
+}
+
+#[test]
+fn dropping_something_else_is_refused() {
+    let dir = TempDir::new("drop_other");
+    let path = dir.join("memo.txt");
+    std::fs::write(&path, "x").expect("書ける");
+    let mut h = app();
+    draw_a_line(&mut h);
+    drop_files(&mut h, &[&path]);
+    assert!(!h.state().files.is_modal(), "確認も出さない");
+    assert_eq!(lines(&h).len(), 1);
+    assert!(lines_of(&h, LineKind::Error)
+        .iter()
+        .any(|l| l.contains(".ymc か .dxf を落としてください")));
+}
+
+#[test]
+fn hovering_a_file_shows_what_dropping_would_do() {
+    let mut h = app();
+    assert!(!shows(&h, "ここに落とすと開きます"));
+    hover_file(&mut h, Some(Path::new("/tmp/A.DXF")));
+    assert!(shows(&h, "ここに落とすと開きます"));
+    hover_file(&mut h, Some(Path::new("/tmp/a.png")));
+    assert!(shows(&h, ".ymc か .dxf を落としてください"));
+    hover_file(&mut h, None);
+    assert!(!shows(&h, ".ymc か .dxf を落としてください"));
 }
