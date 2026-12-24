@@ -94,7 +94,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | 道具 | 内容 | 図面・ファイルを |
 |---|---|---|
 | `new_drawing{discard_changes?}` | 空の新規図面にする | 図面を捨てる |
-| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く | 図面を捨てる |
+| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く。読めなかった・直して開いたところがあれば `warnings` | 図面を捨てる |
 | `save_drawing{path?, overwrite?}` | 保存する。`path` を省くと開いた（前に保存した）`.ymc` へ。**開いたのが `.dxf` なら `path` を省けない**（`.ymc` か、明示の `.dxf`） | **ファイルを書く** |
 | `drawing_info` | 図面名・パス・形式・未保存か・数・範囲・取り消せるか・ファイルが他で書き換えられたか・root・`poisoned`（内部エラーで保存できない） | 読むだけ |
 | `list_entities{layer?, type?, bbox?, limit?, offset?}` | 図形の要約（id・type・layer・bbox）の一覧。既定 100 件・上限 1000 件。続きは `next_offset` | 読むだけ |
@@ -118,7 +118,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `set_entity_layer{ids, layer}` | 別のレイヤへ移す |
 | `add_layer{name, color, linetype?}` | レイヤを作る。`color` は ACI 1〜255、`linetype` は `continuous` / `dashed` / `center` / `hidden`。同名は拒む |
 | `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回）。レイヤ 0 の名前は変えられない |
-| `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤは消せない。ロック中のレイヤに図形があれば拒む |
+| `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤ・コンポーネントの中身が使っているレイヤは消せない。ロック中のレイヤに図形があれば拒む |
 
 `add_entities` で描ける形（`modify_entities` の `set` も同じ項目名）:
 
