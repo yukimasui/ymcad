@@ -11,7 +11,7 @@ use crate::cmdline::LineKind;
 use crate::test_util::TempDir;
 
 /// 起動時に引数のファイルを開くのと同じ呼び方。
-fn open(h: &mut egui_kittest::Harness<'_, CadApp>, path: &Path) {
+pub(super) fn open(h: &mut egui_kittest::Harness<'_, CadApp>, path: &Path) {
     h.state_mut().open_path(path);
     super::settle(h);
 }
@@ -82,7 +82,7 @@ fn opening_a_path_over_unsaved_changes_asks_first() {
 }
 
 /// 線分をもう 1 本引いて未保存にする。
-fn draw_more(h: &mut egui_kittest::Harness<'_, CadApp>) {
+pub(super) fn draw_more(h: &mut egui_kittest::Harness<'_, CadApp>) {
     super::type_text(h, "L");
     press(h, egui::Key::Enter);
     super::click(h, super::P1 + egui::vec2(0.0, 60.0));
@@ -646,12 +646,14 @@ fn the_save_result_is_kept_when_another_file_follows() {
         }
         press(&mut h, egui::Key::Enter);
         let infos = lines_of(&h, LineKind::Info);
+        let saved = format!("保存しました: {}", mine.display());
+        assert!(infos.contains(&saved), "{next:?}: {infos:?}");
+        let warnings = lines_of(&h, LineKind::Warning);
         assert!(
-            infos
-                .iter()
-                .any(|l| l.contains("保存しました") && l.contains("警告")),
-            "{next:?}: {infos:?}"
+            matches!(&warnings[..], [w] if w.contains("作図線")),
+            "{next:?}: {warnings:?}"
         );
+        std::fs::remove_file(&mine).expect("次も同じ名前で書く");
     }
 }
 
@@ -766,11 +768,8 @@ fn a_shift_jis_dxf_shows_its_layer_names_and_keeps_them_in_ymc() {
     open(&mut h, &dxf);
     assert_eq!(lines(&h).len(), 1);
     assert!(h.query_by_label("壁・ソファ").is_some());
-    let opened = lines_of(&h, LineKind::Info).pop().expect("開いた知らせ");
-    assert!(
-        !opened.contains("警告"),
-        "化けていないのに言わない: {opened}"
-    );
+    let warnings = lines_of(&h, LineKind::Warning);
+    assert_eq!(warnings, [""; 0], "化けていないのに言わない");
 
     cad_core::native::write::write_to_file(&h.state().doc, &ymc).expect("書ける");
     super::file_dialog::ctrl(&mut h, egui::Key::N);
@@ -779,7 +778,7 @@ fn a_shift_jis_dxf_shows_its_layer_names_and_keeps_them_in_ymc() {
     assert!(h.query_by_label("壁・ソファ").is_some());
 }
 
-/// 文字コードの推測と、途中で終わっていることを、開いたときに履歴で伝える。
+/// 文字コードの推測と、途中で終わっていることを、開いたときに警告の色で伝える。
 #[test]
 fn a_guessed_encoding_and_a_cut_file_are_told_when_opening() {
     let dir = TempDir::new("open_cut");
@@ -788,11 +787,11 @@ fn a_guessed_encoding_and_a_cut_file_are_told_when_opening() {
     let mut h = app();
     open(&mut h, &path);
     assert_eq!(lines(&h).len(), 1, "切れる前の線は読む");
-    let opened = lines_of(&h, LineKind::Info).pop().expect("開いた知らせ");
+    let warning = lines_of(&h, LineKind::Warning).pop().expect("警告");
     for needle in [
         "シフト JIS（cp932）として読み込みました",
         "その前までの図形 1 個を読み込みました",
     ] {
-        assert!(opened.contains(needle), "{opened}");
+        assert!(warning.contains(needle), "{warning}");
     }
 }

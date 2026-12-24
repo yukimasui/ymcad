@@ -22,7 +22,7 @@ use crate::file_dialog::{DialogReply, DialogRequest, FakeDialogs};
 use crate::file_ops::FileOps;
 
 /// ダイアログを差し替えたアプリ。
-fn app_with_fake_dialogs() -> (Harness<'static, CadApp>, FakeDialogs) {
+pub(super) fn app_with_fake_dialogs() -> (Harness<'static, CadApp>, FakeDialogs) {
     let mut h = app();
     let fake = FakeDialogs::default();
     h.state_mut().files = FileOps::with_backend(Box::new(fake.clone()));
@@ -98,8 +98,8 @@ fn waiting_is_shown(h: &Harness<'_, CadApp>) -> bool {
 }
 
 /// 画面に、`text` を含むラベルがあるか。
-fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
-    h.query_by_label_contains(text).is_some()
+pub(super) fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
 }
 
 /// 開くのダイアログを待っている間もフレームは回り、作図・別のファイル操作・終了を受け付けない。
@@ -243,7 +243,7 @@ fn save_as_keeps_the_extension_rules() {
     assert_eq!(
         fake.opened(),
         vec![DialogRequest::Save {
-            default_name: "drawing.ymc".into()
+            suggested: "drawing.ymc".into()
         }]
     );
     assert!(h.state().files.is_choosing_file());
@@ -268,10 +268,8 @@ fn save_as_keeps_the_extension_rules() {
     ctrl_shift(&mut h, egui::Key::S);
     assert_eq!(
         fake.opened()[1],
-        DialogRequest::Save {
-            default_name: "plan.ymc".into()
-        },
-        "今のファイル名を出す"
+        DialogRequest::Save { suggested: ymc },
+        "今の場所と名前から始める"
     );
     assert!(fake.reply(DialogReply::Picked(dir.join("plan.dxf"))));
     settle(&mut h);

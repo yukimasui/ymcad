@@ -482,7 +482,7 @@ mod tests {
             .collect();
         assert!(warnings[0].contains("交換用"), "{warnings:?}");
         assert!(
-            warnings.iter().any(|w| w.contains("TEXT 1 件")),
+            warnings.iter().any(|w| w.contains("文字 1 件")),
             "{warnings:?}"
         );
         assert!(warnings.iter().any(|w| w.contains("展開")), "{warnings:?}");

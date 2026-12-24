@@ -12,15 +12,16 @@ use std::time::{Duration, Instant};
 
 use cad_core::Document;
 
-use super::clock;
 use super::launch::Id;
-use super::store::{modified, Component, Leftover, Place};
+use super::store::{Component, Leftover, Place};
 use super::Inherited;
+use crate::baseline::{modified, seconds, Baseline};
+use crate::clock;
+use crate::file_ops::name_of;
+use crate::notice::Notice;
 
 /// 元のファイルを調べるのを待つ上限。
 const SOURCE_WAIT: Duration = Duration::from_secs(1);
-
-const CHANGED: &str = "元のファイルには、この自動保存に入っていない変更があります";
 
 /// 窓で決まったこと。
 #[derive(Debug)]
@@ -29,6 +30,8 @@ pub enum Choice {
     Opened(Box<Reopened>),
     /// 何も開かずに閉じた。
     Closed {
+        /// まだ残っているものがあるか。
+        kept: bool,
         /// 待たせていた、これから開くファイル（起動の引数）。
         then: Option<PathBuf>,
     },
@@ -38,9 +41,24 @@ pub enum Choice {
 #[derive(Debug)]
 pub struct Reopened {
     pub doc: Document,
-    /// 履歴へ出す案内。
-    pub message: String,
+    pub baseline: Baseline,
+    pub notice: Notice,
     pub inherited: Inherited,
+}
+
+/// 元のファイルの、いまの様子。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    /// 開いた・保存したときのまま。
+    Same,
+    /// 変わっている。その時刻（「今日 15:38」）。
+    Changed(String),
+    /// 見つからない。
+    Gone,
+    /// 確かめられない（つながらない場所にあるなど）。
+    Unknown,
+    /// まだ保存したことの無い図面。または、元のファイルがどれだったか分からない。
+    None,
 }
 
 /// キー操作の相手（次のフレームでフォーカスを置くボタン）。
@@ -58,17 +76,17 @@ enum Focus {
 #[derive(Debug)]
 struct Row {
     id: Id,
-    /// 元のファイル。無ければ、まだ保存したことの無い図面。
-    source: Option<PathBuf>,
-    /// 元のファイルの更新時刻（`Info::source_modified`）。
-    base: Option<String>,
+    /// 元のファイル。
+    path: Option<PathBuf>,
+    source: Source,
+    baseline: Baseline,
     name: String,
     /// 図形の数。図面を読めなければ、その理由。
     entities: Result<usize, String>,
     /// 自動保存した時刻（「今日 14:32」）。
     when: String,
     /// 開く前に知っておくこと。
-    warnings: Vec<&'static str>,
+    warnings: Vec<String>,
     component: Option<Component>,
     /// 書いた ymcad が終わったと言い切れるか。
     ended: bool,
@@ -78,46 +96,59 @@ struct Row {
 }
 
 impl Row {
-    /// `now` は、元のファイルのいまの更新時刻（[`look_up`]）。
-    fn new(leftover: Leftover, when: String, now: Option<Option<String>>) -> Self {
+    /// `now` は、元のファイルのいまの更新時刻（[`look_up`]）。`say` は時刻の言い方。
+    fn new(leftover: Leftover, now: Option<Option<String>>, say: impl Fn(u64) -> String) -> Self {
         let Leftover {
             id,
             info,
             entities,
             ended,
-            ..
+            saved_at,
         } = leftover;
+        let when = say(saved_at);
         let mut warnings = Vec::new();
         if info.is_none() {
-            warnings
-                .push("元のファイルがどれだったか分かりません（開くと、名前の無い図面になります）");
+            warnings.push(
+                "元のファイルがどれだったか分かりません（開くと、名前の無い図面になります）"
+                    .to_owned(),
+            );
         } else if !ended {
             // コンテナの作り直しや WSL の再起動でも、同じパソコンのものがこうなる。
             warnings.push(
                 "別のパソコンか、再起動する前の環境で自動保存されたもののようです。\
-                 別のパソコンなら、そちらで開いたままかもしれません",
+                 別のパソコンなら、そちらで開いたままかもしれません"
+                    .to_owned(),
             );
         }
-        let (source, base, component) = info.map_or((None, None, None), |i| {
-            (i.source, i.source_modified, i.component)
-        });
-        if source.is_some() {
-            match now {
-                None => warnings
-                    .push("元のファイルを確かめられません（つながらない場所にあるようです）"),
-                Some(None) => warnings.push("元のファイルが見つかりません"),
-                Some(now) if now != base => warnings.push(CHANGED),
-                Some(_) => {}
-            }
+        let (path, baseline, component) = info
+            .map(|i| (i.source, i.baseline, i.component))
+            .unwrap_or_default();
+        let source = match now {
+            _ if path.is_none() => Source::None,
+            None => Source::Unknown,
+            Some(None) => Source::Gone,
+            Some(now) if now == baseline.modified => Source::Same,
+            Some(Some(now)) => Source::Changed(say(seconds(&now))),
+        };
+        match &source {
+            Source::Same | Source::None => {}
+            Source::Changed(changed) => warnings.push(format!(
+                "元のファイルは {changed} に変わっています。\
+                 その変更は、この自動保存（{when}）には入っていません"
+            )),
+            Source::Gone => warnings.push("元のファイルが見つかりません".to_owned()),
+            Source::Unknown => warnings.push(
+                "元のファイルを確かめられません（つながらない場所にあるようです）".to_owned(),
+            ),
         }
         Self {
             id,
-            name: source.as_deref().and_then(Path::file_name).map_or_else(
-                || "名称未設定".to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
+            name: path
+                .as_deref()
+                .map_or_else(|| "名称未設定".to_owned(), name_of),
+            path,
             source,
-            base,
+            baseline,
             entities,
             when,
             warnings,
@@ -128,45 +159,63 @@ impl Row {
         }
     }
 
-    /// 開いた後、履歴へ出す案内。
-    fn opened_message(&self) -> String {
+    /// 開いた後の案内。
+    fn opened(&self) -> Notice {
         let place = self
-            .source
+            .path
             .as_ref()
-            .map_or_else(|| self.name.clone(), |s| s.display().to_string());
-        let mut message = format!(
-            "自動保存から開きました: {place}（{} の内容）\n  まだ保存していません（保存: Ctrl+S）",
+            .map_or_else(|| self.name.clone(), |p| p.display().to_string());
+        let mut notice = Notice::new(format!(
+            "自動保存から開きました: {place}（{} の内容）",
             self.when
-        );
+        ));
+        notice.add(match self.source {
+            Source::Same | Source::None => "まだ保存していません（保存: Ctrl+S）",
+            _ => "まだ保存していません（別の名前で保存: Ctrl+Shift+S）",
+        });
         for warning in &self.warnings {
-            message.push_str("\n  注意: ");
-            message.push_str(warning);
-            if *warning == CHANGED {
-                message
-                    .push_str("。上書きせずに残すには、別の名前で保存してください（Ctrl+Shift+S）");
-            }
+            notice.warn(warning);
+        }
+        if matches!(self.source, Source::Changed(_)) {
+            let fix = "上書きせずに残すには、別の名前で保存してください（Ctrl+Shift+S）";
+            notice.fix = Some(fix.to_owned());
         }
         if !self.ended {
-            message
-                .push_str("\n  この自動保存は消さずに残しています。次に起動したときにまた出ます");
+            notice.add("この自動保存は消さずに残しています。次に起動したときにまた出ます");
         }
         // 言い方は、編集中に保存したときの案内に合わせる（`Edited` の `note` と
         // `warning_after_saving`。何が起きるかは `Unfinished`）。
         match &self.component {
-            Some(Component::Finished(name)) => message.push_str(&format!(
-                "\n  編集中だった「{name}」は、編集を終えた形で開きました"
+            Some(Component::Finished(name)) => notice.add(&format!(
+                "編集中だった「{name}」は、編集を終えた形で開きました"
             )),
-            Some(Component::Loose(name)) => message.push_str(&format!(
-                "\n  注意: 「{name}」の編集を終えられないまま自動保存したので、\
+            Some(Component::Loose(name)) => notice.warn(&format!(
+                "「{name}」の編集を終えられないまま自動保存したので、\
                  配置が外れて、中身はばらの図形になっています"
             )),
-            Some(Component::Emptied(name)) => message.push_str(&format!(
-                "\n  注意: 「{name}」の編集を終えられないまま自動保存したので、\
+            Some(Component::Emptied(name)) => notice.warn(&format!(
+                "「{name}」の編集を終えられないまま自動保存したので、\
                  配置が無くなっています（中身がすべて消されていました）"
             )),
             None => {}
         }
-        message
+        notice
+    }
+
+    /// 捨ててよいか確かめる文。
+    fn before_discarding(&self) -> &'static str {
+        match self.source {
+            Source::Same | Source::Changed(_) => {
+                "捨てると元に戻せません（元のファイルは残ります）。"
+            }
+            Source::Gone => {
+                "捨てると元に戻せません（元のファイルが見つからないので、ほかには残りません）。"
+            }
+            Source::Unknown => {
+                "捨てると元に戻せません（元のファイルがあるか、確かめられていません）。"
+            }
+            Source::None => "捨てると元に戻せません（ほかには保存されていません）。",
+        }
     }
 }
 
@@ -192,6 +241,8 @@ pub struct Recovery {
     focus: Option<Focus>,
     /// 前のフレームでフォーカスのあった、行のボタン。
     focused: Option<egui::Id>,
+    /// 最後にフォーカスのあったボタン。
+    last_focused: Option<egui::Id>,
     /// 閉じたら開くファイル（起動の引数）。
     then: Option<PathBuf>,
 }
@@ -216,8 +267,7 @@ impl Recovery {
             .into_iter()
             .zip(sources)
             .map(|(leftover, source)| {
-                let when = clock::describe(leftover.saved_at, now, &offset);
-                Row::new(leftover, when, source)
+                Row::new(leftover, source, |at| clock::describe(at, now, &offset))
             })
             .collect();
         (!rows.is_empty()).then_some(Self {
@@ -226,6 +276,7 @@ impl Recovery {
             asking: None,
             focus: Some(Focus::First),
             focused: None,
+            last_focused: None,
             then: None,
         })
     }
@@ -256,6 +307,7 @@ impl Recovery {
     fn draw(&mut self, ctx: &egui::Context) -> Option<Press> {
         let mut press = None;
         let mut focus = self.focus.take();
+        let mut buttons = Vec::new();
         egui::Modal::new(egui::Id::new("autosave_recovery"))
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
@@ -278,7 +330,7 @@ impl Recovery {
                             let asking = self.asking == Some(row.id);
                             // 確かめる前と後の「捨てる」を別のボタンにする。
                             let shown = ui.push_id((row.id.to_string(), asking), |ui| {
-                                show_row(ui, index, row, asking, &mut focus)
+                                show_row(ui, index, row, asking, &mut focus, &mut buttons)
                             });
                             let (pressed, button) = shown.inner;
                             press = pressed.or(press);
@@ -287,17 +339,42 @@ impl Recovery {
                         self.reveal_focused(ui, focused);
                     });
                 ui.separator();
-                let later = ui
-                    .button("あとで (Esc)")
-                    .on_hover_text("何も捨てずに閉じます。次に ymcad を起動したときにまた出ます");
-                if focus.take().is_some() {
-                    later.request_focus();
-                }
-                if later.clicked() {
-                    press = Some(Press::Later);
-                }
+                ui.horizontal(|ui| {
+                    let later = ui.button("あとで (Esc)").on_hover_text(
+                        "何も捨てずに閉じます。次に ymcad を起動したときにまた出ます",
+                    );
+                    if focus.take().is_some() {
+                        later.request_focus();
+                    }
+                    if later.clicked() {
+                        press = Some(Press::Later);
+                    }
+                    buttons.push(later.id);
+                    if let Some(then) = &self.then {
+                        let text = format!("閉じると、「{}」を開きます", name_of(then));
+                        ui.add(egui::Label::new(text).wrap());
+                    }
+                });
             });
+        self.keep_focus(ctx, &buttons);
         press
+    }
+
+    /// 窓のどのボタンにもフォーカスが無ければ、最後にあったボタン（もう無ければ先頭）へ戻す。
+    ///
+    /// `↓` で「あとで」を過ぎたときや、窓の外をクリックしたときに無くなる。そのままにすると、
+    /// Enter も矢印も効かない。
+    fn keep_focus(&mut self, ctx: &egui::Context, buttons: &[egui::Id]) {
+        let shown = |id: &egui::Id| buttons.contains(id);
+        if let Some(focused) = ctx.memory(|m| m.focused()).filter(shown) {
+            self.last_focused = Some(focused);
+            return;
+        }
+        match self.last_focused.filter(shown) {
+            Some(last) => ctx.memory_mut(|m| m.request_focus(last)),
+            None => self.focus = Some(Focus::First),
+        }
+        ctx.request_repaint();
     }
 
     /// キーで別の行のボタンへ移ったら、その行が見えるように一覧を送る。
@@ -322,6 +399,7 @@ impl Recovery {
         match press {
             Press::Later => {
                 return Some(Choice::Closed {
+                    kept: self.rows.iter().any(|row| !row.gone),
                     then: self.then.take(),
                 });
             }
@@ -370,28 +448,25 @@ impl Recovery {
                 return None;
             }
         };
-        doc.mark_unsaved(row.source.clone());
-        let mut message = row.opened_message();
+        doc.mark_unsaved(row.path.clone());
+        let mut notice = row.opened();
         for repair in repairs {
-            message.push_str("\n  警告: ");
-            message.push_str(&repair);
+            notice.warn(&repair);
         }
         if let Some(then) = self.then.take() {
             // 同じファイルを開き直そうとしていたなら、それが開いたことになる。
-            if row.source.as_ref() != Some(&then) {
-                message.push_str(&format!(
-                    "\n  指定されたファイルは開いていません: {}",
+            if row.path.as_ref() != Some(&then) {
+                notice.add(&format!(
+                    "指定されたファイルは開いていません: {}",
                     then.display()
                 ));
             }
         }
         Some(Choice::Opened(Box::new(Reopened {
             doc,
-            message,
-            inherited: Inherited {
-                id: row.ended.then_some(row.id),
-                base: row.base.clone(),
-            },
+            baseline: row.baseline.clone(),
+            notice,
+            inherited: Inherited(row.ended.then_some(row.id)),
         })))
     }
 }
@@ -426,7 +501,7 @@ fn look_up(
     answers
 }
 
-/// 1 行を描く。`focus` は、置く相手がこの行にあれば取り出す。
+/// 1 行を描く。`focus` は、置く相手がこの行にあれば取り出す。描いたボタンは `buttons` に足す。
 ///
 /// 返すのは、押されたボタンの仕事と、この行のボタンにフォーカスがあればそのボタン。
 /// 場所からは見分けられない（一覧の外に隠れた行は、「あとで」と同じ場所に重なる）。
@@ -436,6 +511,7 @@ fn show_row(
     row: &Row,
     asking: bool,
     focus: &mut Option<Focus>,
+    buttons: &mut Vec<egui::Id>,
 ) -> (Option<Press>, Option<egui::Response>) {
     let mut press = None;
     let mut focused = None;
@@ -448,7 +524,10 @@ fn show_row(
         if button.clicked() {
             press = Some(on);
         }
-        if button.has_focus() {
+        buttons.push(button.id);
+        // `Response::has_focus` は、ウィンドウにフォーカスが無い間も偽になる（egui 0.36）。それで
+        // 数えると、ほかのウィンドウから戻ったときに、移ったと思って一覧が動く。
+        if ui.memory(|m| m.has_focus(button.id)) {
             focused = Some(button);
         }
     };
@@ -456,8 +535,8 @@ fn show_row(
     // 長い名前・場所も、折り返して全部出す。末尾を省くと、いちばん見分けの付くところが消えるうえ、
     // ホバーで出る全文がボタンを隠す。
     ui.add(egui::Label::new(egui::RichText::new(&row.name).strong()).wrap());
-    if let Some(dir) = row.source.as_deref().and_then(Path::parent) {
-        ui.add(egui::Label::new(egui::RichText::new(dir.to_string_lossy()).weak()).wrap());
+    if let Some(dir) = row.path.as_deref().and_then(Path::parent) {
+        ui.add(egui::Label::new(dir.to_string_lossy()).wrap());
     }
     match &row.entities {
         Ok(count) => {
@@ -472,7 +551,7 @@ fn show_row(
         }
     }
     for warning in &row.warnings {
-        ui.colored_label(ui.visuals().warn_fg_color, *warning);
+        ui.colored_label(ui.visuals().warn_fg_color, warning);
     }
     if let Some(problem) = &row.problem {
         ui.colored_label(ui.visuals().error_fg_color, problem);
@@ -483,11 +562,7 @@ fn show_row(
     ui.horizontal(|ui| {
         if asking {
             // 押したばかりの「捨てる」の場所には文が来る。続けて押しても捨てない。
-            ui.label(if row.source.is_some() {
-                "捨てると元に戻せません（元のファイルは残ります）。"
-            } else {
-                "捨てると元に戻せません（ほかには保存されていません）。"
-            });
+            ui.label(row.before_discarding());
             button(ui, "捨てない", Press::Keep(index), &[Focus::Keep(row.id)]);
             button(ui, "捨てる", Press::Discard(index), &[]);
         } else {
@@ -508,6 +583,51 @@ fn show_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::autosave::store::Info;
+    use crate::autosave::FakeProc;
+
+    /// 捨てる前に、ほかに残っているかを言う。残っていない・分からないのに「残ります」と言わない。
+    #[test]
+    fn it_says_whether_anything_remains_after_discarding() {
+        const REMAINS: &str = "元のファイルは残ります";
+        const SAID: [&str; 4] = [
+            REMAINS,
+            "元のファイルが見つからないので、ほかには残りません",
+            "元のファイルがあるか、確かめられていません",
+            "ほかには保存されていません",
+        ];
+        let said = |source: Option<&str>, now: Option<Option<String>>| {
+            let leftover = Leftover {
+                id: FakeProc::new().start(1, 1).id(1),
+                info: Some(Info {
+                    source: source.map(PathBuf::from),
+                    baseline: Baseline {
+                        modified: Some("1.0".to_owned()),
+                        ..Baseline::default()
+                    },
+                    component: None,
+                    machine: String::new(),
+                    saved_at: 0,
+                }),
+                entities: Ok(1),
+                ended: true,
+                saved_at: 0,
+            };
+            let row = Row::new(leftover, now, |at| at.to_string());
+            let text = row.before_discarding();
+            assert!(text.starts_with("捨てると元に戻せません（"), "{text}");
+            let said: Vec<_> = SAID.into_iter().filter(|s| text.contains(s)).collect();
+            assert_eq!(said.len(), 1, "{text}");
+            said[0]
+        };
+        let source = Some("/d/a.ymc");
+        let at = |time: &str| Some(Some(time.to_owned()));
+        assert_eq!(said(source, at("1.0")), REMAINS);
+        assert_eq!(said(source, at("2.0")), REMAINS, "変わっていても残る");
+        assert_eq!(said(source, Some(None)), SAID[1]);
+        assert_eq!(said(source, None), SAID[2]);
+        assert_eq!(said(None, None), SAID[3]);
+    }
 
     /// 返ってこない場所にあるファイルがあっても待ち続けず、ほかのファイルの結果は使う。
     #[test]

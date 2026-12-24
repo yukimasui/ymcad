@@ -67,13 +67,13 @@ impl Edited {
         self.loose.is_none().then(note)
     }
 
-    /// 編集を終えられないまま保存した後の警告。終えられたら `None`。
+    /// 編集を終えられないまま保存した後の警告（「注意:」は付けない）。終えられたら `None`。
     #[must_use]
     pub fn warning_after_saving(&self) -> Option<String> {
         let name = &self.component;
         let once_reopened = self.loose.as_ref()?.once_reopened();
         Some(format!(
-            "注意: 「{name}」の編集を終えられないまま保存しました。開き直すと{once_reopened}"
+            "「{name}」の編集を終えられないまま保存しました。開き直すと{once_reopened}"
         ))
     }
 

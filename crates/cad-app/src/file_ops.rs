@@ -9,6 +9,9 @@
 //! ユーザーが「保存する / 保存しない」を選んでから実行する。
 //! 「破棄しますか？」だけを聞いて保存の機会を与えない作りにはしない。
 //!
+//! 保存するときも、上書きでファイルから消えて、図面にも残らないものがあれば、先に聞く
+//! （[`overwrite`]、ADR-0075）。
+//!
 //! # 2 つのファイル形式
 //!
 //! | 形式 | 役割 | 往復 |
@@ -20,8 +23,8 @@
 //! （「前回の形式を覚える」等の隠れた状態を作らない）。
 //!
 //! `.dxf` で開いたファイルの上書き保存は **`.dxf` のまま**にする。
-//! 勝手に別の形式へ移すほうが驚きが大きい。非可逆であることは
-//! 保存のたびに出る警告で伝わり続ける。
+//! 勝手に別の形式へ移すほうが驚きが大きい。非可逆であることは、消えるものがあるときの
+//! 確認と、保存のたびに出る警告で伝える。
 //!
 //! # コンポーネントの編集中の保存
 //!
@@ -35,17 +38,24 @@
 //! [`FileOps::poll`]（結果を受けて開く・保存する）→ 各モーダルの描画 → 操作の要求 →
 //! [`FileOps::launch`]（フレームの最後に、頼まれたダイアログを開く）。
 
+mod overwrite;
+
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use cad_core::{dxf, native, Document};
 
+use overwrite::Overwrite;
+
 use crate::autosave::{self, Recovery};
+use crate::baseline::{modified, Baseline, Missing};
+use crate::confirm::{Answer, Confirm};
 use crate::editing::{EditSession, Edited, ToSave};
 use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
 };
+use crate::notice::Notice;
 use crate::shortcuts;
 
 /// ダイアログを待っている間、結果を見に起きる間隔。結果を送ったスレッドも再描画を起こすので、
@@ -74,6 +84,26 @@ pub fn is_drawing(path: &Path) -> bool {
         || path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(NATIVE_EXTENSION))
+}
+
+/// 名前を付けて保存する名前。`.ymc` でも `.dxf` でもなければ、後ろに `.ymc` を足す。
+///
+/// `Path::with_extension` は使わない。「平面図 2026.12.24」の `.24` を拡張子と思って、置き換えてしまう。
+fn with_known_extension(path: &Path) -> PathBuf {
+    if is_drawing(path) {
+        return path.to_path_buf();
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".");
+    name.push(NATIVE_EXTENSION);
+    PathBuf::from(name)
+}
+
+/// 人に見せるファイル名。
+#[must_use]
+pub fn name_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
 }
 
 /// 絶対パスにする。`..` を含むときは、置き場所を実体で解決して取り除く。
@@ -125,18 +155,6 @@ impl FileAction {
             Self::Quit => "QUIT",
         }
     }
-
-    /// 確認ダイアログに出す操作名。
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::New => "新規作成",
-            Self::Open => "ファイルを開く",
-            Self::Save => "保存",
-            Self::SaveAs => "名前を付けて保存",
-            Self::Quit => "終了",
-        }
-    }
 }
 
 /// 確認待ちの操作。
@@ -149,29 +167,19 @@ pub enum PendingAction {
 }
 
 impl PendingAction {
-    /// 確認ダイアログに出す操作名。
-    fn label(&self) -> String {
-        match self {
-            Self::Run(action) => action.label().to_owned(),
-            Self::OpenPath(path) => format!(
-                "「{}」を開く操作",
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-            ),
-        }
+    /// 確認の窓に出す、この後に起きること。
+    fn outlook(&self) -> String {
+        let what = match self {
+            Self::Run(FileAction::New) => "新しい図面を作ります",
+            Self::Run(FileAction::Open) => "開く図面を選びます",
+            Self::Run(FileAction::Save | FileAction::SaveAs) => "保存します",
+            Self::Run(FileAction::Quit) => "終了します",
+            Self::OpenPath(path) => {
+                return format!("このあと、「{}」を開きます。", name_of(path));
+            }
+        };
+        format!("このあと、{what}。")
     }
-}
-
-/// 済んだ操作の、コマンドラインへ出す案内。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Notice {
-    /// 何をしたか。
-    pub done: String,
-    /// そのままにすると困ること。`done` の次に、警告の色で出す。
-    pub warning: Option<String>,
-    /// `warning` を、いまの図面で直す方法。
-    pub fix: Option<String>,
 }
 
 /// 操作の結果。コマンドラインへ出すメッセージを返す。
@@ -188,7 +196,7 @@ pub enum FileOutcome {
     Replaced(String),
     /// [`Self::Replaced`] のうち、ファイルを読んで入れ替えた。呼び出し側は全体表示にする
     /// （Issue #113。NEW は視点を変えない）。
-    Opened(String),
+    Opened(Notice),
     /// 失敗。表示するメッセージ。
     Failed(String),
     /// アプリを終了してよい。
@@ -216,15 +224,31 @@ struct OpenDialog {
     reply: Option<mpsc::Receiver<DialogReply>>,
 }
 
+/// 利用者に聞いていること。
+#[derive(Debug)]
+struct Question {
+    about: About,
+    window: Confirm,
+}
+
+#[derive(Debug)]
+enum About {
+    /// `next` の前に、未保存の変更を保存するか。
+    Unsaved { next: PendingAction },
+    /// `path` へ保存して、`overwrite` が消えてよいか。保存できたら `next` を続ける。
+    Overwrite {
+        path: PathBuf,
+        overwrite: Overwrite,
+        next: Option<PendingAction>,
+    },
+}
+
 /// ファイル操作の状態。
 #[derive(Debug)]
 pub struct FileOps {
-    /// 未保存確認の対象。
-    pending: Option<PendingAction>,
-    /// モーダルを開いた直後で、「保存する」にフォーカスを置く必要があるか。
-    focus_save: bool,
-    /// 編集を終えられないコンポーネントを、このまま保存するとどうなるか（モーダルの中に出す）。
-    loose: Option<String>,
+    question: Option<Question>,
+    /// いまの図面の元のファイルを、開いた・保存したときの控え。
+    baseline: Baseline,
     /// 開いている（または開こうとしている）ファイルダイアログ。
     dialog: Option<OpenDialog>,
     /// ダイアログを開く仕組み（テストでは差し替える）。
@@ -263,9 +287,8 @@ impl FileOps {
     #[must_use]
     pub fn with_backend(backend: Box<dyn DialogBackend>) -> Self {
         Self {
-            pending: None,
-            focus_save: false,
-            loose: None,
+            question: None,
+            baseline: Baseline::default(),
             dialog: None,
             backend,
             close_refused: false,
@@ -287,10 +310,16 @@ impl FileOps {
         std::mem::take(&mut self.used)
     }
 
-    /// 確認ダイアログを出している最中か。
+    /// いまの図面の元のファイルを、開いた・保存したときの控え。
+    #[must_use]
+    pub fn baseline(&self) -> &Baseline {
+        &self.baseline
+    }
+
+    /// 確認の窓（未保存・上書き）を出している最中か。
     #[must_use]
     pub fn is_confirming(&self) -> bool {
-        self.pending.is_some()
+        self.question.is_some()
     }
 
     /// ファイルダイアログの結果を待っている最中か。
@@ -299,7 +328,7 @@ impl FileOps {
         self.dialog.is_some()
     }
 
-    /// モーダル（未保存確認かファイルダイアログ待ちか、保存せずに終わった図面の窓）の最中か。
+    /// モーダル（確認かファイルダイアログ待ちか、保存せずに終わった図面の窓）の最中か。
     ///
     /// この間は作図・別のファイル操作・終了を受け付けない。ダイアログを待っている間に
     /// 図面が変わると、開く前に済ませた未保存確認が無意味になる（変更が黙って捨てられる）。
@@ -340,7 +369,7 @@ impl FileOps {
             return FileOutcome::Nothing;
         }
         if action.discards_document() && doc.is_dirty() {
-            self.ask(PendingAction::Run(action));
+            self.ask_to_save(PendingAction::Run(action), doc, editing);
             return FileOutcome::Nothing;
         }
         self.execute(action, doc, editing)
@@ -350,7 +379,12 @@ impl FileOps {
     ///
     /// [`FileAction::Open`] と同じく、未保存なら確認を挟む。相対パスはここで絶対パスにする
     /// （保存先として覚えるので、作業ディレクトリに依存させない）。
-    pub fn request_open_path(&mut self, path: &Path, doc: &mut Document) -> FileOutcome {
+    pub fn request_open_path(
+        &mut self,
+        path: &Path,
+        doc: &mut Document,
+        editing: Option<&EditSession>,
+    ) -> FileOutcome {
         if self.is_choosing_file() {
             return FileOutcome::Nothing;
         }
@@ -361,46 +395,128 @@ impl FileOps {
             return FileOutcome::Nothing;
         }
         if doc.is_dirty() {
-            self.ask(PendingAction::OpenPath(path));
+            self.ask_to_save(PendingAction::OpenPath(path), doc, editing);
             return FileOutcome::Nothing;
         }
         self.open(doc, &path)
     }
 
-    /// 開いて、開けたら使ったファイルに数える。
+    /// 開く。開けたら、使ったファイルに数える。
     fn open(&mut self, doc: &mut Document, path: &Path) -> FileOutcome {
-        let outcome = Self::load(doc, path);
-        if matches!(outcome, FileOutcome::Opened(_)) {
-            self.used.push(path.to_path_buf());
+        // 読む前に調べる。読んでいる間に変わっても、上書きする前に気づける。
+        let modified = modified(path);
+        match load(path) {
+            Ok((loaded, missing, notice)) => {
+                *doc = loaded;
+                self.baseline = Baseline { modified, missing };
+                self.used.push(path.to_path_buf());
+                FileOutcome::Opened(notice)
+            }
+            Err(e) => {
+                FileOutcome::Failed(format!("読み込みに失敗しました: {}: {e}", path.display()))
+            }
         }
-        outcome
     }
 
-    /// 保存して、保存できたら使ったファイルに数える。
+    /// いまの保存先に上書きする。保存先が無ければ選んでもらう。保存できたら `next` を続ける。
     fn save(
         &mut self,
+        next: Option<PendingAction>,
         doc: &mut Document,
         editing: Option<&EditSession>,
-        path: &Path,
     ) -> FileOutcome {
-        if self.autosaves.as_ref().is_some_and(|a| a.owns(path)) {
+        match doc.path().map(Path::to_path_buf) {
+            Some(path) => self.save_to(path, None, next, doc, editing),
+            None => {
+                self.choose_name(suggested_name(doc, &self.baseline), next);
+                FileOutcome::Nothing
+            }
+        }
+    }
+
+    /// `path` に保存する。上書きで消えるものがあれば、先に聞く。保存できたら `next` を続ける。
+    ///
+    /// `agreed` は、消えてよいと利用者が決めたもの。聞いている間にファイルが変わって、消えるものが
+    /// 違ってきたら、もう一度聞く。
+    fn save_to(
+        &mut self,
+        path: PathBuf,
+        agreed: Option<Overwrite>,
+        next: Option<PendingAction>,
+        doc: &mut Document,
+        editing: Option<&EditSession>,
+    ) -> FileOutcome {
+        if self.autosaves.as_ref().is_some_and(|a| a.owns(&path)) {
             return FileOutcome::Failed(format!(
                 "自動保存のファイルには保存できません（ymcad が後で消すため）: {}\n  \
                  別の名前で保存してください（Ctrl+Shift+S）",
                 path.display()
             ));
         }
-        let outcome = Self::save_to(doc, editing, path);
-        if matches!(outcome, FileOutcome::Ok(_)) {
-            self.used.extend(doc.path().map(Path::to_path_buf));
+        let overwrite = Overwrite::of(&path, doc.path(), &self.baseline);
+        if let Some(overwrite) = overwrite.filter(|o| agreed.as_ref() != Some(o)) {
+            self.ask_to_overwrite(path, overwrite, next);
+            return FileOutcome::Nothing;
         }
-        outcome
+        let saved = match write(doc, editing, &path) {
+            Ok(saved) => saved,
+            Err(e) => return FileOutcome::Failed(format!("保存に失敗しました: {e}")),
+        };
+        // ファイルの中身が、図面と同じになった。
+        self.baseline = Baseline {
+            modified: modified(&path),
+            missing: Missing::Nothing,
+        };
+        self.used.push(path);
+        match next {
+            None => FileOutcome::Ok(saved),
+            // 元の操作（NEW / OPEN / QUIT）へ進む。保存の結果は、続きが開けても失敗しても
+            // 消えないように積む。直し方は除く。確認で見せてあり、進んだ先の図面ではもうできない。
+            //
+            // **未保存かどうかは見直さない。** 編集を終えられないまま保存すると未保存のまま残る
+            // （[`write`]）ので、見直すと同じ確認が何度も出て、元の操作へ進めなくなる。
+            Some(next) => {
+                self.notes.push(Notice { fix: None, ..saved });
+                self.proceed(next, doc, editing)
+            }
+        }
     }
 
-    /// 未保存確認を出す。
-    fn ask(&mut self, pending: PendingAction) {
-        self.pending = Some(pending);
-        self.focus_save = true;
+    /// 未保存の変更を、`next` の前に保存するか聞く。
+    fn ask_to_save(&mut self, next: PendingAction, doc: &Document, editing: Option<&EditSession>) {
+        let name = doc
+            .path()
+            .map_or_else(|| "(名称未設定)".to_owned(), name_of);
+        // 保存した後の案内は、次の操作（終了など）で見えなくなるので、選ぶ前に伝える。
+        let edited = editing.and_then(|e| ToSave::new(doc, Some(e)).finish().edited);
+        let window = Confirm {
+            title: "保存されていない変更があります".to_owned(),
+            lines: vec![format!("{name} の変更を保存しますか？"), next.outlook()],
+            warning: edited.and_then(|e| e.warning_before_saving()),
+            safe: "保存する",
+            lossy: "保存しない",
+        };
+        let about = About::Unsaved { next };
+        self.question = Some(Question { about, window });
+    }
+
+    /// `path` へ保存して、`overwrite` が消えてよいか聞く。
+    fn ask_to_overwrite(
+        &mut self,
+        path: PathBuf,
+        overwrite: Overwrite,
+        next: Option<PendingAction>,
+    ) {
+        let mut window = overwrite.window(&path);
+        window
+            .lines
+            .extend(next.as_ref().map(PendingAction::outlook));
+        let about = About::Overwrite {
+            path,
+            overwrite,
+            next,
+        };
+        self.question = Some(Question { about, window });
     }
 
     /// 確認の済んだ操作を実行する。
@@ -471,10 +587,10 @@ impl FileOps {
         let path = match reply {
             DialogReply::Picked(path) => path,
             DialogReply::Cancelled => {
-                if let DialogPurpose::SaveAs { then: Some(action) } = purpose {
+                if let DialogPurpose::SaveAs { then: Some(next) } = purpose {
                     // 未保存確認の「保存する」から来た保存をキャンセルした。確認へ戻す
                     // （今までどおり。元の操作へ進まず、「保存しない」も選び直せる）。
-                    self.ask(action);
+                    self.ask_to_save(next, doc, editing);
                 }
                 return FileOutcome::Nothing;
             }
@@ -485,53 +601,24 @@ impl FileOps {
         match purpose {
             DialogPurpose::Open => self.open(doc, &path),
             DialogPurpose::SaveAs { then } => {
-                // 拡張子を省略されたらネイティブ形式にする。
-                let path = if path.extension().is_some() {
-                    path
-                } else {
-                    path.with_extension(NATIVE_EXTENSION)
-                };
-                let saved = self.save(doc, editing, &path);
-                match (saved, then) {
-                    (FileOutcome::Ok(saved), Some(action)) => {
-                        self.continue_after_save(saved, action, doc, editing)
-                    }
-                    (saved, _) => saved,
-                }
+                let named = with_known_extension(&path);
+                // 選んだ名前のままなら、置き換えてよいかは OS のダイアログがもう聞いている。
+                let agreed = (named == path)
+                    .then(|| Overwrite::of(&named, doc.path(), &self.baseline))
+                    .flatten();
+                self.save_to(named, agreed, then, doc, editing)
             }
         }
     }
 
-    /// 保存できた後に元の操作（NEW / OPEN / QUIT）へ進む。
-    ///
-    /// 保存の結果（DXF の警告を含む）は、続きが開けても失敗しても消えないように
-    /// [`Self::take_notes`] へ積む。直し方は除く。確認で見せてあり、進んだ先の図面ではもうできない。
-    ///
-    /// **未保存かどうかは見直さない。** 編集を終えられないまま保存すると未保存のまま残る
-    /// （[`Self::save_to`]）ので、見直すと同じ確認が何度も出て、元の操作へ進めなくなる。
-    fn continue_after_save(
-        &mut self,
-        saved: Notice,
-        next: PendingAction,
-        doc: &mut Document,
-        editing: Option<&EditSession>,
-    ) -> FileOutcome {
-        self.notes.push(Notice { fix: None, ..saved });
-        self.proceed(next, doc, editing)
+    /// 名前を付けて保存のダイアログを頼む。保存できたら `then` を続ける。
+    fn choose_name(&mut self, suggested: PathBuf, then: Option<PendingAction>) {
+        let request = DialogRequest::Save { suggested };
+        self.start_dialog(DialogPurpose::SaveAs { then }, request);
     }
 
     /// ファイルダイアログを頼む。実際に開くのは [`Self::launch`]。
-    fn start_dialog(&mut self, purpose: DialogPurpose, doc: &Document) {
-        let request = match purpose {
-            DialogPurpose::Open => DialogRequest::Open,
-            DialogPurpose::SaveAs { .. } => DialogRequest::Save {
-                // 既に保存先があるならその名前を出す（形式も引き継がれる）。
-                default_name: doc.path().and_then(|p| p.file_name()).map_or_else(
-                    || format!("drawing.{NATIVE_EXTENSION}"),
-                    |n| n.to_string_lossy().into_owned(),
-                ),
-            },
-        };
+    fn start_dialog(&mut self, purpose: DialogPurpose, request: DialogRequest) {
         self.dialog = Some(OpenDialog {
             purpose,
             request,
@@ -608,12 +695,9 @@ impl FileOps {
             self.dialog = None;
             self.close_refused = false;
             // 自分で選んだ操作なので、エラー（赤）にはしない（Issue #102）。
-            return FileOutcome::Ok(Notice {
-                done: format!(
-                    "「{title}」の結果を待つのをやめました。開いたままのダイアログで選んでも反映されません"
-                ),
-                ..Notice::default()
-            });
+            return FileOutcome::Ok(Notice::new(format!(
+                "「{title}」の結果を待つのをやめました。開いたままのダイアログで選んでも反映されません"
+            )));
         }
         FileOutcome::Nothing
     }
@@ -627,156 +711,67 @@ impl FileOps {
         match choice {
             autosave::Choice::Opened(reopened) => {
                 *doc = reopened.doc;
+                self.baseline = reopened.baseline;
                 self.reopened = Some(reopened.inherited);
-                let mut msg = reopened.message;
-                // Ctrl+S で元の .dxf に書き戻すことになるので、開いたときと同じ注意をする。
+                let mut notice = reopened.notice;
+                // Ctrl+S で元の .dxf に書き戻すことになるので、開いたときと同じ案内をする。
                 if doc.path().is_some_and(is_dxf) {
-                    msg.push_str("\n  注意: ");
-                    msg.push_str(dxf_open_notice(false));
+                    let missing = &self.baseline.missing;
+                    if *missing != Missing::Nothing {
+                        notice.warn(&missing.to_string());
+                    }
+                    explain_dxf(&mut notice, missing);
                 }
-                FileOutcome::Opened(msg)
+                FileOutcome::Opened(notice)
             }
-            autosave::Choice::Closed { then: Some(path) } => self.open(doc, &path),
-            autosave::Choice::Closed { then: None } => FileOutcome::Nothing,
+            autosave::Choice::Closed { kept, then } => {
+                if kept {
+                    self.notes.push(Notice::new(
+                        "保存せずに終わった図面は、残してあります。次に起動したときにまた出ます",
+                    ));
+                }
+                then.map_or(FileOutcome::Nothing, |path| self.open(doc, &path))
+            }
         }
     }
 
-    /// 未保存確認のモーダルを描画する。
-    ///
-    /// 決着がついたらその結果を返す。
+    /// 確認の窓を描く。選ばれたら、その続きをして結果を返す。
     pub fn show_confirm(
         &mut self,
         ctx: &egui::Context,
         doc: &mut Document,
         editing: Option<&EditSession>,
     ) -> FileOutcome {
-        let Some(pending) = self.pending.clone() else {
+        let Some(answer) = self.question.as_ref().and_then(|q| q.window.show(ctx)) else {
             return FileOutcome::Nothing;
         };
-
-        let mut outcome = FileOutcome::Nothing;
-        let mut close = false;
-
-        let focus_save = std::mem::take(&mut self.focus_save);
-        if focus_save {
-            // 保存した後の案内は、次の操作（終了など）で見えなくなるので、選ぶ前に伝える。
-            // 写しの上で編集を終えてみるので、モーダルを出したときに 1 回だけ調べる。
-            let edited = editing.and_then(|e| ToSave::new(doc, Some(e)).finish().edited);
-            self.loose = edited.and_then(|e| e.warning_before_saving());
-        }
-        // Enter / Space はボタンを描く前に奪う。egui のボタンはフォーカスがあると Enter / Space で
-        // 押されるので、Tab を 1 回押した後の Enter が「保存しない」になり、図面が捨てられる。
-        // Enter は必ず「保存する」、Space は何もしない。「保存しない」はクリックでしか押せない。
-        // キーリピートは「押した」ことにしない（`NEW` + Enter の長押しが、出てきた
-        // モーダルの「保存する」を押してしまう）。消費はするので「保存しない」にも届かない。
-        let enter = ctx.input_mut(|i| {
-            let pressed = i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Key {
-                        key: egui::Key::Enter,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            });
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            pressed
-        });
-        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
-        let mut save = false;
-        let mut discard = false;
-        egui::Modal::new(egui::Id::new("unsaved_changes"))
-            // 裏のコマンドラインの文字が目に入りにくいよう、既定（alpha 100）より少し暗くする。
-            .backdrop_color(egui::Color32::from_black_alpha(150))
-            .show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.heading("保存されていない変更があります");
-                ui.add_space(6.0);
-                let name = doc.path().and_then(|p| p.file_name()).map_or_else(
-                    || "(名称未設定)".to_owned(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                ui.label(format!("{name} の変更を保存しますか？"));
-                ui.label(format!("この後 {} を行います。", pending.label()));
-                if let Some(note) = &self.loose {
-                    ui.add_space(6.0);
-                    ui.colored_label(ui.visuals().warn_fg_color, note);
-                }
-                ui.add_space(10.0);
-
-                ui.horizontal(|ui| {
-                    // Enter = 保存する。開いたときにここへフォーカスを置く。「保存しない」には
-                    // Enter も 1 文字のキーも割り当てない（変更を失う操作を誤打で起こさない）。
-                    let save_button = ui.button("保存する (Enter)");
-                    if focus_save {
-                        save_button.request_focus();
-                    }
-                    // フォーカスの枠を「保存する」から動かさない。Enter は常に「保存する」なので、
-                    // 枠が「保存しない」へ動くと、枠と Enter の結果が食い違う。Tab は egui が
-                    // フレームの最初に処理するため、消費では間に合わない。TextEdit と同じ
-                    // フォーカスロックのフィルタで、Tab・矢印を egui のフォーカス移動に使わせない。
-                    if save_button.has_focus() {
-                        ui.memory_mut(|m| {
-                            m.set_focus_lock_filter(
-                                save_button.id,
-                                egui::EventFilter {
-                                    tab: true,
-                                    horizontal_arrows: true,
-                                    vertical_arrows: true,
-                                    escape: false,
-                                },
-                            );
-                        });
-                    }
-                    if save_button.clicked() || enter {
-                        save = true;
-                    }
-                    if ui.button("保存しない").clicked() {
-                        discard = true;
-                    }
-                    if ui.button("キャンセル (Esc)").clicked() {
-                        close = true;
-                    }
-                });
-            });
-
-        if save {
-            if doc.path().is_some() {
-                match self.execute(FileAction::Save, doc, editing) {
-                    FileOutcome::Ok(saved) => {
-                        // 保存できたときだけ元の操作へ進む。
-                        outcome = self.continue_after_save(saved, pending, doc, editing);
-                    }
-                    failed => outcome = failed,
-                }
-            } else {
-                // 保存先が無い。名前を付けて保存のダイアログを開き、保存できたら元の操作へ
-                // 進む（[`Self::finish_dialog`]）。キャンセルしたらこの確認へ戻る。
-                self.start_dialog(
-                    DialogPurpose::SaveAs {
-                        then: Some(pending),
-                    },
-                    doc,
-                );
+        let Some(Question { about, .. }) = self.question.take() else {
+            return FileOutcome::Nothing;
+        };
+        match (about, answer) {
+            (_, Answer::Cancel) => FileOutcome::Nothing,
+            (About::Unsaved { next }, Answer::Safe) => self.save(Some(next), doc, editing),
+            (About::Unsaved { next }, Answer::Lossy) => self.proceed(next, doc, editing),
+            (
+                About::Overwrite {
+                    path,
+                    overwrite,
+                    next,
+                },
+                Answer::Safe,
+            ) => {
+                self.choose_name(overwrite.instead(&path), next);
+                FileOutcome::Nothing
             }
-            close = true;
-        } else if discard {
-            outcome = self.proceed(pending, doc, editing);
-            close = true;
+            (
+                About::Overwrite {
+                    path,
+                    overwrite,
+                    next,
+                },
+                Answer::Lossy,
+            ) => self.save_to(path, Some(overwrite), next, doc, editing),
         }
-
-        // Esc = キャンセル。`should_close()` は背景のクリックでも真になるが、誤クリックで
-        // 閉じたくないので Esc だけを自分で見る（Issue #24）。
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            close = true;
-        }
-
-        if close {
-            self.pending = None;
-        }
-        outcome
     }
 
     /// 確認を挟まずに実行する。ダイアログが要る操作は、ダイアログを頼んで `Nothing` を返す。
@@ -789,120 +784,116 @@ impl FileOps {
         match action {
             FileAction::New => {
                 *doc = Document::new();
+                self.baseline = Baseline::default();
                 FileOutcome::Replaced("新規図面を作成しました".to_owned())
             }
             FileAction::Open => {
-                self.start_dialog(DialogPurpose::Open, doc);
+                self.start_dialog(DialogPurpose::Open, DialogRequest::Open);
                 FileOutcome::Nothing
             }
-            FileAction::Save => match doc.path().map(Path::to_path_buf) {
-                Some(path) => self.save(doc, editing, &path),
-                None => {
-                    self.start_dialog(DialogPurpose::SaveAs { then: None }, doc);
-                    FileOutcome::Nothing
-                }
-            },
+            FileAction::Save => self.save(None, doc, editing),
             FileAction::SaveAs => {
-                self.start_dialog(DialogPurpose::SaveAs { then: None }, doc);
+                self.choose_name(suggested_name(doc, &self.baseline), None);
                 FileOutcome::Nothing
             }
             FileAction::Quit => FileOutcome::Quit,
         }
     }
+}
 
-    /// 選ばれたファイルを開く。形式は拡張子で決める。
-    fn load(doc: &mut Document, path: &Path) -> FileOutcome {
-        // DXF の警告は、ymcad で表せず近似・欠落したもの（ADR-0050）。
-        // .ymc の警告は、前の版が壊したファイルを直して開いたとき（ADR-0067）。
-        let dxf = is_dxf(path);
-        let loaded = if dxf {
-            dxf::read::read_from_file(path).map(|r| (r.document, r.warnings))
-        } else {
-            native::read::read_file_with_warnings(path)
-        };
-
-        match loaded {
-            Ok((mut loaded, warnings)) => {
-                loaded.mark_saved(Some(path.to_path_buf()));
-                *doc = loaded;
-                let mut msg = format!("開きました: {}", path.display());
-                // 書き出しの警告と同じく、黙って落とさず必ず伝える (ADR-0021)。
-                for w in &warnings {
-                    msg.push_str("\n  警告: ");
-                    msg.push_str(w);
-                }
-                // 上書き保存は確認なしで元の .dxf に書き戻し、注意は書いた後にしか出ない。
-                // 開いた時点で伝える（MCP の open_drawing と同じ趣旨。PR #111 の操作レビュー）。
-                if dxf {
-                    msg.push_str("\n  注意: ");
-                    msg.push_str(dxf_open_notice(!warnings.is_empty()));
-                }
-                FileOutcome::Opened(msg)
-            }
-            Err(e) => {
-                FileOutcome::Failed(format!("読み込みに失敗しました: {}: {e}", path.display()))
-            }
-        }
-    }
-
-    /// `path` に保存する。
-    ///
-    /// 編集を終えられないまま保存したときだけは、保存先を覚えても**未保存のままにする**。
-    /// 開き直すと入口の配置が無くなっているので、保存済みにすると、終了や「開く」の前の確認が
-    /// 出ずに、配置ごと失う（ADR-0067 の決定 10）。
-    fn save_to(doc: &mut Document, editing: Option<&EditSession>, path: &Path) -> FileOutcome {
-        // 編集中のコンポーネントは、写しの上で編集を終えてから書く。`doc` は編集中のまま。
-        let drawing = ToSave::new(doc, editing).finish();
-        // 拡張子で形式を決める。DXF だけが警告を返す。
-        let result = if is_dxf(path) {
-            dxf::write::write_to_file(&drawing.doc, path)
-        } else {
-            native::write::write_to_file(&drawing.doc, path).map(|()| Vec::new())
-        };
-
-        match result {
-            Ok(warnings) => {
-                let mut done = format!("保存しました: {}", path.display());
-                // DXF R12 で表現できず近似したものは黙って落とさず必ず伝える (ADR-0021)。
-                // ネイティブ形式は無損失なので、ここに来る警告は無い。
-                for w in warnings {
-                    done.push_str("\n  警告: ");
-                    done.push_str(&w);
-                }
-                let edited = drawing.edited.as_ref();
-                if let Some(note) = edited.and_then(Edited::note) {
-                    done.push_str("\n  ");
-                    done.push_str(&note);
-                }
-                let warning = edited.and_then(Edited::warning_after_saving);
-                let fix = edited.and_then(Edited::fix_after_saving);
-                let path = Some(path.to_path_buf());
-                if warning.is_some() {
-                    doc.mark_unsaved(path);
-                } else {
-                    doc.mark_saved(path);
-                }
-                FileOutcome::Ok(Notice { done, warning, fix })
-            }
-            Err(e) => FileOutcome::Failed(format!("保存に失敗しました: {e}")),
-        }
+/// 名前を付けて保存のダイアログに、最初に入れておく名前。いまの保存先に上書きすると消えるものがあれば、
+/// 別の名前を勧める。
+fn suggested_name(doc: &Document, baseline: &Baseline) -> PathBuf {
+    let Some(path) = doc.path() else {
+        return PathBuf::from(format!("drawing.{NATIVE_EXTENSION}"));
+    };
+    match Overwrite::of(path, doc.path(), baseline) {
+        Some(overwrite) => overwrite.instead(path),
+        None => with_known_extension(path),
     }
 }
 
-/// DXF を開いたときの案内。
-///
-/// 読まなかった図形があるとき（警告が出たとき）は、上書き保存でそれが元のファイルからも
-/// 消えることを、警告を指して伝える。
-fn dxf_open_notice(has_warnings: bool) -> &'static str {
-    if has_warnings {
-        // 警告は「読み込まなかった図形」だけとは限らない（展開した参照・置き換えた色だけのこともある）。
-        // 失われる図形があると決めつけず、警告の内容がそのまま元のファイルに残ることを伝える。
-        "DXF R12 は交換用の形式です。このまま .dxf に上書き保存すると、上の警告の内容（読み込まなかった図形・\
-         展開した参照・置き換えた色など）が元のファイルにもそのまま反映されます。\
-         ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）"
+/// ファイルを読む。返すのは、図面と、元のファイルにだけあるものと、案内。
+fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
+    // DXF の警告は、ymcad で表せず近似・欠落したもの（ADR-0050）。
+    // .ymc の警告は、前の版が壊したファイルを直して開いたとき（ADR-0067）。
+    let dxf = is_dxf(path);
+    let (mut loaded, warnings, missing) = if dxf {
+        let report = dxf::read::read_from_file(path)?;
+        (report.document, report.warnings, Missing::of(&report.lost))
     } else {
-        "DXF R12 は交換用の形式です（.dxf への保存は非可逆）。ymcad の図面として残すなら .ymc で保存してください\
-         （Ctrl+Shift+S）"
+        let (document, warnings) = native::read::read_file_with_warnings(path)?;
+        (document, warnings, Missing::Nothing)
+    };
+    loaded.mark_saved(Some(path.to_path_buf()));
+    let mut notice = Notice::new(format!("開きました: {}", path.display()));
+    if dxf && loaded.entities().is_empty() {
+        notice.warn("ymcad で表示できる図形がありませんでした");
+    }
+    // 書き出しの警告と同じく、黙って落とさず必ず伝える (ADR-0021)。
+    for warning in &warnings {
+        notice.warn(warning);
+    }
+    if dxf {
+        explain_dxf(&mut notice, &missing);
+    }
+    Ok((loaded, missing, notice))
+}
+
+/// `path` に書く。上書きしてよいかは、呼ぶ前に確かめておく。
+///
+/// 編集を終えられないまま保存したときだけは、保存先を覚えても**未保存のままにする**。
+/// 開き直すと入口の配置が無くなっているので、保存済みにすると、終了や「開く」の前の確認が
+/// 出ずに、配置ごと失う（ADR-0067 の決定 10）。
+fn write(
+    doc: &mut Document,
+    editing: Option<&EditSession>,
+    path: &Path,
+) -> cad_core::Result<Notice> {
+    // 編集中のコンポーネントは、写しの上で編集を終えてから書く。`doc` は編集中のまま。
+    let drawing = ToSave::new(doc, editing).finish();
+    // 拡張子で形式を決める。DXF だけが警告を返す。
+    let warnings = if is_dxf(path) {
+        dxf::write::write_to_file(&drawing.doc, path)?
+    } else {
+        native::write::write_to_file(&drawing.doc, path)?;
+        Vec::new()
+    };
+
+    let mut notice = Notice::new(format!("保存しました: {}", path.display()));
+    let edited = drawing.edited.as_ref();
+    if let Some(note) = edited.and_then(Edited::note) {
+        notice.add(&note);
+    }
+    // DXF R12 で表現できず近似したものは黙って落とさず必ず伝える (ADR-0021)。
+    // ネイティブ形式は無損失なので、ここに来る警告は無い。
+    for warning in &warnings {
+        notice.warn(warning);
+    }
+    let path = Some(path.to_path_buf());
+    if let Some(loose) = edited.and_then(Edited::warning_after_saving) {
+        // すぐ後に直し方が続くように、最後に置く。
+        notice.warn(&loose);
+        notice.fix = edited.and_then(Edited::fix_after_saving);
+        doc.mark_unsaved(path);
+    } else {
+        doc.mark_saved(path);
+    }
+    Ok(notice)
+}
+
+/// DXF から開いた図面に、残し方の案内を足す。
+///
+/// 読み込まなかったものがあるときは、上書きすると消えることも伝える。聞かれるのは上書きするときなので
+/// （[`Overwrite`]）、それまでに知っておけるように、開いた時点で言う。
+fn explain_dxf(notice: &mut Notice, missing: &Missing) {
+    const KEEP: &str = "ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）";
+    if *missing == Missing::Nothing {
+        notice.add(&format!("DXF は交換用の形式です。{KEEP}"));
+    } else {
+        notice.fix = Some(format!(
+            "上書きすると、読み込まなかったものは元のファイルから消えます。{KEEP}"
+        ));
     }
 }
 
@@ -997,16 +988,26 @@ mod tests {
         );
     }
 
+    /// 確認の窓は、この後に起きることをふつうの文で言う。
     #[test]
-    fn action_labels_are_present() {
-        for a in [
-            FileAction::New,
-            FileAction::Open,
-            FileAction::Save,
-            FileAction::SaveAs,
-            FileAction::Quit,
+    fn what_comes_next_is_a_plain_sentence() {
+        let open = PendingAction::OpenPath(PathBuf::from("/d/間取り.ymc"));
+        for (next, said) in [
+            (
+                PendingAction::Run(FileAction::New),
+                "このあと、新しい図面を作ります。",
+            ),
+            (
+                PendingAction::Run(FileAction::Open),
+                "このあと、開く図面を選びます。",
+            ),
+            (
+                PendingAction::Run(FileAction::Quit),
+                "このあと、終了します。",
+            ),
+            (open, "このあと、「間取り.ymc」を開きます。"),
         ] {
-            assert!(!a.label().is_empty());
+            assert_eq!(next.outlook(), said);
         }
     }
 
@@ -1050,11 +1051,25 @@ mod tests {
         );
     }
 
-    /// 保存が形式ごとに正しく振り分けられ、読み戻せること。
-    ///
-    /// `save_to` はダイアログを開かないので、テストから直接叩ける。
+    /// 名前を付けて保存で足す拡張子。点の後ろを拡張子と思って置き換えない。
     #[test]
-    fn save_to_dispatches_on_the_extension() {
+    fn a_name_gets_the_native_extension_unless_it_has_a_known_one() {
+        for (typed, saved) in [
+            ("/d/図面", "/d/図面.ymc"),
+            ("/d/平面図 2026.12.24", "/d/平面図 2026.12.24.ymc"),
+            ("/d/ver1.2", "/d/ver1.2.ymc"),
+            ("/d/元.dwg", "/d/元.dwg.ymc"),
+            ("/d/図面.ymc", "/d/図面.ymc"),
+            ("/d/図面.YMC", "/d/図面.YMC"),
+            ("/d/図面.Dxf", "/d/図面.Dxf"),
+        ] {
+            assert_eq!(with_known_extension(Path::new(typed)), Path::new(saved));
+        }
+    }
+
+    /// 保存が形式ごとに正しく振り分けられ、読み戻せること。
+    #[test]
+    fn writing_dispatches_on_the_extension() {
         use cad_core::command::AddEntities;
         use cad_core::geom::{Line, Point2};
         use cad_core::{Entity, Geometry, LayerId};
@@ -1074,10 +1089,7 @@ mod tests {
 
         // ネイティブ形式。
         let ymc = dir.join("drawing.ymc");
-        assert!(matches!(
-            FileOps::save_to(&mut doc, None, &ymc),
-            FileOutcome::Ok(_)
-        ));
+        assert!(write(&mut doc, None, &ymc).is_ok());
         assert!(!doc.is_dirty(), "保存済みになること");
         assert_eq!(doc.path(), Some(ymc.as_path()), "保存先が記録されること");
         assert!(
@@ -1087,10 +1099,7 @@ mod tests {
 
         // 交換用形式。
         let dxf_path = dir.join("drawing.dxf");
-        assert!(matches!(
-            FileOps::save_to(&mut doc, None, &dxf_path),
-            FileOutcome::Ok(_)
-        ));
+        assert!(write(&mut doc, None, &dxf_path).is_ok());
         assert!(
             dxf::read::read_from_file(&dxf_path).is_ok(),
             "DXF として読めること"
@@ -1125,73 +1134,71 @@ mod tests {
         doc.apply(Box::new(CreateGroup::new("GROUP", "組", ids)))
             .unwrap();
 
-        let mut save = |name| match FileOps::save_to(&mut doc, None, &dir.join(name)) {
-            FileOutcome::Ok(notice) => notice.done,
-            other => panic!("{name} の保存は成功するはず: {other:?}"),
+        let mut save = |name| {
+            let path = dir.join(name);
+            let notice = write(&mut doc, None, &path).expect("書ける");
+            let done = format!("保存しました: {}", path.display());
+            assert_eq!(notice.done, done, "困ることは、警告の側だけに出す");
+            notice.warning
         };
-        let dxf_msg = save("a.dxf");
-        assert!(
-            dxf_msg.contains("警告"),
-            "DXF では非可逆であることを伝えるはず: {dxf_msg}"
-        );
-
-        let ymc_msg = save("a.ymc");
-        assert!(
-            !ymc_msg.contains("警告"),
-            "ネイティブ形式は無損失なので警告は出ないはず: {ymc_msg}"
-        );
+        let warning = save("a.dxf").expect("DXF では失われるものがある");
+        assert!(warning.starts_with("注意: "), "{warning}");
+        assert!(warning.contains("作図線"), "{warning}");
+        assert!(warning.contains("グループ 1 個"), "{warning}");
+        assert_eq!(save("a.ymc"), None, "ネイティブ形式は無損失");
     }
 
-    /// **DXF を開いたとき、読み込みの警告がコマンドラインへ出る文面に入ること**（Issue #109）。
-    ///
-    /// 書き出しの警告と同じく、表せず近似・欠落したものを黙って落とさない。
+    const TEXT: &str = "0\nTEXT\n8\n0\n1\nhello\n";
+    const LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n";
+
+    /// `entities` だけの DXF を書いて開き、図面と案内を返す。
+    fn open_dxf(entities: &str) -> (Document, Notice) {
+        let dir = crate::test_util::TempDir::new("open_dxf");
+        let path = dir.join("a.dxf");
+        let text = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+        std::fs::write(&path, text).unwrap();
+        let (doc, _, notice) = load(&path).expect("開ける");
+        let opened = format!("開きました: {}", path.display());
+        assert!(notice.done.starts_with(&opened), "{notice:?}");
+        (doc, notice)
+    }
+
+    /// DXF から読み込まなかったものと、上書きするとそれが消えることを、開いた時点で警告の側に出す
+    /// （Issue #109）。
     #[test]
     fn opening_dxf_reports_read_warnings() {
-        let dir = crate::test_util::TempDir::new("open_warn");
-        let path = dir.join("text.dxf");
-        std::fs::write(
-            &path,
-            "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n1\nhello\n0\nENDSEC\n0\nEOF\n",
-        )
-        .unwrap();
+        let (_, notice) = open_dxf(&format!("{LINE}{TEXT}"));
+        let warning = notice.warning.expect("読み込まなかったものがある");
+        assert_eq!(
+            warning,
+            "注意: 読み込めない種類の図形は飛ばしました: 文字 1 件"
+        );
+        let fix = notice.fix.expect("どうすればよいか");
+        assert!(fix.contains("元のファイルから消えます"), "{fix}");
+        assert!(fix.contains(".ymc"), "{fix}");
+        assert_eq!(notice.done.lines().count(), 1, "同じことを 2 度言わない");
 
-        let mut doc = Document::new();
-        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &path) else {
-            panic!("開けるはず");
-        };
-        assert!(msg.contains("警告"), "{msg}");
-        assert!(msg.contains("TEXT 1 件"), "{msg}");
-        // 上書き保存で読まなかった図形が消えることを、開いた時点で伝える。
-        let notice = msg.lines().last().unwrap();
-        assert!(notice.contains("注意"), "案内は警告の後: {msg}");
-        assert!(notice.contains("読み込まなかった図形"), "{msg}");
-        assert!(notice.contains(".ymc"), "{msg}");
+        // 図形が 1 つも無いと画面が真っ白なので、そのことも言う。
+        let (_, notice) = open_dxf(TEXT);
+        let warning = notice.warning.expect("警告");
+        let first = "注意: ymcad で表示できる図形がありませんでした\n";
+        assert!(warning.starts_with(first), "{warning}");
     }
 
-    /// 警告の無い DXF でも交換用である旨は伝える。ネイティブ形式では出さない。
+    /// 失うものの無い DXF でも、交換用である旨は案内する。ネイティブ形式では出さない。
     #[test]
     fn opening_dxf_without_warnings_still_notes_the_exchange_format() {
-        let dir = crate::test_util::TempDir::new("open_notice");
-        let dxf_path = dir.join("line.dxf");
-        std::fs::write(
-            &dxf_path,
-            "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDSEC\n0\nEOF\n",
-        )
-        .unwrap();
-        let mut doc = Document::new();
-        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &dxf_path) else {
-            panic!("開けるはず");
-        };
-        assert!(!msg.contains("警告"), "{msg}");
-        assert!(msg.contains("注意") && msg.contains("交換用"), "{msg}");
-        assert!(!msg.contains("上の警告"), "警告が無いのに指さない: {msg}");
+        let (doc, notice) = open_dxf(LINE);
+        assert_eq!((&notice.warning, &notice.fix), (&None, &None));
+        assert!(notice.done.contains("交換用"), "{notice:?}");
+        assert!(notice.done.contains(".ymc"), "{notice:?}");
 
-        let ymc = dir.join("line.ymc");
-        native::write::write_to_file(&doc, &ymc).unwrap();
-        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &ymc) else {
-            panic!("開けるはず");
-        };
-        assert!(!msg.contains("注意"), "ネイティブ形式では出さない: {msg}");
+        let dir = crate::test_util::TempDir::new("open_ymc");
+        let path = dir.join("line.ymc");
+        native::write::write_to_file(&doc, &path).unwrap();
+        let (_, _, notice) = load(&path).expect("開ける");
+        let opened = format!("開きました: {}", path.display());
+        assert_eq!(notice, Notice::new(opened));
     }
 
     // ---- ファイルダイアログ（Issue #98） --------------------------------
@@ -1264,31 +1271,46 @@ mod tests {
         );
     }
 
-    /// 名前を付けて保存の既定の名前は、保存先があればそのファイル名（形式も引き継ぐ）。
+    /// 名前を付けて保存は、保存先があれば、その場所と名前から始める（形式も引き継ぐ）。
+    /// 上書きすると消えるものがあれば、別の名前から始める。
     #[test]
     fn save_as_suggests_the_current_file_name() {
+        let dir = crate::test_util::TempDir::new("suggest");
         let (mut ops, fake) = ops_with_fake();
         let mut doc = Document::new();
         ops.request(FileAction::Save, &mut doc, None);
         ops.launch(None, &egui::Context::default());
+        let suggested = |path: PathBuf| DialogRequest::Save { suggested: path };
         assert_eq!(
             fake.opened(),
-            vec![DialogRequest::Save {
-                default_name: "drawing.ymc".into()
-            }],
+            [suggested("drawing.ymc".into())],
             "保存先の無い上書き保存は名前を付けて保存になる"
         );
         assert!(fake.reply(DialogReply::Cancelled));
         assert_eq!(ops.poll(&mut doc, None), FileOutcome::Nothing);
 
-        doc.mark_saved(Some(std::path::PathBuf::from("/tmp/図面.dxf")));
-        ops.request(FileAction::SaveAs, &mut doc, None);
-        ops.launch(None, &egui::Context::default());
-        assert_eq!(
-            fake.opened()[1],
-            DialogRequest::Save {
-                default_name: "図面.dxf".into()
-            }
-        );
+        for (name, missing, start) in [
+            ("図面.dxf", Missing::Nothing, "図面.dxf"),
+            ("図面.dxf", Missing::Unknown, "図面.ymc"),
+            ("図面.ymc", Missing::Nothing, "図面.ymc"),
+            (
+                "前の版 2026.12.24",
+                Missing::Nothing,
+                "前の版 2026.12.24.ymc",
+            ),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, "x").expect("書ける");
+            ops.baseline = Baseline {
+                modified: modified(&path),
+                missing,
+            };
+            doc.mark_saved(Some(path));
+            ops.request(FileAction::SaveAs, &mut doc, None);
+            ops.launch(None, &egui::Context::default());
+            assert_eq!(fake.opened().last(), Some(&suggested(dir.join(start))));
+            assert!(fake.reply(DialogReply::Cancelled));
+            assert_eq!(ops.poll(&mut doc, None), FileOutcome::Nothing);
+        }
     }
 }

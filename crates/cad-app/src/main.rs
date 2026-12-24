@@ -8,10 +8,13 @@
 
 mod app;
 mod autosave;
+mod baseline;
 mod cli;
+mod clock;
 mod cmdline;
 mod command_label;
 mod component_panel;
+mod confirm;
 mod context_menu;
 mod drafting;
 mod editing;
@@ -22,6 +25,7 @@ mod hover;
 mod input;
 mod jp_font;
 mod layer_panel;
+mod notice;
 mod properties;
 mod properties_bind;
 mod properties_edit;

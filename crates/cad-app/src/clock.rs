@@ -1,4 +1,4 @@
-//! 自動保存の時刻と、それを「今日 14:32」の形にする計算。
+//! 時刻を「今日 14:32」の形にする計算。
 
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,6 +11,14 @@ pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// 時刻 `at`（UNIX 時刻の秒）を、いまから見た言い方にする。
+///
+/// 別のプログラム（[`local_offset`]）を何度か動かすので、毎フレームは呼ばない。
+#[must_use]
+pub fn since_now(at: u64) -> String {
+    describe(at, now(), local_offset)
 }
 
 /// 時刻 `at` を、`now` から見た言い方にする（どちらも UNIX 時刻の秒）。

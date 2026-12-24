@@ -1,0 +1,117 @@
+//! 上書きする前に聞く窓（Issue #140）と、開いたときの警告の見た目。
+
+use std::path::Path;
+
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::Harness;
+
+use super::{harness, shot, STEPS};
+use crate::app::CadApp;
+use crate::file_dialog::{DialogReply, FakeDialogs};
+use crate::file_ops::FileOps;
+use crate::test_util::TempDir;
+
+/// 平面図のつもりの線と、ymcad が読まない `kinds` 種類の図形がある DXF。
+fn write_dxf(path: &Path, kinds: usize) {
+    const UNREAD: [&str; 8] = [
+        "TEXT",
+        "DIMENSION",
+        "HATCH",
+        "LEADER",
+        "ATTDEF",
+        "IMAGE",
+        "ELLIPSE",
+        "3DSOLID",
+    ];
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    let corners = [(0, 0), (0, 60), (90, 60), (90, 0), (0, 0)];
+    for pair in corners.windows(2) {
+        let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
+        text += &format!("0\nLINE\n8\n壁\n10\n{x1}\n20\n{y1}\n11\n{x2}\n21\n{y2}\n");
+    }
+    for (index, kind) in UNREAD.iter().take(kinds).enumerate() {
+        text += &format!("0\n{kind}\n8\n0\n").repeat(12 - index);
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    std::fs::write(path, text).expect("書ける");
+}
+
+fn ctrl(h: &mut Harness<'_, CadApp>, key: egui::Key, shift: bool) {
+    let modifiers = egui::Modifiers {
+        shift,
+        ..egui::Modifiers::CTRL
+    };
+    for pressed in [true, false] {
+        h.event(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+    }
+    h.run_steps(STEPS);
+}
+
+fn open(h: &mut Harness<'_, CadApp>, path: &Path) {
+    h.state_mut().open_path(path);
+    h.run_steps(40); // 全体表示が落ち着くまで
+}
+
+/// 読み込まなかったもののある DXF を開いたとき・保存するとき・別の所でも変わっているとき。
+/// いちばん小さいウィンドウでも読める。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_overwrite_dxf() {
+    let dir = TempDir::new("overwrite_shot");
+    let path = dir.join("1階平面図.dxf");
+    write_dxf(&path, 3);
+    let mut h = harness();
+    open(&mut h, &path);
+    shot(&mut h, "overwrite_dxf_opened");
+    ctrl(&mut h, egui::Key::S, false);
+    shot(&mut h, "overwrite_dxf");
+    h.get_by_label("キャンセル (Esc)").click();
+    h.run_steps(STEPS);
+
+    write_dxf(&path, 8);
+    open(&mut h, &path);
+    write_dxf(&path, 1);
+    ctrl(&mut h, egui::Key::S, false);
+    shot(&mut h, "overwrite_dxf_changed_too");
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.run_steps(STEPS);
+    shot(&mut h, "overwrite_dxf_changed_too_small");
+}
+
+/// 別の所で変わったとき・名前を足したらもうあったとき・グループなどのある図面を DXF に保存した後。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_overwrite_other() {
+    let dir = TempDir::new("overwrite_other_shot");
+    let path = dir.join("1階平面図.dxf");
+    write_dxf(&path, 0);
+    let mut h = harness();
+    let fake = FakeDialogs::default();
+    h.state_mut()
+        .set_file_ops(FileOps::with_backend(Box::new(fake.clone())));
+    open(&mut h, &path);
+    shot(&mut h, "overwrite_plain_dxf_opened");
+
+    let save_as = |h: &mut Harness<'_, CadApp>, name: &str| {
+        ctrl(h, egui::Key::S, true);
+        assert!(fake.reply(DialogReply::Picked(dir.join(name))));
+        h.run_steps(STEPS);
+    };
+    save_as(&mut h, "図面 2");
+    let saved = dir.join("図面 2.ymc");
+    std::fs::write(&saved, "別の所で変わった").expect("書ける");
+    ctrl(&mut h, egui::Key::S, false);
+    shot(&mut h, "overwrite_changed");
+    h.get_by_label("キャンセル (Esc)").click();
+    h.run_steps(STEPS);
+
+    std::fs::write(dir.join("壁.ymc"), "もうある").expect("書ける");
+    save_as(&mut h, "壁");
+    shot(&mut h, "overwrite_named");
+}

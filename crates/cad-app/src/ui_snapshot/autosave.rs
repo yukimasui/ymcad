@@ -9,6 +9,7 @@ use egui_kittest::Harness;
 use super::{harness, shot, STEPS};
 use crate::app::{CadApp, Storage};
 use crate::autosave::{Autosave, FakeProc};
+use crate::baseline::{modified, Baseline};
 use crate::storage::Places;
 use crate::test_util::TempDir;
 
@@ -41,10 +42,11 @@ impl Pc {
         doc.mark_unsaved(source.clone());
         let launch = Ok(self.proc.start(pid, 7));
         let (mut autosave, _, _) = Autosave::open(Some(self.place()), launch);
-        if let Some(source) = &source {
-            autosave.synced_with(source);
-        }
-        assert_eq!(autosave.finish(&doc, None, false), None);
+        let baseline = Baseline {
+            modified: source.as_deref().and_then(modified),
+            ..Baseline::default()
+        };
+        assert_eq!(autosave.finish(&doc, &baseline, None, false), None);
         self.proc.stop(pid);
         source
     }
