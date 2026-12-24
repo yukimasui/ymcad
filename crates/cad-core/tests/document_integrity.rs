@@ -550,6 +550,33 @@ fn saving_is_refused_exactly_when_the_file_would_not_open() {
     }
 }
 
+/// 無いコンポーネントの配置も断ること。書くと、開いたときに先頭のコンポーネントの配置に化ける。
+#[test]
+fn an_instance_of_a_missing_component_is_not_written() {
+    let mut other = Document::new();
+    define(&mut other, "窓", Vec::new());
+    let missing = define(&mut other, "扉", Vec::new());
+    let mut doc = Document::new();
+    let frame = define(&mut doc, "枠", vec![line_on(LayerId::ZERO)]);
+    force_entity(&mut doc, instance_of(missing));
+
+    let (opened, warnings) = read_with_warnings(&write_to_bytes(&doc)).expect("開けてしまう");
+    let (_, turned) = opened.entities().iter().next().unwrap();
+    assert_eq!((turned, &warnings[..]), (&instance_of(frame), &[][..]));
+
+    let dir = Dir::new("missing");
+    for refused in [
+        native::write::write_to_file(&doc, &dir.0.join("図面.ymc")),
+        dxf::write::write_to_file(&doc, &dir.0.join("図面.dxf")).map(drop),
+    ] {
+        assert!(
+            matches!(refused, Err(CadError::Unsavable(_))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(dir.files(), 0);
+}
+
 /// 保存を断ったとき、前に保存したファイルが残り、どのコンポーネントのせいかが分かること。
 #[test]
 fn a_refused_save_keeps_the_previous_file_and_names_the_component() {
