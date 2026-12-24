@@ -27,6 +27,7 @@ use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
 use crate::selection::Selection;
+use crate::tools::component::insert_refusal;
 
 /// 数値をドラッグで変えるときの 1 px あたりの変化量。
 ///
@@ -118,7 +119,7 @@ impl ComponentPanel {
         ui.heading("コンポーネント");
         ui.separator();
 
-        Self::show_definitions(ui, doc, &mut request);
+        Self::show_definitions(ui, doc, editing, &mut request);
         ui.separator();
         Self::show_parameters(ui, doc, selection, &mut commands);
 
@@ -133,7 +134,14 @@ impl ComponentPanel {
     }
 
     /// 定義の一覧。**名前を打たずに配置できる**ようにする。
-    fn show_definitions(ui: &mut egui::Ui, doc: &Document, request: &mut Option<PanelRequest>) {
+    ///
+    /// 編集中のコンポーネントの中に置けないものは押せなくし、理由をホバーで出す。
+    fn show_definitions(
+        ui: &mut egui::Ui,
+        doc: &Document,
+        editing: Option<&EditSession>,
+        request: &mut Option<PanelRequest>,
+    ) {
         ui.label("定義");
         if doc.definitions().is_empty() {
             ui.weak("（まだありません。選択して COMPONENT で作れます）");
@@ -147,8 +155,13 @@ impl ComponentPanel {
             .show(ui, |ui| {
                 for (id, def) in doc.definitions().iter() {
                     ui.horizontal(|ui| {
-                        if ui.button("配置").clicked() {
+                        let refusal = insert_refusal(doc.definitions(), editing, id);
+                        let place = ui.add_enabled(refusal.is_none(), egui::Button::new("配置"));
+                        if place.clicked() {
                             *request = Some(PanelRequest::Insert(id));
+                        }
+                        if let Some(reason) = refusal {
+                            place.on_disabled_hover_text(reason);
                         }
                         ui.label(&def.name);
                         ui.weak(format!(

@@ -21,11 +21,12 @@ use cad_core::command::{
     DefineComponent, DeleteEntities, EnterDefinitionEdit, InsertInstance, MacroCommand,
     SetDefinitionContents,
 };
-use cad_core::component::{DefinitionTable, Placement};
+use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
 use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
 use crate::cmdline::coord;
+use crate::editing::EditSession;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -293,6 +294,36 @@ impl cad_core::Command for InsertNewlyDefined {
 // INSERT
 // ---------------------------------------------------------------------------
 
+/// いまの編集の中に `def` を置けない理由。置けるなら `None`。
+///
+/// 編集中のコンポーネント自身や、それを含むものを置くと、`ENDCOMP` が書き戻せない
+/// （自分を含む定義になる。ADR-0067）。描き終えてから断られないよう、選ぶ時点で断る。
+/// 編集していなければ、何を置いても循環しない。
+#[must_use]
+pub fn insert_refusal(
+    defs: &DefinitionTable,
+    editing: Option<&EditSession>,
+    def: DefinitionId,
+) -> Option<String> {
+    let edited = editing?.definition();
+    if !would_create_cycle(edited, def, defs) {
+        return None;
+    }
+    let name = |id| defs.get(id).map_or("", |d| d.name.as_str());
+    Some(if def == edited {
+        format!(
+            "「{}」は編集中のコンポーネントなので、この中には置けません",
+            name(def)
+        )
+    } else {
+        format!(
+            "「{}」は編集中の「{}」を含んでいるので、この中には置けません",
+            name(def),
+            name(edited)
+        )
+    })
+}
+
 /// コンポーネントを配置する。
 #[derive(Debug, Default)]
 pub struct InsertTool {
@@ -434,7 +465,14 @@ impl Tool for InsertTool {
 
 impl InsertTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
-        match resolve_definition(ctx.doc.definitions(), name) {
+        let defs = ctx.doc.definitions();
+        let picked = resolve_definition(defs, name).and_then(|def| {
+            match insert_refusal(defs, ctx.editing, def) {
+                Some(reason) => Err(reason),
+                None => Ok(def),
+            }
+        });
+        match picked {
             Ok(def) => {
                 self.state = InsertState::Position { def };
                 StepOutcome::Continue
