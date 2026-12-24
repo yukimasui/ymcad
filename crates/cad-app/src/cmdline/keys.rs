@@ -82,7 +82,7 @@ impl DrawingKeys {
         self.queue.clear();
         let mut accept = accept;
         i.events.retain(|event| match event {
-            egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_) => {
+            e if brings_text(e) => {
                 accept = false;
                 true
             }
@@ -130,6 +130,22 @@ impl DrawingKeys {
     /// 押し続けの残りを捨てる。押し直すまで繰り返さない。
     pub(super) fn stop_repeat(&mut self) {
         self.held = None;
+    }
+}
+
+/// 入力欄に文字を入れるイベントか。
+///
+/// 空の `Preedit` は数えない。GNOME の Wayland で fcitx5 を使うと、変換を終えた後もフォーカスを
+/// 外すまで届き続けることがあり（egui-winit の注記）、数えるとその間 `Ctrl+Z` などが効かなくなる。
+fn brings_text(event: &egui::Event) -> bool {
+    use egui::{Event, ImeEvent};
+
+    match event {
+        Event::Text(text) | Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text)) => {
+            !text.is_empty()
+        }
+        Event::Paste(_) => true,
+        _ => false,
     }
 }
 
@@ -264,6 +280,24 @@ mod tests {
             assert_eq!(taken, vec![DrawingKey::Undo], "{text:?}");
             assert_eq!(left, 2, "{text:?}");
         }
+    }
+
+    /// 変換を終えた後に届き続ける空の `Preedit` は、文字として数えない（GNOME + Wayland + fcitx5）。
+    #[test]
+    fn an_empty_preedit_does_not_take_the_keys_away() {
+        let preedit = |text: &str| {
+            Event::Ime(egui::ImeEvent::Preedit {
+                text: text.to_owned(),
+                active_range_chars: None,
+            })
+        };
+        let mut k = DrawingKeys::default();
+        let (taken, left) = feed(&mut k, true, vec![preedit(""), press(Key::Z, CTRL)]);
+        assert_eq!((taken, left), (vec![DrawingKey::Undo], 1));
+
+        let mut k = DrawingKeys::default();
+        let (taken, left) = feed(&mut k, true, vec![preedit("せん"), press(Key::Z, CTRL)]);
+        assert_eq!((taken, left), (vec![], 2), "打っている途中は入力欄のもの");
     }
 
     /// 入力欄が受け取った押し始めの続き（繰り返し）は、入力欄が空になっても図面へは渡さない。
