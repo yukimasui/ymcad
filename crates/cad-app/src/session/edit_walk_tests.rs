@@ -5,20 +5,27 @@
 //!   その手へ戻ったら、どの道を通って来ても、両方が控えと同じであることを見る
 //! - 編集中のコンポーネント自身は、INSERT のほかにも、複写・分解・部品化などで中に入り込む。どの道でも、
 //!   保存して開けない図面（自分を含む定義）ができないことを見る（ADR-0067）
+//! - 編集を終えて変わるのは定義だけで、入口のインスタンスは入る前の ID・持ち物のまま戻ることと、編集中に
+//!   保存した中身が `ENDCOMP` の後に保存した中身と同じであることを見る
 //!
 //! コマンドを直に適用する列は `cad-core/tests/redo_keeps_ids.rs`。ここは画面と同じ入口だけを使う。
 
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::editing::ToSave;
 use crate::tools::component::{insert_refusal, InsertTool};
-use cad_core::command::{AddLayer, DeleteLayer, MoveEntitiesToLayer, SetCurrentLayer};
-use cad_core::component::{resolve_entities, Definition, DefinitionId, Placement};
+use cad_core::command::{
+    AddLayer, DeleteLayer, MoveEntitiesToLayer, SetCurrentLayer, SetDefinitionParams,
+    SetInstanceOverride,
+};
+use cad_core::component::{resolve_entities, Definition, DefinitionId, ParamDecl, Placement};
+use cad_core::expr::Value;
 use cad_core::native::{read::read_with_warnings, write::write_to_bytes};
 use cad_core::{AciColor, LayerId};
 
 /// 操作の列の本数（種の数）と、1 本の手数。
-const SEEDS: u64 = 400;
+const SEEDS: u64 = 1000;
 const STEPS: usize = 60;
 
 /// xorshift64。種が同じなら同じ列になる。
@@ -52,6 +59,18 @@ struct Edit {
     placement: Placement,
     members: Vec<EntityId>,
     origins: Vec<Option<usize>>,
+}
+
+/// `ENDCOMP` の直前の控え。
+struct Ending {
+    /// 入口だったインスタンスの ID と、入る前の中身。
+    entrance: (EntityId, Entity),
+    /// 図面に置かれている中身。
+    members: Vec<EntityId>,
+    /// 直前に保存していたら、ファイルに書いた中身。
+    saved: Vec<u8>,
+    /// それがばらの図形のままか。
+    loose: bool,
 }
 
 /// 操作 1 種類。`(名前, 出やすさ, 手順)`。断られることも、材料が足りず何も起きないこともある。
@@ -131,13 +150,32 @@ const OPS: &[Op] = &[
         let name = format!("組{}", w.names.len());
         w.on_selection(&["G", &name]);
     }),
+    ("UNGROUP", 8, |w| w.on_selection(&["UNG"])),
+    // コンポーネントパネル。宣言は「幅」だけか、無し。
+    ("パラメータの宣言", 5, |w| {
+        if let Some((def, _)) = w.component() {
+            let mut params = vec![ParamDecl::number("幅", 5.0)];
+            params.truncate(w.rng.below(4));
+            w.panel(Box::new(SetDefinitionParams::new("PARAM", def, params)));
+        }
+    }),
+    ("上書き", 8, |w| {
+        let entities = w.doc.entities().iter();
+        let instances = entities.filter(|(_, e)| matches!(e.geom, Geometry::Instance(_)));
+        let instances: Vec<EntityId> = instances.map(|(id, _)| id).collect();
+        if let Some(id) = w.rng.pick(&instances) {
+            let value = Value::Number(7.0);
+            w.panel(Box::new(SetInstanceOverride::set("PSET", id, "幅", value)));
+        }
+    }),
     // レイヤパネル。コマンドラインを通らない。
     ("レイヤの追加", 3, |w| {
         let name = format!("レイヤ{}", w.names.len());
         w.panel(Box::new(AddLayer::new(name, AciColor::RED)));
     }),
     ("現在レイヤ", 4, |w| {
-        let layer = w.layer();
+        let all: Vec<LayerId> = w.doc.layers().iter().map(|(id, _)| id).collect();
+        let layer = w.rng.pick(&all).expect("レイヤ 0 がある");
         w.panel(Box::new(SetCurrentLayer::new(layer)));
     }),
     ("レイヤへ移す", 2, |w| {
@@ -147,10 +185,26 @@ const OPS: &[Op] = &[
             w.panel(Box::new(MoveEntitiesToLayer::new(ids, layer)));
         }
     }),
-    ("レイヤの削除", 5, |w| {
+    ("レイヤの削除", 10, |w| {
         let layer = w.layer();
         w.panel(Box::new(DeleteLayer::new(layer)));
     }),
+];
+
+/// 奇数の種の列は、これを順に行ってから始める。持ち物（上書き・レイヤ・グループ）のある配置からの編集は、
+/// 何もない図面から始めると、めったに起きない。
+const DRESSED: [&str; 11] = [
+    "LINE",
+    "COMPONENT",
+    "パラメータの宣言",
+    "上書き",
+    "レイヤの追加",
+    "レイヤの追加",
+    "現在レイヤ",
+    "レイヤへ移す",
+    "LINE",
+    "GROUP",
+    "EDITCOMP",
 ];
 
 struct Walk {
@@ -181,6 +235,11 @@ impl Walk {
             seen: BTreeMap::new(),
         };
         walk.moments.push(walk.now());
+        if seed % 2 == 1 {
+            for what in DRESSED {
+                walk.run(OPS.iter().find(|(name, ..)| *name == what).expect("ある"));
+            }
+        }
         walk
     }
 
@@ -275,6 +334,7 @@ impl Walk {
         }
     }
 
+    /// 出やすさに従って選んだ操作を行う。
     fn operate(&mut self) {
         let mut at = self
             .rng
@@ -284,13 +344,20 @@ impl Walk {
             at = at.wrapping_sub(*weight);
             here
         });
-        let (what, _, run) = op.expect("重みの和より小さい");
+        self.run(op.expect("重みの和より小さい"));
+    }
+
+    fn run(&mut self, (what, _, run): &Op) {
         let depth = self.doc.history().len();
+        let ending = (*what == "ENDCOMP").then(|| self.ending()).flatten();
         run(self);
         let doc = &mut self.doc;
         self.session.handle_submission(Submission::Cancel, doc);
 
         let applied = self.doc.history().len() - depth;
+        if let Some(ending) = ending {
+            self.check_ending(&ending, applied == 1);
+        }
         if applied == 0 {
             // 断られたか、材料が無かった。図面も編集の状態も変わらない。
             return self.check(&format!("{what}（何も起きない）"));
@@ -348,6 +415,79 @@ impl Walk {
         *self.seen.entry(what).or_default() += 1;
     }
 
+    // ---- 編集の終わり ----
+
+    /// 編集中なら、`ENDCOMP` の直前に控えておくもの。
+    fn ending(&self) -> Option<Ending> {
+        let edit = self.moments[self.at].editing.clone()?;
+        // 入口は、入った手の前後で図面から消えた図形。
+        let is_enter = |n: &&'static str| *n == editing::ENTER_COMMAND;
+        let entered = self.names[..self.at].iter().rposition(is_enter);
+        let entered = entered.expect("編集に入った手がある");
+        let (before, after) = (&self.moments[entered], &self.moments[entered + 1]);
+        let mut gone = before
+            .entities
+            .iter()
+            .filter(|e| !after.entities.contains(e));
+        let entrance = gone.next().cloned().expect("インスタンスが外れた");
+        assert!(gone.next().is_none(), "外れるのは入口だけ");
+
+        let saved = ToSave::new(&self.doc, self.session.editing()).finish();
+        Some(Ending {
+            entrance,
+            members: edit.members,
+            saved: write_to_bytes(&saved.doc),
+            loose: saved.edited.expect("編集中").loose.is_some(),
+        })
+    }
+
+    /// 終えたら、中身の代わりに入口のインスタンスが元のまま戻り、直前に保存していた中身と同じになる。
+    /// 終えられなければ、直前に保存していた中身は編集中の図面のまま。
+    fn check_ending(&mut self, ending: &Ending, ended: bool) {
+        let when = format!("種 {}、{} 手目の ENDCOMP", self.seed, self.at);
+        assert_eq!(ending.loose, !ended, "{when}");
+        assert_eq!(ending.saved, write_to_bytes(&self.doc), "{when}");
+        if !ended {
+            return self.count("終えられない編集の保存");
+        }
+
+        let (id, before) = &ending.entrance;
+        let mut back = before.clone();
+        if self.doc.layers().get(back.layer).is_none() {
+            back.layer = self.doc.layers().current();
+            self.count(if back.layer == LayerId::ZERO {
+                "入口がレイヤ 0 に移った"
+            } else {
+                "入口がレイヤ 0 でない現在レイヤに移った"
+            });
+        }
+        if back
+            .group
+            .is_some_and(|g| self.doc.groups().get(g).is_none())
+        {
+            back.group = None;
+            self.count("入口のグループが解かれていた");
+        }
+        let mut expected = self.moments[self.at].entities.clone();
+        expected.retain(|(id, _)| !ending.members.contains(id));
+        expected.push((*id, back.clone()));
+        expected.sort_by_key(|(id, _)| *id);
+        assert_eq!(self.now().entities, expected, "{when}");
+
+        let Geometry::Instance(instance) = &back.geom else {
+            panic!("{when}: {back:?}");
+        };
+        for (what, it_does) in [
+            ("上書きのある入口が戻った", !instance.overrides.is_empty()),
+            ("グループの一員の入口が戻った", back.group.is_some()),
+            ("レイヤ 0 でない入口が戻った", back.layer != LayerId::ZERO),
+        ] {
+            if it_does {
+                self.count(what);
+            }
+        }
+    }
+
     // ---- 確かめること ----
 
     fn now(&self) -> Moment {
@@ -386,17 +526,21 @@ impl Walk {
     }
 
     /// 保存したファイルが、直すところ無しで開けること。自分を含む定義は、開くときに直されて警告になる。
+    /// 編集中は、アプリの保存が書く、編集を終えた形でも確かめる。
     ///
     /// 図形のレイヤは別に見る。無いレイヤはレイヤ 0 として書かれるので、開けるだけでは分からない。
     fn assert_sound(&self, what: &str) {
         let when = format!("種 {}、{} 手目: {what}", self.seed, self.at);
-        let opened = read_with_warnings(&write_to_bytes(&self.doc));
-        let warnings = opened.map(|(_, warnings)| warnings);
-        assert_eq!(warnings, Ok(Vec::new()), "{when}");
-        let drawn = self.doc.entities().iter().map(|(_, e)| e);
-        let inside = self.doc.definitions().iter().flat_map(|(_, d)| &d.entities);
-        let on_a_layer = |e: &Entity| self.doc.layers().get(e.layer).is_some();
-        assert!(drawn.chain(inside).all(on_a_layer), "{when}");
+        let saved = ToSave::new(&self.doc, self.session.editing()).finish().doc;
+        for doc in [&self.doc, &saved] {
+            let opened = read_with_warnings(&write_to_bytes(doc));
+            let warnings = opened.map(|(_, warnings)| warnings);
+            assert_eq!(warnings, Ok(Vec::new()), "{when}");
+            let drawn = doc.entities().iter().map(|(_, e)| e);
+            let inside = doc.definitions().iter().flat_map(|(_, d)| &d.entities);
+            let on_a_layer = |e: &Entity| doc.layers().get(e.layer).is_some();
+            assert!(drawn.chain(inside).all(on_a_layer), "{when}");
+        }
     }
 }
 
@@ -428,6 +572,13 @@ fn editing_always_matches_the_drawing_and_never_breaks_it() {
         "NEW",
         "編集の中の EDITCOMP を断った",
         "編集中のコンポーネントの REDEFINE を断った",
+        "終えられない編集の保存",
+        "上書きのある入口が戻った",
+        "グループの一員の入口が戻った",
+        "レイヤ 0 でない入口が戻った",
+        "入口がレイヤ 0 に移った",
+        "入口がレイヤ 0 でない現在レイヤに移った",
+        "入口のグループが解かれていた",
     ];
     for what in OPS.iter().map(|(what, ..)| *what).chain(moments) {
         let count = seen.get(what).copied().unwrap_or(0);
