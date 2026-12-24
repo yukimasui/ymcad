@@ -13,7 +13,7 @@
 |---|---|
 | 完了 Phase | **Phase 0 〜 6 すべて** |
 | 進行中 Phase | **なし。まず下の「次のセッションへ」の節を読むこと**（clone 後の手順・作業のしかた・ユーザーの判断・残りの PR） |
-| 現在ブランチ | `develop`（2026-12-24 からの作業は、PR #144 で `claude/busy-cray-qzisgo` から入れる） |
+| 現在ブランチ | `develop`（2026-12-24 からの作業は、PR #144 で入れた） |
 | GitHub push | `develop` は push 済み。**`main` へのマージ/PR は事前にユーザー確認が必要** |
 
 ### ブランチ運用
@@ -650,7 +650,6 @@ Geometry::Instance(_) => {}
 
 ### clone してから最初にやること
 1. `git clone git@github.com:yukimasui/ymcad.git && cd ymcad && git switch develop`
-   （PR #144 がまだ開いていて、その続きをやるなら `git switch claude/busy-cray-qzisgo`）
 2. 依存: `README.md` のビルド手順（Rust stable、`fonts-noto-cjk`、Linux のウィンドウ系ライブラリ。CI の
    `.github/workflows/ci.yml` の `apt-get install` と同じ一式）。`python3`（`tools/` の検証・報告書）と `gh`（`gh auth login`）
 3. `cargo build --workspace --release` を 1 回流して、ビルドが通ることを確かめる
