@@ -1065,6 +1065,8 @@ UI を変えたらこれで撮って目で見る。比較（差分で落とす�
 - **CI の Python は 3.12、手元は 3.14。** `subprocess` で stdin を閉じてから `communicate()` すると 3.12 だけ `ValueError` で
   落ちる（PR #84）。Python の検査スクリプトは `uv` の CPython 3.12（`~/.local/share/uv/python/cpython-3.12.15-…/bin/python3`）
   でも流す
+- **CI の Rust は、その日の最新の stable。** 手元が古いと、clippy の新しい指摘で CI だけが落ちる（PR #144。手元 1.97・CI 1.101 で 3 件）。
+  PR を出す前に `rustup update stable` で版をそろえてから clippy を流す
 - **`cargo tree` は既定でホストのターゲットしか見ない。** 依存の検査は `--target all` を付ける（wasm32 限定の依存が
   すり抜けた。PR #84 で直した）
 - **並行する PR は、テキストの衝突が無くても意味で衝突する。** #81（グリップ）が使う `EditSession::is_bound` を #82 が
