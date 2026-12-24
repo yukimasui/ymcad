@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ymcad
+GenericName=2D CAD
+GenericName[ja]=2D CAD
+Comment=Draw and edit 2D drawings
+Comment[ja]=2 次元の図面をかいて直す CAD
+Exec=ymcad %f
+Icon=ymcad
+Terminal=false
+Categories=Graphics;2DGraphics;VectorGraphics;Engineering;
+Keywords=CAD;DXF;drafting;drawing;2D;製図;図面;
+Keywords[ja]=CAD;DXF;製図;図面;設計;
+MimeType=application/x-ymcad;image/vnd.dxf;
+StartupNotify=true
+StartupWMClass=ymcad

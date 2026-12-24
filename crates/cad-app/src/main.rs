@@ -42,6 +42,18 @@ mod tools;
 mod ui_snapshot;
 mod viewport;
 
+/// アプリの ID。`.desktop`・アイコン名・Wayland の app_id・X11 の WM_CLASS を同じ名前にする
+/// （`packaging/linux/`、ADR-0065）。違うと、タスクバーで窓とアプリの一覧が結び付かない。
+const APP_ID: &str = "ymcad";
+
+/// ウィンドウのアイコン（X11 で使う。Wayland は app_id に合う `.desktop` のアイコンになる）。
+const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../packaging/linux/icons/png/ymcad-256.png");
+
+/// 埋め込んだアイコンを読む。読めなくても起動は続ける（読めることはテストで確かめる）。
+fn window_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(WINDOW_ICON_PNG).ok()
+}
+
 fn main() -> eframe::Result<()> {
     let file = match cli::parse(std::env::args_os().skip(1)) {
         Ok(cli::Command::Run { file }) => file,
@@ -62,29 +74,48 @@ fn main() -> eframe::Result<()> {
     let window = storage.settings();
     // rfd がファイルダイアログを出せなかったことを拾うため（ADR-0047）。
     file_dialog::install_logger();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_app_id(APP_ID)
+        .with_inner_size([window.window_width, window.window_height])
+        .with_maximized(window.maximized)
+        .with_min_inner_size(settings::MIN_WINDOW)
+        .with_title("ymcad");
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([window.window_width, window.window_height])
-            .with_maximized(window.maximized)
-            .with_min_inner_size(settings::MIN_WINDOW)
-            .with_title("ymcad"),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
-        "ymcad",
+        APP_ID,
         options,
         Box::new(|cc| {
             // egui の同梱フォントは CJK グリフを持たないため、日本語 UI には必須。
             // 読み込めなくても起動は続行し、ステータスバーで警告する。
             let font = jp_font::install(&cc.egui_ctx)
                 .map(|f| format!("{} (face {})", f.path.display(), f.index));
+            let missing_font = font.is_none();
             let mut app = app::CadApp::new(font);
             app.use_storage(storage);
             if let Some(file) = file {
                 app.open_path(&file);
             }
+            if missing_font {
+                eprintln!("ymcad: {}", jp_font::MISSING_MESSAGE);
+                app.report_error(jp_font::MISSING_MESSAGE);
+            }
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn window_icon_is_embedded_and_readable() {
+        let icon = super::window_icon().expect("PNG が読める");
+        assert_eq!((icon.width, icon.height), (256, 256));
+    }
 }

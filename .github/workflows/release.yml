@@ -1,0 +1,76 @@
+# v<版> のタグを打ったときだけ、Linux の tar.gz と .deb を作って Release に付ける。
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (x86_64)
+    # 作る側の glibc が新しいと古いディストリで動かないので、CI より古い版で作る。
+    # この runner は 2027-04-17 に廃止される（ADR-0065）。
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 依存パッケージを入れる
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev desktop-file-utils
+
+      - name: タグと版が合うことを確かめる
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::タグ $GITHUB_REF_NAME と Cargo.toml の版 $version が合いません（タグは v$version）"
+            exit 1
+          fi
+
+      - name: 定義ファイルを確かめる
+        run: desktop-file-validate packaging/linux/ymcad.desktop
+
+      - name: tar.gz と .deb を作る
+        run: packaging/linux/build-tarball.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+          if-no-files-found: error
+
+  publish:
+    name: Release に付ける
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # 書き込みの権限は、依存のビルドをしないこのジョブだけに渡す。
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+
+      - name: Release を作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # 版に - が入るもの（v0.2.0-beta.1）は先行版として出し、最新版の扱いにしない。
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb --verify-tag --generate-notes "${flags[@]}"
