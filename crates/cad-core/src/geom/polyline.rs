@@ -479,11 +479,14 @@ mod tests {
         assert!(eq_len(circle.area(), -PI * 4.0));
         assert_smooth(&circle, "円");
 
-        // 0.1 刻みの座標では辺の長さが丸めでわずかにずれるが、断らずに同じ形にする。
-        let (a, b) = (Point2::new(0.1, 0.1), Point2::new(1.0, 0.7));
-        let slot = Polyline::rounded_rectangle(a, b, 0.3).expect("丸めの差で断らない");
-        assert_eq!(slot.vertex_count(), 6);
-        assert_smooth(&slot, "丸めの差");
+        // 0.1 刻みの座標では、辺の長さが丸めで直径よりわずかに長くも短くもなる。
+        // どちらへずれても、断らず、長さの無い区間も作らずに、同じ形にする。
+        for (top, r) in [(0.7, 0.3), (0.3, 0.1)] {
+            let (a, b) = (Point2::new(0.1, 0.1), Point2::new(1.0, top));
+            let slot = Polyline::rounded_rectangle(a, b, r).expect("丸めの差で断らない");
+            assert_eq!(slot.vertex_count(), 6, "半径 {r}");
+            assert_smooth(&slot, "丸めの差");
+        }
     }
 
     #[test]
