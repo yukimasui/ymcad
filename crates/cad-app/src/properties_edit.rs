@@ -324,10 +324,10 @@ pub fn edit_toggle(
     let mut g = geom.clone();
     match (&mut g, toggle) {
         (Geometry::Polyline(p), Toggle::Closed) => {
-            if value && p.vertices.len() < 3 {
+            if value && !p.can_close() {
                 return Err(CLOSE_NEEDS_THREE.to_owned());
             }
-            p.closed = value;
+            *p = p.clone().with_closed(value);
         }
         (Geometry::Instance(i), Toggle::Flipped) => i.placement.flipped = value,
         _ => return Err(NO_SUCH_FIELD.to_owned()),
@@ -342,7 +342,7 @@ mod tests {
     use cad_core::command::{DefineComponent, InsertInstance};
     use cad_core::component::Placement;
     use cad_core::geom::tolerance::eq_len;
-    use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Xline};
+    use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Xline};
     use cad_core::{Document, Entity, LayerId};
     use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -655,6 +655,26 @@ mod tests {
             edit_toggle(&Geometry::Polyline(three), Toggle::Closed, false),
             Ok(None),
             "変わらなければ確定しない"
+        );
+    }
+
+    /// 円弧の区間があれば頂点 2 つでも閉じられる。開くと、閉じる区間のふくらみは無くなる。
+    #[test]
+    fn a_two_vertex_polyline_with_an_arc_can_be_closed_and_opened() {
+        let shape = |bulges: [f64; 2], closed| {
+            let vertices = vec![
+                PolyVertex::new(Point2::ORIGIN, bulges[0]),
+                PolyVertex::new(Point2::new(10.0, 0.0), bulges[1]),
+            ];
+            Geometry::Polyline(Polyline::with_bulges(vertices, closed))
+        };
+        assert_eq!(
+            edit_toggle(&shape([1.0, 0.0], false), Toggle::Closed, true),
+            Ok(Some(shape([1.0, 0.0], true)))
+        );
+        assert_eq!(
+            edit_toggle(&shape([1.0, 0.5], true), Toggle::Closed, false),
+            Ok(Some(shape([1.0, 0.0], false)))
         );
     }
 

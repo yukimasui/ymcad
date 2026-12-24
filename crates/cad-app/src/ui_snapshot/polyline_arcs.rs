@@ -1,0 +1,161 @@
+//! ポリラインの円弧の区間（ふくらみ。Issue #120）の見た目。
+//!
+//! 直線と弧のつなぎ目に段差や隙間が無いこと、弧が角ばらないこと、グリップが弧の上に出ることを見る。
+
+use cad_core::command::{AddEntities, SetLayerProperties};
+use cad_core::geom::{Point2, PolyVertex, Polyline};
+use cad_core::layer::LineType;
+use cad_core::{Entity, EntityId, Geometry, LayerId};
+use egui_kittest::Harness;
+
+use super::{click, harness, hover, press, shot, type_text, CadApp, CANVAS_CENTER, STEPS};
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+/// `(x, y, ふくらみ)` の列から作るポリライン。
+fn polyline(vertices: &[(f64, f64, f64)], closed: bool) -> Geometry {
+    let vertices = vertices
+        .iter()
+        .map(|&(x, y, bulge)| PolyVertex::new(p(x, y), bulge))
+        .collect();
+    Geometry::Polyline(Polyline::with_bulges(vertices, closed))
+}
+
+/// 角丸の四角形（(40, 170)-(160, 250)、角の半径 20）。
+fn rounded() -> Geometry {
+    let q = (std::f64::consts::PI / 8.0).tan();
+    polyline(
+        &[
+            (60.0, 170.0, 0.0),
+            (140.0, 170.0, q),
+            (160.0, 190.0, 0.0),
+            (160.0, 230.0, q),
+            (140.0, 250.0, 0.0),
+            (60.0, 250.0, q),
+            (40.0, 230.0, 0.0),
+            (40.0, 190.0, q),
+        ],
+        true,
+    )
+}
+
+fn add(h: &mut Harness<'_, CadApp>, geoms: Vec<Geometry>) -> Vec<EntityId> {
+    let (doc, session) = h.state_mut().parts_mut();
+    let entities = geoms
+        .into_iter()
+        .map(|g| Entity::new(g, LayerId::ZERO))
+        .collect();
+    session.apply_external(Box::new(AddEntities::many("TEST", entities)), doc);
+    let ids = doc.entities().ids().collect();
+    h.run_steps(STEPS);
+    ids
+}
+
+/// モデル座標の点の画面座標。履歴で作図領域が縮むので、使う直前に取る。
+fn screen(h: &Harness<'_, CadApp>, at: Point2) -> egui::Pos2 {
+    h.state().viewport().model_to_screen(at)
+}
+
+/// 何も無い所へカーソルを退けて撮る。
+fn shot_aside(h: &mut Harness<'_, CadApp>, name: &str) {
+    let aside = screen(h, p(230.0, 270.0));
+    hover(h, aside);
+    shot(h, name);
+}
+
+/// 角丸の四角形・長円・半円 2 つの円・優弧や時計回りの混ざった開いた線・ほぼ直線の弧。
+/// 実線で撮ってから、線種を破線に変えて撮る（模様は区間のつなぎ目をまたいで続く）。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_shapes() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let slot = [
+        (200.0, 180.0, 0.0),
+        (290.0, 180.0, 1.0),
+        (290.0, 220.0, 0.0),
+        (200.0, 220.0, 1.0),
+    ];
+    let circle = [(330.0, 210.0, 1.0), (410.0, 210.0, 1.0)];
+    // 下へ、優弧（時計回り）、浅い弧（反時計回り）、直線、時計回りの弧、直線。
+    let mixed = [
+        (30.0, 60.0, 0.0),
+        (80.0, 60.0, -2.5),
+        (100.0, 60.0, 0.5),
+        (160.0, 110.0, 0.0),
+        (200.0, 60.0, -0.4),
+        (260.0, 60.0, 0.0),
+        (260.0, 110.0, 0.0),
+    ];
+    let nearly_flat = [(300.0, 60.0, 0.02), (420.0, 60.0, 0.0), (420.0, 120.0, 0.0)];
+    add(
+        &mut h,
+        vec![
+            rounded(),
+            polyline(&slot, true),
+            polyline(&circle, true),
+            polyline(&mixed, false),
+            polyline(&nearly_flat, false),
+        ],
+    );
+    shot_aside(&mut h, "polyline_arcs_a_shapes");
+    let (doc, session) = h.state_mut().parts_mut();
+    let command = SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Dashed);
+    session.apply_external(Box::new(command), doc);
+    h.run_steps(STEPS);
+    shot_aside(&mut h, "polyline_arcs_b_dashed");
+}
+
+/// 選ぶとグリップが頂点・直線の辺の中点・弧の中点に出る。弧の中点に乗せると「ふくらみを変える」、
+/// 掴んで動かすと、両端はそのままで行き先を通る弧が琥珀色で出る。パネルには円弧の区間の数と面積。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_grips() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    // 上の辺だけが外へふくらむ形。
+    let door = polyline(
+        &[
+            (120.0, 60.0, 0.0),
+            (280.0, 60.0, 0.0),
+            (280.0, 150.0, 0.5),
+            (120.0, 150.0, 0.0),
+        ],
+        true,
+    );
+    let ids = add(&mut h, vec![door]);
+    h.state_mut().parts_mut().1.selection.insert(ids[0]);
+    h.run_steps(STEPS);
+    let top = p(200.0, 190.0);
+    let at = screen(&h, top) + egui::vec2(2.0, 1.0);
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_c_hover_bulge_grip");
+    let at = screen(&h, top);
+    click(&mut h, at);
+    let to = screen(&h, p(225.0, 215.0));
+    hover(&mut h, to);
+    shot(&mut h, "polyline_arcs_d_moving_bulge_grip");
+}
+
+/// TRIM: 角の弧をまたぐ線分に乗せると、弧の上の交点から先が赤い破線になる（弧に合わせて切れる）。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_trim() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    // 右上の角（弧の中心 (140, 230)）を斜めに抜ける線分。
+    add(
+        &mut h,
+        vec![
+            rounded(),
+            Geometry::Line(cad_core::geom::Line::new(p(100.0, 190.0), p(190.0, 280.0))),
+        ],
+    );
+    type_text(&mut h, "TR");
+    press(&mut h, egui::Key::Enter);
+    let at = screen(&h, p(175.0, 265.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_e_trim_at_the_arc");
+}

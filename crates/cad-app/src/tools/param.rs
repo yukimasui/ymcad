@@ -224,7 +224,7 @@ fn handles(geom: &Geometry) -> Vec<Handle> {
             .filter_map(|(i, v)| {
                 let i = u32::try_from(i).ok()?;
                 Some(Handle::Point {
-                    at: *v,
+                    at: v.point,
                     x: Slot::PolylineVx(i),
                     y: Slot::PolylineVy(i),
                     label: "頂点",

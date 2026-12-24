@@ -20,6 +20,7 @@ mod grips;
 mod hint;
 mod hint_actions;
 mod hover;
+mod polyline_arcs;
 mod properties;
 mod rename;
 mod replaced_caches;

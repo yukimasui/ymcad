@@ -12,7 +12,7 @@ use crate::selection::{Selection, WindowMode};
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, DefinitionTable};
-use cad_core::geom::{Line, Point2};
+use cad_core::geom::{Line, Point2, Polyline, Segment};
 use cad_core::layer::LineType;
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, EntityId, Geometry};
@@ -442,11 +442,7 @@ pub fn draw_geometry(
                 );
             }
         }
-        Geometry::Polyline(p) => {
-            for seg in p.segments() {
-                draw_clipped_segment(painter, vp, &seg, stroke, linetype);
-            }
-        }
+        Geometry::Polyline(p) => draw_polyline(painter, vp, p, stroke, linetype),
         Geometry::Circle(c) => {
             let points = c.tessellate(curve::max_sagitta(vp));
             curve::draw(painter, vp, &points, true, stroke, linetype);
@@ -455,6 +451,34 @@ pub fn draw_geometry(
             let points = a.tessellate(curve::max_sagitta(vp));
             curve::draw(painter, vp, &points, false, stroke, linetype);
         }
+    }
+}
+
+/// ポリラインを描く。
+///
+/// 円弧の区間があるときは、全体を折れ線に割って**つながった 1 本の線**で描く。区間ごとに
+/// 描くと、水平・垂直な直線だけを egui が画素へ寄せるので、弧とのつなぎ目に段差ができる
+/// （[`curve`]）。直線だけのときは、画素に寄せたはっきりした線のまま 1 区間ずつ描く。
+fn draw_polyline(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    polyline: &Polyline,
+    stroke: egui::Stroke,
+    linetype: LineType,
+) {
+    let mut lines = Vec::with_capacity(polyline.segment_count());
+    for segment in polyline.segments() {
+        match segment {
+            Segment::Line(l) => lines.push(l),
+            Segment::Arc(_) => {
+                let points = polyline.tessellate(curve::max_sagitta(vp));
+                curve::draw(painter, vp, &points, polyline.closed, stroke, linetype);
+                return;
+            }
+        }
+    }
+    for l in &lines {
+        draw_clipped_segment(painter, vp, l, stroke, linetype);
     }
 }
 
