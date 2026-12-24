@@ -1,0 +1,415 @@
+//! 次の起動まで覚える設定（Issue #118、ADR-0057）。`名前 = 値` を 1 行に 1 つ、`#` は注釈。
+//!
+//! **設定のせいで起動できない・図面が開けないことがないようにする。** 読めない所はその項目だけ
+//! 既定値にする。知らない項目と注釈は書き戻すときに残す（新しい版の設定を古い版が消さない）。
+//!
+//! 項目を足すときは、[`Settings`] のフィールドと [`ITEMS`] の 1 行を足し、アプリ側の
+//! `current_settings` / `apply_settings`（`app.rs`）につなぐ。
+
+use std::path::PathBuf;
+
+use crate::storage;
+use crate::tools::ToolSettings;
+
+/// 変わってから書くまでに、落ち着くのを待つ秒数。
+pub const SETTLE_SECONDS: f64 = 1.0;
+
+/// ウィンドウの大きさの下限（`main.rs` の最小の大きさと同じ）と上限 [px]。
+pub const MIN_WINDOW: [f32; 2] = [640.0, 480.0];
+const MAX_WINDOW: f32 = 16384.0;
+
+/// 覚える設定の値。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub osnap: bool,
+    pub ortho: bool,
+    pub polar: bool,
+    pub dynamic_input: bool,
+    pub hint: bool,
+    pub layer_panel: bool,
+    pub properties_panel: bool,
+    pub component_panel: bool,
+    /// 最大化していないときのウィンドウの幅と高さ [px]。
+    pub window_width: f32,
+    pub window_height: f32,
+    pub maximized: bool,
+    /// FILLET の半径と CHAMFER の距離。
+    pub tools: ToolSettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            osnap: true,
+            ortho: false,
+            polar: false,
+            dynamic_input: true,
+            hint: true,
+            layer_panel: false,
+            properties_panel: false,
+            component_panel: false,
+            window_width: 1280.0,
+            window_height: 800.0,
+            maximized: false,
+            tools: ToolSettings::default(),
+        }
+    }
+}
+
+/// 設定の 1 項目。
+struct Item {
+    name: &'static str,
+    /// 値を読む。使えない値なら `false`（設定は変えない）。
+    read: fn(&mut Settings, &str) -> bool,
+    write: fn(&Settings) -> String,
+}
+
+macro_rules! item {
+    ($name:literal, $($field:ident).+, $parse:expr, $format:expr) => {
+        Item {
+            name: $name,
+            read: |s, text| match $parse(text) {
+                Some(value) => {
+                    s.$($field).+ = value;
+                    true
+                }
+                None => false,
+            },
+            write: |s| $format(s.$($field).+),
+        }
+    };
+}
+
+macro_rules! switch {
+    ($name:literal, $field:ident) => {
+        item!($name, $field, parse_switch, format_switch)
+    };
+}
+
+/// 名前・読む・書くの表。書き出すときはこの順。
+const ITEMS: &[Item] = &[
+    switch!("osnap", osnap),
+    switch!("ortho", ortho),
+    switch!("polar", polar),
+    switch!("dynamic_input", dynamic_input),
+    switch!("hint", hint),
+    switch!("layer_panel", layer_panel),
+    switch!("properties_panel", properties_panel),
+    switch!("component_panel", component_panel),
+    item!(
+        "window_width",
+        window_width,
+        |t| parse_size(t, MIN_WINDOW[0]),
+        |v: f32| v.to_string()
+    ),
+    item!(
+        "window_height",
+        window_height,
+        |t| parse_size(t, MIN_WINDOW[1]),
+        |v: f32| v.to_string()
+    ),
+    switch!("window_maximized", maximized),
+    item!(
+        "fillet_radius",
+        tools.fillet_radius,
+        parse_length,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "chamfer_distance1",
+        tools.chamfer_d1,
+        parse_length,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "chamfer_distance2",
+        tools.chamfer_d2,
+        parse_length,
+        |v: f64| v.to_string()
+    ),
+];
+
+fn parse_switch(text: &str) -> Option<bool> {
+    match text {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn format_switch(on: bool) -> String {
+    if on { "on" } else { "off" }.to_owned()
+}
+
+fn parse_size(text: &str, min: f32) -> Option<f32> {
+    text.parse().ok().filter(|v| (min..=MAX_WINDOW).contains(v))
+}
+
+fn parse_length(text: &str) -> Option<f64> {
+    text.parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+}
+
+/// `名前 = 値` の行を分ける。注釈・空行は `None`。
+fn split(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return None;
+    }
+    line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
+}
+
+/// 内容を読む。返すのは値と、使えなかった行の番号（1 始まり）。
+fn parse(text: &str) -> (Settings, Vec<usize>) {
+    let mut settings = Settings::default();
+    let mut bad = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let ok = match split(line) {
+            Some((name, value)) => ITEMS
+                .iter()
+                .find(|item| item.name == name)
+                .is_some_and(|item| (item.read)(&mut settings, value)),
+            None => line.trim().is_empty() || line.trim().starts_with('#'),
+        };
+        if !ok {
+            bad.push(i + 1);
+        }
+    }
+    (settings, bad)
+}
+
+/// 元の行を残したまま、知っている項目の値を `settings` に置き換える。無い項目は後ろに足す。
+fn render(lines: &[String], settings: &Settings) -> String {
+    let mut out = String::new();
+    if lines.is_empty() {
+        out.push_str("# ymcad の設定。ymcad が終わるときと、設定を変えたときに書き換える。\n");
+    }
+    let mut written = vec![false; ITEMS.len()];
+    for line in lines {
+        let known =
+            split(line).and_then(|(name, _)| ITEMS.iter().position(|item| item.name == name));
+        match known {
+            Some(i) => {
+                written[i] = true;
+                out.push_str(&format!(
+                    "{} = {}\n",
+                    ITEMS[i].name,
+                    (ITEMS[i].write)(settings)
+                ));
+            }
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    for (item, _) in ITEMS.iter().zip(written).filter(|(_, done)| !done) {
+        out.push_str(&format!("{} = {}\n", item.name, (item.write)(settings)));
+    }
+    out
+}
+
+/// 設定ファイル。変わったときだけ書く。
+#[derive(Debug, Default)]
+pub struct SettingsStore {
+    /// 置き場所。`None` は読み書きしない。
+    path: Option<PathBuf>,
+    /// 読んだ行（注釈と知らない項目を書き戻すため）。
+    lines: Vec<String>,
+    /// ファイルと同じ（書かなくてよい）値。
+    saved: Settings,
+    /// 変わった値と、その値になった時刻 [秒]。
+    pending: Option<(Settings, f64)>,
+    /// 書けなかったことを案内したか。
+    warned: bool,
+}
+
+impl SettingsStore {
+    /// 読む。返すのは置き場所つきの入れ物・値・起動時に履歴へ出す案内。
+    #[must_use]
+    pub fn load(path: Option<PathBuf>) -> (Self, Settings, Option<String>) {
+        let mut store = Self::default();
+        let Some(path) = path else {
+            return (store, Settings::default(), None);
+        };
+        let bytes = match storage::read_or_empty(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                // 読めないファイルは上書きしない（置き場所なしのままにする）。
+                let note = format!(
+                    "設定ファイルを読めないので、既定の設定で始めます（今回は保存しません）: {}: {e}",
+                    path.display()
+                );
+                return (store, Settings::default(), Some(note));
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let (settings, bad) = parse(&text);
+        let note = (!bad.is_empty()).then(|| {
+            let numbers: Vec<_> = bad.iter().take(5).map(ToString::to_string).collect();
+            let more = if bad.len() > 5 { " ほか" } else { "" };
+            format!(
+                "設定ファイルの {} 行目{more}を読めませんでした（その項目は既定値にします）: {}",
+                numbers.join("・"),
+                path.display()
+            )
+        });
+        store.lines = text.lines().map(str::to_owned).collect();
+        store.saved = settings;
+        store.path = Some(path);
+        (store, settings, note)
+    }
+
+    /// 毎フレーム呼ぶ。変わってから [`SETTLE_SECONDS`] 落ち着いたら書く。
+    ///
+    /// `now` は秒で数える時計。返すのは、書けなかったときの案内と、次に呼んでほしい秒数。
+    pub fn tick(&mut self, current: Settings, now: f64) -> (Option<String>, Option<f64>) {
+        if self.path.is_none() || current == self.saved {
+            self.pending = None;
+            return (None, None);
+        }
+        let since = match self.pending {
+            Some((value, since)) if value == current => since,
+            _ => {
+                self.pending = Some((current, now));
+                now
+            }
+        };
+        let wait = since + SETTLE_SECONDS - now;
+        if wait > 0.0 {
+            (None, Some(wait))
+        } else {
+            (self.flush(current), None)
+        }
+    }
+
+    /// 変わっていればすぐ書く（終了するとき）。返すのは書けなかったときの案内（1 回だけ）。
+    pub fn flush(&mut self, current: Settings) -> Option<String> {
+        let path = self.path.as_deref()?;
+        if current == self.saved {
+            return None;
+        }
+        let text = render(&self.lines, &current);
+        // 失敗しても「書いた」ことにする。次に変わるまで繰り返さない。
+        self.saved = current;
+        self.pending = None;
+        match storage::write_atomic(path, text.as_bytes()) {
+            Ok(()) => {
+                self.lines = text.lines().map(str::to_owned).collect();
+                None
+            }
+            Err(e) => {
+                let first = !std::mem::replace(&mut self.warned, true);
+                first.then(|| format!("設定を保存できません: {}: {e}", path.display()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::TempDir;
+
+    fn changed() -> Settings {
+        Settings {
+            osnap: false,
+            ortho: true,
+            polar: true,
+            dynamic_input: false,
+            hint: false,
+            layer_panel: true,
+            properties_panel: true,
+            component_panel: true,
+            window_width: 1024.0,
+            window_height: 700.5,
+            maximized: true,
+            tools: ToolSettings {
+                fillet_radius: 0.0,
+                chamfer_d1: 2.5,
+                chamfer_d2: 1234.0,
+            },
+        }
+    }
+
+    #[test]
+    fn every_item_round_trips() {
+        let (back, bad) = parse(&render(&[], &changed()));
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(back, changed());
+    }
+
+    #[test]
+    fn broken_lines_fall_back_item_by_item() {
+        let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
+                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\n";
+        let (s, bad) = parse(text);
+        assert_eq!(bad, [2, 3, 4, 5, 6]);
+        assert_eq!(
+            s,
+            Settings {
+                ortho: true,
+                polar: true,
+                ..Settings::default()
+            }
+        );
+    }
+
+    /// 知らない項目と注釈は残し、知っている項目だけ置き換える。
+    #[test]
+    fn unknown_items_and_comments_are_kept() {
+        let lines: Vec<String> = ["# 自分のメモ", "theme = solarized", "ortho = off"]
+            .map(str::to_owned)
+            .into();
+        let text = render(&lines, &changed());
+        assert!(text.starts_with("# 自分のメモ\ntheme = solarized\northo = on\n"));
+        assert_eq!(text.matches("ortho = ").count(), 1);
+    }
+
+    #[test]
+    fn writes_only_after_a_change_has_settled() {
+        let dir = TempDir::new("settings");
+        let path = dir.join("cfg/settings.conf");
+        let (mut store, settings, note) = SettingsStore::load(Some(path.clone()));
+        assert_eq!((settings, note), (Settings::default(), None));
+        assert_eq!(store.tick(settings, 0.0), (None, None));
+        assert_eq!(store.flush(settings), None);
+        assert!(!path.exists(), "変わらなければ書かない");
+
+        assert_eq!(store.tick(changed(), 10.0), (None, Some(1.0)));
+        assert_eq!(store.tick(changed(), 10.5), (None, Some(0.5)));
+        assert!(!path.exists());
+        assert_eq!(store.tick(changed(), 11.0), (None, None));
+        assert_eq!(SettingsStore::load(Some(path.clone())).1, changed());
+
+        std::fs::remove_file(&path).expect("消せる");
+        assert_eq!(store.flush(changed()), None);
+        assert!(!path.exists(), "同じ値は書き直さない");
+    }
+
+    #[test]
+    fn an_unreadable_file_is_left_alone() {
+        let dir = TempDir::new("settings_dir");
+        // ディレクトリは読めない（「無い」ではない）。
+        let (mut store, settings, note) = SettingsStore::load(Some(dir.path().to_path_buf()));
+        assert_eq!(settings, Settings::default());
+        assert!(note.is_some());
+        assert_eq!(store.flush(changed()), None);
+        assert!(dir.path().is_dir());
+    }
+
+    #[test]
+    fn a_write_failure_is_told_once() {
+        let dir = TempDir::new("settings_ro");
+        std::fs::write(dir.join("file"), "").expect("書ける");
+        let path = dir.join("file/settings.conf");
+        // 親がファイルなので読むと「無い」以外の失敗になりうる。置き場所は直接与える。
+        let mut store = SettingsStore {
+            path: Some(path),
+            ..SettingsStore::default()
+        };
+        assert!(store.flush(changed()).is_some());
+        assert_eq!(store.flush(Settings::default()), None);
+    }
+}

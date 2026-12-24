@@ -30,6 +30,7 @@ mod resolved;
 mod ribbon;
 mod selection;
 mod session;
+mod settings;
 mod snap;
 mod storage;
 #[cfg(test)]
@@ -55,12 +56,15 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
+    let storage = app::Storage::open(storage::Places::from_env(|name| std::env::var_os(name)));
+    let window = storage.settings();
     // rfd がファイルダイアログを出せなかったことを拾うため（ADR-0047）。
     file_dialog::install_logger();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 480.0])
+            .with_inner_size([window.window_width, window.window_height])
+            .with_maximized(window.maximized)
+            .with_min_inner_size(settings::MIN_WINDOW)
             .with_title("ymcad"),
         ..Default::default()
     };
@@ -74,7 +78,7 @@ fn main() -> eframe::Result<()> {
             let font = jp_font::install(&cc.egui_ctx)
                 .map(|f| format!("{} (face {})", f.path.display(), f.index));
             let mut app = app::CadApp::new(font);
-            app.use_places(storage::Places::from_env(|name| std::env::var_os(name)));
+            app.use_storage(storage);
             if let Some(file) = file {
                 app.open_path(&file);
             }

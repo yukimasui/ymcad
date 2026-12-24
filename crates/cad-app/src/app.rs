@@ -19,6 +19,7 @@ use crate::resolved::ResolvedInstances;
 use crate::ribbon::{Press, Ribbon};
 use crate::selection::WindowMode;
 use crate::session::{ClickTarget, Session, UiAction};
+use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
 use crate::snap::SnapState;
 use crate::storage::Places;
 use crate::viewport::Viewport;
@@ -115,6 +116,42 @@ struct RectDrag {
     shift: bool,
 }
 
+/// 起動をまたいで残すもの（設定と最近使ったファイル）。
+#[derive(Debug)]
+pub struct Storage {
+    settings_store: SettingsStore,
+    settings: Settings,
+    note: Option<String>,
+    recent: RecentFiles,
+}
+
+impl Storage {
+    /// `places` から読む。
+    #[must_use]
+    pub fn open(places: Places) -> Self {
+        let (settings_store, settings, note) = SettingsStore::load(places.settings);
+        Self {
+            settings_store,
+            settings,
+            note,
+            recent: RecentFiles::load(places.recent),
+        }
+    }
+
+    /// 読んだ設定（ウィンドウを作るのに使う）。
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.settings
+    }
+}
+
+/// 覚えるウィンドウの状態。
+#[derive(Clone, Copy, Debug, Default)]
+struct WindowState {
+    size: egui::Vec2,
+    maximized: bool,
+}
+
 /// ymcad のアプリケーション状態。
 pub struct CadApp {
     /// 図面。変更は必ず `Document::apply` / `undo` / `redo` 経由で行う。
@@ -150,6 +187,10 @@ pub struct CadApp {
     files: FileOps,
     /// 最近使ったファイル。
     recent: RecentFiles,
+    /// 設定ファイル。
+    settings_store: SettingsStore,
+    /// 覚えるウィンドウの大きさと最大化。
+    window: WindowState,
     /// 終了してよいと判断した状態。
     quitting: bool,
     /// このフレームで吸着したスナップ候補。
@@ -197,6 +238,8 @@ impl CadApp {
             ribbon: Ribbon::new(),
             files: FileOps::new(),
             recent: RecentFiles::default(),
+            settings_store: SettingsStore::default(),
+            window: WindowState::default(),
             quitting: false,
             snapped: None,
             hover: Hover::new(),
@@ -211,11 +254,86 @@ impl CadApp {
         }
     }
 
-    /// 利用者のファイルの置き場所を渡す（起動時に `main.rs` が呼ぶ）。
+    /// 利用者のファイルを使う（起動時に `main.rs` が呼ぶ）。覚えていた設定を反映する。
     ///
     /// 呼ばなければ何も読み書きしない（テストはこれ）。
-    pub fn use_places(&mut self, places: Places) {
-        self.recent = RecentFiles::load(places.recent);
+    pub fn use_storage(&mut self, storage: Storage) {
+        let Storage {
+            settings_store,
+            settings,
+            note,
+            recent,
+        } = storage;
+        self.settings_store = settings_store;
+        self.recent = recent;
+        self.apply_settings(&settings);
+        if let Some(note) = note {
+            self.session.cmdline.info(note);
+        }
+    }
+
+    fn apply_settings(&mut self, s: &Settings) {
+        self.snap.set_enabled(s.osnap);
+        self.drafting.set(drafting::Mode::Ortho, s.ortho);
+        self.drafting.set(drafting::Mode::Polar, s.polar);
+        self.session.cmdline.set_assists(s.dynamic_input, s.hint);
+        self.session.set_tool_settings(s.tools);
+        if self.layer_panel.is_open() != s.layer_panel {
+            self.layer_panel.toggle();
+        }
+        if self.properties_panel.is_open() != s.properties_panel {
+            self.properties_panel.toggle();
+        }
+        if self.component_panel.is_open() != s.component_panel {
+            self.component_panel.toggle();
+        }
+        self.window = WindowState {
+            size: egui::vec2(s.window_width, s.window_height),
+            maximized: s.maximized,
+        };
+    }
+
+    fn current_settings(&self) -> Settings {
+        Settings {
+            osnap: self.snap.is_enabled(),
+            ortho: self.drafting.is_on(drafting::Mode::Ortho),
+            polar: self.drafting.is_on(drafting::Mode::Polar),
+            dynamic_input: self.session.cmdline.is_dynamic(),
+            hint: self.session.cmdline.is_hint_enabled(),
+            layer_panel: self.layer_panel.is_open(),
+            properties_panel: self.properties_panel.is_open(),
+            component_panel: self.component_panel.is_open(),
+            window_width: self.window.size.x,
+            window_height: self.window.size.y,
+            maximized: self.window.maximized,
+            tools: self.session.tool_settings(),
+        }
+    }
+
+    /// ウィンドウの状態を覚え、変わった設定が落ち着いていたら書く。
+    fn remember_settings(&mut self, ctx: &egui::Context) {
+        let (maximized, resizable, now) = ctx.input(|i| {
+            let v = i.viewport();
+            let maximized = v.maximized.unwrap_or(false);
+            let hidden = v.fullscreen.unwrap_or(false) || v.minimized.unwrap_or(false);
+            (maximized, !maximized && !hidden, i.time)
+        });
+        self.window.maximized = maximized;
+        // 最大化中の大きさは覚えない（最大化を解いたときに戻る大きさを残す）。
+        if resizable {
+            // Wayland では `inner_rect` が取れないので、描画の範囲から測る。
+            let size = ctx.viewport_rect().size() * ctx.zoom_factor();
+            if size.x >= MIN_WINDOW[0] && size.y >= MIN_WINDOW[1] {
+                self.window.size = size.round();
+            }
+        }
+        let (note, wait) = self.settings_store.tick(self.current_settings(), now);
+        if let Some(note) = note {
+            self.session.cmdline.info(note);
+        }
+        if let Some(wait) = wait {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
     }
 
     /// ZOOM EXTENTS の対象範囲。図面が空なら既定の図面範囲を使う。
@@ -1150,6 +1268,9 @@ impl CadApp {
             files: _,
             // ファイルの一覧で、図面の ID を持たない。
             recent: _,
+            // 利用者の設定とウィンドウで、図面の ID を持たない。
+            settings_store: _,
+            window: _,
             quitting: _,
             snapped,
             hover,
@@ -1610,6 +1731,15 @@ impl eframe::App for CadApp {
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので
         // ここで開く（ブロックしない。結果は次以降のフレームの `handle_file_input` が受け取る）。
         self.files.launch(Some(frame), &ctx);
+        // このフレームの操作を反映した後で覚える。
+        self.remember_settings(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        // 終わるときは落ち着くのを待たない。画面はもう無いので、失敗は標準エラーに出す。
+        if let Some(note) = self.settings_store.flush(self.current_settings()) {
+            eprintln!("ymcad: {note}");
+        }
     }
 }
 

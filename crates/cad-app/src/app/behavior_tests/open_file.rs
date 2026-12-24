@@ -295,10 +295,11 @@ fn recent_files_are_listed_and_open_in_two_clicks() {
     write_drawing(&b, 3);
     let store = dir.join("state/recent");
     let mut h = app();
-    h.state_mut().use_places(crate::storage::Places {
-        recent: Some(store.clone()),
-        settings: None,
-    });
+    h.state_mut()
+        .use_storage(crate::app::Storage::open(crate::storage::Places {
+            recent: Some(store.clone()),
+            settings: None,
+        }));
     open(&mut h, &a);
     open(&mut h, &b);
     let listed = || crate::recent::RecentFiles::load(Some(store.clone()));
@@ -345,4 +346,72 @@ fn saving_records_the_file_and_escape_closes_the_menu_only() {
     press(&mut h, egui::Key::Escape);
     assert!(h.query_by_label_contains("saved.ymc\n").is_none(), "閉じる");
     assert!(h.state().session.has_active_tool(), "コマンドは中断しない");
+}
+
+/// 設定を置いたアプリ（起動し直すのと同じように、毎回読み直す）。
+fn app_with_settings(path: &Path) -> egui_kittest::Harness<'static, CadApp> {
+    let mut h = app();
+    h.state_mut()
+        .use_storage(crate::app::Storage::open(crate::storage::Places {
+            settings: Some(path.to_path_buf()),
+            recent: None,
+        }));
+    super::settle(&mut h);
+    h
+}
+
+/// テストの置き場所なしのアプリは、設定にも最近使ったファイルにも置き場所を持たない。
+/// 画面で変えた設定は 1 秒ほどで書かれ、次の起動で同じ状態になる。
+#[test]
+fn settings_survive_a_restart() {
+    let dir = TempDir::new("settings_ui");
+    let path = dir.join("ymcad/settings.conf");
+    let mut h = app_with_settings(&path);
+    assert!(!path.exists(), "変えていないので書かない");
+
+    for key in [egui::Key::F3, egui::Key::F8, egui::Key::F10, egui::Key::F12] {
+        press(&mut h, key);
+    }
+    super::file_dialog::ctrl(&mut h, egui::Key::Num1);
+    for command in ["LA", "COMPONENTS", "F"] {
+        super::type_text(&mut h, command);
+        press(&mut h, egui::Key::Enter);
+    }
+    super::type_text(&mut h, "R");
+    press(&mut h, egui::Key::Enter);
+    super::type_text(&mut h, "25");
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Escape);
+    h.run_steps(8);
+    let text = std::fs::read_to_string(&path).expect("書かれている");
+    assert!(text.contains("fillet_radius = 25\n"), "{text}");
+
+    let again = app_with_settings(&path);
+    let app = again.state();
+    assert!(!app.snap.is_enabled());
+    assert!(app.drafting.is_on(crate::drafting::Mode::Ortho));
+    assert!(app.drafting.is_on(crate::drafting::Mode::Polar));
+    assert!(!app.session.cmdline.is_dynamic());
+    assert!(app.layer_panel.is_open());
+    assert!(app.component_panel.is_open());
+    assert!(app.properties_panel.is_open());
+    assert!(cad_core::geom::tolerance::eq_len(
+        app.session.tool_settings().fillet_radius,
+        25.0
+    ));
+}
+
+#[test]
+fn a_broken_settings_file_still_starts_and_says_so_once() {
+    let dir = TempDir::new("settings_broken");
+    let path = dir.join("settings.conf");
+    std::fs::write(&path, b"\xff\xfe broken\northo = on\n").expect("書ける");
+    let h = app_with_settings(&path);
+    assert!(h.state().drafting.is_on(crate::drafting::Mode::Ortho));
+    let notes = lines_of(&h, LineKind::Info);
+    assert_eq!(
+        notes.iter().filter(|l| l.contains("設定ファイル")).count(),
+        1,
+        "{notes:?}"
+    );
 }

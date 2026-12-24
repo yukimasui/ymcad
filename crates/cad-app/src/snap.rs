@@ -73,6 +73,12 @@ impl SnapState {
         self.enabled
     }
 
+    /// ON/OFF を決める（起動時に前の状態へ戻す）。
+    pub fn set_enabled(&mut self, on: bool) {
+        self.enabled = on;
+        self.held = None;
+    }
+
     /// `F3` による ON/OFF 切り替え。切り替えたら吸着状態は捨てる。
     pub fn toggle(&mut self) {
         self.enabled = !self.enabled;
