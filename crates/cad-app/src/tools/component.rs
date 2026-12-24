@@ -376,6 +376,14 @@ impl Tool for InsertTool {
         }
     }
 
+    /// 回転角は、挿入位置からの向きをクリックしても決められる。その基準点（ROTATE の基点と同じ）。
+    fn last_point(&self) -> Option<Point2> {
+        match self.state {
+            InsertState::Rotation { origin, .. } => Some(origin),
+            _ => None,
+        }
+    }
+
     /// 定義名の段階だけ打ったまま受ける。回転角・倍率は数値として読ませる。
     fn wants_raw_text(&self) -> bool {
         matches!(self.state, InsertState::Naming)

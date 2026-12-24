@@ -8,7 +8,14 @@
 //! 2. **実際に動かす。** `Session` で各コマンドを段階ごとに進め、出てきたプロンプトから組み立てる。
 //!    出てきたプロンプトがすべて 1 の走査で見つかったもの（の雛形）に当てはまること
 //!    （走査の取りこぼしが無いこと）も確かめる
+//!
+//! 読めるだけでは足りない（「挿入位置を指定」を「数字」、「回転角を指定」を「点」と読んでいた。
+//! Issue #140）ので、**案内のとおりに操作できるか**も確かめる
+//! （[`the_guidance_matches_what_each_prompt_accepts`]）。
 
+use std::collections::BTreeMap;
+
+use super::step_back_tests::{act, scripts, stage, Act};
 use super::*;
 use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
 use crate::cmdline::dimension::{DimKind, Field};
@@ -199,6 +206,15 @@ fn assert_buildable(prompt_text: &str, built: &actions::Actions) {
     );
 }
 
+/// 動かしても届かないプロンプト。ツールが自分で持つ選択のプロンプトで、選択待ちの間は `Session` の
+/// [`SELECT_PROMPT`] が出るので、画面には出ない（走査では読めることを確かめている）。
+const UNREACHED: [&str; 4] = [
+    "オブジェクトを選択 (Enter で削除):",
+    "分解するオブジェクトを選択 (Enter で確定):",
+    "新しい中身を選択 (Enter で確定):",
+    "解除するグループの要素を選択 (Enter で確定):",
+];
+
 /// ソースにある全プロンプトの 1 行目が読め、「今できること」を組み立てられる。
 #[test]
 fn every_prompt_in_the_source_can_be_read() {
@@ -253,6 +269,34 @@ fn template_matching() {
 
 // ---- 実際に動かす --------------------------------------------------------------
 
+/// 今の段階の「今できること」（何も打っていないとき）。何も実行していなければ `None`。
+fn guidance(s: &Session) -> Option<actions::Actions> {
+    let dim = s.dimension_base().map(|_| DimHint {
+        kind: DimKind::LengthAngle,
+        field: Some(Field::Length),
+        tab: Some(DimTab::Move(Field::Angle)),
+        enter_confirms: false,
+        esc: None,
+    });
+    let assists = Assists {
+        osnap: Some(true),
+        tracking: s.tracking_base().map(|_| Tracking::default()),
+    };
+    Some(actions::build(
+        &s.prompt(),
+        s.hint_stage()?,
+        dim,
+        false,
+        assists,
+    ))
+}
+
+/// 今のプロンプトの 1 行目。
+fn first_line(s: &Session) -> String {
+    let text = s.prompt();
+    text.lines().next().unwrap_or_default().trim().to_owned()
+}
+
 /// 段階ごとのプロンプトを集めながら、コマンドを進める。
 struct Walk {
     s: Session,
@@ -287,23 +331,11 @@ impl Walk {
 
     /// 今のプロンプトから組み立てて確かめ、覚える。
     fn look(&mut self) {
-        let Some(stage) = self.s.hint_stage() else {
+        let Some(built) = guidance(&self.s) else {
             return;
         };
-        let text = self.s.prompt();
-        let dim = self.s.dimension_base().map(|_| DimHint {
-            kind: DimKind::LengthAngle,
-            field: Some(Field::Length),
-            tab: Some(DimTab::Move(Field::Angle)),
-            enter_confirms: false,
-            esc: None,
-        });
-        let assists = Assists {
-            osnap: Some(true),
-            tracking: self.s.tracking_base().map(|_| Tracking::default()),
-        };
-        assert_buildable(&text, &actions::build(&text, stage, dim, false, assists));
-        let first = text.lines().next().unwrap_or_default().trim().to_owned();
+        assert_buildable(&self.s.prompt(), &built);
+        let first = first_line(&self.s);
         if !self.seen.contains(&first) {
             self.seen.push(first);
         }
@@ -505,19 +537,156 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .filter(|t| !w.seen.iter().any(|s| matches_template(t, s)))
         .map(|t| t.replace(HOLE, "#"))
         .collect();
-    assert_eq!(
-        unreached,
+    // BIND の軸の選択は、インプレース編集中に点をクリックしたときだけ出る。
+    let expected = [&["「#」のどちらを動かすか [X / Y]:"], &UNREACHED[..]].concat();
+    assert_eq!(unreached, expected, "動かして届いた段階: {:#?}", w.seen);
+}
+
+// ---- 案内のとおりに操作できる ------------------------------------------------------
+
+/// 試しにクリックする所。横線・縦線・離れた線・コンポーネントの上と、何も無い所。
+const CLICKS: [(f64, f64); 7] = [
+    (2.0, 0.0),
+    (5.0, 3.0),
+    (31.0, 0.0),
+    (105.0, 0.0),
+    (123.0, 457.0),
+    (-31.0, 17.0),
+    (64.0, -209.0),
+];
+/// 名前や式を打つ段階で試す文字（コンポーネント名・新しい名前・パラメータ名・番号・座標の名前）。
+const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
+
+/// `script` を進めた所。カーソルは、どの図形からも離れた所に置く（数値 1 つで長さを決めるのに要る）。
+fn replay(script: &[Act]) -> (Session, Document) {
+    let (mut s, mut doc) = stage();
+    s.set_cursor(Some(Point2::new(70.0, -90.0)));
+    for a in script {
+        act(&mut s, &mut doc, *a);
+    }
+    (s, doc)
+}
+
+/// `script` を進めた所で `probe` をして、エラーが出ずに受け付けられるか。
+fn accepts(script: &[Act], probe: impl FnOnce(&mut Session, &mut Document)) -> bool {
+    let (mut s, mut doc) = replay(script);
+    let errors = |s: &Session| {
+        let lines = s.cmdline.history();
+        lines.filter(|l| l.kind == LineKind::Error).count()
+    };
+    let before = errors(&s);
+    probe(&mut s, &mut doc);
+    errors(&s) == before
+}
+
+/// 全部の段階。コマンドとプロンプト（1 行目）ごとに、そこまでの手順を集める。
+fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
+    use Act::{C, E, S, T};
+    let scripted = scripts()
+        .into_iter()
+        .map(|(name, script)| [&[T(name)], &script[..]].concat());
+    // コマンドごとの台本に無い段階。
+    let more = [
+        // グリップ（線を選んで、端点を掴む）。
+        vec![C(2.0, 0.0), C(0.0, 0.0)],
+        // 角丸の半径が 0 のとき（`stage` では決めてある）。
+        vec![T("REC"), T("F"), T("0"), T("0,70")],
+        // コンポーネントの編集中に、動かしたい点をクリックで指す。
+        vec![T("BE"), C(105.0, 0.0), T("BIND"), C(100.0, 0.0), T("X")],
+        // 選んだ図形しだいで確定を断るコマンド。分解できる図形と、グループ（作って選択を外す）を選ぶ。
+        vec![T("X"), C(105.0, 0.0)],
         vec![
-            // BIND の軸の選択は、インプレース編集中に点をクリックしたときだけ出る。
-            "「#」のどちらを動かすか [X / Y]:",
-            // ツールが自分で持つ選択のプロンプト。選択待ちの間は `Session` の
-            // `オブジェクトを選択 (Enter で確定):` が出るので、画面には出ない（走査では読めることを確かめている）。
-            "オブジェクトを選択 (Enter で削除):",
-            "分解するオブジェクトを選択 (Enter で確定):",
-            "新しい中身を選択 (Enter で確定):",
-            "解除するグループの要素を選択 (Enter で確定):",
+            T("G"),
+            C(2.0, 0.0),
+            E,
+            E,
+            S(2.0, 0.0),
+            T("UNG"),
+            C(2.0, 0.0),
         ],
-        "動かして届いた段階: {:#?}",
-        w.seen
-    );
+        vec![T("XL"), T("V")],
+    ];
+    let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
+    for script in scripted.chain(more) {
+        for n in 1..=script.len() {
+            let (s, _) = replay(&script[..n]);
+            if let Some(name) = s.active_command() {
+                let places = out.entry((name, first_line(&s))).or_default();
+                places.push(script[..n].to_vec());
+            }
+        }
+    }
+    out
+}
+
+/// **案内にある操作は受け付けられ、案内に無いクリックと数字は受け付けられない。** 全部のコマンドの
+/// 全部のプロンプトで、本物の `Session` に渡して確かめる（Issue #140）。
+///
+/// 図形や値しだいで断られることはある（もう交点の無い線の TRIM など）ので、同じコマンドの同じ
+/// プロンプトのどこかで受け付ければよいことにする。
+#[test]
+fn the_guidance_matches_what_each_prompt_accepts() {
+    let stages = stages();
+    let mut wrong = Vec::new();
+    for ((name, prompt_text), places) in &stages {
+        let built = guidance(&replay(&places[0]).0).expect("実行中");
+        let offers = |key: &str| built.items.iter().any(|a| a.key == key);
+        let clicked = |(x, y)| {
+            let click = |s: &mut Session, doc: &mut Document| act(s, doc, Act::C(x, y));
+            places.iter().any(|at| accepts(at, click))
+        };
+        let submitted = |what: Submission| {
+            places
+                .iter()
+                .any(|at| accepts(at, |s, doc| s.handle_submission(what.clone(), doc)))
+        };
+        let typed = |text: &str| submitted(Submission::Text(text.to_owned()));
+        let mut check = |what: &str, offered: bool, accepted: bool| {
+            if offered != accepted {
+                wrong.push(format!(
+                    "{name} {prompt_text:?}: {what} は案内に{}が、{}",
+                    if offered { "ある" } else { "無い" },
+                    if accepted {
+                        "受け付ける"
+                    } else {
+                        "断られる"
+                    },
+                ));
+            }
+        };
+
+        check(
+            "クリック",
+            offers("クリック"),
+            CLICKS.into_iter().any(clicked),
+        );
+        let p = prompt::parse(prompt_text);
+        if matches!(p.ask, Ask::Text(_)) {
+            check("文字", true, WORDS.into_iter().any(typed));
+        } else {
+            check("数字", offers("数字"), typed("5"));
+        }
+        if offers("x,y") {
+            check("x,y", true, typed("123,457"));
+            check("@x,y", offers("@x,y"), typed("@30,4"));
+        }
+        for o in &p.options {
+            check(&o.key, true, typed(&o.key));
+        }
+        for k in p.keys.iter().filter(|k| !k.key.contains("Enter")) {
+            check(&k.key, true, typed(&k.key));
+        }
+        if p.default.is_some() || p.keys.iter().any(|k| k.key.contains("Enter")) {
+            check("空の Enter", true, submitted(Submission::Empty));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // どのプロンプトも確かめている（届かないものは、動かして組み立てるテストと同じ理由）。
+    let missed: Vec<String> = prompt_templates()
+        .into_iter()
+        .filter(|t| !stages.keys().any(|(_, seen)| matches_template(t, seen)))
+        .map(|t| t.replace(HOLE, "#"))
+        .collect();
+    assert_eq!(missed, UNREACHED);
 }

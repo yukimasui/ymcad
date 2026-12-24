@@ -121,7 +121,7 @@ fn layer_color(doc: &Document) -> AciColor {
 
 /// 台本の 1 手。
 #[derive(Clone, Copy, Debug)]
-enum Act {
+pub(super) enum Act {
     /// 打って Enter。
     T(&'static str),
     /// 空の Enter。
@@ -134,7 +134,7 @@ enum Act {
     X((f64, f64), (f64, f64)),
 }
 
-fn act(s: &mut Session, doc: &mut Document, a: Act) {
+pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
     match a {
         Act::T(t) => feed(s, doc, t),
         Act::E => enter(s, doc),
@@ -166,7 +166,7 @@ fn state(s: &Session, doc: &Document) -> Vec<String> {
 }
 
 /// 台本を通せる図面。横線と縦線（交わる）、離れた線、閉じた四角のコンポーネントが 1 つ。
-fn stage() -> (Session, Document) {
+pub(super) fn stage() -> (Session, Document) {
     let mut doc = Document::new();
     let mut s = Session::new();
     add_line(&mut doc, p(0.0, 0.0), p(10.0, 0.0));
@@ -184,8 +184,8 @@ fn stage() -> (Session, Document) {
 }
 
 /// コマンドごとの台本。**最後の手の後もコマンドが続いている**ところまで（終わると戻る相手が無い）。
-/// 断られる手は入れない。
-fn scripts() -> Vec<(&'static str, Vec<Act>)> {
+/// 断られる手は入れない。案内と動きを比べるテスト（`hint_tests.rs`）も、ここから全部の段階を回す。
+pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
     use Act::{C, E, S, T, X};
     /// 横線と離れた線を選んで確定する（選択待ちの 3 手）。
     const PICKED: [Act; 3] = [C(2.0, 0.0), C(33.0, 0.0), E];

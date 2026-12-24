@@ -154,7 +154,10 @@ pub fn build(
             items.extend(dimension_items(d));
         }
         items.push(Action::new("x,y", "座標"));
-        items.push(Action::new("@x,y", "相対"));
+        // 相対座標は直前の点から数えるので、まだ無ければ（1 点目など）断られる。
+        if stage.has_base {
+            items.push(Action::new("@x,y", "相対"));
+        }
     } else {
         match &p.ask {
             Ask::Value(name) => {
@@ -642,6 +645,14 @@ mod tests {
         );
         assert_eq!(keys(&pset), vec!["", "R", "Enter", "Esc"]);
         assert_eq!(find(&pset, ""), Some("「幅」の値を打つ（数値・式）"));
+    }
+
+    /// 相対座標は、直前の点があるときだけ出す（無ければ「直前の点がない」と断られる。Issue #140）。
+    #[test]
+    fn relative_coordinates_need_a_previous_point() {
+        let of = |stage| build("挿入位置を指定:", stage, None, false, BOTH_ON);
+        assert_eq!(keys(&of(Stage::default())), vec!["クリック", "x,y", "Esc"]);
+        assert_eq!(keys(&of(POINT)), vec!["クリック", "x,y", "@x,y", "Esc"]);
     }
 
     /// 2 行目の作図補助: 実際に効いている状態に合わせる（Shift の一時反転・直交の優先）。
