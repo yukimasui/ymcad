@@ -296,6 +296,25 @@ fn leaving_or_hiding_the_window_writes_at_once() {
     assert_eq!(pc.drawing("100-7-1").entities().len(), 2);
 }
 
+/// 最小化したウィンドウを（タスクバーから）閉じても、未保存なら表に戻して聞く。
+#[test]
+fn closing_a_minimized_window_asks_before_leaving() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    draw_a_line(&mut h);
+    let root = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    let root = root.or_default();
+    root.minimized = Some(true);
+    root.events.push(egui::ViewportEvent::Close);
+    h.step();
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    // 隠れている間は `ui` が呼ばれない。表へ戻すのは `logic` だけができる。
+    assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+    assert!(h.state().files.is_confirming());
+    assert!(!h.state().quitting);
+}
+
 /// 引数のファイルより先に窓が出る。「あとで」なら、何も消さずに指定のファイルを開く。
 #[test]
 fn later_keeps_everything_and_opens_the_given_file() {

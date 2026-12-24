@@ -1552,23 +1552,7 @@ impl CadApp {
         }
 
         self.handle_dropped_files(ctx);
-
-        // ウィンドウの ✕ ボタン。未保存なら一旦止めて確認する。
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            if self.files.is_choosing_file() {
-                // ダイアログの結果を待っている間は終了しない。保存の途中で終わると変更を失い、
-                // 開く途中で終わると未保存確認を済ませた意味が無くなる。
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                // 理由はモーダルの中に出す（裏のコマンドラインは目に入りにくい。Issue #102）。
-                self.files.refuse_close();
-            } else if self.doc.is_dirty() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                let outcome = self.files.request(FileAction::Quit, &mut self.doc);
-                self.report_file_outcome(outcome);
-            } else {
-                self.quitting = true;
-            }
-        }
+        self.handle_close_request(ctx);
 
         let outcome = self.files.show_waiting(ctx);
         self.report_file_outcome(outcome);
@@ -1580,6 +1564,27 @@ impl CadApp {
         if self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    /// ウィンドウの ✕ ボタン。未保存なら一旦止めて確認する。止めたら `true`。
+    fn handle_close_request(&mut self, ctx: &egui::Context) -> bool {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.quitting {
+            return false;
+        }
+        if self.files.is_choosing_file() {
+            // ダイアログの結果を待っている間は終了しない。保存の途中で終わると変更を失い、
+            // 開く途中で終わると未保存確認を済ませた意味が無くなる。
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // 理由はモーダルの中に出す（裏のコマンドラインは目に入りにくい。Issue #102）。
+            self.files.refuse_close();
+        } else if self.doc.is_dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let outcome = self.files.request(FileAction::Quit, &mut self.doc);
+            self.report_file_outcome(outcome);
+        } else {
+            self.quitting = true;
+        }
+        !self.quitting
     }
 
     /// ウィンドウへ落とされたファイルを開く（1 つだけ）。モーダルが出ている間は受けない。
@@ -1924,11 +1929,18 @@ impl eframe::App for CadApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 隠れている間（最小化など）は、これだけが呼ばれて `ui` は呼ばれない。時計も進まないので、
-        // 落ち着くのを待たずに書く。
-        if ctx.input(|i| i.viewport().visible()) == Some(false) {
-            self.autosave.hurry();
-            self.autosave_if_due(ctx);
+        // 隠れている間（最小化など）は、これだけが呼ばれて `ui` は呼ばれない。
+        if ctx.input(|i| i.viewport().visible()) != Some(false) {
+            return;
+        }
+        // 時計も進まないので、落ち着くのを待たずに書く。
+        self.autosave.hurry();
+        self.autosave_if_due(ctx);
+        // 閉じる要求（タスクバーの「閉じる」）もここにしか届かない。放っておくと、未保存の確認を
+        // 出さずに終わる。確認が見えるように、表へ戻す。
+        if self.handle_close_request(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 
