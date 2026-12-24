@@ -354,8 +354,8 @@ impl Recovery {
         self.focus = Some(Focus::First);
         let row = &mut self.rows[index];
         // 窓を出している間に、ほかの ymcad が開いたり捨てたりしているかもしれないので、読み直す。
-        let mut doc = match self.place.open(row.id) {
-            Some(Ok(doc)) => doc,
+        let (mut doc, repairs) = match self.place.open(row.id) {
+            Some(Ok(drawing)) => drawing,
             Some(Err(reason)) => {
                 row.entities = Err(reason);
                 return None;
@@ -369,6 +369,10 @@ impl Recovery {
         };
         doc.mark_unsaved(row.source.clone());
         let mut message = row.opened_message();
+        for repair in repairs {
+            message.push_str("\n  警告: ");
+            message.push_str(&repair);
+        }
         if let Some(then) = self.then.take() {
             // 同じファイルを開き直そうとしていたなら、それが開いたことになる。
             if row.source.as_ref() != Some(&then) {

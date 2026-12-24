@@ -843,6 +843,26 @@ fn an_edit_that_cannot_be_finished_is_kept_as_loose_shapes() {
     }
 }
 
+/// 直して開いた自動保存は、ファイルを開いたときと同じように、何を直したかを履歴に出す。
+#[test]
+fn a_repaired_leftover_says_what_was_repaired() {
+    // 前の版が書いた、「枠」が自分を含むファイル。
+    const BROKEN: &[u8] =
+        include_bytes!("../../../../cad-core/tests/fixtures/component_inside_itself_v3.ymc");
+    let pc = Pc::new();
+    pc.crash(100, None);
+    std::fs::write(pc.dir.join("autosave/100-7-1.ymc"), BROKEN).expect("書ける");
+
+    let mut h = pc.start(200, None);
+    push(&mut h, "開く", 0);
+    let info = lines_of(&h, LineKind::Info).join("\n");
+    assert!(info.contains("\n  警告: コンポーネント「枠」"), "{info}");
+    wait(&mut h);
+    let bytes = std::fs::read(pc.dir.join("autosave/200-7-1.ymc")).expect("引き継いだ");
+    let (_, warnings) = native::read::read_with_warnings(&bytes).expect("開ける");
+    assert!(warnings.is_empty(), "もう直っている: {warnings:?}");
+}
+
 /// 元が .dxf なら、Ctrl+S で .dxf に書き戻すことを、開いたときと同じように伝える。
 #[test]
 fn a_leftover_of_a_dxf_carries_the_same_notice_as_opening_one() {

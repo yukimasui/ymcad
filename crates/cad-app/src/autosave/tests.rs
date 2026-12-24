@@ -79,10 +79,8 @@ impl Desk {
     /// 番号の自動保存に入っている図形の数。
     fn entities(&self, name: &str) -> usize {
         let bytes = std::fs::read(self.dir.join(&format!("autosave/{name}.ymc"))).expect("ある");
-        store::read_drawing(&bytes)
-            .expect("開ける")
-            .entities()
-            .len()
+        let (doc, _) = store::read_drawing(&bytes).expect("開ける");
+        doc.entities().len()
     }
 }
 
@@ -345,7 +343,7 @@ fn the_old_one_is_kept_until_the_new_one_is_written() {
         .first()
         .and_then(|l| autosave.place.as_ref()?.open(l.id))
         .expect("ある");
-    let mut doc = doc.expect("開ける");
+    let (mut doc, _) = doc.expect("開ける");
     doc.mark_unsaved(None);
     autosave.take_over(inherited(old));
     frame(&mut autosave, &doc, 0.0);

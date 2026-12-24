@@ -88,7 +88,7 @@ fn write_readable(
     drawing: &[u8],
     entities: usize,
 ) -> Result<(), String> {
-    let doc = read_drawing(drawing)?;
+    let (doc, _) = read_drawing(drawing)?;
     if doc.entities().len() != entities {
         return Err("書き出した内容から、図形が抜けています".to_owned());
     }
@@ -130,7 +130,7 @@ mod tests {
             "図形が抜けている"
         );
 
-        let kept = place.open(id).expect("ある").expect("開ける");
+        let (kept, _) = place.open(id).expect("ある").expect("開ける");
         assert_eq!(kept.entities().len(), 2, "前に書いたものが残る");
     }
 }

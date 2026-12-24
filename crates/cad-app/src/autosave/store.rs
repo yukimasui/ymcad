@@ -155,14 +155,17 @@ pub fn modified(path: &Path) -> Option<String> {
     Some(format!("{}.{:09}", meta.mtime(), meta.mtime_nsec()))
 }
 
+/// 読んだ図面と、壊れたところを直して開いたときの警告。
+pub type Drawing = (Document, Vec<String>);
+
 /// 図面として読む。壊れたファイルのせいで起動できなくならないよう、panic も理由として返す。
 ///
 /// # Errors
 ///
 /// 読めない理由。
-pub fn read_drawing(bytes: &[u8]) -> Result<Document, String> {
-    match std::panic::catch_unwind(|| native::read::read_from_bytes(bytes)) {
-        Ok(Ok(doc)) => Ok(doc),
+pub fn read_drawing(bytes: &[u8]) -> Result<Drawing, String> {
+    match std::panic::catch_unwind(|| native::read::read_with_warnings(bytes)) {
+        Ok(Ok(drawing)) => Ok(drawing),
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err("内容を解釈できません".to_owned()),
     }
@@ -284,7 +287,7 @@ impl Place {
 
     /// 中身を読む。もう無ければ `None`（ほかの ymcad が開いたか、捨てた）。
     #[must_use]
-    pub fn open(&self, id: Id) -> Option<Result<Document, String>> {
+    pub fn open(&self, id: Id) -> Option<Result<Drawing, String>> {
         match std::fs::read(self.path(id, native::EXTENSION)) {
             Ok(bytes) => Some(read_drawing(&bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -328,7 +331,7 @@ impl Place {
                 .map(|i| i.saved_at)
                 .or_else(written)
                 .unwrap_or(0),
-            entities: self.open(id)?.map(|doc| doc.entities().len()),
+            entities: self.open(id)?.map(|(doc, _)| doc.entities().len()),
             ended: info
                 .as_ref()
                 .is_some_and(|i| i.machine == self.launch.machine()),
