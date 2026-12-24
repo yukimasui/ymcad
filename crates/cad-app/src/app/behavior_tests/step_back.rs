@@ -615,14 +615,40 @@ fn the_hint_shows_ctrl_z_only_when_it_would_step_back() {
 
 // ---- カーソル横の赤い文 ----------------------------------------------------------
 
+/// カーソル横に赤い文が出ているか。
+fn refused(h: &Harness<'_, CadApp>) -> bool {
+    let shown = h.state().session.cmdline.attached_shown();
+    shown.is_some_and(|s| s.error)
+}
+
+/// 途中で `Enter` を押し続けても、同じ行が履歴を埋めない（Issue #140）。カーソル横には、押すたびに
+/// 出し直す。
+#[test]
+fn holding_enter_midway_leaves_one_line() {
+    let mut h = app();
+    hover(&mut h, P1);
+    start(&mut h, "C");
+    click(&mut h, P1);
+    for _ in 0..10 {
+        press(&mut h, egui::Key::Enter);
+    }
+    assert_eq!(errors(&h), 1);
+    h.run_steps(14);
+    assert!(!refused(&h), "前提: 時間がたつと消える");
+    press(&mut h, egui::Key::Enter);
+    assert!(refused(&h), "また出る");
+    assert_eq!(errors(&h), 1);
+
+    // 間に別の行が挟まれば、改めて 1 行。
+    h.state_mut().session.cmdline.info("別の行");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(errors(&h), 2);
+}
+
 /// カーソル横の赤い文は、段階が変わったら時間を待たずに消える（Issue #140）。1 手戻ったとき・次の図形を
 /// 受け取って進んだとき・ほかのコマンドを始めたとき。履歴には残る。
 #[test]
 fn a_refusal_leaves_the_cursor_once_the_stage_changes() {
-    let refused = |h: &Harness<'_, CadApp>| {
-        let shown = h.state().session.cmdline.attached_shown();
-        shown.is_some_and(|s| s.error)
-    };
     let click_model = |h: &mut Harness<'_, CadApp>, x: f64, y: f64| {
         let pos = h.state().viewport.model_to_screen(Point2::new(x, y));
         click(h, pos);
@@ -646,10 +672,6 @@ fn a_refusal_leaves_the_cursor_once_the_stage_changes() {
     assert!(refused(&h), "前提: 線分の無い所は断られる");
     ctrl_z(&mut h);
     assert!(!refused(&h), "1 手戻った");
-    let errors = |h: &Harness<'_, CadApp>| {
-        let lines = h.state().session.cmdline.history();
-        lines.filter(|l| l.kind == LineKind::Error).count()
-    };
     assert_eq!(errors(&h), 1, "履歴には残る");
 
     click_model(&mut h, 200.0, 100.0);

@@ -523,7 +523,11 @@ impl Session {
         match submission {
             Submission::None => {}
             Submission::Cancel => self.interrupt(doc),
-            Submission::Empty => self.handle_empty_enter(doc),
+            Submission::Empty => {
+                self.handle_empty_enter(doc);
+                // `Enter` は押し続けられる。同じ断りが並ぶと、前の行が押し流される（Issue #140）。
+                self.cmdline.merge_repeated_error();
+            }
             Submission::Text(text) => {
                 self.cmdline.push_line(LineKind::Input, format!("> {text}"));
                 self.handle_text(&text, doc);

@@ -112,6 +112,7 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
 }
 
 /// 描きかけの途中では、終えずに要るものを頼む。状態は変わらず、続きを指せる。`Esc` では終わる。
+/// 何度押しても、同じ行は並ばない。
 #[test]
 fn midway_it_asks_for_what_is_missing() {
     let picked = |rest: &[Act]| [&[C(2.0, 0.0), E], rest].concat();
@@ -149,11 +150,13 @@ fn midway_it_asks_for_what_is_missing() {
     for (name, script, missing) in cases {
         let (mut s, mut doc) = replay(&[&[T(name)], &script[..]].concat());
         let before = state(&s, &doc);
+        let lines = s.cmdline.history().count();
         for _ in 0..2 {
             empty_enter(&mut s, &mut doc);
             let asked = format!("{missing}してください（やめるときは Esc）");
             assert_eq!(last_line(&s), (LineKind::Error, asked), "{name}");
             assert_eq!(state(&s, &doc), before, "{name}: 何も変わらない");
+            assert_eq!(s.cmdline.history().count(), lines + 1, "{name}");
         }
         s.handle_submission(Submission::Cancel, &mut doc);
         assert_eq!(s.active_command(), None, "{name}");

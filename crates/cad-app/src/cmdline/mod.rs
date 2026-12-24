@@ -104,7 +104,7 @@ pub enum LineKind {
 }
 
 /// 履歴 1 行。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryLine {
     pub kind: LineKind,
     pub text: String,
@@ -491,6 +491,15 @@ impl CommandLine {
             shown_at: None,
         });
         self.push_line(LineKind::Error, text);
+    }
+
+    /// 履歴の最後に同じエラーが 2 行並んでいたら、1 行にする（カーソル横に出ているものはそのまま）。
+    pub fn merge_repeated_error(&mut self) {
+        let mut newest = self.history.iter().rev();
+        let last = newest.next().filter(|l| l.kind == LineKind::Error);
+        if last.is_some() && last == newest.next() {
+            self.history.pop_back();
+        }
     }
 
     /// カーソル横のエラーを下げる（履歴には残る）。次の操作へ移って、いまの案内と食い違うときに呼ぶ。
