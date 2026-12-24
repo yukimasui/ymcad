@@ -82,9 +82,9 @@ impl Launch {
             pid,
             started,
             machine: format!(
-                "{} {} {}",
+                "{} {:016x} {}",
                 line(&proc.join("sys/kernel/hostname")),
-                line(machine_id),
+                digest(line(machine_id).as_bytes()),
                 namespace.display()
             ),
         })
@@ -105,6 +105,9 @@ impl Launch {
     /// ホームを共有する別のパソコンや、コンテナの中の ymcad は、`/proc` を見ても
     /// 動いているか分からない。1 つでも違えば「終わった」と決めつけない（名前の同じパソコンも、
     /// 複製して `machine-id` が同じパソコンもある）。
+    ///
+    /// PID 名前空間の番号は、コンテナの作り直しや WSL の再起動でも変わる。同じパソコンの前の
+    /// 起動のものが「違う」になるが、消さない側なのでそのままにする。
     #[must_use]
     pub fn machine(&self) -> &str {
         &self.machine
@@ -115,6 +118,17 @@ impl Launch {
     pub fn is_running(&self, id: Id) -> bool {
         start_time(&self.proc, id.pid).map_or(true, |started| started == Some(id.started))
     }
+}
+
+/// 元の値に戻せない短い値にする（64 ビットの FNV-1a）。
+///
+/// `machine-id` はそのパソコンだけの番号で、そのままよそへ書かないことになっている
+/// （`man machine-id`）。同じなら同じ値になれば足りる。標準の `DefaultHasher` は Rust の版で
+/// 変わりうるので使わない（ymcad を新しくしただけで、別のパソコンに見えてしまう）。
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// プロセス `pid` の開始時刻。いなければ `None`（終わって片付けを待つだけのゾンビも含む）。
@@ -251,6 +265,16 @@ mod tests {
         assert_ne!(FakeProc::new().start(1, 1).machine(), here, "名前は同じ");
         std::fs::write(proc.0.join("sys/kernel/hostname"), "other\n").expect("書ける");
         assert_ne!(machine(), here, "machine-id は同じ");
+    }
+
+    /// `machine-id` は書かない。残す値は、ymcad の版が変わっても同じ。
+    #[test]
+    fn the_machine_id_is_not_written_as_is() {
+        let proc = FakeProc::new();
+        std::fs::write(proc.0.join("machine-id"), "foobar\n").expect("書ける");
+        let machine = proc.start(1, 1).machine().to_owned();
+        assert!(!machine.contains("foobar"), "{machine}");
+        assert!(machine.contains("85944171f73967e8"), "{machine}");
     }
 
     /// 本物の `/proc` で、自分と子プロセスを見分けられる。

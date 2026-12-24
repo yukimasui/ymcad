@@ -394,6 +394,8 @@ fn repeated_failures_are_told_once_and_the_last_good_one_stays() {
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, 110, "5 秒で 1 回目、その 5 秒後の 2 回目");
     assert!(notes[0].1.contains("自動保存できません"), "{notes:?}");
+    let place = desk.dir.join("autosave").display().to_string();
+    assert!(notes[0].1.contains(&place), "どこに書けないか: {notes:?}");
     assert!(notes[0].1.contains("Ctrl+S"), "{notes:?}");
     assert_eq!(desk.entities("100-7-1"), 1, "前に書いたものは残る");
 

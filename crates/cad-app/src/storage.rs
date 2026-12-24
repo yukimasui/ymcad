@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -60,33 +61,74 @@ pub fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
 ///
 /// ディレクトリ・一時ファイルの作成、書き込み、置き換えの失敗。
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static SEQ: AtomicU32 = AtomicU32::new(0);
-    // リンクなら指す先へ。先をたどれないリンクには書かない（リンクを壊さない）。
-    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    let target = if is_link {
-        std::fs::canonicalize(path)?
-    } else {
-        path.to_path_buf()
-    };
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    };
-    std::fs::create_dir_all(dir)?;
-    let mut tmp_name = OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = dir.join(tmp_name);
-    let written = std::fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, &target));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    Staged::write(path, bytes, 0o666)?.commit()
+}
+
+/// [`write_atomic`] の途中。一時ファイルに書き終えて、まだ置き換えていない。
+///
+/// 組になるファイルは、**全部書き終えてから**続けて置き換える（1 つずつ済ませると、ディスクが
+/// 一杯のときに片方だけが新しくなる）。[`Self::commit`] せずに捨てれば、一時ファイルも消える。
+#[derive(Debug)]
+pub struct Staged {
+    tmp: PathBuf,
+    target: PathBuf,
+}
+
+impl Staged {
+    /// `bytes` を書く。`path` はまだ変わらない。`mode` はファイルの権限（umask の分は落ちる）。
+    ///
+    /// # Errors
+    ///
+    /// ディレクトリ・一時ファイルの作成、書き込みの失敗。
+    pub fn write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<Self> {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        // リンクなら指す先へ。先をたどれないリンクには書かない（リンクを壊さない）。
+        let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+        let target = if is_link {
+            std::fs::canonicalize(path)?
+        } else {
+            path.to_path_buf()
+        };
+        let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        };
+        std::fs::create_dir_all(dir)?;
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(name);
+        tmp_name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = dir.join(tmp_name);
+        // ここから先で失敗しても、`Drop` が一時ファイルを消す。
+        let staged = Self { tmp, target };
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&staged.tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(staged)
     }
-    written
+
+    /// 書いた内容に置き換える。
+    ///
+    /// # Errors
+    ///
+    /// 置き換えの失敗。元の内容はそのまま残る。
+    pub fn commit(self) -> io::Result<()> {
+        std::fs::rename(&self.tmp, &self.target)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // 置き換えた後は、もう無い。
+        let _ = std::fs::remove_file(&self.tmp);
+    }
 }
 
 #[cfg(test)]

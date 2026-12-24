@@ -83,7 +83,7 @@ impl Snapshot {
         };
         place
             .write(self.id, &info, drawing)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("{}: {e}", place.dir().display()))?;
         if let Some(old) = self.replaces {
             // 消せなくても困らない。次の起動でまた聞くだけ。
             let _ = place.remove(old);

@@ -11,10 +11,12 @@ use std::path::{Path, PathBuf};
 use cad_core::{native, Document};
 
 use super::launch::{Id, Launch};
-use crate::storage;
+use crate::storage::Staged;
 
 /// 図面のことを書いたファイルの拡張子。
 const INFO_EXTENSION: &str = "info";
+/// ファイルの権限。図面の中身と場所を、ほかの利用者に見せない（置き場所のディレクトリも 0700）。
+const PRIVATE: u32 = 0o600;
 
 /// 編集中だったコンポーネント。名前と、図面にどう入れたか。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,6 +201,12 @@ impl Place {
         &self.launch
     }
 
+    /// 自動保存を置くディレクトリ。
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn path(&self, id: Id, extension: &str) -> PathBuf {
         self.dir.join(format!("{id}.{extension}"))
     }
@@ -226,15 +234,19 @@ impl Place {
     ///
     /// ディレクトリを作れない、書けないとき。
     pub fn write(&self, id: Id, info: &Info, drawing: &[u8]) -> io::Result<()> {
-        // 図面の中身を、ほかの利用者に見せない。
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.dir)?;
+        // 両方を書き終えてから置き換える。1 つずつ済ませると、ディスクがほぼ一杯のとき、小さい
+        // `.info` だけが新しくなり、復帰の窓に出る時刻より中身が古くなる。
+        let text = info.render();
+        let info = Staged::write(&self.path(id, INFO_EXTENSION), text.as_bytes(), PRIVATE)?;
+        let drawing = Staged::write(&self.path(id, native::EXTENSION), drawing, PRIVATE)?;
         // `.info` が先。間で落ちて `.info` だけが残っても一覧には出ないが、
         // `.ymc` だけが残ると、元のファイルがどれだったか分からない。
-        storage::write_atomic(&self.path(id, INFO_EXTENSION), info.render().as_bytes())?;
-        storage::write_atomic(&self.path(id, native::EXTENSION), drawing)?;
+        info.commit()?;
+        drawing.commit()?;
         // 名前の付け替えもディスクへ届かせる（引き継ぎでは、この後に古いほうを消す）。
         // 対応しないファイルシステムもあるので、失敗しても書けたものとする。
         if let Ok(dir) = std::fs::File::open(&self.dir) {
@@ -256,7 +268,7 @@ impl Place {
                 _ => {}
             }
         }
-        // 書いている途中で落ちて残った一時ファイル（`storage::write_atomic` の名前）。
+        // 書いている途中で落ちて残った一時ファイル（名前は `Staged::write` が付ける）。
         let unfinished = format!(".{id}.");
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             if entry
@@ -397,10 +409,14 @@ mod tests {
         other
             .write(theirs, &info(None), &drawing(2))
             .expect("書ける");
-        let mode = std::fs::metadata(dir.join("a/autosave"))
-            .expect("ある")
-            .mode();
-        assert_eq!(mode & 0o777, 0o700, "ほかの利用者に見せない");
+        for (path, private) in [
+            ("a/autosave", 0o700),
+            ("a/autosave/1-1-1.ymc", 0o600),
+            ("a/autosave/1-1-1.info", 0o600),
+        ] {
+            let mode = std::fs::metadata(dir.join(path)).expect("ある").mode();
+            assert_eq!(mode & 0o777, private, "ほかの利用者に見せない: {path}");
+        }
         // 書いている途中で落ちて残った一時ファイル。
         std::fs::write(dir.join("a/autosave/.1-1-1.ymc.tmp-1-0"), "x").expect("書ける");
         std::fs::write(dir.join("a/autosave/.11-1-1.ymc.tmp-11-0"), "x").expect("書ける");
@@ -416,6 +432,29 @@ mod tests {
             left,
             [".11-1-1.ymc.tmp-11-0", "11-1-1.info", "11-1-1.ymc"],
             "ほかの起動のものは残る"
+        );
+    }
+
+    /// 図面を書けなかったら、`.info` も前のまま（時刻だけが新しい組にならない）。
+    #[test]
+    fn a_failed_write_leaves_the_old_pair() {
+        let dir = TempDir::new("autosave_pair");
+        let place = Place::new(dir.path().to_path_buf(), FakeProc::new().start(1, 1));
+        let id = place.launch().id(1);
+        place.write(id, &info(None), &drawing(1)).expect("書ける");
+        let before = std::fs::read(dir.join("1-1-1.info")).expect("ある");
+        // `.ymc` だけを、書き込めない形にする（先の無いリンク）。
+        std::fs::remove_file(dir.join("1-1-1.ymc")).expect("消せる");
+        std::os::unix::fs::symlink("nai/x", dir.join("1-1-1.ymc")).expect("作れる");
+
+        let mut newer = info(None);
+        newer.saved_at += 60;
+        assert!(place.write(id, &newer, &drawing(2)).is_err());
+        assert_eq!(std::fs::read(dir.join("1-1-1.info")).expect("ある"), before);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).expect("読める").count(),
+            2,
+            "書きかけを残さない"
         );
     }
 
