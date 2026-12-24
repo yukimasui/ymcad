@@ -597,12 +597,14 @@ fn lwpolyline_from_other_software_is_read_as_polyline() {
 
 // ---- 読み込みエラー -----------------------------------------------------------
 
+/// `EOF` が無ければ、読めた所までを警告つきで開く（ADR-0070。細かい検査は `dxf_open.rs`）。
 #[test]
-fn reader_error_on_truncated_file_missing_eof() {
+fn reader_warns_on_truncated_file_missing_eof() {
     let text =
         "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0.0\n20\n0.0\n11\n1.0\n21\n1.0\n0\nENDSEC\n";
-    let err = read::read_from_str(text).unwrap_err();
-    assert!(matches!(err, CadError::Parse { .. }));
+    let report = read::read_from_str(text).unwrap();
+    assert_eq!(report.document.entities().len(), 1);
+    assert_eq!(report.warnings.len(), 1);
 }
 
 #[test]
