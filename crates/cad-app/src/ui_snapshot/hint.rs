@@ -5,7 +5,7 @@
 
 use super::{click, harness, hover, press, shot, type_text, CANVAS_CENTER};
 
-/// 中央で `L` → ⏎ の LINE の説明が枠の下に出る。
+/// 中央で `L` → ⏎ の LINE の説明が候補の下に出る。
 /// `S` → ↓↓ で 2 番目の候補を選ぶと、説明がそちらに切り替わる。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
@@ -35,7 +35,7 @@ fn ui_snapshot_hint_edges() {
     hover(&mut h, egui::pos2(1250.0, 300.0));
     shot(&mut h, "hint_d_right_edge");
 
-    // 枠の下には入らないが、枠はカーソルの下に入る高さ。ヒントは枠の右へ回る。
+    // 枠と候補はカーソルの下に入るが、その下にヒントまでは入らない高さ。ヒントは右へ回る。
     hover(&mut h, egui::pos2(300.0, 560.0));
     shot(&mut h, "hint_e_beside_the_box");
 
