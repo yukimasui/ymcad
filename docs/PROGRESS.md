@@ -13,7 +13,7 @@
 |---|---|
 | 完了 Phase | **Phase 0 〜 6 すべて** |
 | 進行中 Phase | **なし。まず下の「次のセッションへ」の節を読むこと**（clone 後の手順・作業のしかた・ユーザーの判断・残りの PR） |
-| 現在ブランチ | `develop`（2026-12-24 からの作業は、PR #144 で `claude/busy-cray-qzisgo` から入れる） |
+| 現在ブランチ | `develop`（2026-12-24 からの作業は、PR #144 で入れた） |
 | GitHub push | `develop` は push 済み。**`main` へのマージ/PR は事前にユーザー確認が必要** |
 
 ### ブランチ運用
@@ -650,7 +650,6 @@ Geometry::Instance(_) => {}
 
 ### clone してから最初にやること
 1. `git clone git@github.com:yukimasui/ymcad.git && cd ymcad && git switch develop`
-   （PR #144 がまだ開いていて、その続きをやるなら `git switch claude/busy-cray-qzisgo`）
 2. 依存: `README.md` のビルド手順（Rust stable、`fonts-noto-cjk`、Linux のウィンドウ系ライブラリ。CI の
    `.github/workflows/ci.yml` の `apt-get install` と同じ一式）。`python3`（`tools/` の検証・報告書）と `gh`（`gh auth login`）
 3. `cargo build --workspace --release` を 1 回流して、ビルドが通ることを確かめる
@@ -1067,6 +1066,9 @@ UI を変えたらこれで撮って目で見る。比較（差分で落とす�
   でも流す
 - **CI の Rust は、その日の最新の stable。** 手元が古いと、clippy の新しい指摘で CI だけが落ちる（PR #144。手元 1.97・CI 1.101 で 3 件）。
   PR を出す前に `rustup update stable` で版をそろえてから clippy を流す
+- **フォルダを読む順（`read_dir`）は、機械ごとに違う。** 復帰の窓は新しい順に並ぶが、時刻は秒までなので、同じ秒に書かれたものの
+  順は決まらない。前の回の自動保存を残したまま「最初の 1 つ」を開くテストが、手元では 40 回とも通り、CI では落ちた（PR #144 を
+  入れた直後の `develop`）。テストで残すのは 1 つにするか、どちらが上かを見てから押す（`only_the_chosen_one_is_opened`）
 - **`cargo tree` は既定でホストのターゲットしか見ない。** 依存の検査は `--target all` を付ける（wasm32 限定の依存が
   すり抜けた。PR #84 で直した）
 - **並行する PR は、テキストの衝突が無くても意味で衝突する。** #81（グリップ）が使う `EditSession::is_bound` を #82 が

@@ -4,9 +4,10 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-12-25 5 時 43 分ごろ・着手していたものは全部終わり、<code>develop</code> 向けの PR にまとめた</p>
+<p class="stamp">2026-12-25 6 時 23 分ごろ・12 月 24 日からの分は <code>develop</code> に入った。たまに落ちるテストが 1 件あり、直しは確認待ち</p>
 <ul>
-<li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a>（<code>claude/busy-cray-qzisgo</code> → <code>develop</code>）にまとめた。<code>develop</code> と <code>main</code> には、まだ何も入っていない。手元では、合わせた状態でテスト 2,481 件とリリースビルドが通っている。GitHub の自動検査の結果は PR で見られる</li>
+<li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> で <code>develop</code> に入れた。<code>main</code> には、まだ入れていない。PR の自動検査は全部通った</li>
+<li><b><code>develop</code> の検査が、入れた直後に 1 件落ちた。アプリの不具合ではなく、たまに落ちるテスト</b>。自動保存が同じ 1 秒の中で 2 つ書かれると、復帰の窓での並び順が決まらないのに、テストが順番を決めつけていた。直しは作業ブランチに入れてある（同じ条件を作って 2,481 件すべてを流し、ほかに同じものは無かった）。<code>develop</code> に入れるまでは、検査が何回かに 1 回赤くなる</li>
 <li><b>できたこと</b>: いつものキーと右クリック（#116）、Linux への組み込み（#130）、開けない DXF を開けるように（#110）、ポリラインの円弧と角丸の矩形（#120）、コンポーネントの編集で図面が壊れる不具合（#131）、図面の文字に使う線のフォント（#10 の土台）、自動保存（#124）、<b>触って確かめて見つけたところの直し（#140）</b></li>
 <li><b>作業が黙って消える道を見つけて、ふさいだ</b>（<a href="https://github.com/yukimasui/ymcad/issues/140">#140</a>）: 文字や寸法のある DXF に上書きする・別の所で変わったファイルに上書きする・古いほうの自動保存で上書きする・拡張子を打たずに同じ名前で保存する。どれも、<b>上書きの前に何が消えるかを出して聞く</b>ようになった。描きかけのポリラインが <code>Ctrl+N</code> や <code>Ctrl+Q</code> で消えるのも直した。直したあと、同じ手順でもう一度触って確かめた</li>
 <li><b>DXF の表示</b>: 集めた 872 本のうち、開けるものが 772 本 → 862 本。実際の図面 158 本は全部開け、「形が間違って出る」は 10 本 → 1 本に減った（残る 1 本は、太さのあるポリラインが細い線で出るもの）。文字・寸法・ハッチング・自由曲線は、まだ出ない（次の段階）</li>
@@ -28,8 +29,8 @@
 <tr><td><code>.deb</code> の連絡先（Maintainer）</td><td>配布用のパッケージに必ず要る項目。いまは仮の値（<code>ymcad developers &lt;ymcad@localhost&gt;</code>）。公開されるので、名前とメールアドレスをどうするか（<a href="https://github.com/yukimasui/ymcad/issues/130">#130</a>）</td></tr>
 <tr><td>ライセンスの書き方</td><td>文字のフォントのデータだけが SIL OFL 1.1（本体は MIT のまま）。配布物にはライセンスの文を入れてある。<code>Cargo.toml</code> とアプリの情報の「MIT」を、正確に <code>MIT AND OFL-1.1</code> と書き直してよいか（公開リポジトリなので確認したい）</td></tr>
 <tr><td><code>CLAUDE.md</code> の「非スコープ」</td><td>OFFSET・ハッチング・寸法・文字・印刷・自動保存は承認をもらったが、<code>CLAUDE.md</code> の「着手しない」の一覧にはまだ載っている。外してよいか</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> のマージ</td><td>12 月 24 日からの分をまとめたもの。自動検査が通ったら <code>develop</code> に入れてよいか。<code>main</code> へは別に確認する</td></tr>
-<tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）と 10/13 の分（#97・#99・#100・#101・#103・#104・#107）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
+<tr><td>たまに落ちるテストの直しを <code>develop</code> に入れる</td><td>変えたのはテスト 1 件と説明の文だけで、アプリの動きは変わらない。PR を出して、検査が通ったら入れてよいか</td></tr>
+<tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）・10/13 の分（#97・#99・#100・#101・#103・#104・#107）・12/24 からの分（<a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a>）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
 </table></div>
 
 <h3>実機で確かめてほしいこと</h3>

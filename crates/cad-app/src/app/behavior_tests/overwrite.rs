@@ -378,14 +378,16 @@ fn an_old_autosave_does_not_silently_replace_newer_work() {
 /// 落ちた後でも、読み込まなかったものを忘れない。覚えていない版の自動保存なら、あるかもしれないと言う。
 #[test]
 fn what_the_dxf_would_lose_is_remembered_after_a_crash() {
-    let pc = Pc::new();
-    let path = pc.dir.join("a.dxf");
-    let original = write_dxf_with_texts(&path);
     let maybe = "この DXF には、読めなかったものがあったかもしれません";
-    for (pid, remembered) in [(100, true), (200, false)] {
-        pc.crash(pid, Some(&path));
+    for remembered in [true, false] {
+        // 毎回、別のパソコンで試す。前の回のものが残っていると、同じ秒に書かれたときに
+        // どちらが最初に並ぶか決まらない。
+        let pc = Pc::new();
+        let path = pc.dir.join("a.dxf");
+        let original = write_dxf_with_texts(&path);
+        pc.crash(100, Some(&path));
         if !remembered {
-            let info = pc.dir.join(&format!("autosave/{pid}-7-1.info"));
+            let info = pc.dir.join("autosave/100-7-1.info");
             let text = std::fs::read_to_string(&info).expect("ある");
             let before = text.lines().count();
             let old: Vec<&str> = text
@@ -395,7 +397,7 @@ fn what_the_dxf_would_lose_is_remembered_after_a_crash() {
             assert_eq!(old.len() + 1, before, "前提: {text}");
             std::fs::write(&info, old.join("\n") + "\n").expect("書ける");
         }
-        let mut h = pc.start(pid + 1, None);
+        let mut h = pc.start(200, None);
         press(&mut h, egui::Key::Enter);
         let said = if remembered { LOST } else { maybe };
         let warnings = lines_of(&h, LineKind::Warning).join("\n");
@@ -410,9 +412,6 @@ fn what_the_dxf_would_lose_is_remembered_after_a_crash() {
         press(&mut h, egui::Key::Escape);
         assert_back(&h);
         assert_eq!(bytes(&path), original);
-        request_close(&mut h);
-        push(&mut h, "保存しない", 0);
-        pc.kill(pid + 1, h);
     }
 }
 
