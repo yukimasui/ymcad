@@ -123,7 +123,9 @@ def main() -> None:
     if not publish:
         body = inline_images(body)
     out = ROOT / "report.publish.html" if publish else OUT
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    # 作るマシンの時刻の設定（クラウドは UTC）によらず、日本時間で書く。
+    jst = datetime.timezone(datetime.timedelta(hours=9))
+    now = datetime.datetime.now(jst).strftime("%Y-%m-%d %H:%M")
     main_html = f"""<main>
 <header><h1>ymcad 作業報告書</h1>
 <div class="meta">最終更新 {now}</div></header>

@@ -110,6 +110,14 @@ impl Drafting {
         }
     }
 
+    /// 指定の補助のオン/オフを決める（起動時に前の状態へ戻す）。
+    pub fn set(&mut self, mode: Mode, on: bool) {
+        match mode {
+            Mode::Ortho => self.ortho = on,
+            Mode::Polar => self.polar = on,
+        }
+    }
+
     /// 極トラッキングがオンでも、直交が優先されて効いていないか。
     #[must_use]
     pub fn polar_overridden(self) -> bool {
