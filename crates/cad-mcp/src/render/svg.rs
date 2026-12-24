@@ -44,7 +44,7 @@ const TESSELLATION_SAGITTA_PX: f64 = 0.1;
 /// これより半径が大きい円・円弧は、`<circle>` / `A` ではなく折れ線にする [px]。
 pub const MAX_NATIVE_ARC_RADIUS_PX: f64 = 1.0e5;
 
-/// ポリラインの円弧の区間を、これより大きくない中心角に分けて `A` にする [rad]（120 度）。
+/// 円弧を、これより大きくない中心角に分けて `A` にする [rad]（120 度）。
 ///
 /// `A` は半径と両端だけを書き、中心は読む側が `√(半径² − (弦長/2)²)` で求める。半円に近いと差がほとんど
 /// 0 になり、半径と端点を小数 3 桁に丸めた誤差が平方根で膨らむ（半径 100 px で 0.3 px ずれる）。
@@ -328,23 +328,29 @@ impl Ctx<'_> {
             self.huge_arc(a);
             return;
         }
-        let (s, e) = (
-            self.fit.to_px(a.start_point()),
-            self.fit.to_px(a.end_point()),
-        );
-        let r = num(self.fit.len_to_px(a.radius));
+        self.out.push_str("<path d=\"");
+        self.move_to(a.start_point(), None);
+        self.turn(a.radius, sweep, |t| a.point_at(t));
+        let _ = writeln!(self.out, "\"{}/>", self.style.attrs(&self.data_id));
+    }
+
+    /// 円弧を `A` で、書きかけの `<path>` に続ける。ペンは弧の始点にあること。
+    ///
+    /// `sweep` は中心角（反時計回りが正）、`point_at` は弧に沿ったパラメータ（始点が 0、終点が 1）の点。
+    fn turn(&mut self, radius: f64, sweep: f64, point_at: impl Fn(f64) -> Point2) {
+        let r = num(self.fit.len_to_px(radius));
         // モデルの反時計回りは、画像でも（Y を反転しているので）反時計回りに見える。
         // SVG の sweep-flag は 1 が「角度が増える向き」= 画像（Y が下向き）では時計回りなので、0 になる。
-        let large = i32::from(sweep > PI);
-        let _ = writeln!(
-            self.out,
-            "<path d=\"M{} {}A{r} {r} 0 {large} 0 {} {}\"{}/>",
-            num(s.x),
-            num(s.y),
-            num(e.x),
-            num(e.y),
-            self.style.attrs(&self.data_id)
-        );
+        let clockwise = i32::from(sweep < 0.0);
+        let mut n = 1_u32;
+        while sweep.abs() > f64::from(n) * MAX_SWEEP_PER_COMMAND {
+            n += 1;
+        }
+        for i in 1..=n {
+            let to = self.fit.to_px(point_at(f64::from(i) / f64::from(n)));
+            let (x, y) = (num(to.x), num(to.y));
+            let _ = write!(self.out, "A{r} {r} 0 0 {clockwise} {x} {y}");
+        }
     }
 
     /// 半径が桁違いに大きい円・円弧。**表示範囲に見える角度の窓だけ**を折れ線にして書く。
@@ -436,23 +442,11 @@ impl Ctx<'_> {
             *pen = None;
             return false;
         }
-        let radius = self.fit.len_to_px(a.radius());
-        if radius > MAX_NATIVE_ARC_RADIUS_PX {
+        if self.fit.len_to_px(a.radius()) > MAX_NATIVE_ARC_RADIUS_PX {
             return self.flat_arc_to(a, &visible, pen);
         }
         self.move_to(a.start(), *pen);
-        let r = num(radius);
-        // モデルの反時計回りが sweep-flag 0 になる理由は [`Self::arc`]。
-        let clockwise = i32::from(a.sweep() < 0.0);
-        let mut n = 1_u32;
-        while a.sweep().abs() > f64::from(n) * MAX_SWEEP_PER_COMMAND {
-            n += 1;
-        }
-        for i in 1..=n {
-            let to = self.fit.to_px(a.point_at(f64::from(i) / f64::from(n)));
-            let (x, y) = (num(to.x), num(to.y));
-            let _ = write!(self.out, "A{r} {r} 0 0 {clockwise} {x} {y}");
-        }
+        self.turn(a.radius(), a.sweep(), |t| a.point_at(t));
         *pen = Some(a.end());
         true
     }
@@ -770,11 +764,48 @@ mod tests {
         let d = attr(elements(&svg)[0], "d");
         assert_eq!(d, "M80 50A30 30 0 0 0 50 20", "{svg}");
 
-        // 270° の弧は large-arc-flag が 1。終点 (5, 2) → (50, 80)。
+        // 270° の弧は 90° ずつに分ける。終点 (5, 2) → (50, 80)。
         let doc = doc_with(vec![on_zero(arc(5.0, 5.0, 3.0, 0.0, 270.0))]);
         let (svg, _) = svg_of(&doc, &fit10(), Background::Dark);
         let d = attr(elements(&svg)[0], "d");
-        assert_eq!(d, "M80 50A30 30 0 1 0 50 80", "{svg}");
+        assert_eq!(
+            d, "M80 50A30 30 0 0 0 50 20A30 30 0 0 0 20 50A30 30 0 0 0 50 80",
+            "{svg}"
+        );
+    }
+
+    /// 円弧の図形は、中心角がいくつでも元の円の上に書かれる。
+    ///
+    /// `A` 1 つで書くと、半円に近い弧は端点と半径の丸めだけで中心が 0.3 px ほどずれ（半径 100 px）、
+    /// 1 周に近い弧は両端が同じ座標に丸まって何も描かれない。
+    #[test]
+    fn arcs_are_written_on_their_circle() {
+        let fit = Fit::new(region(0.0, 0.0, 40.0, 40.0), 400, 400).unwrap();
+        for k in 0..40_u32 {
+            let k = f64::from(k);
+            let (cx, cy, r) = (20.0 + k * 0.037, 20.0 - k * 0.019, 10.0 + k * 0.137);
+            for degrees in [
+                1.0, 90.0, 120.0, 179.9, 180.0, 180.1, 270.0, 359.0, 359.999_99,
+            ] {
+                let from = 9.0 * k;
+                let d = path_of_geometry(arc(cx, cy, r, from, from + degrees), &fit);
+                let what = format!("中心 ({cx}, {cy})・半径 {r} の {from}° から {degrees}°: {d}");
+                let center = fit.to_px(Point2::new(cx, cy));
+                let (center, r_px) = (Point2::new(center.x, center.y), fit.len_to_px(r));
+                let mut swept = 0.0;
+                for g in read_path(&d) {
+                    let Geometry::Arc(a) = g else {
+                        panic!("{what}");
+                    };
+                    for step in 0..=8 {
+                        let off = a.point_at(f64::from(step) / 8.0).dist(center) - r_px;
+                        assert!(off.abs() < 0.01, "円から {off} px 外れている（{what}）");
+                    }
+                    swept += a.sweep().to_degrees();
+                }
+                assert!((swept - degrees).abs() < 0.01, "{swept}° 回った（{what}）");
+            }
+        }
     }
 
     /// SVG のフラグの向きを、式ではなく画素で確かめる（Y の反転で sweep の向きが変わる点）。
@@ -812,7 +843,7 @@ mod tests {
         let (x, y) = at(315.0, 3.0);
         assert!(
             !inked(&pm, x, y, DARK_BG),
-            "315° に描かれている（large-arc の向きが逆）"
+            "315° に描かれている（回る側が逆）"
         );
 
         // 開始角が終了角より大きい（0 をまたぐ）弧: 300°→60° は 120° の弧で 0° を通る。
@@ -948,7 +979,11 @@ mod tests {
 
     /// 1 本のポリラインを描いた `<path>` の `d`。何も書かなければ空。
     fn path_of(p: &Polyline, fit: &Fit) -> String {
-        let doc = doc_with(vec![on_zero(Geometry::Polyline(p.clone()))]);
+        path_of_geometry(Geometry::Polyline(p.clone()), fit)
+    }
+
+    fn path_of_geometry(geom: Geometry, fit: &Fit) -> String {
+        let doc = doc_with(vec![on_zero(geom)]);
         let (svg, stats) = svg_of(&doc, fit, Background::Dark);
         let els = elements(&svg);
         assert_eq!(els.len(), stats.drawn, "1 本は 1 つの path: {svg}");

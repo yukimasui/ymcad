@@ -479,6 +479,33 @@ def arc_center(p: tuple, q: tuple, r: float, large: bool, sweep: bool) -> tuple[
     return (p[0] + q[0]) / 2 + k * hy, (p[1] + q[1]) / 2 - k * hx
 
 
+def path_steps(d: str) -> list[tuple[str, list[float]]]:
+    """path の `d` を、命令と数値の組の列にする。"""
+    return [(op, [float(n) for n in args.split()]) for op, args in re.findall(r"([MLAZ])([^MLAZ]*)", d)]
+
+
+def near(p, q, tol: float = 0.01) -> bool:
+    return math.dist(p, q) < tol
+
+
+def follow_arc(rest: list, pen: tuple, end: tuple, center: tuple, radius: float, clockwise: bool, what: str) -> float:
+    """`rest` の先頭から `end` に着くまでの `A` を取り出し、半径・中心・向きを確かめて、回った角度を返す。
+
+    1 つの円弧は 120 度ごとに分かれるので、`A` は 1〜3 個並ぶ（large-arc-flag はいつも 0）。
+    """
+    turned = 0.0
+    while not near(pen, end):
+        check(bool(rest), f"円弧が終点に届かない（{what}）")
+        op, args = rest.pop(0)
+        check(op == "A" and args[0] == args[1] and abs(args[0] - radius) < 0.01, f"半径 {radius} の A でない: {op} {args}（{what}）")
+        large, sweep, to = args[3] == 1, args[4] == 1, (args[5], args[6])
+        check((large, sweep) == (False, clockwise), f"large-arc / sweep フラグ: {args}（{what}）")
+        check(near(arc_center(pen, to, args[0], large, sweep), center, 0.1), f"円弧の中心が違う: {args}（{what}）")
+        turned += 2 * math.asin(min(math.dist(pen, to) / 2 / radius, 1))
+        pen = to
+    return turned
+
+
 def check_polyline_path(d: str, geometry: dict, to_px, ppu: float) -> None:
     """円弧の区間つきのポリラインの `d` を、get_entities の頂点とふくらみから求めた形と比べる。
 
@@ -486,9 +513,8 @@ def check_polyline_path(d: str, geometry: dict, to_px, ppu: float) -> None:
     c(1 − b²) / 4b。正は反時計回りで、画像（Y が下向き）でも反時計回りに見えるので sweep-flag は 0。
     """
     vertices = geometry["vertices"]
-    steps = [(op, [float(n) for n in args.split()]) for op, args in re.findall(r"([MLAZ])([^MLAZ]*)", d)]
+    steps = path_steps(d)
     check(steps[0][0] == "M" and steps[-1][0] == "Z", f"閉じた 1 本の path でない: {d}")
-    near = lambda p, q, tol=0.01: math.dist(p, q) < tol
     pen = tuple(steps[0][1])
     check(near(pen, to_px(vertices[0])), f"始点: {d}")
     rest = steps[1:-1]
@@ -498,23 +524,14 @@ def check_polyline_path(d: str, geometry: dict, to_px, ppu: float) -> None:
         if b == 0:
             op, args = rest.pop(0)
             check(op == "L" and near(args, end), f"{i} 番目の直線の区間: {op} {args}（{d}）")
-            pen = tuple(args)
-            continue
-        dx, dy = w["x"] - v["x"], w["y"] - v["y"]
-        chord, left = math.hypot(dx, dy), (1 - b * b) / (4 * b)
-        radius = chord * (1 + b * b) / (4 * abs(b)) * ppu
-        center = to_px({"x": (v["x"] + w["x"]) / 2 - dy * left, "y": (v["y"] + w["y"]) / 2 + dx * left})
-        turned = 0.0
-        while not near(pen, end):
-            check(bool(rest), f"{i} 番目の円弧の区間が終点に届かない: {d}")
-            op, args = rest.pop(0)
-            check(op == "A" and args[0] == args[1] and abs(args[0] - radius) < 0.01, f"半径 {radius} の A でない: {op} {args}")
-            large, sweep, to = args[3] == 1, args[4] == 1, (args[5], args[6])
-            check(sweep == (b < 0), f"sweep-flag の向き（ふくらみ {b}）: {d}")
-            check(near(arc_center(pen, to, args[0], large, sweep), center, 0.1), f"円弧の中心が違う（ふくらみ {b}）: {d}")
-            turned += 2 * math.asin(min(math.dist(pen, to) / 2 / radius, 1)) if not large else math.nan
-            pen = to
-        check(math.isclose(turned, 4 * math.atan(abs(b)), abs_tol=1e-3), f"回った角度 {turned}（ふくらみ {b}）: {d}")
+        else:
+            dx, dy = w["x"] - v["x"], w["y"] - v["y"]
+            chord, left = math.hypot(dx, dy), (1 - b * b) / (4 * b)
+            radius = chord * (1 + b * b) / (4 * abs(b)) * ppu
+            center = to_px({"x": (v["x"] + w["x"]) / 2 - dy * left, "y": (v["y"] + w["y"]) / 2 + dx * left})
+            turned = follow_arc(rest, pen, end, center, radius, b < 0, f"{i} 番目の区間、ふくらみ {b}: {d}")
+            check(math.isclose(turned, 4 * math.atan(abs(b)), abs_tol=1e-3), f"回った角度 {turned}（ふくらみ {b}）: {d}")
+        pen = end
     check(not rest, f"余分な命令: {rest}")
 
 
@@ -585,31 +602,24 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     for key, want in expect.items():
         got = float(mine[0].get(key))
         check(abs(got - want) < 0.01, f"線分の {key}: SVG {got} != 独立に求めた {want}")
-    # 円弧: 0.25 → 2.75 ラジアンの円弧の始点・終点が path の M と A の終点に一致する。
-    arc_id, arc_ent = next((e["id"], e["geometry"]) for e in entities if e["geometry"]["type"] == "arc")
-    arc_path = next(p for p in paths if p.get("data-id") == arc_id)
-    cx, cy, rad = arc_ent["center"]["x"], arc_ent["center"]["y"], arc_ent["radius"]
-    pt = lambda deg: (
-        (cx + rad * math.cos(math.radians(deg)) - svg_res["view"]["min"]["x"]) * ppu,
-        (svg_res["view"]["max"]["y"] - (cy + rad * math.sin(math.radians(deg)))) * ppu,
-    )
-    d = arc_path.get("d")
-    m, a = d.split("A")
-    sx, sy = map(float, m.removeprefix("M").split())
-    rx, ry, rot, large, sweep, ex, ey = a.split()
-    s_want, e_want = pt(arc_ent["start_angle"]), pt(arc_ent["end_angle"])
-    check(abs(sx - s_want[0]) < 0.01 and abs(sy - s_want[1]) < 0.01, f"円弧の始点: {d}")
-    check(abs(float(ex) - e_want[0]) < 0.01 and abs(float(ey) - e_want[1]) < 0.01, f"円弧の終点: {d}")
-    check(abs(float(rx) - rad * ppu) < 0.01 and rx == ry, f"円弧の半径: {d}")
-    # 14° → 158°（144°）なので large-arc は 0。モデルの反時計回りは画像でも反時計回り = sweep-flag 0。
-    check((large, sweep) == ("0", "0"), f"円弧の large-arc / sweep フラグ: {d}")
-    # 円弧の区間つきのポリライン: 頂点とふくらみから求めた弧と一致する。
-    bent = next(e for e in entities if e["geometry"]["type"] == "polyline" and any(bulges(e["geometry"])))
-    bent_path = next(p for p in paths if p.get("data-id") == bent["id"])
     to_px = lambda p: (
         (p["x"] - svg_res["view"]["min"]["x"]) * ppu,
         (svg_res["view"]["max"]["y"] - p["y"]) * ppu,
     )
+    # 円弧: 0.25 → 2.75 ラジアン（143°）の円弧を、始点から終点までたどる。
+    arc_id, arc_ent = next((e["id"], e["geometry"]) for e in entities if e["geometry"]["type"] == "arc")
+    d = next(p for p in paths if p.get("data-id") == arc_id).get("d")
+    on_arc = lambda deg: to_px({
+        "x": arc_ent["center"]["x"] + arc_ent["radius"] * math.cos(math.radians(deg)),
+        "y": arc_ent["center"]["y"] + arc_ent["radius"] * math.sin(math.radians(deg)),
+    })
+    (first_op, pen), *rest = path_steps(d)
+    check(first_op == "M" and near(pen, on_arc(arc_ent["start_angle"])), f"円弧の始点: {d}")
+    turned = follow_arc(rest, pen, on_arc(arc_ent["end_angle"]), to_px(arc_ent["center"]), arc_ent["radius"] * ppu, False, d)
+    check(not rest and math.isclose(turned, 2.5, abs_tol=1e-3), f"円弧の回った角度 {turned}: {d}")
+    # 円弧の区間つきのポリライン: 頂点とふくらみから求めた弧と一致する。
+    bent = next(e for e in entities if e["geometry"]["type"] == "polyline" and any(bulges(e["geometry"])))
+    bent_path = next(p for p in paths if p.get("data-id") == bent["id"])
     check_polyline_path(bent_path.get("d"), bent["geometry"], to_px, ppu)
 
     # --- 範囲の指定・背景・両方 ---
