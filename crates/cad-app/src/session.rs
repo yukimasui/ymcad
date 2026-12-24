@@ -1466,6 +1466,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 }
 
 #[cfg(test)]
+mod draw_arc_tests;
+
+#[cfg(test)]
 mod edit_history_tests;
 
 #[cfg(test)]

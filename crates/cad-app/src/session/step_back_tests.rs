@@ -12,6 +12,9 @@ use cad_core::{AciColor, LayerId};
 
 /// クリックの拾い半径（モデル空間）。
 const PICK: f64 = 0.5;
+/// 台本で打つ角丸の半径。プロンプトにいまの半径が出るので、図面の用意（[`stage`]）でも同じ値にしておく
+/// （設定は戻さないので、違う値だと打ち直したときのプロンプトが 1 回目と変わる）。
+const RADIUS: &str = "2";
 /// 戻したときに履歴へ残る行。
 const STEPPED: &str = "1 つ戻しました";
 
@@ -174,6 +177,7 @@ fn stage() -> (Session, Document) {
     s.selection.insert(part);
     feed_all(&mut s, &mut doc, &["B", "100,0", "BOX"]);
     feed_all(&mut s, &mut doc, &["PA", "BOX", "幅", "900"]);
+    feed_all(&mut s, &mut doc, &["REC", "F", RADIUS]);
     esc(&mut s, &mut doc);
     assert_eq!(doc.definitions().iter().count(), 1, "前提: 定義が 1 つ");
     (s, doc)
@@ -192,9 +196,31 @@ fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("CIRCLE", vec![T("2P"), T("0,50")]),
         ("ARC", vec![T("0,60"), T("3,63")]),
         ("RECTANGLE", vec![T("0,70")]),
+        // 角丸の半径。1 つ目の角の前と後の両方で。
+        (
+            "RECTANGLE",
+            vec![T("F"), T(RADIUS), T("0,70"), T("F"), T(RADIUS), T("F"), E],
+        ),
         (
             "POLYLINE",
             vec![T("0,80"), T("5,80"), T("5,85"), T("5,85"), T("0,85")],
+        ),
+        // 円弧: 最初の区間（途中の点 → 終点）→ なめらかにつなぐ → `S` の途中の点 → 終点 → 線分に戻す。
+        (
+            "POLYLINE",
+            vec![
+                T("0,80"),
+                T("A"),
+                T("3,83"),
+                T("6,80"),
+                T("12,80"),
+                T("S"),
+                T("15,83"),
+                T("18,80"),
+                T("L"),
+                T("20,80"),
+                T("A"),
+            ],
         ),
         ("XLINE", vec![T("0,90")]),
         ("XLINE", vec![T("A"), T("30")]),

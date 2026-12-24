@@ -362,11 +362,29 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(0.0, 70.0)
         .click(3.0, 73.0)
         .click(6.0, 70.0);
-    w.text("REC").click(0.0, 80.0).click(4.0, 84.0);
+    w.text("REC")
+        .text("F")
+        .text("1")
+        .click(0.0, 80.0)
+        .click(4.0, 84.0);
     w.text("PL")
         .click(0.0, 90.0)
         .click(5.0, 90.0)
         .click(5.0, 95.0)
+        .enter();
+    // 円弧: 最初の区間（途中の点 → 終点）、なめらかな円弧、`S`、閉じられる段階とそうでない段階。
+    w.text("PL")
+        .click(0.0, 90.0)
+        .text("A")
+        .click(3.0, 93.0)
+        .click(6.0, 90.0)
+        .text("S")
+        .click(9.0, 93.0)
+        .enter();
+    w.text("PL")
+        .click(0.0, 90.0)
+        .click(5.0, 90.0)
+        .text("A")
         .enter();
     w.text("XL").click(0.0, 100.0).click(1.0, 101.0).esc();
     w.text("XL").text("H").esc();

@@ -200,3 +200,39 @@ fn the_panel_shows_the_length_along_the_arc() {
         "{length:.4} が出る"
     );
 }
+
+/// 円弧を引いている間のラバーバンドは、弦ではなく弧の形で画面に出る。直交（F8）を効かせて
+/// 真横へ引けば、ぴったり半円になる（長穴の描き方）。
+#[test]
+fn the_rubber_band_of_an_arc_is_drawn_round() {
+    let mut h = app();
+    hover(&mut h, P1);
+    type_text(&mut h, "PL");
+    press(&mut h, egui::Key::Enter);
+    click_at(&mut h, p(100.0, 100.0));
+    press(&mut h, egui::Key::F8);
+    click_at(&mut h, p(200.0, 101.0));
+    type_text(&mut h, "A");
+    press(&mut h, egui::Key::Enter);
+    hover_at(&mut h, p(203.0, 160.0));
+
+    // 線（(100, 100) → (200, 100)）から (200, 160) へ、右へふくらむ半円。いちばん右は (230, 130)。
+    let tip = h.state().viewport.model_to_screen(p(230.0, 130.0));
+    let reaches_tip = h.output().shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Path(path) => path.points.iter().any(|q| q.distance(tip) < 1.0),
+        _ => false,
+    });
+    assert!(reaches_tip, "弧の頂点 {tip:?} を通る線が無い");
+
+    // 数値だけ打てば、その長さの半円になる（直接距離入力）。
+    type_text(&mut h, "60");
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Enter);
+    let id = h.state().doc.entities().ids().next().expect("描けた");
+    let v = polyline(&h, id).vertices;
+    assert!(
+        (v[2].point - v[1].point).eq_tol(Vec2::new(0.0, 60.0)),
+        "{v:?}"
+    );
+    assert!(eq_len(v[1].bulge, 1.0), "{v:?}");
+}

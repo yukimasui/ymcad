@@ -259,6 +259,54 @@ fn options_are_listed_with_their_keys() {
     }
 }
 
+/// POLYLINE の円弧（Issue #120）: 引き方を切り替えるたびに、その引き方で使えるオプションだけが並ぶ。
+/// 終点は線分と同じく長さで決められ、3 点の円弧では座標かクリックだけになる。
+#[test]
+fn polyline_options_follow_the_way_of_drawing() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "PL");
+    click(&mut h, P1);
+    click(&mut h, P2);
+    let option = |h: &mut Harness<'_, CadApp>, letter: &str| {
+        type_text(h, letter);
+        press(h, egui::Key::Enter);
+        hover(h, egui::pos2(700.0, 200.0));
+        let a = actions(h);
+        ["A", "L", "S", "C", "数字", "U・Ctrl+Z", "Enter"]
+            .map(|key| text_of(&a, key).unwrap_or_default())
+    };
+    assert_eq!(
+        option(&mut h, "A"),
+        ["", "線分", "途中の点", "", "長さ", "元に戻す", "終了"],
+        "まっすぐ引いた後は、始点が真後ろなので閉じられない"
+    );
+    assert_eq!(
+        option(&mut h, "S"),
+        ["", "線分", "", "", "", "元に戻す", "終了"]
+    );
+    click(&mut h, egui::pos2(850.0, 350.0));
+    let a = actions(&h);
+    assert_eq!(text_of(&a, "C").as_deref(), Some("閉じる"));
+    assert_eq!(
+        option(&mut h, "L"),
+        ["円弧", "", "", "", "長さ", "元に戻す", "終了"]
+    );
+}
+
+/// RECTANGLE の `F`: 半径を聞く段階では、いまの値と 0 の意味が出る。
+#[test]
+fn the_radius_of_a_rectangle_is_asked_with_the_current_value() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "REC");
+    assert_eq!(text_of(&actions(&h), "F").as_deref(), Some("角丸の半径"));
+    type_text(&mut h, "F");
+    press(&mut h, egui::Key::Enter);
+    let asking = actions(&h);
+    assert_eq!(text_of(&asking, "数字").as_deref(), Some("角丸の半径"));
+    assert_eq!(text_of(&asking, "Enter").as_deref(), Some("0 のまま"));
+    assert_eq!(text_of(&asking, "").as_deref(), Some("0 で角丸なし"));
+}
+
 /// 2 行目は実際に効いている状態: F8 で直交がオン、Shift の間は一時的にオフ、F10 は直交が優先と出る。
 #[test]
 fn assists_follow_toggles_and_the_shift_flip() {

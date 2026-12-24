@@ -159,3 +159,96 @@ fn ui_snapshot_polyline_arcs_trim() {
     hover(&mut h, at);
     shot(&mut h, "polyline_arcs_e_trim_at_the_arc");
 }
+
+/// 打って Enter。
+fn enter(h: &mut Harness<'_, CadApp>, text: &str) {
+    type_text(h, text);
+    press(h, egui::Key::Enter);
+}
+
+/// POLYLINE で長穴を引いている途中。プロンプトとヒントに、いまの引き方のオプションが並ぶ。
+/// 円弧のラバーバンドは直前の線になめらかにつながり、真後ろ（円弧にならない所）では直線の補助線。
+/// 続けて `S` の途中の点・終点、線分に戻したところ。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_drawing() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    enter(&mut h, "PL");
+    for at in ["80,80", "240,80"] {
+        enter(&mut h, at);
+    }
+    let at = screen(&h, p(300.0, 100.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_f_line_stage");
+    enter(&mut h, "A");
+    let at = screen(&h, p(262.0, 158.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_g_tangent_arc");
+    let at = screen(&h, p(150.0, 80.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_h_straight_back_guide");
+    enter(&mut h, "150,80");
+    shot(&mut h, "polyline_arcs_i_straight_back_refused");
+    for text in ["240,160", "S"] {
+        enter(&mut h, text);
+    }
+    let at = screen(&h, p(200.0, 200.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_j_point_on_the_way");
+    enter(&mut h, "200,200");
+    let at = screen(&h, p(150.0, 175.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_k_end_of_the_arc");
+    enter(&mut h, "80,160");
+    let at = screen(&h, p(50.0, 100.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_l_next_arc");
+    enter(&mut h, "C");
+    shot_aside(&mut h, "polyline_arcs_m_closed");
+}
+
+/// RECTANGLE の角丸。半径を聞く段階、丸めきれない大きさ（角のまま）、丸めたラバーバンド、
+/// 大きすぎると断った案内、描けたもの（選ぶとグリップが弧の中点にも出る）。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_rounded_rectangle() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    enter(&mut h, "REC");
+    enter(&mut h, "F");
+    shot(&mut h, "polyline_arcs_n_radius");
+    enter(&mut h, "20");
+    enter(&mut h, "80,80");
+    let at = screen(&h, p(110.0, 105.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_o_too_small_to_round");
+    click(&mut h, at);
+    shot(&mut h, "polyline_arcs_p_radius_too_large");
+    let at = screen(&h, p(240.0, 170.0));
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_q_rounded_band");
+    let at = screen(&h, p(240.0, 170.0));
+    click(&mut h, at);
+    let ids: Vec<EntityId> = h.state_mut().parts_mut().0.entities().ids().collect();
+    h.state_mut().parts_mut().1.selection.insert(ids[0]);
+    h.run_steps(STEPS);
+    shot_aside(&mut h, "polyline_arcs_r_rounded_rectangle");
+}
+
+/// 候補で選んだときの説明。オプションまで入れた行が、枠の中で折り返さない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_help() {
+    let mut h = harness();
+    for (text, name) in [
+        ("PL", "polyline_arcs_s_help_polyline"),
+        ("REC", "polyline_arcs_t_help_rectangle"),
+    ] {
+        hover(&mut h, CANVAS_CENTER);
+        type_text(&mut h, text);
+        shot(&mut h, name);
+        press(&mut h, egui::Key::Escape);
+        press(&mut h, egui::Key::Escape);
+    }
+}

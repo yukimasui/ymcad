@@ -387,9 +387,15 @@ fn settings_survive_a_restart() {
     super::type_text(&mut h, "25");
     press(&mut h, egui::Key::Enter);
     press(&mut h, egui::Key::Escape);
+    for text in ["REC", "F", "7.5"] {
+        super::type_text(&mut h, text);
+        press(&mut h, egui::Key::Enter);
+    }
+    press(&mut h, egui::Key::Escape);
     h.run_steps(8);
     let text = std::fs::read_to_string(&path).expect("書かれている");
     assert!(text.contains("fillet_radius = 25\n"), "{text}");
+    assert!(text.contains("rectangle_radius = 7.5\n"), "{text}");
 
     let again = app_with_settings(&path);
     let app = again.state();
@@ -400,9 +406,11 @@ fn settings_survive_a_restart() {
     assert!(app.layer_panel.is_open());
     assert!(app.component_panel.is_open());
     assert!(app.properties_panel.is_open());
+    let tools = app.session.tool_settings();
+    assert!(cad_core::geom::tolerance::eq_len(tools.fillet_radius, 25.0));
     assert!(cad_core::geom::tolerance::eq_len(
-        app.session.tool_settings().fillet_radius,
-        25.0
+        tools.rectangle_radius,
+        7.5
     ));
 }
 
