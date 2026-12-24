@@ -23,8 +23,10 @@ const PRIVATE: u32 = 0o600;
 pub enum Component {
     /// 編集を終えた形（`ENDCOMP` した後と同じ）。
     Finished(String),
-    /// 中身がばらの図形のまま。編集を終えられない状態だった。
+    /// 編集を終えられず、配置が外れて、中身がばらの図形のまま。
     Loose(String),
+    /// 編集を終えられず、配置が無い。中身がすべて消されていたので、ばらの図形も無い。
+    Emptied(String),
 }
 
 /// `.info` の中身。
@@ -57,6 +59,7 @@ impl Info {
         match &self.component {
             Some(Component::Finished(name)) => put("component", name.as_bytes()),
             Some(Component::Loose(name)) => put("loose_component", name.as_bytes()),
+            Some(Component::Emptied(name)) => put("emptied_component", name.as_bytes()),
             None => {}
         }
         // 必ずある項目を後ろに置く。途中で切れたファイルは、これが欠けるので読めない扱いになる
@@ -94,6 +97,7 @@ impl Info {
                 "source_modified" => source_modified = Some(value),
                 "component" => component = Some(Component::Finished(value)),
                 "loose_component" => component = Some(Component::Loose(value)),
+                "emptied_component" => component = Some(Component::Emptied(value)),
                 "machine" => machine = Some(value),
                 "saved_at" => saved_at = Some(value.parse().ok()?),
                 // 新しい版が足した項目。
@@ -372,12 +376,16 @@ mod tests {
             "/d/\u{85}\u{2028}.ymc".as_bytes(),
         ];
         for source in sources {
-            let mut i = info(Some(source));
-            assert_eq!(Info::parse(i.render().as_bytes()), Some(i.clone()));
-            i.component = Some(Component::Finished("窓\n = %".to_owned()));
-            assert_eq!(Info::parse(i.render().as_bytes()), Some(i.clone()));
-            i.component = Some(Component::Loose(String::new()));
-            assert_eq!(Info::parse(i.render().as_bytes()), Some(i));
+            for component in [
+                None,
+                Some(Component::Finished("窓\n = %".to_owned())),
+                Some(Component::Loose(String::new())),
+                Some(Component::Emptied("窓".to_owned())),
+            ] {
+                let mut i = info(Some(source));
+                i.component = component;
+                assert_eq!(Info::parse(i.render().as_bytes()), Some(i));
+            }
         }
         let untitled = info(None);
         assert_eq!(Info::parse(untitled.render().as_bytes()), Some(untitled));

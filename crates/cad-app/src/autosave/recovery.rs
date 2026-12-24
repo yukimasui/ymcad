@@ -150,14 +150,19 @@ impl Row {
             message
                 .push_str("\n  この自動保存は消さずに残しています。次に起動したときにまた出ます");
         }
-        // 言い方は、編集中に保存したときの案内（`Edited::note`）に合わせる。
+        // 言い方は、編集中に保存したときの案内に合わせる（`Edited` の `note` と
+        // `warning_after_saving`。何が起きるかは `Unfinished`）。
         match &self.component {
             Some(Component::Finished(name)) => message.push_str(&format!(
                 "\n  編集中だった「{name}」は、編集を終えた形で開きました"
             )),
             Some(Component::Loose(name)) => message.push_str(&format!(
-                "\n  注意: 「{name}」は編集を終えられないまま自動保存したので、配置が外れて、\
-                 中身はばらの図形になっています"
+                "\n  注意: 「{name}」の編集を終えられないまま自動保存したので、\
+                 配置が外れて、中身はばらの図形になっています"
+            )),
+            Some(Component::Emptied(name)) => message.push_str(&format!(
+                "\n  注意: 「{name}」の編集を終えられないまま自動保存したので、\
+                 配置が無くなっています（中身がすべて消されていました）"
             )),
             None => {}
         }

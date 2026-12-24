@@ -10,7 +10,7 @@ use cad_core::{native, Document};
 use super::clock;
 use super::launch::Id;
 use super::store::{read_drawing, Component, Info, Place};
-use crate::editing::{EditSession, ToSave};
+use crate::editing::{EditSession, ToSave, Unfinished};
 
 /// ある時点の図面。
 #[derive(Debug)]
@@ -57,7 +57,8 @@ impl Snapshot {
             source_modified: self.source_modified,
             component: finished.edited.map(|edited| match edited.loose {
                 None => Component::Finished(edited.component),
-                Some(_) => Component::Loose(edited.component),
+                Some(Unfinished::Empty) => Component::Emptied(edited.component),
+                Some(Unfinished::Refused(_)) => Component::Loose(edited.component),
             }),
             machine: place.launch().machine().to_owned(),
             saved_at: self.taken_at,

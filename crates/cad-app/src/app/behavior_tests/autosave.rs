@@ -868,23 +868,32 @@ fn an_unfinished_component_edit_reopens_as_if_finished() {
 }
 
 /// 終えられない編集（自分自身の複写がある・中身が無い）の間も自動保存し、開いたら続きから使える。
+/// 図面がどうなっているかは、保存したときに言うのと同じことを伝える。
 #[test]
-fn an_edit_that_cannot_be_finished_is_kept_as_loose_shapes() {
+fn an_edit_that_cannot_be_finished_is_still_kept() {
     type Spoil = fn(&mut Harness<'static, CadApp>);
     /// もう 1 つの「窓」の、線の上の点。
     const ON_OTHER: Point2 = Point2 { x: 115.0, y: 140.0 };
     const SPOILS: [(&str, usize, Spoil); 2] = [
-        ("自分自身の複写", 3, |h| {
-            select_at(h, ON_OTHER);
-            run(h, "COPY");
-            click(h, P1);
-            click(h, P2);
-            press(h, egui::Key::Enter);
-        }),
-        ("中身が無い", 1, |h| {
-            select_at(h, Point2::new(115.0, 100.0));
-            run(h, "ERASE");
-        }),
+        (
+            "配置が外れて、中身はばらの図形になっています",
+            3,
+            |h| {
+                select_at(h, ON_OTHER);
+                run(h, "COPY");
+                click(h, P1);
+                click(h, P2);
+                press(h, egui::Key::Enter);
+            },
+        ),
+        (
+            "配置が無くなっています（中身がすべて消されていました）",
+            1,
+            |h| {
+                select_at(h, Point2::new(115.0, 100.0));
+                run(h, "ERASE");
+            },
+        ),
     ];
     for (what, shapes, spoil) in SPOILS {
         let pc = Pc::new();
@@ -904,9 +913,8 @@ fn an_edit_that_cannot_be_finished_is_kept_as_loose_shapes() {
         push(&mut h, "開く", 0);
         assert_eq!(h.state().doc.entities().len(), shapes, "{what}");
         let info = lines_of(&h, LineKind::Info).join("\n");
-        let note =
-            "「窓」は編集を終えられないまま自動保存したので、配置が外れて、中身はばらの図形に";
-        assert!(info.contains(note), "{what}: {info}");
+        let note = format!("注意: 「窓」の編集を終えられないまま自動保存したので、{what}");
+        assert_eq!(info.lines().last(), Some(&*format!("  {note}")), "{info}");
 
         assert!(h.state().session.editing().is_none(), "{what}");
         enter_edit(&mut h, ON_OTHER);
