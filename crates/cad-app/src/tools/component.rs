@@ -24,7 +24,7 @@ use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
 use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
-use crate::cmdline::coord;
+use crate::cmdline::{coord, prompt};
 use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
@@ -206,7 +206,9 @@ impl ComponentTool {
         // 複数レイヤに散っている場合は現在レイヤを使う。
         let layer = single_layer(&contents).unwrap_or(ctx.layer);
 
-        StepOutcome::Apply(Box::new(MacroCommand::new(
+        // 見た目は変わらないので、できたことを言葉で伝える。
+        let done = format!("「{def_name}」を作りました（図形 {} 個）", targets.len());
+        let command = MacroCommand::new(
             "COMPONENT",
             vec![
                 Box::new(DefineComponent::new(
@@ -219,7 +221,8 @@ impl ComponentTool {
                 // 定義の ID は前のコマンドから受け取れないので、名前で引き直す。
                 Box::new(InsertNewlyDefined::new(def_name, origin, layer)),
             ],
-        )))
+        );
+        StepOutcome::ApplyAndTell(Box::new(command), done)
     }
 }
 
@@ -376,6 +379,14 @@ impl Tool for InsertTool {
         }
     }
 
+    /// 回転角は、挿入位置からの向きをクリックしても決められる。その基準点（ROTATE の基点と同じ）。
+    fn last_point(&self) -> Option<Point2> {
+        match self.state {
+            InsertState::Rotation { origin, .. } => Some(origin),
+            _ => None,
+        }
+    }
+
     /// 定義名の段階だけ打ったまま受ける。回転角・倍率は数値として読ませる。
     fn wants_raw_text(&self) -> bool {
         matches!(self.state, InsertState::Naming)
@@ -398,6 +409,10 @@ impl Tool for InsertTool {
             (InsertState::Position { def }, StepInput::Point(p)) => {
                 self.state = InsertState::Rotation { def, origin: p };
                 StepOutcome::Continue
+            }
+            // パネルの「配置」からは 1 手目がここで、仮の形はもう出ている。`Finish` だと黙って消える。
+            (InsertState::Position { .. }, StepInput::Enter) => {
+                StepOutcome::Reject(prompt::parse(&self.prompt()).request())
             }
 
             // ---- 回転角（度で入力する。座標入力の `@100<45` と同じ約束）----

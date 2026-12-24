@@ -3,15 +3,22 @@
 //! 弧の計算そのものは `cad-core` のテストが持つ。ここで固定するのは、画面の操作のどれもが
 //! **弦ではなく弧**を相手にすること（弦のままの処理が 1 つ残っていても、ほかは正しく見える）。
 
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, DefineComponent};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, PolyVertex, Polyline, Vec2};
 use cad_core::snap::SnapKind;
 use cad_core::{Entity, EntityId, Geometry, LayerId};
+use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
-use super::{app, click, frame, hover, key_with, press, settle, type_text, CadApp, P1};
+use super::basic_keys::ctrl_z;
+use super::file_dialog::lines_of;
+use super::redo_ids::run;
+use super::{
+    app, click, frame, hover, key_with, press, press_ribbon, settle, type_text, CadApp, LineKind,
+    P1,
+};
 use crate::grips::Handle;
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -185,7 +192,7 @@ fn trim_cuts_at_the_arc_and_not_at_the_chord() {
     );
 }
 
-/// 選んだポリラインのプロパティに、円弧の区間の数と、弧に沿った長さが出る。
+/// 選んだポリラインのプロパティに、円弧の区間の数と半径、弧に沿った長さが出る。
 #[test]
 fn the_panel_shows_the_length_along_the_arc() {
     let (mut h, _) = app_with(vec![Geometry::Polyline(hook())]);
@@ -193,12 +200,83 @@ fn the_panel_shows_the_length_along_the_arc() {
     settle(&mut h);
     click_at(&mut h, p(115.0, 164.3));
     assert!(h.query_by_label("円弧の区間").is_some());
+    assert!(h.query_by_label("1（半径 50）").is_some(), "数と半径");
     // 半円 50π + 直線 60。
     let length = 50.0 * std::f64::consts::PI + 60.0;
     assert!(
         h.query_by_label(&format!("{length:.4}")).is_some(),
         "{length:.4} が出る"
     );
+}
+
+/// 途中の `Esc` は、ここまでに引いた区間を 1 本のポリラインとして残す（Issue #140）。`Ctrl+Z` 1 回で消える。
+/// リボンや、コンポーネントのパネルの「配置」でほかのコマンドを始めたときも同じ。始点だけなら、残すものが無い。
+#[test]
+fn escape_midway_keeps_the_segments_drawn_so_far() {
+    let started = |points: &[Point2]| {
+        let mut h = app();
+        hover(&mut h, P1);
+        run(&mut h, "PL");
+        for at in points {
+            click_at(&mut h, *at);
+        }
+        h
+    };
+    let only = |h: &Harness<'_, CadApp>| {
+        let ids: Vec<EntityId> = h.state().doc.entities().ids().collect();
+        assert_eq!(ids.len(), 1, "1 本だけ");
+        polyline(h, ids[0])
+    };
+    let told = |h: &Harness<'_, CadApp>| lines_of(h, LineKind::Info).pop().expect("案内");
+
+    let mut h = started(&[p(100.0, 100.0), p(200.0, 100.0), p(200.0, 180.0)]);
+    run(&mut h, "A");
+    click_at(&mut h, p(120.0, 200.0));
+    // 4 つ目の区間は、円弧の途中の点を指しただけ。
+    run(&mut h, "S");
+    click_at(&mut h, p(80.0, 160.0));
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().session.active_command(), None);
+    assert_eq!(
+        told(&h),
+        "ここまでの 3 区間を残しました（Ctrl+Z で消せます）"
+    );
+    let kept = only(&h);
+    assert!(!kept.closed && kept.vertices.len() == 4, "{kept:?}");
+    assert!(kept.vertices[2].bulge != 0.0, "円弧のまま: {kept:?}");
+    ctrl_z(&mut h);
+    assert!(h.state().doc.entities().is_empty(), "1 回で消える");
+
+    let place = |h: &mut Harness<'_, CadApp>| {
+        let part = Geometry::Line(Line::new(p(0.0, 0.0), p(10.0, 0.0)));
+        let part = vec![Entity::new(part, LayerId::ZERO)];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, part);
+        let app = h.state_mut();
+        app.session.apply_external(Box::new(define), &mut app.doc);
+        app.component_panel.toggle();
+        settle(h);
+        let button = h.get_by_role_and_label(Role::Button, "配置").rect();
+        click(h, button.center());
+    };
+    type Begin<'a> = &'a dyn Fn(&mut Harness<'_, CadApp>);
+    let others: [(&str, Begin<'_>); 2] =
+        [("LINE", &|h| press_ribbon(h, "LINE")), ("INSERT", &place)];
+    for (name, begin) in others {
+        let mut h = started(&[p(100.0, 100.0), p(200.0, 100.0)]);
+        begin(&mut h);
+        assert_eq!(h.state().session.active_command(), Some(name));
+        assert_eq!(only(&h).vertices.len(), 2, "{name}");
+        assert_eq!(
+            told(&h),
+            "ここまでの 1 区間を残しました（Ctrl+Z で消せます）",
+            "{name}"
+        );
+    }
+
+    let mut h = started(&[p(100.0, 100.0)]);
+    press(&mut h, egui::Key::Escape);
+    assert!(h.state().doc.entities().is_empty());
+    assert_eq!(told(&h), "*取り消し*");
 }
 
 /// 円弧を引いている間のラバーバンドは、弦ではなく弧の形で画面に出る。直交（F8）を効かせて
@@ -224,9 +302,14 @@ fn the_rubber_band_of_an_arc_is_drawn_round() {
     });
     assert!(reaches_tip, "弧の頂点 {tip:?} を通る線が無い");
 
-    // 数値だけ打てば、その長さの半円になる（直接距離入力）。
+    // 数値だけ打てば、弦がその長さの半円になる（直接距離入力）。弧に沿った長さと取り違えないよう、
+    // 欄にも履歴にも「弦の長さ」と出る。
+    assert!(h.query_by_label("弦の長さ").is_some());
+    assert!(h.query_by_label("長さ").is_none());
     type_text(&mut h, "60");
     press(&mut h, egui::Key::Enter);
+    let typed = lines_of(&h, LineKind::Input);
+    assert_eq!(typed.last().map(String::as_str), Some("> 弦の長さ 60.0000"));
     press(&mut h, egui::Key::Enter);
     let id = h.state().doc.entities().ids().next().expect("描けた");
     let v = polyline(&h, id).vertices;

@@ -16,7 +16,7 @@
 //! 「採らなかった案」と同じ考え）。最後の砦として [`Geometry::validate`] も通す。
 
 use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
-use cad_core::geom::Vec2;
+use cad_core::geom::{Segment, Vec2};
 use cad_core::{CadError, Geometry};
 
 use crate::cmdline::coord::normalize_ascii;
@@ -334,6 +334,19 @@ pub fn edit_toggle(
     }
     g.validate().map_err(|e| reason(&e))?;
     Ok((g != *geom).then_some(g))
+}
+
+/// 「閉じ」を外して、先頭へ戻る円弧が無くなったときの断り。
+pub const CLOSING_ARC_LOST: &str = "先頭へ戻る円弧が無くなりました（Ctrl+Z で戻せます）";
+
+/// `toggle` を `value` にすると、先頭へ戻る区間の円弧が無くなるか。閉じ直しても、その区間は直線になる。
+#[must_use]
+pub fn loses_closing_arc(geom: &Geometry, toggle: Toggle, value: bool) -> bool {
+    let Geometry::Polyline(p) = geom else {
+        return false;
+    };
+    let last = p.segments().next_back();
+    toggle == Toggle::Closed && !value && p.closed && matches!(last, Some(Segment::Arc(_)))
 }
 
 #[cfg(test)]

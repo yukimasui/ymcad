@@ -5,7 +5,7 @@
 use super::*;
 use crate::grips::Handle;
 use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
-use cad_core::geom::{Arc, Circle, Line};
+use cad_core::geom::{Arc, Circle, Line, Polyline};
 use cad_core::{AciColor, Entity, LayerId};
 
 use crate::cmdline::dimension::DimKind;
@@ -813,4 +813,23 @@ fn an_edge_grip_moves_the_side_of_a_rectangle() {
             p(14.0, 5.0)
         ))
     );
+}
+
+/// 円弧の隣の辺を掴んだときの断り（`EDGE_BESIDE_AN_ARC`）のとおり STRETCH で角ごと囲むと、角の丸みを
+/// 保ったまま幅が変わる。
+#[test]
+fn stretch_widens_a_rounded_rectangle_as_the_caution_says() {
+    let rounded = |width| {
+        let shape = Polyline::rounded_rectangle(p(0.0, 0.0), p(width, 20.0), 3.0);
+        Geometry::Polyline(shape.expect("丸められる"))
+    };
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    let id = add(&mut doc, rounded(40.0));
+    feed(&mut s, &mut doc, "STRETCH");
+    let right = Aabb::new(p(30.0, -1.0), p(41.0, 21.0));
+    s.handle_rect_select(right, WindowMode::Crossing, false, &mut doc);
+    enter(&mut s, &mut doc);
+    feed(&mut s, &mut doc, "0,0");
+    feed(&mut s, &mut doc, "10,0");
+    assert_eq!(geom(&doc, id), rounded(50.0));
 }

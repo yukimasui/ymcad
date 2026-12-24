@@ -111,3 +111,35 @@ fn ui_snapshot_suggestions_small_window() {
         press(&mut h, egui::Key::Escape);
     }
 }
+
+/// パネルを開いた 800×600（作図領域の幅は 430px）。長い赤い文・候補・長いプロンプトの右端が、
+/// パネルの下に隠れない（Issue #140）。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_suggestions_beside_a_panel() {
+    let mut h = harness();
+    h.set_size(egui::vec2(800.0, 600.0));
+    h.run_steps(STEPS);
+    let enter = |h: &mut Harness<'_, CadApp>, text: &str| {
+        type_text(h, text);
+        press(h, egui::Key::Enter);
+    };
+    enter(&mut h, "COMPONENTS");
+    hover(&mut h, egui::pos2(215.0, 280.0));
+    let (_, session) = h.state_mut().parts_mut();
+    session.cmdline.error(
+        "編集を終えられません: コンポーネント「扉」の中に「扉」自身は入れられません\n  \
+         編集中に置いた（複写した）「扉」を消すか、U で戻してから ENDCOMP してください",
+    );
+    h.run_steps(STEPS);
+    shot(&mut h, "sug_l_panel_error");
+    type_text(&mut h, "S");
+    shot(&mut h, "sug_m_panel_error_with_candidates");
+    press(&mut h, egui::Key::Escape);
+    press(&mut h, egui::Key::Escape);
+    for text in ["PL", "0,0", "50,0", "50,50", "A"] {
+        enter(&mut h, text);
+    }
+    hover(&mut h, egui::pos2(230.0, 200.0));
+    shot(&mut h, "sug_n_panel_long_prompt");
+}

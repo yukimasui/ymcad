@@ -22,6 +22,10 @@ use crate::selection;
 /// ツールの名前（Undo の履歴に積む名前）。コマンド表には無い。案内に出すときは `command_label::display_name` を通す。
 pub const GRIP_COMMAND: &str = "GRIP";
 
+/// 角丸の矩形の辺のように、隣が円弧の辺を掴んだときの断り（幅を変えるつもりだと角がゆがむ）。
+pub const EDGE_BESIDE_AN_ARC: &str =
+    "隣の円弧の形も変わります（幅を変えるなら STRETCH で角ごと囲む）";
+
 /// 掴んだ図形 1 つと、動かすグリップと、その図形の元の形。
 #[derive(Debug, Clone)]
 struct Target {
@@ -70,6 +74,16 @@ impl GripTool {
         })
     }
 
+    /// 掴んだときに添える断り。辺を引いて角丸の矩形の幅を変えると、角の円弧がゆがむ。
+    #[must_use]
+    pub fn caution(&self) -> Option<&'static str> {
+        let bends = |t: &Target| {
+            let mut handles = t.handles.iter();
+            handles.any(|h| grips::bends_a_neighbor(&t.original, *h))
+        };
+        self.targets.iter().any(bends).then_some(EDGE_BESIDE_AN_ARC)
+    }
+
     /// 掴んでいるグリップ（描画で「ホット」にする）。
     #[must_use]
     pub fn grips(&self) -> Vec<Grip> {
@@ -93,16 +107,6 @@ impl GripTool {
     /// 代表の図形。長さ・角度の基点を決める。
     fn first(&self) -> &Target {
         &self.targets[0]
-    }
-
-    /// 寸法入力の欄の見せ方。代表が円の四分点なら「半径」1 欄（角度に意味が無い）。
-    #[must_use]
-    pub fn dimension_kind(&self) -> DimKind {
-        if matches!(self.handle(), Handle::CircleQuadrant(_)) {
-            DimKind::Radius
-        } else {
-            DimKind::LengthAngle
-        }
     }
 
     /// `to` へ動かした形の列。どれか 1 つでも成り立たなければ、どの図形のどの理由かを書いた
@@ -165,6 +169,15 @@ impl Tool for GripTool {
     fn dimension_base(&self) -> Option<Point2> {
         let t = self.first();
         grips::dimension_base(&t.original, self.handle())
+    }
+
+    /// 代表が円の四分点なら「半径」1 欄（角度に意味が無い）。
+    fn dimension_kind(&self) -> DimKind {
+        if matches!(self.handle(), Handle::CircleQuadrant(_)) {
+            DimKind::Radius
+        } else {
+            DimKind::LengthAngle
+        }
     }
 
     /// 直交・極も寸法入力と同じ基点から。代表が円の四分点（半径）なら外す。

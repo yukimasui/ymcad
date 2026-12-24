@@ -12,6 +12,7 @@ use cad_core::{EntityId, Geometry};
 
 use super::entity_preview::{extended_part, line_of, trimmed_away};
 use crate::cmdline::coord;
+use crate::properties::fmt_short;
 
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::input::ViewAction;
@@ -122,6 +123,9 @@ impl Tool for CopyTool {
     fn prompt(&self) -> String {
         if self.base.is_none() {
             "基点を指定:".to_owned()
+        } else if self.copies == 0 {
+            // まだ 1 つも置いていないので、`Enter` で終えると何もしないのと同じになる。
+            "目的点を指定:".to_owned()
         } else {
             format!("目的点を指定 <Enter で終了> (複写 {} 個):", self.copies)
         }
@@ -919,6 +923,10 @@ impl Tool for ExtendTool {
     }
 }
 
+/// 角丸めと面取りで、線分以外を指したときの断り。
+const LINES_ONLY: &str =
+    "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
+
 /// 角丸めと面取りの共通のツール。
 ///
 /// どちらも「値を決める → 2 本の線分をクリック」という同じ流れなので 1 つにまとめる。
@@ -986,13 +994,33 @@ impl Tool for CornerTool {
     }
 
     fn prompt(&self) -> String {
-        match self.editing {
-            Some(CornerSetting::Radius) => "半径を指定:".to_owned(),
-            Some(CornerSetting::Distance1) => "1 本目の距離を指定:".to_owned(),
-            Some(CornerSetting::Distance2 { .. }) => "2 本目の距離を指定:".to_owned(),
-            None if self.first.is_some() => "2 本目の線分をクリック:".to_owned(),
-            None if self.fillet => "1 本目の線分をクリック [半径(R)]:".to_owned(),
-            None => "1 本目の線分をクリック [距離(D)]:".to_owned(),
+        self.prompt_with(&ToolSettings::default())
+    }
+
+    /// 使われる値は、始めたときから 2 本目を指すまで出す（RECTANGLE の角丸と同じ）。次の起動まで
+    /// 残るので、忘れていると、丸めた後の形で初めて気づくことになる。
+    ///
+    /// どちらも 0 より大きい値しか受け付けないので、0 のときの書き方は要らない。
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
+        let radius = fmt_short(settings.fillet_radius);
+        let d1 = fmt_short(settings.chamfer_d1);
+        let d2 = fmt_short(settings.chamfer_d2);
+        // 1 本目の値を聞かれて空の Enter を打つと、2 本目も聞かずに両方そのままにする。
+        let both = if d1 == d2 { d1 } else { format!("{d1}, {d2}") };
+        match (self.editing, self.fillet, self.first.is_none()) {
+            (Some(CornerSetting::Radius), ..) => {
+                format!("半径を指定 <Enter で {radius} のまま>:")
+            }
+            (Some(CornerSetting::Distance1), ..) => {
+                format!("1 本目の距離を指定 <Enter で {both} のまま>:")
+            }
+            (Some(CornerSetting::Distance2 { .. }), ..) => {
+                format!("2 本目の距離を指定 <Enter で {d2} のまま>:")
+            }
+            (None, true, true) => format!("1 本目の線分をクリック [半径(R)={radius}]:"),
+            (None, true, false) => format!("2 本目の線分をクリック [半径(R)={radius}]:"),
+            (None, false, true) => format!("1 本目の線分をクリック [距離(D)={both}]:"),
+            (None, false, false) => format!("2 本目の線分をクリック [距離(D)={both}]:"),
         }
     }
 
@@ -1052,6 +1080,11 @@ impl Tool for CornerTool {
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
 
             StepInput::Entity { id, at } => {
+                // 指したその場で断る。1 本目に受け付けると、矩形の隣の辺を指しても（同じ図形なので）
+                // 「別の線分を」としか出ず、矩形には使えないことが分からない。
+                if line_of(ctx.doc, id).is_none() {
+                    return StepOutcome::Reject(LINES_ONLY.to_owned());
+                }
                 let Some((first_id, pick1)) = self.first else {
                     self.first = Some((id, at));
                     return StepOutcome::Continue;

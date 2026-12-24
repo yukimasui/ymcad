@@ -612,3 +612,100 @@ fn the_hint_shows_ctrl_z_only_when_it_would_step_back() {
         "プロンプトに `U` を書いていないコマンド"
     );
 }
+
+// ---- カーソル横の赤い文 ----------------------------------------------------------
+
+/// カーソル横に赤い文が出ているか。
+fn refused(h: &Harness<'_, CadApp>) -> bool {
+    let shown = h.state().session.cmdline.attached_shown();
+    shown.is_some_and(|s| s.error)
+}
+
+/// 途中で `Enter` を押し続けても、同じ行が履歴を埋めない（Issue #140）。カーソル横には、押すたびに
+/// 出し直す。
+#[test]
+fn holding_enter_midway_leaves_one_line() {
+    let mut h = app();
+    hover(&mut h, P1);
+    start(&mut h, "C");
+    click(&mut h, P1);
+    for _ in 0..10 {
+        press(&mut h, egui::Key::Enter);
+    }
+    assert_eq!(errors(&h), 1);
+    h.run_steps(14);
+    assert!(!refused(&h), "前提: 時間がたつと消える");
+    press(&mut h, egui::Key::Enter);
+    assert!(refused(&h), "また出る");
+    assert_eq!(errors(&h), 1);
+
+    // 間に別の行が挟まれば、改めて 1 行。
+    h.state_mut().session.cmdline.info("別の行");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(errors(&h), 2);
+}
+
+/// カーソル横の赤い文は、段階が変わったら時間を待たずに消える（Issue #140）。1 手戻ったとき・次の図形を
+/// 受け取って進んだとき・ほかのコマンドを始めたとき。履歴には残る。
+#[test]
+fn a_refusal_leaves_the_cursor_once_the_stage_changes() {
+    let click_model = |h: &mut Harness<'_, CadApp>, x: f64, y: f64| {
+        let pos = h.state().viewport.model_to_screen(Point2::new(x, y));
+        click(h, pos);
+    };
+    let mut h = app();
+    hover(&mut h, P1);
+    let (a, b) = (
+        Line::new(Point2::new(100.0, 100.0), Point2::new(300.0, 100.0)),
+        Line::new(Point2::new(320.0, 120.0), Point2::new(320.0, 300.0)),
+    );
+    let lines = [a, b].map(|l| Entity::new(Geometry::Line(l), LayerId::ZERO));
+    let app = h.state_mut();
+    app.session.apply_external(
+        Box::new(AddEntities::many("TEST", lines.to_vec())),
+        &mut app.doc,
+    );
+
+    start(&mut h, "F");
+    click_model(&mut h, 200.0, 100.0);
+    click_model(&mut h, 420.0, 200.0);
+    assert!(refused(&h), "前提: 線分の無い所は断られる");
+    ctrl_z(&mut h);
+    assert!(!refused(&h), "1 手戻った");
+    assert_eq!(errors(&h), 1, "履歴には残る");
+
+    click_model(&mut h, 200.0, 100.0);
+    click_model(&mut h, 420.0, 200.0);
+    assert!(refused(&h), "前提: 断られた");
+    click_model(&mut h, 320.0, 200.0);
+    assert!(!refused(&h), "丸めて、次の 1 本目へ進んだ");
+    assert_eq!(errors(&h), 2);
+
+    click_model(&mut h, 420.0, 200.0);
+    assert!(refused(&h), "前提: 断られた");
+    press_ribbon(&mut h, "LINE");
+    assert!(!refused(&h), "ほかのコマンドを始めた");
+    press(&mut h, egui::Key::Escape);
+
+    start(&mut h, "E");
+    press(&mut h, egui::Key::Enter);
+    assert!(refused(&h), "前提: 選ばずに確定した");
+    click_model(&mut h, 320.0, 200.0);
+    assert!(!refused(&h), "図形を選んだ");
+    press(&mut h, egui::Key::Escape);
+
+    let unknown = |h: &mut Harness<'_, CadApp>| {
+        type_text(h, "QQQ");
+        press(h, egui::Key::Enter);
+        assert!(refused(h), "前提: 不明なコマンド");
+    };
+    unknown(&mut h);
+    press_ribbon(&mut h, "LINE");
+    assert!(!refused(&h), "待機中から始めた");
+    press(&mut h, egui::Key::Escape);
+    click_model(&mut h, 320.0, 160.0);
+    unknown(&mut h);
+    click_model(&mut h, 320.0, 110.0);
+    assert!(h.state().session.is_gripping(), "前提: 端点を掴んだ");
+    assert!(!refused(&h), "グリップを掴んだ");
+}

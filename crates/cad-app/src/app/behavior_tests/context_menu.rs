@@ -47,8 +47,7 @@ fn drag(h: &mut Harness<'_, CadApp>, b: egui::PointerButton, from: egui::Pos2, t
     settle(h);
 }
 
-/// `from` で押して、離さずに `to` まで動かす。矩形選択はドラッグと判定された所から始まるので、
-/// 最初の 1 歩は小さくする（`from` のすぐそばから始まる）。
+/// `from` で押して、離さずに `to` まで動かす。
 fn hold_and_move(
     h: &mut Harness<'_, CadApp>,
     b: egui::PointerButton,
@@ -56,8 +55,7 @@ fn hold_and_move(
     to: egui::Pos2,
 ) {
     frame(h, [egui::Event::PointerMoved(from), button(from, b, true)]);
-    let first = from + (to - from).normalized() * 8.0;
-    for pos in [first, from.lerp(to, 0.5), to] {
+    for pos in [from.lerp(to, 0.5), to] {
         frame(h, [egui::Event::PointerMoved(pos)]);
     }
 }
@@ -166,6 +164,48 @@ fn right_click_finishes_the_command() {
         right_click(&mut h, P3);
         assert!(menu_open(&h), "終わった後の右クリックはメニュー");
     }
+}
+
+/// 描きかけの途中の右クリックは、仮の形を捨てずに、要るものを伝える（Issue #140）。続きはそのまま描ける。
+#[test]
+fn right_click_midway_keeps_what_is_being_drawn() {
+    for on in [false, true] {
+        for (name, asked) in [
+            ("CIRCLE", "円の半径を指定してください（やめるときは Esc）"),
+            (
+                "RECTANGLE",
+                "矩形のもう一方の角を指定してください（やめるときは Esc）",
+            ),
+        ] {
+            let mut h = app_with_dynamic(on);
+            hover(&mut h, P1);
+            type_text(&mut h, name);
+            press(&mut h, egui::Key::Enter);
+            click(&mut h, P1);
+            hover(&mut h, P2);
+            right_click(&mut h, P2);
+            assert_eq!(command(&h), Some(name), "動的入力 {on}");
+            assert!(!menu_open(&h));
+            assert_eq!(history(&h).last().map(String::as_str), Some(asked));
+            let beside = h.state().session.cmdline.attached_shown();
+            let beside = beside.is_some_and(|a| a.error);
+            assert_eq!(beside, on, "カーソルの横にも出る（動的入力 {on}）");
+            click(&mut h, P2);
+            assert_eq!((count(&h), command(&h)), (1, None), "{name}: 描けた");
+        }
+    }
+}
+
+/// まだ何も指していなければ、右クリックで終わる。`Esc` と同じ「*取り消し*」が残る。
+#[test]
+fn right_click_before_the_first_point_says_it_ended() {
+    let mut h = app();
+    hover(&mut h, P1);
+    type_text(&mut h, "CIRCLE");
+    press(&mut h, egui::Key::Enter);
+    right_click(&mut h, P1);
+    assert_eq!(command(&h), None);
+    assert_eq!(history(&h)[1..], ["> CIRCLE", "*取り消し*"]);
 }
 
 /// `100` と打って右クリックすると、Enter と同じ点に決まる（カーソルの向きへ 100）。

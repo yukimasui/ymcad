@@ -296,7 +296,7 @@ impl Session {
         }
         self.cmdline.info(EDIT_ENDED);
         if let Some(note) = session.moved_to_another_layer(doc) {
-            self.cmdline.info(note);
+            self.cmdline.warn(note);
         }
         self.selection.clear();
         self.edit_history.push(Some(session), None);
@@ -443,14 +443,12 @@ impl Session {
         self.tool.as_ref().and_then(|t| t.dimension_base())
     }
 
-    /// 寸法入力の欄の見せ方。円の四分点のグリップを掴んでいる間だけ「半径」の 1 欄
-    /// （Issue #30 段階 2）。ほかは「長さ」「角度」。
+    /// 寸法入力の欄の見せ方（[`Tool::dimension_kind`]）。
     #[must_use]
     pub fn dimension_kind(&self) -> DimKind {
         self.tool
             .as_ref()
-            .and_then(|t| t.grip())
-            .map_or(DimKind::LengthAngle, GripTool::dimension_kind)
+            .map_or_else(DimKind::default, |t| t.dimension_kind())
     }
 
     /// 直交モード・極トラッキングの基準点（[`Tool::tracking_base`]、ADR-0038）。
@@ -524,8 +522,12 @@ impl Session {
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         match submission {
             Submission::None => {}
-            Submission::Cancel => self.cancel(),
-            Submission::Empty => self.handle_empty_enter(doc),
+            Submission::Cancel => self.interrupt(doc),
+            Submission::Empty => {
+                self.handle_empty_enter(doc);
+                // `Enter` は押し続けられる。同じ断りが並ぶと、前の行が押し流される（Issue #140）。
+                self.cmdline.merge_repeated_error();
+            }
             Submission::Text(text) => {
                 self.cmdline.push_line(LineKind::Input, format!("> {text}"));
                 self.handle_text(&text, doc);
@@ -553,7 +555,46 @@ impl Session {
         }
     }
 
-    /// `Esc`。実行中コマンドを中断し、選択を解除する。
+    /// 利用者が途中でやめた（`Esc`。ほかのコマンドを始めるボタンも同じ）。
+    ///
+    /// 描きかけのうち、もう形になっている分があれば図面に残してから（[`Tool::keep_on_cancel`]）、
+    /// [`Self::cancel`] する。
+    fn interrupt(&mut self, doc: &mut Document) {
+        self.cmdline.dismiss_error();
+        let kept = self.tool.as_ref().and_then(|tool| {
+            let (cmd, note) = tool.keep_on_cancel(&self.ctx(doc))?;
+            Some((cmd, note, tool.name()))
+        });
+        if let Some((cmd, note, name)) = kept {
+            if self.apply(cmd, name, doc) {
+                self.cmdline.info(note);
+                // 残したので「取り消し」とは言わない。
+                self.end_tool();
+            }
+        }
+        self.cancel();
+    }
+
+    /// 図面を入れ替える・終わる操作（新規・開く・終了）の前に、描きかけのうち形になっている分を
+    /// 図面に残す。残すものがあれば `Esc` と同じ（[`Self::interrupt`]）で、無ければ何もしない。
+    ///
+    /// **未保存かを見る前に呼ぶこと。** 残した分も未保存の変更なので、確認が出て、「保存する」で書いた
+    /// ファイルにも入る（Issue #140）。残すものの無いコマンドまで中断すると、確認の窓を閉じて戻っても、
+    /// LINE などの続きが引けなくなる。
+    pub fn keep_drawn(&mut self, doc: &mut Document) {
+        if self.has_drawn_to_keep(doc) {
+            self.interrupt(doc);
+        }
+    }
+
+    /// 描きかけのうち、形になっているのに、まだ図面に入っていない分があるか（[`Tool::keep_on_cancel`]）。
+    #[must_use]
+    pub fn has_drawn_to_keep(&self, doc: &Document) -> bool {
+        let keeps = |tool: &dyn Tool| tool.keep_on_cancel(&self.ctx(doc)).is_some();
+        self.tool.as_deref().is_some_and(keeps)
+    }
+
+    /// 実行中コマンドを中断し、選択を解除する。
     ///
     /// **グリップを掴んでいる間は、グリップだけを取り消して選択は残す**（Issue #30 ユーザー判断 3）。
     /// 選択の解除は次の `Esc`（何も実行していないときの `Esc`）。リボンやコマンド名で別のコマンドを
@@ -757,7 +798,7 @@ impl Session {
     /// - コマンドラインで打った名前 … `handle_submission` → `handle_text` → [`Self::start`]
     /// - リボン … ここ → [`Self::start`]（同じ先へ合流する）
     /// - パネルの「配置」 … [`Self::start_tool_directly`]（名前では作れない、対象の定義が
-    ///   決まったツールを渡す）。こちらは何も実行していなくても `cancel` する
+    ///   決まったツールを渡す）。こちらは何も実行していなくても `interrupt` する
     pub fn start_command_from_ui(&mut self, name: &str, doc: &mut Document) {
         if self.cmdline.is_composing() {
             self.cmdline
@@ -777,7 +818,7 @@ impl Session {
             return;
         }
         if busy {
-            self.cancel();
+            self.interrupt(doc);
         } else {
             self.cmdline.clear_input();
         }
@@ -799,7 +840,7 @@ impl Session {
     /// パネルのボタンから、名前を打たせずにコマンドを始めるために使う。
     /// コマンドラインから起動したときと同じ経路（`begin_tool`）を通す。
     pub fn start_tool_directly(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
-        self.cancel();
+        self.interrupt(doc);
         self.begin_tool(tool, doc);
     }
 
@@ -821,6 +862,7 @@ impl Session {
 
     /// ツールを実際に走らせる。`start` とパネルからの起動が共有する。
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
+        self.cmdline.dismiss_error();
         if let Some(reason) = tool.refusal(&self.ctx(doc)) {
             self.cmdline.error(reason);
             return;
@@ -940,11 +982,14 @@ impl Session {
         let Some(mut tool) = self.tool.take() else {
             return;
         };
+        // クリックは確定操作（`CommandLine::finish_frame`）を通らないので、前の断りはここで下げる。
+        self.cmdline.dismiss_error();
         // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
         let was_selecting = std::mem::take(&mut self.awaiting_selection);
         // 点を受け取ったら寸法入力の固定を外す（次の点へ進んだ）。
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
         let is_point = matches!(input, StepInput::Point(_));
+        let is_enter = matches!(input, StepInput::Enter);
 
         let outcome = tool.step(input, &self.ctx(doc));
 
@@ -968,6 +1013,11 @@ impl Session {
             }
             StepOutcome::Apply(cmd) => {
                 self.apply(cmd, name, doc);
+            }
+            StepOutcome::ApplyAndTell(cmd, note) => {
+                if self.apply(cmd, name, doc) {
+                    self.cmdline.info(note);
+                }
             }
             StepOutcome::ApplyAndContinue(cmd) => {
                 if self.apply(cmd, name, doc) {
@@ -996,6 +1046,7 @@ impl Session {
                 Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
             },
             StepOutcome::Abort(msg) => self.cmdline.error(format!("{}: {msg}", display_name(name))),
+            StepOutcome::Finish if is_enter => self.finish_by_enter(before),
             StepOutcome::Finish => {}
         }
         if self.tool.is_none() {
@@ -1237,6 +1288,10 @@ impl Session {
         let Some(tool) = GripTool::new(doc, group) else {
             return;
         };
+        self.cmdline.dismiss_error();
+        if let Some(caution) = tool.caution() {
+            self.info_once(caution);
+        }
         // 寸法入力の固定は前の基点のもの。掴んだ点から始め直す。
         self.cmdline.reset_dimension();
         self.tool = Some(Box::new(tool));
@@ -1414,6 +1469,9 @@ mod edit_history_tests;
 
 #[cfg(test)]
 mod edit_walk_tests;
+
+#[cfg(test)]
+mod empty_enter_tests;
 
 #[cfg(test)]
 mod grip_tests;
@@ -2910,6 +2968,51 @@ mod flow_tests {
             .cmdline
             .history()
             .any(|l| l.text.contains("別の線分をクリック")));
+    }
+
+    /// 線分以外は、1 本目でも 2 本目でも、指したその場で断る（Issue #140）。案内のとおり EXPLODE すれば使える。
+    #[test]
+    fn corners_refuse_anything_but_lines_at_once() {
+        for name in ["F", "CHA"] {
+            let (mut s, mut doc) = setup();
+            for text in ["REC", "0,0", "50,50", "C", "100,0", "5"] {
+                feed(&mut s, &mut doc, text);
+            }
+            draw_line(&mut s, &mut doc, "0,80", "50,80");
+            let refused = |s: &Session| {
+                let text =
+                    "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
+                let lines = s.cmdline.history();
+                lines
+                    .filter(|l| l.kind == LineKind::Error && l.text == text)
+                    .count()
+            };
+
+            feed(&mut s, &mut doc, name);
+            click(&mut s, &mut doc, 25.0, 0.0);
+            assert_eq!(refused(&s), 1, "{name}: 矩形");
+            click(&mut s, &mut doc, 105.0, 0.0);
+            assert_eq!(refused(&s), 2, "{name}: 円");
+            assert!(s.prompt().starts_with("1 本目"), "{name}");
+            click(&mut s, &mut doc, 25.0, 80.0);
+            click(&mut s, &mut doc, 50.0, 25.0);
+            assert_eq!(refused(&s), 3, "{name}: 2 本目の矩形");
+            assert!(
+                s.prompt().starts_with("2 本目"),
+                "{name}: 1 本目は覚えたまま"
+            );
+            s.cancel();
+            assert_eq!(doc.entities().len(), 3, "{name}: 図面は変わらない");
+
+            feed(&mut s, &mut doc, "X");
+            click(&mut s, &mut doc, 25.0, 0.0);
+            enter(&mut s, &mut doc);
+            feed(&mut s, &mut doc, name);
+            click(&mut s, &mut doc, 25.0, 0.0);
+            click(&mut s, &mut doc, 50.0, 25.0);
+            assert_eq!(refused(&s), 3, "{name}");
+            assert_eq!(doc.entities().len(), 2 + 4 + 1, "{name}: 角ができた");
+        }
     }
 
     /// 半径や距離に 0 以下を入れたら断られること。

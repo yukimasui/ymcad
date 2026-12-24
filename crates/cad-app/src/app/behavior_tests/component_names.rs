@@ -1,5 +1,7 @@
 //! 名前を打つ段階の日本語入力（Issue #105）。
 
+use super::file_dialog::lines_of;
+use super::redo_ids::run;
 use super::*;
 use crate::cmdline::Submission;
 
@@ -46,4 +48,31 @@ fn insert_accepts_a_default_component_name_typed_through_the_ime() {
             "動的入力 {on}"
         );
     }
+}
+
+/// COMPONENT は、できても見た目が変わらない。作ったものの名前と図形の数を履歴に残す。
+#[test]
+fn component_says_what_it_made() {
+    let mut h = app();
+    hover(&mut h, P1);
+    for text in ["L", "0,0", "10,0", "10,5", ""] {
+        run(&mut h, text);
+    }
+    for (name, done) in [
+        ("扉", "「扉」を作りました（図形 2 個）"),
+        ("", "「コンポーネント1」を作りました（図形 1 個）"),
+    ] {
+        for text in ["SELECTALL", "COMPONENT", "0,0", name] {
+            run(&mut h, text);
+        }
+        let told = lines_of(&h, LineKind::Info);
+        assert_eq!(told.last().map(String::as_str), Some(done));
+    }
+
+    // 断られたときは言わない。
+    let before = lines_of(&h, LineKind::Info).len();
+    for text in ["COMPONENT", "0,0", "扉"] {
+        run(&mut h, text);
+    }
+    assert_eq!(lines_of(&h, LineKind::Info).len(), before);
 }

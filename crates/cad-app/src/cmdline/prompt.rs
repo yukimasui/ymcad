@@ -16,9 +16,9 @@
 pub enum Ask {
     /// 何もしていない（`コマンド:`）。
     Command,
-    /// 点（`…点を指定`・`…の角を指定`・`…する側を指定`）。
+    /// 点（`…点を指定`・`…の角を指定`・`…する側を指定`・`…位置を指定`）。
     Point,
-    /// 値（`半径を指定`・`尺度を指定` など）。中身は値の名前。
+    /// 値（`半径を指定`・`回転角を指定` など）。中身は値の名前。
     Value(String),
     /// 図形の選択（`…を選択`）。
     Select,
@@ -65,6 +65,29 @@ pub struct Prompt {
     pub default: Option<String>,
     /// それ以外の添え書き（`(複写 2 個)`・`<コピー>`・`（番号で選べます）`）。
     pub notes: Vec<String>,
+}
+
+impl Prompt {
+    /// 空の `Enter`（右クリックも同じ）の役目を案内しているか（`<Enter で終了>`・既定の答え `<N>`）。
+    #[must_use]
+    pub fn offers_enter(&self) -> bool {
+        self.default.is_some() || self.keys.iter().any(|k| k.key.contains("Enter"))
+    }
+
+    /// まだ要るものを頼む文（`円の半径を指定してください（やめるときは Esc）`）。
+    #[must_use]
+    pub fn request(&self) -> String {
+        let head = &self.head;
+        let please = match &self.ask {
+            Ask::Text(_) if !head.ends_with("を入力") => format!("{head}を入力してください"),
+            Ask::Choice if !self.options.is_empty() => {
+                let keys: Vec<&str> = self.options.iter().map(|o| o.key.as_str()).collect();
+                format!("{} のどれかを選んでください", keys.join(" / "))
+            }
+            _ => format!("{head}してください"),
+        };
+        format!("{please}（やめるときは Esc）")
+    }
 }
 
 /// プロンプトを読む。どんな文字列でも失敗しない。
@@ -215,7 +238,7 @@ fn classify(head: &str, options: &[PromptOption]) -> Ask {
         if subject.ends_with("オプション") {
             return Ask::Choice;
         }
-        if subject.contains('点') || subject.ends_with('角') || subject.ends_with('側') {
+        if names_a_point(subject) {
             return Ask::Point;
         }
         return Ask::Value(unquote(subject));
@@ -225,6 +248,18 @@ fn classify(head: &str, options: &[PromptOption]) -> Ask {
         return Ask::Choice;
     }
     Ask::Unknown
+}
+
+/// `…を指定` の `…` が点の名前か（違えば値）。
+///
+/// 角には、矩形の角（`1 つ目の角`。点）と、回す角（`回転角`。数値）がある。`の角` だけを点と読む。
+/// 言葉だけからの見分けなので、プロンプトを足して外れたら、実際に受け付けるものと比べるテスト
+/// （`session/hint_tests.rs` の `the_guidance_matches_what_each_prompt_accepts`）が落ちる。
+fn names_a_point(subject: &str) -> bool {
+    subject.contains('点')
+        || ["の角", "側", "位置"]
+            .iter()
+            .any(|end| subject.ends_with(end))
 }
 
 /// 打つものの名前から、前置き（`束縛する`）や引用（`「幅」の`）はそのまま、前後の空白だけ落とす。
@@ -340,6 +375,11 @@ mod tests {
         );
         assert_eq!(parse("回転角度を指定 <コピー>:").notes, vec!["コピー"]);
         assert_eq!(
+            parse("回転角を指定 <Enter で 0>:").ask,
+            Ask::Value("回転角".to_owned()),
+            "「角」で終わっても、矩形の角ではない"
+        );
+        assert_eq!(
             parse("倍率を指定 <Enter で 1>:").keys,
             vec![key("Enter", "1")]
         );
@@ -353,6 +393,7 @@ mod tests {
             "オフセットする側を指定:",
             "対称軸の 2 点目を指定:",
             "基点を指定:",
+            "挿入位置を指定:",
             "目的点を指定 <Enter で終了> (複写 3 個):",
         ] {
             assert_eq!(parse(p).ask, Ask::Point, "{p}");

@@ -22,6 +22,7 @@ pub mod param;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Command, Document, EntityId, Geometry, LayerId};
 
+use crate::cmdline::dimension::DimKind;
 use crate::file_ops::FileAction;
 use crate::input::ViewAction;
 use crate::selection::Selection;
@@ -60,6 +61,8 @@ pub enum StepOutcome {
     Continue,
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
+    /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
+    ApplyAndTell(Box<dyn Command>, String),
     /// コマンドを適用して、同じツールのまま入力を続ける。
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。
@@ -67,6 +70,8 @@ pub enum StepOutcome {
     /// ビュー操作を行って終了する（ZOOM）。
     View(ViewAction),
     /// 何も適用せずに終了する。
+    ///
+    /// 空の `Enter` への答えなら、描きかけの途中では終わらない（`Session::finish_by_enter`）。
     Finish,
     /// 入力を受け付けず、メッセージを出して同じ状態のまま待つ。
     Reject(String),
@@ -193,6 +198,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 寸法入力の欄の見せ方。
+    fn dimension_kind(&self) -> DimKind {
+        DimKind::default()
+    }
+
     /// 直交モード（F8）・極トラッキング（F10）の基準点（ADR-0038）。
     ///
     /// 既定は寸法入力の基点、無ければ直前の点。寸法入力に参加しない
@@ -273,6 +283,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         _at: Point2,
         _ctx: &mut PreviewCtx<'_>,
     ) -> Option<EntityPreview> {
+        None
+    }
+
+    /// 途中でやめる（`Esc`）ときに図面へ残す分と、残したことの案内。既定は `None`（残すものが無い）。
+    ///
+    /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
+    /// 引くたびに図面へ入る LINE は、やめても引いた分が残っているので要らない。
+    fn keep_on_cancel(&self, _ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
         None
     }
 

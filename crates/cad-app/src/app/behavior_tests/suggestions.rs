@@ -12,9 +12,10 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::hint::assert_hint_is_clear;
+use super::redo_ids::run;
 use super::{
-    app_with_dynamic, click, frame, hover, input_rect, key, key_with, model, preedit, press,
-    settle, type_text, CadApp, P1, SETTLE,
+    app_with_dynamic, app_with_width, click, frame, hover, input_rect, key, key_with, model,
+    preedit, press, settle, type_text, CadApp, P1, SETTLE,
 };
 use crate::cmdline::dynamic::CURSOR_OFFSET_PX;
 use crate::cmdline::ShownAttached;
@@ -272,6 +273,64 @@ fn candidates_errors_and_hints_are_clear_everywhere() {
     assert!(both > 0, "前提: 候補とエラーが同時に出ている");
     assert!(hints > 0, "前提: ヒントも出ている");
     assert_eq!(canvas(&h), area, "前提: 作図領域の大きさは変わっていない");
+}
+
+/// パネルを開いて作図領域が狭くなっても、赤い文・候補・プロンプトは作図領域の幅に収まり、右端が
+/// パネルの下に隠れない（Issue #140）。
+#[test]
+fn nothing_beside_the_cursor_hides_under_a_panel() {
+    const REFUSED: &str =
+        "編集を終えられません: コンポーネント「扉」の中に「扉」自身は入れられません\n  \
+        編集中に置いた（複写した）「扉」を消すか、U で戻してから ENDCOMP してください";
+    for width in [800.0, 640.0] {
+        let mut h = app_with_width(width);
+        h.set_size(egui::vec2(width, 600.0));
+        run(&mut h, "COMPONENTS");
+        let area = canvas(&h);
+        assert!(
+            area.width() < 480.0,
+            "前提: 赤い文の最大幅より狭い {area:?}"
+        );
+        for across in [0.05, 0.5, 0.95] {
+            let cursor = area.lerp_inside(egui::vec2(across, 0.4)).round();
+            let what = format!("幅 {width}・カーソル {cursor:?}");
+            hover(&mut h, cursor);
+            h.state_mut().session.cmdline.error(REFUSED);
+            h.run_steps(2);
+            assert_attached_is_clear(&h, cursor, &format!("{what}: 赤い文"));
+            // `S` は、説明のいちばん長い候補が並ぶ。
+            type_text(&mut h, "S");
+            let both = attached(&h).expect("出ている");
+            assert!(both.suggestions && both.error, "前提: 候補と赤い文");
+            let (inside, shown) = (canvas(&h).x_range(), both.area.rect.x_range());
+            assert!(
+                inside.contains(shown.min) && inside.contains(shown.max),
+                "{what}: 候補 {shown:?} / {inside:?}"
+            );
+            press(&mut h, egui::Key::Escape);
+            press(&mut h, egui::Key::Escape);
+        }
+
+        // いちばん長いプロンプトの段階。
+        for text in ["PL", "0,0", "50,0", "50,50", "A"] {
+            run(&mut h, text);
+        }
+        let prompt = h.state().session.prompt();
+        let right = canvas(&h).right();
+        let beside = h
+            .query_all_by_label(&prompt)
+            .map(|n| n.rect())
+            .find(|r| r.top() < canvas(&h).bottom())
+            .expect("カーソルの横に出ている");
+        assert!(beside.right() <= right, "{prompt}: {beside:?} / {right}");
+    }
+
+    // 広ければ、候補の説明は切らない（赤い文の最大幅 480px より長くてもよい）。
+    let mut h = app_with_width(1280.0);
+    hover(&mut h, P1);
+    type_text(&mut h, "S");
+    let row = attached(&h).expect("出ている").area.rect.width();
+    assert!((481.0..1000.0).contains(&row), "{row}");
 }
 
 // ---- 測ってから置く ------------------------------------------------------------

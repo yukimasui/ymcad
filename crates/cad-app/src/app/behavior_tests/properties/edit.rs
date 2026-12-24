@@ -4,9 +4,14 @@
 //! 不正な値は理由つきで確定しない、入力欄のキーをコマンドラインが奪わない、を画面なしで固定する。
 //! 「形 × 項目 × 値 → 新しい形」の中身は `properties_edit.rs` の単体テスト。
 
+use super::super::basic_keys::{press_with, CTRL};
+use super::super::file_dialog::lines_of;
 use super::*;
+use crate::cmdline::LineKind;
 use crate::properties::fmt_num;
-use crate::properties_edit::{LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE, ZERO_SWEEP};
+use crate::properties_edit::{
+    CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE, ZERO_SWEEP,
+};
 use crate::properties_panel::{BOUND_NOTE, STALE_NOTE};
 use cad_core::command::AddEntities;
 use cad_core::geom::{Arc, Circle, Polyline};
@@ -701,6 +706,43 @@ fn closing_a_polyline_is_one_click_and_one_undo() {
             .is_none(),
         "頂点 2 つでは閉じられないので表示だけ"
     );
+}
+
+/// 「閉じ」を外すと先頭へ戻る円弧の区間が無くなるときは、そう断る（閉じ直しても直線になる）。
+/// 先頭へ戻る区間が直線なら、いままでどおり何も言わない。`Ctrl+Z` 1 回で円弧ごと戻る。
+#[test]
+fn opening_a_polyline_says_when_the_closing_arc_is_lost() {
+    let warnings = |h: &Harness<'_, CadApp>| lines_of(h, LineKind::Warning);
+    let toggle = |h: &mut Harness<'_, CadApp>| {
+        let checkbox = h.get_by_role(egui::accesskit::Role::CheckBox).rect();
+        click(h, checkbox.center());
+    };
+    let (a, b) = (Point2::new(0.0, 0.0), Point2::new(100.0, 80.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    let (mut h, id) = one_geometry(Geometry::Polyline(rounded.clone()));
+    toggle(&mut h);
+    let opened = rounded.clone().with_closed(false);
+    assert_eq!(geom_of(&h, id), Geometry::Polyline(opened.clone()));
+    assert_eq!(warnings(&h), [CLOSING_ARC_LOST]);
+    // 閉じ直すほうは、無くなるものが無い。
+    toggle(&mut h);
+    assert_eq!(
+        geom_of(&h, id),
+        Geometry::Polyline(opened.with_closed(true))
+    );
+    assert_eq!(warnings(&h).len(), 1, "閉じるときは言わない");
+    for _ in 0..2 {
+        press_with(&mut h, egui::Key::Z, CTRL);
+    }
+    assert_eq!(geom_of(&h, id), Geometry::Polyline(rounded));
+
+    let (mut h, id) = one_geometry(Geometry::Polyline(Polyline::rectangle(a, b)));
+    toggle(&mut h);
+    let Geometry::Polyline(opened) = geom_of(&h, id) else {
+        panic!("ポリラインのまま");
+    };
+    assert!(!opened.closed);
+    assert_eq!(warnings(&h), [""; 0], "直線の区間なら言わない");
 }
 
 // ---- インプレース編集中の束縛（段階 3） -----------------------------------------

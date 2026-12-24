@@ -188,7 +188,7 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-fn drop_files(h: &mut egui_kittest::Harness<'_, CadApp>, paths: &[&Path]) {
+pub(super) fn drop_files(h: &mut egui_kittest::Harness<'_, CadApp>, paths: &[&Path]) {
     for path in paths {
         h.input_mut()
             .dropped_files

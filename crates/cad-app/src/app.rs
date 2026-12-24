@@ -10,6 +10,7 @@ use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
+use crate::editing::EXIT_COMMAND;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
@@ -60,8 +61,11 @@ const COMPONENT_PANEL_MIN_WIDTH: f32 = 240.0;
 const PROPERTIES_PANEL_MIN_WIDTH: f32 = 200.0;
 /// クリック選択の拾い半径 [px]。画面上で一定になるようモデル空間へ換算して使う。
 const PICK_RADIUS_PX: f32 = 6.0;
-/// この距離[px]を超えてドラッグしたら、クリックではなく矩形選択とみなす。
-const DRAG_THRESHOLD_PX: f32 = 4.0;
+/// 押した位置から縦か横にこの距離 [px] を超えて動いたら、クリックではなく矩形選択とみなす。
+///
+/// 押している間に手が滑っただけのクリックを、小さな矩形にしないため。egui がドラッグとみなす 6px より
+/// 広くないと、その滑りを救えない。
+const DRAG_THRESHOLD_PX: f32 = 10.0;
 /// 動的入力がオフで効いていない間の、ステータスバーの `HINT` の ON の色の濃さ（Issue #27）。
 const HINT_DORMANT_OPACITY: f32 = 0.45;
 
@@ -141,13 +145,23 @@ impl DrawTimer {
     }
 }
 
-/// 矩形選択のドラッグ中の状態。
+/// 選択の段階で、作図領域を主ボタンで押している間の状態。
 #[derive(Clone, Copy, Debug)]
 struct RectDrag {
-    /// ドラッグ開始位置（スクリーン座標）。
+    /// ボタンを押した位置（スクリーン座標）。
     from: egui::Pos2,
-    /// 開始時に Shift が押されていたか（選択解除モード）。
+    /// 押したときに Shift が押されていたか（選択解除モード）。
     shift: bool,
+}
+
+impl RectDrag {
+    /// `to` で離したら選択に使う矩形。押した位置からほとんど動いていなければ `None`（クリック）。
+    fn window(self, to: egui::Pos2) -> Option<(egui::Rect, WindowMode)> {
+        let rect = egui::Rect::from_two_pos(self.from, to);
+        let mode = WindowMode::from_drag(f64::from(self.from.x), f64::from(to.x));
+        (rect.width() > DRAG_THRESHOLD_PX || rect.height() > DRAG_THRESHOLD_PX)
+            .then_some((rect, mode))
+    }
 }
 
 /// 起動をまたいで残すもの（設定・最近使ったファイル・自動保存）。
@@ -249,17 +263,18 @@ pub struct CadApp {
     snapped: Option<cad_core::snap::SnapCandidate>,
     /// ホバーで強調する選択プレビュー（Issue #34、ADR-0042）。クリックもここの索引で拾う。
     hover: Hover,
-    /// 矩形選択のドラッグ中の状態。
+    /// 選択の段階で、作図領域を主ボタンで押している間の状態。
     rect_drag: Option<RectDrag>,
     /// このフレームの頭で、何かの一覧（ポップアップ）が開いていたか。
     popup_was_open: bool,
     /// いま押されている主ボタンは、一覧を閉じるのに使った。離すまで作図領域には渡さない。
     popup_dismiss: bool,
-    /// グリップの上で押してドラッグし、掴んだまま離すのを待っているか（Issue #30 ユーザー判断 2）。
+    /// いまの主ボタンのドラッグは、離しても何もしない。
     ///
-    /// ドラッグを始めた時点で掴み、離したときのボタンの解放は確定のクリックにしない
-    /// （確定は次のクリック）。
-    grip_drag: bool,
+    /// - グリップの上で押した … ドラッグを始めた時点で掴んでいる。確定は次のクリック
+    ///   （Issue #30 ユーザー判断 2）
+    /// - 作図領域の外で押した … 作図領域への操作ではない（Issue #140）
+    ignore_release: bool,
     /// 作図領域の右ボタンと、右クリックのメニュー（Issue #116、ADR-0052）。
     context_menu: ContextMenu,
     /// 直近フレームのカーソル位置（モデル座標）。
@@ -305,7 +320,7 @@ impl CadApp {
             snapped: None,
             hover: Hover::new(),
             rect_drag: None,
-            grip_drag: false,
+            ignore_release: false,
             popup_was_open: false,
             popup_dismiss: false,
             context_menu: ContextMenu::default(),
@@ -500,8 +515,9 @@ impl CadApp {
                 .get(self.doc.layers().current())
                 .map_or("?", |l| l.name.as_str());
             // 長いレイヤ名は省略して後ろの項目を押し出さない。全文はツールチップで見せる。
-            let short_name = ellipsize(layer_name, LAYER_NAME_MAX_CHARS);
+            let short_name = ellipsize(layer_name, STATUS_NAME_MAX_CHARS);
             let layer_tooltip = (short_name != layer_name).then(|| format!("レイヤ {layer_name}"));
+            let end_edit = self.status_modes(ui, separator_width, &format!("レイヤ {short_name}"));
             let mut items = vec![
                 InfoItem {
                     tooltip: layer_tooltip,
@@ -526,6 +542,11 @@ impl CadApp {
                 "描画 平均{avg:>6.2}ms 最大{max:>6.2}ms"
             )));
             show_while_fits(ui, items, separator_width);
+            if end_edit {
+                self.session
+                    .start_command_from_ui(EXIT_COMMAND, &mut self.doc);
+                self.drain_session_actions();
+            }
         });
     }
 
@@ -848,11 +869,13 @@ impl CadApp {
         let started = Instant::now();
 
         // クリックと同じ位置（`cursor_model`）・同じ拾い半径で、クリックしたら拾われるものを決める。
+        // 選択のために押している間は、離したときに拾う所（押した所）のものを強調し続ける。
         // 矩形選択のドラッグ中は強調しない（離したら矩形で選ばれるので、乗せた図形とは関係ない）。
         // メニューが開いている間も強調しない（クリックしてもメニューが閉じるだけで、選ばれない）。
-        let dragging = active_drag.is_some() || self.rect_drag.is_some();
-        let hover_at = if dragging || self.context_menu.is_open() {
+        let hover_at = if active_drag.is_some() || self.context_menu.is_open() {
             None
+        } else if let Some(press) = self.rect_drag {
+            Some(self.viewport.screen_to_model(press.from))
         } else {
             self.cursor_model
         };
@@ -1033,8 +1056,8 @@ impl CadApp {
     /// なお egui 側の閾値（`ctx.options_mut`）を緩める案は採らない。
     /// ダブルクリック判定にも影響し、時間の条件は別途上げる必要があるため。
     ///
-    /// この判定は `egui::Response` の状態に依存するため単体テストで再現できない。
-    /// 変更したら手動で確認すること。
+    /// 押してから離すまでの動きは `behavior_tests/window_select.rs` で確かめている。実際のマウスの届き方
+    /// （1 フレームに重なる量など）までは再現しないので、変更したら手でも確認すること。
     fn handle_pointer(
         &mut self,
         response: &egui::Response,
@@ -1059,24 +1082,35 @@ impl CadApp {
         let released = response.clicked_by(egui::PointerButton::Primary)
             || response.drag_stopped_by(egui::PointerButton::Primary);
 
-        // 座標は「離した位置」を使う。スナップはその時点のカーソル位置から
+        // 点の指定には「離した位置」を使う。スナップはその時点のカーソル位置から
         // 計算されているので、離した位置なら**マーカーの出ている点と実際に入る点が一致する**。
         // 押した位置を使うと、スナップ表示と入力結果がずれる。
         let released_pos = response.interact_pointer_pos();
 
-        // ---- グリップの上で押して始めたドラッグ（Issue #30 ユーザー判断 2） ----
+        // このフレームの主ボタンの操作。「押した」から始まるのに前のドラッグが残っていたら、離した知らせが
+        // 来ていない（押している間に OS にマウスを奪われたときなど）。そのままだと、次のクリックがその
+        // 終わりになって効かないので、捨てて、いま押したぶんから始め直す。
+        let events = primary_events(ui);
+        if matches!(events[..], [(_, true), ..]) {
+            self.rect_drag = None;
+            self.ignore_release = false;
+        }
+        // 最初に離した位置。離した後も、同じフレームの中でカーソルは動く。
+        let released_at = events.iter().find(|(_, down)| !down).map(|(pos, _)| *pos);
+
+        // ---- 離しても何もしないドラッグ（グリップの上か、作図領域の外で押した） ----
         //
-        // 押してドラッグした時点で掴んでいるので、離したときの解放は確定のクリックにしない
+        // グリップは、押してドラッグした時点で掴んでいるので、離したときの解放は確定のクリックにしない
         // （確定は次のクリック）。ドラッグの途中で Esc で取り消していても、解放は捨てる
         // （待機中の解放として扱うと、離した位置で選択が変わる）。
-        if self.grip_drag {
+        if self.ignore_release {
             if released {
-                self.grip_drag = false;
+                self.ignore_release = false;
                 return None;
             }
             if !response.dragged_by(egui::PointerButton::Primary) {
                 // 解放を見届けられなかった（キャンバスの外で離したなど）。次のクリックを捨てない。
-                self.grip_drag = false;
+                self.ignore_release = false;
             }
         }
 
@@ -1085,6 +1119,8 @@ impl CadApp {
         // この状態では矩形選択に入らないので、離されたら常に点として拾ってよい。
         // 距離の閾値は設けない（手が動いていても拾えるようにするのが目的）。
         if self.session.wants_point() {
+            // 押している間に（キーで）コマンドが始まった。離しても選択にしない。
+            self.rect_drag = None;
             if released {
                 if let Some(pos) = released_pos {
                     self.place_point(pos, shift, pick_tolerance);
@@ -1093,59 +1129,65 @@ impl CadApp {
             return None;
         }
 
-        // ---- 左ドラッグによる矩形選択 ----
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            // グリップの上で押してドラッグしたら、矩形選択にせずにその場で掴む。
-            // 当たりは押した位置で見る（ドラッグと判定された時点ではもう数 px 動いている）。
-            if self.grab_grip_at_press(ui, shift, pick_tolerance) {
-                self.grip_drag = true;
-                return None;
-            }
-            if let Some(from) = response.interact_pointer_pos() {
-                self.rect_drag = Some(RectDrag { from, shift });
-            }
+        // ---- 選択（クリックと、左ドラッグの矩形） ----
+        //
+        // どちらも**押した位置**で決める。動いた後のカーソルで決めると、押した図形や、囲んだつもりの
+        // 図形が外れる（Issue #140）。egui がドラッグとみなすのは 6px を超えて動いたのを見た後の
+        // フレームで、速く動かすほど、また 1 フレームが長いほど、カーソルは先へ進んでいる。
+        let dragged = response.drag_started_by(egui::PointerButton::Primary);
+        let from_press = ui
+            .input(|i| i.pointer.press_origin())
+            .map(|from| RectDrag { from, shift });
+        if dragged && self.rect_drag.is_none() {
+            // 前のクリックを離したのと同じフレームに押した。egui はそのフレームでは押していると言わず、
+            // コマンドの最後の点なら上で戻っているので、下の `pressed` では覚えられていない。
+            self.rect_drag = from_press;
         }
-
         if let Some(drag) = self.rect_drag {
-            let current = released_pos
-                .or_else(|| response.hover_pos())
-                .unwrap_or(drag.from);
-            let mode = WindowMode::from_drag(f64::from(drag.from.x), f64::from(current.x));
-            let rect = egui::Rect::from_two_pos(drag.from, current);
+            let to = released_at.or_else(|| ui.input(|i| i.pointer.interact_pos()));
+            let window = to.and_then(|to| drag.window(to));
+            // egui の `drag_stopped_by` は待たない。左ドラッグの途中で右や中のボタンを押して離すと、
+            // 左を離しても来ない。矩形がカーソルに付いたまま残り、次のクリックも効かなくなる。
+            let ended = released_at.is_some() || !ui.input(|i| i.pointer.primary_down());
 
-            // ボタンの状態でも見る。左ドラッグの途中で右や中のボタンを押すと、egui はそれを離した
-            // 時点でドラッグを終わらせ、左を離しても `drag_stopped_by` が来ない。矩形がカーソルに
-            // 付いたまま残り、次のクリックも効かなくなる。
-            let ended = response.drag_stopped_by(egui::PointerButton::Primary)
-                || !ui.input(|i| i.pointer.primary_down());
-            if ended {
+            // グリップの上で押してドラッグしたら、矩形選択にせずにその場で掴む。
+            // 作図領域の外で押したドラッグでも始めない（egui は、すぐ外の数 px で押したものも届けてくる）。
+            // 動かして離すまでが 1 フレームに収まると、`dragged` にならない。
+            if (dragged || (ended && window.is_some()))
+                && (self.grab_grip(drag.from, drag.shift, pick_tolerance)
+                    || !response.rect.contains(drag.from))
+            {
                 self.rect_drag = None;
-                if rect.width() > DRAG_THRESHOLD_PX || rect.height() > DRAG_THRESHOLD_PX {
-                    let model_rect = Aabb::new(
-                        self.viewport.screen_to_model(rect.min),
-                        self.viewport.screen_to_model(rect.max),
-                    );
-                    self.session
-                        .handle_rect_select(model_rect, mode, drag.shift, &mut self.doc);
-                } else {
-                    // 動きが小さいならクリック扱い。ここで自分で処理する。
-                    // 後段の clicked_by() に任せると、egui がドラッグと判定していた場合に
-                    // 取りこぼす（DRAG_THRESHOLD_PX 4.0 は egui の 6.0 より小さいので、
-                    // この閾値では egui の判定を肩代わりできない）。
-                    self.place_point(current, drag.shift, pick_tolerance);
-                }
+                self.ignore_release = !ended;
                 return None;
             }
-            return Some((rect, mode));
-        }
+            if !ended {
+                return window;
+            }
 
-        // ---- ドラッグを伴わない素のクリック ----
-        if released {
-            if let Some(pos) = released_pos {
+            self.rect_drag = None;
+            if let Some((rect, mode)) = window {
+                let model_rect = Aabb::new(
+                    self.viewport.screen_to_model(rect.min),
+                    self.viewport.screen_to_model(rect.max),
+                );
+                self.session
+                    .handle_rect_select(model_rect, mode, drag.shift, &mut self.doc);
+            } else {
+                self.place_point(drag.from, drag.shift, pick_tolerance);
+            }
+        } else if released {
+            // 押して離すまでが 1 フレームに収まったクリックなど。
+            if let Some(pos) = released_at.or(released_pos) {
                 self.place_point(pos, shift, pick_tolerance);
             }
         }
 
+        let pressed = response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+        if pressed {
+            self.rect_drag = from_press;
+        }
         None
     }
 
@@ -1209,12 +1251,10 @@ impl CadApp {
         ctx.request_repaint();
     }
 
-    /// 押した位置がグリップの上なら掴んで `true`。クリックと同じ `Session::click_target` で決める。
-    fn grab_grip_at_press(&mut self, ui: &egui::Ui, shift: bool, pick_tolerance: f64) -> bool {
-        let Some(origin) = ui.input(|i| i.pointer.press_origin()) else {
-            return false;
-        };
-        let model = self.viewport.screen_to_model(origin);
+    /// `pressed`（押した位置）がグリップの上なら掴んで `true`。クリックと同じ `Session::click_target` で
+    /// 決める。
+    fn grab_grip(&mut self, pressed: egui::Pos2, shift: bool, pick_tolerance: f64) -> bool {
+        let model = self.viewport.screen_to_model(pressed);
         let target =
             self.session
                 .click_target(model, pick_tolerance, shift, &self.doc, self.hover.picker());
@@ -1250,7 +1290,7 @@ impl CadApp {
 }
 
 impl CadApp {
-    /// ステータスバーの切り替え部品（OSNAP / ORTHO / POLAR / DYN / HINT）と「実行中」。
+    /// ステータスバーの切り替え部品（OSNAP / ORTHO / POLAR / DYN / HINT）。
     ///
     /// 座標の直後に置く。幅が足りないとステータスバーは右端から切れるので、
     /// クリックで操作する部品を情報表示より先にする（Issue #38。PR #35 で ORTHO / POLAR が
@@ -1327,33 +1367,85 @@ impl CadApp {
         // HINT は動的入力のそばに出るもので、DYN がオンのときだけ効く。DYN の続きとして
         // 区切り線を挟まずに並べる（幅を節約し、DYN に付いた切り替えに見えるように）。
         self.hint_toggle(ui);
-        ui.separator();
-        // 「実行中」の欄は待機中も空のまま幅を確保する。出たり消えたりするたびに
-        // 後ろの表示が跳ねないように（PR #39）。
-        // 文字は「実行中」だけにする（もとは「コマンド実行中」）。HINT が増えても、幅 800px で
-        // レイヤと選択の表示を押し出さないため（Issue #27、ADR-0048 決定 6）。何の実行中かは
-        // 琥珀色・カーソル横のプロンプト・リボンのボタンの色で分かり、ツールチップでも補う。
-        const RUNNING: &str = "実行中";
-        let running_width = text_width(ui, RUNNING);
-        let running = self.session.has_active_tool();
-        fixed_width(ui, running_width, |ui| {
-            if running {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(RUNNING)
-                            .monospace()
-                            .color(egui::Color32::from_rgb(0xff, 0xc1, 0x07)),
-                    )
-                    .selectable(false),
-                )
-                .on_hover_text("コマンドの実行中（Esc で中断）");
-            }
-        });
         // 区切り線の幅はスタイルで決まるので、実際に描いた前後の位置から測る。
         let before = ui.cursor().min.x;
         ui.separator();
         ui.cursor().min.x - before
     }
+
+    /// ステータスバーの「実行中」と、コンポーネントの「「扉」を編集中」。「編集中」のほうがクリックされたら
+    /// `true`（編集を終える）。
+    ///
+    /// 「実行中」の欄は待機中も空のまま幅を確保する。出たり消えたりするたびに後ろの表示が
+    /// 跳ねないように（PR #39）。文字は「実行中」だけにする（もとは「コマンド実行中」）。HINT が
+    /// 増えても、幅 800px でレイヤと選択の表示を押し出さないため（Issue #27、ADR-0048 決定 6）。
+    /// 何の実行中かは琥珀色・カーソル横のプロンプト・リボンのボタンの色で分かり、ツールチップでも補う。
+    ///
+    /// 「編集中」は、編集に入ってから終えるまで出し続ける（Issue #140、ADR-0033 の追記）。レイヤ（`layer`）と
+    /// 選択を押し出してしまう幅では名前を省き、「実行中」の欄に「編集中」とだけ出す。その欄は「実行中」より
+    /// 優先する（編集中かどうかは、ほかに見分ける所が無い）。
+    fn status_modes(&self, ui: &mut egui::Ui, separator_width: f32, layer: &str) -> bool {
+        const RUNNING: &str = "実行中";
+        const RUNNING_TIP: &str = "コマンドの実行中（Esc で中断）";
+        let running = self.session.has_active_tool();
+        let running_width = text_width(ui, RUNNING);
+
+        let name = self.session.editing().map(|e| e.component(&self.doc));
+        let named = name
+            .map(|name| format!("「{}」を編集中", ellipsize(name, STATUS_NAME_MAX_CHARS)))
+            .filter(|named| {
+                // 選択の数は 3 桁ぶん見ておく。1 つ選ぶたびに出し方が変わらないように。
+                let texts = [named, layer, "選択 000"].map(|t| text_width(ui, t) + separator_width);
+                running_width + texts.iter().sum::<f32>() <= ui.available_width()
+            });
+        let editing_label = |ui: &mut egui::Ui, name: &str, text: &str, more: &str| {
+            let tip = format!(
+                "コンポーネント「{name}」を編集中\nクリックするか、{EXIT_COMMAND}（BC）で終える{more}"
+            );
+            ui.add(mode_label(text).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip)
+                .clicked()
+        };
+
+        let mut end_edit = false;
+        fixed_width(ui, running_width, |ui| match (name, &named) {
+            (Some(name), None) => {
+                let more = running.then(|| format!("\n{RUNNING_TIP}"));
+                end_edit = editing_label(ui, name, "編集中", &more.unwrap_or_default());
+            }
+            _ if running => {
+                ui.add(mode_label(RUNNING)).on_hover_text(RUNNING_TIP);
+            }
+            _ => {}
+        });
+        ui.separator();
+        if let (Some(name), Some(named)) = (name, named) {
+            end_edit = editing_label(ui, name, &named, "");
+            ui.separator();
+        }
+        end_edit
+    }
+}
+
+/// ステータスバーの「実行中」「編集中」の文字（琥珀色）。
+fn mode_label(text: &str) -> egui::Label {
+    let amber = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
+    egui::Label::new(egui::RichText::new(text).monospace().color(amber)).selectable(false)
+}
+
+/// このフレームの主ボタンの操作を、起きた順に。位置と、押したか（`false` は離した）。
+fn primary_events(ui: &egui::Ui) -> Vec<(egui::Pos2, bool)> {
+    let primary = |event: &egui::Event| match event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            ..
+        } => Some((*pos, *pressed)),
+        _ => None,
+    };
+    ui.input(|i| i.events.iter().filter_map(primary).collect())
 }
 
 /// 等幅の文字列の幅 [px]。
@@ -1439,8 +1531,8 @@ fn coord_width_for(prev: usize, cursor: Option<Point2>) -> usize {
     })
 }
 
-/// ステータスバーに出すレイヤ名の最大の文字数（省略記号を含む）。
-const LAYER_NAME_MAX_CHARS: usize = 16;
+/// ステータスバーに出す名前（レイヤ・編集中のコンポーネント）の最大の文字数（省略記号を含む）。
+const STATUS_NAME_MAX_CHARS: usize = 16;
 
 /// `max_chars` 文字を超えたら、末尾を「…」にして `max_chars` 文字に収める。
 fn ellipsize(text: &str, max_chars: usize) -> String {
@@ -1538,7 +1630,7 @@ impl CadApp {
             snapped,
             hover,
             rect_drag,
-            grip_drag,
+            ignore_release,
             // ポインタの操作の状態で、図面の ID を持たない。
             popup_was_open: _,
             popup_dismiss: _,
@@ -1572,7 +1664,7 @@ impl CadApp {
         properties_panel.invalidate();
         *rect_drag = None;
         // 前の図面のグリップを掴んだドラッグ（`document_replaced` がグリップを取り消している）。
-        *grip_drag = false;
+        *ignore_release = false;
         // 前に開いた図面の全体表示が残っていても、入れ替えた後（NEW）には掛けない。
         *fit_after_open = None;
         // 前の図面の選択・取り消しの履歴に対して開いたメニュー。
@@ -1595,15 +1687,19 @@ impl CadApp {
     /// 日本語の変換中は、図面を開く操作と新規を断る。図面が入れ替わると入力欄だけが空になり、
     /// 「変換中」が残って Enter も Esc も効かなくなる（ADR-0002）。
     fn request_file(&mut self, request: PendingAction) {
-        let replaces = match &request {
-            PendingAction::Run(action) => matches!(action, FileAction::New | FileAction::Open),
+        let leaves = match &request {
+            PendingAction::Run(action) => action.discards_document(),
             PendingAction::OpenPath(_) => true,
         };
-        if replaces && self.session.cmdline.is_composing() {
+        let quits = matches!(request, PendingAction::Run(FileAction::Quit));
+        if leaves && !quits && self.session.cmdline.is_composing() {
             self.session
                 .cmdline
                 .error("変換中です。確定するか Esc で取り消してから開いてください");
             return;
+        }
+        if leaves {
+            self.session.keep_drawn(&mut self.doc);
         }
         let outcome = match request {
             PendingAction::Run(action) => {
@@ -1672,6 +1768,14 @@ impl CadApp {
             if let Some(note) = self.recent.add(&path) {
                 self.session.cmdline.info(note);
             }
+            // 保存はコマンドを中断しないので、描きかけはファイルに入っていない。黙っていると、入ったと
+            // 思ってしまう（Issue #140）。開いたときは、コマンドがもう終わっている。
+            if self.session.has_drawn_to_keep(&self.doc) {
+                self.session.cmdline.warn(
+                    "注意: 描きかけの図形は、まだ保存に入っていません\
+                     （Enter で終えてから、もう一度保存してください）",
+                );
+            }
         }
         if let Some(old) = self.files.take_reopened() {
             self.autosave.take_over(old);
@@ -1718,7 +1822,10 @@ impl CadApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // 理由はモーダルの中に出す（裏のコマンドラインは目に入りにくい。Issue #102）。
             self.files.refuse_close();
-        } else if self.doc.is_dirty() {
+            return true;
+        }
+        self.session.keep_drawn(&mut self.doc);
+        if self.doc.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let editing = self.session.editing();
             let outcome = self.files.request(FileAction::Quit, &mut self.doc, editing);
@@ -1974,6 +2081,9 @@ impl CadApp {
                 // 選択から外れたときの案内は `Session::apply_external` が出す（レイヤパネルと共通）。
                 for cmd in commands {
                     self.session.apply_external(cmd, &mut self.doc);
+                }
+                if let Some(lost) = self.properties_panel.take_lost() {
+                    self.session.cmdline.warn(lost);
                 }
             });
         });
