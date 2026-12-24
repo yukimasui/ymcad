@@ -451,6 +451,49 @@ fn a_change_while_asking_is_asked_about_again() {
     assert_saved(&h, &path);
 }
 
+/// ほかのファイルを開けなくても、いまの図面の元のファイルに何があるかは忘れない。
+#[test]
+fn failing_to_open_another_file_does_not_forget_what_would_be_lost() {
+    let dir = TempDir::new("overwrite_open_failed");
+    let (path, broken) = (dir.join("a.dxf"), dir.join("broken.ymc"));
+    let original = write_dxf_with_texts(&path);
+    std::fs::write(&broken, "これは図面ではない").expect("書ける");
+    let (mut h, _) = edit(&path);
+    open(&mut h, &broken);
+    push(&mut h, "保存しない", 0);
+    let errors = lines_of(&h, LineKind::Error).join("\n");
+    assert!(errors.contains("読み込みに失敗しました"), "{errors}");
+    assert_back(&h);
+
+    ctrl(&mut h, egui::Key::S);
+    assert!(shows(&h, LOSES));
+    assert!(shows(&h, LOST));
+    assert_eq!(bytes(&path), original);
+}
+
+/// 上書きに失敗しても、元のファイルに何があるかは忘れない。共有フォルダにつながり直したら、また聞く。
+#[test]
+fn a_failed_save_does_not_forget_what_would_be_lost() {
+    let dir = TempDir::new("overwrite_save_failed");
+    let [folder, away] = ["案件", "つながらない"].map(|name| dir.join(name));
+    std::fs::create_dir(&folder).expect("作れる");
+    let path = folder.join("a.dxf");
+    let original = write_dxf_with_texts(&path);
+    let (mut h, _) = edit(&path);
+    ctrl(&mut h, egui::Key::S);
+    std::fs::rename(&folder, &away).expect("動かせる");
+    push(&mut h, "DXF に上書き", 0);
+    let errors = lines_of(&h, LineKind::Error).join("\n");
+    assert!(errors.contains("保存に失敗しました"), "{errors}");
+    assert_back(&h);
+
+    std::fs::rename(&away, &folder).expect("戻せる");
+    ctrl(&mut h, egui::Key::S);
+    assert!(shows(&h, LOSES));
+    assert!(shows(&h, LOST));
+    assert_eq!(bytes(&path), original);
+}
+
 /// 名前を付けて保存で選んだ名前。
 fn save_as(h: &mut Harness<'_, CadApp>, fake: &FakeDialogs, name: &Path) {
     ctrl_shift(h, egui::Key::S);
