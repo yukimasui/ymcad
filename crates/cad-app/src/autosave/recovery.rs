@@ -185,7 +185,7 @@ pub struct Recovery {
     /// 捨てるか確かめている行。
     asking: Option<Id>,
     focus: Option<Focus>,
-    /// 前のフレームでフォーカスのあった部品。
+    /// 前のフレームでフォーカスのあった、行のボタン。
     focused: Option<egui::Id>,
     /// 閉じたら開くファイル（起動の引数）。
     then: Option<PathBuf>,
@@ -267,18 +267,19 @@ impl Recovery {
                 egui::ScrollArea::vertical()
                     .max_height(ui.ctx().content_rect().height() * 0.5)
                     .show(ui, |ui| {
-                        let mut rects = Vec::new();
+                        let mut focused = None;
                         for (index, row) in self.rows.iter().enumerate() {
                             ui.separator();
                             let asking = self.asking == Some(row.id);
                             // 確かめる前と後の「捨てる」を別のボタンにする。
                             let shown = ui.push_id((row.id.to_string(), asking), |ui| {
-                                let pressed = show_row(ui, index, row, asking, &mut focus);
-                                press = pressed.or(press);
+                                show_row(ui, index, row, asking, &mut focus)
                             });
-                            rects.push(shown.response.rect);
+                            let (pressed, button) = shown.inner;
+                            press = pressed.or(press);
+                            focused = button.map(|b| (b, shown.response.rect)).or(focused);
                         }
-                        self.reveal_focused(ui, &rects);
+                        self.reveal_focused(ui, focused);
                     });
                 ui.separator();
                 let later = ui
@@ -297,21 +298,17 @@ impl Recovery {
     /// キーで別の行のボタンへ移ったら、その行が見えるように一覧を送る。
     ///
     /// 見えない行のボタンに Enter が効くと、どの図面を開くのか分からない。上にある名前から見せる。
-    /// `rects` は行の範囲。
-    fn reveal_focused(&mut self, ui: &egui::Ui, rects: &[egui::Rect]) {
+    /// `focused` は、フォーカスのある行のボタン（[`show_row`]）と、その行の範囲。
+    fn reveal_focused(&mut self, ui: &egui::Ui, focused: Option<(egui::Response, egui::Rect)>) {
         // `Response::gained_focus` は、矢印キーで移ったときには立たない（egui 0.36）。
-        let focused = ui.memory(|m| m.focused());
-        if std::mem::replace(&mut self.focused, focused) == focused {
+        let id = focused.as_ref().map(|(button, _)| button.id);
+        if std::mem::replace(&mut self.focused, id) == id {
             return;
         }
-        let Some(button) = focused.and_then(|id| ui.ctx().read_response(id)) else {
-            return;
-        };
-        let row = rects.iter().find(|r| r.contains(button.rect.center()));
-        if let Some(row) = row {
+        if let Some((button, row)) = focused {
             // 1 行が入りきらないほど低い窓では、押すボタンのほうを見せる。
             let fits = row.height() < ui.clip_rect().height();
-            ui.scroll_to_rect(if fits { *row } else { button.rect }, None);
+            ui.scroll_to_rect(if fits { row } else { button.rect }, None);
         }
     }
 
@@ -425,14 +422,18 @@ fn look_up(
 }
 
 /// 1 行を描く。`focus` は、置く相手がこの行にあれば取り出す。
+///
+/// 返すのは、押されたボタンの仕事と、この行のボタンにフォーカスがあればそのボタン。
+/// 場所からは見分けられない（一覧の外に隠れた行は、「あとで」と同じ場所に重なる）。
 fn show_row(
     ui: &mut egui::Ui,
     index: usize,
     row: &Row,
     asking: bool,
     focus: &mut Option<Focus>,
-) -> Option<Press> {
+) -> (Option<Press>, Option<egui::Response>) {
     let mut press = None;
+    let mut focused = None;
     let mut button = |ui: &mut egui::Ui, text: &str, on: Press, focuses: &[Focus]| {
         let button = ui.button(text);
         if focus.is_some_and(|f| focuses.contains(&f)) {
@@ -441,6 +442,9 @@ fn show_row(
         }
         if button.clicked() {
             press = Some(on);
+        }
+        if button.has_focus() {
+            focused = Some(button);
         }
     };
 
@@ -469,7 +473,7 @@ fn show_row(
         ui.colored_label(ui.visuals().error_fg_color, problem);
     }
     if row.gone {
-        return None;
+        return (None, None);
     }
     ui.horizontal(|ui| {
         if asking {
@@ -493,7 +497,7 @@ fn show_row(
             );
         }
     });
-    press
+    (press, focused)
 }
 
 #[cfg(test)]

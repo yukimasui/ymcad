@@ -80,6 +80,23 @@ impl Pc {
         self.kill(pid, h);
     }
 
+    /// `0.ymc`・`1.ymc`… を開いた `count` 個の ymcad が落ちた、という状態を作る。
+    fn crash_many(&self, count: u32) {
+        let source = self.dir.join("0.ymc");
+        write_drawing(&source, 1);
+        self.crash(100, Some(&source));
+        let file = |pid: u32, extension: &str| {
+            let name = format!("autosave/{pid}-7-1.{extension}");
+            self.dir.join(&name)
+        };
+        let info = std::fs::read_to_string(file(100, "info")).expect("ある");
+        for n in 1..count {
+            std::fs::copy(file(100, "ymc"), file(100 + n, "ymc")).expect("写せる");
+            let info = info.replace("/0.ymc", &format!("/{n}.ymc"));
+            std::fs::write(file(100 + n, "info"), info).expect("書ける");
+        }
+    }
+
     /// 自動保存のファイルの名前（`.ymc` だけ）。
     fn drawings(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.dir.join("autosave"))
@@ -552,16 +569,7 @@ fn only_the_chosen_one_is_opened() {
 #[test]
 fn moving_by_keys_brings_the_row_into_view() {
     let pc = Pc::new();
-    let source = pc.dir.join("0.ymc");
-    write_drawing(&source, 1);
-    pc.crash(100, Some(&source));
-    let file = |pid: u32, extension: &str| pc.dir.join(&format!("autosave/{pid}-7-1.{extension}"));
-    let info = std::fs::read_to_string(file(100, "info")).expect("ある");
-    for n in 1..6 {
-        std::fs::copy(file(100, "ymc"), file(100 + n, "ymc")).expect("写せる");
-        let info = info.replace("/0.ymc", &format!("/{n}.ymc"));
-        std::fs::write(file(100 + n, "info"), info).expect("書ける");
-    }
+    pc.crash_many(6);
     let mut h = pc.start(200, None);
     assert_eq!(count(&h, "開く"), 6);
 
@@ -571,7 +579,8 @@ fn moving_by_keys_brings_the_row_into_view() {
     for keys in [
         [(egui::Key::Tab, plain); 11].as_slice(),
         &[(egui::Key::Tab, egui::Modifiers::SHIFT); 11],
-        &[down, down, down, down, down, up, up, up, up, up],
+        // 隠れている行の手前で「あとで」を通る（egui は、画面の上で近いほうへ移る）。
+        &[down, down, down, down, down, down, down, up, up, up, up, up],
     ] {
         let mut reached = BTreeSet::new();
         for (k, modifiers) in keys {
@@ -601,6 +610,27 @@ fn moving_by_keys_brings_the_row_into_view() {
         }
         assert!(reached.len() > 4, "前提: 隠れていた行へも移る: {reached:?}");
     }
+}
+
+/// 「あとで」へ移っても、一覧は動かない（その下に隠れている行を、選んだ行と取り違えない）。
+#[test]
+fn moving_to_later_does_not_scroll_the_list() {
+    let pc = Pc::new();
+    pc.crash_many(9);
+    let mut h = pc.start(200, None);
+    settle(&mut h); // 長い一覧は、窓の大きさが決まるまで少しかかる
+    let first = |h: &Harness<'_, CadApp>| h.get_all_by_label("開く").next().expect("ある").rect();
+    let before = first(&h);
+    frame(&mut h, key_with(egui::Key::Tab, egui::Modifiers::SHIFT));
+    settle(&mut h);
+    let later = h.get_by_label("あとで (Esc)");
+    assert!(later.is_focused(), "前提: 最初の「開く」の前は「あとで」");
+    let mut hidden = h.get_all_by_label("開く").map(|b| b.rect());
+    assert!(
+        hidden.any(|r| r.top() > later.rect().top()),
+        "前提: 下に隠れている行がある"
+    );
+    assert_eq!(first(&h), before);
 }
 
 /// 元のファイルが変わっていたら、開く前にも開いた後にも伝える。開いてまた落ちても、まだ伝える。
