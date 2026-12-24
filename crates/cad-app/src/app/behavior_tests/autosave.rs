@@ -2,6 +2,7 @@
 //!
 //! 本物のプロセスは落とせないので、作り物の `/proc` で「動いている・終わった」を作る。
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use cad_core::command::{AddLayer, DeleteEntities, InsertInstance, SetCurrentLayer};
@@ -14,7 +15,7 @@ use egui_kittest::Harness;
 
 use super::file_dialog::{ctrl, draw_a_line, lines_of, request_close, write_drawing};
 use super::redo_ids::{enter_edit, with_bound_component};
-use super::{app, click, frame, lines, press, settle, type_text, CadApp, P1, P2};
+use super::{app, click, frame, key_with, lines, press, settle, type_text, CadApp, P1, P2};
 use crate::app::Storage;
 use crate::autosave::FakeProc;
 use crate::cmdline::LineKind;
@@ -497,6 +498,62 @@ fn only_the_chosen_one_is_opened() {
     assert!(!shows(&h, "a.ymc"), "300 が開いている");
 }
 
+/// 窓に入りきらないほど残っていても、キーで移った先の図面が名前から見える
+/// （見えない行に Enter を効かせない）。
+#[test]
+fn moving_by_keys_brings_the_row_into_view() {
+    let pc = Pc::new();
+    let source = pc.dir.join("0.ymc");
+    write_drawing(&source, 1);
+    pc.crash(100, Some(&source));
+    let file = |pid: u32, extension: &str| pc.dir.join(&format!("autosave/{pid}-7-1.{extension}"));
+    let info = std::fs::read_to_string(file(100, "info")).expect("ある");
+    for n in 1..6 {
+        std::fs::copy(file(100, "ymc"), file(100 + n, "ymc")).expect("写せる");
+        let info = info.replace("/0.ymc", &format!("/{n}.ymc"));
+        std::fs::write(file(100 + n, "info"), info).expect("書ける");
+    }
+    let mut h = pc.start(200, None);
+    assert_eq!(count(&h, "開く"), 6);
+
+    let plain = egui::Modifiers::NONE;
+    let down = (egui::Key::ArrowDown, plain);
+    let up = (egui::Key::ArrowUp, plain);
+    for keys in [
+        [(egui::Key::Tab, plain); 11].as_slice(),
+        &[(egui::Key::Tab, egui::Modifiers::SHIFT); 11],
+        &[down, down, down, down, down, up, up, up, up, up],
+    ] {
+        let mut reached = BTreeSet::new();
+        for (k, modifiers) in keys {
+            frame(&mut h, key_with(*k, *modifiers));
+            settle(&mut h);
+            let mut buttons = h
+                .get_all_by_label("開く")
+                .chain(h.get_all_by_label("捨てる"));
+            let Some(button) = buttons.find(|b| b.is_focused()) else {
+                assert!(h.get_by_label("あとで (Esc)").is_focused());
+                continue;
+            };
+            let name = h
+                .get_all_by_label_contains(".ymc")
+                .filter(|n| n.rect().top() < button.rect().top())
+                .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .expect("ボタンの上にある");
+            // 一覧の見えている範囲。
+            let above = h.get_by_label_contains("開けるのは 1 つずつです").rect();
+            let below = h.get_by_label("あとで (Esc)").rect();
+            assert!(
+                above.bottom() < name.rect().top() && button.rect().bottom() < below.top(),
+                "{k:?} {modifiers:?}: {:?}",
+                button.rect()
+            );
+            reached.extend(name.accesskit_node().value());
+        }
+        assert!(reached.len() > 4, "前提: 隠れていた行へも移る: {reached:?}");
+    }
+}
+
 /// 元のファイルが変わっていたら、開く前にも開いた後にも伝える。開いてまた落ちても、まだ伝える。
 #[test]
 fn a_changed_or_missing_source_is_pointed_out() {
@@ -557,6 +614,7 @@ fn one_from_another_machine_is_copied_not_taken() {
     wait(&mut there);
 
     let mut h = pc.start(200, None);
+    assert!(shows(&h, "再起動する前の環境で自動保存されたもの"));
     assert!(shows(&h, "そちらで開いたままかもしれません"));
     push(&mut h, "開く", 0);
     assert_eq!(lines(&h).len(), 1);

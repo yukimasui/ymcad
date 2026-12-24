@@ -92,8 +92,10 @@ impl Row {
             warnings
                 .push("元のファイルがどれだったか分かりません（開くと、名前の無い図面になります）");
         } else if !ended {
+            // コンテナの作り直しや WSL の再起動でも、同じパソコンのものがこうなる。
             warnings.push(
-                "別のパソコンで自動保存されたもののようです。そちらで開いたままかもしれません",
+                "別のパソコンか、再起動する前の環境で自動保存されたもののようです。\
+                 別のパソコンなら、そちらで開いたままかもしれません",
             );
         }
         let (source, base, component) = info.map_or((None, None, None), |i| {
@@ -182,6 +184,8 @@ pub struct Recovery {
     /// 捨てるか確かめている行。
     asking: Option<Id>,
     focus: Option<Focus>,
+    /// 前のフレームでフォーカスのあった部品。
+    focused: Option<egui::Id>,
     /// 閉じたら開くファイル（起動の引数）。
     then: Option<PathBuf>,
 }
@@ -215,6 +219,7 @@ impl Recovery {
             rows,
             asking: None,
             focus: Some(Focus::First),
+            focused: None,
             then: None,
         })
     }
@@ -261,15 +266,18 @@ impl Recovery {
                 egui::ScrollArea::vertical()
                     .max_height(ui.ctx().content_rect().height() * 0.5)
                     .show(ui, |ui| {
+                        let mut rects = Vec::new();
                         for (index, row) in self.rows.iter().enumerate() {
                             ui.separator();
                             let asking = self.asking == Some(row.id);
                             // 確かめる前と後の「捨てる」を別のボタンにする。
-                            ui.push_id((row.id.to_string(), asking), |ui| {
+                            let shown = ui.push_id((row.id.to_string(), asking), |ui| {
                                 let pressed = show_row(ui, index, row, asking, &mut focus);
                                 press = pressed.or(press);
                             });
+                            rects.push(shown.response.rect);
                         }
+                        self.reveal_focused(ui, &rects);
                     });
                 ui.separator();
                 let later = ui
@@ -283,6 +291,27 @@ impl Recovery {
                 }
             });
         press
+    }
+
+    /// キーで別の行のボタンへ移ったら、その行が見えるように一覧を送る。
+    ///
+    /// 見えない行のボタンに Enter が効くと、どの図面を開くのか分からない。上にある名前から見せる。
+    /// `rects` は行の範囲。
+    fn reveal_focused(&mut self, ui: &egui::Ui, rects: &[egui::Rect]) {
+        // `Response::gained_focus` は、矢印キーで移ったときには立たない（egui 0.36）。
+        let focused = ui.memory(|m| m.focused());
+        if std::mem::replace(&mut self.focused, focused) == focused {
+            return;
+        }
+        let Some(button) = focused.and_then(|id| ui.ctx().read_response(id)) else {
+            return;
+        };
+        let row = rects.iter().find(|r| r.contains(button.rect.center()));
+        if let Some(row) = row {
+            // 1 行が入りきらないほど低い窓では、押すボタンのほうを見せる。
+            let fits = row.height() < ui.clip_rect().height();
+            ui.scroll_to_rect(if fits { *row } else { button.rect }, None);
+        }
     }
 
     /// 押されたボタンの仕事をする。窓を閉じるなら結果を返す。
