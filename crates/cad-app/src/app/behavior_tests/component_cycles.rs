@@ -324,7 +324,7 @@ fn a_file_broken_by_an_older_version_opens_with_a_warning() {
         .map(|l| l.text.as_str())
         .collect();
     assert!(
-        matches!(warnings[..], [w] if w.contains("「枠」") && w.contains("2 件外しました")),
+        matches!(warnings[..], [w] if w.contains("輪を作っていた「枠」「扉」の配置を 2 件外しました")),
         "{warnings:?}"
     );
 }

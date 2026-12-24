@@ -54,23 +54,27 @@ fn break_cycles(definitions: &mut [DefinitionRecord]) -> Option<String> {
         })
         .collect();
     let mut closing: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (def, (at, _)) in closing_references(&references) {
+    let mut targets = BTreeSet::new();
+    for (def, (at, target)) in closing_references(&references) {
         closing.entry(def).or_default().insert(at);
+        targets.insert(target);
     }
     if closing.is_empty() {
         return None;
     }
 
-    let mut names = Vec::new();
     for (def, gone) in &closing {
         remove_contents(&mut definitions[*def], gone);
-        names.push(definitions[*def].name.as_str().to_owned());
     }
     let count: usize = closing.values().map(BTreeSet::len).sum();
+    let name = |def: &usize| definitions[*def].name.as_str();
+    let holders: Vec<&str> = closing.keys().map(name).collect();
+    let removed: Vec<&str> = targets.iter().map(name).collect();
     Some(format!(
-        "コンポーネント{}の中身が自分自身へ戻る入れ子になっていたので、輪を作っていた配置を {count} 件外しました。\
-         形を確かめてから保存し直してください",
-        quoted_names(&names)
+        "コンポーネント{}の中身が自分自身へ戻る入れ子になっていたので、\
+         輪を作っていた{}の配置を {count} 件外しました。形を確かめてから保存し直してください",
+        quoted_names(&holders),
+        quoted_names(&removed)
     ))
 }
 
