@@ -946,6 +946,11 @@ impl CommandLine {
             return hint::for_command(self.suggestions.items.get(index)?.name);
         }
         let (stage, assists) = self.hint.stage?;
+        // 入力欄に文字があれば、Ctrl+Z は入力欄のもの（1 手戻らない。`consume_keys`）。
+        let stage = actions::Stage {
+            can_step_back: stage.can_step_back && self.input.is_empty(),
+            ..stage
+        };
         let buffer = dimension::classify(&self.input);
         let dim = self.dim_hint(fields);
         // 寸法入力のキーを扱う段階での数値の打ちかけ（`-` だけ）。値にならないので「打った」に数えない。

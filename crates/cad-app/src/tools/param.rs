@@ -285,7 +285,7 @@ pub(crate) fn slot_input_name(slot: Slot) -> String {
 // ---------------------------------------------------------------------------
 
 /// 定義にパラメータを宣言する（同名があれば置き換える）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ParamTool {
     state: ParamState,
 }
@@ -423,7 +423,7 @@ impl ParamTool {
 // ---------------------------------------------------------------------------
 
 /// 定義の中の座標に式を束縛する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct BindTool {
     state: BindState,
 }
@@ -767,7 +767,7 @@ impl BindTool {
 // ---------------------------------------------------------------------------
 
 /// インスタンスのパラメータを上書きする（`R` でリセット）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ParamSetTool {
     state: PsetState,
 }

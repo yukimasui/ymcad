@@ -855,7 +855,7 @@ mod tests {
     // ---- 基準点（Session::tracking_base） ----
 
     /// 直前の点を持つが、図形の指定を待つこともあるツール（いまは該当するツールが無いので試験用）。
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     struct PickTool {
         wants_entity: bool,
     }

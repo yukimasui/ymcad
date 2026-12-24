@@ -28,7 +28,7 @@ use cad_core::{Entity, Geometry};
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
 /// 選択からコンポーネント定義を作り、その場でインスタンスに置き換える。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ComponentTool {
     state: State,
 }
@@ -197,7 +197,7 @@ impl cad_core::Command for InsertNewlyDefined {
 // ---------------------------------------------------------------------------
 
 /// コンポーネントを配置する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct InsertTool {
     state: InsertState,
 }
@@ -390,7 +390,7 @@ impl InsertTool {
 /// インプレース編集（定義に入って編集する）は段階 3。ここでは
 /// **「新しい中身を選んで差し替える」**という最小の形を先に用意する。
 /// これだけで「定義を編集すると全インスタンスが追従する」を UI から試せる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RedefineTool {
     state: RedefineState,
 }
@@ -491,7 +491,7 @@ impl RedefineTool {
 ///
 /// 編集そのものは既存のツールで行い、終わったら `ENDCOMP` で書き戻す。
 /// **モーダルにしない**（周りの図形が見えたまま、いつものコマンドが使える）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct EditComponentTool;
 
 impl Tool for EditComponentTool {

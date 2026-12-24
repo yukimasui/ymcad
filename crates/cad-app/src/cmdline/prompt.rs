@@ -252,10 +252,10 @@ mod tests {
 
     #[test]
     fn line_next_point_with_close_and_enter() {
-        let p = parse("線分の次の点を指定 [閉じる(C)] <Enter で終了>:");
+        let p = parse("線分の次の点を指定 [閉じる(C)/元に戻す(U)] <Enter で終了>:");
         assert_eq!(p.head, "線分の次の点を指定");
         assert_eq!(p.ask, Ask::Point);
-        assert_eq!(p.options, vec![opt("C", "閉じる")]);
+        assert_eq!(p.options, vec![opt("C", "閉じる"), opt("U", "元に戻す")]);
         assert_eq!(p.keys, vec![key("Enter", "終了")]);
         assert_eq!(p.default, None);
         assert!(p.notes.is_empty());
