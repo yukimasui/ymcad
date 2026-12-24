@@ -253,7 +253,7 @@ fn cut_short(text: &str) -> Option<usize> {
         match p.value {
             _ if p.code != 0 => {}
             "EOF" => return None,
-            "ENDSEC" | "ENDTAB" | "ENDBLK" | "SEQEND" => complete = end,
+            "SEQEND" => complete = end,
             "VERTEX" => {}
             name if is_last && ["VERTEX", "SEQEND"].iter().any(|v| v.starts_with(name)) => {}
             _ => complete = at,

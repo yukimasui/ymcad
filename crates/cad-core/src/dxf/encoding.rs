@@ -534,11 +534,13 @@ mod tests {
     /// 指定が無い・知らないときの推測。どちらで読んだかと、化けたかもしれないことを伝える。
     #[test]
     fn undeclared_text_is_guessed_with_a_warning() {
-        let cases: [(&[u8], &str); 14] = [
+        let cases: [(&[u8], &str); 15] = [
             // 日本語。
             (b"\x95\xC7", "壁"),
             (b"\x8E\xC0\x90\xFC", "実線"),
             (b"\xBA\xDD\xB8\xD8\xB0\xC4", "ｺﾝｸﾘｰﾄ"),
+            // 半角カナのところは UTF-8 としても正しい。
+            (b"\xDA\xB2\xD4\xB0\xDA\xB2\xD4\xB0\x95\xC7", "ﾚｲﾔｰﾚｲﾔｰ壁"),
             // 長さの上限で切られて、最後の 1 文字だけ壊れた名前（決め手の字がじゅうぶんある）。
             (
                 b"\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x95",
@@ -578,11 +580,13 @@ mod tests {
         assert_eq!(name, "高さ");
         assert!(warnings[0].contains("ANSI_1252"), "{warnings:?}");
 
-        // 2 バイトの文字コードで少し壊れているだけなら、指定のまま読む。
-        let (name, encoding, warnings) = read(&dxf(Some("ANSI_950"), b"\xB9\xCF\x88\x62\xC8\x7E"));
-        assert_eq!((name.as_str(), encoding), ("圖�88b�C8~", PAGES[3].0));
+        // 2 バイトの文字コードで少し壊れているだけなら、指定のまま読む（中国語・韓国語の字は、
+        // シフト JIS としては半角カナの並びに見える）。
+        let walls = [b"\xC7\xBD".repeat(6), b"\x88".to_vec()].concat();
+        let (name, encoding, warnings) = read(&dxf(Some("ANSI_936"), &walls));
+        assert_eq!((name.as_str(), encoding), ("墙墙墙墙墙墙�88", PAGES[1].0));
         assert_eq!(warnings.len(), 1, "推測の警告は出さない: {warnings:?}");
-        assert!(warnings[0].contains("2 個"), "{warnings:?}");
+        assert!(warnings[0].contains("1 個"), "{warnings:?}");
     }
 
     /// 読めない字だけが違う 2 つの名前は、違う名前のまま残る（別のレイヤが 1 つにまとまらない）。
@@ -607,9 +611,11 @@ mod tests {
         assert_eq!((name.as_str(), encoding), ("�E5A3", "UTF-8"));
     }
 
-    /// 2 バイト文字の 1 バイト目で行が終わっていても、改行を食べない。
+    /// 2 バイト文字の 1 バイト目だけが残っていても、後ろの ASCII の文字と改行を食べない。
     #[test]
-    fn a_lone_lead_byte_does_not_swallow_the_line_end() {
+    fn a_lone_lead_byte_does_not_swallow_what_follows() {
+        let (name, _, _) = read(&dxf(Some("ANSI_932"), b"\x82@\x95\xC7"));
+        assert_eq!(name, "�82@壁");
         for declared in ["ANSI_932", "ANSI_936", "ANSI_949", "ANSI_950"] {
             let bytes = [&dxf(Some(declared), b"\x88")[..], b"  0\r\nEOF\r\n"].concat();
             let text = decode(&bytes).text.into_owned();

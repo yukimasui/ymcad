@@ -259,14 +259,24 @@ fn guessing_the_encoding_is_reported() {
     assert!(report.warnings[0].contains("シフト JIS（cp932）として読み込みました"));
 }
 
-/// `\U+XXXX` で書いた名前は、その文字で書いた名前と同じレイヤ・ブロックを指す。
+/// `\U+XXXX` で書いた名前は、その文字で書いた名前と同じレイヤ・ブロックを指す。名前を書く所
+/// （定義する所と使う所）のどれか 1 つだけが、この書き方でも同じ。
 #[test]
 fn escaped_names_match_plain_names() {
-    let escaped = utf8()
-        .replacen("壁", "\\U+58C1", 1)
-        .replacen("ドア", "\\U+30C9\\U+30a2", 1);
-    let (report, _) = open(escaped.as_bytes());
-    assert_eq!(contents(&report.document), contents(&expected().document));
+    let plain = utf8();
+    let expected = contents(&expected().document);
+    for (name, escaped) in [
+        ("壁", "\\U+58C1"),
+        ("ソファ", "\\U+30bd\\U+30D5\\U+30A1"),
+        ("ドア", "\\U+30C9\\U+30a2"),
+    ] {
+        for (at, _) in plain.match_indices(name) {
+            let mut text = plain.clone();
+            text.replace_range(at..at + name.len(), escaped);
+            let (report, _) = open(text.as_bytes());
+            assert_eq!(contents(&report.document), expected, "{name} {at}");
+        }
+    }
 }
 
 /// 読めない字だけが違う 2 つのレイヤを、1 つにまとめない。
@@ -455,16 +465,36 @@ fn a_file_cut_anywhere_gives_only_whole_shapes() {
     }
 }
 
+/// 図形は、次の見出しまで（ポリラインは `SEQEND` まで）書かれていれば読む。
+#[test]
+fn a_shape_is_read_once_its_end_is_written() {
+    let text = utf8();
+    for (last, count) in [
+        ("SEQEND", 4),
+        ("TEXT", 4),
+        ("LWPOLYLINE", 4),
+        ("INSERT", 5),
+        ("ENDSEC", 7),
+    ] {
+        let end = text.rfind(&format!("{last}\r\n")).unwrap() + last.len();
+        let (report, _) = open(&text.as_bytes()[..end]);
+        assert_eq!(report.document.entities().len(), count, "{last}");
+    }
+}
+
 /// 終わりの印が無いだけなら全部読み、読めた数を警告の先頭で伝える。
 #[test]
 fn a_file_without_eof_opens_with_a_warning() {
     let text = utf8().replace("  0\r\nEOF\r\n", "");
-    let (report, _) = open(text.as_bytes());
-    assert_eq!(contents(&report.document), contents(&expected().document));
-    assert_eq!(
-        report.warnings[0],
-        "ファイルが途中で終わっています（終わりの印の EOF がありません）。読めた図形は 7 個です"
-    );
+    for end in ["", "\u{1a}", "\r\n\r\n", "\0\0\0"] {
+        let (report, _) = open(format!("{text}{end}").as_bytes());
+        assert_eq!(contents(&report.document), contents(&expected().document));
+        assert_eq!(
+            report.warnings[0],
+            "ファイルが途中で終わっています（終わりの印の EOF がありません）。読めた図形は 7 個です",
+            "{end:?}"
+        );
+    }
 }
 
 /// 図形まで届かずに切れているものは、空の図面を開かずエラーにする。バイナリ形式に行は無いので、
