@@ -8,7 +8,7 @@ use cad_core::Document;
 use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::drafting::{self, Drafting};
-use crate::file_ops::{self, FileOps, FileOutcome};
+use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
@@ -60,6 +60,36 @@ const PICK_RADIUS_PX: f32 = 6.0;
 const DRAG_THRESHOLD_PX: f32 = 4.0;
 /// 動的入力がオフで効いていない間の、ステータスバーの `HINT` の ON の色の濃さ（Issue #27）。
 const HINT_DORMANT_OPACITY: f32 = 0.45;
+
+/// 開いた後、作図領域の大きさの変化に全体表示を追わせる時間 [秒]。
+const FIT_SETTLE_SECONDS: f64 = 1.0;
+/// 最大化を頼んでから、効くのを待つ時間の上限 [秒]（対応しないウィンドウマネージャがある）。
+const MAXIMIZE_WAIT_SECONDS: f64 = 3.0;
+
+/// 開いた図面の全体表示の状態。
+#[derive(Clone, Copy, Debug, Default)]
+struct FitAfterOpen {
+    /// 最後に合わせたときの作図領域の大きさ。
+    size: Option<egui::Vec2>,
+    /// 時間を数え始めた時刻 [秒]。
+    since: Option<f64>,
+}
+
+/// 起動時の最大化の要求。
+///
+/// eframe はウィンドウを隠して作るので、作る時点の最大化の指定は X11 では捨てられる。
+/// 最初のフレームを描いた後に、もう一度頼む。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Maximize {
+    /// 最初のフレームがまだ。
+    FirstFrame,
+    /// 次のフレームで頼む。
+    Request,
+    /// 頼んだ。効くのを待っている。
+    Waiting { since: f64 },
+    /// 済んだ（または頼んでいない）。
+    Done,
+}
 
 /// ファイルを掴んでいる間の案内。
 const DROP_HINT: &str = "ここに落とすと開きます";
@@ -199,6 +229,10 @@ pub struct CadApp {
     hover: Hover,
     /// 矩形選択のドラッグ中の状態。
     rect_drag: Option<RectDrag>,
+    /// このフレームの頭で、何かの一覧（ポップアップ）が開いていたか。
+    popup_was_open: bool,
+    /// いま押されている主ボタンは、一覧を閉じるのに使った。離すまで作図領域には渡さない。
+    popup_dismiss: bool,
     /// グリップの上で押してドラッグし、掴んだまま離すのを待っているか（Issue #30 ユーザー判断 2）。
     ///
     /// ドラッグを始めた時点で掴み、離したときのボタンの解放は確定のクリックにしない
@@ -212,10 +246,10 @@ pub struct CadApp {
     draw_timer: DrawTimer,
     /// 起動直後に一度だけ図面範囲へフィットさせるためのフラグ。
     initialized: bool,
-    /// ファイルを開いたので全体表示にする（Issue #113）。残りのキャンバスの描画回数。
-    ///
-    /// 開いたフレームは、履歴が伸びた分の画面下の高さがまだ前の値なので、1 フレーム待つ。
-    fit_after_open: Option<u8>,
+    /// ファイルを開いたので全体表示にしている最中（Issue #113）。
+    fit_after_open: Option<FitAfterOpen>,
+    /// 起動時にウィンドウを最大化する要求の進み具合。
+    maximize: Maximize,
     /// ステータスバーの座標の欄の文字数。一度広がったら縮めない（[`coord_width_for`]）。
     coord_width: usize,
 }
@@ -245,11 +279,14 @@ impl CadApp {
             hover: Hover::new(),
             rect_drag: None,
             grip_drag: false,
+            popup_was_open: false,
+            popup_dismiss: false,
             cursor_model: None,
             font_status,
             draw_timer: DrawTimer::new(),
             initialized: false,
             fit_after_open: None,
+            maximize: Maximize::Done,
             coord_width: COORD_MIN_WIDTH,
         }
     }
@@ -296,6 +333,11 @@ impl CadApp {
             size: egui::vec2(s.window_width, s.window_height),
             maximized: s.maximized,
         };
+        self.maximize = if s.maximized {
+            Maximize::FirstFrame
+        } else {
+            Maximize::Done
+        };
     }
 
     fn current_settings(&self) -> Settings {
@@ -315,6 +357,24 @@ impl CadApp {
         }
     }
 
+    /// 起動時の最大化を、最初のフレームの後に 1 回だけ頼み、効くのを待つ。
+    fn request_maximize(&mut self, ctx: &egui::Context, maximized: bool, now: f64) {
+        self.maximize = match self.maximize {
+            Maximize::FirstFrame => Maximize::Request,
+            Maximize::Request => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                Maximize::Waiting { since: now }
+            }
+            Maximize::Waiting { since } if maximized || now - since >= MAXIMIZE_WAIT_SECONDS => {
+                Maximize::Done
+            }
+            other => other,
+        };
+        if self.maximize != Maximize::Done {
+            ctx.request_repaint();
+        }
+    }
+
     /// ウィンドウの状態を覚え、変わった設定が落ち着いていたら書く。
     fn remember_settings(&mut self, ctx: &egui::Context) {
         let (maximized, resizable, now) = ctx.input(|i| {
@@ -323,7 +383,12 @@ impl CadApp {
             let hidden = v.fullscreen.unwrap_or(false) || v.minimized.unwrap_or(false);
             (maximized, !maximized && !hidden, i.time)
         });
-        self.window.maximized = maximized;
+        self.request_maximize(ctx, maximized, now);
+        // 最大化を待っている間の状態で、覚えている値を上書きしない。
+        let resizable = resizable && self.maximize == Maximize::Done;
+        if self.maximize == Maximize::Done {
+            self.window.maximized = maximized;
+        }
         // 最大化中の大きさは覚えない（最大化を解いたときに戻る大きさを残す）。
         if resizable {
             // Wayland では `inner_rect` が取れないので、描画の範囲から測る。
@@ -648,10 +713,7 @@ impl CadApp {
                 UiAction::ToggleLayerPanel => self.layer_panel.toggle(),
                 UiAction::ToggleComponentPanel => self.component_panel.toggle(),
                 UiAction::TogglePropertiesPanel => self.properties_panel.toggle(),
-                UiAction::File(a) => {
-                    let outcome = self.files.request(a, &mut self.doc);
-                    self.report_file_outcome(outcome);
-                }
+                UiAction::File(a) => self.request_file(PendingAction::Run(a)),
             }
         }
     }
@@ -667,7 +729,7 @@ impl CadApp {
             self.viewport.zoom_to_fit(b, FIT_MARGIN);
             self.initialized = true;
         }
-        self.fit_opened_drawing(ui.ctx(), response.rect);
+        self.fit_opened_drawing(ui, response.rect);
 
         for action in input::collect_view_actions(&response, ui, &self.viewport) {
             self.apply_view_action(action);
@@ -727,7 +789,11 @@ impl CadApp {
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
 
-        let active_drag = self.handle_pointer(&response, ui);
+        let active_drag = if self.press_dismisses_popup(&response, ui) {
+            None
+        } else {
+            self.handle_pointer(&response, ui)
+        };
 
         // ---- 描画 ----
         // ホバーの強調と結果プレビューの計算も描画時間に入れる（Issue #34。1 万図形で重くならないかを見る）。
@@ -827,21 +893,73 @@ impl CadApp {
     }
 
     /// 開いた図面の全体表示。空の図面では視点を変えない。
-    fn fit_opened_drawing(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
-        match self.fit_after_open {
-            Some(0) if canvas.width() > 0.0 => {
-                self.fit_after_open = None;
-                let bounds = self.doc.bbox();
-                if !bounds.is_empty() {
-                    self.viewport.zoom_to_fit(bounds, FIT_MARGIN);
-                }
-            }
-            Some(wait) => {
-                self.fit_after_open = Some(wait.saturating_sub(1));
-                ctx.request_repaint();
-            }
-            None => {}
+    ///
+    /// 開いた直後は作図領域の大きさがまだ動く（開いた案内で画面下が伸びる、起動時の最大化が
+    /// 後から効く）。大きさが変わるたびに合わせ直し、[`FIT_SETTLE_SECONDS`] たつか、利用者が
+    /// 何か操作したら終わる。
+    fn fit_opened_drawing(&mut self, ui: &egui::Ui, canvas: egui::Rect) {
+        let Some(mut fit) = self.fit_after_open.take() else {
+            return;
+        };
+        let (now, acted) = ui.input(|i| {
+            let acted = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Ime(_)
+                        | egui::Event::PointerButton { pressed: true, .. }
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Zoom(_)
+                )
+            });
+            (i.time, acted)
+        });
+        // 開いたフレームの入力（確認の Enter など）は、開くための操作なので数えない。
+        if fit.size.is_some() && acted {
+            return;
         }
+        if fit.size != Some(canvas.size()) && canvas.width() > 0.0 && canvas.height() > 0.0 {
+            let bounds = self.doc.bbox();
+            if !bounds.is_empty() {
+                self.viewport.zoom_to_fit(bounds, FIT_MARGIN);
+            }
+            fit.size = Some(canvas.size());
+        }
+        // 最大化を待っている間は、時間を数え始めない。
+        if self.maximize == Maximize::Done {
+            let since = *fit.since.get_or_insert(now);
+            if now - since >= FIT_SETTLE_SECONDS {
+                return;
+            }
+        }
+        self.fit_after_open = Some(fit);
+        ui.ctx().request_repaint();
+    }
+
+    /// このフレームの主ボタンの操作を、開いている一覧を閉じるのに使うか。
+    ///
+    /// egui の `Popup` は外側のクリックを下の部品へも通すので、そのままだと一覧を閉じる
+    /// クリックで点が置かれ、選択が外れ、TRIM が線を切る。一覧が開いている間に作図領域を
+    /// 押したら、離すまで（ドラッグも）作図の操作にしない。特定の一覧ではなく、開いている
+    /// ポップアップすべてに効く。
+    fn press_dismisses_popup(&mut self, response: &egui::Response, ui: &egui::Ui) -> bool {
+        let (pressed, down) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Primary),
+                i.pointer.button_down(egui::PointerButton::Primary),
+            )
+        });
+        if pressed && self.popup_was_open && response.contains_pointer() {
+            self.popup_dismiss = true;
+            // ドラッグでは egui の一覧が閉じないので、ここで閉じる。
+            egui::Popup::close_all(ui.ctx());
+        }
+        let dismiss = self.popup_dismiss;
+        if !down {
+            self.popup_dismiss = false;
+        }
+        dismiss
     }
 
     /// マウス操作を処理し、描画すべき選択矩形があれば返す。
@@ -1281,12 +1399,17 @@ impl CadApp {
             hover,
             rect_drag,
             grip_drag,
+            // ポインタの操作の状態で、図面の ID を持たない。
+            popup_was_open: _,
+            popup_dismiss: _,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,
             font_status: _,
             draw_timer: _,
             initialized: _,
             fit_after_open,
+            // ウィンドウの状態で、図面の ID を持たない。
+            maximize: _,
             coord_width,
         } = self;
         // 実行中のツール・選択・コンポーネントの編集・レイヤ名を出した案内（ADR-0039）。
@@ -1319,7 +1442,28 @@ impl CadApp {
     ///
     /// ダイアログの「開く」と同じ経路を通る。未保存の変更があれば確認を挟む。
     pub fn open_path(&mut self, path: &std::path::Path) {
-        let outcome = self.files.request_open_path(path, &mut self.doc);
+        self.request_file(PendingAction::OpenPath(path.to_path_buf()));
+    }
+
+    /// ファイル操作を頼む唯一の入り口（打つ・リボン・ショートカット・ドロップ・▾・引数）。
+    ///
+    /// 日本語の変換中は、図面を開く操作と新規を断る。図面が入れ替わると入力欄だけが空になり、
+    /// 「変換中」が残って Enter も Esc も効かなくなる（ADR-0002）。
+    fn request_file(&mut self, request: PendingAction) {
+        let replaces = match &request {
+            PendingAction::Run(action) => matches!(action, FileAction::New | FileAction::Open),
+            PendingAction::OpenPath(_) => true,
+        };
+        if replaces && self.session.cmdline.is_composing() {
+            self.session
+                .cmdline
+                .error("変換中です。確定するか Esc で取り消してから開いてください");
+            return;
+        }
+        let outcome = match request {
+            PendingAction::Run(action) => self.files.request(action, &mut self.doc),
+            PendingAction::OpenPath(path) => self.files.request_open_path(&path, &mut self.doc),
+        };
         self.report_file_outcome(outcome);
     }
 
@@ -1342,6 +1486,9 @@ impl CadApp {
 
     /// ファイル操作の結果をコマンドラインへ出す。
     fn report_file_outcome(&mut self, outcome: FileOutcome) {
+        for note in self.files.take_notes() {
+            self.session.cmdline.info(note);
+        }
         match outcome {
             FileOutcome::Nothing => {}
             // 保存。図面はそのままなので、選択・スナップ・座標の欄は変えない（Issue #41）。
@@ -1352,7 +1499,7 @@ impl CadApp {
             }
             FileOutcome::Opened(msg) => {
                 self.drop_derived_state();
-                self.fit_after_open = Some(1);
+                self.fit_after_open = Some(FitAfterOpen::default());
                 self.session.cmdline.info(msg);
             }
             FileOutcome::Failed(msg) => self.session.cmdline.error(msg),
@@ -1374,8 +1521,7 @@ impl CadApp {
         // 確認ダイアログ・ファイルダイアログの最中はショートカットを受け付けない。
         if !self.files.is_modal() {
             if let Some(action) = file_ops::shortcut(ctx) {
-                let outcome = self.files.request(action, &mut self.doc);
-                self.report_file_outcome(outcome);
+                self.request_file(PendingAction::Run(action));
             }
         }
 
@@ -1391,9 +1537,7 @@ impl CadApp {
                 self.files.refuse_close();
             } else if self.doc.is_dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                let outcome = self
-                    .files
-                    .request(file_ops::FileAction::Quit, &mut self.doc);
+                let outcome = self.files.request(FileAction::Quit, &mut self.doc);
                 self.report_file_outcome(outcome);
             } else {
                 self.quitting = true;
@@ -1410,34 +1554,40 @@ impl CadApp {
         }
     }
 
-    /// ウィンドウへ落とされたファイルを開く（1 つ目だけ）。モーダルが出ている間は受けない。
+    /// ウィンドウへ落とされたファイルを開く（1 つだけ）。モーダルが出ている間は受けない。
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         if self.files.is_modal() {
             return;
         }
-        let (first, count) = ctx.input(|i| {
+        let paths: Vec<_> = ctx.input(|i| {
             let files = &i.raw.dropped_files;
-            (files.first().map(|f| f.path().to_path_buf()), files.len())
+            files.iter().map(|f| f.path().to_path_buf()).collect()
         });
-        let Some(path) = first else {
-            return;
+        let name_of = |path: &std::path::Path| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            name.to_string_lossy().into_owned()
         };
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        if count > 1 {
-            self.session.cmdline.info(format!(
-                "落とされた {count} 個のうち、1 つ目の「{name}」だけを開きます"
-            ));
-        }
-        if file_ops::is_drawing(&path) {
-            self.open_path(&path);
-        } else {
-            self.session.cmdline.error(format!(
-                "「{name}」は開けません。.ymc か .dxf を落としてください"
-            ));
+        // 開くのは、開けるもののうち最初の 1 つ。
+        match paths.iter().find(|p| file_ops::is_drawing(p)) {
+            Some(path) => {
+                // 変換中は `open_path` が断るので、「だけを開きます」とは言わない。
+                if paths.len() > 1 && !self.session.cmdline.is_composing() {
+                    self.session.cmdline.info(format!(
+                        "落とされた {} 個のうち「{}」だけを開きます（ほかは開きません）",
+                        paths.len(),
+                        name_of(path)
+                    ));
+                }
+                self.open_path(path);
+            }
+            None => {
+                if let Some(path) = paths.first() {
+                    self.session.cmdline.error(format!(
+                        "「{}」は開けません。.ymc か .dxf を落としてください",
+                        name_of(path)
+                    ));
+                }
+            }
         }
     }
 
@@ -1446,12 +1596,14 @@ impl CadApp {
         if self.files.is_modal() {
             return;
         }
-        // 開くのは 1 つ目だけなので、1 つ目で決める。パスが分からないときは落とせる側にする。
+        // 開けるものが 1 つでもあれば落とせる。パスが分からないときも落とせる側にする。
         let Some(openable) = ui.input(|i| {
-            i.raw
-                .hovered_files
-                .first()
-                .map(|f| f.path.as_deref().is_none_or(file_ops::is_drawing))
+            let files = &i.raw.hovered_files;
+            (!files.is_empty()).then(|| {
+                files
+                    .iter()
+                    .any(|f| f.path.as_deref().is_none_or(file_ops::is_drawing))
+            })
         }) else {
             return;
         };
@@ -1702,6 +1854,8 @@ impl eframe::App for CadApp {
         let ctx = ui.ctx().clone();
         // 順序に依存する: `handle_file_input` が先でなければ、このフレームで開いた
         // モーダルを `begin_frame` が知らず、1 フレーム分キーを奪ってしまう（Issue #24）。
+        // 一覧はこのフレームの中で閉じうるので、描く前の状態を覚える。
+        self.popup_was_open = egui::Popup::is_any_open(&ctx);
         self.handle_file_input(&ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
         self.ribbon_area(ui);

@@ -30,7 +30,7 @@
 //! [`FileOps::poll`]（結果を受けて開く・保存する）→ 各モーダルの描画 → 操作の要求 →
 //! [`FileOps::launch`]（フレームの最後に、頼まれたダイアログを開く）。
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -66,6 +66,22 @@ pub fn is_drawing(path: &Path) -> bool {
         || path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(NATIVE_EXTENSION))
+}
+
+/// 絶対パスにする。`..` を含むときは、置き場所を実体で解決して取り除く。
+///
+/// 文字の上で `..` を消すと、途中のディレクトリがリンクのときに別の場所を指すので、
+/// ファイルシステムに聞く。ファイル名そのもののリンクはたどらない（利用者が指した名前を保つ）。
+fn normalize(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !absolute.components().any(|c| c == Component::ParentDir) {
+        return absolute;
+    }
+    let resolved = absolute
+        .parent()
+        .zip(absolute.file_name())
+        .and_then(|(dir, name)| Some(std::fs::canonicalize(dir).ok()?.join(name)));
+    resolved.unwrap_or(absolute)
 }
 
 /// ユーザーが要求したファイル操作。
@@ -196,6 +212,8 @@ pub struct FileOps {
     close_refused: bool,
     /// 開いた・保存したファイル（最近使ったファイルへ記録する分）。
     used: Vec<PathBuf>,
+    /// 操作の結果より先に出す案内（未保存確認の「保存する」の結果）。
+    notes: Vec<String>,
 }
 
 impl Default for FileOps {
@@ -224,7 +242,13 @@ impl FileOps {
             backend,
             close_refused: false,
             used: Vec::new(),
+            notes: Vec::new(),
         }
+    }
+
+    /// 操作の結果より先に出す案内を取り出す。
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
     }
 
     /// 前に呼んでから後に開いた・保存したファイルを、古い順に取り出す。
@@ -276,7 +300,7 @@ impl FileOps {
         if self.is_choosing_file() {
             return FileOutcome::Nothing;
         }
-        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = normalize(path);
         if doc.is_dirty() {
             self.ask(PendingAction::OpenPath(path));
             return FileOutcome::Nothing;
@@ -402,17 +426,17 @@ impl FileOps {
     }
 
     /// 保存できた後に元の操作（NEW / OPEN / QUIT）へ進む。
+    ///
+    /// 保存の結果（DXF の警告を含む）は、続きが開けても失敗しても消えないように
+    /// [`Self::take_notes`] へ積む。
     fn continue_after_save(
         &mut self,
         saved_msg: String,
         next: PendingAction,
         doc: &mut Document,
     ) -> FileOutcome {
-        match self.proceed(next, doc) {
-            // 続きがダイアログを開いた（OPEN）ときは、保存できたことを先に伝える。
-            FileOutcome::Nothing => FileOutcome::Ok(saved_msg),
-            other => other,
-        }
+        self.notes.push(saved_msg);
+        self.proceed(next, doc)
     }
 
     /// ファイルダイアログを頼む。実際に開くのは [`Self::launch`]。

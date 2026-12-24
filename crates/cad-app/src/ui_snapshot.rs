@@ -26,6 +26,7 @@ mod properties;
 mod rename;
 mod select_all;
 mod shift_ortho;
+mod suggestions;
 mod trim_preview;
 
 /// 画面の大きさ [px]。

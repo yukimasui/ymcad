@@ -145,10 +145,11 @@ fn parse_size(text: &str, min: f32) -> Option<f32> {
     text.parse().ok().filter(|v| (min..=MAX_WINDOW).contains(v))
 }
 
+/// 画面（FILLET の `R`・CHAMFER の `D`）と同じく、0 より大きい値だけ。
 fn parse_length(text: &str) -> Option<f64> {
     text.parse()
         .ok()
-        .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+        .filter(|v: &f64| v.is_finite() && *v > 0.0)
 }
 
 /// `名前 = 値` の行を分ける。注釈・空行は `None`。
@@ -221,6 +222,8 @@ pub struct SettingsStore {
     saved: Settings,
     /// 変わった値と、その値になった時刻 [秒]。
     pending: Option<(Settings, f64)>,
+    /// 書けなかった値。同じ値は繰り返し書かない（終了時にはもう一度試す）。
+    failed: Option<Settings>,
     /// 書けなかったことを案内したか。
     warned: bool,
 }
@@ -261,11 +264,18 @@ impl SettingsStore {
         (store, settings, note)
     }
 
+    /// 置き場所があるか（テスト用）。
+    #[cfg(test)]
+    #[must_use]
+    pub fn has_place(&self) -> bool {
+        self.path.is_some()
+    }
+
     /// 毎フレーム呼ぶ。変わってから [`SETTLE_SECONDS`] 落ち着いたら書く。
     ///
     /// `now` は秒で数える時計。返すのは、書けなかったときの案内と、次に呼んでほしい秒数。
     pub fn tick(&mut self, current: Settings, now: f64) -> (Option<String>, Option<f64>) {
-        if self.path.is_none() || current == self.saved {
+        if self.path.is_none() || current == self.saved || Some(current) == self.failed {
             self.pending = None;
             return (None, None);
         }
@@ -291,15 +301,16 @@ impl SettingsStore {
             return None;
         }
         let text = render(&self.lines, &current);
-        // 失敗しても「書いた」ことにする。次に変わるまで繰り返さない。
-        self.saved = current;
         self.pending = None;
         match storage::write_atomic(path, text.as_bytes()) {
             Ok(()) => {
+                self.saved = current;
+                self.failed = None;
                 self.lines = text.lines().map(str::to_owned).collect();
                 None
             }
             Err(e) => {
+                self.failed = Some(current);
                 let first = !std::mem::replace(&mut self.warned, true);
                 first.then(|| format!("設定を保存できません: {}: {e}", path.display()))
             }
@@ -326,7 +337,7 @@ mod tests {
             window_height: 700.5,
             maximized: true,
             tools: ToolSettings {
-                fillet_radius: 0.0,
+                fillet_radius: 0.5,
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
             },
@@ -343,9 +354,9 @@ mod tests {
     #[test]
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
-                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\n";
+                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n";
         let (s, bad) = parse(text);
-        assert_eq!(bad, [2, 3, 4, 5, 6]);
+        assert_eq!(bad, [2, 3, 4, 5, 6, 10]);
         assert_eq!(
             s,
             Settings {
@@ -400,16 +411,22 @@ mod tests {
     }
 
     #[test]
-    fn a_write_failure_is_told_once() {
+    fn a_write_failure_is_told_once_and_retried_at_exit() {
         let dir = TempDir::new("settings_ro");
         std::fs::write(dir.join("file"), "").expect("書ける");
         let path = dir.join("file/settings.conf");
         // 親がファイルなので読むと「無い」以外の失敗になりうる。置き場所は直接与える。
         let mut store = SettingsStore {
-            path: Some(path),
+            path: Some(path.clone()),
             ..SettingsStore::default()
         };
-        assert!(store.flush(changed()).is_some());
-        assert_eq!(store.flush(Settings::default()), None);
+        assert!(store.tick(changed(), 0.0).0.is_none());
+        assert!(store.tick(changed(), 2.0).0.is_some(), "1 回目は知らせる");
+        assert_eq!(store.tick(changed(), 9.0), (None, None), "繰り返さない");
+        assert_eq!(store.flush(changed()), None, "2 回目は黙る");
+        // 書けるようになったら、終了時に同じ値でも書く。
+        std::fs::remove_file(dir.join("file")).expect("消せる");
+        assert_eq!(store.flush(changed()), None);
+        assert_eq!(SettingsStore::load(Some(path)).1, changed());
     }
 }
