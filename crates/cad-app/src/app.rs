@@ -272,6 +272,11 @@ impl CadApp {
         }
     }
 
+    /// 起動時の失敗をコマンドラインの履歴に出す（`main.rs` が呼ぶ）。
+    pub fn report_error(&mut self, text: &str) {
+        self.session.cmdline.error(text);
+    }
+
     fn apply_settings(&mut self, s: &Settings) {
         self.snap.set_enabled(s.osnap);
         self.drafting.set(drafting::Mode::Ortho, s.ortho);

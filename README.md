@@ -154,12 +154,16 @@ Fedora と Arch の手順は実機で確かめていません。
 
 ### 日本語のフォントとファイルダイアログ
 
+日本語のフォントが 1 つも無いと文字が □ になり、起動時にコマンドラインへ英語で案内が出ます。
+
 ```bash
-sudo apt install fonts-noto-cjk   # 日本語 UI 用（未導入だと文字が □ になります）
+sudo apt install fonts-noto-cjk                # Ubuntu / Debian
+sudo dnf install google-noto-sans-cjk-fonts    # Fedora
+sudo pacman -S noto-fonts-cjk                  # Arch
 ```
 
-フォントは今のところ Ubuntu / Debian の置き場所だけを探します。Fedora と Arch では、入れていても
-□ になることがあります。
+Noto Sans CJK のよくある置き場所を調べ、無ければ fontconfig（`fc-match`）に聞き、それでも
+無ければ `~/.local/share/fonts` や `/usr/share/fonts` などから名前で探します。
 
 ファイルを開く・保存するダイアログは xdg-desktop-portal（GNOME・KDE などのデスクトップには
 入っています）を使い、無ければ zenity を使います。**WSL** やデスクトップ環境の無い構成では

@@ -94,10 +94,15 @@ fn main() -> eframe::Result<()> {
             // 読み込めなくても起動は続行し、ステータスバーで警告する。
             let font = jp_font::install(&cc.egui_ctx)
                 .map(|f| format!("{} (face {})", f.path.display(), f.index));
+            let missing_font = font.is_none();
             let mut app = app::CadApp::new(font);
             app.use_storage(storage);
             if let Some(file) = file {
                 app.open_path(&file);
+            }
+            if missing_font {
+                eprintln!("ymcad: {}", jp_font::MISSING_MESSAGE);
+                app.report_error(jp_font::MISSING_MESSAGE);
             }
             Ok(Box::new(app))
         }),
