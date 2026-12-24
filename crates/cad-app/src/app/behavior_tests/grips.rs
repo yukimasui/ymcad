@@ -249,6 +249,22 @@ fn dragging_from_a_grip_grabs_it_instead_of_selecting_a_rectangle() {
     frame(&mut h, [moved(to), button(to, true), button(to, false)]);
     assert!(!gripping(&h));
     assert!(line_of(&h, id).b != expected, "確定した");
+
+    // 前のクリックを離すのと同じフレームにグリップを押しても掴む。離した知らせが届かなくても、次の
+    // クリックで確定する。
+    settle(&mut h);
+    let line = line_of(&h, id);
+    let (on, end) = (screen(&h, line.a.lerp(line.b, 0.25)), screen(&h, line.b));
+    frame(&mut h, [moved(on), button(on, true)]);
+    let next = [button(on, false), moved(end), button(end, true)];
+    frame(&mut h, next);
+    assert!(!gripping(&h), "前提: まだ押しただけ");
+    frame(&mut h, [moved(target)]);
+    assert!(gripping(&h), "前のクリックに続けて押した");
+    settle(&mut h);
+    click(&mut h, target);
+    assert!(!gripping(&h));
+    assert!(line_of(&h, id).b != line.b, "確定した");
 }
 
 // ---- ズーム ------------------------------------------------------------------

@@ -89,6 +89,22 @@ fn a_fast_drag_selects_from_where_it_was_pressed() {
     let half = egui::pos2((min.x + max.x) / 2.0, min.y - 10.0);
     flick(&mut h, egui::pos2(max.x + 10.0, max.y + 10.0), half);
     assert_eq!(selected(&h), ids, "右から左: 掛かった 3 本とも選ぶ");
+
+    // Shift は押したときのもの。動かす前に離しても、選択から外す囲みのまま。
+    let (from, to) = (min - egui::vec2(10.0, 10.0), max + egui::vec2(10.0, 10.0));
+    let shift = egui::Event::ModifiersChanged(egui::Modifiers::SHIFT);
+    frame(
+        &mut h,
+        [shift, egui::Event::PointerMoved(from), button(from, true)],
+    );
+    frame(
+        &mut h,
+        [egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    );
+    frame(&mut h, [egui::Event::PointerMoved(to)]);
+    frame(&mut h, [button(to, false)]);
+    settle(&mut h);
+    assert!(selected(&h).is_empty(), "Shift: 3 本とも外す");
 }
 
 /// 図形の上で押しても、押した所からの矩形になる（その図形を選ぶクリックにはならない）。
@@ -192,6 +208,80 @@ fn clicks_are_not_lost_in_a_slow_frame() {
     assert_eq!(selected(&h), ids);
 }
 
+/// 3 本とも入る囲みの、始点と終点。
+fn around(h: &Harness<'_, CadApp>, ids: &[EntityId]) -> (egui::Pos2, egui::Pos2) {
+    let margin = egui::vec2(75.0, 15.0);
+    (middle(h, ids[0]) - margin, middle(h, ids[2]) + margin)
+}
+
+/// 前のぶんを離すのと次に押すのが 1 フレームに重なっても、そのまま囲める。前がクリックでも、囲みでも、
+/// コマンドの最後の点でも。前のぶんも、離した所で終わる。
+#[test]
+fn a_press_in_the_frame_of_the_last_release_starts_a_rectangle() {
+    let moved = egui::Event::PointerMoved;
+    for before in ["クリック", "囲み", "CIRCLE の最後の点"] {
+        let (mut h, ids) = three_lines();
+        let on = middle(&h, ids[0]);
+        let (a, b) = match before {
+            "クリック" => (on, on),
+            "囲み" => (on - egui::vec2(75.0, 15.0), on + egui::vec2(75.0, 15.0)),
+            _ => {
+                hover(&mut h, P1);
+                run(&mut h, "C");
+                click(&mut h, P2);
+                (P2, P2 + egui::vec2(15.0, 0.0))
+            }
+        };
+        frame(&mut h, [moved(a), button(a, true)]);
+        frame(&mut h, [moved(b)]);
+        let (from, to) = around(&h, &ids);
+        frame(&mut h, [button(b, false), moved(from), button(from, true)]);
+        assert_eq!(h.state().session.active_command(), None, "前提: {before}");
+        let first = usize::from(before != "CIRCLE の最後の点");
+        assert_eq!(selected(&h), ids[..first], "{before}: 前のぶん");
+
+        frame(&mut h, [moved(to)]);
+        assert!(window_is_shown(&h, from, to), "{before}");
+        frame(&mut h, [button(to, false)]);
+        settle(&mut h);
+        assert_eq!(selected(&h), ids, "{before}: 続けて囲んだぶん");
+    }
+
+    // 次に離すまでが同じフレームに入っても、前の囲みを次の所まで広げない。
+    let (mut h, ids) = three_lines();
+    let (from, last) = around(&h, &ids);
+    let to = middle(&h, ids[0]) + egui::vec2(75.0, 15.0);
+    frame(&mut h, [moved(from), button(from, true)]);
+    frame(&mut h, [moved(to)]);
+    let next = [moved(last), button(last, true), button(last, false)];
+    frame(&mut h, [button(to, false)].into_iter().chain(next));
+    settle(&mut h);
+    assert_eq!(selected(&h), ids[..1]);
+}
+
+/// 離した知らせが届かなくても（押している間に OS にマウスを奪われたときなど）、次のクリックは普通に
+/// 効く。前の囲みの終わりにはしない。
+#[test]
+fn a_lost_release_does_not_eat_the_next_click() {
+    let moved = egui::Event::PointerMoved;
+    for at_once in [false, true] {
+        let (mut h, ids) = three_lines();
+        let (from, to) = around(&h, &ids);
+        frame(&mut h, [moved(from), button(from, true)]);
+        frame(&mut h, [moved(to)]);
+        assert!(window_is_shown(&h, from, to), "前提: 囲んでいる");
+        frame(&mut h, [egui::Event::PointerGone]);
+        let on = middle(&h, ids[1]);
+        if at_once {
+            frame(&mut h, [moved(on), button(on, true), button(on, false)]);
+            settle(&mut h);
+        } else {
+            click(&mut h, on);
+        }
+        assert_eq!(selected(&h), ids[1..2], "1 フレームで {at_once}");
+    }
+}
+
 /// 囲んでいる途中にキーでコマンドを始めたら、囲みはやめる。コマンドが終わった後に、続きから
 /// 選び始めない。
 #[test]
@@ -213,4 +303,17 @@ fn a_command_started_while_dragging_drops_the_rectangle() {
     press(&mut h, egui::Key::Escape);
     assert_eq!(h.state().session.active_command(), None);
     assert!(selected(&h).is_empty());
+
+    // 押したまま、キーだけでコマンドを終えても同じ。
+    frame(
+        &mut h,
+        [egui::Event::PointerMoved(from), button(from, true)],
+    );
+    frame(&mut h, [egui::Event::PointerMoved(to)]);
+    for text in ["C", "0,0", "5"] {
+        run(&mut h, text);
+    }
+    assert_eq!(h.state().session.active_command(), None, "前提");
+    frame(&mut h, [egui::Event::PointerMoved(from.lerp(to, 0.5))]);
+    assert!(h.state().rect_drag.is_none());
 }

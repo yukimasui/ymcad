@@ -1087,6 +1087,17 @@ impl CadApp {
         // 押した位置を使うと、スナップ表示と入力結果がずれる。
         let released_pos = response.interact_pointer_pos();
 
+        // このフレームの主ボタンの操作。「押した」から始まるのに前のドラッグが残っていたら、離した知らせが
+        // 来ていない（押している間に OS にマウスを奪われたときなど）。そのままだと、次のクリックがその
+        // 終わりになって効かないので、捨てて、いま押したぶんから始め直す。
+        let events = primary_events(ui);
+        if matches!(events[..], [(_, true), ..]) {
+            self.rect_drag = None;
+            self.ignore_release = false;
+        }
+        // 最初に離した位置。離した後も、同じフレームの中でカーソルは動く。
+        let released_at = events.iter().find(|(_, down)| !down).map(|(pos, _)| *pos);
+
         // ---- 離しても何もしないドラッグ（グリップの上か、作図領域の外で押した） ----
         //
         // グリップは、押してドラッグした時点で掴んでいるので、離したときの解放は確定のクリックにしない
@@ -1124,7 +1135,14 @@ impl CadApp {
         // 図形が外れる（Issue #140）。egui がドラッグとみなすのは 6px を超えて動いたのを見た後の
         // フレームで、速く動かすほど、また 1 フレームが長いほど、カーソルは先へ進んでいる。
         let dragged = response.drag_started_by(egui::PointerButton::Primary);
-        let released_at = primary_released_at(ui);
+        let from_press = ui
+            .input(|i| i.pointer.press_origin())
+            .map(|from| RectDrag { from, shift });
+        if dragged && self.rect_drag.is_none() {
+            // 前のクリックを離したのと同じフレームに押した。egui はそのフレームでは押していると言わず、
+            // コマンドの最後の点なら上で戻っているので、下の `pressed` では覚えられていない。
+            self.rect_drag = from_press;
+        }
         if let Some(drag) = self.rect_drag {
             let to = released_at.or_else(|| ui.input(|i| i.pointer.interact_pos()));
             let window = to.and_then(|to| drag.window(to));
@@ -1168,8 +1186,7 @@ impl CadApp {
         let pressed = response.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
         if pressed {
-            let from = ui.input(|i| i.pointer.press_origin());
-            self.rect_drag = from.map(|from| RectDrag { from, shift });
+            self.rect_drag = from_press;
         }
         None
     }
@@ -1417,18 +1434,18 @@ fn mode_label(text: &str) -> egui::Label {
     egui::Label::new(egui::RichText::new(text).monospace().color(amber)).selectable(false)
 }
 
-/// このフレームで主ボタンを離した位置。離した後も、同じフレームの中でカーソルは動く。
-fn primary_released_at(ui: &egui::Ui) -> Option<egui::Pos2> {
-    let released = |event: &egui::Event| match event {
+/// このフレームの主ボタンの操作を、起きた順に。位置と、押したか（`false` は離した）。
+fn primary_events(ui: &egui::Ui) -> Vec<(egui::Pos2, bool)> {
+    let primary = |event: &egui::Event| match event {
         egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
-            pressed: false,
+            pressed,
             ..
-        } => Some(*pos),
+        } => Some((*pos, *pressed)),
         _ => None,
     };
-    ui.input(|i| i.events.iter().find_map(released))
+    ui.input(|i| i.events.iter().filter_map(primary).collect())
 }
 
 /// 等幅の文字列の幅 [px]。
