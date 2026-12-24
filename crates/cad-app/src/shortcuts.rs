@@ -126,6 +126,32 @@ mod tests {
         }
     }
 
+    /// `docs/MANUAL.md` の「キーの一覧」に、表のキーがちょうど全部載っていること。
+    #[test]
+    fn the_manual_lists_the_same_keys() {
+        /// 表に入れないキー（モジュールの説明）と、押している間だけ効くキー。
+        const NOT_IN_TABLE: &[&str] = &["Enter", "Space", "Esc", "Tab", "↑", "↓", "Shift"];
+
+        let manual = include_str!("../../../docs/MANUAL.md");
+        let section = manual
+            .split("\n### キーの一覧\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n#").next())
+            .expect("「キーの一覧」の節がある");
+        // 1 列目の `…` がキー。
+        let mut written: Vec<&str> = section
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .filter_map(|row| row.split('|').nth(1))
+            .flat_map(|cell| cell.split('`').skip(1).step_by(2))
+            .filter(|key| !NOT_IN_TABLE.contains(key))
+            .collect();
+        let mut expected: Vec<String> = all().iter().map(label).collect();
+        written.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(written, expected);
+    }
+
     /// 候補のヒントの説明文（`command_help`）に書いたキーが、表と合っていること。
     /// キーのあるコマンドには主なキーを「… でも」と書き、無いコマンドには書かない。
     #[test]
