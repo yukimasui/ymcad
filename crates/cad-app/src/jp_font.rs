@@ -6,7 +6,8 @@
 //! 既定フォントの **後ろ** に追加するため、ラテン文字は egui 既定の見た目を保ち、
 //! グリフが無い CJK のみがこのフォントにフォールバックする。
 //!
-//! 探す順は、決め打ちの場所 → `fc-match`（fontconfig）→ フォントのフォルダーをたどる。
+//! 探す順は、決め打ちの場所 → フォルダーをたどって見つけた日本版の書体 → `fc-match`（fontconfig）
+//! → フォルダーの他地域版。`fc-match` は、日本の書体があっても中国語系を返すことがある。
 //! どれで見つけたものも、「あ」と「漢」の字形を持つことを確かめてから使う（ADR-0065）。
 //! egui は読めないフォントを渡すと panic するので、この確認は壊れたファイルを弾く役も持つ。
 
@@ -127,19 +128,26 @@ pub fn install(ctx: &egui::Context) -> Option<LoadedFont> {
 }
 
 fn find(sources: &Sources<'_>) -> Option<Found> {
-    sources
+    if let Some(found) = sources
         .candidates
         .iter()
         .find_map(|(path, index)| check(path, *index))
+    {
+        return Some(found);
+    }
+    let scanned = scan(&sources.dirs, SCAN_LIMIT);
+    let first_of = |other_region: bool| {
+        scanned
+            .iter()
+            .filter(|(other, _)| *other == other_region)
+            .find_map(|(_, path)| check(path, 0))
+    };
+    first_of(false)
         .or_else(|| {
             let (path, index) = parse_fc_match(&(sources.fc_match)()?)?;
             check(&path, index)
         })
-        .or_else(|| {
-            scan(&sources.dirs, SCAN_LIMIT)
-                .into_iter()
-                .find_map(|path| check(&path, 0))
-        })
+        .or_else(|| first_of(true))
 }
 
 /// 読めて、日本語の字形を持つフォントなら返す。
@@ -178,16 +186,24 @@ fn output_within(mut command: Command, limit: Duration) -> Option<Vec<u8>> {
         .spawn()
         .ok()?;
     let deadline = Instant::now() + limit;
-    // 出力は数行なので、終わってから読んでもパイプは詰まらない。
+    // 孫プロセスが標準出力を握ったままだと読み終わらないので、読むのは別のスレッドにする。
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if stdout.read_to_end(&mut out).is_ok() {
+            // 上限を過ぎて受け手がいなければ、捨てる。
+            let _ = sender.send(out);
+        }
+    });
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
                     return None;
                 }
-                let mut out = Vec::new();
-                child.stdout.take()?.read_to_end(&mut out).ok()?;
-                return Some(out);
+                let rest = deadline.saturating_duration_since(Instant::now());
+                return receiver.recv_timeout(rest).ok();
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
             _ => {
@@ -234,7 +250,8 @@ fn font_dirs(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
 }
 
 /// フォルダーをたどり、日本語フォントらしい名前のファイルを、使いたい順に返す。
-fn scan(dirs: &[PathBuf], limit: usize) -> Vec<PathBuf> {
+/// 組の 1 つ目は、他地域版（中国・台湾・香港・韓国向けなど）かどうか。
+fn scan(dirs: &[PathBuf], limit: usize) -> Vec<(bool, PathBuf)> {
     let mut left = limit;
     let mut found = Vec::new();
     let mut stack: Vec<(PathBuf, usize)> = dirs.iter().rev().map(|d| (d.clone(), 0)).collect();
@@ -261,11 +278,14 @@ fn scan(dirs: &[PathBuf], limit: usize) -> Vec<PathBuf> {
     }
     // 安定な並べ替えなので、同じ順位は先にたどったフォルダーが先。
     found.sort_by_key(|(rank, _)| *rank);
-    found.into_iter().map(|(_, path)| path).collect()
+    found
+        .into_iter()
+        .map(|((other_region, ..), path)| (other_region, path))
+        .collect()
 }
 
 /// ファイル名から使いたい順（小さいほど先）を決める。対象外は `None`。
-fn rank(path: &Path) -> Option<(usize, u8, u8)> {
+fn rank(path: &Path) -> Option<(bool, usize, u8)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
         return None;
@@ -299,7 +319,12 @@ fn rank(path: &Path) -> Option<(usize, u8, u8)> {
     let family = FAMILIES.iter().position(|f| name.starts_with(f))?;
     let other_region = ["cjkkr", "cjksc", "cjktc", "cjkhk"]
         .iter()
-        .any(|r| name.contains(r));
+        .any(|r| name.contains(r))
+        || name.strip_prefix("sourcehansans").is_some_and(|rest| {
+            ["cn", "sc", "tw", "tc", "hk", "hc", "hw", "k"]
+                .iter()
+                .any(|r| rest.starts_with(r))
+        });
     let weight = if name.contains("regular") {
         0
     } else if ["thin", "light", "medium", "bold", "black", "heavy"]
@@ -310,7 +335,7 @@ fn rank(path: &Path) -> Option<(usize, u8, u8)> {
     } else {
         1
     };
-    Some((family, u8::from(other_region), weight))
+    Some((other_region, family, weight))
 }
 
 /// sfnt（TrueType / OpenType）の必要なところだけを読む。壊れた入力では `None` を返す。

@@ -179,20 +179,23 @@ fn found(
 }
 
 #[test]
-fn candidates_then_fc_match_then_folders() {
+fn candidates_then_japanese_folders_then_fc_match_then_other_regions() {
     let dir = TempDir::new("jp_font_order");
     let broken = write(&dir, "broken.ttf", b"not a font");
     let fixed = write(&dir, "fixed.ttf", &japanese());
     let fc_font = write(&dir, "fc.ttf", &japanese());
-    let scanned = write(&dir, "fonts/a/NotoSansJP-Regular.ttf", &japanese());
-    let dirs = vec![dir.path().join("fonts")];
+    let scanned = write(&dir, "fonts/a/ipaexg.ttf", &japanese());
+    let other = write(&dir, "other/SourceHanSansCN-Regular.otf", &japanese());
+    let dirs = vec![dir.path().join("other"), dir.path().join("fonts")];
+    let only_other = vec![dir.path().join("other")];
     let answer = fc_answer(&fc_font, "0", "en|ja");
     let fc = || Some(answer.clone());
     let never = || panic!("fc-match を呼んではいけない");
 
     assert_eq!(found(&[&broken, &fixed], &never, &dirs), Some(fixed));
-    assert_eq!(found(&[&broken], &fc, &dirs), Some(fc_font));
-    assert_eq!(found(&[], &|| None, &dirs), Some(scanned));
+    assert_eq!(found(&[&broken], &never, &dirs), Some(scanned));
+    assert_eq!(found(&[], &fc, &only_other), Some(fc_font));
+    assert_eq!(found(&[], &|| None, &only_other), Some(other));
     assert_eq!(found(&[], &|| None, &[]), None);
 }
 
@@ -223,6 +226,9 @@ fn folder_scan_orders_by_family_region_and_weight() {
     let dir = TempDir::new("jp_font_scan");
     for name in [
         "ipag.ttf",
+        "SourceHanSansCN-Regular.otf",
+        "SourceHanSansJP-Regular.otf",
+        "NotoSansCJKsc-Regular.otf",
         "z/NotoSansCJK-Bold.ttc",
         "z/NotoSansCJKkr-Regular.otf",
         "z/NotoSansCJKjp-Regular.otf",
@@ -233,15 +239,19 @@ fn folder_scan_orders_by_family_region_and_weight() {
     }
     let names: Vec<String> = scan(&[dir.path().to_path_buf()], SCAN_LIMIT)
         .iter()
-        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .map(|(_, p)| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     assert_eq!(
         names,
         [
             "NotoSansCJKjp-Regular.otf",
             "NotoSansCJK-Bold.ttc",
-            "NotoSansCJKkr-Regular.otf",
+            "SourceHanSansJP-Regular.otf",
             "ipag.ttf",
+            // ここから他地域版。
+            "NotoSansCJKsc-Regular.otf",
+            "NotoSansCJKkr-Regular.otf",
+            "SourceHanSansCN-Regular.otf",
         ]
     );
     assert!(scan(&[dir.path().to_path_buf()], 0).is_empty());
@@ -265,6 +275,9 @@ fn slow_or_failing_commands_give_nothing() {
     let mut sleep = Command::new("sleep");
     sleep.arg("30");
     assert_eq!(output_within(sleep, Duration::from_millis(50)), None);
+    // 子はすぐ終わっても、孫が標準出力を握っていれば待たない。
+    let held = output_within(sh("sleep 30 & printf ok"), Duration::from_millis(200));
+    assert_eq!(held, None);
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
