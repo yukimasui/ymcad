@@ -1,8 +1,8 @@
 //! いつ書くか・いつ消すか。画面を通した確認は `app/behavior_tests/autosave.rs`。
 
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, AddLayer};
 use cad_core::geom::{Line, Point2};
-use cad_core::{Entity, Geometry, LayerId};
+use cad_core::{AciColor, Entity, Geometry, LayerId};
 
 use super::launch::FakeProc;
 use super::store::Leftover;
@@ -20,8 +20,12 @@ pub fn drawing(lines: u32) -> Document {
 
 /// 線を 1 本足す。
 fn draw(doc: &mut Document) {
+    draw_on(doc, LayerId::ZERO);
+}
+
+fn draw_on(doc: &mut Document, layer: LayerId) {
     let line = Line::new(Point2::new(0.0, 0.0), Point2::new(10.0, 0.0));
-    let entity = Entity::new(Geometry::Line(line), LayerId::ZERO);
+    let entity = Entity::new(Geometry::Line(line), layer);
     doc.apply(Box::new(AddEntities::one("LINE", entity)))
         .expect("引ける");
 }
@@ -302,11 +306,19 @@ fn a_change_right_after_saving_starts_a_new_one() {
     assert_eq!(desk.files(), ["100-7-2.info", "100-7-2.ymc"]);
 }
 
-/// 1 万図形でも、操作を止めるのは写しを作る間だけで、1 フレーム（16ms）に収まる。
+/// 1 万図形・1000 レイヤでも、操作を止めるのは写しを作る間だけで、1 フレーム（16ms）に収まる。
 /// ディスクの仕事は別のスレッド。
 #[test]
 fn taking_a_snapshot_of_a_large_drawing_fits_in_a_frame() {
-    let doc = drawing(10_000);
+    let mut doc = Document::new();
+    for n in 0..1_000 {
+        let layer = AddLayer::new(format!("{n} 階"), AciColor::RED);
+        doc.apply(Box::new(layer)).expect("足せる");
+    }
+    let layers: Vec<LayerId> = doc.layers().iter().map(|(id, _)| id).collect();
+    for n in 0..10_000 {
+        draw_on(&mut doc, layers[n % layers.len()]);
+    }
     let id = FakeProc::new().start(100, 7).id(1);
     let avg = average_time(20, || drop(Snapshot::take(id, None, None, &doc, None)));
     println!("snapshot of 10,000 entities: {avg:?}");
