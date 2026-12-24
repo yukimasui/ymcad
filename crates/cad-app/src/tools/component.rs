@@ -24,7 +24,7 @@ use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
 use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
-use crate::cmdline::coord;
+use crate::cmdline::{coord, prompt};
 use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
@@ -406,6 +406,10 @@ impl Tool for InsertTool {
             (InsertState::Position { def }, StepInput::Point(p)) => {
                 self.state = InsertState::Rotation { def, origin: p };
                 StepOutcome::Continue
+            }
+            // パネルの「配置」からは 1 手目がここで、仮の形はもう出ている。`Finish` だと黙って消える。
+            (InsertState::Position { .. }, StepInput::Enter) => {
+                StepOutcome::Reject(prompt::parse(&self.prompt()).request())
             }
 
             // ---- 回転角（度で入力する。座標入力の `@100<45` と同じ約束）----

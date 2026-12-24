@@ -148,7 +148,7 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
 }
 
 /// 比べる状態のすべて。ツールの中身は `Debug` で丸ごと比べる。
-fn state(s: &Session, doc: &Document) -> Vec<String> {
+pub(super) fn state(s: &Session, doc: &Document) -> Vec<String> {
     vec![
         format!("プロンプト {}", s.prompt()),
         format!("ツール {:?}", s.tool),

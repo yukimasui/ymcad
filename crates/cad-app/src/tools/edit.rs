@@ -123,6 +123,9 @@ impl Tool for CopyTool {
     fn prompt(&self) -> String {
         if self.base.is_none() {
             "基点を指定:".to_owned()
+        } else if self.copies == 0 {
+            // まだ 1 つも置いていないので、`Enter` で終えると何もしないのと同じになる。
+            "目的点を指定:".to_owned()
         } else {
             format!("目的点を指定 <Enter で終了> (複写 {} 個):", self.copies)
         }

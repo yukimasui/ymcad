@@ -69,6 +69,8 @@ pub enum StepOutcome {
     /// ビュー操作を行って終了する（ZOOM）。
     View(ViewAction),
     /// 何も適用せずに終了する。
+    ///
+    /// 空の `Enter` への答えなら、描きかけの途中では終わらない（`Session::finish_by_enter`）。
     Finish,
     /// 入力を受け付けず、メッセージを出して同じ状態のまま待つ。
     Reject(String),

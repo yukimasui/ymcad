@@ -558,7 +558,7 @@ const CLICKS: [(f64, f64); 7] = [
 const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
 
 /// `script` を進めた所。カーソルは、どの図形からも離れた所に置く（数値 1 つで長さを決めるのに要る）。
-fn replay(script: &[Act]) -> (Session, Document) {
+pub(super) fn replay(script: &[Act]) -> (Session, Document) {
     let (mut s, mut doc) = stage();
     s.set_cursor(Some(Point2::new(70.0, -90.0)));
     for a in script {
@@ -580,7 +580,7 @@ fn accepts(script: &[Act], probe: impl FnOnce(&mut Session, &mut Document)) -> b
 }
 
 /// 全部の段階。コマンドとプロンプト（1 行目）ごとに、そこまでの手順を集める。
-fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
+pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
     use Act::{C, E, S, T};
     let scripted = scripts()
         .into_iter()
@@ -676,7 +676,7 @@ fn the_guidance_matches_what_each_prompt_accepts() {
         for k in p.keys.iter().filter(|k| !k.key.contains("Enter")) {
             check(&k.key, true, typed(&k.key));
         }
-        if p.default.is_some() || p.keys.iter().any(|k| k.key.contains("Enter")) {
+        if p.offers_enter() {
             check("空の Enter", true, submitted(Submission::Empty));
         }
     }

@@ -21,8 +21,12 @@
 use cad_core::Document;
 
 use super::Session;
+use crate::cmdline::prompt;
 use crate::selection::Selection;
 use crate::tools::Tool;
+
+/// コマンドを、何も描かずに終えたときの案内（`Esc`・はじめの段階での空の `Enter`）。
+pub(crate) const CANCELLED: &str = "*取り消し*";
 
 /// 間に別の変更が挟まっていて、図面を戻せないときの案内。
 pub(crate) const STEP_BACK_BLOCKED: &str = "途中で図面が変わったので、これより前へは戻れません\
@@ -173,11 +177,37 @@ impl Session {
     /// 実行中のコマンドだけをやめる。選択と交差窓の記録は残す。
     pub(super) fn stop_tool(&mut self) {
         if self.tool.is_some() || self.awaiting_selection {
-            self.cmdline.info("*取り消し*");
+            self.cmdline.info(CANCELLED);
         }
         self.end_tool();
         self.cmdline.clear_input();
         self.cmdline.reset_dimension();
+    }
+
+    /// 空の `Enter`（右クリックも同じ）に、ツールが「終わり」と答えた。**描きかけを黙って捨てない**よう、
+    /// 終えるかどうかは、ツールごとではなくここで決める（Issue #140）。
+    ///
+    /// - 描きかけの途中で、プロンプトが `Enter` を案内していなければ、終えずに要るものを頼む
+    /// - それ以外（`<Enter で終了>` と、描きかけの無い段階）は終える。1 つも描いていなければそう伝える
+    ///
+    /// `before` … `Enter` を渡す前の控え。続けるときはここへ戻す（ツールが中身を片付けていてもよい）。
+    pub(super) fn finish_by_enter(&mut self, before: Step) {
+        let prompt = prompt::parse(&before.tool.prompt_with(&self.settings));
+        if self.is_midway(before.tool.as_ref()) && !prompt.offers_enter() {
+            self.cmdline.error(prompt.request());
+            self.tool = Some(before.tool);
+        } else if !self.steps.iter().any(|s| s.applied) {
+            self.cmdline.info(CANCELLED);
+        }
+    }
+
+    /// 描きかけがあるか。ツールの段階が、はじめの段階（図形を選ぶコマンドは、選び終えた所）から進んでいるか。
+    ///
+    /// 手の数では決めない。半径だけを決めた FILLET や 1 つ仕上げた FILLET は、1 本目を待つはじめの段階に
+    /// 戻っていて、捨てるものが無い。
+    fn is_midway(&self, now: &dyn Tool) -> bool {
+        let mut steps = self.steps.iter().skip_while(|s| s.awaiting_selection);
+        steps.next().is_some_and(|first| first.is_followed_by(now))
     }
 
     /// コマンドが終わった。ツールと、その途中だけの状態を片付ける。

@@ -945,6 +945,7 @@ impl Session {
         // 点を受け取ったら寸法入力の固定を外す（次の点へ進んだ）。
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
         let is_point = matches!(input, StepInput::Point(_));
+        let is_enter = matches!(input, StepInput::Enter);
 
         let outcome = tool.step(input, &self.ctx(doc));
 
@@ -1001,6 +1002,7 @@ impl Session {
                 Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
             },
             StepOutcome::Abort(msg) => self.cmdline.error(format!("{}: {msg}", display_name(name))),
+            StepOutcome::Finish if is_enter => self.finish_by_enter(before),
             StepOutcome::Finish => {}
         }
         if self.tool.is_none() {
@@ -1419,6 +1421,9 @@ mod edit_history_tests;
 
 #[cfg(test)]
 mod edit_walk_tests;
+
+#[cfg(test)]
+mod empty_enter_tests;
 
 #[cfg(test)]
 mod grip_tests;

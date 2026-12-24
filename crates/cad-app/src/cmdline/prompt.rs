@@ -67,6 +67,29 @@ pub struct Prompt {
     pub notes: Vec<String>,
 }
 
+impl Prompt {
+    /// 空の `Enter`（右クリックも同じ）の役目を案内しているか（`<Enter で終了>`・既定の答え `<N>`）。
+    #[must_use]
+    pub fn offers_enter(&self) -> bool {
+        self.default.is_some() || self.keys.iter().any(|k| k.key.contains("Enter"))
+    }
+
+    /// まだ要るものを頼む文（`円の半径を指定してください（やめるときは Esc）`）。
+    #[must_use]
+    pub fn request(&self) -> String {
+        let head = &self.head;
+        let please = match &self.ask {
+            Ask::Text(_) if !head.ends_with("を入力") => format!("{head}を入力してください"),
+            Ask::Choice if !self.options.is_empty() => {
+                let keys: Vec<&str> = self.options.iter().map(|o| o.key.as_str()).collect();
+                format!("{} のどれかを選んでください", keys.join(" / "))
+            }
+            _ => format!("{head}してください"),
+        };
+        format!("{please}（やめるときは Esc）")
+    }
+}
+
 /// プロンプトを読む。どんな文字列でも失敗しない。
 ///
 /// 2 行目以降（一覧や例）は読まない。1 行目に指示と括弧がまとまっているため。
