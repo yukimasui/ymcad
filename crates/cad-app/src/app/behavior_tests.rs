@@ -21,6 +21,7 @@ mod component_cycles;
 mod component_edit;
 mod component_names;
 mod context_menu;
+mod editing_mark;
 mod file_dialog;
 mod grips;
 mod hint;

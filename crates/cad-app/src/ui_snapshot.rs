@@ -21,6 +21,7 @@ use crate::app::CadApp;
 mod autosave;
 mod context_menu;
 mod curves;
+mod editing_mark;
 mod file_dialog;
 mod grips;
 mod hint;

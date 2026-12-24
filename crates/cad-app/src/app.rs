@@ -10,6 +10,7 @@ use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
+use crate::editing::EXIT_COMMAND;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, Notice, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
@@ -500,8 +501,9 @@ impl CadApp {
                 .get(self.doc.layers().current())
                 .map_or("?", |l| l.name.as_str());
             // 長いレイヤ名は省略して後ろの項目を押し出さない。全文はツールチップで見せる。
-            let short_name = ellipsize(layer_name, LAYER_NAME_MAX_CHARS);
+            let short_name = ellipsize(layer_name, STATUS_NAME_MAX_CHARS);
             let layer_tooltip = (short_name != layer_name).then(|| format!("レイヤ {layer_name}"));
+            let end_edit = self.status_modes(ui, separator_width, &format!("レイヤ {short_name}"));
             let mut items = vec![
                 InfoItem {
                     tooltip: layer_tooltip,
@@ -526,6 +528,11 @@ impl CadApp {
                 "描画 平均{avg:>6.2}ms 最大{max:>6.2}ms"
             )));
             show_while_fits(ui, items, separator_width);
+            if end_edit {
+                self.session
+                    .start_command_from_ui(EXIT_COMMAND, &mut self.doc);
+                self.drain_session_actions();
+            }
         });
     }
 
@@ -1253,7 +1260,7 @@ impl CadApp {
 }
 
 impl CadApp {
-    /// ステータスバーの切り替え部品（OSNAP / ORTHO / POLAR / DYN / HINT）と「実行中」。
+    /// ステータスバーの切り替え部品（OSNAP / ORTHO / POLAR / DYN / HINT）。
     ///
     /// 座標の直後に置く。幅が足りないとステータスバーは右端から切れるので、
     /// クリックで操作する部品を情報表示より先にする（Issue #38。PR #35 で ORTHO / POLAR が
@@ -1330,33 +1337,71 @@ impl CadApp {
         // HINT は動的入力のそばに出るもので、DYN がオンのときだけ効く。DYN の続きとして
         // 区切り線を挟まずに並べる（幅を節約し、DYN に付いた切り替えに見えるように）。
         self.hint_toggle(ui);
-        ui.separator();
-        // 「実行中」の欄は待機中も空のまま幅を確保する。出たり消えたりするたびに
-        // 後ろの表示が跳ねないように（PR #39）。
-        // 文字は「実行中」だけにする（もとは「コマンド実行中」）。HINT が増えても、幅 800px で
-        // レイヤと選択の表示を押し出さないため（Issue #27、ADR-0048 決定 6）。何の実行中かは
-        // 琥珀色・カーソル横のプロンプト・リボンのボタンの色で分かり、ツールチップでも補う。
-        const RUNNING: &str = "実行中";
-        let running_width = text_width(ui, RUNNING);
-        let running = self.session.has_active_tool();
-        fixed_width(ui, running_width, |ui| {
-            if running {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(RUNNING)
-                            .monospace()
-                            .color(egui::Color32::from_rgb(0xff, 0xc1, 0x07)),
-                    )
-                    .selectable(false),
-                )
-                .on_hover_text("コマンドの実行中（Esc で中断）");
-            }
-        });
         // 区切り線の幅はスタイルで決まるので、実際に描いた前後の位置から測る。
         let before = ui.cursor().min.x;
         ui.separator();
         ui.cursor().min.x - before
     }
+
+    /// ステータスバーの「実行中」と、コンポーネントの「「扉」を編集中」。「編集中」のほうがクリックされたら
+    /// `true`（編集を終える）。
+    ///
+    /// 「実行中」の欄は待機中も空のまま幅を確保する。出たり消えたりするたびに後ろの表示が
+    /// 跳ねないように（PR #39）。文字は「実行中」だけにする（もとは「コマンド実行中」）。HINT が
+    /// 増えても、幅 800px でレイヤと選択の表示を押し出さないため（Issue #27、ADR-0048 決定 6）。
+    /// 何の実行中かは琥珀色・カーソル横のプロンプト・リボンのボタンの色で分かり、ツールチップでも補う。
+    ///
+    /// 「編集中」は、編集に入ってから終えるまで出し続ける（Issue #140、ADR-0033 の追記）。レイヤ（`layer`）と
+    /// 選択を押し出してしまう幅では名前を省き、「実行中」の欄に「編集中」とだけ出す。その欄は「実行中」より
+    /// 優先する（編集中かどうかは、ほかに見分ける所が無い）。
+    fn status_modes(&self, ui: &mut egui::Ui, separator_width: f32, layer: &str) -> bool {
+        const RUNNING: &str = "実行中";
+        const RUNNING_TIP: &str = "コマンドの実行中（Esc で中断）";
+        let running = self.session.has_active_tool();
+        let running_width = text_width(ui, RUNNING);
+
+        let name = self.session.editing().map(|e| e.component(&self.doc));
+        let named = name
+            .map(|name| format!("「{}」を編集中", ellipsize(name, STATUS_NAME_MAX_CHARS)))
+            .filter(|named| {
+                // 選択の数は 3 桁ぶん見ておく。1 つ選ぶたびに出し方が変わらないように。
+                let texts = [named, layer, "選択 000"].map(|t| text_width(ui, t) + separator_width);
+                running_width + texts.iter().sum::<f32>() <= ui.available_width()
+            });
+        let editing_label = |ui: &mut egui::Ui, name: &str, text: &str, more: &str| {
+            let tip = format!(
+                "コンポーネント「{name}」を編集中\nクリックするか、{EXIT_COMMAND}（BC）で終える{more}"
+            );
+            ui.add(mode_label(text).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip)
+                .clicked()
+        };
+
+        let mut end_edit = false;
+        fixed_width(ui, running_width, |ui| match (name, &named) {
+            (Some(name), None) => {
+                let more = running.then(|| format!("\n{RUNNING_TIP}"));
+                end_edit = editing_label(ui, name, "編集中", &more.unwrap_or_default());
+            }
+            _ if running => {
+                ui.add(mode_label(RUNNING)).on_hover_text(RUNNING_TIP);
+            }
+            _ => {}
+        });
+        ui.separator();
+        if let (Some(name), Some(named)) = (name, named) {
+            end_edit = editing_label(ui, name, &named, "");
+            ui.separator();
+        }
+        end_edit
+    }
+}
+
+/// ステータスバーの「実行中」「編集中」の文字（琥珀色）。
+fn mode_label(text: &str) -> egui::Label {
+    let amber = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
+    egui::Label::new(egui::RichText::new(text).monospace().color(amber)).selectable(false)
 }
 
 /// 等幅の文字列の幅 [px]。
@@ -1442,8 +1487,8 @@ fn coord_width_for(prev: usize, cursor: Option<Point2>) -> usize {
     })
 }
 
-/// ステータスバーに出すレイヤ名の最大の文字数（省略記号を含む）。
-const LAYER_NAME_MAX_CHARS: usize = 16;
+/// ステータスバーに出す名前（レイヤ・編集中のコンポーネント）の最大の文字数（省略記号を含む）。
+const STATUS_NAME_MAX_CHARS: usize = 16;
 
 /// `max_chars` 文字を超えたら、末尾を「…」にして `max_chars` 文字に収める。
 fn ellipsize(text: &str, max_chars: usize) -> String {
