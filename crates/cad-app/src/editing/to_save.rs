@@ -2,7 +2,7 @@
 
 use cad_core::{Document, DocumentCopy};
 
-use super::EditSession;
+use super::{EditSession, Unfinished, EXIT_COMMAND};
 
 /// 書き出すための、いまの図面の写し。**ファイルへ書くものは、必ずこれを通す。**
 ///
@@ -33,7 +33,7 @@ pub struct Edited {
     /// コンポーネントの名前。
     pub component: String,
     /// 編集を終えられなかった理由。このとき中身は、ばらの図形のまま書き出される。
-    pub loose: Option<String>,
+    pub loose: Option<Unfinished>,
 }
 
 impl ToSave {
@@ -59,17 +59,45 @@ impl ToSave {
 }
 
 impl Edited {
-    /// 保存した（これから保存する）ものがどうなるか。利用者への案内。
+    /// 編集を終えた形で保存した後の案内。終えられなかったら `None`。
     #[must_use]
-    pub fn note(&self) -> String {
+    pub fn note(&self) -> Option<String> {
         let name = &self.component;
-        match &self.loose {
-            None => format!("編集中の「{name}」は、ファイルには編集を終えた形で書きました"),
-            Some(reason) => format!(
-                "注意: 「{name}」の編集を終えられないまま保存すると、開き直したときに配置が外れて、\
-                 中身はばらの図形になります（{reason}）"
-            ),
-        }
+        let note = || format!("編集中の「{name}」は、ファイルには編集を終えた形で書きました");
+        self.loose.is_none().then(note)
+    }
+
+    /// 編集を終えられないまま保存した後の警告。終えられたら `None`。
+    #[must_use]
+    pub fn warning_after_saving(&self) -> Option<String> {
+        let name = &self.component;
+        let once_reopened = self.loose.as_ref()?.once_reopened();
+        Some(format!(
+            "注意: 「{name}」の編集を終えられないまま保存しました。開き直すと{once_reopened}"
+        ))
+    }
+
+    /// 編集を終えられないまま保存した後の、直し方。終えられたら `None`。
+    #[must_use]
+    pub fn fix_after_saving(&self) -> Option<String> {
+        let loose = self.loose.as_ref()?;
+        let fix = loose.fix();
+        Some(format!(
+            "{loose}。{fix} {EXIT_COMMAND} してから、保存し直してください"
+        ))
+    }
+
+    /// 編集を終えられないまま保存しようとしているときの警告（終了などの前の確認に出す）。
+    /// 終えられるなら `None`。
+    #[must_use]
+    pub fn warning_before_saving(&self) -> Option<String> {
+        let name = &self.component;
+        let loose = self.loose.as_ref()?;
+        let (once_reopened, fix) = (loose.once_reopened(), loose.fix());
+        Some(format!(
+            "注意: 「{name}」の編集を終えられないまま保存すると、開き直したときに{once_reopened}\n\
+             {loose}。配置を残すには、キャンセルして、{fix} {EXIT_COMMAND} してから、保存してください"
+        ))
     }
 }
 

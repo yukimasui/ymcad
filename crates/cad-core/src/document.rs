@@ -226,6 +226,14 @@ impl Document {
         }
     }
 
+    /// 保存していない変更がある状態にし、保存先を `path` にする（`None` は保存先なし）。
+    ///
+    /// `path` のファイルを開き直しても同じ図面にならないときに使う。
+    pub fn mark_unsaved(&mut self, path: Option<PathBuf>) {
+        self.dirty = true;
+        self.path = path;
+    }
+
     fn mark_changed(&mut self) {
         self.revision += 1;
         self.dirty = true;
@@ -530,6 +538,20 @@ mod tests {
         d.mark_saved(Some(PathBuf::from("/tmp/a.dxf")));
         assert!(!d.is_dirty());
         assert_eq!(d.path().unwrap().to_str().unwrap(), "/tmp/a.dxf");
+    }
+
+    #[test]
+    fn mark_unsaved_sets_the_path_without_touching_the_drawing() {
+        let mut d = Document::new();
+        add(&mut d, 0.0);
+        d.mark_saved(Some(PathBuf::from("/tmp/old.ymc")));
+        let revision = d.revision();
+        d.mark_unsaved(Some(PathBuf::from("/tmp/a.ymc")));
+        assert!(d.is_dirty());
+        assert_eq!(d.path(), Some(Path::new("/tmp/a.ymc")));
+        assert_eq!((d.revision(), d.entities().len()), (revision, 1));
+        d.mark_unsaved(None);
+        assert_eq!(d.path(), None, "保存先なしにもできる");
     }
 
     #[test]

@@ -32,13 +32,15 @@
 //! 編集に入ると、入口のインスタンスは図面から外れる。編集は定義を変えるものなので、
 //! 終えたら**元の ID・持ち物（パラメータの上書き・レイヤ・色・グループ）のまま**戻す。
 
+use std::fmt;
+
 use cad_core::command::{EnterDefinitionEdit, ExitDefinitionEdit};
 use cad_core::component::{Binding, DefinitionId, Placement};
 use cad_core::{CadError, Document, Entity, EntityId, Geometry};
 
 mod to_save;
 
-pub use to_save::ToSave;
+pub use to_save::{Edited, ToSave};
 
 /// 編集に入るコマンドの名前。図面の履歴に残り、取り消したときに見分けるのに使う。
 pub const ENTER_COMMAND: &str = "EDITCOMP";
@@ -101,16 +103,15 @@ impl EditSession {
     ///
     /// # Errors
     ///
-    /// 終えられない理由（利用者に見せる文）。図面は変わらないので、編集を続けられる。
-    pub fn finish(&self, doc: &mut Document) -> Result<(), String> {
+    /// 終えられない理由。図面は変わらないので、編集を続けられる。
+    pub fn finish(&self, doc: &mut Document) -> Result<(), Unfinished> {
         let (members, origins) = self.members(doc);
         if members.is_empty() {
-            // 空の定義を作ると使い道が無いので断る。
-            return Err("中身がすべて消されています。1 つ以上残してください".to_owned());
+            return Err(Unfinished::Empty);
         }
         let entrance = self.entrance.clone();
         let exit = ExitDefinitionEdit::new(EXIT_COMMAND, entrance, members, origins);
-        doc.apply(Box::new(exit)).map_err(|e| e.to_string())
+        doc.apply(Box::new(exit)).map_err(Unfinished::Refused)
     }
 
     /// 終えた後、入口のインスタンスが別のレイヤに戻っていたら、その案内。
@@ -217,6 +218,50 @@ impl EditSession {
     #[must_use]
     pub fn is_bound(&self, doc: &Document, id: EntityId) -> bool {
         !self.bindings(doc, id).is_empty()
+    }
+}
+
+/// 編集を終えられない理由。`Display` は、何がいけないか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfinished {
+    /// 中身がすべて消されている。空の定義は使い道が無いので作らない。
+    Empty,
+    /// 図面が断った。
+    Refused(CadError),
+}
+
+impl Unfinished {
+    /// どう直すか。「〜して」の形で、後ろに [`EXIT_COMMAND`] が続く。
+    ///
+    /// 編集の中だから言えることなので、`REDEFINE` や MCP でも出る [`CadError`] の文には書かない。
+    #[must_use]
+    pub fn fix(&self) -> String {
+        match self {
+            Self::Empty => "U で戻すか、1 つ以上描いて".to_owned(),
+            // 外に置いてあるものを遠くへ複写しただけでも、編集している中身に入る。心当たりが
+            // 無いことがあるので、何を探せばよいかまで書く。
+            Self::Refused(CadError::DefinitionCycle { inner, .. }) => {
+                format!("編集中に置いた（複写した）「{inner}」を消すか、U で戻して")
+            }
+            Self::Refused(_) => "直して".to_owned(),
+        }
+    }
+
+    /// 終えないまま保存したファイルを開き直すと、どうなるか。
+    fn once_reopened(&self) -> &'static str {
+        match self {
+            Self::Empty => "配置が無くなります",
+            Self::Refused(_) => "配置が外れて、中身はばらの図形になります",
+        }
+    }
+}
+
+impl fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("中身がすべて消されています"),
+            Self::Refused(error) => error.fmt(f),
+        }
     }
 }
 

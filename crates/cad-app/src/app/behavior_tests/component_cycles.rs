@@ -117,41 +117,69 @@ fn insert_accepts_every_component_outside_an_edit() {
     assert_eq!(errors(&h), Vec::<String>::new());
 }
 
-/// INSERT 以外（複写など）で入り込んだ自分自身は、ENDCOMP が断る。編集は続き、消せば終えられる。
+/// INSERT 以外（複写など）で入り込んだ自分自身と、それを含むものは、ENDCOMP が断る。心当たりが
+/// 無くても直せるように、何をすればよいかまで出す。編集は続き、そのとおりにすれば終えられる。
 #[test]
 fn endcomp_refuses_a_copy_of_the_component_and_the_edit_goes_on() {
-    let (mut h, frame) = drawing_with_frames(false);
-    let definition = |h: &Harness<'_, CadApp>| {
-        let d = h.state().doc.definitions().get(frame);
-        d.expect("定義は残っているはず").clone()
-    };
-    let before = definition(&h);
-    enter_edit(&mut h, ON_FRAME);
-    select_at(&mut h, ON_OTHER_FRAME);
-    run(&mut h, "COPY");
-    click(&mut h, P1);
-    click(&mut h, P2);
-    press(&mut h, egui::Key::Enter);
-    assert!(!h.state().session.has_active_tool(), "前提: COPY を終えた");
-    let copied = drawing(&h);
+    /// 「扉」のインスタンスの上の点。
+    const ON_DOOR: Point2 = Point2 { x: 115.0, y: 180.0 };
+    const COPIES: [(Point2, &str); 2] = [
+        (
+            ON_OTHER_FRAME,
+            "編集を終えられません: コンポーネント「枠」の中に「枠」自身は入れられません\n  \
+             編集中に置いた（複写した）「枠」を消すか、U で戻してから ENDCOMP してください",
+        ),
+        (
+            ON_DOOR,
+            "編集を終えられません: コンポーネント「枠」の中に「扉」は入れられません\
+             （「扉」が「枠」を含んでいます）\n  \
+             編集中に置いた（複写した）「扉」を消すか、U で戻してから ENDCOMP してください",
+        ),
+    ];
+    type Fix = fn(&mut Harness<'static, CadApp>);
+    const FIXES: [(&str, Fix); 2] = [
+        ("消す", |h| {
+            let copy = drawing(h).last().expect("複写したもの").0;
+            h.state_mut().session.selection.clear();
+            h.state_mut().session.selection.insert(copy);
+            run(h, "ERASE");
+        }),
+        ("U で戻す", |h| run(h, "U")),
+    ];
+    for (outside, refusal) in COPIES {
+        for (what, fix) in FIXES {
+            let (mut h, frame) = drawing_with_frames(false);
+            let doc = &mut h.state_mut().doc;
+            let door = doc.definitions().by_name("扉").expect("ある");
+            let at = Placement::at(Point2::new(100.0, 180.0));
+            let insert = InsertInstance::new("INSERT", door, at, LayerId::ZERO);
+            doc.apply(Box::new(insert)).expect("配置");
+            let definition = |h: &Harness<'_, CadApp>| {
+                let d = h.state().doc.definitions().get(frame);
+                d.expect("定義は残っているはず").clone()
+            };
+            let before = definition(&h);
+            enter_edit(&mut h, ON_FRAME);
+            select_at(&mut h, outside);
+            run(&mut h, "COPY");
+            click(&mut h, P1);
+            click(&mut h, P2);
+            press(&mut h, egui::Key::Enter);
+            assert!(!h.state().session.has_active_tool(), "前提: COPY を終えた");
+            let copied = drawing(&h);
 
-    run(&mut h, "ENDCOMP");
-    let shown = errors(&h);
-    assert!(
-        matches!(&shown[..], [e] if e.contains("「枠」")),
-        "原因の名前を出す: {shown:?}"
-    );
-    assert!(h.state().session.editing().is_some(), "編集は続く");
-    assert_eq!(drawing(&h), copied, "図面はそのまま");
-    assert_eq!(definition(&h), before, "定義もそのまま");
+            run(&mut h, "ENDCOMP");
+            assert_eq!(errors(&h), [refusal]);
+            assert!(h.state().session.editing().is_some(), "編集は続く");
+            assert_eq!(drawing(&h), copied, "図面はそのまま");
+            assert_eq!(definition(&h), before, "定義もそのまま");
 
-    let copy = copied.last().expect("複写した枠").0;
-    h.state_mut().session.selection.clear();
-    h.state_mut().session.selection.insert(copy);
-    run(&mut h, "ERASE");
-    run(&mut h, "ENDCOMP");
-    assert!(h.state().session.editing().is_none(), "消せば終えられる");
-    assert!(reopens(&h));
+            fix(&mut h);
+            run(&mut h, "ENDCOMP");
+            assert!(h.state().session.editing().is_none(), "{what}: {refusal}");
+            assert!(reopens(&h), "{what}: {refusal}");
+        }
+    }
 }
 
 /// 中身をすべて消したままでは編集を終えられず、編集は続く。
@@ -164,7 +192,8 @@ fn endcomp_refuses_an_edit_with_nothing_left() {
     run(&mut h, "ENDCOMP");
     assert_eq!(
         errors(&h),
-        ["編集を終えられません: 中身がすべて消されています。1 つ以上残してください"]
+        ["編集を終えられません: 中身がすべて消されています\n  \
+          U で戻すか、1 つ以上描いてから ENDCOMP してください"]
     );
     assert!(h.state().session.editing().is_some(), "編集は続く");
     let def = h.state().doc.definitions().get(frame);
