@@ -6,16 +6,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cad_core::command::{AddLayer, DeleteEntities, InsertInstance, SetCurrentLayer};
+use cad_core::command::{AddLayer, InsertInstance};
 use cad_core::component::Placement;
 use cad_core::geom::Point2;
-use cad_core::{dxf, native, AciColor, Command, Document, LayerId};
+use cad_core::{dxf, native, AciColor, Document, LayerId};
 use eframe::App as _;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 
 use super::file_dialog::{ctrl, draw_a_line, lines_of, request_close, write_drawing};
-use super::redo_ids::{enter_edit, with_bound_component};
+use super::redo_ids::{enter_edit, errors, run, select_at, with_bound_component};
 use super::{app, click, frame, key_with, lines, press, settle, type_text, CadApp, P1, P2};
 use crate::app::Storage;
 use crate::autosave::FakeProc;
@@ -764,83 +764,145 @@ fn the_window_is_modal() {
     assert!(!h.state().drafting.is_on(Mode::Ortho), "F8 は効かない");
 }
 
-/// コンポーネントの編集中に落ちたら、そこで ENDCOMP したのと同じ図面が開く。
+/// 保存先を `path` にして Ctrl+S を押し、書けたものを読む。
+fn save_as(h: &mut Harness<'_, CadApp>, path: &Path) -> Document {
+    h.state_mut().doc.mark_saved(Some(path.to_path_buf()));
+    ctrl(h, egui::Key::S);
+    finish_writing(h);
+    native::read::read_from_file(path).expect("開ける")
+}
+
+/// 「窓」の中身の数。
+fn window_parts(doc: &Document) -> usize {
+    let defs = doc.definitions();
+    let window = defs.by_name("窓").and_then(|id| defs.get(id));
+    window.expect("ある").entities.len()
+}
+
+/// コンポーネントの編集中に落ちたら、そこで ENDCOMP して保存したのと同じ図面が開き、続きから
+/// 編集できる。
 #[test]
 fn an_unfinished_component_edit_reopens_as_if_finished() {
     let pc = Pc::new();
     let mut h = pc.start(100, None);
-    let (def, on_instance) = with_bound_component(&mut h);
-    // 終えたときの配置は、現在のレイヤに載る。
-    let doc = &mut h.state_mut().doc;
-    doc.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
-        .expect("足せる");
-    let wall = doc.layers().by_name("壁").expect("ある");
-    doc.apply(Box::new(SetCurrentLayer::new(wall)))
-        .expect("選べる");
+    let (_, on_window) = with_bound_component(&mut h);
     draw_line(&mut h, 0.0);
-    enter_edit(&mut h, on_instance);
+    enter_edit(&mut h, on_window);
     draw_line(&mut h, 60.0);
     wait(&mut h);
-    let autosaved = std::fs::read(pc.dir.join("autosave/100-7-1.ymc")).expect("ある");
+    let pair = ["ymc", "info"].map(|e| pc.dir.join(&format!("autosave/100-7-1.{e}")));
+    let autosaved = pair.each_ref().map(|p| std::fs::read(p).expect("ある"));
 
-    type_text(&mut h, "ENDCOMP");
-    press(&mut h, egui::Key::Enter);
-    let doc = &h.state().doc;
-    let contents = doc.definitions().get(def).expect("ある");
-    assert_eq!(
-        (contents.entities.len(), contents.bindings.len()),
-        (2, 1),
-        "前提: 編集で足した線と、元からの式"
-    );
-    assert_eq!(autosaved, native::write::write_to_bytes(doc));
+    run(&mut h, "ENDCOMP");
+    let ended = pc.dir.join("終えた後.ymc");
+    assert_eq!(window_parts(&save_as(&mut h, &ended)), 2, "前提");
+    assert!(autosaved[0] == std::fs::read(&ended).expect("ある"));
 
     // 終える前に落ちたことにする。
-    std::fs::write(pc.dir.join("autosave/100-7-1.ymc"), autosaved).expect("書ける");
+    for (path, bytes) in pair.iter().zip(autosaved) {
+        std::fs::write(path, bytes).expect("書ける");
+    }
     pc.kill(100, h);
     let mut h = pc.start(200, None);
     push(&mut h, "開く", 0);
     let info = lines_of(&h, LineKind::Info).join("\n");
     assert!(
-        info.contains("コンポーネント「窓」は、編集を終えた状態で開きました"),
+        info.contains("編集中だった「窓」は、編集を終えた形で開きました"),
         "{info}"
     );
     assert!(h.state().session.editing().is_none());
+    assert_eq!(h.state().doc.entities().len(), 2, "配置と、外の線");
+
+    enter_edit(&mut h, on_window);
+    draw_line(&mut h, 120.0);
+    run(&mut h, "ENDCOMP");
+    let doc = save_as(&mut h, &pc.dir.join("続き.ymc"));
+    assert_eq!((doc.entities().len(), window_parts(&doc)), (2, 3));
+    assert!(errors(&h).is_empty(), "{:?}", errors(&h));
 }
 
-/// 終えられない編集（自分自身を中に置いた・中身を全部消した）でも、描いたものは残す。
+/// 終えられない編集（自分自身の複写がある・中身が無い）の間も自動保存し、開いたら続きから使える。
 #[test]
 fn an_edit_that_cannot_be_finished_is_kept_as_loose_shapes() {
-    for (pid, delete) in [(100, false), (200, true)] {
+    type Spoil = fn(&mut Harness<'static, CadApp>);
+    /// もう 1 つの「窓」の、線の上の点。
+    const ON_OTHER: Point2 = Point2 { x: 115.0, y: 140.0 };
+    const SPOILS: [(&str, usize, Spoil); 2] = [
+        ("自分自身の複写", 3, |h| {
+            select_at(h, ON_OTHER);
+            run(h, "COPY");
+            click(h, P1);
+            click(h, P2);
+            press(h, egui::Key::Enter);
+        }),
+        ("中身が無い", 1, |h| {
+            select_at(h, Point2::new(115.0, 100.0));
+            run(h, "ERASE");
+        }),
+    ];
+    for (what, shapes, spoil) in SPOILS {
         let pc = Pc::new();
-        let mut h = pc.start(pid, None);
-        let (def, on_instance) = with_bound_component(&mut h);
-        enter_edit(&mut h, on_instance);
-        let doc = &mut h.state_mut().doc;
-        let command: Box<dyn Command> = if delete {
-            Box::new(DeleteEntities::new("ERASE", doc.entities().ids().collect()))
-        } else {
-            Box::new(InsertInstance::new(
-                "INSERT",
-                def,
-                Placement::at(Point2::new(500.0, 0.0)),
-                LayerId::ZERO,
-            ))
-        };
-        doc.apply(command).expect("できる");
-        let shapes = doc.entities().len();
+        let mut h = pc.start(100, None);
+        let (window, on_window) = with_bound_component(&mut h);
+        let at = Placement::at(Point2::new(100.0, 140.0));
+        let insert = InsertInstance::new("INSERT", window, at, LayerId::ZERO);
+        h.state_mut().doc.apply(Box::new(insert)).expect("置ける");
+        enter_edit(&mut h, on_window);
+        spoil(&mut h);
+        assert_eq!(h.state().doc.entities().len(), shapes, "前提: {what}");
         wait(&mut h);
-        assert!(lines_of(&h, LineKind::Error).is_empty(), "邪魔をしない");
-        pc.kill(pid, h);
+        assert!(errors(&h).is_empty(), "{what}: {:?}", errors(&h));
+        pc.kill(100, h);
 
-        let mut h = pc.start(300, None);
+        let mut h = pc.start(200, None);
         push(&mut h, "開く", 0);
-        assert_eq!(h.state().doc.entities().len(), shapes);
+        assert_eq!(h.state().doc.entities().len(), shapes, "{what}");
         let info = lines_of(&h, LineKind::Info).join("\n");
-        assert!(
-            info.contains("「窓」の中身は、ばらの図形のままです"),
-            "{info}"
-        );
+        let note =
+            "「窓」は編集を終えられないまま自動保存したので、配置が外れて、中身はばらの図形に";
+        assert!(info.contains(note), "{what}: {info}");
+
+        assert!(h.state().session.editing().is_none(), "{what}");
+        enter_edit(&mut h, ON_OTHER);
+        draw_line(&mut h, 60.0);
+        run(&mut h, "ENDCOMP");
+        let doc = save_as(&mut h, &pc.dir.join("続き.ymc"));
+        let left = (doc.entities().len(), window_parts(&doc));
+        assert_eq!(left, (shapes, 2), "{what}");
+        assert!(errors(&h).is_empty(), "{what}: {:?}", errors(&h));
     }
+}
+
+/// 編集中に保存したら、そこまでの自動保存は要らない。そのまま続けた編集は、また自動保存する。
+#[test]
+fn editing_on_after_a_save_is_autosaved_again() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    let (_, on_window) = with_bound_component(&mut h);
+    enter_edit(&mut h, on_window);
+    draw_line(&mut h, 0.0);
+    wait(&mut h);
+    assert_eq!(pc.drawings(), ["100-7-1"]);
+
+    let source = pc.dir.join("間取り.ymc");
+    assert_eq!(window_parts(&save_as(&mut h, &source)), 2);
+    assert!(pc.drawings().is_empty(), "保存したので要らない");
+    let saved = fingerprint(&source);
+    assert!(h.state().session.editing().is_some(), "編集は続く");
+    draw_line(&mut h, 60.0);
+    wait(&mut h);
+    pc.kill(100, h);
+
+    let mut h = pc.start(200, None);
+    push(&mut h, "開く", 0);
+    assert_eq!(window_parts(&h.state().doc), 3, "保存した後の線もある");
+    assert_eq!(h.state().doc.path(), Some(source.as_path()));
+    let info = lines_of(&h, LineKind::Info).join("\n");
+    assert!(
+        !info.contains("注意"),
+        "元のファイルは変わっていない: {info}"
+    );
+    assert_eq!(fingerprint(&source), saved);
 }
 
 /// 直して開いた自動保存は、ファイルを開いたときと同じように、何を直したかを履歴に出す。
