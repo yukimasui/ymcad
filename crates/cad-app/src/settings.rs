@@ -35,6 +35,10 @@ pub struct Settings {
     pub maximized: bool,
     /// FILLET の半径と CHAMFER の距離。
     pub tools: ToolSettings,
+    /// 自動保存（Issue #124）をするか。画面からは切り替えられない。
+    pub autosave: bool,
+    /// 変更が続いている間、自動保存する間隔 [秒]。
+    pub autosave_interval: f64,
 }
 
 impl Default for Settings {
@@ -52,6 +56,8 @@ impl Default for Settings {
             window_height: 800.0,
             maximized: false,
             tools: ToolSettings::default(),
+            autosave: true,
+            autosave_interval: 60.0,
         }
     }
 }
@@ -127,6 +133,13 @@ const ITEMS: &[Item] = &[
         parse_length,
         |v: f64| v.to_string()
     ),
+    switch!("autosave", autosave),
+    item!(
+        "autosave_interval",
+        autosave_interval,
+        parse_interval,
+        |v: f64| v.to_string()
+    ),
 ];
 
 fn parse_switch(text: &str) -> Option<bool> {
@@ -150,6 +163,13 @@ fn parse_length(text: &str) -> Option<f64> {
     text.parse()
         .ok()
         .filter(|v: &f64| v.is_finite() && *v > 0.0)
+}
+
+/// 自動保存の間隔。短すぎると書き続け、長すぎると失う作業が増える。
+fn parse_interval(text: &str) -> Option<f64> {
+    text.parse()
+        .ok()
+        .filter(|v: &f64| (5.0..=3600.0).contains(v))
 }
 
 /// `名前 = 値` の行を分ける。注釈・空行は `None`。
@@ -341,6 +361,8 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
             },
+            autosave: false,
+            autosave_interval: 90.5,
         }
     }
 
@@ -354,9 +376,10 @@ mod tests {
     #[test]
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
-                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n";
+                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n\
+                    autosave_interval = 1\n";
         let (s, bad) = parse(text);
-        assert_eq!(bad, [2, 3, 4, 5, 6, 10]);
+        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11]);
         assert_eq!(
             s,
             Settings {

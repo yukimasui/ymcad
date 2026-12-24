@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use cad_core::{dxf, native, Document};
 
+use crate::autosave::{self, Recovery};
 use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
 };
@@ -214,6 +215,10 @@ pub struct FileOps {
     used: Vec<PathBuf>,
     /// 操作の結果より先に出す案内（未保存確認の「保存する」の結果）。
     notes: Vec<String>,
+    /// 保存せずに終わった図面を開き直す窓（起動したときだけ。Issue #124）。
+    recovery: Option<Recovery>,
+    /// その窓で図面を開いた（[`Self::take_reopened`]）。
+    reopened: Option<Option<autosave::Id>>,
 }
 
 impl Default for FileOps {
@@ -243,6 +248,8 @@ impl FileOps {
             close_refused: false,
             used: Vec::new(),
             notes: Vec::new(),
+            recovery: None,
+            reopened: None,
         }
     }
 
@@ -268,21 +275,31 @@ impl FileOps {
         self.dialog.is_some()
     }
 
-    /// モーダル（未保存確認かファイルダイアログ待ち）の最中か。
+    /// モーダル（未保存確認かファイルダイアログ待ちか、保存せずに終わった図面の窓）の最中か。
     ///
     /// この間は作図・別のファイル操作・終了を受け付けない。ダイアログを待っている間に
     /// 図面が変わると、開く前に済ませた未保存確認が無意味になる（変更が黙って捨てられる）。
     #[must_use]
     pub fn is_modal(&self) -> bool {
-        self.is_confirming() || self.is_choosing_file()
+        self.is_confirming() || self.is_choosing_file() || self.recovery.is_some()
+    }
+
+    /// 保存せずに終わった図面を開き直す窓を出す（起動したとき）。
+    pub fn offer(&mut self, recovery: Recovery) {
+        self.recovery = Some(recovery);
+    }
+
+    /// 自動保存から図面を開いた直後なら `Some`。中身は、引き継ぎ終えたら消してよい自動保存。
+    pub fn take_reopened(&mut self) -> Option<Option<autosave::Id>> {
+        self.reopened.take()
     }
 
     /// 操作を要求する。未保存なら確認を挟み、そうでなければ即実行する。
     ///
     /// ファイルダイアログを待っている間は何もしない（二重に開かない・待っている間に図面を
-    /// 入れ替えない）。
+    /// 入れ替えない）。保存せずに終わった図面の窓が出ている間も同じ。
     pub fn request(&mut self, action: FileAction, doc: &mut Document) -> FileOutcome {
-        if self.is_choosing_file() {
+        if self.is_choosing_file() || self.recovery.is_some() {
             return FileOutcome::Nothing;
         }
         if action.discards_document() && doc.is_dirty() {
@@ -301,6 +318,11 @@ impl FileOps {
             return FileOutcome::Nothing;
         }
         let path = normalize(path);
+        if let Some(recovery) = &mut self.recovery {
+            // 起動の引数。窓を閉じてから開く。
+            recovery.open_later(path);
+            return FileOutcome::Nothing;
+        }
         if doc.is_dirty() {
             self.ask(PendingAction::OpenPath(path));
             return FileOutcome::Nothing;
@@ -532,6 +554,23 @@ impl FileOps {
             ));
         }
         FileOutcome::Nothing
+    }
+
+    /// 保存せずに終わった図面を開き直す窓を描く。
+    pub fn show_recovery(&mut self, ctx: &egui::Context, doc: &mut Document) -> FileOutcome {
+        let Some(choice) = self.recovery.as_mut().and_then(|r| r.show(ctx)) else {
+            return FileOutcome::Nothing;
+        };
+        self.recovery = None;
+        match choice {
+            autosave::Choice::Opened(reopened) => {
+                *doc = reopened.doc;
+                self.reopened = Some(reopened.inherited);
+                FileOutcome::Opened(reopened.message)
+            }
+            autosave::Choice::Closed { then: Some(path) } => self.open(doc, &path),
+            autosave::Choice::Closed { then: None } => FileOutcome::Nothing,
+        }
     }
 
     /// 未保存確認のモーダルを描画する。

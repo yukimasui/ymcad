@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use cad_core::geom::{Aabb, Point2};
 use cad_core::Document;
 
+use crate::autosave::{Autosave, Launch, Recovery};
 use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::drafting::{self, Drafting};
@@ -146,25 +147,37 @@ struct RectDrag {
     shift: bool,
 }
 
-/// 起動をまたいで残すもの（設定と最近使ったファイル）。
+/// 起動をまたいで残すもの（設定・最近使ったファイル・自動保存）。
 #[derive(Debug)]
 pub struct Storage {
     settings_store: SettingsStore,
     settings: Settings,
-    note: Option<String>,
+    /// 読めなかったときの案内。
+    notes: Vec<String>,
     recent: RecentFiles,
+    autosave: Autosave,
+    /// 保存せずに終わった図面があれば、開き直す窓。
+    recovery: Option<Recovery>,
 }
 
 impl Storage {
     /// `places` から読む。
     #[must_use]
     pub fn open(places: Places) -> Self {
+        Self::open_as(places, Launch::current())
+    }
+
+    /// `launch` の ymcad として読む（テストで、強制終了した ymcad を作るため）。
+    fn open_as(places: Places, launch: std::io::Result<Launch>) -> Self {
         let (settings_store, settings, note) = SettingsStore::load(places.settings);
+        let (autosave, recovery, autosave_note) = Autosave::open(places.autosave, launch);
         Self {
             settings_store,
             settings,
-            note,
+            notes: note.into_iter().chain(autosave_note).collect(),
             recent: RecentFiles::load(places.recent),
+            autosave,
+            recovery,
         }
     }
 
@@ -219,6 +232,8 @@ pub struct CadApp {
     recent: RecentFiles,
     /// 設定ファイル。
     settings_store: SettingsStore,
+    /// 保存していない変更の自動保存（Issue #124、ADR-0063）。
+    autosave: Autosave,
     /// 覚えるウィンドウの大きさと最大化。
     window: WindowState,
     /// 終了してよいと判断した状態。
@@ -273,6 +288,7 @@ impl CadApp {
             files: FileOps::new(),
             recent: RecentFiles::default(),
             settings_store: SettingsStore::default(),
+            autosave: Autosave::default(),
             window: WindowState::default(),
             quitting: false,
             snapped: None,
@@ -298,13 +314,19 @@ impl CadApp {
         let Storage {
             settings_store,
             settings,
-            note,
+            notes,
             recent,
+            autosave,
+            recovery,
         } = storage;
         self.settings_store = settings_store;
         self.recent = recent;
+        self.autosave = autosave;
         self.apply_settings(&settings);
-        if let Some(note) = note {
+        if let Some(recovery) = recovery {
+            self.files.offer(recovery);
+        }
+        for note in notes {
             self.session.cmdline.info(note);
         }
     }
@@ -315,6 +337,7 @@ impl CadApp {
         self.drafting.set(drafting::Mode::Polar, s.polar);
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
+        self.autosave.configure(s);
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -349,6 +372,8 @@ impl CadApp {
             window_height: self.window.size.y,
             maximized: self.window.maximized,
             tools: self.session.tool_settings(),
+            autosave: self.autosave.is_on(),
+            autosave_interval: self.autosave.interval(),
         }
     }
 
@@ -1388,6 +1413,7 @@ impl CadApp {
             recent: _,
             // 利用者の設定とウィンドウで、図面の ID を持たない。
             settings_store: _,
+            autosave,
             window: _,
             quitting: _,
             snapped,
@@ -1431,6 +1457,8 @@ impl CadApp {
         *fit_after_open = None;
         // 座標の欄も最小の幅へ戻す（広がったままにしない）。
         *coord_width = COORD_MIN_WIDTH;
+        // 前の図面の自動保存。入れ替わるのは、保存したか、保存しないと利用者が決めた後だけ。
+        autosave.discard();
     }
 
     /// パスを指定して開く（起動時の引数・ドロップ・最近使ったファイル）。
@@ -1505,6 +1533,9 @@ impl CadApp {
                 self.session.cmdline.info(note);
             }
         }
+        if let Some(old) = self.files.take_reopened() {
+            self.autosave.take_over(old);
+        }
     }
 
     /// ショートカットとウィンドウの終了要求を処理する。
@@ -1542,6 +1573,8 @@ impl CadApp {
         let outcome = self.files.show_waiting(ctx);
         self.report_file_outcome(outcome);
         let outcome = self.files.show_confirm(ctx, &mut self.doc);
+        self.report_file_outcome(outcome);
+        let outcome = self.files.show_recovery(ctx, &mut self.doc);
         self.report_file_outcome(outcome);
 
         if self.quitting {
@@ -1887,12 +1920,51 @@ impl eframe::App for CadApp {
         self.files.launch(Some(frame), &ctx);
         // このフレームの操作を反映した後で覚える。
         self.remember_settings(&ctx);
+        self.autosave_if_due(&ctx);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 隠れている間（最小化など）は、これだけが呼ばれて `ui` は呼ばれない。時計も進まないので、
+        // 落ち着くのを待たずに書く。
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.autosave.hurry();
+            self.autosave_if_due(ctx);
+        }
     }
 
     fn on_exit(&mut self) {
         // 終わるときは落ち着くのを待たない。画面はもう無いので、失敗は標準エラーに出す。
-        if let Some(note) = self.settings_store.flush(self.current_settings()) {
+        let settings = self.settings_store.flush(self.current_settings());
+        let autosave = self
+            .autosave
+            .finish(&self.doc, self.session.editing(), self.quitting);
+        for note in settings.into_iter().chain(autosave) {
             eprintln!("ymcad: {note}");
+        }
+    }
+}
+
+impl CadApp {
+    /// 自動保存の時機なら書く。
+    fn autosave_if_due(&mut self, ctx: &egui::Context) {
+        let (now, left) = ctx.input(|i| {
+            let left = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(false)));
+            (i.time, left)
+        });
+        if left {
+            // ほかのワークスペースへ移ると、戻るまで描き直されず `ui` も `logic` も呼ばれない
+            // ことがある（Wayland）。離れるときに書いておく。
+            self.autosave.hurry();
+        }
+        let (note, wait) = self.autosave.tick(&self.doc, self.session.editing(), now);
+        if let Some(note) = note {
+            self.session.cmdline.error(note);
+        }
+        if let Some(wait) = wait {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
         }
     }
 }

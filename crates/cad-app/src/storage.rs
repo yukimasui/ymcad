@@ -1,4 +1,4 @@
-//! 利用者のファイル（設定・最近使ったファイル）の置き場所と、壊れにくい書き方。
+//! 利用者のファイル（設定・最近使ったファイル・自動保存）の置き場所と、壊れにくい書き方。
 //!
 //! 置き場所は起動時に `main.rs` が決めてアプリへ渡す。**テストのアプリには渡さない**ので、
 //! テストが利用者のファイルを読み書きすることはない。
@@ -15,6 +15,8 @@ pub struct Places {
     pub settings: Option<PathBuf>,
     /// 最近使ったファイルの一覧。
     pub recent: Option<PathBuf>,
+    /// 自動保存を置くディレクトリ（Issue #124）。
+    pub autosave: Option<PathBuf>,
 }
 
 impl Places {
@@ -31,6 +33,7 @@ impl Places {
         Self {
             settings: dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("ymcad/settings.conf")),
             recent: dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("ymcad/recent")),
+            autosave: dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("ymcad/autosave")),
         }
     }
 }
@@ -108,6 +111,7 @@ mod tests {
         ]);
         assert_eq!(p.settings, Some(PathBuf::from("/c/ymcad/settings.conf")));
         assert_eq!(p.recent, Some(PathBuf::from("/s/ymcad/recent")));
+        assert_eq!(p.autosave, Some(PathBuf::from("/s/ymcad/autosave")));
     }
 
     /// 空や相対の XDG の変数は使わない。`HOME` も無ければ置き場所なし。
@@ -125,6 +129,10 @@ mod tests {
         assert_eq!(
             p.recent,
             Some(PathBuf::from("/h/.local/state/ymcad/recent"))
+        );
+        assert_eq!(
+            p.autosave,
+            Some(PathBuf::from("/h/.local/state/ymcad/autosave"))
         );
         assert_eq!(places(&[("HOME", "")]), Places::default());
         assert_eq!(places(&[]), Places::default());
