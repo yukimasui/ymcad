@@ -200,6 +200,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         Vec::new()
     }
 
+    /// いまは始められない理由と、次にすること。始められるなら `None`。
+    ///
+    /// `Session` がツールを走らせる 1 か所（`begin_tool`）で確かめるので、打っても、リボンや
+    /// 右クリックのメニューからでも、空の Enter で繰り返しても、同じように断られる。
+    fn refusal(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
     /// 開始時に選択を必要とするか（ERASE / MOVE / COPY）。
     fn wants_selection(&self) -> bool {
         false

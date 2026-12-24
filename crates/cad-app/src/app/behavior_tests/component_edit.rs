@@ -2,7 +2,9 @@
 //!
 //! 直す前は、どれも黙って起きた。
 //!
+//! - 編集中にもう 1 つの編集へ入ると、先の編集の中身がばらの図形になって図面に残った
 //! - 編集に入って終えるだけで、入口の配置のパラメータ・レイヤ・色・グループが消えた
+//! - 編集中のコンポーネントを REDEFINE しても、ENDCOMP で元に戻った
 
 use cad_core::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteLayer, SetBinding,
@@ -14,14 +16,21 @@ use cad_core::geom::{Line, Point2};
 use cad_core::{AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId};
 use egui_kittest::Harness;
 
+use super::context_menu::{choose, right_click};
 use super::file_dialog::lines_of;
-use super::redo_ids::{drawing, enter_edit, errors, run};
-use super::{app_with_dynamic, click, hover, press, settle, CadApp, P1, P2};
+use super::redo_ids::{click_model, drawing, enter_edit, errors, run};
+use super::{
+    app_with_dynamic, click, hover, press, press_ribbon, press_tab, settle, CadApp, P1, P2,
+};
 use crate::cmdline::LineKind;
 
 /// 入口にする「枠」の配置の、線の上の点。
 const ON_FRAME: Point2 = Point2 { x: 110.0, y: 100.0 };
+/// 「窓」の配置の、線の上の点。
+const ON_WINDOW: Point2 = Point2 { x: 110.0, y: 180.0 };
 
+/// 編集の中で EDITCOMP を断る理由。
+const NESTED: &str = "「枠」を編集中です。先に ENDCOMP で終えてください";
 /// 編集を終えたときの案内。
 const ENDED: &str = "コンポーネントの編集を終えました";
 
@@ -99,6 +108,62 @@ fn draw_inside(h: &mut Harness<'_, CadApp>) {
     assert!(!h.state().session.has_active_tool(), "前提: LINE を終えた");
 }
 
+// ---- 編集の中で、別の編集に入らない ---------------------------------------------
+
+/// どこから始めても、理由と次にすることを出して断り、編集は続く。
+#[test]
+fn a_second_edit_is_refused_from_every_entrance() {
+    type Entrance = (&'static str, fn(&mut Harness<'static, CadApp>));
+    const ENTRANCES: [Entrance; 5] = [
+        ("名前を打つ", |h| run(h, "EDITCOMP")),
+        ("エイリアスを打つ", |h| run(h, "be")),
+        ("リボン", |h| {
+            press_tab(h, "コンポーネント");
+            press_ribbon(h, "EDITCOMP");
+        }),
+        // 直前のコマンドは、いまの編集に入った EDITCOMP。
+        ("空の Enter", |h| press(h, egui::Key::Enter)),
+        ("右クリックの「繰り返す」", |h| {
+            right_click(h, P2);
+            choose(h, "EDITCOMP を繰り返す Enter");
+        }),
+    ];
+    for (what, enter) in ENTRANCES {
+        for on in [false, true] {
+            let what = format!("{what}（動的入力 {on}）");
+            let (mut h, _) = app_with_a_dressed_frame(on);
+            enter_edit(&mut h, ON_FRAME);
+            let before = drawing(&h);
+
+            enter(&mut h);
+            assert_eq!(errors(&h), [NESTED], "{what}");
+            assert!(!h.state().session.has_active_tool(), "{what}");
+            // 断られずに始まっていたら、ここで別の編集に入る。
+            click_model(&mut h, ON_WINDOW);
+            assert_eq!(drawing(&h), before, "{what}");
+            assert!(h.state().session.editing().is_some(), "{what}");
+
+            press(&mut h, egui::Key::Escape);
+            run(&mut h, "ENDCOMP");
+            assert!(h.state().session.editing().is_none(), "{what}");
+            // 終えれば、次の編集に入れる。
+            enter_edit(&mut h, ON_WINDOW);
+        }
+    }
+}
+
+/// 断られた EDITCOMP は、空の Enter で繰り返す対象にならない（その前のコマンドのまま）。
+#[test]
+fn a_refused_edit_is_not_repeated() {
+    let (mut h, _) = app_with_a_dressed_frame(false);
+    enter_edit(&mut h, ON_FRAME);
+    draw_inside(&mut h);
+    run(&mut h, "EDITCOMP");
+    assert_eq!(errors(&h), [NESTED]);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().session.active_command(), Some("LINE"));
+}
+
 // ---- 入口の配置の持ち物 -----------------------------------------------------------
 
 /// 何も変えずに終えたら、図面は入る前と同じ。取り消し・やり直しでも同じ。
@@ -165,4 +230,42 @@ fn an_instance_whose_layer_is_gone_comes_back_on_the_current_layer() {
     let told = lines_of(&h, LineKind::Info);
     let moved = "「枠」は、元のレイヤが削除されているので、現在レイヤ「0」に戻しました";
     assert_eq!(told[told.len() - 2..], [ENDED, moved]);
+}
+
+// ---- 編集中のコンポーネントの REDEFINE ------------------------------------------
+
+/// 編集中のコンポーネントは名前を決めた時点で断り、別の名前を打ち直せる。
+#[test]
+fn redefine_refuses_the_component_being_edited_and_asks_again() {
+    for on in [false, true] {
+        let (mut h, _) = app_with_a_dressed_frame(on);
+        enter_edit(&mut h, ON_FRAME);
+        draw_inside(&mut h);
+        let drawn = drawing(&h).last().expect("描いた線").0;
+        let before = drawing(&h);
+        let session = &mut h.state_mut().session;
+        session.selection.clear();
+        session.selection.insert(drawn);
+
+        run(&mut h, "REDEFINE");
+        click(&mut h, P1);
+        run(&mut h, "枠");
+        assert_eq!(
+            errors(&h),
+            ["「枠」は編集中なので差し替えられません。先に ENDCOMP で終えてください"],
+            "動的入力 {on}"
+        );
+        assert_eq!(drawing(&h), before, "動的入力 {on}");
+        assert_eq!(
+            h.state().session.prompt(),
+            "差し替えるコンポーネント名:",
+            "打ち直せる（動的入力 {on}）"
+        );
+
+        // 編集していないコンポーネントは差し替えられる。
+        run(&mut h, "窓");
+        assert_eq!(drawing(&h).len(), before.len() - 1, "動的入力 {on}");
+        assert_eq!(errors(&h).len(), 1, "動的入力 {on}");
+        assert!(h.state().session.editing().is_some(), "動的入力 {on}");
+    }
 }

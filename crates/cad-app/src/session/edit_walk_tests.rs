@@ -93,9 +93,15 @@ const OPS: &[Op] = &[
     ("EDITCOMP", 14, Walk::edit),
     ("ENDCOMP", 14, |w| w.feed(&["BC"])),
     ("REDEFINE", 6, |w| {
-        if let Some((_, name)) = w.component() {
+        if let Some((def, name)) = w.component() {
             let at = w.point();
             w.on_selection(&["RD", &at, &name]);
+            let edited = w.session.editing().map(EditSession::definition);
+            if edited == Some(def) && !w.session.selection.is_empty() {
+                // 断って、別の名前を待つ。
+                assert_eq!(w.session.active_command(), Some("REDEFINE"));
+                w.count("編集中のコンポーネントの REDEFINE を断った");
+            }
         }
     }),
     ("ERASE", 1, |w| w.on_selection(&["E"])),
@@ -249,6 +255,10 @@ impl Walk {
         let on_instances: Vec<Point2> = entities.filter_map(|(_, e)| first_line(e)).collect();
         if let Some(at) = self.rng.pick(&on_instances) {
             self.feed(&["BE"]);
+            if self.session.editing().is_some() {
+                assert!(!self.session.has_active_tool(), "始まらない");
+                return self.count("編集の中の EDITCOMP を断った");
+            }
             let (doc, any) = (&mut self.doc, &mut selection::ScanAll);
             self.session.handle_click(at, false, 0.5, doc, any);
         }
@@ -287,9 +297,6 @@ impl Walk {
         }
         assert_eq!(applied, 1, "種 {}: {what} は 1 手", self.seed);
         self.count(what);
-        if *what == "EDITCOMP" && self.moments[self.at].editing.is_some() {
-            self.count("編集の中で EDITCOMP");
-        }
         self.moments.truncate(self.at + 1);
         self.names.truncate(self.at);
         self.at += 1;
@@ -413,15 +420,16 @@ fn editing_always_matches_the_drawing_and_never_breaks_it() {
     }
     // 起きなかったことは確かめていない。
     println!("{seen:?}");
-    let crossings = [
-        "編集の中で EDITCOMP",
+    let moments = [
         "EDITCOMP の取り消し",
         "ENDCOMP の取り消し",
         "EDITCOMP のやり直し",
         "ENDCOMP のやり直し",
         "NEW",
+        "編集の中の EDITCOMP を断った",
+        "編集中のコンポーネントの REDEFINE を断った",
     ];
-    for what in OPS.iter().map(|(what, ..)| *what).chain(crossings) {
+    for what in OPS.iter().map(|(what, ..)| *what).chain(moments) {
         let count = seen.get(what).copied().unwrap_or(0);
         assert!(count >= 20, "「{what}」が {count} 回しか起きていない");
     }

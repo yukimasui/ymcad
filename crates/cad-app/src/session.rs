@@ -819,6 +819,10 @@ impl Session {
 
     /// ツールを実際に走らせる。`start` とパネルからの起動が共有する。
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
+        if let Some(reason) = tool.refusal(&self.ctx(doc)) {
+            self.cmdline.error(reason);
+            return;
+        }
         self.cmdline.remember_command(tool.name());
         let wants_selection = tool.wants_selection();
         self.steps.clear();

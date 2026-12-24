@@ -25,7 +25,7 @@ use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
 use crate::cmdline::coord;
-use crate::editing::{EditSession, ENTER_COMMAND};
+use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -574,6 +574,13 @@ impl RedefineTool {
             Ok(def) => def,
             Err(message) => return StepOutcome::Reject(message),
         };
+        // 差し替えても、いまの編集を終えたときに、図面に出ている中身で上書きされて消える。
+        if let Some(editing) = ctx.editing.filter(|e| e.definition() == def) {
+            let name = editing.component(ctx.doc);
+            return StepOutcome::Reject(format!(
+                "「{name}」は編集中なので差し替えられません。先に {EXIT_COMMAND} で終えてください"
+            ));
+        }
 
         let targets = ctx.selection.to_vec();
         let mut contents: Vec<Entity> = Vec::with_capacity(targets.len());
@@ -628,6 +635,15 @@ impl Tool for EditComponentTool {
 
     fn wants_entity(&self) -> bool {
         true
+    }
+
+    /// 編集の中で別の編集には入れない。覚えている編集は 1 つだけなので、入ると、いまの編集の
+    /// 中身がばらの図形のまま図面に残る。
+    fn refusal(&self, ctx: &ToolCtx<'_>) -> Option<String> {
+        let name = ctx.editing?.component(ctx.doc);
+        Some(format!(
+            "「{name}」を編集中です。先に {EXIT_COMMAND} で終えてください"
+        ))
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
