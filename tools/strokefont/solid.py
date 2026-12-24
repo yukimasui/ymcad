@@ -78,8 +78,8 @@ def outline(group: Group, inset: np.ndarray) -> list[Path]:
 def _inset(c: Contour, group: Group, d: np.ndarray) -> Path | None:
     normal = np.stack([-c.t[:, 1], c.t[:, 0]], axis=1)
     p = c.p + normal * (d / np.maximum(np.cos(c.turn / 2.0), 0.2))[:, None]
-    # 角のそばでは、動かした点が行き過ぎて裏返る。縁から `d` 離れていない点は捨てる。
-    ok = np.ones(len(p), dtype=bool)
+    # 角のそばでは、動かした点が行き過ぎて裏返る。外へ出た点と、縁から `d` 離れていない点は捨てる。
+    ok = group.contains(p)
     for poly in group.polygons:
         a, v = poly, np.roll(poly, -1, axis=0) - poly
         size = np.maximum((v * v).sum(axis=1), 1e-12)
@@ -98,28 +98,26 @@ def _inset(c: Contour, group: Group, d: np.ndarray) -> Path | None:
 
 
 def hatch(loops: list[Stroke]) -> list[Stroke]:
-    """格子に載せた輪郭の内側を埋める横線。上下の線がひと筆でつながるところは、つなぐ。"""
+    """格子に載せた輪郭の内側を埋める横線。下の線の端がすぐ近くなら、続けてひと筆にする。"""
     ys = [y for s in loops for _, y in s]
     done: list[Stroke] = []
-    open_: list[tuple[tuple[int, int], Stroke]] = []  # (いちばん新しい横線の範囲, 線)
+    below: list[tuple[int, int, Stroke]] = []  # 1 つ下の横線の左右の端と、それを含む線
     for y in range(min(ys) + PITCH, max(ys), PITCH):
-        spans = _spans(loops, y)
-        nxt = []
-        for a, b in spans:
-            above = [o for o in open_ if o[0][0] <= b and a <= o[0][1]]
-            if len(above) == 1 and sum(above[0][0][0] <= q and p <= above[0][0][1] for p, q in spans) == 1:
-                stroke = above[0][1]
-                left = stroke[-1][0] - above[0][0][0] < above[0][0][1] - stroke[-1][0]
-            else:
-                stroke, left = [], True
-                done.append(stroke)
-            if len(stroke) > 250:
-                stroke = []
+        row = []
+        for a, b in _spans(loops, y):
+            stroke, left = [], True
+            for p, _, s in below:
+                on_left = s[-1][0] == p
+                # 遠い端とつなぐと、段のところで面の外を斜めに横切る。
+                if s[-1][1] == y - PITCH and len(s) < 250 and abs(s[-1][0] - (a if on_left else b)) <= 2 * PITCH:
+                    stroke, left = s, on_left
+                    break
+            if not stroke:
                 done.append(stroke)
             stroke += [(a, y), (b, y)] if left else [(b, y), (a, y)]
-            nxt.append(((a, b), stroke))
-        open_ = nxt
-    return [s for s in done if s]
+            row.append((a, b, stroke))
+        below = row
+    return done
 
 
 def _spans(loops: list[Stroke], y: int) -> list[tuple[int, int]]:

@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fontTools.pens.recordingPen import DecomposingRecordingPen  # noqa: E402
 from fontTools.ttLib import TTFont  # noqa: E402
 
+import accented  # noqa: E402
 import extra  # noqa: E402
 from centerline import analyze, outlines  # noqa: E402
 from glyph import trace  # noqa: E402
@@ -43,9 +44,10 @@ MAX_POINTS = 255
 RANGES = [
     (0x0020, 0x007E),  # 基本ラテン
     (0x00A0, 0x00FF),  # Latin-1
-    (0x0100, 0x017F),  # Latin Extended-A
+    (0x0100, 0x02FF),  # Latin Extended-A・B、発音記号、アクセントだけの文字
     (0x0370, 0x03FF),  # ギリシア
     (0x0400, 0x04FF),  # キリル
+    (0x1E00, 0x1EFF),  # Latin Extended Additional（ベトナム語）
     (0x2000, 0x206F),  # 一般句読点
     (0x2070, 0x209F),  # 上付き・下付き
     (0x20A0, 0x20CF),  # 通貨
@@ -55,27 +57,42 @@ RANGES = [
     (0x2200, 0x22FF),  # 数学記号
     (0x2300, 0x23FF),  # 技術記号
     (0x2460, 0x24FF),  # 囲み英数字
-    (0x2500, 0x257F),  # 罫線
+    (0x2500, 0x259F),  # 罫線、ブロック（█ ▒）
     (0x25A0, 0x25FF),  # 幾何学模様
     (0x2600, 0x26FF),  # その他の記号
     (0x2700, 0x27BF),  # 装飾記号（✓ ❶）
+    (0x2900, 0x29FF),  # 補助矢印（⤴ ⤵）、数学記号（⦿）
+    (0x2B00, 0x2BFF),  # その他の記号と矢印（⬅）
+    (0x2E80, 0x2FDF),  # 部首（PDF から写した文字列では「高」が「⾼」になっていることがある）
     (0x3000, 0x302D),  # CJK の記号と句読点（302E・302F はハングルの声点）
     (0x3030, 0x3030),  # 3031・3032 は縦書きの 2 文字ぶんのくの字点で、高さが収まらない
     (0x3033, 0x303F),
     (0x3040, 0x309F),  # ひらがな
     (0x30A0, 0x30FF),  # カタカナ
+    (0x3100, 0x312F),  # 注音符号（中国の文字コードにある）
     (0x31F0, 0x31FF),  # カタカナ拡張
     (0x3220, 0x325F),  # 囲み CJK（3200〜321E・3260〜327F はハングル）
     (0x3280, 0x32FF),
     (0x3300, 0x33FF),  # CJK 互換（㎜ ㍍）
     (0x4E00, 0x9FFF),  # CJK 統合漢字
     (0xF900, 0xFAFF),  # CJK 互換漢字
+    (0xFB00, 0xFB06),  # 合字（ﬁ ﬂ）
+    (0xFE10, 0xFE1F),  # 縦書き用の記号
+    (0xFE30, 0xFE6F),  # 縦書き用の括弧、小さい記号
     (0xFF01, 0xFF9F),  # 全角・半角（FFA0〜FFDC はハングル）
     (0xFFE0, 0xFFEE),
 ]
 
 # ベースライン・小文字の高さ・大文字の高さをそろえる範囲（上付きの「²³¹」は除く）。
-LATIN = [(0x0020, 0x00B1), (0x00B4, 0x00B8), (0x00BA, 0x024F), (0x0370, 0x04FF), (0xFF01, 0xFF5E)]
+LATIN = [
+    (0x0020, 0x00B1),
+    (0x00B4, 0x00B8),
+    (0x00BA, 0x02FF),
+    (0x0370, 0x04FF),
+    (0x1E00, 0x1EFF),
+    (0xFB00, 0xFB06),
+    (0xFF01, 0xFF5E),
+]
 
 
 def jisx0208() -> list[str]:
@@ -128,6 +145,15 @@ class Source:
         self.glyphs[self.names[u]].draw(pen)
         return pen.value
 
+    def contours(self, u: int) -> list[list[tuple[str, tuple]]]:
+        """輪郭 1 本ずつに分けた命令。"""
+        out: list[list[tuple[str, tuple]]] = []
+        for op in self.outline(u):
+            if op[0] == "moveTo":
+                out.append([])
+            out[-1].append(op)
+        return out
+
     def strokes(self, u: int) -> list[Stroke]:
         return trace(self.outline(u), latin=any(a <= u <= b for a, b in LATIN))
 
@@ -169,6 +195,14 @@ def extras(source: Source) -> dict[int, tuple[int, list[Stroke]]]:
     out = {c: extra.drawn(c) for c in extra.DRAWN}
     for c, same in extra.SAME.items():
         out[c] = source.advance(ord(same)), source.strokes(ord(same))
+    for c, width in extra.SPACES.items():
+        out[c] = nearest(width * SCALE), []
+    composer = accented.Composer(lambda c: source.contours(ord(c)), lambda c: source.width(ord(c)))
+    for c in accented.WANTED:
+        made = composer.compose(c) if ord(c) not in source.names else None
+        if made:
+            width, contours = made
+            out[c] = nearest(width * SCALE), trace([op for k in contours for op in k], latin=True)
     out |= extra.composed(
         lambda c: source.width(ord(c)),
         lambda c: analyze(outlines(source.outline(ord(c)))).paths,

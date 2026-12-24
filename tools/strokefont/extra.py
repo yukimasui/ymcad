@@ -3,9 +3,10 @@
 - `DRAWN` … 座標から描くもの。形は JIS B 0001（寸法補助記号）と JIS B 0021（幾何公差）の図記号にならう。
   単位は書き出しの目盛（大文字の高さ = 84、ベースラインが y = 0）
 - `SAME`  … 元のフォントの別の文字と同じ形にするもの
+- `SPACES` … 幅だけの空白
 - `composed` … 元のフォントの字形を縮めたり重ねたりして作るもの
 
-どれも、格子に載せるところは、ほかの字形と同じ道を通す。
+どれも、格子に載せるところは、ほかの字形と同じ道を通す。ヨーロッパの文字は `accented.py` で作る。
 """
 
 from __future__ import annotations
@@ -74,6 +75,9 @@ DRAWN: dict[str, tuple[int, list[Path]]] = {
 SAME: dict[str, str] = {
     "ɸ": "φ",
     "ϕ": "φ",
+    "‾": "¯",
+    "⁄": "/",
+    "∼": "～",
     "∙": "·",
     "⋅": "·",
     "˚": "°",
@@ -81,12 +85,40 @@ SAME: dict[str, str] = {
     "⟂": "⊥",
     "►": "▶",
     "◄": "◀",
+    # キリル文字のうち、ラテン文字と同じ形のもの（І і Ї ї Ј ј Ѕ ѕ）
+    "\u0406": "I",
+    "\u0456": "i",
+    "\u0407": "Ï",
+    "\u0457": "ï",
+    "\u0408": "J",
+    "\u0458": "j",
+    "\u0405": "S",
+    "\u0455": "s",
+}
+
+# 空白 → 字送り（元のフォントの単位。1000 = 全角 1 文字）。元のフォントには、ふつうの空白と U+2002・U+2003 しか無い。
+# ワープロなどから貼り付けた文字列に混ざっていることがある。
+SPACES: dict[str, int] = {
+    "\u2000": 500,
+    "\u2001": 1000,
+    "\u2004": 333,
+    "\u2005": 250,
+    "\u2006": 167,
+    "\u2007": 521,  # 数字の幅
+    "\u2008": 231,  # ピリオドの幅
+    "\u2009": 200,
+    "\u200a": 100,
+    "\u202f": 200,
+    "\u205f": 222,
 }
 
 # 上付き・下付き。元のフォントには「¹²³⁴」しか無い。
-SMALL = "0123456789+−=()"
-SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾"
-SUBSCRIPT = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎"
+SMALL = "0123456789+−=()n"
+SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ"
+SUBSCRIPT = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₙ"
+NATIVE = {"1": "¹", "2": "²", "3": "³", "4": "⁴"}
+# 分数。元のフォントには「½ ¼ ¾」しか無い。インチの寸法で使う。
+FRACTIONS = {"⅓": "13", "⅔": "23", "⅛": "18", "⅜": "38", "⅝": "58", "⅞": "78"}
 
 
 def drawn(c: str) -> Drawn:
@@ -96,12 +128,23 @@ def drawn(c: str) -> Drawn:
 
 def composed(width: Callable[[str], int], paths: Callable[[str], list[Path]]) -> dict[str, Drawn]:
     """元のフォントの字形から作る文字。`width` は字送り、`paths` は中心線を返す（どちらも元フォントの単位）。"""
+
+    def small(c: str, x: float, y: float) -> list[Path]:
+        """小さい字。(x, y) は字送りの左端とベースライン。大きさは元のフォントの「²」に合わせる。"""
+        if c in NATIVE:
+            return [_place(p, 1.0, 1.0, x, y - 451.0) for p in paths(NATIVE[c])]
+        return [_place(p, 0.64, 0.6, x + 32.0, y) for p in paths(c)]
+
     out = {}
-    for small, y in ((SUPERSCRIPT, 451.0), (SUBSCRIPT, -140.0)):
-        for c, base in zip(small, SMALL):
-            # 大きさ・字送り・上付きの高さは、元のフォントの「²」に合わせる。
-            strokes, _ = quantize([_place(p, 0.64, 0.6, 32.0, y) for p in paths(base)], latin=False)
+    for text, y in ((SUPERSCRIPT, 451.0), (SUBSCRIPT, -140.0)):
+        for c, base in zip(text, SMALL):
+            strokes, _ = quantize(small(base, 0.0, y), latin=False)
             out[c] = nearest((0.64 * width(base) + 64.0) * SCALE), chain(strokes)
+    for c, (above, below) in FRACTIONS.items():
+        x = 167.0 if above == "1" else 235.0  # 斜線の下の端
+        slash = _path([(x * SCALE, 0.0), ((x + 430.0) * SCALE, 730.0 * SCALE)], [True, True])
+        parts = [*small(above, 0.0, 297.0), slash, *small(below, x + 280.0, 0.0)]
+        out[c] = nearest((x + 280.0 + 0.64 * width(below) + 64.0) * SCALE), chain(quantize(parts, latin=True)[0])
     # 中心線の記号: 左上の C と右下の L を重ねる。
     center = [_place(p, 0.8, 0.8, 40.0, 142.0) for p in paths("C")]
     center += [_place(p, 0.8, 0.8, 240.0, 3.3) for p in paths("L")]

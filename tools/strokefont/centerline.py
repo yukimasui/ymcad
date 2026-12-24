@@ -110,6 +110,7 @@ def _cubic_dir(c: np.ndarray, t: np.ndarray) -> np.ndarray:
 def outlines(commands: list[tuple[str, tuple]]) -> list[Contour]:
     """ペンの命令列（moveTo / lineTo / curveTo / closePath）を等間隔の点の輪郭にする。"""
     contours: list[Contour] = []
+    seen: set[frozenset] = set()
     segments: list[np.ndarray] = []
     start = here = None
     for op, args in commands:
@@ -124,7 +125,10 @@ def outlines(commands: list[tuple[str, tuple]]) -> list[Contour]:
         elif op in ("closePath", "endPath"):
             if here != start:
                 segments.append(np.array([here, start], dtype=float))
-            contour = _sample(segments)
+            # 同じ輪郭が 2 回入っている字がある（☀ ㈩ ㍅ 奤）。
+            shape = frozenset(tuple(p) for s in segments for p in s)
+            contour = _sample(segments) if shape not in seen else None
+            seen.add(shape)
             if contour is not None:
                 contours.append(contour)
         else:
@@ -220,9 +224,14 @@ class Group:
 
 
 def make_groups(contours: list[Contour]) -> list[Group]:
-    solids = [c for c in contours if c.area > 0]
+    fill = [c.area > 0 for c in contours]
+    inked = [c.p for c, f in zip(contours, fill) if f]
+    if not all(f or _painted_inside(c, inked) for c, f in zip(contours, fill)):
+        # 塗りの外に穴がある。部品ごと向きが逆の字（㈩ ㋀ 臦 など 8 字）なので、内側が塗られるかどうかで決める。
+        fill = [_painted_inside(c, [c.p for c in contours]) for c in contours]
+    solids = [c if c.area > 0 else c.reversed() for c, f in zip(contours, fill) if f]
     holes: list[list[Contour]] = [[] for _ in solids]
-    for hole in (c for c in contours if c.area < 0):
+    for hole in (c if c.area < 0 else c.reversed() for c, f in zip(contours, fill) if not f):
         inside = [
             k
             for k, s in enumerate(solids)
@@ -231,6 +240,13 @@ def make_groups(contours: list[Contour]) -> list[Group]:
         if inside:
             holes[min(inside, key=lambda k: solids[k].area)].append(hole)
     return [Group([s, *h]) for s, h in zip(solids, holes)]
+
+
+def _painted_inside(c: Contour, polygons: list[np.ndarray]) -> bool:
+    """輪郭 `c` のすぐ内側が、`polygons` を塗ったときに（大部分で）塗られるか。"""
+    k = slice(None, None, max(1, len(c.p) // 32))
+    left = np.stack([-c.t[k, 1], c.t[k, 0]], axis=1)
+    return bool((winding(c.p[k] + math.copysign(1.0, c.area) * left, polygons) != 0).mean() > 0.5)
 
 
 # ---------------------------------------------------------------------------
@@ -1178,6 +1194,9 @@ def analyze(contours: list[Contour]) -> Shape:
             out.solids.append((g, sk.inset()))
             continue
         paths = GroupTracer(g, sk).trace()
+        if not paths:  # 短くて太いくさび形。中心線が残らないので、塗りとして出す
+            out.solids.append((g, sk.inset()))
+            continue
         if kind == "comma":
             head = sk.v[_widest(sk)]
             out.dots.append((head, sk.max_radius))
