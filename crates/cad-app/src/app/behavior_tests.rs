@@ -27,6 +27,7 @@ mod hint;
 mod hint_actions;
 mod hover;
 mod idle;
+mod layer_delete;
 mod open_file;
 mod overwrite;
 mod polyline_arcs;

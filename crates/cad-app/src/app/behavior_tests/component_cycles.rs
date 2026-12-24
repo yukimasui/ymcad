@@ -202,14 +202,14 @@ fn endcomp_refuses_an_edit_with_nothing_left() {
 }
 
 /// `label` のボタンの `nth` 個目。押せるかと、中心の位置。
-fn button(h: &Harness<'_, CadApp>, label: &str, nth: usize) -> (bool, egui::Pos2) {
+pub(super) fn button(h: &Harness<'_, CadApp>, label: &str, nth: usize) -> (bool, egui::Pos2) {
     let mut buttons = h.query_all_by_role_and_label(Role::Button, label);
     let node = buttons.nth(nth).expect("ボタンがあるはず");
     (!node.accesskit_node().is_disabled(), node.rect().center())
 }
 
 /// `at` にマウスを載せて待つと、`text` のツールチップが出るか。
-fn explains(h: &mut Harness<'_, CadApp>, at: egui::Pos2, text: &str) -> bool {
+pub(super) fn explains(h: &mut Harness<'_, CadApp>, at: egui::Pos2, text: &str) -> bool {
     hover(h, at);
     h.run_steps(20);
     let shown = h.query_by_label(text).is_some();

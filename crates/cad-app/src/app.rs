@@ -1886,6 +1886,7 @@ impl CadApp {
                 }
                 match self.layer_panel.take_notice() {
                     Some(PanelNotice::Info(text)) => self.session.cmdline.info(text),
+                    Some(PanelNotice::Warning(text)) => self.session.cmdline.warn(text),
                     Some(PanelNotice::Error(text)) => self.session.cmdline.error(text),
                     None => {}
                 }

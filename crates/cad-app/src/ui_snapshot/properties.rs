@@ -302,6 +302,25 @@ fn ui_snapshot_properties_layer_panel_long_names() {
     shot(&mut h, "properties_o_layer_long_names");
 }
 
+/// 図形の載っているレイヤの 🗑 を指したとき（図形も消えることが出る）と、消した後（警告の色で残る）。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_layer_delete() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut h = harness();
+    draw(h.state_mut().parts_mut().0);
+    type_text(&mut h, "LA");
+    press(&mut h, egui::Key::Enter);
+    // 1 つ目の行はレイヤ 0（消せない）、2 つ目が「壁」。
+    let delete = h.get_all_by_label("🗑").nth(1).expect("壁の行").rect();
+    h.hover_at(delete.center());
+    h.run_steps(20);
+    shot(&mut h, "layer_delete_hover");
+    super::click(&mut h, delete.center());
+    shot(&mut h, "layer_delete_done");
+}
+
 // ---- 数値の編集（段階 2） ------------------------------------------------------
 
 /// 行の項目名 `label` と同じ高さにある数値の欄の中心（同じ名前のラベルがステータスバーなどに
