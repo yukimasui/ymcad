@@ -4140,6 +4140,57 @@ mod flow_tests {
         }
     }
 
+    /// 大文字小文字・全角半角だけの違いは、当たるのが 1 つなら引ける。
+    /// 2 つ以上なら選ばず、INSERT / BIND / PARAM / REDEFINE が同じ文で断る。
+    #[test]
+    fn near_names_are_found_only_when_unique() {
+        for typed in ["DOOR", "Door", "ｄｏｏｒ"] {
+            let (mut s, mut doc) = component_named("door");
+            assert_insert_finds(&mut s, &mut doc, typed);
+        }
+
+        for command in ["I", "BI", "PA", "RD"] {
+            let (mut s, mut doc) = component_named("Door");
+            draw_line(&mut s, &mut doc, "0,9", "10,9");
+            let added = doc.entities().ids().last().expect("いま描いた線分");
+            s.selection.clear();
+            s.selection.insert(added);
+            feed(&mut s, &mut doc, "B");
+            feed(&mut s, &mut doc, "0,0");
+            feed(&mut s, &mut doc, "door");
+
+            let placed = doc.entities().ids().last().expect("インスタンス");
+            s.selection.insert(placed);
+            feed(&mut s, &mut doc, command);
+            if command == "RD" {
+                feed(&mut s, &mut doc, "0,0");
+            }
+            feed(&mut s, &mut doc, "DOOR");
+            let last = s.cmdline.history().last().expect("案内");
+            assert_eq!(
+                last.text,
+                "「DOOR」に近い名前が複数あります: Door、door。そのままの綴りで打ってください",
+                "{command}"
+            );
+            assert!(s.has_active_tool(), "{command}");
+        }
+    }
+
+    #[test]
+    fn redefine_reports_the_available_component_names() {
+        let (mut s, mut doc) = component_named("枠");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "RD");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, "ない名前");
+        let last = s.cmdline.history().last().expect("案内");
+        assert_eq!(last.text, "「ない名前」がありません。あるのは: 枠");
+        assert!(s.has_active_tool());
+    }
+
     /// 名前を打つ段階で座標を打っても、その座標が名前にはならないこと。
     #[test]
     fn coordinates_do_not_become_names() {

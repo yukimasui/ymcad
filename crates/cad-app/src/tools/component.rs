@@ -29,19 +29,74 @@ use crate::cmdline::coord;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
-/// 打たれた名前で定義を引く。INSERT / BIND / PARAM / REDEFINE で同じ読み方をする。
+/// 打たれた名前と定義名の照合の結果。
+#[derive(Debug, PartialEq, Eq)]
+enum NameMatch<'a, T> {
+    Found(T),
+    /// 表記の違いを無視すると 2 つ以上に当たる。当たった名前（定義表の順）。
+    Ambiguous(Vec<&'a str>),
+    NotFound,
+}
+
+/// 大文字小文字・全角半角・長音とハイフンの違いを落とした形。
+fn fold_name(name: &str) -> String {
+    coord::normalize_ascii(name).trim().to_uppercase()
+}
+
+/// `typed` に当たる名前を `names` から選ぶ。先に当たった段で決める。
 ///
-/// **打ったままの完全一致が先。** 見つからなければ、名前もオプションの語と同じく
-/// 読んでいた頃の形（半角・大文字。`box` → `BOX`、`１` → `1`、長音 → `-`）で引く。
-/// 長音が `-` に変わって作られた定義（`コンポ-ネント2`）も引ける（Issue #105）。
-pub(super) fn lookup_definition(table: &DefinitionTable, name: &str) -> Option<DefinitionId> {
-    table.by_name(name).or_else(|| {
-        let former = coord::parse_number(name).map_or_else(
-            || coord::normalize_ascii(name).trim().to_uppercase(),
-            super::edit::format_number_name,
-        );
-        table.by_name(&former)
-    })
+/// 1. 打ったままの完全一致
+/// 2. 名前もオプションの語と同じく読んでいた頃の形（[`fold_name`]。数値は `1.50` → `1.5`）の
+///    完全一致。長音が `-` に変わって作られた定義（`コンポ-ネント2`）も引ける（Issue #105）
+/// 3. 定義名の側も [`fold_name`] に通して比べ、**ちょうど 1 つ**当たればそれ
+fn match_name<'a, T: Copy>(names: &[(T, &'a str)], typed: &str) -> NameMatch<'a, T> {
+    let former = coord::parse_number(typed)
+        .map_or_else(|| fold_name(typed), super::edit::format_number_name);
+    for wanted in [typed, former.as_str()] {
+        if let Some((id, _)) = names.iter().find(|(_, n)| *n == wanted) {
+            return NameMatch::Found(*id);
+        }
+    }
+
+    let folded = fold_name(typed);
+    let near: Vec<(T, &str)> = names
+        .iter()
+        .copied()
+        .filter(|(_, n)| fold_name(n) == folded)
+        .collect();
+    match near.as_slice() {
+        [] => NameMatch::NotFound,
+        [(id, _)] => NameMatch::Found(*id),
+        _ => NameMatch::Ambiguous(near.iter().map(|(_, n)| *n).collect()),
+    }
+}
+
+/// 打たれた名前で定義を引く。INSERT / BIND / PARAM / REDEFINE で同じ読み方・同じ断り方をする。
+///
+/// 読み方は [`match_name`]。引けなければ、次に何を打てばよいかの案内を返す。
+pub(super) fn resolve_definition(
+    table: &DefinitionTable,
+    name: &str,
+) -> Result<DefinitionId, String> {
+    let names: Vec<(DefinitionId, &str)> =
+        table.iter().map(|(id, d)| (id, d.name.as_str())).collect();
+    match match_name(&names, name) {
+        NameMatch::Found(id) => Ok(id),
+        NameMatch::Ambiguous(near) => Err(format!(
+            "「{name}」に近い名前が複数あります: {}。そのままの綴りで打ってください",
+            near.join("、")
+        )),
+        NameMatch::NotFound if names.is_empty() => {
+            Err("コンポーネントがまだありません（COMPONENT で作成してください）".to_owned())
+        }
+        NameMatch::NotFound => {
+            let known: Vec<&str> = names.iter().map(|(_, n)| *n).collect();
+            Err(format!(
+                "「{name}」がありません。あるのは: {}",
+                known.join(" / ")
+            ))
+        }
+    }
 }
 
 /// 選択からコンポーネント定義を作り、その場でインスタンスに置き換える。
@@ -358,29 +413,12 @@ impl Tool for InsertTool {
 
 impl InsertTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
-        match lookup_definition(ctx.doc.definitions(), name) {
-            Some(def) => {
+        match resolve_definition(ctx.doc.definitions(), name) {
+            Ok(def) => {
                 self.state = InsertState::Position { def };
                 StepOutcome::Continue
             }
-            None => {
-                let known: Vec<&str> = ctx
-                    .doc
-                    .definitions()
-                    .iter()
-                    .map(|(_, d)| d.name.as_str())
-                    .collect();
-                if known.is_empty() {
-                    StepOutcome::Reject(
-                        "コンポーネントがまだありません（COMPONENT で作成してください）".to_owned(),
-                    )
-                } else {
-                    StepOutcome::Reject(format!(
-                        "「{name}」がありません。あるのは: {}",
-                        known.join(" / ")
-                    ))
-                }
-            }
+            Err(message) => StepOutcome::Reject(message),
         }
     }
 
@@ -474,8 +512,9 @@ impl Tool for RedefineTool {
 
 impl RedefineTool {
     fn commit(ctx: &ToolCtx<'_>, origin: Point2, name: &str) -> StepOutcome {
-        let Some(def) = lookup_definition(ctx.doc.definitions(), name) else {
-            return StepOutcome::Reject(format!("「{name}」がありません"));
+        let def = match resolve_definition(ctx.doc.definitions(), name) {
+            Ok(def) => def,
+            Err(message) => return StepOutcome::Reject(message),
         };
 
         let targets = ctx.selection.to_vec();
@@ -559,5 +598,60 @@ impl Tool for EditComponentTool {
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
             _ => StepOutcome::Reject("インスタンスをクリックしてください".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{match_name, NameMatch};
+
+    fn find<'a>(names: &[&'a str], typed: &str) -> NameMatch<'a, usize> {
+        let names: Vec<(usize, &str)> = names.iter().copied().enumerate().collect();
+        match_name(&names, typed)
+    }
+
+    #[test]
+    fn a_single_near_name_is_found() {
+        for (name, typed) in [
+            ("door", "DOOR"),
+            ("door", "Door"),
+            ("door", "ｄｏｏｒ"),
+            ("ｄｏｏｒ", "door"),
+            ("扉ー1", "扉-１"),
+            ("コンポ-ネント2", "コンポーネント2"),
+        ] {
+            assert_eq!(
+                find(&["枠", name], typed),
+                NameMatch::Found(1),
+                "{name} {typed}"
+            );
+        }
+        assert_eq!(find(&["door"], "window"), NameMatch::NotFound);
+        assert_eq!(find(&[], "door"), NameMatch::NotFound);
+    }
+
+    #[test]
+    fn two_near_names_are_not_chosen() {
+        assert_eq!(
+            find(&["Door", "枠", "door"], "dOOr"),
+            // 打ったままも、今までの読み方（`DOOR`）も無い。
+            NameMatch::Ambiguous(vec!["Door", "door"])
+        );
+    }
+
+    #[test]
+    fn exact_and_former_reading_win_over_near_names() {
+        let names = ["DOOR", "door", "Door"];
+        assert_eq!(find(&names, "door"), NameMatch::Found(1));
+        assert_eq!(find(&names, "Door"), NameMatch::Found(2));
+        assert_eq!(find(&names, "dOOr"), NameMatch::Found(0));
+    }
+
+    #[test]
+    fn numeric_names_are_read_as_numbers() {
+        assert_eq!(find(&["1.5", "1"], "1.50"), NameMatch::Found(0));
+        assert_eq!(find(&["1.50", "1.5"], "1.50"), NameMatch::Found(0));
+        assert_eq!(find(&["1.5", "1"], "１"), NameMatch::Found(1));
+        assert_eq!(find(&["１"], "1"), NameMatch::Found(0));
     }
 }

@@ -36,29 +36,10 @@ const CHOICE_SEPARATOR: char = '|';
 // 共通のヘルパ
 // ---------------------------------------------------------------------------
 
-/// 定義名の一覧を「あるものはこれ」と案内する形にする。
-fn known_definitions(doc: &Document) -> String {
-    let names: Vec<&str> = doc
-        .definitions()
-        .iter()
-        .map(|(_, d)| d.name.as_str())
-        .collect();
-    if names.is_empty() {
-        "（まだありません。COMPONENT で作成してください）".to_owned()
-    } else {
-        names.join(" / ")
-    }
-}
-
 /// 定義名を引く。無ければ案内つきで断る。
 fn find_definition(doc: &Document, name: &str) -> Result<DefinitionId, StepOutcome> {
-    let name = name.trim();
-    super::component::lookup_definition(doc.definitions(), name).ok_or_else(|| {
-        StepOutcome::Reject(format!(
-            "「{name}」がありません。あるのは: {}",
-            known_definitions(doc)
-        ))
-    })
+    super::component::resolve_definition(doc.definitions(), name.trim())
+        .map_err(StepOutcome::Reject)
 }
 
 /// 数値として解釈された入力を名前へ戻す。
