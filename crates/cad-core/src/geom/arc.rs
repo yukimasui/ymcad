@@ -273,20 +273,29 @@ fn le_angle(a: f64, b: f64) -> bool {
 /// `sweep` 全体を弧長誤差 `max_sagitta` 以下で近似するために必要な分割数を求める。
 ///
 /// サジッタの式 `s = r * (1 - cos(θ/2))` を満たす最小の分割数を、
-/// 下限 [`MIN_TESS_SEGMENTS`] から上限 [`MAX_TESS_SEGMENTS`] まで走査して探す
+/// 下限 [`MIN_TESS_SEGMENTS`] から上限 [`MAX_TESS_SEGMENTS`] までの二分探索で探す
 /// （閉形式の `ceil` 計算では `f64` → 整数の丸め込みキャストが避けられないため、
-/// 整数を直接インクリメントするループで代替している）。
+/// 整数の範囲を狭めていくことで代替している。サジッタは分割数について単調に減るので、
+/// 1 ずつ増やして探すのと同じ答えになる）。
+///
+/// 描画のたびに図形 1 つずつ呼ばれる。1 ずつ増やすと分割数と同じ回数の `cos` が要り、
+/// 円が 1 万個ある図面ではこれだけで描画の時間が目に見えて増える。
 fn tessellation_segment_count(radius: f64, sweep: f64, max_sagitta: f64) -> u32 {
-    let mut n = MIN_TESS_SEGMENTS;
-    while n < MAX_TESS_SEGMENTS {
+    let is_fine_enough = |n: u32| {
         let seg_angle = sweep / f64::from(n);
         let sagitta = radius * (1.0 - (seg_angle * 0.5).cos());
-        if !gt_len(sagitta, max_sagitta) {
-            break;
+        !gt_len(sagitta, max_sagitta)
+    };
+    let (mut lo, mut hi) = (MIN_TESS_SEGMENTS, MAX_TESS_SEGMENTS);
+    while lo < hi {
+        let mid = lo.midpoint(hi);
+        if is_fine_enough(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
-        n += 1;
     }
-    n
+    lo
 }
 
 #[cfg(test)]
@@ -471,6 +480,30 @@ mod tests {
         assert!(pts.first().unwrap().eq_tol(a.start_point()));
         assert!(pts.last().unwrap().eq_tol(a.end_point()));
         assert!(pts.len() >= 3);
+    }
+
+    /// 分割数は「許容誤差に収まる最小の数」。1 ずつ増やして探した答えと同じになる。
+    #[test]
+    fn tessellation_uses_the_fewest_segments_that_fit() {
+        let slow = |radius: f64, sweep: f64, max_sagitta: f64| {
+            (MIN_TESS_SEGMENTS..MAX_TESS_SEGMENTS)
+                .find(|n| {
+                    let half = sweep / f64::from(*n) * 0.5;
+                    !gt_len(radius * (1.0 - half.cos()), max_sagitta)
+                })
+                .unwrap_or(MAX_TESS_SEGMENTS)
+        };
+        for radius in [0.01, 0.4, 1.0, 5.0, 37.0, 120.0, 5.0e3, 2.0e6, 1.0e9] {
+            for sweep in [0.001, 0.3, FRAC_PI_2, PI, 5.0, TAU] {
+                for max_sagitta in [0.0, 0.01, 0.1, 0.3, 10.0, 1.0e6] {
+                    assert_eq!(
+                        tessellation_segment_count(radius, sweep, max_sagitta),
+                        slow(radius, sweep, max_sagitta),
+                        "半径 {radius}、中心角 {sweep}、許容 {max_sagitta}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

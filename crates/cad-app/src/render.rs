@@ -17,6 +17,8 @@ use cad_core::layer::LineType;
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, EntityId, Geometry};
 
+mod curve;
+
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
 /// 太グリッドは細グリッドの何倍か。
@@ -206,14 +208,8 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
 const ENTITY_STROKE_PX: f32 = 1.2;
 /// 選択中の線幅 [px]。
 const SELECTED_STROKE_PX: f32 = 2.2;
-/// 円弧・円を折れ線で近似するときの許容誤差 [px]。
-///
-/// モデル空間ではなく **画面上の** 誤差で指定するのが肝。
-/// `Viewport::px_to_model_len` でモデル空間へ換算するので、
-/// ズームしても見た目の滑らかさが一定になり、分割数も過剰にならない。
-const TESSELLATION_SAGITTA_PX: f32 = 0.3;
 
-/// 1 本の線分あたりに描く破線の最大本数。
+/// 線分 1 本・曲線 1 本あたりに描く破線の最大本数。
 /// 極端なズームで 1 本の線が画面を何度も横切っても描画が止まらないようにする。
 const MAX_DASHES_PER_SEGMENT: usize = 2000;
 
@@ -452,12 +448,12 @@ pub fn draw_geometry(
             }
         }
         Geometry::Circle(c) => {
-            let sagitta = vp.px_to_model_len(TESSELLATION_SAGITTA_PX);
-            draw_polyline_points(painter, vp, &c.tessellate(sagitta), true, stroke, linetype);
+            let points = c.tessellate(curve::max_sagitta(vp));
+            curve::draw(painter, vp, &points, true, stroke, linetype);
         }
         Geometry::Arc(a) => {
-            let sagitta = vp.px_to_model_len(TESSELLATION_SAGITTA_PX);
-            draw_polyline_points(painter, vp, &a.tessellate(sagitta), false, stroke, linetype);
+            let points = a.tessellate(curve::max_sagitta(vp));
+            curve::draw(painter, vp, &points, false, stroke, linetype);
         }
     }
 }
@@ -527,28 +523,6 @@ fn draw_clipped_segment(
         stroke,
         linetype.dash_pattern_px(),
     );
-}
-
-/// 折れ線近似した点列を描く。
-fn draw_polyline_points(
-    painter: &egui::Painter,
-    vp: &Viewport,
-    points: &[Point2],
-    closed: bool,
-    stroke: egui::Stroke,
-    linetype: LineType,
-) {
-    if points.len() < 2 {
-        return;
-    }
-    for pair in points.windows(2) {
-        draw_clipped_segment(painter, vp, &Line::new(pair[0], pair[1]), stroke, linetype);
-    }
-    if closed {
-        if let (Some(first), Some(last)) = (points.first(), points.last()) {
-            draw_clipped_segment(painter, vp, &Line::new(*last, *first), stroke, linetype);
-        }
-    }
 }
 
 /// 窓選択・交差選択の矩形を描く。

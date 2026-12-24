@@ -36,7 +36,7 @@ use crate::ids::format_id;
 const STROKE_PX: f64 = 1.5;
 
 /// 折れ線で近似するときの許容誤差 [px]（アプリの描画と同じ）。
-const TESSELLATION_SAGITTA_PX: f64 = 0.3;
+const TESSELLATION_SAGITTA_PX: f64 = 0.1;
 
 /// これより半径が大きい円・円弧は、`<circle>` / `A` ではなく折れ線にする [px]。
 pub const MAX_NATIVE_ARC_RADIUS_PX: f64 = 1.0e5;
