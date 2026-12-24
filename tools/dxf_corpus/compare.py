@@ -86,8 +86,6 @@ INFINITE_KINDS = {"XLINE", "RAY"}
 # それ自身が塗りである種類（背景と同じ白でも、下の絵を消すためのものではない）。
 FILL_KINDS = {"HATCH", "MPOLYGON", "SOLID", "TRACE", "3DFACE", "POLYLINE", "LWPOLYLINE"}
 
-UNREAD_PREFIX = "ymcad に無い種類の図形は読み込みませんでした"
-
 
 # ---- ymcad-mcp -----------------------------------------------------------------
 
@@ -194,16 +192,6 @@ def error_text(result: dict) -> str | None:
     if not result.get("isError"):
         return None
     return " ".join(c.get("text", "") for c in result.get("content", []))
-
-
-def parse_unread(warnings: list[str]) -> dict[str, int]:
-    """警告の文から「読まなかった種類と件数」を取り出す。"""
-    out: dict[str, int] = {}
-    for w in warnings:
-        if w.startswith(UNREAD_PREFIX):
-            for kind, n in re.findall(r"([^\s、:]+) (\d+) 件", w.split(":", 1)[-1]):
-                out[kind] = int(n)
-    return out
 
 
 # ---- 参照（ezdxf）の記録 ---------------------------------------------------------
@@ -782,7 +770,7 @@ def run_ymcad(binary: Path, dxf: Path, opts, choose) -> dict:
         out.update(ok=True, entities=s["entity_count"], layers=s["layer_count"], components=s["component_count"], encoding=s.get("encoding"))
         # 1 行目は「DXF は交換用」の決まり文句なので除く。
         out["warnings"] = [w for w in s["warnings"] if not w.startswith("DXF R12 は交換用")]
-        out["unread"] = parse_unread(s["warnings"])
+        out["unread"] = s["unread"]
         # ymcad が見せる範囲（非表示レイヤを除く）。余白の 5% を戻す。
         probe = client.call("render", {"format": "svg", "width": 16, "height": 16}, opts.timeout)
         box = None
