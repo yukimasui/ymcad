@@ -440,7 +440,10 @@ fn ui_snapshot_properties_crowded_with_a_reason() {
 /// コンポーネント「窓」（線分 1 本・ポリライン 1 本）の編集に入った状態。線分の終点 X に `幅`、
 /// 始点 Y に長い式、ポリラインの頂点 2 の Y に `高さ` を束縛してある。インスタンスは (100, 100) に
 /// `rotation_deg` 度回して置く。返り値は（線分, ポリライン）。
-fn in_component_edit(h: &mut Harness<'static, CadApp>, rotation_deg: f64) -> (EntityId, EntityId) {
+pub(super) fn in_component_edit(
+    h: &mut Harness<'static, CadApp>,
+    rotation_deg: f64,
+) -> (EntityId, EntityId) {
     let (doc, _) = h.state_mut().parts_mut();
     doc.apply(Box::new(DefineComponent::new(
         "COMPONENT",

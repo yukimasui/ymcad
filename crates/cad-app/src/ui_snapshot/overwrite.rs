@@ -1,4 +1,4 @@
-//! 上書きする前に聞く窓（Issue #140）と、開いたときの警告の見た目。
+//! 確認の窓（上書きする前・保存していないとき）と、開いたときの警告の見た目。
 
 use std::path::Path;
 
@@ -84,7 +84,7 @@ fn ui_snapshot_overwrite_dxf() {
     shot(&mut h, "overwrite_dxf_changed_too_small");
 }
 
-/// 別の所で変わったとき・名前を足したらもうあったとき・グループなどのある図面を DXF に保存した後。
+/// 消えるものの無い DXF を開いたとき・別の所で変わったとき・拡張子を足した名前がもうあったとき。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_overwrite_other() {
@@ -114,4 +114,20 @@ fn ui_snapshot_overwrite_other() {
     std::fs::write(dir.join("壁.ymc"), "もうある").expect("書ける");
     save_as(&mut h, "壁");
     shot(&mut h, "overwrite_named");
+}
+
+/// 保存しないで終わろうとしたとき。終えられない編集の警告が付いて、いちばん長い窓。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_overwrite_unsaved() {
+    let mut h = harness();
+    super::properties::in_component_edit(&mut h, 0.0);
+    ctrl(&mut h, egui::Key::A, false);
+    super::type_text(&mut h, "ERASE");
+    super::press(&mut h, egui::Key::Enter);
+    ctrl(&mut h, egui::Key::Q, false);
+    shot(&mut h, "overwrite_unsaved");
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.run_steps(STEPS);
+    shot(&mut h, "overwrite_unsaved_small");
 }
