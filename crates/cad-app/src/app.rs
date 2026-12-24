@@ -2013,6 +2013,9 @@ impl CadApp {
                 for cmd in commands {
                     self.session.apply_external(cmd, &mut self.doc);
                 }
+                if let Some(lost) = self.properties_panel.take_lost() {
+                    self.session.cmdline.warn(lost);
+                }
             });
         });
     }

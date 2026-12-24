@@ -50,7 +50,8 @@ use crate::properties::{
 };
 use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_edit::{
-    edit_number, edit_toggle, parse_number, same_on_screen, Field, Toggle,
+    edit_number, edit_toggle, loses_closing_arc, parse_number, same_on_screen, Field, Toggle,
+    CLOSING_ARC_LOST,
 };
 use crate::selection::Selection;
 
@@ -156,6 +157,8 @@ pub struct PropertiesPanel {
     note: Option<Note>,
     /// ドラッグ中の仮の形（このフレームで描く分）。
     preview: Option<Geometry>,
+    /// このフレームで確定した変更で、画面からは分かりにくく失われたもの。
+    lost: Option<&'static str>,
 }
 
 impl PropertiesPanel {
@@ -695,11 +698,17 @@ impl PropertiesPanel {
         match edit_toggle(geom, toggle, checked) {
             Ok(Some(g)) => {
                 self.clear_note(id, key);
+                self.lost = loses_closing_arc(geom, toggle, checked).then_some(CLOSING_ARC_LOST);
                 commands.push(Box::new(ReplaceGeometries::one(EDIT_COMMAND, id, g)));
             }
             Ok(None) => self.clear_note(id, key),
             Err(e) => self.set_note(id, key, doc.revision(), e),
         }
+    }
+
+    /// 直前の [`Self::show`] で確定した変更で失われたもの（あれば、履歴に出す断り）を取り出す。
+    pub fn take_lost(&mut self) -> Option<&'static str> {
+        self.lost.take()
     }
 
     /// ドラッグ中の仮の形を作る。不正な値なら仮の形は出さず、理由を出す。

@@ -264,6 +264,28 @@ pub fn tracks(handle: Handle) -> bool {
     !matches!(handle, Handle::CircleQuadrant(_))
 }
 
+/// `handle` が直線の辺の中点で、隣が円弧の区間か。
+///
+/// 辺を動かしても隣の区間のふくらみは変わらないので、角丸の矩形では角の円弧が弦に合わせて
+/// ゆがむ（幅は変わるが、角の丸みは崩れる）。
+#[must_use]
+pub fn bends_a_neighbor(geom: &Geometry, handle: Handle) -> bool {
+    let (Geometry::Polyline(p), Handle::Edge(i)) = (geom, handle) else {
+        return false;
+    };
+    let is_arc = |j: usize| matches!(p.segments().nth(j), Some(Segment::Arc(_)));
+    let before = match i.checked_sub(1) {
+        Some(j) => Some(j),
+        None => p.closed.then(|| p.segment_count().saturating_sub(1)),
+    };
+    let after = if p.closed {
+        (i + 1) % p.segment_count().max(1)
+    } else {
+        i + 1
+    };
+    before.is_some_and(is_arc) || is_arc(after)
+}
+
 /// グリップ `handle` の点が `to` へ行くように形を変えた結果。
 ///
 /// - 元の位置（トレランス内）なら元の形をそのまま返す（恒等性）

@@ -1242,6 +1242,9 @@ impl Session {
         let Some(tool) = GripTool::new(doc, group) else {
             return;
         };
+        if let Some(caution) = tool.caution() {
+            self.info_once(caution);
+        }
         // 寸法入力の固定は前の基点のもの。掴んだ点から始め直す。
         self.cmdline.reset_dimension();
         self.tool = Some(Box::new(tool));

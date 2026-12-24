@@ -1289,3 +1289,38 @@ fn apply_group_succeeds_exactly_when_replace_geometries_does() {
         "どの場合も十分に試した: ok {ok}, 図面が断った {refused_by_doc}, 円弧 {excluded}"
     );
 }
+
+/// 隣が円弧の直線の辺だけを「幅を変えると角がゆがむ」とみなす。隣は前後どちらでもよく、閉じた
+/// ポリラインでは最初と最後の区間も隣どうし。
+#[test]
+fn only_an_edge_beside_an_arc_bends_a_neighbor() {
+    let bends = |vertices: &[(f64, f64, f64)], closed| -> Vec<bool> {
+        let shape = Geometry::Polyline(arcs(vertices, closed));
+        let edges = 0..vertices.len();
+        edges
+            .map(|i| bends_a_neighbor(&shape, Handle::Edge(i)))
+            .collect()
+    };
+    let second = [
+        (0.0, 0.0, 0.0),
+        (4.0, 0.0, 0.5),
+        (6.0, 2.0, 0.0),
+        (6.0, 6.0, 0.0),
+    ];
+    assert_eq!(bends(&second, false), [true, false, true, false]);
+    assert_eq!(bends(&second, true), [true, false, true, false]);
+    let first = [
+        (0.0, 0.0, 0.5),
+        (4.0, 0.0, 0.0),
+        (4.0, 4.0, 0.0),
+        (0.0, 4.0, 0.0),
+    ];
+    assert_eq!(bends(&first, false), [false, true, false, false]);
+    assert_eq!(
+        bends(&first, true),
+        [false, true, false, true],
+        "最後の辺の隣"
+    );
+    let closed = Geometry::Polyline(arcs(&second, true));
+    assert!(!bends_a_neighbor(&closed, Handle::Vertex(1)), "頂点");
+}

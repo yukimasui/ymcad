@@ -22,6 +22,10 @@ use crate::selection;
 /// ツールの名前（Undo の履歴に積む名前）。コマンド表には無い。案内に出すときは `command_label::display_name` を通す。
 pub const GRIP_COMMAND: &str = "GRIP";
 
+/// 角丸の矩形の辺のように、隣が円弧の辺を掴んだときの断り（幅を変えるつもりだと角がゆがむ）。
+pub const EDGE_BESIDE_AN_ARC: &str =
+    "隣の円弧の形も変わります（幅を変えるなら STRETCH で角ごと囲む）";
+
 /// 掴んだ図形 1 つと、動かすグリップと、その図形の元の形。
 #[derive(Debug, Clone)]
 struct Target {
@@ -68,6 +72,16 @@ impl GripTool {
             from,
             label: group.label(),
         })
+    }
+
+    /// 掴んだときに添える断り。辺を引いて角丸の矩形の幅を変えると、角の円弧がゆがむ。
+    #[must_use]
+    pub fn caution(&self) -> Option<&'static str> {
+        let bends = |t: &Target| {
+            let mut handles = t.handles.iter();
+            handles.any(|h| grips::bends_a_neighbor(&t.original, *h))
+        };
+        self.targets.iter().any(bends).then_some(EDGE_BESIDE_AN_ARC)
     }
 
     /// 掴んでいるグリップ（描画で「ホット」にする）。

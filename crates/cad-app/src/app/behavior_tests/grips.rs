@@ -20,6 +20,7 @@ use super::{
 use crate::grips::Handle;
 use crate::layer_panel::{MOVE_BUSY_NOTE, MOVE_GRIP_NOTE};
 use crate::properties::{BUSY_NOTE, GRIP_BUSY_NOTE};
+use crate::tools::grip::EDGE_BESIDE_AN_ARC;
 
 /// パネルからの変更と同じ入口で図面を変える。
 fn external(h: &mut Harness<'_, CadApp>, cmd: Box<dyn cad_core::Command>) {
@@ -470,6 +471,32 @@ fn dragging_a_corner_of_four_lines_moves_both_lines() {
     press(&mut h, egui::Key::Enter);
     assert_pt(line_of(&h, ids[0]).b, p(200.0, 100.0), "Undo 1 回で戻る");
     assert_pt(line_of(&h, ids[1]).a, p(200.0, 100.0), "Undo 1 回で戻る");
+}
+
+/// 角丸の矩形の辺を掴むと、角の円弧がゆがむことと、幅を変える方法を 1 行だけ添える。
+/// ふつうの矩形の辺と、角丸の矩形の頂点では出さない。
+#[test]
+fn holding_an_edge_beside_an_arc_says_how_to_change_the_width() {
+    let (a, b) = (p(100.0, 100.0), p(200.0, 160.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    let cautions = |shape: Polyline, at: Point2| {
+        let mut h = app();
+        hover(&mut h, P1);
+        let id = add_geom(&mut h, Geometry::Polyline(shape));
+        h.state_mut().session.selection.insert(id);
+        settle(&mut h);
+        let grip = screen(&h, at);
+        hover(&mut h, grip);
+        click(&mut h, grip);
+        assert!(gripping(&h), "掴んだ {at:?}");
+        let lines = h.state().session.cmdline.history();
+        lines.filter(|l| l.text == EDGE_BESIDE_AN_ARC).count()
+    };
+    assert_eq!(cautions(rounded.clone(), p(200.0, 130.0)), 1, "右の辺");
+    assert_eq!(cautions(rounded.clone(), p(150.0, 100.0)), 1, "最初の辺");
+    assert_eq!(cautions(rounded, p(200.0, 110.0)), 0, "頂点");
+    let sharp = Polyline::rectangle(a, b);
+    assert_eq!(cautions(sharp, p(200.0, 130.0)), 0, "ふつうの矩形");
 }
 
 /// ポリラインの矩形の右の辺の中点を掴んで右へ動かすと、矩形の幅が変わる（頂点の数は 4 のまま）。
