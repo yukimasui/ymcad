@@ -61,6 +61,20 @@ const SAMPLE: &str = "\
 51 90.0
 0 ENDBLK
 8 0
+0 BLOCK
+8 0
+2 WINDOW
+70 0
+10 0.0
+20 0.0
+0 LINE
+8 壁
+10 0.0
+20 0.0
+11 1.5
+21 0.0
+0 ENDBLK
+8 0
 0 ENDSEC
 0 SECTION
 2 ENTITIES
@@ -203,6 +217,11 @@ fn expected() -> ReadReport {
     let layers = report.document.layers();
     let names: Vec<&str> = layers.iter().map(|(_, l)| l.name.as_str()).collect();
     assert_eq!(names, ["0", "壁", "ソファ"]);
+    let blocks = report.document.definitions().iter();
+    let blocks: Vec<_> = blocks
+        .map(|(_, d)| (d.name.as_str(), d.entities.len()))
+        .collect();
+    assert_eq!(blocks, [("ドア", 2), ("WINDOW", 1)]);
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
     assert!(report.warnings[0].contains("TEXT"));
     report
@@ -335,15 +354,9 @@ fn harmless_disorder_is_read_as_if_it_were_clean() {
         ("改行が \\r", lf.replace('\n', "\r")),
         ("改行が \\r\\r\\n", lf.replace('\n', "\r\r\n")),
         ("値の前後に空白", lf.replace('\n', " \t\n  ")),
-        ("ENDSEC が無い", clean.replace("  0\r\nENDSEC\r\n", "")),
-        ("ENDTAB が無い", clean.replace("  0\r\nENDTAB\r\n", "")),
         (
-            "ENDBLK が無い",
-            clean.replace("  0\r\nENDBLK\r\n  8\r\n0\r\n", ""),
-        ),
-        (
-            "SEQEND が無い",
-            clean.replace("  0\r\nSEQEND\r\n  8\r\n壁\r\n", ""),
+            "ENDSEC が余分",
+            clean.replace("  0\r\nENDSEC\r\n", &"  0\r\nENDSEC\r\n".repeat(2)),
         ),
         ("小数点がカンマ", clean.replace('.', ",")),
         (
@@ -368,6 +381,62 @@ fn harmless_disorder_is_read_as_if_it_were_clean() {
     }
 }
 
+/// 欠けた所があることを伝える警告。`holes` は、何が欠けているか。
+fn broken(holes: &str) -> String {
+    format!("{holes}。ファイルが壊れていて、図形が足りないかもしれません")
+}
+
+/// 終わりの行（`ENDSEC` など）が欠けていても、ほかに欠けた所が無ければ同じ図面になる。ただし、穴のあいた
+/// ファイルかもしれないので、欠けている数を警告の先頭で伝える。
+#[test]
+fn missing_end_lines_are_read_with_a_warning() {
+    let clean = utf8();
+    let expected = expected();
+    for (end, count) in [
+        ("  0\r\nENDSEC\r\n", 4),
+        ("  0\r\nENDTAB\r\n", 2),
+        ("  0\r\nENDBLK\r\n  8\r\n0\r\n", 2),
+        ("  0\r\nSEQEND\r\n  8\r\n壁\r\n", 1),
+    ] {
+        let all = (clean.replace(end, ""), count);
+        let one_by_one = clean
+            .match_indices(end)
+            .map(|(at, _)| ([&clean[..at], &clean[at + end.len()..]].concat(), 1));
+        for (text, missing) in one_by_one.chain([all]) {
+            let (report, _) = open(text.as_bytes());
+            assert_eq!(
+                contents(&report.document),
+                contents(&expected.document),
+                "{end:?}"
+            );
+            let hole = format!("区切りの行（ENDSEC など）が {missing} か所で欠けています");
+            assert_eq!(report.warnings[0], broken(&hole), "{end:?}");
+            assert_eq!(report.warnings[1..], expected.warnings, "{end:?}");
+        }
+    }
+}
+
+/// 図形の部分ごと抜けたファイルを、何も言わずに空の図面にしない。
+#[test]
+fn a_file_without_an_entities_section_opens_with_a_warning() {
+    let text = utf8();
+    let shapes = text.find("ENTITIES\r\n").unwrap() + "ENTITIES\r\n".len();
+    let in_table = text.rfind("  0\r\nENDTAB").unwrap();
+    let after_blocks = text[..shapes].rfind("  0\r\nENDSEC").unwrap();
+    let no_entities = "図形のセクション（ENTITIES）がありません";
+    for (from, holes) in [
+        (
+            in_table,
+            format!("区切りの行（ENDSEC など）が 1 か所で欠けています。{no_entities}"),
+        ),
+        // 区切りの行の対応は合っている。
+        (after_blocks, no_entities.to_owned()),
+    ] {
+        let (report, _) = open([&text[..from], &text[shapes..]].concat().as_bytes());
+        assert_eq!(report.warnings[0], broken(&holes));
+    }
+}
+
 /// 切断面の図形（`SECTION`）を、次のセクションの始まりと取り違えない。後ろの図形が消えてしまう。
 #[test]
 fn a_section_plane_entity_does_not_end_the_section() {
@@ -378,6 +447,7 @@ fn a_section_plane_entity_does_not_end_the_section() {
     let (report, _) = open(text.as_bytes());
     assert_eq!(report.document.entities().len(), 7);
     assert!(report.warnings[0].contains("SECTION"));
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
 }
 
 /// 行の組がずれているものは直さず、場所を言ってエラーにする。
@@ -421,13 +491,24 @@ fn misaligned_or_foreign_files_are_errors_with_the_line() {
 
 #[test]
 fn a_value_that_is_not_a_number_is_an_error_with_the_line() {
-    let text = utf8().replacen("\r\n12.5\r\n", "\r\n1,234.5\r\n", 1);
-    let err = read_from_bytes(text.as_bytes()).unwrap_err().to_string();
-    let line = 1 + text.lines().position(|l| l == "1,234.5").unwrap();
-    assert_eq!(
-        err,
-        format!("{line} 行目: グループコード 40 の値を数値として読めません: 「1,234.5」")
-    );
+    // 2 つ目は、桁の 1 つが `D` に化けて、とてつもない大きさになるもの。
+    for value in ["1,234.5", "12D5000"] {
+        let text = utf8().replacen("\r\n12.5\r\n", &format!("\r\n{value}\r\n"), 1);
+        let err = read_from_bytes(text.as_bytes()).unwrap_err().to_string();
+        let line = 1 + text.lines().position(|l| l == value).unwrap();
+        assert_eq!(
+            err,
+            format!("{line} 行目: グループコード 40 の値を数値として読めません: 「{value}」")
+        );
+    }
+}
+
+#[test]
+fn an_empty_file_is_an_error() {
+    for bytes in [&b""[..], b" \r\n\r\n"] {
+        let err = read_from_bytes(bytes).unwrap_err().to_string();
+        assert_eq!(err, "1 行目: ファイルが空です");
+    }
 }
 
 // ---- 途中で切れたファイル -----------------------------------------------------------
@@ -491,7 +572,8 @@ fn a_file_without_eof_opens_with_a_warning() {
         assert_eq!(contents(&report.document), contents(&expected().document));
         assert_eq!(
             report.warnings[0],
-            "ファイルが途中で終わっています（終わりの印の EOF がありません）。読めた図形は 7 個です",
+            "ファイルが途中で終わっています（終わりの印の EOF がありません）。書きかけの図形は捨て、\
+             最後まで書かれていた 7 個を読み込みました。元のファイルをもらい直してください",
             "{end:?}"
         );
     }

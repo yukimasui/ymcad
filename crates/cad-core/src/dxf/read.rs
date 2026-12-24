@@ -17,8 +17,9 @@
 //!   テーブルに無いレイヤ名をエンティティが参照している場合は、その場で作る。
 //! - ファイルはバイト列で受け取る（[`read_from_bytes`]）。文字コードは [`encoding`] で決め、バイナリ形式は
 //!   [`binary`] でテキスト形式の並びに直すので、ここから先は 1 つの読み方だけを持つ（ADR-0070）。
-//! - 並びの乱れは、形が 1 通りに決まるものだけ直して読む（`EOF` の後ろのごみ・`ENDSEC` や `SEQEND` が
-//!   無い・小数点のカンマ・指数の `D`）。途中で切れたファイルは、切れる前までを開いて警告する。
+//! - 並びの乱れは、形が 1 通りに決まるものだけ直して読む（`EOF` の後ろのごみ・小数点のカンマ・指数の `D`）。
+//! - 途中で切れたファイルは、切れる前までを読む。終わりの行（`ENDSEC` や `SEQEND`）が欠けたものと、
+//!   `ENTITIES` の無いものも読む。どれも図形が足りないかもしれないので、警告する。
 //! - 行の組がずれているものと、数値としてパースできない値は、[`CadError::Parse`] で場所を報告する。
 //!   続きを読むと、形の違う図面を黙って見せることになるため。
 
@@ -116,18 +117,35 @@ impl<'a> Lines<'a> {
             line: self.count,
         }))
     }
+
+    /// 次の組が、セクションの名前（2）か。
+    ///
+    /// 図形にも `SECTION`（切断面）という種類があるので、`0 SECTION` だけではセクションの始まりと言えない。
+    fn names_section(&self) -> bool {
+        matches!(self.clone().pair(), Ok(Some(Pair { code: 2, .. })))
+    }
 }
+
+/// 始まりと終わりで対になる、区切りの行。
+const ENDS: [(&str, &str); 3] = [
+    ("SECTION", "ENDSEC"),
+    ("TABLE", "ENDTAB"),
+    ("BLOCK", "ENDBLK"),
+];
 
 /// 組を先頭から順に読むカーソル。次の 1 組を先に見ておく。
 ///
 /// `0 EOF` で終わりとし、その後ろ（Ctrl-Z・空行・ごみ）は見ない。
-#[derive(Clone)]
 struct Reader<'a> {
     lines: Lines<'a>,
     /// 次の組。`None` なら終わり。
     next: Option<Pair<'a>>,
     /// `next` が `POLYLINE` か、それに続く `VERTEX` のレコードにあるか。
     in_polyline: bool,
+    /// [`ENDS`] のそれぞれで、始まりだけが出てきていて、終わりがまだか。
+    open: [bool; ENDS.len()],
+    /// 終わりの行（`ENDSEC` や `SEQEND`）が無いまま、次のものが始まった数。
+    missing_ends: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -136,6 +154,8 @@ impl<'a> Reader<'a> {
             lines: Lines::new(text),
             next: None,
             in_polyline: false,
+            open: [false; ENDS.len()],
+            missing_ends: 0,
         };
         reader.advance()?;
         Ok(reader)
@@ -154,6 +174,7 @@ impl<'a> Reader<'a> {
         let mut record = self.next.map_or("EOF", |p| p.value);
         if self.in_polyline && !matches!(record, "VERTEX" | "SEQEND") {
             record = "SEQEND";
+            self.missing_ends += 1;
             self.next = Some(Pair {
                 code: 0,
                 value: record,
@@ -165,6 +186,14 @@ impl<'a> Reader<'a> {
             self.lines.rest = "";
         }
         self.in_polyline = record == "POLYLINE" || (self.in_polyline && record == "VERTEX");
+        for (open, (begin, end)) in self.open.iter_mut().zip(ENDS) {
+            if record == end {
+                *open = false;
+            } else if record == begin && (begin != "SECTION" || self.lines.names_section()) {
+                self.missing_ends += usize::from(*open);
+                *open = true;
+            }
+        }
         Ok(())
     }
 
@@ -199,7 +228,12 @@ impl<'a> Reader<'a> {
     /// ファイルが終わるものも、セクションの終わりとみなす。
     fn next_record(&mut self) -> Result<Option<Pair<'a>>> {
         while let Some(p) = self.next {
-            if p.code == 0 && (p.value == "ENDSEC" || self.at_section()) {
+            let ends = match (p.code, p.value) {
+                (0, "ENDSEC") => true,
+                (0, "SECTION") => self.lines.names_section(),
+                _ => false,
+            };
+            if ends {
                 break;
             }
             self.advance()?;
@@ -208,19 +242,6 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(None)
-    }
-
-    /// `next` がセクションの始まりか。図形にも `SECTION`（切断面）という種類があるので、
-    /// 次の組がセクションの名前（2）であることも確かめる。
-    fn at_section(&self) -> bool {
-        if self
-            .next
-            .is_none_or(|p| (p.code, p.value) != (0, "SECTION"))
-        {
-            return false;
-        }
-        let mut ahead = self.clone();
-        ahead.advance().is_ok() && ahead.next.is_some_and(|p| p.code == 2)
     }
 }
 
@@ -265,13 +286,16 @@ fn cut_short(text: &str) -> Option<usize> {
 
 /// 実数を読む。指数を `D` で書くもの（`1.0D+02`）と、小数点がカンマのもの（`0,5`）も受ける。
 fn parse_f64_pair(p: Pair<'_>) -> Result<f64> {
+    let relaxed = || {
+        let value = p.value.replace(['D', 'd'], "E").replace(',', ".");
+        // 桁の 1 つが `D` に化けたもの（`58.1D964`）を、無限大にしない。
+        value.parse().ok().filter(|v: &f64| v.is_finite())
+    };
     p.value
         .parse()
-        .or_else(|_| {
-            let value = p.value.replace(['D', 'd'], "E").replace(',', ".");
-            value.parse::<f64>()
-        })
-        .map_err(|_| CadError::Parse {
+        .ok()
+        .or_else(relaxed)
+        .ok_or_else(|| CadError::Parse {
             line: p.line,
             message: format!(
                 "グループコード {} の値を数値として読めません: {}",
@@ -838,7 +862,7 @@ fn parse_blocks(reader: &mut Reader<'_>, out: &mut Vec<BlockRecord>) -> Result<(
     Ok(())
 }
 
-/// `BLOCK` の見出しから `ENDBLK` までを読む。`ENDBLK` が無ければ、セクションの終わりまでを中身とする。
+/// `BLOCK` の見出しから `ENDBLK` までを読む。`ENDBLK` が無ければ、次の `BLOCK` かセクションの終わりまで。
 fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
     let mut name = None;
     let mut alt_name = None;
@@ -862,10 +886,10 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
         tally: Tally::default(),
     };
 
-    while let Some(p) = reader.next_record()? {
-        if p.value == "ENDBLK" {
+    while reader.next.is_some_and(|p| p.value != "BLOCK") {
+        let Some(p) = reader.next_record()?.filter(|p| p.value != "ENDBLK") else {
             break;
-        }
+        };
         let entity = parse_entity(reader, p.value, &mut block.tally)?;
         block.entities.extend(entity);
     }
@@ -881,8 +905,15 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
 ///
 /// # Errors
 ///
-/// [`read_from_str`] と同じ。バイナリ形式で、DXF に無いグループコードが出てきたら [`CadError::Format`]。
+/// [`read_from_str`] と同じ。空のファイルも [`CadError::Parse`]。バイナリ形式で、DXF に無いグループコードが
+/// 出てきたら [`CadError::Format`]。
 pub fn read_from_bytes(bytes: &[u8]) -> Result<(ReadReport, &'static str)> {
+    if bytes.trim_ascii().is_empty() {
+        return Err(CadError::Parse {
+            line: 1,
+            message: "ファイルが空です".to_owned(),
+        });
+    }
     let from_binary = binary::to_text(bytes)?;
     let decoded = encoding::decode(from_binary.as_deref().unwrap_or(bytes));
     let mut report = read_from_str(&decoded.text).map_err(|e| match e {
@@ -915,6 +946,7 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
     let mut entity_records = Vec::new();
     let mut entity_tally = Tally::default();
     let mut block_records = Vec::new();
+    let mut has_entities = false;
 
     while let Some(p) = reader.next_pair()? {
         if (p.code, p.value) != (0, "SECTION") {
@@ -924,6 +956,7 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
             Some("TABLES") => parse_tables(&mut reader, &mut layer_records)?,
             Some("BLOCKS") => parse_blocks(&mut reader, &mut block_records)?,
             Some("ENTITIES") => {
+                has_entities = true;
                 parse_entities(&mut reader, &mut entity_records, &mut entity_tally)?;
             }
             _ => {}
@@ -948,9 +981,23 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
     )?;
     if cut.is_some() {
         let warning = format!(
-            "ファイルが途中で終わっています（終わりの印の EOF がありません）。読めた図形は {count} 個です"
+            "ファイルが途中で終わっています（終わりの印の EOF がありません）。書きかけの図形は捨て、\
+             最後まで書かれていた {count} 個を読み込みました。元のファイルをもらい直してください"
         );
         report.warnings.insert(0, warning);
+        return Ok(report);
+    }
+    let missing_ends = reader.missing_ends + reader.open.iter().filter(|open| **open).count();
+    let mut holes = String::new();
+    if missing_ends > 0 {
+        holes += &format!("区切りの行（ENDSEC など）が {missing_ends} か所で欠けています。");
+    }
+    if !has_entities {
+        holes += "図形のセクション（ENTITIES）がありません。";
+    }
+    if !holes.is_empty() {
+        holes += "ファイルが壊れていて、図形が足りないかもしれません";
+        report.warnings.insert(0, holes);
     }
     Ok(report)
 }

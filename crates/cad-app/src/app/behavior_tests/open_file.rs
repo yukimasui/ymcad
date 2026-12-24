@@ -763,7 +763,7 @@ fn a_guessed_encoding_and_a_cut_file_are_told_when_opening() {
     let opened = lines_of(&h, LineKind::Info).pop().expect("開いた知らせ");
     for needle in [
         "シフト JIS（cp932）として読み込みました",
-        "読めた図形は 1 個です",
+        "最後まで書かれていた 1 個を読み込みました",
     ] {
         assert!(opened.contains(needle), "{opened}");
     }
