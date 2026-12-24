@@ -18,7 +18,7 @@ use cad_core::command::{
 };
 use cad_core::component::{Binding, Instance, ParamDecl, Slot};
 use cad_core::expr::{parse, Expr, ParamType, UnOp};
-use cad_core::geom::{Circle, Line, Point2, Vec2, Xline};
+use cad_core::geom::{Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::native::read::{read_from_bytes, read_with_warnings};
 use cad_core::native::write::write_to_bytes;
 use cad_core::{
@@ -484,6 +484,12 @@ const DAMAGES: &[Damage] = &[
             force_entity(doc, Entity::new(Geometry::Xline(x), LayerId::ZERO));
         },
     ),
+    ("有限でないふくらみ", true, |doc, _| {
+        let arc = PolyVertex::new(Point2::ORIGIN, f64::NAN);
+        let end = PolyVertex::from(Point2::new(100.0, 0.0));
+        let geom = Geometry::Polyline(Polyline::with_bulges(vec![arc, end], false));
+        force_entity(doc, Entity::new(geom, LayerId::ZERO));
+    }),
     ("65 段の束縛の式", true, |doc, def| {
         force_definition(doc, def, |d| {
             d.bindings.push(Binding::new(0, Slot::LineBx, nested(65)));
