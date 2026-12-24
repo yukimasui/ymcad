@@ -15,7 +15,8 @@
 //!   読まずに警告する。`LINE` の座標はワールド座標（WCS）なので押し出し方向に関係しない。
 //! - `LAYER` テーブルを読み、レイヤの色・表示・ロック・線種を復元する。
 //!   テーブルに無いレイヤ名をエンティティが参照している場合は、その場で作る。
-//! - ファイルはバイト列で受け取る（[`read_from_bytes`]）。文字コードは [`encoding`] で決める（ADR-0070）。
+//! - ファイルはバイト列で受け取る（[`read_from_bytes`]）。文字コードは [`encoding`] で決め、バイナリ形式は
+//!   [`binary`] でテキスト形式の並びに直すので、ここから先は 1 つの読み方だけを持つ（ADR-0070）。
 //! - 数値としてパースできない値やファイルの途中切れは [`CadError::Parse`] として
 //!   はっきり報告する。
 
@@ -25,7 +26,7 @@ mod xform;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::{deg_to_rad, encoding};
+use super::{binary, deg_to_rad, encoding};
 use crate::document::Document;
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
@@ -825,15 +826,23 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<(BlockRecord, bool)> {
 
 /// DXF のファイルの中身を読み、新しい [`Document`] を組み立てて返す。
 ///
-/// 文字コードもここで決めるので、ファイルを開く側で文字列に直さないこと（ADR-0070）。
-/// 組の 2 つ目は、読んだ文字コードの人に見せる名前。
+/// テキスト形式とバイナリ形式のどちらでもよい。文字コードもここで決めるので、ファイルを開く側で
+/// 文字列に直さないこと（ADR-0070）。組の 2 つ目は、読んだ文字コードの人に見せる名前。
 ///
 /// # Errors
 ///
-/// [`read_from_str`] と同じ。
+/// [`read_from_str`] と同じ。バイナリ形式で、DXF に無いグループコードが出てきたら [`CadError::Format`]。
 pub fn read_from_bytes(bytes: &[u8]) -> Result<(ReadReport, &'static str)> {
-    let decoded = encoding::decode(bytes);
-    let mut report = read_from_str(&decoded.text)?;
+    let from_binary = binary::to_text(bytes)?;
+    let decoded = encoding::decode(from_binary.as_deref().unwrap_or(bytes));
+    let mut report = read_from_str(&decoded.text).map_err(|e| match e {
+        // バイナリ形式に行は無い。ここまで来て起きるのは途中切れだけなので、ファイルの終わりを指す。
+        CadError::Parse { message, .. } if from_binary.is_some() => CadError::Format {
+            offset: bytes.len(),
+            message,
+        },
+        e => e,
+    })?;
     report.warnings.splice(..0, decoded.warnings);
     Ok((report, decoded.encoding))
 }

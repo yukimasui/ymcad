@@ -1,4 +1,4 @@
-//! 実物の DXF にある揺れ（文字コード）を読む（Issue #110、ADR-0070）。
+//! 実物の DXF にある揺れ（文字コード・バイナリ形式）を読む（Issue #110、ADR-0070）。
 //!
 //! 1 つの見本（[`SAMPLE`]）を、書き方だけ変えたファイルにして読み、**同じ図面になる**ことを確かめる。
 //! 比べるのは `.ymc` のバイト列なので、レイヤ・コンポーネント・図形のどこが違っても落ちる。
@@ -171,6 +171,22 @@ fn utf8() -> String {
     String::from_utf8(text(&[])).unwrap()
 }
 
+/// シフト JIS のバイナリ形式。`wide` は R13 以降（グループコードが 2 バイト）。
+fn binary(wide: bool) -> Vec<u8> {
+    let mut out = b"AutoCAD Binary DXF\r\n\x1a\0".to_vec();
+    for (code, value, bytes) in sample(SHIFT_JIS) {
+        out.extend(&code.to_le_bytes()[..if wide { 2 } else { 1 }]);
+        match code {
+            0..=9 => out.extend([bytes, b"\0"].concat()),
+            10..=59 => out.extend(value.parse::<f64>().unwrap().to_le_bytes()),
+            60..=79 => out.extend(value.parse::<i16>().unwrap().to_le_bytes()),
+            90 => out.extend(value.parse::<i32>().unwrap().to_le_bytes()),
+            _ => unreachable!("見本に無いグループコード {code}"),
+        }
+    }
+    out
+}
+
 fn open(bytes: &[u8]) -> (ReadReport, &'static str) {
     read_from_bytes(bytes).unwrap_or_else(|e| panic!("開けるはず: {e}"))
 }
@@ -275,4 +291,17 @@ fn layers_with_unreadable_names_stay_separate() {
         "{:?}",
         report.warnings
     );
+}
+
+// ---- バイナリ形式 ---------------------------------------------------------------
+
+#[test]
+fn binary_file_is_the_same_drawing_as_text() {
+    let expected = expected();
+    for wide in [false, true] {
+        let (report, encoding) = open(&binary(wide));
+        assert_eq!(encoding, "シフト JIS（cp932）");
+        assert_eq!(report.warnings, expected.warnings);
+        assert_eq!(contents(&report.document), contents(&expected.document));
+    }
 }

@@ -8,6 +8,7 @@
 //!
 //! 読み書きの詳細は [`read`] / [`write`] を参照。
 
+mod binary;
 mod encoding;
 pub mod read;
 pub mod write;
