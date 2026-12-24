@@ -552,7 +552,7 @@ impl PolylineTool {
     const STRAIGHT_BACK: &'static str =
         "真後ろへは円弧をつなげません。別の点か、S か L で引いてください";
     /// 面を囲めないときの案内。
-    const TOO_FEW: &'static str = "閉じるには頂点が 3 つ以上必要です";
+    const TOO_FEW: &'static str = "閉じるには頂点が 3 つ以上必要です（円弧があれば 2 つ）";
 
     fn last_vertex(&self) -> Option<Point2> {
         self.vertices.last().map(|v| v.point)

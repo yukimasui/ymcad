@@ -95,8 +95,8 @@ pub const RADIUS_NOT_POSITIVE: &str = "半径は 0 より大きい値にして�
 pub const SCALE_NOT_POSITIVE: &str = "倍率は 0 より大きい値にしてください";
 /// 円弧の開始角と終了角を同じにしようとしたときの理由（Issue #31 のユーザー判断 7）。
 pub const ZERO_SWEEP: &str = "掃引が 0° になります（開始角と終了角が同じです）";
-/// 頂点が 2 つのポリラインを閉じようとしたときの理由。
-pub const CLOSE_NEEDS_THREE: &str = "閉じるには頂点が 3 つ以上要ります";
+/// 頂点の足りないポリラインを閉じようとしたときの理由。
+pub const CLOSE_NEEDS_THREE: &str = "閉じるには頂点が 3 つ以上必要です（円弧があれば 2 つ）";
 /// 図形の種類に無い項目を指したとき（呼び出し側の誤り。画面からは起きない）。
 pub const NO_SUCH_FIELD: &str = "この図形にはその項目がありません";
 

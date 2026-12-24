@@ -188,12 +188,13 @@ fn closing_at_the_start_leaves_no_empty_segment() {
 /// 閉じられないときは断って、続きを引ける。プロンプトの `閉じる(C)` は、閉じられるときだけ出る。
 #[test]
 fn the_prompt_offers_c_only_when_it_can_close() {
+    let too_few = "頂点が 3 つ以上必要です（円弧があれば 2 つ）";
     for (texts, can_close, why) in [
-        (&["0,0"][..], false, "頂点が 3 つ以上"),
-        (&["0,0", "10,0"], false, "頂点が 3 つ以上"),
+        (&["0,0"][..], false, too_few),
+        (&["0,0", "10,0"], false, too_few),
         (&["0,0", "10,0", "10,5"], true, ""),
-        (&["0,0", "A"], false, "頂点が 3 つ以上"),
-        (&["0,0", "A", "5,5"], false, "頂点が 3 つ以上"),
+        (&["0,0", "A"], false, too_few),
+        (&["0,0", "A", "5,5"], false, too_few),
         (&["0,0", "A", "5,5", "10,0"], true, ""),
         (&["0,0", "A", "5,5", "10,0", "L"], true, ""),
         // 始点は、まっすぐ引いた線の真後ろにある。
