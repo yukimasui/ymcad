@@ -162,11 +162,13 @@ impl<'a> Trace<'a> {
     /// 集めた部分を描く。`closed` なら、たどり終わった所は始点と同じ点。
     fn draw(self, painter: &egui::Painter, closed: bool, stroke: egui::Stroke, linetype: LineType) {
         let mut runs = self.runs;
+        let mut shapes = Vec::new();
         let pattern = linetype.dash_pattern_px();
         if !pattern.is_empty() {
             for run in &runs {
-                draw_dashes(painter, run, stroke, pattern);
+                add_dashes(&mut shapes, run, stroke, pattern);
             }
+            painter.extend(shapes);
             return;
         }
         // 閉じた曲線の始点が見えていると、そこが前後の端になっている。つないで端を消す。
@@ -175,35 +177,41 @@ impl<'a> Trace<'a> {
             let first = runs.remove(0).points;
             match runs.last_mut() {
                 Some(last) => last.points.extend(first.into_iter().skip(1)),
-                None => {
-                    painter.add(loop_line(first, stroke));
-                    return;
-                }
+                None => add_loop(&mut shapes, first, stroke),
             }
         }
         for run in runs {
-            painter.add(open_line(run.points, stroke));
+            add_open(&mut shapes, run.points, stroke);
         }
+        painter.extend(shapes);
     }
 }
 
-/// 端のある 1 本の線。
+/// 端のある線を足す。**来た道をちょうど折り返す点では、2 本に分ける**（[`turns_back`]）。
 ///
 /// 同じ画素座標に重なった点は 1 つにする。先頭に 3 つ以上重なっていると、egui が線の向きを
 /// 決められず、壊れた頂点（NaN）を作る。
-fn open_line(mut points: Vec<egui::Pos2>, stroke: egui::Stroke) -> egui::Shape {
+fn add_open(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: egui::Stroke) {
     points.dedup();
-    egui::Shape::line(points, stroke)
+    let mut from = 0;
+    for i in 1..points.len().saturating_sub(1) {
+        if turns_back(points[i] - points[i - 1], points[i + 1] - points[i]) {
+            shapes.push(egui::Shape::line(points[from..=i].to_vec(), stroke));
+            from = i;
+        }
+    }
+    points.drain(..from);
+    shapes.push(egui::Shape::line(points, stroke));
 }
 
-/// 一周して始点へ戻る線。`points` の最後は、最初と同じ点。
+/// 一周して始点へ戻る線を足す。`points` の最後は、最初と同じ点。
 ///
 /// ふつうは閉じた線にする。始点にも端ができず、一周どこにも切れ目が出ない。
 ///
 /// ただし egui は、閉じた線の鋭い角を切り落とさない。角の先へ線が長く伸び出し、折り返しに近いと
 /// 数百 px に、ちょうど折り返すと（画面では点に見える小さな円も）壊れた頂点（NaN）になる。
 /// 開いた線なら切り落とすので、鋭い角があるときは、その角から始めて同じ角で終わる開いた線にする。
-fn loop_line(mut points: Vec<egui::Pos2>, stroke: egui::Stroke) -> egui::Shape {
+fn add_loop(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: egui::Stroke) {
     points.dedup();
     if points.len() > 1 {
         points.pop();
@@ -214,11 +222,12 @@ fn loop_line(mut points: Vec<egui::Pos2>, stroke: egui::Stroke) -> egui::Shape {
         is_sharp(points[i] - before, after - points[i])
     });
     let Some(corner) = sharp else {
-        return egui::Shape::closed_line(points, stroke);
+        shapes.push(egui::Shape::closed_line(points, stroke));
+        return;
     };
     points.rotate_left(corner);
     points.push(points[0]);
-    egui::Shape::line(points, stroke)
+    add_open(shapes, points, stroke);
 }
 
 /// `before` の向きに来て `after` の向きへ出る角が、直角より鋭いか。
@@ -231,12 +240,28 @@ fn is_sharp(before: egui::Vec2, after: egui::Vec2) -> bool {
     dot < 0.0 && dot < -0.02 * before.length() * after.length()
 }
 
-/// 曲線の見えている部分に沿って破線を描く。
+/// `before` の向きに来て、`after` で来た道をちょうど折り返すか（開きが 0.001 ラジアン未満）。
+///
+/// egui は折れる点の線幅の向きを、前後の線の横向きの和で決める。折り返しでは和がほとんど 0 になり、
+/// 画素座標の丸めだけで向きが決まるので、拡大率や位置によって先端が薄く消えたり伸びたりし、
+/// 45 度の線では壊れた頂点（NaN）にもなる。
+fn turns_back(before: egui::Vec2, after: egui::Vec2) -> bool {
+    let dot = before.dot(after);
+    let cross = before.rot90().dot(after);
+    dot < 0.0 && cross.abs() < 0.001 * before.length() * after.length()
+}
+
+/// 曲線の見えている部分に沿って破線を足す。
 ///
 /// 模様は**曲線の始点から測った長さ**で決める。弦のつなぎ目をまたいで続くので、
 /// 弦の細かさ（ズームと許容誤差で変わる）によらず見た目が同じになり、
 /// 画面の端で切れても模様が動かない。
-fn draw_dashes(painter: &egui::Painter, run: &VisibleRun, stroke: egui::Stroke, pattern: &[f64]) {
+fn add_dashes(
+    shapes: &mut Vec<egui::Shape>,
+    run: &VisibleRun,
+    stroke: egui::Stroke,
+    pattern: &[f64],
+) {
     // 長さ 0 の線や隙間があると、模様が進まず終わらない。
     if pattern.iter().any(|len| *len <= 0.0) {
         return;
@@ -256,9 +281,7 @@ fn draw_dashes(painter: &egui::Painter, run: &VisibleRun, stroke: egui::Stroke, 
     let mut left = px_to_f32(pattern[index] - into);
 
     // 上限は弦の数に比例させる。曲線 1 本に決まった数だと、画面を何度も往復する長い線が途中で消える。
-    let most = MAX_DASHES_PER_SEGMENT.saturating_mul(run.points.len());
-    // 線 1 本ごとに `Painter` へ渡すと、そのたびに egui のロックを取る。まとめて渡す。
-    let mut dashes = Vec::new();
+    let most = shapes.len() + MAX_DASHES_PER_SEGMENT.saturating_mul(run.points.len());
     let mut dash = vec![start];
     for pair in run.points.windows(2) {
         let (a, b) = (pair[0], pair[1]);
@@ -273,9 +296,8 @@ fn draw_dashes(painter: &egui::Painter, run: &VisibleRun, stroke: egui::Stroke, 
             let at = a + dir * pos;
             if index % 2 == 0 {
                 dash.push(at);
-                dashes.push(egui::Shape::line(dash.clone(), stroke));
-                if dashes.len() >= most {
-                    painter.extend(dashes);
+                add_open(shapes, dash.clone(), stroke);
+                if shapes.len() >= most {
                     return;
                 }
             }
@@ -290,9 +312,8 @@ fn draw_dashes(painter: &egui::Painter, run: &VisibleRun, stroke: egui::Stroke, 
         }
     }
     if index % 2 == 0 && dash.len() > 1 {
-        dashes.push(egui::Shape::line(dash, stroke));
+        add_open(shapes, dash, stroke);
     }
-    painter.extend(dashes);
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! 描いた線の形のテスト: 鋭い角・ごく小さい図形・長い破線・画面の外の弧（Issue #120）。
+//! 描いた線の形のテスト: 鋭い角・折り返し・ごく小さい図形・長い破線・画面の外の弧（Issue #120）。
 
 use super::*;
 use crate::test_util::{average_time, Lcg};
@@ -15,6 +15,11 @@ fn viewport(width: f32, height: f32) -> Viewport {
     vp
 }
 
+thread_local! {
+    /// 使い回す。描くたびに作ると、使わない文字の用意だけで何千回も描くテストが遅くなる。
+    static CTX: egui::Context = egui::Context::default();
+}
+
 /// `geom` を描き、積まれた線と、egui がそれを三角形にした頂点を返す。
 fn painted(
     vp: &Viewport,
@@ -22,7 +27,7 @@ fn painted(
     width: f32,
     linetype: LineType,
 ) -> (Vec<egui::epaint::PathShape>, Vec<egui::Pos2>) {
-    let ctx = egui::Context::default();
+    let ctx = CTX.with(egui::Context::clone);
     ctx.begin_pass(egui::RawInput::default());
     let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("test"));
     let painter = egui::Painter::new(ctx.clone(), layer, vp.rect());
@@ -159,6 +164,83 @@ fn sharp_corners_do_not_shoot_out() {
     }
 }
 
+/// 来た道をちょうど折り返す所では、先端で線が終わる。先へ伸びず、壊れた頂点（NaN）も作らない。
+/// 破線の模様は、折り返しをまたいで続く。
+///
+/// 1 本のまま渡すと、拡大率と位置によって先端が伸び（6,000 通りで、通常の線は最大 291 px、
+/// ホバーの縁取りは 1,058 px）、45 度の線では 1 割が壊れた頂点になった。
+#[test]
+fn a_line_that_turns_back_ends_at_the_tip() {
+    let mut rng = Lcg::new(12061);
+    for i in 0..600 {
+        let mut vp = viewport(800.0, 600.0);
+        let about = Point2::new(rng.next_f64(-50.0, 50.0), rng.next_f64(-50.0, 50.0));
+        vp.zoom_about(vp.model_to_screen(about), rng.next_f64(0.5, 2.5));
+        let along = match i % 4 {
+            0 => Vec2::new(1.0, 1.0),
+            1 => Vec2::new(-1.0, 1.0),
+            2 => Vec2::new(3.0, 4.0),
+            _ => Vec2::from_angle(rng.next_f64(-3.0, 3.0)),
+        };
+        // 弧 → まっすぐ（途中に頂点が 1 つ）先端まで → 同じ線の上を戻る。戻りが数 px のこともある。
+        let unit = (25.0 / along.len()).round();
+        let out = (unit * rng.next_f64(1.0, 2.0)).round();
+        let back = if i % 3 == 0 {
+            out - 1.0
+        } else {
+            (unit * rng.next_f64(0.0, 0.8)).round()
+        };
+        let at = |u: f64, v: f64| Point2::ORIGIN + along * u + along.perp() * v;
+        let mut vertices = vec![PolyVertex::new(at(-2.0 * unit, 2.0 * unit), 0.4)];
+        vertices
+            .extend([0.0, (out / 2.0).round(), out, back].map(|u| PolyVertex::from(at(u, 0.0))));
+        let shape = Polyline::with_bulges(vertices, i % 8 < 4);
+        let geom = Geometry::Polyline(shape.clone());
+        let tip = vp.model_to_screen(at(out, 0.0));
+        for width in [1.2, 2.2, 7.0] {
+            for linetype in [LineType::Continuous, LineType::Dashed] {
+                let what = format!("{i} 回目 {shape:?}、{vp:?}、太さ {width}、{linetype:?}");
+                let (paths, vertices) = painted(&vp, &geom, width, linetype);
+                let far = vertices
+                    .iter()
+                    .map(|v| shape.dist_to(vp.screen_to_model(*v)) * vp.scale())
+                    .fold(0.0, f64::max);
+                assert!(
+                    vertices.iter().all(|v| v.is_finite()),
+                    "{what}: 壊れた頂点がある"
+                );
+                let edge = f64::from(width + 1.0) / 2.0;
+                assert!(far <= 1.5 * edge, "{what}: 形から {far} px 離れた");
+                if linetype == LineType::Continuous {
+                    // まっすぐ続く頂点では分けない。
+                    assert_eq!(paths.len(), 2, "{what}: 線の本数");
+                }
+                for p in paths.iter().flat_map(|path| path.points.windows(3)) {
+                    // 破線が先端のすぐ手前（丸めの大きさ）から始まると、向きが定まらず折り返しに
+                    // 見えないことがある。短すぎて見た目には出ない。
+                    let shorter = (p[1] - p[0]).length().min((p[2] - p[1]).length());
+                    let through = p[1] == tip && shorter > 0.1;
+                    assert!(!through, "{what}: 先端で分かれていない");
+                }
+                let drawn: f64 = paths.iter().map(|p| f64::from(length(&p.points))).sum();
+                let whole = shape.length() * vp.scale();
+                let expected = match linetype.dash_pattern_px() {
+                    [dash, gap] => {
+                        let period = dash + gap;
+                        (whole / period).floor() * dash + (whole % period).min(*dash)
+                    }
+                    _ => whole,
+                };
+                // 弦の長さの和は、弧 1 つにつき 0.13 px まで弧より短い。
+                assert!(
+                    (drawn - expected).abs() < 0.3,
+                    "{what}: 描いた長さ {drawn} px、模様どおりなら {expected} px"
+                );
+            }
+        }
+    }
+}
+
 /// 直角までの角しか無い形は、閉じた線のまま。どこにも端ができない。
 ///
 /// 直角は、どの向きに回しても直角のまま扱う（丸めで鋭い側に見えると、動かすたびに端が出入りする）。
@@ -223,7 +305,7 @@ fn tiny_curves_are_dots_without_broken_vertices() {
 
 // ---- 破線 --------------------------------------------------------------------
 
-/// 画面を何度も往復する長い破線も、終点まで描く。
+/// 画面を何度も往復する長い破線も、終点まで描く。一度画面の外へ出て、戻ってきた所も。
 #[test]
 fn a_long_dashed_line_reaches_its_end() {
     let vp = viewport(1300.0, 700.0);
@@ -239,6 +321,11 @@ fn a_long_dashed_line_reaches_its_end() {
         vertices.push(PolyVertex::from(Point2::new(from, y)));
         vertices.push(PolyVertex::new(Point2::new(-from, y), turn));
     }
+    // 左の端から外へ出て、すぐ下へ戻る。戻ってきた所は、線分 1 本だけになる。
+    for (x, y) in [(-600.0, 320.0), (-700.0, 320.0), (-700.0, 336.0)] {
+        vertices.push(PolyVertex::from(Point2::new(x, y)));
+    }
+    vertices.push(PolyVertex::from(Point2::new(-600.0, 336.0)));
     let line = Polyline::with_bulges(vertices, false);
     let end = line.points().last().map(|p| vp.model_to_screen(p));
     let end = end.expect("頂点がある");
