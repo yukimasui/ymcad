@@ -20,10 +20,10 @@
 //!   橋渡し。`define_component` の置き換え）
 //! - **上書きは同じコマンドの中で、自分が作った図形の ID に掛ける**（`insert_component`）
 //!
-//! さらに、**redo では初回の図形を同じ ID のまま戻す**（`EditCtx::restore_entity`）。cad-core の
-//! `InsertInstance` は適用のたびに新しいスロットに入れるので、そのままだと redo で ID が変わり、
-//! その ID を指す後のコマンド（`set_instance_params` など）の redo が失敗する（Issue #92 と同じ根）。
-//! 置いたインスタンスはこの道具の返り値の ID で後から触られるので、ここでは ID を保つ。
+//! さらに、**redo では初回の図形を同じ ID のまま戻す**（`EditCtx::restore_entity`）。置いた
+//! インスタンスはこの道具の返り値の ID で後から触られるので、変わると後のコマンド
+//! （`set_instance_params` など）の redo が失敗する。作るコマンドすべての約束（ADR-0051）で、ここでは
+//! 上書きまで掛けた図形を取っておいて、そのまま戻す。
 
 use std::collections::BTreeMap;
 
@@ -1224,7 +1224,7 @@ mod tests {
     }
 
     /// redo では、名前で引き直した定義に、初回と同じ ID のインスタンスを戻す。
-    /// 後の呼び出しがその ID を使っていても、まとめての redo が通る（Issue #92 を踏まない）。
+    /// 後の呼び出しがその ID を使っていても、まとめての redo が通る（ADR-0051）。
     #[test]
     fn redo_bridges_by_name_and_keeps_instance_ids() {
         let dir = TempDir::new("comp-redo");

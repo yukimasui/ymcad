@@ -2,7 +2,7 @@
 //!
 //! 作図コマンド（LINE / CIRCLE / …）は Phase 3 でこれらを組み合わせて実装する。
 
-use super::{Command, EditCtx};
+use super::{Command, Created, EditCtx};
 use crate::entity::{Entity, EntityId};
 use crate::error::Result;
 
@@ -12,8 +12,8 @@ pub struct AddEntities {
     name: &'static str,
     /// 追加する内容。Undo 後の Redo でも同じものを入れ直せるよう保持し続ける。
     entities: Vec<Entity>,
-    /// 適用時に割り当てられた ID。Undo 対象を特定するために覚える。
-    ids: Vec<EntityId>,
+    /// 作った要素。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl AddEntities {
@@ -29,35 +29,24 @@ impl AddEntities {
         Self {
             name,
             entities,
-            ids: Vec::new(),
+            created: Created::new(),
         }
     }
 
     /// 適用後に割り当てられた ID。適用前は空。
     #[must_use]
     pub fn ids(&self) -> &[EntityId] {
-        &self.ids
+        self.created.ids()
     }
 }
 
 impl Command for AddEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.ids.clear();
-        self.ids.reserve(self.entities.len());
-        for e in &self.entities {
-            self.ids.push(ctx.add_entity(e.clone()));
-        }
-        Ok(())
+        self.created.add_all(ctx, self.entities.iter().cloned())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 追加と逆順に取り除く。
-        for id in self.ids.iter().rev() {
-            ctx.remove_entity(*id)?;
-        }
-        self.ids.clear();
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {

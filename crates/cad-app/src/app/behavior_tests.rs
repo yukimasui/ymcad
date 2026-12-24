@@ -15,17 +15,21 @@ use egui_kittest::Harness;
 use super::CadApp;
 use crate::cmdline::LineKind;
 
+mod component_names;
 mod file_dialog;
 mod grips;
 mod hint;
 mod hint_actions;
 mod hover;
+mod open_file;
 mod polyline_arcs;
 mod properties;
+mod redo_ids;
 mod rename;
 mod replaced_caches;
 mod select_all;
 mod shift_ortho;
+mod suggestions;
 mod trim_preview;
 
 /// 画面の大きさ [px]。
@@ -81,7 +85,7 @@ fn press(h: &mut Harness<'_, CadApp>, k: egui::Key) {
     settle(h);
 }
 
-fn preedit(text: &str) -> egui::Event {
+pub(super) fn preedit(text: &str) -> egui::Event {
     egui::Event::Ime(egui::ImeEvent::Preedit {
         text: text.to_owned(),
         active_range_chars: None,

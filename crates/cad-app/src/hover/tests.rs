@@ -1,7 +1,7 @@
 //! `hover` のテスト（GPU なし）。
 
 use std::f64::consts::PI;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cad_core::command::{AddEntities, AddLayer, CreateGroup, DefineComponent, SetLayerProperties};
 use cad_core::component::{Instance, Placement};
@@ -12,7 +12,7 @@ use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 use super::*;
 use crate::selection::{pick_at, ScanAll};
 use crate::session::Session;
-use crate::test_util::Lcg;
+use crate::test_util::{average_time, Lcg};
 
 fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Geometry {
     Geometry::Line(Line::new(Point2::new(x0, y0), Point2::new(x1, y1)))
@@ -373,7 +373,7 @@ fn ten_thousand(with_xline: bool) -> Document {
 ///
 /// 毎回違う位置にして使い回しを効かせない。索引の構築（図面が変わったときだけ）は別に測って出す。
 /// 作図線が 1 本あると索引の分割が止まりほぼ線形になる（#61）が、その場合も予算に収まること。
-/// デバッグビルドの実測なので悲観的。平均で判定するので単発のブレでは落ちない。
+/// デバッグビルドの実測なので悲観的。CPU を使った時間の平均で判定するので、ほかの作業の負荷では落ちない。
 #[test]
 fn hover_meets_the_frame_budget_with_ten_thousand_entities() {
     for with_xline in [false, true] {
@@ -389,16 +389,11 @@ fn hover_meets_the_frame_budget_with_ten_thousand_entities() {
             start.elapsed()
         );
 
-        let iterations = 200u32;
-        let mut total = Duration::ZERO;
-        for _ in 0..iterations {
+        let avg = average_time(200, || {
             let at = Point2::new(rng.next_f64(-1e5, 1e5), rng.next_f64(-1e5, 1e5));
-            let start = Instant::now();
             h.update(&s, &doc, Some(at), 5.0, false);
-            total += start.elapsed();
-        }
+        });
         assert_eq!(h.computed, 1 + 200, "毎回計算している");
-        let avg = total / iterations;
         println!("hover update average xline {with_xline}: {avg:?}");
         assert!(
             avg.as_millis() < 16,
@@ -514,17 +509,12 @@ fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     h.update(&s, &doc, Some(Point2::ORIGIN), 5.0, false);
     println!("trim preview first update: {:?}", start.elapsed());
 
-    let iterations = 200u32;
-    let mut total = Duration::ZERO;
     let mut shown = 0;
-    for _ in 0..iterations {
+    let avg = average_time(200, || {
         let at = Point2::new(rng.next_f64(-1e5, 1e5), 0.0);
-        let start = Instant::now();
         h.update(&s, &doc, Some(at), 5.0, false);
-        total += start.elapsed();
         shown += usize::from(h.highlighted() == [long] && h.entity_preview().is_some());
-    }
-    let avg = total / iterations;
+    });
     println!("trim preview update average: {avg:?} (shown {shown})");
     assert!(shown > 150, "長い線分のプレビューを出している: {shown}");
     assert!(

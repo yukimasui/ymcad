@@ -1,6 +1,6 @@
 //! グループの操作と分解。
 
-use super::{Command, EditCtx};
+use super::{Command, Created, EditCtx};
 use crate::component::{self, DefinitionTable};
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
@@ -16,16 +16,8 @@ pub struct CreateGroup {
     name: &'static str,
     group_name: String,
     targets: Vec<EntityId>,
-    /// このコマンドが確保したグループ ID。
-    ///
-    /// **Undo でも捨てない。** Redo で作り直すときに同じ ID を使うため。
-    /// ID が変わると、Undo スタックに残る他のコマンド（そのグループを指す
-    /// `Ungroup` など）の参照が壊れる（[ADR-0004] と同じ理由）。
-    ///
-    /// [ADR-0004]: ../../../../docs/DECISIONS.md
-    allocated: Option<GroupId>,
-    /// いま図面にグループが存在するか。`undo` で false になる。
-    active: bool,
+    /// 作ったグループ。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Group>,
     /// Undo 用に、各要素の元の所属を控える。
     previous: Vec<(EntityId, Option<GroupId>)>,
 }
@@ -38,18 +30,15 @@ impl CreateGroup {
             name,
             group_name: group_name.into(),
             targets,
-            allocated: None,
-            active: false,
+            created: Created::new(),
             previous: Vec::new(),
         }
     }
 
-    /// 適用後に作られたグループの ID。適用前は `None`。
-    ///
-    /// Undo したあとも同じ ID を返す（Redo で同じ ID を使い回すため）。
+    /// 適用後に作られたグループの ID。適用の前と、取り消した後は `None`。
     #[must_use]
     pub fn created(&self) -> Option<GroupId> {
-        self.active.then_some(self.allocated).flatten()
+        self.created.first()
     }
 }
 
@@ -61,19 +50,7 @@ impl Command for CreateGroup {
         // Redo で再実行されるので毎回作り直す。
         self.previous.clear();
 
-        // 2 回目以降（Redo）は最初に確保した ID をそのまま使う。
-        let group = match self.allocated {
-            Some(id) => {
-                ctx.restore_group(id, Group::new(self.group_name.clone()))?;
-                id
-            }
-            None => {
-                let id = ctx.add_group(Group::new(self.group_name.clone()));
-                self.allocated = Some(id);
-                id
-            }
-        };
-        self.active = true;
+        let group = self.created.add(ctx, Group::new(self.group_name.clone()))?;
 
         for id in &self.targets {
             match ctx.entity_mut(*id) {
@@ -88,8 +65,7 @@ impl Command for CreateGroup {
                             entity.group = prev;
                         }
                     }
-                    let _ = ctx.remove_group(group);
-                    self.active = false;
+                    let _ = self.created.remove_all(ctx);
                     return Err(e);
                 }
             }
@@ -101,13 +77,7 @@ impl Command for CreateGroup {
         for (id, prev) in self.previous.drain(..).rev() {
             ctx.entity_mut(id)?.group = prev;
         }
-        if self.active {
-            if let Some(group) = self.allocated {
-                ctx.remove_group(group)?;
-            }
-            self.active = false;
-        }
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -188,8 +158,8 @@ pub struct ExplodeEntities {
     targets: Vec<EntityId>,
     /// Undo 用に、取り除いた元の要素を控える。
     removed: Vec<(EntityId, Entity)>,
-    /// 適用で作られた要素。Undo で消す。
-    created: Vec<EntityId>,
+    /// 作った要素。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl ExplodeEntities {
@@ -200,14 +170,14 @@ impl ExplodeEntities {
             name,
             targets,
             removed: Vec::new(),
-            created: Vec::new(),
+            created: Created::new(),
         }
     }
 
     /// 適用後に作られた要素の ID。適用前は空。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        &self.created
+        self.created.ids()
     }
 
     /// 分解した結果の図形。分解できないものは空を返す。
@@ -243,13 +213,12 @@ impl Command for ExplodeEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         // Redo で再実行されるので毎回作り直す。
         self.removed.clear();
-        self.created.clear();
 
         for id in &self.targets {
             // `?` で早期リターンすると、それまでに分解した分が残ってしまう。
-            // all-or-nothing を守るため、必ず巻き戻してから返す。
+            // all-or-nothing を守るため、必ず `undo` で巻き戻してから返す。
             let Some(entity) = ctx.entities().get(*id).cloned() else {
-                self.rollback(ctx);
+                let _ = self.undo(ctx);
                 return Err(CadError::EntityNotFound);
             };
             let pieces = Self::pieces(&entity, ctx.definitions());
@@ -261,14 +230,15 @@ impl Command for ExplodeEntities {
             let removed = match ctx.remove_entity(*id) {
                 Ok(e) => e,
                 Err(e) => {
-                    self.rollback(ctx);
+                    let _ = self.undo(ctx);
                     return Err(e);
                 }
             };
             self.removed.push((*id, removed));
 
-            for piece in pieces {
-                self.created.push(ctx.add_entity(piece));
+            if let Err(e) = self.created.add_all(ctx, pieces) {
+                let _ = self.undo(ctx);
+                return Err(e);
             }
         }
 
@@ -279,9 +249,7 @@ impl Command for ExplodeEntities {
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        for id in self.created.drain(..).rev() {
-            ctx.remove_entity(id)?;
-        }
+        self.created.remove_all(ctx)?;
         for (id, entity) in self.removed.drain(..).rev() {
             ctx.restore_entity(id, entity)?;
         }
@@ -290,18 +258,6 @@ impl Command for ExplodeEntities {
 
     fn name(&self) -> &'static str {
         self.name
-    }
-}
-
-impl ExplodeEntities {
-    /// 途中で失敗したときに、それまでの変更を巻き戻す。
-    fn rollback(&mut self, ctx: &mut EditCtx<'_>) {
-        for id in self.created.drain(..).rev() {
-            let _ = ctx.remove_entity(id);
-        }
-        for (id, entity) in self.removed.drain(..).rev() {
-            let _ = ctx.restore_entity(id, entity);
-        }
     }
 }
 
