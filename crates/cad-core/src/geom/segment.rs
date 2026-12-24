@@ -97,6 +97,15 @@ impl Segment {
         }
     }
 
+    /// 終点での進む向き（単位ベクトル）。円弧なら接線の向き。長さ 0 の区間には無い。
+    #[must_use]
+    pub fn end_direction(&self) -> Option<Vec2> {
+        match self {
+            Self::Line(l) => l.dir(),
+            Self::Arc(a) => Some(a.end_direction()),
+        }
+    }
+
     /// 区間の長さ。
     #[inline]
     #[must_use]
@@ -289,6 +298,14 @@ impl ArcSegment {
         }
     }
 
+    /// 終点での接線の向き（単位ベクトル）。弦の向きを、中心角の半分だけ回したもの。
+    #[must_use]
+    pub fn end_direction(&self) -> Vec2 {
+        let (sin, cos) = self.half_sin_cos();
+        let v = self.vector();
+        (v * cos + v.perp() * sin) / v.len()
+    }
+
     /// 弧の長さ。
     #[must_use]
     pub fn length(&self) -> f64 {
@@ -434,6 +451,28 @@ impl ArcSegment {
             return None;
         } else {
             -(len + dot) / cross
+        };
+        bulge.is_finite().then_some(bulge)
+    }
+
+    /// `start` から `direction`（単位ベクトル）の向きに出て、`end` へ着く円弧のふくらみ。
+    ///
+    /// 前の区間の終わりの向き（[`Segment::end_direction`]）を渡すと、折れずにつながる。
+    /// `end` が真正面なら直線の `0.0`。真後ろのときは（どんなに大きな円でも届かず）円弧が無いので
+    /// `None`。`start` と重なるときも `None`。
+    #[must_use]
+    pub fn bulge_tangent(start: Point2, direction: Vec2, end: Point2) -> Option<f64> {
+        let v = end - start;
+        // 接線と弦のなす角は中心角の半分なので、ふくらみ `tan(θ/4)` はそのまた半分の tan になる。
+        // [`Self::bulge_through`] と同じく、桁落ちしないほうの式を選ぶ。
+        let (cross, dot, len) = (direction.cross(v), direction.dot(v), v.len());
+        let bulge = if dot > 0.0 {
+            cross / (len + dot)
+        } else if is_zero_len(cross) {
+            // 真後ろ。丸めで残った傾きから途方もなく大きな円を作らない。
+            return None;
+        } else {
+            (len - dot) / cross
         };
         bulge.is_finite().then_some(bulge)
     }
@@ -713,6 +752,93 @@ mod tests {
                 s.dist_to(through) < s.radius() / 1.0e9,
                 "{a:?} → {through:?} → {b:?}: {} 離れている",
                 s.dist_to(through)
+            );
+        }
+    }
+
+    /// 終点での向き。手で分かる円と、定義だけから割った折れ線の最後の弦と突き合わせる。
+    #[test]
+    fn the_end_direction_is_the_tangent() {
+        // 原点を中心にした円の右端から上端へ、反時計回りの四分円。最後は左を向く。
+        let left = arc(p(10.0, 0.0), p(0.0, 10.0), bulge_of(90.0));
+        assert!(left.end_direction().eq_tol(-Vec2::X));
+        // 逆にたどると時計回りで、最後は下を向く。
+        let down = arc(p(0.0, 10.0), p(10.0, 0.0), bulge_of(-90.0));
+        assert!(down.end_direction().eq_tol(-Vec2::Y));
+        assert_eq!(
+            Segment::new(p(0.0, 0.0), p(0.0, 5.0), 0.0).end_direction(),
+            Some(Vec2::Y)
+        );
+        assert_eq!(
+            Segment::new(p(1.0, 1.0), p(1.0, 1.0), 1.0).end_direction(),
+            None,
+            "長さ 0 の区間に向きは無い"
+        );
+
+        let mut rng = Lcg::new(12005);
+        for _ in 0..200 {
+            let a = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
+            let b = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
+            let bulge = random_bulge(&mut rng);
+            let single =
+                Polyline::with_bulges(vec![PolyVertex::new(a, bulge), PolyVertex::from(b)], false);
+            let points: Vec<Point2> = folded(&single, FOLD_DEPTH).points().collect();
+            let last = Line::new(points[points.len() - 2], b).dir();
+            let last = last.expect("長さがある");
+            let s = Segment::new(a, b, bulge);
+            let direction = s.end_direction().expect("長さがある");
+            // 最後の弦は接線から、弦 1 本が見込む中心角の半分だけ傾く。
+            let lean = TAU / f64::from(1_u32 << FOLD_DEPTH);
+            assert!(eq_len(direction.len(), 1.0));
+            assert!(
+                (direction - last).len() <= lean,
+                "{a:?} → {b:?} ふくらみ {bulge}: {direction:?}（最後の弦 {last:?}）"
+            );
+        }
+    }
+
+    /// 向きを決めて出る円弧。左へ曲がれば正。真正面は直線、真後ろと同じ点には届かない。
+    #[test]
+    fn bulge_tangent_leaves_in_the_given_direction() {
+        let o = p(0.0, 0.0);
+        let to = |x, y| ArcSegment::bulge_tangent(o, Vec2::X, p(x, y));
+        assert_eq!(to(0.0, 10.0), Some(1.0), "真横は半円");
+        assert_eq!(to(0.0, -10.0), Some(-1.0));
+        assert!(arc(o, p(0.0, 10.0), 1.0).midpoint().eq_tol(p(5.0, 5.0)));
+        for (x, y, degrees) in [(10.0, 10.0, 90.0), (-10.0, 10.0, 270.0), (5.0, -5.0, -90.0)] {
+            let bulge = to(x, y).expect("届く");
+            assert!(
+                eq_len(bulge, bulge_of(degrees)),
+                "({x}, {y}) へは {degrees} 度: ふくらみ {bulge}"
+            );
+        }
+        assert_eq!(to(7.0, 0.0), Some(0.0), "真正面は直線");
+        assert_eq!(to(-7.0, 0.0), None, "真後ろ");
+        assert_eq!(to(0.0, 0.0), None, "同じ点");
+        // 向きが傾いていて、真後ろの点が丸めでわずかにずれていても同じ。
+        let tilted = Vec2::from_angle(0.7);
+        for back in [0.1, 3.0, 777.0] {
+            let end = p(12.0, 34.0) - tilted * back;
+            assert_eq!(
+                ArcSegment::bulge_tangent(p(12.0, 34.0), tilted, end),
+                None,
+                "真後ろへ {back}"
+            );
+        }
+
+        let mut rng = Lcg::new(12006);
+        for _ in 0..500 {
+            let start = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
+            let end = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
+            let direction = Vec2::from_angle(rng.next_f64(-PI, PI));
+            let bulge = ArcSegment::bulge_tangent(start, direction, end).expect("真後ろではない");
+            // 逆にたどった区間の終わりの向きは、始まりの向きのちょうど反対。
+            let back = Segment::new(end, start, -bulge).end_direction();
+            let back = back.expect("長さがある");
+            assert!(
+                (back + direction).len() <= EPS_LEN,
+                "{start:?} から {direction:?} の向きに {end:?} へ: 実際は {:?}",
+                -back
             );
         }
     }

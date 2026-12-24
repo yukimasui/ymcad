@@ -1,8 +1,10 @@
 //! ポリライン（線分と円弧の区間をつないだ列）。
 
 use super::aabb::Aabb;
+use super::line::Line;
 use super::point::{Point2, Vec2};
 use super::segment::{ArcSegment, Segment};
+use super::tolerance::{gt_len, is_zero_len};
 
 /// ポリラインの頂点。
 ///
@@ -94,10 +96,47 @@ impl Polyline {
         Self::new(vertices, true)
     }
 
+    /// 対角 2 点の矩形の角を、半径 `radius` の円弧で丸めた形。半径 0 なら [`Self::rectangle`]。
+    ///
+    /// 丸めきれないとき（直径が短い辺より長い）と、半径が負・有限でないときは `None`。
+    /// 直径がちょうど辺の長さなら、その辺には長さが残らないので作らず、円弧どうしをつなぐ
+    /// （長さ 0 の区間を残さない）。
+    #[must_use]
+    pub fn rounded_rectangle(a: Point2, b: Point2, radius: f64) -> Option<Self> {
+        /// 90 度の円弧のふくらみ `tan(90° / 4)`。
+        const QUARTER: f64 = std::f64::consts::SQRT_2 - 1.0;
+
+        let sharp = Self::rectangle(a, b);
+        if is_zero_len(radius) {
+            return Some(sharp);
+        }
+        let sides: Vec<Line> = sharp
+            .segments()
+            .map(|s| Line::new(s.start(), s.end()))
+            .collect();
+        let too_large = |side: &Line| gt_len(2.0 * radius, side.length());
+        if !radius.is_finite() || radius < 0.0 || sides.iter().any(too_large) {
+            return None;
+        }
+
+        let mut vertices = Vec::with_capacity(2 * sides.len());
+        for (i, side) in sides.iter().enumerate() {
+            let along = side.dir()?;
+            let after = sides[(i + 1) % sides.len()].dir()?;
+            // 辺は両端が半径ぶん短くなり、残った終わりから次の角の円弧が始まる。
+            if gt_len(side.length(), 2.0 * radius) {
+                vertices.push(PolyVertex::from(side.a + along * radius));
+            }
+            let turn = QUARTER.copysign(along.cross(after));
+            vertices.push(PolyVertex::new(side.b - along * radius, turn));
+        }
+        Some(Self::with_bulges(vertices, true))
+    }
+
     /// 構成する区間。`closed` なら閉じる分（最終頂点→先頭頂点）も含む。
     ///
     /// 頂点が 0 または 1 のときは 1 本も返さない（`closed` でも自己ループは作らない）。
-    pub fn segments(&self) -> impl Iterator<Item = Segment> + '_ {
+    pub fn segments(&self) -> impl DoubleEndedIterator<Item = Segment> + '_ {
         let n = self.vertices.len();
         (0..self.segment_count()).map(move |i| {
             let a = self.vertices[i];
@@ -118,6 +157,14 @@ impl Polyline {
         } else {
             n - 1
         }
+    }
+
+    /// たどり終わりの向き（単位ベクトル）。円弧の区間で終わるなら接線の向き。
+    ///
+    /// 長さ 0 の区間には向きが無いので、その手前の区間で答える。どの区間にも無ければ `None`。
+    #[must_use]
+    pub fn end_direction(&self) -> Option<Vec2> {
+        self.segments().rev().find_map(|s| s.end_direction())
     }
 
     /// 頂点の位置の列（ふくらみは落ちる）。
@@ -303,8 +350,7 @@ impl Polyline {
 mod tests {
     use super::*;
     use crate::geom::test_util::{fold_error, folded, random_polyline, FOLD_DEPTH};
-    use crate::geom::tolerance::{eq_len, is_zero_len, EPS_LEN};
-    use crate::geom::Line;
+    use crate::geom::tolerance::{eq_len, EPS_LEN};
     use crate::snap::test_util::Lcg;
     use std::f64::consts::PI;
 
@@ -349,6 +395,130 @@ mod tests {
         let r = Polyline::rectangle(Point2::new(10.0, 5.0), Point2::new(0.0, 0.0));
         assert_eq!(r.bbox().min, Point2::new(0.0, 0.0));
         assert_eq!(r.bbox().max, Point2::new(10.0, 5.0));
+    }
+
+    /// 角丸の矩形。面積・周の長さ・範囲・角の円弧を手で分かる値と比べる。
+    #[test]
+    fn rounded_rectangle_replaces_corners_with_quarter_arcs() {
+        let (w, h, r) = (10.0, 6.0, 2.0);
+        // 対角の 2 点をどの向きに指しても同じ形（回る向きだけが変わる）。
+        for (a, b, turn) in [
+            ((0.0, 0.0), (w, h), 1.0),
+            ((w, h), (0.0, 0.0), 1.0),
+            ((w, 0.0), (0.0, h), -1.0),
+            ((0.0, h), (w, 0.0), -1.0),
+        ] {
+            let what = format!("{a:?} から {b:?}");
+            let (a, b) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+            let p = Polyline::rounded_rectangle(a, b, r).expect("丸められる");
+            assert!(p.closed, "{what}");
+            assert_eq!(p.vertex_count(), 8, "{what}");
+            assert!(p.bbox().min.eq_tol(Point2::new(0.0, 0.0)), "{what}");
+            assert!(p.bbox().max.eq_tol(Point2::new(w, h)), "{what}");
+            assert!(
+                eq_len(p.area(), turn * (w * h - (4.0 - PI) * r * r)),
+                "{what}: 面積 {}",
+                p.area()
+            );
+            assert!(
+                eq_len(p.length(), 2.0 * (w + h) - 8.0 * r + 2.0 * PI * r),
+                "{what}: 周 {}",
+                p.length()
+            );
+            let arcs: Vec<ArcSegment> = p
+                .segments()
+                .filter_map(|s| match s {
+                    Segment::Arc(a) => Some(a),
+                    Segment::Line(_) => None,
+                })
+                .collect();
+            assert_eq!(arcs.len(), 4, "{what}");
+            for (x, y) in [(r, r), (w - r, r), (w - r, h - r), (r, h - r)] {
+                let center = Point2::new(x, y);
+                assert!(
+                    arcs.iter()
+                        .any(|s| s.center().eq_tol(center) && eq_len(s.radius(), r)),
+                    "{what}: 中心 {center:?} の角が無い"
+                );
+            }
+            assert_smooth(&p, &what);
+        }
+    }
+
+    /// 折れ目なくつながっている（どの区間も、前の区間の終わりの向きに出る）。長さ 0 の区間も無い。
+    fn assert_smooth(p: &Polyline, what: &str) {
+        let forward: Vec<Segment> = p.segments().collect();
+        for (i, s) in forward.iter().enumerate() {
+            assert!(!s.is_degenerate(), "{what}: {i} 番目の区間に長さが無い");
+            let before = forward[(i + forward.len() - 1) % forward.len()];
+            // 逆にたどった区間の終わりの向きは、始まりの向きの反対。
+            let start =
+                Polyline::with_bulges(vec![p.vertices[i], PolyVertex::from(s.end())], false)
+                    .reversed()
+                    .end_direction()
+                    .expect("長さがある");
+            let end = before.end_direction().expect("長さがある");
+            assert!(
+                (start + end).is_zero(),
+                "{what}: {i} 番目の手前で折れている"
+            );
+        }
+    }
+
+    /// 直径が短い辺と同じなら半円どうし、正方形なら円になる。長さ 0 の辺は残さない。
+    #[test]
+    fn rounded_rectangle_up_to_half_of_the_short_side() {
+        let o = Point2::ORIGIN;
+        let slot = Polyline::rounded_rectangle(o, Point2::new(10.0, 4.0), 2.0).expect("ちょうど");
+        assert_eq!(slot.vertex_count(), 6, "短い辺は残らない");
+        assert!(eq_len(slot.area(), 24.0 + PI * 4.0));
+        assert_smooth(&slot, "長穴");
+
+        let circle = Polyline::rounded_rectangle(o, Point2::new(4.0, -4.0), 2.0).expect("ちょうど");
+        assert_eq!(circle.vertex_count(), 4);
+        assert!(eq_len(circle.area(), -PI * 4.0));
+        assert_smooth(&circle, "円");
+
+        // 0.1 刻みの座標では辺の長さが丸めでわずかにずれるが、断らずに同じ形にする。
+        let (a, b) = (Point2::new(0.1, 0.1), Point2::new(1.0, 0.7));
+        let slot = Polyline::rounded_rectangle(a, b, 0.3).expect("丸めの差で断らない");
+        assert_eq!(slot.vertex_count(), 6);
+        assert_smooth(&slot, "丸めの差");
+    }
+
+    #[test]
+    fn rounded_rectangle_refuses_a_radius_that_does_not_fit() {
+        let (a, b) = (Point2::new(0.0, 0.0), Point2::new(10.0, 4.0));
+        for r in [2.001, 100.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(Polyline::rounded_rectangle(a, b, r), None, "半径 {r}");
+        }
+        let flat = Point2::new(10.0, 0.0);
+        assert_eq!(
+            Polyline::rounded_rectangle(a, flat, 1.0),
+            None,
+            "高さが無い"
+        );
+        // 半径 0 は、頂点の並びまで今までの矩形と同じ。
+        assert_eq!(
+            Polyline::rounded_rectangle(a, b, 0.0),
+            Some(Polyline::rectangle(a, b))
+        );
+    }
+
+    /// たどり終わりの向き。円弧で終われば接線、長さ 0 の区間は飛ばして手前の区間で答える。
+    #[test]
+    fn end_direction_looks_back_past_empty_segments() {
+        let line = Polyline::with_bulges(vec![v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0)], false);
+        assert_eq!(line.end_direction(), Some(Vec2::X));
+        // 右へ進んでから左回りの半円。最後は左を向く。
+        let mut turn = vec![v(0.0, 0.0, 0.0), v(10.0, 0.0, 1.0), v(10.0, 6.0, 0.0)];
+        let back = |p: &[PolyVertex]| Polyline::with_bulges(p.to_vec(), false).end_direction();
+        assert!(back(&turn).expect("向きがある").eq_tol(-Vec2::X));
+        turn.push(v(10.0, 6.0, 0.0));
+        assert!(back(&turn).expect("向きがある").eq_tol(-Vec2::X));
+        for empty in [vec![], vec![v(1.0, 1.0, 0.0)], vec![v(1.0, 1.0, 0.0); 3]] {
+            assert_eq!(back(&empty), None);
+        }
     }
 
     #[test]
