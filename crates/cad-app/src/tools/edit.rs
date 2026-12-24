@@ -684,10 +684,11 @@ impl Tool for GroupTool {
             // 既定名で作る。
             StepInput::Enter => self.commit(ctx.doc.groups().next_default_name(), ctx),
             // 打った文字列をそのまま名前にする。生の文字列で届くので、座標は断る。
-            StepInput::Word(w) if coord::parse(&w).is_none() => {
-                self.commit(w.trim().to_owned(), ctx)
-            }
-            StepInput::Word(_) | StepInput::Number(_) | StepInput::Point(_) => {
+            StepInput::Word(w) => match coord::parse(&w) {
+                Some(_) => StepOutcome::Reject(super::component::coordinate_is_not_a_name(&w)),
+                None => self.commit(w.trim().to_owned(), ctx),
+            },
+            StepInput::Number(_) | StepInput::Point(_) => {
                 StepOutcome::Reject("グループ名を入力してください".to_owned())
             }
             StepInput::Entity { .. } => {
@@ -697,10 +698,9 @@ impl Tool for GroupTool {
     }
 }
 
-/// 数値として解釈された入力をグループ名に戻す。
+/// 数値を定義名の形にする。整数なら小数点を付けない。
 ///
-/// `1` のような入力は `Session::interpret` が数値にしてしまうので、
-/// 名前として扱えるよう文字列へ直す。整数なら小数点を付けない。
+/// 定義名の照合で、`1.50` と打って `1.5` を引くのに使う。
 pub(super) fn format_number_name(n: f64) -> String {
     if n.fract() == 0.0 && n.is_finite() {
         format!("{n:.0}")

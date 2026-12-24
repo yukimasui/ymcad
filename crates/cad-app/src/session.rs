@@ -4121,7 +4121,8 @@ mod flow_tests {
         feed(&mut s, &mut doc, "door");
         assert_eq!(definition_names(&doc), vec!["DOOR", "door"]);
 
-        for (typed, expected) in [("door", "door"), ("DOOR", "DOOR"), ("Door", "DOOR")] {
+        for (typed, expected) in [("door", "door"), ("DOOR", "DOOR")] {
+            let before = instance_count(&doc);
             feed(&mut s, &mut doc, "I");
             feed(&mut s, &mut doc, typed);
             feed(&mut s, &mut doc, "100,0");
@@ -4136,8 +4137,18 @@ mod flow_tests {
                 })
                 .last()
                 .expect("あるはず");
+            assert_eq!(instance_count(&doc), before + 1, "{typed}");
             assert_eq!(doc.definitions().by_name(expected), Some(placed), "{typed}");
         }
+
+        // どちらの綴りでもなければ選ばずに聞く。
+        let before = instance_count(&doc);
+        feed(&mut s, &mut doc, "I");
+        feed(&mut s, &mut doc, "Door");
+        assert_eq!(s.prompt(), "コンポーネント名を入力:");
+        let last = s.cmdline.history().last().expect("案内");
+        assert!(last.text.contains("DOOR、door"), "{}", last.text);
+        assert_eq!(instance_count(&doc), before);
     }
 
     /// 大文字小文字・全角半角だけの違いは、当たるのが 1 つなら引ける。
@@ -4169,7 +4180,7 @@ mod flow_tests {
             let last = s.cmdline.history().last().expect("案内");
             assert_eq!(
                 last.text,
-                "「DOOR」に近い名前が複数あります: Door、door。そのままの綴りで打ってください",
+                "「DOOR」に近い名前が複数あります: Door、door。一覧の綴りのとおりに打ってください",
                 "{command}"
             );
             assert!(s.has_active_tool(), "{command}");
@@ -4189,6 +4200,105 @@ mod flow_tests {
         let last = s.cmdline.history().last().expect("案内");
         assert_eq!(last.text, "「ない名前」がありません。あるのは: 枠");
         assert!(s.has_active_tool());
+    }
+
+    /// `コンポ-ネント2`（線分 2 本）と `コンポーネント2`（線分 1 本）がある図面。
+    fn two_definitions_differing_in_the_long_vowel_mark() -> (Session, Document) {
+        let (mut s, mut doc) = component_named("コンポ-ネント2");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, "コンポーネント2");
+        assert_eq!(doc.definitions().len(), 2, "前提");
+        s.selection.clear();
+        (s, doc)
+    }
+
+    fn definition<'a>(doc: &'a Document, name: &str) -> &'a cad_core::component::Definition {
+        let id = doc.definitions().by_name(name).expect("あるはず");
+        doc.definitions().get(id).expect("引ける")
+    }
+
+    /// INSERT / BIND / PARAM / REDEFINE のどれも、打ったとおりの定義に当たること。
+    #[test]
+    fn every_name_step_takes_the_typed_spelling() {
+        let (typed, other) = ("コンポーネント2", "コンポ-ネント2");
+
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        let before = instance_count(&doc);
+        assert_insert_finds(&mut s, &mut doc, typed);
+        assert_eq!(instance_count(&doc), before + 1);
+        let placed = doc.entities().iter().filter_map(|(_, e)| match &e.geom {
+            cad_core::Geometry::Instance(i) => Some(i.definition),
+            _ => None,
+        });
+        assert_eq!(placed.last(), doc.definitions().by_name(typed), "I");
+
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        for text in ["PA", typed, "幅", "30", "BI", typed, "0", "終点X", "1"] {
+            feed(&mut s, &mut doc, text);
+        }
+        assert_eq!(definition(&doc, typed).params.len(), 1, "PA");
+        assert_eq!(definition(&doc, typed).bindings.len(), 1, "BI");
+        assert!(definition(&doc, other).params.is_empty(), "PA");
+        assert!(definition(&doc, other).bindings.is_empty(), "BI");
+
+        // BIND だけでも確かめる（上は PARAM が先に失敗すると BIND を見られない）。
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, typed);
+        assert!(s.prompt().contains("0: "), "{}", s.prompt());
+        assert!(!s.prompt().contains("1: "), "BI: 線分 1 本の方");
+
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        for y in ["20", "21", "22"] {
+            draw_line(&mut s, &mut doc, &format!("0,{y}"), &format!("10,{y}"));
+        }
+        let added: Vec<_> = doc.entities().ids().collect();
+        s.selection.clear();
+        for id in added.iter().rev().take(3) {
+            s.selection.insert(*id);
+        }
+        for text in ["RD", "0,0", typed] {
+            feed(&mut s, &mut doc, text);
+        }
+        assert_eq!(definition(&doc, typed).entities.len(), 3, "RD");
+        assert_eq!(definition(&doc, other).entities.len(), 2, "RD");
+    }
+
+    /// 名前の段階でのクリックと座標は、理由を出して断る。
+    #[test]
+    fn name_steps_explain_why_they_refuse() {
+        for (command, noun) in [("B", "コンポーネント名"), ("G", "グループ名")] {
+            let (mut s, mut doc) = setup_two_lines_selected();
+            feed(&mut s, &mut doc, command);
+            if command == "B" {
+                feed(&mut s, &mut doc, "0,0");
+            }
+            let at = Point2::new(5.0, 5.0);
+            s.handle_click(at, false, 1.0, &mut doc, &mut selection::ScanAll);
+            let last = s.cmdline.history().last().expect("案内");
+            assert_eq!(last.text, format!("{noun}を入力してください"), "{command}");
+            feed(&mut s, &mut doc, "8,20");
+            let last = s.cmdline.history().last().expect("案内");
+            assert_eq!(
+                last.text, "「8,20」は座標の書式なので名前にできません。別の名前を入力してください",
+                "{command}"
+            );
+        }
+    }
+
+    /// BIND の最初の段階に座標を打ったら、名前ではなくクリックを促す。
+    #[test]
+    fn bind_asks_for_a_click_when_a_coordinate_is_typed() {
+        let (mut s, mut doc) = component_named("枠");
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "100,0");
+        let last = s.cmdline.history().last().expect("案内");
+        assert_eq!(last.text, "図形の上をクリックしてください");
     }
 
     /// 名前を打つ段階で座標を打っても、その座標が名前にはならないこと。

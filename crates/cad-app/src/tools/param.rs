@@ -509,6 +509,10 @@ impl Tool for BindTool {
 
         match self.state.clone() {
             // 編集していないときは、最初の入力を定義名として受ける。
+            // 生の文字列で届くので、座標を打ったぶんは点のクリックと同じ案内にする。
+            BindState::Pick if crate::cmdline::coord::parse(&text).is_some() => {
+                StepOutcome::Reject("図形の上をクリックしてください".to_owned())
+            }
             BindState::Pick => self.pick_definition(ctx, &text),
             BindState::Entity { def, .. } => self.pick_entity(ctx, def, &text),
             BindState::SlotChoice { def, entity, .. } => self.pick_slot(ctx, def, entity, &text),

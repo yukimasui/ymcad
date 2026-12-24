@@ -46,16 +46,14 @@ fn fold_name(name: &str) -> String {
 /// `typed` に当たる名前を `names` から選ぶ。先に当たった段で決める。
 ///
 /// 1. 打ったままの完全一致
-/// 2. 名前もオプションの語と同じく読んでいた頃の形（[`fold_name`]。数値は `1.50` → `1.5`）の
-///    完全一致。長音が `-` に変わって作られた定義（`コンポ-ネント2`）も引ける（Issue #105）
-/// 3. 定義名の側も [`fold_name`] に通して比べ、**ちょうど 1 つ**当たればそれ
+/// 2. 大文字小文字・全角半角・長音とハイフンの違いを落として（[`fold_name`]）比べる。
+///    1 つならそれ、**2 つ以上なら選ばない**（どれかを黙って書き換えないように）。
+///    長音が `-` に変わって作られた定義（`コンポ-ネント2`）もここで引ける（Issue #105）
+/// 3. 近い名前が 1 つも無いときだけ、数の書き方を読み替える（`1.50` → `1.5`）
 fn match_name<'a, T: Copy>(names: &[(T, &'a str)], typed: &str) -> NameMatch<'a, T> {
-    let former = coord::parse_number(typed)
-        .map_or_else(|| fold_name(typed), super::edit::format_number_name);
-    for wanted in [typed, former.as_str()] {
-        if let Some((id, _)) = names.iter().find(|(_, n)| *n == wanted) {
-            return NameMatch::Found(*id);
-        }
+    let exact = |wanted: &str| names.iter().find(|(_, n)| *n == wanted).map(|(id, _)| *id);
+    if let Some(id) = exact(typed) {
+        return NameMatch::Found(id);
     }
 
     let folded = fold_name(typed);
@@ -65,7 +63,9 @@ fn match_name<'a, T: Copy>(names: &[(T, &'a str)], typed: &str) -> NameMatch<'a,
         .filter(|(_, n)| fold_name(n) == folded)
         .collect();
     match near.as_slice() {
-        [] => NameMatch::NotFound,
+        [] => coord::parse_number(typed)
+            .and_then(|n| exact(&super::edit::format_number_name(n)))
+            .map_or(NameMatch::NotFound, NameMatch::Found),
         [(id, _)] => NameMatch::Found(*id),
         _ => NameMatch::Ambiguous(near.iter().map(|(_, n)| *n).collect()),
     }
@@ -83,7 +83,7 @@ pub(super) fn resolve_definition(
     match match_name(&names, name) {
         NameMatch::Found(id) => Ok(id),
         NameMatch::Ambiguous(near) => Err(format!(
-            "「{name}」に近い名前が複数あります: {}。そのままの綴りで打ってください",
+            "「{name}」に近い名前が複数あります: {}。一覧の綴りのとおりに打ってください",
             near.join("、")
         )),
         NameMatch::NotFound if names.is_empty() => {
@@ -97,6 +97,14 @@ pub(super) fn resolve_definition(
             ))
         }
     }
+}
+
+/// 名前を打つ段階で座標の書式が打たれたときの断り。COMPONENT と GROUP で使う。
+pub(super) fn coordinate_is_not_a_name(text: &str) -> String {
+    format!(
+        "「{}」は座標の書式なので名前にできません。別の名前を入力してください",
+        text.trim()
+    )
 }
 
 /// 選択からコンポーネント定義を作り、その場でインスタンスに置き換える。
@@ -155,8 +163,12 @@ impl Tool for ComponentTool {
                 self.commit(ctx, origin, ctx.doc.definitions().next_default_name())
             }
             // 生の文字列で届くので、座標を打ったぶんはここで断る。
-            (State::Naming { origin }, StepInput::Word(w)) if coord::parse(&w).is_none() => {
-                self.commit(ctx, origin, w.trim().to_owned())
+            (State::Naming { origin }, StepInput::Word(w)) => match coord::parse(&w) {
+                Some(_) => StepOutcome::Reject(coordinate_is_not_a_name(&w)),
+                None => self.commit(ctx, origin, w.trim().to_owned()),
+            },
+            (State::Naming { .. }, StepInput::Point(_)) => {
+                StepOutcome::Reject("コンポーネント名を入力してください".to_owned())
             }
 
             (_, StepInput::Enter | StepInput::SelectionReady) => StepOutcome::Finish,
@@ -639,12 +651,32 @@ mod tests {
         );
     }
 
+    /// 近い名前が 2 つあるときは、読み替えた形がどちらかに一致しても聞く。
     #[test]
-    fn exact_and_former_reading_win_over_near_names() {
+    fn a_former_reading_does_not_pick_among_near_names() {
+        for (names, typed) in [
+            (["コンポ-ネント1", "コンポーネント1"], "コンポーネント１"),
+            (["DOOR", "door"], "Door"),
+        ] {
+            assert_eq!(
+                find(&names, typed),
+                NameMatch::Ambiguous(names.to_vec()),
+                "{typed}"
+            );
+        }
+        // 近い名前が 1 つなら、数として同じ別の名前より先。
+        assert_eq!(find(&["007", "7"], "００７"), NameMatch::Found(0));
+        assert_eq!(find(&["1E3", "1000"], "1e3"), NameMatch::Found(0));
+        assert_eq!(find(&["7"], "００７"), NameMatch::Found(0));
+        assert_eq!(find(&["1000"], "1e3"), NameMatch::Found(0));
+    }
+
+    #[test]
+    fn exact_wins_over_near_names() {
         let names = ["DOOR", "door", "Door"];
         assert_eq!(find(&names, "door"), NameMatch::Found(1));
         assert_eq!(find(&names, "Door"), NameMatch::Found(2));
-        assert_eq!(find(&names, "dOOr"), NameMatch::Found(0));
+        assert_eq!(find(&names, "dOOr"), NameMatch::Ambiguous(names.to_vec()));
     }
 
     #[test]
