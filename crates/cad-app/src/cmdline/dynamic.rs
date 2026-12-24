@@ -589,6 +589,9 @@ mod tests {
             Size { w: 430.0, h: 48.0 },
             LIST,
             Size { w: 500.0, h: 190.0 },
+            // 日本語フォントがあるときの実寸（`S` の 5 行と `E` の 6 行）。
+            Size { w: 640.0, h: 124.0 },
+            Size { w: 545.0, h: 143.0 },
         ];
         let boxes = [INPUT_BOX, Size { w: 480.0, h: 70.0 }];
         let mut y = CANVAS.top;

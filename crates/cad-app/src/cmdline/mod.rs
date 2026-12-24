@@ -1587,6 +1587,9 @@ impl SideArea {
             .show(ctx, |ui| {
                 if measuring {
                     ui.set_invisible();
+                    // 見えない写しを読み上げソフトに読ませない（同じ行が 2 つに見える）。
+                    ui.ctx()
+                        .accesskit_node_builder(ui.unique_id(), |node| node.set_hidden());
                 }
                 visible = ui.is_visible();
                 // Area の中身の最大幅は前フレームの大きさになっているので広げる。
