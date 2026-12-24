@@ -7,20 +7,29 @@
 //! - レイヤなら、図形が**存在しないレイヤに付いたまま**戻る（描かれず、選べない。失敗も返らない）
 //!
 //! ここではアプリや MCP と同じ入口（`Document::apply` / `undo` / `redo`）だけで確かめる。
+//!
+//! 後半の「でたらめな操作の列」は、同じ列の 1 手ごとに、図面が成り立っていること
+//! （参照の指す先があり、保存して開き直しても同じ）も見る（Issue #131、ADR-0067）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cad_core::command::{
     AddEntities, AddLayer, CopyEntities, CornerEntities, CornerKind, CreateGroup, DefineComponent,
     DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit, ExitDefinitionEdit,
-    ExplodeEntities, InsertInstance, MacroCommand, MirrorCopyEntities, MoveEntities,
-    MoveEntitiesToLayer, RenameLayer, RotateCopyEntities, ScaleCopyEntities, SetCurrentLayer,
-    SetLayerProperties, TrimEntity, Ungroup,
+    ExplodeEntities, ExtendEntity, InsertInstance, MacroCommand, MirrorCopyEntities,
+    MirrorEntities, MoveEntities, MoveEntitiesToLayer, RenameLayer, ReplaceGeometries,
+    RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities, SetBinding,
+    SetCurrentLayer, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
+    SetLayerProperties, StretchEntities, TrimEntity, Ungroup,
 };
-use cad_core::geom::{Circle, Line, Point2, Polyline, Vec2};
+use cad_core::component::{Binding, ParamDecl, Slot};
+use cad_core::expr::{parse, ParamType, Value};
+use cad_core::geom::{Aabb, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::native::read::read_with_warnings;
+use cad_core::native::write::write_to_bytes;
 use cad_core::{
-    AciColor, Command, Definition, DefinitionId, Document, Entity, EntityId, Geometry, Group,
-    GroupId, Layer, LayerId, Placement,
+    dxf, AciColor, CadError, Command, Definition, DefinitionId, Document, Entity, EntityId,
+    Geometry, Group, GroupId, Layer, LayerId, Placement,
 };
 
 // ---- 足場 -----------------------------------------------------------------
@@ -195,9 +204,12 @@ fn redo_of_component_replacement_finds_the_redrawn_line() {
 //
 // 手順を人が選ぶと、思いつかなかった組み合わせが抜ける。種を決めた乱数で「適用・取り消し・やり直し」を
 // 混ぜた列を作り、履歴のどの位置でも、図面がその手を初めて適用した直後と ID まで同じであることを見る。
+//
+// 失敗する呼び出しも混ぜる。消えた物の ID・同じ ID の繰り返し・使われている名前・自分を含むコンポーネントなど。
+// 失敗したら何も変わっていないこと、成功したら図面が成り立っていること（`assert_sound`）を見る。
 
 /// 操作の列の本数（種の数）と、1 本の手数。
-const SEEDS: u64 = 200;
+const SEEDS: u64 = 400;
 const STEPS: usize = 60;
 
 /// xorshift64。種が同じなら同じ列になる（依存を増やさないため手で書く）。
@@ -220,6 +232,11 @@ impl Rng {
     fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
         let n = u32::try_from(from.len()).ok().filter(|n| *n > 0)?;
         Some(from[self.below(n) as usize])
+    }
+
+    /// `n` 回に 1 回だけ `true`。
+    fn one_in(&mut self, n: u32) -> bool {
+        self.below(n) == 0
     }
 
     /// 重なりの無い 1〜3 個。1 つも無ければ `None`。
@@ -245,22 +262,69 @@ impl Rng {
 struct Material<'a> {
     doc: &'a Document,
     rng: &'a mut Rng,
-    /// まだ使っていない番号。**名前は使い回さない**（同名のレイヤの追加は、いまは既存の ID を返す）。
+    /// まだ使っていない番号。
     fresh: usize,
     /// 最後に入った編集。
     editing: Option<&'a Editing>,
+    seen: &'a Seen,
+}
+
+/// 今までに作られた物すべて。消えた物も含む（消えた ID を渡す失敗を混ぜるため）。
+#[derive(Default)]
+struct Seen {
+    entities: BTreeSet<EntityId>,
+    layers: BTreeSet<LayerId>,
+    groups: BTreeSet<GroupId>,
+    definitions: BTreeSet<DefinitionId>,
+}
+
+impl Seen {
+    fn add(&mut self, now: &Snapshot) {
+        self.entities.extend(now.entities.iter().map(|(id, _)| *id));
+        self.layers.extend(now.layers.iter().map(|(id, _)| *id));
+        self.groups.extend(now.groups.iter().map(|(id, _)| *id));
+        let definitions = now.definitions.iter().map(|(id, _)| *id);
+        self.definitions.extend(definitions);
+    }
 }
 
 /// `EnterDefinitionEdit` で入った編集。取り消された後も残るが、図形の ID は使い回されないので紛れない。
 struct Editing {
     definition: DefinitionId,
     placement: Placement,
+    /// 入ったときに置かれた中身。
     members: Vec<EntityId>,
 }
 
+/// 式の材料。宣言は `w` と `h` だけなので、`v` は宣言されていない。
+const EXPRS: [&str; 5] = ["w", "w * 2", "h + 1", "3", "v"];
+
 impl Material<'_> {
-    fn name(&self, prefix: &str) -> String {
-        format!("{prefix}{}", self.fresh)
+    /// ふつうは新しい名前。ときどき、もう使われている名前（`taken` のどれか）。
+    fn name<'d>(&mut self, prefix: &str, taken: impl Iterator<Item = &'d str>) -> String {
+        let taken: Vec<&str> = taken.collect();
+        let reused = self.rng.one_in(8).then(|| self.rng.pick(&taken)).flatten();
+        reused.map_or_else(|| format!("{prefix}{}", self.fresh), str::to_owned)
+    }
+
+    fn layer_name(&mut self, prefix: &str) -> String {
+        let doc = self.doc;
+        self.name(prefix, doc.layers().iter().map(|(_, l)| l.name.as_str()))
+    }
+
+    /// `alive` のどれか。ときどき、`seen` のうち消えた物。
+    fn any_of<T: Copy + Ord>(&mut self, alive: &[T], seen: &BTreeSet<T>) -> Option<T> {
+        if self.rng.one_in(8) {
+            let gone: Vec<T> = seen
+                .iter()
+                .filter(|x| !alive.contains(x))
+                .copied()
+                .collect();
+            if let Some(id) = self.rng.pick(&gone) {
+                return Some(id);
+            }
+        }
+        self.rng.pick(alive)
     }
 
     /// 条件に合う図形の ID。
@@ -272,10 +336,33 @@ impl Material<'_> {
             .collect()
     }
 
-    /// どれでも 1〜3 個。
+    /// どれでも 1〜3 個。ときどき、消えた図形や、同じ図形の 2 回目が混ざる。
     fn targets(&mut self) -> Option<Vec<EntityId>> {
         let all = self.ids(|_| true);
-        self.rng.some_of(&all)
+        let mut picked = self.rng.some_of(&all)?;
+        let seen = self.seen;
+        picked.extend(match self.rng.below(16) {
+            0 => self.any_of(&[], &seen.entities),
+            1 => Some(picked[0]),
+            _ => None,
+        });
+        Some(picked)
+    }
+
+    /// 図形 1〜3 個の複製。コンポーネントの中身にする。
+    fn contents(&mut self) -> Option<Vec<Entity>> {
+        let ids = self.targets()?;
+        let entities = self.doc.entities();
+        Some(
+            ids.iter()
+                .filter_map(|i| entities.get(*i).cloned())
+                .collect(),
+        )
+    }
+
+    fn instance(&mut self) -> Option<EntityId> {
+        let instances = self.ids(|g| matches!(g, Geometry::Instance(_)));
+        self.rng.pick(&instances)
     }
 
     /// 線分を 1 本と、その上の点。
@@ -290,22 +377,34 @@ impl Material<'_> {
 
     fn layer(&mut self) -> Option<LayerId> {
         let all: Vec<LayerId> = self.doc.layers().iter().map(|(id, _)| id).collect();
-        self.rng.pick(&all)
+        let seen = self.seen;
+        self.any_of(&all, &seen.layers)
+    }
+
+    fn group(&mut self) -> Option<GroupId> {
+        let all: Vec<GroupId> = self.doc.groups().iter().map(|(id, _)| id).collect();
+        let seen = self.seen;
+        self.any_of(&all, &seen.groups)
     }
 
     fn definition(&mut self) -> Option<DefinitionId> {
         let all: Vec<DefinitionId> = self.doc.definitions().iter().map(|(id, _)| id).collect();
-        self.rng.pick(&all)
+        let seen = self.seen;
+        self.any_of(&all, &seen.definitions)
     }
 
     fn new_entity(&mut self) -> Option<Entity> {
         let (a, b) = (self.rng.point(), self.rng.point());
-        let geom = match self.rng.below(4) {
+        let geom = match self.rng.below(5) {
             0 => Geometry::Circle(Circle::new(a, 3.0)),
             1 => Geometry::Polyline(Polyline::rectangle(a, b)),
+            2 => Geometry::Xline(Xline::new(a, b - a)?),
             _ => Geometry::Line(Line::new(a, b)),
         };
-        Some(Entity::new(geom, self.layer()?))
+        let mut entity = Entity::new(geom, self.layer()?);
+        // 貼り付けた図形は、グループに属していることもある。
+        entity.group = self.rng.one_in(4).then(|| self.group()).flatten();
+        Some(entity)
     }
 }
 
@@ -356,21 +455,59 @@ const KINDS: &[(&str, u32, Make)] = &[
             "CORNER", first, second, at1, at2, kind,
         )))
     }),
+    ("ExtendEntity", 6, |m| {
+        let (id, at) = m.point_on_a_line()?;
+        Some(Box::new(ExtendEntity::new("EXTEND", id, at)))
+    }),
     ("MoveEntities", 4, |m| {
         let by = Vec2::new(1.0, -2.0);
         Some(Box::new(MoveEntities::new("MOVE", m.targets()?, by)))
     }),
+    ("RotateEntities", 1, |m| {
+        let (ids, center) = (m.targets()?, m.rng.point());
+        Some(Box::new(RotateEntities::new("ROTATE", ids, center, 0.5)))
+    }),
+    // 繰り返し縮めると、インスタンスの倍率が 0 とみなされるところで失敗する。
+    ("ScaleEntities", 4, |m| {
+        let (ids, center) = (m.targets()?, m.rng.point());
+        let factor = if m.rng.one_in(4) { 2.0 } else { 0.001 };
+        Some(Box::new(ScaleEntities::new("SCALE", ids, center, factor)))
+    }),
+    ("MirrorEntities", 1, |m| {
+        let (ids, a) = (m.targets()?, m.rng.point());
+        let axis = Line::new(a, a + Vec2::new(1.0, 2.0));
+        Some(Box::new(MirrorEntities::new("MIRROR", ids, axis)))
+    }),
+    ("StretchEntities", 1, |m| {
+        let window = Aabb::new(m.rng.point(), m.rng.point());
+        let (ids, by) = (m.targets()?, Vec2::new(2.0, 3.0));
+        Some(Box::new(StretchEntities::new(
+            "STRETCH",
+            ids,
+            vec![window],
+            by,
+        )))
+    }),
+    ("ReplaceGeometries", 2, |m| {
+        let ids = m.targets()?;
+        let entities = m.doc.entities();
+        let moved = ids.iter().filter_map(|id| {
+            let geom = &entities.get(*id)?.geom;
+            Some((*id, geom.translated(Vec2::new(0.0, 4.0))))
+        });
+        Some(Box::new(ReplaceGeometries::new("GRIP", moved.collect())))
+    }),
     ("DeleteEntities", 2, |m| {
         Some(Box::new(DeleteEntities::new("ERASE", m.targets()?)))
     }),
-    ("AddLayer", 2, |m| {
-        Some(Box::new(AddLayer::new(m.name("L"), AciColor::RED)))
+    ("AddLayer", 3, |m| {
+        Some(Box::new(AddLayer::new(m.layer_name("L"), AciColor::RED)))
     }),
     ("SetCurrentLayer", 2, |m| {
         Some(Box::new(SetCurrentLayer::new(m.layer()?)))
     }),
     ("RenameLayer", 1, |m| {
-        Some(Box::new(RenameLayer::new(m.layer()?, m.name("R"))))
+        Some(Box::new(RenameLayer::new(m.layer()?, m.layer_name("R"))))
     }),
     ("SetLayerProperties", 1, |m| {
         let visible = m.rng.below(2) == 0;
@@ -382,20 +519,23 @@ const KINDS: &[(&str, u32, Make)] = &[
         let (ids, layer) = (m.targets()?, m.layer()?);
         Some(Box::new(MoveEntitiesToLayer::new(ids, layer)))
     }),
-    ("DeleteLayer", 1, |m| {
+    ("DeleteLayer", 5, |m| {
         Some(Box::new(DeleteLayer::new(m.layer()?)))
     }),
     ("CreateGroup", 2, |m| {
-        let (name, ids) = (m.name("G"), m.targets()?);
+        let doc = m.doc;
+        let name = m.name("G", doc.groups().iter().map(|(_, g)| g.name.as_str()));
+        let ids = m.targets()?;
         Some(Box::new(CreateGroup::new("GROUP", name, ids)))
     }),
     ("Ungroup", 1, |m| {
-        let all: Vec<GroupId> = m.doc.groups().iter().map(|(id, _)| id).collect();
-        Some(Box::new(Ungroup::new("UNGROUP", m.rng.pick(&all)?)))
+        Some(Box::new(Ungroup::new("UNGROUP", m.group()?)))
     }),
     // アプリの COMPONENT、MCP の define_component{from_ids} と同じ束ね方。
-    ("MacroCommand", 2, |m| {
-        let (name, ids, origin) = (m.name("C"), m.targets()?, m.rng.point());
+    ("MacroCommand", 4, |m| {
+        let doc = m.doc;
+        let taken = doc.definitions().iter().map(|(_, d)| d.name.as_str());
+        let (name, ids, origin) = (m.name("C", taken), m.targets()?, m.rng.point());
         let entities = m.doc.entities();
         let contents = ids.iter().filter_map(|id| entities.get(*id).cloned());
         let define = DefineComponent::new("COMPONENT", name, origin, contents.collect());
@@ -407,7 +547,7 @@ const KINDS: &[(&str, u32, Make)] = &[
             ],
         )))
     }),
-    ("InsertInstance", 4, |m| {
+    ("InsertInstance", 10, |m| {
         let (def, at, layer) = (m.definition()?, m.rng.point(), m.layer()?);
         Some(Box::new(InsertInstance::new(
             "INSERT",
@@ -419,17 +559,63 @@ const KINDS: &[(&str, u32, Make)] = &[
     ("DeleteDefinition", 1, |m| {
         Some(Box::new(DeleteDefinition::new("PURGE", m.definition()?)))
     }),
-    ("EnterDefinitionEdit", 4, |m| {
-        let instances = m.ids(|g| matches!(g, Geometry::Instance(_)));
-        let id = m.rng.pick(&instances)?;
-        Some(Box::new(EnterDefinitionEdit::new("EDITCOMP", id)))
+    // 中身を差し替える。図面にある自分のインスタンスを選べば、自分を含むことになる。
+    ("SetDefinitionContents", 4, |m| {
+        let (def, origin, contents) = (m.definition()?, m.rng.point(), m.contents()?);
+        Some(Box::new(SetDefinitionContents::new(
+            "REDEFINE", def, origin, contents,
+        )))
     }),
-    ("ExitDefinitionEdit", 10, |m| {
+    // 宣言は無し・`w`・`w` と `h` のどれか。`h` の既定値が自分や無い名前を指すこともある。
+    ("SetDefinitionParams", 4, |m| {
+        let def = m.definition()?;
+        let h = ParamDecl {
+            name: "h".to_owned(),
+            ty: ParamType::Number,
+            default: parse(m.rng.pick(&EXPRS)?).expect("正しい式"),
+            range: None,
+        };
+        let mut params = vec![ParamDecl::number("w", 5.0), h];
+        params.truncate(m.rng.below(4) as usize);
+        Some(Box::new(SetDefinitionParams::new("PARAM", def, params)))
+    }),
+    // 中身の最後の次の番号や、線分でない図形の終点を指すこともある。
+    ("SetBinding", 16, |m| {
+        let (def, expr) = (m.definition()?, m.rng.pick(&EXPRS)?);
+        let contents = &m.doc.definitions().get(def)?.entities;
+        let at = m.rng.below(u32::try_from(contents.len()).ok()? + 1) as usize;
+        let slot = match contents.get(at).map(|e| &e.geom) {
+            Some(Geometry::Circle(_)) => Slot::CircleR,
+            Some(Geometry::Instance(_)) => Slot::InstanceX,
+            _ => Slot::LineBx,
+        };
+        let binding = Binding::new(at, slot, parse(expr).expect("正しい式"));
+        Some(Box::new(SetBinding::new("BIND", def, binding)))
+    }),
+    ("SetInstanceOverride", 6, |m| {
+        let (id, param) = (m.instance()?, m.rng.pick(&["w", "h"])?);
+        Some(Box::new(match m.rng.below(6) {
+            0 => SetInstanceOverride::reset("PSET", id, param),
+            1 => SetInstanceOverride::set("PSET", id, param, Value::Bool(true)),
+            _ => SetInstanceOverride::set("PSET", id, param, Value::Number(7.0)),
+        }))
+    }),
+    ("EnterDefinitionEdit", 8, |m| {
+        Some(Box::new(EnterDefinitionEdit::new(
+            "EDITCOMP",
+            m.instance()?,
+        )))
+    }),
+    // アプリの ENDCOMP と同じく、編集に入った後で作られた図形もすべて中身にする。
+    ("ExitDefinitionEdit", 20, |m| {
         let editing = m.editing?;
+        let entered_until = editing.members.iter().max()?;
         let alive = editing.members.iter().copied().enumerate();
+        let alive = alive.filter(|(_, id)| m.doc.entities().contains(*id));
+        let later = m.doc.entities().ids().filter(|id| id > entered_until);
         let (origins, members): (Vec<_>, Vec<_>) = alive
-            .filter(|(_, id)| m.doc.entities().contains(*id))
             .map(|(i, id)| (Some(i), id))
+            .chain(later.map(|id| (None, id)))
             .unzip();
         (!members.is_empty()).then(|| -> Box<dyn Command> {
             Box::new(ExitDefinitionEdit::new(
@@ -453,6 +639,9 @@ struct Walk {
     /// いま何手目にいるか。
     at: usize,
     editing: Option<Editing>,
+    seen: Seen,
+    /// 断られた理由（[`CadError`] の種類）と回数。
+    refused: BTreeMap<String, usize>,
 }
 
 impl Walk {
@@ -465,6 +654,8 @@ impl Walk {
             doc,
             at: 0,
             editing: None,
+            seen: Seen::default(),
+            refused: BTreeMap::new(),
         }
     }
 
@@ -488,13 +679,15 @@ impl Walk {
                 rng: &mut self.rng,
                 fresh,
                 editing: self.editing.as_ref(),
+                seen: &self.seen,
             });
             let Some(cmd) = made else {
                 continue;
             };
-            if self.doc.apply(cmd).is_err() {
+            if let Err(reason) = self.doc.apply(cmd) {
                 // 履歴に積まれず、やり直しの列も残る（続きの手で確かめられる）。
                 self.check(&format!("{kind} の失敗"));
+                *self.refused.entry(variant(&reason)).or_default() += 1;
                 continue;
             }
             let after = Snapshot::of(&self.doc);
@@ -502,6 +695,11 @@ impl Walk {
                 self.editing = Some(entered(&self.history[self.at], &after));
             }
             self.at += 1;
+            assert_sound(
+                &self.doc,
+                &format!("種 {}、{} 手目 {kind}", self.seed, self.at),
+            );
+            self.seen.add(&after);
             self.history.truncate(self.at);
             self.history.push(after);
             return kind;
@@ -558,6 +756,89 @@ impl Walk {
     }
 }
 
+/// エラーの種類の名前（`CadError::LayerInUse { .. }` なら `LayerInUse`）。
+fn variant(e: &CadError) -> String {
+    let shown = format!("{e:?}");
+    let name = shown.split(|c: char| !c.is_alphanumeric()).next();
+    name.unwrap_or_default().to_owned()
+}
+
+/// 図面が成り立っていること。検査する側（`integrity.rs`）の関数は使わず、ここで調べ直す。
+///
+/// - 図形・定義の中身の、レイヤ・グループ・コンポーネントの参照は、どれも指す先がある
+/// - 自分を（直接・間接に）含むコンポーネントが無い
+/// - 保存して開き直しても同じ。開くときに直すところも無い
+fn assert_sound(doc: &Document, when: &str) {
+    let now = saved(doc).unwrap_or_else(|missing| panic!("{when}: {missing}への参照がある"));
+    let mut finished = BTreeSet::new();
+    for (id, _) in doc.definitions().iter() {
+        assert_no_loop(doc, id, &mut Vec::new(), &mut finished, when);
+    }
+
+    let (opened, warnings) =
+        read_with_warnings(&write_to_bytes(doc)).unwrap_or_else(|e| panic!("{when}: {e}"));
+    assert_eq!(warnings, Vec::<String>::new(), "{when}");
+    assert_eq!(saved(&opened), Ok(now), "{when}: 開き直した図面が違う");
+}
+
+fn assert_no_loop(
+    doc: &Document,
+    id: DefinitionId,
+    path: &mut Vec<DefinitionId>,
+    finished: &mut BTreeSet<DefinitionId>,
+    when: &str,
+) {
+    assert!(!path.contains(&id), "{when}: 自分を含む定義 {path:?}");
+    if finished.contains(&id) {
+        return;
+    }
+    path.push(id);
+    for entity in &doc.definitions().get(id).expect("調べた参照").entities {
+        if let Geometry::Instance(inner) = &entity.geom {
+            assert_no_loop(doc, inner.definition, path, finished, when);
+        }
+    }
+    path.pop();
+    finished.insert(id);
+}
+
+/// 保存して開き直しても変わらないはずのもの。ID は振り直されるので、参照は名前で表す。
+/// 指す先の無い参照があれば、その種類を返す。
+fn saved(doc: &Document) -> Result<Vec<String>, &'static str> {
+    let (layers, groups, defs) = (doc.layers(), doc.groups(), doc.definitions());
+    let describe = |e: &Entity| {
+        let layer = &layers.get(e.layer).ok_or("無いレイヤ")?.name;
+        let group = match e.group {
+            Some(id) => &groups.get(id).ok_or("無いグループ")?.name,
+            None => "-",
+        };
+        let color = e.color;
+        Ok(match &e.geom {
+            Geometry::Instance(i) => {
+                let def = &defs.get(i.definition).ok_or("無いコンポーネント")?.name;
+                let (at, with) = (i.placement, &i.overrides);
+                format!("{def} {at:?} {with:?} {color:?} {layer} {group}")
+            }
+            geom => format!("{geom:?} {color:?} {layer} {group}"),
+        })
+    };
+
+    // 現在レイヤは .ymc に入らないので、指す先があることだけを見る。
+    layers.get(layers.current()).ok_or("無い現在レイヤ")?;
+    let mut lines: Vec<String> = layers.iter().map(|(_, l)| format!("{l:?}")).collect();
+    for (_, def) in defs.iter() {
+        let (origin, params, bindings) = (def.origin, &def.params, &def.bindings);
+        lines.push(format!("{} {origin:?} {params:?} {bindings:?}", def.name));
+        for entity in &def.entities {
+            lines.push(describe(entity)?);
+        }
+    }
+    for (_, entity) in doc.entities().iter() {
+        lines.push(describe(entity)?);
+    }
+    Ok(lines)
+}
+
 /// 編集に入る前後の図面から、どの定義の編集で、どの図形が置かれたかを求める。
 fn entered(before: &Snapshot, after: &Snapshot) -> Editing {
     let has = |s: &Snapshot, id: EntityId| s.entities.iter().any(|(other, _)| *other == id);
@@ -577,10 +858,30 @@ fn entered(before: &Snapshot, after: &Snapshot) -> Editing {
     }
 }
 
+/// 必ず混ぜたい失敗の理由。
+const REFUSALS: [&str; 8] = [
+    // 自分を含むコンポーネント。
+    "DefinitionCycle",
+    // コンポーネントの中身が使っているレイヤの削除。
+    "LayerInUse",
+    // 消えた物の ID。
+    "EntityNotFound",
+    "LayerNotFound",
+    "GroupNotFound",
+    "DefinitionNotFound",
+    // 縮めすぎたインスタンス、種類の合わない束縛。
+    "DegenerateGeometry",
+    // 使われている名前、宣言されていないパラメータなど。
+    "NotEditable",
+];
+
 /// どんな順で適用・取り消し・やり直しをしても、どのやり直しも成功し、図面が ID まで元に戻ること。
+///
+/// 途中のどの図面も成り立っていて（[`assert_sound`]）、断られた操作は何も変えないこと。
 #[test]
 fn any_mix_of_edits_undo_and_redo_restores_the_same_ids() {
     let mut applied: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut refused: BTreeMap<String, usize> = BTreeMap::new();
     let mut lengths = 0;
     for seed in 0..SEEDS {
         let mut walk = Walk::new(seed);
@@ -599,11 +900,22 @@ fn any_mix_of_edits_undo_and_redo_restores_the_same_ids() {
         while walk.at + 1 < walk.history.len() {
             walk.redo();
         }
+        let r12 = dxf::write::write_to_string(&walk.doc).text;
+        let opened = dxf::read::read_from_str(&r12);
+        assert!(opened.is_ok(), "種 {seed} の DXF が開けない: {opened:?}");
+        for (reason, count) in walk.refused {
+            *refused.entry(reason).or_default() += count;
+        }
     }
     // どの種類も実際に使われていること（材料が足りずに一度も出ていなければ、何も確かめていない）。
     println!("適用できた回数: {applied:?} / 履歴の長さの合計: {lengths}");
+    println!("断られた回数: {refused:?}");
     for (kind, _, _) in KINDS {
         let count = applied.get(kind).copied().unwrap_or(0);
         assert!(count >= 20, "{kind} が {count} 回しか使われていない");
+    }
+    for reason in REFUSALS {
+        let count = refused.get(reason).copied().unwrap_or(0);
+        assert!(count >= 20, "{reason} が {count} 回しか起きていない");
     }
 }
