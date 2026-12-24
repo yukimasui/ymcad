@@ -172,7 +172,8 @@ fn a_crashed_drawing_is_offered_and_can_be_saved_to_its_file() {
         &h,
         &source.parent().expect("ある").display().to_string()
     ));
-    assert!(shows(&h, "自動保存: 今日 "));
+    // 日付が変わる瞬間に走ると「昨日」になる。
+    assert!(shows(&h, "自動保存: 今日 ") || shows(&h, "自動保存: 昨日 "));
     assert!(shows(&h, "図形 3 個"));
     assert_eq!(
         shown(&h, "元のファイル"),
