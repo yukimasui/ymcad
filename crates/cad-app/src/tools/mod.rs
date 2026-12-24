@@ -22,6 +22,7 @@ pub mod param;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Command, Document, EntityId, Geometry, LayerId};
 
+use crate::cmdline::dimension::DimKind;
 use crate::file_ops::FileAction;
 use crate::input::ViewAction;
 use crate::selection::Selection;
@@ -195,6 +196,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 状態で切り替えてよい（LINE は 2 点目以降だけ参加する）。ADR-0036。
     fn dimension_base(&self) -> Option<Point2> {
         None
+    }
+
+    /// 寸法入力の欄の見せ方。
+    fn dimension_kind(&self) -> DimKind {
+        DimKind::default()
     }
 
     /// 直交モード（F8）・極トラッキング（F10）の基準点（ADR-0038）。

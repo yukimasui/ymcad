@@ -288,8 +288,10 @@ fn an_instance_whose_layer_is_gone_comes_back_on_the_current_layer() {
     };
     assert_eq!(entity(&h, entry), Some(expected));
     let told = lines_of(&h, LineKind::Info);
+    assert_eq!(told.last().map(String::as_str), Some(ENDED));
+    // 頼んでいないのに配置が変わったので、灰色ではなく橙で。
     let moved = "「枠」は、元のレイヤが削除されているので、現在レイヤ「0」に戻しました";
-    assert_eq!(told[told.len() - 2..], [ENDED, moved]);
+    assert_eq!(lines_of(&h, LineKind::Warning), [moved]);
 }
 
 // ---- 編集中のコンポーネントの REDEFINE ------------------------------------------

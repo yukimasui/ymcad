@@ -11,7 +11,8 @@ use cad_core::{Entity, EntityId, Geometry, LayerId};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
-use super::{app, click, frame, hover, key_with, press, settle, type_text, CadApp, P1};
+use super::file_dialog::lines_of;
+use super::{app, click, frame, hover, key_with, press, settle, type_text, CadApp, LineKind, P1};
 use crate::grips::Handle;
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -224,9 +225,14 @@ fn the_rubber_band_of_an_arc_is_drawn_round() {
     });
     assert!(reaches_tip, "弧の頂点 {tip:?} を通る線が無い");
 
-    // 数値だけ打てば、その長さの半円になる（直接距離入力）。
+    // 数値だけ打てば、弦がその長さの半円になる（直接距離入力）。弧に沿った長さと取り違えないよう、
+    // 欄にも履歴にも「弦の長さ」と出る。
+    assert!(h.query_by_label("弦の長さ").is_some());
+    assert!(h.query_by_label("長さ").is_none());
     type_text(&mut h, "60");
     press(&mut h, egui::Key::Enter);
+    let typed = lines_of(&h, LineKind::Input);
+    assert_eq!(typed.last().map(String::as_str), Some("> 弦の長さ 60.0000"));
     press(&mut h, egui::Key::Enter);
     let id = h.state().doc.entities().ids().next().expect("描けた");
     let v = polyline(&h, id).vertices;

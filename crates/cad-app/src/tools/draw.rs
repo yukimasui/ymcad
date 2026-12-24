@@ -11,6 +11,7 @@ use cad_core::geom::{
 use cad_core::{Command, Entity, Geometry};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
+use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
 
 /// 3 点を通る円弧が無いときの案内（ARC と POLYLINE）。
@@ -517,12 +518,19 @@ impl Tool for PolylineTool {
         }
     }
 
-    /// 2 点目以降は、直前の頂点からの長さ・角度で指定できる（円弧なら、終点までの直線の長さ）。
+    /// 2 点目以降は、直前の頂点からの長さ・角度で指定できる（円弧なら、終点までの弦の長さ）。
     /// 3 点の円弧の途中の点と終点は、どこから測るのかが紛らわしいので参加しない（ARC と同じ）。
     fn dimension_base(&self) -> Option<Point2> {
         match self.next {
             NextSegment::Line | NextSegment::Tangent => self.last_vertex(),
             NextSegment::Through | NextSegment::Until { .. } => None,
+        }
+    }
+
+    fn dimension_kind(&self) -> DimKind {
+        match self.next {
+            NextSegment::Tangent => DimKind::ChordAngle,
+            _ => DimKind::LengthAngle,
         }
     }
 

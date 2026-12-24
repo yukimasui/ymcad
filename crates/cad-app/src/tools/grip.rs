@@ -95,16 +95,6 @@ impl GripTool {
         &self.targets[0]
     }
 
-    /// 寸法入力の欄の見せ方。代表が円の四分点なら「半径」1 欄（角度に意味が無い）。
-    #[must_use]
-    pub fn dimension_kind(&self) -> DimKind {
-        if matches!(self.handle(), Handle::CircleQuadrant(_)) {
-            DimKind::Radius
-        } else {
-            DimKind::LengthAngle
-        }
-    }
-
     /// `to` へ動かした形の列。どれか 1 つでも成り立たなければ、どの図形のどの理由かを書いた
     /// 文言で `Err`（全部か無しか）。
     fn moved(&self, to: Point2) -> Result<Vec<(EntityId, Geometry)>, String> {
@@ -165,6 +155,15 @@ impl Tool for GripTool {
     fn dimension_base(&self) -> Option<Point2> {
         let t = self.first();
         grips::dimension_base(&t.original, self.handle())
+    }
+
+    /// 代表が円の四分点なら「半径」1 欄（角度に意味が無い）。
+    fn dimension_kind(&self) -> DimKind {
+        if matches!(self.handle(), Handle::CircleQuadrant(_)) {
+            DimKind::Radius
+        } else {
+            DimKind::LengthAngle
+        }
     }
 
     /// 直交・極も寸法入力と同じ基点から。代表が円の四分点（半径）なら外す。

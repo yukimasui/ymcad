@@ -206,7 +206,9 @@ impl ComponentTool {
         // 複数レイヤに散っている場合は現在レイヤを使う。
         let layer = single_layer(&contents).unwrap_or(ctx.layer);
 
-        StepOutcome::Apply(Box::new(MacroCommand::new(
+        // 見た目は変わらないので、できたことを言葉で伝える。
+        let done = format!("「{def_name}」を作りました（図形 {} 個）", targets.len());
+        let command = MacroCommand::new(
             "COMPONENT",
             vec![
                 Box::new(DefineComponent::new(
@@ -219,7 +221,8 @@ impl ComponentTool {
                 // 定義の ID は前のコマンドから受け取れないので、名前で引き直す。
                 Box::new(InsertNewlyDefined::new(def_name, origin, layer)),
             ],
-        )))
+        );
+        StepOutcome::ApplyAndTell(Box::new(command), done)
     }
 }
 

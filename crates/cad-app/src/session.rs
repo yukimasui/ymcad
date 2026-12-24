@@ -296,7 +296,7 @@ impl Session {
         }
         self.cmdline.info(EDIT_ENDED);
         if let Some(note) = session.moved_to_another_layer(doc) {
-            self.cmdline.info(note);
+            self.cmdline.warn(note);
         }
         self.selection.clear();
         self.edit_history.push(Some(session), None);
@@ -443,14 +443,12 @@ impl Session {
         self.tool.as_ref().and_then(|t| t.dimension_base())
     }
 
-    /// 寸法入力の欄の見せ方。円の四分点のグリップを掴んでいる間だけ「半径」の 1 欄
-    /// （Issue #30 段階 2）。ほかは「長さ」「角度」。
+    /// 寸法入力の欄の見せ方（[`Tool::dimension_kind`]）。
     #[must_use]
     pub fn dimension_kind(&self) -> DimKind {
         self.tool
             .as_ref()
-            .and_then(|t| t.grip())
-            .map_or(DimKind::LengthAngle, GripTool::dimension_kind)
+            .map_or_else(DimKind::default, |t| t.dimension_kind())
     }
 
     /// 直交モード・極トラッキングの基準点（[`Tool::tracking_base`]、ADR-0038）。

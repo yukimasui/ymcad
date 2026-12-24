@@ -323,7 +323,7 @@ fn options_are_listed_with_their_keys() {
 }
 
 /// POLYLINE の円弧（Issue #120）: 引き方を切り替えるたびに、その引き方で使えるオプションだけが並ぶ。
-/// 終点は線分と同じく長さで決められ、3 点の円弧では座標かクリックだけになる。
+/// 終点は線分と同じく長さ（円弧では弦の長さ）で決められ、3 点の円弧では座標かクリックだけになる。
 #[test]
 fn polyline_options_follow_the_way_of_drawing() {
     let mut h = app_with_dynamic(true);
@@ -340,7 +340,7 @@ fn polyline_options_follow_the_way_of_drawing() {
     };
     assert_eq!(
         option(&mut h, "A"),
-        ["", "線分", "途中の点", "", "長さ", "元に戻す", "終了"],
+        ["", "線分", "途中の点", "", "弦の長さ", "元に戻す", "終了"],
         "まっすぐ引いた後は、始点が真後ろなので閉じられない"
     );
     assert_eq!(
