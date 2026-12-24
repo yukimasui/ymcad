@@ -42,7 +42,10 @@ LATIN_ZONES = ((-2.4, 0.6, 0), (60.4, 63.6, 61), (82.0, 86.6, 84))
 # 横線・縦線とみなす傾き。
 FLAT_SLOPE = math.tan(math.radians(2.2))
 # 曲線を折れ線にするときの、点 1 つの重さ。小さいほど細かくなる。
-POINT_COST = 0.12
+POINT_COST = 0.02
+# 格子に載せたせいで、線分の向きが曲線からずれることの重さ（ずれの角のサインの 2 乗に掛ける）。
+# これが無いと、細かくしたときに、短い線分の向きがばらついて波打つ。
+TILT_COST = 20.0
 # これ以内なら、まっすぐな線とみなす。
 STRAIGHT = 0.30
 
@@ -487,13 +490,15 @@ def _fit(p: np.ndarray) -> Stroke:
             continue
         dx, dy = dx[ok], dy[ok]
         size = np.hypot(dx, dy)
+        ex, ey = cx[j] - cx[i], cy[j] - cy[i]
+        tilt = (dx * ey - dy * ex) / (size * np.hypot(ex, ey))
         nx, ny = -dy / size, dx / size
         c = nx * qx[i] + ny * qy[i]
         a0, ax, ay = one[j] - one[i], sx[j] - sx[i], sy[j] - sy[i]
         axx, axy, ayy = sxx[j] - sxx[i], sxy[j] - sxy[i], syy[j] - syy[i]
         off = nx * nx * axx + 2 * nx * ny * axy + ny * ny * ayy - 2 * c * (nx * ax + ny * ay) + c * c * a0
         # 同じ良さの候補が並んだとき、計算の誤差で選び方が変わらないように丸めておく。
-        t = np.round(cost[i] + np.maximum(off, 0.0) + POINT_COST, 9)
+        t = np.round(cost[i] + np.maximum(off, 0.0) + TILT_COST * tilt * tilt + POINT_COST, 9)
         b = int(np.argmin(t))
         cost[j], prev[j] = t[b], i[b]
     if not np.isfinite(cost[-1]):
