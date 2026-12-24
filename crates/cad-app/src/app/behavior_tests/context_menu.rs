@@ -31,7 +31,7 @@ fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::
 }
 
 /// `pos` を右クリックする（押す・離すを別フレームで）。
-fn right_click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
+pub(super) fn right_click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
     frame(
         h,
         [egui::Event::PointerMoved(pos), button(pos, Secondary, true)],
