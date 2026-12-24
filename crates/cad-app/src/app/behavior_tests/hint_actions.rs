@@ -293,7 +293,7 @@ fn polyline_options_follow_the_way_of_drawing() {
     );
 }
 
-/// RECTANGLE の `F`: 半径を聞く段階では、いまの値と 0 の意味が出る。
+/// RECTANGLE の `F`: 半径を聞く段階では、いまの値と 0 の意味が出る。決めた値は、角を指す段階でも出る。
 #[test]
 fn the_radius_of_a_rectangle_is_asked_with_the_current_value() {
     let mut h = app_with_dynamic(true);
@@ -305,6 +305,17 @@ fn the_radius_of_a_rectangle_is_asked_with_the_current_value() {
     assert_eq!(text_of(&asking, "数字").as_deref(), Some("角丸の半径"));
     assert_eq!(text_of(&asking, "Enter").as_deref(), Some("0 のまま"));
     assert_eq!(text_of(&asking, "").as_deref(), Some("0 で角丸なし"));
+
+    type_text(&mut h, "10");
+    press(&mut h, egui::Key::Enter);
+    let radius = |h: &Harness<'_, CadApp>| text_of(&actions(h), "F");
+    assert_eq!(radius(&h).as_deref(), Some("角丸の半径=10"));
+    click(&mut h, P1);
+    assert_eq!(radius(&h).as_deref(), Some("角丸の半径=10"));
+    // 次に始めたときは、最初から出る。
+    click(&mut h, P2);
+    start(&mut h, "REC");
+    assert_eq!(radius(&h).as_deref(), Some("角丸の半径=10"));
 }
 
 /// 2 行目は実際に効いている状態: F8 で直交がオン、Shift の間は一時的にオフ、F10 は直交が優先と出る。

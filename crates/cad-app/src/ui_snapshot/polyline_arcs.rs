@@ -337,7 +337,8 @@ fn ui_snapshot_polyline_arcs_drawing() {
 }
 
 /// RECTANGLE の角丸。半径を聞く段階、丸めきれない大きさ（角のまま）、丸めたラバーバンド、
-/// 大きすぎると断った案内、描けたもの（選ぶとグリップが弧の中点にも出る）。
+/// 大きすぎると断った案内、描けたもの（選ぶとグリップが弧の中点にも出る）、次に始めたところ
+/// （使われる半径が、始めたときからプロンプトとヒントに出る）。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_polyline_arcs_rounded_rectangle() {
@@ -362,6 +363,9 @@ fn ui_snapshot_polyline_arcs_rounded_rectangle() {
     h.state_mut().parts_mut().1.selection.insert(ids[0]);
     h.run_steps(STEPS);
     shot_aside(&mut h, "polyline_arcs_r_rounded_rectangle");
+    press(&mut h, egui::Key::Escape);
+    enter(&mut h, "REC");
+    shot_aside(&mut h, "polyline_arcs_r2_radius_from_the_start");
 }
 
 /// 候補で選んだときの説明。オプションまで入れた行が、枠の中で折り返さない。

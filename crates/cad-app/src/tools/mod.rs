@@ -173,6 +173,15 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// いま表示すべきプロンプト（例: `線分の次の点を指定:`）。
     fn prompt(&self) -> String;
 
+    /// 画面に出すプロンプト。`settings` は、いまの設定。
+    ///
+    /// ふつうは [`Self::prompt`] のまま。**前の回から引き継いだ設定で結果が変わるツール**が、その値を
+    /// 見せるために書き換える（RECTANGLE の角丸の半径）。始めたときの値をツールに持たせてはいけない。
+    /// 1 手戻ってもツールの状態しか戻らず設定は残る（ADR-0052）ので、見えている値と使われる値が食い違う。
+    fn prompt_with(&self, _settings: &ToolSettings) -> String {
+        self.prompt()
+    }
+
     /// 相対座標入力（`@100,50`）の基準となる直前の点。
     fn last_point(&self) -> Option<Point2> {
         None

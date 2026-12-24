@@ -249,7 +249,7 @@ impl Session {
             return SELECT_PROMPT.to_owned();
         }
         match &self.tool {
-            Some(t) => t.prompt(),
+            Some(t) => t.prompt_with(&self.settings),
             None => IDLE_PROMPT.to_owned(),
         }
     }

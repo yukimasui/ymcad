@@ -352,12 +352,21 @@ impl Tool for RectangleTool {
     }
 
     fn prompt(&self) -> String {
+        self.prompt_with(&ToolSettings::default())
+    }
+
+    /// 決めてある半径は、始めたときから出す。次の起動まで残るので、忘れていると、2 つ目の角へ
+    /// 動かしたラバーバンドで初めて気づくことになる。
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
         if let Some(now) = self.asking_radius {
-            format!("角丸の半径を指定 (0 で角丸なし) <Enter で {now} のまま>:")
-        } else if self.first.is_none() {
-            "矩形の 1 つ目の角を指定 [角丸の半径(F)]:".to_owned()
-        } else {
-            "矩形のもう一方の角を指定 [角丸の半径(F)]:".to_owned()
+            return format!("角丸の半径を指定 (0 で角丸なし) <Enter で {now} のまま>:");
+        }
+        let radius = settings.rectangle_radius;
+        match (self.first.is_none(), is_zero_len(radius)) {
+            (true, true) => "矩形の 1 つ目の角を指定 [角丸の半径(F)]:".to_owned(),
+            (true, false) => format!("矩形の 1 つ目の角を指定 [角丸の半径(F)={radius}]:"),
+            (false, true) => "矩形のもう一方の角を指定 [角丸の半径(F)]:".to_owned(),
+            (false, false) => format!("矩形のもう一方の角を指定 [角丸の半径(F)={radius}]:"),
         }
     }
 

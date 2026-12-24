@@ -410,6 +410,37 @@ fn f_rounds_the_corners_and_is_remembered() {
     assert!(errors(&s).is_empty(), "{:?}", errors(&s));
 }
 
+/// 決めてある半径は、始めたときからどちらの角のプロンプトにも出る。0 なら出ない。
+///
+/// 出るのは**次に描く角の半径**。`F` で変えた直後も、1 手戻った後（設定は戻らない）も合っている。
+#[test]
+fn the_prompt_shows_the_radius_that_will_be_used() {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    feed(&mut s, &mut doc, &["REC"]);
+    assert_eq!(s.prompt(), "矩形の 1 つ目の角を指定 [角丸の半径(F)]:");
+    feed(&mut s, &mut doc, &["0,0"]);
+    assert_eq!(s.prompt(), "矩形のもう一方の角を指定 [角丸の半径(F)]:");
+    feed(&mut s, &mut doc, &["F", "2.5"]);
+    let second = "矩形のもう一方の角を指定 [角丸の半径(F)=2.5]:";
+    assert_eq!(s.prompt(), second);
+    feed(&mut s, &mut doc, &["U", "U"]);
+    assert_eq!(s.prompt(), second, "`F` の前へ戻っても、設定は戻らない");
+    feed(&mut s, &mut doc, &["10,6"]);
+    assert_eq!(
+        Some(only_polyline(&doc)),
+        Polyline::rounded_rectangle(p(0.0, 0.0), p(10.0, 6.0), 2.5)
+    );
+
+    // 次の起動。
+    let settings = s.tool_settings();
+    let mut s = Session::new();
+    s.set_tool_settings(settings);
+    feed(&mut s, &mut doc, &["REC"]);
+    assert_eq!(s.prompt(), "矩形の 1 つ目の角を指定 [角丸の半径(F)=2.5]:");
+    feed(&mut s, &mut doc, &["F", "0"]);
+    assert_eq!(s.prompt(), "矩形の 1 つ目の角を指定 [角丸の半径(F)]:");
+}
+
 /// 半径が大きすぎるときは、縮めずに断って待つ。その場で `F` を打って変えられる。
 #[test]
 fn a_radius_that_does_not_fit_is_refused_and_can_be_changed_on_the_spot() {
