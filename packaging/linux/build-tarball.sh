@@ -34,12 +34,17 @@ while (($#)); do
 done
 
 [[ $(uname -m) == x86_64 ]] || die "x86_64 だけに対応しています"
-for tool in cargo dpkg-deb objdump python3 tar; do
+for tool in cargo dpkg-deb objdump python3 rustc tar; do
     command -v "$tool" >/dev/null || die "$tool がありません"
 done
 
 version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$repo/Cargo.toml")
 [[ -n $version ]] || die "Cargo.toml から版を読めません"
+
+# 実行ファイルに入る Rust の標準ライブラリの表示。ツールチェーンに付いてくる。
+sysroot=$(cd -- "$repo" && rustc --print sysroot)
+std_licenses=$sysroot/share/doc/rust/COPYRIGHT-library.html
+[[ -f $std_licenses ]] || die "$std_licenses がありません（rustup のツールチェーンで作ってください）"
 
 if [[ -z $bin_dir ]]; then
     (cd -- "$repo" && cargo build --release --locked -p cad-app -p cad-mcp)
@@ -67,6 +72,7 @@ install -m 644 -- "$here/ymcad.desktop" "$here/ymcad-mime.xml" "$here/ymcad.meta
 install -m 644 -- "$here/icons/ymcad.svg" "$top/icons/"
 # 配るバイナリに入っている依存クレートとフォントの、著作権表示とライセンス文。
 python3 -I "$here/third-party-licenses.py" --output "$top/THIRD-PARTY-LICENSES.txt"
+install -m 644 -- "$std_licenses" "$top/RUST-STANDARD-LIBRARY-LICENSES.html"
 for s in "${sizes[@]}"; do
     install -m 644 -- "$here/icons/png/ymcad-$s.png" "$top/icons/png/"
 done
@@ -86,10 +92,13 @@ for s in "${sizes[@]}"; do
 done
 install -D -m 644 -- "$top/THIRD-PARTY-LICENSES.txt" \
     "$deb/usr/share/doc/ymcad/THIRD-PARTY-LICENSES.txt"
+install -D -m 644 -- "$top/RUST-STANDARD-LIBRARY-LICENSES.html" \
+    "$deb/usr/share/doc/ymcad/RUST-STANDARD-LIBRARY-LICENSES.html"
 {
     cat -- "$repo/LICENSE"
-    printf '\n%s\n%s\n' "The licenses of the bundled third-party components are listed in" \
-        "/usr/share/doc/ymcad/THIRD-PARTY-LICENSES.txt"
+    printf '\n%s\n%s\n%s\n' "The licenses of the bundled third-party components are listed in" \
+        "/usr/share/doc/ymcad/THIRD-PARTY-LICENSES.txt and, for the Rust standard library," \
+        "/usr/share/doc/ymcad/RUST-STANDARD-LIBRARY-LICENSES.html"
 } >"$deb/usr/share/doc/ymcad/copyright"
 
 # 必要な glibc は、作った実行ファイルが実際に使う版から決める。

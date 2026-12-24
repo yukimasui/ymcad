@@ -124,7 +124,8 @@ def choose(expression):
         token = take()
         if token == "(":
             result = any_of()
-            take()
+            if take() != ")":
+                raise ValueError("括弧が閉じていない")
             return result
         if peek() == "WITH":
             take()
@@ -133,7 +134,7 @@ def choose(expression):
 
     try:
         result = any_of()
-    except IndexError:
+    except (IndexError, ValueError):
         return None
     return result if pos == len(tokens) else None
 
@@ -269,6 +270,7 @@ def main():
     out = [
         "ymcad と ymcad-mcp に含まれる、ほかの人が作った部品のライセンス表示",
         "（依存クレートと、画面の文字に使う同梱フォント。ymcad 自身は MIT: LICENSE）",
+        "Rust の標準ライブラリの表示は、同じ場所の RUST-STANDARD-LIBRARY-LICENSES.html。",
         "",
         f"部品 {len(entries)} 件。[番号] は下の「ライセンス文」の番号。",
         "",
