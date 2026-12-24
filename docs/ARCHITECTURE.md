@@ -43,6 +43,7 @@ src/
 ├── layer.rs          LayerId, Layer, LayerTable, AciColor, ColorSpec
 ├── command/
 │   ├── edit_ctx.rs   EditCtx — 変更できる唯一の経路
+│   ├── edit_ctx/created.rs  Created — 作った物の ID の控え。新しく作るときは必ず通す（ADR-0051）
 │   ├── mod.rs        trait Command, MacroCommand
 │   ├── stack.rs      UndoStack
 │   ├── basic.rs      AddEntities, DeleteEntities
@@ -121,6 +122,10 @@ EntityStore / LayerTable の pub(crate) な変更系メソッド
 
 `Document` には `entities_mut` も `DerefMut` も **意図的に生やしていない**。
 1 つでも抜け道を作った時点で Undo の正しさが失われる。
+
+同じ理由で、`EditCtx` にも「新しい ID で足す」メソッドは無い。作るコマンドは `Created` を通し、
+やり直しでは初回と同じ ID に戻す。ID が変わると、それを指す後のコマンドがやり直せなくなる
+（[ADR-0051](DECISIONS.md#adr-0051-作るコマンドは初回の-id-を覚えやり直しでは同じ-id-に戻す)）。
 
 ### 5. モデル空間 → スクリーン空間の変換は 1 箇所
 

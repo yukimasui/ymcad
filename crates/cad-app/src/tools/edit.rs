@@ -11,11 +11,13 @@ use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::{EntityId, Geometry};
 
 use super::entity_preview::{extended_part, line_of, trimmed_away};
+use crate::cmdline::coord;
+
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::input::ViewAction;
 
 /// 選択したオブジェクトを削除する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct EraseTool;
 
 impl Tool for EraseTool {
@@ -46,7 +48,7 @@ impl Tool for EraseTool {
 }
 
 /// 選択したオブジェクトを平行移動する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MoveTool {
     base: Option<Point2>,
 }
@@ -106,7 +108,7 @@ impl Tool for MoveTool {
 }
 
 /// 選択したオブジェクトを複写する。目的点を指定するたびに複写し、続けて入力できる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct CopyTool {
     base: Option<Point2>,
     copies: usize,
@@ -210,7 +212,7 @@ fn stretched_selection(
 ///
 /// 範囲は「選択のときに使われた交差窓」。クリックや窓選択だけで選んだ場合は
 /// 範囲が無いので、MOVE と同じく丸ごと移動になる。これは AutoCAD と同じ挙動。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct StretchTool {
     base: Option<Point2>,
 }
@@ -301,7 +303,7 @@ fn angle_from(base: Point2, cursor: Point2) -> Option<f64> {
 ///
 /// AutoCAD の ROTATE。角度は**度**で入力する（座標入力の `@100<45` と同じ約束）。
 /// 点で指定した場合は「基点から見たその点の方向」が角度になる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RotateTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
@@ -400,7 +402,7 @@ impl RotateTool {
 ///
 /// AutoCAD の SCALE。倍率は数値で入力する。
 /// 点で指定した場合は「基点からの距離」が倍率になる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ScaleTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
@@ -505,7 +507,7 @@ impl ScaleTool {
 /// 選択したオブジェクトを鏡像反転する。
 ///
 /// AutoCAD の MIRROR。鏡像軸を 2 点で指定し、最後に元図形を消すか聞く（既定は残す）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MirrorTool {
     first: Option<Point2>,
     /// 軸が確定した状態。元を消すかの返事待ち。
@@ -612,7 +614,7 @@ impl MirrorTool {
 ///
 /// Phase 2 では `Z` → `E` の 2 段キー入力を暫定の状態機械で扱っていたが、
 /// コマンドラインができたのでこちらへ統合した。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ZoomTool;
 
 impl Tool for ZoomTool {
@@ -645,7 +647,7 @@ impl Tool for ZoomTool {
 ///
 /// AutoCAD の GROUP。名前を省略すると連番の既定名が付く。
 /// グループの一員をクリックすると全体が選択されるようになる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct GroupTool {
     /// 選択が終わり、名前の入力待ちか。
     naming: bool,
@@ -668,6 +670,11 @@ impl Tool for GroupTool {
         true
     }
 
+    /// 名前は打ったまま受ける（長音を `-` に直さない。大文字にもしない）。
+    fn wants_raw_text(&self) -> bool {
+        self.naming
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
             StepInput::SelectionReady => {
@@ -676,11 +683,14 @@ impl Tool for GroupTool {
             }
             // 既定名で作る。
             StepInput::Enter => self.commit(ctx.doc.groups().next_default_name(), ctx),
-            // 打った文字列をそのまま名前にする。
-            StepInput::Word(w) => self.commit(w, ctx),
-            // 数字だけの名前も許す（`interpret` が数値として渡してくるため）。
-            StepInput::Number(n) => self.commit(format_number_name(n), ctx),
-            StepInput::Point(_) => StepOutcome::Reject("グループ名を入力してください".to_owned()),
+            // 打った文字列をそのまま名前にする。生の文字列で届くので、座標は断る。
+            StepInput::Word(w) => match coord::parse(&w) {
+                Some(_) => StepOutcome::Reject(super::component::coordinate_is_not_a_name(&w)),
+                None => self.commit(w.trim().to_owned(), ctx),
+            },
+            StepInput::Number(_) | StepInput::Point(_) => {
+                StepOutcome::Reject("グループ名を入力してください".to_owned())
+            }
             StepInput::Entity { .. } => {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
@@ -688,10 +698,9 @@ impl Tool for GroupTool {
     }
 }
 
-/// 数値として解釈された入力をグループ名に戻す。
+/// 数値を定義名の形にする。整数なら小数点を付けない。
 ///
-/// `1` のような入力は `Session::interpret` が数値にしてしまうので、
-/// 名前として扱えるよう文字列へ直す。整数なら小数点を付けない。
+/// 定義名の照合で、`1.50` と打って `1.5` を引くのに使う。
 pub(super) fn format_number_name(n: f64) -> String {
     if n.fract() == 0.0 && n.is_finite() {
         format!("{n:.0}")
@@ -717,7 +726,7 @@ impl GroupTool {
 ///
 /// AutoCAD の UNGROUP。選択した要素が属するグループを解除する。
 /// 要素そのものは残る。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct UngroupTool;
 
 impl Tool for UngroupTool {
@@ -770,7 +779,7 @@ impl Tool for UngroupTool {
 /// 選択した要素を分解する。
 ///
 /// AutoCAD の EXPLODE。ポリラインを線分の集合にする。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ExplodeTool;
 
 impl Tool for ExplodeTool {
@@ -811,7 +820,7 @@ impl Tool for ExplodeTool {
 /// （近年の AutoCAD のクイックモード相当）。
 ///
 /// 続けて何本でも切れる。`Enter` か `Esc` で終わる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TrimTool;
 
 impl Tool for TrimTool {
@@ -863,7 +872,7 @@ impl Tool for TrimTool {
 ///
 /// AutoCAD の EXTEND。TRIM と同じく、図面上の他のすべての図形を暗黙の境界にする。
 /// **クリックした側の端**が伸びる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ExtendTool;
 
 impl Tool for ExtendTool {
@@ -914,7 +923,7 @@ impl Tool for ExtendTool {
 ///
 /// どちらも「値を決める → 2 本の線分をクリック」という同じ流れなので 1 つにまとめる。
 /// 値は AutoCAD と同じくコマンド間で記憶される。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CornerTool {
     /// 角丸めか面取りか。
     fillet: bool,

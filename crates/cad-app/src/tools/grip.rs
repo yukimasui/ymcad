@@ -36,7 +36,7 @@ struct Target {
 ///
 /// 掴んだグリップは図形ごとの**列**で持つ（段階 2: 重なったグリップをまとめて動かす）。
 /// 先頭が代表（クリックで拾われたグリップの図形）で、長さ・角度の基点と直交・極は代表の規則で決まる。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GripTool {
     targets: Vec<Target>,
     /// 掴んだ点の元の位置（相対座標 `@` の基準）。

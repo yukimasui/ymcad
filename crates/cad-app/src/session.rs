@@ -4,18 +4,22 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
+use std::collections::BTreeSet;
+
 use cad_core::command::ExitDefinitionEdit;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
 use crate::cmdline::dimension::{self, DimKind};
+use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
-use crate::editing::EditSession;
+use crate::editing::{self, EditHistory, EditSession};
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
+use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
 use crate::tools::{
@@ -122,6 +126,26 @@ const SELECT_ALL_WORD: &str = "ALL";
 /// 上限で打ち切る。AutoCAD の `GRIPOBJLIMIT` の既定と同じ 100。
 pub const MAX_GRIP_SELECTION: usize = 100;
 
+/// コンポーネントの編集に入ったときの案内。
+const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP で確定）";
+/// コンポーネントの編集を終えたときの案内。
+const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
+
+mod steps;
+
+/// 図面にある図形。
+fn ids(doc: &Document) -> BTreeSet<EntityId> {
+    doc.entities().ids().collect()
+}
+
+/// `before` の後に図面へ加わった図形。並びはスロット昇順 = 挿入順（定義の中身を置いたなら、その順）。
+fn added_since(before: &BTreeSet<EntityId>, doc: &Document) -> Vec<EntityId> {
+    doc.entities()
+        .ids()
+        .filter(|id| !before.contains(id))
+        .collect()
+}
+
 /// コマンドラインとツールの実行状態。
 pub struct Session {
     /// コマンドライン。
@@ -132,8 +156,13 @@ pub struct Session {
     tool: Option<Box<dyn Tool>>,
     /// ツール開始前の選択待ち段階か。
     awaiting_selection: bool,
+    /// 実行中のコマンドの 1 手ごとの控え（古い順）。「1 手戻る」で新しいものから戻す（ADR-0052）。
+    /// コマンドが終わったら空にする（[`Self::end_tool`]）。待機中は必ず空。
+    steps: Vec<steps::Step>,
     /// コンポーネントの編集セッション。編集中だけ `Some`。
     editing: Option<EditSession>,
+    /// 編集に入った・出たの記録。出入りを取り消したときに `editing` も戻す。
+    edit_history: EditHistory,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -176,7 +205,9 @@ impl Session {
             selection: Selection::new(),
             tool: None,
             awaiting_selection: false,
+            steps: Vec::new(),
             editing: None,
+            edit_history: EditHistory::default(),
             crossing_rects: Vec::new(),
             view_actions: Vec::new(),
             ui_actions: Vec::new(),
@@ -184,6 +215,17 @@ impl Session {
             cursor: None,
             drop_note: None,
         }
+    }
+
+    /// コマンド間で覚える設定（FILLET の半径など）。起動をまたいで覚えるために読み書きする。
+    #[must_use]
+    pub fn tool_settings(&self) -> ToolSettings {
+        self.settings
+    }
+
+    /// 前の起動で覚えた設定を入れる。
+    pub fn set_tool_settings(&mut self, settings: ToolSettings) {
+        self.settings = settings;
     }
 
     /// 図形をロック・非表示のレイヤへ移して選択から外れたときの案内。次に図面か選択が変わるまで返す。
@@ -221,6 +263,7 @@ impl Session {
             gripping: self.is_gripping(),
             wants_entity: !self.awaiting_selection && self.wants_entity(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
+            can_step_back: self.can_step_back(),
         })
     }
 
@@ -269,7 +312,7 @@ impl Session {
         }
 
         let cmd = Box::new(ExitDefinitionEdit::new(
-            "ENDCOMP",
+            editing::EXIT_COMMAND,
             session.definition(),
             session.placement(),
             members,
@@ -277,8 +320,9 @@ impl Session {
         ));
         match doc.apply(cmd) {
             Ok(()) => {
+                self.edit_history.push(Some(session), None);
                 self.selection.clear();
-                self.cmdline.info("コンポーネントの編集を終えました");
+                self.cmdline.info(EDIT_ENDED);
             }
             Err(e) => {
                 self.cmdline.error(format!("書き戻せませんでした: {e}"));
@@ -367,6 +411,7 @@ impl Session {
         self.selection.clear();
         self.crossing_rects.clear();
         self.editing = None;
+        self.edit_history = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
     }
@@ -544,17 +589,11 @@ impl Session {
     /// 始めたときも同じ経路で取り消すので、選択を残したまま MOVE などへ移れる。
     pub fn cancel(&mut self) {
         let gripping = self.is_gripping();
-        if self.tool.is_some() || self.awaiting_selection {
-            self.cmdline.info("*取り消し*");
-        }
-        self.tool = None;
-        self.awaiting_selection = false;
+        self.stop_tool();
         if !gripping {
             self.selection.clear();
             self.crossing_rects.clear();
         }
-        self.cmdline.clear_input();
-        self.cmdline.reset_dimension();
     }
 
     /// 空のまま確定された場合。
@@ -595,6 +634,10 @@ impl Session {
                 self.select_all(doc);
                 return;
             }
+            // `U` は最後のクリック・矩形 1 回ぶんを戻す（Ctrl+Z と同じ）。
+            if self.handle_step_word(text, doc) {
+                return;
+            }
             self.cmdline
                 .error("選択中です。オブジェクトをクリックするか Enter で確定してください");
             return;
@@ -611,6 +654,11 @@ impl Session {
             // `データー` の長音が `-` に直されて壊れる。
             if self.wants_raw_text() {
                 self.feed_tool(StepInput::Word(text.to_owned()), doc);
+                return;
+            }
+            // `U` / `UNDO` はどのツールでも「1 手戻る」（ADR-0052）。ツールへは渡さない。
+            // 生の文字列を待っている段階（上）では、名前や式の 1 文字なので奪わない。
+            if self.handle_step_word(text, doc) {
                 return;
             }
             // 直接距離入力。寸法入力に参加しているツールで数値 1 つだけなら、
@@ -641,6 +689,17 @@ impl Session {
         self.start(text, doc);
     }
 
+    /// 実行中に打たれた `U` / `UNDO`・`REDO` なら処理して `true`（ADR-0052）。全角でもよい。
+    fn handle_step_word(&mut self, text: &str, doc: &mut Document) -> bool {
+        match tools::immediate(&coord::normalize_ascii(text)) {
+            Some(cmd @ (Immediate::Undo | Immediate::Redo)) => {
+                self.run_immediate(cmd, doc);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// グリップを掴んでいる間に打たれた文字列（Issue #30）。
     ///
     /// - 数値 1 つ … 直接距離入力（基点から、カーソルの向きにその長さ。基点は形の基準）
@@ -669,6 +728,7 @@ impl Session {
             self.cancel();
         } else if let Some(cmd) = tools::immediate(&word).filter(|c| c.keeps_running_command()) {
             // パネルの開閉と保存は、リボンと同じく掴んだまま（ADR-0037 決定 3）。
+            // REDO は「コマンドの途中ではやり直せません」と案内するだけ（ADR-0052）。
             self.run_immediate(cmd, doc);
         } else if tools::lookup(&word).is_some() {
             self.cancel();
@@ -714,11 +774,13 @@ impl Session {
     /// - **変換中（IME）は何もしない。** バッファには未確定の文字列が入っていて、捨てると
     ///   入力欄が「変換中」のまま空になり、以後の Enter が効かなくなる（ADR-0002）。
     ///   確定か取り消しを促すエラーだけを出す
-    /// - **パネルを開閉するだけのコマンド（LAYER / COMPONENTS / PROPERTIES）は実行中のコマンドを中断しない**
+    /// - **パネルを開閉するだけのコマンド（LAYER / COMPONENTS / PROPERTIES）と保存は実行中のコマンドを中断しない**
     ///   （[`Immediate::keeps_running_command`]）。実行中のツール・選択・打ちかけの文字は
     ///   そのままで、再実行の対象も実行中のコマンドのまま変えない
     /// - **選択待ち（「オブジェクトを選択」）の SELECTALL は中断せずに選び足す**（Ctrl+A と同じ。
     ///   ADR-0044）。点や値の入力中に押したときは、ほかのボタンと同じく中断してから全選択する
+    /// - **UNDO は実行中のコマンドを 1 手戻す**（Ctrl+Z・打った `U` と同じ。ADR-0052）。REDO は
+    ///   途中では使えないことを案内するだけ。どちらも再実行の対象は変えない
     ///
     /// 入口の関係:
     /// - コマンドラインで打った名前 … `handle_submission` → `handle_text` → [`Self::start`]
@@ -790,6 +852,7 @@ impl Session {
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
         self.cmdline.remember_command(tool.name());
         let wants_selection = tool.wants_selection();
+        self.steps.clear();
         self.tool = Some(tool);
 
         if wants_selection && self.selection.is_empty() {
@@ -799,6 +862,8 @@ impl Session {
         } else if wants_selection {
             // 既に選択済みならそのまま先へ進む。
             self.feed_tool(StepInput::SelectionReady, doc);
+            // 始める前に済んでいた選択は、このコマンドの手ではない。ここから戻るとコマンドが終わる。
+            self.steps.clear();
         }
     }
 
@@ -829,19 +894,44 @@ impl Session {
                 self.ui_actions.push(UiAction::File(action));
                 return;
             }
+            // コマンドの途中の UNDO は、図面ではなくそのコマンドの手を 1 つ戻す（ADR-0052）。
+            // REDO は使えない（戻した手はツールの状態ごと捨てているので、やり直せない）。
+            Immediate::Undo if self.tool.is_some() => {
+                self.step_back(doc);
+                if self.tool.is_none() {
+                    // Ctrl+Z を押し続けていても、コマンドが終わったところで一度止める。
+                    // 気づかないうちに、始める前の図形まで取り消さないように。
+                    self.cmdline.stop_key_repeat();
+                }
+                return;
+            }
+            Immediate::Redo if self.tool.is_some() => {
+                self.info_once(steps::REDO_UNAVAILABLE);
+                return;
+            }
             Immediate::Undo | Immediate::Redo => {}
         }
 
+        let ids_before = if doc.history().redo_name() == Some(editing::ENTER_COMMAND) {
+            ids(doc)
+        } else {
+            BTreeSet::new()
+        };
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
             _ => unreachable!("直前に処理済み"),
         };
         match result {
-            Ok(Some(name)) => self
-                .cmdline
-                .info(format!("{}: {}", cmd.name(), display_name(name))),
-            Ok(None) => self.cmdline.info(match cmd {
+            Ok(Some(name)) => {
+                self.cmdline
+                    .info(format!("{}: {}", cmd.name(), display_name(name)));
+                if matches!(name, editing::ENTER_COMMAND | editing::EXIT_COMMAND) {
+                    self.follow_edit_history(cmd, &ids_before, doc);
+                }
+            }
+            // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
+            Ok(None) => self.info_once(match cmd {
                 Immediate::Undo => "これ以上取り消せません",
                 _ => "やり直せる操作がありません",
             }),
@@ -850,11 +940,50 @@ impl Session {
         self.selection.retain_editable(doc);
     }
 
+    /// コンポーネントの編集の出入りを取り消した・やり直した後に、編集中かどうかも合わせる。
+    ///
+    /// Ctrl+Z を押し続けていても、編集の境目で一度止める（コマンドの始まりと同じ理由）。
+    fn follow_edit_history(
+        &mut self,
+        cmd: Immediate,
+        ids_before: &BTreeSet<EntityId>,
+        doc: &Document,
+    ) {
+        let undone = matches!(cmd, Immediate::Undo);
+        self.editing = if undone {
+            self.edit_history.undo()
+        } else {
+            // 入るのをやり直したら、置かれた要素は入ったときと同じく差分から求める。
+            self.edit_history.redo().map(|s| {
+                EditSession::new(
+                    doc,
+                    s.definition(),
+                    s.placement(),
+                    added_since(ids_before, doc),
+                )
+            })
+        };
+        self.cmdline.info(match (&self.editing, undone) {
+            (Some(_), _) => EDITING_NOTE,
+            (None, true) => "コンポーネントの編集を始める前に戻りました",
+            (None, false) => EDIT_ENDED,
+        });
+        self.cmdline.stop_key_repeat();
+    }
+
     /// ツールへ 1 手渡し、結果を処理する。
+    ///
+    /// ツールが続く手は、渡す前の状態の控えを積む（「1 手戻る」。ADR-0052）。断られた手
+    /// （`Reject`）は状態が変わらないので積まない。
     fn feed_tool(&mut self, input: StepInput, doc: &mut Document) {
+        let Some(before) = self.checkpoint(doc) else {
+            return;
+        };
         let Some(mut tool) = self.tool.take() else {
             return;
         };
+        // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
+        let was_selecting = std::mem::take(&mut self.awaiting_selection);
         // 点を受け取ったら寸法入力の固定を外す（次の点へ進んだ）。
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
         let is_point = matches!(input, StepInput::Point(_));
@@ -876,23 +1005,37 @@ impl Session {
             self.cmdline.reset_dimension();
         }
         match outcome {
-            StepOutcome::Continue => self.tool = Some(tool),
+            StepOutcome::Continue => {
+                self.record_step(before, false, doc);
+                self.tool = Some(tool);
+            }
             StepOutcome::Reject(msg) => {
                 self.cmdline.error(msg);
+                // 選択を確定したのに断られた（UNGROUP でグループに属さない図形を選んだ等）。選択待ちは
+                // もう終わっているので 1 手に数え、戻って選び直せるようにする。
+                if was_selecting {
+                    self.record_step(before, false, doc);
+                }
                 self.tool = Some(tool);
             }
             StepOutcome::Apply(cmd) => {
                 self.apply(cmd, name, doc);
             }
             StepOutcome::ApplyAndContinue(cmd) => {
-                self.apply(cmd, name, doc);
+                if self.apply(cmd, name, doc) {
+                    self.record_step(before, true, doc);
+                } else {
+                    self.record_refused_step(before, tool.as_ref(), doc);
+                }
                 self.tool = Some(tool);
             }
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
             }
             StepOutcome::Setting(settings) => {
+                // 覚えた値（FILLET の半径など）は戻さない。戻るのは入力の段階だけ。
                 self.settings = settings;
+                self.record_step(before, false, doc);
                 self.tool = Some(tool);
             }
             StepOutcome::ApplyAndEdit {
@@ -901,33 +1044,40 @@ impl Session {
                 placement,
             } => {
                 // 適用の前後で差分を取り、置かれた要素を編集セッションに記録する。
-                // 並びはスロット昇順 = 挿入順 = 定義の中身の順。
-                let before: Vec<cad_core::EntityId> = doc.entities().ids().collect();
-                self.apply(command, name, doc);
-                let entered: Vec<cad_core::EntityId> = doc
-                    .entities()
-                    .ids()
-                    .filter(|id| !before.contains(id))
-                    .collect();
-                if entered.is_empty() {
-                    // 適用に失敗した（エラーは `apply` が出している）。
-                    return;
+                let ids_before = ids(doc);
+                // 失敗したらエラーは `apply` が出している。
+                if self.apply(command, name, doc) {
+                    let entered = added_since(&ids_before, doc);
+                    let after = EditSession::new(doc, definition, placement, entered);
+                    let before = self.editing.replace(after.clone());
+                    self.edit_history.push(before, Some(after));
+                    self.cmdline.info(EDITING_NOTE);
                 }
-                self.editing = Some(EditSession::new(doc, definition, placement, entered));
-                self.cmdline
-                    .info("コンポーネントを編集中です（ENDCOMP で確定）");
             }
             StepOutcome::Abort(msg) => self.cmdline.error(format!("{}: {msg}", display_name(name))),
             StepOutcome::Finish => {}
         }
+        if self.tool.is_none() {
+            self.end_tool();
+        }
     }
 
-    fn apply(&mut self, cmd: Box<dyn cad_core::Command>, name: &'static str, doc: &mut Document) {
-        match doc.apply(cmd) {
-            Ok(()) => {}
-            Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
-        }
+    /// 図面へ適用し、できたかを返す。できなければエラーを出す。
+    fn apply(
+        &mut self,
+        cmd: Box<dyn cad_core::Command>,
+        name: &'static str,
+        doc: &mut Document,
+    ) -> bool {
+        let applied = match doc.apply(cmd) {
+            Ok(()) => true,
+            Err(e) => {
+                self.cmdline.error(format!("{}: {e}", display_name(name)));
+                false
+            }
+        };
         self.selection.retain_existing(doc);
+        applied
     }
 
     // ---- キャンバスからの入力 ---------------------------------------------
@@ -1024,6 +1174,7 @@ impl Session {
                 }
             }
             ClickTarget::Select(members) => {
+                let before = self.checkpoint(doc);
                 for member in members {
                     if shift {
                         self.selection.remove(member);
@@ -1031,7 +1182,33 @@ impl Session {
                         self.selection.insert(member);
                     }
                 }
+                self.record_selecting(before, false, doc);
             }
+        }
+    }
+
+    /// `model` を右クリックしてメニューを出す前に、選択を合わせる（ADR-0052）。
+    ///
+    /// 図形の上で、それが選択に入っていなければ、選択をその図形（グループならグループ全体）に
+    /// **替える**。メニューの「消す」「移動」が、指した図形だけに効くように。選択に入っている
+    /// 図形の上と、何も無い所では選択を変えない。
+    pub fn select_for_menu(
+        &mut self,
+        model: Point2,
+        pick_tolerance: f64,
+        doc: &Document,
+        picker: &mut dyn Picker,
+    ) {
+        let Some(id) = picker.pick(doc, model, pick_tolerance) else {
+            return;
+        };
+        if self.selection.contains(id) {
+            return;
+        }
+        self.selection.clear();
+        self.crossing_rects.clear();
+        for member in selection::expand_to_group(doc, id) {
+            self.selection.insert(member);
         }
     }
 
@@ -1148,9 +1325,10 @@ impl Session {
     /// 案内する（[`SELECT_ALL_UNAVAILABLE`]。直前の行が同じ案内なら積まない）。
     pub fn select_all(&mut self, doc: &Document) -> bool {
         if !self.can_select_all() {
-            self.notify_select_all_unavailable();
+            self.info_once(SELECT_ALL_UNAVAILABLE);
             return false;
         }
+        let before = self.checkpoint(doc);
         let mut selected = 0;
         let mut outside_edit = 0;
         for id in selection::selectable_ids(doc) {
@@ -1160,24 +1338,59 @@ impl Session {
                 outside_edit += 1;
             }
         }
+        self.record_selecting(before, false, doc);
         let excluded = doc.entities().len().saturating_sub(selected);
         self.cmdline
             .info(select_all_notice(selected, outside_edit, excluded));
         true
     }
 
-    /// 全選択が効かない段階で押されたことを案内する。
+    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）を実行する。キーを奪う規則は
+    /// `cmdline::keys`（持ち主・変換中・モーダル・入力欄が空か）、**効く段階かはここから先**で決める。
     ///
-    /// Ctrl+A の押しっぱなし（キーリピート）や連打で同じ行が履歴（上限 200 行）を埋め、前の案内や
+    /// ボタンや打った名前と違い、履歴に入力の行（`> UNDO`）は残さず、空の Enter での再実行の
+    /// 対象も変えない（ADR-0044 決定 3 と同じ。続けて描きたいのは直前の作図コマンドなので）。
+    pub fn handle_drawing_key(&mut self, key: DrawingKey, doc: &mut Document) {
+        match key {
+            DrawingKey::SelectAll => {
+                self.select_all(doc);
+            }
+            DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
+            DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
+            DrawingKey::Erase => self.erase_selection(doc),
+        }
+    }
+
+    /// 選んだ図形を消す（Delete）。待機中で選択があるときだけ。それ以外は黙って何もしない。
+    ///
+    /// 消すこと自体は ERASE に任せる（選択を渡して 1 手進めるだけ）。
+    pub fn erase_selection(&mut self, doc: &mut Document) {
+        if self.tool.is_some() || self.selection.is_empty() {
+            return;
+        }
+        let count = self.selection.len();
+        let revision = doc.revision();
+        self.tool = Some(Box::new(EraseTool));
+        self.feed_tool(StepInput::SelectionReady, doc);
+        if doc.revision() != revision {
+            // 打った ERASE と違って履歴に何も残らないので、消した数を残す（画面の外の図形も消える）。
+            self.cmdline
+                .info(format!("{count} 個のオブジェクトを消しました"));
+        }
+    }
+
+    /// 効かない段階でキーを押されたことなどを案内する。
+    ///
+    /// 押しっぱなし（キーリピート）や連打で同じ行が履歴（上限 200 行）を埋め、前の案内や
     /// エラーが流れて消えないよう、直前の行が同じ案内なら積まない。間に別の行が入れば、また出す。
-    fn notify_select_all_unavailable(&mut self) {
+    fn info_once(&mut self, text: &str) {
         let repeated = self
             .cmdline
             .history()
             .last()
-            .is_some_and(|l| l.kind == LineKind::Info && l.text == SELECT_ALL_UNAVAILABLE);
+            .is_some_and(|l| l.kind == LineKind::Info && l.text == text);
         if !repeated {
-            self.cmdline.info(SELECT_ALL_UNAVAILABLE);
+            self.cmdline.info(text);
         }
     }
 
@@ -1192,7 +1405,9 @@ impl Session {
         if self.wants_point() {
             return;
         }
+        let before = self.checkpoint(doc);
         let hits = selection::pick_in_rect(doc, rect, mode);
+        let hit_any = !hits.is_empty();
         for id in hits {
             for member in selection::expand_to_group(doc, id) {
                 if shift {
@@ -1205,22 +1420,24 @@ impl Session {
 
         // STRETCH が使う範囲。交差選択のときだけ、追加選択の場合だけ覚える。
         // Shift での選択解除では範囲を増やさない（動かす対象を広げてしまうため）。
-        if mode == WindowMode::Crossing && !shift {
+        let widens = mode == WindowMode::Crossing && !shift;
+        if widens {
             self.crossing_rects.push(rect);
         }
+        // 選び済みの図形に交差窓を重ねると、選択は同じでも STRETCH の動かす点が増えるので 1 手に数える。
+        self.record_selecting(before, widens && hit_any, doc);
     }
 
     /// 選択待ちを終える。
     fn finish_selection(&mut self, doc: &mut Document) {
         if self.selection.is_empty() {
             self.cmdline.error("オブジェクトが選択されていません");
-            self.tool = None;
-            self.awaiting_selection = false;
+            self.end_tool();
             return;
         }
-        self.awaiting_selection = false;
         self.cmdline
             .info(format!("{} 個のオブジェクトを選択", self.selection.len()));
+        // 選択待ちは、ツールへ渡す `feed_tool` が終わらせる（1 手戻ると選択待ちに戻る）。
         self.feed_tool(StepInput::SelectionReady, doc);
     }
 }
@@ -1249,6 +1466,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 }
 
 #[cfg(test)]
+mod edit_history_tests;
+
+#[cfg(test)]
 mod grip_tests;
 
 #[cfg(test)]
@@ -1256,6 +1476,9 @@ mod hint_tests;
 
 #[cfg(test)]
 mod select_all_tests;
+
+#[cfg(test)]
+mod step_back_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3995,6 +4218,365 @@ mod flow_tests {
         click(&mut s, &mut doc, 5.0, 0.0);
         assert!(s.cmdline.history().any(|l| l.text.contains("EDITCOMP")));
     }
+
+    // ---- 名前は打ったまま受ける（Issue #105） ----------------------------
+
+    /// 線分 2 本を `name` という名前のコンポーネントにする。
+    fn component_named(name: &str) -> (Session, Document) {
+        let (mut s, mut doc) = setup_two_lines_selected();
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, name);
+        assert_eq!(instance_count(&doc), 1, "前提: 「{name}」ができる");
+        (s, doc)
+    }
+
+    fn definition_names(doc: &Document) -> Vec<String> {
+        doc.definitions()
+            .iter()
+            .map(|(_, d)| d.name.clone())
+            .collect()
+    }
+
+    /// `INSERT` で `typed` を打つと定義が決まり、位置の指定へ進むこと。
+    fn assert_insert_finds(s: &mut Session, doc: &mut Document, typed: &str) {
+        let before = instance_count(doc);
+        feed(s, doc, "I");
+        feed(s, doc, typed);
+        assert_eq!(s.prompt(), "挿入位置を指定:", "「{typed}」が引ける");
+        feed(s, doc, "100,0");
+        enter(s, doc);
+        enter(s, doc);
+        assert_eq!(instance_count(doc), before + 1);
+    }
+
+    #[test]
+    fn insert_finds_a_name_with_a_long_vowel_mark() {
+        let (mut s, mut doc) = setup_two_lines_selected();
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        enter(&mut s, &mut doc); // 既定名
+        assert_insert_finds(&mut s, &mut doc, "コンポーネント1");
+    }
+
+    #[test]
+    fn bind_finds_a_name_with_a_long_vowel_mark() {
+        let (mut s, mut doc) = setup_two_lines_selected();
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        enter(&mut s, &mut doc); // 既定名
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "コンポーネント1");
+        assert!(
+            s.prompt().starts_with("束縛する要素の番号を入力"),
+            "{}",
+            s.prompt()
+        );
+    }
+
+    #[test]
+    fn component_keeps_the_typed_name() {
+        for name in ["コンポーネント2", "door", "ｄｏｏｒ", "1.50"] {
+            let (_, doc) = component_named(name);
+            assert_eq!(definition_names(&doc), vec![name.to_owned()]);
+        }
+        let (_, doc) = component_named("  扉ー\u{3000}");
+        assert_eq!(definition_names(&doc), vec!["扉ー".to_owned()]);
+    }
+
+    #[test]
+    fn redefine_finds_a_name_with_a_long_vowel_mark() {
+        let (mut s, mut doc) = component_named("データー");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "RD");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, "データー");
+        let def = doc.definitions().by_name("データー").expect("あるはず");
+        assert_eq!(
+            doc.definitions().get(def).expect("引ける").entities.len(),
+            1,
+            "中身が差し替わる"
+        );
+    }
+
+    #[test]
+    fn group_keeps_the_typed_name() {
+        for name in ["データー", "wall"] {
+            let (mut s, mut doc) = setup_two_lines_selected();
+            feed(&mut s, &mut doc, "G");
+            feed(&mut s, &mut doc, name);
+            assert!(doc.groups().by_name(name).is_some(), "「{name}」のまま");
+        }
+    }
+
+    /// 打ったままで見つからなければ、表記の違いだけの名前（1 つに決まるとき）でも引く。
+    #[test]
+    fn a_definition_is_also_found_by_the_former_reading() {
+        for (name, typed) in [
+            ("BOX", "box"),
+            ("BOX", "ＢＯＸ"),
+            ("1", "1"),
+            ("1", "１"),
+            ("1.5", "1.50"),
+            // 直す前の版で長音が `-` になって作られた定義。
+            ("コンポ-ネント2", "コンポーネント2"),
+            ("コンポ-ネント2", "コンポ-ネント2"),
+        ] {
+            let (mut s, mut doc) = component_named(name);
+            assert_insert_finds(&mut s, &mut doc, typed);
+        }
+    }
+
+    /// 両方あるときは、打ったとおりの方を引く。どちらとも違えば、選ばずに聞く。
+    #[test]
+    fn an_exact_definition_name_wins_over_the_former_reading() {
+        let (mut s, mut doc) = component_named("DOOR");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        // 大文字小文字だけ違う名前は別の定義になる（同名の判定は完全一致）。
+        feed(&mut s, &mut doc, "door");
+        assert_eq!(definition_names(&doc), vec!["DOOR", "door"]);
+
+        for (typed, expected) in [("door", "door"), ("DOOR", "DOOR")] {
+            let before = instance_count(&doc);
+            feed(&mut s, &mut doc, "I");
+            feed(&mut s, &mut doc, typed);
+            feed(&mut s, &mut doc, "100,0");
+            enter(&mut s, &mut doc);
+            enter(&mut s, &mut doc);
+            let placed = doc
+                .entities()
+                .iter()
+                .filter_map(|(_, e)| match &e.geom {
+                    cad_core::Geometry::Instance(i) => Some(i.definition),
+                    _ => None,
+                })
+                .last()
+                .expect("あるはず");
+            assert_eq!(instance_count(&doc), before + 1, "{typed}");
+            assert_eq!(doc.definitions().by_name(expected), Some(placed), "{typed}");
+        }
+
+        // どちらの綴りでもなければ選ばずに聞く。
+        let before = instance_count(&doc);
+        feed(&mut s, &mut doc, "I");
+        feed(&mut s, &mut doc, "Door");
+        assert_eq!(s.prompt(), "コンポーネント名を入力:");
+        let last = s.cmdline.history().last().expect("案内");
+        assert!(last.text.contains("DOOR、door"), "{}", last.text);
+        assert_eq!(instance_count(&doc), before);
+    }
+
+    /// 大文字小文字・全角半角だけの違いは、当たるのが 1 つなら引ける。
+    /// 2 つ以上なら選ばず、INSERT / BIND / PARAM / REDEFINE が同じ文で断る。
+    #[test]
+    fn near_names_are_found_only_when_unique() {
+        for typed in ["DOOR", "Door", "ｄｏｏｒ"] {
+            let (mut s, mut doc) = component_named("door");
+            assert_insert_finds(&mut s, &mut doc, typed);
+        }
+
+        for command in ["I", "BI", "PA", "RD"] {
+            let (mut s, mut doc) = component_named("Door");
+            draw_line(&mut s, &mut doc, "0,9", "10,9");
+            let added = doc.entities().ids().last().expect("いま描いた線分");
+            s.selection.clear();
+            s.selection.insert(added);
+            feed(&mut s, &mut doc, "B");
+            feed(&mut s, &mut doc, "0,0");
+            feed(&mut s, &mut doc, "door");
+
+            let placed = doc.entities().ids().last().expect("インスタンス");
+            s.selection.insert(placed);
+            feed(&mut s, &mut doc, command);
+            if command == "RD" {
+                feed(&mut s, &mut doc, "0,0");
+            }
+            feed(&mut s, &mut doc, "DOOR");
+            let last = s.cmdline.history().last().expect("案内");
+            assert_eq!(
+                last.text,
+                "「DOOR」に近い名前が複数あります: Door、door。一覧の綴りのとおりに打ってください",
+                "{command}"
+            );
+            assert!(s.has_active_tool(), "{command}");
+        }
+    }
+
+    #[test]
+    fn redefine_reports_the_available_component_names() {
+        let (mut s, mut doc) = component_named("枠");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "RD");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, "ない名前");
+        let last = s.cmdline.history().last().expect("案内");
+        assert_eq!(last.text, "「ない名前」がありません。あるのは: 枠");
+        assert!(s.has_active_tool());
+    }
+
+    /// `コンポ-ネント2`（線分 2 本）と `コンポーネント2`（線分 1 本）がある図面。
+    fn two_definitions_differing_in_the_long_vowel_mark() -> (Session, Document) {
+        let (mut s, mut doc) = component_named("コンポ-ネント2");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, "コンポーネント2");
+        assert_eq!(doc.definitions().len(), 2, "前提");
+        s.selection.clear();
+        (s, doc)
+    }
+
+    fn definition<'a>(doc: &'a Document, name: &str) -> &'a cad_core::component::Definition {
+        let id = doc.definitions().by_name(name).expect("あるはず");
+        doc.definitions().get(id).expect("引ける")
+    }
+
+    /// INSERT / BIND / PARAM / REDEFINE のどれも、打ったとおりの定義に当たること。
+    #[test]
+    fn every_name_step_takes_the_typed_spelling() {
+        let (typed, other) = ("コンポーネント2", "コンポ-ネント2");
+
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        let before = instance_count(&doc);
+        assert_insert_finds(&mut s, &mut doc, typed);
+        assert_eq!(instance_count(&doc), before + 1);
+        let placed = doc.entities().iter().filter_map(|(_, e)| match &e.geom {
+            cad_core::Geometry::Instance(i) => Some(i.definition),
+            _ => None,
+        });
+        assert_eq!(placed.last(), doc.definitions().by_name(typed), "I");
+
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        for text in ["PA", typed, "幅", "30", "BI", typed, "0", "終点X", "1"] {
+            feed(&mut s, &mut doc, text);
+        }
+        assert_eq!(definition(&doc, typed).params.len(), 1, "PA");
+        assert_eq!(definition(&doc, typed).bindings.len(), 1, "BI");
+        assert!(definition(&doc, other).params.is_empty(), "PA");
+        assert!(definition(&doc, other).bindings.is_empty(), "BI");
+
+        // BIND だけでも確かめる（上は PARAM が先に失敗すると BIND を見られない）。
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, typed);
+        assert!(s.prompt().contains("0: "), "{}", s.prompt());
+        assert!(!s.prompt().contains("1: "), "BI: 線分 1 本の方");
+
+        let (mut s, mut doc) = two_definitions_differing_in_the_long_vowel_mark();
+        for y in ["20", "21", "22"] {
+            draw_line(&mut s, &mut doc, &format!("0,{y}"), &format!("10,{y}"));
+        }
+        let added: Vec<_> = doc.entities().ids().collect();
+        s.selection.clear();
+        for id in added.iter().rev().take(3) {
+            s.selection.insert(*id);
+        }
+        for text in ["RD", "0,0", typed] {
+            feed(&mut s, &mut doc, text);
+        }
+        assert_eq!(definition(&doc, typed).entities.len(), 3, "RD");
+        assert_eq!(definition(&doc, other).entities.len(), 2, "RD");
+    }
+
+    /// 名前の段階でのクリックと座標は、理由を出して断る。
+    #[test]
+    fn name_steps_explain_why_they_refuse() {
+        for (command, noun) in [("B", "コンポーネント名"), ("G", "グループ名")] {
+            let (mut s, mut doc) = setup_two_lines_selected();
+            feed(&mut s, &mut doc, command);
+            if command == "B" {
+                feed(&mut s, &mut doc, "0,0");
+            }
+            let at = Point2::new(5.0, 5.0);
+            s.handle_click(at, false, 1.0, &mut doc, &mut selection::ScanAll);
+            let last = s.cmdline.history().last().expect("案内");
+            assert_eq!(last.text, format!("{noun}を入力してください"), "{command}");
+            feed(&mut s, &mut doc, "8,20");
+            let last = s.cmdline.history().last().expect("案内");
+            assert_eq!(
+                last.text, "「8,20」は座標の書式なので名前にできません。別の名前を入力してください",
+                "{command}"
+            );
+        }
+    }
+
+    /// BIND の最初の段階に座標を打つと、編集中はクリックを、編集していなければ名前を促す。
+    #[test]
+    fn bind_asks_for_a_click_or_a_name_when_a_coordinate_is_typed() {
+        let last = |s: &Session| s.cmdline.history().last().expect("案内").text.clone();
+
+        let (mut s, mut doc) = setup_two_line_component();
+        feed(&mut s, &mut doc, "BE");
+        click(&mut s, &mut doc, 5.0, 0.0);
+        assert!(s.editing().is_some(), "前提: 編集中");
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "100,0");
+        assert_eq!(last(&s), "図形の上をクリックしてください");
+
+        let (mut s, mut doc) = component_named("枠");
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "100,0");
+        assert_eq!(last(&s), "「100,0」がありません。あるのは: 枠");
+    }
+
+    /// 名前を打つ段階で座標を打っても、その座標が名前にはならないこと。
+    #[test]
+    fn coordinates_do_not_become_names() {
+        for command in ["B", "G"] {
+            for typed in ["100,50", "@10,0", "１００、５０"] {
+                let (mut s, mut doc) = setup_two_lines_selected();
+                feed(&mut s, &mut doc, command);
+                if command == "B" {
+                    feed(&mut s, &mut doc, "0,0");
+                }
+                feed(&mut s, &mut doc, typed);
+                assert!(doc.definitions().is_empty(), "{command} {typed}");
+                assert!(doc.groups().by_name(typed).is_none(), "{command} {typed}");
+                assert!(s.has_active_tool(), "断られてもコマンドは続く");
+            }
+        }
+    }
+
+    /// 名前の段階を生で受けても、回転角・倍率は全角でも数値、`X` / `Y` は小文字でも効く。
+    #[test]
+    fn options_after_the_name_are_still_interpreted() {
+        let (mut s, mut doc) = component_named("BOX");
+        feed(&mut s, &mut doc, "I");
+        feed(&mut s, &mut doc, "box");
+        feed(&mut s, &mut doc, "100,0");
+        feed(&mut s, &mut doc, "９０");
+        feed(&mut s, &mut doc, "２");
+        assert_eq!(instance_count(&doc), 2);
+
+        feed(&mut s, &mut doc, "PA");
+        feed(&mut s, &mut doc, "box");
+        feed(&mut s, &mut doc, "幅");
+        feed(&mut s, &mut doc, "30");
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "box");
+        feed(&mut s, &mut doc, "0");
+        feed(&mut s, &mut doc, "終点X");
+        feed(&mut s, &mut doc, "1");
+        let def = doc.definitions().by_name("BOX").expect("あるはず");
+        assert_eq!(
+            doc.definitions().get(def).expect("引ける").bindings.len(),
+            1
+        );
+    }
 }
 
 #[cfg(test)]
@@ -4440,10 +5022,10 @@ mod ui_start_tests {
         assert_eq!(doc.entities().len(), 1, "ポリラインは最後まで描ける");
     }
 
-    /// ツールとして動くもの（ZOOM）や図面を変える即時コマンド（UNDO）は今までどおり中断する。
+    /// ツールとして動くもの（ZOOM）や図面を入れ替える即時コマンド（NEW）は中断する。
     #[test]
     fn other_commands_still_interrupt() {
-        for name in ["ZOOM", "UNDO", "NEW"] {
+        for name in ["ZOOM", "NEW"] {
             let mut s = Session::new();
             let mut doc = Document::new();
             s.start_command_from_ui("LINE", &mut doc);
@@ -4457,9 +5039,10 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、保存の 2 つだけ。
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、保存の 2 つと、実行中のコマンドの手を
+    /// 相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
-    fn only_panel_toggles_and_saves_keep_the_running_command() {
+    fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
         let keeping: Vec<_> = tools::COMMANDS
             .iter()
             .filter(|c| tools::immediate(c.name).is_some_and(Immediate::keeps_running_command))
@@ -4467,7 +5050,15 @@ mod ui_start_tests {
             .collect();
         assert_eq!(
             keeping,
-            vec!["COMPONENTS", "LAYER", "PROPERTIES", "SAVE", "SAVEAS"]
+            vec![
+                "COMPONENTS",
+                "UNDO",
+                "REDO",
+                "LAYER",
+                "PROPERTIES",
+                "SAVE",
+                "SAVEAS"
+            ]
         );
     }
 

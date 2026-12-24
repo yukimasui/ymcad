@@ -1,5 +1,9 @@
 //! エンティティとレイヤを変更できる唯一のハンドル。
 
+mod created;
+
+pub(crate) use created::Created;
+
 use crate::component::{Binding, Definition, DefinitionId, DefinitionTable, ParamDecl};
 use crate::entity::{Entity, EntityId, EntityStore};
 use crate::error::{CadError, Result};
@@ -33,6 +37,13 @@ struct Seal;
 ///
 /// 複合的な編集は `Document` を渡すのではなく
 /// [`MacroCommand`](super::MacroCommand) で表現する。
+///
+/// # 新しく足すメソッドは無い
+///
+/// 図形・レイヤ・グループ・コンポーネント定義を作る口は、わざとここに置いていない。
+/// コマンドが直接足せると、やり直しのたびに新しい ID になり、その ID を指す後のコマンドが
+/// やり直せなくなる（Issue #92）。cad-core のコマンドは `Created`（`edit_ctx/created.rs`）を通して作り、
+/// 他のクレートのコマンドは [`AddEntities`](super::AddEntities) などを中に持って作る（ADR-0051）。
 #[derive(Debug)]
 pub struct EditCtx<'a> {
     entities: &'a mut EntityStore,
@@ -75,12 +86,7 @@ impl<'a> EditCtx<'a> {
 
     // ---- エンティティの変更 -----------------------------------------------
 
-    /// エンティティを追加し、割り当てられた ID を返す。
-    pub fn add_entity(&mut self, entity: Entity) -> EntityId {
-        self.entities.insert(entity)
-    }
-
-    /// **元の ID のまま**エンティティを戻す。削除の Undo で使う。
+    /// **元の ID のまま**エンティティを戻す。削除の Undo と、作ったものの Redo で使う。
     ///
     /// # Errors
     ///
@@ -109,11 +115,6 @@ impl<'a> EditCtx<'a> {
 
     // ---- レイヤの変更 -----------------------------------------------------
 
-    /// レイヤを追加する（同名があればその ID を返す）。
-    pub fn add_layer(&mut self, layer: Layer) -> LayerId {
-        self.layers.insert(layer)
-    }
-
     /// レイヤを変更するための可変参照。
     ///
     /// # Errors
@@ -136,11 +137,6 @@ impl<'a> EditCtx<'a> {
         self.groups
     }
 
-    /// グループを追加する（同名があればその ID を返す）。
-    pub fn add_group(&mut self, group: Group) -> GroupId {
-        self.groups.insert(group)
-    }
-
     /// グループを取り除く。
     ///
     /// # Errors
@@ -150,7 +146,7 @@ impl<'a> EditCtx<'a> {
         self.groups.remove(id)
     }
 
-    /// 取り除いたグループを **元の ID のまま** 戻す。Undo で使う。
+    /// 取り除いたグループを **元の ID のまま** 戻す。Undo と、作ったものの Redo で使う。
     ///
     /// # Errors
     ///
@@ -178,11 +174,6 @@ impl<'a> EditCtx<'a> {
         self.definitions
     }
 
-    /// 定義を追加する（同名があればその ID を返す）。
-    pub fn add_definition(&mut self, def: Definition) -> DefinitionId {
-        self.definitions.insert(def)
-    }
-
     /// 定義を取り除く。
     ///
     /// # Errors
@@ -192,7 +183,7 @@ impl<'a> EditCtx<'a> {
         self.definitions.remove(id)
     }
 
-    /// 取り除いた定義を **元の ID のまま** 戻す。Undo で使う。
+    /// 取り除いた定義を **元の ID のまま** 戻す。Undo と、作ったものの Redo で使う。
     ///
     /// # Errors
     ///
@@ -260,7 +251,7 @@ impl<'a> EditCtx<'a> {
         self.layers.remove(id)
     }
 
-    /// **元の `LayerId` のまま**レイヤを戻す。削除の Undo で使う。
+    /// **元の `LayerId` のまま**レイヤを戻す。削除の Undo と、作ったものの Redo で使う。
     ///
     /// # Errors
     ///
@@ -280,5 +271,25 @@ impl<'a> EditCtx<'a> {
         self.layers
             .rename(id, new_name)
             .ok_or(CadError::LayerNotFound)
+    }
+}
+
+/// 単体テストの下ごしらえ専用。**コマンドからは使えない**（テスト以外のビルドには無い）。
+#[cfg(test)]
+impl EditCtx<'_> {
+    pub(crate) fn add_entity(&mut self, entity: Entity) -> EntityId {
+        self.entities.insert(entity)
+    }
+
+    pub(crate) fn add_layer(&mut self, layer: Layer) -> LayerId {
+        self.layers.insert(layer)
+    }
+
+    pub(crate) fn add_group(&mut self, group: Group) -> GroupId {
+        self.groups.insert(group)
+    }
+
+    pub(crate) fn add_definition(&mut self, def: Definition) -> DefinitionId {
+        self.definitions.insert(def)
     }
 }

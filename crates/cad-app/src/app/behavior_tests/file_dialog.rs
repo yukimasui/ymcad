@@ -30,7 +30,7 @@ fn app_with_fake_dialogs() -> (Harness<'static, CadApp>, FakeDialogs) {
 }
 
 /// 線分を 1 本引く（図面が未保存になる）。
-fn draw_a_line(h: &mut Harness<'_, CadApp>) {
+pub(super) fn draw_a_line(h: &mut Harness<'_, CadApp>) {
     hover(h, P1);
     type_text(h, "L");
     press(h, egui::Key::Enter);
@@ -42,7 +42,7 @@ fn draw_a_line(h: &mut Harness<'_, CadApp>) {
 }
 
 /// 線分を `n` 本含む図面を `path` に書く（開く対象）。
-fn write_drawing(path: &Path, n: usize) {
+pub(super) fn write_drawing(path: &Path, n: usize) {
     let mut doc = Document::new();
     for i in 0..n {
         let y = f64::from(u32::try_from(i).expect("小さい"));
@@ -58,7 +58,7 @@ fn write_drawing(path: &Path, n: usize) {
     native::write::write_to_file(&doc, path).expect("書ける");
 }
 
-fn ctrl(h: &mut Harness<'_, CadApp>, k: egui::Key) {
+pub(super) fn ctrl(h: &mut Harness<'_, CadApp>, k: egui::Key) {
     frame(h, key_with(k, egui::Modifiers::CTRL));
     settle(h);
 }
@@ -83,7 +83,7 @@ fn request_close(h: &mut Harness<'_, CadApp>) {
     settle(h);
 }
 
-fn lines_of(h: &Harness<'_, CadApp>, kind: LineKind) -> Vec<String> {
+pub(super) fn lines_of(h: &Harness<'_, CadApp>, kind: LineKind) -> Vec<String> {
     h.state()
         .session
         .cmdline

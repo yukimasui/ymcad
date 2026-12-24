@@ -39,7 +39,8 @@ pub(super) fn hint_actions(h: &Harness<'_, CadApp>) -> Option<crate::cmdline::ac
         })
 }
 
-/// ヒントがキャンバスの内側にあり、入力欄の枠にもカーソルの周りにも重ならないこと。
+/// ヒントがキャンバスの内側にあり、入力欄の枠にも、枠に付属する表示（候補・エラー。Issue #93）にも、
+/// カーソルの周りにも重ならないこと。
 pub(super) fn assert_hint_is_clear(h: &Harness<'_, CadApp>, cursor: egui::Pos2, what: &str) {
     let cmdline = &h.state().session.cmdline;
     let Some(hint) = cmdline.hint_rect() else {
@@ -61,6 +62,13 @@ pub(super) fn assert_hint_is_clear(h: &Harness<'_, CadApp>, cursor: egui::Pos2, 
         !hint.intersects(cursor_zone) || hint.intersect(cursor_zone).area() == 0.0,
         "{what}: カーソルの周りに重ならない {hint:?}"
     );
+    if let Some(attached) = cmdline.attached_shown() {
+        let attached = attached.area.rect;
+        assert!(
+            !hint.intersects(attached) || hint.intersect(attached).area() == 0.0,
+            "{what}: 候補・エラーに重ならない {hint:?} / {attached:?}"
+        );
+    }
 }
 
 /// `S` を打つと `Enter` で実行される候補（エイリアスが一致する STRETCH）の説明が出て、

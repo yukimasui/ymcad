@@ -26,7 +26,7 @@ pub(super) const REDO: Tool = Tool {
     name: "redo",
     title: "やり直し",
     description: "取り消した操作を steps 回やり直す（既定 1）。やり直せる操作が尽きたらそこで止まる（エラーにはしない）。\
-取り消した後に別の操作をすると、やり直しの履歴は消える。",
+作り直された図形の ID は前と同じ。取り消した後に別の操作をすると、やり直しの履歴は消える。",
     schema: || (steps_schema("やり直す回数"), &[]),
     read_only: false,
     destructive: false,
@@ -95,7 +95,7 @@ fn step(s: &mut Server, a: &Args, dir: Direction) -> ToolResult {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{err, ok, server};
+    use super::super::test_support::{all_ids, err, ok, server};
     use super::super::tests::cad_core_add_line;
     use super::*;
     use crate::test_util::TempDir;
@@ -136,6 +136,86 @@ mod tests {
         err(&mut s, "undo", json!({"steps": 0}));
         err(&mut s, "redo", json!({"steps": MAX_HISTORY_STEPS + 1}));
         err(&mut s, "undo", json!({"steps": "1"}));
+    }
+
+    /// 2 回ぶんまとめて取り消し、まとめてやり直す。図面が ID まで元に戻ること。
+    fn undo_and_redo_two_calls(s: &mut Server) {
+        let (ids, bytes) = (all_ids(s), write_to_bytes(&s.doc));
+        let undone = ok(s, "undo", json!({"steps": 2}));
+        assert_eq!(undone["count"], 2, "前提: {undone}");
+        let redone = ok(s, "redo", json!({"steps": 2}));
+        assert_eq!(redone["count"], 2, "{redone}");
+        assert_eq!(all_ids(s), ids, "ID が変わらない");
+        assert_eq!(write_to_bytes(&s.doc), bytes);
+    }
+
+    /// 前の呼び出しが返した図形の ID を後の呼び出しが使っていても、まとめてやり直せて、
+    /// その ID のまま引ける（Issue #92、ADR-0051）。
+    #[test]
+    fn redo_replays_a_move_of_entities_drawn_by_an_earlier_call() {
+        let dir = TempDir::new("history-redo-move");
+        let mut s = server(&dir);
+        let line = json!({"type": "line", "start": [0, 0], "end": [100, 0]});
+        let ids = ok(&mut s, "add_entities", json!({ "entities": [line] }))["ids"].clone();
+        ok(
+            &mut s,
+            "move_entities",
+            json!({"ids": ids.clone(), "delta": [10, 5]}),
+        );
+
+        undo_and_redo_two_calls(&mut s);
+
+        let got = ok(&mut s, "get_entities", json!({ "ids": ids }));
+        let start = &got["entities"][0]["geometry"]["start"];
+        assert_eq!(*start, json!({"x": 10.0, "y": 5.0}), "動かした後の線");
+    }
+
+    /// 描いた図形をコンポーネントに置き換える呼び出し（元の図形を消す）も、まとめてやり直せる。
+    #[test]
+    fn redo_replays_define_component_from_entities_drawn_by_an_earlier_call() {
+        let dir = TempDir::new("history-redo-define");
+        let mut s = server(&dir);
+        let line = json!({"type": "line", "start": [0, 0], "end": [100, 0]});
+        let ids = ok(&mut s, "add_entities", json!({ "entities": [line] }))["ids"].clone();
+        let instance = ok(
+            &mut s,
+            "define_component",
+            json!({"name": "窓", "origin": [0, 0], "from_ids": ids}),
+        )["instance"]
+            .clone();
+
+        undo_and_redo_two_calls(&mut s);
+
+        let got = ok(&mut s, "get_entities", json!({ "ids": [instance] }));
+        assert_eq!(got["entities"][0]["geometry"]["component"], "窓");
+    }
+
+    /// 作ったレイヤに後の呼び出しが描いていても、やり直した図形はそのレイヤに戻る。
+    /// 直す前は、失敗も返さずに `layer` が `null`（存在しないレイヤ）になった。
+    #[test]
+    fn redo_puts_entities_back_on_the_layer_made_by_an_earlier_call() {
+        // 線種つきのレイヤは、別のコマンド（`AddLayerWithLinetype`）が作る。
+        for linetype in ["continuous", "center"] {
+            let dir = TempDir::new("history-redo-layer");
+            let mut s = server(&dir);
+            ok(
+                &mut s,
+                "add_layer",
+                json!({"name": "壁", "color": 1, "linetype": linetype}),
+            );
+            let circle = json!({"type": "circle", "center": [0, 0], "radius": 5});
+            let ids = ok(
+                &mut s,
+                "add_entities",
+                json!({"entities": [circle], "layer": "壁"}),
+            )["ids"]
+                .clone();
+
+            undo_and_redo_two_calls(&mut s);
+
+            let got = ok(&mut s, "get_entities", json!({ "ids": ids }));
+            assert_eq!(got["entities"][0]["layer"], "壁", "線種 {linetype}");
+        }
     }
 
     /// 開き直した図面の履歴は空（前の図面の操作を取り消さない）。
