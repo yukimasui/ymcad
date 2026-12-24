@@ -24,3 +24,9 @@ Cargo.lock.bak
 # 作業報告書の生成物と画像（tools/report/README.md）
 /tools/report/img/
 /tools/report/report*.html
+
+# packaging/linux/build-tarball.sh の出力
+/dist/
+
+# Python の検査・パッケージ用スクリプトのキャッシュ
+__pycache__/

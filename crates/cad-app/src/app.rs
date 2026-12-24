@@ -314,6 +314,11 @@ impl CadApp {
         }
     }
 
+    /// 起動時の失敗をコマンドラインの履歴に出す（`main.rs` が呼ぶ）。
+    pub fn report_error(&mut self, text: &str) {
+        self.session.cmdline.error(text);
+    }
+
     fn apply_settings(&mut self, s: &Settings) {
         self.snap.set_enabled(s.osnap);
         self.drafting.set(drafting::Mode::Ortho, s.ortho);
@@ -944,17 +949,19 @@ impl CadApp {
         ui.ctx().request_repaint();
     }
 
-    /// このフレームの主ボタンの操作を、開いている一覧を閉じるのに使うか。
+    /// このフレームの左右のボタンの操作を、開いている一覧を閉じるのに使うか。
     ///
     /// egui の `Popup` は外側のクリックを下の部品へも通すので、そのままだと一覧を閉じる
-    /// クリックで点が置かれ、選択が外れ、TRIM が線を切る。一覧が開いている間に作図領域を
-    /// 押したら、離すまで（ドラッグも）作図の操作にしない。特定の一覧ではなく、開いている
-    /// ポップアップすべてに効く。
+    /// クリックで点が置かれ、選択が外れ、TRIM が線を切り、右なら実行中のコマンドが終わる。
+    /// 一覧が開いている間に作図領域を押したら、離すまで（ドラッグも）作図の操作にしない。
+    /// 特定の一覧ではなく、開いているポップアップすべてに効く。
     fn press_dismisses_popup(&mut self, response: &egui::Response, ui: &egui::Ui) -> bool {
+        use egui::PointerButton::{Primary, Secondary};
         let (pressed, down) = ui.input(|i| {
+            let p = &i.pointer;
             (
-                i.pointer.button_pressed(egui::PointerButton::Primary),
-                i.pointer.button_down(egui::PointerButton::Primary),
+                p.button_pressed(Primary) || p.button_pressed(Secondary),
+                p.button_down(Primary) || p.button_down(Secondary),
             )
         });
         if pressed && self.popup_was_open && response.contains_pointer() {
