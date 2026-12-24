@@ -4,13 +4,15 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-12-24 14 時ごろ・「使い勝手のいい 2D 専用の Linux 用 CAD」に向けて、まとめて改善を進めている</p>
+<p class="stamp">2026-12-24 15 時ごろ・「使い勝手のいい 2D 専用の Linux 用 CAD」に向けて、まとめて改善を進めている</p>
 <ul>
 <li>作業は <code>claude/busy-cray-qzisgo</code> ブランチに集めている（<code>develop</code> と <code>main</code> には、まだ何も入れていない）</li>
 <li><b>承認をもらって着手したもの</b>: 文字（#10）・寸法（#9）・OFFSET（#122）・ハッチング（#127）・印刷 / PDF（#128）・自動保存（#124）・ポリラインの円弧の区間（#120）</li>
 <li><b>「DXF がうまく表示されないことがある」の調査</b>: いろいろな DXF を集めて、手本の描画と見比べている。原因の 1 つは、角丸や長円の円弧の情報（ふくらみ）を読み込みで捨てていたこと → #120 で直している</li>
 <li><b>触ってみて見つけた不具合</b>: 履歴が増えたりパネルを開いたりするたびに、描いている図が画面の中でずれる（#121）。円が角ばって見える（#120 で一緒に直す）</li>
-<li>いま並行で動いているもの: #92・#93・#105・#116・#118・#120、文字のフォント作り、DXF の見比べ。できた順に、別の担当がレビューしてから取り込む</li>
+<li><b>取り込んだもの</b>: 取り消し → やり直しで後の操作が消える不具合（#92）、コンポーネント名の「ー」が「-」に変わる不具合（#105）</li>
+<li><b>注意: コンポーネントの編集で図面が壊れることがある（#131、直している）。</b>編集に入ったまま、そのコンポーネント自身を INSERT で置いて ENDCOMP すると、保存した図面が開けなくなる。直るまでは、編集中のコンポーネントを自分の中に置かないでほしい</li>
+<li>レビュー中: 入力欄が跳ねる不具合（#93）、ファイルまわり（#118）。作業中: #116・#120・#130・#131、文字のフォント作り、DXF の見比べ</li>
 </ul>
 </section>
 
@@ -46,11 +48,13 @@
 <div class="tablewrap"><table>
 <tr><th>機能</th><th>Issue</th><th>状態</th><th>PR</th><th>メモ</th></tr>
 <tr><td>基本の操作（Ctrl+Z / Ctrl+Y / Delete・途中で 1 手戻る・右クリック）</td><td><a href="https://github.com/yukimasui/ymcad/issues/116">#116</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note"></td></tr>
-<tr><td>Redo で図形が別物になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/92">#92</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note">LINE → MOVE → 取り消し → やり直し で MOVE が消える</td></tr>
-<tr><td>コンポーネント名の「ー」が「-」になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/105">#105</a></td><td><span class="pill run">直し中</span></td><td></td><td class="note">レビューで 1 件見つかり、直している</td></tr>
-<tr><td>下端で打つと入力欄が跳ねる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note"></td></tr>
+<tr><td>Redo で図形が別物になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/92">#92</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">LINE → MOVE → 取り消し → やり直し で MOVE が消えていた。作るコマンドすべてで、やり直しても同じ図形に戻るようにした（ADR-0051）</td></tr>
+<tr><td>コンポーネントの編集で図面が壊れる（不具合・重大）</td><td><a href="https://github.com/yukimasui/ymcad/issues/131">#131</a></td><td><span class="pill run">直し中</span></td><td></td><td class="note">自分を含む定義が作れて、保存すると開けなくなる。編集を取り消しても編集中のまま残る。中身だけが使うレイヤを消せる</td></tr>
+<tr><td>コンポーネント名の「ー」が「-」になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/105">#105</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">打ったとおりの名前を最優先。表記だけ違う名前は、1 つに決まれば呼び出せる</td></tr>
+<tr><td>下端で打つと入力欄が跳ねる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill run">レビュー中</span></td><td></td><td class="note">画面の中央でも <code>S</code> を打つと左へ 660px 飛んでいた。候補の一覧を別の枠に分けて、入力欄は動かないようにした</td></tr>
 <tr><td>ポリラインに円弧の区間・角丸の矩形・DXF のふくらみ</td><td><a href="https://github.com/yukimasui/ymcad/issues/120">#120</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note">トリム・オフセット・ハッチングの土台</td></tr>
-<tr><td>ファイルまわり（引数で開く・ドロップ・最近使ったファイル・設定を覚える）</td><td><a href="https://github.com/yukimasui/ymcad/issues/118">#118</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note">開いたら全体表示（#113）も</td></tr>
+<tr><td>ファイルまわり（引数で開く・ドロップ・最近使ったファイル・設定を覚える）</td><td><a href="https://github.com/yukimasui/ymcad/issues/118">#118</a></td><td><span class="pill run">レビュー中</span></td><td></td><td class="note">開いたら全体表示（#113）も。実行ファイルの名前は <code>cad-app</code> から <code>ymcad</code> に変わる。Wayland で直接動かしているときはドロップが効かない（部品の側が未対応）</td></tr>
+<tr><td>Linux への組み込み（アプリの一覧・アイコン・<code>.ymc</code> のダブルクリック・配布）</td><td><a href="https://github.com/yukimasui/ymcad/issues/130">#130</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note"></td></tr>
 <tr><td>文字</td><td><a href="https://github.com/yukimasui/ymcad/issues/10">#10</a></td><td><span class="pill run">フォントを作成中</span></td><td></td><td class="note">外部のフォントに頼らず、どこでも同じ形で出る線の文字</td></tr>
 <tr><td>寸法</td><td><a href="https://github.com/yukimasui/ymcad/issues/9">#9</a></td><td><span class="pill wait">文字のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>画面の使い方（図がずれない・右のパネルを 1 列に・レイヤの切り替えをリボンに）</td><td><a href="https://github.com/yukimasui/ymcad/issues/121">#121</a></td><td><span class="pill wait">次</span></td><td></td><td class="note"></td></tr>
@@ -134,6 +138,8 @@
 <tr><td class="num">46</td><td><span class="area">DXF 読み込み</span><br><span class="sub">#111</span></td><td>縦横別倍率の展開は図面全体で <b>100 万図形</b>で打ち切り、<b>図面の図形に先に回す</b>（定義を先にすると定義が使い切って図面が 0 になった）。打ち切りの警告にブロック名は出さない（100 万図形を超える異常なファイルでしか起きないため見送り）</td><td>図面と定義で別々に上限 / ブロック名を出す</td></tr>
 <tr><td class="num">47</td><td><span class="area">DXF 読み込み</span><br><span class="sub">#111</span></td><td>BYBLOCK 色は BYLAYER に寄せて警告、レイヤ 0 の中身は INSERT のレイヤを継がない（どちらもエンティティモデルの変更になるため）</td><td><code>ColorSpec::ByBlock</code> を足す（事前確認が要る）</td></tr>
 <tr><td class="num">48</td><td><span class="area">DXF 読み込み</span><br><span class="sub">#111</span></td><td>DXF を開くと最後に「注意」の行で、上書き保存すると警告の内容が元のファイルにも反映されること・.ymc での保存（Ctrl+Shift+S）を勧める（操作レビュアーの指摘）</td><td>出さない（修正前のアプリ。MCP は前から出していた）</td></tr>
+<tr><td class="num">49</td><td><span class="area">コンポーネント名</span><br><span class="sub">#105</span></td><td>打った名前がそのまま無いときは、表記だけ違う名前（全角・半角、大文字・小文字、「ー」と「-」）を探し、1 つに決まれば使う。2 つ以上あれば選ばずに一覧を出して聞く。<b>読み替えたことは履歴に出さない</b></td><td>読み替えたら「「ドア」を使いました」と 1 行出す</td></tr>
+<tr><td class="num">50</td><td><span class="area">コンポーネント名</span><br><span class="sub">#105</span></td><td><code>door</code> があるときに <code>Door</code> を新しく作ると、断りなく別の定義になる（名前は打ったとおりに扱うため）</td><td>似た名前があると知らせる / 同じものとして断る</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
