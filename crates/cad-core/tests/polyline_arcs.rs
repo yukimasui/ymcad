@@ -64,11 +64,6 @@ fn contents(doc: &Document) -> Vec<(EntityId, Entity)> {
         .collect()
 }
 
-/// 図形だけの写し。複写や分解の Redo は図形を新しい ID で作り直すので、ID は比べない。
-fn shapes(doc: &Document) -> Vec<Entity> {
-    contents(doc).into_iter().map(|(_, e)| e).collect()
-}
-
 /// 円弧の区間の中点の一覧。
 fn arc_middles(geom: &Geometry) -> Vec<Point2> {
     let Geometry::Polyline(poly) = geom else {
@@ -91,7 +86,7 @@ fn assert_points(actual: &[Point2], expected: &[Point2], what: &str) {
 
 // ---- 編集と Undo / Redo --------------------------------------------------------
 
-/// どの編集でも弧が正しい側へふくらみ、Undo で 1 ビットも違わずに戻り、Redo で同じ結果になる。
+/// どの編集でも弧が正しい側へふくらみ、Undo で 1 ビットも違わずに戻り、Redo で同じ結果になる（ID も）。
 #[test]
 fn every_edit_moves_the_arcs_and_undoes_exactly() {
     let axis = Line::new(p(20.0, 0.0), p(20.0, 1.0));
@@ -171,14 +166,14 @@ fn every_edit_moves_the_arcs_and_undoes_exactly() {
         let before = contents(&doc);
         doc.apply(build(vec![before[0].0]))
             .unwrap_or_else(|e| panic!("{what}: {e}"));
-        let after = shapes(&doc);
-        let last = after.last().expect("あるはず");
+        let after = contents(&doc);
+        let (_, last) = after.last().expect("あるはず");
         assert_points(&arc_middles(&last.geom), &middles, what);
 
         doc.undo().expect("戻せるはず");
         assert_eq!(contents(&doc), before, "{what}: Undo");
         doc.redo().expect("やり直せるはず");
-        assert_eq!(shapes(&doc), after, "{what}: Redo");
+        assert_eq!(contents(&doc), after, "{what}: Redo");
     }
 }
 
@@ -195,10 +190,10 @@ fn exploding_and_deleting_undo_exactly() {
             doc.apply(Box::new(DeleteEntities::new("T", targets)))
         }
         .expect("できるはず");
-        let after = shapes(&doc);
+        let after = contents(&doc);
         let arcs = after
             .iter()
-            .filter(|e| matches!(e.geom, Geometry::Arc(_)))
+            .filter(|(_, e)| matches!(e.geom, Geometry::Arc(_)))
             .count();
         let expected = if explode { (4, 2) } else { (0, 0) };
         assert_eq!((after.len(), arcs), expected);
@@ -206,7 +201,7 @@ fn exploding_and_deleting_undo_exactly() {
         doc.undo().expect("戻せるはず");
         assert_eq!(contents(&doc), before);
         doc.redo().expect("やり直せるはず");
-        assert_eq!(shapes(&doc), after);
+        assert_eq!(contents(&doc), after);
     }
 }
 

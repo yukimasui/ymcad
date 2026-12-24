@@ -605,7 +605,7 @@ pub(super) mod tests {
     fn polyline_arcs_are_drawn_read_and_modified() {
         let dir = TempDir::new("draw-bulge");
         let mut s = server(&dir);
-        let r = ok(
+        let r = mutate(
             &mut s,
             "add_entities",
             json!({"entities": [

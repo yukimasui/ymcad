@@ -989,7 +989,7 @@ mod tests {
 
     use cad_core::command::{DefineComponent, InsertInstance};
     use cad_core::component::Placement;
-    use cad_core::geom::{Line, Point2};
+    use cad_core::geom::{Line, Point2, PolyVertex};
     use cad_core::{Document, Entity, LayerId};
 
     /// 描画を捨てずに拾える `Painter` と、その内容を取り出すための文脈。
@@ -1111,6 +1111,81 @@ mod tests {
         );
 
         assert!(finish_and_count(&ctx) > 0);
+    }
+
+    /// `geom` を実線で描いて、積まれた図形を返す。
+    fn drawn_shapes(geom: &Geometry) -> Vec<egui::Shape> {
+        let (ctx, painter) = painter_for_test();
+        draw_geometry(
+            &painter,
+            &test_viewport(),
+            Document::new().definitions(),
+            geom,
+            egui::Stroke::new(1.0, egui::Color32::WHITE),
+            LineType::Continuous,
+        );
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .map(|clipped| clipped.shape)
+            .collect()
+    }
+
+    /// 円弧の区間があるポリラインは、弧に沿った切れ目の無い 1 本の線になる。
+    ///
+    /// 右は半円、左（閉じる区間）は内側へくぼんだ浅い弧。弦で描く・閉じる区間を忘れると落ちる。
+    #[test]
+    fn a_polyline_with_arcs_is_one_line_along_the_arcs() {
+        let vp = test_viewport();
+        let closed_shape = Polyline::with_bulges(
+            vec![
+                PolyVertex::new(Point2::new(-100.0, -50.0), 0.0),
+                PolyVertex::new(Point2::new(100.0, -50.0), 1.0),
+                PolyVertex::new(Point2::new(100.0, 50.0), 0.0),
+                PolyVertex::new(Point2::new(-100.0, 50.0), -0.4),
+            ],
+            true,
+        );
+        for shape in [closed_shape.clone(), closed_shape.with_closed(false)] {
+            let shapes = drawn_shapes(&Geometry::Polyline(shape.clone()));
+            let [egui::Shape::Path(path)] = shapes.as_slice() else {
+                panic!("1 本の線で描くはず: {shapes:?}")
+            };
+            assert_eq!(path.closed, shape.closed, "始点と終点がつながっているか");
+            let mut points: Vec<Point2> =
+                path.points.iter().map(|p| vp.screen_to_model(*p)).collect();
+            if path.closed {
+                points.push(points[0]);
+            }
+            let mut length = 0.0;
+            for pair in points.windows(2) {
+                let off = shape.dist_to(pair[0].lerp(pair[1], 0.5));
+                assert!(off < 0.11, "{pair:?} が形から {off} 離れている");
+                length += pair[0].dist(pair[1]);
+            }
+            let expected = shape.length();
+            assert!(
+                (length - expected).abs() < expected / 100.0,
+                "描いた長さ {length}、形の長さ {expected}"
+            );
+        }
+    }
+
+    /// 直線だけのポリラインは 1 辺ずつの線分のまま。水平・垂直な辺を egui が画素へ寄せるので、
+    /// はっきりした線で見える（1 本の線にまとめると寄せられず、にじむ）。
+    #[test]
+    fn a_straight_polyline_is_drawn_edge_by_edge() {
+        let rectangle = Polyline::rectangle(Point2::new(-100.0, -50.0), Point2::new(100.0, 50.0));
+        let shapes = drawn_shapes(&Geometry::Polyline(rectangle));
+        assert_eq!(shapes.len(), 4, "{shapes:?}");
+        assert!(
+            shapes
+                .iter()
+                .all(|s| matches!(s, egui::Shape::LineSegment { .. })),
+            "{shapes:?}"
+        );
     }
 
     /// **ラバーバンドにインスタンスが含まれていても描かれること。**

@@ -1187,6 +1187,31 @@ mod tests {
         assert!(top <= 0.0 && bottom >= 100.0, "端まで届いていない: {d}");
     }
 
+    /// 平らな弧の途中だけが画像の下へはみ出す形。ほかが全部見えていても、閉じる印は付けない
+    /// （付けると、はみ出した所をまっすぐ結ぶ線が画像の中に出る）。
+    #[test]
+    fn a_polyline_cut_inside_a_flat_arc_is_not_closed() {
+        // 1 単位 400 px。長さ 3600 px の弦は下端から 5 px 上にあり、弧はそこから 15 px 下がる。
+        let fit = Fit::new(region(0.0, 0.0, 10.0, 10.0), 4000, 4000).unwrap();
+        let p = polyline(
+            &[(0.5, 0.0125, 0.0082), (9.5, 0.0125, 0.0), (5.0, 9.0, 0.0)],
+            true,
+        );
+        let d = path_of(&p, &fit);
+        assert!(!d.contains('A') && !d.contains('Z'), "{d}");
+        assert_eq!(d.matches('M').count(), 2, "弧の途中で 1 回だけ切れる: {d}");
+        for g in read_path(&d) {
+            let Geometry::Line(l) = g else {
+                panic!("{g:?}")
+            };
+            for t in [0.0, 0.5, 1.0] {
+                let q = l.point_at(t);
+                let off = fit.len_to_px(p.dist_to(fit.to_model(Px { x: q.x, y: q.y })));
+                assert!(off < 0.12, "{off} px 外れた所に書いた: {d}");
+            }
+        }
+    }
+
     /// 弧の囲む範囲だけが見えていて、弧そのものは見えないときは、書かず、「描いた」にも数えない。
     #[test]
     fn polyline_arcs_around_the_view_are_not_counted() {
