@@ -147,13 +147,17 @@ fn single_layer(contents: &[Entity]) -> Option<cad_core::LayerId> {
 /// **`DefinitionId` を作る側と使う側が同じ手に入っているので、名前で橋渡しする。**
 ///
 /// 「定義表の最後の 1 件」を使う手もあるが、Redo では `DefineComponent` が
-/// `restore_definition` で元の ID に戻すため「最後」であることが自明でなくなる。
+/// 定義を元の ID に戻すため「最後」であることが自明でなくなる。
 /// 名前は一意で安定なので、そちらで引く。
+///
+/// 引くのは初回だけ。以後は同じ [`InsertInstance`] を使い回す（作り直すとインスタンスの ID が
+/// 変わり、それを指す後のコマンドがやり直せなくなる。ADR-0051）。
 #[derive(Debug)]
 struct InsertNewlyDefined {
     def_name: String,
     origin: Point2,
     layer: cad_core::LayerId,
+    /// 初回に作る。取り消しても捨てない。
     inner: Option<InsertInstance>,
 }
 
@@ -170,21 +174,26 @@ impl InsertNewlyDefined {
 
 impl cad_core::Command for InsertNewlyDefined {
     fn execute(&mut self, ctx: &mut cad_core::EditCtx<'_>) -> cad_core::Result<()> {
-        let Some(def) = ctx.definitions().by_name(&self.def_name) else {
-            return Err(cad_core::CadError::DefinitionNotFound);
+        let inner = match &mut self.inner {
+            Some(inner) => inner,
+            None => {
+                let def = ctx
+                    .definitions()
+                    .by_name(&self.def_name)
+                    .ok_or(cad_core::CadError::DefinitionNotFound)?;
+                let at = Placement::at(self.origin);
+                self.inner
+                    .insert(InsertInstance::new("COMPONENT", def, at, self.layer))
+            }
         };
-        let mut cmd = InsertInstance::new("COMPONENT", def, Placement::at(self.origin), self.layer);
-        cmd.execute(ctx)?;
-        self.inner = Some(cmd);
-        Ok(())
+        inner.execute(ctx)
     }
 
     fn undo(&mut self, ctx: &mut cad_core::EditCtx<'_>) -> cad_core::Result<()> {
-        if let Some(cmd) = &mut self.inner {
-            cmd.undo(ctx)?;
+        match &mut self.inner {
+            Some(inner) => inner.undo(ctx),
+            None => Ok(()),
         }
-        self.inner = None;
-        Ok(())
     }
 
     fn name(&self) -> &'static str {
