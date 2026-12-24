@@ -26,7 +26,7 @@ use cad_core::component::{Binding, ParamDecl, Slot};
 use cad_core::expr::{parse, ParamType, Value};
 use cad_core::geom::{Aabb, Circle, Line, Point2, Polyline, Vec2, Xline};
 use cad_core::native::read::read_with_warnings;
-use cad_core::native::write::write_to_bytes;
+use cad_core::native::write::{write_to_bytes, write_to_file};
 use cad_core::{
     dxf, AciColor, CadError, Command, Definition, DefinitionId, Document, Entity, EntityId,
     Geometry, Group, GroupId, Layer, LayerId, Placement,
@@ -883,6 +883,7 @@ fn any_mix_of_edits_undo_and_redo_restores_the_same_ids() {
     let mut applied: BTreeMap<&str, usize> = BTreeMap::new();
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
     let mut lengths = 0;
+    let file = std::env::temp_dir().join(format!("ymcad_walk_{}.ymc", std::process::id()));
     for seed in 0..SEEDS {
         let mut walk = Walk::new(seed);
         for step in 0..STEPS {
@@ -900,6 +901,8 @@ fn any_mix_of_edits_undo_and_redo_restores_the_same_ids() {
         while walk.at + 1 < walk.history.len() {
             walk.redo();
         }
+        // 成り立っている図面の保存は、書く前の検査に断られない。
+        write_to_file(&walk.doc, &file).unwrap_or_else(|e| panic!("種 {seed}: {e}"));
         let r12 = dxf::write::write_to_string(&walk.doc).text;
         let opened = dxf::read::read_from_str(&r12);
         assert!(opened.is_ok(), "種 {seed} の DXF が開けない: {opened:?}");
@@ -907,6 +910,7 @@ fn any_mix_of_edits_undo_and_redo_restores_the_same_ids() {
             *refused.entry(reason).or_default() += count;
         }
     }
+    std::fs::remove_file(&file).expect("書いたファイル");
     // どの種類も実際に使われていること（材料が足りずに一度も出ていなければ、何も確かめていない）。
     println!("適用できた回数: {applied:?} / 履歴の長さの合計: {lengths}");
     println!("断られた回数: {refused:?}");

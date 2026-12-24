@@ -1501,7 +1501,7 @@ mod panel_during_command {
     }
 
     /// 拾わないこと: コンポーネントの編集中にパネルで中身のレイヤを変えても、
-    /// 削除なら ENDCOMP が分かる案内で断り（編集は続く）、ロック・非表示なら書き戻せる。
+    /// 削除は断られ（中身が使っているため。ADR-0067）、どれも ENDCOMP で書き戻せる。
     #[test]
     fn component_edit_needs_no_extra_handling() {
         use cad_core::command::{DefineComponent, InsertInstance};
@@ -1545,32 +1545,19 @@ mod panel_during_command {
             assert!(h.state().session.editing().is_some(), "前提: 編集中");
 
             external(&mut h, op_cmd(op, l1));
+            if matches!(op, Op::Delete) {
+                assert_eq!(
+                    errors(&h),
+                    ["レイヤの削除: レイヤ「L1」はコンポーネント「窓」の中身が使っているので削除できません"]
+                );
+                assert!(h.state().doc.layers().get(l1).is_some(), "レイヤは残る");
+            }
             type_text(&mut h, "BC");
             press(&mut h, egui::Key::Enter);
-            match op {
-                Op::Delete => {
-                    assert!(h.state().session.editing().is_some(), "編集は続く");
-                    assert!(
-                        errors(&h)
-                            .iter()
-                            .any(|e| e.contains("中身がすべて消されています")),
-                        "{:?}",
-                        errors(&h)
-                    );
-                }
-                Op::Lock | Op::Hide => {
-                    assert!(h.state().session.editing().is_none(), "{op:?}: 書き戻せる");
-                    assert_eq!(
-                        h.state()
-                            .doc
-                            .definitions()
-                            .get(def)
-                            .map(|d| d.entities.len()),
-                        Some(1),
-                        "{op:?}: 中身は残る"
-                    );
-                }
-            }
+            assert!(h.state().session.editing().is_none(), "{op:?}: 書き戻せる");
+            let layers = h.state().doc.definitions().get(def);
+            let layers = layers.map(|d| d.entities.iter().map(|e| e.layer).collect::<Vec<_>>());
+            assert_eq!(layers, Some(vec![l1]), "{op:?}: 中身は L1 のまま");
         }
     }
 

@@ -154,6 +154,23 @@ fn endcomp_refuses_a_copy_of_the_component_and_the_edit_goes_on() {
     assert!(reopens(&h));
 }
 
+/// 中身をすべて消したままでは編集を終えられず、編集は続く。
+#[test]
+fn endcomp_refuses_an_edit_with_nothing_left() {
+    let (mut h, frame) = drawing_with_frames(false);
+    enter_edit(&mut h, ON_FRAME);
+    select_at(&mut h, ON_FRAME);
+    run(&mut h, "ERASE");
+    run(&mut h, "ENDCOMP");
+    assert_eq!(
+        errors(&h),
+        ["中身がすべて消されています。1 つ以上残してください"]
+    );
+    assert!(h.state().session.editing().is_some(), "編集は続く");
+    let def = h.state().doc.definitions().get(frame);
+    assert_eq!(def.map(|d| d.entities.len()), Some(1), "定義はそのまま");
+}
+
 /// `label` のボタンの `nth` 個目。押せるかと、中心の位置。
 fn button(h: &Harness<'_, CadApp>, label: &str, nth: usize) -> (bool, egui::Pos2) {
     let mut buttons = h.query_all_by_role_and_label(Role::Button, label);
