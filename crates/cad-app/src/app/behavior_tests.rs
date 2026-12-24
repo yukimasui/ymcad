@@ -81,7 +81,7 @@ fn press(h: &mut Harness<'_, CadApp>, k: egui::Key) {
     settle(h);
 }
 
-fn preedit(text: &str) -> egui::Event {
+pub(super) fn preedit(text: &str) -> egui::Event {
     egui::Event::Ime(egui::ImeEvent::Preedit {
         text: text.to_owned(),
         active_range_chars: None,

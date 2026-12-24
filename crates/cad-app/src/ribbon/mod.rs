@@ -51,9 +51,14 @@ const PAGE_FRACTION: f32 = 0.75;
 /// スクロール領域の ID。
 const SCROLL_ID: &str = "ribbon_scroll";
 
-/// 最近使ったファイルを開くボタンの幅 [px] と、一覧の 1 行に出す最大の文字数。
+/// 最近使ったファイルを開くボタンの幅 [px]。
 const RECENT_BUTTON_WIDTH: f32 = 18.0;
-const RECENT_MAX_CHARS: usize = 60;
+/// 一覧の文字の最大の幅 [px] と、画面の幅から残す余白 [px]（狭い画面でも末尾が外へ出ないように）。
+const RECENT_MAX_WIDTH: f32 = 460.0;
+const RECENT_SCREEN_MARGIN: f32 = 60.0;
+/// ファイル名と置き場所の文字の大きさ [pt]。
+const RECENT_NAME_SIZE: f32 = 15.0;
+const RECENT_FOLDER_SIZE: f32 = 11.0;
 /// 「開く」の横の ▾ の名前（ツールチップと読み上げ）。
 pub const RECENT_LABEL: &str = "最近使ったファイル";
 
@@ -421,7 +426,8 @@ fn show_recent_button(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> 
         for path in recent {
             let button =
                 egui::Button::new(recent_entry(ui, path)).wrap_mode(egui::TextWrapMode::Extend);
-            if ui.add(button).clicked() {
+            let full = path.display().to_string();
+            if ui.add(button).on_hover_text(full).clicked() {
                 picked = Some(path.clone());
             }
         }
@@ -433,39 +439,62 @@ fn show_recent_button(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> 
     picked
 }
 
-/// 一覧の 1 件: ファイル名を大きく、置き場所を小さく。
+/// 一覧の 1 件: ファイル名を大きく、置き場所を小さく。収まらなければ省略する。
+///
+/// 名前は拡張子を残して真ん中を、置き場所は前を省く（パスは後ろのほうが手がかりになる）。
 fn recent_entry(ui: &egui::Ui, path: &Path) -> egui::text::LayoutJob {
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    let folder = path.parent().map(Path::as_os_str).unwrap_or_default();
-    let mut job = egui::text::LayoutJob::default();
-    let mut append = |text: String, size: f32, color: egui::Color32| {
-        let format = egui::TextFormat::simple(egui::FontId::proportional(size), color);
-        job.append(&text, 0.0, format);
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let folder = path.parent().map(Path::to_string_lossy).unwrap_or_default();
+    let screen = ui.ctx().content_rect().width();
+    let width = (screen - RECENT_SCREEN_MARGIN).min(RECENT_MAX_WIDTH);
+    let measure = |text: &str, size: f32| {
+        let font = egui::FontId::proportional(size);
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
     };
-    append(
-        keep_end(&name.to_string_lossy(), RECENT_MAX_CHARS),
-        15.0,
-        ui.visuals().strong_text_color(),
-    );
-    append(
-        format!(
-            "\n{}",
-            keep_end(&folder.to_string_lossy(), RECENT_MAX_CHARS)
-        ),
-        11.0,
-        ui.visuals().weak_text_color(),
-    );
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (&*name, ""),
+    };
+    let name = elide(stem, extension, true, |t| {
+        measure(t, RECENT_NAME_SIZE) <= width
+    });
+    let folder = elide(&folder, "", false, |t| {
+        measure(t, RECENT_FOLDER_SIZE) <= width
+    });
+    let mut job = egui::text::LayoutJob::default();
+    let mut append = |text: &str, size: f32, color: egui::Color32| {
+        let format = egui::TextFormat::simple(egui::FontId::proportional(size), color);
+        job.append(text, 0.0, format);
+    };
+    append(&name, RECENT_NAME_SIZE, ui.visuals().strong_text_color());
+    append("\n", RECENT_FOLDER_SIZE, ui.visuals().weak_text_color());
+    append(&folder, RECENT_FOLDER_SIZE, ui.visuals().weak_text_color());
     job
 }
 
-/// `max` 文字を超えたら、先頭を「…」にして末尾を残す（パスは後ろのほうが手がかりになる）。
-fn keep_end(text: &str, max: usize) -> String {
-    let count = text.chars().count();
-    if count <= max {
-        return text.to_owned();
+/// `text` + `suffix` が収まらなければ、`text` の中を「…」にして収める。
+///
+/// `keep_head` なら真ん中を省き（前後を残す）、そうでなければ前を省く。
+fn elide(text: &str, suffix: &str, keep_head: bool, fits: impl Fn(&str) -> bool) -> String {
+    let full = format!("{text}{suffix}");
+    if fits(&full) {
+        return full;
     }
-    let tail: String = text.chars().skip(count + 1 - max).collect();
-    format!("…{tail}")
+    let chars: Vec<char> = text.chars().collect();
+    let candidate = |kept: usize| {
+        let head = if keep_head { kept.div_ceil(2) } else { 0 };
+        let head_text: String = chars[..head].iter().collect();
+        let tail: String = chars[chars.len() - (kept - head)..].iter().collect();
+        format!("{head_text}…{tail}{suffix}")
+    };
+    let kept = (0..chars.len()).rev().find(|&k| fits(&candidate(k)));
+    candidate(kept.unwrap_or(0))
 }
 
 /// ボタンの場所を取る。クリックだけを受け、フォーカスは取らない（`Sense::CLICK`）。
@@ -626,6 +655,15 @@ mod tests {
 
     /// ツールの `name()` がコマンド表の正式名と一致すること。
     /// 一致しないと、実行中のボタンの強調（`Session::active_command` との比較）が外れる。
+    /// 収まらない名前は真ん中を省いて拡張子を残し、置き場所は前を省く。
+    #[test]
+    fn long_names_are_elided_in_the_middle_and_folders_at_the_front() {
+        let fits = |t: &str| t.chars().count() <= 9;
+        assert_eq!(elide("short", ".ymc", true, fits), "short.ymc");
+        assert_eq!(elide("abcdefghij", ".ymc", true, fits), "ab…ij.ymc");
+        assert_eq!(elide("/a/b/c/d/e/f", "", false, fits), "…/c/d/e/f");
+    }
+
     #[test]
     fn tool_names_match_the_command_table() {
         for spec in COMMANDS {

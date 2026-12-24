@@ -58,7 +58,13 @@ pub fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
 /// ディレクトリ・一時ファイルの作成、書き込み、置き換えの失敗。
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static SEQ: AtomicU32 = AtomicU32::new(0);
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // リンクなら指す先へ。先をたどれないリンクには書かない（リンクを壊さない）。
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let target = if is_link {
+        std::fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     };

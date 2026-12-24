@@ -244,9 +244,7 @@ fn dropping_two_files_opens_the_first_and_says_so() {
     assert_eq!(h.state().doc.path(), Some(a.as_path()));
     let infos = lines_of(&h, LineKind::Info);
     assert!(
-        infos
-            .iter()
-            .any(|l| l.contains("2 個のうち、1 つ目の「a.ymc」だけ")),
+        infos.iter().any(|l| l.contains("2 個のうち「a.ymc」だけ")),
         "{infos:?}"
     );
 }
@@ -361,6 +359,13 @@ fn app_with_settings(path: &Path) -> egui_kittest::Harness<'static, CadApp> {
 }
 
 /// テストの置き場所なしのアプリは、設定にも最近使ったファイルにも置き場所を持たない。
+#[test]
+fn a_test_app_has_no_places_for_user_files() {
+    let h = app();
+    assert!(!h.state().settings_store.has_place());
+    assert!(!h.state().recent.has_place());
+}
+
 /// 画面で変えた設定は 1 秒ほどで書かれ、次の起動で同じ状態になる。
 #[test]
 fn settings_survive_a_restart() {
@@ -414,4 +419,298 @@ fn a_broken_settings_file_still_starts_and_says_so_once() {
         1,
         "{notes:?}"
     );
+}
+
+// ---- PR のレビューの指摘（#118） ---------------------------------------------
+
+/// 線分 1 本を引いて、LINE を実行したままにはしない図面を作る。
+fn drawing_with_a_line() -> egui_kittest::Harness<'static, CadApp> {
+    let mut h = app();
+    draw_a_line(&mut h);
+    h
+}
+
+/// 一覧が開いたまま作図領域を押すと閉じるだけ。点も置かず、選択も TRIM の対象も変えない。
+/// ドラッグしても矩形選択にならない。
+#[test]
+fn a_click_that_closes_the_recent_menu_does_not_reach_the_canvas() {
+    let blank = egui::pos2(900.0, 250.0);
+
+    // LINE の実行中: 始点が置かれない。
+    let mut h = drawing_with_a_line();
+    super::type_text(&mut h, "L");
+    press(&mut h, egui::Key::Enter);
+    open_recent_menu(&mut h);
+    super::click(&mut h, blank);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "閉じる");
+    assert_eq!(h.state().session.last_point(), None, "点は置かれない");
+    super::click(&mut h, blank);
+    assert!(h.state().session.last_point().is_some(), "次は効く");
+
+    // 選択: 外れない。ドラッグしても矩形選択にならない。
+    let mut h = drawing_with_a_line();
+    let on_line = on_first_line(&h, 0.5);
+    super::click(&mut h, on_line);
+    assert_eq!(h.state().session.selection.len(), 1, "前提: 選んでいる");
+    open_recent_menu(&mut h);
+    super::click(&mut h, blank);
+    assert_eq!(h.state().session.selection.len(), 1);
+    h.get_by_label(crate::ribbon::RECENT_LABEL).click();
+    super::settle(&mut h);
+    drag(&mut h, egui::pos2(950.0, 200.0), egui::pos2(300.0, 500.0));
+    assert!(h.state().rect_drag.is_none());
+    assert_eq!(h.state().session.selection.len(), 1);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "ドラッグでも閉じる");
+
+    // TRIM の実行中: 切れない（切り取り境界が要るので、2 本目を交差させる）。
+    let mut h = drawing_with_a_line();
+    super::type_text(&mut h, "L");
+    press(&mut h, egui::Key::Enter);
+    super::click(&mut h, egui::pos2(800.0, 250.0));
+    super::click(&mut h, egui::pos2(500.0, 500.0));
+    press(&mut h, egui::Key::Escape);
+    super::type_text(&mut h, "TR");
+    press(&mut h, egui::Key::Enter);
+    assert!(h.state().session.has_active_tool(), "前提: TRIM 実行中");
+    let before: Vec<_> = lines(&h).iter().map(|l| (l.a, l.b)).collect();
+    open_recent_menu(&mut h);
+    let target = on_first_line(&h, 0.2);
+    super::click(&mut h, target);
+    let after: Vec<_> = lines(&h).iter().map(|l| (l.a, l.b)).collect();
+    assert_eq!(before, after, "切れない");
+    let target = on_first_line(&h, 0.2);
+    super::click(&mut h, target);
+    let cut: Vec<_> = lines(&h).iter().map(|l| (l.a, l.b)).collect();
+    assert_ne!(before, cut, "前提: この位置のクリックは切る");
+}
+
+/// 1 本目の線の上の、始点から `t` の割合の画面上の位置（作図領域は伸び縮みするので今の値で）。
+fn on_first_line(h: &egui_kittest::Harness<'_, CadApp>, t: f64) -> egui::Pos2 {
+    let l = lines(h)[0];
+    let p = cad_core::geom::Point2::new(l.a.x + (l.b.x - l.a.x) * t, l.a.y + (l.b.y - l.a.y) * t);
+    h.state().viewport.model_to_screen(p)
+}
+
+fn drag(h: &mut egui_kittest::Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    super::hover(h, from);
+    super::frame(h, [button(from, true)]);
+    super::frame(h, [egui::Event::PointerMoved(to)]);
+    super::frame(h, [button(to, false)]);
+    super::settle(h);
+}
+
+/// 起動時の最大化は最初のフレームの後に頼み、効くまで覚えた値を上書きしない。
+#[test]
+fn maximize_is_requested_after_the_first_frame_and_not_overwritten_before_it_works() {
+    let dir = TempDir::new("maximize");
+    let path = dir.join("settings.conf");
+    std::fs::write(&path, "window_maximized = on\nwindow_width = 900\n").expect("書ける");
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(super::SCREEN)
+        .build_eframe(|_cc| CadApp::new(None));
+    h.state_mut()
+        .use_storage(crate::app::Storage::open(crate::storage::Places {
+            settings: Some(path.clone()),
+            recent: None,
+        }));
+    let mut asked = 0;
+    for _ in 0..6 {
+        h.step();
+        asked += h.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .filter(|c| **c == egui::ViewportCommand::Maximized(true))
+            .count();
+    }
+    assert_eq!(asked, 1);
+    // まだ最大化されていない（テストにはウィンドウが無い）。覚えた値のまま。
+    assert!(h.state().window.maximized);
+    assert!(cad_core::geom::tolerance::eq_len(
+        f64::from(h.state().window.size.x),
+        900.0
+    ));
+    let text = std::fs::read_to_string(&path).expect("読める");
+    assert!(text.contains("window_maximized = on"), "{text}");
+}
+
+/// 開いた案内（警告が何行も出る）で作図領域が縮んでも、縦長の図面が全部見える。
+#[test]
+fn a_tall_drawing_stays_fitted_when_the_history_grows() {
+    let dir = TempDir::new("fit_tall");
+    let path = dir.join("tall.dxf");
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    text.push_str("0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n5000\n");
+    for kind in [
+        "TEXT",
+        "MTEXT",
+        "DIMENSION",
+        "HATCH",
+        "ELLIPSE",
+        "SPLINE",
+        "POINT",
+        "SOLID",
+        "TRACE",
+        "3DFACE",
+        "ATTDEF",
+        "LEADER",
+        "MLINE",
+        "RAY",
+        "VIEWPORT",
+    ] {
+        text.push_str(&format!("0\n{kind}\n8\n0\n"));
+    }
+    text.push_str("0\nENDSEC\n0\nEOF\n");
+    std::fs::write(&path, text).expect("書ける");
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(640.0, 480.0))
+        .build_eframe(|_cc| CadApp::new(None));
+    h.run_steps(super::SETTLE);
+    let before = h.state().viewport.rect().height();
+    open(&mut h, &path);
+    h.run_steps(8);
+    assert!(
+        h.state().viewport.rect().height() < before,
+        "前提: 作図領域が縮んだ"
+    );
+    assert_fitted(&h);
+    assert!(h.state().fit_after_open.is_none(), "1 秒ほどで終わる");
+}
+
+/// 全体表示の最中に利用者が操作したら、合わせ直さない。
+#[test]
+fn user_input_ends_the_fitting() {
+    let dir = TempDir::new("fit_end");
+    let path = dir.join("a.ymc");
+    write_drawing(&path, 2);
+    let mut h = app();
+    h.state_mut().open_path(&path);
+    h.step();
+    assert!(h.state().fit_after_open.is_some(), "前提");
+    super::frame(&mut h, super::key(egui::Key::F8));
+    assert!(h.state().fit_after_open.is_none());
+}
+
+/// 未保存確認の「保存する」の結果（DXF の警告を含む）は、続きの操作の後も履歴に残る。
+#[test]
+fn the_save_result_is_kept_when_another_file_follows() {
+    let dir = TempDir::new("save_note");
+    let good = dir.join("good.ymc");
+    write_drawing(&good, 2);
+    for next in [Some(good), Some(dir.join("nai.ymc")), None] {
+        let mine = dir.join("mine.dxf");
+        let mut h = drawing_with_a_line();
+        super::type_text(&mut h, "XL");
+        press(&mut h, egui::Key::Enter);
+        super::click(&mut h, egui::pos2(300.0, 300.0));
+        super::click(&mut h, egui::pos2(400.0, 300.0));
+        press(&mut h, egui::Key::Escape);
+        h.state_mut().doc.mark_saved(Some(mine.clone()));
+        draw_more(&mut h);
+        match &next {
+            Some(path) => open(&mut h, path),
+            None => super::file_dialog::ctrl(&mut h, egui::Key::N),
+        }
+        press(&mut h, egui::Key::Enter);
+        let infos = lines_of(&h, LineKind::Info);
+        assert!(
+            infos
+                .iter()
+                .any(|l| l.contains("保存しました") && l.contains("警告")),
+            "{next:?}: {infos:?}"
+        );
+    }
+}
+
+/// 日本語の変換中は、開く・新規を断る（▾・ドロップ・ショートカット）。
+#[test]
+fn opening_is_refused_while_composing() {
+    let dir = TempDir::new("composing");
+    let path = dir.join("a.ymc");
+    write_drawing(&path, 2);
+    let mut h = app();
+    super::hover(&mut h, super::P1);
+    super::frame(&mut h, [super::preedit("にほ")]);
+    super::settle(&mut h);
+    assert!(h.state().session.cmdline.is_composing(), "前提: 変換中");
+
+    drop_files(&mut h, &[&path]);
+    open(&mut h, &path);
+    super::file_dialog::ctrl(&mut h, egui::Key::N);
+    super::file_dialog::ctrl(&mut h, egui::Key::O);
+    assert_eq!(h.state().doc.path(), None);
+    assert!(!h.state().files.is_modal(), "ダイアログを開かない");
+    assert!(h.state().session.cmdline.is_composing(), "変換は続けられる");
+    assert_eq!(
+        lines_of(&h, LineKind::Error)
+            .iter()
+            .filter(|l| l.contains("変換中です"))
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn paths_with_dot_dot_are_recorded_once() {
+    let dir = TempDir::new("dotdot");
+    std::fs::create_dir(dir.join("sub")).expect("作れる");
+    let path = dir.join("a.ymc");
+    write_drawing(&path, 1);
+    let mut h = app();
+    open(&mut h, &path);
+    open(&mut h, &dir.join("sub/../a.ymc"));
+    let real = std::fs::canonicalize(dir.path())
+        .expect("ある")
+        .join("a.ymc");
+    assert_eq!(h.state().doc.path(), Some(real.as_path()));
+    assert_eq!(
+        h.state().recent.list().len(),
+        1,
+        "{:?}",
+        h.state().recent.list()
+    );
+}
+
+#[test]
+fn a_drop_opens_the_first_openable_file_or_only_says_why_not() {
+    let dir = TempDir::new("drop_mixed");
+    let (memo, drawing, png) = (dir.join("memo.txt"), dir.join("a.ymc"), dir.join("b.png"));
+    write_drawing(&drawing, 2);
+    let mut h = app();
+    drop_files(&mut h, &[&memo, &png]);
+    assert!(!lines_of(&h, LineKind::Info)
+        .iter()
+        .any(|l| l.contains("だけを開きます")));
+    assert_eq!(lines_of(&h, LineKind::Error).len(), 1);
+    drop_files(&mut h, &[&memo, &drawing, &png]);
+    assert_eq!(h.state().doc.path(), Some(drawing.as_path()));
+    assert_eq!(
+        lines_of(&h, LineKind::Error).len(),
+        1,
+        "「開けません」は出ない"
+    );
+    assert!(lines_of(&h, LineKind::Info)
+        .iter()
+        .any(|l| l.contains("3 個のうち「a.ymc」だけ")));
+}
+
+/// 幅 640 で長い名前を出しても、一覧の 1 件は画面に収まる。
+#[test]
+fn a_long_name_fits_in_a_narrow_window() {
+    let dir = TempDir::new("long_name");
+    let path = dir.join(&format!("{}.ymc", "図".repeat(60)));
+    write_drawing(&path, 1);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(640.0, 480.0))
+        .build_eframe(|_cc| CadApp::new(None));
+    h.run_steps(super::SETTLE);
+    open(&mut h, &path);
+    open_recent_menu(&mut h);
+    let rect = h.get_by_label_contains(".ymc\n").rect();
+    assert!(rect.left() >= 0.0 && rect.right() <= 640.0, "{rect:?}");
 }

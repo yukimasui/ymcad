@@ -34,6 +34,13 @@ impl RecentFiles {
         recent
     }
 
+    /// 置き場所があるか（テスト用）。
+    #[cfg(test)]
+    #[must_use]
+    pub fn has_place(&self) -> bool {
+        self.store.is_some()
+    }
+
     /// 新しい順の一覧。
     #[must_use]
     pub fn list(&self) -> &[PathBuf] {
