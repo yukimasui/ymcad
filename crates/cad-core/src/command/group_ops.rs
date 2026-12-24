@@ -150,7 +150,7 @@ impl Command for Ungroup {
 
 /// ポリラインを線分と円弧の集合へ、インスタンスを定義の中身へ分解する。
 ///
-/// 分解できない要素（線分・円・円弧・作図線）は素通しする。
+/// 分解できない要素（線分・円・円弧・作図線と、全部の頂点が重なったポリライン）は素通しする。
 /// レイヤ・色・グループ所属は元の要素から引き継ぐ。
 #[derive(Debug)]
 pub struct ExplodeEntities {
@@ -184,8 +184,10 @@ impl ExplodeEntities {
     fn pieces(entity: &Entity, defs: &DefinitionTable) -> Vec<Entity> {
         match &entity.geom {
             // ポリラインは区間ごとの線分・円弧へ。属性は元の要素から引き継ぐ。
+            // 頂点が重なった所の区間は作らない（見えない線分が図面に残る）。
             Geometry::Polyline(p) => p
                 .segments()
+                .filter(|s| !s.is_degenerate())
                 .map(|s| {
                     let mut piece = entity.clone();
                     piece.geom = match s {
@@ -747,6 +749,49 @@ mod tests {
         }
         assert_eq!(e.len(), 1);
         assert_eq!(e.get(target), Some(&before), "同じ ID・内容で戻る");
+    }
+
+    /// 頂点が重なった所（DXF から読んだ図面にある）からは何も作らない。どの区間にも長さが無い
+    /// ポリラインは、作れるものが無いので消さずに残す。
+    #[test]
+    fn explode_makes_nothing_from_empty_segments() {
+        use crate::geom::PolyVertex;
+
+        let v = |x: f64, y: f64, bulge: f64| PolyVertex::new(Point2::new(x, y), bulge);
+        // 始点を重ねて閉じた三角形。途中の頂点も重なり、片方にはふくらみまである。
+        let doubled = Polyline::with_bulges(
+            vec![
+                v(0.0, 0.0, 0.0),
+                v(10.0, 0.0, 1.0),
+                v(10.0, 0.0, 0.0),
+                v(10.0, 5.0, 0.0),
+                v(0.0, 0.0, 0.0),
+            ],
+            true,
+        );
+        let point = Polyline::with_bulges(vec![v(3.0, 3.0, 1.0); 3], true);
+
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let [doubled, point] = [doubled, point]
+            .map(|p| ctx.add_entity(Entity::new(Geometry::Polyline(p), LayerId::ZERO)));
+
+        let mut cmd = ExplodeEntities::new("EXPLODE", vec![doubled, point]);
+        cmd.execute(&mut ctx).unwrap();
+        assert_eq!(cmd.created().len(), 3, "三角形の 3 辺だけ");
+        for id in cmd.created() {
+            let Geometry::Line(side) = &ctx.entities().get(*id).unwrap().geom else {
+                panic!("線分のはず")
+            };
+            assert!(!side.is_degenerate(), "長さ 0 の線分: {side:?}");
+        }
+        assert!(ctx.entities().contains(point), "作れないものは残す");
+
+        let mut only_point = ExplodeEntities::new("EXPLODE", vec![point]);
+        assert!(matches!(
+            only_point.execute(&mut ctx),
+            Err(CadError::NotEditable(_))
+        ));
     }
 
     /// 円弧の区間は円弧に、直線の区間は線分になる。時計回りの区間も同じ形の円弧になる。
