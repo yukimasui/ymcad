@@ -31,6 +31,7 @@ mod open_file;
 mod polyline_arcs;
 mod properties;
 mod redo_ids;
+mod remembered_values;
 mod rename;
 mod replaced_caches;
 mod select_all;

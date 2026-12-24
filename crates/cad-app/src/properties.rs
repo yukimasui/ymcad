@@ -147,6 +147,18 @@ pub fn fmt_num(v: f64) -> String {
     }
 }
 
+/// 文の中に書く数値。[`fmt_num`] の末尾の 0 を落とす（`10.0000` → `10`、`2.5000` → `2.5`）。
+///
+/// 4 桁に丸めると 0 になる小さな値は、0 と見分けられるように丸めずに書く。
+#[must_use]
+pub fn fmt_short(v: f64) -> String {
+    let s = fmt_num(v);
+    match s.trim_end_matches('0').trim_end_matches('.') {
+        "0" if v != 0.0 => v.to_string(),
+        short => short.to_owned(),
+    }
+}
+
 /// 度の値を `45.0000°` の形で表示する（正規化はしない）。
 #[must_use]
 pub fn fmt_deg(deg: f64) -> String {
@@ -432,6 +444,23 @@ mod tests {
         assert_eq!(angle(line(0.0, 0.0, -1.0, 0.0)), "180.0000°");
         assert_eq!(angle(line(0.0, 0.0, 0.0, -1.0)), "270.0000°");
         assert_eq!(angle(line(0.0, 0.0, 1.0, -1.0)), "315.0000°");
+    }
+
+    /// 文の中の数値は、末尾の 0 も長い小数も出さない。0 でない値を 0 とは書かない。
+    #[test]
+    fn short_numbers_drop_trailing_zeros() {
+        for (v, text) in [
+            (10.0, "10"),
+            (100.0, "100"),
+            (2.5, "2.5"),
+            (10.0 / 3.0, "3.3333"),
+            (0.0, "0"),
+            (-0.0, "0"),
+            (-1.25, "-1.25"),
+            (0.00002, "0.00002"),
+        ] {
+            assert_eq!(fmt_short(v), text);
+        }
     }
 
     /// 丸めると 360 や -0 になる値を、`360.0000°` や `-0.0000` で見せない。

@@ -12,6 +12,7 @@ use cad_core::{EntityId, Geometry};
 
 use super::entity_preview::{extended_part, line_of, trimmed_away};
 use crate::cmdline::coord;
+use crate::properties::fmt_short;
 
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::input::ViewAction;
@@ -986,13 +987,33 @@ impl Tool for CornerTool {
     }
 
     fn prompt(&self) -> String {
-        match self.editing {
-            Some(CornerSetting::Radius) => "半径を指定:".to_owned(),
-            Some(CornerSetting::Distance1) => "1 本目の距離を指定:".to_owned(),
-            Some(CornerSetting::Distance2 { .. }) => "2 本目の距離を指定:".to_owned(),
-            None if self.first.is_some() => "2 本目の線分をクリック:".to_owned(),
-            None if self.fillet => "1 本目の線分をクリック [半径(R)]:".to_owned(),
-            None => "1 本目の線分をクリック [距離(D)]:".to_owned(),
+        self.prompt_with(&ToolSettings::default())
+    }
+
+    /// 使われる値は、始めたときから 2 本目を指すまで出す（RECTANGLE の角丸と同じ）。次の起動まで
+    /// 残るので、忘れていると、丸めた後の形で初めて気づくことになる。
+    ///
+    /// どちらも 0 より大きい値しか受け付けないので、0 のときの書き方は要らない。
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
+        let radius = fmt_short(settings.fillet_radius);
+        let d1 = fmt_short(settings.chamfer_d1);
+        let d2 = fmt_short(settings.chamfer_d2);
+        // 1 本目の値を聞かれて空の Enter を打つと、2 本目も聞かずに両方そのままにする。
+        let both = if d1 == d2 { d1 } else { format!("{d1}, {d2}") };
+        match (self.editing, self.fillet, self.first.is_none()) {
+            (Some(CornerSetting::Radius), ..) => {
+                format!("半径を指定 <Enter で {radius} のまま>:")
+            }
+            (Some(CornerSetting::Distance1), ..) => {
+                format!("1 本目の距離を指定 <Enter で {both} のまま>:")
+            }
+            (Some(CornerSetting::Distance2 { .. }), ..) => {
+                format!("2 本目の距離を指定 <Enter で {d2} のまま>:")
+            }
+            (None, true, true) => format!("1 本目の線分をクリック [半径(R)={radius}]:"),
+            (None, true, false) => format!("2 本目の線分をクリック [半径(R)={radius}]:"),
+            (None, false, true) => format!("1 本目の線分をクリック [距離(D)={both}]:"),
+            (None, false, false) => format!("2 本目の線分をクリック [距離(D)={both}]:"),
         }
     }
 

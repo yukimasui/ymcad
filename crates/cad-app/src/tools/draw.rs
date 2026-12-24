@@ -8,27 +8,27 @@ use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::{
     Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline,
 };
-use cad_core::{Entity, Geometry};
+use cad_core::{Command, Entity, Geometry};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
+use crate::properties::fmt_short;
 
 /// 3 点を通る円弧が無いときの案内（ARC と POLYLINE）。
 const COLLINEAR: &str = "3 点が同一直線上にあるため円弧を作れません";
 
 /// 図形 1 つを現在レイヤへ追加するコマンドを組み立てる。
+fn adding(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> Box<dyn Command> {
+    Box::new(AddEntities::one(name, Entity::new(geom, ctx.layer)))
+}
+
+/// 図形 1 つを追加して、入力を続ける。
 fn add_one(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> StepOutcome {
-    StepOutcome::ApplyAndContinue(Box::new(AddEntities::one(
-        name,
-        Entity::new(geom, ctx.layer),
-    )))
+    StepOutcome::ApplyAndContinue(adding(name, geom, ctx))
 }
 
 /// 図形 1 つを追加してコマンドを終える。
 fn add_one_and_finish(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> StepOutcome {
-    StepOutcome::Apply(Box::new(AddEntities::one(
-        name,
-        Entity::new(geom, ctx.layer),
-    )))
+    StepOutcome::Apply(adding(name, geom, ctx))
 }
 
 // ---------------------------------------------------------------------------
@@ -339,9 +339,10 @@ fn rectangle(a: Point2, b: Point2, radius: f64) -> Result<Polyline, String> {
     // 黙って半径を縮めない。同じ半径でそろえるつもりの角が、1 つだけ違う大きさになる。
     Polyline::rounded_rectangle(a, b, radius).ok_or_else(|| {
         format!(
-            "角丸の半径 {radius} が大きすぎます。短い辺が {} 以上になる角を指定するか、\
+            "角丸の半径 {} が大きすぎます。短い辺が {} 以上になる角を指定するか、\
              F で半径を変えてください",
-            2.0 * radius
+            fmt_short(radius),
+            fmt_short(2.0 * radius)
         )
     })
 }
@@ -358,11 +359,12 @@ impl Tool for RectangleTool {
     /// 決めてある半径は、始めたときから出す。次の起動まで残るので、忘れていると、2 つ目の角へ
     /// 動かしたラバーバンドで初めて気づくことになる。
     fn prompt_with(&self, settings: &ToolSettings) -> String {
-        if let Some(now) = self.asking_radius {
+        if let Some(now) = self.asking_radius.map(fmt_short) {
             return format!("角丸の半径を指定 (0 で角丸なし) <Enter で {now} のまま>:");
         }
-        let radius = settings.rectangle_radius;
-        match (self.first.is_none(), is_zero_len(radius)) {
+        let sharp = is_zero_len(settings.rectangle_radius);
+        let radius = fmt_short(settings.rectangle_radius);
+        match (self.first.is_none(), sharp) {
             (true, true) => "矩形の 1 つ目の角を指定 [角丸の半径(F)]:".to_owned(),
             (true, false) => format!("矩形の 1 つ目の角を指定 [角丸の半径(F)={radius}]:"),
             (false, true) => "矩形のもう一方の角を指定 [角丸の半径(F)]:".to_owned(),
@@ -402,10 +404,23 @@ impl Tool for RectangleTool {
                     self.first = Some(p);
                     return StepOutcome::Continue;
                 };
-                match rectangle(a, p, ctx.settings.rectangle_radius) {
-                    Ok(poly) => add_one_and_finish("RECTANGLE", Geometry::Polyline(poly), ctx),
-                    Err(why) => StepOutcome::Reject(why),
+                let radius = ctx.settings.rectangle_radius;
+                let geom = match rectangle(a, p, radius) {
+                    Ok(poly) => Geometry::Polyline(poly),
+                    Err(why) => return StepOutcome::Reject(why),
+                };
+                if is_zero_len(radius) {
+                    return add_one_and_finish(self.name(), geom, ctx);
                 }
+                // 前に決めた半径が残っていることに、描いた後でも気づけるように言う。プロンプトの
+                // 値は見落としやすく、小さな角丸は画面でも分かりにくい（Issue #140）。
+                StepOutcome::ApplyAndTell(
+                    adding(self.name(), geom, ctx),
+                    format!(
+                        "角丸の半径 {} で描きました（RECTANGLE の F で変更、0 で角丸なし）",
+                        fmt_short(radius)
+                    ),
+                )
             }
             StepInput::Word(w) if w == "F" => {
                 self.asking_radius = Some(ctx.settings.rectangle_radius);

@@ -12,9 +12,12 @@ use cad_core::{AciColor, LayerId};
 
 /// クリックの拾い半径（モデル空間）。
 const PICK: f64 = 0.5;
-/// 台本で打つ角丸の半径。プロンプトにいまの半径が出るので、図面の用意（[`stage`]）でも同じ値にしておく
-/// （設定は戻さないので、違う値だと打ち直したときのプロンプトが 1 回目と変わる）。
+/// 台本で打つ値（角丸の半径・FILLET の半径・CHAMFER の 2 つの距離）。プロンプトにいまの値が出るので、
+/// 図面の用意（[`stage`]）でも同じ値にしておく（設定は戻さないので、違う値だと打ち直したときの
+/// プロンプトが 1 回目と変わる）。
 const RADIUS: &str = "2";
+const FILLET_RADIUS: &str = "1";
+const CHAMFER_DISTANCES: [&str; 2] = ["1", "2"];
 /// 戻したときに履歴へ残る行。
 const STEPPED: &str = "1 つ戻しました";
 
@@ -177,8 +180,15 @@ pub(super) fn stage() -> (Session, Document) {
     s.selection.insert(part);
     feed_all(&mut s, &mut doc, &["B", "100,0", "BOX"]);
     feed_all(&mut s, &mut doc, &["PA", "BOX", "幅", "900"]);
-    feed_all(&mut s, &mut doc, &["REC", "F", RADIUS]);
-    esc(&mut s, &mut doc);
+    let [d1, d2] = CHAMFER_DISTANCES;
+    for values in [
+        &["REC", "F", RADIUS][..],
+        &["FILLET", "R", FILLET_RADIUS],
+        &["CHAMFER", "D", d1, d2],
+    ] {
+        feed_all(&mut s, &mut doc, values);
+        esc(&mut s, &mut doc);
+    }
     assert_eq!(doc.definitions().iter().count(), 1, "前提: 定義が 1 つ");
     (s, doc)
 }
@@ -260,7 +270,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
             "FILLET",
             vec![
                 T("R"),
-                T("1"),
+                T(FILLET_RADIUS),
                 C(2.0, 0.0),
                 C(5.0, 3.0),
                 T("R"),
@@ -272,8 +282,8 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
             "CHAMFER",
             vec![
                 T("D"),
-                T("1"),
-                T("2"),
+                T(CHAMFER_DISTANCES[0]),
+                T(CHAMFER_DISTANCES[1]),
                 C(2.0, 0.0),
                 C(5.0, 3.0),
                 C(31.0, 0.0),
@@ -725,14 +735,14 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 2);
-    assert_eq!(s.prompt(), "2 本目の線分をクリック:");
+    assert_eq!(s.prompt(), "2 本目の線分をクリック [半径(R)=3]:");
     click(&mut s, &mut doc, 0.0, 8.0);
     assert_eq!(doc.entities().len(), 3, "2 本目から打ち直せる");
     u(&mut s, &mut doc);
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)]:");
+    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)=3]:");
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "半径を指定:");
+    assert_eq!(s.prompt(), "半径を指定 <Enter で 3 のまま>:");
     assert!(
         cad_core::geom::tolerance::eq_len(s.settings.fillet_radius, 3.0),
         "覚えた半径は戻さない"
@@ -754,7 +764,7 @@ fn a_refused_corner_can_be_retried_from_the_second_pick() {
     let revision = doc.revision();
 
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "2 本目の線分をクリック:");
+    assert_eq!(s.prompt(), "2 本目の線分をクリック [半径(R)=1]:");
     assert_eq!(doc.revision(), revision, "図面は変えていないので戻さない");
     click(&mut s, &mut doc, 0.0, 30.0);
     assert_eq!(doc.entities().len(), 4, "丸められた: {:?}", errors(&s));
@@ -838,7 +848,7 @@ fn steps_that_did_not_touch_the_drawing_can_always_go_back() {
     click(&mut s, &mut doc, 55.0, 0.0);
     panel_change(&mut s, &mut doc);
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)]:");
+    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)=3]:");
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 4, "丸めた手は戻さない");
     assert_eq!(count(&s, STEP_BACK_BLOCKED), 1);

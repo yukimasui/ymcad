@@ -60,6 +60,8 @@ pub enum StepOutcome {
     Continue,
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
+    /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
+    ApplyAndTell(Box<dyn Command>, String),
     /// コマンドを適用して、同じツールのまま入力を続ける。
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。

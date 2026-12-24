@@ -969,6 +969,11 @@ impl Session {
             StepOutcome::Apply(cmd) => {
                 self.apply(cmd, name, doc);
             }
+            StepOutcome::ApplyAndTell(cmd, note) => {
+                if self.apply(cmd, name, doc) {
+                    self.cmdline.info(note);
+                }
+            }
             StepOutcome::ApplyAndContinue(cmd) => {
                 if self.apply(cmd, name, doc) {
                     self.record_step(before, true, doc);
