@@ -154,6 +154,7 @@ fn layer_json(doc: &Document, id: LayerId) -> Value {
 /// `MacroCommand` で後ろに並べられない（作る前に ID を指定できない）。そこで `AddLayer` を包み、
 /// 適用の中で作ったレイヤの線種だけを変える。取り消しは `AddLayer` の取り消し（レイヤごと消す）に任せる。
 /// 変えるのは自分が作ったばかりのレイヤだけで、図形には触らない。
+/// 中の `AddLayer` を取り消しでも捨てないので、やり直しでは同じ ID のレイヤに戻る（ADR-0051）。
 #[derive(Debug)]
 struct AddLayerWithLinetype {
     add: AddLayer,

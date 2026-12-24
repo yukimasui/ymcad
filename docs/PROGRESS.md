@@ -722,9 +722,7 @@ ezdxf（`uv venv` + `uv pip install ezdxf matplotlib`。システムの python3 
 - なし（2026-10-14 夕方、#109 を PR #111 でマージして終えた）
 
 ### 計画を Issue に書いてユーザーの承認待ち
-- **#92【不具合】作るコマンドが Redo のたびに新しい ID を振り、後のコマンドの Redo が失敗する**。調べると AddEntities / AddLayer だけでなく
-  COPY・TRIM・EXPLODE・FILLET・COMPONENT・INSERT など作るコマンドほぼすべてで起き、アプリでも LINE → MOVE → U U → REDO REDO で MOVE が消える。
-  計画（案 1: 初回の ID を覚えて `restore` で戻す、判断 6 つ）は Issue のコメント。cad-core の Command の変更なので承認後に Opus 1 本で
+- #92【不具合】作るコマンドが Redo のたびに新しい ID を振り、後のコマンドの Redo が失敗する: **直した（ADR-0051）**
 - #93 作図領域の下端近くで 1 文字目を打つと入力欄が上へ跳ねる、#105 INSERT / BIND でコンポーネント名の「ー」が「-」に変わる: 計画は各 Issue のコメント
 
 ### ユーザーの判断待ち（計画はまだ）
