@@ -38,6 +38,7 @@ mod shift_ortho;
 mod step_back;
 mod suggestions;
 mod trim_preview;
+mod window_select;
 
 /// 画面の大きさ [px]。
 const SCREEN: egui::Vec2 = egui::vec2(1280.0, 800.0);

@@ -143,7 +143,7 @@ impl DrawTimer {
 /// 矩形選択のドラッグ中の状態。
 #[derive(Clone, Copy, Debug)]
 struct RectDrag {
-    /// ドラッグ開始位置（スクリーン座標）。
+    /// ボタンを押した位置（スクリーン座標）。
     from: egui::Pos2,
     /// 開始時に Shift が押されていたか（選択解除モード）。
     shift: bool,
@@ -254,11 +254,12 @@ pub struct CadApp {
     popup_was_open: bool,
     /// いま押されている主ボタンは、一覧を閉じるのに使った。離すまで作図領域には渡さない。
     popup_dismiss: bool,
-    /// グリップの上で押してドラッグし、掴んだまま離すのを待っているか（Issue #30 ユーザー判断 2）。
+    /// いまの主ボタンのドラッグは、離しても何もしない。
     ///
-    /// ドラッグを始めた時点で掴み、離したときのボタンの解放は確定のクリックにしない
-    /// （確定は次のクリック）。
-    grip_drag: bool,
+    /// - グリップの上で押した … ドラッグを始めた時点で掴んでいる。確定は次のクリック
+    ///   （Issue #30 ユーザー判断 2）
+    /// - 作図領域の外で押した … 作図領域への操作ではない（Issue #140）
+    ignore_release: bool,
     /// 作図領域の右ボタンと、右クリックのメニュー（Issue #116、ADR-0052）。
     context_menu: ContextMenu,
     /// 直近フレームのカーソル位置（モデル座標）。
@@ -304,7 +305,7 @@ impl CadApp {
             snapped: None,
             hover: Hover::new(),
             rect_drag: None,
-            grip_drag: false,
+            ignore_release: false,
             popup_was_open: false,
             popup_dismiss: false,
             context_menu: ContextMenu::default(),
@@ -1063,19 +1064,19 @@ impl CadApp {
         // 押した位置を使うと、スナップ表示と入力結果がずれる。
         let released_pos = response.interact_pointer_pos();
 
-        // ---- グリップの上で押して始めたドラッグ（Issue #30 ユーザー判断 2） ----
+        // ---- 離しても何もしないドラッグ（グリップの上か、作図領域の外で押した） ----
         //
-        // 押してドラッグした時点で掴んでいるので、離したときの解放は確定のクリックにしない
+        // グリップは、押してドラッグした時点で掴んでいるので、離したときの解放は確定のクリックにしない
         // （確定は次のクリック）。ドラッグの途中で Esc で取り消していても、解放は捨てる
         // （待機中の解放として扱うと、離した位置で選択が変わる）。
-        if self.grip_drag {
+        if self.ignore_release {
             if released {
-                self.grip_drag = false;
+                self.ignore_release = false;
                 return None;
             }
             if !response.dragged_by(egui::PointerButton::Primary) {
                 // 解放を見届けられなかった（キャンバスの外で離したなど）。次のクリックを捨てない。
-                self.grip_drag = false;
+                self.ignore_release = false;
             }
         }
 
@@ -1093,16 +1094,21 @@ impl CadApp {
         }
 
         // ---- 左ドラッグによる矩形選択 ----
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        //
+        // 始点は**押した位置**。ドラッグと判定された時点のカーソルはもう先へ進んでいて（速く動かすほど、
+        // 1 フレームが長いほど）、そこから始めると囲んだつもりの図形が外れる（Issue #140）。
+        let press = response
+            .drag_started_by(egui::PointerButton::Primary)
+            .then(|| ui.input(|i| i.pointer.press_origin()))
+            .flatten();
+        if let Some(from) = press {
             // グリップの上で押してドラッグしたら、矩形選択にせずにその場で掴む。
-            // 当たりは押した位置で見る（ドラッグと判定された時点ではもう数 px 動いている）。
-            if self.grab_grip_at_press(ui, shift, pick_tolerance) {
-                self.grip_drag = true;
+            // 作図領域の外で押したドラッグでも始めない（egui は、すぐ外の数 px で押したものも届けてくる）。
+            if self.grab_grip(from, shift, pick_tolerance) || !response.rect.contains(from) {
+                self.ignore_release = true;
                 return None;
             }
-            if let Some(from) = response.interact_pointer_pos() {
-                self.rect_drag = Some(RectDrag { from, shift });
-            }
+            self.rect_drag = Some(RectDrag { from, shift });
         }
 
         if let Some(drag) = self.rect_drag {
@@ -1208,12 +1214,10 @@ impl CadApp {
         ctx.request_repaint();
     }
 
-    /// 押した位置がグリップの上なら掴んで `true`。クリックと同じ `Session::click_target` で決める。
-    fn grab_grip_at_press(&mut self, ui: &egui::Ui, shift: bool, pick_tolerance: f64) -> bool {
-        let Some(origin) = ui.input(|i| i.pointer.press_origin()) else {
-            return false;
-        };
-        let model = self.viewport.screen_to_model(origin);
+    /// `pressed`（押した位置）がグリップの上なら掴んで `true`。クリックと同じ `Session::click_target` で
+    /// 決める。
+    fn grab_grip(&mut self, pressed: egui::Pos2, shift: bool, pick_tolerance: f64) -> bool {
+        let model = self.viewport.screen_to_model(pressed);
         let target =
             self.session
                 .click_target(model, pick_tolerance, shift, &self.doc, self.hover.picker());
@@ -1536,7 +1540,7 @@ impl CadApp {
             snapped,
             hover,
             rect_drag,
-            grip_drag,
+            ignore_release,
             // ポインタの操作の状態で、図面の ID を持たない。
             popup_was_open: _,
             popup_dismiss: _,
@@ -1570,7 +1574,7 @@ impl CadApp {
         properties_panel.invalidate();
         *rect_drag = None;
         // 前の図面のグリップを掴んだドラッグ（`document_replaced` がグリップを取り消している）。
-        *grip_drag = false;
+        *ignore_release = false;
         // 前に開いた図面の全体表示が残っていても、入れ替えた後（NEW）には掛けない。
         *fit_after_open = None;
         // 前の図面の選択・取り消しの履歴に対して開いたメニュー。

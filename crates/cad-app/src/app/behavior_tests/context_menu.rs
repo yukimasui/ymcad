@@ -47,8 +47,7 @@ fn drag(h: &mut Harness<'_, CadApp>, b: egui::PointerButton, from: egui::Pos2, t
     settle(h);
 }
 
-/// `from` で押して、離さずに `to` まで動かす。矩形選択はドラッグと判定された所から始まるので、
-/// 最初の 1 歩は小さくする（`from` のすぐそばから始まる）。
+/// `from` で押して、離さずに `to` まで動かす。
 fn hold_and_move(
     h: &mut Harness<'_, CadApp>,
     b: egui::PointerButton,
@@ -56,8 +55,7 @@ fn hold_and_move(
     to: egui::Pos2,
 ) {
     frame(h, [egui::Event::PointerMoved(from), button(from, b, true)]);
-    let first = from + (to - from).normalized() * 8.0;
-    for pos in [first, from.lerp(to, 0.5), to] {
+    for pos in [from.lerp(to, 0.5), to] {
         frame(h, [egui::Event::PointerMoved(pos)]);
     }
 }
