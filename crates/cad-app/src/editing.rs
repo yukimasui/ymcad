@@ -30,6 +30,11 @@
 use cad_core::component::{Binding, DefinitionId, Placement};
 use cad_core::{Document, EntityId};
 
+/// 編集に入るコマンドの名前。図面の履歴に残り、取り消したときに見分けるのに使う。
+pub const ENTER_COMMAND: &str = "EDITCOMP";
+/// 編集を終えるコマンドの名前。
+pub const EXIT_COMMAND: &str = "ENDCOMP";
+
 /// 編集セッション。
 #[derive(Debug, Clone)]
 pub struct EditSession {
@@ -148,6 +153,51 @@ impl EditSession {
     #[must_use]
     pub fn is_bound(&self, doc: &Document, id: EntityId) -> bool {
         !self.bindings(doc, id).is_empty()
+    }
+}
+
+/// 編集に入った・出たの記録。
+///
+/// 編集の出入り（[`ENTER_COMMAND`] / [`EXIT_COMMAND`]）は図面のコマンドなので取り消せるが、
+/// 編集中かどうか（[`EditSession`]）は図面の外にある。一緒に戻さないと、置いた中身がもう無いのに
+/// 編集中のままになり、そこで描いて終えると定義が別の図形に置き換わる。
+///
+/// 図面の履歴と同じ順に積み、取り消し・やり直しのたびに反対側へ移す。図面の履歴が捨てた古い
+/// ぶんや、やり直せなくなったぶんは底に残るが、取り出すのは新しいほうからなので食い違わない。
+#[derive(Debug, Default)]
+pub struct EditHistory {
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+}
+
+/// 出入り 1 回ぶん。
+#[derive(Debug)]
+struct Change {
+    before: Option<EditSession>,
+    after: Option<EditSession>,
+}
+
+impl EditHistory {
+    /// 出入りのコマンドを適用した。
+    pub fn push(&mut self, before: Option<EditSession>, after: Option<EditSession>) {
+        self.undo.push(Change { before, after });
+        self.redo.clear();
+    }
+
+    /// 出入りのコマンドを 1 つ取り消した。その前の状態を返す（編集中でなければ `None`）。
+    pub fn undo(&mut self) -> Option<EditSession> {
+        let change = self.undo.pop()?;
+        let before = change.before.clone();
+        self.redo.push(change);
+        before
+    }
+
+    /// 出入りのコマンドを 1 つやり直した。その後の状態を返す（編集中でなければ `None`）。
+    pub fn redo(&mut self) -> Option<EditSession> {
+        let change = self.redo.pop()?;
+        let after = change.after.clone();
+        self.undo.push(change);
+        after
     }
 }
 
