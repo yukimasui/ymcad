@@ -4,14 +4,14 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-12-24 16 時ごろ・「使い勝手のいい 2D 専用の Linux 用 CAD」に向けて、まとめて改善を進めている</p>
+<p class="stamp">2026-12-24 20 時ごろ・使用上限で止まったあと、いま着手している分を仕上げている（新しいものは始めない）</p>
 <ul>
 <li>作業は <code>claude/busy-cray-qzisgo</code> ブランチに集めている（<code>develop</code> と <code>main</code> には、まだ何も入れていない）</li>
-<li><b>取り込んだもの</b>: 引数・ドロップ・最近使ったファイルで開く、開いたら全体表示、設定を覚える（#118・#113）。入力欄が跳ねる不具合（#93）、取り消し → やり直しで後の操作が消える不具合（#92）、コンポーネント名の「ー」が「-」に変わる不具合（#105）</li>
+<li><b>取り込んだもの</b>: いつものキーと右クリック（#116）、Linux への組み込み（#130）、引数・ドロップ・最近使ったファイルで開く、開いたら全体表示、設定を覚える（#118・#113）、入力欄が跳ねる不具合（#93）、取り消し → やり直しで後の操作が消える不具合（#92）、コンポーネント名の「ー」が「-」に変わる不具合（#105）</li>
+<li><b>レビュー中</b>: 自動保存（#124）、コンポーネントの編集で図面が壊れる不具合（#131）。<b>レビューの指摘を直している</b>: ポリラインの円弧（#120）、DXF が開けない不具合（#110）。<b>仕上げ中</b>: 文字のフォント（#10 の土台）</li>
+<li><b>開けない DXF は、集めた 872 本のうち 100 本 → 10 本に減る</b>（#110）。シフト JIS の古い図面・バイナリ形式・少し崩れたファイルも読める。残る 10 本は、途中で切れているか DXF ではないもの。文字・寸法・ハッチング・自由曲線は、開けてもまだ出ない（次の段階）</li>
+<li><b>注意: いまの版では、コンポーネントの編集で図面が壊れることがある（#131）。</b>直しはできていて、レビュー中。取り込むまでは、編集中のコンポーネントを自分の中に置かないでほしい。前の版で壊れて開けなくなった <code>.ymc</code> も、直した版では開ける</li>
 <li><b>実行ファイルの名前が <code>cad-app</code> から <code>ymcad</code> に変わった</b>（<code>cargo run</code> は今までどおり）</li>
-<li><b>「DXF がうまく表示されないことがある」の調査が終わった（#132）</b>: ネットの DXF 872 本を集め、手本の描画と 1 本ずつ見比べた。実際の図面らしい 158 本のうち、ほぼ同じに出るのは 50 本、開けないものが 7 本。足りないのは、文字・寸法・ハッチング・自由曲線・角丸（ふくらみ）と、薄い色が灰色になること。図形が画面の外に出て真っ黒に見えるもの（20 本）は、#113 の全体表示で見えるようになるはず（直しが全部入ったら、872 本をもう一度見比べる）。残りは 3 段階で直している（下の「画面」に絵）</li>
-<li><b>注意: コンポーネントの編集で図面が壊れることがある（#131、直している）。</b>編集に入ったまま、そのコンポーネント自身を INSERT で置いて ENDCOMP すると、保存した図面が開けなくなる。直るまでは、編集中のコンポーネントを自分の中に置かないでほしい</li>
-<li>レビュー中: 基本の操作（#116）、Linux への組み込み（#130）。作業中: ポリラインの円弧（#120）、自動保存（#124）、#131、DXF の文字コード（#110）、文字のフォント作り</li>
 </ul>
 </section>
 
@@ -31,6 +31,8 @@
 <h3>実機で確かめてほしいこと</h3>
 <p class="lead">自動のテストでは確かめられない手触り・見え方。確かめたら PROGRESS か Issue に一言。</p>
 <div class="checkgrid">
+<div class="checkgroup"><h3>いつものキーと右クリック（#116）</h3><ul class="checks"><li>LINE や COPY の途中の Ctrl+Z が、思ったとおり 1 手だけ戻るか</li><li>右クリックの「確定」と「メニュー」の使い分けで迷わないか</li><li>日本語を打ったあとも、Ctrl+Z / Ctrl+A / Delete が図面に効くか</li></ul></div>
+<div class="checkgroup"><h3>Linux への組み込み（#130）</h3><ul class="checks"><li><code>packaging/linux/install.sh</code> で入れて、アプリの一覧に出るか・アイコンの見た目</li><li>起動したウィンドウが、アプリの一覧のアイコンと結び付くか（Wayland・X11）</li><li><code>.ymc</code> をダブルクリックで開けるか。<code>.dxf</code> を開くアプリが変わっていないか</li></ul></div>
 <div class="checkgroup"><h3>ファイルまわり（#118）</h3><ul class="checks"><li>ファイルマネージャから図面をウィンドウへ落として開けるか（Wayland では、使っている部品の都合でまだ効かない。<code>WAYLAND_DISPLAY= ymcad</code> で起動すれば効く）</li><li>最大化して閉じて、次も最大化で開くか</li><li>▾ の「最近使ったファイル」の見え方（長い名前は真ん中を省く）</li></ul></div>
 <div class="checkgroup"><h3>入力欄と候補（#93）</h3><ul class="checks"><li>画面の下のほう・右端で打っても、入力欄が跳ねないか</li><li>候補の一覧が入力欄の上や横に出ても、迷わず読めるか</li><li>日本語の変換中に、変換候補の位置がおかしくならないか</li></ul></div>
 <div class="checkgroup"><h3>DXF のブロック（#109）</h3><ul class="checks"><li>ijcad で表示できた DXF を開いて、ブロックが同じ位置・向き・大きさで出るか</li><li>開いたときのコマンドラインの警告・「注意」の行の量と言い回し</li><li>大きな DXF を開く重さ、パンの滑らかさ</li><li>コンポーネントパネルに使っていないブロックや <code>*U…</code> が並ぶのが邪魔か（<a href="https://github.com/yukimasui/ymcad/issues/112">#112</a> の優先度の判断に）</li></ul></div>
@@ -50,16 +52,16 @@
 <h2 id="features">機能の状態</h2>
 <div class="tablewrap"><table>
 <tr><th>機能</th><th>Issue</th><th>状態</th><th>PR</th><th>メモ</th></tr>
-<tr><td>基本の操作（Ctrl+Z / Ctrl+Y / Delete・途中で 1 手戻る・右クリック）</td><td><a href="https://github.com/yukimasui/ymcad/issues/116">#116</a></td><td><span class="pill run">レビュー中</span></td><td></td><td class="note"></td></tr>
+<tr><td>基本の操作（Ctrl+Z / Ctrl+Y / Delete・途中で 1 手戻る・右クリック）</td><td><a href="https://github.com/yukimasui/ymcad/issues/116">#116</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">入力欄が空のときに Ctrl+Z / Ctrl+Y / Delete が図面に効く。コマンドの途中の Ctrl+Z と <code>U</code> は 1 手だけ戻る（どのコマンドでも）。右クリックは確定か、よく使う操作のメニュー</td></tr>
 <tr><td>Redo で図形が別物になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/92">#92</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">LINE → MOVE → 取り消し → やり直し で MOVE が消えていた。作るコマンドすべてで、やり直しても同じ図形に戻るようにした（ADR-0051）</td></tr>
-<tr><td>コンポーネントの編集で図面が壊れる（不具合・重大）</td><td><a href="https://github.com/yukimasui/ymcad/issues/131">#131</a></td><td><span class="pill run">直し中</span></td><td></td><td class="note">自分を含む定義が作れて、保存すると開けなくなる。編集を取り消しても編集中のまま残る。中身だけが使うレイヤを消せる</td></tr>
+<tr><td>コンポーネントの編集で図面が壊れる（不具合・重大）</td><td><a href="https://github.com/yukimasui/ymcad/issues/131">#131</a></td><td><span class="pill run">レビュー中</span></td><td></td><td class="note">自分を含む定義を作れないようにし、保存できた図面は必ず開けるようにした。前の版が壊したファイルも、壊れた所だけ外して開く。編集を終えただけで設定が消えるなど、作業が失われる不具合もあわせて直している</td></tr>
 <tr><td>コンポーネント名の「ー」が「-」になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/105">#105</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">打ったとおりの名前を最優先。表記だけ違う名前は、1 つに決まれば呼び出せる</td></tr>
 <tr><td>下端で打つと入力欄が跳ねる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">画面の中央でも <code>S</code> を打つと左へ 660px 飛んでいた。候補の一覧を別の枠に分けて、入力欄は動かないようにした</td></tr>
-<tr><td>ポリラインに円弧の区間・角丸の矩形・DXF のふくらみ</td><td><a href="https://github.com/yukimasui/ymcad/issues/120">#120</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note">トリム・オフセット・ハッチングの土台</td></tr>
-<tr><td>DXF を開けるように・見えるように（872 本の調査から）</td><td><a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> <a href="https://github.com/yukimasui/ymcad/issues/110">#110</a></td><td><span class="pill run">作業中（1 / 3 段階目）</span></td><td></td><td class="note">①開けないものを無くす（文字コード・バイナリ形式・崩れたファイル）→ ②表示の間違いを直す（色・隠した図形・用紙側の図形）→ ③自由曲線・楕円・引き出し線・塗りなどを今ある図形で出す</td></tr>
+<tr><td>ポリラインに円弧の区間・角丸の矩形・DXF のふくらみ</td><td><a href="https://github.com/yukimasui/ymcad/issues/120">#120</a></td><td><span class="pill run">指摘を直し中</span></td><td></td><td class="note">形・保存・DXF の作りはレビューで OK。描き方（鋭い角・長い破線）を直していて、<code>POLYLINE</code> の円弧と <code>RECTANGLE</code> の角丸も入る。<code>.ymc</code> の版が 4 に上がる</td></tr>
+<tr><td>DXF を開けるように・見えるように（872 本の調査から）</td><td><a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> <a href="https://github.com/yukimasui/ymcad/issues/110">#110</a></td><td><span class="pill run">1 / 3 段階目の指摘を直し中</span></td><td></td><td class="note">①開けないものを無くす（文字コード・バイナリ形式・崩れたファイル）→ ②表示の間違いを直す（色・隠した図形・用紙側の図形）→ ③自由曲線・楕円・引き出し線・塗りなどを今ある図形で出す</td></tr>
 <tr><td>ファイルまわり（引数で開く・ドロップ・最近使ったファイル・設定を覚える）</td><td><a href="https://github.com/yukimasui/ymcad/issues/118">#118</a> <a href="https://github.com/yukimasui/ymcad/issues/113">#113</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">開いたら全体表示（#113）も。実行ファイルの名前は <code>cad-app</code> から <code>ymcad</code> に変わった。Wayland で直接動かしているときはドロップが効かない（部品の側が未対応）</td></tr>
-<tr><td>Linux への組み込み（アプリの一覧・アイコン・<code>.ymc</code> のダブルクリック・配布）</td><td><a href="https://github.com/yukimasui/ymcad/issues/130">#130</a></td><td><span class="pill run">レビュー中</span></td><td></td><td class="note">日本語のフォントが決まった場所に無い PC でも探し出す直しも入る</td></tr>
-<tr><td>文字</td><td><a href="https://github.com/yukimasui/ymcad/issues/10">#10</a></td><td><span class="pill run">フォントを作成中</span></td><td></td><td class="note">外部のフォントに頼らず、どこでも同じ形で出る線の文字</td></tr>
+<tr><td>Linux への組み込み（アプリの一覧・アイコン・<code>.ymc</code> のダブルクリック・配布）</td><td><a href="https://github.com/yukimasui/ymcad/issues/130">#130</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note"><code>.deb</code>・<code>install.sh</code>・自分でビルドの 3 つの入れ方。<code>.dxf</code> を開くアプリは勝手に変えない。日本語のフォントが決まった場所に無い PC でも探し出す</td></tr>
+<tr><td>文字</td><td><a href="https://github.com/yukimasui/ymcad/issues/10">#10</a></td><td><span class="pill run">フォントを仕上げ中</span></td><td></td><td class="note">外部のフォントに頼らず、どこでも同じ形で出る線の文字</td></tr>
 <tr><td>寸法</td><td><a href="https://github.com/yukimasui/ymcad/issues/9">#9</a></td><td><span class="pill wait">文字のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>画面の使い方（図がずれない・右のパネルを 1 列に・レイヤの切り替えをリボンに）</td><td><a href="https://github.com/yukimasui/ymcad/issues/121">#121</a></td><td><span class="pill wait">次</span></td><td></td><td class="note"></td></tr>
 <tr><td>レイヤを図形から操作（このレイヤだけ表示・隠す・今のレイヤにする）</td><td><a href="https://github.com/yukimasui/ymcad/issues/133">#133</a></td><td><span class="pill wait">#121 のあと</span></td><td></td><td class="note"></td></tr>
@@ -70,7 +72,7 @@
 <tr><td>OFFSET</td><td><a href="https://github.com/yukimasui/ymcad/issues/122">#122</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>コピー・貼り付け（別のウィンドウへも）</td><td><a href="https://github.com/yukimasui/ymcad/issues/125">#125</a></td><td><span class="pill wait">#116 のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>計測（距離・面積・図形の情報）</td><td><a href="https://github.com/yukimasui/ymcad/issues/126">#126</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
-<tr><td>自動保存と、落ちたあとの復帰</td><td><a href="https://github.com/yukimasui/ymcad/issues/124">#124</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note"></td></tr>
+<tr><td>自動保存と、落ちたあとの復帰</td><td><a href="https://github.com/yukimasui/ymcad/issues/124">#124</a></td><td><span class="pill run">レビュー中</span></td><td></td><td class="note">落ちても、直前の図面を次の起動で開ける。元のファイルは保存するまで変わらない</td></tr>
 <tr><td>ハッチング（DXF の塗りの表示も）</td><td><a href="https://github.com/yukimasui/ymcad/issues/127">#127</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>作図・編集コマンドの追加（円・円弧の作り方、配列、つなぐ・切る ほか）</td><td><a href="https://github.com/yukimasui/ymcad/issues/129">#129</a></td><td><span class="pill wait">順に</span></td><td></td><td class="note"></td></tr>
 <tr><td>印刷・PDF</td><td><a href="https://github.com/yukimasui/ymcad/issues/128">#128</a></td><td><span class="pill wait">文字とハッチングのあと</span></td><td></td><td class="note"></td></tr>
@@ -150,11 +152,20 @@
 <tr><td class="num">52</td><td><span class="area">ファイルまわり</span><br><span class="sub">#118</span></td><td>作図の途中でファイルを落としたとき、図面が保存済みなら<b>聞かずに</b>開く（置きかけの点は無くなる）。変更があれば今までどおり聞く</td><td>作図の途中なら必ず聞く</td></tr>
 <tr><td class="num">53</td><td><span class="area">ファイルまわり</span><br><span class="sub">#118</span></td><td>▾ の一覧を閉じるクリックは「閉じるだけ」で、作図には使わない（線の始点が勝手に置かれないように）</td><td>閉じると同時に作図にも効く</td></tr>
 <tr><td class="num">54</td><td><span class="area">ファイルまわり</span><br><span class="sub">#118</span></td><td>リンク（シンボリックリンク）経由で開いた図面の保存は、<b>リンクの先の本物</b>に書く</td><td>リンクを普通のファイルに置き換える（直す前。本物は古いまま残った）</td></tr>
+<tr><td class="num">55</td><td><span class="area">基本の操作</span><br><span class="sub">#116</span></td><td><b>右クリックは、確定するものがあれば確定</b>、無いときだけメニュー。メニューを開いたまま外を押すと、閉じるだけ（右クリックでも開き直さない）</td><td>いつでもメニューを出す（AutoCAD の初期設定に近い）</td></tr>
+<tr><td class="num">56</td><td><span class="area">基本の操作</span><br><span class="sub">#116</span></td><td>コマンドの最初の 1 手より前へ戻すと、<b>コマンドは終わり、選んだ図形は選んだまま</b>。長さを Tab で固定した状態の Ctrl+Z は、固定だけでなく 1 点ぶん戻る</td><td>図面の取り消しまで続けて行う</td></tr>
+<tr><td class="num">57</td><td><span class="area">基本の操作</span><br><span class="sub">#116</span></td><td>途中のヒントは「Enter 終了」のままで、右クリックでも同じことができるとは書いていない</td><td>ヒントに右クリックも書く（1 行長くなる）</td></tr>
+<tr><td class="num">58</td><td><span class="area">Linux への組み込み</span><br><span class="sub">#130</span></td><td><code>.dxf</code> は「別のアプリで開く」の候補に出るだけで、<b>既定のアプリは変えない</b>。全員用（<code>/usr/local</code>）に入れたときは、候補にも出さない</td><td>入れたら <code>.dxf</code> も ymcad で開く</td></tr>
+<tr><td class="num">59</td><td><span class="area">Linux への組み込み</span><br><span class="sub">#130</span></td><td>アイコンの絵柄（リボンと同じ線の図形）。<code>.deb</code> と <code>tar.gz</code> は x86_64 だけで、Flatpak は作っていない</td><td>別の絵柄 / Flatpak も作る（ファイルの許可の作り込みが要る）</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
 <div class="tablewrap"><table>
 <tr><th>Issue</th><th>種類</th><th>内容</th><th>必要なこと</th></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/136">#136</a></td><td><span class="pill idea">おすすめ</span></td><td>書き出した DXF の日本語のレイヤ名・コンポーネント名が、ほかの CAD で化ける（どの文字コードかを名乗っていないため。別の読み取りツールで確認）</td><td class="note">DXF をよそへ渡すなら先に直したい</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/137">#137</a></td><td><span class="pill core">cad-core</span></td><td>格子状の配置（MINSERT）に図面全体の上限が無く、小さな DXF でメモリを使い切れる</td><td class="note">#110 の作業中に発見。#114 と一緒に</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/138">#138</a></td><td><span class="pill idea">候補</span></td><td>今のレイヤが保存されず、開き直すとレイヤ 0 に戻る</td><td class="note"><code>.ymc</code> の次の版上げ（文字）と一緒に</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/139">#139</a></td><td><span class="pill idea">候補</span></td><td>STRETCH が何も言わずに何もしないことがある・確認の窓が出たあとに点が打たれる</td><td class="note">小さな不具合 2 つ</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/112">#112</a></td><td><span class="pill idea">候補</span></td><td>コンポーネントパネルの定義一覧: 配置数を出し、置かれたものを先に・匿名ブロックは末尾へ</td><td class="note">#111 の操作レビューから。実機の感想しだい</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/114">#114</a></td><td><span class="pill core">cad-core</span></td><td>相似な入れ子のインスタンスの解決に総数の上限が無い（小さな悪意あるファイルでメモリが尽きうる）</td><td class="note">#111 のコードレビューから</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/106">#106</a></td><td><span class="pill idea">候補</span></td><td>ヒントの改行の位置、HINT の切り替えを 2 つに分けるか（1・2 は PR #107 で済み）</td><td class="note">実機の感想しだい</td></tr>
