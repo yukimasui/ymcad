@@ -48,8 +48,8 @@ impl Kind {
 ///
 /// # Errors
 ///
-/// DXF に無いグループコードが出てきたら [`CadError::Format`]。値の型が決まらず、続きを読むと
-/// 図形がでたらめになるため。
+/// DXF に無いグループコードか、種類の名前（グループコード 0）になっていない値が出てきたら
+/// [`CadError::Format`]。途中のバイトが抜けていて、続きを読むと図形がでたらめになるため。
 pub(super) fn to_text(file: &[u8]) -> Result<Option<Vec<u8>>> {
     let Some(body) = file.strip_prefix(SENTINEL) else {
         return Ok(None);
@@ -70,9 +70,20 @@ pub(super) fn to_text(file: &[u8]) -> Result<Option<Vec<u8>>> {
         })?;
         let start = out.len();
         let _ = writeln!(out, "{code}");
+        let value = out.len();
         if cursor.value(kind, &mut out).is_none() {
             out.truncate(start);
             break;
+        }
+        // R12 までのグループコードは 1 バイトなので、ずれて読んでも、たいてい DXF にあるコードになる。
+        let value = &out[value..];
+        if code == 0 && (value.is_empty() || !value.iter().all(u8::is_ascii_graphic)) {
+            return Err(CadError::Format {
+                offset,
+                message: "図形などの種類の名前が読めません。ここより前でバイトが抜けているか、\
+                          余分なバイトがあります"
+                    .to_owned(),
+            });
         }
         out.push(b'\n');
         if out[start..] == *b"0\nEOF\n" {
@@ -111,6 +122,7 @@ impl<'a> Cursor<'a> {
     fn value(&mut self, kind: Kind, out: &mut Vec<u8>) -> Option<()> {
         match kind {
             Kind::Text => {
+                self.rest.first()?;
                 // 終わりの 0 は、最後の `EOF` の後だけ無いファイルがある。
                 let len = self.rest.iter().position(|&b| b == 0);
                 let text = self.take(len.unwrap_or(self.rest.len()))?;
@@ -222,6 +234,10 @@ mod tests {
         let file = encode(true, &[(0, b"LINE\0"), (10, &1.5_f64.to_le_bytes())]);
         assert_eq!(text_of(&file[..file.len() - 1]), "0\nLINE\n");
         assert_eq!(text_of(&file[..file.len() - 9]), "0\nLINE\n");
+        for code in [0, 8] {
+            let file = encode(true, &[(0, b"LINE\0"), (code, b"")]);
+            assert_eq!(text_of(&file), "0\nLINE\n", "{code}");
+        }
     }
 
     #[test]
@@ -233,6 +249,19 @@ mod tests {
         };
         assert_eq!(*offset, SENTINEL.len() + 7);
         assert!(message.contains("25000"), "{message}");
+    }
+
+    /// バイトが抜けてずれると、種類の名前のところに、ほかの値のバイトが来る。
+    #[test]
+    fn a_record_name_that_is_not_a_name_is_an_error_with_its_place() {
+        for name in [&b"\0"[..], b"\x1F@\0", b"LINE\r\n\0", b"\xC0\xB1\0"] {
+            let file = encode(false, &[(0, b"SECTION\0"), (0, name), (0, b"EOF\0")]);
+            let CadError::Format { offset, message } = to_text(&file).unwrap_err() else {
+                panic!("{name:?}");
+            };
+            assert_eq!(offset, SENTINEL.len() + 9);
+            assert!(message.contains("種類の名前が読めません"), "{message}");
+        }
     }
 
     #[test]
