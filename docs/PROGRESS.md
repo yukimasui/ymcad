@@ -13,7 +13,7 @@
 |---|---|
 | 完了 Phase | **Phase 0 〜 6 すべて** |
 | 進行中 Phase | **なし。まず下の「次のセッションへ」の節を読むこと**（clone 後の手順・作業のしかた・ユーザーの判断・残りの PR） |
-| 現在ブランチ | `claude/busy-cray-qzisgo`（2026-12-24 からの作業。`develop` へはまだ入れていない） |
+| 現在ブランチ | `develop`（2026-12-24 からの作業は、PR #144 で `claude/busy-cray-qzisgo` から入れる） |
 | GitHub push | `develop` は push 済み。**`main` へのマージ/PR は事前にユーザー確認が必要** |
 
 ### ブランチ運用
@@ -650,7 +650,7 @@ Geometry::Instance(_) => {}
 
 ### clone してから最初にやること
 1. `git clone git@github.com:yukimasui/ymcad.git && cd ymcad && git switch develop`
-   （2026-12-24 からの作業の続きなら `git switch claude/busy-cray-qzisgo`。まだ `develop` に入っていない）
+   （PR #144 がまだ開いていて、その続きをやるなら `git switch claude/busy-cray-qzisgo`）
 2. 依存: `README.md` のビルド手順（Rust stable、`fonts-noto-cjk`、Linux のウィンドウ系ライブラリ。CI の
    `.github/workflows/ci.yml` の `apt-get install` と同じ一式）。`python3`（`tools/` の検証・報告書）と `gh`（`gh auth login`）
 3. `cargo build --workspace --release` を 1 回流して、ビルドが通ることを確かめる
@@ -715,7 +715,7 @@ ezdxf（`uv venv` + `uv pip install ezdxf matplotlib`。システムの python3 
 | #84・#89・#91・#94・#95 | #70 MCP 段階 1 と描画の上限（#90） |
 | #86 | #73 案内に内部のコマンド名を出さない、`LayerTable::check_rename` |
 
-### 2026-12-24 からの作業（ブランチ `claude/busy-cray-qzisgo`。`develop` へはまだ入れていない）
+### 2026-12-24 からの作業（PR #144、ブランチ `claude/busy-cray-qzisgo`）
 
 ユーザーの指示: 「判断できるものは代行判断してよい。使い勝手のいい 2D 専用の Linux 用 CAD を目指して、とにかく手を尽くして改善してほしい」。
 あわせて「以前 DXF を読んだらうまく表示されないことがあったので、いろいろな DXF を取ってきて表示を確かめてほしい」。
@@ -741,7 +741,7 @@ ezdxf（`uv venv` + `uv pip install ezdxf matplotlib`。システムの python3 
 | #140 | 操作レビューで見つかったものの直し。上書きするとファイルから消えるものがあれば、保存する前に聞く（ADR-0075。読み込まなかったもののある `.dxf`・別の所で変わったファイル・拡張子を足した名前がもうあるとき）。途中の空の `Enter` と右クリックで描きかけを消さない、`POLYLINE` は `Esc`・新規・開く・終了でも描いた区間を残す、編集中の表示、矩形選択の始点、案内と動きをそろえる。**保存はどの入口からも `FileOps::save_to` を通す。確認の窓は `Confirm` を使い、`Enter` は何も失わないほうに置く。そのままにすると困ることは `Notice` で警告の色に。プロンプトを変えたら `the_guidance_matches_what_each_prompt_accepts` が見る。図面を離れる操作を足すときは、未保存かを見る前に `Session::keep_drawn` を呼ぶ（描きかけの `POLYLINE` を残す）** |
 | — | 計算の速さのテストは CPU を使った時間で測る（`test_util::average_time`）。経過時間だと並行ビルドの負荷で落ちた |
 
-**途中で止まっているものは無い。** GitHub の CI は `main` / `develop` への push と PR で動くので、このブランチではまだ動いていない（同じ検査を手元で流してある）。
+**途中で止まっているものは無い。**
 次にやることは Issue と作業報告書の「起票した課題」を見る。おすすめの順:
 1. 書き出した DXF が、ほかの CAD で正しく読めない（不具合）: #136 日本語が化ける・ハンドルが重なる、#141 値を変えて置いた部品が元の寸法になる
 2. DXF ② 表示の間違い（色・隠した図形・用紙側の図形）→ ③ 自由曲線・楕円・引き出し線・塗り（#132）
