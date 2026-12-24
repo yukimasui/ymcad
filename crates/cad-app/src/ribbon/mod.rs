@@ -20,6 +20,8 @@
 pub mod icons;
 pub mod layout;
 
+use std::path::{Path, PathBuf};
+
 use crate::tools::{self, CommandSpec};
 use layout::{GroupSpec, QUICK_ACCESS, TABS};
 
@@ -48,6 +50,21 @@ const PAGE_FRACTION: f32 = 0.75;
 
 /// スクロール領域の ID。
 const SCROLL_ID: &str = "ribbon_scroll";
+
+/// 最近使ったファイルを開くボタンの幅 [px] と、一覧の 1 行に出す最大の文字数。
+const RECENT_BUTTON_WIDTH: f32 = 18.0;
+const RECENT_MAX_CHARS: usize = 60;
+/// 「開く」の横の ▾ の名前（ツールチップと読み上げ）。
+pub const RECENT_LABEL: &str = "最近使ったファイル";
+
+/// リボンで押されたもの。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// コマンドのボタン。
+    Command(&'static str),
+    /// 最近使ったファイルの 1 件。
+    Open(PathBuf),
+}
 
 /// リボンの UI 状態。
 #[derive(Debug, Default)]
@@ -116,10 +133,17 @@ impl Ribbon {
         &self.probe
     }
 
-    /// リボンを描く。押されたボタンのコマンド名を返す。
+    /// リボンを描く。押されたものを返す。
     ///
     /// `active` … 実行中のコマンド名（`Session::active_command`）。そのボタンを強調する。
-    pub fn show(&mut self, ui: &mut egui::Ui, active: Option<&str>) -> Option<&'static str> {
+    ///
+    /// `recent` … 「開く」の横の ▾ に出すファイル（新しい順）。
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        active: Option<&str>,
+        recent: &[PathBuf],
+    ) -> Option<Press> {
         #[cfg(test)]
         {
             self.probe = Probe::default();
@@ -140,7 +164,7 @@ impl Ribbon {
             ui.spacing_mut().item_spacing.x = 1.0;
             for &name in QUICK_ACCESS {
                 if self.show_quick_button(ui, name, active == Some(name)) {
-                    pressed = Some(name);
+                    pressed = Some(Press::Command(name));
                 }
             }
         });
@@ -168,8 +192,8 @@ impl Ribbon {
                 let row = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for group in groups {
-                        if let Some(name) = self.show_group(ui, group, active) {
-                            pressed = Some(name);
+                        if let Some(press) = self.show_group(ui, group, active, recent) {
+                            pressed = Some(press);
                         }
                     }
                 });
@@ -271,13 +295,14 @@ impl Ribbon {
         }
     }
 
-    /// グループ 1 つ（枠・ボタンの並び・グループ名）。押されたコマンド名を返す。
+    /// グループ 1 つ（枠・ボタンの並び・グループ名）。押されたものを返す。
     fn show_group(
         &mut self,
         ui: &mut egui::Ui,
         group: &GroupSpec,
         active: Option<&str>,
-    ) -> Option<&'static str> {
+        recent: &[PathBuf],
+    ) -> Option<Press> {
         let mut pressed = None;
         egui::Frame::new()
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -289,7 +314,12 @@ impl Ribbon {
                     let row = ui.horizontal(|ui| {
                         for &name in group.commands {
                             if self.show_button(ui, name, active == Some(name)) {
-                                pressed = Some(name);
+                                pressed = Some(Press::Command(name));
+                            }
+                            if name == "OPEN" {
+                                if let Some(path) = show_recent_button(ui, recent) {
+                                    pressed = Some(Press::Open(path));
+                                }
                             }
                         }
                     });
@@ -356,6 +386,86 @@ impl Ribbon {
         });
         with_tooltip(response, name).clicked()
     }
+}
+
+/// 「開く」の横の ▾。押すと最近使ったファイルの一覧が出る。選ばれたパスを返す。
+fn show_recent_button(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> {
+    let size = egui::vec2(RECENT_BUTTON_WIDTH, BUTTON_PAD * 2.0 + ICON_PX + LABEL_SIZE);
+    let (rect, response) = allocate_button(ui, RECENT_LABEL, size);
+    let popup = egui::Popup::default_response_id(&response);
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup);
+    if ui.is_rect_visible(rect) {
+        let color = paint_button_background(ui, rect, &response, was_open);
+        // ▾ はフォントに無いことがあるので描く。
+        let c = rect.center();
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(-5.0, -2.5),
+                c + egui::vec2(5.0, -2.5),
+                c + egui::vec2(0.0, 3.5),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    let response = if was_open {
+        response
+    } else {
+        response.on_hover_text(RECENT_LABEL)
+    };
+    let mut picked = None;
+    egui::Popup::menu(&response).show(|ui| {
+        if recent.is_empty() {
+            ui.label("最近使ったファイルはありません");
+        }
+        for path in recent {
+            let button =
+                egui::Button::new(recent_entry(ui, path)).wrap_mode(egui::TextWrapMode::Extend);
+            if ui.add(button).clicked() {
+                picked = Some(path.clone());
+            }
+        }
+    });
+    // Esc は一覧を閉じるだけにする（後で処理するコマンドラインが、実行中のコマンドを中断しない）。
+    if was_open {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+    picked
+}
+
+/// 一覧の 1 件: ファイル名を大きく、置き場所を小さく。
+fn recent_entry(ui: &egui::Ui, path: &Path) -> egui::text::LayoutJob {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let folder = path.parent().map(Path::as_os_str).unwrap_or_default();
+    let mut job = egui::text::LayoutJob::default();
+    let mut append = |text: String, size: f32, color: egui::Color32| {
+        let format = egui::TextFormat::simple(egui::FontId::proportional(size), color);
+        job.append(&text, 0.0, format);
+    };
+    append(
+        keep_end(&name.to_string_lossy(), RECENT_MAX_CHARS),
+        15.0,
+        ui.visuals().strong_text_color(),
+    );
+    append(
+        format!(
+            "\n{}",
+            keep_end(&folder.to_string_lossy(), RECENT_MAX_CHARS)
+        ),
+        11.0,
+        ui.visuals().weak_text_color(),
+    );
+    job
+}
+
+/// `max` 文字を超えたら、先頭を「…」にして末尾を残す（パスは後ろのほうが手がかりになる）。
+fn keep_end(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let tail: String = text.chars().skip(count + 1 - max).collect();
+    format!("…{tail}")
 }
 
 /// ボタンの場所を取る。クリックだけを受け、フォーカスは取らない（`Sense::CLICK`）。

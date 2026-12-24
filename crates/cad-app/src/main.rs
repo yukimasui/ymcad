@@ -24,12 +24,14 @@ mod properties;
 mod properties_bind;
 mod properties_edit;
 mod properties_panel;
+mod recent;
 mod render;
 mod resolved;
 mod ribbon;
 mod selection;
 mod session;
 mod snap;
+mod storage;
 #[cfg(test)]
 mod test_util;
 mod tools;
@@ -72,6 +74,7 @@ fn main() -> eframe::Result<()> {
             let font = jp_font::install(&cc.egui_ctx)
                 .map(|f| format!("{} (face {})", f.path.display(), f.index));
             let mut app = app::CadApp::new(font);
+            app.use_places(storage::Places::from_env(|name| std::env::var_os(name)));
             if let Some(file) = file {
                 app.open_path(&file);
             }

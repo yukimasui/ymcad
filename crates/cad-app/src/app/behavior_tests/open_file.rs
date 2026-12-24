@@ -277,3 +277,72 @@ fn hovering_a_file_shows_what_dropping_would_do() {
     hover_file(&mut h, None);
     assert!(!shows(&h, ".ymc か .dxf を落としてください"));
 }
+
+/// 「表示・ファイル」タブの ▾ を開く。
+fn open_recent_menu(h: &mut egui_kittest::Harness<'_, CadApp>) {
+    h.get_by_label("表示・ファイル").click();
+    super::settle(h);
+    h.get_by_label(crate::ribbon::RECENT_LABEL).click();
+    super::settle(h);
+}
+
+/// 開いた・保存したファイルが ▾ に並び、選ぶと開く。消えたファイルは案内して外す。
+#[test]
+fn recent_files_are_listed_and_open_in_two_clicks() {
+    let dir = TempDir::new("recent_ui");
+    let (a, b) = (dir.join("first.ymc"), dir.join("second.ymc"));
+    write_drawing(&a, 2);
+    write_drawing(&b, 3);
+    let store = dir.join("state/recent");
+    let mut h = app();
+    h.state_mut().use_places(crate::storage::Places {
+        recent: Some(store.clone()),
+        settings: None,
+    });
+    open(&mut h, &a);
+    open(&mut h, &b);
+    let listed = || crate::recent::RecentFiles::load(Some(store.clone()));
+    assert_eq!(listed().list(), [b.clone(), a.clone()]);
+
+    open_recent_menu(&mut h);
+    h.get_by_label_contains("first.ymc\n").click();
+    super::settle(&mut h);
+    assert_eq!(h.state().doc.path(), Some(a.as_path()));
+    assert_eq!(listed().list(), [a.clone(), b.clone()], "先頭に来る");
+
+    std::fs::remove_file(&b).expect("消せる");
+    h.get_by_label(crate::ribbon::RECENT_LABEL).click();
+    super::settle(&mut h);
+    h.get_by_label_contains("second.ymc\n").click();
+    super::settle(&mut h);
+    assert_eq!(
+        h.state().doc.path(),
+        Some(a.as_path()),
+        "今の図面はそのまま"
+    );
+    assert_eq!(listed().list(), [a]);
+    assert!(lines_of(&h, LineKind::Error)
+        .iter()
+        .any(|l| l.contains("見つかりません")));
+}
+
+#[test]
+fn saving_records_the_file_and_escape_closes_the_menu_only() {
+    let dir = TempDir::new("recent_save");
+    let path = dir.join("saved.ymc");
+    let mut h = app();
+    draw_a_line(&mut h);
+    h.state_mut().doc.mark_saved(Some(path.clone()));
+    draw_more(&mut h);
+    super::file_dialog::ctrl(&mut h, egui::Key::S);
+    assert_eq!(h.state().recent.list(), [path]);
+
+    // LINE の実行中に一覧を開いて Esc で閉じても、LINE は続く。
+    super::type_text(&mut h, "L");
+    press(&mut h, egui::Key::Enter);
+    open_recent_menu(&mut h);
+    assert!(h.query_by_label_contains("saved.ymc\n").is_some());
+    press(&mut h, egui::Key::Escape);
+    assert!(h.query_by_label_contains("saved.ymc\n").is_none(), "閉じる");
+    assert!(h.state().session.has_active_tool(), "コマンドは中断しない");
+}

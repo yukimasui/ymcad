@@ -13,12 +13,14 @@ use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
 use crate::properties_panel::{PanelInput, PropertiesPanel};
+use crate::recent::RecentFiles;
 use crate::render;
 use crate::resolved::ResolvedInstances;
-use crate::ribbon::Ribbon;
+use crate::ribbon::{Press, Ribbon};
 use crate::selection::WindowMode;
 use crate::session::{ClickTarget, Session, UiAction};
 use crate::snap::SnapState;
+use crate::storage::Places;
 use crate::viewport::Viewport;
 
 /// ZOOM ALL で使う既定の図面範囲（A3 横 420 × 297 mm）。
@@ -146,6 +148,8 @@ pub struct CadApp {
     ribbon: Ribbon,
     /// ファイル操作と未保存確認。
     files: FileOps,
+    /// 最近使ったファイル。
+    recent: RecentFiles,
     /// 終了してよいと判断した状態。
     quitting: bool,
     /// このフレームで吸着したスナップ候補。
@@ -192,6 +196,7 @@ impl CadApp {
             properties_panel: PropertiesPanel::new(),
             ribbon: Ribbon::new(),
             files: FileOps::new(),
+            recent: RecentFiles::default(),
             quitting: false,
             snapped: None,
             hover: Hover::new(),
@@ -204,6 +209,13 @@ impl CadApp {
             fit_after_open: None,
             coord_width: COORD_MIN_WIDTH,
         }
+    }
+
+    /// 利用者のファイルの置き場所を渡す（起動時に `main.rs` が呼ぶ）。
+    ///
+    /// 呼ばなければ何も読み書きしない（テストはこれ）。
+    pub fn use_places(&mut self, places: Places) {
+        self.recent = RecentFiles::load(places.recent);
     }
 
     /// ZOOM EXTENTS の対象範囲。図面が空なら既定の図面範囲を使う。
@@ -1136,6 +1148,8 @@ impl CadApp {
             properties_panel,
             ribbon: _,
             files: _,
+            // ファイルの一覧で、図面の ID を持たない。
+            recent: _,
             quitting: _,
             snapped,
             hover,
@@ -1183,6 +1197,23 @@ impl CadApp {
         self.report_file_outcome(outcome);
     }
 
+    /// 最近使ったファイルから開く。無くなっていたら一覧から外す。
+    fn open_recent(&mut self, path: &std::path::Path) {
+        let missing =
+            std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !missing {
+            self.open_path(path);
+            return;
+        }
+        self.session.cmdline.error(format!(
+            "見つかりません: {}（最近使ったファイルの一覧から外しました）",
+            path.display()
+        ));
+        if let Some(note) = self.recent.remove(path) {
+            self.session.cmdline.info(note);
+        }
+    }
+
     /// ファイル操作の結果をコマンドラインへ出す。
     fn report_file_outcome(&mut self, outcome: FileOutcome) {
         match outcome {
@@ -1200,6 +1231,11 @@ impl CadApp {
             }
             FileOutcome::Failed(msg) => self.session.cmdline.error(msg),
             FileOutcome::Quit => self.quitting = true,
+        }
+        for path in self.files.take_used() {
+            if let Some(note) = self.recent.add(&path) {
+                self.session.cmdline.info(note);
+            }
         }
     }
 
@@ -1523,9 +1559,13 @@ impl CadApp {
     fn ribbon_area(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("ribbon").show(ui, |ui| {
             let active = self.session.active_command();
-            if let Some(name) = self.ribbon.show(ui, active) {
-                self.session.start_command_from_ui(name, &mut self.doc);
-                self.drain_session_actions();
+            match self.ribbon.show(ui, active, self.recent.list()) {
+                Some(Press::Command(name)) => {
+                    self.session.start_command_from_ui(name, &mut self.doc);
+                    self.drain_session_actions();
+                }
+                Some(Press::Open(path)) => self.open_recent(&path),
+                None => {}
             }
         });
     }

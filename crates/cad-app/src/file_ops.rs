@@ -194,6 +194,8 @@ pub struct FileOps {
     backend: Box<dyn DialogBackend>,
     /// 待っている間に終了を求められ、断ったか（モーダルの中に理由を出す）。
     close_refused: bool,
+    /// 開いた・保存したファイル（最近使ったファイルへ記録する分）。
+    used: Vec<PathBuf>,
 }
 
 impl Default for FileOps {
@@ -221,7 +223,13 @@ impl FileOps {
             dialog: None,
             backend,
             close_refused: false,
+            used: Vec::new(),
         }
+    }
+
+    /// 前に呼んでから後に開いた・保存したファイルを、古い順に取り出す。
+    pub fn take_used(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.used)
     }
 
     /// 確認ダイアログを出している最中か。
@@ -273,7 +281,25 @@ impl FileOps {
             self.ask(PendingAction::OpenPath(path));
             return FileOutcome::Nothing;
         }
-        Self::load(doc, &path)
+        self.open(doc, &path)
+    }
+
+    /// 開いて、開けたら使ったファイルに数える。
+    fn open(&mut self, doc: &mut Document, path: &Path) -> FileOutcome {
+        let outcome = Self::load(doc, path);
+        if matches!(outcome, FileOutcome::Opened(_)) {
+            self.used.push(path.to_path_buf());
+        }
+        outcome
+    }
+
+    /// 保存して、保存できたら使ったファイルに数える。
+    fn save(&mut self, doc: &mut Document, path: &Path) -> FileOutcome {
+        let outcome = Self::save_to(doc, path);
+        if matches!(outcome, FileOutcome::Ok(_)) {
+            self.used.extend(doc.path().map(Path::to_path_buf));
+        }
+        outcome
     }
 
     /// 未保存確認を出す。
@@ -286,7 +312,7 @@ impl FileOps {
     fn proceed(&mut self, pending: PendingAction, doc: &mut Document) -> FileOutcome {
         match pending {
             PendingAction::Run(action) => self.execute(action, doc),
-            PendingAction::OpenPath(path) => Self::load(doc, &path),
+            PendingAction::OpenPath(path) => self.open(doc, &path),
         }
     }
 
@@ -356,7 +382,7 @@ impl FileOps {
             }
         };
         match purpose {
-            DialogPurpose::Open => Self::load(doc, &path),
+            DialogPurpose::Open => self.open(doc, &path),
             DialogPurpose::SaveAs { then } => {
                 // 拡張子を省略されたらネイティブ形式にする。
                 let path = if path.extension().is_some() {
@@ -364,7 +390,7 @@ impl FileOps {
                 } else {
                     path.with_extension(NATIVE_EXTENSION)
                 };
-                let saved = Self::save_to(doc, &path);
+                let saved = self.save(doc, &path);
                 match (saved, then) {
                     (FileOutcome::Ok(msg), Some(action)) => {
                         self.continue_after_save(msg, action, doc)
@@ -619,7 +645,7 @@ impl FileOps {
                 FileOutcome::Nothing
             }
             FileAction::Save => match doc.path().map(Path::to_path_buf) {
-                Some(path) => Self::save_to(doc, &path),
+                Some(path) => self.save(doc, &path),
                 None => {
                     self.start_dialog(DialogPurpose::SaveAs { then: None }, doc);
                     FileOutcome::Nothing
