@@ -556,6 +556,7 @@ impl Session {
     /// 描きかけのうち、もう形になっている分があれば図面に残してから（[`Tool::keep_on_cancel`]）、
     /// [`Self::cancel`] する。
     fn interrupt(&mut self, doc: &mut Document) {
+        self.cmdline.dismiss_error();
         let kept = self.tool.as_ref().and_then(|tool| {
             let (cmd, note) = tool.keep_on_cancel(&self.ctx(doc))?;
             Some((cmd, note, tool.name()))
@@ -838,6 +839,7 @@ impl Session {
 
     /// ツールを実際に走らせる。`start` とパネルからの起動が共有する。
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
+        self.cmdline.dismiss_error();
         if let Some(reason) = tool.refusal(&self.ctx(doc)) {
             self.cmdline.error(reason);
             return;
@@ -957,6 +959,8 @@ impl Session {
         let Some(mut tool) = self.tool.take() else {
             return;
         };
+        // クリックは確定操作（`CommandLine::finish_frame`）を通らないので、前の断りはここで下げる。
+        self.cmdline.dismiss_error();
         // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
         let was_selecting = std::mem::take(&mut self.awaiting_selection);
         // 点を受け取ったら寸法入力の固定を外す（次の点へ進んだ）。
@@ -1261,6 +1265,7 @@ impl Session {
         let Some(tool) = GripTool::new(doc, group) else {
             return;
         };
+        self.cmdline.dismiss_error();
         if let Some(caution) = tool.caution() {
             self.info_once(caution);
         }

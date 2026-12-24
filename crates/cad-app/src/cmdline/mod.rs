@@ -493,6 +493,13 @@ impl CommandLine {
         self.push_line(LineKind::Error, text);
     }
 
+    /// カーソル横のエラーを下げる（履歴には残る）。次の操作へ移って、いまの案内と食い違うときに呼ぶ。
+    ///
+    /// この後に新しいエラーを出せば、それが改めて出る。
+    pub fn dismiss_error(&mut self) {
+        self.recent_error = None;
+    }
+
     /// 動的入力（カーソル横の入力欄）がオンか。
     #[must_use]
     pub fn is_dynamic(&self) -> bool {
@@ -1266,9 +1273,7 @@ impl CommandLine {
     pub fn finish_frame(&mut self) -> Submission {
         let submission = self.resolve_pending();
         if submission != Submission::None {
-            // 次の操作に移ったので、前のエラーはカーソル横から下げる（履歴には残る）。
-            // この後の処理で新しいエラーが出れば、それが改めて出る。
-            self.recent_error = None;
+            self.dismiss_error();
         }
         submission
     }

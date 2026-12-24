@@ -111,6 +111,7 @@ impl Session {
         window_added: bool,
         doc: &Document,
     ) {
+        self.cmdline.dismiss_error();
         let Some(step) = step.filter(|s| s.awaiting_selection) else {
             return;
         };
@@ -131,6 +132,7 @@ impl Session {
     /// 選んでから MOVE を始めたなら、選んだ状態へ戻る。始めてから選んだぶんは、ここへ来るまでに
     /// 1 手ずつ戻っている）。グリップを掴んでいる間は、`Esc` と同じグリップの取り消し。
     pub(super) fn step_back(&mut self, doc: &mut Document) {
+        self.cmdline.dismiss_error();
         if self.is_gripping() {
             self.cancel();
             return;
