@@ -123,6 +123,33 @@ fn redoing_enters_and_leaves_the_edit_again() {
     assert_eq!(doc.entities().len(), 2);
 }
 
+/// 編集を 2 回した後に全部取り消し、全部やり直しても、編集中かどうかが図面とずれない。
+///
+/// やり直しで図形の ID が変わると（Issue #92）、2 回目の編集に入り直せず、案内だけが先へ進んだ。
+#[test]
+fn two_edits_stay_in_step_all_the_way_back_and_forth() {
+    let (mut s, mut doc) = editing_window();
+    feed(&mut s, &mut doc, "BC");
+    enter_edit(&mut s, &mut doc);
+    draw(&mut s, &mut doc, "0,8", "10,8");
+    feed(&mut s, &mut doc, "BC");
+    assert_eq!(definition_len(&doc), 3, "前提: 2 回目に 1 本足した");
+
+    // 2 回目を終える → 足した線 → 2 回目に入る → 1 回目を終える → 1 回目に入る。
+    for want in [true, true, false, true, false] {
+        feed(&mut s, &mut doc, "U");
+        assert_eq!(s.editing().is_some(), want, "{}", last(&s));
+    }
+    assert_eq!(definition_len(&doc), 2);
+    for want in [true, false, true, true, false] {
+        feed(&mut s, &mut doc, "REDO");
+        assert_eq!(s.editing().is_some(), want, "{}", last(&s));
+    }
+    assert_eq!(definition_len(&doc), 3);
+    assert_eq!(doc.entities().len(), 2, "中身は図面に残らない");
+    assert!(s.cmdline.history().all(|l| l.kind != LineKind::Error));
+}
+
 /// 取り消した編集の後に別の操作をしても、次の編集の取り消しと取り違えない。
 #[test]
 fn an_abandoned_edit_does_not_come_back() {

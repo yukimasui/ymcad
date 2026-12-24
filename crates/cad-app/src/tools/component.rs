@@ -26,6 +26,7 @@ use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
 use crate::cmdline::coord;
+use crate::editing::ENTER_COMMAND;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -582,7 +583,7 @@ pub struct EditComponentTool;
 
 impl Tool for EditComponentTool {
     fn name(&self) -> &'static str {
-        "EDITCOMP"
+        ENTER_COMMAND
     }
 
     fn prompt(&self) -> String {
@@ -608,7 +609,7 @@ impl Tool for EditComponentTool {
                     return StepOutcome::Reject("コンポーネントが見つかりません".to_owned());
                 }
                 StepOutcome::ApplyAndEdit {
-                    command: Box::new(EnterDefinitionEdit::new("EDITCOMP", id)),
+                    command: Box::new(EnterDefinitionEdit::new(ENTER_COMMAND, id)),
                     definition: inst.definition,
                     placement: inst.placement,
                 }

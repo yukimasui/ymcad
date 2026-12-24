@@ -370,6 +370,38 @@ fn no_tool_uses_u_for_something_else() {
 
 // ---- 点を続けて打つコマンド ------------------------------------------------------
 
+/// 名前を打つ段階の `U` / `UNDO` は名前。1 手戻らない（長い名前だけが通るのでは使えない）。
+#[test]
+fn u_can_be_a_name() {
+    for name in ["U", "u", "UNDO"] {
+        let (mut s, mut doc) = (Session::new(), Document::new());
+        add_line(&mut doc, p(0.0, 0.0), p(10.0, 0.0));
+        s.select_all(&doc);
+        feed_all(&mut s, &mut doc, &["COMPONENT", "0,0", name]);
+        assert!(
+            doc.definitions().by_name(name).is_some(),
+            "COMPONENT {name}"
+        );
+        assert_eq!(s.active_command(), None, "COMPONENT {name}");
+
+        // INSERT は名前の次（位置）へ進む。
+        feed_all(&mut s, &mut doc, &["INSERT", name]);
+        assert_eq!(s.prompt(), "挿入位置を指定:", "INSERT {name}");
+        esc(&mut s, &mut doc);
+
+        // 自分の配置は中身にできないので、別の線だけを選ぶ。
+        add_line(&mut doc, p(0.0, 5.0), p(10.0, 5.0));
+        click(&mut s, &mut doc, 5.0, 5.0);
+        feed_all(&mut s, &mut doc, &["REDEFINE", "0,0", name]);
+        assert_eq!(s.active_command(), None, "REDEFINE {name}");
+
+        s.select_all(&doc);
+        feed_all(&mut s, &mut doc, &["GROUP", name]);
+        assert!(doc.groups().by_name(name).is_some(), "GROUP {name}");
+        assert_eq!(count(&s, STEPPED), 0, "{name}");
+    }
+}
+
 /// LINE で 3 点打って戻ると最後の線が消え、2 点目から続けられる（Issue #116 の受け入れ基準）。
 /// 戻してから描いた後の Undo は、描いた線と 1 対 1 で戻る。
 #[test]
