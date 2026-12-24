@@ -60,7 +60,7 @@ impl Overwrite {
             Self::Other(now) => {
                 window.title = format!("「{}」は、もうあります", name_of(path));
                 window.lines.push(format!(
-                    "上書きすると、いまの中身は消えます（最後の変更: {}）。",
+                    "上書きすると、そのファイルの中身は消えます（最後の変更: {}）。",
                     time(now)
                 ));
             }
@@ -68,13 +68,14 @@ impl Overwrite {
                 missing: Missing::Nothing,
                 changed,
             } => {
-                "開いたあとに、別の所でこのファイルが変わっています".clone_into(&mut window.title);
+                "このファイルは、別の所で変わっています".clone_into(&mut window.title);
                 let changed = changed.as_deref().map(time);
                 let changed = changed.map(|time| format!("変わった時刻: {time}"));
                 window.lines.extend(changed);
-                window
-                    .lines
-                    .push("上書きすると、そちらの内容は消えます。".to_owned());
+                window.lines.extend([
+                    "上書きすると、そちらの内容は消えます。".to_owned(),
+                    "別の名前で保存すれば、どちらも残ります。".to_owned(),
+                ]);
             }
             Self::Source { missing, changed } => {
                 window.title = if *missing == Missing::Unknown {
@@ -84,9 +85,12 @@ impl Overwrite {
                 };
                 window.lines.push(missing.to_string());
                 let changed = changed.as_deref().map(time);
-                window.lines.extend(changed.map(|time| {
-                    format!("開いたあとに、別の所で変わった内容（変わった時刻: {time}）")
-                }));
+                window.lines.extend(
+                    changed.map(|time| format!("別の所で変わった内容（変わった時刻: {time}）")),
+                );
+                window
+                    .lines
+                    .push(".ymc で保存すれば、元の DXF はそのまま残ります。".to_owned());
                 window.safe = ".ymc で保存";
                 window.lossy = "DXF に上書き";
             }

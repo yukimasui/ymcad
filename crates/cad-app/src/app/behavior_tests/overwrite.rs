@@ -24,7 +24,7 @@ const LOSES: &str = "このまま DXF に上書きすると、消えるものが
 /// [`write_dxf_with_texts`] で、読み込まないもの。
 const LOST: &str = "読み込まなかったもの: 文字 2・寸法 1";
 /// 別の所で変わったとき。
-const CHANGED: &str = "開いたあとに、別の所でこのファイルが変わっています";
+const CHANGED: &str = "このファイルは、別の所で変わっています";
 
 /// DXF の線 1 本。
 const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n9\n21\n9\n";
@@ -102,6 +102,7 @@ fn what_the_dxf_would_lose_is_shown_and_enter_saves_as_ymc() {
     ctrl(&mut h, egui::Key::S);
     assert!(shows(&h, LOSES));
     assert!(shows(&h, LOST));
+    assert!(shows(&h, "元の DXF はそのまま残ります"));
     press(&mut h, egui::Key::Escape);
     assert_back(&h);
     assert_eq!(bytes(&path), original, "キャンセル");
@@ -308,6 +309,7 @@ fn a_drawing_saved_in_another_window_is_not_silently_replaced() {
     assert!(shows(&b, CHANGED));
     assert!(shows(&b, "変わった時刻: "));
     assert!(shows(&b, "上書きすると、そちらの内容は消えます"));
+    assert!(shows(&b, "別の名前で保存すれば、どちらも残ります"));
     press(&mut b, egui::Key::Escape);
     assert_back(&b);
     assert_eq!(bytes(&path), by_a);
@@ -399,6 +401,9 @@ fn what_the_dxf_would_lose_is_remembered_after_a_crash() {
         let warnings = lines_of(&h, LineKind::Warning).join("\n");
         assert!(warnings.contains(said), "開いたとき: {warnings}");
         assert!(warnings.contains("元のファイルから消えます"), "{warnings}");
+        let info = lines_of(&h, LineKind::Info).join("\n");
+        let how = "まだ保存していません（別の名前で保存: Ctrl+Shift+S）";
+        assert!(info.contains(how), "上書きを勧めない: {info}");
 
         ctrl(&mut h, egui::Key::S);
         assert!(shows(&h, said), "保存するとき");
@@ -434,10 +439,13 @@ fn a_change_while_asking_is_asked_about_again() {
     let path = dir.join("a.dxf");
     write_dxf_with_texts(&path);
     let (mut h, _) = edit(&path);
+    let again = "聞いている間に、ファイルが変わりました";
     ctrl(&mut h, egui::Key::S);
+    assert!(!shows(&h, again));
     let changed = change_elsewhere(&path);
     push(&mut h, "DXF に上書き", 0);
     assert!(shows(&h, "別の所で変わった内容（変わった時刻: "));
+    assert!(shows(&h, again), "押せなかったのではない");
     assert_eq!(bytes(&path), changed);
     push(&mut h, "DXF に上書き", 0);
     assert_saved(&h, &path);
@@ -463,7 +471,7 @@ fn a_completed_name_does_not_silently_replace_a_file() {
 
     save_as(&mut h, &fake, &typed);
     assert!(shows(&h, "「図面 2.ymc」は、もうあります"));
-    assert!(shows(&h, "いまの中身は消えます（最後の変更: "));
+    assert!(shows(&h, "そのファイルの中身は消えます（最後の変更: "));
     press(&mut h, egui::Key::Escape);
     assert_back(&h);
     assert_eq!(h.state().doc.path(), None);

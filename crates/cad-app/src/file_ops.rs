@@ -460,7 +460,7 @@ impl FileOps {
         }
         let overwrite = Overwrite::of(&path, doc.path(), &self.baseline);
         if let Some(overwrite) = overwrite.filter(|o| agreed.as_ref() != Some(o)) {
-            self.ask_to_overwrite(path, overwrite, next);
+            self.ask_to_overwrite(path, overwrite, agreed.is_some(), next);
             return FileOutcome::Nothing;
         }
         let saved = match write(doc, editing, &path) {
@@ -512,17 +512,20 @@ impl FileOps {
         self.question = Some(Question { about, window });
     }
 
-    /// `path` へ保存して、`overwrite` が消えてよいか聞く。
+    /// `path` へ保存して、`overwrite` が消えてよいか聞く。`again` は、聞き直すとき。
     fn ask_to_overwrite(
         &mut self,
         path: PathBuf,
         overwrite: Overwrite,
+        again: bool,
         next: Option<PendingAction>,
     ) {
         let mut window = overwrite.window(&path);
         window
             .lines
             .extend(next.as_ref().map(PendingAction::outlook));
+        // 同じ窓がもう一度出るので、言わないと、押せなかったように見える。
+        window.warning = again.then(|| "聞いている間に、ファイルが変わりました。".to_owned());
         let about = About::Overwrite {
             path,
             overwrite,

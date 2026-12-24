@@ -58,8 +58,15 @@ fn open(h: &mut Harness<'_, CadApp>, path: &Path) {
     h.run_steps(40); // 全体表示が落ち着くまで
 }
 
+/// 全部消して、未保存にする。
+fn erase_all(h: &mut Harness<'_, CadApp>) {
+    ctrl(h, egui::Key::A, false);
+    super::type_text(h, "ERASE");
+    super::press(h, egui::Key::Enter);
+}
+
 /// 読み込まなかったもののある DXF を開いたとき・保存するとき・別の所でも変わっているとき。
-/// いちばん小さいウィンドウでも読める。
+/// いちばん長い窓（終了の前に、聞いている間にまた変わった）も、いちばん小さいウィンドウで読める。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_overwrite_dxf() {
@@ -79,6 +86,14 @@ fn ui_snapshot_overwrite_dxf() {
     write_dxf(&path, 1);
     ctrl(&mut h, egui::Key::S, false);
     shot(&mut h, "overwrite_dxf_changed_too");
+    h.get_by_label("キャンセル (Esc)").click();
+    h.run_steps(STEPS);
+    erase_all(&mut h);
+    ctrl(&mut h, egui::Key::Q, false);
+    super::press(&mut h, egui::Key::Enter);
+    write_dxf(&path, 2);
+    h.get_by_label("DXF に上書き").click();
+    h.run_steps(STEPS);
     h.set_size(egui::vec2(640.0, 480.0));
     h.run_steps(STEPS);
     shot(&mut h, "overwrite_dxf_changed_too_small");
@@ -108,6 +123,10 @@ fn ui_snapshot_overwrite_other() {
     std::fs::write(&saved, "別の所で変わった").expect("書ける");
     ctrl(&mut h, egui::Key::S, false);
     shot(&mut h, "overwrite_changed");
+    std::fs::write(&saved, "また変わった").expect("書ける");
+    h.get_by_label("上書きする").click();
+    h.run_steps(STEPS);
+    shot(&mut h, "overwrite_changed_again");
     h.get_by_label("キャンセル (Esc)").click();
     h.run_steps(STEPS);
 
@@ -122,9 +141,7 @@ fn ui_snapshot_overwrite_other() {
 fn ui_snapshot_overwrite_unsaved() {
     let mut h = harness();
     super::properties::in_component_edit(&mut h, 0.0);
-    ctrl(&mut h, egui::Key::A, false);
-    super::type_text(&mut h, "ERASE");
-    super::press(&mut h, egui::Key::Enter);
+    erase_all(&mut h);
     ctrl(&mut h, egui::Key::Q, false);
     shot(&mut h, "overwrite_unsaved");
     h.set_size(egui::vec2(640.0, 480.0));
