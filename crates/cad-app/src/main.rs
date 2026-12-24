@@ -28,6 +28,7 @@ mod resolved;
 mod ribbon;
 mod selection;
 mod session;
+mod shortcuts;
 mod snap;
 #[cfg(test)]
 mod test_util;

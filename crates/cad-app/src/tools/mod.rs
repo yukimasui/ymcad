@@ -25,6 +25,7 @@ use cad_core::{Command, Document, EntityId, Geometry, LayerId};
 use crate::file_ops::FileAction;
 use crate::input::ViewAction;
 use crate::selection::Selection;
+use crate::shortcuts;
 
 pub use entity_preview::{EntityPreview, PreviewCtx};
 
@@ -323,6 +324,17 @@ impl CommandSpec {
     pub fn alias_text(&self) -> String {
         self.aliases.join(", ")
     }
+
+    /// 候補一覧に出す説明。キーボードのショートカットがあれば後ろに添える（`上書き保存  Ctrl+S`）。
+    ///
+    /// キーは `summary` に書かず、`shortcuts` の表から作る（説明とキーの判定がずれないように）。
+    #[must_use]
+    pub fn summary_with_key(&self) -> String {
+        match shortcuts::command_label(self.name) {
+            Some(keys) => format!("{}  {keys}", self.summary),
+            None => self.summary.to_owned(),
+        }
+    }
 }
 
 /// 全コマンド。候補一覧にもこの順で出る。
@@ -510,7 +522,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "UNDO",
         aliases: &["U"],
-        summary: "直前の操作を取り消す",
+        summary: "直前の操作を取り消す（コマンドの途中では 1 手戻る）",
         kind: CommandKind::Immediate(Immediate::Undo),
     },
     CommandSpec {
@@ -528,13 +540,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "PROPERTIES",
         aliases: &["PR"],
-        summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）  Ctrl+1",
+        summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）",
         kind: CommandKind::Immediate(Immediate::PropertiesPanel),
     },
     CommandSpec {
         name: "SELECTALL",
         aliases: &[],
-        summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）  Ctrl+A",
+        summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）",
         kind: CommandKind::Immediate(Immediate::SelectAll),
     },
     CommandSpec {

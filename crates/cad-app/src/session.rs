@@ -9,6 +9,7 @@ use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
 use crate::cmdline::dimension::{self, DimKind};
+use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::EditSession;
@@ -16,6 +17,7 @@ use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
+use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
 use crate::tools::{
@@ -860,6 +862,11 @@ impl Session {
             // REDO は使えない（戻した手はツールの状態ごと捨てているので、やり直せない）。
             Immediate::Undo if self.tool.is_some() => {
                 self.step_back(doc);
+                if self.tool.is_none() {
+                    // Ctrl+Z を押し続けていても、コマンドが終わったところで一度止める。
+                    // 気づかないうちに、始める前の図形まで取り消さないように。
+                    self.cmdline.stop_key_repeat();
+                }
                 return;
             }
             Immediate::Redo if self.tool.is_some() => {
@@ -878,7 +885,8 @@ impl Session {
             Ok(Some(name)) => self
                 .cmdline
                 .info(format!("{}: {}", cmd.name(), display_name(name))),
-            Ok(None) => self.cmdline.info(match cmd {
+            // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
+            Ok(None) => self.info_once(match cmd {
                 Immediate::Undo => "これ以上取り消せません",
                 _ => "やり直せる操作がありません",
             }),
@@ -1239,6 +1247,40 @@ impl Session {
         self.cmdline
             .info(select_all_notice(selected, outside_edit, excluded));
         true
+    }
+
+    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）を実行する。キーを奪う規則は
+    /// `cmdline::keys`（持ち主・変換中・モーダル・入力欄が空か）、**効く段階かはここから先**で決める。
+    ///
+    /// ボタンや打った名前と違い、履歴に入力の行（`> UNDO`）は残さず、空の Enter での再実行の
+    /// 対象も変えない（ADR-0044 決定 3 と同じ。続けて描きたいのは直前の作図コマンドなので）。
+    pub fn handle_drawing_key(&mut self, key: DrawingKey, doc: &mut Document) {
+        match key {
+            DrawingKey::SelectAll => {
+                self.select_all(doc);
+            }
+            DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
+            DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
+            DrawingKey::Erase => self.erase_selection(doc),
+        }
+    }
+
+    /// 選んだ図形を消す（Delete）。待機中で選択があるときだけ。それ以外は黙って何もしない。
+    ///
+    /// 消すこと自体は ERASE に任せる（選択を渡して 1 手進めるだけ）。
+    pub fn erase_selection(&mut self, doc: &mut Document) {
+        if self.tool.is_some() || self.selection.is_empty() {
+            return;
+        }
+        let count = self.selection.len();
+        let revision = doc.revision();
+        self.tool = Some(Box::new(EraseTool));
+        self.feed_tool(StepInput::SelectionReady, doc);
+        if doc.revision() != revision {
+            // 打った ERASE と違って履歴に何も残らないので、消した数を残す（画面の外の図形も消える）。
+            self.cmdline
+                .info(format!("{count} 個のオブジェクトを消しました"));
+        }
     }
 
     /// 効かない段階でキーを押されたことなどを案内する。

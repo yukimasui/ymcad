@@ -18,6 +18,7 @@ use crate::resolved::ResolvedInstances;
 use crate::ribbon::Ribbon;
 use crate::selection::WindowMode;
 use crate::session::{ClickTarget, Session, UiAction};
+use crate::shortcuts;
 use crate::snap::SnapState;
 use crate::viewport::Viewport;
 
@@ -494,8 +495,13 @@ impl CadApp {
 
     /// コマンドが出したビュー操作と UI 要求（パネルの開閉・ファイル操作）を処理する。
     ///
-    /// コマンドラインからでもリボンからでも、始まったコマンドの後始末は同じ。
+    /// コマンドラインからでもリボンからでもキーからでも、始まった（進んだ・戻った）コマンドの
+    /// 後始末は同じ。
     fn drain_session_actions(&mut self) {
+        // 掴んでいるスナップを放す。垂線の足は直前の点から決まるので、1 手戻って直前の点が
+        // 変わったのに掴んだままだと、前の点から下ろした足に吸い付き続ける（ADR-0052）。
+        // クリックで点を指定したときに放すのと同じ。
+        self.snap.release();
         for action in self.session.take_view_actions() {
             self.apply_view_action(action);
         }
@@ -532,11 +538,11 @@ impl CadApp {
         // TextEdit は F3 を消費しないのでここで拾って問題ない。
         // モーダル（未保存確認・ファイルダイアログ待ち）が出ている間はどちらも扱わない（Issue #24・#98）。
         let modal = self.files.is_modal();
-        if !modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3)) {
+        if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::OSNAP)) {
             self.toggle_osnap();
         }
         // F12 で動的入力を切り替える（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
-        if !modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
+        if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::DYNAMIC_INPUT)) {
             self.toggle_dynamic_input();
         }
         // F8 で直交、F10 で極トラッキング（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
@@ -874,7 +880,10 @@ impl CadApp {
                     .sense(egui::Sense::click()),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("オブジェクトスナップの ON/OFF  F3（点を指定するときに効く）")
+            .on_hover_text(format!(
+                "オブジェクトスナップの ON/OFF  {}（点を指定するときに効く）",
+                shortcuts::label(&shortcuts::OSNAP)
+            ))
         });
         if osnap_label.clicked() {
             self.toggle_osnap();
@@ -902,7 +911,10 @@ impl CadApp {
                     .sense(egui::Sense::click()),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("動的入力（カーソル横の入力欄）の ON/OFF  F12");
+            .on_hover_text(format!(
+                "動的入力（カーソル横の入力欄）の ON/OFF  {}",
+                shortcuts::label(&shortcuts::DYNAMIC_INPUT)
+            ));
         if dyn_label.clicked() {
             self.toggle_dynamic_input();
         }
@@ -1364,7 +1376,8 @@ impl CadApp {
         if !cmdline.owns_keys() || cmdline.is_composing() {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num1)) {
+        let keys = shortcuts::of("PROPERTIES");
+        if ctx.input_mut(|i| keys.iter().any(|k| i.consume_shortcut(k))) {
             self.properties_panel.toggle();
         }
     }
@@ -1435,10 +1448,11 @@ impl eframe::App for CadApp {
         // Shift の一時反転（Issue #36）。キーの持ち主と変換中が決まった後、ステータスバーと
         // キャンバスより前に 1 回だけ決める（同じフレームの表示と拘束が同じ Shift の値を見る）。
         self.shift_flip = self.shift_flip_for_frame(&ctx);
-        // Ctrl+A（全選択）。効く段階か（待機中・選択待ちだけ）は `select_all` が決める。
-        // 確定（Enter）より前に選ぶ。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
-        if self.session.cmdline.take_select_all() {
-            self.session.select_all(&self.doc);
+        // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete）。効く段階かは `Session` が決める。
+        // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
+        while let Some(key) = self.session.cmdline.next_drawing_key() {
+            self.session.handle_drawing_key(key, &mut self.doc);
+            self.drain_session_actions();
         }
         egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));

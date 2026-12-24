@@ -24,6 +24,7 @@ use cad_core::geom::Point2;
 use crate::cmdline::dimension;
 use crate::render::ON_COLOR;
 use crate::session::Session;
+use crate::shortcuts;
 use crate::viewport::Viewport;
 
 /// 極トラッキングの角度の刻み [度]。AutoCAD の既定の 1 つ。今回は設定で変えない（ADR-0038）。
@@ -58,10 +59,10 @@ impl Mode {
 
     /// 切り替えのキー（AutoCAD と同じ）。
     #[must_use]
-    pub fn key(self) -> egui::Key {
+    pub fn key(self) -> egui::KeyboardShortcut {
         match self {
-            Self::Ortho => egui::Key::F8,
-            Self::Polar => egui::Key::F10,
+            Self::Ortho => shortcuts::ORTHO,
+            Self::Polar => shortcuts::POLAR,
         }
     }
 
@@ -394,7 +395,7 @@ pub fn take_key_toggles(ui: &egui::Ui) -> Vec<Mode> {
     }
     Mode::ALL
         .into_iter()
-        .filter(|m| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, m.key())))
+        .filter(|m| ui.input_mut(|i| i.consume_shortcut(&m.key())))
         .collect()
 }
 
@@ -446,13 +447,13 @@ pub fn status_toggles(ui: &mut egui::Ui, setting: Drafting, temporary: bool) -> 
                 .monospace()
                 .color(ui.visuals().weak_text_color())
         };
+        let key = shortcuts::label(&mode.key());
         let mut tooltip = match mode {
-            Mode::Ortho => {
-                "直交モード（水平・垂直に拘束）の ON/OFF  F8\n点の指定中は Shift を押している間だけ反転"
-                    .to_owned()
-            }
+            Mode::Ortho => format!(
+                "直交モード（水平・垂直に拘束）の ON/OFF  {key}\n点の指定中は Shift を押している間だけ反転"
+            ),
             Mode::Polar => {
-                format!("極トラッキング（{POLAR_STEP_DEG:.0}° 刻みに吸い付く）の ON/OFF  F10")
+                format!("極トラッキング（{POLAR_STEP_DEG:.0}° 刻みに吸い付く）の ON/OFF  {key}")
             }
         };
         if overridden {

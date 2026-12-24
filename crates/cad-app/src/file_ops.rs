@@ -39,6 +39,7 @@ use cad_core::{dxf, native, Document};
 use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
 };
+use crate::shortcuts;
 
 /// ダイアログを待っている間、結果を見に起きる間隔。結果を送ったスレッドも再描画を起こすので、
 /// これは取りこぼしの保険。
@@ -644,24 +645,23 @@ fn dxf_open_notice(has_warnings: bool) -> &'static str {
 
 /// このフレームのキー入力からファイル操作を拾う。
 ///
-/// `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S`。
+/// `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+Q`（キーは `shortcuts` の表）。
 #[must_use]
 pub fn shortcut(ctx: &egui::Context) -> Option<FileAction> {
+    // 名前を付けて保存を先に判定する。`consume_shortcut` は余分な Shift を無視するので、
+    // Ctrl+S を先に見ると Ctrl+Shift+S も上書き保存になる。
+    const ACTIONS: [(&str, FileAction); 5] = [
+        ("SAVEAS", FileAction::SaveAs),
+        ("SAVE", FileAction::Save),
+        ("OPEN", FileAction::Open),
+        ("NEW", FileAction::New),
+        ("QUIT", FileAction::Quit),
+    ];
     ctx.input_mut(|i| {
-        let ctrl = egui::Modifiers::CTRL;
-        let ctrl_shift = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
-        // 名前を付けて保存を先に判定する。Ctrl+S と食い合うため。
-        if i.consume_key(ctrl_shift, egui::Key::S) {
-            Some(FileAction::SaveAs)
-        } else if i.consume_key(ctrl, egui::Key::S) {
-            Some(FileAction::Save)
-        } else if i.consume_key(ctrl, egui::Key::O) {
-            Some(FileAction::Open)
-        } else if i.consume_key(ctrl, egui::Key::N) {
-            Some(FileAction::New)
-        } else {
-            None
-        }
+        ACTIONS
+            .into_iter()
+            .find(|(name, _)| shortcuts::of(name).iter().any(|k| i.consume_shortcut(k)))
+            .map(|(_, action)| action)
     })
 }
 
