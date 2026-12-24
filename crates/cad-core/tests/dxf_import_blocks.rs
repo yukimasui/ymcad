@@ -554,12 +554,20 @@ fn layout_and_unreferenced_anonymous_blocks_are_not_defined() {
 #[test]
 fn shapes_on_layouts_are_reported_as_missing() {
     let of = |kind: &str| g(0, kind) + &g(8, "0");
-    let viewport = |number: &str| of("VIEWPORT") + &g(67, 1) + number;
-    let numbered = |numbers: &[i32]| {
-        let viewports = numbers.iter().map(|n| viewport(&g(69, n)));
-        viewports.collect::<String>()
-    };
     let paper = |name: &str, body: &str| block(name, (0.0, 0.0), body);
+    // ビューポートの番号（69）と、映す範囲の高さ（45）。空なら書かない。
+    let viewports = |all: &[(&str, &str)]| {
+        let given = |code, value: &str| match value {
+            "" => String::new(),
+            _ => g(code, value),
+        };
+        let one = |(number, view): &(&str, &str)| {
+            of("VIEWPORT") + &g(67, 1) + &g(41, "297.0") + &given(69, number) + &given(45, view)
+        };
+        all.iter().map(one).collect::<String>()
+    };
+    // 用紙そのものの枠と、縮尺を決めて置いたもの。
+    let (sheet, plan) = ("297.0", "14850.0");
 
     // 図枠: 線 4 本・ポリライン・文字・属性の付いたブロック参照。
     let frame = line((0.0, 0.0), (9.0, 0.0)).repeat(4)
@@ -572,8 +580,8 @@ fn shapes_on_layouts_are_reported_as_missing() {
         + &g(66, 1)
         + &of("ATTRIB")
         + &of("SEQEND");
-    let blocks = paper("*Paper_Space", &numbered(&[0]))
-        + &paper("*PAPER_SPACE0", &(numbered(&[0]) + &frame))
+    let blocks = paper("*Paper_Space", &viewports(&[("0", sheet)]))
+        + &paper("*PAPER_SPACE0", &(viewports(&[("0", sheet)]) + &frame))
         + &paper("$PAPER_SPACE", &of("TEXT"));
     let report = read_ok(&dxf(&blocks, &line((0.0, 0.0), (1.0, 0.0))));
     assert_eq!(report.document.entities().len(), 1);
@@ -596,18 +604,25 @@ fn shapes_on_layouts_are_reported_as_missing() {
     ];
     assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
 
-    for (viewports, placed) in [
-        (String::new(), 0),
-        (viewport(""), 0),
-        (numbered(&[1]), 0),
-        (numbered(&[-1]), 0),
-        // まだ開いたことのない用紙。どの番号も 0 のまま。
-        (numbered(&[0, 0, 0]), 2),
-        (numbered(&[1, 2]), 1),
-        (numbered(&[2, 1, 3]), 2),
-        // 利用者が置いたものだけ。
-        (numbered(&[3]), 1),
+    for (all, placed) in [
+        (&[][..], 0),
+        (&[("1", sheet)], 0),
+        (&[("1", "")], 0),
+        (&[("1", sheet), ("2", plan)], 1),
+        (&[("2", plan), ("1", sheet), ("3", plan)], 2),
+        // まだ開いたことのない用紙。どの番号も 1 より小さい。
+        (&[("", sheet)], 0),
+        (&[("0", sheet)], 0),
+        (&[("-1", sheet)], 0),
+        (&[("0", sheet), ("0", plan), ("0", plan)], 2),
+        // 枠が無く、利用者が置いたものだけ。
+        (&[("", plan)], 1),
+        (&[("0", plan)], 1),
+        (&[("0", "")], 1),
+        (&[("0", plan), ("0", sheet)], 2),
+        (&[("3", sheet)], 1),
     ] {
+        let viewports = viewports(all);
         for (text, name) in [
             (dxf("", &viewports), "ビューポート"),
             (
@@ -617,9 +632,9 @@ fn shapes_on_layouts_are_reported_as_missing() {
         ] {
             let report = read_ok(&text);
             let expected = (placed > 0).then(|| (name.to_owned(), placed));
-            assert_eq!(names(&report.lost), Vec::from_iter(expected), "{viewports}");
-            assert_eq!(report.warnings.len(), usize::from(placed > 0));
-            assert_eq!(report.unread.values().sum::<usize>(), placed);
+            assert_eq!(names(&report.lost), Vec::from_iter(expected), "{all:?}");
+            assert_eq!(report.warnings.len(), usize::from(placed > 0), "{all:?}");
+            assert_eq!(report.unread.values().sum::<usize>(), placed, "{all:?}");
         }
     }
 }

@@ -36,7 +36,7 @@ use super::{binary, deg_to_rad, encoding};
 use crate::document::Document;
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
-use crate::geom::tolerance::is_zero_len;
+use crate::geom::tolerance::{eq_len, is_zero_len};
 use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline};
 use crate::layer::{AciColor, ColorSpec, LineType};
 
@@ -103,30 +103,32 @@ impl<'a> Lines<'a> {
         Some(line.trim_ascii())
     }
 
-    /// グループコードの行・値の行の組を取り出す。
+    /// グループコードの行・値の行の組を取り出す。注釈（999）は、どこにあっても飛ばす。
     fn pair(&mut self) -> Result<Option<Pair<'a>>> {
-        let Some(code) = self.line() else {
-            return Ok(None);
-        };
-        let Ok(code) = code.parse() else {
-            let why = if self.count == 1 {
-                "DXF のファイルではないようです"
-            } else {
-                "ここより前で行が抜けているか、余分な行があります"
+        while let Some(code) = self.line() {
+            let Ok(code) = code.parse() else {
+                let why = if self.count == 1 {
+                    "DXF のファイルではないようです"
+                } else {
+                    "ここより前で行が抜けているか、余分な行があります"
+                };
+                return Err(CadError::Parse {
+                    line: self.count,
+                    message: format!(
+                        "グループコード（数字）の行のはずが{}です。{why}",
+                        quote(code)
+                    ),
+                });
             };
-            return Err(CadError::Parse {
-                line: self.count,
-                message: format!(
-                    "グループコード（数字）の行のはずが{}です。{why}",
-                    quote(code)
-                ),
-            });
-        };
-        Ok(self.line().map(|value| Pair {
-            code,
-            value,
-            line: self.count,
-        }))
+            let Some(value) = self.line() else {
+                break;
+            };
+            if code != 999 {
+                let line = self.count;
+                return Ok(Some(Pair { code, value, line }));
+            }
+        }
+        Ok(None)
     }
 
     /// 次の組が、セクションの名前（2）か。
@@ -547,12 +549,16 @@ impl Tally {
     /// 次のビューポートが、用紙そのものの枠か。
     ///
     /// CAD が用紙ごとに 1 つ持たせるもので、利用者が置いたものではない。番号（69）は 1。まだ開いたことの
-    /// ない用紙ではどのビューポートも 0 以下で、最初の 1 つが枠。
+    /// ない用紙ではどのビューポートも 0 以下で、最初の 1 つが枠。枠の無いファイルで置いたものを見落とさない
+    /// ように、用紙をそのままの大きさで映す（高さ 41 と、映す範囲の高さ 45 が同じ）ことも確かめる。
     fn next_viewport_is_sheet(&mut self, attrs: &[Pair<'_>]) -> bool {
         self.viewports += 1;
-        let number = attrs.iter().find(|p| p.code == 69);
-        let number = number.and_then(|p| p.value.parse().ok()).unwrap_or(0);
-        number == 1 || (number < 1 && self.viewports == 1)
+        let find = |code| attrs.iter().find(|p| p.code == code).copied();
+        let number = find(69).and_then(|p| p.value.parse().ok()).unwrap_or(0);
+        let height = |code| find(code).and_then(|p| parse_f64_pair(p).ok());
+        let is_full_size =
+            matches!((height(41), height(45)), (Some(paper), Some(view)) if eq_len(paper, view));
+        number == 1 || (number < 1 && self.viewports == 1 && is_full_size)
     }
 
     fn absorb(&mut self, other: &Self) {

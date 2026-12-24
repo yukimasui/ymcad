@@ -344,11 +344,14 @@ fn binary_file_is_the_same_drawing_as_text() {
 
 // ---- 乱れた並び -----------------------------------------------------------------
 
-/// 意味が 1 通りに決まる乱れ。どれも乱れの無いファイルと同じ図面になり、警告も増えない。
+/// 意味が 1 通りに決まる乱れと、注釈（999）。どれも、無いファイルと同じ図面になり、警告も増えない。
 #[test]
 fn harmless_disorder_is_read_as_if_it_were_clean() {
     let clean = utf8();
     let lf = clean.replace("\r\n", "\n");
+    let comment = "999\r\nSECTION\r\n";
+    let pairs: Vec<&str> = clean.split_inclusive('\n').collect();
+    let pairs = pairs.chunks(2).map(<[&str]>::concat);
     let cases = [
         ("EOF の後ろに Ctrl-Z", format!("{clean}\u{1a}")),
         ("EOF の後ろに空行と 0", format!("{clean}\r\n\r\n  0\r\n")),
@@ -373,6 +376,14 @@ fn harmless_disorder_is_read_as_if_it_were_clean() {
         (
             "指数が d",
             clean.replace("\r\n12.5\r\n", "\r\n125.0d-1\r\n"),
+        ),
+        (
+            "どの組の前にも注釈",
+            pairs.map(|pair| comment.to_owned() + &pair).collect(),
+        ),
+        (
+            "セクションの名前の前に、長い注釈",
+            clean.replace("  2\r\nENT", &(comment.repeat(100_000) + "  2\r\nENT")),
         ),
     ];
     let expected = expected();
