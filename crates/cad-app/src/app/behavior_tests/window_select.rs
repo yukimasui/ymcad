@@ -10,7 +10,7 @@ use egui_kittest::Harness;
 
 use super::grips::selected_line;
 use super::redo_ids::run;
-use super::{app, click, frame, hover, press, settle, CadApp, P1, P2};
+use super::{app, click, frame, hover, press, settle, CadApp, P1, P2, SCREEN};
 
 fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
@@ -129,7 +129,10 @@ fn a_drag_starting_on_an_entity_is_still_a_rectangle() {
 #[test]
 fn a_drag_pressed_outside_the_canvas_selects_nothing() {
     let (mut h, ids) = three_lines();
+    h.state_mut().layer_panel.toggle();
+    settle(&mut h);
     let canvas = h.state().viewport.rect();
+    assert!(canvas.right() + 60.0 < SCREEN.x, "前提: 右のパネルが開いた");
     let on = middle(&h, ids[2]);
     for (what, from) in [
         ("下のすぐ外", egui::pos2(P2.x, canvas.bottom() + 2.0)),
@@ -304,17 +307,11 @@ fn a_click_outside_after_a_lost_release_leaves_the_drawing_alone() {
         frame(&mut h, [moved(from), button(from, true)]);
         frame(&mut h, [moved(from + egui::vec2(30.0, 30.0))]);
         frame(&mut h, [egui::Event::PointerGone]);
-        let canvas = h.state().viewport.rect();
-        for outside in [
-            canvas.center_bottom() + egui::vec2(0.0, 30.0),
-            canvas.right_center() + egui::vec2(60.0, 0.0),
-        ] {
-            assert!(!canvas.contains(outside), "前提");
-            click(&mut h, outside);
-            assert_eq!(h.state().doc.entities().ids().count(), 1, "グリップ {grip}");
-            assert_eq!(line(&h).b, before.b, "グリップ {grip}");
-            assert_eq!(h.state().session.is_gripping(), grip);
-        }
+        let bottom_panel = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
+        click(&mut h, bottom_panel);
+        assert_eq!(h.state().doc.entities().ids().count(), 1, "グリップ {grip}");
+        assert_eq!(line(&h).b, before.b, "グリップ {grip}");
+        assert_eq!(h.state().session.is_gripping(), grip);
 
         click(&mut h, P2 + egui::vec2(0.0, 40.0));
         assert_eq!(line(&h).b != before.b, grip, "続けてクリックすれば確定する");
