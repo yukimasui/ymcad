@@ -4089,7 +4089,7 @@ mod flow_tests {
         }
     }
 
-    /// 打ったままで見つからなければ、今までの読み方（半角・大文字）でも引く。
+    /// 打ったままで見つからなければ、表記の違いだけの名前（1 つに決まるとき）でも引く。
     #[test]
     fn a_definition_is_also_found_by_the_former_reading() {
         for (name, typed) in [
@@ -4107,7 +4107,7 @@ mod flow_tests {
         }
     }
 
-    /// 両方あるときは、打ったとおりの方を引く。無ければ今までの読み方の方。
+    /// 両方あるときは、打ったとおりの方を引く。どちらとも違えば、選ばずに聞く。
     #[test]
     fn an_exact_definition_name_wins_over_the_former_reading() {
         let (mut s, mut doc) = component_named("DOOR");
@@ -4291,14 +4291,23 @@ mod flow_tests {
         }
     }
 
-    /// BIND の最初の段階に座標を打ったら、名前ではなくクリックを促す。
+    /// BIND の最初の段階に座標を打つと、編集中はクリックを、編集していなければ名前を促す。
     #[test]
-    fn bind_asks_for_a_click_when_a_coordinate_is_typed() {
+    fn bind_asks_for_a_click_or_a_name_when_a_coordinate_is_typed() {
+        let last = |s: &Session| s.cmdline.history().last().expect("案内").text.clone();
+
+        let (mut s, mut doc) = setup_two_line_component();
+        feed(&mut s, &mut doc, "BE");
+        click(&mut s, &mut doc, 5.0, 0.0);
+        assert!(s.editing().is_some(), "前提: 編集中");
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "100,0");
+        assert_eq!(last(&s), "図形の上をクリックしてください");
+
         let (mut s, mut doc) = component_named("枠");
         feed(&mut s, &mut doc, "BI");
         feed(&mut s, &mut doc, "100,0");
-        let last = s.cmdline.history().last().expect("案内");
-        assert_eq!(last.text, "図形の上をクリックしてください");
+        assert_eq!(last(&s), "「100,0」がありません。あるのは: 枠");
     }
 
     /// 名前を打つ段階で座標を打っても、その座標が名前にはならないこと。

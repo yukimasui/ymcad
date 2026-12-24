@@ -496,23 +496,22 @@ impl Tool for BindTool {
             StepInput::Number(n) => number_as_name(n),
             StepInput::Enter | StepInput::SelectionReady => return StepOutcome::Finish,
             StepInput::Point(_) => {
-                return match self.state {
-                    // 編集していないのに `BIND` を始めたら、定義名から辿る道へ落とす。
-                    BindState::Pick => {
-                        StepOutcome::Reject("図形の上をクリックしてください".to_owned())
-                    }
-                    _ => StepOutcome::Reject("文字で入力してください".to_owned()),
-                };
+                return StepOutcome::Reject(match self.state {
+                    BindState::Pick => Self::pick_help(ctx).to_owned(),
+                    _ => "文字で入力してください".to_owned(),
+                });
             }
             StepInput::Entity { .. } => unreachable!("上で処理済み"),
         };
 
         match self.state.clone() {
-            // 編集していないときは、最初の入力を定義名として受ける。
-            // 生の文字列で届くので、座標を打ったぶんは点のクリックと同じ案内にする。
-            BindState::Pick if crate::cmdline::coord::parse(&text).is_some() => {
-                StepOutcome::Reject("図形の上をクリックしてください".to_owned())
+            // 編集中に座標を打ったら、点のクリックと同じ案内にする（生の文字列で届くため）。
+            BindState::Pick
+                if ctx.editing.is_some() && crate::cmdline::coord::parse(&text).is_some() =>
+            {
+                StepOutcome::Reject(Self::pick_help(ctx).to_owned())
             }
+            // 編集していないときは、最初の入力を定義名として受ける。
             BindState::Pick => self.pick_definition(ctx, &text),
             BindState::Entity { def, .. } => self.pick_entity(ctx, def, &text),
             BindState::SlotChoice { def, entity, .. } => self.pick_slot(ctx, def, entity, &text),
@@ -535,6 +534,15 @@ impl Tool for BindTool {
 }
 
 impl BindTool {
+    /// 最初の段階で、受け付けない入力に返す案内。編集中かどうかで、次にすることが違う。
+    fn pick_help(ctx: &ToolCtx<'_>) -> &'static str {
+        if ctx.editing.is_some() {
+            "図形の上をクリックしてください"
+        } else {
+            "コンポーネント名を入力してください（クリックで指せるのは編集中だけです）"
+        }
+    }
+
     /// 編集中の図形をクリックして、そこのつまみを選ぶ。
     fn pick_by_click(&mut self, ctx: &ToolCtx<'_>, id: EntityId, at: Point2) -> StepOutcome {
         let Some(session) = ctx.editing else {

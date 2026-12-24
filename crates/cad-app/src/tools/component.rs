@@ -646,7 +646,7 @@ mod tests {
     fn two_near_names_are_not_chosen() {
         assert_eq!(
             find(&["Door", "枠", "door"], "dOOr"),
-            // 打ったままも、今までの読み方（`DOOR`）も無い。
+            // 打ったままの名前は無く、表記の違いだけの名前が 2 つある。
             NameMatch::Ambiguous(vec!["Door", "door"])
         );
     }
