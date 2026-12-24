@@ -25,6 +25,7 @@ use cad_core::{Command, Document, EntityId, Geometry, LayerId};
 use crate::file_ops::FileAction;
 use crate::input::ViewAction;
 use crate::selection::Selection;
+use crate::shortcuts;
 
 pub use entity_preview::{EntityPreview, PreviewCtx};
 
@@ -141,8 +142,28 @@ impl Default for ToolSettings {
     }
 }
 
+/// ツールの写しを作る。
+///
+/// `Session` が 1 手ごとの控えを取るのに使う（コマンドの途中の「1 手戻る」。ADR-0052）。
+/// `Clone` は `dyn Tool` に使えない（自分の型を返すため）ので、箱に入れて返す形にしている。
+/// **自分で実装しない。** ツールに `#[derive(Clone)]` を付ければ、下の実装で足りる。
+/// 付け忘れると [`Tool`] を実装した所でコンパイルが通らないので、戻れないツールは作れない。
+pub trait ToolClone {
+    /// いまの状態の写し。
+    fn clone_box(&self) -> Box<dyn Tool>;
+}
+
+impl<T: Tool + Clone + 'static> ToolClone for T {
+    fn clone_box(&self) -> Box<dyn Tool> {
+        Box::new(self.clone())
+    }
+}
+
 /// 対話的コマンドの状態機械。
-pub trait Tool: std::fmt::Debug {
+///
+/// **状態は自分のフィールドだけに持つ**（`Rc<RefCell<..>>` などで外と共有しない）。
+/// 「1 手戻る」は、手を渡す前の写し（[`ToolClone`]）に戻すだけで成り立たせている。
+pub trait Tool: std::fmt::Debug + ToolClone {
     /// コマンド名（`"LINE"` など）。履歴表示と再実行に使う。
     fn name(&self) -> &'static str;
 
@@ -302,6 +323,17 @@ impl CommandSpec {
     #[must_use]
     pub fn alias_text(&self) -> String {
         self.aliases.join(", ")
+    }
+
+    /// 候補一覧に出す説明。キーボードのショートカットがあれば後ろに添える（`上書き保存  Ctrl+S`）。
+    ///
+    /// キーは `summary` に書かず、`shortcuts` の表から作る（説明とキーの判定がずれないように）。
+    #[must_use]
+    pub fn summary_with_key(&self) -> String {
+        match shortcuts::command_label(self.name) {
+            Some(keys) => format!("{}  {keys}", self.summary),
+            None => self.summary.to_owned(),
+        }
     }
 }
 
@@ -490,7 +522,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "UNDO",
         aliases: &["U"],
-        summary: "直前の操作を取り消す",
+        summary: "直前の操作を取り消す（コマンドの途中では 1 手戻る）",
         kind: CommandKind::Immediate(Immediate::Undo),
     },
     CommandSpec {
@@ -508,13 +540,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "PROPERTIES",
         aliases: &["PR"],
-        summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）  Ctrl+1",
+        summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）",
         kind: CommandKind::Immediate(Immediate::PropertiesPanel),
     },
     CommandSpec {
         name: "SELECTALL",
         aliases: &[],
-        summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）  Ctrl+A",
+        summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）",
         kind: CommandKind::Immediate(Immediate::SelectAll),
     },
     CommandSpec {
@@ -660,8 +692,12 @@ impl Immediate {
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
     ///
-    /// UNDO / REDO は図面を変え、ENDCOMP は編集を終え、NEW / OPEN / 終了は図面を入れ替える
-    /// （捨てる）ので中断する。SELECTALL は選択を変える（実行中のツールが前提にしている選択を
+    /// UNDO / REDO は、実行中は**そのコマンドの手**に対する操作になる（UNDO は 1 手戻る、REDO は
+    /// 「途中ではやり直せない」と案内するだけ。`Session::run_immediate`、ADR-0052）。中断してから
+    /// 図面を取り消すと、ボタンに書いてある `Ctrl+Z` や打った `U` と違う結果になる。
+    ///
+    /// ENDCOMP は編集を終え、NEW / OPEN / 終了は図面を入れ替える（捨てる）ので中断する。
+    /// SELECTALL は選択を変える（実行中のツールが前提にしている選択を
     /// 横から変えない）ので中断する。ただし選択待ちの間だけは中断せずに選び足す
     /// （`Session::start_command_from_ui`。Ctrl+A と同じ。ADR-0044）。
     /// `_` を書かずに全部の種類を並べて、種類を足したときにここで決めさせる。
@@ -671,10 +707,10 @@ impl Immediate {
             Self::LayerPanel
             | Self::ComponentPanel
             | Self::PropertiesPanel
-            | Self::File(FileAction::Save | FileAction::SaveAs) => true,
-            Self::Undo
+            | Self::Undo
             | Self::Redo
-            | Self::SelectAll
+            | Self::File(FileAction::Save | FileAction::SaveAs) => true,
+            Self::SelectAll
             | Self::EndComponentEdit
             | Self::File(FileAction::New | FileAction::Open | FileAction::Quit) => false,
         }

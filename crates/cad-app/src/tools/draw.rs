@@ -30,7 +30,11 @@ fn add_one_and_finish(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> 
 // ---------------------------------------------------------------------------
 
 /// 連続線分。`Enter` で終了、`C` で始点へ閉じる。
-#[derive(Debug, Default)]
+///
+/// プロンプトの `元に戻す(U)` は `Session` が扱う（どのツールにも同じに効く「1 手戻る」。ADR-0052）。
+/// 点が 1 つ以上あれば必ず戻る手があるので、プロンプトは点の有無だけを見て出す。
+/// 点を続けて打つ POLYLINE・ARC も同じ。
+#[derive(Debug, Default, Clone)]
 pub struct LineTool {
     /// 最初の点（`C` で閉じる先）。
     first: Option<Point2>,
@@ -49,9 +53,9 @@ impl Tool for LineTool {
         if self.last.is_none() {
             "線分の始点を指定:".to_owned()
         } else if self.segments >= 2 {
-            "線分の次の点を指定 [閉じる(C)] <Enter で終了>:".to_owned()
+            "線分の次の点を指定 [閉じる(C)/元に戻す(U)] <Enter で終了>:".to_owned()
         } else {
-            "線分の次の点を指定 <Enter で終了>:".to_owned()
+            "線分の次の点を指定 [元に戻す(U)] <Enter で終了>:".to_owned()
         }
     }
 
@@ -121,12 +125,12 @@ impl LineTool {
 // ---------------------------------------------------------------------------
 
 /// 円。中心 + 半径が既定。`D` で直径指定、`2P` で 2 点指定。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct CircleTool {
     state: CircleState,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 enum CircleState {
     /// 中心（または `2P`）待ち。
     #[default]
@@ -245,7 +249,7 @@ impl CircleTool {
 // ---------------------------------------------------------------------------
 
 /// 円弧。3 点（始点・通過点・終点）で指定する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ArcTool {
     points: Vec<Point2>,
 }
@@ -258,8 +262,8 @@ impl Tool for ArcTool {
     fn prompt(&self) -> String {
         match self.points.len() {
             0 => "円弧の始点を指定:".to_owned(),
-            1 => "円弧の通過点を指定:".to_owned(),
-            _ => "円弧の終点を指定:".to_owned(),
+            1 => "円弧の通過点を指定 [元に戻す(U)]:".to_owned(),
+            _ => "円弧の終点を指定 [元に戻す(U)]:".to_owned(),
         }
     }
 
@@ -310,7 +314,7 @@ impl Tool for ArcTool {
 // ---------------------------------------------------------------------------
 
 /// 矩形。対角 2 点で指定し、閉じたポリラインとして作る。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RectangleTool {
     first: Option<Point2>,
 }
@@ -374,7 +378,7 @@ impl Tool for RectangleTool {
 /// 連結ポリライン。`Enter` で確定、`C` で閉じる。
 ///
 /// LINE と違い、確定するまで 1 本も図面に入らない（全体で 1 要素になるため）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct PolylineTool {
     vertices: Vec<Point2>,
 }
@@ -387,8 +391,8 @@ impl Tool for PolylineTool {
     fn prompt(&self) -> String {
         match self.vertices.len() {
             0 => "ポリラインの始点を指定:".to_owned(),
-            1 => "次の点を指定 <Enter で終了>:".to_owned(),
-            _ => "次の点を指定 [閉じる(C)] <Enter で終了>:".to_owned(),
+            1 => "次の点を指定 [元に戻す(U)] <Enter で終了>:".to_owned(),
+            _ => "次の点を指定 [閉じる(C)/元に戻す(U)] <Enter で終了>:".to_owned(),
         }
     }
 
@@ -449,12 +453,12 @@ impl PolylineTool {
 /// 既定は 2 点指定。オプションで水平・垂直・角度・オフセットを選べる。
 ///
 /// 作図線は図面範囲（ZOOM EXTENTS）に影響しない。AutoCAD と同じ扱い。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct XlineTool {
     state: XlineState,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 enum XlineState {
     /// 通過点（またはオプション）待ち。
     #[default]

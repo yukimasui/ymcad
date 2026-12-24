@@ -42,6 +42,8 @@ pub struct Stage {
     pub wants_entity: bool,
     /// 相対座標・値をクリックで指すときの基準点がある（`Tool::last_point`）。
     pub has_base: bool,
+    /// `Ctrl+Z` で 1 手戻れる（戻る手があり、キーが入力欄の文字に取られない。ADR-0052）。
+    pub can_step_back: bool,
 }
 
 /// 寸法入力（Issue #20 段階 B）に参加している段階での、`Tab` / `Enter` / `Esc` の効き目。
@@ -103,10 +105,13 @@ pub struct Tracking {
     pub shift: bool,
 }
 
+/// 1 手戻るオプションのキー（`[元に戻す(U)]`）。どのコマンドでも `Session` が扱う（ADR-0052）。
+const STEP_BACK_OPTION: &str = "U";
+
 /// 組み立てた「今できること」。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Actions {
-    /// 操作。入力のしかた → オプション → 添え書き → `Enter` → `Esc` の順。
+    /// 操作。入力のしかた → オプション → 添え書き → 1 つ戻す → `Enter` → `Esc` の順。
     pub items: Vec<Action>,
     /// 2 行目に薄く出す作図補助の状態（効かない段階では空）。
     pub status: Vec<Action>,
@@ -190,6 +195,14 @@ pub fn build(
         enter = Some(Action::new("Enter", format!("{d}（既定）")));
     }
     items.extend(p.notes.iter().map(|n| Action::new("", n.clone())));
+    // 1 手戻る（`Ctrl+Z`）。戻る手があればどのコマンドでも出すので、プロンプトの `[…]` には点を続けて
+    // 打つコマンドだけが `元に戻す(U)` を書く。書いてあれば同じ操作なので 1 つにまとめる。
+    if stage.can_step_back {
+        match items.iter_mut().find(|a| a.key == STEP_BACK_OPTION) {
+            Some(option) => option.key = format!("{STEP_BACK_OPTION}・Ctrl+Z"),
+            None => items.push(Action::new("Ctrl+Z", "1 つ戻す")),
+        }
+    }
 
     // 文字を打っていれば、Enter は打った内容で確定する（空の Enter の意味ではない）。
     // 空の Enter と Esc がまとめて書かれていた（グリップ）なら、Esc の意味は残す。
@@ -307,6 +320,7 @@ mod tests {
         gripping: false,
         wants_entity: false,
         has_base: true,
+        can_step_back: false,
     };
 
     const BOTH_ON: Assists = Assists {
@@ -327,12 +341,15 @@ mod tests {
         esc: None,
     };
 
-    /// LINE の 3 本目: クリック・寸法入力・座標・C 閉じる・Enter 終了・Esc 中断の順。
+    /// LINE の 3 本目: クリック・寸法入力・座標・C 閉じる・U 元に戻す・Enter 終了・Esc 中断の順。
     #[test]
     fn line_next_point_with_dimension_input() {
         let a = build(
-            "線分の次の点を指定 [閉じる(C)] <Enter で終了>:",
-            POINT,
+            "線分の次の点を指定 [閉じる(C)/元に戻す(U)] <Enter で終了>:",
+            Stage {
+                can_step_back: true,
+                ..POINT
+            },
             Some(IDLE_DIM),
             false,
             BOTH_ON,
@@ -346,6 +363,7 @@ mod tests {
                 "x,y",
                 "@x,y",
                 "C",
+                "U・Ctrl+Z",
                 "Enter",
                 "Esc"
             ]
@@ -355,6 +373,7 @@ mod tests {
         assert_eq!(find(&a, "x,y"), Some("座標"));
         assert_eq!(find(&a, "@x,y"), Some("相対"));
         assert_eq!(find(&a, "C"), Some("閉じる"));
+        assert_eq!(find(&a, "U・Ctrl+Z"), Some("元に戻す"));
         assert_eq!(find(&a, "Enter"), Some("終了"));
         assert_eq!(find(&a, "Esc"), Some("中断"));
         assert_eq!(
@@ -370,7 +389,7 @@ mod tests {
     /// 寸法入力: 渡されたキーの効き目どおりに Tab / Enter / Esc を書く。
     #[test]
     fn dimension_keys_follow_what_the_keys_do() {
-        let prompt = "線分の次の点を指定 <Enter で終了>:";
+        let prompt = "線分の次の点を指定 [元に戻す(U)] <Enter で終了>:";
         let typed = build(
             prompt,
             POINT,
@@ -473,6 +492,43 @@ mod tests {
             find(&locking, "Esc"),
             Some("取り消し"),
             "打っている間も Esc の意味は残る"
+        );
+    }
+
+    /// 戻る手があれば、プロンプトに `U` が無いコマンドでも `Ctrl+Z` を出す。無ければ出さない。
+    #[test]
+    fn step_back_is_offered_only_when_there_is_a_step() {
+        let back = |prompt: &str, stage: Stage| {
+            let with = Stage {
+                can_step_back: true,
+                ..stage
+            };
+            let a = build(prompt, with, None, false, BOTH_ON);
+            let without = build(prompt, stage, None, false, BOTH_ON);
+            assert!(
+                !keys(&without).iter().any(|k| k.contains("Ctrl+Z")),
+                "戻る手が無ければ出さない: {prompt}"
+            );
+            // 最後の 2 つ（Enter・Esc）の前に入る。
+            let at = keys(&a).iter().position(|k| k == "Ctrl+Z");
+            assert_eq!(find(&a, "Ctrl+Z"), Some("1 つ戻す"), "{prompt}");
+            (at, a.items.len())
+        };
+        let selecting = Stage {
+            selecting: true,
+            ..Stage::default()
+        };
+        assert_eq!(
+            back("オブジェクトを選択 (Enter で確定):", selecting),
+            (Some(5), 8),
+            "Ctrl+A の後、Enter の前"
+        );
+        let (at, len) = back("目的点を指定:", POINT);
+        assert_eq!(at, Some(len - 2), "Esc の前");
+        back("「幅」の値を入力 <R でリセット>:", Stage::default());
+        back(
+            "元のオブジェクトを消去しますか? [はい(Y)/いいえ(N)] <N>:",
+            POINT,
         );
     }
 

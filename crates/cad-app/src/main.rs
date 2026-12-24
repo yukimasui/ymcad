@@ -7,9 +7,11 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod cli;
 mod cmdline;
 mod command_label;
 mod component_panel;
+mod context_menu;
 mod drafting;
 mod editing;
 mod file_dialog;
@@ -23,12 +25,16 @@ mod properties;
 mod properties_bind;
 mod properties_edit;
 mod properties_panel;
+mod recent;
 mod render;
 mod resolved;
 mod ribbon;
 mod selection;
 mod session;
+mod settings;
+mod shortcuts;
 mod snap;
+mod storage;
 #[cfg(test)]
 mod test_util;
 mod tools;
@@ -37,12 +43,30 @@ mod ui_snapshot;
 mod viewport;
 
 fn main() -> eframe::Result<()> {
+    let file = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(cli::Command::Run { file }) => file,
+        Ok(cli::Command::Help) => {
+            println!("{}", cli::USAGE);
+            return Ok(());
+        }
+        Ok(cli::Command::Version) => {
+            println!("{}", cli::VERSION);
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("ymcad: {e}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
+    let storage = app::Storage::open(storage::Places::from_env(|name| std::env::var_os(name)));
+    let window = storage.settings();
     // rfd がファイルダイアログを出せなかったことを拾うため（ADR-0047）。
     file_dialog::install_logger();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 480.0])
+            .with_inner_size([window.window_width, window.window_height])
+            .with_maximized(window.maximized)
+            .with_min_inner_size(settings::MIN_WINDOW)
             .with_title("ymcad"),
         ..Default::default()
     };
@@ -55,7 +79,12 @@ fn main() -> eframe::Result<()> {
             // 読み込めなくても起動は続行し、ステータスバーで警告する。
             let font = jp_font::install(&cc.egui_ctx)
                 .map(|f| format!("{} (face {})", f.path.display(), f.index));
-            Ok(Box::new(app::CadApp::new(font)))
+            let mut app = app::CadApp::new(font);
+            app.use_storage(storage);
+            if let Some(file) = file {
+                app.open_path(&file);
+            }
+            Ok(Box::new(app))
         }),
     )
 }
