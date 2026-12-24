@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ymcad のアプリのアイコン。円に接する線と、接点に出たスナップの四角。
+     色は画面の作図に合わせる（線は白・円は選択の水色・スナップは OSNAP の黄緑）。
+     256px の 16 単位が 16px の 1 画素になるので、四角は 16 の倍数に置いてある。
+     直したら ../README.md の手順で png/ を作り直す。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="#1d2128"/>
+  <g fill="none" stroke-linecap="round">
+    <circle cx="146" cy="146" r="68" stroke="#4fc3f7" stroke-width="22"/>
+    <path d="M30 168 L168 30" stroke="#ffffff" stroke-width="20"/>
+  </g>
+  <rect x="72" y="72" width="48" height="48" fill="#1d2128" stroke="#c6ff00" stroke-width="16"/>
+</svg>

@@ -70,7 +70,7 @@ impl<'a> Reader<'a> {
         while matches!(lines.last(), Some(l) if l.is_empty()) {
             lines.pop();
         }
-        if lines.len() % 2 != 0 {
+        if !lines.len().is_multiple_of(2) {
             return Err(CadError::Parse {
                 line: lines.len(),
                 message: "行数が偶数ではありません（グループコード行と値行が対になっていません）"
