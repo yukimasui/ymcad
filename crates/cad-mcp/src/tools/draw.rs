@@ -26,7 +26,9 @@ pub(super) const ADD_ENTITIES: Tool = Tool {
 - circle: center, radius\n\
 - arc: center, radius, start_angle, end_angle（度。start から end へ反時計回り）か、3 点 start, through, end\n\
 - xline（無限の作図線）: origin と、angle（度）・direction・through（もう 1 つの通過点）のどれか\n\
-- polyline: vertices（点の配列）, closed（省略時 false。閉じるなら頂点 3 個以上）\n\
+- polyline: vertices（点の配列）, closed（省略時 false。閉じるなら頂点 3 個以上、円弧があれば 2 個以上）。\
+頂点に bulge を付けると次の頂点までが円弧になる（{\"x\":..,\"y\":..,\"bulge\":..} か [x, y, bulge]）。\
+bulge は中心角の 1/4 の tan で、正は反時計回り、負は時計回り、1 は半円、90 度の角丸は \"tan(22.5)\"\n\
 点は {\"x\":..,\"y\":..} か [x, y]。数値は JSON の数値か式の文字列（\"100*2+5\"、\"sqrt(2)*50\"。式の中の角度は度）。\n\
 layer（省略時は現在レイヤ）に置く。色はレイヤに従う。長さ 0 の線分・半径 0 の円・一直線上の 3 点の円弧・NaN・大きすぎる座標は拒み、\
 1 つでも拒まれたら何も描かない。返り値の ids は entities と同じ順の新しい図形 ID。",
@@ -61,6 +63,7 @@ pub(super) const MODIFY_ENTITIES: Tool = Tool {
     description: "既存の図形の形を、set に書いた項目だけ変える（ID・レイヤ・色は変わらない。1 回の呼び出しが undo 1 回ぶん）。\
 項目名は get_entities の geometry と同じ（line: start, end / circle: center, radius / arc: center, radius, start_angle, end_angle か 3 点 start, through, end / \
 xline: origin, angle・direction・through / polyline: vertices, closed / instance: origin, rotation, scale, flipped）。角度は度、数値は式の文字列も可。\
+polyline の vertices は全部の頂点を書く（bulge を書かない頂点は今の円弧のまま。直線に戻すなら bulge を 0 にする）。\
 get_entities の geometry をそのまま set に渡してもよい。変えられないもの: 種類、ポリラインの頂点の数（作り直すなら delete_entities と add_entities）、\
 インスタンスの component と overrides（同じ値なら渡してよい。上書きは set_instance_params で変える）。非表示・ロック中のレイヤの図形、1 つでも成立しない形があれば何も変えない。",
     schema: || {
@@ -298,6 +301,7 @@ pub(super) mod tests {
     use cad_core::command::{AddLayer, SetLayerProperties};
     use cad_core::geom::tolerance::{eq_angle, eq_len};
     use cad_core::AciColor;
+    use std::f64::consts::PI;
 
     /// ロック中のレイヤ LOCK・非表示のレイヤ HIDE・普通のレイヤ WALL を持つ図面。
     /// 各レイヤに線分を 1 本ずつ置く（レイヤ 0 に 1 本、WALL・LOCK・HIDE に 1 本ずつ = e0..e3）。
@@ -421,6 +425,23 @@ pub(super) mod tests {
             (
                 json!({"type": "polyline", "vertices": [[0, 0], [1, 1]], "closed": true}),
                 "頂点",
+            ),
+            (
+                json!({"type": "polyline", "vertices": [[0, 0], [1, 1, 0.5]]}),
+                "closed を true に",
+            ),
+            (
+                json!({"type": "polyline", "vertices": [[0, 0, "tan(90)*0/0"], [1, 1]]}),
+                "vertices[0].bulge",
+            ),
+            (
+                json!({"type": "polyline", "vertices": [{"x": 0, "y": 0, "radius": 5}, [1, 1]]}),
+                "x・y・bulge だけ",
+            ),
+            // 頂点は小さくても、弧が大きすぎる。
+            (
+                json!({"type": "polyline", "vertices": [[0, 0, 1e12], [1, 1]]}),
+                "上限",
             ),
             (
                 json!({"type": "line", "start": [0, 0], "end": [2_000_000_000.0, 0]}),
@@ -581,6 +602,78 @@ pub(super) mod tests {
         assert!(eq_len(a.radius, 10.0) && eq_angle(a.start_angle, 0.0));
     }
 
+    /// ポリラインの円弧の区間（`bulge`）を、描く・読む・変えるのどれでも落とさない。
+    #[test]
+    fn polyline_arcs_are_drawn_read_and_modified() {
+        let dir = TempDir::new("draw-bulge");
+        let mut s = server(&dir);
+        let r = ok(
+            &mut s,
+            "add_entities",
+            json!({"entities": [
+                // 角を 1 つ丸めた開いた線（式で書ける）と、半円 2 つの円（配列の 3 つ目）。
+                {"type": "polyline", "vertices": [
+                    [0, 0], {"x": 8, "y": 0, "bulge": "tan(22.5)"}, [10, 2], [10, 10]
+                ]},
+                {"type": "polyline", "vertices": [[0, 0, 1], [10, 0, 1]], "closed": true},
+            ]}),
+        );
+        let ids: Vec<String> = serde_json::from_value(r["ids"].clone()).unwrap();
+        let polyline = |s: &Server, i: usize| match s.doc.entities().iter().nth(i) {
+            Some((_, e)) => match &e.geom {
+                Geometry::Polyline(p) => p.clone(),
+                other => panic!("ポリラインのはず: {other:?}"),
+            },
+            None => panic!("{i} 番目が無い"),
+        };
+        // 四分円の長さは π（半径 2）。
+        let corner = polyline(&s, 0);
+        assert!(eq_len(corner.length(), 8.0 + PI + 8.0), "{corner:?}");
+        assert!(eq_len(polyline(&s, 1).area(), 25.0 * PI));
+
+        // 読む: 円弧の区間の始まりの頂点にだけ bulge が付く。
+        let g = geometry_of(&mut s, &ids[0]);
+        assert_eq!(g["vertices"][0], json!({"x": 0.0, "y": 0.0}));
+        assert!(eq_len(
+            g["vertices"][1]["bulge"].as_f64().unwrap(),
+            (PI / 8.0).tan()
+        ));
+        assert!(g["vertices"][3].get("bulge").is_none());
+        let g = geometry_of(&mut s, &ids[1]);
+        assert_eq!(
+            g["vertices"],
+            json!([{"x": 0.0, "y": 0.0, "bulge": 1.0}, {"x": 10.0, "y": 0.0, "bulge": 1.0}])
+        );
+
+        // 変える: 頂点だけを書けば弧はそのまま、0 と書けば直線、値を書けばその弧。
+        mutate(
+            &mut s,
+            "modify_entities",
+            json!({"changes": [
+                {"id": ids[0], "set": {"vertices": [[0, 0], [6, 0], [10, 4], [10, 20]]}},
+                {"id": ids[1], "set": {"vertices": [[0, 0, 0], [10, 0, -0.5]]}},
+            ]}),
+        );
+        assert!(eq_len(polyline(&s, 0).length(), 6.0 + 2.0 * PI + 16.0));
+        let bulges: Vec<f64> = polyline(&s, 1).vertices.iter().map(|v| v.bulge).collect();
+        assert_eq!(bulges, [0.0, -0.5]);
+
+        // 開くと閉じる区間（とその弧）が無くなる。残りは直線 1 本。
+        mutate(
+            &mut s,
+            "modify_entities",
+            json!({"changes": [{"id": ids[1], "set": {"closed": false}}]}),
+        );
+        assert!(!polyline(&s, 1).has_bulge());
+        // 直線だけの 2 頂点は閉じられないので断る。
+        let msg = rejected(
+            &mut s,
+            "modify_entities",
+            json!({"changes": [{"id": ids[1], "set": {"closed": true}}]}),
+        );
+        assert!(msg.contains("頂点が足りません"), "{msg}");
+    }
+
     /// get_entities の geometry をそのまま set に渡せる（インスタンスの overrides も。PR #84 レビューの 6）。
     #[test]
     fn modify_accepts_get_entities_output_unchanged() {
@@ -601,7 +694,7 @@ pub(super) mod tests {
                 {"type": "circle", "center": [1, 1], "radius": 2.5},
                 {"type": "arc", "center": [0, 0], "radius": 1, "start_angle": 14.3, "end_angle": 114.6},
                 {"type": "xline", "origin": [1, 2], "angle": 28.6},
-                {"type": "polyline", "vertices": [[0, 0], [1, 0], [1, 1]], "closed": true},
+                {"type": "polyline", "vertices": [[0, 0], [1, 0, 0.3], [1, 1, "-1/3"]], "closed": true},
             ]}),
         );
         s.doc

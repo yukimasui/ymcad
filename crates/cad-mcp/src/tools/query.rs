@@ -54,6 +54,7 @@ pub(super) const GET_ENTITIES: Tool = Tool {
     description: "ID で指定した図形の全体（レイヤ・色・グループ・境界ボックス・形）。角度は度。\
 形は type ごとに line{start,end} / circle{center,radius} / arc{center,radius,start_angle,end_angle（反時計回り）} / \
 xline{origin,angle,direction} / polyline{vertices,closed} / instance{component,origin,rotation,scale,flipped,overrides}。\
+polyline の頂点に bulge があれば、次の頂点までは円弧（中心角の 1/4 の tan。正は反時計回り、負は時計回り、1 は半円）。\
 1 つでも使えない ID（形が違う・別の図面・存在しない）があれば全体を拒む。",
     schema: || {
         (
