@@ -234,6 +234,8 @@ pub struct CadApp {
     settings_store: SettingsStore,
     /// 保存していない変更の自動保存（Issue #124、ADR-0063）。
     autosave: Autosave,
+    /// ウィンドウが隠れた時刻。表に出ている間は `None`。
+    hidden_since: Option<Instant>,
     /// 覚えるウィンドウの大きさと最大化。
     window: WindowState,
     /// 終了してよいと判断した状態。
@@ -289,6 +291,7 @@ impl CadApp {
             recent: RecentFiles::default(),
             settings_store: SettingsStore::default(),
             autosave: Autosave::default(),
+            hidden_since: None,
             window: WindowState::default(),
             quitting: false,
             snapped: None,
@@ -1415,6 +1418,7 @@ impl CadApp {
             // 利用者の設定とウィンドウで、図面の ID を持たない。
             settings_store: _,
             autosave,
+            hidden_since: _,
             window: _,
             quitting: _,
             snapped,
@@ -1933,9 +1937,11 @@ impl eframe::App for CadApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 隠れている間（最小化など）は、これだけが呼ばれて `ui` は呼ばれない。
         if ctx.input(|i| i.viewport().visible()) != Some(false) {
+            self.hidden_since = None;
             return;
         }
-        // 時計も進まないので、落ち着くのを待たずに書く。
+        self.hidden_since.get_or_insert_with(Instant::now);
+        // 次に呼ばれるのは表に戻ったときかもしれないので、落ち着くのを待たずに書く。
         self.autosave.hurry();
         self.autosave_if_due(ctx);
         // 閉じる要求（タスクバーの「閉じる」）もここにしか届かない。放っておくと、未保存の確認を
@@ -1973,7 +1979,11 @@ impl CadApp {
             // ことがある（Wayland）。離れるときに書いておく。
             self.autosave.hurry();
         }
-        let (note, wait) = self.autosave.tick(&self.doc, self.session.editing(), now);
+        // 隠れている間は egui の時刻が止まる。隠れてからの時間を足さないと、書けなかったときに
+        // 試し直す時刻が来ない。
+        let hidden = self.hidden_since.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let editing = self.session.editing();
+        let (note, wait) = self.autosave.tick(&self.doc, editing, now + hidden);
         if let Some(note) = note {
             self.session.cmdline.error(note);
         }

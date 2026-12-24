@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use cad_core::command::{AddLayer, DeleteEntities, InsertInstance, SetCurrentLayer};
 use cad_core::component::Placement;
@@ -343,6 +344,38 @@ fn leaving_or_hiding_the_window_writes_at_once() {
     h.step();
     finish_writing(&mut h);
     assert_eq!(pc.drawing("100-7-1").entities().len(), 2);
+}
+
+/// 隠れている間に書けなくても、表に戻るのを待たずに試し直す。
+#[test]
+fn a_failed_write_is_retried_while_hidden() {
+    // eframe が隠れたウィンドウにすること。`ui` は呼ばれず、egui の時刻も進まない。
+    let hidden = |h: &mut Harness<'_, CadApp>| {
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.minimized = Some(true);
+        let mut window = eframe::Frame::_new_kittest();
+        let ctx = h.ctx.clone();
+        let _ = ctx.run_logic(&input, |ctx| h.state_mut().logic(ctx, &mut window));
+        let again = ctx.has_requested_repaint();
+        finish_writing(h);
+        again
+    };
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    draw_a_line(&mut h);
+    // 置き場所を作れない。
+    let place = pc.dir.join("autosave");
+    std::fs::write(&place, "").expect("書ける");
+    assert!(hidden(&mut h), "結果を見にもう一度起きる");
+    std::fs::remove_file(&place).expect("消せる");
+    assert!(hidden(&mut h), "試し直すためにもう一度起きる");
+    assert!(pc.drawings().is_empty(), "すぐには試し直さない");
+
+    let earlier = Instant::now().checked_sub(Duration::from_secs(6));
+    h.state_mut().hidden_since = earlier;
+    hidden(&mut h);
+    assert_eq!(pc.drawings(), ["100-7-1"]);
 }
 
 /// 最小化したウィンドウを（タスクバーから）閉じても、未保存なら表に戻して聞く。
