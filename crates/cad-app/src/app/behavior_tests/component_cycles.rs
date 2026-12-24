@@ -164,7 +164,7 @@ fn endcomp_refuses_an_edit_with_nothing_left() {
     run(&mut h, "ENDCOMP");
     assert_eq!(
         errors(&h),
-        ["中身がすべて消されています。1 つ以上残してください"]
+        ["編集を終えられません: 中身がすべて消されています。1 つ以上残してください"]
     );
     assert!(h.state().session.editing().is_some(), "編集は続く");
     let def = h.state().doc.definitions().get(frame);

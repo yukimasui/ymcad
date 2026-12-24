@@ -75,30 +75,29 @@ fn instance_of(def: DefinitionId) -> Entity {
     Entity::new(geom, LayerId::ZERO)
 }
 
+/// `on` から編集に入る。入口だったインスタンスと、置かれた図形を返す。
+fn enter(doc: &mut Document, on: EntityId) -> ((EntityId, Entity), Vec<EntityId>) {
+    let entrance = (on, doc.entities().get(on).unwrap().clone());
+    let before: Vec<EntityId> = doc.entities().ids().collect();
+    doc.apply(Box::new(EnterDefinitionEdit::new("EDITCOMP", on)))
+        .unwrap();
+    let placed = doc.entities().ids().filter(|id| !before.contains(id));
+    let members = placed.collect();
+    (entrance, members)
+}
+
 /// `on` から編集に入り、`inserted` を置いて、置かれた図形すべてを中身として書き戻す。
 fn edit_and_insert(
     doc: &mut Document,
     on: EntityId,
-    edited: DefinitionId,
     inserted: DefinitionId,
 ) -> cad_core::Result<()> {
-    let before: Vec<EntityId> = doc.entities().ids().collect();
-    doc.apply(Box::new(EnterDefinitionEdit::new("EDITCOMP", on)))
-        .unwrap();
-    insert(doc, inserted);
-    let members: Vec<EntityId> = doc
-        .entities()
-        .ids()
-        .filter(|id| !before.contains(id))
-        .collect();
-    let mut origins = vec![None; members.len()];
-    origins[0] = Some(0);
+    let (entrance, mut members) = enter(doc, on);
+    let mut origins: Vec<Option<usize>> = (0..members.len()).map(Some).collect();
+    members.push(insert(doc, inserted));
+    origins.push(None);
     doc.apply(Box::new(ExitDefinitionEdit::new(
-        "ENDCOMP",
-        edited,
-        Placement::at(Point2::ORIGIN),
-        members,
-        origins,
+        "ENDCOMP", entrance, members, origins,
     )))
 }
 
@@ -111,7 +110,7 @@ fn a_component_cannot_contain_itself() {
     let frame = define(&mut doc, "枠", vec![line_on(LayerId::ZERO)]);
     let on = insert(&mut doc, frame);
 
-    let ended = edit_and_insert(&mut doc, on, frame, frame);
+    let ended = edit_and_insert(&mut doc, on, frame);
     assert!(ended.is_err(), "自分を含む中身は書き戻せないこと");
     assert_eq!(
         doc.definitions().get(frame).unwrap().entities,
@@ -131,7 +130,7 @@ fn a_component_cannot_contain_itself_through_another() {
     let instance = doc.entities().get(on).unwrap().clone();
     let door = define(&mut doc, "扉", vec![instance]);
 
-    assert!(edit_and_insert(&mut doc, on, frame, door).is_err());
+    assert!(edit_and_insert(&mut doc, on, door).is_err());
     assert!(read_from_bytes(&write_to_bytes(&doc)).is_ok());
 }
 
@@ -263,16 +262,14 @@ fn component_contents_do_not_belong_to_a_group() {
     doc.apply(Box::new(redefine)).unwrap();
     assert!(ungrouped(&doc));
 
-    // 編集を終えるとき。図面の図形の所属は、取り消せば戻る。
+    // 編集を終えるとき。置かれた中身を組にしても、定義には入らない。取り消せば戻る。
+    let on = insert(&mut doc, def);
+    let (entrance, members) = enter(&mut doc, on);
+    let group = CreateGroup::new("GROUP", "梁", members.clone());
+    doc.apply(Box::new(group)).unwrap();
     let before = contents(&doc);
-    doc.apply(Box::new(ExitDefinitionEdit::new(
-        "ENDCOMP",
-        def,
-        Placement::at(Point2::ORIGIN),
-        ids,
-        vec![None, None],
-    )))
-    .unwrap();
+    let exit = ExitDefinitionEdit::new("ENDCOMP", entrance, members, vec![None, None]);
+    doc.apply(Box::new(exit)).unwrap();
     assert!(ungrouped(&doc));
     doc.undo().unwrap();
     assert_eq!(contents(&doc), before);

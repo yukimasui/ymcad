@@ -290,8 +290,8 @@ impl Seen {
 
 /// `EnterDefinitionEdit` で入った編集。取り消された後も残るが、図形の ID は使い回されないので紛れない。
 struct Editing {
-    definition: DefinitionId,
-    placement: Placement,
+    /// 入口だったインスタンスの ID と、入る前の中身。
+    entrance: (EntityId, Entity),
     /// 入ったときに置かれた中身。
     members: Vec<EntityId>,
 }
@@ -618,12 +618,9 @@ const KINDS: &[(&str, u32, Make)] = &[
             .chain(later.map(|id| (None, id)))
             .unzip();
         (!members.is_empty()).then(|| -> Box<dyn Command> {
+            let entrance = editing.entrance.clone();
             Box::new(ExitDefinitionEdit::new(
-                "ENDCOMP",
-                editing.definition,
-                editing.placement,
-                members,
-                origins,
+                "ENDCOMP", entrance, members, origins,
             ))
         })
     }),
@@ -691,8 +688,12 @@ impl Walk {
                 continue;
             }
             let after = Snapshot::of(&self.doc);
-            if *kind == "EnterDefinitionEdit" {
-                self.editing = Some(entered(&self.history[self.at], &after));
+            match *kind {
+                "EnterDefinitionEdit" => {
+                    self.editing = Some(entered(&self.history[self.at], &after));
+                }
+                "ExitDefinitionEdit" => self.assert_entrance_is_back(),
+                _ => {}
             }
             self.at += 1;
             assert_sound(
@@ -704,6 +705,20 @@ impl Walk {
             self.history.push(after);
             return kind;
         }
+    }
+
+    /// 編集を終えたら、入口のインスタンスが元の ID・持ち物のまま図面に戻っていること（Issue #131）。
+    /// 編集の間に無くなったレイヤとグループだけは、現在レイヤと所属なしに変わる。
+    fn assert_entrance_is_back(&self) {
+        let (id, before) = &self.editing.as_ref().expect("入った編集").entrance;
+        let (layers, groups) = (self.doc.layers(), self.doc.groups());
+        let mut expected = before.clone();
+        if layers.get(before.layer).is_none() {
+            expected.layer = layers.current();
+        }
+        expected.group = before.group.filter(|g| groups.get(*g).is_some());
+        let back = self.doc.entities().get(*id);
+        assert_eq!(back, Some(&expected), "種 {}", self.seed);
     }
 
     /// 出やすさに従って種類を選ぶ。
@@ -839,27 +854,19 @@ fn saved(doc: &Document) -> Result<Vec<String>, &'static str> {
     Ok(lines)
 }
 
-/// 編集に入る前後の図面から、どの定義の編集で、どの図形が置かれたかを求める。
+/// 編集に入る前後の図面から、どのインスタンスの編集で、どの図形が置かれたかを求める。
 fn entered(before: &Snapshot, after: &Snapshot) -> Editing {
     let has = |s: &Snapshot, id: EntityId| s.entities.iter().any(|(other, _)| *other == id);
-    let (_, replaced) = before
-        .entities
-        .iter()
-        .find(|(id, _)| !has(after, *id))
-        .expect("インスタンスが 1 つ消えたはず");
-    let Geometry::Instance(instance) = &replaced.geom else {
-        panic!("インスタンスのはず: {replaced:?}");
-    };
+    let entrance = before.entities.iter().find(|(id, _)| !has(after, *id));
     let placed = after.entities.iter().map(|(id, _)| *id);
     Editing {
-        definition: instance.definition,
-        placement: instance.placement,
+        entrance: entrance.cloned().expect("インスタンスが 1 つ消えたはず"),
         members: placed.filter(|id| !has(before, *id)).collect(),
     }
 }
 
 /// 必ず混ぜたい失敗の理由。
-const REFUSALS: [&str; 8] = [
+const REFUSALS: [&str; 9] = [
     // 自分を含むコンポーネント。
     "DefinitionCycle",
     // コンポーネントの中身が使っているレイヤの削除。
@@ -873,6 +880,8 @@ const REFUSALS: [&str; 8] = [
     "DegenerateGeometry",
     // 使われている名前、宣言されていないパラメータなど。
     "NotEditable",
+    // 入口のインスタンスが図面にある（入っていない、または終えた後の）編集を終える。
+    "SlotOccupied",
 ];
 
 /// どんな順で適用・取り消し・やり直しをしても、どのやり直しも成功し、図面が ID まで元に戻ること。

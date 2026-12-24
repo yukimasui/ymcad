@@ -18,8 +18,7 @@
 //! ```
 
 use cad_core::command::{
-    DefineComponent, DeleteEntities, EnterDefinitionEdit, InsertInstance, MacroCommand,
-    SetDefinitionContents,
+    DefineComponent, DeleteEntities, InsertInstance, MacroCommand, SetDefinitionContents,
 };
 use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
 use cad_core::geom::Point2;
@@ -645,11 +644,7 @@ impl Tool for EditComponentTool {
                 if ctx.doc.definitions().get(inst.definition).is_none() {
                     return StepOutcome::Reject("コンポーネントが見つかりません".to_owned());
                 }
-                StepOutcome::ApplyAndEdit {
-                    command: Box::new(EnterDefinitionEdit::new(ENTER_COMMAND, id)),
-                    definition: inst.definition,
-                    placement: inst.placement,
-                }
+                StepOutcome::EditComponent(id)
             }
             StepInput::Point(_) => {
                 StepOutcome::Reject("インスタンスの上をクリックしてください".to_owned())

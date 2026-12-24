@@ -17,6 +17,7 @@ use crate::cmdline::LineKind;
 
 mod basic_keys;
 mod component_cycles;
+mod component_edit;
 mod component_names;
 mod context_menu;
 mod file_dialog;

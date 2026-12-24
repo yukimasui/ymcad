@@ -414,9 +414,7 @@ fn too_many_selected_entities_show_no_grips() {
 /// インプレース編集中、束縛（式）の付いた図形にはグリップを出さない。
 #[test]
 fn bound_entities_in_a_component_edit_have_no_grips() {
-    use cad_core::command::{
-        DefineComponent, EnterDefinitionEdit, InsertInstance, SetBinding, SetDefinitionParams,
-    };
+    use cad_core::command::{DefineComponent, InsertInstance, SetBinding, SetDefinitionParams};
     use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 
     let mut doc = Document::new();
@@ -451,22 +449,10 @@ fn bound_entities_in_a_component_edit_have_no_grips() {
     )))
     .expect("配置");
     let inst = doc.entities().ids().next().expect("ある");
-    let before: Vec<EntityId> = doc.entities().ids().collect();
-    doc.apply(Box::new(EnterDefinitionEdit::new("EDITCOMP", inst)))
-        .expect("編集に入る");
-    let entered: Vec<EntityId> = doc
-        .entities()
-        .ids()
-        .filter(|id| !before.contains(id))
-        .collect();
 
     let mut s = Session::new();
-    s.editing = Some(EditSession::new(
-        &doc,
-        def,
-        Placement::at(Point2::ORIGIN),
-        entered.clone(),
-    ));
+    s.editing = Some(EditSession::enter(&mut doc, inst).expect("編集に入る"));
+    let entered: Vec<EntityId> = doc.entities().ids().collect();
     s.selection.insert(entered[0]);
     s.selection.insert(entered[1]);
     let with_grips: Vec<EntityId> = s.grips(&doc).iter().map(|g| g.id).collect();

@@ -90,6 +90,10 @@ impl<'a> EditCtx<'a> {
 
     /// **元の ID のまま**エンティティを戻す。削除の Undo と、作ったものの Redo で使う。
     ///
+    /// 直前まで図面にあったものを戻す口なので、条件（`integrity.rs`）は確かめない。編集の間だけ
+    /// 外してあったインスタンスを戻す [`ExitDefinitionEdit`](super::ExitDefinitionEdit) は、
+    /// その間に図面が変わっているので、渡す前に確かめる。
+    ///
     /// # Errors
     ///
     /// スロットが埋まっている場合 [`CadError::SlotOccupied`]。
