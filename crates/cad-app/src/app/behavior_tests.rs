@@ -22,6 +22,7 @@ mod grips;
 mod hint;
 mod hint_actions;
 mod hover;
+mod idle;
 mod open_file;
 mod properties;
 mod redo_ids;

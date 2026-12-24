@@ -238,6 +238,8 @@ pub struct CadApp {
     hidden_since: Option<Instant>,
     /// 覚えるウィンドウの大きさと最大化。
     window: WindowState,
+    /// ウィンドウに出しているタイトル。
+    title: String,
     /// 終了してよいと判断した状態。
     quitting: bool,
     /// このフレームで吸着したスナップ候補。
@@ -293,6 +295,7 @@ impl CadApp {
             autosave: Autosave::default(),
             hidden_since: None,
             window: WindowState::default(),
+            title: String::new(),
             quitting: false,
             snapped: None,
             hover: Hover::new(),
@@ -1420,6 +1423,8 @@ impl CadApp {
             autosave,
             hidden_since: _,
             window: _,
+            // 次のフレームで、新しい図面のものと比べて付け替える。
+            title: _,
             quitting: _,
             snapped,
             hover,
@@ -1673,6 +1678,18 @@ impl CadApp {
             });
     }
 
+    /// ウィンドウのタイトルを、変わっていたら付け替える。
+    ///
+    /// egui はウィンドウへの指示を受けるたびに描き直しを頼む。毎フレーム送ると、何もしていない
+    /// 間も描き続けて CPU を使う。
+    fn show_title(&mut self, ctx: &egui::Context) {
+        let title = self.window_title();
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
     /// ウィンドウタイトル。ファイル名と未保存マークを出す。
     fn window_title(&self) -> String {
         let name = self.doc.path().and_then(|p| p.file_name()).map_or_else(
@@ -1896,7 +1913,7 @@ impl eframe::App for CadApp {
         // 一覧はこのフレームの中で閉じうるので、描く前の状態を覚える。
         self.popup_was_open = egui::Popup::is_any_open(&ctx);
         self.handle_file_input(&ctx);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
+        self.show_title(&ctx);
         self.ribbon_area(ui);
 
         // ツール実行中と選択待ち中は候補を出さない。座標やオプションを打つ段階なので、
