@@ -922,7 +922,7 @@ impl CommandLine {
                 }
                 // Area の中身の最大幅は前フレームの大きさになっているので、
                 // 広げないと長いプロンプトが前フレームの幅で折り返される。
-                ui.set_max_width(DYN_MAX_WIDTH);
+                ui.set_max_width(DYN_MAX_WIDTH.min(canvas.width()));
                 floating_frame(ui).show(ui, |ui| {
                     ui.label(egui::RichText::new(prompt).color(ui.visuals().strong_text_color()));
                     ui.horizontal(|ui| {
@@ -991,7 +991,7 @@ impl CommandLine {
         }
         let shown = ATTACHED_AREA.show(
             ctx,
-            floating.canvas,
+            floating,
             |size| {
                 Some(dynamic::place_attached(
                     bounds_of(floating.rect),
@@ -1001,9 +1001,15 @@ impl CommandLine {
                 ))
             },
             |ui| {
-                floating_frame(ui).show(ui, |ui| {
+                let frame = floating_frame(ui);
+                let widest = floating.room() - frame.total_margin().sum().x;
+                frame.show(ui, |ui| {
                     if suggestions {
-                        ui.scope(|ui| self.suggestion_rows(ui));
+                        ui.scope(|ui| {
+                            // 1 行 1 件なので折り返さない。長い行のために、作図領域いっぱいまで広げる。
+                            ui.set_max_width(widest);
+                            self.suggestion_rows(ui);
+                        });
                     }
                     if let Some(e) = error {
                         ui.colored_label(ERROR_COLOR, egui::RichText::new(&e.text).monospace());
@@ -1140,7 +1146,7 @@ impl CommandLine {
 
         let _shown = HINT_AREA.show(
             ctx,
-            floating.canvas,
+            floating,
             |size| {
                 hint::place_hint(
                     bounds_of(floating.rect),
@@ -1452,7 +1458,11 @@ impl CommandLine {
                         );
                         let alias = spec.alias_text();
                         ui.monospace(egui::RichText::new(format!("{alias:<10}")).color(weak));
-                        ui.monospace(egui::RichText::new(spec.summary_with_key()).color(weak));
+                        // 作図領域に入りきらない説明は「…」で切る。
+                        let summary = egui::RichText::new(spec.summary_with_key())
+                            .monospace()
+                            .color(weak);
+                        ui.add(egui::Label::new(summary).truncate());
                     });
                 });
         }
@@ -1519,6 +1529,12 @@ impl FloatingBox {
             bottom: self.canvas.bottom().floor(),
         }
     }
+
+    /// そばに出すものに使える幅 [px]（[`Self::bounds`] の幅）。
+    fn room(&self) -> f32 {
+        let b = self.bounds();
+        b.right - b.left
+    }
 }
 
 /// カーソル横の枠の見た目。入力欄の枠と付属の表示で同じにして、ひとまとまりに見せる。
@@ -1542,7 +1558,7 @@ struct SideArea {
     measure_id: &'static str,
     /// 重なりの順。
     order: egui::Order,
-    /// 中身の最大幅 [px]。長い行はここで折り返す。
+    /// 中身の最大幅 [px]。長い行はここか、作図領域の幅で折り返す（狭い方）。
     max_width: f32,
 }
 
@@ -1571,22 +1587,23 @@ impl SideArea {
     /// 古い大きさで置いて枠やカーソルに重なりうる。`Area::sizing_pass` は使わない（毎フレーム
     /// 再描画を予約してしまう）。中身は軽い（ラベル数行とアイコン）ので、2 回描いても負担にならない。
     ///
-    /// `canvas` … 収める領域（作図領域）。はみ出したぶんはここで切る。
+    /// `floating` … 入力欄の枠。収める領域（作図領域）もこれが持つ。はみ出したぶんはそこで切る。
     fn show(
         &self,
         ctx: &egui::Context,
-        canvas: egui::Rect,
+        floating: &FloatingBox,
         place: impl FnOnce(Size) -> Option<Point>,
         contents: impl Fn(&mut egui::Ui),
     ) -> Option<ShownArea> {
-        let (measured, measure_visible) =
-            self.draw(ctx, canvas, canvas.left_top(), true, &contents);
+        let origin = floating.canvas.left_top();
+        let (measured, measure_visible) = self.draw(ctx, floating, origin, true, &contents);
         let placed_size = Size {
             w: measured.width(),
             h: measured.height(),
         };
         let pos = place(placed_size)?;
-        let (rect, visible) = self.draw(ctx, canvas, egui::pos2(pos.x, pos.y), false, &contents);
+        let pos = egui::pos2(pos.x, pos.y);
+        let (rect, visible) = self.draw(ctx, floating, pos, false, &contents);
         Some(ShownArea {
             rect,
             placed_size,
@@ -1605,7 +1622,7 @@ impl SideArea {
     fn draw(
         &self,
         ctx: &egui::Context,
-        canvas: egui::Rect,
+        floating: &FloatingBox,
         pos: egui::Pos2,
         measuring: bool,
         contents: impl Fn(&mut egui::Ui),
@@ -1615,7 +1632,7 @@ impl SideArea {
             egui::Area::new(id)
                 .order(self.order)
                 .fixed_pos(pos)
-                .constrain_to(canvas)
+                .constrain_to(floating.canvas)
                 .constrain(false)
                 .interactable(false)
                 .fade_in(false)
@@ -1637,7 +1654,8 @@ impl SideArea {
                 visible = ui.is_visible();
                 // Area の中身の最大幅は前フレームの大きさになっているので広げる。
                 // 測る Area と見せる Area で折り返しの幅が同じになるよう、どちらもここで決める。
-                ui.set_max_width(self.max_width);
+                // 作図領域より広くはしない（右端がパネルの下に隠れて読めない）。
+                ui.set_max_width(self.max_width.min(floating.room()));
                 contents(ui);
                 // 大きさの端数を切り上げて、縁にそろえて置いたときの位置も整数にする
                 // （[`FloatingBox::bounds`] と同じ理由）。
