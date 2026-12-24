@@ -3,7 +3,7 @@
 **AutoCAD ライクな操作性を持つ 2D 専用 CAD。Rust + egui 製、Ubuntu ネイティブ。**
 
 [![CI](https://github.com/yukimasui/ymcad/actions/workflows/ci.yml/badge.svg)](https://github.com/yukimasui/ymcad/actions/workflows/ci.yml)
-![Rust](https://img.shields.io/badge/Rust-1.85-000000?logo=rust&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-1.95-000000?logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 ![ymcad の画面。暗いキャンバスに線分・円・矩形・三角形を作図し、下部にステータスバーとコマンドラインが並ぶ](docs/images/screenshot.png)
@@ -130,7 +130,7 @@ cd ymcad-0.1.0-x86_64-linux
 
 ### 自分で作る
 
-Rust（1.85 以上。[rustup](https://rustup.rs/)）と、次のパッケージが要ります。
+Rust（1.95 以上。[rustup](https://rustup.rs/)）と、次のパッケージが要ります。
 
 ```bash
 # Ubuntu / Debian
