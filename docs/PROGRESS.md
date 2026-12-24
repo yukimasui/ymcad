@@ -738,6 +738,8 @@ ezdxf（`uv venv` + `uv pip install ezdxf matplotlib`。システムの python3 
 | #130 | Linux への組み込み（ADR-0065）。`packaging/linux/` に `install.sh`（`--uninstall` で外す）・`.desktop`・MIME・`.deb` と `tar.gz` の作り方。`.dxf` を開くアプリは変えない（候補に出るだけ）。日本語のフォントは決まった場所に無ければ `fc-match` で探す。**配布物の依存のライセンス表示は `packaging/linux/third-party-licenses.py` が集める**（素材は `crates/*/assets/` の `LICENSE`・`OFL`・`COPYRIGHT`・`NOTICE` という名前を拾う）。`rust-version` は 1.95 |
 | #10 の土台 | 図面の文字に使う線フォントのデータ（`crates/cad-core/assets/strokefont/`、24,474 字、SIL OFL 1.1）と、作る道具（`tools/strokefont/`、ADR-0054）。まだどこからも使っていない（文字の本体はこれから。ADR-0054 の「使う側が知っておくこと」を先に読む） |
 | #110 | DXF を開けるように（ADR-0070）。文字コード（UTF-8・`$DWGCODEPAGE`・名乗りが無いときの推測）、バイナリ形式、区切りの欠け・途中切れを読む。集めた 872 本のうち開けないものは 100 本 → 10 本。**DXF を開くコードは `dxf::read::read_from_bytes` / `read_from_file` を通す**（文字列を自分で読まない）。変換表 `codepages.bin` は生成物（`tools/make_codepages.py`）。見本を集めて比べる道具は `tools/dxf_corpus/`（DXF 本体は入れていない） |
+| #120 | ポリラインに円弧の区間（ADR-0056、`.ymc` v4）。`POLYLINE` の `A` / `L` / `S` / `C`、`RECTANGLE` の角丸 `F`、グリップ、DXF のふくらみ。**頂点だけで直線をつながず `Polyline::segments` を使う。曲線の描画は `render/curve.rs` の `Trace` を通す** |
+| #131 | コンポーネントの編集で図面が壊れない（ADR-0067）。図面が成り立つ条件は `cad-core` の `integrity.rs` に 1 か所。図面に入れるときと、ファイルに書く前に見る。前の版が壊した `.ymc` は、壊れた所だけ外して警告つきで開く。編集を終えても、入口の配置のレイヤ・色・グループ・値の上書きは残る。**図形の種類や値の制限を足したら、`integrity::check_geometry` と `.ymc` の読み手をそろえ、`tests/document_integrity.rs` の `DAMAGES` に足す** |
 | — | 計算の速さのテストは CPU を使った時間で測る（`test_util::average_time`）。経過時間だと並行ビルドの負荷で落ちた |
 
 進行中・これからのものは作業報告書と Issue（#110・#116〜#134）を見る。
@@ -1095,6 +1097,16 @@ UI を変えたらこれで撮って目で見る。比較（差分で落とす�
 - **`0` / `SECTION` は図形の並びの中にも出てくる。** 次の組が `2`（名前）のときだけ、セクションの始まりとみなす（#110）
 - **DXF の中身から何かを推測するとき、延べ数で数えない。** レイヤ名は図形の数だけ繰り返されるので、1 つの名前が結論を決めてしまう。違う文字列ごとに 1 回だけ数える（#110）
 - **DXF の見本を ezdxf と比べる道具（`tools/dxf_corpus/compare.py`）は、ezdxf 1.4.5 に決めてある。** 小数点がカンマのファイルでは、ezdxf の絵のほうが間違っている（#110）
+- **egui の閉じた線（`closed_line`）は、鋭い角を切り落とさずに数百 px 飛び出す。** ちょうど折り返すと座標が `NaN` になって消える。開いた線の先頭に同じ点が
+  3 つ重なっても `NaN` になる。曲線の描画は `render/curve.rs` の `Trace` を通す（#120）
+- **egui が画素の境目に寄せるのは、水平・垂直の `LineSegment` だけ。** `Shape::line` で描いた直線は、同じ場所でも少しぼやける（#120）
+- **SVG の円弧（`A`）は、半円に近いと中心が大きくずれる。** 端の丸めの誤差が効くので、途中の点で 2 つに分ける（#120）
+- **`EditCtx::entity_mut` で直に書き換えるコマンドは、図面が成り立つ条件を自分で守る。** `integrity` が見るのは、入れるときと書く前（#131）
+- **`.ymc` を開く口は、警告を返す版（`native::read::read_with_warnings` / `read_file_with_warnings`）を使う。** 警告を捨てる版だと、助けて開いたことが伝わらない（#131）
+- **コンポーネントの編集中に作った図形は、すべて中身になる。** 中身はグループに属さない（#131）
+- **egui の無効なボタンに理由を出すのは `on_disabled_hover_text`。** `on_hover_text` は無効だと出ない（#131）
+- **図面をファイルへ書くものは、`editing::ToSave` を通す。** コンポーネントの編集中は、図面をそのまま書くと入口の配置が抜ける（#131）
+- **始められないときのあるツールは `Tool::refusal` で断る。** コマンド・リボン・パネルのどの入口からでも同じ理由が出る（#131）
 
 ## 申し送り・未解決
 
