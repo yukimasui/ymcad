@@ -7,6 +7,7 @@ use cad_core::Document;
 
 use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
+use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::hover::Hover;
@@ -20,6 +21,7 @@ use crate::ribbon::{Press, Ribbon};
 use crate::selection::WindowMode;
 use crate::session::{ClickTarget, Session, UiAction};
 use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
+use crate::shortcuts;
 use crate::snap::SnapState;
 use crate::storage::Places;
 use crate::viewport::Viewport;
@@ -238,6 +240,8 @@ pub struct CadApp {
     /// ドラッグを始めた時点で掴み、離したときのボタンの解放は確定のクリックにしない
     /// （確定は次のクリック）。
     grip_drag: bool,
+    /// 作図領域の右ボタンと、右クリックのメニュー（Issue #116、ADR-0052）。
+    context_menu: ContextMenu,
     /// 直近フレームのカーソル位置（モデル座標）。
     cursor_model: Option<Point2>,
     /// 読み込めた日本語フォントの情報。読み込めなかった場合は `None`。
@@ -281,6 +285,7 @@ impl CadApp {
             grip_drag: false,
             popup_was_open: false,
             popup_dismiss: false,
+            context_menu: ContextMenu::default(),
             cursor_model: None,
             font_status,
             draw_timer: DrawTimer::new(),
@@ -698,8 +703,13 @@ impl CadApp {
 
     /// コマンドが出したビュー操作と UI 要求（パネルの開閉・ファイル操作）を処理する。
     ///
-    /// コマンドラインからでもリボンからでも、始まったコマンドの後始末は同じ。
+    /// コマンドラインからでもリボンからでもキーからでも、始まった（進んだ・戻った）コマンドの
+    /// 後始末は同じ。
     fn drain_session_actions(&mut self) {
+        // 掴んでいるスナップを放す。垂線の足は直前の点から決まるので、1 手戻って直前の点が
+        // 変わったのに掴んだままだと、前の点から下ろした足に吸い付き続ける（ADR-0052）。
+        // クリックで点を指定したときに放すのと同じ。
+        self.snap.release();
         for action in self.session.take_view_actions() {
             self.apply_view_action(action);
         }
@@ -734,11 +744,11 @@ impl CadApp {
         // TextEdit は F3 を消費しないのでここで拾って問題ない。
         // モーダル（未保存確認・ファイルダイアログ待ち）が出ている間はどちらも扱わない（Issue #24・#98）。
         let modal = self.files.is_modal();
-        if !modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3)) {
+        if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::OSNAP)) {
             self.toggle_osnap();
         }
         // F12 で動的入力を切り替える（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
-        if !modal && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F12)) {
+        if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::DYNAMIC_INPUT)) {
             self.toggle_dynamic_input();
         }
         // F8 で直交、F10 で極トラッキング（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
@@ -796,10 +806,12 @@ impl CadApp {
 
         // クリックと同じ位置（`cursor_model`）・同じ拾い半径で、クリックしたら拾われるものを決める。
         // 矩形選択のドラッグ中は強調しない（離したら矩形で選ばれるので、乗せた図形とは関係ない）。
-        let hover_at = if active_drag.is_none() && self.rect_drag.is_none() {
-            self.cursor_model
-        } else {
+        // メニューが開いている間も強調しない（クリックしてもメニューが閉じるだけで、選ばれない）。
+        let dragging = active_drag.is_some() || self.rect_drag.is_some();
+        let hover_at = if dragging || self.context_menu.is_open() {
             None
+        } else {
+            self.cursor_model
         };
         let pick_tolerance = self.viewport.px_to_model_len(PICK_RADIUS_PX);
         let shift = ui.input(|i| i.modifiers.shift);
@@ -986,6 +998,18 @@ impl CadApp {
         let shift = ui.input(|i| i.modifiers.shift);
         let pick_tolerance = self.viewport.px_to_model_len(PICK_RADIUS_PX);
 
+        // ---- 右クリック（Issue #116、ADR-0052） ----
+        //
+        // メニューが開いている間と、メニューを閉じるために押したボタンは、下の点の指定や選択に
+        // 渡さない。
+        if self.context_menu.blocks_canvas(ui) {
+            return None;
+        }
+        if let Some(pos) = self.context_menu.right_click(response, ui) {
+            self.handle_right_click(pos, pick_tolerance);
+            return None;
+        }
+
         // 主ボタンが離されたか。クリックと判定されなかった解放もここで拾う。
         let released = response.clicked_by(egui::PointerButton::Primary)
             || response.drag_stopped_by(egui::PointerButton::Primary);
@@ -1044,7 +1068,12 @@ impl CadApp {
             let mode = WindowMode::from_drag(f64::from(drag.from.x), f64::from(current.x));
             let rect = egui::Rect::from_two_pos(drag.from, current);
 
-            if response.drag_stopped_by(egui::PointerButton::Primary) {
+            // ボタンの状態でも見る。左ドラッグの途中で右や中のボタンを押すと、egui はそれを離した
+            // 時点でドラッグを終わらせ、左を離しても `drag_stopped_by` が来ない。矩形がカーソルに
+            // 付いたまま残り、次のクリックも効かなくなる。
+            let ended = response.drag_stopped_by(egui::PointerButton::Primary)
+                || !ui.input(|i| i.pointer.primary_down());
+            if ended {
                 self.rect_drag = None;
                 if rect.width() > DRAG_THRESHOLD_PX || rect.height() > DRAG_THRESHOLD_PX {
                     let model_rect = Aabb::new(
@@ -1073,6 +1102,66 @@ impl CadApp {
         }
 
         None
+    }
+
+    /// 作図領域の右クリック。**確定するものがあれば `Enter`、何も無ければメニュー**（ADR-0052）。
+    ///
+    /// 確定するもの = 実行中のコマンド（選択待ち・グリップを掴んでいる間を含む）か、入力欄の
+    /// 打ちかけの文字。
+    fn handle_right_click(&mut self, pos: egui::Pos2, pick_tolerance: f64) {
+        // 変換中は確定もメニューも出さない（ADR-0002）。モーダルは作図領域を覆うが、押している間に
+        // 出ると、離したときのクリックは押した側（作図領域）に届くので、ここでも見る。
+        if self.session.cmdline.is_composing() || self.files.is_modal() {
+            return;
+        }
+        if self.session.has_active_tool() || self.session.cmdline.has_input() {
+            self.session.cmdline.press_enter();
+            // 動的入力がオンなら、入力欄を描いた後（`dynamic_input_area`）に確定する。
+            // オフのときは画面下の入力欄をもう描き終えているので、ここで確定する。
+            if !self.session.cmdline.frame_is_dynamic() {
+                let submission = self.session.cmdline.finish_frame();
+                self.apply_submission(submission);
+            }
+            return;
+        }
+        let model = self.viewport.screen_to_model(pos);
+        self.session
+            .select_for_menu(model, pick_tolerance, &self.doc, self.hover.picker());
+        self.context_menu.open(pos);
+    }
+
+    /// 右クリックのメニューを描き、選ばれた項目を実行する。
+    ///
+    /// どの項目も、同じことをするキー・ボタンと同じ経路を通す（結果も履歴の行も同じになる）。
+    fn context_menu_area(&mut self, ctx: &egui::Context) {
+        use context_menu::Item;
+
+        let history = self.doc.history();
+        let now = context_menu::Situation {
+            last_command: self.session.cmdline.last_command(),
+            can_undo: history.can_undo(),
+            can_redo: history.can_redo(),
+            has_selection: !self.session.selection.is_empty(),
+        };
+        let Some(item) = self.context_menu.show(ctx, &now) else {
+            return;
+        };
+        match item {
+            Item::Repeat => self.apply_submission(Submission::Empty),
+            Item::Deselect => self.apply_submission(Submission::Cancel),
+            Item::Key(key) => {
+                self.session.handle_drawing_key(key, &mut self.doc);
+                self.drain_session_actions();
+            }
+            Item::Command(name) => {
+                self.session.start_command_from_ui(name, &mut self.doc);
+                self.drain_session_actions();
+            }
+            Item::ZoomAll => self.apply_view_action(ViewAction::ZoomAll),
+            Item::Properties => self.properties_panel.toggle(),
+        }
+        // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
+        ctx.request_repaint();
     }
 
     /// 押した位置がグリップの上なら掴んで `true`。クリックと同じ `Session::click_target` で決める。
@@ -1152,7 +1241,10 @@ impl CadApp {
                     .sense(egui::Sense::click()),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("オブジェクトスナップの ON/OFF  F3（点を指定するときに効く）")
+            .on_hover_text(format!(
+                "オブジェクトスナップの ON/OFF  {}（点を指定するときに効く）",
+                shortcuts::label(&shortcuts::OSNAP)
+            ))
         });
         if osnap_label.clicked() {
             self.toggle_osnap();
@@ -1180,7 +1272,10 @@ impl CadApp {
                     .sense(egui::Sense::click()),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("動的入力（カーソル横の入力欄）の ON/OFF  F12");
+            .on_hover_text(format!(
+                "動的入力（カーソル横の入力欄）の ON/OFF  {}",
+                shortcuts::label(&shortcuts::DYNAMIC_INPUT)
+            ));
         if dyn_label.clicked() {
             self.toggle_dynamic_input();
         }
@@ -1397,6 +1492,7 @@ impl CadApp {
             // ポインタの操作の状態で、図面の ID を持たない。
             popup_was_open: _,
             popup_dismiss: _,
+            context_menu,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,
             font_status: _,
@@ -1429,6 +1525,8 @@ impl CadApp {
         *grip_drag = false;
         // 前に開いた図面の全体表示が残っていても、入れ替えた後（NEW）には掛けない。
         *fit_after_open = None;
+        // 前の図面の選択・取り消しの履歴に対して開いたメニュー。
+        context_menu.reset();
         // 座標の欄も最小の幅へ戻す（広がったままにしない）。
         *coord_width = COORD_MIN_WIDTH;
     }
@@ -1793,7 +1891,8 @@ impl CadApp {
         if !cmdline.owns_keys() || cmdline.is_composing() {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Num1)) {
+        let keys = shortcuts::of("PROPERTIES");
+        if ctx.input_mut(|i| keys.iter().any(|k| i.consume_shortcut(k))) {
             self.properties_panel.toggle();
         }
     }
@@ -1852,6 +1951,8 @@ impl eframe::App for CadApp {
         // 一覧はこのフレームの中で閉じうるので、描く前の状態を覚える。
         self.popup_was_open = egui::Popup::is_any_open(&ctx);
         self.handle_file_input(&ctx);
+        // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
+        self.context_menu.begin_frame(&ctx, self.files.is_modal());
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
         self.ribbon_area(ui);
 
@@ -1870,10 +1971,11 @@ impl eframe::App for CadApp {
         // Shift の一時反転（Issue #36）。キーの持ち主と変換中が決まった後、ステータスバーと
         // キャンバスより前に 1 回だけ決める（同じフレームの表示と拘束が同じ Shift の値を見る）。
         self.shift_flip = self.shift_flip_for_frame(&ctx);
-        // Ctrl+A（全選択）。効く段階か（待機中・選択待ちだけ）は `select_all` が決める。
-        // 確定（Enter）より前に選ぶ。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
-        if self.session.cmdline.take_select_all() {
-            self.session.select_all(&self.doc);
+        // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete）。効く段階かは `Session` が決める。
+        // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
+        while let Some(key) = self.session.cmdline.next_drawing_key() {
+            self.session.handle_drawing_key(key, &mut self.doc);
+            self.drain_session_actions();
         }
         egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -1882,6 +1984,7 @@ impl eframe::App for CadApp {
         self.properties_area(ui);
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
         self.dynamic_input_area(&ctx);
+        self.context_menu_area(&ctx);
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので
         // ここで開く（ブロックしない。結果は次以降のフレームの `handle_file_input` が受け取る）。
         self.files.launch(Some(frame), &ctx);

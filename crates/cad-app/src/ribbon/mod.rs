@@ -22,6 +22,7 @@ pub mod layout;
 
 use std::path::{Path, PathBuf};
 
+use crate::shortcuts;
 use crate::tools::{self, CommandSpec};
 use layout::{GroupSpec, QUICK_ACCESS, TABS};
 
@@ -634,6 +635,7 @@ fn paint_overflow_hint(ui: &egui::Ui, band: egui::Rect, dir: f32, enabled: bool,
 }
 
 /// ツールチップの 2 行。1 行目「TRIM — 説明」、2 行目「打つ: TR / TRIM」。
+/// キーボードのショートカットがあれば、2 行目の後ろに「· キー: Ctrl+Z」と添える（Issue #116）。
 ///
 /// 打てる名前は短い順（エイリアス → 正式名）。括弧を重ねた 1 行
 /// （`TRIM（TR）切り取り（…）`）は、どこまでが名前か分かりにくかった（PR #32 の操作レビュー）。
@@ -642,10 +644,12 @@ pub fn tooltip_lines(spec: &CommandSpec) -> (String, String) {
     let mut typed: Vec<&str> = spec.aliases.to_vec();
     typed.sort_by_key(|a| a.len());
     typed.push(spec.name);
-    (
-        format!("{} — {}", spec.name, spec.summary),
-        format!("打つ: {}", typed.join(" / ")),
-    )
+    let mut how = format!("打つ: {}", typed.join(" / "));
+    if let Some(keys) = shortcuts::command_label(spec.name) {
+        how.push_str(" · キー: ");
+        how.push_str(&keys);
+    }
+    (format!("{} — {}", spec.name, spec.summary), how)
 }
 
 #[cfg(test)]
@@ -688,7 +692,17 @@ mod tests {
             "打つ: REC / RECTANG / RECTANGLE",
             "短い順"
         );
-        assert_eq!(lines("REDO").1, "打つ: REDO", "エイリアスが無くても同じ形");
+        assert_eq!(
+            lines("COMPONENT").1,
+            "打つ: B / BLOCK / COMPONENT",
+            "キーが無ければ書かない"
+        );
+        assert_eq!(lines("UNDO").1, "打つ: U / UNDO · キー: Ctrl+Z");
+        assert_eq!(
+            lines("REDO").1,
+            "打つ: REDO · キー: Ctrl+Y / Ctrl+Shift+Z",
+            "エイリアスが無くても同じ形。キーが 2 つあれば両方"
+        );
     }
 
     #[test]

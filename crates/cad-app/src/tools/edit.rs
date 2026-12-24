@@ -17,7 +17,7 @@ use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, To
 use crate::input::ViewAction;
 
 /// 選択したオブジェクトを削除する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct EraseTool;
 
 impl Tool for EraseTool {
@@ -48,7 +48,7 @@ impl Tool for EraseTool {
 }
 
 /// 選択したオブジェクトを平行移動する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MoveTool {
     base: Option<Point2>,
 }
@@ -108,7 +108,7 @@ impl Tool for MoveTool {
 }
 
 /// 選択したオブジェクトを複写する。目的点を指定するたびに複写し、続けて入力できる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct CopyTool {
     base: Option<Point2>,
     copies: usize,
@@ -212,7 +212,7 @@ fn stretched_selection(
 ///
 /// 範囲は「選択のときに使われた交差窓」。クリックや窓選択だけで選んだ場合は
 /// 範囲が無いので、MOVE と同じく丸ごと移動になる。これは AutoCAD と同じ挙動。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct StretchTool {
     base: Option<Point2>,
 }
@@ -303,7 +303,7 @@ fn angle_from(base: Point2, cursor: Point2) -> Option<f64> {
 ///
 /// AutoCAD の ROTATE。角度は**度**で入力する（座標入力の `@100<45` と同じ約束）。
 /// 点で指定した場合は「基点から見たその点の方向」が角度になる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RotateTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
@@ -402,7 +402,7 @@ impl RotateTool {
 ///
 /// AutoCAD の SCALE。倍率は数値で入力する。
 /// 点で指定した場合は「基点からの距離」が倍率になる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ScaleTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
@@ -507,7 +507,7 @@ impl ScaleTool {
 /// 選択したオブジェクトを鏡像反転する。
 ///
 /// AutoCAD の MIRROR。鏡像軸を 2 点で指定し、最後に元図形を消すか聞く（既定は残す）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MirrorTool {
     first: Option<Point2>,
     /// 軸が確定した状態。元を消すかの返事待ち。
@@ -614,7 +614,7 @@ impl MirrorTool {
 ///
 /// Phase 2 では `Z` → `E` の 2 段キー入力を暫定の状態機械で扱っていたが、
 /// コマンドラインができたのでこちらへ統合した。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ZoomTool;
 
 impl Tool for ZoomTool {
@@ -647,7 +647,7 @@ impl Tool for ZoomTool {
 ///
 /// AutoCAD の GROUP。名前を省略すると連番の既定名が付く。
 /// グループの一員をクリックすると全体が選択されるようになる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct GroupTool {
     /// 選択が終わり、名前の入力待ちか。
     naming: bool,
@@ -726,7 +726,7 @@ impl GroupTool {
 ///
 /// AutoCAD の UNGROUP。選択した要素が属するグループを解除する。
 /// 要素そのものは残る。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct UngroupTool;
 
 impl Tool for UngroupTool {
@@ -779,7 +779,7 @@ impl Tool for UngroupTool {
 /// 選択した要素を分解する。
 ///
 /// AutoCAD の EXPLODE。ポリラインを線分と円弧にする。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ExplodeTool;
 
 impl Tool for ExplodeTool {
@@ -820,7 +820,7 @@ impl Tool for ExplodeTool {
 /// （近年の AutoCAD のクイックモード相当）。
 ///
 /// 続けて何本でも切れる。`Enter` か `Esc` で終わる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TrimTool;
 
 impl Tool for TrimTool {
@@ -872,7 +872,7 @@ impl Tool for TrimTool {
 ///
 /// AutoCAD の EXTEND。TRIM と同じく、図面上の他のすべての図形を暗黙の境界にする。
 /// **クリックした側の端**が伸びる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ExtendTool;
 
 impl Tool for ExtendTool {
@@ -923,7 +923,7 @@ impl Tool for ExtendTool {
 ///
 /// どちらも「値を決める → 2 本の線分をクリック」という同じ流れなので 1 つにまとめる。
 /// 値は AutoCAD と同じくコマンド間で記憶される。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CornerTool {
     /// 角丸めか面取りか。
     fillet: bool,

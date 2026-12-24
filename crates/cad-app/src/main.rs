@@ -11,6 +11,7 @@ mod cli;
 mod cmdline;
 mod command_label;
 mod component_panel;
+mod context_menu;
 mod drafting;
 mod editing;
 mod file_dialog;
@@ -31,6 +32,7 @@ mod ribbon;
 mod selection;
 mod session;
 mod settings;
+mod shortcuts;
 mod snap;
 mod storage;
 #[cfg(test)]
