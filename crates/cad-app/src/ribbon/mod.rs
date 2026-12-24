@@ -653,8 +653,6 @@ mod tests {
     use super::*;
     use crate::tools::{CommandKind, COMMANDS};
 
-    /// ツールの `name()` がコマンド表の正式名と一致すること。
-    /// 一致しないと、実行中のボタンの強調（`Session::active_command` との比較）が外れる。
     /// 収まらない名前は真ん中を省いて拡張子を残し、置き場所は前を省く。
     #[test]
     fn long_names_are_elided_in_the_middle_and_folders_at_the_front() {
@@ -664,6 +662,8 @@ mod tests {
         assert_eq!(elide("/a/b/c/d/e/f", "", false, fits), "…/c/d/e/f");
     }
 
+    /// ツールの `name()` がコマンド表の正式名と一致すること。
+    /// 一致しないと、実行中のボタンの強調（`Session::active_command` との比較）が外れる。
     #[test]
     fn tool_names_match_the_command_table() {
         for spec in COMMANDS {

@@ -1565,7 +1565,8 @@ impl CadApp {
         // 開くのは、開けるもののうち最初の 1 つ。
         match paths.iter().find(|p| file_ops::is_drawing(p)) {
             Some(path) => {
-                if paths.len() > 1 {
+                // 変換中は `open_path` が断るので、「だけを開きます」とは言わない。
+                if paths.len() > 1 && !self.session.cmdline.is_composing() {
                     self.session.cmdline.info(format!(
                         "落とされた {} 個のうち「{}」だけを開きます（ほかは開きません）",
                         paths.len(),
