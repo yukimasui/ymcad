@@ -113,10 +113,15 @@ fn draw_line(h: &mut Harness<'_, CadApp>, dy: f32) {
     press(h, egui::Key::Escape);
 }
 
-/// 6 秒待つ（テストの 1 フレームは 0.25 秒）。書き込みは別のスレッドなので、済むまで少し待つ。
+/// 最後の変更まで書かれるのを待つ（テストの 1 フレームは 0.25 秒なので、24 フレームで 6 秒）。
+///
+/// 2 回待つのは、前の書き込みがまだ終わっていないことがあるため。その間の変更は、書き終えてから
+/// 5 秒を数え始める。
 fn wait(h: &mut Harness<'_, CadApp>) {
-    h.run_steps(24);
-    finish_writing(h);
+    for _ in 0..2 {
+        h.run_steps(24);
+        finish_writing(h);
+    }
 }
 
 /// 頼んだ書き込み・削除が済むのを待つ。
