@@ -135,6 +135,24 @@ fn save_into_a_missing_directory_is_an_error() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 名前が長すぎるときも、英語のエラーのまま見せない。一時ファイルの名前だけが長すぎるときも同じ。
+#[test]
+fn a_name_that_is_too_long_is_said_so() {
+    let dir = test_dir("long");
+    let too_long = cad_core::CadError::Io("名前が長すぎます".to_owned());
+    for chars in [82, 84] {
+        let path = dir.join("図".repeat(chars) + ".dxf");
+        let err = dxf::write::write_to_file(&sample_doc(), &path);
+        assert_eq!(err, Err(too_long.clone()), "{chars} 字");
+        assert_no_temp_files(&dir);
+    }
+    let path = dir.join("図".repeat(84) + ".dxf");
+    let read = dxf::read::read_from_file(&path);
+    assert_eq!(read.err(), Some(too_long));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// 同じ保存先へ連続で保存できること。
 ///
 /// 一時ファイル名がプロセス ID だけだと 2 回目が衝突する。連番を持つ理由の固定。

@@ -89,6 +89,9 @@ pub enum CadError {
 // OS の文（`No such file or directory (os error 2)`）では、何をすればよいか分かりにくい。よくある理由は
 // 日本語にする。
 impl CadError {
+    /// 日本語の名前は、80 字あまりでこうなる（Linux の上限は 255 バイト）。
+    const NAME_TOO_LONG: &str = "名前が長すぎます";
+
     /// ファイルを読めなかった。
     pub(crate) fn cannot_read(e: &io::Error) -> Self {
         use io::ErrorKind as Kind;
@@ -96,6 +99,7 @@ impl CadError {
             Kind::NotFound | Kind::NotADirectory => "ファイルが見つかりません",
             Kind::IsADirectory => "ファイルではなく、フォルダーです",
             Kind::PermissionDenied => "読む権限がありません",
+            Kind::InvalidFilename => Self::NAME_TOO_LONG,
             _ => return Self::other_io(e),
         };
         Self::Io(why.to_owned())
@@ -110,6 +114,7 @@ impl CadError {
             Kind::PermissionDenied => "書く権限がありません",
             Kind::ReadOnlyFilesystem => "書き込めない場所です（読み取り専用）",
             Kind::StorageFull | Kind::QuotaExceeded => "空き容量が足りません",
+            Kind::InvalidFilename => Self::NAME_TOO_LONG,
             _ => return Self::other_io(e),
         };
         Self::Io(why.to_owned())
