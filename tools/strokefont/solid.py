@@ -2,8 +2,11 @@
 
 線フォントは「塗る」ことができない。
 
-- 小さな点（ピリオド、「i」の点など）は、2 目盛おきの同心の輪にする
-- 大きな塗り（■ ● ▲ など）は、輪郭の線と、内側の 2 目盛おきの横線にする
+- 小さな点（ピリオド、「i」の点など）は、同心の輪にする
+- 大きな塗り（■ ● ▲ など）は、輪郭の線と、内側の横線にする
+
+どちらも 1 目盛ほどの間隔で並べる。1.2 px の線なら、大文字の高さが 100 px くらいまで、すき間が見えない
+（2 目盛おきだと、50 px を超えたあたりで縞に見える）。
 """
 
 from __future__ import annotations
@@ -14,9 +17,6 @@ import numpy as np
 
 from centerline import NOMINAL_WIDTH, Contour, Group, Path, _cross
 from lattice import SCALE, Flat, Stroke, nearest, to_grid, zone
-
-# 横線・輪の間隔。
-PITCH = 2
 
 # 半径ごとの、丸く見える輪。第 1 象限の点だけを書く（残りは回して作る）。
 RINGS = {
@@ -30,17 +30,12 @@ RINGS = {
 
 
 def rings(x: int, y: int, r: float) -> list[Stroke]:
-    """半径 `r` の点。外から 2 目盛おきの輪を重ねる。"""
-    out = []
-    while True:
-        out.append(_ring(x, y, r))
-        if r <= 1.0:
-            return out
-        r = max(r - PITCH, 1.0)
+    """半径がだいたい `r` の点。外側の輪から順に、中へ重ねる。"""
+    size = min(RINGS, key=lambda k: abs(k - r))
+    return [_ring(x, y, RINGS[k]) for k in sorted(RINGS, reverse=True) if k <= size]
 
 
-def _ring(x: int, y: int, r: float) -> Stroke:
-    quarter = RINGS[min(RINGS, key=lambda k: abs(k - r))]
+def _ring(x: int, y: int, quarter: tuple[tuple[int, int], ...]) -> Stroke:
     out: Stroke = []
     for _ in range(4):
         out += [(x + a, y + b) for a, b in quarter]
@@ -102,14 +97,14 @@ def hatch(loops: list[Stroke]) -> list[Stroke]:
     ys = [y for s in loops for _, y in s]
     done: list[Stroke] = []
     below: list[tuple[int, int, Stroke]] = []  # 1 つ下の横線の左右の端と、それを含む線
-    for y in range(min(ys) + PITCH, max(ys), PITCH):
+    for y in range(min(ys) + 1, max(ys)):
         row = []
         for a, b in _spans(loops, y):
             stroke, left = [], True
             for p, _, s in below:
                 on_left = s[-1][0] == p
                 # 遠い端とつなぐと、段のところで面の外を斜めに横切る。
-                if s[-1][1] == y - PITCH and len(s) < 250 and abs(s[-1][0] - (a if on_left else b)) <= 2 * PITCH:
+                if s[-1][1] == y - 1 and len(s) < 250 and abs(s[-1][0] - (a if on_left else b)) <= 2:
                     stroke, left = s, on_left
                     break
             if not stroke:
