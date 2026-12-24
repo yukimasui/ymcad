@@ -4,7 +4,8 @@
 //! ここでは、画面側の状態（寸法入力の固定・スナップ・グリップ・ヒント）と、キーの押し続けを見る。
 
 use cad_core::command::{AddEntities, AddLayer};
-use cad_core::geom::{Line, Point2};
+use cad_core::geom::tolerance::eq_len;
+use cad_core::geom::{Circle, Line, Point2};
 use cad_core::snap::SnapKind;
 use cad_core::{AciColor, Entity, Geometry, LayerId};
 use egui_kittest::Harness;
@@ -191,7 +192,7 @@ fn a_locked_length_is_released_when_going_back() {
     );
     let free = cursor(&h);
     assert!(
-        !cad_core::geom::tolerance::eq_len(free.dist(base), 100.0),
+        !eq_len(free.dist(base), 100.0),
         "長さ 100 に固定されていない: {free:?}"
     );
 }
@@ -310,6 +311,114 @@ fn trim_can_cut_again_after_going_back() {
     assert_eq!(lines(&h), after, "同じ所をまた切れる");
 }
 
+/// COPY: 写しを 1 つずつ戻し、続けて写せる。先に選んであれば、基点待ちの次は選択待ちではなく終わり。
+#[test]
+fn copy_takes_back_one_copy_at_a_time() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    add_line(&mut h, Point2::new(100.0, 100.0), Point2::new(130.0, 100.0));
+    press_with(&mut h, egui::Key::A, CTRL);
+    start(&mut h, "CO");
+    let base = click_point(&mut h, P1);
+    click_point(&mut h, P2);
+    click_point(&mut h, P3);
+    assert_eq!(count(&h), 3, "前提: 2 つ写した");
+    ctrl_z(&mut h);
+    assert_eq!(count(&h), 2, "最後の写しだけ消える");
+    assert_point(last_point(&h), base, "基点はそのまま");
+    // 固定した長さも外れる（基点が変わらないので、戻したときに外さないと残る）。
+    type_text(&mut h, "100");
+    press(&mut h, egui::Key::Tab);
+    assert_eq!(
+        h.state().session.cmdline.dimension_field(),
+        Field::Angle,
+        "前提: 長さを固定した"
+    );
+    ctrl_z(&mut h);
+    assert_eq!(count(&h), 1);
+    for pos in [P2, P4] {
+        let at = click_point(&mut h, pos);
+        assert!(!eq_len(at.dist(base), 100.0), "長さ 100 のまま: {at:?}");
+        let moved = lines(&h).last().expect("写し").a - Point2::new(100.0, 100.0);
+        assert_point(base + moved, at, "指した所へ写る");
+    }
+    assert_eq!(count(&h), 3, "続けて写せる");
+
+    for left in [2, 1] {
+        ctrl_z(&mut h);
+        assert_eq!(count(&h), left);
+    }
+    ctrl_z(&mut h);
+    assert_eq!(h.state().session.last_point(), None, "基点待ち");
+    assert_eq!(command(&h), Some("COPY"));
+    ctrl_z(&mut h);
+    assert_eq!(command(&h), None);
+    assert_eq!(h.state().session.selection.len(), 1, "選択は残る");
+    assert_eq!(count(&h), 1);
+}
+
+/// CIRCLE: 打ったオプションも 1 手。戻った段階の意味（半径）で続けられる。
+#[test]
+fn circle_takes_back_an_option_and_the_center() {
+    let mut h = app();
+    hover(&mut h, P1);
+    start(&mut h, "C");
+    click_point(&mut h, P1);
+    let prompt = |h: &Harness<'_, CadApp>| h.state().session.prompt();
+    let radius = prompt(&h);
+    type_text(&mut h, "D");
+    press(&mut h, egui::Key::Enter);
+    assert_ne!(prompt(&h), radius, "前提: 直径待ち");
+    ctrl_z(&mut h);
+    assert_eq!(prompt(&h), radius);
+    ctrl_z(&mut h);
+    assert_eq!(h.state().session.last_point(), None, "中心待ち");
+
+    let center = click_point(&mut h, P4);
+    type_text(&mut h, "30");
+    press(&mut h, egui::Key::Enter);
+    let drawn: Vec<Geometry> = h
+        .state()
+        .doc
+        .entities()
+        .iter()
+        .map(|(_, e)| e.geom.clone())
+        .collect();
+    assert_eq!(
+        drawn,
+        vec![Geometry::Circle(Circle::new(center, 30.0))],
+        "30 は直径ではなく半径"
+    );
+}
+
+/// FILLET: 丸めた角が戻り、2 本目を指し直せる。
+#[test]
+fn fillet_can_pick_the_second_line_again() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add_line(&mut h, Point2::new(100.0, 100.0), Point2::new(200.0, 100.0));
+    add_line(&mut h, Point2::new(100.0, 100.0), Point2::new(100.0, 180.0));
+    let before = lines(&h);
+    start(&mut h, "F");
+    for text in ["R", "10"] {
+        type_text(&mut h, text);
+        press(&mut h, egui::Key::Enter);
+    }
+    let pick = |h: &mut Harness<'_, CadApp>, x: f64, y: f64| {
+        let pos = h.state().viewport.model_to_screen(Point2::new(x, y));
+        click(h, pos);
+    };
+    pick(&mut h, 180.0, 100.0);
+    pick(&mut h, 100.0, 160.0);
+    assert_eq!(count(&h), 3, "前提: 円弧が入った");
+    ctrl_z(&mut h);
+    assert_eq!(lines(&h), before, "角が戻る");
+    assert_eq!(count(&h), 2);
+    assert_eq!(command(&h), Some("FILLET"));
+    pick(&mut h, 100.0, 160.0);
+    assert_eq!(count(&h), 3, "2 本目だけで丸められる");
+}
+
 /// 名前や式を打つ段階でも Ctrl+Z は効く（`U` は打った文字として扱われる）。
 /// 打ちかけの文字があるときは、その文字の取り消し。
 #[test]
@@ -379,6 +488,53 @@ fn a_panel_change_in_the_middle_blocks_going_back() {
         assert_eq!(lines(&h).len(), 1, "動的入力 {on}");
         assert_point(last_point(&h), second, "動的入力");
     }
+}
+
+// ---- コンポーネントの編集 ---------------------------------------------------------------
+
+/// 編集中の Ctrl+Z と Delete は、中の図形に効く。押し続けても編集の始まりで止まり、
+/// 押し直すまで、編集の前の図面までは戻さない。
+#[test]
+fn keys_work_inside_a_component_edit() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add_line(&mut h, Point2::new(100.0, 100.0), Point2::new(200.0, 100.0));
+    add_line(&mut h, Point2::new(100.0, 140.0), Point2::new(200.0, 140.0));
+    press_with(&mut h, egui::Key::A, CTRL);
+    for text in ["B", "100,100", "BOX"] {
+        type_text(&mut h, text);
+        press(&mut h, egui::Key::Enter);
+    }
+    assert_eq!(count(&h), 1, "前提: インスタンス 1 つ");
+    let click_at = |h: &mut Harness<'_, CadApp>, x: f64, y: f64| {
+        let pos = h.state().viewport.model_to_screen(Point2::new(x, y));
+        click(h, pos);
+    };
+    let editing = |h: &Harness<'_, CadApp>| h.state().session.editing().is_some();
+    start(&mut h, "BE");
+    click_at(&mut h, 130.0, 140.0);
+    assert!(editing(&h), "前提");
+    assert_eq!(count(&h), 2, "前提: 中身が図面に出る");
+
+    for text in ["L", "100,170", "200,170"] {
+        type_text(&mut h, text);
+        press(&mut h, egui::Key::Enter);
+    }
+    press(&mut h, egui::Key::Enter);
+    click_at(&mut h, 130.0, 170.0);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(count(&h), 2, "描いた線を Delete で消した");
+    ctrl_z(&mut h);
+    assert_eq!(count(&h), 3, "Ctrl+Z で戻る");
+    assert!(editing(&h), "編集は続く");
+
+    hold(&mut h, egui::Key::Z, CTRL, 10);
+    release(&mut h, egui::Key::Z);
+    assert!(!editing(&h), "編集に入る前まで戻る");
+    assert_eq!(count(&h), 1, "インスタンスのところで止まる");
+    press_with(&mut h, egui::Key::Y, CTRL);
+    assert!(editing(&h), "やり直すと編集に戻る");
+    assert_eq!(count(&h), 2);
 }
 
 // ---- グリップ・ボタン・ヒント -----------------------------------------------------------

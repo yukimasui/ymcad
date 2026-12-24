@@ -15,8 +15,8 @@ use super::basic_keys::{ctrl_z, press_with, CTRL};
 use super::grips::{grab_end, selected_line};
 use super::{
     app, app_with_dynamic, app_with_unsaved_modal, click, focus_layer_name_field, frame, hover,
-    input_lines, layer_name_field_value, line_with_first_point, lines, preedit, press, settle,
-    type_text, CadApp, P1, P2, SCREEN,
+    input_lines, key_with, layer_name_field_value, line_with_first_point, lines, preedit, press,
+    settle, type_text, CadApp, P1, P2, SCREEN,
 };
 
 const P3: egui::Pos2 = egui::pos2(650.0, 500.0);
@@ -399,6 +399,17 @@ fn right_click_does_nothing_while_composing_or_in_a_modal() {
         assert!(h.state().session.cmdline.is_composing(), "変換は続く");
         assert!(input_lines(&h).is_empty());
 
+        // 変換が始まったのと同じフレームに離しても出さない（入力欄の文字はまだ空）。
+        let mut h = app_with_dynamic(on);
+        frame(
+            &mut h,
+            [egui::Event::PointerMoved(P1), button(P1, Secondary, true)],
+        );
+        frame(&mut h, [preedit("に"), button(P1, Secondary, false)]);
+        settle(&mut h);
+        assert!(!menu_open(&h), "同じフレーム（動的入力 {on}）");
+        assert!(h.state().session.cmdline.is_composing());
+
         let (mut h, _dir) = app_with_unsaved_modal(on, "context_menu");
         let log = history(&h);
         right_click(&mut h, P1);
@@ -406,6 +417,37 @@ fn right_click_does_nothing_while_composing_or_in_a_modal() {
         assert_eq!(command(&h), Some("LINE"), "確定しない（動的入力 {on}）");
         assert_eq!(history(&h), log);
         assert!(h.state().files.is_confirming(), "モーダルはそのまま");
+    }
+}
+
+/// 右ボタンを押している間にモーダルが出たら、離しても何もしない（egui は、離したときのクリックを
+/// 押した側の作図領域へ届ける）。
+#[test]
+fn a_modal_opened_during_the_press_cancels_the_right_click() {
+    for on in [false, true] {
+        for drawing_a_line in [false, true] {
+            let what = format!("動的入力 {on}、LINE の途中 {drawing_a_line}");
+            let mut h = app_with_dynamic(on);
+            hover(&mut h, P1);
+            add_lines(&mut h, 1);
+            if drawing_a_line {
+                type_text(&mut h, "L");
+                press(&mut h, egui::Key::Enter);
+                click(&mut h, P1);
+            }
+            let running = command(&h);
+            hover(&mut h, P2);
+            frame(&mut h, [button(P2, Secondary, true)]);
+            frame(&mut h, key_with(egui::Key::N, CTRL));
+            assert!(h.state().files.is_confirming(), "前提: {what}");
+            let log = history(&h);
+            frame(&mut h, [button(P2, Secondary, false)]);
+            assert!(!menu_open(&h), "{what}");
+            settle(&mut h);
+            assert_eq!(command(&h), running, "確定しない: {what}");
+            assert_eq!(history(&h), log, "{what}");
+            assert!(h.state().files.is_confirming(), "{what}");
+        }
     }
 }
 

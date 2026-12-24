@@ -831,7 +831,8 @@ impl CadApp {
     /// 確定するもの = 実行中のコマンド（選択待ち・グリップを掴んでいる間を含む）か、入力欄の
     /// 打ちかけの文字。
     fn handle_right_click(&mut self, pos: egui::Pos2, pick_tolerance: f64) {
-        // 変換中は確定もメニューも出さない（ADR-0002）。モーダルが出ている間は図面に触らない。
+        // 変換中は確定もメニューも出さない（ADR-0002）。モーダルは作図領域を覆うが、押している間に
+        // 出ると、離したときのクリックは押した側（作図領域）に届くので、ここでも見る。
         if self.session.cmdline.is_composing() || self.files.is_modal() {
             return;
         }

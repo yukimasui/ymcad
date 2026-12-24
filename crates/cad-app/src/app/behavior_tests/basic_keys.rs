@@ -307,23 +307,24 @@ fn a_key_held_to_clear_the_input_never_reaches_the_drawing() {
     }
 }
 
-/// 打ちかけの文字を Ctrl+Z で消すと空になるだけで、前に確定した文字（`0,0` や `L`）は出てこない。
+/// 打ちかけの文字を Ctrl+Z で消すと空になるだけで、前に確定した文字（`50,0`）は出てこない。
 /// 次の Ctrl+Z は図面のもの（ここではコマンドの 1 手）。
+///
+/// `TextEdit` が取り消しの区切りを作るのは、同じ文字のまま 1 秒たったとき（1 フレーム = 0.25 秒）。
+/// 確定してすぐ次を打つと空の欄は区切りにならず、1 つ前の区切りは確定した文字になる。
 #[test]
 fn ctrl_z_in_the_input_does_not_bring_back_submitted_text() {
     for on in [false, true] {
         let mut h = app_with_dynamic(on);
         hover(&mut h, P1);
-        // 1 秒より長く止まると、`TextEdit` は取り消しの区切りを作る（1 フレーム = 0.25 秒）。
-        let wait = |h: &mut Harness<'_, CadApp>| h.run_steps(8);
         for text in ["L", "0,0", "50,0"] {
             type_text(&mut h, text);
-            wait(&mut h);
-            press(&mut h, egui::Key::Enter);
-            wait(&mut h);
+            h.run_steps(8);
+            frame(&mut h, key(egui::Key::Enter));
         }
+        frame(&mut h, [egui::Event::Text("7".to_owned())]);
         assert_eq!(count(&h), 1, "前提: 線が 1 本");
-        type_text(&mut h, "7");
+        assert_eq!(h.state().session.cmdline.input(), "7", "前提");
         ctrl_z(&mut h);
         assert_eq!(h.state().session.cmdline.input(), "", "動的入力 {on}");
         assert_eq!(count(&h), 1, "まだ図面には触らない");

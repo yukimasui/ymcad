@@ -294,8 +294,8 @@ impl ContextMenu {
 
 /// 1 行を描き、押されたら真。
 ///
-/// フォーカスを取らない `Sense::CLICK` にする。取ると、閉じた後の最初のキーがコマンドラインに
-/// 届かない（リボンのボタンと同じ。ADR-0035）。
+/// `Sense::click()` は `FOCUSABLE` を含むので、`Sense::CLICK` にする。キーボードのフォーカスは
+/// いつもコマンドラインに置いておく（リボンのボタンと同じ。ADR-0037）。
 fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
     let mut button = egui::Button::new(&row.label)
         .sense(egui::Sense::CLICK)
