@@ -114,8 +114,10 @@ impl Polyline {
             .segments()
             .map(|s| Line::new(s.start(), s.end()))
             .collect();
-        let too_large = |side: &Line| gt_len(2.0 * radius, side.length());
-        if !radius.is_finite() || radius < 0.0 || sides.iter().any(too_large) {
+        // 半径が有限でも、直径は無限大になりうる。`gt_len` は無限大とは何でも等しいとみなすので、先に断る。
+        let diameter = 2.0 * radius;
+        let too_large = |side: &Line| gt_len(diameter, side.length());
+        if !diameter.is_finite() || diameter < 0.0 || sides.iter().any(too_large) {
             return None;
         }
 
@@ -124,7 +126,7 @@ impl Polyline {
             let along = side.dir()?;
             let after = sides[(i + 1) % sides.len()].dir()?;
             // 辺は両端が半径ぶん短くなり、残った終わりから次の角の円弧が始まる。
-            if gt_len(side.length(), 2.0 * radius) {
+            if gt_len(side.length(), diameter) {
                 vertices.push(PolyVertex::from(side.a + along * radius));
             }
             let turn = QUARTER.copysign(along.cross(after));
@@ -492,7 +494,7 @@ mod tests {
     #[test]
     fn rounded_rectangle_refuses_a_radius_that_does_not_fit() {
         let (a, b) = (Point2::new(0.0, 0.0), Point2::new(10.0, 4.0));
-        for r in [2.001, 100.0, -1.0, f64::NAN, f64::INFINITY] {
+        for r in [2.001, 100.0, 9e307, f64::MAX, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(Polyline::rounded_rectangle(a, b, r), None, "半径 {r}");
         }
         let flat = Point2::new(10.0, 0.0);
