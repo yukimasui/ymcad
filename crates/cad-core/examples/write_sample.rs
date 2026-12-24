@@ -6,7 +6,7 @@
 //!
 //! ```sh
 //! cargo run -p cad-core --example write_sample -- out.ymc
-//! python3 tools/validate_ymc.py out.ymc --expect line=1,circle=1,arc=1,xline=1,polyline=1
+//! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1
 //! ```
 //!
 //! 拡張子が `.dxf` なら DXF R12 として書き出す。

@@ -19,7 +19,8 @@ JSON-RPC を話し、保存されたファイルを validate_ymc.py に通す。
    PNG はシグネチャ・IHDR の幅と高さ・CRC・IDAT の展開後の大きさ）
 6. root の外・.. を含むパス・上書きの確認・開いた .dxf への path なしの保存が isError になること
 7. 新規図面に、レイヤを作り、図形を描き、変え、動かし・回し・拡大し・鏡に映し（複製も）、
-   レイヤを移し、消し、undo / redo し、レイヤを変え・消して edited.ymc へ保存（段階 1b）
+   レイヤを移し、消し、undo / redo し、レイヤを変え・消して edited.ymc へ保存（段階 1b）。
+   ポリラインの円弧の区間（bulge）が、描く・変える・鏡に映すのどれでも落ちないことも見る
 8. 新規図面で、図形からコンポーネントを定義 → パラメータ → 束縛 → 上書き付きの配置 →
    上書きの変更 → undo / redo（置いたインスタンスの ID が変わらないこと）→ components.ymc へ保存（段階 1d）
 9. stdin を閉じ、正常終了すること。stdout にプロトコル以外が出ていないこと
@@ -39,6 +40,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 import struct
 import subprocess
 import sys
@@ -50,10 +52,13 @@ HERE = Path(__file__).resolve().parent
 VALIDATE_YMC = HERE / "validate_ymc.py"
 
 # write_sample の中身（CI の validate_ymc.py --expect と同じ）。
-SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,instance=3,circle=2"
+SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=3,circle=2"
+
+# write_sample の円弧の区間つきのポリラインのふくらみ（中心角の 1/4 の tan）。頂点の順。
+SAMPLE_BULGES = [0, 1, -0.25, 1 / 3]
 
 # 段階 1b の通しで描いた図面の中身（edit_session の手順から数えた値）。
-EDITED_EXPECT = "line=5,circle=1,arc=2,xline=0,polyline=2,instance=0"
+EDITED_EXPECT = "line=5,circle=1,arc=2,xline=0,polyline=2,polyline_arcs=2,instance=0"
 
 # 段階 1d の通しで作った図面の中身。validate_ymc.py は定義の中の図形も数えるので、
 # 図面のインスタンス 2 つ + 定義「窓」の中身（線分 1・円 1）。
@@ -205,6 +210,44 @@ def count(c: Client) -> int:
     return c.ok("drawing_info", {})["entity_count"]
 
 
+def bulges(geometry: dict) -> list[float]:
+    """ポリラインの頂点のふくらみ。書いていなければ 0（直線）。"""
+    return [v.get("bulge", 0) for v in geometry["vertices"]]
+
+
+def close_list(got: list[float], want: list[float]) -> bool:
+    return len(got) == len(want) and all(math.isclose(g, w, abs_tol=1e-9) for g, w in zip(got, want))
+
+
+def arc_edit_session(c: Client) -> None:
+    """ポリラインの円弧の区間を、描く・読む・変える・鏡に映す。図形は 2 つ増える。"""
+    # 両端が半円の長円（長さ 30 + 半径 5 × 2、幅 10）。3 通りの書き方を混ぜる（tan(45°) = 1 が半円）。
+    drawn = c.ok("add_entities", {"layer": "WALL", "entities": [
+        {"type": "polyline", "closed": True,
+         "vertices": [[0, 0], {"x": 30, "y": 0, "bulge": 1}, [30, 10], [0, 10, "tan(45)"]]},
+    ]})
+    slot = drawn["ids"][0]
+    get = lambda i: c.ok("get_entities", {"ids": [i]})["entities"][0]
+    box = lambda e: [e["bbox"][k][a] for k in ("min", "max") for a in ("x", "y")]
+    got = get(slot)
+    check(close_list(bulges(got["geometry"]), [0, 1, 0, 1]), f"bulge: {got}")
+    check("bulge" not in got["geometry"]["vertices"][0], f"直線の区間に bulge が付いている: {got}")
+    check(close_list(box(got), [-5, 0, 35, 10]), f"境界ボックスが弧を含んでいない: {got}")
+
+    # 頂点だけを書けば、弧は残る。
+    c.ok("modify_entities", {"changes": [{"id": slot, "set": {"vertices": [[0, 0], [40, 0], [40, 10], [0, 10]]}}]})
+    got = get(slot)
+    check(close_list(bulges(got["geometry"]), [0, 1, 0, 1]), f"頂点だけの変更で弧が消えた: {got}")
+    check(close_list(box(got), [-5, 0, 45, 10]), f"頂点を動かした後の境界ボックス: {got}")
+    # 鏡に映すと回る向きが逆になる（中身は同じ長円なので、範囲は映した位置の同じ大きさ）。
+    mirrored = c.ok("mirror_entities", {"ids": [slot], "axis_a": [0, -10], "axis_b": [1, -10], "keep_original": True})
+    got = get(mirrored["created"][0])
+    check(close_list(bulges(got["geometry"]), [0, -1, 0, -1]), f"鏡像のふくらみ: {got}")
+    check(close_list(box(got), [-5, -30, 45, -20]), f"鏡像の境界ボックス: {got}")
+    # 開いたポリラインの最後の頂点のふくらみは使い道が無いので、黙って捨てずに断る。
+    c.fails("add_entities", {"entities": [{"type": "polyline", "vertices": [[0, 0], [1, 0, 1]]}]}, "closed")
+
+
 def edit_session(c: Client) -> None:
     """段階 1b: 新規図面に描いて変え、edited.ymc へ保存する。
 
@@ -278,15 +321,17 @@ def edit_session(c: Client) -> None:
     c.ok("delete_entities", {"ids": [xline]})
     c.fails("get_entities", {"ids": [xline]}, "ありません")
     check(count(c) == 7, "変形の後の図形の数")
+    arc_edit_session(c)
+    check(count(c) == 9, "円弧の区間つきのポリラインを描いた後の図形の数")
 
     # --- undo / redo: 1 回の呼び出しが undo 1 回ぶん -----------------------------
     three = [{"type": "line", "start": [0, y], "end": [5, y]} for y in (100, 110, 120)]
     c.ok("add_entities", {"entities": three})
-    check(count(c) == 10, "3 本描けていない")
+    check(count(c) == 12, "3 本描けていない")
     undone = c.ok("undo", {})
-    check(undone["undone"] == ["ADD"] and count(c) == 7, f"undo 1 回で 3 本とも消えない: {undone}")
+    check(undone["undone"] == ["ADD"] and count(c) == 9, f"undo 1 回で 3 本とも消えない: {undone}")
     c.ok("redo", {})
-    check(count(c) == 10, "redo で戻らない")
+    check(count(c) == 12, "redo で戻らない")
 
     # --- レイヤの変更と削除 -------------------------------------------------------
     renamed = c.ok("update_layer", {"name": "WALL", "rename_to": "外壁", "color": 3, "make_current": True})["layer"]
@@ -301,11 +346,11 @@ def edit_session(c: Client) -> None:
     layers = {l["name"]: l for l in c.ok("list_layers", {})["layers"]}
     check(set(layers) == {"0", "外壁", "LOCKED"}, f"レイヤの一覧: {sorted(layers)}")
     # 3 本の線分は layer を省いたので、そのときの現在レイヤ 0 に置かれている。
-    check(layers["外壁"]["entity_count"] == 6 and layers["0"]["entity_count"] == 4, f"レイヤごとの数: {layers}")
-    check(count(c) == 10, "最後の図形の数")
+    check(layers["外壁"]["entity_count"] == 8 and layers["0"]["entity_count"] == 4, f"レイヤごとの数: {layers}")
+    check(count(c) == 12, "最後の図形の数")
 
     saved = c.ok("save_drawing", {"path": "edited.ymc"})
-    check(saved["entity_count"] == 10 and saved["format"] == "ymc", f"保存: {saved}")
+    check(saved["entity_count"] == 12 and saved["format"] == "ymc", f"保存: {saved}")
 
 
 def components_session(c: Client) -> None:
@@ -426,6 +471,53 @@ def svg_elements(svg: str) -> dict[str, list[ET.Element]]:
     return out
 
 
+def arc_center(p: tuple, q: tuple, r: float, large: bool, sweep: bool) -> tuple[float, float]:
+    """SVG の `A` の中心（仕様の付録「端点から中心を求める式」。回転なし・rx = ry）。"""
+    hx, hy = (p[0] - q[0]) / 2, (p[1] - q[1]) / 2
+    h2 = hx * hx + hy * hy
+    k = math.sqrt(max(r * r - h2, 0) / h2) * (-1 if large == sweep else 1)
+    return (p[0] + q[0]) / 2 + k * hy, (p[1] + q[1]) / 2 - k * hx
+
+
+def check_polyline_path(d: str, geometry: dict, to_px, ppu: float) -> None:
+    """円弧の区間つきのポリラインの `d` を、get_entities の頂点とふくらみから求めた形と比べる。
+
+    ふくらみ b・弦長 c の円弧は、半径 c(1 + b²) / 4|b|、中心は弦の中点から進行方向の左へ
+    c(1 − b²) / 4b。正は反時計回りで、画像（Y が下向き）でも反時計回りに見えるので sweep-flag は 0。
+    """
+    vertices = geometry["vertices"]
+    steps = [(op, [float(n) for n in args.split()]) for op, args in re.findall(r"([MLAZ])([^MLAZ]*)", d)]
+    check(steps[0][0] == "M" and steps[-1][0] == "Z", f"閉じた 1 本の path でない: {d}")
+    near = lambda p, q, tol=0.01: math.dist(p, q) < tol
+    pen = tuple(steps[0][1])
+    check(near(pen, to_px(vertices[0])), f"始点: {d}")
+    rest = steps[1:-1]
+    for i, v in enumerate(vertices):
+        w = vertices[(i + 1) % len(vertices)]
+        b, end = v.get("bulge", 0), to_px(w)
+        if b == 0:
+            op, args = rest.pop(0)
+            check(op == "L" and near(args, end), f"{i} 番目の直線の区間: {op} {args}（{d}）")
+            pen = tuple(args)
+            continue
+        dx, dy = w["x"] - v["x"], w["y"] - v["y"]
+        chord, left = math.hypot(dx, dy), (1 - b * b) / (4 * b)
+        radius = chord * (1 + b * b) / (4 * abs(b)) * ppu
+        center = to_px({"x": (v["x"] + w["x"]) / 2 - dy * left, "y": (v["y"] + w["y"]) / 2 + dx * left})
+        turned = 0.0
+        while not near(pen, end):
+            check(bool(rest), f"{i} 番目の円弧の区間が終点に届かない: {d}")
+            op, args = rest.pop(0)
+            check(op == "A" and args[0] == args[1] and abs(args[0] - radius) < 0.01, f"半径 {radius} の A でない: {op} {args}")
+            large, sweep, to = args[3] == 1, args[4] == 1, (args[5], args[6])
+            check(sweep == (b < 0), f"sweep-flag の向き（ふくらみ {b}）: {d}")
+            check(near(arc_center(pen, to, args[0], large, sweep), center, 0.1), f"円弧の中心が違う（ふくらみ {b}）: {d}")
+            turned += 2 * math.asin(min(math.dist(pen, to) / 2 / radius, 1)) if not large else math.nan
+            pen = to
+        check(math.isclose(turned, 4 * math.atan(abs(b)), abs_tol=1e-3), f"回った角度 {turned}（ふくらみ {b}）: {d}")
+    check(not rest, f"余分な命令: {rest}")
+
+
 def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     """render の通し検査。Python 側で独立に座標を求めて SVG と比べる。"""
     ppu_of = lambda r: r["width"] / (r["view"]["max"]["x"] - r["view"]["min"]["x"])
@@ -454,7 +546,7 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     check(math.isclose(ppu_of(sc), ppu) and math.isclose(480 / (view["max"]["y"] - view["min"]["y"]), ppu),
           f"pixels_per_unit が view と合わない: {sc}")
 
-    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 6 つ（作図線は非表示レイヤ）---
+    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 7 つ（作図線は非表示レイヤ）---
     r = c.call("render", {"format": "svg", "width": 640, "height": 480})
     check(r.get("isError") is False, f"render(svg) が失敗: {r}")
     svg_res = r["structuredContent"]
@@ -463,15 +555,15 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     el = svg_elements(svg)
     root = el["svg"][0]
     check((root.get("width"), root.get("height"), root.get("viewBox")) == ("640", "480", "0 0 640 480"), "svg の大きさ")
-    check(svg_res["entities_drawn"] == 6 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
-    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 1・インスタンス 2（中身は線 1 と円 1）。
-    # 展開すると 線分 3・円 3・path 2（円弧とポリライン）になる。作図線は非表示のレイヤなので描かない。
+    check(svg_res["entities_drawn"] == 7 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
+    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 2（中身は線 1 と円 1）。
+    # 展開すると 線分 3・円 3・path 3（円弧とポリライン）になる。作図線は非表示のレイヤなので描かない。
     check(len(el.get("line", [])) == 3, f"線分の要素数: {len(el.get('line', []))}（非表示レイヤの作図線を描いていないか）")
     check(len(el.get("circle", [])) == 3, f"円の要素数: {len(el.get('circle', []))}")
     paths = el.get("path", [])
-    check(len(paths) == 2, f"path の要素数: {len(paths)}")
-    check(sum("A" in p.get("d", "") for p in paths) == 1, "円弧の A コマンドが 1 つでない")
-    check(sum(p.get("d", "").endswith("Z") for p in paths) == 1, "閉じたポリラインの Z が 1 つでない")
+    check(len(paths) == 3, f"path の要素数: {len(paths)}")
+    check(sum("A" in p.get("d", "") for p in paths) == 2, "A コマンドのある path（円弧と、円弧の区間つきのポリライン）が 2 つでない")
+    check(sum(p.get("d", "").endswith("Z") for p in paths) == 2, "閉じたポリラインの Z が 2 つでない")
     check(len(el["rect"]) == 1 and el["rect"][0].get("fill") == "#0a0a0a", "背景の rect")
     check(all(e.get("data-id", "").startswith(f"{info['drawing']}e") for tag in ("line", "circle", "path") for e in el.get(tag, [])),
           "data-id が図形 ID でない")
@@ -494,8 +586,8 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
         got = float(mine[0].get(key))
         check(abs(got - want) < 0.01, f"線分の {key}: SVG {got} != 独立に求めた {want}")
     # 円弧: 0.25 → 2.75 ラジアンの円弧の始点・終点が path の M と A の終点に一致する。
-    arc_ent = next(e for e in entities if e["geometry"]["type"] == "arc")["geometry"]
-    arc_path = next(p for p in paths if "A" in p.get("d", ""))
+    arc_id, arc_ent = next((e["id"], e["geometry"]) for e in entities if e["geometry"]["type"] == "arc")
+    arc_path = next(p for p in paths if p.get("data-id") == arc_id)
     cx, cy, rad = arc_ent["center"]["x"], arc_ent["center"]["y"], arc_ent["radius"]
     pt = lambda deg: (
         (cx + rad * math.cos(math.radians(deg)) - svg_res["view"]["min"]["x"]) * ppu,
@@ -511,6 +603,14 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     check(abs(float(rx) - rad * ppu) < 0.01 and rx == ry, f"円弧の半径: {d}")
     # 14° → 158°（144°）なので large-arc は 0。モデルの反時計回りは画像でも反時計回り = sweep-flag 0。
     check((large, sweep) == ("0", "0"), f"円弧の large-arc / sweep フラグ: {d}")
+    # 円弧の区間つきのポリライン: 頂点とふくらみから求めた弧と一致する。
+    bent = next(e for e in entities if e["geometry"]["type"] == "polyline" and any(bulges(e["geometry"])))
+    bent_path = next(p for p in paths if p.get("data-id") == bent["id"])
+    to_px = lambda p: (
+        (p["x"] - svg_res["view"]["min"]["x"]) * ppu,
+        (svg_res["view"]["max"]["y"] - p["y"]) * ppu,
+    )
+    check_polyline_path(bent_path.get("d"), bent["geometry"], to_px, ppu)
 
     # --- 範囲の指定・背景・両方 ---
     zoom = c.call("render", {
@@ -537,6 +637,17 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     c.fails("render", {"format": "jpeg"}, "png / svg / both")
     c.fails("render", {"region": {"min": [0, 0], "max": [0, 5]}}, "0 より大きく")
     c.fails("render", {"bogus": 1}, "bogus")
+
+
+def check_sample_bulges(c: "Client") -> None:
+    """write_sample のポリラインのふくらみが、開いた図面から（DXF からも）読めること。"""
+    listed = c.ok("list_entities", {"limit": 1000, "type": "polyline"})["entities"]
+    got = c.ok("get_entities", {"ids": [e["id"] for e in listed]})["entities"]
+    found = sorted((bulges(e["geometry"]) for e in got), key=len)
+    check(
+        len(found) == 2 and found[0] == [0, 0, 0] and close_list(found[1], SAMPLE_BULGES),
+        f"write_sample のポリラインのふくらみ: {found}",
+    )
 
 
 def info_after_open(c: "Client") -> dict:
@@ -575,6 +686,7 @@ def run(binary: Path, root: Path) -> list[Path]:
     # --- DXF を開いてネイティブで保存 -------------------------------------
     info = c.ok("open_drawing", {"path": "sample.dxf"})
     check(info["format"] == "dxf" and info["entity_count"] > 0, f"DXF を開けない: {info}")
+    check_sample_bulges(c)
     # 開いた .dxf へ path なしで保存しない（設計原則 9: DXF は交換用・非可逆）。
     c.fails("save_drawing", {}, ".ymc")
     # 図面名は d<起動の印（16 進）>-<通し番号>。起動の印はプロセスごとに違う。
@@ -595,6 +707,7 @@ def run(binary: Path, root: Path) -> list[Path]:
     ids = [e["id"] for e in listing["entities"]]
     check(all(i.startswith(f"{drawing}e") for i in ids), f"ID に図面の名前が入っていない: {ids}")
     got = c.ok("get_entities", {"ids": ids})
+    check_sample_bulges(c)
     types = sorted(e["geometry"]["type"] for e in got["entities"])
     # 図面に直接置かれた図形だけ（定義の中の図形は数えない。validate_ymc.py の --expect とは違う）。
     check(
