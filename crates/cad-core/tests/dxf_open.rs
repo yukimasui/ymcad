@@ -1,11 +1,11 @@
-//! 実物の DXF にある揺れ（文字コード・バイナリ形式）を読む（Issue #110、ADR-0070）。
+//! 実物の DXF にある揺れ（文字コード・バイナリ形式・乱れた並び・途中切れ）を読む（Issue #110、ADR-0070）。
 //!
 //! 1 つの見本（[`SAMPLE`]）を、書き方だけ変えたファイルにして読み、**同じ図面になる**ことを確かめる。
 //! 比べるのは `.ymc` のバイト列なので、レイヤ・コンポーネント・図形のどこが違っても落ちる。
 
 use cad_core::dxf::read::{read_from_bytes, read_from_file, read_from_str, ReadReport};
 use cad_core::native::write::write_to_bytes;
-use cad_core::Document;
+use cad_core::{CadError, Document};
 
 /// 見本。1 行に「グループコード 値」を 1 組ずつ書く。図面の図形は 7 つ（`TEXT` は読まない）。
 const SAMPLE: &str = "\
@@ -304,4 +304,232 @@ fn binary_file_is_the_same_drawing_as_text() {
         assert_eq!(report.warnings, expected.warnings);
         assert_eq!(contents(&report.document), contents(&expected.document));
     }
+}
+
+// ---- 乱れた並び -----------------------------------------------------------------
+
+/// 意味が 1 通りに決まる乱れ。どれも乱れの無いファイルと同じ図面になり、警告も増えない。
+#[test]
+fn harmless_disorder_is_read_as_if_it_were_clean() {
+    let clean = utf8();
+    let lf = clean.replace("\r\n", "\n");
+    let cases = [
+        ("EOF の後ろに Ctrl-Z", format!("{clean}\u{1a}")),
+        ("EOF の後ろに空行と 0", format!("{clean}\r\n\r\n  0\r\n")),
+        (
+            "EOF の後ろに文章",
+            format!("{clean}-- \r\nsent from my phone\r\n"),
+        ),
+        ("最後の改行が無い", clean.trim_end().to_owned()),
+        ("改行が \\n", lf.clone()),
+        ("改行が \\r", lf.replace('\n', "\r")),
+        ("改行が \\r\\r\\n", lf.replace('\n', "\r\r\n")),
+        ("値の前後に空白", lf.replace('\n', " \t\n  ")),
+        ("ENDSEC が無い", clean.replace("  0\r\nENDSEC\r\n", "")),
+        ("ENDTAB が無い", clean.replace("  0\r\nENDTAB\r\n", "")),
+        (
+            "ENDBLK が無い",
+            clean.replace("  0\r\nENDBLK\r\n  8\r\n0\r\n", ""),
+        ),
+        (
+            "SEQEND が無い",
+            clean.replace("  0\r\nSEQEND\r\n  8\r\n壁\r\n", ""),
+        ),
+        ("小数点がカンマ", clean.replace('.', ",")),
+        (
+            "指数が D",
+            clean.replace("\r\n12.5\r\n", "\r\n1.25D+01\r\n"),
+        ),
+        (
+            "指数が d",
+            clean.replace("\r\n12.5\r\n", "\r\n125.0d-1\r\n"),
+        ),
+    ];
+    let expected = expected();
+    for (what, text) in cases {
+        assert_ne!(text, clean, "{what}: 見本が変わっていない");
+        let (report, _) = open(text.as_bytes());
+        assert_eq!(report.warnings, expected.warnings, "{what}");
+        assert_eq!(
+            contents(&report.document),
+            contents(&expected.document),
+            "{what}"
+        );
+    }
+}
+
+/// 切断面の図形（`SECTION`）を、次のセクションの始まりと取り違えない。後ろの図形が消えてしまう。
+#[test]
+fn a_section_plane_entity_does_not_end_the_section() {
+    let text = utf8().replace(
+        "  0\r\nTEXT\r\n",
+        "  0\r\nSECTION\r\n  5\r\n1F\r\n  2\r\nA-A\r\n  0\r\nTEXT\r\n",
+    );
+    let (report, _) = open(text.as_bytes());
+    assert_eq!(report.document.entities().len(), 7);
+    assert!(report.warnings[0].contains("SECTION"));
+}
+
+/// 行の組がずれているものは直さず、場所を言ってエラーにする。
+#[test]
+fn misaligned_or_foreign_files_are_errors_with_the_line() {
+    let clean = utf8();
+    let html = format!("<!DOCTYPE html>{}\n<html>\n", "x".repeat(1000));
+    let cases = [
+        // 1 行余分・1 行不足。
+        (
+            clean.replacen("ENTITIES\r\n", "ENTITIES\r\n余分\r\n", 1),
+            0,
+            "余分",
+        ),
+        (clean.replacen("AC1009\r\n", "", 1), 0, "$DWGCODEPAGE"),
+        (
+            clean.replacen("AC1009\r\n", "AC1009\r\n\r\n", 1),
+            9,
+            "空の行",
+        ),
+        // DXF ではないもの。長い行は途中まで。
+        (html, 1, "x…"),
+        ("PK\u{3}\u{4}\n\n".to_owned(), 1, "「PK\\u{3}\\u{4}」"),
+        ("PK".to_owned(), 1, "「PK」"),
+    ];
+    for (text, at, needle) in cases {
+        let err = read_from_bytes(text.as_bytes()).unwrap_err();
+        let CadError::Parse { line, message } = &err else {
+            panic!("{err}");
+        };
+        let at = if at > 0 {
+            at
+        } else {
+            1 + text.lines().position(|l| l == needle).unwrap()
+        };
+        assert_eq!(*line, at, "{err}");
+        assert!(message.contains(needle), "{err}");
+        assert!(message.chars().count() < 150, "{err}");
+    }
+}
+
+#[test]
+fn a_value_that_is_not_a_number_is_an_error_with_the_line() {
+    let text = utf8().replacen("\r\n12.5\r\n", "\r\n1,234.5\r\n", 1);
+    let err = read_from_bytes(text.as_bytes()).unwrap_err().to_string();
+    let line = 1 + text.lines().position(|l| l == "1,234.5").unwrap();
+    assert_eq!(
+        err,
+        format!("{line} 行目: グループコード 40 の値を数値として読めません: 「1,234.5」")
+    );
+}
+
+// ---- 途中で切れたファイル -----------------------------------------------------------
+
+/// 図形を 1 つずつ文字にしたもの。
+fn entities(doc: &Document) -> Vec<String> {
+    let layer = |id| &doc.layers().get(id).unwrap().name;
+    doc.entities()
+        .iter()
+        .map(|(_, e)| format!("{} {:?} {:?}", layer(e.layer), e.color, e.geom))
+        .collect()
+}
+
+/// どこで切れても落ちず、読めた図形はどれも切れていないファイルの図形と同じ（値の足りない
+/// 図形を、違う形で見せない）。長く残っているほど、読める図形は減らない。
+#[test]
+fn a_file_cut_anywhere_gives_only_whole_shapes() {
+    let whole = entities(&expected().document);
+    for bytes in [text(SHIFT_JIS), binary(false), binary(true)] {
+        let mut most = 0;
+        for end in 0..bytes.len() {
+            let Ok((report, _)) = read_from_bytes(&bytes[..end]) else {
+                assert_eq!(most, 0, "{end} バイトで切ると開けない");
+                continue;
+            };
+            let read = entities(&report.document);
+            assert_eq!(read, whole[..read.len()], "{end} バイトで切った");
+            assert!(read.len() >= most, "{end} バイトで切ると減る");
+            most = read.len();
+            let cut = report.warnings.iter().any(|w| w.contains("途中で終わって"));
+            let has_eof = bytes[..end].windows(3).any(|w| w == b"EOF");
+            assert_eq!(cut, !has_eof, "{end}: {:?}", report.warnings);
+        }
+        assert_eq!(most, whole.len());
+    }
+}
+
+/// 終わりの印が無いだけなら全部読み、読めた数を警告の先頭で伝える。
+#[test]
+fn a_file_without_eof_opens_with_a_warning() {
+    let text = utf8().replace("  0\r\nEOF\r\n", "");
+    let (report, _) = open(text.as_bytes());
+    assert_eq!(contents(&report.document), contents(&expected().document));
+    assert_eq!(
+        report.warnings[0],
+        "ファイルが途中で終わっています（終わりの印の EOF がありません）。読めた図形は 7 個です"
+    );
+}
+
+/// 図形まで届かずに切れているものは、空の図面を開かずエラーにする。バイナリ形式に行は無いので、
+/// バイトの位置で言う。
+#[test]
+fn a_file_cut_before_any_shape_is_an_error() {
+    let text = utf8();
+    let cut = &text[..text.find("ENTITIES").unwrap() + 10];
+    let err = read_from_bytes(cut.as_bytes()).unwrap_err();
+    assert!(matches!(err, CadError::Parse { .. }), "{err}");
+    assert!(err.to_string().contains("途中で終わっていて"), "{err}");
+
+    let cut = &binary(true)[..400];
+    let err = read_from_bytes(cut).unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("400 バイト目: ファイルが途中で終わっていて"),
+        "{err}"
+    );
+}
+
+// ---- でたらめに壊したファイル --------------------------------------------------------
+
+/// 再現できる疑似乱数（xorshift64）。
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+}
+
+/// でたらめに壊しても、落ちず・固まらずに、開くかエラーになる。
+#[test]
+fn randomly_broken_files_never_panic() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut opened = 0;
+    for original in [
+        text(SHIFT_JIS),
+        utf8().into_bytes(),
+        binary(false),
+        binary(true),
+    ] {
+        for _ in 0..2000 {
+            let mut bytes = original.clone();
+            for _ in 0..=rng.below(4) {
+                let at = rng.below(bytes.len());
+                let end = (at + rng.below(30)).min(bytes.len());
+                match rng.below(4) {
+                    0 => bytes[at] = u8::try_from(rng.below(256)).unwrap(),
+                    1 => bytes[at] = b"0123456789 \r\n.-e"[rng.below(16)],
+                    2 => drop(bytes.drain(at..end)),
+                    _ => {
+                        let piece = bytes[at..end].to_vec();
+                        let to = rng.below(bytes.len());
+                        bytes.splice(to..to, piece);
+                    }
+                }
+            }
+            opened += usize::from(read_from_bytes(&bytes).is_ok());
+        }
+    }
+    // 全部エラーになるような壊し方では、読む所まで届かず試験にならない。
+    assert!(opened > 500, "開けたのは {opened} 本");
 }
