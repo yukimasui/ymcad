@@ -128,6 +128,9 @@ cargo build --release
 cargo run --release
 ```
 
+できる実行ファイルは `target/release/ymcad` です。`ymcad 図面.ymc`（`.dxf` も可）で図面を開いて起動し、
+`ymcad --help` で使い方が出ます。
+
 Wayland で不調な場合は X11 (XWayland) へフォールバックできます。
 
 ```bash
