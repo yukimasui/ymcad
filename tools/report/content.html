@@ -4,12 +4,13 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-10-14 夕方・#109（DXF のブロックが出ない）を修正して develop にマージした</p>
+<p class="stamp">2026-12-24 14 時ごろ・「使い勝手のいい 2D 専用の Linux 用 CAD」に向けて、まとめて改善を進めている</p>
 <ul>
-<li><b>ユキの不具合報告 #109「DXF のブロックが表示されない」を直して develop にマージした</b>（PR #111。コード・操作レビューとも OK、CI 緑）</li>
-<li>原因は、DXF の読み込みが BLOCKS を丸ごと読み飛ばし INSERT を捨てていたこと（ymcad 自身が書いた DXF でもブロックが消えていた）。ブロックはコンポーネントとして読み込む</li>
-<li>ネットで拾った実ファイル 7 本（jscad/sample-files・LibreDWG のテスト用 DXF・サンプルの間取り図）で、ezdxf の描画と形が一致することを確かめた（下の「画面」に間取り図の修正前後）</li>
-<li><b>お願い: Issue を立てたきっかけの、ijcad で表示できた DXF を ymcad で開いてみてほしい</b>（develop を pull してビルド）。古い DXF（AC1018 以前）で「読み込みに失敗しました: 入出力エラー: stream did not contain valid UTF-8」と出たら <a href="https://github.com/yukimasui/ymcad/issues/110">#110</a> の件</li>
+<li>作業は <code>claude/busy-cray-qzisgo</code> ブランチに集めている（<code>develop</code> と <code>main</code> には、まだ何も入れていない）</li>
+<li><b>承認をもらって着手したもの</b>: 文字（#10）・寸法（#9）・OFFSET（#122）・ハッチング（#127）・印刷 / PDF（#128）・自動保存（#124）・ポリラインの円弧の区間（#120）</li>
+<li><b>「DXF がうまく表示されないことがある」の調査</b>: いろいろな DXF を集めて、手本の描画と見比べている。原因の 1 つは、角丸や長円の円弧の情報（ふくらみ）を読み込みで捨てていたこと → #120 で直している</li>
+<li><b>触ってみて見つけた不具合</b>: 履歴が増えたりパネルを開いたりするたびに、描いている図が画面の中でずれる（#121）。円が角ばって見える（#120 で一緒に直す）</li>
+<li>いま並行で動いているもの: #92・#93・#105・#116・#118・#120、文字のフォント作り、DXF の見比べ。できた順に、別の担当がレビューしてから取り込む</li>
 </ul>
 </section>
 
@@ -18,11 +19,9 @@
 <div class="tablewrap"><table>
 <tr><th>何を</th><th>どこを見るか・中身</th></tr>
 <tr><td>「待つのをやめる」ボタン（#98）</td><td>ファイルダイアログを待っている間のモーダルに置いた（OS のダイアログが返ってこないとアプリが終了もできなくなるため、実装者の判断で追加）。要るか・文言</td></tr>
-<tr><td><b>#92 の計画を承認するか</b></td><td><a href="https://github.com/yukimasui/ymcad/issues/92#issuecomment-6145690068">Issue #92 の計画案</a>。作るコマンド（LINE・COPY・TRIM・FILLET・COMPONENT・レイヤ追加…）ほぼすべてで、Redo のたびに ID が変わり後のコマンドの Redo が失敗する（LINE → MOVE → U U → REDO REDO で MOVE が消える）。cad-core の Command の変更。判断 6 つ</td></tr>
-<tr><td>#93 の計画を承認するか</td><td><a href="https://github.com/yukimasui/ymcad/issues/93#issuecomment-6146182570">Issue #93 の計画案</a>。下端で 1 文字目を打つと入力欄が跳ねる（エラーの行でも同じ）。候補を入力欄とは別の Area へ。判断 6 つ</td></tr>
-<tr><td>#105 の計画を承認するか</td><td><a href="https://github.com/yukimasui/ymcad/issues/105#issuecomment-6146183188">Issue #105 の計画案</a>。名前の「ー」が「-」に変わる。COMPONENT では黙って「コンポ-ネント2」という定義ができる。判断 3 つ</td></tr>
 <tr><td>ヒントの細部（#106 の 3・4）</td><td>ヒントの改行の位置、HINT の切り替えを「候補の説明」と「今できること」で分けるか。実機で使ってみた感想しだい</td></tr>
 <tr><td>MCP の推奨 14 項目の見直し</td><td><a href="https://github.com/yukimasui/ymcad/issues/70#issuecomment-6062005870">Issue #70</a>。とくに ADR-0046 決定 9: PNG を作るとき px の値を usvg が f32 で読む（設計原則 1 の f32 の出口が 1 つ増えた）</td></tr>
+<tr><td>今回の分の <code>develop</code> / <code>main</code> への取り込み</td><td>いまは <code>claude/busy-cray-qzisgo</code> に集めている。区切りのよいところで見てもらってから決める</td></tr>
 <tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）と 10/13 の分（#97・#99・#100・#101・#103・#104・#107）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
 </table></div>
 
@@ -46,6 +45,25 @@
 <h2 id="features">機能の状態</h2>
 <div class="tablewrap"><table>
 <tr><th>機能</th><th>Issue</th><th>状態</th><th>PR</th><th>メモ</th></tr>
+<tr><td>基本の操作（Ctrl+Z / Ctrl+Y / Delete・途中で 1 手戻る・右クリック）</td><td><a href="https://github.com/yukimasui/ymcad/issues/116">#116</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note"></td></tr>
+<tr><td>Redo で図形が別物になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/92">#92</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note">LINE → MOVE → 取り消し → やり直し で MOVE が消える</td></tr>
+<tr><td>コンポーネント名の「ー」が「-」になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/105">#105</a></td><td><span class="pill run">直し中</span></td><td></td><td class="note">レビューで 1 件見つかり、直している</td></tr>
+<tr><td>下端で打つと入力欄が跳ねる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note"></td></tr>
+<tr><td>ポリラインに円弧の区間・角丸の矩形・DXF のふくらみ</td><td><a href="https://github.com/yukimasui/ymcad/issues/120">#120</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note">トリム・オフセット・ハッチングの土台</td></tr>
+<tr><td>ファイルまわり（引数で開く・ドロップ・最近使ったファイル・設定を覚える）</td><td><a href="https://github.com/yukimasui/ymcad/issues/118">#118</a></td><td><span class="pill run">作業中</span></td><td></td><td class="note">開いたら全体表示（#113）も</td></tr>
+<tr><td>文字</td><td><a href="https://github.com/yukimasui/ymcad/issues/10">#10</a></td><td><span class="pill run">フォントを作成中</span></td><td></td><td class="note">外部のフォントに頼らず、どこでも同じ形で出る線の文字</td></tr>
+<tr><td>寸法</td><td><a href="https://github.com/yukimasui/ymcad/issues/9">#9</a></td><td><span class="pill wait">文字のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>画面の使い方（図がずれない・右のパネルを 1 列に・レイヤの切り替えをリボンに）</td><td><a href="https://github.com/yukimasui/ymcad/issues/121">#121</a></td><td><span class="pill wait">次</span></td><td></td><td class="note"></td></tr>
+<tr><td>OSNAP（近い点を選ぶ・種類の追加と ON / OFF）</td><td><a href="https://github.com/yukimasui/ymcad/issues/117">#117</a></td><td><span class="pill wait">次</span></td><td></td><td class="note"></td></tr>
+<tr><td>見る・選ぶ（ZOOM 窓・前の表示・同じものを選ぶ）</td><td><a href="https://github.com/yukimasui/ymcad/issues/119">#119</a></td><td><span class="pill wait">次</span></td><td></td><td class="note"></td></tr>
+<tr><td>TRIM / EXTEND / FILLET / CHAMFER を円・円弧・ポリラインへ</td><td><a href="https://github.com/yukimasui/ymcad/issues/123">#123</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note">矩形の角を分解せずに丸められる・なぞってまとめて切れる</td></tr>
+<tr><td>OFFSET</td><td><a href="https://github.com/yukimasui/ymcad/issues/122">#122</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>コピー・貼り付け（別のウィンドウへも）</td><td><a href="https://github.com/yukimasui/ymcad/issues/125">#125</a></td><td><span class="pill wait">#92 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>計測（距離・面積・図形の情報）</td><td><a href="https://github.com/yukimasui/ymcad/issues/126">#126</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>自動保存と、落ちたあとの復帰</td><td><a href="https://github.com/yukimasui/ymcad/issues/124">#124</a></td><td><span class="pill wait">#118 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>ハッチング（DXF の塗りの表示も）</td><td><a href="https://github.com/yukimasui/ymcad/issues/127">#127</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>作図・編集コマンドの追加（円・円弧の作り方、配列、つなぐ・切る ほか）</td><td><a href="https://github.com/yukimasui/ymcad/issues/129">#129</a></td><td><span class="pill wait">順に</span></td><td></td><td class="note"></td></tr>
+<tr><td>印刷・PDF</td><td><a href="https://github.com/yukimasui/ymcad/issues/128">#128</a></td><td><span class="pill wait">文字とハッチングのあと</span></td><td></td><td class="note"></td></tr>
 <tr><td>動的入力（カーソル横の入力・寸法入力）</td><td><a href="https://github.com/yukimasui/ymcad/issues/20">#20</a></td><td><span class="pill done">完了</span></td><td><a href="https://github.com/yukimasui/ymcad/pull/21">#21</a> <a href="https://github.com/yukimasui/ymcad/pull/23">#23</a> <a href="https://github.com/yukimasui/ymcad/pull/25">#25</a> <a href="https://github.com/yukimasui/ymcad/pull/28">#28</a></td><td class="note">段階 C（オプションのクリック選択）は未着手</td></tr>
 <tr><td>リボン（タブ・SVG アイコン 44px）</td><td><a href="https://github.com/yukimasui/ymcad/issues/26">#26</a> <a href="https://github.com/yukimasui/ymcad/issues/46">#46</a></td><td><span class="pill done">完了</span></td><td><a href="https://github.com/yukimasui/ymcad/pull/32">#32</a> <a href="https://github.com/yukimasui/ymcad/pull/40">#40</a> <a href="https://github.com/yukimasui/ymcad/pull/50">#50</a></td><td class="note">1280px ではホームの右端 2 つが「›」の先（受け入れ済み）</td></tr>
 <tr><td>直交 F8・極トラッキング F10</td><td><a href="https://github.com/yukimasui/ymcad/issues/29">#29</a></td><td><span class="pill done">完了</span></td><td><a href="https://github.com/yukimasui/ymcad/pull/35">#35</a></td><td class="note"></td></tr>
@@ -123,16 +141,10 @@
 <tr><th>Issue</th><th>種類</th><th>内容</th><th>必要なこと</th></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/110">#110</a></td><td><span class="pill bug">不具合</span></td><td>UTF-8 でない古い DXF（$DWGCODEPAGE が ANSI_1252 / シフト JIS など）が開けない</td><td class="note">#109 から切り出した。方針（cad-core の依存ゼロとシフト JIS の変換表）を決めて計画を立てる</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/112">#112</a></td><td><span class="pill idea">候補</span></td><td>コンポーネントパネルの定義一覧: 配置数を出し、置かれたものを先に・匿名ブロックは末尾へ</td><td class="note">#111 の操作レビューから。実機の感想しだい</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/issues/113">#113</a></td><td><span class="pill idea">候補</span></td><td>図面を開いたとき図面の範囲に合わせて表示する（今は起動直後だけ）</td><td class="note">#111 の操作レビューから</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/114">#114</a></td><td><span class="pill core">cad-core</span></td><td>相似な入れ子のインスタンスの解決に総数の上限が無い（小さな悪意あるファイルでメモリが尽きうる）</td><td class="note">#111 のコードレビューから</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/issues/92">#92</a></td><td><span class="pill bug">不具合</span></td><td>作るコマンドが Redo のたびに新しい ID を振り、後のコマンドの Redo が失敗する（作業が消える）。アプリでも起きる</td><td class="note"><b>計画を Issue に書いた。承認待ち</b>（cad-core の変更）</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/issues/105">#105</a></td><td><span class="pill bug">不具合</span></td><td>INSERT / BIND / COMPONENT / REDEFINE / GROUP で名前の「ー」が「-」に変わる</td><td class="note"><b>計画を Issue に書いた。承認待ち</b></td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/106">#106</a></td><td><span class="pill idea">候補</span></td><td>ヒントの改行の位置、HINT の切り替えを 2 つに分けるか（1・2 は PR #107 で済み）</td><td class="note">実機の感想しだい</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/96">#96</a></td><td><span class="pill idea">候補</span></td><td>MCP 段階 2: 起動中のアプリと MCP サーバーをつなぐ（LLM の変更がその場で画面に出る）</td><td class="note">計画を立てて承認をもらう。#92 を先に直すと安全</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill bug">不具合</span></td><td>作図領域の下端近くで 1 文字目を打つと、候補が出たフレームで入力欄が上へ跳ねる</td><td class="note"><b>計画を Issue に書いた。承認待ち</b>（エラーの行でも同じ跳ね方をする）</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/issues/60">#60</a></td><td><span class="pill core">cad-core</span></td><td>インスタンスが TRIM / EXTEND の境界にならない</td><td class="note">cad-core の変更</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/61">#61</a></td><td><span class="pill core">cad-core</span></td><td>作図線があると空間インデックスが分割されず、ほぼ線形探索になる（結果は正しい）</td><td class="note">cad-core の変更</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/issues/69">#69</a></td><td><span class="pill idea">候補</span></td><td>TRIM / EXTEND: 理由の先出し・U オプション・Shift で切り替え・端点の交点のテスト</td><td class="note">採否を判断</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/79">#79</a></td><td><span class="pill idea">候補</span></td><td>図面の入れ替え: 改名中の入れ替えのテスト・パネル内部の全フィールド分解</td><td class="note">採否を判断</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/83">#83</a></td><td><span class="pill idea">候補</span></td><td>グリップの束縛判定をハンドルごとに（パネルと同じ細かさに）</td><td class="note">採否を判断</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/87">#87</a></td><td><span class="pill idea">候補</span></td><td>グリップ: 辺の中点の形・小さな図形での間引き・混在した束の案内</td><td class="note">採否を判断</td></tr>
