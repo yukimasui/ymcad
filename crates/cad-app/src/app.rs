@@ -163,6 +163,10 @@ pub struct CadApp {
     draw_timer: DrawTimer,
     /// 起動直後に一度だけ図面範囲へフィットさせるためのフラグ。
     initialized: bool,
+    /// ファイルを開いたので全体表示にする（Issue #113）。残りのキャンバスの描画回数。
+    ///
+    /// 開いたフレームは、履歴が伸びた分の画面下の高さがまだ前の値なので、1 フレーム待つ。
+    fit_after_open: Option<u8>,
     /// ステータスバーの座標の欄の文字数。一度広がったら縮めない（[`coord_width_for`]）。
     coord_width: usize,
 }
@@ -193,6 +197,7 @@ impl CadApp {
             font_status,
             draw_timer: DrawTimer::new(),
             initialized: false,
+            fit_after_open: None,
             coord_width: COORD_MIN_WIDTH,
         }
     }
@@ -523,6 +528,7 @@ impl CadApp {
             self.viewport.zoom_to_fit(b, FIT_MARGIN);
             self.initialized = true;
         }
+        self.fit_opened_drawing(ui.ctx(), response.rect);
 
         for action in input::collect_view_actions(&response, ui, &self.viewport) {
             self.apply_view_action(action);
@@ -676,6 +682,24 @@ impl CadApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.contains_pointer() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+    }
+
+    /// 開いた図面の全体表示。空の図面では視点を変えない。
+    fn fit_opened_drawing(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
+        match self.fit_after_open {
+            Some(0) if canvas.width() > 0.0 => {
+                self.fit_after_open = None;
+                let bounds = self.doc.bbox();
+                if !bounds.is_empty() {
+                    self.viewport.zoom_to_fit(bounds, FIT_MARGIN);
+                }
+            }
+            Some(wait) => {
+                self.fit_after_open = Some(wait.saturating_sub(1));
+                ctx.request_repaint();
+            }
+            None => {}
         }
     }
 
@@ -1091,7 +1115,7 @@ impl CadApp {
         let Self {
             // 図面そのものは呼び出し側が入れ替え済み。
             doc: _,
-            // 視点は入れ替えで動かさない（開いた直後の ZOOM は利用者の操作）。
+            // 視点はここでは動かさない。開いたときの全体表示は `fit_after_open` で行う。
             viewport: _,
             session,
             snap,
@@ -1116,6 +1140,7 @@ impl CadApp {
             font_status: _,
             draw_timer: _,
             initialized: _,
+            fit_after_open,
             coord_width,
         } = self;
         // 実行中のツール・選択・コンポーネントの編集・レイヤ名を出した案内（ADR-0039）。
@@ -1138,6 +1163,8 @@ impl CadApp {
         *rect_drag = None;
         // 前の図面のグリップを掴んだドラッグ（`document_replaced` がグリップを取り消している）。
         *grip_drag = false;
+        // 前に開いた図面の全体表示が残っていても、入れ替えた後（NEW）には掛けない。
+        *fit_after_open = None;
         // 座標の欄も最小の幅へ戻す（広がったままにしない）。
         *coord_width = COORD_MIN_WIDTH;
     }
@@ -1158,6 +1185,11 @@ impl CadApp {
             FileOutcome::Ok(msg) => self.session.cmdline.info(msg),
             FileOutcome::Replaced(msg) => {
                 self.drop_derived_state();
+                self.session.cmdline.info(msg);
+            }
+            FileOutcome::Opened(msg) => {
+                self.drop_derived_state();
+                self.fit_after_open = Some(1);
                 self.session.cmdline.info(msg);
             }
             FileOutcome::Failed(msg) => self.session.cmdline.error(msg),

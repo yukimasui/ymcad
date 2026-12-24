@@ -137,11 +137,14 @@ pub enum FileOutcome {
     Nothing,
     /// 成功（保存など）。図面はそのまま。表示するメッセージ。
     Ok(String),
-    /// 成功して、図面を入れ替えた（NEW / OPEN）。表示するメッセージ。
+    /// 成功して、図面を入れ替えた（NEW）。表示するメッセージ。
     ///
     /// 呼び出し側は選択やスナップなど、前の図面に結びついた状態を捨てる。
     /// 保存（[`Self::Ok`]）と分けるのは、保存のたびに選択が外れていたため（Issue #41）。
     Replaced(String),
+    /// [`Self::Replaced`] のうち、ファイルを読んで入れ替えた。呼び出し側は全体表示にする
+    /// （Issue #113。NEW は視点を変えない）。
+    Opened(String),
     /// 失敗。表示するメッセージ。
     Failed(String),
     /// アプリを終了してよい。
@@ -647,7 +650,7 @@ impl FileOps {
                     msg.push_str("\n  注意: ");
                     msg.push_str(dxf_open_notice(!warnings.is_empty()));
                 }
-                FileOutcome::Replaced(msg)
+                FileOutcome::Opened(msg)
             }
             Err(e) => {
                 FileOutcome::Failed(format!("読み込みに失敗しました: {}: {e}", path.display()))
@@ -945,7 +948,7 @@ mod tests {
         .unwrap();
 
         let mut doc = Document::new();
-        let FileOutcome::Replaced(msg) = FileOps::load(&mut doc, &path) else {
+        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &path) else {
             panic!("開けるはず");
         };
         assert!(msg.contains("警告"), "{msg}");
@@ -968,7 +971,7 @@ mod tests {
         )
         .unwrap();
         let mut doc = Document::new();
-        let FileOutcome::Replaced(msg) = FileOps::load(&mut doc, &dxf_path) else {
+        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &dxf_path) else {
             panic!("開けるはず");
         };
         assert!(!msg.contains("警告"), "{msg}");
@@ -977,7 +980,7 @@ mod tests {
 
         let ymc = dir.join("line.ymc");
         native::write::write_to_file(&doc, &ymc).unwrap();
-        let FileOutcome::Replaced(msg) = FileOps::load(&mut doc, &ymc) else {
+        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &ymc) else {
             panic!("開けるはず");
         };
         assert!(!msg.contains("注意"), "ネイティブ形式では出さない: {msg}");
@@ -1025,7 +1028,7 @@ mod tests {
         assert_eq!(fake.opened().len(), 1, "二重に開かない");
 
         assert!(fake.reply(DialogReply::Picked(path.clone())));
-        assert!(matches!(ops.poll(&mut doc), FileOutcome::Replaced(_)));
+        assert!(matches!(ops.poll(&mut doc), FileOutcome::Opened(_)));
         assert!(!ops.is_modal());
         assert_eq!(doc.path(), Some(path.as_path()));
     }

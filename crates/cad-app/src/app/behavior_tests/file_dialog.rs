@@ -58,7 +58,7 @@ pub(super) fn write_drawing(path: &Path, n: usize) {
     native::write::write_to_file(&doc, path).expect("書ける");
 }
 
-fn ctrl(h: &mut Harness<'_, CadApp>, k: egui::Key) {
+pub(super) fn ctrl(h: &mut Harness<'_, CadApp>, k: egui::Key) {
     frame(h, key_with(k, egui::Modifiers::CTRL));
     settle(h);
 }

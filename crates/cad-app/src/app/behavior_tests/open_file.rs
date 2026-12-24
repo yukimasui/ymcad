@@ -87,3 +87,73 @@ fn draw_more(h: &mut egui_kittest::Harness<'_, CadApp>) {
     press(h, egui::Key::Escape);
     assert!(h.state().doc.is_dirty(), "前提: 未保存");
 }
+
+/// 図面の全体が作図領域に収まっていて、点のように小さくもない。
+fn assert_fitted(h: &egui_kittest::Harness<'_, CadApp>) {
+    let app = h.state();
+    let b = app.doc.bbox();
+    let rect = app.viewport.rect();
+    let a = app.viewport.model_to_screen(b.min);
+    let c = app.viewport.model_to_screen(b.max);
+    let drawn = egui::Rect::from_two_pos(a, c);
+    assert!(
+        rect.expand(1.0).contains_rect(drawn),
+        "{drawn:?} / {rect:?}"
+    );
+    assert!(
+        drawn.width() > rect.width() * 0.5 || drawn.height() > rect.height() * 0.5,
+        "小さすぎる: {drawn:?}"
+    );
+}
+
+/// 座標の大きい図面を開くと全体が見える。NEW は視点を変えない（Issue #113）。
+#[test]
+fn opening_fits_the_view_and_new_keeps_it() {
+    let dir = TempDir::new("open_fit");
+    let path = dir.join("far.dxf");
+    let mut doc = cad_core::Document::new();
+    let p = |x, y| cad_core::geom::Point2::new(x, y);
+    doc.apply(Box::new(cad_core::command::AddEntities::one(
+        "TEST",
+        cad_core::Entity::new(
+            cad_core::Geometry::Line(cad_core::geom::Line::new(
+                p(1_000_000.0, 2_000_000.0),
+                p(1_003_000.0, 2_001_000.0),
+            )),
+            cad_core::LayerId::ZERO,
+        ),
+    )))
+    .expect("追加できる");
+    cad_core::dxf::write::write_to_file(&doc, &path).expect("書ける");
+
+    let mut h = app();
+    open(&mut h, &path);
+    assert_fitted(&h);
+
+    let scale = h.state().viewport.scale();
+    let center = h.state().viewport.screen_to_model(super::P1);
+    super::file_dialog::ctrl(&mut h, egui::Key::N);
+    assert!(lines(&h).is_empty(), "前提: 新規になった");
+    assert!(cad_core::geom::tolerance::eq_len(
+        h.state().viewport.scale(),
+        scale
+    ));
+    let after = h.state().viewport.screen_to_model(super::P1);
+    assert!(cad_core::geom::tolerance::eq_len(after.x, center.x));
+}
+
+/// 空の図面を開いても視点は変えない。
+#[test]
+fn opening_an_empty_drawing_keeps_the_view() {
+    let dir = TempDir::new("open_empty");
+    let path = dir.join("empty.ymc");
+    write_drawing(&path, 0);
+    let mut h = app();
+    let scale = h.state().viewport.scale();
+    open(&mut h, &path);
+    assert_eq!(h.state().doc.path(), Some(path.as_path()), "前提: 開いた");
+    assert!(cad_core::geom::tolerance::eq_len(
+        h.state().viewport.scale(),
+        scale
+    ));
+}
