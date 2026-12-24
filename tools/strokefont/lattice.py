@@ -281,7 +281,8 @@ def _find_nodes(lines: list[Line], latin: bool) -> list[Node]:
                 continue
             if not _fix_by_flats(node, line, k):
                 node.hosts.append((n, k))
-        if latin and node.fixed[1] is None:
+        # 大文字より上にある線（「ằ」のアクセントなど）は、文字の高さとは関係ない。
+        if latin and node.fixed[1] is None and min(lines[n].p[:, 1].min() for n, _ in node.members) < 82.0:
             node.fixed[1] = zone(float(node.pos[1]))
     return nodes
 
