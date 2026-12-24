@@ -49,11 +49,10 @@ const NOTHING: Glyph = Glyph {
 /// 改行などの制御文字と、異体字セレクタのように見えない文字は、線も字送りも無い。
 #[must_use]
 pub fn glyph(c: char) -> Glyph {
-    match BUILTIN.find(c) {
-        Some(glyph) => glyph,
-        None if is_invisible(c) => NOTHING,
-        None => TOFU,
+    if is_invisible(c) {
+        return NOTHING;
     }
+    BUILTIN.find(c).unwrap_or(TOFU)
 }
 
 /// 文字 `c` を豆腐にせずに出せるか。
@@ -62,13 +61,16 @@ pub fn has_glyph(c: char) -> bool {
     is_invisible(c) || BUILTIN.find(c).is_some()
 }
 
-/// 見えない文字。文字列に混ざっていても、豆腐にしない。
+/// 見えない文字。文字列に混ざっていても、豆腐にせず、幅も取らない。
 ///
-/// 異体字セレクタ（`U+FE00` 台・`U+E0100` 台）は、人名や地名の漢字に付いてくることがある。
+/// - 異体字セレクタ（`U+FE00` 台・`U+E0100` 台）は、人名や地名の漢字に付いてくることがある
+/// - `U+00AD` は「ここで行を分けてよい」という印。元のフォントには「-」の形があるが、貼り付けた
+///   文字列に混ざっていると、どこにも無いはずの「-」が出てしまう
 fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{200B}'..='\u{200F}'
+            '\u{AD}'
+            | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
             | '\u{FE00}'..='\u{FE0F}'
@@ -285,7 +287,9 @@ mod tests {
             end = at;
             let c = char::from_u32(code).expect("文字のコード");
             assert_eq!(
-                glyph(c)
+                BUILTIN
+                    .find(c)
+                    .expect("索引から引ける")
                     .strokes()
                     .map(|s| s.points().len() * 2 + 1)
                     .sum::<usize>(),
@@ -340,7 +344,7 @@ mod tests {
         }
         assert!(eq_len(glyph('\u{3000}').advance(), glyph('一').advance()));
         // 人名・地名の漢字に付く異体字セレクタ（U+E0100）や、貼り付けで混ざるゼロ幅の空白も含む。
-        for c in "\0\t\n\r\u{7F}\u{85}\u{200B}\u{FEFF}\u{FE0F}\u{E0100}".chars() {
+        for c in "\0\t\n\r\u{7F}\u{85}\u{AD}\u{200B}\u{FEFF}\u{FE0F}\u{E0100}".chars() {
             assert!(has_glyph(c));
             assert!(eq_len(glyph(c).advance(), 0.0));
             assert_eq!(glyph(c).strokes().count(), 0);

@@ -871,7 +871,8 @@ class GroupTracer:
         if not left:
             return
         if not through:
-            # 通り抜ける組が無い（Y 字など）: 全部を 1 点に集め、いちばん開いた 2 本を 1 本にする。
+            # 通り抜ける組が無い（Y 字など）: 全部を 1 点に集め、向きがいちばん近い 2 本を 1 本の折れ線にする
+            # （どの 2 本をつないでも、引かれる線は同じ）。
             x = self._common_point([arms[i] for i in left], center)
             i, j = max(
                 ((i, j) for i in left for j in left if i < j),

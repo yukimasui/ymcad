@@ -37,7 +37,10 @@ PX = 250  # 全角 1 文字の画素数
 UNIT = 1000 / PX  # 1 画素の大きさ
 SIZE, ORIGIN = (430, 420), (120, 290)
 HALF_WIDTH = 15.0
-LIMIT = 100.0
+# これより離れた点があれば NG。漢字から線を 1 本抜くと、ほとんどの字で超える。
+LIMIT = 50.0
+# 絵の細かい字は、1 本の線にまとめたぶんだけ離れる（どちらも、目で見て形が分かることを確かめた）。
+LOOSE = {0x2675: 90.0, 0x2676: 90.0}  # ♵ ♶
 
 Glyph = tuple[int, list[list[tuple[int, int]]]]
 
@@ -121,11 +124,11 @@ def main() -> int:
     for name, k in (("抜け", 1), ("はみ出し", 2)):
         worst = sorted(found, key=lambda r: -r[k])[:40]
         print(f"{name}の大きい順: " + " ".join(f"{chr(r[0])}{r[k]:.0f}" for r in worst))
-        bad += [r[0] for r in found if r[k] > LIMIT]
+        bad += [r[0] for r in found if r[k] > LOOSE.get(r[0], LIMIT)]
     if bad:
         print(f"NG: {len(set(bad))} 字が、元の字と合っていません", file=sys.stderr)
         return 1
-    print(f"OK: どの字も、ずれは {LIMIT:.0f} 以下です")
+    print(f"OK: どの字も、ずれは {LIMIT:.0f} 以下です（{' '.join(map(chr, LOOSE))} だけは {max(LOOSE.values()):.0f}）")
     return 0
 
 
