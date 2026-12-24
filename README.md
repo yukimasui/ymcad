@@ -106,7 +106,8 @@ python3 tools/validate_ymc.py /tmp/sample.ymc --verbose
 
 x86_64 の Linux 向けです。どの方法でも、アプリの一覧に ymcad が出て、`.ymc` をダブルクリックで
 開けるようになります。`.dxf` は「別のアプリで開く」の候補に加わるだけで、既定のアプリは変えません
-（ほかに開けるアプリが無い環境では、ymcad が選ばれます）。配るパッケージには、使っている部品の
+（ほかに開けるアプリが無い環境では、ymcad が選ばれます）。`install.sh --prefix` で自分のホーム以外へ
+入れた場合は、ほかの利用者の既定を変えないように、`.dxf` の候補には登録しません。配るパッケージには、使っている部品の
 ライセンス表示 `THIRD-PARTY-LICENSES.txt` が入っています。
 
 `tar.gz` と `.deb` は、版のタグを打つと [Releases](https://github.com/yukimasui/ymcad/releases) に

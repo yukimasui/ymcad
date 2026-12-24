@@ -17,6 +17,10 @@ usage() {
 USAGE
 }
 
+# 途中で止まっても、作りかけのファイルを残さない。
+tmp_desktop=""
+trap 'if [[ -n $tmp_desktop ]]; then rm -f -- "${tmp_desktop:?}"; fi' EXIT
+
 die() {
     echo "install.sh: $*" >&2
     exit 1
@@ -73,9 +77,10 @@ mime=$share/mime
 hicolor=$share/icons/hicolor
 state=$share/ymcad
 dirs_list=$state/created-dirs
-dxf_record=$state/dxf-default
+dxf_list=$apps/mimeapps.list
+dxf_begin="# ymcad の install.sh が足した（.dxf の既定を、入れる前のアプリのまま保つ）"
+dxf_end="# ymcad の install.sh が足したのはここまで"
 doc=$share/doc/ymcad
-user_mimeapps=${XDG_CONFIG_HOME:-${HOME-}/.config}/mimeapps.list
 
 # 入れるファイルの一覧。外すときもこれを使う。
 installed_files() {
@@ -86,6 +91,7 @@ installed_files() {
         "$mime/packages/ymcad-mime.xml" \
         "$share/metainfo/ymcad.metainfo.xml" \
         "$doc/THIRD-PARTY-LICENSES.txt" \
+        "$doc/RUST-STANDARD-LIBRARY-LICENSES.html" \
         "$hicolor/scalable/apps/ymcad.svg"
     local s
     for s in "${sizes[@]}"; do
@@ -145,54 +151,82 @@ ensure_state_dir() {
     : >>"$dirs_list"
 }
 
-# いま .dxf を開くアプリ。分からなければ空。
-dxf_default() {
-    command -v xdg-mime >/dev/null || return 0
-    xdg-mime query default image/vnd.dxf 2>/dev/null || true
+# 入れる先が自分のホームか。ほかの場所（/usr/local など）は、ほかの利用者にも効く。
+own_home() {
+    [[ $apps -ef ${XDG_DATA_HOME:-${HOME-}/.local/share}/applications ]]
 }
 
-# MimeType に並べただけでも、自分で選んでいない人の既定が ymcad に変わることがあるので戻す。
-keep_dxf_default() {
-    local before=$1 after had_list=0
-    after=$(dxf_default)
-    if [[ $after == ymcad.desktop && -n $before && $before != ymcad.desktop ]]; then
-        [[ -e $user_mimeapps ]] && had_list=1
-        if xdg-mime default "$before" image/vnd.dxf; then
-            # 外すときに、ここで足した行を消すための控え。
-            printf '%s\n%s\n' "$before" "$had_list" >"$dxf_record"
-            after=$(dxf_default)
-        fi
+# いま .dxf を開くアプリ。分からなければ空。ファイルマネージャの多くは GIO で決めていて、
+# xdg-mime の答えと違うことがあるので、GIO に先に聞く。
+dxf_default() {
+    local app=""
+    if command -v gio >/dev/null; then
+        app=$(LC_ALL=C gio mime image/vnd.dxf 2>/dev/null |
+            sed -n '1s/^Default application for .*: //p') || true
     fi
+    if [[ -z $app ]] && command -v xdg-mime >/dev/null; then
+        app=$(xdg-mime query default image/vnd.dxf 2>/dev/null) || true
+    fi
+    printf '%s' "$app"
+}
+
+dxf_block() {
+    printf '%s\n' "$dxf_begin" "[Default Applications]" "image/vnd.dxf=$1" "$dxf_end"
+}
+
+# MimeType に並べただけでも、自分で選んでいない人の既定が ymcad に変わることがある。
+# 入れる前のアプリを、入れる先の mimeapps.list に既定として足しておく。利用者が自分で選んだもの
+# （~/.config/mimeapps.list）はいつでもこれより優先されるので、そちらには触れない。
+keep_dxf_default() {
+    local before=$1 after
+    if ! own_home; then
+        echo ".dxf を開くアプリとしては登録していません（ほかの利用者の既定を変えないため）。"
+        return
+    fi
+    if [[ -n $before && $before != ymcad.desktop ]] && ! grep -qs '^image/vnd\.dxf=' -- "$dxf_list"; then
+        # リンク先がまだ無いリンクは、置き換えずにそのまま先へ書く。
+        [[ -e $dxf_list || -L $dxf_list ]] || install -m 644 -- /dev/null "$dxf_list"
+        if [[ -n $(tail -c 1 -- "$dxf_list") ]]; then
+            echo >>"$dxf_list"
+        fi
+        dxf_block "$before" >>"$dxf_list"
+    fi
+    after=$(dxf_default)
     if [[ -z $after ]]; then
         echo ".dxf の既定のアプリは設定していませんが、変わっていないかは確かめられませんでした。"
         echo "ファイルマネージャの「別のアプリで開く」で確かめてください。"
-    elif [[ $after != ymcad.desktop ]]; then
-        echo ".dxf の既定のアプリは ${after%.desktop} のままです（ymcad は「別のアプリで開く」の候補に出ます）。"
-    elif [[ -n $before && $before != ymcad.desktop ]]; then
-        echo "注意: .dxf の既定のアプリが ymcad になり、${before%.desktop} に戻せませんでした。" >&2
+    elif [[ $after == ymcad.desktop ]]; then
+        echo ".dxf は ymcad で開きます（自分で選んだか、ほかに開くアプリがありません）。"
     else
-        echo ".dxf を開くアプリがほかに無いので、.dxf は ymcad で開きます。"
+        echo ".dxf の既定のアプリは ${after%.desktop} のままです（ymcad は「別のアプリで開く」の候補に出ます）。"
     fi
 }
 
-# keep_dxf_default が足した行を消す。利用者がその後で選び直していれば触らない。
+# keep_dxf_default が足した部分を、足した形のまま残っているときだけ消す。
 forget_dxf_default() {
-    [[ -f $dxf_record ]] || return 0
-    local rec=() rest
-    mapfile -t rec <"$dxf_record"
-    rm -f -- "$dxf_record"
-    [[ -n ${rec[0]-} && -f $user_mimeapps ]] || return 0
-    rest=$(grep -vxF -e "image/vnd.dxf=${rec[0]}" -e "image/vnd.dxf=${rec[0]};" -- "$user_mimeapps" || true)
-    if [[ ${rec[1]-} == 0 ]] && ! grep -qvE '^(\[.*\])?$' <<<"$rest"; then
-        rm -f -- "$user_mimeapps"
+    local text app rest
+    [[ -f $dxf_list ]] || return 0
+    text=$(cat -- "$dxf_list")
+    app=$(sed -n "/^$dxf_begin\$/,/^$dxf_end\$/s/^image\/vnd\.dxf=//p" -- "$dxf_list")
+    rest=${text/"$(dxf_block "$app")"/}
+    [[ $rest != "$text" ]] || return 0
+    if [[ -n $rest ]]; then
+        printf '%s\n' "${rest%$'\n'}" >"$dxf_list"
+    elif [[ -L $dxf_list ]]; then
+        : >"$dxf_list"
     else
-        printf '%s\n' "$rest" >"$user_mimeapps"
+        rm -f -- "$dxf_list"
     fi
 }
 
 # Exec の引数としての引用（Desktop Entry の仕様）。最後に文字列の値としてもう一度 \ を重ねる。
+# xdg-open は引用符を読めないので、要る文字があるときだけ付ける。
 exec_quote() {
     local s=$1
+    if [[ $s != *[[:space:]\"\'\\\>\<\~\|\&\;\$\*\?\#\(\)\`]* ]]; then
+        printf '%s' "$s"
+        return
+    fi
     s=${s//\\/\\\\}
     s=${s//\"/\\\"}
     s=${s//\`/\\\`}
@@ -289,24 +323,28 @@ MSG
         install -m 644 -- "$here/icons/png/ymcad-$s.png" "$hicolor/${s}x${s}/apps/ymcad.png"
     done
 
-    if [[ -f $here/THIRD-PARTY-LICENSES.txt ]]; then
-        ensure_dir "$doc"
-        install -m 644 -- "$here/THIRD-PARTY-LICENSES.txt" "$doc/THIRD-PARTY-LICENSES.txt"
-    fi
+    # ライセンス表示は配布物にだけ入っている（自分でビルドしたときは無い）。
+    for f in THIRD-PARTY-LICENSES.txt RUST-STANDARD-LIBRARY-LICENSES.html; do
+        if [[ -f $here/$f ]]; then
+            ensure_dir "$doc"
+            install -m 644 -- "$here/$f" "$doc/$f"
+        fi
+    done
 
     # アプリの一覧の PATH に ~/.local/bin が無いことがあるので、Exec は絶対パスにする。
-    local exec_line line tmp
+    local exec_line line
     exec_line="Exec=$(exec_quote "$root/bin/ymcad") %f"
     # 直に書くと、置き先がリンクのときにリンク先を壊すので、作ってから置き換える。
-    tmp=$(mktemp)
+    tmp_desktop=$(mktemp)
     while IFS= read -r line; do
         if [[ $line == Exec=* ]]; then
             line=$exec_line
+        elif [[ $line == MimeType=* ]] && ! own_home; then
+            line=${line//image\/vnd.dxf;/}
         fi
         printf '%s\n' "$line"
-    done <"$here/ymcad.desktop" >"$tmp"
-    install -m 644 -- "$tmp" "$apps/ymcad.desktop"
-    rm -f -- "${tmp:?}"
+    done <"$here/ymcad.desktop" >"$tmp_desktop"
+    install -m 644 -- "$tmp_desktop" "$apps/ymcad.desktop"
 
     refresh_caches
 
