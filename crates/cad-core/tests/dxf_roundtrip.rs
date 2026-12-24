@@ -882,6 +882,27 @@ fn xline_is_written_as_a_line_with_one_warning() {
     }
 }
 
+/// コンポーネントの中の作図線も線分になるので、同じ警告に数える。
+#[test]
+fn xlines_inside_a_component_are_warned_about_too() {
+    use cad_core::geom::Xline;
+
+    let mut doc = Document::new();
+    let xline = |y| {
+        let geom = Geometry::Xline(Xline::horizontal(Point2::new(0.0, y)));
+        Entity::new(geom, LayerId::ZERO)
+    };
+    doc.apply(Box::new(AddEntities::many("TEST", vec![xline(1.0)])))
+        .unwrap();
+    let inside = vec![xline(2.0), xline(3.0)];
+    let define = DefineComponent::new("COMPONENT", "枠", Point2::ORIGIN, inside);
+    doc.apply(Box::new(define)).unwrap();
+
+    let warnings = write::write_to_string(&doc).warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("作図線 3 本は"), "{warnings:?}");
+}
+
 /// 作図線が無ければ警告は出ないこと。
 #[test]
 fn drawing_without_xlines_produces_no_warnings() {

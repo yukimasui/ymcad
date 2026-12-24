@@ -218,8 +218,7 @@ fn write_entity(
             w.pair_f64(11, l.b.x);
             w.pair_f64(21, l.b.y);
         }
-        // R12 に XLINE は存在しない（R13 以降）。十分長い LINE として書き出す。
-        // 呼び出し側が警告を出すので、ここでは黙って近似してよい。
+        // R12 に XLINE は存在しない（R13 以降）。十分長い LINE として書き出す（警告は `losses`）。
         Geometry::Xline(x) => {
             let a = x.point_at(-xline_span);
             let b = x.point_at(xline_span);
@@ -377,37 +376,49 @@ fn write_entities(
     names: &HashMap<LayerId, String>,
     block_names: &HashMap<DefinitionId, String>,
     span: f64,
-    warnings: &mut Vec<String>,
 ) {
     w.pair(0, "SECTION");
     w.pair(2, "ENTITIES");
 
-    let mut xline_count = 0usize;
-    let mut groups = HashSet::new();
-
     for (id, entity) in doc.entities().iter() {
-        if matches!(entity.geom, Geometry::Xline(_)) {
-            xline_count += 1;
-        }
-        groups.extend(entity.group);
         let layer_name = layer_name_for(names, entity.layer);
         write_entity(w, id, entity, layer_name, span, block_names);
     }
 
-    // 何本あっても警告は 1 行にまとめる。
-    if xline_count > 0 {
+    w.pair(0, "ENDSEC");
+}
+
+/// DXF R12 で表せずに、変わるもの・失われるもの。いくつあっても、種類ごとに 1 行。
+fn losses(doc: &Document) -> Vec<String> {
+    let entities = || doc.entities().iter().map(|(_, e)| e);
+    let definitions = || doc.definitions().iter().map(|(_, d)| d);
+    let mut warnings = Vec::new();
+
+    let everywhere = entities().chain(definitions().flat_map(|d| &d.entities));
+    let xlines = everywhere
+        .filter(|e| matches!(e.geom, Geometry::Xline(_)))
+        .count();
+    if xlines > 0 {
         warnings.push(format!(
-            "作図線 {xline_count} 本は DXF R12 に無いため、十分長い線分として書き出しました（読み戻すと線分になります）"
+            "作図線 {xlines} 本は DXF R12 に無いため、十分長い線分として書き出しました（読み戻すと線分になります）"
         ));
     }
+    let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {
         warnings.push(format!(
             "グループ {} 個は DXF R12 に無いため失われます（図形は残ります）",
             groups.len()
         ));
     }
-
-    w.pair(0, "ENDSEC");
+    // コンポーネントは BLOCK / INSERT として書ける。失われるのはパラメータと式だけ。
+    let parametric = definitions().filter(|d| !d.params.is_empty()).count();
+    if parametric > 0 {
+        warnings.push(format!(
+            "コンポーネント {parametric} 件のパラメータは DXF R12 に無いため失われます\
+             （パラメータで変えた形は、元の形に戻ります）"
+        ));
+    }
+    warnings
 }
 
 /// 図面を DXF R12（AC1009）として書き出す。
@@ -418,28 +429,17 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     let span = xline_span(doc);
 
     let mut w = Writer::new();
-    let mut warnings = Vec::new();
     write_header(&mut w, doc);
     write_layer_table(&mut w, doc, &names);
     // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
     // INSERT が参照するブロックが後ろにあると解決できない。
     write_blocks(&mut w, doc, &names, &block_names, span);
-    write_entities(&mut w, doc, &names, &block_names, span, &mut warnings);
+    write_entities(&mut w, doc, &names, &block_names, span);
     w.pair(0, "EOF");
-
-    // コンポーネントは BLOCK / INSERT として書ける。失われるのはパラメータと式だけ。
-    let definitions = doc.definitions().iter();
-    let parametric = definitions.filter(|(_, d)| !d.params.is_empty()).count();
-    if parametric > 0 {
-        warnings.push(format!(
-            "コンポーネント {parametric} 件のパラメータは DXF R12 に無いため失われます\
-             （パラメータで変えた形は、元の形に戻ります）"
-        ));
-    }
 
     WriteReport {
         text: w.finish(),
-        warnings,
+        warnings: losses(doc),
     }
 }
 
