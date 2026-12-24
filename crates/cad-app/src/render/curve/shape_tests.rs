@@ -164,11 +164,11 @@ fn sharp_corners_do_not_shoot_out() {
     }
 }
 
-/// 来た道をちょうど折り返す所では、先端で線が終わる。先へ伸びず、壊れた頂点（NaN）も作らない。
-/// 破線の模様は、折り返しをまたいで続く。
+/// 来た道をちょうど折り返す所では、先端で線が終わる。太くも長くもならず、壊れた頂点（NaN）も
+/// 作らない。破線の模様は、折り返しをまたいで続く。
 ///
-/// 1 本のまま渡すと、拡大率と位置によって先端が伸び（6,000 通りで、通常の線は最大 291 px、
-/// ホバーの縁取りは 1,058 px）、45 度の線では 1 割が壊れた頂点になった。
+/// 1 本のまま渡すと、弧の上を戻る形は必ず、直線は半分ほどが、先端へ向かって 2 倍の太さになった。
+/// 直線の 1 割弱はもっと長く伸び（画面を突き抜けることもある）、45 度の線の 1 割は壊れた頂点になった。
 #[test]
 fn a_line_that_turns_back_ends_at_the_tip() {
     let mut rng = Lcg::new(12061);
@@ -182,18 +182,28 @@ fn a_line_that_turns_back_ends_at_the_tip() {
             2 => Vec2::new(3.0, 4.0),
             _ => Vec2::from_angle(rng.next_f64(-3.0, 3.0)),
         };
-        // 弧 → まっすぐ（途中に頂点が 1 つ）先端まで → 同じ線の上を戻る。戻りが数 px のこともある。
+        // 弧で始まり、原点から先端まで行って、同じ所を戻る。
         let unit = (25.0 / along.len()).round();
         let out = (unit * rng.next_f64(1.0, 2.0)).round();
-        let back = if i % 3 == 0 {
-            out - 1.0
+        let there_and_back = if i % 5 == 0 {
+            // 弧の上を、原点まで戻る。
+            vec![(0.0, 0.3), (out, -0.3), (0.0, 0.0)]
         } else {
-            (unit * rng.next_f64(0.0, 0.8)).round()
+            // まっすぐな線（途中に頂点が 1 つ）の上を戻る。戻りが数 px のこともある。
+            let back = if i % 3 == 0 {
+                out - 1.0
+            } else {
+                (unit * rng.next_f64(0.0, 0.8)).round()
+            };
+            [0.0, (out / 2.0).round(), out, back]
+                .map(|u| (u, 0.0))
+                .to_vec()
         };
         let at = |u: f64, v: f64| Point2::ORIGIN + along * u + along.perp() * v;
         let mut vertices = vec![PolyVertex::new(at(-2.0 * unit, 2.0 * unit), 0.4)];
-        vertices
-            .extend([0.0, (out / 2.0).round(), out, back].map(|u| PolyVertex::from(at(u, 0.0))));
+        for (u, bulge) in there_and_back {
+            vertices.push(PolyVertex::new(at(u, 0.0), bulge));
+        }
         let shape = Polyline::with_bulges(vertices, i % 8 < 4);
         let geom = Geometry::Polyline(shape.clone());
         let tip = vp.model_to_screen(at(out, 0.0));
@@ -231,9 +241,9 @@ fn a_line_that_turns_back_ends_at_the_tip() {
                     }
                     _ => whole,
                 };
-                // 弦の長さの和は、弧 1 つにつき 0.13 px まで弧より短い。
+                // 弦の長さの和は、弧 1 つにつき 0.13 px まで弧より短い。弧は多くて 3 つ。
                 assert!(
-                    (drawn - expected).abs() < 0.3,
+                    (drawn - expected).abs() < 0.4,
                     "{what}: 描いた長さ {drawn} px、模様どおりなら {expected} px"
                 );
             }

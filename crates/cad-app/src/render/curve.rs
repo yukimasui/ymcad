@@ -243,8 +243,8 @@ fn is_sharp(before: egui::Vec2, after: egui::Vec2) -> bool {
 /// `before` の向きに来て、`after` で来た道をちょうど折り返すか（開きが 0.001 ラジアン未満）。
 ///
 /// egui は折れる点の線幅の向きを、前後の線の横向きの和で決める。折り返しでは和がほとんど 0 になり、
-/// 画素座標の丸めだけで向きが決まるので、拡大率や位置によって先端が薄く消えたり伸びたりし、
-/// 45 度の線では壊れた頂点（NaN）にもなる。
+/// 画素座標の丸めだけで向きが決まるので、拡大率や位置によって先端が太くなったり、長く伸びたり、
+/// 薄く消えたりする。45 度の線では壊れた頂点（NaN）にもなる。
 fn turns_back(before: egui::Vec2, after: egui::Vec2) -> bool {
     let dot = before.dot(after);
     let cross = before.rot90().dot(after);

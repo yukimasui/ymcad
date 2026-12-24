@@ -3,7 +3,7 @@
 //! 直線と弧のつなぎ目に段差や隙間が無いこと、弧が角ばらないこと、グリップが弧の上に出ることを見る。
 
 use cad_core::command::{AddEntities, SetLayerProperties};
-use cad_core::geom::{Point2, PolyVertex, Polyline};
+use cad_core::geom::{Point2, PolyVertex, Polyline, Vec2};
 use cad_core::layer::LineType;
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 use egui_kittest::Harness;
@@ -191,6 +191,56 @@ fn ui_snapshot_polyline_arcs_sharp_corners() {
     let top = screen(&h, p(110.0, 140.0));
     hover(&mut h, top);
     shot(&mut h, "polyline_arcs_x_sharp_hover");
+}
+
+/// 来た道をちょうど折り返す線を、向きを 10 度ずつ変えて並べたもの（45 度も入る）。左から、開いた形、
+/// 閉じた形、弧の上を戻る形。先端がどれも同じ太さのまま、同じ半径にそろう。45 度の 1 本に
+/// 乗せたところ、全部選んだところ（100 個を超えるので、グリップは出ない）、破線にしたところ。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_folds() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    // 中心から `u` だけ外、`v` だけ横の頂点の列を、向き `degrees` に置く。
+    let spoke = |center: Point2, degrees: f64, vertices: &[(f64, f64, f64)], closed: bool| {
+        let along = Vec2::from_angle(degrees.to_radians());
+        let place = |&(u, v, bulge): &(f64, f64, f64)| {
+            let at = center + along * u + along.perp() * v;
+            (at.x, at.y, bulge)
+        };
+        let vertices: Vec<_> = vertices.iter().map(place).collect();
+        polyline(&vertices, closed)
+    };
+    let hook = [
+        (30.0, 0.0, 0.0),
+        (70.0, 0.0, 0.0),
+        (50.0, 0.0, 1.0),
+        (50.0, 4.0, 0.0),
+    ];
+    let arc = [(30.0, 0.0, 0.25), (70.0, 0.0, -0.25), (30.0, 0.0, 0.0)];
+    let mut shapes = Vec::new();
+    for i in 0..36 {
+        let degrees = 5.0 + 10.0 * f64::from(i);
+        shapes.push(spoke(p(50.0, 160.0), degrees, &hook, false));
+        shapes.push(spoke(p(210.0, 160.0), degrees, &hook, true));
+        shapes.push(spoke(p(370.0, 160.0), degrees, &arc, false));
+    }
+    let ids = add(&mut h, shapes);
+    let on_45 = p(50.0, 160.0) + Vec2::from_angle(45.0_f64.to_radians()) * 40.0;
+    let at = screen(&h, on_45);
+    hover(&mut h, at);
+    shot(&mut h, "polyline_arcs_z1_folds_and_hover");
+    for id in ids {
+        h.state_mut().parts_mut().1.selection.insert(id);
+    }
+    h.run_steps(STEPS);
+    shot_aside(&mut h, "polyline_arcs_z2_folds_selected");
+    press(&mut h, egui::Key::Escape);
+    let (doc, session) = h.state_mut().parts_mut();
+    let command = SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Dashed);
+    session.apply_external(Box::new(command), doc);
+    h.run_steps(STEPS);
+    shot_aside(&mut h, "polyline_arcs_z3_folds_dashed");
 }
 
 /// 画面を 15 段往復する隠れ線。端の無い上の段まで、隠れ線の模様が続く。
