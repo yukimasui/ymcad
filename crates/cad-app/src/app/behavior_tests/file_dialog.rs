@@ -63,7 +63,7 @@ pub(super) fn ctrl(h: &mut Harness<'_, CadApp>, k: egui::Key) {
     settle(h);
 }
 
-fn ctrl_shift(h: &mut Harness<'_, CadApp>, k: egui::Key) {
+pub(super) fn ctrl_shift(h: &mut Harness<'_, CadApp>, k: egui::Key) {
     frame(
         h,
         key_with(k, egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT)),
@@ -72,7 +72,7 @@ fn ctrl_shift(h: &mut Harness<'_, CadApp>, k: egui::Key) {
 }
 
 /// ウィンドウの ✕ ボタン（終了の要求）。
-fn request_close(h: &mut Harness<'_, CadApp>) {
+pub(super) fn request_close(h: &mut Harness<'_, CadApp>) {
     h.input_mut()
         .viewports
         .entry(egui::ViewportId::ROOT)

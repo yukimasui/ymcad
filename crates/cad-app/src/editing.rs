@@ -36,6 +36,10 @@ use cad_core::command::{EnterDefinitionEdit, ExitDefinitionEdit};
 use cad_core::component::{Binding, DefinitionId, Placement};
 use cad_core::{CadError, Document, Entity, EntityId, Geometry};
 
+mod to_save;
+
+pub use to_save::ToSave;
+
 /// 編集に入るコマンドの名前。図面の履歴に残り、取り消したときに見分けるのに使う。
 pub const ENTER_COMMAND: &str = "EDITCOMP";
 /// 編集を終えるコマンドの名前。
@@ -92,6 +96,8 @@ impl EditSession {
     }
 
     /// 編集を終える。置いてある中身を定義へ書き戻し、入口のインスタンスを元のまま図面に戻す。
+    ///
+    /// `ENDCOMP` も、編集中の保存（[`ToSave`]）も、これで終える。
     ///
     /// # Errors
     ///

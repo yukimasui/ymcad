@@ -1559,7 +1559,10 @@ impl CadApp {
             return;
         }
         let outcome = match request {
-            PendingAction::Run(action) => self.files.request(action, &mut self.doc),
+            PendingAction::Run(action) => {
+                let editing = self.session.editing();
+                self.files.request(action, &mut self.doc, editing)
+            }
             PendingAction::OpenPath(path) => self.files.request_open_path(&path, &mut self.doc),
         };
         self.report_file_outcome(outcome);
@@ -1613,7 +1616,7 @@ impl CadApp {
     /// ショートカットとウィンドウの終了要求を処理する。
     fn handle_file_input(&mut self, ctx: &egui::Context) {
         // ファイルダイアログの結果が届いていれば、開く・保存する（Issue #98）。
-        let outcome = self.files.poll(&mut self.doc);
+        let outcome = self.files.poll(&mut self.doc, self.session.editing());
         self.report_file_outcome(outcome);
 
         // 確認ダイアログ・ファイルダイアログの最中はショートカットを受け付けない。
@@ -1635,7 +1638,8 @@ impl CadApp {
                 self.files.refuse_close();
             } else if self.doc.is_dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                let outcome = self.files.request(FileAction::Quit, &mut self.doc);
+                let editing = self.session.editing();
+                let outcome = self.files.request(FileAction::Quit, &mut self.doc, editing);
                 self.report_file_outcome(outcome);
             } else {
                 self.quitting = true;
@@ -1644,7 +1648,8 @@ impl CadApp {
 
         let outcome = self.files.show_waiting(ctx);
         self.report_file_outcome(outcome);
-        let outcome = self.files.show_confirm(ctx, &mut self.doc);
+        let editing = self.session.editing();
+        let outcome = self.files.show_confirm(ctx, &mut self.doc, editing);
         self.report_file_outcome(outcome);
 
         if self.quitting {
