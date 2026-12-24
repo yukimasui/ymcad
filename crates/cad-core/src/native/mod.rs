@@ -98,15 +98,20 @@ pub(crate) const MAGIC: &[u8; 8] = b"YMCAD\x1a\0\0";
 /// | 1 | 最初の形式（レイヤ・グループ・エンティティ） |
 /// | 2 | コンポーネント定義とインスタンス |
 /// | 3 | パラメータの宣言と式の束縛 |
+/// | 4 | ポリラインの円弧の区間（図形の種類 [`kind::POLYLINE_WITH_BULGES`]） |
 ///
-/// **古い版は読めるまま保つ。** 追加は常に既存の並びの**後ろ**へ足す。
-pub(crate) const FORMAT_VERSION: u32 = 3;
+/// **古い版は読めるまま保つ。** 追加は常に既存の並びの**後ろ**へ足すか、
+/// 図形の新しい種類（[`kind`]）として足す。
+pub(crate) const FORMAT_VERSION: u32 = 4;
 
 /// コンポーネント定義セクションが入った最初の版。
 pub(crate) const VERSION_WITH_COMPONENTS: u32 = 2;
 
 /// パラメータと束縛が入った最初の版。
 pub(crate) const VERSION_WITH_PARAMS: u32 = 3;
+
+/// ポリラインのふくらみ（円弧の区間）が入った最初の版。
+pub(crate) const VERSION_WITH_BULGES: u32 = 4;
 
 /// 標準のファイル拡張子（ドットなし）。
 pub const EXTENSION: &str = "ymc";
@@ -124,10 +129,16 @@ pub(crate) mod kind {
     pub const ARC: u8 = 2;
     /// [`crate::Geometry::Xline`]。
     pub const XLINE: u8 = 3;
-    /// [`crate::Geometry::Polyline`]。
+    /// 直線だけの [`crate::Geometry::Polyline`]。`closed u8 | n u32 | n × (x f64, y f64)`。
     pub const POLYLINE: u8 = 4;
     /// [`crate::Geometry::Instance`]（形式 v2 以降）。
     pub const INSTANCE: u8 = 5;
+    /// ふくらみを 1 つでも持つ [`crate::Geometry::Polyline`]（形式 v4 以降）。
+    /// `closed u8 | n u32 | n × (x f64, y f64, bulge f64)`。
+    ///
+    /// 直線だけのポリラインは [`POLYLINE`] のまま書く。円弧の区間を使っていない図面の
+    /// バイト列が、版の数字のほかは変わらないようにするため（ADR-0056）。
+    pub const POLYLINE_WITH_BULGES: u8 = 6;
 }
 
 /// インスタンスの配置に付くフラグのビット位置。

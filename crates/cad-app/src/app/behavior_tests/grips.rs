@@ -510,20 +510,13 @@ fn moving_the_right_edge_of_a_polyline_rectangle_changes_its_width() {
     };
     assert_eq!(pl.vertices.len(), 4, "頂点の数は変わらない");
     assert!(pl.closed);
-    let right = pl.vertices[1].x;
+    let corners: Vec<Point2> = pl.points().collect();
+    let right = corners[1].x;
     assert!(right > 250.0, "右の辺が右へ: {pl:?}");
-    assert_eq!(pl.vertices[1].x, pl.vertices[2].x, "右の辺は縦のまま");
-    assert_pt(
-        pl.vertices[1],
-        p(right, 100.0),
-        "高さは変わらない（F8 で水平）",
-    );
-    assert_pt(
-        pl.vertices[2],
-        p(right, 160.0),
-        "高さは変わらない（F8 で水平）",
-    );
-    assert_pt(pl.vertices[0], p(100.0, 100.0), "左の辺は動かない");
+    assert_eq!(corners[1].x, corners[2].x, "右の辺は縦のまま");
+    assert_pt(corners[1], p(right, 100.0), "高さは変わらない（F8 で水平）");
+    assert_pt(corners[2], p(right, 160.0), "高さは変わらない（F8 で水平）");
+    assert_pt(corners[0], p(100.0, 100.0), "左の辺は動かない");
 }
 
 /// 円の四分点を掴むと、カーソル横の寸法入力の欄は「半径」だけ（角度の欄は出ない）。

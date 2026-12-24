@@ -10,7 +10,7 @@ use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
-use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
+use crate::file_ops::{self, FileAction, FileOps, FileOutcome, Notice, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
@@ -1625,15 +1625,25 @@ impl CadApp {
         }
     }
 
+    /// 済んだファイル操作の案内をコマンドラインへ出す。
+    fn tell(&mut self, notice: Notice) {
+        let Notice { done, warning, fix } = notice;
+        self.session.cmdline.info(done);
+        if let Some(warning) = warning {
+            let fix = fix.map_or_else(String::new, |fix| format!("\n  {fix}"));
+            self.session.cmdline.warn(warning + &fix);
+        }
+    }
+
     /// ファイル操作の結果をコマンドラインへ出す。
     fn report_file_outcome(&mut self, outcome: FileOutcome) {
         for note in self.files.take_notes() {
-            self.session.cmdline.info(note);
+            self.tell(note);
         }
         match outcome {
             FileOutcome::Nothing => {}
             // 保存。図面はそのままなので、選択・スナップ・座標の欄は変えない（Issue #41）。
-            FileOutcome::Ok(msg) => self.session.cmdline.info(msg),
+            FileOutcome::Ok(notice) => self.tell(notice),
             FileOutcome::Replaced(msg) => {
                 self.drop_derived_state();
                 self.session.cmdline.info(msg);

@@ -33,7 +33,7 @@ pub struct Settings {
     pub window_width: f32,
     pub window_height: f32,
     pub maximized: bool,
-    /// FILLET の半径と CHAMFER の距離。
+    /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径。
     pub tools: ToolSettings,
     /// 自動保存（Issue #124）をするか。画面からは切り替えられない。
     pub autosave: bool,
@@ -140,6 +140,12 @@ const ITEMS: &[Item] = &[
         parse_length,
         |v: f64| v.to_string()
     ),
+    item!(
+        "rectangle_radius",
+        tools.rectangle_radius,
+        parse_length_or_zero,
+        |v: f64| v.to_string()
+    ),
 ];
 
 fn parse_switch(text: &str) -> Option<bool> {
@@ -160,9 +166,14 @@ fn parse_size(text: &str, min: f32) -> Option<f32> {
 
 /// 画面（FILLET の `R`・CHAMFER の `D`）と同じく、0 より大きい値だけ。
 fn parse_length(text: &str) -> Option<f64> {
+    parse_length_or_zero(text).filter(|v| *v > 0.0)
+}
+
+/// 画面（RECTANGLE の `F`）と同じく、0 以上の値。
+fn parse_length_or_zero(text: &str) -> Option<f64> {
     text.parse()
         .ok()
-        .filter(|v: &f64| v.is_finite() && *v > 0.0)
+        .filter(|v: &f64| v.is_finite() && *v >= 0.0)
 }
 
 /// 自動保存の間隔。短すぎると書き続け、長すぎると失う作業が増える。
@@ -360,6 +371,7 @@ mod tests {
                 fillet_radius: 0.5,
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
+                rectangle_radius: 7.25,
             },
             autosave: false,
             autosave_interval: 90.5,
@@ -376,9 +388,10 @@ mod tests {
     #[test]
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
-                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n";
+                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n\
+                    rectangle_radius = -0.5\n";
         let (s, bad) = parse(text);
-        assert_eq!(bad, [2, 3, 4, 5, 6, 10]);
+        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11]);
         assert_eq!(
             s,
             Settings {

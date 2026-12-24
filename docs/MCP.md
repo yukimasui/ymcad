@@ -64,6 +64,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 |---|---|
 | 角度 | 入出力とも**度**（内部はラジアン。円弧は開始角から終了角へ反時計回り） |
 | 座標 | `f64` の数値。点は `{"x": 1.0, "y": 2.0}`（入力は `[1.0, 2.0]` も可） |
+| ポリラインの円弧 | 頂点の `bulge`（ふくらみ）が、**その頂点から次の頂点まで**の円弧を表します。値は中心角の 1/4 の tan で、**正が反時計回り**、`1` が半円、`0` か省略が直線（DXF のグループコード 42 と同じ）。90 度の角丸は `"tan(22.5)"`。閉じたポリラインの最後の頂点の値は、先頭へ戻る区間のもの |
 | 数値の入力 | JSON の数値か**式の文字列**（`"100*2+5"`・`"sqrt(2)*50"`・`"cos(60)*10"`。式の中の角度は度。パラメータは使えない）。0 除算・負の平方根・NaN・無限大はエラー |
 | 境界ボックス | `{"min": 点, "max": 点}`。図形が無い・無限（作図線）は `null` |
 | 図形の種類 | `line` / `circle` / `arc` / `xline` / `polyline` / `instance` |
@@ -94,7 +95,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | 道具 | 内容 | 図面・ファイルを |
 |---|---|---|
 | `new_drawing{discard_changes?}` | 空の新規図面にする | 図面を捨てる |
-| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く。読めなかった・直して開いたところがあれば `warnings` | 図面を捨てる |
+| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く。`.dxf` はテキスト・バイナリのどちらの形式でもよく、見分けた文字コードを `encoding` に返す。読めなかった・直して開いたところがあれば `warnings` | 図面を捨てる |
 | `save_drawing{path?, overwrite?}` | 保存する。`path` を省くと開いた（前に保存した）`.ymc` へ。**開いたのが `.dxf` なら `path` を省けない**（`.ymc` か、明示の `.dxf`） | **ファイルを書く** |
 | `drawing_info` | 図面名・パス・形式・未保存か・数・範囲・取り消せるか・ファイルが他で書き換えられたか・root・`poisoned`（内部エラーで保存できない） | 読むだけ |
 | `list_entities{layer?, type?, bbox?, limit?, offset?}` | 図形の要約（id・type・layer・bbox）の一覧。既定 100 件・上限 1000 件。続きは `next_offset` | 読むだけ |
@@ -109,7 +110,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | 道具 | 内容 |
 |---|---|
 | `add_entities{entities, layer?}` | 図形をまとめて描く。`layer` を省くと現在レイヤ。種類と形は下の表。返り値 `ids` |
-| `modify_entities{changes: [{id, set}]}` | `set` に書いた項目だけ変える（ID・レイヤ・色はそのまま）。`get_entities` の `geometry` をそのまま渡してもよい |
+| `modify_entities{changes: [{id, set}]}` | `set` に書いた項目だけ変える（ID・レイヤ・色はそのまま）。`get_entities` の `geometry` をそのまま渡してもよい。ポリラインの `vertices` で `bulge` を書かなかった頂点は、**今のふくらみのまま**（直線に戻すなら `0` と書く） |
 | `delete_entities{ids}` | 消す（`undo` で同じ ID のまま戻る） |
 | `move_entities{ids, delta, copy?}` | 平行移動。`copy: true` で複製（`created`） |
 | `rotate_entities{ids, center, angle_deg, copy?}` | 回転（度、反時計回りが正） |
@@ -118,7 +119,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `set_entity_layer{ids, layer}` | 別のレイヤへ移す |
 | `add_layer{name, color, linetype?}` | レイヤを作る。`color` は ACI 1〜255、`linetype` は `continuous` / `dashed` / `center` / `hidden`。同名は拒む |
 | `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回）。レイヤ 0 の名前は変えられない |
-| `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤ・コンポーネントの中身が使っているレイヤは消せない。ロック中のレイヤに図形があれば拒む |
+| `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤ・コンポーネントの中身が使っているレイヤは消せない（中身のレイヤを変える道具は無いので、ymcad の画面で `EDITCOMP` → 別のレイヤへ移す → `ENDCOMP`）。ロック中のレイヤに図形があれば拒む |
 
 `add_entities` で描ける形（`modify_entities` の `set` も同じ項目名）:
 
@@ -128,14 +129,22 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `circle` | `center`, `radius` |
 | `arc` | `center`, `radius`, `start_angle`, `end_angle`（度。開始から終了へ反時計回り）か、3 点 `start`, `through`, `end` |
 | `xline`（無限の作図線） | `origin` と、`angle`（度）・`direction`・`through`（もう 1 つの通過点）のどれか |
-| `polyline` | `vertices`（点の配列）, `closed`（省略時 `false`。閉じるなら頂点 3 個以上） |
+| `polyline` | `vertices`（点の配列。円弧の区間は `{"x": 1.0, "y": 2.0, "bulge": 0.5}` か `[1.0, 2.0, 0.5]`）, `closed`（省略時 `false`。閉じるなら頂点 3 個以上、円弧の区間があれば 2 個以上） |
 
 インスタンス（`instance`）は `add_entities` では置けません（`insert_component` で置く）。
 `modify_entities` では配置（`origin`・`rotation`・`scale`・`flipped`）を変えられます。
 参照するコンポーネントとパラメータの上書き（`overrides`）は変えられません（同じ値を渡し返すのはかまいません）。
 上書きは `set_instance_params`、別のコンポーネントにするなら `delete_entities` と `insert_component` で。
 
-拒むもの: 長さ 0 の線分・半径 0 以下の円・一直線上の 3 点の円弧・頂点の足りないポリライン・NaN・無限大・
+例（直線の部分が長さ 30・幅 10 の長円。両端が半円）:
+
+```json
+{"name": "add_entities", "arguments": {"entities": [
+  {"type": "polyline", "closed": true, "vertices": [[0, 0], [30, 0, 1], [30, 10], [0, 10, 1]]}]}}
+```
+
+拒むもの: 長さ 0 の線分・半径 0 以下の円・一直線上の 3 点の円弧・頂点の足りないポリライン・**開いた**ポリラインの最後の頂点の
+`bulge`（次の頂点が無いので使われない。`closed` の付け忘れに気づけるように拒む）・NaN・無限大・
 絶対値が 10 億（`1e9`）を超える座標、変形した結果がこれらになるもの、種類の変更、ポリラインの頂点の数の変更
 （作り直すなら `delete_entities` と `add_entities`。ID は変わります）。
 
@@ -172,7 +181,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `circle` | `center.x`, `center.y`, `radius` |
 | `arc` | `center.x`, `center.y`, `radius`, `start_angle`, `end_angle` |
 | `xline` | `origin.x`, `origin.y`, `angle` |
-| `polyline` | `vertices[i].x`, `vertices[i].y` |
+| `polyline` | `vertices[i].x`, `vertices[i].y`（`bulge` は束縛できない。頂点が動いても値は変わらないので、弧は伸び縮みする） |
 | `instance`（入れ子） | `origin.x`, `origin.y`, `rotation`, `scale` |
 
 上書きの値（`insert_component` の `params`・`set_instance_params` の `values`）は**宣言の型で読みます**: 数値は JSON の数値か
@@ -234,6 +243,9 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
   ありません（ACI 10 以降は灰 160。黄 ACI 2 は輝度が高いが、色そのものに意味があるので寄せません）
 - 作図線と、範囲を横切る線分・ポリラインは範囲で切って描きます。半径が 1e5 px を超える円・円弧（大きな円の一部だけを
   拡大して見るとき）は、見える角度の窓だけを折れ線にして描きます
+- 円弧と、ポリラインの円弧の区間は SVG の `A` で描きます。中心角 120 度ごとに分けるので、1 つの円弧に `A` が
+  2〜3 個並ぶことがあります。ポリラインの区間は、範囲の外にあるものを書かず、1 つも見えなければ
+  `entities_outside_view` に数えます
 
 ## 安全策
 

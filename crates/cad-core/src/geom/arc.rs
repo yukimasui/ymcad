@@ -12,6 +12,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 const MIN_TESS_SEGMENTS: u32 = 2;
 /// テッセレーション分割数の上限。`max_sagitta` が極端に小さくてもレンダラをハングさせない。
 const MAX_TESS_SEGMENTS: u32 = 4096;
+/// 円を割る数の下限。2 つに割ると行って戻るだけの線になり、面を囲まない。
+const MIN_CIRCLE_SEGMENTS: u32 = 4;
 
 /// 円。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,13 +70,14 @@ impl Circle {
 
     /// 真の円との誤差（サジッタ）が `max_sagitta` 以下になるポリライン近似。
     ///
+    /// 誤差が半径より大きくても、四角形（[`MIN_CIRCLE_SEGMENTS`]）より粗くはしない。
     /// 退化円（半径 ~ 0）では中心 1 点のみを返す。
     #[must_use]
     pub fn tessellate(&self, max_sagitta: f64) -> Vec<Point2> {
         if self.is_degenerate() {
             return vec![self.center];
         }
-        let n = tessellation_segment_count(self.radius, TAU, max_sagitta);
+        let n = tessellation_segment_count(self.radius, TAU, max_sagitta).max(MIN_CIRCLE_SEGMENTS);
         (0..n)
             .map(|i| self.point_at_angle(TAU * f64::from(i) / f64::from(n)))
             .collect()
@@ -159,7 +162,9 @@ impl Arc {
     #[must_use]
     pub fn contains_angle(&self, rad: f64) -> bool {
         let offset = wrap_2pi(rad - self.start_angle);
-        le_angle(offset, self.sweep())
+        // 始点のわずかに手前は、正規化すると 1 周近い値になる。`sweep` と比べるだけでは
+        // 範囲の外に見えるので、始点と同じ角度かを先に見る。
+        eq_angle(offset, 0.0) || le_angle(offset, self.sweep())
     }
 
     /// 掃引に沿ったパラメータ `t`（`0` で始点、`1` で終点）上の点。
@@ -273,26 +278,36 @@ fn le_angle(a: f64, b: f64) -> bool {
 /// `sweep` 全体を弧長誤差 `max_sagitta` 以下で近似するために必要な分割数を求める。
 ///
 /// サジッタの式 `s = r * (1 - cos(θ/2))` を満たす最小の分割数を、
-/// 下限 [`MIN_TESS_SEGMENTS`] から上限 [`MAX_TESS_SEGMENTS`] まで走査して探す
+/// 下限 [`MIN_TESS_SEGMENTS`] から上限 [`MAX_TESS_SEGMENTS`] までの二分探索で探す
 /// （閉形式の `ceil` 計算では `f64` → 整数の丸め込みキャストが避けられないため、
-/// 整数を直接インクリメントするループで代替している）。
-fn tessellation_segment_count(radius: f64, sweep: f64, max_sagitta: f64) -> u32 {
-    let mut n = MIN_TESS_SEGMENTS;
-    while n < MAX_TESS_SEGMENTS {
+/// 整数の範囲を狭めていくことで代替している。サジッタは分割数について単調に減るので、
+/// 1 ずつ増やして探すのと同じ答えになる）。
+///
+/// 描画のたびに図形 1 つずつ呼ばれる。1 ずつ増やすと分割数と同じ回数の `cos` が要り、
+/// 円が 1 万個ある図面ではこれだけで描画の時間が目に見えて増える。
+pub(super) fn tessellation_segment_count(radius: f64, sweep: f64, max_sagitta: f64) -> u32 {
+    let is_fine_enough = |n: u32| {
         let seg_angle = sweep / f64::from(n);
         let sagitta = radius * (1.0 - (seg_angle * 0.5).cos());
-        if !gt_len(sagitta, max_sagitta) {
-            break;
+        !gt_len(sagitta, max_sagitta)
+    };
+    let (mut lo, mut hi) = (MIN_TESS_SEGMENTS, MAX_TESS_SEGMENTS);
+    while lo < hi {
+        let mid = lo.midpoint(hi);
+        if is_fine_enough(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
-        n += 1;
     }
-    n
+    lo
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::tolerance::{eq_len, EPS_LEN};
+    use crate::geom::tolerance::{eq_len, EPS_ANGLE, EPS_LEN};
+    use crate::snap::test_util::Lcg;
     use std::f64::consts::FRAC_PI_4;
 
     #[test]
@@ -330,6 +345,16 @@ mod tests {
         let c = Circle::new(Point2::new(1.0, 1.0), EPS_LEN * 0.1);
         let pts = c.tessellate(0.01);
         assert_eq!(pts.len(), 1);
+    }
+
+    /// 許す誤差が半径より大きくても、行って戻るだけの線にはならない。
+    #[test]
+    fn circle_tessellate_always_encloses_an_area() {
+        let c = Circle::new(Point2::new(3.0, -2.0), 0.5);
+        for max_sagitta in [0.1, 0.3, 0.5, 1.0, 100.0] {
+            let pts = c.tessellate(max_sagitta);
+            assert!(pts.len() >= 4, "誤差 {max_sagitta}: {pts:?}");
+        }
     }
 
     #[test]
@@ -377,6 +402,40 @@ mod tests {
         assert!(a.contains_angle(PI));
         assert!(a.contains_angle(FRAC_PI_2));
         assert!(!a.contains_angle(PI + FRAC_PI_2));
+    }
+
+    /// 始点も終点も、同じだけの幅を持って範囲に入る。
+    ///
+    /// 角度は点から求め直すので、端の点でも始点の角度よりわずかに手前になりうる。
+    /// 正規化すると 1 周近い値になるので、終点と比べるだけでは範囲の外に見える。
+    #[test]
+    fn arc_contains_angle_is_as_tolerant_at_the_start_as_at_the_end() {
+        let mut rng = Lcg::new(12041);
+        for i in 0..4000 {
+            let a = Arc::new(
+                Point2::new(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0)),
+                rng.next_f64(1.0, 100.0),
+                rng.next_f64(-TAU, TAU),
+                rng.next_f64(-TAU, TAU),
+            );
+            let what = format!("{i} 回目 {a:?}");
+            for end in [a.start_point(), a.end_point()] {
+                assert!(
+                    a.contains_angle((end - a.center).angle()),
+                    "{what}: {end:?}"
+                );
+            }
+            let last = a.start_angle + a.sweep();
+            let inside = EPS_ANGLE * 0.5;
+            assert!(a.contains_angle(a.start_angle - inside), "{what}: 始点の幅");
+            assert!(a.contains_angle(last + inside), "{what}: 終点の幅");
+            // 幅の外は、どちらの端でも範囲の外（1 周まるごとの弧に外は無い）。
+            let outside = EPS_ANGLE * 2.0;
+            if a.sweep() + 2.0 * outside < TAU {
+                assert!(!a.contains_angle(a.start_angle - outside), "{what}: 手前");
+                assert!(!a.contains_angle(last + outside), "{what}: 先");
+            }
+        }
     }
 
     #[test]
@@ -471,6 +530,30 @@ mod tests {
         assert!(pts.first().unwrap().eq_tol(a.start_point()));
         assert!(pts.last().unwrap().eq_tol(a.end_point()));
         assert!(pts.len() >= 3);
+    }
+
+    /// 分割数は「許容誤差に収まる最小の数」。1 ずつ増やして探した答えと同じになる。
+    #[test]
+    fn tessellation_uses_the_fewest_segments_that_fit() {
+        let slow = |radius: f64, sweep: f64, max_sagitta: f64| {
+            (MIN_TESS_SEGMENTS..MAX_TESS_SEGMENTS)
+                .find(|n| {
+                    let half = sweep / f64::from(*n) * 0.5;
+                    !gt_len(radius * (1.0 - half.cos()), max_sagitta)
+                })
+                .unwrap_or(MAX_TESS_SEGMENTS)
+        };
+        for radius in [0.01, 0.4, 1.0, 5.0, 37.0, 120.0, 5.0e3, 2.0e6, 1.0e9] {
+            for sweep in [0.001, 0.3, FRAC_PI_2, PI, 5.0, TAU] {
+                for max_sagitta in [0.0, 0.01, 0.1, 0.3, 10.0, 1.0e6] {
+                    assert_eq!(
+                        tessellation_segment_count(radius, sweep, max_sagitta),
+                        slow(radius, sweep, max_sagitta),
+                        "半径 {radius}、中心角 {sweep}、許容 {max_sagitta}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

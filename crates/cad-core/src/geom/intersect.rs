@@ -6,8 +6,10 @@
 
 use super::arc::{Arc, Circle};
 use super::line::Line;
-use super::point::Point2;
-use super::tolerance::{eq_len, gt_len, is_zero_len, lt_len};
+use super::point::{Point2, Vec2};
+use super::polyline::Polyline;
+use super::segment::{ArcSegment, Segment};
+use super::tolerance::{eq_len, gt_len, is_zero_len, len_tolerance, lt_len, EPS_REL};
 use super::xline::Xline;
 use crate::entity::Geometry;
 
@@ -217,6 +219,221 @@ pub fn xline_xline(a: &Xline, b: &Xline) -> Vec<Point2> {
 }
 
 // ---------------------------------------------------------------------------
+// ポリラインの円弧の区間との交点
+// ---------------------------------------------------------------------------
+//
+// 円弧の区間は、平らになるほど半径がいくらでも大きくなる。`Arc`（中心・半径・角度）へ直して
+// 上の関数へ渡すと、中心が遠すぎて交点が大きくずれる（[`super::segment`] の説明を参照）。
+// そこで、中心と半径を求めない形の円の式のまま解く。
+
+/// 円周を、`origin` からの変位 `q` の 2 次式 `α|q|² + β·q + γ = 0` で表したもの。
+///
+/// `|β|² − 4αγ = 1` になるように正規化してある（円周の上で式の傾きが 1 になり、
+/// 値が円周までの符号つき距離とほぼ同じになる）。`α` は曲率の半分なので、
+/// 平らな弧では 0 に近づくだけで、どの係数も有限のまま精度が落ちない。
+#[derive(Clone, Copy, Debug)]
+struct Rim {
+    origin: Point2,
+    alpha: f64,
+    beta: Vec2,
+    gamma: f64,
+    /// この係数を作った長さ（円なら半径、弧なら弦長）。丸め誤差の大きさの目安。
+    size: f64,
+}
+
+impl Rim {
+    fn of_circle(c: &Circle) -> Self {
+        Self {
+            origin: c.center,
+            alpha: 0.5 / c.radius,
+            beta: Vec2::ZERO,
+            gamma: -0.5 * c.radius,
+            size: c.radius,
+        }
+    }
+
+    fn of_segment(a: &ArcSegment) -> Self {
+        let (sin, cos) = a.half_sin_cos();
+        let chord = a.chord().vector();
+        let length = chord.len();
+        Self {
+            origin: a.chord().midpoint(),
+            alpha: sin / length,
+            beta: chord.perp() * (-cos / length),
+            gamma: -0.25 * sin * length,
+            size: length,
+        }
+    }
+
+    /// 円周からの（ほぼ）符号つき距離。`q` は `origin` からの変位。
+    fn at(&self, q: Vec2) -> f64 {
+        self.alpha * q.len_sq() + self.beta.dot(q) + self.gamma
+    }
+
+    /// 同じ円周を、別の点を原点にして表し直す。
+    fn seen_from(&self, origin: Point2) -> Self {
+        let shift = origin - self.origin;
+        Self {
+            origin,
+            alpha: self.alpha,
+            beta: self.beta + shift * (2.0 * self.alpha),
+            gamma: self.at(shift),
+            size: self.size,
+        }
+    }
+
+    /// 点 `through` を通り単位ベクトル `dir` を向く直線との交点。直線に沿った順に 0〜2 個。
+    /// 接する場合は 1 個。
+    fn meet_line(&self, through: Point2, dir: Vec2) -> Vec<Point2> {
+        // 原点から直線へ下ろした足を基準にする。`through` が遠くにあっても桁落ちしない。
+        let foot = dir.perp() * dir.cross(through - self.origin);
+        // 足からの距離 t について `α t² + 2h t + g = 0`。
+        let h = 0.5 * self.beta.dot(dir);
+        let g = self.at(foot);
+        let disc = h * h - self.alpha * g;
+
+        // 直線が円の内側へ食い込む深さ（半径 − 中心から直線までの距離）。負なら離れている。
+        // 半径も中心までの距離も桁違いに大きくなりうるので、差を取らずに求める。
+        let lean = (dir.cross(self.beta) + 2.0 * self.alpha * dir.cross(foot)).abs();
+        let depth = 2.0 * disc / (self.alpha.abs() * (1.0 + lean));
+        let tolerance = len_tolerance(self.size, foot.len());
+
+        let mut along = if depth < -tolerance {
+            Vec::new()
+        } else if depth <= tolerance {
+            // 接する場合はほぼ同一の 2 点ではなく、中心から下ろした足の 1 点だけを返す。
+            vec![-h / self.alpha]
+        } else {
+            // 2 つの根の片方は、そのまま解くと桁落ちする（平らな弧では `α` がほぼ 0）。
+            // 桁落ちしないほうを先に求め、もう片方は根の積から出す。
+            let q = -(h + disc.sqrt().copysign(h));
+            vec![q / self.alpha, g / q]
+        };
+        along.sort_by(f64::total_cmp);
+        along
+            .into_iter()
+            .map(|t| self.origin + foot + dir * t)
+            .collect()
+    }
+
+    /// 2 つの円周の交点。0〜2 個。同じ円・同心円は無限個か 0 個なので空を返す。
+    fn meet(&self, other: &Self) -> Vec<Point2> {
+        // 小さいほう（曲率の大きいほう）の円の上で解く。ほぼ直線の弧と小さな円なら、
+        // 「直線と円の交点」とほとんど同じ計算になり、精度が落ちない。
+        let (small, big) = if self.alpha.abs() >= other.alpha.abs() {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let big = big.seen_from(small.origin);
+        // 2 次の項を消すと、2 つの交点を通る直線 `normal·q + offset = 0` が残る。
+        let (n1, n2) = (big.beta * small.alpha, small.beta * big.alpha);
+        let normal = n1 - n2;
+        let offset = small.alpha * big.gamma - big.alpha * small.gamma;
+        let length = normal.len();
+        // 長さは「中心どうしの距離 × 2|α1 α2|」。中心が重なっているか、
+        // 引き算で桁が残らないほど同じ円に近ければ、交点は決まらない。
+        let centers = length / (2.0 * (small.alpha * big.alpha).abs());
+        if is_zero_len(centers) || length <= EPS_REL * (n1.len() + n2.len()) {
+            return Vec::new();
+        }
+        let unit = normal / length;
+        let through = small.origin - unit * (offset / length);
+        let small = Self {
+            size: small.size.max(big.size),
+            ..*small
+        };
+        small.meet_line(through, unit.perp())
+    }
+}
+
+/// 円周の上の点 `p` が、円弧の区間の範囲に（両端を含めて）入っているか。
+fn is_within(a: &ArcSegment, p: Point2) -> bool {
+    in_unit_range(a.closest_param(p))
+}
+
+/// 線分と円弧の区間の交点。0〜2 個。
+#[must_use]
+pub fn line_arc_segment(l: &Line, a: &ArcSegment) -> Vec<Point2> {
+    let Some(dir) = l.dir() else {
+        return if is_zero_len(a.dist_to(l.a)) {
+            vec![l.a]
+        } else {
+            Vec::new()
+        };
+    };
+    Rim::of_segment(a)
+        .meet_line(l.a, dir)
+        .into_iter()
+        .filter(|p| in_unit_range(l.closest_param(*p)) && is_within(a, *p))
+        .collect()
+}
+
+/// 作図線と円弧の区間の交点。0〜2 個。
+#[must_use]
+pub fn xline_arc_segment(x: &Xline, a: &ArcSegment) -> Vec<Point2> {
+    Rim::of_segment(a)
+        .meet_line(x.origin, x.direction)
+        .into_iter()
+        .filter(|p| is_within(a, *p))
+        .collect()
+}
+
+/// 円と円弧の区間の交点。0〜2 個。
+#[must_use]
+pub fn circle_arc_segment(c: &Circle, a: &ArcSegment) -> Vec<Point2> {
+    if c.is_degenerate() {
+        return Vec::new();
+    }
+    Rim::of_circle(c)
+        .meet(&Rim::of_segment(a))
+        .into_iter()
+        .filter(|p| is_within(a, *p))
+        .collect()
+}
+
+/// 円弧と円弧の区間の交点。0〜2 個。
+#[must_use]
+pub fn arc_arc_segment(arc: &Arc, a: &ArcSegment) -> Vec<Point2> {
+    circle_arc_segment(&Circle::new(arc.center, arc.radius), a)
+        .into_iter()
+        .filter(|p| arc.contains_angle((*p - arc.center).angle()))
+        .collect()
+}
+
+/// 円弧の区間どうしの交点。0〜2 個。
+#[must_use]
+pub fn arc_segments(a: &ArcSegment, b: &ArcSegment) -> Vec<Point2> {
+    Rim::of_segment(a)
+        .meet(&Rim::of_segment(b))
+        .into_iter()
+        .filter(|p| is_within(a, *p) && is_within(b, *p))
+        .collect()
+}
+
+/// 線分とポリラインの交点。区間の順に並ぶ（隣り合う区間のつなぎ目では同じ点が 2 回出る）。
+#[must_use]
+pub fn line_polyline(l: &Line, p: &Polyline) -> Vec<Point2> {
+    p.segments()
+        .flat_map(|s| match s {
+            Segment::Line(seg) => line_line(l, &seg),
+            Segment::Arc(arc) => line_arc_segment(l, &arc),
+        })
+        .collect()
+}
+
+/// 作図線とポリラインの交点。区間の順に並ぶ（隣り合う区間のつなぎ目では同じ点が 2 回出る）。
+#[must_use]
+pub fn xline_polyline(x: &Xline, p: &Polyline) -> Vec<Point2> {
+    p.segments()
+        .flat_map(|s| match s {
+            Segment::Line(seg) => xline_line(x, &seg),
+            Segment::Arc(arc) => xline_arc_segment(x, &arc),
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // パラメータつきの交点 — TRIM / EXTEND 用
 // ---------------------------------------------------------------------------
 //
@@ -265,10 +482,7 @@ pub fn line_params_extended(target: &Line, cutter: &Geometry) -> Vec<f64> {
         Geometry::Circle(c) => xline_circle(&infinite, c),
         Geometry::Arc(a) => xline_arc(&infinite, a),
         Geometry::Xline(x) => xline_xline(&infinite, x),
-        Geometry::Polyline(p) => p
-            .segments()
-            .flat_map(|seg| xline_line(&infinite, &seg))
-            .collect(),
+        Geometry::Polyline(p) => xline_polyline(&infinite, p),
         // インスタンスは**呼び出し側が事前に展開する**約束
         // （`command::edit_geometry::cutters_except` を参照）。
         // ここで定義を引けるようにすると、交点計算が図面の状態に依存してしまう。
@@ -292,10 +506,7 @@ fn intersections_with(target: &Line, cutter: &Geometry) -> Vec<Point2> {
         Geometry::Circle(c) => line_circle(target, c),
         Geometry::Arc(a) => line_arc(target, a),
         Geometry::Xline(x) => xline_line(x, target),
-        Geometry::Polyline(p) => p
-            .segments()
-            .flat_map(|seg| line_line(target, &seg))
-            .collect(),
+        Geometry::Polyline(p) => line_polyline(target, p),
         // 上と同じ。インスタンスは呼び出し側が展開してから渡す。
         Geometry::Instance(_) => Vec::new(),
     }
@@ -399,6 +610,37 @@ mod tests {
         let pts = line_arc(&l, &a);
         assert_eq!(pts.len(), 1);
         assert!(pts[0].x > 0.0);
+    }
+
+    /// 円弧の端でちょうど終わる線分は、始点でも終点でも交わる（TRIM の境界になる）。
+    ///
+    /// 線分はかすめる向きを避け、円の内側と外側の両方から端へ引く。
+    #[test]
+    fn a_line_ending_at_an_arc_end_meets_it_there() {
+        let mut rng = Lcg::new(12042);
+        let mut missed = [0, 0];
+        for _ in 0..4000 {
+            let a = Arc::new(
+                p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0)),
+                rng.next_f64(1.0, 100.0),
+                rng.next_f64(-PI, PI),
+                rng.next_f64(-PI, PI),
+            );
+            let reach = a.radius * rng.next_f64(0.0, 0.8);
+            let inside = a.center + Vec2::polar(rng.next_f64(-PI, PI), reach);
+            for (end, missed) in [a.start_point(), a.end_point()]
+                .into_iter()
+                .zip(&mut missed)
+            {
+                for from in [inside, end + (end - inside)] {
+                    let hits = line_arc(&Line::new(from, end), &a);
+                    if !hits.iter().any(|h| h.eq_tol(end)) {
+                        *missed += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(missed, [0, 0], "見落とした数（始点、終点）");
     }
 
     #[test]
@@ -593,5 +835,349 @@ mod tests {
         // 完全に重なっていても、無限個の交点は表現できないので空。
         let c = xl(10.0, 0.0, 1.0, 0.0);
         assert!(xline_xline(&a, &c).is_empty());
+    }
+
+    // ---- ポリラインの円弧の区間 --------------------------------------------------
+
+    use crate::geom::test_util::{folded, random_bulge, random_polyline, FOLD_DEPTH};
+    use crate::geom::tolerance::EPS_LEN;
+    use crate::geom::PolyVertex;
+    use crate::snap::test_util::Lcg;
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    fn arc_segment(start: Point2, end: Point2, bulge: f64) -> ArcSegment {
+        match Segment::new(start, end, bulge) {
+            Segment::Arc(a) => a,
+            Segment::Line(_) => panic!("円弧の区間になるはず: {start:?} → {end:?}、{bulge}"),
+        }
+    }
+
+    /// 原点を中心にした半径 5 の円の下半分（反時計回り）。
+    fn lower_half() -> ArcSegment {
+        arc_segment(p(-5.0, 0.0), p(5.0, 0.0), 1.0)
+    }
+
+    /// 順序を問わず同じ点の集まりか。
+    fn assert_points(actual: &[Point2], expected: &[Point2], what: &str) {
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "{what}: {actual:?}（{expected:?} のはず）"
+        );
+        for e in expected {
+            assert!(
+                actual.iter().any(|a| a.eq_tol(*e)),
+                "{what}: {e:?} が無い（{actual:?}）"
+            );
+        }
+    }
+
+    /// 弧のある側の交点だけを返す。円周の反対側（弧の無い側）は数えない。
+    #[test]
+    fn arc_segments_are_hit_only_where_the_arc_is() {
+        let a = lower_half();
+        let vertical = Line::new(p(0.0, -10.0), p(0.0, 10.0));
+        assert_points(
+            &line_arc_segment(&vertical, &a),
+            &[p(0.0, -5.0)],
+            "縦の線分",
+        );
+        let low = Line::new(p(-10.0, -3.0), p(10.0, -3.0));
+        let hits = line_arc_segment(&low, &a);
+        assert_points(&hits, &[p(-4.0, -3.0), p(4.0, -3.0)], "弧を横切る線分");
+        assert!(hits[0].x < hits[1].x, "線分に沿った順に並ぶ");
+        let high = Line::new(p(-10.0, 3.0), p(10.0, 3.0));
+        assert_points(&line_arc_segment(&high, &a), &[], "弧の無い側");
+        // 線分が途中で終わっていれば、届いたところまで。
+        let short = Line::new(p(-10.0, -3.0), p(0.0, -3.0));
+        assert_points(&line_arc_segment(&short, &a), &[p(-4.0, -3.0)], "短い線分");
+
+        let x = Xline::new(p(100.0, -3.0), Vec2::new(-2.0, 0.0)).expect("非ゼロ");
+        assert_points(
+            &xline_arc_segment(&x, &a),
+            &[p(-4.0, -3.0), p(4.0, -3.0)],
+            "作図線",
+        );
+        // 同じ大きさの円をずらす。円周どうしは (2.5, ±4.33) で交わる。
+        let c = Circle::new(p(5.0, 0.0), 5.0);
+        let y = 18.75_f64.sqrt();
+        assert_points(&circle_arc_segment(&c, &a), &[p(2.5, -y)], "円");
+        let upper = Arc::new(p(5.0, 0.0), 5.0, 0.0, PI);
+        assert_points(&arc_arc_segment(&upper, &a), &[], "相手の円弧が無い側");
+        let lower = Arc::new(p(5.0, 0.0), 5.0, PI, 0.0);
+        assert_points(&arc_arc_segment(&lower, &a), &[p(2.5, -y)], "円弧");
+        let other = arc_segment(p(0.0, 0.0), p(10.0, 0.0), 1.0);
+        assert_points(&arc_segments(&a, &other), &[p(2.5, -y)], "円弧の区間どうし");
+        assert_points(&arc_segments(&other, &a), &[p(2.5, -y)], "入れ替えても同じ");
+    }
+
+    /// 端点で触れるだけの相手も 1 点で当たる。
+    #[test]
+    fn arc_segments_are_hit_at_their_ends() {
+        let a = lower_half();
+        let through_start = Line::new(p(-6.0, 1.0), p(-4.0, -1.0));
+        assert_points(
+            &line_arc_segment(&through_start, &a),
+            &[p(-5.0, 0.0)],
+            "始点を通る線分",
+        );
+        let to_end = Line::new(p(5.0, 0.0), p(9.0, 3.0));
+        assert_points(
+            &line_arc_segment(&to_end, &a),
+            &[p(5.0, 0.0)],
+            "終点から出る線分",
+        );
+        // 退化した線分は、点が弧の上にあるかだけを見る。
+        let on = Line::new(p(0.0, -5.0), p(0.0, -5.0));
+        assert_points(&line_arc_segment(&on, &a), &[p(0.0, -5.0)], "弧の上の点");
+        let off = Line::new(p(0.0, 5.0), p(0.0, 5.0));
+        assert_points(&line_arc_segment(&off, &a), &[], "弧の無い側の点");
+    }
+
+    /// 接するときは 1 点だけ。わずかに離れれば 0、食い込めば 2 点。
+    #[test]
+    fn tangent_arc_segments_touch_once() {
+        let a = lower_half();
+        let level = |y: f64| Line::new(p(-10.0, y), p(10.0, y));
+        assert_points(&line_arc_segment(&level(-5.0), &a), &[p(0.0, -5.0)], "接線");
+        assert!(line_arc_segment(&level(-5.0 - 1000.0 * EPS_LEN), &a).is_empty());
+        assert_eq!(
+            line_arc_segment(&level(-5.0 + 1000.0 * EPS_LEN), &a).len(),
+            2
+        );
+        for (center, radius, what) in [
+            (p(0.0, -8.0), 3.0, "外接"),
+            (p(0.0, -3.0), 2.0, "内接"),
+            (p(0.0, 2.0), 7.0, "弧を包む円に内接"),
+        ] {
+            let hits = circle_arc_segment(&Circle::new(center, radius), &a);
+            assert_points(&hits, &[p(0.0, -5.0)], what);
+        }
+        // 滑らかにつながる 2 本（四分円と四分円の S 字）は、つなぎ目で接する。
+        let first = arc_segment(p(-10.0, 0.0), p(0.0, 0.0), 0.4);
+        let second = arc_segment(p(0.0, 0.0), p(10.0, 0.0), -0.4);
+        assert_points(
+            &arc_segments(&first, &second),
+            &[p(0.0, 0.0)],
+            "S 字のつなぎ目",
+        );
+    }
+
+    /// 同じ円の上の弧・同心の弧は、交点が無限個か 0 個なので空。
+    #[test]
+    fn overlapping_and_concentric_arc_segments_have_no_points() {
+        let a = lower_half();
+        assert!(arc_segments(&a, &a).is_empty());
+        assert!(circle_arc_segment(&Circle::new(Point2::ORIGIN, 5.0), &a).is_empty());
+        assert!(circle_arc_segment(&Circle::new(Point2::ORIGIN, 3.0), &a).is_empty());
+        assert!(circle_arc_segment(&Circle::new(Point2::ORIGIN, 0.0), &a).is_empty());
+    }
+
+    /// ほとんど直線の弧との交点も、弦との交点からサジッタより離れない。
+    ///
+    /// 弦長 1000・サジッタがトレランスちょうどの弧は半径が 10 の 14 乗あり、
+    /// 中心と半径で解くと交点が 0.01 の桁でずれるか、消える。
+    #[test]
+    fn nearly_flat_arc_segments_are_hit_like_their_chord() {
+        for chord in [1.0, 1000.0, 1.0e6] {
+            let (start, end) = (p(-7.0, 3.0), p(-7.0 + 0.8 * chord, 3.0 + 0.6 * chord));
+            let line = Line::new(start, end);
+            let normal = Vec2::new(-0.6, 0.8);
+            for bulge in [2.002 * EPS_LEN / chord, -2.002 * EPS_LEN / chord] {
+                let a = arc_segment(start, end, bulge);
+                for along in [0.0, 0.1, 0.5, 0.77, 1.0] {
+                    let at = line.point_at(along);
+                    let what = format!("弦長 {chord}、ふくらみ {bulge}、{along}");
+                    let slack = 4.0 * EPS_LEN + chord * f64::EPSILON * 8.0;
+                    let near = |hits: Vec<Point2>, kind: &str| {
+                        assert_eq!(hits.len(), 1, "{what} {kind}: {hits:?}");
+                        assert!(hits[0].dist(at) <= slack, "{what} {kind}: {:?}", hits[0]);
+                    };
+                    let slanted = Vec2::new(0.8, 0.6) * 0.5 + normal;
+                    near(
+                        line_arc_segment(&Line::new(at - slanted, at + slanted), &a),
+                        "線分",
+                    );
+                    let x = Xline::new(at + slanted * 1000.0, slanted).expect("非ゼロ");
+                    near(xline_arc_segment(&x, &a), "作図線");
+                    // 中心が弧の法線の上にある円は、弧と直角でなく接しも離れもしない位置に置く。
+                    let c = Circle::new(at + Vec2::new(0.8, 0.6) * 3.0, 3.0);
+                    let hits = circle_arc_segment(&c, &a);
+                    assert!(
+                        hits.iter().any(|h| h.dist(at) <= slack),
+                        "{what} 円: {hits:?}"
+                    );
+                    // 平らな弧どうし。相手は、弧の中点がちょうど `at` へ来るように置く。
+                    let lift = slanted.perp() * (0.001 / chord);
+                    let b = arc_segment(at - slanted + lift, at + slanted + lift, 0.001 / chord);
+                    near(arc_segments(&a, &b), "弧どうし");
+                }
+            }
+        }
+    }
+
+    /// 円弧の交点 `exact` と、折れ線に割って線分だけで求めた交点 `rough` が同じ場所を指すか。
+    ///
+    /// 折れ線は弧の内側を通るので、かするように交わる所では折れ線のほうだけ交わらないことがある。
+    /// そのとき円弧の側の 2 点は `near` より近くに並ぶ。
+    fn assert_same_places(exact: &[Point2], rough: &[Point2], near: f64, what: &str) {
+        for r in rough {
+            assert!(
+                exact.iter().any(|e| e.dist(*r) < near),
+                "{what}: 折れ線は {r:?} で交わるのに見つからない（{exact:?}）"
+            );
+        }
+        for (i, e) in exact.iter().enumerate() {
+            let grazing = exact
+                .iter()
+                .enumerate()
+                .any(|(j, o)| i != j && o.dist(*e) < near);
+            assert!(
+                grazing || rough.iter().any(|r| r.dist(*e) < near),
+                "{what}: {e:?} は折れ線では交わらない（{rough:?}）"
+            );
+        }
+    }
+
+    /// 乱数のポリラインと線分・作図線の交点を、折れ線に割ったものと突き合わせる。
+    #[test]
+    fn random_polylines_meet_lines_where_the_folded_line_does() {
+        let mut rng = Lcg::new(12021);
+        let mut found = 0;
+        for i in 0..150 {
+            let poly = random_polyline(&mut rng, i % 2 == 0);
+            let fold = folded(&poly, FOLD_DEPTH);
+            for _ in 0..4 {
+                let mut point = || p(rng.next_f64(-120.0, 120.0), rng.next_f64(-120.0, 120.0));
+                let l = Line::new(point(), point());
+                let what = format!("{i} 回目 {poly:?} と {l:?}");
+
+                let hits = line_polyline(&l, &poly);
+                for h in &hits {
+                    assert!(l.dist_to(*h) <= 10.0 * EPS_LEN, "{what}: 線分から離れた");
+                    assert!(poly.dist_to(*h) <= 10.0 * EPS_LEN, "{what}: 弧から離れた");
+                }
+                assert_same_places(&hits, &line_polyline(&l, &fold), 0.1, &what);
+                found += hits.len();
+
+                let x = Xline::new(l.a, l.vector()).expect("非ゼロ");
+                let hits = xline_polyline(&x, &poly);
+                for h in &hits {
+                    assert!(x.dist_to(*h) <= 10.0 * EPS_LEN, "{what}: 作図線から離れた");
+                    assert!(poly.dist_to(*h) <= 10.0 * EPS_LEN, "{what}: 弧から離れた");
+                }
+                assert_same_places(&hits, &xline_polyline(&x, &fold), 0.1, &what);
+                found += hits.len();
+            }
+        }
+        assert!(
+            found > 1000,
+            "交点が {found} 個しか無く、確かめられていない"
+        );
+    }
+
+    /// 乱数の円弧の区間と円・円弧・円弧の区間の交点を、折れ線に割ったものと突き合わせる。
+    #[test]
+    fn random_arc_segments_meet_circles_where_the_folded_line_does() {
+        let mut rng = Lcg::new(12022);
+        let mut found = 0;
+        let random_segment = |rng: &mut Lcg| loop {
+            let a = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
+            let b = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
+            let bulge = random_bulge(rng);
+            if let Segment::Arc(s) = Segment::new(a, b, bulge) {
+                return s;
+            }
+        };
+        for i in 0..200 {
+            let a = random_segment(&mut rng);
+            let single = Polyline::with_bulges(
+                vec![
+                    PolyVertex::new(a.start(), a.bulge()),
+                    PolyVertex::from(a.end()),
+                ],
+                false,
+            );
+            let pieces: Vec<Line> = folded(&single, FOLD_DEPTH)
+                .segments()
+                .map(|s| Line::new(s.start(), s.end()))
+                .collect();
+            let near_the_arc = |hits: &[Point2], what: &str| {
+                for h in hits {
+                    assert!(
+                        a.dist_to(*h) <= 10.0 * EPS_LEN,
+                        "{what}: 弧から離れた {h:?}"
+                    );
+                }
+            };
+
+            let center = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
+            let c = Circle::new(center, rng.next_f64(1.0, 150.0));
+            let what = format!("{i} 回目 {a:?} と {c:?}");
+            let hits = circle_arc_segment(&c, &a);
+            near_the_arc(&hits, &what);
+            for h in &hits {
+                assert!(c.dist_to(*h) <= 10.0 * EPS_LEN, "{what}: 円から離れた");
+            }
+            let rough: Vec<Point2> = pieces.iter().flat_map(|l| line_circle(l, &c)).collect();
+            assert_same_places(&hits, &rough, 0.1, &what);
+            found += hits.len();
+
+            let start = rng.next_f64(0.0, 6.0);
+            let entity = Arc::new(center, c.radius, start, start + rng.next_f64(0.5, 6.0));
+            let what = format!("{i} 回目 {a:?} と {entity:?}");
+            let hits = arc_arc_segment(&entity, &a);
+            near_the_arc(&hits, &what);
+            let rough: Vec<Point2> = pieces.iter().flat_map(|l| line_arc(l, &entity)).collect();
+            assert_same_places(&hits, &rough, 0.1, &what);
+
+            // 円弧の区間どうし。相手の側は、上のテストで確かめた線分との交点を使う。
+            let b = random_segment(&mut rng);
+            let what = format!("{i} 回目 {a:?} と {b:?}");
+            let hits = arc_segments(&a, &b);
+            near_the_arc(&hits, &what);
+            for h in &hits {
+                assert!(b.dist_to(*h) <= 10.0 * EPS_LEN, "{what}: 相手から離れた");
+            }
+            let rough: Vec<Point2> = pieces
+                .iter()
+                .flat_map(|l| line_arc_segment(l, &b))
+                .collect();
+            assert_same_places(&hits, &rough, 0.1, &what);
+            found += hits.len();
+        }
+        assert!(found > 100, "交点が {found} 個しか無く、確かめられていない");
+    }
+
+    /// TRIM / EXTEND が使うパラメータ。角丸の四角形の丸い角に当たる。
+    #[test]
+    fn line_params_see_the_arcs_of_a_polyline() {
+        // 幅・高さ 20、右上の角だけ半径 5 の四分円。
+        let q = (PI / 8.0).tan();
+        let rounded = Geometry::Polyline(Polyline::with_bulges(
+            vec![
+                PolyVertex::from(p(0.0, 0.0)),
+                PolyVertex::from(p(20.0, 0.0)),
+                PolyVertex::new(p(20.0, 15.0), q),
+                PolyVertex::from(p(15.0, 20.0)),
+                PolyVertex::from(p(0.0, 20.0)),
+            ],
+            true,
+        ));
+        // 角の弧の中心 (15, 15) を通る 45 度の線。弧とは 15 + 5/√2 で交わる。
+        let corner = 15.0 + 5.0 / 2.0_f64.sqrt();
+        let target = Line::new(p(10.0, 10.0), p(30.0, 30.0));
+        let params = line_params_against(&target, &rounded);
+        assert_eq!(params.len(), 1, "{params:?}");
+        assert!(target.point_at(params[0]).eq_tol(p(corner, corner)));
+        // 手前で終わっている線分を伸ばすと、同じ弧に届く。
+        let short = Line::new(p(10.0, 10.0), p(12.0, 12.0));
+        assert!(line_params_against(&short, &rounded).is_empty());
+        let params = line_params_extended(&short, &rounded);
+        let last = params.last().copied().expect("届くはず");
+        assert!(last > 1.0 && short.point_at(last).eq_tol(p(corner, corner)));
     }
 }

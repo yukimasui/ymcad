@@ -20,10 +20,12 @@ use crate::app::CadApp;
 
 mod autosave;
 mod context_menu;
+mod curves;
 mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
+mod polyline_arcs;
 mod properties;
 mod rename;
 mod select_all;

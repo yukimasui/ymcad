@@ -2,8 +2,8 @@
 //!
 //! 2 通りで確かめる。
 //!
-//! 1. **ソースの走査。** `tools/*.rs` の `fn prompt` の本体にある文字列をすべて取り出し、
-//!    1 行目を `cmdline/prompt.rs` で読む。どれも「何を求めているか」が読め、括弧が残らず、
+//! 1. **ソースの走査。** `tools/*.rs` の `fn prompt`・`fn prompt_with` の本体にある文字列をすべて
+//!    取り出し、1 行目を `cmdline/prompt.rs` で読む。どれも「何を求めているか」が読め、括弧が残らず、
 //!    「今できること」が空にならないこと。プロンプトを足して書式を崩すと落ちる
 //! 2. **実際に動かす。** `Session` で各コマンドを段階ごとに進め、出てきたプロンプトから組み立てる。
 //!    出てきたプロンプトがすべて 1 の走査で見つかったもの（の雛形）に当てはまること
@@ -33,16 +33,23 @@ const TOOL_SOURCES: [&str; 5] = [
     include_str!("../tools/grip.rs"),
 ];
 
-/// `fn prompt(&self) -> String {` の本体にある文字列リテラル（エスケープを戻し、`{..}` を [`HOLE`] にしたもの）。
+/// プロンプトを組み立てる関数の頭。
+const PROMPT_HEADS: [&str; 2] = [
+    "fn prompt(&self) -> String {",
+    "fn prompt_with(&self, settings: &ToolSettings) -> String {",
+];
+
+/// [`PROMPT_HEADS`] の本体にある文字列リテラル（エスケープを戻し、`{..}` を [`HOLE`] にしたもの）。
 fn prompt_literals(src: &str) -> Vec<String> {
-    const HEAD: &str = "fn prompt(&self) -> String {";
     let mut out = Vec::new();
-    let mut rest = src;
-    while let Some(at) = rest.find(HEAD) {
-        let body = &rest[at + HEAD.len()..];
-        let (literals, consumed) = literals_in_block(body);
-        out.extend(literals);
-        rest = &body[consumed..];
+    for head in PROMPT_HEADS {
+        let mut rest = src;
+        while let Some(at) = rest.find(head) {
+            let body = &rest[at + head.len()..];
+            let (literals, consumed) = literals_in_block(body);
+            out.extend(literals);
+            rest = &body[consumed..];
+        }
     }
     out
 }
@@ -362,11 +369,31 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(0.0, 70.0)
         .click(3.0, 73.0)
         .click(6.0, 70.0);
-    w.text("REC").click(0.0, 80.0).click(4.0, 84.0);
+    // 角丸の半径を決める前と後（後では、いまの値がプロンプトに入る）。
+    w.text("REC").click(-10.0, 80.0).click(-6.0, 84.0);
+    w.text("REC")
+        .text("F")
+        .text("1")
+        .click(0.0, 80.0)
+        .click(4.0, 84.0);
     w.text("PL")
         .click(0.0, 90.0)
         .click(5.0, 90.0)
         .click(5.0, 95.0)
+        .enter();
+    // 円弧: 最初の区間（途中の点 → 終点）、なめらかな円弧、`S`、閉じられる段階とそうでない段階。
+    w.text("PL")
+        .click(0.0, 90.0)
+        .text("A")
+        .click(3.0, 93.0)
+        .click(6.0, 90.0)
+        .text("S")
+        .click(9.0, 93.0)
+        .enter();
+    w.text("PL")
+        .click(0.0, 90.0)
+        .click(5.0, 90.0)
+        .text("A")
         .enter();
     w.text("XL").click(0.0, 100.0).click(1.0, 101.0).esc();
     w.text("XL").text("H").esc();

@@ -13,6 +13,9 @@ pub mod intersect;
 pub mod line;
 pub mod point;
 pub mod polyline;
+pub mod segment;
+#[cfg(test)]
+pub(crate) mod test_util;
 pub mod tolerance;
 pub mod xline;
 
@@ -21,6 +24,7 @@ pub use arc::{Arc, Circle};
 pub use corner::{chamfer, fillet, CornerResult};
 pub use line::Line;
 pub use point::{Point2, Vec2};
-pub use polyline::Polyline;
+pub use polyline::{PolyVertex, Polyline};
+pub use segment::{ArcSegment, Segment};
 pub use tolerance::{EPS_ANGLE, EPS_LEN, EPS_REL};
 pub use xline::Xline;

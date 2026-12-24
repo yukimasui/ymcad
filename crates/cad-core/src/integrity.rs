@@ -4,7 +4,7 @@
 //!
 //! - 存在しないレイヤ・グループ・コンポーネント定義への参照
 //! - 自分自身を（直接・間接に）含むコンポーネント定義
-//! - 範囲外の値（倍率が 0 の配置、単位ベクトルでない作図線の方向、深すぎる式）
+//! - 範囲外の値（倍率が 0 の配置、単位ベクトルでない作図線の方向、有限でないふくらみ、深すぎる式）
 //!
 //! **条件はこのモジュールだけに書く。** 同じ条件を見る口は 2 つある。
 //!
@@ -46,7 +46,7 @@ pub(crate) fn check_entity(entity: &Entity, ctx: &EditCtx<'_>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// インスタンスの定義が無い、配置か作図線の方向が範囲外の場合。
+/// インスタンスの定義が無い、配置・作図線の方向・ポリラインのふくらみが範囲外の場合。
 pub(crate) fn check_geometry(geom: &Geometry, defs: &DefinitionTable) -> Result<()> {
     match geom {
         Geometry::Instance(i) => {
@@ -56,7 +56,10 @@ pub(crate) fn check_geometry(geom: &Geometry, defs: &DefinitionTable) -> Result<
             geom.validate()
         }
         Geometry::Xline(_) => geom.validate(),
-        // 読み手はどんな値でも受け取る（モジュールドキュメント）。
+        Geometry::Polyline(p) if p.vertices.iter().any(|v| !v.bulge.is_finite()) => Err(
+            CadError::DegenerateGeometry("ポリラインのふくらみが有限ではありません"),
+        ),
+        // 読み手は、このほかはどんな値でも受け取る（モジュールドキュメント）。
         Geometry::Line(_) | Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Polyline(_) => {
             Ok(())
         }

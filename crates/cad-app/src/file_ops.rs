@@ -42,7 +42,7 @@ use std::time::Duration;
 use cad_core::{dxf, native, Document};
 
 use crate::autosave::{self, Recovery};
-use crate::editing::{EditSession, ToSave};
+use crate::editing::{EditSession, Edited, ToSave};
 use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
 };
@@ -163,13 +163,24 @@ impl PendingAction {
     }
 }
 
+/// 済んだ操作の、コマンドラインへ出す案内。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notice {
+    /// 何をしたか。
+    pub done: String,
+    /// そのままにすると困ること。`done` の次に、警告の色で出す。
+    pub warning: Option<String>,
+    /// `warning` を、いまの図面で直す方法。
+    pub fix: Option<String>,
+}
+
 /// 操作の結果。コマンドラインへ出すメッセージを返す。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileOutcome {
     /// 何も起きなかった（ダイアログでキャンセルされた等）。
     Nothing,
-    /// 成功（保存など）。図面はそのまま。表示するメッセージ。
-    Ok(String),
+    /// 成功（保存など）。図面はそのまま。
+    Ok(Notice),
     /// 成功して、図面を入れ替えた（NEW）。表示するメッセージ。
     ///
     /// 呼び出し側は選択やスナップなど、前の図面に結びついた状態を捨てる。
@@ -223,7 +234,7 @@ pub struct FileOps {
     /// 開いた・保存したファイル（最近使ったファイルへ記録する分）。
     used: Vec<PathBuf>,
     /// 操作の結果より先に出す案内（未保存確認の「保存する」の結果）。
-    notes: Vec<String>,
+    notes: Vec<Notice>,
     /// 保存せずに終わった図面を開き直す窓（起動したときだけ。Issue #124）。
     recovery: Option<Recovery>,
     /// その窓で開いた図面の、引き継ぐもの（[`Self::take_reopened`]）。
@@ -267,7 +278,7 @@ impl FileOps {
     }
 
     /// 操作の結果より先に出す案内を取り出す。
-    pub fn take_notes(&mut self) -> Vec<String> {
+    pub fn take_notes(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notes)
     }
 
@@ -482,8 +493,8 @@ impl FileOps {
                 };
                 let saved = self.save(doc, editing, &path);
                 match (saved, then) {
-                    (FileOutcome::Ok(msg), Some(action)) => {
-                        self.continue_after_save(msg, action, doc, editing)
+                    (FileOutcome::Ok(saved), Some(action)) => {
+                        self.continue_after_save(saved, action, doc, editing)
                     }
                     (saved, _) => saved,
                 }
@@ -494,15 +505,18 @@ impl FileOps {
     /// 保存できた後に元の操作（NEW / OPEN / QUIT）へ進む。
     ///
     /// 保存の結果（DXF の警告を含む）は、続きが開けても失敗しても消えないように
-    /// [`Self::take_notes`] へ積む。
+    /// [`Self::take_notes`] へ積む。直し方は除く。確認で見せてあり、進んだ先の図面ではもうできない。
+    ///
+    /// **未保存かどうかは見直さない。** 編集を終えられないまま保存すると未保存のまま残る
+    /// （[`Self::save_to`]）ので、見直すと同じ確認が何度も出て、元の操作へ進めなくなる。
     fn continue_after_save(
         &mut self,
-        saved_msg: String,
+        saved: Notice,
         next: PendingAction,
         doc: &mut Document,
         editing: Option<&EditSession>,
     ) -> FileOutcome {
-        self.notes.push(saved_msg);
+        self.notes.push(Notice { fix: None, ..saved });
         self.proceed(next, doc, editing)
     }
 
@@ -594,9 +608,12 @@ impl FileOps {
             self.dialog = None;
             self.close_refused = false;
             // 自分で選んだ操作なので、エラー（赤）にはしない（Issue #102）。
-            return FileOutcome::Ok(format!(
-                "「{title}」の結果を待つのをやめました。開いたままのダイアログで選んでも反映されません"
-            ));
+            return FileOutcome::Ok(Notice {
+                done: format!(
+                    "「{title}」の結果を待つのをやめました。開いたままのダイアログで選んでも反映されません"
+                ),
+                ..Notice::default()
+            });
         }
         FileOutcome::Nothing
     }
@@ -645,8 +662,7 @@ impl FileOps {
             // 保存した後の案内は、次の操作（終了など）で見えなくなるので、選ぶ前に伝える。
             // 写しの上で編集を終えてみるので、モーダルを出したときに 1 回だけ調べる。
             let edited = editing.and_then(|e| ToSave::new(doc, Some(e)).finish().edited);
-            let loose = edited.filter(|e| e.loose.is_some());
-            self.loose = loose.map(|e| e.note());
+            self.loose = edited.and_then(|e| e.warning_before_saving());
         }
         // Enter / Space はボタンを描く前に奪う。egui のボタンはフォーカスがあると Enter / Space で
         // 押されるので、Tab を 1 回押した後の Enter が「保存しない」になり、図面が捨てられる。
@@ -729,9 +745,9 @@ impl FileOps {
         if save {
             if doc.path().is_some() {
                 match self.execute(FileAction::Save, doc, editing) {
-                    FileOutcome::Ok(msg) => {
+                    FileOutcome::Ok(saved) => {
                         // 保存できたときだけ元の操作へ進む。
-                        outcome = self.continue_after_save(msg, pending, doc, editing);
+                        outcome = self.continue_after_save(saved, pending, doc, editing);
                     }
                     failed => outcome = failed,
                 }
@@ -829,6 +845,11 @@ impl FileOps {
         }
     }
 
+    /// `path` に保存する。
+    ///
+    /// 編集を終えられないまま保存したときだけは、保存先を覚えても**未保存のままにする**。
+    /// 開き直すと入口の配置が無くなっているので、保存済みにすると、終了や「開く」の前の確認が
+    /// 出ずに、配置ごと失う（ADR-0067 の決定 10）。
     fn save_to(doc: &mut Document, editing: Option<&EditSession>, path: &Path) -> FileOutcome {
         // 編集中のコンポーネントは、写しの上で編集を終えてから書く。`doc` は編集中のまま。
         let drawing = ToSave::new(doc, editing).finish();
@@ -841,19 +862,27 @@ impl FileOps {
 
         match result {
             Ok(warnings) => {
-                doc.mark_saved(Some(path.to_path_buf()));
-                let mut msg = format!("保存しました: {}", path.display());
+                let mut done = format!("保存しました: {}", path.display());
                 // DXF R12 で表現できず近似したものは黙って落とさず必ず伝える (ADR-0021)。
                 // ネイティブ形式は無損失なので、ここに来る警告は無い。
                 for w in warnings {
-                    msg.push_str("\n  警告: ");
-                    msg.push_str(&w);
+                    done.push_str("\n  警告: ");
+                    done.push_str(&w);
                 }
-                if let Some(edited) = &drawing.edited {
-                    msg.push_str("\n  ");
-                    msg.push_str(&edited.note());
+                let edited = drawing.edited.as_ref();
+                if let Some(note) = edited.and_then(Edited::note) {
+                    done.push_str("\n  ");
+                    done.push_str(&note);
                 }
-                FileOutcome::Ok(msg)
+                let warning = edited.and_then(Edited::warning_after_saving);
+                let fix = edited.and_then(Edited::fix_after_saving);
+                let path = Some(path.to_path_buf());
+                if warning.is_some() {
+                    doc.mark_unsaved(path);
+                } else {
+                    doc.mark_saved(path);
+                }
+                FileOutcome::Ok(Notice { done, warning, fix })
             }
             Err(e) => FileOutcome::Failed(format!("保存に失敗しました: {e}")),
         }
@@ -1096,17 +1125,17 @@ mod tests {
         doc.apply(Box::new(CreateGroup::new("GROUP", "組", ids)))
             .unwrap();
 
-        let FileOutcome::Ok(dxf_msg) = FileOps::save_to(&mut doc, None, &dir.join("a.dxf")) else {
-            panic!("DXF 保存は成功するはず");
+        let mut save = |name| match FileOps::save_to(&mut doc, None, &dir.join(name)) {
+            FileOutcome::Ok(notice) => notice.done,
+            other => panic!("{name} の保存は成功するはず: {other:?}"),
         };
+        let dxf_msg = save("a.dxf");
         assert!(
             dxf_msg.contains("警告"),
             "DXF では非可逆であることを伝えるはず: {dxf_msg}"
         );
 
-        let FileOutcome::Ok(ymc_msg) = FileOps::save_to(&mut doc, None, &dir.join("a.ymc")) else {
-            panic!("ネイティブ保存は成功するはず");
-        };
+        let ymc_msg = save("a.ymc");
         assert!(
             !ymc_msg.contains("警告"),
             "ネイティブ形式は無損失なので警告は出ないはず: {ymc_msg}"

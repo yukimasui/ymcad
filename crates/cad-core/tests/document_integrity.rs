@@ -18,7 +18,7 @@ use cad_core::command::{
 };
 use cad_core::component::{Binding, Instance, ParamDecl, Slot};
 use cad_core::expr::{parse, Expr, ParamType, UnOp};
-use cad_core::geom::{Circle, Line, Point2, Vec2, Xline};
+use cad_core::geom::{Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::native::read::{read_from_bytes, read_with_warnings};
 use cad_core::native::write::write_to_bytes;
 use cad_core::{
@@ -484,6 +484,12 @@ const DAMAGES: &[Damage] = &[
             force_entity(doc, Entity::new(Geometry::Xline(x), LayerId::ZERO));
         },
     ),
+    ("有限でないふくらみ", true, |doc, _| {
+        let arc = PolyVertex::new(Point2::ORIGIN, f64::NAN);
+        let end = PolyVertex::from(Point2::new(100.0, 0.0));
+        let geom = Geometry::Polyline(Polyline::with_bulges(vec![arc, end], false));
+        force_entity(doc, Entity::new(geom, LayerId::ZERO));
+    }),
     ("65 段の束縛の式", true, |doc, def| {
         force_definition(doc, def, |d| {
             d.bindings.push(Binding::new(0, Slot::LineBx, nested(65)));
@@ -612,9 +618,10 @@ const BROKEN_BY_AN_OLDER_VERSION: &[u8] = include_bytes!("fixtures/component_ins
 #[test]
 fn a_file_broken_by_an_older_version_opens() {
     let (doc, warnings) = read_with_warnings(BROKEN_BY_AN_OLDER_VERSION).expect("開けること");
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("「枠」"), "{warnings:?}");
-    assert!(warnings[0].contains("2 件"), "{warnings:?}");
+    // どのコンポーネントの中から、どのコンポーネントの配置を外したか。
+    let told = "コンポーネント「枠」の中身が自分自身へ戻る入れ子になっていたので、\
+                輪を作っていた「枠」「扉」の配置を 2 件外しました。形を確かめてから保存し直してください";
+    assert_eq!(warnings, [told]);
 
     let kinds = |entities: &[Entity]| {
         let kind = |e: &Entity| match &e.geom {

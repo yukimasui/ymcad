@@ -403,7 +403,7 @@ fn non_uniform_scale_is_expanded_with_the_right_shape() {
         panic!("楕円のポリラインのはず: {:?}", w[0])
     };
     assert!(pl.closed);
-    for v in &pl.vertices {
+    for v in pl.points() {
         let on = ((v.x - 10.0) / 2.0).powi(2) + v.y.powi(2);
         assert!(eq_len(on, 1.0), "楕円の上に無い: {v:?}");
     }
@@ -639,7 +639,7 @@ fn polylines_inside_blocks_are_read_too() {
         panic!("ポリラインのはず")
     };
     assert!(pl.closed);
-    assert!(pl.vertices[2].eq_tol(p(-1.0, -1.0)));
+    assert!(pl.vertices[2].point.eq_tol(p(-1.0, -1.0)));
     // 半回転の確認（回転は度で読まれる）。
     let i = instances(&doc);
     assert!(eq_angle(i[0].placement.rotation, PI));

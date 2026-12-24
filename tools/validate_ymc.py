@@ -32,13 +32,23 @@ from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 3
+MAX_KNOWN_VERSION = 4
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
 VERSION_WITH_PARAMS = 3
+# 円弧の区間を持つポリライン（図形の種類 6）が入った最初の版。
+VERSION_WITH_BULGES = 4
 
-KIND_NAMES = {0: "line", 1: "circle", 2: "arc", 3: "xline", 4: "polyline", 5: "instance"}
+KIND_NAMES = {
+    0: "line",
+    1: "circle",
+    2: "arc",
+    3: "xline",
+    4: "polyline",  # 直線だけ
+    5: "instance",
+    6: "polyline_arcs",  # 円弧の区間（ふくらみ）を 1 つでも持つポリライン
+}
 LINETYPE_NAMES = {0: "continuous", 1: "dashed", 2: "center", 3: "hidden"}
 
 COLOR_BY_LAYER = 0
@@ -81,7 +91,7 @@ MAX_FUNC2 = 3
 MAX_EXPR_DEPTH = 64
 
 # 図形ごとの固定長ペイロードに含まれる f64 の個数。
-# polyline と instance は可変長なので別扱い。
+# polyline・polyline_arcs と instance は可変長なので別扱い。
 FIXED_F64_COUNT = {0: 4, 1: 3, 2: 5, 3: 4}
 
 
@@ -204,7 +214,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
 
     entity_count = c.u32()
     for i in range(entity_count):
-        read_entity(c, f"エンティティ {i}", layer_count, group_count,
+        read_entity(c, f"エンティティ {i}", version, layer_count, group_count,
                     counts, used_groups, used_definitions)
 
     # ---- コンポーネント定義（形式 v2 以降） ----
@@ -227,7 +237,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
             used_before, used_definitions = used_definitions, set()
             n = c.u32()
             for j in range(n):
-                read_entity(c, f"定義 {i}（{name}）の要素 {j}", layer_count,
+                read_entity(c, f"定義 {i}（{name}）の要素 {j}", version, layer_count,
                             group_count, counts, used_groups, used_definitions)
 
             references.append(used_definitions)
@@ -406,6 +416,7 @@ def read_expr(c: Cursor, where: str, depth: int) -> set[str]:
 def read_entity(
     c: Cursor,
     where: str,
+    version: int,
     layer_count: int,
     group_count: int,
     counts: dict[str, int],
@@ -430,6 +441,26 @@ def read_entity(
         vertex_count = c.u32()
         pairs = [(c.f64(), c.f64()) for _ in range(vertex_count)]
         flat = [v for pair in pairs for v in pair]
+    elif kind == 6:  # polyline_arcs
+        if version < VERSION_WITH_BULGES:
+            raise ValidationError(
+                f"{where}: 形式 v{version} に図形種別 {kind} はありません"
+                f"（v{VERSION_WITH_BULGES} から）"
+            )
+        closed = c.u8()
+        if closed not in (0, 1):
+            raise ValidationError(f"{where}: closed が 0/1 ではありません（{closed}）")
+        vertex_count = c.u32()
+        flat = [c.f64() for _ in range(3 * vertex_count)]
+        bulges = flat[2::3]
+        # 直線だけのポリラインは種類 4 で書く約束（前の版とバイト列を変えないため）。
+        if not any(b != 0.0 for b in bulges):
+            raise ValidationError(f"{where}: ふくらみが 1 つも無いのに種別 {kind} です")
+        # 開いた線の最後の頂点から出る区間は無いので、ふくらみは 0 にそろえて書く約束。
+        if closed == 0 and bulges[-1] != 0.0:
+            raise ValidationError(
+                f"{where}: 開いたポリラインの最後の頂点にふくらみがあります（{bulges[-1]}）"
+            )
     elif kind == 5:  # instance
         def_index = c.u32()
         used_definitions.add(def_index)

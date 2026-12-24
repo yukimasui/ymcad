@@ -4,10 +4,16 @@
 //! 確定前の図形は [`Tool::preview`] が返すラバーバンドとして描くだけ。
 
 use cad_core::command::AddEntities;
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::tolerance::is_zero_len;
+use cad_core::geom::{
+    Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline,
+};
 use cad_core::{Entity, Geometry};
 
-use super::{StepInput, StepOutcome, Tool, ToolCtx};
+use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
+
+/// 3 点を通る円弧が無いときの案内（ARC と POLYLINE）。
+const COLLINEAR: &str = "3 点が同一直線上にあるため円弧を作れません";
 
 /// 図形 1 つを現在レイヤへ追加するコマンドを組み立てる。
 fn add_one(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -284,7 +290,7 @@ impl Tool for ArcTool {
                     None => {
                         // 3 点目をやり直させる。
                         self.points.pop();
-                        StepOutcome::Reject("3 点が同一直線上にあるため円弧を作れません".to_owned())
+                        StepOutcome::Reject(COLLINEAR.to_owned())
                     }
                 }
             }
@@ -313,10 +319,31 @@ impl Tool for ArcTool {
 // RECTANGLE
 // ---------------------------------------------------------------------------
 
-/// 矩形。対角 2 点で指定し、閉じたポリラインとして作る。
+/// 矩形。対角 2 点で指定し、閉じたポリラインとして作る。`F` で角丸の半径を決める。
+///
+/// `F` は 2 つ目の角を待つ間も受け付ける。前に決めた半径が大きすぎて断られたとき、
+/// 1 つ目の角を指し直さずに変えられるように。
 #[derive(Debug, Default, Clone)]
 pub struct RectangleTool {
     first: Option<Point2>,
+    /// 角丸の半径の入力待ちなら、`F` を打ったときの半径（空の `Enter` で使う値）。
+    asking_radius: Option<f64>,
+}
+
+/// 対角 2 点と角丸の半径から矩形を作る。作れないときは理由。
+fn rectangle(a: Point2, b: Point2, radius: f64) -> Result<Polyline, String> {
+    let short_side = (b.x - a.x).abs().min((b.y - a.y).abs());
+    if is_zero_len(short_side) {
+        return Err("面積が 0 の矩形です".to_owned());
+    }
+    // 黙って半径を縮めない。同じ半径でそろえるつもりの角が、1 つだけ違う大きさになる。
+    Polyline::rounded_rectangle(a, b, radius).ok_or_else(|| {
+        format!(
+            "角丸の半径 {radius} が大きすぎます。短い辺が {} 以上になる角を指定するか、\
+             F で半径を変えてください",
+            2.0 * radius
+        )
+    })
 }
 
 impl Tool for RectangleTool {
@@ -325,15 +352,26 @@ impl Tool for RectangleTool {
     }
 
     fn prompt(&self) -> String {
-        if self.first.is_none() {
-            "矩形の 1 つ目の角を指定:".to_owned()
-        } else {
-            "矩形のもう一方の角を指定:".to_owned()
+        self.prompt_with(&ToolSettings::default())
+    }
+
+    /// 決めてある半径は、始めたときから出す。次の起動まで残るので、忘れていると、2 つ目の角へ
+    /// 動かしたラバーバンドで初めて気づくことになる。
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
+        if let Some(now) = self.asking_radius {
+            return format!("角丸の半径を指定 (0 で角丸なし) <Enter で {now} のまま>:");
+        }
+        let radius = settings.rectangle_radius;
+        match (self.first.is_none(), is_zero_len(radius)) {
+            (true, true) => "矩形の 1 つ目の角を指定 [角丸の半径(F)]:".to_owned(),
+            (true, false) => format!("矩形の 1 つ目の角を指定 [角丸の半径(F)={radius}]:"),
+            (false, true) => "矩形のもう一方の角を指定 [角丸の半径(F)]:".to_owned(),
+            (false, false) => format!("矩形のもう一方の角を指定 [角丸の半径(F)={radius}]:"),
         }
     }
 
     fn last_point(&self) -> Option<Point2> {
-        self.first
+        self.first.filter(|_| self.asking_radius.is_none())
     }
 
     /// 対角の点は向きではなく位置で決まる。直交にすると面積 0 の矩形になって
@@ -343,17 +381,35 @@ impl Tool for RectangleTool {
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if let Some(now) = self.asking_radius {
+            let radius = match input {
+                StepInput::Number(v) => v,
+                StepInput::Enter => now,
+                _ => return StepOutcome::Reject("数値を指定してください".to_owned()),
+            };
+            if !radius.is_finite() || radius < 0.0 {
+                return StepOutcome::Reject("0 以上の値を指定してください".to_owned());
+            }
+            self.asking_radius = None;
+            return StepOutcome::Setting(ToolSettings {
+                rectangle_radius: radius,
+                ..ctx.settings
+            });
+        }
         match input {
             StepInput::Point(p) => {
                 let Some(a) = self.first else {
                     self.first = Some(p);
                     return StepOutcome::Continue;
                 };
-                let poly = Polyline::rectangle(a, p);
-                if poly.is_degenerate() {
-                    return StepOutcome::Reject("面積が 0 の矩形です".to_owned());
+                match rectangle(a, p, ctx.settings.rectangle_radius) {
+                    Ok(poly) => add_one_and_finish("RECTANGLE", Geometry::Polyline(poly), ctx),
+                    Err(why) => StepOutcome::Reject(why),
                 }
-                add_one_and_finish("RECTANGLE", Geometry::Polyline(poly), ctx)
+            }
+            StepInput::Word(w) if w == "F" => {
+                self.asking_radius = Some(ctx.settings.rectangle_radius);
+                StepOutcome::Continue
             }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Number(_) => StepOutcome::Reject("点を指定してください".to_owned()),
@@ -364,10 +420,16 @@ impl Tool for RectangleTool {
         }
     }
 
-    fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        self.first
-            .map(|a| vec![Geometry::Polyline(Polyline::rectangle(a, cursor))])
-            .unwrap_or_default()
+    /// 角を丸めきれない大きさの間は、丸めない矩形を出す（縮めた角丸を見せて断ることはしない）。
+    fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        self.last_point()
+            .map(|a| {
+                rectangle(a, cursor, ctx.settings.rectangle_radius)
+                    .unwrap_or_else(|_| Polyline::rectangle(a, cursor))
+            })
+            .map(Geometry::Polyline)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -375,12 +437,34 @@ impl Tool for RectangleTool {
 // POLYLINE
 // ---------------------------------------------------------------------------
 
-/// 連結ポリライン。`Enter` で確定、`C` で閉じる。
+/// POLYLINE が次に引く区間と、そのために待っている点。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum NextSegment {
+    /// 線分の終点。
+    #[default]
+    Line,
+    /// 直前の区間の終わりの向きに、なめらかにつながる円弧の終点。
+    Tangent,
+    /// 3 点を通る円弧の、途中の点。
+    Through,
+    /// 3 点を通る円弧の、終点。
+    Until {
+        /// 途中の点。
+        through: Point2,
+    },
+}
+
+/// 連結ポリライン。`Enter` で確定、`C` で閉じる。`A` / `L` で次の区間を円弧・線分に切り替える。
 ///
 /// LINE と違い、確定するまで 1 本も図面に入らない（全体で 1 要素になるため）。
+///
+/// 円弧は直前の区間になめらかにつなぐ。最初の区間には「直前の向き」が無いので、
+/// 途中の点を聞いて 3 点で決める（`S` でいつでもこの引き方にできる）。
 #[derive(Debug, Default, Clone)]
 pub struct PolylineTool {
-    vertices: Vec<Point2>,
+    /// 置いた頂点。最後の頂点のふくらみは、次の点が決まるまで 0。
+    vertices: Vec<PolyVertex>,
+    next: NextSegment,
 }
 
 impl Tool for PolylineTool {
@@ -389,58 +473,209 @@ impl Tool for PolylineTool {
     }
 
     fn prompt(&self) -> String {
-        match self.vertices.len() {
-            0 => "ポリラインの始点を指定:".to_owned(),
-            1 => "次の点を指定 [元に戻す(U)] <Enter で終了>:".to_owned(),
-            _ => "次の点を指定 [閉じる(C)/元に戻す(U)] <Enter で終了>:".to_owned(),
+        let can_close = self.closed().is_ok();
+        match self.next {
+            _ if self.vertices.is_empty() => "ポリラインの始点を指定:",
+            NextSegment::Line if can_close => {
+                "次の点を指定 [円弧(A)/閉じる(C)/元に戻す(U)] <Enter で終了>:"
+            }
+            NextSegment::Line => "次の点を指定 [円弧(A)/元に戻す(U)] <Enter で終了>:",
+            NextSegment::Tangent if can_close => {
+                "円弧の終点を指定 [線分(L)/途中の点(S)/閉じる(C)/元に戻す(U)] <Enter で終了>:"
+            }
+            NextSegment::Tangent => {
+                "円弧の終点を指定 [線分(L)/途中の点(S)/元に戻す(U)] <Enter で終了>:"
+            }
+            NextSegment::Through => "円弧の途中の点を指定 [線分(L)/元に戻す(U)] <Enter で終了>:",
+            NextSegment::Until { .. } if can_close => {
+                "円弧の終点を指定 [線分(L)/閉じる(C)/元に戻す(U)] <Enter で終了>:"
+            }
+            NextSegment::Until { .. } => "円弧の終点を指定 [線分(L)/元に戻す(U)] <Enter で終了>:",
         }
+        .to_owned()
     }
 
     fn last_point(&self) -> Option<Point2> {
-        self.vertices.last().copied()
+        match self.next {
+            NextSegment::Until { through } => Some(through),
+            _ => self.last_vertex(),
+        }
     }
 
-    /// 2 点目以降は、直前の頂点からの長さ・角度で指定できる。
+    /// 2 点目以降は、直前の頂点からの長さ・角度で指定できる（円弧なら、終点までの直線の長さ）。
+    /// 3 点の円弧の途中の点と終点は、どこから測るのかが紛らわしいので参加しない（ARC と同じ）。
     fn dimension_base(&self) -> Option<Point2> {
-        self.vertices.last().copied()
+        match self.next {
+            NextSegment::Line | NextSegment::Tangent => self.last_vertex(),
+            NextSegment::Through | NextSegment::Until { .. } => None,
+        }
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
-            StepInput::Point(p) => {
-                self.vertices.push(p);
-                StepOutcome::Continue
-            }
-            StepInput::Word(w) if w == "C" => self.commit(true, ctx),
-            StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
+            StepInput::Point(p) => match self.place(p) {
+                Ok(()) => StepOutcome::Continue,
+                Err(why) => StepOutcome::Reject(why.to_owned()),
+            },
+            StepInput::Word(w) if w == "C" => match self.closed() {
+                Ok(poly) => add_one_and_finish("POLYLINE", Geometry::Polyline(poly), ctx),
+                Err(why) => StepOutcome::Reject(why.to_owned()),
+            },
+            StepInput::Word(w) => match self.switch(&w) {
+                Ok(next) => {
+                    self.next = next;
+                    StepOutcome::Continue
+                }
+                Err(why) => StepOutcome::Reject(why),
+            },
             StepInput::Number(_) => StepOutcome::Reject("点を指定してください".to_owned()),
             StepInput::Entity { .. } => {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
-            StepInput::Enter | StepInput::SelectionReady => self.commit(false, ctx),
+            StepInput::Enter | StepInput::SelectionReady => {
+                let poly = Polyline::with_bulges(std::mem::take(&mut self.vertices), false);
+                if poly.is_degenerate() {
+                    return StepOutcome::Finish;
+                }
+                add_one_and_finish("POLYLINE", Geometry::Polyline(poly), ctx)
+            }
         }
     }
 
     fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        if self.vertices.is_empty() {
+        let mut vertices = self.vertices.clone();
+        let Some(last) = vertices.last_mut() else {
             return Vec::new();
-        }
-        let mut v = self.vertices.clone();
-        v.push(cursor);
-        vec![Geometry::Polyline(Polyline::new(v, false))]
+        };
+        // 円弧にならない位置では、代わりに直線の補助線を出す（ARC と同じ）。
+        last.bulge = self.bulge_to(cursor).unwrap_or(0.0);
+        vertices.push(PolyVertex::from(cursor));
+        vec![Geometry::Polyline(Polyline::with_bulges(vertices, false))]
     }
 }
 
 impl PolylineTool {
-    fn commit(&mut self, closed: bool, ctx: &ToolCtx<'_>) -> StepOutcome {
-        if closed && self.vertices.len() < 3 {
-            return StepOutcome::Reject("閉じるには頂点が 3 つ以上必要です".to_owned());
+    /// 円弧の両端・途中の点が重なっているときの案内。
+    const SAME_POINT: &'static str = "同じ点には円弧を引けません。離れた点を指定してください";
+    /// なめらかにつながる円弧が無いときの案内。
+    const STRAIGHT_BACK: &'static str =
+        "真後ろへは円弧をつなげません。別の点か、S か L で引いてください";
+    /// 面を囲めないときの案内。
+    const TOO_FEW: &'static str = "閉じるには頂点が 3 つ以上必要です（円弧があれば 2 つ）";
+
+    fn last_vertex(&self) -> Option<Point2> {
+        self.vertices.last().map(|v| v.point)
+    }
+
+    /// 直前の区間の終わりの向き。
+    fn direction(&self) -> Option<Vec2> {
+        Polyline::with_bulges(self.vertices.clone(), false).end_direction()
+    }
+
+    /// 円弧を引くときに、最初に待つ点。
+    fn arc(&self) -> NextSegment {
+        if self.direction().is_some() {
+            NextSegment::Tangent
+        } else {
+            NextSegment::Through
         }
-        let poly = Polyline::new(std::mem::take(&mut self.vertices), closed);
-        if poly.is_degenerate() {
-            return StepOutcome::Finish;
+    }
+
+    /// 引き方を切り替えるオプション。使えないときは理由。
+    fn switch(&self, word: &str) -> Result<NextSegment, String> {
+        let is_arc = self.next != NextSegment::Line;
+        let why = match word {
+            "A" | "L" | "S" if self.vertices.is_empty() => "先に始点を指定してください",
+            "A" if !is_arc => return Ok(self.arc()),
+            "L" if is_arc => return Ok(NextSegment::Line),
+            "S" if self.next == NextSegment::Tangent => return Ok(NextSegment::Through),
+            "A" => "もう円弧を引いています（線分に戻すには L）",
+            "L" => "もう線分を引いています（円弧にするには A）",
+            "S" if is_arc => "もう途中の点を通る円弧を引いています",
+            "S" => "先に A で円弧にしてください",
+            _ => return Err(format!("不明なオプションです: {word}")),
+        };
+        Err(why.to_owned())
+    }
+
+    /// 直前の頂点から `to` までの区間のふくらみ。引けないときは理由。
+    fn bulge_to(&self, to: Point2) -> Result<f64, &'static str> {
+        let Some(from) = self.last_vertex() else {
+            return Ok(0.0);
+        };
+        if matches!(self.next, NextSegment::Line | NextSegment::Through) {
+            return Ok(0.0);
         }
-        add_one_and_finish("POLYLINE", Geometry::Polyline(poly), ctx)
+        if from.eq_tol(to) {
+            return Err(Self::SAME_POINT);
+        }
+        let bulge = match self.next {
+            NextSegment::Until { through } => {
+                ArcSegment::bulge_through(from, through, to).ok_or(COLLINEAR)?
+            }
+            _ => self
+                .direction()
+                .and_then(|d| ArcSegment::bulge_tangent(from, d, to))
+                .ok_or(Self::STRAIGHT_BACK)?,
+        };
+        // 直線とみなすほど平らなら 0 にそろえる。丸めで残った値を持たせると、まっすぐな線が
+        // 「円弧のあるポリライン」として保存される。
+        Ok(match Segment::new(from, to, bulge) {
+            Segment::Arc(_) => bulge,
+            Segment::Line(_) => 0.0,
+        })
+    }
+
+    /// 指定された点を、待っている点として受け取る。使えないときは理由。
+    fn place(&mut self, p: Point2) -> Result<(), &'static str> {
+        if self.next == NextSegment::Through {
+            if self.last_vertex().is_some_and(|last| last.eq_tol(p)) {
+                return Err(Self::SAME_POINT);
+            }
+            self.next = NextSegment::Until { through: p };
+            return Ok(());
+        }
+        let bulge = self.bulge_to(p)?;
+        if let Some(last) = self.vertices.last_mut() {
+            last.bulge = bulge;
+        }
+        self.vertices.push(PolyVertex::from(p));
+        if self.next != NextSegment::Line {
+            self.next = NextSegment::Tangent;
+        }
+        Ok(())
+    }
+
+    /// いまの引き方のまま、始点へ閉じた形（`C`）。閉じられないときは理由。
+    fn closed(&self) -> Result<Polyline, &'static str> {
+        let mut vertices = self.vertices.clone();
+        let Some(first) = vertices.first().map(|v| v.point) else {
+            return Err(Self::TOO_FEW);
+        };
+        let at_start = |v: &PolyVertex| v.point.eq_tol(first);
+        match self.next {
+            _ if vertices.len() < 2 => {}
+            NextSegment::Through => return Err("先に円弧の途中の点を指定してください"),
+            NextSegment::Line | NextSegment::Tangent if vertices.last().is_some_and(at_start) => {
+                // もう始点に戻っている。重なった頂点を除けば、最後に引いた区間が閉じる区間になる
+                // （残すと、長さ 0 の区間で閉じることになる）。
+                while vertices.len() > 1 && vertices.last().is_some_and(at_start) {
+                    vertices.pop();
+                }
+            }
+            _ => {
+                let bulge = self.bulge_to(first)?;
+                if let Some(last) = vertices.last_mut() {
+                    last.bulge = bulge;
+                }
+            }
+        }
+        let poly = Polyline::with_bulges(vertices, true);
+        if poly.can_close() {
+            Ok(poly)
+        } else {
+            Err(Self::TOO_FEW)
+        }
     }
 }
 

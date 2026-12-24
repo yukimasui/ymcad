@@ -237,7 +237,7 @@
 - **IME 変換中はコマンドラインを一切解釈しない**（ADR-0002 の実装）。`[変換中]` を画面表示
 
 ### 積み残し
-- `RECTANGLE` の回転矩形、`POLYLINE` の円弧セグメントは未対応（指示書の範囲外）
+- `RECTANGLE` の回転矩形は未対応（指示書の範囲外）。`POLYLINE` の円弧の区間と `RECTANGLE` の角丸は #120 で対応した（ADR-0056）
 - 絶対極座標 `100<45` は指示書の 3 形式に含まれないため未対応
 - OSNAP が無いため、既存図形の端点に正確に吸着できない → Phase 4 で解決
 
@@ -736,6 +736,10 @@ ezdxf（`uv venv` + `uv pip install ezdxf matplotlib`。システムの python3 
 | #118・#113 | 引数・ドロップ・最近使ったファイルで開く、開いたら全体表示、設定を覚える（ADR-0057）。**実行ファイルの名前が `cad-app` から `ymcad` に変わった**（パッケージ名は `cad-app` のまま。`cargo run` は今までどおり）。リンク経由の保存は、リンクの先に書く |
 | #116 | `Ctrl+Z` / `Ctrl+Y` / `Delete` が図面に効く（入力欄が空のときだけ）、コマンドの途中の `Ctrl+Z` と `U` は 1 手だけ戻る、右クリックは確定かメニュー（ADR-0052）。EDITCOMP / ENDCOMP を取り消すと、編集中かどうかも一緒に戻る（#131 の 2 つ目）。**新しいツールには `#[derive(Clone)]` を付け、`session/step_back_tests.rs` の `scripts()` に手順を足す。`U` を自分のオプションに使わない。新しいキーは `shortcuts.rs` の表に足す** |
 | #130 | Linux への組み込み（ADR-0065）。`packaging/linux/` に `install.sh`（`--uninstall` で外す）・`.desktop`・MIME・`.deb` と `tar.gz` の作り方。`.dxf` を開くアプリは変えない（候補に出るだけ）。日本語のフォントは決まった場所に無ければ `fc-match` で探す。**配布物の依存のライセンス表示は `packaging/linux/third-party-licenses.py` が集める**（素材は `crates/*/assets/` の `LICENSE`・`OFL`・`COPYRIGHT`・`NOTICE` という名前を拾う）。`rust-version` は 1.95 |
+| #10 の土台 | 図面の文字に使う線フォントのデータ（`crates/cad-core/assets/strokefont/`、24,474 字、SIL OFL 1.1）と、作る道具（`tools/strokefont/`、ADR-0054）。まだどこからも使っていない（文字の本体はこれから。ADR-0054 の「使う側が知っておくこと」を先に読む） |
+| #110 | DXF を開けるように（ADR-0070）。文字コード（UTF-8・`$DWGCODEPAGE`・名乗りが無いときの推測）、バイナリ形式、区切りの欠け・途中切れを読む。集めた 872 本のうち開けないものは 100 本 → 10 本。**DXF を開くコードは `dxf::read::read_from_bytes` / `read_from_file` を通す**（文字列を自分で読まない）。変換表 `codepages.bin` は生成物（`tools/make_codepages.py`）。見本を集めて比べる道具は `tools/dxf_corpus/`（DXF 本体は入れていない） |
+| #120 | ポリラインに円弧の区間（ADR-0056、`.ymc` v4）。`POLYLINE` の `A` / `L` / `S` / `C`、`RECTANGLE` の角丸 `F`、グリップ、DXF のふくらみ。**頂点だけで直線をつながず `Polyline::segments` を使う。曲線の描画は `render/curve.rs` の `Trace` を通す** |
+| #131 | コンポーネントの編集で図面が壊れない（ADR-0067）。図面が成り立つ条件は `cad-core` の `integrity.rs` に 1 か所。図面に入れるときと、ファイルに書く前に見る。前の版が壊した `.ymc` は、壊れた所だけ外して警告つきで開く。編集を終えても、入口の配置のレイヤ・色・グループ・値の上書きは残る。**図形の種類や値の制限を足したら、`integrity::check_geometry` と `.ymc` の読み手をそろえ、`tests/document_integrity.rs` の `DAMAGES` に足す** |
 | — | 計算の速さのテストは CPU を使った時間で測る（`test_util::average_time`）。経過時間だと並行ビルドの負荷で落ちた |
 
 進行中・これからのものは作業報告書と Issue（#110・#116〜#134）を見る。
@@ -1089,6 +1093,20 @@ UI を変えたらこれで撮って目で見る。比較（差分で落とす�
 - **空の `Preedit` は、変換を終えた後も届き続けることがある**（GNOME の Wayland + fcitx5。egui-winit の注記）。「変換中か」「文字が届いたか」は
   中身が空でないことまで見て決める（#116）
 - **`.desktop` の `Exec` には、`%` や `=` の入った場所を書けない。** `=` は仕様で禁止、`%` は GLib が読めない。`install.sh` はそういう場所への導入を先に断る（#130）
+- **`crates/cad-core/assets/strokefont/ymcad-stroke.bin` は生成物。** 直すのは `tools/strokefont/` の側。ライセンスのファイル（`OFL.txt`・`COPYRIGHT.txt`）は、配布物に入れる道具が名前で探すので変えない（#10）
+- **`0` / `SECTION` は図形の並びの中にも出てくる。** 次の組が `2`（名前）のときだけ、セクションの始まりとみなす（#110）
+- **DXF の中身から何かを推測するとき、延べ数で数えない。** レイヤ名は図形の数だけ繰り返されるので、1 つの名前が結論を決めてしまう。違う文字列ごとに 1 回だけ数える（#110）
+- **DXF の見本を ezdxf と比べる道具（`tools/dxf_corpus/compare.py`）は、ezdxf 1.4.5 に決めてある。** 小数点がカンマのファイルでは、ezdxf の絵のほうが間違っている（#110）
+- **egui の閉じた線（`closed_line`）は、鋭い角を切り落とさずに数百 px 飛び出す。** ちょうど折り返すと座標が `NaN` になって消える。開いた線の先頭に同じ点が
+  3 つ重なっても `NaN` になる。曲線の描画は `render/curve.rs` の `Trace` を通す（#120）
+- **egui が画素の境目に寄せるのは、水平・垂直の `LineSegment` だけ。** `Shape::line` で描いた直線は、同じ場所でも少しぼやける（#120）
+- **SVG の円弧（`A`）は、半円に近いと中心が大きくずれる。** 端の丸めの誤差が効くので、途中の点で 2 つに分ける（#120）
+- **`EditCtx::entity_mut` で直に書き換えるコマンドは、図面が成り立つ条件を自分で守る。** `integrity` が見るのは、入れるときと書く前（#131）
+- **`.ymc` を開く口は、警告を返す版（`native::read::read_with_warnings` / `read_file_with_warnings`）を使う。** 警告を捨てる版だと、助けて開いたことが伝わらない（#131）
+- **コンポーネントの編集中に作った図形は、すべて中身になる。** 中身はグループに属さない（#131）
+- **egui の無効なボタンに理由を出すのは `on_disabled_hover_text`。** `on_hover_text` は無効だと出ない（#131）
+- **図面をファイルへ書くものは、`editing::ToSave` を通す。** コンポーネントの編集中は、図面をそのまま書くと入口の配置が抜ける（#131）
+- **始められないときのあるツールは `Tool::refusal` で断る。** コマンド・リボン・パネルのどの入口からでも同じ理由が出る（#131）
 
 ## 申し送り・未解決
 

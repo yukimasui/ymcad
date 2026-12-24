@@ -640,10 +640,20 @@ impl Tool for EditComponentTool {
     /// 編集の中で別の編集には入れない。覚えている編集は 1 つだけなので、入ると、いまの編集の
     /// 中身がばらの図形のまま図面に残る。
     fn refusal(&self, ctx: &ToolCtx<'_>) -> Option<String> {
-        let name = ctx.editing?.component(ctx.doc);
-        Some(format!(
-            "「{name}」を編集中です。先に {EXIT_COMMAND} で終えてください"
-        ))
+        let editing = ctx.editing?;
+        let name = editing.component(ctx.doc);
+        let mut reason = format!("「{name}」を編集中です。先に {EXIT_COMMAND} で終えてください");
+        // 中のコンポーネントを直したくて始めたのかもしれない。終えてから同じ所をクリックしても、
+        // 外側（いま編集しているもの）の編集にまた入るので、どこから入るかまで書く。
+        let (members, _) = editing.members(ctx.doc);
+        let mut contents = members.iter().filter_map(|id| ctx.doc.entities().get(*id));
+        if contents.any(|e| matches!(e.geom, Geometry::Instance(_))) {
+            reason += &format!(
+                "\n  中のコンポーネントを直すなら、終えてから図面に別に配置して、\
+                 そちらを {ENTER_COMMAND} してください"
+            );
+        }
+        Some(reason)
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {

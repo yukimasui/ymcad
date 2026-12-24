@@ -28,6 +28,7 @@ mod hint_actions;
 mod hover;
 mod idle;
 mod open_file;
+mod polyline_arcs;
 mod properties;
 mod redo_ids;
 mod rename;

@@ -33,12 +33,13 @@ use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp, MAX_LEVELS};
 use crate::geom::tolerance::eq_len;
-use crate::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use crate::layer::{AciColor, ColorSpec, LayerId, LineType};
 
 use super::{
     color_tag, expr_tag, kind, layer_flags, linetype, option_tag, param_type, placement_flags,
-    slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_COMPONENTS, VERSION_WITH_PARAMS,
+    slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES, VERSION_WITH_COMPONENTS,
+    VERSION_WITH_PARAMS,
 };
 
 /// 読み取ったレイヤ 1 件。
@@ -134,7 +135,7 @@ pub fn read_with_warnings(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
     let entity_count = r.count()?;
     let mut entities = Vec::with_capacity(entity_count.min(r.remaining()));
     for _ in 0..entity_count {
-        entities.push(read_entity(&mut r, layers.len(), groups.len())?);
+        entities.push(read_entity(&mut r, version, layers.len(), groups.len())?);
     }
 
     // 形式 v1 にはコンポーネント定義のセクションが無い。**そこで終わり**。
@@ -149,7 +150,7 @@ pub fn read_with_warnings(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
             let n = r.count()?;
             let mut inner = Vec::with_capacity(n.min(r.remaining()));
             for _ in 0..n {
-                inner.push(read_entity(&mut r, layers.len(), groups.len())?);
+                inner.push(read_entity(&mut r, version, layers.len(), groups.len())?);
             }
             // ---- 形式 v3 以降 ----
             // 追加は既存の並びの後ろにあるので、古い版は「そこで終わり」になる。
@@ -261,8 +262,13 @@ fn read_layer(r: &mut Reader<'_>) -> Result<LayerRecord> {
     })
 }
 
-fn read_entity(r: &mut Reader<'_>, layer_count: usize, group_count: usize) -> Result<EntityRecord> {
-    let geom = read_geometry(r)?;
+fn read_entity(
+    r: &mut Reader<'_>,
+    version: u32,
+    layer_count: usize,
+    group_count: usize,
+) -> Result<EntityRecord> {
+    let geom = read_geometry(r, version)?;
 
     let layer_index = Some(r.count()?).filter(|index| *index < layer_count);
 
@@ -294,7 +300,7 @@ fn read_entity(r: &mut Reader<'_>, layer_count: usize, group_count: usize) -> Re
     })
 }
 
-fn read_geometry(r: &mut Reader<'_>) -> Result<GeomRecord> {
+fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
     let tag = r.u8()?;
     match tag {
         kind::LINE => Ok(GeomRecord::Plain(Geometry::Line(Line::new(
@@ -343,6 +349,24 @@ fn read_geometry(r: &mut Reader<'_>) -> Result<GeomRecord> {
             Ok(GeomRecord::Plain(Geometry::Polyline(Polyline::new(
                 vertices, closed,
             ))))
+        }
+        // 前の版のファイルには書かれない種類。出てきたら版か中身のどちらかが壊れている。
+        kind::POLYLINE_WITH_BULGES if version >= VERSION_WITH_BULGES => {
+            let closed = r.u8()? != 0;
+            let count = r.count()?;
+            let mut vertices = Vec::with_capacity(count.min(r.remaining()));
+            for _ in 0..count {
+                let point = r.point()?;
+                let bulge = r.f64()?;
+                // 有限でないふくらみは直線として扱われ、黙って形が変わる。
+                if !bulge.is_finite() {
+                    return Err(r.error("ポリラインのふくらみが有限ではありません".to_owned()));
+                }
+                vertices.push(PolyVertex::new(point, bulge));
+            }
+            Ok(GeomRecord::Plain(Geometry::Polyline(
+                Polyline::with_bulges(vertices, closed),
+            )))
         }
         kind::INSTANCE => {
             let definition_index = r.count()?;

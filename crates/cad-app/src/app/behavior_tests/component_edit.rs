@@ -23,7 +23,7 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::context_menu::{choose, right_click};
-use super::file_dialog::{ctrl, ctrl_shift, lines_of, request_close};
+use super::file_dialog::{ctrl, ctrl_shift, lines_of, request_close, write_drawing};
 use super::redo_ids::{click_model, drawing, enter_edit, errors, run, select_at};
 use super::{
     app_with_dynamic, click, hover, press, press_ribbon, press_tab, settle, CadApp, P1, P2,
@@ -173,6 +173,55 @@ fn a_refused_edit_is_not_repeated() {
     assert_eq!(errors(&h), [NESTED]);
     press(&mut h, egui::Key::Enter);
     assert_eq!(h.state().session.active_command(), Some("LINE"));
+}
+
+/// 中に別のコンポーネントがあれば、それを直すときの入り方も出す。終えてから同じ所をクリックしても
+/// 外側の編集に入るだけなので、別に配置したものから入る。言われたとおりにすれば、中のものが変わる。
+#[test]
+fn a_nested_component_is_edited_from_a_placement_of_its_own() {
+    /// 「枠」を含む「扉」の配置の、線の上の点。
+    const ON_DOOR: Point2 = Point2 { x: 110.0, y: 60.0 };
+    let (mut doc, _) = dressed_frame();
+    let frame = doc.definitions().by_name("枠").expect("ある");
+    let instance = |def, at| {
+        let geom = Geometry::Instance(Instance::new(def, Placement::at(at)));
+        Entity::new(geom, LayerId::ZERO)
+    };
+    let inside = vec![instance(frame, Point2::ORIGIN)];
+    let define = DefineComponent::new("COMPONENT", "扉", Point2::ORIGIN, inside);
+    doc.apply(Box::new(define)).expect("定義");
+    let door = doc.definitions().by_name("扉").expect("作った");
+    let placed = instance(door, Point2::new(100.0, 60.0));
+    let place = AddEntities::one("INSERT", placed);
+    doc.apply(Box::new(place)).expect("配置");
+    let mut h = app_with_dynamic(false);
+    h.state_mut().doc = doc;
+    settle(&mut h);
+    hover(&mut h, P1);
+    let edited = |h: &Harness<'_, CadApp>| h.state().session.editing().map(|e| e.definition());
+
+    enter_edit(&mut h, ON_DOOR);
+    run(&mut h, "EDITCOMP");
+    let told = "「扉」を編集中です。先に ENDCOMP で終えてください\n  \
+        中のコンポーネントを直すなら、終えてから図面に別に配置して、そちらを EDITCOMP してください";
+    assert_eq!(errors(&h), [told]);
+    run(&mut h, "ENDCOMP");
+    enter_edit(&mut h, ON_DOOR);
+    assert_eq!(edited(&h), Some(door), "同じ所からは、また外側に入る");
+    run(&mut h, "ENDCOMP");
+
+    run(&mut h, "INSERT");
+    run(&mut h, "枠");
+    click(&mut h, P2);
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Enter);
+    let at = h.state().viewport.screen_to_model(P2);
+    enter_edit(&mut h, Point2::new(at.x + 10.0, at.y));
+    assert_eq!(edited(&h), Some(frame));
+    draw_inside(&mut h);
+    run(&mut h, "ENDCOMP");
+    assert_eq!(frame_parts(&h), 2, "「扉」の中の「枠」も、同じ定義で描く");
+    assert_eq!(errors(&h), [told]);
 }
 
 // ---- 入口の配置の持ち物 -----------------------------------------------------------
@@ -351,6 +400,7 @@ fn a_drawing_saved_during_an_edit_is_the_same_as_after_endcomp() {
             assert!(!h.state().doc.is_dirty(), "{what}");
             let told = lines_of(&h, LineKind::Info);
             assert!(told.last().is_some_and(|l| l.contains(note)), "{told:?}");
+            assert!(lines_of(&h, LineKind::Warning).is_empty(), "{what}");
             assert_eq!(drawing(&h), before, "{what}");
             assert_eq!(h.state().doc.history().len(), steps, "{what}");
             assert!(h.state().session.editing().is_some(), "{what}");
@@ -370,52 +420,217 @@ fn a_drawing_saved_during_an_edit_is_the_same_as_after_endcomp() {
     }
 }
 
-/// 編集を終えられない（自分自身の複写を含む）まま保存したら、保存はして、開き直すとどうなるかを伝える。
-#[test]
-fn saving_an_edit_that_cannot_end_says_it_becomes_loose_shapes() {
-    let dir = TempDir::new("edit_saved_loose");
-    let (mut h, _) = app_with_a_dressed_frame(false);
-    enter_edit(&mut h, ON_FRAME);
-    select_at(&mut h, ON_OTHER_FRAME);
-    run(&mut h, "COPY");
-    click(&mut h, P1);
-    click(&mut h, P2);
-    press(&mut h, egui::Key::Enter);
-    let before = drawing(&h);
+// ---- 終えられない編集の保存 --------------------------------------------------------
 
-    let path = dir.join("終えられない.ymc");
-    save(&mut h, &path);
-    let told = lines_of(&h, LineKind::Info);
-    let last = told.last().expect("案内");
-    assert!(
-        last.contains("保存しました")
-            && last.contains("「枠」自身は入れられません")
-            && last.contains("中身はばらの図形になります"),
-        "{last}"
-    );
-    assert_eq!(drawing(&h), before, "図面は編集中のまま");
-    let opened = native::read::read_from_file(&path).expect("開ける");
-    assert_eq!(opened.entities().len(), before.len());
+/// 「枠」の中に「枠」が入ったまま保存した後の警告と、その直し方。
+const SAVED_LOOSE: &str = "注意: 「枠」の編集を終えられないまま保存しました。\
+    開き直すと配置が外れて、中身はばらの図形になります";
+const HOW_TO_FIX: &str = "コンポーネント「枠」の中に「枠」自身は入れられません。\
+    編集中に置いた（複写した）「枠」を消すか、U で戻して ENDCOMP してから、保存し直してください";
+
+/// 「枠」の編集に入り、外に置いてある「枠」を複写する。複写も中身に入るので、編集を終えられない。
+fn copy_the_frame_into_its_own_edit(h: &mut Harness<'_, CadApp>) {
+    enter_edit(h, ON_FRAME);
+    select_at(h, ON_OTHER_FRAME);
+    run(h, "COPY");
+    click(h, P1);
+    click(h, P2);
+    press(h, egui::Key::Enter);
+    assert!(!h.state().session.has_active_tool(), "前提: COPY を終えた");
 }
 
-/// 終了する前の確認でも、終えられない編集なら、保存を選ぶ前にそのことが読める。終えられるなら何も足さない。
+/// 履歴の終わりの `n` 行。
+fn last_lines(h: &Harness<'_, CadApp>, n: usize) -> Vec<(LineKind, String)> {
+    let history = h.state().session.cmdline.history();
+    let all: Vec<_> = history.map(|l| (l.kind, l.text.clone())).collect();
+    all[all.len() - n..].to_vec()
+}
+
+/// 終えられないまま保存しても、ファイルは書き、保存先も覚える。ただし未保存のままにして、直し方を
+/// 警告する。直して終えて保存し直せば、ふつうの保存になる。
+#[test]
+fn saving_an_edit_that_cannot_end_warns_and_leaves_the_drawing_unsaved() {
+    let dir = TempDir::new("edit_saved_loose");
+    let warning = format!("{SAVED_LOOSE}\n  {HOW_TO_FIX}");
+    // 決まっている保存先へ書いたときと、別の名前にしたとき。3 つ目の入り口（終了の前の確認）は
+    // `saving_from_the_prompt_goes_on_even_if_the_edit_cannot_end` で見る。
+    let old_names = ["間取り", "名前を付ける前"];
+    for ((what, save_from), old_name) in SAVES.iter().zip(old_names) {
+        for extension in ["ymc", "dxf"] {
+            let what = format!("{what}（.{extension}）");
+            let (mut h, _) = app_with_a_dressed_frame(false);
+            let path = dir.join(&format!("間取り.{extension}"));
+            let old = dir.join(&format!("{old_name}.{extension}"));
+            h.state_mut().doc.mark_saved(Some(old));
+            copy_the_frame_into_its_own_edit(&mut h);
+            let before = drawing(&h);
+
+            save_from(&mut h, &path);
+            assert!(h.state().doc.is_dirty(), "{what}");
+            let title = format!("*間取り.{extension} — ymcad");
+            assert_eq!(h.state().window_title(), title, "{what}");
+            assert_eq!(h.state().doc.path(), Some(path.as_path()), "{what}");
+            assert_eq!(h.state().recent.list(), std::slice::from_ref(&path));
+            let [saved, warned] = &last_lines(&h, 2)[..] else {
+                panic!("2 行")
+            };
+            assert_eq!(saved.0, LineKind::Info, "{what}");
+            assert!(saved.1.starts_with("保存しました: "), "{what}: {saved:?}");
+            assert_eq!(warned, &(LineKind::Warning, warning.clone()), "{what}");
+            assert_eq!(drawing(&h), before, "図面は編集中のまま（{what}）");
+            if extension == "ymc" {
+                let opened = native::read::read_from_file(&path).expect("開ける");
+                assert_eq!(opened.entities().len(), before.len(), "{what}");
+            }
+
+            run(&mut h, "U");
+            run(&mut h, "ENDCOMP");
+            ctrl(&mut h, egui::Key::S);
+            assert!(!h.state().doc.is_dirty(), "{what}");
+            assert_eq!(lines_of(&h, LineKind::Warning), [&*warning], "{what}");
+            assert_eq!(errors(&h), Vec::<String>::new(), "{what}");
+            request_close(&mut h);
+            assert!(h.state().quitting, "もう聞かずに終わる（{what}）");
+        }
+    }
+}
+
+/// 図面を捨てる前に確認を挟む操作と、それが済んだか。渡すパスは、代わりに開く図面。
+type Next = (
+    &'static str,
+    fn(&mut Harness<'static, CadApp>, &Path),
+    fn(&CadApp, &Path) -> bool,
+);
+const NEXTS: [Next; 4] = [
+    ("✕", |h, _| request_close(h), |app, _| app.quitting),
+    (
+        "新規",
+        |h, _| ctrl(h, egui::Key::N),
+        |app, _| app.doc.path().is_none() && app.doc.entities().is_empty(),
+    ),
+    (
+        "開く",
+        |h, _| ctrl(h, egui::Key::O),
+        |app, other| app.doc.path() == Some(other),
+    ),
+    (
+        "ドロップ・最近使ったファイル",
+        |h, other| {
+            h.state_mut().open_path(other);
+            settle(h);
+        },
+        |app, other| app.doc.path() == Some(other),
+    ),
+];
+
+/// 終えられないまま保存した後も、図面を捨てる前にもう一度聞く。やめれば、編集を続けられる。
+#[test]
+fn an_edit_that_cannot_end_is_asked_about_even_after_saving() {
+    let dir = TempDir::new("edit_loose_asked");
+    let other = dir.join("別の図面.ymc");
+    write_drawing(&other, 1);
+    let (mut h, _) = app_with_a_dressed_frame(false);
+    let mine = Some(dir.join("間取り.ymc"));
+    h.state_mut().doc.mark_saved(mine.clone());
+    copy_the_frame_into_its_own_edit(&mut h);
+    ctrl(&mut h, egui::Key::S);
+    let before = drawing(&h);
+
+    for (what, ask, done) in NEXTS {
+        ask(&mut h, &other);
+        assert!(h.state().files.is_confirming(), "{what}");
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.state().files.is_modal(), "{what}");
+        assert!(!done(h.state(), &other), "{what}");
+        assert_eq!(drawing(&h), before, "{what}");
+        assert_eq!(h.state().doc.path(), mine.as_deref(), "{what}");
+        assert!(h.state().session.editing().is_some(), "{what}");
+    }
+}
+
+/// 確認で「保存する」を選んだら、終えられないまま（未保存のまま）でも、保存して次の操作へ進む。
+/// 同じ確認は繰り返さない。保存の警告は、保存の案内と、次の操作の案内の間に出る。進んだ先の図面では
+/// もう直せないので、直し方は言わない（確認で見せてある）。
+#[test]
+fn saving_from_the_prompt_goes_on_even_if_the_edit_cannot_end() {
+    let dir = TempDir::new("edit_loose_goes_on");
+    let other = dir.join("別の図面.ymc");
+    write_drawing(&other, 1);
+    for (next, ask, done) in NEXTS {
+        for has_place in [true, false] {
+            let what = format!("{next}（保存先が決まっている {has_place}）");
+            let (mut h, _) = app_with_a_dressed_frame(false);
+            let fake = FakeDialogs::default();
+            h.state_mut().files = FileOps::with_backend(Box::new(fake.clone()));
+            let mine = dir.join("間取り.ymc");
+            if has_place {
+                h.state_mut().doc.mark_saved(Some(mine.clone()));
+            }
+            copy_the_frame_into_its_own_edit(&mut h);
+            let shapes = drawing(&h).len();
+            let told = h.state().session.cmdline.history().count();
+
+            ask(&mut h, &other);
+            assert!(h.state().files.is_confirming(), "前提: {what}");
+            press(&mut h, egui::Key::Enter);
+            let where_to_save = (!has_place).then_some(&mine);
+            let which_to_open = (next == "開く").then_some(&other);
+            for pick in where_to_save.into_iter().chain(which_to_open) {
+                assert!(fake.reply(DialogReply::Picked(pick.clone())), "{what}");
+                settle(&mut h);
+            }
+            assert!(!h.state().files.is_modal(), "{what}");
+            assert!(done(h.state(), &other), "{what}");
+
+            let saved = native::read::read_from_file(&mine).expect("保存した");
+            assert_eq!(saved.entities().len(), shapes, "{what}");
+            let told = last_lines(&h, h.state().session.cmdline.history().count() - told);
+            let [saved, warned, next @ ..] = &told[..] else {
+                panic!("{what}: {told:?}")
+            };
+            assert!(saved.1.starts_with("保存しました: "), "{what}: {told:?}");
+            assert_eq!(warned, &(LineKind::Warning, SAVED_LOOSE.to_owned()));
+            let quits = h.state().quitting;
+            assert_eq!(next.len(), usize::from(!quits), "{what}: {told:?}");
+            std::fs::remove_file(&mine).expect("次も同じ名前で書く");
+        }
+    }
+}
+
+/// 終了する前の確認でも、終えられない編集なら、保存を選ぶ前に、どうなるかと直し方が読める。
+/// 終えられるなら何も足さない。
 #[test]
 fn the_save_prompt_warns_about_an_edit_that_cannot_end() {
-    /// 確認の中に、「枠」の編集のことと、ばらの図形になることが出ているか。
-    fn told(h: &mut Harness<'_, CadApp>) -> [bool; 2] {
+    /// 中身に「枠」自身がある。
+    const LOOSE: &str = "注意: 「枠」の編集を終えられないまま保存すると、\
+        開き直したときに配置が外れて、中身はばらの図形になります\n\
+        コンポーネント「枠」の中に「枠」自身は入れられません。配置を残すには、キャンセルして、\
+        編集中に置いた（複写した）「枠」を消すか、U で戻して ENDCOMP してから、保存してください";
+    /// 中身が 1 つも無い。図形も残らないので、ばらの図形になるとは言わない。
+    const EMPTY: &str = "注意: 「枠」の編集を終えられないまま保存すると、\
+        開き直したときに配置が無くなります\n\
+        中身がすべて消されています。配置を残すには、キャンセルして、\
+        U で戻すか、1 つ以上描いて ENDCOMP してから、保存してください";
+    /// 確認に、注意として出ている文。
+    fn told(h: &mut Harness<'_, CadApp>) -> Vec<&'static str> {
         request_close(h);
         assert!(h.state().files.is_confirming(), "前提: 確認が出ている");
-        let told = ["「枠」", "ばらの図形になります"]
-            .map(|text| h.query_by_label_contains(text).is_some());
+        let noted = h.query_all_by_label_contains("注意: ").count();
+        let told = [LOOSE, EMPTY].into_iter();
+        let told: Vec<_> = told.filter(|t| h.query_by_label(t).is_some()).collect();
+        assert_eq!(told.len(), noted, "ほかの注意は出ない");
         press(h, egui::Key::Escape);
         told
     }
     let (mut h, _) = app_with_a_dressed_frame(false);
     enter_edit(&mut h, ON_FRAME);
-    assert_eq!(told(&mut h), [false, false], "保存すれば残る");
+    assert!(told(&mut h).is_empty(), "保存すれば残る");
     select_at(&mut h, ON_FRAME);
     run(&mut h, "ERASE");
-    assert_eq!(told(&mut h), [true, true], "中身が無い");
+    assert_eq!(told(&mut h), [EMPTY]);
     run(&mut h, "U");
-    assert_eq!(told(&mut h), [false, false], "前の確認の案内が残らない");
+    assert!(told(&mut h).is_empty(), "前の確認の注意が残らない");
+    run(&mut h, "ENDCOMP");
+    copy_the_frame_into_its_own_edit(&mut h);
+    assert_eq!(told(&mut h), [LOOSE]);
 }

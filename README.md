@@ -32,7 +32,7 @@ ymcad ではこれを**テキストの式**に置き換えました（[ADR-0031]
 
 | | |
 |---|---|
-| **作図** | LINE / CIRCLE / ARC / RECTANGLE / POLYLINE / XLINE（無限作図線） |
+| **作図** | LINE / CIRCLE / ARC / RECTANGLE（角丸も）/ POLYLINE（線分と円弧）/ XLINE（無限作図線） |
 | **編集** | ERASE / MOVE / COPY / STRETCH / ROTATE / SCALE / MIRROR / TRIM / EXTEND / FILLET / CHAMFER |
 | **選択** | クリック / 窓選択（左→右）/ 交差選択（右→左）/ GROUP |
 | **基本の操作** | `Ctrl+Z` / `Ctrl+Y`（256 段。コマンドの途中では 1 手ずつ戻る）、`Delete`、右クリックで確定（何もしていないときはメニュー） |
@@ -223,7 +223,8 @@ crates/
 ├── cad-core/   ジオメトリ・エンティティ・コマンド・ファイル入出力（UI 非依存・依存パッケージ 0）
 ├── cad-app/    egui アプリケーション（入力処理・描画。リボンのアイコン SVG は assets/icons/）
 └── cad-mcp/    MCP サーバー ymcad-mcp（LLM が図面ファイルを開いて調べ、保存する。docs/MCP.md）
-tools/          書き出したファイルや MCP サーバーを Rust とは別実装で検証する Python スクリプト
+tools/          書き出したファイルや MCP サーバーを Rust とは別実装で検証する Python スクリプト、
+                内蔵の線フォントを作るスクリプト（strokefont/）
 docs/           マニュアル・アーキテクチャ・ADR・進捗
 ```
 
@@ -241,4 +242,5 @@ cargo build --workspace --release
 
 ## ライセンス
 
-MIT
+MIT。内蔵の線フォント（`crates/cad-core/assets/strokefont/`）だけは、元にした Noto Sans CJK と同じ
+SIL Open Font License 1.1 です。

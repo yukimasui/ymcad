@@ -69,7 +69,8 @@ pub(super) const DELETE_LAYER: Tool = Tool {
     title: "レイヤを消す",
     description: "レイヤを、そこに置かれた図形ごと消す（消えた図形の数を deleted_entities に返す。undo で同じ ID のまま戻る）。\
 レイヤ 0・現在レイヤは消せない。ロック中のレイヤに図形があれば拒む（先に update_layer で locked: false）。\
-コンポーネントの定義の中の図形が使っているレイヤも消せない（どのコンポーネントかをエラーに出す）。",
+コンポーネントの定義の中の図形が使っているレイヤも消せない（どのコンポーネントかをエラーに出す）。\
+中身のレイヤを変える道具は無いので、ymcad の画面で直す（EDITCOMP で中身を別のレイヤへ移し、ENDCOMP する）。",
     schema: || {
         (
             json!({ "name": { "type": "string", "description": "消すレイヤの名前" } }),
@@ -290,8 +291,19 @@ fn delete_layer(s: &mut Server, a: &Args) -> ToolResult {
             "レイヤ {name} はロック中で、図形が {count} 個あります。図形ごと消すなら先に update_layer で locked: false にしてください"
         ));
     }
-    // コンポーネントの中身が使っていれば、`DeleteLayer` が名前を挙げて断る。
-    apply(s, "LAYER_DELETE", vec![Box::new(DeleteLayer::new(id))])?;
+    // コンポーネントの中身が使っていれば、`DeleteLayer` が名前を挙げて断る。ここの道具では
+    // 中身のレイヤを変えられないので、どこで直せるかを足す。
+    let used_inside = s.doc.definitions().layer_users().contains_key(&id);
+    apply(s, "LAYER_DELETE", vec![Box::new(DeleteLayer::new(id))]).map_err(|e| {
+        if used_inside {
+            format!(
+                "{e}\nコンポーネントの中身のレイヤを変える道具はありません。ymcad の画面で直してください\
+                 （EDITCOMP で中身を別のレイヤへ移し、ENDCOMP する）"
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(json!({
         "drawing": s.tag().name(),
         "deleted_layer": name,
@@ -476,7 +488,7 @@ mod tests {
         assert_eq!(r["deleted_entities"], 0);
     }
 
-    /// 定義の中の図形が使うレイヤは消せず、どのコンポーネントかが分かること（ADR-0067）。
+    /// 定義の中の図形が使うレイヤは消せず、どのコンポーネントかと、どこで直せるかが分かること（ADR-0067）。
     #[test]
     fn delete_layer_refuses_a_layer_used_inside_a_component() {
         use cad_core::command::DefineComponent;
@@ -499,5 +511,6 @@ mod tests {
             .unwrap();
         let msg = rejected(&mut s, "delete_layer", json!({"name": "WALL"}));
         assert!(msg.contains("BOLT"), "{msg}");
+        assert!(msg.contains("ymcad の画面で直してください"), "{msg}");
     }
 }

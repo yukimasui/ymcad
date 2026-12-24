@@ -1700,7 +1700,7 @@ mod tests {
         let Geometry::Polyline(p) = &resolved(&s, &id)[1] else {
             panic!("ポリラインのはず")
         };
-        assert!(eq_len(p.vertices[2].y, 30.0));
+        assert!(eq_len(p.vertices[2].point.y, 30.0));
 
         // list_components の contents と bindings で、束縛の位置を読み直せる。
         let listed = ok(

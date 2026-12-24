@@ -351,10 +351,7 @@ fn intersections(edge: &Line, geom: &Geometry, defs: &DefinitionTable) -> Vec<Po
         Geometry::Circle(c) => intersect::line_circle(edge, c),
         Geometry::Arc(a) => intersect::line_arc(edge, a),
         Geometry::Xline(x) => intersect::xline_line(x, edge),
-        Geometry::Polyline(p) => p
-            .segments()
-            .flat_map(|seg| intersect::line_line(edge, &seg))
-            .collect(),
+        Geometry::Polyline(p) => intersect::line_polyline(edge, p),
         // 中身をワールド座標へ展開して、その各図形との交点を集める。
         // 展開結果にインスタンスは含まれないので、再帰は 1 段で止まる。
         Geometry::Instance(i) => component::resolve(i, defs)
@@ -376,7 +373,7 @@ mod tests {
         DefinitionTable::new()
     }
     use cad_core::command::AddEntities;
-    use cad_core::geom::{Circle, Polyline};
+    use cad_core::geom::{Circle, PolyVertex, Polyline};
     use cad_core::{Entity, LayerId};
 
     fn doc_with(geoms: Vec<Geometry>) -> Document {
@@ -641,6 +638,34 @@ mod tests {
         assert!(crosses_rect(&p, rect(-1.0, 4.0, 1.0, 6.0), &defs()));
         // ポリラインの内側だけにある矩形は、辺に触れないので掛かっていない。
         assert!(!crosses_rect(&p, rect(4.0, 4.0, 6.0, 6.0), &defs()));
+    }
+
+    /// 円弧の区間は、弦ではなく弧の上で拾える。窓は弧まで入っているか、交差は弧に触れるかで決まる。
+    #[test]
+    fn picking_a_polyline_follows_its_arcs() {
+        // (0, 0) → (10, 0) が下へふくらむ半円、そこから上へ直線。
+        let p = Polyline::with_bulges(
+            vec![
+                PolyVertex::new(Point2::ORIGIN, 1.0),
+                PolyVertex::new(Point2::new(10.0, 0.0), 0.0),
+                PolyVertex::new(Point2::new(10.0, 8.0), 0.0),
+            ],
+            false,
+        );
+        let d = doc_with(vec![Geometry::Polyline(p)]);
+        let id = d.entities().ids().next();
+        assert_eq!(pick_at(&d, Point2::new(5.0, -5.1), 0.5), id, "弧の底");
+        assert_eq!(pick_at(&d, Point2::new(1.0, -2.9), 0.5), id, "弧の途中");
+        assert_eq!(pick_at(&d, Point2::new(5.0, 0.0), 0.5), None, "弦の上");
+
+        let window = |r| pick_in_rect(&d, r, WindowMode::Window).len();
+        let crossing = |r| pick_in_rect(&d, r, WindowMode::Crossing).len();
+        // 頂点は全部入っているが、弧がはみ出す。
+        assert_eq!(window(rect(-1.0, -4.0, 11.0, 9.0)), 0);
+        assert_eq!(window(rect(-1.0, -5.5, 11.0, 9.0)), 1);
+        // 弧だけに掛かる矩形と、弦（線は無い）だけに掛かる矩形。
+        assert_eq!(crossing(rect(4.0, -6.0, 6.0, -4.0)), 1);
+        assert_eq!(crossing(rect(4.0, -1.0, 6.0, 1.0)), 0);
     }
 
     #[test]

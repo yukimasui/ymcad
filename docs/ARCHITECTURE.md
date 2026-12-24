@@ -34,8 +34,12 @@ src/
 │   ├── point.rs      Point2, Vec2
 │   ├── line.rs       Line
 │   ├── arc.rs        Arc, Circle
+│   ├── xline.rs      Xline（両側に無限の作図線）
+│   ├── polyline.rs   Polyline, PolyVertex（頂点とふくらみ）
+│   ├── segment.rs    Segment, ArcSegment — ポリラインの 1 区間（直線か円弧。ADR-0056）
 │   ├── aabb.rs       Aabb
-│   └── intersect.rs  交点計算
+│   ├── intersect.rs  交点計算
+│   └── corner.rs     2 本の線分の角（FILLET / CHAMFER）
 ├── entity/
 │   ├── id.rs         EntityId { index, generation }
 │   ├── kind.rs       Geometry, Entity
@@ -49,8 +53,33 @@ src/
 │   ├── stack.rs      UndoStack
 │   ├── basic.rs      AddEntities, DeleteEntities
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
+├── native/           `.ymc` の読み書き（下の「ファイル形式」）
+├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050）
+├── text/
+│   └── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 └── document.rs       Document
 ```
+
+### ポリラインの区間
+
+`Polyline` の頂点は `PolyVertex { point, bulge }` で、`bulge` が次の頂点までの円弧を表す（0 なら直線）。
+**頂点だけを見て直線でつながない。** 形を扱うときは `Polyline::segments` が返す `Segment::{Line, Arc}` を
+両方とも書く。折れ線でよい所は `Polyline::tessellate`、頂点だけが要る所は `Polyline::points` を使う。
+円弧の区間（`ArcSegment`）は中心と半径を持たない（平らな弧で桁落ちするため。理由は
+[ADR-0056](DECISIONS.md#adr-0056-ポリラインの円弧の区間は頂点ごとのふくらみで持ち中心と半径を経由せずに計算する)）。
+
+### ファイル形式
+
+保存形式は `.ymc`（自前バイナリ・無損失。[ADR-0026](DECISIONS.md#adr-0026-ネイティブ形式-ymc-を導入しdxf-を交換専用に降格する)）。
+並びの詳細は `native/mod.rs` のモジュールドキュメント、Rust とは別実装の検査は `tools/validate_ymc.py`。
+新しい版は前の版をすべて読める。逆に、知らない版は読まずに断る。
+
+| 版 | 足したもの |
+|---|---|
+| v1 | レイヤ・グループ・図形（線分・円・円弧・作図線・ポリライン） |
+| v2 | コンポーネントの定義とインスタンス |
+| v3 | 定義のパラメータと、式の束縛 |
+| v4 | ポリラインの円弧の区間（図形の種類 6。直線だけのポリラインは今までの種類 4 のまま。ADR-0056） |
 
 ## `cad-app`
 

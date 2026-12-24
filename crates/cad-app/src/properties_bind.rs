@@ -382,7 +382,7 @@ impl EntityBindings {
             let Ok(n) = u32::try_from(i) else {
                 break;
             };
-            for (axis, value) in [(Axis::X, v.x), (Axis::Y, v.y)] {
+            for (axis, value) in [(Axis::X, v.point.x), (Axis::Y, v.point.y)] {
                 let source = Source::Coord {
                     x: Slot::PolylineVx(n),
                     y: Slot::PolylineVy(n),
@@ -903,9 +903,10 @@ mod tests {
                             &[Binding::new(0, slot, parse("幅").expect("解析"))],
                         )
                         .vertex_rows(&before);
+                        let (b, a) = (b.vertices[1].point, a.vertices[1].point);
                         for (axis, changed) in [
-                            ("X", !same_on_screen(b.vertices[1].x, a.vertices[1].x)),
-                            ("Y", !same_on_screen(b.vertices[1].y, a.vertices[1].y)),
+                            ("X", !same_on_screen(b.x, a.x)),
+                            ("Y", !same_on_screen(b.y, a.y)),
                         ] {
                             let shown = rows.iter().any(|r| r.label == format!("頂点 1 {axis}"));
                             assert_eq!(

@@ -11,7 +11,7 @@ use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
-use crate::editing::{self, EditHistory, EditSession};
+use crate::editing::{self, EditHistory, EditSession, EXIT_COMMAND};
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
@@ -233,7 +233,7 @@ impl Session {
             return SELECT_PROMPT.to_owned();
         }
         match &self.tool {
-            Some(t) => t.prompt(),
+            Some(t) => t.prompt_with(&self.settings),
             None => IDLE_PROMPT.to_owned(),
         }
     }
@@ -286,8 +286,10 @@ impl Session {
         };
 
         if let Err(reason) = session.finish(doc) {
-            self.cmdline
-                .error(format!("編集を終えられません: {reason}"));
+            self.cmdline.error(format!(
+                "編集を終えられません: {reason}\n  {}から {EXIT_COMMAND} してください",
+                reason.fix()
+            ));
             // 編集は続けられるよう、セッションを戻す。
             self.editing = Some(session);
             return;
@@ -1403,6 +1405,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
         format!("全選択: {selected} 個のオブジェクトを選択{note}")
     }
 }
+
+#[cfg(test)]
+mod draw_arc_tests;
 
 #[cfg(test)]
 mod edit_history_tests;
