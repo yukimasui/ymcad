@@ -18,6 +18,7 @@ use super::{app, click, frame, lines, press, settle, type_text, CadApp, P1, P2};
 use crate::app::Storage;
 use crate::autosave::FakeProc;
 use crate::cmdline::LineKind;
+use crate::drafting::Mode;
 use crate::file_ops::FileOutcome;
 use crate::storage::Places;
 use crate::test_util::TempDir;
@@ -637,6 +638,7 @@ fn one_taken_by_another_ymcad_is_reported() {
     push(&mut b, "開く", 0);
     assert!(shows(&b, "もうありません"));
     assert!(lines(&b).is_empty());
+    assert_eq!(count(&b, "開く") + count(&b, "捨てる"), 0, "もう選べない");
     push(&mut b, "あとで (Esc)", 0);
     assert_eq!(pc.drawings(), ["200-7-1"]);
 }
@@ -662,10 +664,12 @@ fn the_window_is_modal() {
     ctrl(&mut h, egui::Key::O);
     ctrl(&mut h, egui::Key::N);
     type_text(&mut h, "L");
+    press(&mut h, egui::Key::F8);
     click(&mut h, P1 - egui::vec2(400.0, 200.0));
     assert!(shows(&h, TITLE), "背景のクリックでは閉じない");
     assert!(!h.state().files.is_choosing_file());
-    assert!(!h.state().session.has_active_tool());
+    assert_eq!(h.state().session.cmdline.input(), "", "裏の欄に入らない");
+    assert!(!h.state().drafting.is_on(Mode::Ortho), "F8 は効かない");
 }
 
 /// コンポーネントの編集中に落ちたら、そこで ENDCOMP したのと同じ図面が開く。
