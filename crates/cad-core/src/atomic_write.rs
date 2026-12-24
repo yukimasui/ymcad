@@ -23,6 +23,13 @@
 //!
 //! この 3 手順が守るのは「**`path` は常に、書き終わった状態か元の状態のどちらか**」
 //! という性質だけ。書きかけの中間状態が `path` から見えることはない。
+//!
+//! # シンボリックリンク
+//!
+//! `path` がシンボリックリンクなら、**指している先**を置き換える。リンクの名前へそのまま
+//! `rename` すると、リンクが普通のファイルになり、指している先は古いまま残る。
+//! 一時ファイルは先と同じディレクトリに作る。先が無いリンクと輪になったリンクは、
+//! 何も変えずに失敗する。
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -51,6 +58,7 @@ const NAME_ATTEMPTS: u32 = 32;
 ///
 /// 一時ファイルが作れない、書けない、`rename` できない場合 [`CadError::Io`]。
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let path = &resolve_link(path)?;
     let (mut file, tmp) = create_temp(path)?;
 
     // ここから先の失敗は、一時ファイルを片付けてから返す。
@@ -67,6 +75,20 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(io_error(e));
     }
     Ok(())
+}
+
+/// 実際に置き換える先。リンクならたどった先、そうでなければ `path` のまま。
+fn resolve_link(path: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path).map_err(|e| {
+            CadError::Io(format!(
+                "シンボリックリンク {} の指す先をたどれません: {e}",
+                path.display()
+            ))
+        }),
+        // 無い（新しいファイル）・読めない場合は、後の手順がそのまま扱う。
+        _ => Ok(path.to_path_buf()),
+    }
 }
 
 /// 書いてディスクへ届かせる。
@@ -172,6 +194,57 @@ mod tests {
             assert!(name.contains("drawing.ymc"), "元の名前を含むこと: {name}");
             assert!(name.contains(".tmp-"), "一時ファイルと分かること: {name}");
         }
+    }
+
+    /// テスト用の空のディレクトリ。
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ymcad_atomic_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// リンクへ書くと指している先が変わり、リンクはリンクのまま残る。相対のリンクと
+    /// 別のディレクトリを指すリンクでも同じ。
+    #[test]
+    fn writing_through_a_link_updates_the_target_and_keeps_the_link() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("link");
+        fs::create_dir(dir.join("real")).unwrap();
+        let target = dir.join("real/a.ymc");
+        fs::write(&target, b"old").unwrap();
+        symlink("real/a.ymc", dir.join("relative.ymc")).unwrap();
+        symlink(dir.join("relative.ymc"), dir.join("chain.ymc")).unwrap();
+
+        for (link, bytes) in [("relative.ymc", b"one"), ("chain.ymc", b"two")] {
+            write_atomic(&dir.join(link), bytes).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), bytes, "{link}");
+            assert!(fs::symlink_metadata(dir.join(link))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
+        assert_eq!(fs::read_dir(dir.join("real")).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 先の無いリンク・輪になったリンクには書かず、何も変えない。
+    #[test]
+    fn a_dangling_or_looping_link_is_an_error_and_nothing_changes() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("badlink");
+        symlink("none.ymc", dir.join("dangling.ymc")).unwrap();
+        symlink("loop.ymc", dir.join("loop.ymc")).unwrap();
+        for name in ["dangling.ymc", "loop.ymc"] {
+            let err = write_atomic(&dir.join(name), b"x").unwrap_err();
+            assert!(err.to_string().contains("シンボリックリンク"), "{err}");
+            assert!(fs::symlink_metadata(dir.join(name))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "何も増えない");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// ファイル名で終わらないパスは、一時ファイルを作る前に断ること。
