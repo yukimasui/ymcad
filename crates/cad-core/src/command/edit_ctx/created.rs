@@ -12,11 +12,12 @@
 //! スロットは再利用しない（ADR-0004）ので、初回に配った ID のスロットは取り消した後も空いている。
 //! 初回の ID を [`Created`] が覚えておき、やり直しでは `restore_*` でそこへ戻す（ADR-0051）。
 
-use super::EditCtx;
+use super::{without_groups, EditCtx};
 use crate::component::{Definition, DefinitionId};
 use crate::entity::{Entity, EntityId};
 use crate::error::{CadError, Result};
 use crate::group::{Group, GroupId};
+use crate::integrity;
 use crate::layer::{Layer, LayerId};
 
 /// あるコマンドが作った物の ID の控え。**図形・レイヤ・グループ・定義は、必ずこれを通して作る。**
@@ -63,10 +64,11 @@ impl<T: Creatable> Created<T> {
     ///
     /// # Errors
     ///
+    /// 図面に入れられない物（同じ名前がある、参照先が無い、値が範囲外。[`Creatable::admit`]）の場合。
     /// やり直しで、初回の ID のスロットが埋まっている場合 [`CadError::SlotOccupied`]。
-    /// 名前の付く物で、同じ名前が既にある場合もエラー。どちらも図面は変わらない
-    /// （それまでに作った物は残っているので、呼び出し側が巻き戻す）。
+    /// どちらも図面は変わらない（それまでに作った物は残っているので、呼び出し側が巻き戻す）。
     pub(crate) fn add(&mut self, ctx: &mut EditCtx<'_>, item: T) -> Result<T::Id> {
+        let item = item.admit(ctx)?;
         let id = match self.ids.get(self.live) {
             Some(&id) => {
                 item.restore(ctx, id)?;
@@ -128,13 +130,17 @@ pub(crate) trait Creatable: Sized {
     /// 後のコマンドが指すのに使う ID。
     type Id: Copy + std::fmt::Debug;
 
-    /// 新しい ID で足す（初回）。名前の付く物は、同じ名前があれば足さずにその ID を返す（表の約束）。
+    /// いまの図面に入れてよいか確かめ、入れる形にして返す。**初回もやり直しも、必ずこれを通る。**
+    ///
+    /// 名前の付く物は、同じ名前があれば断る。表の `insert` は同じ名前があると足さずにその ID を返すので、
+    /// 自分が作った物と取り違え、取り消しで**先にあったほうを消してしまう**（Issue #131）。表の `restore` は
+    /// 名前の索引を無条件に書き換えるので、同じ名前が 2 つでき、名前で引けるのが片方だけになる。
+    fn admit(self, ctx: &EditCtx<'_>) -> Result<Self>;
+
+    /// 新しい ID で足す（初回）。
     fn insert(self, ctx: &mut EditCtx<'_>) -> Self::Id;
 
     /// 初回に配った ID のまま戻す（やり直し）。
-    ///
-    /// 名前の付く物は、同じ名前があれば断る。表の `restore` は名前の索引を無条件に書き換えるので、
-    /// そのまま戻すと同じ名前が 2 つでき、名前で引けるのが片方だけになる。
     fn restore(self, ctx: &mut EditCtx<'_>, id: Self::Id) -> Result<()>;
 
     /// 取り除く（取り消し）。
@@ -143,6 +149,11 @@ pub(crate) trait Creatable: Sized {
 
 impl Creatable for Entity {
     type Id = EntityId;
+
+    fn admit(self, ctx: &EditCtx<'_>) -> Result<Self> {
+        integrity::check_entity(&self, ctx)?;
+        Ok(self)
+    }
 
     fn insert(self, ctx: &mut EditCtx<'_>) -> EntityId {
         ctx.entities.insert(self)
@@ -160,14 +171,18 @@ impl Creatable for Entity {
 impl Creatable for Layer {
     type Id = LayerId;
 
+    fn admit(self, ctx: &EditCtx<'_>) -> Result<Self> {
+        if ctx.layers().by_name(&self.name).is_some() {
+            return Err(CadError::NotEditable("同名のレイヤが既に存在します"));
+        }
+        Ok(self)
+    }
+
     fn insert(self, ctx: &mut EditCtx<'_>) -> LayerId {
         ctx.layers.insert(self)
     }
 
     fn restore(self, ctx: &mut EditCtx<'_>, id: LayerId) -> Result<()> {
-        if ctx.layers().by_name(&self.name).is_some() {
-            return Err(CadError::NotEditable("同名のレイヤが既に存在します"));
-        }
         ctx.restore_layer(id, self)
     }
 
@@ -179,14 +194,18 @@ impl Creatable for Layer {
 impl Creatable for Group {
     type Id = GroupId;
 
+    fn admit(self, ctx: &EditCtx<'_>) -> Result<Self> {
+        if ctx.groups().by_name(&self.name).is_some() {
+            return Err(CadError::NotEditable("同じ名前のグループが既にあります"));
+        }
+        Ok(self)
+    }
+
     fn insert(self, ctx: &mut EditCtx<'_>) -> GroupId {
         ctx.groups.insert(self)
     }
 
     fn restore(self, ctx: &mut EditCtx<'_>, id: GroupId) -> Result<()> {
-        if ctx.groups().by_name(&self.name).is_some() {
-            return Err(CadError::NotEditable("同じ名前のグループが既にあります"));
-        }
         ctx.restore_group(id, self)
     }
 
@@ -198,16 +217,22 @@ impl Creatable for Group {
 impl Creatable for Definition {
     type Id = DefinitionId;
 
-    fn insert(self, ctx: &mut EditCtx<'_>) -> DefinitionId {
-        ctx.definitions.insert(self)
-    }
-
-    fn restore(self, ctx: &mut EditCtx<'_>, id: DefinitionId) -> Result<()> {
+    fn admit(mut self, ctx: &EditCtx<'_>) -> Result<Self> {
         if ctx.definitions().by_name(&self.name).is_some() {
             return Err(CadError::NotEditable(
                 "同じ名前のコンポーネントが既にあります",
             ));
         }
+        self.entities = without_groups(self.entities);
+        integrity::check_contents(None, &self.entities, &self.bindings, ctx)?;
+        Ok(self)
+    }
+
+    fn insert(self, ctx: &mut EditCtx<'_>) -> DefinitionId {
+        ctx.definitions.insert(self)
+    }
+
+    fn restore(self, ctx: &mut EditCtx<'_>, id: DefinitionId) -> Result<()> {
         ctx.restore_definition(id, self)
     }
 

@@ -9,6 +9,7 @@ use crate::entity::{Entity, EntityId, EntityStore};
 use crate::error::{CadError, Result};
 use crate::geom::Point2;
 use crate::group::{Group, GroupId, GroupTable};
+use crate::integrity;
 use crate::layer::{Layer, LayerId, LayerTable};
 
 /// 構築を封じるためのゼロサイズ型。
@@ -44,6 +45,7 @@ struct Seal;
 /// コマンドが直接足せると、やり直しのたびに新しい ID になり、その ID を指す後のコマンドが
 /// やり直せなくなる（Issue #92）。cad-core のコマンドは `Created`（`edit_ctx/created.rs`）を通して作り、
 /// 他のクレートのコマンドは [`AddEntities`](super::AddEntities) などを中に持って作る（ADR-0051）。
+/// 図面が成り立つための条件（参照先がある・自分を含まない・値が範囲内）も、その口で確かめる（ADR-0067）。
 #[derive(Debug)]
 pub struct EditCtx<'a> {
     entities: &'a mut EntityStore,
@@ -87,6 +89,10 @@ impl<'a> EditCtx<'a> {
     // ---- エンティティの変更 -----------------------------------------------
 
     /// **元の ID のまま**エンティティを戻す。削除の Undo と、作ったものの Redo で使う。
+    ///
+    /// 直前まで図面にあったものを戻す口なので、条件（`integrity.rs`）は確かめない。編集の間だけ
+    /// 外してあったインスタンスを戻す [`ExitDefinitionEdit`](super::ExitDefinitionEdit) は、
+    /// その間に図面が変わっているので、渡す前に確かめる。
     ///
     /// # Errors
     ///
@@ -200,9 +206,13 @@ impl<'a> EditCtx<'a> {
     /// **中身と束縛は必ず一緒に持ち替える。** 束縛は中身への添字で座標を指すので、
     /// 片方だけ変えると指す先がずれる（`component::binding` のモジュールドキュメント）。
     ///
+    /// 中身のグループ所属は外す（[`Definition::entities`]）。
+    ///
     /// # Errors
     ///
-    /// 存在しない ID の場合 [`CadError::DefinitionNotFound`]。
+    /// 存在しない ID の場合 [`CadError::DefinitionNotFound`]。中身から自分へ戻れる場合
+    /// [`CadError::DefinitionCycle`]。中身の参照先が無い・値が範囲外・束縛が合わない場合もエラー
+    /// （`integrity.rs`）。どの場合も何も変えていない。
     pub fn replace_definition_contents(
         &mut self,
         id: DefinitionId,
@@ -210,8 +220,25 @@ impl<'a> EditCtx<'a> {
         entities: Vec<Entity>,
         bindings: Vec<Binding>,
     ) -> Result<(Point2, Vec<Entity>, Vec<Binding>)> {
+        let entities = without_groups(entities);
+        integrity::check_contents(Some(id), &entities, &bindings, self)?;
         self.definitions
             .replace_contents(id, origin, entities, bindings)
+    }
+
+    /// 差し替える前の中身と束縛へ戻す。Undo で使う。直前まで図面にあったものなので確かめ直さない。
+    ///
+    /// # Errors
+    ///
+    /// 存在しない ID の場合 [`CadError::DefinitionNotFound`]。
+    pub(crate) fn restore_definition_contents(
+        &mut self,
+        id: DefinitionId,
+        (origin, entities, bindings): (Point2, Vec<Entity>, Vec<Binding>),
+    ) -> Result<()> {
+        self.definitions
+            .replace_contents(id, origin, entities, bindings)
+            .map(drop)
     }
 
     /// パラメータの宣言を差し替える。差し替え前を返す。
@@ -274,7 +301,16 @@ impl<'a> EditCtx<'a> {
     }
 }
 
+/// グループ所属を外した中身。定義の中身はグループに属さない（[`Definition::entities`]）。
+fn without_groups(mut entities: Vec<Entity>) -> Vec<Entity> {
+    for entity in &mut entities {
+        entity.group = None;
+    }
+    entities
+}
+
 /// 単体テストの下ごしらえ専用。**コマンドからは使えない**（テスト以外のビルドには無い）。
+/// 条件（`integrity.rs`）も確かめないので、成り立たない図面を作るのにも使う。
 #[cfg(test)]
 impl EditCtx<'_> {
     pub(crate) fn add_entity(&mut self, entity: Entity) -> EntityId {

@@ -54,7 +54,8 @@ pub(super) const OPEN_DRAWING: Tool = Tool {
 図面の通し番号が進み、前の図面の図形 ID は使えなくなる。いまの図面に未保存の変更があるときは discard_changes: true が要る。\
 DXF はテキスト・バイナリのどちらの形式でもよく、文字コード（シフト JIS など）は見分けて encoding に返す（.ymc なら null）。\
 DXF のブロックはコンポーネントとして読む。表せず近似・欠落したもの（縦横の倍率が違うブロック参照の展開、読まなかった図形の種類と件数など）や、\
-途中で切れていたこと・文字が化けたかもしれないことは warnings に出る。",
+途中で切れていたこと・文字が化けたかもしれないことは warnings に出る。\
+壊れた .ymc を直して開いたときも、何を直したかが warnings に出る（保存するまでファイルは変わらない）。",
     schema: || {
         (
             json!({
@@ -143,7 +144,8 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
                 .to_owned(),
         );
     }
-    // 読み込みで近似・欠落したもの（ブロックの展開、読まなかった種類など。ADR-0050）。
+    // 読み込みで近似・欠落したもの（ブロックの展開、読まなかった種類など。ADR-0050）と、
+    // 壊れた .ymc を直して開いたこと（ADR-0067）。
     warnings.extend(loaded.warnings);
     let discarded = s.doc.is_dirty();
     s.replace_document(
@@ -203,7 +205,9 @@ fn read_document(path: &Path, format: Format) -> Result<Loaded, String> {
     }
 
     let read = match format {
-        Format::Native => native::read::read_from_bytes(&bytes).map(|d| (d, Vec::new(), None)),
+        Format::Native => {
+            native::read::read_with_warnings(&bytes).map(|(doc, warnings)| (doc, warnings, None))
+        }
         Format::Dxf => dxf::read::read_from_bytes(&bytes)
             .map(|(report, encoding)| (report.document, report.warnings, Some(encoding))),
     };
@@ -482,6 +486,27 @@ mod tests {
             "{warnings:?}"
         );
         assert!(warnings.iter().any(|w| w.contains("展開")), "{warnings:?}");
+    }
+
+    /// 自分自身を含む定義の入ったファイル（前の版が書いたもの）も、直して開き、直したことを伝える
+    /// （ADR-0067）。開いたものは、そのまま保存できる。
+    #[test]
+    fn open_repairs_a_component_inside_itself_and_says_so() {
+        const BROKEN: &[u8] =
+            include_bytes!("../../../cad-core/tests/fixtures/component_inside_itself_v3.ymc");
+        let dir = TempDir::new("file-open-repair");
+        std::fs::write(dir.path().join("a.ymc"), BROKEN).unwrap();
+        let mut s = server(&dir);
+
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["component_count"], 2);
+        let warnings = r["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].as_str().unwrap().contains("枠"), "{warnings:?}");
+
+        ok(&mut s, "save_drawing", json!({}));
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["warnings"], json!([]), "保存し直したファイルは直っている");
     }
 
     #[test]

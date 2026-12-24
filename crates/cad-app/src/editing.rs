@@ -26,9 +26,21 @@
 //! 入ったときに「置いた要素 → 元の定義での添字」を記録しておき、
 //! 出るときにそれを渡す（`ExitDefinitionEdit`）。
 //! **定義の形は変えずに、編集セッションの間だけ対応を持つ。**
+//!
+//! # 入口のインスタンス
+//!
+//! 編集に入ると、入口のインスタンスは図面から外れる。編集は定義を変えるものなので、
+//! 終えたら**元の ID・持ち物（パラメータの上書き・レイヤ・色・グループ）のまま**戻す。
 
+use std::fmt;
+
+use cad_core::command::{EnterDefinitionEdit, ExitDefinitionEdit};
 use cad_core::component::{Binding, DefinitionId, Placement};
-use cad_core::{Document, EntityId};
+use cad_core::{CadError, Document, Entity, EntityId, Geometry};
+
+mod to_save;
+
+pub use to_save::{Edited, ToSave};
 
 /// 編集に入るコマンドの名前。図面の履歴に残り、取り消したときに見分けるのに使う。
 pub const ENTER_COMMAND: &str = "EDITCOMP";
@@ -38,9 +50,11 @@ pub const EXIT_COMMAND: &str = "ENDCOMP";
 /// 編集セッション。
 #[derive(Debug, Clone)]
 pub struct EditSession {
-    /// 編集している定義。
+    /// 入口になったインスタンスの ID と、入る前の中身。編集の間は図面に無い。
+    entrance: (EntityId, Entity),
+    /// 編集している定義（`entrance` から取ったもの）。
     definition: DefinitionId,
-    /// 入口になったインスタンスの配置。定義座標へ戻すのに使う。
+    /// 入口になったインスタンスの配置（`entrance` から取ったもの）。定義座標へ戻すのに使う。
     placement: Placement,
     /// 入ったときに置かれた要素と、その元の定義での添字。
     ///
@@ -54,22 +68,75 @@ pub struct EditSession {
 }
 
 impl EditSession {
-    /// 編集を始める。`entered` は置かれた要素（定義の中身と同じ順）。
-    #[must_use]
-    pub fn new(
-        doc: &Document,
-        definition: DefinitionId,
-        placement: Placement,
-        entered: Vec<EntityId>,
-    ) -> Self {
-        // 置かれた要素も含めた時点での最大スロット番号。
-        let watermark = doc.entities().ids().map(EntityId::index).max().unwrap_or(0);
-        Self {
+    /// `instance` の定義の編集に入る。インスタンスを図面から外し、中身を置く。
+    ///
+    /// # Errors
+    ///
+    /// `instance` がコンポーネントのインスタンスでない場合。図面は変わらない。
+    pub fn enter(doc: &mut Document, instance: EntityId) -> cad_core::Result<Self> {
+        let entity = doc.entities().get(instance).cloned();
+        let entity = entity.ok_or(CadError::EntityNotFound)?;
+        let Geometry::Instance(inst) = &entity.geom else {
+            return Err(CadError::NotEditable(
+                "コンポーネントのインスタンスではありません",
+            ));
+        };
+        let (definition, placement) = (inst.definition, inst.placement);
+
+        // `ids` はスロット番号の昇順なので、これより後ろが置かれた要素になる。
+        let newest = doc.entities().ids().last().unwrap_or(instance).index();
+        doc.apply(Box::new(EnterDefinitionEdit::new(ENTER_COMMAND, instance)))?;
+        let placed = doc.entities().ids().filter(|id| id.index() > newest);
+        let entered: Vec<EntityId> = placed.collect();
+        Ok(Self {
+            entrance: (instance, entity),
             definition,
             placement,
+            watermark: entered.last().map_or(newest, |id| id.index()),
             entered,
-            watermark,
+        })
+    }
+
+    /// 編集を終える。置いてある中身を定義へ書き戻し、入口のインスタンスを元のまま図面に戻す。
+    ///
+    /// `ENDCOMP` も、編集中の保存（[`ToSave`]）も、これで終える。
+    ///
+    /// # Errors
+    ///
+    /// 終えられない理由。図面は変わらないので、編集を続けられる。
+    pub fn finish(&self, doc: &mut Document) -> Result<(), Unfinished> {
+        let (members, origins) = self.members(doc);
+        if members.is_empty() {
+            return Err(Unfinished::Empty);
         }
+        let entrance = self.entrance.clone();
+        let exit = ExitDefinitionEdit::new(EXIT_COMMAND, entrance, members, origins);
+        doc.apply(Box::new(exit)).map_err(Unfinished::Refused)
+    }
+
+    /// 終えた後、入口のインスタンスが別のレイヤに戻っていたら、その案内。
+    ///
+    /// 図面に無い間は、レイヤを消しても入口のインスタンスは数に入らない。消えていたら
+    /// `ExitDefinitionEdit` が現在レイヤに戻す。黙って変えない。
+    #[must_use]
+    pub fn moved_to_another_layer(&self, doc: &Document) -> Option<String> {
+        let (id, before) = &self.entrance;
+        let back = doc.entities().get(*id)?;
+        let layer = doc.layers().get(back.layer)?;
+        (back.layer != before.layer).then(|| {
+            format!(
+                "「{}」は、元のレイヤが削除されているので、現在レイヤ「{}」に戻しました",
+                self.component(doc),
+                layer.name
+            )
+        })
+    }
+
+    /// 編集しているコンポーネントの名前。
+    #[must_use]
+    pub fn component<'d>(&self, doc: &'d Document) -> &'d str {
+        let definition = doc.definitions().get(self.definition);
+        definition.map_or("", |d| d.name.as_str())
     }
 
     /// 編集している定義。
@@ -85,8 +152,6 @@ impl EditSession {
     }
 
     /// いま定義に入る要素と、それぞれの「元の定義での添字」。
-    ///
-    /// 返り値は `ExitDefinitionEdit` へそのまま渡せる形。
     ///
     /// - 入ったときの要素は、**消されていなければ**元の添字つきで入る
     /// - あとから作られた要素は添字なし（`None`）で入る
@@ -156,6 +221,50 @@ impl EditSession {
     }
 }
 
+/// 編集を終えられない理由。`Display` は、何がいけないか。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfinished {
+    /// 中身がすべて消されている。空の定義は使い道が無いので作らない。
+    Empty,
+    /// 図面が断った。
+    Refused(CadError),
+}
+
+impl Unfinished {
+    /// どう直すか。「〜して」の形で、後ろに [`EXIT_COMMAND`] が続く。
+    ///
+    /// 編集の中だから言えることなので、`REDEFINE` や MCP でも出る [`CadError`] の文には書かない。
+    #[must_use]
+    pub fn fix(&self) -> String {
+        match self {
+            Self::Empty => "U で戻すか、1 つ以上描いて".to_owned(),
+            // 外に置いてあるものを遠くへ複写しただけでも、編集している中身に入る。心当たりが
+            // 無いことがあるので、何を探せばよいかまで書く。
+            Self::Refused(CadError::DefinitionCycle { inner, .. }) => {
+                format!("編集中に置いた（複写した）「{inner}」を消すか、U で戻して")
+            }
+            Self::Refused(_) => "直して".to_owned(),
+        }
+    }
+
+    /// 終えないまま保存したファイルを開き直すと、どうなるか。
+    fn once_reopened(&self) -> &'static str {
+        match self {
+            Self::Empty => "配置が無くなります",
+            Self::Refused(_) => "配置が外れて、中身はばらの図形になります",
+        }
+    }
+}
+
+impl fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("中身がすべて消されています"),
+            Self::Refused(error) => error.fmt(f),
+        }
+    }
+}
+
 /// 編集に入った・出たの記録。
 ///
 /// 編集の出入り（[`ENTER_COMMAND`] / [`EXIT_COMMAND`]）は図面のコマンドなので取り消せるが、
@@ -215,41 +324,24 @@ mod tests {
         )
     }
 
+    /// `contents` の定義「窓」を原点に置き、その編集に入る。
+    fn enter_window(doc: &mut Document, contents: Vec<Entity>) -> EditSession {
+        let define = DefineComponent::new("COMPONENT", "窓", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("窓").expect("あるはず");
+        let at = Placement::at(Point2::ORIGIN);
+        let insert = InsertInstance::new("INSERT", def, at, LayerId::ZERO);
+        doc.apply(Box::new(insert)).expect("配置");
+        let instance = doc.entities().ids().last().expect("あるはず");
+        EditSession::enter(doc, instance).expect("編集に入る")
+    }
+
     /// 線分 2 本の定義を持ち、その中身が図面に置かれた状態を作る。
     fn doc_in_edit() -> (Document, EditSession) {
         let mut doc = Document::new();
-        doc.apply(Box::new(DefineComponent::new(
-            "COMPONENT",
-            "窓",
-            Point2::ORIGIN,
-            vec![line(0.0), line(5.0)],
-        )))
-        .expect("定義");
-        let def = doc.definitions().by_name("窓").expect("あるはず");
-        doc.apply(Box::new(InsertInstance::new(
-            "INSERT",
-            def,
-            Placement::at(Point2::ORIGIN),
-            LayerId::ZERO,
-        )))
-        .expect("配置");
-
-        // 中身を図面へ置く（`EnterDefinitionEdit` と同じことを手で行う）。
-        let inst = doc.entities().ids().next().expect("あるはず");
-        // `apply` はコマンドを消費するので、置かれた ID は差分から求める。
-        let before: Vec<EntityId> = doc.entities().ids().collect();
-        doc.apply(Box::new(cad_core::command::EnterDefinitionEdit::new(
-            "EDITCOMP", inst,
-        )))
-        .expect("編集に入る");
-        let entered: Vec<EntityId> = doc
-            .entities()
-            .ids()
-            .filter(|id| !before.contains(id))
-            .collect();
-        assert_eq!(entered.len(), 2);
-
-        let session = EditSession::new(&doc, def, Placement::at(Point2::ORIGIN), entered);
+        let session = enter_window(&mut doc, vec![line(0.0), line(5.0)]);
+        assert_eq!(session.entered.len(), 2);
+        assert_eq!(session.component(&doc), "窓");
         (doc, session)
     }
 
@@ -330,27 +422,22 @@ mod tests {
             .expect("外側");
         let outside = doc.entities().ids().next().expect("あるはず");
 
-        doc.apply(Box::new(DefineComponent::new(
-            "COMPONENT",
-            "窓",
-            Point2::ORIGIN,
-            vec![line(0.0)],
-        )))
-        .expect("定義");
-        let def = doc.definitions().by_name("窓").expect("あるはず");
-        let before: Vec<EntityId> = doc.entities().ids().collect();
-        doc.apply(Box::new(AddEntities::one("LINE", line(0.0))))
-            .expect("中身を置いたことにする");
-        let entered: Vec<EntityId> = doc
-            .entities()
-            .ids()
-            .filter(|id| !before.contains(id))
-            .collect();
-
-        let session = EditSession::new(&doc, def, Placement::at(Point2::ORIGIN), entered);
+        let session = enter_window(&mut doc, vec![line(0.0)]);
         assert!(!session.contains(outside), "外側の図形は編集中ではない");
         let (members, _) = session.members(&doc);
-        assert!(!members.contains(&outside));
+        assert_eq!(members, session.entered);
+    }
+
+    /// 編集に入れないときは、図面も履歴も変わらないこと。
+    #[test]
+    fn entering_something_else_changes_nothing() {
+        let mut doc = Document::new();
+        doc.apply(Box::new(AddEntities::one("LINE", line(0.0))))
+            .expect("線");
+        let plain = doc.entities().ids().next().expect("あるはず");
+        let revision = doc.revision();
+        assert!(EditSession::enter(&mut doc, plain).is_err());
+        assert_eq!(doc.revision(), revision);
     }
 
     /// 束縛の付いた中身だけが束縛を持つ。あとから描いた図形と、編集の外の図形は束縛なし。

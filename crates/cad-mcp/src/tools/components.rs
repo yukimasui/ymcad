@@ -1332,6 +1332,45 @@ mod tests {
         );
     }
 
+    /// 定義の中身を差し替える道具は無く、同じ名前での定義は断るので、自分を含む定義は作れない
+    /// （ADR-0067）。中身を差し替える道具を足すときは、ここで輪を試すこと。
+    #[test]
+    fn a_component_cannot_be_redefined_to_contain_itself() {
+        let dir = TempDir::new("comp-cycle");
+        let mut s = server(&dir);
+        let shape = json!([{"type": "line", "start": [0, 0], "end": [1, 0]}]);
+        ok(
+            &mut s,
+            "define_component",
+            json!({"name": "枠", "origin": [0, 0], "entities": shape}),
+        );
+        let placed = ok(
+            &mut s,
+            "insert_component",
+            json!({"component": "枠", "origin": [0, 0]}),
+        )["id"]
+            .clone();
+        ok(
+            &mut s,
+            "define_component",
+            json!({"name": "扉", "origin": [0, 0], "from_ids": [placed]}),
+        );
+        for inner in ["枠", "扉"] {
+            let msg = rejected(
+                &mut s,
+                "define_component",
+                json!({"name": "枠", "origin": [0, 0], "entities": [
+                    {"type": "instance", "component": inner, "origin": [0, 0]},
+                ]}),
+            );
+            assert!(msg.contains("枠"), "{msg}");
+        }
+        ok(&mut s, "save_drawing", json!({"path": "a.ymc"}));
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["component_count"], 2);
+        assert_eq!(r["warnings"], json!([]));
+    }
+
     #[test]
     fn define_rejects_bad_requests_without_changing_anything() {
         let dir = TempDir::new("comp-define-bad");

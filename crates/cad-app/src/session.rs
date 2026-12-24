@@ -4,9 +4,6 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
-use std::collections::BTreeSet;
-
-use cad_core::command::ExitDefinitionEdit;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
@@ -14,7 +11,7 @@ use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
-use crate::editing::{self, EditHistory, EditSession};
+use crate::editing::{self, EditHistory, EditSession, EXIT_COMMAND};
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
@@ -132,19 +129,6 @@ const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP �
 const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 
 mod steps;
-
-/// 図面にある図形。
-fn ids(doc: &Document) -> BTreeSet<EntityId> {
-    doc.entities().ids().collect()
-}
-
-/// `before` の後に図面へ加わった図形。並びはスロット昇順 = 挿入順（定義の中身を置いたなら、その順）。
-fn added_since(before: &BTreeSet<EntityId>, doc: &Document) -> Vec<EntityId> {
-    doc.entities()
-        .ids()
-        .filter(|id| !before.contains(id))
-        .collect()
-}
 
 /// コマンドラインとツールの実行状態。
 pub struct Session {
@@ -301,34 +285,21 @@ impl Session {
             return;
         };
 
-        let (members, origins) = session.members(doc);
-        if members.is_empty() {
-            // 中身が全部消されている。空の定義を作ると使い道が無いので断る。
-            self.cmdline
-                .error("中身がすべて消されています。1 つ以上残してください");
+        if let Err(reason) = session.finish(doc) {
+            self.cmdline.error(format!(
+                "編集を終えられません: {reason}\n  {}から {EXIT_COMMAND} してください",
+                reason.fix()
+            ));
             // 編集は続けられるよう、セッションを戻す。
             self.editing = Some(session);
             return;
         }
-
-        let cmd = Box::new(ExitDefinitionEdit::new(
-            editing::EXIT_COMMAND,
-            session.definition(),
-            session.placement(),
-            members,
-            origins,
-        ));
-        match doc.apply(cmd) {
-            Ok(()) => {
-                self.edit_history.push(Some(session), None);
-                self.selection.clear();
-                self.cmdline.info(EDIT_ENDED);
-            }
-            Err(e) => {
-                self.cmdline.error(format!("書き戻せませんでした: {e}"));
-                self.editing = Some(session);
-            }
+        self.cmdline.info(EDIT_ENDED);
+        if let Some(note) = session.moved_to_another_layer(doc) {
+            self.cmdline.info(note);
         }
+        self.selection.clear();
+        self.edit_history.push(Some(session), None);
     }
 
     /// 実行中のツールが**生の文字列**を待っているか。
@@ -850,6 +821,10 @@ impl Session {
 
     /// ツールを実際に走らせる。`start` とパネルからの起動が共有する。
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
+        if let Some(reason) = tool.refusal(&self.ctx(doc)) {
+            self.cmdline.error(reason);
+            return;
+        }
         self.cmdline.remember_command(tool.name());
         let wants_selection = tool.wants_selection();
         self.steps.clear();
@@ -912,11 +887,6 @@ impl Session {
             Immediate::Undo | Immediate::Redo => {}
         }
 
-        let ids_before = if doc.history().redo_name() == Some(editing::ENTER_COMMAND) {
-            ids(doc)
-        } else {
-            BTreeSet::new()
-        };
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -927,7 +897,7 @@ impl Session {
                 self.cmdline
                     .info(format!("{}: {}", cmd.name(), display_name(name)));
                 if matches!(name, editing::ENTER_COMMAND | editing::EXIT_COMMAND) {
-                    self.follow_edit_history(cmd, &ids_before, doc);
+                    self.follow_edit_history(cmd);
                 }
             }
             // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
@@ -943,25 +913,13 @@ impl Session {
     /// コンポーネントの編集の出入りを取り消した・やり直した後に、編集中かどうかも合わせる。
     ///
     /// Ctrl+Z を押し続けていても、編集の境目で一度止める（コマンドの始まりと同じ理由）。
-    fn follow_edit_history(
-        &mut self,
-        cmd: Immediate,
-        ids_before: &BTreeSet<EntityId>,
-        doc: &Document,
-    ) {
+    fn follow_edit_history(&mut self, cmd: Immediate) {
         let undone = matches!(cmd, Immediate::Undo);
+        // やり直しで置かれる要素の ID は初回と同じ（ADR-0051）なので、控えた編集がそのまま使える。
         self.editing = if undone {
             self.edit_history.undo()
         } else {
-            // 入るのをやり直したら、置かれた要素は入ったときと同じく差分から求める。
-            self.edit_history.redo().map(|s| {
-                EditSession::new(
-                    doc,
-                    s.definition(),
-                    s.placement(),
-                    added_since(ids_before, doc),
-                )
-            })
+            self.edit_history.redo()
         };
         self.cmdline.info(match (&self.editing, undone) {
             (Some(_), _) => EDITING_NOTE,
@@ -988,17 +946,7 @@ impl Session {
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
         let is_point = matches!(input, StepInput::Point(_));
 
-        let outcome = {
-            let ctx = ToolCtx {
-                doc,
-                selection: &self.selection,
-                layer: doc.layers().current(),
-                crossing_rects: &self.crossing_rects,
-                settings: self.settings,
-                editing: self.editing.as_ref(),
-            };
-            tool.step(input, &ctx)
-        };
+        let outcome = tool.step(input, &self.ctx(doc));
 
         let name = tool.name();
         if is_point && !matches!(outcome, StepOutcome::Reject(_)) {
@@ -1038,22 +986,15 @@ impl Session {
                 self.record_step(before, false, doc);
                 self.tool = Some(tool);
             }
-            StepOutcome::ApplyAndEdit {
-                command,
-                definition,
-                placement,
-            } => {
-                // 適用の前後で差分を取り、置かれた要素を編集セッションに記録する。
-                let ids_before = ids(doc);
-                // 失敗したらエラーは `apply` が出している。
-                if self.apply(command, name, doc) {
-                    let entered = added_since(&ids_before, doc);
-                    let after = EditSession::new(doc, definition, placement, entered);
-                    let before = self.editing.replace(after.clone());
-                    self.edit_history.push(before, Some(after));
+            StepOutcome::EditComponent(instance) => match EditSession::enter(doc, instance) {
+                Ok(session) => {
+                    self.selection.retain_existing(doc);
+                    let before = self.editing.replace(session.clone());
+                    self.edit_history.push(before, Some(session));
                     self.cmdline.info(EDITING_NOTE);
                 }
-            }
+                Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
+            },
             StepOutcome::Abort(msg) => self.cmdline.error(format!("{}: {msg}", display_name(name))),
             StepOutcome::Finish => {}
         }
@@ -1470,6 +1411,9 @@ mod draw_arc_tests;
 
 #[cfg(test)]
 mod edit_history_tests;
+
+#[cfg(test)]
+mod edit_walk_tests;
 
 #[cfg(test)]
 mod grip_tests;

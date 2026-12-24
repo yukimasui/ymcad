@@ -75,18 +75,11 @@ pub enum StepOutcome {
     Abort(String),
     /// コマンド間で覚える設定を更新し、同じツールのまま入力を続ける。
     Setting(ToolSettings),
-    /// コマンドを適用し、**コンポーネントの編集セッションを始める**。
+    /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
-    /// `EDITCOMP` 専用。適用でどの要素が置かれたかは `Session` が差分から求める。
+    /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
     /// コマンド名で分岐すると、名前を変えたときに静かに壊れる。
-    ApplyAndEdit {
-        /// 適用するコマンド（`EnterDefinitionEdit`）。
-        command: Box<dyn Command>,
-        /// 編集する定義。
-        definition: cad_core::DefinitionId,
-        /// 入口になったインスタンスの配置。
-        placement: cad_core::component::Placement,
-    },
+    EditComponent(EntityId),
 }
 
 /// ツールが図面を読むための文脈。
@@ -217,6 +210,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 覚えたまま進むと、消えた ID を `Command` に渡したり、ロックされた図形を変えたりする。
     fn held_entities(&self) -> Vec<EntityId> {
         Vec::new()
+    }
+
+    /// いまは始められない理由と、次にすること。始められるなら `None`。
+    ///
+    /// `Session` がツールを走らせる 1 か所（`begin_tool`）で確かめるので、打っても、リボンや
+    /// 右クリックのメニューからでも、空の Enter で繰り返しても、同じように断られる。
+    fn refusal(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
     }
 
     /// 開始時に選択を必要とするか（ERASE / MOVE / COPY）。

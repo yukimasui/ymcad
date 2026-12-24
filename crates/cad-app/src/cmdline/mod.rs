@@ -97,6 +97,8 @@ pub enum LineKind {
     Input,
     /// コマンドからの案内。
     Info,
+    /// 警告。操作は済んだが、そのままにすると困ること。
+    Warning,
     /// エラー。
     Error,
 }
@@ -472,6 +474,11 @@ impl CommandLine {
     /// 案内を表示する。
     pub fn info(&mut self, text: impl Into<String>) {
         self.push_line(LineKind::Info, text);
+    }
+
+    /// 警告を表示する。
+    pub fn warn(&mut self, text: impl Into<String>) {
+        self.push_line(LineKind::Warning, text);
     }
 
     /// エラーを表示する。
@@ -1467,6 +1474,7 @@ impl CommandLine {
                     let color = match line.kind {
                         LineKind::Input => ui.visuals().text_color(),
                         LineKind::Info => ui.visuals().weak_text_color(),
+                        LineKind::Warning => ui.visuals().warn_fg_color,
                         LineKind::Error => ERROR_COLOR,
                     };
                     ui.colored_label(color, egui::RichText::new(&line.text).monospace());
@@ -1840,9 +1848,13 @@ mod tests {
     fn line_kinds_are_recorded() {
         let mut c = CommandLine::new();
         c.info("案内");
+        c.warn("注意");
         c.error("失敗");
         let kinds: Vec<_> = c.history().map(|l| l.kind).collect();
-        assert_eq!(kinds, vec![LineKind::Info, LineKind::Error]);
+        assert_eq!(
+            kinds,
+            vec![LineKind::Info, LineKind::Warning, LineKind::Error]
+        );
     }
 
     /// 候補を作った状態を用意する。

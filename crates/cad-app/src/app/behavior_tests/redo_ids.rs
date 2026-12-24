@@ -19,13 +19,13 @@ use super::{
 use crate::cmdline::LineKind;
 
 /// コマンドを打って Enter で実行する。
-fn run(h: &mut Harness<'_, CadApp>, text: &str) {
+pub(super) fn run(h: &mut Harness<'_, CadApp>, text: &str) {
     type_text(h, text);
     press(h, egui::Key::Enter);
 }
 
 /// 図面にある図形（ID つき）。
-fn drawing(h: &Harness<'_, CadApp>) -> Vec<(EntityId, Entity)> {
+pub(super) fn drawing(h: &Harness<'_, CadApp>) -> Vec<(EntityId, Entity)> {
     h.state()
         .doc
         .entities()
@@ -34,7 +34,7 @@ fn drawing(h: &Harness<'_, CadApp>) -> Vec<(EntityId, Entity)> {
         .collect()
 }
 
-fn errors(h: &Harness<'_, CadApp>) -> Vec<String> {
+pub(super) fn errors(h: &Harness<'_, CadApp>) -> Vec<String> {
     h.state()
         .session
         .cmdline
@@ -59,13 +59,13 @@ fn redo(h: &mut Harness<'_, CadApp>, steps: usize) {
 }
 
 /// モデル座標の点をクリックする。履歴が伸びると作図領域が縮むので、画面座標は直前に取る。
-fn click_model(h: &mut Harness<'_, CadApp>, at: Point2) {
+pub(super) fn click_model(h: &mut Harness<'_, CadApp>, at: Point2) {
     let pos = h.state().viewport.model_to_screen(at);
     click(h, pos);
 }
 
 /// `at` をクリックして、図形を 1 つだけ選ぶ。
-fn select_at(h: &mut Harness<'_, CadApp>, at: Point2) -> EntityId {
+pub(super) fn select_at(h: &mut Harness<'_, CadApp>, at: Point2) -> EntityId {
     click_model(h, at);
     match h.state().session.selection.to_vec()[..] {
         [id] => id,
@@ -254,7 +254,7 @@ fn with_bound_component(h: &mut Harness<'_, CadApp>) -> (DefinitionId, Point2) {
 }
 
 /// EDITCOMP で `at` のインスタンスの編集に入る。
-fn enter_edit(h: &mut Harness<'_, CadApp>, at: Point2) {
+pub(super) fn enter_edit(h: &mut Harness<'_, CadApp>, at: Point2) {
     run(h, "EDITCOMP");
     click_model(h, at);
     assert!(h.state().session.editing().is_some(), "前提: 編集中");

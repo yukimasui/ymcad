@@ -87,7 +87,7 @@ MAX_UNOP = 1
 MAX_BINOP = 11
 MAX_FUNC1 = 9
 MAX_FUNC2 = 3
-# 式の入れ子の上限。Rust 側の MAX_EXPR_DEPTH と揃える。
+# 式の入れ子の上限。Rust 側の expr::MAX_LEVELS と揃える。
 MAX_EXPR_DEPTH = 64
 
 # 図形ごとの固定長ペイロードに含まれる f64 の個数。
@@ -223,6 +223,8 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
     # バージョンで分岐すれば前半をそのまま読める。
     definition_count = 0
     definition_names: list[str] = []
+    # 定義ごとの、中身が参照している定義の番号。
+    references: list[set[int]] = []
     if version >= VERSION_WITH_COMPONENTS:
         definition_count = c.u32()
         for i in range(definition_count):
@@ -232,10 +234,14 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
             definition_names.append(name)
             c.f64()  # 基点 x
             c.f64()  # 基点 y
+            used_before, used_definitions = used_definitions, set()
             n = c.u32()
             for j in range(n):
                 read_entity(c, f"定義 {i}（{name}）の要素 {j}", version, layer_count,
                             group_count, counts, used_groups, used_definitions)
+
+            references.append(used_definitions)
+            used_definitions = used_before | used_definitions
 
             # ---- 形式 v3 以降: パラメータと束縛 ----
             n_params = 0
@@ -285,6 +291,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
             raise ValidationError(
                 f"コンポーネント定義の参照が範囲外 {index}（定義数 {definition_count}）"
             )
+    check_acyclic(definition_names, references)
 
     # ---- 最も効く検査: 末尾でぴったり尽きること ----
     if c.remaining() != 0:
@@ -304,6 +311,21 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
     if verbose:
         print(f"エンティティ {entity_count} 件（定義の中身を含む内訳）: {counts}")
     return counts
+
+
+def check_acyclic(names: list[str], references: list[set[int]]) -> None:
+    """どの定義も、自分自身を（直接・間接に）含まないこと。
+
+    含んでいると、アプリはその配置を外して開く（保存した図面と違うものになる）。
+    何も参照していない定義を順に外していき、外せないものが残れば輪がある。
+    """
+    left = set(range(len(references)))
+    while leaves := {i for i in left if not references[i] & left}:
+        left -= leaves
+    if left:
+        raise ValidationError(
+            f"自分自身を含むコンポーネント定義があります: {[names[i] for i in sorted(left)]}"
+        )
 
 
 def read_param(c: Cursor, where: str) -> str:

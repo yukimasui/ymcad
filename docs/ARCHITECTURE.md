@@ -45,6 +45,7 @@ src/
 │   ├── kind.rs       Geometry, Entity
 │   └── store.rs      世代つきアリーナ
 ├── layer.rs          LayerId, Layer, LayerTable, AciColor, ColorSpec
+├── integrity.rs      図面が成り立つ条件。図面に入れるときと、ファイルに書く前に見る（ADR-0067）
 ├── command/
 │   ├── edit_ctx.rs   EditCtx — 変更できる唯一の経路
 │   ├── edit_ctx/created.rs  Created — 作った物の ID の控え。新しく作るときは必ず通す（ADR-0051）

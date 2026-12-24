@@ -168,6 +168,28 @@ fn an_abandoned_edit_does_not_come_back() {
     assert_eq!(doc.entities().len(), 2);
 }
 
+/// 編集に入った手が履歴の上限で捨てられても、編集は続き、終えたのを取り消せば編集に戻る。
+#[test]
+fn an_edit_outlives_its_start_in_the_history() {
+    let (mut s, mut doc) = editing_window();
+    let limit = doc.history().limit();
+    for _ in 0..limit {
+        draw(&mut s, &mut doc, "0,8", "10,8");
+    }
+    feed(&mut s, &mut doc, "BC");
+    assert!(s.editing().is_none(), "{}", last(&s));
+    for _ in 0..limit {
+        feed(&mut s, &mut doc, "U");
+        assert!(s.editing().is_some(), "{}", last(&s));
+    }
+    assert!(!doc.history().can_undo(), "前提: 入った手はもう戻せない");
+
+    // 取り消せるのは `limit` 手まで。終えた手と、最初の 1 本を除いた線が戻っている。
+    feed(&mut s, &mut doc, "BC");
+    assert!(s.editing().is_none(), "{}", last(&s));
+    assert_eq!(definition_len(&doc), 3);
+}
+
 /// 図面を入れ替えたら、前の図面の編集は戻ってこない。
 #[test]
 fn replacing_the_document_forgets_the_edits() {

@@ -75,7 +75,7 @@ fn item(h: &Harness<'_, CadApp>, label: &str) -> (egui::Rect, bool) {
     (node.rect(), !node.accesskit_node().is_disabled())
 }
 
-fn choose(h: &mut Harness<'_, CadApp>, label: &str) {
+pub(super) fn choose(h: &mut Harness<'_, CadApp>, label: &str) {
     let (rect, enabled) = item(h, label);
     assert!(enabled, "前提: {label} は使える");
     click(h, rect.center());

@@ -9,7 +9,7 @@ use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
-use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
+use crate::file_ops::{self, FileAction, FileOps, FileOutcome, Notice, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
@@ -1561,7 +1561,10 @@ impl CadApp {
             return;
         }
         let outcome = match request {
-            PendingAction::Run(action) => self.files.request(action, &mut self.doc),
+            PendingAction::Run(action) => {
+                let editing = self.session.editing();
+                self.files.request(action, &mut self.doc, editing)
+            }
             PendingAction::OpenPath(path) => self.files.request_open_path(&path, &mut self.doc),
         };
         self.report_file_outcome(outcome);
@@ -1584,15 +1587,25 @@ impl CadApp {
         }
     }
 
+    /// 済んだファイル操作の案内をコマンドラインへ出す。
+    fn tell(&mut self, notice: Notice) {
+        let Notice { done, warning, fix } = notice;
+        self.session.cmdline.info(done);
+        if let Some(warning) = warning {
+            let fix = fix.map_or_else(String::new, |fix| format!("\n  {fix}"));
+            self.session.cmdline.warn(warning + &fix);
+        }
+    }
+
     /// ファイル操作の結果をコマンドラインへ出す。
     fn report_file_outcome(&mut self, outcome: FileOutcome) {
         for note in self.files.take_notes() {
-            self.session.cmdline.info(note);
+            self.tell(note);
         }
         match outcome {
             FileOutcome::Nothing => {}
             // 保存。図面はそのままなので、選択・スナップ・座標の欄は変えない（Issue #41）。
-            FileOutcome::Ok(msg) => self.session.cmdline.info(msg),
+            FileOutcome::Ok(notice) => self.tell(notice),
             FileOutcome::Replaced(msg) => {
                 self.drop_derived_state();
                 self.session.cmdline.info(msg);
@@ -1615,7 +1628,7 @@ impl CadApp {
     /// ショートカットとウィンドウの終了要求を処理する。
     fn handle_file_input(&mut self, ctx: &egui::Context) {
         // ファイルダイアログの結果が届いていれば、開く・保存する（Issue #98）。
-        let outcome = self.files.poll(&mut self.doc);
+        let outcome = self.files.poll(&mut self.doc, self.session.editing());
         self.report_file_outcome(outcome);
 
         // 確認ダイアログ・ファイルダイアログの最中はショートカットを受け付けない。
@@ -1637,7 +1650,8 @@ impl CadApp {
                 self.files.refuse_close();
             } else if self.doc.is_dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                let outcome = self.files.request(FileAction::Quit, &mut self.doc);
+                let editing = self.session.editing();
+                let outcome = self.files.request(FileAction::Quit, &mut self.doc, editing);
                 self.report_file_outcome(outcome);
             } else {
                 self.quitting = true;
@@ -1646,7 +1660,8 @@ impl CadApp {
 
         let outcome = self.files.show_waiting(ctx);
         self.report_file_outcome(outcome);
-        let outcome = self.files.show_confirm(ctx, &mut self.doc);
+        let editing = self.session.editing();
+        let outcome = self.files.show_confirm(ctx, &mut self.doc, editing);
         self.report_file_outcome(outcome);
 
         if self.quitting {

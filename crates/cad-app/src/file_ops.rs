@@ -23,6 +23,11 @@
 //! 勝手に別の形式へ移すほうが驚きが大きい。非可逆であることは
 //! 保存のたびに出る警告で伝わり続ける。
 //!
+//! # コンポーネントの編集中の保存
+//!
+//! どちらの形式も、編集を終えた形で書く（[`ToSave`]）。保存がある操作は、図面と一緒に
+//! いまの編集（`editing`）を受け取る。
+//!
 //! # ファイルダイアログは UI スレッドを止めない（Issue #98、ADR-0047）
 //!
 //! 開く・名前を付けて保存は、ダイアログを別スレッドで開き（[`crate::file_dialog`]）、
@@ -36,6 +41,7 @@ use std::time::Duration;
 
 use cad_core::{dxf, native, Document};
 
+use crate::editing::{EditSession, Edited, ToSave};
 use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
 };
@@ -156,13 +162,24 @@ impl PendingAction {
     }
 }
 
+/// 済んだ操作の、コマンドラインへ出す案内。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notice {
+    /// 何をしたか。
+    pub done: String,
+    /// そのままにすると困ること。`done` の次に、警告の色で出す。
+    pub warning: Option<String>,
+    /// `warning` を、いまの図面で直す方法。
+    pub fix: Option<String>,
+}
+
 /// 操作の結果。コマンドラインへ出すメッセージを返す。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileOutcome {
     /// 何も起きなかった（ダイアログでキャンセルされた等）。
     Nothing,
-    /// 成功（保存など）。図面はそのまま。表示するメッセージ。
-    Ok(String),
+    /// 成功（保存など）。図面はそのまま。
+    Ok(Notice),
     /// 成功して、図面を入れ替えた（NEW）。表示するメッセージ。
     ///
     /// 呼び出し側は選択やスナップなど、前の図面に結びついた状態を捨てる。
@@ -205,6 +222,8 @@ pub struct FileOps {
     pending: Option<PendingAction>,
     /// モーダルを開いた直後で、「保存する」にフォーカスを置く必要があるか。
     focus_save: bool,
+    /// 編集を終えられないコンポーネントを、このまま保存するとどうなるか（モーダルの中に出す）。
+    loose: Option<String>,
     /// 開いている（または開こうとしている）ファイルダイアログ。
     dialog: Option<OpenDialog>,
     /// ダイアログを開く仕組み（テストでは差し替える）。
@@ -214,7 +233,7 @@ pub struct FileOps {
     /// 開いた・保存したファイル（最近使ったファイルへ記録する分）。
     used: Vec<PathBuf>,
     /// 操作の結果より先に出す案内（未保存確認の「保存する」の結果）。
-    notes: Vec<String>,
+    notes: Vec<Notice>,
 }
 
 impl Default for FileOps {
@@ -239,6 +258,7 @@ impl FileOps {
         Self {
             pending: None,
             focus_save: false,
+            loose: None,
             dialog: None,
             backend,
             close_refused: false,
@@ -248,7 +268,7 @@ impl FileOps {
     }
 
     /// 操作の結果より先に出す案内を取り出す。
-    pub fn take_notes(&mut self) -> Vec<String> {
+    pub fn take_notes(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notes)
     }
 
@@ -282,7 +302,12 @@ impl FileOps {
     ///
     /// ファイルダイアログを待っている間は何もしない（二重に開かない・待っている間に図面を
     /// 入れ替えない）。
-    pub fn request(&mut self, action: FileAction, doc: &mut Document) -> FileOutcome {
+    pub fn request(
+        &mut self,
+        action: FileAction,
+        doc: &mut Document,
+        editing: Option<&EditSession>,
+    ) -> FileOutcome {
         if self.is_choosing_file() {
             return FileOutcome::Nothing;
         }
@@ -290,7 +315,7 @@ impl FileOps {
             self.ask(PendingAction::Run(action));
             return FileOutcome::Nothing;
         }
-        self.execute(action, doc)
+        self.execute(action, doc, editing)
     }
 
     /// `path` を開くことを要求する（引数・ドロップ・最近使ったファイル）。
@@ -319,8 +344,13 @@ impl FileOps {
     }
 
     /// 保存して、保存できたら使ったファイルに数える。
-    fn save(&mut self, doc: &mut Document, path: &Path) -> FileOutcome {
-        let outcome = Self::save_to(doc, path);
+    fn save(
+        &mut self,
+        doc: &mut Document,
+        editing: Option<&EditSession>,
+        path: &Path,
+    ) -> FileOutcome {
+        let outcome = Self::save_to(doc, editing, path);
         if matches!(outcome, FileOutcome::Ok(_)) {
             self.used.extend(doc.path().map(Path::to_path_buf));
         }
@@ -334,9 +364,14 @@ impl FileOps {
     }
 
     /// 確認の済んだ操作を実行する。
-    fn proceed(&mut self, pending: PendingAction, doc: &mut Document) -> FileOutcome {
+    fn proceed(
+        &mut self,
+        pending: PendingAction,
+        doc: &mut Document,
+        editing: Option<&EditSession>,
+    ) -> FileOutcome {
         match pending {
-            PendingAction::Run(action) => self.execute(action, doc),
+            PendingAction::Run(action) => self.execute(action, doc, editing),
             PendingAction::OpenPath(path) => self.open(doc, &path),
         }
     }
@@ -354,7 +389,7 @@ impl FileOps {
     }
 
     /// ファイルダイアログの結果が届いていれば、選んだファイルを開く・保存する。
-    pub fn poll(&mut self, doc: &mut Document) -> FileOutcome {
+    pub fn poll(&mut self, doc: &mut Document, editing: Option<&EditSession>) -> FileOutcome {
         let Some(OpenDialog {
             reply: Some(rx), ..
         }) = &self.dialog
@@ -376,7 +411,7 @@ impl FileOps {
         };
         self.close_refused = false;
         match reply {
-            Some(reply) => self.finish_dialog(purpose, &request, reply, doc),
+            Some(reply) => self.finish_dialog(purpose, &request, reply, doc, editing),
             None => FileOutcome::Failed(format!(
                 "「{}」のダイアログが結果を返さずに終わりました。もう一度お試しください",
                 request.title()
@@ -391,6 +426,7 @@ impl FileOps {
         request: &DialogRequest,
         reply: DialogReply,
         doc: &mut Document,
+        editing: Option<&EditSession>,
     ) -> FileOutcome {
         let path = match reply {
             DialogReply::Picked(path) => path,
@@ -415,10 +451,10 @@ impl FileOps {
                 } else {
                     path.with_extension(NATIVE_EXTENSION)
                 };
-                let saved = self.save(doc, &path);
+                let saved = self.save(doc, editing, &path);
                 match (saved, then) {
-                    (FileOutcome::Ok(msg), Some(action)) => {
-                        self.continue_after_save(msg, action, doc)
+                    (FileOutcome::Ok(saved), Some(action)) => {
+                        self.continue_after_save(saved, action, doc, editing)
                     }
                     (saved, _) => saved,
                 }
@@ -429,15 +465,19 @@ impl FileOps {
     /// 保存できた後に元の操作（NEW / OPEN / QUIT）へ進む。
     ///
     /// 保存の結果（DXF の警告を含む）は、続きが開けても失敗しても消えないように
-    /// [`Self::take_notes`] へ積む。
+    /// [`Self::take_notes`] へ積む。直し方は除く。確認で見せてあり、進んだ先の図面ではもうできない。
+    ///
+    /// **未保存かどうかは見直さない。** 編集を終えられないまま保存すると未保存のまま残る
+    /// （[`Self::save_to`]）ので、見直すと同じ確認が何度も出て、元の操作へ進めなくなる。
     fn continue_after_save(
         &mut self,
-        saved_msg: String,
+        saved: Notice,
         next: PendingAction,
         doc: &mut Document,
+        editing: Option<&EditSession>,
     ) -> FileOutcome {
-        self.notes.push(saved_msg);
-        self.proceed(next, doc)
+        self.notes.push(Notice { fix: None, ..saved });
+        self.proceed(next, doc, editing)
     }
 
     /// ファイルダイアログを頼む。実際に開くのは [`Self::launch`]。
@@ -528,9 +568,12 @@ impl FileOps {
             self.dialog = None;
             self.close_refused = false;
             // 自分で選んだ操作なので、エラー（赤）にはしない（Issue #102）。
-            return FileOutcome::Ok(format!(
-                "「{title}」の結果を待つのをやめました。開いたままのダイアログで選んでも反映されません"
-            ));
+            return FileOutcome::Ok(Notice {
+                done: format!(
+                    "「{title}」の結果を待つのをやめました。開いたままのダイアログで選んでも反映されません"
+                ),
+                ..Notice::default()
+            });
         }
         FileOutcome::Nothing
     }
@@ -538,7 +581,12 @@ impl FileOps {
     /// 未保存確認のモーダルを描画する。
     ///
     /// 決着がついたらその結果を返す。
-    pub fn show_confirm(&mut self, ctx: &egui::Context, doc: &mut Document) -> FileOutcome {
+    pub fn show_confirm(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &mut Document,
+        editing: Option<&EditSession>,
+    ) -> FileOutcome {
         let Some(pending) = self.pending.clone() else {
             return FileOutcome::Nothing;
         };
@@ -547,6 +595,12 @@ impl FileOps {
         let mut close = false;
 
         let focus_save = std::mem::take(&mut self.focus_save);
+        if focus_save {
+            // 保存した後の案内は、次の操作（終了など）で見えなくなるので、選ぶ前に伝える。
+            // 写しの上で編集を終えてみるので、モーダルを出したときに 1 回だけ調べる。
+            let edited = editing.and_then(|e| ToSave::new(doc, Some(e)).finish().edited);
+            self.loose = edited.and_then(|e| e.warning_before_saving());
+        }
         // Enter / Space はボタンを描く前に奪う。egui のボタンはフォーカスがあると Enter / Space で
         // 押されるので、Tab を 1 回押した後の Enter が「保存しない」になり、図面が捨てられる。
         // Enter は必ず「保存する」、Space は何もしない。「保存しない」はクリックでしか押せない。
@@ -583,6 +637,10 @@ impl FileOps {
                 );
                 ui.label(format!("{name} の変更を保存しますか？"));
                 ui.label(format!("この後 {} を行います。", pending.label()));
+                if let Some(note) = &self.loose {
+                    ui.add_space(6.0);
+                    ui.colored_label(ui.visuals().warn_fg_color, note);
+                }
                 ui.add_space(10.0);
 
                 ui.horizontal(|ui| {
@@ -623,10 +681,10 @@ impl FileOps {
 
         if save {
             if doc.path().is_some() {
-                match self.execute(FileAction::Save, doc) {
-                    FileOutcome::Ok(msg) => {
+                match self.execute(FileAction::Save, doc, editing) {
+                    FileOutcome::Ok(saved) => {
                         // 保存できたときだけ元の操作へ進む。
-                        outcome = self.continue_after_save(msg, pending, doc);
+                        outcome = self.continue_after_save(saved, pending, doc, editing);
                     }
                     failed => outcome = failed,
                 }
@@ -642,7 +700,7 @@ impl FileOps {
             }
             close = true;
         } else if discard {
-            outcome = self.proceed(pending, doc);
+            outcome = self.proceed(pending, doc, editing);
             close = true;
         }
 
@@ -659,7 +717,12 @@ impl FileOps {
     }
 
     /// 確認を挟まずに実行する。ダイアログが要る操作は、ダイアログを頼んで `Nothing` を返す。
-    fn execute(&mut self, action: FileAction, doc: &mut Document) -> FileOutcome {
+    fn execute(
+        &mut self,
+        action: FileAction,
+        doc: &mut Document,
+        editing: Option<&EditSession>,
+    ) -> FileOutcome {
         match action {
             FileAction::New => {
                 *doc = Document::new();
@@ -670,7 +733,7 @@ impl FileOps {
                 FileOutcome::Nothing
             }
             FileAction::Save => match doc.path().map(Path::to_path_buf) {
-                Some(path) => self.save(doc, &path),
+                Some(path) => self.save(doc, editing, &path),
                 None => {
                     self.start_dialog(DialogPurpose::SaveAs { then: None }, doc);
                     FileOutcome::Nothing
@@ -686,12 +749,13 @@ impl FileOps {
 
     /// 選ばれたファイルを開く。形式は拡張子で決める。
     fn load(doc: &mut Document, path: &Path) -> FileOutcome {
-        // DXF だけが警告を返す（ymcad で表せず近似・欠落したもの。ADR-0050）。
+        // DXF の警告は、ymcad で表せず近似・欠落したもの（ADR-0050）。
+        // .ymc の警告は、前の版が壊したファイルを直して開いたとき（ADR-0067）。
         let dxf = is_dxf(path);
         let loaded = if dxf {
             dxf::read::read_from_file(path).map(|r| (r.document, r.warnings))
         } else {
-            native::read::read_from_file(path).map(|d| (d, Vec::new()))
+            native::read::read_file_with_warnings(path)
         };
 
         match loaded {
@@ -718,25 +782,44 @@ impl FileOps {
         }
     }
 
-    fn save_to(doc: &mut Document, path: &Path) -> FileOutcome {
+    /// `path` に保存する。
+    ///
+    /// 編集を終えられないまま保存したときだけは、保存先を覚えても**未保存のままにする**。
+    /// 開き直すと入口の配置が無くなっているので、保存済みにすると、終了や「開く」の前の確認が
+    /// 出ずに、配置ごと失う（ADR-0067 の決定 10）。
+    fn save_to(doc: &mut Document, editing: Option<&EditSession>, path: &Path) -> FileOutcome {
+        // 編集中のコンポーネントは、写しの上で編集を終えてから書く。`doc` は編集中のまま。
+        let drawing = ToSave::new(doc, editing).finish();
         // 拡張子で形式を決める。DXF だけが警告を返す。
         let result = if is_dxf(path) {
-            dxf::write::write_to_file(doc, path)
+            dxf::write::write_to_file(&drawing.doc, path)
         } else {
-            native::write::write_to_file(doc, path).map(|()| Vec::new())
+            native::write::write_to_file(&drawing.doc, path).map(|()| Vec::new())
         };
 
         match result {
             Ok(warnings) => {
-                doc.mark_saved(Some(path.to_path_buf()));
-                let mut msg = format!("保存しました: {}", path.display());
+                let mut done = format!("保存しました: {}", path.display());
                 // DXF R12 で表現できず近似したものは黙って落とさず必ず伝える (ADR-0021)。
                 // ネイティブ形式は無損失なので、ここに来る警告は無い。
                 for w in warnings {
-                    msg.push_str("\n  警告: ");
-                    msg.push_str(&w);
+                    done.push_str("\n  警告: ");
+                    done.push_str(&w);
                 }
-                FileOutcome::Ok(msg)
+                let edited = drawing.edited.as_ref();
+                if let Some(note) = edited.and_then(Edited::note) {
+                    done.push_str("\n  ");
+                    done.push_str(&note);
+                }
+                let warning = edited.and_then(Edited::warning_after_saving);
+                let fix = edited.and_then(Edited::fix_after_saving);
+                let path = Some(path.to_path_buf());
+                if warning.is_some() {
+                    doc.mark_unsaved(path);
+                } else {
+                    doc.mark_saved(path);
+                }
+                FileOutcome::Ok(Notice { done, warning, fix })
             }
             Err(e) => FileOutcome::Failed(format!("保存に失敗しました: {e}")),
         }
@@ -807,7 +890,7 @@ mod tests {
         let mut ops = FileOps::new();
         assert!(!doc.is_dirty());
 
-        let outcome = ops.request(FileAction::New, &mut doc);
+        let outcome = ops.request(FileAction::New, &mut doc, None);
         assert!(
             matches!(outcome, FileOutcome::Replaced(_)),
             "新規作成は図面の入れ替え"
@@ -834,7 +917,7 @@ mod tests {
         assert!(doc.is_dirty());
 
         let mut ops = FileOps::new();
-        let outcome = ops.request(FileAction::New, &mut doc);
+        let outcome = ops.request(FileAction::New, &mut doc, None);
         assert_eq!(outcome, FileOutcome::Nothing, "即座には実行しない");
         assert!(ops.is_confirming(), "確認を待つ");
         assert_eq!(doc.entities().len(), 1, "図面はまだ捨てられていない");
@@ -845,7 +928,10 @@ mod tests {
     fn quit_on_clean_document_passes_through() {
         let mut doc = Document::new();
         let mut ops = FileOps::new();
-        assert_eq!(ops.request(FileAction::Quit, &mut doc), FileOutcome::Quit);
+        assert_eq!(
+            ops.request(FileAction::Quit, &mut doc, None),
+            FileOutcome::Quit
+        );
     }
 
     #[test]
@@ -926,7 +1012,7 @@ mod tests {
         // ネイティブ形式。
         let ymc = dir.join("drawing.ymc");
         assert!(matches!(
-            FileOps::save_to(&mut doc, &ymc),
+            FileOps::save_to(&mut doc, None, &ymc),
             FileOutcome::Ok(_)
         ));
         assert!(!doc.is_dirty(), "保存済みになること");
@@ -939,7 +1025,7 @@ mod tests {
         // 交換用形式。
         let dxf_path = dir.join("drawing.dxf");
         assert!(matches!(
-            FileOps::save_to(&mut doc, &dxf_path),
+            FileOps::save_to(&mut doc, None, &dxf_path),
             FileOutcome::Ok(_)
         ));
         assert!(
@@ -976,17 +1062,17 @@ mod tests {
         doc.apply(Box::new(CreateGroup::new("GROUP", "組", ids)))
             .unwrap();
 
-        let FileOutcome::Ok(dxf_msg) = FileOps::save_to(&mut doc, &dir.join("a.dxf")) else {
-            panic!("DXF 保存は成功するはず");
+        let mut save = |name| match FileOps::save_to(&mut doc, None, &dir.join(name)) {
+            FileOutcome::Ok(notice) => notice.done,
+            other => panic!("{name} の保存は成功するはず: {other:?}"),
         };
+        let dxf_msg = save("a.dxf");
         assert!(
             dxf_msg.contains("警告"),
             "DXF では非可逆であることを伝えるはず: {dxf_msg}"
         );
 
-        let FileOutcome::Ok(ymc_msg) = FileOps::save_to(&mut doc, &dir.join("a.ymc")) else {
-            panic!("ネイティブ保存は成功するはず");
-        };
+        let ymc_msg = save("a.ymc");
         assert!(
             !ymc_msg.contains("警告"),
             "ネイティブ形式は無損失なので警告は出ないはず: {ymc_msg}"
@@ -1063,7 +1149,7 @@ mod tests {
         let (mut ops, fake) = ops_with_fake();
         let mut doc = Document::new();
         assert_eq!(
-            ops.request(FileAction::Open, &mut doc),
+            ops.request(FileAction::Open, &mut doc, None),
             FileOutcome::Nothing
         );
         assert!(ops.is_choosing_file() && ops.is_modal(), "待っている");
@@ -1072,22 +1158,26 @@ mod tests {
         ops.launch(None, &ctx);
         ops.launch(None, &ctx);
         assert_eq!(fake.opened(), vec![DialogRequest::Open], "1 回だけ開く");
-        assert_eq!(ops.poll(&mut doc), FileOutcome::Nothing, "まだ結果が無い");
+        assert_eq!(
+            ops.poll(&mut doc, None),
+            FileOutcome::Nothing,
+            "まだ結果が無い"
+        );
 
         assert_eq!(
-            ops.request(FileAction::New, &mut doc),
+            ops.request(FileAction::New, &mut doc, None),
             FileOutcome::Nothing,
             "待っている間は新規作成しない"
         );
         assert_eq!(
-            ops.request(FileAction::Quit, &mut doc),
+            ops.request(FileAction::Quit, &mut doc, None),
             FileOutcome::Nothing
         );
         ops.launch(None, &ctx);
         assert_eq!(fake.opened().len(), 1, "二重に開かない");
 
         assert!(fake.reply(DialogReply::Picked(path.clone())));
-        assert!(matches!(ops.poll(&mut doc), FileOutcome::Opened(_)));
+        assert!(matches!(ops.poll(&mut doc, None), FileOutcome::Opened(_)));
         assert!(!ops.is_modal());
         assert_eq!(doc.path(), Some(path.as_path()));
     }
@@ -1097,10 +1187,10 @@ mod tests {
     fn a_dialog_that_never_replies_is_reported_as_a_failure() {
         let (mut ops, fake) = ops_with_fake();
         let mut doc = Document::new();
-        ops.request(FileAction::SaveAs, &mut doc);
+        ops.request(FileAction::SaveAs, &mut doc, None);
         ops.launch(None, &egui::Context::default());
         fake.drop_all();
-        let FileOutcome::Failed(msg) = ops.poll(&mut doc) else {
+        let FileOutcome::Failed(msg) = ops.poll(&mut doc, None) else {
             panic!("失敗として伝える");
         };
         assert!(!ops.is_modal(), "待つのをやめる");
@@ -1116,7 +1206,7 @@ mod tests {
     fn save_as_suggests_the_current_file_name() {
         let (mut ops, fake) = ops_with_fake();
         let mut doc = Document::new();
-        ops.request(FileAction::Save, &mut doc);
+        ops.request(FileAction::Save, &mut doc, None);
         ops.launch(None, &egui::Context::default());
         assert_eq!(
             fake.opened(),
@@ -1126,10 +1216,10 @@ mod tests {
             "保存先の無い上書き保存は名前を付けて保存になる"
         );
         assert!(fake.reply(DialogReply::Cancelled));
-        assert_eq!(ops.poll(&mut doc), FileOutcome::Nothing);
+        assert_eq!(ops.poll(&mut doc, None), FileOutcome::Nothing);
 
         doc.mark_saved(Some(std::path::PathBuf::from("/tmp/図面.dxf")));
-        ops.request(FileAction::SaveAs, &mut doc);
+        ops.request(FileAction::SaveAs, &mut doc, None);
         ops.launch(None, &egui::Context::default());
         assert_eq!(
             fake.opened()[1],
