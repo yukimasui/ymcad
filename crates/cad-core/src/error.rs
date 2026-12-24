@@ -56,6 +56,9 @@ pub enum CadError {
     /// 操作が許可されていない（ロックされたレイヤ上のエンティティなど）。
     NotEditable(&'static str),
 
+    /// DWG のファイル。ymcad では読めない。
+    Dwg,
+
     /// ファイルの読み書きに失敗した（`std::io::Error` はこの型が要求する
     /// `Eq` を実装しないため、メッセージだけを文字列として保持する）。
     Io(String),
@@ -110,6 +113,10 @@ impl fmt::Display for CadError {
                 write!(f, "ジオメトリとして成立しません: {what}")
             }
             Self::NotEditable(why) => write!(f, "編集できません: {why}"),
+            Self::Dwg => write!(
+                f,
+                "DWG は読めません。元の CAD で DXF に書き出してから開いてください"
+            ),
             Self::Io(msg) => write!(f, "入出力エラー: {msg}"),
             Self::Parse { line, message } => write!(f, "{line} 行目: {message}"),
             Self::Format { offset, message } => {

@@ -223,7 +223,7 @@ fn expected() -> ReadReport {
         .collect();
     assert_eq!(blocks, [("ドア", 2), ("WINDOW", 1)]);
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-    assert!(report.warnings[0].contains("TEXT"));
+    assert!(report.warnings[0].contains("文字 1 件"));
     report
 }
 
@@ -511,6 +511,20 @@ fn an_empty_file_is_an_error() {
     }
 }
 
+/// DWG は、名前を `.dxf` や `.ymc` に変えたものでも、開き方を伝える。
+#[test]
+fn a_dwg_says_how_to_open_it() {
+    let dwg = b"AC1032\0\0\0\0\0\x03";
+    let as_dxf = read_from_bytes(dwg).unwrap_err();
+    let as_ymc = cad_core::native::read::read_from_bytes(dwg).unwrap_err();
+    for err in [as_dxf, as_ymc] {
+        assert_eq!(
+            err.to_string(),
+            "DWG は読めません。元の CAD で DXF に書き出してから開いてください"
+        );
+    }
+}
+
 // ---- 途中で切れたファイル -----------------------------------------------------------
 
 /// 図形を 1 つずつ文字にしたもの。
@@ -576,6 +590,8 @@ fn a_file_without_eof_opens_with_a_warning() {
              その前までの図形 7 個を読み込みました。元のファイルをもらい直してください",
             "{end:?}"
         );
+        let lost: Vec<_> = report.lost.iter().map(|l| (&l.name[..], l.count)).collect();
+        assert_eq!(lost, [("書きかけの図形", 1), ("文字", 1)], "{end:?}");
     }
 }
 

@@ -25,6 +25,7 @@
 //!   続きを読むと、形の違う図面を黙って見せることになるため。
 
 mod build;
+mod lost;
 mod xform;
 
 use std::collections::BTreeMap;
@@ -38,6 +39,8 @@ use crate::geom::tolerance::is_zero_len;
 use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline};
 use crate::layer::{AciColor, ColorSpec, LineType};
 
+pub use lost::Lost;
+
 /// 読み込みの結果。
 ///
 /// `warnings` には、ymcad で表せずに近似したもの・読まなかったものの説明が入る。
@@ -49,6 +52,11 @@ pub struct ReadReport {
     pub document: Document,
     /// 近似・欠落の警告。
     pub warnings: Vec<String>,
+    /// 元のファイルにあって `document` に無いもの。空でなければ、`document` で元のファイルを上書きすると
+    /// 消えるものがある（ADR-0075）。大事な順に並ぶ（途中で切れた所、あとは多い順）。
+    pub lost: Vec<Lost>,
+    /// 読まなかった図形の、DXF の種類名（`MTEXT`）と数。元のファイルと突き合わせるときに使う。
+    pub unread: BTreeMap<String, usize>,
 }
 
 /// 1 組のグループコード・値。デバッグ用にソース上の行番号（1 始まり、値行の行番号）も持つ。
@@ -966,9 +974,12 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
 ///
 /// # Errors
 ///
-/// [`read_from_str`] と同じ。空のファイルも [`CadError::Parse`]。バイナリ形式で、DXF に無いグループコードが
-/// 出てきたら [`CadError::Format`]。
+/// [`read_from_str`] と同じ。空のファイルも [`CadError::Parse`]。中身が DWG なら [`CadError::Dwg`]。
+/// バイナリ形式で、DXF に無いグループコードが出てきたら [`CadError::Format`]。
 pub fn read_from_bytes(bytes: &[u8]) -> Result<(ReadReport, &'static str)> {
+    if super::is_dwg(bytes) {
+        return Err(CadError::Dwg);
+    }
     if bytes.trim_ascii().is_empty() {
         return Err(CadError::Parse {
             line: 1,
@@ -1047,6 +1058,7 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
             report.document.entities().len()
         );
         report.warnings.insert(0, warning);
+        report.lost.insert(0, Lost::new("書きかけの図形", 1));
         return Ok(report);
     }
     let missing_ends = reader.missing_ends + reader.open.iter().filter(|open| **open).count();

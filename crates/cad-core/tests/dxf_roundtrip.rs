@@ -8,13 +8,18 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
+use cad_core::command::{
+    AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteEntities, SetBinding,
+    SetDefinitionParams, SetLayerProperties,
+};
+use cad_core::component::{resolve, Binding, Instance, ParamDecl, Placement, Slot, Value};
 use cad_core::dxf::{read, write};
 use cad_core::error::CadError;
+use cad_core::expr::parse;
 use cad_core::geom::tolerance::{eq_angle, eq_len, EPS_LEN};
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline};
 use cad_core::layer::LineType;
-use cad_core::{AciColor, ColorSpec, Document, Entity, Geometry, LayerId};
+use cad_core::{AciColor, ColorSpec, Document, Entity, EntityId, Geometry, LayerId};
 
 // ---- テスト用のヘルパー -----------------------------------------------------
 
@@ -882,4 +887,72 @@ fn xline_is_written_as_a_line_with_one_warning() {
 fn drawing_without_xlines_produces_no_warnings() {
     let doc = build_sample_doc();
     assert!(write::write_to_string(&doc).warnings.is_empty());
+}
+
+/// グループは R12 に無い。失われる数を伝え、図形は残す。誰もいなくなったグループは数えない。
+#[test]
+fn groups_are_lost_with_a_warning() {
+    let mut doc = build_sample_doc();
+    let ids: Vec<EntityId> = doc.entities().iter().map(|(id, _)| id).collect();
+    for (name, members) in [("A", &ids[..2]), ("B", &ids[2..3]), ("空", &ids[3..4])] {
+        doc.apply(Box::new(CreateGroup::new("GROUP", name, members.to_vec())))
+            .unwrap();
+    }
+    doc.apply(Box::new(DeleteEntities::new("ERASE", ids[3..4].to_vec())))
+        .unwrap();
+    let report = write::write_to_string(&doc);
+    assert_eq!(
+        report.warnings,
+        ["グループ 2 個は DXF R12 に無いため失われます（図形は残ります）"]
+    );
+    let loaded = read::read_from_str(&report.text).unwrap().document;
+    assert_eq!(loaded.entities().len(), doc.entities().len());
+}
+
+/// 失われるのはパラメータなので、パラメータの無いコンポーネントでは何も言わない。
+#[test]
+fn only_components_with_parameters_warn() {
+    let mut doc = Document::new();
+    let line = |x| {
+        Entity::new(
+            Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(x, 0.0))),
+            LayerId::ZERO,
+        )
+    };
+    for name in ["枠", "扉"] {
+        let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, vec![line(1.0)]);
+        doc.apply(Box::new(define)).unwrap();
+    }
+    assert_eq!(write::write_to_string(&doc).warnings, Vec::<String>::new());
+
+    let door = doc.definitions().by_name("扉").unwrap();
+    let params = vec![ParamDecl::number("幅", 2.0)];
+    doc.apply(Box::new(SetDefinitionParams::new("PARAM", door, params)))
+        .unwrap();
+    let width = Binding::new(0, Slot::LineBx, parse("幅").unwrap());
+    doc.apply(Box::new(SetBinding::new("BIND", door, width)))
+        .unwrap();
+    let mut wide = Instance::new(door, Placement::at(Point2::ORIGIN));
+    wide.overrides.insert("幅".to_owned(), Value::Number(9.0));
+    assert_eq!(resolve(&wide, doc.definitions()), [line(9.0).geom]);
+    doc.apply(Box::new(AddEntities::many(
+        "TEST",
+        vec![Entity::new(Geometry::Instance(wide), LayerId::ZERO)],
+    )))
+    .unwrap();
+
+    let report = write::write_to_string(&doc);
+    assert_eq!(
+        report.warnings,
+        [
+            "コンポーネント 1 件のパラメータは DXF R12 に無いため失われます\
+          （パラメータで変えた形は、元の形に戻ります）"
+        ]
+    );
+    let loaded = read::read_from_str(&report.text).unwrap().document;
+    let (_, door) = loaded.entities().iter().next().unwrap();
+    let Geometry::Instance(door) = &door.geom else {
+        panic!("インスタンスのはず")
+    };
+    assert_eq!(resolve(door, loaded.definitions()), [line(1.0).geom]);
 }
