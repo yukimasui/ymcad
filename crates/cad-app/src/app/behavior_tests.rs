@@ -16,6 +16,7 @@ use super::CadApp;
 use crate::cmdline::LineKind;
 
 mod basic_keys;
+mod context_menu;
 mod file_dialog;
 mod grips;
 mod hint;

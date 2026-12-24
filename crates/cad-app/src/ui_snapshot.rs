@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use crate::app::CadApp;
 
+mod context_menu;
 mod file_dialog;
 mod grips;
 mod hint;

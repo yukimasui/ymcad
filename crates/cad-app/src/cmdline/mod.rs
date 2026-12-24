@@ -1185,6 +1185,22 @@ impl CommandLine {
         }
     }
 
+    /// 入力欄に打ちかけの文字があるか。
+    #[must_use]
+    pub fn has_input(&self) -> bool {
+        !self.input.is_empty()
+    }
+
+    /// `Enter` が押されたのと同じ確定を頼む（作図領域の右クリック。ADR-0052）。
+    ///
+    /// 確定そのものは [`Self::finish_frame`] が `Enter` とまったく同じに行う（打ちかけの文字・
+    /// 寸法入力の欄・候補）。変換中は何もしない（ADR-0002）。
+    pub fn press_enter(&mut self) {
+        if !self.composing {
+            self.pending.get_or_insert(Submission::Text(String::new()));
+        }
+    }
+
     /// 入力欄を描いたあとに呼び、このフレームの確定操作を返す。
     pub fn finish_frame(&mut self) -> Submission {
         let submission = self.resolve_pending();

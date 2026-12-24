@@ -1176,6 +1176,31 @@ impl Session {
         }
     }
 
+    /// `model` を右クリックしてメニューを出す前に、選択を合わせる（ADR-0052）。
+    ///
+    /// 図形の上で、それが選択に入っていなければ、選択をその図形（グループならグループ全体）に
+    /// **替える**。メニューの「消す」「移動」が、指した図形だけに効くように。選択に入っている
+    /// 図形の上と、何も無い所では選択を変えない。
+    pub fn select_for_menu(
+        &mut self,
+        model: Point2,
+        pick_tolerance: f64,
+        doc: &Document,
+        picker: &mut dyn Picker,
+    ) {
+        let Some(id) = picker.pick(doc, model, pick_tolerance) else {
+            return;
+        };
+        if self.selection.contains(id) {
+            return;
+        }
+        self.selection.clear();
+        self.crossing_rects.clear();
+        for member in selection::expand_to_group(doc, id) {
+            self.selection.insert(member);
+        }
+    }
+
     // ---- グリップ編集（Issue #30、ADR-0045） --------------------------------
 
     /// グリップを掴んでいるか。

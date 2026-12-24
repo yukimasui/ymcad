@@ -65,6 +65,12 @@ pub fn label(shortcut: &KeyboardShortcut) -> String {
     shortcut.format(&ModifierNames::NAMES, false)
 }
 
+/// コマンドの主なキー（表の先頭）の名前。無ければ `None`。
+#[must_use]
+pub fn main_label(command: &str) -> Option<String> {
+    of(command).first().map(label)
+}
+
 /// コマンドのキーの名前。2 つ以上あれば ` / ` でつなぐ。無ければ `None`。
 #[must_use]
 pub fn command_label(command: &str) -> Option<String> {
@@ -126,7 +132,7 @@ mod tests {
     fn command_help_mentions_the_same_keys() {
         for spec in tools::COMMANDS {
             let text = command_help::description(spec.name).unwrap_or_default();
-            match of(spec.name).first().map(label) {
+            match main_label(spec.name) {
                 None => assert!(!text.contains("Ctrl+"), "{}: {text}", spec.name),
                 Some(key) => assert!(
                     text.contains(&format!("{key} でも")),

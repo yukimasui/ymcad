@@ -40,7 +40,8 @@ impl DrawingKey {
     const ALL: [Self; 4] = [Self::SelectAll, Self::Undo, Self::Redo, Self::Erase];
 
     /// 同じことをするコマンド。キーはこの名前で `shortcuts` の表から引く。
-    fn command(self) -> &'static str {
+    #[must_use]
+    pub fn command(self) -> &'static str {
         match self {
             Self::SelectAll => "SELECTALL",
             Self::Undo => "UNDO",

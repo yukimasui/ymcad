@@ -10,6 +10,7 @@ mod app;
 mod cmdline;
 mod command_label;
 mod component_panel;
+mod context_menu;
 mod drafting;
 mod editing;
 mod file_dialog;
