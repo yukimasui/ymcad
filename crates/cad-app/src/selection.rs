@@ -1,6 +1,7 @@
 //! 選択とヒットテスト。
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use cad_core::component::{self, DefinitionTable};
 use cad_core::geom::{intersect, Aabb, Line, Point2};
@@ -9,9 +10,12 @@ use cad_core::{Document, Entity, EntityId, Geometry};
 /// 選択中のエンティティ。
 ///
 /// `BTreeSet` なので走査順は `EntityId` 昇順（= 作成順）で決定的。
+///
+/// `clone` は中身を共有する（`Rc`）ので、1 万図形を選んでいても一瞬で済む。コマンドの途中の
+/// 「1 手戻る」が 1 手ごとに写しを取るため（ADR-0052）。中身を変えるときだけ、共有していれば写す。
 #[derive(Debug, Default, Clone)]
 pub struct Selection {
-    ids: BTreeSet<EntityId>,
+    ids: Rc<BTreeSet<EntityId>>,
     /// 中身が変わるたびに増える版番号（[`Self::revision`]）。
     revision: u64,
 }
@@ -64,14 +68,16 @@ impl Selection {
 
     /// 追加する。
     pub fn insert(&mut self, id: EntityId) {
-        if self.ids.insert(id) {
+        if !self.ids.contains(&id) {
+            Rc::make_mut(&mut self.ids).insert(id);
             self.revision += 1;
         }
     }
 
     /// 取り除く。
     pub fn remove(&mut self, id: EntityId) {
-        if self.ids.remove(&id) {
+        if self.ids.contains(&id) {
+            Rc::make_mut(&mut self.ids).remove(&id);
             self.revision += 1;
         }
     }
@@ -79,7 +85,18 @@ impl Selection {
     /// すべて解除する。
     pub fn clear(&mut self) {
         if !self.ids.is_empty() {
-            self.ids.clear();
+            self.ids = Rc::default();
+            self.revision += 1;
+        }
+    }
+
+    /// 中身を `saved`（前に取った写し）へ戻す。
+    ///
+    /// 版番号は写しの値へ戻さず、中身が違うときだけ進める。戻すと、間に作った派生データの版番号と
+    /// 重なり、古い結果を使い回してしまう。
+    pub fn restore(&mut self, saved: &Self) {
+        if self.ids != saved.ids {
+            self.ids = Rc::clone(&saved.ids);
             self.revision += 1;
         }
     }
@@ -101,11 +118,15 @@ impl Selection {
 
     /// 条件に合うものだけ残す。外れたものがあれば版番号を進める。
     fn retain(&mut self, mut keep: impl FnMut(EntityId) -> bool) {
-        let before = self.ids.len();
-        self.ids.retain(|id| keep(*id));
-        if self.ids.len() != before {
-            self.revision += 1;
+        let dropped: Vec<EntityId> = self.iter().filter(|id| !keep(*id)).collect();
+        if dropped.is_empty() {
+            return;
         }
+        let ids = Rc::make_mut(&mut self.ids);
+        for id in dropped {
+            ids.remove(&id);
+        }
+        self.revision += 1;
     }
 }
 
@@ -432,6 +453,31 @@ mod tests {
         s.insert(ids[0]);
         s.clear();
         assert!(s.revision() > r4 + 1, "解除でも増える");
+    }
+
+    /// 写しへ戻しても版番号は巻き戻さない（派生データが古い結果を使い回さない）。
+    /// 写しは、取った後に元を変えても変わらない（中身を共有していても）。
+    #[test]
+    fn restore_brings_the_contents_back_and_advances_the_revision() {
+        let d = doc_with(vec![line(0.0, 0.0, 1.0, 0.0), line(0.0, 1.0, 1.0, 1.0)]);
+        let ids: Vec<_> = d.entities().ids().collect();
+        let mut s = Selection::new();
+        s.insert(ids[0]);
+        let saved = s.clone();
+        let taken = s.revision();
+        s.restore(&saved);
+        assert_eq!(s.revision(), taken, "同じ中身なら増えない");
+
+        s.insert(ids[1]);
+        s.remove(ids[0]);
+        assert_eq!(saved.to_vec(), vec![ids[0]], "写しは変わらない");
+        let changed = s.revision();
+        s.restore(&saved);
+        assert_eq!(s.to_vec(), vec![ids[0]]);
+        assert!(s.revision() > changed, "戻したことも変更に数える");
+
+        s.clear();
+        assert_eq!(saved.len(), 1, "解除しても写しは変わらない");
     }
 
     /// Undo などで消えた要素が選択に残らないこと。

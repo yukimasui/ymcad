@@ -20,6 +20,7 @@ pub mod coord;
 pub mod dimension;
 pub mod dynamic;
 pub mod hint;
+pub mod keys;
 pub mod prompt;
 
 use std::collections::VecDeque;
@@ -30,6 +31,7 @@ use cad_core::geom::Point2;
 use self::dimension::{DimKind, DimState, DimValues, Field, Live, TabOutcome};
 use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
+use self::keys::{DrawingKey, DrawingKeys};
 
 use crate::tools::{self, CommandSpec};
 
@@ -302,8 +304,8 @@ pub struct CommandLine {
     recent_error: Option<RecentError>,
     /// 寸法入力（長さ・角度の欄）の状態。
     dim: DimensionInput,
-    /// [`Self::begin_frame`] で Ctrl+A を全選択として消費したか（[`Self::take_select_all`]）。
-    select_all_requested: bool,
+    /// [`Self::begin_frame`] で図面への操作として奪ったキー（[`Self::next_drawing_key`]）。
+    drawing_keys: DrawingKeys,
     /// 動的入力のそばのヒント（Issue #27）。
     hint: HintView,
     /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
@@ -429,7 +431,7 @@ impl CommandLine {
             },
             recent_error: None,
             dim: DimensionInput::default(),
-            select_all_requested: false,
+            drawing_keys: DrawingKeys::default(),
             hint: HintView {
                 enabled: true,
                 stage: None,
@@ -540,14 +542,16 @@ impl CommandLine {
         self.dim.kind = kind;
     }
 
-    /// このフレームで Ctrl+A が全選択として押されたか。読んだら落とす。
+    /// このフレームで奪った図面への操作のキーを、押した順に 1 つ取り出す（[`keys`]）。
     ///
-    /// 全選択そのものは `Session::select_all` がする。コマンドラインはキーを消費して印を立てるだけ。
-    /// 効く段階か（待機中・選択待ちか）も `Session::select_all` が決める。点や値の入力中に
-    /// 空の入力欄で押された Ctrl+A はここで消費されるが、入力欄が受け取っても空の文字列の
-    /// 全選択で何も起きないので、奪って困ることは無い。
-    pub fn take_select_all(&mut self) -> bool {
-        std::mem::take(&mut self.select_all_requested)
+    /// 確定（[`Self::finish_frame`]）より前に、無くなるまで呼ぶこと。
+    pub fn next_drawing_key(&mut self) -> Option<DrawingKey> {
+        self.drawing_keys.next()
+    }
+
+    /// 押し続けているキーの繰り返しを止める。離して押し直すまで図面へは渡さない。
+    pub fn stop_key_repeat(&mut self) {
+        self.drawing_keys.stop_repeat();
     }
 
     /// 寸法入力の固定を外し、長さの欄へ戻す。
@@ -656,10 +660,14 @@ impl CommandLine {
         }
         self.refresh_suggestions(allow_suggestions);
 
+        // 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）。奪う規則は `keys` の説明。
+        // 確定（下の Enter）とは別に積むので、同じフレームの Enter を取りこぼさない。
+        let accept = owns_keys && !self.composing && self.input.is_empty();
+        ctx.input_mut(|i| self.drawing_keys.collect(i, accept));
+
         // 変換中はキーを一切奪わない。IME に確定させるのが先。
         // 候補の操作キーもこのブロックの中にあるので、変換中は自動的に無効になる。
-        // パネルの入力欄を編集している間も奪わない（Issue #22）。Ctrl+A（全選択）も同じ。
-        self.select_all_requested = false;
+        // パネルの入力欄を編集している間も奪わない（Issue #22）。
         let pending = if self.composing || !owns_keys {
             None
         } else {
@@ -718,6 +726,15 @@ impl CommandLine {
     /// `hint` … 空のときに薄く出す文字（寸法入力のライブ値・固定値）。
     fn show_input(&mut self, ui: &mut egui::Ui, width: f32, hint: Option<&str>) {
         let id = egui::Id::new(INPUT_ID);
+        // 空の欄からは、文字の取り消しで前に戻れないようにする。`TextEdit` は確定して空にした後も
+        // 前の文字を覚えていて、打ちかけの文字を Ctrl+Z で消そうとすると、確定済みの `0,0` や
+        // `LINE` が順に出てくる。空の欄の Ctrl+Z は図面の取り消しなので、戻る先は要らない（ADR-0052）。
+        if self.input.is_empty() {
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+                state.clear_undoer();
+                state.store(ui.ctx(), id);
+            }
+        }
         if std::mem::take(&mut self.caret_to_end) {
             let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
             let end = egui::text::CCursor::new(self.input.chars().count());
@@ -1016,6 +1033,11 @@ impl CommandLine {
             return hint::for_command(self.suggestions.items.get(index)?.name);
         }
         let (stage, assists) = self.hint.stage?;
+        // 入力欄に文字があれば、Ctrl+Z は入力欄のもの（1 手戻らない。`consume_keys`）。
+        let stage = actions::Stage {
+            can_step_back: stage.can_step_back && self.input.is_empty(),
+            ..stage
+        };
         let buffer = dimension::classify(&self.input);
         let dim = self.dim_hint(fields);
         // 寸法入力のキーを扱う段階での数値の打ちかけ（`-` だけ）。値にならないので「打った」に数えない。
@@ -1211,6 +1233,22 @@ impl CommandLine {
         }
     }
 
+    /// 入力欄に打ちかけの文字があるか。
+    #[must_use]
+    pub fn has_input(&self) -> bool {
+        !self.input.is_empty()
+    }
+
+    /// `Enter` が押されたのと同じ確定を頼む（作図領域の右クリック。ADR-0052）。
+    ///
+    /// 確定そのものは [`Self::finish_frame`] が `Enter` とまったく同じに行う（打ちかけの文字・
+    /// 寸法入力の欄・候補）。変換中は何もしない（ADR-0002）。
+    pub fn press_enter(&mut self) {
+        if !self.composing {
+            self.pending.get_or_insert(Submission::Text(String::new()));
+        }
+    }
+
     /// 入力欄を描いたあとに呼び、このフレームの確定操作を返す。
     pub fn finish_frame(&mut self) -> Submission {
         let submission = self.resolve_pending();
@@ -1281,16 +1319,6 @@ impl CommandLine {
     /// あとから処理すると `TextEdit` にカーソル移動として取られてしまう。
     fn consume_keys(&mut self, i: &mut egui::InputState) -> Option<Submission> {
         const NONE: egui::Modifiers = egui::Modifiers::NONE;
-
-        // Ctrl+A（全選択、Issue #34 段階 3、ADR-0044）。ここへ来るのはキーの持ち主がコマンドラインで、
-        // 変換中でないときだけ（パネルの入力欄・モーダル・IME では奪わない）。
-        // 打ちかけの文字があるときは奪わない。入力欄（`TextEdit`）が受け取り、文字の全選択になる
-        // （ユーザー判断 5）。効く段階か（点や値の入力中は効かない）は `Session::select_all` が決める。
-        // 印を立てるだけで return はしない（同じフレームの Enter を取りこぼさない）。
-        // 修飾キーは厳密に比べる（Ctrl+Shift+A・Ctrl+Alt+A では全選択しない。Issue #74 の 5）。
-        if self.input.is_empty() && consume_key_exact(i, egui::Modifiers::COMMAND, egui::Key::A) {
-            self.select_all_requested = true;
-        }
 
         if i.consume_key(NONE, egui::Key::Escape) {
             // 候補が出ていれば、まず候補だけを閉じる。
@@ -1417,7 +1445,7 @@ impl CommandLine {
                         );
                         let alias = spec.alias_text();
                         ui.monospace(egui::RichText::new(format!("{alias:<10}")).color(weak));
-                        ui.monospace(egui::RichText::new(spec.summary).color(weak));
+                        ui.monospace(egui::RichText::new(spec.summary_with_key()).color(weak));
                     });
                 });
         }
@@ -1781,31 +1809,6 @@ fn lock_icon(ui: &mut egui::Ui, visible: bool) {
         [at(8.0, 10.8), at(8.0, 12.8)],
         egui::Stroke::new(1.3 * unit, hole),
     );
-}
-
-/// `modifiers` と**ちょうど同じ**修飾キーで押された `key` を消費し、あったかを返す。
-///
-/// egui の `consume_key` は `Modifiers::matches_logically` で比べるので、余分な Shift・Alt が
-/// 付いていても一致する（Ctrl+Shift+A も Ctrl+A になる）。こちらは `matches_exact` で比べる。
-/// Ctrl と Command の違いは `matches_exact` が吸収する（Linux の Ctrl は `ctrl` と `command` の
-/// 両方が立つが、`COMMAND` と一致する）。同じフレームに複数あれば（キーリピート）全部を消費する
-/// （`consume_key` と同じ。残すと入力欄へ流れる）。
-fn consume_key_exact(i: &mut egui::InputState, modifiers: egui::Modifiers, key: egui::Key) -> bool {
-    let mut found = false;
-    i.events.retain(|event| {
-        let hit = matches!(
-            event,
-            egui::Event::Key {
-                key: k,
-                modifiers: m,
-                pressed: true,
-                ..
-            } if *k == key && m.matches_exact(modifiers)
-        );
-        found |= hit;
-        !hit
-    });
-    found
 }
 
 #[cfg(test)]
