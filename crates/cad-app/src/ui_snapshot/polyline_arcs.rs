@@ -139,6 +139,84 @@ fn ui_snapshot_polyline_arcs_grips() {
     shot(&mut h, "polyline_arcs_d_moving_bulge_grip");
 }
 
+/// 上の辺の弧のつまみを内側へ引いて、左右の辺とほぼ平行に折り返す鋭い角を作る。選択中も
+/// ホバーでも、角の先から線が伸び出さない。続けて、10 度の扇形・同じ側へふくらんだ半円 3 つ・
+/// 三日月・薄いレンズ。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_sharp_corners() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let door = polyline(
+        &[
+            (120.0, 60.0, 0.0),
+            (280.0, 60.0, 0.0),
+            (280.0, 150.0, 0.5),
+            (120.0, 150.0, 0.0),
+        ],
+        true,
+    );
+    let ids = add(&mut h, vec![door]);
+    h.state_mut().parts_mut().1.selection.insert(ids[0]);
+    h.run_steps(STEPS);
+    for to in [p(200.0, 190.0), p(200.0, 72.0)] {
+        let at = screen(&h, to);
+        click(&mut h, at);
+    }
+    shot_aside(&mut h, "polyline_arcs_u_dented_selected");
+    press(&mut h, egui::Key::Escape);
+    let edge = screen(&h, p(160.0, 60.0));
+    hover(&mut h, edge);
+    shot(&mut h, "polyline_arcs_v_dented_hover");
+
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let half = 5.0_f64.to_radians();
+    let (x, y) = (160.0 * half.cos(), 160.0 * half.sin());
+    let sector = [
+        (20.0, 230.0, 0.0),
+        (20.0 + x, 230.0 - y, (half / 2.0).tan()),
+        (20.0 + x, 230.0 + y, 0.0),
+    ];
+    let three_halves = [(30.0, 60.0, -1.0), (190.0, 60.0, 1.0), (120.0, 60.0, 1.0)];
+    let crescent = [(240.0, 260.0, 1.0), (360.0, 260.0, -0.9)];
+    let lens = [(230.0, 100.0, 0.08), (400.0, 100.0, 0.08)];
+    add(
+        &mut h,
+        [&sector[..], &three_halves, &crescent, &lens]
+            .map(|v| polyline(v, true))
+            .into(),
+    );
+    shot_aside(&mut h, "polyline_arcs_w_sharp_shapes");
+    let top = screen(&h, p(110.0, 140.0));
+    hover(&mut h, top);
+    shot(&mut h, "polyline_arcs_x_sharp_hover");
+}
+
+/// 画面を 15 段往復する隠れ線。端の無い上の段まで、隠れ線の模様が続く。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_long_dashes() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let mut vertices = Vec::new();
+    for row in 0..15 {
+        let y = 10.0 + 20.0 * f64::from(row);
+        let (from, to, turn) = if row % 2 == 0 {
+            (-80.0, 500.0, 1.0)
+        } else {
+            (500.0, -80.0, -1.0)
+        };
+        vertices.extend([(from, y, 0.0), (to, y, turn)]);
+    }
+    add(&mut h, vec![polyline(&vertices, false)]);
+    let (doc, session) = h.state_mut().parts_mut();
+    let command = SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Hidden);
+    session.apply_external(Box::new(command), doc);
+    h.run_steps(STEPS);
+    shot_aside(&mut h, "polyline_arcs_y_long_hidden_line");
+}
+
 /// TRIM: 角の弧をまたぐ線分に乗せると、弧の上の交点から先が赤い破線になる（弧に合わせて切れる）。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]

@@ -209,8 +209,8 @@ const ENTITY_STROKE_PX: f32 = 1.2;
 /// 選択中の線幅 [px]。
 const SELECTED_STROKE_PX: f32 = 2.2;
 
-/// 線分 1 本・曲線 1 本あたりに描く破線の最大本数。
-/// 極端なズームで 1 本の線が画面を何度も横切っても描画が止まらないようにする。
+/// 線分 1 本（曲線では、折れ線に割った弦 1 本）あたりに描く破線の最大本数。
+/// 極端なズームで線が長くなっても、描画が止まらないようにする。
 const MAX_DASHES_PER_SEGMENT: usize = 2000;
 
 /// 選択中のエンティティの色。
@@ -443,14 +443,8 @@ pub fn draw_geometry(
             }
         }
         Geometry::Polyline(p) => draw_polyline(painter, vp, p, stroke, linetype),
-        Geometry::Circle(c) => {
-            let points = c.tessellate(curve::max_sagitta(vp));
-            curve::draw(painter, vp, &points, true, stroke, linetype);
-        }
-        Geometry::Arc(a) => {
-            let points = a.tessellate(curve::max_sagitta(vp));
-            curve::draw(painter, vp, &points, false, stroke, linetype);
-        }
+        Geometry::Circle(c) => curve::draw_circle(painter, vp, c, stroke, linetype),
+        Geometry::Arc(a) => curve::draw_arc(painter, vp, a, stroke, linetype),
     }
 }
 
@@ -471,8 +465,7 @@ fn draw_polyline(
         match segment {
             Segment::Line(l) => lines.push(l),
             Segment::Arc(_) => {
-                let points = polyline.tessellate(curve::max_sagitta(vp));
-                curve::draw(painter, vp, &points, polyline.closed, stroke, linetype);
+                curve::draw_polyline(painter, vp, polyline, stroke, linetype);
                 return;
             }
         }
@@ -1153,7 +1146,9 @@ mod tests {
             let [egui::Shape::Path(path)] = shapes.as_slice() else {
                 panic!("1 本の線で描くはず: {shapes:?}")
             };
-            assert_eq!(path.closed, shape.closed, "始点と終点がつながっているか");
+            // この形は左上の角が鋭いので、閉じた形は、角から始めて同じ角へ戻る線になる。
+            let returns = path.closed || path.points.first() == path.points.last();
+            assert_eq!(returns, shape.closed, "始点と終点がつながっているか");
             let mut points: Vec<Point2> =
                 path.points.iter().map(|p| vp.screen_to_model(*p)).collect();
             if path.closed {

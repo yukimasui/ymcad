@@ -1,4 +1,4 @@
-//! 円・円弧の描画。折れ線で近似し、**つながった 1 本の線**として描く。
+//! 円・円弧と、円弧の区間があるポリラインの描画。折れ線で近似し、**つながった 1 本の線**として描く。
 //!
 //! 弦を 1 本ずつ別の線分にして描くと、いくら細かく分けても滑らかに見えない。
 //!
@@ -8,8 +8,9 @@
 
 use super::MAX_DASHES_PER_SEGMENT;
 use crate::viewport::{px_to_f32, Viewport};
-use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Segment};
 use cad_core::layer::LineType;
+use std::f64::consts::TAU;
 
 /// 円・円弧を折れ線で近似するときの許容誤差 [px]。
 ///
@@ -23,61 +24,76 @@ use cad_core::layer::LineType;
 const TESSELLATION_SAGITTA_PX: f32 = 0.1;
 
 /// いまの拡大率で、折れ線近似に許す誤差（モデル空間の長さ）。
-pub(super) fn max_sagitta(vp: &Viewport) -> f64 {
+fn max_sagitta(vp: &Viewport) -> f64 {
     vp.px_to_model_len(TESSELLATION_SAGITTA_PX)
 }
 
-/// 折れ線で近似した点列を、つながった線として描く。`closed` なら最後の点と最初の点もつなぐ。
-///
-/// 見えている範囲の外は切り落とす（極端にズームしたとき巨大なスクリーン座標を渡さないため）。
-/// 画面の端をまたぐ曲線は、見えている区間ごとに 1 本になる。
-pub(super) fn draw(
+/// 円を描く。
+pub(super) fn draw_circle(
     painter: &egui::Painter,
     vp: &Viewport,
-    points: &[Point2],
-    closed: bool,
+    circle: &Circle,
     stroke: egui::Stroke,
     linetype: LineType,
 ) {
-    if points.len() < 2 {
-        return;
-    }
-    let margin = vp.px_to_model_len(stroke.width);
-    let view = vp.visible_model_rect().expanded(margin);
-    let pattern = linetype.dash_pattern_px();
+    let mut points = circle.tessellate(max_sagitta(vp));
+    // 円の点列は始点を繰り返さない。一周して始点へ戻るところまでたどる。
+    points.extend(points.first().copied());
+    let mut trace = Trace::new(vp, stroke);
+    trace.follow(&points, TAU * circle.radius);
+    trace.draw(painter, true, stroke, linetype);
+}
 
-    // 全体が見えている実線（ほとんどの図形がこれ）は、そのまま 1 本で描く。
-    // 閉じた線にすると始点にも端ができず、一周どこにも切れ目が出ない。
-    if pattern.is_empty() && points.iter().all(|p| view.contains(*p)) {
-        let screen = points.iter().map(|p| vp.model_to_screen(*p)).collect();
-        painter.add(if closed {
-            egui::Shape::closed_line(screen, stroke)
-        } else {
-            egui::Shape::line(screen, stroke)
-        });
-        return;
-    }
+/// 円弧を描く。
+pub(super) fn draw_arc(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    arc: &Arc,
+    stroke: egui::Stroke,
+    linetype: LineType,
+) {
+    let mut trace = Trace::new(vp, stroke);
+    trace.follow(&arc.tessellate(max_sagitta(vp)), arc.length());
+    trace.draw(painter, false, stroke, linetype);
+}
 
-    let mut runs = visible_runs(vp, view, points, closed);
-    if pattern.is_empty() {
-        // 閉じた曲線の始点が見えていると、そこで前後 2 本に分かれている。つないで端を消す。
-        let meets_at_start = runs.len() > 1
-            && runs.first().is_some_and(|r| r.from_start)
-            && runs.last().is_some_and(|r| r.to_end);
-        if closed && meets_at_start {
-            let first = runs.remove(0);
-            if let Some(last) = runs.last_mut() {
-                last.points.extend(first.points.into_iter().skip(1));
+/// 円弧の区間があるポリラインを描く。
+///
+/// 見えている弧だけを細かく割る。弧が数千個ある線を拡大すると、画面にはほとんど入らないのに
+/// 全部の弧が大きくなって、割った点が何十万にもなる。
+pub(super) fn draw_polyline(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    polyline: &Polyline,
+    stroke: egui::Stroke,
+    linetype: LineType,
+) {
+    let mut trace = Trace::new(vp, stroke);
+    for segment in polyline.segments() {
+        match segment {
+            Segment::Line(l) => trace.follow(&[l.a, l.b], l.length()),
+            Segment::Arc(a) if trace.view.intersects(&a.bbox()) => {
+                trace.follow(&a.tessellate(max_sagitta(vp)), a.length());
             }
-        }
-        for run in runs {
-            painter.add(egui::Shape::line(run.points, stroke));
-        }
-    } else {
-        for run in &runs {
-            draw_dashes(painter, run, stroke, pattern);
+            Segment::Arc(a) => trace.skip(a.length()),
         }
     }
+    trace.draw(painter, polyline.closed, stroke, linetype);
+}
+
+/// 曲線を始点から順にたどって、見えている部分をひと続きごとに集めたもの。
+///
+/// 見えている範囲の外は切り落とす（極端にズームしたとき巨大なスクリーン座標を渡さないため）。
+/// 画面の端をまたぐ曲線は、見えている部分ごとに 1 本になる。
+struct Trace<'a> {
+    vp: &'a Viewport,
+    /// 見えている範囲（モデル空間）。線幅ぶん広げてある。
+    view: Aabb,
+    runs: Vec<VisibleRun>,
+    /// 曲線の始点からここまでの、曲線に沿った長さ（モデル空間）。
+    travelled: f64,
+    /// ここが見えている = 次の弦は、最後のひと続きの続き。
+    connected: bool,
 }
 
 /// 曲線のうち、見えている範囲に入っているひと続きの部分。
@@ -86,48 +102,133 @@ struct VisibleRun {
     points: Vec<egui::Pos2>,
     /// 曲線の始点からここまでの、曲線に沿った長さ [px]。破線の模様を続きから始めるのに使う。
     offset_px: f64,
-    /// 曲線の始点から始まっているか（切り落とされていないか）。
-    from_start: bool,
-    /// 曲線の終点まで届いているか。
-    to_end: bool,
 }
 
-/// 折れ線近似した点列を `view` で切り、見えている部分をひと続きごとに返す。
-fn visible_runs(vp: &Viewport, view: Aabb, points: &[Point2], closed: bool) -> Vec<VisibleRun> {
-    let chords = if closed {
-        points.len()
-    } else {
-        points.len() - 1
-    };
-    let mut runs: Vec<VisibleRun> = Vec::new();
-    // 曲線の始点から、いまの弦の始点までの長さ。
-    let mut travelled = 0.0;
-    // 直前の弦の終点が見えている = いまの弦は前の区間の続き。
-    let mut connected = false;
-    for i in 0..chords {
-        let chord = Line::new(points[i], points[(i + 1) % points.len()]);
-        if let Some(seen) = chord.clip_to(view) {
-            match runs.last_mut() {
-                Some(run) if connected => run.points.push(vp.model_to_screen(seen.b)),
-                _ => runs.push(VisibleRun {
-                    points: vec![vp.model_to_screen(seen.a), vp.model_to_screen(seen.b)],
-                    offset_px: (travelled + chord.a.dist(seen.a)) * vp.scale(),
-                    from_start: i == 0 && view.contains(chord.a),
-                    to_end: false,
-                }),
-            }
-            connected = view.contains(chord.b);
+impl<'a> Trace<'a> {
+    fn new(vp: &'a Viewport, stroke: egui::Stroke) -> Self {
+        let margin = vp.px_to_model_len(stroke.width);
+        Self {
+            vp,
+            view: vp.visible_model_rect().expanded(margin),
+            runs: Vec::new(),
+            travelled: 0.0,
+            connected: false,
+        }
+    }
+
+    /// 長さ `length` の区間を、折れ線に割った点列（両端を含む）に沿って進む。
+    fn follow(&mut self, points: &[Point2], length: f64) {
+        let end = self.travelled + length;
+        // 全体が見えている区間（ほとんどがこれ）は、弦を 1 本ずつ切らずにまとめて足す。
+        if points.iter().all(|p| self.view.contains(*p)) {
+            self.show(points, self.travelled);
+            self.connected = !points.is_empty();
         } else {
-            connected = false;
+            for pair in points.windows(2) {
+                let chord = Line::new(pair[0], pair[1]);
+                let seen = chord.clip_to(self.view);
+                if let Some(seen) = seen {
+                    self.show(&[seen.a, seen.b], self.travelled + chord.a.dist(seen.a));
+                }
+                self.connected = seen.is_some() && self.view.contains(chord.b);
+                self.travelled += chord.length();
+            }
         }
-        travelled += chord.length();
+        // 弦の長さの和は弧よりわずかに短い。弧の長さに合わせておくと、この区間が見えていても
+        // いなくても、次の区間の破線の模様が同じ所から始まる。
+        self.travelled = end;
     }
-    if connected {
-        if let Some(run) = runs.last_mut() {
-            run.to_end = true;
+
+    /// 画面に掛からない区間を、折れ線に割らずに通り過ぎる。
+    fn skip(&mut self, length: f64) {
+        self.travelled += length;
+        self.connected = false;
+    }
+
+    /// 見えている点列をつなぐ。`from` は、曲線の始点から `points` の先頭までの長さ。
+    fn show(&mut self, points: &[Point2], from: f64) {
+        let vp = self.vp;
+        let screen = points.iter().map(|p| vp.model_to_screen(*p));
+        match self.runs.last_mut() {
+            // 先頭の点は、前の弦の終わりと同じ点。
+            Some(run) if self.connected => run.points.extend(screen.skip(1)),
+            _ => self.runs.push(VisibleRun {
+                points: screen.collect(),
+                offset_px: from * vp.scale(),
+            }),
         }
     }
-    runs
+
+    /// 集めた部分を描く。`closed` なら、たどり終わった所は始点と同じ点。
+    fn draw(self, painter: &egui::Painter, closed: bool, stroke: egui::Stroke, linetype: LineType) {
+        let mut runs = self.runs;
+        let pattern = linetype.dash_pattern_px();
+        if !pattern.is_empty() {
+            for run in &runs {
+                draw_dashes(painter, run, stroke, pattern);
+            }
+            return;
+        }
+        // 閉じた曲線の始点が見えていると、そこが前後の端になっている。つないで端を消す。
+        let starts_in_view = runs.first().is_some_and(|r| r.offset_px <= 0.0);
+        if closed && starts_in_view && self.connected {
+            let first = runs.remove(0).points;
+            match runs.last_mut() {
+                Some(last) => last.points.extend(first.into_iter().skip(1)),
+                None => {
+                    painter.add(loop_line(first, stroke));
+                    return;
+                }
+            }
+        }
+        for run in runs {
+            painter.add(open_line(run.points, stroke));
+        }
+    }
+}
+
+/// 端のある 1 本の線。
+///
+/// 同じ画素座標に重なった点は 1 つにする。先頭に 3 つ以上重なっていると、egui が線の向きを
+/// 決められず、壊れた頂点（NaN）を作る。
+fn open_line(mut points: Vec<egui::Pos2>, stroke: egui::Stroke) -> egui::Shape {
+    points.dedup();
+    egui::Shape::line(points, stroke)
+}
+
+/// 一周して始点へ戻る線。`points` の最後は、最初と同じ点。
+///
+/// ふつうは閉じた線にする。始点にも端ができず、一周どこにも切れ目が出ない。
+///
+/// ただし egui は、閉じた線の鋭い角を切り落とさない。角の先へ線が長く伸び出し、折り返しに近いと
+/// 数百 px に、ちょうど折り返すと（画面では点に見える小さな円も）壊れた頂点（NaN）になる。
+/// 開いた線なら切り落とすので、鋭い角があるときは、その角から始めて同じ角で終わる開いた線にする。
+fn loop_line(mut points: Vec<egui::Pos2>, stroke: egui::Stroke) -> egui::Shape {
+    points.dedup();
+    if points.len() > 1 {
+        points.pop();
+    }
+    let n = points.len();
+    let sharp = (0..n).find(|&i| {
+        let (before, after) = (points[(i + n - 1) % n], points[(i + 1) % n]);
+        is_sharp(points[i] - before, after - points[i])
+    });
+    let Some(corner) = sharp else {
+        return egui::Shape::closed_line(points, stroke);
+    };
+    points.rotate_left(corner);
+    points.push(points[0]);
+    egui::Shape::line(points, stroke)
+}
+
+/// `before` の向きに来て `after` の向きへ出る角が、直角より鋭いか。
+///
+/// 直角ちょうどの角は閉じた線のままでよい（伸び出しは線の半分の太さの 1.4 倍で済む）。
+/// 画素座標の丸めで鋭い側へ出たり入ったりしないように、1 度あまり余裕を見る。
+fn is_sharp(before: egui::Vec2, after: egui::Vec2) -> bool {
+    let dot = before.dot(after);
+    // 弧の中の折れはみな鈍い。円の多い図面では毎フレーム何十万回も通るので、長さは要るときだけ求める。
+    dot < 0.0 && dot < -0.02 * before.length() * after.length()
 }
 
 /// 曲線の見えている部分に沿って破線を描く。
@@ -154,6 +255,8 @@ fn draw_dashes(painter: &egui::Painter, run: &VisibleRun, stroke: egui::Stroke, 
     }
     let mut left = px_to_f32(pattern[index] - into);
 
+    // 上限は弦の数に比例させる。曲線 1 本に決まった数だと、画面を何度も往復する長い線が途中で消える。
+    let most = MAX_DASHES_PER_SEGMENT.saturating_mul(run.points.len());
     // 線 1 本ごとに `Painter` へ渡すと、そのたびに egui のロックを取る。まとめて渡す。
     let mut dashes = Vec::new();
     let mut dash = vec![start];
@@ -171,7 +274,7 @@ fn draw_dashes(painter: &egui::Painter, run: &VisibleRun, stroke: egui::Stroke, 
             if index % 2 == 0 {
                 dash.push(at);
                 dashes.push(egui::Shape::line(dash.clone(), stroke));
-                if dashes.len() >= MAX_DASHES_PER_SEGMENT {
+                if dashes.len() >= most {
                     painter.extend(dashes);
                     return;
                 }
@@ -193,9 +296,11 @@ fn draw_dashes(painter: &egui::Painter, run: &VisibleRun, stroke: egui::Stroke, 
 }
 
 #[cfg(test)]
+mod shape_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use cad_core::geom::Circle;
 
     /// 画面の中央がモデルの原点。拡大率 1（モデルの長さ 1 = 1 px）。
     fn viewport(width: f32, height: f32) -> Viewport {
@@ -216,9 +321,8 @@ mod tests {
         ctx.begin_pass(egui::RawInput::default());
         let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("test"));
         let painter = egui::Painter::new(ctx.clone(), layer, vp.rect());
-        let points = circle.tessellate(max_sagitta(vp));
         let stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
-        draw(&painter, vp, &points, true, stroke, linetype);
+        draw_circle(&painter, vp, &circle, stroke, linetype);
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         output

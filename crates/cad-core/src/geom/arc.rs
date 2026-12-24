@@ -12,6 +12,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 const MIN_TESS_SEGMENTS: u32 = 2;
 /// テッセレーション分割数の上限。`max_sagitta` が極端に小さくてもレンダラをハングさせない。
 const MAX_TESS_SEGMENTS: u32 = 4096;
+/// 円を割る数の下限。2 つに割ると行って戻るだけの線になり、面を囲まない。
+const MIN_CIRCLE_SEGMENTS: u32 = 4;
 
 /// 円。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,13 +70,14 @@ impl Circle {
 
     /// 真の円との誤差（サジッタ）が `max_sagitta` 以下になるポリライン近似。
     ///
+    /// 誤差が半径より大きくても、四角形（[`MIN_CIRCLE_SEGMENTS`]）より粗くはしない。
     /// 退化円（半径 ~ 0）では中心 1 点のみを返す。
     #[must_use]
     pub fn tessellate(&self, max_sagitta: f64) -> Vec<Point2> {
         if self.is_degenerate() {
             return vec![self.center];
         }
-        let n = tessellation_segment_count(self.radius, TAU, max_sagitta);
+        let n = tessellation_segment_count(self.radius, TAU, max_sagitta).max(MIN_CIRCLE_SEGMENTS);
         (0..n)
             .map(|i| self.point_at_angle(TAU * f64::from(i) / f64::from(n)))
             .collect()
@@ -342,6 +345,16 @@ mod tests {
         let c = Circle::new(Point2::new(1.0, 1.0), EPS_LEN * 0.1);
         let pts = c.tessellate(0.01);
         assert_eq!(pts.len(), 1);
+    }
+
+    /// 許す誤差が半径より大きくても、行って戻るだけの線にはならない。
+    #[test]
+    fn circle_tessellate_always_encloses_an_area() {
+        let c = Circle::new(Point2::new(3.0, -2.0), 0.5);
+        for max_sagitta in [0.1, 0.3, 0.5, 1.0, 100.0] {
+            let pts = c.tessellate(max_sagitta);
+            assert!(pts.len() >= 4, "誤差 {max_sagitta}: {pts:?}");
+        }
     }
 
     #[test]
