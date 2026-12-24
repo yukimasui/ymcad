@@ -322,6 +322,7 @@ fn failing_to_open_the_next_drawing_keeps_it() {
 }
 
 /// 利用者が決めていない終わり方（閉じる確認を出せないまま終わったなど）では、最後の変更まで残す。
+/// コンポーネントの編集中なら、編集を終えた形で残す（ふだんの自動保存と同じ）。
 #[test]
 fn an_exit_nobody_confirmed_keeps_the_latest_changes() {
     let pc = Pc::new();
@@ -329,6 +330,16 @@ fn an_exit_nobody_confirmed_keeps_the_latest_changes() {
     draw_a_line(&mut h);
     h.state_mut().on_exit();
     assert_eq!(pc.drawing("100-7-1").entities().len(), 1);
+
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    let (_, on_window) = with_bound_component(&mut h);
+    enter_edit(&mut h, on_window);
+    draw_line(&mut h, 60.0);
+    h.state_mut().on_exit();
+    let kept = pc.drawing("100-7-1");
+    let left = (kept.entities().len(), window_parts(&kept));
+    assert_eq!(left, (1, 2), "配置 1 つと、描き足した中身");
 }
 
 /// ウィンドウから離れた・隠れたときは、5 秒待たずに書く（戻るまで描き直されないことがある）。
