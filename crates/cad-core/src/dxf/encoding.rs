@@ -5,15 +5,21 @@
 //! 文字コードとして、次の順で決める。
 //!
 //! 1. 先頭に BOM があれば、それが示すもの（UTF-8 / UTF-16）
-//! 2. UTF-8 として読めるなら UTF-8。**版は見ない**（例外は [`is_only_kana`]）
-//! 3. `$DWGCODEPAGE` の文字コード
+//! 2. 全部が正しい UTF-8 なら UTF-8。**版は見ない**（例外は [`is_only_kana`]）
+//! 3. `$DWGCODEPAGE` の文字コード。ただし、2 バイトの文字コードで全部読めるとき以外は中身も見て、
+//!    少し壊れた UTF-8（[`is_mostly_utf8`]）なら UTF-8
 //! 4. 指定が無い・知らない・合わないときは推測する。日本語らしい字があればシフト JIS、
 //!    無ければ Windows-1252。推測したことは警告に出す
+//!
+//! 中身を見て決めるときは、ASCII 以外の文字が続く並びごとに、**同じものは 1 回だけ数える**。図面では同じ
+//! レイヤ名が図形の数だけ繰り返されるので、延べ数で数えると、たまたま UTF-8 としても読める名前 1 つ
+//! （`ﾚｲﾔｰ`）が残りの全部に勝ってしまう。
 //!
 //! 読めないバイトは `U+FFFD` にバイトの番号を添えて続ける（`�8F`）。番号を残すのは、読めない字だけが
 //! 違う 2 つの名前が同じ名前になって、別のレイヤが 1 つにまとまるのを防ぐため（Issue #110）。
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 /// 変換表。`tools/make_codepages.py` が Python の標準のコーデックから作る（形もそこに書いてある）。
@@ -62,8 +68,13 @@ const LEAD: u16 = 1;
 /// 壊れたバイト 1 つを、文字コードを決める証拠いくつぶんの反証とみるか。
 ///
 /// 長さの上限で切られて最後の 1 文字だけ壊れた名前があるとき、ファイルの全部を別の文字コードで
-/// 読まないための比。でたらめなバイトでも半分くらいは「読めて」しまうので、1 では足りない。
-const BROKEN_WEIGHT: usize = 10;
+/// 読まないための比。でたらめなバイトでも、たまたま「読めて」しまう字があるので、1 では足りない。
+const BROKEN_WEIGHT: usize = 4;
+
+/// 文字コードを決めるために見る、違う並びの数の上限。
+///
+/// 決め手には多すぎるほどの数で、でたらめなバイトの大きなファイルに時間とメモリを使わないためのもの。
+const MAX_RUNS: usize = 10_000;
 
 /// 半角カナがこの数だけ続けば、日本語の証拠とみなす。
 ///
@@ -93,11 +104,19 @@ pub(super) fn decode(bytes: &[u8]) -> Decoded<'_> {
     }
     let name = declared(bytes);
     let known = name.as_deref().and_then(page_by_name);
-    if is_utf8(bytes) && !(known == Some(SHIFT_JIS) && is_only_kana(bytes)) {
+    // 最後の 1 文字の途中で切れているものも、正しい UTF-8 とみなす。
+    let is_utf8 = !std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some());
+    if is_utf8 && !(known == Some(SHIFT_JIS) && is_only_kana(bytes)) {
         return Decoded::new("UTF-8", decode_utf8(bytes), None);
     }
-    if let Some(page) = known {
-        let decoded = decode_page(page, bytes);
+    let known = known.map(|page| (page, decode_page(page, bytes)));
+    // 2 バイトの文字コードを名乗り、そのとおりに全部読めるなら疑わない。1 バイトの文字コードは、
+    // 中身が何でもほとんど読めてしまうので、読めたことは証拠にならない。
+    let sure = matches!(known, Some((page, (_, 0))) if page < DOUBLE_PAGES);
+    if !sure && is_mostly_utf8(bytes) {
+        return Decoded::new("UTF-8", decode_utf8(bytes), None);
+    }
+    if let Some((page, decoded)) = known {
         // 指定を疑うのは、1 バイトの文字コードを名乗るのに読めないバイトがあり、中身が日本語らしいときだけ。
         if decoded.1 == 0 || page < DOUBLE_PAGES || !looks_like_shift_jis(bytes) {
             return Decoded::new(PAGES[page].0, decoded, None);
@@ -122,14 +141,16 @@ impl<'a> Decoded<'a> {
         guess: Option<String>,
     ) -> Self {
         let mut warnings = Vec::new();
+        // `UTF-8` のように半角で終わる名前の後ろにだけ、空白を挟む。
+        let gap = if encoding.is_ascii() { " " } else { "" };
         if let Some(why) = guess {
             warnings.push(format!(
-                "{why}、{encoding}として読み込みました。レイヤ名などの文字が化けているかもしれません"
+                "{why}、{encoding}{gap}として読み込みました。レイヤ名などの文字が化けているかもしれません"
             ));
         }
         if broken > 0 {
             warnings.push(format!(
-                "{encoding}として読めない文字が {broken} 個あり、「{}」とバイトの番号に置き換えました",
+                "{encoding}{gap}として読めない文字が {broken} 個あり、「{}」とバイトの番号に置き換えました",
                 char::REPLACEMENT_CHARACTER
             ));
         }
@@ -180,20 +201,21 @@ pub(super) fn line_end(bytes: &[u8]) -> u8 {
     }
 }
 
-/// UTF-8 とみなすか。最後の 1 文字の途中で切れているものと、ごく一部だけ壊れたものを含む。
-fn is_utf8(bytes: &[u8]) -> bool {
-    match std::str::from_utf8(bytes) {
-        Ok(_) => true,
-        Err(e) if e.error_len().is_none() => true,
-        Err(_) => {
-            let (mut chars, mut broken) = (0, 0);
-            for chunk in bytes.utf8_chunks() {
-                chars += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
-                broken += usize::from(!chunk.invalid().is_empty());
-            }
-            chars > broken * BROKEN_WEIGHT
+/// 壊れた所が少しだけある UTF-8 とみなすか。
+fn is_mostly_utf8(bytes: &[u8]) -> bool {
+    let mut runs = HashSet::new();
+    for run in bytes.split(u8::is_ascii).filter(|run| !run.is_empty()) {
+        runs.insert(run);
+        if runs.len() == MAX_RUNS {
+            break;
         }
     }
+    let (mut chars, mut broken) = (0, 0);
+    for chunk in runs.iter().flat_map(|run| run.utf8_chunks()) {
+        chars += chunk.valid().chars().count();
+        broken += usize::from(!chunk.invalid().is_empty());
+    }
+    chars > broken * BROKEN_WEIGHT
 }
 
 /// ASCII のほかは半角カナだけで、続けて並ぶ所があるか。
@@ -210,28 +232,37 @@ fn is_only_kana(bytes: &[u8]) -> bool {
 /// シフト JIS は読めないバイトが少なく、西欧の文字もたいてい「矛盾なく」読めてしまう（`45°` は `45ｰ`、
 /// `don’t` は `don` と漢字 1 文字になる）。そこで ASCII 以外の文字が続く所ごとに、日本語にしか無い並びと、
 /// 西欧の文字らしい並び（1 文字だけ挟まる）を数えて、多いほうに決める。
+///
+/// 同じ数なら、読めない字の少ないほう（2 バイト目が ASCII の `図` や `×` は、1 文字だけでは西欧の文字と
+/// 区別がつかないが、Windows-1252 に無いバイトを含む）。
 fn looks_like_shift_jis(bytes: &[u8]) -> bool {
     let (mut japanese, mut western) = (0, 0);
+    let mut seen = HashSet::new();
     let mut rest = bytes;
     while let Some(start) = rest.iter().position(|b| !b.is_ascii()) {
-        rest = &rest[start..];
-        // かな・全角の記号・よく使う漢字（1 バイト目が 0x81〜0x9F）の数と、半角カナの数。
-        let (mut chars, mut common, mut kana) = (0, 0, 0);
+        if seen.len() == MAX_RUNS {
+            break;
+        }
+        let run = &rest[start..];
+        rest = run;
+        // かな・全角の記号・よく使う漢字（1 バイト目が 0x81〜0x9F）の数、半角カナの数、読めない数。
+        let (mut chars, mut common, mut kana, mut broken) = (0, 0, 0, 0);
         let mut last = 0;
         while let Some(&lead) = rest.first().filter(|b| !b.is_ascii()) {
             let (c, used) = next_char(SHIFT_JIS, rest);
             chars += 1;
             match c {
                 // 外字の領域は、どんなバイトの並びでも「読めて」しまうので、壊れているのと同じに扱う。
-                None | Some('\u{80}'..='\u{9F}' | '\u{E000}'..='\u{F8FF}') => {
-                    western += BROKEN_WEIGHT;
-                }
+                None | Some('\u{80}'..='\u{9F}' | '\u{E000}'..='\u{F8FF}') => broken += 1,
                 Some('ｦ'..='ﾟ') => kana += 1,
                 Some(_) if used == 2 && lead <= 0x9F => common += 1,
                 Some(_) => {}
             }
             last = rest[used - 1];
             rest = &rest[used..];
+        }
+        if !seen.insert(&run[..run.len() - rest.len()]) {
+            continue;
         }
         if chars > 1 || !last.is_ascii() {
             japanese += common;
@@ -242,6 +273,10 @@ fn looks_like_shift_jis(bytes: &[u8]) -> bool {
         if chars == 1 && common == 0 {
             western += 1;
         }
+        western += broken * BROKEN_WEIGHT;
+    }
+    if japanese == western {
+        return decode_page(SHIFT_JIS, bytes).1 < decode_page(WINDOWS_1252, bytes).1;
     }
     japanese > western
 }
@@ -534,7 +569,7 @@ mod tests {
     /// 指定が無い・知らないときの推測。どちらで読んだかと、化けたかもしれないことを伝える。
     #[test]
     fn undeclared_text_is_guessed_with_a_warning() {
-        let cases: [(&[u8], &str); 15] = [
+        let cases: [(&[u8], &str); 20] = [
             // 日本語。
             (b"\x95\xC7", "壁"),
             (b"\x8E\xC0\x90\xFC", "実線"),
@@ -547,6 +582,11 @@ mod tests {
                 "あああああああああああ�95",
             ),
             (b"\x83\x68\x83\x41", "ドア"),
+            // 2 バイト目が ASCII の 1 文字だけ。Windows-1252 に無いバイトがある。
+            (b"\x90\x7D", "図"),
+            (b"2\x81\x7E3", "2×3"),
+            (b"1F\x81\x602F", "1F～2F"),
+            (b"\x81\x7C", "－"),
             // 西欧。シフト JIS としても矛盾なく読めてしまうもの。
             (b"45\xB0", "45°"),
             (b"\xD845,6", "Ø45,6"),
@@ -555,6 +595,7 @@ mod tests {
             (b"SE\xC7\xC3O", "SEÇÃO"),
             (b"Pr\xE9sentation", "Présentation"),
             (b"don\x92t", "don’t"),
+            (b"A\x96B", "A–B"),
             (b"L\x92\xE9tage cr\xE9\xE9 \xE0 45\xB0", "L’étage créé à 45°"),
             // Windows-1252 に無いバイト。
             (b"a\x81b\x8D", "a�81b�8D"),
@@ -582,11 +623,54 @@ mod tests {
 
         // 2 バイトの文字コードで少し壊れているだけなら、指定のまま読む（中国語・韓国語の字は、
         // シフト JIS としては半角カナの並びに見える）。
-        let walls = [b"\xC7\xBD".repeat(6), b"\x88".to_vec()].concat();
-        let (name, encoding, warnings) = read(&dxf(Some("ANSI_936"), &walls));
-        assert_eq!((name.as_str(), encoding), ("墙墙墙墙墙墙�88", PAGES[1].0));
+        let walls = b"\xC3\xC5\xB4\xB0\xC7\xBD\xCC\xE5\x88";
+        let (name, encoding, warnings) = read(&dxf(Some("ANSI_936"), walls));
+        assert_eq!((name.as_str(), encoding), ("门窗墙体�88", PAGES[1].0));
         assert_eq!(warnings.len(), 1, "推測の警告は出さない: {warnings:?}");
         assert!(warnings[0].contains("1 個"), "{warnings:?}");
+    }
+
+    /// 同じレイヤ名が図形の数だけ繰り返される図面。`ﾚｲﾔｰ`・`ﾌｪﾝｽ`・`墙`・`창호` は、たまたま UTF-8 としても
+    /// 正しいので、延べ数で数えると UTF-8 に見えて、残りの名前が化ける。
+    #[test]
+    fn a_name_repeated_on_many_shapes_is_counted_once() {
+        type Name = (&'static [u8], &'static str, usize);
+        const LAYER: Name = (b"\xDA\xB2\xD4\xB01", "ﾚｲﾔｰ1", 200);
+        const FENCE: Name = (b"\xCC\xAA\xDD\xBD", "ﾌｪﾝｽ", 200);
+        const DEGREE: Name = (b"45\xDF", "45ﾟ", 200);
+        const DIMENSION: Name = (b"\x90\xA1\x96\x40", "寸法", 5);
+        const WALL: Name = (b"\x95\xC7", "壁", 5);
+        // 長さの上限で、「外形」の途中で切られた名前。
+        const CUT: Name = (b"\x8A\x4F\x8C", "外�8C", 5);
+        const ZH_WALL: Name = (b"\xC7\xBD", "墙", 400);
+        const ZH_DOOR: Name = (b"\xC3\xC5", "门", 5);
+        const ZH_WINDOW: Name = (b"\xB4\xB0", "窗", 5);
+        const KO_WINDOWS: Name = (b"\xC3\xA2\xC8\xA3", "창호", 400);
+        const KO_WINDOW: Name = (b"\xC3\xA2", "창", 5);
+        const KO_WALL: Name = (b"\xBA\xAE", "벽", 5);
+        const KO_SECTION: Name = (b"\xB4\xDC\xB8\xE9\xB5\xB5", "단면도", 5);
+        let cases: [(Option<&str>, &[Name]); 10] = [
+            (Some("ANSI_932"), &[LAYER, DIMENSION]),
+            (Some("ANSI_932"), &[FENCE, WALL]),
+            (Some("ANSI_932"), &[LAYER, DIMENSION, CUT]),
+            (Some("ANSI_936"), &[ZH_WALL, ZH_DOOR, ZH_WINDOW]),
+            (Some("ANSI_949"), &[KO_WINDOWS, KO_WALL]),
+            // 違う名前だけを数えても、UTF-8 として正しいほうが多い。
+            (Some("ANSI_949"), &[KO_WINDOWS, KO_WINDOW, KO_SECTION]),
+            (Some("ANSI_1252"), &[LAYER, DIMENSION]),
+            (None, &[LAYER, DIMENSION]),
+            (None, &[LAYER, FENCE, WALL]),
+            (None, &[DEGREE, DIMENSION]),
+        ];
+        for (declared, names) in cases {
+            let drawing = |bytes: fn(&Name) -> &'static [u8]| {
+                let line = |name: &Name| [bytes(name), b"\r\n"].concat().repeat(name.2);
+                let lines: Vec<u8> = names.iter().flat_map(line).collect();
+                [dxf(declared, b""), lines].concat()
+            };
+            let want = String::from_utf8(drawing(|name| name.1.as_bytes())).unwrap();
+            assert_eq!(decode(&drawing(|name| name.0)).text, want, "{declared:?}");
+        }
     }
 
     /// 読めない字だけが違う 2 つの名前は、違う名前のまま残る（別のレイヤが 1 つにまとまらない）。
@@ -599,12 +683,20 @@ mod tests {
     /// 一部だけ壊れた UTF-8 と、文字の途中で切れた UTF-8 は、ほかの文字コードにしない。
     #[test]
     fn slightly_broken_utf8_is_still_utf8() {
-        let mut bytes = dxf(Some("ANSI_932"), "鉄筋コンクリート壁の仕上げ".as_bytes());
-        bytes.splice(bytes.len() - 2..bytes.len() - 2, *b"\xE5\xA3");
-        let (name, encoding, warnings) = read(&bytes);
-        assert_eq!(name, "鉄筋コンクリート壁の仕上げ�E5A3");
-        assert_eq!(encoding, "UTF-8");
-        assert!(warnings[0].contains("1 個"), "{warnings:?}");
+        for (declared, text, broken) in [
+            ("ANSI_932", "鉄筋コンクリート壁の仕上げ", &b"\xE5\xA3"[..]),
+            // 1 バイトの文字コードを名乗っていると、その文字コードでも全部読めてしまう。
+            ("ANSI_1252", "Außenwände, größere Türen, Übergang", b"\xC3"),
+        ] {
+            let (name, encoding, warnings) =
+                read(&dxf(Some(declared), &[text.as_bytes(), broken].concat()));
+            assert!(name.starts_with(&format!("{text}�")), "{name}");
+            assert_eq!(encoding, "UTF-8");
+            assert_eq!(
+                warnings,
+                ["UTF-8 として読めない文字が 1 個あり、「�」とバイトの番号に置き換えました"]
+            );
+        }
 
         let cut = &dxf(Some("ANSI_932"), "壁".as_bytes());
         let (name, encoding, _) = read(&cut[..cut.len() - 3]);
