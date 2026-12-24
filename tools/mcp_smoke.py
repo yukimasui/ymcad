@@ -22,8 +22,10 @@ JSON-RPC を話し、保存されたファイルを validate_ymc.py に通す。
    レイヤを移し、消し、undo / redo し、レイヤを変え・消して edited.ymc へ保存（段階 1b）
 8. 新規図面で、図形からコンポーネントを定義 → パラメータ → 束縛 → 上書き付きの配置 →
    上書きの変更 → undo / redo（置いたインスタンスの ID が変わらないこと）→ components.ymc へ保存（段階 1d）
-9. stdin を閉じ、正常終了すること。stdout にプロトコル以外が出ていないこと
-10. 保存したファイルを validate_ymc.py に通す（edited.ymc・components.ymc は図形の種類ごとの件数まで）
+9. Python が書いたシフト JIS の DXF（テキスト形式とバイナリ形式）を開き、日本語のレイヤ名を確かめて
+   sjis_*.ymc へ保存（文字コードの変換表とバイナリ形式の読み取りを、Python の実装と突き合わせる）
+10. stdin を閉じ、正常終了すること。stdout にプロトコル以外が出ていないこと
+11. 保存したファイルを validate_ymc.py に通す（edited.ymc・components.ymc は図形の種類ごとの件数まで）
 
 使い方
 ------
@@ -383,6 +385,37 @@ def components_session(c: Client) -> None:
     check(saved["entity_count"] == 2, f"保存: {saved}")
 
 
+def shift_jis_session(c: Client, root: Path) -> list[Path]:
+    """シフト JIS の DXF を 2 つの形式で書き、レイヤ名が読めて、同じ図面になることを見る。"""
+    # 「ソ」「表」「十」は 2 バイト目が「\\」。機種依存文字と半角カナも入れる。
+    names = ["壁・ソファ", "表示十", "①㈱髙～", "ｶﾍﾞ"]
+    pairs: list[tuple[int, str | float]] = [
+        (0, "SECTION"), (2, "HEADER"), (9, "$DWGCODEPAGE"), (3, "ANSI_932"), (0, "ENDSEC"),
+        (0, "SECTION"), (2, "ENTITIES"),
+    ]
+    for i, name in enumerate(names):
+        pairs += [(0, "LINE"), (8, name), (10, 0.0), (20, float(i)), (11, 2.5), (21, float(i))]
+    pairs += [(0, "ENDSEC"), (0, "EOF")]
+    text = "".join(f"{code}\n{value}\n" for code, value in pairs).encode("cp932")
+    binary = b"AutoCAD Binary DXF\r\n\x1a\0" + b"".join(
+        struct.pack("<h", code)
+        + (struct.pack("<d", value) if isinstance(value, float) else value.encode("cp932") + b"\0")
+        for code, value in pairs
+    )
+    saved = []
+    for stem, data in (("sjis_text", text), ("sjis_binary", binary)):
+        (root / f"{stem}.dxf").write_bytes(data)
+        info = c.ok("open_drawing", {"path": f"{stem}.dxf"})
+        check(info["encoding"] == "シフト JIS（cp932）", f"{stem}: 文字コードの見分け: {info}")
+        layers = [layer["name"] for layer in c.ok("list_layers", {})["layers"]]
+        check(layers == ["0", *names], f"{stem}: レイヤ名: {layers}")
+        saved.append(root / f"{stem}.ymc")
+        saved[-1].unlink(missing_ok=True)
+        c.ok("save_drawing", {"path": saved[-1].name})
+    check(saved[0].read_bytes() == saved[1].read_bytes(), "テキスト形式とバイナリ形式で図面が違う")
+    return saved
+
+
 SVG_NS = "{http://www.w3.org/2000/svg}"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -633,6 +666,7 @@ def run(binary: Path, root: Path) -> list[Path]:
 
     edit_session(c)
     components_session(c)
+    sjis = shift_jis_session(c, root)
 
     r = c.request("tools/call", {"name": "no_such_tool", "arguments": {}})
     check(r.get("error", {}).get("code") == -32602, f"知らない道具が -32602 でない: {r}")
@@ -647,7 +681,7 @@ def run(binary: Path, root: Path) -> list[Path]:
         roundtrip.read_bytes() == sample_ymc.read_bytes(),
         "開いて保存しただけの .ymc が元とバイト単位で一致しない",
     )
-    return [root / "from_dxf.ymc", roundtrip, root / "edited.ymc", root / "components.ymc"]
+    return [root / "from_dxf.ymc", roundtrip, root / "edited.ymc", root / "components.ymc", *sjis]
 
 
 def validate(paths: list[Path]) -> None:
