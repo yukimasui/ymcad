@@ -714,3 +714,57 @@ fn a_long_name_fits_in_a_narrow_window() {
     let rect = h.get_by_label_contains(".ymc\n").rect();
     assert!(rect.left() >= 0.0 && rect.right() <= 640.0, "{rect:?}");
 }
+
+// ---- 実物の DXF の揺れ（#110） -----------------------------------------------
+
+/// 線分が 1 本の、シフト JIS の DXF。レイヤは「壁・ソファ」（「ソ」の 2 バイト目は `\`）。
+fn shift_jis_dxf(header: &str, end: &str) -> Vec<u8> {
+    let name = b"\x95\xC7\x81\x45\x83\x5C\x83\x74\x83\x40";
+    let shape = "\n10\n0\n20\n0\n11\n5\n21\n5\n";
+    let before = format!("{header}0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n");
+    [before.as_bytes(), name, shape.as_bytes(), end.as_bytes()].concat()
+}
+
+/// シフト JIS の DXF のレイヤ名は、レイヤの一覧に正しく出て、`.ymc` に保存して開き直しても変わらない。
+#[test]
+fn a_shift_jis_dxf_shows_its_layer_names_and_keeps_them_in_ymc() {
+    let dir = TempDir::new("open_sjis");
+    let (dxf, ymc) = (dir.join("図面.dxf"), dir.join("図面.ymc"));
+    let header = "0\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_932\n0\nENDSEC\n";
+    std::fs::write(&dxf, shift_jis_dxf(header, "0\nENDSEC\n0\nEOF\n")).expect("書ける");
+
+    let mut h = app();
+    h.state_mut().layer_panel.toggle();
+    open(&mut h, &dxf);
+    assert_eq!(lines(&h).len(), 1);
+    assert!(h.query_by_label("壁・ソファ").is_some());
+    let opened = lines_of(&h, LineKind::Info).pop().expect("開いた知らせ");
+    assert!(
+        !opened.contains("警告"),
+        "化けていないのに言わない: {opened}"
+    );
+
+    cad_core::native::write::write_to_file(&h.state().doc, &ymc).expect("書ける");
+    super::file_dialog::ctrl(&mut h, egui::Key::N);
+    assert!(h.query_by_label("壁・ソファ").is_none(), "前提: 新規");
+    open(&mut h, &ymc);
+    assert!(h.query_by_label("壁・ソファ").is_some());
+}
+
+/// 文字コードの推測と、途中で終わっていることを、開いたときに履歴で伝える。
+#[test]
+fn a_guessed_encoding_and_a_cut_file_are_told_when_opening() {
+    let dir = TempDir::new("open_cut");
+    let path = dir.join("cut.dxf");
+    std::fs::write(&path, shift_jis_dxf("", "0\nCIRCLE\n10\n1")).expect("書ける");
+    let mut h = app();
+    open(&mut h, &path);
+    assert_eq!(lines(&h).len(), 1, "切れる前の線は読む");
+    let opened = lines_of(&h, LineKind::Info).pop().expect("開いた知らせ");
+    for needle in [
+        "シフト JIS（cp932）として読み込みました",
+        "読めた図形は 1 個です",
+    ] {
+        assert!(opened.contains(needle), "{opened}");
+    }
+}
