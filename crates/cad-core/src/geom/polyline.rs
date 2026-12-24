@@ -1,24 +1,90 @@
-//! ポリライン（連結した線分列）。
+//! ポリライン（線分と円弧の区間をつないだ列）。
 
 use super::aabb::Aabb;
-use super::line::Line;
 use super::point::{Point2, Vec2};
+use super::segment::{ArcSegment, Segment};
 
-/// 連結した線分列。`closed` が真なら最終頂点と先頭頂点を結ぶ。
+/// ポリラインの頂点。
+///
+/// 円弧の区間は**頂点ごとのふくらみ**で持つ（DXF と同じ）。ふくらみを別の配列にする案は、
+/// 頂点だけを見ている処理がコンパイルを通ってしまい見落とすので採らない（ADR-0056）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PolyVertex {
+    /// 位置。
+    pub point: Point2,
+    /// **次の頂点まで**の区間のふくらみ（中心角の 1/4 の tan）。
+    /// 正なら反時計回り、`0` なら直線（[`super::segment`]）。
+    pub bulge: f64,
+}
+
+impl PolyVertex {
+    /// 位置とふくらみから頂点を作る。
+    #[inline]
+    #[must_use]
+    pub fn new(point: Point2, bulge: f64) -> Self {
+        // `-0.0` を `0.0` にそろえる（`-0.0 + 0.0 == 0.0`）。符号だけの違いは形に出ないのに、
+        // 保存したバイト列や DXF の数字（`-0.0`）には出てしまうため。
+        Self {
+            point,
+            bulge: bulge + 0.0,
+        }
+    }
+}
+
+impl From<Point2> for PolyVertex {
+    /// 次の頂点まで直線でつなぐ頂点。
+    #[inline]
+    fn from(point: Point2) -> Self {
+        Self::new(point, 0.0)
+    }
+}
+
+/// 線分と円弧の区間をつないだ列。`closed` が真なら最終頂点と先頭頂点もつなぐ。
+///
+/// **開いているときの最後の頂点のふくらみは使わず、必ず `0` にそろえて持つ。**
+/// 使わない値を残すと、同じ形なのに `==` やバイト列が食い違い、あとで閉じたときに
+/// 描いた覚えのない円弧が現れる。[`Self::with_bulges`] と [`Self::with_closed`] がそろえるので、
+/// ふくらみつきで作るときと開閉を変えるときは、フィールドへ直接書かずにこの 2 つを使うこと
+/// （崩れたものは [`crate::entity::Geometry::validate`] が断る）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Polyline {
     /// 頂点列。
-    pub vertices: Vec<Point2>,
-    /// 閉じているか（真なら最終頂点と先頭頂点を結ぶ）。
+    pub vertices: Vec<PolyVertex>,
+    /// 閉じているか（真なら最終頂点と先頭頂点をつなぐ）。
     pub closed: bool,
 }
 
 impl Polyline {
-    /// 頂点列と開閉フラグからポリラインを作る。
+    /// 頂点列と開閉フラグから、直線だけのポリラインを作る。
     #[inline]
     #[must_use]
     pub fn new(vertices: Vec<Point2>, closed: bool) -> Self {
-        Self { vertices, closed }
+        Self {
+            vertices: vertices.into_iter().map(PolyVertex::from).collect(),
+            closed,
+        }
+    }
+
+    /// ふくらみつきの頂点列と開閉フラグからポリラインを作る。
+    ///
+    /// 開いているときの最後のふくらみは使わないので `0` にそろえる。
+    #[must_use]
+    pub fn with_bulges(vertices: Vec<PolyVertex>, closed: bool) -> Self {
+        Self { vertices, closed }.with_closed(closed)
+    }
+
+    /// 開閉だけを変えたポリライン。
+    ///
+    /// 開くときは、なくなる区間（最後の頂点から先頭へ）のふくらみも消える。
+    #[must_use]
+    pub fn with_closed(mut self, closed: bool) -> Self {
+        self.closed = closed;
+        if !closed {
+            if let Some(last) = self.vertices.last_mut() {
+                last.bulge = 0.0;
+            }
+        }
+        self
     }
 
     /// 対角 2 点から軸平行の矩形を作る（RECTANGLE コマンド用）。closed = true。
@@ -28,23 +94,35 @@ impl Polyline {
         Self::new(vertices, true)
     }
 
-    /// 構成する線分。`closed` なら閉じる分（最終頂点→先頭頂点）も含む。
+    /// 構成する区間。`closed` なら閉じる分（最終頂点→先頭頂点）も含む。
     ///
     /// 頂点が 0 または 1 のときは 1 本も返さない（`closed` でも自己ループは作らない）。
-    pub fn segments(&self) -> impl Iterator<Item = Line> + '_ {
+    pub fn segments(&self) -> impl Iterator<Item = Segment> + '_ {
         let n = self.vertices.len();
-        let count = if n < 2 {
+        (0..self.segment_count()).map(move |i| {
+            let a = self.vertices[i];
+            let b = self.vertices[(i + 1) % n];
+            Segment::new(a.point, b.point, a.bulge)
+        })
+    }
+
+    /// 区間の数。`closed` なら閉じる分も含む。
+    #[inline]
+    #[must_use]
+    pub fn segment_count(&self) -> usize {
+        let n = self.vertices.len();
+        if n < 2 {
             0
         } else if self.closed {
             n
         } else {
             n - 1
-        };
-        (0..count).map(move |i| {
-            let a = self.vertices[i];
-            let b = self.vertices[(i + 1) % n];
-            Line::new(a, b)
-        })
+        }
+    }
+
+    /// 頂点の位置の列（ふくらみは落ちる）。
+    pub fn points(&self) -> impl ExactSizeIterator<Item = Point2> + '_ {
+        self.vertices.iter().map(|v| v.point)
     }
 
     /// 頂点数。
@@ -54,20 +132,76 @@ impl Polyline {
         self.vertices.len()
     }
 
-    /// ポリラインを包む境界ボックス。頂点が無ければ [`Aabb::EMPTY`]。
+    /// 0 でないふくらみを 1 つでも持つか。
+    ///
+    /// 円弧の区間に**見えるか**ではなく、値を持っているかを答える（直線とみなすほど
+    /// 平らでも真）。保存のときにふくらみを捨ててよいかの判断に使うため。
     #[must_use]
-    pub fn bbox(&self) -> Aabb {
-        Aabb::from_points(self.vertices.iter().copied())
+    pub fn has_bulge(&self) -> bool {
+        self.vertices.iter().any(|v| v.bulge != 0.0)
     }
 
-    /// 点 `p` から線分列への最短距離。
+    /// 閉じた形にできるか。
+    ///
+    /// 直線だけなら面を囲むのに頂点が 3 つ要るが、ふくらみがあれば 2 つで成り立つ
+    /// （半円 2 つで円になる）。
+    #[must_use]
+    pub fn can_close(&self) -> bool {
+        self.vertices.len() >= if self.has_bulge() { 2 } else { 3 }
+    }
+
+    /// 円弧の区間を折れ線に割った点列。どの弧からも `max_sagitta` より離れない。
+    ///
+    /// 頂点はそのまま残る。閉じていても先頭の点は繰り返さない
+    /// （[`super::circle::Circle::tessellate`] と同じ）。
+    #[must_use]
+    pub fn tessellate(&self, max_sagitta: f64) -> Vec<Point2> {
+        self.tessellate_by(|_| max_sagitta)
+    }
+
+    /// [`Self::tessellate`] の細かさを、円弧の区間ごとに決める版。
+    #[must_use]
+    pub fn tessellate_by(&self, max_sagitta: impl Fn(&ArcSegment) -> f64) -> Vec<Point2> {
+        let mut points = Vec::with_capacity(self.vertices.len());
+        for s in self.segments() {
+            match s {
+                Segment::Line(l) => points.push(l.a),
+                Segment::Arc(a) => {
+                    points.extend(a.tessellate(max_sagitta(&a)));
+                    // 終点は次の区間の始点（または先頭の頂点）として入る。
+                    points.pop();
+                }
+            }
+        }
+        // 開いた線の最後の頂点は、どの区間の始点でもない（頂点が 1 つのときも同じ）。
+        if points.is_empty() || !self.closed {
+            points.extend(self.vertices.last().map(|v| v.point));
+        }
+        points
+    }
+
+    /// ポリラインを包む境界ボックス。頂点が無ければ [`Aabb::EMPTY`]。
+    ///
+    /// 円弧の区間は頂点より外へふくらむので、弧まで含めて求める。
+    #[must_use]
+    pub fn bbox(&self) -> Aabb {
+        self.segments()
+            .filter_map(|s| match s {
+                // 直線の区間は両端の頂点だけで決まる。
+                Segment::Line(_) => None,
+                Segment::Arc(a) => Some(a.bbox()),
+            })
+            .fold(Aabb::from_points(self.points()), |b, arc| b.union(arc))
+    }
+
+    /// 点 `p` から区間の列への最短距離。
     ///
     /// 頂点が無ければ `f64::INFINITY`、頂点が 1 つだけならその頂点までの距離を返す。
     #[must_use]
     pub fn dist_to(&self, p: Point2) -> f64 {
         match self.vertices.len() {
             0 => f64::INFINITY,
-            1 => p.dist(self.vertices[0]),
+            1 => p.dist(self.vertices[0].point),
             _ => self
                 .segments()
                 .map(|s| s.dist_to(p))
@@ -75,50 +209,134 @@ impl Polyline {
         }
     }
 
-    /// 全長（構成する線分の長さの総和）。
+    /// 全長（構成する区間の長さの総和）。
     #[must_use]
     pub fn length(&self) -> f64 {
         self.segments().map(|s| s.length()).sum()
     }
 
-    /// 線分を 1 本も持たない（頂点 0 or 1、または全頂点が同一点）か。
+    /// 囲む面積。**向きつき**で、反時計回りにたどる形が正。
+    ///
+    /// 頂点を結んだ多角形の面積に、円弧の区間が弦からふくらむぶんを足す。
+    /// 開いているときは、最後の頂点と先頭の頂点を直線で結んだ形の面積になる。
+    /// 自分と交わる形では、回る向きが逆の部分どうしが打ち消し合う。
+    #[must_use]
+    pub fn area(&self) -> f64 {
+        let Some(origin) = self.vertices.first().map(|v| v.point) else {
+            return 0.0;
+        };
+        // 先頭の頂点を原点にして足す。図面の原点から測ると、原点から離れた小さな形で
+        // 大きな値どうしの引き算になり桁落ちする。
+        // 閉じる区間は先頭へ戻るので外積が 0 になり、足しても足さなくても同じ。
+        self.segments()
+            .map(|s| 0.5 * (s.start() - origin).cross(s.end() - origin) + s.area_beyond_chord())
+            .sum()
+    }
+
+    /// 広がりを持たない（頂点 0 or 1、または全頂点が同一点）か。
     #[must_use]
     pub fn is_degenerate(&self) -> bool {
         // 頂点が 0 or 1 なら segments() は空になり、空イテレータの all() は true。
-        // 全頂点が同一点なら、生成される線分がすべて退化線分になる。
+        // 全頂点が同一点なら、生成される区間がすべて退化線分になる
+        // （弦長 0 の円弧の区間も退化線分になる。[`Segment::new`]）。
         self.segments().all(|s| s.is_degenerate())
+    }
+
+    /// 頂点の位置だけを `f` で写したポリライン。ふくらみは変えない。
+    ///
+    /// 平行移動・回転・一様な倍率（負も含む）のように**向きを変えない相似変換**と、
+    /// 頂点を個別に動かす操作に使う。鏡像は回る向きが逆になるので [`Self::reflected`]。
+    #[must_use]
+    pub fn map_points(&self, mut f: impl FnMut(Point2) -> Point2) -> Self {
+        Self {
+            vertices: self
+                .vertices
+                .iter()
+                .map(|v| PolyVertex::new(f(v.point), v.bulge))
+                .collect(),
+            closed: self.closed,
+        }
+    }
+
+    /// 頂点を鏡映 `reflect` で写したポリライン。
+    ///
+    /// 鏡映は回る向きを逆にするので、ふくらみの符号も反転する。忘れると弧が反対側へふくらむ
+    /// （円弧の図形で開始角と終了角を入れ替えるのと同じ事情。ADR-0020）。
+    #[must_use]
+    pub fn reflected(&self, mut reflect: impl FnMut(Point2) -> Point2) -> Self {
+        Self {
+            vertices: self
+                .vertices
+                .iter()
+                .map(|v| PolyVertex::new(reflect(v.point), -v.bulge))
+                .collect(),
+            closed: self.closed,
+        }
+    }
+
+    /// たどる向きを逆にしたポリライン。形は変わらない。
+    ///
+    /// ふくらみは「次の頂点まで」の値なので、頂点を逆順にすると**1 つずれる**。
+    /// 向きも逆になるので符号も反転する。
+    #[must_use]
+    pub fn reversed(&self) -> Self {
+        let n = self.vertices.len();
+        let vertices = (0..n)
+            .map(|i| {
+                // 逆順の i 番目は元の n-1-i 番目。その次へ向かう区間は、
+                // 元の n-2-i 番目から始まっていた区間（先頭より前なら閉じる区間）。
+                let before = (2 * n - 2 - i) % n;
+                PolyVertex::new(self.vertices[n - 1 - i].point, -self.vertices[before].bulge)
+            })
+            .collect();
+        Self::with_bulges(vertices, self.closed)
     }
 
     /// 平行移動した複製を作る。
     #[must_use]
     pub fn translated(&self, v: Vec2) -> Self {
-        Self {
-            vertices: self.vertices.iter().map(|p| *p + v).collect(),
-            closed: self.closed,
-        }
+        self.map_points(|p| p + v)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::test_util::{fold_error, folded, random_polyline, FOLD_DEPTH};
     use crate::geom::tolerance::{eq_len, is_zero_len, EPS_LEN};
+    use crate::geom::Line;
+    use crate::snap::test_util::Lcg;
+    use std::f64::consts::PI;
+
+    /// 直線の区間だけのはずの列を、線分として取り出す。
+    fn lines(p: &Polyline) -> Vec<Line> {
+        p.segments()
+            .map(|s| match s {
+                Segment::Line(l) => l,
+                Segment::Arc(a) => panic!("直線だけのはず: {a:?}"),
+            })
+            .collect()
+    }
+
+    fn v(x: f64, y: f64, bulge: f64) -> PolyVertex {
+        PolyVertex::new(Point2::new(x, y), bulge)
+    }
 
     #[test]
     fn rectangle_has_4_corners_and_is_closed() {
         let r = Polyline::rectangle(Point2::new(0.0, 0.0), Point2::new(10.0, 5.0));
         assert_eq!(r.vertex_count(), 4);
         assert!(r.closed);
-        assert_eq!(r.vertices[0], Point2::new(0.0, 0.0));
-        assert_eq!(r.vertices[1], Point2::new(10.0, 0.0));
-        assert_eq!(r.vertices[2], Point2::new(10.0, 5.0));
-        assert_eq!(r.vertices[3], Point2::new(0.0, 5.0));
+        assert_eq!(r.vertices[0], v(0.0, 0.0, 0.0));
+        assert_eq!(r.vertices[1], v(10.0, 0.0, 0.0));
+        assert_eq!(r.vertices[2], v(10.0, 5.0, 0.0));
+        assert_eq!(r.vertices[3], v(0.0, 5.0, 0.0));
     }
 
     #[test]
     fn rectangle_yields_4_segments() {
         let r = Polyline::rectangle(Point2::new(0.0, 0.0), Point2::new(10.0, 5.0));
-        let segs: Vec<Line> = r.segments().collect();
+        let segs = lines(&r);
         assert_eq!(segs.len(), 4);
         // 最後の線分が最終頂点から先頭頂点へ戻ること。
         assert_eq!(segs[3].a, Point2::new(0.0, 5.0));
@@ -167,7 +385,7 @@ mod tests {
     fn segments_all_identical_vertices_are_degenerate_lines() {
         let v = Point2::new(3.0, 3.0);
         let p = Polyline::new(vec![v, v, v], true);
-        let segs: Vec<Line> = p.segments().collect();
+        let segs = lines(&p);
         assert_eq!(segs.len(), 3);
         assert!(segs.iter().all(Line::is_degenerate));
     }
@@ -291,8 +509,8 @@ mod tests {
     fn translated_moves_all_vertices() {
         let p = Polyline::new(vec![Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)], true);
         let moved = p.translated(Vec2::new(10.0, -5.0));
-        assert_eq!(moved.vertices[0], Point2::new(10.0, -5.0));
-        assert_eq!(moved.vertices[1], Point2::new(11.0, -4.0));
+        assert_eq!(moved.vertices[0], v(10.0, -5.0, 0.0));
+        assert_eq!(moved.vertices[1], v(11.0, -4.0, 0.0));
         assert!(moved.closed);
     }
 
@@ -317,5 +535,246 @@ mod tests {
             false,
         );
         assert!(!p.is_degenerate());
+    }
+
+    // ---- 円弧の区間 ----
+
+    /// 半円 2 つで円になる（閉じた 2 頂点 + ふくらみ）。円の値と一致する。
+    #[test]
+    fn two_semicircles_make_a_circle() {
+        let circle = Polyline::with_bulges(vec![v(-5.0, 0.0, 1.0), v(5.0, 0.0, 1.0)], true);
+        assert_eq!(circle.segment_count(), 2);
+        assert!(circle.can_close(), "ふくらみがあれば 2 頂点で閉じられる");
+        assert!(eq_len(circle.length(), 10.0 * PI));
+        assert!(eq_len(circle.area(), 25.0 * PI), "反時計回りは正");
+        assert!(!circle.is_degenerate());
+        let b = circle.bbox();
+        assert!(b.min.eq_tol(Point2::new(-5.0, -5.0)));
+        assert!(b.max.eq_tol(Point2::new(5.0, 5.0)));
+        assert!(eq_len(circle.dist_to(Point2::ORIGIN), 5.0));
+        assert!(eq_len(circle.dist_to(Point2::new(0.0, 9.0)), 4.0));
+
+        let clockwise = circle.reflected(|p| Point2::new(p.x, -p.y));
+        assert!(eq_len(clockwise.area(), -25.0 * PI), "時計回りは負");
+    }
+
+    /// 角丸の四角形。面積と長さは手で求まる（角ごとに、正方形が四分円に変わる）。
+    #[test]
+    fn a_rounded_rectangle_has_the_expected_area_and_length() {
+        // 幅 30・高さ 20・半径 4。反時計回り。角の弧は四分円（ふくらみ tan(π/8)）。
+        let q = (PI / 8.0).tan();
+        let p = Polyline::with_bulges(
+            vec![
+                v(4.0, 0.0, 0.0),
+                v(26.0, 0.0, q),
+                v(30.0, 4.0, 0.0),
+                v(30.0, 16.0, q),
+                v(26.0, 20.0, 0.0),
+                v(4.0, 20.0, q),
+                v(0.0, 16.0, 0.0),
+                v(0.0, 4.0, q),
+            ],
+            true,
+        );
+        assert!(eq_len(p.area(), 30.0 * 20.0 - (4.0 - PI) * 16.0));
+        assert!(eq_len(p.length(), 2.0 * (22.0 + 12.0) + 8.0 * PI));
+        let b = p.bbox();
+        assert!(b.min.eq_tol(Point2::ORIGIN) && b.max.eq_tol(Point2::new(30.0, 20.0)));
+        // 角の外（四角形なら角の上）は、弧から √2·4 − 4 離れている。
+        assert!(eq_len(
+            p.dist_to(Point2::new(30.0, 20.0)),
+            4.0 * 2.0_f64.sqrt() - 4.0
+        ));
+    }
+
+    /// 開いた線の最後のふくらみは使わないので、作るときに 0 へそろえる。
+    #[test]
+    fn the_unused_bulge_of_an_open_polyline_is_cleared() {
+        let vertices = vec![v(0.0, 0.0, 0.5), v(10.0, 0.0, 0.7)];
+        let open = Polyline::with_bulges(vertices.clone(), false);
+        assert_eq!(open.vertices, vec![v(0.0, 0.0, 0.5), v(10.0, 0.0, 0.0)]);
+        // 閉じていれば、最後のふくらみは先頭へ戻る区間のもの。
+        let closed = Polyline::with_bulges(vertices.clone(), true);
+        assert_eq!(closed.vertices, vertices);
+        // 開くと消え、閉じ直しても戻らない（描いた覚えのない弧が現れない）。
+        let reopened = closed.with_closed(false);
+        assert_eq!(reopened, open);
+        assert_eq!(reopened.with_closed(true).vertices[1], v(10.0, 0.0, 0.0));
+    }
+
+    /// 閉じるための区間（最後の頂点 → 先頭）の円弧も、どの計算にも入る。
+    #[test]
+    fn the_closing_arc_is_not_forgotten() {
+        // 三角形の最後の辺だけが、外へふくらむ半円。
+        let p = Polyline::with_bulges(
+            vec![v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0), v(0.0, 10.0, 1.0)],
+            true,
+        );
+        // 辺 (0, 10) → (0, 0) は下向きなので、右 = 左（x の負）側へふくらむ。
+        assert!(eq_len(p.bbox().min.x, -5.0));
+        assert!(eq_len(p.length(), 10.0 + 200.0_f64.sqrt() + 5.0 * PI));
+        assert!(eq_len(p.area(), 50.0 + 12.5 * PI));
+        assert!(is_zero_len(p.dist_to(Point2::new(-5.0, 5.0))));
+        // 開くと、その区間ごと無くなる。
+        let open = p.with_closed(false);
+        assert!(eq_len(open.bbox().min.x, 0.0));
+        assert!(!open.has_bulge());
+    }
+
+    /// 閉じられるのは、直線だけなら 3 頂点から。
+    #[test]
+    fn closing_needs_three_vertices_or_a_bulge() {
+        let line = |bulge| Polyline::with_bulges(vec![v(0.0, 0.0, bulge), v(1.0, 0.0, 0.0)], false);
+        assert!(!line(0.0).can_close());
+        assert!(line(0.5).can_close());
+        let corner = Point2::new(1.0, 1.0);
+        assert!(
+            Polyline::new(vec![Point2::ORIGIN, Point2::new(1.0, 0.0), corner], false).can_close()
+        );
+        assert!(!Polyline::with_bulges(vec![v(0.0, 0.0, 1.0)], true).can_close());
+    }
+
+    /// 折れ線に割った点列は、頂点を全部含み、弧から決めた誤差より離れない。
+    #[test]
+    fn tessellation_keeps_the_vertices_and_the_tolerance() {
+        let mut rng = Lcg::new(12011);
+        for i in 0..100 {
+            let closed = i % 2 == 0;
+            let p = random_polyline(&mut rng, closed);
+            for max_sagitta in [0.01, 1.0] {
+                let points = p.tessellate(max_sagitta);
+                assert!(p.points().all(|v| points.contains(&v)), "頂点が落ちた");
+                assert!(points.windows(2).all(|w| w[0] != w[1]), "同じ点が並んだ");
+                if closed {
+                    assert_ne!(points.first(), points.last(), "先頭の点は繰り返さない");
+                } else {
+                    assert_eq!(points.last().copied(), p.points().last());
+                }
+                // 折れ線は弧の内側を通り、離れるのは高々 `max_sagitta`。
+                let chords = Polyline::new(points, closed);
+                let fine = folded(&p, FOLD_DEPTH);
+                let slack = max_sagitta + fold_error(&p, FOLD_DEPTH) + EPS_LEN;
+                for q in fine.points().step_by(97) {
+                    let d = chords.dist_to(q);
+                    assert!(d <= slack, "{d} 離れた（{max_sagitta} まで）: {p:?}");
+                }
+            }
+        }
+    }
+
+    /// 頂点が 0・1 個でも、直線だけでも、頂点の列がそのまま返る。
+    #[test]
+    fn tessellation_of_straight_polylines_is_the_vertices() {
+        for closed in [false, true] {
+            assert!(Polyline::new(vec![], closed).tessellate(0.1).is_empty());
+            let all = [Point2::new(3.0, 4.0), Point2::new(5.0, 4.0), Point2::ORIGIN];
+            for n in 1..=3 {
+                let points = all[..n].to_vec();
+                assert_eq!(
+                    Polyline::new(points.clone(), closed).tessellate(0.1),
+                    points
+                );
+            }
+        }
+    }
+
+    /// `-0.0` のふくらみは `0.0` にそろう（同じ形なのに保存や DXF の数字が変わらない）。
+    #[test]
+    fn a_negative_zero_bulge_is_normalized() {
+        assert!(PolyVertex::new(Point2::ORIGIN, -0.0)
+            .bulge
+            .is_sign_positive());
+        let p = Polyline::new(vec![Point2::ORIGIN, Point2::new(1.0, 0.0)], false);
+        let flipped = p.reflected(|q| Point2::new(-q.x, q.y));
+        assert!(flipped.vertices.iter().all(|v| v.bulge.is_sign_positive()));
+    }
+
+    /// 頂点が重なった区間は、ふくらみがあっても退化した線分になる（中心や半径を求めない）。
+    #[test]
+    fn a_bulge_between_identical_vertices_is_degenerate() {
+        let p = Polyline::with_bulges(vec![v(3.0, 3.0, 1.0), v(3.0, 3.0, 2.0)], true);
+        assert!(p.is_degenerate());
+        assert!(is_zero_len(p.length()));
+        assert!(eq_len(p.dist_to(Point2::new(6.0, 7.0)), 5.0));
+        assert_eq!(p.bbox().min, Point2::new(3.0, 3.0));
+    }
+
+    /// 向きを逆にしても形は同じ。長さ・範囲・距離は変わらず、面積の符号だけが変わる。
+    #[test]
+    fn reversed_keeps_the_shape() {
+        let mut rng = Lcg::new(12011);
+        for i in 0..200 {
+            let p = random_polyline(&mut rng, i % 2 == 0);
+            let r = p.reversed();
+            assert_eq!(r.reversed(), p, "2 回逆にすると元に戻る");
+            // 割った折れ線の頂点が、逆順でそのまま重なる。閉じた線では、最後の頂点から
+            // 先頭へ戻る区間が後ろへ回るので、最後の頂点が先頭に来るまで回してそろえる。
+            let mut expected: Vec<Point2> = folded(&p, 6).points().collect();
+            expected.reverse();
+            let last = p.vertices[p.vertices.len() - 1].point;
+            let shift = expected
+                .iter()
+                .position(|q| *q == last)
+                .expect("頂点は残る");
+            expected.rotate_left(shift);
+            let actual: Vec<Point2> = folded(&r, 6).points().collect();
+            assert_eq!(expected.len(), actual.len());
+            for (a, b) in expected.iter().zip(&actual) {
+                assert!(a.dist(*b) <= EPS_LEN, "{i} 回目: {a:?} と {b:?}");
+            }
+            assert!(eq_len(r.length(), p.length()));
+            if p.closed {
+                assert!((r.area() + p.area()).abs() <= EPS_LEN * 1.0e4);
+            }
+        }
+    }
+
+    /// 乱数の形について、長さ・面積・範囲・距離を、定義だけから割った折れ線と突き合わせる。
+    ///
+    /// 折れ線の側は直線だけなので、円弧の式を 1 つも通らない。
+    #[test]
+    fn random_polylines_agree_with_a_finely_folded_line() {
+        let mut rng = Lcg::new(12012);
+        for i in 0..60 {
+            let p = random_polyline(&mut rng, i % 2 == 0);
+            let fold = folded(&p, FOLD_DEPTH);
+            assert!(!fold.has_bulge());
+            let error = fold_error(&p, FOLD_DEPTH) + EPS_LEN;
+            let length = fold.length();
+            assert!(
+                (p.length() - length).abs() <= length / 1.0e6,
+                "{i} 回目 {p:?}: 長さ {}（折れ線 {length}）",
+                p.length()
+            );
+            assert!(
+                (p.area() - fold.area()).abs() <= error * length + EPS_LEN,
+                "{i} 回目 {p:?}: 面積 {}（折れ線 {}）",
+                p.area(),
+                fold.area()
+            );
+            let (mine, theirs) = (p.bbox(), fold.bbox());
+            assert!(
+                mine.min.dist(theirs.min) <= 2.0 * error
+                    && mine.max.dist(theirs.max) <= 2.0 * error,
+                "{i} 回目 {p:?}: 範囲 {mine:?}（折れ線 {theirs:?}）"
+            );
+            for _ in 0..5 {
+                let q = Point2::new(rng.next_f64(-250.0, 250.0), rng.next_f64(-250.0, 250.0));
+                assert!(
+                    (p.dist_to(q) - fold.dist_to(q)).abs() <= error,
+                    "{i} 回目 {p:?}: {q:?} までの距離 {}（折れ線 {}）",
+                    p.dist_to(q),
+                    fold.dist_to(q)
+                );
+            }
+        }
+    }
+
+    /// 図面の原点から遠くても、面積が桁落ちしない。
+    #[test]
+    fn the_area_survives_a_far_away_origin() {
+        let circle = Polyline::with_bulges(vec![v(-5.0, 0.0, 1.0), v(5.0, 0.0, 1.0)], true);
+        let far = circle.translated(Vec2::new(1.0e8, -1.0e8));
+        assert!((far.area() - 25.0 * PI).abs() < 1.0e6 * EPS_LEN);
     }
 }

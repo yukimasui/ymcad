@@ -6,13 +6,13 @@
 //! トレランスのマジックナンバー禁止規約はこのファイルにも適用されるため、
 //! 座標・角度の比較は必ず `cad_core::geom::tolerance::{eq_len, eq_angle}` を使う。
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
 use cad_core::dxf::{read, write};
 use cad_core::error::CadError;
-use cad_core::geom::tolerance::{eq_angle, eq_len};
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline};
+use cad_core::geom::tolerance::{eq_angle, eq_len, EPS_LEN};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline};
 use cad_core::layer::LineType;
 use cad_core::{AciColor, ColorSpec, Document, Entity, Geometry, LayerId};
 
@@ -113,7 +113,10 @@ fn assert_geom_eq(a: &Geometry, b: &Geometry) {
             assert_eq!(pa.closed, pb.closed, "closed フラグが一致しません");
             assert_eq!(pa.vertex_count(), pb.vertex_count(), "頂点数が一致しません");
             for (va, vb) in pa.vertices.iter().zip(pb.vertices.iter()) {
-                assert!(va.eq_tol(*vb), "頂点が一致しません: {va:?} vs {vb:?}");
+                assert!(
+                    va.point.eq_tol(vb.point) && eq_len(va.bulge, vb.bulge),
+                    "頂点が一致しません: {va:?} vs {vb:?}"
+                );
             }
         }
         _ => panic!("ジオメトリ種別が一致しません: {a:?} vs {b:?}"),
@@ -279,8 +282,9 @@ fn closed_polyline_roundtrip_vertex_count_and_flag() {
     };
     assert!(p.closed);
     assert_eq!(p.vertex_count(), verts.len());
-    for (a, b) in verts.iter().zip(p.vertices.iter()) {
-        assert!(a.eq_tol(*b));
+    assert!(!p.has_bulge(), "直線だけのまま");
+    for (a, b) in verts.iter().zip(p.points()) {
+        assert!(a.eq_tol(b));
     }
 }
 
@@ -303,6 +307,81 @@ fn open_polyline_roundtrip_vertex_count_and_flag() {
 }
 
 // ---- 単純なジオメトリ往復 ----------------------------------------------------
+
+/// 円弧の区間つきのポリラインが、書いて読み直しても同じ形であること。
+///
+/// 弦長 10 万の弧では、ふくらみの丸めが弧の高さに 5 万倍で効く。
+#[test]
+fn polyline_arcs_roundtrip_with_the_same_shape() {
+    /// `(x, y, ふくらみ)` の列。
+    type Vertices = [(f64, f64, f64)];
+
+    let q = (PI / 8.0).tan();
+    let cases: [(&Vertices, bool); 5] = [
+        // 角丸（閉じる区間も円弧）。
+        (
+            &[
+                (5.0, 0.0, 0.0),
+                (20.0, 0.0, q),
+                (25.0, 5.0, 0.0),
+                (0.0, 5.0, q),
+            ],
+            true,
+        ),
+        // 頂点 2 つの円。
+        (&[(-1.0, 0.0, 1.0), (1.0, 0.0, 1.0)], true),
+        // 時計回り・優弧・ほとんど直線。
+        (
+            &[
+                (0.0, 0.0, -0.3),
+                (3.0, 4.0, 7.25),
+                (6.0, 0.0, 1.0 / 3.0e6),
+                (9.0, 1.0, 0.0),
+            ],
+            false,
+        ),
+        // 大きい。
+        (&[(0.0, 0.0, 1.0 / 3.0), (6.0e4, 8.0e4, 0.0)], false),
+        // 小さい。
+        (&[(0.0, 0.0, -1.0 / 3.0), (0.006, 0.008, 0.0)], false),
+    ];
+    for (vertices, closed) in cases {
+        let vertices = vertices
+            .iter()
+            .map(|&(x, y, bulge)| PolyVertex::new(Point2::new(x, y), bulge))
+            .collect();
+        let before = Polyline::with_bulges(vertices, closed);
+        let doc = one_entity_doc(Geometry::Polyline(before.clone()));
+        let loaded = read::read_from_str(&write::write_to_string(&doc).text)
+            .unwrap()
+            .document;
+        let (_, e) = loaded.entities().iter().next().unwrap();
+        assert_geom_eq(&Geometry::Polyline(before.clone()), &e.geom);
+        let Geometry::Polyline(after) = &e.geom else {
+            panic!("Polyline のはず")
+        };
+        assert_eq!(before.segment_count(), after.segment_count());
+        for (a, b) in before.segments().zip(after.segments()) {
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                assert!(
+                    a.point_at(t).dist(b.point_at(t)) < 2.0 * EPS_LEN,
+                    "{t} で {:?} と {:?}（{before:?}）",
+                    a.point_at(t),
+                    b.point_at(t)
+                );
+            }
+        }
+    }
+}
+
+/// 直線だけのポリラインには 42 を書かない（書き出しは前と変わらない）。
+#[test]
+fn straight_polylines_are_written_without_bulges() {
+    let text = write::write_to_string(&build_sample_doc()).text;
+    assert!(text.contains("VERTEX"));
+    // 値の行と見間違えないように、コードの行（奇数行）だけを見る。
+    assert!(text.lines().step_by(2).all(|code| code.trim() != "42"));
+}
 
 #[test]
 fn line_roundtrip_endpoints() {

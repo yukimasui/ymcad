@@ -738,7 +738,7 @@ pub fn referenced_definitions(def: &Definition) -> Vec<DefinitionId> {
 mod tests {
     use super::*;
     use crate::geom::tolerance::eq_len;
-    use crate::geom::{Arc, Circle, Line, Polyline, Vec2, Xline};
+    use crate::geom::{Arc, Circle, Line, PolyVertex, Polyline, Vec2, Xline};
     use crate::layer::LayerId;
     use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -783,7 +783,11 @@ mod tests {
             ],
             // 通過点と、そこから両方向へ 1 進んだ点。
             Geometry::Xline(x) => vec![x.origin, x.point_at(1.0), x.point_at(-1.0)],
-            Geometry::Polyline(pl) => pl.vertices.clone(),
+            // 区間ごとに両端と途中の点。円弧の区間が反対側へふくらんだら検出できる。
+            Geometry::Polyline(pl) => pl
+                .segments()
+                .flat_map(|s| [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| s.point_at(t)))
+                .collect(),
             Geometry::Instance(i) => vec![i.placement.origin],
         }
     }
@@ -820,6 +824,16 @@ mod tests {
             ent(Geometry::Arc(Arc::new(p(1.0, 1.0), 3.0, 0.25, 2.75))),
             ent(Geometry::Polyline(Polyline::new(
                 vec![p(0.0, 0.0), p(1.0, 2.0), p(3.0, 1.0)],
+                true,
+            ))),
+            // 円弧の区間つき。浅い弧・優弧・直線を混ぜ、閉じる区間も円弧にする。
+            ent(Geometry::Polyline(Polyline::with_bulges(
+                vec![
+                    PolyVertex::new(p(0.0, 0.0), 0.3),
+                    PolyVertex::new(p(4.0, 1.0), -1.6),
+                    PolyVertex::new(p(3.0, 3.0), 0.0),
+                    PolyVertex::new(p(-1.0, 2.0), 1.0),
+                ],
                 true,
             ))),
         ]
@@ -1357,7 +1371,7 @@ mod tests {
         assert!(old_bindings.is_empty());
 
         assert!(eq_len(old_origin.x, 1.0), "元の基点が返る");
-        assert_eq!(old.len(), 4, "元の中身が返る");
+        assert_eq!(old.len(), sample_contents().len(), "元の中身が返る");
         assert_eq!(t.get(id).expect("あるはず").entities.len(), 0);
     }
 
@@ -1674,7 +1688,11 @@ mod tests {
     fn a_definition_without_bindings_behaves_like_a_classic_block() {
         let (defs, id) = table_with(sample_contents(), p(1.0, 1.0));
         let inst = Instance::new(id, Placement::at(p(7.0, -3.0)));
-        assert_eq!(resolve(&inst, &defs).len(), 4, "中身がそのまま出る");
+        assert_eq!(
+            resolve(&inst, &defs).len(),
+            sample_contents().len(),
+            "中身がそのまま出る"
+        );
     }
 
     /// パラメータと配置の変換が両立すること。

@@ -35,6 +35,12 @@ use crate::layer::{ColorSpec, LayerId};
 /// 座標・半径・角度を書き出すときの小数桁数。モジュールドキュメント参照。
 const COORD_DECIMALS: usize = 12;
 
+/// ポリラインのふくらみを書き出すときの小数桁数。
+///
+/// ふくらみは弦長の半分がかかって弧の高さになる。座標と同じ 12 桁では、弦長 4000 を超えると
+/// 弧の高さの誤差が座標の約束（1e-9）を上回るので、`f64` の桁を落とさないところまで書く。
+const BULGE_DECIMALS: usize = 17;
+
 /// `f64` を DXF の値行として書き出す。
 fn fmt_f64(v: f64) -> String {
     format!("{v:.COORD_DECIMALS$}")
@@ -258,8 +264,12 @@ fn write_entity(
             for v in &p.vertices {
                 w.pair(0, "VERTEX");
                 w.pair(8, layer_name);
-                w.pair_f64(10, v.x);
-                w.pair_f64(20, v.y);
+                w.pair_f64(10, v.point.x);
+                w.pair_f64(20, v.point.y);
+                // 省略時の既定が 0（直線）なので、円弧の区間だけに書く。
+                if v.bulge != 0.0 {
+                    w.pair(42, &format!("{:.BULGE_DECIMALS$}", v.bulge));
+                }
             }
             w.pair(0, "SEQEND");
         }

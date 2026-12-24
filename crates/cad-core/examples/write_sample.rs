@@ -20,7 +20,7 @@ use cad_core::command::{
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::expr::{parse, ParamType, Value};
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
 use cad_core::{AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId};
 
@@ -119,6 +119,20 @@ fn build() -> cad_core::Result<Document> {
                         Point2::new(0.0, 0.0),
                         Point2::new(1.0, 2.0),
                         Point2::new(3.0, 1.0),
+                    ],
+                    true,
+                )),
+                LayerId::ZERO,
+            ),
+            // 円弧の区間つき（形式 v4 以降）。右端が外へ出る半円、上の辺がへこむ弧、
+            // 閉じる区間も円弧。正負と、割り切れない値を混ぜる。
+            Entity::new(
+                Geometry::Polyline(Polyline::with_bulges(
+                    vec![
+                        PolyVertex::new(Point2::new(20.0, 0.0), 0.0),
+                        PolyVertex::new(Point2::new(26.0, 0.0), 1.0),
+                        PolyVertex::new(Point2::new(26.0, 4.0), -0.25),
+                        PolyVertex::new(Point2::new(20.0, 4.0), 1.0 / 3.0),
                     ],
                     true,
                 )),

@@ -16,7 +16,7 @@ pub enum Geometry {
     Arc(Arc),
     /// 無限に伸びる作図線。
     Xline(Xline),
-    /// ポリライン（連結した線分列）。
+    /// ポリライン（線分と円弧の区間をつないだ列）。
     Polyline(Polyline),
     /// 配置されたコンポーネント（[`crate::component`] を参照）。
     ///
@@ -107,7 +107,7 @@ impl Geometry {
     /// | 円 | 中心・半径が非有限、半径が 0 以下またはトレランス内でゼロ |
     /// | 円弧 | 円の条件に加えて、開始角・終了角が非有限 |
     /// | 作図線 | 通過点が非有限、方向が単位ベクトルでない（[`Xline::new`] で作ること） |
-    /// | ポリライン | 頂点が非有限、開いていて頂点 2 未満、閉じていて頂点 3 未満（PLINE の「閉じる」と同じ約束）、全頂点が同一点 |
+    /// | ポリライン | 頂点・ふくらみが非有限、頂点が 2 未満、閉じた形にできない頂点数（[`Polyline::can_close`]。直線だけなら 3 要る）、開いているのに最後の頂点にふくらみがある、全頂点が同一点、円弧の区間が大きすぎて範囲を f64 で表せない |
     /// | インスタンス | 配置が [`crate::component::Placement::new`] の検証に通らない（基点・回転が非有限、倍率が 0 以下） |
     ///
     /// 開始角と終了角がトレランス内で一致する円弧は**拒まない**。[`Arc::sweep`] の約束どおり
@@ -151,12 +151,34 @@ impl Geometry {
                 }
             }
             Self::Polyline(p) => {
-                if !p.vertices.iter().all(|v| is_finite_point(*v)) {
+                if !p.points().all(is_finite_point) {
                     return Err(DegenerateGeometry("ポリラインの頂点が有限ではありません"));
                 }
-                let min_vertices = if p.closed { 3 } else { 2 };
-                if p.vertices.len() < min_vertices {
+                if !p.vertices.iter().all(|v| v.bulge.is_finite()) {
+                    return Err(DegenerateGeometry(
+                        "ポリラインのふくらみが有限ではありません",
+                    ));
+                }
+                if p.vertices.len() < 2 || (p.closed && !p.can_close()) {
                     return Err(DegenerateGeometry("ポリラインの頂点が足りません"));
+                }
+                // `Polyline` は開いた線の最後のふくらみを 0 にそろえて持つ約束。
+                if !p.closed && p.vertices.last().is_some_and(|v| v.bulge != 0.0) {
+                    return Err(DegenerateGeometry(
+                        "開いたポリラインの最後の頂点にふくらみがあります",
+                    ));
+                }
+                // 頂点もふくらみも有限なのに、弧の大きさ（弦長 × ふくらみ）が f64 に収まらない
+                // ことがある。[`crate::geom::Segment::new`] はそれを直線として扱うので、
+                // ここで断らないと黙って別の形になる。
+                let count = p.vertices.len();
+                let arcs_fit = p.vertices.iter().enumerate().all(|(i, v)| {
+                    let next = p.vertices[(i + 1) % count];
+                    v.bulge == 0.0 || (v.point.dist(next.point) * v.bulge).is_finite()
+                });
+                let b = p.bbox();
+                if !arcs_fit || !is_finite_point(b.min) || !is_finite_point(b.max) {
+                    return Err(DegenerateGeometry("ポリラインの円弧の区間が大きすぎます"));
                 }
                 if p.is_degenerate() {
                     return Err(DegenerateGeometry("ポリラインの長さが 0 です"));
@@ -225,10 +247,9 @@ impl Geometry {
                     Self::Xline(*x)
                 }
             }
-            Self::Polyline(p) => {
-                let vertices = p.vertices.iter().copied().map(move_if_inside).collect();
-                Self::Polyline(Polyline::new(vertices, p.closed))
-            }
+            // 動くのは範囲内の頂点だけ。円弧の区間はふくらみ（中心角）を保つので、
+            // 片端だけが動くと同じ中心角のまま伸び縮みする。
+            Self::Polyline(p) => Self::Polyline(p.map_points(move_if_inside)),
             // インスタンスは変形できない。AutoCAD と同じく、基点が範囲に入っていれば
             // 全体を平行移動し、そうでなければ動かさない。
             Self::Instance(i) => {
@@ -259,10 +280,7 @@ impl Geometry {
                 a.end_angle + angle,
             )),
             Self::Xline(x) => Self::Xline(x.rotated(center, angle)),
-            Self::Polyline(p) => {
-                let vertices = p.vertices.iter().copied().map(rot).collect();
-                Self::Polyline(Polyline::new(vertices, p.closed))
-            }
+            Self::Polyline(p) => Self::Polyline(p.map_points(rot)),
             // 基点を回し、配置の回転角に加える。中身は触らない。
             Self::Instance(i) => {
                 let mut pl = i.placement;
@@ -296,10 +314,8 @@ impl Geometry {
                 a.end_angle,
             )),
             Self::Xline(x) => Self::Xline(x.scaled(center, factor)),
-            Self::Polyline(p) => {
-                let vertices = p.vertices.iter().copied().map(scale).collect();
-                Self::Polyline(Polyline::new(vertices, p.closed))
-            }
+            // 負の倍率は 180 度の回転なので回る向きは変わらない。ふくらみもそのまま。
+            Self::Polyline(p) => Self::Polyline(p.map_points(scale)),
             // 基点を移し、配置の倍率にかける。
             //
             // `Placement` の不変条件は「倍率は正」なので、負の factor は絶対値へ回す。
@@ -348,15 +364,8 @@ impl Geometry {
                 Self::Arc(Arc::new(new_center, a.radius, new_start, new_end))
             }
             Self::Xline(x) => Self::Xline(x.mirrored(axis)),
-            Self::Polyline(p) => {
-                let vertices = p
-                    .vertices
-                    .iter()
-                    .copied()
-                    .map(|v| reflect_point(axis, v))
-                    .collect();
-                Self::Polyline(Polyline::new(vertices, p.closed))
-            }
+            // 円弧の区間も `Arc` と同じく回る向きが逆になる（ふくらみの符号が変わる）。
+            Self::Polyline(p) => Self::Polyline(p.reflected(|v| reflect_point(axis, v))),
             // 中身は触らず、配置だけを鏡像にする。
             //
             // インスタンスの変換を複素数で書くと `z → s·e^{iφ}·z + t`（非反転）または
@@ -1013,5 +1022,145 @@ mod tests {
         assert_eq!(mirrored.color, e.color);
         let l = line_at(&mirrored.geom);
         assert!(l.a.eq_tol(P::new(2.0, -3.0)));
+    }
+
+    // ---- ポリラインの円弧の区間 ---------------------------------------------------
+
+    use crate::geom::test_util::{folded, random_polyline};
+    use crate::geom::PolyVertex;
+    use crate::snap::test_util::Lcg;
+
+    /// 円弧の区間つきの形を変形しても、折れ線に割ってから変形したものと同じになる。
+    ///
+    /// 割った側は点を写すだけなので、ふくらみの符号や大きさの扱いを間違えると食い違う。
+    #[test]
+    fn transforming_arcs_matches_transforming_the_folded_line() {
+        /// 変形の名前と中身。
+        type Change<'a> = (&'a str, &'a dyn Fn(&Geometry) -> Geometry);
+
+        let mut rng = Lcg::new(12031);
+        for i in 0..100 {
+            let poly = random_polyline(&mut rng, i % 2 == 0);
+            let mut point = || P::new(rng.next_f64(-50.0, 50.0), rng.next_f64(-50.0, 50.0));
+            let (center, a, b) = (point(), point(), point());
+            let axis = Line::new(a, b);
+            let angle = rng.next_f64(-7.0, 7.0);
+            let factor = rng.next_f64(0.2, 4.0);
+            let changes: [Change; 6] = [
+                ("移動", &|g| g.translated(b - a)),
+                ("回転", &|g| g.rotated(center, angle)),
+                ("尺度", &|g| g.scaled(center, factor)),
+                ("負の尺度（半回転）", &|g| {
+                    g.scaled(center, -factor)
+                }),
+                ("鏡像", &|g| g.mirrored(&axis)),
+                ("鏡像してから回転", &|g| {
+                    g.mirrored(&axis).rotated(center, angle)
+                }),
+            ];
+            let bent = Geometry::Polyline(poly.clone());
+            let chords = Geometry::Polyline(folded(&poly, 5));
+            for (what, change) in changes {
+                let moved = change(&bent);
+                assert!(moved.validate().is_ok(), "{what}: {moved:?}");
+                let actual = folded(polyline_at(&moved), 5);
+                let expected = change(&chords);
+                let expected = polyline_at(&expected);
+                assert_eq!(actual.vertex_count(), expected.vertex_count(), "{what}");
+                for (x, y) in actual.points().zip(expected.points()) {
+                    assert!(x.eq_tol(y), "{i} 回目 {what}: {x:?} と {y:?}（{poly:?}）");
+                }
+            }
+        }
+    }
+
+    /// STRETCH は範囲に入った頂点だけを動かし、ふくらみは保つ。
+    #[test]
+    fn stretching_keeps_the_bulges() {
+        // 右側が半円の「かまぼこ」形。
+        let g = Geometry::Polyline(Polyline::with_bulges(
+            vec![
+                PolyVertex::new(P::new(0.0, 0.0), 0.0),
+                PolyVertex::new(P::new(10.0, 0.0), 1.0),
+                PolyVertex::new(P::new(10.0, 4.0), 0.0),
+                PolyVertex::new(P::new(0.0, 4.0), -0.5),
+            ],
+            true,
+        ));
+        // 右の 2 頂点を右へ。半円は大きさを変えずに動く。
+        let right = [Aabb::new(P::new(9.0, -1.0), P::new(11.0, 5.0))];
+        let wide = g.stretched(&right, V::new(5.0, 0.0));
+        assert_eq!(
+            polyline_at(&wide).vertices,
+            vec![
+                PolyVertex::new(P::new(0.0, 0.0), 0.0),
+                PolyVertex::new(P::new(15.0, 0.0), 1.0),
+                PolyVertex::new(P::new(15.0, 4.0), 0.0),
+                PolyVertex::new(P::new(0.0, 4.0), -0.5),
+            ]
+        );
+        assert!(eq_len(wide.bbox(&defs()).max.x, 17.0));
+        // 上の 2 頂点を上へ。半円は半円のまま大きくなる（直径 4 → 10）。
+        let top = [Aabb::new(P::new(-1.0, 3.0), P::new(11.0, 5.0))];
+        let tall = g.stretched(&top, V::new(0.0, 6.0));
+        assert!(eq_len(tall.bbox(&defs()).max.x, 15.0), "半径 5 の半円");
+        // 範囲の外なら何も動かない。
+        let nothing = [Aabb::new(P::new(50.0, 50.0), P::new(60.0, 60.0))];
+        assert_eq!(g.stretched(&nothing, V::new(1.0, 1.0)), g);
+    }
+
+    /// 境界ボックスと距離は、頂点ではなく弧の形で決まる。
+    #[test]
+    fn bbox_and_distance_follow_the_arc() {
+        let g = Geometry::Polyline(Polyline::with_bulges(
+            vec![
+                PolyVertex::new(P::new(-5.0, 0.0), 1.0),
+                PolyVertex::new(P::new(5.0, 0.0), 0.0),
+            ],
+            false,
+        ));
+        assert!(eq_len(g.bbox(&defs()).min.y, -5.0));
+        assert!(eq_len(g.dist_to(&defs(), P::new(0.0, -7.0)), 2.0));
+        assert!(
+            eq_len(g.dist_to(&defs(), P::ORIGIN), 5.0),
+            "弦の上は弧から遠い"
+        );
+    }
+
+    /// 形として成り立つもの・成り立たないもの。
+    #[test]
+    fn polylines_with_bulges_are_validated() {
+        let poly = |vertices: &[(f64, f64, f64)], closed: bool| {
+            // 約束を破った形も作れるように、そろえる作り方を通さない。
+            Geometry::Polyline(Polyline {
+                vertices: vertices
+                    .iter()
+                    .map(|&(x, y, bulge)| PolyVertex {
+                        point: P::new(x, y),
+                        bulge,
+                    })
+                    .collect(),
+                closed,
+            })
+        };
+        let ok = |g: Geometry| assert!(g.validate().is_ok(), "{g:?}: {:?}", g.validate());
+        let bad = |g: Geometry| assert!(g.validate().is_err(), "{g:?} が通った");
+
+        ok(poly(&[(0.0, 0.0, 1.0), (1.0, 0.0, 1.0)], true));
+        ok(poly(&[(0.0, 0.0, 1.0), (1.0, 0.0, 0.0)], true));
+        ok(poly(&[(0.0, 0.0, -9.0), (1.0, 0.0, 0.0)], false));
+        // 直線だけで閉じるには 3 頂点要る（今までどおり）。
+        bad(poly(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], true));
+        bad(poly(&[(0.0, 0.0, 1.0)], true));
+        for bulge in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            bad(poly(&[(0.0, 0.0, bulge), (1.0, 0.0, 0.0)], false));
+            bad(poly(&[(0.0, 0.0, 0.0), (1.0, 0.0, bulge)], true));
+        }
+        // 開いた線の最後のふくらみは使わないので、0 にそろっていないものは断る。
+        bad(poly(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.5)], false));
+        // 頂点が同じ点なら、ふくらみがあっても広がりが無い。
+        bad(poly(&[(2.0, 2.0, 1.0), (2.0, 2.0, 1.0)], true));
+        // 頂点もふくらみも有限なのに、弧が f64 に収まらない。
+        bad(poly(&[(0.0, 0.0, 1.0e300), (1.0e10, 0.0, 0.0)], false));
     }
 }

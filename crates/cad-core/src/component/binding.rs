@@ -206,11 +206,11 @@ impl Slot {
             }
 
             (Self::PolylineVx(i), Geometry::Polyline(p)) => match p.vertices.get_mut(i as usize) {
-                Some(vertex) => vertex.x = v,
+                Some(vertex) => vertex.point.x = v,
                 None => return false,
             },
             (Self::PolylineVy(i), Geometry::Polyline(p)) => match p.vertices.get_mut(i as usize) {
-                Some(vertex) => vertex.y = v,
+                Some(vertex) => vertex.point.y = v,
                 None => return false,
             },
 
@@ -458,8 +458,8 @@ mod tests {
         let mut g = polyline(2);
         assert!(Slot::PolylineVx(1).apply(&mut g, 7.0));
         let Geometry::Polyline(pl) = &g else { panic!() };
-        assert!(eq_len(pl.vertices[1].x, 7.0));
-        assert!(eq_len(pl.vertices[0].x, 0.0), "他の頂点は変わらない");
+        assert!(eq_len(pl.vertices[1].point.x, 7.0));
+        assert!(eq_len(pl.vertices[0].point.x, 0.0), "他の頂点は変わらない");
         // 範囲外は拒否。
         assert!(!Slot::PolylineVx(9).apply(&mut g, 1.0));
     }

@@ -4,6 +4,7 @@ use super::{Command, EditCtx};
 use crate::component::{self, DefinitionTable};
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
+use crate::geom::Segment;
 use crate::group::{Group, GroupId};
 
 /// 選択した要素を 1 つのグループにまとめる。
@@ -177,7 +178,7 @@ impl Command for Ungroup {
     }
 }
 
-/// ポリラインを線分の集合へ分解する。
+/// ポリラインを線分と円弧の集合へ、インスタンスを定義の中身へ分解する。
 ///
 /// 分解できない要素（線分・円・円弧・作図線）は素通しする。
 /// レイヤ・色・グループ所属は元の要素から引き継ぐ。
@@ -212,12 +213,19 @@ impl ExplodeEntities {
     /// 分解した結果の図形。分解できないものは空を返す。
     fn pieces(entity: &Entity, defs: &DefinitionTable) -> Vec<Entity> {
         match &entity.geom {
-            // ポリラインは線分列へ。属性は元の要素から引き継ぐ。
+            // ポリラインは区間ごとの線分・円弧へ。属性は元の要素から引き継ぐ。
             Geometry::Polyline(p) => p
                 .segments()
                 .map(|s| {
                     let mut piece = entity.clone();
-                    piece.geom = Geometry::Line(s);
+                    piece.geom = match s {
+                        Segment::Line(l) => Geometry::Line(l),
+                        // 平らすぎて中心と半径では表せない弧は、弦のほうが元の形に近い
+                        // （差はトレランスの近く。[`crate::geom::ArcSegment::to_arc`]）。
+                        Segment::Arc(a) => {
+                            a.to_arc().map_or(Geometry::Line(a.chord()), Geometry::Arc)
+                        }
+                    };
                     piece
                 })
                 .collect(),
@@ -783,5 +791,71 @@ mod tests {
         }
         assert_eq!(e.len(), 1);
         assert_eq!(e.get(target), Some(&before), "同じ ID・内容で戻る");
+    }
+
+    /// 円弧の区間は円弧に、直線の区間は線分になる。時計回りの区間も同じ形の円弧になる。
+    #[test]
+    fn explode_turns_arcs_into_arcs() {
+        use crate::geom::tolerance::eq_len;
+        use crate::geom::PolyVertex;
+
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let bent = Polyline::with_bulges(
+            vec![
+                PolyVertex::new(p(-5.0, 0.0), 1.0),
+                PolyVertex::new(p(5.0, 0.0), 0.0),
+                PolyVertex::new(p(5.0, 10.0), -1.0),
+                // ほとんど直線（弧の高さ 0.01 µ）。中心と半径では表せないので線分にする。
+                PolyVertex::new(p(5.0, 20.0), 1.0 / 5.0e8),
+            ],
+            true,
+        );
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let mut entity = Entity::new(Geometry::Polyline(bent.clone()), LayerId::ZERO);
+        entity.color = crate::layer::ColorSpec::Aci(crate::layer::AciColor(3));
+        let id = {
+            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+            ctx.add_entity(entity.clone())
+        };
+        let mut cmd = ExplodeEntities::new("EXPLODE", vec![id]);
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        cmd.execute(&mut ctx).unwrap();
+
+        let pieces: Vec<Entity> = cmd
+            .created()
+            .iter()
+            .map(|id| ctx.entities().get(*id).unwrap().clone())
+            .collect();
+        assert_eq!(pieces.len(), 4);
+        assert!(
+            pieces.iter().all(|p| p.color == entity.color),
+            "色は引き継ぐ"
+        );
+        let Geometry::Arc(first) = pieces[0].geom else {
+            panic!("円弧のはず: {:?}", pieces[0].geom)
+        };
+        assert!(first.center.eq_tol(p(0.0, 0.0)) && eq_len(first.radius, 5.0));
+        assert!(first.start_point().eq_tol(p(-5.0, 0.0)));
+        assert!(first.end_point().eq_tol(p(5.0, 0.0)));
+        assert!(first.mid_point().eq_tol(p(0.0, -5.0)));
+        assert_eq!(
+            pieces[1].geom,
+            Geometry::Line(Line::new(p(5.0, 0.0), p(5.0, 10.0)))
+        );
+        // 時計回りの区間は、反時計回りの円弧（両端が入れ替わる）で同じ側へふくらむ。
+        let Geometry::Arc(second) = pieces[2].geom else {
+            panic!("円弧のはず: {:?}", pieces[2].geom)
+        };
+        assert!(second.start_point().eq_tol(p(5.0, 20.0)));
+        assert!(second.end_point().eq_tol(p(5.0, 10.0)));
+        assert!(second.mid_point().eq_tol(p(0.0, 15.0)));
+        assert_eq!(
+            pieces[3].geom,
+            Geometry::Line(Line::new(p(5.0, 20.0), p(-5.0, 0.0)))
+        );
+
+        cmd.undo(&mut ctx).unwrap();
+        assert_eq!(ctx.entities().get(id), Some(&entity), "Undo で元のとおり");
+        assert_eq!(ctx.entities().len(), 1);
     }
 }

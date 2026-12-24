@@ -280,7 +280,7 @@ fn le_angle(a: f64, b: f64) -> bool {
 ///
 /// 描画のたびに図形 1 つずつ呼ばれる。1 ずつ増やすと分割数と同じ回数の `cos` が要り、
 /// 円が 1 万個ある図面ではこれだけで描画の時間が目に見えて増える。
-fn tessellation_segment_count(radius: f64, sweep: f64, max_sagitta: f64) -> u32 {
+pub(super) fn tessellation_segment_count(radius: f64, sweep: f64, max_sagitta: f64) -> u32 {
     let is_fine_enough = |n: u32| {
         let seg_angle = sweep / f64::from(n);
         let sagitta = radius * (1.0 - (seg_angle * 0.5).cos());
