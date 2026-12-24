@@ -526,6 +526,9 @@ fn discarding_asks_again_and_cannot_happen_by_accident() {
             }
             assert_eq!(pc.drawings(), ["100-7-1"], "続けて押しても捨てない");
             assert!(shows(&h, said), "確かめている");
+            let right = h.get_by_label("捨てる").rect().right();
+            let left = h.get_by_label(TITLE).rect().left();
+            assert!(right - left <= 560.0, "文が長くても、窓は広がらない");
             // Esc は、確かめている間は取り消すだけ。
             press(&mut h, egui::Key::Escape);
             assert!(shows(&h, TITLE), "窓は閉じない");
