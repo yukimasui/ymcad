@@ -1469,6 +1469,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 mod edit_history_tests;
 
 #[cfg(test)]
+mod edit_walk_tests;
+
+#[cfg(test)]
 mod grip_tests;
 
 #[cfg(test)]
