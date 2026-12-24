@@ -11,6 +11,9 @@ Cargo.lock.bak
 # 動作確認用のサンプル（R12 の書き出し例）
 !docs/sample.dxf
 
+# Python のキャッシュ（tools/ のスクリプト）
+__pycache__/
+
 # エディタ / OS
 .vscode/
 .idea/

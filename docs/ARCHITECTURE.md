@@ -48,6 +48,8 @@ src/
 │   ├── stack.rs      UndoStack
 │   ├── basic.rs      AddEntities, DeleteEntities
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
+├── text/
+│   └── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 └── document.rs       Document
 ```
 

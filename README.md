@@ -223,7 +223,8 @@ crates/
 ├── cad-core/   ジオメトリ・エンティティ・コマンド・ファイル入出力（UI 非依存・依存パッケージ 0）
 ├── cad-app/    egui アプリケーション（入力処理・描画。リボンのアイコン SVG は assets/icons/）
 └── cad-mcp/    MCP サーバー ymcad-mcp（LLM が図面ファイルを開いて調べ、保存する。docs/MCP.md）
-tools/          書き出したファイルや MCP サーバーを Rust とは別実装で検証する Python スクリプト
+tools/          書き出したファイルや MCP サーバーを Rust とは別実装で検証する Python スクリプト、
+                内蔵の線フォントを作るスクリプト（strokefont/）
 docs/           マニュアル・アーキテクチャ・ADR・進捗
 ```
 
@@ -241,4 +242,5 @@ cargo build --workspace --release
 
 ## ライセンス
 
-MIT
+MIT。内蔵の線フォント（`crates/cad-core/assets/strokefont/`）だけは、元にした Noto Sans CJK と同じ
+SIL Open Font License 1.1 です。
