@@ -141,7 +141,8 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
                 .to_owned(),
         );
     }
-    // 読み込みで近似・欠落したもの（ブロックの展開、読まなかった種類など。ADR-0050）。
+    // 読み込みで近似・欠落したもの（ブロックの展開、読まなかった種類など。ADR-0050）と、
+    // 壊れた .ymc を直して開いたこと（ADR-0067）。
     warnings.extend(read_warnings);
     let discarded = s.doc.is_dirty();
     s.replace_document(
@@ -194,7 +195,7 @@ fn read_document(
     }
 
     let loaded = match format {
-        Format::Native => native::read::read_from_bytes(&bytes).map(|d| (d, Vec::new())),
+        Format::Native => native::read::read_with_warnings(&bytes),
         Format::Dxf => {
             let text = String::from_utf8(bytes)
                 .map_err(|_| format!("{} は UTF-8 のテキストではありません", path.display()))?;
@@ -440,6 +441,27 @@ mod tests {
             "{warnings:?}"
         );
         assert!(warnings.iter().any(|w| w.contains("展開")), "{warnings:?}");
+    }
+
+    /// 自分自身を含む定義の入ったファイル（前の版が書いたもの）も、直して開き、直したことを伝える
+    /// （ADR-0067）。開いたものは、そのまま保存できる。
+    #[test]
+    fn open_repairs_a_component_inside_itself_and_says_so() {
+        const BROKEN: &[u8] =
+            include_bytes!("../../../cad-core/tests/fixtures/component_inside_itself_v3.ymc");
+        let dir = TempDir::new("file-open-repair");
+        std::fs::write(dir.path().join("a.ymc"), BROKEN).unwrap();
+        let mut s = server(&dir);
+
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["component_count"], 2);
+        let warnings = r["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].as_str().unwrap().contains("枠"), "{warnings:?}");
+
+        ok(&mut s, "save_drawing", json!({}));
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["warnings"], json!([]), "保存し直したファイルは直っている");
     }
 
     #[test]

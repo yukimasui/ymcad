@@ -25,6 +25,8 @@ use super::{
 };
 
 /// 図面をネイティブ形式のバイト列にする。
+///
+/// 開けるファイルになるかは確かめない。ファイルに残すなら [`write_to_file`] を使う。
 #[must_use]
 pub fn write_to_bytes(doc: &Document) -> Vec<u8> {
     let mut w = Writer::new();
@@ -318,8 +320,10 @@ fn write_entity(w: &mut Writer, entity: &Entity, idx: &Indices<'_>) {
 ///
 /// # Errors
 ///
+/// 書いても開けないファイルになる図面の場合 [`crate::CadError::Unsavable`]（書く前に断る）。
 /// ファイルの書き込みに失敗した場合 [`crate::CadError::Io`]。
 pub fn write_to_file(doc: &Document, path: &Path) -> Result<()> {
+    crate::integrity::check_document(doc)?;
     crate::atomic_write::write_atomic(path, &write_to_bytes(doc))
 }
 

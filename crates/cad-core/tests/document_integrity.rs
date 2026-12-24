@@ -4,22 +4,26 @@
 //! - 名前の重なったレイヤ・グループ（取り消すと、先にあったほうが消える）
 //! - 存在しないレイヤに付いた図形（描かれず、選べない）
 //!
+//! 後半は最後の砦と後始末: 成り立たない図面は保存を断り、前の版が書いた壊れたファイルは直して開くこと。
+//!
 //! アプリや MCP と同じ入口（`Document::apply` / `undo`、`native` の読み書き）だけで確かめる。
 //! 操作の並びを変えた確認は `redo_keeps_ids.rs`（乱数）。
 
+use std::path::{Path, PathBuf};
+
 use cad_core::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteLayer, EnterDefinitionEdit,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteLayer, EditCtx, EnterDefinitionEdit,
     ExitDefinitionEdit, InsertInstance, MoveEntities, MoveEntitiesToLayer, ScaleEntities,
     SetBinding, SetDefinitionContents, SetDefinitionParams,
 };
 use cad_core::component::{Binding, Instance, ParamDecl, Slot};
-use cad_core::expr::{parse, Expr, ParamType};
-use cad_core::geom::{Line, Point2, Vec2};
-use cad_core::native::read::read_from_bytes;
+use cad_core::expr::{parse, Expr, ParamType, UnOp};
+use cad_core::geom::{Circle, Line, Point2, Vec2, Xline};
+use cad_core::native::read::{read_from_bytes, read_with_warnings};
 use cad_core::native::write::write_to_bytes;
 use cad_core::{
-    AciColor, CadError, Command, Definition, DefinitionId, Document, Entity, EntityId, Geometry,
-    Group, Layer, LayerId, Placement,
+    dxf, native, AciColor, CadError, Command, Definition, DefinitionId, Document, Entity, EntityId,
+    Geometry, Group, Layer, LayerId, Placement,
 };
 
 fn line_on(layer: LayerId) -> Entity {
@@ -372,4 +376,278 @@ fn undoing_a_change_that_named_an_entity_twice_restores_it() {
         doc.undo().unwrap();
         assert_eq!(contents(&doc), before, "{name}");
     }
+}
+
+// ---- 最後の砦: 成り立たない図面は保存を断る ---------------------------------------
+
+/// 取り消しのための口（確かめずに戻す）を使って、コマンドでは作れない図面を作る。
+struct Force(Box<dyn Fn(&mut EditCtx<'_>)>);
+
+impl std::fmt::Debug for Force {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Force")
+    }
+}
+
+impl Command for Force {
+    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> cad_core::Result<()> {
+        (self.0)(ctx);
+        Ok(())
+    }
+
+    fn undo(&mut self, _: &mut EditCtx<'_>) -> cad_core::Result<()> {
+        unreachable!("この下ごしらえは取り消さない")
+    }
+
+    fn name(&self) -> &'static str {
+        "TEST"
+    }
+}
+
+fn force(doc: &mut Document, change: impl Fn(&mut EditCtx<'_>) + 'static) {
+    doc.apply(Box::new(Force(Box::new(change)))).unwrap();
+}
+
+/// 定義を、確かめずに書き換える。
+fn force_definition(
+    doc: &mut Document,
+    def: DefinitionId,
+    change: impl Fn(&mut Definition) + 'static,
+) {
+    force(doc, move |ctx| {
+        let mut d = ctx.remove_definition(def).unwrap();
+        change(&mut d);
+        ctx.restore_definition(def, d).unwrap();
+    });
+}
+
+/// 図形 1 つを、確かめずに足す。
+fn force_entity(doc: &mut Document, entity: Entity) {
+    doc.apply(Box::new(AddEntities::one("LINE", line_on(LayerId::ZERO))))
+        .unwrap();
+    let id = doc.entities().ids().last().unwrap();
+    force(doc, move |ctx| {
+        *ctx.entity_mut(id).unwrap() = entity.clone()
+    });
+}
+
+/// `levels` 段の式。
+fn nested(levels: usize) -> Expr {
+    (1..levels).fold(Expr::number(1.0), |e, _| {
+        Expr::Unary(UnOp::Neg, Box::new(e))
+    })
+}
+
+/// 使い終わったら消える、テスト専用のディレクトリ。
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let name = format!("ymcad_integrity_{name}_{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn files(&self) -> usize {
+        std::fs::read_dir(&self.0).unwrap().count()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 図面を確かめずに壊す方法。`(何をするか, そのままでは開けないか, 壊し方)`。
+type Damage = (&'static str, bool, fn(&mut Document, DefinitionId));
+
+/// どれも、直した後のコマンドでは作れない（最後の 4 つは壊れていない境目）。
+const DAMAGES: &[Damage] = &[
+    ("自分を含む定義", true, |doc, def| {
+        force_definition(doc, def, move |d| d.entities.push(instance_of(def)));
+    }),
+    ("たがいに含む定義", true, |doc, def| {
+        let outer = define(doc, "扉", vec![instance_of(def)]);
+        force_definition(doc, def, move |d| d.entities.push(instance_of(outer)));
+    }),
+    ("倍率が 0 の配置", true, |doc, def| {
+        let mut at = Placement::at(Point2::ORIGIN);
+        at.scale = 0.0;
+        let geom = Geometry::Instance(Instance::new(def, at));
+        force_entity(doc, Entity::new(geom, LayerId::ZERO));
+    }),
+    (
+        "単位ベクトルでない作図線の方向",
+        true,
+        |doc, _| {
+            let mut x = Xline::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            x.direction = Vec2::new(2.0, 0.0);
+            force_entity(doc, Entity::new(Geometry::Xline(x), LayerId::ZERO));
+        },
+    ),
+    ("65 段の束縛の式", true, |doc, def| {
+        force_definition(doc, def, |d| {
+            d.bindings.push(Binding::new(0, Slot::LineBx, nested(65)));
+        });
+    }),
+    ("指す先の無い束縛", true, |doc, def| {
+        force_definition(doc, def, |d| {
+            d.bindings.push(Binding::new(9, Slot::LineBx, nested(1)));
+        });
+    }),
+    ("名前の無い定義", true, |doc, def| {
+        force_definition(doc, def, |d| d.name = String::new());
+    }),
+    ("64 段の束縛の式", false, |doc, def| {
+        force_definition(doc, def, |d| {
+            d.bindings.push(Binding::new(0, Slot::LineBx, nested(64)));
+        });
+    }),
+    ("長さ 0 の線分", false, |doc, _| {
+        let dot = Geometry::Line(Line::new(Point2::ORIGIN, Point2::ORIGIN));
+        force_entity(doc, Entity::new(dot, LayerId::ZERO));
+    }),
+    ("半径 0 の円", false, |doc, _| {
+        let dot = Geometry::Circle(Circle::new(Point2::ORIGIN, 0.0));
+        force_entity(doc, Entity::new(dot, LayerId::ZERO));
+    }),
+    // 書き手がレイヤ 0 として書くので開ける。止めると、見えず選べない図形のせいで何も保存できない。
+    ("無いレイヤの図形", false, |doc, _| {
+        let mut other = Document::new();
+        other
+            .apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+            .unwrap();
+        force_entity(doc, line_on(other.layers().by_name("壁").unwrap()));
+    }),
+];
+
+/// 開けないファイルになる図面だけを、書く前に断ること。
+///
+/// 検査が読み手とずれると、開けないファイルを書くか、開ける図面を保存できなくなる。
+#[test]
+fn saving_is_refused_exactly_when_the_file_would_not_open() {
+    let dir = Dir::new("damages");
+    for (index, (what, breaks, damage)) in DAMAGES.iter().enumerate() {
+        let mut doc = Document::new();
+        let frame = define(&mut doc, "枠", vec![line_on(LayerId::ZERO)]);
+        damage(&mut doc, frame);
+
+        // 何も直さずに開けるか。
+        let opens = read_with_warnings(&write_to_bytes(&doc)).is_ok_and(|(_, w)| w.is_empty());
+        assert_eq!(opens, !breaks, "{what}: テストの前提");
+
+        let path = dir.0.join(format!("{index}.ymc"));
+        let saved = native::write::write_to_file(&doc, &path);
+        assert_eq!(saved.is_ok(), opens, "{what}: {saved:?}");
+        assert_eq!(path.exists(), opens, "{what}");
+        assert_eq!(
+            dxf::write::write_to_file(&doc, &dir.0.join(format!("{index}.dxf"))).is_ok(),
+            opens,
+            "{what}"
+        );
+    }
+}
+
+/// 保存を断ったとき、前に保存したファイルが残り、どのコンポーネントのせいかが分かること。
+#[test]
+fn a_refused_save_keeps_the_previous_file_and_names_the_component() {
+    let dir = Dir::new("keep");
+    let mut doc = Document::new();
+    let frame = define(&mut doc, "枠", vec![line_on(LayerId::ZERO)]);
+    let ymc = dir.0.join("図面.ymc");
+    let r12 = dir.0.join("図面.dxf");
+    native::write::write_to_file(&doc, &ymc).unwrap();
+    dxf::write::write_to_file(&doc, &r12).unwrap();
+    let read = |path: &Path| std::fs::read(path).unwrap();
+    let before = (read(&ymc), read(&r12));
+
+    force_definition(&mut doc, frame, move |d| {
+        d.entities.push(instance_of(frame))
+    });
+    for refused in [
+        native::write::write_to_file(&doc, &ymc).unwrap_err(),
+        dxf::write::write_to_file(&doc, &r12).unwrap_err(),
+    ] {
+        assert!(matches!(refused, CadError::Unsavable(_)), "{refused:?}");
+        assert!(refused.to_string().contains("「枠」"), "{refused}");
+    }
+    assert_eq!((read(&ymc), read(&r12)), before);
+    assert_eq!(dir.files(), 2, "書きかけのファイルが残らないこと");
+}
+
+// ---- 後始末: 前の版が書いた壊れたファイルを直して開く -------------------------------
+
+/// 直す前の版（39d28f4）の `cad-core` で、画面と同じ手順（EDITCOMP → INSERT → ENDCOMP → 保存）で作ったファイル。
+/// 「枠」（線分と円）の中に「枠」と「扉」（枠を含む）を置いてある。その版では
+/// 「コンポーネントの入れ子が循環します」と出て開けなかった。
+const BROKEN_BY_AN_OLDER_VERSION: &[u8] = include_bytes!("fixtures/component_inside_itself_v3.ymc");
+
+/// 実際に前の版で壊れたファイルが、輪になる配置だけを除いて開けること。
+#[test]
+fn a_file_broken_by_an_older_version_opens() {
+    let (doc, warnings) = read_with_warnings(BROKEN_BY_AN_OLDER_VERSION).expect("開けること");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("「枠」"), "{warnings:?}");
+    assert!(warnings[0].contains("2 件"), "{warnings:?}");
+
+    let kinds = |entities: &[Entity]| {
+        let kind = |e: &Entity| match &e.geom {
+            Geometry::Line(_) => "線分".to_owned(),
+            Geometry::Circle(_) => "円".to_owned(),
+            Geometry::Instance(i) => doc.definitions().get(i.definition).unwrap().name.clone(),
+            other => panic!("このファイルには無いはず: {other:?}"),
+        };
+        entities.iter().map(kind).collect::<Vec<_>>()
+    };
+    let inside = |name: &str| {
+        let def = doc.definitions().by_name(name).unwrap();
+        kinds(&doc.definitions().get(def).unwrap().entities)
+    };
+    assert_eq!(inside("枠"), ["線分", "円"]);
+    assert_eq!(inside("扉"), ["枠"]);
+    let drawn: Vec<Entity> = doc.entities().iter().map(|(_, e)| e.clone()).collect();
+    assert_eq!(kinds(&drawn), ["線分", "枠", "扉", "枠"]);
+}
+
+/// 自分を含む定義のファイルは、その配置だけを外して開き、警告を 1 行返すこと。
+///
+/// 残る図形・束縛・図面の配置は 1 つも変わらず、保存し直したものは警告なしで開ける。
+#[test]
+fn a_file_with_a_component_inside_itself_opens_without_that_instance() {
+    let circle = Geometry::Circle(Circle::new(Point2::ORIGIN, 3.0));
+    let circle = Entity::new(circle, LayerId::ZERO);
+    let mut doc = Document::new();
+    let frame = define(&mut doc, "枠", vec![line_on(LayerId::ZERO), circle]);
+    let door = define(&mut doc, "扉", vec![instance_of(frame)]);
+    for (index, slot) in [(0, Slot::LineBx), (1, Slot::CircleR)] {
+        let expr = Expr::number(if index == 0 { 20.0 } else { 5.0 });
+        let bind = SetBinding::new("BIND", frame, Binding::new(index, slot, expr));
+        doc.apply(Box::new(bind)).unwrap();
+    }
+    insert(&mut doc, frame);
+    insert(&mut doc, door);
+    let sound = contents(&doc);
+
+    // 線分と円の間に、自分の配置を（束縛つきで）差し込む。円の番号は 1 つずれる。
+    force_definition(&mut doc, frame, move |d| {
+        d.entities.insert(1, instance_of(frame));
+        d.bindings[1].entity = 2;
+        d.bindings
+            .push(Binding::new(1, Slot::InstanceX, Expr::number(1.0)));
+    });
+
+    let (opened, warnings) = read_with_warnings(&write_to_bytes(&doc)).expect("開けること");
+    assert_eq!(contents(&opened), sound);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("「枠」"), "{warnings:?}");
+    assert!(warnings[0].contains("1 件"), "{warnings:?}");
+
+    let dir = Dir::new("resave");
+    let path = dir.0.join("直した.ymc");
+    native::write::write_to_file(&opened, &path).unwrap();
+    let (again, warnings) = native::read::read_file_with_warnings(&path).unwrap();
+    assert_eq!(contents(&again), sound);
+    assert_eq!(warnings, Vec::<String>::new());
 }

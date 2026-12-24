@@ -39,6 +39,11 @@ pub enum CadError {
         components: Vec<String>,
     },
 
+    /// 書き出すと、あとで開けないファイルになる図面。中身は原因の説明。
+    ///
+    /// 書く前に確かめて断るので、前に保存したファイルは変わらない。
+    Unsavable(String),
+
     /// 復元しようとしたスロットが既に埋まっている。
     ///
     /// Undo / Redo で元の ID のまま戻せなかったことを意味し、
@@ -95,6 +100,10 @@ impl fmt::Display for CadError {
                 f,
                 "レイヤ「{layer}」はコンポーネント{}の中身が使っているので削除できません",
                 quoted_names(components)
+            ),
+            Self::Unsavable(why) => write!(
+                f,
+                "このまま書くと開けないファイルになるので、書き込みをやめました（書き込み先はそのままです）。原因: {why}"
             ),
             Self::SlotOccupied => write!(f, "復元先のスロットが既に使用されています"),
             Self::DegenerateGeometry(what) => {

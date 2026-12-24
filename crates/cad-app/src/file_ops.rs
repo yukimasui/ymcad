@@ -570,12 +570,13 @@ impl FileOps {
 
     /// 選ばれたファイルを開く。形式は拡張子で決める。
     fn open_path(doc: &mut Document, path: &Path) -> FileOutcome {
-        // DXF だけが警告を返す（ymcad で表せず近似・欠落したもの。ADR-0050）。
+        // DXF の警告は、ymcad で表せず近似・欠落したもの（ADR-0050）。
+        // .ymc の警告は、前の版が壊したファイルを直して開いたとき（ADR-0067）。
         let dxf = is_dxf(path);
         let loaded = if dxf {
             dxf::read::read_from_file(path).map(|r| (r.document, r.warnings))
         } else {
-            native::read::read_from_file(path).map(|d| (d, Vec::new()))
+            native::read::read_file_with_warnings(path)
         };
 
         match loaded {
