@@ -1,5 +1,9 @@
 //! エンティティとレイヤを変更できる唯一のハンドル。
 
+mod created;
+
+pub(crate) use created::Created;
+
 use crate::component::{Binding, Definition, DefinitionId, DefinitionTable, ParamDecl};
 use crate::entity::{Entity, EntityId, EntityStore};
 use crate::error::{CadError, Result};

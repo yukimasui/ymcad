@@ -19,6 +19,7 @@ pub use component_ops::{
     DefineComponent, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit, InsertInstance,
     SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
 };
+pub(crate) use edit_ctx::Created;
 pub use edit_ctx::EditCtx;
 pub use edit_geometry::{CornerEntities, CornerKind, ExtendEntity, TrimEntity};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
@@ -44,6 +45,13 @@ use crate::error::Result;
 /// - `execute` は全部成功するか、何も変えずに失敗するかのどちらかであること
 ///   （途中まで適用して `Err` を返さない）。失敗したコマンドは履歴に積まれない。
 /// - `execute` → `undo` → `execute` を繰り返しても同じ結果になること。
+/// - **やり直し（`undo` の後の `execute`）では、初回と同じ ID で作ること。**
+///   図形・レイヤ・グループ・コンポーネント定義のどれも。後のコマンドは作られた物を ID で指して
+///   持っているので、ID が変わると後のコマンドのやり直しが失敗し、失敗したコマンドは履歴から消えて
+///   二度と戻せない（Issue #92、ADR-0051）。
+///   - 図面に物を作るコマンドは、`Created`（`command/edit_ctx/created.rs`）を通して作る
+///   - 別のコマンドを中に持って作らせるコマンドは、**`undo` でも中のコマンドを捨てない**。
+///     `execute` のたびに作り直すと、中のコマンドが覚えている初回の ID を失う
 pub trait Command: std::fmt::Debug {
     /// 操作を適用する。
     ///
