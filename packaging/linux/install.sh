@@ -175,21 +175,24 @@ dxf_block() {
 }
 
 # MimeType に並べただけでも、自分で選んでいない人の既定が ymcad に変わることがある。
-# 入れる前のアプリを、入れる先の mimeapps.list に既定として足しておく。利用者が自分で選んだもの
-# （~/.config/mimeapps.list）はいつでもこれより優先されるので、そちらには触れない。
+# 入れる前のアプリを、入れる先の mimeapps.list に既定として足しておく。利用者が「いつも使う」で
+# 選んだもの（~/.config/mimeapps.list）はこれより優先されるので、そちらには触れない。
+# 保てないとき（ほかの利用者にも効く場所・書けない場所）は失敗を返す。そのときは .dxf を名乗らない。
 keep_dxf_default() {
-    local before=$1 after
-    if ! own_home; then
-        echo ".dxf を開くアプリとしては登録していません（ほかの利用者の既定を変えないため）。"
+    local before=$1 gap=""
+    own_home || return 1
+    [[ -n $before && $before != ymcad.desktop ]] || return 0
+    [[ -z $(sed -n '/^\[Default Applications\]/,/^\[/s/^image\/vnd\.dxf=//p' -- "$dxf_list" 2>/dev/null) ]] || return 0
+    # 最後に改行が無いファイルには、改行を入れてから足す。
+    [[ -z $(tail -c 1 -- "$dxf_list" 2>/dev/null) ]] || gap=$'\n'
+    { printf '%s' "$gap"; dxf_block "$before"; } 2>/dev/null >>"$dxf_list"
+}
+
+report_dxf_default() {
+    local claimed=$1 after
+    if [[ -z $claimed ]]; then
+        echo ".dxf を開くアプリとしては登録していません（ほかのアプリの既定を変えないため）。"
         return
-    fi
-    if [[ -n $before && $before != ymcad.desktop ]] && ! grep -qs '^image/vnd\.dxf=' -- "$dxf_list"; then
-        # リンク先がまだ無いリンクは、置き換えずにそのまま先へ書く。
-        [[ -e $dxf_list || -L $dxf_list ]] || install -m 644 -- /dev/null "$dxf_list"
-        if [[ -n $(tail -c 1 -- "$dxf_list") ]]; then
-            echo >>"$dxf_list"
-        fi
-        dxf_block "$before" >>"$dxf_list"
     fi
     after=$(dxf_default)
     if [[ -z $after ]]; then
@@ -332,14 +335,17 @@ MSG
     done
 
     # アプリの一覧の PATH に ~/.local/bin が無いことがあるので、Exec は絶対パスにする。
-    local exec_line line
+    local exec_line line claim_dxf=""
+    if keep_dxf_default "$dxf_before"; then
+        claim_dxf=1
+    fi
     exec_line="Exec=$(exec_quote "$root/bin/ymcad") %f"
     # 直に書くと、置き先がリンクのときにリンク先を壊すので、作ってから置き換える。
     tmp_desktop=$(mktemp)
     while IFS= read -r line; do
         if [[ $line == Exec=* ]]; then
             line=$exec_line
-        elif [[ $line == MimeType=* ]] && ! own_home; then
+        elif [[ $line == MimeType=* && -z $claim_dxf ]]; then
             line=${line//image\/vnd.dxf;/}
         fi
         printf '%s\n' "$line"
@@ -349,7 +355,7 @@ MSG
     refresh_caches
 
     echo "ymcad を $prefix に入れました。アプリの一覧から起動できます。"
-    keep_dxf_default "$dxf_before"
+    report_dxf_default "$claim_dxf"
     case ":${PATH-}:" in
         *":$root/bin:"*) ;;
         *)
