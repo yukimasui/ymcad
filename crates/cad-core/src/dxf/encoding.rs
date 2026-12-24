@@ -1,0 +1,654 @@
+//! DXF のバイト列を文字列にする（ADR-0070）。
+//!
+//! R2007（AC1021）以降は UTF-8、それより前は `$DWGCODEPAGE` の文字コードで書く決まりだが、実物は
+//! 守っていない（古い版を名乗る UTF-8、指定の無いシフト JIS）。そこで、1 つのファイルを 1 つの
+//! 文字コードとして、次の順で決める。
+//!
+//! 1. 先頭に BOM があれば、それが示すもの（UTF-8 / UTF-16）
+//! 2. UTF-8 として読めるなら UTF-8。**版は見ない**（例外は [`is_only_kana`]）
+//! 3. `$DWGCODEPAGE` の文字コード
+//! 4. 指定が無い・知らない・合わないときは推測する。日本語らしい字があればシフト JIS、
+//!    無ければ Windows-1252。推測したことは警告に出す
+//!
+//! 読めないバイトは `U+FFFD` にバイトの番号を添えて続ける（`�8F`）。番号を残すのは、読めない字だけが
+//! 違う 2 つの名前が同じ名前になって、別のレイヤが 1 つにまとまるのを防ぐため（Issue #110）。
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+
+/// 変換表。`tools/make_codepages.py` が Python の標準のコーデックから作る（形もそこに書いてある）。
+static TABLES: &[u8] = include_bytes!("codepages.bin");
+
+/// 表のある文字コード。人に見せる名前と、`$DWGCODEPAGE` での書き方（[`page_by_name`] でそろえた形）。
+///
+/// `tools/make_codepages.py` の `PAGES` と同じ順。先頭の 4 つが 2 バイト文字を持つ。
+const PAGES: [(&str, &[&str]); 20] = [
+    ("シフト JIS（cp932）", &["932", "SJIS", "SHIFTJIS"]),
+    ("cp936（中国語・簡体字）", &["936", "GBK", "GB2312"]),
+    ("cp949（韓国語）", &["949", "KSC5601"]),
+    ("cp950（中国語・繁体字）", &["950", "BIG5"]),
+    ("Windows-1250（中央ヨーロッパ）", &["1250"]),
+    ("Windows-1251（キリル文字）", &["1251"]),
+    ("Windows-1252（西ヨーロッパ）", &["1252"]),
+    ("Windows-1253（ギリシャ語）", &["1253"]),
+    ("Windows-1254（トルコ語）", &["1254"]),
+    ("Windows-1255（ヘブライ語）", &["1255"]),
+    ("Windows-1256（アラビア語）", &["1256"]),
+    ("Windows-1257（バルト諸国）", &["1257"]),
+    ("Windows-1258（ベトナム語）", &["1258"]),
+    ("Windows-874（タイ語）", &["874"]),
+    ("cp437（DOS）", &["437"]),
+    ("cp850（DOS・西ヨーロッパ）", &["850"]),
+    ("cp852（DOS・中央ヨーロッパ）", &["852"]),
+    ("cp866（DOS・キリル文字）", &["866"]),
+    ("ISO-8859-1（西ヨーロッパ）", &["88591", "LATIN1"]),
+    ("Mac Roman", &["MACROMAN", "MACINTOSH"]),
+];
+
+/// 推測で使うページ（[`PAGES`] の添字）。
+const SHIFT_JIS: usize = 0;
+const WINDOWS_1252: usize = 6;
+
+/// 2 バイト文字を持つページの数。
+const DOUBLE_PAGES: usize = 4;
+/// 1 バイト目の表の大きさ（0x80〜0xFF）。
+const SINGLES: usize = 0x80;
+/// 2 バイト文字の表の大きさ（1 バイト目 0x81〜0xFE、2 バイト目 0x40〜0xFE）。
+const LEADS: usize = 0x7E;
+const TRAILS: usize = 0xBF;
+/// 1 バイト目の表で、2 バイト文字の 1 バイト目を表す値。0 は読めないバイト。
+const LEAD: u16 = 1;
+
+/// 壊れたバイト 1 つを、文字コードを決める証拠いくつぶんの反証とみるか。
+///
+/// 長さの上限で切られて最後の 1 文字だけ壊れた名前があるとき、ファイルの全部を別の文字コードで
+/// 読まないための比。でたらめなバイトでも半分くらいは「読めて」しまうので、1 では足りない。
+const BROKEN_WEIGHT: usize = 10;
+
+/// 半角カナがこの数だけ続けば、日本語の証拠とみなす。
+///
+/// 半角カナは Windows-1252 では `°` `±` `Ø` やアクセントつきの大文字にあたる。西欧の図面では 1 文字か、
+/// `ÇÃO` のように 2 文字までしか続かない。
+const KANA_RUN: usize = 4;
+
+/// 文字列にした結果。
+pub(super) struct Decoded<'a> {
+    pub text: Cow<'a, str>,
+    /// 読んだ文字コードの、人に見せる名前。
+    pub encoding: &'static str,
+    /// 文字が化けたかもしれないときの警告。
+    pub warnings: Vec<String>,
+}
+
+/// 文字コードを決めて、文字列にする。
+pub(super) fn decode(bytes: &[u8]) -> Decoded<'_> {
+    if let Some(body) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
+        return Decoded::new("UTF-8", decode_utf8(body), None);
+    }
+    if let Some(body) = bytes.strip_prefix(b"\xFF\xFE") {
+        return Decoded::new("UTF-16", decode_utf16(body, u16::from_le_bytes), None);
+    }
+    if let Some(body) = bytes.strip_prefix(b"\xFE\xFF") {
+        return Decoded::new("UTF-16", decode_utf16(body, u16::from_be_bytes), None);
+    }
+    let name = declared(bytes);
+    let known = name.as_deref().and_then(page_by_name);
+    if is_utf8(bytes) && !(known == Some(SHIFT_JIS) && is_only_kana(bytes)) {
+        return Decoded::new("UTF-8", decode_utf8(bytes), None);
+    }
+    if let Some(page) = known {
+        let decoded = decode_page(page, bytes);
+        // 指定を疑うのは、1 バイトの文字コードを名乗るのに読めないバイトがあり、中身が日本語らしいときだけ。
+        if decoded.1 == 0 || page < DOUBLE_PAGES || !looks_like_shift_jis(bytes) {
+            return Decoded::new(PAGES[page].0, decoded, None);
+        }
+    }
+    let why = match name {
+        None => "文字コードの指定が無い図面なので".to_owned(),
+        Some(name) => format!("図面の文字コードの指定「{name}」では読めないので"),
+    };
+    let page = if looks_like_shift_jis(bytes) {
+        SHIFT_JIS
+    } else {
+        WINDOWS_1252
+    };
+    Decoded::new(PAGES[page].0, decode_page(page, bytes), Some(why))
+}
+
+impl<'a> Decoded<'a> {
+    fn new(
+        encoding: &'static str,
+        (text, broken): (Cow<'a, str>, usize),
+        guess: Option<String>,
+    ) -> Self {
+        let mut warnings = Vec::new();
+        if let Some(why) = guess {
+            warnings.push(format!(
+                "{why}、{encoding}として読み込みました。レイヤ名などの文字が化けているかもしれません"
+            ));
+        }
+        if broken > 0 {
+            warnings.push(format!(
+                "{encoding}として読めない文字が {broken} 個あり、「{}」とバイトの番号に置き換えました",
+                char::REPLACEMENT_CHARACTER
+            ));
+        }
+        Self {
+            text,
+            encoding,
+            warnings,
+        }
+    }
+}
+
+/// `$DWGCODEPAGE` の値から [`PAGES`] の添字を引く。`ANSI_932`・`dos932`・`8859_1`・`MAC-ROMAN` の
+/// ような書き方の揺れは、英数字だけの大文字にし、頭の種類の名前を外してそろえる。
+fn page_by_name(name: &str) -> Option<usize> {
+    let key: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let key = ["ANSI", "DOS", "WINDOWS", "CP", "ISO"]
+        .iter()
+        .find_map(|kind| key.strip_prefix(kind))
+        .unwrap_or(&key);
+    PAGES.iter().position(|(_, names)| names.contains(&key))
+}
+
+/// ヘッダの `$DWGCODEPAGE` の値。無い・空なら `None`。
+fn declared(bytes: &[u8]) -> Option<String> {
+    let end = line_end(bytes);
+    let mut lines = bytes.split(|&b| b == end).map(<[u8]>::trim_ascii);
+    // ヘッダは先頭のセクションなので、最初の ENDSEC より後ろは見ない。
+    lines
+        .by_ref()
+        .take_while(|line| *line != b"ENDSEC")
+        .find(|line| *line == b"$DWGCODEPAGE")?;
+    // 次の行はグループコード（3）、その次が値。
+    let name = String::from_utf8_lossy(lines.nth(1)?);
+    let name: String = name.chars().take(32).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// 行の区切り。`\n` が 1 つも無いファイル（昔の Mac の形）だけ `\r`。
+pub(super) fn line_end(bytes: &[u8]) -> u8 {
+    if bytes.contains(&b'\n') {
+        b'\n'
+    } else {
+        b'\r'
+    }
+}
+
+/// UTF-8 とみなすか。最後の 1 文字の途中で切れているものと、ごく一部だけ壊れたものを含む。
+fn is_utf8(bytes: &[u8]) -> bool {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(e) if e.error_len().is_none() => true,
+        Err(_) => {
+            let (mut chars, mut broken) = (0, 0);
+            for chunk in bytes.utf8_chunks() {
+                chars += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+                broken += usize::from(!chunk.invalid().is_empty());
+            }
+            chars > broken * BROKEN_WEIGHT
+        }
+    }
+}
+
+/// ASCII のほかは半角カナだけで、続けて並ぶ所があるか。
+///
+/// 半角カナの名前は、たまたま UTF-8 としても正しいことがある（`ﾚｲﾔｰ` は U+06B2 と U+0530 になる）。
+/// 逆に、UTF-8 の `m²` や `Instalações` も半角カナとして読めるので、これだけでシフト JIS とは決めず、
+/// 図面がシフト JIS を名乗っているときにだけ使う。
+fn is_only_kana(bytes: &[u8]) -> bool {
+    bytes.iter().all(|b| matches!(b, 0x00..=0x7F | 0xA1..=0xDF)) && looks_like_shift_jis(bytes)
+}
+
+/// 日本語のシフト JIS らしいか。
+///
+/// シフト JIS は読めないバイトが少なく、西欧の文字もたいてい「矛盾なく」読めてしまう（`45°` は `45ｰ`、
+/// `don’t` は `don` と漢字 1 文字になる）。そこで ASCII 以外の文字が続く所ごとに、日本語にしか無い並びと、
+/// 西欧の文字らしい並び（1 文字だけ挟まる）を数えて、多いほうに決める。
+fn looks_like_shift_jis(bytes: &[u8]) -> bool {
+    let (mut japanese, mut western) = (0, 0);
+    let mut rest = bytes;
+    while let Some(start) = rest.iter().position(|b| !b.is_ascii()) {
+        rest = &rest[start..];
+        // かな・全角の記号・よく使う漢字（1 バイト目が 0x81〜0x9F）の数と、半角カナの数。
+        let (mut chars, mut common, mut kana) = (0, 0, 0);
+        let mut last = 0;
+        while let Some(&lead) = rest.first().filter(|b| !b.is_ascii()) {
+            let (c, used) = next_char(SHIFT_JIS, rest);
+            chars += 1;
+            match c {
+                // 外字の領域は、どんなバイトの並びでも「読めて」しまうので、壊れているのと同じに扱う。
+                None | Some('\u{80}'..='\u{9F}' | '\u{E000}'..='\u{F8FF}') => {
+                    western += BROKEN_WEIGHT;
+                }
+                Some('ｦ'..='ﾟ') => kana += 1,
+                Some(_) if used == 2 && lead <= 0x9F => common += 1,
+                Some(_) => {}
+            }
+            last = rest[used - 1];
+            rest = &rest[used..];
+        }
+        if chars > 1 || !last.is_ascii() {
+            japanese += common;
+        }
+        if kana >= KANA_RUN {
+            japanese += kana;
+        }
+        if chars == 1 && common == 0 {
+            western += 1;
+        }
+    }
+    japanese > western
+}
+
+/// 読めないバイトの代わりを書く。
+fn push_broken(out: &mut String, bytes: &[u8]) {
+    out.push(char::REPLACEMENT_CHARACTER);
+    for b in bytes {
+        let _ = write!(out, "{b:02X}");
+    }
+}
+
+fn decode_utf8(bytes: &[u8]) -> (Cow<'_, str>, usize) {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return (Cow::Borrowed(text), 0);
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut broken = 0;
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            push_broken(&mut out, chunk.invalid());
+            broken += 1;
+        }
+    }
+    (Cow::Owned(out), broken)
+}
+
+fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> (Cow<'_, str>, usize) {
+    let units = bytes.chunks_exact(2).map(|b| unit([b[0], b[1]]));
+    let mut out = String::with_capacity(bytes.len());
+    let mut broken = 0;
+    for c in char::decode_utf16(units) {
+        match c {
+            Ok(c) => out.push(c),
+            Err(e) => {
+                push_broken(&mut out, &e.unpaired_surrogate().to_be_bytes());
+                broken += 1;
+            }
+        }
+    }
+    (Cow::Owned(out), broken)
+}
+
+fn decode_page(page: usize, bytes: &[u8]) -> (Cow<'_, str>, usize) {
+    let mut out = String::with_capacity(bytes.len());
+    let mut broken = 0;
+    let mut rest = bytes;
+    while let Some(&first) = rest.first() {
+        if first.is_ascii() {
+            out.push(char::from(first));
+            rest = &rest[1..];
+            continue;
+        }
+        let (c, used) = next_char(page, rest);
+        match c {
+            Some(c) => out.push(c),
+            None => {
+                push_broken(&mut out, &rest[..used]);
+                broken += 1;
+            }
+        }
+        rest = &rest[used..];
+    }
+    (Cow::Owned(out), broken)
+}
+
+/// 0x80 以上で始まる 1 文字を表から引く。文字（読めなければ `None`）と、使うバイト数を返す。
+fn next_char(page: usize, bytes: &[u8]) -> (Option<char>, usize) {
+    let unit = |index: usize| u16::from_le_bytes([TABLES[2 * index], TABLES[2 * index + 1]]);
+    let char_at = |unit: u16| char::from_u32(u32::from(unit)).filter(|_| unit != 0);
+    let lead = usize::from(bytes[0]);
+    let single = unit(page * SINGLES + lead - 0x80);
+    if single != LEAD {
+        return (char_at(single), 1);
+    }
+    let Some(&trail @ 0x40..=0xFE) = bytes.get(1) else {
+        return (None, 1);
+    };
+    let cell = (lead - 0x81) * TRAILS + usize::from(trail) - 0x40;
+    match char_at(unit(PAGES.len() * SINGLES + page * LEADS * TRAILS + cell)) {
+        // 壊れたのは 1 バイト目だけとみて、続く ASCII の文字は残す。
+        None if trail.is_ascii() => (None, 1),
+        c => (c, 2),
+    }
+}
+
+/// 名前の中の `\U+XXXX`（Unicode の番号）と `\M+nXXXX`（n 番の文字コードの 2 バイト文字）を、
+/// その文字に直す。
+///
+/// ファイルの文字コードに無い字は、こう書くことになっている。形の違うもの・文字にならないもの・
+/// 制御文字になるものは、そのまま残す。`%%d` などは文字の図形だけの記号で、名前では解釈しない。
+pub(super) fn unescape(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (c, used) = escaped_char(rest)
+            .filter(|(c, _)| !c.is_control())
+            .unwrap_or(('\\', 1));
+        out.push(c);
+        rest = &rest[used..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 先頭の `\U+XXXX` / `\M+nXXXX` が表す文字と、その長さ。
+fn escaped_char(text: &str) -> Option<(char, usize)> {
+    let hex = |at: usize| {
+        let digits = text.get(at..at + 4)?;
+        let all_hex = digits.bytes().all(|b| b.is_ascii_hexdigit());
+        u16::from_str_radix(digits, 16).ok().filter(|_| all_hex)
+    };
+    if text.starts_with("\\U+") {
+        let unit = hex(3)?;
+        if let Some(c) = char::from_u32(u32::from(unit)) {
+            return Some((c, 7));
+        }
+        // BMP の外の文字は、2 つ続けて書く（サロゲートペア）。
+        let low = hex(10).filter(|_| text[7..].starts_with("\\U+"))?;
+        let c = char::decode_utf16([unit, low]).next()?.ok()?;
+        return Some((c, 14));
+    }
+    let page = match text.strip_prefix("\\M+")?.bytes().next()? {
+        b'1' => 0,
+        b'2' => 3,
+        b'3' => 2,
+        b'5' => 1,
+        _ => return None,
+    };
+    let code = hex(4).filter(|code| *code >= 0x8000)?;
+    match next_char(page, &code.to_be_bytes()) {
+        (Some(c), 2) => Some((c, 8)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `$DWGCODEPAGE` に `declared` を書いた、レイヤ名 `name` のテキスト。
+    fn dxf(declared: Option<&str>, name: &[u8]) -> Vec<u8> {
+        let mut out = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n".to_vec();
+        if let Some(d) = declared {
+            out.extend(format!("  9\r\n$DWGCODEPAGE\r\n  3\r\n{d}\r\n").bytes());
+        }
+        out.extend(b"  0\r\nENDSEC\r\n  8\r\n");
+        out.extend(name);
+        out.extend(b"\r\n");
+        out
+    }
+
+    /// 最後の行（レイヤ名）と、文字コードの名前と、警告。
+    fn read(bytes: &[u8]) -> (String, &'static str, Vec<String>) {
+        let d = decode(bytes);
+        let last = d.text.lines().last().unwrap().to_owned();
+        (last, d.encoding, d.warnings)
+    }
+
+    /// 表の全部の符号位置が、Python のコーデックと同じ文字になる。
+    ///
+    /// 要約値は `tools/make_codepages.py` が表ではなくコーデックから求めたもの。名前から引くので、
+    /// `PAGES` の並びが表とずれても落ちる。
+    #[test]
+    fn every_code_point_matches_the_python_codec() {
+        let expected: [(&str, u64); 20] = [
+            ("ANSI_932", 0xa049_accd_9658_9cc5),
+            ("ANSI_936", 0x4964_6c2e_25d1_291d),
+            ("ANSI_949", 0xe1f8_d97e_cd01_43da),
+            ("ANSI_950", 0xd426_cf71_23fa_822a),
+            ("ANSI_1250", 0x599b_a0e7_cad1_6366),
+            ("ANSI_1251", 0x731f_8f3c_b22e_4b47),
+            ("ANSI_1252", 0xc7d2_82e1_952e_70aa),
+            ("ANSI_1253", 0x0f67_f51c_96ac_7e68),
+            ("ANSI_1254", 0x127b_a4d8_b9e3_79d4),
+            ("ANSI_1255", 0x9e27_6e1f_1ece_d257),
+            ("ANSI_1256", 0x4671_1c5e_8a2a_8f88),
+            ("ANSI_1257", 0xae60_6605_a49f_7b20),
+            ("ANSI_1258", 0xf575_fece_05a9_623c),
+            ("ANSI_874", 0xa9d6_0fb0_8311_536c),
+            ("DOS437", 0xd7d3_975a_4e31_0f51),
+            ("DOS850", 0x2982_d8db_b3a6_dc5d),
+            ("DOS852", 0x995a_e91d_989c_288a),
+            ("DOS866", 0x68e3_0d59_366d_3725),
+            ("ISO8859-1", 0x841d_9f1f_592b_6a25),
+            ("MAC-ROMAN", 0x3b42_1ad1_87a4_a9c5),
+        ];
+        assert_eq!(
+            TABLES.len(),
+            2 * (PAGES.len() * SINGLES + DOUBLE_PAGES * LEADS * TRAILS)
+        );
+        for (name, want) in expected {
+            let page = page_by_name(name).unwrap_or_else(|| panic!("{name} の表が無い"));
+            // ちょうど `bytes` 全部で 1 文字になるときの符号位置（ならなければ 0）。
+            let whole = |bytes: &[u8]| match next_char(page, bytes) {
+                (Some(c), used) if used == bytes.len() => u32::from(c),
+                _ => 0,
+            };
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            let mut add = |unit: u32| {
+                for b in u16::try_from(unit).unwrap().to_le_bytes() {
+                    hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+            };
+            for first in 0x80..=0xFF {
+                add(whole(&[first]));
+                if page < DOUBLE_PAGES {
+                    (0..=0xFF).for_each(|second| add(whole(&[first, second])));
+                }
+            }
+            assert_eq!(hash, want, "{name}");
+        }
+    }
+
+    /// 間違えやすい字の見本。2 バイト目が `\` の字・波線とハイフン・半角カナ・機種依存文字。
+    #[test]
+    fn tricky_shift_jis_characters() {
+        let bytes = b"\x95\x5C\x83\x5C\x8F\x5C\x94\x5C \x81\x60\x81\x7C\x81\x5C \xDA\xB2\xD4 \x87\x40\x87\x8A\xFB\xFC";
+        let (name, encoding, warnings) = read(&dxf(Some("ANSI_932"), bytes));
+        assert_eq!(name, "表ソ十能 ～－― ﾚｲﾔ ①㈱髙");
+        assert_eq!(encoding, "シフト JIS（cp932）");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn bom_decides_the_encoding() {
+        let text = String::from_utf8(dxf(Some("ANSI_1252"), "壁𠮷".as_bytes())).unwrap();
+        let utf16 = |to: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(to).collect::<Vec<_>>();
+        for (bom, body, encoding) in [
+            (&b"\xEF\xBB\xBF"[..], text.clone().into_bytes(), "UTF-8"),
+            (b"\xFF\xFE", utf16(u16::to_le_bytes), "UTF-16"),
+            (b"\xFE\xFF", utf16(u16::to_be_bytes), "UTF-16"),
+        ] {
+            let d = decode(&[bom, &body].concat()).text.into_owned();
+            assert_eq!(d, text, "{encoding}");
+            assert_eq!(decode(&[bom, &body].concat()).encoding, encoding);
+        }
+    }
+
+    /// UTF-8 として読めれば、古い版の指定があっても UTF-8。
+    #[test]
+    fn valid_utf8_wins_over_the_declared_code_page() {
+        let (name, encoding, warnings) = read(&dxf(Some("ANSI_932"), "壁・ソ".as_bytes()));
+        assert_eq!((name.as_str(), encoding), ("壁・ソ", "UTF-8"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// UTF-8 としても正しい半角カナ。シフト JIS を名乗る図面でだけ、半角カナとして読む。
+    #[test]
+    fn half_width_kana_that_is_also_valid_utf8() {
+        let name = |declared, bytes: &[u8]| read(&dxf(declared, bytes)).0;
+        let kana = b"\xDA\xB2\xD4\xB01";
+        assert!(std::str::from_utf8(kana).is_ok());
+        assert_eq!(name(Some("ANSI_932"), kana), "ﾚｲﾔｰ1");
+        // シフト JIS を名乗っていても、記号 1 つや、半角カナに無いバイトのあるものは UTF-8。
+        for text in ["45°", "m²", "±0", "Ø45 План"] {
+            assert_eq!(name(Some("ANSI_932"), text.as_bytes()), text);
+        }
+        for text in ["Instalações", "дом"] {
+            assert_eq!(name(None, text.as_bytes()), text);
+        }
+    }
+
+    /// `$DWGCODEPAGE` の書き方の揺れ。
+    #[test]
+    fn declared_names_are_matched_loosely() {
+        for (name, bytes, want) in [
+            ("ANSI_932", &b"\x95\xC7"[..], "壁"),
+            ("dos932", b"\x95\xC7", "壁"),
+            ("ansi_1252", b"\xB0", "°"),
+            ("ANSI_1251", b"\xCF", "П"),
+            ("ANSI_936", b"\xB2\xE3", "层"),
+            ("ANSI_949", b"\xB5\xB5", "도"),
+            ("ANSI_950", b"\xB9\xCF", "圖"),
+            ("8859_1", b"\xE9", "é"),
+            ("ISO8859-1", b"\xE9", "é"),
+            ("MAC-ROMAN", b"\x8E", "é"),
+            ("DOS850", b"\x82", "é"),
+            ("dos437", b"\xF8", "°"),
+        ] {
+            let (got, _, warnings) = read(&dxf(Some(name), bytes));
+            assert_eq!(got, want, "{name}");
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        }
+    }
+
+    /// 指定が無い・知らないときの推測。どちらで読んだかと、化けたかもしれないことを伝える。
+    #[test]
+    fn undeclared_text_is_guessed_with_a_warning() {
+        let cases: [(&[u8], &str); 14] = [
+            // 日本語。
+            (b"\x95\xC7", "壁"),
+            (b"\x8E\xC0\x90\xFC", "実線"),
+            (b"\xBA\xDD\xB8\xD8\xB0\xC4", "ｺﾝｸﾘｰﾄ"),
+            // 長さの上限で切られて、最後の 1 文字だけ壊れた名前（決め手の字がじゅうぶんある）。
+            (
+                b"\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x82\xA0\x95",
+                "あああああああああああ�95",
+            ),
+            (b"\x83\x68\x83\x41", "ドア"),
+            // 西欧。シフト JIS としても矛盾なく読めてしまうもの。
+            (b"45\xB0", "45°"),
+            (b"\xD845,6", "Ø45,6"),
+            (b"Stra\xDFe", "Straße"),
+            (b"\xC4\xDC\xD6", "ÄÜÖ"),
+            (b"SE\xC7\xC3O", "SEÇÃO"),
+            (b"Pr\xE9sentation", "Présentation"),
+            (b"don\x92t", "don’t"),
+            (b"L\x92\xE9tage cr\xE9\xE9 \xE0 45\xB0", "L’étage créé à 45°"),
+            // Windows-1252 に無いバイト。
+            (b"a\x81b\x8D", "a�81b�8D"),
+        ];
+        for declared in [None, Some("ANSI_9999"), Some("UNDEFINED"), Some("")] {
+            for (bytes, want) in cases {
+                let (got, encoding, warnings) = read(&dxf(declared, bytes));
+                assert_eq!(got, want, "{declared:?}");
+                assert!(warnings[0].contains(encoding), "{warnings:?}");
+                assert!(warnings[0].contains("化けている"), "{warnings:?}");
+                if let Some(name) = declared.filter(|n| !n.is_empty()) {
+                    assert!(warnings[0].contains(name), "{warnings:?}");
+                }
+            }
+        }
+    }
+
+    /// 指定が中身に合わないとき。西欧を名乗る日本語だけ読み替え、ほかは指定を信じる。
+    #[test]
+    fn a_code_page_that_does_not_fit() {
+        // 「高さ」の 0x8D は Windows-1252 に無い。
+        let (name, _, warnings) = read(&dxf(Some("ANSI_1252"), b"\x8D\x82\x82\xB3"));
+        assert_eq!(name, "高さ");
+        assert!(warnings[0].contains("ANSI_1252"), "{warnings:?}");
+
+        // 2 バイトの文字コードで少し壊れているだけなら、指定のまま読む。
+        let (name, encoding, warnings) = read(&dxf(Some("ANSI_950"), b"\xB9\xCF\x88\x62\xC8\x7E"));
+        assert_eq!((name.as_str(), encoding), ("圖�88b�C8~", PAGES[3].0));
+        assert_eq!(warnings.len(), 1, "推測の警告は出さない: {warnings:?}");
+        assert!(warnings[0].contains("2 個"), "{warnings:?}");
+    }
+
+    /// 読めない字だけが違う 2 つの名前は、違う名前のまま残る（別のレイヤが 1 つにまとまらない）。
+    #[test]
+    fn unreadable_names_stay_distinct() {
+        let read_name = |bytes: &[u8]| read(&dxf(Some("ANSI_1252"), bytes)).0;
+        assert_ne!(read_name(b"\x81"), read_name(b"\x8D"));
+    }
+
+    /// 一部だけ壊れた UTF-8 と、文字の途中で切れた UTF-8 は、ほかの文字コードにしない。
+    #[test]
+    fn slightly_broken_utf8_is_still_utf8() {
+        let mut bytes = dxf(Some("ANSI_932"), "鉄筋コンクリート壁の仕上げ".as_bytes());
+        bytes.splice(bytes.len() - 2..bytes.len() - 2, *b"\xE5\xA3");
+        let (name, encoding, warnings) = read(&bytes);
+        assert_eq!(name, "鉄筋コンクリート壁の仕上げ�E5A3");
+        assert_eq!(encoding, "UTF-8");
+        assert!(warnings[0].contains("1 個"), "{warnings:?}");
+
+        let cut = &dxf(Some("ANSI_932"), "壁".as_bytes());
+        let (name, encoding, _) = read(&cut[..cut.len() - 3]);
+        assert_eq!((name.as_str(), encoding), ("�E5A3", "UTF-8"));
+    }
+
+    /// 2 バイト文字の 1 バイト目で行が終わっていても、改行を食べない。
+    #[test]
+    fn a_lone_lead_byte_does_not_swallow_the_line_end() {
+        for declared in ["ANSI_932", "ANSI_936", "ANSI_949", "ANSI_950"] {
+            let bytes = [&dxf(Some(declared), b"\x88")[..], b"  0\r\nEOF\r\n"].concat();
+            let text = decode(&bytes).text.into_owned();
+            assert!(text.ends_with("�88\r\n  0\r\nEOF\r\n"), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn escapes_in_names() {
+        for (name, want) in [
+            ("Planungsb\\U+00fcro", "Planungsbüro"),
+            ("能\\U+5E73\\U+9762", "能平面"),
+            ("\\U+D842\\U+DFB7", "𠮷"),
+            ("\\M+182A0\\M+18365", "あテ"),
+            ("\\M+2B9CF \\M+3B5B5 \\M+5B2E3", "圖 도 层"),
+            // 形の違うもの・文字にならないもの・制御文字は、そのまま。
+            ("C:\\Users\\x", "C:\\Users\\x"),
+            ("\\U+12", "\\U+12"),
+            ("\\U++123", "\\U++123"),
+            ("\\U+D842", "\\U+D842"),
+            ("\\U+D842\\U+0041", "\\U+D842A"),
+            ("\\U+000A", "\\U+000A"),
+            ("\\M+182", "\\M+182"),
+            ("\\M+10041", "\\M+10041"),
+            ("\\M+48861", "\\M+48861"),
+            ("\\U+壁", "\\U+壁"),
+            ("90%%d", "90%%d"),
+        ] {
+            assert_eq!(unescape(name), want, "{name}");
+        }
+    }
+
+    /// 改行が `\r` だけの、昔の Mac の形でも指定を見つける。
+    #[test]
+    fn code_page_is_found_with_mac_line_ends() {
+        let bytes: Vec<u8> = dxf(Some("MAC-ROMAN"), b"\x8E")
+            .into_iter()
+            .filter(|&b| b != b'\n')
+            .collect();
+        assert_eq!(decode(&bytes).encoding, "Mac Roman");
+    }
+}

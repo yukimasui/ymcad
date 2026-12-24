@@ -15,6 +15,7 @@
 //!   読まずに警告する。`LINE` の座標はワールド座標（WCS）なので押し出し方向に関係しない。
 //! - `LAYER` テーブルを読み、レイヤの色・表示・ロック・線種を復元する。
 //!   テーブルに無いレイヤ名をエンティティが参照している場合は、その場で作る。
+//! - ファイルはバイト列で受け取る（[`read_from_bytes`]）。文字コードは [`encoding`] で決める（ADR-0070）。
 //! - 数値としてパースできない値やファイルの途中切れは [`CadError::Parse`] として
 //!   はっきり報告する。
 
@@ -24,7 +25,7 @@ mod xform;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::deg_to_rad;
+use super::{deg_to_rad, encoding};
 use crate::document::Document;
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
@@ -199,7 +200,7 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
 
     for &p in attrs {
         match p.code {
-            2 => name = Some(p.value.to_string()),
+            2 => name = Some(encoding::unescape(p.value)),
             62 => {
                 let raw = parse_i32_pair(p)?;
                 visible = raw >= 0;
@@ -437,7 +438,7 @@ impl CommonAttrs {
     /// 共通の属性なら取り込んで `true`。
     fn take(&mut self, p: Pair<'_>, tally: &mut Tally) -> Result<bool> {
         match p.code {
-            8 => self.layer = p.value.to_string(),
+            8 => self.layer = encoding::unescape(p.value),
             62 => self.color = color_from_pair(p, tally)?,
             210 => self.extrusion[0] = parse_f64_pair(p)?,
             220 => self.extrusion[1] = parse_f64_pair(p)?,
@@ -635,7 +636,7 @@ fn parse_insert(reader: &mut Reader<'_>, tally: &mut Tally) -> Result<Option<Raw
             continue;
         }
         match p.code {
-            2 => block = p.value.to_string(),
+            2 => block = encoding::unescape(p.value),
             10 => ix = parse_f64_pair(p)?,
             20 => iy = parse_f64_pair(p)?,
             41 => sx = parse_f64_pair(p)?,
@@ -784,8 +785,8 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<(BlockRecord, bool)> {
     let (mut bx, mut by) = (0.0, 0.0);
     for p in reader.read_attrs()? {
         match p.code {
-            2 => name = Some(p.value.to_string()),
-            3 => alt_name = Some(p.value.to_string()),
+            2 => name = Some(encoding::unescape(p.value)),
+            3 => alt_name = Some(encoding::unescape(p.value)),
             70 => flags = parse_i32_pair(p)?,
             10 => bx = parse_f64_pair(p)?,
             20 => by = parse_f64_pair(p)?,
@@ -821,6 +822,21 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<(BlockRecord, bool)> {
 }
 
 // ---- 公開 API ---------------------------------------------------------------
+
+/// DXF のファイルの中身を読み、新しい [`Document`] を組み立てて返す。
+///
+/// 文字コードもここで決めるので、ファイルを開く側で文字列に直さないこと（ADR-0070）。
+/// 組の 2 つ目は、読んだ文字コードの人に見せる名前。
+///
+/// # Errors
+///
+/// [`read_from_str`] と同じ。
+pub fn read_from_bytes(bytes: &[u8]) -> Result<(ReadReport, &'static str)> {
+    let decoded = encoding::decode(bytes);
+    let mut report = read_from_str(&decoded.text)?;
+    report.warnings.splice(..0, decoded.warnings);
+    Ok((report, decoded.encoding))
+}
 
 /// DXF テキストを読み、新しい [`Document`] を組み立てて返す。
 ///
@@ -885,11 +901,10 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
 ///
 /// # Errors
 ///
-/// ファイルが読めない場合 [`CadError::Io`]、内容が構文として成立しない場合
-/// [`CadError::Parse`]。
+/// ファイルが読めない場合 [`CadError::Io`]。中身は [`read_from_bytes`] と同じ。
 pub fn read_from_file(path: &Path) -> Result<ReadReport> {
-    let text = std::fs::read_to_string(path).map_err(|e| CadError::Io(e.to_string()))?;
-    let mut report = read_from_str(&text)?;
+    let bytes = std::fs::read(path).map_err(|e| CadError::Io(e.to_string()))?;
+    let (mut report, _) = read_from_bytes(&bytes)?;
     report.document.mark_saved(Some(path.to_path_buf()));
     Ok(report)
 }
