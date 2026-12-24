@@ -102,6 +102,13 @@ const ITEMS: &[Item] = &[
     switch!("layer_panel", layer_panel),
     switch!("properties_panel", properties_panel),
     switch!("component_panel", component_panel),
+    switch!("autosave", autosave),
+    item!(
+        "autosave_interval",
+        autosave_interval,
+        parse_interval,
+        |v: f64| v.to_string()
+    ),
     item!(
         "window_width",
         window_width,
@@ -131,13 +138,6 @@ const ITEMS: &[Item] = &[
         "chamfer_distance2",
         tools.chamfer_d2,
         parse_length,
-        |v: f64| v.to_string()
-    ),
-    switch!("autosave", autosave),
-    item!(
-        "autosave_interval",
-        autosave_interval,
-        parse_interval,
         |v: f64| v.to_string()
     ),
 ];
@@ -376,10 +376,9 @@ mod tests {
     #[test]
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
-                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n\
-                    autosave_interval = 1\n";
+                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n";
         let (s, bad) = parse(text);
-        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11]);
+        assert_eq!(bad, [2, 3, 4, 5, 6, 10]);
         assert_eq!(
             s,
             Settings {
@@ -388,6 +387,17 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    /// 自動保存の間隔は、書き続ける値も、いつまでも書かない値も受けない。
+    #[test]
+    fn autosave_interval_stays_in_range() {
+        for (text, used) in [("5", 5.0), ("3600", 3600.0), ("90.5", 90.5)] {
+            assert_eq!(parse_interval(text), Some(used));
+        }
+        for text in ["4.9", "3601", "0", "-60", "NaN", "inf", "1 分", ""] {
+            assert_eq!(parse_interval(text), None, "{text}");
+        }
     }
 
     /// 知らない項目と注釈は残し、知っている項目だけ置き換える。

@@ -18,6 +18,7 @@ use super::{app, click, frame, lines, press, settle, type_text, CadApp, P1, P2};
 use crate::app::Storage;
 use crate::autosave::FakeProc;
 use crate::cmdline::LineKind;
+use crate::file_ops::FileOutcome;
 use crate::storage::Places;
 use crate::test_util::TempDir;
 
@@ -268,6 +269,32 @@ fn choosing_not_to_save_removes_it_and_cancelling_keeps_it() {
         }
         assert!(pc.drawings().is_empty(), "{pid}");
     }
+}
+
+/// 図面を入れ替えたのと同じフレームで描いても、前の図面の続きとは扱わない。
+///
+/// 版の番号は図面ごとに数えるので、取り違えると「もう書いた版」に見えて、新しい図面を書かない。
+#[test]
+fn drawing_right_after_a_replacement_is_a_new_one() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    draw_a_line(&mut h);
+    wait(&mut h);
+    let app = h.state_mut();
+    let written = app.doc.revision();
+    app.doc = Document::new();
+    app.report_file_outcome(FileOutcome::Replaced(String::new()));
+    for name in ["壁", "柱", "窓"] {
+        if app.doc.revision() < written {
+            app.doc
+                .apply(Box::new(AddLayer::new(name, AciColor::RED)))
+                .expect("足せる");
+        }
+    }
+    assert_eq!(app.doc.revision(), written, "前提: 同じ番号の版");
+    wait(&mut h);
+    assert_eq!(pc.drawings(), ["100-7-2"]);
+    assert!(pc.drawing("100-7-2").entities().is_empty(), "新しい図面");
 }
 
 /// 保存しないと決めても、次の図面を開けなかったら、今の図面はそのまま。自動保存も残る。
