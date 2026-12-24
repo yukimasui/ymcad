@@ -186,6 +186,17 @@ impl Session {
         }
     }
 
+    /// コマンド間で覚える設定（FILLET の半径など）。起動をまたいで覚えるために読み書きする。
+    #[must_use]
+    pub fn tool_settings(&self) -> ToolSettings {
+        self.settings
+    }
+
+    /// 前の起動で覚えた設定を入れる。
+    pub fn set_tool_settings(&mut self, settings: ToolSettings) {
+        self.settings = settings;
+    }
+
     /// 図形をロック・非表示のレイヤへ移して選択から外れたときの案内。次に図面か選択が変わるまで返す。
     ///
     /// プロパティパネルとレイヤパネルが、選択が空の表示の上に出す。

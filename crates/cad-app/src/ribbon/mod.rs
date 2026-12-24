@@ -20,6 +20,8 @@
 pub mod icons;
 pub mod layout;
 
+use std::path::{Path, PathBuf};
+
 use crate::tools::{self, CommandSpec};
 use layout::{GroupSpec, QUICK_ACCESS, TABS};
 
@@ -48,6 +50,26 @@ const PAGE_FRACTION: f32 = 0.75;
 
 /// スクロール領域の ID。
 const SCROLL_ID: &str = "ribbon_scroll";
+
+/// 最近使ったファイルを開くボタンの幅 [px]。
+const RECENT_BUTTON_WIDTH: f32 = 18.0;
+/// 一覧の文字の最大の幅 [px] と、画面の幅から残す余白 [px]（狭い画面でも末尾が外へ出ないように）。
+const RECENT_MAX_WIDTH: f32 = 460.0;
+const RECENT_SCREEN_MARGIN: f32 = 60.0;
+/// ファイル名と置き場所の文字の大きさ [pt]。
+const RECENT_NAME_SIZE: f32 = 15.0;
+const RECENT_FOLDER_SIZE: f32 = 11.0;
+/// 「開く」の横の ▾ の名前（ツールチップと読み上げ）。
+pub const RECENT_LABEL: &str = "最近使ったファイル";
+
+/// リボンで押されたもの。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// コマンドのボタン。
+    Command(&'static str),
+    /// 最近使ったファイルの 1 件。
+    Open(PathBuf),
+}
 
 /// リボンの UI 状態。
 #[derive(Debug, Default)]
@@ -116,10 +138,17 @@ impl Ribbon {
         &self.probe
     }
 
-    /// リボンを描く。押されたボタンのコマンド名を返す。
+    /// リボンを描く。押されたものを返す。
     ///
     /// `active` … 実行中のコマンド名（`Session::active_command`）。そのボタンを強調する。
-    pub fn show(&mut self, ui: &mut egui::Ui, active: Option<&str>) -> Option<&'static str> {
+    ///
+    /// `recent` … 「開く」の横の ▾ に出すファイル（新しい順）。
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        active: Option<&str>,
+        recent: &[PathBuf],
+    ) -> Option<Press> {
         #[cfg(test)]
         {
             self.probe = Probe::default();
@@ -140,7 +169,7 @@ impl Ribbon {
             ui.spacing_mut().item_spacing.x = 1.0;
             for &name in QUICK_ACCESS {
                 if self.show_quick_button(ui, name, active == Some(name)) {
-                    pressed = Some(name);
+                    pressed = Some(Press::Command(name));
                 }
             }
         });
@@ -168,8 +197,8 @@ impl Ribbon {
                 let row = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for group in groups {
-                        if let Some(name) = self.show_group(ui, group, active) {
-                            pressed = Some(name);
+                        if let Some(press) = self.show_group(ui, group, active, recent) {
+                            pressed = Some(press);
                         }
                     }
                 });
@@ -271,13 +300,14 @@ impl Ribbon {
         }
     }
 
-    /// グループ 1 つ（枠・ボタンの並び・グループ名）。押されたコマンド名を返す。
+    /// グループ 1 つ（枠・ボタンの並び・グループ名）。押されたものを返す。
     fn show_group(
         &mut self,
         ui: &mut egui::Ui,
         group: &GroupSpec,
         active: Option<&str>,
-    ) -> Option<&'static str> {
+        recent: &[PathBuf],
+    ) -> Option<Press> {
         let mut pressed = None;
         egui::Frame::new()
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -289,7 +319,12 @@ impl Ribbon {
                     let row = ui.horizontal(|ui| {
                         for &name in group.commands {
                             if self.show_button(ui, name, active == Some(name)) {
-                                pressed = Some(name);
+                                pressed = Some(Press::Command(name));
+                            }
+                            if name == "OPEN" {
+                                if let Some(path) = show_recent_button(ui, recent) {
+                                    pressed = Some(Press::Open(path));
+                                }
                             }
                         }
                     });
@@ -356,6 +391,110 @@ impl Ribbon {
         });
         with_tooltip(response, name).clicked()
     }
+}
+
+/// 「開く」の横の ▾。押すと最近使ったファイルの一覧が出る。選ばれたパスを返す。
+fn show_recent_button(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> {
+    let size = egui::vec2(RECENT_BUTTON_WIDTH, BUTTON_PAD * 2.0 + ICON_PX + LABEL_SIZE);
+    let (rect, response) = allocate_button(ui, RECENT_LABEL, size);
+    let popup = egui::Popup::default_response_id(&response);
+    let was_open = egui::Popup::is_id_open(ui.ctx(), popup);
+    if ui.is_rect_visible(rect) {
+        let color = paint_button_background(ui, rect, &response, was_open);
+        // ▾ はフォントに無いことがあるので描く。
+        let c = rect.center();
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(-5.0, -2.5),
+                c + egui::vec2(5.0, -2.5),
+                c + egui::vec2(0.0, 3.5),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    let response = if was_open {
+        response
+    } else {
+        response.on_hover_text(RECENT_LABEL)
+    };
+    let mut picked = None;
+    egui::Popup::menu(&response).show(|ui| {
+        if recent.is_empty() {
+            ui.label("最近使ったファイルはありません");
+        }
+        for path in recent {
+            let button =
+                egui::Button::new(recent_entry(ui, path)).wrap_mode(egui::TextWrapMode::Extend);
+            let full = path.display().to_string();
+            if ui.add(button).on_hover_text(full).clicked() {
+                picked = Some(path.clone());
+            }
+        }
+    });
+    // Esc は一覧を閉じるだけにする（後で処理するコマンドラインが、実行中のコマンドを中断しない）。
+    if was_open {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+    picked
+}
+
+/// 一覧の 1 件: ファイル名を大きく、置き場所を小さく。収まらなければ省略する。
+///
+/// 名前は拡張子を残して真ん中を、置き場所は前を省く（パスは後ろのほうが手がかりになる）。
+fn recent_entry(ui: &egui::Ui, path: &Path) -> egui::text::LayoutJob {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let folder = path.parent().map(Path::to_string_lossy).unwrap_or_default();
+    let screen = ui.ctx().content_rect().width();
+    let width = (screen - RECENT_SCREEN_MARGIN).min(RECENT_MAX_WIDTH);
+    let measure = |text: &str, size: f32| {
+        let font = egui::FontId::proportional(size);
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (&*name, ""),
+    };
+    let name = elide(stem, extension, true, |t| {
+        measure(t, RECENT_NAME_SIZE) <= width
+    });
+    let folder = elide(&folder, "", false, |t| {
+        measure(t, RECENT_FOLDER_SIZE) <= width
+    });
+    let mut job = egui::text::LayoutJob::default();
+    let mut append = |text: &str, size: f32, color: egui::Color32| {
+        let format = egui::TextFormat::simple(egui::FontId::proportional(size), color);
+        job.append(text, 0.0, format);
+    };
+    append(&name, RECENT_NAME_SIZE, ui.visuals().strong_text_color());
+    append("\n", RECENT_FOLDER_SIZE, ui.visuals().weak_text_color());
+    append(&folder, RECENT_FOLDER_SIZE, ui.visuals().weak_text_color());
+    job
+}
+
+/// `text` + `suffix` が収まらなければ、`text` の中を「…」にして収める。
+///
+/// `keep_head` なら真ん中を省き（前後を残す）、そうでなければ前を省く。
+fn elide(text: &str, suffix: &str, keep_head: bool, fits: impl Fn(&str) -> bool) -> String {
+    let full = format!("{text}{suffix}");
+    if fits(&full) {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let candidate = |kept: usize| {
+        let head = if keep_head { kept.div_ceil(2) } else { 0 };
+        let head_text: String = chars[..head].iter().collect();
+        let tail: String = chars[chars.len() - (kept - head)..].iter().collect();
+        format!("{head_text}…{tail}{suffix}")
+    };
+    let kept = (0..chars.len()).rev().find(|&k| fits(&candidate(k)));
+    candidate(kept.unwrap_or(0))
 }
 
 /// ボタンの場所を取る。クリックだけを受け、フォーカスは取らない（`Sense::CLICK`）。
@@ -513,6 +652,15 @@ pub fn tooltip_lines(spec: &CommandSpec) -> (String, String) {
 mod tests {
     use super::*;
     use crate::tools::{CommandKind, COMMANDS};
+
+    /// 収まらない名前は真ん中を省いて拡張子を残し、置き場所は前を省く。
+    #[test]
+    fn long_names_are_elided_in_the_middle_and_folders_at_the_front() {
+        let fits = |t: &str| t.chars().count() <= 9;
+        assert_eq!(elide("short", ".ymc", true, fits), "short.ymc");
+        assert_eq!(elide("abcdefghij", ".ymc", true, fits), "ab…ij.ymc");
+        assert_eq!(elide("/a/b/c/d/e/f", "", false, fits), "…/c/d/e/f");
+    }
 
     /// ツールの `name()` がコマンド表の正式名と一致すること。
     /// 一致しないと、実行中のボタンの強調（`Session::active_command` との比較）が外れる。

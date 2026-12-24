@@ -498,6 +498,13 @@ impl CommandLine {
         self.dynamic.enabled
     }
 
+    /// 動的入力とヒントのオン/オフを決める（起動時に前の状態へ戻す）。
+    pub fn set_assists(&mut self, dynamic: bool, hint: bool) {
+        self.dynamic.enabled = dynamic;
+        self.dynamic.frame_enabled = dynamic;
+        self.hint.enabled = hint;
+    }
+
     /// ヒント（動的入力のそばの説明）がオンか。
     #[must_use]
     pub fn is_hint_enabled(&self) -> bool {

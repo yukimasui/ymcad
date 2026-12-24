@@ -30,7 +30,7 @@
 //! [`FileOps::poll`]（結果を受けて開く・保存する）→ 各モーダルの描画 → 操作の要求 →
 //! [`FileOps::launch`]（フレームの最後に、頼まれたダイアログを開く）。
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -57,6 +57,31 @@ const NATIVE_EXTENSION: &str = native::EXTENSION;
 fn is_dxf(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(DXF_EXTENSION))
+}
+
+/// 図面として開ける拡張子（`.ymc` / `.dxf`）か。ドロップを受けるかの判断に使う。
+#[must_use]
+pub fn is_drawing(path: &Path) -> bool {
+    is_dxf(path)
+        || path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(NATIVE_EXTENSION))
+}
+
+/// 絶対パスにする。`..` を含むときは、置き場所を実体で解決して取り除く。
+///
+/// 文字の上で `..` を消すと、途中のディレクトリがリンクのときに別の場所を指すので、
+/// ファイルシステムに聞く。ファイル名そのもののリンクはたどらない（利用者が指した名前を保つ）。
+fn normalize(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !absolute.components().any(|c| c == Component::ParentDir) {
+        return absolute;
+    }
+    let resolved = absolute
+        .parent()
+        .zip(absolute.file_name())
+        .and_then(|(dir, name)| Some(std::fs::canonicalize(dir).ok()?.join(name)));
+    resolved.unwrap_or(absolute)
 }
 
 /// ユーザーが要求したファイル操作。
@@ -107,8 +132,28 @@ impl FileAction {
 }
 
 /// 確認待ちの操作。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PendingAction(pub FileAction);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingAction {
+    /// メニュー・ショートカットから頼まれた操作。
+    Run(FileAction),
+    /// このパスを開く（引数・ドロップ・最近使ったファイル。ダイアログは出さない）。
+    OpenPath(PathBuf),
+}
+
+impl PendingAction {
+    /// 確認ダイアログに出す操作名。
+    fn label(&self) -> String {
+        match self {
+            Self::Run(action) => action.label().to_owned(),
+            Self::OpenPath(path) => format!(
+                "「{}」を開く操作",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            ),
+        }
+    }
+}
 
 /// 操作の結果。コマンドラインへ出すメッセージを返す。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,11 +162,14 @@ pub enum FileOutcome {
     Nothing,
     /// 成功（保存など）。図面はそのまま。表示するメッセージ。
     Ok(String),
-    /// 成功して、図面を入れ替えた（NEW / OPEN）。表示するメッセージ。
+    /// 成功して、図面を入れ替えた（NEW）。表示するメッセージ。
     ///
     /// 呼び出し側は選択やスナップなど、前の図面に結びついた状態を捨てる。
     /// 保存（[`Self::Ok`]）と分けるのは、保存のたびに選択が外れていたため（Issue #41）。
     Replaced(String),
+    /// [`Self::Replaced`] のうち、ファイルを読んで入れ替えた。呼び出し側は全体表示にする
+    /// （Issue #113。NEW は視点を変えない）。
+    Opened(String),
     /// 失敗。表示するメッセージ。
     Failed(String),
     /// アプリを終了してよい。
@@ -129,14 +177,14 @@ pub enum FileOutcome {
 }
 
 /// ダイアログで選んだ後に何をするか。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DialogPurpose {
     /// 選んだ図面を開く。
     Open,
     /// 選んだ名前で保存する。保存できたら `then` を続ける（未保存確認の「保存する」から来たとき）。
     SaveAs {
         /// 保存できた後に続ける操作。
-        then: Option<FileAction>,
+        then: Option<PendingAction>,
     },
 }
 
@@ -162,6 +210,10 @@ pub struct FileOps {
     backend: Box<dyn DialogBackend>,
     /// 待っている間に終了を求められ、断ったか（モーダルの中に理由を出す）。
     close_refused: bool,
+    /// 開いた・保存したファイル（最近使ったファイルへ記録する分）。
+    used: Vec<PathBuf>,
+    /// 操作の結果より先に出す案内（未保存確認の「保存する」の結果）。
+    notes: Vec<String>,
 }
 
 impl Default for FileOps {
@@ -189,7 +241,19 @@ impl FileOps {
             dialog: None,
             backend,
             close_refused: false,
+            used: Vec::new(),
+            notes: Vec::new(),
         }
+    }
+
+    /// 操作の結果より先に出す案内を取り出す。
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// 前に呼んでから後に開いた・保存したファイルを、古い順に取り出す。
+    pub fn take_used(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.used)
     }
 
     /// 確認ダイアログを出している最中か。
@@ -222,11 +286,58 @@ impl FileOps {
             return FileOutcome::Nothing;
         }
         if action.discards_document() && doc.is_dirty() {
-            self.pending = Some(PendingAction(action));
-            self.focus_save = true;
+            self.ask(PendingAction::Run(action));
             return FileOutcome::Nothing;
         }
         self.execute(action, doc)
+    }
+
+    /// `path` を開くことを要求する（引数・ドロップ・最近使ったファイル）。
+    ///
+    /// [`FileAction::Open`] と同じく、未保存なら確認を挟む。相対パスはここで絶対パスにする
+    /// （保存先として覚えるので、作業ディレクトリに依存させない）。
+    pub fn request_open_path(&mut self, path: &Path, doc: &mut Document) -> FileOutcome {
+        if self.is_choosing_file() {
+            return FileOutcome::Nothing;
+        }
+        let path = normalize(path);
+        if doc.is_dirty() {
+            self.ask(PendingAction::OpenPath(path));
+            return FileOutcome::Nothing;
+        }
+        self.open(doc, &path)
+    }
+
+    /// 開いて、開けたら使ったファイルに数える。
+    fn open(&mut self, doc: &mut Document, path: &Path) -> FileOutcome {
+        let outcome = Self::load(doc, path);
+        if matches!(outcome, FileOutcome::Opened(_)) {
+            self.used.push(path.to_path_buf());
+        }
+        outcome
+    }
+
+    /// 保存して、保存できたら使ったファイルに数える。
+    fn save(&mut self, doc: &mut Document, path: &Path) -> FileOutcome {
+        let outcome = Self::save_to(doc, path);
+        if matches!(outcome, FileOutcome::Ok(_)) {
+            self.used.extend(doc.path().map(Path::to_path_buf));
+        }
+        outcome
+    }
+
+    /// 未保存確認を出す。
+    fn ask(&mut self, pending: PendingAction) {
+        self.pending = Some(pending);
+        self.focus_save = true;
+    }
+
+    /// 確認の済んだ操作を実行する。
+    fn proceed(&mut self, pending: PendingAction, doc: &mut Document) -> FileOutcome {
+        match pending {
+            PendingAction::Run(action) => self.execute(action, doc),
+            PendingAction::OpenPath(path) => self.open(doc, &path),
+        }
     }
 
     /// 頼まれたファイルダイアログを開く。フレームの最後に呼ぶ（親ウィンドウに `frame` が要るため）。
@@ -286,8 +397,7 @@ impl FileOps {
                 if let DialogPurpose::SaveAs { then: Some(action) } = purpose {
                     // 未保存確認の「保存する」から来た保存をキャンセルした。確認へ戻す
                     // （今までどおり。元の操作へ進まず、「保存しない」も選び直せる）。
-                    self.pending = Some(PendingAction(action));
-                    self.focus_save = true;
+                    self.ask(action);
                 }
                 return FileOutcome::Nothing;
             }
@@ -296,7 +406,7 @@ impl FileOps {
             }
         };
         match purpose {
-            DialogPurpose::Open => Self::open_path(doc, &path),
+            DialogPurpose::Open => self.open(doc, &path),
             DialogPurpose::SaveAs { then } => {
                 // 拡張子を省略されたらネイティブ形式にする。
                 let path = if path.extension().is_some() {
@@ -304,7 +414,7 @@ impl FileOps {
                 } else {
                     path.with_extension(NATIVE_EXTENSION)
                 };
-                let saved = Self::save_to(doc, &path);
+                let saved = self.save(doc, &path);
                 match (saved, then) {
                     (FileOutcome::Ok(msg), Some(action)) => {
                         self.continue_after_save(msg, action, doc)
@@ -316,17 +426,17 @@ impl FileOps {
     }
 
     /// 保存できた後に元の操作（NEW / OPEN / QUIT）へ進む。
+    ///
+    /// 保存の結果（DXF の警告を含む）は、続きが開けても失敗しても消えないように
+    /// [`Self::take_notes`] へ積む。
     fn continue_after_save(
         &mut self,
         saved_msg: String,
-        action: FileAction,
+        next: PendingAction,
         doc: &mut Document,
     ) -> FileOutcome {
-        match self.execute(action, doc) {
-            // 続きがダイアログを開いた（OPEN）ときは、保存できたことを先に伝える。
-            FileOutcome::Nothing => FileOutcome::Ok(saved_msg),
-            other => other,
-        }
+        self.notes.push(saved_msg);
+        self.proceed(next, doc)
     }
 
     /// ファイルダイアログを頼む。実際に開くのは [`Self::launch`]。
@@ -428,7 +538,7 @@ impl FileOps {
     ///
     /// 決着がついたらその結果を返す。
     pub fn show_confirm(&mut self, ctx: &egui::Context, doc: &mut Document) -> FileOutcome {
-        let Some(PendingAction(action)) = self.pending else {
+        let Some(pending) = self.pending.clone() else {
             return FileOutcome::Nothing;
         };
 
@@ -471,7 +581,7 @@ impl FileOps {
                     |n| n.to_string_lossy().into_owned(),
                 );
                 ui.label(format!("{name} の変更を保存しますか？"));
-                ui.label(format!("この後 {} を行います。", action.label()));
+                ui.label(format!("この後 {} を行います。", pending.label()));
                 ui.add_space(10.0);
 
                 ui.horizontal(|ui| {
@@ -515,18 +625,23 @@ impl FileOps {
                 match self.execute(FileAction::Save, doc) {
                     FileOutcome::Ok(msg) => {
                         // 保存できたときだけ元の操作へ進む。
-                        outcome = self.continue_after_save(msg, action, doc);
+                        outcome = self.continue_after_save(msg, pending, doc);
                     }
                     failed => outcome = failed,
                 }
             } else {
                 // 保存先が無い。名前を付けて保存のダイアログを開き、保存できたら元の操作へ
                 // 進む（[`Self::finish_dialog`]）。キャンセルしたらこの確認へ戻る。
-                self.start_dialog(DialogPurpose::SaveAs { then: Some(action) }, doc);
+                self.start_dialog(
+                    DialogPurpose::SaveAs {
+                        then: Some(pending),
+                    },
+                    doc,
+                );
             }
             close = true;
         } else if discard {
-            outcome = self.execute(action, doc);
+            outcome = self.proceed(pending, doc);
             close = true;
         }
 
@@ -554,7 +669,7 @@ impl FileOps {
                 FileOutcome::Nothing
             }
             FileAction::Save => match doc.path().map(Path::to_path_buf) {
-                Some(path) => Self::save_to(doc, &path),
+                Some(path) => self.save(doc, &path),
                 None => {
                     self.start_dialog(DialogPurpose::SaveAs { then: None }, doc);
                     FileOutcome::Nothing
@@ -569,7 +684,7 @@ impl FileOps {
     }
 
     /// 選ばれたファイルを開く。形式は拡張子で決める。
-    fn open_path(doc: &mut Document, path: &Path) -> FileOutcome {
+    fn load(doc: &mut Document, path: &Path) -> FileOutcome {
         // DXF だけが警告を返す（ymcad で表せず近似・欠落したもの。ADR-0050）。
         let dxf = is_dxf(path);
         let loaded = if dxf {
@@ -594,9 +709,11 @@ impl FileOps {
                     msg.push_str("\n  注意: ");
                     msg.push_str(dxf_open_notice(!warnings.is_empty()));
                 }
-                FileOutcome::Replaced(msg)
+                FileOutcome::Opened(msg)
             }
-            Err(e) => FileOutcome::Failed(format!("読み込みに失敗しました: {e}")),
+            Err(e) => {
+                FileOutcome::Failed(format!("読み込みに失敗しました: {}: {e}", path.display()))
+            }
         }
     }
 
@@ -890,7 +1007,7 @@ mod tests {
         .unwrap();
 
         let mut doc = Document::new();
-        let FileOutcome::Replaced(msg) = FileOps::open_path(&mut doc, &path) else {
+        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &path) else {
             panic!("開けるはず");
         };
         assert!(msg.contains("警告"), "{msg}");
@@ -913,7 +1030,7 @@ mod tests {
         )
         .unwrap();
         let mut doc = Document::new();
-        let FileOutcome::Replaced(msg) = FileOps::open_path(&mut doc, &dxf_path) else {
+        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &dxf_path) else {
             panic!("開けるはず");
         };
         assert!(!msg.contains("警告"), "{msg}");
@@ -922,7 +1039,7 @@ mod tests {
 
         let ymc = dir.join("line.ymc");
         native::write::write_to_file(&doc, &ymc).unwrap();
-        let FileOutcome::Replaced(msg) = FileOps::open_path(&mut doc, &ymc) else {
+        let FileOutcome::Opened(msg) = FileOps::load(&mut doc, &ymc) else {
             panic!("開けるはず");
         };
         assert!(!msg.contains("注意"), "ネイティブ形式では出さない: {msg}");
@@ -970,7 +1087,7 @@ mod tests {
         assert_eq!(fake.opened().len(), 1, "二重に開かない");
 
         assert!(fake.reply(DialogReply::Picked(path.clone())));
-        assert!(matches!(ops.poll(&mut doc), FileOutcome::Replaced(_)));
+        assert!(matches!(ops.poll(&mut doc), FileOutcome::Opened(_)));
         assert!(!ops.is_modal());
         assert_eq!(doc.path(), Some(path.as_path()));
     }
