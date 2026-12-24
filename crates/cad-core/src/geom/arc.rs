@@ -159,7 +159,9 @@ impl Arc {
     #[must_use]
     pub fn contains_angle(&self, rad: f64) -> bool {
         let offset = wrap_2pi(rad - self.start_angle);
-        le_angle(offset, self.sweep())
+        // 始点のわずかに手前は、正規化すると 1 周近い値になる。`sweep` と比べるだけでは
+        // 範囲の外に見えるので、始点と同じ角度かを先に見る。
+        eq_angle(offset, 0.0) || le_angle(offset, self.sweep())
     }
 
     /// 掃引に沿ったパラメータ `t`（`0` で始点、`1` で終点）上の点。
@@ -301,7 +303,8 @@ pub(super) fn tessellation_segment_count(radius: f64, sweep: f64, max_sagitta: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::tolerance::{eq_len, EPS_LEN};
+    use crate::geom::tolerance::{eq_len, EPS_ANGLE, EPS_LEN};
+    use crate::snap::test_util::Lcg;
     use std::f64::consts::FRAC_PI_4;
 
     #[test]
@@ -386,6 +389,40 @@ mod tests {
         assert!(a.contains_angle(PI));
         assert!(a.contains_angle(FRAC_PI_2));
         assert!(!a.contains_angle(PI + FRAC_PI_2));
+    }
+
+    /// 始点も終点も、同じだけの幅を持って範囲に入る。
+    ///
+    /// 角度は点から求め直すので、端の点でも始点の角度よりわずかに手前になりうる。
+    /// 正規化すると 1 周近い値になるので、終点と比べるだけでは範囲の外に見える。
+    #[test]
+    fn arc_contains_angle_is_as_tolerant_at_the_start_as_at_the_end() {
+        let mut rng = Lcg::new(12041);
+        for i in 0..4000 {
+            let a = Arc::new(
+                Point2::new(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0)),
+                rng.next_f64(1.0, 100.0),
+                rng.next_f64(-TAU, TAU),
+                rng.next_f64(-TAU, TAU),
+            );
+            let what = format!("{i} 回目 {a:?}");
+            for end in [a.start_point(), a.end_point()] {
+                assert!(
+                    a.contains_angle((end - a.center).angle()),
+                    "{what}: {end:?}"
+                );
+            }
+            let last = a.start_angle + a.sweep();
+            let inside = EPS_ANGLE * 0.5;
+            assert!(a.contains_angle(a.start_angle - inside), "{what}: 始点の幅");
+            assert!(a.contains_angle(last + inside), "{what}: 終点の幅");
+            // 幅の外は、どちらの端でも範囲の外（1 周まるごとの弧に外は無い）。
+            let outside = EPS_ANGLE * 2.0;
+            if a.sweep() + 2.0 * outside < TAU {
+                assert!(!a.contains_angle(a.start_angle - outside), "{what}: 手前");
+                assert!(!a.contains_angle(last + outside), "{what}: 先");
+            }
+        }
     }
 
     #[test]

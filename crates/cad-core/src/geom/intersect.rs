@@ -612,6 +612,37 @@ mod tests {
         assert!(pts[0].x > 0.0);
     }
 
+    /// 円弧の端でちょうど終わる線分は、始点でも終点でも交わる（TRIM の境界になる）。
+    ///
+    /// 線分はかすめる向きを避け、円の内側と外側の両方から端へ引く。
+    #[test]
+    fn a_line_ending_at_an_arc_end_meets_it_there() {
+        let mut rng = Lcg::new(12042);
+        let mut missed = [0, 0];
+        for _ in 0..4000 {
+            let a = Arc::new(
+                p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0)),
+                rng.next_f64(1.0, 100.0),
+                rng.next_f64(-PI, PI),
+                rng.next_f64(-PI, PI),
+            );
+            let reach = a.radius * rng.next_f64(0.0, 0.8);
+            let inside = a.center + Vec2::polar(rng.next_f64(-PI, PI), reach);
+            for (end, missed) in [a.start_point(), a.end_point()]
+                .into_iter()
+                .zip(&mut missed)
+            {
+                for from in [inside, end + (end - inside)] {
+                    let hits = line_arc(&Line::new(from, end), &a);
+                    if !hits.iter().any(|h| h.eq_tol(end)) {
+                        *missed += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(missed, [0, 0], "見落とした数（始点、終点）");
+    }
+
     #[test]
     fn circle_circle_two_points() {
         let a = Circle::new(Point2::new(-1.0, 0.0), 2.0);
