@@ -123,17 +123,17 @@ const CREATING: &[Case] = &[
             Box::new(EnterDefinitionEdit::new("TEST", instance))
         },
     },
+    // 作るのではなく、入るときに外したインスタンスを元の ID に戻す。確かめることは同じ。
     Case {
         command: "ExitDefinitionEdit",
         build: |ctx| {
-            let (def, instance) = placed_component(ctx);
+            let (_, instance) = placed_component(ctx);
+            let entrance = (instance, ctx.entities().get(instance).cloned().unwrap());
             let mut enter = EnterDefinitionEdit::new("TEST", instance);
             enter.execute(ctx).unwrap();
             let members = enter.created().to_vec();
             let origins = (0..members.len()).map(Some).collect();
-            Box::new(ExitDefinitionEdit::new(
-                "TEST", def, PLACED, members, origins,
-            ))
+            Box::new(ExitDefinitionEdit::new("TEST", entrance, members, origins))
         },
     },
     Case {

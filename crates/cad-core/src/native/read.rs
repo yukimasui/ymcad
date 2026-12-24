@@ -7,6 +7,8 @@
 //! エラーとして返すこと。バイナリは目で見て気づけないぶん、ここが緩いと
 //! クラッシュの原因になる。
 //!
+//! 前の版の不具合で壊れたファイルのうち、直し方が 1 つに決まるものは直して開き、警告を返す（`read/repair.rs`）。
+//!
 //! # 組み立て方
 //!
 //! `Document` のフィールドは private で、変更経路は
@@ -14,6 +16,8 @@
 //! **読み込みも例外にしない。** `dxf/read.rs` の `build_document` と同じ流儀で
 //! `AddLayer` / `SetLayerProperties` / `AddEntities` / `CreateGroup` を順に適用し、
 //! 最後に [`Document::mark_saved`] で Undo 履歴を捨てる。
+
+mod repair;
 
 use std::path::Path;
 
@@ -27,7 +31,7 @@ use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Sl
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
-use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp};
+use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp, MAX_LEVELS};
 use crate::geom::tolerance::eq_len;
 use crate::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
 use crate::layer::{AciColor, ColorSpec, LayerId, LineType};
@@ -49,7 +53,8 @@ struct LayerRecord {
 /// 読み取ったエンティティ 1 件。レイヤ・グループ・定義はファイル内の添字のまま持つ。
 struct EntityRecord {
     geom: GeomRecord,
-    layer_index: usize,
+    /// 範囲外なら `None`。レイヤ 0 に付け直す。
+    layer_index: Option<usize>,
     color: ColorSpec,
     group_index: Option<usize>,
 }
@@ -81,13 +86,24 @@ struct DefinitionRecord {
     bindings: Vec<Binding>,
 }
 
-/// バイト列からネイティブ形式の図面を読む。
+/// バイト列からネイティブ形式の図面を読む。直して開いたときも、そのことは伝えない。
+///
+/// **利用者のファイルを開くところでは [`read_with_warnings`] を使い、警告を見せること。**
+///
+/// # Errors
+///
+/// [`read_with_warnings`] と同じ。
+pub fn read_from_bytes(bytes: &[u8]) -> Result<Document> {
+    read_with_warnings(bytes).map(|(doc, _)| doc)
+}
+
+/// バイト列からネイティブ形式の図面を読む。壊れたところを直して開いたら、それを伝える警告も返す。
 ///
 /// # Errors
 ///
 /// 識別子が違う、バージョンが新しすぎる、途中で尽きている、未知のタグがある等の場合
 /// [`CadError::Format`]。図面として組み立てられない場合はその由のエラー。
-pub fn read_from_bytes(bytes: &[u8]) -> Result<Document> {
+pub fn read_with_warnings(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
     let mut r = Reader::new(bytes);
 
     let magic = r.take(MAGIC.len())?;
@@ -198,20 +214,31 @@ pub fn read_from_bytes(bytes: &[u8]) -> Result<Document> {
         )));
     }
 
-    build_document(layers, groups, definitions, entities)
+    let warnings = repair::repair(&groups, &mut definitions, &mut entities);
+    let doc = build_document(layers, groups, definitions, entities)?;
+    Ok((doc, warnings))
 }
 
-/// ネイティブ形式のファイルを読む。
+/// ネイティブ形式のファイルを読む。直して開いたときも、そのことは伝えない（[`read_from_bytes`]）。
+///
+/// # Errors
+///
+/// [`read_file_with_warnings`] と同じ。
+pub fn read_from_file(path: &Path) -> Result<Document> {
+    read_file_with_warnings(path).map(|(doc, _)| doc)
+}
+
+/// ネイティブ形式のファイルを読む。壊れたところを直して開いたら、それを伝える警告も返す。
 ///
 /// # Errors
 ///
 /// ファイルが読めない場合 [`CadError::Io`]、内容が形式として成立しない場合
 /// [`CadError::Format`]。
-pub fn read_from_file(path: &Path) -> Result<Document> {
+pub fn read_file_with_warnings(path: &Path) -> Result<(Document, Vec<String>)> {
     let bytes = std::fs::read(path).map_err(|e| CadError::Io(e.to_string()))?;
-    let mut doc = read_from_bytes(&bytes)?;
+    let (mut doc, warnings) = read_with_warnings(&bytes)?;
     doc.mark_saved(Some(path.to_path_buf()));
-    Ok(doc)
+    Ok((doc, warnings))
 }
 
 fn read_layer(r: &mut Reader<'_>) -> Result<LayerRecord> {
@@ -237,12 +264,7 @@ fn read_layer(r: &mut Reader<'_>) -> Result<LayerRecord> {
 fn read_entity(r: &mut Reader<'_>, layer_count: usize, group_count: usize) -> Result<EntityRecord> {
     let geom = read_geometry(r)?;
 
-    let layer_index = r.count()?;
-    if layer_index >= layer_count {
-        return Err(r.error(format!(
-            "レイヤの参照が範囲外です: {layer_index}（レイヤ数 {layer_count}）"
-        )));
-    }
+    let layer_index = Some(r.count()?).filter(|index| *index < layer_count);
 
     let color = match r.u8()? {
         color_tag::BY_LAYER => ColorSpec::ByLayer,
@@ -380,15 +402,15 @@ fn build_document(
     // ファイル内の添字 → 実際の `LayerId` の対応表。
     let mut layer_ids: Vec<LayerId> = Vec::with_capacity(layers.len());
     for rec in &layers {
-        // レイヤ `"0"` は `Document::new` が既に持っているので、属性だけ当てる。
-        let id = if rec.name == "0" {
-            LayerId::ZERO
-        } else {
+        // 既にある名前なら属性だけ当てる。レイヤ `"0"` は `Document::new` が持っている。
+        // 書き手は同じ名前を 2 つ書かないが、手で作ったファイルにあれば 1 つにまとめる。
+        if doc.layers().by_name(&rec.name).is_none() {
             doc.apply(Box::new(AddLayer::new(rec.name.clone(), rec.color)))?;
-            doc.layers()
-                .by_name(&rec.name)
-                .ok_or(CadError::LayerNotFound)?
-        };
+        }
+        let id = doc
+            .layers()
+            .by_name(&rec.name)
+            .ok_or(CadError::LayerNotFound)?;
         doc.apply(Box::new(
             SetLayerProperties::new(id)
                 .color(rec.color)
@@ -549,15 +571,12 @@ fn read_value(r: &mut Reader<'_>) -> Result<Value> {
     })
 }
 
-/// 式の深さの上限。
-///
-/// 前置記法なので、壊れたファイルは深い入れ子として読めてしまう。
-/// **再帰でスタックを溢れさせないための柵。**
-const MAX_EXPR_DEPTH: usize = 64;
-
 /// 式を前置記法から読む。
+///
+/// 壊れたファイルは深い入れ子として読めてしまうので、[`MAX_LEVELS`] 段で打ち切る。
+/// **再帰でスタックを溢れさせないための柵。** これより深い式は、図面に入れるときにも断る。
 fn read_expr(r: &mut Reader<'_>, depth: usize) -> Result<Expr> {
-    if depth >= MAX_EXPR_DEPTH {
+    if depth >= MAX_LEVELS {
         return Err(r.error("式の入れ子が深すぎます".to_owned()));
     }
     let d = depth + 1;
@@ -641,7 +660,7 @@ fn read_binop(r: &mut Reader<'_>) -> Result<BinOp> {
 /// 読み取ったレコード列を [`Entity`] へ直す。
 ///
 /// 図面直下の要素と定義の中身で同じ処理を使う。
-/// 添字はすべて `read_from_bytes` で範囲を検査済み。
+/// 定義の添字は `read_with_warnings` で範囲を検査済み。レイヤが範囲外だったものはレイヤ 0 にする。
 fn build_entities(
     records: &[EntityRecord],
     layer_ids: &[LayerId],
@@ -650,9 +669,9 @@ fn build_entities(
     records
         .iter()
         .map(|rec| {
-            let layer = layer_ids
-                .get(rec.layer_index)
-                .copied()
+            let layer = rec
+                .layer_index
+                .and_then(|index| layer_ids.get(index).copied())
                 .unwrap_or(LayerId::ZERO);
             let geom = match &rec.geom {
                 GeomRecord::Plain(g) => g.clone(),
@@ -661,7 +680,7 @@ fn build_entities(
                     placement,
                     overrides,
                 } => {
-                    // 添字は `read_from_bytes` で範囲を検査済み。
+                    // 添字は `read_with_warnings` で範囲を検査済み。
                     // それでも黙って別の定義を指さないよう、ここでもエラーにする。
                     let definition = def_ids
                         .get(*definition_index)

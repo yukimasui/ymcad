@@ -93,11 +93,12 @@ fn run(place: &Place, inbox: &mpsc::Receiver<Job>, outbox: &mpsc::Sender<Done>) 
     for job in inbox {
         match job {
             Job::Write(snapshot) => {
+                let id = snapshot.id;
                 // panic しても、次からの自動保存は続ける。
                 let result = catch_unwind(AssertUnwindSafe(|| snapshot.store(place)))
                     .unwrap_or_else(|_| Err("自動保存の処理が中断しました".to_owned()));
                 // 結果を待たずに終わるときは受け手がいない。
-                let _ = outbox.send((snapshot.id, result));
+                let _ = outbox.send((id, result));
             }
             // 消せなくても困らない。次の起動で「保存せずに終わった図面」としてまた聞くだけ。
             Job::Remove(id) => drop(place.remove(id)),

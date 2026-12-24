@@ -450,6 +450,22 @@ fn a_click_that_closes_the_recent_menu_does_not_reach_the_canvas() {
     super::click(&mut h, blank);
     assert!(h.state().session.last_point().is_some(), "次は効く");
 
+    // LINE の実行中の右クリック: LINE は終わらず、メニューも出ない。
+    let mut h = drawing_with_a_line();
+    super::type_text(&mut h, "L");
+    press(&mut h, egui::Key::Enter);
+    open_recent_menu(&mut h);
+    super::context_menu::right_click(&mut h, blank);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "右クリックでも閉じる");
+    assert!(h.state().session.has_active_tool(), "LINE は続く");
+    super::context_menu::right_click(&mut h, blank);
+    assert!(!h.state().session.has_active_tool(), "次は効く");
+    open_recent_menu(&mut h);
+    super::context_menu::right_click(&mut h, blank);
+    assert!(!h.state().context_menu.is_open(), "閉じるだけ");
+    super::context_menu::right_click(&mut h, blank);
+    assert!(h.state().context_menu.is_open(), "次は出る");
+
     // 選択: 外れない。ドラッグしても矩形選択にならない。
     let mut h = drawing_with_a_line();
     let on_line = on_first_line(&h, 0.5);

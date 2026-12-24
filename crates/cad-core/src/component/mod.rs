@@ -47,13 +47,14 @@ pub mod binding;
 
 pub use binding::{Binding, ParamDecl, Slot};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entity::{Entity, Geometry};
 use crate::error::{CadError, Result};
 use crate::expr::{eval, Env};
 use crate::geom::tolerance::is_zero_len;
 use crate::geom::{Aabb, Line, Point2};
+use crate::layer::LayerId;
 
 /// 入れ子の深さの上限。
 ///
@@ -196,6 +197,10 @@ pub struct Definition {
     /// パラメータの宣言。**宣言順がパネルの表示順**になる。
     pub params: Vec<ParamDecl>,
     /// 中身。**ふつうの [`Entity`]** で、式は入っていない。
+    ///
+    /// **グループには属さない**（定義に入れるとき所属を外す）。グループは図面の図形をまとめるもので、
+    /// 残すと、分解した図形が元のグループに紛れ込んだり、解除されたグループを指したままになったりする。
+    /// `.ymc` も中身の所属は保存していない（ADR-0067）。
     pub entities: Vec<Entity>,
     /// 座標への式の束縛。**パラメトリックにしたい座標だけ**を疎に上書きする。
     ///
@@ -355,6 +360,22 @@ impl DefinitionTable {
         self.len() == 0
     }
 
+    /// 定義の中身が使っているレイヤと、使っている定義の名前（ID 昇順）。
+    ///
+    /// レイヤを削除してよいかを決めるのに使う（[`DeleteLayer`](crate::command::DeleteLayer)）。
+    /// 図面に直接置かれた図形は数えない。
+    #[must_use]
+    pub fn layer_users(&self) -> BTreeMap<LayerId, Vec<&str>> {
+        let mut users: BTreeMap<LayerId, Vec<&str>> = BTreeMap::new();
+        for (_, def) in self.iter() {
+            let layers: BTreeSet<LayerId> = def.entities.iter().map(|e| e.layer).collect();
+            for layer in layers {
+                users.entry(layer).or_default().push(&def.name);
+            }
+        }
+        users
+    }
+
     /// まだ使われていない定義名を作る（`コンポーネント1`, `コンポーネント2`, …）。
     #[must_use]
     pub fn next_default_name(&self) -> String {
@@ -493,7 +514,7 @@ pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
 
 /// インスタンスをワールド座標の**エンティティ列**へ展開する。
 ///
-/// [`resolve`] と違い、**定義の中身が持っていたレイヤ・色・グループを保つ**。
+/// [`resolve`] と違い、**定義の中身が持っていたレイヤ・色を保つ**。
 /// `EXPLODE` はこちらを使う（AutoCAD もブロックを分解すると中身のレイヤに戻る）。
 /// 入れ子では**内側のエンティティの属性が勝つ**。
 #[must_use]

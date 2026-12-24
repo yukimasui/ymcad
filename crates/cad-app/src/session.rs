@@ -4,18 +4,19 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
-use cad_core::command::ExitDefinitionEdit;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
 use crate::cmdline::dimension::{self, DimKind};
+use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
-use crate::editing::EditSession;
+use crate::editing::{self, EditHistory, EditSession};
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
+use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
 use crate::tools::{
@@ -122,6 +123,13 @@ const SELECT_ALL_WORD: &str = "ALL";
 /// 上限で打ち切る。AutoCAD の `GRIPOBJLIMIT` の既定と同じ 100。
 pub const MAX_GRIP_SELECTION: usize = 100;
 
+/// コンポーネントの編集に入ったときの案内。
+const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP で確定）";
+/// コンポーネントの編集を終えたときの案内。
+const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
+
+mod steps;
+
 /// コマンドラインとツールの実行状態。
 pub struct Session {
     /// コマンドライン。
@@ -132,8 +140,13 @@ pub struct Session {
     tool: Option<Box<dyn Tool>>,
     /// ツール開始前の選択待ち段階か。
     awaiting_selection: bool,
+    /// 実行中のコマンドの 1 手ごとの控え（古い順）。「1 手戻る」で新しいものから戻す（ADR-0052）。
+    /// コマンドが終わったら空にする（[`Self::end_tool`]）。待機中は必ず空。
+    steps: Vec<steps::Step>,
     /// コンポーネントの編集セッション。編集中だけ `Some`。
     editing: Option<EditSession>,
+    /// 編集に入った・出たの記録。出入りを取り消したときに `editing` も戻す。
+    edit_history: EditHistory,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -176,7 +189,9 @@ impl Session {
             selection: Selection::new(),
             tool: None,
             awaiting_selection: false,
+            steps: Vec::new(),
             editing: None,
+            edit_history: EditHistory::default(),
             crossing_rects: Vec::new(),
             view_actions: Vec::new(),
             ui_actions: Vec::new(),
@@ -232,6 +247,7 @@ impl Session {
             gripping: self.is_gripping(),
             wants_entity: !self.awaiting_selection && self.wants_entity(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
+            can_step_back: self.can_step_back(),
         })
     }
 
@@ -269,33 +285,19 @@ impl Session {
             return;
         };
 
-        let (members, origins) = session.members(doc);
-        if members.is_empty() {
-            // 中身が全部消されている。空の定義を作ると使い道が無いので断る。
+        if let Err(reason) = session.finish(doc) {
             self.cmdline
-                .error("中身がすべて消されています。1 つ以上残してください");
+                .error(format!("編集を終えられません: {reason}"));
             // 編集は続けられるよう、セッションを戻す。
             self.editing = Some(session);
             return;
         }
-
-        let cmd = Box::new(ExitDefinitionEdit::new(
-            "ENDCOMP",
-            session.definition(),
-            session.placement(),
-            members,
-            origins,
-        ));
-        match doc.apply(cmd) {
-            Ok(()) => {
-                self.selection.clear();
-                self.cmdline.info("コンポーネントの編集を終えました");
-            }
-            Err(e) => {
-                self.cmdline.error(format!("書き戻せませんでした: {e}"));
-                self.editing = Some(session);
-            }
+        self.cmdline.info(EDIT_ENDED);
+        if let Some(note) = session.moved_to_another_layer(doc) {
+            self.cmdline.info(note);
         }
+        self.selection.clear();
+        self.edit_history.push(Some(session), None);
     }
 
     /// 実行中のツールが**生の文字列**を待っているか。
@@ -378,6 +380,7 @@ impl Session {
         self.selection.clear();
         self.crossing_rects.clear();
         self.editing = None;
+        self.edit_history = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
     }
@@ -555,17 +558,11 @@ impl Session {
     /// 始めたときも同じ経路で取り消すので、選択を残したまま MOVE などへ移れる。
     pub fn cancel(&mut self) {
         let gripping = self.is_gripping();
-        if self.tool.is_some() || self.awaiting_selection {
-            self.cmdline.info("*取り消し*");
-        }
-        self.tool = None;
-        self.awaiting_selection = false;
+        self.stop_tool();
         if !gripping {
             self.selection.clear();
             self.crossing_rects.clear();
         }
-        self.cmdline.clear_input();
-        self.cmdline.reset_dimension();
     }
 
     /// 空のまま確定された場合。
@@ -606,6 +603,10 @@ impl Session {
                 self.select_all(doc);
                 return;
             }
+            // `U` は最後のクリック・矩形 1 回ぶんを戻す（Ctrl+Z と同じ）。
+            if self.handle_step_word(text, doc) {
+                return;
+            }
             self.cmdline
                 .error("選択中です。オブジェクトをクリックするか Enter で確定してください");
             return;
@@ -622,6 +623,11 @@ impl Session {
             // `データー` の長音が `-` に直されて壊れる。
             if self.wants_raw_text() {
                 self.feed_tool(StepInput::Word(text.to_owned()), doc);
+                return;
+            }
+            // `U` / `UNDO` はどのツールでも「1 手戻る」（ADR-0052）。ツールへは渡さない。
+            // 生の文字列を待っている段階（上）では、名前や式の 1 文字なので奪わない。
+            if self.handle_step_word(text, doc) {
                 return;
             }
             // 直接距離入力。寸法入力に参加しているツールで数値 1 つだけなら、
@@ -652,6 +658,17 @@ impl Session {
         self.start(text, doc);
     }
 
+    /// 実行中に打たれた `U` / `UNDO`・`REDO` なら処理して `true`（ADR-0052）。全角でもよい。
+    fn handle_step_word(&mut self, text: &str, doc: &mut Document) -> bool {
+        match tools::immediate(&coord::normalize_ascii(text)) {
+            Some(cmd @ (Immediate::Undo | Immediate::Redo)) => {
+                self.run_immediate(cmd, doc);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// グリップを掴んでいる間に打たれた文字列（Issue #30）。
     ///
     /// - 数値 1 つ … 直接距離入力（基点から、カーソルの向きにその長さ。基点は形の基準）
@@ -680,6 +697,7 @@ impl Session {
             self.cancel();
         } else if let Some(cmd) = tools::immediate(&word).filter(|c| c.keeps_running_command()) {
             // パネルの開閉と保存は、リボンと同じく掴んだまま（ADR-0037 決定 3）。
+            // REDO は「コマンドの途中ではやり直せません」と案内するだけ（ADR-0052）。
             self.run_immediate(cmd, doc);
         } else if tools::lookup(&word).is_some() {
             self.cancel();
@@ -725,11 +743,13 @@ impl Session {
     /// - **変換中（IME）は何もしない。** バッファには未確定の文字列が入っていて、捨てると
     ///   入力欄が「変換中」のまま空になり、以後の Enter が効かなくなる（ADR-0002）。
     ///   確定か取り消しを促すエラーだけを出す
-    /// - **パネルを開閉するだけのコマンド（LAYER / COMPONENTS / PROPERTIES）は実行中のコマンドを中断しない**
+    /// - **パネルを開閉するだけのコマンド（LAYER / COMPONENTS / PROPERTIES）と保存は実行中のコマンドを中断しない**
     ///   （[`Immediate::keeps_running_command`]）。実行中のツール・選択・打ちかけの文字は
     ///   そのままで、再実行の対象も実行中のコマンドのまま変えない
     /// - **選択待ち（「オブジェクトを選択」）の SELECTALL は中断せずに選び足す**（Ctrl+A と同じ。
     ///   ADR-0044）。点や値の入力中に押したときは、ほかのボタンと同じく中断してから全選択する
+    /// - **UNDO は実行中のコマンドを 1 手戻す**（Ctrl+Z・打った `U` と同じ。ADR-0052）。REDO は
+    ///   途中では使えないことを案内するだけ。どちらも再実行の対象は変えない
     ///
     /// 入口の関係:
     /// - コマンドラインで打った名前 … `handle_submission` → `handle_text` → [`Self::start`]
@@ -799,8 +819,13 @@ impl Session {
 
     /// ツールを実際に走らせる。`start` とパネルからの起動が共有する。
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
+        if let Some(reason) = tool.refusal(&self.ctx(doc)) {
+            self.cmdline.error(reason);
+            return;
+        }
         self.cmdline.remember_command(tool.name());
         let wants_selection = tool.wants_selection();
+        self.steps.clear();
         self.tool = Some(tool);
 
         if wants_selection && self.selection.is_empty() {
@@ -810,6 +835,8 @@ impl Session {
         } else if wants_selection {
             // 既に選択済みならそのまま先へ進む。
             self.feed_tool(StepInput::SelectionReady, doc);
+            // 始める前に済んでいた選択は、このコマンドの手ではない。ここから戻るとコマンドが終わる。
+            self.steps.clear();
         }
     }
 
@@ -840,6 +867,21 @@ impl Session {
                 self.ui_actions.push(UiAction::File(action));
                 return;
             }
+            // コマンドの途中の UNDO は、図面ではなくそのコマンドの手を 1 つ戻す（ADR-0052）。
+            // REDO は使えない（戻した手はツールの状態ごと捨てているので、やり直せない）。
+            Immediate::Undo if self.tool.is_some() => {
+                self.step_back(doc);
+                if self.tool.is_none() {
+                    // Ctrl+Z を押し続けていても、コマンドが終わったところで一度止める。
+                    // 気づかないうちに、始める前の図形まで取り消さないように。
+                    self.cmdline.stop_key_repeat();
+                }
+                return;
+            }
+            Immediate::Redo if self.tool.is_some() => {
+                self.info_once(steps::REDO_UNAVAILABLE);
+                return;
+            }
             Immediate::Undo | Immediate::Redo => {}
         }
 
@@ -849,10 +891,15 @@ impl Session {
             _ => unreachable!("直前に処理済み"),
         };
         match result {
-            Ok(Some(name)) => self
-                .cmdline
-                .info(format!("{}: {}", cmd.name(), display_name(name))),
-            Ok(None) => self.cmdline.info(match cmd {
+            Ok(Some(name)) => {
+                self.cmdline
+                    .info(format!("{}: {}", cmd.name(), display_name(name)));
+                if matches!(name, editing::ENTER_COMMAND | editing::EXIT_COMMAND) {
+                    self.follow_edit_history(cmd);
+                }
+            }
+            // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
+            Ok(None) => self.info_once(match cmd {
                 Immediate::Undo => "これ以上取り消せません",
                 _ => "やり直せる操作がありません",
             }),
@@ -861,84 +908,115 @@ impl Session {
         self.selection.retain_editable(doc);
     }
 
+    /// コンポーネントの編集の出入りを取り消した・やり直した後に、編集中かどうかも合わせる。
+    ///
+    /// Ctrl+Z を押し続けていても、編集の境目で一度止める（コマンドの始まりと同じ理由）。
+    fn follow_edit_history(&mut self, cmd: Immediate) {
+        let undone = matches!(cmd, Immediate::Undo);
+        // やり直しで置かれる要素の ID は初回と同じ（ADR-0051）なので、控えた編集がそのまま使える。
+        self.editing = if undone {
+            self.edit_history.undo()
+        } else {
+            self.edit_history.redo()
+        };
+        self.cmdline.info(match (&self.editing, undone) {
+            (Some(_), _) => EDITING_NOTE,
+            (None, true) => "コンポーネントの編集を始める前に戻りました",
+            (None, false) => EDIT_ENDED,
+        });
+        self.cmdline.stop_key_repeat();
+    }
+
     /// ツールへ 1 手渡し、結果を処理する。
+    ///
+    /// ツールが続く手は、渡す前の状態の控えを積む（「1 手戻る」。ADR-0052）。断られた手
+    /// （`Reject`）は状態が変わらないので積まない。
     fn feed_tool(&mut self, input: StepInput, doc: &mut Document) {
+        let Some(before) = self.checkpoint(doc) else {
+            return;
+        };
         let Some(mut tool) = self.tool.take() else {
             return;
         };
+        // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
+        let was_selecting = std::mem::take(&mut self.awaiting_selection);
         // 点を受け取ったら寸法入力の固定を外す（次の点へ進んだ）。
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
         let is_point = matches!(input, StepInput::Point(_));
 
-        let outcome = {
-            let ctx = ToolCtx {
-                doc,
-                selection: &self.selection,
-                layer: doc.layers().current(),
-                crossing_rects: &self.crossing_rects,
-                settings: self.settings,
-                editing: self.editing.as_ref(),
-            };
-            tool.step(input, &ctx)
-        };
+        let outcome = tool.step(input, &self.ctx(doc));
 
         let name = tool.name();
         if is_point && !matches!(outcome, StepOutcome::Reject(_)) {
             self.cmdline.reset_dimension();
         }
         match outcome {
-            StepOutcome::Continue => self.tool = Some(tool),
+            StepOutcome::Continue => {
+                self.record_step(before, false, doc);
+                self.tool = Some(tool);
+            }
             StepOutcome::Reject(msg) => {
                 self.cmdline.error(msg);
+                // 選択を確定したのに断られた（UNGROUP でグループに属さない図形を選んだ等）。選択待ちは
+                // もう終わっているので 1 手に数え、戻って選び直せるようにする。
+                if was_selecting {
+                    self.record_step(before, false, doc);
+                }
                 self.tool = Some(tool);
             }
             StepOutcome::Apply(cmd) => {
                 self.apply(cmd, name, doc);
             }
             StepOutcome::ApplyAndContinue(cmd) => {
-                self.apply(cmd, name, doc);
+                if self.apply(cmd, name, doc) {
+                    self.record_step(before, true, doc);
+                } else {
+                    self.record_refused_step(before, tool.as_ref(), doc);
+                }
                 self.tool = Some(tool);
             }
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
             }
             StepOutcome::Setting(settings) => {
+                // 覚えた値（FILLET の半径など）は戻さない。戻るのは入力の段階だけ。
                 self.settings = settings;
+                self.record_step(before, false, doc);
                 self.tool = Some(tool);
             }
-            StepOutcome::ApplyAndEdit {
-                command,
-                definition,
-                placement,
-            } => {
-                // 適用の前後で差分を取り、置かれた要素を編集セッションに記録する。
-                // 並びはスロット昇順 = 挿入順 = 定義の中身の順。
-                let before: Vec<cad_core::EntityId> = doc.entities().ids().collect();
-                self.apply(command, name, doc);
-                let entered: Vec<cad_core::EntityId> = doc
-                    .entities()
-                    .ids()
-                    .filter(|id| !before.contains(id))
-                    .collect();
-                if entered.is_empty() {
-                    // 適用に失敗した（エラーは `apply` が出している）。
-                    return;
+            StepOutcome::EditComponent(instance) => match EditSession::enter(doc, instance) {
+                Ok(session) => {
+                    self.selection.retain_existing(doc);
+                    let before = self.editing.replace(session.clone());
+                    self.edit_history.push(before, Some(session));
+                    self.cmdline.info(EDITING_NOTE);
                 }
-                self.editing = Some(EditSession::new(doc, definition, placement, entered));
-                self.cmdline
-                    .info("コンポーネントを編集中です（ENDCOMP で確定）");
-            }
+                Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
+            },
             StepOutcome::Abort(msg) => self.cmdline.error(format!("{}: {msg}", display_name(name))),
             StepOutcome::Finish => {}
         }
+        if self.tool.is_none() {
+            self.end_tool();
+        }
     }
 
-    fn apply(&mut self, cmd: Box<dyn cad_core::Command>, name: &'static str, doc: &mut Document) {
-        match doc.apply(cmd) {
-            Ok(()) => {}
-            Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
-        }
+    /// 図面へ適用し、できたかを返す。できなければエラーを出す。
+    fn apply(
+        &mut self,
+        cmd: Box<dyn cad_core::Command>,
+        name: &'static str,
+        doc: &mut Document,
+    ) -> bool {
+        let applied = match doc.apply(cmd) {
+            Ok(()) => true,
+            Err(e) => {
+                self.cmdline.error(format!("{}: {e}", display_name(name)));
+                false
+            }
+        };
         self.selection.retain_existing(doc);
+        applied
     }
 
     // ---- キャンバスからの入力 ---------------------------------------------
@@ -1035,6 +1113,7 @@ impl Session {
                 }
             }
             ClickTarget::Select(members) => {
+                let before = self.checkpoint(doc);
                 for member in members {
                     if shift {
                         self.selection.remove(member);
@@ -1042,7 +1121,33 @@ impl Session {
                         self.selection.insert(member);
                     }
                 }
+                self.record_selecting(before, false, doc);
             }
+        }
+    }
+
+    /// `model` を右クリックしてメニューを出す前に、選択を合わせる（ADR-0052）。
+    ///
+    /// 図形の上で、それが選択に入っていなければ、選択をその図形（グループならグループ全体）に
+    /// **替える**。メニューの「消す」「移動」が、指した図形だけに効くように。選択に入っている
+    /// 図形の上と、何も無い所では選択を変えない。
+    pub fn select_for_menu(
+        &mut self,
+        model: Point2,
+        pick_tolerance: f64,
+        doc: &Document,
+        picker: &mut dyn Picker,
+    ) {
+        let Some(id) = picker.pick(doc, model, pick_tolerance) else {
+            return;
+        };
+        if self.selection.contains(id) {
+            return;
+        }
+        self.selection.clear();
+        self.crossing_rects.clear();
+        for member in selection::expand_to_group(doc, id) {
+            self.selection.insert(member);
         }
     }
 
@@ -1159,9 +1264,10 @@ impl Session {
     /// 案内する（[`SELECT_ALL_UNAVAILABLE`]。直前の行が同じ案内なら積まない）。
     pub fn select_all(&mut self, doc: &Document) -> bool {
         if !self.can_select_all() {
-            self.notify_select_all_unavailable();
+            self.info_once(SELECT_ALL_UNAVAILABLE);
             return false;
         }
+        let before = self.checkpoint(doc);
         let mut selected = 0;
         let mut outside_edit = 0;
         for id in selection::selectable_ids(doc) {
@@ -1171,24 +1277,59 @@ impl Session {
                 outside_edit += 1;
             }
         }
+        self.record_selecting(before, false, doc);
         let excluded = doc.entities().len().saturating_sub(selected);
         self.cmdline
             .info(select_all_notice(selected, outside_edit, excluded));
         true
     }
 
-    /// 全選択が効かない段階で押されたことを案内する。
+    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）を実行する。キーを奪う規則は
+    /// `cmdline::keys`（持ち主・変換中・モーダル・入力欄が空か）、**効く段階かはここから先**で決める。
     ///
-    /// Ctrl+A の押しっぱなし（キーリピート）や連打で同じ行が履歴（上限 200 行）を埋め、前の案内や
+    /// ボタンや打った名前と違い、履歴に入力の行（`> UNDO`）は残さず、空の Enter での再実行の
+    /// 対象も変えない（ADR-0044 決定 3 と同じ。続けて描きたいのは直前の作図コマンドなので）。
+    pub fn handle_drawing_key(&mut self, key: DrawingKey, doc: &mut Document) {
+        match key {
+            DrawingKey::SelectAll => {
+                self.select_all(doc);
+            }
+            DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
+            DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
+            DrawingKey::Erase => self.erase_selection(doc),
+        }
+    }
+
+    /// 選んだ図形を消す（Delete）。待機中で選択があるときだけ。それ以外は黙って何もしない。
+    ///
+    /// 消すこと自体は ERASE に任せる（選択を渡して 1 手進めるだけ）。
+    pub fn erase_selection(&mut self, doc: &mut Document) {
+        if self.tool.is_some() || self.selection.is_empty() {
+            return;
+        }
+        let count = self.selection.len();
+        let revision = doc.revision();
+        self.tool = Some(Box::new(EraseTool));
+        self.feed_tool(StepInput::SelectionReady, doc);
+        if doc.revision() != revision {
+            // 打った ERASE と違って履歴に何も残らないので、消した数を残す（画面の外の図形も消える）。
+            self.cmdline
+                .info(format!("{count} 個のオブジェクトを消しました"));
+        }
+    }
+
+    /// 効かない段階でキーを押されたことなどを案内する。
+    ///
+    /// 押しっぱなし（キーリピート）や連打で同じ行が履歴（上限 200 行）を埋め、前の案内や
     /// エラーが流れて消えないよう、直前の行が同じ案内なら積まない。間に別の行が入れば、また出す。
-    fn notify_select_all_unavailable(&mut self) {
+    fn info_once(&mut self, text: &str) {
         let repeated = self
             .cmdline
             .history()
             .last()
-            .is_some_and(|l| l.kind == LineKind::Info && l.text == SELECT_ALL_UNAVAILABLE);
+            .is_some_and(|l| l.kind == LineKind::Info && l.text == text);
         if !repeated {
-            self.cmdline.info(SELECT_ALL_UNAVAILABLE);
+            self.cmdline.info(text);
         }
     }
 
@@ -1203,7 +1344,9 @@ impl Session {
         if self.wants_point() {
             return;
         }
+        let before = self.checkpoint(doc);
         let hits = selection::pick_in_rect(doc, rect, mode);
+        let hit_any = !hits.is_empty();
         for id in hits {
             for member in selection::expand_to_group(doc, id) {
                 if shift {
@@ -1216,22 +1359,24 @@ impl Session {
 
         // STRETCH が使う範囲。交差選択のときだけ、追加選択の場合だけ覚える。
         // Shift での選択解除では範囲を増やさない（動かす対象を広げてしまうため）。
-        if mode == WindowMode::Crossing && !shift {
+        let widens = mode == WindowMode::Crossing && !shift;
+        if widens {
             self.crossing_rects.push(rect);
         }
+        // 選び済みの図形に交差窓を重ねると、選択は同じでも STRETCH の動かす点が増えるので 1 手に数える。
+        self.record_selecting(before, widens && hit_any, doc);
     }
 
     /// 選択待ちを終える。
     fn finish_selection(&mut self, doc: &mut Document) {
         if self.selection.is_empty() {
             self.cmdline.error("オブジェクトが選択されていません");
-            self.tool = None;
-            self.awaiting_selection = false;
+            self.end_tool();
             return;
         }
-        self.awaiting_selection = false;
         self.cmdline
             .info(format!("{} 個のオブジェクトを選択", self.selection.len()));
+        // 選択待ちは、ツールへ渡す `feed_tool` が終わらせる（1 手戻ると選択待ちに戻る）。
         self.feed_tool(StepInput::SelectionReady, doc);
     }
 }
@@ -1260,6 +1405,12 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 }
 
 #[cfg(test)]
+mod edit_history_tests;
+
+#[cfg(test)]
+mod edit_walk_tests;
+
+#[cfg(test)]
 mod grip_tests;
 
 #[cfg(test)]
@@ -1267,6 +1418,9 @@ mod hint_tests;
 
 #[cfg(test)]
 mod select_all_tests;
+
+#[cfg(test)]
+mod step_back_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4810,10 +4964,10 @@ mod ui_start_tests {
         assert_eq!(doc.entities().len(), 1, "ポリラインは最後まで描ける");
     }
 
-    /// ツールとして動くもの（ZOOM）や図面を変える即時コマンド（UNDO）は今までどおり中断する。
+    /// ツールとして動くもの（ZOOM）や図面を入れ替える即時コマンド（NEW）は中断する。
     #[test]
     fn other_commands_still_interrupt() {
-        for name in ["ZOOM", "UNDO", "NEW"] {
+        for name in ["ZOOM", "NEW"] {
             let mut s = Session::new();
             let mut doc = Document::new();
             s.start_command_from_ui("LINE", &mut doc);
@@ -4827,9 +4981,10 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、保存の 2 つだけ。
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、保存の 2 つと、実行中のコマンドの手を
+    /// 相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
-    fn only_panel_toggles_and_saves_keep_the_running_command() {
+    fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
         let keeping: Vec<_> = tools::COMMANDS
             .iter()
             .filter(|c| tools::immediate(c.name).is_some_and(Immediate::keeps_running_command))
@@ -4837,7 +4992,15 @@ mod ui_start_tests {
             .collect();
         assert_eq!(
             keeping,
-            vec!["COMPONENTS", "LAYER", "PROPERTIES", "SAVE", "SAVEAS"]
+            vec![
+                "COMPONENTS",
+                "UNDO",
+                "REDO",
+                "LAYER",
+                "PROPERTIES",
+                "SAVE",
+                "SAVEAS"
+            ]
         );
     }
 

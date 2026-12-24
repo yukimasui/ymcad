@@ -474,9 +474,9 @@ fn an_unknown_geometry_kind_is_rejected() {
     }
 }
 
-/// 範囲外のレイヤ参照を拒否すること。
+/// 範囲外のレイヤ参照は、図形を失わないようレイヤ 0 に付け直し、警告を返すこと（ADR-0067）。
 #[test]
-fn an_out_of_range_layer_reference_is_rejected() {
+fn an_out_of_range_layer_reference_falls_back_to_layer_zero() {
     let mut doc = Document::new();
     add(
         &mut doc,
@@ -490,13 +490,49 @@ fn an_out_of_range_layer_reference_is_rejected() {
     let at = find_first_entity_tag_offset(&doc) + 1 + 32;
     bytes[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
 
-    let err = read::read_from_bytes(&bytes).expect_err("範囲外の参照は読めない");
-    match err {
-        CadError::Format { message, .. } => {
-            assert!(message.contains("レイヤの参照が範囲外"), "{message}");
-        }
-        other => panic!("形式エラーのはず: {other:?}"),
+    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+    assert_same_drawing(&doc, &loaded);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("レイヤ 0"), "{warnings:?}");
+    assert!(warnings[0].contains("1 個"), "{warnings:?}");
+}
+
+/// 同じ名前のレイヤ・グループが 2 つあるファイルは、1 つにまとめて開くこと。
+///
+/// ymcad は書かないが、手で作ったファイルにはあり得る。前から開けていたので、開けるままにする。
+#[test]
+fn repeated_layer_and_group_names_are_merged() {
+    let mut doc = Document::new();
+    let layers: Vec<LayerId> = ["壁1", "壁2"]
+        .map(|name| add_layer(&mut doc, name, AciColor(1)))
+        .to_vec();
+    let line = |layer| Entity::new(Geometry::Line(Line::new(p(0.0, 0.0), p(1.0, 0.0))), layer);
+    add(&mut doc, layers.iter().map(|l| line(*l)).collect());
+    let ids: Vec<EntityId> = doc.entities().ids().collect();
+    for (name, id) in ["柱1", "柱2"].iter().zip(&ids) {
+        doc.apply(Box::new(CreateGroup::new("GROUP", *name, vec![*id])))
+            .expect("グループを作れるはず");
     }
+
+    let mut bytes = write::write_to_bytes(&doc);
+    for (from, to) in [("壁2", "壁1"), ("柱2", "柱1")] {
+        let at = bytes
+            .windows(from.len())
+            .position(|w| w == from.as_bytes())
+            .expect("名前が書かれているはず");
+        bytes[at..at + from.len()].copy_from_slice(to.as_bytes());
+    }
+
+    let (loaded, _) = read::read_with_warnings(&bytes).expect("開ける");
+    let layer = loaded.layers().by_name("壁1").expect("あるはず");
+    let group = loaded.groups().by_name("柱1").expect("あるはず");
+    assert_eq!(loaded.layers().iter().count(), 2, "レイヤ 0 と壁1");
+    assert_eq!(loaded.groups().iter().count(), 1);
+    let entities: Vec<_> = loaded.entities().iter().map(|(_, e)| e).collect();
+    assert_eq!(entities.len(), 2);
+    assert!(entities
+        .iter()
+        .all(|e| e.layer == layer && e.group == Some(group)));
 }
 
 /// 単位ベクトルでない方向の作図線を拒否すること（不変条件を外から壊せないこと）。

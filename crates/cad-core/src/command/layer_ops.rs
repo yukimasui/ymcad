@@ -218,6 +218,10 @@ impl Command for SetCurrentLayer {
 }
 
 /// レイヤを削除する。所属エンティティも一緒に消し、Undo で両方戻す。
+///
+/// **コンポーネントの中身が使っているレイヤは削除できない**（[`CadError::LayerInUse`]）。
+/// 中身まで一緒に消すと、図面のあちこちにある配置の形が黙って変わる。放っておくと中身が
+/// 存在しないレイヤを指し、分解した図形が描かれも選ばれもしなくなる（ADR-0067）。
 #[derive(Debug)]
 pub struct DeleteLayer {
     target: LayerId,
@@ -247,8 +251,15 @@ impl Command for DeleteLayer {
         if ctx.layers().current() == self.target {
             return Err(CadError::NotEditable("現在レイヤは削除できません"));
         }
-        if ctx.layers().get(self.target).is_none() {
-            return Err(CadError::LayerNotFound);
+        let layer = ctx
+            .layers()
+            .get(self.target)
+            .ok_or(CadError::LayerNotFound)?;
+        if let Some(users) = ctx.definitions().layer_users().get(&self.target) {
+            return Err(CadError::LayerInUse {
+                layer: layer.name.clone(),
+                components: users.iter().map(|name| (*name).to_owned()).collect(),
+            });
         }
 
         // 所属エンティティを先に確定させてから削除する。
@@ -342,7 +353,7 @@ impl Command for MoveEntitiesToLayer {
                 Err(err) => {
                     // 「全部成功するか、何も変えずに失敗するか」を守るため、
                     // ここまでに移動した分を元のレイヤへ戻してから Err を返す。
-                    for (rid, rl) in self.prev.drain(..) {
+                    for (rid, rl) in self.prev.drain(..).rev() {
                         if let Ok(e) = ctx.entity_mut(rid) {
                             e.layer = rl;
                         }
@@ -355,7 +366,8 @@ impl Command for MoveEntitiesToLayer {
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        for (id, layer) in self.prev.drain(..) {
+        // 逆順に戻すので、同じ図形が 2 回指定されていても最初のレイヤに戻る。
+        for (id, layer) in self.prev.drain(..).rev() {
             let e = ctx.entity_mut(id)?;
             e.layer = layer;
         }

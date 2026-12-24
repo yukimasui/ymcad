@@ -23,8 +23,26 @@ pub enum CadError {
 
     /// コンポーネントの入れ子が循環する（定義が自分自身を含む）。
     ///
-    /// 循環した定義は解決を無限再帰させるので、**挿入前にコマンドが弾く**。
-    DefinitionCycle,
+    /// 循環した定義は解決を無限再帰させるので、**図面に入れる前にコマンドが弾く**。
+    DefinitionCycle {
+        /// 中身を入れようとした定義の名前。
+        outer: String,
+        /// 中に入れようとした定義の名前。`outer` 自身か、`outer` を（直接・間接に）含む定義。
+        inner: String,
+    },
+
+    /// コンポーネントの中身が使っているので、レイヤを削除できない。
+    LayerInUse {
+        /// 削除しようとしたレイヤの名前。
+        layer: String,
+        /// そのレイヤを中身が使っているコンポーネントの名前。
+        components: Vec<String>,
+    },
+
+    /// 書き出すと、あとで開けないファイルになる図面。中身は原因の説明。
+    ///
+    /// 書く前に確かめて断るので、前に保存したファイルは変わらない。
+    Unsavable(String),
 
     /// 復元しようとしたスロットが既に埋まっている。
     ///
@@ -71,9 +89,22 @@ impl fmt::Display for CadError {
             Self::LayerNotFound => write!(f, "レイヤが見つかりません"),
             Self::GroupNotFound => write!(f, "グループが見つかりません"),
             Self::DefinitionNotFound => write!(f, "コンポーネント定義が見つかりません"),
-            Self::DefinitionCycle => {
-                write!(f, "コンポーネントの入れ子が循環します")
+            Self::DefinitionCycle { outer, inner } if outer == inner => {
+                write!(f, "コンポーネント「{outer}」の中に「{outer}」自身は入れられません")
             }
+            Self::DefinitionCycle { outer, inner } => write!(
+                f,
+                "コンポーネント「{outer}」の中に「{inner}」は入れられません（「{inner}」が「{outer}」を含んでいます）"
+            ),
+            Self::LayerInUse { layer, components } => write!(
+                f,
+                "レイヤ「{layer}」はコンポーネント{}の中身が使っているので削除できません",
+                quoted_names(components)
+            ),
+            Self::Unsavable(why) => write!(
+                f,
+                "このまま書くと開けないファイルになるので、書き込みをやめました（書き込み先はそのままです）。原因: {why}"
+            ),
             Self::SlotOccupied => write!(f, "復元先のスロットが既に使用されています"),
             Self::DegenerateGeometry(what) => {
                 write!(f, "ジオメトリとして成立しません: {what}")
@@ -89,3 +120,16 @@ impl fmt::Display for CadError {
 }
 
 impl std::error::Error for CadError {}
+
+/// 文に並べる名前の最大数。
+const MAX_LISTED_NAMES: usize = 5;
+
+/// 名前を「A」「B」の形で並べる。多ければ [`MAX_LISTED_NAMES`] 個で打ち切り、残りの数を添える。
+pub(crate) fn quoted_names<S: AsRef<str>>(names: &[S]) -> String {
+    let shown = names.iter().take(MAX_LISTED_NAMES);
+    let mut list: String = shown.map(|n| format!("「{}」", n.as_ref())).collect();
+    if let Some(rest @ 1..) = names.len().checked_sub(MAX_LISTED_NAMES) {
+        list += &format!("ほか {rest} 個");
+    }
+    list
+}

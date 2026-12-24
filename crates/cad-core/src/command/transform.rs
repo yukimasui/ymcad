@@ -4,6 +4,7 @@ use super::{Command, Created, EditCtx};
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::{Line, Point2, Vec2};
+use crate::integrity;
 
 /// `sources` を 1 つずつ `make` に通した複製。1 つでも無ければエラー。
 ///
@@ -24,14 +25,70 @@ fn copies_of(
         .collect()
 }
 
+/// その場で変形した図形の、変える前の形。ID を保ったまま形だけ変えるコマンドが持つ。
+///
+/// 取り消しは控えた形をそのまま書き戻す。逆の変形を計算し直すと、浮動小数点の誤差が残る。
+#[derive(Debug, Default)]
+pub(super) struct Reshaped(Vec<(EntityId, Geometry)>);
+
+impl Reshaped {
+    /// `targets` の形を 1 つずつ `make` に通す。全部変えるか、何も変えずに失敗するかのどちらか。
+    ///
+    /// # Errors
+    ///
+    /// 図形が無い場合と、変えた後の形が図面に入れられない場合（インスタンスを縮めすぎて倍率が 0 とみなされる、
+    /// など。通すと、保存したファイルが開けなくなる）。
+    pub(super) fn apply(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        targets: &[EntityId],
+        make: impl Fn(&Geometry) -> Geometry,
+    ) -> Result<()> {
+        // やり直しで 2 度目に実行されることがあるので、必ず作り直す。
+        self.0.clear();
+        for id in targets {
+            if let Err(e) = self.apply_one(ctx, *id, &make) {
+                let _ = self.restore(ctx);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_one(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        id: EntityId,
+        make: impl Fn(&Geometry) -> Geometry,
+    ) -> Result<()> {
+        let before = &ctx.entities().get(id).ok_or(CadError::EntityNotFound)?.geom;
+        let after = make(before);
+        integrity::check_geometry(&after, ctx.definitions())?;
+        let before = std::mem::replace(&mut ctx.entity_mut(id)?.geom, after);
+        self.0.push((id, before));
+        Ok(())
+    }
+
+    /// 変える前の形へ戻す。逆順に戻すので、同じ図形が 2 回指定されていても最初の形に戻る。
+    ///
+    /// # Errors
+    ///
+    /// 図形が無い場合。
+    pub(super) fn restore(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        for (id, geom) in self.0.drain(..).rev() {
+            ctx.entity_mut(id)?.geom = geom;
+        }
+        Ok(())
+    }
+}
+
 /// 選択した要素を平行移動する。
 #[derive(Debug)]
 pub struct MoveEntities {
     name: &'static str,
     targets: Vec<EntityId>,
     delta: Vec2,
-    /// Undo で元のジオメトリへ正確に戻すための退避先。
-    originals: Vec<(EntityId, Geometry)>,
+    reshaped: Reshaped,
 }
 
 impl MoveEntities {
@@ -42,44 +99,19 @@ impl MoveEntities {
             name,
             targets,
             delta,
-            originals: Vec::new(),
+            reshaped: Reshaped::default(),
         }
     }
 }
 
 impl Command for MoveEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.originals.clear();
-        for id in &self.targets {
-            match ctx.entity_mut(*id) {
-                Ok(e) => {
-                    self.originals.push((*id, e.geom.clone()));
-                    e.geom = e.geom.translated(self.delta);
-                }
-                Err(err) => {
-                    // 「全部成功するか、何も変えずに失敗するか」を守るため、
-                    // ここまでに移動した分を元のジオメトリへ戻してから Err を返す。
-                    for (rid, rg) in self.originals.drain(..) {
-                        if let Ok(e) = ctx.entity_mut(rid) {
-                            e.geom = rg;
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        Ok(())
+        self.reshaped
+            .apply(ctx, &self.targets, |g| g.translated(self.delta))
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 退避しておいた元のジオメトリをそのまま書き戻す（`-delta` の再計算はしない。
-        // 浮動小数点の往復誤差を一切持ち込まないため）。
-        for (id, geom) in self.originals.drain(..) {
-            let e = ctx.entity_mut(id)?;
-            e.geom = geom;
-        }
-        Ok(())
+        self.reshaped.restore(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -138,8 +170,7 @@ pub struct RotateEntities {
     targets: Vec<EntityId>,
     center: Point2,
     angle: f64,
-    /// Undo で元のジオメトリへ正確に戻すための退避先。
-    originals: Vec<(EntityId, Geometry)>,
+    reshaped: Reshaped,
 }
 
 impl RotateEntities {
@@ -151,43 +182,19 @@ impl RotateEntities {
             targets,
             center,
             angle,
-            originals: Vec::new(),
+            reshaped: Reshaped::default(),
         }
     }
 }
 
 impl Command for RotateEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.originals.clear();
-        for id in &self.targets {
-            match ctx.entity_mut(*id) {
-                Ok(e) => {
-                    self.originals.push((*id, e.geom.clone()));
-                    e.geom = e.geom.rotated(self.center, self.angle);
-                }
-                Err(err) => {
-                    // 「全部成功するか、何も変えずに失敗するか」を守るため、
-                    // ここまでに回転した分を元のジオメトリへ戻してから Err を返す。
-                    for (rid, rg) in self.originals.drain(..) {
-                        if let Ok(e) = ctx.entity_mut(rid) {
-                            e.geom = rg;
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        Ok(())
+        self.reshaped
+            .apply(ctx, &self.targets, |g| g.rotated(self.center, self.angle))
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 退避しておいた元のジオメトリをそのまま書き戻す（逆回転の再計算はしない）。
-        for (id, geom) in self.originals.drain(..) {
-            let e = ctx.entity_mut(id)?;
-            e.geom = geom;
-        }
-        Ok(())
+        self.reshaped.restore(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -248,8 +255,7 @@ pub struct ScaleEntities {
     targets: Vec<EntityId>,
     center: Point2,
     factor: f64,
-    /// Undo で元のジオメトリへ正確に戻すための退避先。
-    originals: Vec<(EntityId, Geometry)>,
+    reshaped: Reshaped,
 }
 
 impl ScaleEntities {
@@ -261,43 +267,19 @@ impl ScaleEntities {
             targets,
             center,
             factor,
-            originals: Vec::new(),
+            reshaped: Reshaped::default(),
         }
     }
 }
 
 impl Command for ScaleEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.originals.clear();
-        for id in &self.targets {
-            match ctx.entity_mut(*id) {
-                Ok(e) => {
-                    self.originals.push((*id, e.geom.clone()));
-                    e.geom = e.geom.scaled(self.center, self.factor);
-                }
-                Err(err) => {
-                    // 「全部成功するか、何も変えずに失敗するか」を守るため、
-                    // ここまでに拡大縮小した分を元のジオメトリへ戻してから Err を返す。
-                    for (rid, rg) in self.originals.drain(..) {
-                        if let Ok(e) = ctx.entity_mut(rid) {
-                            e.geom = rg;
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        Ok(())
+        self.reshaped
+            .apply(ctx, &self.targets, |g| g.scaled(self.center, self.factor))
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 退避しておいた元のジオメトリをそのまま書き戻す（逆拡大縮小の再計算はしない）。
-        for (id, geom) in self.originals.drain(..) {
-            let e = ctx.entity_mut(id)?;
-            e.geom = geom;
-        }
-        Ok(())
+        self.reshaped.restore(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -357,8 +339,7 @@ pub struct MirrorEntities {
     name: &'static str,
     targets: Vec<EntityId>,
     axis: Line,
-    /// Undo で元のジオメトリへ正確に戻すための退避先。
-    originals: Vec<(EntityId, Geometry)>,
+    reshaped: Reshaped,
 }
 
 impl MirrorEntities {
@@ -369,43 +350,19 @@ impl MirrorEntities {
             name,
             targets,
             axis,
-            originals: Vec::new(),
+            reshaped: Reshaped::default(),
         }
     }
 }
 
 impl Command for MirrorEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.originals.clear();
-        for id in &self.targets {
-            match ctx.entity_mut(*id) {
-                Ok(e) => {
-                    self.originals.push((*id, e.geom.clone()));
-                    e.geom = e.geom.mirrored(&self.axis);
-                }
-                Err(err) => {
-                    // 「全部成功するか、何も変えずに失敗するか」を守るため、
-                    // ここまでに反転した分を元のジオメトリへ戻してから Err を返す。
-                    for (rid, rg) in self.originals.drain(..) {
-                        if let Ok(e) = ctx.entity_mut(rid) {
-                            e.geom = rg;
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        Ok(())
+        self.reshaped
+            .apply(ctx, &self.targets, |g| g.mirrored(&self.axis))
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 退避しておいた元のジオメトリをそのまま書き戻す（再反転はしない）。
-        for (id, geom) in self.originals.drain(..) {
-            let e = ctx.entity_mut(id)?;
-            e.geom = geom;
-        }
-        Ok(())
+        self.reshaped.restore(ctx)
     }
 
     fn name(&self) -> &'static str {

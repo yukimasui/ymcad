@@ -432,8 +432,13 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
 ///
 /// # Errors
 ///
+/// 書いても開けないファイルになる図面の場合 [`CadError::Unsavable`]（書く前に断る）。
 /// ファイルの書き込みに失敗した場合 [`CadError::Io`]。
+///
+/// [`CadError::Unsavable`]: crate::CadError::Unsavable
+/// [`CadError::Io`]: crate::CadError::Io
 pub fn write_to_file(doc: &Document, path: &Path) -> Result<Vec<String>> {
+    crate::integrity::check_document(doc)?;
     let report = write_to_string(doc);
     crate::atomic_write::write_atomic(path, report.text.as_bytes())?;
     Ok(report.warnings)

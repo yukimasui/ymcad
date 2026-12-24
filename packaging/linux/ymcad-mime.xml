@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-ymcad">
+    <comment>ymcad drawing</comment>
+    <comment xml:lang="ja">ymcad の図面</comment>
+    <icon name="ymcad"/>
+    <glob pattern="*.ymc"/>
+    <!-- crates/cad-core/src/native/mod.rs の MAGIC（8 バイト） -->
+    <magic priority="60">
+      <match type="string" offset="0" value="YMCAD\x1a\x00\x00"/>
+    </magic>
+  </mime-type>
+</mime-info>

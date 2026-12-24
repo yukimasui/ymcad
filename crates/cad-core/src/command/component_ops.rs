@@ -1,10 +1,13 @@
 //! コンポーネントの定義・配置・削除。
 //!
-//! # 妥当性はここで保証する
+//! # 妥当性はこの層で保証する
 //!
 //! [`crate::component`] のモジュールドキュメントの約束どおり、
 //! **入れ子の循環検出はこの層で行う**。`Document` に入っている定義は常に妥当なので、
 //! [`component::resolve`] は失敗しない。
+//!
+//! 検出は、定義の中身を差し替える唯一の口 [`EditCtx::replace_definition_contents`] で行う。
+//! コマンドごとに書くと、書き忘れたコマンドが循環を作れてしまう（Issue #131）。
 //!
 //! # ID の使い回し
 //!
@@ -20,6 +23,8 @@ use crate::component::{self, Binding, Definition, DefinitionId, Instance, ParamD
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::Point2;
+use crate::integrity;
+use crate::layer::LayerId;
 
 /// コンポーネント定義を作る。
 ///
@@ -64,11 +69,6 @@ impl Command for DefineComponent {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         if self.def_name.trim().is_empty() {
             return Err(CadError::DegenerateGeometry("コンポーネント名が空です"));
-        }
-        if ctx.definitions().by_name(&self.def_name).is_some() {
-            return Err(CadError::DegenerateGeometry(
-                "同じ名前のコンポーネントが既にあります",
-            ));
         }
 
         let def = Definition::new(self.def_name.clone(), self.origin, self.contents.clone());
@@ -139,25 +139,6 @@ impl SetDefinitionContents {
 
 impl Command for SetDefinitionContents {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // **循環検出。** 新しい中身が自分自身へ到達できてはいけない。
-        // 深さ上限（`MAX_NESTING_DEPTH`）は最後の砦であって、これの代わりにはならない
-        // （深さで打ち切ると図形が黙って消える）。
-        for inner in instance_definitions(&self.contents) {
-            if component::would_create_cycle(self.target, inner, ctx.definitions()) {
-                return Err(CadError::DefinitionCycle);
-            }
-        }
-
-        // 束縛が指す先があること、スロットが図形に合うことを先に検査する。
-        // 通してしまうと、解決のたびに黙って無視される束縛が図面に残る。
-        for b in &self.bindings {
-            if !b.fits(&self.contents) {
-                return Err(CadError::DegenerateGeometry(
-                    "束縛が指す図形が無いか、スロットが図形の種類に合いません",
-                ));
-            }
-        }
-
         let previous = ctx.replace_definition_contents(
             self.target,
             self.origin,
@@ -169,11 +150,10 @@ impl Command for SetDefinitionContents {
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some((origin, contents, bindings)) = self.previous.take() else {
+        let Some(previous) = self.previous.take() else {
             return Ok(());
         };
-        ctx.replace_definition_contents(self.target, origin, contents, bindings)?;
-        Ok(())
+        ctx.restore_definition_contents(self.target, previous)
     }
 
     fn name(&self) -> &'static str {
@@ -187,7 +167,7 @@ pub struct InsertInstance {
     name: &'static str,
     definition: DefinitionId,
     placement: Placement,
-    layer: crate::layer::LayerId,
+    layer: LayerId,
     /// 置いたインスタンス。Undo で消し、Redo では同じ ID で作り直す。
     created: Created<Entity>,
 }
@@ -199,7 +179,7 @@ impl InsertInstance {
         name: &'static str,
         definition: DefinitionId,
         placement: Placement,
-        layer: crate::layer::LayerId,
+        layer: LayerId,
     ) -> Self {
         Self {
             name,
@@ -304,17 +284,6 @@ fn references(geom: &Geometry, id: DefinitionId) -> bool {
     matches!(geom, Geometry::Instance(i) if i.definition == id)
 }
 
-/// エンティティ列の中のインスタンスが参照している定義 ID。
-fn instance_definitions(entities: &[Entity]) -> Vec<DefinitionId> {
-    entities
-        .iter()
-        .filter_map(|e| match &e.geom {
-            Geometry::Instance(i) => Some(i.definition),
-            _ => None,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,8 +291,8 @@ mod tests {
     use crate::entity::EntityStore;
     use crate::geom::tolerance::eq_len;
     use crate::geom::{Circle, Line};
-    use crate::group::GroupTable;
-    use crate::layer::{LayerId, LayerTable};
+    use crate::group::{Group, GroupId, GroupTable};
+    use crate::layer::{AciColor, ColorSpec, Layer, LayerId, LayerTable};
 
     fn new_parts() -> (EntityStore, LayerTable, GroupTable, DefinitionTable) {
         (
@@ -577,6 +546,13 @@ mod tests {
         assert!(eq_len(def.origin.x, 0.0), "元の基点に戻る");
     }
 
+    fn cycle(outer: &str, inner: &str) -> CadError {
+        CadError::DefinitionCycle {
+            outer: outer.to_owned(),
+            inner: inner.to_owned(),
+        }
+    }
+
     /// **循環を拒否すること。** 深さ上限は最後の砦であって、これの代わりにはならない。
     #[test]
     fn set_contents_rejects_a_self_reference() {
@@ -597,7 +573,7 @@ mod tests {
         let mut cmd = SetDefinitionContents::new("EDITCOMP", def_id, Point2::ORIGIN, vec![itself]);
         {
             let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            assert_eq!(cmd.execute(&mut ctx), Err(CadError::DefinitionCycle));
+            assert_eq!(cmd.execute(&mut ctx), Err(cycle("部品", "部品")));
         }
         assert_eq!(
             d.get(def_id).expect("引ける").entities.len(),
@@ -639,7 +615,7 @@ mod tests {
             let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
             let mut cmd =
                 SetDefinitionContents::new("EDITCOMP", b, Point2::ORIGIN, vec![inst_of(a)]);
-            assert_eq!(cmd.execute(&mut ctx), Err(CadError::DefinitionCycle));
+            assert_eq!(cmd.execute(&mut ctx), Err(cycle("B", "A")));
         }
     }
 
@@ -935,7 +911,7 @@ mod tests {
             range: None,
         };
         let r = set_params(&mut e, &mut l, &mut g, &mut d, id, vec![a, b]);
-        assert_eq!(r, Err(CadError::DefinitionCycle));
+        assert!(matches!(r, Err(CadError::NotEditable(_))), "{r:?}");
     }
 
     /// 自分自身を参照するのも循環。
@@ -949,10 +925,8 @@ mod tests {
             default: parse("a + 1").expect("解析"),
             range: None,
         };
-        assert_eq!(
-            set_params(&mut e, &mut l, &mut g, &mut d, id, vec![a]),
-            Err(CadError::DefinitionCycle)
-        );
+        let r = set_params(&mut e, &mut l, &mut g, &mut d, id, vec![a]);
+        assert!(matches!(r, Err(CadError::NotEditable(_))), "{r:?}");
     }
 
     /// 循環していない連鎖は通ること。
@@ -1445,6 +1419,14 @@ mod tests {
         );
     }
 
+    /// 編集に入る。入口のインスタンス（ID と、入る前の中身）と、置かれた要素を返す。
+    fn enter(ctx: &mut EditCtx<'_>, inst: EntityId) -> ((EntityId, Entity), Vec<EntityId>) {
+        let entrance = (inst, ctx.entities().get(inst).cloned().expect("あるはず"));
+        let mut cmd = EnterDefinitionEdit::new("EDITCOMP", inst);
+        cmd.execute(ctx).expect("入る");
+        (entrance, cmd.created().to_vec())
+    }
+
     /// **編集を通しても束縛が保たれること。**
     ///
     /// 束縛は添字で座標を指すので、順序が変わると指す先がずれる。
@@ -1452,33 +1434,20 @@ mod tests {
     fn bindings_survive_a_round_trip_through_editing() {
         let (mut e, mut l, mut g, mut d) = new_parts();
         let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("インスタンスのはず: {other:?}"),
-        };
-
-        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            enter.execute(&mut ctx).expect("入る");
-        }
-        let members: Vec<EntityId> = enter.created().to_vec();
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let (entrance, members) = enter(&mut ctx, inst);
 
         // そのまま出る（何も編集しない）。
-        let origins = vec![Some(0), Some(1)];
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            ExitDefinitionEdit::new("EDITCOMP", def_id, placement, members, origins)
-                .execute(&mut ctx)
-                .expect("出る");
-        }
+        ExitDefinitionEdit::new("ENDCOMP", entrance, members, vec![Some(0), Some(1)])
+            .execute(&mut ctx)
+            .expect("出る");
 
         let def = d.get(def_id).expect("引ける");
         assert_eq!(def.entities.len(), 2, "中身は 2 本のまま");
         assert_eq!(def.bindings.len(), 1, "**束縛が残る**");
         assert_eq!(def.bindings[0].entity, 0);
         assert_eq!(def.bindings[0].slot, Slot::LineBx);
-        assert_eq!(e.len(), 1, "インスタンスが置き直される");
+        assert_eq!(e.len(), 1, "インスタンスが戻る");
     }
 
     /// **順序が入れ替わっても束縛が付いて回ること。**
@@ -1486,26 +1455,14 @@ mod tests {
     fn bindings_follow_their_entity_when_the_order_changes() {
         let (mut e, mut l, mut g, mut d) = new_parts();
         let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("{other:?}"),
-        };
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
 
-        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            enter.execute(&mut ctx).expect("入る");
-        }
         // 並びを逆にして出る（元の 0 番が新しい 1 番になる）。
-        let mut members: Vec<EntityId> = enter.created().to_vec();
+        let (entrance, mut members) = enter(&mut ctx, inst);
         members.reverse();
-        let origins = vec![Some(1), Some(0)];
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            ExitDefinitionEdit::new("EDITCOMP", def_id, placement, members, origins)
-                .execute(&mut ctx)
-                .expect("出る");
-        }
+        ExitDefinitionEdit::new("ENDCOMP", entrance, members, vec![Some(1), Some(0)])
+            .execute(&mut ctx)
+            .expect("出る");
 
         let def = d.get(def_id).expect("引ける");
         assert_eq!(def.bindings.len(), 1);
@@ -1517,25 +1474,13 @@ mod tests {
     fn bindings_of_deleted_entities_are_dropped() {
         let (mut e, mut l, mut g, mut d) = new_parts();
         let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("{other:?}"),
-        };
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
 
-        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            enter.execute(&mut ctx).expect("入る");
-        }
         // 束縛が付いている 0 番を残さずに出る。
-        let members = vec![enter.created()[1]];
-        let origins = vec![Some(1)];
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            ExitDefinitionEdit::new("EDITCOMP", def_id, placement, members, origins)
-                .execute(&mut ctx)
-                .expect("出る");
-        }
+        let (entrance, members) = enter(&mut ctx, inst);
+        ExitDefinitionEdit::new("ENDCOMP", entrance, vec![members[1]], vec![Some(1)])
+            .execute(&mut ctx)
+            .expect("出る");
 
         let def = d.get(def_id).expect("引ける");
         assert_eq!(def.entities.len(), 1);
@@ -1547,27 +1492,14 @@ mod tests {
     fn newly_drawn_entities_join_the_definition() {
         let (mut e, mut l, mut g, mut d) = new_parts();
         let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("{other:?}"),
-        };
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
 
-        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            enter.execute(&mut ctx).expect("入る");
-        }
         // 編集中に 1 本描く。
-        let extra = e.insert(line_entity(99.0));
-        let mut members: Vec<EntityId> = enter.created().to_vec();
-        members.push(extra);
-        let origins = vec![Some(0), Some(1), None];
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            ExitDefinitionEdit::new("EDITCOMP", def_id, placement, members, origins)
-                .execute(&mut ctx)
-                .expect("出る");
-        }
+        let (entrance, mut members) = enter(&mut ctx, inst);
+        members.push(ctx.add_entity(line_entity(99.0)));
+        ExitDefinitionEdit::new("ENDCOMP", entrance, members, vec![Some(0), Some(1), None])
+            .execute(&mut ctx)
+            .expect("出る");
 
         let def = d.get(def_id).expect("引ける");
         assert_eq!(def.entities.len(), 3, "描いた 1 本が加わる");
@@ -1582,29 +1514,11 @@ mod tests {
         let (mut e, mut l, mut g, mut d) = new_parts();
         let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
         let before = d.get(def_id).expect("引ける").entities.clone();
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("{other:?}"),
-        };
-
-        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            enter.execute(&mut ctx).expect("入る");
-        }
-        let members: Vec<EntityId> = enter.created().to_vec();
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            ExitDefinitionEdit::new(
-                "EDITCOMP",
-                def_id,
-                placement,
-                members,
-                vec![Some(0), Some(1)],
-            )
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let (entrance, members) = enter(&mut ctx, inst);
+        ExitDefinitionEdit::new("ENDCOMP", entrance, members, vec![Some(0), Some(1)])
             .execute(&mut ctx)
             .expect("出る");
-        }
 
         let after = &d.get(def_id).expect("引ける").entities;
         assert_eq!(after.len(), before.len());
@@ -1629,6 +1543,78 @@ mod tests {
         }
     }
 
+    /// 入口のインスタンスに、上書き・レイヤ・色・グループを付ける。そのレイヤとグループも返す。
+    fn dress(ctx: &mut EditCtx<'_>, inst: EntityId) -> (LayerId, GroupId) {
+        let layer = ctx.add_layer(Layer::new("建具", AciColor::RED));
+        let group = ctx.add_group(Group::new("組"));
+        SetInstanceOverride::set("PSET", inst, "幅", Value::Number(7.0))
+            .execute(ctx)
+            .expect("上書き");
+        let entity = ctx.entity_mut(inst).expect("あるはず");
+        entity.layer = layer;
+        entity.color = ColorSpec::Aci(AciColor(3));
+        entity.group = Some(group);
+        (layer, group)
+    }
+
+    /// **編集を終えたら、入口のインスタンスが元の ID・持ち物のまま戻ること**（Issue #131）。
+    ///
+    /// 直す前は、上書きも色もグループも無いインスタンスを、現在レイヤに新しい ID で置いていた。
+    #[test]
+    fn exiting_brings_the_instance_back_as_it_was() {
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let (_, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        dress(&mut ctx, inst);
+        let before = ctx.entities().get(inst).cloned();
+
+        // 1 本消して出る。変わるのは定義だけ。
+        let (entrance, members) = enter(&mut ctx, inst);
+        let mut exit = ExitDefinitionEdit::new("ENDCOMP", entrance, vec![members[1]], vec![None]);
+        for round in 0..2 {
+            exit.execute(&mut ctx).expect("出る");
+            assert_eq!(ctx.entities().get(inst).cloned(), before, "{round}");
+            assert_eq!(ctx.entities().len(), 2, "消していない 0 番は図面に残る");
+            exit.undo(&mut ctx).expect("戻す");
+            assert!(!ctx.entities().contains(inst), "編集の続きに戻る");
+            assert!(members.iter().all(|id| ctx.entities().contains(*id)));
+        }
+    }
+
+    /// 編集の間に無くなったレイヤとグループだけを付け替え、ほかの持ち物は残すこと。
+    ///
+    /// 図面に無い間は、`DeleteLayer` も `Ungroup` も入口のインスタンスに気づかない。
+    #[test]
+    fn an_instance_comes_back_without_the_layer_and_group_it_lost() {
+        use crate::command::{DeleteLayer, SetCurrentLayer, Ungroup};
+
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let (_, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let (layer, group) = dress(&mut ctx, inst);
+        let before = ctx.entities().get(inst).cloned().expect("あるはず");
+
+        let (entrance, members) = enter(&mut ctx, inst);
+        let current = ctx.add_layer(Layer::new("現在", AciColor::RED));
+        let lose: [Box<dyn Command>; 3] = [
+            Box::new(SetCurrentLayer::new(current)),
+            Box::new(DeleteLayer::new(layer)),
+            Box::new(Ungroup::new("UNGROUP", group)),
+        ];
+        for mut cmd in lose {
+            cmd.execute(&mut ctx).expect("止まらない");
+        }
+        ExitDefinitionEdit::new("ENDCOMP", entrance, members, vec![Some(0), Some(1)])
+            .execute(&mut ctx)
+            .expect("出る");
+        let expected = Entity {
+            layer: current,
+            group: None,
+            ..before
+        };
+        assert_eq!(ctx.entities().get(inst), Some(&expected));
+    }
+
     #[test]
     fn entering_undo_restores_the_instance() {
         let (mut e, mut l, mut g, mut d) = new_parts();
@@ -1649,44 +1635,24 @@ mod tests {
     fn exiting_undo_restores_the_edited_entities_and_the_definition() {
         let (mut e, mut l, mut g, mut d) = new_parts();
         let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("{other:?}"),
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let (entrance, members) = enter(&mut ctx, inst);
+        let parts = |ctx: &EditCtx<'_>| {
+            let def = ctx.definitions().get(def_id).expect("引ける");
+            def.entities.len()
         };
 
-        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            enter.execute(&mut ctx).expect("入る");
-        }
-        let members: Vec<EntityId> = enter.created().to_vec();
+        // 1 本だけ入れて出る。
+        let mut exit =
+            ExitDefinitionEdit::new("ENDCOMP", entrance, vec![members[0]], vec![Some(0)]);
+        exit.execute(&mut ctx).expect("出る");
+        assert_eq!(parts(&ctx), 1);
 
-        // 1 本消して出る。
-        let mut exit = ExitDefinitionEdit::new(
-            "EDITCOMP",
-            def_id,
-            placement,
-            vec![members[0]],
-            vec![Some(0)],
-        );
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            exit.execute(&mut ctx).expect("出る");
-        }
-        assert_eq!(d.get(def_id).expect("引ける").entities.len(), 1);
-
-        {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            exit.undo(&mut ctx).expect("戻す");
-        }
-        assert_eq!(
-            d.get(def_id).expect("引ける").entities.len(),
-            2,
-            "定義が戻る"
-        );
-        assert_eq!(e.len(), 2, "編集中の要素が戻る");
+        exit.undo(&mut ctx).expect("戻す");
+        assert_eq!(parts(&ctx), 2, "定義が戻る");
+        assert_eq!(ctx.entities().len(), 2, "編集中の要素が戻る");
         assert!(
-            e.contains(members[0]) && e.contains(members[1]),
+            members.iter().all(|id| ctx.entities().contains(*id)),
             "同じ ID で戻る"
         );
     }
@@ -1694,44 +1660,53 @@ mod tests {
     /// 途中で失敗したら、図面も定義も元のままであること。
     ///
     /// 同じ要素が `members` に 2 回あると、2 回目に取り除けずに失敗する。そのときには
-    /// 定義の中身の差し替えと 1 回目の取り除きが済んでいる。
+    /// 入口のインスタンス・定義の中身の差し替え・1 回目の取り除きが済んでいる。
     #[test]
     fn exiting_with_a_duplicated_member_changes_nothing() {
         let (mut e, mut l, mut g, mut d) = new_parts();
-        let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("{other:?}"),
-        };
+        let (_, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
-        enter.execute(&mut ctx).expect("入る");
-        let first = enter.created()[0];
-        let drawing = |ctx: &EditCtx<'_>| -> Vec<(EntityId, Entity)> {
-            ctx.entities()
-                .iter()
-                .map(|(id, e)| (id, e.clone()))
-                .collect()
-        };
-        let before = drawing(&ctx);
-        let def_before = ctx.definitions().get(def_id).cloned();
+        let (entrance, members) = enter(&mut ctx, inst);
+        let before = format!("{ctx:?}");
 
-        let mut exit = ExitDefinitionEdit::new(
-            "EDITCOMP",
-            def_id,
-            placement,
-            vec![first, first],
-            vec![Some(0), Some(1)],
-        );
+        let twice = vec![members[0], members[0]];
+        let mut exit = ExitDefinitionEdit::new("ENDCOMP", entrance, twice, vec![Some(0), Some(1)]);
         assert_eq!(exit.execute(&mut ctx), Err(CadError::EntityNotFound));
+        assert_eq!(format!("{ctx:?}"), before, "図面も定義も元のまま");
+    }
 
-        assert_eq!(drawing(&ctx), before, "図面は元のまま");
-        assert_eq!(
-            ctx.definitions().get(def_id).cloned(),
-            def_before,
-            "定義も元のまま"
-        );
-        assert!(exit.created().is_none());
+    /// 入口のインスタンスがまだ図面にあるなら、何も変えずに断ること。
+    #[test]
+    fn exiting_an_edit_that_was_not_entered_changes_nothing() {
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let (_, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let entrance = (inst, ctx.entities().get(inst).cloned().expect("あるはず"));
+        let drawn = ctx.add_entity(line_entity(99.0));
+        let before = format!("{ctx:?}");
+
+        let mut exit = ExitDefinitionEdit::new("ENDCOMP", entrance, vec![drawn], vec![None]);
+        assert_eq!(exit.execute(&mut ctx), Err(CadError::SlotOccupied));
+        assert_eq!(format!("{ctx:?}"), before);
+    }
+
+    /// 図面に入れられない配置（倍率 0）を渡されたら、何も変えずに断ること。
+    #[test]
+    fn exiting_to_an_invalid_placement_changes_nothing() {
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let (_, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let (mut entrance, members) = enter(&mut ctx, inst);
+        let Geometry::Instance(i) = &mut entrance.1.geom else {
+            panic!("前提: インスタンス");
+        };
+        i.placement.scale = 0.0;
+        let before = format!("{ctx:?}");
+
+        let origins = vec![Some(0), Some(1)];
+        let mut exit = ExitDefinitionEdit::new("ENDCOMP", entrance, members, origins);
+        assert!(exit.execute(&mut ctx).is_err());
+        assert_eq!(format!("{ctx:?}"), before);
     }
 
     #[test]
@@ -1748,15 +1723,10 @@ mod tests {
     #[test]
     fn a_mismatched_origins_table_is_rejected() {
         let (mut e, mut l, mut g, mut d) = new_parts();
-        let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
-        let placement = match &e.get(inst).expect("あるはず").geom {
-            Geometry::Instance(i) => i.placement,
-            other => panic!("{other:?}"),
-        };
-
+        let (_, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-        let r = ExitDefinitionEdit::new("EDITCOMP", def_id, placement, vec![inst], Vec::new())
-            .execute(&mut ctx);
+        let (entrance, members) = enter(&mut ctx, inst);
+        let r = ExitDefinitionEdit::new("ENDCOMP", entrance, members, Vec::new()).execute(&mut ctx);
         assert!(matches!(r, Err(CadError::NotEditable(_))), "{r:?}");
     }
 }
@@ -1859,8 +1829,8 @@ impl Command for SetDefinitionParams {
 /// # Errors
 ///
 /// 名前が空・重複、範囲が逆、既定値が未宣言のパラメータを参照、
-/// 既定値が宣言した型にならない、既定値どうしが循環する場合。
-fn validate_params(params: &[ParamDecl]) -> Result<()> {
+/// 既定値が宣言した型にならない、既定値どうしが循環する、既定値の式が深すぎる場合。
+pub(crate) fn validate_params(params: &[ParamDecl]) -> Result<()> {
     let mut seen: Vec<&str> = Vec::with_capacity(params.len());
     for p in params {
         if p.name.trim().is_empty() {
@@ -1878,8 +1848,9 @@ fn validate_params(params: &[ParamDecl]) -> Result<()> {
         }
     }
 
-    // 既定値が未宣言の名前を参照していないこと。
+    // 既定値が未宣言の名前を参照していないこと。深すぎる式は、名前を集める前に弾く。
     for p in params {
+        integrity::check_expr(&p.default)?;
         for used in p.default.referenced_vars() {
             if !seen.contains(&used) {
                 return Err(CadError::NotEditable(
@@ -1891,7 +1862,9 @@ fn validate_params(params: &[ParamDecl]) -> Result<()> {
 
     // 循環していないこと。**深さ上限ではなくここで弾く。**
     if component::param_cycle(params).is_some() {
-        return Err(CadError::DefinitionCycle);
+        return Err(CadError::NotEditable(
+            "パラメータの既定値どうしが、たがいを参照し合っています",
+        ));
     }
 
     // 既定値が宣言した型と範囲に収まること。
@@ -1924,8 +1897,8 @@ pub struct SetBinding {
     name: &'static str,
     target: DefinitionId,
     binding: Binding,
-    /// Undo 用に控えた差し替え前の束縛一式。
-    previous: Option<Vec<Binding>>,
+    /// Undo 用に控えた差し替え前の基点・中身・束縛。
+    previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
 }
 
 impl SetBinding {
@@ -1948,12 +1921,8 @@ impl Command for SetBinding {
             .get(self.target)
             .ok_or(CadError::DefinitionNotFound)?;
 
-        // 指す先があり、スロットが図形の種類に合うこと。
-        if !self.binding.fits(&def.entities) {
-            return Err(CadError::DegenerateGeometry(
-                "束縛が指す図形が無いか、スロットが図形の種類に合いません",
-            ));
-        }
+        // 指す先があり、スロットが図形の種類に合うこと。式を辿る前に、深さも見る。
+        integrity::check_binding(&self.binding, &def.entities)?;
 
         // 宣言されたパラメータだけを参照していること。
         let declared: Vec<&str> = def.params.iter().map(|p| p.name.as_str()).collect();
@@ -1976,26 +1945,20 @@ impl Command for SetBinding {
 
         // 同じ座標への束縛は置き換える。
         let mut bindings = def.bindings.clone();
-        self.previous = Some(bindings.clone());
         bindings.retain(|b| !(b.entity == self.binding.entity && b.slot == self.binding.slot));
         bindings.push(self.binding.clone());
 
         let (origin, entities) = (def.origin, def.entities.clone());
-        ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
+        let previous = ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
+        self.previous = Some(previous);
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(bindings) = self.previous.take() else {
+        let Some(previous) = self.previous.take() else {
             return Ok(());
         };
-        let def = ctx
-            .definitions()
-            .get(self.target)
-            .ok_or(CadError::DefinitionNotFound)?;
-        let (origin, entities) = (def.origin, def.entities.clone());
-        ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
-        Ok(())
+        ctx.restore_definition_contents(self.target, previous)
     }
 
     fn name(&self) -> &'static str {
@@ -2216,8 +2179,18 @@ impl Command for EnterDefinitionEdit {
 
 /// 定義の編集を終える。
 ///
-/// 図面に置かれていた要素を**定義座標へ戻して**定義の中身にし、
-/// 図面からは外してインスタンスを置き直す。
+/// 図面に置かれていた要素を**定義座標へ戻して**定義の中身にし、図面からは外して、
+/// 編集の入口だったインスタンスを戻す。
+///
+/// # 入口のインスタンス
+///
+/// 編集の間は図面に無い（[`EnterDefinitionEdit`] が外す）。編集は定義を変えるものなので、
+/// インスタンスは**元の ID で、パラメータの上書き・レイヤ・色・グループもそのまま**戻す。
+/// 宣言から消えたパラメータの上書きも外さない（ほかのインスタンスと同じ。解決では使われず、
+/// 宣言を戻せばまた効く）。
+///
+/// 図面に無い間は、そのレイヤを消すのも、グループを解くのも止まらない。無くなっていたら、
+/// レイヤは現在レイヤ、グループは所属なしにして戻す。
 ///
 /// # 束縛の付け替え
 ///
@@ -2227,53 +2200,89 @@ impl Command for EnterDefinitionEdit {
 ///
 /// - 消された要素の束縛は捨てる（指す先が無いので残せない）
 /// - 新しく描いた要素には束縛が無い
+///
+/// # 断る場合
+///
+/// 編集中も図面はふつうに触れるので、**編集中のコンポーネント自身の複写**を中身に持ち込める
+/// （外にある配置を COPY した、など）。そのまま書き戻すと自分を含む定義になるので、
+/// [`CadError::DefinitionCycle`] で断る。断ったときは何も変えていないので、編集を続けて取り除ける。
 #[derive(Debug)]
 pub struct ExitDefinitionEdit {
     name: &'static str,
-    definition: DefinitionId,
-    /// 編集に入ったときの配置。定義座標へ戻すのに使う。
-    placement: Placement,
+    /// 編集の入口だったインスタンスの ID と、入る前の中身。
+    entrance: (EntityId, Entity),
     /// 定義の中身にする要素。**図面での並び順**。
     members: Vec<EntityId>,
     /// `members` と同じ長さ。元の定義での添字（新しい要素は `None`）。
     origins: Vec<Option<usize>>,
     /// Undo 用に控えた、取り除いた要素。
     removed: Vec<(EntityId, Entity)>,
-    /// Undo 用に控えた差し替え前の定義。
+    /// Undo 用に控えた、定義の差し替え前の中身。
     previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
-    /// 置き直したインスタンス。Undo で消し、Redo では同じ ID で作り直す。
-    created: Created<Entity>,
 }
 
 impl ExitDefinitionEdit {
     /// 編集の結果を書き戻すコマンドを作る。
     ///
-    /// `members` は図面に置かれている要素、`origins` はそれぞれの
-    /// 「元の定義での添字」（新しく描いたものは `None`）。長さは同じであること。
+    /// `entrance` は編集に入ったインスタンスの ID と、入る前の中身。`members` は図面に置かれている
+    /// 要素、`origins` はそれぞれの「元の定義での添字」（新しく描いたものは `None`）。
+    /// `members` と `origins` の長さは同じであること。
     #[must_use]
     pub fn new(
         name: &'static str,
-        definition: DefinitionId,
-        placement: Placement,
+        entrance: (EntityId, Entity),
         members: Vec<EntityId>,
         origins: Vec<Option<usize>>,
     ) -> Self {
         Self {
             name,
-            definition,
-            placement,
+            entrance,
             members,
             origins,
             removed: Vec::new(),
             previous: None,
-            created: Created::new(),
         }
     }
 
-    /// 置き直したインスタンスの ID。適用前は `None`。
-    #[must_use]
-    pub fn created(&self) -> Option<EntityId> {
-        self.created.first()
+    /// 編集していた定義と、入口のインスタンスの配置。
+    fn edited(&self) -> Result<(DefinitionId, Placement)> {
+        match &self.entrance.1.geom {
+            Geometry::Instance(i) => Ok((i.definition, i.placement)),
+            _ => Err(CadError::NotEditable(
+                "コンポーネントのインスタンスではありません",
+            )),
+        }
+    }
+
+    /// 図面に戻すインスタンス。編集の間に無くなったレイヤ・グループだけを付け替える。
+    fn returning(&self, ctx: &EditCtx<'_>) -> Entity {
+        let mut instance = self.entrance.1.clone();
+        if ctx.layers().get(instance.layer).is_none() {
+            instance.layer = ctx.layers().current();
+        }
+        instance.group = instance.group.filter(|g| ctx.groups().get(*g).is_some());
+        instance
+    }
+
+    /// 定義の中身を差し替え、図面に置かれていた要素を外す。
+    ///
+    /// 途中で失敗すると、そこまでの分が残る（呼び出し側が巻き戻す）。
+    fn write_back(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        definition: DefinitionId,
+        origin: Point2,
+        contents: Vec<Entity>,
+        bindings: Vec<Binding>,
+    ) -> Result<()> {
+        // 自分を含むことになるなどで断られるのはここ。
+        let before = ctx.replace_definition_contents(definition, origin, contents, bindings)?;
+        self.previous = Some(before);
+        for id in &self.members {
+            let removed = ctx.remove_entity(*id)?;
+            self.removed.push((*id, removed));
+        }
+        Ok(())
     }
 }
 
@@ -2286,12 +2295,15 @@ impl Command for ExitDefinitionEdit {
                 "内部エラー: 編集中の要素と対応表の数が合いません",
             ));
         }
+        let (definition, placement) = self.edited()?;
+        let instance = self.returning(ctx);
+        integrity::check_entity(&instance, ctx)?;
 
         let def = ctx
             .definitions()
-            .get(self.definition)
+            .get(definition)
             .ok_or(CadError::DefinitionNotFound)?;
-        let (def_origin, layer) = (def.origin, ctx.layers().current());
+        let def_origin = def.origin;
         let old_bindings = def.bindings.clone();
 
         // ---- 定義座標へ戻す ----
@@ -2303,7 +2315,7 @@ impl Command for ExitDefinitionEdit {
                 .cloned()
                 .ok_or(CadError::EntityNotFound)?;
             let mut back = entity;
-            back.geom = component::unplace(&back.geom, def_origin, self.placement);
+            back.geom = component::unplace(&back.geom, def_origin, placement);
             contents.push(back);
         }
 
@@ -2327,37 +2339,22 @@ impl Command for ExitDefinitionEdit {
             .collect();
 
         // ---- 書き戻す ----
-        // 先に置く。置けなければ、まだ何も変えていないうちに失敗する。
-        let geom = Geometry::Instance(Instance::new(self.definition, self.placement));
-        self.created.add(ctx, Entity::new(geom, layer))?;
-
-        self.previous = Some(ctx.replace_definition_contents(
-            self.definition,
-            def_origin,
-            contents,
-            bindings,
-        )?);
-
-        for id in &self.members {
-            match ctx.remove_entity(*id) {
-                Ok(removed) => self.removed.push((*id, removed)),
-                Err(e) => {
-                    // `members` に同じ ID が 2 回あると 2 回目で落ちる。巻き戻してから返す。
-                    let _ = self.undo(ctx);
-                    return Err(e);
-                }
-            }
+        // 編集に入っていなければ、入口のインスタンスはまだ図面にあり、ここで断られる。
+        ctx.restore_entity(self.entrance.0, instance)?;
+        if let Err(e) = self.write_back(ctx, definition, def_origin, contents, bindings) {
+            let _ = self.undo(ctx);
+            return Err(e);
         }
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        self.created.remove_all(ctx)?;
+        ctx.remove_entity(self.entrance.0)?;
         for (id, entity) in self.removed.drain(..).rev() {
             ctx.restore_entity(id, entity)?;
         }
-        if let Some((origin, contents, bindings)) = self.previous.take() {
-            ctx.replace_definition_contents(self.definition, origin, contents, bindings)?;
+        if let Some(before) = self.previous.take() {
+            ctx.restore_definition_contents(self.edited()?.0, before)?;
         }
         Ok(())
     }

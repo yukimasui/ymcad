@@ -41,15 +41,23 @@ impl Document {
     /// レイヤ `"0"` だけを持つ空の図面。
     #[must_use]
     pub fn new() -> Self {
-        Self {
+        DocumentCopy {
             entities: EntityStore::new(),
             layers: LayerTable::new(),
             groups: GroupTable::new(),
             definitions: DefinitionTable::new(),
-            history: UndoStack::default(),
-            revision: 0,
-            dirty: false,
-            path: None,
+        }
+        .into_document()
+    }
+
+    /// 中身だけの写し。
+    #[must_use]
+    pub fn copy(&self) -> DocumentCopy {
+        DocumentCopy {
+            entities: self.entities.clone(),
+            layers: self.layers.clone(),
+            groups: self.groups.clone(),
+            definitions: self.definitions.clone(),
         }
     }
 
@@ -232,14 +240,50 @@ impl Document {
     }
 }
 
+/// 図面の中身だけの写し（[`Document::copy`]）。ID も現在レイヤも元の図面と同じ。
+///
+/// 図面をいじって試す・別のスレッドで書き出すのに使う。`Document` は Undo 履歴のコマンドを
+/// 抱えているので、複製もスレッドをまたぐこともできない。写しは履歴・版番号・保存先を持たず、
+/// 図面に戻しても（[`Self::into_document`]）元の図面には影響しない。
+#[derive(Debug, Clone)]
+pub struct DocumentCopy {
+    entities: EntityStore,
+    layers: LayerTable,
+    groups: GroupTable,
+    definitions: DefinitionTable,
+}
+
+impl DocumentCopy {
+    /// この中身を持つ、履歴も保存先も無い図面にする。
+    #[must_use]
+    pub fn into_document(self) -> Document {
+        let Self {
+            entities,
+            layers,
+            groups,
+            definitions,
+        } = self;
+        Document {
+            entities,
+            layers,
+            groups,
+            definitions,
+            history: UndoStack::default(),
+            revision: 0,
+            dirty: false,
+            path: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{AddEntities, DeleteEntities, MacroCommand};
+    use crate::command::{AddEntities, AddLayer, DeleteEntities, MacroCommand, SetCurrentLayer};
     use crate::entity::{Entity, Geometry};
     use crate::error::CadError;
     use crate::geom::{Line, Point2};
-    use crate::layer::LayerId;
+    use crate::layer::{AciColor, LayerId};
 
     fn line(x: f64) -> Entity {
         Entity::new(
@@ -283,6 +327,48 @@ mod tests {
 
         assert_eq!(d.redo().unwrap(), Some("LINE"));
         assert_eq!(d.entities().len(), 2);
+    }
+
+    /// 写しは ID も現在レイヤも同じで、図面に戻していじっても元の図面は変わらないこと。
+    #[test]
+    fn a_copy_keeps_the_ids_and_is_detached_from_the_drawing() {
+        let mut d = Document::new();
+        add(&mut d, 0.0);
+        add(&mut d, 1.0);
+        let ids: Vec<_> = d.entities().ids().collect();
+        d.apply(Box::new(DeleteEntities::new("ERASE", vec![ids[0]])))
+            .unwrap();
+        d.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+            .unwrap();
+        let wall = d.layers().by_name("壁").unwrap();
+        d.apply(Box::new(SetCurrentLayer::new(wall))).unwrap();
+        d.mark_saved(Some(PathBuf::from("/tmp/a.ymc")));
+        let revision = d.revision();
+
+        let mut copied = d.copy().into_document();
+        assert_eq!(copied.entities().ids().collect::<Vec<_>>(), [ids[1]]);
+        assert_eq!(copied.layers().current(), wall);
+        assert!(copied.history().is_empty() && copied.path().is_none());
+
+        // 消したスロットは使い回さない（写しでも、番号の大小で新しさが分かる）。
+        add(&mut copied, 2.0);
+        let added = copied.entities().ids().last().unwrap();
+        assert!(added.index() > ids[1].index());
+        copied
+            .apply(Box::new(DeleteEntities::new("ERASE", vec![ids[1]])))
+            .unwrap();
+        assert_eq!(d.entities().ids().collect::<Vec<_>>(), [ids[1]]);
+        assert_eq!((d.revision(), d.is_dirty()), (revision, false));
+    }
+
+    /// 写しは別のスレッドへ渡せること（自動保存が書き込みのスレッドへ渡す）。
+    #[test]
+    fn a_copy_can_be_sent_to_another_thread() {
+        let mut d = Document::new();
+        add(&mut d, 0.0);
+        let copy = d.copy();
+        let drawn = std::thread::spawn(move || copy.into_document().entities().len());
+        assert_eq!(drawn.join().unwrap(), 1);
     }
 
     /// Undo/Redo でも版番号が進むこと（キャッシュ無効化が効くために必要）。

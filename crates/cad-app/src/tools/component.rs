@@ -18,14 +18,14 @@
 //! ```
 
 use cad_core::command::{
-    DefineComponent, DeleteEntities, EnterDefinitionEdit, InsertInstance, MacroCommand,
-    SetDefinitionContents,
+    DefineComponent, DeleteEntities, InsertInstance, MacroCommand, SetDefinitionContents,
 };
-use cad_core::component::{DefinitionTable, Placement};
+use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
 use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
 use crate::cmdline::coord;
+use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -108,7 +108,7 @@ pub(super) fn coordinate_is_not_a_name(text: &str) -> String {
 }
 
 /// 選択からコンポーネント定義を作り、その場でインスタンスに置き換える。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ComponentTool {
     state: State,
 }
@@ -293,8 +293,38 @@ impl cad_core::Command for InsertNewlyDefined {
 // INSERT
 // ---------------------------------------------------------------------------
 
+/// いまの編集の中に `def` を置けない理由。置けるなら `None`。
+///
+/// 編集中のコンポーネント自身や、それを含むものを置くと、`ENDCOMP` が書き戻せない
+/// （自分を含む定義になる。ADR-0067）。描き終えてから断られないよう、選ぶ時点で断る。
+/// 編集していなければ、何を置いても循環しない。
+#[must_use]
+pub fn insert_refusal(
+    defs: &DefinitionTable,
+    editing: Option<&EditSession>,
+    def: DefinitionId,
+) -> Option<String> {
+    let edited = editing?.definition();
+    if !would_create_cycle(edited, def, defs) {
+        return None;
+    }
+    let name = |id| defs.get(id).map_or("", |d| d.name.as_str());
+    Some(if def == edited {
+        format!(
+            "「{}」は編集中のコンポーネントなので、この中には置けません",
+            name(def)
+        )
+    } else {
+        format!(
+            "「{}」は編集中の「{}」を含んでいるので、この中には置けません",
+            name(def),
+            name(edited)
+        )
+    })
+}
+
 /// コンポーネントを配置する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct InsertTool {
     state: InsertState,
 }
@@ -434,7 +464,14 @@ impl Tool for InsertTool {
 
 impl InsertTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
-        match resolve_definition(ctx.doc.definitions(), name) {
+        let defs = ctx.doc.definitions();
+        let picked = resolve_definition(defs, name).and_then(|def| {
+            match insert_refusal(defs, ctx.editing, def) {
+                Some(reason) => Err(reason),
+                None => Ok(def),
+            }
+        });
+        match picked {
             Ok(def) => {
                 self.state = InsertState::Position { def };
                 StepOutcome::Continue
@@ -472,7 +509,7 @@ impl InsertTool {
 /// インプレース編集（定義に入って編集する）は段階 3。ここでは
 /// **「新しい中身を選んで差し替える」**という最小の形を先に用意する。
 /// これだけで「定義を編集すると全インスタンスが追従する」を UI から試せる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RedefineTool {
     state: RedefineState,
 }
@@ -537,6 +574,13 @@ impl RedefineTool {
             Ok(def) => def,
             Err(message) => return StepOutcome::Reject(message),
         };
+        // 差し替えても、いまの編集を終えたときに、図面に出ている中身で上書きされて消える。
+        if let Some(editing) = ctx.editing.filter(|e| e.definition() == def) {
+            let name = editing.component(ctx.doc);
+            return StepOutcome::Reject(format!(
+                "「{name}」は編集中なので差し替えられません。先に {EXIT_COMMAND} で終えてください"
+            ));
+        }
 
         let targets = ctx.selection.to_vec();
         let mut contents: Vec<Entity> = Vec::with_capacity(targets.len());
@@ -577,12 +621,12 @@ impl RedefineTool {
 ///
 /// 編集そのものは既存のツールで行い、終わったら `ENDCOMP` で書き戻す。
 /// **モーダルにしない**（周りの図形が見えたまま、いつものコマンドが使える）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct EditComponentTool;
 
 impl Tool for EditComponentTool {
     fn name(&self) -> &'static str {
-        "EDITCOMP"
+        ENTER_COMMAND
     }
 
     fn prompt(&self) -> String {
@@ -591,6 +635,15 @@ impl Tool for EditComponentTool {
 
     fn wants_entity(&self) -> bool {
         true
+    }
+
+    /// 編集の中で別の編集には入れない。覚えている編集は 1 つだけなので、入ると、いまの編集の
+    /// 中身がばらの図形のまま図面に残る。
+    fn refusal(&self, ctx: &ToolCtx<'_>) -> Option<String> {
+        let name = ctx.editing?.component(ctx.doc);
+        Some(format!(
+            "「{name}」を編集中です。先に {EXIT_COMMAND} で終えてください"
+        ))
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -607,11 +660,7 @@ impl Tool for EditComponentTool {
                 if ctx.doc.definitions().get(inst.definition).is_none() {
                     return StepOutcome::Reject("コンポーネントが見つかりません".to_owned());
                 }
-                StepOutcome::ApplyAndEdit {
-                    command: Box::new(EnterDefinitionEdit::new("EDITCOMP", id)),
-                    definition: inst.definition,
-                    placement: inst.placement,
-                }
+                StepOutcome::EditComponent(id)
             }
             StepInput::Point(_) => {
                 StepOutcome::Reject("インスタンスの上をクリックしてください".to_owned())
