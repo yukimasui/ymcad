@@ -9,6 +9,8 @@ pub mod edit_ctx;
 pub mod edit_geometry;
 pub mod group_ops;
 pub mod layer_ops;
+#[cfg(test)]
+mod redo_ids_tests;
 pub mod replace_geometry;
 pub mod stack;
 pub mod stretch;

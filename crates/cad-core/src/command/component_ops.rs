@@ -8,12 +8,12 @@
 //!
 //! # ID の使い回し
 //!
-//! [`DefineComponent`] は Undo したあとも確保した [`DefinitionId`] を捨てず、
-//! Redo で**同じ ID を再利用**する。ID が変わると、Undo スタックに残る他のコマンド
-//! （その定義を指す [`InsertInstance`] など）の参照が壊れる。
-//! [`CreateGroup`](super::CreateGroup) と同じ理由（ADR-0004 / ADR-0022）。
+//! 定義もインスタンスも、Undo したあとの Redo では**同じ ID** で作り直す
+//! （`Created`。ADR-0051）。ID が変わると、Undo スタックに残る他のコマンド
+//! （その定義を指す [`InsertInstance`]、そのインスタンスを指す [`SetInstanceOverride`] など）の
+//! 参照が壊れる。
 
-use super::{Command, EditCtx};
+use super::{Command, Created, EditCtx};
 use std::collections::BTreeMap;
 
 use crate::component::{self, Binding, Definition, DefinitionId, Instance, ParamDecl, Placement};
@@ -31,11 +31,8 @@ pub struct DefineComponent {
     def_name: String,
     origin: Point2,
     contents: Vec<Entity>,
-    /// 確保した ID。**Undo でも捨てない**（Redo で使い回すため）。
-    allocated: Option<DefinitionId>,
-    /// いま図面に存在しているか。`allocated` が `Some` でもこれが `false` なら
-    /// Undo 済み。
-    active: bool,
+    /// 作った定義。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Definition>,
 }
 
 impl DefineComponent {
@@ -52,17 +49,14 @@ impl DefineComponent {
             def_name: def_name.into(),
             origin,
             contents,
-            allocated: None,
-            active: false,
+            created: Created::new(),
         }
     }
 
-    /// 作られた定義の ID。適用前は `None`。
-    ///
-    /// Undo したあとも同じ ID を返す（Redo で同じ ID を使い回すため）。
+    /// 作られた定義の ID。適用の前と、取り消した後は `None`。
     #[must_use]
     pub fn created(&self) -> Option<DefinitionId> {
-        self.active.then_some(self.allocated).flatten()
+        self.created.first()
     }
 }
 
@@ -71,33 +65,19 @@ impl Command for DefineComponent {
         if self.def_name.trim().is_empty() {
             return Err(CadError::DegenerateGeometry("コンポーネント名が空です"));
         }
+        if ctx.definitions().by_name(&self.def_name).is_some() {
+            return Err(CadError::DegenerateGeometry(
+                "同じ名前のコンポーネントが既にあります",
+            ));
+        }
 
         let def = Definition::new(self.def_name.clone(), self.origin, self.contents.clone());
-
-        match self.allocated {
-            // Redo。取り除いた ID をそのまま戻す。
-            Some(id) => ctx.restore_definition(id, def)?,
-            None => {
-                if ctx.definitions().by_name(&self.def_name).is_some() {
-                    return Err(CadError::DegenerateGeometry(
-                        "同じ名前のコンポーネントが既にあります",
-                    ));
-                }
-                self.allocated = Some(ctx.add_definition(def));
-            }
-        }
-        self.active = true;
+        self.created.add(ctx, def)?;
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(id) = self.allocated else {
-            return Ok(());
-        };
-        ctx.remove_definition(id)?;
-        // `allocated` は**消さない**。Redo で同じ ID を使う。
-        self.active = false;
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -208,8 +188,8 @@ pub struct InsertInstance {
     definition: DefinitionId,
     placement: Placement,
     layer: crate::layer::LayerId,
-    /// 適用で作った要素。Undo で消す。
-    created: Option<EntityId>,
+    /// 置いたインスタンス。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl InsertInstance {
@@ -226,14 +206,14 @@ impl InsertInstance {
             definition,
             placement,
             layer,
-            created: None,
+            created: Created::new(),
         }
     }
 
     /// 作られた要素の ID。適用前は `None`。
     #[must_use]
     pub fn created(&self) -> Option<EntityId> {
-        self.created
+        self.created.first()
     }
 }
 
@@ -245,15 +225,12 @@ impl Command for InsertInstance {
         let geom = Geometry::Instance(Instance::new(self.definition, self.placement));
         let mut entity = Entity::new(geom, self.layer);
         entity.group = None;
-        self.created = Some(ctx.add_entity(entity));
+        self.created.add(ctx, entity)?;
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        if let Some(id) = self.created.take() {
-            ctx.remove_entity(id)?;
-        }
-        Ok(())
+        self.created.remove_all(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -1714,6 +1691,49 @@ mod tests {
         );
     }
 
+    /// 途中で失敗したら、図面も定義も元のままであること。
+    ///
+    /// 同じ要素が `members` に 2 回あると、2 回目に取り除けずに失敗する。そのときには
+    /// 定義の中身の差し替えと 1 回目の取り除きが済んでいる。
+    #[test]
+    fn exiting_with_a_duplicated_member_changes_nothing() {
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let (def_id, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
+        let placement = match &e.get(inst).expect("あるはず").geom {
+            Geometry::Instance(i) => i.placement,
+            other => panic!("{other:?}"),
+        };
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let mut enter = EnterDefinitionEdit::new("EDITCOMP", inst);
+        enter.execute(&mut ctx).expect("入る");
+        let first = enter.created()[0];
+        let drawing = |ctx: &EditCtx<'_>| -> Vec<(EntityId, Entity)> {
+            ctx.entities()
+                .iter()
+                .map(|(id, e)| (id, e.clone()))
+                .collect()
+        };
+        let before = drawing(&ctx);
+        let def_before = ctx.definitions().get(def_id).cloned();
+
+        let mut exit = ExitDefinitionEdit::new(
+            "EDITCOMP",
+            def_id,
+            placement,
+            vec![first, first],
+            vec![Some(0), Some(1)],
+        );
+        assert_eq!(exit.execute(&mut ctx), Err(CadError::EntityNotFound));
+
+        assert_eq!(drawing(&ctx), before, "図面は元のまま");
+        assert_eq!(
+            ctx.definitions().get(def_id).cloned(),
+            def_before,
+            "定義も元のまま"
+        );
+        assert!(exit.created().is_none());
+    }
+
     #[test]
     fn entering_a_plain_entity_is_rejected() {
         let (mut e, mut l, mut g, mut d) = new_parts();
@@ -2122,8 +2142,8 @@ pub struct EnterDefinitionEdit {
     instance: EntityId,
     /// Undo 用に控えた元のインスタンス。
     removed: Option<Entity>,
-    /// 図面へ置いた要素。**定義の中身と同じ順**。
-    created: Vec<EntityId>,
+    /// 図面へ置いた要素。**定義の中身と同じ順**。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl EnterDefinitionEdit {
@@ -2134,7 +2154,7 @@ impl EnterDefinitionEdit {
             name,
             instance,
             removed: None,
-            created: Vec::new(),
+            created: Created::new(),
         }
     }
 
@@ -2142,14 +2162,12 @@ impl EnterDefinitionEdit {
     /// 呼び出し側は添字で元の要素と対応づけられる（束縛の付け替えに使う）。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        &self.created
+        self.created.ids()
     }
 }
 
 impl Command for EnterDefinitionEdit {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        self.created.clear();
-
         let entity = ctx
             .entities()
             .get(self.instance)
@@ -2177,17 +2195,14 @@ impl Command for EnterDefinitionEdit {
             })
             .collect();
 
+        // 先に置く。置けなければ、まだ何も変えていないうちに失敗する。
+        self.created.add_all(ctx, placed)?;
         self.removed = Some(ctx.remove_entity(self.instance)?);
-        for e in placed {
-            self.created.push(ctx.add_entity(e));
-        }
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        for id in self.created.drain(..).rev() {
-            ctx.remove_entity(id)?;
-        }
+        self.created.remove_all(ctx)?;
         if let Some(entity) = self.removed.take() {
             ctx.restore_entity(self.instance, entity)?;
         }
@@ -2226,8 +2241,8 @@ pub struct ExitDefinitionEdit {
     removed: Vec<(EntityId, Entity)>,
     /// Undo 用に控えた差し替え前の定義。
     previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
-    /// 置き直したインスタンス。
-    created: Option<EntityId>,
+    /// 置き直したインスタンス。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
 }
 
 impl ExitDefinitionEdit {
@@ -2251,21 +2266,20 @@ impl ExitDefinitionEdit {
             origins,
             removed: Vec::new(),
             previous: None,
-            created: None,
+            created: Created::new(),
         }
     }
 
     /// 置き直したインスタンスの ID。適用前は `None`。
     #[must_use]
     pub fn created(&self) -> Option<EntityId> {
-        self.created
+        self.created.first()
     }
 }
 
 impl Command for ExitDefinitionEdit {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.removed.clear();
-        self.created = None;
 
         if self.members.len() != self.origins.len() {
             return Err(CadError::NotEditable(
@@ -2313,6 +2327,10 @@ impl Command for ExitDefinitionEdit {
             .collect();
 
         // ---- 書き戻す ----
+        // 先に置く。置けなければ、まだ何も変えていないうちに失敗する。
+        let geom = Geometry::Instance(Instance::new(self.definition, self.placement));
+        self.created.add(ctx, Entity::new(geom, layer))?;
+
         self.previous = Some(ctx.replace_definition_contents(
             self.definition,
             def_origin,
@@ -2321,19 +2339,20 @@ impl Command for ExitDefinitionEdit {
         )?);
 
         for id in &self.members {
-            let removed = ctx.remove_entity(*id)?;
-            self.removed.push((*id, removed));
+            match ctx.remove_entity(*id) {
+                Ok(removed) => self.removed.push((*id, removed)),
+                Err(e) => {
+                    // `members` に同じ ID が 2 回あると 2 回目で落ちる。巻き戻してから返す。
+                    let _ = self.undo(ctx);
+                    return Err(e);
+                }
+            }
         }
-
-        let geom = Geometry::Instance(Instance::new(self.definition, self.placement));
-        self.created = Some(ctx.add_entity(Entity::new(geom, layer)));
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        if let Some(id) = self.created.take() {
-            ctx.remove_entity(id)?;
-        }
+        self.created.remove_all(ctx)?;
         for (id, entity) in self.removed.drain(..).rev() {
             ctx.restore_entity(id, entity)?;
         }

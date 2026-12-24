@@ -122,12 +122,13 @@ impl<T: Creatable> Created<T> {
 
 /// コマンドが図面に作る物。
 ///
-/// どれも [`EditCtx`] の既存の口を呼ぶだけで、変更の経路は増やさない（設計原則 4）。
+/// **新しい ID を配るのは、この下の `insert` だけ。** [`EditCtx`] の中（子モジュール）に置いてあるので
+/// 表に直接触れるが、外へは出さない。変更の経路が [`EditCtx`] だけなのは変わらない（設計原則 4）。
 pub(crate) trait Creatable: Sized {
     /// 後のコマンドが指すのに使う ID。
     type Id: Copy + std::fmt::Debug;
 
-    /// 新しい ID で足す（初回）。
+    /// 新しい ID で足す（初回）。名前の付く物は、同じ名前があれば足さずにその ID を返す（表の約束）。
     fn insert(self, ctx: &mut EditCtx<'_>) -> Self::Id;
 
     /// 初回に配った ID のまま戻す（やり直し）。
@@ -144,7 +145,7 @@ impl Creatable for Entity {
     type Id = EntityId;
 
     fn insert(self, ctx: &mut EditCtx<'_>) -> EntityId {
-        ctx.add_entity(self)
+        ctx.entities.insert(self)
     }
 
     fn restore(self, ctx: &mut EditCtx<'_>, id: EntityId) -> Result<()> {
@@ -160,7 +161,7 @@ impl Creatable for Layer {
     type Id = LayerId;
 
     fn insert(self, ctx: &mut EditCtx<'_>) -> LayerId {
-        ctx.add_layer(self)
+        ctx.layers.insert(self)
     }
 
     fn restore(self, ctx: &mut EditCtx<'_>, id: LayerId) -> Result<()> {
@@ -179,12 +180,12 @@ impl Creatable for Group {
     type Id = GroupId;
 
     fn insert(self, ctx: &mut EditCtx<'_>) -> GroupId {
-        ctx.add_group(self)
+        ctx.groups.insert(self)
     }
 
     fn restore(self, ctx: &mut EditCtx<'_>, id: GroupId) -> Result<()> {
         if ctx.groups().by_name(&self.name).is_some() {
-            return Err(CadError::NotEditable("同名のグループが既に存在します"));
+            return Err(CadError::NotEditable("同じ名前のグループが既にあります"));
         }
         ctx.restore_group(id, self)
     }
@@ -198,13 +199,13 @@ impl Creatable for Definition {
     type Id = DefinitionId;
 
     fn insert(self, ctx: &mut EditCtx<'_>) -> DefinitionId {
-        ctx.add_definition(self)
+        ctx.definitions.insert(self)
     }
 
     fn restore(self, ctx: &mut EditCtx<'_>, id: DefinitionId) -> Result<()> {
         if ctx.definitions().by_name(&self.name).is_some() {
             return Err(CadError::NotEditable(
-                "同名のコンポーネントが既に存在します",
+                "同じ名前のコンポーネントが既にあります",
             ));
         }
         ctx.restore_definition(id, self)
