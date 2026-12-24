@@ -778,7 +778,7 @@ impl Tool for UngroupTool {
 
 /// 選択した要素を分解する。
 ///
-/// AutoCAD の EXPLODE。ポリラインを線分の集合にする。
+/// AutoCAD の EXPLODE。ポリラインを線分と円弧にする。
 #[derive(Debug, Default)]
 pub struct ExplodeTool;
 
