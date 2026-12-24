@@ -982,7 +982,8 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
     if cut.is_some() {
         let warning = format!(
             "ファイルが途中で終わっています（終わりの印の EOF がありません）。書きかけの図形は捨て、\
-             最後まで書かれていた {count} 個を読み込みました。元のファイルをもらい直してください"
+             その前までの図形 {} 個を読み込みました。元のファイルをもらい直してください",
+            report.document.entities().len()
         );
         report.warnings.insert(0, warning);
         return Ok(report);

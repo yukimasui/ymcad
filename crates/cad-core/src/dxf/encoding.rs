@@ -71,6 +71,12 @@ const LEAD: u16 = 1;
 /// 読まないための比。でたらめなバイトでも、たまたま「読めて」しまう字があるので、1 では足りない。
 const BROKEN_WEIGHT: usize = 4;
 
+/// 名乗っている 2 バイトの文字コードで全部読めるときに、[`BROKEN_WEIGHT`] の代わりに使う値。
+///
+/// 名乗りのほうが確からしいので、よほど UTF-8 に見えるときだけ疑う。長い名前が途中で切れた UTF-8 は、
+/// たまたま 2 バイトの文字コードとしても全部読めることがある。
+const BROKEN_WEIGHT_IF_READABLE: usize = 10;
+
 /// 文字コードを決めるために見る、違う並びの数の上限。
 ///
 /// 決め手には多すぎるほどの数で、でたらめなバイトの大きなファイルに時間とメモリを使わないためのもの。
@@ -110,10 +116,14 @@ pub(super) fn decode(bytes: &[u8]) -> Decoded<'_> {
         return Decoded::new("UTF-8", decode_utf8(bytes), None);
     }
     let known = known.map(|page| (page, decode_page(page, bytes)));
-    // 2 バイトの文字コードを名乗り、そのとおりに全部読めるなら疑わない。1 バイトの文字コードは、
+    // 2 バイトの文字コードを名乗り、そのとおりに全部読めるなら、ほとんど疑わない。1 バイトの文字コードは、
     // 中身が何でもほとんど読めてしまうので、読めたことは証拠にならない。
-    let sure = matches!(known, Some((page, (_, 0))) if page < DOUBLE_PAGES);
-    if !sure && is_mostly_utf8(bytes) {
+    let weight = match known {
+        Some((page, (_, 0))) if page < DOUBLE_PAGES => BROKEN_WEIGHT_IF_READABLE,
+        _ => BROKEN_WEIGHT,
+    };
+    // 正しい UTF-8 なのにここへ来るのは、上でシフト JIS の半角カナと決めたもの。
+    if !is_utf8 && is_mostly_utf8(bytes, weight) {
         return Decoded::new("UTF-8", decode_utf8(bytes), None);
     }
     if let Some((page, decoded)) = known {
@@ -201,8 +211,8 @@ pub(super) fn line_end(bytes: &[u8]) -> u8 {
     }
 }
 
-/// 壊れた所が少しだけある UTF-8 とみなすか。
-fn is_mostly_utf8(bytes: &[u8]) -> bool {
+/// 壊れた所が少しだけある UTF-8 とみなすか。`weight` は壊れた所 1 つの重み。
+fn is_mostly_utf8(bytes: &[u8], weight: usize) -> bool {
     let mut runs = HashSet::new();
     for run in bytes.split(u8::is_ascii).filter(|run| !run.is_empty()) {
         runs.insert(run);
@@ -215,7 +225,7 @@ fn is_mostly_utf8(bytes: &[u8]) -> bool {
         chars += chunk.valid().chars().count();
         broken += usize::from(!chunk.invalid().is_empty());
     }
-    chars > broken * BROKEN_WEIGHT
+    chars > broken * weight
 }
 
 /// ASCII のほかは半角カナだけで、続けて並ぶ所があるか。
@@ -685,6 +695,8 @@ mod tests {
     fn slightly_broken_utf8_is_still_utf8() {
         for (declared, text, broken) in [
             ("ANSI_932", "鉄筋コンクリート壁の仕上げ", &b"\xE5\xA3"[..]),
+            // 名乗っている文字コードでも、たまたま全部読めてしまう（`謨ｷ蝨ｰ 謨ｷ蝨ｰ繧ｳ…`）。
+            ("ANSI_932", "敷地 敷地コンクリート駐車", b"\xE5"),
             // 1 バイトの文字コードを名乗っていると、その文字コードでも全部読めてしまう。
             ("ANSI_1252", "Außenwände, größere Türen, Übergang", b"\xC3"),
         ] {
