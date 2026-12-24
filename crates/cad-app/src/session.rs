@@ -3995,6 +3995,195 @@ mod flow_tests {
         click(&mut s, &mut doc, 5.0, 0.0);
         assert!(s.cmdline.history().any(|l| l.text.contains("EDITCOMP")));
     }
+
+    // ---- 名前は打ったまま受ける（Issue #105） ----------------------------
+
+    /// 線分 2 本を `name` という名前のコンポーネントにする。
+    fn component_named(name: &str) -> (Session, Document) {
+        let (mut s, mut doc) = setup_two_lines_selected();
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, name);
+        assert_eq!(instance_count(&doc), 1, "前提: 「{name}」ができる");
+        (s, doc)
+    }
+
+    fn definition_names(doc: &Document) -> Vec<String> {
+        doc.definitions()
+            .iter()
+            .map(|(_, d)| d.name.clone())
+            .collect()
+    }
+
+    /// `INSERT` で `typed` を打つと定義が決まり、位置の指定へ進むこと。
+    fn assert_insert_finds(s: &mut Session, doc: &mut Document, typed: &str) {
+        let before = instance_count(doc);
+        feed(s, doc, "I");
+        feed(s, doc, typed);
+        assert_eq!(s.prompt(), "挿入位置を指定:", "「{typed}」が引ける");
+        feed(s, doc, "100,0");
+        enter(s, doc);
+        enter(s, doc);
+        assert_eq!(instance_count(doc), before + 1);
+    }
+
+    #[test]
+    fn insert_finds_a_name_with_a_long_vowel_mark() {
+        let (mut s, mut doc) = setup_two_lines_selected();
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        enter(&mut s, &mut doc); // 既定名
+        assert_insert_finds(&mut s, &mut doc, "コンポーネント1");
+    }
+
+    #[test]
+    fn bind_finds_a_name_with_a_long_vowel_mark() {
+        let (mut s, mut doc) = setup_two_lines_selected();
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        enter(&mut s, &mut doc); // 既定名
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "コンポーネント1");
+        assert!(
+            s.prompt().starts_with("束縛する要素の番号を入力"),
+            "{}",
+            s.prompt()
+        );
+    }
+
+    #[test]
+    fn component_keeps_the_typed_name() {
+        for name in ["コンポーネント2", "door", "ｄｏｏｒ", "1.50"] {
+            let (_, doc) = component_named(name);
+            assert_eq!(definition_names(&doc), vec![name.to_owned()]);
+        }
+        let (_, doc) = component_named("  扉ー\u{3000}");
+        assert_eq!(definition_names(&doc), vec!["扉ー".to_owned()]);
+    }
+
+    #[test]
+    fn redefine_finds_a_name_with_a_long_vowel_mark() {
+        let (mut s, mut doc) = component_named("データー");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "RD");
+        feed(&mut s, &mut doc, "0,0");
+        feed(&mut s, &mut doc, "データー");
+        let def = doc.definitions().by_name("データー").expect("あるはず");
+        assert_eq!(
+            doc.definitions().get(def).expect("引ける").entities.len(),
+            1,
+            "中身が差し替わる"
+        );
+    }
+
+    #[test]
+    fn group_keeps_the_typed_name() {
+        for name in ["データー", "wall"] {
+            let (mut s, mut doc) = setup_two_lines_selected();
+            feed(&mut s, &mut doc, "G");
+            feed(&mut s, &mut doc, name);
+            assert!(doc.groups().by_name(name).is_some(), "「{name}」のまま");
+        }
+    }
+
+    /// 打ったままで見つからなければ、今までの読み方（半角・大文字）でも引く。
+    #[test]
+    fn a_definition_is_also_found_by_the_former_reading() {
+        for (name, typed) in [
+            ("BOX", "box"),
+            ("BOX", "ＢＯＸ"),
+            ("1", "1"),
+            ("1", "１"),
+            ("1.5", "1.50"),
+            // 直す前の版で長音が `-` になって作られた定義。
+            ("コンポ-ネント2", "コンポーネント2"),
+            ("コンポ-ネント2", "コンポ-ネント2"),
+        ] {
+            let (mut s, mut doc) = component_named(name);
+            assert_insert_finds(&mut s, &mut doc, typed);
+        }
+    }
+
+    /// 両方あるときは、打ったとおりの方を引く。無ければ今までの読み方の方。
+    #[test]
+    fn an_exact_definition_name_wins_over_the_former_reading() {
+        let (mut s, mut doc) = component_named("DOOR");
+        draw_line(&mut s, &mut doc, "0,9", "10,9");
+        let added = doc.entities().ids().last().expect("いま描いた線分");
+        s.selection.clear();
+        s.selection.insert(added);
+        feed(&mut s, &mut doc, "B");
+        feed(&mut s, &mut doc, "0,0");
+        // 大文字小文字だけ違う名前は別の定義になる（同名の判定は完全一致）。
+        feed(&mut s, &mut doc, "door");
+        assert_eq!(definition_names(&doc), vec!["DOOR", "door"]);
+
+        for (typed, expected) in [("door", "door"), ("DOOR", "DOOR"), ("Door", "DOOR")] {
+            feed(&mut s, &mut doc, "I");
+            feed(&mut s, &mut doc, typed);
+            feed(&mut s, &mut doc, "100,0");
+            enter(&mut s, &mut doc);
+            enter(&mut s, &mut doc);
+            let placed = doc
+                .entities()
+                .iter()
+                .filter_map(|(_, e)| match &e.geom {
+                    cad_core::Geometry::Instance(i) => Some(i.definition),
+                    _ => None,
+                })
+                .last()
+                .expect("あるはず");
+            assert_eq!(doc.definitions().by_name(expected), Some(placed), "{typed}");
+        }
+    }
+
+    /// 名前を打つ段階で座標を打っても、その座標が名前にはならないこと。
+    #[test]
+    fn coordinates_do_not_become_names() {
+        for command in ["B", "G"] {
+            for typed in ["100,50", "@10,0", "１００、５０"] {
+                let (mut s, mut doc) = setup_two_lines_selected();
+                feed(&mut s, &mut doc, command);
+                if command == "B" {
+                    feed(&mut s, &mut doc, "0,0");
+                }
+                feed(&mut s, &mut doc, typed);
+                assert!(doc.definitions().is_empty(), "{command} {typed}");
+                assert!(doc.groups().by_name(typed).is_none(), "{command} {typed}");
+                assert!(s.has_active_tool(), "断られてもコマンドは続く");
+            }
+        }
+    }
+
+    /// 名前の段階を生で受けても、回転角・倍率は全角でも数値、`X` / `Y` は小文字でも効く。
+    #[test]
+    fn options_after_the_name_are_still_interpreted() {
+        let (mut s, mut doc) = component_named("BOX");
+        feed(&mut s, &mut doc, "I");
+        feed(&mut s, &mut doc, "box");
+        feed(&mut s, &mut doc, "100,0");
+        feed(&mut s, &mut doc, "９０");
+        feed(&mut s, &mut doc, "２");
+        assert_eq!(instance_count(&doc), 2);
+
+        feed(&mut s, &mut doc, "PA");
+        feed(&mut s, &mut doc, "box");
+        feed(&mut s, &mut doc, "幅");
+        feed(&mut s, &mut doc, "30");
+        feed(&mut s, &mut doc, "BI");
+        feed(&mut s, &mut doc, "box");
+        feed(&mut s, &mut doc, "0");
+        feed(&mut s, &mut doc, "終点X");
+        feed(&mut s, &mut doc, "1");
+        let def = doc.definitions().by_name("BOX").expect("あるはず");
+        assert_eq!(
+            doc.definitions().get(def).expect("引ける").bindings.len(),
+            1
+        );
+    }
 }
 
 #[cfg(test)]

@@ -21,11 +21,28 @@ use cad_core::command::{
     DefineComponent, DeleteEntities, EnterDefinitionEdit, InsertInstance, MacroCommand,
     SetDefinitionContents,
 };
-use cad_core::component::Placement;
+use cad_core::component::{DefinitionTable, Placement};
 use cad_core::geom::Point2;
-use cad_core::{Entity, Geometry};
+use cad_core::{DefinitionId, Entity, Geometry};
+
+use crate::cmdline::coord;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
+
+/// 打たれた名前で定義を引く。INSERT / BIND / PARAM / REDEFINE で同じ読み方をする。
+///
+/// **打ったままの完全一致が先。** 見つからなければ、名前もオプションの語と同じく
+/// 読んでいた頃の形（半角・大文字。`box` → `BOX`、`１` → `1`、長音 → `-`）で引く。
+/// 長音が `-` に変わって作られた定義（`コンポ-ネント2`）も引ける（Issue #105）。
+pub(super) fn lookup_definition(table: &DefinitionTable, name: &str) -> Option<DefinitionId> {
+    table.by_name(name).or_else(|| {
+        let former = coord::parse_number(name).map_or_else(
+            || coord::normalize_ascii(name).trim().to_uppercase(),
+            super::edit::format_number_name,
+        );
+        table.by_name(&former)
+    })
+}
 
 /// 選択からコンポーネント定義を作り、その場でインスタンスに置き換える。
 #[derive(Debug, Default)]
@@ -61,6 +78,11 @@ impl Tool for ComponentTool {
         true
     }
 
+    /// 名前は打ったまま受ける（長音を `-` に直さない。大文字にもしない）。
+    fn wants_raw_text(&self) -> bool {
+        matches!(self.state, State::Naming { .. })
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.state, input) {
             (State::Selecting, StepInput::SelectionReady) => {
@@ -77,10 +99,9 @@ impl Tool for ComponentTool {
             (State::Naming { origin }, StepInput::Enter) => {
                 self.commit(ctx, origin, ctx.doc.definitions().next_default_name())
             }
-            (State::Naming { origin }, StepInput::Word(w)) => self.commit(ctx, origin, w),
-            // `1` のような入力は数値として渡ってくるので、名前へ戻す。
-            (State::Naming { origin }, StepInput::Number(n)) => {
-                self.commit(ctx, origin, super::edit::format_number_name(n))
+            // 生の文字列で届くので、座標を打ったぶんはここで断る。
+            (State::Naming { origin }, StepInput::Word(w)) if coord::parse(&w).is_none() => {
+                self.commit(ctx, origin, w.trim().to_owned())
             }
 
             (_, StepInput::Enter | StepInput::SelectionReady) => StepOutcome::Finish,
@@ -249,13 +270,15 @@ impl Tool for InsertTool {
         }
     }
 
+    /// 定義名の段階だけ打ったまま受ける。回転角・倍率は数値として読ませる。
+    fn wants_raw_text(&self) -> bool {
+        matches!(self.state, InsertState::Naming)
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.state, input) {
             // ---- 定義名 ----
-            (InsertState::Naming, StepInput::Word(w)) => self.pick_definition(ctx, &w),
-            (InsertState::Naming, StepInput::Number(n)) => {
-                self.pick_definition(ctx, &super::edit::format_number_name(n))
-            }
+            (InsertState::Naming, StepInput::Word(w)) => self.pick_definition(ctx, w.trim()),
             (InsertState::Naming, StepInput::Enter) => {
                 if ctx.doc.definitions().is_empty() {
                     return StepOutcome::Reject(
@@ -335,7 +358,7 @@ impl Tool for InsertTool {
 
 impl InsertTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
-        match ctx.doc.definitions().by_name(name) {
+        match lookup_definition(ctx.doc.definitions(), name) {
             Some(def) => {
                 self.state = InsertState::Position { def };
                 StepOutcome::Continue
@@ -422,6 +445,10 @@ impl Tool for RedefineTool {
         true
     }
 
+    fn wants_raw_text(&self) -> bool {
+        matches!(self.state, RedefineState::Naming { .. })
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.state, input) {
             (RedefineState::Selecting, StepInput::SelectionReady) => {
@@ -435,9 +462,8 @@ impl Tool for RedefineTool {
                 self.state = RedefineState::Naming { origin: p };
                 StepOutcome::Continue
             }
-            (RedefineState::Naming { origin }, StepInput::Word(w)) => Self::commit(ctx, origin, &w),
-            (RedefineState::Naming { origin }, StepInput::Number(n)) => {
-                Self::commit(ctx, origin, &super::edit::format_number_name(n))
+            (RedefineState::Naming { origin }, StepInput::Word(w)) => {
+                Self::commit(ctx, origin, w.trim())
             }
             (_, StepInput::Enter | StepInput::SelectionReady) => StepOutcome::Finish,
             (RedefineState::Origin, _) => StepOutcome::Reject("基点を指定してください".to_owned()),
@@ -448,7 +474,7 @@ impl Tool for RedefineTool {
 
 impl RedefineTool {
     fn commit(ctx: &ToolCtx<'_>, origin: Point2, name: &str) -> StepOutcome {
-        let Some(def) = ctx.doc.definitions().by_name(name) else {
+        let Some(def) = lookup_definition(ctx.doc.definitions(), name) else {
             return StepOutcome::Reject(format!("「{name}」がありません"));
         };
 

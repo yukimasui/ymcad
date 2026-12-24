@@ -52,7 +52,8 @@ fn known_definitions(doc: &Document) -> String {
 
 /// 定義名を引く。無ければ案内つきで断る。
 fn find_definition(doc: &Document, name: &str) -> Result<DefinitionId, StepOutcome> {
-    doc.definitions().by_name(name).ok_or_else(|| {
+    let name = name.trim();
+    super::component::lookup_definition(doc.definitions(), name).ok_or_else(|| {
         StepOutcome::Reject(format!(
             "「{name}」がありません。あるのは: {}",
             known_definitions(doc)
@@ -473,9 +474,9 @@ impl Tool for BindTool {
     }
 
     /// 定義名・スロット名・式のいずれも、打ったままの文字列で受け取る。
-    /// 図形を指す段階だけは対象外。
+    /// 図形を指すクリックは、これに関係なく [`StepInput::Entity`] で届く。
     fn wants_raw_text(&self) -> bool {
-        !matches!(self.state, BindState::Pick)
+        true
     }
 
     fn prompt(&self) -> String {
