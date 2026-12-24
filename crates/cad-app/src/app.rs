@@ -11,10 +11,11 @@ use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
 use crate::editing::EXIT_COMMAND;
-use crate::file_ops::{self, FileAction, FileOps, FileOutcome, Notice, PendingAction};
+use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
+use crate::notice::Notice;
 use crate::properties_panel::{PanelInput, PropertiesPanel};
 use crate::recent::RecentFiles;
 use crate::render;
@@ -1571,6 +1572,7 @@ impl CadApp {
             component_panel: _,
             properties_panel,
             ribbon: _,
+            // 元のファイルの控えは、図面を入れ替えるときに `FileOps` が付け替える。
             files: _,
             // ファイルの一覧で、図面の ID を持たない。
             recent: _,
@@ -1657,7 +1659,10 @@ impl CadApp {
                 let editing = self.session.editing();
                 self.files.request(action, &mut self.doc, editing)
             }
-            PendingAction::OpenPath(path) => self.files.request_open_path(&path, &mut self.doc),
+            PendingAction::OpenPath(path) => {
+                let editing = self.session.editing();
+                self.files.request_open_path(&path, &mut self.doc, editing)
+            }
         };
         self.report_file_outcome(outcome);
     }
@@ -1702,16 +1707,17 @@ impl CadApp {
                 self.drop_derived_state();
                 self.session.cmdline.info(msg);
             }
-            FileOutcome::Opened(msg) => {
+            FileOutcome::Opened(notice) => {
                 self.drop_derived_state();
                 self.fit_after_open = Some(FitAfterOpen::default());
-                self.session.cmdline.info(msg);
+                self.tell(notice);
             }
             FileOutcome::Failed(msg) => self.session.cmdline.error(msg),
             FileOutcome::Quit => self.quitting = true,
         }
         for path in self.files.take_used() {
-            self.autosave.synced_with(&path);
+            // 開いたか保存したので、それまでの自動保存は要らない。
+            self.autosave.discard();
             if let Some(note) = self.recent.add(&path) {
                 self.session.cmdline.info(note);
             }
@@ -1781,10 +1787,6 @@ impl CadApp {
             let files = &i.raw.dropped_files;
             files.iter().map(|f| f.path().to_path_buf()).collect()
         });
-        let name_of = |path: &std::path::Path| {
-            let name = path.file_name().unwrap_or(path.as_os_str());
-            name.to_string_lossy().into_owned()
-        };
         // 開くのは、開けるもののうち最初の 1 つ。
         match paths.iter().find(|p| file_ops::is_drawing(p)) {
             Some(path) => {
@@ -1793,16 +1795,24 @@ impl CadApp {
                     self.session.cmdline.info(format!(
                         "落とされた {} 個のうち「{}」だけを開きます（ほかは開きません）",
                         paths.len(),
-                        name_of(path)
+                        file_ops::name_of(path)
                     ));
                 }
                 self.open_path(path);
             }
             None => {
                 if let Some(path) = paths.first() {
+                    let dwg = path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("dwg"));
+                    let what_to_do = if dwg {
+                        cad_core::CadError::Dwg.to_string()
+                    } else {
+                        ".ymc か .dxf を落としてください".to_owned()
+                    };
                     self.session.cmdline.error(format!(
-                        "「{}」は開けません。.ymc か .dxf を落としてください",
-                        name_of(path)
+                        "「{}」は開けません。{what_to_do}",
+                        file_ops::name_of(path)
                     ));
                 }
             }
@@ -1933,6 +1943,7 @@ impl CadApp {
                 }
                 match self.layer_panel.take_notice() {
                     Some(PanelNotice::Info(text)) => self.session.cmdline.info(text),
+                    Some(PanelNotice::Warning(text)) => self.session.cmdline.warn(text),
                     Some(PanelNotice::Error(text)) => self.session.cmdline.error(text),
                     None => {}
                 }
@@ -2154,9 +2165,11 @@ impl eframe::App for CadApp {
     fn on_exit(&mut self) {
         // 終わるときは落ち着くのを待たない。画面はもう無いので、失敗は標準エラーに出す。
         let settings = self.settings_store.flush(self.current_settings());
+        let editing = self.session.editing();
+        let baseline = self.files.baseline();
         let autosave = self
             .autosave
-            .finish(&self.doc, self.session.editing(), self.quitting);
+            .finish(&self.doc, baseline, editing, self.quitting);
         for note in settings.into_iter().chain(autosave) {
             eprintln!("ymcad: {note}");
         }
@@ -2182,7 +2195,10 @@ impl CadApp {
         // 試し直す時刻が来ない。
         let hidden = self.hidden_since.map_or(0.0, |t| t.elapsed().as_secs_f64());
         let editing = self.session.editing();
-        let (note, wait) = self.autosave.tick(&self.doc, editing, now + hidden);
+        let baseline = self.files.baseline();
+        let (note, wait) = self
+            .autosave
+            .tick(&self.doc, baseline, editing, now + hidden);
         if let Some(note) = note {
             self.session.cmdline.error(note);
         }

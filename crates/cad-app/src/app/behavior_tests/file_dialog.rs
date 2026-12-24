@@ -22,7 +22,7 @@ use crate::file_dialog::{DialogReply, DialogRequest, FakeDialogs};
 use crate::file_ops::FileOps;
 
 /// ダイアログを差し替えたアプリ。
-fn app_with_fake_dialogs() -> (Harness<'static, CadApp>, FakeDialogs) {
+pub(super) fn app_with_fake_dialogs() -> (Harness<'static, CadApp>, FakeDialogs) {
     let mut h = app();
     let fake = FakeDialogs::default();
     h.state_mut().files = FileOps::with_backend(Box::new(fake.clone()));
@@ -98,8 +98,8 @@ fn waiting_is_shown(h: &Harness<'_, CadApp>) -> bool {
 }
 
 /// 画面に、`text` を含むラベルがあるか。
-fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
-    h.query_by_label_contains(text).is_some()
+pub(super) fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
 }
 
 /// 開くのダイアログを待っている間もフレームは回り、作図・別のファイル操作・終了を受け付けない。
@@ -243,7 +243,7 @@ fn save_as_keeps_the_extension_rules() {
     assert_eq!(
         fake.opened(),
         vec![DialogRequest::Save {
-            default_name: "drawing.ymc".into()
+            suggested: "drawing.ymc".into()
         }]
     );
     assert!(h.state().files.is_choosing_file());
@@ -268,10 +268,8 @@ fn save_as_keeps_the_extension_rules() {
     ctrl_shift(&mut h, egui::Key::S);
     assert_eq!(
         fake.opened()[1],
-        DialogRequest::Save {
-            default_name: "plan.ymc".into()
-        },
-        "今のファイル名を出す"
+        DialogRequest::Save { suggested: ymc },
+        "今の場所と名前から始める"
     );
     assert!(fake.reply(DialogReply::Picked(dir.join("plan.dxf"))));
     settle(&mut h);
@@ -389,6 +387,39 @@ fn quitting_saves_through_the_dialog_then_quits() {
     settle(&mut h);
     assert!(dir.join("last.ymc").exists(), "保存してから");
     assert!(h.state().quitting, "終了する");
+}
+
+/// 保存できなかったら、理由と次にすることを言う。終了の前の保存なら、終わらずに図面へ戻る。
+#[test]
+fn a_save_that_fails_says_why_and_what_to_do_next() {
+    let dir = crate::test_util::TempDir::new("dlg_save_failed");
+    let folder = dir.join("案件");
+    std::fs::create_dir(&folder).expect("作れる");
+    let path = folder.join("a.ymc");
+    write_drawing(&path, 1);
+    let (mut h, fake) = app_with_fake_dialogs();
+    super::open_file::open(&mut h, &path);
+    super::open_file::draw_more(&mut h);
+    std::fs::remove_dir_all(&folder).expect("消せる");
+
+    let why = format!(
+        "保存に失敗しました: {}: 保存先のフォルダーが見つかりません\n  \
+         別の名前で保存してください（Ctrl+Shift+S）",
+        path.display()
+    );
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(lines_of(&h, LineKind::Error), [why.as_str()]);
+    request_close(&mut h);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(lines_of(&h, LineKind::Error), [why.as_str(), &why]);
+    assert!(!h.state().quitting && h.state().doc.is_dirty());
+
+    // 言われたとおりにすれば残せる。
+    ctrl_shift(&mut h, egui::Key::S);
+    let elsewhere = dir.join("a.ymc");
+    assert!(fake.reply(DialogReply::Picked(elsewhere.clone())));
+    settle(&mut h);
+    assert!(elsewhere.exists() && !h.state().doc.is_dirty());
 }
 
 /// 「待つのをやめる」でモーダルを抜けられる。その後に届いた結果は使わない。

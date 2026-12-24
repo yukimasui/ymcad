@@ -11,7 +11,7 @@ use crate::cmdline::LineKind;
 use crate::test_util::TempDir;
 
 /// 起動時に引数のファイルを開くのと同じ呼び方。
-fn open(h: &mut egui_kittest::Harness<'_, CadApp>, path: &Path) {
+pub(super) fn open(h: &mut egui_kittest::Harness<'_, CadApp>, path: &Path) {
     h.state_mut().open_path(path);
     super::settle(h);
 }
@@ -28,26 +28,39 @@ fn a_file_given_at_startup_opens() {
     assert!(!h.state().doc.is_dirty());
 }
 
-/// 無いファイル・壊れたファイルでも空の図面のまま、理由が履歴に出る。
+/// 無いファイル・壊れたファイルなどでも空の図面のまま、理由が履歴に出る。
 #[test]
 fn a_missing_or_broken_file_leaves_an_empty_drawing_and_says_why() {
     let dir = TempDir::new("open_bad");
-    let broken = dir.join("broken.ymc");
-    std::fs::write(&broken, "これは図面ではない").expect("書ける");
-    for path in [dir.join("nai.ymc"), broken] {
+    std::fs::write(dir.join("broken.ymc"), "これは図面ではない").expect("書ける");
+    std::fs::write(dir.join("autocad.dxf"), b"AC1032\0\0\0").expect("書ける");
+    std::fs::create_dir(dir.join("folder.ymc")).expect("作れる");
+    for (name, before, after) in [
+        ("nai.ymc", "見つかりません: ", ""),
+        (
+            "broken.ymc",
+            "読み込みに失敗しました: ",
+            ": 0 バイト目: ymcad の図面ファイルではありません",
+        ),
+        (
+            "autocad.dxf",
+            "読み込みに失敗しました: ",
+            ": DWG は読めません。元の CAD で DXF に書き出してから開いてください",
+        ),
+        (
+            "folder.ymc",
+            "読み込みに失敗しました: ",
+            ": ファイルではなく、フォルダーです",
+        ),
+    ] {
+        let path = dir.join(name);
         let mut h = app();
         open(&mut h, &path);
         assert!(lines(&h).is_empty());
         assert_eq!(h.state().doc.path(), None, "題名にファイル名を付けない");
         assert_eq!(h.state().window_title(), "名称未設定 — ymcad");
-        let errors = lines_of(&h, LineKind::Error);
-        assert!(
-            errors
-                .iter()
-                .any(|l| l.contains("読み込みに失敗しました")
-                    && l.contains(&path.display().to_string())),
-            "{errors:?}"
-        );
+        let why = format!("{before}{}{after}", path.display());
+        assert_eq!(lines_of(&h, LineKind::Error), [why]);
     }
 }
 
@@ -82,7 +95,7 @@ fn opening_a_path_over_unsaved_changes_asks_first() {
 }
 
 /// 線分をもう 1 本引いて未保存にする。
-fn draw_more(h: &mut egui_kittest::Harness<'_, CadApp>) {
+pub(super) fn draw_more(h: &mut egui_kittest::Harness<'_, CadApp>) {
     super::type_text(h, "L");
     press(h, egui::Key::Enter);
     super::click(h, super::P1 + egui::vec2(0.0, 60.0));
@@ -259,9 +272,16 @@ fn dropping_something_else_is_refused() {
     drop_files(&mut h, &[&path]);
     assert!(!h.state().files.is_modal(), "確認も出さない");
     assert_eq!(lines(&h).len(), 1);
-    assert!(lines_of(&h, LineKind::Error)
-        .iter()
-        .any(|l| l.contains(".ymc か .dxf を落としてください")));
+    // ymcad では開けない CAD の図面は、どうすれば開けるかを言う。
+    drop_files(&mut h, &[&dir.join("図面.DWG")]);
+    assert_eq!(
+        lines_of(&h, LineKind::Error),
+        [
+            "「memo.txt」は開けません。.ymc か .dxf を落としてください",
+            "「図面.DWG」は開けません。DWG は読めません。\
+             元の CAD で DXF に書き出してから開いてください",
+        ]
+    );
 }
 
 #[test]
@@ -646,12 +666,14 @@ fn the_save_result_is_kept_when_another_file_follows() {
         }
         press(&mut h, egui::Key::Enter);
         let infos = lines_of(&h, LineKind::Info);
+        let saved = format!("保存しました: {}", mine.display());
+        assert!(infos.contains(&saved), "{next:?}: {infos:?}");
+        let warnings = lines_of(&h, LineKind::Warning);
         assert!(
-            infos
-                .iter()
-                .any(|l| l.contains("保存しました") && l.contains("警告")),
-            "{next:?}: {infos:?}"
+            matches!(&warnings[..], [w] if w.contains("作図線")),
+            "{next:?}: {warnings:?}"
         );
+        std::fs::remove_file(&mine).expect("次も同じ名前で書く");
     }
 }
 
@@ -766,11 +788,8 @@ fn a_shift_jis_dxf_shows_its_layer_names_and_keeps_them_in_ymc() {
     open(&mut h, &dxf);
     assert_eq!(lines(&h).len(), 1);
     assert!(h.query_by_label("壁・ソファ").is_some());
-    let opened = lines_of(&h, LineKind::Info).pop().expect("開いた知らせ");
-    assert!(
-        !opened.contains("警告"),
-        "化けていないのに言わない: {opened}"
-    );
+    let warnings = lines_of(&h, LineKind::Warning);
+    assert_eq!(warnings, [""; 0], "化けていないのに言わない");
 
     cad_core::native::write::write_to_file(&h.state().doc, &ymc).expect("書ける");
     super::file_dialog::ctrl(&mut h, egui::Key::N);
@@ -779,7 +798,7 @@ fn a_shift_jis_dxf_shows_its_layer_names_and_keeps_them_in_ymc() {
     assert!(h.query_by_label("壁・ソファ").is_some());
 }
 
-/// 文字コードの推測と、途中で終わっていることを、開いたときに履歴で伝える。
+/// 文字コードの推測と、途中で終わっていることを、開いたときに警告の色で伝える。
 #[test]
 fn a_guessed_encoding_and_a_cut_file_are_told_when_opening() {
     let dir = TempDir::new("open_cut");
@@ -788,11 +807,11 @@ fn a_guessed_encoding_and_a_cut_file_are_told_when_opening() {
     let mut h = app();
     open(&mut h, &path);
     assert_eq!(lines(&h).len(), 1, "切れる前の線は読む");
-    let opened = lines_of(&h, LineKind::Info).pop().expect("開いた知らせ");
+    let warning = lines_of(&h, LineKind::Warning).pop().expect("警告");
     for needle in [
         "シフト JIS（cp932）として読み込みました",
         "その前までの図形 1 個を読み込みました",
     ] {
-        assert!(opened.contains(needle), "{opened}");
+        assert!(warning.contains(needle), "{warning}");
     }
 }

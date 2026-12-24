@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use cad_core::{native, Document};
 
-use super::clock;
 use super::launch::Id;
 use super::store::{read_drawing, Component, Info, Place};
+use crate::baseline::Baseline;
+use crate::clock;
 use crate::editing::{EditSession, ToSave, Unfinished};
 
 /// ある時点の図面。
@@ -19,8 +20,7 @@ pub struct Snapshot {
     /// 書き終えたら消す自動保存（復帰の窓で開いた、前の起動のもの）。
     pub replaces: Option<Id>,
     source: Option<PathBuf>,
-    /// 元のファイルの更新時刻（`Autosave::base`）。
-    source_modified: Option<String>,
+    baseline: Baseline,
     taken_at: u64,
     drawing: ToSave,
 }
@@ -31,15 +31,15 @@ impl Snapshot {
     pub fn take(
         id: Id,
         replaces: Option<Id>,
-        source_modified: Option<String>,
         doc: &Document,
+        baseline: &Baseline,
         editing: Option<&EditSession>,
     ) -> Self {
         Self {
             id,
             replaces,
             source: doc.path().map(Path::to_path_buf),
-            source_modified,
+            baseline: baseline.clone(),
             taken_at: clock::now(),
             drawing: ToSave::new(doc, editing),
         }
@@ -54,7 +54,7 @@ impl Snapshot {
         let finished = self.drawing.finish();
         let info = Info {
             source: self.source,
-            source_modified: self.source_modified,
+            baseline: self.baseline,
             component: finished.edited.map(|edited| match edited.loose {
                 None => Component::Finished(edited.component),
                 Some(Unfinished::Empty) => Component::Emptied(edited.component),
@@ -112,13 +112,13 @@ mod tests {
         let launch = FakeProc::new().start(100, 7);
         let id = launch.id(1);
         let place = Place::new(dir.path().to_path_buf(), launch);
-        Snapshot::take(id, None, None, &drawing(2), None)
+        Snapshot::take(id, None, &drawing(2), &Baseline::default(), None)
             .store(&place)
             .expect("書ける");
 
         let info = Info {
             source: None,
-            source_modified: None,
+            baseline: Baseline::default(),
             component: None,
             machine: place.launch().machine().to_owned(),
             saved_at: 0,

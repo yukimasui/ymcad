@@ -13,6 +13,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 
+use super::file_dialog::lines_of;
 use super::redo_ids::{drawing, enter_edit, errors, run, select_at};
 use super::{app, app_with_dynamic, click, frame, hover, key_with, press, settle, CadApp, P1, P2};
 use crate::cmdline::LineKind;
@@ -201,14 +202,14 @@ fn endcomp_refuses_an_edit_with_nothing_left() {
 }
 
 /// `label` のボタンの `nth` 個目。押せるかと、中心の位置。
-fn button(h: &Harness<'_, CadApp>, label: &str, nth: usize) -> (bool, egui::Pos2) {
+pub(super) fn button(h: &Harness<'_, CadApp>, label: &str, nth: usize) -> (bool, egui::Pos2) {
     let mut buttons = h.query_all_by_role_and_label(Role::Button, label);
     let node = buttons.nth(nth).expect("ボタンがあるはず");
     (!node.accesskit_node().is_disabled(), node.rect().center())
 }
 
 /// `at` にマウスを載せて待つと、`text` のツールチップが出るか。
-fn explains(h: &mut Harness<'_, CadApp>, at: egui::Pos2, text: &str) -> bool {
+pub(super) fn explains(h: &mut Harness<'_, CadApp>, at: egui::Pos2, text: &str) -> bool {
     hover(h, at);
     h.run_steps(20);
     let shown = h.query_by_label(text).is_some();
@@ -300,7 +301,7 @@ fn the_layer_panel_explains_why_a_layer_cannot_be_deleted() {
     assert_eq!(errors(&h), Vec::<String>::new());
 }
 
-/// 前の版で自分を含んでしまったファイルも、直して開き、何を外したかを履歴に出す。
+/// 前の版で自分を含んでしまったファイルも、直して開き、何を外したかを警告の色で履歴に出す。
 #[test]
 fn a_file_broken_by_an_older_version_opens_with_a_warning() {
     const BROKEN: &[u8] =
@@ -318,13 +319,10 @@ fn a_file_broken_by_an_older_version_opens_with_a_warning() {
     settle(&mut h);
 
     assert_eq!(drawing(&h).len(), 4, "図面の図形は残る: {:?}", errors(&h));
-    let history = h.state().session.cmdline.history();
-    let warnings: Vec<&str> = history
-        .filter(|l| l.kind == LineKind::Info && l.text.contains("警告"))
-        .map(|l| l.text.as_str())
-        .collect();
-    assert!(
-        matches!(warnings[..], [w] if w.contains("輪を作っていた「枠」「扉」の配置を 2 件外しました")),
-        "{warnings:?}"
-    );
+    let warnings = lines_of(&h, LineKind::Warning);
+    let [warning] = &warnings[..] else {
+        panic!("{warnings:?}")
+    };
+    let removed = "輪を作っていた「枠」「扉」の配置を 2 件外しました";
+    assert!(warning.contains(removed), "{warning}");
 }

@@ -79,6 +79,8 @@ pub struct LayerPanel {
 pub enum PanelNotice {
     /// 案内。
     Info(String),
+    /// 気づかないと困ること。
+    Warning(String),
     /// エラー。
     Error(String),
 }
@@ -150,6 +152,17 @@ fn delete_refusal(
     Some(format!(
         "{in_use}\n{ENTER_COMMAND} で中身を別のレイヤへ移し、{EXIT_COMMAND} してから削除してください"
     ))
+}
+
+/// レイヤ `name` を、載っていた図形 `shapes` 個と一緒に消した後の案内。
+fn deleted(name: &str, shapes: usize) -> PanelNotice {
+    if shapes == 0 {
+        PanelNotice::Info(format!("レイヤ「{name}」を消しました"))
+    } else {
+        PanelNotice::Warning(format!(
+            "レイヤ「{name}」を、図形 {shapes} 個ごと消しました（Ctrl+Z で戻せます）"
+        ))
+    }
 }
 
 impl LayerPanel {
@@ -455,12 +468,25 @@ impl LayerPanel {
             // 削除。できないときは押せなくし、理由をホバーで出す。
             let refusal = delete_refusal(doc, id, users);
             let delete = ui.add_enabled(refusal.is_none(), egui::Button::new("🗑"));
+            // 数えるのは、指したときと消すときだけ。
+            let shapes = || {
+                let on_layer = doc.entities().iter().filter(|(_, e)| e.layer == id);
+                on_layer.count()
+            };
             if delete.clicked() {
+                self.notice = Some(deleted(&layer.name, shapes()));
                 commands.push(Box::new(DeleteLayer::new(id)));
             }
-            if let Some(reason) = refusal {
-                delete.on_disabled_hover_text(reason);
-            }
+            match refusal {
+                Some(reason) => delete.on_disabled_hover_text(reason),
+                None => delete.on_hover_ui(|ui| {
+                    ui.label("削除");
+                    let shapes = shapes();
+                    if shapes > 0 {
+                        ui.label(format!("図形 {shapes} 個も消えます（Ctrl+Z で戻せます）"));
+                    }
+                }),
+            };
         });
 
         // 色見本の展開。

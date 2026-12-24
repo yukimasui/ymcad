@@ -453,7 +453,7 @@ fn attributes_after_insert_are_skipped() {
     let doc = &report.document;
     assert_eq!(instances(doc).len(), 1);
     assert_eq!(doc.entities().len(), 2, "INSERT と後ろの LINE");
-    assert!(warning_with(&report, "ATTRIB").contains("ATTRIB 2 件"));
+    assert!(warning_with(&report, "飛ばしました").ends_with(": 属性 2 件"));
 }
 
 /// 循環（A → B → A と自己参照 C → C）は飛ばして警告し、解決は有限で終わる。
@@ -602,22 +602,64 @@ fn zero_scale_insert_is_skipped_with_a_warning() {
     warning_with(&report, "倍率が 0");
 }
 
-/// 読まなかった種類は 1 行にまとめ、件数を添える。
+/// 読まなかった種類は 1 行にまとめ、人に見せる名前で数える。DXF の種類名でも数えておく。
 #[test]
 fn unread_entity_kinds_are_summarised_in_one_line() {
-    let text = |s: &str| g(0, "TEXT") + &g(8, "0") + &g(1, s);
-    let ents = text("a") + &text("b") + &g(0, "MTEXT") + &g(8, "0");
+    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let ents = of("TEXT") + &of("MTEXT") + &of("TEXT") + &of("DIMENSION") + &of("OLE2FRAME");
     let report = read_ok(&dxf("", &ents));
-    let w = warning_with(&report, "TEXT 2 件");
-    assert!(w.contains("MTEXT 1 件"), "{w}");
     assert_eq!(
-        report
-            .warnings
-            .iter()
-            .filter(|w| w.contains("TEXT"))
-            .count(),
-        1
+        report.warnings,
+        ["読み込めない種類の図形は飛ばしました: 文字 3 件、OLE2FRAME 1 件、寸法 1 件"]
     );
+    let unread = [
+        ("DIMENSION", 1),
+        ("MTEXT", 1),
+        ("OLE2FRAME", 1),
+        ("TEXT", 2),
+    ];
+    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+}
+
+/// 上書きすると元のファイルから消えるものを、名前と数で渡す（ADR-0075）。
+#[test]
+fn what_the_drawing_lacks_is_listed_with_counts() {
+    let text = g(0, "TEXT") + &g(8, "0") + &g(1, "a");
+    let wide = g(0, "LWPOLYLINE")
+        + &g(8, "0")
+        + &g(43, 0.5)
+        + &g(10, 0.0)
+        + &g(20, 0.0)
+        + &g(10, 1.0)
+        + &g(20, 0.0);
+    let blocks = block("A", (0.0, 0.0), &line((0.0, 0.0), (1.0, 0.0)))
+        + &block("A", (0.0, 0.0), "")
+        + &block_with_flags("X", 4, (0.0, 0.0), "");
+    let ents = text.repeat(4)
+        + &wide.repeat(3)
+        + &insert("NOPE", (0.0, 0.0), "")
+        + &insert("A", (0.0, 0.0), &g(41, 0.0))
+        + &insert("X", (0.0, 0.0), "")
+        + &insert("A", (0.0, 0.0), &g(41, 2.0))
+        + &circle((0.0, 0.0), 1.0, &(g(210, 1.0) + &g(230, 1.0)));
+    let lost = read_ok(&dxf(&blocks, &ents)).lost;
+    let lost: Vec<_> = lost.iter().map(|l| (l.name.as_str(), l.count)).collect();
+    assert_eq!(
+        lost,
+        [
+            ("文字", 4),
+            ("ポリラインの太さ", 3),
+            ("ブロック参照", 2),
+            ("傾いた図形", 1),
+            ("外部参照", 1),
+            ("ブロックの定義", 1),
+            ("ブロックのまとまり", 1),
+        ]
+    );
+
+    // 色を置き換えただけなら、消えるものは無い（警告は出る）。
+    let byblock = read_ok(&dxf("", &circle((0.0, 0.0), 1.0, &g(62, 0))));
+    assert_eq!((byblock.warnings.len(), byblock.lost.len()), (1, 0));
 }
 
 /// 定義の中の図形にも同じ読み込み（ポリライン・円弧）を使う。

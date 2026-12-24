@@ -1,0 +1,123 @@
+//! 読み込まなかったもの。
+//!
+//! ymcad で開いた `.dxf` へ上書き保存すると、元のファイルから消える。上書きする前に確かめられるように
+//! （ADR-0075）、警告の文とは別に、何がいくつ無いかを型で渡す。
+
+use std::collections::BTreeMap;
+
+/// 元のファイルにあって、読み込んだ図面に無いもの 1 種類。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost {
+    /// 人に見せる名前（`文字`・`寸法`）。名前の表に無い種類は、DXF の種類名のまま。
+    pub name: String,
+    /// 数。
+    pub count: usize,
+}
+
+impl Lost {
+    pub(super) fn new(name: impl Into<String>, count: usize) -> Self {
+        Self {
+            name: name.into(),
+            count,
+        }
+    }
+}
+
+/// DXF の図形の種類の、人に見せる名前。**種類の名前を画面に出すときは、ここだけを見る。**
+const NAMES: [(&str, &[&str]); 18] = [
+    ("文字", &["TEXT", "MTEXT", "ARCALIGNEDTEXT", "RTEXT"]),
+    (
+        "寸法",
+        &["DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION"],
+    ),
+    ("引き出し線", &["LEADER", "MULTILEADER", "MLEADER"]),
+    ("ハッチング", &["HATCH", "MPOLYGON"]),
+    ("塗りつぶし", &["SOLID", "TRACE"]),
+    ("属性", &["ATTRIB", "ATTDEF"]),
+    ("表", &["ACAD_TABLE"]),
+    ("幾何公差", &["TOLERANCE"]),
+    ("点", &["POINT"]),
+    ("楕円", &["ELLIPSE"]),
+    ("自由曲線", &["SPLINE"]),
+    ("作図線", &["XLINE", "RAY"]),
+    ("マルチライン", &["MLINE"]),
+    ("画像", &["IMAGE"]),
+    (
+        "下敷きの図面",
+        &["PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY"],
+    ),
+    ("ワイプアウト", &["WIPEOUT"]),
+    ("ビューポート", &["VIEWPORT"]),
+    (
+        "立体や面",
+        &[
+            "3DFACE",
+            "3DSOLID",
+            "BODY",
+            "EXTRUDEDSURFACE",
+            "LOFTEDSURFACE",
+            "MESH",
+            "PLANESURFACE",
+            "REGION",
+            "REVOLVEDSURFACE",
+            "SURFACE",
+            "SWEPTSURFACE",
+        ],
+    ),
+];
+
+fn name_of(kind: &str) -> &str {
+    NAMES
+        .iter()
+        .find(|(_, kinds)| kinds.contains(&kind))
+        .map_or(kind, |(name, _)| name)
+}
+
+/// 読まなかった図形（DXF の種類名と数）を、人に見せる名前で数え直す。多い順、同数なら名前順。
+pub(super) fn by_name(unread: &BTreeMap<String, usize>) -> Vec<Lost> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (kind, n) in unread {
+        *counts.entry(name_of(kind)).or_default() += n;
+    }
+    let mut lost: Vec<Lost> = counts
+        .into_iter()
+        .map(|(name, count)| Lost::new(name, count))
+        .collect();
+    lost.sort_by_key(|l| std::cmp::Reverse(l.count));
+    lost
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 同じ名前になる種類は合わせて数え、表に無い種類は DXF の種類名のまま残す。
+    #[test]
+    fn kinds_are_counted_by_the_name_people_see() {
+        let unread = [
+            ("DIMENSION", 3),
+            ("MTEXT", 2),
+            ("OLE2FRAME", 1),
+            ("TEXT", 5),
+        ];
+        let unread = unread.map(|(kind, n)| (kind.to_owned(), n)).into();
+        let expected = [("文字", 7), ("寸法", 3), ("OLE2FRAME", 1)];
+        assert_eq!(by_name(&unread), expected.map(|(n, c)| Lost::new(n, c)));
+    }
+
+    /// 1 つの種類が 2 つの名前を持たない。読み込める種類は載せない。
+    #[test]
+    fn every_kind_has_one_name() {
+        let kinds: Vec<&str> = NAMES
+            .iter()
+            .flat_map(|(_, kinds)| *kinds)
+            .copied()
+            .collect();
+        for (i, kind) in kinds.iter().enumerate() {
+            assert!(!kinds[..i].contains(kind), "{kind} が 2 回ある");
+        }
+        for read in ["LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE", "INSERT"] {
+            assert!(!kinds.contains(&read), "{read} は読み込める");
+        }
+    }
+}

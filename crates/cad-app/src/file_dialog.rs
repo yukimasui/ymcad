@@ -27,10 +27,10 @@ use std::sync::mpsc;
 pub enum DialogRequest {
     /// 図面を開く。
     Open,
-    /// 名前を付けて保存する。`default_name` は最初に入っているファイル名。
+    /// 名前を付けて保存する。
     Save {
-        /// 最初に入れておくファイル名。
-        default_name: String,
+        /// 最初に入れておく名前。場所も付いていれば、そこを開いて始める（zenity は場所を使わない）。
+        suggested: PathBuf,
     },
 }
 
@@ -145,8 +145,12 @@ impl DialogBackend for RfdDialogs {
             let _ = take_failure();
             let picked = match request {
                 DialogRequest::Open => dialog.pick_file(),
-                DialogRequest::Save { default_name } => {
-                    dialog.set_file_name(default_name).save_file()
+                DialogRequest::Save { suggested } => {
+                    if let Some(dir) = suggested.parent().filter(|dir| dir.is_dir()) {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    let name = suggested.file_name().unwrap_or_default();
+                    dialog.set_file_name(name.to_string_lossy()).save_file()
                 }
             };
             let reply = classify(picked, take_failure());
@@ -404,7 +408,7 @@ mod tests {
             .waiting_instruction()
             .contains("開く図面を選ぶ"));
         let save = DialogRequest::Save {
-            default_name: "a.ymc".into(),
+            suggested: "a.ymc".into(),
         };
         assert!(save.waiting_instruction().contains("保存先と名前を決める"));
         assert!(!save.waiting_instruction().contains("選ぶ"));

@@ -28,7 +28,9 @@ mod hint;
 mod hint_actions;
 mod hover;
 mod idle;
+mod layer_delete;
 mod open_file;
+mod overwrite;
 mod polyline_arcs;
 mod properties;
 mod redo_ids;
@@ -3251,9 +3253,8 @@ fn app_with_unsaved_modal_holding(
     (h, dir)
 }
 
-/// 「保存する」のフォーカスを外す（フォーカスが無いときにキーがどこへ行くかを見るため）。
-/// モーダル内の見出しをクリックする。
-fn drop_modal_focus(h: &mut Harness<'_, CadApp>) {
+/// モーダル内の見出しをクリックする。egui はここでフォーカスを外すが、「保存する」に戻る。
+fn click_the_modal_heading(h: &mut Harness<'_, CadApp>) {
     use egui_kittest::kittest::Queryable as _;
 
     let heading = h
@@ -3261,11 +3262,8 @@ fn drop_modal_focus(h: &mut Harness<'_, CadApp>) {
         .rect()
         .center();
     click(h, heading);
-    assert!(h.state().files.is_confirming(), "前提: まだ開いている");
-    assert!(
-        !h.get_by_label("保存する (Enter)").is_focused(),
-        "前提: フォーカスが外れた"
-    );
+    assert!(h.state().files.is_confirming(), "まだ開いている");
+    assert!(h.get_by_label("保存する (Enter)").is_focused());
 }
 
 /// モーダルが出ている間、コマンドラインは Enter / Space / Esc / 文字キーを扱わない。
@@ -3276,7 +3274,7 @@ fn drop_modal_focus(h: &mut Harness<'_, CadApp>) {
 fn modal_keeps_enter_space_escape_and_text_from_the_command_line() {
     for on in [false, true] {
         let (mut h, _dir) = app_with_unsaved_modal(on, "keys");
-        drop_modal_focus(&mut h);
+        click_the_modal_heading(&mut h);
         let lines_before = h.state().session.cmdline.history().count();
 
         // Enter はモーダルが「保存する」として扱うので、ここでは押さない（別のテストで固定）。

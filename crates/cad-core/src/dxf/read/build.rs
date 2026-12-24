@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::lost::{self, Lost};
 use super::xform::{transform_geometry, Affine, InsertXform, Shape};
 use super::{BlockRecord, InsertRecord, LayerRecord, RawEntity, RawKind, ReadReport, Tally};
 use crate::command::{
@@ -198,16 +199,52 @@ struct Log {
 }
 
 impl Log {
-    fn into_warnings(self) -> Vec<String> {
+    /// 元のファイルにあって、図面に無いもの。多い順。
+    ///
+    /// 何が無いかを言えるものだけにする。BYBLOCK の色と、壊れていたふくらみは入れない（警告だけ）。
+    fn lost(&self) -> Vec<Lost> {
+        // 理由の違いは警告に書いてある。
+        let references = self.cycles.count
+            + self.undefined.count
+            + self.layout_refs
+            + self.degenerate_inserts
+            + self.expansion_degenerate
+            + self.expansion_truncated
+            + self.too_many_items
+            + self.too_deep_expansion;
+        let others = [
+            ("傾いた図形", self.tally.oblique),
+            ("ブロック参照", references),
+            ("外部参照", self.xrefs.count),
+            (
+                "ブロックの定義",
+                self.nameless_blocks + self.duplicate_blocks.count,
+            ),
+            // 形は残るが、ばらの図形になる。
+            ("ブロックのまとまり", self.expanded),
+            ("ポリラインの太さ", self.tally.wide),
+        ];
+        let mut lost = lost::by_name(&self.tally.unread);
+        lost.extend(
+            others
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(name, count)| Lost::new(name, count)),
+        );
+        lost.sort_by_key(|l| std::cmp::Reverse(l.count));
+        lost
+    }
+
+    fn warnings(&self) -> Vec<String> {
         let mut w = Vec::new();
         if !self.tally.unread.is_empty() {
-            let mut kinds: Vec<(&String, &usize)> = self.tally.unread.iter().collect();
-            // 多い順、同数なら名前順。
-            kinds.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-            let list: Vec<String> = kinds.iter().map(|(k, n)| format!("{k} {n} 件")).collect();
+            let kinds: Vec<String> = lost::by_name(&self.tally.unread)
+                .iter()
+                .map(|kind| format!("{} {} 件", kind.name, kind.count))
+                .collect();
             w.push(format!(
-                "ymcad に無い種類の図形は読み込みませんでした: {}",
-                list.join("、")
+                "読み込めない種類の図形は飛ばしました: {}",
+                kinds.join("、")
             ));
         }
         if self.expanded > 0 {
@@ -905,7 +942,9 @@ pub(super) fn build_document(
 
     Ok(ReadReport {
         document: doc,
-        warnings: log.into_warnings(),
+        warnings: log.warnings(),
+        lost: log.lost(),
+        unread: log.tally.unread,
     })
 }
 

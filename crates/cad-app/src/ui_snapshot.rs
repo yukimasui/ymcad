@@ -26,6 +26,7 @@ mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
+mod overwrite;
 mod polyline_arcs;
 mod properties;
 mod rename;
