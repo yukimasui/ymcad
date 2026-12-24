@@ -36,7 +36,7 @@ pub mod snap;
 
 pub use command::{Command, EditCtx, UndoStack};
 pub use component::{Definition, DefinitionId, DefinitionTable, Instance, Placement};
-pub use document::Document;
+pub use document::{Document, DocumentCopy};
 pub use entity::{Entity, EntityId, EntityStore, Geometry};
 pub use error::{CadError, Result};
 pub use group::{Group, GroupId, GroupTable};
