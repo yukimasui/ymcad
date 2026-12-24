@@ -28,6 +28,8 @@ pub mod error;
 pub mod expr;
 pub mod geom;
 pub mod group;
+/// 図面が成り立つための条件（コマンドと書き出しの両方が見る）。外部には出さない。
+mod integrity;
 pub mod layer;
 pub mod native;
 pub mod snap;

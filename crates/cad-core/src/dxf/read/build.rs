@@ -481,22 +481,26 @@ struct LayerMap {
 
 impl LayerMap {
     fn new(doc: &mut Document, records: &[LayerRecord]) -> Result<Self> {
-        let mut ids = HashMap::new();
-        ids.insert("0".to_string(), LayerId::ZERO);
+        let mut map = Self {
+            ids: HashMap::from([("0".to_owned(), LayerId::ZERO)]),
+        };
+        // 同じ名前のレコードが 2 つあれば 1 つのレイヤにまとめ、属性は後のものにする。
         for rec in records {
-            if rec.name == "0" {
-                apply_layer_props(doc, LayerId::ZERO, rec)?;
-                continue;
-            }
-            doc.apply(Box::new(AddLayer::new(rec.name.clone(), rec.color)))?;
-            let id = doc
-                .layers()
-                .by_name(&rec.name)
-                .ok_or(CadError::LayerNotFound)?;
+            let id = map.find_or_add(doc, &rec.name, rec.color)?;
             apply_layer_props(doc, id, rec)?;
-            ids.insert(rec.name.clone(), id);
         }
-        Ok(Self { ids })
+        Ok(map)
+    }
+
+    /// 名前のレイヤ。無ければ作る（`AddLayer` は同じ名前があると断る）。
+    fn find_or_add(&mut self, doc: &mut Document, name: &str, color: AciColor) -> Result<LayerId> {
+        if let Some(id) = self.ids.get(name) {
+            return Ok(*id);
+        }
+        doc.apply(Box::new(AddLayer::new(name, color)))?;
+        let id = doc.layers().by_name(name).ok_or(CadError::LayerNotFound)?;
+        self.ids.insert(name.to_owned(), id);
+        Ok(id)
     }
 
     /// 図形が参照しているのにテーブルに無いレイヤを作る。
@@ -506,15 +510,7 @@ impl LayerMap {
         raws: impl Iterator<Item = &'r RawEntity>,
     ) -> Result<()> {
         for raw in raws {
-            if self.ids.contains_key(&raw.layer) {
-                continue;
-            }
-            doc.apply(Box::new(AddLayer::new(raw.layer.clone(), AciColor::WHITE)))?;
-            let id = doc
-                .layers()
-                .by_name(&raw.layer)
-                .ok_or(CadError::LayerNotFound)?;
-            self.ids.insert(raw.layer.clone(), id);
+            self.find_or_add(doc, &raw.layer, AciColor::WHITE)?;
         }
         Ok(())
     }

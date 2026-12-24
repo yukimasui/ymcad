@@ -1,10 +1,13 @@
 //! コンポーネントの定義・配置・削除。
 //!
-//! # 妥当性はここで保証する
+//! # 妥当性はこの層で保証する
 //!
 //! [`crate::component`] のモジュールドキュメントの約束どおり、
 //! **入れ子の循環検出はこの層で行う**。`Document` に入っている定義は常に妥当なので、
 //! [`component::resolve`] は失敗しない。
+//!
+//! 検出は、定義の中身を差し替える唯一の口 [`EditCtx::replace_definition_contents`] で行う。
+//! コマンドごとに書くと、書き忘れたコマンドが循環を作れてしまう（Issue #131）。
 //!
 //! # ID の使い回し
 //!
@@ -20,6 +23,8 @@ use crate::component::{self, Binding, Definition, DefinitionId, Instance, ParamD
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::Point2;
+use crate::integrity;
+use crate::layer::LayerId;
 
 /// コンポーネント定義を作る。
 ///
@@ -64,11 +69,6 @@ impl Command for DefineComponent {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         if self.def_name.trim().is_empty() {
             return Err(CadError::DegenerateGeometry("コンポーネント名が空です"));
-        }
-        if ctx.definitions().by_name(&self.def_name).is_some() {
-            return Err(CadError::DegenerateGeometry(
-                "同じ名前のコンポーネントが既にあります",
-            ));
         }
 
         let def = Definition::new(self.def_name.clone(), self.origin, self.contents.clone());
@@ -139,25 +139,6 @@ impl SetDefinitionContents {
 
 impl Command for SetDefinitionContents {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // **循環検出。** 新しい中身が自分自身へ到達できてはいけない。
-        // 深さ上限（`MAX_NESTING_DEPTH`）は最後の砦であって、これの代わりにはならない
-        // （深さで打ち切ると図形が黙って消える）。
-        for inner in instance_definitions(&self.contents) {
-            if component::would_create_cycle(self.target, inner, ctx.definitions()) {
-                return Err(CadError::DefinitionCycle);
-            }
-        }
-
-        // 束縛が指す先があること、スロットが図形に合うことを先に検査する。
-        // 通してしまうと、解決のたびに黙って無視される束縛が図面に残る。
-        for b in &self.bindings {
-            if !b.fits(&self.contents) {
-                return Err(CadError::DegenerateGeometry(
-                    "束縛が指す図形が無いか、スロットが図形の種類に合いません",
-                ));
-            }
-        }
-
         let previous = ctx.replace_definition_contents(
             self.target,
             self.origin,
@@ -169,11 +150,10 @@ impl Command for SetDefinitionContents {
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some((origin, contents, bindings)) = self.previous.take() else {
+        let Some(previous) = self.previous.take() else {
             return Ok(());
         };
-        ctx.replace_definition_contents(self.target, origin, contents, bindings)?;
-        Ok(())
+        ctx.restore_definition_contents(self.target, previous)
     }
 
     fn name(&self) -> &'static str {
@@ -187,7 +167,7 @@ pub struct InsertInstance {
     name: &'static str,
     definition: DefinitionId,
     placement: Placement,
-    layer: crate::layer::LayerId,
+    layer: LayerId,
     /// 置いたインスタンス。Undo で消し、Redo では同じ ID で作り直す。
     created: Created<Entity>,
 }
@@ -199,7 +179,7 @@ impl InsertInstance {
         name: &'static str,
         definition: DefinitionId,
         placement: Placement,
-        layer: crate::layer::LayerId,
+        layer: LayerId,
     ) -> Self {
         Self {
             name,
@@ -302,17 +282,6 @@ impl Command for DeleteDefinition {
 /// 図形が特定の定義を参照しているか。
 fn references(geom: &Geometry, id: DefinitionId) -> bool {
     matches!(geom, Geometry::Instance(i) if i.definition == id)
-}
-
-/// エンティティ列の中のインスタンスが参照している定義 ID。
-fn instance_definitions(entities: &[Entity]) -> Vec<DefinitionId> {
-    entities
-        .iter()
-        .filter_map(|e| match &e.geom {
-            Geometry::Instance(i) => Some(i.definition),
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -577,6 +546,13 @@ mod tests {
         assert!(eq_len(def.origin.x, 0.0), "元の基点に戻る");
     }
 
+    fn cycle(outer: &str, inner: &str) -> CadError {
+        CadError::DefinitionCycle {
+            outer: outer.to_owned(),
+            inner: inner.to_owned(),
+        }
+    }
+
     /// **循環を拒否すること。** 深さ上限は最後の砦であって、これの代わりにはならない。
     #[test]
     fn set_contents_rejects_a_self_reference() {
@@ -597,7 +573,7 @@ mod tests {
         let mut cmd = SetDefinitionContents::new("EDITCOMP", def_id, Point2::ORIGIN, vec![itself]);
         {
             let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            assert_eq!(cmd.execute(&mut ctx), Err(CadError::DefinitionCycle));
+            assert_eq!(cmd.execute(&mut ctx), Err(cycle("部品", "部品")));
         }
         assert_eq!(
             d.get(def_id).expect("引ける").entities.len(),
@@ -639,7 +615,7 @@ mod tests {
             let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
             let mut cmd =
                 SetDefinitionContents::new("EDITCOMP", b, Point2::ORIGIN, vec![inst_of(a)]);
-            assert_eq!(cmd.execute(&mut ctx), Err(CadError::DefinitionCycle));
+            assert_eq!(cmd.execute(&mut ctx), Err(cycle("B", "A")));
         }
     }
 
@@ -935,7 +911,7 @@ mod tests {
             range: None,
         };
         let r = set_params(&mut e, &mut l, &mut g, &mut d, id, vec![a, b]);
-        assert_eq!(r, Err(CadError::DefinitionCycle));
+        assert!(matches!(r, Err(CadError::NotEditable(_))), "{r:?}");
     }
 
     /// 自分自身を参照するのも循環。
@@ -949,10 +925,8 @@ mod tests {
             default: parse("a + 1").expect("解析"),
             range: None,
         };
-        assert_eq!(
-            set_params(&mut e, &mut l, &mut g, &mut d, id, vec![a]),
-            Err(CadError::DefinitionCycle)
-        );
+        let r = set_params(&mut e, &mut l, &mut g, &mut d, id, vec![a]);
+        assert!(matches!(r, Err(CadError::NotEditable(_))), "{r:?}");
     }
 
     /// 循環していない連鎖は通ること。
@@ -1859,8 +1833,8 @@ impl Command for SetDefinitionParams {
 /// # Errors
 ///
 /// 名前が空・重複、範囲が逆、既定値が未宣言のパラメータを参照、
-/// 既定値が宣言した型にならない、既定値どうしが循環する場合。
-fn validate_params(params: &[ParamDecl]) -> Result<()> {
+/// 既定値が宣言した型にならない、既定値どうしが循環する、既定値の式が深すぎる場合。
+pub(crate) fn validate_params(params: &[ParamDecl]) -> Result<()> {
     let mut seen: Vec<&str> = Vec::with_capacity(params.len());
     for p in params {
         if p.name.trim().is_empty() {
@@ -1878,8 +1852,9 @@ fn validate_params(params: &[ParamDecl]) -> Result<()> {
         }
     }
 
-    // 既定値が未宣言の名前を参照していないこと。
+    // 既定値が未宣言の名前を参照していないこと。深すぎる式は、名前を集める前に弾く。
     for p in params {
+        integrity::check_expr(&p.default)?;
         for used in p.default.referenced_vars() {
             if !seen.contains(&used) {
                 return Err(CadError::NotEditable(
@@ -1891,7 +1866,9 @@ fn validate_params(params: &[ParamDecl]) -> Result<()> {
 
     // 循環していないこと。**深さ上限ではなくここで弾く。**
     if component::param_cycle(params).is_some() {
-        return Err(CadError::DefinitionCycle);
+        return Err(CadError::NotEditable(
+            "パラメータの既定値どうしが、たがいを参照し合っています",
+        ));
     }
 
     // 既定値が宣言した型と範囲に収まること。
@@ -1924,8 +1901,8 @@ pub struct SetBinding {
     name: &'static str,
     target: DefinitionId,
     binding: Binding,
-    /// Undo 用に控えた差し替え前の束縛一式。
-    previous: Option<Vec<Binding>>,
+    /// Undo 用に控えた差し替え前の基点・中身・束縛。
+    previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
 }
 
 impl SetBinding {
@@ -1948,12 +1925,8 @@ impl Command for SetBinding {
             .get(self.target)
             .ok_or(CadError::DefinitionNotFound)?;
 
-        // 指す先があり、スロットが図形の種類に合うこと。
-        if !self.binding.fits(&def.entities) {
-            return Err(CadError::DegenerateGeometry(
-                "束縛が指す図形が無いか、スロットが図形の種類に合いません",
-            ));
-        }
+        // 指す先があり、スロットが図形の種類に合うこと。式を辿る前に、深さも見る。
+        integrity::check_binding(&self.binding, &def.entities)?;
 
         // 宣言されたパラメータだけを参照していること。
         let declared: Vec<&str> = def.params.iter().map(|p| p.name.as_str()).collect();
@@ -1976,26 +1949,20 @@ impl Command for SetBinding {
 
         // 同じ座標への束縛は置き換える。
         let mut bindings = def.bindings.clone();
-        self.previous = Some(bindings.clone());
         bindings.retain(|b| !(b.entity == self.binding.entity && b.slot == self.binding.slot));
         bindings.push(self.binding.clone());
 
         let (origin, entities) = (def.origin, def.entities.clone());
-        ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
+        let previous = ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
+        self.previous = Some(previous);
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(bindings) = self.previous.take() else {
+        let Some(previous) = self.previous.take() else {
             return Ok(());
         };
-        let def = ctx
-            .definitions()
-            .get(self.target)
-            .ok_or(CadError::DefinitionNotFound)?;
-        let (origin, entities) = (def.origin, def.entities.clone());
-        ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
-        Ok(())
+        ctx.restore_definition_contents(self.target, previous)
     }
 
     fn name(&self) -> &'static str {
@@ -2227,6 +2194,12 @@ impl Command for EnterDefinitionEdit {
 ///
 /// - 消された要素の束縛は捨てる（指す先が無いので残せない）
 /// - 新しく描いた要素には束縛が無い
+///
+/// # 断る場合
+///
+/// 編集中も図面はふつうに触れるので、**編集中のコンポーネント自身の複写**を中身に持ち込める
+/// （外にある配置を COPY した、など）。そのまま書き戻すと自分を含む定義になるので、
+/// [`CadError::DefinitionCycle`] で断る。断ったときは何も変えていないので、編集を続けて取り除ける。
 #[derive(Debug)]
 pub struct ExitDefinitionEdit {
     name: &'static str,
@@ -2274,6 +2247,23 @@ impl ExitDefinitionEdit {
     #[must_use]
     pub fn created(&self) -> Option<EntityId> {
         self.created.first()
+    }
+
+    /// 図面に置かれていた中身を外し、代わりにインスタンスを 1 つ置く。
+    ///
+    /// 途中で失敗すると、そこまでの分が残る（呼び出し側が巻き戻す）。
+    fn replace_members_with_instance(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        layer: LayerId,
+    ) -> Result<()> {
+        let geom = Geometry::Instance(Instance::new(self.definition, self.placement));
+        self.created.add(ctx, Entity::new(geom, layer))?;
+        for id in &self.members {
+            let removed = ctx.remove_entity(*id)?;
+            self.removed.push((*id, removed));
+        }
+        Ok(())
     }
 }
 
@@ -2327,26 +2317,17 @@ impl Command for ExitDefinitionEdit {
             .collect();
 
         // ---- 書き戻す ----
-        // 先に置く。置けなければ、まだ何も変えていないうちに失敗する。
-        let geom = Geometry::Instance(Instance::new(self.definition, self.placement));
-        self.created.add(ctx, Entity::new(geom, layer))?;
-
+        // 定義を先に差し替える。自分を含むことになるなどで断られるのはここで、まだ何も変えていない。
         self.previous = Some(ctx.replace_definition_contents(
             self.definition,
             def_origin,
             contents,
             bindings,
         )?);
-
-        for id in &self.members {
-            match ctx.remove_entity(*id) {
-                Ok(removed) => self.removed.push((*id, removed)),
-                Err(e) => {
-                    // `members` に同じ ID が 2 回あると 2 回目で落ちる。巻き戻してから返す。
-                    let _ = self.undo(ctx);
-                    return Err(e);
-                }
-            }
+        if let Err(e) = self.replace_members_with_instance(ctx, layer) {
+            // `members` に同じ ID が 2 回あると 2 回目で落ちる。巻き戻してから返す。
+            let _ = self.undo(ctx);
+            return Err(e);
         }
         Ok(())
     }
@@ -2356,8 +2337,8 @@ impl Command for ExitDefinitionEdit {
         for (id, entity) in self.removed.drain(..).rev() {
             ctx.restore_entity(id, entity)?;
         }
-        if let Some((origin, contents, bindings)) = self.previous.take() {
-            ctx.replace_definition_contents(self.definition, origin, contents, bindings)?;
+        if let Some(previous) = self.previous.take() {
+            ctx.restore_definition_contents(self.definition, previous)?;
         }
         Ok(())
     }
