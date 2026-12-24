@@ -247,9 +247,12 @@ fn the_panel_does_not_place_the_component_being_edited() {
     assert_eq!(h.state().session.prompt(), "挿入位置を指定:");
 }
 
-/// レイヤパネルの削除は、できないときは押せず、理由がホバーで出る。
+/// レイヤパネルの削除は、できないときは押せず、理由がホバーで出る。中身が使っているときは外し方も
+/// 出て、そのとおりにすれば消せる。
 #[test]
 fn the_layer_panel_explains_why_a_layer_cannot_be_deleted() {
+    const IN_USE: &str = "レイヤ「壁」はコンポーネント「枠」の中身が使っているので削除できません\n\
+        EDITCOMP で中身を別のレイヤへ移し、ENDCOMP してから削除してください";
     let mut h = app();
     let doc = &mut h.state_mut().doc;
     for name in ["壁", "柱"] {
@@ -258,22 +261,19 @@ fn the_layer_panel_explains_why_a_layer_cannot_be_deleted() {
     }
     let wall = doc.layers().by_name("壁").expect("作ったレイヤ");
     let line = Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(30.0, 0.0)));
-    doc.apply(Box::new(DefineComponent::new(
-        "COMPONENT",
-        "枠",
-        Point2::ORIGIN,
-        vec![Entity::new(line, wall)],
-    )))
-    .expect("定義");
+    let contents = vec![Entity::new(line, wall)];
+    let define = DefineComponent::new("COMPONENT", "枠", Point2::ORIGIN, contents);
+    doc.apply(Box::new(define)).expect("定義");
+    let frame = doc.definitions().by_name("枠").expect("作った定義");
+    let at = Placement::at(Point2::new(100.0, 100.0));
+    let insert = InsertInstance::new("INSERT", frame, at, LayerId::ZERO);
+    doc.apply(Box::new(insert)).expect("配置");
     h.state_mut().layer_panel.toggle();
     settle(&mut h);
 
-    for (row, reason) in [
-        "レイヤ 0 は削除できません",
-        "レイヤ「壁」はコンポーネント「枠」の中身が使っているので削除できません",
-    ]
-    .into_iter()
-    .enumerate()
+    for (row, reason) in ["レイヤ 0 は削除できません", IN_USE]
+        .into_iter()
+        .enumerate()
     {
         let (enabled, at) = button(&h, "🗑", row);
         assert!(!enabled, "{reason}");
@@ -283,6 +283,21 @@ fn the_layer_panel_explains_why_a_layer_cannot_be_deleted() {
     assert!(enabled, "何も使っていない「柱」は消せる");
     click(&mut h, at);
     assert!(h.state().doc.layers().by_name("柱").is_none());
+
+    enter_edit(&mut h, ON_FRAME);
+    select_at(&mut h, ON_FRAME);
+    // 1 つ目の「0」はレイヤの行の名前、2 つ目が「選択中の図形を移動」のボタン。
+    let (_, to_layer_0) = button(&h, "0", 1);
+    click(&mut h, to_layer_0);
+    let (enabled, at) = button(&h, "🗑", 1);
+    assert!(!enabled, "ENDCOMP するまでは、定義の中身が使っている");
+    assert!(explains(&mut h, at, IN_USE));
+    run(&mut h, "ENDCOMP");
+    let (enabled, at) = button(&h, "🗑", 1);
+    assert!(enabled, "言われたとおりにすれば消せる");
+    click(&mut h, at);
+    assert!(h.state().doc.layers().by_name("壁").is_none());
+    assert_eq!(errors(&h), Vec::<String>::new());
 }
 
 /// 前の版で自分を含んでしまったファイルも、直して開き、何を外したかを履歴に出す。

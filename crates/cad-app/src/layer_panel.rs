@@ -17,6 +17,7 @@ use cad_core::command::{
 use cad_core::layer::LineType;
 use cad_core::{AciColor, CadError, Command, Document, LayerId};
 
+use crate::editing::{ENTER_COMMAND, EXIT_COMMAND};
 use crate::properties_panel::{BUSY_COLOR, DROP_NOTE_COLOR};
 use crate::selection::Selection;
 
@@ -146,7 +147,9 @@ fn delete_refusal(
         layer: doc.layers().get(id)?.name.clone(),
         components: users.get(&id)?.iter().map(|n| (*n).to_owned()).collect(),
     };
-    Some(in_use.to_string())
+    Some(format!(
+        "{in_use}\n{ENTER_COMMAND} で中身を別のレイヤへ移し、{EXIT_COMMAND} してから削除してください"
+    ))
 }
 
 impl LayerPanel {

@@ -175,6 +175,55 @@ fn a_refused_edit_is_not_repeated() {
     assert_eq!(h.state().session.active_command(), Some("LINE"));
 }
 
+/// 中に別のコンポーネントがあれば、それを直すときの入り方も出す。終えてから同じ所をクリックしても
+/// 外側の編集に入るだけなので、別に配置したものから入る。言われたとおりにすれば、中のものが変わる。
+#[test]
+fn a_nested_component_is_edited_from_a_placement_of_its_own() {
+    /// 「枠」を含む「扉」の配置の、線の上の点。
+    const ON_DOOR: Point2 = Point2 { x: 110.0, y: 60.0 };
+    let (mut doc, _) = dressed_frame();
+    let frame = doc.definitions().by_name("枠").expect("ある");
+    let instance = |def, at| {
+        let geom = Geometry::Instance(Instance::new(def, Placement::at(at)));
+        Entity::new(geom, LayerId::ZERO)
+    };
+    let inside = vec![instance(frame, Point2::ORIGIN)];
+    let define = DefineComponent::new("COMPONENT", "扉", Point2::ORIGIN, inside);
+    doc.apply(Box::new(define)).expect("定義");
+    let door = doc.definitions().by_name("扉").expect("作った");
+    let placed = instance(door, Point2::new(100.0, 60.0));
+    let place = AddEntities::one("INSERT", placed);
+    doc.apply(Box::new(place)).expect("配置");
+    let mut h = app_with_dynamic(false);
+    h.state_mut().doc = doc;
+    settle(&mut h);
+    hover(&mut h, P1);
+    let edited = |h: &Harness<'_, CadApp>| h.state().session.editing().map(|e| e.definition());
+
+    enter_edit(&mut h, ON_DOOR);
+    run(&mut h, "EDITCOMP");
+    let told = "「扉」を編集中です。先に ENDCOMP で終えてください\n  \
+        中のコンポーネントを直すなら、終えてから図面に別に配置して、そちらを EDITCOMP してください";
+    assert_eq!(errors(&h), [told]);
+    run(&mut h, "ENDCOMP");
+    enter_edit(&mut h, ON_DOOR);
+    assert_eq!(edited(&h), Some(door), "同じ所からは、また外側に入る");
+    run(&mut h, "ENDCOMP");
+
+    run(&mut h, "INSERT");
+    run(&mut h, "枠");
+    click(&mut h, P2);
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Enter);
+    let at = h.state().viewport.screen_to_model(P2);
+    enter_edit(&mut h, Point2::new(at.x + 10.0, at.y));
+    assert_eq!(edited(&h), Some(frame));
+    draw_inside(&mut h);
+    run(&mut h, "ENDCOMP");
+    assert_eq!(frame_parts(&h), 2, "「扉」の中の「枠」も、同じ定義で描く");
+    assert_eq!(errors(&h), [told]);
+}
+
 // ---- 入口の配置の持ち物 -----------------------------------------------------------
 
 /// 何も変えずに終えたら、図面は入る前と同じ。取り消し・やり直しでも同じ。
