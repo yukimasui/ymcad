@@ -4,16 +4,15 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-12-25 0 時 40 分ごろ・いま着手していた 7 つは全部まとまった。合わせた状態を触って確かめ、見つかったところを直している</p>
+<p class="stamp">2026-12-25 4 時 57 分ごろ・着手していたものは全部終わった。途中で止まっているものは無い</p>
 <ul>
-<li>作業は <code>claude/busy-cray-qzisgo</code> ブランチに集めている（<code>develop</code> と <code>main</code> には、まだ何も入れていない）</li>
-<li><b>着手していた 7 つは、全部取り込んだ</b>: いつものキーと右クリック（#116）、Linux への組み込み（#130）、開けない DXF を開けるように（#110）、ポリラインの円弧と角丸の矩形（#120）、コンポーネントの編集で図面が壊れる不具合（#131）、図面の文字に使う線のフォント（#10 の土台）、<b>自動保存（#124）</b>。合わせた状態でテスト 2,404 件が全部通っている</li>
-<li><b>触って確かめるレビュー</b>: 前半（図形・DXF・コンポーネント）は「止めるべき問題」0 件。後半（自動保存・ファイル・取り消し）を続けている</li>
-<li><b>見つかったところを直している</b>（<a href="https://github.com/yukimasui/ymcad/issues/140">#140</a>）: いちばん大事なのは、<b>ほかの人の DXF を開いて Ctrl+S すると、読めなかった文字や寸法が、元のファイルから黙って消える</b>こと（前からの動き）。上書きの前に一度だけ聞くようにする</li>
+<li>作業は <code>claude/busy-cray-qzisgo</code> ブランチに集めている（<code>develop</code> と <code>main</code> には、まだ何も入れていない）。合わせた状態でテスト 2,481 件とリリースビルドが通っている（GitHub の自動検査は <code>develop</code> 向けの PR で動くので、まだ動いていない。同じ検査を手元で流した）</li>
+<li><b>できたこと</b>: いつものキーと右クリック（#116）、Linux への組み込み（#130）、開けない DXF を開けるように（#110）、ポリラインの円弧と角丸の矩形（#120）、コンポーネントの編集で図面が壊れる不具合（#131）、図面の文字に使う線のフォント（#10 の土台）、自動保存（#124）、<b>触って確かめて見つけたところの直し（#140）</b></li>
+<li><b>作業が黙って消える道を見つけて、ふさいだ</b>（<a href="https://github.com/yukimasui/ymcad/issues/140">#140</a>）: 文字や寸法のある DXF に上書きする・別の所で変わったファイルに上書きする・古いほうの自動保存で上書きする・拡張子を打たずに同じ名前で保存する。どれも、<b>上書きの前に何が消えるかを出して聞く</b>ようになった。描きかけのポリラインが <code>Ctrl+N</code> や <code>Ctrl+Q</code> で消えるのも直した。直したあと、同じ手順でもう一度触って確かめた</li>
 <li><b>DXF の表示</b>: 集めた 872 本のうち、開けるものが 772 本 → 862 本。実際の図面 158 本は全部開け、「形が間違って出る」は 10 本 → 1 本に減った（残る 1 本は、太さのあるポリラインが細い線で出るもの）。文字・寸法・ハッチング・自由曲線は、まだ出ない（次の段階）</li>
-<li><b>前の版で壊れて開けなくなった <code>.ymc</code> も、いまの版では開ける</b>（#131）。壊れた所だけを外して、何を外したかを知らせる</li>
-<li><b><code>.ymc</code> の版が 4 に上がった</b>（#120）。古い図面は今までどおり開けるが、いまの版で保存した図面は、古い ymcad では開けない</li>
+<li><b><code>.ymc</code> の版が 4 に上がった</b>（#120）。古い図面は今までどおり開けるが、いまの版で保存した図面は、古い ymcad では開けない。前の版で壊れて開けなくなった <code>.ymc</code> も、いまの版では開ける（#131）</li>
 <li><b>実行ファイルの名前が <code>cad-app</code> から <code>ymcad</code> に変わった</b>（<code>cargo run</code> は今までどおり）</li>
+<li><b>次にやるなら</b>: ymcad が書き出した DXF が、ほかの CAD で正しく読めない不具合（<a href="https://github.com/yukimasui/ymcad/issues/136">#136</a> 日本語が化ける・<a href="https://github.com/yukimasui/ymcad/issues/141">#141</a> 値を変えて置いた部品が元の寸法になる）→ DXF の表示の間違い（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a>）→ 文字（<a href="https://github.com/yukimasui/ymcad/issues/10">#10</a>）と寸法（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a>）</li>
 </ul>
 </section>
 
@@ -36,6 +35,7 @@
 <h3>実機で確かめてほしいこと</h3>
 <p class="lead">自動のテストでは確かめられない手触り・見え方。確かめたら PROGRESS か Issue に一言。</p>
 <div class="checkgrid">
+<div class="checkgroup"><h3>上書きの前に聞く・途中の操作（#140）</h3><ul class="checks"><li>文字や寸法のある DXF を開いて Ctrl+S → 出てくる窓を読んだだけで、どれを選べばよいか分かるか</li><li>同期フォルダー（Dropbox など）や共有フォルダーに置いた図面で、保存のたびに「別の所で変わっています」と聞かれないか</li><li>保存のダイアログが図面のある場所から始まり、「図面-2.ymc」のような名前が入っているか</li><li>描いている途中の右クリックを「確定」のつもりで使ったときの感じ（点や数が要る所では、終わらずに待つようになった）</li><li>POLYLINE の途中で Esc を押すと、描いた区間が残るようになった。邪魔にならないか</li><li>コンポーネントの編集中に、ステータスバーの「「扉」を編集中」に気づけるか</li></ul></div>
 <div class="checkgroup"><h3>自動保存（#124）</h3><ul class="checks"><li>描いて 10 秒ほど待ち、ymcad を強制終了（<code>pkill -9 ymcad</code>）→ もう一度起動すると、開き直すかを聞かれるか。出ている時刻が合っているか</li><li>Wayland: ほかの作業スペースへ移る・最小化しても控えが書かれるか。最小化したまま閉じると、保存の確認が出るか</li><li>WSL: 描いて待ってから <code>wsl --shutdown</code> → 起動し直したときの言い回し（「別のパソコンか…」と出ないか）</li><li>何もしていないときの CPU 使用率（<code>top</code> で 0 に近いか）</li></ul></div>
 <div class="checkgroup"><h3>コンポーネントの編集（#131）</h3><ul class="checks"><li>前に開けなくなった <code>.ymc</code> があれば、開けるか</li><li>EDITCOMP で編集している途中に保存して、開き直したときの見え方</li></ul></div>
 <div class="checkgroup"><h3>ポリラインの円弧・角丸（#120）</h3><ul class="checks"><li><code>PL</code> の途中で <code>A</code> を打って、長穴や角丸を描く手触り</li><li>カーソルを真後ろ近くに持っていくと、とても大きな円弧になる。邪魔に感じるか</li><li>円弧の真ん中のグリップを引いて形を変える感触</li><li>円・円弧・破線のなめらかさ</li></ul></div>
@@ -64,6 +64,7 @@
 <tr><td>基本の操作（Ctrl+Z / Ctrl+Y / Delete・途中で 1 手戻る・右クリック）</td><td><a href="https://github.com/yukimasui/ymcad/issues/116">#116</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">入力欄が空のときに Ctrl+Z / Ctrl+Y / Delete が図面に効く。コマンドの途中の Ctrl+Z と <code>U</code> は 1 手だけ戻る（どのコマンドでも）。右クリックは確定か、よく使う操作のメニュー</td></tr>
 <tr><td>Redo で図形が別物になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/92">#92</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">LINE → MOVE → 取り消し → やり直し で MOVE が消えていた。作るコマンドすべてで、やり直しても同じ図形に戻るようにした（ADR-0051）</td></tr>
 <tr><td>コンポーネントの編集で図面が壊れる（不具合・重大）</td><td><a href="https://github.com/yukimasui/ymcad/issues/131">#131</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">自分を含むコンポーネントを作れないようにし、保存できた図面は必ず開けるようにした。前の版が壊したファイルも、壊れた所だけ外して開く。EDITCOMP → ENDCOMP だけで値の上書き・色・グループが消える、編集中の保存で配置が消える、も直した（ADR-0067）</td></tr>
+<tr><td>触って確かめて見つけたところの直し（作業が黙って消える道・大事な知らせ・途中の操作）</td><td><a href="https://github.com/yukimasui/ymcad/issues/140">#140</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">上書きするとファイルから消えるものがあるときは、保存する前に聞く（ADR-0075）。読めなかった図形などの大事な知らせは橙で出る。描いている途中の右クリック・空の Enter・<code>Ctrl+N</code>・<code>Ctrl+Q</code> で、描きかけが黙って消えない。INSERT などの「今できること」を、実際の動きに合わせた。コンポーネントの編集中であることをステータスバーに出し続ける</td></tr>
 <tr><td>コンポーネント名の「ー」が「-」になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/105">#105</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">打ったとおりの名前を最優先。表記だけ違う名前は、1 つに決まれば呼び出せる</td></tr>
 <tr><td>下端で打つと入力欄が跳ねる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">画面の中央でも <code>S</code> を打つと左へ 660px 飛んでいた。候補の一覧を別の枠に分けて、入力欄は動かないようにした</td></tr>
 <tr><td>ポリラインに円弧の区間・角丸の矩形・DXF のふくらみ</td><td><a href="https://github.com/yukimasui/ymcad/issues/120">#120</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note"><code>POLYLINE</code> の途中で <code>A</code> を打つと、直前の線になめらかにつながる円弧になる（<code>L</code> で直線、<code>S</code> で途中の点を通す）。<code>RECTANGLE</code> の <code>F</code> で角丸。DXF の家具や敷地の角丸も、円弧のまま読み書きする。<b><code>.ymc</code> の版が 4 に上がり、新しい版で保存した図面は古い ymcad では開けない</b>（古い図面は今までどおり開ける。ADR-0056）</td></tr>
@@ -185,12 +186,25 @@
 <tr><td class="num">76</td><td><span class="area">自動保存</span><br><span class="sub">#124</span></td><td>呼び名は「自動保存」。元のファイルには書かず、別の場所に控えを置く</td><td>「復旧用の控え」など、上書きと間違えない名前にする</td></tr>
 <tr><td class="num">77</td><td><span class="area">自動保存</span><br><span class="sub">#124</span></td><td>控えを捨てるのは 2 段階（もう一度押すと消える）。1 回の起動で開き直せるのは 1 枚で、残りは次の起動でまた出る</td><td>1 回で消す / まとめて開く</td></tr>
 <tr><td class="num">78</td><td><span class="area">自動保存</span><br><span class="sub">#124</span></td><td><code>.dxf</code> に保存しただけでも「保存した」とみなし、控えを消す（DXF は一部の情報が落ちる）</td><td><code>.ymc</code> に保存するまで控えを残す</td></tr>
+<tr><td class="num">79</td><td><span class="area">自動保存</span><br><span class="sub">#124</span></td><td>自動保存したことは、画面には出さない</td><td>ステータスバーに「自動保存 1:20」のように出す</td></tr>
+<tr><td class="num">80</td><td><span class="area">上書きの前に聞く</span><br><span class="sub">#140</span></td><td>聞くのは、<b>上書きするとファイルから消えて、図面にも残らないもの</b>があるときだけ。1 度上書きしたら、また別の所で変わるまで聞かない</td><td>上書きのたびに聞く / DXF には上書きさせず、いつも別の名前にする</td></tr>
+<tr><td class="num">81</td><td><span class="area">上書きの前に聞く</span><br><span class="sub">#140</span></td><td><code>Enter</code> は別の名前で保存するほう。<b>上書きはクリックでしか選べない</b>。勧める名前は「図面-2.ymc」</td><td>Tab や矢印でも上書きを選べるようにする</td></tr>
+<tr><td class="num">82</td><td><span class="area">上書きの前に聞く</span><br><span class="sub">#140</span></td><td>ファイルの更新時刻だけが変わったとき（同期など）でも聞く</td><td>中身を比べて、同じなら聞かない（保存のたびに元のファイルを読むので、大きな図面では遅くなる）</td></tr>
+<tr><td class="num">83</td><td><span class="area">レイヤ</span><br><span class="sub">#140</span></td><td>レイヤの 🗑 は確認の窓を出さず、消した後に「図形 N 個ごと消しました」と橙で知らせる（<code>Ctrl+Z</code> で戻せる）</td><td>図形が載っているときは、消す前に聞く</td></tr>
+<tr><td class="num">84</td><td><span class="area">途中の操作</span><br><span class="sub">#140</span></td><td>点や数を待っている所での空の <code>Enter</code> と右クリックは、終わらずに「…を指定してください（やめるときは Esc）」と赤で出す</td><td>前のように、そこでコマンドをやめる（描きかけは消える）</td></tr>
+<tr><td class="num">85</td><td><span class="area">途中の操作</span><br><span class="sub">#140</span></td><td><code>POLYLINE</code> の途中で <code>Esc</code>・ほかのボタン・新規・開く・終了を選んでも、<b>描いた区間は残す</b>（<code>LINE</code> と同じ。<code>Ctrl+Z</code> 1 回で消える）。途中の <code>Ctrl+S</code> は、描きかけの分は入れずに、入っていないことを橙で知らせる</td><td><code>Esc</code> は全部捨てる / 途中の <code>Ctrl+S</code> は、そこで確定して一緒に保存する</td></tr>
+<tr><td class="num">86</td><td><span class="area">選択</span><br><span class="sub">#140</span></td><td>クリックは<b>押した位置</b>の図形を選ぶ。縦横とも 10px までの動きは、手が滑っただけとみなす</td><td>もっと小さい動きから矩形選択にする（前は 6〜10px のあたりで決まっていなかった）</td></tr>
+<tr><td class="num">87</td><td><span class="area">上書きの前に聞く</span><br><span class="sub">#140</span></td><td>DXF の用紙（レイアウト）は、枠しか無ければ聞かない。用紙に描いた図枠や、置いたビューポートがあれば聞く</td><td>用紙のものは、いつも聞かない / 用紙も読んで表示する（今は表示しない）</td></tr>
+<tr><td class="num">88</td><td><span class="area">コンポーネントの編集</span><br><span class="sub">#140</span></td><td>編集中であることはステータスバーに出し、<b>押すと編集を終える</b>（<code>ENDCOMP</code> と同じ）</td><td>出すだけにする / 作図領域の上に帯を出す</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
 <div class="tablewrap"><table>
 <tr><th>Issue</th><th>種類</th><th>内容</th><th>必要なこと</th></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/136">#136</a></td><td><span class="pill idea">おすすめ</span></td><td>書き出した DXF の日本語のレイヤ名・コンポーネント名が、ほかの CAD で化ける（どの文字コードかを名乗っていないため。別の読み取りツールで確認）</td><td class="note">DXF をよそへ渡すなら先に直したい</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/141">#141</a></td><td><span class="pill idea">おすすめ</span></td><td>値を変えて置いたコンポーネント（幅 100 の扉を幅 300 にしたもの）が、DXF には元の寸法で書かれる。受け取った人には違う寸法の図面が届く（保存のときに警告は出る）</td><td class="note">#136 と一緒に直したい</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/142">#142</a></td><td><span class="pill idea">候補</span></td><td>コンポーネントを置く・編集するときの引っかかり（置く形が見えない、選んであってもクリックを求める、編集中の全選択が外まで届く ほか）</td><td class="note">操作レビューから</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/143">#143</a></td><td><span class="pill idea">候補</span></td><td>描く・選ぶときの引っかかり（2 回のクリックで囲む、角丸の辺を引くと形が崩れる、角丸の半径を後から変える、描きかけのポリラインも守る ほか）</td><td class="note">操作レビューから</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/137">#137</a></td><td><span class="pill core">cad-core</span></td><td>格子状の配置（MINSERT）に図面全体の上限が無く、小さな DXF でメモリを使い切れる</td><td class="note">#110 の作業中に発見。#114 と一緒に</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/138">#138</a></td><td><span class="pill idea">候補</span></td><td>今のレイヤが保存されず、開き直すとレイヤ 0 に戻る</td><td class="note"><code>.ymc</code> の次の版上げ（文字）と一緒に</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/139">#139</a></td><td><span class="pill idea">候補</span></td><td>STRETCH が何も言わずに何もしないことがある・確認の窓が出たあとに点が打たれる</td><td class="note">小さな不具合 2 つ</td></tr>
@@ -208,6 +222,7 @@
 
 <h2 id="shots">画面</h2>
 <div class="grid">
+<figure style="grid-column:1/-1"><img src="img/ask1225_overwrite.png" alt="上書きの前に、何が消えるかを出して聞く 2 つの窓"><figcaption>上書きの前に聞く（#140）: 開いたときは読めなかったものを橙で知らせ、上書きしようとすると、何がいくつ消えるかを出して聞く。<code>Enter</code> は別の名前で保存するほう</figcaption></figure>
 <figure style="grid-column:1/-1"><img style="max-width:680px" src="img/autosave1224_recovery.png" alt="起動したときに出る、保存せずに終わった図面を開き直す窓"><figcaption>自動保存（#124）: 強制終了のあとに起動すると、保存していなかった図面を開き直せる。元のファイルは、保存するまで変わらない</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dxf1224_missing.png" alt="DXF を読んだとき、出ないところを赤で示した 3 枚の図面"><figcaption>DXF の調査（#132）: ネットで公開されている図面 3 枚。<b>赤いところが、いまの ymcad では出ない</b>（文字・寸法・ハッチング・引き出し線）。灰色は出ているところ</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/arcs1224_draw.png" alt="ポリラインの途中で円弧に切り替えて描いているところと、角丸の矩形"><figcaption>ポリラインの円弧（#120）: 途中で <code>A</code> を打つと、直前の線になめらかにつながる円弧になる。右下は <code>RECTANGLE</code> の角丸（グリップで辺も角も動かせる）</figcaption></figure>
