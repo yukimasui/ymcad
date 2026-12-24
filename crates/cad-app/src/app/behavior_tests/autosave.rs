@@ -9,7 +9,7 @@ use cad_core::component::Placement;
 use cad_core::geom::Point2;
 use cad_core::{dxf, native, AciColor, Command, Document, LayerId};
 use eframe::App as _;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 
 use super::file_dialog::{ctrl, draw_a_line, lines_of, request_close, write_drawing};
@@ -39,12 +39,17 @@ impl Pc {
 
     /// プロセス番号 `pid` の ymcad を、`file` を指定して始める（`main.rs` と同じ順）。
     fn start(&self, pid: u32, file: Option<&Path>) -> Harness<'static, CadApp> {
+        self.start_on(&self.proc, pid, file)
+    }
+
+    /// `proc` のパソコンで始める（ホームを共有している）。
+    fn start_on(&self, proc: &FakeProc, pid: u32, file: Option<&Path>) -> Harness<'static, CadApp> {
         let places = Places {
             settings: None,
             recent: None,
             autosave: Some(self.dir.join("autosave")),
         };
-        let storage = Storage::open_as(places, Ok(self.proc.start(pid, 7)));
+        let storage = Storage::open_as(places, Ok(proc.start(pid, 7)));
         let mut h = app();
         h.state_mut().use_storage(storage);
         if let Some(file) = file {
@@ -121,6 +126,17 @@ fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 
+/// `text` を含むラベルの全文。
+fn shown(h: &Harness<'_, CadApp>, text: &str) -> Vec<String> {
+    h.query_all_by_label_contains(text)
+        .filter_map(|n| {
+            n.accesskit_node()
+                .label()
+                .or_else(|| n.accesskit_node().value())
+        })
+        .collect()
+}
+
 /// `label` のボタンのうち `nth` 番目を押す。
 fn push(h: &mut Harness<'_, CadApp>, label: &str, nth: usize) {
     h.get_all_by_label(label).nth(nth).expect("ある").click();
@@ -156,7 +172,10 @@ fn a_crashed_drawing_is_offered_and_can_be_saved_to_its_file() {
     ));
     assert!(shows(&h, "自動保存: 今日 "));
     assert!(shows(&h, "図形 3 個"));
-    assert!(!shows(&h, "元のファイル は"));
+    assert_eq!(
+        shown(&h, "元のファイル"),
+        ["元のファイルは、保存するまで変わりません。"]
+    );
     assert!(lines(&h).is_empty(), "選ぶまで開かない");
 
     push(&mut h, "開く", 0);
@@ -449,14 +468,14 @@ fn only_the_chosen_one_is_opened() {
     assert!(!shows(&h, "a.ymc"), "300 が開いている");
 }
 
-/// 元のファイルが後で変わっていたら、開く前にも開いた後にも伝える。
+/// 元のファイルが変わっていたら、開く前にも開いた後にも伝える。開いてまた落ちても、まだ伝える。
 #[test]
 fn a_changed_or_missing_source_is_pointed_out() {
     let pc = Pc::new();
     let source = pc.dir.join("a.ymc");
     write_drawing(&source, 2);
-    pc.crash(100, Some(&source));
-    // 更新時刻が必ず変わるように、書き直してから時刻もずらす。
+    let mut h = pc.start(100, Some(&source));
+    // 開いているうちに、ほかで変わった（自動保存より前のこともある）。
     write_drawing(&source, 9);
     let changed = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     std::fs::File::options()
@@ -464,20 +483,62 @@ fn a_changed_or_missing_source_is_pointed_out() {
         .open(&source)
         .and_then(|f| f.set_modified(changed))
         .expect("変えられる");
-    let note = "元のファイルは、この自動保存のあとで変更されています";
-    let mut h = pc.start(200, None);
-    assert!(shows(&h, note), "古い時刻に戻されていても気づく");
-    push(&mut h, "開く", 0);
-    assert!(lines_of(&h, LineKind::Info).join("\n").contains(note));
-    pc.kill(200, h);
+    draw_line(&mut h, 0.0);
+    wait(&mut h);
+    pc.kill(100, h);
+
+    let note = "元のファイルには、この自動保存に入っていない変更があります";
+    for pid in [200, 300] {
+        let mut h = pc.start(pid, None);
+        assert!(shows(&h, note), "{pid}");
+        push(&mut h, "開く", 0);
+        let info = lines_of(&h, LineKind::Info).join("\n");
+        assert!(
+            info.contains(note) && info.contains("別の名前で保存"),
+            "{info}"
+        );
+        pc.kill(pid, h);
+    }
 
     std::fs::remove_file(&source).expect("消せる");
-    let mut h = pc.start(300, None);
+    let mut h = pc.start(400, None);
     assert!(shows(&h, "元のファイルが見つかりません"));
     push(&mut h, "開く", 0);
     assert_eq!(h.state().doc.path(), Some(source.as_path()));
     ctrl(&mut h, egui::Key::S);
     assert!(source.exists(), "同じ場所に保存し直せる");
+    // 保存したので、もう変わっていない。
+    draw_line(&mut h, 60.0);
+    wait(&mut h);
+    pc.kill(400, h);
+    let h = pc.start(500, None);
+    assert_eq!(
+        shown(&h, "元のファイル"),
+        ["元のファイルは、保存するまで変わりません。"]
+    );
+}
+
+/// ホームを共有する別のパソコンのものは、動いているか分からない。そう添えて出し、開いても消さない。
+#[test]
+fn one_from_another_machine_is_copied_not_taken() {
+    let pc = Pc::new();
+    let other = FakeProc::on("other");
+    let mut there = pc.start_on(&other, 100, None);
+    draw_a_line(&mut there);
+    wait(&mut there);
+
+    let mut h = pc.start(200, None);
+    assert!(shows(&h, "そちらで開いたままかもしれません"));
+    push(&mut h, "開く", 0);
+    assert_eq!(lines(&h).len(), 1);
+    let info = lines_of(&h, LineKind::Info).join("\n");
+    assert!(info.contains("消さずに残しています"), "{info}");
+    wait(&mut h);
+    assert_eq!(pc.drawings(), ["100-7-1", "200-7-1"]);
+    request_close(&mut h);
+    push(&mut h, "保存しない", 0);
+    h.state_mut().on_exit();
+    assert_eq!(pc.drawings(), ["100-7-1"], "自分の写しだけを消す");
 }
 
 /// 壊れていても勝手に消さない。理由を見て、捨てるかを選べる。

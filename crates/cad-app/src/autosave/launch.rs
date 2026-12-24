@@ -140,9 +140,14 @@ pub struct FakeProc(crate::test_util::TempDir);
 #[cfg(test)]
 impl FakeProc {
     pub fn new() -> Self {
+        Self::on("pc")
+    }
+
+    /// `host` という名前のパソコンの `/proc`。
+    pub fn on(host: &str) -> Self {
         let dir = crate::test_util::TempDir::new("proc");
         std::fs::create_dir_all(dir.join("sys/kernel")).expect("作れる");
-        std::fs::write(dir.join("sys/kernel/hostname"), "pc\n").expect("書ける");
+        std::fs::write(dir.join("sys/kernel/hostname"), format!("{host}\n")).expect("書ける");
         Self(dir)
     }
 

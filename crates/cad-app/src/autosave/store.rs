@@ -30,7 +30,7 @@ pub enum Component {
 pub struct Info {
     /// 元のファイル。まだ保存したことの無い図面は `None`。
     pub source: Option<PathBuf>,
-    /// 自動保存したときの、元のファイルの更新時刻（[`modified`]）。
+    /// 図面と中身が同じだったとき（開いた・保存したとき）の、元のファイルの更新時刻（[`modified`]）。
     pub source_modified: Option<String>,
     pub component: Option<Component>,
     /// 書いた ymcad が動いていた所（[`Launch::machine`]）。
@@ -143,9 +143,9 @@ fn unescape(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// ファイルの更新時刻。あとで変わったかを比べるためのもの。無ければ `None`。
+/// ファイルの更新時刻。同じかどうかだけを比べる。無ければ `None`。
 ///
-/// 時計どうしを比べない。共有フォルダの時計はこのパソコンとずれていることがあり、
+/// 自動保存の時刻との前後では比べない。共有フォルダの時計はこのパソコンとずれていることがあり、
 /// 古い版を時刻ごとコピーして戻すと、更新時刻は自動保存より前になる。
 #[must_use]
 pub fn modified(path: &Path) -> Option<String> {

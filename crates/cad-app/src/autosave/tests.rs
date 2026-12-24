@@ -7,7 +7,7 @@ use cad_core::{Entity, Geometry, LayerId};
 use super::launch::FakeProc;
 use super::store::Leftover;
 use super::*;
-use crate::test_util::TempDir;
+use crate::test_util::{average_time, TempDir};
 
 /// 線を `lines` 本引いた図面（保存していない）。
 pub fn drawing(lines: u32) -> Document {
@@ -277,6 +277,42 @@ fn running_ones_are_left_alone() {
     assert!(found[0].ended);
 }
 
+fn inherited(old: Id) -> Inherited {
+    Inherited {
+        id: Some(old),
+        base: None,
+    }
+}
+
+/// 保存したのと同じフレームでまた変えても、前の自動保存に次の保存先が付かない。
+#[test]
+fn a_change_right_after_saving_starts_a_new_one() {
+    let desk = Desk::new();
+    let mut autosave = desk.start(100);
+    let mut doc = drawing(1);
+    settle(&mut autosave, &doc, 0.0);
+    let saved = desk.dir.join("a.ymc");
+    std::fs::write(&saved, "保存した図面").expect("書ける");
+    doc.mark_saved(Some(saved.clone()));
+    autosave.synced_with(&saved);
+    draw(&mut doc);
+    frame(&mut autosave, &doc, 10.0);
+    assert!(desk.files().is_empty(), "保存する前の自動保存は残さない");
+    settle(&mut autosave, &doc, 10.0);
+    assert_eq!(desk.files(), ["100-7-2.info", "100-7-2.ymc"]);
+}
+
+/// 1 万図形でも、操作を止めるのは写しを作る間だけで、1 フレーム（16ms）に収まる。
+/// ディスクの仕事は別のスレッド。
+#[test]
+fn taking_a_snapshot_of_a_large_drawing_fits_in_a_frame() {
+    let doc = drawing(10_000);
+    let id = FakeProc::new().start(100, 7).id(1);
+    let avg = average_time(20, || drop(Snapshot::take(id, None, None, &doc, None)));
+    println!("snapshot of 10,000 entities: {avg:?}");
+    assert!(avg.as_millis() < 16, "{avg:?}");
+}
+
 /// 開いた自動保存は、自分のものとして書き終えるまで消さない。
 #[test]
 fn the_old_one_is_kept_until_the_new_one_is_written() {
@@ -299,7 +335,7 @@ fn the_old_one_is_kept_until_the_new_one_is_written() {
         .expect("ある");
     let mut doc = doc.expect("開ける");
     doc.mark_unsaved(None);
-    autosave.take_over(Some(old));
+    autosave.take_over(inherited(old));
     frame(&mut autosave, &doc, 0.0);
     assert_eq!(desk.entities("100-7-1"), 3, "書けていないので残す");
 
@@ -328,7 +364,7 @@ fn saving_a_reopened_drawing_removes_the_old_one_too() {
     desk.kill(100, crashed);
 
     let mut autosave = desk.start(200);
-    autosave.take_over(Some(old));
+    autosave.take_over(inherited(old));
     doc.mark_saved(Some(desk.dir.join("a.ymc")));
     frame(&mut autosave, &doc, 0.0);
     assert!(desk.files().is_empty());

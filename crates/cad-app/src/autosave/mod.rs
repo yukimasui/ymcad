@@ -29,7 +29,7 @@ mod store;
 mod worker;
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cad_core::Document;
 
@@ -120,6 +120,17 @@ impl Schedule {
     }
 }
 
+/// 復帰の窓で開いた図面から引き継ぐもの。
+#[derive(Clone, Debug)]
+pub struct Inherited {
+    /// 自分のものとして書き終えたら消す自動保存。
+    ///
+    /// まだ動いているかもしれない ymcad のものなら `None`（写すだけにして、消さない）。
+    id: Option<Id>,
+    /// 元のファイルの更新時刻（[`Autosave::base`]）。
+    base: Option<String>,
+}
+
 /// いまの図面の自動保存。
 #[derive(Debug)]
 pub struct Autosave {
@@ -135,6 +146,11 @@ pub struct Autosave {
     written: bool,
     /// 復帰の窓で開いた、前の起動の自動保存。いまの図面を自分の番号で書き終えたら消す。
     inherited: Option<Id>,
+    /// 元のファイルの更新時刻。図面と中身が同じだったとき（開いた・保存したとき）のもの。
+    ///
+    /// 自動保存のたびに調べ直さない。元のファイルがつながらない共有フォルダにあると、調べるだけで
+    /// 何分も返ってこないことがあり、自動保存まで止まってしまう。
+    base: Option<String>,
     schedule: Schedule,
 }
 
@@ -149,6 +165,7 @@ impl Default for Autosave {
             serial: 1,
             written: false,
             inherited: None,
+            base: None,
             schedule: Schedule::default(),
         }
     }
@@ -267,7 +284,8 @@ impl Autosave {
             self.serial += 1;
         }
         let id = place.launch().id(self.serial);
-        let snapshot = Snapshot::take(id, self.inherited, doc, editing);
+        let base = self.base.clone();
+        let snapshot = Snapshot::take(id, self.inherited, base, doc, editing);
         self.written = true;
         self.schedule.start(doc.revision());
         self.send(Job::Write(Box::new(snapshot)));
@@ -328,12 +346,21 @@ impl Autosave {
         }
     }
 
-    /// 復帰の窓で開いた自動保存を引き継ぐ。すぐに自分の番号で書き、書き終えたら `old` を消す。
+    /// 元のファイル `source` を開いた、または `source` に保存した。
+    ///
+    /// 図面と中身が同じになったので、それまでの自動保存は要らない。同じフレームで続けて図面が
+    /// 変わると [`Self::tick`] は保存に気づかないので、ここで受ける。
+    pub fn synced_with(&mut self, source: &Path) {
+        self.discard();
+        self.base = store::modified(source);
+    }
+
+    /// 復帰の窓で開いた自動保存を引き継ぐ。すぐに自分の番号で書き、書き終えたら古いほうを消す。
     ///
     /// 開いた直後に落ちても失わないように、書き終えるまでは古いほうを残す。
-    /// `old` が `None` なら、書くだけで何も消さない。
-    pub fn take_over(&mut self, old: Option<Id>) {
-        self.inherited = old;
+    pub fn take_over(&mut self, old: Inherited) {
+        self.inherited = old.id;
+        self.base = old.base;
         self.hurry();
     }
 

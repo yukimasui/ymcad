@@ -1529,6 +1529,7 @@ impl CadApp {
             FileOutcome::Quit => self.quitting = true,
         }
         for path in self.files.take_used() {
+            self.autosave.synced_with(&path);
             if let Some(note) = self.recent.add(&path) {
                 self.session.cmdline.info(note);
             }

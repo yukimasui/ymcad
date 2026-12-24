@@ -7,12 +7,20 @@
 //! 「捨てない」。Esc と ✕ では何も消えない。
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use cad_core::Document;
 
 use super::clock;
 use super::launch::Id;
 use super::store::{modified, Component, Leftover, Place};
+use super::Inherited;
+
+/// 元のファイルを調べるのを待つ上限。
+const SOURCE_WAIT: Duration = Duration::from_secs(1);
+
+const CHANGED: &str = "元のファイルには、この自動保存に入っていない変更があります";
 
 /// 窓で決まったこと。
 #[derive(Debug)]
@@ -32,8 +40,7 @@ pub struct Reopened {
     pub doc: Document,
     /// 履歴へ出す案内。
     pub message: String,
-    /// 引き継ぎ終えたら消してよい自動保存。
-    pub inherited: Option<Id>,
+    pub inherited: Inherited,
 }
 
 /// キー操作の相手（次のフレームでフォーカスを置くボタン）。
@@ -53,6 +60,8 @@ struct Row {
     id: Id,
     /// 元のファイル。無ければ、まだ保存したことの無い図面。
     source: Option<PathBuf>,
+    /// 元のファイルの更新時刻（`Info::source_modified`）。
+    base: Option<String>,
     name: String,
     /// 図形の数。図面を読めなければ、その理由。
     entities: Result<usize, String>,
@@ -69,7 +78,8 @@ struct Row {
 }
 
 impl Row {
-    fn new(leftover: Leftover, when: String) -> Self {
+    /// `now` は、元のファイルのいまの更新時刻（[`look_up`]）。
+    fn new(leftover: Leftover, when: String, now: Option<Option<String>>) -> Self {
         let Leftover {
             id,
             info,
@@ -78,27 +88,26 @@ impl Row {
             ..
         } = leftover;
         let mut warnings = Vec::new();
-        match &info {
-            None => warnings
-                .push("元のファイルがどれだったか分かりません（開くと、名前の無い図面になります）"),
-            Some(info) => {
-                if let Some(source) = &info.source {
-                    match modified(source) {
-                        None => warnings.push("元のファイルが見つかりません"),
-                        now if now != info.source_modified => {
-                            warnings.push("元のファイルは、この自動保存のあとで変更されています")
-                        }
-                        _ => {}
-                    }
-                }
-                if !ended {
-                    warnings.push(
-                        "別のパソコンで自動保存されたものです。そちらで開いたままかもしれません",
-                    );
-                }
+        if info.is_none() {
+            warnings
+                .push("元のファイルがどれだったか分かりません（開くと、名前の無い図面になります）");
+        } else if !ended {
+            warnings.push(
+                "別の名前のパソコンで自動保存されたものです。そちらで開いたままかもしれません",
+            );
+        }
+        let (source, base, component) = info.map_or((None, None, None), |i| {
+            (i.source, i.source_modified, i.component)
+        });
+        if source.is_some() {
+            match now {
+                None => warnings
+                    .push("元のファイルを確かめられません（つながらない場所にあるようです）"),
+                Some(None) => warnings.push("元のファイルが見つかりません"),
+                Some(now) if now != base => warnings.push(CHANGED),
+                Some(_) => {}
             }
         }
-        let (source, component) = info.map_or((None, None), |i| (i.source, i.component));
         Self {
             id,
             name: source.as_deref().and_then(Path::file_name).map_or_else(
@@ -106,6 +115,7 @@ impl Row {
                 |name| name.to_string_lossy().into_owned(),
             ),
             source,
+            base,
             entities,
             when,
             warnings,
@@ -129,6 +139,14 @@ impl Row {
         for warning in &self.warnings {
             message.push_str("\n  注意: ");
             message.push_str(warning);
+            if *warning == CHANGED {
+                message
+                    .push_str("。上書きせずに残すには、別の名前で保存してください（Ctrl+Shift+S）");
+            }
+        }
+        if !self.ended {
+            message
+                .push_str("\n  この自動保存は消さずに残しています。次に起動したときにまた出ます");
         }
         match &self.component {
             Some(Component::Finished(name)) => message.push_str(&format!(
@@ -182,11 +200,14 @@ impl Recovery {
         now: u64,
         offset: impl Fn(u64) -> Option<i64>,
     ) -> Option<Self> {
+        let sources = found.iter().map(|l| l.info.as_ref()?.source.clone());
+        let sources = look_up(sources, SOURCE_WAIT, modified);
         let rows: Vec<Row> = found
             .into_iter()
-            .map(|leftover| {
+            .zip(sources)
+            .map(|(leftover, source)| {
                 let when = clock::describe(leftover.saved_at, now, &offset);
-                Row::new(leftover, when)
+                Row::new(leftover, when, source)
             })
             .collect();
         (!rows.is_empty()).then_some(Self {
@@ -331,10 +352,42 @@ impl Recovery {
         Some(Choice::Opened(Box::new(Reopened {
             doc,
             message,
-            // まだ動いているかもしれない ymcad のものは、写すだけにして消さない。
-            inherited: row.ended.then_some(row.id),
+            inherited: Inherited {
+                id: row.ended.then_some(row.id),
+                base: row.base.clone(),
+            },
         })))
     }
+}
+
+/// それぞれのファイルの、いまの更新時刻。`limit` のうちに調べられなかったものは `None`。
+///
+/// つながらない共有フォルダにあると、調べるだけで何分も返ってこないことがある。起動が止まらない
+/// ように、1 つずつ別のスレッドで調べる。
+fn look_up(
+    paths: impl Iterator<Item = Option<PathBuf>>,
+    limit: Duration,
+    modified: fn(&Path) -> Option<String>,
+) -> Vec<Option<Option<String>>> {
+    let (outbox, inbox) = mpsc::channel();
+    let mut answers = Vec::new();
+    for (index, path) in paths.enumerate() {
+        answers.push(None);
+        let Some(path) = path else {
+            continue;
+        };
+        let outbox = outbox.clone();
+        // スレッドを作れなければ、調べられなかったことになる。
+        let _ = std::thread::Builder::new().spawn(move || outbox.send((index, modified(&path))));
+    }
+    drop(outbox);
+    let deadline = Instant::now() + limit;
+    while let Ok((index, answer)) =
+        inbox.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        answers[index] = Some(answer);
+    }
+    answers
 }
 
 /// 1 行を描く。`focus` は、置く相手がこの行にあれば取り出す。
@@ -406,4 +459,29 @@ fn show_row(
         }
     });
     press
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 返ってこない場所にあるファイルがあっても待ち続けず、ほかのファイルの結果は使う。
+    #[test]
+    fn a_source_that_never_answers_does_not_stop_the_start() {
+        let modified = |path: &Path| {
+            if path.ends_with("hang") {
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            path.ends_with("a").then(|| "1.0".to_owned())
+        };
+        let paths = [Some("/hang"), None, Some("/a"), Some("/nai")];
+        let paths = paths.into_iter().map(|p| p.map(PathBuf::from));
+        let start = Instant::now();
+        let found = look_up(paths, Duration::from_millis(500), modified);
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert_eq!(
+            found,
+            [None, None, Some(Some("1.0".to_owned())), Some(None)]
+        );
+    }
 }

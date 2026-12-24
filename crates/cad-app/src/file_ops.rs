@@ -217,8 +217,8 @@ pub struct FileOps {
     notes: Vec<String>,
     /// 保存せずに終わった図面を開き直す窓（起動したときだけ。Issue #124）。
     recovery: Option<Recovery>,
-    /// その窓で図面を開いた（[`Self::take_reopened`]）。
-    reopened: Option<Option<autosave::Id>>,
+    /// その窓で開いた図面の、引き継ぐもの（[`Self::take_reopened`]）。
+    reopened: Option<autosave::Inherited>,
 }
 
 impl Default for FileOps {
@@ -289,8 +289,8 @@ impl FileOps {
         self.recovery = Some(recovery);
     }
 
-    /// 自動保存から図面を開いた直後なら `Some`。中身は、引き継ぎ終えたら消してよい自動保存。
-    pub fn take_reopened(&mut self) -> Option<Option<autosave::Id>> {
+    /// 自動保存から図面を開いた直後なら、引き継ぐものを取り出す。
+    pub fn take_reopened(&mut self) -> Option<autosave::Inherited> {
         self.reopened.take()
     }
 

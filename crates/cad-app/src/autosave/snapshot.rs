@@ -10,7 +10,7 @@ use cad_core::{native, Document, EntityId};
 
 use super::clock;
 use super::launch::Id;
-use super::store::{modified, read_drawing, Component, Info, Place};
+use super::store::{read_drawing, Component, Info, Place};
 use crate::editing::EditSession;
 
 /// ある時点の図面。
@@ -20,6 +20,8 @@ pub struct Snapshot {
     /// 書き終えたら消す自動保存（復帰の窓で開いた、前の起動のもの）。
     pub replaces: Option<Id>,
     source: Option<PathBuf>,
+    /// 元のファイルの更新時刻（`Autosave::base`）。
+    source_modified: Option<String>,
     taken_at: u64,
     drawing: Vec<u8>,
     /// 図形の数。
@@ -33,6 +35,7 @@ impl Snapshot {
     pub fn take(
         id: Id,
         replaces: Option<Id>,
+        source_modified: Option<String>,
         doc: &Document,
         editing: Option<&EditSession>,
     ) -> Self {
@@ -40,6 +43,7 @@ impl Snapshot {
             id,
             replaces,
             source: doc.path().map(Path::to_path_buf),
+            source_modified,
             taken_at: clock::now(),
             drawing: native::write::write_to_bytes(doc),
             entities: doc.entities().len(),
@@ -71,8 +75,8 @@ impl Snapshot {
             }
         };
         let info = Info {
-            source_modified: self.source.as_deref().and_then(modified),
             source: self.source.clone(),
+            source_modified: self.source_modified.clone(),
             component,
             machine: place.launch().machine().to_owned(),
             saved_at: self.taken_at,
@@ -178,7 +182,7 @@ mod tests {
         let launch = FakeProc::new().start(100, 7);
         let id = launch.id(1);
         let place = Place::new(dir.path().to_path_buf(), launch);
-        let take = |lines| Snapshot::take(id, None, &drawing(lines), None);
+        let take = |lines| Snapshot::take(id, None, None, &drawing(lines), None);
         take(2).store(&place).expect("書ける");
 
         let mut broken = take(3);
