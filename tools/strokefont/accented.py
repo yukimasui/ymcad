@@ -11,11 +11,10 @@ import math
 import unicodedata
 from collections.abc import Callable
 
+from centerline import NOMINAL_WIDTH
+
 # 輪郭 1 本ぶんのペンの命令（moveTo 〜 closePath）
 Contour = list[tuple[str, tuple]]
-
-# 線の太さ（元フォントの単位）。
-WIDTH = 30.0
 
 # 結合文字 → それを取り出す文字と、その元の字（小文字用・大文字用）
 DONORS = {
@@ -73,7 +72,7 @@ def _pen(*points: tuple[float, float]) -> Contour:
     for k, (x, y) in enumerate(points):
         (ax, ay), (bx, by) = points[max(k - 1, 0)], points[min(k + 1, len(points) - 1)]
         d = math.hypot(bx - ax, by - ay)
-        nx, ny = -(by - ay) / d * WIDTH / 2.0, (bx - ax) / d * WIDTH / 2.0
+        nx, ny = -(by - ay) / d * NOMINAL_WIDTH / 2.0, (bx - ax) / d * NOMINAL_WIDTH / 2.0
         side[0].append((x - nx, y - ny))
         side[1].append((x + nx, y + ny))
     outline = side[0] + side[1][::-1]

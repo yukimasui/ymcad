@@ -1194,8 +1194,11 @@ def analyze(contours: list[Contour]) -> Shape:
             out.solids.append((g, sk.inset()))
             continue
         paths = GroupTracer(g, sk).trace()
-        if not paths:  # 短くて太いくさび形。中心線が残らないので、塗りとして出す
-            out.solids.append((g, sk.inset()))
+        if not paths:  # 短いくさび形は中心線が残らない。消えないように、点か塗りとして出す
+            if sk.max_radius < NOMINAL_WIDTH / 2.0:
+                out.dots.append((sk.v[_widest(sk)], sk.max_radius))
+            else:
+                out.solids.append((g, sk.inset()))
             continue
         if kind == "comma":
             head = sk.v[_widest(sk)]
