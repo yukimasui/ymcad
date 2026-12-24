@@ -102,15 +102,64 @@ python3 tools/validate_ymc.py /tmp/sample.ymc --verbose
 | 設計判断の記録 | ADR **33 件**（[`docs/DECISIONS.md`](docs/DECISIONS.md)） |
 | コアの依存パッケージ | **0**（将来 wasm ビューアを載せる余地を残すため） |
 
-## ビルドと実行
+## 入れ方
 
-### Ubuntu の依存パッケージ
+x86_64 の Linux 向けです。どの方法でも、アプリの一覧に ymcad が出て、`.ymc` をダブルクリックで
+開けるようになります。`.dxf` は「別のアプリで開く」の候補に加わるだけで、既定のアプリは変えません
+（ほかに開けるアプリが無い環境では、ymcad が選ばれます）。
+
+`tar.gz` と `.deb` は、版のタグを打つと [Releases](https://github.com/yukimasui/ymcad/releases) に
+付きます。まだ版が無いときは「自分で作る」で入れてください。
+
+### `.deb`（Ubuntu / Debian）
 
 ```bash
-sudo apt install build-essential pkg-config libssl-dev \
-  libgtk-3-dev libxkbcommon-dev libwayland-dev
+sudo apt install ./ymcad_0.1.0_amd64.deb   # 版の数字はダウンロードしたものに合わせる
+```
+
+外すときは `sudo apt remove ymcad` です。
+
+### `tar.gz`（管理者の権限なしで、自分のホームへ）
+
+```bash
+tar -xzf ymcad-0.1.0-x86_64-linux.tar.gz
+cd ymcad-0.1.0-x86_64-linux
+./install.sh              # ~/.local へ入れる。--prefix <場所> で変えられる
+./install.sh --uninstall  # 入れたものだけを消す（図面と設定は残る）
+```
+
+### 自分で作る
+
+Rust（1.85 以上。[rustup](https://rustup.rs/)）と、次のパッケージが要ります。
+
+```bash
+# Ubuntu / Debian
+sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev
+# Fedora
+sudo dnf install gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
+# Arch
+sudo pacman -S base-devel libxkbcommon wayland
+```
+
+```bash
+git clone https://github.com/yukimasui/ymcad.git
+cd ymcad
+cargo build --release
+packaging/linux/install.sh
+```
+
+配るための `tar.gz` と `.deb` は `packaging/linux/build-tarball.sh` で `dist/` にできます
+（[`packaging/linux/README.md`](packaging/linux/README.md)）。
+Fedora と Arch の手順は実機で確かめていません。
+
+### 日本語のフォントとファイルダイアログ
+
+```bash
 sudo apt install fonts-noto-cjk   # 日本語 UI 用（未導入だと文字が □ になります）
 ```
+
+フォントは今のところ Ubuntu / Debian の置き場所だけを探します。Fedora と Arch では、入れていても
+□ になることがあります。
 
 ファイルを開く・保存するダイアログは xdg-desktop-portal（GNOME・KDE などのデスクトップには
 入っています）を使い、無ければ zenity を使います。**WSL** やデスクトップ環境の無い構成では
@@ -121,7 +170,7 @@ sudo apt install fonts-noto-cjk   # 日本語 UI 用（未導入だと文字が 
 sudo apt install zenity   # WSL など、xdg-desktop-portal の無い環境のファイルダイアログ用
 ```
 
-### ビルド
+## ビルドと実行
 
 ```bash
 cargo build --release
@@ -130,6 +179,9 @@ cargo run --release
 
 できる実行ファイルは `target/release/ymcad` です。`ymcad 図面.ymc`（`.dxf` も可）で図面を開いて起動し、
 `ymcad --help` で使い方が出ます。
+
+Wayland で直接動かしていると、ファイルをウィンドウへ落として開くことはできません
+（[操作マニュアル](docs/MANUAL.md#起動と図面の開き方)）。
 
 Wayland で不調な場合は X11 (XWayland) へフォールバックできます。
 
