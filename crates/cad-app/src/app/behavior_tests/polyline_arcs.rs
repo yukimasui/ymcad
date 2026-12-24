@@ -3,11 +3,12 @@
 //! 弧の計算そのものは `cad-core` のテストが持つ。ここで固定するのは、画面の操作のどれもが
 //! **弦ではなく弧**を相手にすること（弦のままの処理が 1 つ残っていても、ほかは正しく見える）。
 
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, DefineComponent};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, PolyVertex, Polyline, Vec2};
 use cad_core::snap::SnapKind;
 use cad_core::{Entity, EntityId, Geometry, LayerId};
+use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
@@ -209,7 +210,7 @@ fn the_panel_shows_the_length_along_the_arc() {
 }
 
 /// 途中の `Esc` は、ここまでに引いた区間を 1 本のポリラインとして残す（Issue #140）。`Ctrl+Z` 1 回で消える。
-/// リボンでほかのコマンドを始めたときも同じ。始点だけなら、残すものが無い。
+/// リボンや、コンポーネントのパネルの「配置」でほかのコマンドを始めたときも同じ。始点だけなら、残すものが無い。
 #[test]
 fn escape_midway_keeps_the_segments_drawn_so_far() {
     let started = |points: &[Point2]| {
@@ -246,14 +247,31 @@ fn escape_midway_keeps_the_segments_drawn_so_far() {
     ctrl_z(&mut h);
     assert!(h.state().doc.entities().is_empty(), "1 回で消える");
 
-    let mut h = started(&[p(100.0, 100.0), p(200.0, 100.0)]);
-    press_ribbon(&mut h, "LINE");
-    assert_eq!(h.state().session.active_command(), Some("LINE"));
-    assert_eq!(only(&h).vertices.len(), 2);
-    assert_eq!(
-        told(&h),
-        "ここまでの 1 区間を残しました（Ctrl+Z で消せます）"
-    );
+    let place = |h: &mut Harness<'_, CadApp>| {
+        let part = Geometry::Line(Line::new(p(0.0, 0.0), p(10.0, 0.0)));
+        let part = vec![Entity::new(part, LayerId::ZERO)];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, part);
+        let app = h.state_mut();
+        app.session.apply_external(Box::new(define), &mut app.doc);
+        app.component_panel.toggle();
+        settle(h);
+        let button = h.get_by_role_and_label(Role::Button, "配置").rect();
+        click(h, button.center());
+    };
+    type Begin<'a> = &'a dyn Fn(&mut Harness<'_, CadApp>);
+    let others: [(&str, Begin<'_>); 2] =
+        [("LINE", &|h| press_ribbon(h, "LINE")), ("INSERT", &place)];
+    for (name, begin) in others {
+        let mut h = started(&[p(100.0, 100.0), p(200.0, 100.0)]);
+        begin(&mut h);
+        assert_eq!(h.state().session.active_command(), Some(name));
+        assert_eq!(only(&h).vertices.len(), 2, "{name}");
+        assert_eq!(
+            told(&h),
+            "ここまでの 1 区間を残しました（Ctrl+Z で消せます）",
+            "{name}"
+        );
+    }
 
     let mut h = started(&[p(100.0, 100.0)]);
     press(&mut h, egui::Key::Escape);
