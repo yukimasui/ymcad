@@ -133,8 +133,7 @@ impl Row {
         match &source {
             Source::Same | Source::None => {}
             Source::Changed(changed) => warnings.push(format!(
-                "元のファイルは {changed} に変わっています。\
-                 その変更は、この自動保存（{when}）には入っていません"
+                "元のファイルは {changed} に変わっています（この自動保存には入っていません）"
             )),
             Source::Gone => warnings.push("元のファイルが見つかりません".to_owned()),
             Source::Unknown => warnings.push(
@@ -311,7 +310,7 @@ impl Recovery {
         egui::Modal::new(egui::Id::new("autosave_recovery"))
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
-                ui.set_width(560.0); // 捨てるかを確かめる 1 行が折り返さない幅
+                ui.set_width(560.0);
                 ui.heading("保存せずに終わった図面があります");
                 ui.add_space(6.0);
                 ui.label("自動保存した内容を開いて、続きを作図できます。");
@@ -562,7 +561,10 @@ fn show_row(
     ui.horizontal(|ui| {
         if asking {
             // 押したばかりの「捨てる」の場所には文が来る。続けて押しても捨てない。
-            ui.label(row.before_discarding());
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - 130.0); // 右に 2 つのボタンが入る
+                ui.add(egui::Label::new(row.before_discarding()).wrap());
+            });
             button(ui, "捨てない", Press::Keep(index), &[Focus::Keep(row.id)]);
             button(ui, "捨てる", Press::Discard(index), &[]);
         } else {

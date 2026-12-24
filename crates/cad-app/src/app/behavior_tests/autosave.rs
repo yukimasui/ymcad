@@ -503,36 +503,49 @@ fn a_crash_right_after_reopening_loses_nothing() {
 /// 「捨てる」は確かめてから。同じ場所を続けて押しても、Enter を続けて押しても捨てない。
 #[test]
 fn discarding_asks_again_and_cannot_happen_by_accident() {
-    let pc = Pc::new();
-    pc.crash(100, None);
-    let mut h = pc.start(200, None);
-    let rect = h.get_by_label("捨てる").rect();
-    for x in [0.05, 0.5, 0.95] {
-        let pos = egui::pos2(rect.left() + rect.width() * x, rect.center().y);
-        for _ in 0..5 {
-            click(&mut h, pos);
+    // 確かめる文が 1 行のとき（名前の無い図面）と、折り返すとき（元のファイルが無くなった）。
+    for (source, said) in [
+        (None, "ほかには保存されていません"),
+        (Some("a.ymc"), "ほかには残りません"),
+    ] {
+        let pc = Pc::new();
+        let source = source.map(|name| pc.dir.join(name));
+        if let Some(source) = &source {
+            write_drawing(source, 2);
         }
-        assert_eq!(pc.drawings(), ["100-7-1"], "続けて押しても捨てない");
-        assert!(shows(&h, "ほかには保存されていません"), "確かめている");
-        // Esc は、確かめている間は取り消すだけ。
-        press(&mut h, egui::Key::Escape);
-        assert!(shows(&h, TITLE), "窓は閉じない");
-        assert_eq!(count(&h, "捨てない"), 0);
-    }
+        pc.crash(100, source.as_deref());
+        if let Some(source) = &source {
+            std::fs::remove_file(source).expect("消せる");
+        }
+        let mut h = pc.start(200, None);
+        let rect = h.get_by_label("捨てる").rect();
+        for (x, y) in [(0.05, 0.5), (0.5, 0.1), (0.5, 0.5), (0.5, 0.9), (0.95, 0.5)] {
+            let pos = rect.min + rect.size() * egui::vec2(x, y);
+            for _ in 0..5 {
+                click(&mut h, pos);
+            }
+            assert_eq!(pc.drawings(), ["100-7-1"], "続けて押しても捨てない");
+            assert!(shows(&h, said), "確かめている");
+            // Esc は、確かめている間は取り消すだけ。
+            press(&mut h, egui::Key::Escape);
+            assert!(shows(&h, TITLE), "窓は閉じない");
+            assert_eq!(count(&h, "捨てない"), 0);
+        }
 
-    // キーで選ぶ。取り消したので「捨てる」にフォーカスがある。確かめるときの既定は「捨てない」。
-    for asking in [true, false, true, false] {
-        press(&mut h, egui::Key::Enter);
-        assert_eq!(count(&h, "捨てない") == 1, asking);
-    }
-    assert_eq!(pc.drawings(), ["100-7-1"], "Enter を続けて押しても捨てない");
+        // キーで選ぶ。取り消したので「捨てる」にフォーカスがある。確かめるときの既定は「捨てない」。
+        for asking in [true, false, true, false] {
+            press(&mut h, egui::Key::Enter);
+            assert_eq!(count(&h, "捨てない") == 1, asking);
+        }
+        assert_eq!(pc.drawings(), ["100-7-1"], "Enter を続けて押しても捨てない");
 
-    push(&mut h, "捨てる", 0);
-    push(&mut h, "捨てる", 0);
-    assert!(pc.drawings().is_empty());
-    assert!(!h.state().files.is_modal(), "1 つも無くなったら閉じる");
-    let told = lines_of(&h, LineKind::Info);
-    assert!(!told.contains(&KEPT.to_owned()), "残っていない: {told:?}");
+        push(&mut h, "捨てる", 0);
+        push(&mut h, "捨てる", 0);
+        assert!(pc.drawings().is_empty());
+        assert!(!h.state().files.is_modal(), "1 つも無くなったら閉じる");
+        let told = lines_of(&h, LineKind::Info);
+        assert!(!told.contains(&KEPT.to_owned()), "残っていない: {told:?}");
+    }
 }
 
 /// 窓が出たら Enter で最初の図面が開く。その Enter はコマンドラインには渡らない。
@@ -667,11 +680,12 @@ fn a_changed_or_missing_source_is_pointed_out() {
     }
     for pid in [200, 300] {
         let mut h = pc.start(pid, None);
-        let row = shown(&h, "その変更は、この自動保存（").concat();
+        let row = shown(&h, "この自動保存には入っていません").concat();
         assert!(
-            row.starts_with("元のファイルは ") && row.contains(" に変わっています。"),
+            row.starts_with("元のファイルは ") && row.contains(" に変わっています（"),
             "どちらが新しいか、時刻で選べる: {row}"
         );
+        assert!(shows(&h, "自動保存: "), "比べる相手の時刻も、同じ行にある");
         push(&mut h, "開く", 0);
         let fix = "上書きせずに残すには、別の名前で保存してください（Ctrl+Shift+S）";
         let warning = format!("注意: {row}\n  {fix}");

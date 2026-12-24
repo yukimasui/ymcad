@@ -78,7 +78,7 @@ impl Overwrite {
             }
             Self::Source { missing, changed } => {
                 window.title = if *missing == Missing::Unknown {
-                    "このまま DXF に上書きすると、消えるものがあるかもしれません".to_owned()
+                    "DXF に上書きすると、消えるものがあるかもしれません".to_owned()
                 } else {
                     "このまま DXF に上書きすると、消えるものがあります".to_owned()
                 };

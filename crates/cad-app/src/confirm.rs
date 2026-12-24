@@ -59,7 +59,7 @@ impl Confirm {
             // 裏のコマンドラインの文字が目に入りにくいよう、既定（alpha 100）より少し暗くする。
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(480.0); // 題が折り返さない幅
                 ui.heading(&self.title);
                 ui.add_space(6.0);
                 for line in &self.lines {

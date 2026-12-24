@@ -127,8 +127,27 @@ fn ui_snapshot_autosave_recovery_many() {
     std::fs::write(pc.place().join("400-7-1.ymc"), "壊れた").expect("書ける");
     let mut h = harness();
     pc.start(&mut h);
+    h.state_mut().open_path(&pc.dir.join("図面/平面図.ymc"));
+    h.run_steps(STEPS);
     shot(&mut h, "autosave_recovery_many");
     h.set_size(egui::vec2(640.0, 480.0));
     h.run_steps(STEPS);
     shot(&mut h, "autosave_recovery_many_small");
+}
+
+/// 元のファイルが見つからないものを、捨てるか確かめているとき。文がいちばん長い。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_autosave_recovery_discarding_the_last_copy() {
+    let pc = Pc::new();
+    let source = pc.crash(100, Some("図面/1階 間取り.ymc"));
+    std::fs::remove_file(source.expect("ある")).expect("消せる");
+    let mut h = harness();
+    pc.start(&mut h);
+    h.get_by_label("捨てる").click();
+    h.run_steps(STEPS);
+    shot(&mut h, "autosave_recovery_last_copy");
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.run_steps(STEPS);
+    shot(&mut h, "autosave_recovery_last_copy_small");
 }
