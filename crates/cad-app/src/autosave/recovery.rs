@@ -7,8 +7,6 @@
 //! 「捨てない」。Esc と ✕ では何も消えない。
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use cad_core::Document;
 
@@ -19,9 +17,7 @@ use crate::baseline::{modified, seconds, Baseline, Missing};
 use crate::clock;
 use crate::file_ops::name_of;
 use crate::notice::Notice;
-
-/// 元のファイルを調べるのを待つ上限。
-const SOURCE_WAIT: Duration = Duration::from_secs(1);
+use crate::probe;
 
 /// 窓で決まったこと。
 #[derive(Debug)]
@@ -96,7 +92,7 @@ struct Row {
 }
 
 impl Row {
-    /// `now` は、元のファイルのいまの更新時刻（[`look_up`]）。`say` は時刻の言い方。
+    /// `now` は、元のファイルのいまの更新時刻（調べられなければ `None`）。`say` は時刻の言い方。
     fn new(leftover: Leftover, now: Option<Option<String>>, say: impl Fn(u64) -> String) -> Self {
         let Leftover {
             id,
@@ -263,7 +259,8 @@ impl Recovery {
         offset: impl Fn(u64) -> Option<i64>,
     ) -> Option<Self> {
         let sources = found.iter().map(|l| l.info.as_ref()?.source.clone());
-        let sources = look_up(sources, SOURCE_WAIT, modified);
+        // 起動が止まらないように、調べるのを待つ時間を決めておく。
+        let sources = probe::all(sources, modified);
         let rows: Vec<Row> = found
             .into_iter()
             .zip(sources)
@@ -472,36 +469,6 @@ impl Recovery {
     }
 }
 
-/// それぞれのファイルの、いまの更新時刻。`limit` のうちに調べられなかったものは `None`。
-///
-/// つながらない共有フォルダにあると、調べるだけで何分も返ってこないことがある。起動が止まらない
-/// ように、1 つずつ別のスレッドで調べる。
-fn look_up(
-    paths: impl Iterator<Item = Option<PathBuf>>,
-    limit: Duration,
-    modified: fn(&Path) -> Option<String>,
-) -> Vec<Option<Option<String>>> {
-    let (outbox, inbox) = mpsc::channel();
-    let mut answers = Vec::new();
-    for (index, path) in paths.enumerate() {
-        answers.push(None);
-        let Some(path) = path else {
-            continue;
-        };
-        let outbox = outbox.clone();
-        // スレッドを作れなければ、調べられなかったことになる。
-        let _ = std::thread::Builder::new().spawn(move || outbox.send((index, modified(&path))));
-    }
-    drop(outbox);
-    let deadline = Instant::now() + limit;
-    while let Ok((index, answer)) =
-        inbox.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-    {
-        answers[index] = Some(answer);
-    }
-    answers
-}
-
 /// 1 行を描く。`focus` は、置く相手がこの行にあれば取り出す。描いたボタンは `buttons` に足す。
 ///
 /// 返すのは、押されたボタンの仕事と、この行のボタンにフォーカスがあればそのボタン。
@@ -631,25 +598,5 @@ mod tests {
         assert_eq!(said(source, Some(None)), SAID[1]);
         assert_eq!(said(source, None), SAID[2]);
         assert_eq!(said(None, None), SAID[3]);
-    }
-
-    /// 返ってこない場所にあるファイルがあっても待ち続けず、ほかのファイルの結果は使う。
-    #[test]
-    fn a_source_that_never_answers_does_not_stop_the_start() {
-        let modified = |path: &Path| {
-            if path.ends_with("hang") {
-                std::thread::sleep(Duration::from_secs(30));
-            }
-            path.ends_with("a").then(|| "1.0".to_owned())
-        };
-        let paths = [Some("/hang"), None, Some("/a"), Some("/nai")];
-        let paths = paths.into_iter().map(|p| p.map(PathBuf::from));
-        let start = Instant::now();
-        let found = look_up(paths, Duration::from_millis(500), modified);
-        assert!(start.elapsed() < Duration::from_secs(20));
-        assert_eq!(
-            found,
-            [None, None, Some(Some("1.0".to_owned())), Some(None)]
-        );
     }
 }

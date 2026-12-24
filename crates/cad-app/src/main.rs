@@ -26,6 +26,7 @@ mod input;
 mod jp_font;
 mod layer_panel;
 mod notice;
+mod probe;
 mod properties;
 mod properties_bind;
 mod properties_edit;

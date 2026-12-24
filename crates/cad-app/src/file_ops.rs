@@ -816,15 +816,18 @@ impl FileOps {
     }
 }
 
-/// 名前を付けて保存のダイアログに、最初に入れておく名前。いまの保存先に上書きすると消えるものがあれば、
-/// 別の名前を勧める。
+/// 名前を付けて保存のダイアログに、最初に入れておく名前。読み込まなかったもののある DXF なら、`.ymc` を
+/// 勧める。
+///
+/// 元のファイルが変わったかは調べない。つながらない共有フォルダにあると返ってこないので、別の場所へ
+/// 保存して逃がすこともできなくなる。
 fn suggested_name(doc: &Document, baseline: &Baseline) -> PathBuf {
-    let Some(path) = doc.path() else {
-        return PathBuf::from(format!("drawing.{NATIVE_EXTENSION}"));
-    };
-    match Overwrite::of(path, doc.path(), baseline) {
-        Some(overwrite) => overwrite.instead(path),
-        None => with_known_extension(path),
+    match doc.path() {
+        None => PathBuf::from(format!("drawing.{NATIVE_EXTENSION}")),
+        Some(path) if is_dxf(path) && baseline.missing != Missing::Nothing => {
+            overwrite::native_name(path)
+        }
+        Some(path) => with_known_extension(path),
     }
 }
 
@@ -1308,6 +1311,7 @@ mod tests {
             ("図面.dxf", Missing::Nothing, "図面.dxf"),
             ("図面.dxf", Missing::Unknown, "図面.ymc"),
             ("図面.ymc", Missing::Nothing, "図面.ymc"),
+            ("図面.dxf", Missing::Unknown, "図面-2.ymc"),
             (
                 "前の版 2026.12.24",
                 Missing::Nothing,
@@ -1316,8 +1320,9 @@ mod tests {
         ] {
             let path = dir.join(name);
             std::fs::write(&path, "x").expect("書ける");
+            // 別の所で変わっていても、名前は変えない（調べない）。
             ops.baseline = Baseline {
-                modified: modified(&path),
+                modified: None,
                 missing,
             };
             doc.mark_saved(Some(path));

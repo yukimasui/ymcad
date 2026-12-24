@@ -19,8 +19,10 @@
 //! （ワークスペースの `Cargo.toml` で版を固定している）。
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+
+use crate::probe;
 
 /// ダイアログで何をするか。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +148,9 @@ impl DialogBackend for RfdDialogs {
             let picked = match request {
                 DialogRequest::Open => dialog.pick_file(),
                 DialogRequest::Save { suggested } => {
-                    if let Some(dir) = suggested.parent().filter(|dir| dir.is_dir()) {
+                    // つながらない場所では始めない。ダイアログが出てこないことがある。
+                    let is_dir = |dir: &&Path| probe::one(dir, Path::is_dir) == Some(true);
+                    if let Some(dir) = suggested.parent().filter(is_dir) {
                         dialog = dialog.set_directory(dir);
                     }
                     let name = suggested.file_name().unwrap_or_default();

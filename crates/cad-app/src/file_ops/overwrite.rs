@@ -9,6 +9,7 @@ use super::{is_dxf, name_of, with_known_extension, NATIVE_EXTENSION};
 use crate::baseline::{modified, seconds, Baseline, Missing};
 use crate::clock;
 use crate::confirm::Confirm;
+use crate::probe;
 
 /// 上書きすると消えるもの。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,26 +103,33 @@ impl Overwrite {
     #[must_use]
     pub fn instead(&self, path: &Path) -> PathBuf {
         match self {
-            Self::Source { missing, .. } if *missing != Missing::Nothing => {
-                unused(&path.with_extension(NATIVE_EXTENSION))
-            }
+            Self::Source { missing, .. } if *missing != Missing::Nothing => native_name(path),
             _ => unused(&with_known_extension(path)),
         }
     }
 }
 
-/// `path` がもうあれば、名前の後ろに番号を付ける（`図面-2.ymc`）。
+/// DXF の代わりに勧める、まだ無い `.ymc` の名前。
+#[must_use]
+pub fn native_name(path: &Path) -> PathBuf {
+    unused(&path.with_extension(NATIVE_EXTENSION))
+}
+
+/// `path` がもうあれば、名前の後ろに番号を付ける（`図面-2.ymc`）。すぐに調べられない所なら付けない
+/// （ある名前を選んでも、置き換えてよいかは OS のダイアログが聞く）。
 fn unused(path: &Path) -> PathBuf {
-    let numbered = |n: u32| {
-        let mut name = path.file_stem().unwrap_or_default().to_os_string();
-        name.push(format!("-{n}."));
-        name.push(path.extension().unwrap_or_default());
-        path.with_file_name(name)
-    };
-    std::iter::once(path.to_path_buf())
-        .chain((2..100).map(numbered))
-        .find(|p| !p.exists())
-        .unwrap_or_else(|| path.to_path_buf())
+    let found = probe::one(path, |path| {
+        let numbered = |n: u32| {
+            let mut name = path.file_stem().unwrap_or_default().to_os_string();
+            name.push(format!("-{n}."));
+            name.push(path.extension().unwrap_or_default());
+            path.with_file_name(name)
+        };
+        std::iter::once(path.to_path_buf())
+            .chain((2..100).map(numbered))
+            .find(|p| !p.exists())
+    });
+    found.flatten().unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]
