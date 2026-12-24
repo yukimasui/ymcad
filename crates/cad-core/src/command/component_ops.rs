@@ -284,6 +284,639 @@ fn references(geom: &Geometry, id: DefinitionId) -> bool {
     matches!(geom, Geometry::Instance(i) if i.definition == id)
 }
 
+// ---------------------------------------------------------------------------
+// パラメータと束縛
+// ---------------------------------------------------------------------------
+
+/// 定義のパラメータ宣言を差し替える。
+///
+/// **検証はここに集める**（[`crate::component`] の約束）。通ったものだけが
+/// `Document` に入るので、解決は妥当性を気にしなくてよい。
+#[derive(Debug)]
+pub struct SetDefinitionParams {
+    name: &'static str,
+    target: DefinitionId,
+    params: Vec<ParamDecl>,
+    /// Undo 用に控えた差し替え前の宣言。
+    previous: Option<Vec<ParamDecl>>,
+}
+
+impl SetDefinitionParams {
+    /// 対象と新しい宣言を指定して作る。
+    #[must_use]
+    pub fn new(name: &'static str, target: DefinitionId, params: Vec<ParamDecl>) -> Self {
+        Self {
+            name,
+            target,
+            params,
+            previous: None,
+        }
+    }
+}
+
+impl Command for SetDefinitionParams {
+    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        let def = ctx
+            .definitions()
+            .get(self.target)
+            .ok_or(CadError::DefinitionNotFound)?;
+
+        validate_params(&self.params)?;
+
+        // **消すパラメータを参照している束縛が残らないこと。**
+        // 残すと、その束縛が黙って効かなくなる。
+        let declared: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
+        for b in &def.bindings {
+            for used in b.expr.referenced_vars() {
+                if !declared.contains(&used) {
+                    return Err(CadError::NotEditable(
+                        "束縛が参照しているパラメータは消せません",
+                    ));
+                }
+            }
+        }
+
+        // **既存の束縛が新しい宣言でも数値になること。**
+        //
+        // 名前を残したまま型だけ変える（数値 → 真偽など）と、上の検査は通るのに
+        // 束縛の式が数値でなくなり、その座標が黙って定義のままになる。
+        // 消すのを禁じておきながら型変更を許すと、抜け道になる。
+        let probe = Definition {
+            name: def.name.clone(),
+            origin: def.origin,
+            params: self.params.clone(),
+            entities: Vec::new(),
+            bindings: Vec::new(),
+        };
+        let env = probe.param_env(&BTreeMap::new());
+        for b in &def.bindings {
+            match crate::expr::eval(&b.expr, &env) {
+                Ok(crate::expr::Value::Number(_)) => {}
+                _ => {
+                    return Err(CadError::NotEditable(
+                        "この宣言にすると既存の束縛が数値になりません",
+                    ))
+                }
+            }
+        }
+
+        self.previous = Some(ctx.replace_definition_params(self.target, self.params.clone())?);
+        Ok(())
+    }
+
+    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        let Some(params) = self.previous.take() else {
+            return Ok(());
+        };
+        ctx.replace_definition_params(self.target, params)?;
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// 宣言そのものの妥当性を見る。
+///
+/// # Errors
+///
+/// 名前が空・重複、範囲が逆、既定値が未宣言のパラメータを参照、
+/// 既定値が宣言した型にならない、既定値どうしが循環する、既定値の式が深すぎる場合。
+pub(crate) fn validate_params(params: &[ParamDecl]) -> Result<()> {
+    let mut seen: Vec<&str> = Vec::with_capacity(params.len());
+    for p in params {
+        if p.name.trim().is_empty() {
+            return Err(CadError::DegenerateGeometry("パラメータ名が空です"));
+        }
+        if seen.contains(&p.name.as_str()) {
+            return Err(CadError::DegenerateGeometry("パラメータ名が重複しています"));
+        }
+        seen.push(&p.name);
+
+        if let Some((lo, hi)) = p.range {
+            if !lo.is_finite() || !hi.is_finite() || lo > hi {
+                return Err(CadError::DegenerateGeometry("パラメータの範囲が不正です"));
+            }
+        }
+    }
+
+    // 既定値が未宣言の名前を参照していないこと。深すぎる式は、名前を集める前に弾く。
+    for p in params {
+        integrity::check_expr(&p.default)?;
+        for used in p.default.referenced_vars() {
+            if !seen.contains(&used) {
+                return Err(CadError::NotEditable(
+                    "既定値が宣言されていないパラメータを参照しています",
+                ));
+            }
+        }
+    }
+
+    // 循環していないこと。**深さ上限ではなくここで弾く。**
+    if component::param_cycle(params).is_some() {
+        return Err(CadError::NotEditable(
+            "パラメータの既定値どうしが、たがいを参照し合っています",
+        ));
+    }
+
+    // 既定値が宣言した型と範囲に収まること。
+    // 上書き無しで評価できるので、ここで確かめられる。
+    let probe = Definition {
+        name: String::new(),
+        origin: Point2::ORIGIN,
+        params: params.to_vec(),
+        entities: Vec::new(),
+        bindings: Vec::new(),
+    };
+    let env = probe.param_env(&BTreeMap::new());
+    for p in params {
+        match env.get(&p.name) {
+            Some(v) if p.accepts(v) => {}
+            _ => {
+                return Err(CadError::NotEditable(
+                    "既定値が宣言した型または範囲に合いません",
+                ))
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// 座標への束縛を 1 つ設定する（同じ座標への束縛があれば置き換える）。
+#[derive(Debug)]
+pub struct SetBinding {
+    name: &'static str,
+    target: DefinitionId,
+    binding: Binding,
+    /// Undo 用に控えた差し替え前の基点・中身・束縛。
+    previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
+}
+
+impl SetBinding {
+    /// 対象と束縛を指定して作る。
+    #[must_use]
+    pub fn new(name: &'static str, target: DefinitionId, binding: Binding) -> Self {
+        Self {
+            name,
+            target,
+            binding,
+            previous: None,
+        }
+    }
+}
+
+impl Command for SetBinding {
+    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        let def = ctx
+            .definitions()
+            .get(self.target)
+            .ok_or(CadError::DefinitionNotFound)?;
+
+        // 指す先があり、スロットが図形の種類に合うこと。式を辿る前に、深さも見る。
+        integrity::check_binding(&self.binding, &def.entities)?;
+
+        // 宣言されたパラメータだけを参照していること。
+        let declared: Vec<&str> = def.params.iter().map(|p| p.name.as_str()).collect();
+        for used in self.binding.expr.referenced_vars() {
+            if !declared.contains(&used) {
+                return Err(CadError::NotEditable(
+                    "束縛が宣言されていないパラメータを参照しています",
+                ));
+            }
+        }
+
+        // 既定のパラメータで数値になること。
+        // **座標に入るのは数値だけ**なので、ここで型を確かめる。
+        let env = def.param_env(&BTreeMap::new());
+        match crate::expr::eval(&self.binding.expr, &env) {
+            Ok(crate::expr::Value::Number(_)) => {}
+            Ok(_) => return Err(CadError::NotEditable("束縛の式は数値でなければなりません")),
+            Err(_) => return Err(CadError::NotEditable("束縛の式を評価できません")),
+        }
+
+        // 同じ座標への束縛は置き換える。
+        let mut bindings = def.bindings.clone();
+        bindings.retain(|b| !(b.entity == self.binding.entity && b.slot == self.binding.slot));
+        bindings.push(self.binding.clone());
+
+        let (origin, entities) = (def.origin, def.entities.clone());
+        let previous = ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
+        self.previous = Some(previous);
+        Ok(())
+    }
+
+    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        let Some(previous) = self.previous.take() else {
+            return Ok(());
+        };
+        ctx.restore_definition_contents(self.target, previous)
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// インスタンスのパラメータ上書きを設定する。
+///
+/// 値を `None` にすると上書きを消す（**既定値へのリセット**）。
+#[derive(Debug)]
+pub struct SetInstanceOverride {
+    name: &'static str,
+    target: EntityId,
+    param: String,
+    value: Option<crate::expr::Value>,
+    /// Undo 用に控えた上書き一式。
+    previous: Option<BTreeMap<String, crate::expr::Value>>,
+}
+
+impl SetInstanceOverride {
+    /// 上書きを設定する。
+    #[must_use]
+    pub fn set(
+        name: &'static str,
+        target: EntityId,
+        param: impl Into<String>,
+        value: crate::expr::Value,
+    ) -> Self {
+        Self {
+            name,
+            target,
+            param: param.into(),
+            value: Some(value),
+            previous: None,
+        }
+    }
+
+    /// 上書きを消して既定値へ戻す。
+    #[must_use]
+    pub fn reset(name: &'static str, target: EntityId, param: impl Into<String>) -> Self {
+        Self {
+            name,
+            target,
+            param: param.into(),
+            value: None,
+            previous: None,
+        }
+    }
+}
+
+impl Command for SetInstanceOverride {
+    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        let entity = ctx
+            .entities()
+            .get(self.target)
+            .ok_or(CadError::EntityNotFound)?;
+        let Geometry::Instance(inst) = &entity.geom else {
+            return Err(CadError::NotEditable(
+                "コンポーネントのインスタンスではありません",
+            ));
+        };
+
+        let def = ctx
+            .definitions()
+            .get(inst.definition)
+            .ok_or(CadError::DefinitionNotFound)?;
+        let decl = def
+            .param(&self.param)
+            .ok_or(CadError::NotEditable("そのパラメータはありません"))?;
+
+        // 型と範囲を確かめる。**通すと解決で黙って捨てられる。**
+        if let Some(v) = &self.value {
+            if !decl.accepts(v) {
+                return Err(CadError::NotEditable(
+                    "値がパラメータの型または範囲に合いません",
+                ));
+            }
+        }
+
+        let mut overrides = inst.overrides.clone();
+        self.previous = Some(overrides.clone());
+        match &self.value {
+            Some(v) => {
+                overrides.insert(self.param.clone(), v.clone());
+            }
+            None => {
+                overrides.remove(&self.param);
+            }
+        }
+
+        let new_inst = Instance {
+            definition: inst.definition,
+            placement: inst.placement,
+            overrides,
+        };
+        ctx.entity_mut(self.target)?.geom = Geometry::Instance(new_inst);
+        Ok(())
+    }
+
+    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        let Some(overrides) = self.previous.take() else {
+            return Ok(());
+        };
+        let entity = ctx
+            .entities()
+            .get(self.target)
+            .ok_or(CadError::EntityNotFound)?;
+        let Geometry::Instance(inst) = &entity.geom else {
+            return Err(CadError::NotEditable(
+                "コンポーネントのインスタンスではありません",
+            ));
+        };
+        let new_inst = Instance {
+            definition: inst.definition,
+            placement: inst.placement,
+            overrides,
+        };
+        ctx.entity_mut(self.target)?.geom = Geometry::Instance(new_inst);
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+// ---------------------------------------------------------------------------
+// インプレース編集
+// ---------------------------------------------------------------------------
+
+/// 定義の編集を始める。
+///
+/// インスタンスを図面から外し、**定義の中身を実エンティティとして図面へ置く**。
+/// こうすると LINE / TRIM / MOVE といった既存のツールがそのまま使える。
+/// 専用の編集モードを作るより、経路が 1 本で済む。
+///
+/// 置く位置は元のインスタンスの配置なので、**画面上の見た目は変わらない**。
+/// 「編集に入った瞬間に図形が飛ぶ」ことがない。
+#[derive(Debug)]
+pub struct EnterDefinitionEdit {
+    name: &'static str,
+    /// 編集の入口になったインスタンス。
+    instance: EntityId,
+    /// Undo 用に控えた元のインスタンス。
+    removed: Option<Entity>,
+    /// 図面へ置いた要素。**定義の中身と同じ順**。Undo で消し、Redo では同じ ID で作り直す。
+    created: Created<Entity>,
+}
+
+impl EnterDefinitionEdit {
+    /// 編集の入口になるインスタンスを指定して作る。
+    #[must_use]
+    pub fn new(name: &'static str, instance: EntityId) -> Self {
+        Self {
+            name,
+            instance,
+            removed: None,
+            created: Created::new(),
+        }
+    }
+
+    /// 図面へ置いた要素の ID。**定義の中身と同じ順**なので、
+    /// 呼び出し側は添字で元の要素と対応づけられる（束縛の付け替えに使う）。
+    #[must_use]
+    pub fn created(&self) -> &[EntityId] {
+        self.created.ids()
+    }
+}
+
+impl Command for EnterDefinitionEdit {
+    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        let entity = ctx
+            .entities()
+            .get(self.instance)
+            .cloned()
+            .ok_or(CadError::EntityNotFound)?;
+        let Geometry::Instance(inst) = &entity.geom else {
+            return Err(CadError::NotEditable(
+                "コンポーネントのインスタンスではありません",
+            ));
+        };
+        let def = ctx
+            .definitions()
+            .get(inst.definition)
+            .ok_or(CadError::DefinitionNotFound)?;
+
+        // **束縛を評価した形ではなく、定義そのままの形を置く。**
+        // 評価後の形を置いて書き戻すと、束縛が「いまの値」で固定されてしまう。
+        let placed: Vec<Entity> = def
+            .entities
+            .iter()
+            .map(|e| {
+                let mut moved = e.clone();
+                moved.geom = component::place(&e.geom, def.origin, inst.placement);
+                moved
+            })
+            .collect();
+
+        // 先に置く。置けなければ、まだ何も変えていないうちに失敗する。
+        self.created.add_all(ctx, placed)?;
+        self.removed = Some(ctx.remove_entity(self.instance)?);
+        Ok(())
+    }
+
+    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        self.created.remove_all(ctx)?;
+        if let Some(entity) = self.removed.take() {
+            ctx.restore_entity(self.instance, entity)?;
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+/// 定義の編集を終える。
+///
+/// 図面に置かれていた要素を**定義座標へ戻して**定義の中身にし、図面からは外して、
+/// 編集の入口だったインスタンスを戻す。
+///
+/// # 入口のインスタンス
+///
+/// 編集の間は図面に無い（[`EnterDefinitionEdit`] が外す）。編集は定義を変えるものなので、
+/// インスタンスは**元の ID で、パラメータの上書き・レイヤ・色・グループもそのまま**戻す。
+/// 宣言から消えたパラメータの上書きも外さない（ほかのインスタンスと同じ。解決では使われず、
+/// 宣言を戻せばまた効く）。
+///
+/// 図面に無い間は、そのレイヤを消すのも、グループを解くのも止まらない。無くなっていたら、
+/// レイヤは現在レイヤ、グループは所属なしにして戻す。
+///
+/// # 束縛の付け替え
+///
+/// 束縛は「中身への添字」で座標を指すので、編集で順序が変わると指す先がずれる。
+/// `origins` に「図面の要素 → 元の定義での添字」を渡すことで、
+/// **編集を通しても束縛が保たれる**。
+///
+/// - 消された要素の束縛は捨てる（指す先が無いので残せない）
+/// - 新しく描いた要素には束縛が無い
+///
+/// # 断る場合
+///
+/// 編集中も図面はふつうに触れるので、**編集中のコンポーネント自身の複写**を中身に持ち込める
+/// （外にある配置を COPY した、など）。そのまま書き戻すと自分を含む定義になるので、
+/// [`CadError::DefinitionCycle`] で断る。断ったときは何も変えていないので、編集を続けて取り除ける。
+#[derive(Debug)]
+pub struct ExitDefinitionEdit {
+    name: &'static str,
+    /// 編集の入口だったインスタンスの ID と、入る前の中身。
+    entrance: (EntityId, Entity),
+    /// 定義の中身にする要素。**図面での並び順**。
+    members: Vec<EntityId>,
+    /// `members` と同じ長さ。元の定義での添字（新しい要素は `None`）。
+    origins: Vec<Option<usize>>,
+    /// Undo 用に控えた、取り除いた要素。
+    removed: Vec<(EntityId, Entity)>,
+    /// Undo 用に控えた、定義の差し替え前の中身。
+    previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
+}
+
+impl ExitDefinitionEdit {
+    /// 編集の結果を書き戻すコマンドを作る。
+    ///
+    /// `entrance` は編集に入ったインスタンスの ID と、入る前の中身。`members` は図面に置かれている
+    /// 要素、`origins` はそれぞれの「元の定義での添字」（新しく描いたものは `None`）。
+    /// `members` と `origins` の長さは同じであること。
+    #[must_use]
+    pub fn new(
+        name: &'static str,
+        entrance: (EntityId, Entity),
+        members: Vec<EntityId>,
+        origins: Vec<Option<usize>>,
+    ) -> Self {
+        Self {
+            name,
+            entrance,
+            members,
+            origins,
+            removed: Vec::new(),
+            previous: None,
+        }
+    }
+
+    /// 編集していた定義と、入口のインスタンスの配置。
+    fn edited(&self) -> Result<(DefinitionId, Placement)> {
+        match &self.entrance.1.geom {
+            Geometry::Instance(i) => Ok((i.definition, i.placement)),
+            _ => Err(CadError::NotEditable(
+                "コンポーネントのインスタンスではありません",
+            )),
+        }
+    }
+
+    /// 図面に戻すインスタンス。編集の間に無くなったレイヤ・グループだけを付け替える。
+    fn returning(&self, ctx: &EditCtx<'_>) -> Entity {
+        let mut instance = self.entrance.1.clone();
+        if ctx.layers().get(instance.layer).is_none() {
+            instance.layer = ctx.layers().current();
+        }
+        instance.group = instance.group.filter(|g| ctx.groups().get(*g).is_some());
+        instance
+    }
+
+    /// 定義の中身を差し替え、図面に置かれていた要素を外す。
+    ///
+    /// 途中で失敗すると、そこまでの分が残る（呼び出し側が巻き戻す）。
+    fn write_back(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        definition: DefinitionId,
+        origin: Point2,
+        contents: Vec<Entity>,
+        bindings: Vec<Binding>,
+    ) -> Result<()> {
+        // 自分を含むことになるなどで断られるのはここ。
+        let before = ctx.replace_definition_contents(definition, origin, contents, bindings)?;
+        self.previous = Some(before);
+        for id in &self.members {
+            let removed = ctx.remove_entity(*id)?;
+            self.removed.push((*id, removed));
+        }
+        Ok(())
+    }
+}
+
+impl Command for ExitDefinitionEdit {
+    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        self.removed.clear();
+
+        if self.members.len() != self.origins.len() {
+            return Err(CadError::NotEditable(
+                "内部エラー: 編集中の要素と対応表の数が合いません",
+            ));
+        }
+        let (definition, placement) = self.edited()?;
+        let instance = self.returning(ctx);
+        integrity::check_entity(&instance, ctx)?;
+
+        let def = ctx
+            .definitions()
+            .get(definition)
+            .ok_or(CadError::DefinitionNotFound)?;
+        let def_origin = def.origin;
+        let old_bindings = def.bindings.clone();
+
+        // ---- 定義座標へ戻す ----
+        let mut contents = Vec::with_capacity(self.members.len());
+        for id in &self.members {
+            let entity = ctx
+                .entities()
+                .get(*id)
+                .cloned()
+                .ok_or(CadError::EntityNotFound)?;
+            let mut back = entity;
+            back.geom = component::unplace(&back.geom, def_origin, placement);
+            contents.push(back);
+        }
+
+        // ---- 束縛を付け替える ----
+        //
+        // 元の添字 → 新しい添字の対応を作る。編集で消えた要素は入らない。
+        let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+        for (new_index, origin) in self.origins.iter().enumerate() {
+            if let Some(old) = origin {
+                remap.insert(*old, new_index);
+            }
+        }
+        let bindings: Vec<Binding> = old_bindings
+            .iter()
+            .filter_map(|b| {
+                let new_index = remap.get(&b.entity)?;
+                let moved = Binding::new(*new_index, b.slot, b.expr.clone());
+                // 編集で図形の種類が変わっていたら、その束縛は捨てる。
+                moved.fits(&contents).then_some(moved)
+            })
+            .collect();
+
+        // ---- 書き戻す ----
+        // 編集に入っていなければ、入口のインスタンスはまだ図面にあり、ここで断られる。
+        ctx.restore_entity(self.entrance.0, instance)?;
+        if let Err(e) = self.write_back(ctx, definition, def_origin, contents, bindings) {
+            let _ = self.undo(ctx);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        ctx.remove_entity(self.entrance.0)?;
+        for (id, entity) in self.removed.drain(..).rev() {
+            ctx.restore_entity(id, entity)?;
+        }
+        if let Some(before) = self.previous.take() {
+            ctx.restore_definition_contents(self.edited()?.0, before)?;
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1728,638 +2361,5 @@ mod tests {
         let (entrance, members) = enter(&mut ctx, inst);
         let r = ExitDefinitionEdit::new("ENDCOMP", entrance, members, Vec::new()).execute(&mut ctx);
         assert!(matches!(r, Err(CadError::NotEditable(_))), "{r:?}");
-    }
-}
-
-// ---------------------------------------------------------------------------
-// パラメータと束縛
-// ---------------------------------------------------------------------------
-
-/// 定義のパラメータ宣言を差し替える。
-///
-/// **検証はここに集める**（[`crate::component`] の約束）。通ったものだけが
-/// `Document` に入るので、解決は妥当性を気にしなくてよい。
-#[derive(Debug)]
-pub struct SetDefinitionParams {
-    name: &'static str,
-    target: DefinitionId,
-    params: Vec<ParamDecl>,
-    /// Undo 用に控えた差し替え前の宣言。
-    previous: Option<Vec<ParamDecl>>,
-}
-
-impl SetDefinitionParams {
-    /// 対象と新しい宣言を指定して作る。
-    #[must_use]
-    pub fn new(name: &'static str, target: DefinitionId, params: Vec<ParamDecl>) -> Self {
-        Self {
-            name,
-            target,
-            params,
-            previous: None,
-        }
-    }
-}
-
-impl Command for SetDefinitionParams {
-    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let def = ctx
-            .definitions()
-            .get(self.target)
-            .ok_or(CadError::DefinitionNotFound)?;
-
-        validate_params(&self.params)?;
-
-        // **消すパラメータを参照している束縛が残らないこと。**
-        // 残すと、その束縛が黙って効かなくなる。
-        let declared: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
-        for b in &def.bindings {
-            for used in b.expr.referenced_vars() {
-                if !declared.contains(&used) {
-                    return Err(CadError::NotEditable(
-                        "束縛が参照しているパラメータは消せません",
-                    ));
-                }
-            }
-        }
-
-        // **既存の束縛が新しい宣言でも数値になること。**
-        //
-        // 名前を残したまま型だけ変える（数値 → 真偽など）と、上の検査は通るのに
-        // 束縛の式が数値でなくなり、その座標が黙って定義のままになる。
-        // 消すのを禁じておきながら型変更を許すと、抜け道になる。
-        let probe = Definition {
-            name: def.name.clone(),
-            origin: def.origin,
-            params: self.params.clone(),
-            entities: Vec::new(),
-            bindings: Vec::new(),
-        };
-        let env = probe.param_env(&BTreeMap::new());
-        for b in &def.bindings {
-            match crate::expr::eval(&b.expr, &env) {
-                Ok(crate::expr::Value::Number(_)) => {}
-                _ => {
-                    return Err(CadError::NotEditable(
-                        "この宣言にすると既存の束縛が数値になりません",
-                    ))
-                }
-            }
-        }
-
-        self.previous = Some(ctx.replace_definition_params(self.target, self.params.clone())?);
-        Ok(())
-    }
-
-    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(params) = self.previous.take() else {
-            return Ok(());
-        };
-        ctx.replace_definition_params(self.target, params)?;
-        Ok(())
-    }
-
-    fn name(&self) -> &'static str {
-        self.name
-    }
-}
-
-/// 宣言そのものの妥当性を見る。
-///
-/// # Errors
-///
-/// 名前が空・重複、範囲が逆、既定値が未宣言のパラメータを参照、
-/// 既定値が宣言した型にならない、既定値どうしが循環する、既定値の式が深すぎる場合。
-pub(crate) fn validate_params(params: &[ParamDecl]) -> Result<()> {
-    let mut seen: Vec<&str> = Vec::with_capacity(params.len());
-    for p in params {
-        if p.name.trim().is_empty() {
-            return Err(CadError::DegenerateGeometry("パラメータ名が空です"));
-        }
-        if seen.contains(&p.name.as_str()) {
-            return Err(CadError::DegenerateGeometry("パラメータ名が重複しています"));
-        }
-        seen.push(&p.name);
-
-        if let Some((lo, hi)) = p.range {
-            if !lo.is_finite() || !hi.is_finite() || lo > hi {
-                return Err(CadError::DegenerateGeometry("パラメータの範囲が不正です"));
-            }
-        }
-    }
-
-    // 既定値が未宣言の名前を参照していないこと。深すぎる式は、名前を集める前に弾く。
-    for p in params {
-        integrity::check_expr(&p.default)?;
-        for used in p.default.referenced_vars() {
-            if !seen.contains(&used) {
-                return Err(CadError::NotEditable(
-                    "既定値が宣言されていないパラメータを参照しています",
-                ));
-            }
-        }
-    }
-
-    // 循環していないこと。**深さ上限ではなくここで弾く。**
-    if component::param_cycle(params).is_some() {
-        return Err(CadError::NotEditable(
-            "パラメータの既定値どうしが、たがいを参照し合っています",
-        ));
-    }
-
-    // 既定値が宣言した型と範囲に収まること。
-    // 上書き無しで評価できるので、ここで確かめられる。
-    let probe = Definition {
-        name: String::new(),
-        origin: Point2::ORIGIN,
-        params: params.to_vec(),
-        entities: Vec::new(),
-        bindings: Vec::new(),
-    };
-    let env = probe.param_env(&BTreeMap::new());
-    for p in params {
-        match env.get(&p.name) {
-            Some(v) if p.accepts(v) => {}
-            _ => {
-                return Err(CadError::NotEditable(
-                    "既定値が宣言した型または範囲に合いません",
-                ))
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// 座標への束縛を 1 つ設定する（同じ座標への束縛があれば置き換える）。
-#[derive(Debug)]
-pub struct SetBinding {
-    name: &'static str,
-    target: DefinitionId,
-    binding: Binding,
-    /// Undo 用に控えた差し替え前の基点・中身・束縛。
-    previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
-}
-
-impl SetBinding {
-    /// 対象と束縛を指定して作る。
-    #[must_use]
-    pub fn new(name: &'static str, target: DefinitionId, binding: Binding) -> Self {
-        Self {
-            name,
-            target,
-            binding,
-            previous: None,
-        }
-    }
-}
-
-impl Command for SetBinding {
-    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let def = ctx
-            .definitions()
-            .get(self.target)
-            .ok_or(CadError::DefinitionNotFound)?;
-
-        // 指す先があり、スロットが図形の種類に合うこと。式を辿る前に、深さも見る。
-        integrity::check_binding(&self.binding, &def.entities)?;
-
-        // 宣言されたパラメータだけを参照していること。
-        let declared: Vec<&str> = def.params.iter().map(|p| p.name.as_str()).collect();
-        for used in self.binding.expr.referenced_vars() {
-            if !declared.contains(&used) {
-                return Err(CadError::NotEditable(
-                    "束縛が宣言されていないパラメータを参照しています",
-                ));
-            }
-        }
-
-        // 既定のパラメータで数値になること。
-        // **座標に入るのは数値だけ**なので、ここで型を確かめる。
-        let env = def.param_env(&BTreeMap::new());
-        match crate::expr::eval(&self.binding.expr, &env) {
-            Ok(crate::expr::Value::Number(_)) => {}
-            Ok(_) => return Err(CadError::NotEditable("束縛の式は数値でなければなりません")),
-            Err(_) => return Err(CadError::NotEditable("束縛の式を評価できません")),
-        }
-
-        // 同じ座標への束縛は置き換える。
-        let mut bindings = def.bindings.clone();
-        bindings.retain(|b| !(b.entity == self.binding.entity && b.slot == self.binding.slot));
-        bindings.push(self.binding.clone());
-
-        let (origin, entities) = (def.origin, def.entities.clone());
-        let previous = ctx.replace_definition_contents(self.target, origin, entities, bindings)?;
-        self.previous = Some(previous);
-        Ok(())
-    }
-
-    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(previous) = self.previous.take() else {
-            return Ok(());
-        };
-        ctx.restore_definition_contents(self.target, previous)
-    }
-
-    fn name(&self) -> &'static str {
-        self.name
-    }
-}
-
-/// インスタンスのパラメータ上書きを設定する。
-///
-/// 値を `None` にすると上書きを消す（**既定値へのリセット**）。
-#[derive(Debug)]
-pub struct SetInstanceOverride {
-    name: &'static str,
-    target: EntityId,
-    param: String,
-    value: Option<crate::expr::Value>,
-    /// Undo 用に控えた上書き一式。
-    previous: Option<BTreeMap<String, crate::expr::Value>>,
-}
-
-impl SetInstanceOverride {
-    /// 上書きを設定する。
-    #[must_use]
-    pub fn set(
-        name: &'static str,
-        target: EntityId,
-        param: impl Into<String>,
-        value: crate::expr::Value,
-    ) -> Self {
-        Self {
-            name,
-            target,
-            param: param.into(),
-            value: Some(value),
-            previous: None,
-        }
-    }
-
-    /// 上書きを消して既定値へ戻す。
-    #[must_use]
-    pub fn reset(name: &'static str, target: EntityId, param: impl Into<String>) -> Self {
-        Self {
-            name,
-            target,
-            param: param.into(),
-            value: None,
-            previous: None,
-        }
-    }
-}
-
-impl Command for SetInstanceOverride {
-    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let entity = ctx
-            .entities()
-            .get(self.target)
-            .ok_or(CadError::EntityNotFound)?;
-        let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
-        };
-
-        let def = ctx
-            .definitions()
-            .get(inst.definition)
-            .ok_or(CadError::DefinitionNotFound)?;
-        let decl = def
-            .param(&self.param)
-            .ok_or(CadError::NotEditable("そのパラメータはありません"))?;
-
-        // 型と範囲を確かめる。**通すと解決で黙って捨てられる。**
-        if let Some(v) = &self.value {
-            if !decl.accepts(v) {
-                return Err(CadError::NotEditable(
-                    "値がパラメータの型または範囲に合いません",
-                ));
-            }
-        }
-
-        let mut overrides = inst.overrides.clone();
-        self.previous = Some(overrides.clone());
-        match &self.value {
-            Some(v) => {
-                overrides.insert(self.param.clone(), v.clone());
-            }
-            None => {
-                overrides.remove(&self.param);
-            }
-        }
-
-        let new_inst = Instance {
-            definition: inst.definition,
-            placement: inst.placement,
-            overrides,
-        };
-        ctx.entity_mut(self.target)?.geom = Geometry::Instance(new_inst);
-        Ok(())
-    }
-
-    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(overrides) = self.previous.take() else {
-            return Ok(());
-        };
-        let entity = ctx
-            .entities()
-            .get(self.target)
-            .ok_or(CadError::EntityNotFound)?;
-        let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
-        };
-        let new_inst = Instance {
-            definition: inst.definition,
-            placement: inst.placement,
-            overrides,
-        };
-        ctx.entity_mut(self.target)?.geom = Geometry::Instance(new_inst);
-        Ok(())
-    }
-
-    fn name(&self) -> &'static str {
-        self.name
-    }
-}
-
-// ---------------------------------------------------------------------------
-// インプレース編集
-// ---------------------------------------------------------------------------
-
-/// 定義の編集を始める。
-///
-/// インスタンスを図面から外し、**定義の中身を実エンティティとして図面へ置く**。
-/// こうすると LINE / TRIM / MOVE といった既存のツールがそのまま使える。
-/// 専用の編集モードを作るより、経路が 1 本で済む。
-///
-/// 置く位置は元のインスタンスの配置なので、**画面上の見た目は変わらない**。
-/// 「編集に入った瞬間に図形が飛ぶ」ことがない。
-#[derive(Debug)]
-pub struct EnterDefinitionEdit {
-    name: &'static str,
-    /// 編集の入口になったインスタンス。
-    instance: EntityId,
-    /// Undo 用に控えた元のインスタンス。
-    removed: Option<Entity>,
-    /// 図面へ置いた要素。**定義の中身と同じ順**。Undo で消し、Redo では同じ ID で作り直す。
-    created: Created<Entity>,
-}
-
-impl EnterDefinitionEdit {
-    /// 編集の入口になるインスタンスを指定して作る。
-    #[must_use]
-    pub fn new(name: &'static str, instance: EntityId) -> Self {
-        Self {
-            name,
-            instance,
-            removed: None,
-            created: Created::new(),
-        }
-    }
-
-    /// 図面へ置いた要素の ID。**定義の中身と同じ順**なので、
-    /// 呼び出し側は添字で元の要素と対応づけられる（束縛の付け替えに使う）。
-    #[must_use]
-    pub fn created(&self) -> &[EntityId] {
-        self.created.ids()
-    }
-}
-
-impl Command for EnterDefinitionEdit {
-    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let entity = ctx
-            .entities()
-            .get(self.instance)
-            .cloned()
-            .ok_or(CadError::EntityNotFound)?;
-        let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
-        };
-        let def = ctx
-            .definitions()
-            .get(inst.definition)
-            .ok_or(CadError::DefinitionNotFound)?;
-
-        // **束縛を評価した形ではなく、定義そのままの形を置く。**
-        // 評価後の形を置いて書き戻すと、束縛が「いまの値」で固定されてしまう。
-        let placed: Vec<Entity> = def
-            .entities
-            .iter()
-            .map(|e| {
-                let mut moved = e.clone();
-                moved.geom = component::place(&e.geom, def.origin, inst.placement);
-                moved
-            })
-            .collect();
-
-        // 先に置く。置けなければ、まだ何も変えていないうちに失敗する。
-        self.created.add_all(ctx, placed)?;
-        self.removed = Some(ctx.remove_entity(self.instance)?);
-        Ok(())
-    }
-
-    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        self.created.remove_all(ctx)?;
-        if let Some(entity) = self.removed.take() {
-            ctx.restore_entity(self.instance, entity)?;
-        }
-        Ok(())
-    }
-
-    fn name(&self) -> &'static str {
-        self.name
-    }
-}
-
-/// 定義の編集を終える。
-///
-/// 図面に置かれていた要素を**定義座標へ戻して**定義の中身にし、図面からは外して、
-/// 編集の入口だったインスタンスを戻す。
-///
-/// # 入口のインスタンス
-///
-/// 編集の間は図面に無い（[`EnterDefinitionEdit`] が外す）。編集は定義を変えるものなので、
-/// インスタンスは**元の ID で、パラメータの上書き・レイヤ・色・グループもそのまま**戻す。
-/// 宣言から消えたパラメータの上書きも外さない（ほかのインスタンスと同じ。解決では使われず、
-/// 宣言を戻せばまた効く）。
-///
-/// 図面に無い間は、そのレイヤを消すのも、グループを解くのも止まらない。無くなっていたら、
-/// レイヤは現在レイヤ、グループは所属なしにして戻す。
-///
-/// # 束縛の付け替え
-///
-/// 束縛は「中身への添字」で座標を指すので、編集で順序が変わると指す先がずれる。
-/// `origins` に「図面の要素 → 元の定義での添字」を渡すことで、
-/// **編集を通しても束縛が保たれる**。
-///
-/// - 消された要素の束縛は捨てる（指す先が無いので残せない）
-/// - 新しく描いた要素には束縛が無い
-///
-/// # 断る場合
-///
-/// 編集中も図面はふつうに触れるので、**編集中のコンポーネント自身の複写**を中身に持ち込める
-/// （外にある配置を COPY した、など）。そのまま書き戻すと自分を含む定義になるので、
-/// [`CadError::DefinitionCycle`] で断る。断ったときは何も変えていないので、編集を続けて取り除ける。
-#[derive(Debug)]
-pub struct ExitDefinitionEdit {
-    name: &'static str,
-    /// 編集の入口だったインスタンスの ID と、入る前の中身。
-    entrance: (EntityId, Entity),
-    /// 定義の中身にする要素。**図面での並び順**。
-    members: Vec<EntityId>,
-    /// `members` と同じ長さ。元の定義での添字（新しい要素は `None`）。
-    origins: Vec<Option<usize>>,
-    /// Undo 用に控えた、取り除いた要素。
-    removed: Vec<(EntityId, Entity)>,
-    /// Undo 用に控えた、定義の差し替え前の中身。
-    previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
-}
-
-impl ExitDefinitionEdit {
-    /// 編集の結果を書き戻すコマンドを作る。
-    ///
-    /// `entrance` は編集に入ったインスタンスの ID と、入る前の中身。`members` は図面に置かれている
-    /// 要素、`origins` はそれぞれの「元の定義での添字」（新しく描いたものは `None`）。
-    /// `members` と `origins` の長さは同じであること。
-    #[must_use]
-    pub fn new(
-        name: &'static str,
-        entrance: (EntityId, Entity),
-        members: Vec<EntityId>,
-        origins: Vec<Option<usize>>,
-    ) -> Self {
-        Self {
-            name,
-            entrance,
-            members,
-            origins,
-            removed: Vec::new(),
-            previous: None,
-        }
-    }
-
-    /// 編集していた定義と、入口のインスタンスの配置。
-    fn edited(&self) -> Result<(DefinitionId, Placement)> {
-        match &self.entrance.1.geom {
-            Geometry::Instance(i) => Ok((i.definition, i.placement)),
-            _ => Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            )),
-        }
-    }
-
-    /// 図面に戻すインスタンス。編集の間に無くなったレイヤ・グループだけを付け替える。
-    fn returning(&self, ctx: &EditCtx<'_>) -> Entity {
-        let mut instance = self.entrance.1.clone();
-        if ctx.layers().get(instance.layer).is_none() {
-            instance.layer = ctx.layers().current();
-        }
-        instance.group = instance.group.filter(|g| ctx.groups().get(*g).is_some());
-        instance
-    }
-
-    /// 定義の中身を差し替え、図面に置かれていた要素を外す。
-    ///
-    /// 途中で失敗すると、そこまでの分が残る（呼び出し側が巻き戻す）。
-    fn write_back(
-        &mut self,
-        ctx: &mut EditCtx<'_>,
-        definition: DefinitionId,
-        origin: Point2,
-        contents: Vec<Entity>,
-        bindings: Vec<Binding>,
-    ) -> Result<()> {
-        // 自分を含むことになるなどで断られるのはここ。
-        let before = ctx.replace_definition_contents(definition, origin, contents, bindings)?;
-        self.previous = Some(before);
-        for id in &self.members {
-            let removed = ctx.remove_entity(*id)?;
-            self.removed.push((*id, removed));
-        }
-        Ok(())
-    }
-}
-
-impl Command for ExitDefinitionEdit {
-    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        self.removed.clear();
-
-        if self.members.len() != self.origins.len() {
-            return Err(CadError::NotEditable(
-                "内部エラー: 編集中の要素と対応表の数が合いません",
-            ));
-        }
-        let (definition, placement) = self.edited()?;
-        let instance = self.returning(ctx);
-        integrity::check_entity(&instance, ctx)?;
-
-        let def = ctx
-            .definitions()
-            .get(definition)
-            .ok_or(CadError::DefinitionNotFound)?;
-        let def_origin = def.origin;
-        let old_bindings = def.bindings.clone();
-
-        // ---- 定義座標へ戻す ----
-        let mut contents = Vec::with_capacity(self.members.len());
-        for id in &self.members {
-            let entity = ctx
-                .entities()
-                .get(*id)
-                .cloned()
-                .ok_or(CadError::EntityNotFound)?;
-            let mut back = entity;
-            back.geom = component::unplace(&back.geom, def_origin, placement);
-            contents.push(back);
-        }
-
-        // ---- 束縛を付け替える ----
-        //
-        // 元の添字 → 新しい添字の対応を作る。編集で消えた要素は入らない。
-        let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
-        for (new_index, origin) in self.origins.iter().enumerate() {
-            if let Some(old) = origin {
-                remap.insert(*old, new_index);
-            }
-        }
-        let bindings: Vec<Binding> = old_bindings
-            .iter()
-            .filter_map(|b| {
-                let new_index = remap.get(&b.entity)?;
-                let moved = Binding::new(*new_index, b.slot, b.expr.clone());
-                // 編集で図形の種類が変わっていたら、その束縛は捨てる。
-                moved.fits(&contents).then_some(moved)
-            })
-            .collect();
-
-        // ---- 書き戻す ----
-        // 編集に入っていなければ、入口のインスタンスはまだ図面にあり、ここで断られる。
-        ctx.restore_entity(self.entrance.0, instance)?;
-        if let Err(e) = self.write_back(ctx, definition, def_origin, contents, bindings) {
-            let _ = self.undo(ctx);
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        ctx.remove_entity(self.entrance.0)?;
-        for (id, entity) in self.removed.drain(..).rev() {
-            ctx.restore_entity(id, entity)?;
-        }
-        if let Some(before) = self.previous.take() {
-            ctx.restore_definition_contents(self.edited()?.0, before)?;
-        }
-        Ok(())
-    }
-
-    fn name(&self) -> &'static str {
-        self.name
     }
 }
