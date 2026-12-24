@@ -239,6 +239,16 @@ fn dragging_from_a_grip_grabs_it_instead_of_selecting_a_rectangle() {
     click(&mut h, target);
     assert!(!gripping(&h));
     assert_pt(line_of(&h, id).b, expected, "次のクリックで確定");
+
+    // 動かして離すまでが 1 フレームに収まっても掴む（重い図面）。すぐ次のフレームのクリックで確定する。
+    let from = screen(&h, expected);
+    let moved = egui::Event::PointerMoved;
+    frame(&mut h, [moved(from), button(from, true)]);
+    frame(&mut h, [moved(to), button(to, false)]);
+    assert!(gripping(&h), "1 フレームで動かして離した");
+    frame(&mut h, [moved(to), button(to, true), button(to, false)]);
+    assert!(!gripping(&h));
+    assert!(line_of(&h, id).b != expected, "確定した");
 }
 
 // ---- ズーム ------------------------------------------------------------------

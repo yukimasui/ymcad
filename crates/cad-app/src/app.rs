@@ -61,8 +61,11 @@ const COMPONENT_PANEL_MIN_WIDTH: f32 = 240.0;
 const PROPERTIES_PANEL_MIN_WIDTH: f32 = 200.0;
 /// クリック選択の拾い半径 [px]。画面上で一定になるようモデル空間へ換算して使う。
 const PICK_RADIUS_PX: f32 = 6.0;
-/// この距離[px]を超えてドラッグしたら、クリックではなく矩形選択とみなす。
-const DRAG_THRESHOLD_PX: f32 = 4.0;
+/// 押した位置から縦か横にこの距離 [px] を超えて動いたら、クリックではなく矩形選択とみなす。
+///
+/// 押している間に手が滑っただけのクリックを、小さな矩形にしないため。egui がドラッグとみなす 6px より
+/// 広くないと、その滑りを救えない。
+const DRAG_THRESHOLD_PX: f32 = 10.0;
 /// 動的入力がオフで効いていない間の、ステータスバーの `HINT` の ON の色の濃さ（Issue #27）。
 const HINT_DORMANT_OPACITY: f32 = 0.45;
 
@@ -142,13 +145,23 @@ impl DrawTimer {
     }
 }
 
-/// 矩形選択のドラッグ中の状態。
+/// 選択の段階で、作図領域を主ボタンで押している間の状態。
 #[derive(Clone, Copy, Debug)]
 struct RectDrag {
     /// ボタンを押した位置（スクリーン座標）。
     from: egui::Pos2,
-    /// 開始時に Shift が押されていたか（選択解除モード）。
+    /// 押したときに Shift が押されていたか（選択解除モード）。
     shift: bool,
+}
+
+impl RectDrag {
+    /// `to` で離したら選択に使う矩形。押した位置からほとんど動いていなければ `None`（クリック）。
+    fn window(self, to: egui::Pos2) -> Option<(egui::Rect, WindowMode)> {
+        let rect = egui::Rect::from_two_pos(self.from, to);
+        let mode = WindowMode::from_drag(f64::from(self.from.x), f64::from(to.x));
+        (rect.width() > DRAG_THRESHOLD_PX || rect.height() > DRAG_THRESHOLD_PX)
+            .then_some((rect, mode))
+    }
 }
 
 /// 起動をまたいで残すもの（設定・最近使ったファイル・自動保存）。
@@ -250,7 +263,7 @@ pub struct CadApp {
     snapped: Option<cad_core::snap::SnapCandidate>,
     /// ホバーで強調する選択プレビュー（Issue #34、ADR-0042）。クリックもここの索引で拾う。
     hover: Hover,
-    /// 矩形選択のドラッグ中の状態。
+    /// 選択の段階で、作図領域を主ボタンで押している間の状態。
     rect_drag: Option<RectDrag>,
     /// このフレームの頭で、何かの一覧（ポップアップ）が開いていたか。
     popup_was_open: bool,
@@ -856,11 +869,13 @@ impl CadApp {
         let started = Instant::now();
 
         // クリックと同じ位置（`cursor_model`）・同じ拾い半径で、クリックしたら拾われるものを決める。
+        // 選択のために押している間は、離したときに拾う所（押した所）のものを強調し続ける。
         // 矩形選択のドラッグ中は強調しない（離したら矩形で選ばれるので、乗せた図形とは関係ない）。
         // メニューが開いている間も強調しない（クリックしてもメニューが閉じるだけで、選ばれない）。
-        let dragging = active_drag.is_some() || self.rect_drag.is_some();
-        let hover_at = if dragging || self.context_menu.is_open() {
+        let hover_at = if active_drag.is_some() || self.context_menu.is_open() {
             None
+        } else if let Some(press) = self.rect_drag {
+            Some(self.viewport.screen_to_model(press.from))
         } else {
             self.cursor_model
         };
@@ -1067,7 +1082,7 @@ impl CadApp {
         let released = response.clicked_by(egui::PointerButton::Primary)
             || response.drag_stopped_by(egui::PointerButton::Primary);
 
-        // 座標は「離した位置」を使う。スナップはその時点のカーソル位置から
+        // 点の指定には「離した位置」を使う。スナップはその時点のカーソル位置から
         // 計算されているので、離した位置なら**マーカーの出ている点と実際に入る点が一致する**。
         // 押した位置を使うと、スナップ表示と入力結果がずれる。
         let released_pos = response.interact_pointer_pos();
@@ -1093,6 +1108,8 @@ impl CadApp {
         // この状態では矩形選択に入らないので、離されたら常に点として拾ってよい。
         // 距離の閾値は設けない（手が動いていても拾えるようにするのが目的）。
         if self.session.wants_point() {
+            // 押している間に（キーで）コマンドが始まった。離しても選択にしない。
+            self.rect_drag = None;
             if released {
                 if let Some(pos) = released_pos {
                     self.place_point(pos, shift, pick_tolerance);
@@ -1101,64 +1118,59 @@ impl CadApp {
             return None;
         }
 
-        // ---- 左ドラッグによる矩形選択 ----
+        // ---- 選択（クリックと、左ドラッグの矩形） ----
         //
-        // 始点は**押した位置**。ドラッグと判定された時点のカーソルはもう先へ進んでいて（速く動かすほど、
-        // 1 フレームが長いほど）、そこから始めると囲んだつもりの図形が外れる（Issue #140）。
-        let press = response
-            .drag_started_by(egui::PointerButton::Primary)
-            .then(|| ui.input(|i| i.pointer.press_origin()))
-            .flatten();
-        if let Some(from) = press {
+        // どちらも**押した位置**で決める。動いた後のカーソルで決めると、押した図形や、囲んだつもりの
+        // 図形が外れる（Issue #140）。egui がドラッグとみなすのは 6px を超えて動いたのを見た後の
+        // フレームで、速く動かすほど、また 1 フレームが長いほど、カーソルは先へ進んでいる。
+        let dragged = response.drag_started_by(egui::PointerButton::Primary);
+        let released_at = primary_released_at(ui);
+        if let Some(drag) = self.rect_drag {
+            let to = released_at.or_else(|| ui.input(|i| i.pointer.interact_pos()));
+            let window = to.and_then(|to| drag.window(to));
+            // egui の `drag_stopped_by` は待たない。左ドラッグの途中で右や中のボタンを押して離すと、
+            // 左を離しても来ない。矩形がカーソルに付いたまま残り、次のクリックも効かなくなる。
+            let ended = released_at.is_some() || !ui.input(|i| i.pointer.primary_down());
+
             // グリップの上で押してドラッグしたら、矩形選択にせずにその場で掴む。
             // 作図領域の外で押したドラッグでも始めない（egui は、すぐ外の数 px で押したものも届けてくる）。
-            if self.grab_grip(from, shift, pick_tolerance) || !response.rect.contains(from) {
-                self.ignore_release = true;
-                return None;
-            }
-            self.rect_drag = Some(RectDrag { from, shift });
-        }
-
-        if let Some(drag) = self.rect_drag {
-            let current = released_pos
-                .or_else(|| response.hover_pos())
-                .unwrap_or(drag.from);
-            let mode = WindowMode::from_drag(f64::from(drag.from.x), f64::from(current.x));
-            let rect = egui::Rect::from_two_pos(drag.from, current);
-
-            // ボタンの状態でも見る。左ドラッグの途中で右や中のボタンを押すと、egui はそれを離した
-            // 時点でドラッグを終わらせ、左を離しても `drag_stopped_by` が来ない。矩形がカーソルに
-            // 付いたまま残り、次のクリックも効かなくなる。
-            let ended = response.drag_stopped_by(egui::PointerButton::Primary)
-                || !ui.input(|i| i.pointer.primary_down());
-            if ended {
+            // 動かして離すまでが 1 フレームに収まると、`dragged` にならない。
+            if (dragged || (ended && window.is_some()))
+                && (self.grab_grip(drag.from, drag.shift, pick_tolerance)
+                    || !response.rect.contains(drag.from))
+            {
                 self.rect_drag = None;
-                if rect.width() > DRAG_THRESHOLD_PX || rect.height() > DRAG_THRESHOLD_PX {
-                    let model_rect = Aabb::new(
-                        self.viewport.screen_to_model(rect.min),
-                        self.viewport.screen_to_model(rect.max),
-                    );
-                    self.session
-                        .handle_rect_select(model_rect, mode, drag.shift, &mut self.doc);
-                } else {
-                    // 動きが小さいならクリック扱い。ここで自分で処理する。
-                    // 後段の clicked_by() に任せると、egui がドラッグと判定していた場合に
-                    // 取りこぼす（DRAG_THRESHOLD_PX 4.0 は egui の 6.0 より小さいので、
-                    // この閾値では egui の判定を肩代わりできない）。
-                    self.place_point(current, drag.shift, pick_tolerance);
-                }
+                self.ignore_release = !ended;
                 return None;
             }
-            return Some((rect, mode));
-        }
+            if !ended {
+                return window;
+            }
 
-        // ---- ドラッグを伴わない素のクリック ----
-        if released {
-            if let Some(pos) = released_pos {
+            self.rect_drag = None;
+            if let Some((rect, mode)) = window {
+                let model_rect = Aabb::new(
+                    self.viewport.screen_to_model(rect.min),
+                    self.viewport.screen_to_model(rect.max),
+                );
+                self.session
+                    .handle_rect_select(model_rect, mode, drag.shift, &mut self.doc);
+            } else {
+                self.place_point(drag.from, drag.shift, pick_tolerance);
+            }
+        } else if released {
+            // 押して離すまでが 1 フレームに収まったクリックなど。
+            if let Some(pos) = released_at.or(released_pos) {
                 self.place_point(pos, shift, pick_tolerance);
             }
         }
 
+        let pressed = response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+        if pressed {
+            let from = ui.input(|i| i.pointer.press_origin());
+            self.rect_drag = from.map(|from| RectDrag { from, shift });
+        }
         None
     }
 
@@ -1403,6 +1415,20 @@ impl CadApp {
 fn mode_label(text: &str) -> egui::Label {
     let amber = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
     egui::Label::new(egui::RichText::new(text).monospace().color(amber)).selectable(false)
+}
+
+/// このフレームで主ボタンを離した位置。離した後も、同じフレームの中でカーソルは動く。
+fn primary_released_at(ui: &egui::Ui) -> Option<egui::Pos2> {
+    let released = |event: &egui::Event| match event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            ..
+        } => Some(*pos),
+        _ => None,
+    };
+    ui.input(|i| i.events.iter().find_map(released))
 }
 
 /// 等幅の文字列の幅 [px]。
