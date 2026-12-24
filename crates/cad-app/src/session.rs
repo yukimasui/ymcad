@@ -571,6 +571,19 @@ impl Session {
         self.cancel();
     }
 
+    /// 図面を入れ替える・終わる操作（新規・開く・終了）の前に、描きかけのうち形になっている分を
+    /// 図面に残す。残すものがあれば `Esc` と同じ（[`Self::interrupt`]）で、無ければ何もしない。
+    ///
+    /// **未保存かを見る前に呼ぶこと。** 残した分も未保存の変更なので、確認が出て、「保存する」で書いた
+    /// ファイルにも入る（Issue #140）。残すものの無いコマンドまで中断すると、確認の窓を閉じて戻っても、
+    /// LINE などの続きが引けなくなる。
+    pub fn keep_drawn(&mut self, doc: &mut Document) {
+        let keeps = |tool: &dyn Tool| tool.keep_on_cancel(&self.ctx(doc)).is_some();
+        if self.tool.as_deref().is_some_and(keeps) {
+            self.interrupt(doc);
+        }
+    }
+
     /// 実行中コマンドを中断し、選択を解除する。
     ///
     /// **グリップを掴んでいる間は、グリップだけを取り消して選択は残す**（Issue #30 ユーザー判断 3）。

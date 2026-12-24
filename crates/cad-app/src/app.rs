@@ -1644,15 +1644,19 @@ impl CadApp {
     /// 日本語の変換中は、図面を開く操作と新規を断る。図面が入れ替わると入力欄だけが空になり、
     /// 「変換中」が残って Enter も Esc も効かなくなる（ADR-0002）。
     fn request_file(&mut self, request: PendingAction) {
-        let replaces = match &request {
-            PendingAction::Run(action) => matches!(action, FileAction::New | FileAction::Open),
+        let leaves = match &request {
+            PendingAction::Run(action) => action.discards_document(),
             PendingAction::OpenPath(_) => true,
         };
-        if replaces && self.session.cmdline.is_composing() {
+        let quits = matches!(request, PendingAction::Run(FileAction::Quit));
+        if leaves && !quits && self.session.cmdline.is_composing() {
             self.session
                 .cmdline
                 .error("変換中です。確定するか Esc で取り消してから開いてください");
             return;
+        }
+        if leaves {
+            self.session.keep_drawn(&mut self.doc);
         }
         let outcome = match request {
             PendingAction::Run(action) => {
@@ -1767,7 +1771,10 @@ impl CadApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // 理由はモーダルの中に出す（裏のコマンドラインは目に入りにくい。Issue #102）。
             self.files.refuse_close();
-        } else if self.doc.is_dirty() {
+            return true;
+        }
+        self.session.keep_drawn(&mut self.doc);
+        if self.doc.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let editing = self.session.editing();
             let outcome = self.files.request(FileAction::Quit, &mut self.doc, editing);
