@@ -219,6 +219,8 @@ pub struct FileOps {
     recovery: Option<Recovery>,
     /// その窓で開いた図面の、引き継ぐもの（[`Self::take_reopened`]）。
     reopened: Option<autosave::Inherited>,
+    /// 自動保存の置き場所（[`Self::protect`]）。
+    autosaves: Option<autosave::Place>,
 }
 
 impl Default for FileOps {
@@ -250,6 +252,7 @@ impl FileOps {
             notes: Vec::new(),
             recovery: None,
             reopened: None,
+            autosaves: None,
         }
     }
 
@@ -287,6 +290,14 @@ impl FileOps {
     /// 保存せずに終わった図面を開き直す窓を出す（起動したとき）。
     pub fn offer(&mut self, recovery: Recovery) {
         self.recovery = Some(recovery);
+    }
+
+    /// `place` の自動保存を、図面の保存先にさせない。
+    ///
+    /// 利用者は自動保存のファイルを直接開ける。そこへ上書き保存すると、保存したつもりの図面を
+    /// ymcad が後で消してしまう。
+    pub fn protect(&mut self, place: Option<&autosave::Place>) {
+        self.autosaves = place.cloned();
     }
 
     /// 自動保存から図面を開いた直後なら、引き継ぐものを取り出す。
@@ -341,6 +352,13 @@ impl FileOps {
 
     /// 保存して、保存できたら使ったファイルに数える。
     fn save(&mut self, doc: &mut Document, path: &Path) -> FileOutcome {
+        if self.autosaves.as_ref().is_some_and(|a| a.owns(path)) {
+            return FileOutcome::Failed(format!(
+                "自動保存のファイルには保存できません（ymcad が後で消すため）: {}\n  \
+                 別の名前で保存してください（Ctrl+Shift+S）",
+                path.display()
+            ));
+        }
         let outcome = Self::save_to(doc, path);
         if matches!(outcome, FileOutcome::Ok(_)) {
             self.used.extend(doc.path().map(Path::to_path_buf));

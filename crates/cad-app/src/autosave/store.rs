@@ -203,6 +203,17 @@ impl Place {
         self.dir.join(format!("{id}.{extension}"))
     }
 
+    /// `path` が自動保存のファイルか。後で消すものなので、図面の保存先にしてはいけない。
+    #[must_use]
+    pub fn owns(&self, path: &Path) -> bool {
+        // リンクを通って来ても見分ける。
+        let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        path.file_name()
+            .and_then(|name| Id::from_file_name(name, native::EXTENSION))
+            .is_some()
+            && path.parent().is_some_and(|p| real(p) == real(&self.dir))
+    }
+
     /// この番号の自動保存がもうあるか。
     #[must_use]
     pub fn contains(&self, id: Id) -> bool {
@@ -406,6 +417,27 @@ mod tests {
             [".11-1-1.ymc.tmp-11-0", "11-1-1.info", "11-1-1.ymc"],
             "ほかの起動のものは残る"
         );
+    }
+
+    /// 利用者が保存先にしてはいけないのは、置き場所にある自動保存だけ。
+    #[test]
+    fn it_knows_which_files_it_may_delete() {
+        let dir = TempDir::new("autosave_owns");
+        let place = Place::new(dir.join("autosave"), FakeProc::new().start(1, 1));
+        place
+            .write(place.launch().id(1), &info(None), &drawing(1))
+            .expect("書ける");
+        std::os::unix::fs::symlink(dir.join("autosave"), dir.join("link")).expect("作れる");
+        for (path, owned) in [
+            ("autosave/1-1-1.ymc", true),
+            ("autosave/100-5-1.ymc", true), // もう消えたもの
+            ("link/1-1-1.ymc", true),
+            ("autosave/図面.ymc", false),
+            ("autosave/x/1-1-1.ymc", false),
+            ("1-1-1.ymc", false),
+        ] {
+            assert_eq!(place.owns(&dir.join(path)), owned, "{path}");
+        }
     }
 
     #[test]

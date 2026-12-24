@@ -322,6 +322,7 @@ impl CadApp {
         self.settings_store = settings_store;
         self.recent = recent;
         self.autosave = autosave;
+        self.files.protect(self.autosave.place());
         self.apply_settings(&settings);
         if let Some(recovery) = recovery {
             self.files.offer(recovery);

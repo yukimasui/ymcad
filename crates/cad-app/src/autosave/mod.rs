@@ -37,9 +37,9 @@ use cad_core::Document;
 pub use launch::FakeProc;
 pub use launch::{Id, Launch};
 pub use recovery::{Choice, Recovery};
+pub use store::Place;
 
 use snapshot::Snapshot;
-use store::Place;
 use worker::{Job, Worker};
 
 use crate::editing::EditSession;
@@ -226,11 +226,10 @@ impl Autosave {
         self.interval
     }
 
-    /// 置き場所があるか（テスト用）。
-    #[cfg(test)]
+    /// 置き場所。使わないとき（`HOME` が無いなど）は `None`。
     #[must_use]
-    pub fn has_place(&self) -> bool {
-        self.place.is_some()
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
     }
 
     /// まだ書いていない変更を、落ち着くのを待たずに書く（ウィンドウから離れた・隠れた）。

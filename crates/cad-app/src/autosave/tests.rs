@@ -464,7 +464,7 @@ fn without_an_identity_it_is_not_used() {
     let desk = Desk::new();
     let error = Err(io::Error::from(io::ErrorKind::PermissionDenied));
     let (autosave, recovery, note) = Autosave::open(Some(desk.dir.join("autosave")), error);
-    assert!(!autosave.has_place());
+    assert!(autosave.place().is_none());
     assert!(recovery.is_none());
     assert!(note.is_some_and(|n| n.contains("自動保存は使えません")));
 }

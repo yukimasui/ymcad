@@ -522,7 +522,7 @@ fn a_changed_or_missing_source_is_pointed_out() {
 #[test]
 fn one_from_another_machine_is_copied_not_taken() {
     let pc = Pc::new();
-    let other = FakeProc::on("other");
+    let other = FakeProc::new();
     let mut there = pc.start_on(&other, 100, None);
     draw_a_line(&mut there);
     wait(&mut there);
@@ -539,6 +539,28 @@ fn one_from_another_machine_is_copied_not_taken() {
     push(&mut h, "保存しない", 0);
     h.state_mut().on_exit();
     assert_eq!(pc.drawings(), ["100-7-1"], "自分の写しだけを消す");
+}
+
+/// 自動保存のファイルを直接開いても、そこへは保存させない（後で ymcad が消すファイル）。
+#[test]
+fn an_autosaved_file_is_not_a_place_to_save() {
+    let pc = Pc::new();
+    pc.crash(100, None);
+    let mut h = pc.start(200, None);
+    press(&mut h, egui::Key::Escape);
+    let file = pc.dir.join("autosave/100-7-1.ymc");
+    h.state_mut().open_path(&file);
+    settle(&mut h);
+    assert_eq!(lines(&h).len(), 1, "開ける");
+    draw_line(&mut h, 60.0);
+    ctrl(&mut h, egui::Key::S);
+    let error = lines_of(&h, LineKind::Error).join("\n");
+    assert!(error.contains("別の名前で保存してください"), "{error}");
+    assert!(h.state().doc.is_dirty(), "保存したことにしない");
+    wait(&mut h);
+    assert_eq!(pc.drawings(), ["100-7-1", "200-7-1"]);
+    assert_eq!(pc.drawing("100-7-1").entities().len(), 1, "書き換えない");
+    assert_eq!(pc.drawing("200-7-1").entities().len(), 2, "描いた分も残る");
 }
 
 /// 壊れていても勝手に消さない。理由を見て、捨てるかを選べる。

@@ -64,20 +64,29 @@ impl Launch {
     ///
     /// `/proc` から自分の開始時刻を読めないとき。
     pub fn current() -> io::Result<Self> {
-        Self::read(Path::new("/proc"), std::process::id())
+        let machine_id = Path::new("/etc/machine-id");
+        Self::read(Path::new("/proc"), machine_id, std::process::id())
     }
 
     /// `proc` にいるプロセス `pid`。
-    fn read(proc: &Path, pid: u32) -> io::Result<Self> {
+    fn read(proc: &Path, machine_id: &Path, pid: u32) -> io::Result<Self> {
         let started =
             start_time(proc, pid)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        let host = std::fs::read_to_string(proc.join("sys/kernel/hostname")).unwrap_or_default();
+        let line = |path: &Path| {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            text.trim().to_owned()
+        };
         let namespace = std::fs::read_link(proc.join(format!("{pid}/ns/pid"))).unwrap_or_default();
         Ok(Self {
             proc: proc.to_path_buf(),
             pid,
             started,
-            machine: format!("{} {}", host.trim(), namespace.display()),
+            machine: format!(
+                "{} {} {}",
+                line(&proc.join("sys/kernel/hostname")),
+                line(machine_id),
+                namespace.display()
+            ),
         })
     }
 
@@ -91,10 +100,11 @@ impl Launch {
         }
     }
 
-    /// プロセス番号が通じる範囲（パソコンの名前と、PID 名前空間）。
+    /// プロセス番号が通じる範囲（パソコンの名前・`/etc/machine-id`・PID 名前空間）。
     ///
     /// ホームを共有する別のパソコンや、コンテナの中の ymcad は、`/proc` を見ても
-    /// 動いているか分からない。書いた場所が違えば「終わった」と決めつけないために使う。
+    /// 動いているか分からない。1 つでも違えば「終わった」と決めつけない（名前の同じパソコンも、
+    /// 複製して `machine-id` が同じパソコンもある）。
     #[must_use]
     pub fn machine(&self) -> &str {
         &self.machine
@@ -139,15 +149,12 @@ pub struct FakeProc(crate::test_util::TempDir);
 
 #[cfg(test)]
 impl FakeProc {
+    /// 1 台のパソコン。名前はどれも同じで、`machine-id` が違う。
     pub fn new() -> Self {
-        Self::on("pc")
-    }
-
-    /// `host` という名前のパソコンの `/proc`。
-    pub fn on(host: &str) -> Self {
         let dir = crate::test_util::TempDir::new("proc");
         std::fs::create_dir_all(dir.join("sys/kernel")).expect("作れる");
-        std::fs::write(dir.join("sys/kernel/hostname"), format!("{host}\n")).expect("書ける");
+        std::fs::write(dir.join("sys/kernel/hostname"), "pc\n").expect("書ける");
+        std::fs::write(dir.join("machine-id"), dir.path().display().to_string()).expect("書ける");
         Self(dir)
     }
 
@@ -157,7 +164,7 @@ impl FakeProc {
             pid,
             &format!("{pid} (ymcad) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {started} 0 0\n"),
         );
-        Launch::read(self.0.path(), pid).expect("読める")
+        Launch::read(self.0.path(), &self.0.join("machine-id"), pid).expect("読める")
     }
 
     /// プロセス `pid` を終わらせる。
@@ -234,6 +241,18 @@ mod tests {
         assert!(me.is_running(id));
     }
 
+    /// 名前と `machine-id` のどちらかが違えば、別のパソコン。
+    #[test]
+    fn machines_are_told_apart() {
+        let proc = FakeProc::new();
+        let machine = || proc.start(1, 1).machine().to_owned();
+        let here = machine();
+        assert_eq!(machine(), here);
+        assert_ne!(FakeProc::new().start(1, 1).machine(), here, "名前は同じ");
+        std::fs::write(proc.0.join("sys/kernel/hostname"), "other\n").expect("書ける");
+        assert_ne!(machine(), here, "machine-id は同じ");
+    }
+
     /// 本物の `/proc` で、自分と子プロセスを見分けられる。
     #[test]
     fn real_processes() {
@@ -244,7 +263,8 @@ mod tests {
             .arg("60")
             .spawn()
             .expect("起動できる");
-        let other = Launch::read(Path::new("/proc"), child.id()).expect("読める");
+        let machine_id = Path::new("/etc/machine-id");
+        let other = Launch::read(Path::new("/proc"), machine_id, child.id()).expect("読める");
         assert!(me.is_running(other.id(1)));
         assert_eq!(me.machine(), other.machine());
         child.kill().expect("止められる");

@@ -93,7 +93,7 @@ impl Row {
                 .push("元のファイルがどれだったか分かりません（開くと、名前の無い図面になります）");
         } else if !ended {
             warnings.push(
-                "別の名前のパソコンで自動保存されたものです。そちらで開いたままかもしれません",
+                "別のパソコンで自動保存されたもののようです。そちらで開いたままかもしれません",
             );
         }
         let (source, base, component) = info.map_or((None, None, None), |i| {

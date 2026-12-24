@@ -366,7 +366,7 @@ fn a_test_app_has_no_places_for_user_files() {
     let h = app();
     assert!(!h.state().settings_store.has_place());
     assert!(!h.state().recent.has_place());
-    assert!(!h.state().autosave.has_place());
+    assert!(h.state().autosave.place().is_none());
 }
 
 /// 画面で変えた設定は 1 秒ほどで書かれ、次の起動で同じ状態になる。
