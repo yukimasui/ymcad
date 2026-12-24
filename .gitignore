@@ -27,3 +27,6 @@ Cargo.lock.bak
 
 # packaging/linux/build-tarball.sh の出力
 /dist/
+
+# Python の検査・パッケージ用スクリプトのキャッシュ
+__pycache__/

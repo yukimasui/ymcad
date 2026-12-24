@@ -34,7 +34,7 @@ while (($#)); do
 done
 
 [[ $(uname -m) == x86_64 ]] || die "x86_64 だけに対応しています"
-for tool in dpkg-deb objdump tar; do
+for tool in cargo dpkg-deb objdump python3 tar; do
     command -v "$tool" >/dev/null || die "$tool がありません"
 done
 
@@ -46,6 +46,8 @@ if [[ -z $bin_dir ]]; then
     bin_dir=${CARGO_TARGET_DIR:-$repo/target}/release
 fi
 [[ -x $bin_dir/ymcad && -x $bin_dir/ymcad-mcp ]] || die "$bin_dir に ymcad と ymcad-mcp がありません"
+# dpkg では 0.2.0-beta.1 が 0.2.0 より新しいので、先行版の区切りは ~ にする。
+deb_version=${version/-/\~}
 
 umask 022
 work=$(mktemp -d)
@@ -63,6 +65,8 @@ fi
 install -m 644 -- "$here/ymcad.desktop" "$here/ymcad-mime.xml" "$here/ymcad.metainfo.xml" \
     "$repo/LICENSE" "$repo/README.md" "$top/"
 install -m 644 -- "$here/icons/ymcad.svg" "$top/icons/"
+# 配るバイナリに入っている依存クレートとフォントの、著作権表示とライセンス文。
+python3 -I "$here/third-party-licenses.py" --output "$top/THIRD-PARTY-LICENSES.txt"
 for s in "${sizes[@]}"; do
     install -m 644 -- "$here/icons/png/ymcad-$s.png" "$top/icons/png/"
 done
@@ -80,7 +84,13 @@ for s in "${sizes[@]}"; do
     install -D -m 644 -- "$top/icons/png/ymcad-$s.png" \
         "$deb/usr/share/icons/hicolor/${s}x${s}/apps/ymcad.png"
 done
-install -D -m 644 -- "$repo/LICENSE" "$deb/usr/share/doc/ymcad/copyright"
+install -D -m 644 -- "$top/THIRD-PARTY-LICENSES.txt" \
+    "$deb/usr/share/doc/ymcad/THIRD-PARTY-LICENSES.txt"
+{
+    cat -- "$repo/LICENSE"
+    printf '\n%s\n%s\n' "The licenses of the bundled third-party components are listed in" \
+        "/usr/share/doc/ymcad/THIRD-PARTY-LICENSES.txt"
+} >"$deb/usr/share/doc/ymcad/copyright"
 
 # 必要な glibc は、作った実行ファイルが実際に使う版から決める。
 glibc=$(objdump -T "$top/ymcad" "$top/ymcad-mcp" | grep -o 'GLIBC_[0-9][0-9.]*' |
@@ -94,14 +104,15 @@ installed_kb=$(du -sk "$deb" | cut -f1)
 mkdir -p -- "$deb/DEBIAN"
 cat >"$deb/DEBIAN/control" <<CONTROL
 Package: ymcad
-Version: $version
+Version: $deb_version
 Section: graphics
 Priority: optional
 Architecture: amd64
 Maintainer: ymcad developers <ymcad@localhost>
 Installed-Size: $installed_kb
 Depends: libc6 (>= $glibc), libgcc-s1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6,
- libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libvulkan1 | libegl1
+ libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libdbus-1-3,
+ libegl1 | libvulkan1
 Recommends: fonts-noto-cjk, xdg-desktop-portal, libegl1, mesa-vulkan-drivers, shared-mime-info
 Suggests: zenity
 Homepage: https://github.com/yukimasui/ymcad
@@ -109,7 +120,7 @@ Description: lightweight 2D CAD
  Draw and edit 2D drawings with short commands, coordinate input and object
  snaps. Includes ymcad-mcp, an MCP server for reading and writing drawings.
 CONTROL
-dpkg-deb --root-owner-group --build "$deb" "$out/ymcad_${version}_amd64.deb" >/dev/null
+dpkg-deb --root-owner-group --build "$deb" "$out/ymcad_${deb_version}_amd64.deb" >/dev/null
 
 echo "$out/$name.tar.gz"
-echo "$out/ymcad_${version}_amd64.deb"
+echo "$out/ymcad_${deb_version}_amd64.deb"
