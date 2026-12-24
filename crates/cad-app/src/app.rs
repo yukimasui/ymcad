@@ -1056,8 +1056,8 @@ impl CadApp {
     /// なお egui 側の閾値（`ctx.options_mut`）を緩める案は採らない。
     /// ダブルクリック判定にも影響し、時間の条件は別途上げる必要があるため。
     ///
-    /// この判定は `egui::Response` の状態に依存するため単体テストで再現できない。
-    /// 変更したら手動で確認すること。
+    /// 押してから離すまでの動きは `behavior_tests/window_select.rs` で確かめている。実際のマウスの届き方
+    /// （1 フレームに重なる量など）までは再現しないので、変更したら手でも確認すること。
     fn handle_pointer(
         &mut self,
         response: &egui::Response,
