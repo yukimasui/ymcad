@@ -67,4 +67,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb --verify-tag --generate-notes
+        run: |
+          # 版に - が入るもの（v0.2.0-beta.1）は先行版として出し、最新版の扱いにしない。
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb --verify-tag --generate-notes "${flags[@]}"
