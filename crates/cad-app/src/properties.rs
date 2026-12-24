@@ -165,6 +165,29 @@ pub fn fmt_deg(deg: f64) -> String {
     format!("{}°", fmt_num(deg))
 }
 
+/// 円弧の区間の数と半径。`4（半径 10）`、半径がそろっていなければ `3（半径 5〜20）`。
+/// 円弧が無ければ `None`。
+///
+/// そろっているかは画面に出る文字で比べる（計算の丸めでずれただけの半径を分けない）。
+fn arcs_text(radii: impl Iterator<Item = f64>) -> Option<String> {
+    let none = (0_usize, f64::INFINITY, 0.0_f64);
+    let (count, min, max) = radii.fold(none, |(n, lo, hi), r| (n + 1, lo.min(r), hi.max(r)));
+    let (lo, hi) = (fmt_radius(min), fmt_radius(max));
+    let radius = if lo == hi { lo } else { format!("{lo}〜{hi}") };
+    (count > 0).then(|| format!("{count}（半径 {radius}）"))
+}
+
+/// 円弧の区間の半径。平らな円弧ほど桁が際限なく増えるので、長くなるものは `1.0e14` のように書く。
+fn fmt_radius(r: f64) -> String {
+    /// これ以上の半径の円弧は、図面の中ではまっすぐに見える。
+    const NEARLY_STRAIGHT: f64 = 1e8;
+    if r < NEARLY_STRAIGHT {
+        fmt_short(r)
+    } else {
+        format!("{r:.1e}")
+    }
+}
+
 fn yes_no(b: bool) -> String {
     if b { "はい" } else { "いいえ" }.to_owned()
 }
@@ -210,12 +233,12 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             // 頂点数は表示だけ（ADR-0040。束縛が頂点を添字で指すため、数は変えない）。
             let mut v = vec![Item::new("頂点数", p.vertex_count().to_string())];
             // 直線だけのポリラインには出さない（ほとんどの図形で 0 の行が増えるだけになる）。
-            let arcs = p
-                .segments()
-                .filter(|s| matches!(s, Segment::Arc(_)))
-                .count();
-            if arcs > 0 {
-                v.push(Item::new("円弧の区間", arcs.to_string()));
+            let radii = p.segments().filter_map(|s| match s {
+                Segment::Arc(a) => Some(a.radius()),
+                Segment::Line(_) => None,
+            });
+            if let Some(arcs) = arcs_text(radii) {
+                v.push(Item::new("円弧の区間", arcs));
             }
             // 閉じた形になるときだけ変えられる（PLINE の「閉じる」と同じ約束）。
             v.push(if p.can_close() {
@@ -395,6 +418,7 @@ mod tests {
         AddEntities, AddLayer, DefineComponent, InsertInstance, MoveEntitiesToLayer,
     };
     use cad_core::component::Placement;
+    use cad_core::geom::tolerance::EPS_LEN;
     use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Xline};
     use cad_core::{AciColor, Entity};
 
@@ -575,7 +599,7 @@ mod tests {
             values(&got),
             vec![
                 ("頂点数", "2"),
-                ("円弧の区間", "2"),
+                ("円弧の区間", "2（半径 5）"),
                 ("閉じ", "はい"),
                 ("長さ", "31.4159"),
                 ("面積", "78.5398")
@@ -588,7 +612,7 @@ mod tests {
             values(&got),
             vec![
                 ("頂点数", "2"),
-                ("円弧の区間", "1"),
+                ("円弧の区間", "1（半径 5）"),
                 ("閉じ", "いいえ"),
                 ("長さ", "15.7080")
             ]
@@ -599,6 +623,43 @@ mod tests {
         let got = items(&Geometry::Polyline(two), &defs);
         assert_eq!(got[1].label, "閉じ");
         assert!(got[1].editor.is_none());
+    }
+
+    /// 円弧の区間の半径。そろっていれば 1 つ、違えばいちばん小さいものと大きいもの。ほとんど平らな
+    /// 円弧の途方もない半径でも、行が長くならない。
+    #[test]
+    fn polyline_shows_the_radius_of_its_arcs() {
+        let shown = |p: Polyline| {
+            let items = items(&Geometry::Polyline(p), &DefinitionTable::new());
+            let arcs = items.into_iter().find(|i| i.label == "円弧の区間");
+            arcs.map(|i| i.value)
+        };
+        let (a, b) = (Point2::new(0.3, 0.7), Point2::new(900.1, 400.9));
+        for (radius, text) in [(10.0, "10"), (2.5, "2.5"), (0.1 + 0.2, "0.3")] {
+            let rounded = Polyline::rounded_rectangle(a, b, radius).expect("丸められる");
+            assert_eq!(shown(rounded), Some(format!("4（半径 {text}）")));
+        }
+        assert_eq!(
+            shown(Polyline::rectangle(a, b)),
+            None,
+            "直線だけなら出さない"
+        );
+
+        // 幅 `chord` の弦の上の、弧の高さ `height` の円弧をつなぐ。
+        let arcs = |parts: &[(f64, f64)]| {
+            let mut x = 0.0;
+            let mut vertices = Vec::new();
+            for &(chord, height) in parts {
+                vertices.push(PolyVertex::new(Point2::new(x, 0.0), 2.0 * height / chord));
+                x += chord;
+            }
+            vertices.push(PolyVertex::from(Point2::new(x, 0.0)));
+            Polyline::with_bulges(vertices, false)
+        };
+        let mixed = arcs(&[(40.0, 20.0), (10.0, 5.0), (20.0, -10.0)]);
+        assert_eq!(shown(mixed).as_deref(), Some("3（半径 5〜20）"));
+        let flat = arcs(&[(1000.0, 2.5 * EPS_LEN), (10.0, 5.0)]);
+        assert_eq!(shown(flat).as_deref(), Some("2（半径 5〜5.0e13）"));
     }
 
     #[test]

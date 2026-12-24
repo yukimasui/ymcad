@@ -186,7 +186,7 @@ fn trim_cuts_at_the_arc_and_not_at_the_chord() {
     );
 }
 
-/// 選んだポリラインのプロパティに、円弧の区間の数と、弧に沿った長さが出る。
+/// 選んだポリラインのプロパティに、円弧の区間の数と半径、弧に沿った長さが出る。
 #[test]
 fn the_panel_shows_the_length_along_the_arc() {
     let (mut h, _) = app_with(vec![Geometry::Polyline(hook())]);
@@ -194,6 +194,7 @@ fn the_panel_shows_the_length_along_the_arc() {
     settle(&mut h);
     click_at(&mut h, p(115.0, 164.3));
     assert!(h.query_by_label("円弧の区間").is_some());
+    assert!(h.query_by_label("1（半径 50）").is_some(), "数と半径");
     // 半円 50π + 直線 60。
     let length = 50.0 * std::f64::consts::PI + 60.0;
     assert!(

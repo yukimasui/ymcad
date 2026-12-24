@@ -384,3 +384,44 @@ fn ui_snapshot_polyline_arcs_help() {
         press(&mut h, egui::Key::Escape);
     }
 }
+
+/// プロパティの「円弧の区間」に出る半径（Issue #140）。角が全部同じ角丸の矩形・半径の違う 3 つ・
+/// ほとんどまっすぐな円弧の混ざったもの。値が長くても、パネルが広がったり横にはみ出したりしない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_polyline_arcs_radius() {
+    let mixed = [
+        (40.0, 60.0, 1.0),
+        (50.0, 60.0, 0.0),
+        (70.0, 60.0, 0.7),
+        (95.0, 60.0, 0.0),
+        (120.0, 60.0, 1.0),
+        (180.0, 60.0, 0.0),
+    ];
+    let nearly_flat = [
+        (40.0, 120.0, 1.0),
+        (50.0, 120.0, 0.0),
+        (60.0, 120.0, 0.000_000_001),
+        (180.0, 120.0, 0.0),
+    ];
+    for (size, width) in [((1280.0, 800.0), "1280"), ((800.0, 600.0), "800")] {
+        let mut h = harness();
+        h.set_size(size.into());
+        h.run_steps(STEPS);
+        let shapes = vec![
+            rounded(),
+            polyline(&mixed, false),
+            polyline(&nearly_flat, false),
+        ];
+        let ids = add(&mut h, shapes);
+        type_text(&mut h, "PROPERTIES");
+        press(&mut h, egui::Key::Enter);
+        for (id, name) in ids.into_iter().zip(["same", "range", "flat"]) {
+            let (_, session) = h.state_mut().parts_mut();
+            session.selection.clear();
+            session.selection.insert(id);
+            hover(&mut h, egui::pos2(250.0, 200.0));
+            shot(&mut h, &format!("polyline_arcs_w_radius_{width}_{name}"));
+        }
+    }
+}
