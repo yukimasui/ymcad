@@ -1142,6 +1142,14 @@ impl CadApp {
         *coord_width = COORD_MIN_WIDTH;
     }
 
+    /// パスを指定して開く（起動時の引数・ドロップ・最近使ったファイル）。
+    ///
+    /// ダイアログの「開く」と同じ経路を通る。未保存の変更があれば確認を挟む。
+    pub fn open_path(&mut self, path: &std::path::Path) {
+        let outcome = self.files.request_open_path(path, &mut self.doc);
+        self.report_file_outcome(outcome);
+    }
+
     /// ファイル操作の結果をコマンドラインへ出す。
     fn report_file_outcome(&mut self, outcome: FileOutcome) {
         match outcome {

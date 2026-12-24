@@ -20,6 +20,7 @@ mod grips;
 mod hint;
 mod hint_actions;
 mod hover;
+mod open_file;
 mod properties;
 mod rename;
 mod replaced_caches;

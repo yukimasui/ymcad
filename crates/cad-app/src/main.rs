@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod cli;
 mod cmdline;
 mod command_label;
 mod component_panel;
@@ -37,6 +38,21 @@ mod ui_snapshot;
 mod viewport;
 
 fn main() -> eframe::Result<()> {
+    let file = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(cli::Command::Run { file }) => file,
+        Ok(cli::Command::Help) => {
+            println!("{}", cli::USAGE);
+            return Ok(());
+        }
+        Ok(cli::Command::Version) => {
+            println!("{}", cli::VERSION);
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("ymcad: {e}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
     // rfd がファイルダイアログを出せなかったことを拾うため（ADR-0047）。
     file_dialog::install_logger();
     let options = eframe::NativeOptions {
@@ -55,7 +71,11 @@ fn main() -> eframe::Result<()> {
             // 読み込めなくても起動は続行し、ステータスバーで警告する。
             let font = jp_font::install(&cc.egui_ctx)
                 .map(|f| format!("{} (face {})", f.path.display(), f.index));
-            Ok(Box::new(app::CadApp::new(font)))
+            let mut app = app::CadApp::new(font);
+            if let Some(file) = file {
+                app.open_path(&file);
+            }
+            Ok(Box::new(app))
         }),
     )
 }
