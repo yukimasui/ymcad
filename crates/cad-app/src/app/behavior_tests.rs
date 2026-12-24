@@ -15,7 +15,9 @@ use egui_kittest::Harness;
 use super::CadApp;
 use crate::cmdline::LineKind;
 
+mod basic_keys;
 mod component_names;
+mod context_menu;
 mod file_dialog;
 mod grips;
 mod hint;
@@ -28,6 +30,7 @@ mod rename;
 mod replaced_caches;
 mod select_all;
 mod shift_ortho;
+mod step_back;
 mod suggestions;
 mod trim_preview;
 
