@@ -14,6 +14,7 @@ use eframe::App as _;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 
+use super::component_edit::SAVES;
 use super::file_dialog::{ctrl, draw_a_line, lines_of, request_close, write_drawing};
 use super::redo_ids::{enter_edit, errors, run, select_at, with_bound_component};
 use super::{app, click, frame, key_with, lines, press, settle, type_text, CadApp, P1, P2};
@@ -957,6 +958,51 @@ fn editing_on_after_a_save_is_autosaved_again() {
         "元のファイルは変わっていない: {info}"
     );
     assert_eq!(fingerprint(&source), saved);
+}
+
+/// 終えられない編集は、保存しても未保存のまま（ADR-0067 の決定 10）。それまでの自動保存は消えるが、
+/// 何も触らなくてもまた書かれ、元のファイルとして、いま保存した場所を指す。
+#[test]
+fn an_edit_that_cannot_be_finished_is_autosaved_again_after_a_save() {
+    // 決まっている保存先へ書いたときと、別の名前にしたとき。
+    for ((what, save_from), name) in SAVES.iter().zip(["間取り.ymc", "別の名前.ymc"]) {
+        let pc = Pc::new();
+        let mut h = pc.start(100, None);
+        let (_, on_window) = with_bound_component(&mut h);
+        save_as(&mut h, &pc.dir.join("間取り.ymc"));
+        enter_edit(&mut h, on_window);
+        select_at(&mut h, on_window);
+        run(&mut h, "ERASE");
+        wait(&mut h);
+        assert_eq!(pc.drawings().len(), 1, "前提: {what}");
+
+        let source = pc.dir.join(name);
+        save_from(&mut h, &source);
+        finish_writing(&mut h);
+        assert!(h.state().doc.is_dirty(), "前提: {what}");
+        assert!(pc.drawings().is_empty(), "{what}");
+        let saved = fingerprint(&source);
+
+        let next = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(
+            next < Duration::from_secs(6),
+            "{what}: 自分で起きる: {next:?}"
+        );
+        wait(&mut h);
+        assert_eq!(pc.drawings().len(), 1, "{what}");
+        pc.kill(100, h);
+
+        let mut h = pc.start(200, None);
+        push(&mut h, "開く", 0);
+        assert_eq!(h.state().doc.path(), Some(source.as_path()), "{what}");
+        assert!(h.state().doc.is_dirty(), "{what}");
+        let info = lines_of(&h, LineKind::Info).join("\n");
+        assert!(
+            !info.contains("元のファイル"),
+            "変わっていない（{what}）: {info}"
+        );
+        assert_eq!(fingerprint(&source), saved, "{what}");
+    }
 }
 
 /// 直して開いた自動保存は、ファイルを開いたときと同じように、何を直したかを履歴に出す。

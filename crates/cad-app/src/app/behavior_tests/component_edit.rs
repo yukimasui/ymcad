@@ -363,8 +363,8 @@ fn described(doc: &Document) -> Vec<String> {
 }
 
 /// 保存の入り口。保存先は決めてあり、未保存の変更がある。
-type Save = (&'static str, fn(&mut Harness<'static, CadApp>, &Path));
-const SAVES: [Save; 3] = [
+pub(super) type Save = (&'static str, fn(&mut Harness<'static, CadApp>, &Path));
+pub(super) const SAVES: [Save; 3] = [
     ("Ctrl+S", |h, _| ctrl(h, egui::Key::S)),
     ("名前を付けて保存", |h, path| {
         let fake = FakeDialogs::default();
