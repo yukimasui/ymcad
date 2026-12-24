@@ -35,6 +35,10 @@ pub struct Settings {
     pub maximized: bool,
     /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径。
     pub tools: ToolSettings,
+    /// 自動保存（Issue #124）をするか。画面からは切り替えられない。
+    pub autosave: bool,
+    /// 変更が続いている間、自動保存する間隔 [秒]。
+    pub autosave_interval: f64,
 }
 
 impl Default for Settings {
@@ -52,6 +56,8 @@ impl Default for Settings {
             window_height: 800.0,
             maximized: false,
             tools: ToolSettings::default(),
+            autosave: true,
+            autosave_interval: 60.0,
         }
     }
 }
@@ -96,6 +102,13 @@ const ITEMS: &[Item] = &[
     switch!("layer_panel", layer_panel),
     switch!("properties_panel", properties_panel),
     switch!("component_panel", component_panel),
+    switch!("autosave", autosave),
+    item!(
+        "autosave_interval",
+        autosave_interval,
+        parse_interval,
+        |v: f64| v.to_string()
+    ),
     item!(
         "window_width",
         window_width,
@@ -161,6 +174,13 @@ fn parse_length_or_zero(text: &str) -> Option<f64> {
     text.parse()
         .ok()
         .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+}
+
+/// 自動保存の間隔。短すぎると書き続け、長すぎると失う作業が増える。
+fn parse_interval(text: &str) -> Option<f64> {
+    text.parse()
+        .ok()
+        .filter(|v: &f64| (5.0..=3600.0).contains(v))
 }
 
 /// `名前 = 値` の行を分ける。注釈・空行は `None`。
@@ -353,6 +373,8 @@ mod tests {
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
             },
+            autosave: false,
+            autosave_interval: 90.5,
         }
     }
 
@@ -378,6 +400,17 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    /// 自動保存の間隔は、書き続ける値も、いつまでも書かない値も受けない。
+    #[test]
+    fn autosave_interval_stays_in_range() {
+        for (text, used) in [("5", 5.0), ("3600", 3600.0), ("90.5", 90.5)] {
+            assert_eq!(parse_interval(text), Some(used));
+        }
+        for text in ["4.9", "3601", "0", "-60", "NaN", "inf", "1 分", ""] {
+            assert_eq!(parse_interval(text), None, "{text}");
+        }
     }
 
     /// 知らない項目と注釈は残し、知っている項目だけ置き換える。

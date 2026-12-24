@@ -297,6 +297,7 @@ fn recent_files_are_listed_and_open_in_two_clicks() {
         .use_storage(crate::app::Storage::open(crate::storage::Places {
             recent: Some(store.clone()),
             settings: None,
+            autosave: None,
         }));
     open(&mut h, &a);
     open(&mut h, &b);
@@ -353,17 +354,19 @@ fn app_with_settings(path: &Path) -> egui_kittest::Harness<'static, CadApp> {
         .use_storage(crate::app::Storage::open(crate::storage::Places {
             settings: Some(path.to_path_buf()),
             recent: None,
+            autosave: None,
         }));
     super::settle(&mut h);
     h
 }
 
-/// テストの置き場所なしのアプリは、設定にも最近使ったファイルにも置き場所を持たない。
+/// テストの置き場所なしのアプリは、設定・最近使ったファイル・自動保存のどれにも置き場所を持たない。
 #[test]
 fn a_test_app_has_no_places_for_user_files() {
     let h = app();
     assert!(!h.state().settings_store.has_place());
     assert!(!h.state().recent.has_place());
+    assert!(h.state().autosave.place().is_none());
 }
 
 /// 画面で変えた設定は 1 秒ほどで書かれ、次の起動で同じ状態になる。
@@ -542,6 +545,7 @@ fn maximize_is_requested_after_the_first_frame_and_not_overwritten_before_it_wor
         .use_storage(crate::app::Storage::open(crate::storage::Places {
             settings: Some(path.clone()),
             recent: None,
+            autosave: None,
         }));
     let mut asked = 0;
     for _ in 0..6 {

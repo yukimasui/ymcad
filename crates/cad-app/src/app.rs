@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use cad_core::geom::{Aabb, Point2};
 use cad_core::Document;
 
+use crate::autosave::{Autosave, Launch, Recovery};
 use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
@@ -148,25 +149,37 @@ struct RectDrag {
     shift: bool,
 }
 
-/// 起動をまたいで残すもの（設定と最近使ったファイル）。
+/// 起動をまたいで残すもの（設定・最近使ったファイル・自動保存）。
 #[derive(Debug)]
 pub struct Storage {
     settings_store: SettingsStore,
     settings: Settings,
-    note: Option<String>,
+    /// 読めなかったときの案内。
+    notes: Vec<String>,
     recent: RecentFiles,
+    autosave: Autosave,
+    /// 保存せずに終わった図面があれば、開き直す窓。
+    recovery: Option<Recovery>,
 }
 
 impl Storage {
     /// `places` から読む。
     #[must_use]
     pub fn open(places: Places) -> Self {
+        Self::open_as(places, Launch::current())
+    }
+
+    /// `launch` の ymcad として読む（テストで、強制終了した ymcad を作るため）。
+    pub fn open_as(places: Places, launch: std::io::Result<Launch>) -> Self {
         let (settings_store, settings, note) = SettingsStore::load(places.settings);
+        let (autosave, recovery, autosave_note) = Autosave::open(places.autosave, launch);
         Self {
             settings_store,
             settings,
-            note,
+            notes: note.into_iter().chain(autosave_note).collect(),
             recent: RecentFiles::load(places.recent),
+            autosave,
+            recovery,
         }
     }
 
@@ -221,8 +234,14 @@ pub struct CadApp {
     recent: RecentFiles,
     /// 設定ファイル。
     settings_store: SettingsStore,
+    /// 保存していない変更の自動保存（Issue #124、ADR-0063）。
+    autosave: Autosave,
+    /// ウィンドウが隠れた時刻。表に出ている間は `None`。
+    hidden_since: Option<Instant>,
     /// 覚えるウィンドウの大きさと最大化。
     window: WindowState,
+    /// ウィンドウに出しているタイトル。
+    title: String,
     /// 終了してよいと判断した状態。
     quitting: bool,
     /// このフレームで吸着したスナップ候補。
@@ -277,7 +296,10 @@ impl CadApp {
             files: FileOps::new(),
             recent: RecentFiles::default(),
             settings_store: SettingsStore::default(),
+            autosave: Autosave::default(),
+            hidden_since: None,
             window: WindowState::default(),
+            title: String::new(),
             quitting: false,
             snapped: None,
             hover: Hover::new(),
@@ -303,13 +325,20 @@ impl CadApp {
         let Storage {
             settings_store,
             settings,
-            note,
+            notes,
             recent,
+            autosave,
+            recovery,
         } = storage;
         self.settings_store = settings_store;
         self.recent = recent;
+        self.autosave = autosave;
+        self.files.protect(self.autosave.place());
         self.apply_settings(&settings);
-        if let Some(note) = note {
+        if let Some(recovery) = recovery {
+            self.files.offer(recovery);
+        }
+        for note in notes {
             self.session.cmdline.info(note);
         }
     }
@@ -325,6 +354,7 @@ impl CadApp {
         self.drafting.set(drafting::Mode::Polar, s.polar);
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
+        self.autosave.configure(s);
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -359,6 +389,8 @@ impl CadApp {
             window_height: self.window.size.y,
             maximized: self.window.maximized,
             tools: self.session.tool_settings(),
+            autosave: self.autosave.is_on(),
+            autosave_interval: self.autosave.interval(),
         }
     }
 
@@ -731,6 +763,11 @@ impl CadApp {
     fn canvas(&mut self, ui: &mut egui::Ui) {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+        if response.rect != self.viewport.rect() {
+            // カーソルの下の座標が変わる。ステータスバーは先に描いてあるので、もう 1 回描かないと、
+            // 次に何か起きるまで前の座標が残る。
+            ui.ctx().request_repaint();
+        }
         self.viewport.set_rect(response.rect);
 
         // 初回だけ図面範囲へ合わせる。以降はユーザーの操作に任せる。
@@ -1490,7 +1527,11 @@ impl CadApp {
             recent: _,
             // 利用者の設定とウィンドウで、図面の ID を持たない。
             settings_store: _,
+            autosave,
+            hidden_since: _,
             window: _,
+            // 次のフレームで、新しい図面のものと比べて付け替える。
+            title: _,
             quitting: _,
             snapped,
             hover,
@@ -1536,6 +1577,8 @@ impl CadApp {
         context_menu.reset();
         // 座標の欄も最小の幅へ戻す（広がったままにしない）。
         *coord_width = COORD_MIN_WIDTH;
+        // 前の図面の自動保存。入れ替わるのは、保存したか、保存しないと利用者が決めた後だけ。
+        autosave.discard();
     }
 
     /// パスを指定して開く（起動時の引数・ドロップ・最近使ったファイル）。
@@ -1619,9 +1662,13 @@ impl CadApp {
             FileOutcome::Quit => self.quitting = true,
         }
         for path in self.files.take_used() {
+            self.autosave.synced_with(&path);
             if let Some(note) = self.recent.add(&path) {
                 self.session.cmdline.info(note);
             }
+        }
+        if let Some(old) = self.files.take_reopened() {
+            self.autosave.take_over(old);
         }
     }
 
@@ -1639,34 +1686,41 @@ impl CadApp {
         }
 
         self.handle_dropped_files(ctx);
-
-        // ウィンドウの ✕ ボタン。未保存なら一旦止めて確認する。
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            if self.files.is_choosing_file() {
-                // ダイアログの結果を待っている間は終了しない。保存の途中で終わると変更を失い、
-                // 開く途中で終わると未保存確認を済ませた意味が無くなる。
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                // 理由はモーダルの中に出す（裏のコマンドラインは目に入りにくい。Issue #102）。
-                self.files.refuse_close();
-            } else if self.doc.is_dirty() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                let editing = self.session.editing();
-                let outcome = self.files.request(FileAction::Quit, &mut self.doc, editing);
-                self.report_file_outcome(outcome);
-            } else {
-                self.quitting = true;
-            }
-        }
+        self.handle_close_request(ctx);
 
         let outcome = self.files.show_waiting(ctx);
         self.report_file_outcome(outcome);
         let editing = self.session.editing();
         let outcome = self.files.show_confirm(ctx, &mut self.doc, editing);
         self.report_file_outcome(outcome);
+        let outcome = self.files.show_recovery(ctx, &mut self.doc);
+        self.report_file_outcome(outcome);
 
         if self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    /// ウィンドウの ✕ ボタン。未保存なら一旦止めて確認する。止めたら `true`。
+    fn handle_close_request(&mut self, ctx: &egui::Context) -> bool {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.quitting {
+            return false;
+        }
+        if self.files.is_choosing_file() {
+            // ダイアログの結果を待っている間は終了しない。保存の途中で終わると変更を失い、
+            // 開く途中で終わると未保存確認を済ませた意味が無くなる。
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // 理由はモーダルの中に出す（裏のコマンドラインは目に入りにくい。Issue #102）。
+            self.files.refuse_close();
+        } else if self.doc.is_dirty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let editing = self.session.editing();
+            let outcome = self.files.request(FileAction::Quit, &mut self.doc, editing);
+            self.report_file_outcome(outcome);
+        } else {
+            self.quitting = true;
+        }
+        !self.quitting
     }
 
     /// ウィンドウへ落とされたファイルを開く（1 つだけ）。モーダルが出ている間は受けない。
@@ -1747,6 +1801,18 @@ impl CadApp {
                     );
                 });
             });
+    }
+
+    /// ウィンドウのタイトルを、変わっていたら付け替える。
+    ///
+    /// egui はウィンドウへの指示を受けるたびに描き直しを頼む。毎フレーム送ると、何もしていない
+    /// 間も描き続けて CPU を使う。
+    fn show_title(&mut self, ctx: &egui::Context) {
+        let title = self.window_title();
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
     }
 
     /// ウィンドウタイトル。ファイル名と未保存マークを出す。
@@ -1975,7 +2041,7 @@ impl eframe::App for CadApp {
         self.handle_file_input(&ctx);
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
+        self.show_title(&ctx);
         self.ribbon_area(ui);
 
         // ツール実行中と選択待ち中は候補を出さない。座標やオプションを打つ段階なので、
@@ -2012,12 +2078,64 @@ impl eframe::App for CadApp {
         self.files.launch(Some(frame), &ctx);
         // このフレームの操作を反映した後で覚える。
         self.remember_settings(&ctx);
+        self.autosave_if_due(&ctx);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 隠れている間（最小化など）は、これだけが呼ばれて `ui` は呼ばれない。
+        if ctx.input(|i| i.viewport().visible()) != Some(false) {
+            self.hidden_since = None;
+            return;
+        }
+        self.hidden_since.get_or_insert_with(Instant::now);
+        // 次に呼ばれるのは表に戻ったときかもしれないので、落ち着くのを待たずに書く。
+        self.autosave.hurry();
+        self.autosave_if_due(ctx);
+        // 閉じる要求（タスクバーの「閉じる」）もここにしか届かない。放っておくと、未保存の確認を
+        // 出さずに終わる。確認が見えるように、表へ戻す。
+        if self.handle_close_request(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
     }
 
     fn on_exit(&mut self) {
         // 終わるときは落ち着くのを待たない。画面はもう無いので、失敗は標準エラーに出す。
-        if let Some(note) = self.settings_store.flush(self.current_settings()) {
+        let settings = self.settings_store.flush(self.current_settings());
+        let autosave = self
+            .autosave
+            .finish(&self.doc, self.session.editing(), self.quitting);
+        for note in settings.into_iter().chain(autosave) {
             eprintln!("ymcad: {note}");
+        }
+    }
+}
+
+impl CadApp {
+    /// 自動保存の時機なら書く。
+    fn autosave_if_due(&mut self, ctx: &egui::Context) {
+        let (now, left) = ctx.input(|i| {
+            let left = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(false)));
+            (i.time, left)
+        });
+        if left {
+            // ほかのワークスペースへ移ると、戻るまで描き直されず `ui` も `logic` も呼ばれない
+            // ことがある（Wayland）。離れるときに書いておく。
+            self.autosave.hurry();
+        }
+        // 隠れている間は egui の時刻が止まる。隠れてからの時間を足さないと、書けなかったときに
+        // 試し直す時刻が来ない。
+        let hidden = self.hidden_since.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let editing = self.session.editing();
+        let (note, wait) = self.autosave.tick(&self.doc, editing, now + hidden);
+        if let Some(note) = note {
+            self.session.cmdline.error(note);
+        }
+        if let Some(wait) = wait {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
         }
     }
 }

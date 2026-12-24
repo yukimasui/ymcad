@@ -15,6 +15,7 @@ use egui_kittest::Harness;
 use super::CadApp;
 use crate::cmdline::LineKind;
 
+mod autosave;
 mod basic_keys;
 mod component_cycles;
 mod component_edit;
@@ -25,6 +26,7 @@ mod grips;
 mod hint;
 mod hint_actions;
 mod hover;
+mod idle;
 mod open_file;
 mod polyline_arcs;
 mod properties;

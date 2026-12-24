@@ -12,6 +12,7 @@
 //! 1. **保存先と同じディレクトリに**一時ファイルを作る
 //! 2. 書いて `sync_all()` で実際にディスクへ届かせる
 //! 3. `rename` で置き換える
+//! 4. ディレクトリを `sync_all()` して、置き換えたこともディスクへ届かせる
 //!
 //! **一時ファイルを `std::env::temp_dir()` に作ってはいけない。**
 //! 別のファイルシステムだと `rename` が「コピー + 削除」に退化してアトミック性を失う。
@@ -21,8 +22,9 @@
 //! **中身が空のファイルが正しい名前で残る**。名前だけ正しくて中身が無いのは、
 //! 書き換えに失敗するより悪い。
 //!
-//! この 3 手順が守るのは「**`path` は常に、書き終わった状態か元の状態のどちらか**」
-//! という性質だけ。書きかけの中間状態が `path` から見えることはない。
+//! 3 までで守れるのは「**`path` は常に、書き終わった状態か元の状態のどちらか**」という性質で、
+//! 書きかけの中間状態が `path` から見えることはない。4 が無いと、保存した直後の電源断で、
+//! 保存したはずの内容が元の状態に戻りうる。
 //!
 //! # シンボリックリンク
 //!
@@ -74,6 +76,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(io_error(e));
     }
+    // ディレクトリを開けない・同期できない所もある（読めないディレクトリ、ネットワークの
+    // ファイルシステム）。もう置き換わっていて `path` を開けば新しい内容が読めるので、
+    // 「保存に失敗した」とは言わない。
+    let _ = File::open(parent_dir(path)).and_then(|dir| dir.sync_all());
     Ok(())
 }
 
@@ -225,6 +231,22 @@ mod tests {
                 .is_symlink());
         }
         assert_eq!(fs::read_dir(dir.join("real")).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ディレクトリを同期できなくても、置き換わっていれば保存は成功。
+    ///
+    /// 読めないディレクトリは開けないので同期できない（root で走らせると開ける）。
+    #[test]
+    fn a_directory_that_cannot_be_synced_does_not_fail_the_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("unreadable");
+        fs::write(dir.join("a.ymc"), b"old").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+        let result = write_atomic(&dir.join("a.ymc"), b"new");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        result.unwrap();
+        assert_eq!(fs::read(dir.join("a.ymc")).unwrap(), b"new");
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -228,7 +228,8 @@ impl Document {
 
     /// 保存していない変更がある状態にし、保存先を `path` にする（`None` は保存先なし）。
     ///
-    /// `path` のファイルを開き直しても同じ図面にならないときに使う。
+    /// `path` のファイルを開き直しても同じ図面にならないときに使う（自動保存から開いた図面と、
+    /// コンポーネントの編集を終えられないまま保存した図面）。
     pub fn mark_unsaved(&mut self, path: Option<PathBuf>) {
         self.dirty = true;
         self.path = path;

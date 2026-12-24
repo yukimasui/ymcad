@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use cad_core::{dxf, native, Document};
 
+use crate::autosave::{self, Recovery};
 use crate::editing::{EditSession, Edited, ToSave};
 use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
@@ -234,6 +235,12 @@ pub struct FileOps {
     used: Vec<PathBuf>,
     /// 操作の結果より先に出す案内（未保存確認の「保存する」の結果）。
     notes: Vec<Notice>,
+    /// 保存せずに終わった図面を開き直す窓（起動したときだけ。Issue #124）。
+    recovery: Option<Recovery>,
+    /// その窓で開いた図面の、引き継ぐもの（[`Self::take_reopened`]）。
+    reopened: Option<autosave::Inherited>,
+    /// 自動保存の置き場所（[`Self::protect`]）。
+    autosaves: Option<autosave::Place>,
 }
 
 impl Default for FileOps {
@@ -264,6 +271,9 @@ impl FileOps {
             close_refused: false,
             used: Vec::new(),
             notes: Vec::new(),
+            recovery: None,
+            reopened: None,
+            autosaves: None,
         }
     }
 
@@ -289,26 +299,44 @@ impl FileOps {
         self.dialog.is_some()
     }
 
-    /// モーダル（未保存確認かファイルダイアログ待ち）の最中か。
+    /// モーダル（未保存確認かファイルダイアログ待ちか、保存せずに終わった図面の窓）の最中か。
     ///
     /// この間は作図・別のファイル操作・終了を受け付けない。ダイアログを待っている間に
     /// 図面が変わると、開く前に済ませた未保存確認が無意味になる（変更が黙って捨てられる）。
     #[must_use]
     pub fn is_modal(&self) -> bool {
-        self.is_confirming() || self.is_choosing_file()
+        self.is_confirming() || self.is_choosing_file() || self.recovery.is_some()
+    }
+
+    /// 保存せずに終わった図面を開き直す窓を出す（起動したとき）。
+    pub fn offer(&mut self, recovery: Recovery) {
+        self.recovery = Some(recovery);
+    }
+
+    /// `place` の自動保存を、図面の保存先にさせない。
+    ///
+    /// 利用者は自動保存のファイルを直接開ける。そこへ上書き保存すると、保存したつもりの図面を
+    /// ymcad が後で消してしまう。
+    pub fn protect(&mut self, place: Option<&autosave::Place>) {
+        self.autosaves = place.cloned();
+    }
+
+    /// 自動保存から図面を開いた直後なら、引き継ぐものを取り出す。
+    pub fn take_reopened(&mut self) -> Option<autosave::Inherited> {
+        self.reopened.take()
     }
 
     /// 操作を要求する。未保存なら確認を挟み、そうでなければ即実行する。
     ///
     /// ファイルダイアログを待っている間は何もしない（二重に開かない・待っている間に図面を
-    /// 入れ替えない）。
+    /// 入れ替えない）。保存せずに終わった図面の窓が出ている間も同じ。
     pub fn request(
         &mut self,
         action: FileAction,
         doc: &mut Document,
         editing: Option<&EditSession>,
     ) -> FileOutcome {
-        if self.is_choosing_file() {
+        if self.is_choosing_file() || self.recovery.is_some() {
             return FileOutcome::Nothing;
         }
         if action.discards_document() && doc.is_dirty() {
@@ -327,6 +355,11 @@ impl FileOps {
             return FileOutcome::Nothing;
         }
         let path = normalize(path);
+        if let Some(recovery) = &mut self.recovery {
+            // 起動の引数。窓を閉じてから開く。
+            recovery.open_later(path);
+            return FileOutcome::Nothing;
+        }
         if doc.is_dirty() {
             self.ask(PendingAction::OpenPath(path));
             return FileOutcome::Nothing;
@@ -350,6 +383,13 @@ impl FileOps {
         editing: Option<&EditSession>,
         path: &Path,
     ) -> FileOutcome {
+        if self.autosaves.as_ref().is_some_and(|a| a.owns(path)) {
+            return FileOutcome::Failed(format!(
+                "自動保存のファイルには保存できません（ymcad が後で消すため）: {}\n  \
+                 別の名前で保存してください（Ctrl+Shift+S）",
+                path.display()
+            ));
+        }
         let outcome = Self::save_to(doc, editing, path);
         if matches!(outcome, FileOutcome::Ok(_)) {
             self.used.extend(doc.path().map(Path::to_path_buf));
@@ -576,6 +616,29 @@ impl FileOps {
             });
         }
         FileOutcome::Nothing
+    }
+
+    /// 保存せずに終わった図面を開き直す窓を描く。
+    pub fn show_recovery(&mut self, ctx: &egui::Context, doc: &mut Document) -> FileOutcome {
+        let Some(choice) = self.recovery.as_mut().and_then(|r| r.show(ctx)) else {
+            return FileOutcome::Nothing;
+        };
+        self.recovery = None;
+        match choice {
+            autosave::Choice::Opened(reopened) => {
+                *doc = reopened.doc;
+                self.reopened = Some(reopened.inherited);
+                let mut msg = reopened.message;
+                // Ctrl+S で元の .dxf に書き戻すことになるので、開いたときと同じ注意をする。
+                if doc.path().is_some_and(is_dxf) {
+                    msg.push_str("\n  注意: ");
+                    msg.push_str(dxf_open_notice(false));
+                }
+                FileOutcome::Opened(msg)
+            }
+            autosave::Choice::Closed { then: Some(path) } => self.open(doc, &path),
+            autosave::Choice::Closed { then: None } => FileOutcome::Nothing,
+        }
     }
 
     /// 未保存確認のモーダルを描画する。

@@ -1,10 +1,11 @@
-//! 利用者のファイル（設定・最近使ったファイル）の置き場所と、壊れにくい書き方。
+//! 利用者のファイル（設定・最近使ったファイル・自動保存）の置き場所と、壊れにくい書き方。
 //!
 //! 置き場所は起動時に `main.rs` が決めてアプリへ渡す。**テストのアプリには渡さない**ので、
 //! テストが利用者のファイルを読み書きすることはない。
 
 use std::ffi::OsString;
 use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -15,6 +16,8 @@ pub struct Places {
     pub settings: Option<PathBuf>,
     /// 最近使ったファイルの一覧。
     pub recent: Option<PathBuf>,
+    /// 自動保存を置くディレクトリ（Issue #124）。
+    pub autosave: Option<PathBuf>,
 }
 
 impl Places {
@@ -31,6 +34,7 @@ impl Places {
         Self {
             settings: dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("ymcad/settings.conf")),
             recent: dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("ymcad/recent")),
+            autosave: dir("XDG_STATE_HOME", ".local/state").map(|d| d.join("ymcad/autosave")),
         }
     }
 }
@@ -57,33 +61,74 @@ pub fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
 ///
 /// ディレクトリ・一時ファイルの作成、書き込み、置き換えの失敗。
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static SEQ: AtomicU32 = AtomicU32::new(0);
-    // リンクなら指す先へ。先をたどれないリンクには書かない（リンクを壊さない）。
-    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    let target = if is_link {
-        std::fs::canonicalize(path)?
-    } else {
-        path.to_path_buf()
-    };
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    };
-    std::fs::create_dir_all(dir)?;
-    let mut tmp_name = OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = dir.join(tmp_name);
-    let written = std::fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, &target));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    Staged::write(path, bytes, 0o666)?.commit()
+}
+
+/// [`write_atomic`] の途中。一時ファイルに書き終えて、まだ置き換えていない。
+///
+/// 組になるファイルは、**全部書き終えてから**続けて置き換える（1 つずつ済ませると、ディスクが
+/// 一杯のときに片方だけが新しくなる）。[`Self::commit`] せずに捨てれば、一時ファイルも消える。
+#[derive(Debug)]
+pub struct Staged {
+    tmp: PathBuf,
+    target: PathBuf,
+}
+
+impl Staged {
+    /// `bytes` を書く。`path` はまだ変わらない。`mode` はファイルの権限（umask の分は落ちる）。
+    ///
+    /// # Errors
+    ///
+    /// ディレクトリ・一時ファイルの作成、書き込みの失敗。
+    pub fn write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<Self> {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        // リンクなら指す先へ。先をたどれないリンクには書かない（リンクを壊さない）。
+        let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+        let target = if is_link {
+            std::fs::canonicalize(path)?
+        } else {
+            path.to_path_buf()
+        };
+        let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        };
+        std::fs::create_dir_all(dir)?;
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(name);
+        tmp_name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let tmp = dir.join(tmp_name);
+        // ここから先で失敗しても、`Drop` が一時ファイルを消す。
+        let staged = Self { tmp, target };
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&staged.tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(staged)
     }
-    written
+
+    /// 書いた内容に置き換える。
+    ///
+    /// # Errors
+    ///
+    /// 置き換えの失敗。元の内容はそのまま残る。
+    pub fn commit(self) -> io::Result<()> {
+        std::fs::rename(&self.tmp, &self.target)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // 置き換えた後は、もう無い。
+        let _ = std::fs::remove_file(&self.tmp);
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +153,7 @@ mod tests {
         ]);
         assert_eq!(p.settings, Some(PathBuf::from("/c/ymcad/settings.conf")));
         assert_eq!(p.recent, Some(PathBuf::from("/s/ymcad/recent")));
+        assert_eq!(p.autosave, Some(PathBuf::from("/s/ymcad/autosave")));
     }
 
     /// 空や相対の XDG の変数は使わない。`HOME` も無ければ置き場所なし。
@@ -125,6 +171,10 @@ mod tests {
         assert_eq!(
             p.recent,
             Some(PathBuf::from("/h/.local/state/ymcad/recent"))
+        );
+        assert_eq!(
+            p.autosave,
+            Some(PathBuf::from("/h/.local/state/ymcad/autosave"))
         );
         assert_eq!(places(&[("HOME", "")]), Places::default());
         assert_eq!(places(&[]), Places::default());

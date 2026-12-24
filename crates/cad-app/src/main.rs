@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod autosave;
 mod cli;
 mod cmdline;
 mod command_label;
