@@ -1,0 +1,42 @@
+# v<版> のタグを打ったときだけ、Linux の tar.gz と .deb を作って Release に付ける。
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux (x86_64)
+    # 作る側の glibc が新しいと古いディストリで動かないので、CI より古い版で作る。
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 依存パッケージを入れる
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev desktop-file-utils
+
+      - name: タグと版が合うことを確かめる
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version"
+
+      - name: 定義ファイルを確かめる
+        run: desktop-file-validate packaging/linux/ymcad.desktop
+
+      - name: tar.gz と .deb を作る
+        run: packaging/linux/build-tarball.sh
+
+      - name: Release に付ける
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb --verify-tag --generate-notes
