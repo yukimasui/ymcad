@@ -1,7 +1,8 @@
 //! 範囲選択の中に入っている定義点だけを動かす STRETCH コマンド。
 
+use super::transform::Reshaped;
 use super::{Command, EditCtx};
-use crate::entity::{EntityId, Geometry};
+use crate::entity::EntityId;
 use crate::error::Result;
 use crate::geom::{Aabb, Vec2};
 
@@ -13,8 +14,7 @@ pub struct StretchEntities {
     /// ストレッチ範囲。空なら図形全体を平行移動する。
     regions: Vec<Aabb>,
     delta: Vec2,
-    /// Undo 用に実行前の Geometry を控える。
-    originals: Vec<(EntityId, Geometry)>,
+    reshaped: Reshaped,
 }
 
 impl StretchEntities {
@@ -31,44 +31,20 @@ impl StretchEntities {
             targets,
             regions,
             delta,
-            originals: Vec::new(),
+            reshaped: Reshaped::default(),
         }
     }
 }
 
 impl Command for StretchEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // Redo で 2 度目に実行されることがあるので、必ず作り直す。
-        self.originals.clear();
-        for id in &self.targets {
-            match ctx.entity_mut(*id) {
-                Ok(e) => {
-                    self.originals.push((*id, e.geom.clone()));
-                    e.geom = e.geom.stretched(&self.regions, self.delta);
-                }
-                Err(err) => {
-                    // 「全部成功するか、何も変えずに失敗するか」を守るため、
-                    // ここまでに動かした分を元のジオメトリへ戻してから Err を返す。
-                    for (rid, rg) in self.originals.drain(..) {
-                        if let Ok(e) = ctx.entity_mut(rid) {
-                            e.geom = rg;
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        Ok(())
+        self.reshaped.apply(ctx, &self.targets, |g| {
+            g.stretched(&self.regions, self.delta)
+        })
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        // 退避しておいた元のジオメトリをそのまま書き戻す（`-delta` の再計算はしない。
-        // 浮動小数点の往復誤差を一切持ち込まないため）。逆順に戻す。
-        for (id, geom) in self.originals.drain(..).rev() {
-            let e = ctx.entity_mut(id)?;
-            e.geom = geom;
-        }
-        Ok(())
+        self.reshaped.restore(ctx)
     }
 
     fn name(&self) -> &'static str {
@@ -80,7 +56,7 @@ impl Command for StretchEntities {
 mod tests {
     use super::*;
     use crate::component::DefinitionTable;
-    use crate::entity::{Entity, EntityStore};
+    use crate::entity::{Entity, EntityStore, Geometry};
     use crate::error::CadError;
     use crate::geom::tolerance::eq_len;
     use crate::geom::{Line, Point2};

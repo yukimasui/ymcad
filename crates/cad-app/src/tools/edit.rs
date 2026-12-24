@@ -11,11 +11,14 @@ use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::{EntityId, Geometry};
 
 use super::entity_preview::{extended_part, line_of, trimmed_away};
+use crate::cmdline::coord;
+use crate::properties::fmt_short;
+
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::input::ViewAction;
 
 /// 選択したオブジェクトを削除する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct EraseTool;
 
 impl Tool for EraseTool {
@@ -46,7 +49,7 @@ impl Tool for EraseTool {
 }
 
 /// 選択したオブジェクトを平行移動する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MoveTool {
     base: Option<Point2>,
 }
@@ -106,7 +109,7 @@ impl Tool for MoveTool {
 }
 
 /// 選択したオブジェクトを複写する。目的点を指定するたびに複写し、続けて入力できる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct CopyTool {
     base: Option<Point2>,
     copies: usize,
@@ -120,6 +123,9 @@ impl Tool for CopyTool {
     fn prompt(&self) -> String {
         if self.base.is_none() {
             "基点を指定:".to_owned()
+        } else if self.copies == 0 {
+            // まだ 1 つも置いていないので、`Enter` で終えると何もしないのと同じになる。
+            "目的点を指定:".to_owned()
         } else {
             format!("目的点を指定 <Enter で終了> (複写 {} 個):", self.copies)
         }
@@ -210,7 +216,7 @@ fn stretched_selection(
 ///
 /// 範囲は「選択のときに使われた交差窓」。クリックや窓選択だけで選んだ場合は
 /// 範囲が無いので、MOVE と同じく丸ごと移動になる。これは AutoCAD と同じ挙動。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct StretchTool {
     base: Option<Point2>,
 }
@@ -301,7 +307,7 @@ fn angle_from(base: Point2, cursor: Point2) -> Option<f64> {
 ///
 /// AutoCAD の ROTATE。角度は**度**で入力する（座標入力の `@100<45` と同じ約束）。
 /// 点で指定した場合は「基点から見たその点の方向」が角度になる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RotateTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
@@ -400,7 +406,7 @@ impl RotateTool {
 ///
 /// AutoCAD の SCALE。倍率は数値で入力する。
 /// 点で指定した場合は「基点からの距離」が倍率になる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ScaleTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
@@ -505,7 +511,7 @@ impl ScaleTool {
 /// 選択したオブジェクトを鏡像反転する。
 ///
 /// AutoCAD の MIRROR。鏡像軸を 2 点で指定し、最後に元図形を消すか聞く（既定は残す）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MirrorTool {
     first: Option<Point2>,
     /// 軸が確定した状態。元を消すかの返事待ち。
@@ -612,7 +618,7 @@ impl MirrorTool {
 ///
 /// Phase 2 では `Z` → `E` の 2 段キー入力を暫定の状態機械で扱っていたが、
 /// コマンドラインができたのでこちらへ統合した。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ZoomTool;
 
 impl Tool for ZoomTool {
@@ -645,7 +651,7 @@ impl Tool for ZoomTool {
 ///
 /// AutoCAD の GROUP。名前を省略すると連番の既定名が付く。
 /// グループの一員をクリックすると全体が選択されるようになる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct GroupTool {
     /// 選択が終わり、名前の入力待ちか。
     naming: bool,
@@ -668,6 +674,11 @@ impl Tool for GroupTool {
         true
     }
 
+    /// 名前は打ったまま受ける（長音を `-` に直さない。大文字にもしない）。
+    fn wants_raw_text(&self) -> bool {
+        self.naming
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
             StepInput::SelectionReady => {
@@ -676,11 +687,14 @@ impl Tool for GroupTool {
             }
             // 既定名で作る。
             StepInput::Enter => self.commit(ctx.doc.groups().next_default_name(), ctx),
-            // 打った文字列をそのまま名前にする。
-            StepInput::Word(w) => self.commit(w, ctx),
-            // 数字だけの名前も許す（`interpret` が数値として渡してくるため）。
-            StepInput::Number(n) => self.commit(format_number_name(n), ctx),
-            StepInput::Point(_) => StepOutcome::Reject("グループ名を入力してください".to_owned()),
+            // 打った文字列をそのまま名前にする。生の文字列で届くので、座標は断る。
+            StepInput::Word(w) => match coord::parse(&w) {
+                Some(_) => StepOutcome::Reject(super::component::coordinate_is_not_a_name(&w)),
+                None => self.commit(w.trim().to_owned(), ctx),
+            },
+            StepInput::Number(_) | StepInput::Point(_) => {
+                StepOutcome::Reject("グループ名を入力してください".to_owned())
+            }
             StepInput::Entity { .. } => {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
@@ -688,10 +702,9 @@ impl Tool for GroupTool {
     }
 }
 
-/// 数値として解釈された入力をグループ名に戻す。
+/// 数値を定義名の形にする。整数なら小数点を付けない。
 ///
-/// `1` のような入力は `Session::interpret` が数値にしてしまうので、
-/// 名前として扱えるよう文字列へ直す。整数なら小数点を付けない。
+/// 定義名の照合で、`1.50` と打って `1.5` を引くのに使う。
 pub(super) fn format_number_name(n: f64) -> String {
     if n.fract() == 0.0 && n.is_finite() {
         format!("{n:.0}")
@@ -717,7 +730,7 @@ impl GroupTool {
 ///
 /// AutoCAD の UNGROUP。選択した要素が属するグループを解除する。
 /// 要素そのものは残る。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct UngroupTool;
 
 impl Tool for UngroupTool {
@@ -769,8 +782,8 @@ impl Tool for UngroupTool {
 
 /// 選択した要素を分解する。
 ///
-/// AutoCAD の EXPLODE。ポリラインを線分の集合にする。
-#[derive(Debug, Default)]
+/// AutoCAD の EXPLODE。ポリラインを線分と円弧にする。
+#[derive(Debug, Default, Clone)]
 pub struct ExplodeTool;
 
 impl Tool for ExplodeTool {
@@ -811,7 +824,7 @@ impl Tool for ExplodeTool {
 /// （近年の AutoCAD のクイックモード相当）。
 ///
 /// 続けて何本でも切れる。`Enter` か `Esc` で終わる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TrimTool;
 
 impl Tool for TrimTool {
@@ -863,7 +876,7 @@ impl Tool for TrimTool {
 ///
 /// AutoCAD の EXTEND。TRIM と同じく、図面上の他のすべての図形を暗黙の境界にする。
 /// **クリックした側の端**が伸びる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ExtendTool;
 
 impl Tool for ExtendTool {
@@ -910,11 +923,15 @@ impl Tool for ExtendTool {
     }
 }
 
+/// 角丸めと面取りで、線分以外を指したときの断り。
+const LINES_ONLY: &str =
+    "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
+
 /// 角丸めと面取りの共通のツール。
 ///
 /// どちらも「値を決める → 2 本の線分をクリック」という同じ流れなので 1 つにまとめる。
 /// 値は AutoCAD と同じくコマンド間で記憶される。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CornerTool {
     /// 角丸めか面取りか。
     fillet: bool,
@@ -977,13 +994,33 @@ impl Tool for CornerTool {
     }
 
     fn prompt(&self) -> String {
-        match self.editing {
-            Some(CornerSetting::Radius) => "半径を指定:".to_owned(),
-            Some(CornerSetting::Distance1) => "1 本目の距離を指定:".to_owned(),
-            Some(CornerSetting::Distance2 { .. }) => "2 本目の距離を指定:".to_owned(),
-            None if self.first.is_some() => "2 本目の線分をクリック:".to_owned(),
-            None if self.fillet => "1 本目の線分をクリック [半径(R)]:".to_owned(),
-            None => "1 本目の線分をクリック [距離(D)]:".to_owned(),
+        self.prompt_with(&ToolSettings::default())
+    }
+
+    /// 使われる値は、始めたときから 2 本目を指すまで出す（RECTANGLE の角丸と同じ）。次の起動まで
+    /// 残るので、忘れていると、丸めた後の形で初めて気づくことになる。
+    ///
+    /// どちらも 0 より大きい値しか受け付けないので、0 のときの書き方は要らない。
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
+        let radius = fmt_short(settings.fillet_radius);
+        let d1 = fmt_short(settings.chamfer_d1);
+        let d2 = fmt_short(settings.chamfer_d2);
+        // 1 本目の値を聞かれて空の Enter を打つと、2 本目も聞かずに両方そのままにする。
+        let both = if d1 == d2 { d1 } else { format!("{d1}, {d2}") };
+        match (self.editing, self.fillet, self.first.is_none()) {
+            (Some(CornerSetting::Radius), ..) => {
+                format!("半径を指定 <Enter で {radius} のまま>:")
+            }
+            (Some(CornerSetting::Distance1), ..) => {
+                format!("1 本目の距離を指定 <Enter で {both} のまま>:")
+            }
+            (Some(CornerSetting::Distance2 { .. }), ..) => {
+                format!("2 本目の距離を指定 <Enter で {d2} のまま>:")
+            }
+            (None, true, true) => format!("1 本目の線分をクリック [半径(R)={radius}]:"),
+            (None, true, false) => format!("2 本目の線分をクリック [半径(R)={radius}]:"),
+            (None, false, true) => format!("1 本目の線分をクリック [距離(D)={both}]:"),
+            (None, false, false) => format!("2 本目の線分をクリック [距離(D)={both}]:"),
         }
     }
 
@@ -1043,6 +1080,11 @@ impl Tool for CornerTool {
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
 
             StepInput::Entity { id, at } => {
+                // 指したその場で断る。1 本目に受け付けると、矩形の隣の辺を指しても（同じ図形なので）
+                // 「別の線分を」としか出ず、矩形には使えないことが分からない。
+                if line_of(ctx.doc, id).is_none() {
+                    return StepOutcome::Reject(LINES_ONLY.to_owned());
+                }
                 let Some((first_id, pick1)) = self.first else {
                     self.first = Some((id, at));
                     return StepOutcome::Continue;

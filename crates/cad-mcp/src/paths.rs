@@ -120,6 +120,10 @@ impl Roots {
     ///
     /// モジュールの規則に反する場合・ファイルが無い場合。
     pub fn resolve_for_read(&self, raw: &str) -> Result<(PathBuf, Format), String> {
+        let extension = Path::new(raw).extension();
+        if extension.is_some_and(|e| e.eq_ignore_ascii_case("dwg")) {
+            return Err(format!("{raw} は開けません: {}", cad_core::CadError::Dwg));
+        }
         let (path, format) = self.lexical(raw)?;
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|e| format!("{} を開けません: {e}", path.display()))?;
@@ -286,6 +290,8 @@ mod tests {
         }
         std::fs::write(dir.path().join("a.txt"), b"x").unwrap();
         assert!(r.resolve_for_read("a.txt").is_err());
+        let why = r.resolve_for_read("a.DWG").unwrap_err();
+        assert!(why.contains("DXF に書き出してから"), "{why}");
     }
 
     #[test]

@@ -34,31 +34,87 @@ src/
 │   ├── point.rs      Point2, Vec2
 │   ├── line.rs       Line
 │   ├── arc.rs        Arc, Circle
+│   ├── xline.rs      Xline（両側に無限の作図線）
+│   ├── polyline.rs   Polyline, PolyVertex（頂点とふくらみ）
+│   ├── segment.rs    Segment, ArcSegment — ポリラインの 1 区間（直線か円弧。ADR-0056）
 │   ├── aabb.rs       Aabb
-│   └── intersect.rs  交点計算
+│   ├── intersect.rs  交点計算
+│   └── corner.rs     2 本の線分の角（FILLET / CHAMFER）
 ├── entity/
 │   ├── id.rs         EntityId { index, generation }
 │   ├── kind.rs       Geometry, Entity
 │   └── store.rs      世代つきアリーナ
 ├── layer.rs          LayerId, Layer, LayerTable, AciColor, ColorSpec
+├── integrity.rs      図面が成り立つ条件。図面に入れるときと、ファイルに書く前に見る（ADR-0067）
 ├── command/
 │   ├── edit_ctx.rs   EditCtx — 変更できる唯一の経路
+│   ├── edit_ctx/created.rs  Created — 作った物の ID の控え。新しく作るときは必ず通す（ADR-0051）
 │   ├── mod.rs        trait Command, MacroCommand
 │   ├── stack.rs      UndoStack
 │   ├── basic.rs      AddEntities, DeleteEntities
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
+├── native/           `.ymc` の読み書き（下の「ファイル形式」）
+├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050）
+├── text/
+│   └── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 └── document.rs       Document
 ```
+
+### ポリラインの区間
+
+`Polyline` の頂点は `PolyVertex { point, bulge }` で、`bulge` が次の頂点までの円弧を表す（0 なら直線）。
+**頂点だけを見て直線でつながない。** 形を扱うときは `Polyline::segments` が返す `Segment::{Line, Arc}` を
+両方とも書く。折れ線でよい所は `Polyline::tessellate`、頂点だけが要る所は `Polyline::points` を使う。
+円弧の区間（`ArcSegment`）は中心と半径を持たない（平らな弧で桁落ちするため。理由は
+[ADR-0056](DECISIONS.md#adr-0056-ポリラインの円弧の区間は頂点ごとのふくらみで持ち中心と半径を経由せずに計算する)）。
+
+### ファイル形式
+
+保存形式は `.ymc`（自前バイナリ・無損失。[ADR-0026](DECISIONS.md#adr-0026-ネイティブ形式-ymc-を導入しdxf-を交換専用に降格する)）。
+並びの詳細は `native/mod.rs` のモジュールドキュメント、Rust とは別実装の検査は `tools/validate_ymc.py`。
+新しい版は前の版をすべて読める。逆に、知らない版は読まずに断る。
+
+| 版 | 足したもの |
+|---|---|
+| v1 | レイヤ・グループ・図形（線分・円・円弧・作図線・ポリライン） |
+| v2 | コンポーネントの定義とインスタンス |
+| v3 | 定義のパラメータと、式の束縛 |
+| v4 | ポリラインの円弧の区間（図形の種類 6。直線だけのポリラインは今までの種類 4 のまま。ADR-0056） |
 
 ## `cad-app`
 
 ```
 src/
-├── main.rs      eframe 起動
-├── app.rs       CadApp（eframe::App の実装）
-├── viewport.rs  モデル空間 ↔ スクリーン空間の変換
-├── render.rs    グリッド・原点マーカーの描画
-└── jp_font.rs   日本語フォントの読み込み
+├── main.rs, cli.rs      起動と引数（`ymcad [ファイル]`）
+├── app.rs               CadApp（eframe::App の実装）。1 フレームの流れと、下のものをつなぐ所
+│
+│   入力と操作
+├── input.rs, shortcuts.rs   マウス・キーの解釈と、ショートカットの表
+├── cmdline/             コマンドラインとカーソル横の入力（座標・寸法・候補・ヒント）
+├── session.rs, session/ コマンドライン・ツール・選択をつなぐ状態機械。途中で 1 手戻る（`steps.rs`）
+├── tools/               1 コマンド 1 つの状態機械（`Tool`）。図面を変えるのは `cad-core` の `Command` だけ
+├── selection.rs, hover.rs, snap.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
+├── editing.rs, editing/ コンポーネントの編集。図面をファイルへ書くものは `ToSave` を通す（ADR-0067）
+├── ribbon/, context_menu.rs, *_panel.rs, properties*.rs   リボン・右クリックのメニュー・右のパネル
+│
+│   描画
+├── viewport.rs          モデル空間 ↔ スクリーン空間の変換（`f32` になるのはここだけ）
+├── render.rs, render/   図面の描画。曲線は `curve.rs` の `Trace` を通す（ADR-0056）
+├── resolved.rs          インスタンスの解決結果のキャッシュ
+├── jp_font.rs           日本語フォントを探して読み込む
+│
+│   ファイル
+├── file_ops.rs, file_ops/   新規・開く・保存と、未保存・上書きの確認（ADR-0075）
+├── file_dialog.rs       OS のダイアログを別のスレッドで開く（ADR-0047）
+├── baseline.rs          開いた・保存したときの控え（更新時刻と、読み込まなかったもの）
+├── confirm.rs, notice.rs    確認の窓と、済んだことの知らせ
+├── probe.rs             つながらない場所で止まらないように、時間を決めてファイルを調べる
+├── autosave/            自動保存と、落ちたあとの復帰（ADR-0063）
+├── settings.rs, recent.rs, storage.rs   覚える設定・最近使ったファイルと、その置き場所（ADR-0057）
+│
+│   テスト
+├── app/behavior_tests/  使う人の操作（クリック・キー）から見た動き
+└── ui_snapshot/         画面を PNG に撮る（`--ignored` で流す）
 ```
 
 ---
@@ -119,6 +175,10 @@ EntityStore / LayerTable の pub(crate) な変更系メソッド
 
 `Document` には `entities_mut` も `DerefMut` も **意図的に生やしていない**。
 1 つでも抜け道を作った時点で Undo の正しさが失われる。
+
+同じ理由で、`EditCtx` にも「新しい ID で足す」メソッドは無い。作るコマンドは `Created` を通し、
+やり直しでは初回と同じ ID に戻す。ID が変わると、それを指す後のコマンドがやり直せなくなる
+（[ADR-0051](DECISIONS.md#adr-0051-作るコマンドは初回の-id-を覚えやり直しでは同じ-id-に戻す)）。
 
 ### 5. モデル空間 → スクリーン空間の変換は 1 箇所
 

@@ -16,6 +16,7 @@
 //! 要約は図面の版番号と選択の版番号（[`Selection::revision`]）をキーに作り直す。
 
 use cad_core::component::DefinitionTable;
+use cad_core::geom::Segment;
 use cad_core::layer::Layer;
 use cad_core::{Document, Geometry, LayerId};
 
@@ -146,10 +147,45 @@ pub fn fmt_num(v: f64) -> String {
     }
 }
 
+/// 文の中に書く数値。[`fmt_num`] の末尾の 0 を落とす（`10.0000` → `10`、`2.5000` → `2.5`）。
+///
+/// 4 桁に丸めると 0 になる小さな値は、0 と見分けられるように丸めずに書く。
+#[must_use]
+pub fn fmt_short(v: f64) -> String {
+    let s = fmt_num(v);
+    match s.trim_end_matches('0').trim_end_matches('.') {
+        "0" if v != 0.0 => v.to_string(),
+        short => short.to_owned(),
+    }
+}
+
 /// 度の値を `45.0000°` の形で表示する（正規化はしない）。
 #[must_use]
 pub fn fmt_deg(deg: f64) -> String {
     format!("{}°", fmt_num(deg))
+}
+
+/// 円弧の区間の数と半径。`4（半径 10）`、半径がそろっていなければ `3（半径 5〜20）`。
+/// 円弧が無ければ `None`。
+///
+/// そろっているかは画面に出る文字で比べる（計算の丸めでずれただけの半径を分けない）。
+fn arcs_text(radii: impl Iterator<Item = f64>) -> Option<String> {
+    let none = (0_usize, f64::INFINITY, 0.0_f64);
+    let (count, min, max) = radii.fold(none, |(n, lo, hi), r| (n + 1, lo.min(r), hi.max(r)));
+    let (lo, hi) = (fmt_radius(min), fmt_radius(max));
+    let radius = if lo == hi { lo } else { format!("{lo}〜{hi}") };
+    (count > 0).then(|| format!("{count}（半径 {radius}）"))
+}
+
+/// 円弧の区間の半径。平らな円弧ほど桁が際限なく増えるので、長くなるものは `1.0e14` のように書く。
+fn fmt_radius(r: f64) -> String {
+    /// これ以上の半径の円弧は、図面の中ではまっすぐに見える。
+    const NEARLY_STRAIGHT: f64 = 1e8;
+    if r < NEARLY_STRAIGHT {
+        fmt_short(r)
+    } else {
+        format!("{r:.1e}")
+    }
 }
 
 fn yes_no(b: bool) -> String {
@@ -193,17 +229,30 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             Item::new("掃引角", fmt_deg(a.sweep().to_degrees())),
             Item::new("弧長", fmt_num(a.length())),
         ],
-        Geometry::Polyline(p) => vec![
+        Geometry::Polyline(p) => {
             // 頂点数は表示だけ（ADR-0040。束縛が頂点を添字で指すため、数は変えない）。
-            Item::new("頂点数", p.vertex_count().to_string()),
-            // 閉じられるのは頂点 3 以上のときだけ（PLINE の「閉じる」と同じ約束）。
-            if p.vertex_count() >= 3 {
+            let mut v = vec![Item::new("頂点数", p.vertex_count().to_string())];
+            // 直線だけのポリラインには出さない（ほとんどの図形で 0 の行が増えるだけになる）。
+            let radii = p.segments().filter_map(|s| match s {
+                Segment::Arc(a) => Some(a.radius()),
+                Segment::Line(_) => None,
+            });
+            if let Some(arcs) = arcs_text(radii) {
+                v.push(Item::new("円弧の区間", arcs));
+            }
+            // 閉じた形になるときだけ変えられる（PLINE の「閉じる」と同じ約束）。
+            v.push(if p.can_close() {
                 Item::toggle("閉じ", Toggle::Closed, p.closed)
             } else {
                 Item::new("閉じ", yes_no(p.closed))
-            },
-            Item::new("長さ", fmt_num(p.length())),
-        ],
+            });
+            v.push(Item::new("長さ", fmt_num(p.length())));
+            // 開いた線は面を囲んでいない。向き（時計回りか）は形に関係しないので符号は落とす。
+            if p.closed {
+                v.push(Item::new("面積", fmt_num(p.area().abs())));
+            }
+            v
+        }
         Geometry::Xline(_) => vec![
             num("通過点 X", F::XlineX),
             num("通過点 Y", F::XlineY),
@@ -369,7 +418,8 @@ mod tests {
         AddEntities, AddLayer, DefineComponent, InsertInstance, MoveEntitiesToLayer,
     };
     use cad_core::component::Placement;
-    use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Xline};
+    use cad_core::geom::tolerance::EPS_LEN;
+    use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Xline};
     use cad_core::{AciColor, Entity};
 
     fn add(doc: &mut Document, geom: Geometry, layer: LayerId) -> cad_core::EntityId {
@@ -418,6 +468,23 @@ mod tests {
         assert_eq!(angle(line(0.0, 0.0, -1.0, 0.0)), "180.0000°");
         assert_eq!(angle(line(0.0, 0.0, 0.0, -1.0)), "270.0000°");
         assert_eq!(angle(line(0.0, 0.0, 1.0, -1.0)), "315.0000°");
+    }
+
+    /// 文の中の数値は、末尾の 0 も長い小数も出さない。0 でない値を 0 とは書かない。
+    #[test]
+    fn short_numbers_drop_trailing_zeros() {
+        for (v, text) in [
+            (10.0, "10"),
+            (100.0, "100"),
+            (2.5, "2.5"),
+            (10.0 / 3.0, "3.3333"),
+            (0.0, "0"),
+            (-0.0, "0"),
+            (-1.25, "-1.25"),
+            (0.00002, "0.00002"),
+        ] {
+            assert_eq!(fmt_short(v), text);
+        }
     }
 
     /// 丸めると 360 や -0 になる値を、`360.0000°` や `-0.0000` で見せない。
@@ -503,15 +570,96 @@ mod tests {
             values(&got),
             vec![("頂点数", "3"), ("閉じ", "いいえ"), ("長さ", "7.0000")]
         );
-        let closed = Polyline {
-            closed: true,
-            ..open
-        };
-        let got = items(&Geometry::Polyline(closed), &defs);
+        let got = items(&Geometry::Polyline(open.with_closed(true)), &defs);
         assert_eq!(
             values(&got),
-            vec![("頂点数", "3"), ("閉じ", "はい"), ("長さ", "12.0000")]
+            vec![
+                ("頂点数", "3"),
+                ("閉じ", "はい"),
+                ("長さ", "12.0000"),
+                ("面積", "6.0000")
+            ]
         );
+    }
+
+    /// 円弧の区間があれば数を出し、長さと面積は弧まで含める。面積は回る向きによらず正。
+    #[test]
+    fn polyline_with_arcs_shows_their_count_and_the_enclosed_area() {
+        let defs = DefinitionTable::new();
+        // 半径 5 の円を、時計回りの半円 2 つで描いたもの。
+        let circle = Polyline::with_bulges(
+            vec![
+                PolyVertex::new(Point2::ORIGIN, -1.0),
+                PolyVertex::new(Point2::new(10.0, 0.0), -1.0),
+            ],
+            true,
+        );
+        let got = items(&Geometry::Polyline(circle.clone()), &defs);
+        assert_eq!(
+            values(&got),
+            vec![
+                ("頂点数", "2"),
+                ("円弧の区間", "2（半径 5）"),
+                ("閉じ", "はい"),
+                ("長さ", "31.4159"),
+                ("面積", "78.5398")
+            ]
+        );
+        assert!(got[2].editor.is_some(), "2 頂点でも開閉を変えられる");
+        // 開いた線には面積を出さない。円弧の区間は 1 つ減る。
+        let got = items(&Geometry::Polyline(circle.with_closed(false)), &defs);
+        assert_eq!(
+            values(&got),
+            vec![
+                ("頂点数", "2"),
+                ("円弧の区間", "1（半径 5）"),
+                ("閉じ", "いいえ"),
+                ("長さ", "15.7080")
+            ]
+        );
+        assert!(got[2].editor.is_some(), "開いた線を閉じ直せる");
+        // 直線だけの 2 頂点は閉じられないので、切り替えも出さない。
+        let two = Polyline::new(vec![Point2::ORIGIN, Point2::new(10.0, 0.0)], false);
+        let got = items(&Geometry::Polyline(two), &defs);
+        assert_eq!(got[1].label, "閉じ");
+        assert!(got[1].editor.is_none());
+    }
+
+    /// 円弧の区間の半径。そろっていれば 1 つ、違えばいちばん小さいものと大きいもの。ほとんど平らな
+    /// 円弧の途方もない半径でも、行が長くならない。
+    #[test]
+    fn polyline_shows_the_radius_of_its_arcs() {
+        let shown = |p: Polyline| {
+            let items = items(&Geometry::Polyline(p), &DefinitionTable::new());
+            let arcs = items.into_iter().find(|i| i.label == "円弧の区間");
+            arcs.map(|i| i.value)
+        };
+        let (a, b) = (Point2::new(0.3, 0.7), Point2::new(900.1, 400.9));
+        for (radius, text) in [(10.0, "10"), (2.5, "2.5"), (0.1 + 0.2, "0.3")] {
+            let rounded = Polyline::rounded_rectangle(a, b, radius).expect("丸められる");
+            assert_eq!(shown(rounded), Some(format!("4（半径 {text}）")));
+        }
+        assert_eq!(
+            shown(Polyline::rectangle(a, b)),
+            None,
+            "直線だけなら出さない"
+        );
+
+        // 幅 `chord` の弦の上の、弧の高さ `height` の円弧をつなぐ。
+        let arcs = |parts: &[(f64, f64)]| {
+            let mut x = 0.0;
+            let mut vertices = Vec::new();
+            for &(chord, height) in parts {
+                vertices.push(PolyVertex::new(Point2::new(x, 0.0), 2.0 * height / chord));
+                x += chord;
+            }
+            vertices.push(PolyVertex::from(Point2::new(x, 0.0)));
+            Polyline::with_bulges(vertices, false)
+        };
+        let mixed = arcs(&[(40.0, 20.0), (10.0, 5.0), (20.0, -10.0)]);
+        assert_eq!(shown(mixed).as_deref(), Some("3（半径 5〜20）"));
+        let flat = arcs(&[(1000.0, 2.5 * EPS_LEN), (10.0, 5.0)]);
+        assert_eq!(shown(flat).as_deref(), Some("2（半径 5〜5.0e13）"));
     }
 
     #[test]

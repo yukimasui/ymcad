@@ -139,7 +139,7 @@ pub fn format_bytes(bytes: usize) -> String {
     if bytes >= MIB {
         // 小数 1 桁（10 倍して整数で割る。`as` による浮動小数点への変換を避ける）。
         let tenths = bytes * 10 / MIB;
-        if tenths % 10 == 0 {
+        if tenths.is_multiple_of(10) {
             format!("{} MiB", tenths / 10)
         } else {
             format!("{}.{} MiB", tenths / 10, tenths % 10)

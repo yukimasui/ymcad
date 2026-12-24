@@ -22,9 +22,11 @@ pub mod param;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Command, Document, EntityId, Geometry, LayerId};
 
+use crate::cmdline::dimension::DimKind;
 use crate::file_ops::FileAction;
 use crate::input::ViewAction;
 use crate::selection::Selection;
+use crate::shortcuts;
 
 pub use entity_preview::{EntityPreview, PreviewCtx};
 
@@ -59,6 +61,8 @@ pub enum StepOutcome {
     Continue,
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
+    /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
+    ApplyAndTell(Box<dyn Command>, String),
     /// コマンドを適用して、同じツールのまま入力を続ける。
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。
@@ -66,6 +70,8 @@ pub enum StepOutcome {
     /// ビュー操作を行って終了する（ZOOM）。
     View(ViewAction),
     /// 何も適用せずに終了する。
+    ///
+    /// 空の `Enter` への答えなら、描きかけの途中では終わらない（`Session::finish_by_enter`）。
     Finish,
     /// 入力を受け付けず、メッセージを出して同じ状態のまま待つ。
     Reject(String),
@@ -74,18 +80,11 @@ pub enum StepOutcome {
     Abort(String),
     /// コマンド間で覚える設定を更新し、同じツールのまま入力を続ける。
     Setting(ToolSettings),
-    /// コマンドを適用し、**コンポーネントの編集セッションを始める**。
+    /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
-    /// `EDITCOMP` 専用。適用でどの要素が置かれたかは `Session` が差分から求める。
+    /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
     /// コマンド名で分岐すると、名前を変えたときに静かに壊れる。
-    ApplyAndEdit {
-        /// 適用するコマンド（`EnterDefinitionEdit`）。
-        command: Box<dyn Command>,
-        /// 編集する定義。
-        definition: cad_core::DefinitionId,
-        /// 入口になったインスタンスの配置。
-        placement: cad_core::component::Placement,
-    },
+    EditComponent(EntityId),
 }
 
 /// ツールが図面を読むための文脈。
@@ -127,27 +126,59 @@ pub struct ToolSettings {
     pub chamfer_d1: f64,
     /// CHAMFER の 2 本目の距離。
     pub chamfer_d2: f64,
+    /// RECTANGLE の角丸の半径。0 なら角を丸めない。
+    pub rectangle_radius: f64,
 }
 
 impl Default for ToolSettings {
     fn default() -> Self {
         // AutoCAD の初期値は 0 だが、0 だと最初の実行が必ず失敗して分かりにくい。
-        // すぐ試せるよう 10 から始める。
+        // すぐ試せるよう 10 から始める。矩形は、角が尖っているのがふつうの形なので 0。
         Self {
             fillet_radius: 10.0,
             chamfer_d1: 10.0,
             chamfer_d2: 10.0,
+            rectangle_radius: 0.0,
         }
     }
 }
 
+/// ツールの写しを作る。
+///
+/// `Session` が 1 手ごとの控えを取るのに使う（コマンドの途中の「1 手戻る」。ADR-0052）。
+/// `Clone` は `dyn Tool` に使えない（自分の型を返すため）ので、箱に入れて返す形にしている。
+/// **自分で実装しない。** ツールに `#[derive(Clone)]` を付ければ、下の実装で足りる。
+/// 付け忘れると [`Tool`] を実装した所でコンパイルが通らないので、戻れないツールは作れない。
+pub trait ToolClone {
+    /// いまの状態の写し。
+    fn clone_box(&self) -> Box<dyn Tool>;
+}
+
+impl<T: Tool + Clone + 'static> ToolClone for T {
+    fn clone_box(&self) -> Box<dyn Tool> {
+        Box::new(self.clone())
+    }
+}
+
 /// 対話的コマンドの状態機械。
-pub trait Tool: std::fmt::Debug {
+///
+/// **状態は自分のフィールドだけに持つ**（`Rc<RefCell<..>>` などで外と共有しない）。
+/// 「1 手戻る」は、手を渡す前の写し（[`ToolClone`]）に戻すだけで成り立たせている。
+pub trait Tool: std::fmt::Debug + ToolClone {
     /// コマンド名（`"LINE"` など）。履歴表示と再実行に使う。
     fn name(&self) -> &'static str;
 
     /// いま表示すべきプロンプト（例: `線分の次の点を指定:`）。
     fn prompt(&self) -> String;
+
+    /// 画面に出すプロンプト。`settings` は、いまの設定。
+    ///
+    /// ふつうは [`Self::prompt`] のまま。**前の回から引き継いだ設定で結果が変わるツール**が、その値を
+    /// 見せるために書き換える（RECTANGLE の角丸の半径）。始めたときの値をツールに持たせてはいけない。
+    /// 1 手戻ってもツールの状態しか戻らず設定は残る（ADR-0052）ので、見えている値と使われる値が食い違う。
+    fn prompt_with(&self, _settings: &ToolSettings) -> String {
+        self.prompt()
+    }
 
     /// 相対座標入力（`@100,50`）の基準となる直前の点。
     fn last_point(&self) -> Option<Point2> {
@@ -167,6 +198,11 @@ pub trait Tool: std::fmt::Debug {
         None
     }
 
+    /// 寸法入力の欄の見せ方。
+    fn dimension_kind(&self) -> DimKind {
+        DimKind::default()
+    }
+
     /// 直交モード（F8）・極トラッキング（F10）の基準点（ADR-0038）。
     ///
     /// 既定は寸法入力の基点、無ければ直前の点。寸法入力に参加しない
@@ -184,6 +220,14 @@ pub trait Tool: std::fmt::Debug {
     /// 覚えたまま進むと、消えた ID を `Command` に渡したり、ロックされた図形を変えたりする。
     fn held_entities(&self) -> Vec<EntityId> {
         Vec::new()
+    }
+
+    /// いまは始められない理由と、次にすること。始められるなら `None`。
+    ///
+    /// `Session` がツールを走らせる 1 か所（`begin_tool`）で確かめるので、打っても、リボンや
+    /// 右クリックのメニューからでも、空の Enter で繰り返しても、同じように断られる。
+    fn refusal(&self, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
     }
 
     /// 開始時に選択を必要とするか（ERASE / MOVE / COPY）。
@@ -239,6 +283,14 @@ pub trait Tool: std::fmt::Debug {
         _at: Point2,
         _ctx: &mut PreviewCtx<'_>,
     ) -> Option<EntityPreview> {
+        None
+    }
+
+    /// 途中でやめる（`Esc`）ときに図面へ残す分と、残したことの案内。既定は `None`（残すものが無い）。
+    ///
+    /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
+    /// 引くたびに図面へ入る LINE は、やめても引いた分が残っているので要らない。
+    fn keep_on_cancel(&self, _ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
         None
     }
 
@@ -303,6 +355,17 @@ impl CommandSpec {
     pub fn alias_text(&self) -> String {
         self.aliases.join(", ")
     }
+
+    /// 候補一覧に出す説明。キーボードのショートカットがあれば後ろに添える（`上書き保存  Ctrl+S`）。
+    ///
+    /// キーは `summary` に書かず、`shortcuts` の表から作る（説明とキーの判定がずれないように）。
+    #[must_use]
+    pub fn summary_with_key(&self) -> String {
+        match shortcuts::command_label(self.name) {
+            Some(keys) => format!("{}  {keys}", self.summary),
+            None => self.summary.to_owned(),
+        }
+    }
 }
 
 /// 全コマンド。候補一覧にもこの順で出る。
@@ -328,13 +391,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "RECTANGLE",
         aliases: &["RECTANG", "REC"],
-        summary: "矩形（対角2点）",
+        summary: "矩形（対角2点・角丸）",
         kind: CommandKind::Tool(|| Box::new(draw::RectangleTool::default())),
     },
     CommandSpec {
         name: "POLYLINE",
         aliases: &["PLINE", "PL"],
-        summary: "連結ポリライン",
+        summary: "連結ポリライン（線分と円弧）",
         kind: CommandKind::Tool(|| Box::new(draw::PolylineTool::default())),
     },
     CommandSpec {
@@ -490,7 +553,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "UNDO",
         aliases: &["U"],
-        summary: "直前の操作を取り消す",
+        summary: "直前の操作を取り消す（コマンドの途中では 1 手戻る）",
         kind: CommandKind::Immediate(Immediate::Undo),
     },
     CommandSpec {
@@ -508,13 +571,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "PROPERTIES",
         aliases: &["PR"],
-        summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）  Ctrl+1",
+        summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）",
         kind: CommandKind::Immediate(Immediate::PropertiesPanel),
     },
     CommandSpec {
         name: "SELECTALL",
         aliases: &[],
-        summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）  Ctrl+A",
+        summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）",
         kind: CommandKind::Immediate(Immediate::SelectAll),
     },
     CommandSpec {
@@ -660,8 +723,12 @@ impl Immediate {
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
     ///
-    /// UNDO / REDO は図面を変え、ENDCOMP は編集を終え、NEW / OPEN / 終了は図面を入れ替える
-    /// （捨てる）ので中断する。SELECTALL は選択を変える（実行中のツールが前提にしている選択を
+    /// UNDO / REDO は、実行中は**そのコマンドの手**に対する操作になる（UNDO は 1 手戻る、REDO は
+    /// 「途中ではやり直せない」と案内するだけ。`Session::run_immediate`、ADR-0052）。中断してから
+    /// 図面を取り消すと、ボタンに書いてある `Ctrl+Z` や打った `U` と違う結果になる。
+    ///
+    /// ENDCOMP は編集を終え、NEW / OPEN / 終了は図面を入れ替える（捨てる）ので中断する。
+    /// SELECTALL は選択を変える（実行中のツールが前提にしている選択を
     /// 横から変えない）ので中断する。ただし選択待ちの間だけは中断せずに選び足す
     /// （`Session::start_command_from_ui`。Ctrl+A と同じ。ADR-0044）。
     /// `_` を書かずに全部の種類を並べて、種類を足したときにここで決めさせる。
@@ -671,10 +738,10 @@ impl Immediate {
             Self::LayerPanel
             | Self::ComponentPanel
             | Self::PropertiesPanel
-            | Self::File(FileAction::Save | FileAction::SaveAs) => true,
-            Self::Undo
+            | Self::Undo
             | Self::Redo
-            | Self::SelectAll
+            | Self::File(FileAction::Save | FileAction::SaveAs) => true,
+            Self::SelectAll
             | Self::EndComponentEdit
             | Self::File(FileAction::New | FileAction::Open | FileAction::Quit) => false,
         }

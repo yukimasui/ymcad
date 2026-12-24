@@ -12,7 +12,7 @@ use cad_core::command::{
     TrimEntity,
 };
 use cad_core::component::Placement;
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::AciColor;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
@@ -296,12 +296,18 @@ fn random_drawing(rng: &mut Lcg) -> (Document, Vec<EntityId>) {
             0..=4 => Geometry::Line(Line::new(c, c + Vec2::polar(a0, rng.next_f64(10.0, 70.0)))),
             5 => Geometry::Circle(Circle::new(c, r)),
             6 => Geometry::Arc(Arc::new(c, r, a0, a0 + rng.next_f64(0.5, 4.0))),
-            7 => Geometry::Polyline(Polyline::new(
-                (0..4)
-                    .map(|_| c + Vec2::new(rng.next_f64(-30.0, 30.0), rng.next_f64(-30.0, 30.0)))
-                    .collect(),
-                rng.below(2) == 0,
-            )),
+            7 => {
+                // 半分は円弧の区間つき（弧も境界になる）。
+                let arcs = rng.next_f64(0.0, 1.0) < 0.5;
+                let vertices = (0..4)
+                    .map(|_| {
+                        let d = Vec2::new(rng.next_f64(-30.0, 30.0), rng.next_f64(-30.0, 30.0));
+                        let bulge = if arcs { rng.next_f64(-2.0, 2.0) } else { 0.0 };
+                        PolyVertex::new(c + d, bulge)
+                    })
+                    .collect();
+                Geometry::Polyline(Polyline::with_bulges(vertices, rng.below(2) == 0))
+            }
             8 if rng.below(3) == 0 => {
                 Geometry::Xline(Xline::new(c, Vec2::from_angle(a0)).expect("単位ベクトル"))
             }
@@ -372,7 +378,7 @@ fn tiles(target: &Line, parts: &[Line]) -> bool {
 #[test]
 fn trim_preview_matches_the_result() {
     let (mut ok, mut failed) = (0, 0);
-    for seed in 1..=8 {
+    for seed in 1..=10 {
         let mut rng = Lcg::new(seed);
         let (mut doc, targets) = random_drawing(&mut rng);
         let mut boundaries = Boundaries::default();

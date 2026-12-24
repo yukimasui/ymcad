@@ -46,10 +46,15 @@ jobs:
 
           cargo run -q -p cad-core --example write_sample -- "$out/sample.ymc"
           python3 tools/validate_ymc.py "$out/sample.ymc" \
-            --expect arc=1,xline=1,polyline=1,instance=3,circle=2
+            --expect arc=1,xline=1,polyline=1,polyline_arcs=1,instance=3,circle=2
 
           cargo run -q -p cad-core --example write_sample -- "$out/sample.dxf"
           python3 tools/validate_dxf_r12.py "$out/sample.dxf"
+
+      # DXF の文字コードの変換表は生成物。表だけ・作り方だけが直されたことに気づくため、
+      # Python の標準のコーデックと、全部の符号位置で比べる（ADR-0070）。
+      - name: 文字コードの変換表がコーデックと同じであること
+        run: python3 tools/make_codepages.py --check
 
       # MCP サーバー（ymcad-mcp）を Python の別実装のクライアントで通しで動かす。
       # Rust の結合テストはサーバーと同じ serde_json で読み書きするので、同じ誤解を見逃しうる。

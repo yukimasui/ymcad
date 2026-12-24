@@ -26,7 +26,8 @@ use crate::error::{CadError, Result};
 /// - **ポリラインは頂点の数が同じものどうしだけ**。数が違えば
 ///   [`CadError::NotEditable`]。束縛は頂点を添字で指す（`PolylineVx(i)` など）ので、
 ///   減らすと指す先の無い束縛が黙って消え、途中に足すと別の頂点を指すようになる。
-///   開いている・閉じている（`closed`）の切り替えは許す（頂点の添字は変わらない）
+///   ふくらみ（円弧の区間）の変更と、開いている・閉じている（`closed`）の切り替えは許す
+///   （頂点の添字は変わらない）
 /// - **インスタンスは配置（基点・回転・倍率・反転）だけ**。参照する定義と
 ///   パラメータの上書きが元と違えば [`CadError::NotEditable`]。
 ///   上書きは [`SetInstanceOverride`](super::SetInstanceOverride) の経路で
@@ -709,8 +710,8 @@ mod tests {
 
     /// 定義 1 つ（3 頂点のポリライン、頂点 2 の X に束縛）を置き、インプレース編集に入った図面。
     ///
-    /// 返すのは（図面, 定義, 編集に入ったときの配置, 図面に出たポリラインの ID）。
-    fn doc_editing_bound_polyline() -> (Document, DefinitionId, Placement, EntityId) {
+    /// 返すのは（図面, 入口だったインスタンス, 図面に出たポリラインの ID）。
+    fn doc_editing_bound_polyline() -> (Document, (EntityId, Entity), EntityId) {
         let mut doc = Document::new();
         let contents = vec![Entity::new(
             poly(vec![p(0.0, 0.0), p(4.0, 0.0), p(4.0, 3.0)], false),
@@ -736,15 +737,15 @@ mod tests {
             Binding::new(0, Slot::PolylineVx(2), parse("幅").unwrap()),
         )))
         .unwrap();
-        let placement = Placement::at(p(10.0, 20.0));
         doc.apply(Box::new(InsertInstance::new(
             "INSERT",
             def,
-            placement,
+            Placement::at(p(10.0, 20.0)),
             LayerId::ZERO,
         )))
         .unwrap();
         let inst = doc.entities().ids().next().unwrap();
+        let entrance = (inst, doc.entities().get(inst).unwrap().clone());
 
         doc.apply(Box::new(EnterDefinitionEdit::new("EDITCOMP", inst)))
             .unwrap();
@@ -754,25 +755,24 @@ mod tests {
             .find(|(_, e)| matches!(e.geom, Geometry::Polyline(_)))
             .expect("中身が図面に出ていること")
             .0;
-        (doc, def, placement, member)
+        (doc, entrance, member)
     }
 
     /// 編集を抜けて、定義に残った束縛を返す。
     fn exit_and_bindings(
         doc: &mut Document,
-        def: DefinitionId,
-        placement: Placement,
+        entrance: (EntityId, Entity),
         member: EntityId,
     ) -> Vec<Binding> {
         doc.apply(Box::new(ExitDefinitionEdit::new(
-            "EDITCOMP",
-            def,
-            placement,
+            "ENDCOMP",
+            entrance,
             vec![member],
             vec![Some(0)],
         )))
         .unwrap();
-        doc.definitions().get(def).unwrap().bindings.clone()
+        let (_, def) = doc.definitions().iter().next().unwrap();
+        def.bindings.clone()
     }
 
     /// **インプレース編集中に頂点を減らす置き換えは拒まれ、束縛も形も残ること**（Issue #55 の再現）。
@@ -780,7 +780,7 @@ mod tests {
     /// 通してしまうと、編集を抜けたときに `Binding::fits` に落ちて束縛が黙って消える。
     #[test]
     fn in_place_edit_rejects_dropping_a_bound_polyline_vertex() {
-        let (mut doc, def, placement, member) = doc_editing_bound_polyline();
+        let (mut doc, entrance, member) = doc_editing_bound_polyline();
         let before = geom_of(&doc, member);
 
         let err = assert_rejected(
@@ -794,7 +794,7 @@ mod tests {
         assert!(matches!(err, CadError::NotEditable(_)), "{err:?}");
         assert_eq!(geom_of(&doc, member), before, "形は変わらない");
 
-        let bindings = exit_and_bindings(&mut doc, def, placement, member);
+        let bindings = exit_and_bindings(&mut doc, entrance, member);
         assert_eq!(bindings.len(), 1, "**束縛が残る**");
         assert_eq!(bindings[0].slot, Slot::PolylineVx(2));
     }
@@ -802,7 +802,7 @@ mod tests {
     /// 頂点の数が同じなら、インプレース編集中でも今までどおり置き換えられ、束縛も残ること。
     #[test]
     fn in_place_edit_accepts_same_vertex_count_and_keeps_the_binding() {
-        let (mut doc, def, placement, member) = doc_editing_bound_polyline();
+        let (mut doc, entrance, member) = doc_editing_bound_polyline();
         let moved = poly(vec![p(10.0, 20.0), p(14.0, 20.0), p(14.0, 25.0)], true);
 
         doc.apply(Box::new(ReplaceGeometries::one(
@@ -813,7 +813,7 @@ mod tests {
         .unwrap();
         assert_eq!(geom_of(&doc, member), moved);
 
-        let bindings = exit_and_bindings(&mut doc, def, placement, member);
+        let bindings = exit_and_bindings(&mut doc, entrance, member);
         assert_eq!(bindings.len(), 1, "束縛が残る");
         assert_eq!(bindings[0].slot, Slot::PolylineVx(2));
     }

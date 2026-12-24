@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::lost::{self, Lost};
 use super::xform::{transform_geometry, Affine, InsertXform, Shape};
 use super::{BlockRecord, InsertRecord, LayerRecord, RawEntity, RawKind, ReadReport, Tally};
 use crate::command::{
@@ -86,7 +87,7 @@ fn block_key(name: &str) -> String {
 }
 
 /// モデル空間・ペーパー空間を表すブロック名か。
-fn is_layout_block(name: &str) -> bool {
+pub(super) fn is_layout_block(name: &str) -> bool {
     let upper = name.to_uppercase();
     [
         "*MODEL_SPACE",
@@ -163,6 +164,8 @@ struct ExpansionHits {
 struct Log {
     /// 読むときに数えたもの（`ENTITIES` と、定義にしたブロックのぶん）。
     tally: Tally,
+    /// 用紙（レイアウト）の図形。どれも読まないので、`tally` とは分けて伝える。
+    layouts: Tally,
     /// 縦横の倍率が違うので展開した `INSERT` の数。
     expanded: usize,
     /// 倍率 0 などで潰れるので読まなかった `INSERT` の数。
@@ -198,22 +201,70 @@ struct Log {
 }
 
 impl Log {
-    fn into_warnings(self) -> Vec<String> {
+    /// 元のファイルにあって、図面に無いもの。多い順。
+    ///
+    /// 何が無いかを言えるものだけにする。BYBLOCK の色と、壊れていたふくらみは入れない（警告だけ）。
+    fn lost(&self) -> Vec<Lost> {
+        // 理由の違いは警告に書いてある。
+        let references = self.cycles.count
+            + self.undefined.count
+            + self.layout_refs
+            + self.degenerate_inserts
+            + self.expansion_degenerate
+            + self.expansion_truncated
+            + self.too_many_items
+            + self.too_deep_expansion;
+        let others = [
+            ("傾いた図形", self.tally.oblique),
+            ("ブロック参照", references),
+            ("外部参照", self.xrefs.count),
+            (
+                "ブロックの定義",
+                self.nameless_blocks + self.duplicate_blocks.count,
+            ),
+            // 形は残るが、ばらの図形になる。
+            ("ブロックのまとまり", self.expanded),
+            ("ポリラインの太さ", self.tally.wide),
+            ("用紙（レイアウト）の図形", self.layout_entities()),
+        ];
+        let mut lost = lost::by_name(&self.tally.unread);
+        lost.extend(
+            others
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(name, count)| Lost::new(name, count)),
+        );
+        lost.sort_by_key(|l| std::cmp::Reverse(l.count));
+        lost
+    }
+
+    /// 用紙（レイアウト）の図形の数。
+    fn layout_entities(&self) -> usize {
+        self.layouts.unread.values().sum()
+    }
+
+    fn warnings(&self) -> Vec<String> {
         let mut w = Vec::new();
         if !self.tally.unread.is_empty() {
-            let mut kinds: Vec<(&String, &usize)> = self.tally.unread.iter().collect();
-            // 多い順、同数なら名前順。
-            kinds.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-            let list: Vec<String> = kinds.iter().map(|(k, n)| format!("{k} {n} 件")).collect();
+            let kinds: Vec<String> = lost::by_name(&self.tally.unread)
+                .iter()
+                .map(|kind| format!("{} {} 件", kind.name, kind.count))
+                .collect();
             w.push(format!(
-                "ymcad に無い種類の図形は読み込みませんでした: {}",
-                list.join("、")
+                "読み込めない種類の図形は飛ばしました: {}",
+                kinds.join("、")
+            ));
+        }
+        if self.layout_entities() > 0 {
+            w.push(format!(
+                "用紙（レイアウト）の図形 {} 件は読み込みませんでした",
+                self.layout_entities()
             ));
         }
         if self.expanded > 0 {
             w.push(format!(
                 "縦横の倍率が違うブロック参照 {} 件は、コンポーネントでは表せないため普通の図形に展開しました\
-                 （円・円弧は楕円になるのでポリラインで近似しています）",
+                 （円・円弧と、ポリラインの円弧の区間は、楕円になるので折れ線で近似しています）",
                 self.expanded
             ));
         }
@@ -227,6 +278,18 @@ impl Log {
             w.push(format!(
                 "押し出し方向が Z 軸から傾いた図形 {} 件は、2D に落とせないため読み込みませんでした",
                 self.tally.oblique
+            ));
+        }
+        if self.tally.wide > 0 {
+            w.push(format!(
+                "ポリラインの太さは表示しません（{} 本）",
+                self.tally.wide
+            ));
+        }
+        if self.tally.broken_bulges > 0 {
+            w.push(format!(
+                "ふくらみの値が壊れている頂点 {} 個は、直線でつなぎました",
+                self.tally.broken_bulges
             ));
         }
         if self.cycles.count > 0 {
@@ -326,6 +389,7 @@ impl<'a> BlockTable<'a> {
             }
             let key = block_key(&b.name);
             if is_layout_block(&b.name) {
+                log.layouts.absorb(&b.tally);
                 layouts.insert(key);
                 continue;
             }
@@ -481,22 +545,26 @@ struct LayerMap {
 
 impl LayerMap {
     fn new(doc: &mut Document, records: &[LayerRecord]) -> Result<Self> {
-        let mut ids = HashMap::new();
-        ids.insert("0".to_string(), LayerId::ZERO);
+        let mut map = Self {
+            ids: HashMap::from([("0".to_owned(), LayerId::ZERO)]),
+        };
+        // 同じ名前のレコードが 2 つあれば 1 つのレイヤにまとめ、属性は後のものにする。
         for rec in records {
-            if rec.name == "0" {
-                apply_layer_props(doc, LayerId::ZERO, rec)?;
-                continue;
-            }
-            doc.apply(Box::new(AddLayer::new(rec.name.clone(), rec.color)))?;
-            let id = doc
-                .layers()
-                .by_name(&rec.name)
-                .ok_or(CadError::LayerNotFound)?;
+            let id = map.find_or_add(doc, &rec.name, rec.color)?;
             apply_layer_props(doc, id, rec)?;
-            ids.insert(rec.name.clone(), id);
         }
-        Ok(Self { ids })
+        Ok(map)
+    }
+
+    /// 名前のレイヤ。無ければ作る（`AddLayer` は同じ名前があると断る）。
+    fn find_or_add(&mut self, doc: &mut Document, name: &str, color: AciColor) -> Result<LayerId> {
+        if let Some(id) = self.ids.get(name) {
+            return Ok(*id);
+        }
+        doc.apply(Box::new(AddLayer::new(name, color)))?;
+        let id = doc.layers().by_name(name).ok_or(CadError::LayerNotFound)?;
+        self.ids.insert(name.to_owned(), id);
+        Ok(id)
     }
 
     /// 図形が参照しているのにテーブルに無いレイヤを作る。
@@ -506,15 +574,7 @@ impl LayerMap {
         raws: impl Iterator<Item = &'r RawEntity>,
     ) -> Result<()> {
         for raw in raws {
-            if self.ids.contains_key(&raw.layer) {
-                continue;
-            }
-            doc.apply(Box::new(AddLayer::new(raw.layer.clone(), AciColor::WHITE)))?;
-            let id = doc
-                .layers()
-                .by_name(&raw.layer)
-                .ok_or(CadError::LayerNotFound)?;
-            self.ids.insert(raw.layer.clone(), id);
+            self.find_or_add(doc, &raw.layer, AciColor::WHITE)?;
         }
         Ok(())
     }
@@ -895,9 +955,13 @@ pub(super) fn build_document(
     doc.clear_history();
     doc.mark_saved(None);
 
+    let (warnings, lost) = (log.warnings(), log.lost());
+    log.tally.absorb(&log.layouts);
     Ok(ReadReport {
         document: doc,
-        warnings: log.into_warnings(),
+        warnings,
+        lost,
+        unread: log.tally.unread,
     })
 }
 

@@ -18,17 +18,97 @@
 //! ```
 
 use cad_core::command::{
-    DefineComponent, DeleteEntities, EnterDefinitionEdit, InsertInstance, MacroCommand,
-    SetDefinitionContents,
+    DefineComponent, DeleteEntities, InsertInstance, MacroCommand, SetDefinitionContents,
 };
-use cad_core::component::Placement;
+use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
 use cad_core::geom::Point2;
-use cad_core::{Entity, Geometry};
+use cad_core::{DefinitionId, Entity, Geometry};
+
+use crate::cmdline::{coord, prompt};
+use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
+/// 打たれた名前と定義名の照合の結果。
+#[derive(Debug, PartialEq, Eq)]
+enum NameMatch<'a, T> {
+    Found(T),
+    /// 表記の違いを無視すると 2 つ以上に当たる。当たった名前（定義表の順）。
+    Ambiguous(Vec<&'a str>),
+    NotFound,
+}
+
+/// 大文字小文字・全角半角・長音とハイフンの違いを落とした形。
+fn fold_name(name: &str) -> String {
+    coord::normalize_ascii(name).trim().to_uppercase()
+}
+
+/// `typed` に当たる名前を `names` から選ぶ。先に当たった段で決める。
+///
+/// 1. 打ったままの完全一致
+/// 2. 大文字小文字・全角半角・長音とハイフンの違いを落として（[`fold_name`]）比べる。
+///    1 つならそれ、**2 つ以上なら選ばない**（どれかを黙って書き換えないように）。
+///    長音が `-` に変わって作られた定義（`コンポ-ネント2`）もここで引ける（Issue #105）
+/// 3. 近い名前が 1 つも無いときだけ、数の書き方を読み替える（`1.50` → `1.5`）
+fn match_name<'a, T: Copy>(names: &[(T, &'a str)], typed: &str) -> NameMatch<'a, T> {
+    let exact = |wanted: &str| names.iter().find(|(_, n)| *n == wanted).map(|(id, _)| *id);
+    if let Some(id) = exact(typed) {
+        return NameMatch::Found(id);
+    }
+
+    let folded = fold_name(typed);
+    let near: Vec<(T, &str)> = names
+        .iter()
+        .copied()
+        .filter(|(_, n)| fold_name(n) == folded)
+        .collect();
+    match near.as_slice() {
+        [] => coord::parse_number(typed)
+            .and_then(|n| exact(&super::edit::format_number_name(n)))
+            .map_or(NameMatch::NotFound, NameMatch::Found),
+        [(id, _)] => NameMatch::Found(*id),
+        _ => NameMatch::Ambiguous(near.iter().map(|(_, n)| *n).collect()),
+    }
+}
+
+/// 打たれた名前で定義を引く。INSERT / BIND / PARAM / REDEFINE で同じ読み方・同じ断り方をする。
+///
+/// 読み方は [`match_name`]。引けなければ、次に何を打てばよいかの案内を返す。
+pub(super) fn resolve_definition(
+    table: &DefinitionTable,
+    name: &str,
+) -> Result<DefinitionId, String> {
+    let names: Vec<(DefinitionId, &str)> =
+        table.iter().map(|(id, d)| (id, d.name.as_str())).collect();
+    match match_name(&names, name) {
+        NameMatch::Found(id) => Ok(id),
+        NameMatch::Ambiguous(near) => Err(format!(
+            "「{name}」に近い名前が複数あります: {}。一覧の綴りのとおりに打ってください",
+            near.join("、")
+        )),
+        NameMatch::NotFound if names.is_empty() => {
+            Err("コンポーネントがまだありません（COMPONENT で作成してください）".to_owned())
+        }
+        NameMatch::NotFound => {
+            let known: Vec<&str> = names.iter().map(|(_, n)| *n).collect();
+            Err(format!(
+                "「{name}」がありません。あるのは: {}",
+                known.join(" / ")
+            ))
+        }
+    }
+}
+
+/// 名前を打つ段階で座標の書式が打たれたときの断り。COMPONENT と GROUP で使う。
+pub(super) fn coordinate_is_not_a_name(text: &str) -> String {
+    format!(
+        "「{}」は座標の書式なので名前にできません。別の名前を入力してください",
+        text.trim()
+    )
+}
+
 /// 選択からコンポーネント定義を作り、その場でインスタンスに置き換える。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ComponentTool {
     state: State,
 }
@@ -61,6 +141,11 @@ impl Tool for ComponentTool {
         true
     }
 
+    /// 名前は打ったまま受ける（長音を `-` に直さない。大文字にもしない）。
+    fn wants_raw_text(&self) -> bool {
+        matches!(self.state, State::Naming { .. })
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.state, input) {
             (State::Selecting, StepInput::SelectionReady) => {
@@ -77,10 +162,13 @@ impl Tool for ComponentTool {
             (State::Naming { origin }, StepInput::Enter) => {
                 self.commit(ctx, origin, ctx.doc.definitions().next_default_name())
             }
-            (State::Naming { origin }, StepInput::Word(w)) => self.commit(ctx, origin, w),
-            // `1` のような入力は数値として渡ってくるので、名前へ戻す。
-            (State::Naming { origin }, StepInput::Number(n)) => {
-                self.commit(ctx, origin, super::edit::format_number_name(n))
+            // 生の文字列で届くので、座標を打ったぶんはここで断る。
+            (State::Naming { origin }, StepInput::Word(w)) => match coord::parse(&w) {
+                Some(_) => StepOutcome::Reject(coordinate_is_not_a_name(&w)),
+                None => self.commit(ctx, origin, w.trim().to_owned()),
+            },
+            (State::Naming { .. }, StepInput::Point(_)) => {
+                StepOutcome::Reject("コンポーネント名を入力してください".to_owned())
             }
 
             (_, StepInput::Enter | StepInput::SelectionReady) => StepOutcome::Finish,
@@ -118,7 +206,9 @@ impl ComponentTool {
         // 複数レイヤに散っている場合は現在レイヤを使う。
         let layer = single_layer(&contents).unwrap_or(ctx.layer);
 
-        StepOutcome::Apply(Box::new(MacroCommand::new(
+        // 見た目は変わらないので、できたことを言葉で伝える。
+        let done = format!("「{def_name}」を作りました（図形 {} 個）", targets.len());
+        let command = MacroCommand::new(
             "COMPONENT",
             vec![
                 Box::new(DefineComponent::new(
@@ -131,7 +221,8 @@ impl ComponentTool {
                 // 定義の ID は前のコマンドから受け取れないので、名前で引き直す。
                 Box::new(InsertNewlyDefined::new(def_name, origin, layer)),
             ],
-        )))
+        );
+        StepOutcome::ApplyAndTell(Box::new(command), done)
     }
 }
 
@@ -147,13 +238,17 @@ fn single_layer(contents: &[Entity]) -> Option<cad_core::LayerId> {
 /// **`DefinitionId` を作る側と使う側が同じ手に入っているので、名前で橋渡しする。**
 ///
 /// 「定義表の最後の 1 件」を使う手もあるが、Redo では `DefineComponent` が
-/// `restore_definition` で元の ID に戻すため「最後」であることが自明でなくなる。
+/// 定義を元の ID に戻すため「最後」であることが自明でなくなる。
 /// 名前は一意で安定なので、そちらで引く。
+///
+/// 引くのは初回だけ。以後は同じ [`InsertInstance`] を使い回す（作り直すとインスタンスの ID が
+/// 変わり、それを指す後のコマンドがやり直せなくなる。ADR-0051）。
 #[derive(Debug)]
 struct InsertNewlyDefined {
     def_name: String,
     origin: Point2,
     layer: cad_core::LayerId,
+    /// 初回に作る。取り消しても捨てない。
     inner: Option<InsertInstance>,
 }
 
@@ -170,21 +265,26 @@ impl InsertNewlyDefined {
 
 impl cad_core::Command for InsertNewlyDefined {
     fn execute(&mut self, ctx: &mut cad_core::EditCtx<'_>) -> cad_core::Result<()> {
-        let Some(def) = ctx.definitions().by_name(&self.def_name) else {
-            return Err(cad_core::CadError::DefinitionNotFound);
+        let inner = match &mut self.inner {
+            Some(inner) => inner,
+            None => {
+                let def = ctx
+                    .definitions()
+                    .by_name(&self.def_name)
+                    .ok_or(cad_core::CadError::DefinitionNotFound)?;
+                let at = Placement::at(self.origin);
+                self.inner
+                    .insert(InsertInstance::new("COMPONENT", def, at, self.layer))
+            }
         };
-        let mut cmd = InsertInstance::new("COMPONENT", def, Placement::at(self.origin), self.layer);
-        cmd.execute(ctx)?;
-        self.inner = Some(cmd);
-        Ok(())
+        inner.execute(ctx)
     }
 
     fn undo(&mut self, ctx: &mut cad_core::EditCtx<'_>) -> cad_core::Result<()> {
-        if let Some(cmd) = &mut self.inner {
-            cmd.undo(ctx)?;
+        match &mut self.inner {
+            Some(inner) => inner.undo(ctx),
+            None => Ok(()),
         }
-        self.inner = None;
-        Ok(())
     }
 
     fn name(&self) -> &'static str {
@@ -196,8 +296,38 @@ impl cad_core::Command for InsertNewlyDefined {
 // INSERT
 // ---------------------------------------------------------------------------
 
+/// いまの編集の中に `def` を置けない理由。置けるなら `None`。
+///
+/// 編集中のコンポーネント自身や、それを含むものを置くと、`ENDCOMP` が書き戻せない
+/// （自分を含む定義になる。ADR-0067）。描き終えてから断られないよう、選ぶ時点で断る。
+/// 編集していなければ、何を置いても循環しない。
+#[must_use]
+pub fn insert_refusal(
+    defs: &DefinitionTable,
+    editing: Option<&EditSession>,
+    def: DefinitionId,
+) -> Option<String> {
+    let edited = editing?.definition();
+    if !would_create_cycle(edited, def, defs) {
+        return None;
+    }
+    let name = |id| defs.get(id).map_or("", |d| d.name.as_str());
+    Some(if def == edited {
+        format!(
+            "「{}」は編集中のコンポーネントなので、この中には置けません",
+            name(def)
+        )
+    } else {
+        format!(
+            "「{}」は編集中の「{}」を含んでいるので、この中には置けません",
+            name(def),
+            name(edited)
+        )
+    })
+}
+
 /// コンポーネントを配置する。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct InsertTool {
     state: InsertState,
 }
@@ -249,13 +379,23 @@ impl Tool for InsertTool {
         }
     }
 
+    /// 回転角は、挿入位置からの向きをクリックしても決められる。その基準点（ROTATE の基点と同じ）。
+    fn last_point(&self) -> Option<Point2> {
+        match self.state {
+            InsertState::Rotation { origin, .. } => Some(origin),
+            _ => None,
+        }
+    }
+
+    /// 定義名の段階だけ打ったまま受ける。回転角・倍率は数値として読ませる。
+    fn wants_raw_text(&self) -> bool {
+        matches!(self.state, InsertState::Naming)
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.state, input) {
             // ---- 定義名 ----
-            (InsertState::Naming, StepInput::Word(w)) => self.pick_definition(ctx, &w),
-            (InsertState::Naming, StepInput::Number(n)) => {
-                self.pick_definition(ctx, &super::edit::format_number_name(n))
-            }
+            (InsertState::Naming, StepInput::Word(w)) => self.pick_definition(ctx, w.trim()),
             (InsertState::Naming, StepInput::Enter) => {
                 if ctx.doc.definitions().is_empty() {
                     return StepOutcome::Reject(
@@ -269,6 +409,10 @@ impl Tool for InsertTool {
             (InsertState::Position { def }, StepInput::Point(p)) => {
                 self.state = InsertState::Rotation { def, origin: p };
                 StepOutcome::Continue
+            }
+            // パネルの「配置」からは 1 手目がここで、仮の形はもう出ている。`Finish` だと黙って消える。
+            (InsertState::Position { .. }, StepInput::Enter) => {
+                StepOutcome::Reject(prompt::parse(&self.prompt()).request())
             }
 
             // ---- 回転角（度で入力する。座標入力の `@100<45` と同じ約束）----
@@ -335,29 +479,19 @@ impl Tool for InsertTool {
 
 impl InsertTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
-        match ctx.doc.definitions().by_name(name) {
-            Some(def) => {
+        let defs = ctx.doc.definitions();
+        let picked = resolve_definition(defs, name).and_then(|def| {
+            match insert_refusal(defs, ctx.editing, def) {
+                Some(reason) => Err(reason),
+                None => Ok(def),
+            }
+        });
+        match picked {
+            Ok(def) => {
                 self.state = InsertState::Position { def };
                 StepOutcome::Continue
             }
-            None => {
-                let known: Vec<&str> = ctx
-                    .doc
-                    .definitions()
-                    .iter()
-                    .map(|(_, d)| d.name.as_str())
-                    .collect();
-                if known.is_empty() {
-                    StepOutcome::Reject(
-                        "コンポーネントがまだありません（COMPONENT で作成してください）".to_owned(),
-                    )
-                } else {
-                    StepOutcome::Reject(format!(
-                        "「{name}」がありません。あるのは: {}",
-                        known.join(" / ")
-                    ))
-                }
-            }
+            Err(message) => StepOutcome::Reject(message),
         }
     }
 
@@ -390,7 +524,7 @@ impl InsertTool {
 /// インプレース編集（定義に入って編集する）は段階 3。ここでは
 /// **「新しい中身を選んで差し替える」**という最小の形を先に用意する。
 /// これだけで「定義を編集すると全インスタンスが追従する」を UI から試せる。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RedefineTool {
     state: RedefineState,
 }
@@ -422,6 +556,10 @@ impl Tool for RedefineTool {
         true
     }
 
+    fn wants_raw_text(&self) -> bool {
+        matches!(self.state, RedefineState::Naming { .. })
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.state, input) {
             (RedefineState::Selecting, StepInput::SelectionReady) => {
@@ -435,9 +573,8 @@ impl Tool for RedefineTool {
                 self.state = RedefineState::Naming { origin: p };
                 StepOutcome::Continue
             }
-            (RedefineState::Naming { origin }, StepInput::Word(w)) => Self::commit(ctx, origin, &w),
-            (RedefineState::Naming { origin }, StepInput::Number(n)) => {
-                Self::commit(ctx, origin, &super::edit::format_number_name(n))
+            (RedefineState::Naming { origin }, StepInput::Word(w)) => {
+                Self::commit(ctx, origin, w.trim())
             }
             (_, StepInput::Enter | StepInput::SelectionReady) => StepOutcome::Finish,
             (RedefineState::Origin, _) => StepOutcome::Reject("基点を指定してください".to_owned()),
@@ -448,9 +585,17 @@ impl Tool for RedefineTool {
 
 impl RedefineTool {
     fn commit(ctx: &ToolCtx<'_>, origin: Point2, name: &str) -> StepOutcome {
-        let Some(def) = ctx.doc.definitions().by_name(name) else {
-            return StepOutcome::Reject(format!("「{name}」がありません"));
+        let def = match resolve_definition(ctx.doc.definitions(), name) {
+            Ok(def) => def,
+            Err(message) => return StepOutcome::Reject(message),
         };
+        // 差し替えても、いまの編集を終えたときに、図面に出ている中身で上書きされて消える。
+        if let Some(editing) = ctx.editing.filter(|e| e.definition() == def) {
+            let name = editing.component(ctx.doc);
+            return StepOutcome::Reject(format!(
+                "「{name}」は編集中なので差し替えられません。先に {EXIT_COMMAND} で終えてください"
+            ));
+        }
 
         let targets = ctx.selection.to_vec();
         let mut contents: Vec<Entity> = Vec::with_capacity(targets.len());
@@ -491,12 +636,12 @@ impl RedefineTool {
 ///
 /// 編集そのものは既存のツールで行い、終わったら `ENDCOMP` で書き戻す。
 /// **モーダルにしない**（周りの図形が見えたまま、いつものコマンドが使える）。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct EditComponentTool;
 
 impl Tool for EditComponentTool {
     fn name(&self) -> &'static str {
-        "EDITCOMP"
+        ENTER_COMMAND
     }
 
     fn prompt(&self) -> String {
@@ -505,6 +650,25 @@ impl Tool for EditComponentTool {
 
     fn wants_entity(&self) -> bool {
         true
+    }
+
+    /// 編集の中で別の編集には入れない。覚えている編集は 1 つだけなので、入ると、いまの編集の
+    /// 中身がばらの図形のまま図面に残る。
+    fn refusal(&self, ctx: &ToolCtx<'_>) -> Option<String> {
+        let editing = ctx.editing?;
+        let name = editing.component(ctx.doc);
+        let mut reason = format!("「{name}」を編集中です。先に {EXIT_COMMAND} で終えてください");
+        // 中のコンポーネントを直したくて始めたのかもしれない。終えてから同じ所をクリックしても、
+        // 外側（いま編集しているもの）の編集にまた入るので、どこから入るかまで書く。
+        let (members, _) = editing.members(ctx.doc);
+        let mut contents = members.iter().filter_map(|id| ctx.doc.entities().get(*id));
+        if contents.any(|e| matches!(e.geom, Geometry::Instance(_))) {
+            reason += &format!(
+                "\n  中のコンポーネントを直すなら、終えてから図面に別に配置して、\
+                 そちらを {ENTER_COMMAND} してください"
+            );
+        }
+        Some(reason)
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -521,11 +685,7 @@ impl Tool for EditComponentTool {
                 if ctx.doc.definitions().get(inst.definition).is_none() {
                     return StepOutcome::Reject("コンポーネントが見つかりません".to_owned());
                 }
-                StepOutcome::ApplyAndEdit {
-                    command: Box::new(EnterDefinitionEdit::new("EDITCOMP", id)),
-                    definition: inst.definition,
-                    placement: inst.placement,
-                }
+                StepOutcome::EditComponent(id)
             }
             StepInput::Point(_) => {
                 StepOutcome::Reject("インスタンスの上をクリックしてください".to_owned())
@@ -533,5 +693,80 @@ impl Tool for EditComponentTool {
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
             _ => StepOutcome::Reject("インスタンスをクリックしてください".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{match_name, NameMatch};
+
+    fn find<'a>(names: &[&'a str], typed: &str) -> NameMatch<'a, usize> {
+        let names: Vec<(usize, &str)> = names.iter().copied().enumerate().collect();
+        match_name(&names, typed)
+    }
+
+    #[test]
+    fn a_single_near_name_is_found() {
+        for (name, typed) in [
+            ("door", "DOOR"),
+            ("door", "Door"),
+            ("door", "ｄｏｏｒ"),
+            ("ｄｏｏｒ", "door"),
+            ("扉ー1", "扉-１"),
+            ("コンポ-ネント2", "コンポーネント2"),
+        ] {
+            assert_eq!(
+                find(&["枠", name], typed),
+                NameMatch::Found(1),
+                "{name} {typed}"
+            );
+        }
+        assert_eq!(find(&["door"], "window"), NameMatch::NotFound);
+        assert_eq!(find(&[], "door"), NameMatch::NotFound);
+    }
+
+    #[test]
+    fn two_near_names_are_not_chosen() {
+        assert_eq!(
+            find(&["Door", "枠", "door"], "dOOr"),
+            // 打ったままの名前は無く、表記の違いだけの名前が 2 つある。
+            NameMatch::Ambiguous(vec!["Door", "door"])
+        );
+    }
+
+    /// 近い名前が 2 つあるときは、読み替えた形がどちらかに一致しても聞く。
+    #[test]
+    fn a_former_reading_does_not_pick_among_near_names() {
+        for (names, typed) in [
+            (["コンポ-ネント1", "コンポーネント1"], "コンポーネント１"),
+            (["DOOR", "door"], "Door"),
+        ] {
+            assert_eq!(
+                find(&names, typed),
+                NameMatch::Ambiguous(names.to_vec()),
+                "{typed}"
+            );
+        }
+        // 近い名前が 1 つなら、数として同じ別の名前より先。
+        assert_eq!(find(&["007", "7"], "００７"), NameMatch::Found(0));
+        assert_eq!(find(&["1E3", "1000"], "1e3"), NameMatch::Found(0));
+        assert_eq!(find(&["7"], "００７"), NameMatch::Found(0));
+        assert_eq!(find(&["1000"], "1e3"), NameMatch::Found(0));
+    }
+
+    #[test]
+    fn exact_wins_over_near_names() {
+        let names = ["DOOR", "door", "Door"];
+        assert_eq!(find(&names, "door"), NameMatch::Found(1));
+        assert_eq!(find(&names, "Door"), NameMatch::Found(2));
+        assert_eq!(find(&names, "dOOr"), NameMatch::Ambiguous(names.to_vec()));
+    }
+
+    #[test]
+    fn numeric_names_are_read_as_numbers() {
+        assert_eq!(find(&["1.5", "1"], "1.50"), NameMatch::Found(0));
+        assert_eq!(find(&["1.50", "1.5"], "1.50"), NameMatch::Found(0));
+        assert_eq!(find(&["1.5", "1"], "１"), NameMatch::Found(1));
+        assert_eq!(find(&["１"], "1"), NameMatch::Found(0));
     }
 }

@@ -3,7 +3,7 @@
 **AutoCAD ライクな操作性を持つ 2D 専用 CAD。Rust + egui 製、Ubuntu ネイティブ。**
 
 [![CI](https://github.com/yukimasui/ymcad/actions/workflows/ci.yml/badge.svg)](https://github.com/yukimasui/ymcad/actions/workflows/ci.yml)
-![Rust](https://img.shields.io/badge/Rust-1.85-000000?logo=rust&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-1.95-000000?logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
 ![ymcad の画面。暗いキャンバスに線分・円・矩形・三角形を作図し、下部にステータスバーとコマンドラインが並ぶ](docs/images/screenshot.png)
@@ -32,16 +32,17 @@ ymcad ではこれを**テキストの式**に置き換えました（[ADR-0031]
 
 | | |
 |---|---|
-| **作図** | LINE / CIRCLE / ARC / RECTANGLE / POLYLINE / XLINE（無限作図線） |
+| **作図** | LINE / CIRCLE / ARC / RECTANGLE（角丸も）/ POLYLINE（線分と円弧）/ XLINE（無限作図線） |
 | **編集** | ERASE / MOVE / COPY / STRETCH / ROTATE / SCALE / MIRROR / TRIM / EXTEND / FILLET / CHAMFER |
 | **選択** | クリック / 窓選択（左→右）/ 交差選択（右→左）/ GROUP |
+| **基本の操作** | `Ctrl+Z` / `Ctrl+Y`（256 段。コマンドの途中では 1 手ずつ戻る）、`Delete`、右クリックで確定（何もしていないときはメニュー） |
 | **スナップ** | 端点・中点・中心・交点・垂線・最近点（ヒステリシス付きで吸着が暴れない） |
 | **作図補助** | 直交モード（`F8`）・極トラッキング（`F10`、15° 刻み・補助線と角度表示）。独立したスイッチで、両方オンなら直交が優先。点の指定中は `Shift` を押している間だけ直交を一時的に反転 |
 | **レイヤ** | 色・表示/非表示・ロック・線種をパネルで管理 |
 | **コンポーネント** | 定義 + インスタンス。型付きパラメータと式で駆動。インプレース編集 |
-| **入出力** | `.ymc`（ネイティブ・無損失）/ `.dxf`（R12・交換用） |
+| **入出力** | `.ymc`（ネイティブ・無損失）/ `.dxf`（R12・交換用）。保存していない変更も自動保存し、急に終わっても次の起動で開き直せる |
 | **リボン** | 画面上端のタブつきアイコンバー（ホーム / コンポーネント / 表示・ファイル）と、どのタブでも押せる UNDO / REDO / SAVE。押すとコマンド名を打ったのと同じく始まる。アイコンは差し替えられる SVG |
-| **その他** | Undo/Redo 256 段、コマンドライン UI、カーソル横の動的入力（`F12` で切替）と候補のコマンドの説明（ステータスバーの `HINT` で切替）、寸法入力（長さ・角度の欄と `Tab` での固定）、直接距離入力、座標直接入力、自動段階グリッド |
+| **その他** | コマンドライン UI、カーソル横の動的入力（`F12` で切替）と候補のコマンドの説明（ステータスバーの `HINT` で切替）、寸法入力（長さ・角度の欄と `Tab` での固定）、直接距離入力、座標直接入力、自動段階グリッド |
 
 操作の詳細（コマンド一覧・キーバインド・各コマンドの振る舞い）は
 **[操作マニュアル](docs/MANUAL.md)** にまとめてあります。
@@ -102,15 +103,76 @@ python3 tools/validate_ymc.py /tmp/sample.ymc --verbose
 | 設計判断の記録 | ADR **33 件**（[`docs/DECISIONS.md`](docs/DECISIONS.md)） |
 | コアの依存パッケージ | **0**（将来 wasm ビューアを載せる余地を残すため） |
 
-## ビルドと実行
+## 入れ方
 
-### Ubuntu の依存パッケージ
+x86_64 の Linux 向けです。どの方法でも、アプリの一覧に ymcad が出て、`.ymc` をダブルクリックで
+開けるようになります。`.dxf` は「別のアプリで開く」の候補に加わるだけで、既定のアプリは変えません
+（ほかに開けるアプリが無い環境では、ymcad が選ばれます）。`install.sh --prefix` で自分のホーム以外へ
+入れた場合は、ほかの利用者の既定を変えないように、`.dxf` の候補には登録しません。配るパッケージには、使っている部品の
+ライセンス表示 `THIRD-PARTY-LICENSES.txt` が入っています。
+
+`tar.gz` と `.deb` は、版のタグを打つと [Releases](https://github.com/yukimasui/ymcad/releases) に
+付きます。まだ版が無いときは「自分で作る」で入れてください。
+
+### `.deb`（Ubuntu / Debian）
 
 ```bash
-sudo apt install build-essential pkg-config libssl-dev \
-  libgtk-3-dev libxkbcommon-dev libwayland-dev
-sudo apt install fonts-noto-cjk   # 日本語 UI 用（未導入だと文字が □ になります）
+sudo apt install ./ymcad_0.1.0_amd64.deb   # 版の数字はダウンロードしたものに合わせる
 ```
+
+外すときは `sudo apt remove ymcad` です。
+
+### `tar.gz`（管理者の権限なしで、自分のホームへ）
+
+```bash
+tar -xzf ymcad-0.1.0-x86_64-linux.tar.gz
+cd ymcad-0.1.0-x86_64-linux
+./install.sh              # ~/.local へ入れる。--prefix <場所> で変えられる
+```
+
+`sudo` は要りません。外すときは、同じフォルダーで次を流します（入れたものだけを消します。
+図面と設定は残ります。別の場所へ入れた場合は `--prefix` も同じものを付けます）。
+
+```bash
+./install.sh --uninstall
+```
+
+### 自分で作る
+
+Rust（1.95 以上。[rustup](https://rustup.rs/)）と、次のパッケージが要ります。
+
+```bash
+# Ubuntu / Debian
+sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev
+# Fedora
+sudo dnf install gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
+# Arch
+sudo pacman -S base-devel libxkbcommon wayland
+```
+
+```bash
+git clone https://github.com/yukimasui/ymcad.git
+cd ymcad
+cargo build --release
+packaging/linux/install.sh
+```
+
+配るための `tar.gz` と `.deb` は `packaging/linux/build-tarball.sh` で `dist/` にできます
+（[`packaging/linux/README.md`](packaging/linux/README.md)）。
+Fedora と Arch の手順は実機で確かめていません。
+
+### 日本語のフォントとファイルダイアログ
+
+日本語のフォントが 1 つも無いと文字が □ になり、起動時にコマンドラインへ英語で案内が出ます。
+
+```bash
+sudo apt install fonts-noto-cjk                # Ubuntu / Debian
+sudo dnf install google-noto-sans-cjk-fonts    # Fedora
+sudo pacman -S noto-fonts-cjk                  # Arch
+```
+
+Noto Sans CJK のよくある置き場所を調べ、無ければ `~/.local/share/fonts` や `/usr/share/fonts`
+などから日本語の書体を名前で探し、それも無ければ fontconfig（`fc-match`）に聞きます。
 
 ファイルを開く・保存するダイアログは xdg-desktop-portal（GNOME・KDE などのデスクトップには
 入っています）を使い、無ければ zenity を使います。**WSL** やデスクトップ環境の無い構成では
@@ -121,12 +183,18 @@ sudo apt install fonts-noto-cjk   # 日本語 UI 用（未導入だと文字が 
 sudo apt install zenity   # WSL など、xdg-desktop-portal の無い環境のファイルダイアログ用
 ```
 
-### ビルド
+## ビルドと実行
 
 ```bash
 cargo build --release
 cargo run --release
 ```
+
+できる実行ファイルは `target/release/ymcad` です。`ymcad 図面.ymc`（`.dxf` も可）で図面を開いて起動し、
+`ymcad --help` で使い方が出ます。
+
+Wayland で直接動かしていると、ファイルをウィンドウへ落として開くことはできません
+（[操作マニュアル](docs/MANUAL.md#起動と図面の開き方)）。
 
 Wayland で不調な場合は X11 (XWayland) へフォールバックできます。
 
@@ -155,7 +223,8 @@ crates/
 ├── cad-core/   ジオメトリ・エンティティ・コマンド・ファイル入出力（UI 非依存・依存パッケージ 0）
 ├── cad-app/    egui アプリケーション（入力処理・描画。リボンのアイコン SVG は assets/icons/）
 └── cad-mcp/    MCP サーバー ymcad-mcp（LLM が図面ファイルを開いて調べ、保存する。docs/MCP.md）
-tools/          書き出したファイルや MCP サーバーを Rust とは別実装で検証する Python スクリプト
+tools/          書き出したファイルや MCP サーバーを Rust とは別実装で検証する Python スクリプト、
+                内蔵の線フォントを作るスクリプト（strokefont/）
 docs/           マニュアル・アーキテクチャ・ADR・進捗
 ```
 
@@ -173,4 +242,5 @@ cargo build --workspace --release
 
 ## ライセンス
 
-MIT
+MIT。内蔵の線フォント（`crates/cad-core/assets/strokefont/`）だけは、元にした Noto Sans CJK と同じ
+SIL Open Font License 1.1 です。

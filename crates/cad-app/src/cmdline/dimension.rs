@@ -44,6 +44,8 @@ pub enum DimKind {
     /// 「長さ」「角度」の 2 欄（ふつう）。
     #[default]
     LengthAngle,
+    /// 「弦の長さ」「角度」の 2 欄（POLYLINE の円弧）。弧に沿った長さと取り違えないように。
+    ChordAngle,
     /// 「半径」の 1 欄だけ（円の四分点のグリップ。Issue #30 段階 2）。角度は半径に意味が無いので
     /// 出さず、`Tab` でも移らない（`Tab` は半径を固定するだけ）。
     Radius,
@@ -54,7 +56,7 @@ impl DimKind {
     #[must_use]
     pub fn fields(self) -> &'static [Field] {
         match self {
-            Self::LengthAngle => &[Field::Length, Field::Angle],
+            Self::LengthAngle | Self::ChordAngle => &[Field::Length, Field::Angle],
             Self::Radius => &[Field::Length],
         }
     }
@@ -64,6 +66,7 @@ impl DimKind {
     pub fn name(self, field: Field) -> &'static str {
         match (self, field) {
             (Self::Radius, Field::Length) => "半径",
+            (Self::ChordAngle, Field::Length) => "弦の長さ",
             (_, Field::Length) => "長さ",
             (_, Field::Angle) => "角度",
         }

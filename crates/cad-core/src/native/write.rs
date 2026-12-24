@@ -8,15 +8,16 @@
 //! `f64` は `to_le_bytes` でビット単位に書く。テキスト形式の桁数丸めが無いので、
 //! 座標は完全に往復する。
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::component::{Definition, DefinitionId, ParamDecl, Slot, Value};
+use crate::component::{DefinitionId, ParamDecl, Slot, Value};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
 use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp};
 use crate::geom::Point2;
-use crate::group::{Group, GroupId};
+use crate::group::GroupId;
 use crate::layer::{ColorSpec, Layer, LayerId, LineType};
 
 use super::{
@@ -25,6 +26,8 @@ use super::{
 };
 
 /// 図面をネイティブ形式のバイト列にする。
+///
+/// 開けるファイルになるかは確かめない。ファイルに残すなら [`write_to_file`] を使う。
 #[must_use]
 pub fn write_to_bytes(doc: &Document) -> Vec<u8> {
     let mut w = Writer::new();
@@ -50,9 +53,9 @@ pub fn write_to_bytes(doc: &Document) -> Vec<u8> {
     // コンポーネント定義。ID 昇順。インスタンスはこの並びへの添字で定義を指す。
     let definitions: Vec<_> = doc.definitions().iter().collect();
     let index_of = Indices {
-        layers: &layers,
-        groups: &groups,
-        definitions: &definitions,
+        layers: positions(layers.iter().map(|(id, _)| *id)),
+        groups: positions(groups.iter().map(|(id, _)| *id)),
+        definitions: positions(definitions.iter().map(|(id, _)| *id)),
     };
 
     // エンティティ。スロット昇順（= 作成順 = 描画順）。
@@ -273,24 +276,27 @@ fn func2_code(f: Func2) -> u8 {
 ///
 /// **ID 値ではなく添字で書く。** ID の再現に依存しないので、
 /// 将来 ID の割り当て方が変わっても壊れない。
-struct Indices<'a> {
-    layers: &'a [(LayerId, &'a Layer)],
-    groups: &'a [(GroupId, &'a Group)],
-    definitions: &'a [(DefinitionId, &'a Definition)],
+///
+/// 図形ごとに並びを端から探すと、10 万図形・1000 レイヤで 50ms 掛かる。保存は画面を描く
+/// スレッドで書き出すので、その間は操作が止まる。
+struct Indices {
+    layers: BTreeMap<LayerId, usize>,
+    groups: BTreeMap<GroupId, usize>,
+    definitions: BTreeMap<DefinitionId, usize>,
+}
+
+/// それぞれが何番目か。
+fn positions<T: Ord>(ids: impl Iterator<Item = T>) -> BTreeMap<T, usize> {
+    ids.enumerate().map(|(index, id)| (id, index)).collect()
 }
 
 /// エンティティ 1 件を書く。
 ///
 /// 図面直下の要素と定義の中身で**同じ形**を使う。分けると片方だけ直し忘れる。
-fn write_entity(w: &mut Writer, entity: &Entity, idx: &Indices<'_>) {
+fn write_entity(w: &mut Writer, entity: &Entity, idx: &Indices) {
     write_geometry(w, &entity.geom, idx);
 
-    let layer_index = idx
-        .layers
-        .iter()
-        .position(|(id, _)| *id == entity.layer)
-        .unwrap_or(0);
-    w.count(layer_index);
+    w.count(idx.layers.get(&entity.layer).copied().unwrap_or(0));
 
     match entity.color {
         ColorSpec::ByLayer => w.u8(color_tag::BY_LAYER),
@@ -300,13 +306,10 @@ fn write_entity(w: &mut Writer, entity: &Entity, idx: &Indices<'_>) {
         }
     }
 
-    match entity
-        .group
-        .and_then(|g| idx.groups.iter().position(|(id, _)| *id == g))
-    {
+    match entity.group.and_then(|g| idx.groups.get(&g)) {
         Some(index) => {
             w.u8(option_tag::SOME);
-            w.count(index);
+            w.count(*index);
         }
         None => w.u8(option_tag::NONE),
     }
@@ -318,8 +321,10 @@ fn write_entity(w: &mut Writer, entity: &Entity, idx: &Indices<'_>) {
 ///
 /// # Errors
 ///
+/// 書いても開けないファイルになる図面の場合 [`crate::CadError::Unsavable`]（書く前に断る）。
 /// ファイルの書き込みに失敗した場合 [`crate::CadError::Io`]。
 pub fn write_to_file(doc: &Document, path: &Path) -> Result<()> {
+    crate::integrity::check_document(doc)?;
     crate::atomic_write::write_atomic(path, &write_to_bytes(doc))
 }
 
@@ -348,7 +353,7 @@ fn write_layer(w: &mut Writer, layer: &Layer) {
 ///
 /// **角度はラジアンのまま書く。** DXF ライタの度変換を通さないので、
 /// π/180 の往復による誤差が入らない。
-fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices<'_>) {
+fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices) {
     match geom {
         Geometry::Line(l) => {
             w.u8(kind::LINE);
@@ -374,21 +379,24 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices<'_>) {
             w.f64(x.direction.y);
         }
         Geometry::Polyline(p) => {
-            w.u8(kind::POLYLINE);
+            let has_bulge = p.has_bulge();
+            w.u8(if has_bulge {
+                kind::POLYLINE_WITH_BULGES
+            } else {
+                kind::POLYLINE
+            });
             w.u8(u8::from(p.closed));
             w.count(p.vertices.len());
             for v in &p.vertices {
-                w.point(*v);
+                w.point(v.point);
+                if has_bulge {
+                    w.f64(v.bulge);
+                }
             }
         }
         Geometry::Instance(i) => {
             w.u8(kind::INSTANCE);
-            let def_index = idx
-                .definitions
-                .iter()
-                .position(|(id, _)| *id == i.definition)
-                .unwrap_or(0);
-            w.count(def_index);
+            w.count(idx.definitions.get(&i.definition).copied().unwrap_or(0));
             w.point(i.placement.origin);
             w.f64(i.placement.rotation);
             w.f64(i.placement.scale);

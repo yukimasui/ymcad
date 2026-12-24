@@ -9,12 +9,15 @@
 //! こうすることで、レイヤ操作も作図と同じ 1 本の経路を通り、
 //! Undo/Redo が自動的に効く。UI から直接 `LayerTable` をいじる抜け道を作らない。
 
+use std::collections::BTreeMap;
+
 use cad_core::command::{
     AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetCurrentLayer, SetLayerProperties,
 };
 use cad_core::layer::LineType;
 use cad_core::{AciColor, CadError, Command, Document, LayerId};
 
+use crate::editing::{ENTER_COMMAND, EXIT_COMMAND};
 use crate::properties_panel::{BUSY_COLOR, DROP_NOTE_COLOR};
 use crate::selection::Selection;
 
@@ -76,6 +79,8 @@ pub struct LayerPanel {
 pub enum PanelNotice {
     /// 案内。
     Info(String),
+    /// 気づかないと困ること。
+    Warning(String),
     /// エラー。
     Error(String),
 }
@@ -123,6 +128,40 @@ fn end_rename(doc: &Document, id: LayerId, buffer: &str, enter: bool, escape: bo
     }
     RenameEnd::Dropped {
         tell: changed && !escape,
+    }
+}
+
+/// レイヤを削除できない理由。削除できるなら `None`。[`DeleteLayer`] が断るものと一致させる。
+///
+/// `users` は `DefinitionTable::layer_users`（コンポーネントの中身が使っているレイヤ）。
+fn delete_refusal(
+    doc: &Document,
+    id: LayerId,
+    users: &BTreeMap<LayerId, Vec<&str>>,
+) -> Option<String> {
+    if id == LayerId::ZERO {
+        return Some("レイヤ 0 は削除できません".to_owned());
+    }
+    if id == doc.layers().current() {
+        return Some("現在レイヤは削除できません".to_owned());
+    }
+    let in_use = CadError::LayerInUse {
+        layer: doc.layers().get(id)?.name.clone(),
+        components: users.get(&id)?.iter().map(|n| (*n).to_owned()).collect(),
+    };
+    Some(format!(
+        "{in_use}\n{ENTER_COMMAND} で中身を別のレイヤへ移し、{EXIT_COMMAND} してから削除してください"
+    ))
+}
+
+/// レイヤ `name` を、載っていた図形 `shapes` 個と一緒に消した後の案内。
+fn deleted(name: &str, shapes: usize) -> PanelNotice {
+    if shapes == 0 {
+        PanelNotice::Info(format!("レイヤ「{name}」を消しました"))
+    } else {
+        PanelNotice::Warning(format!(
+            "レイヤ「{name}」を、図形 {shapes} 個ごと消しました（Ctrl+Z で戻せます）"
+        ))
     }
 }
 
@@ -225,9 +264,10 @@ impl LayerPanel {
             .max_height(320.0)
             .show(ui, |ui| {
                 let current = doc.layers().current();
+                let users = doc.definitions().layer_users();
                 let ids: Vec<LayerId> = doc.layers().iter().map(|(id, _)| id).collect();
                 for id in ids {
-                    self.show_layer_row(ui, doc, id, current, &mut commands);
+                    self.show_layer_row(ui, doc, id, current, &users, &mut commands);
                 }
             });
 
@@ -278,6 +318,7 @@ impl LayerPanel {
         doc: &Document,
         id: LayerId,
         current: LayerId,
+        users: &BTreeMap<LayerId, Vec<&str>>,
         commands: &mut Vec<Box<dyn Command>>,
     ) {
         let Some(layer) = doc.layers().get(id) else {
@@ -424,19 +465,28 @@ impl LayerPanel {
                 commands.push(Box::new(SetLayerProperties::new(id).linetype(linetype)));
             }
 
-            // 削除。レイヤ 0 と現在レイヤは消せない。
-            let can_delete = !is_zero && !is_current;
-            let delete = ui.add_enabled(can_delete, egui::Button::new("🗑"));
+            // 削除。できないときは押せなくし、理由をホバーで出す。
+            let refusal = delete_refusal(doc, id, users);
+            let delete = ui.add_enabled(refusal.is_none(), egui::Button::new("🗑"));
+            // 数えるのは、指したときと消すときだけ。
+            let shapes = || {
+                let on_layer = doc.entities().iter().filter(|(_, e)| e.layer == id);
+                on_layer.count()
+            };
             if delete.clicked() {
+                self.notice = Some(deleted(&layer.name, shapes()));
                 commands.push(Box::new(DeleteLayer::new(id)));
             }
-            if !can_delete {
-                delete.on_hover_text(if is_zero {
-                    "レイヤ 0 は削除できません"
-                } else {
-                    "現在レイヤは削除できません"
-                });
-            }
+            match refusal {
+                Some(reason) => delete.on_disabled_hover_text(reason),
+                None => delete.on_hover_ui(|ui| {
+                    ui.label("削除");
+                    let shapes = shapes();
+                    if shapes > 0 {
+                        ui.label(format!("図形 {shapes} 個も消えます（Ctrl+Z で戻せます）"));
+                    }
+                }),
+            };
         });
 
         // 色見本の展開。
@@ -576,6 +626,49 @@ mod tests {
         assert!(!p.rename_focus_pending);
         assert!(p.color_picker_for.is_none());
         assert!(p.is_open(), "開閉は利用者の設定なので残す");
+    }
+
+    /// 削除ボタンが押せるレイヤと、`DeleteLayer` が成功するレイヤが一致すること。
+    #[test]
+    fn delete_is_offered_exactly_when_delete_layer_accepts() {
+        use cad_core::command::{AddEntities, DefineComponent};
+        use cad_core::geom::{Line, Point2};
+        use cad_core::{Entity, Geometry};
+
+        let build = || {
+            let mut doc = Document::new();
+            for name in ["現在", "図形あり", "中身が使う", "空"] {
+                doc.apply(Box::new(AddLayer::new(name, AciColor::RED)))
+                    .unwrap();
+            }
+            let id = |name| doc.layers().by_name(name).unwrap();
+            let (current, drawn, inside) = (id("現在"), id("図形あり"), id("中身が使う"));
+            let line_on = |layer| {
+                let line = Line::new(Point2::ORIGIN, Point2::new(1.0, 0.0));
+                Entity::new(Geometry::Line(line), layer)
+            };
+            let define =
+                DefineComponent::new("COMPONENT", "枠", Point2::ORIGIN, vec![line_on(inside)]);
+            doc.apply(Box::new(define)).unwrap();
+            doc.apply(Box::new(AddEntities::one("LINE", line_on(drawn))))
+                .unwrap();
+            doc.apply(Box::new(SetCurrentLayer::new(current))).unwrap();
+            doc
+        };
+
+        let ids: Vec<LayerId> = build().layers().iter().map(|(id, _)| id).collect();
+        let mut offered = Vec::new();
+        for id in ids {
+            let mut doc = build();
+            let refusal = delete_refusal(&doc, id, &doc.definitions().layer_users());
+            let name = doc.layers().get(id).unwrap().name.clone();
+            let deleted = doc.apply(Box::new(DeleteLayer::new(id)));
+            assert_eq!(refusal.is_none(), deleted.is_ok(), "{name}: {refusal:?}");
+            if refusal.is_none() {
+                offered.push(name);
+            }
+        }
+        assert_eq!(offered, ["図形あり", "空"]);
     }
 
     /// 改名の欄からフォーカスが外れたときの結末。

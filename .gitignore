@@ -11,6 +11,9 @@ Cargo.lock.bak
 # 動作確認用のサンプル（R12 の書き出し例）
 !docs/sample.dxf
 
+# Python のキャッシュ（tools/ のスクリプト）
+__pycache__/
+
 # エディタ / OS
 .vscode/
 .idea/
@@ -24,3 +27,9 @@ Cargo.lock.bak
 # 作業報告書の生成物と画像（tools/report/README.md）
 /tools/report/img/
 /tools/report/report*.html
+
+# packaging/linux/build-tarball.sh の出力
+/dist/
+
+# Python の検査・パッケージ用スクリプトのキャッシュ
+__pycache__/

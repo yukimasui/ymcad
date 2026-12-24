@@ -69,7 +69,8 @@ pub(super) const DELETE_LAYER: Tool = Tool {
     title: "レイヤを消す",
     description: "レイヤを、そこに置かれた図形ごと消す（消えた図形の数を deleted_entities に返す。undo で同じ ID のまま戻る）。\
 レイヤ 0・現在レイヤは消せない。ロック中のレイヤに図形があれば拒む（先に update_layer で locked: false）。\
-コンポーネントの定義の中の図形がこのレイヤを使っていると、保存したときにレイヤ 0 に移るので warnings に出す。",
+コンポーネントの定義の中の図形が使っているレイヤも消せない（どのコンポーネントかをエラーに出す）。\
+中身のレイヤを変える道具は無いので、ymcad の画面で直す（EDITCOMP で中身を別のレイヤへ移し、ENDCOMP する）。",
     schema: || {
         (
             json!({ "name": { "type": "string", "description": "消すレイヤの名前" } }),
@@ -154,6 +155,7 @@ fn layer_json(doc: &Document, id: LayerId) -> Value {
 /// `MacroCommand` で後ろに並べられない（作る前に ID を指定できない）。そこで `AddLayer` を包み、
 /// 適用の中で作ったレイヤの線種だけを変える。取り消しは `AddLayer` の取り消し（レイヤごと消す）に任せる。
 /// 変えるのは自分が作ったばかりのレイヤだけで、図形には触らない。
+/// 中の `AddLayer` を取り消しでも捨てないので、やり直しでは同じ ID のレイヤに戻る（ADR-0051）。
 #[derive(Debug)]
 struct AddLayerWithLinetype {
     add: AddLayer,
@@ -196,8 +198,7 @@ fn add_layer(s: &mut Server, a: &Args) -> ToolResult {
         .value("linetype")
         .map(|v| linetype_from_json(v, "linetype"))
         .transpose()?;
-    // `LayerTable::insert` は同じ名前があると既存の ID を返し、`AddLayer` の取り消しが
-    // **既存のレイヤを消してしまう**。必ず先に拒む。
+    // 同じ名前は `AddLayer` も断るが、先に拒んで list_layers を案内する。
     check_layer_name(&s.doc, &name, None)?;
 
     let add = AddLayer::new(name.clone(), color);
@@ -290,33 +291,24 @@ fn delete_layer(s: &mut Server, a: &Args) -> ToolResult {
             "レイヤ {name} はロック中で、図形が {count} 個あります。図形ごと消すなら先に update_layer で locked: false にしてください"
         ));
     }
-    let in_definitions = definition_entities_on(&s.doc, id);
-
-    apply(s, "LAYER_DELETE", vec![Box::new(DeleteLayer::new(id))])?;
-    let mut warnings = Vec::new();
-    if in_definitions > 0 {
-        warnings.push(format!(
-            "コンポーネントの定義の中の図形 {in_definitions} 個がレイヤ {name} を使っています。保存すると、それらはレイヤ 0 として書かれます"
-        ));
-    }
+    // コンポーネントの中身が使っていれば、`DeleteLayer` が名前を挙げて断る。ここの道具では
+    // 中身のレイヤを変えられないので、どこで直せるかを足す。
+    let used_inside = s.doc.definitions().layer_users().contains_key(&id);
+    apply(s, "LAYER_DELETE", vec![Box::new(DeleteLayer::new(id))]).map_err(|e| {
+        if used_inside {
+            format!(
+                "{e}\nコンポーネントの中身のレイヤを変える道具はありません。ymcad の画面で直してください\
+                 （EDITCOMP で中身を別のレイヤへ移し、ENDCOMP する）"
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(json!({
         "drawing": s.tag().name(),
         "deleted_layer": name,
         "deleted_entities": count,
-        "warnings": warnings,
     }))
-}
-
-/// コンポーネントの定義の中で、`layer` に置かれた図形の数。
-///
-/// `DeleteLayer` は図面に直接置かれた図形しか消さない（定義の中身はコンポーネントの一部なので触らない）。
-/// 残った図形は消えたレイヤを指したままになり、`.ymc` の書き出しはそれをレイヤ 0 として書く。
-fn definition_entities_on(doc: &Document, layer: LayerId) -> usize {
-    doc.definitions()
-        .iter()
-        .flat_map(|(_, d)| d.entities.iter())
-        .filter(|e| e.layer == layer)
-        .count()
 }
 
 #[cfg(test)]
@@ -356,8 +348,7 @@ mod tests {
         assert_eq!(layer_of(&list, "中心線")["linetype"], "center");
     }
 
-    /// `LayerTable::insert` は同じ名前で既存の ID を返すので、`AddLayer` を通すと取り消しで
-    /// 既存のレイヤが消える。必ず先に拒むこと。
+    /// 使えない名前・色を、直し方の分かる説明つきで拒み、既存のレイヤに触らないこと。
     #[test]
     fn add_layer_rejects_duplicates_and_bad_names() {
         let dir = TempDir::new("layers-add-bad");
@@ -461,7 +452,6 @@ mod tests {
         let wall_line = eid(&s, 1);
         let r = mutate(&mut s, "delete_layer", json!({"name": "WALL"}));
         assert_eq!(r["deleted_entities"], 1);
-        assert_eq!(r["warnings"], json!([]));
         err(&mut s, "get_entities", json!({ "ids": [wall_line] }));
         ok(&mut s, "undo", json!({}));
         let got = ok(&mut s, "get_entities", json!({ "ids": [wall_line] }));
@@ -498,9 +488,9 @@ mod tests {
         assert_eq!(r["deleted_entities"], 0);
     }
 
-    /// 定義の中の図形が使うレイヤを消すと、保存でレイヤ 0 に移ることを警告する。
+    /// 定義の中の図形が使うレイヤは消せず、どのコンポーネントかと、どこで直せるかが分かること（ADR-0067）。
     #[test]
-    fn delete_layer_warns_about_component_contents() {
+    fn delete_layer_refuses_a_layer_used_inside_a_component() {
         use cad_core::command::DefineComponent;
         use cad_core::geom::{Line, Point2};
         use cad_core::{Entity, Geometry};
@@ -519,8 +509,8 @@ mod tests {
                 )],
             )))
             .unwrap();
-        let r = ok(&mut s, "delete_layer", json!({"name": "WALL"}));
-        let w = r["warnings"][0].as_str().unwrap();
-        assert!(w.contains("BOLT") || w.contains("1 個"), "{w}");
+        let msg = rejected(&mut s, "delete_layer", json!({"name": "WALL"}));
+        assert!(msg.contains("BOLT"), "{msg}");
+        assert!(msg.contains("ymcad の画面で直してください"), "{msg}");
     }
 }

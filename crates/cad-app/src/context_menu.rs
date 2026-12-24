@@ -1,0 +1,457 @@
+//! 作図領域の右クリックと、そのメニュー（Issue #116、ADR-0052）。
+//!
+//! **右クリックは Enter。確定するものが何も無いときだけメニューを出す。** どちらにするかは
+//! `app.rs` が決める。ここが持つのは、右クリックの判定・メニューの開閉・項目の並びまでで、
+//! 選ばれた項目の実行も `app.rs`（キーやボタンと同じ経路を通す）。
+//!
+//! # egui の `Response::context_menu` を使わない理由
+//!
+//! 見た目は egui のメニュー（[`egui::Popup`]）だが、開閉は自分で決める。
+//!
+//! - 開くのは `secondary_clicked()` のときだけで、ゆっくり押した右クリックを黙って捨てる
+//!   （左ボタンと同じ問題。ADR-0018）
+//! - `Esc` はコマンドラインが先に奪うので、メニューが閉じずに選択が消える
+//! - メニューの外のクリックは、閉じるのと同時に下の作図領域にも届き、選択や点の指定になる
+
+use crate::cmdline::keys::DrawingKey;
+use crate::shortcuts;
+
+/// 押した位置からこれより大きく動いたら右クリックとして扱わない [px]。
+///
+/// 右ドラッグは今は何もしない操作なので、左ボタンの矩形選択（10px）と違って取り違える相手が無い。
+/// 押しながら手が少し動いただけの右クリックを捨てないよう広めに取る。
+const RIGHT_CLICK_SLOP_PX: f32 = 12.0;
+/// 項目の最小の大きさ [px]。
+const ITEM_MIN_SIZE: egui::Vec2 = egui::vec2(180.0, 24.0);
+/// 項目の左右の余白 [px]。
+const ITEM_PAD: f32 = 6.0;
+
+/// メニューの項目。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// 直前のコマンドを繰り返す。空の `Enter` と同じ。
+    Repeat,
+    /// キーと同じ操作（元に戻す・やり直す・消す・全選択）。
+    Key(DrawingKey),
+    /// コマンドを始める。リボンのボタンと同じ。
+    Command(&'static str),
+    /// 選択を解除する。`Esc` と同じ。
+    Deselect,
+    /// 図面の全体を表示する。
+    ZoomAll,
+    /// プロパティパネルを開閉する。`Ctrl+1` と同じ。
+    Properties,
+}
+
+/// 項目の中身と有効・無効を決める、いまの状態。
+#[derive(Clone, Copy, Debug)]
+pub struct Situation<'a> {
+    /// 空の `Enter` で繰り返すコマンド。
+    pub last_command: Option<&'a str>,
+    /// 取り消せる操作があるか。
+    pub can_undo: bool,
+    /// やり直せる操作があるか。
+    pub can_redo: bool,
+    /// 図形を選んでいるか。
+    pub has_selection: bool,
+}
+
+/// メニューの 1 行。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    item: Item,
+    label: String,
+    /// 右に薄く出すキー。
+    key: Option<String>,
+    enabled: bool,
+}
+
+/// 選択に対して始めるコマンドと、項目の名前（コマンドの説明の書き出しと同じ言葉）。
+const EDIT_COMMANDS: &[(&str, &str)] = &[
+    ("MOVE", "移動"),
+    ("COPY", "複写"),
+    ("ROTATE", "回転"),
+    ("SCALE", "拡大縮小"),
+    ("MIRROR", "鏡像"),
+];
+
+/// 上から順の項目。区切り線でまとまりに分ける。
+///
+/// 使えない項目も消さずに薄く出す（状態で並びが変わると、押す場所を覚えられない）。
+fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
+    let row = |item, label: &str, key: Option<String>, enabled| Row {
+        item,
+        label: label.to_owned(),
+        key,
+        enabled,
+    };
+    let by_key = |key: DrawingKey, label: &str, enabled| {
+        row(
+            Item::Key(key),
+            label,
+            shortcuts::main_label(key.command()),
+            enabled,
+        )
+    };
+    let repeat = now.last_command.map_or_else(
+        || "直前のコマンドを繰り返す".to_owned(),
+        |name| format!("{name} を繰り返す"),
+    );
+    let mut edit = vec![by_key(DrawingKey::Erase, "消す", now.has_selection)];
+    edit.extend(EDIT_COMMANDS.iter().map(|(name, label)| {
+        row(
+            Item::Command(name),
+            label,
+            shortcuts::main_label(name),
+            now.has_selection,
+        )
+    }));
+    vec![
+        vec![
+            row(
+                Item::Repeat,
+                &repeat,
+                Some("Enter".to_owned()),
+                now.last_command.is_some(),
+            ),
+            by_key(DrawingKey::Undo, "元に戻す", now.can_undo),
+            by_key(DrawingKey::Redo, "やり直す", now.can_redo),
+        ],
+        edit,
+        vec![
+            by_key(DrawingKey::SelectAll, "全選択", true),
+            row(
+                Item::Deselect,
+                "選択を解除",
+                Some("Esc".to_owned()),
+                now.has_selection,
+            ),
+        ],
+        vec![
+            row(Item::ZoomAll, "全体表示", None, true),
+            row(
+                Item::Properties,
+                "プロパティ",
+                shortcuts::main_label("PROPERTIES"),
+                true,
+            ),
+        ],
+    ]
+}
+
+/// 開いているメニュー。
+#[derive(Clone, Copy, Debug)]
+struct Open {
+    /// 右クリックした位置（画面座標）。
+    at: egui::Pos2,
+    /// 描いた範囲（前のフレーム）。外を押されたかの判定に使う。まだ描いていなければ `NOTHING`。
+    rect: egui::Rect,
+}
+
+/// 作図領域の右ボタンとメニューの状態。
+#[derive(Debug, Default)]
+pub struct ContextMenu {
+    /// 作図領域で右ボタンを押した位置。離すまでの間に大きく動いたら捨てる。
+    press: Option<egui::Pos2>,
+    open: Option<Open>,
+    /// メニューの外を押して閉じ、そのボタンをまだ離していない。
+    dismissing: bool,
+}
+
+impl ContextMenu {
+    /// 開いているか。
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// `at` を左上にして開く。
+    pub fn open(&mut self, at: egui::Pos2) {
+        self.open = Some(Open {
+            at,
+            rect: egui::Rect::NOTHING,
+        });
+    }
+
+    /// 閉じて、右ボタンの状態も捨てる（図面を入れ替えたとき）。
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// フレームの頭で、メニューを閉じる操作があったかを見る。
+    ///
+    /// **コマンドラインの `begin_frame` より前に呼ぶ**（`Esc` を先に奪われないように）。
+    ///
+    /// - `Esc` … メニューだけを閉じる。選択は変えない
+    /// - ほかのキー・文字・日本語の変換 … 閉じて、そのままコマンドラインへ流す。打ち始めた
+    ///   コマンド名や `Ctrl+Z` が、メニューのせいで消えないように
+    /// - メニューの外を押した … 閉じるだけ。離すまで作図領域は扱わない（[`Self::blocks_canvas`]）
+    /// - 未保存の確認などのモーダルが開いた … 閉じる
+    pub fn begin_frame(&mut self, ctx: &egui::Context, modal_open: bool) {
+        let Some(open) = self.open else {
+            return;
+        };
+        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let (typed, pressed_outside) = ctx.input(|i| {
+            (
+                i.events.iter().any(is_typing),
+                i.events.iter().any(|e| {
+                    matches!(e, egui::Event::PointerButton { pos, pressed: true, .. }
+                        if !open.rect.contains(*pos))
+                }),
+            )
+        });
+        if escape || typed || pressed_outside || modal_open {
+            self.open = None;
+        }
+        self.dismissing = pressed_outside;
+    }
+
+    /// 作図領域がこのフレームのマウスのボタンを無視するか。メニューが開いている間と、外を押して
+    /// 閉じたボタンを離すまで真。中ボタンのパンとホイールのズームは別（`input::collect_view_actions`）。
+    pub fn blocks_canvas(&mut self, ui: &egui::Ui) -> bool {
+        let blocks = self.is_open() || self.dismissing;
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.dismissing = false;
+        }
+        blocks
+    }
+
+    /// 作図領域で右クリックされたら、その位置（離した所）を返す。毎フレーム呼ぶ。
+    ///
+    /// 左ボタンと同じ理由で `clicked_by()` だけに頼らない。ゆっくり押すと egui はドラッグとして
+    /// 扱うので、離したことを合図にする（ADR-0018）。大きく動いたもの（右ドラッグ）と、ほかの
+    /// ボタンを押しながらのもの（矩形選択・パンの途中）は数えない。
+    pub fn right_click(&mut self, response: &egui::Response, ui: &egui::Ui) -> Option<egui::Pos2> {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+
+        let (pressed, others_down, pos) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(Secondary),
+                i.pointer.button_down(Primary) || i.pointer.button_down(Middle),
+                i.pointer.interact_pos(),
+            )
+        });
+        if pressed {
+            self.press = pos.filter(|_| response.contains_pointer());
+        }
+        let moved = self
+            .press
+            .zip(pos)
+            .is_some_and(|(from, to)| from.distance(to) > RIGHT_CLICK_SLOP_PX);
+        if moved || others_down {
+            // 戻ってきても数えない。やめるつもりで動かしたのかもしれない。
+            self.press = None;
+        }
+        let released = response.clicked_by(Secondary) || response.drag_stopped_by(Secondary);
+        if !released {
+            return None;
+        }
+        self.press.take().and(response.interact_pointer_pos())
+    }
+
+    /// 開いていれば描き、選ばれた項目を返す（選ばれたら閉じる）。
+    pub fn show(&mut self, ctx: &egui::Context, now: &Situation<'_>) -> Option<Item> {
+        let open = self.open.as_mut()?;
+        let popup = egui::Popup::new(
+            egui::Id::new("canvas_context_menu"),
+            ctx.clone(),
+            open.at,
+            egui::LayerId::background(),
+        )
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        // 閉じるのは `begin_frame` と、項目を選んだとき。
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
+
+        let shown = popup.show(|ui| {
+            ui.spacing_mut().button_padding.x = ITEM_PAD;
+            // 行のあいだに、押しても何も起きない隙間を作らない。
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut chosen = None;
+            for (i, group) in rows(now).iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                for row in group {
+                    if show_row(ui, row) {
+                        chosen = Some(row.item);
+                    }
+                }
+            }
+            chosen
+        })?;
+        open.rect = shown.response.rect;
+        // カーソル横の入力欄やヒントと重なっても、メニューを上に出す。
+        ctx.move_to_top(shown.response.layer_id);
+        if shown.inner.is_some() {
+            self.open = None;
+        }
+        shown.inner
+    }
+}
+
+/// 1 行を描き、押されたら真。
+///
+/// `Sense::click()` は `FOCUSABLE` を含むので、`Sense::CLICK` にする。キーボードのフォーカスは
+/// いつもコマンドラインに置いておく（リボンのボタンと同じ。ADR-0037）。
+fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
+    let mut button = egui::Button::new(&row.label)
+        .sense(egui::Sense::CLICK)
+        .min_size(ITEM_MIN_SIZE);
+    if let Some(key) = &row.key {
+        button = button.shortcut_text(key);
+    }
+    ui.add_enabled(row.enabled, button).clicked()
+}
+
+/// 文字やキーが打たれたか。`Shift` などの修飾キーだけなら打っていない（次のキーを待つ）。
+fn is_typing(event: &egui::Event) -> bool {
+    use egui::{Event, ImeEvent, Key};
+
+    match event {
+        Event::Key {
+            key, pressed: true, ..
+        } => !matches!(
+            key,
+            Key::ShiftLeft
+                | Key::ShiftRight
+                | Key::ControlLeft
+                | Key::ControlRight
+                | Key::AltLeft
+                | Key::AltRight
+                | Key::SuperLeft
+                | Key::SuperRight
+        ),
+        Event::Text(text) | Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text)) => {
+            !text.is_empty()
+        }
+        Event::Paste(_) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools;
+
+    const EVERYTHING: Situation<'_> = Situation {
+        last_command: Some("LINE"),
+        can_undo: true,
+        can_redo: true,
+        has_selection: true,
+    };
+
+    /// 並びを「名前|キー」の行で書き出す。使えない項目は頭に `-`、区切りは空の行。
+    fn listing(now: &Situation<'_>) -> Vec<String> {
+        rows(now)
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{}{}|{}",
+                            if r.enabled { "" } else { "-" },
+                            r.label,
+                            r.key.as_deref().unwrap_or("")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .join(&String::new())
+    }
+
+    #[test]
+    fn rows_come_in_a_fixed_order_with_their_keys() {
+        assert_eq!(
+            listing(&EVERYTHING),
+            vec![
+                "LINE を繰り返す|Enter",
+                "元に戻す|Ctrl+Z",
+                "やり直す|Ctrl+Y",
+                "",
+                "消す|Delete",
+                "移動|",
+                "複写|",
+                "回転|",
+                "拡大縮小|",
+                "鏡像|",
+                "",
+                "全選択|Ctrl+A",
+                "選択を解除|Esc",
+                "",
+                "全体表示|",
+                "プロパティ|Ctrl+1",
+            ]
+        );
+    }
+
+    /// 使えない項目は、消さずに同じ場所で薄くする。
+    #[test]
+    fn unavailable_rows_stay_in_place() {
+        let nothing = Situation {
+            last_command: None,
+            can_undo: false,
+            can_redo: false,
+            has_selection: false,
+        };
+        let off: Vec<String> = listing(&nothing)
+            .into_iter()
+            .filter(|r| r.starts_with('-'))
+            .collect();
+        assert_eq!(
+            off,
+            vec![
+                "-直前のコマンドを繰り返す|Enter",
+                "-元に戻す|Ctrl+Z",
+                "-やり直す|Ctrl+Y",
+                "-消す|Delete",
+                "-移動|",
+                "-複写|",
+                "-回転|",
+                "-拡大縮小|",
+                "-鏡像|",
+                "-選択を解除|Esc",
+            ]
+        );
+        assert_eq!(listing(&nothing).len(), listing(&EVERYTHING).len());
+    }
+
+    /// 項目の名前が、コマンドの説明（候補の一覧・リボン）の書き出しと同じ言葉であること。
+    #[test]
+    fn edit_commands_use_the_words_of_the_command_table() {
+        for (name, label) in EDIT_COMMANDS {
+            let spec = tools::lookup(name).expect("コマンドの表にある");
+            assert_eq!(spec.name, *name, "正式名で書く");
+            assert!(
+                spec.summary.starts_with(&format!("{label}（")),
+                "{name}: {label} / {}",
+                spec.summary
+            );
+        }
+    }
+
+    /// 修飾キーだけでは閉じない。文字・キー・変換で閉じる。
+    #[test]
+    fn typing_closes_but_modifiers_alone_do_not() {
+        use egui::{Event, ImeEvent, Key};
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(is_typing(&key(Key::A, true)));
+        assert!(!is_typing(&key(Key::A, false)), "離しただけ");
+        assert!(!is_typing(&key(Key::ControlLeft, true)));
+        assert!(!is_typing(&key(Key::ShiftRight, true)));
+        assert!(is_typing(&Event::Text("L".to_owned())));
+        assert!(is_typing(&Event::Ime(ImeEvent::Commit("窓".to_owned()))));
+        assert!(!is_typing(&Event::PointerMoved(egui::Pos2::ZERO)));
+    }
+}

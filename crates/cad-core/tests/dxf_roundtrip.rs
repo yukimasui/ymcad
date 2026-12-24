@@ -6,15 +6,20 @@
 //! トレランスのマジックナンバー禁止規約はこのファイルにも適用されるため、
 //! 座標・角度の比較は必ず `cad_core::geom::tolerance::{eq_len, eq_angle}` を使う。
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
+use cad_core::command::{
+    AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteEntities, SetBinding,
+    SetDefinitionParams, SetLayerProperties,
+};
+use cad_core::component::{resolve, Binding, Instance, ParamDecl, Placement, Slot, Value};
 use cad_core::dxf::{read, write};
 use cad_core::error::CadError;
-use cad_core::geom::tolerance::{eq_angle, eq_len};
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline};
+use cad_core::expr::parse;
+use cad_core::geom::tolerance::{eq_angle, eq_len, EPS_LEN};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline};
 use cad_core::layer::LineType;
-use cad_core::{AciColor, ColorSpec, Document, Entity, Geometry, LayerId};
+use cad_core::{AciColor, ColorSpec, Document, Entity, EntityId, Geometry, LayerId};
 
 // ---- テスト用のヘルパー -----------------------------------------------------
 
@@ -113,7 +118,10 @@ fn assert_geom_eq(a: &Geometry, b: &Geometry) {
             assert_eq!(pa.closed, pb.closed, "closed フラグが一致しません");
             assert_eq!(pa.vertex_count(), pb.vertex_count(), "頂点数が一致しません");
             for (va, vb) in pa.vertices.iter().zip(pb.vertices.iter()) {
-                assert!(va.eq_tol(*vb), "頂点が一致しません: {va:?} vs {vb:?}");
+                assert!(
+                    va.point.eq_tol(vb.point) && eq_len(va.bulge, vb.bulge),
+                    "頂点が一致しません: {va:?} vs {vb:?}"
+                );
             }
         }
         _ => panic!("ジオメトリ種別が一致しません: {a:?} vs {b:?}"),
@@ -279,8 +287,9 @@ fn closed_polyline_roundtrip_vertex_count_and_flag() {
     };
     assert!(p.closed);
     assert_eq!(p.vertex_count(), verts.len());
-    for (a, b) in verts.iter().zip(p.vertices.iter()) {
-        assert!(a.eq_tol(*b));
+    assert!(!p.has_bulge(), "直線だけのまま");
+    for (a, b) in verts.iter().zip(p.points()) {
+        assert!(a.eq_tol(b));
     }
 }
 
@@ -303,6 +312,81 @@ fn open_polyline_roundtrip_vertex_count_and_flag() {
 }
 
 // ---- 単純なジオメトリ往復 ----------------------------------------------------
+
+/// 円弧の区間つきのポリラインが、書いて読み直しても同じ形であること。
+///
+/// 弦長 10 万の弧では、ふくらみの丸めが弧の高さに 5 万倍で効く。
+#[test]
+fn polyline_arcs_roundtrip_with_the_same_shape() {
+    /// `(x, y, ふくらみ)` の列。
+    type Vertices = [(f64, f64, f64)];
+
+    let q = (PI / 8.0).tan();
+    let cases: [(&Vertices, bool); 5] = [
+        // 角丸（閉じる区間も円弧）。
+        (
+            &[
+                (5.0, 0.0, 0.0),
+                (20.0, 0.0, q),
+                (25.0, 5.0, 0.0),
+                (0.0, 5.0, q),
+            ],
+            true,
+        ),
+        // 頂点 2 つの円。
+        (&[(-1.0, 0.0, 1.0), (1.0, 0.0, 1.0)], true),
+        // 時計回り・優弧・ほとんど直線。
+        (
+            &[
+                (0.0, 0.0, -0.3),
+                (3.0, 4.0, 7.25),
+                (6.0, 0.0, 1.0 / 3.0e6),
+                (9.0, 1.0, 0.0),
+            ],
+            false,
+        ),
+        // 大きい。
+        (&[(0.0, 0.0, 1.0 / 3.0), (6.0e4, 8.0e4, 0.0)], false),
+        // 小さい。
+        (&[(0.0, 0.0, -1.0 / 3.0), (0.006, 0.008, 0.0)], false),
+    ];
+    for (vertices, closed) in cases {
+        let vertices = vertices
+            .iter()
+            .map(|&(x, y, bulge)| PolyVertex::new(Point2::new(x, y), bulge))
+            .collect();
+        let before = Polyline::with_bulges(vertices, closed);
+        let doc = one_entity_doc(Geometry::Polyline(before.clone()));
+        let loaded = read::read_from_str(&write::write_to_string(&doc).text)
+            .unwrap()
+            .document;
+        let (_, e) = loaded.entities().iter().next().unwrap();
+        assert_geom_eq(&Geometry::Polyline(before.clone()), &e.geom);
+        let Geometry::Polyline(after) = &e.geom else {
+            panic!("Polyline のはず")
+        };
+        assert_eq!(before.segment_count(), after.segment_count());
+        for (a, b) in before.segments().zip(after.segments()) {
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                assert!(
+                    a.point_at(t).dist(b.point_at(t)) < 2.0 * EPS_LEN,
+                    "{t} で {:?} と {:?}（{before:?}）",
+                    a.point_at(t),
+                    b.point_at(t)
+                );
+            }
+        }
+    }
+}
+
+/// 直線だけのポリラインには 42 を書かない（書き出しは前と変わらない）。
+#[test]
+fn straight_polylines_are_written_without_bulges() {
+    let text = write::write_to_string(&build_sample_doc()).text;
+    assert!(text.contains("VERTEX"));
+    // 値の行と見間違えないように、コードの行（奇数行）だけを見る。
+    assert!(text.lines().step_by(2).all(|code| code.trim() != "42"));
+}
 
 #[test]
 fn line_roundtrip_endpoints() {
@@ -597,12 +681,14 @@ fn lwpolyline_from_other_software_is_read_as_polyline() {
 
 // ---- 読み込みエラー -----------------------------------------------------------
 
+/// `EOF` が無ければ、読めた所までを警告つきで開く（ADR-0070。細かい検査は `dxf_open.rs`）。
 #[test]
-fn reader_error_on_truncated_file_missing_eof() {
+fn reader_warns_on_truncated_file_missing_eof() {
     let text =
         "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0.0\n20\n0.0\n11\n1.0\n21\n1.0\n0\nENDSEC\n";
-    let err = read::read_from_str(text).unwrap_err();
-    assert!(matches!(err, CadError::Parse { .. }));
+    let report = read::read_from_str(text).unwrap();
+    assert_eq!(report.document.entities().len(), 1);
+    assert_eq!(report.warnings.len(), 1);
 }
 
 #[test]
@@ -796,9 +882,98 @@ fn xline_is_written_as_a_line_with_one_warning() {
     }
 }
 
+/// コンポーネントの中の作図線も線分になるので、同じ警告に数える。
+#[test]
+fn xlines_inside_a_component_are_warned_about_too() {
+    use cad_core::geom::Xline;
+
+    let mut doc = Document::new();
+    let xline = |y| {
+        let geom = Geometry::Xline(Xline::horizontal(Point2::new(0.0, y)));
+        Entity::new(geom, LayerId::ZERO)
+    };
+    doc.apply(Box::new(AddEntities::many("TEST", vec![xline(1.0)])))
+        .unwrap();
+    let inside = vec![xline(2.0), xline(3.0)];
+    let define = DefineComponent::new("COMPONENT", "枠", Point2::ORIGIN, inside);
+    doc.apply(Box::new(define)).unwrap();
+
+    let warnings = write::write_to_string(&doc).warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("作図線 3 本は"), "{warnings:?}");
+}
+
 /// 作図線が無ければ警告は出ないこと。
 #[test]
 fn drawing_without_xlines_produces_no_warnings() {
     let doc = build_sample_doc();
     assert!(write::write_to_string(&doc).warnings.is_empty());
+}
+
+/// グループは R12 に無い。失われる数を伝え、図形は残す。誰もいなくなったグループは数えない。
+#[test]
+fn groups_are_lost_with_a_warning() {
+    let mut doc = build_sample_doc();
+    let ids: Vec<EntityId> = doc.entities().iter().map(|(id, _)| id).collect();
+    for (name, members) in [("A", &ids[..2]), ("B", &ids[2..3]), ("空", &ids[3..4])] {
+        doc.apply(Box::new(CreateGroup::new("GROUP", name, members.to_vec())))
+            .unwrap();
+    }
+    doc.apply(Box::new(DeleteEntities::new("ERASE", ids[3..4].to_vec())))
+        .unwrap();
+    let report = write::write_to_string(&doc);
+    assert_eq!(
+        report.warnings,
+        ["グループ 2 個は DXF R12 に無いため失われます（図形は残ります）"]
+    );
+    let loaded = read::read_from_str(&report.text).unwrap().document;
+    assert_eq!(loaded.entities().len(), doc.entities().len());
+}
+
+/// 失われるのはパラメータなので、パラメータの無いコンポーネントでは何も言わない。
+#[test]
+fn only_components_with_parameters_warn() {
+    let mut doc = Document::new();
+    let line = |x| {
+        Entity::new(
+            Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(x, 0.0))),
+            LayerId::ZERO,
+        )
+    };
+    for name in ["枠", "扉"] {
+        let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, vec![line(1.0)]);
+        doc.apply(Box::new(define)).unwrap();
+    }
+    assert_eq!(write::write_to_string(&doc).warnings, Vec::<String>::new());
+
+    let door = doc.definitions().by_name("扉").unwrap();
+    let params = vec![ParamDecl::number("幅", 2.0)];
+    doc.apply(Box::new(SetDefinitionParams::new("PARAM", door, params)))
+        .unwrap();
+    let width = Binding::new(0, Slot::LineBx, parse("幅").unwrap());
+    doc.apply(Box::new(SetBinding::new("BIND", door, width)))
+        .unwrap();
+    let mut wide = Instance::new(door, Placement::at(Point2::ORIGIN));
+    wide.overrides.insert("幅".to_owned(), Value::Number(9.0));
+    assert_eq!(resolve(&wide, doc.definitions()), [line(9.0).geom]);
+    doc.apply(Box::new(AddEntities::many(
+        "TEST",
+        vec![Entity::new(Geometry::Instance(wide), LayerId::ZERO)],
+    )))
+    .unwrap();
+
+    let report = write::write_to_string(&doc);
+    assert_eq!(
+        report.warnings,
+        [
+            "コンポーネント 1 件のパラメータは DXF R12 に無いため失われます\
+          （パラメータで変えた形は、元の形に戻ります）"
+        ]
+    );
+    let loaded = read::read_from_str(&report.text).unwrap().document;
+    let (_, door) = loaded.entities().iter().next().unwrap();
+    let Geometry::Instance(door) = &door.geom else {
+        panic!("インスタンスのはず")
+    };
+    assert_eq!(resolve(door, loaded.definitions()), [line(1.0).geom]);
 }

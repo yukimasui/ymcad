@@ -13,6 +13,7 @@
 //!
 //! 保存は `cad-core` のアトミックな書き出し（ADR-0027）。形式は拡張子だけで決める（設計原則 9）。
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -52,7 +53,10 @@ pub(super) const OPEN_DRAWING: Tool = Tool {
     description: "root の配下の .ymc（ネイティブ）か .dxf（R12・交換用）を開く。形式は拡張子だけで決まり、\
 拡張子が無ければ .ymc を付ける。相対パスは最初の root から解決する。.. を含むパス・root の外・シンボリックリンクは拒む。\
 図面の通し番号が進み、前の図面の図形 ID は使えなくなる。いまの図面に未保存の変更があるときは discard_changes: true が要る。\
-DXF のブロックはコンポーネントとして読む。表せず近似・欠落したもの（縦横の倍率が違うブロック参照の展開、読まなかった図形の種類と件数など）は warnings に出る。",
+DXF はテキスト・バイナリのどちらの形式でもよく、文字コード（シフト JIS など）は見分けて encoding に返す（.ymc なら null）。\
+DXF のブロックはコンポーネントとして読む。表せず近似・欠落したもの（縦横の倍率が違うブロック参照の展開、読まなかった図形の種類と件数など）や、\
+途中で切れていたこと・文字が化けたかもしれないことは warnings に出る。読まなかった図形（用紙＝レイアウトの図形も）は、unread にも DXF の種類名ごとの数で返す（例 {\"TEXT\": 5}）。\
+壊れた .ymc を直して開いたときも、何を直したかが warnings に出る（保存するまでファイルは変わらない）。",
     schema: || {
         (
             json!({
@@ -132,7 +136,7 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
     let discard = a.bool_or("discard_changes", false)?;
     ensure_can_discard(s, discard, "別の図面を開く")?;
     let (path, format) = s.roots.resolve_for_read(raw)?;
-    let (doc, stamp, read_warnings) = read_document(&path, format)?;
+    let loaded = read_document(&path, format)?;
 
     let mut warnings = Vec::new();
     if format == Format::Dxf {
@@ -141,37 +145,48 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
                 .to_owned(),
         );
     }
-    // 読み込みで近似・欠落したもの（ブロックの展開、読まなかった種類など。ADR-0050）。
-    warnings.extend(read_warnings);
+    // 読み込みで近似・欠落したもの（ブロックの展開、読まなかった種類など。ADR-0050）と、
+    // 壊れた .ymc を直して開いたこと（ADR-0067）。
+    warnings.extend(loaded.warnings);
     let discarded = s.doc.is_dirty();
     s.replace_document(
-        doc,
+        loaded.doc,
         Some(OpenedFile {
             path: path.clone(),
             format,
-            stamp: Some(stamp),
+            stamp: Some(loaded.stamp),
         }),
     );
     Ok(json!({
         "drawing": s.tag().name(),
         "path": path.display().to_string(),
         "format": format.name(),
+        "encoding": loaded.encoding,
         "entity_count": s.doc.entities().len(),
         "layer_count": s.doc.layers().len(),
         "component_count": s.doc.definitions().len(),
         "discarded_changes": discarded,
+        "unread": loaded.unread,
         "warnings": warnings,
     }))
+}
+
+/// 読んだファイル。
+struct Loaded {
+    doc: Document,
+    stamp: FileStamp,
+    warnings: Vec<String>,
+    /// 読まなかった図形の、DXF の種類名と数。警告は人の言葉なので、元のファイルと突き合わせられるように渡す。
+    unread: BTreeMap<String, usize>,
+    /// DXF の文字コードの名前。
+    encoding: Option<&'static str>,
 }
 
 /// ファイルを読んで図面にする。大きさの上限を超えるファイルは読まない。
 ///
 /// 更新時刻と大きさは**読む前に**開いたファイルから取る。読んでいる間に書き換えられたら、
 /// 記録が古いほうへずれるので、次の保存で上書きの確認が出る（安全な側）。
-fn read_document(
-    path: &Path,
-    format: Format,
-) -> Result<(Document, FileStamp, Vec<String>), String> {
+fn read_document(path: &Path, format: Format) -> Result<Loaded, String> {
     let cannot = |e: &dyn std::fmt::Display| format!("{} を読めません: {e}", path.display());
     let file = File::open(path).map_err(|e| cannot(&e))?;
     let meta = file.metadata().map_err(|e| cannot(&e))?;
@@ -193,18 +208,26 @@ fn read_document(
         return Err(too_large());
     }
 
-    let loaded = match format {
-        Format::Native => native::read::read_from_bytes(&bytes).map(|d| (d, Vec::new())),
-        Format::Dxf => {
-            let text = String::from_utf8(bytes)
-                .map_err(|_| format!("{} は UTF-8 のテキストではありません", path.display()))?;
-            dxf::read::read_from_str(&text).map(|r| (r.document, r.warnings))
-        }
+    let stamp = FileStamp::from_metadata(&meta);
+    let read = match format {
+        Format::Native => native::read::read_with_warnings(&bytes).map(|(doc, warnings)| Loaded {
+            doc,
+            stamp,
+            warnings,
+            unread: BTreeMap::new(),
+            encoding: None,
+        }),
+        Format::Dxf => dxf::read::read_from_bytes(&bytes).map(|(report, encoding)| Loaded {
+            doc: report.document,
+            stamp,
+            warnings: report.warnings,
+            unread: report.unread,
+            encoding: Some(encoding),
+        }),
     };
-    let (mut doc, warnings) =
-        loaded.map_err(|e| format!("{} を図面として読めません: {e}", path.display()))?;
-    doc.mark_saved(Some(path.to_path_buf()));
-    Ok((doc, FileStamp::from_metadata(&meta), warnings))
+    let mut loaded = read.map_err(|e| format!("{} を図面として読めません: {e}", path.display()))?;
+    loaded.doc.mark_saved(Some(path.to_path_buf()));
+    Ok(loaded)
 }
 
 fn save_drawing(s: &mut Server, a: &Args) -> ToolResult {
@@ -271,8 +294,8 @@ fn save_drawing(s: &mut Server, a: &Args) -> ToolResult {
     let mut warnings = Vec::new();
     if format == Format::Dxf {
         warnings.push(
-            "DXF R12 は交換用の形式で非可逆です（作図線・グループ・線種・パラメータ・日本語のレイヤ名などが変わります）。\
-             ymcad の図面として残すなら .ymc でも保存してください"
+            "DXF R12 は交換用の形式で非可逆です（名前の英字は大文字に、空白や記号は _ になります。\
+             ほかに変わったものは、続く警告にあります）。ymcad の図面として残すなら .ymc でも保存してください"
                 .to_owned(),
         );
     }
@@ -402,6 +425,7 @@ mod tests {
         assert_eq!(r["format"], "ymc");
         assert_eq!(r["entity_count"], 1);
         assert_eq!(r["warnings"], json!([]));
+        assert_eq!(r["encoding"], Value::Null);
         assert_eq!(
             r["path"],
             dir.canonical().join("a.ymc").display().to_string(),
@@ -412,10 +436,41 @@ mod tests {
         let r = ok(&mut s, "open_drawing", json!({"path": "b.DXF"}));
         assert_eq!(r["format"], "dxf");
         assert_eq!(r["entity_count"], 1);
+        assert_eq!(r["encoding"], "UTF-8");
         assert!(r["warnings"][0].as_str().unwrap().contains("交換用"));
     }
 
+    /// シフト JIS の DXF の日本語のレイヤ名は、一覧にも、.ymc に保存して開き直した後にも正しく出る。
+    #[test]
+    fn shift_jis_dxf_keeps_its_layer_names_through_ymc() {
+        let dir = TempDir::new("file-open-sjis");
+        let file = [
+            &b"0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n"[..],
+            b"\x95\xC7\x81\x45\x83\x5C", // 壁・ソ
+            b"\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDSEC\n0\nEOF\n",
+        ];
+        std::fs::write(dir.path().join("w.dxf"), file.concat()).unwrap();
+        let mut s = server(&dir);
+        let has_layer = |s: &mut Server| {
+            let layers = ok(s, "list_layers", json!({}))["layers"].take();
+            let mut names = layers.as_array().unwrap().iter().map(|l| &l["name"]);
+            names.any(|name| name == "壁・ソ")
+        };
+
+        let r = ok(&mut s, "open_drawing", json!({"path": "w.dxf"}));
+        assert_eq!(r["encoding"], "シフト JIS（cp932）");
+        let guess = r["warnings"][1].as_str().unwrap();
+        assert!(guess.contains("シフト JIS"), "指定が無いので推測した: {r}");
+        assert!(has_layer(&mut s));
+
+        ok(&mut s, "save_drawing", json!({"path": "w.ymc"}));
+        let r = ok(&mut s, "open_drawing", json!({"path": "w.ymc"}));
+        assert_eq!(r["warnings"], json!([]));
+        assert!(has_layer(&mut s));
+    }
+
     /// DXF の読み込みで近似・欠落したもの（ブロックの展開・読まなかった種類）が warnings に載る。
+    /// 読まなかった種類は、DXF の種類名でも返す。
     #[test]
     fn open_dxf_reports_read_warnings() {
         let dir = TempDir::new("file-open-warn");
@@ -436,10 +491,36 @@ mod tests {
             .collect();
         assert!(warnings[0].contains("交換用"), "{warnings:?}");
         assert!(
-            warnings.iter().any(|w| w.contains("TEXT 1 件")),
+            warnings.iter().any(|w| w.contains("文字 1 件")),
             "{warnings:?}"
         );
         assert!(warnings.iter().any(|w| w.contains("展開")), "{warnings:?}");
+        assert_eq!(r["unread"], json!({"TEXT": 1}));
+
+        ok(&mut s, "save_drawing", json!({"path": "w.ymc"}));
+        let r = ok(&mut s, "open_drawing", json!({"path": "w.ymc"}));
+        assert_eq!(r["unread"], json!({}));
+    }
+
+    /// 自分自身を含む定義の入ったファイル（前の版が書いたもの）も、直して開き、直したことを伝える
+    /// （ADR-0067）。開いたものは、そのまま保存できる。
+    #[test]
+    fn open_repairs_a_component_inside_itself_and_says_so() {
+        const BROKEN: &[u8] =
+            include_bytes!("../../../cad-core/tests/fixtures/component_inside_itself_v3.ymc");
+        let dir = TempDir::new("file-open-repair");
+        std::fs::write(dir.path().join("a.ymc"), BROKEN).unwrap();
+        let mut s = server(&dir);
+
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["component_count"], 2);
+        let warnings = r["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].as_str().unwrap().contains("枠"), "{warnings:?}");
+
+        ok(&mut s, "save_drawing", json!({}));
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["warnings"], json!([]), "保存し直したファイルは直っている");
     }
 
     #[test]
@@ -474,12 +555,12 @@ mod tests {
     fn open_rejects_broken_files() {
         let dir = TempDir::new("file-broken");
         std::fs::write(dir.path().join("bad.ymc"), b"not a drawing").unwrap();
-        std::fs::write(dir.path().join("bad.dxf"), [0xff_u8, 0xfe, 0x00]).unwrap();
+        std::fs::write(dir.path().join("bad.dxf"), b"PK\x03\x04 \xFF not a drawing").unwrap();
         let mut s = server(&dir);
         let msg = err(&mut s, "open_drawing", json!({"path": "bad.ymc"}));
         assert!(msg.contains("図面として読めません"), "{msg}");
         let msg = err(&mut s, "open_drawing", json!({"path": "bad.dxf"}));
-        assert!(msg.contains("UTF-8"), "{msg}");
+        assert!(msg.contains("DXF のファイルではない"), "{msg}");
     }
 
     #[test]
@@ -702,6 +783,10 @@ mod tests {
             warnings.iter().any(|w| w.contains("作図線 1 本")),
             "{warnings:?}"
         );
+        // 無いものを、失われたように言わない。
+        for absent in ["グループ", "パラメータ", "線種"] {
+            assert!(!warnings.concat().contains(absent), "{warnings:?}");
+        }
         let text = std::fs::read_to_string(dir.path().join("x.dxf")).unwrap();
         assert!(text.contains("AC1009"));
     }

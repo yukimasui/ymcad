@@ -15,17 +15,35 @@ use egui_kittest::Harness;
 use super::CadApp;
 use crate::cmdline::LineKind;
 
+mod autosave;
+mod basic_keys;
+mod component_cycles;
+mod component_edit;
+mod component_names;
+mod context_menu;
+mod editing_mark;
 mod file_dialog;
 mod grips;
 mod hint;
 mod hint_actions;
 mod hover;
+mod idle;
+mod layer_delete;
+mod leaving_midway;
+mod open_file;
+mod overwrite;
+mod polyline_arcs;
 mod properties;
+mod redo_ids;
+mod remembered_values;
 mod rename;
 mod replaced_caches;
 mod select_all;
 mod shift_ortho;
+mod step_back;
+mod suggestions;
 mod trim_preview;
+mod window_select;
 
 /// 画面の大きさ [px]。
 const SCREEN: egui::Vec2 = egui::vec2(1280.0, 800.0);
@@ -80,7 +98,7 @@ fn press(h: &mut Harness<'_, CadApp>, k: egui::Key) {
     settle(h);
 }
 
-fn preedit(text: &str) -> egui::Event {
+pub(super) fn preedit(text: &str) -> egui::Event {
     egui::Event::Ime(egui::ImeEvent::Preedit {
         text: text.to_owned(),
         active_range_chars: None,
@@ -1498,7 +1516,7 @@ mod panel_during_command {
     }
 
     /// 拾わないこと: コンポーネントの編集中にパネルで中身のレイヤを変えても、
-    /// 削除なら ENDCOMP が分かる案内で断り（編集は続く）、ロック・非表示なら書き戻せる。
+    /// 削除は断られ（中身が使っているため。ADR-0067）、どれも ENDCOMP で書き戻せる。
     #[test]
     fn component_edit_needs_no_extra_handling() {
         use cad_core::command::{DefineComponent, InsertInstance};
@@ -1542,32 +1560,19 @@ mod panel_during_command {
             assert!(h.state().session.editing().is_some(), "前提: 編集中");
 
             external(&mut h, op_cmd(op, l1));
+            if matches!(op, Op::Delete) {
+                assert_eq!(
+                    errors(&h),
+                    ["レイヤの削除: レイヤ「L1」はコンポーネント「窓」の中身が使っているので削除できません"]
+                );
+                assert!(h.state().doc.layers().get(l1).is_some(), "レイヤは残る");
+            }
             type_text(&mut h, "BC");
             press(&mut h, egui::Key::Enter);
-            match op {
-                Op::Delete => {
-                    assert!(h.state().session.editing().is_some(), "編集は続く");
-                    assert!(
-                        errors(&h)
-                            .iter()
-                            .any(|e| e.contains("中身がすべて消されています")),
-                        "{:?}",
-                        errors(&h)
-                    );
-                }
-                Op::Lock | Op::Hide => {
-                    assert!(h.state().session.editing().is_none(), "{op:?}: 書き戻せる");
-                    assert_eq!(
-                        h.state()
-                            .doc
-                            .definitions()
-                            .get(def)
-                            .map(|d| d.entities.len()),
-                        Some(1),
-                        "{op:?}: 中身は残る"
-                    );
-                }
-            }
+            assert!(h.state().session.editing().is_none(), "{op:?}: 書き戻せる");
+            let layers = h.state().doc.definitions().get(def);
+            let layers = layers.map(|d| d.entities.iter().map(|e| e.layer).collect::<Vec<_>>());
+            assert_eq!(layers, Some(vec![l1]), "{op:?}: 中身は L1 のまま");
         }
     }
 
@@ -3249,9 +3254,8 @@ fn app_with_unsaved_modal_holding(
     (h, dir)
 }
 
-/// 「保存する」のフォーカスを外す（フォーカスが無いときにキーがどこへ行くかを見るため）。
-/// モーダル内の見出しをクリックする。
-fn drop_modal_focus(h: &mut Harness<'_, CadApp>) {
+/// モーダル内の見出しをクリックする。egui はここでフォーカスを外すが、「保存する」に戻る。
+fn click_the_modal_heading(h: &mut Harness<'_, CadApp>) {
     use egui_kittest::kittest::Queryable as _;
 
     let heading = h
@@ -3259,11 +3263,8 @@ fn drop_modal_focus(h: &mut Harness<'_, CadApp>) {
         .rect()
         .center();
     click(h, heading);
-    assert!(h.state().files.is_confirming(), "前提: まだ開いている");
-    assert!(
-        !h.get_by_label("保存する (Enter)").is_focused(),
-        "前提: フォーカスが外れた"
-    );
+    assert!(h.state().files.is_confirming(), "まだ開いている");
+    assert!(h.get_by_label("保存する (Enter)").is_focused());
 }
 
 /// モーダルが出ている間、コマンドラインは Enter / Space / Esc / 文字キーを扱わない。
@@ -3274,7 +3275,7 @@ fn drop_modal_focus(h: &mut Harness<'_, CadApp>) {
 fn modal_keeps_enter_space_escape_and_text_from_the_command_line() {
     for on in [false, true] {
         let (mut h, _dir) = app_with_unsaved_modal(on, "keys");
-        drop_modal_focus(&mut h);
+        click_the_modal_heading(&mut h);
         let lines_before = h.state().session.cmdline.history().count();
 
         // Enter はモーダルが「保存する」として扱うので、ここでは押さない（別のテストで固定）。

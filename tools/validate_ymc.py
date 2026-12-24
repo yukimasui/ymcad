@@ -32,13 +32,23 @@ from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 3
+MAX_KNOWN_VERSION = 4
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
 VERSION_WITH_PARAMS = 3
+# 円弧の区間を持つポリライン（図形の種類 6）が入った最初の版。
+VERSION_WITH_BULGES = 4
 
-KIND_NAMES = {0: "line", 1: "circle", 2: "arc", 3: "xline", 4: "polyline", 5: "instance"}
+KIND_NAMES = {
+    0: "line",
+    1: "circle",
+    2: "arc",
+    3: "xline",
+    4: "polyline",  # 直線だけ
+    5: "instance",
+    6: "polyline_arcs",  # 円弧の区間（ふくらみ）を 1 つでも持つポリライン
+}
 LINETYPE_NAMES = {0: "continuous", 1: "dashed", 2: "center", 3: "hidden"}
 
 COLOR_BY_LAYER = 0
@@ -77,11 +87,11 @@ MAX_UNOP = 1
 MAX_BINOP = 11
 MAX_FUNC1 = 9
 MAX_FUNC2 = 3
-# 式の入れ子の上限。Rust 側の MAX_EXPR_DEPTH と揃える。
+# 式の入れ子の上限。Rust 側の expr::MAX_LEVELS と揃える。
 MAX_EXPR_DEPTH = 64
 
 # 図形ごとの固定長ペイロードに含まれる f64 の個数。
-# polyline と instance は可変長なので別扱い。
+# polyline・polyline_arcs と instance は可変長なので別扱い。
 FIXED_F64_COUNT = {0: 4, 1: 3, 2: 5, 3: 4}
 
 
@@ -204,7 +214,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
 
     entity_count = c.u32()
     for i in range(entity_count):
-        read_entity(c, f"エンティティ {i}", layer_count, group_count,
+        read_entity(c, f"エンティティ {i}", version, layer_count, group_count,
                     counts, used_groups, used_definitions)
 
     # ---- コンポーネント定義（形式 v2 以降） ----
@@ -213,6 +223,8 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
     # バージョンで分岐すれば前半をそのまま読める。
     definition_count = 0
     definition_names: list[str] = []
+    # 定義ごとの、中身が参照している定義の番号。
+    references: list[set[int]] = []
     if version >= VERSION_WITH_COMPONENTS:
         definition_count = c.u32()
         for i in range(definition_count):
@@ -222,10 +234,14 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
             definition_names.append(name)
             c.f64()  # 基点 x
             c.f64()  # 基点 y
+            used_before, used_definitions = used_definitions, set()
             n = c.u32()
             for j in range(n):
-                read_entity(c, f"定義 {i}（{name}）の要素 {j}", layer_count,
+                read_entity(c, f"定義 {i}（{name}）の要素 {j}", version, layer_count,
                             group_count, counts, used_groups, used_definitions)
+
+            references.append(used_definitions)
+            used_definitions = used_before | used_definitions
 
             # ---- 形式 v3 以降: パラメータと束縛 ----
             n_params = 0
@@ -275,6 +291,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
             raise ValidationError(
                 f"コンポーネント定義の参照が範囲外 {index}（定義数 {definition_count}）"
             )
+    check_acyclic(definition_names, references)
 
     # ---- 最も効く検査: 末尾でぴったり尽きること ----
     if c.remaining() != 0:
@@ -294,6 +311,21 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
     if verbose:
         print(f"エンティティ {entity_count} 件（定義の中身を含む内訳）: {counts}")
     return counts
+
+
+def check_acyclic(names: list[str], references: list[set[int]]) -> None:
+    """どの定義も、自分自身を（直接・間接に）含まないこと。
+
+    含んでいると、アプリはその配置を外して開く（保存した図面と違うものになる）。
+    何も参照していない定義を順に外していき、外せないものが残れば輪がある。
+    """
+    left = set(range(len(references)))
+    while leaves := {i for i in left if not references[i] & left}:
+        left -= leaves
+    if left:
+        raise ValidationError(
+            f"自分自身を含むコンポーネント定義があります: {[names[i] for i in sorted(left)]}"
+        )
 
 
 def read_param(c: Cursor, where: str) -> str:
@@ -384,6 +416,7 @@ def read_expr(c: Cursor, where: str, depth: int) -> set[str]:
 def read_entity(
     c: Cursor,
     where: str,
+    version: int,
     layer_count: int,
     group_count: int,
     counts: dict[str, int],
@@ -408,6 +441,26 @@ def read_entity(
         vertex_count = c.u32()
         pairs = [(c.f64(), c.f64()) for _ in range(vertex_count)]
         flat = [v for pair in pairs for v in pair]
+    elif kind == 6:  # polyline_arcs
+        if version < VERSION_WITH_BULGES:
+            raise ValidationError(
+                f"{where}: 形式 v{version} に図形種別 {kind} はありません"
+                f"（v{VERSION_WITH_BULGES} から）"
+            )
+        closed = c.u8()
+        if closed not in (0, 1):
+            raise ValidationError(f"{where}: closed が 0/1 ではありません（{closed}）")
+        vertex_count = c.u32()
+        flat = [c.f64() for _ in range(3 * vertex_count)]
+        bulges = flat[2::3]
+        # 直線だけのポリラインは種類 4 で書く約束（前の版とバイト列を変えないため）。
+        if not any(b != 0.0 for b in bulges):
+            raise ValidationError(f"{where}: ふくらみが 1 つも無いのに種別 {kind} です")
+        # 開いた線の最後の頂点から出る区間は無いので、ふくらみは 0 にそろえて書く約束。
+        if closed == 0 and bulges[-1] != 0.0:
+            raise ValidationError(
+                f"{where}: 開いたポリラインの最後の頂点にふくらみがあります（{bulges[-1]}）"
+            )
     elif kind == 5:  # instance
         def_index = c.u32()
         used_definitions.add(def_index)

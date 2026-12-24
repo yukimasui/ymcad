@@ -275,11 +275,37 @@ pub enum Expr {
     Call2(Func2, Box<Expr>, Box<Expr>),
 }
 
+/// 図面に入れてよい式の、入れ子の段数の上限。
+///
+/// `.ymc` の読み手は、これより深い式を断る（壊れたファイルでスタックを溢れさせないための柵）。
+/// 通してしまうと、保存したファイルが開けなくなる。
+pub(crate) const MAX_LEVELS: usize = 64;
+
 impl Expr {
     /// 数値の定数。
     #[must_use]
     pub fn number(v: f64) -> Self {
         Self::Literal(Value::Number(v))
+    }
+
+    /// 入れ子が `levels` 段より深いか。定数やパラメータだけの式は 1 段と数える。
+    ///
+    /// `levels` 段より先は見ないので、どれだけ深い木でもスタックを溢れさせない。
+    pub(crate) fn nests_deeper_than(&self, levels: usize) -> bool {
+        let Some(rest) = levels.checked_sub(1) else {
+            return true;
+        };
+        let deeper = |e: &Self| e.nests_deeper_than(rest);
+        match self {
+            Self::Literal(_) | Self::Var(_) => false,
+            Self::Unary(_, e) | Self::Call1(_, e) => deeper(e),
+            Self::Binary(_, a, b) | Self::Call2(_, a, b) => deeper(a) || deeper(b),
+            Self::If {
+                cond,
+                then,
+                otherwise,
+            } => deeper(cond) || deeper(then) || deeper(otherwise),
+        }
     }
 
     /// この式が参照しているパラメータ名を集める（重複あり）。

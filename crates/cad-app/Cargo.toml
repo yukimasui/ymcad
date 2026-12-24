@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# ワークスペースには MCP サーバー（`ymcad-mcp`）の実行ファイルもあるので、`cargo run` はアプリを起動する。
+default-run = "ymcad"
+
+[[bin]]
+name = "ymcad"
+path = "src/main.rs"
 
 [dependencies]
 cad-core.workspace = true

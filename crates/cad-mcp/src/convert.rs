@@ -9,6 +9,7 @@
 //! | 項目 | JSON での表し方 |
 //! |---|---|
 //! | 点 | `{"x": 1.0, "y": 2.0}`（入力は `[1.0, 2.0]` も受け付ける） |
+//! | ポリラインの頂点 | 点と同じ。次の頂点までが円弧なら `bulge`（ふくらみ）が付く（入力は `[1.0, 2.0, 0.5]` も受け付ける） |
 //! | 角度 | **度**（`cad-core` の内部はラジアン） |
 //! | 境界ボックス | `{"min": 点, "max": 点}`。空・無限（作図線）は `null` |
 //! | 図形の種類 | `line` / `circle` / `arc` / `xline` / `polyline` / `instance` |
@@ -23,7 +24,7 @@ use std::collections::BTreeMap;
 
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::expr::{ParamType, Value as ParamValue};
-use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
 use cad_core::{AciColor, ColorSpec, Definition, Layer};
 use cad_core::{DefinitionTable, Document, Entity, EntityId, Geometry, Instance};
@@ -119,16 +120,7 @@ pub fn point_from_json(v: &Value, what: &str) -> Result<Point2, String> {
                     "{what} に不明な項目 {extra} があります（x と y だけ）"
                 ));
             }
-            let x = m
-                .get("x")
-                .ok_or_else(|| format!("{what} に x がありません"))?;
-            let y = m
-                .get("y")
-                .ok_or_else(|| format!("{what} に y がありません"))?;
-            Ok(Point2::new(
-                number_from_json(x, &format!("{what}.x"))?,
-                number_from_json(y, &format!("{what}.y"))?,
-            ))
+            point_from_fields(m, what)
         }
         Value::Array(a) if a.len() == 2 => Ok(Point2::new(
             number_from_json(&a[0], &format!("{what}[0]"))?,
@@ -138,6 +130,59 @@ pub fn point_from_json(v: &Value, what: &str) -> Result<Point2, String> {
             "{what} は {{\"x\": 数値, \"y\": 数値}} か [x, y] で指定してください"
         )),
     }
+}
+
+/// `x` と `y` から点を作る。
+fn point_from_fields(m: &Map<String, Value>, what: &str) -> Result<Point2, String> {
+    let get = |key: &str| {
+        let v = m
+            .get(key)
+            .ok_or_else(|| format!("{what} に {key} がありません"))?;
+        number_from_json(v, &format!("{what}.{key}"))
+    };
+    Ok(Point2::new(get("x")?, get("y")?))
+}
+
+/// ポリラインの頂点を JSON にする。`bulge` は円弧の区間の始まりの頂点にだけ付ける
+/// （直線だけのポリラインの出力は、ただの点の列）。
+fn vertex_to_json(v: &PolyVertex) -> Value {
+    let mut out = point_to_json(v.point);
+    if v.bulge != 0.0 {
+        out["bulge"] = json!(v.bulge);
+    }
+    out
+}
+
+/// ポリラインの頂点を JSON から読む。[`point_from_json`] の書き方に、ふくらみ（`bulge`。配列なら
+/// 3 つ目）を足せる。書いていなければ `None`。
+fn vertex_from_json(v: &Value, what: &str) -> Result<(Point2, Option<f64>), String> {
+    let (point, bulge) = match v {
+        Value::Object(m) => {
+            if let Some(extra) = m
+                .keys()
+                .find(|k| !["x", "y", "bulge"].contains(&k.as_str()))
+            {
+                return Err(format!(
+                    "{what} に不明な項目 {extra} があります（x・y・bulge だけ）"
+                ));
+            }
+            (point_from_fields(m, what)?, m.get("bulge"))
+        }
+        Value::Array(a) if a.len() == 3 => {
+            let xy = Value::Array(a[..2].to_vec());
+            (point_from_json(&xy, what)?, Some(&a[2]))
+        }
+        Value::Array(a) if a.len() == 2 => (point_from_json(v, what)?, None),
+        _ => {
+            return Err(format!(
+                "{what} は {{\"x\": 数値, \"y\": 数値}} か [x, y] で指定してください（次の頂点までが円弧なら bulge を足す）"
+            ))
+        }
+    };
+    let bulge = bulge
+        .map(|b| number_from_json(b, &format!("{what}.bulge")))
+        .transpose()?;
+    Ok((point, bulge))
 }
 
 /// 境界ボックスを JSON にする。空（図形が無い）と無限（作図線）は `null`。
@@ -221,7 +266,7 @@ pub fn geometry_to_json(g: &Geometry, defs: &DefinitionTable) -> Value {
             "direction": { "x": x.direction.x, "y": x.direction.y },
         }),
         Geometry::Polyline(p) => json!({
-            "vertices": p.vertices.iter().map(|v| point_to_json(*v)).collect::<Vec<_>>(),
+            "vertices": p.vertices.iter().map(vertex_to_json).collect::<Vec<_>>(),
             "closed": p.closed,
         }),
         Geometry::Instance(i) => {
@@ -256,6 +301,7 @@ pub fn geometry_to_json(g: &Geometry, defs: &DefinitionTable) -> Value {
 /// |---|---|
 /// | 円弧 | `center`・`radius`・`start_angle`・`end_angle`（度、反時計回り）か、3 点 `start`・`through`・`end` |
 /// | 作図線 | `origin` と、`angle`（度）・`direction`・`through`（もう 1 つの通過点）のどれか |
+/// | ポリライン | `vertices` の頂点に `bulge` を付けると、次の頂点までが円弧になる（省けば直線） |
 ///
 /// 作図線の `angle` と `direction` が両方あれば `direction` を使い、`angle` と食い違えば拒む
 /// （[`geometry_to_json`] は両方を出すので、出力をそのまま渡せる）。
@@ -410,7 +456,7 @@ pub fn geometry_from_json(v: &Value, defs: &DefinitionTable) -> Result<Geometry,
                     .as_bool()
                     .ok_or_else(|| "polyline の closed は真偽で指定してください".to_owned())?,
             };
-            Geometry::Polyline(Polyline::new(vertices, closed))
+            Geometry::Polyline(polyline_from_vertices(&vertices, closed, &[])?)
         }
         "instance" => {
             let name = get("component")?.as_str().ok_or_else(|| {
@@ -453,6 +499,8 @@ pub fn geometry_from_json(v: &Value, defs: &DefinitionTable) -> Result<Geometry,
 /// **書かなかった項目は元の値をそのまま使う**（度 ↔ ラジアンの往復もしないので、変えない項目は
 /// ビット単位で元のまま）。項目名と書き方は [`geometry_from_json`] と同じで、別の書き方
 /// （円弧の 3 点・作図線の `through`）も使える。`type` は書いてもよいが、元と同じでなければ拒む。
+/// ポリラインの `vertices` は頂点を全部書くが、`bulge` を書いていない頂点のふくらみは元の値のまま
+/// （頂点だけを動かしたつもりで弧が直線になるのを防ぐ。直線に戻すときは `0` と書く）。
 ///
 /// 変えられないもの（`ReplaceGeometries` の約束。ADR-0040）は、ここで分かりやすい説明で拒む:
 /// 種類・ポリラインの頂点の数・インスタンスの参照する定義・インスタンスのパラメータの上書き。
@@ -576,19 +624,22 @@ pub fn apply_fields(
             }
         }
         Geometry::Polyline(p) => {
-            let vertices = match set.get("vertices") {
-                None => p.vertices.clone(),
-                Some(v) => vertices_from_json(v)?,
-            };
-            if vertices.len() != p.vertices.len() {
-                return Err(format!(
-                    "ポリラインの頂点の数は変えられません（いまは {} 個、指定は {} 個）。\
-                     数を変えるなら delete_entities と add_entities で作り直してください（ID は変わります）",
-                    p.vertices.len(),
-                    vertices.len()
-                ));
+            let closed = flag("closed", p.closed)?;
+            match set.get("vertices") {
+                None => Geometry::Polyline(p.clone().with_closed(closed)),
+                Some(v) => {
+                    let vertices = vertices_from_json(v)?;
+                    if vertices.len() != p.vertices.len() {
+                        return Err(format!(
+                            "ポリラインの頂点の数は変えられません（いまは {} 個、指定は {} 個）。\
+                             数を変えるなら delete_entities と add_entities で作り直してください（ID は変わります）",
+                            p.vertices.len(),
+                            vertices.len()
+                        ));
+                    }
+                    Geometry::Polyline(polyline_from_vertices(&vertices, closed, &p.vertices)?)
+                }
             }
-            Geometry::Polyline(Polyline::new(vertices, flag("closed", p.closed)?))
         }
         Geometry::Instance(i) => {
             if let Some(c) = set.get("component") {
@@ -625,8 +676,37 @@ pub fn apply_fields(
     Ok(geom)
 }
 
+/// 読んだ頂点からポリラインを作る。`bulge` を書いていない頂点は、`current`（いまの頂点。新しく作る
+/// ときは空）の値を保つ。
+///
+/// # Errors
+///
+/// 開いたポリラインの最後の頂点に `bulge` を書いたとき。次の頂点が無いので使い道が無く、黙って捨てると
+/// 「閉じ忘れ」に気付けない。
+fn polyline_from_vertices(
+    vertices: &[(Point2, Option<f64>)],
+    closed: bool,
+    current: &[PolyVertex],
+) -> Result<Polyline, String> {
+    if !closed && matches!(vertices.last(), Some((_, Some(bulge))) if *bulge != 0.0) {
+        return Err(
+            "開いた polyline の最後の頂点に bulge があります（次の頂点までの区間のふくらみなので使われません。最後の頂点から先頭へ円弧で閉じるなら closed を true にしてください）"
+                .to_owned(),
+        );
+    }
+    let vertices = vertices
+        .iter()
+        .enumerate()
+        .map(|(i, (point, bulge))| {
+            let kept = current.get(i).map_or(0.0, |v| v.bulge);
+            PolyVertex::new(*point, bulge.unwrap_or(kept))
+        })
+        .collect();
+    Ok(Polyline::with_bulges(vertices, closed))
+}
+
 /// ポリラインの頂点の配列を読む。数に上限（[`crate::limits::MAX_POLYLINE_VERTICES`]）。
-fn vertices_from_json(v: &Value) -> Result<Vec<Point2>, String> {
+fn vertices_from_json(v: &Value) -> Result<Vec<(Point2, Option<f64>)>, String> {
     let list = v
         .as_array()
         .ok_or_else(|| "polyline の vertices は点の配列で指定してください".to_owned())?;
@@ -638,7 +718,7 @@ fn vertices_from_json(v: &Value) -> Result<Vec<Point2>, String> {
     }
     list.iter()
         .enumerate()
-        .map(|(i, p)| point_from_json(p, &format!("vertices[{i}]")))
+        .map(|(i, p)| vertex_from_json(p, &format!("vertices[{i}]")))
         .collect()
 }
 
@@ -952,7 +1032,7 @@ pub fn slot_fields_hint(g: &Geometry) -> String {
         Geometry::Arc(_) => "center.x, center.y, radius, start_angle, end_angle".to_owned(),
         Geometry::Xline(_) => "origin.x, origin.y, angle".to_owned(),
         Geometry::Polyline(p) => format!(
-            "vertices[i].x, vertices[i].y（i は 0〜{}）",
+            "vertices[i].x, vertices[i].y（i は 0〜{}。bulge は束縛できません）",
             p.vertices.len().saturating_sub(1)
         ),
         Geometry::Instance(_) => "origin.x, origin.y, rotation, scale".to_owned(),
@@ -1345,6 +1425,14 @@ mod tests {
                 ],
                 true,
             )),
+            Geometry::Polyline(Polyline::with_bulges(
+                vec![
+                    PolyVertex::new(Point2::new(0.0, 0.0), 1.0 / 3.0),
+                    PolyVertex::new(Point2::new(1.0, 0.0), 0.0),
+                    PolyVertex::new(Point2::new(1.0, 1.0), -2.5),
+                ],
+                true,
+            )),
         ];
         for g in shapes {
             let back = geometry_from_json(&geometry_to_json(&g, &defs()), &defs())
@@ -1373,6 +1461,11 @@ mod tests {
             json!({"type": "circle", "center": [0, 0], "radius": 0}),
             json!({"type": "circle", "center": [0, 0], "radius": -1}),
             json!({"type": "polyline", "vertices": [[0, 0]]}),
+            json!({"type": "polyline", "vertices": [[0, 0, 1, 2], [1, 1]]}),
+            json!({"type": "polyline", "vertices": [[0, 0, null], [1, 1]]}),
+            json!({"type": "polyline", "vertices": [[0, 0, 1]], "closed": true}),
+            json!({"type": "line", "start": [0, 0, 1], "end": [1, 1]}),
+            json!({"type": "line", "start": {"x": 0, "y": 0, "bulge": 1}, "end": [1, 1]}),
             json!({"type": "xline", "origin": [0, 0], "direction": [0, 0]}),
             json!({"type": "xline", "origin": [0, 0]}),
             json!({"type": "xline", "origin": [0, 0], "angle": 45, "direction": [1, 0]}),
@@ -1383,6 +1476,23 @@ mod tests {
         }
         assert!(number_from_json(&json!(f64::MAX), "v").is_ok());
         assert!(number_from_json(&json!(null), "v").is_err());
+    }
+
+    /// 直線だけのポリラインの出力は、ただの点の列のまま（`bulge` の項目は増えない）。
+    #[test]
+    fn straight_polylines_have_no_bulges_in_json() {
+        let g = Geometry::Polyline(Polyline::rectangle(Point2::ORIGIN, Point2::new(2.0, 1.0)));
+        assert_eq!(
+            geometry_to_json(&g, &defs()),
+            json!({
+                "type": "polyline",
+                "vertices": [
+                    {"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.0},
+                    {"x": 2.0, "y": 1.0}, {"x": 0.0, "y": 1.0},
+                ],
+                "closed": true,
+            })
+        );
     }
 
     /// JSON の数値は最後のビットまで正確に読む（serde_json の float_roundtrip）。既定の読み取りは

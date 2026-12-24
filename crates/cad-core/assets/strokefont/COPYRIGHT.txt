@@ -1,0 +1,8 @@
+ymcad Stroke
+A derivative of Noto Sans CJK JP (Version 2.004), converted to centerline strokes.
+
+© 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+Source is a trademark of Adobe in the United States and/or other countries.
+
+This font data is licensed under the SIL Open Font License, Version 1.1.
+The full text of the license is in OFL.txt.

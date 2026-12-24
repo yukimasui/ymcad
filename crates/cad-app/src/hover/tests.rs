@@ -1,18 +1,18 @@
 //! `hover` のテスト（GPU なし）。
 
 use std::f64::consts::PI;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cad_core::command::{AddEntities, AddLayer, CreateGroup, DefineComponent, SetLayerProperties};
 use cad_core::component::{Instance, Placement};
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::AciColor;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use super::*;
 use crate::selection::{pick_at, ScanAll};
 use crate::session::Session;
-use crate::test_util::Lcg;
+use crate::test_util::{average_time, Lcg};
 
 fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Geometry {
     Geometry::Line(Line::new(Point2::new(x0, y0), Point2::new(x1, y1)))
@@ -83,12 +83,18 @@ fn random_drawing(rng: &mut Lcg, n: usize, with_xline: bool) -> Random {
             )),
             1 => Geometry::Circle(Circle::new(c, r)),
             2 => Geometry::Arc(Arc::new(c, r, a0, a0 + rng.next_f64(0.2, 5.0))),
-            3 => Geometry::Polyline(Polyline::new(
-                (0..4)
-                    .map(|_| c + Vec2::new(rng.next_f64(-15.0, 15.0), rng.next_f64(-15.0, 15.0)))
-                    .collect(),
-                rng.below(2) == 0,
-            )),
+            3 => {
+                // 半分は円弧の区間つき（弧は頂点の範囲より外へふくらむ）。
+                let arcs = rng.next_f64(0.0, 1.0) < 0.5;
+                let vertices = (0..4)
+                    .map(|_| {
+                        let d = Vec2::new(rng.next_f64(-15.0, 15.0), rng.next_f64(-15.0, 15.0));
+                        let bulge = if arcs { rng.next_f64(-2.0, 2.0) } else { 0.0 };
+                        PolyVertex::new(c + d, bulge)
+                    })
+                    .collect();
+                Geometry::Polyline(Polyline::with_bulges(vertices, rng.below(2) == 0))
+            }
             4 => Geometry::Instance(Instance::new(
                 def,
                 Placement::new(c, a0, rng.next_f64(0.5, 3.0), rng.below(2) == 0)
@@ -367,7 +373,7 @@ fn ten_thousand(with_xline: bool) -> Document {
 ///
 /// 毎回違う位置にして使い回しを効かせない。索引の構築（図面が変わったときだけ）は別に測って出す。
 /// 作図線が 1 本あると索引の分割が止まりほぼ線形になる（#61）が、その場合も予算に収まること。
-/// デバッグビルドの実測なので悲観的。平均で判定するので単発のブレでは落ちない。
+/// デバッグビルドの実測なので悲観的。CPU を使った時間の平均で判定するので、ほかの作業の負荷では落ちない。
 #[test]
 fn hover_meets_the_frame_budget_with_ten_thousand_entities() {
     for with_xline in [false, true] {
@@ -383,16 +389,11 @@ fn hover_meets_the_frame_budget_with_ten_thousand_entities() {
             start.elapsed()
         );
 
-        let iterations = 200u32;
-        let mut total = Duration::ZERO;
-        for _ in 0..iterations {
+        let avg = average_time(200, || {
             let at = Point2::new(rng.next_f64(-1e5, 1e5), rng.next_f64(-1e5, 1e5));
-            let start = Instant::now();
             h.update(&s, &doc, Some(at), 5.0, false);
-            total += start.elapsed();
-        }
+        });
         assert_eq!(h.computed, 1 + 200, "毎回計算している");
-        let avg = total / iterations;
         println!("hover update average xline {with_xline}: {avg:?}");
         assert!(
             avg.as_millis() < 16,
@@ -508,17 +509,12 @@ fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     h.update(&s, &doc, Some(Point2::ORIGIN), 5.0, false);
     println!("trim preview first update: {:?}", start.elapsed());
 
-    let iterations = 200u32;
-    let mut total = Duration::ZERO;
     let mut shown = 0;
-    for _ in 0..iterations {
+    let avg = average_time(200, || {
         let at = Point2::new(rng.next_f64(-1e5, 1e5), 0.0);
-        let start = Instant::now();
         h.update(&s, &doc, Some(at), 5.0, false);
-        total += start.elapsed();
         shown += usize::from(h.highlighted() == [long] && h.entity_preview().is_some());
-    }
-    let avg = total / iterations;
+    });
     println!("trim preview update average: {avg:?} (shown {shown})");
     assert!(shown > 150, "長い線分のプレビューを出している: {shown}");
     assert!(

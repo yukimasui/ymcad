@@ -20,10 +20,10 @@
 //!   橋渡し。`define_component` の置き換え）
 //! - **上書きは同じコマンドの中で、自分が作った図形の ID に掛ける**（`insert_component`）
 //!
-//! さらに、**redo では初回の図形を同じ ID のまま戻す**（`EditCtx::restore_entity`）。cad-core の
-//! `InsertInstance` は適用のたびに新しいスロットに入れるので、そのままだと redo で ID が変わり、
-//! その ID を指す後のコマンド（`set_instance_params` など）の redo が失敗する（Issue #92 と同じ根）。
-//! 置いたインスタンスはこの道具の返り値の ID で後から触られるので、ここでは ID を保つ。
+//! さらに、**redo では初回の図形を同じ ID のまま戻す**（`EditCtx::restore_entity`）。置いた
+//! インスタンスはこの道具の返り値の ID で後から触られるので、変わると後のコマンド
+//! （`set_instance_params` など）の redo が失敗する。作るコマンドすべての約束（ADR-0051）で、ここでは
+//! 上書きまで掛けた図形を取っておいて、そのまま戻す。
 
 use std::collections::BTreeMap;
 
@@ -1224,7 +1224,7 @@ mod tests {
     }
 
     /// redo では、名前で引き直した定義に、初回と同じ ID のインスタンスを戻す。
-    /// 後の呼び出しがその ID を使っていても、まとめての redo が通る（Issue #92 を踏まない）。
+    /// 後の呼び出しがその ID を使っていても、まとめての redo が通る（ADR-0051）。
     #[test]
     fn redo_bridges_by_name_and_keeps_instance_ids() {
         let dir = TempDir::new("comp-redo");
@@ -1330,6 +1330,45 @@ mod tests {
             eq_len(line_end_x(&shapes[1]), 500.0),
             "入れ子の上書き 幅 = 300 が効く（200 + 300）"
         );
+    }
+
+    /// 定義の中身を差し替える道具は無く、同じ名前での定義は断るので、自分を含む定義は作れない
+    /// （ADR-0067）。中身を差し替える道具を足すときは、ここで輪を試すこと。
+    #[test]
+    fn a_component_cannot_be_redefined_to_contain_itself() {
+        let dir = TempDir::new("comp-cycle");
+        let mut s = server(&dir);
+        let shape = json!([{"type": "line", "start": [0, 0], "end": [1, 0]}]);
+        ok(
+            &mut s,
+            "define_component",
+            json!({"name": "枠", "origin": [0, 0], "entities": shape}),
+        );
+        let placed = ok(
+            &mut s,
+            "insert_component",
+            json!({"component": "枠", "origin": [0, 0]}),
+        )["id"]
+            .clone();
+        ok(
+            &mut s,
+            "define_component",
+            json!({"name": "扉", "origin": [0, 0], "from_ids": [placed]}),
+        );
+        for inner in ["枠", "扉"] {
+            let msg = rejected(
+                &mut s,
+                "define_component",
+                json!({"name": "枠", "origin": [0, 0], "entities": [
+                    {"type": "instance", "component": inner, "origin": [0, 0]},
+                ]}),
+            );
+            assert!(msg.contains("枠"), "{msg}");
+        }
+        ok(&mut s, "save_drawing", json!({"path": "a.ymc"}));
+        let r = ok(&mut s, "open_drawing", json!({"path": "a.ymc"}));
+        assert_eq!(r["component_count"], 2);
+        assert_eq!(r["warnings"], json!([]));
     }
 
     #[test]
@@ -1661,7 +1700,7 @@ mod tests {
         let Geometry::Polyline(p) = &resolved(&s, &id)[1] else {
             panic!("ポリラインのはず")
         };
-        assert!(eq_len(p.vertices[2].y, 30.0));
+        assert!(eq_len(p.vertices[2].point.y, 30.0));
 
         // list_components の contents と bindings で、束縛の位置を読み直せる。
         let listed = ok(

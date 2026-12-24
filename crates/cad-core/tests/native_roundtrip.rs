@@ -6,7 +6,7 @@
 //! 個別のテストで押さえる。
 
 use cad_core::command::{AddEntities, AddLayer, CreateGroup, SetLayerProperties};
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
 use cad_core::native::{read, write};
 use cad_core::{AciColor, CadError, ColorSpec, Document, Entity, EntityId, Geometry, LayerId};
@@ -474,9 +474,9 @@ fn an_unknown_geometry_kind_is_rejected() {
     }
 }
 
-/// 範囲外のレイヤ参照を拒否すること。
+/// 範囲外のレイヤ参照は、図形を失わないようレイヤ 0 に付け直し、警告を返すこと（ADR-0067）。
 #[test]
-fn an_out_of_range_layer_reference_is_rejected() {
+fn an_out_of_range_layer_reference_falls_back_to_layer_zero() {
     let mut doc = Document::new();
     add(
         &mut doc,
@@ -490,13 +490,49 @@ fn an_out_of_range_layer_reference_is_rejected() {
     let at = find_first_entity_tag_offset(&doc) + 1 + 32;
     bytes[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
 
-    let err = read::read_from_bytes(&bytes).expect_err("範囲外の参照は読めない");
-    match err {
-        CadError::Format { message, .. } => {
-            assert!(message.contains("レイヤの参照が範囲外"), "{message}");
-        }
-        other => panic!("形式エラーのはず: {other:?}"),
+    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+    assert_same_drawing(&doc, &loaded);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("レイヤ 0"), "{warnings:?}");
+    assert!(warnings[0].contains("1 個"), "{warnings:?}");
+}
+
+/// 同じ名前のレイヤ・グループが 2 つあるファイルは、1 つにまとめて開くこと。
+///
+/// ymcad は書かないが、手で作ったファイルにはあり得る。前から開けていたので、開けるままにする。
+#[test]
+fn repeated_layer_and_group_names_are_merged() {
+    let mut doc = Document::new();
+    let layers: Vec<LayerId> = ["壁1", "壁2"]
+        .map(|name| add_layer(&mut doc, name, AciColor(1)))
+        .to_vec();
+    let line = |layer| Entity::new(Geometry::Line(Line::new(p(0.0, 0.0), p(1.0, 0.0))), layer);
+    add(&mut doc, layers.iter().map(|l| line(*l)).collect());
+    let ids: Vec<EntityId> = doc.entities().ids().collect();
+    for (name, id) in ["柱1", "柱2"].iter().zip(&ids) {
+        doc.apply(Box::new(CreateGroup::new("GROUP", *name, vec![*id])))
+            .expect("グループを作れるはず");
     }
+
+    let mut bytes = write::write_to_bytes(&doc);
+    for (from, to) in [("壁2", "壁1"), ("柱2", "柱1")] {
+        let at = bytes
+            .windows(from.len())
+            .position(|w| w == from.as_bytes())
+            .expect("名前が書かれているはず");
+        bytes[at..at + from.len()].copy_from_slice(to.as_bytes());
+    }
+
+    let (loaded, _) = read::read_with_warnings(&bytes).expect("開ける");
+    let layer = loaded.layers().by_name("壁1").expect("あるはず");
+    let group = loaded.groups().by_name("柱1").expect("あるはず");
+    assert_eq!(loaded.layers().iter().count(), 2, "レイヤ 0 と壁1");
+    assert_eq!(loaded.groups().iter().count(), 1);
+    let entities: Vec<_> = loaded.entities().iter().map(|(_, e)| e).collect();
+    assert_eq!(entities.len(), 2);
+    assert!(entities
+        .iter()
+        .all(|e| e.layer == layer && e.group == Some(group)));
 }
 
 /// 単位ベクトルでない方向の作図線を拒否すること（不変条件を外から壊せないこと）。
@@ -716,7 +752,7 @@ fn reading_an_old_file_and_saving_writes_the_current_version() {
 
     let loaded = read::read_from_bytes(&v1).expect("読めるはず");
     let written = write::write_to_bytes(&loaded);
-    assert_eq!(&written[8..12], &3u32.to_le_bytes(), "書き出しは常に現行版");
+    assert_eq!(&written[8..12], &4u32.to_le_bytes(), "書き出しは常に現行版");
     // 内容は変わらない。
     assert_same_drawing(&loaded, &read::read_from_bytes(&written).expect("読める"));
 }
@@ -1082,6 +1118,256 @@ fn a_deeply_nested_expression_is_rejected_instead_of_overflowing() {
 #[test]
 fn every_truncation_of_a_parametric_file_is_an_error() {
     let bytes = write::write_to_bytes(&build_parametric_doc());
+    for n in 0..bytes.len() {
+        assert!(
+            read::read_from_bytes(&bytes[..n]).is_err(),
+            "{n} バイトに切り詰めたものが読めてしまった（完全な長さは {}）",
+            bytes.len()
+        );
+    }
+}
+
+// ---- ポリラインの円弧の区間（形式 v4） -----------------------------------------
+
+/// ふくらみつきのポリラインを 1 本だけ置いた図面。
+fn doc_with_polyline(vertices: &[(f64, f64, f64)], closed: bool) -> Document {
+    let vertices = vertices
+        .iter()
+        .map(|&(x, y, bulge)| PolyVertex::new(p(x, y), bulge))
+        .collect();
+    let mut doc = Document::new();
+    add(
+        &mut doc,
+        vec![Entity::new(
+            Geometry::Polyline(Polyline::with_bulges(vertices, closed)),
+            LayerId::ZERO,
+        )],
+    );
+    doc
+}
+
+/// ふくらみつきのポリラインを、図面にもコンポーネントの中にも置いた図面。
+fn build_arc_doc() -> Document {
+    use cad_core::command::{DefineComponent, InsertInstance};
+    use cad_core::component::Placement;
+
+    let bent = |vertices: &[(f64, f64, f64)], closed: bool| {
+        let vertices = vertices
+            .iter()
+            .map(|&(x, y, bulge)| PolyVertex::new(p(x, y), bulge))
+            .collect();
+        Entity::new(
+            Geometry::Polyline(Polyline::with_bulges(vertices, closed)),
+            LayerId::ZERO,
+        )
+    };
+    let quarter = (std::f64::consts::PI / 8.0).tan();
+    let mut doc = Document::new();
+    add(
+        &mut doc,
+        vec![
+            // 角丸。割り切れない値で、最後の区間（閉じる区間）も円弧。
+            bent(
+                &[
+                    (5.0, 0.0, 0.0),
+                    (15.0, 0.0, quarter),
+                    (20.0, 5.0, -quarter),
+                    (0.1, 0.2, 1.0 / 3.0),
+                ],
+                true,
+            ),
+            // 頂点 2 つで閉じた円。
+            bent(&[(-1.0, 0.0, 1.0), (1.0, 0.0, 1.0)], true),
+            // 優弧・時計回り・ほとんど直線。
+            bent(
+                &[
+                    (0.0, 0.0, 7.25),
+                    (3.0, 4.0, -2.5),
+                    (6.0, 0.0, 1.0 / 3.0e12),
+                    (9.0, 1.0, 0.0),
+                ],
+                false,
+            ),
+            // 直線だけのものも混ぜる。
+            bent(&[(0.0, 0.0, 0.0), (1.0, 1.0, 0.0)], false),
+        ],
+    );
+    doc.apply(Box::new(DefineComponent::new(
+        "COMPONENT",
+        "丸い部品",
+        Point2::ORIGIN,
+        vec![bent(
+            &[(0.0, 0.0, 0.0), (4.0, 0.0, -1.0), (4.0, 2.0, 0.0)],
+            true,
+        )],
+    )))
+    .expect("定義");
+    let def = doc.definitions().by_name("丸い部品").expect("あるはず");
+    doc.apply(Box::new(InsertInstance::new(
+        "INSERT",
+        def,
+        Placement::new(p(10.0, 0.0), 0.5, 2.0, true).expect("配置"),
+        LayerId::ZERO,
+    )))
+    .expect("配置");
+    doc
+}
+
+/// ふくらみが 1 ビットも変わらずに往復すること。コンポーネントの中でも。
+#[test]
+fn polylines_with_arcs_survive_bit_exactly() {
+    let doc = build_arc_doc();
+    let loaded = roundtrip(&doc);
+    assert_same_drawing(&doc, &loaded);
+
+    let bulges = |doc: &Document| -> Vec<u64> {
+        let drawing = doc.entities().iter().map(|(_, e)| e);
+        let inside = doc.definitions().iter().flat_map(|(_, d)| &d.entities);
+        drawing
+            .chain(inside)
+            .filter_map(|e| match &e.geom {
+                Geometry::Polyline(p) => Some(p.vertices.iter().map(|v| v.bulge.to_bits())),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    assert_eq!(bulges(&doc).len(), 4 + 2 + 4 + 2 + 3);
+    assert_eq!(bulges(&doc), bulges(&loaded));
+    // 配置を解決した形も同じ（定義の中のふくらみが、反転した配置まで届く）。
+    let resolved = |doc: &Document| -> Vec<Geometry> {
+        doc.entities()
+            .iter()
+            .filter_map(|(_, e)| match &e.geom {
+                Geometry::Instance(i) => Some(cad_core::component::resolve(i, doc.definitions())),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    assert_eq!(resolved(&doc).len(), 1);
+    assert_eq!(resolved(&doc), resolved(&loaded));
+}
+
+/// **円弧の区間を使っていない図面は、版の数字のほかは前と同じバイト列になること。**
+///
+/// 書き手を通さずに、v3 の並びのとおりに 1 バイトずつ組み立てたものと比べる。
+#[test]
+fn a_drawing_without_arcs_is_written_as_before() {
+    let doc = doc_with_polyline(&[(0.0, 0.0, 0.0), (1.5, -2.0, 0.0), (3.0, 1.0, 0.0)], true);
+
+    let mut expected = Vec::new();
+    expected.extend_from_slice(b"YMCAD\x1a\0\0");
+    expected.extend_from_slice(&4u32.to_le_bytes());
+    // レイヤ 1 件（名前 "0"・白・表示・実線）。
+    expected.extend_from_slice(&1u32.to_le_bytes());
+    expected.extend_from_slice(&1u32.to_le_bytes());
+    expected.extend_from_slice(b"0");
+    expected.extend_from_slice(&[7, 1, 0]);
+    // グループ 0 件、エンティティ 1 件。
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    expected.extend_from_slice(&1u32.to_le_bytes());
+    // 種類 4 = ポリライン、閉じている、頂点 3 つ。1 頂点は 16 バイト。
+    expected.extend_from_slice(&[4, 1]);
+    expected.extend_from_slice(&3u32.to_le_bytes());
+    for v in [0.0_f64, 0.0, 1.5, -2.0, 3.0, 1.0] {
+        expected.extend_from_slice(&v.to_le_bytes());
+    }
+    // レイヤ 0、色は ByLayer、グループなし。
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    expected.extend_from_slice(&[0, 0]);
+    // コンポーネントの定義 0 件。
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(write::write_to_bytes(&doc), expected);
+}
+
+/// ふくらみつきの並び。種類 6 で、1 頂点が 24 バイト（x・y・ふくらみ）。
+#[test]
+fn arcs_are_written_with_their_own_kind() {
+    let doc = doc_with_polyline(&[(0.0, 0.0, 1.0), (2.0, 0.0, 0.0)], false);
+    let bytes = write::write_to_bytes(&doc);
+    let tag = find_first_entity_tag_offset(&doc);
+
+    let mut expected = vec![6, 0];
+    expected.extend_from_slice(&2u32.to_le_bytes());
+    for v in [0.0_f64, 0.0, 1.0, 2.0, 0.0, 0.0] {
+        expected.extend_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(&bytes[tag..tag + expected.len()], &expected);
+}
+
+/// **形式 v3 のファイルが引き続き読めること（後方互換）。**
+///
+/// v3 と v4 の違いは図形の種類が 1 つ増えただけなので、円弧の区間を使っていない図面は
+/// 版の数字を 3 にすれば v3 のファイルそのものになる。
+#[test]
+fn a_version_3_file_is_still_readable() {
+    for doc in [
+        build_sample_doc(),
+        build_component_doc(),
+        build_parametric_doc(),
+    ] {
+        let mut v3 = write::write_to_bytes(&doc);
+        v3[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let loaded = read::read_from_bytes(&v3).expect("v3 として読めるはず");
+        assert_same_drawing(&doc, &loaded);
+        assert_eq!(doc.definitions().len(), loaded.definitions().len());
+    }
+}
+
+/// v3 と書いてあるのに種類 6 が出てくるファイルは、版か中身のどちらかが壊れている。
+#[test]
+fn arcs_in_an_older_file_are_rejected() {
+    let mut bytes = write::write_to_bytes(&build_arc_doc());
+    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+    match read::read_from_bytes(&bytes).expect_err("v3 に種類 6 は無い") {
+        CadError::Format { message, .. } => {
+            assert!(message.contains("未知の図形種別"), "{message}");
+        }
+        other => panic!("形式エラーのはず: {other:?}"),
+    }
+}
+
+/// すぐ次の版も断ること（読めるふりをしない）。
+#[test]
+fn the_very_next_format_version_is_rejected() {
+    let mut bytes = write::write_to_bytes(&build_arc_doc());
+    bytes[8..12].copy_from_slice(&5u32.to_le_bytes());
+    match read::read_from_bytes(&bytes).expect_err("v5 はまだ読めない") {
+        CadError::Format { message, .. } => {
+            assert!(message.contains("新しいバージョン"), "{message}");
+        }
+        other => panic!("形式エラーのはず: {other:?}"),
+    }
+}
+
+/// 有限でないふくらみは読まずに断る。直線として読むと、黙って形が変わる。
+#[test]
+fn non_finite_bulges_are_rejected() {
+    let doc = doc_with_polyline(&[(0.0, 0.0, 1.0), (2.0, 0.0, 0.0)], false);
+    // 種類 1 + 閉じているか 1 + 頂点の数 4 + 座標 16 の後ろが、最初のふくらみ。
+    let at = find_first_entity_tag_offset(&doc) + 1 + 1 + 4 + 16;
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut bytes = write::write_to_bytes(&doc);
+        assert_eq!(&bytes[at..at + 8], &1.0_f64.to_le_bytes(), "ふくらみの場所");
+        bytes[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+        match read::read_from_bytes(&bytes).expect_err("有限でないふくらみは読めない")
+        {
+            CadError::Format { message, .. } => {
+                assert!(
+                    message.contains("ふくらみが有限ではありません"),
+                    "{message}"
+                );
+            }
+            other => panic!("形式エラーのはず: {other:?}"),
+        }
+    }
+}
+
+/// ふくらみつきのファイルも、どこで切られても panic しないこと。
+#[test]
+fn every_truncation_of_a_file_with_arcs_is_an_error() {
+    let bytes = write::write_to_bytes(&build_arc_doc());
     for n in 0..bytes.len() {
         assert!(
             read::read_from_bytes(&bytes[..n]).is_err(),

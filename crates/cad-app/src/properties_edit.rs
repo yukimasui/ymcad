@@ -16,7 +16,7 @@
 //! 「採らなかった案」と同じ考え）。最後の砦として [`Geometry::validate`] も通す。
 
 use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
-use cad_core::geom::Vec2;
+use cad_core::geom::{Segment, Vec2};
 use cad_core::{CadError, Geometry};
 
 use crate::cmdline::coord::normalize_ascii;
@@ -95,8 +95,8 @@ pub const RADIUS_NOT_POSITIVE: &str = "半径は 0 より大きい値にして�
 pub const SCALE_NOT_POSITIVE: &str = "倍率は 0 より大きい値にしてください";
 /// 円弧の開始角と終了角を同じにしようとしたときの理由（Issue #31 のユーザー判断 7）。
 pub const ZERO_SWEEP: &str = "掃引が 0° になります（開始角と終了角が同じです）";
-/// 頂点が 2 つのポリラインを閉じようとしたときの理由。
-pub const CLOSE_NEEDS_THREE: &str = "閉じるには頂点が 3 つ以上要ります";
+/// 頂点の足りないポリラインを閉じようとしたときの理由。
+pub const CLOSE_NEEDS_THREE: &str = "閉じるには頂点が 3 つ以上必要です（円弧があれば 2 つ）";
 /// 図形の種類に無い項目を指したとき（呼び出し側の誤り。画面からは起きない）。
 pub const NO_SUCH_FIELD: &str = "この図形にはその項目がありません";
 
@@ -324,10 +324,10 @@ pub fn edit_toggle(
     let mut g = geom.clone();
     match (&mut g, toggle) {
         (Geometry::Polyline(p), Toggle::Closed) => {
-            if value && p.vertices.len() < 3 {
+            if value && !p.can_close() {
                 return Err(CLOSE_NEEDS_THREE.to_owned());
             }
-            p.closed = value;
+            *p = p.clone().with_closed(value);
         }
         (Geometry::Instance(i), Toggle::Flipped) => i.placement.flipped = value,
         _ => return Err(NO_SUCH_FIELD.to_owned()),
@@ -336,13 +336,26 @@ pub fn edit_toggle(
     Ok((g != *geom).then_some(g))
 }
 
+/// 「閉じ」を外して、先頭へ戻る円弧が無くなったときの断り。
+pub const CLOSING_ARC_LOST: &str = "先頭へ戻る円弧が無くなりました（Ctrl+Z で戻せます）";
+
+/// `toggle` を `value` にすると、先頭へ戻る区間の円弧が無くなるか。閉じ直しても、その区間は直線になる。
+#[must_use]
+pub fn loses_closing_arc(geom: &Geometry, toggle: Toggle, value: bool) -> bool {
+    let Geometry::Polyline(p) = geom else {
+        return false;
+    };
+    let last = p.segments().next_back();
+    toggle == Toggle::Closed && !value && p.closed && matches!(last, Some(Segment::Arc(_)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cad_core::command::{DefineComponent, InsertInstance};
     use cad_core::component::Placement;
     use cad_core::geom::tolerance::eq_len;
-    use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Xline};
+    use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Xline};
     use cad_core::{Document, Entity, LayerId};
     use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -655,6 +668,26 @@ mod tests {
             edit_toggle(&Geometry::Polyline(three), Toggle::Closed, false),
             Ok(None),
             "変わらなければ確定しない"
+        );
+    }
+
+    /// 円弧の区間があれば頂点 2 つでも閉じられる。開くと、閉じる区間のふくらみは無くなる。
+    #[test]
+    fn a_two_vertex_polyline_with_an_arc_can_be_closed_and_opened() {
+        let shape = |bulges: [f64; 2], closed| {
+            let vertices = vec![
+                PolyVertex::new(Point2::ORIGIN, bulges[0]),
+                PolyVertex::new(Point2::new(10.0, 0.0), bulges[1]),
+            ];
+            Geometry::Polyline(Polyline::with_bulges(vertices, closed))
+        };
+        assert_eq!(
+            edit_toggle(&shape([1.0, 0.0], false), Toggle::Closed, true),
+            Ok(Some(shape([1.0, 0.0], true)))
+        );
+        assert_eq!(
+            edit_toggle(&shape([1.0, 0.5], true), Toggle::Closed, false),
+            Ok(Some(shape([1.0, 0.0], false)))
         );
     }
 

@@ -47,13 +47,14 @@ pub mod binding;
 
 pub use binding::{Binding, ParamDecl, Slot};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entity::{Entity, Geometry};
 use crate::error::{CadError, Result};
 use crate::expr::{eval, Env};
 use crate::geom::tolerance::is_zero_len;
 use crate::geom::{Aabb, Line, Point2};
+use crate::layer::LayerId;
 
 /// 入れ子の深さの上限。
 ///
@@ -196,6 +197,10 @@ pub struct Definition {
     /// パラメータの宣言。**宣言順がパネルの表示順**になる。
     pub params: Vec<ParamDecl>,
     /// 中身。**ふつうの [`Entity`]** で、式は入っていない。
+    ///
+    /// **グループには属さない**（定義に入れるとき所属を外す）。グループは図面の図形をまとめるもので、
+    /// 残すと、分解した図形が元のグループに紛れ込んだり、解除されたグループを指したままになったりする。
+    /// `.ymc` も中身の所属は保存していない（ADR-0067）。
     pub entities: Vec<Entity>,
     /// 座標への式の束縛。**パラメトリックにしたい座標だけ**を疎に上書きする。
     ///
@@ -355,6 +360,22 @@ impl DefinitionTable {
         self.len() == 0
     }
 
+    /// 定義の中身が使っているレイヤと、使っている定義の名前（ID 昇順）。
+    ///
+    /// レイヤを削除してよいかを決めるのに使う（[`DeleteLayer`](crate::command::DeleteLayer)）。
+    /// 図面に直接置かれた図形は数えない。
+    #[must_use]
+    pub fn layer_users(&self) -> BTreeMap<LayerId, Vec<&str>> {
+        let mut users: BTreeMap<LayerId, Vec<&str>> = BTreeMap::new();
+        for (_, def) in self.iter() {
+            let layers: BTreeSet<LayerId> = def.entities.iter().map(|e| e.layer).collect();
+            for layer in layers {
+                users.entry(layer).or_default().push(&def.name);
+            }
+        }
+        users
+    }
+
     /// まだ使われていない定義名を作る（`コンポーネント1`, `コンポーネント2`, …）。
     #[must_use]
     pub fn next_default_name(&self) -> String {
@@ -493,7 +514,7 @@ pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
 
 /// インスタンスをワールド座標の**エンティティ列**へ展開する。
 ///
-/// [`resolve`] と違い、**定義の中身が持っていたレイヤ・色・グループを保つ**。
+/// [`resolve`] と違い、**定義の中身が持っていたレイヤ・色を保つ**。
 /// `EXPLODE` はこちらを使う（AutoCAD もブロックを分解すると中身のレイヤに戻る）。
 /// 入れ子では**内側のエンティティの属性が勝つ**。
 #[must_use]
@@ -738,7 +759,7 @@ pub fn referenced_definitions(def: &Definition) -> Vec<DefinitionId> {
 mod tests {
     use super::*;
     use crate::geom::tolerance::eq_len;
-    use crate::geom::{Arc, Circle, Line, Polyline, Vec2, Xline};
+    use crate::geom::{Arc, Circle, Line, PolyVertex, Polyline, Vec2, Xline};
     use crate::layer::LayerId;
     use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -783,7 +804,11 @@ mod tests {
             ],
             // 通過点と、そこから両方向へ 1 進んだ点。
             Geometry::Xline(x) => vec![x.origin, x.point_at(1.0), x.point_at(-1.0)],
-            Geometry::Polyline(pl) => pl.vertices.clone(),
+            // 区間ごとに両端と途中の点。円弧の区間が反対側へふくらんだら検出できる。
+            Geometry::Polyline(pl) => pl
+                .segments()
+                .flat_map(|s| [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| s.point_at(t)))
+                .collect(),
             Geometry::Instance(i) => vec![i.placement.origin],
         }
     }
@@ -820,6 +845,16 @@ mod tests {
             ent(Geometry::Arc(Arc::new(p(1.0, 1.0), 3.0, 0.25, 2.75))),
             ent(Geometry::Polyline(Polyline::new(
                 vec![p(0.0, 0.0), p(1.0, 2.0), p(3.0, 1.0)],
+                true,
+            ))),
+            // 円弧の区間つき。浅い弧・優弧・直線を混ぜ、閉じる区間も円弧にする。
+            ent(Geometry::Polyline(Polyline::with_bulges(
+                vec![
+                    PolyVertex::new(p(0.0, 0.0), 0.3),
+                    PolyVertex::new(p(4.0, 1.0), -1.6),
+                    PolyVertex::new(p(3.0, 3.0), 0.0),
+                    PolyVertex::new(p(-1.0, 2.0), 1.0),
+                ],
                 true,
             ))),
         ]
@@ -1357,7 +1392,7 @@ mod tests {
         assert!(old_bindings.is_empty());
 
         assert!(eq_len(old_origin.x, 1.0), "元の基点が返る");
-        assert_eq!(old.len(), 4, "元の中身が返る");
+        assert_eq!(old.len(), sample_contents().len(), "元の中身が返る");
         assert_eq!(t.get(id).expect("あるはず").entities.len(), 0);
     }
 
@@ -1674,7 +1709,11 @@ mod tests {
     fn a_definition_without_bindings_behaves_like_a_classic_block() {
         let (defs, id) = table_with(sample_contents(), p(1.0, 1.0));
         let inst = Instance::new(id, Placement::at(p(7.0, -3.0)));
-        assert_eq!(resolve(&inst, &defs).len(), 4, "中身がそのまま出る");
+        assert_eq!(
+            resolve(&inst, &defs).len(),
+            sample_contents().len(),
+            "中身がそのまま出る"
+        );
     }
 
     /// パラメータと配置の変換が両立すること。

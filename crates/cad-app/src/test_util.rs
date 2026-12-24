@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// テスト用の一時ディレクトリ。`Drop` で中身ごと消す。
 ///
@@ -35,6 +36,32 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// このスレッドが CPU を使った時間。ほかの作業に割り込まれて待っている間は進まない。
+///
+/// 計算の速さを確かめるテストに使う。`Instant`（経過時間）で測ると、並行するビルドや CI の混み具合で
+/// 待たされた分まで数えてしまい、遅くなっていないのに落ちる（2026-12-24、load average 20 で
+/// 3ms の処理が 37ms と出た）。値の更新はタイマーの刻み（数 ms）ごとなので、1 回ずつではなく
+/// **繰り返し全体の前後**で読む。`/proc` が読めない環境では `None`。
+pub fn thread_cpu_time() -> Option<Duration> {
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let nanos = text.split_whitespace().next()?.parse().ok()?;
+    Some(Duration::from_nanos(nanos))
+}
+
+/// `f` を `iterations` 回呼び、1 回あたりの時間を返す。CPU の時間が読めなければ経過時間で代える。
+pub fn average_time(iterations: u32, mut f: impl FnMut()) -> Duration {
+    let wall = std::time::Instant::now();
+    let cpu = thread_cpu_time();
+    for _ in 0..iterations {
+        f();
+    }
+    let total = match (cpu, thread_cpu_time()) {
+        (Some(from), Some(to)) => to.saturating_sub(from),
+        _ => wall.elapsed(),
+    };
+    total / iterations
 }
 
 /// 決定的な疑似乱数生成器（32bit LCG、Numerical Recipes の定数）。

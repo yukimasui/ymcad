@@ -275,13 +275,26 @@ pub(crate) mod test_support {
         format!("{}e{index}g0", s.tag().name())
     }
 
+    /// 図面にある図形・レイヤ・グループ・定義の ID。`.ymc` に ID は書かれないので、
+    /// バイト列の比較では ID の違いが分からない。
+    pub fn all_ids(s: &Server) -> Vec<String> {
+        let doc = &s.doc;
+        let entities = doc.entities().ids().map(|id| format!("{id:?}"));
+        let layers = doc.layers().iter().map(|(id, _)| format!("{id:?}"));
+        let groups = doc.groups().iter().map(|(id, _)| format!("{id:?}"));
+        let definitions = doc.definitions().iter().map(|(id, _)| format!("{id:?}"));
+        entities
+            .chain(layers)
+            .chain(groups)
+            .chain(definitions)
+            .collect()
+    }
+
     /// 図面を変えるはずの呼び出し。段階 1b の約束を確かめて `structuredContent` を返す:
     ///
     /// - 成功し、履歴がちょうど 1 つ増える（`MacroCommand` で束ねていること）
     /// - `undo` 1 回で、適用前と `.ymc` のバイト列まで一致する。`redo` で適用後に戻る
-    ///
-    /// **作った図形の ID は `redo` で振り直される**（`AddEntities` は適用のたびに新しいスロットに入れる）。
-    /// 返り値の新しい ID を後で使うテストは [`ok`] を使う。
+    /// - 作った図形・レイヤの ID は `redo` の後も同じ（ADR-0051）。返り値の ID をそのまま後で使える
     pub fn mutate(s: &mut Server, name: &str, args: Value) -> Value {
         use cad_core::native::write::write_to_bytes;
         let before = write_to_bytes(&s.doc);
@@ -295,7 +308,7 @@ pub(crate) mod test_support {
         );
         assert!(s.doc.revision() > revision);
         assert!(s.doc.is_dirty());
-        let after = write_to_bytes(&s.doc);
+        let (after, ids) = (write_to_bytes(&s.doc), all_ids(s));
         s.doc.undo().unwrap();
         assert_eq!(
             write_to_bytes(&s.doc),
@@ -304,6 +317,7 @@ pub(crate) mod test_support {
         );
         s.doc.redo().unwrap();
         assert_eq!(write_to_bytes(&s.doc), after, "{name}: redo で適用後に戻る");
+        assert_eq!(all_ids(s), ids, "{name} {args}: redo しても ID は同じ");
         r
     }
 

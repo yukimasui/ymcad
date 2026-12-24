@@ -9,6 +9,7 @@
 use egui_kittest::Harness;
 
 use super::hint::{assert_hint_is_clear, hint_actions};
+use super::redo_ids::{drawing, errors, run};
 use super::{
     app_with_dynamic, click, frame, hover, input_rect, key, lines, preedit, press, settle,
     type_text, CadApp, P1, P2, SETTLE,
@@ -243,6 +244,68 @@ fn picking_stage_for_trim() {
     assert!(a.status.is_empty());
 }
 
+/// INSERT の案内のとおりに操作する（Issue #140）。挿入位置はクリックで、回転角は数字でもクリックでも
+/// 決められる。直す前は、挿入位置が「数字」、回転角が「クリック 点」と逆に出ていた。
+#[test]
+fn insert_can_be_done_as_the_guidance_says() {
+    for typed in [true, false] {
+        let mut h = app_with_dynamic(true);
+        hover(&mut h, P1);
+        for command in ["L", "0,0", "10,0"] {
+            run(&mut h, command);
+        }
+        press(&mut h, egui::Key::Enter);
+        for command in ["B", "ALL"] {
+            run(&mut h, command);
+        }
+        press(&mut h, egui::Key::Enter);
+        for command in ["0,0", "扉", "I", "扉"] {
+            run(&mut h, command);
+        }
+
+        let position = actions(&h);
+        assert_eq!(text_of(&position, "クリック").as_deref(), Some("点"));
+        assert_eq!(text_of(&position, "x,y").as_deref(), Some("座標"));
+        assert_eq!(text_of(&position, "数字"), None, "数字では決められない");
+        assert_eq!(text_of(&position, "@x,y"), None, "直前の点がまだ無い");
+        click(&mut h, P1);
+        hover(&mut h, P1 - egui::vec2(0.0, 80.0));
+
+        let rotation = actions(&h);
+        assert_eq!(text_of(&rotation, "数字").as_deref(), Some("回転角"));
+        let clicking = text_of(&rotation, "クリック");
+        assert_eq!(clicking.as_deref(), Some("指して決める"));
+        assert_eq!(text_of(&rotation, "Enter").as_deref(), Some("0"));
+        if typed {
+            run(&mut h, "90");
+        } else {
+            // 挿入位置の真上。
+            click(&mut h, P1 - egui::vec2(0.0, 80.0));
+        }
+
+        let scale = actions(&h);
+        assert_eq!(text_of(&scale, "数字").as_deref(), Some("倍率"));
+        assert_eq!(
+            text_of(&scale, "クリック"),
+            None,
+            "クリックでは決められない"
+        );
+        press(&mut h, egui::Key::Enter);
+
+        assert_eq!(errors(&h), Vec::<String>::new());
+        let placed = drawing(&h);
+        let Some(cad_core::Geometry::Instance(i)) = placed.last().map(|(_, e)| &e.geom) else {
+            panic!("置けた: {placed:?}");
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        assert!(
+            cad_core::geom::tolerance::eq_angle(i.placement.rotation, quarter),
+            "打った {typed}: {}",
+            i.placement.rotation
+        );
+    }
+}
+
 /// オプションはプロンプトから読んでキーを先に並べる（XLINE）。
 #[test]
 fn options_are_listed_with_their_keys() {
@@ -257,6 +320,65 @@ fn options_are_listed_with_their_keys() {
     ] {
         assert_eq!(text_of(&a, k).as_deref(), Some(label), "{k}");
     }
+}
+
+/// POLYLINE の円弧（Issue #120）: 引き方を切り替えるたびに、その引き方で使えるオプションだけが並ぶ。
+/// 終点は線分と同じく長さ（円弧では弦の長さ）で決められ、3 点の円弧では座標かクリックだけになる。
+#[test]
+fn polyline_options_follow_the_way_of_drawing() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "PL");
+    click(&mut h, P1);
+    click(&mut h, P2);
+    let option = |h: &mut Harness<'_, CadApp>, letter: &str| {
+        type_text(h, letter);
+        press(h, egui::Key::Enter);
+        hover(h, egui::pos2(700.0, 200.0));
+        let a = actions(h);
+        ["A", "L", "S", "C", "数字", "U・Ctrl+Z", "Enter"]
+            .map(|key| text_of(&a, key).unwrap_or_default())
+    };
+    assert_eq!(
+        option(&mut h, "A"),
+        ["", "線分", "途中の点", "", "弦の長さ", "元に戻す", "終了"],
+        "まっすぐ引いた後は、始点が真後ろなので閉じられない"
+    );
+    assert_eq!(
+        option(&mut h, "S"),
+        ["", "線分", "", "", "", "元に戻す", "終了"]
+    );
+    click(&mut h, egui::pos2(850.0, 350.0));
+    let a = actions(&h);
+    assert_eq!(text_of(&a, "C").as_deref(), Some("閉じる"));
+    assert_eq!(
+        option(&mut h, "L"),
+        ["円弧", "", "", "", "長さ", "元に戻す", "終了"]
+    );
+}
+
+/// RECTANGLE の `F`: 半径を聞く段階では、いまの値と 0 の意味が出る。決めた値は、角を指す段階でも出る。
+#[test]
+fn the_radius_of_a_rectangle_is_asked_with_the_current_value() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "REC");
+    assert_eq!(text_of(&actions(&h), "F").as_deref(), Some("角丸の半径"));
+    type_text(&mut h, "F");
+    press(&mut h, egui::Key::Enter);
+    let asking = actions(&h);
+    assert_eq!(text_of(&asking, "数字").as_deref(), Some("角丸の半径"));
+    assert_eq!(text_of(&asking, "Enter").as_deref(), Some("0 のまま"));
+    assert_eq!(text_of(&asking, "").as_deref(), Some("0 で角丸なし"));
+
+    type_text(&mut h, "10");
+    press(&mut h, egui::Key::Enter);
+    let radius = |h: &Harness<'_, CadApp>| text_of(&actions(h), "F");
+    assert_eq!(radius(&h).as_deref(), Some("角丸の半径=10"));
+    click(&mut h, P1);
+    assert_eq!(radius(&h).as_deref(), Some("角丸の半径=10"));
+    // 次に始めたときは、最初から出る。
+    click(&mut h, P2);
+    start(&mut h, "REC");
+    assert_eq!(radius(&h).as_deref(), Some("角丸の半径=10"));
 }
 
 /// 2 行目は実際に効いている状態: F8 で直交がオン、Shift の間は一時的にオフ、F10 は直交が優先と出る。

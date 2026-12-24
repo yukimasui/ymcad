@@ -13,7 +13,8 @@
 //!
 //! # 断るケース
 //!
-//! 線分の長さ 0・円の半径 0・円弧の 3 点が一直線・**円弧の両端が重なる**（`ReplaceGeometries` は
+//! 線分の長さ 0・円の半径 0・円弧（ポリラインの円弧の区間も）を通す点が両端と一直線に並ぶ・
+//! **円弧の両端が重なる**（`ReplaceGeometries` は
 //! 1 周の円弧として受け付けてしまうので、ここで止める。ADR-0040）。最後に
 //! [`Geometry::validate`] を通すので、[`apply`] が `Ok` を返す形は `ReplaceGeometries` でも必ず通る
 //! （乱数のテストで固定した）。
@@ -24,7 +25,7 @@
 //! 浮動小数点の誤差で元とわずかに違う形になり、「動かしていないのに履歴が 1 件増える」ことになるため。
 
 use cad_core::geom::tolerance::eq_angle;
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2};
+use cad_core::geom::{Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2};
 use cad_core::{EntityId, Geometry};
 
 /// 図形の上のどのグリップか。
@@ -52,9 +53,12 @@ pub enum Handle {
     ArcCenter,
     /// ポリラインの頂点（添字）。
     Vertex(usize),
-    /// ポリラインの辺の中点（辺の添字。辺 `i` は頂点 `i` → `i + 1`、閉じたポリラインの最後の辺は
-    /// 最後の頂点 → 先頭の頂点）。辺を平行移動する（段階 2）。
+    /// ポリラインの直線の辺の中点（辺の添字。辺 `i` は頂点 `i` → `i + 1`、閉じたポリラインの最後の
+    /// 辺は最後の頂点 → 先頭の頂点）。辺を平行移動する（段階 2）。
     Edge(usize),
+    /// ポリラインの円弧の区間の、弧の中点（添字は [`Self::Edge`] と同じ）。両端の頂点は動かさず、
+    /// 通る点を変えてふくらみを変える（Issue #120）。
+    Bulge(usize),
     /// 作図線の通過点（図形ごと移動）。
     XlineOrigin,
     /// インスタンスの基点（図形ごと移動）。
@@ -69,6 +73,7 @@ impl Handle {
             Self::LineStart | Self::LineEnd | Self::ArcStart | Self::ArcEnd => "端点を動かす",
             Self::Vertex(_) => "頂点を動かす",
             Self::Edge(_) => "辺を動かす",
+            Self::Bulge(_) => "ふくらみを変える",
             Self::ArcMid => "中点を動かす",
             Self::CircleQuadrant(_) => "半径を変える",
             Self::LineMid
@@ -161,7 +166,7 @@ fn is_full_arc(a: &Arc) -> bool {
 /// | 線分 | 始点・終点・中点 |
 /// | 円 | 中心・四分点 ×4 |
 /// | 円弧 | 始点・終点・中点・中心（**1 周の円弧は中心だけ**） |
-/// | ポリライン | 頂点・辺の中点（閉じていれば最後の辺も） |
+/// | ポリライン | 頂点・辺の中点（円弧の区間は弧の中点。閉じていれば最後の辺も） |
 /// | 作図線 | 通過点 |
 /// | インスタンス | 基点 |
 #[must_use]
@@ -192,17 +197,17 @@ pub fn grips_of(geom: &Geometry) -> Vec<(Handle, Point2)> {
         }
         Geometry::Polyline(p) => {
             let mut v: Vec<(Handle, Point2)> = p
-                .vertices
-                .iter()
+                .points()
                 .enumerate()
-                .map(|(i, v)| (Handle::Vertex(i), *v))
+                .map(|(i, p)| (Handle::Vertex(i), p))
                 .collect();
             // 辺 `i` は頂点 `i` → `i + 1`（閉じていれば最後の辺は最後の頂点 → 先頭の頂点）。
-            v.extend(
-                p.segments()
-                    .enumerate()
-                    .map(|(i, s)| (Handle::Edge(i), s.midpoint())),
-            );
+            v.extend(p.segments().enumerate().map(|(i, s)| match s {
+                Segment::Line(l) => (Handle::Edge(i), l.midpoint()),
+                Segment::Arc(a) => (Handle::Bulge(i), a.midpoint()),
+            }));
+            // 直線と円弧の区間は交互に並びうるので、[`Handle`] の順にそろえる。
+            v.sort_by_key(|(h, _)| *h);
             v
         }
         Geometry::Xline(x) => vec![(Handle::XlineOrigin, x.origin)],
@@ -241,9 +246,9 @@ pub fn dimension_base(geom: &Geometry, handle: Handle) -> Option<Point2> {
         (Geometry::Polyline(p), Handle::Vertex(i)) if !p.closed && p.vertices.len() >= 2 => {
             let last = p.vertices.len() - 1;
             if i == 0 {
-                p.vertices[1]
+                p.vertices[1].point
             } else if i == last {
-                p.vertices[last - 1]
+                p.vertices[last - 1].point
             } else {
                 here
             }
@@ -257,6 +262,28 @@ pub fn dimension_base(geom: &Geometry, handle: Handle) -> Option<Point2> {
 #[must_use]
 pub fn tracks(handle: Handle) -> bool {
     !matches!(handle, Handle::CircleQuadrant(_))
+}
+
+/// `handle` が直線の辺の中点で、隣が円弧の区間か。
+///
+/// 辺を動かしても隣の区間のふくらみは変わらないので、角丸の矩形では角の円弧が弦に合わせて
+/// ゆがむ（幅は変わるが、角の丸みは崩れる）。
+#[must_use]
+pub fn bends_a_neighbor(geom: &Geometry, handle: Handle) -> bool {
+    let (Geometry::Polyline(p), Handle::Edge(i)) = (geom, handle) else {
+        return false;
+    };
+    let is_arc = |j: usize| matches!(p.segments().nth(j), Some(Segment::Arc(_)));
+    let before = match i.checked_sub(1) {
+        Some(j) => Some(j),
+        None => p.closed.then(|| p.segment_count().saturating_sub(1)),
+    };
+    let after = if p.closed {
+        (i + 1) % p.segment_count().max(1)
+    } else {
+        i + 1
+    };
+    before.is_some_and(is_arc) || is_arc(after)
 }
 
 /// グリップ `handle` の点が `to` へ行くように形を変えた結果。
@@ -291,27 +318,34 @@ pub fn apply(geom: &Geometry, handle: Handle, to: Point2) -> Result<Geometry, Gr
         (Geometry::Arc(a), Handle::ArcStart) => arc_3(to, a.mid_point(), a.end_point())?,
         (Geometry::Arc(a), Handle::ArcEnd) => arc_3(a.start_point(), a.mid_point(), to)?,
         (Geometry::Arc(a), Handle::ArcMid) => arc_3(a.start_point(), to, a.end_point())?,
+        // 隣り合う円弧の区間のふくらみ（中心角）は保つ。弧は弦に合わせて伸び縮みする。
         (Geometry::Polyline(p), Handle::Vertex(i)) => {
-            let mut vertices = p.vertices.clone();
-            vertices[i] = to;
-            let moved = Polyline::new(vertices, p.closed);
-            if moved.is_degenerate() {
-                return Err(GripError::ZeroLength);
-            }
-            Geometry::Polyline(moved)
+            let mut moved = p.clone();
+            moved.vertices[i].point = to;
+            polyline(moved)?
         }
         // 辺の両端の頂点を同じだけ動かす（辺の平行移動。頂点の数は変えない。ADR-0040）。
         (Geometry::Polyline(p), Handle::Edge(i)) => {
-            let n = p.vertices.len();
             let d = to - from;
-            let mut vertices = p.vertices.clone();
-            vertices[i] += d;
-            vertices[(i + 1) % n] += d;
-            let moved = Polyline::new(vertices, p.closed);
-            if moved.is_degenerate() {
-                return Err(GripError::ZeroLength);
-            }
-            Geometry::Polyline(moved)
+            let mut moved = p.clone();
+            let n = moved.vertices.len();
+            moved.vertices[i].point += d;
+            moved.vertices[(i + 1) % n].point += d;
+            polyline(moved)?
+        }
+        // 両端の頂点はそのままで、`to` を通る弧にする。弦の上まで引けば直線になる。
+        (Geometry::Polyline(p), Handle::Bulge(i)) => {
+            let mut moved = p.clone();
+            let start = moved.vertices[i].point;
+            let end = moved.vertices[(i + 1) % moved.vertices.len()].point;
+            let bulge = ArcSegment::bulge_through(start, to, end).ok_or(GripError::Collinear)?;
+            // 直線とみなすほど平らなら 0 にそろえる（丸めで残った値を持ち続けない）。
+            let bulge = match Segment::new(start, end, bulge) {
+                Segment::Arc(a) => a.bulge(),
+                Segment::Line(_) => 0.0,
+            };
+            moved.vertices[i] = PolyVertex::new(start, bulge);
+            polyline(moved)?
         }
         (_, h) if h.moves_whole() => geom.translated(to - from),
         _ => return Err(GripError::NotAGrip),
@@ -322,6 +356,13 @@ pub fn apply(geom: &Geometry, handle: Handle, to: Point2) -> Result<Geometry, Gr
         .validate()
         .map_err(|e| GripError::Invalid(e.to_string()))?;
     Ok(moved)
+}
+
+fn polyline(p: Polyline) -> Result<Geometry, GripError> {
+    if p.is_degenerate() {
+        return Err(GripError::ZeroLength);
+    }
+    Ok(Geometry::Polyline(p))
 }
 
 fn line(l: Line) -> Result<Geometry, GripError> {

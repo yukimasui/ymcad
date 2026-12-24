@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.yukimasui.ymcad</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>ymcad</name>
+  <summary>Lightweight 2D CAD with command-line style drafting</summary>
+  <summary xml:lang="ja">コマンドで操作する軽い 2D CAD</summary>
+  <description>
+    <p>ymcad is a small 2D CAD application for Linux. Draw with short commands, coordinate
+    input and object snaps, organize drawings with layers and parametric components, and
+    exchange files as DXF.</p>
+    <p xml:lang="ja">ymcad は Linux 用の小さな 2D CAD です。短いコマンドと座標入力、オブジェクト
+    スナップで作図し、レイヤとパラメータつきのコンポーネントで図面を整理します。
+    DXF でほかの CAD とやり取りできます。</p>
+  </description>
+  <developer id="io.github.yukimasui">
+    <name>ymcad developers</name>
+  </developer>
+  <launchable type="desktop-id">ymcad.desktop</launchable>
+  <url type="homepage">https://github.com/yukimasui/ymcad</url>
+  <url type="bugtracker">https://github.com/yukimasui/ymcad/issues</url>
+  <provides>
+    <binary>ymcad</binary>
+    <binary>ymcad-mcp</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

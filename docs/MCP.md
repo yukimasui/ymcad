@@ -64,6 +64,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 |---|---|
 | 角度 | 入出力とも**度**（内部はラジアン。円弧は開始角から終了角へ反時計回り） |
 | 座標 | `f64` の数値。点は `{"x": 1.0, "y": 2.0}`（入力は `[1.0, 2.0]` も可） |
+| ポリラインの円弧 | 頂点の `bulge`（ふくらみ）が、**その頂点から次の頂点まで**の円弧を表します。値は中心角の 1/4 の tan で、**正が反時計回り**、`1` が半円、`0` か省略が直線（DXF のグループコード 42 と同じ）。90 度の角丸は `"tan(22.5)"`。閉じたポリラインの最後の頂点の値は、先頭へ戻る区間のもの |
 | 数値の入力 | JSON の数値か**式の文字列**（`"100*2+5"`・`"sqrt(2)*50"`・`"cos(60)*10"`。式の中の角度は度。パラメータは使えない）。0 除算・負の平方根・NaN・無限大はエラー |
 | 境界ボックス | `{"min": 点, "max": 点}`。図形が無い・無限（作図線）は `null` |
 | 図形の種類 | `line` / `circle` / `arc` / `xline` / `polyline` / `instance` |
@@ -73,23 +74,19 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | 結果 | 成功は `structuredContent`（オブジェクト）と、同じ JSON の text の両方で返します |
 | 図面の変更 | 図面を変える道具は、**1 回の呼び出しで Undo 1 回ぶん**（`undo` の 1 回 = 呼び出し 1 回）。**1 つでも不正な値があれば何も変えません**（一部だけ処理しない） |
 | 編集できない図形 | **非表示・ロック中のレイヤの図形**を対象にすると、呼び出しごと拒みます（アプリでも選べない図形なので）。置く・移す先のレイヤも同じ。`update_layer` で表示する・ロックを外してから |
-| 新しい図形の ID | `add_entities` は `ids`、複製（`copy` / `keep_original`）は `created` に、入力と同じ順で返します。**`undo` の後に `redo` すると、作り直された図形の ID は変わります**（取り消してやり直した図形は新しく作られるため。消した図形を `undo` で戻すと同じ ID です）。下の「redo で ID が変わることの影響」も読んでください |
-| インスタンスの ID | `insert_component` の `id` と `define_component` の `instance` は、**`undo` → `redo` でも同じ ID** です（この 2 つの道具の中で ID を保っています） |
+| 新しい図形の ID | `add_entities` は `ids`、複製（`copy` / `keep_original`）は `created` に、入力と同じ順で返します。インスタンスは `insert_component` の `id` と `define_component` の `instance` です |
+| `undo` / `redo` と ID | **`undo` で戻した図形も、`redo` で作り直した図形も、前と同じ ID です。** 下の「undo / redo と ID」も読んでください |
 
-### redo で ID が変わることの影響（Issue #92）
+### undo / redo と ID
 
-cad-core の `AddEntities`（`add_entities` と複製）と `AddLayer`（`add_layer`）は、やり直しのたびに新しい ID を振ります
-（アプリでも同じ。[Issue #92](https://github.com/yukimasui/ymcad/issues/92) で直す予定）。そのため、**作った図形・レイヤを
-後の呼び出しが使っていると、`redo{steps: 2}` のようなまとめてのやり直しが壊れます**。
+- 作った図形・レイヤを後の呼び出しが使っていても、`undo{steps: 2}` → `redo{steps: 2}` のようにまとめて行き来できます
+  （`add_entities` → `move_entities`、`add_layer` → そのレイヤに `add_entities`、`add_entities` → `define_component{from_ids}` など）。
+  `redo` した後に ID を取り直す必要はありません
+- `undo` で消えた図形の ID は、`redo` するまで使えません。`redo` せずに別の変更をすると、やり直しの履歴が消えてもう戻りません
+  （そこで作った図形には新しい ID が付き、前の ID が別の図形を指すことはありません）
 
-- **後の呼び出しのやり直しが失敗する**: `add_entities` → その ID で `move_entities` → `undo{steps:2}` → `redo{steps:2}` は、
-  2 回目のやり直しが「エンティティが見つかりません」で失敗します。失敗した操作はやり直しの列から消え、もう戻せません
-- **図形が黙って存在しないレイヤに付く**: `add_layer` → そのレイヤに `add_entities` → `undo{steps:2}` → `redo{steps:2}` は、
-  失敗を返さずに図形の `layer` が `null` になります（どの道具からも変えられず、保存するとレイヤ 0 として書かれます）
-
-避け方: 作ってすぐ後の操作を取り消したいときは、`undo` / `redo` をまたがず、消して作り直す（`delete_entities` →
-`add_entities`）か、`undo` の後は `redo` せずに呼び直してください。`redo` した後は `list_entities` / `list_layers` で
-ID とレイヤを取り直してください。`insert_component` / `define_component` で置いたインスタンスはこの影響を受けません。
+以前は、作った図形・レイヤの ID が `redo` のたびに変わり、後の呼び出しのやり直しが失敗したり、図形の `layer` が
+`null` になったりしていました（[Issue #92](https://github.com/yukimasui/ymcad/issues/92)、ADR-0051 で直しました）。
 
 ## 道具
 
@@ -98,7 +95,7 @@ ID とレイヤを取り直してください。`insert_component` / `define_com
 | 道具 | 内容 | 図面・ファイルを |
 |---|---|---|
 | `new_drawing{discard_changes?}` | 空の新規図面にする | 図面を捨てる |
-| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く | 図面を捨てる |
+| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く。`.dxf` はテキスト・バイナリのどちらの形式でもよく、見分けた文字コードを `encoding` に、読まなかった図形を DXF の種類名ごとの数で `unread` に返す（例 `{"TEXT": 5}`。用紙＝レイアウトの図形も数えるので、`LINE` なども入ることがある。人の言葉では `warnings` にも出る）。直して開いたところがあれば `warnings`。`.dwg` は読めない（元の CAD で DXF に書き出す） | 図面を捨てる |
 | `save_drawing{path?, overwrite?}` | 保存する。`path` を省くと開いた（前に保存した）`.ymc` へ。**開いたのが `.dxf` なら `path` を省けない**（`.ymc` か、明示の `.dxf`） | **ファイルを書く** |
 | `drawing_info` | 図面名・パス・形式・未保存か・数・範囲・取り消せるか・ファイルが他で書き換えられたか・root・`poisoned`（内部エラーで保存できない） | 読むだけ |
 | `list_entities{layer?, type?, bbox?, limit?, offset?}` | 図形の要約（id・type・layer・bbox）の一覧。既定 100 件・上限 1000 件。続きは `next_offset` | 読むだけ |
@@ -113,7 +110,7 @@ ID とレイヤを取り直してください。`insert_component` / `define_com
 | 道具 | 内容 |
 |---|---|
 | `add_entities{entities, layer?}` | 図形をまとめて描く。`layer` を省くと現在レイヤ。種類と形は下の表。返り値 `ids` |
-| `modify_entities{changes: [{id, set}]}` | `set` に書いた項目だけ変える（ID・レイヤ・色はそのまま）。`get_entities` の `geometry` をそのまま渡してもよい |
+| `modify_entities{changes: [{id, set}]}` | `set` に書いた項目だけ変える（ID・レイヤ・色はそのまま）。`get_entities` の `geometry` をそのまま渡してもよい。ポリラインの `vertices` で `bulge` を書かなかった頂点は、**今のふくらみのまま**（直線に戻すなら `0` と書く） |
 | `delete_entities{ids}` | 消す（`undo` で同じ ID のまま戻る） |
 | `move_entities{ids, delta, copy?}` | 平行移動。`copy: true` で複製（`created`） |
 | `rotate_entities{ids, center, angle_deg, copy?}` | 回転（度、反時計回りが正） |
@@ -122,7 +119,7 @@ ID とレイヤを取り直してください。`insert_component` / `define_com
 | `set_entity_layer{ids, layer}` | 別のレイヤへ移す |
 | `add_layer{name, color, linetype?}` | レイヤを作る。`color` は ACI 1〜255、`linetype` は `continuous` / `dashed` / `center` / `hidden`。同名は拒む |
 | `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回）。レイヤ 0 の名前は変えられない |
-| `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤは消せない。ロック中のレイヤに図形があれば拒む |
+| `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤ・コンポーネントの中身が使っているレイヤは消せない（中身のレイヤを変える道具は無いので、ymcad の画面で `EDITCOMP` → 別のレイヤへ移す → `ENDCOMP`）。ロック中のレイヤに図形があれば拒む |
 
 `add_entities` で描ける形（`modify_entities` の `set` も同じ項目名）:
 
@@ -132,14 +129,22 @@ ID とレイヤを取り直してください。`insert_component` / `define_com
 | `circle` | `center`, `radius` |
 | `arc` | `center`, `radius`, `start_angle`, `end_angle`（度。開始から終了へ反時計回り）か、3 点 `start`, `through`, `end` |
 | `xline`（無限の作図線） | `origin` と、`angle`（度）・`direction`・`through`（もう 1 つの通過点）のどれか |
-| `polyline` | `vertices`（点の配列）, `closed`（省略時 `false`。閉じるなら頂点 3 個以上） |
+| `polyline` | `vertices`（点の配列。円弧の区間は `{"x": 1.0, "y": 2.0, "bulge": 0.5}` か `[1.0, 2.0, 0.5]`）, `closed`（省略時 `false`。閉じるなら頂点 3 個以上、円弧の区間があれば 2 個以上） |
 
 インスタンス（`instance`）は `add_entities` では置けません（`insert_component` で置く）。
 `modify_entities` では配置（`origin`・`rotation`・`scale`・`flipped`）を変えられます。
 参照するコンポーネントとパラメータの上書き（`overrides`）は変えられません（同じ値を渡し返すのはかまいません）。
 上書きは `set_instance_params`、別のコンポーネントにするなら `delete_entities` と `insert_component` で。
 
-拒むもの: 長さ 0 の線分・半径 0 以下の円・一直線上の 3 点の円弧・頂点の足りないポリライン・NaN・無限大・
+例（直線の部分が長さ 30・幅 10 の長円。両端が半円）:
+
+```json
+{"name": "add_entities", "arguments": {"entities": [
+  {"type": "polyline", "closed": true, "vertices": [[0, 0], [30, 0, 1], [30, 10], [0, 10, 1]]}]}}
+```
+
+拒むもの: 長さ 0 の線分・半径 0 以下の円・一直線上の 3 点の円弧・頂点の足りないポリライン・**開いた**ポリラインの最後の頂点の
+`bulge`（次の頂点が無いので使われない。`closed` の付け忘れに気づけるように拒む）・NaN・無限大・
 絶対値が 10 億（`1e9`）を超える座標、変形した結果がこれらになるもの、種類の変更、ポリラインの頂点の数の変更
 （作り直すなら `delete_entities` と `add_entities`。ID は変わります）。
 
@@ -176,7 +181,7 @@ ID とレイヤを取り直してください。`insert_component` / `define_com
 | `circle` | `center.x`, `center.y`, `radius` |
 | `arc` | `center.x`, `center.y`, `radius`, `start_angle`, `end_angle` |
 | `xline` | `origin.x`, `origin.y`, `angle` |
-| `polyline` | `vertices[i].x`, `vertices[i].y` |
+| `polyline` | `vertices[i].x`, `vertices[i].y`（`bulge` は束縛できない。頂点が動いても値は変わらないので、弧は伸び縮みする） |
 | `instance`（入れ子） | `origin.x`, `origin.y`, `rotation`, `scale` |
 
 上書きの値（`insert_component` の `params`・`set_instance_params` の `values`）は**宣言の型で読みます**: 数値は JSON の数値か
@@ -238,6 +243,9 @@ ID とレイヤを取り直してください。`insert_component` / `define_com
   ありません（ACI 10 以降は灰 160。黄 ACI 2 は輝度が高いが、色そのものに意味があるので寄せません）
 - 作図線と、範囲を横切る線分・ポリラインは範囲で切って描きます。半径が 1e5 px を超える円・円弧（大きな円の一部だけを
   拡大して見るとき）は、見える角度の窓だけを折れ線にして描きます
+- 円弧と、ポリラインの円弧の区間は SVG の `A` で描きます。中心角 120 度ごとに分けるので、1 つの円弧に `A` が
+  2〜3 個並ぶことがあります。ポリラインの区間は、範囲の外にあるものを書かず、1 つも見えなければ
+  `entities_outside_view` に数えます
 
 ## 安全策
 
