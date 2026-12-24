@@ -127,9 +127,8 @@ impl Stroke {
     /// 折れ線の点を順に返す。
     pub fn points(&self) -> impl DoubleEndedIterator<Item = Point2> + ExactSizeIterator + Clone {
         let at = |v: u8| f64::from(i8::from_le_bytes([v])) / f64::from(CAP_HEIGHT);
-        self.xy
-            .chunks_exact(2)
-            .map(move |p| Point2::new(at(p[0]), at(p[1])))
+        let (points, _) = self.xy.as_chunks::<2>();
+        points.iter().map(move |&[x, y]| Point2::new(at(x), at(y)))
     }
 }
 

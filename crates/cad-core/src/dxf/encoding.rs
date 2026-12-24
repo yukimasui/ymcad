@@ -316,7 +316,7 @@ fn decode_utf8(bytes: &[u8]) -> (Cow<'_, str>, usize) {
 }
 
 fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> (Cow<'_, str>, usize) {
-    let units = bytes.chunks_exact(2).map(|b| unit([b[0], b[1]]));
+    let units = bytes.as_chunks::<2>().0.iter().copied().map(unit);
     let mut out = String::with_capacity(bytes.len());
     let mut broken = 0;
     for c in char::decode_utf16(units) {
