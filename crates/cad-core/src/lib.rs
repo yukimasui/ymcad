@@ -31,6 +31,7 @@ pub mod group;
 pub mod layer;
 pub mod native;
 pub mod snap;
+pub mod text;
 
 pub use command::{Command, EditCtx, UndoStack};
 pub use component::{Definition, DefinitionId, DefinitionTable, Instance, Placement};
