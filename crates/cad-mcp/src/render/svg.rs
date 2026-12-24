@@ -13,20 +13,23 @@
 //!   （巨大な座標をラスタライザへ渡さないため。アプリの描画と同じ）
 //! - インスタンスは `component::resolve` で図形に展開し、**インスタンス自身のレイヤ・色・線種**で描く
 //!   （アプリの描画と同じ。定義の中の図形が持つレイヤは使わない）
-//! - 円・円弧は `<circle>` / `A` コマンドで書く。ただし半径が [`MAX_NATIVE_ARC_RADIUS_PX`] を超えるとき
-//!   （拡大して大きな円の一部だけを見るとき）は折れ線にして切る。半径が桁違いに大きい円弧を
-//!   ラスタライザの精度に任せると、見えている部分が数 px ずれる
+//! - 円・円弧とポリラインの円弧の区間は `<circle>` / `A` コマンドで書く。ただし半径が
+//!   [`MAX_NATIVE_ARC_RADIUS_PX`] を超えるとき（拡大して大きな円の一部だけを見るときと、ほとんど
+//!   平らな円弧の区間）は折れ線にして切る。半径が桁違いに大きい円弧をラスタライザの精度に任せると、
+//!   見えている部分が数 px ずれる
 //! - 出力の大きさの上限は [`draw`] の引数 `max_bytes`。**書きながら見て**、超えた時点で打ち切る
 //!   （頂点が数百万のポリライン 1 本でも、上限を大きく超えるぶんは書かない）
-//! - 円・円弧は、表示範囲が円の内側に丸ごと入って線が 1 本も見えないときは書かず、「描いた」にも数えない
+//! - 円・円弧とポリラインの円弧の区間は、表示範囲が弧の内側に丸ごと入って線が 1 本も見えないときは書かず、
+//!   「描いた」にも数えない
 
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
 use cad_core::component;
 use cad_core::component::DefinitionTable;
+use cad_core::geom::intersect::line_arc_segment;
 use cad_core::geom::tolerance::{eq_angle, wrap_2pi, wrap_signed};
-use cad_core::geom::{Aabb, Arc, Circle, Line, Point2};
+use cad_core::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Segment};
 use cad_core::{AciColor, Document, Entity, Geometry};
 
 use super::fit::Fit;
@@ -36,10 +39,17 @@ use crate::ids::format_id;
 const STROKE_PX: f64 = 1.5;
 
 /// 折れ線で近似するときの許容誤差 [px]（アプリの描画と同じ）。
-const TESSELLATION_SAGITTA_PX: f64 = 0.3;
+const TESSELLATION_SAGITTA_PX: f64 = 0.1;
 
 /// これより半径が大きい円・円弧は、`<circle>` / `A` ではなく折れ線にする [px]。
 pub const MAX_NATIVE_ARC_RADIUS_PX: f64 = 1.0e5;
+
+/// 円弧を、これより大きくない中心角に分けて `A` にする [rad]（120 度）。
+///
+/// `A` は半径と両端だけを書き、中心は読む側が `√(半径² − (弦長/2)²)` で求める。半円に近いと差がほとんど
+/// 0 になり、半径と端点を小数 3 桁に丸めた誤差が平方根で膨らむ（半径 100 px で 0.3 px ずれる）。
+/// 分ければ誤差は丸めと同じ大きさのままで、どちら回りの弧かの取り違え（large-arc-flag）も起きない。
+const MAX_SWEEP_PER_COMMAND: f64 = 2.0 * PI / 3.0;
 
 /// 巨大な円弧の角度の窓を広げる割合（窓の両端に、窓の幅のこの割合ずつ）。
 const WINDOW_PAD_RATIO: f64 = 0.05;
@@ -252,7 +262,7 @@ impl Ctx<'_> {
                     self.line(&seg);
                 }
             }
-            Geometry::Polyline(p) => self.path_through(&p.vertices, p.closed),
+            Geometry::Polyline(p) => self.path(p.segments(), p.closed),
             Geometry::Instance(i) => {
                 for inner in component::resolve(i, self.defs) {
                     if self.is_full() {
@@ -318,23 +328,29 @@ impl Ctx<'_> {
             self.huge_arc(a);
             return;
         }
-        let (s, e) = (
-            self.fit.to_px(a.start_point()),
-            self.fit.to_px(a.end_point()),
-        );
-        let r = num(self.fit.len_to_px(a.radius));
+        self.out.push_str("<path d=\"");
+        self.move_to(a.start_point(), None);
+        self.turn(a.radius, sweep, |t| a.point_at(t));
+        let _ = writeln!(self.out, "\"{}/>", self.style.attrs(&self.data_id));
+    }
+
+    /// 円弧を `A` で、書きかけの `<path>` に続ける。ペンは弧の始点にあること。
+    ///
+    /// `sweep` は中心角（反時計回りが正）、`point_at` は弧に沿ったパラメータ（始点が 0、終点が 1）の点。
+    fn turn(&mut self, radius: f64, sweep: f64, point_at: impl Fn(f64) -> Point2) {
+        let r = num(self.fit.len_to_px(radius));
         // モデルの反時計回りは、画像でも（Y を反転しているので）反時計回りに見える。
         // SVG の sweep-flag は 1 が「角度が増える向き」= 画像（Y が下向き）では時計回りなので、0 になる。
-        let large = i32::from(sweep > PI);
-        let _ = writeln!(
-            self.out,
-            "<path d=\"M{} {}A{r} {r} 0 {large} 0 {} {}\"{}/>",
-            num(s.x),
-            num(s.y),
-            num(e.x),
-            num(e.y),
-            self.style.attrs(&self.data_id)
-        );
+        let clockwise = i32::from(sweep < 0.0);
+        let mut n = 1_u32;
+        while sweep.abs() > f64::from(n) * MAX_SWEEP_PER_COMMAND {
+            n += 1;
+        }
+        for i in 1..=n {
+            let to = self.fit.to_px(point_at(f64::from(i) / f64::from(n)));
+            let (x, y) = (num(to.x), num(to.y));
+            let _ = write!(self.out, "A{r} {r} 0 0 {clockwise} {x} {y}");
+        }
     }
 
     /// 半径が桁違いに大きい円・円弧。**表示範囲に見える角度の窓だけ**を折れ線にして書く。
@@ -357,58 +373,161 @@ impl Ctx<'_> {
             // 掃引がほぼ 0 の円弧は `Arc::sweep` が 1 周と読むので、入れない。
             if !eq_angle(hi - lo, 0.0) && hi > lo {
                 let piece = Arc::new(a.center, a.radius, a.start_angle + lo, a.start_angle + hi);
-                self.path_through(&piece.tessellate(sagitta), false);
+                let points = piece.tessellate(sagitta);
+                self.path(chords(&points), false);
             }
         }
     }
 
-    /// 点列を結ぶ折れ線。1 本ごとに表示範囲で切り、つながっている区間は 1 つの `<path>` にする。
+    /// 区間の列。1 つごとに表示範囲で切り、つながっている区間は続けて 1 つの `<path>` にする。
     ///
     /// `out` へ直接書き、上限（`max_bytes`）を超えたらその場で打ち切る（頂点が数百万あっても、
     /// 上限を超えたぶんは書かない）。
-    fn path_through(&mut self, points: &[Point2], closed: bool) {
-        let n = points.len();
-        let count = match n {
-            0 | 1 => return,
-            _ if closed => n,
-            _ => n - 1,
-        };
+    fn path(&mut self, segments: impl Iterator<Item = Segment>, closed: bool) {
         let start = self.out.len();
         self.out.push_str("<path d=\"");
         let body = self.out.len();
-        let mut pen: Option<Point2> = None;
-        let mut all_inside = true;
-        for i in 0..count {
+        let mut pen = None;
+        let mut unbroken = true;
+        for segment in segments {
             if self.is_full() {
                 return;
             }
-            let seg = Line::new(points[i], points[(i + 1) % n]);
-            let Some(clipped) = seg.clip_to(self.cull) else {
-                all_inside = false;
-                pen = None;
-                continue;
+            unbroken &= match segment {
+                Segment::Line(l) => self.line_to(&l, &mut pen),
+                Segment::Arc(a) => self.arc_to(&a, &mut pen),
             };
-            let continues = pen.is_some_and(|p| p.eq_tol(clipped.a));
-            if !continues {
-                let a = self.fit.to_px(clipped.a);
-                let _ = write!(self.out, "M{} {}", num(a.x), num(a.y));
-            }
-            let b = self.fit.to_px(clipped.b);
-            let _ = write!(self.out, "L{} {}", num(b.x), num(b.y));
-            // 端が切られていたら、ここでペンを上げる。
-            all_inside &= clipped.a.eq_tol(seg.a) && clipped.b.eq_tol(seg.b);
-            pen = clipped.b.eq_tol(seg.b).then_some(clipped.b);
         }
         if self.out.len() == body {
             // 範囲の中に何も書かなかった。
             self.out.truncate(start);
             return;
         }
-        if closed && all_inside {
+        if closed && unbroken {
             self.out.push('Z');
         }
         let _ = writeln!(self.out, "\"{}/>", self.style.attrs(&self.data_id));
     }
+
+    /// 書きかけの `<path>` のペンを `at` へ動かす。もうそこにあれば何も書かない。
+    fn move_to(&mut self, at: Point2, pen: Option<Point2>) {
+        if !pen.is_some_and(|p| p.eq_tol(at)) {
+            let at = self.fit.to_px(at);
+            let _ = write!(self.out, "M{} {}", num(at.x), num(at.y));
+        }
+    }
+
+    /// 線分のうち表示範囲に入る所を、書きかけの `<path>` に続ける。全体を書いたら真。
+    ///
+    /// `pen` はペンの位置。終点まで書けなかったら上げる（`None`）。
+    fn line_to(&mut self, l: &Line, pen: &mut Option<Point2>) -> bool {
+        let Some(clipped) = l.clip_to(self.cull) else {
+            *pen = None;
+            return false;
+        };
+        self.move_to(clipped.a, *pen);
+        let b = self.fit.to_px(clipped.b);
+        let _ = write!(self.out, "L{} {}", num(b.x), num(b.y));
+        let reached = clipped.b.eq_tol(l.b);
+        *pen = reached.then_some(clipped.b);
+        reached && clipped.a.eq_tol(l.a)
+    }
+
+    /// 円弧の区間を、書きかけの `<path>` に続ける。約束は [`Self::line_to`] と同じ。
+    ///
+    /// 半径が大きすぎなければ、見えない所も含めて全体を `A` で書く（円弧の図形と同じ）。
+    fn arc_to(&mut self, a: &ArcSegment, pen: &mut Option<Point2>) -> bool {
+        let visible = visible_params(a, self.cull);
+        if visible.is_empty() {
+            *pen = None;
+            return false;
+        }
+        if self.fit.len_to_px(a.radius()) > MAX_NATIVE_ARC_RADIUS_PX {
+            return self.flat_arc_to(a, &visible, pen);
+        }
+        self.move_to(a.start(), *pen);
+        self.turn(a.radius(), a.sweep(), |t| a.point_at(t));
+        *pen = Some(a.end());
+        true
+    }
+
+    /// 半径が桁違いに大きい（拡大して見ているか、ほとんど平らな）円弧の区間の、`visible` の所だけを
+    /// 折れ線で続ける。
+    fn flat_arc_to(
+        &mut self,
+        a: &ArcSegment,
+        visible: &[(f64, f64)],
+        pen: &mut Option<Point2>,
+    ) -> bool {
+        let sagitta = self.fit.px_to_len(TESSELLATION_SAGITTA_PX);
+        for &(from, to) in visible {
+            // 見える所だけを 1 つの弧と見れば、分割は少なくて済み、許容誤差を守れる。
+            let bulge = (a.sweep() * (to - from) / 4.0).tan();
+            let points = match Segment::new(a.point_at(from), a.point_at(to), bulge) {
+                Segment::Line(l) => vec![l.a, l.b],
+                Segment::Arc(part) => part.tessellate(sagitta),
+            };
+            self.move_to(points[0], *pen);
+            for p in &points[1..] {
+                let p = self.fit.to_px(*p);
+                let _ = write!(self.out, "L{} {}", num(p.x), num(p.y));
+            }
+            *pen = points.last().copied();
+        }
+        let reached = visible.last().is_some_and(|(_, to)| *to >= 1.0);
+        if !reached {
+            *pen = None;
+        }
+        visible == [(0.0, 1.0)]
+    }
+}
+
+/// 点列を順に結ぶ線分。
+fn chords(points: &[Point2]) -> impl Iterator<Item = Segment> + '_ {
+    points
+        .windows(2)
+        .map(|w| Segment::Line(Line::new(w[0], w[1])))
+}
+
+/// 円弧の区間のうち、矩形 `rect` に入っている所（弧に沿ったパラメータの範囲の列）。
+fn visible_params(a: &ArcSegment, rect: Aabb) -> Vec<(f64, f64)> {
+    let bbox = a.bbox();
+    if rect.contains_aabb(&bbox) {
+        return vec![(0.0, 1.0)];
+    }
+    if !rect.intersects(&bbox) {
+        return Vec::new();
+    }
+    // 矩形の辺を横切る所で区切ると、区切りと区切りの間は丸ごと中か丸ごと外になる。
+    let corners = [
+        rect.min,
+        Point2::new(rect.max.x, rect.min.y),
+        rect.max,
+        Point2::new(rect.min.x, rect.max.y),
+    ];
+    let mut cuts = vec![0.0, 1.0];
+    for (i, corner) in corners.iter().enumerate() {
+        let edge = Line::new(*corner, corners[(i + 1) % 4]);
+        let crossings = line_arc_segment(&edge, a);
+        cuts.extend(
+            crossings
+                .iter()
+                .map(|p| a.closest_param(*p).clamp(0.0, 1.0)),
+        );
+    }
+    cuts.sort_by(f64::total_cmp);
+    let mut visible: Vec<(f64, f64)> = Vec::new();
+    for w in cuts.windows(2) {
+        let (from, to) = (w[0], w[1]);
+        if from < to && rect.contains(a.point_at(0.5 * (from + to))) {
+            match visible.last_mut() {
+                // 辺に触れただけの所では区切らない。
+                Some(last) if last.1 >= from => last.1 = to,
+                _ => visible.push((from, to)),
+            }
+        }
+    }
+    visible
 }
 
 /// 半径 `radius` の円周が、矩形 `rect` と交わりうるか（矩形が円の内側に丸ごと入るときと、
@@ -475,10 +594,11 @@ mod tests {
         AddEntities, AddLayer, DefineComponent, InsertInstance, SetLayerProperties,
     };
     use cad_core::component::Placement;
-    use cad_core::geom::{Polyline, Xline};
+    use cad_core::geom::{PolyVertex, Polyline, Xline};
     use cad_core::layer::LineType;
     use cad_core::{ColorSpec, LayerId};
 
+    use super::super::fit::Px;
     use super::super::raster;
     use super::*;
 
@@ -644,11 +764,48 @@ mod tests {
         let d = attr(elements(&svg)[0], "d");
         assert_eq!(d, "M80 50A30 30 0 0 0 50 20", "{svg}");
 
-        // 270° の弧は large-arc-flag が 1。終点 (5, 2) → (50, 80)。
+        // 270° の弧は 90° ずつに分ける。終点 (5, 2) → (50, 80)。
         let doc = doc_with(vec![on_zero(arc(5.0, 5.0, 3.0, 0.0, 270.0))]);
         let (svg, _) = svg_of(&doc, &fit10(), Background::Dark);
         let d = attr(elements(&svg)[0], "d");
-        assert_eq!(d, "M80 50A30 30 0 1 0 50 80", "{svg}");
+        assert_eq!(
+            d, "M80 50A30 30 0 0 0 50 20A30 30 0 0 0 20 50A30 30 0 0 0 50 80",
+            "{svg}"
+        );
+    }
+
+    /// 円弧の図形は、中心角がいくつでも元の円の上に書かれる。
+    ///
+    /// `A` 1 つで書くと、半円に近い弧は端点と半径の丸めだけで中心が 0.3 px ほどずれ（半径 100 px）、
+    /// 1 周に近い弧は両端が同じ座標に丸まって何も描かれない。
+    #[test]
+    fn arcs_are_written_on_their_circle() {
+        let fit = Fit::new(region(0.0, 0.0, 40.0, 40.0), 400, 400).unwrap();
+        for k in 0..40_u32 {
+            let k = f64::from(k);
+            let (cx, cy, r) = (20.0 + k * 0.037, 20.0 - k * 0.019, 10.0 + k * 0.137);
+            for degrees in [
+                1.0, 90.0, 120.0, 179.9, 180.0, 180.1, 270.0, 359.0, 359.999_99,
+            ] {
+                let from = 9.0 * k;
+                let d = path_of_geometry(arc(cx, cy, r, from, from + degrees), &fit);
+                let what = format!("中心 ({cx}, {cy})・半径 {r} の {from}° から {degrees}°: {d}");
+                let center = fit.to_px(Point2::new(cx, cy));
+                let (center, r_px) = (Point2::new(center.x, center.y), fit.len_to_px(r));
+                let mut swept = 0.0;
+                for g in read_path(&d) {
+                    let Geometry::Arc(a) = g else {
+                        panic!("{what}");
+                    };
+                    for step in 0..=8 {
+                        let off = a.point_at(f64::from(step) / 8.0).dist(center) - r_px;
+                        assert!(off.abs() < 0.01, "円から {off} px 外れている（{what}）");
+                    }
+                    swept += a.sweep().to_degrees();
+                }
+                assert!((swept - degrees).abs() < 0.01, "{swept}° 回った（{what}）");
+            }
+        }
     }
 
     /// SVG のフラグの向きを、式ではなく画素で確かめる（Y の反転で sweep の向きが変わる点）。
@@ -686,7 +843,7 @@ mod tests {
         let (x, y) = at(315.0, 3.0);
         assert!(
             !inked(&pm, x, y, DARK_BG),
-            "315° に描かれている（large-arc の向きが逆）"
+            "315° に描かれている（回る側が逆）"
         );
 
         // 開始角が終了角より大きい（0 をまたぐ）弧: 300°→60° は 120° の弧で 0° を通る。
@@ -807,6 +964,317 @@ mod tests {
             assert!((-5.0..=105.0).contains(&v), "{v} が画像の外: {d}");
         }
         assert!(!d.contains('Z'), "切った多角形を閉じてはいけない: {d}");
+    }
+
+    /// `(x, y, ふくらみ)` の列から作ったポリライン。
+    fn polyline(vertices: &[(f64, f64, f64)], closed: bool) -> Polyline {
+        Polyline::with_bulges(
+            vertices
+                .iter()
+                .map(|(x, y, bulge)| PolyVertex::new(Point2::new(*x, *y), *bulge))
+                .collect(),
+            closed,
+        )
+    }
+
+    /// 1 本のポリラインを描いた `<path>` の `d`。何も書かなければ空。
+    fn path_of(p: &Polyline, fit: &Fit) -> String {
+        path_of_geometry(Geometry::Polyline(p.clone()), fit)
+    }
+
+    fn path_of_geometry(geom: Geometry, fit: &Fit) -> String {
+        let doc = doc_with(vec![on_zero(geom)]);
+        let (svg, stats) = svg_of(&doc, fit, Background::Dark);
+        let els = elements(&svg);
+        assert_eq!(els.len(), stats.drawn, "1 本は 1 つの path: {svg}");
+        els.first()
+            .map_or_else(String::new, |e| attr(e, "d").to_owned())
+    }
+
+    /// `<path>` の `d` を読んだ線分と円弧（画像 px。Y は下向き）。
+    ///
+    /// `A` は SVG の仕様にある「端点から中心を求める式」で読む。書き手の（ふくらみの）式を使わないので、
+    /// 半径や向きの印を書き間違えれば食い違いとして現れる。
+    fn read_path(d: &str) -> Vec<Geometry> {
+        let mut out = Vec::new();
+        let (mut start, mut at) = (Point2::ORIGIN, Point2::ORIGIN);
+        let heads: Vec<usize> = d
+            .char_indices()
+            .filter(|(_, c)| c.is_ascii_uppercase())
+            .map(|(i, _)| i)
+            .collect();
+        for (k, &i) in heads.iter().enumerate() {
+            let end = heads.get(k + 1).copied().unwrap_or(d.len());
+            let args: Vec<f64> = d[i + 1..end]
+                .split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect();
+            let (shape, to) = match (&d[i..=i], args.as_slice()) {
+                ("M", [x, y]) => {
+                    start = Point2::new(*x, *y);
+                    at = start;
+                    continue;
+                }
+                ("L", [x, y]) => {
+                    let to = Point2::new(*x, *y);
+                    (Geometry::Line(Line::new(at, to)), to)
+                }
+                ("Z", []) => (Geometry::Line(Line::new(at, start)), start),
+                ("A", [rx, ry, turned, large, sweep, x, y]) => {
+                    assert!(rx == ry && *turned == 0.0, "{d}");
+                    let to = Point2::new(*x, *y);
+                    let half = (at - to) * 0.5;
+                    let r = rx.max(half.len());
+                    let k = ((r * r - half.len_sq()).max(0.0) / half.len_sq()).sqrt();
+                    let k = if large == sweep { -k } else { k };
+                    let center = at.lerp(to, 0.5) + cad_core::geom::Vec2::new(half.y, -half.x) * k;
+                    let (a0, a1) = ((at - center).angle(), (to - center).angle());
+                    // sweep-flag 1 が角度の増える向き。
+                    let arc = if *sweep == 1.0 {
+                        Arc::new(center, r, a0, a1)
+                    } else {
+                        Arc::new(center, r, a1, a0)
+                    };
+                    (Geometry::Arc(arc), to)
+                }
+                other => panic!("読めない命令 {other:?}: {d}"),
+            };
+            out.push(shape);
+            at = to;
+        }
+        out
+    }
+
+    #[test]
+    fn polyline_arcs_use_the_a_command() {
+        // 直線・90° の角丸（中心 (7, 3)・半径 2）・直線が 1 本につながる。
+        let corner = (PI / 8.0).tan();
+        let rounded = polyline(
+            &[
+                (1.0, 1.0, 0.0),
+                (7.0, 1.0, corner),
+                (9.0, 3.0, 0.0),
+                (9.0, 9.0, 0.0),
+            ],
+            false,
+        );
+        assert_eq!(
+            path_of(&rounded, &fit10()),
+            "M10 90L70 90A20 20 0 0 0 90 70L90 10"
+        );
+        // 半円は 90° ずつに分けて書く。正は反時計回り（下を回る）、負は時計回り（上を回る）。
+        let half = |bulge| polyline(&[(2.0, 5.0, bulge), (8.0, 5.0, 0.0)], false);
+        assert_eq!(
+            path_of(&half(1.0), &fit10()),
+            "M20 50A30 30 0 0 0 50 80A30 30 0 0 0 80 50"
+        );
+        assert_eq!(
+            path_of(&half(-1.0), &fit10()),
+            "M20 50A30 30 0 0 1 50 20A30 30 0 0 1 80 50"
+        );
+        // 頂点 2 つの円は閉じる印まで付く。
+        let circle = polyline(&[(2.0, 5.0, 1.0), (8.0, 5.0, 1.0)], true);
+        assert_eq!(
+            path_of(&circle, &fit10()),
+            "M20 50A30 30 0 0 0 50 80A30 30 0 0 0 80 50A30 30 0 0 0 50 20A30 30 0 0 0 20 50Z"
+        );
+    }
+
+    /// いろいろなふくらみ（直線・ほぼ直線・劣弧・半円・優弧、正負）の形が、範囲の端で切れるときも、
+    /// 大きく拡大したときも、その場所に過不足なく書かれる。
+    #[test]
+    fn polyline_arcs_are_written_where_they_are() {
+        let bulges = [
+            0.0,
+            0.4,
+            -1.0,
+            2.5,
+            -0.1,
+            1.0,
+            -0.7,
+            -6.0,
+            0.001,
+            0.000_000_1,
+        ];
+        // 目に見えない違い（書く桁の丸め 0.001 px と、平らな弧の折れ線の 0.1 px）だけを許す。
+        let tolerance_px = 0.12;
+        let (mut native, mut folded) = (0, 0);
+        for k in 0..60_u32 {
+            let vertices: Vec<PolyVertex> = (0..2 + k % 4)
+                .map(|i| {
+                    let (a, b) = (f64::from(7 * k + 5 * i), f64::from(3 * k + 11 * i));
+                    let point = Point2::new(5.0 + 4.0 * a.sin(), 5.0 + 4.0 * b.cos());
+                    PolyVertex::new(point, bulges[((k + 3 * i) % 10) as usize])
+                })
+                .collect();
+            let p = Polyline::with_bulges(vertices, k % 2 == 0);
+            let segments: Vec<Segment> = p.segments().collect();
+            let on_curve = segments[k as usize % segments.len()].point_at(0.3);
+            for half_view in [80.0, 5.0, 0.3, 0.001, 0.000_01] {
+                let (cx, cy) = if half_view < 1.0 {
+                    (on_curve.x, on_curve.y)
+                } else {
+                    (5.0, 5.0)
+                };
+                let view = region(
+                    cx - half_view,
+                    cy - half_view,
+                    cx + half_view,
+                    cy + half_view,
+                );
+                let fit = Fit::new(view, 400, 400).unwrap();
+                let d = path_of(&p, &fit);
+                let written = read_path(&d);
+                let what = format!("k={k} half_view={half_view}: {p:?}\n{d}");
+
+                // 書いたものは、どこを取っても元の形の上にある。
+                for g in &written {
+                    let at = |t: f64| match g {
+                        Geometry::Line(l) => l.point_at(t),
+                        Geometry::Arc(a) => a.point_at(t),
+                        other => panic!("{other:?}"),
+                    };
+                    native += usize::from(matches!(g, Geometry::Arc(_)));
+                    folded += usize::from(half_view < 0.01 && matches!(g, Geometry::Line(_)));
+                    for step in 0..=8 {
+                        let px = at(f64::from(step) / 8.0);
+                        let q = fit.to_model(Px { x: px.x, y: px.y });
+                        let off = fit.len_to_px(p.dist_to(q));
+                        assert!(off < tolerance_px, "{off} px 外れた所に書いた（{what}）");
+                    }
+                }
+                // 見えている所は、すべて書いてある。
+                for s in &segments {
+                    let local = s.length().max(half_view);
+                    let near = (-20..=20).map(|i| 0.3 + f64::from(i) * 0.1 * half_view / local);
+                    let along = (0..=40).map(|i| f64::from(i) / 40.0);
+                    for t in along.chain(near.filter(|t| (0.0..=1.0).contains(t))) {
+                        let q = s.point_at(t);
+                        if !view.contains(q) {
+                            continue;
+                        }
+                        let px = fit.to_px(q);
+                        let px = Point2::new(px.x, px.y);
+                        let off = written
+                            .iter()
+                            .map(|g| g.dist_to(&DefinitionTable::default(), px))
+                            .fold(f64::INFINITY, f64::min);
+                        assert!(off < tolerance_px, "{off} px 抜けている（t={t}、{what}）");
+                    }
+                }
+            }
+        }
+        assert!(
+            native > 300 && folded > 100,
+            "`A` {native} 個、拡大したときの折れ線 {folded} 本"
+        );
+    }
+
+    /// 向きと優弧を、式ではなく画素でも確かめる（円弧の [`arc_is_drawn_on_the_correct_side`] と同じ）。
+    #[test]
+    fn polyline_arcs_are_drawn_on_the_correct_side() {
+        let at = |deg: f64| {
+            let (s, c) = deg.to_radians().sin_cos();
+            (to_px_index(50.0 + 30.0 * c), to_px_index(50.0 - 30.0 * s))
+        };
+        // 中心 (5, 5)・半径 3 の、0° から 270° までの優弧。逆にたどれば負。
+        let bulge = (270.0_f64.to_radians() / 4.0).tan();
+        for p in [
+            polyline(&[(8.0, 5.0, bulge), (5.0, 2.0, 0.0)], false),
+            polyline(&[(5.0, 2.0, -bulge), (8.0, 5.0, 0.0)], false),
+        ] {
+            let doc = doc_with(vec![on_zero(Geometry::Polyline(p))]);
+            let (svg, _) = svg_of(&doc, &fit10(), Background::Dark);
+            let pm = raster::svg_to_pixmap(&svg);
+            for deg in [20.0, 45.0, 135.0, 180.0, 225.0, 250.0] {
+                let (x, y) = at(deg);
+                assert!(inked(&pm, x, y, DARK_BG), "{deg}° が描かれていない\n{svg}");
+            }
+            let (x, y) = at(315.0);
+            assert!(
+                !inked(&pm, x, y, DARK_BG),
+                "欠けた 315° に描いている\n{svg}"
+            );
+            // 弦の上にも線は無い。
+            assert!(!inked(&pm, 65, 65, DARK_BG), "弦を描いている\n{svg}");
+        }
+    }
+
+    /// 半径が桁違いに大きい弧は、見えている所だけを折れ線で書く。
+    #[test]
+    fn flat_arcs_are_cut_to_the_view() {
+        // 縦 2000 の弦に高さ 1 の弧（半径 5e5 単位 = 5e6 px）。範囲の中では x = 6 のほぼ垂直な線に見える。
+        let p = polyline(&[(5.0, -995.0, 0.001), (5.0, 1005.0, 0.0)], false);
+        let d = path_of(&p, &fit10());
+        assert!(!d.contains('A') && d.len() < 200, "{d}");
+        let written = read_path(&d);
+        let (mut top, mut bottom) = (f64::INFINITY, f64::NEG_INFINITY);
+        for g in &written {
+            let Geometry::Line(l) = g else {
+                panic!("{g:?}")
+            };
+            for q in [l.a, l.b] {
+                assert!((q.x - 60.0).abs() < 0.1, "x = 60 から外れた: {d}");
+                assert!((-5.0..=105.0).contains(&q.y), "画像の外まで書いた: {d}");
+                (top, bottom) = (top.min(q.y), bottom.max(q.y));
+            }
+        }
+        assert!(top <= 0.0 && bottom >= 100.0, "端まで届いていない: {d}");
+    }
+
+    /// 平らな弧の途中だけが画像の下へはみ出す形。ほかが全部見えていても、閉じる印は付けない
+    /// （付けると、はみ出した所をまっすぐ結ぶ線が画像の中に出る）。
+    #[test]
+    fn a_polyline_cut_inside_a_flat_arc_is_not_closed() {
+        // 1 単位 400 px。長さ 3600 px の弦は下端から 5 px 上にあり、弧はそこから 15 px 下がる。
+        let fit = Fit::new(region(0.0, 0.0, 10.0, 10.0), 4000, 4000).unwrap();
+        let p = polyline(
+            &[(0.5, 0.0125, 0.0082), (9.5, 0.0125, 0.0), (5.0, 9.0, 0.0)],
+            true,
+        );
+        let d = path_of(&p, &fit);
+        assert!(!d.contains('A') && !d.contains('Z'), "{d}");
+        assert_eq!(d.matches('M').count(), 2, "弧の途中で 1 回だけ切れる: {d}");
+        for g in read_path(&d) {
+            let Geometry::Line(l) = g else {
+                panic!("{g:?}")
+            };
+            for t in [0.0, 0.5, 1.0] {
+                let q = l.point_at(t);
+                let off = fit.len_to_px(p.dist_to(fit.to_model(Px { x: q.x, y: q.y })));
+                assert!(off < 0.12, "{off} px 外れた所に書いた: {d}");
+            }
+        }
+    }
+
+    /// 弧の囲む範囲だけが見えていて、弧そのものは見えないときは、書かず、「描いた」にも数えない。
+    #[test]
+    fn polyline_arcs_around_the_view_are_not_counted() {
+        let quarter = (PI / 8.0).tan();
+        for (what, p) in [
+            (
+                "範囲を囲む円",
+                polyline(&[(-100.0, 5.0, 1.0), (110.0, 5.0, 1.0)], true),
+            ),
+            // (5, 5) を中心に半径 8 の四分円。範囲の角（7.07）の外を回り、境界ボックスだけが範囲に掛かる。
+            (
+                "角の外を回る弧",
+                polyline(&[(13.0, 5.0, quarter), (5.0, 13.0, 0.0)], false),
+            ),
+            (
+                "角の外を回る巨大な弧",
+                polyline(
+                    &[(3.0e4, 5.0, quarter), (5.0, 3.0e4, 0.0), (5.0, 4.0e4, 0.0)],
+                    false,
+                ),
+            ),
+        ] {
+            let doc = doc_with(vec![on_zero(Geometry::Polyline(p.clone()))]);
+            assert!(p.bbox().intersects(&fit10().view()), "{what}");
+            let (svg, stats) = svg_of(&doc, &fit10(), Background::Dark);
+            assert_eq!((stats.drawn, stats.outside_view), (0, 1), "{what}: {svg}");
+            assert!(elements(&svg).is_empty(), "{what}: {svg}");
+        }
     }
 
     #[test]
@@ -1110,6 +1578,17 @@ mod tests {
         assert!(e.contains("上限") && e.contains("region"), "{e}");
         // 上限を超えた時点で止まる: 数百万頂点ぶん（数十 MB）を書いていない。
         assert!(out.len() < limit + 200, "{} バイトまで書いた", out.len());
+
+        // 円弧の区間でも同じ（優弧は 3 つの `A` に分かれるので、区間 1 つぶんは少し長い）。
+        let vertices = (0..100_000_u32)
+            .map(|i| PolyVertex::new(Point2::new(f64::from(i % 10), f64::from(i % 7) + 1.0), 3.0))
+            .collect();
+        let doc = doc_with(vec![on_zero(Geometry::Polyline(Polyline::with_bulges(
+            vertices, false,
+        )))]);
+        let mut out = String::new();
+        write_svg(&mut out, &doc, TAG, &fit10(), Background::Dark, limit).unwrap_err();
+        assert!(out.len() < limit + 300, "{} バイトまで書いた", out.len());
     }
 
     /// 展開すると大量になるインスタンスも、上限で止まる。

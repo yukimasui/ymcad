@@ -13,6 +13,7 @@ LibreCAD / QCAD で開けるかの最終確認の代わりにはならないが�
     python3 tools/validate_dxf_r12.py path/to/drawing.dxf
 """
 
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -24,6 +25,13 @@ NOT_IN_R12 = {
 }
 KNOWN_SECTIONS = {"HEADER", "TABLES", "ENTITIES", "BLOCKS", "CLASSES", "OBJECTS"}
 STRUCTURAL = {"SECTION", "ENDSEC", "TABLE", "ENDTAB", "EOF"}
+
+
+def is_finite_number(text: str) -> bool:
+    try:
+        return math.isfinite(float(text))
+    except ValueError:
+        return False
 
 
 def validate(path: Path) -> tuple[list[str], list[str], dict]:
@@ -95,7 +103,26 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
             i = j
         i += 1
 
-    # 7. レイヤ表と参照の整合
+    # 7. 頂点の座標とふくらみ（42 = 次の頂点までの円弧の、中心角 / 4 の正接）
+    arcs = 0
+    attrs: dict[str, str] | None = None
+    for code, val in [*pairs, ("0", "")]:
+        if code == "0":
+            if attrs is not None:
+                for want in ("10", "20"):
+                    if want not in attrs:
+                        errors.append(f"VERTEX に {want} が無い: {attrs}")
+                for key in ("10", "20", "42"):
+                    if key in attrs and not is_finite_number(attrs[key]):
+                        errors.append(f"VERTEX の {key} が有限の数値でない: {attrs[key]!r}")
+                bulge = attrs.get("42", "0")
+                if is_finite_number(bulge) and float(bulge) != 0.0:
+                    arcs += 1
+            attrs = {} if val == "VERTEX" else None
+        elif attrs is not None:
+            attrs[code] = val
+
+    # 8. レイヤ表と参照の整合
     declared: set[str] = set()
     referenced: set[str] = set()
     in_layer_table = False
@@ -113,7 +140,7 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
     if missing:
         errors.append(f"レイヤ表に無いレイヤを参照している: {sorted(missing)}")
 
-    # 8. R12 で安全なレイヤ名か
+    # 9. R12 で安全なレイヤ名か
     for name in sorted(declared):
         if name != name.upper() or " " in name:
             warnings.append(f"レイヤ名 {name!r} が R12 で安全な形でない（大文字・空白なし）")
@@ -122,6 +149,7 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
         "lines": len(lines),
         "sections": sections,
         "entities": dict(Counter(e for e in entities if e not in STRUCTURAL)),
+        "arcs": arcs,
         "declared_layers": sorted(declared),
         "referenced_layers": sorted(referenced),
     }
@@ -142,6 +170,7 @@ def main() -> int:
     print(f"検証対象: {path} ({summary['lines']} 行)")
     print(f"セクション: {summary['sections']}")
     print(f"エンティティ: {summary['entities']}")
+    print(f"ポリラインの円弧の区間: {summary['arcs']} 個")
     print(f"宣言レイヤ: {summary['declared_layers']}")
     print(f"参照レイヤ: {summary['referenced_layers']}")
     print()

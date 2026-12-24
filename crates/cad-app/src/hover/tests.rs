@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use cad_core::command::{AddEntities, AddLayer, CreateGroup, DefineComponent, SetLayerProperties};
 use cad_core::component::{Instance, Placement};
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::AciColor;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
@@ -83,12 +83,18 @@ fn random_drawing(rng: &mut Lcg, n: usize, with_xline: bool) -> Random {
             )),
             1 => Geometry::Circle(Circle::new(c, r)),
             2 => Geometry::Arc(Arc::new(c, r, a0, a0 + rng.next_f64(0.2, 5.0))),
-            3 => Geometry::Polyline(Polyline::new(
-                (0..4)
-                    .map(|_| c + Vec2::new(rng.next_f64(-15.0, 15.0), rng.next_f64(-15.0, 15.0)))
-                    .collect(),
-                rng.below(2) == 0,
-            )),
+            3 => {
+                // 半分は円弧の区間つき（弧は頂点の範囲より外へふくらむ）。
+                let arcs = rng.next_f64(0.0, 1.0) < 0.5;
+                let vertices = (0..4)
+                    .map(|_| {
+                        let d = Vec2::new(rng.next_f64(-15.0, 15.0), rng.next_f64(-15.0, 15.0));
+                        let bulge = if arcs { rng.next_f64(-2.0, 2.0) } else { 0.0 };
+                        PolyVertex::new(c + d, bulge)
+                    })
+                    .collect();
+                Geometry::Polyline(Polyline::with_bulges(vertices, rng.below(2) == 0))
+            }
             4 => Geometry::Instance(Instance::new(
                 def,
                 Placement::new(c, a0, rng.next_f64(0.5, 3.0), rng.below(2) == 0)

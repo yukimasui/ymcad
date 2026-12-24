@@ -213,7 +213,7 @@ impl Log {
         if self.expanded > 0 {
             w.push(format!(
                 "縦横の倍率が違うブロック参照 {} 件は、コンポーネントでは表せないため普通の図形に展開しました\
-                 （円・円弧は楕円になるのでポリラインで近似しています）",
+                 （円・円弧と、ポリラインの円弧の区間は、楕円になるので折れ線で近似しています）",
                 self.expanded
             ));
         }
@@ -227,6 +227,18 @@ impl Log {
             w.push(format!(
                 "押し出し方向が Z 軸から傾いた図形 {} 件は、2D に落とせないため読み込みませんでした",
                 self.tally.oblique
+            ));
+        }
+        if self.tally.wide > 0 {
+            w.push(format!(
+                "ポリラインの太さは表示しません（{} 本）",
+                self.tally.wide
+            ));
+        }
+        if self.tally.broken_bulges > 0 {
+            w.push(format!(
+                "ふくらみの値が壊れている頂点 {} 個は、直線でつなぎました",
+                self.tally.broken_bulges
             ));
         }
         if self.cycles.count > 0 {

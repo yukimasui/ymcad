@@ -16,6 +16,7 @@
 //! 要約は図面の版番号と選択の版番号（[`Selection::revision`]）をキーに作り直す。
 
 use cad_core::component::DefinitionTable;
+use cad_core::geom::Segment;
 use cad_core::layer::Layer;
 use cad_core::{Document, Geometry, LayerId};
 
@@ -193,17 +194,30 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             Item::new("掃引角", fmt_deg(a.sweep().to_degrees())),
             Item::new("弧長", fmt_num(a.length())),
         ],
-        Geometry::Polyline(p) => vec![
+        Geometry::Polyline(p) => {
             // 頂点数は表示だけ（ADR-0040。束縛が頂点を添字で指すため、数は変えない）。
-            Item::new("頂点数", p.vertex_count().to_string()),
-            // 閉じられるのは頂点 3 以上のときだけ（PLINE の「閉じる」と同じ約束）。
-            if p.vertex_count() >= 3 {
+            let mut v = vec![Item::new("頂点数", p.vertex_count().to_string())];
+            // 直線だけのポリラインには出さない（ほとんどの図形で 0 の行が増えるだけになる）。
+            let arcs = p
+                .segments()
+                .filter(|s| matches!(s, Segment::Arc(_)))
+                .count();
+            if arcs > 0 {
+                v.push(Item::new("円弧の区間", arcs.to_string()));
+            }
+            // 閉じた形になるときだけ変えられる（PLINE の「閉じる」と同じ約束）。
+            v.push(if p.can_close() {
                 Item::toggle("閉じ", Toggle::Closed, p.closed)
             } else {
                 Item::new("閉じ", yes_no(p.closed))
-            },
-            Item::new("長さ", fmt_num(p.length())),
-        ],
+            });
+            v.push(Item::new("長さ", fmt_num(p.length())));
+            // 開いた線は面を囲んでいない。向き（時計回りか）は形に関係しないので符号は落とす。
+            if p.closed {
+                v.push(Item::new("面積", fmt_num(p.area().abs())));
+            }
+            v
+        }
         Geometry::Xline(_) => vec![
             num("通過点 X", F::XlineX),
             num("通過点 Y", F::XlineY),
@@ -369,7 +383,7 @@ mod tests {
         AddEntities, AddLayer, DefineComponent, InsertInstance, MoveEntitiesToLayer,
     };
     use cad_core::component::Placement;
-    use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Xline};
+    use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Xline};
     use cad_core::{AciColor, Entity};
 
     fn add(doc: &mut Document, geom: Geometry, layer: LayerId) -> cad_core::EntityId {
@@ -503,15 +517,59 @@ mod tests {
             values(&got),
             vec![("頂点数", "3"), ("閉じ", "いいえ"), ("長さ", "7.0000")]
         );
-        let closed = Polyline {
-            closed: true,
-            ..open
-        };
-        let got = items(&Geometry::Polyline(closed), &defs);
+        let got = items(&Geometry::Polyline(open.with_closed(true)), &defs);
         assert_eq!(
             values(&got),
-            vec![("頂点数", "3"), ("閉じ", "はい"), ("長さ", "12.0000")]
+            vec![
+                ("頂点数", "3"),
+                ("閉じ", "はい"),
+                ("長さ", "12.0000"),
+                ("面積", "6.0000")
+            ]
         );
+    }
+
+    /// 円弧の区間があれば数を出し、長さと面積は弧まで含める。面積は回る向きによらず正。
+    #[test]
+    fn polyline_with_arcs_shows_their_count_and_the_enclosed_area() {
+        let defs = DefinitionTable::new();
+        // 半径 5 の円を、時計回りの半円 2 つで描いたもの。
+        let circle = Polyline::with_bulges(
+            vec![
+                PolyVertex::new(Point2::ORIGIN, -1.0),
+                PolyVertex::new(Point2::new(10.0, 0.0), -1.0),
+            ],
+            true,
+        );
+        let got = items(&Geometry::Polyline(circle.clone()), &defs);
+        assert_eq!(
+            values(&got),
+            vec![
+                ("頂点数", "2"),
+                ("円弧の区間", "2"),
+                ("閉じ", "はい"),
+                ("長さ", "31.4159"),
+                ("面積", "78.5398")
+            ]
+        );
+        assert!(got[2].editor.is_some(), "2 頂点でも開閉を変えられる");
+        // 開いた線には面積を出さない。円弧の区間は 1 つ減る。
+        let got = items(&Geometry::Polyline(circle.with_closed(false)), &defs);
+        assert_eq!(
+            values(&got),
+            vec![
+                ("頂点数", "2"),
+                ("円弧の区間", "1"),
+                ("閉じ", "いいえ"),
+                ("長さ", "15.7080")
+            ]
+        );
+        assert!(got[2].editor.is_some(), "開いた線を閉じ直せる");
+        // 直線だけの 2 頂点は閉じられないので、切り替えも出さない。
+        let two = Polyline::new(vec![Point2::ORIGIN, Point2::new(10.0, 0.0)], false);
+        let got = items(&Geometry::Polyline(two), &defs);
+        assert_eq!(got[1].label, "閉じ");
+        assert!(got[1].editor.is_none());
     }
 
     #[test]

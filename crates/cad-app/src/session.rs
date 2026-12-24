@@ -249,7 +249,7 @@ impl Session {
             return SELECT_PROMPT.to_owned();
         }
         match &self.tool {
-            Some(t) => t.prompt(),
+            Some(t) => t.prompt_with(&self.settings),
             None => IDLE_PROMPT.to_owned(),
         }
     }
@@ -1464,6 +1464,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
         format!("全選択: {selected} 個のオブジェクトを選択{note}")
     }
 }
+
+#[cfg(test)]
+mod draw_arc_tests;
 
 #[cfg(test)]
 mod edit_history_tests;

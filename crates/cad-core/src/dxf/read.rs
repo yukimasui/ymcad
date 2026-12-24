@@ -7,7 +7,8 @@
 //!   大量に含まれるため。読まなかった種類と件数は警告で返す（[`ReadReport`]）。
 //! - `LINE` / `CIRCLE` / `ARC` / `POLYLINE`+`VERTEX`+`SEQEND` / `LWPOLYLINE` / `INSERT` は理解する。
 //!   ポリラインは 2 形式ともポリラインとして読み込む（自分では `POLYLINE` 形式でしか
-//!   書き出さないが、他アプリが吐いた `LWPOLYLINE` も受け付ける）。
+//!   書き出さないが、他アプリが吐いた `LWPOLYLINE` も受け付ける）。頂点のふくらみ（42）は
+//!   円弧の区間になる。太さは表示しないので、あれば警告する。
 //! - `BLOCKS` セクションのブロックはコンポーネント定義に、`INSERT` はインスタンスにする
 //!   （Issue #109、ADR-0050）。組み立ては [`build`] を参照。
 //! - 押し出し方向（210/220/230）が `(0, 0, -1)` の図形は OCS の X が反転しているので、
@@ -34,7 +35,7 @@ use crate::document::Document;
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::is_zero_len;
-use crate::geom::{Arc, Circle, Line, Point2, Polyline};
+use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline};
 use crate::layer::{AciColor, ColorSpec, LineType};
 
 /// 読み込みの結果。
@@ -514,6 +515,10 @@ struct Tally {
     byblock: usize,
     /// 押し出し方向が傾いていて読まなかった件数。
     oblique: usize,
+    /// 太さを持つポリラインの本数（線として読み、太さは落とす）。
+    wide: usize,
+    /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
+    broken_bulges: usize,
 }
 
 impl Tally {
@@ -527,6 +532,8 @@ impl Tally {
         }
         self.byblock += other.byblock;
         self.oblique += other.oblique;
+        self.wide += other.wide;
+        self.broken_bulges += other.broken_bulges;
     }
 }
 
@@ -649,20 +656,46 @@ fn parse_arc(reader: &mut Reader<'_>, tally: &mut Tally) -> Result<Option<RawEnt
 /// それ以外（2D ポリライン）の頂点は OCS。
 const POLYLINE_WCS_FLAGS: i32 = 8 | 16 | 64;
 
+/// `VERTEX` のフラグ（70）のうち、スプラインあてはめの**制御点**を表すビット。
+const VERTEX_CONTROL_POINT: i32 = 16;
+
+/// 頂点のふくらみ（42）を読む。
+///
+/// `NaN` や無限大は数値として読めてしまうが、形が決まらない。直線（0）として読み、
+/// 件数を数えて警告する。そのまま持つと、`.ymc` に保存したファイルが開けなくなる。
+fn parse_bulge(p: Pair<'_>, tally: &mut Tally) -> Result<f64> {
+    let bulge = parse_f64_pair(p)?;
+    if bulge.is_finite() {
+        return Ok(bulge);
+    }
+    tally.broken_bulges += 1;
+    Ok(0.0)
+}
+
 /// `POLYLINE` + `VERTEX`* + `SEQEND`（R12 の伝統的な形式）を読む。
+///
+/// スプラインをあてはめたポリラインは、曲線の上の頂点の前に制御点の頂点も並んでいる。
+/// 制御点は図に現れない（AutoCAD も既定では表示しない）ので外す。残りが無いときだけ
+/// 制御点を結ぶ。曲線（円弧）をあてはめたポリラインの頂点は、足された頂点も元の頂点も
+/// 曲線の上にあり、あいだの形はふくらみが表すので、そのまま全部使う。
 fn parse_polyline(reader: &mut Reader<'_>, tally: &mut Tally) -> Result<Option<RawEntity>> {
     let mut common = CommonAttrs::new();
     let mut flags = 0;
+    let mut wide = false;
     for p in reader.read_attrs()? {
         if common.take(p, tally)? {
             continue;
         }
-        if p.code == 70 {
-            flags = parse_i32_pair(p)?;
+        match p.code {
+            70 => flags = parse_i32_pair(p)?,
+            // 頂点に太さが無いときの既定の太さ（始点側・終点側）。
+            40 | 41 => wide |= parse_f64_pair(p)? > 0.0,
+            _ => {}
         }
     }
 
     let mut vertices = Vec::new();
+    let mut control_points = Vec::new();
     loop {
         let p = reader.require_pair()?;
         if p.code != 0 {
@@ -671,15 +704,23 @@ fn parse_polyline(reader: &mut Reader<'_>, tally: &mut Tally) -> Result<Option<R
         }
         match p.value {
             "VERTEX" => {
-                let (mut vx, mut vy) = (0.0, 0.0);
+                let (mut vx, mut vy, mut bulge, mut vertex_flags) = (0.0, 0.0, 0.0, 0);
                 for vp in reader.read_attrs()? {
                     match vp.code {
                         10 => vx = parse_f64_pair(vp)?,
                         20 => vy = parse_f64_pair(vp)?,
+                        40 | 41 => wide |= parse_f64_pair(vp)? > 0.0,
+                        42 => bulge = parse_bulge(vp, tally)?,
+                        70 => vertex_flags = parse_i32_pair(vp)?,
                         _ => {}
                     }
                 }
-                vertices.push(Point2::new(vx, vy));
+                let vertex = PolyVertex::new(Point2::new(vx, vy), bulge);
+                if vertex_flags & VERTEX_CONTROL_POINT != 0 {
+                    control_points.push(vertex);
+                } else {
+                    vertices.push(vertex);
+                }
             }
             "SEQEND" => {
                 let _ = reader.read_attrs()?;
@@ -692,23 +733,34 @@ fn parse_polyline(reader: &mut Reader<'_>, tally: &mut Tally) -> Result<Option<R
         }
     }
 
-    let geom = Geometry::Polyline(Polyline::new(vertices, flags & 1 != 0));
+    if vertices.is_empty() {
+        vertices = control_points;
+    }
     let ocs = if flags & POLYLINE_WCS_FLAGS != 0 {
+        // 3D のポリラインとメッシュに円弧の区間は無い（ふくらみは平面の上でしか決まらない）。
+        for v in &mut vertices {
+            v.bulge = 0.0;
+        }
         Ocs::Identity
     } else {
         common.ocs()
     };
-    Ok(ocs_to_world(geom, ocs, tally).map(|g| common.into_geom(g)))
+    let geom = Geometry::Polyline(Polyline::with_bulges(vertices, flags & 1 != 0));
+    let geom = ocs_to_world(geom, ocs, tally);
+    tally.wide += usize::from(wide && geom.is_some());
+    Ok(geom.map(|g| common.into_geom(g)))
 }
 
 /// `LWPOLYLINE`（R12 には無いが、新しいアプリが吐いたファイル用に読めるようにする）を読む。
 ///
 /// 頂点は `VERTEX` サブエンティティではなく、10/20 の組が並ぶだけの単純な属性列として
 /// 埋め込まれている。DXF の慣習どおり 10 の直後に対応する 20 が来る前提で読む。
+/// 頂点ごとの値（太さ 40/41・ふくらみ 42）は、その頂点の 20 の後ろに続く。
 fn parse_lwpolyline(reader: &mut Reader<'_>, tally: &mut Tally) -> Result<Option<RawEntity>> {
     let mut common = CommonAttrs::new();
     let mut closed = false;
-    let mut vertices = Vec::new();
+    let mut wide = false;
+    let mut vertices: Vec<PolyVertex> = Vec::new();
     let mut pending_x: Option<f64> = None;
 
     for p in reader.read_attrs()? {
@@ -721,15 +773,24 @@ fn parse_lwpolyline(reader: &mut Reader<'_>, tally: &mut Tally) -> Result<Option
             20 => {
                 let y = parse_f64_pair(p)?;
                 let x = pending_x.take().unwrap_or(0.0);
-                vertices.push(Point2::new(x, y));
+                vertices.push(PolyVertex::from(Point2::new(x, y)));
             }
+            42 => {
+                let bulge = parse_bulge(p, tally)?;
+                if let Some(last) = vertices.last_mut() {
+                    *last = PolyVertex::new(last.point, bulge);
+                }
+            }
+            // 頂点ごとの太さ（始点側・終点側）と、全体で一定の太さ。
+            40 | 41 | 43 => wide |= parse_f64_pair(p)? > 0.0,
             _ => {}
         }
     }
 
-    let geom = Geometry::Polyline(Polyline::new(vertices, closed));
-    let ocs = common.ocs();
-    Ok(ocs_to_world(geom, ocs, tally).map(|g| common.into_geom(g)))
+    let geom = Geometry::Polyline(Polyline::with_bulges(vertices, closed));
+    let geom = ocs_to_world(geom, common.ocs(), tally);
+    tally.wide += usize::from(wide && geom.is_some());
+    Ok(geom.map(|g| common.into_geom(g)))
 }
 
 /// `INSERT`（と MINSERT）を読む。

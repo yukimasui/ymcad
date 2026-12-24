@@ -16,7 +16,7 @@
 use crate::component::{place, Placement};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_2pi};
-use crate::geom::{Point2, Polyline, Vec2, Xline};
+use crate::geom::{ArcSegment, Point2, Polyline, Vec2, Xline};
 
 /// 円・円弧を楕円へ写すときのポリライン近似の細かさ（半径に対するサジッタの比）。
 ///
@@ -236,8 +236,8 @@ impl InsertXform {
 ///
 /// - 相似なら [`crate::component::place`] を通す。円は円、円弧は円弧のまま
 ///   （反転での開始角・終了角の入れ替えも `place` の中の `Geometry::mirrored` に任せる。ADR-0020）
-/// - 相似でなければ線分・ポリラインは頂点を写し、円・円弧は楕円になるので
-///   ポリラインで近似する（[`ELLIPSE_SAGITTA_RATIO`]）
+/// - 相似でなければ線分・ポリラインは頂点を写し、円・円弧とポリラインの円弧の区間は
+///   楕円になるので折れ線で近似する（[`ELLIPSE_SAGITTA_RATIO`]）
 /// - 潰れる変換なら `None`
 pub(super) fn transform_geometry(geom: &Geometry, m: Affine) -> Option<Geometry> {
     match m.shape() {
@@ -258,10 +258,14 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
             m.apply(l.a),
             m.apply(l.b),
         ))),
-        Geometry::Polyline(p) => Some(Geometry::Polyline(Polyline::new(
-            map(&p.vertices),
-            p.closed,
-        ))),
+        Geometry::Polyline(p) => {
+            // 平らな弧の半径は、弧そのものよりずっと大きい。半径だけを目安にすると弧の高さより
+            // 粗くなってふくらみが消えるので、差し渡しの半分（弧の長さの半分で代える）を上限にする。
+            // 円の半径も差し渡しの半分なので、どの弧も画面いっぱいに見たときの粗さがそろう。
+            let half_size = |a: &ArcSegment| a.radius().min(a.length() / 2.0);
+            let points = p.tessellate_by(|a| half_size(a) * ELLIPSE_SAGITTA_RATIO);
+            Some(Geometry::Polyline(Polyline::new(map(&points), p.closed)))
+        }
         Geometry::Circle(c) => {
             let pts = c.tessellate(c.radius * ELLIPSE_SAGITTA_RATIO);
             (pts.len() >= 3).then(|| Geometry::Polyline(Polyline::new(map(&pts), true)))
@@ -390,7 +394,7 @@ mod tests {
         };
         assert!(pl.closed);
         assert!(pl.vertices.len() >= 32, "{}", pl.vertices.len());
-        for v in &pl.vertices {
+        for v in pl.points() {
             let on = (v.x / 2.0).powi(2) + v.y.powi(2);
             assert!(eq_len(on, 1.0), "{v:?}");
         }
@@ -404,8 +408,8 @@ mod tests {
             panic!("ポリラインのはず")
         };
         assert!(!pl.closed);
-        assert!(pl.vertices[0].eq_tol(p(3.0, 0.0)));
-        assert!(pl.vertices.last().unwrap().eq_tol(p(0.0, 1.0)));
+        assert!(pl.vertices[0].point.eq_tol(p(3.0, 0.0)));
+        assert!(pl.vertices.last().unwrap().point.eq_tol(p(0.0, 1.0)));
     }
 
     #[test]

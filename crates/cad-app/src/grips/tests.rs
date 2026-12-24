@@ -5,7 +5,9 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use cad_core::command::{AddEntities, DefineComponent, ReplaceGeometries};
 use cad_core::component::{Instance, Placement};
 use cad_core::geom::tolerance::{eq_len, EPS_LEN};
-use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{
+    Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline,
+};
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use super::*;
@@ -17,6 +19,15 @@ fn p(x: f64, y: f64) -> Point2 {
 
 fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Geometry {
     Geometry::Line(Line::new(p(x0, y0), p(x1, y1)))
+}
+
+/// `(x, y, ふくらみ)` の列から作るポリライン。
+fn arcs(vertices: &[(f64, f64, f64)], closed: bool) -> Polyline {
+    let vertices = vertices
+        .iter()
+        .map(|&(x, y, bulge)| PolyVertex::new(p(x, y), bulge))
+        .collect();
+    Polyline::with_bulges(vertices, closed)
 }
 
 fn assert_pt(actual: Point2, expected: Point2, what: &str) {
@@ -139,6 +150,7 @@ fn labels_say_what_happens() {
     assert_eq!(Handle::CircleQuadrant(2).label(), "半径を変える");
     assert_eq!(Handle::Vertex(3).label(), "頂点を動かす");
     assert_eq!(Handle::Edge(0).label(), "辺を動かす");
+    assert_eq!(Handle::Bulge(0).label(), "ふくらみを変える");
 }
 
 /// 閉じたポリラインは最後の辺（最後の頂点 → 先頭の頂点）の中点も持つ。
@@ -158,6 +170,38 @@ fn a_closed_polyline_has_a_midpoint_on_its_closing_edge() {
             (Handle::Edge(3), p(0.0, 1.0)),
         ]
     );
+}
+
+/// 円弧の区間のグリップは、弦ではなく弧の上の中点。閉じる区間も同じ。
+#[test]
+fn an_arc_of_a_polyline_has_its_grip_on_the_arc() {
+    let mixed = arcs(
+        &[(0.0, 0.0, 1.0), (10.0, 0.0, 0.0), (10.0, 6.0, -1.0)],
+        true,
+    );
+    let got = grips_of(&Geometry::Polyline(mixed.clone()));
+    let handles: Vec<Handle> = got.iter().map(|(h, _)| *h).collect();
+    assert_eq!(
+        handles,
+        vec![
+            Handle::Vertex(0),
+            Handle::Vertex(1),
+            Handle::Vertex(2),
+            Handle::Edge(1),
+            Handle::Bulge(0),
+            Handle::Bulge(2),
+        ],
+        "並びは Handle の順"
+    );
+    assert_eq!(got[3].1, p(10.0, 3.0), "直線の区間は辺の中点");
+    // 左から右への正のふくらみは下へ、高さは弦長の半分。
+    assert_pt(got[4].1, p(5.0, -5.0), "円弧の区間は弧の中点");
+    // 閉じる区間 (10, 6) → (0, 0) は時計回りの半円。弦の中点 (5, 3) から左（進行方向の左 =
+    // (6, -10) の向き）へ弦長の半分。
+    assert_pt(got[5].1, p(5.0 + 3.0, 3.0 - 5.0), "閉じる区間の弧");
+    // 開くと閉じる区間のグリップごと無くなる。
+    let open = grips_of(&Geometry::Polyline(mixed.with_closed(false)));
+    assert!(open.iter().all(|(h, _)| *h != Handle::Bulge(2)));
 }
 
 // ---- 形の変え方 ------------------------------------------------------------
@@ -285,6 +329,92 @@ fn moving_an_edge_onto_the_rest_is_refused() {
     );
 }
 
+/// 頂点・辺を動かしても、円弧の区間のふくらみ（中心角）は変わらない。
+#[test]
+fn moving_vertices_and_edges_keeps_the_bulges() {
+    let pl = arcs(
+        &[(0.0, 0.0, 1.0), (10.0, 0.0, 0.0), (10.0, 6.0, -0.5)],
+        true,
+    );
+    let g = Geometry::Polyline(pl);
+    assert_eq!(
+        apply(&g, Handle::Vertex(0), p(-2.0, 1.0)),
+        Ok(Geometry::Polyline(arcs(
+            &[(-2.0, 1.0, 1.0), (10.0, 0.0, 0.0), (10.0, 6.0, -0.5)],
+            true
+        ))),
+        "両側が円弧の頂点"
+    );
+    assert_eq!(
+        apply(&g, Handle::Edge(1), p(14.0, 3.0)),
+        Ok(Geometry::Polyline(arcs(
+            &[(0.0, 0.0, 1.0), (14.0, 0.0, 0.0), (14.0, 6.0, -0.5)],
+            true
+        ))),
+        "両側が円弧の辺"
+    );
+}
+
+/// 円弧の区間の中点を引くと、両端の頂点はそのままで、行き先を通る弧になる。
+#[test]
+fn pulling_an_arc_bends_it_through_the_new_point() {
+    let pl = arcs(
+        &[(0.0, 0.0, 1.0), (10.0, 0.0, 0.0), (10.0, 6.0, -0.5)],
+        true,
+    );
+    let g = Geometry::Polyline(pl.clone());
+    // 上へ引くと、ふくらむ側が逆になる（左から右への区間で上 = 時計回り = 負）。
+    let to = p(5.0, 5.0);
+    assert_eq!(
+        apply(&g, Handle::Bulge(0), to),
+        Ok(Geometry::Polyline(arcs(
+            &[(0.0, 0.0, -1.0), (10.0, 0.0, 0.0), (10.0, 6.0, -0.5)],
+            true
+        )))
+    );
+    // 閉じる区間も同じ（最後の頂点 → 先頭の頂点）。優弧にもなる。
+    let to = p(-20.0, 30.0);
+    let Ok(Geometry::Polyline(moved)) = apply(&g, Handle::Bulge(2), to) else {
+        panic!("動かせる");
+    };
+    assert!(moved.points().eq(pl.points()), "頂点は動かない");
+    assert_eq!(moved.vertices[..2], pl.vertices[..2], "ほかの区間も同じ");
+    assert!(moved.vertices[2].bulge > 1.0, "{moved:?}");
+    assert!(is_zero(moved.dist_to(to)), "行き先を通る");
+    assert_eq!(
+        dimension_base(&g, Handle::Bulge(0)),
+        Some(p(5.0, -5.0)),
+        "基点は元の位置"
+    );
+    assert!(!Handle::Bulge(0).moves_whole());
+}
+
+/// 弦の上まで引くと直線の区間になり、グリップは辺のものに変わる。
+#[test]
+fn pulling_an_arc_flat_makes_a_straight_edge() {
+    // 弦の途中の点は、丸めで弦からわずかにずれる。それでもふくらみは 0 にそろう。
+    let pl = arcs(&[(0.1, 0.7, 0.4), (10.3, 4.9, 0.3), (2.0, 9.0, 0.0)], false);
+    let g = Geometry::Polyline(pl.clone());
+    let to = pl.vertices[0].point.lerp(pl.vertices[1].point, 0.3);
+    let Ok(moved) = apply(&g, Handle::Bulge(0), to) else {
+        panic!("動かせる");
+    };
+    let Geometry::Polyline(flat) = &moved else {
+        panic!("ポリラインのまま");
+    };
+    assert_eq!(flat.vertices[0], PolyVertex::from(pl.vertices[0].point));
+    assert!(position(&moved, Handle::Edge(0)).is_some());
+    assert!(position(&moved, Handle::Bulge(0)).is_none());
+
+    // 半円 2 つの円は、片方だけなら平らにできる（半円の形）。両方平らにすると面が無くなるので断る。
+    let circle = Geometry::Polyline(arcs(&[(0.0, 0.0, 1.0), (10.0, 0.0, 1.0)], true));
+    let half = apply(&circle, Handle::Bulge(0), p(5.0, 0.0)).expect("片方は平らにできる");
+    assert!(matches!(
+        apply(&half, Handle::Bulge(1), p(5.0, 0.0)),
+        Err(GripError::Invalid(_))
+    ));
+}
+
 /// 円弧の端点は、もう一方の端点と中点を通る 3 点円弧になる（ユーザー判断 7）。
 #[test]
 fn an_arc_end_passes_through_the_midpoint_and_the_other_end() {
@@ -376,6 +506,19 @@ fn refusals() {
         apply(&two, Handle::Vertex(1), p(0.0, 0.0)),
         Err(GripError::ZeroLength),
         "2 頂点のポリラインの長さ 0"
+    );
+    let bent = Geometry::Polyline(arcs(&[(0.1, 0.7, 0.4), (10.3, 4.9, 0.0)], false));
+    for t in [-0.5, 1.5] {
+        assert_eq!(
+            apply(&bent, Handle::Bulge(0), p(0.1, 0.7).lerp(p(10.3, 4.9), t)),
+            Err(GripError::Collinear),
+            "円弧の区間の中点を、弦の延長の上へ"
+        );
+    }
+    assert_eq!(
+        apply(&bent, Handle::Edge(0), p(1.0, 1.0)),
+        Err(GripError::NotAGrip),
+        "円弧の区間に辺のグリップは無い"
     );
     assert_eq!(
         apply(&l, Handle::CircleCenter, p(1.0, 1.0)),
@@ -527,12 +670,34 @@ fn random_geometry(rng: &mut Lcg, def: cad_core::DefinitionId) -> Geometry {
         4 => {
             let n = 2 + rng.below(4) as usize;
             let vertices = (0..n)
-                .map(|_| c + Vec2::new(rng.next_f64(-20.0, 20.0), rng.next_f64(-20.0, 20.0)))
+                .map(|_| {
+                    let at = c + Vec2::new(rng.next_f64(-20.0, 20.0), rng.next_f64(-20.0, 20.0));
+                    PolyVertex::new(at, random_bulge(rng))
+                })
                 .collect();
-            Geometry::Polyline(Polyline::new(vertices, n >= 3 && rng.below(2) == 0))
+            let pl = Polyline::with_bulges(vertices, rng.next_f64(0.0, 1.0) < 0.5);
+            let closed = pl.closed && pl.can_close();
+            Geometry::Polyline(pl.with_closed(closed))
         }
         5 => Geometry::Xline(Xline::at_angle(c, rng.next_f64(0.0, TAU))),
         _ => Geometry::Instance(Instance::new(def, Placement::at(c))),
+    }
+}
+
+/// ばらついたふくらみ。直線・ほぼ直線・浅い弧・半円・優弧を、正負とも混ぜる。
+fn random_bulge(rng: &mut Lcg) -> f64 {
+    let size = match rng.below(6) {
+        0 | 1 => 0.0,
+        2 => rng.next_f64(0.0, 1.0) / 1.0e8,
+        3 => rng.next_f64(0.01, 0.95),
+        4 => 1.0,
+        _ => rng.next_f64(1.05, 8.0),
+    };
+    // 続けて引いた `below` の偶奇は交互に出るので、符号は大きさのほうの乱数で決める。
+    if rng.next_f64(0.0, 1.0) < 0.5 {
+        size
+    } else {
+        -size
     }
 }
 
@@ -564,6 +729,12 @@ fn targets(rng: &mut Lcg, geom: &Geometry, handle: Handle, from: Point2) -> Vec<
     if let Geometry::Circle(c) = geom {
         v.push(c.center + Vec2::new(EPS_LEN * 0.5, 0.0));
     }
+    if let Geometry::Polyline(pl) = geom {
+        // 円弧の区間の弦の上（直線になる）と、延長の上（通る弧が無い）。
+        for s in pl.segments() {
+            v.push(s.start().lerp(s.end(), rng.next_f64(-1.0, 2.0)));
+        }
+    }
     v
 }
 
@@ -581,7 +752,8 @@ fn moving_a_grip_to_where_it_is_returns_the_same_shape() {
     }
 }
 
-/// 検査を一切しない素朴な形の変え方（`apply` と同じ計算の順）。円弧の 3 点が一直線なら `None`。
+/// 検査を一切しない素朴な形の変え方（`apply` と同じ計算の順）。円弧（ポリラインの円弧の区間も）の
+/// 3 点が一直線なら `None`。
 fn naive(geom: &Geometry, handle: Handle, to: Point2) -> Option<Geometry> {
     let from = position(geom, handle)?;
     if to.eq_tol(from) {
@@ -604,15 +776,23 @@ fn naive(geom: &Geometry, handle: Handle, to: Point2) -> Option<Geometry> {
         }
         (Geometry::Polyline(pl), Handle::Vertex(i)) => {
             let mut v = pl.vertices.clone();
-            v[i] = to;
-            Geometry::Polyline(Polyline::new(v, pl.closed))
+            v[i].point = to;
+            Geometry::Polyline(Polyline::with_bulges(v, pl.closed))
         }
         (Geometry::Polyline(pl), Handle::Edge(i)) => {
             let mut v = pl.vertices.clone();
             let n = v.len();
-            v[i] += to - from;
-            v[(i + 1) % n] += to - from;
-            Geometry::Polyline(Polyline::new(v, pl.closed))
+            v[i].point += to - from;
+            v[(i + 1) % n].point += to - from;
+            Geometry::Polyline(Polyline::with_bulges(v, pl.closed))
+        }
+        (Geometry::Polyline(pl), Handle::Bulge(i)) => {
+            let mut v = pl.vertices.clone();
+            let (a, b) = (v[i].point, v[(i + 1) % v.len()].point);
+            let bulge = ArcSegment::bulge_through(a, to, b)?;
+            let is_arc = matches!(Segment::new(a, b, bulge), Segment::Arc(_));
+            v[i].bulge = if is_arc { bulge } else { 0.0 };
+            Geometry::Polyline(Polyline::with_bulges(v, pl.closed))
         }
         _ => geom.translated(to - from),
     })

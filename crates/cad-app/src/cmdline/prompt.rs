@@ -155,7 +155,7 @@ fn parse_options(inner: &str) -> Vec<PromptOption> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|item| match next_group(item) {
-            // `(KEY)` の後ろに続く文字も捨てずに名前へ残す（`コピー(C)する` → `コピーする`）。
+            // `(KEY)` の後ろに続く文字も捨てずに名前へ残す（`角丸の半径(F)=10` → `角丸の半径=10`）。
             Some((before, '(' | '（', key, after)) if is_key(key.trim()) => PromptOption {
                 key: key.trim().to_owned(),
                 label: format!("{}{}", before.trim(), after.trim()),
@@ -298,6 +298,9 @@ mod tests {
         assert_eq!(p.options, vec![opt("C", "コピーする"), opt("2P", "2点目")]);
         let p = parse("点を指定 [(C)閉じる]:");
         assert_eq!(p.options, vec![opt("C", "閉じる")]);
+        let p = parse("矩形の 1 つ目の角を指定 [角丸の半径(F)=2.5]:");
+        assert_eq!(p.options, vec![opt("F", "角丸の半径=2.5")]);
+        assert_eq!(p.ask, Ask::Point);
     }
 
     #[test]

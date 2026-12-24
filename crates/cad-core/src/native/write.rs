@@ -374,11 +374,19 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices<'_>) {
             w.f64(x.direction.y);
         }
         Geometry::Polyline(p) => {
-            w.u8(kind::POLYLINE);
+            let has_bulge = p.has_bulge();
+            w.u8(if has_bulge {
+                kind::POLYLINE_WITH_BULGES
+            } else {
+                kind::POLYLINE
+            });
             w.u8(u8::from(p.closed));
             w.count(p.vertices.len());
             for v in &p.vertices {
-                w.point(*v);
+                w.point(v.point);
+                if has_bulge {
+                    w.f64(v.bulge);
+                }
             }
         }
         Geometry::Instance(i) => {

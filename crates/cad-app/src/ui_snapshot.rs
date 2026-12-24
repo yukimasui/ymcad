@@ -19,10 +19,12 @@ use std::path::PathBuf;
 use crate::app::CadApp;
 
 mod context_menu;
+mod curves;
 mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
+mod polyline_arcs;
 mod properties;
 mod rename;
 mod select_all;

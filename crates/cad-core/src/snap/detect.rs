@@ -4,11 +4,12 @@ use crate::component::{self, DefinitionTable};
 use crate::document::Document;
 use crate::entity::{EntityId, Geometry};
 use crate::geom::intersect::{
-    arc_arc, circle_arc, circle_circle, line_arc, line_circle, line_line, xline_arc, xline_circle,
+    arc_arc, arc_arc_segment, arc_segments, circle_arc, circle_arc_segment, circle_circle,
+    line_arc, line_arc_segment, line_circle, line_line, xline_arc, xline_arc_segment, xline_circle,
     xline_line, xline_xline,
 };
 use crate::geom::tolerance::{gt_len, is_zero_len, lt_len};
-use crate::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Xline};
+use crate::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Polyline, Segment, Xline};
 
 use super::index::SpatialIndex;
 use super::{SnapCandidate, SnapKind, SnapModes};
@@ -37,7 +38,7 @@ pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCa
     let ids = index.query(area);
 
     // 交点検出用に、近傍のエンティティを線分/円/円弧へ平坦化して集める
-    // （ポリラインはセグメントごとの `Line` に分解する）。
+    // （ポリラインは区間ごとに分解する）。
     let mut curves: Vec<(EntityId, Curve)> = Vec::new();
 
     for id in ids {
@@ -51,7 +52,7 @@ pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCa
         collect_point_candidates(&mut out, q, id, &entity.geom, doc.definitions());
 
         if q.modes.is_enabled(SnapKind::Intersection) {
-            push_curves(id, &entity.geom, doc.definitions(), &mut curves);
+            push_curves(id, &entity.geom, doc.definitions(), area, &mut curves);
         }
     }
 
@@ -178,8 +179,8 @@ fn collect_point_candidates(
         }
         Geometry::Polyline(pl) => {
             if q.modes.is_enabled(SnapKind::Endpoint) {
-                for v in &pl.vertices {
-                    maybe_push(out, q, id, SnapKind::Endpoint, *v);
+                for p in pl.points() {
+                    maybe_push(out, q, id, SnapKind::Endpoint, p);
                 }
             }
             if q.modes.is_enabled(SnapKind::Midpoint) {
@@ -187,10 +188,22 @@ fn collect_point_candidates(
                     maybe_push(out, q, id, SnapKind::Midpoint, s.midpoint());
                 }
             }
+            // 円弧の区間の中心。円弧の図形と同じように拾える。
+            if q.modes.is_enabled(SnapKind::Center) {
+                for s in pl.segments() {
+                    if let Segment::Arc(a) = s {
+                        maybe_push(out, q, id, SnapKind::Center, a.center());
+                    }
+                }
+            }
             if q.modes.is_enabled(SnapKind::Perpendicular) {
                 if let Some(base) = q.from {
                     for s in pl.segments() {
-                        if let Some(p) = perpendicular_foot_on_line(&s, base) {
+                        let foot = match s {
+                            Segment::Line(l) => perpendicular_foot_on_line(&l, base),
+                            Segment::Arc(a) => perpendicular_foot_on_arc_segment(&a, base),
+                        };
+                        if let Some(p) = foot {
                             maybe_push(out, q, id, SnapKind::Perpendicular, p);
                         }
                     }
@@ -254,6 +267,16 @@ fn perpendicular_foot_on_arc(a: &Arc, base: Point2) -> Option<Point2> {
     }
 }
 
+/// ポリラインの円弧の区間 `a` への `base` からの垂線の足。
+/// `base` が中心の場合、または足が区間の範囲外の場合は `None`。
+fn perpendicular_foot_on_arc_segment(a: &ArcSegment, base: Point2) -> Option<Point2> {
+    if is_zero_len(base.dist(a.center())) {
+        return None;
+    }
+    let t = a.closest_param(base);
+    in_unit_range(t).then(|| a.point_at(t.clamp(0.0, 1.0)))
+}
+
 /// カーソルから円への最近点。
 ///
 /// カーソルがちょうど中心と一致する場合、方向は不定だが `atan2(0, 0) = 0` により
@@ -279,7 +302,7 @@ fn nearest_on_arc(a: &Arc, cursor: Point2) -> Point2 {
     }
 }
 
-/// カーソルからポリラインへの最近点。線分を持たない（頂点 0〜1）場合は `None`。
+/// カーソルからポリラインへの最近点。区間を持たない（頂点 0〜1）場合は `None`。
 fn nearest_on_polyline(pl: &Polyline, cursor: Point2) -> Option<Point2> {
     let mut best: Option<(Point2, f64)> = None;
     for s in pl.segments() {
@@ -294,16 +317,19 @@ fn nearest_on_polyline(pl: &Polyline, cursor: Point2) -> Option<Point2> {
     best.map(|(p, _)| p)
 }
 
-/// 交点検出のために平坦化した図形。ポリラインはセグメントごとの `Line` になる。
+/// 交点検出のために平坦化した図形。ポリラインは区間ごとの `Line` / `ArcSegment` になる。
 #[derive(Clone, Copy, Debug)]
 enum Curve {
     Line(Line),
     Circle(Circle),
     Arc(Arc),
+    /// ポリラインの円弧の区間。`Arc`（中心・半径）へ直すと、平らな弧で交点がずれる
+    /// （[`crate::geom::segment`]）ので、そのまま持つ。
+    ArcSegment(ArcSegment),
     Xline(Xline),
 }
 
-/// エンティティを [`Curve`] へ平坦化して `out` に積む。
+/// エンティティを [`Curve`] へ平坦化して `out` に積む。`area` はカーソルから届く範囲。
 ///
 /// **インスタンスは中身へ展開する。** そうしないとコンポーネント内部の端点・中点・
 /// 交点にスナップできず、配置したコンポーネントを基準に作図できなくなる。
@@ -311,6 +337,7 @@ fn push_curves(
     id: EntityId,
     geom: &Geometry,
     defs: &DefinitionTable,
+    area: Aabb,
     out: &mut Vec<(EntityId, Curve)>,
 ) {
     match geom {
@@ -319,15 +346,23 @@ fn push_curves(
         Geometry::Arc(a) => out.push((id, Curve::Arc(*a))),
         Geometry::Xline(x) => out.push((id, Curve::Xline(*x))),
         Geometry::Polyline(pl) => {
-            for s in pl.segments() {
-                out.push((id, Curve::Line(s)));
+            // 交点は組み合わせの数だけ計算する。カーソルに届かない区間は候補になりえないので外す
+            // （頂点の多い等高線どうしが重なる所で、マウスを動かすたびに何十万回も計算しないため）。
+            for s in pl.segments().filter(|s| area.intersects(&s.bbox())) {
+                out.push((
+                    id,
+                    match s {
+                        Segment::Line(l) => Curve::Line(l),
+                        Segment::Arc(a) => Curve::ArcSegment(a),
+                    },
+                ));
             }
         }
         // 中身をワールド座標へ展開して、その各図形を再帰的に積む。
         // 入れ子は `resolve` が処理済みなので、ここに `Instance` は返ってこない。
         Geometry::Instance(i) => {
             for g in component::resolve(i, defs) {
-                push_curves(id, &g, defs, out);
+                push_curves(id, &g, defs, area, out);
             }
         }
     }
@@ -352,6 +387,19 @@ fn curve_intersect(a: &Curve, b: &Curve) -> Vec<Point2> {
         }
         (Curve::Xline(x), Curve::Arc(ar)) | (Curve::Arc(ar), Curve::Xline(x)) => xline_arc(x, ar),
         (Curve::Xline(x1), Curve::Xline(x2)) => xline_xline(x1, x2),
+        (Curve::ArcSegment(s), Curve::Line(l)) | (Curve::Line(l), Curve::ArcSegment(s)) => {
+            line_arc_segment(l, s)
+        }
+        (Curve::ArcSegment(s), Curve::Circle(c)) | (Curve::Circle(c), Curve::ArcSegment(s)) => {
+            circle_arc_segment(c, s)
+        }
+        (Curve::ArcSegment(s), Curve::Arc(ar)) | (Curve::Arc(ar), Curve::ArcSegment(s)) => {
+            arc_arc_segment(ar, s)
+        }
+        (Curve::ArcSegment(s), Curve::Xline(x)) | (Curve::Xline(x), Curve::ArcSegment(s)) => {
+            xline_arc_segment(x, s)
+        }
+        (Curve::ArcSegment(s1), Curve::ArcSegment(s2)) => arc_segments(s1, s2),
     }
 }
 
@@ -382,6 +430,7 @@ mod tests {
     use crate::command::AddEntities;
     use crate::entity::Entity;
     use crate::geom::tolerance::eq_len;
+    use crate::geom::{PolyVertex, Vec2};
     use crate::layer::LayerId;
     use crate::snap::test_util::Lcg;
     use std::f64::consts::{FRAC_PI_2, PI};
@@ -937,5 +986,149 @@ mod tests {
             avg.as_millis() < 16,
             "average snap detection took {avg:?}, expected < 16ms"
         );
+    }
+
+    // ---- ポリラインの円弧の区間 ------------------------------------------------
+
+    fn bent_entity(verts: &[(f64, f64, f64)], closed: bool) -> Entity {
+        let vertices = verts
+            .iter()
+            .map(|&(x, y, bulge)| PolyVertex::new(Point2::new(x, y), bulge))
+            .collect();
+        Entity::new(
+            Geometry::Polyline(Polyline::with_bulges(vertices, closed)),
+            LayerId::ZERO,
+        )
+    }
+
+    /// 原点を中心にした半径 5 の半円（下側）と、右端から上へ伸びる線。
+    fn hook() -> Entity {
+        bent_entity(
+            &[(-5.0, 0.0, 1.0), (5.0, 0.0, 0.0), (5.0, 10.0, 0.0)],
+            false,
+        )
+    }
+
+    /// 端点・中点・中心が、円弧の図形と同じように拾える。中点は弦でなく弧の上。
+    #[test]
+    fn points_of_a_polyline_arc_are_found() {
+        let doc = doc_with(vec![hook()]);
+        let idx = SpatialIndex::build(&doc);
+        let near = |x: f64, y: f64| detect(&doc, &idx, &q((x, y), 1.0));
+        assert!(contains_point(
+            &near(-4.9, 0.1),
+            SnapKind::Endpoint,
+            (-5.0, 0.0)
+        ));
+        assert!(contains_point(
+            &near(5.1, 0.1),
+            SnapKind::Endpoint,
+            (5.0, 0.0)
+        ));
+        assert!(contains_point(
+            &near(0.1, -5.1),
+            SnapKind::Midpoint,
+            (0.0, -5.0)
+        ));
+        assert!(contains_point(
+            &near(5.1, 4.9),
+            SnapKind::Midpoint,
+            (5.0, 5.0)
+        ));
+        let at_center = near(0.1, 0.1);
+        assert!(contains_point(&at_center, SnapKind::Center, (0.0, 0.0)));
+        assert!(
+            !at_center.iter().any(|c| c.kind == SnapKind::Midpoint),
+            "弦の中点は拾わない: {at_center:?}"
+        );
+    }
+
+    #[test]
+    fn nearest_and_perpendicular_reach_the_polyline_arc() {
+        let doc = doc_with(vec![hook()]);
+        let idx = SpatialIndex::build(&doc);
+        // 3:4:5 の向きの、弧のすぐ外。
+        let cands = detect(&doc, &idx, &q((3.3, -4.4), 1.0));
+        assert!(contains_point(&cands, SnapKind::Nearest, (3.0, -4.0)));
+        // 内側の点からの垂線の足。中心から見た向きの弧の上。
+        let cands = detect(&doc, &idx, &q_with_from((3.0, -4.2), 1.0, (0.6, -0.8)));
+        assert!(contains_point(&cands, SnapKind::Perpendicular, (3.0, -4.0)));
+        // 弧の無い側（上）へは垂線が無い。直線の区間への垂線だけが残る。
+        let cands = detect(&doc, &idx, &q_with_from((5.0, 3.0), 9.0, (0.0, 3.0)));
+        let feet: Vec<_> = cands
+            .iter()
+            .filter(|c| c.kind == SnapKind::Perpendicular)
+            .map(|c| c.point)
+            .collect();
+        assert_eq!(feet, vec![Point2::new(5.0, 3.0)]);
+        // 基準点が中心なら、弧への足は決まらない。
+        let cands = detect(&doc, &idx, &q_with_from((0.0, -5.0), 1.0, (0.0, 0.0)));
+        assert!(!cands.iter().any(|c| c.kind == SnapKind::Perpendicular));
+    }
+
+    /// 円弧の区間と、線分・円・円弧・作図線・別のポリラインの円弧の区間との交点。
+    #[test]
+    fn polyline_arcs_intersect_every_kind() {
+        let y = 18.75_f64.sqrt();
+        let xline = Xline::new(Point2::new(100.0, -3.0), Vec2::X).expect("非ゼロ");
+        for (other, at, what) in [
+            (
+                line_entity((-10.0, -3.0), (0.0, -3.0)),
+                (-4.0, -3.0),
+                "線分",
+            ),
+            (circle_entity((5.0, 0.0), 5.0), (2.5, -y), "円"),
+            (arc_entity((5.0, 0.0), 5.0, PI, 0.0), (2.5, -y), "円弧"),
+            (
+                Entity::new(Geometry::Xline(xline), LayerId::ZERO),
+                (4.0, -3.0),
+                "作図線",
+            ),
+            (
+                bent_entity(&[(0.0, 0.0, 1.0), (10.0, 0.0, 0.0)], false),
+                (2.5, -y),
+                "ポリライン",
+            ),
+        ] {
+            for swapped in [false, true] {
+                let mut pair = vec![hook(), other.clone()];
+                if swapped {
+                    pair.reverse();
+                }
+                let doc = doc_with(pair);
+                let idx = SpatialIndex::build(&doc);
+                let cands = detect(&doc, &idx, &q((at.0 + 0.1, at.1 + 0.1), 0.5));
+                assert!(
+                    contains_point(&cands, SnapKind::Intersection, at),
+                    "{what}（順番を入れ替え: {swapped}）: {cands:?}"
+                );
+            }
+        }
+    }
+
+    /// 頂点の多いポリラインどうしが重なっていても、カーソルに届く区間だけで交点を求める。
+    #[test]
+    fn dense_polylines_do_not_slow_down_intersections() {
+        // 半径 5 の弧が 2000 個つながった波線を 2 本、横にずらして重ねる。
+        let wave = |shift: f64| {
+            let vertices: Vec<_> = (0..2001_u32)
+                .map(|i| {
+                    let bulge = if i % 2 == 0 { 0.5 } else { -0.5 };
+                    (f64::from(i) * 8.0 + shift, 0.0, bulge)
+                })
+                .collect();
+            bent_entity(&vertices, false)
+        };
+        let doc = doc_with(vec![wave(0.0), wave(3.0)]);
+        let idx = SpatialIndex::build(&doc);
+        let start = Instant::now();
+        let cands = detect(&doc, &idx, &q((8000.0, 0.5), 5.0));
+        let elapsed = start.elapsed();
+        assert!(
+            cands.iter().any(|c| c.kind == SnapKind::Intersection),
+            "交点が見つかるはず"
+        );
+        // 全部の組（400 万）を計算すると、デバッグビルドで数秒かかる。
+        assert!(elapsed.as_millis() < 200, "{elapsed:?} かかった");
     }
 }
