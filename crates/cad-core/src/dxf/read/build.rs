@@ -65,10 +65,16 @@ const MAX_MINSERT_ITEMS: usize = 100_000;
 /// - MINSERT は、1 件ずつなら [`MAX_MINSERT_ITEMS`] に収まっていても、20 件あれば 200 万図形・370 MB になる
 ///   （1 KB の DXF。Issue #137）
 ///
-/// 1 図形あたり約 400 バイト・1 秒あたり 130 万図形ほどなので、100 万なら 400 MB・1 秒弱で止まる。
+/// 線分なら 190 MB、頂点の多い折れ線（[`VERTICES_PER_ENTITY`]）でも 900 MB・1 秒ほどで止まる。
 /// 実務の図面は大きくても数十万図形で、増やすのはその一部なので、まともなファイルがこの上限に当たる
 /// ことはまず無い。超えたぶんは読まずに警告する。
 const MAX_EXPANDED_ENTITIES: usize = 1_000_000;
+
+/// 折れ線は、この数の頂点ごとに、図形 1 つぶん多く数える（[`MAX_EXPANDED_ENTITIES`] と比べるとき）。
+///
+/// 図形の数だけでは、頂点の多い折れ線を並べた 700 バイトの DXF で、上限に届く前にメモリが尽きる。
+/// 円も、縦横の倍率が違うと 70 頂点ほどの折れ線になる。
+const VERTICES_PER_ENTITY: usize = 16;
 
 /// 読み込みの上限。テストで小さな値を差し込めるように引数で渡す。
 #[derive(Clone, Copy, Debug)]
@@ -184,7 +190,8 @@ struct Log {
     expansion_degenerate: usize,
     /// 展開で作る図形が上限に達して、展開を途中で打ち切った `INSERT` の数。
     expansion_truncated: usize,
-    /// 展開と MINSERT で増やした図形の数（図面全体。[`Limits::max_expanded`] と比べる）。
+    /// 展開と MINSERT で増やした図形の数（図面全体。[`Limits::max_expanded`] と比べる）。頂点の多い
+    /// 折れ線は、多めに数える（[`VERTICES_PER_ENTITY`]）。
     expanded_entities: usize,
     /// 展開の中で起きたこと。外側の `INSERT` 1 件ごとに 1 回だけ数えるための通し番号。
     hits: ExpansionHits,
@@ -208,8 +215,6 @@ struct Log {
     duplicate_blocks: Names,
     /// 入れ子が [`MAX_NESTING_DEPTH`] 段を超える定義の数。
     deep_definitions: usize,
-    /// 警告に出す展開の上限（[`Limits::max_expanded`]）。
-    expansion_limit: usize,
 }
 
 impl Log {
@@ -360,8 +365,8 @@ impl Log {
         }
         if self.expansion_truncated > 0 {
             w.push(format!(
-                "展開で作る図形が上限の {} 個に達したため、縦横の倍率が違うブロック参照 {} 件の展開を途中で打ち切りました（その先の図形は読み込んでいません）",
-                self.expansion_limit, self.expansion_truncated
+                "展開で作る図形が多すぎるため、縦横の倍率が違うブロック参照 {} 件の展開を途中で打ち切りました（その先の図形は読み込んでいません）",
+                self.expansion_truncated
             ));
         }
         if self.too_many_items > 0 {
@@ -372,8 +377,8 @@ impl Log {
         }
         if self.over_limit > 0 {
             w.push(format!(
-                "並べる図形が図面全体で {} 個を超えるため、MINSERT {} 件を読み込みませんでした",
-                self.expansion_limit, self.over_limit
+                "図面全体で並べる図形が多すぎるため、MINSERT {} 件を読み込みませんでした",
+                self.over_limit
             ));
         }
         if self.too_deep_expansion > 0 {
@@ -683,7 +688,13 @@ impl Converter<'_> {
                     transform_geometry(g, m)
                 };
                 match geom {
-                    Some(geom) => out.push(self.entity(geom, raw)),
+                    Some(geom) => {
+                        if in_expansion {
+                            // 写すと頂点が増えるので、写した後の形で数える。
+                            self.log.expanded_entities += extra_weight(&geom);
+                        }
+                        out.push(self.entity(geom, raw));
+                    }
                     // 写さない（恒等の）ときは必ず `Some` なので、ここは展開の中だけ。
                     None => self.log.hits.degenerate += 1,
                 }
@@ -871,6 +882,14 @@ impl Converter<'_> {
     }
 }
 
+/// 展開と MINSERT で増やす図形の数に、1 つに加えて数えるぶん。
+fn extra_weight(geom: &Geometry) -> usize {
+    match geom {
+        Geometry::Polyline(p) => p.vertices.len() / VERTICES_PER_ENTITY,
+        _ => 0,
+    }
+}
+
 impl InsertRecord {
     /// 並べる数。MINSERT でなければ 1。
     fn items(&self) -> usize {
@@ -934,7 +953,6 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     let mut doc = Document::new();
     let mut log = Log {
         looks: Looks::new(parsed.linetypes),
-        expansion_limit: limits.max_expanded,
         ..Log::default()
     };
     log.tally.absorb(&parsed.model.tally);
@@ -1109,8 +1127,45 @@ mod tests {
             .iter()
             .find(|w| w.contains("打ち切り"))
             .unwrap_or_else(|| panic!("警告が無い: {:?}", report.warnings));
-        // 2 個目は途中まで、3 個目は全部打ち切り。上限の値も出す。
-        assert!(w.contains("2 件") && w.contains('7'), "{w}");
+        // 2 個目は途中まで、3 個目は全部打ち切り。
+        assert!(w.contains("2 件"), "{w}");
+    }
+
+    /// 頂点の多い図形は、上限を早く使う。図形の数だけを数えると、頂点の多い折れ線を並べた 700 バイトの
+    /// DXF で、上限に届く前にメモリが尽きた。
+    #[test]
+    fn shapes_with_many_vertices_use_up_the_limit_sooner() {
+        let limit = 1000;
+        // 縦横の倍率が違う 100 個の格子を、10 件。図形の数だけなら、上限ちょうど。
+        let grids = (minsert("E", 10) + &g(41, 2.0)).repeat(10);
+        let placed = |shape: &str| -> Vec<usize> {
+            let limits = Limits {
+                max_expanded: limit,
+            };
+            let text = dxf(&block("E", shape), &grids);
+            let report = read_with_limits(&text, limits).expect("読める");
+            let shapes = report.document.entities().iter();
+            let vertices = shapes.map(|(_, e)| match &e.geom {
+                Geometry::Polyline(p) => p.vertices.len(),
+                other => panic!("折れ線のはず: {other:?}"),
+            });
+            vertices.collect()
+        };
+        let polyline = |count: i32, each: &str| {
+            let vertices = (0..count).map(|n| g(10, n) + &g(20, n % 2) + each);
+            g(0, "LWPOLYLINE") + &vertices.collect::<String>()
+        };
+        assert_eq!(placed(&polyline(15, "")).len(), limit);
+        assert_eq!(placed(&polyline(16, "")).len(), limit / 2);
+        // 円とふくらみは、写すと頂点が増える。写した後の数で数える。
+        let circle = g(0, "CIRCLE") + &g(40, 1.0);
+        for shape in [circle, polyline(10, &g(42, 1.0)), polyline(100, "")] {
+            let placed = placed(&shape);
+            let total: usize = placed.iter().sum();
+            let most = super::VERTICES_PER_ENTITY * limit;
+            // 最後の 1 つは、はみ出してよい。
+            assert!((most / 2..=most + placed[0]).contains(&total), "{total}");
+        }
     }
 
     /// 並べたものをさらに並べても、置くたびに参照先の中身をたどらない。たどると、並べる数の掛け算
@@ -1186,8 +1241,7 @@ mod tests {
             read_with_limits(&dxf(&blocks, &ents), Limits { max_expanded: 250 }).expect("読める");
         assert_eq!(report.document.entities().len(), 100 * 2 + 40 + 300);
         // 3 件目と、部品の中の 1 件。
-        let expected =
-            "並べる図形が図面全体で 250 個を超えるため、MINSERT 2 件を読み込みませんでした";
+        let expected = "図面全体で並べる図形が多すぎるため、MINSERT 2 件を読み込みませんでした";
         assert_eq!(report.warnings, [expected]);
         let lost: Vec<_> = report.lost.iter().map(|l| (&*l.name, l.count)).collect();
         assert_eq!(lost, [("ブロック参照", 2)]);
