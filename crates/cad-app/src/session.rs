@@ -140,6 +140,7 @@ const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod aim;
+mod dimension_notes;
 mod steps;
 mod typing;
 
@@ -1593,13 +1594,23 @@ impl Session {
         name: &'static str,
         doc: &mut Document,
     ) -> bool {
-        let cmd = if self.settings.dimensions_follow {
+        let follows = self.settings.dimensions_follow;
+        let dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
+        let cmd = if follows {
             Box::new(FollowDimensions::new(cmd))
         } else {
             cmd
         };
         let applied = match doc.apply(cmd) {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(text) = dims.as_ref().and_then(|d| d.changed(doc)) {
+                    self.cmdline.info(text);
+                }
+                if let Some(text) = dims.as_ref().and_then(|d| d.left_behind()) {
+                    self.cmdline.warn_moving_down(text);
+                }
+                true
+            }
             Err(e) => {
                 self.cmdline.error(format!("{}: {e}", display_name(name)));
                 false

@@ -29,7 +29,7 @@ pub use edit_ctx::EditCtx;
 pub use edit_geometry::{
     CornerEntities, CornerKind, CornerTarget, CutEdges, ExtendEntities, Picked, TrimEntities,
 };
-pub use follow::FollowDimensions;
+pub use follow::{dimensions_on, FollowDimensions};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use layer_ops::{AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetLayerProperties};
 pub use offset::OffsetEntities;
@@ -84,6 +84,12 @@ pub trait Command: std::fmt::Debug {
     fn reshapes(&self) -> Vec<crate::entity::EntityId> {
         Vec::new()
     }
+
+    /// **その場で回す・大きさを変える・裏返す**図形。測っている寸法は付いてこないので、置いていかれる寸法を
+    /// 知らせるのに使う（[`dimensions_on`]）。
+    fn turns(&self) -> Vec<crate::entity::EntityId> {
+        Vec::new()
+    }
 }
 
 /// 複数のコマンドを 1 つの Undo 単位にまとめる。
@@ -131,5 +137,9 @@ impl Command for MacroCommand {
 
     fn reshapes(&self) -> Vec<crate::entity::EntityId> {
         self.commands.iter().flat_map(|c| c.reshapes()).collect()
+    }
+
+    fn turns(&self) -> Vec<crate::entity::EntityId> {
+        self.commands.iter().flat_map(|c| c.turns()).collect()
     }
 }

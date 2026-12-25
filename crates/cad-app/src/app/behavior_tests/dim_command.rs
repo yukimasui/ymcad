@@ -5,7 +5,7 @@ use cad_core::command::{
     SetDefinitionParams, SetLayerProperties,
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
-use cad_core::dimension::{DimShape, Dimension};
+use cad_core::dimension::{DimShape, DimStyle, Dimension};
 use cad_core::expr::parse;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Arc, Circle, Line, Point2, Polyline};
@@ -491,6 +491,8 @@ fn a_dimension_follows_the_shape_it_measures() {
             }
         }
         assert_eq!(labels(&h), vec![after], "{how}");
+        let is_told = shows(&h, "寸法 1 つの値が変わりました");
+        assert_eq!(is_told, how != "MOVE", "{how}");
         let Geometry::Line(wall) = drawing(&h)[0].1.geom.clone() else {
             panic!("線のはず");
         };
@@ -742,6 +744,37 @@ fn hovering_the_second_line_shows_the_small_angle() {
         for off in [-3.0, 0.0, 3.0] {
             hover_model(&mut h, p(second.x, second.y + off));
             assert_eq!(sample(&h).label(), "45°", "{off}");
+        }
+    }
+}
+
+/// 図形を変えて値が変わった寸法と、付いてこなかった寸法の数を知らせる。
+#[test]
+fn what_happened_to_the_dimensions_is_told() {
+    let (a, b) = (p(100.0, 100.0), p(400.0, 100.0));
+    let shape = DimShape::Linear {
+        a,
+        b,
+        angle: None,
+        line_at: p(100.0, 60.0),
+    };
+    let dim = Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())));
+    let changed = "寸法 1 つの値が変わりました";
+    let left = "寸法 1 つは付いてきていません";
+    for (command, words, told) in [
+        ("MOVE", &["0,0", "50,0"][..], None),
+        ("ROTATE", &["0,0", "90"][..], Some(left)),
+        ("SCALE", &["0,0", "2"][..], Some(left)),
+    ] {
+        let mut h = with(vec![Geometry::Line(Line::new(a, b)), dim.clone()]);
+        let id = drawing(&h)[0].0;
+        h.state_mut().session.selection.insert(id);
+        run(&mut h, command);
+        for word in words {
+            run(&mut h, word);
+        }
+        for text in [changed, left] {
+            assert_eq!(shows(&h, text), told == Some(text), "{command}: {text}");
         }
     }
 }

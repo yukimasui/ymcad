@@ -8,10 +8,12 @@ use std::collections::BTreeSet;
 use super::{Command, EditCtx};
 use crate::component::{resolve, DefinitionTable};
 use crate::dimension::{DimShape, Dimension};
-use crate::entity::{EntityId, Geometry};
+use crate::document::Document;
+use crate::entity::{EntityId, EntityStore, Geometry};
 use crate::error::Result;
 use crate::geom::tolerance::{eq_len, len_tolerance};
 use crate::geom::{Point2, Segment, Vec2};
+use crate::layer::LayerTable;
 
 /// 中のコマンドで形が変わる図形（[`Command::reshapes`]）を測っている寸法を、同じ 1 操作で動かす。
 ///
@@ -41,7 +43,7 @@ impl Command for FollowDimensions {
         if targets.is_empty() {
             return self.inner.execute(ctx);
         }
-        let dims = other_dimensions(ctx, &targets);
+        let dims = other_dimensions(ctx.entities(), ctx.layers(), &targets);
         if dims.is_empty() {
             return self.inner.execute(ctx);
         }
@@ -61,7 +63,8 @@ impl Command for FollowDimensions {
             .into_iter()
             .filter_map(|(id, dim)| Plan::new(id, dim, &moves))
             .collect();
-        hold(&mut plans, ctx, &targets, (&before, &after));
+        let tables = (ctx.entities(), ctx.definitions());
+        mark_kept(&mut plans, tables, &targets, (&before, &after));
         for plan in plans {
             let Some(new) = plan.followed(&moves) else {
                 continue;
@@ -93,12 +96,20 @@ impl Command for FollowDimensions {
     fn reshapes(&self) -> Vec<EntityId> {
         self.inner.reshapes()
     }
+
+    fn turns(&self) -> Vec<EntityId> {
+        self.inner.turns()
+    }
 }
 
 /// `targets` に入っていない、動かしてよい寸法。
-fn other_dimensions(ctx: &EditCtx<'_>, targets: &BTreeSet<EntityId>) -> Vec<(EntityId, Dimension)> {
-    let is_locked = |layer| ctx.layers().get(layer).is_some_and(|l| l.locked);
-    ctx.entities()
+fn other_dimensions(
+    entities: &EntityStore,
+    layers: &LayerTable,
+    targets: &BTreeSet<EntityId>,
+) -> Vec<(EntityId, Dimension)> {
+    let is_locked = |layer| layers.get(layer).is_some_and(|l| l.locked);
+    entities
         .iter()
         .filter(|(id, entity)| !targets.contains(id) && !is_locked(entity.layer))
         .filter_map(|(id, entity)| match &entity.geom {
@@ -122,6 +133,15 @@ impl Marks {
         let mut marks = Self::default();
         marks.add(geom, defs);
         marks
+    }
+
+    fn shifted(&self, by: Vec2) -> Self {
+        let points = self.points.iter().map(|(p, is_on)| (*p + by, *is_on));
+        let circles = self.circles.iter().map(|c| c.map(|(p, r)| (p + by, r)));
+        Self {
+            points: points.collect(),
+            circles: circles.collect(),
+        }
     }
 
     fn add(&mut self, geom: &Geometry, defs: &DefinitionTable) {
@@ -175,9 +195,18 @@ impl Marks {
 /// 図形の点と円が、どこからどこへ動いたか。
 #[derive(Debug)]
 struct Moves {
-    /// 動く前の x の順。動かなかった点も入る。
-    points: Vec<(Point2, Point2)>,
+    /// 動いた点。動く前の x の順。
+    points: Vec<Moved>,
     circles: Vec<[(Point2, f64); 2]>,
+}
+
+/// 動いた点 1 つ。
+#[derive(Clone, Copy, Debug)]
+struct Moved {
+    from: Point2,
+    by: Vec2,
+    /// 図形が丸ごと平行移動したか。
+    is_whole: bool,
 }
 
 impl Moves {
@@ -187,36 +216,35 @@ impl Moves {
             circles: Vec::new(),
         };
         for (old, new) in before.iter().zip(after) {
-            let points = old.points.iter().zip(&new.points);
-            let on_shape = points.filter(|(old, _)| old.1);
-            moves
-                .points
-                .extend(on_shape.map(|(old, new)| (old.0, new.0)));
+            let points = || old.points.iter().zip(&new.points);
+            let shift = points().next().map_or(Vec2::ZERO, |(o, n)| n.0 - o.0);
+            let is_whole = points().all(|(o, n)| (o.0 + shift).eq_tol(n.0));
+            let moved = points().filter(|(o, n)| o.1 && o.0 != n.0);
+            moves.points.extend(moved.map(|(o, n)| Moved {
+                from: o.0,
+                by: n.0 - o.0,
+                is_whole,
+            }));
             let circles = old.circles.iter().zip(&new.circles);
             moves
                 .circles
                 .extend(circles.filter_map(|(old, new)| Some([(*old)?, (*new)?])));
         }
-        moves.points.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        moves.points.sort_by(|a, b| a.from.x.total_cmp(&b.from.x));
         moves
     }
 
-    /// `p` に重なっていた図形の点の行き先。重なっていなければ `None`。
-    ///
-    /// 動いた点と動かない点が重なっていたら、動いたほう。
-    fn destination(&self, p: Point2) -> Option<Point2> {
-        let mut found = None;
-        for (old, new) in near(&self.points, p, |(old, _)| *old) {
-            if old.eq_tol(p) {
-                // 測る点が誤差のぶん動いて値が変わらないように、動いた量を足す。
-                let to = p + (*new - *old);
-                if to != p {
-                    return Some(to);
-                }
-                found = Some(to);
-            }
-        }
-        found
+    /// `p` に重なっていた図形の点の動き。丸ごと動いた図形のものを先にする。
+    fn at(&self, p: Point2) -> Option<Moved> {
+        let here = near(&self.points, p, |m| m.from).iter();
+        let mut here = here.filter(|m| m.from.eq_tol(p));
+        let first = here.next()?;
+        Some(
+            *std::iter::once(first)
+                .chain(here)
+                .find(|m| m.is_whole)
+                .unwrap_or(first),
+        )
     }
 }
 
@@ -229,128 +257,164 @@ fn near<T>(sorted: &[T], p: Point2, at: impl Fn(&T) -> Point2) -> &[T] {
     &sorted[from..from + len]
 }
 
-/// 寸法 1 つと、その測る点の行き先。
+/// 測る点 1 つ。
+#[derive(Debug)]
+struct Measured {
+    at: Point2,
+    /// 動いた図形の点に乗っているなら、その動き。
+    moved: Option<Moved>,
+    /// 動かなかった図形の点にも乗っているか。
+    is_kept: bool,
+    /// その動かなかった図形が、この寸法のほかの測る点も持っているか。
+    is_shared: bool,
+}
+
+/// 寸法 1 つと、その測る点。
 #[derive(Debug)]
 struct Plan {
     id: EntityId,
     dim: Dimension,
-    /// 測る点と行き先。行き先が `None` なら、動かした図形の点ではない。
-    points: Vec<(Point2, Option<Point2>)>,
-    /// 動かない図形も測っているので、付いていかない点。
-    held: Vec<bool>,
+    points: Vec<Measured>,
 }
 
 impl Plan {
-    /// 動く測る点が無ければ `None`。
+    /// 動いた図形を測っていなければ `None`。
     fn new(id: EntityId, dim: Dimension, moves: &Moves) -> Option<Self> {
-        let is_moved = match dim.shape {
-            DimShape::Radius { .. } | DimShape::Diameter { .. } => !moves.circles.is_empty(),
-            DimShape::Linear { .. } | DimShape::Angular { .. } => dim
-                .shape
-                .measured_points()
-                .into_iter()
-                .any(|p| moves.destination(p).is_some_and(|to| to != p)),
+        let measured = |at| Measured {
+            at,
+            moved: moves.at(at),
+            is_kept: false,
+            is_shared: false,
         };
         let points: Vec<_> = dim.shape.measured_points();
-        let points: Vec<_> = points
-            .into_iter()
-            .map(|p| (p, moves.destination(p)))
-            .collect();
-        is_moved.then(|| Self {
-            id,
-            dim,
-            held: vec![false; points.len()],
-            points,
-        })
-    }
-
-    /// `i` 番目の点が動くなら、その点と、動かない測る点の組。
-    fn pairs(&self) -> impl Iterator<Item = (usize, Point2, Point2)> + '_ {
-        let is_moving = |(p, to): &(Point2, Option<Point2>)| to.is_some_and(|to| to != *p);
+        let points: Vec<_> = points.into_iter().map(measured).collect();
         let is_round = matches!(
-            self.dim.shape,
+            dim.shape,
             DimShape::Radius { .. } | DimShape::Diameter { .. }
         );
-        let moving = self.points.iter().enumerate();
-        moving
-            .filter(move |(_, p)| !is_round && is_moving(p))
-            .flat_map(move |(i, (p, _))| {
-                let staying = self.points.iter().filter(move |q| !is_moving(q));
-                staying.map(move |(q, _)| (i, *p, *q))
-            })
+        let is_measuring = if is_round {
+            !moves.circles.is_empty()
+        } else {
+            points.iter().any(|p| p.moved.is_some())
+        };
+        is_measuring.then_some(Self { id, dim, points })
+    }
+
+    /// 乗っている図形がどれも丸ごと同じだけ動いたなら、その動き。
+    fn shift(&self) -> Option<Vec2> {
+        let mut moved = self.points.iter().filter_map(|p| p.moved);
+        let first = moved.next()?;
+        let is_same = |m: Moved| m.is_whole && m.by.eq_tol(first.by);
+        (first.is_whole && moved.all(is_same)).then_some(first.by)
     }
 
     /// 図形に付いていった後の寸法。付いていくものが無ければ `None`。
     fn followed(&self, moves: &Moves) -> Option<Dimension> {
-        let to: Vec<Option<Point2>> = self
-            .points
-            .iter()
-            .zip(&self.held)
-            .map(|((p, to), held)| if *held { Some(*p) } else { *to })
-            .collect();
-        match self.dim.shape {
-            DimShape::Linear { a, b, .. } => Some(
-                self.dim
-                    .with_measured(&[to[0].unwrap_or(a), to[1].unwrap_or(b)]),
-            ),
-            DimShape::Radius { center, on } | DimShape::Diameter { center, on } => {
-                follow_circle(&self.dim, center, on, moves)
-            }
-            // 頂点を共有する別の線だけが動いた。測っている角は変わっていない。
-            DimShape::Angular { .. } if self.held[0] => None,
-            DimShape::Angular { vertex, a, b, .. } => follow_angle(&self.dim, [vertex, a, b], &to),
+        if let DimShape::Radius { center, on } | DimShape::Diameter { center, on } = self.dim.shape
+        {
+            return follow_circle(&self.dim, center, on, moves);
+        }
+        let is_angle = matches!(self.dim.shape, DimShape::Angular { .. });
+        let to = |stays: &dyn Fn(&Measured) -> bool| -> Vec<Point2> {
+            let to = |p: &Measured| match p.moved {
+                Some(m) if !stays(p) => p.at + m.by,
+                _ => p.at,
+            };
+            self.points.iter().map(to).collect()
+        };
+        let Some(by) = self.shift() else {
+            // 端が動いた。点ごとに付いていく。
+            return if is_angle {
+                follow_angle(&self.dim, &self.points)
+            } else {
+                Some(self.dim.with_measured(&to(&|p| p.is_shared)))
+            };
+        };
+        // 平行移動。動かなかった図形だけに乗っている点が無ければ、寸法も丸ごと動く。どこにも乗らない点
+        // （丸めた角や、切った線の元の端を測る点）を置いていくと、形は変わっていないのに値が変わる。
+        if self.points.iter().all(|p| p.moved.is_some() || !p.is_kept) {
+            return Some(self.dim.translated(by));
+        }
+        // 線を平行にずらしても角度は変わらない。頂点がどこへ行くかは、ここからは分からない。
+        (!is_angle).then(|| self.dim.with_measured(&to(&|p| p.is_kept)))
+    }
+}
+
+/// 動かなかった図形の点にも乗っている測る点に、印を付ける。
+///
+/// 対象に入っていても動かなかった点（STRETCH で囲まなかった側）は、動かなかった図形の点と同じに扱う。
+fn mark_kept(
+    plans: &mut [Plan],
+    (entities, defs): (&EntityStore, &DefinitionTable),
+    targets: &BTreeSet<EntityId>,
+    (before, after): (&[Marks], &[Marks]),
+) {
+    let points = plans.iter().enumerate().flat_map(|(plan, p)| {
+        let points = p.points.iter().enumerate();
+        points.map(move |(i, m)| (m.at, plan, i))
+    });
+    let mut points: Vec<(Point2, usize, usize)> = points.collect();
+    if points.is_empty() {
+        return;
+    }
+    points.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    // 図形 1 つの、動かなかった点に乗っている測る点。
+    let mut hits: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut check = |still: &mut dyn Iterator<Item = Point2>| {
+        hits.clear();
+        for p in still {
+            let here = near(&points, p, |q| q.0).iter();
+            hits.extend(here.filter(|q| q.0.eq_tol(p)).map(|q| (q.1, q.2)));
+        }
+        for (plan, i) in &hits {
+            let of_plan = hits.range((*plan, 0)..=(*plan, usize::MAX));
+            let point = &mut plans[*plan].points[*i];
+            point.is_kept = true;
+            point.is_shared |= of_plan.count() > 1;
+        }
+    };
+    for (old, new) in before.iter().zip(after) {
+        let points = old.points.iter().zip(&new.points);
+        let still = points.filter(|(old, new)| old.1 && old.0 == new.0);
+        check(&mut still.map(|(old, _)| old.0));
+    }
+    for (id, entity) in entities.iter() {
+        if !targets.contains(&id) {
+            let marks = Marks::of(&entity.geom, defs);
+            check(&mut marks.points.iter().filter(|p| p.1).map(|p| p.0));
         }
     }
 }
 
-/// 動かない図形も測っている点に、付いていかない印を付ける。
+/// `ids` の図形に乗っている寸法。`ids` を丸ごと動かしたときに、一緒に動くはずのもの（`ids` に入っているもの、
+/// ロックしたレイヤのものは除く）。
 ///
-/// 角を共有する隣の図形だけを動かしたとき、動かない図形の寸法が引っぱられて、黙って違う値になるのを防ぐ。
-/// 動く測る点と動かない測る点の両方を、動かなかった点として持つ図形があれば、その図形の寸法とみなす。
-/// 対象に入っていても動かなかった点（STRETCH で囲まなかった側）は、動かない図形の点と同じに扱う。
-fn hold(
-    plans: &mut [Plan],
-    ctx: &EditCtx<'_>,
-    targets: &BTreeSet<EntityId>,
-    (before, after): (&[Marks], &[Marks]),
-) {
-    let mut pairs: Vec<(Point2, Point2, usize, usize)> = plans
-        .iter()
-        .enumerate()
-        .flat_map(|(plan, p)| {
-            p.pairs()
-                .map(move |(i, moving, staying)| (moving, staying, plan, i))
-        })
+/// 回転・尺度・鏡像では寸法は付いてこないので、置いていかれるものを知らせるのに使う。
+#[must_use]
+pub fn dimensions_on(doc: &Document, ids: &[EntityId]) -> Vec<EntityId> {
+    let targets: BTreeSet<EntityId> = ids.iter().copied().collect();
+    let dims = other_dimensions(doc.entities(), doc.layers(), &targets);
+    if dims.is_empty() {
+        return Vec::new();
+    }
+    let geoms = targets.iter().filter_map(|id| doc.entities().get(*id));
+    let before: Vec<Marks> = geoms
+        .map(|e| Marks::of(&e.geom, doc.definitions()))
         .collect();
-    if pairs.is_empty() {
-        return;
-    }
-    pairs.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-    let mut check = |still: &[Point2]| {
-        for p in still {
-            for (moving, staying, plan, i) in near(&pairs, *p, |pair| pair.0) {
-                if moving.eq_tol(*p) && still.iter().any(|q| q.eq_tol(*staying)) {
-                    plans[*plan].held[*i] = true;
-                }
-            }
-        }
-    };
-    let mut still = Vec::new();
-    for (old, new) in before.iter().zip(after) {
-        still.clear();
-        let points = old.points.iter().zip(&new.points);
-        let is_still = |(old, new): &(&(Point2, bool), &(Point2, bool))| old.1 && old.0 == new.0;
-        still.extend(points.filter(is_still).map(|(old, _)| old.0));
-        check(&still);
-    }
-    for (id, entity) in ctx.entities().iter() {
-        if !targets.contains(&id) {
-            still.clear();
-            let marks = Marks::of(&entity.geom, ctx.definitions());
-            still.extend(marks.points.iter().filter(|p| p.1).map(|p| p.0));
-            check(&still);
-        }
-    }
+    // 動いた量は結果に響かないので、図面の大きさに合わせて、どの点も必ず動く量にする。
+    let size = before.iter().flat_map(|m| &m.points);
+    let size = size.fold(1.0, |s: f64, (p, _)| s.max(p.x.abs()).max(p.y.abs()));
+    let after: Vec<Marks> = before
+        .iter()
+        .map(|m| m.shifted(Vec2::new(size, 0.0)))
+        .collect();
+    let moves = Moves::between(&before, &after);
+    let plan = |(id, dim)| Plan::new(id, dim, &moves);
+    let mut plans: Vec<Plan> = dims.into_iter().filter_map(plan).collect();
+    let tables = (doc.entities(), doc.definitions());
+    mark_kept(&mut plans, tables, &targets, (&before, &after));
+    let is_left = |p: &&Plan| p.followed(&moves).is_some_and(|new| new != p.dim);
+    plans.iter().filter(is_left).map(|p| p.id).collect()
 }
 
 /// 半径・直径。円の大きさが変わったら、測る点を新しい円の上へ移し、文字もそのぶん動かす。
@@ -371,24 +435,27 @@ fn follow_circle(dim: &Dimension, center: Point2, on: Point2, moves: &Moves) -> 
     Some(moved)
 }
 
-/// 角度。`points` は頂点と両方の辺の点、`to` はその行き先。頂点は 2 本の線を延ばした交点のこともあり、
-/// 図形の点とは限らない。そのときは、頂点がどこへ行くか分かる動き（全体の平行移動・線に沿った伸び縮み）に
-/// だけ付いていく。
-fn follow_angle(dim: &Dimension, points: [Point2; 3], to: &[Option<Point2>]) -> Option<Dimension> {
-    let [vertex, a, b] = points;
-    let (to_a, to_b) = (to[1].unwrap_or(a), to[2].unwrap_or(b));
-    if let Some(to_vertex) = to[0] {
-        return Some(dim.with_measured(&[to_vertex, to_a, to_b]));
+/// 角度の、線の端が動いたとき。頂点は 2 本の線を延ばした交点のこともあり、図形の点とは限らない。
+/// そのときは、線に沿った伸び縮みにだけ付いていく。
+fn follow_angle(dim: &Dimension, points: &[Measured]) -> Option<Dimension> {
+    let [vertex, a, b] = points else {
+        return None;
+    };
+    // 頂点を共有する別の線だけが動いた。測っている角は変わっていない。
+    if vertex.moved.is_some() && vertex.is_shared {
+        return None;
     }
-    let (by_a, by_b) = (to_a - a, to_b - b);
-    if by_a.eq_tol(by_b) {
-        return Some(dim.translated(by_a));
-    }
-    let is_along = |old: Point2, new: Point2| {
-        let (old, new) = (old - vertex, new - vertex);
+    let to = |p: &Measured| match p.moved {
+        Some(m) if !p.is_shared => p.at + m.by,
+        _ => p.at,
+    };
+    let is_along = |p: &Measured| {
+        let (old, new) = (p.at - vertex.at, to(p) - vertex.at);
         old.dot(new) > 0.0 && eq_len(old.cross(new) / old.len(), 0.0)
     };
-    (is_along(a, to_a) && is_along(b, to_b)).then(|| dim.with_measured(&[vertex, to_a, to_b]))
+    let is_corner = vertex.moved.is_some() || vertex.is_kept;
+    (is_corner || (is_along(a) && is_along(b)))
+        .then(|| dim.with_measured(&[to(vertex), to(a), to(b)]))
 }
 
 #[cfg(test)]
@@ -710,5 +777,41 @@ mod tests {
             assert_eq!(geoms(&doc)[1], opposite);
             assert_eq!(geoms(&doc)[2], radius.translated(by), "弧の上の点と中心");
         }
+    }
+
+    /// 平行移動では、どこにも乗らない点（丸めた角・切った線の元の端）を置いていかない。値は変わらない。
+    #[test]
+    fn a_whole_move_never_changes_the_value() {
+        let by = Vec2::new(-10.0, 0.0);
+        let measured = length(p(0.0, 0.0), p(100.0, 0.0), p(0.0, -20.0));
+        // 右下の角だけを丸めた矩形、右端を切った線。どちらも、寸法は元の角までを測っている。
+        let mut rounded = Polyline::rectangle(p(0.0, 0.0), p(100.0, 60.0));
+        rounded.vertices[1].point = p(90.0, 0.0);
+        rounded.vertices.insert(
+            2,
+            crate::geom::PolyVertex {
+                point: p(100.0, 10.0),
+                bulge: 0.0,
+            },
+        );
+        for shape in [Geometry::Polyline(rounded), line(p(0.0, 0.0), p(70.0, 0.0))] {
+            let (mut doc, ids) = drawing(vec![shape, measured.clone()]);
+            assert_eq!(dimensions_on(&doc, &ids[..1]), vec![ids[1]]);
+            follow(&mut doc, MoveEntities::new("MOVE", vec![ids[0]], by));
+            assert_eq!(geoms(&doc)[1], measured.translated(by));
+        }
+    }
+
+    /// 測っている線の角に触れた別の線だけを動かしても、値は変わらない。
+    #[test]
+    fn a_line_touching_the_corner_does_not_pull_the_length() {
+        let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+        let measured = length(a, b, p(0.0, -20.0));
+        let other = line(b, p(150.0, 40.0));
+        let (mut doc, ids) = drawing(vec![line(a, b), other, measured.clone()]);
+        assert_eq!(dimensions_on(&doc, &ids[1..2]), vec![]);
+        let by = Vec2::new(20.0, 0.0);
+        follow(&mut doc, MoveEntities::new("MOVE", vec![ids[1]], by));
+        assert_eq!(geoms(&doc)[2], measured);
     }
 }

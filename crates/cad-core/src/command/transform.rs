@@ -204,6 +204,10 @@ impl Command for RotateEntities {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn turns(&self) -> Vec<EntityId> {
+        self.targets.clone()
+    }
 }
 
 /// 選択した要素を回転した複製を追加する（元の要素は残る）。
@@ -289,6 +293,10 @@ impl Command for ScaleEntities {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn turns(&self) -> Vec<EntityId> {
+        self.targets.clone()
+    }
 }
 
 /// 選択した要素を拡大縮小した複製を追加する（元の要素は残る）。
@@ -371,6 +379,10 @@ impl Command for MirrorEntities {
 
     fn name(&self) -> &'static str {
         self.name
+    }
+
+    fn turns(&self) -> Vec<EntityId> {
+        self.targets.clone()
     }
 }
 
