@@ -78,10 +78,26 @@ impl OffsetCache {
         }
         #[cfg(test)]
         self.runs.set(self.runs.get() + 1);
-        let made: Result<Vec<_>, String> = sources
-            .iter()
-            .map(|(g, side)| offset(g, distance, *side, corner).map_err(|e| reason(&e)))
-            .collect();
+        let mut failed = 0;
+        let mut why = None;
+        let mut shapes = Vec::with_capacity(sources.len());
+        for (g, side) in sources {
+            match offset(g, distance, *side, corner) {
+                Ok(made) => shapes.push(made),
+                Err(e) => {
+                    failed += 1;
+                    why.get_or_insert_with(|| reason(&e));
+                }
+            }
+        }
+        let made = match why {
+            None => Ok(shapes),
+            Some(why) if sources.len() == 1 => Err(why),
+            Some(_) => Err(format!(
+                "{} 個のうち {failed} 個は、この距離では形が残りません",
+                sources.len()
+            )),
+        };
         *last = Some(Cached {
             sources: sources.iter().map(|(g, s)| ((*g).clone(), *s)).collect(),
             distance,
@@ -137,6 +153,18 @@ impl OffsetTool {
             .min_by(f64::total_cmp)
     }
 
+    /// カーソルを通る形にするのに、カーソルが元の図形に近すぎるか。
+    ///
+    /// 図形を選ぶクリックがダブルクリックになると、2 回目がここへ来る。通すと、元の線と重なって見える複写が
+    /// できて、その距離も覚えてしまう。
+    fn is_too_close(&self, typed: Option<f64>, cursor: Point2, ctx: &ToolCtx<'_>) -> bool {
+        let near = |d: f64| d <= MIN_REACH_PX * ctx.px_len;
+        !self.is_picking()
+            && typed.is_none()
+            && self.passes_cursor(&ctx.settings)
+            && self.distance(None, Some(cursor), ctx).is_none_or(near)
+    }
+
     /// カーソルが `cursor` のときに置くもの。置けなければ、その理由。
     fn plan(
         &self,
@@ -159,6 +187,9 @@ impl OffsetTool {
         let distance = self
             .distance(typed, cursor, ctx)
             .ok_or("距離が決まりません")?;
+        if distance > MAX_DISTANCE {
+            return Err(TOO_FAR.to_owned());
+        }
         let work: f64 = shapes.iter().map(|g| workload(g, distance)).sum();
         if work > MAX_WORK {
             return Err(TOO_HEAVY.to_owned());
@@ -264,6 +295,11 @@ const MAX_WORK: f64 = 1.1e6;
 const TOO_HEAVY: &str =
     "頂点が多く、この距離では計算に時間がかかりすぎます。距離を小さくするか、線を分けてください";
 
+/// カーソルを通る形にするとき、元の図形から離れていなければならない長さ [px]。
+const MIN_REACH_PX: f64 = 5.0;
+
+const TOO_CLOSE: &str = "置く側へカーソルを動かしてください";
+
 const BAD_DISTANCE: &str = "距離は 0 より大きい値を指定してください";
 
 impl Tool for OffsetTool {
@@ -330,6 +366,11 @@ impl Tool for OffsetTool {
         DimKind::Distance
     }
 
+    fn click_refusal(&self, p: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        self.is_too_close(ctx.typed, p, ctx)
+            .then(|| TOO_CLOSE.to_owned())
+    }
+
     fn takes_side(&self, settings: &ToolSettings, typed: Option<f64>) -> bool {
         !self.is_picking() && (typed.is_some() || !self.passes_cursor(settings))
     }
@@ -374,7 +415,10 @@ impl Tool for OffsetTool {
             StepInput::Number(d) => self.place(Some(d), ctx.cursor, ctx),
             StepInput::Point(p) => self.place(ctx.typed, Some(p), ctx),
             StepInput::Enter if self.repeat && !self.is_picking() => {
-                self.place(ctx.typed, ctx.cursor, ctx)
+                match ctx.cursor.and_then(|c| self.click_refusal(c, ctx)) {
+                    Some(why) => StepOutcome::Reject(why),
+                    None => self.place(ctx.typed, ctx.cursor, ctx),
+                }
             }
             StepInput::Enter => StepOutcome::Finish,
         }
@@ -389,7 +433,7 @@ impl Tool for OffsetTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        if self.is_picking() {
+        if self.is_picking() || self.is_too_close(ctx.typed, cursor, ctx) {
             return Vec::new();
         }
         self.plan(ctx.typed, Some(cursor), ctx)
@@ -402,7 +446,8 @@ impl Tool for OffsetTool {
         if self.is_picking() {
             return None;
         }
-        self.plan(ctx.typed, Some(cursor), ctx).err()
+        self.click_refusal(cursor, ctx)
+            .or_else(|| self.plan(ctx.typed, Some(cursor), ctx).err())
     }
 
     fn distance_now(&self, cursor: Option<Point2>, ctx: &ToolCtx<'_>) -> Option<f64> {

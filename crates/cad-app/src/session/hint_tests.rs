@@ -487,7 +487,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
     // まだ距離を決めていないうちと、決めた後。
     w.esc().text("O").click(33.0, 0.0);
-    w.text("M").text("T").text("M").text("T").click(33.0, 4.0);
+    w.text("M").text("T").text("M").text("T").click(33.0, 14.0);
     w.click(33.0, 0.0).text("M");
     w.esc()
         .text("M")

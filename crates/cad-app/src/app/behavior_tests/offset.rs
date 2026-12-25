@@ -615,3 +615,76 @@ fn an_offset_between_texts_keeps_the_automatic_height() {
     assert_eq!(made.len(), 2, "{made:?}");
     assert!((made[0] - made[1]).abs() < 0.001, "{made:?}");
 }
+
+/// カーソルを通る形では、元の線から 5px 以内のクリックを断る。図形を選ぶダブルクリックで、重なって見える
+/// 複写ができない。仮の形も出さず、距離も覚えない。
+#[test]
+fn a_click_too_close_to_the_source_is_refused() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    for through in [false, true] {
+        for px in [0.0, 2.0, 4.0] {
+            let mut h = with(Geometry::Line(line), true);
+            run(&mut h, "O");
+            if through {
+                run(&mut h, "35");
+                run(&mut h, "T");
+            }
+            let remembered = h.state().session.tool_settings().offset_distance;
+            // 中点・端点へ吸い付かない所。断りの行が増えると作図領域がずれるので、そのたびに測る。
+            let above = |h: &Harness<'_, CadApp>, px: f32| {
+                h.state().viewport.model_to_screen(p(200.0, 100.0)) - egui::vec2(0.0, px)
+            };
+            let pos = above(&h, px);
+            super::click(&mut h, pos);
+            let pos = above(&h, px);
+            super::click(&mut h, pos);
+            let pos = above(&h, px);
+            hover(&mut h, pos);
+            let what = format!("T {through} {px}px");
+            assert_eq!(shapes(&h).len(), 1, "{what}");
+            assert_eq!(preview(&h), [], "{what}");
+            assert!(shows(&h, "置く側へカーソルを動かして"), "{what}");
+            let now = h.state().session.tool_settings().offset_distance;
+            assert!((now - remembered).abs() < 0.001, "{what}: {now}");
+
+            let pos = above(&h, 7.0);
+            hover(&mut h, pos);
+            assert_eq!(preview(&h).len(), 1, "{what}: 離せば見える");
+            super::click(&mut h, pos);
+            assert_eq!(shapes(&h).len(), 2, "{what}: 離せば置ける");
+        }
+    }
+}
+
+/// 近くても、打った座標と距離は受け付ける。
+#[test]
+fn a_typed_point_close_to_the_source_is_accepted() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    for text in ["200,100.5", "0.5"] {
+        let mut h = with(Geometry::Line(line), true);
+        run(&mut h, "O");
+        click_model(&mut h, p(200.0, 100.0));
+        hover_model(&mut h, p(200.0, 150.0));
+        run(&mut h, text);
+        let expected = Line::new(p(100.0, 100.5), p(500.0, 100.5));
+        assert_eq!(shapes(&h)[1..], [Geometry::Line(expected)], "{text}");
+    }
+}
+
+/// いくつも選んで一部の形が残らないとき、いくつ残らないかを言う。
+#[test]
+fn the_refusal_counts_the_shapes_that_vanish() {
+    let circle = |x: f64, r: f64| Geometry::Circle(Circle::new(p(x, 200.0), r));
+    let mut h = with(circle(200.0, 60.0), true);
+    // 真ん中が同じなので、カーソルはどの円の内側にもある。
+    for r in [10.0, 20.0] {
+        add(&mut h, circle(200.0, r));
+    }
+    run(&mut h, "SELECTALL");
+    run(&mut h, "O");
+    hover_model(&mut h, p(203.0, 200.0));
+    run(&mut h, "30");
+    let last = errors(&h).pop().expect("断る");
+    assert!(last.contains("3 個のうち 2 個は"), "{last}");
+    assert_eq!(shapes(&h).len(), 3);
+}

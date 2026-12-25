@@ -681,6 +681,7 @@ impl Session {
             crossed: &self.crossed,
             settings: self.settings,
             first_text_height: self.first_text_height(),
+            px_len: self.px_len,
             editing: self.editing.as_ref(),
             typed: self.typed_value(),
             cursor: self.cursor,
@@ -1622,6 +1623,15 @@ impl Session {
             || self.aim.is_between()
             || !self.tool.as_deref().is_some_and(confirms)
         {
+            // 2 点の中点の 1 つ目は、まだツールへ渡る点ではない。
+            let refusal = self.tool.as_ref().and_then(|t| {
+                let is_first = self.aim.is_between() && self.aim.first().is_none();
+                (!is_first).then(|| t.click_refusal(self.aimed(p), &self.ctx(doc)))?
+            });
+            if let Some(why) = refusal {
+                self.cmdline.error(why);
+                return;
+            }
             self.feed_tool(StepInput::Point(p), doc);
             return;
         }
