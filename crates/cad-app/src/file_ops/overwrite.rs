@@ -100,6 +100,8 @@ impl Overwrite {
                 if let (Some(list), Some(kinds)) = (&missing.drawn, missing.drawn_kinds()) {
                     let how = if kinds == "作図線" {
                         "端のある、長い線分になります".to_owned()
+                    } else if missing.is_only_split() {
+                        "形は残りますが、1 つの文字としては直せなくなります".to_owned()
                     } else {
                         format!("形は残りますが、{kinds}としては直せなくなります")
                     };

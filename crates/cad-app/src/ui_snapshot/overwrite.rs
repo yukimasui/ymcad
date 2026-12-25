@@ -146,6 +146,25 @@ fn ui_snapshot_overwrite_dxf_looks() {
     }
 }
 
+/// 何行もある文字だけの DXF を、開いたとき・保存するとき。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_overwrite_dxf_split() {
+    let dir = TempDir::new("overwrite_split_shot");
+    let path = dir.join("注記.dxf");
+    let note = r"注記\P1. 寸法は mm とする\P2. 指示のない角は面取りする";
+    let text = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nMTEXT\n8\n0\n10\n0\n20\n60\n40\n3\n71\n1\n1\n{note}\n\
+         0\nENDSEC\n0\nEOF\n"
+    );
+    std::fs::write(&path, text).expect("書ける");
+    let mut h = harness();
+    open(&mut h, &path);
+    shot(&mut h, "overwrite_dxf_split_opened");
+    ctrl(&mut h, egui::Key::S, false);
+    shot(&mut h, "overwrite_dxf_split");
+}
+
 /// 消えるものの無い DXF を開いたとき・別の所で変わったとき・拡張子を足した名前がもうあったとき。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]

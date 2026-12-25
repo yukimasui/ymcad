@@ -14,6 +14,8 @@ mod linetypes;
 mod names;
 mod text;
 
+pub(super) use text::is_split;
+
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;

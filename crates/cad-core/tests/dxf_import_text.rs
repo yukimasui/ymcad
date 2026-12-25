@@ -212,7 +212,7 @@ fn missing_height_comes_from_the_style_and_the_header() {
     assert_eq!(heights(&report), [7.0, 3.0]);
     let report = read_ok(&(table + &body));
     assert_eq!(heights(&report), [7.0]);
-    assert_eq!(lost(&report), [("値の壊れた図形", 1)]);
+    assert_eq!(lost(&report), [("値の壊れた文字", 1)]);
 }
 
 /// 見えない文字は黙って捨て、壊れた値の文字は数える。どちらも、ほかの図形は読める。
@@ -234,7 +234,17 @@ fn blank_and_broken_texts_do_not_stop_the_file() {
     ];
     let report = entities(&(broken.concat() + &line()));
     assert_eq!(report.document.entities().len(), 1);
-    assert_eq!(lost(&report), [("値の壊れた図形", broken.len())]);
+    assert_eq!(lost(&report), [("値の壊れた文字", broken.len())]);
+    // 何が無いかを言う。線や円は、まとめて「図形」。
+    let circle = g(0, "CIRCLE") + &at(10, 0.0, 0.0) + &g(40, 0);
+    let report = entities(&(broken[0].repeat(2) + &circle));
+    let expected =
+        "座標や大きさの値が壊れている図形 3 件は読み込みませんでした（文字 2 件、図形 1 件）";
+    assert_eq!(report.warnings, [expected]);
+    assert_eq!(
+        lost(&report),
+        [("値の壊れた文字", 2), ("値の壊れた図形", 1)]
+    );
 }
 
 /// 縦横の倍率が違う参照の中の文字は、行の長さと字の高さが合い、小さくなりすぎた文字でファイルが開けなくならない。
@@ -402,6 +412,35 @@ fn what_text_cannot_show_is_said_in_one_line() {
     assert_eq!(report.warnings, [expected]);
     assert!(report.lost.iter().all(|l| l.is_look), "図形は、残っている");
     assert_eq!(texts(&report).len(), 6);
+}
+
+/// 書くと行ごとに分かれる文字は、上書きの前に聞けるように数える。書いた後は、もう無い。
+#[test]
+fn a_text_that_is_split_when_written_is_counted() {
+    let split = mtext(r"上\P下", "") + &mtext("one two three", &g(41, 8));
+    // 1 行に収まるもの・字のある行が 1 つだけのもの・もとから 1 行のもの。
+    let whole = mtext("one two", &g(41, 80)) + &mtext(r"上\P", "") + &text("a", "");
+    let attrib = g(0, "ATTRIB") + &mtext(r"上\P下", "").replacen("0\nMTEXT\n", "", 1);
+    let blocks = block("B", &split) + &block("*D1", &split);
+    let placed = insert("B", "") + &insert("B", "") + &attrib;
+    let dimension = g(0, "DIMENSION") + &g(2, "*D1");
+    let report = drawing("", &blocks, &(split + &whole + &placed + &dimension));
+    let each = report.lost.iter();
+    let each: Vec<_> = each.map(|l| (&*l.name, l.count, l.is_drawn)).collect();
+    let expected = [
+        ("何行もある文字", 4, true),
+        ("寸法", 1, true),
+        ("属性", 1, true),
+    ];
+    assert_eq!(
+        each, expected,
+        "ファイルにある数。寸法と属性は、二重に数えない"
+    );
+    let said = |line: &&String| line.contains("何行も");
+    assert_eq!(report.warnings.iter().find(said), None);
+
+    let written = cad_core::dxf::write::write_to_string(&report.document);
+    assert_eq!(lost(&read_ok(&written.text)), []);
 }
 
 /// 属性は、部品と 1 つのグループになる。見えない属性と、属性のひな形は出さない。

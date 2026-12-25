@@ -61,6 +61,11 @@ fn rows(text: &Text) -> Vec<TextLine<'_>> {
     lines.filter(|line| !line.text.trim().is_empty()).collect()
 }
 
+/// 書くと、行ごとの `TEXT` に分かれるか。
+pub(in crate::dxf) fn is_split(text: &Text) -> bool {
+    rows(text).len() > 1
+}
+
 /// 1 行ごとに 1 つの `TEXT` を書く。R12 の `TEXT` は 1 行しか持てない。
 pub(super) fn write_text(
     w: &mut Writer,
@@ -153,7 +158,7 @@ pub(super) fn escaped(row: &str) -> String {
 /// 文字のうち、ほかの CAD で違って見えるものの警告。
 pub(super) fn losses(doc: &Document, names: &Names) -> Vec<String> {
     let mut warnings = Vec::new();
-    let split = texts(doc).filter(|text| rows(text).len() > 1).count();
+    let split = texts(doc).filter(|text| is_split(text)).count();
     if split > 0 {
         warnings.push(format!(
             "何行もある文字 {split} 個は、DXF R12 では 1 行ずつしか書けないため、行ごとの文字に分けました"
