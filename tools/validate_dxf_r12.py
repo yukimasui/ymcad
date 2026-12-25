@@ -238,6 +238,15 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
         if var not in header:
             warnings.append(f"ヘッダ変数 {var} が無い。拒否する読み手がある")
 
+    # 現在レイヤ（$CLAYER）は、レイヤの表にあること。
+    layer_names = [
+        pairs[i + 1][1]
+        for i, pair in enumerate(pairs[:-1])
+        if pair == ("0", "LAYER") and pairs[i + 1][0] == "2"
+    ]
+    if header.get("$CLAYER") not in layer_names:
+        errors.append(f"$CLAYER {header.get('$CLAYER')!r} がレイヤの表に無い")
+
     # 5. R12 に無いエンティティ
     entities = [v for c, v in pairs if c == "0"]
     banned = NOT_IN_R12 & set(entities)

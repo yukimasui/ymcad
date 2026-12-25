@@ -532,9 +532,7 @@ pub(super) mod tests {
         }
         // 現在レイヤがロック中なら、layer を省いても描かない。
         let lock = s.doc.layers().by_name("LOCK").unwrap();
-        s.doc
-            .apply(Box::new(cad_core::command::SetCurrentLayer::new(lock)))
-            .unwrap();
+        s.doc.set_current_layer(lock).unwrap();
         let msg = rejected(&mut s, "add_entities", json!({ "entities": line }));
         assert!(msg.contains("ロック中"), "{msg}");
     }

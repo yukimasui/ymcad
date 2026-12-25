@@ -2305,6 +2305,13 @@ impl CadApp {
                 for cmd in commands {
                     self.session.apply_external(cmd, &mut self.doc);
                 }
+                if let Some(layer) = self.layer_panel.take_chosen() {
+                    let before = self.doc.revision();
+                    self.session.set_current_layer(layer, &mut self.doc);
+                    // 打ちかけの値は、このあとプロパティパネルが確定する。
+                    self.properties_panel
+                        .follow_revision(before, self.doc.revision());
+                }
                 match self.layer_panel.take_notice() {
                     Some(PanelNotice::Info(text)) => self.session.cmdline.info(text),
                     Some(PanelNotice::Warning(text)) => self.session.cmdline.warn(text),

@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use crate::command::{Applied, Command, EditCtx, UndoStack};
 use crate::component::{shown_parts, DefinitionTable};
 use crate::entity::EntityStore;
-use crate::error::Result;
+use crate::error::{CadError, Result};
 use crate::geom::Aabb;
 use crate::group::GroupTable;
-use crate::layer::LayerTable;
+use crate::layer::{LayerId, LayerTable};
 
 /// 1 つの図面。
 ///
@@ -18,6 +18,7 @@ use crate::layer::LayerTable;
 ///
 /// [`apply`](Self::apply) / [`undo`](Self::undo) / [`redo`](Self::redo) 以外に
 /// エンティティを変更する手段を **意図的に用意していない**。
+/// 現在レイヤだけは、図形を変えないので [`set_current_layer`](Self::set_current_layer) で切り替える。
 /// `entities_mut` や `DerefMut` を生やすと、その瞬間に Undo の正しさが失われる。
 #[derive(Debug)]
 pub struct Document {
@@ -243,6 +244,24 @@ impl Document {
         }
     }
 
+    /// 現在レイヤを切り替える。`.ymc` にはこれも書く。
+    ///
+    /// **取り消しの 1 手にも、未保存の変更にもしない**（ADR-0082）。版番号は進む。
+    ///
+    /// # Errors
+    ///
+    /// 存在しないレイヤの場合 [`CadError::LayerNotFound`]。
+    pub fn set_current_layer(&mut self, id: LayerId) -> Result<()> {
+        if self.layers.get(id).is_none() {
+            return Err(CadError::LayerNotFound);
+        }
+        if self.layers.current() != id {
+            self.revision += 1;
+        }
+        self.layers.set_current(id);
+        Ok(())
+    }
+
     /// Undo 履歴を捨てる。
     ///
     /// 履歴が無くなって初めて、削除済みスロットを安全に回収できる。
@@ -311,14 +330,13 @@ impl DocumentCopy {
 mod tests {
     use super::*;
     use crate::command::{
-        AddEntities, AddLayer, DefineComponent, DeleteEntities, InsertInstance, MacroCommand,
-        SetCurrentLayer, SetLayerProperties,
+        AddEntities, AddLayer, DefineComponent, DeleteEntities, DeleteLayer, InsertInstance,
+        MacroCommand, SetLayerProperties,
     };
     use crate::component::Placement;
     use crate::entity::{Entity, Geometry};
-    use crate::error::CadError;
     use crate::geom::{Line, Point2, Xline};
-    use crate::layer::{AciColor, LayerId};
+    use crate::layer::AciColor;
 
     fn line(x: f64) -> Entity {
         Entity::new(
@@ -401,6 +419,42 @@ mod tests {
         assert!(d.is_dirty(), "保存した図面とは違う");
     }
 
+    /// 無いレイヤは断り、何も変えない。
+    #[test]
+    fn a_missing_layer_cannot_be_made_current() {
+        let mut d = Document::new();
+        d.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+            .unwrap();
+        let wall = d.layers().by_name("壁").unwrap();
+        d.undo().unwrap();
+        let revision = d.revision();
+        assert_eq!(d.set_current_layer(wall), Err(CadError::LayerNotFound));
+        assert_eq!(d.layers().current(), LayerId::ZERO);
+        assert_eq!(d.revision(), revision);
+    }
+
+    /// レイヤの削除を取り消し、そのレイヤを現在レイヤにしてからでも、やり直せる。もう一度取り消すと、
+    /// また現在レイヤになる。その先の操作もやり直せる。
+    #[test]
+    fn deleting_a_layer_can_be_redone_after_making_it_current() {
+        let mut d = Document::new();
+        d.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+            .unwrap();
+        let wall = d.layers().by_name("壁").unwrap();
+        d.apply(Box::new(DeleteLayer::new(wall))).unwrap();
+        add(&mut d, 0.0);
+        d.undo().unwrap();
+        d.undo().unwrap();
+        d.set_current_layer(wall).unwrap();
+
+        assert_eq!(d.redo().unwrap(), Some("LAYER_DELETE"));
+        assert_eq!(d.layers().current(), LayerId::ZERO);
+        assert_eq!(d.redo().unwrap(), Some("LINE"));
+        d.undo().unwrap();
+        d.undo().unwrap();
+        assert_eq!(d.layers().current(), wall);
+    }
+
     /// 写しは ID も現在レイヤも同じで、図面に戻していじっても元の図面は変わらないこと。
     #[test]
     fn a_copy_keeps_the_ids_and_is_detached_from_the_drawing() {
@@ -413,7 +467,7 @@ mod tests {
         d.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
             .unwrap();
         let wall = d.layers().by_name("壁").unwrap();
-        d.apply(Box::new(SetCurrentLayer::new(wall))).unwrap();
+        d.set_current_layer(wall).unwrap();
         d.mark_saved(Some(PathBuf::from("/tmp/a.ymc")));
         let revision = d.revision();
 
