@@ -217,7 +217,8 @@ pub(super) fn multileader(
             (Part::Line, 305, "}") => part = Part::Leader,
             (Part::Leader | Part::Line, ..) => {
                 let leader = leaders.last_mut()?;
-                match (&part, p.code, p.value) {
+                // 304 は文字の中身にも使うので、前後の空白を残して読んでいる。
+                match (&part, p.code, p.value.trim()) {
                     (Part::Leader, 304, "LEADER_LINE{") => {
                         part = Part::Line;
                         leader.lines.push(Vec::new());
@@ -314,6 +315,7 @@ impl Label {
             spacing: self.spacing,
             is_exact: self.is_exact,
             extent: None,
+            has_own_color: false,
         };
         match source.to_text(common) {
             Outcome::Read(text) => Some(Geometry::Text(text)),

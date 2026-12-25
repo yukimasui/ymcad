@@ -195,11 +195,11 @@ impl Looks {
         linetype
     }
 
-    /// `layer` にある図形 1 つを数える。`is_in_block` は、ブロックの中の図形か。
+    /// `layer` にある図形 1 つを数える。`is_byblock_shown` は、BYBLOCK と書いてあれば、そのとおりに置いた側の
+    /// 色で描かれるか。
     ///
-    /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。ブロックの中のレイヤ 0 の
-    /// 図形の BYBLOCK も同じ（レイヤ 0 の中身は、置いた側の色で描く。[`crate::component::shown_parts`]）。
-    pub(super) fn count(&mut self, own: &OwnLooks, layer: &str, is_in_block: bool) {
+    /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。
+    pub(super) fn count(&mut self, own: &OwnLooks, layer: &str, is_byblock_shown: bool) {
         if own.linetype.is_some() || own.lineweight.is_some() || own.is_scaled {
             let of_layer = self.layers.get(layer).copied();
             let (linetype, lineweight) =
@@ -218,7 +218,7 @@ impl Looks {
         self.transparent += usize::from(own.is_transparent);
         self.wide += usize::from(own.is_wide);
         self.recolored += usize::from(own.is_recolored);
-        self.byblock += usize::from(own.is_byblock && !(is_in_block && layer == "0"));
+        self.byblock += usize::from(own.is_byblock && !is_byblock_shown);
         if own.text != 0 {
             for (look, count) in self.texts.iter_mut().enumerate() {
                 *count += usize::from(own.text & (1 << look) != 0);

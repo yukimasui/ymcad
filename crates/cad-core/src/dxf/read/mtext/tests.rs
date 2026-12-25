@@ -74,6 +74,36 @@ fn broken_codes_do_not_stop_the_rest() {
     assert_eq!((&*plain.content, plain.is_mixed), ("深後", true));
 }
 
+/// `;` の無い記号が続いても、記号のたびに最後まで探さない。探すと、長さの 2 乗（この文字で 4 兆バイト）になって、
+/// このテストが終わらない。
+#[test]
+fn codes_without_an_end_are_not_searched_again_and_again() {
+    let raw = r"\f\p".repeat(1_000_000) + "字";
+    assert_eq!(parse(&raw).content, "字");
+    // 手前に `;` があっても同じ。
+    let raw = r"\fA;\pqc;".to_owned() + &raw;
+    let plain = parse(&raw);
+    assert_eq!(
+        (&*plain.content, plain.format.align),
+        ("字", Some(HAlign::Center))
+    );
+}
+
+/// 書式が変わるたびに、効いている字を数え分ける。区別する上限より後の書式は、数えない。
+#[test]
+fn letters_are_counted_for_the_format_in_effect() {
+    let height = |raw: &str| parse(raw).format.height;
+    assert_eq!(height(r"a{\H3;bb}cccc"), 2.0);
+    assert_eq!(height(r"a{\H3;bb}c{\H3;dd}"), 3.0);
+    assert_eq!(height(r"a{\H9;{\H3;b}cc}d"), 9.0);
+
+    let many: String = (0..MAX_FORMATS + 50)
+        .map(|i| format!(r"\W{i}.5;a"))
+        .collect();
+    let plain = parse(&(many + &"b".repeat(1000) + r"\W0.5;cc"));
+    assert_eq!((plain.format.width, plain.is_mixed), (0.5, true));
+}
+
 /// 全体で同じ書式ならそれを使い、途中で変わるなら、いちばん広く使われているものにそろえる。
 #[test]
 fn the_most_used_format_is_kept() {

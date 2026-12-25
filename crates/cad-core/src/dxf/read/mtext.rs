@@ -76,6 +76,8 @@ pub(super) struct Source {
     pub is_exact: bool,
     /// 元の CAD で組んだときの、文字全体の高さ。書いてあれば、行の数が分かる。
     pub extent: Option<f64>,
+    /// 色が、この文字だけのものか。引き出し線では、線や矢印と共通なので、中身の色の指定は使わない。
+    pub has_own_color: bool,
 }
 
 /// `MTEXT`。`embedded` には、段組みと、元の CAD で組んだときの大きさがある。
@@ -154,6 +156,7 @@ fn read(
         spacing: number(44, 1.0),
         is_exact: choice(73) == 2,
         extent,
+        has_own_color: true,
     };
     source.to_text(common)
 }
@@ -173,7 +176,7 @@ impl Source {
             return Outcome::Blank;
         }
         let format = plain.format;
-        if let Some(paint) = format.paint {
+        if let Some(paint) = format.paint.filter(|_| self.has_own_color) {
             common.color = paint.color;
             common.looks.is_byblock = paint.is_byblock;
             common.looks.is_recolored = paint.is_recolored;
@@ -285,6 +288,8 @@ impl Plain {
             outer: Vec::new(),
             skipped: 0,
             formats: vec![(base, 0)],
+            now_at: None,
+            has_no_semicolon: false,
             is_stacked: false,
             is_lined: false,
         };
@@ -317,6 +322,10 @@ struct Parser {
     skipped: usize,
     /// 出てきた書式と、それが効いている字の数。
     formats: Vec<(Format, usize)>,
+    /// `now` の、`formats` での番号。`None` は、まだ探していない。1 字ごとに探すと、書式の多い文字で遅い。
+    now_at: Option<usize>,
+    /// この先に `;` が無い。記号のたびに最後まで探すと、長さの 2 乗の時間がかかる。
+    has_no_semicolon: bool,
     is_stacked: bool,
     is_lined: bool,
 }
@@ -338,7 +347,7 @@ impl Parser {
                 Some('{') if self.outer.len() < MAX_DEPTH => self.outer.push(self.now),
                 Some('{') => self.skipped += 1,
                 Some('}') if self.skipped > 0 => self.skipped -= 1,
-                Some('}') => self.now = self.outer.pop().unwrap_or(self.now),
+                Some('}') => self.change(|now, outer| *now = outer.pop().unwrap_or(*now)),
                 _ => self.put(c),
             }
         }
@@ -352,12 +361,34 @@ impl Parser {
         if c.is_whitespace() {
             return;
         }
-        let known = self.formats.iter().position(|(f, _)| *f == self.now);
-        if let Some(at) = known {
-            self.formats[at].1 += 1;
-        } else if self.formats.len() < MAX_FORMATS {
-            self.formats.push((self.now, 1));
+        let at = self.now_at.unwrap_or_else(|| {
+            let known = self.formats.iter().position(|(f, _)| *f == self.now);
+            known.unwrap_or(self.formats.len())
+        });
+        self.now_at = Some(at);
+        if at == self.formats.len() && at < MAX_FORMATS {
+            self.formats.push((self.now, 0));
         }
+        // 上限の後の書式は、数えない。
+        if let Some((_, count)) = self.formats.get_mut(at) {
+            *count += 1;
+        }
+    }
+
+    /// 書式（1 つ目）を変える。2 つ目は、外側の書式。
+    fn change(&mut self, change: impl FnOnce(&mut Format, &mut Vec<Format>)) {
+        change(&mut self.now, &mut self.outer);
+        self.now_at = None;
+    }
+
+    /// 次の `;` の手前と後ろ。
+    fn split_at_semicolon<'a>(&mut self, rest: &'a str) -> Option<(&'a str, &'a str)> {
+        if self.has_no_semicolon {
+            return None;
+        }
+        let found = rest.split_once(';');
+        self.has_no_semicolon = found.is_none();
+        found
     }
 
     /// `\` の後ろを読み、その残りを返す。
@@ -375,7 +406,11 @@ impl Parser {
             'l' | 'o' | 'k' => {}
             'S' => return self.stack(after),
             // フォント。`;` が無ければ、どこまでが名前か分からない。
-            'f' | 'F' => return after.split_once(';').map_or(after, |(_, rest)| rest),
+            'f' | 'F' => {
+                return self
+                    .split_at_semicolon(after)
+                    .map_or(after, |(_, rest)| rest)
+            }
             'p' => return self.paragraph(after),
             'H' | 'W' | 'Q' | 'T' | 'A' | 'C' | 'c' => {
                 let (value, is_relative, rest) = value(after);
@@ -399,19 +434,18 @@ impl Parser {
     fn set(&mut self, command: char, value: f64, is_relative: bool) {
         let scaled = |now: f64| if is_relative { now * value } else { value };
         let is_size = |v: &f64| v.is_finite() && *v > 0.0;
-        let now = &mut self.now;
-        match command {
+        self.change(|now, _| match command {
             'H' => {
                 now.height = Some(scaled(now.height))
                     .filter(is_size)
-                    .unwrap_or(now.height)
+                    .unwrap_or(now.height);
             }
             'W' => now.width = Some(scaled(now.width)).filter(is_size).unwrap_or(now.width),
             'Q' => now.slant = value,
             'C' | 'c' => now.paint = paint(command, value).or(now.paint),
             // 字の間隔（`\T`）と、行の中の縦の位置（`\A`）は、持つ所が無く、見た目もほとんど変わらない。
             _ => {}
-        }
+        });
     }
 
     /// 上下に重ねた字（`\S1/2;`）。1 行に並べる。
@@ -463,19 +497,20 @@ impl Parser {
 
     /// 段落の書式（`\pxi-3,l4,qc;`）。使うのは揃え（`q`）だけ。
     fn paragraph<'a>(&mut self, rest: &'a str) -> &'a str {
-        let Some((settings, after)) = rest.split_once(';') else {
+        let Some((settings, after)) = self.split_at_semicolon(rest) else {
             return rest;
         };
         let mut settings = settings
             .split(',')
             .map(|s| s.trim().trim_start_matches('x'));
         if let Some(align) = settings.find_map(|s| s.strip_prefix('q')) {
-            self.now.align = match align.chars().next() {
+            let align = match align.chars().next() {
                 Some('c') => Some(HAlign::Center),
                 Some('r') => Some(HAlign::Right),
                 Some('l' | 'j' | 'd') => Some(HAlign::Left),
                 _ => None,
             };
+            self.change(|now, _| now.align = align);
         }
         after
     }

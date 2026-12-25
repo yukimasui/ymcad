@@ -250,6 +250,14 @@ struct Log {
 }
 
 impl Log {
+    /// `before` より後に展開の中で起きたことを、ファイル上の `INSERT` 1 件として数える。
+    fn count_expansion(&mut self, before: ExpansionHits) {
+        let hits = self.hits;
+        self.expansion_degenerate += usize::from(hits.degenerate > before.degenerate);
+        self.too_deep_expansion += usize::from(hits.too_deep > before.too_deep);
+        self.expansion_truncated += usize::from(hits.budget > before.budget);
+    }
+
     /// 元のファイルにあって、図面に無いもの。多い順で、見た目だけのものは後ろ（多くなりやすいので、
     /// 混ぜると、図形が無いことが埋もれる）。
     ///
@@ -747,6 +755,7 @@ impl Converter<'_> {
                 RawShape::Lines(lines) => lines,
                 RawShape::Insert(rec) | RawShape::Picture(rec) => {
                     let before = out.len();
+                    let hits_before = self.log.hits;
                     let mut place = |this: &mut Self| {
                         this.convert_insert(rec, raw, m, stack, in_expansion, out);
                     };
@@ -770,6 +779,9 @@ impl Converter<'_> {
                         self.repeat_attributes(attributes, rec, m, out);
                     }
                     self.owner = outside;
+                    if !in_expansion {
+                        self.log.count_expansion(hits_before);
+                    }
                     continue;
                 }
             };
@@ -798,6 +810,8 @@ impl Converter<'_> {
     }
 
     /// 並べた参照（MINSERT）の属性を、2 つ目からのマスにも出す。1 つ目のマスのぶんは、ファイルにある。
+    ///
+    /// 出せなかったものは、展開の中と同じに記録する（[`ExpansionHits`]）。
     fn repeat_attributes(
         &mut self,
         attributes: &[RawEntity],
@@ -814,10 +828,12 @@ impl Converter<'_> {
                 if !self.take_expansion_budget() {
                     return;
                 }
-                if let Some(geom) = transform_geometry(geom, moved) {
-                    self.log.expanded_entities += extra_weight(&geom);
-                    out.push(self.entity(geom, raw));
-                }
+                let Some(geom) = transform_geometry(geom, moved) else {
+                    self.log.hits.degenerate += 1;
+                    continue;
+                };
+                self.log.expanded_entities += extra_weight(&geom);
+                out.push(self.entity(geom, raw));
             }
         }
     }
@@ -962,7 +978,6 @@ impl Converter<'_> {
 
         let xform = rec.xform(block.base);
         let def_id = self.def_ids.get(&key).copied();
-        let hits_before = self.log.hits;
         let mut expanded = false;
         let mut degenerate = false;
 
@@ -1038,17 +1053,6 @@ impl Converter<'_> {
             }
         } else if expanded {
             self.log.expanded += 1;
-        }
-        // 展開の中で起きたことを、この INSERT 1 件として数える。
-        let hits = self.log.hits;
-        if hits.degenerate > hits_before.degenerate {
-            self.log.expansion_degenerate += 1;
-        }
-        if hits.too_deep > hits_before.too_deep {
-            self.log.too_deep_expansion += 1;
-        }
-        if hits.budget > hits_before.budget {
-            self.log.expansion_truncated += 1;
         }
     }
 }
@@ -1169,9 +1173,18 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     }
     let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
     let in_drawing = entity_records.iter().map(|raw| (raw, false));
+    // この後ろに続く、ブロック参照の属性の数。
+    let mut attributes = 0;
     for (raw, is_in_block) in in_drawing.chain(in_blocks.map(|raw| (raw, true))) {
         let layer = &parsed.layer_names[raw.layer];
-        log.looks.count(&raw.looks, layer, is_in_block);
+        // 属性と、ブロックの中のレイヤ 0 の図形は、置いた側の色で描く（[`Converter::look`]・
+        // [`crate::component::shown_parts`]）。
+        let is_byblock_shown = attributes > 0 || is_in_block && layer == "0";
+        attributes = match &raw.shape {
+            RawShape::Insert(_) | RawShape::Picture(_) => raw.followers,
+            _ => attributes.saturating_sub(1),
+        };
+        log.looks.count(&raw.looks, layer, is_byblock_shown);
         let is_clipped = || parsed.objects.clipped.contains(&raw.handle);
         log.clipped += usize::from(matches!(raw.shape, RawShape::Insert(_)) && is_clipped());
     }
@@ -1468,6 +1481,28 @@ mod tests {
         let report = read_with_limits(&text, few(200)).expect("読める");
         assert_eq!(report.document.entities().len(), 200 / 10);
         assert!(report.warnings.iter().any(|w| w.contains("打ち切り")));
+    }
+
+    /// 並べた参照の属性が上限で欠けたら、黙って捨てず、その参照 1 件として知らせる。
+    #[test]
+    fn attributes_of_an_array_past_the_limit_are_reported() {
+        let attrib = g(0, "ATTRIB") + &g(40, 1.0) + &g(1, "A");
+        let blocks = block("E", &line(0.0)) + &block("F", &line(0.0).repeat(2));
+        let truncated = |ents: &str| {
+            let report = read_with_limits(&dxf(&blocks, ents), few(150)).expect("読める");
+            let lost: Vec<_> = report.lost.iter().map(|l| (&*l.name, l.count)).collect();
+            assert!(lost.contains(&("ブロック参照", 1)), "{lost:?}");
+            let count = |w: &&String| w.contains("など 1 件の展開を途中で打ち切り");
+            assert_eq!(report.warnings.iter().filter(count).count(), 1);
+            report.document.entities().len()
+        };
+        // 参照 100 個と、1 つ目のマスの属性と、残りの枠に収まる 50 個。
+        assert_eq!(truncated(&(minsert("E", 10) + &attrib)), 100 + 1 + 50);
+        // 中身の展開も打ち切ったときも、1 件。
+        assert_eq!(
+            truncated(&(minsert("F", 10) + &g(41, 2.0) + &attrib)),
+            150 + 1
+        );
     }
 
     /// 並べたものをさらに並べても、置くたびに参照先の中身をたどらない。たどると、並べる数の掛け算

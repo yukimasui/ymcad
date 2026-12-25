@@ -454,7 +454,10 @@ fn attributes_on_layer_zero_follow_their_block() {
         + &attrib("0", 0)
         + &attrib("0", 2)
         + &attrib("WALL", 256)
-        + &g(0, "SEQEND");
+        + &attrib("WALL", 0)
+        + &g(0, "SEQEND")
+        + &line()
+        + &g(62, 0);
     let report = drawing(&layers, &block("B", &line()), &ents);
     let doc = &report.document;
     let read: Vec<_> = doc
@@ -469,8 +472,13 @@ fn attributes_on_layer_zero_follow_their_block() {
         ("TAGS", blue),
         ("TAGS", ColorSpec::Aci(AciColor(2))),
         ("WALL", ColorSpec::ByLayer),
+        ("WALL", blue),
+        ("0", ColorSpec::ByLayer),
     ];
     assert_eq!(read, expected);
+    // 属性の BYBLOCK は、そのとおりの色になる。残るのは、ブロックの外の線だけ。
+    let warned = |w: &String| w.contains("ブロックに従う色 1 件");
+    assert!(report.warnings.iter().any(warned), "{:?}", report.warnings);
 }
 
 /// 並べた参照（MINSERT）の属性は、どのマスにも出る。
@@ -584,4 +592,23 @@ fn the_text_of_a_multileader_is_drawn_with_its_line() {
     assert!(report.unread.is_empty());
     // 高さの分からない文字は出せない。
     assert_eq!(entities(&whole("", 0.0)).unread["MULTILEADER"], 1);
+
+    // 中身の色の指定は、線と矢印の色を変えない。
+    let blue = |content: &str| {
+        let ents = whole(&(g(140, 1) + &leader), 2.5).replace(r"注記\P2 行目", content);
+        let report = entities(&ents.replacen("AcDbEntity\n", "AcDbEntity\n62\n5\n", 1));
+        let colors = report.document.entities().iter().map(|(_, e)| e.color);
+        let colors: Vec<ColorSpec> = colors.collect();
+        assert!(colors.len() > 2, "線・矢印・文字: {colors:?}");
+        let blue = ColorSpec::Aci(AciColor(5));
+        assert!(colors.iter().all(|c| *c == blue), "{content}: {colors:?}");
+        report.warnings
+    };
+    let plain = blue("注記");
+    for content in [r"{\C1;注記}", r"\C0;注記", r"\c1234567;注記"] {
+        assert_eq!(blue(content), plain, "{content}");
+    }
+    // 組の始まりの印の後ろに、空白があってもよい。
+    let spaced = leader.replace("LEADER_LINE{", " LEADER_LINE{ ");
+    assert_eq!(entities(&whole(&spaced, 2.5)).document.entities().len(), 2);
 }
