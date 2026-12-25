@@ -79,17 +79,28 @@ impl Overwrite {
                 ]);
             }
             Self::Source { missing, changed } => {
-                let title = match missing {
-                    Missing::Unknown => "DXF に上書きすると、消えるものがあるかもしれません",
-                    Missing::Looks(_) => "このまま DXF に上書きすると、見た目の一部が消えます",
-                    _ => "このまま DXF に上書きすると、消えるものがあります",
+                const LOSES: &str = "このまま DXF に上書きすると、消えるものがあります";
+                let (title, line) = match (missing, changed) {
+                    // 別の所で足された図形も消える。見た目だけとも、かもしれないとも言わない。
+                    (_, Some(changed)) => (
+                        LOSES,
+                        Some(format!(
+                            "別の所で変わった内容も消えます（変わった時刻: {}）。",
+                            time(changed)
+                        )),
+                    ),
+                    (Missing::Looks(_), None) => (
+                        "このまま DXF に上書きすると、見た目の一部が消えます",
+                        Some("図形はすべて残ります。".to_owned()),
+                    ),
+                    (Missing::Unknown, None) => {
+                        ("DXF に上書きすると、消えるものがあるかもしれません", None)
+                    }
+                    (_, None) => (LOSES, None),
                 };
                 title.clone_into(&mut window.title);
                 window.lines.extend(missing.describe("消えるもの"));
-                let changed = changed.as_deref().map(time);
-                window.lines.extend(
-                    changed.map(|time| format!("別の所で変わった内容（変わった時刻: {time}）")),
-                );
+                window.lines.extend(line);
                 window
                     .lines
                     .push(".ymc で保存すれば、元の DXF はそのまま残ります。".to_owned());

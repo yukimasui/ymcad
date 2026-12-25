@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use cad_core::{dxf, native};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::autosave::{draw_line, push, Pc};
@@ -23,12 +24,20 @@ use crate::test_util::TempDir;
 const LOSES: &str = "このまま DXF に上書きすると、消えるものがあります";
 /// 読み込まなかったものは無く、表せない見た目だけがある DXF のとき。
 const LOSES_LOOKS: &str = "このまま DXF に上書きすると、見た目の一部が消えます";
+/// 何が消えるかを覚えていない版の自動保存から開いた DXF のとき。
+const MAY_LOSE: &str = "DXF に上書きすると、消えるものがあるかもしれません";
 /// [`write_dxf_with_texts`] を上書きすると消えるもの。
 const LOST: &str = "消えるもの: 文字 2・寸法 1";
 /// [`write_dxf_with_looks`] を上書きすると消えるもの。
-const LOST_LOOKS: &str = "消えるもの: 厚み 1（図形はすべて残ります）";
+const LOST_LOOKS: &str = "消えるもの: 厚み 1";
+/// 何が消えるかを覚えていないとき。
+const MAYBE_LOST: &str = "この DXF には、読めなかったものがあったかもしれません";
+/// 見た目だけが消えるとき。
+const SHAPES_STAY: &str = "図形はすべて残ります";
 /// 別の所で変わったとき。
 const CHANGED: &str = "このファイルは、別の所で変わっています";
+/// 上書きすると消えるもののある DXF が、別の所でも変わったとき。
+const CHANGED_TOO: &str = "別の所で変わった内容も消えます（変わった時刻: ";
 
 /// DXF の線 1 本。
 const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n9\n21\n9\n";
@@ -86,6 +95,11 @@ fn edit(path: &Path) -> (Harness<'static, CadApp>, FakeDialogs) {
     (h, fake)
 }
 
+/// 窓に、この 1 行があるか。コマンドラインの履歴にも同じことが出るが、そちらは前後に言葉が付く。
+fn asks(h: &Harness<'_, CadApp>, line: &str) -> bool {
+    h.query_all_by_label(line).next().is_some()
+}
+
 /// 聞かれずに保存できた。
 fn assert_saved(h: &Harness<'_, CadApp>, path: &Path) {
     assert!(!h.state().files.is_modal());
@@ -139,8 +153,9 @@ fn losing_only_looks_does_not_sound_like_losing_shapes() {
     let original = write_dxf_with_looks(&path);
     let (mut h, _) = edit(&path);
     ctrl(&mut h, egui::Key::S);
-    assert!(shows(&h, LOSES_LOOKS));
-    assert!(shows(&h, LOST_LOOKS));
+    assert!(asks(&h, LOSES_LOOKS));
+    assert!(asks(&h, LOST_LOOKS));
+    assert!(shows(&h, SHAPES_STAY));
     assert!(!shows(&h, LOSES));
     press(&mut h, egui::Key::Escape);
     assert_back(&h);
@@ -404,67 +419,87 @@ fn an_old_autosave_does_not_silently_replace_newer_work() {
     assert_saved(&h, &path);
 }
 
+/// 上書きすると消えるもののある DXF の書き方と、窓の題と、消えるものの言い方。
+///
+/// 最後の 1 つは、何が消えるかを覚えていない版の自動保存から開いたとき（[`reopen`]）。
+type Losing = (fn(&Path) -> Vec<u8>, &'static str, &'static str);
+const LOSING: [Losing; 3] = [
+    (write_dxf_with_texts, LOSES, LOST),
+    (write_dxf_with_looks, LOSES_LOOKS, LOST_LOOKS),
+    (write_dxf_with_texts, MAY_LOSE, MAYBE_LOST),
+];
+
+/// `path` を開いて線を 1 本足した後に落ちて、自動保存から開き直す。`lost` は [`LOSING`] のもの。
+fn reopen(pc: &Pc, path: &Path, lost: &str) -> Harness<'static, CadApp> {
+    pc.crash(100, Some(path));
+    if lost == MAYBE_LOST {
+        let info = pc.dir.join("autosave/100-7-1.info");
+        let text = std::fs::read_to_string(&info).expect("ある");
+        let before = text.lines().count();
+        let old: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with("source_only"))
+            .collect();
+        assert_eq!(old.len() + 1, before, "前提: {text}");
+        std::fs::write(&info, old.join("\n") + "\n").expect("書ける");
+    }
+    let mut h = pc.start(200, None);
+    press(&mut h, egui::Key::Enter);
+    h
+}
+
 /// 落ちた後でも、上書きすると消えるものを忘れない。覚えていない版の自動保存なら、あるかもしれないと言う。
 #[test]
 fn what_the_dxf_would_lose_is_remembered_after_a_crash() {
-    type Write = fn(&Path) -> Vec<u8>;
-    let maybe = "この DXF には、読めなかったものがあったかもしれません";
-    let cases: [(Write, &str); 3] = [
-        (write_dxf_with_texts, LOST),
-        (write_dxf_with_looks, LOST_LOOKS),
-        (write_dxf_with_texts, maybe),
-    ];
-    for (write, asked) in cases {
+    for (write, title, asked) in LOSING {
         // 毎回、別のパソコンで試す。前の回のものが残っていると、同じ秒に書かれたときに
         // どちらが最初に並ぶか決まらない。
         let pc = Pc::new();
         let path = pc.dir.join("a.dxf");
         let original = write(&path);
-        pc.crash(100, Some(&path));
-        if asked == maybe {
-            let info = pc.dir.join("autosave/100-7-1.info");
-            let text = std::fs::read_to_string(&info).expect("ある");
-            let before = text.lines().count();
-            let old: Vec<&str> = text
-                .lines()
-                .filter(|l| !l.starts_with("source_only"))
-                .collect();
-            assert_eq!(old.len() + 1, before, "前提: {text}");
-            std::fs::write(&info, old.join("\n") + "\n").expect("書ける");
-        }
-        let mut h = pc.start(200, None);
-        press(&mut h, egui::Key::Enter);
+        let mut h = reopen(&pc, &path, asked);
         // 開いたときは、落ちたせいで消えたように読めないように言う。
         let said = asked.replace("消えるもの", "元のファイルにだけあるもの");
         let warnings = lines_of(&h, LineKind::Warning).join("\n");
         assert!(warnings.contains(&said), "開いたとき: {warnings}");
         assert!(warnings.contains("元のファイルから消えます"), "{warnings}");
+        // 落ちる前に描いた分が全部戻った、とも読める。
+        assert!(!warnings.contains(SHAPES_STAY), "{warnings}");
         let info = lines_of(&h, LineKind::Info).join("\n");
         let how = "まだ保存していません（別の名前で保存: Ctrl+Shift+S）";
         assert!(info.contains(how), "上書きを勧めない: {info}");
 
         ctrl(&mut h, egui::Key::S);
-        assert!(shows(&h, asked), "保存するとき");
+        assert!(asks(&h, title), "保存するとき: {asked}");
+        assert!(asks(&h, asked), "保存するとき: {asked}");
         press(&mut h, egui::Key::Escape);
         assert_back(&h);
         assert_eq!(bytes(&path), original);
     }
 }
 
-/// 消えるものが 2 つあっても、窓は 1 枚。
+/// 消えるものが 2 つあっても、窓は 1 枚。別の所で足された図形も消えるので、見た目だけが消えるとも、
+/// 消えるかもしれないとも言わない。
 #[test]
 fn both_reasons_are_asked_about_in_one_window() {
-    let dir = TempDir::new("overwrite_both");
-    let path = dir.join("a.dxf");
-    write_dxf_with_texts(&path);
-    let (mut h, _) = edit(&path);
-    change_elsewhere(&path);
-    ctrl(&mut h, egui::Key::S);
-    assert!(shows(&h, LOSES));
-    assert!(shows(&h, LOST));
-    assert!(shows(&h, "別の所で変わった内容（変わった時刻: "));
-    push(&mut h, "DXF に上書き", 0);
-    assert_saved(&h, &path);
+    for (write, _, asked) in LOSING {
+        let pc = Pc::new();
+        let path = pc.dir.join("a.dxf");
+        write(&path);
+        let mut h = if asked == MAYBE_LOST {
+            reopen(&pc, &path, asked)
+        } else {
+            edit(&path).0
+        };
+        change_elsewhere(&path);
+        ctrl(&mut h, egui::Key::S);
+        assert!(asks(&h, LOSES), "{asked}");
+        assert!(asks(&h, asked), "{asked}");
+        assert!(shows(&h, CHANGED_TOO), "{asked}");
+        assert!(!shows(&h, SHAPES_STAY), "{asked}");
+        push(&mut h, "DXF に上書き", 0);
+        assert_saved(&h, &path);
+    }
 }
 
 /// 聞いている間にまた変わったら、もう一度聞く。答えたのは、前に見せたものについてだけ。
@@ -479,7 +514,7 @@ fn a_change_while_asking_is_asked_about_again() {
     assert!(!shows(&h, again));
     let changed = change_elsewhere(&path);
     push(&mut h, "DXF に上書き", 0);
-    assert!(shows(&h, "別の所で変わった内容（変わった時刻: "));
+    assert!(shows(&h, CHANGED_TOO));
     assert!(shows(&h, again), "押せなかったのではない");
     assert_eq!(bytes(&path), changed);
     push(&mut h, "DXF に上書き", 0);
