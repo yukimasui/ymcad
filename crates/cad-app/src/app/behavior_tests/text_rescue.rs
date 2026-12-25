@@ -1,7 +1,7 @@
 //! 文字を打つ間に、打った文字を失わない・取り違えないこと（Issue #10 のレビューで見つかったもの、ADR-0058）。
 
 use cad_core::command::SetLayerProperties;
-use cad_core::geom::tolerance::eq_len;
+use cad_core::geom::tolerance::{eq_len, wrap_signed};
 use cad_core::geom::Point2;
 use cad_core::text::{TextAlign, VAlign};
 use cad_core::LayerId;
@@ -730,5 +730,65 @@ fn unplaced_text_is_mentioned() {
         let told = infos(&h);
         let told = told.iter().filter(|l| l.contains("置いていません"));
         assert_eq!(told.count(), 1);
+    }
+}
+
+/// 数値の欄をクリックして変えずに離れても、表示で丸めた値にならない。打った値は、表示が同じでも入る。
+#[test]
+fn touching_a_field_keeps_its_exact_value() {
+    let height = 12_345_678.123_4;
+    let width = 98_765_432.123_4;
+    let angle = 0.123_456_789_f64;
+    let mut h = typing_at_p1(true);
+    let entry = h.state_mut().session.text_entry_mut().expect("打っている");
+    entry.text.height = height;
+    entry.text.rotation = angle;
+    entry.text.wrap_width = Some(width);
+    settle(&mut h);
+    for n in 0..3 {
+        click_value(&mut h, n);
+        press(&mut h, Key::Enter);
+    }
+    let text = &h.state().session.text_entry().expect("打っている").text;
+    assert!(text.height.total_cmp(&height).is_eq(), "{}", text.height);
+    assert!(text.rotation.total_cmp(&angle).is_eq(), "{}", text.rotation);
+    assert_eq!(text.wrap_width, Some(width));
+
+    click_value(&mut h, 0);
+    command(&mut h, Key::A);
+    type_text(&mut h, "12345678.5678");
+    press(&mut h, Key::Enter);
+    let text = &h.state().session.text_entry().expect("打っている").text;
+    assert!(eq_len(text.height, 12_345_678.567_8), "{}", text.height);
+}
+
+/// 値は 1 文字ずつ打てる。打ちかけの値を断ったり直したりしても、続きは打った所に付く。
+#[test]
+fn values_can_be_typed_one_character_at_a_time() {
+    for (n, typed) in [
+        (0, "0.05"),
+        (1, "0.05"),
+        (1, "12.3"),
+        (1, "33.7"),
+        (1, "-30"),
+        (1, "400"),
+        (2, "0.05"),
+        (2, "120.5"),
+    ] {
+        let mut h = typing_at_p1(true);
+        click_value(&mut h, n);
+        command(&mut h, Key::A);
+        for c in typed.chars() {
+            type_text(&mut h, &c.to_string());
+        }
+        press(&mut h, Key::Enter);
+        let text = &h.state().session.text_entry().expect("打っている").text;
+        let want: f64 = typed.parse().expect("数値");
+        let (got, want) = match n {
+            0 => (text.height, want),
+            1 => (text.rotation, wrap_signed(want.to_radians())),
+            _ => (text.wrap_width.unwrap_or_default(), want),
+        };
+        assert!(eq_len(got, want), "{n} {typed}: {got}");
     }
 }
