@@ -81,6 +81,43 @@ pub(super) fn draw_polyline(
     trace.draw(painter, polyline.closed, stroke, linetype);
 }
 
+/// たくさんの折れ線を、それぞれつながった実線で描く。
+pub(super) struct SolidLines<'a> {
+    vp: &'a Viewport,
+    stroke: egui::Stroke,
+    /// 見えている範囲（モデル空間）。線幅ぶん広げてある。
+    view: Aabb,
+    shapes: Vec<egui::Shape>,
+}
+
+impl<'a> SolidLines<'a> {
+    pub fn new(vp: &'a Viewport, stroke: egui::Stroke) -> Self {
+        Self {
+            vp,
+            stroke,
+            view: Trace::new(vp, stroke).view,
+            shapes: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, points: &[Point2]) {
+        if points.iter().all(|p| self.view.contains(*p)) {
+            let screen = points.iter().map(|p| self.vp.model_to_screen(*p));
+            add_open(&mut self.shapes, screen.collect(), self.stroke);
+            return;
+        }
+        let mut trace = Trace::new(self.vp, self.stroke);
+        trace.follow(points, 0.0);
+        for run in trace.runs {
+            add_open(&mut self.shapes, run.points, self.stroke);
+        }
+    }
+
+    pub fn draw(self, painter: &egui::Painter) {
+        painter.extend(self.shapes);
+    }
+}
+
 /// 曲線を始点から順にたどって、見えている部分をひと続きごとに集めたもの。
 ///
 /// 見えている範囲の外は切り落とす（極端にズームしたとき巨大なスクリーン座標を渡さないため）。

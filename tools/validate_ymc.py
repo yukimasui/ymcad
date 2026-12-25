@@ -28,17 +28,20 @@ from __future__ import annotations
 import argparse
 import struct
 import sys
+import unicodedata
 from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 4
+MAX_KNOWN_VERSION = 5
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
 VERSION_WITH_PARAMS = 3
 # 円弧の区間を持つポリライン（図形の種類 6）が入った最初の版。
 VERSION_WITH_BULGES = 4
+# 文字（図形の種類 7 と、束縛スロット 21〜24）が入った最初の版。
+VERSION_WITH_TEXT = 5
 
 KIND_NAMES = {
     0: "line",
@@ -48,7 +51,13 @@ KIND_NAMES = {
     4: "polyline",  # 直線だけ
     5: "instance",
     6: "polyline_arcs",  # 円弧の区間（ふくらみ）を 1 つでも持つポリライン
+    7: "text",
 }
+# 束縛スロットの最後の番号。
+LAST_SLOT = 20
+LAST_SLOT_WITH_TEXT = 24
+# 文字の中身の字数の上限。
+MAX_TEXT_CHARS = 100_000
 LINETYPE_NAMES = {0: "continuous", 1: "dashed", 2: "center", 3: "hidden"}
 
 COLOR_BY_LAYER = 0
@@ -91,7 +100,7 @@ MAX_FUNC2 = 3
 MAX_EXPR_DEPTH = 64
 
 # 図形ごとの固定長ペイロードに含まれる f64 の個数。
-# polyline・polyline_arcs と instance は可変長なので別扱い。
+# polyline・polyline_arcs・instance・text は可変長なので別扱い。
 FIXED_F64_COUNT = {0: 4, 1: 3, 2: 5, 3: 4}
 
 
@@ -266,7 +275,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
                         raise ValidationError(
                             f"{where}: 要素の参照が範囲外 {entity_index}（要素数 {n}）"
                         )
-                    slot, extra = read_slot(c, where)
+                    slot, extra = read_slot(c, where, version)
                     key = (entity_index, slot, extra)
                     if key in seen_slots:
                         raise ValidationError(f"{where}: 同じ座標への束縛が重複しています")
@@ -356,10 +365,10 @@ def read_param(c: Cursor, where: str) -> str:
     return name
 
 
-def read_slot(c: Cursor, where: str) -> tuple[int, int]:
+def read_slot(c: Cursor, where: str, version: int) -> tuple[int, int]:
     """束縛のスロットを読む。(タグ, 付随する頂点番号) を返す。"""
     slot = c.u8()
-    if slot > 20:
+    if slot > (LAST_SLOT_WITH_TEXT if version >= VERSION_WITH_TEXT else LAST_SLOT):
         raise ValidationError(f"{where}: 未知の束縛スロット {slot}")
     # ポリラインの頂点だけ番号が続く。
     if slot in (15, 16):
@@ -411,6 +420,36 @@ def read_expr(c: Cursor, where: str, depth: int) -> set[str]:
     for _ in range(EXPR_CHILDREN[tag]):
         used |= read_expr(c, where, depth + 1)
     return used
+
+
+def read_text(c: Cursor, where: str, version: int) -> list[float]:
+    """文字の中身を読んで検査し、有限でなければならない数の並びを返す。"""
+    if version < VERSION_WITH_TEXT:
+        raise ValidationError(
+            f"{where}: 形式 v{version} に文字はありません（v{VERSION_WITH_TEXT} から）"
+        )
+    x, y, height, rotation = (c.f64() for _ in range(4))
+    align = c.u8()
+    if align > 8:
+        raise ValidationError(f"{where}: 未知の文字の揃え {align}")
+    width_factor, line_spacing = c.f64(), c.f64()
+    sizes = {"高さ": height, "幅の倍率": width_factor, "行送りの倍率": line_spacing}
+    tag = c.u8()
+    if tag == OPTION_SOME:
+        sizes["折り返しの幅"] = c.f64()
+    elif tag != OPTION_NONE:
+        raise ValidationError(f"{where}: 未知の折り返しの指定 {tag}")
+    for name, value in sizes.items():
+        if not value > 0.0:
+            raise ValidationError(f"{where}（文字）: {name}が正ではありません（{value}）")
+    content = c.string()
+    if len(content) > MAX_TEXT_CHARS:
+        raise ValidationError(f"{where}（文字）: 中身が長すぎます（{len(content)} 字）")
+    if not content.strip():
+        raise ValidationError(f"{where}（文字）: 中身がありません")
+    if any(unicodedata.category(ch) == "Cc" and ch != "\n" for ch in content):
+        raise ValidationError(f"{where}（文字）: 改行のほかの制御文字があります（{content!r}）")
+    return [x, y, rotation, *sizes.values()]
 
 
 def read_entity(
@@ -492,6 +531,8 @@ def read_entity(
                 c.string()
             else:
                 raise ValidationError(f"{where}: 未知のパラメータ値の種別 {tag}")
+    elif kind == 7:  # text
+        flat = read_text(c, where, version)
     else:
         flat = [c.f64() for _ in range(FIXED_F64_COUNT[kind])]
 

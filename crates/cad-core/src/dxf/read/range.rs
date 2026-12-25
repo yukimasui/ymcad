@@ -58,6 +58,12 @@ fn reach(geom: &Geometry, from: Point2) -> f64 {
             let corners = [min, max].into_iter().chain(others);
             corners.map(to).fold(vertices, farther)
         }
+        Geometry::Text(t) => {
+            let Aabb { min, max } = t.bbox();
+            let others = [Point2::new(min.x, max.y), Point2::new(max.x, min.y)];
+            let corners = [min, max].into_iter().chain(others);
+            corners.map(to).fold(to(t.position), farther)
+        }
         Geometry::Xline(x) => to(x.origin),
         Geometry::Instance(i) => to(i.placement.origin),
     }

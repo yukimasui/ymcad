@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use cad_core::component::{self, DefinitionTable, ShownPart};
 use cad_core::geom::{intersect, Aabb, Line, Point2};
-use cad_core::{Document, Entity, EntityId, Geometry, GroupId};
+use cad_core::{Document, Entity, EntityId, Geometry, GroupId, Text};
 
 /// 選択中のエンティティ。
 ///
@@ -367,9 +367,28 @@ fn crosses_rect(geom: &Geometry, rect: Aabb, defs: &DefinitionTable) -> bool {
         return true;
     }
 
+    if let Geometry::Text(t) = geom {
+        return touches_text(t, rect);
+    }
     rect_edges(rect)
         .iter()
         .any(|edge| !intersections(edge, geom).is_empty())
+}
+
+/// 矩形に、文字の枠の縁か字の線が入っているか。
+///
+/// 枠の中の余白だけを囲んだ矩形では選ばない。大きな文字の下にある図形を囲めるように。
+fn touches_text(text: &Text, rect: Aabb) -> bool {
+    let enters = |a, b| Line::new(a, b).clip_to(rect).is_some();
+    let frame = text.frame();
+    if (0..4).any(|i| enters(frame[i], frame[(i + 1) % 4])) {
+        return true;
+    }
+    let mut touched = false;
+    text.for_each_stroke(&mut Vec::new(), |points| {
+        touched |= points.windows(2).any(|w| enters(w[0], w[1]));
+    });
+    touched
 }
 
 /// 矩形の 4 辺。
@@ -395,6 +414,7 @@ fn intersections(edge: &Line, geom: &Geometry) -> Vec<Point2> {
         Geometry::Arc(a) => intersect::line_arc(edge, a),
         Geometry::Xline(x) => intersect::xline_line(x, edge),
         Geometry::Polyline(p) => intersect::line_polyline(edge, p),
+        Geometry::Text(_) => unreachable!("crosses_rect が、touches_text で調べる"),
         Geometry::Instance(_) => unreachable!("pick_in_rect が、見えている中身へ展開してから渡す"),
     }
 }
