@@ -269,10 +269,11 @@ impl Ctx<'_> {
         }
     }
 
-    /// 文字。1 つの図形の線を、全部 1 つの `<path>` にまとめる。
+    /// 文字。1 つの図形の線を、全部 1 つの `<path>` にまとめる。画面と同じく、読めない大きさなら行ごとの線。
     fn text(&mut self, t: &Text) {
         let mut strokes = Vec::new();
-        t.for_each_stroke(&mut Vec::new(), |points| strokes.extend(chords(points)));
+        let px = self.fit.px_to_len(1.0);
+        t.for_each_visible_stroke(px, |points| strokes.extend(chords(points)));
         self.path(strokes.into_iter(), false);
     }
 
@@ -777,9 +778,27 @@ mod tests {
             let at = fit.to_px(p);
             assert!(inked(&pm, to_px_index(at.x), to_px_index(at.y), DARK_BG));
         }
+        // 読めないほど小さければ、線 1 本。
+        let small = Fit::new(region(0.0, 0.0, 400.0, 400.0), 240, 240).unwrap();
+        let (svg, _) = svg_of(&doc, &small, Background::Dark);
+        assert_eq!(attr(elements(&svg)[0], "d").matches('L').count(), 1);
         // 範囲の外の文字は描かない。
         let far = Fit::new(region(50.0, 50.0, 60.0, 60.0), 240, 240).unwrap();
         assert_eq!(svg_of(&doc, &far, Background::Dark).1.outside_view, 1);
+    }
+
+    /// 注記 1 万個の図面全体を、既定の大きさの PNG にできる（途中の SVG が上限に収まる）。
+    #[test]
+    fn ten_thousand_texts_fit_in_the_raster_limit() {
+        let notes = (0..10_000_u32).map(|i| {
+            let at = Point2::new(f64::from(i % 100) * 20.0, f64::from(i / 100) * 15.0);
+            on_zero(Geometry::Text(Text::new(at, 3.0, "部品番号 A-102")))
+        });
+        let doc = doc_with(notes.collect());
+        let fit = Fit::new(region(0.0, 0.0, 2000.0, 1500.0), 1024, 768).unwrap();
+        let (svg, stats) = svg_of(&doc, &fit, Background::Dark);
+        assert_eq!(stats.drawn, 10_000);
+        assert!(svg.len() < crate::render::MAX_RASTER_SVG_BYTES);
     }
 
     #[test]

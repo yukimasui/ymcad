@@ -5,6 +5,7 @@ use crate::selection::Selection;
 use crate::test_util::average_time;
 use cad_core::command::AddEntities;
 use cad_core::geom::Point2;
+use cad_core::layer::LineType;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{Document, Entity, Geometry, LayerId};
 

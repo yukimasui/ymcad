@@ -469,4 +469,33 @@ mod tests {
         assert!(m.start_point().eq_tol(p(0.0, 1.0)));
         assert!(m.end_point().eq_tol(p(-1.0, 0.0)));
     }
+
+    /// 縦横で倍率の違う行列で写した文字は、枠が、写した枠とちょうど重なる。反転しても字は裏返らない。
+    #[test]
+    fn a_stretched_text_covers_the_mapped_frame() {
+        use crate::text::{HAlign, TextAlign, VAlign};
+        for (rotation, sx, sy) in [
+            (0.0, 2.0, 0.5),
+            (FRAC_PI_2, 2.0, 0.5),
+            (0.0, -2.0, 0.5),
+            (0.0, 2.0, -0.5),
+            (PI, 2.0, -0.5),
+            (FRAC_PI_2, -3.0, 1.0),
+        ] {
+            let text = Text {
+                rotation,
+                align: TextAlign::new(HAlign::Right, VAlign::Top),
+                wrap_width: Some(9.0),
+                ..Text::new(p(3.0, 1.0), 2.0, "Room 12 東側の部屋")
+            };
+            let m = insert(sx, sy, 0.0, false).matrix(Vec2::ZERO);
+            let out = stretched_text(&text, m).unwrap();
+            assert_eq!(out.layout().lines.len(), text.layout().lines.len());
+            for corner in text.frame().map(|c| m.apply(c)) {
+                let hit = out.frame().iter().any(|c| c.eq_tol(corner));
+                assert!(hit, "{rotation} {sx} {sy}: {corner:?} {:?}", out.frame());
+            }
+            assert_eq!(out.is_upright(), text.is_upright(), "{rotation} {sx} {sy}");
+        }
+    }
 }
