@@ -20,6 +20,7 @@ pub mod grip;
 pub mod param;
 
 use cad_core::geom::{Aabb, Point2};
+use cad_core::snap::SnapBase;
 use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
@@ -189,6 +190,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 相対座標入力（`@100,50`）の基準となる直前の点。
     fn last_point(&self) -> Option<Point2> {
         None
+    }
+
+    /// 垂線・接点のスナップの元になる点。既定は、直前の点から線を引いているとみなす。
+    ///
+    /// **できる図形が、指した点で相手に触れる**ように答える。円を引いているのに線の接点を渡すと、吸い付いた
+    /// 点を通る円が相手と交わる（CIRCLE の半径）。
+    fn snap_base(&self) -> Option<SnapBase> {
+        self.last_point().map(SnapBase::from)
     }
 
     /// 寸法入力（長さ・角度での指定と直接距離入力）に参加するなら、その基点。

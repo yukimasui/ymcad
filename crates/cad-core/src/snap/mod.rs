@@ -95,6 +95,34 @@ impl SnapKind {
     }
 }
 
+/// 直前の点から引いているもの。接点の場所が変わる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TangentBy {
+    /// 線。直前の点から引いた接線が触れる点。
+    Line,
+    /// 直前の点を中心とする円か、直前の点を直径の端とする円。その円が触れる点。
+    Circle,
+}
+
+/// 垂線と接点の元になる、直前の点。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapBase {
+    /// 直前の点。
+    pub point: Point2,
+    /// 何の接点か。`None` なら、接点を出さない（指した点と、できる図形の通る所が違うとき）。
+    pub tangent: Option<TangentBy>,
+}
+
+impl From<Point2> for SnapBase {
+    /// 線を引いているとき。
+    fn from(point: Point2) -> Self {
+        Self {
+            point,
+            tangent: Some(TangentBy::Line),
+        }
+    }
+}
+
 /// 検出したスナップ候補。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnapCandidate {

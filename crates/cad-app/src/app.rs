@@ -879,7 +879,7 @@ impl CadApp {
                 &self.doc,
                 c,
                 &self.viewport,
-                self.session.last_point(),
+                self.session.snap_base(),
                 self.session.snap_once(),
             ),
             _ => {
@@ -1387,7 +1387,11 @@ impl CadApp {
     /// スクリーン座標を入力点として `Session` へ渡す。
     fn place_point(&mut self, pos: egui::Pos2, shift: bool, pick_tolerance: f64) {
         if self.snapped.is_none() {
-            if let Some(refusal) = self.session.unsnapped_refusal() {
+            let on_shape = || {
+                let at = self.viewport.screen_to_model(pos);
+                self.snap.points_at_shape(&self.doc, at, &self.viewport)
+            };
+            if let Some(refusal) = self.session.unsnapped_refusal(on_shape) {
                 self.session.cmdline.error(refusal);
                 return;
             }

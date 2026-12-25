@@ -1,5 +1,7 @@
 //! カーソル近傍のスナップ候補の検出。
 
+use std::f64::consts::PI;
+
 use crate::component::shown_parts;
 use crate::document::Document;
 use crate::entity::{EntityId, Geometry};
@@ -12,7 +14,7 @@ use crate::geom::tolerance::{gt_len, is_zero_len, lt_len};
 use crate::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Polyline, Segment, Vec2, Xline};
 
 use super::index::SpatialIndex;
-use super::{SnapCandidate, SnapKind, SnapModes};
+use super::{SnapBase, SnapCandidate, SnapKind, SnapModes, TangentBy};
 
 /// 1 回の検出の設定。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,8 +25,8 @@ pub struct SnapQuery {
     pub radius: f64,
     /// 有効なスナップ種類。
     pub modes: SnapModes,
-    /// 垂線と接点の基準点（直前に確定した点）。無ければ、この 2 つは検出しない。
-    pub from: Option<Point2>,
+    /// 垂線と接点の元になる点（直前に確定した点）。無ければ、この 2 つは検出しない。
+    pub from: Option<SnapBase>,
 }
 
 /// 距離の差がほぼ無いとみなす幅の、拾い半径に対する割合。
@@ -33,6 +35,13 @@ pub struct SnapQuery {
 /// トレランス（[`crate::geom::tolerance`]）とは別のもの。大きくすると端点が隣の点を隠し、小さくすると
 /// 重なりかけた点の間で、手ぶれのたびに種類が入れ替わる。
 const TIE_RATIO: f64 = 0.2;
+
+/// 直前の点にこれより近い垂線の足は出さない。拾い半径に対する割合で、画面では 2px。[`TIE_RATIO`] と同じく
+/// 操作感の値。
+///
+/// 線の上から引き始めると、その線への垂線の足は始点そのもの（すぐそばから始めたなら、ほぼ始点）になる。
+/// 出すと、始点から離れるまで吸い戻されて、短い線が引けない。
+const FOOT_GAP_RATIO: f64 = 0.2;
 
 /// カーソル近傍のスナップ候補を検出する。
 ///
@@ -223,8 +232,22 @@ impl<'a> Found<'a> {
         points: impl FnOnce(Point2) -> I,
     ) {
         if let Some(base) = self.q.from {
-            self.push_all(entity, kind, |_| points(base));
+            self.push_all(entity, kind, |_| points(base.point));
         }
+    }
+
+    /// [`Self::push_from_base`] のうち、直前の点からまっすぐ下ろした足。直前の点と同じ所になるものは除く。
+    fn push_feet<I: IntoIterator<Item = Point2>>(
+        &mut self,
+        entity: EntityId,
+        kind: SnapKind,
+        points: impl FnOnce(Point2) -> I,
+    ) {
+        let gap = self.q.radius * FOOT_GAP_RATIO;
+        self.push_from_base(entity, kind, |base| {
+            let far_enough = move |p: &Point2| p.dist(base) > gap;
+            points(base).into_iter().filter(far_enough)
+        });
     }
 }
 
@@ -234,7 +257,7 @@ fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) 
         Geometry::Line(l) => {
             out.push_all(id, SnapKind::Endpoint, |_| [l.a, l.b]);
             out.push_all(id, SnapKind::Midpoint, |_| [l.midpoint()]);
-            out.push_from_base(id, SnapKind::Perpendicular, |base| {
+            out.push_feet(id, SnapKind::Perpendicular, |base| {
                 perpendicular_foot_on_line(l, base)
             });
             out.push_all(id, SnapKind::Nearest, |q| [l.closest_point(q.cursor)]);
@@ -242,10 +265,8 @@ fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) 
         Geometry::Circle(c) => {
             out.push(id, SnapKind::Center, c.center);
             out.push_all(id, SnapKind::Quadrant, |_| quadrants(c));
-            out.push_from_base(id, SnapKind::Perpendicular, |base| {
-                perpendicular_foot_on_circle(c, base)
-            });
-            out.push_from_base(id, SnapKind::Tangent, |base| tangent_points(c, base));
+            let foot = |base| perpendicular_foot_on_circle(c, base);
+            collect_round_from_base(out, id, || *c, foot, Some);
             out.push_all(id, SnapKind::Nearest, |q| [nearest_on_circle(c, q.cursor)]);
         }
         Geometry::Arc(a) => {
@@ -257,18 +278,14 @@ fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) 
             out.push_all(id, SnapKind::Quadrant, |_| {
                 quadrants(&circle).into_iter().filter(on_arc)
             });
-            out.push_from_base(id, SnapKind::Perpendicular, |base| {
-                perpendicular_foot_on_arc(a, base)
-            });
-            out.push_from_base(id, SnapKind::Tangent, |base| {
-                tangent_points(&circle, base).into_iter().filter(on_arc)
-            });
+            let foot = |base| perpendicular_foot_on_arc(a, base);
+            collect_round_from_base(out, id, || circle, foot, |p| Some(p).filter(on_arc));
             out.push_all(id, SnapKind::Nearest, |q| [nearest_on_arc(a, q.cursor)]);
         }
         // 作図線は無限に伸びるので端点・中点・中心を持たない。
         // 垂線（基準点からの足）と最近点だけを候補にする。
         Geometry::Xline(x) => {
-            out.push_from_base(id, SnapKind::Perpendicular, |base| [x.closest_point(base)]);
+            out.push_feet(id, SnapKind::Perpendicular, |base| [x.closest_point(base)]);
             out.push_all(id, SnapKind::Nearest, |q| [x.closest_point(q.cursor)]);
         }
         Geometry::Polyline(pl) => {
@@ -317,7 +334,7 @@ fn collect_segment_candidates(out: &mut Found<'_>, id: EntityId, s: &Segment) {
     out.push_all(id, SnapKind::Midpoint, |_| [s.midpoint()]);
     match s {
         Segment::Line(l) => {
-            out.push_from_base(id, SnapKind::Perpendicular, |base| {
+            out.push_feet(id, SnapKind::Perpendicular, |base| {
                 perpendicular_foot_on_line(l, base)
             });
         }
@@ -338,14 +355,39 @@ fn collect_arc_segment_candidates(out: &mut Found<'_>, id: EntityId, a: &ArcSegm
     out.push_all(id, SnapKind::Quadrant, |_| {
         quadrants(&circle()).into_iter().filter_map(on_arc)
     });
-    out.push_from_base(id, SnapKind::Perpendicular, |base| {
-        perpendicular_foot_on_arc_segment(a, base)
-    });
-    out.push_from_base(id, SnapKind::Tangent, |base| {
-        tangent_points(&circle(), base)
-            .into_iter()
-            .filter_map(on_arc)
-    });
+    let foot = |base| perpendicular_foot_on_arc_segment(a, base);
+    collect_round_from_base(out, id, circle, foot, on_arc);
+}
+
+/// 円・円弧の、直前の点から決まる点（垂線の足と接点）。
+///
+/// `foot` は垂線の足を求める。`on_arc` は円周の上の点を受け取り、描いてある範囲の外なら `None` を返す。
+///
+/// 中心から円を広げている間（[`TangentBy::Circle`]）は、接する所が垂線の足と重なる。円どうしで知りたいのは
+/// 接するかどうかなので、接点のほうだけを出す（接点を切っていれば垂線）。
+fn collect_round_from_base(
+    out: &mut Found<'_>,
+    id: EntityId,
+    circle: impl FnOnce() -> Circle,
+    foot: impl FnOnce(Point2) -> Option<Point2>,
+    on_arc: impl Fn(Point2) -> Option<Point2>,
+) {
+    let by = out.q.from.and_then(|from| from.tangent);
+    match by.filter(|_| out.wants(SnapKind::Tangent)) {
+        Some(TangentBy::Circle) => out.push_feet(id, SnapKind::Tangent, |base| {
+            let points = touching_points(&circle(), base);
+            points.into_iter().filter_map(on_arc)
+        }),
+        by => {
+            out.push_feet(id, SnapKind::Perpendicular, foot);
+            if by == Some(TangentBy::Line) {
+                out.push_from_base(id, SnapKind::Tangent, |base| {
+                    let points = tangent_points(&circle(), base);
+                    points.into_iter().filter_map(on_arc)
+                });
+            }
+        }
+    }
 }
 
 /// 円の右・上・左・下の点。
@@ -366,6 +408,17 @@ fn tangent_points(c: &Circle, base: Point2) -> Vec<Point2> {
     [spread, -spread]
         .map(|turn| c.point_at_angle(to_base.angle() + turn))
         .to_vec()
+}
+
+/// `base` を中心とする円が `c` に接する所。近い側と遠い側の 2 つ。中心どうしが同じなら無い。
+///
+/// `base` から引いた線を直径とする円が `c` に接する所も、同じ 2 つになる。
+fn touching_points(c: &Circle, base: Point2) -> Vec<Point2> {
+    if c.is_degenerate() || is_zero_len(base.dist(c.center)) {
+        return Vec::new();
+    }
+    let near = (base - c.center).angle();
+    [near, near + PI].map(|a| c.point_at_angle(a)).to_vec()
 }
 
 /// パラメータ `t` が `[0, 1]` にトレランス込みで収まるか（線分の範囲判定用）。
@@ -614,7 +667,7 @@ mod tests {
     use crate::geom::PolyVertex;
     use crate::layer::LayerId;
     use crate::snap::test_util::Lcg;
-    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
     use std::time::{Duration, Instant};
 
     fn line_entity(a: (f64, f64), b: (f64, f64)) -> Entity {
@@ -666,7 +719,7 @@ mod tests {
 
     fn q_with_from(cursor: (f64, f64), radius: f64, from: (f64, f64)) -> SnapQuery {
         SnapQuery {
-            from: Some(Point2::new(from.0, from.1)),
+            from: Some(Point2::new(from.0, from.1).into()),
             ..q(cursor, radius)
         }
     }
@@ -906,7 +959,7 @@ mod tests {
             cursor: Point2::new(0.0, 100.0),
             radius: 200.0,
             modes: SnapModes::all(),
-            from: Some(Point2::new(5.0, 100.0)),
+            from: Some(Point2::new(5.0, 100.0).into()),
         };
         let cands = detect(&doc, &idx, &query);
         assert!(!cands.iter().any(|c| c.kind == SnapKind::Perpendicular));
@@ -939,7 +992,7 @@ mod tests {
             cursor: Point2::new(0.0, -5.0),
             radius: 5.0,
             modes: SnapModes::all(),
-            from: Some(Point2::new(0.0, -20.0)),
+            from: Some(Point2::new(0.0, -20.0).into()),
         };
         let cands = detect(&doc, &idx, &query);
         assert!(!cands.iter().any(|c| c.kind == SnapKind::Perpendicular));
@@ -1211,7 +1264,7 @@ mod tests {
                 cursor: Point2::new(cursor.0, cursor.1),
                 radius: 50.0,
                 modes: SnapModes::all(),
-                from: Some(Point2::new(cursor.0 - 20.0, cursor.1)),
+                from: Some(Point2::new(cursor.0 - 20.0, cursor.1).into()),
             };
             let start = Instant::now();
             let _ = detect(&doc, &index, &query);
@@ -1454,7 +1507,7 @@ mod tests {
             from,
             ..q((0.0, 0.0), 50.0)
         };
-        let from = |x, y| everywhere(Some(Point2::new(x, y)));
+        let from = |x, y| everywhere(Some(Point2::new(x, y).into()));
         let got = points_of(&doc, SnapKind::Tangent, from(5.0, 0.0));
         assert_points(&got, &[(1.8, 2.4), (1.8, -2.4)]);
         for none in [
@@ -1479,6 +1532,102 @@ mod tests {
             let doc = doc_with(vec![upper_half]);
             let got = points_of(&doc, SnapKind::Tangent, from(5.0, 0.0));
             assert_points(&got, &[(1.8, 2.4)]);
+        }
+    }
+
+    /// 円を引いている間の接点は、できる円が実際に触れる所。近い側と遠い側があり、垂線は重ねて出さない。
+    #[test]
+    fn a_circle_being_drawn_touches_the_target_at_its_tangent_points() {
+        let from = |x, y| {
+            Some(SnapBase {
+                point: Point2::new(x, y),
+                tangent: Some(TangentBy::Circle),
+            })
+        };
+        let at = |doc: &Document, kind, base| {
+            let query = SnapQuery {
+                from: base,
+                ..q((0.0, 0.0), 50.0)
+            };
+            points_of(doc, kind, query)
+        };
+        let target = Circle::new(Point2::ORIGIN, 30.0);
+        let doc = doc_with(vec![circle_entity((0.0, 0.0), 30.0)]);
+        // 外から・中から。
+        for (x, y) in [(120.0, 50.0), (-7.0, 11.0)] {
+            let points = at(&doc, SnapKind::Tangent, from(x, y));
+            assert_eq!(points.len(), 2, "{points:?}");
+            let center = Point2::new(x, y);
+            // 円どうしが接するのは、中心の間が、半径の和（外から）か差（中から）のとき。
+            let touches = |drawn: &Circle| {
+                let apart = drawn.center.dist(target.center);
+                let (r, target) = (drawn.radius, target.radius);
+                eq_len(apart, r + target) || eq_len(apart, (r - target).abs())
+            };
+            for p in points {
+                assert!(eq_len(p.dist(target.center), target.radius), "縁の上");
+                assert!(touches(&Circle::new(center, center.dist(p))), "{p:?}");
+                // 直径の端から引いた円も、同じ所で触れる。
+                let by_diameter = Circle::new(center.lerp(p, 0.5), center.dist(p) / 2.0);
+                assert!(touches(&by_diameter), "2P: {p:?}");
+            }
+        }
+        // 中心が同じ円には触れない。相手の円周の上から引けば、反対側だけ。
+        assert_points(&at(&doc, SnapKind::Tangent, from(0.0, 0.0)), &[]);
+        let across = at(&doc, SnapKind::Tangent, from(30.0, 0.0));
+        assert_points(&across, &[(-30.0, 0.0)]);
+
+        // 円弧は、描いてある範囲の中だけ。
+        let upper = doc_with(vec![arc_entity((0.0, 0.0), 30.0, 0.0, PI)]);
+        let got = at(&upper, SnapKind::Tangent, from(0.0, -40.0));
+        assert_points(&got, &[(0.0, 30.0)]);
+
+        // 種類を絞らなければ、同じ所を「接点」とだけ言う。接点を切っていれば垂線。
+        let mut query = SnapQuery {
+            from: from(100.0, 0.0),
+            ..q((29.0, 8.0), 9.0)
+        };
+        let index = SpatialIndex::build(&doc);
+        query.modes.set(SnapKind::Quadrant, false);
+        let kinds = |query: &SnapQuery| -> Vec<_> {
+            let found = detect(&doc, &index, query).into_iter();
+            found.map(|c| c.kind).collect()
+        };
+        assert_eq!(kinds(&query), [SnapKind::Tangent, SnapKind::Nearest]);
+        query.modes.set(SnapKind::Tangent, false);
+        assert_eq!(kinds(&query), [SnapKind::Perpendicular, SnapKind::Nearest]);
+        // 接点が決まらない引き方なら、どこにも出さない。
+        query.modes = SnapModes::only(SnapKind::Tangent);
+        query.from = from(100.0, 0.0).map(|base| SnapBase {
+            tangent: None,
+            ..base
+        });
+        assert_eq!(kinds(&query), []);
+    }
+
+    /// 線の上（か、すぐそば）から引き始めたとき、始点と同じ所になる垂線の足は出さない。
+    #[test]
+    fn a_perpendicular_foot_at_the_start_point_is_left_out() {
+        let slanted = Line::new(Point2::new(-300.0, -100.0), Point2::new(500.0, 200.0));
+        let shapes = [
+            Geometry::Line(slanted),
+            Geometry::Xline(Xline::vertical(Point2::ORIGIN)),
+            Geometry::Circle(Circle::new(Point2::new(-40.0, 0.0), 40.0)),
+        ];
+        let starts = [slanted.point_at(0.37), Point2::ORIGIN, Point2::ORIGIN];
+        for (geom, start) in shapes.into_iter().zip(starts) {
+            let doc = doc_with(vec![Entity::new(geom.clone(), LayerId::ZERO)]);
+            let index = SpatialIndex::build(&doc);
+            let feet = |off: f64| {
+                let query = SnapQuery {
+                    modes: SnapModes::only(SnapKind::Perpendicular),
+                    from: Some((start + Vec2::new(off, 0.0)).into()),
+                    ..q((start.x, start.y), 10.0)
+                };
+                detect(&doc, &index, &query).len()
+            };
+            assert_eq!([feet(0.0), feet(1.0)], [0, 0], "{geom:?}");
+            assert_eq!(feet(9.0), 1, "離れて始めれば出る: {geom:?}");
         }
     }
 
@@ -1537,7 +1686,7 @@ mod tests {
         doc: &Document,
         kind: SnapKind,
         cursor: (f64, f64),
-        from: Option<Point2>,
+        from: Option<SnapBase>,
     ) -> Vec<Point2> {
         let query = SnapQuery {
             modes: SnapModes::only(kind),
@@ -1576,7 +1725,7 @@ mod tests {
         }
 
         // 直前の点から決まるもの。
-        let from = Some(Point2::new(0.0, 200.0));
+        let from = Some(Point2::new(0.0, 200.0).into());
         let touch = on_shapes(&doc, SnapKind::Tangent, (300.0, 600.0), from);
         assert_eq!(touch.len(), 2);
         assert!(touch[0].x > 0.0, "指した側の接点: {touch:?}");
