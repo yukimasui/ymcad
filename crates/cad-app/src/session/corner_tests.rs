@@ -233,12 +233,14 @@ fn chamfer_distances_are_both_zero_or_neither() {
     assert_eq!(distances(&s), (2.0, 2.0));
 }
 
-/// 式で動くポリラインは、頂点が増えると式が別の頂点に効くので断る。
+/// 式で動くポリラインは、頂点の番号が変わると式が別の頂点に効くので断る。ほかの図形との角でも断る。
 #[test]
 fn a_polyline_driven_by_an_expression_is_refused() {
     let (mut s, mut doc) = (Session::new(), Document::new());
     let rect = Polyline::rectangle(p(0.0, 0.0), p(40.0, 20.0));
-    let contents = vec![Entity::new(Geometry::Polyline(rect), LayerId::ZERO)];
+    let post = Geometry::Line(Line::new(p(60.0, 0.0), p(60.0, 20.0)));
+    let contents = [Geometry::Polyline(rect), post].map(|g| Entity::new(g, LayerId::ZERO));
+    let contents = contents.to_vec();
     let apply = |doc: &mut Document, c: Box<dyn cad_core::Command>| doc.apply(c).expect("通る");
     apply(
         &mut doc,
@@ -271,12 +273,13 @@ fn a_polyline_driven_by_an_expression_is_refused() {
     let before = shapes(&doc);
     feed(&mut s, &mut doc, &["F", "R", "3"]);
     click(&mut s, &mut doc, 20.0, 0.0);
+    click(&mut s, &mut doc, 60.0, 10.0);
     click(&mut s, &mut doc, 40.0, 10.0);
     feed(&mut s, &mut doc, &["P"]);
     click(&mut s, &mut doc, 20.0, 0.0);
     let said = errors(&s);
     assert!(
-        said.len() == 2 && said.iter().all(|e| e.starts_with("式で動く")),
+        said.len() == 3 && said.iter().all(|e| e.starts_with("式で動く")),
         "{said:?}"
     );
     assert_eq!(shapes(&doc), before);

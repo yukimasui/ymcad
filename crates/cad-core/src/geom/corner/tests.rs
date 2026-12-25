@@ -1,7 +1,7 @@
 use super::*;
 use crate::entity::Geometry;
 use crate::geom::test_util::{pick as below, random_polyline};
-use crate::geom::tolerance::{eq_angle, EPS_REL};
+use crate::geom::tolerance::EPS_REL;
 use crate::geom::{ArcSegment, Line, PolyVertex, Polyline};
 use crate::snap::test_util::Lcg;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -543,4 +543,149 @@ fn untouched_sides_keep_their_exact_values() {
     let shape = Polyline::with_bulges(vertices, true);
     let made = within(&shape, p(20.0, 0.0), p(40.0, 10.0), fillet(5.0)).unwrap();
     assert!(as_polyline(&made.first).vertices.contains(&bulgy));
+}
+
+// ---- ほぼまっすぐな角と、もう滑らかな所 -----------------------------------------
+
+/// ほぼまっすぐな 2 本では、2 本の曲がりに見合う短い弧になるか、断る。1 周する円は増えない。
+/// ポリラインの中でも、同じ頂点が 2 つ並ばない。
+#[test]
+fn almost_straight_corners_never_make_a_whole_circle() {
+    let (mut made, mut refused) = (0, 0);
+    let mut rng = Lcg::new(11);
+    for i in 0..20_000 {
+        // 1 つ目は、図面にあった形そのもの。ほかは、曲がりを広い幅で変える。
+        let (radius, off) = if i == 0 {
+            (10.0, EPS_REL * 1.0e7)
+        } else {
+            let scale = 10.0_f64.powf(rng.next_f64(-3.0, 6.0));
+            (rng.next_f64(1.0, 100.0), EPS_REL * 1.0e6 * scale)
+        };
+        let turn = if i == 0 { 0.0 } else { rng.next_f64(0.0, TAU) };
+        let away = if i == 0 {
+            Vec2::new(0.0, 0.0)
+        } else {
+            random_point(&mut rng).to_vec()
+        };
+        let [s, x, e] = [p(0.0, 0.0), p(1000.0, 0.0), p(2000.0, off)]
+            .map(|q| Point2::ORIGIN + q.to_vec().rotated(turn) + away);
+        let bend = (x - s).cross(e - x).abs() / 1.0e6;
+        let (a, b) = (
+            Geometry::Line(Line::new(s, x)),
+            Geometry::Line(Line::new(x, e)),
+        );
+        let (at, to) = (s.lerp(x, 0.5), x.lerp(e, 0.5));
+        match between(&a, &b, at, to, fillet(radius)) {
+            Ok(change) => {
+                let Some(Geometry::Arc(arc)) = change.bridge else {
+                    panic!("弧を挟むはず");
+                };
+                made += 1;
+                assert!(
+                    arc.sweep() < bend + LOOSE,
+                    "{off} {radius}: {}",
+                    arc.sweep()
+                );
+            }
+            Err(_) => refused += 1,
+        }
+
+        let bent = Polyline::new(vec![s, x, e], false);
+        let whole = all_corners(&bent, fillet(radius));
+        for change in [within(&bent, at, to, fillet(radius)), whole]
+            .into_iter()
+            .flatten()
+        {
+            let points = as_polyline(&change.first).vertices;
+            assert!(
+                points.windows(2).all(|w| !w[0].point.eq_tol(w[1].point)),
+                "{points:?}"
+            );
+        }
+    }
+    assert!(
+        made > 1000 && refused > 1000,
+        "両方を確かめている: {made} {refused}"
+    );
+}
+
+/// 角丸の矩形の「辺 → 丸い所」は、いろいろな寸法・半径・向きで断る。ばらした線と円弧でも同じ。
+/// 両どなりの辺なら、作り直せる。
+#[test]
+fn a_side_and_the_round_corner_next_to_it_are_refused() {
+    let mut rng = Lcg::new(12);
+    for _ in 0..5_000 {
+        let (w, h) = (rng.next_f64(20.0, 300.0), rng.next_f64(20.0, 300.0));
+        let own = rng.next_f64(1.0, w.min(h) * 0.45);
+        // きりのよい値では、弧の半径がちょうど同じになることもある。
+        let radius = if below(&mut rng, 3) == 0 {
+            own
+        } else {
+            rng.next_f64(0.5, 40.0)
+        };
+        let turn = rng.next_f64(0.0, TAU);
+        let away = random_point(&mut rng).to_vec();
+        let mut round = Polyline::rounded_rectangle(p(0.0, 0.0), p(w, h), own).unwrap();
+        for v in &mut round.vertices {
+            v.point = Point2::ORIGIN + v.point.to_vec().rotated(turn) + away;
+        }
+        let sides: Vec<Segment> = round.segments().collect();
+        let count = sides.len();
+        let shape = |s: &Segment| match s {
+            Segment::Line(l) => Geometry::Line(*l),
+            Segment::Arc(a) => Geometry::Arc(a.to_arc().expect("円弧")),
+        };
+        for i in 0..count {
+            let (s, t) = (&sides[i], &sides[(i + 1) % count]);
+            for (s, t) in [(s, t), (t, s)] {
+                let (at, to) = (s.midpoint(), t.midpoint());
+                let made = within(&round, at, to, fillet(radius));
+                assert!(made.is_err(), "{w} {h} {own} {radius}: {made:?}");
+                let made = between(&shape(s), &shape(t), at, to, fillet(radius));
+                assert!(made.is_err(), "{w} {h} {own} {radius}: {made:?}");
+            }
+        }
+        let (s, t) = (&sides[0], &sides[2]);
+        if matches!((s, t), (Segment::Line(_), Segment::Line(_))) {
+            assert!(within(&round, s.midpoint(), t.midpoint(), fillet(own / 2.0)).is_ok());
+        }
+    }
+}
+
+/// 小さな円弧の、滑らかでないつながりは、角として扱う（円弧の向きは半径の長さを持つ）。
+#[test]
+fn a_corner_beside_a_tiny_arc_is_still_a_corner() {
+    let r = EPS_REL * 1.0e8;
+    let bump = PolyVertex::new(p(0.0, 0.0), 1.0);
+    let path = Polyline::with_bulges(
+        vec![p(-1.0, 0.0).into(), bump, p(2.0 * r, 0.0).into()],
+        false,
+    );
+    assert!(all_corners(&path, fillet(r / 10.0)).is_ok());
+}
+
+/// 3 辺の開いたポリラインの両端の辺。間の辺を外せなければ、つないで閉じる。
+#[test]
+fn three_open_sides_close_when_the_middle_cannot_be_dropped() {
+    // 上へ狭まる形。延ばすと上で出会う。
+    let narrow = poly(&[(5.0, 20.0), (0.0, 0.0), (40.0, 0.0), (35.0, 20.0)], false);
+    for kind in [fillet(0.0), fillet(2.0), chamfer(2.0, 3.0)] {
+        for (at, to) in [(p(2.5, 10.0), p(37.5, 10.0)), (p(37.5, 10.0), p(2.5, 10.0))] {
+            let made = as_polyline(&within(&narrow, at, to, kind).unwrap().first);
+            assert!(made.closed, "{made:?}");
+            assert!(made
+                .vertices
+                .iter()
+                .all(|v| v.point.y > 20.0 || v.point.y < 1.0));
+        }
+    }
+    // 下へ狭まる形は、間の辺を外す。平行なら、どちらもできない。
+    let wide = poly(&[(0.0, 20.0), (5.0, 0.0), (35.0, 0.0), (40.0, 20.0)], false);
+    let made = within(&wide, p(2.5, 10.0), p(37.5, 10.0), fillet(0.0)).unwrap();
+    assert_eq!(
+        (as_polyline(&made.first).vertex_count(), made.removed.len()),
+        (3, 1)
+    );
+    let gate = poly(&[(0.0, 20.0), (0.0, 0.0), (40.0, 0.0), (40.0, 20.0)], false);
+    assert!(within(&gate, p(0.0, 10.0), p(40.0, 10.0), fillet(2.0)).is_err());
 }

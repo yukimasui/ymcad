@@ -12,7 +12,7 @@ pub use shape::{all_corners, between, can_corner, within, CornerChange};
 
 use std::f64::consts::TAU;
 
-use super::tolerance::{eq_len, gt_len, is_zero_len, wrap_2pi};
+use super::tolerance::{eq_angle, eq_len, gt_len, is_zero_len, wrap_2pi};
 use super::{Arc, Circle, Point2, Segment, Vec2};
 
 /// 角の処理の種類。
@@ -100,6 +100,20 @@ impl Carrier {
                 let along = (gap + (r - s) * (r + s) / gap) / 2.0;
                 let half = ((r - along) * (r + along)).max(0.0).sqrt();
                 both(half, |h| a + d * along + d.perp() * h)
+            }
+        }
+    }
+
+    /// 円と線、円と円が、1 点で触れているか。
+    fn kisses(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Line(..), Self::Line(..)) => false,
+            (Self::Line(p, d), Self::Circle(c, r)) | (Self::Circle(c, r), Self::Line(p, d)) => {
+                eq_len(d.cross(c - p).abs(), r)
+            }
+            (Self::Circle(a, r), Self::Circle(b, s)) => {
+                let gap = a.dist(b);
+                !is_zero_len(gap) && (eq_len(gap, r + s) || eq_len(gap, (r - s).abs()))
             }
         }
     }
@@ -396,9 +410,18 @@ fn solve(
             }
         }
     };
+    // 切り口どうしが同じ点になる形は、挟むものの長さが無い。弧なら 1 周する円になってしまう。
+    let has_length = |c: &Corner| match c.join {
+        Join::Sharp => true,
+        Join::Straight => !(c.first.at + away).eq_tol(c.second.at + away),
+        // 弧の図形は、角度の差が無いと 1 周とみなされる。丸めの誤差の分、2 倍の余裕をみる。
+        Join::Round { bulge, .. } => {
+            !(c.first.at + away).eq_tol(c.second.at + away) && !eq_angle(bulge.atan() * 2.0, 0.0)
+        }
+    };
     let best = found
         .into_iter()
-        .filter(|c| allowed(c) && fits(c))
+        .filter(|c| allowed(c) && has_length(c) && fits(c))
         .min_by(|x, y| cost(x).total_cmp(&cost(y)))?;
     let back = |cut: Cut| Cut {
         at: cut.at + away,
@@ -475,7 +498,8 @@ fn candidates(a: &Edge, b: &Edge, kind: CornerKind, crossings: &[Point2]) -> Vec
         (CornerKind::Chamfer { .. }, _) => Vec::new(),
         (CornerKind::Fillet { radius }, [x]) if straight => quarters(*x, &|u, v| {
             // 角の半分の正接。`acos` を通さないので、鋭い角でも平らな角でも桁が落ちない。
-            let half = u.cross(v).abs() / (1.0 + u.dot(v));
+            // `1 + u·v` は、ほぼまっすぐな 2 本で桁が落ちるので、和の長さから求める。
+            let half = u.cross(v).abs() / ((u + v).len_sq() / 2.0);
             let back = radius / half;
             let turn = (-u).cross(v).atan2((-u).dot(v));
             let center = *x + u * back + u.perp() * radius.copysign(u.cross(v));
@@ -499,8 +523,13 @@ fn candidates(a: &Edge, b: &Edge, kind: CornerKind, crossings: &[Point2]) -> Vec
 /// 中心は、どちらからも `r` だけ離れた点（多くて 8 つ）。
 fn tangent_arcs(a: &Edge, b: &Edge, r: f64) -> Vec<Corner> {
     let mut found = Vec::new();
+    let touching = a.carrier.kisses(&b.carrier);
     for pa in a.carrier.parallels(r) {
         for pb in b.carrier.parallels(r) {
+            // もう触れている 2 本では、触れている点そのものも答えになる（長さの無い弧）。平方根を
+            // 通るので、丸めの誤差が 1 億倍ほどに広がり、ごく短い弧に見える。弧の中心は 2 本に垂直な
+            // 線の上にあるので、2 つの接点は同じ点か、直径の両端のどちらかになる。
+            let double = touching && pa.kisses(&pb);
             for center in pa.meet(&pb) {
                 let center = polished(center, &pa, &pb);
                 let touch = |e: &Edge| e.carrier.touch(center, r);
@@ -509,7 +538,7 @@ fn tangent_arcs(a: &Edge, b: &Edge, r: f64) -> Vec<Corner> {
                 };
                 let (u, v) = (t1 - center, t2 - center);
                 let turn = u.cross(v).atan2(u.dot(v));
-                if t1.eq_tol(t2) || !turn.is_finite() {
+                if (double && t1.dist(t2) < r) || !turn.is_finite() {
                     continue;
                 }
                 // ちょうど半周なら、どちら回りでも同じ長さ。

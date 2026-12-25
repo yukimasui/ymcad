@@ -10,6 +10,8 @@ const NO_ROUND: &str = "この角は指定した半径で丸められません";
 const NO_CHAMFER: &str = "この角は指定した距離で面取りできません";
 const NO_CROSSING: &str = "平行か離れているので、角でつなげません";
 const ALREADY_SHARP: &str = "この角は、もうつながっています";
+const ALREADY_SMOOTH: &str =
+    "もう滑らかにつながっています。丸め直すなら、丸い所の両どなりの辺を指してください";
 const STRAIGHT_ONLY: &str = "面取りは、まっすぐな線どうしにだけ使えます";
 const CLOSED: &str = "閉じたポリラインの角は、同じポリラインの隣り合う 2 辺を指してください";
 const MIDDLE: &str = "ポリラインの途中の辺は、ほかの図形とはつなげません（端の辺なら使えます）";
@@ -163,30 +165,41 @@ pub fn within(
     };
     let ends = |a: usize, b: usize| !p.closed && a + 1 == count && b == 0;
 
-    let mut change = if let Some((a, b, kind)) = nearest(&|a, b| step(a, 1) == Some(b)) {
+    let next = |a: usize, b: usize| step(a, 1) == Some(b);
+    let corner = nearest(&|a, b| next(a, b) && !pieces.is_smooth(a, b));
+    let made = if let Some((a, b, kind)) = corner {
         if kind.is_sharp() {
             return Err(CadError::NotEditable(ALREADY_SHARP));
         }
         pieces.join(a, b, kind, Choice::Joint)
-    } else if let Some((a, b, kind)) = nearest(&|a, b| step(a, 2) == Some(b)) {
-        let between = (a + 1) % count;
-        let crossings = pieces.edges[a].carrier.meet(&pieces.edges[b].carrier);
-        if crossings.is_empty() {
+    } else if next(i, j) || next(j, i) {
+        return Err(CadError::NotEditable(ALREADY_SMOOTH));
+    } else {
+        let (across, closing) = (nearest(&|a, b| step(a, 2) == Some(b)), nearest(&ends));
+        let meets = across.is_some_and(|(a, b, _)| {
+            let (a, b) = (&pieces.edges[a].carrier, &pieces.edges[b].carrier);
+            !a.meet(b).is_empty()
+        });
+        let mut made = None;
+        if let Some((a, b, kind)) = across.filter(|_| meets) {
+            let between = (a + 1) % count;
+            made = pieces.join(a, b, kind, Choice::Across);
+            if let Some(change) = &mut made {
+                change.removed.push(piece(&pieces.edges[between], None));
+                pieces.kept[between] = false;
+            }
+        }
+        // 3 辺の開いた形では、間の辺を外すのと、両端をつなぐのの、成り立つほう。
+        if let (None, Some((a, b, kind))) = (&made, closing) {
+            made = pieces.join(a, b, kind, Choice::Across);
+            pieces.closed = made.is_some();
+        }
+        if made.is_none() && !meets && (across.is_some() || closing.is_none()) {
             return Err(CadError::NotEditable(NOT_NEIGHBORS));
         }
-        let made = pieces.join(a, b, kind, Choice::Across);
-        made.map(|mut change| {
-            change.removed.push(piece(&pieces.edges[between], None));
-            pieces.kept[between] = false;
-            change
-        })
-    } else if let Some((a, b, kind)) = nearest(&ends) {
-        pieces.closed = true;
-        pieces.join(a, b, kind, Choice::Across)
-    } else {
-        return Err(CadError::NotEditable(NOT_NEIGHBORS));
-    }
-    .ok_or(CadError::NotEditable(refusal(kind)))?;
+        made
+    };
+    let mut change = made.ok_or(CadError::NotEditable(refusal(kind)))?;
     change.first = Geometry::Polyline(pieces.polyline());
     change.first.validate()?;
     Ok(change)
@@ -408,8 +421,14 @@ impl Pieces {
     /// 2 辺が、角にならずに滑らかにつながっているか。
     fn is_smooth(&self, a: usize, b: usize) -> bool {
         let (a, b) = (&self.edges[a], &self.edges[b]);
-        let (before, after) = (a.heading(a.end), b.heading(b.start));
-        is_zero_len(before.cross(after)) && before.dot(after) > 0.0
+        // 円弧の向きは半径の長さを持つので、そろえてから比べる。
+        let unit = |v: crate::geom::Vec2| v.normalized();
+        match (unit(a.heading(a.end)), unit(b.heading(b.start))) {
+            (Some(before), Some(after)) => {
+                is_zero_len(before.cross(after)) && before.dot(after) > 0.0
+            }
+            _ => false,
+        }
     }
 
     fn trim(&mut self, at: usize, cut: Cut) {

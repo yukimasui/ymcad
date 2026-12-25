@@ -958,7 +958,7 @@ impl Tool for ExtendTool {
 
 /// 式で動くポリラインの角を断る理由。
 const BOUND: &str =
-    "式で動くポリラインの角は変えられません（頂点が増えて、式が別の頂点に効くため）";
+    "式で動くポリラインの角は変えられません（頂点の番号が変わり、式が別の頂点に効くため）";
 
 /// 角丸めと面取りの共通のツール。
 ///
@@ -1032,6 +1032,14 @@ impl CornerTool {
         ctx: &ToolCtx<'_>,
     ) -> Result<Option<(CornerTarget, CornerChange)>, String> {
         let entities = ctx.doc.entities();
+        let polyline = matches!(
+            entities.get(id).map(|e| &e.geom),
+            Some(Geometry::Polyline(_))
+        );
+        // 端の辺とほかの図形の角でも断る。重なった頂点がまとまって、番号がずれることがある。
+        if polyline && ctx.editing.is_some_and(|s| s.is_bound(ctx.doc, id)) {
+            return Err(BOUND.to_owned());
+        }
         let target = match self.first {
             _ if self.whole => CornerTarget::Whole(id),
             Some(first) => CornerTarget::Picked([first, (id, at)]),
@@ -1042,14 +1050,6 @@ impl CornerTool {
             }
         };
         let inside = self.whole || self.first.is_some_and(|(first, _)| first == id);
-        let polyline = matches!(
-            entities.get(id).map(|e| &e.geom),
-            Some(Geometry::Polyline(_))
-        );
-        let bound = ctx.editing.is_some_and(|s| s.is_bound(ctx.doc, id));
-        if inside && polyline && bound {
-            return Err(BOUND.to_owned());
-        }
         if inside && !polyline && !self.whole {
             return Err("別の線をクリックしてください".to_owned());
         }
