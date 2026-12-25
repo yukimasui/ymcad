@@ -102,13 +102,17 @@ jobs:
           block = "\nBLOCK\n8\n0\n2\n{}\n"
           # (validate_dxf_r12.py が言うはずの理由, 元の並び, 壊した並び)。999 は注釈。
           breaks = [
-              ("番号（グループコード 5）が重なっている", "\n5\n2\n", "\n5\n1\n"),
+              ("番号（グループコード 5）が重なっている", "\n5\n2\n", "\n5\n01\n"),
+              ("番号（グループコード 5）が 1 以上の 16 進の数でない", "\n5\n2\n", "\n5\n0\n"),
               ("$HANDSEED が、使っている番号より大きくない", "\n$HANDSEED\n5\n", "\n$HANDSEED\n5\n1\n999\n"),
+              ("$HANDSEED が無い", "\n9\n$HANDSEED\n5\n", "\n999\n注釈\n999\n"),
+              ("$DWGCODEPAGE が $ACADVER より前", "\n$ACADVER\n1\nAC1009\n9\n$DWGCODEPAGE\n3\nANSI_932\n", "\n$DWGCODEPAGE\n3\nANSI_932\n9\n$ACADVER\n1\nAC1009\n"),
               ("文字コードを名乗っていない", "\n9\n$DWGCODEPAGE\n3\nANSI_932\n", "\n"),
               ("知らない文字コード", "ANSI_932", "ANSI_936"),
               ("名乗っている文字コード ANSI_1252 で読めない", "ANSI_932", "ANSI_1252"),
               ("無いブロックを指す INSERT", block.format("内部品_幅8"), block.format("内部品_幅9")),
-              ("ブロックの名前が重なっている", block.format("内部品_幅8"), block.format("内部品")),
+              ("ブロックの名前が重なっている", block.format("内部品_幅8"), block.format("\\U+5185部品")),
+              ("レイヤの名前が重なっている", "\nLAYER\n2\n補助線\n", "\nLAYER\n2\n壁_outer\n"),
               ("定義の無い線種", "\nLTYPE\n2\nHIDDEN\n", "\nLTYPE\n2\nDOT\n"),
               ("刻みの数が合わない", "\n73\n4\n", "\n73\n3\n"),
               ("刻みの合計が合わない", "\n40\n50.8", "\n40\n50.9"),

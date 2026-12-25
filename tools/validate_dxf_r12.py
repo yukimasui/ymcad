@@ -40,7 +40,16 @@ def is_finite_number(text: str) -> bool:
 
 
 def is_handle(text: str) -> bool:
-    return re.fullmatch("[0-9A-F]{1,16}", text) is not None
+    return re.fullmatch("[0-9A-F]{1,16}", text) is not None and int(text, 16) > 0
+
+
+def name_key(name: str) -> str:
+    """同じ名前かを比べる形。\\U+XXXX を字に戻し、大文字にそろえる（R12 の名前は区別しない）。"""
+
+    def char(escapes: re.Match[str]) -> str:
+        return bytes.fromhex(escapes[0].replace("\\U+", "")).decode("utf-16-be", "replace")
+
+    return re.sub(r"(?:\\U\+[0-9A-Fa-f]{4})+", char, name).upper()
 
 
 def read_text(path: Path, errors: list[str]) -> tuple[str, str]:
@@ -77,34 +86,43 @@ def split_records(pairs: list[tuple[str, str]]) -> list[tuple[str, list[tuple[st
 
 
 def check_handles(records: list, seed: str | None) -> list[str]:
-    """番号（グループコード 5）が重ならないこと。重なった図形を捨てる読み手がある（ezdxf）。"""
+    """番号（グループコード 5）が重ならず、どれも次の番号（$HANDSEED）より小さいこと。
+
+    番号が重なった図形を捨てる読み手がある（ezdxf）。番号の無い物（レイヤなど）には $HANDSEED から
+    番号を振るので、それが無いか小さいと、読んだ後で重なる。
+    """
+    # HEADER の 5 は $HANDSEED。
+    handles = [v for kind, body in records if kind != "SECTION" for c, v in body if c == "5"]
+    odd = sorted({h for h in handles if not is_handle(h)})
+    if odd:
+        return [f"番号（グループコード 5）が 1 以上の 16 進の数でない: {odd}"]
     errors = []
-    # HEADER の 5 は、次に使う番号（$HANDSEED）。
-    handles = Counter(v for kind, body in records if kind != "SECTION" for c, v in body if c == "5")
-    repeated = sorted(h for h, n in handles.items() if n > 1)
+    numbers = Counter(int(h, 16) for h in handles)
+    repeated = [f"{n:X}" for n, count in sorted(numbers.items()) if count > 1]
     if repeated:
         errors.append(f"番号（グループコード 5）が重なっている: {repeated}")
-    odd = sorted(h for h in handles if not is_handle(h))
-    if odd:
-        errors.append(f"番号（グループコード 5）が 16 進の数でない: {odd}")
-    elif seed is not None:
-        if not is_handle(seed) or any(int(h, 16) >= int(seed, 16) for h in handles):
-            errors.append(f"$HANDSEED が、使っている番号より大きくない: {seed!r}")
+    if handles and seed is None:
+        errors.append("番号（グループコード 5）を使っているのに、$HANDSEED が無い")
+    elif handles and not (is_handle(seed) and int(seed, 16) > max(numbers)):
+        errors.append(f"$HANDSEED が、使っている番号より大きくない: {seed!r}")
     return errors
 
 
-def check_blocks(records: list) -> tuple[list[str], list[str]]:
-    """INSERT が指す BLOCK がどれもあり、BLOCK の名前が重ならないこと。大文字と小文字は区別しない。"""
+def check_names(records: list) -> tuple[list[str], list[str]]:
+    """INSERT が指す BLOCK がどれもあり、ブロックどうし・レイヤどうしの名前が重ならないこと。"""
+
+    def names(kind: str) -> list[str]:
+        return [dict(body).get("2", "") for k, body in records if k == kind]
+
     errors = []
-    names = [dict(body).get("2", "") for kind, body in records if kind == "BLOCK"]
-    repeated = sorted(n for n, count in Counter(n.upper() for n in names).items() if count > 1)
-    if repeated:
-        errors.append(f"ブロックの名前が重なっている: {repeated}")
-    inserted = {dict(body).get("2", "").upper() for kind, body in records if kind == "INSERT"}
-    missing = sorted(inserted - {n.upper() for n in names})
+    for kind, label in (("BLOCK", "ブロック"), ("LAYER", "レイヤ")):
+        repeated = sorted(n for n, count in Counter(map(name_key, names(kind))).items() if count > 1)
+        if repeated:
+            errors.append(f"{label}の名前が重なっている: {repeated}")
+    missing = sorted(set(map(name_key, names("INSERT"))) - set(map(name_key, names("BLOCK"))))
     if missing:
         errors.append(f"無いブロックを指す INSERT がある: {missing}")
-    return errors, names
+    return errors, names("BLOCK")
 
 
 def check_linetypes(records: list, scale: str | None) -> tuple[list[str], list[str]]:
@@ -184,6 +202,9 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
             header[val] = pairs[i + 1][1]
     if header.get("$ACADVER") != "AC1009":
         errors.append(f"$ACADVER が AC1009 でない: {header.get('$ACADVER')!r}")
+    # 版を読んだ所で文字コードを決め直す読み手がある（LibreCAD）。
+    if [v for v in header if v in ("$ACADVER", "$DWGCODEPAGE")] == ["$DWGCODEPAGE", "$ACADVER"]:
+        errors.append("$DWGCODEPAGE が $ACADVER より前にある")
     for var in ("$INSBASE", "$EXTMIN", "$EXTMAX"):
         if var not in header:
             warnings.append(f"ヘッダ変数 {var} が無い。拒否する読み手がある")
@@ -252,12 +273,12 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
         if name != name.upper() or " " in name:
             warnings.append(f"レイヤ名 {name!r} が R12 で安全な形でない（大文字・空白なし）")
 
-    # 10. 番号・ブロック・線種
+    # 10. 番号・名前・線種
     records = split_records(pairs)
     errors += check_handles(records, header.get("$HANDSEED"))
-    block_errors, blocks = check_blocks(records)
+    name_errors, blocks = check_names(records)
     linetype_errors, linetypes = check_linetypes(records, header.get("$LTSCALE"))
-    errors += block_errors + linetype_errors
+    errors += name_errors + linetype_errors
 
     summary = {
         "lines": len(lines),
