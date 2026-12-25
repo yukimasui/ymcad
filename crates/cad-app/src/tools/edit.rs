@@ -762,17 +762,7 @@ impl Tool for UngroupTool {
                 match groups.len() {
                     0 => StepOutcome::Reject("選択した要素はグループに属していません".to_owned()),
                     // 複数のグループにまたがる場合は、まとめて解除する。
-                    _ => {
-                        let commands: Vec<Box<dyn cad_core::Command>> = groups
-                            .into_iter()
-                            .map(|g| {
-                                Box::new(Ungroup::new("UNGROUP", g)) as Box<dyn cad_core::Command>
-                            })
-                            .collect();
-                        StepOutcome::Apply(Box::new(cad_core::command::MacroCommand::new(
-                            "UNGROUP", commands,
-                        )))
-                    }
+                    _ => StepOutcome::Apply(Box::new(Ungroup::many("UNGROUP", groups))),
                 }
             }
             _ => StepOutcome::Reject("Enter で解除を実行してください".to_owned()),
