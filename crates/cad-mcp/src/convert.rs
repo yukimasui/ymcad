@@ -367,6 +367,7 @@ fn dimension_to_json(d: &Dimension) -> Value {
     out["template"] = json!(d.text);
     out["text_at"] = json!(d.text_at.map(point_to_json));
     out["scale"] = json!(d.style.scale);
+    out["measure_factor"] = json!(d.style.measure_factor);
     out["text_height"] = json!(d.style.text_height * d.style.scale);
     out
 }
@@ -1830,6 +1831,51 @@ mod tests {
             let bad = bad.as_object().unwrap();
             assert!(apply_fields(&now, bad, &d).is_err(), "{bad:?} を拒むこと");
         }
+    }
+
+    /// 寸法は、値と測る点と、画面に出ている字が読める。変えることと作ることは断る（理由つき）。
+    #[test]
+    fn dimensions_can_be_read_but_not_changed() {
+        let d = defs();
+        let shape = DimShape::Linear {
+            a: Point2::new(0.0, 0.0),
+            b: Point2::new(30.0, 40.0),
+            angle: None,
+            line_at: Point2::new(-8.0, 6.0),
+        };
+        let mut dim = Dimension::new(shape, cad_core::DimStyle::default());
+        dim.text = Some("4-<>".to_owned());
+        dim.style.scale = 10.0;
+        dim.style.measure_factor = 2.0;
+        let now = Geometry::Dimension(Box::new(dim));
+        let json = geometry_to_json(&now, &d);
+        for (key, want) in [
+            ("type", json!("dimension")),
+            ("measures", json!("length")),
+            ("value", json!(100.0)),
+            ("label", json!("4-100")),
+            ("template", json!("4-<>")),
+            ("text_height", json!(25.0)),
+            ("end", json!({"x": 30.0, "y": 40.0})),
+        ] {
+            assert_eq!(json[key], want, "{key}");
+        }
+        let set = json!({"template": "5"});
+        let refused = apply_fields(&now, set.as_object().unwrap(), &d);
+        assert_eq!(refused, Err(DIMENSION_IS_READ_ONLY.to_owned()));
+        assert!(geometry_from_json(&json, &d).is_err());
+
+        let vertex = Point2::ORIGIN;
+        let shape = DimShape::Angular {
+            vertex,
+            a: Point2::new(5.0, 0.0),
+            b: Point2::new(0.0, 5.0),
+            arc_at: Point2::new(-3.0, -3.0),
+        };
+        let dim = Dimension::new(shape, cad_core::DimStyle::default());
+        let json = geometry_to_json(&Geometry::Dimension(Box::new(dim)), &d);
+        assert!((json["value"].as_f64().unwrap() - 270.0).abs() < 0.001);
+        assert_eq!(json["label"], "270°");
     }
 
     /// 上限の長さの中身は受け取れて、結果の上限の中で読み返せる。それより長い中身は、いまのままなら
