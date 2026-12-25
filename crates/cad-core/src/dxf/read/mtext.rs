@@ -208,6 +208,7 @@ impl Source {
         if self.wrap > 0.0 {
             text.wrap_width = Some(self.wrap);
             wrap_like_the_original(&mut text, self.extent);
+            fit_the_longest_word(&mut text);
         }
         if let Some(align) = format.align.filter(|align| *align != h) {
             // 段落の揃えは、折り返しの幅の中での揃え。基準点を、その側へ動かす。
@@ -227,6 +228,23 @@ impl Source {
         }
         Outcome::Read(text)
     }
+}
+
+/// 折り返しの幅を、いちばん長い単語の幅まで広げる。元の CAD は単語の途中で行を分けず、はみ出させる
+/// （ymcad の組版は、入らない単語を途中で分ける）。
+fn fit_the_longest_word(text: &mut Text) {
+    let is_joined = |c: char| c.is_ascii_graphic() || c.is_alphabetic() && u32::from(c) < 0x2E80;
+    let words = text.content.split(|c| !is_joined(c));
+    let Some(longest) = words.max_by_key(|word| word.len()).map(str::to_owned) else {
+        return;
+    };
+    let word = Text {
+        content: longest,
+        wrap_width: None,
+        ..text.clone()
+    };
+    let width = word.layout().lines.first().map_or(0.0, |line| line.width);
+    text.wrap_width = text.wrap_width.map(|wrap| wrap.max(width));
 }
 
 /// 行の分かれ方を、元の CAD に寄せる。`extent` は、元の CAD で組んだときの、文字全体の高さ。

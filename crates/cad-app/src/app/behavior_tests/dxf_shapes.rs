@@ -106,6 +106,36 @@ fn a_dimension_moves_whole_by_its_grip() {
     assert_eq!(shapes(&h), before);
 }
 
+/// 部品に付いた文字（属性）は、部品をクリックすると一緒に選ばれ、一緒に動く。
+#[test]
+fn an_attribute_moves_with_its_part() {
+    let dir = TempDir::new("dxf_shapes_attribute");
+    let path = dir.join("扉.dxf");
+    let line = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n100\n21\n0\n";
+    let block = format!("0\nBLOCK\n2\nDOOR\n70\n2\n10\n0\n20\n0\n{line}0\nENDBLK\n");
+    let insert = "0\nINSERT\n8\n0\n66\n1\n2\nDOOR\n10\n0\n20\n0\n";
+    let attrib = "0\nATTRIB\n8\n0\n10\n40\n20\n30\n40\n10\n1\nD-1\n2\nNO\n70\n0\n0\nSEQEND\n";
+    let section = |name, body: &str| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n");
+    let shapes = section("ENTITIES", &format!("{insert}{attrib}"));
+    std::fs::write(&path, section("BLOCKS", &block) + &shapes + "0\nEOF\n").expect("書ける");
+    let mut h = app();
+    open(&mut h, &path);
+    h.run_steps(8);
+
+    click_model(&mut h, Point2::new(20.0, 0.0));
+    assert_eq!(selected(&h).len(), 2, "部品と文字");
+    run(&mut h, "MOVE");
+    run(&mut h, "0,0");
+    run(&mut h, "0,-50");
+    let doc = &h.state().doc;
+    let texts = doc.entities().iter().filter_map(|(_, e)| match &e.geom {
+        Geometry::Text(text) => Some((text.content.as_str(), text.position)),
+        _ => None,
+    });
+    let expected = ("D-1", Point2::new(40.0, -20.0));
+    assert_eq!(texts.collect::<Vec<_>>(), [expected]);
+}
+
 /// プロパティは、寸法を 1 つのまとまりとして見せる。ほかの図形も選んだら、ふつうの複数選択。
 #[test]
 fn the_properties_name_the_dimension() {

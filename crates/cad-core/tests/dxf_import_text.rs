@@ -340,6 +340,15 @@ fn wrapping_follows_the_height_the_cad_recorded() {
     }
 }
 
+/// 折り返しの幅に入らない単語は、途中で分けない。
+#[test]
+fn a_word_wider_than_the_width_is_not_broken() {
+    let read = only(&entities(&mtext("MULTILEADER ab cd", &g(41, 3))));
+    let layout = read.layout();
+    let lines: Vec<&str> = layout.lines.iter().map(|line| line.text).collect();
+    assert_eq!(lines, ["MULTILEADER", "ab cd"]);
+}
+
 /// 書式をそろえたこと・出せない見た目は、1 行で分かり、上書きすると失う見た目に数える。
 #[test]
 fn what_text_cannot_show_is_said_in_one_line() {
@@ -428,6 +437,40 @@ fn attributes_are_grouped_with_their_block() {
         !report.unread.contains_key("ATTDEF") || report.unread["ATTDEF"] == 1,
         "ひな形は、欠けたものではない"
     );
+}
+
+/// レイヤ 0 の属性は、ブロックの中身と同じに、置いた側のレイヤと色に従う。
+#[test]
+fn attributes_on_layer_zero_follow_their_block() {
+    let layers = g(0, "LAYER") + &g(2, "TAGS") + &g(70, 0) + &g(62, -3);
+    let attrib = |layer: &str, color: i32| {
+        g(0, "ATTRIB") + &g(8, layer) + &g(62, color) + &at(10, 0.0, 0.0) + &g(40, 1) + &g(1, "A")
+    };
+    let ents = g(0, "INSERT")
+        + &g(8, "TAGS")
+        + &g(62, 5)
+        + &g(2, "B")
+        + &attrib("0", 256)
+        + &attrib("0", 0)
+        + &attrib("0", 2)
+        + &attrib("WALL", 256)
+        + &g(0, "SEQEND");
+    let report = drawing(&layers, &block("B", &line()), &ents);
+    let doc = &report.document;
+    let read: Vec<_> = doc
+        .entities()
+        .iter()
+        .skip(1)
+        .map(|(_, e)| (doc.layers().get(e.layer).unwrap().name.as_str(), e.color))
+        .collect();
+    let blue = ColorSpec::Aci(AciColor(5));
+    let expected = [
+        ("TAGS", blue),
+        ("TAGS", blue),
+        ("TAGS", ColorSpec::Aci(AciColor(2))),
+        ("WALL", ColorSpec::ByLayer),
+    ];
+    assert_eq!(read, expected);
 }
 
 /// 並べた参照（MINSERT）の属性は、どのマスにも出る。

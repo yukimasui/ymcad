@@ -739,7 +739,9 @@ impl Converter<'_> {
         in_expansion: bool,
         out: &mut Vec<Entity>,
     ) {
-        for (at, raw) in raws.iter().enumerate() {
+        let mut rest = raws;
+        while let [raw, others @ ..] = rest {
+            rest = others;
             let geoms = match &raw.shape {
                 RawShape::Geom(geom) => std::slice::from_ref(geom),
                 RawShape::Lines(lines) => lines,
@@ -753,10 +755,21 @@ impl Converter<'_> {
                     } else if !self.count_at_least_one(place) {
                         return;
                     }
-                    if raw.followers > 0 && rec.items() > 1 && out.len() > before {
-                        let attributes = &raws[at + 1..=at + raw.followers];
+                    // 属性は、ブロックの中身と同じに、置いた側のレイヤと色に従う。
+                    let (attributes, others) = others.split_at(raw.followers);
+                    rest = others;
+                    let is_placed = out.len() > before;
+                    let (layer, color) = self.look(raw);
+                    let outside = self.owner.replace(Owner {
+                        layer,
+                        color,
+                        is_picture: false,
+                    });
+                    self.convert_all(attributes, m, stack, in_expansion, out);
+                    if rec.items() > 1 && is_placed {
                         self.repeat_attributes(attributes, rec, m, out);
                     }
+                    self.owner = outside;
                     continue;
                 }
             };
