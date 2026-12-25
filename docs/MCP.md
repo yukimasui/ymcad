@@ -116,6 +116,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `rotate_entities{ids, center, angle_deg, copy?}` | 回転（度、反時計回りが正） |
 | `scale_entities{ids, center, factor, copy?}` | 拡大縮小。`factor` は 0 より大きい（裏返すなら `mirror_entities`） |
 | `mirror_entities{ids, axis_a, axis_b, keep_original?}` | 2 点を通る直線で鏡に映す。既定は元を置き換え、`keep_original: true` で複製 |
+| `offset_entities{ids, distance, toward, corner?}` | 平行にずらした複写を作る（元は残る。`created`）。`toward` はずらす側にある点（囲みの内側の点なら内側）。`corner` は凸の角で、`sharp`（既定）は尖らせ、`round` は丸める。くびれた形は 2 つ以上に分かれることがある。形が残らない図形とインスタンスは拒む |
 | `set_entity_layer{ids, layer}` | 別のレイヤへ移す |
 | `add_layer{name, color, linetype?}` | レイヤを作る。`color` は ACI 1〜255、`linetype` は `continuous` / `dashed` / `center` / `hidden`。同名は拒む |
 | `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回）。レイヤ 0 の名前は変えられない |
@@ -283,7 +284,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 - **図面を変える道具が内部エラー（panic）で止まったら、その図面は保存できなくなる**（図面が書きかけかもしれないため）。
   `drawing_info` の `poisoned` が `true` になる。`open_drawing` / `new_drawing` で外れる
 - 上限: 1 行 4 MiB（超えた行は読み捨てて `-32700`）、開くファイル 64 MiB、一覧 1000 件、ID 1000 個、undo / redo 256 回、
-  1 回で描く・変える図形 1000 個（コンポーネントの中身も）、パラメータ 256 個・選択の候補 256 個、コンポーネント名・パラメータ名・候補 255 文字、文字（`text`）の中身 10,000 文字、ポリラインの頂点 10,000 個、図面の図形 100 万個、座標の絶対値 10 億、式 1 KiB、
+  1 回で描く・変える図形 1000 個（コンポーネントの中身も）、パラメータ 256 個・選択の候補 256 個、コンポーネント名・パラメータ名・候補 255 文字、文字（`text`）の中身 10,000 文字、ポリラインの頂点 10,000 個、`offset_entities` 1 回のポリラインの頂点は合わせて 5,000 個、図面の図形 100 万個、座標の絶対値 10 億、式 1 KiB、
   レイヤ名 255 文字、画像の一辺 4096 px（最大でも 4096 × 4096 × 4 = 64 MiB の画素）、PNG 3.5 MiB・SVG 256 KiB（`render` の返す大きさ）、
   **道具の結果（JSON の text）256 KiB**（読むだけの道具は超えたら `isError` で絞り込みを促す。図面を変える道具は
   変更を済ませたうえで結果だけ省く。`render` の画像・SVG のブロックはこの数に入らない）

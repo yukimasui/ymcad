@@ -75,6 +75,12 @@ pub mod limits {
     /// 1 本のポリラインの頂点の数。
     pub const MAX_POLYLINE_VERTICES: usize = 10_000;
 
+    /// 1 回の `offset_entities` で平行にずらすポリラインの、頂点の数の合計。
+    ///
+    /// 手間は、距離が図形より大きいと頂点の数の 2 乗で増える。鋭いジグザグに大きな距離（いちばん重い形）でも、
+    /// 5000 個なら 1 回の計算が十数秒で終わる（10,000 個では 1 分を超える）。ふつうの距離なら 5000 個でも 0.1 秒かからない。
+    pub const MAX_OFFSET_VERTICES: usize = 5000;
+
     /// 文字の中身の長さ（文字数）。1 つだけなら、結果の上限（[`MAX_RESULT_BYTES`]）の中で必ず読み返せる。
     pub const MAX_TEXT_CHARS: usize = 10_000;
 

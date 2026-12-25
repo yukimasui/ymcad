@@ -106,6 +106,8 @@ pub struct Hover {
     boundaries: Boundaries,
     /// このフレームの結果プレビュー。
     preview: Option<EntityPreview>,
+    /// 乗せている図形を、実行中のコマンドが受け付けない理由。
+    refusal: Option<String>,
     /// 計算し直した回数（使い回しのテスト用）。
     #[cfg(test)]
     computed: usize,
@@ -143,6 +145,7 @@ impl Hover {
         let Some(pos) = at else {
             self.shown = false;
             self.preview = None;
+            self.refusal = None;
             return;
         };
         self.shown = true;
@@ -171,6 +174,16 @@ impl Hover {
             .last
             .as_ref()
             .and_then(|(_, target)| session.entity_preview(target, doc, &mut self.boundaries));
+        self.refusal = self
+            .last
+            .as_ref()
+            .and_then(|(_, target)| session.entity_refusal(target, doc));
+    }
+
+    /// 乗せている図形を、実行中のコマンドが受け付けない理由。
+    #[must_use]
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
     }
 
     /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分）。

@@ -70,6 +70,7 @@ const TOOLS: &[Tool] = &[
     transform::ROTATE_ENTITIES,
     transform::SCALE_ENTITIES,
     transform::MIRROR_ENTITIES,
+    transform::OFFSET_ENTITIES,
     transform::SET_ENTITY_LAYER,
     layers::ADD_LAYER,
     layers::UPDATE_LAYER,

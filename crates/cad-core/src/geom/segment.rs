@@ -106,6 +106,15 @@ impl Segment {
         }
     }
 
+    /// 始点での進む向き（単位ベクトル）。円弧なら接線の向き。長さ 0 の区間には無い。
+    #[must_use]
+    pub fn start_direction(&self) -> Option<Vec2> {
+        match self {
+            Self::Line(l) => l.dir(),
+            Self::Arc(a) => Some(a.start_direction()),
+        }
+    }
+
     /// 区間の長さ。
     #[inline]
     #[must_use]
@@ -310,6 +319,14 @@ impl ArcSegment {
             let rest = 1.0 - t;
             self.end - v.rotated(t * half) * ((rest * half).sin() / sin)
         }
+    }
+
+    /// 始点での接線の向き（単位ベクトル）。弦の向きを、中心角の半分だけ戻したもの。
+    #[must_use]
+    pub fn start_direction(&self) -> Vec2 {
+        let (sin, cos) = self.half_sin_cos();
+        let v = self.vector();
+        (v * cos - v.perp() * sin) / v.len()
     }
 
     /// 終点での接線の向き（単位ベクトル）。弦の向きを、中心角の半分だけ回したもの。

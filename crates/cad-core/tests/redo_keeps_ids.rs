@@ -17,14 +17,14 @@ use cad_core::command::{
     AddEntities, AddLayer, CopyEntities, CornerEntities, CornerKind, CreateGroup, DefineComponent,
     DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit, ExitDefinitionEdit,
     ExplodeEntities, ExtendEntity, InsertInstance, MacroCommand, MirrorCopyEntities,
-    MirrorEntities, MoveEntities, MoveEntitiesToLayer, RenameLayer, ReplaceGeometries,
-    RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities, SetBinding,
-    SetCurrentLayer, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
+    MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities, RenameLayer,
+    ReplaceGeometries, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
+    SetBinding, SetCurrentLayer, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
     SetLayerProperties, StretchEntities, TrimEntity, Ungroup,
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
 use cad_core::expr::{parse, ParamType, Value};
-use cad_core::geom::{Aabb, Circle, Line, Point2, Polyline, Vec2, Xline};
+use cad_core::geom::{Aabb, Circle, Line, OffsetCorner, Point2, Polyline, Side, Vec2, Xline};
 use cad_core::native::read::read_with_warnings;
 use cad_core::native::write::{write_to_bytes, write_to_file};
 use cad_core::{
@@ -440,6 +440,18 @@ const KINDS: &[(&str, u32, Make)] = &[
         let made_of_parts = m.ids(|g| matches!(g, Geometry::Polyline(_) | Geometry::Instance(_)));
         let ids = m.rng.some_of(&made_of_parts)?;
         Some(Box::new(ExplodeEntities::new("EXPLODE", ids)))
+    }),
+    ("OffsetEntities", 2, |m| {
+        let side = if m.rng.one_in(2) {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        let sources = m.targets()?.into_iter().map(|id| (id, side)).collect();
+        let corner = OffsetCorner::Sharp;
+        Some(Box::new(OffsetEntities::new(
+            "OFFSET", sources, 0.5, corner,
+        )))
     }),
     ("TrimEntity", 4, |m| {
         let (id, at) = m.point_on_a_line()?;

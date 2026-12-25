@@ -13,7 +13,7 @@ use super::*;
 use crate::component::{Definition, DefinitionId, DefinitionTable, Placement};
 use crate::entity::{Entity, EntityId, EntityStore, Geometry};
 use crate::error::CadError;
-use crate::geom::{Line, Point2, Polyline, Vec2};
+use crate::geom::{Line, OffsetCorner, Point2, Polyline, Side, Vec2};
 use crate::group::{Group, GroupId, GroupTable};
 use crate::layer::{AciColor, Layer, LayerId, LayerTable};
 
@@ -71,6 +71,18 @@ const CREATING: &[Case] = &[
             ));
             let (_, instance) = placed_component(ctx);
             Box::new(ExplodeEntities::new("TEST", vec![rect, instance]))
+        },
+    },
+    Case {
+        command: "OffsetEntities",
+        build: |ctx| {
+            let sources = two_lines(ctx).into_iter().map(|id| (id, Side::Left));
+            Box::new(OffsetEntities::new(
+                "TEST",
+                sources.collect(),
+                0.25,
+                OffsetCorner::Sharp,
+            ))
         },
     },
     Case {

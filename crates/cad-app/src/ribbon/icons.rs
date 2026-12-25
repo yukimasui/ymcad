@@ -57,6 +57,7 @@ static ICONS: &[(&str, &[u8])] = &[
     icon!("EXTEND"),
     icon!("FILLET"),
     icon!("CHAMFER"),
+    icon!("OFFSET"),
     icon!("EXPLODE"),
     icon!("GROUP"),
     icon!("UNGROUP"),

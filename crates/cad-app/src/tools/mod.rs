@@ -17,10 +17,11 @@ pub mod draw;
 pub mod edit;
 pub mod entity_preview;
 pub mod grip;
+pub mod offset;
 pub mod param;
 pub mod text;
 
-use cad_core::geom::{Aabb, Point2};
+use cad_core::geom::{Aabb, OffsetCorner, Point2};
 use cad_core::snap::SnapBase;
 use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
 
@@ -61,6 +62,8 @@ pub enum StepInput {
 pub enum StepOutcome {
     /// まだ入力を待つ。
     Continue,
+    /// まだ入力を待ち、1 行知らせる（灰色）。
+    ContinueAndTell(String),
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
     /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
@@ -82,9 +85,9 @@ pub enum StepOutcome {
     Abort(String),
     /// コマンド間で覚える設定を更新し、同じツールのまま入力を続ける。
     Setting(ToolSettings),
-    /// コマンドを適用し、設定を覚えて、同じツールのまま入力を続ける（TEXT）。
+    /// コマンドを適用し、できたら設定も覚えて、同じツールのまま入力を続ける（OFFSET・TEXT）。
     ///
-    /// 適用できなければ、設定は覚えず、渡す前の状態に戻す（打った文字を捨てない）。
+    /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
     /// 図面は変えずに、案内を 1 行出して終わる。
     Done(String),
@@ -129,6 +132,12 @@ pub struct ToolCtx<'a> {
     ///
     /// 点では決められない値（INSERT の倍率）の仮の形を、確定する前に見せるのに使う。
     pub typed: Option<f64>,
+    /// カーソルの位置（スナップなどの後）。作図領域の外なら `None`。
+    ///
+    /// 数値や空の `Enter` で、向きや側をカーソルから決めるのに使う。
+    pub cursor: Option<Point2>,
+    /// OFFSET の、最後に求めた形。
+    pub offsets: &'a offset::OffsetCache,
 }
 
 /// コマンド間で保持する設定。
@@ -144,6 +153,10 @@ pub struct ToolSettings {
     pub chamfer_d2: f64,
     /// RECTANGLE の角丸の半径。0 なら角を丸めない。
     pub rectangle_radius: f64,
+    /// OFFSET の距離。0 なら、まだ決めていない。
+    pub offset_distance: f64,
+    /// OFFSET の角のつなぎ方。
+    pub offset_corner: OffsetCorner,
     /// TEXT で次に置く文字の高さなど。
     pub text: text::TextSettings,
 }
@@ -157,6 +170,8 @@ impl Default for ToolSettings {
             chamfer_d1: 10.0,
             chamfer_d2: 10.0,
             rectangle_radius: 0.0,
+            offset_distance: 0.0,
+            offset_corner: OffsetCorner::default(),
             text: text::TextSettings::default(),
         }
     }
@@ -230,6 +245,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         DimKind::default()
     }
 
+    /// 寸法入力の欄に、点ではなく**値だけ**を入れさせるか（OFFSET の距離）。
+    ///
+    /// 真の間は欄が出て、打った値は [`StepInput::Number`] で届く。点を決める基点は無いので、
+    /// [`Self::dimension_base`] は `None` のままにする。
+    fn takes_distance(&self) -> bool {
+        false
+    }
+
+    /// [`Self::takes_distance`] の欄に出す、いまの値。
+    fn distance_now(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Option<f64> {
+        None
+    }
+
     /// 直交モード（F8）・極トラッキング（F10）の基準点（ADR-0038）。
     ///
     /// 既定は寸法入力の基点、無ければ直前の点。寸法入力に参加しない
@@ -260,6 +288,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// いまの段階が、作図領域の点を受け取るか。受け取らなければ、スナップの印を出さない。
     fn takes_point(&self) -> bool {
         true
+    }
+
+    /// クリックを、点の位置ではなく**どちらの側か**にだけ使うか（距離が決まっている OFFSET）。
+    ///
+    /// 真の間はスナップを効かせない。元の線のすぐそばを指すと線の上の点へ吸い付き、側が決まらない。
+    /// `typed` … 打ちかけか、`Tab` で固定した値。
+    fn takes_side(&self, _settings: &ToolSettings, _typed: Option<f64>) -> bool {
+        false
     }
 
     /// 打ちかけの数値があるときのクリックを、その数値の確定にするか。
@@ -312,6 +348,9 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 1 手ぶんの入力を処理する。
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome;
 
+    /// 適用して続けた手（[`StepOutcome::ApplyAndContinue`] など）で、図面に増えた図形を受け取る。
+    fn placed(&mut self, _new: &[EntityId]) {}
+
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         Vec::new()
@@ -342,6 +381,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         _at: Point2,
         _ctx: &mut PreviewCtx<'_>,
     ) -> Option<EntityPreview> {
+        None
+    }
+
+    /// 図形を指す段階で、`id` を対象にできない理由。乗せたときに、カーソルのそばに出す。
+    fn entity_refusal(&self, _id: EntityId, _ctx: &ToolCtx<'_>) -> Option<String> {
         None
     }
 
@@ -583,6 +627,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["CHA"],
         summary: "面取り（線分同士）",
         kind: CommandKind::Tool(|| Box::new(edit::CornerTool::chamfer())),
+    },
+    CommandSpec {
+        name: "OFFSET",
+        aliases: &["O", "OF"],
+        summary: "平行な複写（距離・通過点）",
+        kind: CommandKind::Tool(|| Box::new(offset::OffsetTool::default())),
     },
     CommandSpec {
         name: "GROUP",

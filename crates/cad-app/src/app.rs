@@ -638,10 +638,18 @@ impl CadApp {
         let prompt = self.session.prompt();
         let tool_active = self.session.has_active_tool();
         // 寸法入力の欄のライブ値。固定をかけた後のカーソル（＝ラバーバンドの先）から測る。
-        let dimension = self.session.dimension_base().map(|base| {
-            self.cursor_model
-                .map(|c| crate::cmdline::dimension::live(base, c))
-        });
+        let dimension = if self.session.takes_distance() {
+            let distance = self.session.distance_now(self.cursor_model, &self.doc);
+            Some(distance.map(|length| crate::cmdline::dimension::Live {
+                length,
+                angle_deg: None,
+            }))
+        } else {
+            self.session.dimension_base().map(|base| {
+                self.cursor_model
+                    .map(|c| crate::cmdline::dimension::live(base, c))
+            })
+        };
         let hint_stage = self
             .session
             .hint_stage()
@@ -1042,7 +1050,8 @@ impl CadApp {
             render::draw_polar_guide(&painter, &self.viewport, hit);
         }
         // 値は 1 つだけ出す。打ちかけの角度があると、形は打った角度で、極の角度とは違う。
-        let readout = self.session.readout(self.cursor_model, &self.doc);
+        let refusal = self.hover.refusal().map(str::to_owned);
+        let readout = refusal.or_else(|| self.session.readout(self.cursor_model, &self.doc));
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
@@ -1370,6 +1379,10 @@ impl CadApp {
         }
         if shift && self.session.wants_snap() {
             self.context_menu.open_aim(pos);
+            return;
+        }
+        // ふつうの右クリック（`Enter`）にすると、コマンドが終わる。
+        if shift && self.session.refuse_aim_menu() {
             return;
         }
         if self.session.has_active_tool() || self.session.cmdline.has_input() {
@@ -2480,7 +2493,12 @@ impl eframe::App for CadApp {
         // コマンド名の候補が出ると邪魔になる。
         let allow_suggestions = !self.session.has_active_tool();
         // 寸法入力の基点。Tab / Esc / Enter の扱いがこれで変わるので、キーを取る前に渡す。
-        let dimension_base = self.session.dimension_base();
+        // 値だけの欄（OFFSET の距離）に基点は無いので、欄を出す印だけを渡す。
+        let distance = self.session.takes_distance();
+        let dimension_base = self
+            .session
+            .dimension_base()
+            .or(distance.then_some(Point2::ORIGIN));
         let dimension_kind = self.session.dimension_kind();
         self.session
             .cmdline

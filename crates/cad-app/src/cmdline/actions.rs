@@ -41,6 +41,8 @@ pub struct Stage {
     pub gripping: bool,
     /// クリックを図形の指定として受け取る段階（TRIM・FILLET など）。
     pub wants_entity: bool,
+    /// クリックを、点の位置ではなく側だけに使う段階（`Tool::takes_side`）。
+    pub takes_side: bool,
     /// 相対座標・値をクリックで指すときの基準点がある（`Tool::last_point`）。
     pub has_base: bool,
     /// `Ctrl+Z` で 1 手戻れる（戻る手があり、キーが入力欄の文字に取られない。ADR-0052）。
@@ -152,9 +154,16 @@ pub fn build(
         ]);
     } else if stage.wants_entity || p.ask == Ask::Click {
         items.push(Action::new("クリック", "図形を指す"));
+        if let Some(d) = dim {
+            items.extend(dimension_items(d));
+        }
     } else if stage.gripping || p.ask == Ask::Point {
         pointing = true;
-        let what = if stage.gripping { "移動先" } else { "点" };
+        let what = match (stage.gripping, stage.takes_side) {
+            (true, _) => "移動先",
+            (false, true) => "置く側",
+            (false, false) => "点",
+        };
         if let Some(value) = &p.or_value {
             items.push(Action::new("数字", value.clone()));
         }
@@ -351,6 +360,7 @@ mod tests {
         selecting: false,
         gripping: false,
         wants_entity: false,
+        takes_side: false,
         has_base: true,
         can_step_back: false,
         click_confirms: false,

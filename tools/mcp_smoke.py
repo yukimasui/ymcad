@@ -86,6 +86,7 @@ EXPECTED_TOOLS = {
     "rotate_entities",
     "scale_entities",
     "mirror_entities",
+    "offset_entities",
     "set_entity_layer",
     "add_layer",
     "update_layer",
@@ -319,6 +320,10 @@ def edit_session(c: Client) -> None:
     check(c.ok("get_entities", {"ids": [circle]})["entities"][0]["geometry"]["radius"] == 40, "拡大した半径")
     mirrored = c.ok("mirror_entities", {"ids": [arc], "axis_a": [0, -1], "axis_b": [0, 1], "keep_original": True})
     check(len(mirrored["created"]) == 1, f"mirror の複製: {mirrored}")
+    shifted = c.ok("offset_entities", {"ids": [line], "distance": 5, "toward": [50, -1]})
+    got = c.ok("get_entities", {"ids": shifted["created"]})["entities"][0]
+    check(got["geometry"]["start"] == {"x": 0, "y": -5} and got["layer"] == "WALL", f"offset の複写: {got}")
+    c.ok("delete_entities", {"ids": shifted["created"]})
     c.ok("set_entity_layer", {"ids": [line_copy], "layer": "0"})
     c.ok("delete_entities", {"ids": [xline]})
     c.fails("get_entities", {"ids": [xline]}, "ありません")

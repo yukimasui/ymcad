@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use cad_core::geom::offset::MAX_DISTANCE;
+use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
 
 use crate::properties_edit::display_deg;
@@ -40,7 +42,7 @@ pub struct Settings {
     pub window_width: f32,
     pub window_height: f32,
     pub maximized: bool,
-    /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径・TEXT の高さなど。
+    /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径・OFFSET の距離と角・TEXT の高さなど。
     pub tools: ToolSettings,
     /// 自動保存（Issue #124）をするか。画面からは切り替えられない。
     pub autosave: bool,
@@ -160,6 +162,18 @@ const ITEMS: &[Item] = &[
         parse_length_or_zero,
         |v: f64| v.to_string()
     ),
+    item!(
+        "offset_distance",
+        tools.offset_distance,
+        parse_offset_distance,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "offset_corner",
+        tools.offset_corner,
+        parse_corner,
+        format_corner
+    ),
     // 図面に合わせて決める（まだ決めていない）高さは `auto`、折り返さないのは 0。
     item!(
         "text_height",
@@ -183,6 +197,27 @@ const ITEMS: &[Item] = &[
         |v: Option<f64>| v.unwrap_or(0.0).to_string()
     ),
 ];
+
+/// 画面で断る大きさの値は使わない。
+fn parse_offset_distance(text: &str) -> Option<f64> {
+    parse_length_or_zero(text).filter(|v| *v <= MAX_DISTANCE)
+}
+
+fn parse_corner(text: &str) -> Option<OffsetCorner> {
+    match text {
+        "sharp" => Some(OffsetCorner::Sharp),
+        "round" => Some(OffsetCorner::Round),
+        _ => None,
+    }
+}
+
+fn format_corner(corner: OffsetCorner) -> String {
+    match corner {
+        OffsetCorner::Sharp => "sharp",
+        OffsetCorner::Round => "round",
+    }
+    .to_owned()
+}
 
 fn parse_switch(text: &str) -> Option<bool> {
     match text {
@@ -249,7 +284,7 @@ fn parse_length(text: &str) -> Option<f64> {
     parse_length_or_zero(text).filter(|v| *v > 0.0)
 }
 
-/// 画面（RECTANGLE の `F`）と同じく、0 以上の値。
+/// 0 以上の値。RECTANGLE の角丸は 0 も使える。OFFSET の距離の 0 は「まだ決めていない」。
 fn parse_length_or_zero(text: &str) -> Option<f64> {
     text.parse()
         .ok()
@@ -463,6 +498,8 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
+                offset_distance: 120.5,
+                offset_corner: OffsetCorner::Round,
                 text: TextSettings {
                     height: Some(2.5),
                     rotation: std::f64::consts::FRAC_PI_2,
@@ -486,9 +523,9 @@ mod tests {
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
                     fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n\
-                    rectangle_radius = -0.5\n";
+                    rectangle_radius = -0.5\noffset_distance = -1\noffset_corner = 丸\n";
         let (s, bad) = parse(text);
-        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11]);
+        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11, 12, 13]);
         assert_eq!(
             s,
             Settings {
@@ -589,5 +626,12 @@ mod tests {
         std::fs::remove_file(dir.join("file")).expect("消せる");
         assert_eq!(store.flush(changed()), None);
         assert_eq!(SettingsStore::load(Some(path)).1, changed());
+    }
+
+    /// 画面で断る大きさの OFFSET の距離は、書いてあっても使わない。
+    #[test]
+    fn an_offset_distance_too_large_for_a_drawing_is_ignored() {
+        assert_eq!(parse_offset_distance("120.5"), Some(120.5));
+        assert_eq!(parse_offset_distance("1e200"), None);
     }
 }

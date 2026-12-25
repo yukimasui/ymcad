@@ -202,6 +202,10 @@ const NO_TANGENT: &str = "直径を決める間は、接点を使えません（
 /// 2 点の中点の途中で、点でないものが来たときの案内。
 const NEEDS_POINT: &str = "2 点の中点: 点をクリックするか、座標を入力してください（Esc でやめる）";
 
+/// クリックで側だけを決める段階で、点の決め方を選ばれたときの案内。
+const SIDE_ONLY: &str =
+    "距離が決まっているので、スナップは使いません。側はカーソルの位置で決まります（点を通すなら T）";
+
 impl Session {
     /// 次の 1 点のスナップの絞り込み。無ければ `None`。
     #[must_use]
@@ -245,6 +249,15 @@ impl Session {
         }
     }
 
+    /// 側だけを決める段階で、点の決め方のメニューを開こうとした。理由を言って断ったら `true`。
+    pub fn refuse_aim_menu(&mut self) -> bool {
+        let refuses = self.takes_side();
+        if refuses {
+            self.cmdline.error(SIDE_ONLY);
+        }
+        refuses
+    }
+
     fn take_aim(&mut self, choice: AimChoice) {
         self.cmdline.dismiss_error();
         if choice.needs_base() && self.last_point().is_none() {
@@ -276,6 +289,10 @@ impl Session {
     ///
     /// 名前や式を打つ段階では、名前の一部なので扱わない（[`Session::wants_snap`] が偽）。
     pub(super) fn handle_aim_text(&mut self, text: &str, doc: &mut Document) -> bool {
+        if self.takes_side() && AimChoice::parse(text).is_some() {
+            self.cmdline.error(SIDE_ONLY);
+            return true;
+        }
         if !self.wants_snap() {
             return false;
         }

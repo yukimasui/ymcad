@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use super::step_back_tests::{act, scripts, stage, Act};
 use super::*;
 use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
-use crate::cmdline::dimension::{DimKind, Field};
+use crate::cmdline::dimension::Field;
 use crate::cmdline::prompt::{self, Ask};
 use crate::snap::SnapStatus;
 use cad_core::command::AddEntities;
@@ -33,12 +33,13 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 6] = [
+const TOOL_SOURCES: [&str; 7] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
+    include_str!("../tools/offset.rs"),
     include_str!("../tools/text.rs"),
 ];
 
@@ -291,10 +292,10 @@ fn template_matching() {
 
 /// 今の段階の「今できること」（何も打っていないとき）。何も実行していなければ `None`。
 fn guidance(s: &Session) -> Option<actions::Actions> {
-    let dim = s.dimension_base().map(|_| DimHint {
-        kind: DimKind::LengthAngle,
+    let dim = (s.dimension_base().is_some() || s.takes_distance()).then(|| DimHint {
+        kind: s.dimension_kind(),
         field: Some(Field::Length),
-        tab: Some(DimTab::Move(Field::Angle)),
+        tab: (!s.takes_distance()).then_some(DimTab::Move(Field::Angle)),
         enter_confirms: false,
         esc: None,
     });
@@ -484,6 +485,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .esc();
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
+    // まだ距離を決めていないうちと、決めた後。
+    w.esc().text("O").click(33.0, 0.0);
+    w.text("M").text("T").text("M").text("T").click(33.0, 4.0);
+    w.click(33.0, 0.0).text("M");
     w.esc()
         .text("M")
         .text("ALL")
@@ -641,6 +646,9 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
             C(2.0, 0.0),
         ],
         vec![T("XL"), T("V")],
+        // オフセットの距離をまだ決めていないとき（`stage` では決めてある）と、通過点。
+        vec![Act::Forget, T("O"), C(2.0, 0.0), T("M")],
+        vec![T("O"), T("T"), C(2.0, 0.0)],
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。
@@ -660,15 +668,17 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
 }
 
 /// スナップの印と、次の 1 点の決め方（`END`・`Shift`+右クリック）は、クリックで点を受け取る段階だけで
-/// 効く。名前・式・数値を打つ段階と、図形を指す段階では効かない。
+/// 効く。名前・式・数値を打つ段階と、図形を指す段階、側だけを決める段階（OFFSET）では効かない。
 #[test]
 fn snapping_works_exactly_where_a_click_gives_a_point() {
     let mut wrong = Vec::new();
     for ((name, prompt_text), places) in &stages() {
         let (s, _) = replay(&places[0]);
         let built = guidance(&s).expect("実行中");
-        let asks_point =
-            built.items.iter().any(|a| a.key == "クリック") && s.wants_point() && !s.wants_entity();
+        let asks_point = built.items.iter().any(|a| a.key == "クリック")
+            && s.wants_point()
+            && !s.wants_entity()
+            && !s.takes_side();
         if s.wants_snap() != asks_point {
             wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
         }
