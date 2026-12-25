@@ -645,13 +645,14 @@ fn shapes_on_layouts_are_reported_as_missing() {
     }
 }
 
-/// モデル空間に読める図形が 1 つも無いときだけ、用紙の図形を図面に出す。
+/// モデル空間に見える形が 1 つも無いときだけ、用紙の図形を図面に出す。
 #[test]
 fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
     let of = |kind: &str| g(0, kind) + &g(8, "0");
     let on_paper = |kind: &str| of(kind) + &g(67, 1);
     let shapes = on_paper("LINE") + &g(11, 7.0) + &on_paper("CIRCLE") + &g(40, 2.0);
-    let shown = "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています";
+    let shown = "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています\
+                 （保存すると、モデル空間の図形になります）";
     let other_sheet = block("*Paper_Space0", (0.0, 0.0), &of("LINE").repeat(3));
 
     // モデル空間には、読めない文字と、非表示の図形だけがある。
@@ -686,6 +687,28 @@ fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
     let report = read_ok(&dxf("", &on_paper("TEXT")));
     assert!(report.document.entities().is_empty());
     assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 1)]);
+
+    // 文字だけのブロックは、入れ子にして置いても、何も見えない。置いてあったことは残す。
+    let at = |name: &str, extra: &str| insert(name, (0.0, 0.0), extra);
+    let blocks = block("LABEL", (0.0, 0.0), &of("TEXT"))
+        + &block("FRAME", (0.0, 0.0), &at("LABEL", "").repeat(2))
+        + &block("WALL", (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)))
+        + &block("ROOM", (0.0, 0.0), &(at("LABEL", "") + &at("WALL", "")));
+    let report = read_ok(&dxf(&blocks, &(at("FRAME", "") + &shapes)));
+    assert_eq!(report.warnings[0], shown);
+    assert_eq!(report.document.entities().len(), 3);
+    assert_eq!(world(&report.document).len(), 2);
+    for (model, paper) in [
+        // 中身のどこかに、見える形がある。
+        (at("FRAME", "") + &at("ROOM", ""), on_paper("LINE")),
+        // 用紙にも、見えるものが無い。
+        (at("FRAME", ""), at("FRAME", &g(67, 1))),
+    ] {
+        let report = read_ok(&dxf(&blocks, &(model + &paper)));
+        let said = "用紙（レイアウト）の図形 1 件は読み込みませんでした";
+        assert!(report.warnings.contains(&said.to_owned()));
+        assert!(!report.warnings.contains(&shown.to_owned()));
+    }
 }
 
 /// 非表示の図形（60 = 1）は、図面の中でもブロックの中でも読まない。ダイナミックブロックは、

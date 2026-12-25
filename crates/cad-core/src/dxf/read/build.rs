@@ -176,7 +176,7 @@ struct Log {
     layouts: Kinds,
     /// 表せなかった見た目。
     looks: Looks,
-    /// モデル空間に読める図形が無いので、用紙の図形を図面に入れた。
+    /// モデル空間に見える形が無いので、用紙の図形を図面に入れた。
     shows_paper: bool,
     /// 縦横の倍率が違うので展開した `INSERT` の数。
     expanded: usize,
@@ -261,7 +261,8 @@ impl Log {
         let mut w = Vec::new();
         if self.shows_paper {
             w.push(
-                "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています"
+                "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています\
+                 （保存すると、モデル空間の図形になります）"
                     .to_owned(),
             );
         }
@@ -435,6 +436,32 @@ impl<'a> BlockTable<'a> {
             blocks.insert(key, b);
         }
         Self { blocks, layouts }
+    }
+
+    /// 図面に入れると、目に見える形があるか。
+    ///
+    /// 文字だけのブロックの参照は、図形として数えても、画面には何も出ない。
+    fn has_shape(&self, entities: &[RawEntity]) -> bool {
+        let is_visible = |e: &RawEntity| match &e.shape {
+            RawShape::Geom(_) => true,
+            RawShape::Mesh(lines) => !lines.is_empty(),
+            RawShape::Insert(_) => false,
+        };
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut work = vec![entities];
+        while let Some(entities) = work.pop() {
+            if entities.iter().any(is_visible) {
+                return true;
+            }
+            for key in insert_keys(entities) {
+                if let Some(block) = self.blocks.get(&key).filter(|b| !is_xref(b)) {
+                    if seen.insert(key) {
+                        work.push(&block.contents.entities);
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// 定義にするブロックを、ファイルに出てきた順で返す。
@@ -929,17 +956,17 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     };
     log.tally.absorb(&parsed.model.tally);
 
-    // モデル空間に読める図形が無ければ、空の図面を見せるより、用紙の図形を見せる。
-    log.shows_paper = parsed.model.entities.is_empty() && !parsed.paper.entities.is_empty();
-    let entity_records = if log.shows_paper {
+    let table = BlockTable::new(&parsed.blocks, &mut log);
+    let mut entity_records = parsed.model.entities;
+    // モデル空間に見える形が無ければ、空の図面を見せるより、用紙の図形を見せる。
+    log.shows_paper = !table.has_shape(&entity_records) && table.has_shape(&parsed.paper.entities);
+    if log.shows_paper {
         log.tally.absorb(&parsed.paper.tally);
-        parsed.paper.entities
+        entity_records.extend(parsed.paper.entities);
     } else {
         log.layouts.absorb(&parsed.paper.kinds());
-        parsed.model.entities
-    };
+    }
 
-    let table = BlockTable::new(&parsed.blocks, &mut log);
     let defined = table.to_define(&parsed.blocks, &entity_records);
     for b in &defined {
         log.tally.absorb(&b.contents.tally);

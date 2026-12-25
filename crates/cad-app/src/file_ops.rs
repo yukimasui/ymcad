@@ -847,7 +847,7 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
     };
     loaded.mark_saved(Some(path.to_path_buf()));
     let mut notice = Notice::new(format!("開きました: {}", path.display()));
-    if dxf && loaded.entities().is_empty() {
+    if dxf && shows_nothing(&loaded) {
         notice.warn("ymcad で表示できる図形がありませんでした");
     }
     // 書き出しの警告と同じく、黙って落とさず必ず伝える (ADR-0021)。
@@ -855,9 +855,28 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
         notice.warn(warning);
     }
     if dxf {
+        explain_hidden(&mut notice, &loaded);
         explain_dxf(&mut notice, &missing);
     }
     Ok((loaded, missing, notice))
+}
+
+/// 画面に出る形が 1 つも無いか。文字だけのブロックの配置は、図形として数えても何も出ない。
+fn shows_nothing(doc: &Document) -> bool {
+    let defs = doc.definitions();
+    doc.entities().iter().all(|(_, e)| e.bbox(defs).is_empty())
+}
+
+/// 非表示のレイヤに図形があれば、足りないのではなく見えていないだけであることと、出し方を案内に足す。
+fn explain_hidden(notice: &mut Notice, doc: &Document) {
+    let (shapes, layers) = (doc.entities().iter(), doc.layers());
+    let hidden = shapes.filter(|(_, e)| !layers.is_entity_visible(e)).count();
+    if hidden > 0 {
+        notice.add(&format!(
+            "非表示のレイヤに図形が {hidden} 個あります。\
+             出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください"
+        ));
+    }
 }
 
 /// `path` に書く。上書きしてよいかは、呼ぶ前に確かめておく。
@@ -1206,11 +1225,35 @@ mod tests {
         );
         assert_eq!(notice.done.lines().count(), 1, "同じことを 2 度言わない");
 
-        // 図形が 1 つも無いと画面が真っ白なので、そのことも言う。
-        let (_, notice) = open_dxf(TEXT);
-        let warning = notice.warning.expect("警告");
+        // 何も出ない画面では、壊れたのかと思うので、そのことも言う。文字だけのブロックを置いた図面も。
+        let blocks = format!("0\nBLOCK\n2\nLABEL\n{TEXT}0\nENDBLK\n");
+        let labels = "0\nINSERT\n8\n0\n2\nLABEL\n10\n0\n20\n0\n".repeat(2);
         let first = "注意: ymcad で表示できる図形がありませんでした\n";
-        assert!(warning.starts_with(first), "{warning}");
+        for (entities, count) in [(TEXT, 0), (labels.as_str(), 2)] {
+            let (doc, notice) = open_dxf_sections(&[("BLOCKS", &blocks), ("ENTITIES", entities)]);
+            assert_eq!(doc.entities().len(), count, "前提");
+            let warning = notice.warning.expect("警告");
+            assert!(warning.starts_with(first), "{warning}");
+        }
+        let (_, notice) = open_dxf_sections(&[("BLOCKS", &blocks), ("ENTITIES", LINE)]);
+        let warning = notice.warning.expect("ブロックの文字がある");
+        assert!(!warning.contains("ありませんでした"), "{warning}");
+    }
+
+    /// 作図線は、図面の範囲には入らないが、画面には出る。
+    #[test]
+    fn construction_lines_are_something_to_see() {
+        use cad_core::command::AddEntities;
+        use cad_core::geom::{Point2, Vec2, Xline};
+        use cad_core::{Entity, Geometry, LayerId};
+
+        let mut doc = Document::new();
+        assert!(shows_nothing(&doc));
+        let line = Xline::new(Point2::ORIGIN, Vec2::new(1.0, 1.0)).expect("作図線");
+        let line = Entity::new(Geometry::Xline(line), LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("XLINE", line)))
+            .unwrap();
+        assert!(!shows_nothing(&doc));
     }
 
     /// 上書きすると何が消えるかは、当てはまるほうだけを言う。
@@ -1232,6 +1275,25 @@ mod tests {
             );
             assert_eq!(notice.fix, Some(fix));
         }
+    }
+
+    /// 非表示・凍結のレイヤの図形は、見えないだけであることと、出し方を言う。
+    #[test]
+    fn shapes_on_hidden_layers_are_mentioned() {
+        let layer = |name, flags, color| format!("0\nLAYER\n2\n{name}\n70\n{flags}\n62\n{color}\n");
+        let tables = layer("FROZEN", 1, 7) + &layer("OFF", 0, -7) + &layer("SHOWN", 0, 7);
+        let on = |name| LINE.replace("8\n0\n", &format!("8\n{name}\n"));
+        let open = |shapes: &str| {
+            let (_, notice) = open_dxf_sections(&[("TABLES", &tables), ("ENTITIES", shapes)]);
+            assert_eq!(notice.warning, None, "困ることではない");
+            notice.done
+        };
+        let done = open(&(on("FROZEN").repeat(2) + &on("OFF") + &on("SHOWN")));
+        let said = "非表示のレイヤに図形が 3 個あります。\
+                    出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください";
+        assert!(done.lines().any(|line| line.trim() == said), "{done}");
+        let done = open(&on("SHOWN"));
+        assert!(!done.contains("非表示"), "{done}");
     }
 
     /// 失うものの無い DXF でも、交換用である旨は案内する。ネイティブ形式では出さない。
