@@ -294,7 +294,7 @@ fn only_the_anchor_snaps() {
             cursor,
             radius: 1.0,
             modes: SnapModes::all(),
-            from: Some(p(0.0, 0.0)),
+            from: Some(p(0.0, 0.0).into()),
         };
         let found = detect(&doc, &index, &query).into_iter();
         found.map(|s| (s.kind, s.point)).collect()
