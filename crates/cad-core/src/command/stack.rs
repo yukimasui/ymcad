@@ -110,6 +110,11 @@ impl UndoStack {
         self.undone.pop()
     }
 
+    /// Redo 列を捨てる。
+    pub(crate) fn forget_undone(&mut self) {
+        self.undone.clear();
+    }
+
     /// Undo に失敗したコマンドを元の位置へ戻す。
     pub(crate) fn push_back_done(&mut self, applied: Applied) {
         self.done.push_back(applied);

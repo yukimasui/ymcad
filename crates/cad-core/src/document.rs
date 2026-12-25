@@ -210,7 +210,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// コマンドの `execute` が失敗した場合。
+    /// コマンドの `execute` が失敗した場合。その先の操作も、もうやり直せない。
     pub fn redo(&mut self) -> Result<Option<&'static str>> {
         let Some(mut applied) = self.history.pop_for_redo() else {
             return Ok(None);
@@ -234,7 +234,12 @@ impl Document {
                 self.history.push_back_done(applied);
                 Ok(Some(name))
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                // その先は、やり直せなかった操作の後の図面に対するもの。続けると 1 手欠けた図面になり、
+                // 番号だけは保存したときに戻るので、未保存とも言わない。
+                self.history.forget_undone();
+                Err(e)
+            }
         }
     }
 
@@ -357,6 +362,43 @@ mod tests {
 
         assert_eq!(d.redo().unwrap(), Some("LINE"));
         assert_eq!(d.entities().len(), 2);
+    }
+
+    /// やり直しに失敗したら、その先もやり直せない。続けてやり直すと 1 手欠けた図面になるのに、
+    /// 保存したときの図面と同じだと答えてしまう。
+    #[test]
+    fn a_failed_redo_ends_the_redoing() {
+        /// 初回は通り、やり直すと失敗する。
+        #[derive(Debug, Default)]
+        struct FailsAgain {
+            done: bool,
+        }
+        impl Command for FailsAgain {
+            fn execute(&mut self, _: &mut EditCtx<'_>) -> Result<()> {
+                if std::mem::replace(&mut self.done, true) {
+                    return Err(CadError::EntityNotFound);
+                }
+                Ok(())
+            }
+            fn undo(&mut self, _: &mut EditCtx<'_>) -> Result<()> {
+                Ok(())
+            }
+            fn name(&self) -> &'static str {
+                "TEST"
+            }
+        }
+        let mut d = Document::new();
+        add(&mut d, 0.0);
+        d.apply(Box::new(FailsAgain::default())).unwrap();
+        add(&mut d, 1.0);
+        d.mark_saved(None);
+        while d.undo().unwrap().is_some() {}
+        assert_eq!(d.redo().unwrap(), Some("LINE"));
+        d.redo().unwrap_err();
+        assert!(!d.history().can_redo());
+        assert_eq!(d.redo().unwrap(), None);
+        assert_eq!(d.entities().len(), 1);
+        assert!(d.is_dirty(), "保存した図面とは違う");
     }
 
     /// 写しは ID も現在レイヤも同じで、図面に戻していじっても元の図面は変わらないこと。
