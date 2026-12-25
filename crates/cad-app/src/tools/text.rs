@@ -443,18 +443,18 @@ impl Tool for TextTool {
             Stage::Height => format!(
                 "文字の高さか、高さを測る 1 点目を指定 <Enter で {height} のまま>:"
             ),
-            Stage::HeightTo(_) => "文字の高さを指定:".to_owned(),
+            Stage::HeightTo(_) => "文字の高さを指定 (測る 2 点目をクリック):".to_owned(),
             Stage::Angle => format!(
                 "文字の角度か、向きを決める 1 点目を指定 <Enter で {angle} のまま>:"
             ),
-            Stage::AngleTo(_) => "文字の角度を指定:".to_owned(),
+            Stage::AngleTo(_) => "文字の角度を指定 (向きを決める 2 点目をクリック):".to_owned(),
             Stage::Align => format!(
                 "基準点は文字のどちら側? [左上(TL)/上(TC)/右上(TR)/左中(ML)/中央(MC)/右中(MR)/左下(BL)/下(BC)/右下(BR)] <Enter で {align} のまま>:"
             ),
             Stage::Wrap => format!(
                 "折り返しの幅か、枠の 1 つ目の角を指定 (0 で折り返さない) <Enter で {wrap} のまま>:"
             ),
-            Stage::WrapTo(_) => "折り返しの幅を指定:".to_owned(),
+            Stage::WrapTo(_) => "折り返しの幅を指定 (枠のもう一方の角をクリック):".to_owned(),
             Stage::Typing(_) => "文字を入力 <Enter で確定>:".to_owned(),
         }
     }

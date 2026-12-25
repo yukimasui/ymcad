@@ -42,9 +42,7 @@ const LENGTH_STEP: f64 = 0.01;
 /// 揃えの 1 マスの大きさ [px]。
 const CELL: f32 = 13.0;
 /// 図面でよく使う、キーボードから打ちにくい文字。
-const SYMBOLS: [&str; 14] = [
-    "φ", "°", "±", "×", "㎡", "㎜", "R", "□", "①", "②", "③", "④", "⑤", "※",
-];
+const SYMBOLS: [&str; 12] = ["φ", "°", "±", "×", "㎡", "㎜", "□", "①", "②", "③", "④", "⑤"];
 /// 欄の下に出すキーの案内。
 const KEYS: &str = "Enter 確定 · Shift+Enter 改行 · Esc 取り消し";
 
@@ -247,13 +245,21 @@ impl TextEditor {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 let tools_work = !modal && !is_composing;
                 let tools = ui.add_enabled_ui(tools_work, |ui| {
-                    self.in_values = ui
-                        .add_enabled_ui(!entry.is_bound, |ui| values_and_align(ui, &mut entry.text))
-                        .inner;
-                    let symbol = symbol_buttons(ui);
-                    if let Some(symbol) = symbol {
-                        insert(ui.ctx(), field, &mut entry.text.content, symbol);
-                    }
+                    let changeable = !entry.is_bound;
+                    // 揃えの 9 マスは 2 行ぶんの高さがあるので、数値と記号の右に置く。
+                    ui.horizontal_top(|ui| {
+                        let left = ui.available_width() - 3.0 * CELL - GAP;
+                        ui.vertical(|ui| {
+                            ui.set_width(left);
+                            self.in_values = ui
+                                .add_enabled_ui(changeable, |ui| values(ui, &mut entry.text))
+                                .inner;
+                            if let Some(symbol) = symbol_buttons(ui) {
+                                insert(ui.ctx(), field, &mut entry.text.content, symbol);
+                            }
+                        });
+                        ui.add_enabled_ui(changeable, |ui| align_grid(ui, &mut entry.text));
+                    });
                 });
                 if tools.response.contains_pointer() && entry.is_bound {
                     tools
@@ -447,8 +453,8 @@ fn take_keys(ctx: &egui::Context) -> Then {
     then
 }
 
-/// 高さ・角度・折り返しの幅と、揃え。数値の欄を打っているかを返す。
-fn values_and_align(ui: &mut egui::Ui, text: &mut Text) -> bool {
+/// 高さ・角度・折り返しの幅。数値の欄を打っているかを返す。
+fn values(ui: &mut egui::Ui, text: &mut Text) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.spacing_mut().interact_size.x = 46.0;
@@ -493,10 +499,6 @@ fn values_and_align(ui: &mut egui::Ui, text: &mut Text) -> bool {
         if value(ui, "折返し", hint, drag) {
             text.wrap_width = Some(wrap).filter(|w| *w > 0.0);
         }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            align_grid(ui, text);
-        });
         typing
     })
     .inner
@@ -529,9 +531,15 @@ fn align_grid(ui: &mut egui::Ui, text: &mut Text) {
             text.align = *align;
         }
         let visuals = ui.style().interact_selectable(&response, chosen);
-        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let fill = if chosen || response.hovered() {
+            visuals.bg_fill
+        } else {
+            ui.visuals().extreme_bg_color
+        };
+        let stroke = ui.visuals().widgets.inactive.fg_stroke.color;
+        let stroke = egui::Stroke::new(1.0, stroke.gamma_multiply(0.4));
         let painter = ui.painter();
-        painter.rect(cell, 0.0, visuals.bg_fill, stroke, egui::StrokeKind::Middle);
+        painter.rect(cell, 0.0, fill, stroke, egui::StrokeKind::Middle);
         if chosen {
             painter.circle_filled(cell.center(), 2.5, visuals.fg_stroke.color);
         }

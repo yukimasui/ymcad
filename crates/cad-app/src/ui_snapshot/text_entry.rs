@@ -1,0 +1,75 @@
+//! 文字を打つ・直す画面（Issue #10、ADR-0058）。
+
+use egui_kittest::Harness;
+
+use super::{click, harness, hover, press, shot, type_text, STEPS};
+use crate::app::CadApp;
+
+fn run(h: &mut Harness<'_, CadApp>, typed: &str) {
+    type_text(h, typed);
+    press(h, egui::Key::Enter);
+}
+
+fn new_line(h: &mut Harness<'_, CadApp>) {
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    h.run_steps(STEPS);
+}
+
+/// 位置の見本・打っている途中（変換中）・複数行・回転・揃え・折り返しの枠・直しているところ。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_text_entry() {
+    for width in [1280.0, 800.0] {
+        let mut h = harness();
+        h.set_size(egui::vec2(width, 800.0));
+        h.run_steps(STEPS);
+        let at = egui::pos2(width * 0.3, 330.0);
+        hover(&mut h, at);
+        run(&mut h, "T");
+        shot(&mut h, &format!("text_{width}_a_sample"));
+        click(&mut h, at);
+        shot(&mut h, &format!("text_{width}_b_empty"));
+        type_text(&mut h, "居間・食堂");
+        h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "いち".to_owned(),
+            active_range_chars: None,
+        }));
+        h.run_steps(STEPS);
+        shot(&mut h, &format!("text_{width}_c_composing"));
+        h.event(egui::Event::Ime(egui::ImeEvent::Commit("①".to_owned())));
+        h.run_steps(STEPS);
+        new_line(&mut h);
+        type_text(&mut h, "天井高 2,400±5  φ13");
+        new_line(&mut h);
+        type_text(&mut h, "12.5㎡");
+        shot(&mut h, &format!("text_{width}_d_lines"));
+        press(&mut h, egui::Key::Enter);
+
+        for option in ["R", "30", "H", "15", "J", "MC"] {
+            run(&mut h, option);
+        }
+        let at = egui::pos2(width * 0.6, 420.0);
+        hover(&mut h, at);
+        shot(&mut h, &format!("text_{width}_e_rotated_sample"));
+        click(&mut h, at);
+        type_text(&mut h, "斜めの通路");
+        new_line(&mut h);
+        type_text(&mut h, "UP");
+        shot(&mut h, &format!("text_{width}_f_rotated"));
+        press(&mut h, egui::Key::Enter);
+
+        for option in ["R", "0", "H", "8", "W"] {
+            run(&mut h, option);
+        }
+        let from = egui::pos2(width * 0.55, 470.0);
+        click(&mut h, from);
+        hover(&mut h, from + egui::vec2(170.0, 60.0));
+        shot(&mut h, &format!("text_{width}_g_box"));
+        click(&mut h, from + egui::vec2(170.0, 60.0));
+        type_text(&mut h, "この部屋の仕上げは、仕上表のとおりとする。");
+        shot(&mut h, &format!("text_{width}_h_wrapped"));
+        press(&mut h, egui::Key::Enter);
+        press(&mut h, egui::Key::Enter);
+        shot(&mut h, &format!("text_{width}_i_done"));
+    }
+}
