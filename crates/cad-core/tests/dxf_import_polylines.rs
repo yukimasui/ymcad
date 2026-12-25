@@ -368,7 +368,7 @@ fn widths_are_dropped_with_a_warning() {
     assert_eq!(report.document.entities().len(), 7, "線としては全部読む");
     assert_eq!(
         warning_with(&report, "太さ"),
-        "ポリラインの太さは表示しません（4 本）"
+        "見た目の一部は表せません: ポリラインの太さ 4 件"
     );
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
 }
@@ -395,4 +395,116 @@ fn broken_bulges_are_read_as_straight_with_a_warning() {
         let saved = cad_core::native::write::write_to_bytes(&report.document);
         assert!(cad_core::native::read::read_from_bytes(&saved).is_ok());
     }
+}
+
+// ---- メッシュ（同じ `POLYLINE` で書かれる） ------------------------------------
+
+/// 図面の図形を、頂点の並びと閉じているかで書く（インスタンスは解決する）。
+fn lines(doc: &Document) -> Vec<(Vec<(f64, f64)>, bool)> {
+    let at = |p: Point2| (p.x, p.y);
+    let world = doc.entities().iter().flat_map(|(_, e)| match &e.geom {
+        Geometry::Instance(i) => resolve(i, doc.definitions()),
+        g => vec![g.clone()],
+    });
+    world
+        .map(|geom| match geom {
+            Geometry::Line(l) => (vec![at(l.a), at(l.b)], false),
+            Geometry::Polyline(p) => (p.points().map(at).collect(), p.closed),
+            geom => panic!("線のはず: {geom:?}"),
+        })
+        .collect()
+}
+
+/// 面を 1 つずつ書くメッシュは、見える辺を 1 本ずつの線分にする。頂点を順に結ばない。
+#[test]
+fn a_polyface_mesh_becomes_its_visible_edges() {
+    // 家の妻側: 四角と、その上の三角。境目（3-4）は、四角の側では見えない。
+    let points = [(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0), (2.0, 5.0)];
+    let vertices = points.map(|(x, y)| (x, y, 0.0, 192));
+    // 面は、番号（71〜74）を持つ `VERTEX`。座標は 0 で、図には出ない。
+    let face = |numbers: &[i32]| {
+        let numbers = (71..).zip(numbers).map(|(code, n)| g(code, n));
+        g(0, "VERTEX")
+            + &g(8, "0")
+            + &g(10, 0.0)
+            + &g(20, 0.0)
+            + &g(70, 128)
+            + &numbers.collect::<String>()
+    };
+    let seqend = g(0, "SEQEND");
+    let faces = face(&[1, 2, -3, 4]) + &face(&[3, 5, 4]) + &seqend;
+    let mesh = polyline(64, &vertices, &(g(71, 5) + &g(72, 2))).replacen(&seqend, &faces, 1);
+    let after = lwpolyline(&[(8.0, 0.0, 0.0), (9.0, 0.0, 0.0)], false, "");
+    let report = read_ok(&dxf("", &(mesh.clone() + &after)));
+    let [a, b, c, d, top] = points;
+    let edge = |from, to| (vec![from, to], false);
+    let house = [
+        edge(a, b),
+        edge(b, c),
+        edge(d, a),
+        edge(c, top),
+        edge(top, d),
+        edge(d, c),
+    ];
+    assert_eq!(lines(&report.document)[..6], house);
+    assert_eq!(lines(&report.document).len(), 7, "後ろの図形も読む");
+    assert_eq!(
+        report.warnings,
+        ["立体や曲面のメッシュ 1 件は、上から見た辺の線にしました"]
+    );
+    assert_eq!(report.lost.len(), 1);
+    assert_eq!(
+        (report.lost[0].name.as_str(), report.lost[0].count),
+        ("メッシュ", 1)
+    );
+
+    // ブロックの中でも同じ。縦横の倍率が違えば、辺ごとに写す。
+    let ents = insert("HOUSE", (0.0, 0.0), &(g(41, 2.0) + &g(42, 1.0)));
+    let doc = read_ok(&dxf(&block("HOUSE", &mesh), &ents)).document;
+    assert_eq!(lines(&doc).len(), 6);
+    assert_eq!(lines(&doc)[0], edge((0.0, 0.0), (8.0, 0.0)));
+}
+
+/// 格子状のメッシュは、行と列の線にする。曲面をあてはめたものは、曲面の上の頂点だけを使う。
+#[test]
+fn a_grid_mesh_becomes_its_rows_and_columns() {
+    // 1 行 3 個 × 2 行。行の向き（32）だけ閉じている。
+    let ring = |y| {
+        [
+            (0.0, y, 0.0, 64),
+            (4.0, y, 0.0, 64),
+            (2.0, y + 1.0, 0.0, 64),
+        ]
+    };
+    let vertices = [ring(0.0), ring(5.0)].concat();
+    let counts = g(71, 2) + &g(72, 3);
+    let report = read_ok(&dxf("", &polyline(16 | 32, &vertices, &counts)));
+    let row = |y| (vec![(0.0, y), (4.0, y), (2.0, y + 1.0)], true);
+    let column = |x, y| (vec![(x, y), (x, y + 5.0)], false);
+    let expected = [
+        row(0.0),
+        row(5.0),
+        column(0.0, 0.0),
+        column(4.0, 0.0),
+        column(2.0, 1.0),
+    ];
+    assert_eq!(lines(&report.document), expected);
+    warning_with(&report, "メッシュ 1 件");
+
+    // 制御点（16）は 2 × 2 個。曲面の上の頂点（8）は 2 × 3 個で、その数は 73・74 にある。
+    let control = [(9.0, 9.0, 0.0, 64 | 16); 4];
+    let fitted = vertices.iter().map(|&(x, y, b, _)| (x, y, b, 64 | 8));
+    let vertices: Vec<_> = control.into_iter().chain(fitted).collect();
+    let counts = g(71, 2) + &g(72, 2) + &g(73, 2) + &g(74, 3) + &g(75, 6);
+    let report = read_ok(&dxf("", &polyline(16 | 32 | 4, &vertices, &counts)));
+    assert_eq!(lines(&report.document), expected);
+
+    // その数が無いと、線は 1 本も引けない。「線にした」とは言わない。
+    let counts = g(71, 2) + &g(72, 2);
+    let report = read_ok(&dxf("", &polyline(16 | 32 | 4, &vertices, &counts)));
+    assert_eq!(lines(&report.document), []);
+    assert_eq!(
+        report.warnings,
+        ["座標や大きさの値が壊れている図形 1 件は読み込みませんでした"]
+    );
 }
