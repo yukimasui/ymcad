@@ -293,6 +293,11 @@ impl Builder {
         self.arrow.is_pointed() && length < MIN_INSIDE * self.size.arrow
     }
 
+    /// 文字が、両側の補助線に触れずに寸法線の上に入るか。
+    fn fits(&self, length: f64) -> bool {
+        self.width + 2.0 * self.size.gap <= length
+    }
+
     /// 狭くて文字が入らないとき、寸法線の端から文字の始まりまでの離れ。
     fn outside_start(&self, is_tight: bool) -> f64 {
         if is_tight {
@@ -336,7 +341,7 @@ impl Builder {
                 high = high.max(x + 0.5 * self.width);
             }
             at
-        } else if self.width > length {
+        } else if !self.fits(length) {
             let start = length + self.outside_start(is_tight);
             high = high.max(start + self.width);
             from + d * (start + 0.5 * self.width)
@@ -441,7 +446,7 @@ impl Builder {
             at
         } else {
             let past = self.outside_start(is_tight) / radius + half;
-            if self.width <= length {
+            if self.fits(length) {
                 point(middle)
             } else if past + half < MAX_ARC_TAIL {
                 // 狭い角では、文字を b の側の続きへ。

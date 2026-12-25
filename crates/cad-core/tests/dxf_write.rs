@@ -18,8 +18,8 @@ use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xlin
 use cad_core::layer::LineType;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{
-    AciColor, ColorSpec, DefinitionId, Document, Entity, EntityId, Geometry, Instance, LayerId,
-    Placement, Text,
+    AciColor, ColorSpec, DefinitionId, DimShape, DimStyle, Dimension, Document, Entity, EntityId,
+    Geometry, Instance, LayerId, Placement, Text,
 };
 
 // ---- 図面を組み立てるヘルパー -------------------------------------------------
@@ -729,4 +729,174 @@ fn rows_over_the_limit_are_reported() {
         let reported = warnings.iter().any(|w| w.contains("長い行 1 本"));
         assert_eq!(reported, is_long, "{content} {warnings:?}");
     }
+}
+
+// ---- 寸法（ADR-0068） ----------------------------------------------------------
+
+fn dimension(shape: DimShape) -> Dimension {
+    Dimension::new(shape, DimStyle::default())
+}
+
+/// (`x`, 0) から幅 50 の、水平な寸法。
+fn width_50(x: f64) -> Dimension {
+    dimension(DimShape::Linear {
+        a: p(x, 0.0),
+        b: p(x + 50.0, 0.0),
+        angle: Some(0.0),
+        line_at: p(x, 10.0),
+    })
+}
+
+fn boxed(d: Dimension) -> Geometry {
+    Geometry::Dimension(Box::new(d))
+}
+
+/// 書き出したファイルの `kind` ごとのグループコードと値。
+fn records(file: &str, kind: &str) -> Vec<HashMap<i32, String>> {
+    let mut found: Vec<HashMap<i32, String>> = Vec::new();
+    let mut is_in = false;
+    for (code, value) in pairs(file) {
+        if code == 0 {
+            is_in = value == kind;
+            if is_in {
+                found.push(HashMap::new());
+            }
+        } else if is_in {
+            found.last_mut().unwrap().insert(code, value.to_owned());
+        }
+    }
+    found
+}
+
+/// 測る点と種類を書くので、ほかの CAD でも寸法として読める。同じ見た目は 1 つの `DIMSTYLE` を使う。
+#[test]
+fn dimensions_are_written_with_their_points_and_style() {
+    let (vertex, a, b) = (p(0.0, 0.0), p(20.0, 0.0), p(0.0, 20.0));
+    let mut noted = width_50(0.0);
+    noted.text = Some("4-<> 穴\nあけ".to_owned());
+    noted.text_at = Some(p(10.0, 10.0));
+    let mut large = dimension(DimShape::Radius {
+        center: p(1.0, 2.0),
+        on: p(11.0, 2.0),
+    });
+    large.style.scale = 100.0;
+    let angular = |arc_at| {
+        dimension(DimShape::Angular {
+            vertex,
+            a,
+            b,
+            arc_at,
+        })
+    };
+    let dims = [
+        noted,
+        dimension(DimShape::Linear {
+            a: p(0.0, 0.0),
+            b: p(30.0, 40.0),
+            angle: None,
+            line_at: p(-8.0, 6.0),
+        }),
+        large,
+        dimension(DimShape::Diameter {
+            center: p(1.0, 2.0),
+            on: p(11.0, 2.0),
+        }),
+        angular(p(10.0, 10.0)),
+        angular(p(-10.0, -10.0)),
+    ];
+    let mut doc = Document::new();
+    let entities = dims.map(|d| Entity::new(boxed(d), LayerId::ZERO));
+    doc.apply(Box::new(AddEntities::many("TEST", entities.to_vec())))
+        .unwrap();
+    let report = write::write_to_string(&doc);
+    let found = records(&report.text, "DIMENSION");
+    let kinds: Vec<&str> = found.iter().map(|d| d[&70].as_str()).collect();
+    assert_eq!(kinds, ["128", "1", "4", "3", "5", "5"]);
+    let blocks: Vec<&str> = found.iter().map(|d| d[&2].as_str()).collect();
+    assert_eq!(blocks, ["*D1", "*D2", "*D3", "*D4", "*D5", "*D6"]);
+    let styles: Vec<&str> = found.iter().map(|d| d[&3].as_str()).collect();
+    assert_eq!(
+        styles,
+        ["YMCAD", "YMCAD", "YMCAD_2", "YMCAD", "YMCAD", "YMCAD"]
+    );
+    assert_eq!(found[0][&1], "4-<> 穴\\Pあけ");
+    assert!(!found[1].contains_key(&1), "値は測らせる");
+    for (at, code, want) in [
+        (0, 10, p(50.0, 10.0)),
+        (0, 14, p(50.0, 0.0)),
+        (1, 10, p(22.0, 46.0)),
+        (1, 13, p(0.0, 0.0)),
+        (2, 10, p(1.0, 2.0)),
+        (2, 15, p(11.0, 2.0)),
+        (3, 10, p(-9.0, 2.0)),
+        (3, 15, p(11.0, 2.0)),
+        // 角度は、弧の始まりの側から反時計回りに書く。
+        (4, 13, a),
+        (4, 14, b),
+        (5, 13, b),
+        (5, 14, a),
+    ] {
+        let got = point(&found[at], code);
+        assert!(got.eq_tol(want), "{at} の {code}: {got:?}");
+    }
+    let table = records(&report.text, "DIMSTYLE");
+    let scales = table.iter().map(|s| s[&40].parse::<f64>().unwrap());
+    assert_eq!(scales.collect::<Vec<_>>(), [1.0, 100.0]);
+    assert!(report.warnings.iter().any(|w| w.contains("寸法 6 個")));
+
+    // 絵のブロックには、画面と同じ線が入っている。
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    let (before, after) = (doc.bbox(), loaded.bbox());
+    assert!(eq_len(before.min.x, after.min.x) && eq_len(before.max.y, after.max.y));
+}
+
+/// 倍率つきで置いたコンポーネント（入れ子も）の中の寸法が、画面と同じ数字と文字の大きさになる。
+#[test]
+fn dimensions_in_scaled_components_look_the_same() {
+    let mut doc = Document::new();
+    let inner = define(&mut doc, "in", vec![boxed(width_50(0.0))], vec![], &[]);
+    let at = |x, scale| Placement::new(p(x, 0.0), 0.3, scale, false).unwrap();
+    let nested = vec![
+        instance(inner, at(0.0, 3.0), &[]),
+        instance(inner, at(200.0, 0.5), &[]),
+        line(p(0.0, 0.0), p(1.0, 0.0)),
+    ];
+    let outer = define(&mut doc, "out", nested, vec![], &[]);
+    for placed in [
+        instance(outer, at(0.0, 1.0), &[]),
+        instance(outer, at(500.0, 2.0), &[]),
+        instance(inner, at(900.0, 1.0), &[]),
+        instance(inner, at(900.0, 6.0), &[]),
+    ] {
+        let entity = Entity::new(placed, LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+            .unwrap();
+    }
+    let labels = |doc: &Document| -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for geom in shapes(doc).into_iter().flatten() {
+            let text = match geom {
+                Geometry::Dimension(d) => d.parts().text,
+                Geometry::Text(text) => text,
+                _ => continue,
+            };
+            let at = text.position;
+            out.push((
+                text.content,
+                format!("{:.6} {:.6} {:.6}", at.x, at.y, text.height),
+            ));
+        }
+        out
+    };
+    let before = labels(&doc);
+    let values: Vec<&str> = before.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(values, ["150", "25", "300", "50", "50", "300"]);
+    let report = write::write_to_string(&doc);
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    let after = labels(&loaded);
+    let content = |list: &[(String, String)]| -> Vec<String> {
+        list.iter().map(|(v, _)| v.clone()).collect()
+    };
+    assert_eq!(content(&before), content(&after));
+    assert_eq!(before, after);
 }
