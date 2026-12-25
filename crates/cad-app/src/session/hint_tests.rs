@@ -40,6 +40,23 @@ const TOOL_SOURCES: [&str; 5] = [
     include_str!("../tools/grip.rs"),
 ];
 
+/// 次の 1 点の決め方の言葉（`END`・`M2P` など）は、コマンドの名前・別名とも、ツールのオプションとも
+/// 重ならない。重なると、オプションのつもりの言葉がスナップの絞り込みになる。
+#[test]
+fn the_words_for_the_next_point_are_not_used_by_any_tool() {
+    let groups = AimChoice::GROUPS.into_iter().flatten();
+    let words: Vec<_> = groups.map(|c| c.word()).chain(["MTP"]).collect();
+    assert_eq!(words.len(), 13);
+    for word in words {
+        assert!(tools::lookup(word).is_none(), "{word} はコマンドの名前");
+        for src in TOOL_SOURCES {
+            for used in [format!("\"{word}\""), format!("({word})")] {
+                assert!(!src.contains(&used), "{used} がツールで使われている");
+            }
+        }
+    }
+}
+
 /// プロンプトを組み立てる関数の頭。
 const PROMPT_HEADS: [&str; 2] = [
     "fn prompt(&self) -> String {",

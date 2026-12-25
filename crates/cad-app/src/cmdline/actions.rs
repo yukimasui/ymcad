@@ -47,6 +47,8 @@ pub struct Stage {
     /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
     /// （`Tool::click_confirms_typed`）。
     pub click_confirms: bool,
+    /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
+    pub esc: Option<&'static str>,
 }
 
 /// 寸法入力（Issue #20 段階 B）に参加している段階での、`Tab` / `Enter` / `Esc` の効き目。
@@ -226,6 +228,17 @@ pub fn build(
         };
         enter = Some(Action::new(key, "入力を確定"));
     }
+    let split_escape = |enter: &mut Option<Action>| {
+        // 空の Enter と Esc がまとめて書かれていた（グリップの `空の Enter・Esc で取り消し`）なら、
+        // Esc だけ意味が変わったので、まとまりから Esc を外す（Issue #106 の 2）。
+        if let Some(e) = enter.as_mut().filter(|e| e.key.contains("Esc")) {
+            e.key = without_escape(&e.key);
+        }
+    };
+    if let Some(what) = stage.esc {
+        esc = Some(Action::new("Esc", what));
+        split_escape(&mut enter);
+    }
     // 寸法入力: 実際のキー処理の結果どおりに、Enter・Esc の意味を変える。
     if let Some(d) = dim {
         if d.enter_confirms {
@@ -238,11 +251,7 @@ pub fn build(
                 _ => "入力を消す",
             };
             esc = Some(Action::new("Esc", what));
-            // 空の Enter と Esc がまとめて書かれていた（グリップの `空の Enter・Esc で取り消し`）なら、
-            // Esc は上の意味に変わったので、まとまりから Esc を外す（Issue #106 の 2）。
-            if let Some(e) = enter.as_mut().filter(|e| e.key.contains("Esc")) {
-                e.key = without_escape(&e.key);
-            }
+            split_escape(&mut enter);
         }
     }
     items.extend(enter);
@@ -336,6 +345,7 @@ mod tests {
         has_base: true,
         can_step_back: false,
         click_confirms: false,
+        esc: None,
     };
 
     const BOTH_ON: Assists = Assists {

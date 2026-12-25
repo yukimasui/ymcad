@@ -598,6 +598,7 @@ impl CadApp {
 
     fn command_area(&mut self, ui: &mut egui::Ui) {
         let prompt = self.session.prompt();
+        self.session.cmdline.set_note(self.session.aim_note());
         self.session.cmdline.show_bottom(ui, &prompt);
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
@@ -627,6 +628,7 @@ impl CadApp {
             .hint_stage()
             .map(|stage| (stage, self.hint_assists()));
         self.session.cmdline.set_hint_stage(hint_stage);
+        self.session.cmdline.set_note(self.session.aim_note());
         self.session.cmdline.show_floating(
             ctx,
             &prompt,
@@ -873,7 +875,7 @@ impl CadApp {
                 c,
                 &self.viewport,
                 self.session.last_point(),
-                None,
+                self.session.snap_once(),
             ),
             _ => {
                 self.snap.release();
@@ -1000,6 +1002,9 @@ impl CadApp {
             render::draw_polar_label(&painter, &self.viewport, hit);
         }
 
+        if let Some(middle) = self.session.middle(self.cursor_model) {
+            render::draw_middle(&painter, &self.viewport, middle);
+        }
         if let Some(candidate) = &self.snapped {
             render::draw_snap_marker(&painter, &self.viewport, candidate, true);
         }
@@ -1155,7 +1160,7 @@ impl CadApp {
             return None;
         }
         if let Some(pos) = self.context_menu.right_click(response, ui) {
-            self.handle_right_click(pos, pick_tolerance);
+            self.handle_right_click(pos, shift, pick_tolerance);
             return None;
         }
 
@@ -1278,10 +1283,16 @@ impl CadApp {
     ///
     /// 確定するもの = 実行中のコマンド（選択待ち・グリップを掴んでいる間を含む）か、入力欄の
     /// 打ちかけの文字。
-    fn handle_right_click(&mut self, pos: egui::Pos2, pick_tolerance: f64) {
+    ///
+    /// 点を聞かれている間の `Shift`+右クリックだけは、次の 1 点の決め方のメニュー（ADR-0055）。
+    fn handle_right_click(&mut self, pos: egui::Pos2, shift: bool, pick_tolerance: f64) {
         // 変換中は確定もメニューも出さない（ADR-0002）。モーダルは作図領域を覆うが、押している間に
         // 出ると、離したときのクリックは押した側（作図領域）に届くので、ここでも見る。
         if self.session.cmdline.is_composing() || self.files.is_modal() {
+            return;
+        }
+        if shift && self.session.wants_snap() {
+            self.context_menu.open_aim(pos);
             return;
         }
         if self.session.has_active_tool() || self.session.cmdline.has_input() {
@@ -1312,6 +1323,7 @@ impl CadApp {
             can_undo: history.can_undo(),
             can_redo: history.can_redo(),
             has_selection: !self.session.selection.is_empty(),
+            has_base: self.session.last_point().is_some(),
         };
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
@@ -1329,6 +1341,7 @@ impl CadApp {
             }
             Item::ZoomAll => self.apply_view_action(ViewAction::ZoomAll),
             Item::Properties => self.properties_panel.toggle(),
+            Item::Aim(choice) => self.session.aim_from_ui(choice),
         }
         // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
         ctx.request_repaint();
@@ -1350,6 +1363,12 @@ impl CadApp {
 
     /// スクリーン座標を入力点として `Session` へ渡す。
     fn place_point(&mut self, pos: egui::Pos2, shift: bool, pick_tolerance: f64) {
+        if self.snapped.is_none() {
+            if let Some(refusal) = self.session.unsnapped_refusal() {
+                self.session.cmdline.error(refusal);
+                return;
+            }
+        }
         // 吸着していればその点を使う。クリック位置そのままではなく
         // スナップ点が入力されるのが OSNAP の要点。吸着していなければ直交・極をかける。
         // ラバーバンド（`canvas`）と同じ `track` を通すので、見えている線の先と一致する。

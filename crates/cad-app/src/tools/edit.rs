@@ -566,6 +566,10 @@ impl Tool for MirrorTool {
         true
     }
 
+    fn takes_point(&self) -> bool {
+        self.axis.is_none()
+    }
+
     fn last_point(&self) -> Option<Point2> {
         self.first
     }
@@ -657,6 +661,10 @@ impl Tool for ZoomTool {
 
     fn prompt(&self) -> String {
         "ZOOM オプションを指定 [全体(A)/範囲(E)]:".to_owned()
+    }
+
+    fn takes_point(&self) -> bool {
+        false
     }
 
     fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {

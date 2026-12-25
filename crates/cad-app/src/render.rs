@@ -724,10 +724,35 @@ pub fn draw_snap_marker(
     show_tooltip: bool,
 ) {
     let c = vp.model_to_screen(candidate.point);
-    let h = SNAP_MARKER_PX / 2.0;
-    let stroke = egui::Stroke::new(SNAP_MARKER_STROKE_PX, SNAP_MARKER_COLOR);
+    draw_snap_symbol(painter, c, candidate.kind, SNAP_MARKER_COLOR);
+    if show_tooltip {
+        painter.text(
+            egui::pos2(c.x + SNAP_MARKER_PX, c.y - SNAP_MARKER_PX),
+            egui::Align2::LEFT_BOTTOM,
+            candidate.kind.label(),
+            egui::FontId::monospace(12.0),
+            SNAP_MARKER_COLOR,
+        );
+    }
+}
 
-    match candidate.kind {
+/// 2 点の中点の、いま決まる点の印。スナップの中点と同じ形で描く。
+pub fn draw_middle(painter: &egui::Painter, vp: &Viewport, at: Point2) {
+    let c = vp.model_to_screen(at);
+    draw_snap_symbol(painter, c, SnapKind::Midpoint, SNAP_MARKER_COLOR);
+}
+
+/// スナップの種類の記号だけを描く。形は [`draw_snap_marker`] の表。
+pub fn draw_snap_symbol(
+    painter: &egui::Painter,
+    c: egui::Pos2,
+    kind: SnapKind,
+    color: egui::Color32,
+) {
+    let h = SNAP_MARKER_PX / 2.0;
+    let stroke = egui::Stroke::new(SNAP_MARKER_STROKE_PX, color);
+
+    match kind {
         SnapKind::Endpoint => {
             painter.rect_stroke(
                 egui::Rect::from_center_size(c, egui::vec2(SNAP_MARKER_PX, SNAP_MARKER_PX)),
@@ -826,16 +851,6 @@ pub fn draw_snap_marker(
                 stroke,
             );
         }
-    }
-
-    if show_tooltip {
-        painter.text(
-            egui::pos2(c.x + SNAP_MARKER_PX, c.y - SNAP_MARKER_PX),
-            egui::Align2::LEFT_BOTTOM,
-            candidate.kind.label(),
-            egui::FontId::monospace(12.0),
-            SNAP_MARKER_COLOR,
-        );
     }
 }
 
