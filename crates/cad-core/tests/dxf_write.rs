@@ -7,12 +7,17 @@
 use std::collections::HashSet;
 
 use cad_core::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, InsertInstance, SetLayerProperties,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteEntities, InsertInstance,
+    SetBinding, SetDefinitionParams, SetLayerProperties,
 };
-use cad_core::dxf::write;
+use cad_core::component::{resolve, Binding, ParamDecl, Slot, Value};
+use cad_core::dxf::{read, write};
+use cad_core::expr::{parse, ParamType};
+use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::{
-    AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId, Placement,
+    AciColor, ColorSpec, DefinitionId, Document, Entity, EntityId, Geometry, Instance, LayerId,
+    Placement,
 };
 
 // ---- 図面を組み立てるヘルパー -------------------------------------------------
@@ -165,4 +170,254 @@ fn handles_are_unique_in_the_file() {
     let ids = doc.entities().ids();
     let want: Vec<u64> = ids.map(|id| u64::from(id.index()) + 1).collect();
     assert_eq!(handles(&format!("0\n{entities}")), want);
+}
+
+// ---- 値を変えて置いたコンポーネント ----------------------------------------------
+
+/// 定義する。`params` と束縛（図形の番号・どの値か・式）つき。
+fn define(
+    doc: &mut Document,
+    name: &str,
+    entities: Vec<Geometry>,
+    params: Vec<ParamDecl>,
+    bindings: &[(usize, Slot, &str)],
+) -> DefinitionId {
+    let entities = entities.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
+    let define = DefineComponent::new("C", name, Point2::ORIGIN, entities.collect());
+    doc.apply(Box::new(define)).unwrap();
+    let id = doc.definitions().by_name(name).unwrap();
+    doc.apply(Box::new(SetDefinitionParams::new("P", id, params)))
+        .unwrap();
+    for (entity, slot, expr) in bindings {
+        let binding = Binding::new(*entity, *slot, parse(expr).unwrap());
+        doc.apply(Box::new(SetBinding::new("B", id, binding)))
+            .unwrap();
+    }
+    id
+}
+
+/// 幅のぶんの長さの線分と、半幅の半分の半径の円。`反転` で逆向きになる。`種別` は形に効かない。
+///
+/// 中身の図形そのもの（長さ 1 の線分）は、既定値を当てはめた形とも違う。
+fn define_door(doc: &mut Document, name: &str, width: f64) -> DefinitionId {
+    let kinds = vec!["引違い".to_owned(), "開き".to_owned()];
+    let params = vec![
+        ParamDecl::number("幅", width).with_range(1.0, 1000.0),
+        ParamDecl::boolean("反転", false),
+        ParamDecl::choice("種別", kinds).unwrap(),
+        ParamDecl {
+            name: "半幅".to_owned(),
+            ty: ParamType::Number,
+            default: parse("幅 / 2").unwrap(),
+            range: None,
+        },
+    ];
+    let shapes = vec![
+        line(p(0.0, 0.0), p(1.0, 0.0)),
+        Geometry::Circle(Circle::new(p(2.0, 0.0), 1.0)),
+    ];
+    let length = (0, Slot::LineBx, "if 反転 then -幅 else 幅");
+    let radius = (1, Slot::CircleR, "半幅 / 2");
+    define(doc, name, shapes, params, &[length, radius])
+}
+
+type Values<'a> = &'a [(&'a str, Value)];
+
+fn instance(def: DefinitionId, at: Placement, values: Values<'_>) -> Geometry {
+    let mut instance = Instance::new(def, at);
+    let values = values
+        .iter()
+        .map(|(name, v)| ((*name).to_owned(), v.clone()));
+    instance.overrides = values.collect();
+    Geometry::Instance(instance)
+}
+
+/// 値を変えて 1 つ置く。
+fn place(doc: &mut Document, def: DefinitionId, values: Values<'_>) {
+    let geom = instance(def, Placement::at(Point2::ORIGIN), values);
+    let entity = Entity::new(geom, LayerId::ZERO);
+    doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+        .unwrap();
+}
+
+fn number(v: f64) -> Value {
+    Value::Number(v)
+}
+
+fn open_kind() -> Value {
+    Value::Choice("開き".to_owned())
+}
+
+/// 図面に置いたインスタンスの、画面に出る形。
+fn shapes(doc: &Document) -> Vec<Vec<Geometry>> {
+    let entities = doc.entities().iter();
+    let instances = entities.filter_map(|(_, e)| match &e.geom {
+        Geometry::Instance(i) => Some(resolve(i, doc.definitions())),
+        _ => None,
+    });
+    instances.collect()
+}
+
+fn same(a: &Geometry, b: &Geometry) -> bool {
+    match (a, b) {
+        (Geometry::Line(a), Geometry::Line(b)) => a.a.eq_tol(b.a) && a.b.eq_tol(b.b),
+        (Geometry::Circle(a), Geometry::Circle(b)) => {
+            a.center.eq_tol(b.center) && eq_len(a.radius, b.radius)
+        }
+        _ => false,
+    }
+}
+
+/// 書いて読み戻しても、置いたインスタンスの形が 1 つずつ同じ。読み戻したブロックの名前を返す。
+fn block_names_after_round_trip(doc: &Document) -> Vec<String> {
+    let bytes = write::write_to_string(doc).bytes().into_owned();
+    let (report, _) = read::read_from_bytes(&bytes).unwrap();
+    assert_eq!(report.warnings, Vec::<String>::new());
+    let loaded = report.document;
+    let (before, after) = (shapes(doc), shapes(&loaded));
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(b).all(|(a, b)| same(a, b)), "{a:?} と {b:?}");
+    }
+    let names = loaded.definitions().iter().map(|(_, d)| d.name.clone());
+    names.collect()
+}
+
+/// 値のどの組み合わせで、どう置いても（入れ子でも）、画面と同じ形になる。
+#[test]
+fn placed_components_keep_their_shape() {
+    let mut doc = Document::new();
+    let door = define_door(&mut doc, "扉", 4.0);
+    let widths = [None, Some(300.0), Some(450.5)];
+    let turned = Placement::new(p(7.0, -3.0), 0.7, 2.5, true).unwrap();
+    for (width, flip, half, at) in widths.into_iter().flat_map(|width| {
+        let places = [Placement::at(p(10.0, 20.0)), turned];
+        let rest = places.map(|at| [(false, None, at), (true, None, at), (true, Some(9.0), at)]);
+        rest.into_iter()
+            .flatten()
+            .map(move |(flip, half, at)| (width, flip, half, at))
+    }) {
+        let mut values = Vec::new();
+        values.extend(width.map(|w| ("幅", number(w))));
+        values.extend(flip.then_some(("反転", Value::Bool(true))));
+        values.extend(half.map(|h| ("半幅", number(h))));
+        // そのまま置いたものと、別のコンポーネントの中に置いたもの。
+        let direct = instance(door, at, &values);
+        let name = format!("組{}", doc.definitions().len());
+        let gap = vec![ParamDecl::number("間隔", 5.0)];
+        let pair = vec![direct.clone(), instance(door, turned, &[])];
+        let pair = define(&mut doc, &name, pair, gap, &[(0, Slot::InstanceX, "間隔")]);
+        let entities = [
+            direct,
+            instance(pair, at, &[]),
+            instance(pair, turned, &[("間隔", number(80.0))]),
+        ];
+        let entities = entities.map(|g| Entity::new(g, LayerId::ZERO));
+        doc.apply(Box::new(AddEntities::many("INSERT", entities.to_vec())))
+            .unwrap();
+    }
+    // 扉は、幅 3 通り × (そのまま・反転・反転と半幅) の 9 通り。組は 18 個が 2 通りずつ。
+    assert_eq!(block_names_after_round_trip(&doc).len(), 9 + 18 * 2);
+}
+
+/// 既定値を後から変えた定義も、値を変えていない配置が画面と同じ形になる。
+#[test]
+fn a_changed_default_is_written_as_seen_on_screen() {
+    let mut doc = Document::new();
+    let door = define_door(&mut doc, "扉", 4.0);
+    let mut params = doc.definitions().get(door).unwrap().params.clone();
+    params[0].default = parse("300").unwrap();
+    doc.apply(Box::new(SetDefinitionParams::new("P", door, params)))
+        .unwrap();
+    place(&mut doc, door, &[]);
+    assert!(same(&shapes(&doc)[0][0], &line(p(0.0, 0.0), p(300.0, 0.0))));
+    assert_eq!(block_names_after_round_trip(&doc), ["扉"]);
+}
+
+/// 足すブロックは、使われている形ごとに 1 つ。値を変えていなければ 1 つも足さない。
+#[test]
+fn one_block_for_each_shape_in_use() {
+    let mut doc = Document::new();
+    let door = define_door(&mut doc, "扉", 4.0);
+    // どれも元と同じ形: 値なし・既定値と同じ値・形に効かない値・範囲の外の値。
+    for values in [
+        &[][..],
+        &[("幅", number(4.0))],
+        &[("種別", open_kind())],
+        &[("幅", number(5000.0))],
+    ] {
+        place(&mut doc, door, values);
+    }
+    assert_eq!(block_names_after_round_trip(&doc), ["扉"]);
+
+    for _ in 0..10 {
+        place(&mut doc, door, &[("幅", number(300.0))]);
+    }
+    // 形に効かない値だけが違うものも、同じブロックを指す。
+    place(
+        &mut doc,
+        door,
+        &[("幅", number(300.0)), ("種別", open_kind())],
+    );
+    assert_eq!(block_names_after_round_trip(&doc), ["扉", "扉_幅300"]);
+
+    // 使われなくなった形は書かない。
+    let ids = doc.entities().ids().collect();
+    doc.apply(Box::new(DeleteEntities::new("ERASE", ids)))
+        .unwrap();
+    assert_eq!(block_names_after_round_trip(&doc), ["扉"]);
+}
+
+/// 値を変えた形のブロックは、定義の順のまま元の形のすぐ後ろに置き、変えた値を名前に足す。
+#[test]
+fn block_names_say_which_values_were_changed() {
+    let mut doc = Document::new();
+    let door = define_door(&mut doc, "扉", 4.0);
+    let long = define_door(&mut doc, "とても長い名前のコンポーネント", 4.0);
+    define_door(&mut doc, "扉 幅12.5", 4.0);
+    let flip = ("反転", Value::Bool(true));
+    let width = |w| ("幅", number(w));
+    let below_300 = 300.0 - 300.0 * f64::EPSILON;
+    assert!(below_300 < 300.0);
+    for values in [
+        &[width(300.0)][..],
+        std::slice::from_ref(&flip),
+        // 宣言の順に並ぶ（上書きは名前の順に入っている）。
+        &[flip.clone(), width(300.0), ("半幅", number(7.0))],
+        // 300 と見分けられない値も、形は違う。
+        &[width(below_300)],
+        // 「扉_幅12.5」は、ほかの定義の名前。
+        &[width(12.5)],
+        &[("半幅", number(-0.000_01))],
+    ] {
+        place(&mut doc, door, values);
+    }
+    let kinds = vec!["引違い".to_owned(), "開き".to_owned()];
+    let kind = ParamDecl::choice("種別", kinds).unwrap();
+    let swing = (0, Slot::LineBy, "if 種別 == '開き' then 1 else 0");
+    let window = vec![line(p(0.0, 0.0), p(1.0, 0.0))];
+    let window = define(&mut doc, "窓", window, vec![kind], &[swing]);
+    place(&mut doc, window, &[("種別", open_kind())]);
+    // 31 バイトを超える名前になるなら、番号だけにする。
+    place(&mut doc, long, &[width(300.0)]);
+    place(&mut doc, long, &[width(301.0)]);
+    assert_eq!(
+        block_names_after_round_trip(&doc),
+        [
+            "扉",
+            "扉_幅300",
+            "扉_反転真",
+            "扉_幅300_反転真_半幅7",
+            "扉_幅300_2",
+            "扉_幅12.5_2",
+            "扉_半幅-0.00001",
+            "とても長い名前のコンポーネント",
+            "とても長い名前のコンポーネント_2",
+            "とても長い名前のコンポーネント_3",
+            "扉_幅12.5",
+            "窓",
+            "窓_種別開き",
+        ]
+    );
 }

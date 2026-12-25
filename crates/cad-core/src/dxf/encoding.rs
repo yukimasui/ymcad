@@ -564,6 +564,15 @@ impl CodePage {
     }
 }
 
+/// cp932 で書いたときの、名前のバイト数（無い字は `\U+XXXX` の 7 バイト）。
+pub(super) fn cp932_len(name: &str) -> usize {
+    let page = CodePage {
+        page: SHIFT_JIS,
+        escape_all: false,
+    };
+    page.encode(&page.fit(name)).len()
+}
+
 /// `page` での `c`（ASCII 以外）の番号。1 バイトの字は 0xFF まで。無ければ `None`。
 fn code_of(page: usize, c: char) -> Option<u16> {
     static REVERSED: [OnceLock<Vec<u16>>; PAGES.len()] = [const { OnceLock::new() }; PAGES.len()];

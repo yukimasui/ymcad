@@ -967,7 +967,7 @@ fn only_components_with_parameters_warn() {
         report.warnings,
         [
             "コンポーネント 1 件のパラメータは DXF R12 に無いため失われます\
-          （パラメータで変えた形は、元の形に戻ります）"
+          （形はそのまま残ります）"
         ]
     );
     let loaded = read::read_from_str(&report.text).unwrap().document;
@@ -975,5 +975,5 @@ fn only_components_with_parameters_warn() {
     let Geometry::Instance(door) = &door.geom else {
         panic!("インスタンスのはず")
     };
-    assert_eq!(resolve(door, loaded.definitions()), [line(1.0).geom]);
+    assert_eq!(resolve(door, loaded.definitions()), [line(9.0).geom]);
 }

@@ -9,6 +9,7 @@
 //! 大小の座標往復テストを参照）。固定桁数なので実装も単純で、`{}` のような
 //! 可変桁数のフォーマットで「桁数が足りない場合がある」ことを心配する必要もない。
 
+mod blocks;
 mod names;
 
 use std::borrow::Cow;
@@ -22,6 +23,7 @@ use crate::entity::{Entity, Geometry};
 use crate::error::Result;
 use crate::geom::Point2;
 use crate::layer::ColorSpec;
+use blocks::Blocks;
 use names::Names;
 
 /// 書き出しの結果。
@@ -203,9 +205,16 @@ fn xline_span(doc: &Document) -> f64 {
     }
 }
 
+/// 図形を書くのに要るもの。
+struct Context<'a> {
+    blocks: Blocks<'a>,
+    names: Names,
+    xline_span: f64,
+}
+
 /// エンティティ 1 件を書く。`handle` はファイルの中で重ならない番号（16 進）。
-fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, names: &Names, xline_span: f64) {
-    let layer_name = names.layer(entity.layer);
+fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, cx: &Context<'_>) {
+    let layer_name = cx.names.layer(entity.layer);
     match &entity.geom {
         Geometry::Line(l) => {
             w.pair(0, "LINE");
@@ -219,8 +228,8 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, names: &Names, xl
         }
         // R12 に XLINE は存在しない（R13 以降）。十分長い LINE として書き出す（警告は `losses`）。
         Geometry::Xline(x) => {
-            let a = x.point_at(-xline_span);
-            let b = x.point_at(xline_span);
+            let a = x.point_at(-cx.xline_span);
+            let b = x.point_at(cx.xline_span);
             w.pair(0, "LINE");
             w.pair(5, handle);
             w.pair(8, layer_name);
@@ -272,12 +281,9 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, names: &Names, xl
             w.pair(0, "SEQEND");
         }
         // R12 には BLOCK / INSERT があるので、そのまま対応づけられる。
-        //
-        // **ただしパラメータと式の束縛は R12 に置き場所が無い。**
-        // 定義の元の形のブロックを指すだけになり、配置ごとに変えた値は残らない。
-        // 書き出しの警告で伝える。
+        // パラメータの置き場所は無いので、値を当てはめた形の BLOCK を指す（`Blocks`）。
         Geometry::Instance(i) => {
-            let Some(name) = names.block(i.definition) else {
+            let Some(block) = cx.blocks.index_of(i) else {
                 // 定義が見つからないインスタンスは書けない。
                 // `Document` の不変条件では起こらないが、黙って壊れた DXF を
                 // 吐くより何も書かないほうがよい。
@@ -287,7 +293,7 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, names: &Names, xl
             w.pair(5, handle);
             w.pair(8, layer_name);
             write_entity_color(w, entity.color);
-            w.pair(2, name);
+            w.pair(2, cx.names.block(block));
             w.pair_f64(10, i.placement.origin.x);
             w.pair_f64(20, i.placement.origin.y);
             // 一様倍率なので 3 軸に同じ値を入れる。
@@ -311,26 +317,24 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, names: &Names, xl
 /// R12 のリーダは順に読むので、`INSERT` が参照するブロックが後ろにあると解決できない。
 ///
 /// 中身の番号は `handle` から順に振る。
-fn write_blocks(w: &mut Writer, doc: &Document, names: &Names, span: f64, mut handle: u64) {
+fn write_blocks(w: &mut Writer, cx: &Context<'_>, mut handle: u64) {
     w.pair(0, "SECTION");
     w.pair(2, "BLOCKS");
 
-    for (id, def) in doc.definitions().iter() {
-        let Some(name) = names.block(id) else {
-            continue;
-        };
+    for (index, block) in cx.blocks.iter().enumerate() {
+        let name = cx.names.block(index);
         w.pair(0, "BLOCK");
         w.pair(8, "0");
         w.pair(2, name);
         w.pair_i32(70, 0);
         // 基点。INSERT の挿入点にこの点が来る。
-        w.pair_f64(10, def.origin.x);
-        w.pair_f64(20, def.origin.y);
+        w.pair_f64(10, block.definition.origin.x);
+        w.pair_f64(20, block.definition.origin.y);
         w.pair_f64(30, 0.0);
         w.pair(3, name);
 
-        for entity in &def.entities {
-            write_entity(w, &format!("{handle:X}"), entity, names, span);
+        for entity in block.entities.iter() {
+            write_entity(w, &format!("{handle:X}"), entity, cx);
             handle += 1;
         }
 
@@ -341,12 +345,12 @@ fn write_blocks(w: &mut Writer, doc: &Document, names: &Names, span: f64, mut ha
     w.pair(0, "ENDSEC");
 }
 
-fn write_entities(w: &mut Writer, doc: &Document, names: &Names, span: f64) {
+fn write_entities(w: &mut Writer, doc: &Document, cx: &Context<'_>) {
     w.pair(0, "SECTION");
     w.pair(2, "ENTITIES");
 
     for (id, entity) in doc.entities().iter() {
-        write_entity(w, &id.to_dxf_handle(), entity, names, span);
+        write_entity(w, &id.to_dxf_handle(), entity, cx);
     }
 
     w.pair(0, "ENDSEC");
@@ -379,7 +383,7 @@ fn losses(doc: &Document) -> Vec<String> {
     if parametric > 0 {
         warnings.push(format!(
             "コンポーネント {parametric} 件のパラメータは DXF R12 に無いため失われます\
-             （パラメータで変えた形は、元の形に戻ります）"
+             （形はそのまま残ります）"
         ));
     }
     warnings
@@ -388,39 +392,44 @@ fn losses(doc: &Document) -> Vec<String> {
 /// 図面を DXF R12（AC1009）として書き出す。
 #[must_use]
 pub fn write_to_string(doc: &Document) -> WriteReport {
-    let names = Names::new(doc);
-    let span = xline_span(doc);
+    let blocks = Blocks::new(doc);
+    let names = Names::new(doc, &blocks);
+    let cx = Context {
+        blocks,
+        names,
+        xline_span: xline_span(doc),
+    };
 
     // 番号（グループコード 5）がファイルの中で重なると、番号で図形を引くソフトが取り違える。
     // 図面の図形は ID から作った番号のままにし、`EntityId` の無いブロックの中身は、その後ろを使う。
     let last = doc.entities().ids().map(|id| u64::from(id.index())).max();
     let block_handle = last.map_or(1, |index| index + 2);
-    let contents = doc.definitions().iter().map(|(_, def)| def.entities.len());
+    let contents = cx.blocks.iter().map(|block| block.entities.len());
     let free_handle = block_handle + contents.sum::<usize>() as u64;
     // 名前が ASCII だけでコンポーネントも無い図面は、これまでとバイト単位で同じに書く（ADR-0076）。
-    let plain = names.code_page.is_none() && doc.definitions().is_empty();
+    let plain = cx.names.code_page.is_none() && doc.definitions().is_empty();
 
     let mut w = Writer::new();
-    if let Some(note) = names.code_page.and_then(CodePage::note) {
+    if let Some(note) = cx.names.code_page.and_then(CodePage::note) {
         w.pair(999, note);
     }
     write_header(
         &mut w,
         doc,
-        names.code_page,
+        cx.names.code_page,
         (!plain).then_some(free_handle),
     );
-    write_layer_table(&mut w, doc, &names);
+    write_layer_table(&mut w, doc, &cx.names);
     // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
     // INSERT が参照するブロックが後ろにあると解決できない。
-    write_blocks(&mut w, doc, &names, span, block_handle);
-    write_entities(&mut w, doc, &names, span);
+    write_blocks(&mut w, &cx, block_handle);
+    write_entities(&mut w, doc, &cx);
     w.pair(0, "EOF");
 
     WriteReport {
         text: w.finish(),
         warnings: losses(doc),
-        code_page: names.code_page,
+        code_page: cx.names.code_page,
     }
 }
 

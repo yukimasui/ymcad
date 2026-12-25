@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::component::DefinitionId;
+use super::blocks::Blocks;
 use crate::document::Document;
 use crate::dxf::encoding::CodePage;
 use crate::dxf::sanitize_layer_name;
@@ -12,7 +12,8 @@ use crate::layer::LayerId;
 ///
 /// **次の順に決める。** 入れ替えると、名前が重なったり、読み戻したときに別の名前になったりする。
 ///
-/// 1. R12 の名前に使えない字を直す（[`sanitize_layer_name`]）
+/// 1. R12 の名前に使えない字を直す（[`sanitize_layer_name`]）。値を変えた形の `BLOCK` は、値を足した名前
+///    （`扉_幅300`）で始める（[`Blocks`]）
 /// 2. 全部の名前を見て、ファイルの文字コードを決める（[`CodePage::for_names`]）
 /// 3. その文字コードで書ける字にする（[`CodePage::fit`]）
 /// 4. 同じになった名前に `_2`, `_3`, … を付ける（[`Used`]）
@@ -20,17 +21,15 @@ pub(super) struct Names {
     /// ファイルの文字コード。名前が ASCII だけなら `None`。
     pub code_page: Option<CodePage>,
     layers: HashMap<LayerId, String>,
-    blocks: HashMap<DefinitionId, String>,
+    /// [`Blocks::iter`] の順。
+    blocks: Vec<String>,
 }
 
 impl Names {
-    pub fn new(doc: &Document) -> Self {
+    pub fn new(doc: &Document, blocks: &Blocks<'_>) -> Self {
         let layers = doc.layers().iter().map(|(_, layer)| &layer.name);
-        let blocks = doc.definitions().iter().map(|(_, def)| &def.name);
-        let clean: Vec<String> = layers
-            .chain(blocks)
-            .map(|n| sanitize_layer_name(n))
-            .collect();
+        let all = layers.chain(blocks.iter().map(|block| &block.name));
+        let clean: Vec<String> = all.map(|name| sanitize_layer_name(name)).collect();
         let code_page = CodePage::for_names(&clean);
         let fit = |name: &str| {
             let clean = sanitize_layer_name(name);
@@ -44,14 +43,21 @@ impl Names {
         let layers = doc.layers().iter();
         let layers = layers.map(|(id, layer)| (id, used.unique(fit(&layer.name))));
         let layers = layers.collect();
+
+        // 定義の名前を先に取る。`扉_幅300` という名前の定義がほかにあれば、値を変えた形のほうに番号が付く。
         let mut used = Used::default();
-        let blocks = doc.definitions().iter();
-        let blocks = blocks.map(|(id, def)| (id, used.unique(fit(&def.name))));
-        let blocks = blocks.collect();
+        let mut names = vec![String::new(); blocks.iter().len()];
+        for variants in [false, true] {
+            for (name, block) in names.iter_mut().zip(blocks.iter()) {
+                if block.is_variant == variants {
+                    *name = used.unique(fit(&block.name));
+                }
+            }
+        }
         Self {
             code_page,
             layers,
-            blocks,
+            blocks: names,
         }
     }
 
@@ -59,9 +65,9 @@ impl Names {
         self.layers.get(&id).map_or("0", String::as_str)
     }
 
-    /// 定義が見つからなければ `None`。
-    pub fn block(&self, id: DefinitionId) -> Option<&str> {
-        self.blocks.get(&id).map(String::as_str)
+    /// [`Blocks::iter`] の `index` 番目の名前。
+    pub fn block(&self, index: usize) -> &str {
+        &self.blocks[index]
     }
 }
 
