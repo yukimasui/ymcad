@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use cad_core::geom::{Aabb, Point2};
+use cad_core::snap::SnapKind;
 use cad_core::Document;
 
 use crate::autosave::{Autosave, Launch, Recovery};
@@ -26,6 +27,7 @@ use crate::session::{ClickTarget, Session, UiAction};
 use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
 use crate::shortcuts;
 use crate::snap::SnapState;
+use crate::snap_list;
 use crate::storage::Places;
 use crate::viewport::Viewport;
 
@@ -367,8 +369,9 @@ impl CadApp {
         self.session.cmdline.error(text);
     }
 
-    fn apply_settings(&mut self, s: &Settings) {
+    pub(crate) fn apply_settings(&mut self, s: &Settings) {
         self.snap.set_enabled(s.osnap);
+        self.snap.set_modes(s.osnap_modes);
         self.drafting.set(drafting::Mode::Ortho, s.ortho);
         self.drafting.set(drafting::Mode::Polar, s.polar);
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
@@ -394,9 +397,10 @@ impl CadApp {
         };
     }
 
-    fn current_settings(&self) -> Settings {
+    pub(crate) fn current_settings(&self) -> Settings {
         Settings {
             osnap: self.snap.is_enabled(),
+            osnap_modes: self.snap.modes(),
             ortho: self.drafting.is_on(drafting::Mode::Ortho),
             polar: self.drafting.is_on(drafting::Mode::Polar),
             dynamic_input: self.session.cmdline.is_dynamic(),
@@ -1402,16 +1406,21 @@ impl CadApp {
     fn status_toggles(&mut self, ui: &mut egui::Ui) -> f32 {
         // `OSNAP` は吸着中に `OSNAP:最近点` のように伸びる。欄の幅をいちばん長い表示で
         // 固定し、後ろの部品の押す位置が吸着のたびに動かないようにする（PR #39）。
-        let osnap_width = cad_core::snap::SnapKind::all()
+        let snapped = |kind| match kind {
+            // 3 文字までにする。幅 800px で、レイヤと 3 桁の選択の数を押し出さないため。
+            SnapKind::Quadrant => "OSNAP:四半円".to_owned(),
+            _ => format!("OSNAP:{}", kind.label()),
+        };
+        let osnap_width = SnapKind::all()
             .into_iter()
-            .map(|k| text_width(ui, &format!("OSNAP:{}", k.label())))
+            .map(|k| text_width(ui, &snapped(k)))
             .fold(text_width(ui, "OSNAP"), f32::max);
         let osnap_text = if self.snap.is_enabled() {
             // 吸着中はその種別を出す。マーカーの形と合わせて確認できるように。
-            let label = self.snap.held().map_or_else(
-                || "OSNAP".to_owned(),
-                |c| format!("OSNAP:{}", c.kind.label()),
-            );
+            let label = self
+                .snap
+                .held()
+                .map_or_else(|| "OSNAP".to_owned(), |c| snapped(c.kind));
             egui::RichText::new(label)
                 .monospace()
                 .color(render::ON_COLOR)
@@ -1421,20 +1430,34 @@ impl CadApp {
                 .color(ui.visuals().weak_text_color())
         };
         // DYN と同じく、クリックで切り替える部品として見せる（選択を切って指のカーソル）。
-        let osnap_label = fixed_width(ui, osnap_width, |ui| {
-            ui.add(
-                egui::Label::new(osnap_text)
-                    .selectable(false)
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!(
-                "オブジェクトスナップの ON/OFF  {}（点を指定するときに効く）",
-                shortcuts::label(&shortcuts::OSNAP)
-            ))
+        // ▼ は間を空けずに続け、`OSNAP` に付いた部品に見せる。
+        let (osnap_label, more) = fixed_width(ui, osnap_width + snap_list::BUTTON_WIDTH, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let label = fixed_width(ui, osnap_width, |ui| {
+                ui.add(
+                    egui::Label::new(osnap_text)
+                        .selectable(false)
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "オブジェクトスナップの ON/OFF  {}（点を指定するときに効く）\n右クリックか ▼ で種類を選ぶ",
+                    shortcuts::label(&shortcuts::OSNAP)
+                ))
+            });
+            (label, snap_list::button(ui))
         });
         if osnap_label.clicked() {
             self.toggle_osnap();
+        }
+        let toggle = if osnap_label.secondary_clicked() {
+            Some(snap_list::Toggle::Open)
+        } else {
+            more.clicked().then_some(snap_list::Toggle::Flip)
+        };
+        let chosen = snap_list::show(&more, toggle, self.snap.modes(), self.snap.is_enabled());
+        if let Some(modes) = chosen {
+            self.snap.set_modes(modes);
         }
         ui.separator();
         if let Some(mode) = drafting::status_toggles(ui, self.drafting, self.shift_flip_active()) {
@@ -2265,6 +2288,7 @@ impl eframe::App for CadApp {
         self.handle_file_input(&ctx);
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
+        snap_list::close_on_escape(&ctx);
         self.show_title(&ctx);
         self.ribbon_area(ui);
 

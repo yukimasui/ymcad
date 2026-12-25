@@ -1,10 +1,10 @@
-//! 1 回だけのスナップ・2 点の中点（Issue #117、ADR-0055）。
+//! スナップの種類の一覧・1 回だけのスナップ・2 点の中点（Issue #117、ADR-0055）。
 //!
 //! 近い点を選ぶ決まりと、点から点への乗り換えは `snap.rs` の単体テスト。
 
 use cad_core::command::AddEntities;
 use cad_core::geom::{Circle, Line, Point2, Polyline};
-use cad_core::snap::SnapKind;
+use cad_core::snap::{SnapKind, SnapModes};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
@@ -13,8 +13,8 @@ use super::basic_keys::ctrl_z;
 use super::context_menu::{choose, drag, right_click};
 use super::redo_ids::errors;
 use super::{
-    app_with_dynamic, assert_point, click, frame, hover, input_lines, press, settle, type_text,
-    CadApp, P1,
+    app, app_with_dynamic, assert_point, click, frame, hover, input_lines, press, settle,
+    type_text, CadApp, P1,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -374,4 +374,85 @@ fn the_words_do_nothing_where_no_point_is_asked() {
     enter(&mut h, "END");
     assert_eq!(note(&h), None);
     assert_eq!(errors(&h).len(), 1, "MIRROR が断る");
+}
+
+// ---- 種類の一覧 -----------------------------------------------------------------
+
+fn modes(h: &Harness<'_, CadApp>) -> SnapModes {
+    h.state().current_settings().osnap_modes
+}
+
+fn click_label(h: &mut Harness<'_, CadApp>, label: &str) {
+    let at = h.get_by_label(label).rect().center();
+    click(h, at);
+}
+
+fn list_is_open(h: &Harness<'_, CadApp>) -> bool {
+    h.query_by_label("全部オン").is_some()
+}
+
+const LIST_BUTTON: &str = "スナップの種類を選ぶ";
+
+/// `OSNAP` の右クリックで一覧が出て、閉じずに続けて切り替えられる。覚える設定にも入る。
+#[test]
+fn the_kinds_can_be_switched_from_the_status_bar() {
+    let (mut h, _) = drawing(true);
+    let label = h.get_by_label("OSNAP").rect().center();
+    right_click(&mut h, label);
+    assert!(list_is_open(&h));
+    assert!(h.state().snap.is_enabled(), "全体の ON / OFF は変わらない");
+
+    click_label(&mut h, "中点");
+    click_label(&mut h, "最近点");
+    assert!(list_is_open(&h), "押しても閉じない");
+    let mut want = SnapModes::all();
+    want.set(SnapKind::Midpoint, false);
+    assert_eq!(modes(&h), want);
+    click_label(&mut h, "全部オン");
+    assert_eq!(modes(&h), SnapModes::all());
+    click_label(&mut h, "既定に戻す");
+    assert_eq!(modes(&h), SnapModes::default());
+
+    // 切った種類には吸い付かない。
+    click_label(&mut h, "中点");
+    press(&mut h, egui::Key::Escape);
+    assert!(!list_is_open(&h));
+    enter(&mut h, "L");
+    hover_model(&mut h, p(151.0, 101.0));
+    assert_eq!(snapped(&h), None);
+}
+
+/// ▼ は開け閉め。開いている間の `Esc` と外のクリックは、一覧を閉じるだけで、コマンドを変えない。
+#[test]
+fn closing_the_list_leaves_the_command_alone() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "L");
+    enter(&mut h, "0,0");
+    click_label(&mut h, LIST_BUTTON);
+    assert!(list_is_open(&h));
+    click_label(&mut h, LIST_BUTTON);
+    assert!(!list_is_open(&h));
+
+    click_label(&mut h, LIST_BUTTON);
+    press(&mut h, egui::Key::Escape);
+    assert!(!list_is_open(&h));
+    assert!(h.state().session.has_active_tool(), "LINE は続く");
+
+    click_label(&mut h, LIST_BUTTON);
+    click(&mut h, P1);
+    assert!(!list_is_open(&h));
+    assert_point(last_point(&h), p(0.0, 0.0), "点は置かれない");
+    // キーボードはコマンドラインのまま。
+    enter(&mut h, "10,0");
+    assert_point(last_point(&h), p(10.0, 0.0), "続けて打てる");
+}
+
+/// 種類の設定は、起動し直しても残る。
+#[test]
+fn the_chosen_kinds_are_restored() {
+    let mut h = app();
+    let mut settings = h.state().current_settings();
+    settings.osnap_modes = SnapModes::only(SnapKind::Center);
+    h.state_mut().apply_settings(&settings);
+    assert_eq!(h.state().snap.modes(), SnapModes::only(SnapKind::Center));
 }
