@@ -42,6 +42,7 @@ cargo build --release -p cad-core --example dump_text
 - `^a` のような小文字の制御文字 … ezdxf は記号に直す。ymcad はそのまま出す（ADR-0080）
 - `ACAD_PROXY_ENTITY` の中の文字 … ezdxf は、付いている絵を展開する。ymcad は読まない
 - LibreCAD の書いた、回転が 6.283…（ラジアンの一周）の `MTEXT` … ezdxf は 6.283 度に傾ける
+- 並べた参照（MINSERT）の、中央・右揃えの属性 … ezdxf は、揃えの基準点をずらし忘れて、全部を 1 つ目のマスの近くに置く
 - `%%127`〜`%%129`（昔の CAD の °・±・⌀）… ezdxf はそのまま出す
 
 ## 見本（`files.tsv`）
