@@ -4,7 +4,7 @@
 
 use super::curve;
 use crate::viewport::Viewport;
-use cad_core::geom::{Line, Vec2};
+use cad_core::geom::{Line, Point2, Vec2};
 use cad_core::layer::LineType;
 use cad_core::Text;
 
@@ -12,6 +12,10 @@ use cad_core::Text;
 ///
 /// これより小さいと字は読めない。図面全体を表示すると、読めない字の線が何百万本にもなる。
 const READABLE_PX: f32 = 3.0;
+/// 字の線の点を、画面でこれより細かくは描かない [px]。
+///
+/// 漢字は 1 文字に 50 点ほどあり、小さく見えるときは、ほとんどが同じ画素に重なる。
+const SMALLEST_STEP_PX: f32 = 0.7;
 /// 字の代わりの線の濃さ。字の線の隙間が見えない分、そのままの色では濃く見える。
 const LINE_INSTEAD_OPACITY: f32 = 0.5;
 
@@ -21,9 +25,30 @@ pub(super) fn draw_text(painter: &egui::Painter, vp: &Viewport, text: &Text, str
         draw_lines_instead(painter, vp, text, stroke);
         return;
     }
+    let step = vp.px_to_model_len(SMALLEST_STEP_PX);
+    let mut lines = curve::SolidLines::new(vp, stroke);
+    let mut kept = Vec::new();
     text.for_each_stroke(&mut Vec::new(), |points| {
-        curve::draw_open(painter, vp, points, stroke);
+        thin_out(points, step, &mut kept);
+        lines.add(&kept);
     });
+    lines.draw(painter);
+}
+
+/// 折れ線の途中の点のうち、前に残した点から `step` 以上離れたものだけを `kept` に残す。両端は必ず残す。
+fn thin_out(points: &[Point2], step: f64, kept: &mut Vec<Point2>) {
+    kept.clear();
+    let [first, middle @ .., last] = points else {
+        kept.extend_from_slice(points);
+        return;
+    };
+    kept.push(*first);
+    for p in middle {
+        if kept[kept.len() - 1].dist(*p) >= step {
+            kept.push(*p);
+        }
+    }
+    kept.push(*last);
 }
 
 /// 行ごとに、大文字の高さの真ん中を通る線を 1 本引く。

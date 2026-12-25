@@ -94,11 +94,8 @@ fn text_outside_the_view_is_not_drawn() {
     }
 }
 
-/// 文字 1 万個の図面を動かす速さ（Issue #10 の受け入れ基準）。
-///
-/// 高さ 3 の、漢字と英数字の混ざった 8 文字の注記を並べる。
-#[test]
-fn ten_thousand_texts_draw_quickly() {
+/// 高さ 3 の、漢字と数字の混ざった 8 文字の注記を 1 万個並べた図面。
+fn ten_thousand_notes() -> Document {
     let entities = (0..10_000_u32).map(|i| {
         let (column, row) = (f64::from(i % 100), f64::from(i / 100));
         let at = Point2::new((column - 50.0) * 30.0, (row - 50.0) * 6.0);
@@ -108,39 +105,59 @@ fn ten_thousand_texts_draw_quickly() {
     let mut doc = Document::new();
     doc.apply(Box::new(AddEntities::many("TEST", entities.collect())))
         .expect("追加できる");
-    let mut resolved = ResolvedInstances::new();
+    doc
+}
+
+/// 図面を 1 フレーム描くのに積む図形。
+fn frame(vp: &Viewport, doc: &Document, resolved: &mut ResolvedInstances) -> Vec<egui::Shape> {
     let selection = Selection::new();
-    // 全体が入る（1 本の線になる）・字がやっと読める・ふつうに読める・大きく見る。
+    let background = egui::Color32::BLACK;
+    shapes(vp, |painter| {
+        draw_entities(painter, doc, vp, &selection, resolved, None, background);
+    })
+}
+
+/// 画面の外の文字は、範囲を覚えておくので、いくつあってもほとんど手間が掛からない。
+#[test]
+fn texts_outside_the_view_cost_little() {
+    let doc = ten_thousand_notes();
+    let mut resolved = ResolvedInstances::new();
+    let vp = viewport(20.0);
+    assert!(!frame(&vp, &doc, &mut resolved).is_empty());
+    let average = average_time(10, || {
+        frame(&vp, &doc, &mut resolved);
+    });
+    println!("10,000 texts, a few in view: {average:?}");
+    assert!(average.as_millis() < 60, "1 回 {average:?}");
+}
+
+/// 文字 1 万個の図面を動かす速さ（Issue #10 の受け入れ基準）を測る。release で流すこと。
+#[test]
+#[ignore = "速さを測るためのもの"]
+fn measure_ten_thousand_texts() {
+    let doc = ten_thousand_notes();
+    let mut resolved = ResolvedInstances::new();
+    // 全体が入る（行ごとの線になる）・字に変わる境目・ふつうに読める・大きく見る。
     for scale in [0.4, 1.0, 2.0, 4.0, 20.0] {
         let vp = viewport(scale);
-        let ctx = egui::Context::default();
         let mut found = Vec::new();
-        let assemble = average_time(5, || {
-            found = shapes(&vp, |painter| {
-                draw_entities(
-                    painter,
-                    &doc,
-                    &vp,
-                    &selection,
-                    &mut resolved,
-                    None,
-                    egui::Color32::BLACK,
-                );
-            });
-        });
-        let points: usize = lines(found.clone()).iter().map(Vec::len).sum();
+        let assemble = average_time(20, || found = frame(&vp, &doc, &mut resolved));
+        let clipped: Vec<_> = found
+            .iter()
+            .map(|shape| egui::epaint::ClippedShape {
+                clip_rect: vp.rect(),
+                shape: shape.clone(),
+            })
+            .collect();
+        let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput::default());
         ctx.end_pass().textures_delta.clear();
-        let clipped = |shape| egui::epaint::ClippedShape {
-            clip_rect: vp.rect(),
-            shape,
-        };
-        let clipped: Vec<_> = found.iter().cloned().map(clipped).collect();
-        let triangles = average_time(5, || {
+        let tessellate = average_time(20, || {
             let _ = ctx.tessellate(clipped.clone(), 1.0);
         });
         println!(
-            "10,000 texts at {scale}: assemble {assemble:?}, tessellate {triangles:?} ({} lines, {points} points)",
+            "10,000 texts, {:.1} px high: assemble {assemble:?}, tessellate {tessellate:?} ({} lines)",
+            3.0 * scale,
             found.len()
         );
     }

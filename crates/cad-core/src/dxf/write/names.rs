@@ -1,8 +1,9 @@
-//! レイヤとブロックの、DXF に書く名前。
+//! DXF に書く、レイヤとブロックの名前と、文字の中身。
 
 use std::collections::HashMap;
 
 use super::blocks::Blocks;
+use super::text;
 use crate::document::Document;
 use crate::dxf::encoding::{unescape, CodePage};
 use crate::dxf::sanitize_layer_name;
@@ -14,11 +15,11 @@ use crate::layer::LayerId;
 ///
 /// 1. R12 の名前に使えない字を直す（[`sanitize_layer_name`]）。値を変えた形の `BLOCK` は、値を足した名前
 ///    （`扉_幅300`）で始める（[`Blocks`]）
-/// 2. 全部の名前を見て、ファイルの文字コードを決める（[`CodePage::for_names`]）
+/// 2. 全部の名前と文字の中身を見て、ファイルの文字コードを決める（[`CodePage::for_names`]）
 /// 3. その文字コードで書ける字にする（[`CodePage::fit`]）
 /// 4. 同じになった名前に `_2`, `_3`, … を付ける（[`Used`]）
 pub(super) struct Names {
-    /// ファイルの文字コード。名前が ASCII だけなら `None`。
+    /// ファイルの文字コード。名前も文字の中身も ASCII だけなら `None`。
     pub code_page: Option<CodePage>,
     layers: HashMap<LayerId, String>,
     /// [`Blocks::iter`] の順。
@@ -29,7 +30,8 @@ impl Names {
     pub fn new(doc: &Document, blocks: &Blocks<'_>) -> Self {
         let layers = doc.layers().iter().map(|(_, layer)| &layer.name);
         let all = layers.chain(blocks.iter().map(|block| &block.name));
-        let clean: Vec<String> = all.map(|name| sanitize_layer_name(name)).collect();
+        let clean = all.map(|name| sanitize_layer_name(name));
+        let clean: Vec<String> = clean.chain(text::all_rows(doc)).collect();
         let code_page = CodePage::for_names(&clean);
         let fit = |name: &str| {
             let clean = sanitize_layer_name(name);
@@ -63,6 +65,15 @@ impl Names {
 
     pub fn layer(&self, id: LayerId) -> &str {
         self.layers.get(&id).map_or("0", String::as_str)
+    }
+
+    /// 文字の 1 行の中身。
+    pub fn text(&self, row: &str) -> String {
+        let row = text::escaped(row);
+        match self.code_page {
+            Some(page) => page.fit(&row),
+            None => row,
+        }
     }
 
     /// [`Blocks::iter`] の `index` 番目の名前。
