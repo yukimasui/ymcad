@@ -574,6 +574,22 @@ fn undo_from_the_ribbon_while_editing_discards_the_input() {
     assert!(has(&h, STALE_NOTE), "捨てたことを案内する");
 }
 
+/// 値を打ったまま現在レイヤの丸を押したら、打った値は確定する（図面の変更に数えないので、捨てない）。
+#[test]
+fn choosing_the_current_layer_while_editing_keeps_the_input() {
+    let Scene { mut h, ids } = scene();
+    external(&mut h, Box::new(AddLayer::new("壁", AciColor::RED)));
+    let wall = h.state().doc.layers().by_name("壁").expect("ある");
+    open_layer_panel(&mut h);
+    select(&mut h, &ids[..1]);
+    click_field(&mut h, "始点 X");
+    type_text(&mut h, "77");
+    press_last_layer_radio(&mut h);
+    assert_eq!(h.state().doc.layers().current(), wall);
+    assert!(eq_len(line_of(&h, ids[0]).a.x, 77.0));
+    assert!(!has(&h, STALE_NOTE));
+}
+
 /// 編集の途中（ドラッグ中）に図面を入れ替えたら（NEW / OPEN）、編集途中の状態を捨てる。
 /// 版番号は図面をまたいで比べられないので、残すと新しい図面の同じ番号の図形へ確定しうる。
 #[test]

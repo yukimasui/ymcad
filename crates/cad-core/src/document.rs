@@ -346,8 +346,8 @@ impl DocumentCopy {
 mod tests {
     use super::*;
     use crate::command::{
-        AddEntities, AddLayer, DefineComponent, DeleteEntities, InsertInstance, MacroCommand,
-        SetLayerProperties,
+        AddEntities, AddLayer, DefineComponent, DeleteEntities, DeleteLayer, InsertInstance,
+        MacroCommand, SetLayerProperties,
     };
     use crate::component::Placement;
     use crate::entity::{Entity, Geometry};
@@ -433,6 +433,42 @@ mod tests {
         assert_eq!(d.redo().unwrap(), None);
         assert_eq!(d.entities().len(), 1);
         assert!(d.is_dirty(), "保存した図面とは違う");
+    }
+
+    /// 無いレイヤは断り、何も変えない。
+    #[test]
+    fn a_missing_layer_cannot_be_made_current() {
+        let mut d = Document::new();
+        d.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+            .unwrap();
+        let wall = d.layers().by_name("壁").unwrap();
+        d.undo().unwrap();
+        let revision = d.revision();
+        assert_eq!(d.set_current_layer(wall), Err(CadError::LayerNotFound));
+        assert_eq!(d.layers().current(), LayerId::ZERO);
+        assert_eq!(d.revision(), revision);
+    }
+
+    /// レイヤの削除を取り消し、そのレイヤを現在レイヤにしてからでも、やり直せる。もう一度取り消すと、
+    /// また現在レイヤになる。その先の操作もやり直せる。
+    #[test]
+    fn deleting_a_layer_can_be_redone_after_making_it_current() {
+        let mut d = Document::new();
+        d.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+            .unwrap();
+        let wall = d.layers().by_name("壁").unwrap();
+        d.apply(Box::new(DeleteLayer::new(wall))).unwrap();
+        add(&mut d, 0.0);
+        d.undo().unwrap();
+        d.undo().unwrap();
+        d.set_current_layer(wall).unwrap();
+
+        assert_eq!(d.redo().unwrap(), Some("LAYER_DELETE"));
+        assert_eq!(d.layers().current(), LayerId::ZERO);
+        assert_eq!(d.redo().unwrap(), Some("LINE"));
+        d.undo().unwrap();
+        d.undo().unwrap();
+        assert_eq!(d.layers().current(), wall);
     }
 
     /// 写しは ID も現在レイヤも同じで、図面に戻していじっても元の図面は変わらないこと。

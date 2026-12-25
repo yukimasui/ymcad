@@ -906,6 +906,45 @@ fn going_back_stops_at_a_change_between_two_steps() {
     assert_eq!(doc.entities().len(), 1, "新しく描いたぶんは戻せる");
 }
 
+/// 現在レイヤの切り替えは、図面の変更に数えない。間に何度挟まっても、線を 1 本ずつ戻せる。
+#[test]
+fn switching_the_current_layer_does_not_block_going_back() {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    doc.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+        .expect("レイヤ");
+    let wall = doc.layers().by_name("壁").expect("ある");
+    let switch = |s: &mut Session, doc: &mut Document, to| {
+        s.set_current_layer(to, doc);
+        assert_eq!(doc.layers().current(), to);
+    };
+    feed_all(&mut s, &mut doc, &["L", "0,0", "10,0"]);
+    switch(&mut s, &mut doc, wall);
+    u(&mut s, &mut doc);
+    assert!(doc.entities().is_empty(), "切り替えの前の線");
+
+    feed(&mut s, &mut doc, "10,0");
+    switch(&mut s, &mut doc, LayerId::ZERO);
+    switch(&mut s, &mut doc, wall);
+    feed(&mut s, &mut doc, "10,10");
+    switch(&mut s, &mut doc, LayerId::ZERO);
+    u(&mut s, &mut doc);
+    assert_eq!(ends(&doc), vec![((0.0, 0.0), (10.0, 0.0))]);
+    u(&mut s, &mut doc);
+    assert!(doc.entities().is_empty(), "2 手");
+    assert_eq!(s.last_point(), Some(p(0.0, 0.0)));
+    assert_eq!(count(&s, STEP_BACK_BLOCKED), 0);
+
+    // ほかの変更が挟まっていれば、その後で切り替えても、今までどおり止まる。
+    feed(&mut s, &mut doc, "10,0");
+    panel_change(&mut s, &mut doc);
+    let color = layer_color(&doc);
+    switch(&mut s, &mut doc, wall);
+    u(&mut s, &mut doc);
+    assert_eq!(doc.entities().len(), 1);
+    assert_eq!(layer_color(&doc), color);
+    assert_eq!(count(&s, STEP_BACK_BLOCKED), 1);
+}
+
 /// 図面に入れていない手（POLYLINE の点・FILLET の 1 本目）は、間に変更が挟まっても戻せる。
 /// その前の、図面を変えた手は戻さない。
 #[test]
