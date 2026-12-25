@@ -13,6 +13,7 @@ use crate::dxf::{rad_to_deg, sanitize_layer_name};
 use crate::entity::{Entity, Geometry};
 use crate::expr::{eval, Value};
 use crate::geom::tolerance::{eq_angle, eq_len, wrap_signed};
+use crate::geom::Point2;
 
 /// パラメータの個別上書き（[`Instance::overrides`]）。
 type Overrides = BTreeMap<String, Value>;
@@ -93,8 +94,30 @@ impl Placed {
     }
 }
 
-/// 形と置かれ方ごとの、[`Blocks::settled`] の答え。
-type Settled = HashMap<(DefinitionId, Shape, PlacedKey), Placed>;
+/// ある置かれ方のブロックの、寸法の絵。同じなら、同じブロックを使える。
+#[derive(Clone)]
+struct Picture {
+    /// じかに入っている寸法の、字の場所と向き。
+    texts: Vec<(Point2, f64)>,
+    /// 中の、寸法のあるインスタンスが指すもの。
+    inside: Vec<Placed>,
+}
+
+impl Picture {
+    fn is_same(&self, other: &Self) -> bool {
+        let mut texts = self.texts.iter().zip(&other.texts);
+        self.inside == other.inside && texts.all(|(a, b)| a.0.eq_tol(b.0) && eq_angle(a.1, b.1))
+    }
+}
+
+/// [`Blocks::settled`] の答えの控え。
+#[derive(Default)]
+struct Settled {
+    /// 形と置かれ方ごとの答え。
+    known: HashMap<(DefinitionId, Shape, PlacedKey), Placed>,
+    /// 形と倍率ごとの、答えになった置かれ方とその絵。
+    pictures: HashMap<(DefinitionId, Shape, u64), Vec<(Placed, Picture)>>,
+}
 
 /// 書き出す `BLOCK` 1 つ。
 pub(super) struct Block<'a> {
@@ -199,7 +222,7 @@ impl<'a> Blocks<'a> {
         let inside = self.blocks.iter().flat_map(|b| b.entities.iter());
         inside.for_each(add);
 
-        let mut settled = Settled::new();
+        let mut settled = Settled::default();
         while let Some((instance, outer)) = left.pop() {
             let id = instance.definition;
             let Some(def) = self.definitions.get(id) else {
@@ -242,41 +265,58 @@ impl<'a> Blocks<'a> {
         }
     }
 
-    /// `placed` で置いた `instance` の中の寸法が、回していないときか 180 度回したときと同じ絵なら、その
-    /// 置かれ方。いろいろな向きに置いただけで、同じ中身のブロックが並ばないようにする。
-    fn settled(&self, instance: &Instance, placed: Placed, known: &mut Settled) -> Placed {
+    /// `placed` で置いた `instance` の中の寸法と、同じ絵になる置かれ方。回していないとき・180 度回した
+    /// とき・これまでの答えの順に探し、無ければ `placed` のまま。いろいろな向きに置いただけで、同じ中身の
+    /// ブロックが並ばないようにする。
+    fn settled(&self, instance: &Instance, placed: Placed, so_far: &mut Settled) -> Placed {
         let id = instance.definition;
         let Some(def) = self.definitions.get(id) else {
             return Placed::PLAIN;
         };
-        let key = (id, shape(def, &instance.overrides), placed.key());
-        if let Some(found) = known.get(&key) {
+        let shape = shape(def, &instance.overrides);
+        let key = (id, shape.clone(), placed.key());
+        if let Some(found) = so_far.known.get(&key) {
             return *found;
         }
         let entities = contents(def, &instance.overrides);
-        let mut is_same = |other: Placed| {
-            entities.iter().all(|entity| match &entity.geom {
+        let group = (id, shape, placed.scale.to_bits());
+        if !so_far.pictures.contains_key(&group) {
+            let upright = [0.0, PI].map(|turn| Placed {
+                turn,
+                flipped: false,
+                ..placed
+            });
+            let pictures = upright.map(|p| (p, self.picture(&entities, p, so_far)));
+            so_far.pictures.insert(group.clone(), pictures.to_vec());
+        }
+        let picture = self.picture(&entities, placed, so_far);
+        let pictures = so_far.pictures.entry(group).or_default();
+        let found = pictures.iter().find(|(_, p)| p.is_same(&picture));
+        let found = found.map_or(placed, |(found, _)| *found);
+        if pictures.iter().all(|(p, _)| *p != found) {
+            pictures.push((placed, picture));
+        }
+        so_far.known.insert(key, found);
+        found
+    }
+
+    fn picture(&self, entities: &[Entity], placed: Placed, so_far: &mut Settled) -> Picture {
+        let (mut texts, mut inside) = (Vec::new(), Vec::new());
+        for entity in entities {
+            match &entity.geom {
                 Geometry::Dimension(d) => {
                     let mut d = d.clone();
                     placed.resized(&mut d);
-                    has_same_text(&d, other.text_turn(), placed.text_turn())
+                    let text = d.parts_for_turn(placed.text_turn()).text;
+                    texts.push((text.position, text.rotation));
                 }
                 Geometry::Instance(i) if self.measured.contains(&i.definition) => {
-                    self.settled(i, other.then(&i.placement), known)
-                        == self.settled(i, placed.then(&i.placement), known)
+                    inside.push(self.settled(i, placed.then(&i.placement), so_far));
                 }
-                _ => true,
-            })
-        };
-        let candidates = [0.0, PI].map(|turn| Placed {
-            turn,
-            flipped: false,
-            ..placed
-        });
-        let found = candidates.into_iter().find(|c| is_same(*c));
-        let found = found.unwrap_or(placed);
-        known.insert(key, found);
-        found
+                _ => {}
+            }
+        }
+        Picture { texts, inside }
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Block<'a>> {
@@ -305,15 +345,6 @@ impl<'a> Blocks<'a> {
         let shape = shape(self.definitions.get(id)?, &instance.overrides);
         Some(base + self.offsets.get(&(id, shape))?)
     }
-}
-
-/// `a` と `b` のどちらの回転で置いても、字の場所と向きが同じになるか。
-fn has_same_text(dim: &Dimension, a: f64, b: f64) -> bool {
-    if a == b {
-        return true;
-    }
-    let [a, b] = [a, b].map(|turn| dim.parts_for_turn(turn).text);
-    a.position.eq_tol(b.position) && eq_angle(a.rotation, b.rotation)
 }
 
 /// 値を当てはめた中身。画面に出る形（[`crate::component::resolve`]）と同じ決まり。

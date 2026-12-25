@@ -5,6 +5,7 @@
 //! トレランスのマジックナンバー禁止規約はこのファイルにも適用される。
 
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::FRAC_PI_2;
 
 use cad_core::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteEntities, InsertInstance,
@@ -963,4 +964,43 @@ fn dimensions_in_turned_components_read_the_same_way() {
     let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
     let numbers = |doc: &Document| labels(doc).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
     assert_eq!(numbers(&doc), numbers(&loaded));
+}
+
+/// 横と縦の寸法がある部品を 10 度ずつ回して並べても、ブロックは違う絵の数（4 つ）だけ。
+#[test]
+fn turned_components_with_the_same_picture_share_a_block() {
+    let mut doc = Document::new();
+    let upright = dimension(DimShape::Linear {
+        a: p(0.0, 0.0),
+        b: p(0.0, 30.0),
+        angle: Some(FRAC_PI_2),
+        line_at: p(-10.0, 0.0),
+    });
+    let both = vec![boxed(width_50(0.0)), boxed(upright)];
+    let part = define(&mut doc, "part", both, vec![], &[]);
+    let inside = Placement::new(p(5.0, 5.0), 0.0, 1.0, false).unwrap();
+    let nested = define(
+        &mut doc,
+        "nest",
+        vec![instance(part, inside, &[])],
+        vec![],
+        &[],
+    );
+    for step in 0..36 {
+        let turn = (10.0 * f64::from(step)).to_radians();
+        for (y, definition) in [(0.0, part), (500.0, nested)] {
+            let at = Placement::new(p(200.0 * f64::from(step), y), turn, 1.0, false).unwrap();
+            let entity = Entity::new(instance(definition, at, &[]), LayerId::ZERO);
+            doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+                .unwrap();
+        }
+    }
+    let report = write::write_to_string(&doc);
+    for name in ["PART", "NEST"] {
+        let blocks = records(&report.text, "BLOCK").into_iter();
+        let count = blocks.filter(|b| b[&2].starts_with(name)).count();
+        assert_eq!(count, 4, "{name}");
+    }
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    assert_eq!(labels(&doc), labels(&loaded));
 }

@@ -587,7 +587,12 @@ def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
     if text * scale <= EPS_LEN:
         raise ValidationError(f"{where}（寸法）: 文字の高さ × 尺度が小さすぎます（{text * scale}）")
     is_angle = shape == 3
-    value = dim_measured(shape, measured_by) * (1.0 if is_angle else factor)
+    try:
+        value = dim_measured(shape, measured_by) * (1.0 if is_angle else factor)
+    except OverflowError:
+        value = math.nan
+    if math.isnan(value):
+        raise ValidationError(f"{where}（寸法）: 座標が大きすぎて測れません")
     digits = dim_digits(value, angle_decimals if is_angle else decimals, bool(flags & 1), bool(flags & 2))
     label = dim_label(shape, digits, template)
     if len(label) > MAX_TEXT_CHARS:
