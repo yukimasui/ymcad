@@ -54,7 +54,7 @@ src/
 │   ├── basic.rs      AddEntities, DeleteEntities
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
 ├── native/           `.ymc` の読み書き（下の「ファイル形式」）
-├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050）
+├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050 / ADR-0076）
 ├── text/
 │   └── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 └── document.rs       Document

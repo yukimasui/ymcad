@@ -1,4 +1,4 @@
-//! DXF のバイト列を文字列にする（ADR-0070）。
+//! DXF のバイト列を文字列にする（ADR-0070）。書く側は [`CodePage`]（ADR-0076）。
 //!
 //! R2007（AC1021）以降は UTF-8、それより前は `$DWGCODEPAGE` の文字コードで書く決まりだが、実物は
 //! 守っていない（古い版を名乗る UTF-8、指定の無いシフト JIS）。そこで、1 つのファイルを 1 つの
@@ -21,6 +21,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 /// 変換表。`tools/make_codepages.py` が Python の標準のコーデックから作る（形もそこに書いてある）。
 static TABLES: &[u8] = include_bytes!("codepages.bin");
@@ -426,6 +427,193 @@ fn escaped_char(text: &str) -> Option<(char, usize)> {
     }
 }
 
+// ---- 書く側 -------------------------------------------------------------------
+
+/// 書き出すファイルの文字コード（ADR-0076）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CodePage {
+    /// [`PAGES`] の添字。
+    page: usize,
+    /// 文字コードにある字も、ASCII のほかは全部 `\U+XXXX` で書くか。
+    escape_all: bool,
+}
+
+/// cp932 に無いが、見た目の同じ字が cp932 にあるもの。`\U+XXXX` にせず、その字で書く。
+///
+/// 多くは、同じ記号に Windows とほかの環境が違う番号を当てているもの（`〜` は U+301C と U+FF5E）。
+const LOOKALIKES: [(char, char); 9] = [
+    ('\u{301C}', '\u{FF5E}'), // 〜 → ～
+    ('\u{2212}', '\u{FF0D}'), // − → －
+    ('\u{2016}', '\u{2225}'), // ‖ → ∥
+    ('\u{2014}', '\u{2015}'), // — → ―
+    ('\u{00A2}', '\u{FFE0}'), // ¢ → ￠
+    ('\u{00A3}', '\u{FFE1}'), // £ → ￡
+    ('\u{00AC}', '\u{FFE2}'), // ¬ → ￢
+    ('\u{00A5}', '\u{FFE5}'), // ¥ → ￥
+    ('\u{203E}', '\u{FFE3}'), // ‾ → ￣
+];
+
+impl CodePage {
+    /// 図面の中の名前を書く文字コードを決める。ASCII だけなら、名乗る必要が無いので `None`。
+    ///
+    /// 1. cp932 で全部書ければ cp932
+    /// 2. だめで、cp1252 で全部書ければ cp1252（西欧の図面の `é` を、そのまま書き戻す）
+    /// 3. どちらでもなければ cp932 にして、無い字は [`Self::fit`] が書き換える
+    ///
+    /// どれも、[`decode`] が同じ文字に読み戻すことを、実際に読ませて確かめる。2 は名前が UTF-8 にも
+    /// 見えるとき（`Ã©`）に 3 へ回す。cp932 は [`Self::note`] があるのでまず読み違えないが、
+    /// UTF-8 にも見える半角カナの名前（`ﾆｯ`）が百も並ぶと負けるので、そのときだけ全部を `\U+XXXX` で書く。
+    pub fn for_names(names: &[String]) -> Option<Self> {
+        if names.iter().all(|name| name.is_ascii()) {
+            return None;
+        }
+        let [japanese, western] = [SHIFT_JIS, WINDOWS_1252].map(|page| Self {
+            page,
+            escape_all: false,
+        });
+        let chars = names.iter().flat_map(|name| name.chars());
+        let has_all = |page: Self| chars.clone().all(|c| c.is_ascii() || page.has(c));
+        if !has_all(japanese) && has_all(western) && western.reads_back(names) {
+            return Some(western);
+        }
+        Some(Self {
+            escape_all: !japanese.reads_back(names),
+            ..japanese
+        })
+    }
+
+    /// `c`（ASCII 以外）が、この文字コードにあるか。
+    fn has(self, c: char) -> bool {
+        code_of(self.page, c).is_some()
+    }
+
+    /// `$DWGCODEPAGE` に書く名前。
+    pub fn name(self) -> &'static str {
+        match self.page {
+            WINDOWS_1252 => "ANSI_1252",
+            _ => "ANSI_932",
+        }
+    }
+
+    /// ファイルの先頭に注釈として書く文。cp932 のときだけ。
+    ///
+    /// cp932 の短い名前には、正しい UTF-8 にも見えるものがある（`ﾆｯ` は `Ư` になる）。名乗りだけでは
+    /// [`decode`] が UTF-8 と読むので、UTF-8 としては壊れている文を必ず 1 つ入れておく。
+    pub fn note(self) -> Option<&'static str> {
+        (self.page == SHIFT_JIS).then_some("ymcad で書き出した図面")
+    }
+
+    /// 名前を、この文字コードで書ける形にする。**名前の重なりを見る前に通す**（`〜` と `～` が同じ字になる）。
+    ///
+    /// 無い字は、見た目の同じ字（[`LOOKALIKES`]）か、`\U+XXXX`（読む側は [`unescape`]）にする。
+    /// 制御文字は、`\U+XXXX` で書いても読む側が字に直さないので、`_` にする。
+    pub fn fit(self, name: &str) -> String {
+        let mut out = String::with_capacity(name.len());
+        for c in name.chars() {
+            let c = match LOOKALIKES.iter().find(|(from, _)| *from == c) {
+                Some((_, to)) if !self.has(c) => *to,
+                _ => c,
+            };
+            if c.is_ascii() {
+                out.push(c);
+            } else if c.is_control() {
+                out.push('_');
+            } else if self.has(c) && !self.escape_all {
+                out.push(c);
+            } else {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    let _ = write!(out, "\\U+{unit:04X}");
+                }
+            }
+        }
+        out
+    }
+
+    /// この文字コードのバイト列にする。`text` の中の名前は [`Self::fit`] を通してあること。
+    pub fn encode(self, text: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len());
+        let mut rest = text;
+        // 図面のほとんどは ASCII なので、続く所をまとめて写す。
+        while let Some(at) = rest.bytes().position(|b| !b.is_ascii()) {
+            out.extend_from_slice(&rest.as_bytes()[..at]);
+            let mut chars = rest[at..].chars();
+            let code = chars.next().and_then(|c| code_of(self.page, c));
+            let [high, low] = code.unwrap_or(u16::from(b'?')).to_be_bytes();
+            out.extend((high != 0).then_some(high));
+            out.push(low);
+            rest = chars.as_str();
+        }
+        out.extend_from_slice(rest.as_bytes());
+        out
+    }
+
+    /// `names` をこの文字コードで書いたファイルを、[`decode`] が同じ文字に読み戻すか。
+    ///
+    /// 読む側が文字コードを決めるときに見るのは、注釈と名乗りと、違う名前だけ。図形は要らない。
+    fn reads_back(self, names: &[String]) -> bool {
+        let mut text = format!(
+            "999\n{}\n9\n$DWGCODEPAGE\n3\n{}\n0\nENDSEC\n",
+            self.note().unwrap_or_default(),
+            self.name()
+        );
+        for name in names {
+            text.push_str(&self.fit(name));
+            text.push('\n');
+        }
+        decode(&self.encode(&text)).text == text
+    }
+}
+
+/// cp932 で書いたときの、名前のバイト数（無い字は `\U+XXXX` の 7 バイト）。
+pub(super) fn cp932_len(name: &str) -> usize {
+    let page = CodePage {
+        page: SHIFT_JIS,
+        escape_all: false,
+    };
+    page.encode(&page.fit(name)).len()
+}
+
+/// `page` での `c`（ASCII 以外）の番号。1 バイトの字は 0xFF まで。無ければ `None`。
+fn code_of(page: usize, c: char) -> Option<u16> {
+    static REVERSED: [OnceLock<Vec<u16>>; PAGES.len()] = [const { OnceLock::new() }; PAGES.len()];
+    let codes = REVERSED[page].get_or_init(|| reverse(page));
+    let code = *codes.get(u32::from(c) as usize)?;
+    (code != 0).then_some(code)
+}
+
+/// 読む側の表を逆に引いたもの。添字は Unicode の番号（U+FFFF まで）で、0 は無い字。
+///
+/// cp932 には、番号が 2 つ以上ある字が 396 ある（NEC と IBM の機種依存文字）。いちばん小さい番号にする。
+/// Python の `cp932` も同じ（`tools/make_codepages.py --check` が全部の字で確かめる）。
+fn reverse(page: usize) -> Vec<u16> {
+    let mut codes = vec![0; 0x1_0000];
+    let mut add = |bytes: &[u8], code: u16| {
+        let (Some(c), used) = next_char(page, bytes) else {
+            return;
+        };
+        match codes.get_mut(u32::from(c) as usize) {
+            Some(slot @ 0) if used == bytes.len() => *slot = code,
+            _ => {}
+        }
+    };
+    for first in 0x80..=0xFF {
+        add(&[first], u16::from(first));
+    }
+    if page < DOUBLE_PAGES {
+        for code in 0x8000..=0xFFFF_u16 {
+            add(&code.to_be_bytes(), code);
+        }
+    }
+    codes
+}
+
+/// cp932 にある字の全部（ASCII を除く）。
+#[cfg(test)]
+pub(super) fn cp932_chars() -> Vec<char> {
+    let chars = '\u{80}'..='\u{FFFF}';
+    chars.filter(|c| code_of(SHIFT_JIS, *c).is_some()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,6 +688,25 @@ mod tests {
                     (0..=0xFF).for_each(|second| add(whole(&[first, second])));
                 }
             }
+            assert_eq!(hash, want, "{name}");
+        }
+    }
+
+    /// 書く側も、全部の字が Python のコーデックと同じ番号になる。番号が 2 つ以上ある字の選び方も同じ。
+    ///
+    /// 要約値は `tools/make_codepages.py` の「書く側」。読み戻すと別の字になるもの（`〜` → `～`）は 0。
+    #[test]
+    fn every_character_gets_the_same_code_as_the_python_codec() {
+        for (name, want) in [
+            ("ANSI_932", 0x263c_bd5a_22ad_3927_u64),
+            ("ANSI_1252", 0xdbf1_d0ac_ed0c_192b),
+        ] {
+            let page = page_by_name(name).unwrap();
+            let codes = ('\u{80}'..='\u{FFFF}').map(|c| code_of(page, c).unwrap_or(0));
+            let bytes = codes.flat_map(u16::to_le_bytes);
+            let hash = bytes.fold(0xcbf2_9ce4_8422_2325, |hash, b| {
+                (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+            });
             assert_eq!(hash, want, "{name}");
         }
     }

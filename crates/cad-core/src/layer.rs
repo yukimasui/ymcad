@@ -63,7 +63,7 @@ pub enum ColorSpec {
     Aci(AciColor),
 }
 
-/// 線種。画面表示のみで、Phase 6 の DXF では CONTINUOUS 固定で書き出す。
+/// 線種。画面にはこの線種で描き、DXF には定義（`LTYPE`）も書く（ADR-0076）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, PartialOrd, Ord, Hash)]
 pub enum LineType {
     /// 実線。

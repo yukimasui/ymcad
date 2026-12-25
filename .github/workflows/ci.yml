@@ -46,7 +46,7 @@ jobs:
 
           cargo run -q -p cad-core --example write_sample -- "$out/sample.ymc"
           python3 tools/validate_ymc.py "$out/sample.ymc" \
-            --expect arc=1,xline=1,polyline=1,polyline_arcs=1,instance=3,circle=2
+            --expect arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2
 
           cargo run -q -p cad-core --example write_sample -- "$out/sample.dxf"
           python3 tools/validate_dxf_r12.py "$out/sample.dxf"
@@ -88,6 +88,47 @@ jobs:
             exit 1
           fi
           echo "OK: 壊れたファイルを検出できます"
+
+          # DXF も同じ。正常なファイルは合格し、1 か所だけ壊したファイルは、その理由で不合格になる。
+          cargo run -q -p cad-core --example write_sample -- "$out/sample.dxf"
+          python3 tools/validate_dxf_r12.py "$out/sample.dxf" > /dev/null
+          python3 - "$out" <<'PY'
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          out = Path(sys.argv[1])
+          good = (out / "sample.dxf").read_bytes()
+          block = "\nBLOCK\n8\n0\n2\n{}\n"
+          # (validate_dxf_r12.py が言うはずの理由, 元の並び, 壊した並び)。999 は注釈。
+          breaks = [
+              ("番号（グループコード 5）が重なっている", "\n5\n2\n", "\n5\n01\n"),
+              ("番号（グループコード 5）が 1 以上の 16 進の数でない", "\n5\n2\n", "\n5\n0\n"),
+              ("$HANDSEED が、使っている番号より大きくない", "\n$HANDSEED\n5\n", "\n$HANDSEED\n5\n1\n999\n"),
+              ("$HANDSEED が無い", "\n9\n$HANDSEED\n5\n", "\n999\n注釈\n999\n"),
+              ("$DWGCODEPAGE が $ACADVER より前", "\n$ACADVER\n1\nAC1009\n9\n$DWGCODEPAGE\n3\nANSI_932\n", "\n$DWGCODEPAGE\n3\nANSI_932\n9\n$ACADVER\n1\nAC1009\n"),
+              ("文字コードを名乗っていない", "\n9\n$DWGCODEPAGE\n3\nANSI_932\n", "\n"),
+              ("知らない文字コード", "ANSI_932", "ANSI_936"),
+              ("名乗っている文字コード ANSI_1252 で読めない", "ANSI_932", "ANSI_1252"),
+              ("無いブロックを指す INSERT", block.format("内部品_幅8"), block.format("内部品_幅9")),
+              ("ブロックの名前が重なっている", block.format("内部品_幅8"), block.format("\\U+5185部品")),
+              ("レイヤの名前が重なっている", "\nLAYER\n2\n補助線\n", "\nLAYER\n2\n壁_outer\n"),
+              ("定義の無い線種", "\nLTYPE\n2\nHIDDEN\n", "\nLTYPE\n2\nDOT\n"),
+              ("刻みの数が合わない", "\n73\n4\n", "\n73\n3\n"),
+              ("刻みの合計が合わない", "\n40\n50.8", "\n40\n50.9"),
+              ("LTYPE の表が LAYER の表より後ろ", "\n0\nTABLE\n2\nLTYPE\n", "\n0\nTABLE\n2\nLAYER\n0\nENDTAB\n0\nTABLE\n2\nLTYPE\n"),
+          ]
+          for reason, old, new in breaks:
+              broken = good.replace(old.encode("cp932"), new.encode("cp932"))
+              if broken == good:
+                  sys.exit(f"::error::見本に {old!r} が無いので、壊せません")
+              (out / "broken.dxf").write_bytes(broken)
+              command = [sys.executable, "tools/validate_dxf_r12.py", str(out / "broken.dxf")]
+              done = subprocess.run(command, capture_output=True, text=True)
+              if done.returncode != 1 or reason not in done.stdout:
+                  sys.exit(f"::error::validate_dxf_r12.py が見逃しました: {reason}\n{done.stdout}{done.stderr}")
+          print(f"OK: 壊れた DXF を {len(breaks)} 通り検出できます")
+          PY
 
   invariants:
     name: アーキテクチャ不変条件

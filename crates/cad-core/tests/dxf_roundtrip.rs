@@ -489,21 +489,22 @@ fn layer_locked_flag_roundtrips() {
 #[test]
 fn layer_linetype_roundtrips() {
     let mut doc = Document::new();
-    doc.apply(Box::new(AddLayer::new("CENTERLINE", AciColor::WHITE)))
-        .unwrap();
-    let id = doc.layers().by_name("CENTERLINE").unwrap();
-    doc.apply(Box::new(
-        SetLayerProperties::new(id).linetype(LineType::Center),
-    ))
-    .unwrap();
+    for linetype in LineType::all() {
+        let name = format!("LAYER_{}", linetype.dxf_name());
+        doc.apply(Box::new(AddLayer::new(&name, AciColor::WHITE)))
+            .unwrap();
+        let id = doc.layers().by_name(&name).unwrap();
+        doc.apply(Box::new(SetLayerProperties::new(id).linetype(linetype)))
+            .unwrap();
+    }
 
     let text = write::write_to_string(&doc).text;
     let loaded = read::read_from_str(&text).unwrap().document;
-    let loaded_id = loaded.layers().by_name("CENTERLINE").unwrap();
-    assert_eq!(
-        loaded.layers().get(loaded_id).unwrap().linetype,
-        LineType::Center
-    );
+    for linetype in LineType::all() {
+        let name = format!("LAYER_{}", linetype.dxf_name());
+        let id = loaded.layers().by_name(&name).unwrap();
+        assert_eq!(loaded.layers().get(id).unwrap().linetype, linetype);
+    }
 }
 
 // ---- レイヤ名のサニタイズ -----------------------------------------------------
@@ -967,7 +968,7 @@ fn only_components_with_parameters_warn() {
         report.warnings,
         [
             "コンポーネント 1 件のパラメータは DXF R12 に無いため失われます\
-          （パラメータで変えた形は、元の形に戻ります）"
+          （形はそのまま残ります）"
         ]
     );
     let loaded = read::read_from_str(&report.text).unwrap().document;
@@ -975,5 +976,5 @@ fn only_components_with_parameters_warn() {
     let Geometry::Instance(door) = &door.geom else {
         panic!("インスタンスのはず")
     };
-    assert_eq!(resolve(door, loaded.definitions()), [line(1.0).geom]);
+    assert_eq!(resolve(door, loaded.definitions()), [line(9.0).geom]);
 }
