@@ -23,7 +23,7 @@ use super::{rad_to_deg, ACAD_VERSION};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
-use crate::geom::Point2;
+use crate::geom::{Aabb, Point2};
 use crate::layer::{ColorSpec, LineType};
 use blocks::Blocks;
 use names::Names;
@@ -108,7 +108,7 @@ struct Header {
     free_handle: Option<u64>,
 }
 
-fn write_header(w: &mut Writer, doc: &Document, header: &Header) {
+fn write_header(w: &mut Writer, bbox: Aabb, header: &Header) {
     w.pair(0, "SECTION");
     w.pair(2, "HEADER");
 
@@ -125,7 +125,6 @@ fn write_header(w: &mut Writer, doc: &Document, header: &Header) {
     w.pair_f64(20, 0.0);
     w.pair_f64(30, 0.0);
 
-    let bbox = doc.bbox();
     let (min, max) = if bbox.is_empty() {
         (Point2::ORIGIN, Point2::ORIGIN)
     } else {
@@ -198,12 +197,11 @@ const XLINE_FALLBACK_SPAN: f64 = 1000.0;
 ///
 /// 定数ではなく図面範囲から導く。極端に大きい定数を使うと、
 /// 読み込んだ側で図面範囲が壊れてしまうため。
-fn xline_span(doc: &Document) -> f64 {
-    let b = doc.bbox();
-    if b.is_empty() {
+fn xline_span(bbox: Aabb) -> f64 {
+    if bbox.is_empty() {
         return XLINE_FALLBACK_SPAN;
     }
-    let diagonal = b.size().len();
+    let diagonal = bbox.size().len();
     if diagonal > 0.0 {
         diagonal * XLINE_SPAN_FACTOR
     } else {
@@ -398,12 +396,14 @@ fn losses(doc: &Document) -> Vec<String> {
 /// 図面を DXF R12（AC1009）として書き出す。
 #[must_use]
 pub fn write_to_string(doc: &Document) -> WriteReport {
+    // 図形の多い図面では時間がかかるので、1 回だけ求める。
+    let bbox = doc.bbox();
     let blocks = Blocks::new(doc);
     let names = Names::new(doc, &blocks);
     let cx = Context {
         blocks,
         names,
-        xline_span: xline_span(doc),
+        xline_span: xline_span(bbox),
     };
 
     // 番号（グループコード 5）がファイルの中で重なると、番号で図形を引くソフトが取り違える。
@@ -419,7 +419,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     let plain = code_page.is_none() && linetypes.is_empty() && doc.definitions().is_empty();
     let header = Header {
         code_page,
-        linetype_scale: (!linetypes.is_empty()).then(|| linetypes::scale(doc)),
+        linetype_scale: (!linetypes.is_empty()).then(|| linetypes::scale(bbox)),
         free_handle: (!plain).then_some(free_handle),
     };
 
@@ -427,7 +427,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     if let Some(note) = code_page.and_then(CodePage::note) {
         w.pair(999, note);
     }
-    write_header(&mut w, doc, &header);
+    write_header(&mut w, bbox, &header);
     write_tables(&mut w, doc, &cx.names, &linetypes);
     // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
     // INSERT が参照するブロックが後ろにあると解決できない。

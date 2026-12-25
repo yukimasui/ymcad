@@ -3,6 +3,7 @@
 use super::Writer;
 use crate::document::Document;
 use crate::geom::tolerance::is_zero_len;
+use crate::geom::Aabb;
 use crate::layer::LineType;
 
 /// 線種の説明と刻み（正は描く長さ、負は空ける長さ）。
@@ -53,18 +54,14 @@ pub(super) fn write_table(w: &mut Writer, linetypes: &[LineType]) {
     w.pair(0, "ENDTAB");
 }
 
-/// 刻みの倍率（`$LTSCALE`）。
+/// 範囲が `bbox` の図面の、刻みの倍率（`$LTSCALE`）。
 ///
 /// 刻みは図面の単位の長さなので、図面の大きさに合わせないと、つぶれて実線に見えるか、1 つの刻みが
 /// 線より長くなる。図面の対角線に 3000 目盛りが入るようにすると、全体を表示したときに一点鎖線が
 /// 60 回ほど繰り返す。A3 の原寸で 0.2、A3 に 1/100 で入る図面で 20 になる。
-pub(super) fn scale(doc: &Document) -> f64 {
-    let bbox = doc.bbox();
-    if bbox.is_empty() {
-        return 1.0;
-    }
+pub(super) fn scale(bbox: Aabb) -> f64 {
     let scale = bbox.size().len() / 3000.0;
-    if !scale.is_finite() || is_zero_len(scale) {
+    if bbox.is_empty() || !scale.is_finite() || is_zero_len(scale) {
         return 1.0;
     }
     round_to_1_2_5(scale)
@@ -86,20 +83,12 @@ fn round_to_1_2_5(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::AddEntities;
-    use crate::entity::{Entity, Geometry};
     use crate::geom::tolerance::eq_len;
-    use crate::geom::{Line, Point2};
-    use crate::layer::LayerId;
+    use crate::geom::Point2;
 
-    /// `width` × `height` の対角線を 1 本引いた図面の倍率。
+    /// `width` × `height` の図面の倍率。
     fn scale_of(width: f64, height: f64) -> f64 {
-        let mut doc = Document::new();
-        let diagonal = Line::new(Point2::ORIGIN, Point2::new(width, height));
-        let entity = Entity::new(Geometry::Line(diagonal), LayerId::ZERO);
-        doc.apply(Box::new(AddEntities::one("LINE", entity)))
-            .unwrap();
-        scale(&doc)
+        scale(Aabb::new(Point2::ORIGIN, Point2::new(width, height)))
     }
 
     #[test]
@@ -115,7 +104,7 @@ mod tests {
             let got = scale_of(width, height);
             assert!(eq_len(got, want), "{width} × {height}: {got}");
         }
-        assert_eq!(scale(&Document::new()), 1.0, "空の図面");
+        assert_eq!(scale(Aabb::EMPTY), 1.0, "空の図面");
         for (width, height) in [(0.0, 0.0), (0.000_001, 0.0), (f64::MAX, f64::MAX)] {
             assert_eq!(scale_of(width, height), 1.0, "{width} × {height}");
         }
