@@ -36,6 +36,25 @@ fn write_dxf(path: &Path, kinds: usize) {
     std::fs::write(path, text).expect("書ける");
 }
 
+/// 線種・線の太さのある線と、凍結したレイヤの図形と、`texts` 個の文字がある DXF。
+fn write_dxf_with_looks(path: &Path, texts: usize) {
+    let layer =
+        |name, frozen, weight| format!("0\nLAYER\n2\n{name}\n70\n{frozen}\n62\n7\n370\n{weight}\n");
+    let line = |layer: &str, y: usize, looks: &str| {
+        format!("0\nLINE\n8\n{layer}\n{looks}10\n0\n20\n{y}\n11\n90\n21\n{y}\n")
+    };
+    let section = |name, body: &str| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n");
+    let layers = layer("壁", 0, 50) + &layer("家具", 1, 35);
+    let mut shapes = "0\nTEXT\n8\n0\n1\n台所\n".repeat(texts);
+    for n in 0..12 {
+        let weight = if n < 7 { "370\n100\n" } else { "" };
+        shapes += &line("壁", n * 5, &format!("6\nDASHED\n{weight}"));
+    }
+    shapes += &line("家具", 70, "").repeat(30);
+    let text = section("TABLES", &layers) + &section("ENTITIES", &shapes) + "0\nEOF\n";
+    std::fs::write(path, text).expect("書ける");
+}
+
 fn ctrl(h: &mut Harness<'_, CadApp>, key: egui::Key, shift: bool) {
     let modifiers = egui::Modifiers {
         shift,
@@ -97,6 +116,25 @@ fn ui_snapshot_overwrite_dxf() {
     h.set_size(egui::vec2(640.0, 480.0));
     h.run_steps(STEPS);
     shot(&mut h, "overwrite_dxf_changed_too_small");
+}
+
+/// 線種・線の太さだけが消える DXF と、文字も消える DXF を、開いたとき・保存するとき。幅 800 px でも。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_overwrite_dxf_looks() {
+    let dir = TempDir::new("overwrite_looks_shot");
+    let path = dir.join("1階平面図.dxf");
+    for (name, texts) in [("looks", 0), ("both", 5)] {
+        write_dxf_with_looks(&path, texts);
+        let mut h = harness();
+        open(&mut h, &path);
+        shot(&mut h, &format!("overwrite_dxf_{name}_opened"));
+        ctrl(&mut h, egui::Key::S, false);
+        shot(&mut h, &format!("overwrite_dxf_{name}"));
+        h.set_size(egui::vec2(800.0, 600.0));
+        h.run_steps(STEPS);
+        shot(&mut h, &format!("overwrite_dxf_{name}_800"));
+    }
 }
 
 /// 消えるものの無い DXF を開いたとき・別の所で変わったとき・拡張子を足した名前がもうあったとき。

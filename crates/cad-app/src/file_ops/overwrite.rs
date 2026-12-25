@@ -16,7 +16,7 @@ use crate::probe;
 pub enum Overwrite {
     /// 図面の元のファイルにだけあるもの。
     Source {
-        /// 開いたときに読み込まなかったもの。
+        /// 元のファイルにあって、開いたときから図面に無いもの。
         missing: Missing,
         /// 開いた・保存した後に、別の所で変わっていれば、いまの更新時刻。
         changed: Option<String>,
@@ -79,12 +79,13 @@ impl Overwrite {
                 ]);
             }
             Self::Source { missing, changed } => {
-                window.title = if *missing == Missing::Unknown {
-                    "DXF に上書きすると、消えるものがあるかもしれません".to_owned()
-                } else {
-                    "このまま DXF に上書きすると、消えるものがあります".to_owned()
+                let title = match missing {
+                    Missing::Unknown => "DXF に上書きすると、消えるものがあるかもしれません",
+                    Missing::Looks(_) => "このまま DXF に上書きすると、見た目の一部が消えます",
+                    _ => "このまま DXF に上書きすると、消えるものがあります",
                 };
-                window.lines.push(missing.to_string());
+                title.clone_into(&mut window.title);
+                window.lines.extend(missing.describe("消えるもの"));
                 let changed = changed.as_deref().map(time);
                 window.lines.extend(
                     changed.map(|time| format!("別の所で変わった内容（変わった時刻: {time}）")),
@@ -145,7 +146,7 @@ mod tests {
     #[test]
     fn it_only_asks_when_something_would_be_lost() {
         let dir = TempDir::new("overwrite");
-        let texts = || Missing::Listed("文字 5".to_owned());
+        let texts = || Missing::Unread("文字 5".to_owned());
         for name in ["a.ymc", "a.dxf"] {
             let path = dir.join(name);
             let source = Some(path.as_path());
@@ -163,7 +164,7 @@ mod tests {
             let before = baseline(Some("1.0".to_owned()), Missing::Nothing);
             assert_eq!(of(&before), Some(changed));
 
-            // 読み込まなかったものは、DXF に書き戻すときだけ。
+            // 図面に無いものがあって聞くのは、DXF に書き戻すときだけ。
             for missing in [texts(), Missing::Unknown] {
                 let lost = Overwrite::Source {
                     missing: missing.clone(),

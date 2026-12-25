@@ -1711,11 +1711,11 @@ mod tests {
         assert!(!ring_touches(outside, 40.0, rect)); // 範囲を囲む
     }
 
-    /// 白い背景で黒に寄せるのは白（ACI 7）だけにしてある。ほかの ACI に「白に近い色」が無いことを固定する
-    /// （`AciColor::rgb` の対応表が広がって白に近い色が増えたら、ここが落ちて見直しを促す。
-    /// Issue #90 の 5: ACI 255 は今の対応表では灰 160 で、白ではない）。
+    /// 白い背景で黒に寄せるのは 7 番（背景に合わせて黒くも白くもなる色）だけ。白に近い色がほかに
+    /// どれだけあるかを固定する。51 番（薄い黄）と 255 番（白）は、白い背景ではほとんど見えない。
+    /// 沈む色をまとめて読める明るさにするとき（Issue #147）に、ここも変わる。
     #[test]
-    fn only_aci_7_is_near_white_in_the_palette() {
+    fn few_colors_are_near_white_in_the_palette() {
         let luma = |c: AciColor| {
             let (r, g, b) = c.rgb();
             0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
@@ -1724,8 +1724,9 @@ mod tests {
         let near_white: Vec<u8> = (0..=255_u8)
             .filter(|n| luma(AciColor(*n)) > 240.0)
             .collect();
-        assert_eq!(near_white, [7]);
-        assert_eq!(Background::Light.stroke(AciColor(255)), "#a0a0a0");
+        assert_eq!(near_white, [7, 51, 255]);
+        assert_eq!(Background::Light.stroke(AciColor(7)), "#000000");
+        assert_eq!(Background::Light.stroke(AciColor(255)), "#ffffff");
     }
 
     #[test]
