@@ -124,7 +124,8 @@ fn is_simple(p: &Polyline) -> bool {
                     b.dist_to(a.b),
                 ]
                 .iter()
-                .all(|d| *d > 0.01)
+                // 割った弧は、元の弧から最大で 0.1 ほど内側に寄っている（これより近い組は見分けられない）。
+                .all(|d| *d > 0.2)
         })
     })
 }
@@ -341,16 +342,16 @@ fn run_random(seed: u32, count: u32) {
         } else {
             random_walk(&mut rng)
         };
-        if !is_simple(&p) {
-            continue;
-        }
-        done += 1;
         // 曲線を細かい折れ線にした形（浅い角がたくさん続く）も混ぜる。
         let p = if pick(&mut rng, 6) == 0 {
             folded(&p, 4)
         } else {
             p
         };
+        if !is_simple(&p) {
+            continue;
+        }
+        done += 1;
         let d = rng.next_f64(0.3, 6.0).powi(2);
         for side in [Side::Left, Side::Right] {
             check(&p, d, side, &format!("種 {seed} の {done} 個目"));
