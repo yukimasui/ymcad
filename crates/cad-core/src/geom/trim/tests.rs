@@ -287,6 +287,79 @@ fn an_edge_through_a_vertex_cuts_once() {
     assert_eq!(r.kept, [Geometry::Polyline(left)]);
 }
 
+/// 6 桁に丸めた線が矩形の角をかすめても、頂点の無いポリラインを作らない。角は何番目の頂点でも同じ。
+#[test]
+fn a_line_grazing_a_corner_never_leaves_an_empty_polyline() {
+    let mut rng = Lcg::new(4);
+    let round = |v: f64| (v * 1.0e6).round() / 1.0e6;
+    let mut refused = 0;
+    for n in 0..4000 {
+        let far = [100.0, 1.0e6, 3.0e6][n % 3];
+        let mut at = |lo: f64, hi: f64| rng.next_f64(lo, hi);
+        let (x, y) = (round(far + at(0.0, 50.0)), round(far + at(0.0, 50.0)));
+        let (l, m) = (at(5.0, 50.0), at(5.0, 50.0));
+        let graze = line(round(x - l), round(y + l), round(x + m), round(y - m));
+        let mut corners = vec![
+            p(x, y),
+            p(x + 60.0, y),
+            p(x + 60.0, y + 60.0),
+            p(x, y + 60.0),
+        ];
+        corners.rotate_left(n % 4);
+        let room = Geometry::Polyline(Polyline::new(corners, true));
+        // かすめる線だけ。角で 1 回しか切れないなら断り、2 回切れるなら（極小でも）線が残る。
+        let alone = match cut(&room, std::slice::from_ref(&graze), p(x + 30.0, y)) {
+            Err(e) => {
+                assert!(matches!(e, NO_CROSSING | ONE_CROSSING), "{n}: {e}");
+                refused += usize::from(e == ONE_CROSSING);
+                None
+            }
+            Ok(r) => Some(r),
+        };
+        // 反対の角の近くをもう 1 本が横切れば、必ず 2 つに分かれる。
+        let other = line(x + 30.0, y + 70.0, x + 70.0, y + 30.0);
+        let both = cut(&room, &[graze, other], p(x + 30.0, y)).unwrap();
+        for r in [Some(both), alone].into_iter().flatten() {
+            assert!(!r.kept.is_empty(), "{n}");
+            let all = || r.kept.iter().chain(&r.removed);
+            for part in all() {
+                let ok = part.validate();
+                ok.unwrap_or_else(|e| panic!("{n}: {e} {part:?}"));
+            }
+            let total: f64 = all().map(length).sum();
+            assert!((total - 240.0).abs() < 0.0001, "{n}: {total}");
+        }
+    }
+    assert!(refused > 300, "角で 1 回だけ切れた回数: {refused}");
+}
+
+/// 始点と終点が重なった「開いた」ポリラインは、閉じた形と同じに切れる。1 回のクリックで全部は消えない。
+#[test]
+fn an_open_polyline_that_returns_to_its_start_is_a_ring() {
+    let corners = [
+        (0.0, 0.0, 0.0),
+        (10.0, 0.0, 1.0),
+        (10.0, 10.0, 0.0),
+        (0.0, 10.0, 0.0),
+        (0.0, 0.0, 0.0),
+    ];
+    let vertices = corners.map(|(x, y, b)| PolyVertex::new(p(x, y), b));
+    let room = Geometry::Polyline(Polyline::with_bulges(vertices.into(), false));
+    assert_eq!(cut(&room, &[], p(5.0, 0.0)), Err(NO_CROSSING));
+    // 始点の角で触れる壁が 1 本あるだけでも、消えない。
+    let wall = line(-5.0, 0.0, 0.0, 0.0);
+    assert_eq!(
+        cut(&room, std::slice::from_ref(&wall), p(5.0, 0.0)),
+        Err(ONE_CROSSING)
+    );
+    assert_eq!(grow(&room, &[wall], p(5.0, 0.0)), Err(NO_END));
+
+    let others = [line(3.0, -1.0, 3.0, 1.0), line(7.0, -1.0, 7.0, 1.0)];
+    let r = cut(&room, &others, p(5.0, 0.0)).unwrap();
+    assert_eq!(r.kept.len(), 1, "継ぎ目で 2 つに分かれない: {r:?}");
+    assert_eq!(ends(&r.kept[0]), (p(7.0, 0.0), p(3.0, 0.0)));
+}
+
 #[test]
 fn other_kinds_say_why_they_cannot_be_cut() {
     let endless = Geometry::Xline(Xline::horizontal(p(0.0, 0.0)));

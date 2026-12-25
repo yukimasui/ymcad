@@ -168,7 +168,7 @@ fn shift_turns_trim_into_extend_while_held() {
     assert!(h.state().session.prompt().starts_with("切り取る"));
     assert_eq!(
         h.state().hover.refusal(),
-        Some("切断する交点が見つかりません")
+        Some("交わる図形がありません（丸ごと消すなら E）")
     );
 
     let hold = egui::Event::ModifiersChanged;

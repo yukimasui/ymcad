@@ -48,10 +48,10 @@ pub struct Extended {
     pub added: Vec<Geometry>,
 }
 
-const NO_CROSSING: CadError = CadError::NotEditable("切断する交点が見つかりません");
+const NO_CROSSING: CadError = CadError::NotEditable("交わる図形がありません（丸ごと消すなら E）");
 const ONE_CROSSING: CadError =
     CadError::NotEditable("円や閉じた図形は、交わる所が 2 つ以上ないと切れません");
-const NOTHING_AHEAD: CadError = CadError::NotEditable("伸ばす先の交点が見つかりません");
+const NOTHING_AHEAD: CadError = CadError::NotEditable("この向きに、伸ばす先の図形がありません");
 const NO_END: CadError = CadError::NotEditable("円や閉じた図形には、伸ばす端がありません");
 
 /// `target` を、`edges` と交わる所（自分と交わる所も含む）で区切り、`at` のそれぞれにいちばん近い部分を取り除く。
@@ -136,6 +136,8 @@ pub fn trim<'a>(
             }
         };
         let section = path.section(place(from), place(i));
+        // 許容誤差の見落としがあっても、壊れた形を渡さない（図面を変える前に断る）。
+        section.validate()?;
         if removed {
             result.removed.push(section);
         } else {
@@ -180,6 +182,7 @@ pub fn extend<'a>(
     if result.added.is_empty() {
         return Err(NOTHING_AHEAD);
     }
+    result.geom.validate()?;
     Ok(result)
 }
 
