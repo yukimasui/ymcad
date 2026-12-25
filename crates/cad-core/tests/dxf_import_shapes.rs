@@ -222,7 +222,7 @@ fn dimensions_and_tables_are_groups_of_lines() {
     };
     assert_eq!(looks(&report), names.map(own), "レイヤと色は、寸法のもの");
     assert!(report.document.definitions().is_empty());
-    let expected = "寸法 3 件、表 1 件は、線だけを表示しています（文字はまだ出ません）";
+    let expected = "寸法 3 件、表 1 件は、線だけを読み込みました（文字はまだ出ません）";
     assert_eq!(report.warnings, [expected]);
     assert_eq!(lost(&report), [("寸法", 3), ("表", 1)]);
 }
@@ -441,7 +441,7 @@ fn leaders_are_a_line_and_an_arrow() {
         };
         let look = ("0".to_owned(), color, Some("引き出し線1".to_owned()));
         assert_eq!(looks(&report), [look.clone(), look]);
-        let expected = "引き出し線 1 件は、線だけを表示しています（文字はまだ出ません）";
+        let expected = "引き出し線 1 件は、線だけを読み込みました（文字はまだ出ません）";
         assert_eq!(report.warnings[0], expected);
         assert_eq!(lost(&report), [("引き出し線", 1)]);
     }
@@ -580,7 +580,7 @@ fn filled_shapes_are_drawn_as_outlines() {
         (vec![a, b], false),
     ];
     assert_eq!(outlines(&report), expected);
-    let expected = "塗りつぶし 5 件は、輪郭だけを表示しています";
+    let expected = "塗りつぶし 5 件は、輪郭だけを読み込みました";
     assert_eq!(report.warnings, [expected]);
     assert_eq!(lost(&report), [("塗りつぶし", 5)]);
 
@@ -621,7 +621,7 @@ fn faces_are_drawn_as_their_visible_edges() {
         "立体や面 4 件は、上から見た辺の線にしました",
     ];
     assert_eq!(report.warnings, expected);
-    assert_eq!(lost(&report), [("立体や面", 5)]);
+    assert_eq!(lost(&report), [("立体や面", 4), ("立体や面", 1)]);
 }
 
 /// 作図線は、作図線のまま読む。片側だけのもの（RAY）は、今ある図形で表せない。
@@ -713,7 +713,7 @@ fn clipped_references_are_said_to_be_shown_whole() {
     assert_eq!(lost(&report), [("ブロック参照の切り抜き", 1)]);
 }
 
-/// 線にして読んだものは、上書きしても線が残る。同じ種類に、読めなかったものが混ざっていれば、そうは言わない。
+/// 線にして読んだものは、上書きしても線が残る。同じ種類の、読めなかったものとは分けて数える。
 #[test]
 fn lost_shapes_say_whether_their_lines_are_in_the_drawing() {
     let blocks = block("*D1", &line("0", 0, 1.0));
@@ -729,7 +729,8 @@ fn lost_shapes_say_whether_their_lines_are_in_the_drawing() {
     let dimension = |count, is_drawn| ("寸法".to_owned(), count, is_drawn);
     let fill = ("塗りつぶし".to_owned(), 1, true);
     assert_eq!(of(&(read.repeat(2) + &solid)), [dimension(2, true), fill]);
-    assert_eq!(of(&(read + &missing)), [dimension(2, false)]);
+    let apart = [dimension(1, false), dimension(1, true)];
+    assert_eq!(of(&(read + &missing)), apart);
 }
 
 /// 引き出し線の色は、スタイルに色が書いていなければ、引き出し線のもの。ヘッダの色（これから描く寸法の色）では

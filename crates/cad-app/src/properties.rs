@@ -15,6 +15,8 @@
 //! 全選択（Ctrl+A）で 1 万図形を選んでも、フレームごとに 1 万個を数え直さない。
 //! 要約は図面の版番号と選択の版番号（[`Selection::revision`]）をキーに作り直す。
 
+use std::collections::BTreeSet;
+
 use cad_core::component::DefinitionTable;
 use cad_core::geom::Segment;
 use cad_core::layer::Layer;
@@ -323,6 +325,8 @@ pub struct Summary {
     pub kinds: Vec<(Kind, usize)>,
     /// 共通のレイヤ。何も選んでいなければ `None`。
     pub layer: Option<CommonLayer>,
+    /// 2 個以上が、どれも同じグループの一員なら、その名前。
+    pub group: Option<String>,
 }
 
 impl Summary {
@@ -343,11 +347,13 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
     let mut counts = [0usize; 6];
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
+    let mut groups = BTreeSet::new();
     for id in selection.iter() {
         let Some(e) = doc.entities().get(id) else {
             continue;
         };
         total += 1;
+        groups.insert(e.group);
         counts[kind_of(&e.geom) as usize] += 1;
         layer = Some(match layer {
             None => CommonLayer::One(e.layer),
@@ -367,10 +373,15 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
     .zip(counts)
     .filter(|(_, n)| *n > 0)
     .collect();
+    let group = match groups.first() {
+        Some(Some(id)) if groups.len() == 1 && total > 1 => doc.groups().get(*id),
+        _ => None,
+    };
     Summary {
         total,
         kinds,
         layer,
+        group: group.map(|g| g.name.clone()),
     }
 }
 

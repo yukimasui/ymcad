@@ -276,7 +276,10 @@ impl PropertiesPanel {
     }
 }
 
-/// 見出し。1 つなら種類、複数なら個数と種類ごとの件数。
+/// グループを選んでいるときの、中の図形の直し方。
+const HOW_TO_EDIT_MEMBERS: &str = "1 本ずつ直すには UNGROUP";
+
+/// 見出し。1 つなら種類、複数なら個数と種類ごとの件数。1 つのグループなら、その名前も。
 fn show_header(ui: &mut egui::Ui, summary: &Summary) {
     if let [(kind, _)] = summary.kinds.as_slice() {
         if summary.total == 1 {
@@ -284,8 +287,15 @@ fn show_header(ui: &mut egui::Ui, summary: &Summary) {
             return;
         }
     }
-    ui.strong(format!("{} 個を選択", summary.total));
+    let total = summary.total;
+    ui.strong(match &summary.group {
+        Some(name) => format!("{name}（グループ・{total} 個）"),
+        None => format!("{total} 個を選択"),
+    });
     ui.weak(summary.kinds_text());
+    if summary.group.is_some() {
+        ui.weak(HOW_TO_EDIT_MEMBERS);
+    }
 }
 
 /// 部品を選んでいるときの、レイヤの案内。レイヤを変えても色が変わらない中身がある（ADR-0077）。

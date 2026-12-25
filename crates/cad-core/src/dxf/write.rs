@@ -379,7 +379,7 @@ fn losses(doc: &Document) -> Vec<String> {
     let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {
         warnings.push(format!(
-            "グループ {} 個は DXF R12 に無いため失われます（図形は残ります）",
+            "まとまり（グループ）{} 個は、DXF に保存できません。次に開くと 1 つずつの図形になります",
             groups.len()
         ));
     }

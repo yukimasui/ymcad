@@ -1022,7 +1022,14 @@ impl Session {
                 self.tool = Some(tool);
             }
             StepOutcome::Apply(cmd) => {
+                let note = tool.note_for_groups();
+                let groups = note.map(|_| selection::groups_of(doc, &self.selection));
                 self.apply_and_tell(cmd, name, None, doc);
+                if let (Some(note), Some(groups)) = (note, groups.filter(|g| !g.is_empty())) {
+                    let members = selection::members_of(doc, &groups);
+                    members.into_iter().for_each(|id| self.selection.insert(id));
+                    self.cmdline.info(note);
+                }
             }
             StepOutcome::ApplyAndTell(cmd, note) => {
                 self.apply_and_tell(cmd, name, Some(note), doc);

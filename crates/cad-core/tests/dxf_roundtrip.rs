@@ -925,7 +925,7 @@ fn groups_are_lost_with_a_warning() {
     let report = write::write_to_string(&doc);
     assert_eq!(
         report.warnings,
-        ["グループ 2 個は DXF R12 に無いため失われます（図形は残ります）"]
+        ["まとまり（グループ）2 個は、DXF に保存できません。次に開くと 1 つずつの図形になります"]
     );
     let loaded = read::read_from_str(&report.text).unwrap().document;
     assert_eq!(loaded.entities().len(), doc.entities().len());

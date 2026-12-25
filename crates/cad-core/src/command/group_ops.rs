@@ -205,7 +205,14 @@ impl ExplodeEntities {
             //
             // **中身が持っていたレイヤ・色に戻る**（AutoCAD と同じ）。
             // インスタンス側の属性を被せると、分解しただけで図面の色分けが崩れる。
-            Geometry::Instance(i) => component::resolve_entities(i, defs),
+            // グループだけは引き継ぐ。寸法の矢印だけが、分解でまとまりから外れないように。
+            Geometry::Instance(i) => {
+                let mut contents = component::resolve_entities(i, defs);
+                for piece in &mut contents {
+                    piece.group = entity.group;
+                }
+                contents
+            }
             _ => Vec::new(),
         }
     }
@@ -712,6 +719,36 @@ mod tests {
             piece.layer, inner_layer,
             "中身のレイヤに戻る（配置先のレイヤにならない）"
         );
+    }
+
+    /// 中身は、インスタンスと同じグループに入る。グループに入っていなければ、どこにも入らない。
+    #[test]
+    fn explode_keeps_the_contents_in_the_group() {
+        use crate::command::{DefineComponent, InsertInstance};
+        use crate::component::Placement;
+
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let contents = vec![line_entity(0.0), line_entity(1.0)];
+        let mut def = DefineComponent::new("COMPONENT", "矢印", Point2::ORIGIN, contents);
+        def.execute(&mut ctx).unwrap();
+        let mut place = || {
+            let at = Placement::at(Point2::ORIGIN);
+            let mut ins = InsertInstance::new("INSERT", def.created().unwrap(), at, LayerId::ZERO);
+            ins.execute(&mut ctx).unwrap();
+            ins.created().unwrap()
+        };
+        let (grouped, alone) = (place(), place());
+        let mut group = CreateGroup::new("GROUP", "寸法1", vec![grouped]);
+        group.execute(&mut ctx).unwrap();
+
+        for (target, expected) in [(grouped, group.created()), (alone, None)] {
+            let mut cmd = ExplodeEntities::new("EXPLODE", vec![target]);
+            cmd.execute(&mut ctx).unwrap();
+            let of = |id: &EntityId| ctx.entities().get(*id).unwrap().group;
+            let groups: Vec<_> = cmd.created().iter().map(of).collect();
+            assert_eq!(groups, [expected; 2]);
+        }
     }
 
     /// 分解の Undo でインスタンスが同じ ID で戻ること。

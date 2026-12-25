@@ -1,7 +1,20 @@
 //! DXF の寸法・表・引き出し線・曲線・塗りを、今ある図形の線で出した見た目（ADR-0078）。
 
-use super::{click, harness, shot, STEPS};
+use egui_kittest::Harness;
+
+use super::{click, harness, shot, CadApp, STEPS};
 use crate::test_util::{write_dxf_with_shapes, TempDir};
+
+fn ctrl(h: &mut Harness<'_, CadApp>, key: egui::Key) {
+    h.event(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL,
+    });
+    h.run_steps(STEPS);
+}
 
 /// 開いたとき（近似・簡略化の案内も）・寸法線をクリックしたとき・上書きの前に聞かれたとき。
 #[test]
@@ -19,6 +32,9 @@ fn ui_snapshot_dxf_shapes() {
     let pos = h.state().viewport().model_to_screen(on_dimension);
     click(&mut h, pos);
     shot(&mut h, "dxf_shapes_dimension_selected");
+    ctrl(&mut h, egui::Key::Num1);
+    shot(&mut h, "dxf_shapes_dimension_properties");
+    ctrl(&mut h, egui::Key::Num1);
 
     // 寸法は外して、楕円と自由曲線を選ぶ（混み合ったグリップの間引き）。
     super::press(&mut h, egui::Key::Escape);
@@ -30,14 +46,9 @@ fn ui_snapshot_dxf_shapes() {
     shot(&mut h, "dxf_shapes_curves_selected");
 
     super::press(&mut h, egui::Key::Delete);
-    let save = egui::Event::Key {
-        key: egui::Key::S,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::CTRL,
-    };
-    h.event(save);
-    h.run_steps(STEPS);
+    ctrl(&mut h, egui::Key::S);
     shot(&mut h, "dxf_shapes_overwrite");
+    h.set_size(egui::vec2(800.0, 600.0));
+    h.run_steps(STEPS);
+    shot(&mut h, "dxf_shapes_overwrite_800");
 }

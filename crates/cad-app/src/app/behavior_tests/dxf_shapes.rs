@@ -104,6 +104,47 @@ fn a_dimension_moves_whole_by_its_grip() {
     assert_eq!(shapes(&h), before);
 }
 
+/// プロパティは、寸法を 1 つのまとまりとして見せる。ほかの図形も選んだら、ふつうの複数選択。
+#[test]
+fn the_properties_name_the_dimension() {
+    let dir = TempDir::new("dxf_shapes_properties");
+    let mut h = opened(&dir);
+    run(&mut h, "PROPERTIES");
+    h.run_steps(4);
+    click_model(&mut h, ON_DIMENSION);
+    h.run_steps(2);
+    assert!(shows(&h, "寸法1（グループ・5 個）"));
+    assert!(shows(&h, "1 本ずつ直すには UNGROUP"));
+    click_model(&mut h, ON_ELLIPSE);
+    h.run_steps(2);
+    assert!(shows(&h, "6 個を選択"));
+    assert!(!shows(&h, "1 本ずつ直すには UNGROUP"));
+}
+
+/// 寸法を分解しても、矢印の中身はまとまりに残る。ばらし方は案内する。
+#[test]
+fn an_exploded_dimension_stays_together() {
+    let dir = TempDir::new("dxf_shapes_explode");
+    let mut h = opened(&dir);
+    click_model(&mut h, ON_DIMENSION);
+    let before = h.state().doc.entities().len();
+    run(&mut h, "X");
+    let after = h.state().doc.entities().len();
+    assert!(after > before, "前提: 矢印が分かれた");
+    let whole = selected(&h);
+    assert_eq!(whole.len(), PARTS + after - before, "全部を選んだまま");
+    let said = "グループはまとまったままです。まとまりを解くには UNGROUP";
+    assert_eq!(lines_of(&h, LineKind::Info).last().unwrap(), said);
+
+    press(&mut h, egui::Key::Escape);
+    click_model(&mut h, ON_DIMENSION);
+    assert_eq!(selected(&h), whole, "選び直しても全部");
+    run(&mut h, "UNGROUP");
+    press(&mut h, egui::Key::Escape);
+    click_model(&mut h, ON_DIMENSION);
+    assert_eq!(selected(&h).len(), 1);
+}
+
 /// 選んだ楕円には、線の上をもう一度クリックできるすき間がある。寄ると、間引いた所も掴める。
 #[test]
 fn a_selected_curve_can_still_be_clicked() {
@@ -172,8 +213,8 @@ fn simplified_shapes_are_told_when_opening_and_overwriting() {
     for said in [
         "読み込めない種類の図形は飛ばしました: 文字 1 件",
         "楕円 1 件、自由曲線 1 件は、円弧をつないだポリラインで近似しました",
-        "寸法 1 件、引き出し線 1 件、表 1 件は、線だけを表示しています（文字はまだ出ません）",
-        "塗りつぶし 1 件は、輪郭だけを表示しています",
+        "寸法 1 件、引き出し線 1 件、表 1 件は、線だけを読み込みました（文字はまだ出ません）",
+        "塗りつぶし 1 件は、輪郭だけを読み込みました",
     ] {
         assert!(warnings.contains(said), "{said}\n{warnings}");
     }
@@ -184,5 +225,10 @@ fn simplified_shapes_are_told_when_opening_and_overwriting() {
         &h,
         "このまま DXF に上書きすると、消えるものがあります"
     ));
-    assert!(shows(&h, "（画面に出ている線は残ります）"));
+    assert!(shows(&h, "消えるもの: 文字 1"));
+    assert!(shows(
+        &h,
+        "ただの線になるもの: 塗りつぶし 1・寸法 1・引き出し線 1・楕円 1・自由曲線 1・ほか 1 種類\
+         （形は残りますが、塗りつぶしや寸法としては直せなくなります）"
+    ));
 }

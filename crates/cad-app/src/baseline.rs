@@ -22,10 +22,17 @@ pub struct Baseline {
 }
 
 /// 元のファイルにあって、図面に無いもの。上書きすると、どこにも残らない。
-///
-/// 文字列は、人に見せる並び（`文字 5・寸法 3`）。線にして読んだものは、線が残ることも添える。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Missing {
+pub struct Missing {
+    /// 図面に何も残っていないもの。
+    pub gone: Gone,
+    /// ただの線にして読んだもの（`寸法 25・楕円 1`）。形は図面にあるが、寸法や曲線としては直せない。
+    pub drawn: Option<String>,
+}
+
+/// 図面に何も残っていないもの。文字列は、人に見せる並び（`文字 5・寸法 3`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Gone {
     /// 無い。または、消えてよいと利用者が決めた。
     #[default]
     Nothing,
@@ -39,42 +46,77 @@ pub enum Missing {
     Unknown,
 }
 
+impl From<Gone> for Missing {
+    fn from(gone: Gone) -> Self {
+        Self { gone, drawn: None }
+    }
+}
+
 impl Missing {
     /// DXF を読んで、図面に無いもの。
     #[must_use]
     pub fn of(lost: &[Lost]) -> Self {
-        let shown = lost.iter().take(MAX_LISTED);
-        let mut list: Vec<String> = shown.map(|l| format!("{} {}", l.name, l.count)).collect();
-        if let Some(rest @ 1..) = lost.len().checked_sub(MAX_LISTED) {
-            list.push(format!("ほか {rest} 種類"));
-        }
-        let mut list = list.join("・");
-        // 名前と数だけだと、画面に見えている線まで消えるように読める。
-        if lost.iter().any(|l| l.is_drawn) {
-            list += "（画面に出ている線は残ります）";
-        }
-        let has = |is_look| lost.iter().any(|l| l.is_look == is_look);
-        match (has(false), has(true)) {
-            (false, false) => Self::Nothing,
-            (true, false) => Self::Unread(list),
-            (false, true) => Self::Looks(list),
-            (true, true) => Self::Both(list),
+        let (drawn, gone): (Vec<&Lost>, Vec<&Lost>) = lost.iter().partition(|l| l.is_drawn);
+        let has = |is_look| gone.iter().any(|l| l.is_look == is_look);
+        let list = listed(&gone);
+        Self {
+            gone: match (has(false), has(true)) {
+                (false, false) => Gone::Nothing,
+                (true, false) => Gone::Unread(list),
+                (false, true) => Gone::Looks(list),
+                (true, true) => Gone::Both(list),
+            },
+            drawn: (!drawn.is_empty()).then(|| listed(&drawn)),
         }
     }
 
-    /// 何がいくつ無いかの 1 行。`heading` は、並びの前に置く見出し。無いものが無ければ `None`。
+    /// 無いものが 1 つも無いか。
+    #[must_use]
+    pub fn is_nothing(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// 図面に何も残っていないものが、何がいくつあるかの 1 行。`heading` は、並びの前に置く見出し。
+    /// 無ければ `None`。
     #[must_use]
     pub fn describe(&self, heading: &str) -> Option<String> {
-        match self {
-            Self::Nothing => None,
-            Self::Unread(list) | Self::Looks(list) | Self::Both(list) => {
+        match &self.gone {
+            Gone::Nothing => None,
+            Gone::Unread(list) | Gone::Looks(list) | Gone::Both(list) => {
                 Some(format!("{heading}: {list}"))
             }
-            Self::Unknown => {
+            Gone::Unknown => {
                 Some("この DXF には、読めなかったものがあったかもしれません".to_owned())
             }
         }
     }
+
+    /// ただの線にして読んだものを、多いほうから 2 種類まで（`寸法や曲線`）。
+    #[must_use]
+    pub fn drawn_kinds(&self) -> Option<String> {
+        let mut kinds: Vec<&str> = Vec::new();
+        for item in self.drawn.as_deref()?.split('・') {
+            let kind = match item.split_once(' ').map_or(item, |(name, _)| name) {
+                "楕円" | "自由曲線" => "曲線",
+                kind => kind,
+            };
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds.truncate(2);
+        Some(kinds.join("や"))
+    }
+}
+
+/// 名前と数の並び。多すぎる種類は「ほか N 種類」にする。
+fn listed(lost: &[&Lost]) -> String {
+    let shown = lost.iter().take(MAX_LISTED);
+    let mut list: Vec<String> = shown.map(|l| format!("{} {}", l.name, l.count)).collect();
+    if let Some(rest @ 1..) = lost.len().checked_sub(MAX_LISTED) {
+        list.push(format!("ほか {rest} 種類"));
+    }
+    list.join("・")
 }
 
 /// ファイルの更新時刻。同じかどうかだけを比べる。ファイルが無い・調べられないなら `None`。
@@ -111,37 +153,51 @@ mod tests {
 
     #[test]
     fn long_lists_are_cut_with_the_number_of_the_rest() {
-        assert_eq!(missing(0, 0), Missing::Nothing);
+        assert!(missing(0, 0).is_nothing());
         assert_eq!(
             missing(2, 0),
-            Missing::Unread("種類0 10・種類1 9".to_owned())
+            Gone::Unread("種類0 10・種類1 9".to_owned()).into()
         );
         let five = "種類0 10・種類1 9・種類2 8・種類3 7・種類4 6";
-        assert_eq!(missing(5, 0), Missing::Unread(five.to_owned()));
+        assert_eq!(missing(5, 0), Gone::Unread(five.to_owned()).into());
         let eight = format!("{five}・ほか 3 種類");
-        assert_eq!(missing(8, 0), Missing::Unread(eight.clone()));
+        assert_eq!(missing(8, 0), Gone::Unread(eight.clone()).into());
         // 並べきれないものも、読み込まなかったものか、見た目だけかは見分ける。
-        assert_eq!(missing(6, 2), Missing::Both(eight));
-        assert_eq!(missing(0, 1), Missing::Looks("種類0 10".to_owned()));
+        assert_eq!(missing(6, 2), Gone::Both(eight).into());
+        assert_eq!(missing(0, 1), Gone::Looks("種類0 10".to_owned()).into());
     }
 
-    /// 線にして読んだものがあれば、見えている線まで消えるようには読ませない。
+    /// 線にして読んだものは、消えるものとは分ける。見えている線まで消えるように読めるため。
     #[test]
-    fn the_list_says_that_the_lines_on_screen_stay() {
-        let list = |is_drawn| {
-            let kinds = [("文字", false), ("寸法", is_drawn)];
-            let kinds = kinds.map(|(name, is_drawn)| Lost {
-                name: name.to_owned(),
+    fn what_is_drawn_as_lines_is_listed_apart() {
+        let list = |kinds: &[(&str, bool)]| {
+            let kinds = kinds.iter().map(|(name, is_drawn)| Lost {
+                name: (*name).to_owned(),
                 count: 2,
                 is_look: false,
-                is_drawn,
+                is_drawn: *is_drawn,
             });
-            Missing::of(&kinds)
+            Missing::of(&kinds.collect::<Vec<_>>())
         };
-        let unread = |list: &str| Missing::Unread(list.to_owned());
-        assert_eq!(list(false), unread("文字 2・寸法 2"));
-        let said = "文字 2・寸法 2（画面に出ている線は残ります）";
-        assert_eq!(list(true), unread(said));
+        let both = list(&[("文字", false), ("寸法", true), ("寸法", false)]);
+        assert_eq!(both.gone, Gone::Unread("文字 2・寸法 2".to_owned()));
+        assert_eq!(both.drawn.as_deref(), Some("寸法 2"));
+
+        let only = list(&[("楕円", true)]);
+        assert_eq!(only.gone, Gone::Nothing);
+        assert!(!only.is_nothing());
+        for (kinds, said) in [
+            (&["楕円"][..], "曲線"),
+            (&["寸法", "楕円", "自由曲線"], "寸法や曲線"),
+            (
+                &["自由曲線", "楕円", "塗りつぶし", "表"],
+                "曲線や塗りつぶし",
+            ),
+        ] {
+            let kinds: Vec<_> = kinds.iter().map(|k| (*k, true)).collect();
+            assert_eq!(list(&kinds).drawn_kinds().as_deref(), Some(said));
+        }
+        assert_eq!(list(&[("文字", false)]).drawn_kinds(), None);
     }
 
     #[test]

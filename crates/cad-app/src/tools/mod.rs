@@ -294,6 +294,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 選んだグループを残したまま、一員を別の図形に置き換えるツールなら、その案内。既定は `None`。
+    ///
+    /// `Session` は適用の後に、増えた一員も選んでから案内する。残った一員だけが選ばれたままだと、
+    /// 続けて動かしたときにグループが崩れる（ADR-0078）。
+    fn note_for_groups(&self) -> Option<&'static str> {
+        None
+    }
+
     /// グリップ編集（Issue #30、ADR-0045）のツールなら自身。既定は `None`。
     ///
     /// `Session` はこれで、グリップ編集だけの扱い（取り消しても選択を残す・空の Enter と `U` で

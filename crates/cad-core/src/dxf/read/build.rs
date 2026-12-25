@@ -260,13 +260,8 @@ impl Log {
             drawn.push(Lost::drawn("メッシュ", self.tally.meshes));
         }
         let mut lost = self.tally.unread.by_name();
-        for l in drawn {
-            // 絵のある寸法と無い寸法が混ざっているときは、線が残るとは言わない。
-            match lost.iter_mut().find(|other| other.name == l.name) {
-                Some(other) => other.count += l.count,
-                None => lost.push(l),
-            }
-        }
+        // 絵のある寸法と無い寸法が混ざっていれば、同じ名前が 2 つ並ぶ。
+        lost.extend(drawn);
         lost.extend(
             others
                 .into_iter()

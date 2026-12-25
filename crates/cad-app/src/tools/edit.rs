@@ -795,6 +795,10 @@ impl Tool for ExplodeTool {
         "分解するオブジェクトを選択 (Enter で確定):".to_owned()
     }
 
+    fn note_for_groups(&self) -> Option<&'static str> {
+        Some("グループはまとまったままです。まとまりを解くには UNGROUP")
+    }
+
     fn wants_selection(&self) -> bool {
         true
     }

@@ -13,7 +13,7 @@ use cad_core::Document;
 use super::launch::Id;
 use super::store::{Component, Leftover, Place};
 use super::Inherited;
-use crate::baseline::{modified, seconds, Baseline, Missing};
+use crate::baseline::{modified, seconds, Baseline};
 use crate::clock;
 use crate::file_ops::name_of;
 use crate::notice::Notice;
@@ -165,7 +165,7 @@ impl Row {
             self.when
         ));
         // そのまま上書きすると消えるものがあるなら、別の名前を勧める。
-        let nothing_lost = self.baseline.missing == Missing::Nothing;
+        let nothing_lost = self.baseline.missing.is_nothing();
         notice.add(match self.source {
             Source::Same | Source::None if nothing_lost => "まだ保存していません（保存: Ctrl+S）",
             _ => "まだ保存していません（別の名前で保存: Ctrl+Shift+S）",
