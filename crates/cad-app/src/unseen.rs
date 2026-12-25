@@ -128,11 +128,14 @@ fn contents_among(part: &Entity, created: &[&Entity], doc: &Document) -> Option<
     };
     let find = |contents: &[Entity]| {
         let same = |(a, b): (&&Entity, &Entity)| a.layer == b.layer && nested(a) == nested(b);
-        // 空の並びは、どこにでもあることになってしまう。
-        let len = contents.len().max(1);
+        let len = contents.len();
+        if len == 0 {
+            // `windows` は、長さ 0 では panic する。
+            return None;
+        }
         let mut runs = created.windows(len);
         let start = runs.position(|run| run.iter().zip(contents).all(same))?;
-        Some(start..start + len).filter(|_| !contents.is_empty())
+        Some(start..start + len)
     };
     // 分解（EXPLODE）は入れ子の中まで開き、編集（EDITCOMP）は入れ子を配置のまま出す。
     find(&component::resolve_entities(inst, defs))
