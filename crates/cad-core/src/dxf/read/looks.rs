@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::linetype::Linetypes;
 use super::lost::Lost;
-use super::{parse_f64_pair, LayerRecord, Record};
+use super::{parse_f64_pair, LayerRecord, Pair};
 use crate::geom::tolerance::is_zero_len;
 use crate::layer::{AciColor, LineType};
 
@@ -52,30 +52,28 @@ pub(super) struct OwnLooks {
 }
 
 impl OwnLooks {
+    /// 図形の属性を 1 つ受け取る。見た目に関係しないものは捨てる。
+    ///
     /// 値を読めないものは、書いていないのと同じに扱う。見た目のために、開けないファイルを増やさない。
-    pub(super) fn read(record: &Record<'_>) -> Self {
-        let mut own = Self::default();
-        for &p in &record.attrs {
-            match p.code {
-                6 => {
-                    let follows = ["", "BYLAYER", "BYBLOCK"];
-                    let follows = follows
-                        .iter()
-                        .any(|name| p.value.eq_ignore_ascii_case(name));
-                    own.linetype = (!follows).then(|| p.value.to_owned());
-                }
-                370 => {
-                    let lineweight = p.value.parse().ok().filter(|weight| *weight >= 0);
-                    own.lineweight = lineweight.map(effective_lineweight);
-                }
-                39 => {
-                    let thickness = parse_f64_pair(p).unwrap_or(0.0);
-                    own.is_thick = thickness.is_finite() && !is_zero_len(thickness);
-                }
-                _ => {}
+    pub(super) fn take(&mut self, p: Pair<'_>) {
+        match p.code {
+            6 => {
+                let follows = ["", "BYLAYER", "BYBLOCK"];
+                let follows = follows
+                    .iter()
+                    .any(|name| p.value.eq_ignore_ascii_case(name));
+                self.linetype = (!follows).then(|| p.value.to_owned());
             }
+            370 => {
+                let lineweight = p.value.parse().ok().filter(|weight| *weight >= 0);
+                self.lineweight = lineweight.map(effective_lineweight);
+            }
+            39 => {
+                let thickness = parse_f64_pair(p).unwrap_or(0.0);
+                self.is_thick = thickness.is_finite() && !is_zero_len(thickness);
+            }
+            _ => {}
         }
-        own
     }
 }
 
@@ -83,6 +81,8 @@ impl OwnLooks {
 #[derive(Default)]
 pub(super) struct Looks {
     linetype_table: Linetypes,
+    /// 図形ごとの線種の名前 → もう調べた、いちばん近い線種。同じ名前が、図形の数だけ出てくる。
+    known_linetypes: HashMap<String, LineType>,
     /// レイヤの名前 → 線種と線の太さ。図形ごとの指定が、レイヤと違うかを見る。
     layers: HashMap<String, (LineType, i32)>,
     linetypes: usize,
@@ -119,21 +119,30 @@ impl Looks {
     ///
     /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。
     pub(super) fn count(&mut self, own: &OwnLooks, layer: &str) {
-        let of_layer = || {
-            let layer = self.layers.get(layer).copied();
-            layer.unwrap_or((LineType::Continuous, DEFAULT_LINEWEIGHT))
-        };
-        if let Some(name) = &own.linetype {
-            let (linetype, _) = self.linetype_table.nearest(name);
-            self.linetypes += usize::from(linetype != of_layer().0);
-        }
-        if let Some(lineweight) = own.lineweight {
-            self.lineweights += usize::from(lineweight != of_layer().1);
+        if own.linetype.is_some() || own.lineweight.is_some() {
+            let of_layer = self.layers.get(layer).copied();
+            let (linetype, lineweight) =
+                of_layer.unwrap_or((LineType::Continuous, DEFAULT_LINEWEIGHT));
+            if let Some(name) = &own.linetype {
+                self.linetypes += usize::from(self.linetype(name) != linetype);
+            }
+            let differs = own.lineweight.is_some_and(|weight| weight != lineweight);
+            self.lineweights += usize::from(differs);
         }
         self.thick += usize::from(own.is_thick);
         self.wide += usize::from(own.is_wide);
         self.recolored += usize::from(own.is_recolored);
         self.byblock += usize::from(own.is_byblock);
+    }
+
+    /// 図形ごとの線種の名前 `name` に、いちばん近い線種。
+    fn linetype(&mut self, name: &str) -> LineType {
+        if let Some(known) = self.known_linetypes.get(name) {
+            return *known;
+        }
+        let (nearest, _) = self.linetype_table.nearest(name);
+        self.known_linetypes.insert(name.to_owned(), nearest);
+        nearest
     }
 
     /// 上書きすると、元のファイルから消えるもの。多い順。

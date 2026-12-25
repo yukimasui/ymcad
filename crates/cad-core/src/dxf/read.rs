@@ -37,7 +37,7 @@ mod mesh;
 mod range;
 mod xform;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use linetype::Linetypes;
@@ -175,6 +175,8 @@ struct Reader<'a> {
     record: &'a str,
     /// 欠けているか名前の壊れた、区切りの行の数。
     broken: usize,
+    /// もう探した 1677 万色（420）→ [`looks::true_color`] の結果。
+    true_colors: HashMap<&'a str, Option<(AciColor, bool)>>,
 }
 
 impl<'a> Reader<'a> {
@@ -186,6 +188,7 @@ impl<'a> Reader<'a> {
             open: [false; ENDS.len()],
             record: "",
             broken: 0,
+            true_colors: HashMap::new(),
         };
         reader.advance()?;
         Ok(reader)
@@ -237,14 +240,14 @@ impl<'a> Reader<'a> {
         Ok(pair)
     }
 
-    /// 次の「グループコード 0」の手前まで（= 1 レコード分の属性）を読み進める。
-    fn read_attrs(&mut self) -> Result<Vec<Pair<'a>>> {
-        let mut out = Vec::new();
+    /// 次の「グループコード 0」の手前まで（= 1 レコード分の属性）を読み、`out` の中身を入れ替える。
+    fn read_attrs(&mut self, out: &mut Vec<Pair<'a>>) -> Result<()> {
+        out.clear();
         while let Some(p) = self.next.filter(|p| p.code != 0) {
             out.push(p);
             self.advance()?;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// いまのセクションの、次のレコードの見出し（グループコード 0 の組）を読む。
@@ -269,17 +272,28 @@ impl<'a> Reader<'a> {
         Ok(None)
     }
 
-    /// 次のレコードが `kind` なら読む。図形に続く部品（頂点・属性）を集めるのに使う。
-    fn read_if(&mut self, kind: &str) -> Result<Option<Record<'a>>> {
+    /// 次のレコードが `kind` なら、`record` に読んで `true`。図形に続く部品（頂点・属性）を集めるのに使う。
+    fn read_if(&mut self, kind: &str, record: &mut Record<'a>) -> Result<bool> {
         let Some(head) = self.next.filter(|p| (p.code, p.value) == (0, kind)) else {
-            return Ok(None);
+            return Ok(false);
         };
         self.advance()?;
-        Record::read(self, head.value).map(Some)
+        record.read(self, head.value)?;
+        Ok(true)
+    }
+
+    /// 図形の 1677 万色（420）にいちばん近い番号の色。
+    ///
+    /// 1 色探すのに 1 µs ほどかかり、毎回探すと、全部の図形に色を書いた図面を開く時間が倍になる。
+    /// 使う色の数は図形の数よりずっと少ないので、探した色を覚えておく。
+    fn true_color(&mut self, value: &'a str) -> Option<(AciColor, bool)> {
+        let known = self.true_colors.entry(value);
+        *known.or_insert_with(|| looks::true_color(value))
     }
 }
 
-/// 図形 1 つぶんの、見出しと属性。
+/// 図形 1 つぶんの、見出しと属性。入れ物は、次の図形でも使い回す（毎回確保すると、開く時間が 1 割ほど延びる）。
+#[derive(Default)]
 struct Record<'a> {
     /// DXF の種類名。
     kind: &'a str,
@@ -290,13 +304,10 @@ struct Record<'a> {
 
 impl<'a> Record<'a> {
     /// 見出しを読んだところから、次の見出しの手前まで読む。
-    fn read(reader: &mut Reader<'a>, kind: &'a str) -> Result<Self> {
-        let is_part = kind == "SEQEND" || (kind == "VERTEX" && reader.in_polyline);
-        Ok(Self {
-            kind,
-            attrs: reader.read_attrs()?,
-            is_part,
-        })
+    fn read(&mut self, reader: &mut Reader<'a>, kind: &'a str) -> Result<()> {
+        self.kind = kind;
+        self.is_part = kind == "SEQEND" || (kind == "VERTEX" && reader.in_polyline);
+        reader.read_attrs(&mut self.attrs)
     }
 
     /// グループコードが `code` の、最初の組。
@@ -458,12 +469,12 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
 
 /// `TABLES` セクションから、レイヤと線種を読む。
 fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
+    let mut record = Record::default();
     while let Some(p) = reader.next_record()? {
-        match p.value {
-            "LAYER" => out
-                .layers
-                .extend(build_layer_record(&reader.read_attrs()?)?),
-            "LTYPE" => out.linetypes.add(&reader.read_attrs()?),
+        record.read(reader, p.value)?;
+        match record.kind {
+            "LAYER" => out.layers.extend(build_layer_record(&record.attrs)?),
+            "LTYPE" => out.linetypes.add(&record.attrs),
             _ => {}
         }
     }
@@ -705,21 +716,21 @@ struct CommonAttrs {
 }
 
 impl CommonAttrs {
-    fn read(record: &Record<'_>) -> Result<Self> {
-        let mut layer = "0".to_owned();
+    fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Result<Self> {
+        let mut layer = "0";
         let mut color = ColorSpec::ByLayer;
         let mut true_color = None;
-        let mut looks = OwnLooks::read(record);
+        let mut looks = OwnLooks::default();
         let mut extrusion = [0.0, 0.0, 1.0];
         for &p in &record.attrs {
             match p.code {
-                8 => layer = encoding::unescape(p.value),
+                8 => layer = p.value,
                 62 => color = color_from_pair(p, &mut looks)?,
-                420 => true_color = looks::true_color(p.value),
+                420 => true_color = reader.true_color(p.value),
                 210 => extrusion[0] = parse_f64_pair(p)?,
                 220 => extrusion[1] = parse_f64_pair(p)?,
                 230 => extrusion[2] = parse_f64_pair(p)?,
-                _ => {}
+                _ => looks.take(p),
             }
         }
         if let Some((nearest, is_recolored)) = true_color {
@@ -728,7 +739,7 @@ impl CommonAttrs {
             looks.is_byblock = false;
         }
         Ok(Self {
-            layer,
+            layer: encoding::unescape(layer),
             color,
             ocs: Ocs::from_extrusion(extrusion),
             looks,
@@ -843,19 +854,20 @@ fn parse_polyline(
     let mut vertices = Vec::new();
     let mut control_points = Vec::new();
     let mut faces = Vec::new();
-    while let Some(vertex) = reader.read_if("VERTEX")? {
-        let (mut x, mut y, mut bulge) = (0.0, 0.0, 0.0);
+    let mut vertex = Record::default();
+    while reader.read_if("VERTEX", &mut vertex)? {
+        let (mut x, mut y, mut bulge, mut vertex_flags) = (0.0, 0.0, 0.0, 0);
         for &p in &vertex.attrs {
             match p.code {
                 10 => x = parse_f64_pair(p)?,
                 20 => y = parse_f64_pair(p)?,
                 40 | 41 => common.looks.is_wide |= parse_f64_pair(p)? > 0.0,
                 42 => bulge = parse_bulge(p, tally)?,
+                70 => vertex_flags = parse_i32_pair(p)?,
                 _ => {}
             }
         }
         let point = PolyVertex::new(Point2::new(x, y), bulge);
-        let vertex_flags = vertex.flags()?;
         if flags & POLYFACE_MESH != 0 && vertex_flags & VERTEX_MESH == VERTEX_FACE {
             faces.push([71, 72, 73, 74].map(|code| vertex.number(code)));
         } else if vertex_flags & VERTEX_CONTROL_POINT != 0 {
@@ -976,7 +988,11 @@ const READABLE: [&str; 6] = ["LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE", 
 /// 図形 1 つを `out` に足す。読まない図形は、理由ごとに数える。
 ///
 /// `ENTITIES` とブロックの中身で**同じ関数**を使う。
-fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents) -> Result<()> {
+fn parse_entity<'a>(
+    reader: &mut Reader<'a>,
+    record: &Record<'a>,
+    out: &mut Contents,
+) -> Result<()> {
     let tally = &mut out.tally;
     if !tally.is_entity(record) {
         return Ok(());
@@ -984,7 +1000,8 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
     let is_hidden = record.is_set(HIDDEN);
     if record.kind == "INSERT" {
         // 続く属性は文字なので読めない。持ち主と同じ所にあり、持ち主が非表示なら一緒に隠れる。
-        while let Some(attrib) = reader.read_if("ATTRIB")? {
+        let mut attrib = Record::default();
+        while reader.read_if("ATTRIB", &mut attrib)? {
             let is_hidden = is_hidden || attrib.is_set(HIDDEN);
             let kinds = if is_hidden {
                 &mut tally.hidden
@@ -1003,7 +1020,7 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
         return Ok(());
     };
 
-    let mut common = CommonAttrs::read(record)?;
+    let mut common = CommonAttrs::read(reader, record)?;
     let shape = match kind {
         "LINE" => RawShape::Geom(parse_line(record, &mut common)?),
         "CIRCLE" => RawShape::Geom(parse_circle(record)?),
@@ -1043,8 +1060,9 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
 
 /// `ENTITIES` セクションを、モデル空間の図形と用紙側の図形に分けて読む。
 fn parse_entities(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
+    let mut record = Record::default();
     while let Some(p) = reader.next_record()? {
-        let record = Record::read(reader, p.value)?;
+        record.read(reader, p.value)?;
         let space = if record.is_set(ON_PAPER) {
             &mut out.paper
         } else {
@@ -1073,7 +1091,9 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
     let mut alt_name = None;
     let mut flags = 0;
     let (mut bx, mut by) = (0.0, 0.0);
-    for p in reader.read_attrs()? {
+    let mut record = Record::default();
+    reader.read_attrs(&mut record.attrs)?;
+    for &p in &record.attrs {
         match p.code {
             2 => name = Some(encoding::unescape(p.value)),
             3 => alt_name = Some(encoding::unescape(p.value)),
@@ -1096,7 +1116,7 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
         let Some(p) = reader.next_record()?.filter(|p| p.value != "ENDBLK") else {
             break;
         };
-        let record = Record::read(reader, p.value)?;
+        record.read(reader, p.value)?;
         let contents = &mut block.contents;
         if !is_layout {
             parse_entity(reader, &record, contents)?;

@@ -606,18 +606,6 @@ impl LayerMap {
         self.ids.insert(name.to_owned(), id);
         Ok(id)
     }
-
-    /// 図形が参照しているのにテーブルに無いレイヤを作る。
-    fn ensure<'r>(
-        &mut self,
-        doc: &mut Document,
-        raws: impl Iterator<Item = &'r RawEntity>,
-    ) -> Result<()> {
-        for raw in raws {
-            self.find_or_add(doc, &raw.layer, AciColor::WHITE)?;
-        }
-        Ok(())
-    }
 }
 
 /// 中間表現の図形を `Entity` へ変換する。
@@ -959,9 +947,9 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
 
     let mut layers = LayerMap::new(&mut doc, &parsed.layers, &mut log.looks)?;
     let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
-    let used = || entity_records.iter().chain(in_blocks.clone());
-    layers.ensure(&mut doc, used())?;
-    for raw in used() {
+    for raw in entity_records.iter().chain(in_blocks) {
+        // 図形が参照しているのに、テーブルに無いレイヤを作る。
+        layers.find_or_add(&mut doc, &raw.layer, AciColor::WHITE)?;
         log.looks.count(&raw.looks, &raw.layer);
     }
 
