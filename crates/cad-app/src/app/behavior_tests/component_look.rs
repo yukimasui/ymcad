@@ -15,10 +15,12 @@ use super::component_cycles::{button, explains};
 use super::redo_ids::{click_model, run};
 use super::{app, click, hover, press, settle, CadApp, P1};
 
-/// 部品の、レイヤ 0 にある線の左端（置いた後の位置）。
+/// 部品の、レイヤ 0 にある 2 本の線の左端（置いた後の位置）。
 const OUTLINE: Point2 = Point2 { x: 100.0, y: 100.0 };
-/// 部品の、レイヤ「壁」にある線の左端（置いた後の位置）。
-const WALL: Point2 = Point2 { x: 100.0, y: 200.0 };
+const OUTLINE_TOP: Point2 = Point2 { x: 100.0, y: 220.0 };
+/// 部品の、レイヤ「壁」にある線の左端（置いた後の位置）。レイヤ 0 の 2 本の間にあるので、隠しても、
+/// 部品の見えている範囲には入っている。
+const WALL: Point2 = Point2 { x: 100.0, y: 160.0 };
 
 const RED: egui::Color32 = egui::Color32::from_rgb(255, 0, 0);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(0, 255, 0);
@@ -38,7 +40,11 @@ fn drawing_with_a_part() -> (Harness<'static, CadApp>, EntityId) {
         let line = Line::new(from, Point2::new(from.x + 100.0, from.y));
         Entity::new(Geometry::Line(line), layer)
     };
-    let contents = vec![line(OUTLINE, LayerId::ZERO), line(WALL, walls)];
+    let contents = vec![
+        line(OUTLINE, LayerId::ZERO),
+        line(OUTLINE_TOP, LayerId::ZERO),
+        line(WALL, walls),
+    ];
     let define = DefineComponent::new("COMPONENT", "部品", OUTLINE, contents);
     doc.apply(Box::new(define)).expect("定義");
     let part = doc.definitions().by_name("部品").expect("作った定義");

@@ -864,7 +864,12 @@ mod tests {
         let notes = doc.layers().by_name("寸法").unwrap();
         let mut circle = circle_entity((10.0, 5.0), 2.0);
         circle.layer = notes;
-        let contents = vec![line_entity((5.0, 0.0), (15.0, 0.0)), circle];
+        // 円は 2 本の線分の間にあるので、隠しても、見えている中身の範囲には入っている。
+        let contents = vec![
+            line_entity((5.0, 0.0), (15.0, 0.0)),
+            line_entity((5.0, 10.0), (15.0, 10.0)),
+            circle,
+        ];
         let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
         doc.apply(Box::new(define)).unwrap();
         let part = doc.definitions().by_name("部品").unwrap();
