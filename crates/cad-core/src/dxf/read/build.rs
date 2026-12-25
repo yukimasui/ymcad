@@ -35,7 +35,8 @@ use super::{
     shapes, BlockRecord, InsertRecord, LayerRecord, Parsed, RawEntity, RawShape, ReadReport, Tally,
 };
 use crate::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents, SetLayerProperties,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, SetCurrentLayer, SetDefinitionContents,
+    SetLayerProperties,
 };
 use crate::component::{DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
 use crate::document::Document;
@@ -1166,6 +1167,11 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     }
 
     log.deep_definitions = count_too_deep(doc.definitions(), &order_ids);
+
+    let current = parsed.current_layer.as_deref();
+    let current = current.and_then(|name| doc.layers().by_name(name));
+    let current = doc.layers().current_on_open(current);
+    doc.apply(Box::new(SetCurrentLayer::new(current)))?;
 
     // 開いた直後のファイルは Undo 履歴を持たず、未保存扱いにもしない。
     doc.clear_history();

@@ -24,7 +24,7 @@ use std::path::Path;
 use std::collections::BTreeMap;
 
 use crate::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, SetCurrentLayer, SetDefinitionContents,
     SetDefinitionParams, SetLayerProperties,
 };
 use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Slot, Value};
@@ -523,6 +523,10 @@ fn build_document(
             members,
         )))?;
     }
+
+    // 現在レイヤは保存していない。
+    let current = doc.layers().current_on_open(None);
+    doc.apply(Box::new(SetCurrentLayer::new(current)))?;
 
     // 開いた直後のファイルは Undo 履歴を持たず、未保存扱いにもしない。
     // `clear_history` を忘れると、読み込みに使ったコマンドが Undo できてしまう。

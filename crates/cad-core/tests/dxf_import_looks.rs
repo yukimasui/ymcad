@@ -319,3 +319,32 @@ fn transparency_and_linetype_scale_are_counted() {
         "見た目の一部は表せません: 図形ごとの線種の尺度 2 件、図形ごとの線種 1 件、透過 1 件";
     assert_eq!(report.warnings, [expected]);
 }
+
+/// 開いた直後の現在レイヤは、ファイルに書いてあるもの。描いた線が見えないなら、レイヤ 0、見えるレイヤの順。
+#[test]
+fn the_current_layer_on_open_is_one_that_shows_what_is_drawn() {
+    let frozen = g(70, 1);
+    let off = g(62, -7);
+    let locked = g(70, 4);
+    let current = |zero: &str, wall: &str, setting: &str| {
+        let tables = layer("0", zero) + &layer("WALL", wall) + &layer("DOOR", "");
+        let header = section("HEADER", &(g(9, "$INSUNITS") + &g(70, 4) + setting));
+        let mut report = read_ok(&(header + &dxf(&tables, "")));
+        assert!(!report.document.is_dirty() && report.document.undo().expect("戻せる").is_none());
+        let layers = report.document.layers();
+        layers.get(layers.current()).expect("ある").name.clone()
+    };
+    let wall = g(9, "$CLAYER") + &g(8, "WALL");
+    assert_eq!(current("", "", &wall), "WALL");
+    assert_eq!(current("", "", ""), "0");
+    assert_eq!(current("", "", &(g(9, "$CLAYER") + &g(8, "NOWHERE"))), "0");
+    for hidden in [&frozen, &off, &locked] {
+        assert_eq!(current("", hidden, &wall), "0");
+        assert_eq!(current(hidden, "", &wall), "WALL");
+        assert_eq!(current(hidden, hidden, &wall), "DOOR");
+    }
+    // どのレイヤも見えない。
+    let hidden = layer("0", &frozen) + &layer("WALL", &off);
+    let report = read_ok(&dxf(&hidden, ""));
+    assert_eq!(report.document.layers().current(), cad_core::LayerId::ZERO);
+}

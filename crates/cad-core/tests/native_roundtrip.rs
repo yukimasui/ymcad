@@ -1376,3 +1376,22 @@ fn every_truncation_of_a_file_with_arcs_is_an_error() {
         );
     }
 }
+
+/// 現在レイヤは保存しない。レイヤ 0 が見えない図面を開いたら、描いた線が見えるレイヤを現在レイヤにする。
+#[test]
+fn the_current_layer_on_open_shows_what_is_drawn() {
+    let mut doc = Document::new();
+    let hidden = add_layer(&mut doc, "隠す", AciColor::RED);
+    let shown = add_layer(&mut doc, "見える", AciColor::RED);
+    let current = |doc: &Document| roundtrip(doc).layers().current();
+    assert_eq!(current(&doc), LayerId::ZERO);
+
+    let hide = |id| SetLayerProperties::new(id).visible(false);
+    doc.apply(Box::new(hide(hidden))).expect("隠せる");
+    doc.apply(Box::new(hide(LayerId::ZERO))).expect("隠せる");
+    assert_eq!(current(&doc), shown);
+
+    let lock = SetLayerProperties::new(shown).locked(true);
+    doc.apply(Box::new(lock)).expect("ロックできる");
+    assert_eq!(current(&doc), LayerId::ZERO, "描けるレイヤが無い");
+}

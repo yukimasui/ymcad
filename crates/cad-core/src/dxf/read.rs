@@ -466,11 +466,14 @@ struct LayerRecord {
 // ---- HEADER セクション ------------------------------------------------------
 
 /// `HEADER` セクションから、使う設定を読む。名前（9）の後ろに、値の組が続く。
-fn parse_header(reader: &mut Reader<'_>) -> Result<()> {
+fn parse_header(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
     let mut attrs = Vec::new();
     reader.read_attrs(&mut attrs)?;
     for pair in attrs.windows(2) {
         if let [Pair { code: 9, value, .. }, setting] = pair {
+            if *value == "$CLAYER" {
+                out.current_layer = Some(encoding::unescape(setting.value));
+            }
             reader.dim_styles.take_header(value, *setting);
         }
     }
@@ -605,6 +608,8 @@ const Y_AXIS: Line = Line {
 #[derive(Default)]
 struct Parsed {
     layers: Vec<LayerRecord>,
+    /// ヘッダに書いてある、現在レイヤの名前（`$CLAYER`）。
+    current_layer: Option<String>,
     /// 図形のレイヤの名前（[`RawEntity::layer`] の順）。
     layer_names: Vec<String>,
     linetypes: Linetypes,
@@ -1307,7 +1312,7 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
             continue;
         }
         match reader.next.map(|name| name.value) {
-            Some("HEADER") => parse_header(&mut reader)?,
+            Some("HEADER") => parse_header(&mut reader, &mut parsed)?,
             Some("TABLES") => parse_tables(&mut reader, &mut parsed)?,
             Some("BLOCKS") => parse_blocks(&mut reader, &mut parsed.blocks)?,
             Some("ENTITIES") => {
