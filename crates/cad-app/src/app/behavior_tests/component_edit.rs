@@ -224,6 +224,44 @@ fn a_nested_component_is_edited_from_a_placement_of_its_own() {
     assert_eq!(errors(&h), [told]);
 }
 
+// ---- 選んでから始める -------------------------------------------------------------
+
+/// 配置を 1 つだけ選んであれば、クリックせずにその編集に入る（打っても、リボンのボタンでも）。
+/// ほかの図形も選んであるときと、配置でない図形だけのときは、今までどおりクリックを待つ。
+#[test]
+fn editcomp_enters_the_selected_part_at_once() {
+    type Start = fn(&mut Harness<'static, CadApp>);
+    const STARTS: [(&str, Start); 2] = [
+        ("名前を打つ", |h| run(h, "EDITCOMP")),
+        ("リボンのボタン", |h| {
+            press_tab(h, "コンポーネント");
+            press_ribbon(h, "EDITCOMP");
+        }),
+    ];
+    for on in [false, true] {
+        for (what, start) in STARTS {
+            let (mut h, _) = app_with_a_dressed_frame(on);
+            let id = select_at(&mut h, ON_OTHER_FRAME);
+            start(&mut h);
+            let session = &h.state().session;
+            let editing = session.editing().expect("編集に入った");
+            assert_eq!(editing.entrance(), id, "{what}（動的入力 {on}）");
+            assert!(!session.has_active_tool(), "{what}（動的入力 {on}）");
+            assert!(session.selection.is_empty(), "{what}（動的入力 {on}）");
+            assert_eq!(errors(&h), Vec::<String>::new());
+        }
+    }
+
+    let (mut h, _) = app_with_a_dressed_frame(false);
+    select_at(&mut h, ON_OTHER_FRAME);
+    click_model(&mut h, ON_WINDOW);
+    assert_eq!(h.state().session.selection.len(), 2, "前提: 2 つ選んだ");
+    run(&mut h, "EDITCOMP");
+    assert!(h.state().session.editing().is_none(), "どちらか分からない");
+    click_model(&mut h, ON_WINDOW);
+    assert!(h.state().session.editing().is_some(), "クリックで決める");
+}
+
 // ---- 入口の配置の持ち物 -----------------------------------------------------------
 
 /// 何も変えずに終えたら、図面は入る前と同じで、履歴にも残らない（ADR-0079）。続けて `Ctrl+Z` を押すと、

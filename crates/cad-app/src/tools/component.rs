@@ -664,6 +664,22 @@ impl Tool for EditComponentTool {
         Some(reason)
     }
 
+    /// 配置を 1 つだけ選んであれば、クリックせずにその中へ入る。ほかの図形も選んであるときは、どれを
+    /// 編集したいのか分からないので、クリックを待つ。
+    fn step_from_selection(&self, ctx: &ToolCtx<'_>) -> Option<StepInput> {
+        let mut selected = ctx.selection.iter();
+        let (id, None) = (selected.next()?, selected.next()) else {
+            return None;
+        };
+        match &ctx.doc.entities().get(id)?.geom {
+            Geometry::Instance(inst) => {
+                let at = inst.placement.origin;
+                Some(StepInput::Entity { id, at })
+            }
+            _ => None,
+        }
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
             StepInput::Entity { id, .. } => {

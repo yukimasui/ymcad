@@ -7,6 +7,8 @@
 //! （Phase 2 では `Z` → `E` を暫定の状態機械で処理していたが、
 //! Phase 3 でコマンドラインへ統合した）。ここが扱うのはマウスだけ。
 
+use cad_core::geom::Aabb;
+
 use crate::viewport::Viewport;
 
 /// ホイールの移動量がこの points ぶんで 1 段ズームする。
@@ -25,6 +27,8 @@ pub enum ViewAction {
     ZoomExtents,
     /// 図面範囲にフィットする（ZOOM ALL）。
     ZoomAll,
+    /// この範囲が見えるようにする。もう全部見えていれば、視点を動かさない。
+    Reveal(Aabb),
 }
 
 /// このフレームのマウス入力から [`ViewAction`] を集める。

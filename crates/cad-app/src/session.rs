@@ -4,6 +4,7 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
+use cad_core::component;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
@@ -11,7 +12,7 @@ use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
-use crate::editing::{self, EditHistory, EditSession, EXIT_COMMAND};
+use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
@@ -292,10 +293,7 @@ impl Session {
         if session.leave_untouched(doc) {
             self.edit_history.undo();
         } else if let Err(reason) = session.finish(doc) {
-            self.cmdline.error(format!(
-                "編集を終えられません: {reason}\n  {}から {EXIT_COMMAND} してください",
-                reason.fix()
-            ));
+            self.refuse_to_end(&session, &reason, doc);
             // 編集は続けられるよう、セッションを戻す。
             self.editing = Some(session);
             return;
@@ -312,6 +310,38 @@ impl Session {
         let back = unseen::hidden_part(doc, session.entrance(), "を図面に戻しましたが");
         self.tell_unseen(back);
         self.selection.clear();
+    }
+
+    /// 編集を終えられない理由を出す。原因の配置があれば、選択して、見える所へ動かす（Issue #142）。
+    ///
+    /// 画面の外や、ほかの図形に紛れた所へ複写していると、言葉だけでは、どれを消せばよいのか探せない。
+    fn refuse_to_end(&mut self, session: &EditSession, reason: &Unfinished, doc: &Document) {
+        let culprits = session.cyclic_parts(doc);
+        let (found, hidden): (Vec<_>, Vec<_>) = culprits
+            .into_iter()
+            .partition(|id| selection::is_editable(doc, *id));
+        let fix = if found.is_empty() {
+            reason.fix()
+        } else {
+            self.selection.clear();
+            self.crossing_rects.clear();
+            for id in &found {
+                self.selection.insert(*id);
+            }
+            self.view_actions
+                .push(ViewAction::Reveal(bounds_of(doc, &found)));
+            format!(
+                "原因の配置 {} 個を選択しました。Delete で消すか、U で戻して",
+                found.len()
+            )
+        };
+        self.cmdline.error(format!(
+            "編集を終えられません: {reason}\n  {fix}から {EXIT_COMMAND} してください"
+        ));
+        let hidden = hidden
+            .into_iter()
+            .find_map(|id| unseen::hidden_part(doc, id, "が中にありますが"));
+        self.tell_unseen(hidden);
     }
 
     /// 実行中のツールが**生の文字列**を待っているか。
@@ -893,6 +923,13 @@ impl Session {
             self.feed_tool(StepInput::SelectionReady, doc);
             // 始める前に済んでいた選択は、このコマンドの手ではない。ここから戻るとコマンドが終わる。
             self.steps.clear();
+        } else if let Some(input) = self
+            .tool
+            .as_ref()
+            .and_then(|tool| tool.step_from_selection(&self.ctx(doc)))
+        {
+            self.feed_tool(input, doc);
+            self.steps.clear();
         }
     }
 
@@ -1362,10 +1399,10 @@ impl Session {
     ///
     /// 対象はクリックで拾える図形と同じ判定（`selection::selectable_ids`）。非表示・ロックされた
     /// レイヤの図形は入らず、グループのうちロック・非表示の一員も入らない（Issue #51 案 A）。
-    /// インプレース編集中に薄く表示されている図形も入る（クリックで拾えるので。ユーザー判断 6）。
     ///
-    /// インプレース編集中は、選んだうち編集の外の図形の数を案内に添える（Issue #74 の 3。続けて
-    /// ERASE すると外も消えることが案内から読めるように）。
+    /// コンポーネントの編集中は、**編集している中身だけ**を選ぶ（ADR-0079）。外の図形もクリックや
+    /// 囲みでは選べるが、全選択してから消す・動かすのは、中身を描き直すとき。外まで入ると、編集とは
+    /// 関係の無い図面が消える。前から選んであった外の図形も外す。除いた数は案内に添える。
     ///
     /// 選択は UI の状態なので `Command` にはしない（図面も Undo の履歴も変えない）。
     /// 選択待ちなら選択待ちのまま（Enter で確定すると ERASE などが全部に効く）。
@@ -1381,14 +1418,16 @@ impl Session {
         let mut selected = 0;
         let mut outside_edit = 0;
         for id in selection::selectable_ids(doc) {
-            self.selection.insert(id);
-            selected += 1;
-            if self.editing.as_ref().is_some_and(|e| !e.contains(id)) {
+            if self.editing.as_ref().is_none_or(|e| e.contains(id)) {
+                self.selection.insert(id);
+                selected += 1;
+            } else {
+                self.selection.remove(id);
                 outside_edit += 1;
             }
         }
         self.record_selecting(before, false, doc);
-        let excluded = doc.entities().len().saturating_sub(selected);
+        let excluded = doc.entities().len().saturating_sub(selected + outside_edit);
         self.cmdline
             .info(select_all_notice(selected, outside_edit, excluded));
         true
@@ -1494,21 +1533,37 @@ impl Session {
     }
 }
 
-/// 全選択の案内（選んだ数、インプレース編集の外の数、除いた数）。
+/// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
+fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
+    let bounds = |entity: &Entity| {
+        let parts = component::shown_parts(entity, defs, layers);
+        let bounded = parts.filter(|part| part.geom.is_bounded(defs));
+        let shown = bounded.map(|part| part.geom.bbox(defs)).reduce(Aabb::union);
+        shown.or(match &entity.geom {
+            Geometry::Instance(i) => Some(Aabb::from_points([i.placement.origin])),
+            _ => None,
+        })
+    };
+    entities.filter_map(bounds).fold(Aabb::EMPTY, Aabb::union)
+}
+
+/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数）。
 ///
 /// 添え書きは 1 組の括弧にまとめる（「（A）（B）」と並ぶと読みにくい）。
 fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> String {
     let mut notes = Vec::new();
     if outside_edit > 0 {
-        notes.push(format!("編集の外の {outside_edit} 個を含む"));
+        notes.push(format!("編集の外の {outside_edit} 個"));
     }
     if excluded > 0 {
-        notes.push(format!("非表示・ロック中のレイヤの {excluded} 個は除く"));
+        notes.push(format!("非表示・ロック中のレイヤの {excluded} 個"));
     }
     let note = if notes.is_empty() {
         String::new()
     } else {
-        format!("（{}）", notes.join("。"))
+        format!("（{}は除く）", notes.join("と、"))
     };
     if selected == 0 {
         format!("全選択: 選べるオブジェクトがありません{note}")

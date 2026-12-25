@@ -230,6 +230,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 始める前の選択だけで済む 1 手があれば、その入力。`Session` が、始めたらすぐに渡す。
+    ///
+    /// 選んだ配置の中を編集したくて始めたのに、同じ配置をもう一度クリックさせない（EDITCOMP。Issue #142）。
+    fn step_from_selection(&self, _ctx: &ToolCtx<'_>) -> Option<StepInput> {
+        None
+    }
+
     /// 開始時に選択を必要とするか（ERASE / MOVE / COPY）。
     fn wants_selection(&self) -> bool {
         false

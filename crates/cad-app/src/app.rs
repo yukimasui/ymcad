@@ -498,6 +498,20 @@ impl CadApp {
                 let b = self.all_bounds();
                 self.viewport.zoom_to_fit(b, FIT_MARGIN);
             }
+            ViewAction::Reveal(b) => {
+                let seen = self.viewport.visible_model_rect();
+                if seen.contains_aabb(&b) {
+                    return;
+                }
+                // いまの倍率で収まるなら、倍率は変えずに動かすだけにする。
+                if b.width() < seen.width() && b.height() < seen.height() {
+                    let from = self.viewport.model_to_screen(b.center());
+                    let middle = self.viewport.rect().center();
+                    self.viewport.pan_px(middle - from);
+                } else {
+                    self.viewport.zoom_to_fit(b, FIT_MARGIN);
+                }
+            }
         }
     }
 
