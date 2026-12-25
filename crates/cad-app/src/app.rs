@@ -973,6 +973,8 @@ impl CadApp {
             self.hover.highlighted(),
             &mut self.resolved,
         );
+        let held = self.session.held_part(&self.doc);
+        render::draw_held(&painter, &self.viewport, &self.doc, held.as_ref());
         let typing = self.session.text_entry();
         self.resolved.hide(typing.and_then(TextEntry::target));
         // 種類を絞って、指した図形の離れた点へ吸い付いているとき。どの図形の点かを縁取りで見せる。
@@ -1063,8 +1065,10 @@ impl CadApp {
             render::draw_polar_guide(&painter, &self.viewport, hit);
         }
         // 値は 1 つだけ出す。打ちかけの角度があると、形は打った角度で、極の角度とは違う。
-        let refusal = self.hover.refusal().map(str::to_owned);
-        let readout = refusal.or_else(|| self.session.readout(self.cursor_model, &self.doc));
+        let about = self.hover.refusal().or(self.hover.note());
+        let readout = about
+            .map(str::to_owned)
+            .or_else(|| self.session.readout(self.cursor_model, &self.doc));
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
@@ -2400,6 +2404,13 @@ impl CadApp {
                 );
                 for cmd in commands {
                     self.session.apply_external(cmd, &mut self.doc);
+                }
+                if let Some(layer) = self.layer_panel.take_chosen() {
+                    let before = self.doc.revision();
+                    self.session.set_current_layer(layer, &mut self.doc);
+                    // 打ちかけの値は、このあとプロパティパネルが確定する。
+                    self.properties_panel
+                        .follow_revision(before, self.doc.revision());
                 }
                 match self.layer_panel.take_notice() {
                     Some(PanelNotice::Info(text)) => self.session.cmdline.info(text),

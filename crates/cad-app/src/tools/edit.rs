@@ -1,15 +1,16 @@
 //! 編集コマンドとビュー操作コマンド。
 
 use cad_core::command::{
-    CopyEntities, CornerEntities, CornerKind, CreateGroup, CutEdges, DeleteEntities,
+    CopyEntities, CornerEntities, CornerKind, CornerTarget, CreateGroup, CutEdges, DeleteEntities,
     ExplodeEntities, ExtendEntities, MacroCommand, MirrorCopyEntities, MirrorEntities,
     MoveEntities, Picked, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
     StretchEntities, TrimEntities, Ungroup,
 };
+use cad_core::geom::corner::{can_corner, picked_part, CornerChange};
 use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::trim::{extend, trim};
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
-use cad_core::{CadError, Command, Document, EntityId, Geometry};
+use cad_core::{CadError, Command, EntityId, Geometry};
 
 use crate::cmdline::coord;
 use crate::properties::fmt_short;
@@ -858,36 +859,36 @@ impl Tool for ExplodeTool {
 pub struct CutTool {
     /// 伸ばすコマンドとして始めたか。
     is_extend: bool,
-    /// `Shift` で入れ替わっているか。
-    swapped: bool,
 }
 
 impl CutTool {
     /// TRIM。
     #[must_use]
     pub fn trim() -> Self {
-        Self {
-            is_extend: false,
-            swapped: false,
-        }
+        Self { is_extend: false }
     }
 
     /// EXTEND。
     #[must_use]
     pub fn extend() -> Self {
-        Self {
-            is_extend: true,
-            swapped: false,
-        }
+        Self { is_extend: true }
     }
 
     /// いま、伸ばすほうか。
-    fn extends(&self) -> bool {
-        self.is_extend != self.swapped
+    fn extends(&self, shift: bool) -> bool {
+        self.is_extend != shift
+    }
+
+    fn prompt_for(&self, shift: bool) -> String {
+        if self.extends(shift) {
+            "伸ばす側の端をクリック <Enter で終了>:".to_owned()
+        } else {
+            "切り取る部分をクリック <Enter で終了>:".to_owned()
+        }
     }
 
     fn command(&self, picked: Vec<Picked>, ctx: &ToolCtx<'_>) -> Box<dyn Command> {
-        if self.extends() {
+        if self.extends(ctx.shift) {
             return Box::new(ExtendEntities::new("EXTEND", picked));
         }
         let renewed = outgrown(&picked, ctx);
@@ -901,12 +902,13 @@ impl CutTool {
         ctx: &mut PreviewCtx<'_>,
     ) -> Result<EntityPreview, CadError> {
         let doc = ctx.tool.doc;
+        let extends = self.extends(ctx.tool.shift);
         let edges = ctx.edges();
         let mut preview = EntityPreview::default();
         let mut refused = None;
         for (id, at) in picked {
             let entity = doc.entities().get(*id).ok_or(CadError::EntityNotFound)?;
-            let result = if self.extends() {
+            let result = if extends {
                 extend(&entity.geom, edges.except(*id), at).map(|r| preview.added.extend(r.added))
             } else {
                 trim(&entity.geom, edges.except(*id), at).map(|r| preview.removed.extend(r.removed))
@@ -959,11 +961,11 @@ impl Tool for CutTool {
     }
 
     fn prompt(&self) -> String {
-        if self.extends() {
-            "伸ばす側の端をクリック <Enter で終了>:".to_owned()
-        } else {
-            "切り取る部分をクリック <Enter で終了>:".to_owned()
-        }
+        self.prompt_for(false)
+    }
+
+    fn prompt_while_shift(&self) -> Option<String> {
+        Some(self.prompt_for(true))
     }
 
     fn wants_entity(&self) -> bool {
@@ -983,12 +985,8 @@ impl Tool for CutTool {
         StepOutcome::ApplyAndContinue(self.command(picked, ctx))
     }
 
-    fn set_shift(&mut self, shift: bool) {
-        self.swapped = shift;
-    }
-
-    fn pointer_hints(&self) -> &'static [(&'static str, &'static str)] {
-        match (self.extends(), self.swapped) {
+    fn pointer_hints(&self, shift: bool) -> &'static [(&'static str, &'static str)] {
+        match (self.extends(shift), shift) {
             (false, false) => &[("ドラッグ", "なぞって切る"), ("Shift", "伸ばす")],
             (true, false) => &[("ドラッグ", "なぞって伸ばす"), ("Shift", "切り取る")],
             (false, true) => &[("ドラッグ", "なぞって切る"), ("Shift を離す", "伸ばす")],
@@ -1030,28 +1028,24 @@ impl Tool for CutTool {
     }
 }
 
-/// 角丸めと面取りで、線分以外を指したときの断り。
-const LINES_ONLY: &str =
-    "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
-
-/// 図面の `id` が線分か。
-fn is_line(doc: &Document, id: EntityId) -> bool {
-    let geom = doc.entities().get(id).map(|e| &e.geom);
-    matches!(geom, Some(Geometry::Line(_)))
-}
+/// 式で動くポリラインの角を断る理由。
+const BOUND: &str =
+    "式で動くポリラインの角は変えられません（頂点の番号が変わり、式が別の頂点に効くため）";
 
 /// 角丸めと面取りの共通のツール。
 ///
-/// どちらも「値を決める → 2 本の線分をクリック」という同じ流れなので 1 つにまとめる。
-/// 値は AutoCAD と同じくコマンド間で記憶される。
+/// どちらも「値を決める → 角をはさむ 2 本をクリック」という同じ流れなので 1 つにまとめる。
+/// 値は AutoCAD と同じくコマンド間で記憶される。続けて何か所でもでき、`Enter` で終わる。
 #[derive(Debug, Clone)]
 pub struct CornerTool {
     /// 角丸めか面取りか。
     fillet: bool,
     /// 1 本目のクリック。2 本目待ちなら `Some`。
-    first: Option<(cad_core::EntityId, Point2)>,
+    first: Option<(EntityId, Point2)>,
     /// 値の入力待ちか（`R` / `D` オプション）。
     editing: Option<CornerSetting>,
+    /// ポリラインの角をまとめて処理するか（`P` オプション）。
+    whole: bool,
 }
 
 /// 値の入力待ちの内訳。
@@ -1070,6 +1064,7 @@ impl CornerTool {
             fillet: true,
             first: None,
             editing: None,
+            whole: false,
         }
     }
 
@@ -1078,22 +1073,94 @@ impl CornerTool {
     pub fn chamfer() -> Self {
         Self {
             fillet: false,
-            first: None,
-            editing: None,
+            ..Self::fillet()
         }
     }
 
-    fn kind(&self, s: &ToolSettings) -> CornerKind {
+    /// 使う値。2 本目を `Shift` を押しながら指すと、覚えた値はそのままで、角でつなぐ。
+    fn kind(&self, ctx: &ToolCtx<'_>) -> CornerKind {
+        let sharp = ctx.shift && self.first.is_some();
+        let value = |v: f64| if sharp { 0.0 } else { v };
+        let s = &ctx.settings;
         if self.fillet {
             CornerKind::Fillet {
-                radius: s.fillet_radius,
+                radius: value(s.fillet_radius),
             }
         } else {
             CornerKind::Chamfer {
-                d1: s.chamfer_d1,
-                d2: s.chamfer_d2,
+                d1: value(s.chamfer_d1),
+                d2: value(s.chamfer_d2),
             }
         }
+    }
+
+    /// `id` の `at` を指すと、どの角がどう変わるか。1 本目なら `None`。できなければ理由。
+    ///
+    /// クリックと、乗せたときの見え方・理由の 3 つが、ここだけを通る（ADR-0043 と同じ考え方）。
+    fn plan(
+        &self,
+        id: EntityId,
+        at: Point2,
+        ctx: &ToolCtx<'_>,
+    ) -> Result<Option<(CornerTarget, CornerChange)>, String> {
+        let entities = ctx.doc.entities();
+        let polyline = matches!(
+            entities.get(id).map(|e| &e.geom),
+            Some(Geometry::Polyline(_))
+        );
+        // 端の辺とほかの図形の角でも断る。重なった頂点がまとまって、番号がずれることがある。
+        if polyline && ctx.editing.is_some_and(|s| s.is_bound(ctx.doc, id)) {
+            return Err(BOUND.to_owned());
+        }
+        let target = match self.first {
+            _ if self.whole => CornerTarget::Whole(id),
+            Some(first) => CornerTarget::Picked([first, (id, at)]),
+            None => {
+                let entity = entities.get(id).ok_or("図形が見つかりません")?;
+                can_corner(&entity.geom, at, self.kind(ctx)).map_err(|e| reason(&e))?;
+                return Ok(None);
+            }
+        };
+        let inside = self.whole || self.first.is_some_and(|(first, _)| first == id);
+        if inside && !polyline && !self.whole {
+            return Err("別の線をクリックしてください".to_owned());
+        }
+        let change = target
+            .change(entities, self.kind(ctx))
+            .map_err(|e| reason(&e))?;
+        Ok(Some((target, change)))
+    }
+
+    /// 値の入力待ちに数値が来た。
+    fn set_value(&mut self, pending: CornerSetting, v: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if !v.is_finite() || v < 0.0 {
+            return StepOutcome::Reject("0 以上の値を指定してください".to_owned());
+        }
+        let mut s = ctx.settings;
+        self.editing = None;
+        match pending {
+            CornerSetting::Radius => s.fillet_radius = v,
+            CornerSetting::Distance1 => {
+                s.chamfer_d1 = v;
+                // 片方だけ 0 の面取りは無い。0 なら 2 本目は聞かず、0 からほかの値にするときは
+                // 2 本目も同じ値から始める（空の Enter で「そのまま」にできる）。
+                if v > 0.0 {
+                    self.editing = Some(CornerSetting::Distance2 { d1: v });
+                }
+                if v <= 0.0 || s.chamfer_d2 <= 0.0 {
+                    s.chamfer_d2 = v;
+                }
+            }
+            CornerSetting::Distance2 { d1 } => {
+                if v <= 0.0 {
+                    self.editing = Some(pending);
+                    return StepOutcome::Reject("0 より大きい値を指定してください".to_owned());
+                }
+                s.chamfer_d1 = d1;
+                s.chamfer_d2 = v;
+            }
+        }
+        StepOutcome::Setting(s)
     }
 }
 
@@ -1112,28 +1179,44 @@ impl Tool for CornerTool {
 
     /// 使われる値は、始めたときから 2 本目を指すまで出す（RECTANGLE の角丸と同じ）。次の起動まで
     /// 残るので、忘れていると、丸めた後の形で初めて気づくことになる。
-    ///
-    /// どちらも 0 より大きい値しか受け付けないので、0 のときの書き方は要らない。
     fn prompt_with(&self, settings: &ToolSettings) -> String {
         let radius = fmt_short(settings.fillet_radius);
         let d1 = fmt_short(settings.chamfer_d1);
         let d2 = fmt_short(settings.chamfer_d2);
         // 1 本目の値を聞かれて空の Enter を打つと、2 本目も聞かずに両方そのままにする。
         let both = if d1 == d2 { d1 } else { format!("{d1}, {d2}") };
-        match (self.editing, self.fillet, self.first.is_none()) {
-            (Some(CornerSetting::Radius), ..) => {
-                format!("半径を指定 <Enter で {radius} のまま>:")
+        match (self.editing, self.fillet) {
+            (Some(CornerSetting::Radius), _) => {
+                format!("半径を指定（0 で角をつなぐ） <Enter で {radius} のまま>:")
             }
-            (Some(CornerSetting::Distance1), ..) => {
-                format!("1 本目の距離を指定 <Enter で {both} のまま>:")
+            (Some(CornerSetting::Distance1), _) => {
+                format!("1 本目の距離を指定（0 で角をつなぐ） <Enter で {both} のまま>:")
             }
-            (Some(CornerSetting::Distance2 { .. }), ..) => {
+            (Some(CornerSetting::Distance2 { .. }), _) => {
                 format!("2 本目の距離を指定 <Enter で {d2} のまま>:")
             }
-            (None, true, true) => format!("1 本目の線分をクリック [半径(R)={radius}]:"),
-            (None, true, false) => format!("2 本目の線分をクリック [半径(R)={radius}]:"),
-            (None, false, true) => format!("1 本目の線分をクリック [距離(D)={both}]:"),
-            (None, false, false) => format!("2 本目の線分をクリック [距離(D)={both}]:"),
+            (None, true) if self.whole => {
+                format!("全部丸める図形をクリック [半径(R)={radius}/1 か所ずつ(P)] <Enter で終了>:")
+            }
+            (None, false) if self.whole => {
+                format!(
+                    "全部面取りする図形をクリック [距離(D)={both}/1 か所ずつ(P)] <Enter で終了>:"
+                )
+            }
+            (None, true) if self.first.is_none() => {
+                format!("1 本目の線をクリック [半径(R)={radius}/ポリライン全体(P)] <Enter で終了>:")
+            }
+            (None, false) if self.first.is_none() => {
+                format!("1 本目の線をクリック [距離(D)={both}/ポリライン全体(P)] <Enter で終了>:")
+            }
+            (None, true) => {
+                format!(
+                    "2 本目の線をクリック [半径(R)={radius}] <Shift を押している間は角をつなぐ>:"
+                )
+            }
+            (None, false) => {
+                format!("2 本目の線をクリック [距離(D)={both}] <Shift を押している間は角をつなぐ>:")
+            }
         }
     }
 
@@ -1142,48 +1225,44 @@ impl Tool for CornerTool {
         self.editing.is_none()
     }
 
-    /// 線分を指すか、値を打つかのどちらか。
+    /// 線を指すか、値を打つかのどちらか。
     fn takes_point(&self) -> bool {
         false
     }
 
-    /// 1 本目に拾った線分（ADR-0039）。
-    fn held_entities(&self) -> Vec<cad_core::EntityId> {
+    /// 1 本目に拾った図形（ADR-0039）。
+    fn held_entities(&self) -> Vec<EntityId> {
         self.first.map(|(id, _)| id).into_iter().collect()
     }
 
+    fn held_part(&self, ctx: &ToolCtx<'_>) -> Option<Geometry> {
+        let (id, at) = self.first?;
+        picked_part(&ctx.doc.entities().get(id)?.geom, at)
+    }
+
+    /// 収まらない角があるとき、クリックする前に数を言う。
+    fn entity_note(&self, id: EntityId, at: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let (_, change) = self.plan(id, at, ctx).ok()??;
+        let (made, skipped) = (change.changed, change.skipped);
+        (skipped > 0).then(|| {
+            if self.fillet {
+                format!("{made} か所だけ丸めます（{skipped} か所は半径が大きすぎます）")
+            } else {
+                format!("{made} か所だけ面取りします（{skipped} か所は距離が大きすぎます）")
+            }
+        })
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
-        // ---- 値の入力待ち ----
         if let Some(pending) = self.editing {
-            let StepInput::Number(v) = input else {
-                return match input {
-                    StepInput::Enter => {
-                        self.editing = None;
-                        StepOutcome::Continue
-                    }
-                    _ => StepOutcome::Reject("数値を指定してください".to_owned()),
-                };
+            return match input {
+                StepInput::Number(v) => self.set_value(pending, v, ctx),
+                StepInput::Enter => {
+                    self.editing = None;
+                    StepOutcome::Continue
+                }
+                _ => StepOutcome::Reject("数値を指定してください".to_owned()),
             };
-            if !v.is_finite() || v <= 0.0 {
-                return StepOutcome::Reject("0 より大きい値を指定してください".to_owned());
-            }
-            let mut s = ctx.settings;
-            match pending {
-                CornerSetting::Radius => {
-                    s.fillet_radius = v;
-                    self.editing = None;
-                }
-                CornerSetting::Distance1 => {
-                    s.chamfer_d1 = v;
-                    self.editing = Some(CornerSetting::Distance2 { d1: v });
-                }
-                CornerSetting::Distance2 { d1 } => {
-                    s.chamfer_d1 = d1;
-                    s.chamfer_d2 = v;
-                    self.editing = None;
-                }
-            }
-            return StepOutcome::Setting(s);
         }
 
         match input {
@@ -1195,38 +1274,60 @@ impl Tool for CornerTool {
                 self.editing = Some(CornerSetting::Distance1);
                 StepOutcome::Continue
             }
+            StepInput::Word(w) if w == "P" => {
+                self.whole = !self.whole;
+                self.first = None;
+                StepOutcome::Continue
+            }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
 
-            StepInput::Entity { id, at } => {
-                // 指したその場で断る。1 本目に受け付けると、矩形の隣の辺を指しても（同じ図形なので）
-                // 「別の線分を」としか出ず、矩形には使えないことが分からない。
-                if !is_line(ctx.doc, id) {
-                    return StepOutcome::Reject(LINES_ONLY.to_owned());
-                }
-                let Some((first_id, pick1)) = self.first else {
+            StepInput::Entity { id, at } => match self.plan(id, at, ctx) {
+                // 1 本目は覚えたまま。別の線を指すか、R / D で値を変えて指し直せる。
+                Err(why) => StepOutcome::Reject(why),
+                Ok(None) => {
                     self.first = Some((id, at));
-                    return StepOutcome::Continue;
-                };
-                if first_id == id {
-                    return StepOutcome::Reject("別の線分をクリックしてください".to_owned());
+                    StepOutcome::Continue
                 }
-                let cmd = CornerEntities::new(
-                    self.name(),
-                    first_id,
-                    id,
-                    pick1,
-                    at,
-                    self.kind(&ctx.settings),
-                );
-                self.first = None;
-                StepOutcome::ApplyAndContinue(Box::new(cmd))
-            }
+                Ok(Some((target, change))) => {
+                    let cmd = Box::new(CornerEntities::at(self.name(), target, self.kind(ctx)));
+                    self.first = None;
+                    match (change.skipped, self.fillet) {
+                        (0, _) => StepOutcome::ApplyAndContinue(cmd),
+                        (n, true) => StepOutcome::ApplyContinueAndTell(
+                            cmd,
+                            format!("{n} か所は、半径が大きすぎて丸められませんでした"),
+                        ),
+                        (n, false) => StepOutcome::ApplyContinueAndTell(
+                            cmd,
+                            format!("{n} か所は、距離が大きすぎて面取りできませんでした"),
+                        ),
+                    }
+                }
+            },
 
-            StepInput::Point(_) => StepOutcome::Reject("線分の上をクリックしてください".to_owned()),
+            StepInput::Point(_) => StepOutcome::Reject("線の上をクリックしてください".to_owned()),
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
             StepInput::Number(_) => StepOutcome::Reject(
                 "先に R（半径）または D（距離）で値を指定してください".to_owned(),
             ),
         }
+    }
+
+    /// 丸めた（面取りした・つないだ）後の形。
+    fn entity_preview(
+        &self,
+        id: EntityId,
+        at: Point2,
+        ctx: &mut PreviewCtx<'_>,
+    ) -> Option<EntityPreview> {
+        let (_, change) = self.plan(id, at, &ctx.tool).ok()??;
+        Some(EntityPreview {
+            removed: change.removed,
+            added: change.added,
+        })
+    }
+
+    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &mut PreviewCtx<'_>) -> Option<String> {
+        self.plan(id, at, &ctx.tool).err()
     }
 }

@@ -199,7 +199,6 @@ const OTHERS: &[(&str, &[&str])] = &[
             "RotateEntities",
             "ScaleEntities",
             "SetBinding",
-            "SetCurrentLayer",
             "SetDefinitionContents",
             "SetDefinitionParams",
             "SetInstanceOverride",
@@ -334,13 +333,7 @@ fn later_command(id: Id) -> Box<dyn Command> {
         Id::Layer(id) => {
             let mut on_the_layer = line(3.0);
             on_the_layer.layer = id;
-            Box::new(MacroCommand::new(
-                "LATER",
-                vec![
-                    Box::new(SetCurrentLayer::new(id)),
-                    Box::new(AddEntities::one("LATER", on_the_layer)),
-                ],
-            ))
+            Box::new(AddEntities::one("LATER", on_the_layer))
         }
         Id::Group(id) => Box::new(Ungroup::new("LATER", id)),
         Id::Definition(id) => Box::new(InsertInstance::new("LATER", id, PLACED, LayerId::ZERO)),

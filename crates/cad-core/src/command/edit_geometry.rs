@@ -5,9 +5,10 @@ use crate::component::{shown_parts, DefinitionTable};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, EntityStore, Geometry};
 use crate::error::{CadError, Result};
-use crate::geom::corner::{chamfer, fillet, CornerResult};
+use crate::geom::corner;
+pub use crate::geom::corner::CornerKind;
 use crate::geom::trim::{extend, trim, Edge};
-use crate::geom::{Aabb, Line, Point2};
+use crate::geom::{Aabb, Point2};
 use crate::layer::LayerTable;
 
 /// 切る・伸ばす相手になる線の一覧。**見えている図形ぜんぶ**で、コンポーネントの配置は、見えている中身に
@@ -239,32 +240,65 @@ impl Command for ExtendEntities {
 
 /// 角を処理する（FILLET / CHAMFER 共通）。
 ///
-/// 2 本の線分を切り詰め、間に図形を 1 つ挟む。
+/// 別々の図形なら、2 本を切り詰めるか延ばして、間に図形を 1 つ挟む（角でつなぐときは挟まない）。
+/// 1 本のポリラインの中の角なら、1 本のまま形を変える。どちらも、元の図形の ID と属性は変わらない。
 #[derive(Debug)]
 pub struct CornerEntities {
     name: &'static str,
-    first: EntityId,
-    second: EntityId,
-    pick1: Point2,
-    pick2: Point2,
+    target: CornerTarget,
     kind: CornerKind,
-    /// Undo 用に、実行前の 2 線分を控える。
+    /// Undo 用に、実行前の形を控える。
     originals: Vec<(EntityId, Geometry)>,
     /// 挟んだ図形。Undo で消し、Redo では同じ ID で作り直す。
     created: Created<Entity>,
 }
 
-/// 角の処理の種類。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CornerKind {
-    /// 半径を指定して丸める。
-    Fillet { radius: f64 },
-    /// 2 つの距離を指定して面取りする。
-    Chamfer { d1: f64, d2: f64 },
+/// どの角を処理するか。
+#[derive(Clone, Copy, Debug)]
+pub enum CornerTarget {
+    /// 指した 2 本の角。同じ図形を 2 回指したら、そのポリラインの中の角。
+    Picked([(EntityId, Point2); 2]),
+    /// ポリラインの角ぜんぶ。
+    Whole(EntityId),
+}
+
+impl CornerTarget {
+    /// どう変わるか。図面は変えない。クリックする前に見せる形も、ここから求める。
+    ///
+    /// # Errors
+    ///
+    /// 図形が無いとき・相手にできないとき・指定した値で成り立つ形が無いとき。
+    pub fn change(&self, entities: &EntityStore, kind: CornerKind) -> Result<corner::CornerChange> {
+        let geom = |id: EntityId| {
+            let e = entities.get(id).ok_or(CadError::EntityNotFound)?;
+            Ok(&e.geom)
+        };
+        match *self {
+            Self::Picked([(a, pick1), (b, pick2)]) if a == b => match geom(a)? {
+                Geometry::Polyline(p) => corner::within(p, pick1, pick2, kind),
+                _ => Err(CadError::NotEditable("同じ図形が 2 回指定されました")),
+            },
+            Self::Picked([(a, pick1), (b, pick2)]) => {
+                corner::between(geom(a)?, geom(b)?, pick1, pick2, kind)
+            }
+            Self::Whole(id) => match geom(id)? {
+                Geometry::Polyline(p) => corner::all_corners(p, kind),
+                _ => Err(CadError::NotEditable("ポリラインを指してください")),
+            },
+        }
+    }
+
+    /// 変える図形。`change` の `first`・`second` の順。
+    fn ids(&self) -> Vec<EntityId> {
+        match *self {
+            Self::Picked([(a, _), (b, _)]) if a != b => vec![a, b],
+            Self::Picked([(id, _), _]) | Self::Whole(id) => vec![id],
+        }
+    }
 }
 
 impl CornerEntities {
-    /// 2 本の線分と、それぞれのクリック位置、処理の種類を指定して作る。
+    /// 2 本と、それぞれのクリック位置、処理の種類を指定して作る。
     #[must_use]
     pub fn new(
         name: &'static str,
@@ -274,76 +308,55 @@ impl CornerEntities {
         pick2: Point2,
         kind: CornerKind,
     ) -> Self {
+        let target = CornerTarget::Picked([(first, pick1), (second, pick2)]);
+        Self::at(name, target, kind)
+    }
+
+    /// どの角かを指定して作る。
+    #[must_use]
+    pub fn at(name: &'static str, target: CornerTarget, kind: CornerKind) -> Self {
         Self {
             name,
-            first,
-            second,
-            pick1,
-            pick2,
+            target,
             kind,
             originals: Vec::new(),
             created: Created::new(),
         }
     }
 
-    /// 適用後に挟まれた図形の ID。適用前は `None`。
+    /// 適用後に挟まれた図形の ID。適用前と、何も挟まなかったときは `None`。
     #[must_use]
     pub fn created(&self) -> Option<EntityId> {
         self.created.first()
-    }
-
-    fn line_of(ctx: &EditCtx<'_>, id: EntityId) -> Result<(Entity, Line)> {
-        let entity = ctx
-            .entities()
-            .get(id)
-            .ok_or(CadError::EntityNotFound)?
-            .clone();
-        match entity.geom {
-            Geometry::Line(l) => Ok((entity, l)),
-            _ => Err(CadError::NotEditable(
-                "FILLET / CHAMFER は線分同士にのみ対応しています",
-            )),
-        }
     }
 }
 
 impl Command for CornerEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.originals.clear();
-
-        if self.first == self.second {
-            return Err(CadError::NotEditable("同じ線分が 2 回指定されました"));
+        let change = self.target.change(ctx.entities(), self.kind)?;
+        let ids = self.target.ids();
+        let shapes: Vec<Geometry> = [Some(change.first), change.second]
+            .into_iter()
+            .flatten()
+            .collect();
+        for shape in &shapes {
+            shape.validate()?;
         }
-
-        let (entity1, l1) = Self::line_of(ctx, self.first)?;
-        let (_, l2) = Self::line_of(ctx, self.second)?;
-
-        let (result, bridge): (CornerResult, Geometry) = match self.kind {
-            CornerKind::Fillet { radius } => {
-                let (r, arc) = fillet(&l1, &l2, self.pick1, self.pick2, radius).ok_or(
-                    CadError::NotEditable("この角は指定した半径で丸められません"),
-                )?;
-                (r, Geometry::Arc(arc))
-            }
-            CornerKind::Chamfer { d1, d2 } => {
-                let (r, seg) = chamfer(&l1, &l2, self.pick1, self.pick2, d1, d2).ok_or(
-                    CadError::NotEditable("この角は指定した距離で面取りできません"),
-                )?;
-                (r, Geometry::Line(seg))
-            }
-        };
 
         // 間に挟む図形は 1 本目の属性を引き継ぐ。
         // 先に作る。作れなければ、まだ何も変えていないうちに失敗する。
-        let mut piece = entity1;
-        piece.geom = bridge;
-        self.created.add(ctx, piece)?;
+        let first = ids.first().and_then(|id| ctx.entities().get(*id));
+        let mut piece = first.ok_or(CadError::EntityNotFound)?.clone();
+        if let Some(bridge) = change.bridge {
+            piece.geom = bridge;
+            self.created.add(ctx, piece)?;
+        }
 
-        // 2 線分を切り詰める。
-        for (id, line) in [(self.first, result.first), (self.second, result.second)] {
+        for (id, shape) in ids.into_iter().zip(shapes) {
             let slot = ctx.entity_mut(id)?;
-            self.originals.push((id, slot.geom.clone()));
-            slot.geom = Geometry::Line(line);
+            self.originals
+                .push((id, std::mem::replace(&mut slot.geom, shape)));
         }
         Ok(())
     }
@@ -365,6 +378,7 @@ impl Command for CornerEntities {
 mod tests {
     use super::*;
     use crate::geom::tolerance::eq_len;
+    use crate::geom::Line;
     use crate::group::GroupTable;
     use crate::layer::LayerId;
 
@@ -718,5 +732,49 @@ mod tests {
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         cmd.execute(&mut ctx).unwrap();
         assert_eq!(ctx.entities().len(), 3);
+    }
+
+    /// ポリラインの角は、1 本のまま変わる。ID・色はそのままで、図形は増えない。Undo / Redo で行き来できる。
+    /// 角でつなぐときも、線分 2 本のまま何も増えない。
+    #[test]
+    fn a_polyline_corner_keeps_the_entity_and_a_sharp_corner_adds_nothing() {
+        use crate::geom::Polyline;
+        use crate::layer::{AciColor, ColorSpec};
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let rect = Polyline::rectangle(Point2::ORIGIN, Point2::new(40.0, 20.0));
+        let mut entity = Entity::new(Geometry::Polyline(rect), LayerId::ZERO);
+        entity.color = ColorSpec::Aci(AciColor(3));
+        let id = ctx.add_entity(entity.clone());
+        let a = ctx.add_entity(line_entity(line(60.0, 0.0, 70.0, 0.0)));
+        let b = ctx.add_entity(line_entity(line(50.0, 10.0, 50.0, 20.0)));
+        let fillet = CornerKind::Fillet { radius: 4.0 };
+        let sharp = CornerKind::Fillet { radius: 0.0 };
+        let on_sides = [(id, Point2::new(20.0, 0.0)), (id, Point2::new(40.0, 10.0))];
+        let on_lines = [(a, Point2::new(65.0, 0.0)), (b, Point2::new(50.0, 15.0))];
+        for (target, kind, moved, vertices) in [
+            (CornerTarget::Picked(on_sides), fillet, id, Some(5)),
+            (CornerTarget::Whole(id), fillet, id, Some(8)),
+            (CornerTarget::Picked(on_lines), sharp, a, None),
+        ] {
+            let before: Vec<_> = ctx.entities().iter().map(|(i, e)| (i, e.clone())).collect();
+            let mut cmd = CornerEntities::at("T", target, kind);
+            cmd.execute(&mut ctx).unwrap();
+            let after: Vec<_> = ctx.entities().iter().map(|(i, e)| (i, e.clone())).collect();
+            assert_eq!(after.len(), 3, "増えない");
+            assert_ne!(after, before);
+            let changed = ctx.entities().get(moved).unwrap();
+            if let (Some(n), Geometry::Polyline(p)) = (vertices, &changed.geom) {
+                assert_eq!((p.vertex_count(), changed.color), (n, entity.color));
+            }
+            cmd.undo(&mut ctx).unwrap();
+            assert!(ctx
+                .entities()
+                .iter()
+                .eq(before.iter().map(|(i, e)| (*i, e))));
+            cmd.execute(&mut ctx).unwrap();
+            assert!(ctx.entities().iter().eq(after.iter().map(|(i, e)| (*i, e))));
+            cmd.undo(&mut ctx).unwrap();
+        }
     }
 }

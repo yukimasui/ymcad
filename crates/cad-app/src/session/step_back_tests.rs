@@ -6,7 +6,7 @@
 
 use super::steps::{REDO_UNAVAILABLE, STEP_BACK_BLOCKED, STEP_BACK_FORGOTTEN};
 use super::*;
-use cad_core::command::{AddEntities, AddLayer, SetCurrentLayer, SetLayerProperties};
+use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
 use cad_core::geom::Line;
 use cad_core::{AciColor, LayerId, Text};
 
@@ -307,6 +307,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 T("R"),
                 E,
                 C(31.0, 0.0),
+                T("P"),
             ],
         ),
         (
@@ -318,6 +319,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 C(2.0, 0.0),
                 C(5.0, 3.0),
                 C(31.0, 0.0),
+                T("P"),
             ],
         ),
         // 置く → 角の切り替え → 続けて置く → 通過点。
@@ -781,21 +783,30 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 2);
-    assert_eq!(s.prompt(), "2 本目の線分をクリック [半径(R)=3]:");
+    assert_eq!(
+        s.prompt(),
+        "2 本目の線をクリック [半径(R)=3] <Shift を押している間は角をつなぐ>:"
+    );
     click(&mut s, &mut doc, 0.0, 8.0);
     assert_eq!(doc.entities().len(), 3, "2 本目から打ち直せる");
     u(&mut s, &mut doc);
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)=3]:");
+    assert_eq!(
+        s.prompt(),
+        "1 本目の線をクリック [半径(R)=3/ポリライン全体(P)] <Enter で終了>:"
+    );
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "半径を指定 <Enter で 3 のまま>:");
+    assert_eq!(
+        s.prompt(),
+        "半径を指定（0 で角をつなぐ） <Enter で 3 のまま>:"
+    );
     assert!(
         cad_core::geom::tolerance::eq_len(s.settings.fillet_radius, 3.0),
         "覚えた半径は戻さない"
     );
 }
 
-/// 断られた FILLET は 1 本目からやり直しになるので、手に数えて 2 本目待ちへ戻れる。
+/// 断られた FILLET は 1 本目を覚えたままなので、手に数えない。すぐ別の線を指せて、戻すと 1 本目待ち。
 #[test]
 fn a_refused_corner_can_be_retried_from_the_second_pick() {
     let (mut s, mut doc) = (Session::new(), Document::new());
@@ -807,11 +818,11 @@ fn a_refused_corner_can_be_retried_from_the_second_pick() {
     click(&mut s, &mut doc, 8.0, 5.0);
     assert_eq!(errors(&s).len(), 1, "前提: 平行で断られた");
     assert_eq!(doc.entities().len(), 3);
-    let revision = doc.revision();
+    assert!(s.prompt().starts_with("2 本目の線"), "{}", s.prompt());
 
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "2 本目の線分をクリック [半径(R)=1]:");
-    assert_eq!(doc.revision(), revision, "図面は変えていないので戻さない");
+    assert!(s.prompt().starts_with("1 本目の線"), "{}", s.prompt());
+    click(&mut s, &mut doc, 8.0, 0.0);
     click(&mut s, &mut doc, 0.0, 30.0);
     assert_eq!(doc.entities().len(), 4, "丸められた: {:?}", errors(&s));
 }
@@ -871,6 +882,45 @@ fn going_back_stops_at_a_change_between_two_steps() {
     assert_eq!(doc.entities().len(), 1, "新しく描いたぶんは戻せる");
 }
 
+/// 現在レイヤの切り替えは、図面の変更に数えない。間に何度挟まっても、線を 1 本ずつ戻せる。
+#[test]
+fn switching_the_current_layer_does_not_block_going_back() {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    doc.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+        .expect("レイヤ");
+    let wall = doc.layers().by_name("壁").expect("ある");
+    let switch = |s: &mut Session, doc: &mut Document, to| {
+        s.set_current_layer(to, doc);
+        assert_eq!(doc.layers().current(), to);
+    };
+    feed_all(&mut s, &mut doc, &["L", "0,0", "10,0"]);
+    switch(&mut s, &mut doc, wall);
+    u(&mut s, &mut doc);
+    assert!(doc.entities().is_empty(), "切り替えの前の線");
+
+    feed(&mut s, &mut doc, "10,0");
+    switch(&mut s, &mut doc, LayerId::ZERO);
+    switch(&mut s, &mut doc, wall);
+    feed(&mut s, &mut doc, "10,10");
+    switch(&mut s, &mut doc, LayerId::ZERO);
+    u(&mut s, &mut doc);
+    assert_eq!(ends(&doc), vec![((0.0, 0.0), (10.0, 0.0))]);
+    u(&mut s, &mut doc);
+    assert!(doc.entities().is_empty(), "2 手");
+    assert_eq!(s.last_point(), Some(p(0.0, 0.0)));
+    assert_eq!(count(&s, STEP_BACK_BLOCKED), 0);
+
+    // ほかの変更が挟まっていれば、その後で切り替えても、今までどおり止まる。
+    feed(&mut s, &mut doc, "10,0");
+    panel_change(&mut s, &mut doc);
+    let color = layer_color(&doc);
+    switch(&mut s, &mut doc, wall);
+    u(&mut s, &mut doc);
+    assert_eq!(doc.entities().len(), 1);
+    assert_eq!(layer_color(&doc), color);
+    assert_eq!(count(&s, STEP_BACK_BLOCKED), 1);
+}
+
 /// 図面に入れていない手（POLYLINE の点・FILLET の 1 本目）は、間に変更が挟まっても戻せる。
 /// その前の、図面を変えた手は戻さない。
 #[test]
@@ -894,7 +944,10 @@ fn steps_that_did_not_touch_the_drawing_can_always_go_back() {
     click(&mut s, &mut doc, 55.0, 0.0);
     panel_change(&mut s, &mut doc);
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)=3]:");
+    assert_eq!(
+        s.prompt(),
+        "1 本目の線をクリック [半径(R)=3/ポリライン全体(P)] <Enter で終了>:"
+    );
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 4, "丸めた手は戻さない");
     assert_eq!(count(&s, STEP_BACK_BLOCKED), 1);
@@ -908,7 +961,7 @@ fn locked_entities_do_not_come_back_into_the_selection() {
         .expect("レイヤ");
     let l1 = doc.layers().by_name("L1").expect("ある");
     let a = add_line(&mut doc, p(0.0, 0.0), p(10.0, 0.0));
-    doc.apply(Box::new(SetCurrentLayer::new(l1))).expect("切替");
+    doc.set_current_layer(l1).expect("切替");
     doc.apply(Box::new(AddEntities::one(
         "LINE",
         Entity::new(Geometry::Line(Line::new(p(0.0, 5.0), p(10.0, 5.0))), l1),
@@ -940,7 +993,7 @@ fn a_restored_tool_does_not_keep_a_locked_entity() {
     add_line(&mut doc, p(0.0, 5.0), p(10.0, 5.0));
     feed(&mut s, &mut doc, "F");
     click(&mut s, &mut doc, 8.0, 0.0);
-    click(&mut s, &mut doc, 8.0, 5.0); // 平行で断られ、1 本目待ちに戻る
+    feed(&mut s, &mut doc, "P"); // 1 本目を忘れて、ポリライン全体を待つ
     s.apply_external(
         Box::new(SetLayerProperties::new(LayerId::ZERO).locked(true)),
         &mut doc,

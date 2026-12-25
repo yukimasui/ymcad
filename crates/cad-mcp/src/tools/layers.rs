@@ -2,9 +2,7 @@
 //!
 //! 共通の約束は [`super::mutate`]（1 回の呼び出しで `apply` 1 回）。
 
-use cad_core::command::{
-    AddLayer, DeleteLayer, EditCtx, RenameLayer, SetCurrentLayer, SetLayerProperties,
-};
+use cad_core::command::{AddLayer, DeleteLayer, EditCtx, RenameLayer, SetLayerProperties};
 use cad_core::layer::LineType;
 use cad_core::{AciColor, Command, Document, LayerId};
 use serde_json::{json, Value};
@@ -41,8 +39,9 @@ linetype は continuous / dashed / center / hidden（省略時 continuous）。�
 pub(super) const UPDATE_LAYER: Tool = Tool {
     name: "update_layer",
     title: "レイヤを変える",
-    description: "レイヤ（name）の名前・色・表示・ロック・線種を、指定した項目だけ変える。make_current: true で現在レイヤにする\
-（新しく描く図形の既定の置き場所）。全部で 1 回の呼び出しが undo 1 回ぶん。レイヤ 0 の名前は変えられない。\
+    description: "レイヤ（name）の名前・色・表示・ロック・線種を、指定した項目だけ変える。全部で 1 回の呼び出しが undo 1 回ぶん。\
+make_current: true で現在レイヤにする（新しく描く図形の既定の置き場所。図面と一緒に保存される）。\
+現在レイヤの切り替えは履歴に積まず、undo しても戻らない。make_current だけの呼び出しの後の undo は、その前の変更を取り消す。レイヤ 0 の名前は変えられない。\
 非表示・ロック中のレイヤの図形は他の道具で変えられないので、変える前に visible: true / locked: false にする。",
     schema: || {
         (
@@ -53,7 +52,7 @@ pub(super) const UPDATE_LAYER: Tool = Tool {
                 "visible": { "type": "boolean", "description": "表示するか" },
                 "locked": { "type": "boolean", "description": "ロックするか（ロック中の図形は変えられない）" },
                 "linetype": linetype_schema(),
-                "make_current": { "type": "boolean", "description": "true なら現在レイヤにする" },
+                "make_current": { "type": "boolean", "description": "true なら現在レイヤにする（undo では戻らない）" },
             }),
             &["name"],
         )
@@ -257,16 +256,21 @@ fn update_layer(s: &mut Server, a: &Args) -> ToolResult {
         check_layer_name(&s.doc, new_name, Some(id))?;
         commands.push(Box::new(RenameLayer::new(id, new_name)));
     }
-    if make_current && s.doc.layers().current() != id {
-        commands.push(Box::new(SetCurrentLayer::new(id)));
-    }
-    if commands.is_empty() {
+    let switches = make_current && s.doc.layers().current() != id;
+    if commands.is_empty() && !switches {
         return Err(
             "変える項目がありません（rename_to・color・visible・locked・linetype・make_current のどれかを指定してください）"
                 .to_owned(),
         );
     }
-    apply(s, "LAYER", commands)?;
+    if !commands.is_empty() {
+        apply(s, "LAYER", commands)?;
+    }
+    if switches {
+        s.doc
+            .set_current_layer(id)
+            .map_err(|e| format!("現在レイヤにできませんでした: {e}"))?;
+    }
     Ok(json!({ "drawing": s.tag().name(), "layer": layer_json(&s.doc, id) }))
 }
 
@@ -384,6 +388,28 @@ mod tests {
         );
     }
 
+    /// 現在レイヤの切り替えは履歴に積まず、未保存の変更にもしない。ほかの項目と一緒なら、その項目だけが戻る。
+    #[test]
+    fn making_a_layer_current_is_not_an_undo_step() {
+        let dir = TempDir::new("layers-current");
+        let mut s = layered(&dir);
+        s.doc.mark_saved(None);
+        let steps = s.doc.history().len();
+        let update = |s: &mut Server, args: Value| ok(s, "update_layer", args)["layer"].clone();
+        let layer = update(&mut s, json!({"name": "WALL", "make_current": true}));
+        assert_eq!(layer["current"], true);
+        assert_eq!((s.doc.history().len(), s.doc.is_dirty()), (steps, false));
+
+        let both = json!({"name": "0", "color": 5, "make_current": true});
+        assert_eq!(update(&mut s, both)["current"], true);
+        assert_eq!(s.doc.history().len(), steps + 1);
+        ok(&mut s, "undo", json!({}));
+        let list = ok(&mut s, "list_layers", json!({}));
+        let zero = layer_of(&list, "0");
+        assert_ne!(zero["color"], 5);
+        assert_eq!(zero["current"], true);
+    }
+
     /// 複数の項目の変更は 1 つの MacroCommand（undo 1 回）。Macro を外すと履歴が 2 つ以上増えて落ちる。
     #[test]
     fn update_layer_is_one_undo_step() {
@@ -392,12 +418,11 @@ mod tests {
         let r = mutate(
             &mut s,
             "update_layer",
-            json!({"name": "WALL", "rename_to": "外壁", "color": 5, "linetype": "dashed", "make_current": true}),
+            json!({"name": "WALL", "rename_to": "外壁", "color": 5, "linetype": "dashed"}),
         );
         assert_eq!(r["layer"]["name"], "外壁");
         assert_eq!(r["layer"]["color"], 5);
         assert_eq!(r["layer"]["linetype"], "dashed");
-        assert_eq!(r["layer"]["current"], true);
         assert_eq!(s.doc.history().undo_name(), Some("LAYER"));
         // 名前が変わっても図形は同じレイヤのまま。
         let wall_line = eid(&s, 1);

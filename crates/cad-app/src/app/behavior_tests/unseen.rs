@@ -1,8 +1,6 @@
 //! 操作の結果が見えないときは、理由と出し方を必ず言うこと（Issue #147）。
 
-use cad_core::command::{
-    AddEntities, AddLayer, DefineComponent, SetCurrentLayer, SetLayerProperties,
-};
+use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetLayerProperties};
 use cad_core::component::{shown_parts, Placement};
 use cad_core::geom::{Line, Point2, Polyline};
 use cad_core::{AciColor, Entity, Geometry, Instance, LayerId};
@@ -31,8 +29,9 @@ fn set_visible(h: &mut Harness<'_, CadApp>, name: &str, visible: bool) {
 }
 
 fn set_current(h: &mut Harness<'_, CadApp>, name: &str) {
-    let set = SetCurrentLayer::new(layer(h, name));
-    h.state_mut().doc.apply(Box::new(set)).expect("現在レイヤ");
+    let layer = layer(h, name);
+    let doc = &mut h.state_mut().doc;
+    doc.set_current_layer(layer).expect("現在レイヤ");
 }
 
 /// `at` から右へ 100 の線。

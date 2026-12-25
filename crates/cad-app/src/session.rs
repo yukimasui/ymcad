@@ -11,7 +11,7 @@ use cad_core::command::Picked;
 use cad_core::component;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::snap::SnapBase;
-use cad_core::{Document, Entity, EntityId, Geometry, GroupId};
+use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
 use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
@@ -206,6 +206,8 @@ pub struct Session {
     foretold: Option<String>,
     /// OFFSET の、最後に求めた形。
     offsets: OffsetCache,
+    /// `Shift` を押しているか（[`Self::set_shift`]）。
+    shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
     aim: aim::Aim,
 }
@@ -246,6 +248,7 @@ impl Session {
             shown_grips: ShownGrips::default(),
             foretold: None,
             offsets: OffsetCache::default(),
+            shift: false,
         }
     }
 
@@ -284,7 +287,10 @@ impl Session {
             return prompt.to_owned();
         }
         match &self.tool {
-            Some(t) => t.prompt_with(&self.shown_settings()),
+            Some(t) => {
+                let shifted = self.shift.then(|| t.prompt_while_shift()).flatten();
+                shifted.unwrap_or_else(|| t.prompt_with(&self.shown_settings()))
+            }
             None => IDLE_PROMPT.to_owned(),
         }
     }
@@ -297,7 +303,10 @@ impl Session {
             selecting: self.awaiting_selection,
             gripping: self.is_gripping(),
             wants_entity: !self.awaiting_selection && self.wants_entity(),
-            pointer_hints: self.tool.as_ref().map_or(&[], |t| t.pointer_hints()),
+            pointer_hints: self
+                .tool
+                .as_ref()
+                .map_or(&[], |t| t.pointer_hints(self.shift)),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
             click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
@@ -464,12 +473,7 @@ impl Session {
     /// 文字の変換中と、打っている文字を図面に置けない間は断る。直している文字のレイヤを固定すると、[`Self::revalidate`] が打った分ごと
     /// 取り消してしまう（変換中でなければ、パネルを押した時点で確定している）。
     pub fn apply_external(&mut self, cmd: Box<dyn cad_core::Command>, doc: &mut Document) {
-        if self.text_entry().is_some_and(TextEntry::is_composing) {
-            self.cmdline
-                .error("変換中です。確定するか Esc で取り消してからもう一度");
-            return;
-        }
-        if self.refuse_unplaceable() {
+        if self.refuse_panel_change() {
             return;
         }
         let name = cmd.name();
@@ -483,6 +487,29 @@ impl Session {
         if was_idle && name == MOVE_TO_LAYER_COMMAND {
             self.note_moved_out(&ids_before, doc);
         }
+    }
+
+    /// 現在レイヤを切り替える。文字を打っている間に断るのは [`Self::apply_external`] と同じ
+    /// （打っている文字が、始めたときと違うレイヤに入る）。
+    pub fn set_current_layer(&mut self, layer: LayerId, doc: &mut Document) {
+        if self.refuse_panel_change() {
+            return;
+        }
+        let before = doc.revision();
+        match doc.set_current_layer(layer) {
+            Ok(()) => self.follow_revision(before, doc),
+            Err(e) => self.cmdline.error(format!("現在レイヤの切り替え: {e}")),
+        }
+    }
+
+    /// 文字の変換中か、打っている文字を図面に置けない間なら、理由を言って `true`。
+    fn refuse_panel_change(&mut self) -> bool {
+        if self.text_entry().is_some_and(TextEntry::is_composing) {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してからもう一度");
+            return true;
+        }
+        self.refuse_unplaceable()
     }
 
     /// レイヤへ移した結果、選択から外れた図形があれば案内する（実行中でないときだけ）。
@@ -688,7 +715,13 @@ impl Session {
             typed: self.typed_value(),
             cursor: self.cursor,
             offsets: &self.offsets,
+            shift: self.shift,
         }
+    }
+
+    /// `Shift` を押しているか。毎フレーム伝える（クリックは、押したときの値で上書きする）。
+    pub fn set_shift(&mut self, shift: bool) {
+        self.shift = shift;
     }
 
     /// ラバーバンド。カーソル位置に応じた確定前の図形。
@@ -730,6 +763,20 @@ impl Session {
         };
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
         self.tool.as_ref()?.entity_refusal(id, at, &mut ctx)
+    }
+
+    /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
+    pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
+        let ClickTarget::Entity { id, at } = *target else {
+            return None;
+        };
+        self.tool.as_ref()?.entity_note(id, at, &self.ctx(doc))
+    }
+
+    /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
+    #[must_use]
+    pub fn held_part(&self, doc: &Document) -> Option<Geometry> {
+        self.tool.as_ref()?.held_part(&self.ctx(doc))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -1375,6 +1422,11 @@ impl Session {
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
             }
+            StepOutcome::ApplyContinueAndTell(cmd, note) => {
+                if self.apply_and_continue(cmd, tool, before, doc) {
+                    self.cmdline.info(note);
+                }
+            }
             StepOutcome::ApplyAndRemember(cmd, settings) => {
                 let typed_height = before.typed_height();
                 if self.apply_and_continue(cmd, tool, before, doc) {
@@ -1603,15 +1655,8 @@ impl Session {
 
     /// なぞり終えた。`picked` は、横切った図形と、それぞれの横切った所。
     pub fn handle_trace(&mut self, picked: Vec<Picked>, shift: bool, doc: &mut Document) {
-        self.set_shift(shift);
+        self.shift = shift;
         self.advance(false, false, |tool, ctx| tool.trace(picked, ctx), doc);
-    }
-
-    /// `Shift` が押されているかを、実行中のツールへ伝える（[`Tool::set_shift`]）。
-    pub fn set_shift(&mut self, shift: bool) {
-        if let Some(tool) = &mut self.tool {
-            tool.set_shift(shift);
-        }
     }
 
     /// キャンバスがクリックされた。
@@ -1625,8 +1670,8 @@ impl Session {
         doc: &mut Document,
         picker: &mut dyn Picker,
     ) {
-        self.set_shift(shift);
         self.forget_stale_windows();
+        self.shift = shift;
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
             ClickTarget::Point(p) => self.point_clicked(p, doc),
@@ -2026,6 +2071,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
         format!("全選択: {selected} 個のオブジェクトを選択{note}")
     }
 }
+
+#[cfg(test)]
+mod corner_tests;
 
 #[cfg(test)]
 mod draw_arc_tests;
@@ -3533,65 +3581,7 @@ mod flow_tests {
         assert!(s
             .cmdline
             .history()
-            .any(|l| l.text.contains("別の線分をクリック")));
-    }
-
-    /// 線分以外は、1 本目でも 2 本目でも、指したその場で断る（Issue #140）。案内のとおり EXPLODE すれば使える。
-    #[test]
-    fn corners_refuse_anything_but_lines_at_once() {
-        for name in ["F", "CHA"] {
-            let (mut s, mut doc) = setup();
-            for text in ["REC", "0,0", "50,50", "C", "100,0", "5"] {
-                feed(&mut s, &mut doc, text);
-            }
-            draw_line(&mut s, &mut doc, "0,80", "50,80");
-            let refused = |s: &Session| {
-                let text =
-                    "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
-                let lines = s.cmdline.history();
-                lines
-                    .filter(|l| l.kind == LineKind::Error && l.text == text)
-                    .count()
-            };
-
-            feed(&mut s, &mut doc, name);
-            click(&mut s, &mut doc, 25.0, 0.0);
-            assert_eq!(refused(&s), 1, "{name}: 矩形");
-            click(&mut s, &mut doc, 105.0, 0.0);
-            assert_eq!(refused(&s), 2, "{name}: 円");
-            assert!(s.prompt().starts_with("1 本目"), "{name}");
-            click(&mut s, &mut doc, 25.0, 80.0);
-            click(&mut s, &mut doc, 50.0, 25.0);
-            assert_eq!(refused(&s), 3, "{name}: 2 本目の矩形");
-            assert!(
-                s.prompt().starts_with("2 本目"),
-                "{name}: 1 本目は覚えたまま"
-            );
-            s.cancel();
-            assert_eq!(doc.entities().len(), 3, "{name}: 図面は変わらない");
-
-            feed(&mut s, &mut doc, "X");
-            click(&mut s, &mut doc, 25.0, 0.0);
-            enter(&mut s, &mut doc);
-            feed(&mut s, &mut doc, name);
-            click(&mut s, &mut doc, 25.0, 0.0);
-            click(&mut s, &mut doc, 50.0, 25.0);
-            assert_eq!(refused(&s), 3, "{name}");
-            assert_eq!(doc.entities().len(), 2 + 4 + 1, "{name}: 角ができた");
-        }
-    }
-
-    /// 半径や距離に 0 以下を入れたら断られること。
-    #[test]
-    fn corner_values_must_be_positive() {
-        let (mut s, mut doc) = setup();
-        feed(&mut s, &mut doc, "F");
-        feed(&mut s, &mut doc, "R");
-        feed(&mut s, &mut doc, "0");
-        assert!(s.cmdline.history().any(|l| l.kind == LineKind::Error));
-
-        feed(&mut s, &mut doc, "-1");
-        assert!(s.has_active_tool(), "断られてもコマンドは続く");
+            .any(|l| l.text.contains("別の線をクリック")));
     }
 
     // ---- コンポーネント ---------------------------------------------------

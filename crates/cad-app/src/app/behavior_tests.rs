@@ -22,6 +22,8 @@ mod component_edit;
 mod component_look;
 mod component_names;
 mod context_menu;
+mod corners;
+mod current_layer;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
@@ -1230,7 +1232,7 @@ fn status_info_labels_do_not_show_a_text_cursor() {
 
 mod panel_during_command {
     use super::*;
-    use cad_core::command::{AddLayer, DeleteLayer, SetCurrentLayer, SetLayerProperties};
+    use cad_core::command::{AddLayer, DeleteLayer, SetLayerProperties};
     use cad_core::layer::AciColor;
 
     /// パネルからの変更と同じ入口で図面を変える。
@@ -1267,7 +1269,8 @@ mod panel_during_command {
         let l1 = h.state().doc.layers().by_name("L1").expect("L1");
         let zero = h.state().doc.layers().by_name("0").expect("0");
         for (layer, segs) in [(l1, on_l1), (zero, on_0)] {
-            external(&mut h, Box::new(SetCurrentLayer::new(layer)));
+            let doc = &mut h.state_mut().doc;
+            doc.set_current_layer(layer).expect("現在レイヤ");
             for (a, b) in segs {
                 type_text(&mut h, "L");
                 press(&mut h, egui::Key::Enter);
@@ -3498,7 +3501,7 @@ fn space_does_nothing_and_only_a_click_discards() {
 /// （Issue #51）。修正前は全員が選択に入り、ロックされた一員まで動いていた。
 #[test]
 fn clicking_a_group_member_leaves_its_locked_member_out_of_the_selection() {
-    use cad_core::command::{AddLayer, CreateGroup, SetCurrentLayer, SetLayerProperties};
+    use cad_core::command::{AddLayer, CreateGroup, SetLayerProperties};
     use cad_core::layer::AciColor;
 
     let mut h = app();
@@ -3519,7 +3522,8 @@ fn clicking_a_group_member_leaves_its_locked_member_out_of_the_selection() {
     draw(&mut h, egui::pos2(300.0, 300.0), egui::pos2(500.0, 300.0));
     app_mut(&mut h, Box::new(AddLayer::new("L1", AciColor::WHITE)));
     let l1 = h.state().doc.layers().by_name("L1").expect("L1");
-    app_mut(&mut h, Box::new(SetCurrentLayer::new(l1)));
+    let doc = &mut h.state_mut().doc;
+    doc.set_current_layer(l1).expect("現在レイヤ");
     draw(&mut h, egui::pos2(300.0, 400.0), egui::pos2(500.0, 400.0));
     let ids: Vec<_> = h.state().doc.entities().ids().collect();
     assert_eq!(ids.len(), 2, "前提");

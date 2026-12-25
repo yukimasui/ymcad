@@ -355,6 +355,17 @@ fn open_layer_panel(h: &mut Harness<'_, CadApp>) {
     settle(h);
 }
 
+/// レイヤパネルのいちばん下の行の、現在レイヤの丸を押す。
+fn press_last_layer_radio(h: &mut Harness<'_, CadApp>) {
+    let radio = h
+        .query_all_by_role(egui::accesskit::Role::RadioButton)
+        .map(|n| n.rect().center())
+        // 文字の揃えのボタンも同じ役割。レイヤパネルはいちばん右にある。
+        .max_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)))
+        .expect("レイヤの行");
+    click(h, radio);
+}
+
 fn info_lines(h: &Harness<'_, CadApp>) -> Vec<String> {
     h.state()
         .session

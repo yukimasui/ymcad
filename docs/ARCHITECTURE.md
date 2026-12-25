@@ -39,7 +39,7 @@ src/
 │   ├── segment.rs    Segment, ArcSegment — ポリラインの 1 区間（直線か円弧。ADR-0056）
 │   ├── aabb.rs       Aabb
 │   ├── intersect.rs  交点計算
-│   ├── corner.rs     2 本の線分の角（FILLET / CHAMFER）
+│   ├── corner.rs     角の処理（FILLET / CHAMFER）。図形への当てはめは corner/shape.rs（ADR-0081）
 │   └── offset.rs     平行にずらした形（OFFSET）。ポリラインは offset/outline.rs（ADR-0061）
 ├── entity/
 │   ├── id.rs         EntityId { index, generation }
@@ -86,6 +86,7 @@ src/
 | v3 | 定義のパラメータと、式の束縛 |
 | v4 | ポリラインの円弧の区間（図形の種類 6。直線だけのポリラインは今までの種類 4 のまま。ADR-0056） |
 | v5 | 文字（図形の種類 7 と、束縛の項目 21〜24。ADR-0074） |
+| v6 | 図面の設定（現在レイヤ。ADR-0082） |
 
 ## `cad-app`
 
