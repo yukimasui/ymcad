@@ -99,3 +99,45 @@ fn ui_snapshot_endcomp_refused() {
         shot(&mut h, &format!("endcomp_refused_{width}"));
     }
 }
+
+/// 回転角の数字がスナップの名前と重ならないことと、倍率の段階のクリック・STRETCH の断りが収まること。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_insert_beside_snap() {
+    for width in [1280.0, 800.0] {
+        let mut h = door_at(width);
+        run(&mut h, "I");
+        run(&mut h, "扉");
+        click(&mut h, egui::pos2(width * 0.6, 420.0));
+        let model = Point2::new(60.0, 60.0);
+        let corner = h.state().viewport().model_to_screen(model);
+        hover(&mut h, corner + egui::vec2(3.0, 4.0));
+        shot(&mut h, &format!("insert_{width}_f_beside_snap"));
+        press(&mut h, egui::Key::Enter);
+        let corner = h.state().viewport().model_to_screen(model);
+        click(&mut h, corner + egui::vec2(3.0, 4.0));
+        shot(&mut h, &format!("insert_{width}_g_scale_clicked"));
+        type_text(&mut h, "1e300");
+        shot(&mut h, &format!("insert_{width}_h_scale_huge"));
+        press(&mut h, egui::Key::Escape);
+        press(&mut h, egui::Key::Escape);
+
+        // 扉の弧にだけ掛かる窓。
+        run(&mut h, "S");
+        for x in [150.0, 100.0] {
+            let at = Point2::new(x, if x > 120.0 { 125.0 } else { 105.0 });
+            let at = h.state().viewport().model_to_screen(at);
+            hover(&mut h, at);
+            let pressed = x > 120.0;
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(STEPS);
+        }
+        press(&mut h, egui::Key::Enter);
+        shot(&mut h, &format!("stretch_refused_{width}"));
+    }
+}
