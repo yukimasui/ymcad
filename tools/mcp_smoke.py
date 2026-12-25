@@ -83,6 +83,7 @@ EXPECTED_TOOLS = {
     "add_entities",
     "modify_entities",
     "delete_entities",
+    "add_dimension",
     "move_entities",
     "rotate_entities",
     "scale_entities",
@@ -297,6 +298,15 @@ def edit_session(c: Client) -> None:
         f"3 点の円弧: {a}",
     )
     check(math.isclose(got[2]["geometry"]["angle"], 45), f"2 点の作図線: {got[2]}")
+
+    # --- 寸法 -----------------------------------------------------------------
+    slope = {"measures": "length", "start": [0, 0], "end": [30, 40], "line_at": [0, 90]}
+    c.fails("add_dimension", {"dimensions": [slope]}, "scale")
+    dims = c.ok("add_dimension", {"scale": 50, "dimensions": [slope, {**slope, "angle": 0, "template": "約 <>"}]})
+    check(dims["labels"] == ["50", "約 30"], f"寸法の文字: {dims}")
+    read = c.ok("get_entities", {"ids": dims["ids"]})["entities"][0]["geometry"]
+    check(read["value"] == 50 and read["scale"] == 50, f"寸法の値と大きさ: {read}")
+    c.ok("undo", {})
 
     # 拒まれる呼び出しは何も変えない。
     c.fails("add_entities", {"layer": "LOCKED", "entities": [{"type": "line", "start": [0, 0], "end": [1, 0]}]}, "ロック中")
@@ -763,7 +773,7 @@ def run(binary: Path, root: Path) -> list[Path]:
     types = sorted(e["geometry"]["type"] for e in got["entities"])
     # 図面に直接置かれた図形だけ（定義の中の図形は数えない。validate_ymc.py の --expect とは違う）。
     check(
-        set(types) == {"arc", "circle", "instance", "line", "polyline", "text", "xline"},
+        set(types) == {"arc", "circle", "dimension", "instance", "line", "polyline", "text", "xline"},
         f"write_sample の図形の種類と違う: {types}",
     )
     # 角度は度で出ること。write_sample の円弧は 0.25 → 2.75 ラジアン。
