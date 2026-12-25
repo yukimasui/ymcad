@@ -99,16 +99,19 @@ fn write_entity_color(w: &mut Writer, color: ColorSpec) {
     }
 }
 
-/// ヘッダに書くもののうち、要るときだけ書くもの。どれも `None` なら、ADR-0076 より前と同じヘッダになる。
+/// ヘッダに書くもの。
 struct Header {
+    /// 図面の範囲。
+    bbox: Aabb,
+    /// 名前が ASCII だけなら `None`（名乗らない）。
     code_page: Option<CodePage>,
-    /// 線種の刻みの倍率。
+    /// 線種の刻みの倍率。実線だけなら `None`。
     linetype_scale: Option<f64>,
     /// これから先は使っていない番号。
-    free_handle: Option<u64>,
+    free_handle: u64,
 }
 
-fn write_header(w: &mut Writer, bbox: Aabb, header: &Header) {
+fn write_header(w: &mut Writer, header: &Header) {
     w.pair(0, "SECTION");
     w.pair(2, "HEADER");
 
@@ -125,10 +128,10 @@ fn write_header(w: &mut Writer, bbox: Aabb, header: &Header) {
     w.pair_f64(20, 0.0);
     w.pair_f64(30, 0.0);
 
-    let (min, max) = if bbox.is_empty() {
+    let (min, max) = if header.bbox.is_empty() {
         (Point2::ORIGIN, Point2::ORIGIN)
     } else {
-        (bbox.min, bbox.max)
+        (header.bbox.min, header.bbox.max)
     };
 
     w.pair(9, "$EXTMIN");
@@ -148,10 +151,8 @@ fn write_header(w: &mut Writer, bbox: Aabb, header: &Header) {
 
     // 読む側が、番号の付いていない物（レイヤ・ポリラインの頂点）に番号を振るのに使う。
     // 無いと 1 から振って、図形の番号と重なるソフトがある（ezdxf）。
-    if let Some(handle) = header.free_handle {
-        w.pair(9, "$HANDSEED");
-        w.pair(5, format_args!("{handle:X}"));
-    }
+    w.pair(9, "$HANDSEED");
+    w.pair(5, format_args!("{:X}", header.free_handle));
 
     w.pair(0, "ENDSEC");
 }
@@ -411,23 +412,20 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     let last = doc.entities().ids().map(|id| u64::from(id.index())).max();
     let block_handle = last.map_or(1, |index| index + 2);
     let contents = cx.blocks.iter().map(|block| block.entities.len());
-    let free_handle = block_handle + contents.sum::<usize>() as u64;
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
-    // 名前が ASCII だけで、線種は実線だけ、コンポーネントも無い図面は、これまでとバイト単位で同じに書く
-    // （ADR-0076）。
-    let plain = code_page.is_none() && linetypes.is_empty() && doc.definitions().is_empty();
     let header = Header {
+        bbox,
         code_page,
         linetype_scale: (!linetypes.is_empty()).then(|| linetypes::scale(bbox)),
-        free_handle: (!plain).then_some(free_handle),
+        free_handle: block_handle + contents.sum::<usize>() as u64,
     };
 
     let mut w = Writer::new();
     if let Some(note) = code_page.and_then(CodePage::note) {
         w.pair(999, note);
     }
-    write_header(&mut w, bbox, &header);
+    write_header(&mut w, &header);
     write_tables(&mut w, doc, &cx.names, &linetypes);
     // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
     // INSERT が参照するブロックが後ろにあると解決できない。

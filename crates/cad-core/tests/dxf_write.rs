@@ -127,11 +127,15 @@ fn pairs(text: &str) -> Vec<(i32, &str)> {
 
 // ---- 前の書き方と同じであること -------------------------------------------------
 
-/// 変える理由の無い図面は、ADR-0076 より前の書き手とバイト単位で同じ。
+/// 変える理由の無い図面は、足した `$HANDSEED` のほかは、ADR-0076 より前の書き手とバイト単位で同じ。
 #[test]
 fn a_plain_drawing_is_written_as_before() {
-    let before = include_bytes!("data/plain_before_adr0076.dxf");
-    assert_eq!(write::write_to_string(&plain()).bytes(), &before[..]);
+    let before = include_str!("data/plain_before_adr0076.dxf");
+    let after = write::write_to_string(&plain()).bytes().into_owned();
+    let after = String::from_utf8(after).unwrap();
+    // 図形は 6 個で、番号は 1 から 6 まで。
+    let (head, tail) = after.split_once("9\n$HANDSEED\n5\n7\n").unwrap();
+    assert_eq!(format!("{head}{tail}"), before);
 }
 
 /// 値を変えていないコンポーネントは、番号（グループコード 5 と `$HANDSEED`）のほかは前と同じ。
