@@ -58,7 +58,7 @@ src/
 ├── native/           `.ymc` の読み書き（下の「ファイル形式」）
 ├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050 / ADR-0076）
 ├── text/
-│   └── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
+│   ├── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 │   ├── layout.rs     組版（行の分け方・禁則・各行の場所）
 │   └── shape.rs      図形としての文字（`Text`。線・枠・距離・変形）
 └── document.rs       Document

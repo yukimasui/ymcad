@@ -234,6 +234,8 @@ impl Style {
     }
 }
 
+const PATH_START: &str = "<path d=\"";
+
 /// 1 つの図形を書くための持ち物。
 struct Ctx<'a> {
     out: &'a mut String,
@@ -271,10 +273,17 @@ impl Ctx<'_> {
 
     /// 文字。1 つの図形の線を、全部 1 つの `<path>` にまとめる。画面と同じく、読めない大きさなら行ごとの線。
     fn text(&mut self, t: &Text) {
-        let mut strokes = Vec::new();
-        let px = self.fit.px_to_len(1.0);
-        t.for_each_visible_stroke(px, |points| strokes.extend(chords(points)));
-        self.path(strokes.into_iter(), false);
+        let start = self.begin_path();
+        let mut pen = None;
+        t.for_each_visible_stroke(self.fit.px_to_len(1.0), |points| {
+            for w in points.windows(2) {
+                if self.is_full() {
+                    return;
+                }
+                self.line_to(&Line::new(w[0], w[1]), &mut pen);
+            }
+        });
+        self.end_path(start, false);
     }
 
     fn line(&mut self, l: &Line) {
@@ -384,9 +393,7 @@ impl Ctx<'_> {
     /// `out` へ直接書き、上限（`max_bytes`）を超えたらその場で打ち切る（頂点が数百万あっても、
     /// 上限を超えたぶんは書かない）。
     fn path(&mut self, segments: impl Iterator<Item = Segment>, closed: bool) {
-        let start = self.out.len();
-        self.out.push_str("<path d=\"");
-        let body = self.out.len();
+        let start = self.begin_path();
         let mut pen = None;
         let mut unbroken = true;
         for segment in segments {
@@ -398,12 +405,23 @@ impl Ctx<'_> {
                 Segment::Arc(a) => self.arc_to(&a, &mut pen),
             };
         }
-        if self.out.len() == body {
-            // 範囲の中に何も書かなかった。
+        self.end_path(start, closed && unbroken);
+    }
+
+    /// `<path>` を書き始める。返すのは、書き始めた位置（[`Self::end_path`] に渡す）。
+    fn begin_path(&mut self) -> usize {
+        let start = self.out.len();
+        self.out.push_str(PATH_START);
+        start
+    }
+
+    /// 書きかけの `<path>` を終える。範囲の中に何も書いていなければ、`<path>` ごと消す。
+    fn end_path(&mut self, start: usize, closed: bool) {
+        if self.out.len() == start + PATH_START.len() {
             self.out.truncate(start);
             return;
         }
-        if closed && unbroken {
+        if closed {
             self.out.push('Z');
         }
         let _ = writeln!(self.out, "\"{}/>", self.style.attrs(&self.data_id));
@@ -799,6 +817,21 @@ mod tests {
         let (svg, stats) = svg_of(&doc, &fit, Background::Dark);
         assert_eq!(stats.drawn, 10_000);
         assert!(svg.len() < crate::render::MAX_RASTER_SVG_BYTES);
+    }
+
+    /// 上限を超えたら、長い文字 1 つの途中でも書くのをやめる。
+    #[test]
+    fn a_long_text_stops_at_the_limit() {
+        let text = Text {
+            wrap_width: Some(300.0),
+            ..Text::new(Point2::new(0.0, 100.0), 4.0, "図".repeat(20_000))
+        };
+        let doc = doc_with(vec![on_zero(Geometry::Text(text))]);
+        let fit = Fit::new(region(0.0, 0.0, 400.0, 400.0), 1024, 1024).unwrap();
+        let mut out = String::new();
+        let max = 10_000;
+        assert!(write_svg(&mut out, &doc, TAG, &fit, Background::Dark, max).is_err());
+        assert!(out.len() < max + 200, "{}", out.len());
     }
 
     #[test]

@@ -56,6 +56,8 @@ KIND_NAMES = {
 # 束縛スロットの最後の番号。
 LAST_SLOT = 20
 LAST_SLOT_WITH_TEXT = 24
+# 文字の中身の字数の上限。
+MAX_TEXT_CHARS = 100_000
 LINETYPE_NAMES = {0: "continuous", 1: "dashed", 2: "center", 3: "hidden"}
 
 COLOR_BY_LAYER = 0
@@ -441,6 +443,8 @@ def read_text(c: Cursor, where: str, version: int) -> list[float]:
         if not value > 0.0:
             raise ValidationError(f"{where}（文字）: {name}が正ではありません（{value}）")
     content = c.string()
+    if len(content) > MAX_TEXT_CHARS:
+        raise ValidationError(f"{where}（文字）: 中身が長すぎます（{len(content)} 字）")
     if not content.strip():
         raise ValidationError(f"{where}（文字）: 中身がありません")
     if any(unicodedata.category(ch) == "Cc" and ch != "\n" for ch in content):

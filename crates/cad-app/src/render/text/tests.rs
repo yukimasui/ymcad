@@ -4,7 +4,7 @@ use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::average_time;
 use cad_core::command::AddEntities;
-use cad_core::geom::Point2;
+use cad_core::geom::{Line, Point2};
 use cad_core::layer::LineType;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{Document, Entity, Geometry, LayerId};
@@ -43,12 +43,17 @@ fn lines(shapes: Vec<egui::Shape>) -> Vec<Vec<egui::Pos2>> {
 }
 
 fn drawn(vp: &Viewport, text: &Text, linetype: LineType) -> Vec<Vec<egui::Pos2>> {
-    let stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    let width = 1.0;
+    lines(drawn_shapes(vp, text, linetype, width))
+}
+
+fn drawn_shapes(vp: &Viewport, text: &Text, linetype: LineType, width: f32) -> Vec<egui::Shape> {
+    let stroke = egui::Stroke::new(width, egui::Color32::WHITE);
     let geom = Geometry::Text(text.clone());
     let doc = Document::new();
-    lines(shapes(vp, |painter| {
+    shapes(vp, |painter| {
         draw_geometry(painter, vp, &doc, &geom, stroke, linetype);
-    }))
+    })
 }
 
 fn note() -> Text {
@@ -76,13 +81,56 @@ fn letters_are_solid_and_in_place() {
 /// 読めない大きさなら、行ごとに 1 本の線になる。境目より大きければ字になる。
 #[test]
 fn unreadable_text_becomes_one_line_per_row() {
-    let small = drawn(&viewport(0.7), &note(), LineType::Continuous);
+    // 高さ 4 なので、画面では 3.8 px。
+    let vp = viewport(0.95);
+    let small = drawn(&vp, &note(), LineType::Continuous);
     assert_eq!(small.len(), 2);
-    let vp = viewport(0.7);
     let on_screen = |p: egui::Pos2| note().dist_to(vp.screen_to_model(p));
     // 線は枠の中を通る。
     assert!(small.iter().flatten().all(|p| on_screen(*p) < 1.001));
-    assert!(drawn(&viewport(0.8), &note(), LineType::Continuous).len() > 2);
+    assert!(!mesh_points(&viewport(1.05), 1.0).is_empty());
+}
+
+/// 1 つの図形にまとめて描いた [`note`] の、色の付いた頂点。まとめていなければ空。
+fn mesh_points(vp: &Viewport, width: f32) -> Vec<egui::Pos2> {
+    let shapes = drawn_shapes(vp, &note(), LineType::Dashed, width);
+    let [egui::Shape::Mesh(mesh)] = &shapes[..] else {
+        return Vec::new();
+    };
+    assert!(mesh.is_valid());
+    let colored = mesh.vertices.iter();
+    let colored = colored.filter(|v| v.color != egui::Color32::TRANSPARENT);
+    colored.map(|v| v.pos).collect()
+}
+
+/// 小さい字は 1 つの図形にまとめる。線は字の線の上を通り、画面の端では切れる。太い線（乗せたときの帯）と
+/// 大きい字は、1 本ずつの折れ線で描く。
+#[test]
+fn small_letters_are_drawn_as_one_shape_in_place() {
+    let vp = viewport(2.0);
+    let on_screen = mesh_points(&vp, 1.0);
+    let strokes = note().strokes();
+    assert!(on_screen.len() >= 2 * strokes.len());
+    let segments: Vec<Line> = strokes
+        .iter()
+        .flat_map(|s| s.windows(2).map(|w| Line::new(w[0], w[1])))
+        .collect();
+    for at in &on_screen {
+        let at = vp.screen_to_model(*at);
+        let off = segments.iter().map(|s| s.dist_to(at));
+        // 画素の 1/100。
+        assert!(off.fold(f64::INFINITY, f64::min) < 0.005, "{at:?}");
+    }
+
+    let mut edge = viewport(2.0);
+    edge.pan_px(egui::vec2(595.0, 0.0));
+    let cut = mesh_points(&edge, 1.0);
+    assert!(!cut.is_empty() && cut.len() < on_screen.len());
+    let right = edge.rect().right() + 2.0;
+    assert!(cut.iter().all(|p| p.x < right));
+
+    assert!(mesh_points(&vp, 7.0).is_empty());
+    assert!(mesh_points(&viewport(3.5), 1.0).is_empty());
 }
 
 /// 画面の外の文字は、大きくても小さくても描かない。
@@ -138,8 +186,8 @@ fn texts_outside_the_view_cost_little() {
 fn measure_ten_thousand_texts() {
     let doc = ten_thousand_notes();
     let mut resolved = ResolvedInstances::new();
-    // 全体が入る（行ごとの線になる）・字に変わる境目・ふつうに読める・大きく見る。
-    for scale in [0.4, 1.0, 2.0, 4.0, 20.0] {
+    // 全体が入る（行ごとの線になる）・字に変わる境目・小さい・ふつうに読める・大きく見る。
+    for scale in [0.4, 1.34, 1.7, 2.0, 3.0, 4.0, 20.0] {
         let vp = viewport(scale);
         let mut found = Vec::new();
         let assemble = average_time(20, || found = frame(&vp, &doc, &mut resolved));
@@ -157,7 +205,7 @@ fn measure_ten_thousand_texts() {
             let _ = ctx.tessellate(clipped.clone(), 1.0);
         });
         println!(
-            "10,000 texts, {:.1} px high: assemble {assemble:?}, tessellate {tessellate:?} ({} lines)",
+            "10,000 texts, {:.1} px high: assemble {assemble:?}, tessellate {tessellate:?} ({} shapes)",
             3.0 * scale,
             found.len()
         );

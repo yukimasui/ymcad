@@ -732,15 +732,25 @@ pub fn apply_fields(
             },
             content: match set.get("content") {
                 None => t.content.clone(),
-                Some(v) => v
-                    .as_str()
-                    .ok_or_else(|| "text の content は文字列で指定してください".to_owned())?
-                    .to_owned(),
+                Some(v) => content_from_json(v, &t.content)?,
             },
         }),
     };
     geom.validate().map_err(|e| e.to_string())?;
     Ok(geom)
+}
+
+/// 文字の中身を読む。長さに上限（[`crate::limits::MAX_TEXT_CHARS`]）。いまの中身 `current` のままなら
+/// 長くてもよい（読んだ JSON をそのまま渡し返せるように）。
+fn content_from_json(v: &Value, current: &str) -> Result<String, String> {
+    let content = v
+        .as_str()
+        .ok_or_else(|| "text の content は文字列で指定してください".to_owned())?;
+    let max = crate::limits::MAX_TEXT_CHARS;
+    if content != current && content.chars().nth(max).is_some() {
+        return Err(format!("text の content が長すぎます（上限 {max} 文字）"));
+    }
+    Ok(content.to_owned())
 }
 
 const H_ALIGNS: [HAlign; 3] = [HAlign::Left, HAlign::Center, HAlign::Right];
@@ -1754,6 +1764,27 @@ mod tests {
             let bad = bad.as_object().unwrap();
             assert!(apply_fields(&now, bad, &d).is_err(), "{bad:?} を拒むこと");
         }
+    }
+
+    /// 上限の長さの中身は受け取れて、結果の上限の中で読み返せる。それより長い中身は、いまのままなら
+    /// 渡し返せる。
+    #[test]
+    fn text_contents_are_bounded() {
+        use crate::limits::{MAX_RESULT_BYTES, MAX_TEXT_CHARS};
+        let d = defs();
+        let set = |content: &str| json!({ "content": content }).as_object().unwrap().clone();
+        let now = Geometry::Text(Text::new(Point2::ORIGIN, 1.0, "注記"));
+        // JSON でいちばん長くなる字（4 バイト）。
+        let longest = "𠮷".repeat(MAX_TEXT_CHARS);
+        let changed = apply_fields(&now, &set(&longest), &d).unwrap();
+        let bytes = geometry_to_json(&changed, &d).to_string().len();
+        assert!(bytes < MAX_RESULT_BYTES / 2, "{bytes}");
+
+        let long = "x".repeat(MAX_TEXT_CHARS + 1);
+        let refused = apply_fields(&now, &set(&long), &d).unwrap_err();
+        assert!(refused.contains("長すぎます"), "{refused}");
+        let opened = Geometry::Text(Text::new(Point2::ORIGIN, 1.0, long.clone()));
+        assert_eq!(apply_fields(&opened, &set(&long), &d).unwrap(), opened);
     }
 
     /// 大きすぎる座標は有限でも拒む。作図線は通過点で見る。

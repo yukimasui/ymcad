@@ -149,3 +149,48 @@ fn ui_snapshot_text_editing() {
     hover(&mut h, at);
     shot(&mut h, "text_d_hover");
 }
+
+/// 小さい字。左から順に、画面で 3〜14 px の高さの漢字と英数字、選んだもの。続けて、画面を埋める注記を、
+/// 4〜6 px に見える倍率で。つぶれて真っ白にならず、大きさを変えても濃さが急に変わらないこと。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_text_small() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let scale = h.state().viewport().scale();
+    let row = |x: f64| {
+        let mut y = 270.0;
+        let heights = [
+            3.0, 3.9, 4.1, 5.0, 5.9, 6.1, 7.0, 8.0, 10.0, 11.9, 12.1, 14.0,
+        ];
+        heights.map(|px: f64| {
+            let height = px / scale;
+            y -= 2.2 * height + 4.0;
+            Text::new(
+                p(x, y),
+                height,
+                format!("{px} 部品番号 A-102 仕上げ確認 1,820"),
+            )
+        })
+    };
+    add(&mut h, [row(10.0), row(210.0)].concat());
+    let (doc, session) = h.state_mut().parts_mut();
+    for id in doc.entities().ids().skip(12) {
+        session.selection.insert(id);
+    }
+    h.run_steps(STEPS);
+    shot(&mut h, "text_e_small");
+
+    for (px, name) in [(4.1, "4"), (5.0, "5"), (6.1, "6")] {
+        let mut h = harness();
+        hover(&mut h, CANVAS_CENTER);
+        let height = px / h.state().viewport().scale();
+        let notes = (0..2_500_u32).map(|i| {
+            let (column, row) = (f64::from(i % 25), f64::from(i / 25));
+            let at = p(column * 11.0 * height - 110.0, 320.0 - row * 2.0 * height);
+            Text::new(at, height, format!("部品番号{i:04}"))
+        });
+        add(&mut h, notes.collect());
+        shot(&mut h, &format!("text_f_dense_{name}"));
+    }
+}

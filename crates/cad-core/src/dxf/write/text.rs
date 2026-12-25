@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::names::Names;
 use super::{write_entity_color, Context, Handles, Writer};
 use crate::component::{DefinitionId, DefinitionTable};
 use crate::document::Document;
@@ -19,6 +20,9 @@ const STYLE: &str = "YMCAD";
 /// 日本語が出て、全角の字送りが線フォントとほぼ同じ（大文字の高さの 1.4 倍）なので、画面と同じ場所に
 /// 収まる。無い環境では、ほかの CAD が代わりの字を選ぶ。
 const FONT: &str = "msgothic.ttc";
+
+/// R12 の値 1 行の長さの上限。
+const MAX_ROW_BYTES: usize = 255;
 
 /// 図面と全部のコンポーネントの中の文字。
 pub(super) fn texts(doc: &Document) -> impl Iterator<Item = &Text> {
@@ -147,12 +151,23 @@ pub(super) fn escaped(row: &str) -> String {
 }
 
 /// 文字のうち、ほかの CAD で違って見えるものの警告。
-pub(super) fn losses(doc: &Document) -> Vec<String> {
+pub(super) fn losses(doc: &Document, names: &Names) -> Vec<String> {
     let mut warnings = Vec::new();
     let split = texts(doc).filter(|text| rows(text).len() > 1).count();
     if split > 0 {
         warnings.push(format!(
             "何行もある文字 {split} 個は、DXF R12 では 1 行ずつしか書けないため、行ごとの文字に分けました"
+        ));
+    }
+    let written = texts(doc).flat_map(rows).map(|row| names.text(row.text));
+    let bytes = |row: &String| match names.code_page {
+        Some(page) => page.encode(row).len(),
+        None => row.len(),
+    };
+    let long = written.filter(|row| bytes(row) > MAX_ROW_BYTES).count();
+    if long > 0 {
+        warnings.push(format!(
+            "文字の長い行 {long} 本は、DXF R12 の 1 行の上限（{MAX_ROW_BYTES} バイト）を超えます。ほかの CAD では途中で切れることがあります"
         ));
     }
     let flipped = flipped_with_text(doc);
@@ -199,6 +214,5 @@ fn definitions_with_text(definitions: &DefinitionTable) -> HashSet<DefinitionId>
 
 /// 中身の文字コードを決めるために見る、全部の行。
 pub(super) fn all_rows(doc: &Document) -> impl Iterator<Item = String> + '_ {
-    let rows = texts(doc).flat_map(|text| text.content.split('\n'));
-    rows.map(escaped)
+    texts(doc).flat_map(rows).map(|row| escaped(row.text))
 }
