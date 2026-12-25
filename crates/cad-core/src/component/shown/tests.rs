@@ -315,3 +315,41 @@ fn hidden_shapes_are_counted_with_the_layers_that_hide_them() {
     // 図面に直接置いたものだけが、レイヤ 0 で隠れる。
     assert_eq!(counts(&[LayerId::ZERO]), (1, vec![LayerId::ZERO]));
 }
+
+/// 中身に置き換えて見えなくなった図形だけを数える。前から隠れていたものも、同時に見えるようになったものも
+/// 数に入らない。入れ子を配置のまま出しても（編集）、中身まで開いても（分解）、同じように数える。
+#[test]
+fn only_the_shapes_that_vanish_are_lost() {
+    let mut l = layers();
+    let mut defs = DefinitionTable::new();
+    let on = |layer, geom| entity(geom, layer, ColorSpec::ByLayer);
+    let shapes = vec![on(LayerId::ZERO, line(0.0)), on(l.inner, line(1.0))];
+    let part = define(&mut defs, "PART", shapes);
+    let nested = on(l.middle, placed(part, 0.0));
+    let one_level = vec![nested, on(LayerId::ZERO, line(2.0))];
+    let outer = define(&mut defs, "OUTER", one_level.clone());
+    let instance = on(l.outer, placed(outer, 0.0));
+    let Geometry::Instance(inst) = &instance.geom else {
+        unreachable!("置いた部品");
+    };
+    let opened = resolve_entities(inst, &defs);
+
+    let zero = LayerId::ZERO;
+    for (hidden, by_edit, by_explode) in [
+        (&[][..], 0, 0),
+        (&[zero], 1, 2),
+        (&[l.middle], 0, 0),
+        (&[l.inner], 0, 0),
+        (&[zero, l.middle], 1, 1),
+    ] {
+        for id in [zero, l.outer, l.middle, l.inner] {
+            l.table.get_mut(id).expect("あるはず").visible = !hidden.contains(&id);
+        }
+        for (contents, expected) in [(&one_level, by_edit), (&opened, by_explode)] {
+            let lost = count_lost(&instance, contents, &defs, &l.table);
+            assert_eq!((lost.total, lost.hidden), (3, expected), "{hidden:?}");
+            let by = if expected > 0 { vec![zero] } else { vec![] };
+            assert_eq!(Vec::from_iter(lost.hidden_by), by, "{hidden:?}");
+        }
+    }
+}

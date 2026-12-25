@@ -4,6 +4,7 @@
 //! 消えた・開いたのに足りない、のときに黙っていると、失敗したように見える。文は全部ここで作る。
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use cad_core::component::{self, ShapeCount};
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
@@ -36,8 +37,8 @@ impl Before {
         }
     }
 
-    /// 適用した後の `doc` で、置いた部品が見えないか、部品を中身に置き換えて見えなくなったものがあれば、
-    /// その案内。
+    /// 適用した後の `doc` で、置いた部品か描いた図形が見えないか、部品を中身に置き換えて見えなくなった
+    /// ものがあれば、その案内。
     #[must_use]
     pub fn note(&self, doc: &Document) -> Option<String> {
         let entities = doc.entities();
@@ -51,36 +52,90 @@ impl Before {
             .filter(|(id, _)| !entities.contains(*id));
         let replaced: Vec<_> = replaced.map(|(_, entity)| entity).collect();
         if !replaced.is_empty() {
-            return lost_contents(&replaced, created.iter().map(|(_, entity)| *entity), doc);
+            let created: Vec<_> = created.into_iter().map(|(_, entity)| entity).collect();
+            return lost_contents(&replaced, &created, doc);
         }
         match created[..] {
-            [(id, _)] => hidden_part(doc, id, "を置きましたが"),
-            _ => None,
+            [(id, part)] if matches!(part.geom, Geometry::Instance(_)) => {
+                hidden_part(doc, id, "を置きましたが")
+            }
+            _ => hidden_drawing(created.iter().map(|(_, entity)| *entity), doc),
         }
     }
 }
 
-/// 部品 `replaced` を中身 `contents` に置き換えて、見えなくなったものがあれば、その案内。
-/// 前から隠れていたものは数えない。
-fn lost_contents<'a>(
-    replaced: &[&Entity],
-    contents: impl Iterator<Item = &'a Entity>,
-    doc: &Document,
-) -> Option<String> {
-    let (defs, layers) = (doc.definitions(), doc.layers());
-    let before = component::count_shapes(replaced.iter().copied(), defs, layers);
-    let after = component::count_shapes(contents, defs, layers);
-    let lost = after.hidden.checked_sub(before.hidden).filter(|n| *n > 0)?;
-    let newly: BTreeSet<_> = after.hidden_by.difference(&before.hidden_by).collect();
-    let by = if newly.is_empty() {
-        after.hidden_by.iter().collect()
-    } else {
-        newly
-    };
+/// 描いた図形 `created` に、非表示のレイヤのものがあれば、その案内。非表示のレイヤは現在のレイヤに
+/// できるので、描いても何も出ないことがある。
+fn hidden_drawing<'a>(created: impl Iterator<Item = &'a Entity>, doc: &Document) -> Option<String> {
+    let layers = doc.layers();
+    let hidden = created
+        .filter(|e| !matches!(e.geom, Geometry::Instance(_)) && !layers.is_entity_visible(e));
+    let by: BTreeSet<_> = hidden.map(|entity| entity.layer).collect();
+    if by.is_empty() {
+        return None;
+    }
+    let is_current = by.iter().eq([&layers.current()]);
     Some(format!(
-        "中身の {lost} 個は、非表示のレイヤ{}にあるので見えません。{HOW_TO_SHOW}（Ctrl+Z で取り消し）",
-        names(doc, by)
+        "描いた図形は、非表示のレイヤ{}{}にあるので見えません。{HOW_TO_SHOW}（Ctrl+Z で取り消し）",
+        names(doc, &by),
+        if is_current {
+            "（現在のレイヤ）"
+        } else {
+            ""
+        }
     ))
+}
+
+/// 部品 `replaced` を中身に置き換えて、見えなくなったものがあれば、その案内。`created` は、同じ操作で
+/// 図面に入った図形。
+fn lost_contents(replaced: &[&Entity], created: &[&Entity], doc: &Document) -> Option<String> {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let mut lost = ShapeCount::default();
+    let mut rest = created;
+    for part in replaced {
+        let Some(contents) = contents_among(part, rest, doc) else {
+            // 消した・複写した、など。中身は外へ出ていない。
+            continue;
+        };
+        let (contents, after) = rest[contents.start..].split_at(contents.len());
+        let of_part = component::count_lost(part, contents.iter().copied(), defs, layers);
+        lost.hidden += of_part.hidden;
+        lost.hidden_by.extend(of_part.hidden_by);
+        rest = after;
+    }
+    (lost.hidden > 0).then(|| {
+        format!(
+            "中身の {} 個は、非表示のレイヤ{}にあるので見えません。{HOW_TO_SHOW}（Ctrl+Z で取り消し）",
+            lost.hidden,
+            names(doc, &lost.hidden_by)
+        )
+    })
+}
+
+/// `created` のうち、部品 `part` の中身が並んでいる所。中身は、定義の順のまま続けて図面に入る。
+///
+/// 一緒に分解したポリラインの線が間に入ることがあるので、同じレイヤの図形が同じ順に続く所を探す。
+/// 見え方を決めるのはレイヤだけなので、たまたま同じ並びの別の図形を指しても、結果は変わらない。
+fn contents_among(part: &Entity, created: &[&Entity], doc: &Document) -> Option<Range<usize>> {
+    let Geometry::Instance(inst) = &part.geom else {
+        return None;
+    };
+    let defs = doc.definitions();
+    let nested = |entity: &Entity| match &entity.geom {
+        Geometry::Instance(inst) => Some(inst.definition),
+        _ => None,
+    };
+    let find = |contents: &[Entity]| {
+        let same = |(a, b): (&&Entity, &Entity)| a.layer == b.layer && nested(a) == nested(b);
+        // 空の並びは、どこにでもあることになってしまう。
+        let len = contents.len().max(1);
+        let mut runs = created.windows(len);
+        let start = runs.position(|run| run.iter().zip(contents).all(same))?;
+        Some(start..start + len).filter(|_| !contents.is_empty())
+    };
+    // 分解（EXPLODE）は入れ子の中まで開き、編集（EDITCOMP）は入れ子を配置のまま出す。
+    find(&component::resolve_entities(inst, defs))
+        .or_else(|| find(&defs.get(inst.definition)?.entities))
 }
 
 /// 図面の部品 `id` が全部隠れていれば、「「名前」`what_was_done`、見えません」という案内。

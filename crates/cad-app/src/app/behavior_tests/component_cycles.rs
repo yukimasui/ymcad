@@ -201,7 +201,7 @@ fn endcomp_brings_every_culprit_into_view() {
         press(&mut h, egui::Key::Enter);
         let all = drawing(&h);
         let made = &all[all.len() - copies.len()..];
-        let before = h.state().viewport.clone();
+        let before = h.state().viewport;
 
         run(&mut h, "ENDCOMP");
         let ids: Vec<_> = made.iter().map(|(id, _)| *id).collect();

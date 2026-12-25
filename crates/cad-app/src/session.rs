@@ -608,8 +608,10 @@ impl Session {
             Some((cmd, note, tool.name()))
         });
         if let Some((cmd, note, name)) = kept {
+            let shown = unseen::Before::new(doc, []);
             if self.apply(cmd, name, doc) {
                 self.cmdline.info(note);
+                self.tell_unseen(shown.note(doc));
                 // 残したので「取り消し」とは言わない。
                 self.end_tool();
             }
@@ -1067,8 +1069,10 @@ impl Session {
                 self.apply_and_tell(cmd, name, Some(note), doc);
             }
             StepOutcome::ApplyAndContinue(cmd) => {
+                let shown = unseen::Before::new(doc, []);
                 if self.apply(cmd, name, doc) {
                     self.record_step(before, true, doc);
+                    self.tell_unseen(shown.note(doc));
                 } else {
                     self.record_refused_step(before, tool.as_ref(), doc);
                 }
