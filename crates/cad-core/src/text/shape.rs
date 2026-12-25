@@ -123,6 +123,30 @@ impl Extent {
     }
 }
 
+/// 大文字の高さがこれより小さい文字は、字の代わりに行ごとの線 1 本で描く [px]。
+///
+/// これより小さいと字は読めない。図面全体を表示すると、読めない字の線が何百万本にもなる。
+const READABLE_PX: f64 = 3.0;
+/// 字の線の点を、これより細かくは描かない [px]。
+///
+/// 漢字は 1 文字に 50 点ほどあり、小さく見えるときは、ほとんどが同じ画素に重なる。
+const SMALLEST_STEP_PX: f64 = 0.7;
+
+/// 折れ線の途中の点のうち、前に残した点から `step` 以上離れたものだけを `kept` に残す。両端は必ず残す。
+fn thin_out(points: &[Point2], step: f64, kept: &mut Vec<Point2>) {
+    kept.clear();
+    let [first, middle @ .., last] = points else {
+        return;
+    };
+    kept.push(*first);
+    for p in middle {
+        if kept[kept.len() - 1].dist(*p) >= step {
+            kept.push(*p);
+        }
+    }
+    kept.push(*last);
+}
+
 impl Text {
     /// 行送り。`line_spacing` が 1 のときの、高さに対する倍率。
     pub const LINE_PITCH: f64 = 5.0 / 3.0;
@@ -238,6 +262,33 @@ impl Text {
                 f(points);
             }
         });
+    }
+
+    /// 1 画素が図面の長さ `px` のとき、字の形が読めるか。
+    #[must_use]
+    pub fn is_readable_at(&self, px: f64) -> bool {
+        self.height >= READABLE_PX * px
+    }
+
+    /// 1 画素が図面の長さ `px` の画面に描く線を、順に `f` へ渡す。
+    ///
+    /// 読める大きさなら字の線（画素より細かい点は省く）。読めない大きさなら、行ごとに、大文字の高さの
+    /// 真ん中を通る線を 1 本。
+    pub fn for_each_visible_stroke(&self, px: f64, mut f: impl FnMut(&[Point2])) {
+        if self.is_readable_at(px) {
+            let mut kept = Vec::new();
+            self.for_each_stroke(&mut Vec::new(), |points| {
+                thin_out(points, SMALLEST_STEP_PX * px, &mut kept);
+                f(&kept);
+            });
+            return;
+        }
+        let middle = Vec2::new(0.0, 0.5 * self.height);
+        for line in self.layout().lines.iter().filter(|line| line.width > 0.0) {
+            let from = line.origin + middle;
+            let to = from + Vec2::new(line.width, 0.0);
+            f(&[self.to_model(from), self.to_model(to)]);
+        }
     }
 
     /// 字を順に、置く場所（文字の座標系での、ベースラインの左端）と一緒に `f` へ渡す。

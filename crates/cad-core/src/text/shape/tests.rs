@@ -376,3 +376,30 @@ fn a_shape_that_could_not_be_seen_or_measured_is_refused() {
     // フォントに無い文字は四角が見えるので、図形になる。
     assert!(text("\u{1F600}").validate().is_ok());
 }
+
+/// 画面に描く線は、字の線から 1 画素も離れない。粗く見るほど点は減る。読めない大きさなら行ごとに 1 本。
+#[test]
+fn visible_strokes_follow_the_letters_within_a_pixel() {
+    let text = Text::new(Point2::new(3.0, 4.0), 10.0, "図面の設計 R\n\n8");
+    let count = |px: f64| {
+        let mut points = 0;
+        text.for_each_visible_stroke(px, |stroke| points += stroke.len());
+        points
+    };
+    let all: usize = text.strokes().iter().map(Vec::len).sum();
+    for px in [0.1, 1.0, 3.0] {
+        let mut visible = Vec::new();
+        text.for_each_visible_stroke(px, |stroke| visible.push(stroke.to_vec()));
+        assert_eq!(visible.len(), text.strokes().len());
+        for (seen, stroke) in visible.iter().zip(text.strokes()) {
+            for p in &stroke {
+                let lines = seen.windows(2).map(|w| Line::new(w[0], w[1]).dist_to(*p));
+                assert!(lines.fold(f64::INFINITY, f64::min) < px, "{px}");
+            }
+        }
+    }
+    assert!(count(0.01) == all && count(1.0) < count(0.1) && count(3.0) < count(1.0));
+    // 高さ 10 は、1 画素が 10/3 を超えると読めない。
+    assert!(text.is_readable_at(3.3) && !text.is_readable_at(3.4));
+    assert_eq!(count(3.4), 4);
+}

@@ -67,7 +67,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | ポリラインの円弧 | 頂点の `bulge`（ふくらみ）が、**その頂点から次の頂点まで**の円弧を表します。値は中心角の 1/4 の tan で、**正が反時計回り**、`1` が半円、`0` か省略が直線（DXF のグループコード 42 と同じ）。90 度の角丸は `"tan(22.5)"`。閉じたポリラインの最後の頂点の値は、先頭へ戻る区間のもの |
 | 数値の入力 | JSON の数値か**式の文字列**（`"100*2+5"`・`"sqrt(2)*50"`・`"cos(60)*10"`。式の中の角度は度。パラメータは使えない）。0 除算・負の平方根・NaN・無限大はエラー |
 | 境界ボックス | `{"min": 点, "max": 点}`。図形が無い・無限（作図線）は `null` |
-| 図形の種類 | `line` / `circle` / `arc` / `xline` / `polyline` / `instance` |
+| 図形の種類 | `line` / `circle` / `arc` / `xline` / `polyline` / `text` / `instance` |
 | 図形 ID | `d<起動の印>-<図面の通し番号>e<番号>g<世代>`（例 `d3fa9c1-2e0g0`）。**新規・開くたびに図面の通し番号が進み、前の図面の ID は拒まれます。** 起動の印（16 進 6 桁）はサーバーの起動ごとに変わるので、つなぎ直す前の ID も拒まれます |
 | ファイル形式 | **拡張子だけで決まります。** `.ymc` が保存形式（無損失）、`.dxf` は交換用（R12・非可逆。保存すると警告が返ります）。拡張子が無ければ `.ymc` を付けます |
 | 失敗 | 道具の失敗は `isError: true` と日本語の説明。LLM が読んで引数を直せるように書いてあります |
@@ -136,6 +136,18 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 参照するコンポーネントとパラメータの上書き（`overrides`）は変えられません（同じ値を渡し返すのはかまいません）。
 上書きは `set_instance_params`、別のコンポーネントにするなら `delete_entities` と `insert_component` で。
 
+文字（`text`）は、いまは `add_entities` では描けません（読むことと、変えることはできます）。`modify_entities` で変えられる項目:
+
+| 項目 | 意味 |
+|---|---|
+| `content` | 中身。改行は `\n`。見える字が 1 つも無いもの・ほかの制御文字は拒みます |
+| `position` | 揃えの基準点 |
+| `height` | 大文字の高さ（正） |
+| `rotation` | 行の向き（度） |
+| `h_align` / `v_align` | `left` / `center` / `right` と、`top`（最初の行の上端）/ `middle` / `baseline`（最後の行のベースライン） |
+| `width_factor` / `line_spacing` | 字の幅と行送りの倍率（正。`1` が標準で、行送りの標準は高さの 5/3） |
+| `wrap_width` | 折り返しの幅（正。`null` は折り返さない） |
+
 例（直線の部分が長さ 30・幅 10 の長円。両端が半円）:
 
 ```json
@@ -182,6 +194,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `arc` | `center.x`, `center.y`, `radius`, `start_angle`, `end_angle` |
 | `xline` | `origin.x`, `origin.y`, `angle` |
 | `polyline` | `vertices[i].x`, `vertices[i].y`（`bulge` は束縛できない。頂点が動いても値は変わらないので、弧は伸び縮みする） |
+| `text` | `position.x`, `position.y`, `height`, `rotation` |
 | `instance`（入れ子） | `origin.x`, `origin.y`, `rotation`, `scale` |
 
 上書きの値（`insert_component` の `params`・`set_instance_params` の `values`）は**宣言の型で読みます**: 数値は JSON の数値か
@@ -227,7 +240,9 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 - 描いた図形・範囲の外で省いた図形・非表示のレイヤで省いた図形の数が `entities_drawn` /
   `entities_outside_view` / `entities_on_hidden_layers` に入ります（画像が空のとき、範囲が違うのか非表示なのか分かるように）。
   インスタンスは 1 つと数えます。中身が全部、非表示のレイヤにあれば `entities_on_hidden_layers` です
-- 色はレイヤ・図形の色（ACI）、破線は線種（`dash_pattern_px`）のとおり。**文字は描きません**
+- 色はレイヤ・図形の色（ACI）、破線は線種（`dash_pattern_px`）のとおり
+- 文字は、内蔵の線フォントの字の線を 1 つの `<path>` で描きます（線種によらず実線）。高さが 3 px より小さく見えるときは、
+  字の代わりに行ごとの線 1 本です。字を読むには `region` で絞ってください
 - インスタンスは中身に展開して描きます。**レイヤ 0 の中身は、インスタンスの色・線種に従います。ほかのレイヤの中身は、
   自分のレイヤの色・線種で描き、そのレイヤが非表示なら描きません**（アプリと同じ）
 - 背景に沈む色は、読める明るさまで寄せて描きます（アプリと同じ。図面の色の番号は変わりません）。暗い背景では、暗い青や
