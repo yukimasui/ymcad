@@ -356,9 +356,10 @@ def main() -> None:
     print(f"ezdxf で読めず、比べていないもの: 文字 {failed} 個、展開できない図形 {sum(broken.values())} 個 {dict(broken)}")
     print(f"ymcad だけにある文字 {sum(len(r.get('extra', [])) for r in results)} 個")
     print(f"開く時間の合計 {sum(r.get('ms', 0) for r in results):.0f} ms")
-    for key in ("error", "skipped"):
+    for key, name in (("error", "ymcad で開けない"), ("skipped", "比べていない")):
+        print(f"{name}ファイル: {sum(key in r for r in results)} 本")
         for reason, count in collections.Counter(r[key] for r in results if key in r).most_common(10):
-            print(f"  {key}: {count} 本: {reason!r}")
+            print(f"  {count} 本: {reason!r}")
     why = collections.Counter((b["kind"], b["why"]) for r in results for b in r.get("bad", []))
     for (kind, reason), count in why.most_common():
         print(f"  {kind} の{reason}: {count}")
