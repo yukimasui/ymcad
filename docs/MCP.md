@@ -95,7 +95,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | 道具 | 内容 | 図面・ファイルを |
 |---|---|---|
 | `new_drawing{discard_changes?}` | 空の新規図面にする | 図面を捨てる |
-| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く。`.dxf` はテキスト・バイナリのどちらの形式でもよく、見分けた文字コードを `encoding` に、読まなかった図形を DXF の種類名ごとの数で `unread` に返す（例 `{"TEXT": 5}`。用紙＝レイアウトの図形も数えるので、`LINE` なども入ることがある。人の言葉では `warnings` にも出る）。直して開いたところがあれば `warnings`。`.dwg` は読めない（元の CAD で DXF に書き出す） | 図面を捨てる |
+| `open_drawing{path, discard_changes?}` | `.ymc` / `.dxf` を開く。`.dxf` はテキスト・バイナリのどちらの形式でもよく、見分けた文字コードを `encoding` に、読まなかった図形を DXF の種類名ごとの数で `unread` に返す（例 `{"TEXT": 5}`。用紙＝レイアウトの図形・非表示の図形・値の壊れた図形も数えるので、`LINE` なども入ることがある。人の言葉では `warnings` にも出る）。直して開いたところがあれば `warnings`。`.dwg` は読めない（元の CAD で DXF に書き出す） | 図面を捨てる |
 | `save_drawing{path?, overwrite?}` | 保存する。`path` を省くと開いた（前に保存した）`.ymc` へ。**開いたのが `.dxf` なら `path` を省けない**（`.ymc` か、明示の `.dxf`） | **ファイルを書く** |
 | `drawing_info` | 図面名・パス・形式・未保存か・数・範囲・取り消せるか・ファイルが他で書き換えられたか・root・`poisoned`（内部エラーで保存できない） | 読むだけ |
 | `list_entities{layer?, type?, bbox?, limit?, offset?}` | 図形の要約（id・type・layer・bbox）の一覧。既定 100 件・上限 1000 件。続きは `next_offset` | 読むだけ |
