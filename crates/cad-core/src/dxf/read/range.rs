@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::build::block_key;
 use super::{BlockRecord, InsertRecord, RawShape};
 use crate::entity::Geometry;
-use crate::geom::Point2;
+use crate::geom::{Aabb, Point2};
 
 /// 図面に置ける座標の絶対値の上限。これを超えた値は、壊れているとみなす。
 ///
@@ -54,7 +54,7 @@ fn reach(geom: &Geometry, from: Point2) -> f64 {
                 return vertices;
             }
             // 円弧の区間は、頂点の外までふくらむ。
-            let (min, max) = (p.bbox().min, p.bbox().max);
+            let Aabb { min, max } = p.bbox();
             let others = [Point2::new(min.x, max.y), Point2::new(max.x, min.y)];
             let corners = [min, max].into_iter().chain(others);
             corners.map(to).fold(vertices, farther)

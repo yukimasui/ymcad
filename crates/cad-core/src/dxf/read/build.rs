@@ -445,11 +445,7 @@ impl<'a> BlockTable<'a> {
     ///
     /// 文字だけのブロックの参照は、図形として数えても、画面には何も出ない。
     fn has_shape(&self, entities: &[RawEntity]) -> bool {
-        let is_visible = |e: &RawEntity| match &e.shape {
-            RawShape::Geom(_) => true,
-            RawShape::Mesh(lines) => !lines.is_empty(),
-            RawShape::Insert(_) => false,
-        };
+        let is_visible = |e: &RawEntity| !matches!(e.shape, RawShape::Insert(_));
         let mut seen: HashSet<String> = HashSet::new();
         let mut work = vec![entities];
         while let Some(entities) = work.pop() {
@@ -780,7 +776,8 @@ impl Converter<'_> {
                 return;
             }
         }
-        if !is_insert_sound(rec, self.reaches.of(&key).unwrap_or(0.0)) {
+        let contents = self.reaches.of(&key).unwrap_or(0.0);
+        if !is_point_sound(block.base) || !is_insert_sound(rec, contents) {
             if count {
                 self.log.tally.broken.add(raw.kind);
             }

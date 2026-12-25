@@ -374,11 +374,12 @@ fn cut_short(text: &str) -> Option<usize> {
 /// 実数を読む。指数を `D` で書くもの（`1.0D+02`）と、小数点がカンマのもの（`0,5`）も受ける。
 fn parse_f64_pair(p: Pair<'_>) -> Result<f64> {
     let relaxed = || {
-        // 古い Windows の道具で作られた CAD は、NaN と無限大を `-1.#IND`・`1.#QNAN`・`1.#INF` と書く。
-        if p.value.contains("1.#") {
+        let value = p.value.to_ascii_lowercase();
+        // Windows の CAD は、NaN を `-nan(ind)`、古いものは NaN と無限大を `1.#QNAN`・`1.#INF` と書く。
+        if value.contains("nan") || value.contains("1.#") {
             return Some(f64::NAN);
         }
-        let value = p.value.replace(['D', 'd'], "E").replace(',', ".");
+        let value = value.replace('d', "e").replace(',', ".");
         // 桁の 1 つが `D` に化けたもの（`58.1D964`）を、無限大にしない。
         value.parse().ok().filter(|v: &f64| v.is_finite())
     };
@@ -588,7 +589,7 @@ struct RawEntity {
 enum RawShape {
     /// 線分・円・円弧・ポリライン（ワールド座標、またはブロック座標）。
     Geom(Geometry),
-    /// メッシュを直した線。
+    /// メッシュを直した線（1 本以上）。
     Mesh(Vec<Geometry>),
     /// ブロック参照。
     Insert(InsertRecord),
@@ -1039,7 +1040,8 @@ fn parse_entity<'a>(
     };
     let is_sound = match &shape {
         RawShape::Geom(geom) => range::is_sound(geom),
-        RawShape::Mesh(lines) => lines.iter().all(range::is_sound),
+        // 頂点や面の数が壊れていると、線が 1 本も引けない。
+        RawShape::Mesh(lines) => !lines.is_empty() && lines.iter().all(range::is_sound),
         // 参照先の大きさが分かってから調べる。
         RawShape::Insert(_) => true,
     };

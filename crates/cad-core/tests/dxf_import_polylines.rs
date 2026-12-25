@@ -498,4 +498,13 @@ fn a_grid_mesh_becomes_its_rows_and_columns() {
     let counts = g(71, 2) + &g(72, 2) + &g(73, 2) + &g(74, 3) + &g(75, 6);
     let report = read_ok(&dxf("", &polyline(16 | 32 | 4, &vertices, &counts)));
     assert_eq!(lines(&report.document), expected);
+
+    // その数が無いと、線は 1 本も引けない。「線にした」とは言わない。
+    let counts = g(71, 2) + &g(72, 2);
+    let report = read_ok(&dxf("", &polyline(16 | 32 | 4, &vertices, &counts)));
+    assert_eq!(lines(&report.document), []);
+    assert_eq!(
+        report.warnings,
+        ["座標や大きさの値が壊れている図形 1 件は読み込みませんでした"]
+    );
 }

@@ -719,16 +719,20 @@ fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
     assert!(report.document.entities().is_empty());
     assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 1)]);
 
-    // 文字だけのブロックは、入れ子にして置いても、何も見えない。置いてあったことは残す。
+    // 置いても何も見えない参照: 文字だけのブロックの入れ子・外部参照・定義の無いブロック。
     let at = |name: &str, extra: &str| insert(name, (0.0, 0.0), extra);
     let blocks = block("LABEL", (0.0, 0.0), &of("TEXT"))
         + &block("FRAME", (0.0, 0.0), &at("LABEL", "").repeat(2))
         + &block("WALL", (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)))
-        + &block("ROOM", (0.0, 0.0), &(at("LABEL", "") + &at("WALL", "")));
-    let report = read_ok(&dxf(&blocks, &(at("FRAME", "") + &shapes)));
-    assert_eq!(report.warnings[0], shown);
-    assert_eq!(report.document.entities().len(), 3);
-    assert_eq!(world(&report.document).len(), 2);
+        + &block("ROOM", (0.0, 0.0), &(at("LABEL", "") + &at("WALL", "")))
+        + &block_with_flags("SITE", 4, (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)));
+    // 文字だけのブロックは、置いてあったことを残す。
+    for (name, count) in [("FRAME", 3), ("SITE", 2), ("NOT DEFINED", 2)] {
+        let report = read_ok(&dxf(&blocks, &(at(name, "") + &shapes)));
+        assert_eq!(report.warnings[0], shown, "{name}");
+        assert_eq!(report.document.entities().len(), count, "{name}");
+        assert_eq!(world(&report.document).len(), 2, "{name}");
+    }
     for (model, paper) in [
         // 中身のどこかに、見える形がある。
         (at("FRAME", "") + &at("ROOM", ""), on_paper("LINE")),
@@ -939,9 +943,13 @@ fn shapes_with_broken_values_are_left_out_one_by_one() {
     let broken_vertex = g(0, "LWPOLYLINE")
         + &(g(8, "0") + &g(10, 0.0) + &g(20, 0.0))
         + &(g(10, "1.#QNAN") + &g(20, 1.0));
+    let ends_at = |y| line((0.0, 0.0), (1.0, 0.0)).replacen(&g(21, 0), &g(21, y), 1);
     let broken = [
         line((f64::NAN, 0.0), (1.0, 0.0)),
-        line((0.0, 0.0), (1.0, 0.0)).replacen("21\n0\n", "21\n-1.#IND\n", 1),
+        // Windows の CAD の、NaN の書き方。
+        ends_at("-1.#IND"),
+        ends_at("-nan(ind)"),
+        ends_at("NAN(SNAN)"),
         line((0.0, 0.0), (1e300, 0.0)),
         circle((0.0, 0.0), f64::INFINITY, ""),
         circle((0.0, 0.0), 0.0, ""),
@@ -953,12 +961,14 @@ fn shapes_with_broken_values_are_left_out_one_by_one() {
         insert("GOOD", (0.0, 0.0), &g(41, "inf")),
         insert("GOOD", (0.0, 0.0), &g(50, "nan")),
         insert("GOOD", (0.0, 0.0), &(g(41, 1e200) + &g(42, 1e200))),
-        // 置く所の決まらないブロック。
+        // 置く所の決まらないブロック。中身が無くても同じ。
         insert("NOWHERE", (0.0, 0.0), ""),
+        insert("EMPTY", (0.0, 0.0), ""),
     ];
     let good = line((0.0, 0.0), (3.0, 4.0));
     let blocks = block("GOOD", (0.0, 0.0), &(good.clone() + &broken[0]))
-        + &block("NOWHERE", (f64::NAN, 0.0), &good);
+        + &block("NOWHERE", (f64::NAN, 0.0), &good)
+        + &block("EMPTY", (f64::NAN, 0.0), "");
     let ents = broken.concat() + &good + &insert("GOOD", (7.0, 6.0), "");
     let report = read_ok(&dxf(&blocks, &ents));
     let doc = &report.document;
@@ -979,7 +989,7 @@ fn shapes_with_broken_values_are_left_out_one_by_one() {
     // 読んだ図面は、保存して開き直せる。
     let saved = cad_core::native::write::write_to_bytes(doc);
     let opened = cad_core::native::read::read_from_bytes(&saved).expect("開ける");
-    assert_eq!(opened.definitions().len(), 2);
+    assert_eq!(opened.definitions().len(), 3);
 }
 
 /// 倍率は、入れ子を掛け合わせた大きさで調べる。1 段ずつなら、おかしな値には見えない。
