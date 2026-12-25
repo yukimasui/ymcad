@@ -19,6 +19,7 @@
 //! （IME の候補の窓が跳ねる）。
 
 use cad_core::geom::tolerance::wrap_signed;
+use cad_core::text::TextAlign;
 use cad_core::{Document, Text};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Key, Modifiers};
@@ -32,7 +33,7 @@ use crate::viewport::Viewport;
 /// 欄の幅 [px]。
 const WIDTH: f32 = 330.0;
 /// 打つ欄の高さの上限 [px]。超えたら中でスクロールする。
-const MAX_FIELD_HEIGHT: f32 = 150.0;
+pub const MAX_FIELD_HEIGHT: f32 = 150.0;
 /// 文字の枠と欄の間 [px]。
 const GAP: f32 = 12.0;
 /// 角度のドラッグの速さ [度/px]。
@@ -44,11 +45,11 @@ const CELL: f32 = 13.0;
 /// 図面でよく使う、キーボードから打ちにくい文字。
 const SYMBOLS: [&str; 12] = ["φ", "°", "±", "×", "㎡", "㎜", "□", "①", "②", "③", "④", "⑤"];
 /// 欄の下に出すキーの案内。
-const KEYS: &str = "Enter 確定 · Shift+Enter 改行 · Esc 取り消し";
+pub const KEYS: &str = "Enter 確定 · Shift+Enter 改行 · Esc 取り消し";
 
 /// このフレームで、欄を描いた後にすること。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Then {
+pub enum Then {
     #[default]
     KeepTyping,
     Confirm,
@@ -258,7 +259,11 @@ impl TextEditor {
                                 insert(ui.ctx(), field, &mut entry.text.content, symbol);
                             }
                         });
-                        ui.add_enabled_ui(changeable, |ui| align_grid(ui, &mut entry.text));
+                        ui.add_enabled_ui(changeable, |ui| {
+                            if let Some(align) = align_grid(ui, Some(entry.text.align)) {
+                                entry.text.align = align;
+                            }
+                        });
                     });
                 });
                 if tools.response.contains_pointer() && entry.is_bound {
@@ -269,20 +274,9 @@ impl TextEditor {
                 egui::ScrollArea::vertical()
                     .max_height(MAX_FIELD_HEIGHT)
                     .show(ui, |ui| {
-                        egui::TextEdit::multiline(&mut entry.text.content)
-                            .id(field)
-                            .desired_rows(1)
-                            .desired_width(f32::INFINITY)
+                        multiline(&mut entry.text.content, field)
                             .hint_text("文字を入力")
                             .interactive(!modal)
-                            .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-                            .event_filter(egui::EventFilter {
-                                // `Esc` は IME の取り消しのこともある。フォーカスは外さない。
-                                escape: true,
-                                tab: true,
-                                horizontal_arrows: true,
-                                vertical_arrows: true,
-                            })
                             .show(ui);
                     });
                 // 理由が出入りしても高さが変わらないように、案内と同じ行に出す。
@@ -381,8 +375,24 @@ fn keep_focus_on_clicks(ctx: &egui::Context, typing: bool) {
     }
 }
 
+/// 文字の中身を打つ欄。`Shift+Enter` で改行する（`Enter` は [`take_keys`] で先に取る）。
+pub fn multiline(content: &mut String, id: egui::Id) -> egui::TextEdit<'_> {
+    egui::TextEdit::multiline(content)
+        .id(id)
+        .desired_rows(1)
+        .desired_width(f32::INFINITY)
+        .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+        .event_filter(egui::EventFilter {
+            // `Esc` は IME の取り消しのこともある。フォーカスは外さない。
+            escape: true,
+            tab: true,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+        })
+}
+
 /// 図形にできない文字を除く。`TextEdit` は、貼り付けた文字列のタブや制御文字をそのまま入れる。
-fn clean(event: &mut egui::Event) {
+pub fn clean(event: &mut egui::Event) {
     let (egui::Event::Paste(text)
     | egui::Event::Text(text)
     | egui::Event::Ime(egui::ImeEvent::Commit(text))) = event
@@ -401,7 +411,7 @@ fn clean(event: &mut egui::Event) {
 }
 
 /// このフレームに IME の知らせがあれば、その後で変換中か。
-fn ime_state(events: &[egui::Event]) -> Option<bool> {
+pub fn ime_state(events: &[egui::Event]) -> Option<bool> {
     let mut state = None;
     for event in events {
         match event {
@@ -417,7 +427,7 @@ fn ime_state(events: &[egui::Event]) -> Option<bool> {
 }
 
 /// 打つ欄の `Enter`・`Esc`・`Tab` を取る。`Shift+Enter`（改行）は残す。
-fn take_keys(ctx: &egui::Context) -> Then {
+pub fn take_keys(ctx: &egui::Context) -> Then {
     let mut then = Then::KeepTyping;
     ctx.input_mut(|i| {
         i.events.retain(|event| {
@@ -510,8 +520,9 @@ fn number(value: &mut f64) -> egui::DragValue<'_> {
         .custom_parser(|s| parse_number(s).ok())
 }
 
-/// 揃えの 9 マス。塗ってあるマスが、クリックした位置に来る側。
-fn align_grid(ui: &mut egui::Ui, text: &mut Text) {
+/// 揃えの 9 マス。塗ってあるマスが、クリックした位置に来る側。押したマスの揃えを返す。
+pub fn align_grid(ui: &mut egui::Ui, current: Option<TextAlign>) -> Option<TextAlign> {
+    let mut picked = None;
     let (grid, _) = ui.allocate_exact_size(egui::Vec2::splat(3.0 * CELL), egui::Sense::hover());
     for (i, (key, name, align)) in ALIGNS.iter().enumerate() {
         let (row, column) = (i / 3, i % 3);
@@ -522,13 +533,13 @@ fn align_grid(ui: &mut egui::Ui, text: &mut Text) {
         let response = ui
             .interact(cell, id, egui::Sense::click())
             .on_hover_text(format!("揃え: {name}"));
-        let chosen = text.align == *align;
+        let chosen = current == Some(*align);
         response.widget_info(|| {
             let role = egui::WidgetType::RadioButton;
             egui::WidgetInfo::selected(role, ui.is_enabled(), chosen, format!("揃え {name}"))
         });
         if response.clicked() {
-            text.align = *align;
+            picked = Some(*align);
         }
         let visuals = ui.style().interact_selectable(&response, chosen);
         let fill = if chosen || response.hovered() {
@@ -544,6 +555,7 @@ fn align_grid(ui: &mut egui::Ui, text: &mut Text) {
             painter.circle_filled(cell.center(), 2.5, visuals.fg_stroke.color);
         }
     }
+    picked
 }
 
 /// 記号のボタン。押したものを返す。

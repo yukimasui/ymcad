@@ -31,6 +31,7 @@ mod properties;
 mod properties_bind;
 mod properties_edit;
 mod properties_panel;
+mod properties_text;
 mod recent;
 mod render;
 mod resolved;

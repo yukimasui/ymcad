@@ -88,6 +88,13 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
             let what = format!("{name} {prompt:?} {script:?}");
             let (mut s, mut doc) = replay(&script);
             let before = shapes(&doc);
+            if s.text_entry().is_some() {
+                // 文字の入力欄の `Esc` は、打った文字だけを捨てる（`text_editor.rs`）。
+                s.discard_typing(&mut doc);
+                assert_eq!(shapes(&doc), before, "{what}");
+                assert!(s.text_entry().is_none(), "{what}");
+                continue;
+            }
             s.handle_submission(Submission::Cancel, &mut doc);
             assert_eq!(s.active_command(), None, "{what}");
             if name != "POLYLINE" {

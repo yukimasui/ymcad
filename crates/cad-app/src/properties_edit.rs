@@ -69,6 +69,12 @@ pub enum Field {
     TextHeight,
     /// 文字の角度 [度]。
     TextAngle,
+    /// 文字の幅の倍率。
+    TextWidthFactor,
+    /// 文字の行送りの倍率。
+    TextLineSpacing,
+    /// 文字の折り返しの幅。0 なら折り返さない。
+    TextWrapWidth,
 }
 
 impl Field {
@@ -108,6 +114,8 @@ pub const RADIUS_NOT_POSITIVE: &str = "半径は 0 より大きい値にして�
 pub const SCALE_NOT_POSITIVE: &str = "倍率は 0 より大きい値にしてください";
 /// 0 以下の文字の高さの理由。
 pub const HEIGHT_NOT_POSITIVE: &str = "高さは 0 より大きい値にしてください";
+/// 負の折り返しの幅の理由。
+pub const WRAP_NEGATIVE: &str = "折り返しの幅は 0（なし）以上にしてください";
 /// 円弧の開始角と終了角を同じにしようとしたときの理由（Issue #31 のユーザー判断 7）。
 pub const ZERO_SWEEP: &str = "掃引が 0° になります（開始角と終了角が同じです）";
 /// 頂点の足りないポリラインを閉じようとしたときの理由。
@@ -156,6 +164,9 @@ pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
         (Geometry::Text(t), Field::TextY) => t.position.y,
         (Geometry::Text(t), Field::TextHeight) => t.height,
         (Geometry::Text(t), Field::TextAngle) => display_deg(t.rotation),
+        (Geometry::Text(t), Field::TextWidthFactor) => t.width_factor,
+        (Geometry::Text(t), Field::TextLineSpacing) => t.line_spacing,
+        (Geometry::Text(t), Field::TextWrapWidth) => t.wrap_width.unwrap_or(0.0),
         _ => return None,
     })
 }
@@ -205,7 +216,7 @@ fn positive(value: f64, reason: &'static str) -> Result<(), &'static str> {
 }
 
 /// 形の検証のエラーを、画面に出す理由の文にする。
-fn reason(e: &CadError) -> String {
+pub fn reason(e: &CadError) -> String {
     match e {
         CadError::DegenerateGeometry(m) | CadError::NotEditable(m) => (*m).to_owned(),
         other => other.to_string(),
@@ -299,6 +310,20 @@ pub fn with_number(geom: &Geometry, field: Field, value: f64) -> Result<Geometry
             t.height = value;
         }
         (Geometry::Text(t), Field::TextAngle) => t.rotation = value.to_radians(),
+        (Geometry::Text(t), Field::TextWidthFactor) => {
+            positive(value, SCALE_NOT_POSITIVE)?;
+            t.width_factor = value;
+        }
+        (Geometry::Text(t), Field::TextLineSpacing) => {
+            positive(value, SCALE_NOT_POSITIVE)?;
+            t.line_spacing = value;
+        }
+        (Geometry::Text(t), Field::TextWrapWidth) => {
+            if value < 0.0 {
+                return Err(WRAP_NEGATIVE.to_owned());
+            }
+            t.wrap_width = Some(value).filter(|w| !is_zero_len(*w));
+        }
         _ => return Err(NO_SUCH_FIELD.to_owned()),
     }
     // 最後の砦。上で拾い切れない形（端点を重ねた線分、桁あふれの座標など）を止める。

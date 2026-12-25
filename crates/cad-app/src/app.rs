@@ -977,15 +977,13 @@ impl CadApp {
         );
         // プロパティパネルで値をドラッグしている間の仮の形（Issue #31 段階 2）。図面はまだ変えて
         // いないので、ラバーバンドと同じ経路で描く。
-        if let Some(g) = self.properties_panel.drag_preview() {
-            render::draw_preview(
-                &painter,
-                &self.viewport,
-                &self.doc,
-                std::slice::from_ref(g),
-                &mut self.resolved,
-            );
-        }
+        render::draw_preview(
+            &painter,
+            &self.viewport,
+            &self.doc,
+            self.properties_panel.drag_preview(),
+            &mut self.resolved,
+        );
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
         let grips = self.session.grips(&self.doc, pick_tolerance);
@@ -1849,6 +1847,13 @@ impl CadApp {
                 .error("変換中です。確定するか Esc で取り消してから開いてください");
             return;
         }
+        if !quits && self.properties_panel.is_composing() {
+            self.session
+                .cmdline
+                .error("変換中です。確定するか Esc で取り消してからもう一度");
+            return;
+        }
+        self.finish_panel_content();
         if !leaves && self.session.text_entry().is_some() {
             // 保存はコマンドを中断しないので、打っている文字は、先に置かないとファイルに入らない。
             if self.session.is_composing() {
@@ -1989,6 +1994,7 @@ impl CadApp {
             return true;
         }
         self.session.adopt_preedit();
+        self.finish_panel_content();
         self.session.keep_drawn(&mut self.doc);
         if self.doc.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2252,6 +2258,13 @@ impl CadApp {
                 }
             });
         });
+    }
+
+    /// プロパティパネルで打ちかけている文字の中身を、図面に入れる。
+    fn finish_panel_content(&mut self) {
+        if let Some(command) = self.properties_panel.finish_content(&self.doc) {
+            self.session.apply_external(command, &mut self.doc);
+        }
     }
 
     /// Ctrl+1 でプロパティパネルを開閉する。

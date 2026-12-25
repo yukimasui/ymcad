@@ -1,5 +1,6 @@
 //! 文字を打つ・直す画面（Issue #10、ADR-0058）。
 
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::{click, harness, hover, press, shot, type_text, STEPS};
@@ -71,5 +72,45 @@ fn ui_snapshot_text_entry() {
         press(&mut h, egui::Key::Enter);
         press(&mut h, egui::Key::Enter);
         shot(&mut h, &format!("text_{width}_i_done"));
+    }
+}
+
+/// プロパティパネルの文字の項目。1 つ・中身を打っている途中・そろっていない 2 つ・コマンドの実行中。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_text_properties() {
+    for width in [1280.0, 800.0] {
+        let mut h = harness();
+        h.set_size(egui::vec2(width, 800.0));
+        h.run_steps(STEPS);
+        for (y, height, content) in [(330.0, "8", "居間・食堂"), (420.0, "12", "UP")] {
+            let at = egui::pos2(width * 0.2, y);
+            hover(&mut h, at);
+            for typed in ["T", "H", height] {
+                run(&mut h, typed);
+            }
+            click(&mut h, at);
+            type_text(&mut h, content);
+            press(&mut h, egui::Key::Enter);
+            press(&mut h, egui::Key::Enter);
+        }
+        run(&mut h, "PR");
+        run(&mut h, "SELECTALL");
+        shot(&mut h, &format!("text_{width}_p_mixed"));
+        press(&mut h, egui::Key::Escape);
+        let (doc, session) = h.state_mut().parts_mut();
+        let last = doc.entities().ids().last().expect("文字");
+        session.selection.insert(last);
+        h.run_steps(STEPS);
+        let field = h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        let at = field.rect().center();
+        click(&mut h, at);
+        type_text(&mut h, "と");
+        new_line(&mut h);
+        type_text(&mut h, "吹抜け");
+        shot(&mut h, &format!("text_{width}_q_editing"));
+        press(&mut h, egui::Key::Escape);
+        run(&mut h, "L");
+        shot(&mut h, &format!("text_{width}_r_busy"));
     }
 }

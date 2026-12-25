@@ -1,9 +1,10 @@
-//! 文字（Issue #10 段階 1、ADR-0074）の選択・移動・編集・分解。文字を打つ画面はまだ無い。
+//! 文字（Issue #10 段階 1、ADR-0074）の選択・移動・編集・分解。打つ画面は `text_entry.rs`。
 
 use cad_core::command::AddEntities;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::Point2;
 use cad_core::{Entity, EntityId, Geometry, LayerId, Text};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::context_menu::drag;
@@ -123,9 +124,10 @@ fn the_panel_shows_the_text_and_editing_commands_apply() {
     h.run_steps(4);
     click_model(&mut h, on);
     h.run_steps(2);
-    for label in ["文字", "中身", "ロロ", "高さ", "角度"] {
+    for label in ["文字", "中身", "高さ", "角度"] {
         assert!(shows(&h, label), "{label}");
     }
+    assert!(h.query_all_by_value("ロロ").next().is_some());
     for text in ["SCALE", "0,0", "0.5"] {
         run(&mut h, text);
     }
