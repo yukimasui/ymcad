@@ -377,31 +377,32 @@ fn a_shape_that_could_not_be_seen_or_measured_is_refused() {
     assert!(text("\u{1F600}").validate().is_ok());
 }
 
-/// 画面に描く線は、字の線からほとんど離れない（1 画素。小さい字は 1.2 画素）。粗く見るほど点は減る。読めない大きさなら行ごとに 1 本。
+/// 画面に描く線は、12 画素より小さい字では点を間引くが、字の線から半画素も離れない。読めない大きさなら
+/// 行ごとに 1 本。
 #[test]
-fn visible_strokes_follow_the_letters_within_a_pixel() {
+fn visible_strokes_follow_the_letters_within_half_a_pixel() {
     let text = Text::new(Point2::new(3.0, 4.0), 10.0, "図面の設計 R\n\n8");
-    let count = |px: f64| {
-        let mut points = 0;
-        text.for_each_visible_stroke(px, |stroke| points += stroke.len());
-        points
+    let visible = |px: f64| {
+        let mut strokes = Vec::new();
+        text.for_each_visible_stroke(px, |stroke| strokes.push(stroke.to_vec()));
+        strokes
     };
-    let all: usize = text.strokes().iter().map(Vec::len).sum();
-    for (px, max) in [(0.1, 0.1), (1.0, 1.0), (2.0, 2.4), (2.4, 2.88)] {
-        let mut visible = Vec::new();
-        text.for_each_visible_stroke(px, |stroke| visible.push(stroke.to_vec()));
-        assert_eq!(visible.len(), text.strokes().len());
-        for (seen, stroke) in visible.iter().zip(text.strokes()) {
+    let count = |strokes: &[Vec<Point2>]| strokes.iter().map(Vec::len).sum::<usize>();
+    assert_eq!(visible(0.8), text.strokes());
+    for px in [0.9, 2.4] {
+        let seen = visible(px);
+        assert!(3 * count(&seen) < 2 * count(&text.strokes()));
+        assert_eq!(seen.len(), text.strokes().len());
+        for (seen, stroke) in seen.iter().zip(text.strokes()) {
             for p in &stroke {
                 let lines = seen.windows(2).map(|w| Line::new(w[0], w[1]).dist_to(*p));
-                assert!(lines.fold(f64::INFINITY, f64::min) < max, "{px}");
+                assert!(lines.fold(f64::INFINITY, f64::min) < 0.5 * px, "{px}");
             }
         }
     }
-    assert!(count(0.01) == all && count(1.0) < count(0.1) && count(2.0) < count(1.0));
     // 高さ 10 は、1 画素が 10/4 を超えると読めない。
     assert!(text.is_readable_at(2.4) && !text.is_readable_at(2.6));
-    assert_eq!(count(2.6), 4);
+    assert_eq!(count(&visible(2.6)), 4);
 }
 
 /// 中身は 10 万字まで。いちばん行の多い形（改行だけが続く・1 字ごとに折り返す）でも、範囲が求まる。
