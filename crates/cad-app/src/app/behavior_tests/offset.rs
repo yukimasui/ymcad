@@ -383,17 +383,21 @@ fn a_thousand_segments_do_not_slow_the_preview() {
     );
     run(&mut h, "O");
     run(&mut h, "10");
-    run(&mut h, "SELECTALL");
     press(&mut h, egui::Key::Escape);
     run(&mut h, "SELECTALL");
     run(&mut h, "O");
     let app = h.state();
+    let _ = app.session.preview(Some(p(300.0, 300.0)), &app.doc);
+    let runs = app.session.offset_runs();
     let mut x = 0.0;
     let time = average_time(50, || {
         x += 1.0;
         let made = app.session.preview(Some(p(300.0 + x, 300.0)), &app.doc);
         assert_eq!(made.len(), 1);
     });
+    assert_eq!(app.session.offset_runs(), runs, "計算し直さない");
+    let _ = app.session.preview(Some(p(300.0, -300.0)), &app.doc);
+    assert_eq!(app.session.offset_runs(), runs + 1, "側が変われば計算する");
     let limit = if cfg!(debug_assertions) { 80.0 } else { 8.0 };
     assert!(time.as_secs_f64() * 1000.0 < limit, "{time:?}");
 }

@@ -632,6 +632,12 @@ impl Session {
         self.tool.as_ref()?.readout(cursor?, &self.ctx(doc))
     }
 
+    /// OFFSET の形を計算した回数。
+    #[cfg(test)]
+    pub(crate) fn offset_runs(&self) -> u32 {
+        self.offsets.runs.get()
+    }
+
     /// `target` をクリックしても断られるなら、その理由（[`Tool::entity_refusal`]）。
     pub fn entity_refusal(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
         let ClickTarget::Entity { id, .. } = *target else {

@@ -39,7 +39,12 @@ struct Plan {
 
 /// 最後に求めた形。カーソルが動いても、距離と側が同じなら結果は変わらない。
 #[derive(Debug, Default)]
-pub struct OffsetCache(RefCell<Option<Cached>>);
+pub struct OffsetCache {
+    last: RefCell<Option<Cached>>,
+    /// 計算した回数。
+    #[cfg(test)]
+    pub(crate) runs: std::cell::Cell<u32>,
+}
 
 #[derive(Debug)]
 struct Cached {
@@ -56,7 +61,7 @@ impl OffsetCache {
         distance: f64,
         corner: OffsetCorner,
     ) -> Result<Vec<Vec<Geometry>>, String> {
-        let mut last = self.0.borrow_mut();
+        let mut last = self.last.borrow_mut();
         let is_same = |c: &&mut Cached| {
             c.distance.to_bits() == distance.to_bits()
                 && c.corner == corner
@@ -69,6 +74,8 @@ impl OffsetCache {
         if let Some(c) = last.as_mut().filter(is_same) {
             return c.made.clone();
         }
+        #[cfg(test)]
+        self.runs.set(self.runs.get() + 1);
         let made: Result<Vec<_>, String> = sources
             .iter()
             .map(|(g, side)| offset(g, distance, *side, corner).map_err(|e| reason(&e)))
