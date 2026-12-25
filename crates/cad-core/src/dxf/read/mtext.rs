@@ -9,7 +9,7 @@ use super::{curve, encoding, CommonAttrs, Pair};
 use crate::geom::tolerance::{eq_len, is_zero_len, wrap_signed};
 use crate::geom::{Point2, Vec2};
 use crate::layer::{AciColor, ColorSpec};
-use crate::text::{HAlign, Text, TextAlign, VAlign};
+use crate::text::{font, HAlign, Text, TextAlign, VAlign};
 
 /// 折り返しの幅を、これだけ広げる。
 ///
@@ -24,6 +24,41 @@ const MAX_FORMATS: usize = 256;
 
 /// 行の数を元の CAD に合わせるのは、この長さまで。何度も組み直すので、長い文字では時間がかかる。
 const MAX_FITTED_LENGTH: usize = 20_000;
+
+/// 「中」と「下」の揃えで、文字をどれだけ上げるか。最後の行の字がベースラインから下がる量に対する割合。
+///
+/// 基準点に来る枠の下端が、字の下端か、ベースラインかで決まり、図面を書いたソフトによって違う（ADR-0080）。
+#[derive(Clone, Copy)]
+pub(super) struct Lift {
+    middle: f64,
+    bottom: f64,
+}
+
+impl Default for Lift {
+    /// AutoCAD と同じ。枠の下端は、字の下端。
+    fn default() -> Self {
+        Self {
+            middle: 0.5,
+            bottom: 1.0,
+        }
+    }
+}
+
+impl Lift {
+    /// ファイルの先頭の注釈 `comment`（書いたソフトの名前がある）から決める。
+    pub(super) fn of_writer(comment: &str) -> Self {
+        let (middle, bottom) = if comment.starts_with("dxflib 2.") {
+            // LibreCAD 1 と QCAD 2。どちらの揃えも、ベースラインまで。
+            (0.0, 0.0)
+        } else if comment.starts_with("dxfrw ") {
+            // LibreCAD 2。「中」だけ、ベースラインまで。
+            (0.0, 1.0)
+        } else {
+            return Self::default();
+        };
+        Self { middle, bottom }
+    }
+}
 
 /// 字の色。
 #[derive(Clone, Copy, PartialEq)]
@@ -78,6 +113,7 @@ pub(super) struct Source {
     pub extent: Option<f64>,
     /// 色が、この文字だけのものか。引き出し線では、線や矢印と共通なので、中身の色の指定は使わない。
     pub has_own_color: bool,
+    pub lift: Lift,
 }
 
 /// `MTEXT`。`embedded` には、段組みと、元の CAD で組んだときの大きさがある。
@@ -157,6 +193,7 @@ fn read(
         is_exact: choice(73) == 2,
         extent,
         has_own_color: true,
+        lift: styles.lift,
     };
     source.to_text(common)
 }
@@ -213,6 +250,13 @@ impl Source {
             wrap_like_the_original(&mut text, self.extent);
             fit_the_longest_word(&mut text);
         }
+        let lift = match v {
+            VAlign::Top => 0.0,
+            VAlign::Middle => self.lift.middle,
+            VAlign::Baseline => self.lift.bottom,
+        };
+        let lift = lift * drop_below_baseline(&text);
+        text.position += Vec2::from_angle(text.rotation).perp() * lift;
         if let Some(align) = format.align.filter(|align| *align != h) {
             // 段落の揃えは、折り返しの幅の中での揃え。基準点を、その側へ動かす。
             let widths = text.layout().lines.into_iter().map(|line| line.width);
@@ -231,6 +275,15 @@ impl Source {
         }
         Outcome::Read(text)
     }
+}
+
+/// 最後の行の字が、ベースラインから下がる量。「g」や「(」があれば高さの 2〜3 割、大文字と数字だけなら 0。
+fn drop_below_baseline(text: &Text) -> f64 {
+    let layout = text.layout();
+    let last = layout.lines.last().map_or("", |line| line.text);
+    let strokes = last.chars().flat_map(|c| font::glyph(c).strokes());
+    let lowest = strokes.flat_map(|stroke| stroke.points()).map(|p| p.y);
+    -lowest.fold(0.0, f64::min) * text.height
 }
 
 /// 折り返しの幅を、いちばん長い単語の幅まで広げる。元の CAD は単語の途中で行を分けず、はみ出させる

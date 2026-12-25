@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use super::looks::TextLook;
+use super::mtext::Lift;
 use super::{curve, deg_to_rad, encoding, mtext, CommonAttrs, Ocs, Pair, Record, Y_AXIS};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_len, is_zero_len, wrap_signed};
@@ -59,9 +60,19 @@ pub(super) struct Styles {
     by_handle: HashMap<String, Style>,
     /// ヘッダに書いてある、文字の高さ（`$TEXTSIZE`）。
     size: f64,
+    /// 複数行の文字の、縦の揃え方。
+    pub lift: Lift,
 }
 
 impl Styles {
+    /// 先頭の注釈が `comment` の図面の、まだ 1 つも読んでいないもの。
+    pub(super) fn new(comment: &str) -> Self {
+        Self {
+            lift: Lift::of_writer(comment),
+            ..Self::default()
+        }
+    }
+
     /// `STYLE` テーブルの 1 レコード。
     pub(super) fn add(&mut self, record: &Record<'_>) {
         let number = |code, otherwise| record.find(code).map_or(otherwise, curve::number);

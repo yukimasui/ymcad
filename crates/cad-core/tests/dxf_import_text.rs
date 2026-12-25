@@ -320,6 +320,40 @@ fn paragraphs_are_aligned_inside_the_width() {
     assert!(low.eq_tol(p(10.0, 20.0 - 2.0)));
 }
 
+/// 「中」と「下」の揃えで、文字の枠の下端が、最後の行の「p」の下端か、ベースラインか。書いたソフトで違う。
+///
+/// 値は、AutoCAD の図面にあった、字の上端と下端をなぞった線（手で引いてあり、0.03 ほどずれている）と、LibreCAD 2.2 が
+/// 描いた絵を測ったもの。基準点からベースラインまでを、高さに対する割合で表す。
+#[test]
+fn the_bottom_of_a_multiline_text_depends_on_the_writer() {
+    let baseline = |comment: &str, attachment: i32, content: &str| {
+        let ents = section("ENTITIES", &mtext(content, &g(71, attachment)));
+        let read = only(&read_ok(&(comment.to_owned() + &ents + &g(0, "EOF"))));
+        (cap_box(&read).0.y - 20.0) / read.height
+    };
+    let three = r"a\Pab\PXpc";
+    let (old, new) = (g(999, "dxflib 2.0.4.8"), g(999, "dxfrw 0.6.3"));
+    for (comment, attachment, content, measured) in [
+        ("", 5, three, -2.01),
+        ("", 8, three, 0.32),
+        (&old, 5, "Xpg", -0.5),
+        (&old, 8, "Xpg", 0.0),
+        (&new, 5, "Xpg", -0.5),
+        (&new, 8, "Xpg", 0.34),
+    ] {
+        let found = baseline(comment, attachment, content);
+        let is_close = (found - measured).abs() < 0.03;
+        assert!(is_close, "{comment} {attachment}: {found}");
+    }
+    // QCAD 3 は、測った値が無い。図枠の見本では、AutoCAD と同じにすると見出しがそろう。
+    let qcad = g(999, "dxflib 3.12.2.0");
+    assert!(eq_len(baseline(&qcad, 8, "Xpg"), baseline("", 8, "Xpg")));
+    // 下に出る字が最後の行に無ければ、上げない。
+    for content in ["1200", r"p\Pab"] {
+        assert!(eq_len(baseline("", 8, content), 0.0), "{content}");
+    }
+}
+
 /// 折り返しの行の数は、元の CAD が組んだ高さが書いてあれば、それに合わせる。
 #[test]
 fn wrapping_follows_the_height_the_cad_recorded() {

@@ -316,6 +316,7 @@ impl Label {
             is_exact: self.is_exact,
             extent: None,
             has_own_color: false,
+            lift: styles.lift,
         };
         match source.to_text(common) {
             Outcome::Read(text) => Some(Geometry::Text(text)),

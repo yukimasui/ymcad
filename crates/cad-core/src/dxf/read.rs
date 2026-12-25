@@ -119,6 +119,12 @@ impl<'a> Lines<'a> {
         }
     }
 
+    /// ファイルの先頭にある注釈（999）。書いたソフトの名前を入れるものがある。無ければ空。
+    fn first_comment(mut self) -> &'a str {
+        let is_comment = self.line() == Some("999");
+        self.line().filter(|_| is_comment).unwrap_or_default()
+    }
+
     /// 1 行を、前後の空白を除いて取り出す（`\r\n` の `\r` もここで落ちる）。
     fn line(&mut self) -> Option<&'a str> {
         self.untrimmed().map(str::trim_ascii)
@@ -226,7 +232,7 @@ impl<'a> Reader<'a> {
             blocks: HashMap::new(),
             curves: curve::Budget::new(limits.fine_vertices, limits.max_vertices),
             dim_styles: DimStyles::default(),
-            text_styles: Styles::default(),
+            text_styles: Styles::new(Lines::new(text).first_comment()),
         };
         reader.advance()?;
         Ok(reader)
