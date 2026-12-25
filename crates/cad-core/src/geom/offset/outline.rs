@@ -181,25 +181,10 @@ struct Tip {
     /// `sides` を延ばした元の区間の番号。
     owners: [usize; 2],
     edges: Vec<Carrier>,
-    /// この範囲を横切っている元の区間。
-    walls: Vec<Segment>,
     bounds: Aabb,
 }
 
 impl Tip {
-    /// 角から見て、`p` が元の線の向こう側にあるか。
-    ///
-    /// 尖った先は遠くまで伸びるので、向かいの線を突き抜けることがある。突き抜けた先は、
-    /// ずらす側とはつながっていない別の場所なので、線を残すのにも消すのにも使わない。
-    fn is_hidden(&self, p: Point2, slack: f64) -> bool {
-        let sight = Line::new(self.corners[0], p);
-        self.walls.iter().any(|w| {
-            crossings(&sight, w)
-                .iter()
-                .any(|x| x.dist(self.corners[0]) > slack)
-        })
-    }
-
     fn contains(&self, p: Point2) -> bool {
         let mut inside = false;
         for i in 0..4 {
@@ -272,7 +257,10 @@ pub(super) fn left_of(p: &Polyline, d: f64, corner: OffsetCorner) -> Vec<Polylin
         .segments()
         .filter(|s| !s.is_degenerate())
         .collect();
+    let boxes: Vec<Aabb> = segments.iter().map(Segment::bbox).collect();
     let work = Outline {
+        blocks: blocks(boxes.iter().copied()),
+        boxes,
         d,
         tol: len_tolerance(size, 0.0).max(rounding),
         segments,
@@ -289,6 +277,9 @@ struct Outline {
     /// これより小さいずれは、計算の誤差とみなす。
     tol: f64,
     segments: Vec<Segment>,
+    /// 区間ごとの範囲と、それをまとめたもの。
+    boxes: Vec<Aabb>,
+    blocks: (usize, Vec<Aabb>),
     closed: bool,
 }
 
@@ -335,7 +326,7 @@ impl Outline {
             if alive.is_empty() {
                 continue;
             }
-            for i in in_blocks(&tip_blocks, bounds, 0) {
+            for i in in_blocks(&tip_blocks, bounds, near) {
                 if tips[i].bounds.intersects(&bounds) {
                     alive.remove(&tips[i].edges, |m, normal| {
                         self.is_in_tip(c, &tips[i], m, normal)
@@ -395,11 +386,36 @@ impl Outline {
         c.owner.is_some_and(|own| i < own) && body.is_some_and(|b| b.dist_to(m) <= self.tol)
     }
 
+    /// `tip` の角から見て、`p` が元の線の向こう側にあるか。
+    ///
+    /// 尖った先は遠くまで伸びるので、向かいの線を突き抜けることがある。突き抜けた先は、
+    /// ずらす側とはつながっていない別の場所なので、線を残すのにも消すのにも使わない。
+    fn is_hidden(&self, tip: &Tip, p: Point2) -> bool {
+        let sight = Line::new(tip.corners[0], p);
+        let bounds = Aabb::new(sight.a, sight.b).expanded(self.tol);
+        // 角ごとに周りの区間を控えておくと、距離が大きいときに頂点数の 2 乗のメモリが要る。
+        let along = sight.vector();
+        // 視線の片側だけにある区間は交わらない。範囲だけでは、斜めの視線のそばの区間がたくさん残る。
+        let is_aside = |b: &Aabb| {
+            let center = along.cross(b.center() - sight.a);
+            let half = 0.5 * b.size();
+            let reach = along.x.abs() * half.y + along.y.abs() * half.x;
+            center.abs() > reach + self.tol * along.len()
+        };
+        in_blocks(&self.blocks, bounds, tip.owners[0] / BLOCK)
+            .filter(|k| self.boxes[*k].intersects(&bounds) && !is_aside(&self.boxes[*k]))
+            .any(|k| {
+                crossings(&sight, &self.segments[k])
+                    .iter()
+                    .any(|x| x.dist(sight.a) > self.slack())
+            })
+    }
+
     /// 候補 `c` の上の点 `m` が、尖らせた角の範囲の中にあるか。縁と重なるときの扱いは帯と同じ。
     fn is_in_tip(&self, c: &Candidate, tip: &Tip, m: Point2, normal: Vec2) -> bool {
         for (side, owner) in tip.sides.iter().zip(tip.owners) {
             if side.dist_to(m) <= self.tol {
-                let hidden = tip.is_hidden(m, self.slack());
+                let hidden = self.is_hidden(tip, m);
                 if c.owner == Some(owner) {
                     return hidden;
                 }
@@ -408,7 +424,7 @@ impl Outline {
                 return covered && !hidden;
             }
         }
-        tip.contains(m) && !tip.is_hidden(m, self.slack())
+        tip.contains(m) && !self.is_hidden(tip, m)
     }
 
     /// ずらした線の候補と、尖らせた角の範囲を作る。
@@ -426,8 +442,6 @@ impl Outline {
         let mut joins: Vec<Option<Segment>> = vec![None; n];
         let mut shallow = Vec::new();
         let mut tips = Vec::new();
-        let boxes: Vec<Aabb> = self.segments.iter().map(Segment::bbox).collect();
-        let box_blocks = blocks(boxes.iter().copied());
 
         let corners = if self.closed { n } else { n.saturating_sub(1) };
         for i in 0..corners {
@@ -462,12 +476,7 @@ impl Outline {
                 if let Some(e) = &mut ends[j] {
                     e[0] = (tb, apex);
                 }
-                let mut tip = self.tip(vertex, [(i, a, ta), (j, b, tb)], apex);
-                tip.walls = in_blocks(&box_blocks, tip.bounds, 0)
-                    .filter(|k| boxes[*k].intersects(&tip.bounds))
-                    .map(|k| self.segments[k])
-                    .collect();
-                tips.push(tip);
+                tips.push(self.tip(vertex, [(i, a, ta), (j, b, tb)], apex));
             } else {
                 let from = vertex + into.perp() * self.d;
                 let to = vertex + out.perp() * self.d;
@@ -546,7 +555,6 @@ impl Outline {
                 .chain(&spokes)
                 .filter_map(Carrier::of)
                 .collect(),
-            walls: Vec::new(),
             bounds,
             sides,
             owners: [a.0, b.0],
