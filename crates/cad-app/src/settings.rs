@@ -120,6 +120,12 @@ const ITEMS: &[Item] = &[
     switch!("component_panel", component_panel),
     switch!("autosave", autosave),
     item!(
+        "dimensions_follow",
+        tools.dimensions_follow,
+        parse_switch,
+        format_switch
+    ),
+    item!(
         "autosave_interval",
         autosave_interval,
         parse_interval,
@@ -492,6 +498,7 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
+                dimensions_follow: false,
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
                 text: TextSettings {

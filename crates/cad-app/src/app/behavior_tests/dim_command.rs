@@ -8,6 +8,7 @@ use cad_core::{Command, Entity, Geometry, LayerId};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::context_menu::drag;
 use super::redo_ids::{click_model, drawing, errors, run};
 use super::text_entry::double_click;
 use super::{app, hover, press, settle, type_text, CadApp, P1};
@@ -447,4 +448,70 @@ fn a_locked_wall_is_measured_by_its_points() {
     click_model(&mut h, p(300.0, 150.0));
     let made = dims(&h);
     assert!(matches!(made[0].shape, DimShape::Linear { .. }), "{made:?}");
+}
+
+/// 受け入れ基準: 線を伸ばすと寸法の値も変わり、`Ctrl+Z` 1 回で両方戻る。グリップ・STRETCH・MOVE で。
+#[test]
+fn a_dimension_follows_the_shape_it_measures() {
+    for (how, after) in [("グリップ", "500"), ("STRETCH", "500"), ("MOVE", "400")] {
+        let mut h = with(vec![line((100.0, 100.0), (500.0, 100.0))]);
+        run(&mut h, "D");
+        click_model(&mut h, p(250.0, 100.0));
+        click_model(&mut h, p(260.0, 160.0));
+        press(&mut h, egui::Key::Escape);
+        let before = drawing(&h);
+        match how {
+            "グリップ" => {
+                click_model(&mut h, p(200.0, 100.0));
+                click_model(&mut h, p(500.0, 100.0));
+                run(&mut h, "@100,0");
+            }
+            "STRETCH" => {
+                // 線の右端だけを囲む。寸法は選ばない。
+                let pos = |x, y| h.state().viewport.model_to_screen(p(x, y));
+                let (from, to) = (pos(530.0, 80.0), pos(470.0, 104.0));
+                drag(&mut h, egui::PointerButton::Primary, from, to);
+                for text in ["S", "0,0", "100,0"] {
+                    run(&mut h, text);
+                }
+            }
+            _ => {
+                click_model(&mut h, p(200.0, 100.0));
+                for text in ["MOVE", "0,0", "0,30"] {
+                    run(&mut h, text);
+                }
+            }
+        }
+        assert_eq!(labels(&h), vec![after], "{how}");
+        let Geometry::Line(wall) = drawing(&h)[0].1.geom.clone() else {
+            panic!("線のはず");
+        };
+        let points = dims(&h)[0].shape.measured_points();
+        assert_eq!(points, vec![wall.a, wall.b], "{how}");
+        press(&mut h, egui::Key::Escape);
+        run(&mut h, "U");
+        assert_eq!(drawing(&h), before, "{how}: 1 回で両方戻る");
+    }
+}
+
+/// 設定で切れる。
+#[test]
+fn following_can_be_turned_off() {
+    let mut h = with(vec![line((100.0, 100.0), (500.0, 100.0))]);
+    let app = h.state_mut();
+    let settings = crate::tools::ToolSettings {
+        dimensions_follow: false,
+        ..app.session.tool_settings()
+    };
+    app.session.set_tool_settings(settings);
+    run(&mut h, "D");
+    click_model(&mut h, p(250.0, 100.0));
+    click_model(&mut h, p(260.0, 160.0));
+    press(&mut h, egui::Key::Escape);
+    let before = dims(&h);
+    click_model(&mut h, p(200.0, 100.0));
+    for text in ["MOVE", "0,0", "0,30"] {
+        run(&mut h, text);
+    }
+    assert_eq!(dims(&h), before);
 }

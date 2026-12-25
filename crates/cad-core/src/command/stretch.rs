@@ -50,6 +50,10 @@ impl Command for StretchEntities {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn reshapes(&self) -> Vec<EntityId> {
+        self.targets.clone()
+    }
 }
 
 #[cfg(test)]

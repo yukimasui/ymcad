@@ -56,6 +56,7 @@ src/
 │   ├── mod.rs        trait Command, MacroCommand
 │   ├── stack.rs      UndoStack
 │   ├── basic.rs      AddEntities, DeleteEntities
+│   ├── follow.rs     FollowDimensions — 動かした図形を測っている寸法も一緒に動かす（ADR-0069）
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
 ├── native/           `.ymc` の読み書き（下の「ファイル形式」）
 ├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050 / ADR-0076）

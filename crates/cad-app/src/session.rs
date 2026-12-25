@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use cad_core::command::FollowDimensions;
 use cad_core::component;
 use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
@@ -1533,6 +1534,11 @@ impl Session {
         name: &'static str,
         doc: &mut Document,
     ) -> bool {
+        let cmd = if self.settings.dimensions_follow {
+            Box::new(FollowDimensions::new(cmd))
+        } else {
+            cmd
+        };
         let applied = match doc.apply(cmd) {
             Ok(()) => true,
             Err(e) => {

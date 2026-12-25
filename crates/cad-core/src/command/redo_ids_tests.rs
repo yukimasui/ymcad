@@ -180,6 +180,7 @@ const OTHERS: &[(&str, &[&str])] = &[
         "既にある物の中身を変えるだけで、作らない",
         &[
             "ExtendEntity",
+            "FollowDimensions",
             "MirrorEntities",
             "MoveEntities",
             "MoveEntitiesToLayer",

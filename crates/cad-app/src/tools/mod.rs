@@ -166,6 +166,8 @@ pub struct ToolSettings {
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
+    /// 図形を動かしたとき、測っている寸法も一緒に動かすか。画面からは切り替えられない。
+    pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
     pub text: text::TextSettings,
 }
@@ -181,6 +183,7 @@ impl Default for ToolSettings {
             rectangle_radius: 0.0,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
+            dimensions_follow: true,
             text: text::TextSettings::default(),
         }
     }

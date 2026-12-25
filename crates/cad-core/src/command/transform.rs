@@ -117,6 +117,10 @@ impl Command for MoveEntities {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn reshapes(&self) -> Vec<EntityId> {
+        self.targets.clone()
+    }
 }
 
 /// 選択した要素を平行移動した複製を作る。
