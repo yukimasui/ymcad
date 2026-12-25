@@ -90,7 +90,7 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
             let before = shapes(&doc);
             if s.text_entry().is_some() {
                 // 文字の入力欄の `Esc` は、打った文字だけを捨てる（`text_editor.rs`）。
-                s.discard_typing(&mut doc);
+                s.discard_typing(&doc);
                 assert_eq!(shapes(&doc), before, "{what}");
                 assert!(s.text_entry().is_none(), "{what}");
                 continue;
