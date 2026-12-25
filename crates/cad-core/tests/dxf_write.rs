@@ -4,7 +4,7 @@
 //!
 //! トレランスのマジックナンバー禁止規約はこのファイルにも適用される。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use cad_core::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteEntities, InsertInstance,
@@ -16,9 +16,10 @@ use cad_core::expr::{parse, ParamType};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
+use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{
     AciColor, ColorSpec, DefinitionId, Document, Entity, EntityId, Geometry, Instance, LayerId,
-    Placement,
+    Placement, Text,
 };
 
 // ---- 図面を組み立てるヘルパー -------------------------------------------------
@@ -522,4 +523,188 @@ fn block_names_say_which_values_were_changed() {
             "窓_種別開き",
         ]
     );
+}
+
+// ---- 文字（ADR-0074） ----------------------------------------------------------
+
+fn with_texts(texts: impl IntoIterator<Item = Text>) -> Document {
+    let mut doc = Document::new();
+    let texts = texts.into_iter().map(Geometry::Text);
+    let entities = texts.map(|text| Entity::new(text, LayerId::ZERO)).collect();
+    doc.apply(Box::new(AddEntities::many("TEST", entities)))
+        .unwrap();
+    doc
+}
+
+/// 書き出したファイルの、`TEXT` ごとのグループコードと値。
+fn written_texts(file: &str) -> Vec<HashMap<i32, String>> {
+    let mut texts: Vec<HashMap<i32, String>> = Vec::new();
+    let mut in_text = false;
+    for (code, value) in pairs(file) {
+        if code == 0 {
+            in_text = value == "TEXT";
+            if in_text {
+                texts.push(HashMap::new());
+            }
+        } else if in_text {
+            texts.last_mut().unwrap().insert(code, value.to_owned());
+        }
+    }
+    texts
+}
+
+fn point(text: &HashMap<i32, String>, x: i32) -> Point2 {
+    p(text[&x].parse().unwrap(), text[&(x + 10)].parse().unwrap())
+}
+
+/// 1 行の文字は、9 通りの揃えと基準点がそのまま書かれる。
+#[test]
+fn a_single_line_keeps_its_alignment() {
+    for (h, code_h) in [
+        (HAlign::Left, "0"),
+        (HAlign::Center, "1"),
+        (HAlign::Right, "2"),
+    ] {
+        for (v, code_v) in [
+            (VAlign::Baseline, "0"),
+            (VAlign::Middle, "2"),
+            (VAlign::Top, "3"),
+        ] {
+            let text = Text {
+                rotation: 0.5,
+                align: TextAlign::new(h, v),
+                width_factor: 0.8,
+                ..Text::new(p(3.0, 4.0), 2.5, "Room 1")
+            };
+            let start = text.to_model(text.layout().lines[0].origin);
+            let report = write::write_to_string(&with_texts([text.clone()]));
+            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+            let [written] = &written_texts(&report.text)[..] else {
+                panic!("TEXT は 1 つのはず");
+            };
+            assert!(eq_len(point(written, 10).dist(start), 0.0), "{h:?} {v:?}");
+            let code = |c| written.get(&c).map_or("0", String::as_str);
+            assert_eq!((code(72), code(73)), (code_h, code_v));
+            // 左揃え・ベースラインのほかは、基準点を 11 / 21 から読む。
+            let anchor = if (code_h, code_v) == ("0", "0") {
+                10
+            } else {
+                11
+            };
+            assert!(
+                eq_len(point(written, anchor).dist(text.position), 0.0),
+                "{h:?} {v:?}"
+            );
+            assert_eq!(written[&1], "Room 1");
+            for (c, want) in [(40, 2.5), (41, 0.8), (50, 0.5_f64.to_degrees())] {
+                assert!(
+                    eq_len(written[&c].parse().unwrap(), want),
+                    "{c}: {}",
+                    written[&c]
+                );
+            }
+        }
+    }
+}
+
+/// 何行もある文字は、見える行ごとの `TEXT` になる。場所は画面の行と同じで、番号は重ならない。
+#[test]
+fn every_line_is_written_where_it_is_drawn() {
+    let note = Text {
+        rotation: 0.5,
+        align: TextAlign::new(HAlign::Right, VAlign::Middle),
+        wrap_width: Some(9.0),
+        ..Text::new(p(30.0, 4.0), 2.0, "aaaa bbbb\n\nc")
+    };
+    let doc = with_texts([note.clone(), Text::new(p(0.0, 0.0), 1.0, "x")]);
+    let report = write::write_to_string(&doc);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("何行もある文字 1 個"));
+    let written = written_texts(&report.text);
+    let layout = note.layout();
+    let rows: Vec<_> = layout
+        .lines
+        .iter()
+        .filter(|l| !l.text.trim().is_empty())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(written.len(), 4);
+    for (row, text) in rows.iter().zip(&written) {
+        assert_eq!(text[&1], row.text);
+        assert!(eq_len(point(text, 10).dist(note.to_model(row.origin)), 0.0));
+        // 右揃えの基準点は、行の右端。
+        let end = note.to_model(Point2::new(0.0, row.origin.y));
+        assert!(eq_len(point(text, 11).dist(end), 0.0));
+        assert_eq!((&text[&72][..], &text[&73][..]), ("2", "0"));
+    }
+    let handles: HashSet<_> = written.iter().map(|t| t[&5].as_str()).collect();
+    assert_eq!(handles.len(), 4);
+    let seed = pairs(&report.text)
+        .into_iter()
+        .find(|(c, _)| *c == 5)
+        .unwrap();
+    let number = |v: &str| u64::from_str_radix(v, 16).unwrap();
+    assert!(handles.iter().all(|h| number(h) < number(seed.1)));
+}
+
+/// 中身は名前と同じ文字コードで書く。読む側が別の字に直す並びは、もとの字のまま読まれるように書く。
+#[test]
+fn contents_use_the_code_page_and_escapes() {
+    for (content, want, page) in [
+        ("100%", "100%", None),
+        ("φ30 ±0.5", "φ30 %%p0.5", Some("ANSI_932")),
+        ("45° ⌀8", "45%%d %%c8", None),
+        ("%%d", "%%%%%%d", None),
+        ("5%°", "5%%%%%d", None),
+        ("a^b", "a^ b", None),
+        (r"\U+5BF8 C:\x", r"\U+005CU+5BF8 C:\x", None),
+        // どの文字コードにも無い字。
+        ("寸𠮷", r"寸\U+D842\U+DFB7", Some("ANSI_932")),
+    ] {
+        let report = write::write_to_string(&with_texts([Text::new(p(0.0, 0.0), 1.0, content)]));
+        let written = written_texts(&report.text);
+        assert_eq!(written[0][&1], want, "{content}");
+        let all = pairs(&report.text);
+        let at = all.iter().position(|(_, v)| *v == "$DWGCODEPAGE");
+        assert_eq!(at.map(|i| all[i + 1].1), page, "{content}");
+    }
+}
+
+/// 書体の表は、文字が（コンポーネントの中にだけでも）あるときに書く。反転した部品の文字は知らせる。
+#[test]
+fn texts_inside_components_are_written() {
+    let mut doc = Document::new();
+    let label = Entity::new(
+        Geometry::Text(Text::new(p(1.0, 0.0), 1.0, "Door")),
+        LayerId::ZERO,
+    );
+    doc.apply(Box::new(DefineComponent::new(
+        "COMPONENT",
+        "Door",
+        p(0.0, 0.0),
+        vec![label],
+    )))
+    .unwrap();
+    let door = doc.definitions().by_name("Door").unwrap();
+    for flipped in [false, true] {
+        let at = Placement::new(p(5.0, 0.0), 0.0, 1.0, flipped).unwrap();
+        doc.apply(Box::new(InsertInstance::new(
+            "INSERT",
+            door,
+            at,
+            LayerId::ZERO,
+        )))
+        .unwrap();
+    }
+    let report = write::write_to_string(&doc);
+    assert_eq!(written_texts(&report.text).len(), 1);
+    assert_eq!(
+        report.text.matches("\nSTYLE\n").count(),
+        2,
+        "{}",
+        report.text
+    );
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("反転して置いたコンポーネント 1 個"));
+    assert!(!write::write_to_string(&plain()).text.contains("STYLE"));
 }

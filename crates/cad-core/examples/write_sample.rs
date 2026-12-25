@@ -6,7 +6,7 @@
 //!
 //! ```sh
 //! cargo run -p cad-core --example write_sample -- out.ymc
-//! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1
+//! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1,text=10
 //! ```
 //!
 //! 拡張子が `.dxf` なら DXF R12 として書き出す。
@@ -22,7 +22,10 @@ use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::expr::{parse, ParamType, Value};
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
-use cad_core::{AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId};
+use cad_core::text::{HAlign, TextAlign, VAlign};
+use cad_core::{
+    AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId, Text,
+};
 
 fn main() -> ExitCode {
     let Some(arg) = std::env::args().nth(1) else {
@@ -239,5 +242,43 @@ fn build() -> cad_core::Result<Document> {
         LayerId::ZERO,
     )))?;
 
+    // ---- 文字（形式 v5 以降） ----
+    doc.apply(Box::new(AddEntities::many("TEXT", texts(walls))))?;
+
     Ok(doc)
+}
+
+/// 9 通りの揃えと、何行もあって回した文字。DXF で書き方の変わる記号も混ぜる。
+fn texts(layer: LayerId) -> Vec<Entity> {
+    let mut texts = Vec::new();
+    for (x, h) in [
+        (0.0, HAlign::Left),
+        (15.0, HAlign::Center),
+        (30.0, HAlign::Right),
+    ] {
+        for (y, v) in [
+            (30.0, VAlign::Top),
+            (35.0, VAlign::Middle),
+            (40.0, VAlign::Baseline),
+        ] {
+            texts.push(Text {
+                align: TextAlign::new(h, v),
+                ..Text::new(Point2::new(x, y), 1.5, "玄関 R45°")
+            });
+        }
+    }
+    texts.push(Text {
+        rotation: 0.5,
+        align: TextAlign::new(HAlign::Center, VAlign::Middle),
+        width_factor: 0.8,
+        line_spacing: 1.25,
+        wrap_width: Some(12.0),
+        ..Text::new(
+            Point2::new(45.0, 35.0),
+            2.0,
+            "仕上げ: ビニルクロス\n\nφ30 ±0.5 100%",
+        )
+    });
+    let entity = |text| Entity::new(Geometry::Text(text), layer);
+    texts.into_iter().map(entity).collect()
 }
