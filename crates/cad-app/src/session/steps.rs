@@ -17,6 +17,9 @@
 //! `undo` も版番号を進めるので、戻したら 1 つ前の控えの「後」を新しい版番号に付け替える。
 //! 付け替えるのは**1 つ前の手とこの手の間に何も挟まっていなかったときだけ**。いつも付け替えると、
 //! 「線 A → パネルの変更 → 線 B」から 2 手戻ったときに、線 A の代わりにパネルの変更を取り消してしまう。
+//!
+//! 現在レイヤの切り替えは版番号だけを進め、Undo の履歴には残らない。間に挟まった変更ではないので、同じく
+//! 付け替える（[`Session::follow_revision`]）。
 
 use cad_core::geom::Aabb;
 use cad_core::Document;
@@ -104,6 +107,16 @@ impl Session {
             after: doc.revision(),
             starts_box: false,
         })
+    }
+
+    /// Undo の履歴に残らない操作で、版番号だけが `before` から進んだ。直前の手（`Esc` で捨てた文字も）の
+    /// 後の図面のままなら、そのことが分かるようにする。
+    pub(super) fn follow_revision(&mut self, before: u64, doc: &Document) {
+        for steps in [&mut self.steps, &mut self.discarded] {
+            if let Some(last) = steps.last_mut().filter(|s| s.after == before) {
+                last.after = doc.revision();
+            }
+        }
     }
 
     /// 直前の手を、枠のドラッグの始まりにする。

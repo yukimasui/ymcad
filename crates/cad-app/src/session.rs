@@ -484,8 +484,10 @@ impl Session {
         if self.refuse_panel_change() {
             return;
         }
-        if let Err(e) = doc.set_current_layer(layer) {
-            self.cmdline.error(format!("現在レイヤの切り替え: {e}"));
+        let before = doc.revision();
+        match doc.set_current_layer(layer) {
+            Ok(()) => self.follow_revision(before, doc),
+            Err(e) => self.cmdline.error(format!("現在レイヤの切り替え: {e}")),
         }
     }
 

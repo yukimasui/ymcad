@@ -290,6 +290,15 @@ impl PropertiesPanel {
         self.content.begin_frame(ctx);
     }
 
+    /// 図形は変わらず、版番号だけが `before` から `now` へ進んだ（現在レイヤの切り替え）。編集を始めた後に
+    /// 図面が変わったと取り違えて、打ちかけの値を捨てないようにする。
+    pub fn follow_revision(&mut self, before: u64, now: u64) {
+        if let Some(e) = self.editing.as_mut().filter(|e| e.revision == before) {
+            e.revision = now;
+        }
+        self.content.follow_revision(before, now);
+    }
+
     /// 打ちかけの文字の中身を確定する。保存や終了の前に、打った文字が黙って消えないように呼ぶ。
     #[must_use]
     pub fn finish_content(&mut self, doc: &Document) -> Option<Box<dyn Command>> {
