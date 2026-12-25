@@ -11,7 +11,7 @@ use cad_core::command::{
 };
 use cad_core::geom::offset::can_offset;
 use cad_core::geom::{offset, Line, OffsetCorner, Point2, Side, Vec2};
-use cad_core::{Command, EntityId};
+use cad_core::{Command, EntityId, Geometry};
 use serde_json::{json, Value};
 
 use super::draw::{ids_schema, precheck, precheck_each};
@@ -21,7 +21,7 @@ use super::mutate::{
 };
 use super::{Args, Tool, ToolResult};
 use crate::convert::{deg_to_rad, number_from_json, point_from_json};
-use crate::limits::MAX_IDS_PER_CALL;
+use crate::limits::{MAX_IDS_PER_CALL, MAX_OFFSET_VERTICES};
 use crate::server::Server;
 
 pub(super) const MOVE_ENTITIES: Tool = Tool {
@@ -319,6 +319,19 @@ fn offset_entities(s: &mut Server, a: &Args) -> ToolResult {
         }
     };
     let ids = targets(s, a)?;
+    let vertices: usize = ids
+        .iter()
+        .filter_map(|id| match &s.doc.entities().get(*id)?.geom {
+            Geometry::Polyline(p) => Some(p.vertex_count()),
+            _ => None,
+        })
+        .sum();
+    if vertices > MAX_OFFSET_VERTICES {
+        return Err(format!(
+            "ポリラインの頂点が合わせて {vertices} 個あります。1 回でずらせるのは {MAX_OFFSET_VERTICES} 個までです\
+             （計算に時間がかかりすぎるため）。何回かに分けるか、頂点の少ない線にしてください。何も変えていません"
+        ));
+    }
     let side = |g: &_| {
         can_offset(g).map_err(|e| e.to_string())?;
         Side::toward(g, toward)
@@ -360,7 +373,6 @@ mod tests {
     use super::*;
     use crate::test_util::TempDir;
     use cad_core::geom::tolerance::{eq_angle, eq_len};
-    use cad_core::Geometry;
 
     /// 線分 (0,0)-(10,0) を 1 本足して、その ID を返す。
     fn add_line(s: &mut Server) -> String {
@@ -513,6 +525,27 @@ mod tests {
             .unwrap()
             .clone();
         assert!(made.iter().any(|v| v.get("bulge").is_some()));
+    }
+
+    /// 頂点の多い線をまとめて渡すと、計算を始める前に断る。上限までは通る。
+    #[test]
+    fn offset_refuses_too_many_vertices() {
+        let dir = TempDir::new("xf-offset-many");
+        let mut s = layered(&dir);
+        let half = MAX_OFFSET_VERTICES / 2;
+        let wave = |n: usize, y: usize| {
+            let points: Vec<_> = (0..n).map(|i| json!([i, y + i % 2])).collect();
+            json!({"type": "polyline", "vertices": points})
+        };
+        let shapes = [wave(half, 0), wave(half, 50), wave(2, 100)];
+        let r = ok(&mut s, "add_entities", json!({ "entities": shapes }));
+        let ids = r["ids"].as_array().unwrap().clone();
+        let args = |ids: &[Value]| json!({"ids": ids, "distance": 0.1, "toward": [5, 200]});
+        let e = rejected(&mut s, "offset_entities", args(&ids));
+        assert!(e.contains(&MAX_OFFSET_VERTICES.to_string()), "{e}");
+        assert!(e.contains(&(2 * half + 2).to_string()), "{e}");
+        let r = ok(&mut s, "offset_entities", args(&ids[..2]));
+        assert_eq!(r["created"].as_array().unwrap().len(), 2);
     }
 
     #[test]
