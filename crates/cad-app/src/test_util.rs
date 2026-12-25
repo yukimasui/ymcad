@@ -94,7 +94,8 @@ impl Lcg {
     }
 }
 
-/// ymcad に同じ種類の無い図形（寸法・表・引き出し線・楕円・自由曲線・塗り）のある DXF を書く。
+/// ymcad に同じ種類の無い図形（寸法・表・引き出し線・楕円・自由曲線・塗り）と、文字と、
+/// 読まないハッチングのある DXF を書く。
 ///
 /// 板 `(0,0)`〜`(120,80)` の下に、幅の寸法（寸法線は `y = -20`、文字と塗った矢印つき）がある。
 pub fn write_dxf_with_shapes(path: &Path) {
@@ -111,7 +112,7 @@ pub fn write_dxf_with_shapes(path: &Path) {
         + &line("0", 0, [0, -20, 120, -20])
         + &arrow(0, 6)
         + &arrow(120, 114)
-        + "0\nMTEXT\n8\n0\n10\n60\n20\n-18\n40\n4\n1\n120\n";
+        + "0\nMTEXT\n8\n0\n10\n60\n20\n-19\n40\n4\n71\n8\n1\n120\n";
     let table: String = [0, 8, 16]
         .map(|y| line("0", 0, [0, -y, 40, -y]))
         .into_iter()
@@ -139,7 +140,7 @@ pub fn write_dxf_with_shapes(path: &Path) {
         + "0\nSPLINE\n8\nCURVE\n70\n8\n71\n3\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n\
            10\n5\n20\n10\n10\n60\n20\n30\n10\n-20\n20\n50\n10\n35\n20\n70\n"
         + "0\nSOLID\n8\nPLATE\n10\n100\n20\n5\n11\n115\n21\n5\n12\n100\n22\n20\n13\n115\n23\n20\n"
-        + "0\nTEXT\n8\n0\n10\n0\n20\n90\n40\n4\n1\nPLATE\n";
+        + "0\nTEXT\n8\n0\n10\n0\n20\n90\n40\n4\n1\nPLATE\n0\nHATCH\n8\nPLATE\n";
     let sections = [
         ("HEADER", "9\n$DIMASZ\n40\n6\n".to_owned()),
         ("TABLES", format!("0\nTABLE\n2\nLAYER\n{layers}0\nENDTAB\n")),

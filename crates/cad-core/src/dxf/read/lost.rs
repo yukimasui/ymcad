@@ -14,8 +14,8 @@ pub struct Lost {
     pub count: usize,
     /// 見た目だけのもの（線種・線の太さ）。図形そのものは、図面にある。
     pub is_look: bool,
-    /// 線は図面にあるが、上書きするとただの線になるもの。今ある図形の線にして読んだもの（文字の無い寸法・
-    /// 近似した曲線）と、作図線。
+    /// 線は図面にあるが、上書きするとただの線や文字になるもの。今ある図形にして読んだもの（線と文字に分けた
+    /// 寸法・文字にした属性・近似した曲線）と、作図線。
     pub is_drawn: bool,
 }
 
@@ -29,7 +29,7 @@ impl Lost {
         }
     }
 
-    /// 線は図面にあるが、上書きするとただの線になるもの。
+    /// 線は図面にあるが、上書きするとただの線や文字になるもの。
     pub(super) fn drawn(name: impl Into<String>, count: usize) -> Self {
         Self {
             is_drawn: true,
@@ -90,17 +90,18 @@ const NAMES: [(&str, &[&str]); 19] = [
     ),
 ];
 
-/// 今ある図形の線にした種類の名前と、何をしたか。`NAMES` の名前で書く。作図線は、そのまま読めている
+/// 今ある図形にした種類の名前と、何をしたか。`NAMES` の名前で書く。作図線は、そのまま読めている
 /// （変わるのは上書きするとき）ので、載せない。
-const SIMPLIFIED: [(&[&str], &str); 4] = [
+const SIMPLIFIED: [(&[&str], &str); 5] = [
     (
         &["楕円", "自由曲線"],
         "円弧をつないだポリラインで近似しました",
     ),
     (
         &["寸法", "表", "引き出し線"],
-        "線だけを読み込みました（文字はまだ出ません）",
+        "線と文字のまとまりにしました",
     ),
+    (&["属性"], "文字として読み込みました"),
     (&["塗りつぶし"], "輪郭だけを読み込みました"),
     (&["立体や面"], "上から見た辺の線にしました"),
 ];
@@ -156,7 +157,7 @@ impl Kinds {
         listed(&self.by_name())
     }
 
-    /// 今ある図形の線にした図形の知らせ。扱いが同じものを 1 行にまとめる。
+    /// 今ある図形にした図形の知らせ。扱いが同じものを 1 行にまとめる。
     pub(super) fn simplified(&self) -> Vec<String> {
         let all = self.by_name();
         let line = |(names, how): (&[&str], &str)| {
@@ -201,7 +202,7 @@ mod tests {
         for (i, kind) in kinds.iter().enumerate() {
             assert!(!kinds[..i].contains(kind), "{kind} が 2 回ある");
         }
-        for read in ["LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE", "INSERT"] {
+        for read in super::super::READABLE {
             assert!(!kinds.contains(&read), "{read} は読み込める");
         }
     }

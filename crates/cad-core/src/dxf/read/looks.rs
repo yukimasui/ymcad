@@ -75,9 +75,51 @@ pub(super) struct OwnLooks {
     pub is_recolored: bool,
     /// 色が BYBLOCK。
     pub is_byblock: bool,
+    /// 文字の見た目。[`TextLook`] ごとに 1 桁。
+    text: u8,
 }
 
+/// 文字の図形では表せない、文字の見た目。
+///
+/// フォントは入れない。どの文字にもフォントの名前があり、数えると、文字のある図面では毎回聞くことになる。
+#[derive(Clone, Copy)]
+pub(super) enum TextLook {
+    /// 途中で変わる書式。
+    Mixed,
+    /// 傾けた字。
+    Slanted,
+    /// 下線・上線・取り消し線。
+    Lined,
+    /// 裏返した字。
+    Flipped,
+    /// 背景の塗りと枠。
+    Boxed,
+    /// 段組み。
+    Columns,
+}
+
+/// [`TextLook`] の、人に見せる名前。並びも同じ。
+const TEXT_LOOKS: [&str; 6] = [
+    "文字の途中で変わる書式",
+    "文字の傾き",
+    "文字の下線など",
+    "文字の裏返し",
+    "文字の背景や枠",
+    "文字の段組み",
+];
+
 impl OwnLooks {
+    pub(super) fn add_text(&mut self, look: TextLook) {
+        self.text |= 1 << look as u8;
+    }
+
+    /// 線の見た目を忘れる。文字は、元の CAD でも、線種によらず実線で描く。
+    pub(super) fn forget_line(&mut self) {
+        self.linetype = None;
+        self.lineweight = None;
+        self.is_scaled = false;
+    }
+
     /// 図形の属性を 1 つ受け取る。見た目に関係しないものは捨てる。
     ///
     /// 値を読めないものは、書いていないのと同じに扱う。見た目のために、開けないファイルを増やさない。
@@ -130,6 +172,7 @@ pub(super) struct Looks {
     recolored: usize,
     byblock: usize,
     layer_linetypes: usize,
+    texts: [usize; TEXT_LOOKS.len()],
 }
 
 impl Looks {
@@ -152,11 +195,11 @@ impl Looks {
         linetype
     }
 
-    /// `layer` にある図形 1 つを数える。`is_in_block` は、ブロックの中の図形か。
+    /// `layer` にある図形 1 つを数える。`is_byblock_shown` は、BYBLOCK と書いてあれば、そのとおりに置いた側の
+    /// 色で描かれるか。
     ///
-    /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。ブロックの中のレイヤ 0 の
-    /// 図形の BYBLOCK も同じ（レイヤ 0 の中身は、置いた側の色で描く。[`crate::component::shown_parts`]）。
-    pub(super) fn count(&mut self, own: &OwnLooks, layer: &str, is_in_block: bool) {
+    /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。
+    pub(super) fn count(&mut self, own: &OwnLooks, layer: &str, is_byblock_shown: bool) {
         if own.linetype.is_some() || own.lineweight.is_some() || own.is_scaled {
             let of_layer = self.layers.get(layer).copied();
             let (linetype, lineweight) =
@@ -175,7 +218,12 @@ impl Looks {
         self.transparent += usize::from(own.is_transparent);
         self.wide += usize::from(own.is_wide);
         self.recolored += usize::from(own.is_recolored);
-        self.byblock += usize::from(own.is_byblock && !(is_in_block && layer == "0"));
+        self.byblock += usize::from(own.is_byblock && !is_byblock_shown);
+        if own.text != 0 {
+            for (look, count) in self.texts.iter_mut().enumerate() {
+                *count += usize::from(own.text & (1 << look) != 0);
+            }
+        }
     }
 
     /// 図形ごとの線種の名前 `name` に、いちばん近い線種。
@@ -199,7 +247,8 @@ impl Looks {
             ("透過", self.transparent),
             ("図形ごとの線種の尺度", self.scaled),
         ];
-        let some = all.into_iter().filter(|(_, count)| *count > 0);
+        let texts = TEXT_LOOKS.into_iter().zip(self.texts);
+        let some = all.into_iter().chain(texts).filter(|(_, count)| *count > 0);
         let mut lost: Vec<Lost> = some.map(|(name, count)| Lost::look(name, count)).collect();
         lost.sort_by_key(|l| std::cmp::Reverse(l.count));
         lost

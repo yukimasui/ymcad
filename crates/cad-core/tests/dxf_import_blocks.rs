@@ -444,11 +444,11 @@ fn minsert_places_every_cell() {
     }
 }
 
-/// 属性付きの INSERT（66=1 の後ろの ATTRIB … SEQEND）を読み飛ばし、後ろの図形を食べない。
+/// 属性付きの INSERT（66=1 の後ろの ATTRIB … SEQEND）は、後ろの図形を食べない。
 #[test]
-fn attributes_after_insert_are_skipped() {
+fn attributes_after_insert_do_not_swallow_what_follows() {
     let blocks = block("A", (0.0, 0.0), &line((0.0, 0.0), (1.0, 0.0)));
-    let attrib = |tag: &str| g(0, "ATTRIB") + &g(8, "0") + &g(1, "値") + &g(2, tag);
+    let attrib = |tag: &str| g(0, "ATTRIB") + &g(8, "0") + &g(40, 1) + &g(1, "値") + &g(2, tag);
     let ents = insert("A", (0.0, 0.0), &g(66, 1))
         + &attrib("X")
         + &attrib("Y")
@@ -458,8 +458,11 @@ fn attributes_after_insert_are_skipped() {
     let report = read_ok(&dxf(&blocks, &ents));
     let doc = &report.document;
     assert_eq!(instances(doc).len(), 1);
-    assert_eq!(doc.entities().len(), 2, "INSERT と後ろの LINE");
-    assert!(warning_with(&report, "飛ばしました").ends_with(": 属性 2 件"));
+    assert_eq!(
+        doc.entities().len(),
+        4,
+        "INSERT と、属性 2 つと、後ろの LINE"
+    );
 }
 
 /// 循環（A → B → A と自己参照 C → C）は飛ばして警告し、解決は有限で終わる。
@@ -611,21 +614,23 @@ fn shapes_on_layouts_are_reported_as_missing() {
     // 用紙そのものの枠と、縮尺を決めて置いたもの。
     let (sheet, plan) = ("297.0", "14850.0");
 
-    // 図枠: 線 4 本・ポリライン・文字・属性の付いたブロック参照。
+    // 図枠: 線 4 本・ポリライン・ハッチング・属性の付いたブロック参照。
     let frame = of("LINE").repeat(4)
         + &of("POLYLINE")
         + &of("VERTEX").repeat(3)
         + &of("SEQEND")
-        + &of("TEXT")
+        + &of("HATCH")
         + &of("INSERT")
         + &g(2, "NOPE")
         + &g(66, 1)
         + &of("ATTRIB")
+        + &g(40, 1)
+        + &g(1, "A")
         + &of("SEQEND");
     let blocks = paper("*Paper_Space", &viewports(&[("0", sheet)]))
         + &paper("*PAPER_SPACE0", &(viewports(&[("0", sheet)]) + &frame))
-        + &paper("$PAPER_SPACE", &of("TEXT"));
-    let active = viewports(&[("1", sheet)]) + &frame + &of("TEXT");
+        + &paper("$PAPER_SPACE", &of("HATCH"));
+    let active = viewports(&[("1", sheet)]) + &frame + &of("HATCH");
     for text in [dxf(&blocks, &drawn), dxf("", &(active + &drawn))] {
         let report = read_ok(&text);
         assert_eq!(report.document.entities().len(), 1);
@@ -636,10 +641,10 @@ fn shapes_on_layouts_are_reported_as_missing() {
         assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 9)]);
         let unread = [
             ("ATTRIB", 1),
+            ("HATCH", 2),
             ("INSERT", 1),
             ("LINE", 4),
             ("POLYLINE", 1),
-            ("TEXT", 2),
         ];
         assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
     }
@@ -686,8 +691,8 @@ fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
                  （保存すると、モデル空間の図形になります）";
     let other_sheet = block("*Paper_Space0", (0.0, 0.0), &of("LINE").repeat(3));
 
-    // モデル空間には、読めない文字と、非表示の図形だけがある。
-    let empty_model = of("TEXT").repeat(2) + &circle((0.0, 0.0), 1.0, &g(60, 1));
+    // モデル空間には、読めない図形と、空白だけの文字と、非表示の図形だけがある。
+    let empty_model = of("HATCH").repeat(2) + &of("TEXT") + &circle((0.0, 0.0), 1.0, &g(60, 1));
     let report = read_ok(&dxf(&other_sheet, &(empty_model + &shapes)));
     assert_eq!(report.document.entities().len(), 2);
     assert_line(&world(&report.document)[0], p(0.0, 0.0), p(7.0, 0.0));
@@ -695,7 +700,7 @@ fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
         report.warnings,
         [
             shown,
-            "読み込めない種類の図形は飛ばしました: 文字 2 件",
+            "読み込めない種類の図形は飛ばしました: ハッチング 2 件",
             "ほかの用紙（レイアウト）の図形 3 件は読み込みませんでした",
             "非表示の図形 1 件は読み込みませんでした",
         ]
@@ -704,7 +709,7 @@ fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
         lost(&report),
         [
             ("用紙（レイアウト）の図形", 3),
-            ("文字", 2),
+            ("ハッチング", 2),
             ("非表示の図形", 1)
         ]
     );
@@ -715,18 +720,18 @@ fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
     assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 2)]);
 
     // 用紙にも読める図形が無い。
-    let report = read_ok(&dxf("", &on_paper("TEXT")));
+    let report = read_ok(&dxf("", &on_paper("HATCH")));
     assert!(report.document.entities().is_empty());
     assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 1)]);
 
-    // 置いても何も見えない参照: 文字だけのブロックの入れ子・外部参照・定義の無いブロック。
+    // 置いても何も見えない参照: 空のブロックの入れ子・外部参照・定義の無いブロック。
     let at = |name: &str, extra: &str| insert(name, (0.0, 0.0), extra);
-    let blocks = block("LABEL", (0.0, 0.0), &of("TEXT"))
+    let blocks = block("LABEL", (0.0, 0.0), &of("HATCH"))
         + &block("FRAME", (0.0, 0.0), &at("LABEL", "").repeat(2))
         + &block("WALL", (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)))
         + &block("ROOM", (0.0, 0.0), &(at("LABEL", "") + &at("WALL", "")))
         + &block_with_flags("SITE", 4, (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)));
-    // 文字だけのブロックは、置いてあったことを残す。
+    // 空のブロックは、置いてあったことを残す。
     for (name, count) in [("FRAME", 3), ("SITE", 2), ("NOT DEFINED", 2)] {
         let report = read_ok(&dxf(&blocks, &(at(name, "") + &shapes)));
         assert_eq!(report.warnings[0], shown, "{name}");
@@ -771,26 +776,26 @@ fn hidden_shapes_are_not_read() {
         + &seqend
         + &insert("DOOR", (10.0, 0.0), "")
         + &attrib(&hidden)
-        + &attrib("")
+        + &attrib(&(g(40, 1) + &g(1, "A")))
         + &seqend
         + &g(0, "TEXT")
         + &hidden;
     let report = read_ok(&dxf(&blocks, &ents));
     let shapes = world(&report.document);
-    assert_eq!(shapes.len(), 2, "{shapes:?}");
+    assert_eq!(shapes.len(), 3, "{shapes:?}");
     assert!(matches!(shapes[0], Geometry::Circle(_)));
     assert_line(&shapes[1], p(10.0, 0.0), p(11.0, 0.0));
     // 図面のポリライン・参照・文字と、属性 2 つと、使ったブロックの円。定義にしない `*D7` は数えない。
     assert_eq!(
         report.warnings,
         [
-            "読み込めない種類の図形は飛ばしました: 属性 1 件",
+            "属性 1 件は、文字として読み込みました",
             "非表示の図形 6 件は読み込みませんでした",
         ]
     );
     assert_eq!(lost(&report), [("非表示の図形", 6), ("属性", 1)]);
     let unread = [
-        ("ATTRIB", 3),
+        ("ATTRIB", 2),
         ("CIRCLE", 1),
         ("INSERT", 1),
         ("POLYLINE", 1),
@@ -855,17 +860,17 @@ fn zero_scale_insert_is_skipped_with_a_warning() {
 #[test]
 fn unread_entity_kinds_are_summarised_in_one_line() {
     let of = |kind: &str| g(0, kind) + &g(8, "0");
-    let ents = of("TEXT") + &of("MTEXT") + &of("TEXT") + &of("DIMENSION") + &of("OLE2FRAME");
+    let ents = of("HATCH") + &of("MPOLYGON") + &of("HATCH") + &of("DIMENSION") + &of("OLE2FRAME");
     let report = read_ok(&dxf("", &ents));
     assert_eq!(
         report.warnings,
-        ["読み込めない種類の図形は飛ばしました: 文字 3 件、OLE2FRAME 1 件、寸法 1 件"]
+        ["読み込めない種類の図形は飛ばしました: ハッチング 3 件、OLE2FRAME 1 件、寸法 1 件"]
     );
     let unread = [
         ("DIMENSION", 1),
-        ("MTEXT", 1),
+        ("HATCH", 2),
+        ("MPOLYGON", 1),
         ("OLE2FRAME", 1),
-        ("TEXT", 2),
     ];
     assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
 }
@@ -873,7 +878,7 @@ fn unread_entity_kinds_are_summarised_in_one_line() {
 /// 上書きすると元のファイルから消えるものを、名前と数で渡す（ADR-0075）。
 #[test]
 fn what_the_drawing_lacks_is_listed_with_counts() {
-    let text = g(0, "TEXT") + &g(8, "0") + &g(1, "a");
+    let hatch = g(0, "HATCH") + &g(8, "0");
     let wide = g(0, "LWPOLYLINE")
         + &g(8, "0")
         + &g(43, 0.5)
@@ -884,7 +889,7 @@ fn what_the_drawing_lacks_is_listed_with_counts() {
     let blocks = block("A", (0.0, 0.0), &line((0.0, 0.0), (1.0, 0.0)))
         + &block("A", (0.0, 0.0), "")
         + &block_with_flags("X", 4, (0.0, 0.0), "");
-    let ents = text.repeat(4)
+    let ents = hatch.repeat(4)
         + &wide.repeat(3)
         + &insert("NOPE", (0.0, 0.0), "")
         + &insert("A", (0.0, 0.0), &g(41, 0.0))
@@ -894,7 +899,7 @@ fn what_the_drawing_lacks_is_listed_with_counts() {
     assert_eq!(
         lost(&read_ok(&dxf(&blocks, &ents))),
         [
-            ("文字", 4),
+            ("ハッチング", 4),
             ("ブロック参照", 2),
             ("傾いた図形", 1),
             ("外部参照", 1),

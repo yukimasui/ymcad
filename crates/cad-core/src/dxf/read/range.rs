@@ -20,7 +20,12 @@ const MAX_COORDINATE: f64 = 1e11;
 
 /// 図面に置ける形か。NaN はどの比べでも偽になるので、置けない側になる。
 pub(super) fn is_sound(geom: &Geometry) -> bool {
-    reach(geom, Point2::ORIGIN) <= MAX_COORDINATE
+    let is_text_sound = match geom {
+        // 文字は、枠の大きさのほかにも条件がある（倍率・行送りなど）。
+        Geometry::Text(t) => t.validate().is_ok(),
+        _ => true,
+    };
+    is_text_sound && reach(geom, Point2::ORIGIN) <= MAX_COORDINATE
 }
 
 /// 図面に置ける点か。
