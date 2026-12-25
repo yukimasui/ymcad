@@ -6,7 +6,7 @@
 <h2>いまの状況</h2>
 <p class="stamp">2026-12-25 夜・DXF の曲線と寸法線が出るようになった。部品を置く・編集する操作も直した。ここで、いったん区切り</p>
 <ul>
-<li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> で <code>develop</code> に入れた。<code>main</code> には、まだ入れていない。PR の自動検査は全部通った</li>
+<li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> と <a href="https://github.com/yukimasui/ymcad/pull/150">PR #150</a> で <code>develop</code> に入れた。<code>main</code> には、まだ入れていない。PR の自動検査は全部通った</li>
 <li>入れた直後に <code>develop</code> の検査が 1 件落ちた件は直した（<a href="https://github.com/yukimasui/ymcad/pull/145">PR #145</a>、マージ済み）。アプリの不具合ではなく、自動保存が同じ 1 秒の中で 2 つ書かれたときの並び順を、テストが決めつけていた</li>
 <li><b>できたこと</b>: いつものキーと右クリック（#116）、Linux への組み込み（#130）、開けない DXF を開けるように（#110）、ポリラインの円弧と角丸の矩形（#120）、コンポーネントの編集で図面が壊れる不具合（#131）、図面の文字に使う線のフォント（#10 の土台）、自動保存（#124）、<b>触って確かめて見つけたところの直し（#140）</b></li>
 <li><b>作業が黙って消える道を見つけて、ふさいだ</b>（<a href="https://github.com/yukimasui/ymcad/issues/140">#140</a>）: 文字や寸法のある DXF に上書きする・別の所で変わったファイルに上書きする・古いほうの自動保存で上書きする・拡張子を打たずに同じ名前で保存する。どれも、<b>上書きの前に何が消えるかを出して聞く</b>ようになった。描きかけのポリラインが <code>Ctrl+N</code> や <code>Ctrl+Q</code> で消えるのも直した。直したあと、同じ手順でもう一度触って確かめた</li>
