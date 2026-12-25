@@ -590,7 +590,10 @@ fn almost_straight_corners_never_make_a_whole_circle() {
             (10.0, EPS_REL * 1.0e7)
         } else {
             let scale = 10.0_f64.powf(rng.next_f64(-3.0, 6.0));
-            (rng.next_f64(1.0, 100.0), EPS_REL * 1.0e6 * scale)
+            (
+                10.0_f64.powf(rng.next_f64(-2.0, 2.0)),
+                EPS_REL * 1.0e6 * scale,
+            )
         };
         let turn = if i == 0 { 0.0 } else { rng.next_f64(0.0, TAU) };
         let away = if i == 0 {
