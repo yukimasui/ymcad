@@ -128,6 +128,8 @@ pub struct ToolCtx<'a> {
     pub editing: Option<&'a crate::editing::EditSession>,
     /// 高さを決めたことが無いときに使う、文字の高さ（[`text::first_height`]）。
     pub first_text_height: f64,
+    /// 画面の 1px に当たる図面の長さ。
+    pub px_len: f64,
     /// 入力欄に打ちかけの数値。数値でない・変換中なら `None`。
     ///
     /// 点では決められない値（INSERT の倍率）の仮の形を、確定する前に見せるのに使う。
@@ -288,6 +290,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// いまの段階が、作図領域の点を受け取るか。受け取らなければ、スナップの印を出さない。
     fn takes_point(&self) -> bool {
         true
+    }
+
+    /// `p` のクリックを、点として渡す前に断るなら、その理由。
+    ///
+    /// 打った座標には使わない。画面で近すぎて指し間違いと区別できないクリックだけを断る。
+    fn click_refusal(&self, _p: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
     }
 
     /// クリックを、点の位置ではなく**どちらの側か**にだけ使うか（距離が決まっている OFFSET）。
