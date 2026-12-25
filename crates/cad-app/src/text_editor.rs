@@ -26,7 +26,7 @@ use cad_core::{Document, Text};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Key, Modifiers};
 
-use crate::properties::fmt_short;
+use crate::properties::fmt_compact;
 use crate::properties_edit::{display_deg, parse_number};
 use crate::session::Session;
 use crate::tools::text::{TextEntry, ALIGNS};
@@ -223,7 +223,9 @@ impl TextEditor {
                 && !self.rect.is_some_and(|r| r.contains(pos))
                 && !undo_buttons.contains(pos)
         };
-        if pressed_at.is_some_and(is_outside) {
+        // 置けない形なら、押したものが断る（`Session::refuse_unplaceable`）。理由は欄に出ている。
+        let can_place = session.text_entry().is_some_and(|e| e.problem().is_none());
+        if can_place && pressed_at.is_some_and(is_outside) {
             session.finish_typing(doc);
         }
     }
@@ -585,7 +587,7 @@ fn size_warning(entry: &TextEntry, viewport: &Viewport) -> Option<String> {
     } else {
         return None;
     };
-    let height = fmt_short(entry.text.height);
+    let height = fmt_compact(entry.text.height);
     entry
         .target()
         .is_none()
@@ -629,7 +631,7 @@ fn values(ui: &mut egui::Ui, text: &mut Text) -> bool {
             .speed(text.height * 0.1)
             .custom_formatter(|v, _| {
                 if v > 0.0 {
-                    fmt_short(v)
+                    fmt_compact(v)
                 } else {
                     "なし".to_owned()
                 }
@@ -645,7 +647,7 @@ fn values(ui: &mut egui::Ui, text: &mut Text) -> bool {
 
 fn number(value: &mut f64) -> egui::DragValue<'_> {
     egui::DragValue::new(value)
-        .custom_formatter(|v, _| fmt_short(v))
+        .custom_formatter(|v, _| fmt_compact(v))
         .custom_parser(|s| parse_number(s).ok())
 }
 

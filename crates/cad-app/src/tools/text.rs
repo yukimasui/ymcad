@@ -13,13 +13,16 @@ use cad_core::{Command, Entity, EntityId, Geometry, Text};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::coord;
-use crate::properties::fmt_short;
-use crate::properties_edit::display_deg;
+use crate::properties::{fmt_compact, fmt_short};
+use crate::properties_edit::{display_deg, reason};
 
 /// 位置を聞いている間、カーソルの所に出す見本。
 const SAMPLE: &str = "あいう ABC";
 /// 高さを決めたことが無いときの、最初の文字の画面での高さ [px]。
 const FIRST_HEIGHT_PX: f64 = 16.0;
+
+/// 位置待ちのドラッグを枠とみなす、いちばん狭い幅（文字の高さに対する割合）。
+const MIN_BOX_WIDTH: f64 = 3.0;
 
 /// 揃えの 9 通り。打つ言葉と、見せる名前（`J` のオプションと、入力欄の上の 9 マスの順）。
 pub const ALIGNS: [(&str, &str, TextAlign); 9] = {
@@ -68,7 +71,7 @@ pub struct TextSettings {
     pub rotation: f64,
     /// 揃え。
     pub align: TextAlign,
-    /// 折り返しの幅。`None` は折り返さない。
+    /// 折り返しの幅。`None` は折り返さない。同じ図面の中だけで使う（大きさの違う図面では合わない）。
     pub wrap_width: Option<f64>,
 }
 
@@ -89,14 +92,24 @@ impl TextSettings {
 
     /// この設定で打ち始めた `entry` を、`text` として置いた後の設定。
     ///
-    /// 高さは、変えたときだけ覚える。自動で決めた高さまで覚えると、大きさの違う図面で点にしか見えない。
+    /// 欄で変えた値だけを覚える。自動で決めた高さまで覚えると大きさの違う図面で点にしか見えず、
+    /// ドラッグの枠で決めた幅まで覚えると、次の文字が 1 文字ずつ折り返される。
     fn after(&self, entry: &TextEntry, text: &Text) -> Self {
-        let is_changed = text.height.total_cmp(&entry.first_height).is_ne();
+        let has_new_height = text.height.total_cmp(&entry.first_height).is_ne();
+        let has_new_width = entry.keeps_width || text.wrap_width != entry.first_width;
         Self {
-            height: is_changed.then_some(text.height).or(self.height),
+            height: has_new_height.then_some(text.height).or(self.height),
             rotation: text.rotation,
-            align: text.align,
-            wrap_width: text.wrap_width,
+            align: if entry.has_picked_align {
+                text.align
+            } else {
+                self.align
+            },
+            wrap_width: if has_new_width {
+                text.wrap_width
+            } else {
+                self.wrap_width
+            },
         }
     }
 }
@@ -145,6 +158,12 @@ pub struct TextEntry {
     settled: String,
     /// 打ち始めたときの高さ。
     first_height: f64,
+    /// 打ち始めたときの折り返しの幅。
+    first_width: Option<f64>,
+    /// 打ち始めたときの幅を、次の文字にも使うか（`W` の枠で決めた）。
+    keeps_width: bool,
+    /// 欄で揃えを選んだか。
+    has_picked_align: bool,
     /// 1 行目を動かさないときの、1 行目のベースラインの左端（クリックした所）。
     ///
     /// 既定の左下は最後の行が基準なので、そのままでは改行するたびに、打った行が上へずれる。
@@ -191,6 +210,9 @@ impl TextEntry {
         Self {
             settled: text.content.clone(),
             first_height: text.height,
+            first_width: text.wrap_width,
+            keeps_width: false,
+            has_picked_align: false,
             text,
             original: None,
             is_bound: false,
@@ -214,6 +236,7 @@ impl TextEntry {
     /// 揃えを選んだ。クリックした所を、選んだ側の基準点にする。
     pub fn pick_align(&mut self, align: TextAlign) {
         self.text.align = align;
+        self.has_picked_align = true;
         if let Some(clicked) = self.first_line.take() {
             self.text.position = clicked;
         }
@@ -322,7 +345,7 @@ impl TextEntry {
         }
         match text.validate() {
             Ok(()) => Outcome::Ready(text),
-            Err(e) => Outcome::Invalid(e.to_string()),
+            Err(e) => Outcome::Invalid(reason(&e)),
         }
     }
 
@@ -389,6 +412,8 @@ enum Stage {
     /// 折り返しの幅待ち。数値か、枠の 1 つ目の角。
     Wrap,
     WrapTo(Point2),
+    /// 位置待ちからのドラッグの枠。押した所。その文字だけに使う。
+    Box(Point2),
     /// 打っている。
     Typing(Box<TextEntry>),
 }
@@ -416,6 +441,12 @@ impl WrapBox {
 
     fn width(self) -> f64 {
         self.along.len()
+    }
+
+    /// 位置待ちのドラッグを、枠とみなす幅か。狭い枠では 1 文字ずつ折り返されて読めない。
+    fn is_wide_enough(self, ctx: &ToolCtx<'_>) -> bool {
+        let height = ctx.settings.text.height.unwrap_or(ctx.first_text_height);
+        self.width() >= height * MIN_BOX_WIDTH
     }
 
     /// 枠の上の辺で、横の揃えに合う点。
@@ -483,6 +514,13 @@ impl TextTool {
         StepOutcome::Continue
     }
 
+    /// `p` をクリックした。
+    fn open_at(&mut self, p: Point2, ctx: &ToolCtx<'_>) -> StepOutcome {
+        let content = self.typed_ahead.as_deref().unwrap_or_default();
+        let text = ctx.settings.text.text(p, ctx, content);
+        self.open(text)
+    }
+
     /// `text` の所に、入力欄を開く。
     fn open(&mut self, text: Text) -> StepOutcome {
         self.typed_ahead = None;
@@ -524,13 +562,13 @@ impl Tool for TextTool {
     }
 
     fn prompt_with(&self, settings: &ToolSettings) -> String {
-        let height = settings.text.height.map_or("自動".to_owned(), fmt_short);
+        let height = settings.text.height.map_or("自動".to_owned(), fmt_compact);
         let angle = fmt_short(display_deg(settings.text.rotation));
         let align = align_name(settings.text.align).1;
         let wrap = settings
             .text
             .wrap_width
-            .map_or("なし".to_owned(), fmt_short);
+            .map_or("なし".to_owned(), fmt_compact);
         match &self.stage {
             Stage::Place if self.typed_ahead.is_some() => format!(
                 "打った文字の位置を指定 [高さ(H)={height}/角度(R)={angle}/揃え(J)={align}/折り返しの幅(W)={wrap}]:"
@@ -555,14 +593,14 @@ impl Tool for TextTool {
             Stage::Wrap => format!(
                 "折り返しの幅か、枠の 1 つ目の角を指定 (0 で折り返さない) <Enter で {wrap} のまま>:"
             ),
-            Stage::WrapTo(_) => "折り返しの幅を指定 (枠のもう一方の角をクリック):".to_owned(),
+            Stage::WrapTo(_) | Stage::Box(_) => "折り返しの幅を指定 (枠のもう一方の角をクリック):".to_owned(),
             Stage::Typing(_) => "文字を入力 <Enter で確定>:".to_owned(),
         }
     }
 
     fn last_point(&self) -> Option<Point2> {
         match self.stage {
-            Stage::HeightTo(p) | Stage::AngleTo(p) | Stage::WrapTo(p) => Some(p),
+            Stage::HeightTo(p) | Stage::AngleTo(p) | Stage::WrapTo(p) | Stage::Box(p) => Some(p),
             _ => self.last,
         }
     }
@@ -587,13 +625,21 @@ impl Tool for TextTool {
         )
     }
 
-    fn box_width(&self, from: Point2, to: Point2, settings: &ToolSettings) -> Option<f64> {
-        matches!(self.stage, Stage::Place | Stage::Wrap)
-            .then(|| WrapBox::new(from, to, settings.text.rotation).width())
+    fn box_width(&self, from: Point2, to: Point2, ctx: &ToolCtx<'_>) -> Option<f64> {
+        let frame = WrapBox::new(from, to, ctx.settings.text.rotation);
+        let is_box = match self.stage {
+            Stage::Place => frame.is_wide_enough(ctx),
+            Stage::Wrap => true,
+            _ => false,
+        };
+        is_box.then(|| frame.width())
     }
 
     fn start_box(&mut self, from: Point2) {
-        self.stage = Stage::WrapTo(from);
+        self.stage = match self.stage {
+            Stage::Place => Stage::Box(from),
+            _ => Stage::WrapTo(from),
+        };
     }
 
     fn keeps_words_as_typed(&self) -> bool {
@@ -618,18 +664,17 @@ impl Tool for TextTool {
                 StepOutcome::Reject("先に、打っている文字を確定してください".to_owned())
             }
 
-            (Stage::Place, Point(p)) => {
-                let content = self.typed_ahead.as_deref().unwrap_or_default();
-                let text = settings.text(p, ctx, content);
-                self.open(text)
-            }
+            (Stage::Place, Point(p)) => self.open_at(p, ctx),
             (Stage::Place, Word(w)) => self.option(w),
             (Stage::Place, Enter | SelectionReady) if self.typed_ahead.is_some() => {
                 StepOutcome::Reject("文字の位置をクリックしてください（Esc でやめる）".to_owned())
             }
             (Stage::Place, Enter | SelectionReady) => StepOutcome::Finish,
             (Stage::Place, Number(_)) => {
-                StepOutcome::Reject("座標を指定してください (例: 100,50 / @100<45)".to_owned())
+                StepOutcome::Reject(
+                    "座標を指定してください (例: 100,50 / @100<45)。数字だけの文字は、位置を決めてから打ちます"
+                        .to_owned(),
+                )
             }
 
             (_, Enter | SelectionReady) => {
@@ -669,14 +714,22 @@ impl Tool for TextTool {
                 StepOutcome::Reject("TL などのどれかを打って選んでください".to_owned())
             }
 
-            (Stage::Wrap | Stage::WrapTo(_), Number(w)) => self.set_wrap(w, ctx),
+            (Stage::Wrap | Stage::WrapTo(_) | Stage::Box(_), Number(w)) => self.set_wrap(w, ctx),
             (Stage::Wrap, Point(p)) => {
                 self.stage = Stage::WrapTo(p);
                 StepOutcome::Continue
             }
             // 枠で場所も決まっているので、位置を聞き直さずに打ち始める。
-            (Stage::WrapTo(from), Point(p)) => {
-                let frame = WrapBox::new(*from, p, settings.rotation);
+            (stage @ (Stage::WrapTo(_) | Stage::Box(_)), Point(p)) => {
+                let (from, keeps_width) = match stage {
+                    Stage::Box(from) => (*from, false),
+                    Stage::WrapTo(from) => (*from, true),
+                    _ => return StepOutcome::Continue,
+                };
+                let frame = WrapBox::new(from, p, settings.rotation);
+                if !keeps_width && !frame.is_wide_enough(ctx) {
+                    return self.open_at(p, ctx);
+                }
                 if is_zero_len(frame.width()) {
                     return StepOutcome::Reject("枠の幅が 0 です".to_owned());
                 }
@@ -685,7 +738,11 @@ impl Tool for TextTool {
                 let mut text = settings.text(frame.anchor(h), ctx, content);
                 text.align = TextAlign::new(h, VAlign::Top);
                 text.wrap_width = Some(frame.width());
-                self.open(text)
+                let opened = self.open(text);
+                if let Stage::Typing(entry) = &mut self.stage {
+                    entry.keeps_width = keeps_width;
+                }
+                opened
             }
 
             (_, Entity { .. }) => {
@@ -723,7 +780,9 @@ impl Tool for TextTool {
                 at = from;
             }
             Stage::Wrap => settings.wrap_width = None,
-            Stage::WrapTo(from) => {
+            Stage::Box(from)
+                if !WrapBox::new(from, cursor, settings.rotation).is_wide_enough(ctx) => {}
+            Stage::WrapTo(from) | Stage::Box(from) => {
                 let frame = WrapBox::new(from, cursor, settings.rotation);
                 return if is_zero_len(frame.width()) {
                     Vec::new()
@@ -752,7 +811,7 @@ impl Tool for TextTool {
                 let deg = ctx.typed.or(pointed)?;
                 Some(format!("角度 {}°", fmt_short(deg)))
             }
-            Stage::WrapTo(from) => {
+            Stage::WrapTo(from) | Stage::Box(from) => {
                 let frame = WrapBox::new(from, cursor, ctx.settings.text.rotation);
                 Some(format!("幅 {}", fmt_short(frame.width())))
             }
@@ -762,6 +821,11 @@ impl Tool for TextTool {
 
     fn keep_on_cancel(&self, ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
         self.text_entry()?.kept(ctx)
+    }
+
+    fn note_on_cancel(&self) -> Option<&'static str> {
+        let has_unplaced = self.typed_ahead.is_some();
+        has_unplaced.then_some("位置を決めていなかったので、打った文字は置いていません")
     }
 
     fn text_entry(&self) -> Option<&TextEntry> {

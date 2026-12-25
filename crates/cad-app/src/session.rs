@@ -440,12 +440,15 @@ impl Session {
     /// パネルの開閉は実行中のコマンドを中断しない（ADR-0037）ので、コマンドの途中で
     /// レイヤの削除・ロック・非表示が起きうる。
     ///
-    /// 文字の変換中は断る。直している文字のレイヤを固定すると、[`Self::revalidate`] が打った分ごと
+    /// 文字の変換中と、打っている文字を図面に置けない間は断る。直している文字のレイヤを固定すると、[`Self::revalidate`] が打った分ごと
     /// 取り消してしまう（変換中でなければ、パネルを押した時点で確定している）。
     pub fn apply_external(&mut self, cmd: Box<dyn cad_core::Command>, doc: &mut Document) {
         if self.text_entry().is_some_and(TextEntry::is_composing) {
             self.cmdline
                 .error("変換中です。確定するか Esc で取り消してからもう一度");
+            return;
+        }
+        if self.refuse_unplaceable() {
             return;
         }
         let name = cmd.name();
@@ -507,6 +510,7 @@ impl Session {
         self.shown_grips.clear();
         self.foretold = None;
         self.auto_text_height = None;
+        self.settings.text.wrap_width = None;
         self.discarded.clear();
     }
 

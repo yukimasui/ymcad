@@ -238,6 +238,9 @@ impl Session {
 
     /// 実行中のコマンドだけをやめる。選択と交差窓の記録は残す。
     pub(super) fn stop_tool(&mut self) {
+        if let Some(note) = self.tool.as_ref().and_then(|tool| tool.note_on_cancel()) {
+            self.cmdline.info(note);
+        }
         if self.tool.is_some() || self.awaiting_selection {
             self.cmdline.info(CANCELLED);
         }

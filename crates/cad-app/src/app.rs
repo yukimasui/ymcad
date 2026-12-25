@@ -1458,7 +1458,7 @@ impl CadApp {
         // クリックのときの手の揺れや、押したまま止まっているだけでは、枠にしない。
         let to = self.viewport.screen_to_model(to);
         let threshold = self.viewport.px_to_model_len(DRAG_THRESHOLD_PX);
-        let width = self.session.box_width(from, to);
+        let width = self.session.box_width(from, to, &self.doc);
         if width.is_none_or(|w| w <= threshold) {
             return false;
         }
@@ -1964,21 +1964,22 @@ impl CadApp {
             return;
         }
         self.finish_panel_content();
-        if !leaves && self.session.text_entry().is_some() {
-            // 保存はコマンドを中断しないので、打っている文字は、先に置かないとファイルに入らない。
-            if self.session.is_composing() {
-                self.session
-                    .cmdline
-                    .error("変換中です。確定するか Esc で取り消してから保存してください");
-                return;
-            }
-            self.session.place_typed(&mut self.doc);
-        }
         if quits {
             self.session.adopt_preedit();
         }
+        let is_saving = !leaves && self.session.text_entry().is_some();
+        if is_saving && self.session.is_composing() {
+            self.session
+                .cmdline
+                .error("変換中です。確定するか Esc で取り消してから保存してください");
+            return;
+        }
         if self.session.refuse_unplaceable() {
             return;
+        }
+        if is_saving {
+            // 保存はコマンドを中断しないので、打っている文字は、先に置かないとファイルに入らない。
+            self.session.place_typed(&mut self.doc);
         }
         if leaves {
             self.session.keep_drawn(&mut self.doc);
