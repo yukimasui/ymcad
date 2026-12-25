@@ -487,7 +487,8 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
 ///
 /// - `256` は BYLAYER（`ColorSpec::ByLayer`）
 /// - `0` は BYBLOCK。`ColorSpec` に BYBLOCK が無いので BYLAYER に寄せ、件数を数えて警告する
-///   （変種を足すのはエンティティモデルの変更になる。ADR-0050）
+///   （変種を足すのはエンティティモデルの変更になる。ADR-0050）。ブロックの中のレイヤ 0 の図形は、それで
+///   正しい色になるので数えない（ADR-0077）
 /// - `1..=255` は ACI。負の値（エンティティでは本来使わない）は絶対値を取る
 /// - それ以外（`257` = BYOBJECT など）は BYLAYER
 fn color_from_pair(p: Pair<'_>, looks: &mut OwnLooks) -> Result<ColorSpec> {

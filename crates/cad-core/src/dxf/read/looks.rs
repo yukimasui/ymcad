@@ -115,10 +115,11 @@ impl Looks {
         linetype
     }
 
-    /// `layer` にある図形 1 つを数える。
+    /// `layer` にある図形 1 つを数える。`is_in_block` は、ブロックの中の図形か。
     ///
-    /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。
-    pub(super) fn count(&mut self, own: &OwnLooks, layer: &str) {
+    /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。ブロックの中のレイヤ 0 の
+    /// 図形の BYBLOCK も同じ（レイヤ 0 の中身は、置いた側の色で描く。[`crate::component::shown_parts`]）。
+    pub(super) fn count(&mut self, own: &OwnLooks, layer: &str, is_in_block: bool) {
         if own.linetype.is_some() || own.lineweight.is_some() {
             let of_layer = self.layers.get(layer).copied();
             let (linetype, lineweight) =
@@ -132,7 +133,7 @@ impl Looks {
         self.thick += usize::from(own.is_thick);
         self.wide += usize::from(own.is_wide);
         self.recolored += usize::from(own.is_recolored);
-        self.byblock += usize::from(own.is_byblock);
+        self.byblock += usize::from(own.is_byblock && !(is_in_block && layer == "0"));
     }
 
     /// 図形ごとの線種の名前 `name` に、いちばん近い線種。
