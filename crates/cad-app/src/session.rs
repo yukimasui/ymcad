@@ -1115,12 +1115,19 @@ impl Session {
                 self.tool = Some(tool);
             }
             StepOutcome::Apply(cmd) => {
-                let note = tool.note_for_groups();
-                let groups = note.map(|_| selection::groups_of(doc, &self.selection));
-                self.apply_and_tell(cmd, name, None, doc);
-                if let (Some(note), Some(groups)) = (note, groups.filter(|g| !g.is_empty())) {
-                    let members = selection::members_of(doc, &groups);
-                    members.into_iter().for_each(|id| self.selection.insert(id));
+                let groups = selection::groups_of(doc, &self.selection);
+                let crossed = selection::groups_of(doc, &self.crossed);
+                let applied = self.apply_and_tell(cmd, name, None, doc);
+                let note = tool.note_for_groups().filter(|_| applied);
+                if let Some(note) = note.filter(|_| !groups.is_empty()) {
+                    for id in selection::members_of(doc, &groups) {
+                        self.select_whole(id);
+                    }
+                    // 交差窓で選んだグループの一員を分けたものも、同じ窓で選んだことにする。個別に選んだものに
+                    // すると、続く STRETCH で、窓の外にあった矢印まで動く。
+                    for id in selection::members_of(doc, &crossed) {
+                        self.crossed.insert(id);
+                    }
                     self.cmdline.info(note);
                 }
             }
@@ -1168,16 +1175,17 @@ impl Session {
         }
     }
 
-    /// 図面へ適用し、できたら `note` を知らせる。結果に見えないものがあれば、それも言う。
+    /// 図面へ適用し、できたら `note` を知らせる。結果に見えないものがあれば、それも言う。できたかを返す。
     fn apply_and_tell(
         &mut self,
         cmd: Box<dyn cad_core::Command>,
         name: &'static str,
         note: Option<String>,
         doc: &mut Document,
-    ) {
+    ) -> bool {
         let shown = unseen::Before::new(doc, self.selection.to_vec());
-        if self.apply(cmd, name, doc) {
+        let applied = self.apply(cmd, name, doc);
+        if applied {
             if let Some(note) = note {
                 self.cmdline.info(note);
             }
@@ -1187,6 +1195,7 @@ impl Session {
             }
             self.tell_unseen(shown.note(doc));
         }
+        applied
     }
 
     /// 置き場所を聞いているコンポーネントが、置いても見えないものなら、決めさせる前に言う（Issue #142）。

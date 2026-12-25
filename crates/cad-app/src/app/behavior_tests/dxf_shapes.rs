@@ -1,12 +1,14 @@
 //! DXF の寸法・表・引き出し線・曲線・塗りを、今ある図形の線で出すこと（Issue #132、ADR-0078）。
 
 use cad_core::geom::{Aabb, Point2};
-use cad_core::EntityId;
+use cad_core::{EntityId, Geometry};
 use egui_kittest::Harness;
 
+use super::autosave::push;
+use super::context_menu::drag;
 use super::file_dialog::{ctrl, lines_of, shows};
 use super::open_file::open;
-use super::redo_ids::{click_model, run};
+use super::redo_ids::{click_model, enter_edit, run};
 use super::{app, press, CadApp};
 use crate::cmdline::LineKind;
 use crate::test_util::{write_dxf_with_shapes, TempDir};
@@ -231,4 +233,203 @@ fn simplified_shapes_are_told_when_opening_and_overwriting() {
         "ただの線になるもの: 塗りつぶし 1・寸法 1・引き出し線 1・楕円 1・自由曲線 1・ほか 1 種類\
          （形は残りますが、塗りつぶしや寸法としては直せなくなります）"
     ));
+}
+
+/// 選んでいる図形の頂点を、x の小さい順に。
+fn corners(h: &Harness<'_, CadApp>) -> Vec<Point2> {
+    let doc = &h.state().doc;
+    let ids = selected(h).into_iter();
+    let mut points: Vec<Point2> = ids
+        .flat_map(|id| match &doc.entities().get(id).expect("ある").geom {
+            Geometry::Line(l) => vec![l.a, l.b],
+            Geometry::Polyline(p) => p.points().collect(),
+            other => panic!("寸法に無い形: {other:?}"),
+        })
+        .collect();
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points
+}
+
+/// 寸法の片側だけを右から左へ囲んで STRETCH すると、そちら側だけが動く。矢印を分解した後も同じ。
+/// クリックで選んで分解したものは、丸ごと動く。
+#[test]
+fn a_dimension_stretches_on_the_side_that_was_crossed() {
+    let dir = TempDir::new("dxf_shapes_stretch");
+    for (is_crossed, is_exploded) in [(true, false), (true, true), (false, true)] {
+        let what = format!("囲んだ {is_crossed}・分解した {is_exploded}");
+        let mut h = opened(&dir);
+        if is_crossed {
+            let screen = |x, y| h.state().viewport.model_to_screen(Point2::new(x, y));
+            let (from, to) = (screen(128.0, -30.0), screen(110.0, -1.0));
+            drag(&mut h, egui::PointerButton::Primary, from, to);
+        } else {
+            click_model(&mut h, ON_DIMENSION);
+        }
+        assert_eq!(selected(&h).len(), PARTS, "{what}");
+        if is_exploded {
+            run(&mut h, "X");
+            assert!(selected(&h).len() > PARTS, "{what}");
+        }
+        let before = corners(&h);
+        run(&mut h, "S");
+        run(&mut h, "0,0");
+        run(&mut h, "10,0");
+        let moves = |p: &Point2| !is_crossed || p.x > 110.0;
+        let expected: Vec<Point2> = before
+            .iter()
+            .map(|p| Point2::new(p.x + if moves(p) { 10.0 } else { 0.0 }, p.y))
+            .collect();
+        assert_eq!(corners(&h), expected, "{what}");
+        ctrl(&mut h, egui::Key::Z);
+        assert_eq!(corners(&h), before, "{what}");
+    }
+}
+
+/// つまんで動かした後は、囲んだ窓の外へ出ている。STRETCH は、MOVE の後と同じに断る。
+#[test]
+fn stretching_after_moving_by_the_grip_is_refused_like_after_move() {
+    let dir = TempDir::new("dxf_shapes_stretch_moved");
+    for by_grip in [true, false] {
+        let mut h = opened(&dir);
+        let screen = |x, y| h.state().viewport.model_to_screen(Point2::new(x, y));
+        let (from, to) = (screen(128.0, -30.0), screen(110.0, -1.0));
+        drag(&mut h, egui::PointerButton::Primary, from, to);
+        if by_grip {
+            let grip = area(&h).center();
+            click_model(&mut h, grip);
+            assert_eq!(h.state().session.hot_grips().len(), PARTS);
+        } else {
+            run(&mut h, "MOVE");
+            run(&mut h, "0,0");
+        }
+        run(&mut h, "@0,-60");
+        let moved = corners(&h);
+        run(&mut h, "S");
+        assert!(!h.state().session.has_active_tool(), "つまんだ {by_grip}");
+        assert_eq!(corners(&h), moved);
+    }
+}
+
+/// 部品の中の寸法は、編集中は 1 本ずつの図形（定義の中にグループは無い）。外の寸法は、編集中でも丸ごと動き、
+/// 部品には入らない。
+#[test]
+fn dimensions_can_be_grabbed_during_a_component_edit() {
+    let dir = TempDir::new("dxf_shapes_edit");
+    let path = dir.join("部品.dxf");
+    write_dxf_with_shapes(&path);
+    let text = std::fs::read_to_string(&path).expect("読める");
+    let part = "0\nBLOCK\n2\nPART\n70\n0\n0\nDIMENSION\n8\nDIM\n2\n*D1\n0\nENDBLK\n";
+    let text = text.replacen("2\nBLOCKS\n", &format!("2\nBLOCKS\n{part}"), 1);
+    let insert = "2\nENTITIES\n0\nINSERT\n8\n0\n2\nPART\n10\n0\n20\n-60\n";
+    std::fs::write(&path, text.replacen("2\nENTITIES\n", insert, 1)).expect("書ける");
+    let mut h = app();
+    open(&mut h, &path);
+    h.run_steps(8);
+    let inside = Point2::new(ON_DIMENSION.x, ON_DIMENSION.y - 60.0);
+    enter_edit(&mut h, inside);
+
+    click_model(&mut h, inside);
+    let line = selected(&h);
+    assert_eq!(line.len(), 1, "中身は 1 本ずつ");
+    click_model(&mut h, inside);
+    assert_eq!(h.state().session.hot_grips().len(), 1);
+    run(&mut h, "@0,6");
+    assert!(cad_core::geom::tolerance::eq_len(area(&h).min.y, -74.0));
+    press(&mut h, egui::Key::Escape);
+
+    click_model(&mut h, ON_DIMENSION);
+    let outside = selected(&h);
+    assert_eq!(outside.len(), PARTS, "外の寸法は丸ごと");
+    let grip = area(&h).center();
+    click_model(&mut h, grip);
+    assert_eq!(h.state().session.hot_grips().len(), PARTS);
+    run(&mut h, "@0,-6");
+    let moved = corners(&h);
+
+    run(&mut h, "ENDCOMP");
+    assert!(h.state().session.editing().is_none());
+    let defs = h.state().doc.definitions();
+    let part = defs.by_name("PART").and_then(|id| defs.get(id));
+    let part = &part.expect("ある").entities;
+    assert_eq!(part.len(), PARTS, "外の寸法は入らない");
+    let lines = part.iter().filter_map(|e| match &e.geom {
+        Geometry::Line(l) if l.a.y.total_cmp(&l.b.y).is_eq() => Some(l.a.y),
+        _ => None,
+    });
+    assert_eq!(lines.collect::<Vec<_>>(), [-14.0], "寸法線だけが上がった");
+    click_model(&mut h, Point2::new(ON_DIMENSION.x, ON_DIMENSION.y - 6.0));
+    assert_eq!(corners(&h), moved);
+}
+
+/// 開いただけ・取り消して戻しただけの図面は、未保存ではない。それでも、上書きすると消えるものがあれば聞く。
+/// 上書きした後は、もう聞かない。
+#[test]
+fn an_unchanged_drawing_still_asks_before_overwriting() {
+    let dir = TempDir::new("dxf_shapes_unchanged");
+    let mut h = opened(&dir);
+    let asks =
+        |h: &Harness<'_, CadApp>| shows(h, "このまま DXF に上書きすると、消えるものがあります");
+    assert!(!h.state().doc.is_dirty(), "開いただけ");
+    click_model(&mut h, ON_DIMENSION);
+    press(&mut h, egui::Key::Delete);
+    assert!(h.state().doc.is_dirty());
+    ctrl(&mut h, egui::Key::Z);
+    assert!(!h.state().doc.is_dirty(), "取り消して戻した");
+
+    ctrl(&mut h, egui::Key::S);
+    assert!(asks(&h));
+    push(&mut h, "DXF に上書き", 0);
+    assert!(!asks(&h) && !h.state().doc.is_dirty());
+    click_model(&mut h, ON_DIMENSION);
+    press(&mut h, egui::Key::Delete);
+    ctrl(&mut h, egui::Key::S);
+    assert!(
+        !asks(&h) && !h.state().doc.is_dirty(),
+        "消えるものは、もう無い"
+    );
+}
+
+/// レイヤ 0 を隠した図面で寸法を分解すると、中の部品のレイヤ 0 の中身は見えなくなるので、それを言う。見えない
+/// 中身も同じグループに入るが、選ばれはしない。
+#[test]
+fn exploding_a_dimension_tells_what_is_hidden() {
+    let dir = TempDir::new("dxf_shapes_hidden");
+    let path = dir.join("隠れ.dxf");
+    write_dxf_with_shapes(&path);
+    let mut text = std::fs::read_to_string(&path).expect("読める");
+    let line = |layer: &str| format!("0\nLINE\n8\n{layer}\n10\n0\n20\n0\n11\n0\n21\n5\n");
+    let mark = format!(
+        "0\nBLOCK\n2\nMARK\n70\n0\n{}{}0\nENDBLK\n",
+        line("0"),
+        line("PLATE")
+    );
+    for (at, added) in [
+        ("0\nENDTAB\n", "0\nLAYER\n2\n0\n70\n1\n62\n7\n0\nENDTAB\n"),
+        ("2\nBLOCKS\n", &format!("2\nBLOCKS\n{mark}")),
+        (
+            "2\n*D1\n70\n1\n",
+            "2\n*D1\n70\n1\n0\nINSERT\n8\n0\n2\nMARK\n10\n60\n20\n-20\n",
+        ),
+    ] {
+        assert!(text.contains(at), "{at}");
+        text = text.replacen(at, added, 1);
+    }
+    std::fs::write(&path, text).expect("書ける");
+    let mut h = app();
+    open(&mut h, &path);
+    h.run_steps(8);
+    click_model(&mut h, ON_DIMENSION);
+    assert_eq!(selected(&h).len(), PARTS + 1, "前提: 印の部品もある");
+    run(&mut h, "X");
+    let warned = lines_of(&h, LineKind::Warning);
+    let last = warned.last().expect("ある");
+    assert!(
+        last.starts_with("中身の 1 個は、非表示のレイヤ「0」にあるので見えません"),
+        "{last}"
+    );
+    let doc = &h.state().doc;
+    let shown = selected(&h);
+    let group = doc.entities().get(shown[0]).expect("ある").group;
+    let members = doc.entities().iter().filter(|(_, e)| e.group == group);
+    assert_eq!(members.count(), shown.len() + 1);
 }
