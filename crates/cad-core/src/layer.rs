@@ -68,6 +68,45 @@ impl AciColor {
         }
     }
 
+    /// 背景 `background` の上に描くときの色。
+    ///
+    /// 番号の色のまま描くと背景に沈むものだけを、[`READABLE_CONTRAST`] の差がつくところまで寄せる
+    /// （ADR-0077）。図面に残る番号は変わらない。
+    ///
+    /// - 暗い背景では明るくする。ただし 1〜9 番は、番号の色のまま出す
+    /// - 明るい背景では黒へ寄せる。白（7 番・255 番）は、灰色で止めずに黒にする
+    ///
+    /// ほかの CAD の図面は、7 番より 10 番から先の暗い色を多く使う。暗い背景では線が見えなかった。
+    #[must_use]
+    pub fn rgb_on(self, background: (u8, u8, u8)) -> (u8, u8, u8) {
+        let rgb = self.rgb();
+        let color = to_linear(rgb);
+        let (light, ground) = (luminance(color), luminance(to_linear(background)));
+        if contrast(light, ground) >= READABLE_CONTRAST {
+            return rgb;
+        }
+        let is_dark_ground = contrast(1.0, ground) > contrast(0.0, ground);
+        if !is_dark_ground {
+            if rgb == (255, 255, 255) {
+                return (0, 0, 0);
+            }
+            let wanted = (ground + FLARE) / READABLE_CONTRAST - FLARE;
+            return from_linear(color.map(|v| v * wanted / light));
+        }
+        if self.0 < 10 {
+            return rgb;
+        }
+        let wanted = (ground + FLARE) * READABLE_CONTRAST - FLARE;
+        // まず、色みを保ったまま明るくする。足りる倍率の半分で止めないと、暗い赤が赤（1 番）と
+        // 同じ色になる。残りは白を混ぜる。
+        let brightest = color.into_iter().fold(0.0, f64::max);
+        let enough = (wanted / light).min(1.0 / brightest);
+        let color = color.map(|v| v * (1.0 + enough) / 2.0);
+        let light = luminance(color);
+        let white = ((wanted - light) / (1.0 - light)).max(0.0);
+        from_linear(color.map(|v| v + (1.0 - v) * white))
+    }
+
     /// 見た目がいちばん近い色（1〜255 番）。同じだけ近ければ小さい番号。
     ///
     /// 近さは CIELAB の距離で測る。RGB のままの距離だと、黒が暗い赤（18 番）に、薄い桃色が灰色になる
@@ -113,17 +152,54 @@ fn wheel(n: u8) -> (u8, u8, u8) {
     (channel(r), channel(g), channel(b))
 }
 
-/// CIELAB（白は D65）。距離が、人の目に見える色の違いにほぼ比例する。
-fn lab((r, g, b): (u8, u8, u8)) -> [f64; 3] {
-    let linear = |v: u8| {
+/// 背景に沈まずに読める、明るさの比（[`contrast`]）。WCAG が、図の線に求めている値。
+const READABLE_CONTRAST: f64 = 3.0;
+
+/// 画面に映り込む光。黒でもこれだけは明るい（WCAG）。
+const FLARE: f64 = 0.05;
+
+/// 明るさの比（WCAG）。同じ明るさなら 1、白と黒で 21。
+fn contrast(a: f64, b: f64) -> f64 {
+    (a.max(b) + FLARE) / (a.min(b) + FLARE)
+}
+
+/// 目に感じる明るさ。黒が 0、白が 1。
+fn luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// 画面の色（sRGB）を、光の強さ（0〜1）にする。混ぜる・明るくする計算は、こちらで行う。
+fn to_linear((r, g, b): (u8, u8, u8)) -> [f64; 3] {
+    [r, g, b].map(|v| {
         let v = f64::from(v) / 255.0;
         if v <= 0.040_45 {
             v / 12.92
         } else {
             ((v + 0.055) / 1.055).powf(2.4)
         }
-    };
-    let (r, g, b) = (linear(r), linear(g), linear(b));
+    })
+}
+
+/// [`to_linear`] の逆。
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "0〜255 の成分に丸めるだけ。範囲は clamp で保証している"
+)]
+fn from_linear(linear: [f64; 3]) -> (u8, u8, u8) {
+    let [r, g, b] = linear.map(|v| {
+        let v = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    });
+    (r, g, b)
+}
+
+/// CIELAB（白は D65）。距離が、人の目に見える色の違いにほぼ比例する。
+fn lab(rgb: (u8, u8, u8)) -> [f64; 3] {
+    let [r, g, b] = to_linear(rgb);
     let f = |t: f64| {
         if t > 216.0 / 24_389.0 {
             t.cbrt()
@@ -597,6 +673,70 @@ mod tests {
         for ((r, g, b), n) in expected {
             assert_eq!(AciColor::nearest(r, g, b), AciColor(n), "{r} {g} {b}");
         }
+    }
+
+    /// アプリの暗い背景。
+    const DARK: (u8, u8, u8) = (10, 10, 10);
+    const WHITE: (u8, u8, u8) = (255, 255, 255);
+
+    fn contrast_of(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+        contrast(luminance(to_linear(a)), luminance(to_linear(b)))
+    }
+
+    /// いちばん使われる 1〜9 番は、暗い背景では番号の色そのもの。青（5 番）は比が 2.3 しかないが、変えない。
+    #[test]
+    fn the_first_nine_colors_are_untouched_on_a_dark_background() {
+        for n in 0..10 {
+            assert_eq!(AciColor(n).rgb_on(DARK), AciColor(n).rgb(), "{n} 番");
+        }
+    }
+
+    #[test]
+    fn dark_colors_become_readable_on_a_dark_background() {
+        let expected = [
+            (16, (167, 52, 52)),
+            (18, (155, 63, 63)),
+            (178, (76, 76, 199)),
+            (250, (93, 93, 93)),
+        ];
+        for (n, rgb) in expected {
+            assert_eq!(AciColor(n).rgb_on(DARK), rgb, "{n} 番");
+        }
+    }
+
+    /// 沈む色だけが寄り、寄せた色はどれも読める明るさになる。
+    #[test]
+    fn only_colors_that_sink_into_the_background_are_moved() {
+        for (background, first) in [(DARK, 10), (WHITE, 1)] {
+            let mut moved = 0;
+            for n in first..=u8::MAX {
+                let (own, shown) = (AciColor(n).rgb(), AciColor(n).rgb_on(background));
+                if contrast_of(own, background) >= READABLE_CONTRAST {
+                    assert_eq!(shown, own, "{n} 番は、そのままで読める");
+                    continue;
+                }
+                moved += 1;
+                // 255 段階に丸めるので、ちょうどの値から少しだけずれる。
+                let contrast = contrast_of(shown, background);
+                assert!(contrast > 2.95, "{n} 番: {own:?} → {shown:?} は {contrast}");
+            }
+            assert!(moved > 30, "{background:?} で {moved} 色しか寄せていない");
+        }
+    }
+
+    /// 白い背景では、白が黒になる。ほかの明るい色は、色みを保ったまま濃くなる。
+    #[test]
+    fn light_colors_are_darkened_on_a_white_background() {
+        for n in [7, 255] {
+            assert_eq!(AciColor(n).rgb_on(WHITE), (0, 0, 0), "{n} 番");
+        }
+        for n in [1, 5, 6, 8] {
+            assert_eq!(AciColor(n).rgb_on(WHITE), AciColor(n).rgb(), "{n} 番");
+        }
+        let (r, g, b) = AciColor(2).rgb_on(WHITE);
+        assert!(r == g && b == 0 && r < 200, "黄: {r} {g} {b}");
+        let (r, g, b) = AciColor(4).rgb_on(WHITE);
+        assert!(g == b && r == 0 && g < 200, "水色: {r} {g} {b}");
     }
 
     #[test]
