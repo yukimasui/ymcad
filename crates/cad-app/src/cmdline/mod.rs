@@ -34,6 +34,7 @@ use self::hint::Hint;
 use self::keys::{DrawingKey, DrawingKeys};
 
 use crate::session::AimChoice;
+use crate::text_editor::Ime;
 use crate::tools::{self, CommandKind, CommandSpec};
 
 /// 履歴に残す行数。
@@ -700,7 +701,15 @@ impl CommandLine {
     /// - `modal_open` … モーダル（未保存確認・ファイルダイアログ待ち）が出ているか。出ている間、キーと IME の
     ///   持ち主はモーダルで、コマンドラインは扱わない（Issue #24）。モーダルのボタンに
     ///   フォーカスが無いと、フォーカスだけでは「誰も持っていない」に見えるため
-    pub fn begin_frame(&mut self, ctx: &egui::Context, allow_suggestions: bool, modal_open: bool) {
+    /// - `raw_text` … 文章（寸法の文字・名前・式）を打ってもらっている段階か。変換を決めた `Enter` は、確定
+    ///   （`Commit`）と同じフレームに届くことがある。文章はまだ続くので、変換だけのものとする（[`Ime`]）
+    pub fn begin_frame(
+        &mut self,
+        ctx: &egui::Context,
+        allow_suggestions: bool,
+        modal_open: bool,
+        raw_text: bool,
+    ) {
         self.dynamic.frame_enabled = self.dynamic.enabled;
         #[cfg(test)]
         {
@@ -724,6 +733,7 @@ impl CommandLine {
         // カーソル横に `[変換中]` が出て位置が固定され、キーも候補も止まっていた。
         // 持ち主でなくなったら変換中も終える。変換の途中でパネルへ移ると、確定・取り消しは
         // パネルへ届くので、ここで落とさないと立ちっぱなしになる。
+        let is_ime_key = raw_text && ctx.input(|i| Ime::read(&i.events, self.composing).has_keys);
         if owns_keys {
             self.track_ime(ctx);
         } else {
@@ -740,6 +750,13 @@ impl CommandLine {
         // 候補の操作キーもこのブロックの中にあるので、変換中は自動的に無効になる。
         // パネルの入力欄を編集している間も奪わない（Issue #22）。
         let pending = if self.composing || !owns_keys {
+            None
+        } else if is_ime_key {
+            // 入力欄にも渡さない。1 行の欄は `Enter` でフォーカスを手放す。
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            });
             None
         } else {
             ctx.input_mut(|i| self.consume_keys(i))

@@ -215,9 +215,30 @@ impl Target {
                 };
                 Line::new(a, b).midpoint() + up * (1.5 * ROW_GAP * style.scale)
             }
-            _ => at,
+            // 2 本目の線に乗せている間は、カーソルの 1px の違いで角が入れ替わる。線のある側の角にし、線が
+            // 頂点の両側に伸びていれば、小さいほうにする。
+            Self::Corner {
+                vertex,
+                first,
+                second,
+            } => small_corner(vertex, [first, second], at.dist(vertex)).unwrap_or(at),
+            Self::Gap(..) | Self::Round { .. } => at,
         }
     }
+}
+
+/// 線のある側の角のうち、いちばん小さいものの真ん中で、頂点から `radius` の点。
+fn small_corner(vertex: Point2, lines: [Line; 2], radius: f64) -> Option<Point2> {
+    let arms = lines.map(|line| {
+        [line.a, line.b]
+            .map(|p| p - vertex)
+            .into_iter()
+            .filter_map(Vec2::normalized)
+    });
+    let [first, second] = arms;
+    let pairs = first.flat_map(|u| second.clone().map(move |v| (u, v)));
+    let (u, v) = pairs.max_by(|a, b| a.0.dot(a.1).total_cmp(&b.0.dot(b.1)))?;
+    Some(vertex + (u + v).normalized()? * radius)
 }
 
 /// `at` にいちばん近い区間。

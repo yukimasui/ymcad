@@ -2618,9 +2618,10 @@ impl eframe::App for CadApp {
             .set_dimension_base(dimension_base, dimension_kind);
         // 文字を打っている間も、モーダルが出ているときと同じくコマンドラインを休ませる。
         let resting = self.files.is_modal() || self.session.text_entry().is_some();
+        let raw_text = self.session.wants_raw_text();
         self.session
             .cmdline
-            .begin_frame(&ctx, allow_suggestions, resting);
+            .begin_frame(&ctx, allow_suggestions, resting, raw_text);
         // Shift の一時反転（Issue #36）。キーの持ち主と変換中が決まった後、ステータスバーと
         // キャンバスより前に 1 回だけ決める（同じフレームの表示と拘束が同じ Shift の値を見る）。
         self.shift_flip = self.shift_flip_for_frame(&ctx);

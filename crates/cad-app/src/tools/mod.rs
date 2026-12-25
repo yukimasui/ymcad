@@ -388,6 +388,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// 生の文字列を待つ段階に入ったとき、入力欄にはじめから入れておく文字。
+    fn first_text(&self) -> Option<String> {
+        None
+    }
+
     /// 1 手ぶんの入力を処理する。
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome;
 

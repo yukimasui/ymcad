@@ -502,7 +502,7 @@ impl Tool for DimTool {
                 ),
             },
             Stage::Start { chain: Some(_) } => format!(
-                "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/文字(T)/尺度(S)/元に戻す(U)] <Enter で最初へ>:"
+                "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/元に戻す(U)] <Enter で最初へ>:"
             ),
             Stage::Second { .. } => "寸法の 2 点目を指定 [文字(T)/尺度(S)]:".to_owned(),
             Stage::SecondLine { .. } => "角度の 2 本目の線をクリック [文字(T)/尺度(S)]:".to_owned(),
@@ -604,6 +604,12 @@ impl Tool for DimTool {
 
     fn wants_raw_text(&self) -> bool {
         matches!(self.stage, Stage::Template { .. })
+    }
+
+    /// 測った値の印を消さずに前後へ足せるよう、はじめから入れておく。
+    fn first_text(&self) -> Option<String> {
+        let text = || self.template.clone().unwrap_or_else(|| "<>".to_owned());
+        self.wants_raw_text().then(text)
     }
 
     fn takes_distance(&self) -> bool {

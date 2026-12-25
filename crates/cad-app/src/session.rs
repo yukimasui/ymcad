@@ -1377,7 +1377,12 @@ impl Session {
             _ => false,
         };
         let is_enter = matches!(input, StepInput::Enter);
+        let was_raw = self.wants_raw_text();
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+        let first = self.tool.as_ref().and_then(|t| t.first_text());
+        if let Some(text) = first.filter(|_| !was_raw) {
+            self.cmdline.fill_input(text);
+        }
     }
 
     /// ツールを 1 手進めて、結果を処理する（[`Self::feed_tool`] の本体）。

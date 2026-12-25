@@ -1,8 +1,8 @@
 //! 寸法を付ける `DIM` の操作（Issue #9 段階 2）。
 
 use cad_core::command::{
-    AddEntities, DefineComponent, InsertInstance, SetBinding, SetDefinitionParams,
-    SetLayerProperties,
+    AddEntities, DefineComponent, InsertInstance, ReplaceGeometries, SetBinding,
+    SetDefinitionParams, SetLayerProperties,
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::dimension::{DimShape, Dimension};
@@ -16,8 +16,8 @@ use egui_kittest::Harness;
 
 use super::context_menu::drag;
 use super::redo_ids::{click_model, drawing, enter_edit, errors, run};
-use super::text_entry::double_click;
-use super::{app, hover, press, settle, type_text, CadApp, P1};
+use super::text_entry::{command, commit, double_click};
+use super::{app, frame, hover, key, preedit, press, settle, type_text, CadApp, P1};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -356,6 +356,8 @@ fn the_words_of_a_dimension() {
     let mut h = with(rooms());
     run(&mut h, "D");
     run(&mut h, "T");
+    assert_eq!(h.state().session.cmdline.input(), "<>");
+    command(&mut h, egui::Key::A);
     run(&mut h, "4-%%c<>H7");
     click_model(&mut h, p(165.0, 100.0));
     click_model(&mut h, p(165.0, 60.0));
@@ -669,4 +671,77 @@ fn a_text_with_a_bound_height_keeps_it() {
         run(&mut h, text);
     }
     assert_eq!(texts(&h), vec![before[0].clone(), scaled(&before[1], 2.0)]);
+}
+
+/// 変換を決めた `Enter` は、確定と同じフレームに届いても、文字の入力を終わらせない。
+#[test]
+fn the_enter_of_a_conversion_does_not_end_the_words() {
+    let mut h = with(rooms());
+    let convert = |h: &mut Harness<'_, CadApp>| {
+        frame(h, [preedit("いじょう")]);
+        settle(h);
+        let mut events = vec![preedit(""), commit("以上")];
+        events.extend(key(egui::Key::Enter));
+        frame(h, events);
+        settle(h);
+        assert_eq!(h.state().session.cmdline.input(), "<>以上");
+    };
+    run(&mut h, "D");
+    run(&mut h, "T");
+    convert(&mut h);
+    type_text(&mut h, "!");
+    press(&mut h, egui::Key::Enter);
+    click_model(&mut h, p(165.0, 100.0));
+    click_model(&mut h, p(165.0, 60.0));
+    assert_eq!(labels(&h), vec!["400以上!"]);
+    press(&mut h, egui::Key::Escape);
+
+    let dim = dims(&h)[0].clone();
+    let restore = Dimension {
+        text: None,
+        ..dim.clone()
+    };
+    let id = drawing(&h)
+        .into_iter()
+        .find(|(_, e)| matches!(e.geom, Geometry::Dimension(_)));
+    let id = id.expect("寸法").0;
+    let cmd = ReplaceGeometries::one("TEST", id, Geometry::Dimension(Box::new(restore)));
+    h.state_mut()
+        .doc
+        .apply(Box::new(cmd))
+        .expect("ひな形を外す");
+    settle(&mut h);
+    let ends = dim.line_ends();
+    let at = Line::new(ends[0], ends[1]).point_at(0.25);
+    let pos = h.state().viewport.model_to_screen(at);
+    double_click(&mut h, pos);
+    convert(&mut h);
+    assert_eq!(h.state().session.active_command(), Some("DIMTEXT"));
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(labels(&h), vec!["400以上"]);
+    assert!(
+        !h.state().session.has_active_tool(),
+        "次の Enter まで取らない"
+    );
+}
+
+/// 2 本目の線に乗せている間は、カーソルが線のどちら側にずれても、小さいほうの角を見せる。
+#[test]
+fn hovering_the_second_line_shows_the_small_angle() {
+    let lines = [
+        ((100.0, 100.0), (400.0, 100.0)),
+        ((100.0, 100.0), (300.0, 300.0)),
+    ];
+    for (first, second) in [
+        (p(330.0, 100.0), p(220.0, 220.0)),
+        (p(220.0, 220.0), p(330.0, 100.0)),
+    ] {
+        let mut h = with(lines.map(|(a, b)| line(a, b)).into());
+        run(&mut h, "D");
+        click_model(&mut h, first);
+        for off in [-3.0, 0.0, 3.0] {
+            hover_model(&mut h, p(second.x, second.y + off));
+            assert_eq!(sample(&h).label(), "45°", "{off}");
+        }
+    }
 }
