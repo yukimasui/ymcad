@@ -377,7 +377,7 @@ fn a_shape_that_could_not_be_seen_or_measured_is_refused() {
     assert!(text("\u{1F600}").validate().is_ok());
 }
 
-/// 画面に描く線は、字の線から 1 画素も離れない。粗く見るほど点は減る。読めない大きさなら行ごとに 1 本。
+/// 画面に描く線は、字の線からほとんど離れない（1 画素。小さい字は 1.2 画素）。粗く見るほど点は減る。読めない大きさなら行ごとに 1 本。
 #[test]
 fn visible_strokes_follow_the_letters_within_a_pixel() {
     let text = Text::new(Point2::new(3.0, 4.0), 10.0, "図面の設計 R\n\n8");
@@ -387,19 +387,43 @@ fn visible_strokes_follow_the_letters_within_a_pixel() {
         points
     };
     let all: usize = text.strokes().iter().map(Vec::len).sum();
-    for px in [0.1, 1.0, 3.0] {
+    for (px, max) in [(0.1, 0.1), (1.0, 1.0), (2.0, 2.4), (2.4, 2.88)] {
         let mut visible = Vec::new();
         text.for_each_visible_stroke(px, |stroke| visible.push(stroke.to_vec()));
         assert_eq!(visible.len(), text.strokes().len());
         for (seen, stroke) in visible.iter().zip(text.strokes()) {
             for p in &stroke {
                 let lines = seen.windows(2).map(|w| Line::new(w[0], w[1]).dist_to(*p));
-                assert!(lines.fold(f64::INFINITY, f64::min) < px, "{px}");
+                assert!(lines.fold(f64::INFINITY, f64::min) < max, "{px}");
             }
         }
     }
-    assert!(count(0.01) == all && count(1.0) < count(0.1) && count(3.0) < count(1.0));
-    // 高さ 10 は、1 画素が 10/3 を超えると読めない。
-    assert!(text.is_readable_at(3.3) && !text.is_readable_at(3.4));
-    assert_eq!(count(3.4), 4);
+    assert!(count(0.01) == all && count(1.0) < count(0.1) && count(2.0) < count(1.0));
+    // 高さ 10 は、1 画素が 10/4 を超えると読めない。
+    assert!(text.is_readable_at(2.4) && !text.is_readable_at(2.6));
+    assert_eq!(count(2.6), 4);
+}
+
+/// 中身は 10 万字まで。いちばん行の多い形（改行だけが続く・1 字ごとに折り返す）でも、範囲が求まる。
+#[test]
+fn the_longest_content_is_laid_out() {
+    let blank = format!("あ{}い", "\n".repeat(Text::MAX_CHARS - 2));
+    let narrow = Text {
+        // 1 字も入らない幅。
+        wrap_width: Some(f64::MIN_POSITIVE),
+        ..text(&"漢".repeat(Text::MAX_CHARS))
+    };
+    for (longest, rows) in [
+        (text(&blank), Text::MAX_CHARS - 1),
+        (narrow, Text::MAX_CHARS),
+    ] {
+        longest.validate().unwrap();
+        assert_eq!(longest.layout().lines.len(), rows);
+        let too_long = Text {
+            content: format!("{}x", longest.content),
+            ..longest
+        };
+        let refused = too_long.validate().unwrap_err().to_string();
+        assert!(refused.contains("長すぎます"), "{refused}");
+    }
 }

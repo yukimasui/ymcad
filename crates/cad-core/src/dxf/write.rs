@@ -389,7 +389,7 @@ fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Co
 }
 
 /// DXF R12 で表せずに、変わるもの・失われるもの。いくつあっても、種類ごとに 1 行。
-fn losses(doc: &Document) -> Vec<String> {
+fn losses(doc: &Document, names: &Names) -> Vec<String> {
     let entities = || doc.entities().iter().map(|(_, e)| e);
     let definitions = || doc.definitions().iter().map(|(_, d)| d);
     let mut warnings = Vec::new();
@@ -403,7 +403,7 @@ fn losses(doc: &Document) -> Vec<String> {
             "作図線 {xlines} 本は DXF R12 に無いため、十分長い線分として書き出しました（読み戻すと線分になります）"
         ));
     }
-    warnings.extend(text::losses(doc));
+    warnings.extend(text::losses(doc, names));
     let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {
         warnings.push(format!(
@@ -469,7 +469,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
 
     WriteReport {
         text: w.finish(),
-        warnings: losses(doc),
+        warnings: losses(doc, &cx.names),
         code_page,
     }
 }

@@ -708,3 +708,25 @@ fn texts_inside_components_are_written() {
     assert!(report.warnings[0].contains("反転して置いたコンポーネント 1 個"));
     assert!(!write::write_to_string(&plain()).text.contains("STYLE"));
 }
+
+/// 1 行が R12 の上限（書くときの文字コードで 255 バイト）を超えると知らせる。折り返せば収まる。
+#[test]
+fn rows_over_the_limit_are_reported() {
+    // シフト JIS では 1 字 2 バイト、無い字は `\U+XXXX`。
+    for (content, wrap_width, is_long) in [
+        ("x".repeat(255), None, false),
+        ("x".repeat(256), None, true),
+        ("図".repeat(127), None, false),
+        ("図".repeat(128), None, true),
+        ("한".repeat(37), None, true),
+        ("図".repeat(128), Some(100.0), false),
+    ] {
+        let text = Text {
+            wrap_width,
+            ..Text::new(p(0.0, 0.0), 1.0, content.as_str())
+        };
+        let warnings = write::write_to_string(&with_texts([text])).warnings;
+        let reported = warnings.iter().any(|w| w.contains("長い行 1 本"));
+        assert_eq!(reported, is_long, "{content} {warnings:?}");
+    }
+}

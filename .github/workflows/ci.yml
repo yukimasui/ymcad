@@ -116,6 +116,8 @@ jobs:
               ("定義の無い線種", "\nLTYPE\n2\nHIDDEN\n", "\nLTYPE\n2\nDOT\n"),
               ("刻みの数が合わない", "\n73\n4\n", "\n73\n3\n"),
               ("刻みの合計が合わない", "\n40\n50.8", "\n40\n50.9"),
+              ("定義の無い書体", "\nSTYLE\n2\nYMCAD\n", "\nSTYLE\n2\nOTHER\n"),
+              ("TEXT の ['11', '21'] が無い", "\n11\n15.000000000000\n21\n40.000000000000\n", "\n999\n注釈\n999\n注釈\n"),
               ("LTYPE の表が LAYER の表より後ろ", "\n0\nTABLE\n2\nLTYPE\n", "\n0\nTABLE\n2\nLAYER\n0\nENDTAB\n0\nTABLE\n2\nLTYPE\n"),
           ]
           for reason, old, new in breaks:
