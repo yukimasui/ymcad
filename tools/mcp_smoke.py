@@ -55,6 +55,7 @@ VALIDATE_YMC = HERE / "validate_ymc.py"
 
 # write_sample の中身（CI の validate_ymc.py --expect と同じ）。
 SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7"
+SAMPLE_CURRENT_LAYER = "壁 outer"
 
 # write_sample の円弧の区間つきのポリラインのふくらみ（中心角の 1/4 の tan）。頂点の順。
 SAMPLE_BULGES = [0, 1, -0.25, 1 / 3]
@@ -750,6 +751,8 @@ def run(binary: Path, root: Path) -> list[Path]:
     # --- ネイティブを開いて照会し、保存 -----------------------------------
     info = c.ok("open_drawing", {"path": str(sample_ymc)})
     check(info["drawing"] == f"d{session}-3", f"図面の通し番号: {info}")
+    current = info_after_open(c)["current_layer"]
+    check(current == SAMPLE_CURRENT_LAYER, f"現在レイヤ: {current}")
     drawing = info["drawing"]
     listing = c.ok("list_entities", {"limit": 1000})
     check(listing["total"] == info["entity_count"], "list_entities の total と entity_count が違う")
@@ -817,9 +820,9 @@ def validate(paths: list[Path]) -> None:
     for p in paths:
         args = [sys.executable, str(VALIDATE_YMC), str(p)]
         if p.name == "roundtrip.ymc":
-            args += ["--expect", SAMPLE_EXPECT]
+            args += ["--expect", SAMPLE_EXPECT, "--expect-current-layer", SAMPLE_CURRENT_LAYER]
         if p.name == "edited.ymc":
-            args += ["--expect", EDITED_EXPECT]
+            args += ["--expect", EDITED_EXPECT, "--expect-current-layer", "外壁"]
         if p.name == "components.ymc":
             args += ["--expect", COMPONENTS_EXPECT]
         done = subprocess.run(args, capture_output=True, text=True)

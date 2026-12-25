@@ -52,6 +52,9 @@
 //!                 --- 以下は形式 v3 以降 ---
 //!                 | param_count u32   → 宣言（名前・型・範囲・既定値の式）
 //!                 | binding_count u32 → 束縛（添字・スロット・式）
+//!
+//! --- 以下は形式 v6 以降: 図面の設定 ---
+//! current_layer  u32      現在レイヤ（layer_index）
 //! ```
 //!
 //! **式は木のまま前置記法で書く。** 文字列で持つと読み込みのたびに
@@ -100,7 +103,7 @@ pub(crate) const MAGIC: &[u8; 8] = b"YMCAD\x1a\0\0";
 /// | 3 | パラメータの宣言と式の束縛 |
 /// | 4 | ポリラインの円弧の区間（図形の種類 [`kind::POLYLINE_WITH_BULGES`]） |
 /// | 5 | 文字（図形の種類 [`kind::TEXT`] と、その束縛の [`slot_tag`]） |
-/// | 6 | 寸法（図形の種類 [`kind::DIMENSION`]） |
+/// | 6 | 寸法（図形の種類 [`kind::DIMENSION`]）と、図面の設定（現在レイヤ） |
 ///
 /// **古い版は読めるまま保つ。** 追加は常に既存の並びの**後ろ**へ足すか、
 /// 図形の新しい種類（[`kind`]）として足す。
@@ -120,6 +123,8 @@ pub(crate) const VERSION_WITH_TEXT: u32 = 5;
 
 /// 寸法が入った最初の版。
 pub(crate) const VERSION_WITH_DIMENSIONS: u32 = 6;
+/// 図面の設定の区画が入った最初の版。
+pub(crate) const VERSION_WITH_SETTINGS: u32 = 6;
 
 /// 標準のファイル拡張子（ドットなし）。
 pub const EXTENSION: &str = "ymc";

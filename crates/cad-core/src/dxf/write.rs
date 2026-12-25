@@ -103,7 +103,9 @@ fn write_entity_color(w: &mut Writer, color: ColorSpec) {
 }
 
 /// ヘッダに書くもの。
-struct Header {
+struct Header<'a> {
+    /// 現在レイヤの名前。
+    current_layer: &'a str,
     /// 図面の範囲。
     bbox: Aabb,
     /// 名前も文字の中身も ASCII だけなら `None`（名乗らない）。
@@ -114,7 +116,7 @@ struct Header {
     free_handle: u64,
 }
 
-fn write_header(w: &mut Writer, header: &Header) {
+fn write_header(w: &mut Writer, header: &Header<'_>) {
     w.pair(0, "SECTION");
     w.pair(2, "HEADER");
 
@@ -146,6 +148,9 @@ fn write_header(w: &mut Writer, header: &Header) {
     w.pair_f64(10, max.x);
     w.pair_f64(20, max.y);
     w.pair_f64(30, 0.0);
+
+    w.pair(9, "$CLAYER");
+    w.pair(8, header.current_layer);
 
     if let Some(scale) = header.linetype_scale {
         w.pair(9, "$LTSCALE");
@@ -455,6 +460,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
     let header = Header {
+        current_layer: cx.names.layer(doc.layers().current()),
         bbox,
         code_page,
         linetype_scale: (!linetypes.is_empty()).then(|| linetypes::scale(bbox)),

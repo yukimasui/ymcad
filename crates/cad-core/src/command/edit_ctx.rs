@@ -130,11 +130,6 @@ impl<'a> EditCtx<'a> {
         self.layers.get_mut(id).ok_or(CadError::LayerNotFound)
     }
 
-    /// 現在レイヤを切り替える。
-    pub fn set_current_layer(&mut self, id: LayerId) {
-        self.layers.set_current(id);
-    }
-
     // ---- グループの変更 ---------------------------------------------------
 
     /// グループの読み取り。

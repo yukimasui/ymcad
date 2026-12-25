@@ -5,7 +5,7 @@
 //! 特に **DXF R12 が落としていた 4 つ**（作図線・グループ・線種・日本語名）を
 //! 個別のテストで押さえる。
 
-use cad_core::command::{AddEntities, AddLayer, CreateGroup, SetLayerProperties};
+use cad_core::command::{AddEntities, AddLayer, CreateGroup, DeleteLayer, SetLayerProperties};
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
 use cad_core::native::{read, write};
@@ -54,6 +54,14 @@ fn assert_same_drawing(a: &Document, b: &Document) {
     for (i, (x, y)) in ents_a.iter().zip(ents_b.iter()).enumerate() {
         assert_eq!(x, y, "{i} 番目のエンティティが一致すること");
     }
+}
+
+/// 前の版の形で書いたバイト列。図面の設定（v6。現在レイヤの 4 バイト）は無い。
+fn write_as_version(doc: &Document, version: u32) -> Vec<u8> {
+    let mut bytes = write::write_to_bytes(doc);
+    bytes.truncate(bytes.len() - 4);
+    bytes[8..12].copy_from_slice(&version.to_le_bytes());
+    bytes
 }
 
 /// 全変種・全属性を含む図面。往復の総合テストに使う。
@@ -727,10 +735,9 @@ fn a_version_1_file_is_still_readable() {
     // コンポーネントを含まない図面を書き、ヘッダのバージョンを 1 に落として
     // 定義セクション（末尾の 4 バイト = 定義数 0）を削る。
     let doc = build_sample_doc();
-    let v2 = write::write_to_bytes(&doc);
+    let v2 = write_as_version(&doc, 1);
 
-    let mut v1 = v2[..v2.len() - 4].to_vec();
-    v1[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let v1 = v2[..v2.len() - 4].to_vec();
     assert_eq!(
         &v2[v2.len() - 4..],
         &0u32.to_le_bytes(),
@@ -746,9 +753,8 @@ fn a_version_1_file_is_still_readable() {
 #[test]
 fn reading_an_old_file_and_saving_writes_the_current_version() {
     let doc = build_sample_doc();
-    let v2 = write::write_to_bytes(&doc);
-    let mut v1 = v2[..v2.len() - 4].to_vec();
-    v1[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let v2 = write_as_version(&doc, 1);
+    let v1 = v2[..v2.len() - 4].to_vec();
 
     let loaded = read::read_from_bytes(&v1).expect("読めるはず");
     let written = write::write_to_bytes(&loaded);
@@ -1034,10 +1040,9 @@ fn a_version_2_file_is_still_readable() {
     )))
     .expect("配置");
 
-    let v3 = write::write_to_bytes(&doc);
+    let v3 = write_as_version(&doc, 2);
     // 末尾 8 バイト = パラメータ 0 件 + 束縛 0 件。
-    let mut v2 = v3[..v3.len() - 8].to_vec();
-    v2[8..12].copy_from_slice(&2u32.to_le_bytes());
+    let v2 = v3[..v3.len() - 8].to_vec();
     assert_eq!(
         &v3[v3.len() - 8..],
         &[0u8; 8],
@@ -1062,10 +1067,9 @@ fn a_version_2_file_is_still_readable() {
 #[test]
 fn a_version_1_file_is_still_readable_after_v3() {
     let doc = build_sample_doc();
-    let v3 = write::write_to_bytes(&doc);
+    let v3 = write_as_version(&doc, 1);
     // 定義 0 件なので、末尾 4 バイト（定義数）を削れば v1。
-    let mut v1 = v3[..v3.len() - 4].to_vec();
-    v1[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let v1 = v3[..v3.len() - 4].to_vec();
 
     let loaded = read::read_from_bytes(&v1).expect("v1 として読めるはず");
     assert_same_drawing(&doc, &loaded);
@@ -1245,7 +1249,7 @@ fn polylines_with_arcs_survive_bit_exactly() {
     assert_eq!(resolved(&doc), resolved(&loaded));
 }
 
-/// **円弧の区間を使っていない図面は、版の数字のほかは前と同じバイト列になること。**
+/// **円弧の区間を使っていない図面は、版の数字と図面の設定のほかは前と同じバイト列になること。**
 ///
 /// 書き手を通さずに、v3 の並びのとおりに 1 バイトずつ組み立てたものと比べる。
 #[test]
@@ -1274,6 +1278,8 @@ fn a_drawing_without_arcs_is_written_as_before() {
     expected.extend_from_slice(&[0, 0]);
     // コンポーネントの定義 0 件。
     expected.extend_from_slice(&0u32.to_le_bytes());
+    // 図面の設定。現在レイヤは 0 番目。
+    expected.extend_from_slice(&0u32.to_le_bytes());
     assert_eq!(write::write_to_bytes(&doc), expected);
 }
 
@@ -1295,7 +1301,7 @@ fn arcs_are_written_with_their_own_kind() {
 /// **形式 v3 のファイルが引き続き読めること（後方互換）。**
 ///
 /// v3 と v4 の違いは図形の種類が 1 つ増えただけなので、円弧の区間を使っていない図面は
-/// 版の数字を 3 にすれば v3 のファイルそのものになる。
+/// [`write_as_version`] で v3 のファイルそのものになる。
 #[test]
 fn a_version_3_file_is_still_readable() {
     for doc in [
@@ -1303,20 +1309,18 @@ fn a_version_3_file_is_still_readable() {
         build_component_doc(),
         build_parametric_doc(),
     ] {
-        let mut v3 = write::write_to_bytes(&doc);
-        v3[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let v3 = write_as_version(&doc, 3);
         let loaded = read::read_from_bytes(&v3).expect("v3 として読めるはず");
         assert_same_drawing(&doc, &loaded);
         assert_eq!(doc.definitions().len(), loaded.definitions().len());
     }
 }
 
-/// **形式 v4 のファイルが引き続き読めること。** 文字を使っていない図面は、版の数字のほかは v4 と同じ。
+/// **形式 v4 のファイルが引き続き読めること。** 文字を使っていない図面は、[`write_as_version`] で v4 と同じになる。
 #[test]
 fn a_version_4_file_is_still_readable() {
     for doc in [build_arc_doc(), build_parametric_doc()] {
-        let mut v4 = write::write_to_bytes(&doc);
-        v4[8..12].copy_from_slice(&4u32.to_le_bytes());
+        let v4 = write_as_version(&doc, 4);
         let loaded = read::read_from_bytes(&v4).expect("v4 として読めるはず");
         assert_same_drawing(&doc, &loaded);
     }
@@ -1555,13 +1559,55 @@ fn every_truncation_of_a_file_with_texts_is_an_error() {
     }
 }
 
-/// 現在レイヤは保存しない。レイヤ 0 が見えない図面を開いたら、描いた線が見えるレイヤを現在レイヤにする。
+// ---- 図面の設定（形式 v6） ---------------------------------------------------
+
+/// 現在レイヤは、保存したとおりに戻る。レイヤパネルで選べるので、非表示・ロック中でも変えない。
 #[test]
-fn the_current_layer_on_open_shows_what_is_drawn() {
+fn the_current_layer_survives_even_when_hidden_or_locked() {
+    let mut doc = Document::new();
+    let wall = add_layer(&mut doc, "壁", AciColor::RED);
+    add_layer(&mut doc, "家具", AciColor::RED);
+    doc.set_current_layer(wall).expect("切り替えられる");
+    assert_eq!(roundtrip(&doc).layers().current(), wall);
+
+    for (visible, locked) in [(false, false), (true, true)] {
+        let set = SetLayerProperties::new(wall);
+        let set = set.visible(visible).locked(locked);
+        doc.apply(Box::new(set)).expect("変えられる");
+        assert_eq!(
+            roundtrip(&doc).layers().current(),
+            wall,
+            "{visible} {locked}"
+        );
+    }
+}
+
+/// ID に空きがあっても（レイヤを消した後でも）、同じ名前のレイヤが現在レイヤになる。
+#[test]
+fn the_current_layer_is_found_after_layers_were_deleted() {
+    let mut doc = Document::new();
+    let gone = add_layer(&mut doc, "消す", AciColor::RED);
+    let wall = add_layer(&mut doc, "壁", AciColor::RED);
+    doc.set_current_layer(wall).expect("切り替えられる");
+    doc.apply(Box::new(DeleteLayer::new(gone))).expect("消せる");
+    let opened = roundtrip(&doc);
+    let current = opened.layers().get(opened.layers().current());
+    assert_eq!(current.expect("ある").name, "壁");
+}
+
+/// v5 までのファイルは現在レイヤを書いていない。レイヤ 0 が見えなければ、描いた線が見えるレイヤにする。
+#[test]
+fn files_without_a_current_layer_open_on_a_layer_that_shows_what_is_drawn() {
+    fn current(doc: &Document) -> LayerId {
+        let bytes = write_as_version(doc, 5);
+        let (opened, warnings) = read::read_with_warnings(&bytes).expect("前の版も開ける");
+        assert_eq!(warnings, [""; 0]);
+        opened.layers().current()
+    }
     let mut doc = Document::new();
     let hidden = add_layer(&mut doc, "隠す", AciColor::RED);
     let shown = add_layer(&mut doc, "見える", AciColor::RED);
-    let current = |doc: &Document| roundtrip(doc).layers().current();
+    doc.set_current_layer(hidden).expect("切り替えられる");
     assert_eq!(current(&doc), LayerId::ZERO);
 
     let hide = |id| SetLayerProperties::new(id).visible(false);
@@ -1572,4 +1618,23 @@ fn the_current_layer_on_open_shows_what_is_drawn() {
     let lock = SetLayerProperties::new(shown).locked(true);
     doc.apply(Box::new(lock)).expect("ロックできる");
     assert_eq!(current(&doc), LayerId::ZERO, "描けるレイヤが無い");
+}
+
+/// 現在レイヤの番号が範囲外なら、レイヤ 0 で開いて、そのことを知らせる。
+#[test]
+fn a_broken_current_layer_opens_on_layer_zero_with_a_warning() {
+    let mut doc = Document::new();
+    let wall = add_layer(&mut doc, "壁", AciColor::RED);
+    doc.set_current_layer(wall).expect("切り替えられる");
+    let mut bytes = write::write_to_bytes(&doc);
+    let at = bytes.len() - 4;
+    for broken in [2, u32::MAX] {
+        bytes[at..].copy_from_slice(&broken.to_le_bytes());
+        let (opened, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+        assert_eq!(opened.layers().current(), LayerId::ZERO);
+        assert!(
+            matches!(&warnings[..], [one] if one.contains("現在レイヤ")),
+            "{warnings:?}"
+        );
+    }
 }
