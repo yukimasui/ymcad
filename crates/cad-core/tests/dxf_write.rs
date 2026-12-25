@@ -367,11 +367,12 @@ fn placed_components_keep_their_shape() {
         values.extend(width.map(|w| ("幅", number(w))));
         values.extend(flip.then_some(("反転", Value::Bool(true))));
         values.extend(half.map(|h| ("半幅", number(h))));
-        // そのまま置いたものと、別のコンポーネントの中に置いたもの。
+        // そのまま置いたものと、別のコンポーネントの中に置いたもの。幅 77 は、中にしか無い。
         let direct = instance(door, at, &values);
         let name = format!("組{}", doc.definitions().len());
         let gap = vec![ParamDecl::number("間隔", 5.0)];
-        let pair = vec![direct.clone(), instance(door, turned, &[])];
+        let inner = instance(door, turned, &[("幅", number(77.0))]);
+        let pair = vec![direct.clone(), inner];
         let pair = define(&mut doc, &name, pair, gap, &[(0, Slot::InstanceX, "間隔")]);
         let entities = [
             direct,
@@ -382,8 +383,8 @@ fn placed_components_keep_their_shape() {
         doc.apply(Box::new(AddEntities::many("INSERT", entities.to_vec())))
             .unwrap();
     }
-    // 扉は、幅 3 通り × (そのまま・反転・反転と半幅) の 9 通り。組は 18 個が 2 通りずつ。
-    assert_eq!(block_names_after_round_trip(&doc).len(), 9 + 18 * 2);
+    // 扉は、幅 3 通り × (そのまま・反転・反転と半幅) と、幅 77。組は 18 個が 2 通りずつ。
+    assert_eq!(block_names_after_round_trip(&doc).len(), 3 * 3 + 1 + 18 * 2);
 }
 
 /// 既定値を後から変えた定義も、値を変えていない配置が画面と同じ形になる。
