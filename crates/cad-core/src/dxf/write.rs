@@ -10,6 +10,7 @@
 //! 可変桁数のフォーマットで「桁数が足りない場合がある」ことを心配する必要もない。
 
 mod blocks;
+mod linetypes;
 mod names;
 
 use std::borrow::Cow;
@@ -23,7 +24,7 @@ use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
 use crate::geom::Point2;
-use crate::layer::ColorSpec;
+use crate::layer::{ColorSpec, LineType};
 use blocks::Blocks;
 use names::Names;
 
@@ -98,20 +99,23 @@ fn write_entity_color(w: &mut Writer, color: ColorSpec) {
     }
 }
 
-/// `free_handle` は、これから先は使っていない番号。
-fn write_header(
-    w: &mut Writer,
-    doc: &Document,
+/// ヘッダに書くもののうち、要るときだけ書くもの。どれも `None` なら、ADR-0076 より前と同じヘッダになる。
+struct Header {
     code_page: Option<CodePage>,
+    /// 線種の刻みの倍率。
+    linetype_scale: Option<f64>,
+    /// これから先は使っていない番号。
     free_handle: Option<u64>,
-) {
+}
+
+fn write_header(w: &mut Writer, doc: &Document, header: &Header) {
     w.pair(0, "SECTION");
     w.pair(2, "HEADER");
 
     w.pair(9, "$ACADVER");
     w.pair(1, ACAD_VERSION);
 
-    if let Some(page) = code_page {
+    if let Some(page) = header.code_page {
         w.pair(9, "$DWGCODEPAGE");
         w.pair(3, page.name());
     }
@@ -138,9 +142,14 @@ fn write_header(
     w.pair_f64(20, max.y);
     w.pair_f64(30, 0.0);
 
+    if let Some(scale) = header.linetype_scale {
+        w.pair(9, "$LTSCALE");
+        w.pair_f64(40, scale);
+    }
+
     // 読む側が、番号の付いていない物（レイヤ・ポリラインの頂点）に番号を振るのに使う。
     // 無いと 1 から振って、図形の番号と重なるソフトがある（ezdxf）。
-    if let Some(handle) = free_handle {
+    if let Some(handle) = header.free_handle {
         w.pair(9, "$HANDSEED");
         w.pair(5, format_args!("{handle:X}"));
     }
@@ -148,9 +157,13 @@ fn write_header(
     w.pair(0, "ENDSEC");
 }
 
-fn write_layer_table(w: &mut Writer, doc: &Document, names: &Names) {
+fn write_tables(w: &mut Writer, doc: &Document, names: &Names, linetypes: &[LineType]) {
     w.pair(0, "SECTION");
     w.pair(2, "TABLES");
+
+    if !linetypes.is_empty() {
+        linetypes::write_table(w, linetypes);
+    }
 
     w.pair(0, "TABLE");
     w.pair(2, "LAYER");
@@ -399,20 +412,23 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     let block_handle = last.map_or(1, |index| index + 2);
     let contents = cx.blocks.iter().map(|block| block.entities.len());
     let free_handle = block_handle + contents.sum::<usize>() as u64;
-    // 名前が ASCII だけでコンポーネントも無い図面は、これまでとバイト単位で同じに書く（ADR-0076）。
-    let plain = cx.names.code_page.is_none() && doc.definitions().is_empty();
+    let linetypes = linetypes::to_define(doc);
+    let code_page = cx.names.code_page;
+    // 名前が ASCII だけで、線種は実線だけ、コンポーネントも無い図面は、これまでとバイト単位で同じに書く
+    // （ADR-0076）。
+    let plain = code_page.is_none() && linetypes.is_empty() && doc.definitions().is_empty();
+    let header = Header {
+        code_page,
+        linetype_scale: (!linetypes.is_empty()).then(|| linetypes::scale(doc)),
+        free_handle: (!plain).then_some(free_handle),
+    };
 
     let mut w = Writer::new();
-    if let Some(note) = cx.names.code_page.and_then(CodePage::note) {
+    if let Some(note) = code_page.and_then(CodePage::note) {
         w.pair(999, note);
     }
-    write_header(
-        &mut w,
-        doc,
-        cx.names.code_page,
-        (!plain).then_some(free_handle),
-    );
-    write_layer_table(&mut w, doc, &cx.names);
+    write_header(&mut w, doc, &header);
+    write_tables(&mut w, doc, &cx.names, &linetypes);
     // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
     // INSERT が参照するブロックが後ろにあると解決できない。
     write_blocks(&mut w, &cx, block_handle);
@@ -422,7 +438,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     WriteReport {
         text: w.finish(),
         warnings: losses(doc),
-        code_page: cx.names.code_page,
+        code_page,
     }
 }
 

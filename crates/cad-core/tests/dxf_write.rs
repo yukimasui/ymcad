@@ -15,6 +15,7 @@ use cad_core::dxf::{read, write};
 use cad_core::expr::{parse, ParamType};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
+use cad_core::layer::LineType;
 use cad_core::{
     AciColor, ColorSpec, DefinitionId, Document, Entity, EntityId, Geometry, Instance, LayerId,
     Placement,
@@ -170,6 +171,70 @@ fn handles_are_unique_in_the_file() {
     let ids = doc.entities().ids();
     let want: Vec<u64> = ids.map(|id| u64::from(id.index()) + 1).collect();
     assert_eq!(handles(&format!("0\n{entities}")), want);
+}
+
+// ---- 線種 --------------------------------------------------------------------
+
+/// レイヤの線種を変える。
+fn set_linetype(doc: &mut Document, layer: &str, linetype: LineType) {
+    let id = doc.layers().by_name(layer).unwrap();
+    let set = SetLayerProperties::new(id).linetype(linetype);
+    doc.apply(Box::new(set)).unwrap();
+}
+
+/// `LAYER` の表より前にある表の中身。グループコード 0 ごとに 1 行。
+fn tables_before_layers(text: &str) -> Vec<String> {
+    let pairs = pairs(text).into_iter();
+    let tables = pairs.skip_while(|pair| *pair != (2, "TABLES")).skip(1);
+    let mut lines: Vec<String> = Vec::new();
+    for (code, value) in tables.take_while(|pair| *pair != (2, "LAYER")) {
+        if code == 0 {
+            lines.push(value.to_owned());
+        } else {
+            *lines.last_mut().unwrap() += &format!(" {code}={value}");
+        }
+    }
+    lines
+}
+
+/// 使っている線種を、レイヤの表より前に定義する。刻みは AutoCAD のミリ用の標準と同じ。
+#[test]
+fn linetypes_in_use_are_defined_before_the_layers() {
+    let solid = "LTYPE 2=CONTINUOUS 70=0 3=Solid line 72=65 73=0 40=0.000000000000";
+    let dashed = "LTYPE 2=DASHED 70=0 3=Dashed __ __ __ __ __ __ 72=65 73=2 40=19.050000000000 \
+                  49=12.700000000000 49=-6.350000000000";
+    let center = "LTYPE 2=CENTER 70=0 3=Center ____ _ ____ _ ____ _ 72=65 73=4 40=50.800000000000 \
+                  49=31.750000000000 49=-6.350000000000 49=6.350000000000 49=-6.350000000000";
+    let hidden = "LTYPE 2=HIDDEN 70=0 3=Hidden _ _ _ _ _ _ _ _ _ 72=65 73=2 40=9.525000000000 \
+                  49=6.350000000000 49=-3.175000000000";
+
+    let mut doc = plain();
+    set_linetype(&mut doc, "Wall", LineType::Hidden);
+    let text = write::write_to_string(&doc).text;
+    assert_eq!(
+        tables_before_layers(&text),
+        ["TABLE 2=LTYPE 70=2", solid, hidden, "ENDTAB", "TABLE"]
+    );
+
+    set_linetype(&mut doc, "0", LineType::Dashed);
+    set_linetype(&mut doc, "grid line-1", LineType::Center);
+    let text = write::write_to_string(&doc).text;
+    assert_eq!(
+        tables_before_layers(&text),
+        [
+            "TABLE 2=LTYPE 70=4",
+            solid,
+            dashed,
+            center,
+            hidden,
+            "ENDTAB",
+            "TABLE"
+        ]
+    );
+    // 刻みの倍率。この図面の対角線は 28 ほど。
+    let scale = "\n9\n$LTSCALE\n40\n0.010000000000\n";
+    let (header, _) = text.split_once("\nENDSEC\n").unwrap();
+    assert!(header.contains(scale), "{header}");
 }
 
 // ---- 値を変えて置いたコンポーネント ----------------------------------------------

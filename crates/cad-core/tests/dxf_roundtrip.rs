@@ -489,21 +489,22 @@ fn layer_locked_flag_roundtrips() {
 #[test]
 fn layer_linetype_roundtrips() {
     let mut doc = Document::new();
-    doc.apply(Box::new(AddLayer::new("CENTERLINE", AciColor::WHITE)))
-        .unwrap();
-    let id = doc.layers().by_name("CENTERLINE").unwrap();
-    doc.apply(Box::new(
-        SetLayerProperties::new(id).linetype(LineType::Center),
-    ))
-    .unwrap();
+    for linetype in LineType::all() {
+        let name = format!("LAYER_{}", linetype.dxf_name());
+        doc.apply(Box::new(AddLayer::new(&name, AciColor::WHITE)))
+            .unwrap();
+        let id = doc.layers().by_name(&name).unwrap();
+        doc.apply(Box::new(SetLayerProperties::new(id).linetype(linetype)))
+            .unwrap();
+    }
 
     let text = write::write_to_string(&doc).text;
     let loaded = read::read_from_str(&text).unwrap().document;
-    let loaded_id = loaded.layers().by_name("CENTERLINE").unwrap();
-    assert_eq!(
-        loaded.layers().get(loaded_id).unwrap().linetype,
-        LineType::Center
-    );
+    for linetype in LineType::all() {
+        let name = format!("LAYER_{}", linetype.dxf_name());
+        let id = loaded.layers().by_name(&name).unwrap();
+        assert_eq!(loaded.layers().get(id).unwrap().linetype, linetype);
+    }
 }
 
 // ---- レイヤ名のサニタイズ -----------------------------------------------------
