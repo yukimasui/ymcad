@@ -256,11 +256,13 @@
 <tr><td class="num">124</td><td><span class="area">DXF の文字</span><br><span class="sub">#10</span></td><td>1 つの文字の中で大きさや色が途中で変わるときは、いちばん多く使われているものにそろえる。分数は <code>1/2</code> のように 1 行で</td><td>途中の書式も持てるようにする（文字の図形の作りが変わる）</td></tr>
 <tr><td class="num">125</td><td><span class="area">DXF の文字</span><br><span class="sub">#10</span></td><td>鏡像で裏返った文字も、読める向きで出す</td><td>裏返ったまま出す</td></tr>
 <tr><td class="num">126</td><td><span class="area">DXF を書く</span><br><span class="sub">#10</span></td><td>書き出す文字の書体は「ＭＳ ゴシック」と名乗る。相手の CAD では、その書体の字で出る</td><td>名乗らない（相手の既定の書体になる）</td></tr>
+<tr><td class="num">127</td><td><span class="area">上書きの前に聞く</span><br><span class="sub">#10</span></td><td>何行もある文字（MTEXT）の入った DXF に上書きするときも、先に聞く。書き出すと 1 行ずつに分かれるため。1 度上書きすれば、次は聞かない</td><td>聞かずに、保存した後で知らせる</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
 <div class="tablewrap"><table>
 <tr><th>Issue</th><th>種類</th><th>内容</th><th>必要なこと</th></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/151">#151</a></td><td><span class="pill idea">候補</span></td><td>文字・スナップ・OFFSET の追いかけ（<code>LINE</code> で描いた部屋を外へ OFFSET すると角が開く → 半径 0 の <code>FILLET</code> でつなぐ、小さい文字の速さ ほか）</td><td class="note">角をつなぐのは <a href="https://github.com/yukimasui/ymcad/issues/123">#123</a> と一緒に</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/149">#149</a></td><td><span class="pill idea">候補</span></td><td>DXF の曲線・寸法線と、部品を置く操作の追いかけ（打ってからクリックしたときの動きをそろえる、線の多い寸法にもつかむ四角を出す、長い知らせ ほか）</td><td class="note">レビューから。急がない</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/143">#143</a></td><td><span class="pill idea">候補</span></td><td>描く・選ぶときの引っかかり（2 回のクリックで囲む、角丸の辺を引くと形が崩れる、角丸の半径を後から変える、描きかけのポリラインも守る ほか）</td><td class="note">操作レビューから</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/148">#148</a></td><td><span class="pill idea">候補</span></td><td>DXF の「切り抜いて表示するブロック」（XCLIP）が、切り抜かずに全部出る</td><td class="note">集めた 872 本のうち 17 本。実際の図面 158 本には無い</td></tr>
