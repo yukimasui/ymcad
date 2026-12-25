@@ -1130,9 +1130,9 @@ fn parse_entity<'a>(
         _ => match shapes::parse(reader, record, &mut common) {
             Some(shape) => shape,
             None => {
-                // マルチ引き出し線は、文字だけのものもある。
+                // 文字だけのマルチ引き出し線・辺を全部隠した面・真上へ伸びる作図線は、壊れていない。
                 let kinds = match kind {
-                    "MULTILEADER" | "MLEADER" => &mut tally.unread,
+                    "MULTILEADER" | "MLEADER" | "3DFACE" | "XLINE" => &mut tally.unread,
                     _ => &mut tally.broken,
                 };
                 kinds.add(kind);

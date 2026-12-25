@@ -2,7 +2,7 @@
 
 use cad_core::dxf::read::{self, ReadReport};
 use cad_core::geom::tolerance::is_zero_len;
-use cad_core::geom::Point2;
+use cad_core::geom::{Point2, Vec2};
 use cad_core::{AciColor, ColorSpec, Entity, Geometry};
 
 /// グループコード 1 組。
@@ -538,4 +538,120 @@ fn the_lines_of_a_multileader_are_drawn() {
         assert!(report.document.entities().is_empty());
         assert_eq!(lost(&report), [("引き出し線", 1)]);
     }
+}
+
+/// 4 つの角。
+fn corners(kind: &str, all: &[(f64, f64)], extra: &str) -> String {
+    let all: String = (10..)
+        .zip(all)
+        .map(|(code, &(x, y))| at(code, x, y))
+        .collect();
+    g(0, kind) + &g(8, "0") + &all + extra
+}
+
+/// 図形を、点の並びと閉じているかで書く。
+fn outlines(report: &ReadReport) -> Vec<(Vec<(f64, f64)>, bool)> {
+    let one = |shape: &Geometry| match shape {
+        Geometry::Line(l) => (vec![(l.a.x, l.a.y), (l.b.x, l.b.y)], false),
+        Geometry::Polyline(q) => (q.points().map(|q| (q.x, q.y)).collect(), q.closed),
+        _ => panic!("線のはず: {shape:?}"),
+    };
+    shapes(report).iter().map(one).collect()
+}
+
+/// 塗りは、輪郭の閉じたポリライン。角は 1・2・4・3 の順につなぐ。
+#[test]
+fn filled_shapes_are_drawn_as_outlines() {
+    let [a, b, c, d] = [(0.0, 0.0), (4.0, 0.0), (0.0, 3.0), (4.0, 3.0)];
+    let back = g(210, 0) + &g(220, 0) + &g(230, -1);
+    let report = entities(
+        &(corners("SOLID", &[a, b, c, d], "")
+            + &corners("TRACE", &[a, b, c, c], "")
+            + &corners("SOLID", &[a, b, c], "")
+            + &corners("SOLID", &[a, b, c, c], &back)
+            + &corners("SOLID", &[a, b, a, b], "")),
+    );
+    let expected = [
+        (vec![a, b, d, c], true),
+        (vec![a, b, c], true),
+        (vec![a, b, c], true),
+        (vec![a, (-4.0, 0.0), c], true),
+        (vec![a, b], false),
+    ];
+    assert_eq!(outlines(&report), expected);
+    let expected = "塗りつぶし 5 件は、輪郭だけを表示しています";
+    assert_eq!(report.warnings, [expected]);
+    assert_eq!(lost(&report), [("塗りつぶし", 5)]);
+
+    // 点につぶれたもの・角の足りないもの・値の壊れたもの。
+    let report = entities(
+        &(corners("SOLID", &[a, a, a, a], "")
+            + &corners("SOLID", &[a, b], "")
+            + &corners("SOLID", &[a, (f64::NAN, 0.0), c], "")
+            + &corners("TRACE", &[a, (1e12, 0.0), c], "")),
+    );
+    assert_eq!(lost(&report), [("値の壊れた図形", 4)]);
+}
+
+/// 面は、上から見た辺。見えない辺は描かない。
+#[test]
+fn faces_are_drawn_as_their_visible_edges() {
+    let [a, b, c, d] = [(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)];
+    let face = |all: &[(f64, f64)], hidden: i32| corners("3DFACE", all, &g(70, hidden));
+    let report = entities(
+        &(face(&[a, b, c, d], 0)
+            + &face(&[a, b, c, c], 0)
+            // 横から見た面は、線になる。
+            + &face(&[a, b, b, a], 0)
+            // 2 つ目と 4 つ目の辺が見えない。
+            + &face(&[a, b, c, d], 0b1010)
+            + &face(&[a, b, c, d], 0b1111)),
+    );
+    let expected = [
+        (vec![a, b, c, d], true),
+        (vec![a, b, c], true),
+        (vec![a, b], false),
+        (vec![a, b], false),
+        (vec![c, d], false),
+    ];
+    assert_eq!(outlines(&report), expected);
+    let expected = [
+        "読み込めない種類の図形は飛ばしました: 立体や面 1 件",
+        "立体や面 4 件は、上から見た辺の線にしました",
+    ];
+    assert_eq!(report.warnings, expected);
+    assert_eq!(lost(&report), [("立体や面", 5)]);
+}
+
+/// 作図線は、作図線のまま読む。片側だけのもの（RAY）は、今ある図形で表せない。
+#[test]
+fn construction_lines_stay_construction_lines() {
+    let line = |kind: &str, dx: f64, dy: f64, dz: f64| {
+        g(0, kind) + &at(10, 5.0, 6.0) + &at(11, dx, dy) + &g(31, dz)
+    };
+    // 斜め上へ伸びるものは、向きの長さが 1 より短く見える。
+    let entities = entities(
+        &(line("XLINE", 0.0, 0.5, 0.8)
+            + &line("XLINE", 0.0, 0.0, 1.0)
+            + &line("XLINE", f64::NAN, 0.0, 0.0)
+            + &line("RAY", 1.0, 0.0, 0.0)),
+    );
+    let [Geometry::Xline(line)] = shapes(&entities)[..] else {
+        panic!("作図線 1 本のはず")
+    };
+    assert_eq!((line.origin, line.direction), (p(5.0, 6.0), Vec2::Y));
+    let expected = "読み込めない種類の図形は飛ばしました: 作図線 1 件、片側だけの作図線 1 件";
+    assert_eq!(entities.warnings[0], expected);
+    assert_eq!(lost(&entities)[2], ("値の壊れた図形", 1));
+}
+
+/// 塗りの矢印を持つ寸法は、寸法 1 件。塗りつぶしとしては数えない。
+#[test]
+fn arrows_inside_a_dimension_belong_to_it() {
+    let arrow = corners("SOLID", &[(0.0, 0.0), (3.0, 1.0), (3.0, -1.0)], "");
+    let blocks = block("*D1", &(line("0", 0, 1.0) + &arrow));
+    let report = drawing(&blocks, &picture("DIMENSION", "*D1", ""));
+    assert_eq!(report.document.entities().len(), 2);
+    assert_eq!(lost(&report), [("寸法", 1)]);
+    assert_eq!(report.warnings.len(), 1);
 }

@@ -1,13 +1,13 @@
 //! ymcad に同じ種類の無い図形を、今ある図形の線にする（ADR-0078）。
 
-use super::{curve, leader, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
+use super::{curve, leader, mesh, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
 use crate::dxf::encoding;
 use crate::entity::Geometry;
 use crate::geom::tolerance::CURVE_FIT_RATIO;
-use crate::geom::Point2;
+use crate::geom::{Line, Point2, Polyline, Vec2, Xline};
 
 /// ここで読む種類。
-pub(super) const KINDS: [&str; 10] = [
+pub(super) const KINDS: [&str; 14] = [
     "SPLINE",
     "ELLIPSE",
     "HELIX",
@@ -18,6 +18,10 @@ pub(super) const KINDS: [&str; 10] = [
     "LEADER",
     "MULTILEADER",
     "MLEADER",
+    "SOLID",
+    "TRACE",
+    "3DFACE",
+    "XLINE",
 ];
 
 /// 何本もの線になる図形を、まとめるグループの名前（後ろに番号を付ける）。1 本で済む種類は `None`。
@@ -40,7 +44,7 @@ pub(super) fn common_attrs<'p, 'a>(record: &'p Record<'a>) -> &'p [Pair<'a>] {
     }
 }
 
-/// `KINDS` の図形 1 つを読む。形が決まらないか、値が壊れていれば `None`。
+/// `KINDS` の図形 1 つを読む。形が決まらないか、出す線が 1 本も無ければ `None`。
 ///
 /// 大きすぎる値は、ほかの種類と同じく、読んだあとで [`super::range`] が見つける。
 pub(super) fn parse(
@@ -51,7 +55,12 @@ pub(super) fn parse(
     if matches!(group_name(record.kind), Some("寸法" | "表")) {
         return Some(RawShape::Picture(picture(reader, record)));
     }
-    // どれも、座標はワールド座標。
+    if matches!(record.kind, "SOLID" | "TRACE") {
+        // 頂点は、折れ線の順ではなく、向かい合う辺を同じ向きに書く。
+        let [a, b, c, d] = corners(record)?;
+        return outline(&[a, b, d, c]).map(RawShape::Geom);
+    }
+    // ほかはどれも、座標はワールド座標。
     common.ocs = Ocs::Identity;
     let attrs = &record.attrs[..];
     let ratio = curve_ratio(reader);
@@ -59,6 +68,8 @@ pub(super) fn parse(
         "ELLIPSE" => RawShape::Geom(curve::ellipse(attrs, ratio)?),
         "HELIX" => RawShape::Geom(curve::spline(part(attrs, "AcDbSpline"), ratio)?),
         "SPLINE" => RawShape::Geom(curve::spline(attrs, ratio)?),
+        "3DFACE" => face(record)?,
+        "XLINE" => RawShape::Geom(Geometry::Xline(xline(record)?)),
         "LEADER" => RawShape::Lines(leader::leader(&reader.dim_styles, record, common, ratio)?),
         _ => RawShape::Lines(leader::multileader(record, ratio)?),
     };
@@ -73,6 +84,63 @@ pub(super) fn parse(
         }
     }
     Some(shape)
+}
+
+/// 塗りや面の、4 つの角。4 つ目が無ければ（三角形）、3 つ目と同じ点。3 つ目まで無ければ `None`。
+fn corners(record: &Record<'_>) -> Option<[Point2; 4]> {
+    let corner = |code: i32| {
+        let [x, y] = [code, code + 10].map(|code| record.find(code).map(curve::number));
+        Some(Point2::new(x?, y?))
+    };
+    let third = corner(12)?;
+    let fourth = corner(13).unwrap_or(third);
+    Some([corner(10)?, corner(11)?, third, fourth])
+}
+
+/// 角を順につないだ輪郭。重なる角は 1 つにする。つぶれて線になっていれば線分、点なら `None`。
+fn outline(corners: &[Point2]) -> Option<Geometry> {
+    let mut points = corners.to_vec();
+    points.dedup();
+    while points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    match points[..] {
+        [] | [_] => None,
+        [a, b] => Some(Geometry::Line(Line::new(a, b))),
+        _ => Some(Geometry::Polyline(Polyline::new(points, true))),
+    }
+}
+
+/// `3DFACE` の、上から見た辺。どの辺も見えなければ `None`。
+fn face(record: &Record<'_>) -> Option<RawShape> {
+    let corners = corners(record)?;
+    // 70 の旗は、どの角から次の角への辺が見えないか。
+    let hidden = record.number(70);
+    if hidden & 0b1111 == 0 {
+        return outline(&corners).map(RawShape::Geom);
+    }
+    let numbers = [1, 2, 3, 4].map(|n| {
+        let is_hidden = hidden & (1 << (n - 1)) != 0;
+        if is_hidden {
+            -n
+        } else {
+            n
+        }
+    });
+    let edges = mesh::faces(&corners, &[numbers]);
+    (!edges.is_empty()).then_some(RawShape::Lines(edges))
+}
+
+/// `XLINE`。真上へ伸びるものは、上から見ると向きが無いので `None`。
+fn xline(record: &Record<'_>) -> Option<Xline> {
+    let value = |code| record.find(code).map_or(0.0, curve::number);
+    let direction = Vec2::new(value(11), value(21));
+    let origin = Point2::new(value(10), value(20));
+    if direction.len().is_finite() {
+        return Xline::new(origin, direction);
+    }
+    // 向きの値が壊れている。通る点も壊れた値にして、ほかの壊れた図形と同じに数えさせる。
+    Some(Xline::horizontal(Point2::new(f64::NAN, f64::NAN)))
 }
 
 /// 絵のブロック（2）を、どこに、どの向きで置くか。
@@ -102,7 +170,8 @@ fn picture(reader: &mut Reader<'_>, record: &Record<'_>) -> InsertRecord {
 pub(super) fn is_simplified(kind: &str, shape: &RawShape) -> bool {
     let is_exact = matches!(
         shape,
-        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_)) | RawShape::Picture(_)
+        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Xline(_))
+            | RawShape::Picture(_)
     );
     KINDS.contains(&kind) && !is_exact
 }
