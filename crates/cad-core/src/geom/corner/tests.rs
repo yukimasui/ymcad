@@ -782,6 +782,27 @@ fn refusals_say_what_to_do_next() {
     assert_eq!(why(made), shape::ALREADY_SMOOTH);
 }
 
+/// ふくらみが 6 桁に丸められた角丸（DXF から読んだもの）も、丸い角とみなして新しい半径にする。
+#[test]
+fn a_rounding_with_six_digits_is_still_a_rounding() {
+    let bulge = 0.414_214;
+    let corner = |ax, ay, bx, by| [PolyVertex::new(p(ax, ay), bulge), p(bx, by).into()];
+    let vertices = [
+        corner(35.0, 0.0, 40.0, 5.0),
+        corner(40.0, 15.0, 35.0, 20.0),
+        corner(5.0, 20.0, 0.0, 15.0),
+        corner(0.0, 5.0, 5.0, 0.0),
+    ];
+    let round = Polyline::with_bulges(vertices.concat(), true);
+    let made = all_corners(&round, fillet(3.0)).unwrap();
+    assert_eq!((made.changed, made.skipped), (4, 0));
+    let rect = Polyline::rectangle(p(0.0, 0.0), p(40.0, 20.0));
+    let direct = as_polyline(&all_corners(&rect, fillet(3.0)).unwrap().first);
+    let made = as_polyline(&made.first);
+    assert_eq!(made.vertex_count(), 8);
+    assert!(eq_len(made.area(), direct.area()) && eq_len(made.length(), direct.length()));
+}
+
 /// 印を付ける部分は、ポリラインなら指した辺だけ。
 #[test]
 fn only_the_picked_side_is_marked() {
