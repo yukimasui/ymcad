@@ -269,6 +269,8 @@ pub struct CadApp {
     popup_was_open: bool,
     /// いま押しているボタンは、離すまで作図領域の操作に使わない（[`CadApp::press_is_spent`]）。
     press_spent: bool,
+    /// いまの中ドラッグを、離すまでパンに使わない（同じ所で決める）。
+    pan_spent: bool,
     /// いまの主ボタンのドラッグは、離しても何もしない。
     ///
     /// - グリップの上で押した … ドラッグを始めた時点で掴んでいる。確定は次のクリック
@@ -323,6 +325,7 @@ impl CadApp {
             ignore_release: false,
             popup_was_open: false,
             press_spent: false,
+            pan_spent: false,
             context_menu: ContextMenu::default(),
             cursor_model: None,
             font_status,
@@ -827,7 +830,7 @@ impl CadApp {
         self.fit_opened_drawing(ui, response.rect);
 
         let spent = self.press_is_spent(&response, ui);
-        for action in input::collect_view_actions(&response, ui, &self.viewport, spent) {
+        for action in input::collect_view_actions(&response, ui, &self.viewport, self.pan_spent) {
             self.apply_view_action(action);
         }
 
@@ -1004,7 +1007,7 @@ impl CadApp {
 
         self.draw_timer.push(started.elapsed());
 
-        if response.dragged_by(egui::PointerButton::Middle) && !spent {
+        if response.dragged_by(egui::PointerButton::Middle) && !self.pan_spent {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.contains_pointer() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -1085,8 +1088,12 @@ impl CadApp {
         if primary || ((secondary || middle) && !primary_down) {
             self.press_spent = false;
         }
+        if middle || !any_down {
+            self.pan_spent = false;
+        }
         if modal {
             self.press_spent = true;
+            self.pan_spent = true;
         }
         if (primary || secondary) && self.popup_was_open && response.contains_pointer() {
             self.press_spent = true;
@@ -1704,6 +1711,7 @@ impl CadApp {
             // ポインタの操作の状態で、図面の ID を持たない。
             popup_was_open: _,
             press_spent: _,
+            pan_spent: _,
             context_menu,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,

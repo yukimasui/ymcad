@@ -147,6 +147,24 @@ fn panning_stops_at_the_question() {
     assert_ne!(shown(&h), stopped, "押し直せば動く");
 }
 
+/// 左を離した知らせが届かないまま OS のダイアログが閉じても、中ドラッグのパンはすぐ効く。左は、
+/// 押し直すまで使わない。
+#[test]
+fn panning_works_after_a_lost_release() {
+    let (mut h, dialogs) = app_with_fake_dialogs();
+    hover(&mut h, P1);
+    run(&mut h, "L");
+    click(&mut h, P1);
+    hold_and_open(&mut h, Primary, P2);
+    dialogs.reply(DialogReply::Cancelled);
+    settle(&mut h);
+    let shown = |h: &Harness<'_, CadApp>| h.state().viewport.model_to_screen(Point2::ORIGIN);
+    let before = shown(&h);
+    super::context_menu::drag(&mut h, Middle, P1, P1 + egui::vec2(60.0, 30.0));
+    assert_ne!(shown(&h), before, "動く");
+    assert!(lines(&h).is_empty(), "線は増えない");
+}
+
 /// グリップを掴んだまま窓が出ても、離した所へは動かさない。
 #[test]
 fn a_held_grip_does_not_move_the_line() {
