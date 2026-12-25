@@ -43,6 +43,14 @@ fn as_polyline(g: &Geometry) -> Polyline {
     }
 }
 
+/// 断った理由。
+fn why(made: crate::error::Result<CornerChange>) -> &'static str {
+    match made {
+        Err(crate::error::CadError::NotEditable(why)) => why,
+        other => panic!("断るはず: {other:?}"),
+    }
+}
+
 fn near(a: Point2, b: Point2) -> bool {
     a.dist(b) < LOOSE
 }
@@ -451,8 +459,31 @@ fn all_corners_of_a_rectangle_at_once() {
     assert_eq!(round.vertex_count(), drawn.vertex_count());
     assert!(eq_len(round.area(), drawn.area()) && eq_len(round.length(), drawn.length()));
 
-    // もう丸い角は、角とみなさない。
-    assert!(all_corners(&round, fillet(1.0)).is_err());
+    // もう丸い角は、新しい半径にする。大きくも小さくもでき、はじめからその半径にした形と同じになる。
+    for radius in [1.0, 9.0] {
+        let again = all_corners(&round, fillet(radius)).unwrap();
+        let direct = as_polyline(&all_corners(&rect, fillet(radius)).unwrap().first);
+        let again = (as_polyline(&again.first), again.changed, again.skipped);
+        assert_eq!((again.0.vertex_count(), again.1, again.2), (8, 4, 0));
+        assert!(eq_len(again.0.area(), direct.area()) && eq_len(again.0.length(), direct.length()));
+    }
+    assert_eq!(why(all_corners(&round, fillet(5.0))), shape::SAME_RADIUS);
+    // 収まらない所は、前の丸みのまま残す。
+    let partly = all_corners(&round, fillet(12.0)).unwrap();
+    assert_eq!((partly.changed, partly.skipped), (2, 2));
+    partly.first.validate().unwrap();
+    // 面取りと、平行な辺の間の半円では、丸い所をそのまま残す。
+    assert!(all_corners(&round, chamfer(1.0, 1.0)).is_err());
+    let track = Polyline::with_bulges(
+        vec![
+            p(0.0, 0.0).into(),
+            PolyVertex::new(p(40.0, 0.0), 1.0),
+            p(40.0, 20.0).into(),
+            PolyVertex::new(p(0.0, 20.0), 1.0),
+        ],
+        true,
+    );
+    assert!(all_corners(&track, fillet(3.0)).is_err());
     // ちょうど使い切る辺は残さない。
     let full = all_corners(&rect, fillet(10.0)).unwrap();
     assert_eq!(as_polyline(&full.first).segment_count(), 6);
@@ -688,4 +719,75 @@ fn three_open_sides_close_when_the_middle_cannot_be_dropped() {
     );
     let gate = poly(&[(0.0, 20.0), (0.0, 0.0), (40.0, 0.0), (40.0, 20.0)], false);
     assert!(within(&gate, p(0.0, 10.0), p(40.0, 10.0), fillet(2.0)).is_err());
+}
+
+/// できない理由は、場合ごとに次にすることを言う。
+#[test]
+fn refusals_say_what_to_do_next() {
+    let rect = Polyline::rectangle(p(0.0, 0.0), p(40.0, 20.0));
+    let (bottom, right) = (p(20.0, 0.0), p(40.0, 10.0));
+    let sides = |kind| why(within(&rect, bottom, right, kind));
+    assert_eq!(sides(fillet(30.0)), shape::TOO_LARGE);
+    assert_eq!(sides(chamfer(30.0, 30.0)), shape::TOO_FAR);
+    assert_eq!(sides(fillet(0.0)), shape::ALREADY_SHARP);
+
+    let (a, b) = (line(0.0, 0.0, 10.0, 0.0), line(0.0, 5.0, 10.0, 5.0));
+    let lines = |kind| why(between(&a, &b, p(5.0, 0.0), p(5.0, 5.0), kind));
+    assert_eq!(lines(fillet(2.0)), shape::PARALLEL_ROUND);
+    assert_eq!(lines(chamfer(2.0, 2.0)), shape::PARALLEL_CHAMFER);
+    assert_eq!(lines(fillet(0.0)), shape::NO_CROSSING);
+
+    // 離れた円には、小さすぎる弧は届かない。
+    let ring = |x: f64| Geometry::Circle(Circle::new(p(x, 0.0), 5.0));
+    let far = between(
+        &ring(0.0),
+        &ring(100.0),
+        p(0.0, 5.0),
+        p(100.0, 5.0),
+        fillet(2.0),
+    );
+    assert_eq!(why(far), shape::TOO_SMALL);
+
+    let round = as_polyline(&within(&rect, bottom, right, fillet(5.0)).unwrap().first);
+    let arc = round.segments().find_map(|s| match s {
+        Segment::Arc(a) => Some(a.midpoint()),
+        Segment::Line(_) => None,
+    });
+    let arc = arc.expect("丸い所");
+    assert_eq!(
+        why(within(&round, bottom, arc, fillet(3.0))),
+        shape::ALREADY_SMOOTH
+    );
+    assert_eq!(
+        why(within(&round, bottom, arc, chamfer(1.0, 1.0))),
+        shape::ROUND_PART
+    );
+    // ばらした後の線と円弧も、もう滑らかと言う。
+    let parts: Vec<Geometry> = round
+        .segments()
+        .map(|s| match s {
+            Segment::Line(l) => Geometry::Line(l),
+            Segment::Arc(a) => Geometry::Arc(a.to_arc().expect("円弧")),
+        })
+        .collect();
+    let at = parts
+        .iter()
+        .position(|g| matches!(g, Geometry::Arc(_)))
+        .expect("円弧");
+    let near_side = as_line(&parts[at - 1]).midpoint();
+    let made = between(&parts[at - 1], &parts[at], near_side, arc, fillet(3.0));
+    assert_eq!(why(made), shape::ALREADY_SMOOTH);
+}
+
+/// 印を付ける部分は、ポリラインなら指した辺だけ。
+#[test]
+fn only_the_picked_side_is_marked() {
+    let rect = Geometry::Polyline(Polyline::rectangle(p(0.0, 0.0), p(40.0, 20.0)));
+    let side = as_polyline(&picked_part(&rect, p(20.0, 1.0)).unwrap());
+    assert_eq!(
+        side.vertices,
+        poly(&[(0.0, 0.0), (40.0, 0.0)], false).vertices
+    );
+    let whole = line(0.0, 0.0, 10.0, 0.0);
+    assert_eq!(picked_part(&whole, p(5.0, 0.0)), Some(whole));
 }

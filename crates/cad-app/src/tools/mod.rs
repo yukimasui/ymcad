@@ -402,6 +402,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 図形を指す段階で、`id` の `at` をクリックする前に知らせること。できるが、思ったとおりとは限らないとき
+    /// （収まらない角がある FILLET の `P`）。カーソルのそばに出す。
+    fn entity_note(&self, _id: EntityId, _at: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
+    /// 次の手のために覚えている図形の、指した部分（FILLET の 1 本目の辺）。画面で印を付けておく。
+    ///
+    /// 断られても 1 本目を覚えたままなので、印が無いと、次の組を始めたつもりのクリックが 2 本目になる。
+    fn held_part(&self, _ctx: &ToolCtx<'_>) -> Option<Geometry> {
+        None
+    }
+
     /// 途中でやめる（`Esc`）ときに図面へ残す分と、残したことの案内。既定は `None`（残すものが無い）。
     ///
     /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。

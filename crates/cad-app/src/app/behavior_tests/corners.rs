@@ -98,6 +98,24 @@ fn holding_shift_over_the_second_line_shows_and_makes_a_sharp_corner() {
     assert!(doc.entities().iter().all(|(_, e)| meets(e)));
 }
 
+/// `P` で収まらない角があるときは、クリックする前に、いくつ変わるかを言う。
+#[test]
+fn the_number_of_corners_that_fit_is_shown_before_the_click() {
+    let mut h = app();
+    hover(&mut h, P1);
+    for text in ["REC", "0,150", "100,170", "F", "R", "12", "P"] {
+        run(&mut h, text);
+    }
+    hover_model(&mut h, p(50.0, 150.0));
+    let note = "2 か所だけ丸めます（2 か所は半径が大きすぎます）";
+    assert_eq!(h.state().hover.note(), Some(note));
+    assert!(shown(&h).is_some());
+    run(&mut h, "R");
+    run(&mut h, "5");
+    hover_model(&mut h, p(51.0, 150.0));
+    assert_eq!(h.state().hover.note(), None);
+}
+
 /// 使えない図形と、収まらない角では、クリックする前に理由が出る。クリックすると同じ理由で断る。
 #[test]
 fn the_reason_is_shown_before_the_click() {

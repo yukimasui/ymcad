@@ -190,7 +190,7 @@ fn corners_that_do_not_fit_are_skipped_and_counted() {
     feed(&mut s, &mut doc, &["U", "R", "50"]);
     let before = shapes(&doc);
     click(&mut s, &mut doc, 20.0, 0.0);
-    assert_eq!(errors(&s), ["半径が大きすぎて、どの角も丸められません"]);
+    assert_eq!(errors(&s), ["半径が大きすぎます。R で小さくしてください"]);
     assert_eq!(shapes(&doc), before);
 }
 
@@ -208,12 +208,17 @@ fn a_refusal_keeps_the_first_pick() {
         errors(&s)[1..],
         [
             "隣り合う 2 辺を指してください",
-            "この角は指定した半径で丸められません"
+            "半径が大きすぎます。R で小さくしてください"
         ]
     );
+    // 覚えているあいだは、指した辺だけに印が付く。終われば消える。
+    let held = s.held_part(&doc).expect("1 本目の印");
+    assert!(eq_len(length(&held), 40.0), "{held:?}");
     feed(&mut s, &mut doc, &["R", "3"]);
+    assert!(s.held_part(&doc).is_some());
     click(&mut s, &mut doc, 40.0, 10.0);
     assert_eq!(polylines(&doc)[0].vertex_count(), 5);
+    assert_eq!(s.held_part(&doc), None);
 }
 
 /// 面取りの片方だけを 0 にはできない。1 本目を 0 にすれば、2 本目は聞かない。

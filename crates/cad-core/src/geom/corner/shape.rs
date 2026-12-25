@@ -1,23 +1,35 @@
 //! 角の処理を、図形に当てはめる。
 
+use std::f64::consts::PI;
+
 use super::{solve, Choice, Corner, CornerKind, Cut, Edge, Join, Keep};
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
-use crate::geom::tolerance::{gt_len, is_zero_len};
+use crate::geom::tolerance::{eq_len, gt_len, is_zero_len};
 use crate::geom::{Arc, Line, Point2, PolyVertex, Polyline, Segment};
 
-const NO_ROUND: &str = "この角は指定した半径で丸められません";
-const NO_CHAMFER: &str = "この角は指定した距離で面取りできません";
-const NO_CROSSING: &str = "平行か離れているので、角でつなげません";
-const ALREADY_SHARP: &str = "この角は、もうつながっています";
-const ALREADY_SMOOTH: &str =
-    "もう滑らかにつながっています。丸め直すなら、丸い所の両どなりの辺を指してください";
-const STRAIGHT_ONLY: &str = "面取りは、まっすぐな線どうしにだけ使えます";
-const CLOSED: &str = "閉じたポリラインの角は、同じポリラインの隣り合う 2 辺を指してください";
-const MIDDLE: &str = "ポリラインの途中の辺は、ほかの図形とはつなげません（端の辺なら使えます）";
-const SAME_SIDE: &str = "別の辺をクリックしてください";
-const NOT_NEIGHBORS: &str = "隣り合う 2 辺を指してください";
-const NOT_FOR_THIS: &str = "線分・円弧・円・ポリラインにだけ使えます";
+pub(super) const NO_ROUND: &str = "この角は丸められません";
+pub(super) const NO_CHAMFER: &str = "この角は面取りできません";
+pub(super) const PARALLEL_ROUND: &str = "平行な線は丸められません";
+pub(super) const PARALLEL_CHAMFER: &str = "平行な線は面取りできません";
+pub(super) const TOO_LARGE: &str = "半径が大きすぎます。R で小さくしてください";
+pub(super) const TOO_SMALL: &str = "半径が小さすぎます。R で大きくしてください";
+pub(super) const TOO_FAR: &str = "距離が大きすぎます。D で小さくしてください";
+pub(super) const NO_CROSSING: &str = "平行か、延ばしても交わらないので、角でつなげません";
+pub(super) const ALREADY_SHARP: &str = "この角は、もうつながっています";
+pub(super) const ALREADY_SMOOTH: &str =
+    "もう滑らかです。丸め直すなら、丸い所の両どなりの辺を指してください";
+pub(super) const SAME_RADIUS: &str =
+    "角は、もうこの半径で丸まっています。変えるなら R で半径を指定してください";
+pub(super) const STRAIGHT_ONLY: &str = "面取りは、まっすぐな線どうしにだけ使えます";
+pub(super) const ROUND_PART: &str = "丸い所は面取りできません。両どなりの辺を指してください";
+pub(super) const CLOSED: &str =
+    "閉じた形では、隣り合う 2 辺を指してください（線とつなぐなら X で分解）";
+pub(super) const MIDDLE: &str =
+    "ポリラインの途中の辺は、ほかの図形とはつなげません（端の辺なら使えます）";
+pub(super) const SAME_SIDE: &str = "別の辺をクリックしてください";
+pub(super) const NOT_NEIGHBORS: &str = "隣り合う 2 辺を指してください";
+pub(super) const NOT_FOR_THIS: &str = "線分・円弧・円・ポリラインにだけ使えます";
 
 /// 角の処理でどう変わるか。図面は変えない。
 ///
@@ -34,8 +46,23 @@ pub struct CornerChange {
     pub removed: Vec<Geometry>,
     /// 増える部分（挟むものと、延ばした部分）。
     pub added: Vec<Geometry>,
+    /// 変わる角の数。
+    pub changed: usize,
     /// 収まらずに飛ばした角の数（[`all_corners`]）。
     pub skipped: usize,
+}
+
+/// 角の相手として指した部分。ポリラインなら、`at` にいちばん近い辺だけ。
+///
+/// 1 本目に指した所を、2 本目を指すまで見せておくのに使う。
+#[must_use]
+pub fn picked_part(geom: &Geometry, at: Point2) -> Option<Geometry> {
+    let Geometry::Polyline(p) = geom else {
+        return Some(geom.clone());
+    };
+    let pieces = Pieces::of(p);
+    let at = pieces.nearest(at).ok()?;
+    Some(piece(&pieces.edges[at], None))
 }
 
 /// `at` で指した図形を、角の処理の相手にできるか。できなければ理由。
@@ -44,17 +71,17 @@ pub struct CornerChange {
 ///
 /// 種類が合わないときと、`kind` が面取りで、指した辺が円弧のとき。
 pub fn can_corner(geom: &Geometry, at: Point2, kind: CornerKind) -> Result<()> {
-    let straight = match geom {
-        Geometry::Line(_) => true,
-        Geometry::Arc(_) | Geometry::Circle(_) => false,
+    let (straight, why) = match geom {
+        Geometry::Line(_) => (true, STRAIGHT_ONLY),
+        Geometry::Arc(_) | Geometry::Circle(_) => (false, STRAIGHT_ONLY),
         Geometry::Polyline(p) => {
             let pieces = Pieces::of(p);
-            pieces.edges[pieces.nearest(at)?].is_straight()
+            (pieces.edges[pieces.nearest(at)?].is_straight(), ROUND_PART)
         }
         _ => return Err(CadError::NotEditable(NOT_FOR_THIS)),
     };
     if !straight && matches!(kind, CornerKind::Chamfer { .. }) {
-        return Err(CadError::NotEditable(STRAIGHT_ONLY));
+        return Err(CadError::NotEditable(why));
     }
     Ok(())
 }
@@ -77,14 +104,17 @@ pub fn between(
     can_corner(second, pick2, kind)?;
     let (a, b) = (Side::of(first, pick1)?, Side::of(second, pick2)?);
     let allowed = |c: &Corner| a.allows(c.first) && b.allows(c.second);
-    let corner = solve(
-        &a.edge,
-        &b.edge,
-        kind,
-        Choice::Picks(pick1, pick2),
-        &allowed,
-    )
-    .ok_or(CadError::NotEditable(refusal(kind)))?;
+    let try_kind = |kind| {
+        solve(
+            &a.edge,
+            &b.edge,
+            kind,
+            Choice::Picks(pick1, pick2),
+            &allowed,
+        )
+    };
+    let corner = try_kind(kind)
+        .ok_or_else(|| refusal(&a.edge, &b.edge, kind, &|k| try_kind(k).is_some()))?;
     if matches!(corner.join, Join::Sharp)
         && is_end(&a.edge, corner.first)
         && is_end(&b.edge, corner.second)
@@ -113,6 +143,7 @@ pub fn between(
         added: bridge.iter().cloned().collect(),
         bridge,
         removed: Vec::new(),
+        changed: 1,
         skipped: 0,
     };
     change.show_cut(&a.edge, corner.first);
@@ -143,7 +174,7 @@ pub fn within(
     if matches!(kind, CornerKind::Chamfer { .. })
         && !(pieces.edges[i].is_straight() && pieces.edges[j].is_straight())
     {
-        return Err(CadError::NotEditable(STRAIGHT_ONLY));
+        return Err(CadError::NotEditable(ROUND_PART));
     }
     // たどる順に並べた 2 辺。1 本目が後ろの辺なら、2 つの距離も入れ替える。
     let orders = [(i, j, kind), (j, i, kind.swapped())];
@@ -167,10 +198,12 @@ pub fn within(
 
     let next = |a: usize, b: usize| step(a, 1) == Some(b);
     let corner = nearest(&|a, b| next(a, b) && !pieces.is_smooth(a, b));
+    let mut tried = None;
     let made = if let Some((a, b, kind)) = corner {
         if kind.is_sharp() {
             return Err(CadError::NotEditable(ALREADY_SHARP));
         }
+        tried = Some((a, b, kind, Choice::Joint));
         pieces.join(a, b, kind, Choice::Joint)
     } else if next(i, j) || next(j, i) {
         return Err(CadError::NotEditable(ALREADY_SMOOTH));
@@ -183,6 +216,7 @@ pub fn within(
         let mut made = None;
         if let Some((a, b, kind)) = across.filter(|_| meets) {
             let between = (a + 1) % count;
+            tried = Some((a, b, kind, Choice::Across));
             made = pieces.join(a, b, kind, Choice::Across);
             if let Some(change) = &mut made {
                 change.removed.push(piece(&pieces.edges[between], None));
@@ -191,6 +225,12 @@ pub fn within(
         }
         // 3 辺の開いた形では、間の辺を外すのと、両端をつなぐのの、成り立つほう。
         if let (None, Some((a, b, kind))) = (&made, closing) {
+            // 間の辺を外す形が、値を変えればできるなら、そちらの理由を言う。
+            let blocked = |&(a, b, kind, choice): &(usize, usize, CornerKind, Choice)| {
+                let fits = |k| pieces.fits(a, b, k, choice);
+                scaled(kind, 0.25).any(&fits) || scaled(kind, 4.0).any(&fits)
+            };
+            tried = tried.filter(blocked).or(Some((a, b, kind, Choice::Across)));
             made = pieces.join(a, b, kind, Choice::Across);
             pieces.closed = made.is_some();
         }
@@ -199,13 +239,20 @@ pub fn within(
         }
         made
     };
-    let mut change = made.ok_or(CadError::NotEditable(refusal(kind)))?;
+    let Some(mut change) = made else {
+        let (a, b, kind, choice) = tried.unwrap_or((i, j, kind, Choice::Across));
+        let fits = |k| pieces.fits(a, b, k, choice);
+        return Err(refusal(&pieces.edges[a], &pieces.edges[b], kind, &fits));
+    };
     change.first = Geometry::Polyline(pieces.polyline());
     change.first.validate()?;
     Ok(change)
 }
 
-/// ポリラインの角ぜんぶ。収まらない角は飛ばして数える。滑らかにつながっている所は、角とみなさない。
+/// ポリラインの角ぜんぶ。収まらない角は飛ばして数える。
+///
+/// 2 本の線の間の丸い所も角とみなし、`kind` が角丸めなら半径を変える（面取りでは、そのまま残す）。
+/// ほかの、滑らかにつながっている所は、角とみなさない。
 ///
 /// たどる順に 1 つずつ決めるので、1 辺に 2 つの角が収まらないときは、先の角だけが変わる。
 ///
@@ -226,33 +273,53 @@ pub fn all_corners(p: &Polyline, kind: CornerKind) -> Result<CornerChange> {
         bridge: None,
         removed: Vec::new(),
         added: Vec::new(),
+        changed: 0,
         skipped: 0,
     };
-    let mut corners = 0;
+    let mut same = false;
     for a in 0..count {
         let b = (a + 1) % count;
-        if (b == 0 && !p.closed) || a == b || pieces.is_smooth(a, b) {
+        if (b == 0 && !p.closed) || a == b || !pieces.kept[a] {
             continue;
         }
-        let straight = pieces.edges[a].is_straight() && pieces.edges[b].is_straight();
-        if !straight && matches!(kind, CornerKind::Chamfer { .. }) {
+        // 間の丸い所を取りはずして、その先の辺と作り直す。
+        let round = pieces
+            .rounding(a)
+            .filter(|_| matches!(kind, CornerKind::Fillet { .. }));
+        let made = if let Some((next, own)) = round {
+            if matches!(kind, CornerKind::Fillet { radius } if eq_len(radius, own)) {
+                same = true;
+                continue;
+            }
+            let made = pieces.join(a, next, kind, Choice::Across);
+            made.map(|mut change| {
+                change.removed.push(piece(&pieces.edges[b], None));
+                pieces.kept[b] = false;
+                change
+            })
+        } else if pieces.is_smooth(a, b) {
             continue;
-        }
-        corners += 1;
-        if let Some(change) = pieces.join(a, b, kind, Choice::Joint) {
+        } else {
+            let straight = pieces.edges[a].is_straight() && pieces.edges[b].is_straight();
+            if !straight && matches!(kind, CornerKind::Chamfer { .. }) {
+                continue;
+            }
+            pieces.join(a, b, kind, Choice::Joint)
+        };
+        if let Some(change) = made {
+            total.changed += 1;
             total.removed.extend(change.removed);
             total.added.extend(change.added);
         } else {
             total.skipped += 1;
         }
     }
-    if corners == 0 {
-        return Err(CadError::NotEditable("処理する角がありません"));
-    }
-    if corners == total.skipped {
-        return Err(CadError::NotEditable(match kind {
-            CornerKind::Fillet { .. } => "半径が大きすぎて、どの角も丸められません",
-            CornerKind::Chamfer { .. } => "距離が大きすぎて、どの角も面取りできません",
+    if total.changed == 0 {
+        return Err(CadError::NotEditable(match (total.skipped, kind) {
+            (0, _) if same => SAME_RADIUS,
+            (0, _) => "処理する角がありません",
+            (_, CornerKind::Fillet { .. }) => TOO_LARGE,
+            (_, CornerKind::Chamfer { .. }) => TOO_FAR,
         }));
     }
     total.first = Geometry::Polyline(pieces.polyline());
@@ -260,12 +327,41 @@ pub fn all_corners(p: &Polyline, kind: CornerKind) -> Result<CornerChange> {
     Ok(total)
 }
 
-fn refusal(kind: CornerKind) -> &'static str {
-    match kind {
-        _ if kind.is_sharp() => NO_CROSSING,
-        CornerKind::Fillet { .. } => NO_ROUND,
-        CornerKind::Chamfer { .. } => NO_CHAMFER,
-    }
+/// 値を `by` 倍ずつ、だんだん変えたもの。どの向きに変えればできるかを探すのに使う。
+fn scaled(kind: CornerKind, by: f64) -> impl Iterator<Item = CornerKind> {
+    const STEPS: usize = 10;
+    let next = move |kind: &CornerKind| {
+        Some(match *kind {
+            CornerKind::Fillet { radius } => CornerKind::Fillet {
+                radius: radius * by,
+            },
+            CornerKind::Chamfer { d1, d2 } => CornerKind::Chamfer {
+                d1: d1 * by,
+                d2: d2 * by,
+            },
+        })
+    };
+    std::iter::successors(Some(kind), next).skip(1).take(STEPS)
+}
+
+/// 角を作れない理由と、次にすること。`fits` … 別の値ならできるか。
+fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bool) -> CadError {
+    let fillet = matches!(kind, CornerKind::Fillet { .. });
+    let pick = |round, cut| if fillet { round } else { cut };
+    let parallel = a.is_straight() && b.is_straight() && a.carrier.meet(&b.carrier).is_empty();
+    CadError::NotEditable(if kind.is_sharp() {
+        NO_CROSSING
+    } else if parallel {
+        pick(PARALLEL_ROUND, PARALLEL_CHAMFER)
+    } else if scaled(kind, 0.25).any(fits) {
+        pick(TOO_LARGE, TOO_FAR)
+    } else if fillet && scaled(kind, 4.0).any(fits) {
+        TOO_SMALL
+    } else if a.carrier.kisses(&b.carrier) {
+        ALREADY_SMOOTH
+    } else {
+        pick(NO_ROUND, NO_CHAMFER)
+    })
 }
 
 /// 切り口が、もとの端のままか。円は切らないので、いつでも真。
@@ -431,6 +527,30 @@ impl Pieces {
         }
     }
 
+    /// 辺 `a` の次が、2 本の線の間の丸い所（前に丸めた角）なら、その先の辺と、いまの半径。
+    fn rounding(&self, a: usize) -> Option<(usize, f64)> {
+        let count = self.edges.len();
+        let step = |i: usize| (self.closed || i + 1 < count).then_some((i + 1) % count);
+        let middle = step(a)?;
+        let next = step(middle)?;
+        let (before, after) = (&self.edges[a], &self.edges[next]);
+        let super::Carrier::Circle(_, radius) = self.edges[middle].carrier else {
+            return None;
+        };
+        // 平行な線の間の半円は、角ではない。
+        let corner = before.is_straight()
+            && after.is_straight()
+            && !before.carrier.meet(&after.carrier).is_empty()
+            && self.edges[middle].sweep.is_some_and(|s| s.abs() < PI);
+        (next != a && corner && self.is_smooth(a, middle) && self.is_smooth(middle, next))
+            .then_some((next, radius))
+    }
+
+    /// 辺 `a` の終わりと辺 `b` の始まりの間に、角を作れるか。
+    fn fits(&self, a: usize, b: usize, kind: CornerKind, choice: Choice) -> bool {
+        solve(&self.edges[a], &self.edges[b], kind, choice, &|_| true).is_some()
+    }
+
     fn trim(&mut self, at: usize, cut: Cut) {
         let edge = &mut self.edges[at];
         let kept = edge.kept(cut.keep, cut.at).max(0.0);
@@ -463,6 +583,7 @@ impl Pieces {
             bridge: None,
             removed: Vec::new(),
             added: Vec::new(),
+            changed: 1,
             skipped: 0,
         };
         if !matches!(join, Join::Sharp) {

@@ -108,6 +108,8 @@ pub struct Hover {
     preview: Option<EntityPreview>,
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。
     refusal: Option<String>,
+    /// クリックする前に知らせること。
+    note: Option<String>,
     /// 計算し直した回数（使い回しのテスト用）。
     #[cfg(test)]
     computed: usize,
@@ -146,6 +148,7 @@ impl Hover {
             self.shown = false;
             self.preview = None;
             self.refusal = None;
+            self.note = None;
             return;
         };
         self.shown = true;
@@ -178,6 +181,16 @@ impl Hover {
             .last
             .as_ref()
             .and_then(|(_, target)| session.entity_refusal(target, doc));
+        self.note = self
+            .last
+            .as_ref()
+            .and_then(|(_, target)| session.entity_note(target, doc));
+    }
+
+    /// 乗せている図形をクリックする前に知らせること（一部の角だけが丸まる、など）。
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。

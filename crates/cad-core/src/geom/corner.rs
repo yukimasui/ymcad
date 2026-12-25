@@ -8,7 +8,7 @@
 
 mod shape;
 
-pub use shape::{all_corners, between, can_corner, within, CornerChange};
+pub use shape::{all_corners, between, can_corner, picked_part, within, CornerChange};
 
 use std::f64::consts::TAU;
 

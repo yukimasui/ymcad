@@ -7,7 +7,7 @@ use cad_core::command::{
     RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities, StretchEntities,
     TrimEntity, Ungroup,
 };
-use cad_core::geom::corner::{can_corner, CornerChange};
+use cad_core::geom::corner::{can_corner, picked_part, CornerChange};
 use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
 use cad_core::{Command, EntityId, Geometry};
@@ -1124,12 +1124,12 @@ impl Tool for CornerTool {
                 format!("2 本目の距離を指定 <Enter で {d2} のまま>:")
             }
             (None, true) if self.whole => {
-                format!(
-                    "角を全部丸める図形をクリック [半径(R)={radius}/1 か所ずつ(P)] <Enter で終了>:"
-                )
+                format!("全部丸める図形をクリック [半径(R)={radius}/1 か所ずつ(P)] <Enter で終了>:")
             }
             (None, false) if self.whole => {
-                format!("角を全部面取りする図形をクリック [距離(D)={both}/1 か所ずつ(P)] <Enter で終了>:")
+                format!(
+                    "全部面取りする図形をクリック [距離(D)={both}/1 か所ずつ(P)] <Enter で終了>:"
+                )
             }
             (None, true) if self.first.is_none() => {
                 format!("1 本目の線をクリック [半径(R)={radius}/ポリライン全体(P)] <Enter で終了>:")
@@ -1161,6 +1161,24 @@ impl Tool for CornerTool {
     /// 1 本目に拾った図形（ADR-0039）。
     fn held_entities(&self) -> Vec<EntityId> {
         self.first.map(|(id, _)| id).into_iter().collect()
+    }
+
+    fn held_part(&self, ctx: &ToolCtx<'_>) -> Option<Geometry> {
+        let (id, at) = self.first?;
+        picked_part(&ctx.doc.entities().get(id)?.geom, at)
+    }
+
+    /// 収まらない角があるとき、クリックする前に数を言う。
+    fn entity_note(&self, id: EntityId, at: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let (_, change) = self.plan(id, at, ctx).ok()??;
+        let (made, skipped) = (change.changed, change.skipped);
+        (skipped > 0).then(|| {
+            if self.fillet {
+                format!("{made} か所だけ丸めます（{skipped} か所は半径が大きすぎます）")
+            } else {
+                format!("{made} か所だけ面取りします（{skipped} か所は距離が大きすぎます）")
+            }
+        })
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {

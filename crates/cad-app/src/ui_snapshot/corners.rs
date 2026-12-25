@@ -25,7 +25,7 @@ fn pick(h: &mut Harness<'_, CadApp>, x: f64, y: f64) {
     click(h, pos);
 }
 
-/// 矩形の角・別々の線・`Shift` で角をつなぐ・収まらない理由・全部の角。
+/// 矩形の角・別々の線・`Shift` で角をつなぐ・収まらない理由・1 本目の印・全部の角。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_corners() {
@@ -55,9 +55,18 @@ fn ui_snapshot_corners() {
     run(&mut h, "900");
     point(&mut h, 300.0, 160.0);
     shot(&mut h, "corners_d_too_large");
-    for text in ["P", "R", "20"] {
+    // 断られた後、離れても 1 本目の印は残る。
+    pick(&mut h, 300.0, 160.0);
+    point(&mut h, 20.0, 180.0);
+    shot(&mut h, "corners_e_first_stays_marked");
+    for text in ["P", "R", "60"] {
         run(&mut h, text);
     }
     point(&mut h, 90.0, 130.0);
-    shot(&mut h, "corners_e_all");
+    shot(&mut h, "corners_f_some");
+    for text in ["", "CHA", "D", "20", "15", "P"] {
+        run(&mut h, text);
+    }
+    point(&mut h, 90.0, 130.0);
+    shot(&mut h, "corners_g_chamfer_all");
 }

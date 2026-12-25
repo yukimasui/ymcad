@@ -343,6 +343,19 @@ pub fn draw_hover(
     }
 }
 
+/// 1 本目に指した所の印の色。選択色と同じ水色にして、「もう選んだ」と「乗せているだけ」（紫）を分ける。
+const HELD_COLOR: egui::Color32 = SELECTED_COLOR;
+
+/// 実行中のコマンドが覚えている部分（FILLET の 1 本目に指した辺）に、縁取りを敷く。
+///
+/// [`draw_hover`] の**後**、[`draw_entities`] の**前**に呼ぶ。同じ図形に乗せていても隠れず、線の色は変わらない。
+pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: Option<&Geometry>) {
+    if let Some(geom) = held {
+        let stroke = egui::Stroke::new(HOVER_STROKE_PX, HELD_COLOR);
+        draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
+    }
+}
+
 /// 確定前のラバーバンドを描く。
 ///
 /// `doc` が必要なのは、**ラバーバンドにコンポーネントのインスタンスが

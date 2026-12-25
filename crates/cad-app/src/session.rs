@@ -751,6 +751,20 @@ impl Session {
         self.tool.as_ref()?.entity_refusal(id, at, &self.ctx(doc))
     }
 
+    /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
+    pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
+        let ClickTarget::Entity { id, at } = *target else {
+            return None;
+        };
+        self.tool.as_ref()?.entity_note(id, at, &self.ctx(doc))
+    }
+
+    /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
+    #[must_use]
+    pub fn held_part(&self, doc: &Document) -> Option<Geometry> {
+        self.tool.as_ref()?.held_part(&self.ctx(doc))
+    }
+
     // ---- コマンドラインからの入力 -----------------------------------------
 
     /// コマンドラインの確定操作を処理する。
