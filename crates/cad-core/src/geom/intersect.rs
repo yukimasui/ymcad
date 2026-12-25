@@ -270,6 +270,11 @@ impl Rim {
         self.alpha * q.len_sq() + self.beta.dot(q) + self.gamma
     }
 
+    /// 円周から `p` までの、ほぼ符号つきの距離（近いほど正確）。
+    pub(super) fn offset(&self, p: Point2) -> f64 {
+        self.at(p - self.origin)
+    }
+
     /// 同じ円周を、別の点を原点にして表し直す。
     fn seen_from(&self, origin: Point2) -> Self {
         let shift = origin - self.origin;
