@@ -373,10 +373,7 @@ fn intersections(edge: &Line, geom: &Geometry) -> Vec<Point2> {
 mod tests {
     use super::*;
 
-    /// テスト用の空の定義テーブル。
-    ///
-    /// ここのテストはコンポーネントを含まないので空でよい。
-    /// インスタンスの選択は `resolved.rs` と結合テストで確かめる。
+    /// テスト用の空の定義テーブル。コンポーネントを含まない図形だけを調べるところで使う。
     fn defs() -> DefinitionTable {
         DefinitionTable::new()
     }

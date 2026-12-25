@@ -3,7 +3,7 @@
 //! 決まりの表は `cad-core` の `component/shown.rs`。ここでは、レイヤパネルを操作して、描く・選ぶ・
 //! スナップするの 3 つが食い違わないことを見る。
 
-use cad_core::command::{AddEntities, AddLayer, DefineComponent};
+use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetCurrentLayer};
 use cad_core::component::Placement;
 use cad_core::geom::{Line, Point2};
 use cad_core::{AciColor, Entity, EntityId, Geometry, Instance, LayerId};
@@ -22,6 +22,7 @@ const OUTLINE_TOP: Point2 = Point2 { x: 100.0, y: 220.0 };
 /// 部品の見えている範囲には入っている。
 const WALL: Point2 = Point2 { x: 100.0, y: 160.0 };
 
+const WHITE: egui::Color32 = egui::Color32::WHITE;
 const RED: egui::Color32 = egui::Color32::from_rgb(255, 0, 0);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(0, 255, 0);
 const BLUE: egui::Color32 = egui::Color32::from_rgb(0, 0, 255);
@@ -119,4 +120,31 @@ fn the_color_of_the_placed_layer_reaches_only_the_contents_on_layer_0() {
     click(&mut h, blue);
     hover(&mut h, P1);
     assert_eq!(colors(&h), (Some(BLUE), Some(RED)));
+}
+
+/// レイヤの違う図形を部品にしても、分解しても、見た目は変わらない。現在レイヤがほかのレイヤでも。
+#[test]
+fn making_a_component_does_not_change_how_its_shapes_look() {
+    let (mut h, _) = drawing_with_a_part();
+    let doc = &mut h.state_mut().doc;
+    let furniture = doc.layers().by_name("家具").expect("作ったレイヤ");
+    doc.apply(Box::new(SetCurrentLayer::new(furniture)))
+        .expect("現在レイヤ");
+    let explode = |h: &mut Harness<'_, CadApp>| {
+        for typed in ["X", "ALL", ""] {
+            run(h, typed);
+        }
+        assert_eq!(h.state().doc.entities().len(), 3);
+        [OUTLINE, OUTLINE_TOP, WALL].map(|at| drawn(h, at))
+    };
+    let shapes = explode(&mut h);
+    assert_eq!(shapes, [WHITE, WHITE, RED].map(Some));
+
+    for typed in ["B", "ALL", "", "100,100", "扉"] {
+        run(&mut h, typed);
+    }
+    assert_eq!(h.state().doc.entities().len(), 1);
+    let component = [OUTLINE, OUTLINE_TOP, WALL].map(|at| drawn(&h, at));
+    assert_eq!(component, shapes);
+    assert_eq!(explode(&mut h), shapes);
 }

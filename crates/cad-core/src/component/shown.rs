@@ -155,5 +155,19 @@ pub fn shown_bbox(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) 
     boxes.reduce(Aabb::union)
 }
 
+/// 図形 `contents` を、それを中身にしたインスタンスに置き換えるときの、インスタンスのレイヤ。
+///
+/// 置き換えても見た目が変わらないレイヤを選ぶ。レイヤ 0 の図形は中身になると置いた側に従うので、
+/// 1 つでもあればレイヤ 0。無ければどこに置いても同じに見えるので、全部が同じレイヤならそのレイヤ、
+/// 散っていれば `None`（現在レイヤでよい）。
+#[must_use]
+pub fn layer_to_replace(contents: &[Entity]) -> Option<LayerId> {
+    let first = contents.first()?.layer;
+    if contents.iter().any(|e| e.layer == LayerId::ZERO) {
+        return Some(LayerId::ZERO);
+    }
+    contents.iter().all(|e| e.layer == first).then_some(first)
+}
+
 #[cfg(test)]
 mod tests;

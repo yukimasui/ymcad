@@ -31,7 +31,7 @@ use cad_core::command::{
     DefineComponent, DeleteEntities, EditCtx, InsertInstance, SetBinding, SetDefinitionParams,
     SetInstanceOverride,
 };
-use cad_core::component::{param_cycle, Binding, ParamDecl, Placement};
+use cad_core::component::{layer_to_replace, param_cycle, Binding, ParamDecl, Placement};
 use cad_core::expr::{eval, Env, Value as ParamValue};
 use cad_core::{
     CadError, Command, Definition, DefinitionId, Document, Entity, EntityId, Geometry, Instance,
@@ -548,12 +548,6 @@ impl Command for PlaceInstance {
 
 // ---- define_component --------------------------------------------------------
 
-/// 中身が全部同じレイヤなら、そのレイヤ（アプリの `single_layer` と同じ）。
-fn single_layer(contents: &[Entity]) -> Option<LayerId> {
-    let first = contents.first()?.layer;
-    contents.iter().all(|e| e.layer == first).then_some(first)
-}
-
 fn define_component(s: &mut Server, a: &Args) -> ToolResult {
     let name = a.req_str("name")?.to_owned();
     check_component_name(&s.doc, &name)?;
@@ -597,8 +591,7 @@ fn define_from_ids(
         contents.clone(),
     ))];
     if replace {
-        // 置き換えるインスタンスは、中身が載っていたレイヤへ。散っていれば現在レイヤ（アプリと同じ）。
-        let layer = match single_layer(&contents) {
+        let layer = match layer_to_replace(&contents) {
             Some(l) => l,
             None => destination_layer(s, None)?,
         };

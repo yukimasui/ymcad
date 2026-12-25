@@ -238,3 +238,40 @@ fn an_instance_without_contents_is_not_hidden() {
         assert_eq!(parts(&instance, &DefinitionTable::new(), &l.table), []);
     }
 }
+
+/// 図形をインスタンスに置き換えても、[`layer_to_replace`] のレイヤに置けば、どの図形の見た目も変わらない。
+#[test]
+fn replacing_shapes_with_an_instance_keeps_their_looks() {
+    let l = layers();
+    let on = [LayerId::ZERO, l.outer, l.middle];
+    let colors = [ColorSpec::ByLayer, ColorSpec::Aci(OWN)];
+    let shapes = on.map(|layer| colors.map(|color| entity(line(0.0), layer, color)));
+    let shapes = shapes.concat();
+    // 6 つの図形から選ぶ、全部の組み合わせ。
+    for chosen in 1_usize..1 << shapes.len() {
+        let is_chosen = |i: &usize| chosen & (1 << i) != 0;
+        let contents: Vec<_> = (0..shapes.len()).filter(is_chosen).collect();
+        let contents: Vec<_> = contents.iter().map(|i| shapes[*i].clone()).collect();
+        let before: Vec<_> = contents.iter().map(|e| Look::of(e, &l.table)).collect();
+
+        let layer = layer_to_replace(&contents);
+        let used: Vec<_> = contents.iter().map(|e| e.layer).collect();
+        assert_eq!(
+            layer.is_none(),
+            !used.contains(&LayerId::ZERO) && used.contains(&l.outer) && used.contains(&l.middle)
+        );
+        let mut defs = DefinitionTable::new();
+        let part = define(&mut defs, "PART", contents);
+        // 決まらなければ、どこに置いてもよい。
+        let placed = entity(
+            placed(part, 0.0),
+            layer.unwrap_or(l.inner),
+            ColorSpec::ByLayer,
+        );
+        let after: Vec<_> = parts(&placed, &defs, &l.table)
+            .iter()
+            .map(|part| Some(part.look))
+            .collect();
+        assert_eq!(after, before, "{used:?}");
+    }
+}

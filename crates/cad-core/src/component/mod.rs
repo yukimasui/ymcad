@@ -47,7 +47,9 @@ pub mod binding;
 mod shown;
 
 pub use binding::{Binding, ParamDecl, Slot};
-pub use shown::{is_hidden, shown_bbox, shown_contents, shown_parts, Look, ShownPart};
+pub use shown::{
+    is_hidden, layer_to_replace, shown_bbox, shown_contents, shown_parts, Look, ShownPart,
+};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
