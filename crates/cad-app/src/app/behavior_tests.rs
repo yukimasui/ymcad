@@ -35,6 +35,7 @@ mod layer_delete;
 mod leaving_midway;
 mod offset;
 mod open_file;
+mod osnap;
 mod overwrite;
 mod polyline_arcs;
 mod press_and_modal;

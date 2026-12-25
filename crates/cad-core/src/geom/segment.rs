@@ -177,7 +177,21 @@ impl Segment {
             Self::Arc(a) => a.area_beyond_chord(),
         }
     }
+
+    /// [`Self::area_beyond_chord`] の面積の、弦の中点まわりの 1 次モーメント（面積 × 弦の中点から重心への
+    /// 変位）。直線の区間は 0。[`super::polyline::Polyline::centroid`] が使う。
+    #[must_use]
+    pub(super) fn moment_beyond_chord(&self) -> Vec2 {
+        match self {
+            Self::Line(_) => Vec2::ZERO,
+            Self::Arc(a) => a.moment_beyond_chord(),
+        }
+    }
 }
+
+/// 弓形の面積とモーメントで、ふくらみの絶対値がこれより小さければ級数を使う。級数の打ち切り誤差と
+/// 桁落ちが、どちらも f64 の精度の近くに収まる境目（トレランスではない）。
+const SERIES_LIMIT: f64 = 0.05;
 
 /// 円弧の区間。始点から終点へ向きを持つ。
 ///
@@ -336,20 +350,38 @@ impl ArcSegment {
     /// 分子は θ が小さいと桁落ちするので、平らな円弧はふくらみの級数で求める。
     #[must_use]
     pub fn area_beyond_chord(&self) -> f64 {
-        /// ふくらみの絶対値がこれより小さければ級数を使う。級数の打ち切り誤差と
-        /// 桁落ちが、どちらも f64 の精度の近くに収まる境目（トレランスではない）。
-        const SERIES_LIMIT: f64 = 0.05;
+        self.vector().len_sq() * self.area_ratio()
+    }
 
+    /// 弓形の面積の、弦長の 2 乗に対する比。
+    fn area_ratio(&self) -> f64 {
         let b = self.bulge;
-        let ratio = if b.abs() < SERIES_LIMIT {
+        if b.abs() < SERIES_LIMIT {
             let sq = b * b;
             b * (1.0 / 3.0
                 + sq * (1.0 / 15.0 - sq * (1.0 / 105.0 - sq * (1.0 / 315.0 - sq / 693.0))))
         } else {
             let (sin, cos) = self.half_sin_cos();
             (self.half_sweep() - sin * cos) / (4.0 * sin * sin)
+        }
+    }
+
+    /// 弓形の面積（向きつき）× 弦の中点から弓形の重心への変位。
+    ///
+    /// 円の中心まわりの弓形のモーメントは、中心角によらず `弦長³ / 12`。そこから、弦の中点と中心の
+    /// ずれのぶんを引く。平らな円弧では大きな値どうしの引き算になるので、面積と同じく級数で求める。
+    /// 時計回りの弧は、面積の向きと重心の側がどちらも逆になるので、式は同じになる。
+    fn moment_beyond_chord(&self) -> Vec2 {
+        let b = self.bulge;
+        let ratio = if b.abs() < SERIES_LIMIT {
+            let sq = b * b;
+            sq * (1.0 / 15.0 + sq * (2.0 / 105.0 - sq * (1.0 / 315.0 - sq * 4.0 / 3465.0)))
+        } else {
+            let (sin, cos) = self.half_sin_cos();
+            1.0 / 12.0 - self.area_ratio() * cos / (2.0 * sin)
         };
-        self.vector().len_sq() * ratio
+        let v = self.vector();
+        v.perp() * -(v.len_sq() * ratio)
     }
 
     /// 弧を包む境界ボックス。

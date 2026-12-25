@@ -1,31 +1,40 @@
 //! オブジェクトスナップ（OSNAP）。
 //!
-//! カーソル近傍の図形から「端点」「中点」「中心」「交点」「垂線の足」「最近点」の
-//! 候補を検出する。空間インデックス（[`index`]）で候補エンティティを絞り込み、
+//! カーソル近傍の図形から、吸い付ける点（[`SnapKind`]）の候補を検出する。空間インデックス（[`index`]）で候補エンティティを絞り込み、
 //! 候補生成（[`detect`]）で実際の点を計算する。
 
 pub mod detect;
 pub mod index;
 
-pub use detect::{detect, detect_best, SnapQuery};
+pub use detect::{detect, detect_best, detect_on_shapes, SnapQuery};
 pub use index::SpatialIndex;
 
 use crate::entity::EntityId;
 use crate::geom::Point2;
 
 /// スナップの種類。優先順位の高い順に並べる。
+///
+/// 優先順位が効くのは、カーソルからの距離がほぼ同じときだけ（[`detect`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SnapKind {
     /// 端点。
     Endpoint,
     /// 中点。
     Midpoint,
-    /// 中心。
+    /// 円・円弧の中心。
     Center,
+    /// 図心。閉じたポリラインの面積の重心。
+    Centroid,
+    /// 四半円点。円・円弧の、図面の軸に対して 0・90・180・270 度の点。
+    Quadrant,
     /// 交点。
     Intersection,
+    /// 挿入点。インスタンスの基点。
+    Insertion,
     /// 垂線の足。
     Perpendicular,
+    /// 接点。直前の点から円・円弧へ引いた接線が触れる点。
+    Tangent,
     /// 最近点。
     Nearest,
 }
@@ -39,6 +48,18 @@ impl SnapKind {
         self as u8
     }
 
+    /// 図形だけで決まる点か。垂線・接点は直前の点で、最近点はカーソルの位置で変わるので違う。
+    #[must_use]
+    pub fn is_point(self) -> bool {
+        !self.needs_base() && self != Self::Nearest
+    }
+
+    /// 直前に確定した点が無いと決まらない種類か。
+    #[must_use]
+    pub fn needs_base(self) -> bool {
+        matches!(self, Self::Perpendicular | Self::Tangent)
+    }
+
     /// 表示名。
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -46,21 +67,29 @@ impl SnapKind {
             Self::Endpoint => "端点",
             Self::Midpoint => "中点",
             Self::Center => "中心",
+            Self::Centroid => "図心",
+            Self::Quadrant => "四半円点",
             Self::Intersection => "交点",
+            Self::Insertion => "挿入点",
             Self::Perpendicular => "垂線",
+            Self::Tangent => "接点",
             Self::Nearest => "最近点",
         }
     }
 
     /// 全種類を優先順位順に。
     #[must_use]
-    pub fn all() -> [SnapKind; 6] {
+    pub fn all() -> [SnapKind; 10] {
         [
             Self::Endpoint,
             Self::Midpoint,
             Self::Center,
+            Self::Centroid,
+            Self::Quadrant,
             Self::Intersection,
+            Self::Insertion,
             Self::Perpendicular,
+            Self::Tangent,
             Self::Nearest,
         ]
     }
@@ -79,73 +108,72 @@ pub struct SnapCandidate {
     pub distance: f64,
 }
 
-/// どの種類を有効にするか。
+/// どの種類を有効にするか。種類ごとに 1 ビットで持つ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SnapModes {
-    endpoint: bool,
-    midpoint: bool,
-    center: bool,
-    intersection: bool,
-    perpendicular: bool,
-    nearest: bool,
-}
+pub struct SnapModes(u16);
 
 impl SnapModes {
     /// 全種類を有効にする。
     #[must_use]
     pub fn all() -> Self {
-        Self {
-            endpoint: true,
-            midpoint: true,
-            center: true,
-            intersection: true,
-            perpendicular: true,
-            nearest: true,
-        }
+        SnapKind::all().into_iter().collect()
     }
 
     /// 全種類を無効にする。
     #[must_use]
     pub fn none() -> Self {
-        Self {
-            endpoint: false,
-            midpoint: false,
-            center: false,
-            intersection: false,
-            perpendicular: false,
-            nearest: false,
-        }
+        Self(0)
+    }
+
+    /// `kind` だけを有効にする。
+    #[must_use]
+    pub fn only(kind: SnapKind) -> Self {
+        Self(Self::bit(kind))
+    }
+
+    fn bit(kind: SnapKind) -> u16 {
+        1 << kind.priority()
     }
 
     /// 指定した種類が有効か。
     #[must_use]
     pub fn is_enabled(&self, kind: SnapKind) -> bool {
-        match kind {
-            SnapKind::Endpoint => self.endpoint,
-            SnapKind::Midpoint => self.midpoint,
-            SnapKind::Center => self.center,
-            SnapKind::Intersection => self.intersection,
-            SnapKind::Perpendicular => self.perpendicular,
-            SnapKind::Nearest => self.nearest,
-        }
+        self.0 & Self::bit(kind) != 0
     }
 
     /// 指定した種類の有効/無効を切り替える。
     pub fn set(&mut self, kind: SnapKind, on: bool) {
-        match kind {
-            SnapKind::Endpoint => self.endpoint = on,
-            SnapKind::Midpoint => self.midpoint = on,
-            SnapKind::Center => self.center = on,
-            SnapKind::Intersection => self.intersection = on,
-            SnapKind::Perpendicular => self.perpendicular = on,
-            SnapKind::Nearest => self.nearest = on,
+        if on {
+            self.0 |= Self::bit(kind);
+        } else {
+            self.0 &= !Self::bit(kind);
         }
+    }
+
+    /// 有効な種類を優先順位順に。
+    pub fn enabled(self) -> impl Iterator<Item = SnapKind> {
+        SnapKind::all()
+            .into_iter()
+            .filter(move |kind| self.is_enabled(*kind))
+    }
+}
+
+impl FromIterator<SnapKind> for SnapModes {
+    fn from_iter<I: IntoIterator<Item = SnapKind>>(kinds: I) -> Self {
+        kinds.into_iter().fold(Self::none(), |mut modes, kind| {
+            modes.set(kind, true);
+            modes
+        })
     }
 }
 
 impl Default for SnapModes {
+    /// 最近点のほかは全部有効。最近点は図形の上ならどこでも吸い付くので、ふだん有効だと、何も無い
+    /// 所を指したつもりでも線の上へ引き寄せられる。
     fn default() -> Self {
-        Self::all()
+        let mut modes = Self::all();
+        modes.set(SnapKind::Nearest, false);
+        modes
     }
 }
 
@@ -201,15 +229,19 @@ mod tests {
     fn priority_ordering_matches_spec() {
         assert!(SnapKind::Endpoint.priority() < SnapKind::Midpoint.priority());
         assert!(SnapKind::Midpoint.priority() < SnapKind::Center.priority());
-        assert!(SnapKind::Center.priority() < SnapKind::Intersection.priority());
-        assert!(SnapKind::Intersection.priority() < SnapKind::Perpendicular.priority());
-        assert!(SnapKind::Perpendicular.priority() < SnapKind::Nearest.priority());
+        assert!(SnapKind::Center.priority() < SnapKind::Centroid.priority());
+        assert!(SnapKind::Centroid.priority() < SnapKind::Quadrant.priority());
+        assert!(SnapKind::Quadrant.priority() < SnapKind::Intersection.priority());
+        assert!(SnapKind::Intersection.priority() < SnapKind::Insertion.priority());
+        assert!(SnapKind::Insertion.priority() < SnapKind::Perpendicular.priority());
+        assert!(SnapKind::Perpendicular.priority() < SnapKind::Tangent.priority());
+        assert!(SnapKind::Tangent.priority() < SnapKind::Nearest.priority());
     }
 
     #[test]
-    fn all_has_six_kinds_in_priority_order() {
+    fn all_has_ten_kinds_in_priority_order() {
         let kinds = SnapKind::all();
-        assert_eq!(kinds.len(), 6);
+        assert_eq!(kinds.len(), 10);
         let mut sorted = kinds;
         sorted.sort_by_key(|k| k.priority());
         assert_eq!(kinds, sorted);
@@ -231,9 +263,13 @@ mod tests {
                 SnapKind::Endpoint => 0,
                 SnapKind::Midpoint => 1,
                 SnapKind::Center => 2,
-                SnapKind::Intersection => 3,
-                SnapKind::Perpendicular => 4,
-                SnapKind::Nearest => 5,
+                SnapKind::Centroid => 3,
+                SnapKind::Quadrant => 4,
+                SnapKind::Intersection => 5,
+                SnapKind::Insertion => 6,
+                SnapKind::Perpendicular => 7,
+                SnapKind::Tangent => 8,
+                SnapKind::Nearest => 9,
             }
         }
 
@@ -262,8 +298,12 @@ mod tests {
         assert_eq!(SnapKind::Endpoint.label(), "端点");
         assert_eq!(SnapKind::Midpoint.label(), "中点");
         assert_eq!(SnapKind::Center.label(), "中心");
+        assert_eq!(SnapKind::Centroid.label(), "図心");
+        assert_eq!(SnapKind::Quadrant.label(), "四半円点");
         assert_eq!(SnapKind::Intersection.label(), "交点");
+        assert_eq!(SnapKind::Insertion.label(), "挿入点");
         assert_eq!(SnapKind::Perpendicular.label(), "垂線");
+        assert_eq!(SnapKind::Tangent.label(), "接点");
         assert_eq!(SnapKind::Nearest.label(), "最近点");
     }
 
@@ -284,8 +324,30 @@ mod tests {
     }
 
     #[test]
-    fn modes_default_is_all() {
-        assert_eq!(SnapModes::default(), SnapModes::all());
+    fn modes_default_is_all_but_nearest() {
+        let off: Vec<_> = SnapKind::all()
+            .into_iter()
+            .filter(|k| !SnapModes::default().is_enabled(*k))
+            .collect();
+        assert_eq!(off, [SnapKind::Nearest]);
+    }
+
+    #[test]
+    fn modes_can_be_listed_and_collected() {
+        for kind in SnapKind::all() {
+            assert_eq!(SnapModes::only(kind).enabled().collect::<Vec<_>>(), [kind]);
+        }
+        let default = SnapModes::default();
+        assert_eq!(default.enabled().collect::<SnapModes>(), default);
+        assert_eq!(SnapModes::none().enabled().count(), 0);
+    }
+
+    /// 図形だけで決まる点は、直前の点やカーソルで動く種類より必ず優先順位が高い。
+    #[test]
+    fn the_points_come_before_the_others() {
+        let points = SnapKind::all().map(SnapKind::is_point);
+        assert_eq!(points.iter().filter(|p| **p).count(), 7);
+        assert!(points.is_sorted_by(|a, b| a >= b));
     }
 
     #[test]
