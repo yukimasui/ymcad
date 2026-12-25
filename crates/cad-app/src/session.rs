@@ -306,8 +306,21 @@ impl Session {
     /// カーソルを図形の点へ吸い付けるか。次の 1 点の決め方（[`aim`]）を選べるのも、この間だけ。
     ///
     /// 名前・式・数値を打つ段階では偽。印を出すと、クリックで決まるように見える。
+    /// クリックで側だけを決める段階でも偽（[`Self::takes_side`]）。
     #[must_use]
     pub fn wants_snap(&self) -> bool {
+        self.takes_point() && !self.takes_side()
+    }
+
+    /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
+    #[must_use]
+    pub fn takes_side(&self) -> bool {
+        let of_tool = |t: &dyn Tool| t.takes_side(&self.settings, self.typed_value());
+        self.takes_point() && !self.aim.is_between() && self.tool.as_deref().is_some_and(of_tool)
+    }
+
+    /// 作図領域の点を受け取る段階か。
+    fn takes_point(&self) -> bool {
         self.wants_point()
             && !self.wants_entity()
             && !self.wants_raw_text()

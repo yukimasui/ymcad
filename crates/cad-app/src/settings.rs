@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use cad_core::geom::offset::MAX_DISTANCE;
 use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
 
@@ -161,7 +162,7 @@ const ITEMS: &[Item] = &[
     item!(
         "offset_distance",
         tools.offset_distance,
-        parse_length_or_zero,
+        parse_offset_distance,
         |v: f64| v.to_string()
     ),
     item!(
@@ -171,6 +172,11 @@ const ITEMS: &[Item] = &[
         format_corner
     ),
 ];
+
+/// 画面で断る大きさの値は使わない。
+fn parse_offset_distance(text: &str) -> Option<f64> {
+    parse_length_or_zero(text).filter(|v| *v <= MAX_DISTANCE)
+}
 
 fn parse_corner(text: &str) -> Option<OffsetCorner> {
     match text {
@@ -579,5 +585,12 @@ mod tests {
         std::fs::remove_file(dir.join("file")).expect("消せる");
         assert_eq!(store.flush(changed()), None);
         assert_eq!(SettingsStore::load(Some(path)).1, changed());
+    }
+
+    /// 画面で断る大きさの OFFSET の距離は、書いてあっても使わない。
+    #[test]
+    fn an_offset_distance_too_large_for_a_drawing_is_ignored() {
+        assert_eq!(parse_offset_distance("120.5"), Some(120.5));
+        assert_eq!(parse_offset_distance("1e200"), None);
     }
 }

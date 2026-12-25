@@ -7,8 +7,9 @@ use cad_core::{Command, Entity, Geometry, LayerId};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::context_menu::right_click;
 use super::redo_ids::{click_model, drawing, errors, run};
-use super::{app, app_with_dynamic, hover, key_with, press, settle, type_text, CadApp, P1};
+use super::{app, app_with_dynamic, frame, hover, key_with, press, settle, type_text, CadApp, P1};
 use crate::test_util::average_time;
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -400,4 +401,142 @@ fn a_thousand_segments_do_not_slow_the_preview() {
     assert_eq!(app.session.offset_runs(), runs + 1, "側が変われば計算する");
     let limit = if cfg!(debug_assertions) { 80.0 } else { 8.0 };
     assert!(time.as_secs_f64() * 1000.0 < limit, "{time:?}");
+}
+
+/// 元の線から画面で `px` だけ離れた所を指す（履歴で作図領域が縮むので、使う直前に求める）。
+fn click_beside(h: &mut Harness<'_, CadApp>, at: Point2, px: f32) {
+    let pos = h.state().viewport.model_to_screen(at) - egui::vec2(0.0, px);
+    hover(h, pos);
+    assert!(h.state().snapped.is_none(), "{px}px: 印を出さない");
+    let pos = h.state().viewport.model_to_screen(at) - egui::vec2(0.0, px);
+    super::click(h, pos);
+}
+
+/// 距離が決まっていれば、線の中点のすぐそば（スナップの届く所）を指しても、その側に置ける。
+#[test]
+fn a_known_distance_can_be_placed_right_beside_the_line() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    for px in [3.0, 6.0, 12.0] {
+        for side in [1.0, -1.0] {
+            let mut h = with(Geometry::Line(line), true);
+            run(&mut h, "O");
+            run(&mut h, "35");
+            click_model(&mut h, p(200.0, 100.0));
+            click_beside(&mut h, p(300.0, 100.0), side * px);
+            assert_eq!(errors(&h), Vec::<String>::new(), "{px}px {side}");
+            let y = 100.0 + f64::from(side) * 35.0;
+            let expected = Line::new(p(100.0, y), p(500.0, y));
+            assert_eq!(shapes(&h)[1], Geometry::Line(expected), "{px}px {side}");
+        }
+    }
+}
+
+/// 画面で幅 20px ほどの囲みの内側にも置ける（辺の中点のそばを指しても）。
+#[test]
+fn a_known_distance_can_be_placed_inside_a_narrow_outline() {
+    let mut h = with(Geometry::Line(Line::new(p(0.0, 0.0), p(1.0, 0.0))), true);
+    let height = 20.0 / h.state().viewport.scale();
+    let slot = Polyline::rectangle(p(100.0, 100.0), p(100.0 + 2.0 * height, 100.0 + height));
+    add(&mut h, Geometry::Polyline(slot));
+    run(&mut h, "O");
+    run(&mut h, &format!("{}", 0.2 * height));
+    click_model(&mut h, p(100.0 + 0.4 * height, 100.0));
+    // 下の辺の中点から 6px。
+    let inside = p(100.0 + height, 100.0 + 0.3 * height);
+    hover_model(&mut h, inside);
+    assert_eq!(preview(&h).len(), 1);
+    click_model(&mut h, inside);
+    let made = shapes(&h).pop().expect("置けた");
+    let inset = |v: f64| 100.0 + v * height;
+    let (a, b) = (made.bbox(h.state().doc.definitions()).min, made);
+    assert!(
+        (a.x - inset(0.2)).abs() < 0.01 && (a.y - inset(0.2)).abs() < 0.01,
+        "{b:?}"
+    );
+}
+
+/// スナップは、カーソルを通る距離のとき（最初の 1 回と `T`）だけ効く。距離を打っている間も効かない。
+#[test]
+fn snapping_works_only_while_the_shape_passes_the_cursor() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    add(
+        &mut h,
+        Geometry::Line(Line::new(p(100.0, 160.0), p(200.0, 160.0))),
+    );
+    let near = p(201.0, 161.0);
+    let snaps = |h: &mut Harness<'_, CadApp>| {
+        hover_model(h, near);
+        h.state().snapped.is_some()
+    };
+    run(&mut h, "O");
+    click_model(&mut h, p(350.0, 100.0));
+    assert!(snaps(&mut h), "最初の 1 回");
+    type_text(&mut h, "30");
+    assert!(!snaps(&mut h), "距離を打っている");
+    press(&mut h, egui::Key::Enter);
+
+    click_model(&mut h, p(350.0, 100.0));
+    assert!(!snaps(&mut h), "覚えた距離を使う");
+    run(&mut h, "T");
+    assert!(snaps(&mut h), "通過点");
+    click_model(&mut h, near);
+    let expected = Line::new(p(100.0, 160.0), p(500.0, 160.0));
+    assert_eq!(
+        shapes(&h).last(),
+        Some(&Geometry::Line(expected)),
+        "端点を通る"
+    );
+}
+
+/// 距離が決まっているのに点の決め方を選ぼうとしたら、理由を言って断る。コマンドは続く。
+#[test]
+fn choosing_a_snap_with_a_known_distance_is_refused_with_a_reason() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    run(&mut h, "O");
+    run(&mut h, "35");
+    click_model(&mut h, p(300.0, 100.0));
+    for word in ["END", "m2p"] {
+        run(&mut h, word);
+        let last = errors(&h).pop().expect("断る");
+        assert!(last.contains("スナップは使いません"), "{word}: {last}");
+    }
+    let before = errors(&h).len();
+    let pos = h.state().viewport.model_to_screen(p(300.0, 200.0));
+    frame(
+        &mut h,
+        [egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+    );
+    right_click(&mut h, pos);
+    frame(
+        &mut h,
+        [egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    );
+    settle(&mut h);
+    assert_eq!(errors(&h).len(), before + 1, "Shift+右クリック");
+    assert_eq!(h.state().session.active_command(), Some("OFFSET"));
+    click_model(&mut h, p(300.0, 200.0));
+    assert_eq!(shapes(&h).len(), 2, "続きを置ける");
+}
+
+/// 図面に置けない大きさの距離は、打った時点で断り、覚えない。
+#[test]
+fn a_distance_too_large_for_a_drawing_is_not_remembered() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    run(&mut h, "O");
+    run(&mut h, "35");
+    let too_far = |h: &mut Harness<'_, CadApp>| {
+        run(h, "1e200");
+        let last = errors(h).pop().expect("断る");
+        assert!(last.contains("大きすぎて"), "{last}");
+        let remembered = h.state().session.tool_settings().offset_distance;
+        assert!((remembered - 35.0).abs() < 0.001, "{remembered}");
+    };
+    too_far(&mut h);
+    click_model(&mut h, p(300.0, 100.0));
+    hover_model(&mut h, p(300.0, 200.0));
+    too_far(&mut h);
+    assert_eq!(shapes(&h).len(), 1);
 }

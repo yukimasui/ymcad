@@ -1327,6 +1327,10 @@ impl CadApp {
             self.context_menu.open_aim(pos);
             return;
         }
+        // ふつうの右クリック（`Enter`）にすると、コマンドが終わる。
+        if shift && self.session.refuse_aim_menu() {
+            return;
+        }
         if self.session.has_active_tool() || self.session.cmdline.has_input() {
             self.session.cmdline.press_enter();
             // 動的入力がオンなら、入力欄を描いた後（`dynamic_input_area`）に確定する。

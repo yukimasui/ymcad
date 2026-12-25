@@ -647,15 +647,17 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
 }
 
 /// スナップの印と、次の 1 点の決め方（`END`・`Shift`+右クリック）は、クリックで点を受け取る段階だけで
-/// 効く。名前・式・数値を打つ段階と、図形を指す段階では効かない。
+/// 効く。名前・式・数値を打つ段階と、図形を指す段階、側だけを決める段階（OFFSET）では効かない。
 #[test]
 fn snapping_works_exactly_where_a_click_gives_a_point() {
     let mut wrong = Vec::new();
     for ((name, prompt_text), places) in &stages() {
         let (s, _) = replay(&places[0]);
         let built = guidance(&s).expect("実行中");
-        let asks_point =
-            built.items.iter().any(|a| a.key == "クリック") && s.wants_point() && !s.wants_entity();
+        let asks_point = built.items.iter().any(|a| a.key == "クリック")
+            && s.wants_point()
+            && !s.wants_entity()
+            && !s.takes_side();
         if s.wants_snap() != asks_point {
             wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
         }

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use cad_core::command::OffsetEntities;
-use cad_core::geom::offset::{can_offset, distance_through, offset};
+use cad_core::geom::offset::{can_offset, distance_through, offset, MAX_DISTANCE, TOO_FAR};
 use cad_core::geom::{OffsetCorner, Point2, Side};
 use cad_core::{CadError, EntityId, Geometry};
 
@@ -315,6 +315,10 @@ impl Tool for OffsetTool {
         DimKind::Distance
     }
 
+    fn takes_side(&self, settings: &ToolSettings, typed: Option<f64>) -> bool {
+        !self.is_picking() && (typed.is_some() || !self.passes_cursor(settings))
+    }
+
     fn click_confirms_typed(&self) -> bool {
         !self.is_picking()
     }
@@ -325,6 +329,7 @@ impl Tool for OffsetTool {
             StepInput::Number(d) if !d.is_finite() || d <= 0.0 => {
                 StepOutcome::Reject(BAD_DISTANCE.to_owned())
             }
+            StepInput::Number(d) if d > MAX_DISTANCE => StepOutcome::Reject(TOO_FAR.to_owned()),
             StepInput::SelectionReady => self.take_selection(ctx),
 
             // ---- 図形を選ぶ ----

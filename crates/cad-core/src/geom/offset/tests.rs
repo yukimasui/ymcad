@@ -765,3 +765,17 @@ fn how_long_a_thousand_segments_take() {
         }
     }
 }
+
+/// 図面に置けない大きさの距離は断る。
+#[test]
+fn a_distance_too_large_for_a_drawing_is_refused() {
+    let line = Geometry::Line(Line::new(pt(0.0, 0.0), pt(10.0, 0.0)));
+    for d in [1e200, 2.0 * MAX_DISTANCE, f64::INFINITY, f64::NAN] {
+        let made = offset(&line, d, Side::Left, OffsetCorner::Sharp);
+        assert!(
+            matches!(made, Err(CadError::DegenerateGeometry(_))),
+            "{d}: {made:?}"
+        );
+    }
+    assert!(offset(&line, MAX_DISTANCE, Side::Left, OffsetCorner::Sharp).is_ok());
+}

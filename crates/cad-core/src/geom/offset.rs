@@ -13,6 +13,9 @@ use super::{Arc, Circle, Line, Polyline};
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
 
+/// 平行にずらせる距離の上限。図面に置ける座標の上限（DXF の読み込みが壊れた値とみなす大きさ）と同じ。
+pub const MAX_DISTANCE: f64 = 1e11;
+
 /// 図形をたどる向きに対して、どちら側か。
 ///
 /// 円と円弧は反時計回りにたどるので、[`Self::Left`] が内側になる。
@@ -49,6 +52,9 @@ impl Side {
     }
 }
 
+/// [`MAX_DISTANCE`] を超えたときの理由。
+pub const TOO_FAR: &str = "平行にずらす距離が大きすぎて、図面に置けません";
+
 /// 凸の角のつなぎ方。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OffsetCorner {
@@ -81,7 +87,7 @@ pub fn can_offset(geom: &Geometry) -> Result<()> {
 ///
 /// # Errors
 ///
-/// - 距離が正でない・有限でない
+/// - 距離が正でない・有限でない・[`MAX_DISTANCE`] より大きい
 /// - ずらした形が残らない（円の内側へ半径以上、囲みの内側へ幅の半分以上など）
 /// - ずらせない種類の図形（[`can_offset`]）
 pub fn offset(
@@ -95,6 +101,9 @@ pub fn offset(
         return Err(CadError::DegenerateGeometry(
             "平行にずらす距離は 0 より大きくしてください",
         ));
+    }
+    if distance > MAX_DISTANCE {
+        return Err(CadError::DegenerateGeometry(TOO_FAR));
     }
     let left = side.sign() * distance;
     // 円と円弧は反時計回りなので、左へずらすと半径が減る。
