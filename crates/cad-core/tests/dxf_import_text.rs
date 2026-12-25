@@ -230,6 +230,7 @@ fn blank_and_broken_texts_do_not_stop_the_file() {
         text("a", "").replace("10\n10\n", "10\n1e13\n"),
         mtext("a", &g(11, "nan")),
         mtext("a", "").replace("40\n2\n", "40\n-1\n"),
+        mtext(&"a".repeat(Text::MAX_CHARS + 1), &g(41, 9)),
     ];
     let report = entities(&(broken.concat() + &line()));
     assert_eq!(report.document.entities().len(), 1);
