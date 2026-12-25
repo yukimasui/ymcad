@@ -166,6 +166,25 @@ pub fn fmt_short(v: f64) -> String {
     }
 }
 
+/// [`fmt_short`] で長くなりすぎる値は、指数で表す。幅の決まった欄とプロンプトに使う（`1` の後に 0 が
+/// 300 個並ぶと、画面の外まで広がる）。
+#[must_use]
+pub fn fmt_compact(v: f64) -> String {
+    const MAX_CHARS: usize = 12;
+    let short = fmt_short(v);
+    if short.chars().count() <= MAX_CHARS {
+        return short;
+    }
+    let long = format!("{v:.3e}");
+    match long.split_once('e') {
+        Some((digits, power)) => {
+            let digits = digits.trim_end_matches('0').trim_end_matches('.');
+            format!("{digits}e{power}")
+        }
+        None => long,
+    }
+}
+
 /// 度の値を `45.0000°` の形で表示する（正規化はしない）。
 #[must_use]
 pub fn fmt_deg(deg: f64) -> String {

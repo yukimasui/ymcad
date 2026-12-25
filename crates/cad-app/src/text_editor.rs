@@ -26,7 +26,7 @@ use cad_core::{Document, Text};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Key, Modifiers};
 
-use crate::properties::fmt_short;
+use crate::properties::fmt_compact;
 use crate::properties_edit::{display_deg, parse_number};
 use crate::session::Session;
 use crate::tools::text::{TextEntry, ALIGNS};
@@ -223,7 +223,9 @@ impl TextEditor {
                 && !self.rect.is_some_and(|r| r.contains(pos))
                 && !undo_buttons.contains(pos)
         };
-        if pressed_at.is_some_and(is_outside) {
+        // 置けない形なら、押したものが断る（`Session::refuse_unplaceable`）。理由は欄に出ている。
+        let can_place = session.text_entry().is_some_and(|e| e.problem().is_none());
+        if can_place && pressed_at.is_some_and(is_outside) {
             session.finish_typing(doc);
         }
     }
@@ -585,7 +587,7 @@ fn size_warning(entry: &TextEntry, viewport: &Viewport) -> Option<String> {
     } else {
         return None;
     };
-    let height = fmt_short(entry.text.height);
+    let height = fmt_compact(entry.text.height);
     entry
         .target()
         .is_none()
@@ -606,30 +608,33 @@ fn values(ui: &mut egui::Ui, text: &mut Text) -> bool {
         };
 
         let mut height = text.height;
-        let drag = number(&mut height).speed(text.height * LENGTH_STEP);
+        let drag = number(&mut height, |v| v, |v| Some(v).filter(|v| *v > 0.0))
+            .speed(text.height * LENGTH_STEP);
         if value(
             ui,
             "高さ",
             "文字の高さ。左右のドラッグでも変えられます",
             drag,
-        ) && height > 0.0
-        {
+        ) {
             text.height = height;
         }
 
-        let mut deg = display_deg(text.rotation);
-        let drag = number(&mut deg).speed(ANGLE_STEP).suffix("°");
-        if value(ui, "角度", "行の向き。左右のドラッグでも変えられます", drag) && deg.is_finite()
+        let mut rotation = text.rotation;
+        let to_rad = |deg: f64| deg.is_finite().then(|| wrap_signed(deg.to_radians()));
+        let drag = number(&mut rotation, display_deg, to_rad)
+            .speed(ANGLE_STEP)
+            .suffix("°");
+        if value(ui, "角度", "行の向き。左右のドラッグでも変えられます", drag)
         {
-            text.rotation = wrap_signed(deg.to_radians());
+            text.rotation = rotation;
         }
 
         let mut wrap = text.wrap_width.unwrap_or(0.0);
-        let drag = number(&mut wrap)
+        let drag = number(&mut wrap, |v| v, |v| Some(v.max(0.0)))
             .speed(text.height * 0.1)
             .custom_formatter(|v, _| {
                 if v > 0.0 {
-                    fmt_short(v)
+                    fmt_compact(v)
                 } else {
                     "なし".to_owned()
                 }
@@ -643,10 +648,28 @@ fn values(ui: &mut egui::Ui, text: &mut Text) -> bool {
     .inner
 }
 
-fn number(value: &mut f64) -> egui::DragValue<'_> {
-    egui::DragValue::new(value)
-        .custom_formatter(|v, _| fmt_short(v))
-        .custom_parser(|s| parse_number(s).ok())
+/// `value` を直す欄。`shown` は欄に出す値、`accept` は打った値から入れる値（断るなら `None`）を作る。
+///
+/// `DragValue` は、変えずに離れても表示の文字列を読み直す。表示は丸めてあるので、読み直しただけの値は
+/// 入れない。断る・直すのもここで行う。外で行うと、欄は値が他所で変わったとみなして打ちかけの文字を
+/// 捨てる（`0.05` の `0` や `-30` の `-3` で捨てると、続きが別の値の後ろに付く）。
+fn number(
+    value: &mut f64,
+    shown: fn(f64) -> f64,
+    accept: fn(f64) -> Option<f64>,
+) -> egui::DragValue<'_> {
+    let is_reread = move |old: f64, new: f64| {
+        parse_number(&fmt_compact(shown(old))).is_ok_and(|v| v.total_cmp(&new).is_eq())
+    };
+    egui::DragValue::from_get_set(move |new| {
+        let new = new.filter(|v| !is_reread(*value, *v));
+        if let Some(new) = new.and_then(accept) {
+            *value = new;
+        }
+        shown(*value)
+    })
+    .custom_formatter(|v, _| fmt_compact(v))
+    .custom_parser(|s| parse_number(s).ok())
 }
 
 /// 揃えの 9 マス。塗ってあるマスが、クリックした位置に来る側。押したマスの揃えを返す。

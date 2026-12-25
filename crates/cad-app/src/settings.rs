@@ -190,12 +190,6 @@ const ITEMS: &[Item] = &[
     item!("text_align", tools.text.align, align_of, |v| align_name(v)
         .0
         .to_owned()),
-    item!(
-        "text_wrap_width",
-        tools.text.wrap_width,
-        |t| parse_length_or_zero(t).map(|v| Some(v).filter(|v| *v > 0.0)),
-        |v: Option<f64>| v.unwrap_or(0.0).to_string()
-    ),
 ];
 
 /// 画面で断る大きさの値は使わない。
@@ -504,7 +498,8 @@ mod tests {
                     height: Some(2.5),
                     rotation: std::f64::consts::FRAC_PI_2,
                     align: TextAlign::new(HAlign::Center, VAlign::Middle),
-                    wrap_width: Some(120.5),
+                    // 覚えない（大きさの違う図面では合わない）。
+                    wrap_width: None,
                 },
             },
             autosave: false,

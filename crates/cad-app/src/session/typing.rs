@@ -77,6 +77,7 @@ impl Session {
         let refusal =
             format!("打っている文字を図面に置けません（{why}）。直すか、Esc で捨ててからもう一度");
         self.cmdline.error(refusal);
+        self.cmdline.merge_repeated_error();
         true
     }
 
@@ -141,10 +142,10 @@ impl Session {
 
     /// いま `from` を押して `to` までドラッグすると枠になるなら、その幅。
     #[must_use]
-    pub fn box_width(&self, from: Point2, to: Point2) -> Option<f64> {
+    pub fn box_width(&self, from: Point2, to: Point2, doc: &Document) -> Option<f64> {
         let is_point = self.wants_point() && !self.aim.is_between();
         let tool = self.tool.as_ref().filter(|_| is_point)?;
-        tool.box_width(from, to, &self.settings)
+        tool.box_width(from, to, &self.ctx(doc))
     }
 
     /// 枠のドラッグが始まった。押した所を 1 つ目の角にする。

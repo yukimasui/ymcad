@@ -1,13 +1,16 @@
 //! 文字を打つ間に、打った文字を失わない・取り違えないこと（Issue #10 のレビューで見つかったもの、ADR-0058）。
 
-use cad_core::geom::tolerance::eq_len;
+use cad_core::command::SetLayerProperties;
+use cad_core::geom::tolerance::{eq_len, wrap_signed};
 use cad_core::geom::Point2;
-use cad_core::text::VAlign;
+use cad_core::text::{TextAlign, VAlign};
+use cad_core::LayerId;
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
 
 use super::context_menu::{button, drag};
 use super::file_dialog::{app_with_fake_dialogs, lines_of, request_close};
+use super::open_file::app_with_settings;
 use super::redo_ids::{errors, run};
 use super::text_entry::{
     add_text, click_label, command, commit, contents, double_click, double_click_text, field,
@@ -325,8 +328,10 @@ fn text_that_cannot_be_placed_is_not_thrown_away() {
         assert_eq!(active(&h), Some("TEXT"), "{leave}");
         assert!(typed.is_some() && typing(&h) == typed, "{leave}");
         assert!(!h.state().files.is_modal(), "{leave}");
-        let last = errors(&h).pop().unwrap_or_default();
-        assert!(last.contains("図面に置けません"), "{leave}: {last}");
+        let refused = errors(&h);
+        assert_eq!(refused.len(), 1, "{leave}: {refused:?}");
+        assert!(refused[0].contains("図面に置けません"), "{refused:?}");
+        assert!(!refused[0].contains("ジオメトリ"), "{refused:?}");
     }
 }
 
@@ -535,4 +540,255 @@ fn a_double_click_while_placing_starts_the_next_text() {
     double_click(&mut h, at);
     assert_eq!(contents(&h), ["台所", "居間"]);
     assert_eq!(active(&h), Some("TEXT"));
+}
+
+// ---- 枠と折り返しの幅が残る範囲 ------------------------------------------------------------
+
+fn text_settings(h: &Harness<'_, CadApp>) -> crate::tools::text::TextSettings {
+    h.state().current_settings().tools.text
+}
+
+/// `T` の途中で、`P1` から `P2` へドラッグして文字を置く。
+fn place_by_drag(h: &mut Harness<'_, CadApp>) {
+    hover(h, P1);
+    run(h, "T");
+    drag(h, PointerButton::Primary, P1, P2);
+    type_text(h, "説明");
+    press(h, Key::Enter);
+    let placed = texts(h).pop().expect("置いた");
+    assert!(placed.wrap_width.is_some(), "前提: 枠で折り返す");
+    assert_eq!(placed.align.v, VAlign::Top);
+}
+
+/// ドラッグの枠の幅と揃えは、その文字だけ。次の文字には残らない。
+#[test]
+fn a_dragged_box_is_for_one_text() {
+    let mut h = app();
+    place_by_drag(&mut h);
+    click(&mut h, P2);
+    type_text(&mut h, "玄関ホール");
+    press(&mut h, Key::Enter);
+    let next = texts(&h).pop().expect("置いた");
+    assert_eq!(next.wrap_width, None);
+    assert_eq!(next.align, TextAlign::default());
+}
+
+/// `W` や欄で決めた幅は、同じ図面の次の文字にも使う。新しい図面では「なし」に戻る。
+#[test]
+fn a_chosen_wrap_width_lasts_for_the_drawing() {
+    for by_field in [false, true] {
+        let mut h = app();
+        hover(&mut h, P1);
+        run(&mut h, "T");
+        if !by_field {
+            run(&mut h, "W");
+            run(&mut h, "120");
+        }
+        click(&mut h, P1);
+        if by_field {
+            click_value(&mut h, 2);
+            command(&mut h, Key::A);
+            type_text(&mut h, "120");
+            press(&mut h, Key::Enter);
+        }
+        type_text(&mut h, "居間");
+        press(&mut h, Key::Enter);
+        // 枠で置いた文字を挟んでも、決めた幅のまま。
+        drag(&mut h, PointerButton::Primary, P1, P2);
+        type_text(&mut h, "説明");
+        press(&mut h, Key::Enter);
+        click(&mut h, P2);
+        let entry = h.state().session.text_entry().expect("打っている");
+        assert!(entry.text.wrap_width.is_some_and(|w| eq_len(w, 120.0)));
+        press(&mut h, Key::Escape);
+        press(&mut h, Key::Escape);
+
+        h.state_mut().doc.mark_saved(None);
+        command(&mut h, Key::N);
+        assert!(texts(&h).is_empty(), "前提: 新しい図面");
+        start_typing(&mut h);
+        let entry = h.state().session.text_entry().expect("打っている");
+        assert_eq!(entry.text.wrap_width, None, "{by_field}");
+    }
+}
+
+/// 折り返しの幅は、次の起動に残さない。前の版の設定に書いてあっても使わない。
+#[test]
+fn a_wrap_width_does_not_survive_a_restart() {
+    let dir = crate::test_util::TempDir::new("text_wrap");
+    let path = dir.join("settings.conf");
+    std::fs::write(&path, "text_wrap_width = 50\ntext_height = 7\n").expect("書ける");
+    let mut h = app_with_settings(&path);
+    let loaded = text_settings(&h);
+    assert_eq!(loaded.wrap_width, None);
+    assert!(loaded.height.is_some_and(|v| eq_len(v, 7.0)), "{loaded:?}");
+
+    place_by_drag(&mut h);
+    run(&mut h, "W");
+    run(&mut h, "120");
+    run(&mut h, "R");
+    run(&mut h, "30");
+    h.run_steps(200);
+    let again = text_settings(&app_with_settings(&path));
+    assert!(
+        eq_len(again.rotation.to_degrees(), 30.0),
+        "前提: 書いた: {again:?}"
+    );
+    assert_eq!(again.wrap_width, None);
+    assert_eq!(again.align, TextAlign::default());
+}
+
+/// 文字の高さの 3 倍より狭いドラッグは、枠にしない。
+#[test]
+fn a_narrow_drag_is_a_click() {
+    for (px, is_box) in [(110.0, false), (130.0, true)] {
+        let mut h = app();
+        hover(&mut h, P1);
+        run(&mut h, "T");
+        run(&mut h, "H");
+        let height = h.state().viewport.px_to_model_len(40.0);
+        run(&mut h, &height.to_string());
+        let to = P1 + egui::vec2(px, 30.0);
+        drag(&mut h, PointerButton::Primary, P1, to);
+        let entry = h.state().session.text_entry().expect("打っている");
+        assert_eq!(entry.text.wrap_width.is_some(), is_box, "{px}px");
+        if !is_box {
+            assert!(entry.text.position.eq_tol(model(&h, to)), "離した所");
+        }
+    }
+    // 広げてから戻して離しても、クリック。
+    let mut h = app();
+    hover(&mut h, P1);
+    run(&mut h, "T");
+    frame(&mut h, [button(P1, PointerButton::Primary, true)]);
+    for to in [P2, P1 + egui::vec2(3.0, 0.0)] {
+        frame(&mut h, [Event::PointerMoved(to)]);
+    }
+    let end = P1 + egui::vec2(3.0, 0.0);
+    frame(&mut h, [button(end, PointerButton::Primary, false)]);
+    settle(&mut h);
+    let entry = h.state().session.text_entry().expect("打っている");
+    assert_eq!(entry.text.wrap_width, None);
+    assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 極端な値を入れても、欄は画面の中に収まる。
+#[test]
+fn extreme_values_do_not_stretch_the_field() {
+    let mut h = typing_at_p1(true);
+    let before = field(&h).width();
+    for n in 0..3 {
+        click_value(&mut h, n);
+        command(&mut h, Key::A);
+        type_text(&mut h, "1e300");
+        press(&mut h, Key::Enter);
+        assert!(
+            (field(&h).width() - before).abs() < 1.0,
+            "{n}: {:?}",
+            field(&h)
+        );
+    }
+}
+
+/// 直している文字が置けない形の間は、パネルからの変更を断る。打った分は消えない。
+#[test]
+fn panels_wait_while_the_edit_cannot_be_placed() {
+    let mut h = app();
+    let id = add_text(&mut h, P1, "居間");
+    double_click_text(&mut h, id);
+    type_text(&mut h, "と台所");
+    let entry = h.state_mut().session.text_entry_mut();
+    entry.expect("打っている").text.height = f64::MAX;
+    settle(&mut h);
+    let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
+    let (doc, session) = h.state_mut().parts_mut();
+    session.apply_external(Box::new(lock), doc);
+    settle(&mut h);
+    assert_eq!(typing(&h).as_deref(), Some("居間と台所"));
+    assert!(errors(&h)
+        .pop()
+        .is_some_and(|e| e.contains("図面に置けません")));
+}
+
+/// 位置より先に打った文字が置かれずに終わったら、そう伝える。数字だけなら、打つ順を案内する。
+#[test]
+fn unplaced_text_is_mentioned() {
+    for by_ribbon in [false, true] {
+        let mut h = app();
+        hover(&mut h, P1);
+        run(&mut h, "T");
+        run(&mut h, "101");
+        assert!(errors(&h)
+            .pop()
+            .is_some_and(|e| e.contains("数字だけの文字")));
+        run(&mut h, "台所");
+        if by_ribbon {
+            click_label(&mut h, "LINE");
+        } else {
+            press(&mut h, Key::Escape);
+        }
+        let told = infos(&h);
+        let told = told.iter().filter(|l| l.contains("置いていません"));
+        assert_eq!(told.count(), 1);
+    }
+}
+
+/// 数値の欄をクリックして変えずに離れても、表示で丸めた値にならない。打った値は、表示が同じでも入る。
+#[test]
+fn touching_a_field_keeps_its_exact_value() {
+    let height = 12_345_678.123_4;
+    let width = 98_765_432.123_4;
+    let angle = 0.123_456_789_f64;
+    let mut h = typing_at_p1(true);
+    let entry = h.state_mut().session.text_entry_mut().expect("打っている");
+    entry.text.height = height;
+    entry.text.rotation = angle;
+    entry.text.wrap_width = Some(width);
+    settle(&mut h);
+    for n in 0..3 {
+        click_value(&mut h, n);
+        press(&mut h, Key::Enter);
+    }
+    let text = &h.state().session.text_entry().expect("打っている").text;
+    assert!(text.height.total_cmp(&height).is_eq(), "{}", text.height);
+    assert!(text.rotation.total_cmp(&angle).is_eq(), "{}", text.rotation);
+    assert_eq!(text.wrap_width, Some(width));
+
+    click_value(&mut h, 0);
+    command(&mut h, Key::A);
+    type_text(&mut h, "12345678.5678");
+    press(&mut h, Key::Enter);
+    let text = &h.state().session.text_entry().expect("打っている").text;
+    assert!(eq_len(text.height, 12_345_678.567_8), "{}", text.height);
+}
+
+/// 値は 1 文字ずつ打てる。打ちかけの値を断ったり直したりしても、続きは打った所に付く。
+#[test]
+fn values_can_be_typed_one_character_at_a_time() {
+    for (n, typed) in [
+        (0, "0.05"),
+        (1, "0.05"),
+        (1, "12.3"),
+        (1, "33.7"),
+        (1, "-30"),
+        (1, "400"),
+        (2, "0.05"),
+        (2, "120.5"),
+    ] {
+        let mut h = typing_at_p1(true);
+        click_value(&mut h, n);
+        command(&mut h, Key::A);
+        for c in typed.chars() {
+            type_text(&mut h, &c.to_string());
+        }
+        press(&mut h, Key::Enter);
+        let text = &h.state().session.text_entry().expect("打っている").text;
+        let want: f64 = typed.parse().expect("数値");
+        let (got, want) = match n {
+            0 => (text.height, want),
+            1 => (text.rotation, wrap_signed(want.to_radians())),
+            _ => (text.wrap_width.unwrap_or_default(), want),
+        };
+        assert!(eq_len(got, want), "{n} {typed}: {got}");
+    }
 }

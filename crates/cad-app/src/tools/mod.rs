@@ -405,10 +405,15 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 途中でやめたときに、図面に残らなかったもの（打った文字など）があれば、その案内。
+    fn note_on_cancel(&self) -> Option<&'static str> {
+        None
+    }
+
     /// いまの段階の点を、押した所 `from` から離した所 `to` までのドラッグ（枠の対角）でも受け取るなら、
     /// その枠の幅。
-    fn box_width(&self, from: Point2, to: Point2, settings: &ToolSettings) -> Option<f64> {
-        let _ = (from, to, settings);
+    fn box_width(&self, from: Point2, to: Point2, ctx: &ToolCtx<'_>) -> Option<f64> {
+        let _ = (from, to, ctx);
         None
     }
 
