@@ -48,7 +48,8 @@ pub struct Extended {
     pub added: Vec<Geometry>,
 }
 
-const NO_CROSSING: CadError = CadError::NotEditable("交わる図形がありません（丸ごと消すなら E）");
+/// 交わる図形が無くて切れない。丸ごと消す手があることは、画面の側で足す（キーの名前はここでは決めない）。
+pub const NO_CROSSING: CadError = CadError::NotEditable("交わる図形がありません");
 const ONE_CROSSING: CadError =
     CadError::NotEditable("円や閉じた図形は、交わる所が 2 つ以上ないと切れません");
 const NOTHING_AHEAD: CadError = CadError::NotEditable("この向きに、伸ばす先の図形がありません");
@@ -87,7 +88,7 @@ pub fn trim<'a>(
         }
         let inner = cuts
             .into_iter()
-            .filter(|s| *s > path.tol && *s < total - path.tol);
+            .filter(|s| *s > path.least && *s < total - path.least);
         [0.0].into_iter().chain(inner).chain([total]).collect()
     };
 

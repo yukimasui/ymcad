@@ -753,20 +753,6 @@ impl Session {
         self.offsets.runs.get()
     }
 
-    /// `target` をクリックしても断られるなら、その理由（[`Tool::entity_refusal`]）。
-    pub fn entity_refusal(
-        &self,
-        target: &ClickTarget,
-        doc: &Document,
-        boundaries: &mut Boundaries,
-    ) -> Option<String> {
-        let ClickTarget::Entity { id, at } = *target else {
-            return None;
-        };
-        let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
-        self.tool.as_ref()?.entity_refusal(id, at, &mut ctx)
-    }
-
     /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
     pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
         let ClickTarget::Entity { id, at } = *target else {
@@ -1485,7 +1471,7 @@ impl Session {
         doc: &mut Document,
     ) -> bool {
         let shown = unseen::Before::new(doc, []);
-        let applied = self.apply(cmd, tool.name(), doc);
+        let applied = self.apply(cmd, tool.name_now(self.shift), doc);
         if applied {
             tool.placed(&shown.created(doc));
             if before.is_typing() {
@@ -1554,7 +1540,12 @@ impl Session {
         let applied = match doc.apply(cmd) {
             Ok(()) => true,
             Err(e) => {
-                self.cmdline.error(format!("{}: {e}", display_name(name)));
+                // 「TRIM: 編集できません: …」と前置きを重ねない。
+                let why = match e {
+                    cad_core::CadError::NotEditable(_) => crate::tools::offset::reason(&e),
+                    e => e.to_string(),
+                };
+                self.cmdline.error(format!("{}: {why}", display_name(name)));
                 false
             }
         };
@@ -1624,17 +1615,21 @@ impl Session {
     /// `StepInput::Entity { id, at }` と同じ値なので、プレビューとクリックの結果は一致する。
     /// どのツールが対応するかはツールが決める（コマンド名で分岐しない）。
     /// `boundaries` は境界の列のキャッシュ（`hover::Hover` が持つ）。
+    ///
+    /// # Errors
+    ///
+    /// クリックしても断られる理由。見え方と同じ 1 回の計算から出す。
     pub fn entity_preview(
         &self,
         target: &ClickTarget,
         doc: &Document,
         boundaries: &mut Boundaries,
-    ) -> Option<EntityPreview> {
-        let ClickTarget::Entity { id, at } = *target else {
-            return None;
+    ) -> Result<Option<EntityPreview>, String> {
+        let (ClickTarget::Entity { id, at }, Some(tool)) = (target, &self.tool) else {
+            return Ok(None);
         };
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
-        self.tool.as_ref()?.entity_preview(id, at, &mut ctx)
+        tool.entity_preview(*id, *at, &mut ctx)
     }
 
     /// いまなぞり終えたら図面がどう変わるか。`picked` は、横切った図形と、それぞれの横切った所。
@@ -1648,7 +1643,7 @@ impl Session {
         self.tool.as_ref()?.trace_preview(picked, &mut ctx)
     }
 
-    /// 何も無い所から始めたドラッグを、なぞって指す操作として受け取るか（[`Tool::wants_trace`]）。
+    /// 左ドラッグを、なぞって指す操作として受け取るか（[`Tool::wants_trace`]）。
     #[must_use]
     pub fn wants_trace(&self) -> bool {
         self.pick_stage() == PickStage::Entity
@@ -4620,6 +4615,47 @@ mod flow_tests {
             });
             assert_eq!(flat.collect::<Vec<_>>(), [kept], "{x} を切った");
             assert_eq!(def.bindings.len(), bindings, "{x} を切った");
+        }
+    }
+
+    /// 編集中に、式で決まっている端は伸ばせない。伸ばしても、終えたときに式の値へ戻る（ADR-0060）。反対の端は伸ばせる。
+    #[test]
+    fn a_bound_end_refuses_to_grow() {
+        for (x, grown) in [(9.0, (0.0, 10.0)), (1.0, (-5.0, 10.0))] {
+            let (mut s, mut doc) = setup_two_line_component();
+            for word in ["PA", "窓", "幅", "10", "BI", "窓", "0", "終点X", "幅"] {
+                feed(&mut s, &mut doc, word);
+            }
+            feed(&mut s, &mut doc, "BE");
+            click(&mut s, &mut doc, 5.0, 0.0);
+            draw_line(&mut s, &mut doc, "-5,-1", "-5,1");
+            draw_line(&mut s, &mut doc, "15,-1", "15,1");
+            feed(&mut s, &mut doc, "EX");
+            let target = s.click_target(
+                Point2::new(x, 0.0),
+                0.5,
+                false,
+                &doc,
+                &mut selection::ScanAll,
+            );
+            let shown = s.entity_preview(&target, &doc, &mut Boundaries::default());
+            click(&mut s, &mut doc, x, 0.0);
+            let bound = "この端は式で決まっているので、伸ばせません";
+            let is_told = s.cmdline.history().any(|l| l.text.contains(bound));
+            assert_eq!(is_told, x > 5.0, "{x}");
+            assert_eq!(shown.err().as_deref(), is_told.then_some(bound), "{x}");
+
+            enter(&mut s, &mut doc);
+            feed(&mut s, &mut doc, "BC");
+            assert!(s.editing().is_none(), "前提: 終えられた");
+            let def = doc.definitions().by_name("窓").expect("あるはず");
+            let def = doc.definitions().get(def).expect("引ける");
+            let flat = def.entities.iter().filter_map(|e| match &e.geom {
+                Geometry::Line(l) if l.a.y == 0.0 && l.b.y == 0.0 => Some((l.a.x, l.b.x)),
+                _ => None,
+            });
+            assert_eq!(flat.collect::<Vec<_>>(), [grown], "{x} を伸ばした");
+            assert_eq!(def.bindings.len(), 1, "{x}");
         }
     }
 

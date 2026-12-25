@@ -10,9 +10,10 @@ use cad_core::geom::corner::{can_corner, picked_part, CornerChange};
 use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::trim::{extend, trim};
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
-use cad_core::{CadError, Command, EntityId, Geometry};
+use cad_core::{CadError, Command, Document, EntityId, Geometry};
 
 use crate::cmdline::coord;
+use crate::editing::EditSession;
 use crate::properties::fmt_short;
 
 use super::offset::reason;
@@ -879,12 +880,26 @@ impl CutTool {
         self.is_extend != shift
     }
 
-    fn command(&self, picked: Vec<Picked>, ctx: &ToolCtx<'_>) -> Box<dyn Command> {
-        if self.extends(ctx.shift) {
-            return Box::new(ExtendEntities::new("EXTEND", picked));
+    /// 図面へ渡す手。1 つも変えられないと分かっていれば断る。
+    fn apply(&self, mut picked: Vec<Picked>, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if !self.extends(ctx.shift) {
+            let renewed = outgrown(&picked, ctx);
+            let cut = TrimEntities::new("TRIM", picked).with_new_ids(renewed);
+            return StepOutcome::ApplyAndContinue(Box::new(cut));
         }
-        let renewed = outgrown(&picked, ctx);
-        Box::new(TrimEntities::new("TRIM", picked).with_new_ids(renewed))
+        if ctx.editing.is_some() {
+            let edges = CutEdges::of(ctx.doc);
+            picked.retain(|(id, at)| {
+                let entity = ctx.doc.entities().get(*id);
+                let grown = entity.map(|e| (e, extend(&e.geom, edges.except(*id), at)));
+                // 伸ばせないものは残す。断る理由は、図面へ渡したときに出る。
+                !matches!(grown, Some((e, Ok(r))) if !keeps_bindings(*id, &e.geom, &r.geom, ctx.editing, ctx.doc))
+            });
+            if picked.is_empty() {
+                return StepOutcome::Reject(BOUND_END.to_owned());
+            }
+        }
+        StepOutcome::ApplyAndContinue(Box::new(ExtendEntities::new("EXTEND", picked)))
     }
 
     /// 指した所で図面がどう変わるか。実行と同じ関数・同じ相手で求める。1 つも変わらなければ、はじめの理由。
@@ -893,7 +908,7 @@ impl CutTool {
         picked: &[Picked],
         ctx: &mut PreviewCtx<'_>,
     ) -> Result<EntityPreview, CadError> {
-        let doc = ctx.tool.doc;
+        let (doc, editing) = (ctx.tool.doc, ctx.tool.editing);
         let extends = self.extends(ctx.tool.shift);
         let edges = ctx.edges();
         let mut preview = EntityPreview::default();
@@ -901,7 +916,13 @@ impl CutTool {
         for (id, at) in picked {
             let entity = doc.entities().get(*id).ok_or(CadError::EntityNotFound)?;
             let result = if extends {
-                extend(&entity.geom, edges.except(*id), at).map(|r| preview.added.extend(r.added))
+                extend(&entity.geom, edges.except(*id), at).and_then(|r| {
+                    if !keeps_bindings(*id, &entity.geom, &r.geom, editing, doc) {
+                        return Err(CadError::NotEditable(BOUND_END));
+                    }
+                    preview.added.extend(r.added);
+                    Ok(())
+                })
             } else {
                 trim(&entity.geom, edges.except(*id), at).map(|r| preview.removed.extend(r.removed))
             };
@@ -916,25 +937,40 @@ impl CutTool {
     }
 }
 
+/// 伸ばす端が式で決まっているときの理由。伸ばしても、編集を終えたときに式の値へ戻る。
+const BOUND_END: &str = "この端は式で決まっているので、伸ばせません";
+
+/// `id` の形を `before` から `after` に変えても、付いている式の指す所の値が変わらないか。
+fn keeps_bindings(
+    id: EntityId,
+    before: &Geometry,
+    after: &Geometry,
+    editing: Option<&EditSession>,
+    doc: &Document,
+) -> bool {
+    editing.is_none_or(|editing| {
+        let bindings = editing.bindings(doc, id);
+        bindings.iter().all(|b| b.slot.is_untouched(before, after))
+    })
+}
+
 /// コンポーネントの中身のうち、切ると、式の指す所が変わる図形。
 ///
 /// 元の ID を引き継ぐと、編集を終えたときに式の値が当てはまり、切った線が元へ戻る。
 fn outgrown(picked: &[Picked], ctx: &ToolCtx<'_>) -> Vec<EntityId> {
-    let Some(editing) = ctx.editing else {
+    if ctx.editing.is_none() {
         return Vec::new();
-    };
+    }
     let edges = CutEdges::of(ctx.doc);
     let is_outgrown = |(id, at): &&Picked| {
-        let bindings = editing.bindings(ctx.doc, *id);
-        let Some(entity) = ctx.doc.entities().get(*id).filter(|_| !bindings.is_empty()) else {
+        let Some(entity) = ctx.doc.entities().get(*id) else {
             return false;
         };
         let cut = trim(&entity.geom, edges.except(*id), at);
         let Ok([first, ..]) = cut.as_ref().map(|r| &r.kept[..]) else {
             return false;
         };
-        let holds = |b: &&cad_core::component::Binding| b.slot.is_untouched(&entity.geom, first);
-        !bindings.iter().all(holds)
+        !keeps_bindings(*id, &entity.geom, first, ctx.editing, ctx.doc)
     };
     picked
         .iter()
@@ -945,7 +981,11 @@ fn outgrown(picked: &[Picked], ctx: &ToolCtx<'_>) -> Vec<EntityId> {
 
 impl Tool for CutTool {
     fn name(&self) -> &'static str {
-        if self.is_extend {
+        self.name_now(false)
+    }
+
+    fn name_now(&self, shift: bool) -> &'static str {
+        if self.extends(shift) {
             "EXTEND"
         } else {
             "TRIM"
@@ -977,11 +1017,14 @@ impl Tool for CutTool {
 
     fn trace(&mut self, picked: Vec<Picked>, ctx: &ToolCtx<'_>) -> StepOutcome {
         if picked.is_empty() {
-            return StepOutcome::Reject(
-                "なぞった線が、切る・伸ばす図形を横切っていません".to_owned(),
-            );
+            let missed = if self.extends(ctx.shift) {
+                "なぞった線が、伸ばす図形を横切っていません"
+            } else {
+                "なぞった線が、切る図形を横切っていません"
+            };
+            return StepOutcome::Reject(missed.to_owned());
         }
-        StepOutcome::ApplyAndContinue(self.command(picked, ctx))
+        self.apply(picked, ctx)
     }
 
     fn pointer_hints(&self, shift: bool) -> &'static [(&'static str, &'static str)] {
@@ -995,9 +1038,7 @@ impl Tool for CutTool {
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
-            StepInput::Entity { id, at } => {
-                StepOutcome::ApplyAndContinue(self.command(vec![(id, vec![at])], ctx))
-            }
+            StepInput::Entity { id, at } => self.apply(vec![(id, vec![at])], ctx),
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             // 図形を拾えなかったクリック。外したことを伝えて続行する。
@@ -1012,18 +1053,13 @@ impl Tool for CutTool {
         id: EntityId,
         at: Point2,
         ctx: &mut PreviewCtx<'_>,
-    ) -> Option<EntityPreview> {
-        self.trace_preview(&[(id, vec![at])], ctx)
+    ) -> Result<Option<EntityPreview>, String> {
+        let preview = self.effect(&[(id, vec![at])], ctx);
+        preview.map(Some).map_err(|e| reason(&e))
     }
 
     fn trace_preview(&self, picked: &[Picked], ctx: &mut PreviewCtx<'_>) -> Option<EntityPreview> {
         self.effect(picked, ctx).ok()
-    }
-
-    /// 何も起きない図形に乗せたら、クリックした後に出るのと同じ理由を出す（Issue #69）。
-    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &mut PreviewCtx<'_>) -> Option<String> {
-        let refused = self.effect(&[(id, vec![at])], ctx).err()?;
-        Some(reason(&refused))
     }
 }
 
@@ -1318,15 +1354,11 @@ impl Tool for CornerTool {
         id: EntityId,
         at: Point2,
         ctx: &mut PreviewCtx<'_>,
-    ) -> Option<EntityPreview> {
-        let (_, change) = self.plan(id, at, &ctx.tool).ok()??;
-        Some(EntityPreview {
+    ) -> Result<Option<EntityPreview>, String> {
+        let plan = self.plan(id, at, &ctx.tool)?;
+        Ok(plan.map(|(_, change)| EntityPreview {
             removed: change.removed,
             added: change.added,
-        })
-    }
-
-    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &mut PreviewCtx<'_>) -> Option<String> {
-        self.plan(id, at, &ctx.tool).err()
+        }))
     }
 }

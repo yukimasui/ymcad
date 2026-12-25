@@ -22,7 +22,7 @@ use crate::recent::RecentFiles;
 use crate::render;
 use crate::resolved::ResolvedInstances;
 use crate::ribbon::{Press, Ribbon};
-use crate::selection::{Picker, WindowMode};
+use crate::selection::WindowMode;
 use crate::session::{ClickTarget, Session, UiAction};
 use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
 use crate::shortcuts;
@@ -315,7 +315,7 @@ pub struct CadApp {
     text_editor: TextEditor,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
     box_from: Option<Point2>,
-    /// なぞって指している途中の跡（TRIM / EXTEND）。何も無い所を押したときから、離すまで。
+    /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
     trace: Option<Trace>,
     /// 前のクリックのとき、コマンドを実行していなかったか。コマンドの最後のクリックに続けて押したのを、
     /// ダブルクリックにしない。
@@ -1532,10 +1532,11 @@ impl CadApp {
         !response.drag_stopped_by(egui::PointerButton::Primary)
     }
 
-    /// 何も無い所から始めたドラッグで、図形を横切ってなぞる段階（TRIM / EXTEND）。
+    /// 左ドラッグで、図形を横切ってなぞる段階（TRIM / EXTEND）。
     ///
     /// なぞっている間と、なぞり終えたフレームで `true`。まだクリックの範囲なら `false` で、離すとふつうの
-    /// クリックになる。図形の上を押したときは始めない。1 本を切るつもりで手が揺れても、いままでどおり切れる。
+    /// クリックになる。図形の上を押しても始められる。混んだ所には、図形から離れて押せる所が無い。
+    /// 押した図形は、横切らなくても含める。線の真上を押すと、横切ったかが計算の誤差で決まってしまう。
     fn drag_trace(
         &mut self,
         response: &egui::Response,
@@ -1551,9 +1552,17 @@ impl CadApp {
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     ..
-                } if response.contains_pointer() && self.may_trace(*pos, pick_tolerance) => {
+                } if response.contains_pointer() && self.may_trace(*pos) => {
                     let from = self.viewport.screen_to_model(*pos);
-                    self.trace = Some(Trace::new(&self.doc, from));
+                    let picker = self.hover.picker();
+                    let pressed =
+                        self.session
+                            .click_target(from, pick_tolerance, shift, &self.doc, picker);
+                    let pressed = match pressed {
+                        ClickTarget::Entity { id, at } => Some((id, vec![at])),
+                        _ => None,
+                    };
+                    self.trace = Some(Trace::new(&self.doc, from, pressed));
                 }
                 egui::Event::PointerMoved(pos) => self.trace_to(*pos),
                 egui::Event::PointerButton {
@@ -1581,15 +1590,8 @@ impl CadApp {
     }
 
     /// `pos` を押したら、なぞり始めるか。
-    fn may_trace(&mut self, pos: egui::Pos2, pick_tolerance: f64) -> bool {
-        let at = self.viewport.screen_to_model(pos);
-        self.session.wants_trace()
-            && self.viewport.rect().contains(pos)
-            && self
-                .hover
-                .picker()
-                .pick(&self.doc, at, pick_tolerance)
-                .is_none()
+    fn may_trace(&self, pos: egui::Pos2) -> bool {
+        self.session.wants_trace() && self.viewport.rect().contains(pos)
     }
 
     /// なぞっているポインタが `pos` へ動いた。

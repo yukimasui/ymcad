@@ -6,10 +6,11 @@ use cad_core::command::OffsetEntities;
 use cad_core::geom::offset::{
     can_offset, distance_through, offset, workload, MAX_DISTANCE, TOO_FAR,
 };
+use cad_core::geom::trim::NO_CROSSING;
 use cad_core::geom::{OffsetCorner, Point2, Side};
 use cad_core::{CadError, EntityId, Geometry};
 
-use super::{PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
+use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
 
@@ -109,8 +110,13 @@ impl OffsetCache {
 }
 
 /// 断る理由。「編集できません:」などの前置きは、カーソルのそばに出すには長いので付けない。
-pub(super) fn reason(e: &CadError) -> String {
+///
+/// TRIM で切れない線は、消す手を足す。コマンドの途中では `E` を受け付けないので、先に終える所から書く。
+pub(crate) fn reason(e: &CadError) -> String {
     match e {
+        CadError::NotEditable(why) if *e == NO_CROSSING => {
+            format!("{why}（丸ごと消すなら Enter で終えてから E）")
+        }
         CadError::DegenerateGeometry(why) | CadError::NotEditable(why) => (*why).to_owned(),
         other => other.to_string(),
     }
@@ -454,13 +460,15 @@ impl Tool for OffsetTool {
         self.distance(ctx.typed, cursor, ctx)
     }
 
-    fn entity_refusal(
+    /// 形は、距離と側が決まるまで無い。相手にできない図形だけ、理由を出す。
+    fn entity_preview(
         &self,
         id: EntityId,
         _at: Point2,
         ctx: &mut PreviewCtx<'_>,
-    ) -> Option<String> {
-        let e = ctx.tool.doc.entities().get(id)?;
-        can_offset(&e.geom).err().map(|e| reason(&e))
+    ) -> Result<Option<EntityPreview>, String> {
+        let entity = ctx.tool.doc.entities().get(id);
+        entity.map_or(Ok(()), |e| can_offset(&e.geom).map_err(|e| reason(&e)))?;
+        Ok(None)
     }
 }
