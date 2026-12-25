@@ -19,6 +19,7 @@ use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, EntityId, Geometry};
 
 mod curve;
+mod dimension;
 mod text;
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
@@ -495,6 +496,7 @@ pub fn draw_geometry(
         Geometry::Circle(c) => curve::draw_circle(painter, vp, c, stroke, linetype),
         Geometry::Arc(a) => curve::draw_arc(painter, vp, a, stroke, linetype),
         Geometry::Text(t) => text::draw_text(painter, vp, t, stroke),
+        Geometry::Dimension(d) => dimension::draw_parts(painter, vp, &d.parts(), stroke),
     }
 }
 
@@ -966,6 +968,15 @@ pub fn draw_polar_guide(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) 
             1.0,
         ));
     }
+}
+
+/// ほかの図形にそろえていることを示す点線を描く。
+pub fn draw_guide(painter: &egui::Painter, vp: &Viewport, line: &Line) {
+    let Some(shown) = line.clip_to(vp.visible_model_rect()) else {
+        return;
+    };
+    let ends = [vp.model_to_screen(shown.a), vp.model_to_screen(shown.b)];
+    painter.extend(egui::Shape::dotted_line(&ends, POLAR_GUIDE_COLOR, 5.0, 1.0));
 }
 
 /// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。

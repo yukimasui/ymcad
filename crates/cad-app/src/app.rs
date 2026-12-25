@@ -952,6 +952,7 @@ impl CadApp {
         let cursor = tracked.map(|t| t.point);
         // 直接距離入力と寸法入力の向きはこの位置（固定をかける前）から決める。
         self.session.set_cursor(cursor);
+        self.session.set_snapped(self.snapped.map(|s| s.kind));
         // 寸法入力で固定した値（錠前）をかける。ラバーバンドはこの位置で描き、
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
@@ -984,6 +985,7 @@ impl CadApp {
         let shift = ui.input(|i| i.modifiers.shift);
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
+        self.session.set_pointed(self.hover.pointed());
         let traced = traced.map(|trace| {
             self.hover
                 .update_trace(&self.session, &self.doc, trace, shift);
@@ -1066,6 +1068,9 @@ impl CadApp {
             &preview,
             &mut self.resolved,
         );
+        for guide in self.session.guides(self.cursor_model, &self.doc) {
+            render::draw_guide(&painter, &self.viewport, &guide);
+        }
         // プロパティパネルで値をドラッグしている間の仮の形（Issue #31 段階 2）。図面はまだ変えて
         // いないので、ラバーバンドと同じ経路で描く。
         render::draw_preview(
@@ -2645,9 +2650,10 @@ impl eframe::App for CadApp {
             .set_dimension_base(dimension_base, dimension_kind);
         // 文字を打っている間も、モーダルが出ているときと同じくコマンドラインを休ませる。
         let resting = self.files.is_modal() || self.session.text_entry().is_some();
+        let raw_text = self.session.wants_raw_text();
         self.session
             .cmdline
-            .begin_frame(&ctx, allow_suggestions, resting);
+            .begin_frame(&ctx, allow_suggestions, resting, raw_text);
         // Shift の一時反転（Issue #36）。キーの持ち主と変換中が決まった後、ステータスバーと
         // キャンバスより前に 1 回だけ決める（同じフレームの表示と拘束が同じ Shift の値を見る）。
         self.shift_flip = self.shift_flip_for_frame(&ctx);

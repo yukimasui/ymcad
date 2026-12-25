@@ -5,10 +5,13 @@
 //! 特に **DXF R12 が落としていた 4 つ**（作図線・グループ・線種・日本語名）を
 //! 個別のテストで押さえる。
 
+use cad_core::command::SetDrawingSettings;
 use cad_core::command::{AddEntities, AddLayer, CreateGroup, DeleteLayer, SetLayerProperties};
+use cad_core::dimension::DimStyle;
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
 use cad_core::native::{read, write};
+use cad_core::settings::DrawingSettings;
 use cad_core::{AciColor, CadError, ColorSpec, Document, Entity, EntityId, Geometry, LayerId};
 
 // ---- 下準備 ---------------------------------------------------------------
@@ -56,10 +59,12 @@ fn assert_same_drawing(a: &Document, b: &Document) {
     }
 }
 
-/// 前の版の形で書いたバイト列。図面の設定（v6。現在レイヤの 4 バイト）は無い。
+/// 前の版の形で書いたバイト列。図面の設定（v6。現在レイヤの 4 バイトと、
+/// 決めていない寸法の見た目の 1 バイト）は無い。
 fn write_as_version(doc: &Document, version: u32) -> Vec<u8> {
     let mut bytes = write::write_to_bytes(doc);
-    bytes.truncate(bytes.len() - 4);
+    assert_eq!(doc.settings().dim_style, None);
+    bytes.truncate(bytes.len() - 5);
     bytes[8..12].copy_from_slice(&version.to_le_bytes());
     bytes
 }
@@ -1280,6 +1285,8 @@ fn a_drawing_without_arcs_is_written_as_before() {
     expected.extend_from_slice(&0u32.to_le_bytes());
     // 図面の設定。現在レイヤは 0 番目。
     expected.extend_from_slice(&0u32.to_le_bytes());
+    // これから置く寸法の見た目は、決めていない。
+    expected.push(0);
     assert_eq!(write::write_to_bytes(&doc), expected);
 }
 
@@ -1322,6 +1329,16 @@ fn a_version_4_file_is_still_readable() {
     for doc in [build_arc_doc(), build_parametric_doc()] {
         let v4 = write_as_version(&doc, 4);
         let loaded = read::read_from_bytes(&v4).expect("v4 として読めるはず");
+        assert_same_drawing(&doc, &loaded);
+    }
+}
+
+/// **形式 v5 のファイルが引き続き読めること。** 寸法を使っていない図面は、版の数字のほかは v5 と同じ。
+#[test]
+fn a_version_5_file_is_still_readable() {
+    for doc in [build_text_doc(), build_parametric_doc()] {
+        let v5 = write_as_version(&doc, 5);
+        let loaded = read::read_from_bytes(&v5).expect("v5 として読めるはず");
         assert_same_drawing(&doc, &loaded);
     }
 }
@@ -1616,9 +1633,10 @@ fn a_broken_current_layer_opens_on_layer_zero_with_a_warning() {
     let wall = add_layer(&mut doc, "壁", AciColor::RED);
     doc.set_current_layer(wall).expect("切り替えられる");
     let mut bytes = write::write_to_bytes(&doc);
-    let at = bytes.len() - 4;
+    // 後ろの 1 バイトは、決めていない寸法の見た目。
+    let at = bytes.len() - 5;
     for broken in [2, u32::MAX] {
-        bytes[at..].copy_from_slice(&broken.to_le_bytes());
+        bytes[at..at + 4].copy_from_slice(&broken.to_le_bytes());
         let (opened, warnings) = read::read_with_warnings(&bytes).expect("開ける");
         assert_eq!(opened.layers().current(), LayerId::ZERO);
         assert!(
@@ -1626,4 +1644,35 @@ fn a_broken_current_layer_opens_on_layer_zero_with_a_warning() {
             "{warnings:?}"
         );
     }
+}
+
+/// これから置く寸法の見た目は、図面といっしょに残る。
+#[test]
+fn the_dimension_style_of_the_drawing_survives() {
+    let mut doc = Document::new();
+    assert_eq!(roundtrip(&doc).settings().dim_style, None);
+    let style = DimStyle {
+        scale: 50.0,
+        decimals: 1,
+        ..DimStyle::default()
+    };
+    let settings = DrawingSettings {
+        dim_style: Some(style),
+    };
+    doc.apply(Box::new(SetDrawingSettings::new("DIM", settings)))
+        .expect("決められる");
+    let opened = roundtrip(&doc);
+    assert_eq!(opened.settings().dim_style, Some(style));
+    assert!(
+        !opened.history().can_undo(),
+        "開いただけで取り消せるものは無い"
+    );
+
+    let mut bytes = write::write_to_bytes(&doc);
+    let scale = bytes.len() - 4 - 2 * 8;
+    bytes[scale..scale + 8].copy_from_slice(&0.0f64.to_le_bytes());
+    assert!(
+        read::read_from_bytes(&bytes).is_err(),
+        "尺度 0 では描けない"
+    );
 }

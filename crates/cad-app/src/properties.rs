@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use cad_core::component::DefinitionTable;
 use cad_core::geom::Segment;
 use cad_core::layer::Layer;
-use cad_core::{Document, Geometry, LayerId};
+use cad_core::{DimShape, Document, Geometry, LayerId};
 
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
@@ -54,6 +54,7 @@ pub enum Kind {
     Xline,
     Instance,
     Text,
+    Dimension,
 }
 
 impl Kind {
@@ -68,6 +69,7 @@ impl Kind {
             Self::Xline => "作図線",
             Self::Instance => "配置",
             Self::Text => "文字",
+            Self::Dimension => "寸法",
         }
     }
 }
@@ -83,6 +85,7 @@ pub fn kind_of(geom: &Geometry) -> Kind {
         Geometry::Xline(_) => Kind::Xline,
         Geometry::Instance(_) => Kind::Instance,
         Geometry::Text(_) => Kind::Text,
+        Geometry::Dimension(_) => Kind::Dimension,
     }
 }
 
@@ -121,6 +124,8 @@ impl Item {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
         let value = if field == Field::TextWrapWidth {
             fmt_wrap(v)
+        } else if field == Field::DimDecimals {
+            format!("{v:.0}")
         } else if field.is_angle() {
             fmt_deg(v)
         } else {
@@ -310,6 +315,19 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::toggle("反転", Toggle::Flipped, i.placement.flipped),
             ]
         }
+        // 中身は `properties_text.rs`、矢印の形と値の書き方は `properties_dimension.rs` が出す。
+        Geometry::Dimension(d) => {
+            let mut rows = vec![
+                Item::new("種類", dimension_kind(&d.shape).to_owned()),
+                Item::new("測った値", d.value_text()),
+            ];
+            let is_angle = matches!(d.shape, DimShape::Angular { .. });
+            let fields = DIMENSION_FIELDS.into_iter();
+            // 角度には倍率を掛けない。
+            let fields = fields.filter(|(_, f)| !(is_angle && *f == F::DimFactor));
+            rows.extend(fields.map(|(label, field)| num(label, field)));
+            rows
+        }
         // 中身と揃えは `properties_text.rs` が出す。
         Geometry::Text(_) => vec![
             num("位置 X", F::TextX),
@@ -320,6 +338,25 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("行送り", F::TextLineSpacing),
             num("折り返し", F::TextWrapWidth),
         ],
+    }
+}
+
+/// 寸法の数値の項目。大きさは紙の上の mm で、図面の上では尺度を掛ける。
+pub const DIMENSION_FIELDS: [(&str, Field); 5] = [
+    ("文字の高さ", Field::DimTextHeight),
+    ("矢印の大きさ", Field::DimArrowSize),
+    ("尺度 1:", Field::DimScale),
+    ("小数の桁", Field::DimDecimals),
+    ("値の倍率", Field::DimFactor),
+];
+
+/// 寸法の種類の名前。
+fn dimension_kind(shape: &DimShape) -> &'static str {
+    match shape {
+        DimShape::Linear { .. } => "長さ",
+        DimShape::Radius { .. } => "半径",
+        DimShape::Diameter { .. } => "直径",
+        DimShape::Angular { .. } => "角度",
     }
 }
 
@@ -391,7 +428,7 @@ impl Summary {
 /// 選択を要約する。図面に無い ID は数えない。
 #[must_use]
 pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
-    let mut counts = [0usize; 7];
+    let mut counts = [0usize; 8];
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
@@ -416,6 +453,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Kind::Xline,
         Kind::Instance,
         Kind::Text,
+        Kind::Dimension,
     ]
     .into_iter()
     .zip(counts)

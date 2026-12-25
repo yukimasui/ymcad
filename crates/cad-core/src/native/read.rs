@@ -25,9 +25,10 @@ use std::collections::BTreeMap;
 
 use crate::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents,
-    SetDefinitionParams, SetLayerProperties,
+    SetDefinitionParams, SetDrawingSettings, SetLayerProperties,
 };
 use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Slot, Value};
+use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
@@ -35,12 +36,14 @@ use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp, MAX_LEVELS};
 use crate::geom::tolerance::eq_len;
 use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use crate::layer::{AciColor, ColorSpec, LayerId, LineType};
+use crate::settings::DrawingSettings;
 use crate::text::{HAlign, Text, TextAlign, VAlign};
 
 use super::{
-    color_tag, expr_tag, kind, layer_flags, linetype, option_tag, param_type, placement_flags,
-    slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES, VERSION_WITH_COMPONENTS,
-    VERSION_WITH_PARAMS, VERSION_WITH_SETTINGS, VERSION_WITH_TEXT,
+    color_tag, dim_flags, dim_shape, expr_tag, kind, layer_flags, linetype, option_tag, param_type,
+    placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES,
+    VERSION_WITH_COMPONENTS, VERSION_WITH_DIMENSIONS, VERSION_WITH_PARAMS, VERSION_WITH_SETTINGS,
+    VERSION_WITH_TEXT,
 };
 
 /// 読み取ったレイヤ 1 件。
@@ -93,6 +96,7 @@ struct DefinitionRecord {
 struct SettingsRecord {
     /// 現在レイヤ。書いていないか、範囲外なら `None`。
     current_layer: Option<usize>,
+    drawing: DrawingSettings,
 }
 
 /// バイト列からネイティブ形式の図面を読む。直して開いたときも、そのことは伝えない。
@@ -271,7 +275,15 @@ pub fn read_file_with_warnings(path: &Path) -> Result<(Document, Vec<String>)> {
 /// 図面の設定を読む。
 fn read_settings(r: &mut Reader<'_>, layer_count: usize) -> Result<SettingsRecord> {
     let current_layer = Some(r.count()?).filter(|index| *index < layer_count);
-    Ok(SettingsRecord { current_layer })
+    let dim_style = match r.u8()? {
+        option_tag::NONE => None,
+        option_tag::SOME => Some(read_dim_style(r)?),
+        other => return Err(r.error(format!("寸法の見た目の有無が不正です: {other}"))),
+    };
+    Ok(SettingsRecord {
+        current_layer,
+        drawing: DrawingSettings { dim_style },
+    })
 }
 
 fn read_layer(r: &mut Reader<'_>) -> Result<LayerRecord> {
@@ -419,6 +431,13 @@ fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
                 .map_err(|e| r.error(format!("文字が妥当ではありません: {e}")))?;
             Ok(GeomRecord::Plain(Geometry::Text(text)))
         }
+        kind::DIMENSION if version >= VERSION_WITH_DIMENSIONS => {
+            let dimension = read_dimension(r)?;
+            dimension
+                .validate_values()
+                .map_err(|e| r.error(format!("寸法が妥当ではありません: {e}")))?;
+            Ok(GeomRecord::Plain(Geometry::Dimension(Box::new(dimension))))
+        }
         kind::INSTANCE => {
             let definition_index = r.count()?;
             let origin = r.point()?;
@@ -462,6 +481,79 @@ fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
         }
         other => Err(r.error(format!("未知の図形種別です: {other}"))),
     }
+}
+
+fn read_dimension(r: &mut Reader<'_>) -> Result<Dimension> {
+    let shape = match r.u8()? {
+        dim_shape::LINEAR => DimShape::Linear {
+            a: r.point()?,
+            b: r.point()?,
+            line_at: r.point()?,
+            angle: r.option(Reader::f64)?,
+        },
+        dim_shape::RADIUS => DimShape::Radius {
+            center: r.point()?,
+            on: r.point()?,
+        },
+        dim_shape::DIAMETER => DimShape::Diameter {
+            center: r.point()?,
+            on: r.point()?,
+        },
+        dim_shape::ANGULAR => DimShape::Angular {
+            vertex: r.point()?,
+            a: r.point()?,
+            b: r.point()?,
+            arc_at: r.point()?,
+        },
+        other => return Err(r.error(format!("未知の寸法の種類です: {other}"))),
+    };
+    Ok(Dimension {
+        shape,
+        text: r.option(Reader::string)?,
+        text_at: r.option(Reader::point)?,
+        style: read_dim_style(r)?,
+    })
+}
+
+fn read_dim_style(r: &mut Reader<'_>) -> Result<DimStyle> {
+    let text_height = r.f64()?;
+    let arrow_size = r.f64()?;
+    let ext_offset = r.f64()?;
+    let ext_overrun = r.f64()?;
+    let text_gap = r.f64()?;
+    let scale = r.f64()?;
+    let measure_factor = r.f64()?;
+    let arrow = match r.u8()? {
+        0 => ArrowShape::Filled,
+        1 => ArrowShape::Open,
+        2 => ArrowShape::Dot,
+        3 => ArrowShape::Oblique,
+        4 => ArrowShape::None,
+        other => return Err(r.error(format!("未知の寸法の矢印です: {other}"))),
+    };
+    let decimals = r.u8()?;
+    let angle_decimals = r.u8()?;
+    let flags = r.u8()?;
+    let unknown = flags & !(dim_flags::TRIM_ZEROS | dim_flags::THOUSANDS);
+    if unknown != 0 {
+        return Err(r.error(format!(
+            "寸法に未定義のフラグビットがあります: {unknown:#04x}"
+        )));
+    }
+    Ok(DimStyle {
+        text_height,
+        arrow_size,
+        arrow,
+        ext_offset,
+        ext_overrun,
+        text_gap,
+        scale,
+        decimals,
+        angle_decimals,
+        trim_zeros: flags & dim_flags::TRIM_ZEROS != 0,
+        thousands: flags & dim_flags::THOUSANDS != 0,
+        measure_factor,
+    })
 }
 
 /// 文字の揃え（横 + 3 × 縦）を読む。
@@ -599,6 +691,7 @@ fn build_document(
         None => doc.layers().current_on_open(None),
     };
     doc.set_current_layer(current)?;
+    doc.apply(Box::new(SetDrawingSettings::new("OPEN", settings.drawing)))?;
 
     // 開いた直後のファイルは Undo 履歴を持たず、未保存扱いにもしない。
     // `clear_history` を忘れると、読み込みに使ったコマンドが Undo できてしまう。
@@ -889,6 +982,15 @@ impl<'a> Reader<'a> {
 
     fn point(&mut self) -> Result<Point2> {
         Ok(Point2::new(self.f64()?, self.f64()?))
+    }
+
+    /// 値の有無のタグと、あれば中身を読む。
+    fn option<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<Option<T>> {
+        match self.u8()? {
+            option_tag::NONE => Ok(None),
+            option_tag::SOME => read(self).map(Some),
+            other => Err(self.error(format!("未知の値の有無の指定です: {other}"))),
+        }
     }
 
     /// 「長さ + UTF-8」の文字列を読む。

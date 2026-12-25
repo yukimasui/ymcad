@@ -29,6 +29,7 @@ mod notice;
 mod probe;
 mod properties;
 mod properties_bind;
+mod properties_dimension;
 mod properties_edit;
 mod properties_panel;
 mod properties_text;

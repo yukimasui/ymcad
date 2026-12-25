@@ -191,6 +191,7 @@ const OTHERS: &[(&str, &[&str])] = &[
         "既にある物の中身を変えるだけで、作らない",
         &[
             "ExtendEntities",
+            "FollowDimensions",
             "MirrorEntities",
             "MoveEntities",
             "MoveEntitiesToLayer",
@@ -201,6 +202,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "SetBinding",
             "SetDefinitionContents",
             "SetDefinitionParams",
+            "SetDrawingSettings",
             "SetInstanceOverride",
             "SetLayerProperties",
             "StretchEntities",

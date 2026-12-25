@@ -455,8 +455,7 @@ impl Text {
     /// そのまま読める向きか（−90° より大きく 90° 以下）。下から上へ読む縦の文字は読める向き。
     #[must_use]
     pub fn is_upright(&self) -> bool {
-        let a = wrap_signed(self.rotation);
-        eq_angle(a, FRAC_PI_2) || (a.abs() < FRAC_PI_2 && !eq_angle(a, -FRAC_PI_2))
+        is_readable(self.rotation)
     }
 
     /// 上下逆さまに読める向きなら、同じ場所のまま 180 度回して読める向きにする。
@@ -478,6 +477,21 @@ impl Text {
         out.align = self.align.turned();
         out
     }
+}
+
+/// 向き `angle` \[rad\] の行が、そのまま読めるか（−90° より大きく 90° 以下）。
+fn is_readable(angle: f64) -> bool {
+    let a = wrap_signed(angle);
+    eq_angle(a, FRAC_PI_2) || (a.abs() < FRAC_PI_2 && !eq_angle(a, -FRAC_PI_2))
+}
+
+/// `angle` \[rad\] に沿った行を、読める向き（−90° より大きく 90° 以下）にしたもの。
+pub(crate) fn readable_angle(angle: f64) -> f64 {
+    wrap_signed(if is_readable(angle) {
+        angle
+    } else {
+        angle + PI
+    })
 }
 
 /// 見える（線のある）文字が 1 つでもあるか。フォントに無い文字は四角が出るので、見える。

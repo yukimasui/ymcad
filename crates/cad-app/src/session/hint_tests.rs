@@ -33,10 +33,12 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 7] = [
+const TOOL_SOURCES: [&str; 9] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
+    include_str!("../tools/dimension.rs"),
+    include_str!("../tools/dimension/edit.rs"),
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
     include_str!("../tools/offset.rs"),
@@ -473,6 +475,22 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.text("ED")
         .click(height * ink.x, 110.0 + height * ink.y)
         .enter();
+    // 寸法: 続けて付ける・ひな形・尺度と、種類を決めて始めるもの。
+    w.esc()
+        .text("D")
+        .click(33.0, 0.0)
+        .click(33.0, -20.0)
+        .text("S")
+        .text("7")
+        .enter();
+    w.enter().text("T").text("4-<>").text("P");
+    w.click(30.0, 0.0).click(40.0, 9.0).esc();
+    w.esc().text("DLI").click(30.0, 0.0).click(40.0, 9.0).esc();
+    w.esc().text("DAL").click(33.0, 0.0).esc();
+    w.esc().text("DAN").click(33.0, 0.0).click(5.0, 3.0).esc();
+    for name in ["D", "DRA", "DDI"] {
+        w.esc().text(name).click(2.5, 50.0).esc();
+    }
     // 図形を指す（線の位置が変わる前に）
     w.esc().text("TR").enter();
     w.esc().text("EX").enter();
@@ -586,13 +604,14 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
 
 // ---- 案内のとおりに操作できる ------------------------------------------------------
 
-/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字の上と、何も無い所。
-const CLICKS: [(f64, f64); 9] = [
+/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字・円の上と、何も無い所。
+const CLICKS: [(f64, f64); 10] = [
     (2.0, 0.0),
     (5.0, 3.0),
     (31.0, 0.0),
     (105.0, 0.0),
     (201.0, 1.0),
+    (210.0, -100.0),
     (123.0, 457.0),
     (-31.0, 17.0),
     (64.0, -209.0),

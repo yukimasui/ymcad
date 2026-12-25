@@ -61,7 +61,10 @@ impl Path {
                 Source::Arc(*a),
             ),
             Geometry::Polyline(p) => (p.segments().collect(), p.closed, Source::Polyline),
-            Geometry::Xline(_) | Geometry::Text(_) | Geometry::Instance(_) => return None,
+            Geometry::Xline(_)
+            | Geometry::Text(_)
+            | Geometry::Dimension(_)
+            | Geometry::Instance(_) => return None,
         };
         let pieces: Vec<Segment> = pieces.into_iter().filter(|s| !s.is_degenerate()).collect();
         if pieces.is_empty() {

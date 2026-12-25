@@ -67,7 +67,13 @@ fn preview(
 struct Always(EntityId);
 
 impl Picker for Always {
-    fn pick(&mut self, _: &Document, _: Point2, _: f64) -> Option<EntityId> {
+    fn pick_usable(
+        &mut self,
+        _: &Document,
+        _: Point2,
+        _: f64,
+        _: &dyn Fn(&Entity) -> bool,
+    ) -> Option<EntityId> {
         Some(self.0)
     }
 }

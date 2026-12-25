@@ -849,6 +849,7 @@ mod tests {
             // 通過点と、そこから両方向へ 1 進んだ点。
             Geometry::Xline(x) => vec![x.origin, x.point_at(1.0), x.point_at(-1.0)],
             Geometry::Text(t) => t.strokes().into_iter().flatten().collect(),
+            Geometry::Dimension(d) => d.shape.measured_points(),
             // 区間ごとに両端と途中の点。円弧の区間が反対側へふくらんだら検出できる。
             Geometry::Polyline(pl) => pl
                 .segments()

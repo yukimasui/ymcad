@@ -11,6 +11,7 @@ use crate::geom::Point2;
 use crate::group::{Group, GroupId, GroupTable};
 use crate::integrity;
 use crate::layer::{Layer, LayerId, LayerTable};
+use crate::settings::DrawingSettings;
 
 /// 構築を封じるためのゼロサイズ型。
 ///
@@ -52,24 +53,39 @@ pub struct EditCtx<'a> {
     layers: &'a mut LayerTable,
     groups: &'a mut GroupTable,
     definitions: &'a mut DefinitionTable,
+    settings: &'a mut DrawingSettings,
     _seal: Seal,
 }
 
 impl<'a> EditCtx<'a> {
     /// [`Document`](crate::Document) だけが呼ぶ。
-    pub(crate) fn new(
+    pub(crate) fn of_document(
         entities: &'a mut EntityStore,
         layers: &'a mut LayerTable,
         groups: &'a mut GroupTable,
         definitions: &'a mut DefinitionTable,
+        settings: &'a mut DrawingSettings,
     ) -> Self {
         Self {
             entities,
             layers,
             groups,
             definitions,
+            settings,
             _seal: Seal,
         }
+    }
+
+    /// 図面の設定に触れないコマンドのテスト用。設定は使い捨て。
+    #[cfg(test)]
+    pub(crate) fn new(
+        entities: &'a mut EntityStore,
+        layers: &'a mut LayerTable,
+        groups: &'a mut GroupTable,
+        definitions: &'a mut DefinitionTable,
+    ) -> Self {
+        let settings = Box::leak(Box::default());
+        Self::of_document(entities, layers, groups, definitions, settings)
     }
 
     // ---- 参照 -------------------------------------------------------------
@@ -84,6 +100,13 @@ impl<'a> EditCtx<'a> {
     #[must_use]
     pub fn layers(&self) -> &LayerTable {
         self.layers
+    }
+
+    // ---- 図面の設定 -------------------------------------------------------
+
+    /// 図面の設定を入れ替え、前の設定を返す。
+    pub fn replace_settings(&mut self, settings: DrawingSettings) -> DrawingSettings {
+        std::mem::replace(self.settings, settings)
     }
 
     // ---- エンティティの変更 -----------------------------------------------

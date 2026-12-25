@@ -15,6 +15,7 @@
 
 mod args;
 mod components;
+mod dimension;
 mod draw;
 mod file;
 mod history;
@@ -66,6 +67,7 @@ const TOOLS: &[Tool] = &[
     draw::ADD_ENTITIES,
     draw::MODIFY_ENTITIES,
     draw::DELETE_ENTITIES,
+    dimension::ADD_DIMENSION,
     transform::MOVE_ENTITIES,
     transform::ROTATE_ENTITIES,
     transform::SCALE_ENTITIES,

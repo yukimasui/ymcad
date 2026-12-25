@@ -32,8 +32,8 @@ impl CutEdges {
         let mut parts = Vec::with_capacity(entities.len());
         for (id, entity) in entities.iter() {
             for part in shown_parts(entity, defs, layers) {
-                // 文字を境目にしない。字の線で切れると、何で切れたのか分からない。
-                if matches!(*part.geom, Geometry::Text(_)) {
+                // 文字と寸法を境目にしない。字の線や寸法補助線で切れると、何で切れたのか分からない。
+                if matches!(*part.geom, Geometry::Text(_) | Geometry::Dimension(_)) {
                     continue;
                 }
                 parts.push((id, part.geom.bbox(defs), part.geom.into_owned()));

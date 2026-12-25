@@ -1,6 +1,7 @@
 //! 図形要素の定義。
 
 use crate::component::{self, DefinitionTable, Instance};
+use crate::dimension::Dimension;
 use crate::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
 use crate::group::GroupId;
 use crate::layer::{ColorSpec, LayerId};
@@ -21,6 +22,8 @@ pub enum Geometry {
     Polyline(Polyline),
     /// 文字。
     Text(Text),
+    /// 寸法。大きいので箱に入れる（数の多い線分の `Entity` まで太らせない）。
+    Dimension(Box<Dimension>),
     /// 配置されたコンポーネント（[`crate::component`] を参照）。
     ///
     /// 中身は自分では持たず、定義を ID で参照する。
@@ -50,6 +53,7 @@ impl Geometry {
             Self::Xline(_) => Aabb::UNBOUNDED,
             Self::Polyline(p) => p.bbox(),
             Self::Text(t) => t.bbox(),
+            Self::Dimension(d) => d.bbox(),
             Self::Instance(i) => component::instance_bbox(i, defs),
         }
     }
@@ -66,6 +70,7 @@ impl Geometry {
             Self::Xline(x) => x.dist_to(p),
             Self::Polyline(pl) => pl.dist_to(p),
             Self::Text(t) => t.dist_to(p),
+            Self::Dimension(d) => d.dist_to(p),
             Self::Instance(i) => component::instance_dist_to(i, defs, p),
         }
     }
@@ -94,6 +99,7 @@ impl Geometry {
             // DXF R12 での LWPOLYLINE 相当の名前（Phase 6 の DXF 出力で使う）。
             Self::Polyline(_) => "LWPOLYLINE",
             Self::Text(_) => "TEXT",
+            Self::Dimension(_) => "DIMENSION",
             // DXF R12 の INSERT 相当。
             Self::Instance(_) => "INSERT",
         }
@@ -115,6 +121,7 @@ impl Geometry {
     /// | 作図線 | 通過点が非有限、方向が単位ベクトルでない（[`Xline::new`] で作ること） |
     /// | ポリライン | 頂点・ふくらみが非有限、頂点が 2 未満、閉じた形にできない頂点数（[`Polyline::can_close`]。直線だけなら 3 要る）、開いているのに最後の頂点にふくらみがある、全頂点が同一点、円弧の区間が大きすぎて範囲を f64 で表せない |
     /// | 文字 | [`Text::validate`] に通らない（数が非有限、高さ・倍率・折り返しの幅が 0 以下、見える文字が無い、改行のほかの制御文字がある） |
+    /// | 寸法 | [`Dimension::validate`] に通らない（数が非有限、測る長さや角度が 0、大きさ・尺度が 0 以下、出す文字が使えない） |
     /// | インスタンス | 配置が [`crate::component::Placement::new`] の検証に通らない（基点・回転が非有限、倍率が 0 以下） |
     ///
     /// 開始角と終了角がトレランス内で一致する円弧は**拒まない**。[`Arc::sweep`] の約束どおり
@@ -192,6 +199,7 @@ impl Geometry {
                 }
             }
             Self::Text(t) => t.validate()?,
+            Self::Dimension(d) => d.validate()?,
             Self::Instance(i) => {
                 let pl = i.placement;
                 component::Placement::new(pl.origin, pl.rotation, pl.scale, pl.flipped)?;
@@ -210,6 +218,7 @@ impl Geometry {
             Self::Xline(x) => Self::Xline(x.translated(v)),
             Self::Polyline(p) => Self::Polyline(p.translated(v)),
             Self::Text(t) => Self::Text(t.translated(v)),
+            Self::Dimension(d) => Self::Dimension(Box::new(d.translated(v))),
             // 中身は触らず、配置の基点だけを動かす。
             Self::Instance(i) => {
                 let mut p = i.placement;
@@ -267,6 +276,8 @@ impl Geometry {
                     Self::Text(t.clone())
                 }
             }
+            // 動くのは範囲内の測る点だけ。値も変わる。
+            Self::Dimension(d) => Self::Dimension(Box::new(d.stretched(regions, delta))),
             // インスタンスは変形できない。AutoCAD と同じく、基点が範囲に入っていれば
             // 全体を平行移動し、そうでなければ動かさない。
             Self::Instance(i) => {
@@ -299,6 +310,7 @@ impl Geometry {
             Self::Xline(x) => Self::Xline(x.rotated(center, angle)),
             Self::Polyline(p) => Self::Polyline(p.map_points(rot)),
             Self::Text(t) => Self::Text(t.rotated(center, angle)),
+            Self::Dimension(d) => Self::Dimension(Box::new(d.rotated(center, angle))),
             // 基点を回し、配置の回転角に加える。中身は触らない。
             Self::Instance(i) => {
                 let mut pl = i.placement;
@@ -335,6 +347,8 @@ impl Geometry {
             // 負の倍率は 180 度の回転なので回る向きは変わらない。ふくらみもそのまま。
             Self::Polyline(p) => Self::Polyline(p.map_points(scale)),
             Self::Text(t) => Self::Text(t.scaled(center, factor)),
+            // 値は factor 倍になる。文字と矢印の大きさは変わらない。
+            Self::Dimension(d) => Self::Dimension(Box::new(d.scaled(center, factor))),
             // 基点を移し、配置の倍率にかける。
             //
             // `Placement` の不変条件は「倍率は正」なので、負の factor は絶対値へ回す。
@@ -387,6 +401,7 @@ impl Geometry {
             Self::Polyline(p) => Self::Polyline(p.reflected(|v| reflect_point(axis, v))),
             // 字は裏返さない（枠だけが鏡像の位置に来る）。
             Self::Text(t) => Self::Text(t.mirrored(axis)),
+            Self::Dimension(d) => Self::Dimension(Box::new(d.mirrored(axis))),
             // 中身は触らず、配置だけを鏡像にする。
             //
             // インスタンスの変換を複素数で書くと `z → s·e^{iφ}·z + t`（非反転）または

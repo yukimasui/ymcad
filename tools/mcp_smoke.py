@@ -40,6 +40,7 @@ JSON-RPC を話し、保存されたファイルを validate_ymc.py に通す。
 from __future__ import annotations
 
 import base64
+import cmath
 import json
 import math
 import re
@@ -54,7 +55,7 @@ HERE = Path(__file__).resolve().parent
 VALIDATE_YMC = HERE / "validate_ymc.py"
 
 # write_sample の中身（CI の validate_ymc.py --expect と同じ）。
-SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10"
+SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7"
 SAMPLE_CURRENT_LAYER = "壁 outer"
 
 # write_sample の円弧の区間つきのポリラインのふくらみ（中心角の 1/4 の tan）。頂点の順。
@@ -83,6 +84,7 @@ EXPECTED_TOOLS = {
     "add_entities",
     "modify_entities",
     "delete_entities",
+    "add_dimension",
     "move_entities",
     "rotate_entities",
     "scale_entities",
@@ -297,6 +299,15 @@ def edit_session(c: Client) -> None:
         f"3 点の円弧: {a}",
     )
     check(math.isclose(got[2]["geometry"]["angle"], 45), f"2 点の作図線: {got[2]}")
+
+    # --- 寸法 -----------------------------------------------------------------
+    slope = {"measures": "length", "start": [0, 0], "end": [30, 40], "line_at": [0, 90]}
+    c.fails("add_dimension", {"dimensions": [slope]}, "scale")
+    dims = c.ok("add_dimension", {"scale": 50, "dimensions": [slope, {**slope, "angle": 0, "template": "約 <>"}]})
+    check(dims["labels"] == ["50", "約 30"], f"寸法の文字: {dims}")
+    read = c.ok("get_entities", {"ids": dims["ids"]})["entities"][0]["geometry"]
+    check(read["value"] == 50 and read["scale"] == 50, f"寸法の値と大きさ: {read}")
+    c.ok("undo", {})
 
     # 拒まれる呼び出しは何も変えない。
     c.fails("add_entities", {"layer": "LOCKED", "entities": [{"type": "line", "start": [0, 0], "end": [1, 0]}]}, "ロック中")
@@ -602,17 +613,22 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     check(math.isclose(ppu_of(sc), ppu) and math.isclose(480 / (view["max"]["y"] - view["min"]["y"]), ppu),
           f"pixels_per_unit が view と合わない: {sc}")
 
-    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 19 個（作図線は非表示レイヤ）---
+    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 26 個（作図線は非表示レイヤ）---
     r = c.call("render", {"format": "svg", "width": 640, "height": 480})
     check(r.get("isError") is False, f"render(svg) が失敗: {r}")
     svg_res = r["structuredContent"]
     svg = r["content"][1]["text"]
     check(r["content"][1]["type"] == "text" and svg_res["svg_bytes"] == len(svg), "SVG の text ブロック")
     el = svg_elements(svg)
+    # 寸法は 1 つがたくさんの線になるので、別に数える。
+    dimensions = {e["id"]: e["geometry"] for e in entities if e["geometry"]["type"] == "dimension"}
+    is_dimension = lambda e: e.get("data-id") in dimensions
+    check_dimensions(dimensions, {tag: [e for e in found if is_dimension(e)] for tag, found in el.items()})
+    el = {tag: [e for e in found if not is_dimension(e)] for tag, found in el.items()}
     root = el["svg"][0]
     check((root.get("width"), root.get("height"), root.get("viewBox")) == ("640", "480", "0 0 640 480"), "svg の大きさ")
-    check(svg_res["entities_drawn"] == 19 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
-    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4・文字 10。インスタンスの
+    check(svg_res["entities_drawn"] == 19 + len(dimensions) and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
+    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4・文字 10（と寸法 7）。インスタンスの
     # 3 つは中身が線 1 と円 1、残りの 1 つはそれを 2 つ入れ子にしたもの。
     # 展開すると 線分 6・円 6・path 13（円弧とポリラインと文字）になる。作図線は非表示のレイヤなので描かない。
     check(len(el.get("line", [])) == 6, f"線分の要素数: {len(el.get('line', []))}（非表示レイヤの作図線を描いていないか）")
@@ -689,13 +705,40 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     c.fails("render", {"bogus": 1}, "bogus")
 
 
+def check_dimensions(dimensions: dict[str, dict], el: dict) -> None:
+    """write_sample の寸法。値が測る点から計算した値と合い、どれも線・矢印・数字が実線で描かれていること。"""
+    check(len(dimensions) == 7, f"寸法の数: {len(dimensions)}")
+    for id_, g in dimensions.items():
+        at = {k: complex(g[k]["x"], g[k]["y"]) for k in ("start", "end", "center", "on", "vertex") if k in g}
+        if g["measures"] == "angle":
+            turn = math.degrees(cmath.phase((at["end"] - at["vertex"]) / (at["start"] - at["vertex"])))
+            want = [turn % 360, -turn % 360]
+        elif g["measures"] == "length":
+            across = at["end"] - at["start"]
+            turned = across if g["angle"] is None else (across * cmath.rect(1, -math.radians(g["angle"]))).real
+            want = [abs(turned) * g["measure_factor"]]
+        else:
+            times = 2 if g["measures"] == "diameter" else 1
+            want = [abs(at["on"] - at["center"]) * times * g["measure_factor"]]
+        check(any(math.isclose(g["value"], w, rel_tol=1e-9) for w in want), f"寸法の値 {g['value']} と {want}: {g}")
+        mine = {tag: [e for e in found if e.get("data-id") == id_] for tag, found in el.items()}
+        check(bool(mine.get("line") or mine.get("path")), f"寸法 {id_} の線が無い")
+        # 数字は、字の線を 1 本の path にしたもの。
+        check(any("L" in p.get("d", "") for p in mine.get("path", [])), f"寸法 {id_} の数字が無い: {mine}")
+        dashed = [e for found in mine.values() for e in found if e.get("stroke-dasharray")]
+        check(not dashed, f"寸法 {id_} が破線になっている")
+    check(bool(el.get("polygon")), "塗りつぶした矢印が 1 つも無い")
+
+
 def check_sample_bulges(c: "Client") -> None:
     """write_sample のポリラインのふくらみが、開いた図面から（DXF からも）読めること。"""
     listed = c.ok("list_entities", {"limit": 1000, "type": "polyline"})["entities"]
     got = c.ok("get_entities", {"ids": [e["id"] for e in listed]})["entities"]
     found = sorted((bulges(e["geometry"]) for e in got), key=len)
+    # DXF から読むと、寸法の矢印（三角形）と黒丸（半円 2 つ）もポリラインになる。
+    mine = [f for f in found if not close_list(f, [1, 1])]
     check(
-        len(found) == 2 and found[0] == [0, 0, 0] and close_list(found[1], SAMPLE_BULGES),
+        mine[0] == [0, 0, 0] and close_list(mine[-1], SAMPLE_BULGES) and all(f == [0, 0, 0] for f in mine[:-1]),
         f"write_sample のポリラインのふくらみ: {found}",
     )
 
@@ -763,7 +806,7 @@ def run(binary: Path, root: Path) -> list[Path]:
     types = sorted(e["geometry"]["type"] for e in got["entities"])
     # 図面に直接置かれた図形だけ（定義の中の図形は数えない。validate_ymc.py の --expect とは違う）。
     check(
-        set(types) == {"arc", "circle", "instance", "line", "polyline", "text", "xline"},
+        set(types) == {"arc", "circle", "dimension", "instance", "line", "polyline", "text", "xline"},
         f"write_sample の図形の種類と違う: {types}",
     )
     # 角度は度で出ること。write_sample の円弧は 0.25 → 2.75 ラジアン。

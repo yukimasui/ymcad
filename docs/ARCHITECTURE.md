@@ -48,6 +48,7 @@ src/
 ├── component/        コンポーネントの定義・配置・パラメータ（ADR-0028〜0031）
 │   └── shown.rs      見えている中身と、その色・線種。描く・選ぶ・スナップ・全体表示・MCP の絵が通る（ADR-0077）
 ├── layer.rs          LayerId, Layer, LayerTable, AciColor, ColorSpec
+├── settings.rs       DrawingSettings — 図面に 1 組の設定（これから置く寸法の見た目。ADR-0069）
 ├── integrity.rs      図面が成り立つ条件。図面に入れるときと、ファイルに書く前に見る（ADR-0067）
 ├── command/
 │   ├── edit_ctx.rs   EditCtx — 変更できる唯一の経路
@@ -55,6 +56,7 @@ src/
 │   ├── mod.rs        trait Command, MacroCommand
 │   ├── stack.rs      UndoStack
 │   ├── basic.rs      AddEntities, DeleteEntities
+│   ├── follow.rs     FollowDimensions — 動かした図形を測っている寸法も一緒に動かす（ADR-0069）
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
 ├── native/           `.ymc` の読み書き（下の「ファイル形式」）
 ├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050 / ADR-0076）
@@ -62,6 +64,7 @@ src/
 │   ├── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 │   ├── layout.rs     組版（行の分け方・禁則・各行の場所）
 │   └── shape.rs      図形としての文字（`Text`。線・枠・距離・変形）
+├── dimension/        寸法（ADR-0068）。線も矢印も数字も `parts.rs` の `Dimension::parts` だけが作る
 └── document.rs       Document
 ```
 
@@ -86,7 +89,7 @@ src/
 | v3 | 定義のパラメータと、式の束縛 |
 | v4 | ポリラインの円弧の区間（図形の種類 6。直線だけのポリラインは今までの種類 4 のまま。ADR-0056） |
 | v5 | 文字（図形の種類 7 と、束縛の項目 21〜24。ADR-0074） |
-| v6 | 図面の設定（現在レイヤ。ADR-0082） |
+| v6 | 寸法（図形の種類 8。ADR-0068）と、図面の設定（現在レイヤ。ADR-0082 / これから置く寸法の見た目。ADR-0069） |
 
 ## `cad-app`
 
@@ -109,7 +112,7 @@ src/
 │   描画
 ├── viewport.rs          モデル空間 ↔ スクリーン空間の変換（`f32` になるのはここだけ）
 ├── render.rs, render/   図面の描画。曲線は `curve.rs` の `Trace` を通す（ADR-0056）
-├── resolved.rs          見えている中身（形・色・線種）と、文字の範囲のキャッシュ
+├── resolved.rs          見えている中身（形・色・線種）と、文字と寸法の範囲のキャッシュ
 ├── jp_font.rs           日本語フォントを探して読み込む
 │
 │   ファイル

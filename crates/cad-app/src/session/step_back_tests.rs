@@ -7,7 +7,7 @@
 use super::steps::{REDO_UNAVAILABLE, STEP_BACK_BLOCKED, STEP_BACK_FORGOTTEN};
 use super::*;
 use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
-use cad_core::geom::Line;
+use cad_core::geom::{Circle, Line};
 use cad_core::{AciColor, LayerId, Text};
 
 /// クリックの拾い半径（モデル空間）。
@@ -197,6 +197,10 @@ pub(super) fn stage() -> (Session, Document) {
         feed_all(&mut s, &mut doc, values);
         esc(&mut s, &mut doc);
     }
+    let circle = Geometry::Circle(Circle::new(p(200.0, -100.0), 10.0));
+    let circle = Entity::new(circle, LayerId::ZERO);
+    doc.apply(Box::new(AddEntities::one("CIRCLE", circle)))
+        .expect("足せる");
     let text = Text::new(p(200.0, 0.0), 3.0, "ABC");
     let text = Entity::new(Geometry::Text(text), LayerId::ZERO);
     doc.apply(Box::new(AddEntities::one("TEXT", text)))
@@ -337,6 +341,37 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 C(31.0, -35.0),
             ],
         ),
+        // 線 → 位置 → 続ける → 段を重ねる → 最初へ → 2 点 → 位置の前に、ひな形と尺度。
+        (
+            "DIM",
+            vec![
+                C(2.0, 0.0),
+                T("H"),
+                T("2,-30"),
+                T("60,-5"),
+                T("B"),
+                T("80,-5"),
+                E,
+                T("P"),
+                T("0,-60"),
+                T("40,-50"),
+                T("T"),
+                T("4-<>"),
+                T("S"),
+                E,
+                T("S"),
+                T("3"),
+            ],
+        ),
+        ("DIM", vec![C(2.0, 0.0), C(5.0, 3.0)]),
+        ("DIMLINEAR", vec![T("0,-60"), T("40,-50"), T("V")]),
+        ("DIMALIGNED", vec![T("0,-60"), T("40,-50")]),
+        // 大きさを決めた後で変えると、今あるものを合わせるか聞く。
+        ("DIM", vec![C(2.0, 0.0), T("2,-30"), T("S"), T("1:7")]),
+        ("DIM", vec![C(210.0, -100.0), T("R")]),
+        ("DIMRADIUS", vec![T("T"), T("4-<>"), C(210.0, -100.0)]),
+        ("DIMDIAMETER", vec![C(210.0, -100.0), T("T")]),
+        ("DIMANGULAR", vec![C(2.0, 0.0), C(5.0, 3.0)]),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),

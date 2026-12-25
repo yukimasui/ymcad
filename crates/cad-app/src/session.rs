@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cad_core::command::Picked;
+use cad_core::command::{FollowDimensions, Picked};
 use cad_core::component;
-use cad_core::geom::{Aabb, Point2};
-use cad_core::snap::SnapBase;
+use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
 use crate::cmdline::dimension::{self, DimKind};
@@ -140,6 +140,7 @@ const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod aim;
+mod dimension_notes;
 mod steps;
 mod typing;
 
@@ -183,6 +184,10 @@ pub struct Session {
     /// 直接距離入力と寸法入力の `Enter` で、向きや欠けた値をカーソルから決めるのに使う。
     /// カーソルが作図領域の外にあるときは `None`。
     cursor: Option<Point2>,
+    /// カーソルが吸い付いている点の種類。
+    snapped: Option<SnapKind>,
+    /// クリックしたら指すことになる図形と、その位置。
+    pointed: Option<(EntityId, Point2)>,
     /// 画面の 1px に当たる図面の長さ。文字の最初の高さを、いまの表示から決めるのに使う。
     px_len: f64,
     /// 文字の入力欄を開いた回数（[`Self::entries_opened`]）。
@@ -249,6 +254,8 @@ impl Session {
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
+            snapped: None,
+            pointed: None,
             offsets: OffsetCache::default(),
             shift: false,
         }
@@ -677,6 +684,16 @@ impl Session {
         self.cursor = cursor;
     }
 
+    /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
+    pub fn set_snapped(&mut self, snapped: Option<SnapKind>) {
+        self.snapped = snapped;
+    }
+
+    /// クリックしたら指すことになる図形と、その位置を伝える（ホバーの強調と同じもの）。毎フレーム呼ぶ。
+    pub fn set_pointed(&mut self, pointed: Option<(EntityId, Point2)>) {
+        self.pointed = pointed;
+    }
+
     /// 寸法入力で固定した値（錠前）で、クリックした点を拘束する。
     ///
     /// ラバーバンド（[`Self::rubber_band`]）と同じ `dimension::constrain` を通すので、
@@ -716,6 +733,8 @@ impl Session {
             editing: self.editing.as_ref(),
             typed: self.typed_value(),
             cursor: self.cursor,
+            snapped: self.snapped,
+            pointed: self.pointed,
             offsets: &self.offsets,
             shift: self.shift,
         }
@@ -738,6 +757,16 @@ impl Session {
         let mut shapes = tool.preview(self.aimed(c), &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
         shapes
+    }
+
+    /// ラバーバンドといっしょに見せる、位置合わせの線（[`Tool::guides`]）。
+    #[must_use]
+    pub fn guides(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Line> {
+        let (Some(tool), Some(c), false) = (self.tool.as_ref(), cursor, self.awaiting_selection)
+        else {
+            return Vec::new();
+        };
+        tool.guides(self.aimed(c), &self.ctx(doc))
     }
 
     /// ラバーバンドの形を決めている、いまの値（[`Tool::readout`]）。
@@ -1337,7 +1366,12 @@ impl Session {
             _ => false,
         };
         let is_enter = matches!(input, StepInput::Enter);
+        let was_raw = self.wants_raw_text();
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+        let first = self.tool.as_ref().and_then(|t| t.first_text());
+        if let Some(text) = first.filter(|_| !was_raw) {
+            self.cmdline.fill_input(text);
+        }
     }
 
     /// ツールを 1 手進めて、結果を処理する（[`Self::feed_tool`] の本体）。
@@ -1471,9 +1505,20 @@ impl Session {
         doc: &mut Document,
     ) -> bool {
         let shown = unseen::Before::new(doc, []);
+        let scale = |doc: &Document| doc.settings().dim_style.map(|s| s.scale);
+        let scale_before = scale(doc);
         let applied = self.apply(cmd, tool.name_now(self.shift), doc);
         if applied {
             tool.placed(&shown.created(doc));
+            if let Some(new) = scale(doc).filter(|_| scale(doc) != scale_before) {
+                let how = if scale_before.is_none() {
+                    "（S で変更）"
+                } else {
+                    ""
+                };
+                let text = tools::dimension::scale_text(new);
+                self.cmdline.info(format!("寸法の大きさ: {text}{how}"));
+            }
             if before.is_typing() {
                 self.record_typed(before, doc);
             } else {
@@ -1537,8 +1582,27 @@ impl Session {
         name: &'static str,
         doc: &mut Document,
     ) -> bool {
+        let follows = self.settings.dimensions_follow;
+        let mut dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
+        let cmd = if follows {
+            let cmd = FollowDimensions::new(cmd);
+            if let Some(dims) = &mut dims {
+                dims.watch(&cmd);
+            }
+            Box::new(cmd)
+        } else {
+            cmd
+        };
         let applied = match doc.apply(cmd) {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(text) = dims.as_ref().and_then(|d| d.changed(doc)) {
+                    self.cmdline.info(text);
+                }
+                if let Some(text) = dims.as_ref().and_then(|d| d.left_behind()) {
+                    self.cmdline.warn_moving_down(text);
+                }
+                true
+            }
             Err(e) => {
                 // 「TRIM: 編集できません: …」と前置きを重ねない。
                 let why = match e {
@@ -1597,7 +1661,10 @@ impl Session {
                 Some(id) => ClickTarget::Entity { id, at: model },
                 None => ClickTarget::Point(model),
             },
-            PickStage::Point => ClickTarget::Point(model),
+            PickStage::Point => match self.shape_under(model, pick_tolerance, doc, picker) {
+                Some(id) => ClickTarget::Entity { id, at: model },
+                None => ClickTarget::Point(model),
+            },
             // グループの一員を選んだらグループ全体を対象にする（AutoCAD の既定）。
             // ロック・非表示のレイヤにある一員は入らない（Issue #51）。
             PickStage::Select => match picker.pick(doc, model, pick_tolerance) {
@@ -1605,6 +1672,32 @@ impl Session {
                 None => ClickTarget::Nothing,
             },
         }
+    }
+
+    /// 点か図形のどちらでもよい段階（[`Tool::takes_shapes`]）か。
+    #[must_use]
+    pub fn takes_shapes(&self) -> bool {
+        // 次の点の決め方を選んでいる間は、点を指すつもりでいる。
+        let aims = self.snap_once().is_some() || self.aim.is_between();
+        let of_tool = |t: &dyn Tool| t.takes_shapes(self.typed_value());
+        self.wants_snap() && !aims && self.tool.as_deref().is_some_and(of_tool)
+    }
+
+    /// 点を待っている段階で、図形として使うクリックなら、その図形。
+    fn shape_under(
+        &self,
+        model: Point2,
+        pick_tolerance: f64,
+        doc: &Document,
+        picker: &mut dyn Picker,
+    ) -> Option<EntityId> {
+        let tool = self.tool.as_deref().filter(|_| self.takes_shapes())?;
+        if self.snapped.is_some_and(|kind| !tool.prefers_shape(kind)) {
+            return None;
+        }
+        let ctx = self.ctx(doc);
+        let usable = |entity: &Entity| tool.takes_shape(entity, model, &ctx);
+        picker.pick_usable(doc, model, pick_tolerance, &usable)
     }
 
     /// `target`（[`Self::click_target`] の結果）をクリックしたら図面がどう変わるか

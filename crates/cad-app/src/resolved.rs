@@ -1,4 +1,4 @@
-//! コンポーネントインスタンスの見えている中身と、文字の範囲のキャッシュ。
+//! コンポーネントインスタンスの見えている中身と、文字と寸法の範囲のキャッシュ。
 //!
 //! # なぜ `Document` に入れないか
 //!
@@ -54,7 +54,7 @@ pub struct ResolvedInstances {
     /// インスタンス以外のエンティティは入れない（そのまま使えるので不要）。
     /// 何も見えていないインスタンスも入れない。
     map: HashMap<EntityId, Contents>,
-    /// 文字の `EntityId` → 範囲。字の線を全部たどって求めるので、描くたびに求めると重い。
+    /// 文字と寸法の `EntityId` → 範囲。字の線を全部たどって求めるので、描くたびに求めると重い。
     texts: HashMap<EntityId, Aabb>,
     /// 仮の形にする定義 → 見えている中身。
     loose: HashMap<DefinitionId, Loose>,
@@ -128,6 +128,10 @@ impl ResolvedInstances {
                 Geometry::Instance(inst) => inst,
                 Geometry::Text(text) => {
                     self.texts.insert(id, text.bbox());
+                    continue;
+                }
+                Geometry::Dimension(d) => {
+                    self.texts.insert(id, d.bbox());
                     continue;
                 }
                 _ => continue,

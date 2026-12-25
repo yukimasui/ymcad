@@ -162,6 +162,10 @@ impl Command for ReplaceGeometries {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn reshapes(&self) -> Vec<EntityId> {
+        self.replacements.iter().map(|(id, _)| *id).collect()
+    }
 }
 
 #[cfg(test)]
