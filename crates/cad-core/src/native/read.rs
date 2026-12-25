@@ -502,13 +502,15 @@ fn build_document(
     // まっさらな `Document` にファイル順で 1 コマンド挿入した直後なので、
     // `ids()` の並び（スロット昇順 = 挿入順）の i 番目がファイルの i 番目に対応する。
     let ids: Vec<EntityId> = doc.entities().ids().collect();
-    for (index, name) in groups.iter().enumerate() {
-        let members: Vec<EntityId> = group_of
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| **g == Some(index))
-            .filter_map(|(i, _)| ids.get(i).copied())
-            .collect();
+    // 寸法の多い DXF を保存した図面には、グループが何万もある。グループごとに全部の図形を見ると、
+    // 開くのに何秒もかかる。
+    let mut members_of: Vec<Vec<EntityId>> = vec![Vec::new(); groups.len()];
+    for (id, group) in ids.into_iter().zip(group_of) {
+        if let Some(members) = group.and_then(|index| members_of.get_mut(index)) {
+            members.push(id);
+        }
+    }
+    for (name, members) in groups.iter().zip(members_of) {
         // メンバーのいないグループは `CreateGroup` が空の対象を拒否するので飛ばす。
         // 名前だけのグループを復元できないのは実害が無い（所属はエンティティ側が真実 /
         // ADR-0022 なので、メンバーが居ないグループは選択にも描画にも現れない）。

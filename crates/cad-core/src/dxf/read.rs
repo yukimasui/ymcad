@@ -631,9 +631,21 @@ enum RawShape {
     Lines(Vec<Geometry>),
     /// ブロック参照。
     Insert(InsertRecord),
+    /// 絵をブロックに描いてある図形（寸法・表）。置いた所の図形として、ばらの線で出す。
+    Picture(InsertRecord),
 }
 
 impl RawShape {
+    /// ブロックへの参照なら、その中身。
+    ///
+    /// 参照をたどる所は、ここを通す。`Insert` だけを見ると、自分を指す寸法のような循環を見落とす。
+    fn reference(&self) -> Option<&InsertRecord> {
+        match self {
+            Self::Insert(rec) | Self::Picture(rec) => Some(rec),
+            Self::Geom(_) | Self::Lines(_) => None,
+        }
+    }
+
     /// 押し出し方向が Z<0 の図形を、ワールドへ移す。
     ///
     /// 鏡像に `Geometry::mirrored` を使うのは、円弧の開始角・終了角の入れ替え
@@ -644,10 +656,8 @@ impl RawShape {
             Self::Lines(lines) => {
                 Self::Lines(lines.iter().map(|geom| geom.mirrored(&Y_AXIS)).collect())
             }
-            Self::Insert(rec) => Self::Insert(InsertRecord {
-                mirror_ocs: true,
-                ..rec
-            }),
+            Self::Insert(rec) => Self::Insert(rec.mirrored()),
+            Self::Picture(rec) => Self::Picture(rec.mirrored()),
         }
     }
 }
@@ -672,6 +682,32 @@ struct InsertRecord {
     /// MINSERT の列の間隔（44）・行の間隔（45）。
     col_spacing: f64,
     row_spacing: f64,
+}
+
+impl InsertRecord {
+    /// `block`（番号は `key`）を、`insert` に `rotation` 回して、そのままの大きさで 1 つ置く。
+    fn at(block: String, key: usize, insert: Point2, rotation: f64) -> Self {
+        Self {
+            block,
+            key,
+            insert,
+            sx: 1.0,
+            sy: 1.0,
+            rotation,
+            mirror_ocs: false,
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+        }
+    }
+
+    fn mirrored(self) -> Self {
+        Self {
+            mirror_ocs: true,
+            ..self
+        }
+    }
 }
 
 /// `BLOCK` … `ENDBLK` 1 つぶんの中間表現。
@@ -766,7 +802,7 @@ impl CommonAttrs {
         let mut true_color = None;
         let mut looks = OwnLooks::default();
         let mut extrusion = [0.0, 0.0, 1.0];
-        for &p in &record.attrs {
+        for &p in shapes::common_attrs(record) {
             match p.code {
                 8 => layer = p.value,
                 62 => color = color_from_pair(p, &mut looks)?,
@@ -1012,18 +1048,16 @@ fn parse_insert(reader: &mut Reader<'_>, record: &Record<'_>) -> Result<InsertRe
     let count = |n: i32| u32::try_from(n).unwrap_or(0).max(1);
     // 1 列・1 行なら、間隔は使わない。
     let spacing = |n: i32, spacing: f64| if n > 1 { spacing } else { 0.0 };
+    let key = reader.block_number(&block);
+    let insert = Point2::new(ix, iy);
     Ok(InsertRecord {
-        key: reader.block_number(&block),
-        block,
-        insert: Point2::new(ix, iy),
         sx,
         sy,
-        rotation: deg_to_rad(rot_deg),
-        mirror_ocs: false,
         cols: count(cols),
         rows: count(rows),
         col_spacing: spacing(cols, col_spacing),
         row_spacing: spacing(rows, row_spacing),
+        ..InsertRecord::at(block, key, insert, deg_to_rad(rot_deg))
     })
 }
 
@@ -1095,7 +1129,7 @@ fn parse_entity<'a>(
         // 頂点や面の数が壊れていると、線が 1 本も引けない。
         RawShape::Lines(lines) => !lines.is_empty() && lines.iter().all(range::is_sound),
         // 参照先の大きさが分かってから調べる。
-        RawShape::Insert(_) => true,
+        RawShape::Insert(_) | RawShape::Picture(_) => true,
     };
     if !is_sound {
         tally.broken.add(kind);

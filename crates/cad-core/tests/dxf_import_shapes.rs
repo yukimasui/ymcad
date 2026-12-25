@@ -1,8 +1,9 @@
 //! DXF にあって ymcad に同じ種類の無い図形を、今ある図形の線で出すこと（Issue #132、ADR-0078）。
 
 use cad_core::dxf::read::{self, ReadReport};
+use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::Point2;
-use cad_core::Geometry;
+use cad_core::{AciColor, ColorSpec, Entity, Geometry};
 
 /// グループコード 1 組。
 fn g(code: i32, v: impl std::fmt::Display) -> String {
@@ -111,4 +112,267 @@ fn broken_curves_are_counted_and_the_rest_is_read() {
         [("値の壊れた図形", 4)],
         "円になった楕円は、消えない"
     );
+}
+
+/// 画層表。名前と、色の番号。
+fn layers(all: &[(&str, i32)]) -> String {
+    let one = |(name, color): &(&str, i32)| g(0, "LAYER") + &g(2, name) + &g(70, 0) + &g(62, color);
+    let all: String = all.iter().map(one).collect();
+    section(
+        "TABLES",
+        &(g(0, "TABLE") + &g(2, "LAYER") + &all + &g(0, "ENDTAB")),
+    )
+}
+
+fn block(name: &str, contents: &str) -> String {
+    g(0, "BLOCK") + &g(2, name) + &g(70, 1) + &at(10, 0.0, 0.0) + contents + &g(0, "ENDBLK")
+}
+
+fn line(layer: &str, color: i32, x: f64) -> String {
+    g(0, "LINE") + &g(8, layer) + &g(62, color) + &at(10, x, 0.0) + &at(11, x, 5.0)
+}
+
+/// `kind` の図形。絵は `block` に描いてある。
+fn picture(kind: &str, block: &str, extra: &str) -> String {
+    g(0, kind)
+        + &g(100, "AcDbEntity")
+        + &g(8, "DIM")
+        + &g(62, 3)
+        + &g(100, "x")
+        + &g(2, block)
+        + extra
+}
+
+fn insert(block: &str, extra: &str) -> String {
+    g(0, "INSERT") + &g(8, "0") + &g(2, block) + &at(10, 0.0, 0.0) + extra
+}
+
+/// レイヤ DIM（色 5）・WALL（色 1）と、`blocks`・`entities` の図面を読む。
+fn drawing(blocks: &str, entities: &str) -> ReadReport {
+    let blocks = section("BLOCKS", blocks);
+    let entities = section("ENTITIES", entities);
+    let layers = layers(&[("0", 7), ("DIM", 5), ("WALL", 1)]);
+    read_ok(&(layers + &blocks + &entities + &g(0, "EOF")))
+}
+
+/// 図形ごとの、レイヤの名前・色・グループの名前。
+fn looks(report: &ReadReport) -> Vec<(String, ColorSpec, Option<String>)> {
+    let doc = &report.document;
+    let look = |e: &Entity| {
+        let layer = doc.layers().get(e.layer).expect("あるレイヤ");
+        let group = e.group.and_then(|id| doc.groups().get(id));
+        (layer.name.clone(), e.color, group.map(|g| g.name.clone()))
+    };
+    doc.entities().iter().map(|(_, e)| look(e)).collect()
+}
+
+/// 寸法と表は、絵のブロックの線を、1 つずつのグループにして出す。コンポーネントは増えない。
+#[test]
+fn dimensions_and_tables_are_groups_of_lines() {
+    // 1 本目は測った所の印と文字も持つ。どちらも読めないが、寸法 1 件のうちなので、別には数えない。
+    let note = g(0, "POINT") + &at(10, 1.0, 1.0) + &g(0, "MTEXT") + &g(1, "10");
+    let blocks = block("*D1", &(line("0", 0, 1.0) + &line("0", 0, 2.0) + &note))
+        + &block("*D2", &(line("0", 0, 30.0) + &line("0", 0, 40.0)))
+        + &block("*T1", &(line("0", 0, 0.0) + &line("0", 0, 7.0)));
+    // 表のマスの色（62）が、表の色より後ろにある。
+    let table =
+        at(10, 100.0, 50.0) + &at(11, 0.0, 1.0) + &g(2, "x") + &g(62, 1) + &at(10, 0.0, 0.0);
+    let entities = picture("DIMENSION", "*D1", "")
+        + &picture("ARC_DIMENSION", "*d2", &at(12, 0.0, 100.0))
+        + &picture("ACAD_TABLE", "*T1", &table)
+        + &picture("DIMENSION", "*D1", &(g(210, 0) + &g(220, 0) + &g(230, -1)));
+    let report = drawing(&blocks, &entities);
+
+    let ends: Vec<(Point2, Point2)> = shapes(&report)
+        .iter()
+        .map(|shape| match shape {
+            Geometry::Line(l) => (l.a, l.b),
+            _ => panic!("線分のはず: {shape:?}"),
+        })
+        .collect();
+    let expected = [
+        (p(1.0, 0.0), p(1.0, 5.0)),
+        (p(2.0, 0.0), p(2.0, 5.0)),
+        (p(30.0, 100.0), p(30.0, 105.0)),
+        (p(40.0, 100.0), p(40.0, 105.0)),
+        // 表は、置く所へ、横の向きを合わせて置く。
+        (p(100.0, 50.0), p(95.0, 50.0)),
+        (p(100.0, 57.0), p(95.0, 57.0)),
+        // 裏から見た面に描いた寸法。
+        (p(-1.0, 0.0), p(-1.0, 5.0)),
+        (p(-2.0, 0.0), p(-2.0, 5.0)),
+    ];
+    assert_eq!(ends.len(), expected.len());
+    for (got, want) in ends.iter().zip(expected) {
+        assert!(
+            is_zero_len(got.0.dist(want.0) + got.1.dist(want.1)),
+            "{got:?} {want:?}"
+        );
+    }
+
+    let names = [
+        "寸法1", "寸法1", "寸法2", "寸法2", "表1", "表1", "寸法3", "寸法3",
+    ];
+    let own = |name: &str| {
+        (
+            "DIM".to_owned(),
+            ColorSpec::Aci(AciColor(3)),
+            Some(name.to_owned()),
+        )
+    };
+    assert_eq!(looks(&report), names.map(own), "レイヤと色は、寸法のもの");
+    assert!(report.document.definitions().is_empty());
+    let expected = "寸法 3 件、表 1 件は、線だけを表示しています（文字はまだ出ません）";
+    assert_eq!(report.warnings, [expected]);
+    assert_eq!(lost(&report), [("寸法", 3), ("表", 1)]);
+}
+
+/// 絵の中身のレイヤと色。自分のものがあれば自分の、無ければ寸法のもの。
+#[test]
+fn the_parts_of_a_dimension_follow_it_where_they_did() {
+    let nested = insert("ARROW", &(g(62, 0) + &g(41, 2.0)));
+    let blocks = block(
+        "*D1",
+        &(line("0", 0, 1.0)
+            + &line("0", 256, 2.0)
+            + &line("WALL", 0, 3.0)
+            + &line("WALL", 256, 4.0)
+            + &line("WALL", 6, 5.0)
+            + &nested
+            + &insert("ARROW", "")),
+    ) + &block("ARROW", &(line("0", 0, 6.0) + &line("WALL", 0, 7.0)));
+    let colored = picture("DIMENSION", "*D1", "");
+    let plain = colored.replace("62\n3\n", "62\n256\n");
+    let of = |entities: &str| {
+        let looks = looks(&drawing(&blocks, entities)).into_iter();
+        looks
+            .map(|(layer, color, _)| (layer, color))
+            .collect::<Vec<_>>()
+    };
+    let aci = |n| ColorSpec::Aci(AciColor(n));
+    let look = |(layer, color): (&str, ColorSpec)| (layer.to_owned(), color);
+    let expected = [
+        ("DIM", aci(3)),
+        // レイヤ 0 の BYLAYER は、寸法のレイヤの色。
+        ("DIM", ColorSpec::ByLayer),
+        ("WALL", aci(3)),
+        ("WALL", ColorSpec::ByLayer),
+        ("WALL", aci(6)),
+        // 横に伸ばして置いた矢印は、中身まで展開される。
+        ("DIM", aci(3)),
+        ("WALL", aci(3)),
+        // 同じ比で置いた矢印は、部品のまま。
+        ("DIM", ColorSpec::ByLayer),
+    ];
+    assert_eq!(of(&colored), expected.map(look));
+    let expected = [
+        ("DIM", ColorSpec::ByLayer),
+        ("DIM", ColorSpec::ByLayer),
+        // 寸法のレイヤの色。
+        ("WALL", aci(5)),
+        ("WALL", ColorSpec::ByLayer),
+        ("WALL", aci(6)),
+        ("DIM", ColorSpec::ByLayer),
+        ("WALL", aci(5)),
+        ("DIM", ColorSpec::ByLayer),
+    ];
+    assert_eq!(of(&plain), expected.map(look));
+}
+
+/// 縦横の倍率が違うブロック参照を展開しても、レイヤ 0 の中身は、置いた側のレイヤと色で出る。
+#[test]
+fn a_stretched_block_keeps_the_look_of_the_reference() {
+    let blocks = block("DOOR", &(line("0", 256, 1.0) + &line("WALL", 256, 2.0)));
+    let door = insert("DOOR", &(g(41, 2.0) + &g(62, 3))).replace("8\n0\n", "8\nDIM\n");
+    let looks = looks(&drawing(&blocks, &door));
+    let green = ColorSpec::Aci(AciColor(3));
+    let expected = [("DIM", green), ("WALL", ColorSpec::ByLayer)];
+    assert_eq!(
+        looks,
+        expected.map(|(layer, color)| (layer.to_owned(), color, None))
+    );
+}
+
+/// ブロックの中の寸法は、そのコンポーネントの中身の線になる。
+#[test]
+fn a_dimension_inside_a_block_becomes_part_of_the_component() {
+    let blocks = block("*D1", &(line("0", 0, 1.0) + &line("0", 0, 2.0)))
+        + &block("PART", &picture("DIMENSION", "*D1", "")).replace("70\n1\n", "70\n0\n");
+    let report = drawing(&blocks, &(insert("PART", "") + &insert("PART", "")));
+    let doc = &report.document;
+    assert_eq!((doc.definitions().len(), doc.entities().len()), (1, 2));
+    let (_, part) = doc.definitions().iter().next().expect("1 つ");
+    assert_eq!(part.entities.len(), 2);
+    assert!(part.entities.iter().all(|e| e.group.is_none()));
+    assert_eq!(lost(&report), [("寸法", 1)], "ファイルにある数");
+}
+
+/// 絵の無い寸法は、今までどおり読まずに数える。
+#[test]
+fn dimensions_without_a_picture_are_counted_as_not_read() {
+    let blocks = block("*D1", "") + &block("*D2", &(g(0, "TEXT") + &g(1, "10")));
+    let entities = picture("DIMENSION", "*D1", "")
+        + &picture("DIMENSION", "*D2", "")
+        + &picture("DIMENSION", "NOWHERE", "")
+        + &g(0, "DIMENSION")
+        + &picture("DIMENSION", "*D1", &at(12, f64::NAN, 0.0));
+    let report = drawing(&blocks, &entities);
+    assert!(report.document.entities().is_empty());
+    let expected = [
+        "読み込めない種類の図形は飛ばしました: 寸法 4 件",
+        "座標や大きさの値が壊れている図形 1 件は読み込みませんでした",
+    ];
+    assert_eq!(report.warnings, expected);
+    assert_eq!(report.unread["DIMENSION"], 5);
+}
+
+/// 自分を指す寸法と、寸法・ブロック参照が互いを指す輪は、輪を閉じる 1 件だけを飛ばす。
+#[test]
+fn dimensions_that_refer_to_themselves_are_cut_once() {
+    let own = |x| line("0", 0, x);
+    // 自分を指す。
+    let blocks = block(
+        "*D1",
+        &(own(1.0) + &picture("DIMENSION", "*D1", "") + &own(2.0)),
+    );
+    let report = drawing(&blocks, &picture("DIMENSION", "*D1", ""));
+    assert_eq!(shapes(&report).len(), 2);
+    let cycle = "循環参照になるブロック参照 1 件を読み込みませんでした（*D1）";
+    assert!(
+        report.warnings.iter().any(|w| w == cycle),
+        "{:?}",
+        report.warnings
+    );
+
+    // 寸法 → 参照 → 寸法。
+    let blocks = block(
+        "*D1",
+        &(own(1.0) + &insert("A", "") + &insert("A", &g(41, 2.0))),
+    ) + &block("A", &(own(2.0) + &picture("DIMENSION", "*D1", "")));
+    // A は、名前のある部品。
+    let blocks = blocks.replace("A\n70\n1\n", "A\n70\n0\n");
+    for entities in [
+        picture("DIMENSION", "*D1", ""),
+        insert("A", ""),
+        insert("A", &g(41, 3.0)),
+        String::new(),
+    ] {
+        let report = drawing(&blocks, &entities);
+        let cycles = report.warnings.iter().filter(|w| w.contains("循環参照"));
+        assert_eq!(cycles.count(), 1, "{:?}", report.warnings);
+        assert_eq!(report.document.entities().is_empty(), entities.is_empty());
+    }
+}
+
+/// 寸法を何段も入れ子にした小さなファイルで、図形が掛け算で増え続けない。
+#[test]
+fn nested_dimensions_stop_at_the_limit() {
+    let ten = |name: &str| picture("DIMENSION", name, "").repeat(10);
+    let blocks: String = (1..=12)
+        .map(|n| block(&format!("*D{n}"), &ten(&format!("*D{}", n - 1))))
+        .collect();
+    let blocks = block("*D0", &line("0", 0, 1.0)) + &blocks;
+    let report = drawing(&blocks, &picture("DIMENSION", "*D12", ""));
+    assert!(report.document.entities().len() <= 1_000_000);
+    assert!(report.warnings.iter().any(|w| w.contains("打ち切り")));
 }

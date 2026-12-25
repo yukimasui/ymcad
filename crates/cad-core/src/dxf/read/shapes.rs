@@ -1,11 +1,40 @@
 //! ymcad に同じ種類の無い図形を、今ある図形の線にする（ADR-0078）。
 
-use super::{curve, CommonAttrs, Ocs, Pair, RawShape, Reader, Record};
+use super::{curve, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
+use crate::dxf::encoding;
 use crate::entity::Geometry;
 use crate::geom::tolerance::CURVE_FIT_RATIO;
+use crate::geom::Point2;
 
 /// ここで読む種類。
-pub(super) const KINDS: [&str; 3] = ["SPLINE", "ELLIPSE", "HELIX"];
+pub(super) const KINDS: [&str; 7] = [
+    "SPLINE",
+    "ELLIPSE",
+    "HELIX",
+    "DIMENSION",
+    "ARC_DIMENSION",
+    "LARGE_RADIAL_DIMENSION",
+    "ACAD_TABLE",
+];
+
+/// 何本もの線になる図形を、まとめるグループの名前（後ろに番号を付ける）。1 本で済む種類は `None`。
+pub(super) fn group_name(kind: &str) -> Option<&'static str> {
+    match kind {
+        "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" => Some("寸法"),
+        "ACAD_TABLE" => Some("表"),
+        _ => None,
+    }
+}
+
+/// レイヤや色など、どの図形にもある属性を探す範囲。
+///
+/// 表は、同じグループコードを、マスの色などにも使う。
+pub(super) fn common_attrs<'p, 'a>(record: &'p Record<'a>) -> &'p [Pair<'a>] {
+    match record.kind {
+        "ACAD_TABLE" => part(&record.attrs, "AcDbEntity"),
+        _ => &record.attrs,
+    }
+}
 
 /// `KINDS` の図形 1 つを読む。形が決まらないか、値が壊れていれば `None`。
 ///
@@ -15,6 +44,9 @@ pub(super) fn parse(
     record: &Record<'_>,
     common: &mut CommonAttrs,
 ) -> Option<RawShape> {
+    if group_name(record.kind).is_some() {
+        return Some(RawShape::Picture(picture(reader, record)));
+    }
     // どれも、座標はワールド座標。
     common.ocs = Ocs::Identity;
     let attrs = &record.attrs[..];
@@ -30,11 +62,34 @@ pub(super) fn parse(
     Some(RawShape::Geom(shape))
 }
 
+/// 絵のブロック（2）を、どこに、どの向きで置くか。
+///
+/// 寸法の絵は、図面の座標で描いてある（12 は、そこから動かした量で、ふつうは無い）。表の絵は、左上を原点に
+/// 描いてあり、置く所（10）と横の向き（11）を別に持つ。
+fn picture(reader: &mut Reader<'_>, record: &Record<'_>) -> InsertRecord {
+    let block = record.find(2).map_or("", |p| p.value);
+    let block = encoding::unescape(block);
+    let point = |code: i32, otherwise: Point2| {
+        let at = |code, otherwise| record.find(code).map_or(otherwise, curve::number);
+        Point2::new(at(code, otherwise.x), at(code + 10, otherwise.y))
+    };
+    let (at, rotation) = if record.kind == "ACAD_TABLE" {
+        let across = point(11, Point2::new(1.0, 0.0));
+        (point(10, Point2::ORIGIN), across.y.atan2(across.x))
+    } else {
+        (point(12, Point2::ORIGIN), 0.0)
+    };
+    let key = reader.block_number(&block);
+    InsertRecord::at(block, key, at, rotation)
+}
+
 /// 形や見た目の一部を省いて読んだか。ちょうど同じ形にできたものは、省いていない。
+///
+/// 絵がブロックにあるもの（寸法・表）は、絵を見つけたあとで数える（[`super::build`]）。
 pub(super) fn is_simplified(kind: &str, shape: &RawShape) -> bool {
     let is_exact = matches!(
         shape,
-        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_))
+        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_)) | RawShape::Picture(_)
     );
     KINDS.contains(&kind) && !is_exact
 }

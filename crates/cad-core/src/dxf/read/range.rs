@@ -81,7 +81,7 @@ impl Reaches {
                     let lines = lines.iter().map(|line| reach(line, block.base));
                     lines.reduce(farther)
                 }
-                RawShape::Insert(rec) => {
+                RawShape::Insert(rec) | RawShape::Picture(rec) => {
                     let inner = reaches.of(rec.key)?;
                     is_insert_sound(rec, inner).then(|| rec.reach(inner, block.base))
                 }
