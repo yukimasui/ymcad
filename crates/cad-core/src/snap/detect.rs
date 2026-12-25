@@ -9,7 +9,7 @@ use crate::geom::intersect::{
     xline_line, xline_xline,
 };
 use crate::geom::tolerance::{gt_len, is_zero_len, lt_len};
-use crate::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Polyline, Segment, Xline};
+use crate::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Polyline, Segment, Vec2, Xline};
 
 use super::index::SpatialIndex;
 use super::{SnapCandidate, SnapKind, SnapModes};
@@ -23,16 +23,26 @@ pub struct SnapQuery {
     pub radius: f64,
     /// 有効なスナップ種類。
     pub modes: SnapModes,
-    /// 垂線スナップの基準点（直前に確定した点）。無ければ垂線は検出しない。
+    /// 垂線と接点の基準点（直前に確定した点）。無ければ、この 2 つは検出しない。
     pub from: Option<Point2>,
 }
 
+/// 距離の差がほぼ無いとみなす幅の、拾い半径に対する割合。
+///
+/// 「種類の優先順位で決めるか、近いほうにするか」の境目を決める**操作感の値**で、座標の誤差を吸収する
+/// トレランス（[`crate::geom::tolerance`]）とは別のもの。大きくすると端点が隣の点を隠し、小さくすると
+/// 重なりかけた点の間で、手ぶれのたびに種類が入れ替わる。
+const TIE_RATIO: f64 = 0.2;
+
 /// カーソル近傍のスナップ候補を検出する。
 ///
-/// 戻り値は「最も良い候補が先頭」の順。良さは (優先順位, 距離) の辞書順で決める。
+/// 戻り値は「最も良い候補が先頭」の順。良さは次の順で決める（ADR-0055）。
+///
+/// 1. 図形だけで決まる点（[`SnapKind::is_point`]）、垂線と接点、最近点の順
+/// 2. その中では、カーソルに近いほう。いちばん近いものとの差が拾い半径の 2 割以内なら、種類の優先順位
 #[must_use]
 pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCandidate> {
-    let mut out = Vec::new();
+    let mut found = Found { q, out: Vec::new() };
 
     let area = Aabb::new(q.cursor, q.cursor).expanded(q.radius);
     let ids = index.query(area);
@@ -45,26 +55,24 @@ pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCa
         let Some(entity) = doc.entities().get(id) else {
             continue;
         };
+        let mut is_shown = false;
         // インスタンスは、見えている中身へ展開する。**候補の `EntityId` はインスタンス自身**なので、
         // スナップしても選択されるのはインスタンス（中身の個別要素ではない）。
         for part in shown_parts(entity, doc.definitions(), doc.layers()) {
-            collect_point_candidates(&mut out, q, id, &part.geom);
-            if q.modes.is_enabled(SnapKind::Intersection) {
-                push_curves(id, &part.geom, area, &mut curves);
+            is_shown = true;
+            collect_point_candidates(&mut found, id, &part.geom);
+            if found.wants(SnapKind::Intersection) {
+                push_curves(id, &part.geom, q, area, &mut curves);
             }
+        }
+        if let (Geometry::Instance(inst), true) = (&entity.geom, is_shown) {
+            found.push(id, SnapKind::Insertion, inst.placement.origin);
         }
     }
 
-    if q.modes.is_enabled(SnapKind::Intersection) {
-        collect_intersections(&mut out, q, &curves);
-    }
-
-    out.sort_by(|a, b| {
-        a.kind
-            .priority()
-            .cmp(&b.kind.priority())
-            .then_with(|| a.distance.total_cmp(&b.distance))
-    });
+    collect_intersections(&mut found, area, &curves);
+    let mut out = found.out;
+    sort_best_first(&mut out, q.radius);
     out
 }
 
@@ -74,147 +82,191 @@ pub fn detect_best(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Optio
     detect(doc, index, q).into_iter().next()
 }
 
-/// `q.radius` 以内なら候補を積む。
-fn maybe_push(
-    out: &mut Vec<SnapCandidate>,
-    q: &SnapQuery,
-    entity: EntityId,
-    kind: SnapKind,
-    point: Point2,
-) {
-    let distance = q.cursor.dist(point);
-    if !gt_len(distance, q.radius) {
-        out.push(SnapCandidate {
-            point,
-            kind,
-            entity,
-            distance,
-        });
+/// 良い順に並べる（[`detect`] の決まり）。
+///
+/// 「差が 2 割以内なら同じ」を 2 つずつ比べると、a と b、b と c は同じで a と c は違う、が起きて順番が
+/// 決まらない。いちばん近いものからの差で組に分けてから並べる。
+fn sort_best_first(candidates: &mut [SnapCandidate], radius: f64) {
+    fn tier(kind: SnapKind) -> usize {
+        match kind {
+            _ if kind.is_point() => 0,
+            SnapKind::Nearest => 2,
+            _ => 1,
+        }
+    }
+    let mut closest = [f64::INFINITY; 3];
+    for c in candidates.iter() {
+        let closest = &mut closest[tier(c.kind)];
+        *closest = closest.min(c.distance);
+    }
+    // 差がほぼ無い組の中だけ、種類の優先順位で比べる。
+    let key = |c: &SnapCandidate| {
+        let tier = tier(c.kind);
+        let ties = c.distance <= closest[tier] + radius * TIE_RATIO;
+        (tier, !ties, if ties { c.kind.priority() } else { 0 })
+    };
+    candidates.sort_by(|a, b| {
+        key(a)
+            .cmp(&key(b))
+            .then_with(|| a.distance.total_cmp(&b.distance))
+    });
+}
+
+/// 見つけた候補を集める先。
+struct Found<'a> {
+    q: &'a SnapQuery,
+    out: Vec<SnapCandidate>,
+}
+
+impl Found<'_> {
+    fn wants(&self, kind: SnapKind) -> bool {
+        self.q.modes.is_enabled(kind)
+    }
+
+    /// 種類が有効で、拾い半径以内なら候補を積む。
+    fn push(&mut self, entity: EntityId, kind: SnapKind, point: Point2) {
+        let distance = self.q.cursor.dist(point);
+        if self.wants(kind) && !gt_len(distance, self.q.radius) {
+            self.out.push(SnapCandidate {
+                point,
+                kind,
+                entity,
+                distance,
+            });
+        }
+    }
+
+    /// 種類が有効なときだけ点を求めて積む。
+    fn push_all<I: IntoIterator<Item = Point2>>(
+        &mut self,
+        entity: EntityId,
+        kind: SnapKind,
+        points: impl FnOnce(&SnapQuery) -> I,
+    ) {
+        if self.wants(kind) {
+            for p in points(self.q) {
+                self.push(entity, kind, p);
+            }
+        }
+    }
+
+    /// 直前の点から決まる種類を積む。直前の点が無ければ何もしない。
+    fn push_from_base<I: IntoIterator<Item = Point2>>(
+        &mut self,
+        entity: EntityId,
+        kind: SnapKind,
+        points: impl FnOnce(Point2) -> I,
+    ) {
+        if let Some(base) = self.q.from {
+            self.push_all(entity, kind, |_| points(base));
+        }
     }
 }
 
-/// 図形 1 つぶんの端点・中点・中心・垂線・最近点候補を集める。
-fn collect_point_candidates(
-    out: &mut Vec<SnapCandidate>,
-    q: &SnapQuery,
-    id: EntityId,
-    geom: &Geometry,
-) {
+/// 図形 1 つぶんの、交点と挿入点のほかの候補を集める。
+fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) {
     match geom {
         Geometry::Line(l) => {
-            if q.modes.is_enabled(SnapKind::Endpoint) {
-                maybe_push(out, q, id, SnapKind::Endpoint, l.a);
-                maybe_push(out, q, id, SnapKind::Endpoint, l.b);
-            }
-            if q.modes.is_enabled(SnapKind::Midpoint) {
-                maybe_push(out, q, id, SnapKind::Midpoint, l.midpoint());
-            }
-            if q.modes.is_enabled(SnapKind::Perpendicular) {
-                if let Some(base) = q.from {
-                    if let Some(p) = perpendicular_foot_on_line(l, base) {
-                        maybe_push(out, q, id, SnapKind::Perpendicular, p);
-                    }
-                }
-            }
-            if q.modes.is_enabled(SnapKind::Nearest) {
-                maybe_push(out, q, id, SnapKind::Nearest, l.closest_point(q.cursor));
-            }
+            out.push_all(id, SnapKind::Endpoint, |_| [l.a, l.b]);
+            out.push_all(id, SnapKind::Midpoint, |_| [l.midpoint()]);
+            out.push_from_base(id, SnapKind::Perpendicular, |base| {
+                perpendicular_foot_on_line(l, base)
+            });
+            out.push_all(id, SnapKind::Nearest, |q| [l.closest_point(q.cursor)]);
         }
         Geometry::Circle(c) => {
-            if q.modes.is_enabled(SnapKind::Center) {
-                maybe_push(out, q, id, SnapKind::Center, c.center);
-            }
-            if q.modes.is_enabled(SnapKind::Perpendicular) {
-                if let Some(base) = q.from {
-                    if let Some(p) = perpendicular_foot_on_circle(c, base) {
-                        maybe_push(out, q, id, SnapKind::Perpendicular, p);
-                    }
-                }
-            }
-            if q.modes.is_enabled(SnapKind::Nearest) {
-                maybe_push(
-                    out,
-                    q,
-                    id,
-                    SnapKind::Nearest,
-                    nearest_on_circle(c, q.cursor),
-                );
-            }
+            out.push(id, SnapKind::Center, c.center);
+            out.push_all(id, SnapKind::Quadrant, |_| quadrants(c));
+            out.push_from_base(id, SnapKind::Perpendicular, |base| {
+                perpendicular_foot_on_circle(c, base)
+            });
+            out.push_from_base(id, SnapKind::Tangent, |base| tangent_points(c, base));
+            out.push_all(id, SnapKind::Nearest, |q| [nearest_on_circle(c, q.cursor)]);
         }
         Geometry::Arc(a) => {
-            if q.modes.is_enabled(SnapKind::Endpoint) {
-                maybe_push(out, q, id, SnapKind::Endpoint, a.start_point());
-                maybe_push(out, q, id, SnapKind::Endpoint, a.end_point());
-            }
-            if q.modes.is_enabled(SnapKind::Midpoint) {
-                maybe_push(out, q, id, SnapKind::Midpoint, a.mid_point());
-            }
-            if q.modes.is_enabled(SnapKind::Center) {
-                maybe_push(out, q, id, SnapKind::Center, a.center);
-            }
-            if q.modes.is_enabled(SnapKind::Perpendicular) {
-                if let Some(base) = q.from {
-                    if let Some(p) = perpendicular_foot_on_arc(a, base) {
-                        maybe_push(out, q, id, SnapKind::Perpendicular, p);
-                    }
-                }
-            }
-            if q.modes.is_enabled(SnapKind::Nearest) {
-                maybe_push(out, q, id, SnapKind::Nearest, nearest_on_arc(a, q.cursor));
-            }
+            let circle = Circle::new(a.center, a.radius);
+            let on_arc = |p: &Point2| a.contains_angle((*p - a.center).angle());
+            out.push_all(id, SnapKind::Endpoint, |_| [a.start_point(), a.end_point()]);
+            out.push_all(id, SnapKind::Midpoint, |_| [a.mid_point()]);
+            out.push(id, SnapKind::Center, a.center);
+            out.push_all(id, SnapKind::Quadrant, |_| {
+                quadrants(&circle).into_iter().filter(on_arc)
+            });
+            out.push_from_base(id, SnapKind::Perpendicular, |base| {
+                perpendicular_foot_on_arc(a, base)
+            });
+            out.push_from_base(id, SnapKind::Tangent, |base| {
+                tangent_points(&circle, base).into_iter().filter(on_arc)
+            });
+            out.push_all(id, SnapKind::Nearest, |q| [nearest_on_arc(a, q.cursor)]);
         }
         // 作図線は無限に伸びるので端点・中点・中心を持たない。
         // 垂線（基準点からの足）と最近点だけを候補にする。
         Geometry::Xline(x) => {
-            if q.modes.is_enabled(SnapKind::Perpendicular) {
-                if let Some(base) = q.from {
-                    maybe_push(out, q, id, SnapKind::Perpendicular, x.closest_point(base));
-                }
-            }
-            if q.modes.is_enabled(SnapKind::Nearest) {
-                maybe_push(out, q, id, SnapKind::Nearest, x.closest_point(q.cursor));
-            }
+            out.push_from_base(id, SnapKind::Perpendicular, |base| [x.closest_point(base)]);
+            out.push_all(id, SnapKind::Nearest, |q| [x.closest_point(q.cursor)]);
         }
         Geometry::Polyline(pl) => {
-            if q.modes.is_enabled(SnapKind::Endpoint) {
-                for p in pl.points() {
-                    maybe_push(out, q, id, SnapKind::Endpoint, p);
-                }
-            }
-            if q.modes.is_enabled(SnapKind::Midpoint) {
-                for s in pl.segments() {
-                    maybe_push(out, q, id, SnapKind::Midpoint, s.midpoint());
-                }
-            }
-            // 円弧の区間の中心。円弧の図形と同じように拾える。
-            if q.modes.is_enabled(SnapKind::Center) {
-                for s in pl.segments() {
-                    if let Segment::Arc(a) = s {
-                        maybe_push(out, q, id, SnapKind::Center, a.center());
+            out.push_all(id, SnapKind::Endpoint, |_| pl.points());
+            out.push_all(id, SnapKind::Centroid, |_| pl.centroid());
+            out.push_all(id, SnapKind::Nearest, |q| nearest_on_polyline(pl, q.cursor));
+            for s in pl.segments() {
+                out.push_all(id, SnapKind::Midpoint, |_| [s.midpoint()]);
+                match s {
+                    Segment::Line(l) => {
+                        out.push_from_base(id, SnapKind::Perpendicular, |base| {
+                            perpendicular_foot_on_line(&l, base)
+                        });
                     }
-                }
-            }
-            if q.modes.is_enabled(SnapKind::Perpendicular) {
-                if let Some(base) = q.from {
-                    for s in pl.segments() {
-                        let foot = match s {
-                            Segment::Line(l) => perpendicular_foot_on_line(&l, base),
-                            Segment::Arc(a) => perpendicular_foot_on_arc_segment(&a, base),
-                        };
-                        if let Some(p) = foot {
-                            maybe_push(out, q, id, SnapKind::Perpendicular, p);
-                        }
-                    }
-                }
-            }
-            if q.modes.is_enabled(SnapKind::Nearest) {
-                if let Some(p) = nearest_on_polyline(pl, q.cursor) {
-                    maybe_push(out, q, id, SnapKind::Nearest, p);
+                    // 円弧の区間は、円弧の図形と同じように拾える。
+                    Segment::Arc(a) => collect_arc_segment_candidates(out, id, &a),
                 }
             }
         }
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
+}
+
+/// ポリラインの円弧の区間の、中心・四半円点・垂線・接点。
+fn collect_arc_segment_candidates(out: &mut Found<'_>, id: EntityId, a: &ArcSegment) {
+    // 平らな円弧では、中心と半径から求めた点は誤差が大きい。弧の上のパラメータへ直して求め直す。
+    let on_arc = |p: Point2| {
+        let t = a.closest_param(p);
+        in_unit_range(t).then(|| a.point_at(t.clamp(0.0, 1.0)))
+    };
+    let circle = || Circle::new(a.center(), a.radius());
+    out.push_all(id, SnapKind::Center, |_| [a.center()]);
+    out.push_all(id, SnapKind::Quadrant, |_| {
+        quadrants(&circle()).into_iter().filter_map(on_arc)
+    });
+    out.push_from_base(id, SnapKind::Perpendicular, |base| {
+        perpendicular_foot_on_arc_segment(a, base)
+    });
+    out.push_from_base(id, SnapKind::Tangent, |base| {
+        tangent_points(&circle(), base)
+            .into_iter()
+            .filter_map(on_arc)
+    });
+}
+
+/// 円の右・上・左・下の点。
+fn quadrants(c: &Circle) -> [Point2; 4] {
+    let r = c.radius;
+    // 角度から求めると、上下の点の x が中心からわずかにずれる。
+    [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)].map(|(x, y)| c.center + Vec2::new(x, y))
+}
+
+/// `base` から円へ引いた 2 本の接線が触れる点。`base` が円の内側か円周の上なら無い。
+fn tangent_points(c: &Circle, base: Point2) -> Vec<Point2> {
+    let to_base = base - c.center;
+    let distance = to_base.len();
+    if c.is_degenerate() || !gt_len(distance, c.radius) {
+        return Vec::new();
+    }
+    let spread = (c.radius / distance).acos();
+    [spread, -spread]
+        .map(|turn| c.point_at_angle(to_base.angle() + turn))
+        .to_vec()
 }
 
 /// パラメータ `t` が `[0, 1]` にトレランス込みで収まるか（線分の範囲判定用）。
@@ -320,16 +372,36 @@ enum Curve {
     Xline(Xline),
 }
 
+impl Curve {
+    /// 範囲。作図線は `area` の中だけで見る。
+    fn bbox(&self, area: Aabb) -> Aabb {
+        match self {
+            Self::Line(l) => l.bbox(),
+            Self::Circle(c) => c.bbox(),
+            Self::Arc(a) => a.bbox(),
+            Self::ArcSegment(a) => a.bbox(),
+            Self::Xline(_) => area,
+        }
+    }
+}
+
 /// 図形を [`Curve`] へ平坦化して `out` に積む。`area` はカーソルから届く範囲。
-fn push_curves(id: EntityId, geom: &Geometry, area: Aabb, out: &mut Vec<(EntityId, Curve)>) {
-    match geom {
-        Geometry::Line(l) => out.push((id, Curve::Line(*l))),
-        Geometry::Circle(c) => out.push((id, Curve::Circle(*c))),
-        Geometry::Arc(a) => out.push((id, Curve::Arc(*a))),
-        Geometry::Xline(x) => out.push((id, Curve::Xline(*x))),
+///
+/// 交点は組み合わせの数だけ計算する。カーソルに届かない線は候補になりえないので外す
+/// （頂点の多い等高線どうしが重なる所で、マウスを動かすたびに何十万回も計算しないため）。
+fn push_curves(
+    id: EntityId,
+    geom: &Geometry,
+    q: &SnapQuery,
+    area: Aabb,
+    out: &mut Vec<(EntityId, Curve)>,
+) {
+    let (curve, distance) = match geom {
+        Geometry::Line(l) => (Curve::Line(*l), l.dist_to(q.cursor)),
+        Geometry::Circle(c) => (Curve::Circle(*c), c.dist_to(q.cursor)),
+        Geometry::Arc(a) => (Curve::Arc(*a), a.dist_to(q.cursor)),
+        Geometry::Xline(x) => (Curve::Xline(*x), x.dist_to(q.cursor)),
         Geometry::Polyline(pl) => {
-            // 交点は組み合わせの数だけ計算する。カーソルに届かない区間は候補になりえないので外す
-            // （頂点の多い等高線どうしが重なる所で、マウスを動かすたびに何十万回も計算しないため）。
             for s in pl.segments().filter(|s| area.intersects(&s.bbox())) {
                 out.push((
                     id,
@@ -339,8 +411,12 @@ fn push_curves(id: EntityId, geom: &Geometry, area: Aabb, out: &mut Vec<(EntityI
                     },
                 ));
             }
+            return;
         }
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
+    };
+    if !gt_len(distance, q.radius) {
+        out.push((id, curve));
     }
 }
 
@@ -379,22 +455,28 @@ fn curve_intersect(a: &Curve, b: &Curve) -> Vec<Point2> {
     }
 }
 
-/// 近傍のエンティティ組すべての交点候補を集める。異なるエンティティ同士のみを対象にする
+/// 近傍のエンティティ組の交点候補を集める。異なるエンティティ同士のみを対象にする
 /// （同一エンティティの隣接セグメント同士が端点で「交わる」ことを交点として扱わないため）。
-fn collect_intersections(
-    out: &mut Vec<SnapCandidate>,
-    q: &SnapQuery,
-    curves: &[(EntityId, Curve)],
-) {
-    for i in 0..curves.len() {
-        for j in (i + 1)..curves.len() {
-            let (id_a, ca) = &curves[i];
-            let (id_b, cb) = &curves[j];
-            if id_a == id_b {
-                continue;
-            }
-            for p in curve_intersect(ca, cb) {
-                maybe_push(out, q, *id_a, SnapKind::Intersection, p);
+///
+/// 範囲が離れた組は計算しない。大きく引いて見ると、カーソルのまわりに何千もの図形が入る。
+fn collect_intersections(out: &mut Found<'_>, area: Aabb, curves: &[(EntityId, Curve)]) {
+    /// 範囲を広げる幅の、拾い半径に対する割合。端でぎりぎり触れる組を落とさないための余裕。
+    const MARGIN_RATIO: f64 = 0.01;
+
+    let margin = out.q.radius * MARGIN_RATIO;
+    let mut boxed: Vec<(Aabb, EntityId, Curve)> = curves
+        .iter()
+        .map(|(id, curve)| (curve.bbox(area).expanded(margin), *id, *curve))
+        .collect();
+    boxed.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
+    for (i, (box_a, id_a, a)) in boxed.iter().enumerate() {
+        let overlapping = boxed[i + 1..]
+            .iter()
+            .take_while(|(box_b, ..)| box_b.min.x <= box_a.max.x)
+            .filter(|(box_b, id_b, _)| id_a != id_b && box_a.intersects(box_b));
+        for (_, _, b) in overlapping {
+            for p in curve_intersect(a, b) {
+                out.push(*id_a, SnapKind::Intersection, p);
             }
         }
     }
@@ -406,10 +488,10 @@ mod tests {
     use crate::command::AddEntities;
     use crate::entity::Entity;
     use crate::geom::tolerance::eq_len;
-    use crate::geom::{PolyVertex, Vec2};
+    use crate::geom::PolyVertex;
     use crate::layer::LayerId;
     use crate::snap::test_util::Lcg;
-    use std::f64::consts::{FRAC_PI_2, PI};
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
     use std::time::{Duration, Instant};
 
     fn line_entity(a: (f64, f64), b: (f64, f64)) -> Entity {
@@ -1162,5 +1244,262 @@ mod tests {
         );
         // 全部の組（400 万）を計算すると、デバッグビルドで数秒かかる。
         assert!(elapsed.as_millis() < 200, "{elapsed:?} かかった");
+    }
+
+    // ---- 図心・四半円点・挿入点・接点と、選び方（ADR-0055） ----------------------
+
+    /// `kind` の候補の点。
+    fn points_of(doc: &Document, kind: SnapKind, query: SnapQuery) -> Vec<Point2> {
+        let query = SnapQuery {
+            modes: SnapModes::only(kind),
+            ..query
+        };
+        let found = detect(doc, &SpatialIndex::build(doc), &query);
+        assert!(found.iter().all(|c| c.kind == kind), "{found:?}");
+        found.into_iter().map(|c| c.point).collect()
+    }
+
+    fn assert_points(got: &[Point2], want: &[(f64, f64)]) {
+        assert_eq!(got.len(), want.len(), "{got:?}（期待: {want:?}）");
+        for (x, y) in want {
+            let want = Point2::new(*x, *y);
+            assert!(
+                got.iter().any(|p| p.eq_tol(want)),
+                "{want:?} が無い: {got:?}"
+            );
+        }
+    }
+
+    /// 図心と中心は、線から離れていても重心・中心のそばなら拾える。線のそばでは拾わない。
+    #[test]
+    fn the_centroid_is_found_far_from_the_lines() {
+        let square = polyline_entity(
+            &[(0.0, 0.0), (100.0, 0.0), (100.0, 60.0), (0.0, 60.0)],
+            true,
+        );
+        let doc = doc_with(vec![square, circle_entity((300.0, 0.0), 80.0)]);
+        let at = |kind, x, y| points_of(&doc, kind, q((x, y), 5.0));
+        assert_points(&at(SnapKind::Centroid, 52.0, 31.0), &[(50.0, 30.0)]);
+        assert_points(&at(SnapKind::Centroid, 50.0, 1.0), &[]);
+        assert_points(&at(SnapKind::Center, 302.0, 1.0), &[(300.0, 0.0)]);
+        assert_points(&at(SnapKind::Center, 380.0, 0.0), &[]);
+    }
+
+    #[test]
+    fn an_open_polyline_has_no_centroid_to_snap_to() {
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let doc = doc_with(vec![polyline_entity(&corners, false)]);
+        let got = points_of(&doc, SnapKind::Centroid, q((5.0, 5.0), 50.0));
+        assert_points(&got, &[]);
+    }
+
+    #[test]
+    fn quadrants_are_the_four_points_on_the_axes() {
+        let all = [(15.0, 0.0), (10.0, 5.0), (5.0, 0.0), (10.0, -5.0)];
+        let query = q((10.0, 0.0), 50.0);
+        let circle = doc_with(vec![circle_entity((10.0, 0.0), 5.0)]);
+        let got = points_of(&circle, SnapKind::Quadrant, query);
+        assert_points(&got, &all);
+        // 上下の点の x は、中心とビット単位で同じ。
+        assert_eq!(got.iter().filter(|p| p.x == 10.0).count(), 2);
+
+        // 円弧は、描いてある範囲の中だけ。端点と重なるものも含む。
+        let arc = doc_with(vec![arc_entity((10.0, 0.0), 5.0, FRAC_PI_4, PI)]);
+        let got = points_of(&arc, SnapKind::Quadrant, query);
+        assert_points(&got, &[(10.0, 5.0), (5.0, 0.0)]);
+
+        // ポリラインの円弧の区間も同じ。右から左への、下へふくらむ半円と、それを閉じる弦。
+        let bent = doc_with(vec![Entity::new(
+            Geometry::Polyline(Polyline::with_bulges(
+                vec![
+                    PolyVertex::new(Point2::new(5.0, 0.0), 1.0),
+                    PolyVertex::new(Point2::new(15.0, 0.0), 0.0),
+                ],
+                true,
+            )),
+            LayerId::ZERO,
+        )]);
+        let got = points_of(&bent, SnapKind::Quadrant, query);
+        assert_points(&got, &[(5.0, 0.0), (10.0, -5.0), (15.0, 0.0)]);
+    }
+
+    /// 接点。`from` から見た線が半径と直角になり、直前の点が無い・円の内側・円周の上なら出ない。
+    #[test]
+    fn tangent_points_touch_the_circle_at_right_angles() {
+        let doc = doc_with(vec![circle_entity((0.0, 0.0), 3.0)]);
+        let everywhere = |from| SnapQuery {
+            from,
+            ..q((0.0, 0.0), 50.0)
+        };
+        let from = |x, y| everywhere(Some(Point2::new(x, y)));
+        let got = points_of(&doc, SnapKind::Tangent, from(5.0, 0.0));
+        assert_points(&got, &[(1.8, 2.4), (1.8, -2.4)]);
+        for none in [
+            everywhere(None),
+            from(1.0, 1.0),
+            from(3.0, 0.0),
+            from(0.0, 0.0),
+        ] {
+            assert_points(&points_of(&doc, SnapKind::Tangent, none), &[]);
+        }
+
+        // 円弧は、描いてある範囲の中だけ。ポリラインの円弧の区間も同じ。
+        let bent = PolyVertex::new(Point2::new(3.0, 0.0), 1.0);
+        let end = PolyVertex::new(Point2::new(-3.0, 0.0), 0.0);
+        for upper_half in [
+            arc_entity((0.0, 0.0), 3.0, 0.0, PI),
+            Entity::new(
+                Geometry::Polyline(Polyline::with_bulges(vec![bent, end], false)),
+                LayerId::ZERO,
+            ),
+        ] {
+            let doc = doc_with(vec![upper_half]);
+            let got = points_of(&doc, SnapKind::Tangent, from(5.0, 0.0));
+            assert_points(&got, &[(1.8, 2.4)]);
+        }
+    }
+
+    /// 回したインスタンスの中の円の四半円点は、図面の軸に対しての 4 点。挿入点は、中身から離れていても
+    /// 拾え、中身が全部隠れていれば出ない。
+    #[test]
+    fn an_instance_offers_its_insertion_point_and_quadrants_on_the_drawing_axes() {
+        use crate::command::{DefineComponent, InsertInstance, SetLayerProperties};
+        use crate::component::Placement;
+
+        let mut doc = Document::new();
+        let contents = vec![circle_entity((100.0, 0.0), 5.0)];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).unwrap();
+        let part = doc.definitions().by_name("部品").unwrap();
+        let placement = Placement::new(Point2::new(20.0, 0.0), FRAC_PI_4, 1.0, false).unwrap();
+        let insert = InsertInstance::new("INSERT", part, placement, LayerId::ZERO);
+        doc.apply(Box::new(insert)).unwrap();
+
+        let center = Point2::new(20.0, 0.0) + Vec2::polar(FRAC_PI_4, 100.0);
+        let near_center = q((center.x, center.y), 6.0);
+        let got = points_of(&doc, SnapKind::Quadrant, near_center);
+        assert_points(
+            &got,
+            &[
+                (center.x + 5.0, center.y),
+                (center.x - 5.0, center.y),
+                (center.x, center.y + 5.0),
+                (center.x, center.y - 5.0),
+            ],
+        );
+        let at_base = q((21.0, 1.0), 5.0);
+        assert_points(
+            &points_of(&doc, SnapKind::Insertion, at_base),
+            &[(20.0, 0.0)],
+        );
+        doc.apply(Box::new(
+            SetLayerProperties::new(LayerId::ZERO).visible(false),
+        ))
+        .unwrap();
+        assert_points(&points_of(&doc, SnapKind::Insertion, at_base), &[]);
+    }
+
+    /// 円弧の中心は、円弧の範囲の外にあっても拾える。
+    #[test]
+    fn the_center_of_a_short_arc_is_found() {
+        let doc = doc_with(vec![arc_entity((0.0, 0.0), 50.0, 0.0, 0.5)]);
+        let got = points_of(&doc, SnapKind::Center, q((1.0, 1.0), 5.0));
+        assert_points(&got, &[(0.0, 0.0)]);
+    }
+
+    /// 点どうしは近いほうが勝つ。差が拾い半径の 2 割までなら、種類の優先順位で決まる。
+    #[test]
+    fn the_closer_point_wins_unless_the_distances_are_about_the_same() {
+        // 端点 (0,0) と中心 (6,0) の間を動く。拾い半径 10 なので、差が 2 を超えたら近いほう。
+        let line = line_entity((0.0, 0.0), (-50.0, 0.0));
+        let doc = doc_with(vec![line, circle_entity((6.0, 0.0), 100.0)]);
+        let idx = SpatialIndex::build(&doc);
+        for (x, kind) in [
+            (0.0, SnapKind::Endpoint),
+            (3.0, SnapKind::Endpoint),
+            (3.9, SnapKind::Endpoint),
+            (4.1, SnapKind::Center),
+            (6.0, SnapKind::Center),
+        ] {
+            let best = detect_best(&doc, &idx, &q((x, 0.0), 10.0)).unwrap();
+            assert_eq!(best.kind, kind, "x = {x}");
+        }
+    }
+
+    /// 垂線・接点は点が 1 つも無いときだけ、最近点はそれも無いときだけ先頭に来る。遠い点でも勝つ。
+    #[test]
+    fn points_come_before_perpendicular_and_nearest() {
+        let doc = doc_with(vec![line_entity((0.0, 0.0), (100.0, 0.0))]);
+        let idx = SpatialIndex::build(&doc);
+        for (cursor, from, kind) in [
+            ((9.0, 0.0), 9.0, SnapKind::Endpoint),
+            ((25.0, 1.0), 27.0, SnapKind::Perpendicular),
+            ((25.0, 1.0), 80.0, SnapKind::Nearest),
+        ] {
+            let query = q_with_from(cursor, 10.0, (from, 30.0));
+            let best = detect_best(&doc, &idx, &query).unwrap();
+            assert_eq!(best.kind, kind, "{cursor:?}");
+        }
+    }
+
+    /// 並べ方が、比べる順番によらない（「ほぼ同じ」は推移的でないので、2 つずつ比べると決まらない）。
+    #[test]
+    fn the_order_does_not_depend_on_the_order_of_the_drawing() {
+        let doc = doc_with(vec![line_entity((0.0, 0.0), (1.0, 0.0))]);
+        let entity = doc.entities().iter().next().unwrap().0;
+        let mut rng = Lcg::new(117);
+        let candidate = |rng: &mut Lcg| SnapCandidate {
+            point: Point2::ORIGIN,
+            kind: SnapKind::all()[usize::try_from(rng.next_u32() >> 16).unwrap() % 10],
+            entity,
+            distance: rng.next_f64(0.0, 10.0),
+        };
+        for _ in 0..200 {
+            let mut a: Vec<_> = (0..30).map(|_| candidate(&mut rng)).collect();
+            let mut b: Vec<_> = a.iter().rev().copied().collect();
+            sort_best_first(&mut a, 10.0);
+            sort_best_first(&mut b, 10.0);
+            assert_eq!(a, b);
+        }
+    }
+
+    /// 範囲が離れた組を飛ばしても、全部の組を調べたのと同じ交点が見つかる。
+    #[test]
+    fn skipping_distant_pairs_misses_no_intersection() {
+        let mut rng = Lcg::new(55);
+        let mut at = |half: f64| (rng.next_f64(-half, half), rng.next_f64(-half, half));
+        let mut entities = vec![Entity::new(
+            Geometry::Xline(Xline::vertical(Point2::ORIGIN)),
+            LayerId::ZERO,
+        )];
+        for _ in 0..20 {
+            entities.push(line_entity(at(50.0), at(50.0)));
+            entities.push(circle_entity(at(50.0), 8.0));
+            entities.push(arc_entity(at(50.0), 12.0, 1.0, 4.0));
+            entities.push(polyline_entity(&[at(50.0), at(50.0), at(50.0)], false));
+        }
+        let doc = doc_with(entities);
+        let query = q((3.0, -2.0), 30.0);
+        let mut curves = Vec::new();
+        for (id, e) in doc.entities().iter() {
+            let everywhere = Aabb::new(query.cursor, query.cursor).expanded(1.0e4);
+            let wide = q((3.0, -2.0), 1.0e4);
+            push_curves(id, &e.geom, &wide, everywhere, &mut curves);
+        }
+        let mut want = Vec::new();
+        for (i, (id_a, a)) in curves.iter().enumerate() {
+            for (id_b, b) in &curves[i + 1..] {
+                if id_a != id_b {
+                    let near = |p: &Point2| !gt_len(p.dist(query.cursor), query.radius);
+                    want.extend(curve_intersect(a, b).into_iter().filter(near));
+                }
+            }
+        }
+        let got = points_of(&doc, SnapKind::Intersection, query);
+        assert!(want.len() > 100, "{}", want.len());
+        assert_eq!(got.len(), want.len());
+        for p in want {
+            assert!(got.iter().any(|g| g.eq_tol(p)), "{p:?} が無い");
+        }
     }
 }

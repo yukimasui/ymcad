@@ -868,10 +868,13 @@ impl CadApp {
         // 指した位置がずれ、TRIM がどちら側を切るか決められなくなる（ADR-0042）。
         let snap_wanted = self.session.wants_snap();
         self.snapped = match (raw_cursor, snap_wanted) {
-            (Some(c), true) => {
-                self.snap
-                    .update_px(&self.doc, c, &self.viewport, self.session.last_point())
-            }
+            (Some(c), true) => self.snap.update_px(
+                &self.doc,
+                c,
+                &self.viewport,
+                self.session.last_point(),
+                None,
+            ),
             _ => {
                 self.snap.release();
                 None

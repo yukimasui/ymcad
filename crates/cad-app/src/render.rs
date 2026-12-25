@@ -710,8 +710,12 @@ const SNAP_MARKER_COLOR: egui::Color32 = ON_COLOR;
 /// | 端点 | 四角 |
 /// | 中点 | 三角 |
 /// | 中心 | 円 |
+/// | 図心 | 円に十字 |
+/// | 四半円点 | ひし形 |
 /// | 交点 | ✕ |
+/// | 挿入点 | 斜めにずれた 2 つの四角 |
 /// | 垂線 | 直角記号 |
+/// | 接点 | 円と、その上に接する線 |
 /// | 最近点 | 砂時計 |
 pub fn draw_snap_marker(
     painter: &egui::Painter,
@@ -746,6 +750,28 @@ pub fn draw_snap_marker(
         SnapKind::Center => {
             painter.circle_stroke(c, h, stroke);
         }
+        SnapKind::Centroid => {
+            painter.circle_stroke(c, h, stroke);
+            // 円の外まで伸ばす。中心の印と、引いて見ても違って見える。
+            let arm = h + 3.0;
+            for along in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
+                painter.line_segment([c - along, c + along], stroke);
+            }
+        }
+        SnapKind::Quadrant => {
+            // 四角より小さく見えるので、少し大きくする。
+            let h = h + 1.5;
+            closed_path(
+                painter,
+                &[
+                    egui::pos2(c.x, c.y - h),
+                    egui::pos2(c.x + h, c.y),
+                    egui::pos2(c.x, c.y + h),
+                    egui::pos2(c.x - h, c.y),
+                ],
+                stroke,
+            );
+        }
         SnapKind::Intersection => {
             painter.line_segment(
                 [egui::pos2(c.x - h, c.y - h), egui::pos2(c.x + h, c.y + h)],
@@ -768,6 +794,24 @@ pub fn draw_snap_marker(
             );
             painter.line_segment([egui::pos2(c.x - h, c.y), egui::pos2(c.x, c.y)], stroke);
             painter.line_segment([egui::pos2(c.x, c.y), egui::pos2(c.x, c.y + h)], stroke);
+        }
+        SnapKind::Insertion => {
+            for offset in [egui::vec2(-h / 2.0, h / 2.0), egui::vec2(h / 2.0, -h / 2.0)] {
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(c + offset, egui::Vec2::splat(h + 2.0)),
+                    0.0,
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+        SnapKind::Tangent => {
+            painter.circle_stroke(c, h - 1.0, stroke);
+            let y = c.y - h + 1.0;
+            painter.line_segment(
+                [egui::pos2(c.x - h - 1.5, y), egui::pos2(c.x + h + 1.5, y)],
+                stroke,
+            );
         }
         SnapKind::Nearest => {
             // 砂時計。

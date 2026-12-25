@@ -13,7 +13,7 @@
 
 use crate::component::shown_bbox;
 use crate::document::Document;
-use crate::entity::EntityId;
+use crate::entity::{Entity, EntityId, Geometry};
 use crate::geom::{Aabb, Point2};
 
 /// 1 ノードを子へ分割する条件となる要素数の閾値。
@@ -105,6 +105,17 @@ impl Node {
     }
 }
 
+/// 図形の範囲の外に出ることがある、スナップする点。インスタンスの基点と、円弧の中心。
+fn outlying_point(entity: &Entity) -> Option<Point2> {
+    match &entity.geom {
+        Geometry::Instance(inst) => Some(inst.placement.origin),
+        Geometry::Arc(a) => Some(a.center),
+        Geometry::Line(_) | Geometry::Circle(_) | Geometry::Polyline(_) | Geometry::Xline(_) => {
+            None
+        }
+    }
+}
+
 /// `bbox` が `bounds` を 4 分割したうちのどれか 1 つに完全に収まるなら、その添字を返す。
 /// 境界をまたぐ場合、または `bbox` が空の場合は `None`。
 ///
@@ -131,13 +142,19 @@ fn child_index_containing(bounds: Aabb, bbox: Aabb) -> Option<usize> {
 impl SpatialIndex {
     /// 図面全体から構築する。見えていない図形は入れず、範囲も見えている図形
     /// （[`shown_parts`](crate::component::shown_parts)）だけで決める。
+    ///
+    /// スナップする点が図形の範囲の外にあるもの（[`outlying_point`]）は、その点まで範囲を広げる。
     #[must_use]
     pub fn build(doc: &Document) -> Self {
         let (defs, layers) = (doc.definitions(), doc.layers());
         let items: Vec<(EntityId, Aabb)> = doc
             .entities()
             .iter()
-            .filter_map(|(id, e)| Some((id, shown_bbox(e, defs, layers)?)))
+            .filter_map(|(id, e)| {
+                let shown = shown_bbox(e, defs, layers)?;
+                let bbox = outlying_point(e).map_or(shown, |p| shown.union_point(p));
+                Some((id, bbox))
+            })
             .collect();
 
         let bounds = items
