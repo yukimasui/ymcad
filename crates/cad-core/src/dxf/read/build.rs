@@ -57,21 +57,25 @@ const ANONYMOUS_FLAG: i32 = 1;
 ///
 /// 壊れたファイルの 70 / 71 が 32767 × 32767（約 10 億個）のような値でも、
 /// メモリを使い果たさないための歯止め。天井の格子のような実用の配列（数百 × 数百）は収まる。
-const MAX_MINSERT_ITEMS: u64 = 100_000;
+const MAX_MINSERT_ITEMS: usize = 100_000;
 
-/// 縦横別倍率の展開で作る図形の数の上限（図面全体で）。
+/// `INSERT` から増やす図形の数の上限（図面全体で）。縦横別倍率の展開と、MINSERT で並べる数を合わせて数える。
 ///
-/// 展開は入れ子の段ごとに掛け算で増える。縦横別倍率の INSERT が 1 段に 10 個 × 8 段入れ子になった
-/// 24 KB ほどの DXF から 1,100 万図形・4.2 GB・8.6 秒（9 段ならメモリが尽きる）になった（PR #111 の
-/// レビューで実測）。1 図形あたり約 400 バイト・1 秒あたり 130 万図形ほどなので、100 万なら
-/// 400 MB・1 秒弱で止まる。実務の図面は大きくても数十万図形で、展開はその一部なので、
-/// まともなファイルがこの上限に当たることはまず無い。超えたぶんは読まずに警告する。
+/// - 展開は入れ子の段ごとに掛け算で増える。縦横別倍率の INSERT が 1 段に 10 個 × 8 段入れ子になった
+///   24 KB ほどの DXF から 1,100 万図形・4.2 GB・8.6 秒（9 段ならメモリが尽きる）になった（PR #111 の
+///   レビューで実測）
+/// - MINSERT は、1 件ずつなら [`MAX_MINSERT_ITEMS`] に収まっていても、20 件あれば 200 万図形・370 MB になる
+///   （1 KB の DXF。Issue #137）
+///
+/// 1 図形あたり約 400 バイト・1 秒あたり 130 万図形ほどなので、100 万なら 400 MB・1 秒弱で止まる。
+/// 実務の図面は大きくても数十万図形で、増やすのはその一部なので、まともなファイルがこの上限に当たる
+/// ことはまず無い。超えたぶんは読まずに警告する。
 const MAX_EXPANDED_ENTITIES: usize = 1_000_000;
 
 /// 読み込みの上限。テストで小さな値を差し込めるように引数で渡す。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Limits {
-    /// 縦横別倍率の展開で作る図形の数の上限（図面全体で）。
+    /// 縦横別倍率の展開と MINSERT で増やす図形の数の上限（図面全体で）。
     pub max_expanded: usize,
 }
 
@@ -182,7 +186,7 @@ struct Log {
     expansion_degenerate: usize,
     /// 展開で作る図形が上限に達して、展開を途中で打ち切った `INSERT` の数。
     expansion_truncated: usize,
-    /// 展開で作った図形の数（図面全体。[`Limits::max_expanded`] と比べる）。
+    /// 展開と MINSERT で増やした図形の数（図面全体。[`Limits::max_expanded`] と比べる）。
     expanded_entities: usize,
     /// 展開の中で起きたこと。外側の `INSERT` 1 件ごとに 1 回だけ数えるための通し番号。
     hits: ExpansionHits,
@@ -196,6 +200,8 @@ struct Log {
     layout_refs: usize,
     /// MINSERT の個数が多すぎて読まなかった数。
     too_many_items: usize,
+    /// 図面全体で増やす図形の上限に収まらないので読まなかった MINSERT の数。
+    over_limit: usize,
     /// 展開の入れ子が深すぎて打ち切った `INSERT` の数。
     too_deep_expansion: usize,
     /// 名前の無いブロックの数。
@@ -222,6 +228,7 @@ impl Log {
             + self.expansion_degenerate
             + self.expansion_truncated
             + self.too_many_items
+            + self.over_limit
             + self.too_deep_expansion;
         let others = [
             ("非表示の図形", self.tally.hidden.count()),
@@ -362,6 +369,12 @@ impl Log {
             w.push(format!(
                 "並べる数が {MAX_MINSERT_ITEMS} 個を超える MINSERT {} 件を読み込みませんでした",
                 self.too_many_items
+            ));
+        }
+        if self.over_limit > 0 {
+            w.push(format!(
+                "並べる図形が図面全体で {} 個を超えるため、MINSERT {} 件を読み込みませんでした",
+                self.expansion_limit, self.over_limit
             ));
         }
         if self.too_deep_expansion > 0 {
@@ -641,13 +654,20 @@ impl Converter<'_> {
                 RawShape::Geom(geom) => std::slice::from_ref(geom),
                 RawShape::Mesh(lines) => lines,
                 RawShape::Insert(rec) => {
-                    self.convert_insert(rec, raw, m, target, stack, in_expansion, out);
+                    let mut place = |this: &mut Self| {
+                        this.convert_insert(rec, raw, m, target, stack, in_expansion, out);
+                    };
+                    if !in_expansion {
+                        place(self);
+                    } else if !self.count_at_least_one(place) {
+                        return;
+                    }
                     continue;
                 }
             };
             for g in geoms {
                 if in_expansion && !self.take_expansion_budget() {
-                    continue;
+                    return;
                 }
                 let geom = if m == Affine::IDENTITY {
                     Some(g.clone())
@@ -663,14 +683,29 @@ impl Converter<'_> {
         }
     }
 
-    /// 展開で図形を 1 つ作ってよいか。上限に達していれば記録して `false`。
+    /// 展開と MINSERT で、あといくつ図形を増やせるか。
+    fn expansion_budget(&self) -> usize {
+        let used = self.log.expanded_entities;
+        self.limits.max_expanded.saturating_sub(used)
+    }
+
+    /// 展開と MINSERT で図形を 1 つ増やしてよいか。上限に達していれば記録して `false`。
     fn take_expansion_budget(&mut self) -> bool {
-        if self.log.expanded_entities >= self.limits.max_expanded {
+        if self.expansion_budget() == 0 {
             self.log.hits.budget += 1;
             return false;
         }
         self.log.expanded_entities += 1;
         true
+    }
+
+    /// 展開の中で `place` を行い、図形が増えなくても 1 個と数える。上限に達していれば `false`。
+    ///
+    /// 数えないと、図形の無いブロックを並べた入れ子を、上限に当たらないままたどり続ける。
+    fn count_at_least_one(&mut self, place: impl FnOnce(&mut Self)) -> bool {
+        let before = self.log.expanded_entities;
+        place(self);
+        self.log.expanded_entities > before || self.take_expansion_budget()
     }
 
     fn entity(&self, geom: Geometry, raw: &RawEntity) -> Entity {
@@ -738,10 +773,19 @@ impl Converter<'_> {
             }
             return;
         }
-        if u64::from(rec.cols) * u64::from(rec.rows) > MAX_MINSERT_ITEMS {
+        let items = rec.items();
+        if items > MAX_MINSERT_ITEMS {
             if count {
                 self.log.too_many_items += 1;
             }
+            return;
+        }
+        // 1 個だけの参照は、ファイルに書いてある数より増えないので、上限に数えない。
+        let is_copied = in_expansion || items > 1;
+        // 途中まで並べると、欠けていることに気づきにくい。収まらないものは、全部読まない。
+        // （展開の中では、入れ子を早く止めるために、上限まで並べて打ち切る。）
+        if count && is_copied && items > self.expansion_budget() {
+            self.log.over_limit += 1;
             return;
         }
 
@@ -755,57 +799,47 @@ impl Converter<'_> {
         };
         let def_id = self.def_ids.get(&key).copied();
         let hits_before = self.log.hits;
-        // MINSERT のマスごとではなく、INSERT 1 件につき 1 回だけ数えるための印。
         let mut expanded = false;
         let mut degenerate = false;
         let mut cyclic = false;
 
-        for row in 0..rec.rows {
-            for col in 0..rec.cols {
-                let offset = Vec2::new(
-                    f64::from(col) * rec.col_spacing,
-                    f64::from(row) * rec.row_spacing,
-                );
-                let total = m * xform.matrix(offset);
-                match (total.shape(), def_id) {
-                    (Shape::Degenerate, _) => degenerate = true,
-                    (Shape::Similar { .. }, Some(id)) => {
-                        if target.is_some_and(|t| would_create_cycle(t, id, self.defs)) {
-                            cyclic = true;
-                            continue;
-                        }
-                        let Some(placement) = total.placement(block.base) else {
-                            degenerate = true;
-                            continue;
-                        };
-                        if in_expansion && !self.take_expansion_budget() {
-                            continue;
-                        }
-                        let inst = Geometry::Instance(Instance::new(id, placement));
-                        out.push(self.entity(inst, raw));
+        // 倍率と向きはどのマスも同じなので、置き方は 1 回だけ決める。
+        match ((m * xform.matrix(Vec2::ZERO)).shape(), def_id) {
+            (Shape::Degenerate, _) => degenerate = true,
+            (Shape::Similar { .. }, Some(id))
+                if target.is_some_and(|t| would_create_cycle(t, id, self.defs)) =>
+            {
+                cyclic = true;
+            }
+            (Shape::Similar { .. }, Some(id)) => {
+                for offset in rec.offsets() {
+                    let Some(placement) = (m * xform.matrix(offset)).placement(block.base) else {
+                        degenerate = true;
+                        break;
+                    };
+                    if is_copied && !self.take_expansion_budget() {
+                        break;
                     }
-                    // 縦横の倍率が違う（または定義にしていない）。中身を写して展開する。
-                    _ => {
-                        if stack.contains(&key) {
-                            cyclic = true;
-                            continue;
-                        }
-                        if stack.len() >= MAX_NESTING_DEPTH {
-                            self.log.hits.too_deep += 1;
-                            continue;
-                        }
-                        // 上限に達していたら中へ降りない（指数的に増える入れ子を早く止める）。
-                        if self.log.expanded_entities >= self.limits.max_expanded {
-                            self.log.hits.budget += 1;
-                            continue;
-                        }
-                        stack.push(key.clone());
-                        let inner = &block.contents.entities;
-                        self.convert_all(inner, total, target, stack, true, out);
-                        stack.pop();
-                        expanded = true;
-                    }
+                    let inst = Geometry::Instance(Instance::new(id, placement));
+                    out.push(self.entity(inst, raw));
                 }
+            }
+            // 縦横の倍率が違う（または定義にしていない）。中身を写して展開する。
+            _ if stack.contains(&key) => cyclic = true,
+            _ if stack.len() >= MAX_NESTING_DEPTH => self.log.hits.too_deep += 1,
+            _ => {
+                stack.push(key);
+                for offset in rec.offsets() {
+                    let total = m * xform.matrix(offset);
+                    let place = |this: &mut Self| {
+                        this.convert_all(&block.contents.entities, total, target, stack, true, out);
+                    };
+                    if !self.count_at_least_one(place) {
+                        break;
+                    }
+                    expanded = true;
+                }
+                stack.pop();
             }
         }
 
@@ -836,6 +870,25 @@ impl Converter<'_> {
         if hits.budget > hits_before.budget {
             self.log.expansion_truncated += 1;
         }
+    }
+}
+
+impl InsertRecord {
+    /// 並べる数。MINSERT でなければ 1。
+    fn items(&self) -> usize {
+        let items = u64::from(self.cols) * u64::from(self.rows);
+        usize::try_from(items).unwrap_or(usize::MAX)
+    }
+
+    /// 並べる所の、挿入点からのずれ（回転前）。
+    fn offsets(&self) -> impl Iterator<Item = Vec2> + '_ {
+        let along = |row| (0..self.cols).map(move |col| (col, row));
+        (0..self.rows).flat_map(along).map(|(col, row)| {
+            Vec2::new(
+                f64::from(col) * self.col_spacing,
+                f64::from(row) * self.row_spacing,
+            )
+        })
     }
 }
 
@@ -1105,6 +1158,53 @@ mod tests {
             "{:?}",
             report.warnings
         );
+    }
+
+    fn insert(name: &str) -> String {
+        g(0, "INSERT") + &g(2, name)
+    }
+
+    /// `columns` × 10 個を並べる MINSERT。
+    fn minsert(name: &str, columns: usize) -> String {
+        insert(name) + &g(70, columns) + &g(71, 10) + &g(44, 5.0) + &g(45, 5.0)
+    }
+
+    /// 1 件ずつなら少なくても、図面全体で並べる数が上限を超えるなら読まない（Issue #137）。
+    #[test]
+    fn minserts_share_one_limit_in_the_whole_drawing() {
+        let blocks = block("E", &line(0.0)) + &block("OUTER", &minsert("E", 10));
+        // 100 個 × 3 のうち 2 件と、残りの枠に収まる 40 個。1 個だけの参照は数えない。
+        let ents = minsert("E", 10).repeat(3) + &minsert("E", 4) + &insert("E").repeat(300);
+        let report =
+            read_with_limits(&dxf(&blocks, &ents), Limits { max_expanded: 250 }).expect("読める");
+        assert_eq!(report.document.entities().len(), 100 * 2 + 40 + 300);
+        // 3 件目と、部品の中の 1 件。
+        let expected =
+            "並べる図形が図面全体で 250 個を超えるため、MINSERT 2 件を読み込みませんでした";
+        assert_eq!(report.warnings, [expected]);
+        let lost: Vec<_> = report.lost.iter().map(|l| (&*l.name, l.count)).collect();
+        assert_eq!(lost, [("ブロック参照", 2)]);
+    }
+
+    /// 展開の中では、何も置かない参照も 1 個と数える。数えないと、図形の無いブロックを並べた入れ子が、
+    /// 上限に当たらず、いつまでも終わらない。
+    #[test]
+    fn references_that_place_nothing_count_in_an_expansion() {
+        let is_cut = |blocks: &str, outermost: &str, max_expanded| {
+            let text = dxf(blocks, &(insert(outermost) + &g(41, 2.0)));
+            let report = read_with_limits(&text, Limits { max_expanded }).expect("読める");
+            assert_eq!(report.document.entities().len(), 0);
+            report.warnings.iter().any(|w| w.contains("打ち切り"))
+        };
+        let broken = block("E", &insert("NOT DEFINED").repeat(100));
+        assert!(!is_cut(&broken, "E", 100));
+        assert!(is_cut(&broken, "E", 99));
+
+        // 空のブロックを 1 万個ずつ、8 段。
+        let inner = |n: usize| minsert(&format!("L{}", n - 1), 1000);
+        let nested = (1..=8).map(|n| block(&format!("L{n}"), &inner(n)));
+        let nested = block("L0", "") + &nested.collect::<String>();
+        assert!(is_cut(&nested, "L8", 20_000));
     }
 
     /// 既定の上限は実際の読み込みで使われ、普通の展開には当たらない。
