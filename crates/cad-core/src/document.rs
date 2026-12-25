@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::command::{Command, EditCtx, UndoStack};
-use crate::component::DefinitionTable;
+use crate::component::{shown_parts, DefinitionTable};
 use crate::entity::EntityStore;
 use crate::error::Result;
 use crate::geom::Aabb;
@@ -93,10 +93,24 @@ impl Document {
         &self.history
     }
 
-    /// 図面全体の境界ボックス。ZOOM EXTENTS で使う。
+    /// 図面全体の境界ボックス。非表示のレイヤの図形も入る。
     #[must_use]
     pub fn bbox(&self) -> Aabb {
         self.entities.bbox(&self.definitions)
+    }
+
+    /// 見えている図形（[`shown_parts`]）の境界ボックス。全体表示に使う。見えるものが無ければ
+    /// [`Aabb::EMPTY`]。
+    ///
+    /// 作図線は、[`Self::bbox`] と同じく数えない。コンポーネントの中身の作図線も、それだけを除く。
+    #[must_use]
+    pub fn shown_bbox(&self) -> Aabb {
+        let (defs, layers) = (&self.definitions, &self.layers);
+        let entities = self.entities.iter();
+        let shown = entities.flat_map(|(_, e)| shown_parts(e, defs, layers));
+        shown
+            .filter(|part| part.geom.is_bounded(defs))
+            .fold(Aabb::EMPTY, |all, part| all.union(part.geom.bbox(defs)))
     }
 
     /// 変更のたびに増える版番号。
@@ -280,10 +294,14 @@ impl DocumentCopy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{AddEntities, AddLayer, DeleteEntities, MacroCommand, SetCurrentLayer};
+    use crate::command::{
+        AddEntities, AddLayer, DefineComponent, DeleteEntities, InsertInstance, MacroCommand,
+        SetCurrentLayer, SetLayerProperties,
+    };
+    use crate::component::Placement;
     use crate::entity::{Entity, Geometry};
     use crate::error::CadError;
-    use crate::geom::{Line, Point2};
+    use crate::geom::{Line, Point2, Xline};
     use crate::layer::{AciColor, LayerId};
 
     fn line(x: f64) -> Entity {
@@ -564,5 +582,49 @@ mod tests {
         let b = d.bbox();
         assert!(b.contains(Point2::new(0.0, 0.0)));
         assert!(b.contains(Point2::new(10.0, 1.0)));
+    }
+
+    /// 見えている範囲。隠したレイヤの図形も、コンポーネントの中の隠した図形も入らない。
+    #[test]
+    fn shown_bbox_leaves_out_what_is_hidden() {
+        let mut d = Document::new();
+        assert!(d.shown_bbox().is_empty());
+
+        d.apply(Box::new(AddLayer::new("寸法", AciColor::WHITE)))
+            .unwrap();
+        let notes = d.layers().by_name("寸法").unwrap();
+        let on_notes = |x| {
+            let mut entity = line(x);
+            entity.layer = notes;
+            entity
+        };
+        // 作図線は無限に伸びるので、隠していなくても範囲には数えない。
+        let guide = Geometry::Xline(Xline::horizontal(Point2::ORIGIN));
+        let contents = vec![line(3.0), on_notes(50.0), Entity::new(guide, LayerId::ZERO)];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+        d.apply(Box::new(define)).unwrap();
+        let part = d.definitions().by_name("部品").unwrap();
+        let at = Placement::at(Point2::new(10.0, 0.0));
+        d.apply(Box::new(InsertInstance::new(
+            "INSERT",
+            part,
+            at,
+            LayerId::ZERO,
+        )))
+        .unwrap();
+        d.apply(Box::new(AddEntities::one("LINE", on_notes(100.0))))
+            .unwrap();
+
+        let span = |d: &Document| (d.shown_bbox().min.x, d.shown_bbox().max.x);
+        assert_eq!(span(&d), (13.0, 100.0));
+        let set_visible = |d: &mut Document, layer, on| {
+            let props = SetLayerProperties::new(layer).visible(on);
+            d.apply(Box::new(props)).unwrap();
+        };
+        set_visible(&mut d, notes, false);
+        assert_eq!(span(&d), (13.0, 13.0));
+        set_visible(&mut d, LayerId::ZERO, false);
+        assert!(d.shown_bbox().is_empty());
+        assert!(!d.bbox().is_empty(), "隠しても、図面からは無くならない");
     }
 }

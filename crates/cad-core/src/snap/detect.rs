@@ -1,6 +1,6 @@
 //! カーソル近傍のスナップ候補の検出。
 
-use crate::component::{self, DefinitionTable};
+use crate::component::shown_parts;
 use crate::document::Document;
 use crate::entity::{EntityId, Geometry};
 use crate::geom::intersect::{
@@ -45,14 +45,13 @@ pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCa
         let Some(entity) = doc.entities().get(id) else {
             continue;
         };
-        if !doc.layers().is_entity_visible(entity) {
-            continue;
-        }
-
-        collect_point_candidates(&mut out, q, id, &entity.geom, doc.definitions());
-
-        if q.modes.is_enabled(SnapKind::Intersection) {
-            push_curves(id, &entity.geom, doc.definitions(), area, &mut curves);
+        // インスタンスは、見えている中身へ展開する。**候補の `EntityId` はインスタンス自身**なので、
+        // スナップしても選択されるのはインスタンス（中身の個別要素ではない）。
+        for part in shown_parts(entity, doc.definitions(), doc.layers()) {
+            collect_point_candidates(&mut out, q, id, &part.geom);
+            if q.modes.is_enabled(SnapKind::Intersection) {
+                push_curves(id, &part.geom, area, &mut curves);
+            }
         }
     }
 
@@ -94,13 +93,12 @@ fn maybe_push(
     }
 }
 
-/// エンティティ 1 つぶんの端点・中点・中心・垂線・最近点候補を集める。
+/// 図形 1 つぶんの端点・中点・中心・垂線・最近点候補を集める。
 fn collect_point_candidates(
     out: &mut Vec<SnapCandidate>,
     q: &SnapQuery,
     id: EntityId,
     geom: &Geometry,
-    defs: &DefinitionTable,
 ) {
     match geom {
         Geometry::Line(l) => {
@@ -215,14 +213,7 @@ fn collect_point_candidates(
                 }
             }
         }
-        // 中身をワールド座標へ展開し、その各図形の候補を集める。
-        // **候補の `EntityId` はインスタンス自身**なので、スナップしても
-        // 選択されるのはインスタンス（中身の個別要素ではない）。
-        Geometry::Instance(i) => {
-            for g in component::resolve(i, defs) {
-                collect_point_candidates(out, q, id, &g, defs);
-            }
-        }
+        Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
 }
 
@@ -329,17 +320,8 @@ enum Curve {
     Xline(Xline),
 }
 
-/// エンティティを [`Curve`] へ平坦化して `out` に積む。`area` はカーソルから届く範囲。
-///
-/// **インスタンスは中身へ展開する。** そうしないとコンポーネント内部の端点・中点・
-/// 交点にスナップできず、配置したコンポーネントを基準に作図できなくなる。
-fn push_curves(
-    id: EntityId,
-    geom: &Geometry,
-    defs: &DefinitionTable,
-    area: Aabb,
-    out: &mut Vec<(EntityId, Curve)>,
-) {
+/// 図形を [`Curve`] へ平坦化して `out` に積む。`area` はカーソルから届く範囲。
+fn push_curves(id: EntityId, geom: &Geometry, area: Aabb, out: &mut Vec<(EntityId, Curve)>) {
     match geom {
         Geometry::Line(l) => out.push((id, Curve::Line(*l))),
         Geometry::Circle(c) => out.push((id, Curve::Circle(*c))),
@@ -358,13 +340,7 @@ fn push_curves(
                 ));
             }
         }
-        // 中身をワールド座標へ展開して、その各図形を再帰的に積む。
-        // 入れ子は `resolve` が処理済みなので、ここに `Instance` は返ってこない。
-        Geometry::Instance(i) => {
-            for g in component::resolve(i, defs) {
-                push_curves(id, &g, defs, area, out);
-            }
-        }
+        Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
 }
 
@@ -868,6 +844,57 @@ mod tests {
         let idx = SpatialIndex::build(&doc);
         let cands = detect(&doc, &idx, &q((0.0, 0.0), 5.0));
         assert!(cands.is_empty());
+    }
+
+    /// インスタンスは、見えている中身だけにスナップする。隠したレイヤの中身は、端点も中心も、ほかの図形との
+    /// 交点も出ない。
+    #[test]
+    fn only_the_shown_contents_of_an_instance_are_found() {
+        use crate::command::{AddLayer, DefineComponent, InsertInstance, SetLayerProperties};
+        use crate::component::Placement;
+        use crate::layer::AciColor;
+
+        // 作図線 x = 20 は、置いた先の線分とも円とも交わる。
+        let mut doc = doc_with(vec![Entity::new(
+            Geometry::Xline(Xline::vertical(Point2::new(20.0, 0.0))),
+            LayerId::ZERO,
+        )]);
+        doc.apply(Box::new(AddLayer::new("寸法", AciColor::WHITE)))
+            .unwrap();
+        let notes = doc.layers().by_name("寸法").unwrap();
+        let mut circle = circle_entity((10.0, 5.0), 2.0);
+        circle.layer = notes;
+        let contents = vec![line_entity((5.0, 0.0), (15.0, 0.0)), circle];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).unwrap();
+        let part = doc.definitions().by_name("部品").unwrap();
+        let at = Placement::at(Point2::new(10.0, 0.0));
+        let insert = InsertInstance::new("INSERT", part, at, LayerId::ZERO);
+        doc.apply(Box::new(insert)).unwrap();
+
+        let found = |doc: &Document, kind, at: (f64, f64)| {
+            let idx = SpatialIndex::build(doc);
+            contains_point(&detect(doc, &idx, &q(at, 0.5)), kind, at)
+        };
+        let of_the_line = [
+            (SnapKind::Endpoint, (15.0, 0.0)),
+            (SnapKind::Intersection, (20.0, 0.0)),
+        ];
+        let of_the_circle = [
+            (SnapKind::Center, (20.0, 5.0)),
+            (SnapKind::Intersection, (20.0, 7.0)),
+        ];
+        for (kind, at) in of_the_line.into_iter().chain(of_the_circle) {
+            assert!(found(&doc, kind, at), "{kind:?} {at:?}");
+        }
+        doc.apply(Box::new(SetLayerProperties::new(notes).visible(false)))
+            .unwrap();
+        for (kind, at) in of_the_line {
+            assert!(found(&doc, kind, at), "見えている線分の {kind:?}");
+        }
+        for (kind, at) in of_the_circle {
+            assert!(!found(&doc, kind, at), "隠した円の {kind:?}");
+        }
     }
 
     #[test]
