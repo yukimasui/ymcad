@@ -264,7 +264,7 @@ fn editcomp_enters_the_selected_part_at_once() {
 }
 
 /// 編集に入ったら、外で選んであったものは選択から外れる。中身を消すつもりの Delete で、薄く出ている外の
-/// 図面が消えないように。取り消し・やり直しで出入りしたときも同じ（ADR-0079）。
+/// 図面が消えないように。取り消し・やり直しで出入りしたときと、編集を終えたときも同じ（ADR-0079）。
 #[test]
 fn entering_an_edit_drops_the_selection() {
     let (mut h, _) = app_with_a_dressed_frame(true);
@@ -297,6 +297,12 @@ fn entering_an_edit_drops_the_selection() {
     run(&mut h, "REDO");
     assert!(h.state().session.editing().is_some(), "前提: 入り直した");
     nothing_goes(&mut h, "やり直しで入った");
+
+    click_model(&mut h, ON_WINDOW);
+    assert_eq!(h.state().session.selection.len(), 1, "前提: 外を選んだ");
+    run(&mut h, "BC");
+    assert!(h.state().session.editing().is_none(), "前提: 編集を終えた");
+    nothing_goes(&mut h, "編集を終えた");
 }
 
 /// 図面に置いたものは、画面ではどこでも「配置」と呼ぶ。「インスタンス」は出さない。

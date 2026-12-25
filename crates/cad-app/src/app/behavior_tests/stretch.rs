@@ -196,6 +196,28 @@ fn shapes_picked_one_by_one_move_whole() {
     }
 }
 
+/// 交差窓で選んだ線を `Shift` で外し、クリックで選び直したら、個別に選んだものになる。
+#[test]
+fn a_shape_picked_again_moves_whole() {
+    let mut h = two_lines();
+    window(&mut h, Point2::new(220.0, 80.0), Point2::new(180.0, 220.0));
+    assert_eq!(h.state().session.selection.len(), 2, "前提: 両方");
+    let on_the_upper = Point2::new(130.0, 200.0);
+    frame(
+        &mut h,
+        [egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+    );
+    click_model(&mut h, on_the_upper);
+    frame(
+        &mut h,
+        [egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+    );
+    assert_eq!(h.state().session.selection.len(), 1, "前提: 外した");
+    click_model(&mut h, on_the_upper);
+    stretch_up(&mut h);
+    assert_heights(&h, [(100.0, 130.0), (230.0, 230.0)], "上は丸ごと");
+}
+
 /// 交差窓に掛かった図形の、グループの相方は、個別に選んだものではない。窓の外なので動かない。
 #[test]
 fn a_partner_of_a_crossed_shape_stays() {

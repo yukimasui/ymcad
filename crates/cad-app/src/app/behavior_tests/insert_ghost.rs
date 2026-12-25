@@ -12,7 +12,9 @@ use egui_kittest::Harness;
 use super::component_cycles::button;
 use super::file_dialog::{ctrl, lines_of};
 use super::redo_ids::{errors, run};
-use super::{app_with_dynamic, click, hover, model, press, settle, type_text, CadApp, P1};
+use super::{
+    app_with_dynamic, click, frame, hover, model, preedit, press, settle, type_text, CadApp, P1,
+};
 use crate::cmdline::LineKind;
 use crate::render::PREVIEW_COLOR;
 
@@ -223,6 +225,27 @@ fn a_click_confirms_the_typed_value() {
         assert_placed(&h, &placed_lines(&h), (origin, 90.0, 0.5), "置いた");
         assert!(!h.state().session.cmdline.has_input(), "動的入力 {on}");
     }
+}
+
+/// 変換中のクリックは、断るだけにする。変換中の文字にも、段階にも触れない（ADR-0002）。
+#[test]
+fn a_click_while_composing_touches_nothing() {
+    let mut h = drawing(true);
+    run(&mut h, "I");
+    run(&mut h, "MARU");
+    click(&mut h, P1);
+    frame(&mut h, [preedit("に")]);
+    settle(&mut h);
+    let before = h.state().session.cmdline.input().to_owned();
+    click(&mut h, P1 + egui::vec2(150.0, 0.0));
+    assert_eq!(
+        errors(&h),
+        ["変換中です。確定するか Esc で取り消してからクリックしてください"]
+    );
+    let session = &h.state().session;
+    assert!(session.cmdline.is_composing(), "変換中のまま");
+    assert_eq!(session.cmdline.input(), before);
+    assert_eq!(session.prompt(), "回転角を指定 <Enter で 0>:");
 }
 
 /// 数値として読めない文字のままクリックしたら、`Enter` と同じように断る。倍率の段階で、何も打たずに
