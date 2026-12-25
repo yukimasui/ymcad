@@ -6,7 +6,7 @@
 pub mod detect;
 pub mod index;
 
-pub use detect::{detect, detect_best, SnapQuery};
+pub use detect::{detect, detect_best, detect_on_shapes, SnapQuery};
 pub use index::SpatialIndex;
 
 use crate::entity::EntityId;

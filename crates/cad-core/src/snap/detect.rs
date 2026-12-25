@@ -42,7 +42,7 @@ const TIE_RATIO: f64 = 0.2;
 /// 2. その中では、カーソルに近いほう。いちばん近いものとの差が拾い半径の 2 割以内なら、種類の優先順位
 #[must_use]
 pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCandidate> {
-    let mut found = Found { q, out: Vec::new() };
+    let mut found = Found::new(q, q.radius);
 
     let area = Aabb::new(q.cursor, q.cursor).expanded(q.radius);
     let ids = index.query(area);
@@ -62,7 +62,7 @@ pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCa
             is_shown = true;
             collect_point_candidates(&mut found, id, &part.geom);
             if found.wants(SnapKind::Intersection) {
-                push_curves(id, &part.geom, q, area, &mut curves);
+                push_curves(id, &part.geom, q.cursor, q.radius, area, &mut curves);
             }
         }
         if let (Geometry::Instance(inst), true) = (&entity.geom, is_shown) {
@@ -70,10 +70,59 @@ pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCa
         }
     }
 
-    collect_intersections(&mut found, area, &curves);
-    let mut out = found.out;
-    sort_best_first(&mut out, q.radius);
-    out
+    collect_intersections(&mut found, area, &curves, |_| true);
+    found.best_first()
+}
+
+/// 指した図形の交点を探す範囲の、拾い半径に対する割合。画面では、カーソルのまわり 100px。
+///
+/// ほかの種類は、図形 1 つに数個しか無いので、どんなに遠くても「いちばん近いもの」で通じる。交点は
+/// 相手の図形しだいで、長い線には図面の端から端まで並ぶ。画面の外の交点が選ばれても、なぜそこなのか
+/// 分からない。探す組の数も抑えられる。
+const INTERSECTION_REACH: f64 = 10.0;
+
+/// カーソルが載っている図形（拾い半径の中を通るもの）の候補を検出する。種類を 1 つに絞ったときに使う。
+///
+/// [`detect`] と違って、**点が拾い半径の外にあってもよい**。大きな円の縁を指して中心を、線のどこかを
+/// 指して中点を取るため（ADR-0055）。戻り値は、カーソルに近い順。
+///
+/// ポリラインは、載っている区間の点だけを見る（図心は全体の点）。長い矩形の上の辺を指して、近くの
+/// 短い辺の中点が選ばれないように。交点は、載っている図形とほかの図形のものを
+/// [`INTERSECTION_REACH`] の範囲で探す。
+#[must_use]
+pub fn detect_on_shapes(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCandidate> {
+    let mut found = Found::new(q, f64::INFINITY);
+    let near = |radius| Aabb::new(q.cursor, q.cursor).expanded(radius);
+    for id in index.query(near(q.radius)) {
+        let Some(entity) = doc.entities().get(id) else {
+            continue;
+        };
+        let mut is_pointed = false;
+        for part in shown_parts(entity, doc.definitions(), doc.layers()) {
+            is_pointed |= collect_if_pointed(&mut found, id, &part.geom);
+        }
+        if let (Geometry::Instance(inst), true) = (&entity.geom, is_pointed) {
+            found.push(id, SnapKind::Insertion, inst.placement.origin);
+        }
+    }
+
+    if found.wants(SnapKind::Intersection) {
+        found.reach = q.radius * INTERSECTION_REACH;
+        let area = near(found.reach);
+        let mut curves = Vec::new();
+        for id in index.query(area) {
+            let Some(entity) = doc.entities().get(id) else {
+                continue;
+            };
+            for part in shown_parts(entity, doc.definitions(), doc.layers()) {
+                push_curves(id, &part.geom, q.cursor, found.reach, area, &mut curves);
+            }
+        }
+        collect_intersections(&mut found, area, &curves, |curve| {
+            !gt_len(curve.dist_to(q.cursor), q.radius)
+        });
+    }
+    found.best_first()
 }
 
 /// 最も良い候補 1 つ。
@@ -115,18 +164,34 @@ fn sort_best_first(candidates: &mut [SnapCandidate], radius: f64) {
 /// 見つけた候補を集める先。
 struct Found<'a> {
     q: &'a SnapQuery,
+    /// カーソルからここまでの点を候補にする。
+    reach: f64,
     out: Vec<SnapCandidate>,
 }
 
-impl Found<'_> {
+impl<'a> Found<'a> {
+    fn new(q: &'a SnapQuery, reach: f64) -> Self {
+        Self {
+            q,
+            reach,
+            out: Vec::new(),
+        }
+    }
+
+    fn best_first(self) -> Vec<SnapCandidate> {
+        let mut out = self.out;
+        sort_best_first(&mut out, self.q.radius);
+        out
+    }
+
     fn wants(&self, kind: SnapKind) -> bool {
         self.q.modes.is_enabled(kind)
     }
 
-    /// 種類が有効で、拾い半径以内なら候補を積む。
+    /// 種類が有効で、[`Self::reach`] 以内なら候補を積む。
     fn push(&mut self, entity: EntityId, kind: SnapKind, point: Point2) {
         let distance = self.q.cursor.dist(point);
-        if self.wants(kind) && !gt_len(distance, self.q.radius) {
+        if self.wants(kind) && !gt_len(distance, self.reach) {
             self.out.push(SnapCandidate {
                 point,
                 kind,
@@ -211,19 +276,53 @@ fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) 
             out.push_all(id, SnapKind::Centroid, |_| pl.centroid());
             out.push_all(id, SnapKind::Nearest, |q| nearest_on_polyline(pl, q.cursor));
             for s in pl.segments() {
-                out.push_all(id, SnapKind::Midpoint, |_| [s.midpoint()]);
-                match s {
-                    Segment::Line(l) => {
-                        out.push_from_base(id, SnapKind::Perpendicular, |base| {
-                            perpendicular_foot_on_line(&l, base)
-                        });
-                    }
-                    // 円弧の区間は、円弧の図形と同じように拾える。
-                    Segment::Arc(a) => collect_arc_segment_candidates(out, id, &a),
-                }
+                collect_segment_candidates(out, id, &s);
             }
         }
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
+    }
+}
+
+/// カーソルが `geom` に載っていれば、その候補を集めて真。
+fn collect_if_pointed(out: &mut Found<'_>, id: EntityId, geom: &Geometry) -> bool {
+    let (cursor, radius) = (out.q.cursor, out.q.radius);
+    let is_near = |distance: f64| !gt_len(distance, radius);
+    let is_pointed = match geom {
+        Geometry::Line(l) => is_near(l.dist_to(cursor)),
+        Geometry::Circle(c) => is_near(c.dist_to(cursor)),
+        Geometry::Arc(a) => is_near(a.dist_to(cursor)),
+        Geometry::Xline(x) => is_near(x.dist_to(cursor)),
+        Geometry::Polyline(pl) => {
+            let mut is_pointed = false;
+            for s in pl.segments().filter(|s| is_near(s.dist_to(cursor))) {
+                is_pointed = true;
+                out.push_all(id, SnapKind::Endpoint, |_| [s.start(), s.end()]);
+                collect_segment_candidates(out, id, &s);
+            }
+            if is_pointed {
+                out.push_all(id, SnapKind::Centroid, |_| pl.centroid());
+            }
+            return is_pointed;
+        }
+        Geometry::Instance(_) => unreachable!("見えている中身へ展開してから渡す"),
+    };
+    if is_pointed {
+        collect_point_candidates(out, id, geom);
+    }
+    is_pointed
+}
+
+/// ポリラインの区間 1 つの、端点と最近点のほかの候補。
+fn collect_segment_candidates(out: &mut Found<'_>, id: EntityId, s: &Segment) {
+    out.push_all(id, SnapKind::Midpoint, |_| [s.midpoint()]);
+    match s {
+        Segment::Line(l) => {
+            out.push_from_base(id, SnapKind::Perpendicular, |base| {
+                perpendicular_foot_on_line(l, base)
+            });
+        }
+        // 円弧の区間は、円弧の図形と同じように拾える。
+        Segment::Arc(a) => collect_arc_segment_candidates(out, id, a),
     }
 }
 
@@ -383,24 +482,35 @@ impl Curve {
             Self::Xline(_) => area,
         }
     }
+
+    fn dist_to(&self, p: Point2) -> f64 {
+        match self {
+            Self::Line(l) => l.dist_to(p),
+            Self::Circle(c) => c.dist_to(p),
+            Self::Arc(a) => a.dist_to(p),
+            Self::ArcSegment(a) => a.dist_to(p),
+            Self::Xline(x) => x.dist_to(p),
+        }
+    }
 }
 
-/// 図形を [`Curve`] へ平坦化して `out` に積む。`area` はカーソルから届く範囲。
+/// 図形を [`Curve`] へ平坦化して `out` に積む。`area` は、カーソルから `reach` の範囲。
 ///
 /// 交点は組み合わせの数だけ計算する。カーソルに届かない線は候補になりえないので外す
 /// （頂点の多い等高線どうしが重なる所で、マウスを動かすたびに何十万回も計算しないため）。
 fn push_curves(
     id: EntityId,
     geom: &Geometry,
-    q: &SnapQuery,
+    cursor: Point2,
+    reach: f64,
     area: Aabb,
     out: &mut Vec<(EntityId, Curve)>,
 ) {
-    let (curve, distance) = match geom {
-        Geometry::Line(l) => (Curve::Line(*l), l.dist_to(q.cursor)),
-        Geometry::Circle(c) => (Curve::Circle(*c), c.dist_to(q.cursor)),
-        Geometry::Arc(a) => (Curve::Arc(*a), a.dist_to(q.cursor)),
-        Geometry::Xline(x) => (Curve::Xline(*x), x.dist_to(q.cursor)),
+    let curve = match geom {
+        Geometry::Line(l) => Curve::Line(*l),
+        Geometry::Circle(c) => Curve::Circle(*c),
+        Geometry::Arc(a) => Curve::Arc(*a),
+        Geometry::Xline(x) => Curve::Xline(*x),
         Geometry::Polyline(pl) => {
             for s in pl.segments().filter(|s| area.intersects(&s.bbox())) {
                 out.push((
@@ -415,7 +525,7 @@ fn push_curves(
         }
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     };
-    if !gt_len(distance, q.radius) {
+    if !gt_len(curve.dist_to(cursor), reach) {
         out.push((id, curve));
     }
 }
@@ -459,24 +569,37 @@ fn curve_intersect(a: &Curve, b: &Curve) -> Vec<Point2> {
 /// （同一エンティティの隣接セグメント同士が端点で「交わる」ことを交点として扱わないため）。
 ///
 /// 範囲が離れた組は計算しない。大きく引いて見ると、カーソルのまわりに何千もの図形が入る。
-fn collect_intersections(out: &mut Found<'_>, area: Aabb, curves: &[(EntityId, Curve)]) {
+///
+/// 少なくとも片方が `is_pointed` の組だけを見て、候補はその図形のものにする。
+fn collect_intersections(
+    out: &mut Found<'_>,
+    area: Aabb,
+    curves: &[(EntityId, Curve)],
+    is_pointed: impl Fn(&Curve) -> bool,
+) {
     /// 範囲を広げる幅の、拾い半径に対する割合。端でぎりぎり触れる組を落とさないための余裕。
-    const MARGIN_RATIO: f64 = 0.01;
+    const MARGIN_RATIO: f64 = 0.001;
 
     let margin = out.q.radius * MARGIN_RATIO;
-    let mut boxed: Vec<(Aabb, EntityId, Curve)> = curves
+    let mut boxed: Vec<(Aabb, EntityId, Curve, bool)> = curves
         .iter()
-        .map(|(id, curve)| (curve.bbox(area).expanded(margin), *id, *curve))
+        .map(|(id, curve)| {
+            let bbox = curve.bbox(area).expanded(margin);
+            (bbox, *id, *curve, is_pointed(curve))
+        })
         .collect();
     boxed.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
-    for (i, (box_a, id_a, a)) in boxed.iter().enumerate() {
+    for (i, (box_a, id_a, a, pointed_a)) in boxed.iter().enumerate() {
         let overlapping = boxed[i + 1..]
             .iter()
             .take_while(|(box_b, ..)| box_b.min.x <= box_a.max.x)
-            .filter(|(box_b, id_b, _)| id_a != id_b && box_a.intersects(box_b));
-        for (_, _, b) in overlapping {
+            .filter(|(box_b, id_b, _, pointed_b)| {
+                id_a != id_b && (*pointed_a || *pointed_b) && box_a.intersects(box_b)
+            });
+        for (_, id_b, b, _) in overlapping {
+            let id = if *pointed_a { id_a } else { id_b };
             for p in curve_intersect(a, b) {
-                out.push(*id_a, SnapKind::Intersection, p);
+                out.push(*id, SnapKind::Intersection, p);
             }
         }
     }
@@ -1407,6 +1530,154 @@ mod tests {
         assert_points(&got, &[(0.0, 0.0)]);
     }
 
+    // ---- 指した図形の点（種類を 1 つに絞ったとき） -------------------------------
+
+    /// `cursor` で指した図形の `kind` の点を、近い順に。拾い半径は 5。
+    fn on_shapes(
+        doc: &Document,
+        kind: SnapKind,
+        cursor: (f64, f64),
+        from: Option<Point2>,
+    ) -> Vec<Point2> {
+        let query = SnapQuery {
+            modes: SnapModes::only(kind),
+            from,
+            ..q(cursor, 5.0)
+        };
+        let found = detect_on_shapes(doc, &SpatialIndex::build(doc), &query);
+        assert!(found.iter().all(|c| c.kind == kind), "{found:?}");
+        found.into_iter().map(|c| c.point).collect()
+    }
+
+    /// 線や円のどこを指しても、その図形の点が取れる。何も無い所では取れない。
+    #[test]
+    fn pointing_at_a_shape_reaches_its_far_points() {
+        let doc = doc_with(vec![
+            line_entity((0.0, 0.0), (1000.0, 0.0)),
+            circle_entity((0.0, 1000.0), 500.0),
+        ]);
+        let at = |kind, x, y| on_shapes(&doc, kind, (x, y), None);
+        assert_points(&at(SnapKind::Midpoint, 100.0, 3.0), &[(500.0, 0.0)]);
+        assert_points(&at(SnapKind::Center, 503.0, 1000.0), &[(0.0, 1000.0)]);
+        // 端は 2 つとも候補で、近いほうが先。
+        let ends = at(SnapKind::Endpoint, 700.0, -3.0);
+        assert_points(&ends, &[(0.0, 0.0), (1000.0, 0.0)]);
+        assert!(ends[0].eq_tol(Point2::new(1000.0, 0.0)));
+        // 円の右上を指すと、右と上が先。
+        let quadrants = at(SnapKind::Quadrant, 480.0, 1140.0);
+        assert!(quadrants[0].eq_tol(Point2::new(500.0, 1000.0)));
+
+        for (kind, x, y) in [
+            (SnapKind::Midpoint, 100.0, 6.0),
+            (SnapKind::Center, 300.0, 1000.0),
+            (SnapKind::Center, 100.0, 0.0),
+        ] {
+            assert_points(&at(kind, x, y), &[]);
+        }
+
+        // 直前の点から決まるもの。
+        let from = Some(Point2::new(0.0, 200.0));
+        let touch = on_shapes(&doc, SnapKind::Tangent, (300.0, 600.0), from);
+        assert_eq!(touch.len(), 2);
+        assert!(touch[0].x > 0.0, "指した側の接点: {touch:?}");
+        let foot = on_shapes(&doc, SnapKind::Perpendicular, (800.0, 0.0), from);
+        assert_points(&foot, &[(0.0, 0.0)]);
+    }
+
+    /// ポリラインは、指した区間の点。近くのほかの辺の点を選ばない。図心は全体のもの。
+    #[test]
+    fn pointing_at_a_polyline_takes_the_points_of_that_segment() {
+        let corners = [(0.0, 0.0), (400.0, 0.0), (400.0, 20.0), (0.0, 20.0)];
+        let doc = doc_with(vec![polyline_entity(&corners, true)]);
+        let at = |kind| on_shapes(&doc, kind, (30.0, 21.0), None);
+        // 左の辺の中点 (0,10) のほうが近い。
+        assert_points(&at(SnapKind::Midpoint), &[(200.0, 20.0)]);
+        assert_points(&at(SnapKind::Endpoint), &[(0.0, 20.0), (400.0, 20.0)]);
+        assert_points(&at(SnapKind::Centroid), &[(200.0, 10.0)]);
+    }
+
+    /// 交点は、指した図形のものを、拾い半径の 10 倍まで。指していない図形どうしの交点は取らない。
+    #[test]
+    fn pointing_at_a_line_reaches_its_crossings_nearby() {
+        let doc = doc_with(vec![
+            line_entity((0.0, 0.0), (1000.0, 0.0)),
+            line_entity((40.0, -100.0), (40.0, 100.0)),
+            line_entity((70.0, -100.0), (70.0, 100.0)),
+            // 指す線とは交わらず、(40,20) で縦線と交わる。
+            line_entity((30.0, 20.0), (50.0, 20.0)),
+        ]);
+        let at = |x| on_shapes(&doc, SnapKind::Intersection, (x, 0.0), None);
+        assert_points(&at(25.0), &[(40.0, 0.0), (70.0, 0.0)]);
+        assert_points(&at(115.0), &[(70.0, 0.0)]);
+        assert_points(&at(125.0), &[]);
+    }
+
+    /// インスタンスは、中身のどれかを指せば、その中身の点と挿入点が取れる。
+    #[test]
+    fn pointing_at_an_instance_reaches_its_origin_and_parts() {
+        use crate::command::{DefineComponent, InsertInstance};
+        use crate::component::Placement;
+
+        let mut doc = Document::new();
+        let contents = vec![
+            circle_entity((100.0, 0.0), 50.0),
+            circle_entity((400.0, 0.0), 50.0),
+        ];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).unwrap();
+        let part = doc.definitions().by_name("部品").unwrap();
+        let placement = Placement::at(Point2::new(1000.0, 0.0));
+        let insert = InsertInstance::new("INSERT", part, placement, LayerId::ZERO);
+        doc.apply(Box::new(insert)).unwrap();
+
+        let at = |kind, x| on_shapes(&doc, kind, (x, 0.0), None);
+        assert_points(&at(SnapKind::Insertion, 1450.0), &[(1000.0, 0.0)]);
+        assert_points(&at(SnapKind::Center, 1450.0), &[(1400.0, 0.0)]);
+        assert_points(&at(SnapKind::Insertion, 1250.0), &[]);
+    }
+
+    /// 円弧の中心は、ポリラインの浅い区間でも、インスタンスの中でも、範囲の外で拾える。ごく平らなものは
+    /// 索引を広げすぎるので、中心のそばでは拾わない（弧を指せば取れる）。
+    #[test]
+    fn centers_outside_the_shape_are_found_except_for_very_flat_arcs() {
+        use crate::command::{DefineComponent, InsertInstance};
+        use crate::component::Placement;
+
+        let bent = |bulge| {
+            let start = PolyVertex::new(Point2::new(-10.0, 0.0), bulge);
+            let end = PolyVertex::new(Point2::new(10.0, 0.0), 0.0);
+            let bent = Polyline::with_bulges(vec![start, end], false);
+            Entity::new(Geometry::Polyline(bent), LayerId::ZERO)
+        };
+        let center =
+            |bulge| match Segment::new(Point2::new(-10.0, 0.0), Point2::new(10.0, 0.0), bulge) {
+                Segment::Arc(a) => a.center(),
+                Segment::Line(l) => panic!("円弧のはず: {l:?}"),
+            };
+        let at = |doc: &Document, c: Point2| points_of(doc, SnapKind::Center, q((c.x, c.y), 1.0));
+
+        let shallow = center(0.05);
+        assert!(shallow.y > 90.0, "前提: 範囲のずっと外 {shallow:?}");
+        let doc = doc_with(vec![bent(0.05)]);
+        assert_points(&at(&doc, shallow), &[(shallow.x, shallow.y)]);
+
+        let mut doc = Document::new();
+        let define = DefineComponent::new("COMPONENT", "弧", Point2::ORIGIN, vec![bent(0.05)]);
+        doc.apply(Box::new(define)).unwrap();
+        let part = doc.definitions().by_name("弧").unwrap();
+        let placement = Placement::at(Point2::new(500.0, 0.0));
+        let insert = InsertInstance::new("INSERT", part, placement, LayerId::ZERO);
+        doc.apply(Box::new(insert)).unwrap();
+        let moved = shallow + Vec2::new(500.0, 0.0);
+        assert_points(&at(&doc, moved), &[(moved.x, moved.y)]);
+
+        let flat = center(0.001);
+        let doc = doc_with(vec![bent(0.001)]);
+        assert_points(&at(&doc, flat), &[]);
+        let pointed = on_shapes(&doc, SnapKind::Center, (0.0, 0.0), None);
+        assert_points(&pointed, &[(flat.x, flat.y)]);
+    }
+
     /// 点どうしは近いほうが勝つ。差が拾い半径の 2 割までなら、種類の優先順位で決まる。
     #[test]
     fn the_closer_point_wins_unless_the_distances_are_about_the_same() {
@@ -1483,8 +1754,7 @@ mod tests {
         let mut curves = Vec::new();
         for (id, e) in doc.entities().iter() {
             let everywhere = Aabb::new(query.cursor, query.cursor).expanded(1.0e4);
-            let wide = q((3.0, -2.0), 1.0e4);
-            push_curves(id, &e.geom, &wide, everywhere, &mut curves);
+            push_curves(id, &e.geom, query.cursor, 1.0e4, everywhere, &mut curves);
         }
         let mut want = Vec::new();
         for (i, (id_a, a)) in curves.iter().enumerate() {
