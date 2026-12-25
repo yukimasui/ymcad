@@ -1185,6 +1185,7 @@ impl Session {
         doc: &mut Document,
         picker: &mut dyn Picker,
     ) {
+        self.forget_stale_windows();
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
             ClickTarget::Point(p) => self.feed_tool(StepInput::Point(p), doc),
@@ -1192,6 +1193,7 @@ impl Session {
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
                     self.selection.clear();
+                    self.forget_stale_windows();
                 }
             }
             ClickTarget::Select(members) => {
@@ -1203,8 +1205,20 @@ impl Session {
                         self.selection.insert(member);
                     }
                 }
+                self.forget_stale_windows();
                 self.record_selecting(before, false, doc);
             }
+        }
+    }
+
+    /// 選択が空なら、交差窓の記録も捨てる（Issue #139）。
+    ///
+    /// 記録は「いまの選択を、どの窓で選んだか」。選択が空になっても残すと、次に選んだ図形に前の窓が
+    /// 当てはめられ、STRETCH が何も動かさない。選択は図形の削除や取り消しでも空になるので、選ぶ操作の
+    /// 前と後の両方で呼ぶ。
+    fn forget_stale_windows(&mut self) {
+        if self.selection.is_empty() {
+            self.crossing_rects.clear();
         }
     }
 
@@ -1353,6 +1367,7 @@ impl Session {
             self.info_once(SELECT_ALL_UNAVAILABLE);
             return false;
         }
+        self.forget_stale_windows();
         let before = self.checkpoint(doc);
         let mut selected = 0;
         let mut outside_edit = 0;
@@ -1430,6 +1445,7 @@ impl Session {
         if self.wants_point() {
             return;
         }
+        self.forget_stale_windows();
         let before = self.checkpoint(doc);
         let hits = selection::pick_in_rect(doc, rect, mode);
         let hit_any = !hits.is_empty();
@@ -1444,13 +1460,15 @@ impl Session {
         }
 
         // STRETCH が使う範囲。交差選択のときだけ、追加選択の場合だけ覚える。
-        // Shift での選択解除では範囲を増やさない（動かす対象を広げてしまうため）。
-        let widens = mode == WindowMode::Crossing && !shift;
+        // Shift での選択解除では範囲を増やさない（動かす対象を広げてしまうため）。何も掛からなかった
+        // 窓も数えない（クリックで選んだ図形は丸ごと動くはずが、動く点の無い窓の中だけになってしまう）。
+        let widens = mode == WindowMode::Crossing && !shift && hit_any;
         if widens {
             self.crossing_rects.push(rect);
         }
+        self.forget_stale_windows();
         // 選び済みの図形に交差窓を重ねると、選択は同じでも STRETCH の動かす点が増えるので 1 手に数える。
-        self.record_selecting(before, widens && hit_any, doc);
+        self.record_selecting(before, widens, doc);
     }
 
     /// 選択待ちを終える。

@@ -7,7 +7,7 @@ use cad_core::command::{
     RotateEntities, ScaleCopyEntities, ScaleEntities, StretchEntities, TrimEntity, Ungroup,
 };
 use cad_core::geom::tolerance::is_zero_len;
-use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::geom::{Aabb, Line, Point2, Vec2};
 use cad_core::{EntityId, Geometry};
 
 use super::entity_preview::{extended_part, line_of, trimmed_away};
@@ -209,6 +209,19 @@ fn stretched_selection(
         .collect()
 }
 
+/// 囲んだ窓の中に、動かせる点が無いときの断り。
+const NOTHING_TO_STRETCH: &str =
+    "伸ばす頂点が、囲んだ窓の中にありません。右から左へ囲んで選び直してください";
+
+/// 選択のどの図形も、交差窓の中に動く点を持たないか。窓が無ければ丸ごと動くので `false`。
+fn stretches_nothing(ctx: &ToolCtx<'_>) -> bool {
+    // 動く点があるかだけを知りたいので、動かす量は 0 でなければ何でもよい。
+    let moved = |g: &Geometry| g.stretched(ctx.crossing_rects, Vec2::new(1.0, 1.0)) != *g;
+    let selected = ctx.selection.iter();
+    let mut geoms = selected.filter_map(|id| ctx.doc.entities().get(id));
+    !geoms.any(|e| moved(&e.geom))
+}
+
 /// 選択したオブジェクトのうち、交差範囲に入っている定義点だけを移動する。
 ///
 /// AutoCAD の STRETCH。範囲の外にある点は動かないので、
@@ -216,6 +229,9 @@ fn stretched_selection(
 ///
 /// 範囲は「選択のときに使われた交差窓」。クリックや窓選択だけで選んだ場合は
 /// 範囲が無いので、MOVE と同じく丸ごと移動になる。これは AutoCAD と同じ挙動。
+///
+/// 窓の中に動かせる点が 1 つも無ければ、基点を聞く前に断る（Issue #139）。2 点を指定させてから
+/// 何も起きないと、故障に見える。
 #[derive(Debug, Default, Clone)]
 pub struct StretchTool {
     base: Option<Point2>,
@@ -249,6 +265,9 @@ impl Tool for StretchTool {
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
+            StepInput::SelectionReady if stretches_nothing(ctx) => {
+                StepOutcome::Abort(NOTHING_TO_STRETCH.to_owned())
+            }
             StepInput::SelectionReady => StepOutcome::Continue,
             StepInput::Point(p) => {
                 let Some(base) = self.base else {

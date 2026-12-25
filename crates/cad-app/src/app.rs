@@ -267,8 +267,8 @@ pub struct CadApp {
     rect_drag: Option<RectDrag>,
     /// このフレームの頭で、何かの一覧（ポップアップ）が開いていたか。
     popup_was_open: bool,
-    /// いま押されている主ボタンは、一覧を閉じるのに使った。離すまで作図領域には渡さない。
-    popup_dismiss: bool,
+    /// いま押しているボタンは、離すまで作図領域の操作に使わない（[`CadApp::press_is_spent`]）。
+    press_spent: bool,
     /// いまの主ボタンのドラッグは、離しても何もしない。
     ///
     /// - グリップの上で押した … ドラッグを始めた時点で掴んでいる。確定は次のクリック
@@ -322,7 +322,7 @@ impl CadApp {
             rect_drag: None,
             ignore_release: false,
             popup_was_open: false,
-            popup_dismiss: false,
+            press_spent: false,
             context_menu: ContextMenu::default(),
             cursor_model: None,
             font_status,
@@ -812,7 +812,8 @@ impl CadApp {
         }
         self.fit_opened_drawing(ui, response.rect);
 
-        for action in input::collect_view_actions(&response, ui, &self.viewport) {
+        let spent = self.press_is_spent(&response, ui);
+        for action in input::collect_view_actions(&response, ui, &self.viewport, spent) {
             self.apply_view_action(action);
         }
 
@@ -870,7 +871,9 @@ impl CadApp {
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
 
-        let active_drag = if self.press_dismisses_popup(&response, ui) {
+        let active_drag = if spent {
+            // メニューを閉じるために押したボタンも、離したことを知らせておく。
+            self.context_menu.blocks_canvas(ui);
             None
         } else {
             self.handle_pointer(&response, ui)
@@ -967,7 +970,7 @@ impl CadApp {
 
         self.draw_timer.push(started.elapsed());
 
-        if response.dragged_by(egui::PointerButton::Middle) {
+        if response.dragged_by(egui::PointerButton::Middle) && !spent {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.contains_pointer() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -1019,31 +1022,53 @@ impl CadApp {
         ui.ctx().request_repaint();
     }
 
-    /// このフレームの左右のボタンの操作を、開いている一覧を閉じるのに使うか。
+    /// いま押しているボタンを、作図領域の操作に使ってよくないか。真なら離すまで（ドラッグも）使わない。
     ///
-    /// egui の `Popup` は外側のクリックを下の部品へも通すので、そのままだと一覧を閉じる
-    /// クリックで点が置かれ、選択が外れ、TRIM が線を切り、右なら実行中のコマンドが終わる。
-    /// 一覧が開いている間に作図領域を押したら、離すまで（ドラッグも）作図の操作にしない。
-    /// 特定の一覧ではなく、開いているポップアップすべてに効く。
-    fn press_dismisses_popup(&mut self, response: &egui::Response, ui: &egui::Ui) -> bool {
-        use egui::PointerButton::{Primary, Secondary};
-        let (pressed, down) = ui.input(|i| {
+    /// - **一覧（ポップアップ）を閉じるのに使った。** egui の `Popup` は外側のクリックを下の部品へも
+    ///   通すので、そのままだと一覧を閉じるクリックで点が置かれ、選択が外れ、TRIM が線を切り、右なら
+    ///   実行中のコマンドが終わる。特定の一覧ではなく、開いているポップアップすべてに効く
+    /// - **押している間にモーダルが出た**（未保存・上書きの確認、保存せずに終わった図面の窓、
+    ///   ファイルダイアログ待ち。Issue #139）。egui は離した知らせを押した側へ届けるので、そのままだと、
+    ///   窓の裏で点が置かれる。モーダルが閉じてから離したときも同じ
+    ///
+    /// 毎フレーム 1 回、作図領域のマウスの操作を見る前に呼ぶ。
+    fn press_is_spent(&mut self, response: &egui::Response, ui: &egui::Ui) -> bool {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        let modal = self.files.is_modal();
+        let (primary, secondary, middle, primary_down, any_down) = ui.input(|i| {
             let p = &i.pointer;
             (
-                p.button_pressed(Primary) || p.button_pressed(Secondary),
-                p.button_down(Primary) || p.button_down(Secondary),
+                p.button_pressed(Primary),
+                p.button_pressed(Secondary),
+                p.button_pressed(Middle),
+                p.button_down(Primary),
+                p.any_down(),
             )
         });
-        if pressed && self.popup_was_open && response.contains_pointer() {
-            self.popup_dismiss = true;
+        // 新しく押した。OS のファイルダイアログの上で離すと、離した知らせは届かないので、押し直しで
+        // 始め直す（でないと、ダイアログを閉じた後の最初のクリックが効かない）。左を押したまま右や中を
+        // 押したときは、左がまだ使えないボタンのまま。
+        if primary || ((secondary || middle) && !primary_down) {
+            self.press_spent = false;
+        }
+        if modal {
+            self.press_spent = true;
+        }
+        if (primary || secondary) && self.popup_was_open && response.contains_pointer() {
+            self.press_spent = true;
             // ドラッグでは egui の一覧が閉じないので、ここで閉じる。
             egui::Popup::close_all(ui.ctx());
         }
-        let dismiss = self.popup_dismiss;
-        if !down {
-            self.popup_dismiss = false;
+        let spent = self.press_spent;
+        if spent {
+            // 引きかけの矩形は、離しても選択にしない。
+            self.rect_drag = None;
+            self.ignore_release = false;
         }
-        dismiss
+        if !any_down {
+            self.press_spent = false;
+        }
+        spent
     }
 
     /// マウス操作を処理し、描画すべき選択矩形があれば返す。
@@ -1644,7 +1669,7 @@ impl CadApp {
             ignore_release,
             // ポインタの操作の状態で、図面の ID を持たない。
             popup_was_open: _,
-            popup_dismiss: _,
+            press_spent: _,
             context_menu,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,

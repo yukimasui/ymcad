@@ -29,17 +29,19 @@ pub enum ViewAction {
 
 /// このフレームのマウス入力から [`ViewAction`] を集める。
 ///
-/// `response` は図面キャンバスのもの。
+/// `response` は図面キャンバスのもの。`press_spent` … いま押しているボタンは作図領域の操作に
+/// 使わない（`CadApp::press_is_spent`）。
 #[must_use]
 pub fn collect_view_actions(
     response: &egui::Response,
     ui: &egui::Ui,
     vp: &Viewport,
+    press_spent: bool,
 ) -> Vec<ViewAction> {
     let mut actions = Vec::new();
 
     // ---- パン: 中ボタンドラッグ ----
-    if response.dragged_by(egui::PointerButton::Middle) {
+    if response.dragged_by(egui::PointerButton::Middle) && !press_spent {
         let delta = response.drag_delta();
         if delta != egui::Vec2::ZERO {
             actions.push(ViewAction::Pan(delta));
