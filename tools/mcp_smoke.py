@@ -612,7 +612,7 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     check(math.isclose(ppu_of(sc), ppu) and math.isclose(480 / (view["max"]["y"] - view["min"]["y"]), ppu),
           f"pixels_per_unit が view と合わない: {sc}")
 
-    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 19 個（作図線は非表示レイヤ）---
+    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 26 個（作図線は非表示レイヤ）---
     r = c.call("render", {"format": "svg", "width": 640, "height": 480})
     check(r.get("isError") is False, f"render(svg) が失敗: {r}")
     svg_res = r["structuredContent"]
@@ -621,7 +621,12 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     el = svg_elements(svg)
     root = el["svg"][0]
     check((root.get("width"), root.get("height"), root.get("viewBox")) == ("640", "480", "0 0 640 480"), "svg の大きさ")
-    check(svg_res["entities_drawn"] == 19 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
+    # 寸法 7 個は、線・矢印・文字をまとめて描く。どれも何か描いたことだけを見て、下の数えからは外す。
+    dims = {e["id"] for e in entities if e["geometry"]["type"] == "dimension"}
+    drawn = {e.get("data-id") for tag in ("line", "path") for e in el.get(tag, [])}
+    check(len(dims) == 7 and dims <= drawn, f"描いていない寸法: {dims - drawn}")
+    el = {tag: [e for e in found if e.get("data-id") not in dims] for tag, found in el.items()}
+    check(svg_res["entities_drawn"] == 26 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
     # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4・文字 10。インスタンスの
     # 3 つは中身が線 1 と円 1、残りの 1 つはそれを 2 つ入れ子にしたもの。
     # 展開すると 線分 6・円 6・path 13（円弧とポリラインと文字）になる。作図線は非表示のレイヤなので描かない。
