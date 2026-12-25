@@ -22,6 +22,7 @@ use crate::tools::grip::GripTool;
 use crate::tools::{
     self, EntityPreview, Immediate, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings,
 };
+use crate::unseen;
 
 /// UI に対する要求。図面の変更ではないのでコマンドにはしない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,6 +299,8 @@ impl Session {
         if let Some(note) = session.moved_to_another_layer(doc) {
             self.cmdline.warn(note);
         }
+        let back = unseen::hidden_part(doc, session.entrance(), "を図面に戻しましたが");
+        self.tell_unseen(back);
         self.selection.clear();
         self.edit_history.push(Some(session), None);
     }
@@ -1012,12 +1015,10 @@ impl Session {
                 self.tool = Some(tool);
             }
             StepOutcome::Apply(cmd) => {
-                self.apply(cmd, name, doc);
+                self.apply_and_tell(cmd, name, None, doc);
             }
             StepOutcome::ApplyAndTell(cmd, note) => {
-                if self.apply(cmd, name, doc) {
-                    self.cmdline.info(note);
-                }
+                self.apply_and_tell(cmd, name, Some(note), doc);
             }
             StepOutcome::ApplyAndContinue(cmd) => {
                 if self.apply(cmd, name, doc) {
@@ -1036,21 +1037,49 @@ impl Session {
                 self.record_step(before, false, doc);
                 self.tool = Some(tool);
             }
-            StepOutcome::EditComponent(instance) => match EditSession::enter(doc, instance) {
-                Ok(session) => {
-                    self.selection.retain_existing(doc);
-                    let before = self.editing.replace(session.clone());
-                    self.edit_history.push(before, Some(session));
-                    self.cmdline.info(EDITING_NOTE);
+            StepOutcome::EditComponent(instance) => {
+                let shown = unseen::Before::new(doc, [instance]);
+                match EditSession::enter(doc, instance) {
+                    Ok(session) => {
+                        self.selection.retain_existing(doc);
+                        let before = self.editing.replace(session.clone());
+                        self.edit_history.push(before, Some(session));
+                        self.cmdline.info(EDITING_NOTE);
+                        self.tell_unseen(shown.note(doc));
+                    }
+                    Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
                 }
-                Err(e) => self.cmdline.error(format!("{}: {e}", display_name(name))),
-            },
+            }
             StepOutcome::Abort(msg) => self.cmdline.error(format!("{}: {msg}", display_name(name))),
             StepOutcome::Finish if is_enter => self.finish_by_enter(before),
             StepOutcome::Finish => {}
         }
         if self.tool.is_none() {
             self.end_tool();
+        }
+    }
+
+    /// 図面へ適用し、できたら `note` を知らせる。結果に見えないものがあれば、それも言う。
+    fn apply_and_tell(
+        &mut self,
+        cmd: Box<dyn cad_core::Command>,
+        name: &'static str,
+        note: Option<String>,
+        doc: &mut Document,
+    ) {
+        let shown = unseen::Before::new(doc, self.selection.to_vec());
+        if self.apply(cmd, name, doc) {
+            if let Some(note) = note {
+                self.cmdline.info(note);
+            }
+            self.tell_unseen(shown.note(doc));
+        }
+    }
+
+    /// 結果が見えないことを、警告の色で言う。続けて何個も置くと同じ文になるので、前に出した行は消す。
+    fn tell_unseen(&mut self, note: Option<String>) {
+        if let Some(note) = note {
+            self.cmdline.warn_moving_down(note);
         }
     }
 

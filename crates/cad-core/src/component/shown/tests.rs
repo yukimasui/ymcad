@@ -240,38 +240,78 @@ fn an_instance_without_contents_is_not_hidden() {
 }
 
 /// 図形をインスタンスに置き換えても、[`layer_to_replace`] のレイヤに置けば、どの図形の見た目も変わらない。
+/// 現在レイヤが非表示・ロック中でも、置いたインスタンスは見えていて編集できる。
 #[test]
 fn replacing_shapes_with_an_instance_keeps_their_looks() {
-    let l = layers();
+    let mut l = layers();
     let on = [LayerId::ZERO, l.outer, l.middle];
     let colors = [ColorSpec::ByLayer, ColorSpec::Aci(OWN)];
     let shapes = on.map(|layer| colors.map(|color| entity(line(0.0), layer, color)));
     let shapes = shapes.concat();
-    // 6 つの図形から選ぶ、全部の組み合わせ。
-    for chosen in 1_usize..1 << shapes.len() {
-        let is_chosen = |i: &usize| chosen & (1 << i) != 0;
-        let contents: Vec<_> = (0..shapes.len()).filter(is_chosen).collect();
-        let contents: Vec<_> = contents.iter().map(|i| shapes[*i].clone()).collect();
-        let before: Vec<_> = contents.iter().map(|e| Look::of(e, &l.table)).collect();
+    for (visible, locked) in [(true, false), (false, false), (true, true)] {
+        let current = l.table.get_mut(l.inner).expect("現在レイヤ");
+        (current.visible, current.locked) = (visible, locked);
+        // 6 つの図形から選ぶ、全部の組み合わせ。
+        for chosen in 1_usize..1 << shapes.len() {
+            let is_chosen = |i: &usize| chosen & (1 << i) != 0;
+            let contents: Vec<_> = (0..shapes.len()).filter(is_chosen).collect();
+            let contents: Vec<_> = contents.iter().map(|i| shapes[*i].clone()).collect();
+            let before: Vec<_> = contents.iter().map(|e| Look::of(e, &l.table)).collect();
 
-        let layer = layer_to_replace(&contents);
-        let used: Vec<_> = contents.iter().map(|e| e.layer).collect();
-        assert_eq!(
-            layer.is_none(),
-            !used.contains(&LayerId::ZERO) && used.contains(&l.outer) && used.contains(&l.middle)
-        );
-        let mut defs = DefinitionTable::new();
-        let part = define(&mut defs, "PART", contents);
-        // 決まらなければ、どこに置いてもよい。
-        let placed = entity(
-            placed(part, 0.0),
-            layer.unwrap_or(l.inner),
-            ColorSpec::ByLayer,
-        );
-        let after: Vec<_> = parts(&placed, &defs, &l.table)
-            .iter()
-            .map(|part| Some(part.look))
-            .collect();
-        assert_eq!(after, before, "{used:?}");
+            let used: Vec<_> = contents.iter().map(|e| e.layer).collect();
+            let layer = layer_to_replace(&contents, l.inner, &l.table).expect("空ではない");
+            // 決まらないときだけ、使える現在レイヤ。
+            let is_free = !used.contains(&LayerId::ZERO)
+                && used.contains(&l.outer)
+                && used.contains(&l.middle);
+            assert_eq!(layer == l.inner, is_free && visible && !locked, "{used:?}");
+
+            let mut defs = DefinitionTable::new();
+            let part = define(&mut defs, "PART", contents);
+            let placed = entity(placed(part, 0.0), layer, ColorSpec::ByLayer);
+            assert!(l.table.is_entity_editable(&placed));
+            let after = parts(&placed, &defs, &l.table);
+            let after: Vec<_> = after.iter().map(|part| Some(part.look)).collect();
+            assert_eq!(after, before, "{used:?}");
+        }
     }
+}
+
+/// 図形の数・見えない数・隠しているレイヤ。レイヤ 0 の中身は、外のレイヤが隠す。
+#[test]
+fn hidden_shapes_are_counted_with_the_layers_that_hide_them() {
+    let mut l = layers();
+    let mut defs = DefinitionTable::new();
+    let on = |layer, geom| entity(geom, layer, ColorSpec::ByLayer);
+    let shapes = vec![on(LayerId::ZERO, line(0.0)), on(l.inner, line(1.0))];
+    let part = define(&mut defs, "PART", shapes);
+    let nested = on(l.middle, placed(part, 0.0));
+    let outer = define(
+        &mut defs,
+        "OUTER",
+        vec![nested, on(LayerId::ZERO, line(2.0))],
+    );
+    let empty = define(&mut defs, "EMPTY", Vec::new());
+    let drawing = [
+        on(l.outer, placed(outer, 0.0)),
+        on(l.outer, placed(empty, 0.0)),
+        on(LayerId::ZERO, line(3.0)),
+    ];
+    let mut counts = |hidden: &[LayerId]| {
+        for id in [LayerId::ZERO, l.outer, l.middle, l.inner] {
+            l.table.get_mut(id).expect("あるはず").visible = !hidden.contains(&id);
+        }
+        let counted = count_shapes(&drawing, &defs, &l.table);
+        assert_eq!(counted.total, 4);
+        let shown = drawing.iter().map(|e| parts(e, &defs, &l.table).len());
+        assert_eq!(counted.hidden, 4 - shown.sum::<usize>());
+        (counted.hidden, Vec::from_iter(counted.hidden_by))
+    };
+    let (outer, middle, inner) = (l.outer, l.middle, l.inner);
+    assert_eq!(counts(&[]), (0, vec![]));
+    assert_eq!(counts(&[inner]), (1, vec![inner]));
+    assert_eq!(counts(&[middle]), (2, vec![middle]));
+    assert_eq!(counts(&[outer, inner]), (3, vec![outer, inner]));
+    // 図面に直接置いたものだけが、レイヤ 0 で隠れる。
+    assert_eq!(counts(&[LayerId::ZERO]), (1, vec![LayerId::ZERO]));
 }

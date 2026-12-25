@@ -31,7 +31,7 @@ use cad_core::command::{
     DefineComponent, DeleteEntities, EditCtx, InsertInstance, SetBinding, SetDefinitionParams,
     SetInstanceOverride,
 };
-use cad_core::component::{layer_to_replace, param_cycle, Binding, ParamDecl, Placement};
+use cad_core::component::{layer_keeping_looks, param_cycle, Binding, ParamDecl, Placement};
 use cad_core::expr::{eval, Env, Value as ParamValue};
 use cad_core::{
     CadError, Command, Definition, DefinitionId, Document, Entity, EntityId, Geometry, Instance,
@@ -591,7 +591,7 @@ fn define_from_ids(
         contents.clone(),
     ))];
     if replace {
-        let layer = match layer_to_replace(&contents) {
+        let layer = match layer_keeping_looks(&contents) {
             Some(l) => l,
             None => destination_layer(s, None)?,
         };
@@ -1214,6 +1214,34 @@ mod tests {
         assert_eq!(g["geometry"]["component"], "窓");
         assert_eq!(g["layer"], "0", "中身が載っていたレイヤ");
         assert_eq!(resolved(&s, &inst).len(), 2, "見た目は変わらない");
+    }
+
+    /// レイヤの散った図形は現在レイヤに置くので、そこが非表示・ロック中なら拒む。図面は変わらない。
+    #[test]
+    fn scattered_shapes_are_not_replaced_onto_an_unusable_current_layer() {
+        let dir = TempDir::new("comp-scattered");
+        for unusable in [json!({"visible": false}), json!({"locked": true})] {
+            let mut s = server(&dir);
+            for name in ["壁", "家具", "いま"] {
+                ok(&mut s, "add_layer", json!({ "name": name }));
+            }
+            let line =
+                |layer| json!({"type": "line", "start": [0, 0], "end": [1, 0], "layer": layer});
+            let drawn = json!({"entities": [line("壁"), line("家具")]});
+            let ids = ok(&mut s, "add_entities", drawn)["ids"].clone();
+            let current = s.doc.layers().by_name("いま").expect("作ったレイヤ");
+            let set_current = cad_core::command::SetCurrentLayer::new(current);
+            s.doc.apply(Box::new(set_current)).expect("現在レイヤ");
+            let mut change = unusable.clone();
+            change["name"] = json!("いま");
+            ok(&mut s, "update_layer", change);
+
+            let before = write_to_bytes(&s.doc);
+            let define = json!({"name": "部品", "origin": [0, 0], "from_ids": ids});
+            let why = err(&mut s, "define_component", define);
+            assert!(why.contains("いま") && why.contains("置けません"), "{why}");
+            assert_eq!(write_to_bytes(&s.doc), before, "{unusable}");
+        }
     }
 
     /// redo では、名前で引き直した定義に、初回と同じ ID のインスタンスを戻す。

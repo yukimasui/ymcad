@@ -132,6 +132,12 @@ impl EditSession {
         })
     }
 
+    /// 入口になったインスタンス。編集の間は図面に無い。
+    #[must_use]
+    pub fn entrance(&self) -> EntityId {
+        self.entrance.0
+    }
+
     /// 編集しているコンポーネントの名前。
     #[must_use]
     pub fn component<'d>(&self, doc: &'d Document) -> &'d str {

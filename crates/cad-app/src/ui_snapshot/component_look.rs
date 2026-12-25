@@ -128,3 +128,60 @@ fn ui_snapshot_all_colors() {
     h.run_steps(20);
     shot(&mut h, "all_colors_on_the_dark_canvas");
 }
+
+/// 結果が見えないことの知らせ（部品を置いたとき・編集に入ったとき）が、狭い画面でも履歴に収まること。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_unseen_results() {
+    for width in [1280.0, 800.0] {
+        let mut h = harness();
+        h.set_size(egui::vec2(width, 800.0));
+        h.run_steps(20);
+        let doc = h.state_mut().parts_mut().0;
+        for name in ["KABE", "KAGU"] {
+            doc.apply(Box::new(AddLayer::new(name, AciColor(3))))
+                .expect("レイヤ");
+        }
+        let layer = |name| doc.layers().by_name(name).expect("作ったレイヤ");
+        let (walls, furniture) = (layer("KABE"), layer("KAGU"));
+        let circle = Geometry::Circle(Circle::new(Point2::new(30.0, 30.0), 25.0));
+        let side = line((0.0, 0.0), (60.0, 0.0));
+        let mixed = vec![
+            Entity::new(side.clone(), LayerId::ZERO),
+            Entity::new(circle.clone(), walls),
+        ];
+        let one = vec![Entity::new(circle, walls)];
+        for (name, contents) in [("MARU", one), ("BUHIN", mixed)] {
+            let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, contents);
+            doc.apply(Box::new(define)).expect("定義");
+        }
+        let part = doc.definitions().by_name("BUHIN").expect("作った定義");
+        let part = Instance::new(part, Placement::at(Point2::new(100.0, 100.0)));
+        let part = Entity::new(Geometry::Instance(part), furniture);
+        doc.apply(Box::new(AddEntities::one("INSERT", part)))
+            .expect("配置");
+        let set_visible = |h: &mut Harness<'_, CadApp>, layer, visible| {
+            let set = SetLayerProperties::new(layer).visible(visible);
+            let doc = h.state_mut().parts_mut().0;
+            doc.apply(Box::new(set)).expect("レイヤ");
+        };
+        let run = |h: &mut Harness<'_, CadApp>, typed: &str| {
+            type_text(h, typed);
+            press(h, egui::Key::Enter);
+        };
+
+        set_visible(&mut h, walls, false);
+        for typed in ["LA", "I", "MARU", "200,100", "", ""] {
+            run(&mut h, typed);
+        }
+        shot(&mut h, &format!("unseen_{width}_a_insert"));
+
+        set_visible(&mut h, walls, true);
+        set_visible(&mut h, LayerId::ZERO, false);
+        run(&mut h, "BE");
+        let on_circle = Point2::new(105.0, 130.0);
+        let on_circle = h.state().viewport().model_to_screen(on_circle);
+        click(&mut h, on_circle);
+        shot(&mut h, &format!("unseen_{width}_b_edit"));
+    }
+}

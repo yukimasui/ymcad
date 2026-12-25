@@ -44,6 +44,7 @@ mod shift_ortho;
 mod step_back;
 mod suggestions;
 mod trim_preview;
+mod unseen;
 mod window_select;
 
 /// 画面の大きさ [px]。

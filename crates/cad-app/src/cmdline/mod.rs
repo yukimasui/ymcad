@@ -481,6 +481,13 @@ impl CommandLine {
         self.push_line(LineKind::Warning, text);
     }
 
+    /// 警告を表示する。同じ警告が履歴にもうあれば、増やさずに、いちばん下へ移す。
+    pub fn warn_moving_down(&mut self, text: String) {
+        let kind = LineKind::Warning;
+        self.history.retain(|l| l.kind != kind || l.text != text);
+        self.warn(text);
+    }
+
     /// エラーを表示する。
     ///
     /// 履歴には必ず残す。動的入力がオンならカーソル横にも数秒出す。

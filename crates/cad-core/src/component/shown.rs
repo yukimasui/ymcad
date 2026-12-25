@@ -20,11 +20,12 @@
 //! （ほかの CAD では、「ブロックに従う」色の中身だけがその色になる。ymcad には、その色の指定が無い）。
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use super::{expand, DefinitionTable, Instance, MAX_NESTING_DEPTH};
 use crate::entity::{Entity, Geometry};
 use crate::geom::Aabb;
-use crate::layer::{AciColor, ColorSpec, LayerId, LayerTable, LineType};
+use crate::layer::{AciColor, ColorSpec, Layer, LayerId, LayerTable, LineType};
 
 /// 見えている図形の見た目。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,18 +156,94 @@ pub fn shown_bbox(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) 
     boxes.reduce(Aabb::union)
 }
 
-/// 図形 `contents` を、それを中身にしたインスタンスに置き換えるときの、インスタンスのレイヤ。
+/// 図形の数と、そのうち見えていないもの（[`count_shapes`]）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShapeCount {
+    /// 図形の数。インスタンスは中身を数える。
+    pub total: usize,
+    /// 見えていない図形の数。
+    pub hidden: usize,
+    /// 図形を隠しているレイヤ。全部を表示にすれば、数えた図形が全部見える。
+    pub hidden_by: BTreeSet<LayerId>,
+}
+
+/// `entities` の図形を、インスタンスは中身に展開して数える。
 ///
-/// 置き換えても見た目が変わらないレイヤを選ぶ。レイヤ 0 の図形は中身になると置いた側に従うので、
-/// 1 つでもあればレイヤ 0。無ければどこに置いても同じに見えるので、全部が同じレイヤならそのレイヤ、
-/// 散っていれば `None`（現在レイヤでよい）。
+/// 見えなくなった理由を言葉で伝えるのに使う。描く・選ぶの判定は [`shown_parts`] と [`is_hidden`]。
 #[must_use]
-pub fn layer_to_replace(contents: &[Entity]) -> Option<LayerId> {
+pub fn count_shapes<'a>(
+    entities: impl IntoIterator<Item = &'a Entity>,
+    defs: &DefinitionTable,
+    layers: &LayerTable,
+) -> ShapeCount {
+    /// `hiding` は、外側のインスタンスを隠しているレイヤ。
+    fn count(
+        entity: &Entity,
+        depth: usize,
+        hiding: &mut Vec<LayerId>,
+        defs: &DefinitionTable,
+        layers: &LayerTable,
+        counted: &mut ShapeCount,
+    ) {
+        // レイヤ 0 の中身は、外と一緒に見え隠れする。
+        let has_own_layer = depth == 0 || entity.layer != LayerId::ZERO;
+        let hides = has_own_layer && !layers.is_entity_visible(entity);
+        if hides {
+            hiding.push(entity.layer);
+        }
+        if let Geometry::Instance(inst) = &entity.geom {
+            let def = defs.get(inst.definition);
+            for inner in def.iter().flat_map(|def| &def.entities) {
+                if depth < MAX_NESTING_DEPTH {
+                    count(inner, depth + 1, hiding, defs, layers, counted);
+                }
+            }
+        } else {
+            counted.total += 1;
+            counted.hidden += usize::from(!hiding.is_empty());
+            counted.hidden_by.extend(hiding.iter());
+        }
+        if hides {
+            hiding.pop();
+        }
+    }
+    let mut counted = ShapeCount::default();
+    for entity in entities {
+        count(entity, 0, &mut Vec::new(), defs, layers, &mut counted);
+    }
+    counted
+}
+
+/// 図形 `contents` を、それを中身にしたインスタンスに置き換えるとき、見た目を変えないために置くレイヤ。
+/// どこに置いても同じに見えるなら `None`。
+///
+/// レイヤ 0 の図形は中身になると置いた側に従うので、1 つでもあればレイヤ 0。無ければどこでもよいが、
+/// 全部が同じレイヤならそのレイヤにする。
+#[must_use]
+pub fn layer_keeping_looks(contents: &[Entity]) -> Option<LayerId> {
     let first = contents.first()?.layer;
     if contents.iter().any(|e| e.layer == LayerId::ZERO) {
         return Some(LayerId::ZERO);
     }
     contents.iter().all(|e| e.layer == first).then_some(first)
+}
+
+/// 選んだ図形 `contents` を、それを中身にしたインスタンスに置き換えるときの、インスタンスのレイヤ。
+/// `contents` が空なら `None`。
+///
+/// [`layer_keeping_looks`] で決まらなければ、現在レイヤ `current`。ただし、現在レイヤが非表示なら
+/// 置いたとたんに全部消え、ロック中なら選べなくなるので、先頭の図形のレイヤに置く（選べた図形の
+/// レイヤは、見えていて編集できる）。
+#[must_use]
+pub fn layer_to_replace(
+    contents: &[Entity],
+    current: LayerId,
+    layers: &LayerTable,
+) -> Option<LayerId> {
+    let first = contents.first()?.layer;
+    let is_current_usable = layers.get(current).is_some_and(Layer::is_editable);
+    let anywhere = if is_current_usable { current } else { first };
+    Some(layer_keeping_looks(contents).unwrap_or(anywhere))
 }
 
 #[cfg(test)]

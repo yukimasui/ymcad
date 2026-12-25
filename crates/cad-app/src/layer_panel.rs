@@ -9,6 +9,7 @@
 //! こうすることで、レイヤ操作も作図と同じ 1 本の経路を通り、
 //! Undo/Redo が自動的に効く。UI から直接 `LayerTable` をいじる抜け道を作らない。
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use cad_core::command::{
@@ -71,6 +72,19 @@ fn swatch(ui: &mut egui::Ui, color: AciColor) -> egui::Response {
         painter.rect_stroke(response.rect, corners, frame, egui::StrokeKind::Inside);
     }
     response
+}
+
+/// 色見本の案内。`what` に続けて、作図領域では違う明るさで描く色なら、そのことを言う。
+fn swatch_note(ui: &egui::Ui, color: AciColor, what: &str) -> String {
+    let background = ui.visuals().extreme_bg_color;
+    let drawn = color.rgb_on((background.r(), background.g(), background.b()));
+    let sum = |(r, g, b)| [r, g, b].map(u32::from).iter().sum::<u32>();
+    let how = match sum(drawn).cmp(&sum(color.rgb())) {
+        Ordering::Equal => return what.to_owned(),
+        Ordering::Greater => "明るく",
+        Ordering::Less => "暗く",
+    };
+    format!("{what}。作図領域では、見えるように{how}描きます")
 }
 
 /// レイヤパネルの状態。
@@ -377,10 +391,9 @@ impl LayerPanel {
             }
 
             // 色見本。
-            if swatch(ui, layer.color)
-                .on_hover_text(format!("色 {} 番（クリックで変更）", layer.color.0))
-                .clicked()
-            {
+            let what = format!("色 {} 番（クリックで変更）", layer.color.0);
+            let note = swatch_note(ui, layer.color, &what);
+            if swatch(ui, layer.color).on_hover_text(note).clicked() {
                 self.color_picker_for = if self.color_picker_for == Some(id) {
                     None
                 } else {
@@ -505,7 +518,7 @@ impl LayerPanel {
             ui.horizontal_wrapped(|ui| {
                 ui.label("色:");
                 for aci in PALETTE {
-                    let label = format!("色 {} 番にする", aci.0);
+                    let label = swatch_note(ui, aci, &format!("色 {} 番にする", aci.0));
                     if swatch(ui, aci).on_hover_text(label).clicked() {
                         commands.push(Box::new(SetLayerProperties::new(id).color(aci)));
                         self.color_picker_for = None;

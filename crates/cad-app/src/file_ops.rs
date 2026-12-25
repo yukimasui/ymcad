@@ -57,6 +57,7 @@ use crate::file_dialog::{
 };
 use crate::notice::Notice;
 use crate::shortcuts;
+use crate::unseen;
 
 /// ダイアログを待っている間、結果を見に起きる間隔。結果を送ったスレッドも再描画を起こすので、
 /// これは取りこぼしの保険。
@@ -855,7 +856,7 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
         notice.warn(warning);
     }
     if dxf {
-        explain_hidden(&mut notice, &loaded);
+        unseen::explain_opened(&mut notice, &loaded);
         explain_dxf(&mut notice, &missing);
     }
     Ok((loaded, missing, notice))
@@ -865,26 +866,6 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
 fn shows_nothing(doc: &Document) -> bool {
     let defs = doc.definitions();
     doc.entities().iter().all(|(_, e)| e.bbox(defs).is_empty())
-}
-
-/// 非表示のレイヤに図形があれば、足りないのではなく見えていないだけであることと、出し方を案内に足す。
-///
-/// 半分以上が見えない図面は、読み込みに失敗したように見えるので、見落とさないように警告の色で言う。
-fn explain_hidden(notice: &mut Notice, doc: &Document) {
-    let (shapes, layers) = (doc.entities().iter(), doc.layers());
-    let hidden = shapes.filter(|(_, e)| !layers.is_entity_visible(e)).count();
-    if hidden == 0 {
-        return;
-    }
-    let line = format!(
-        "非表示のレイヤに図形が {hidden} 個あります。\
-         出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください"
-    );
-    if hidden * 2 >= doc.entities().len() {
-        notice.warn(&line);
-    } else {
-        notice.add(&line);
-    }
 }
 
 /// `path` に書く。上書きしてよいかは、呼ぶ前に確かめておく。
@@ -1309,6 +1290,53 @@ mod tests {
         let (done, warning) = open("", 1);
         assert!(!done.contains("非表示"), "{done}");
         assert_eq!(warning, None);
+    }
+
+    /// ブロックの中の、非表示のレイヤの図形も言う。全部隠れた配置は図形として、一部だけなら中身を数え、
+    /// 二重には言わない。何も描かないブロックの配置は数えない。
+    #[test]
+    fn hidden_shapes_inside_blocks_are_mentioned() {
+        let layer = |name, color| format!("0\nLAYER\n2\n{name}\n70\n0\n62\n{color}\n");
+        let tables = layer("OFF", -7) + &layer("SHOWN", 7);
+        let on = |name| LINE.replace("8\n0\n", &format!("8\n{name}\n"));
+        let block = |name, body: &str| format!("0\nBLOCK\n2\n{name}\n{body}0\nENDBLK\n");
+        let blocks = block("ALL", &on("OFF").repeat(3))
+            + &block("PART", &(on("OFF").repeat(2) + &on("SHOWN").repeat(3)))
+            + &block("LABEL", TEXT);
+        let insert = |name| format!("0\nINSERT\n8\nSHOWN\n2\n{name}\n10\n0\n20\n0\n");
+        let open = |entities: String| {
+            let sections = [
+                ("TABLES", tables.as_str()),
+                ("BLOCKS", &blocks),
+                ("ENTITIES", &entities),
+            ];
+            let (_, notice) = open_dxf_sections(&sections);
+            let lines = |text: &str| -> Vec<String> {
+                let about_hidden = text.lines().filter(|line| line.contains("非表示"));
+                let text = about_hidden.map(|line| line.trim().trim_start_matches("注意: "));
+                text.map(str::to_owned).collect()
+            };
+            let warning = notice.warning.unwrap_or_default();
+            (lines(&notice.done), lines(&warning))
+        };
+        let how = "出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください";
+        let entire = |n| format!("非表示のレイヤに図形が {n} 個あります。{how}");
+        let inside =
+            |n| format!("コンポーネントの中に、非表示のレイヤの図形が {n} 個あります。{how}");
+        let also = |n| format!("コンポーネントの中にも、非表示のレイヤの図形が {n} 個あります");
+        let none = Vec::<String>::new;
+
+        // 全部隠れた図面。文字だけの配置があっても、薄まらない。
+        let (done, warning) = open(insert("ALL").repeat(2) + &insert("LABEL").repeat(9));
+        assert_eq!((done, warning), (none(), vec![entire(2)]));
+        // 一部だけ隠れた配置。2 つ置けば、中身も 2 倍。
+        let (done, warning) = open(insert("PART").repeat(2));
+        assert_eq!((done, warning), (vec![inside(4)], none()));
+        // 両方。見えない 5 本は、見えている 7 本より少ない。
+        let (done, warning) = open(insert("ALL") + &insert("PART") + &on("SHOWN").repeat(4));
+        assert_eq!((done, warning), (vec![entire(1), also(2)], none()));
+        let (done, warning) = open(insert("LABEL") + &on("SHOWN"));
+        assert_eq!((done, warning), (none(), none()));
     }
 
     /// 失うものの無い DXF でも、交換用である旨は案内する。ネイティブ形式では出さない。

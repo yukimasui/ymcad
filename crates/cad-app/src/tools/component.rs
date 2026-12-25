@@ -202,7 +202,8 @@ impl ComponentTool {
             contents.push(entity.clone());
         }
 
-        let layer = layer_to_replace(&contents).unwrap_or(ctx.layer);
+        let layer = layer_to_replace(&contents, ctx.layer, ctx.doc.layers());
+        let layer = layer.unwrap_or(ctx.layer);
 
         // 見た目は変わらないので、できたことを言葉で伝える。
         let done = format!("「{def_name}」を作りました（図形 {} 個）", targets.len());
