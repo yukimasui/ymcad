@@ -21,6 +21,7 @@ pub mod offset;
 pub mod param;
 pub mod text;
 
+use cad_core::command::Picked;
 use cad_core::geom::{Aabb, OffsetCorner, Point2};
 use cad_core::snap::SnapBase;
 use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
@@ -377,11 +378,32 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 何も無い所から始めたドラッグを、横切った図形の指定（[`Self::trace`]）として受け取るか。
+    ///
+    /// [`Self::wants_entity`] の段階だけで効く。
+    fn wants_trace(&self) -> bool {
+        false
+    }
+
+    /// 図形を横切ってなぞられた。[`Self::step`] と同じ 1 手。横切った図形と、それぞれの横切った所が来る。
+    /// 何も横切らなければ空。[`Self::wants_trace`] が真のときだけ呼ばれる。
+    fn trace(&mut self, _picked: Vec<Picked>, _ctx: &ToolCtx<'_>) -> StepOutcome {
+        StepOutcome::Continue
+    }
+
+    /// `Shift` が押されているか。押している間だけ働きが変わるツールが覚える。毎フレームと、クリックの直前に呼ばれる。
+    fn set_shift(&mut self, _shift: bool) {}
+
+    /// 図形を指す段階で、クリックのほかにマウスでできること（キー・何が起きるか）。ヒントに並べる。
+    fn pointer_hints(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// 図形を指す段階で、`id` を `at` でクリックしたら図面がどう変わるか（結果プレビュー）。
     ///
-    /// `Session` が、クリックで拾われる図形（`Session::click_target` の
-    /// `ClickTarget::Entity`。ホバーの強調と同じもの）を渡す。**[`Self::step`] に
-    /// `StepInput::Entity { id, at }` が来たときと同じ結果**を、図面を変えずに返すこと。
+    /// `Session` が、クリックで拾われる図形（`Session::click_target` の `ClickTarget::Entity`。ホバーの
+    /// 強調と同じもの）を渡す。**[`Self::step`] に `StepInput::Entity { id, at }` が来たときと同じ
+    /// 結果**を、図面を変えずに返すこと。
     /// 結果を計算できない（対象外の種類・交点が無い等）ときは `None`（強調だけが出る）。
     /// 既定は `None`（TRIM / EXTEND だけが実装する。ADR-0043）。
     fn entity_preview(
@@ -393,8 +415,22 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
-    /// 図形を指す段階で、`id` を対象にできない理由。乗せたときに、カーソルのそばに出す。
-    fn entity_refusal(&self, _id: EntityId, _ctx: &ToolCtx<'_>) -> Option<String> {
+    /// なぞり終えたら図面がどう変わるか。[`Self::entity_preview`] の、なぞったとき（[`Self::trace`]）の版。
+    fn trace_preview(
+        &self,
+        _picked: &[Picked],
+        _ctx: &mut PreviewCtx<'_>,
+    ) -> Option<EntityPreview> {
+        None
+    }
+
+    /// 図形を指す段階で、`id` を `at` でクリックしても断られる理由。乗せたときに、カーソルのそばに出す。
+    fn entity_refusal(
+        &self,
+        _id: EntityId,
+        _at: Point2,
+        _ctx: &mut PreviewCtx<'_>,
+    ) -> Option<String> {
         None
     }
 
@@ -621,14 +657,14 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "TRIM",
         aliases: &["TR"],
-        summary: "線分を切り取る（他の全図形が境界）",
-        kind: CommandKind::Tool(|| Box::new(edit::TrimTool)),
+        summary: "切り取る（他の全図形が境界）",
+        kind: CommandKind::Tool(|| Box::new(edit::CutTool::trim())),
     },
     CommandSpec {
         name: "EXTEND",
         aliases: &["EX"],
-        summary: "線分を伸ばす（他の全図形が境界）",
-        kind: CommandKind::Tool(|| Box::new(edit::ExtendTool)),
+        summary: "端を伸ばす（他の全図形が境界）",
+        kind: CommandKind::Tool(|| Box::new(edit::CutTool::extend())),
     },
     CommandSpec {
         name: "FILLET",

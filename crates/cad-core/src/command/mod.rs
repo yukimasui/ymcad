@@ -24,7 +24,9 @@ pub use component_ops::{
 };
 pub(crate) use edit_ctx::Created;
 pub use edit_ctx::EditCtx;
-pub use edit_geometry::{CornerEntities, CornerKind, ExtendEntity, TrimEntity};
+pub use edit_geometry::{
+    CornerEntities, CornerKind, CutEdges, ExtendEntities, Picked, TrimEntities,
+};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use layer_ops::{
     AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetCurrentLayer, SetLayerProperties,

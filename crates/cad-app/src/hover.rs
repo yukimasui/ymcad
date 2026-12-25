@@ -14,7 +14,7 @@
 //! # 結果プレビュー（段階 2、ADR-0043）
 //!
 //! 図形を指す段階では、強調する図形をクリックしたら図面がどう変わるか（TRIM で消える部分、
-//! EXTEND で伸びる部分）も求める（`Session::entity_preview`）。境界の列のキャッシュ
+//! EXTEND で伸びる部分）も求める（`Session::entity_preview`）。相手の一覧のキャッシュ
 //! （[`Boundaries`]）もここに持つので、図面を入れ替えたとき（`Hover::new()` で作り直す）に
 //! 索引と一緒に捨てられる。
 //!
@@ -26,6 +26,7 @@
 //! グリップは選択から作るので、結果を使い回す鍵に**選択の版**も入れる（選び直したら、同じ位置でも
 //! 計算し直す）。
 
+use cad_core::command::Picked;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::snap::SpatialIndex;
 use cad_core::{Document, EntityId};
@@ -68,6 +69,12 @@ impl PickIndex {
         let area = Aabb::new(pos, pos).expanded(tolerance * 2.0);
         self.index.query(area)
     }
+
+    /// 線分 `a`–`b` と交わりうる候補（なぞって指すとき）。
+    pub fn along(&mut self, doc: &Document, a: Point2, b: Point2) -> Vec<EntityId> {
+        self.refresh(doc);
+        self.index.query(Aabb::new(a, b))
+    }
 }
 
 impl Picker for PickIndex {
@@ -102,7 +109,7 @@ pub struct Hover {
     last: Option<(Key, ClickTarget)>,
     /// このフレームで強調するか（カーソルがキャンバスの外・矩形選択中などは偽）。
     shown: bool,
-    /// 結果プレビュー（TRIM / EXTEND）の境界の列のキャッシュ。
+    /// 結果プレビュー（TRIM / EXTEND）の相手の一覧のキャッシュ。
     boundaries: Boundaries,
     /// このフレームの結果プレビュー。
     preview: Option<EntityPreview>,
@@ -168,8 +175,8 @@ impl Hover {
             }
         }
         // 結果プレビューは毎回ツールに聞く。強調する図形が同じでも、実行中のツールが
-        // 替わる（TRIM → EXTEND）と結果が変わるので、上の鍵では使い回せない。
-        // 重いのは境界の列の複製で、そちらは `Boundaries` が（版番号, 対象）で使い回す。
+        // 替わる（TRIM → EXTEND。`Shift` でも）と結果が変わるので、上の鍵では使い回せない。
+        // 重いのは相手の一覧の複製で、そちらは `Boundaries` が版番号で使い回す。
         self.preview = self
             .last
             .as_ref()
@@ -177,7 +184,12 @@ impl Hover {
         self.refusal = self
             .last
             .as_ref()
-            .and_then(|(_, target)| session.entity_refusal(target, doc));
+            .and_then(|(_, target)| session.entity_refusal(target, doc, &mut self.boundaries));
+    }
+
+    /// なぞっている間の結果プレビューを決める。強調や理由は出さない（[`Self::update`] に `None` を渡した後に呼ぶ）。
+    pub fn update_trace(&mut self, session: &Session, doc: &Document, picked: &[Picked]) {
+        self.preview = session.trace_preview(picked, doc, &mut self.boundaries);
     }
 
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。
@@ -188,14 +200,14 @@ impl Hover {
 
     /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分）。
     ///
-    /// 強調している図形（[`Self::highlighted`]）をクリックした結果。計算できない
-    /// （線分以外・交点が無い等）・強調しない場面では `None`。
+    /// 強調している図形（[`Self::highlighted`]）をクリックした結果か、いまなぞり終えた結果。計算できない
+    /// （切れない種類・交点が無い等）・強調しない場面では `None`。
     #[must_use]
     pub fn entity_preview(&self) -> Option<&EntityPreview> {
-        self.preview.as_ref().filter(|_| self.shown)
+        self.preview.as_ref()
     }
 
-    /// 境界の列のキャッシュ（テスト用）。
+    /// 相手の一覧のキャッシュ（テスト用）。
     #[cfg(test)]
     pub(crate) fn boundaries(&self) -> &Boundaries {
         &self.boundaries

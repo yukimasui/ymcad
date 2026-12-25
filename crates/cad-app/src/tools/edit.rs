@@ -1,20 +1,20 @@
 //! 編集コマンドとビュー操作コマンド。
 
-use cad_core::command::edit_geometry::{extend_line, trim_line};
 use cad_core::command::{
-    CopyEntities, CornerEntities, CornerKind, CreateGroup, DeleteEntities, ExplodeEntities,
-    ExtendEntity, MacroCommand, MirrorCopyEntities, MirrorEntities, MoveEntities,
-    RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities, StretchEntities,
-    TrimEntity, Ungroup,
+    CopyEntities, CornerEntities, CornerKind, CreateGroup, CutEdges, DeleteEntities,
+    ExplodeEntities, ExtendEntities, MacroCommand, MirrorCopyEntities, MirrorEntities,
+    MoveEntities, Picked, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
+    StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::geom::tolerance::is_zero_len;
+use cad_core::geom::trim::{extend, trim};
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
-use cad_core::{Command, EntityId, Geometry};
+use cad_core::{CadError, Command, Document, EntityId, Geometry};
 
-use super::entity_preview::{extended_part, line_of, trimmed_away};
 use crate::cmdline::coord;
 use crate::properties::fmt_short;
 
+use super::offset::reason;
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::input::ViewAction;
 
@@ -848,115 +848,197 @@ impl Tool for ExplodeTool {
 // TRIM / EXTEND / FILLET / CHAMFER
 // ---------------------------------------------------------------------------
 
-/// 線分を切り取る。
+/// 切り取る（TRIM）・伸ばす（EXTEND）。
 ///
-/// AutoCAD の TRIM。**切断エッジは選ばない。** 図面上の他のすべての図形を
-/// 暗黙のエッジとして使い、いきなり「切る部分をクリック」で始める
-/// （近年の AutoCAD のクイックモード相当）。
+/// **切る相手は選ばない。** 見えている図形ぜんぶを相手にして、いきなり「切る部分をクリック」で始める
+/// （近年の AutoCAD のクイックモード相当）。続けて何本でも切れる。`Enter` か `Esc` で終わる。
 ///
-/// 続けて何本でも切れる。`Enter` か `Esc` で終わる。
-#[derive(Debug, Default, Clone)]
-pub struct TrimTool;
+/// `Shift` を押している間は、もう片方になる。切りすぎた線を伸ばして直すのに、コマンドを替えなくてよい。
+#[derive(Debug, Clone)]
+pub struct CutTool {
+    /// 伸ばすコマンドとして始めたか。
+    is_extend: bool,
+    /// `Shift` で入れ替わっているか。
+    swapped: bool,
+}
 
-impl Tool for TrimTool {
-    fn name(&self) -> &'static str {
-        "TRIM"
-    }
-
-    fn prompt(&self) -> String {
-        "切り取る部分をクリック <Enter で終了>:".to_owned()
-    }
-
-    fn wants_entity(&self) -> bool {
-        true
-    }
-
-    fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
-        match input {
-            StepInput::Entity { id, at } => {
-                StepOutcome::ApplyAndContinue(Box::new(TrimEntity::new("TRIM", id, at)))
-            }
-            // 図形を拾えなかったクリック。外したことを伝えて続行する。
-            StepInput::Point(_) => StepOutcome::Reject("図形の上をクリックしてください".to_owned()),
-            StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
-            StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
-            StepInput::Number(_) => {
-                StepOutcome::Reject("図形の上をクリックしてください".to_owned())
-            }
+impl CutTool {
+    /// TRIM。
+    #[must_use]
+    pub fn trim() -> Self {
+        Self {
+            is_extend: false,
+            swapped: false,
         }
     }
 
-    /// 消える部分。実行（`TrimEntity`）と同じ `trim_line` を、同じ条件の境界で呼ぶ。
-    fn entity_preview(
+    /// EXTEND。
+    #[must_use]
+    pub fn extend() -> Self {
+        Self {
+            is_extend: true,
+            swapped: false,
+        }
+    }
+
+    /// いま、伸ばすほうか。
+    fn extends(&self) -> bool {
+        self.is_extend != self.swapped
+    }
+
+    fn command(&self, picked: Vec<Picked>, ctx: &ToolCtx<'_>) -> Box<dyn Command> {
+        if self.extends() {
+            return Box::new(ExtendEntities::new("EXTEND", picked));
+        }
+        let renewed = outgrown(&picked, ctx);
+        Box::new(TrimEntities::new("TRIM", picked).with_new_ids(renewed))
+    }
+
+    /// 指した所で図面がどう変わるか。実行と同じ関数・同じ相手で求める。1 つも変わらなければ、はじめの理由。
+    fn effect(
         &self,
-        id: EntityId,
-        at: Point2,
+        picked: &[Picked],
         ctx: &mut PreviewCtx<'_>,
-    ) -> Option<EntityPreview> {
-        let target = line_of(ctx.tool.doc, id)?;
-        let keep = trim_line(&target, ctx.boundaries_except(id), at)?;
-        let removed = trimmed_away(&target, &keep)?;
-        Some(EntityPreview {
-            removed: vec![Geometry::Line(removed)],
-            added: Vec::new(),
-        })
+    ) -> Result<EntityPreview, CadError> {
+        let doc = ctx.tool.doc;
+        let edges = ctx.edges();
+        let mut preview = EntityPreview::default();
+        let mut refused = None;
+        for (id, at) in picked {
+            let entity = doc.entities().get(*id).ok_or(CadError::EntityNotFound)?;
+            let result = if self.extends() {
+                extend(&entity.geom, edges.except(*id), at).map(|r| preview.added.extend(r.added))
+            } else {
+                trim(&entity.geom, edges.except(*id), at).map(|r| preview.removed.extend(r.removed))
+            };
+            if let Err(e) = result {
+                refused.get_or_insert(e);
+            }
+        }
+        match refused {
+            Some(e) if preview == EntityPreview::default() => Err(e),
+            _ => Ok(preview),
+        }
     }
 }
 
-/// 線分を伸ばす。
+/// コンポーネントの中身のうち、切ると、式の指す所が変わる図形。
 ///
-/// AutoCAD の EXTEND。TRIM と同じく、図面上の他のすべての図形を暗黙の境界にする。
-/// **クリックした側の端**が伸びる。
-#[derive(Debug, Default, Clone)]
-pub struct ExtendTool;
+/// 元の ID を引き継ぐと、編集を終えたときに式の値が当てはまり、切った線が元へ戻る。
+fn outgrown(picked: &[Picked], ctx: &ToolCtx<'_>) -> Vec<EntityId> {
+    let Some(editing) = ctx.editing else {
+        return Vec::new();
+    };
+    let edges = CutEdges::of(ctx.doc);
+    let is_outgrown = |(id, at): &&Picked| {
+        let bindings = editing.bindings(ctx.doc, *id);
+        let Some(entity) = ctx.doc.entities().get(*id).filter(|_| !bindings.is_empty()) else {
+            return false;
+        };
+        let cut = trim(&entity.geom, edges.except(*id), at);
+        let Ok([first, ..]) = cut.as_ref().map(|r| &r.kept[..]) else {
+            return false;
+        };
+        let holds = |b: &&cad_core::component::Binding| b.slot.is_untouched(&entity.geom, first);
+        !bindings.iter().all(holds)
+    };
+    picked
+        .iter()
+        .filter(is_outgrown)
+        .map(|(id, _)| *id)
+        .collect()
+}
 
-impl Tool for ExtendTool {
+impl Tool for CutTool {
     fn name(&self) -> &'static str {
-        "EXTEND"
+        if self.is_extend {
+            "EXTEND"
+        } else {
+            "TRIM"
+        }
     }
 
     fn prompt(&self) -> String {
-        "伸ばす側の端をクリック <Enter で終了>:".to_owned()
+        if self.extends() {
+            "伸ばす側の端をクリック <Enter で終了>:".to_owned()
+        } else {
+            "切り取る部分をクリック <Enter で終了>:".to_owned()
+        }
     }
 
     fn wants_entity(&self) -> bool {
         true
     }
 
-    fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
+    fn wants_trace(&self) -> bool {
+        true
+    }
+
+    fn trace(&mut self, picked: Vec<Picked>, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if picked.is_empty() {
+            return StepOutcome::Reject(
+                "なぞった線が、切る・伸ばす図形を横切っていません".to_owned(),
+            );
+        }
+        StepOutcome::ApplyAndContinue(self.command(picked, ctx))
+    }
+
+    fn set_shift(&mut self, shift: bool) {
+        self.swapped = shift;
+    }
+
+    fn pointer_hints(&self) -> &'static [(&'static str, &'static str)] {
+        match (self.extends(), self.swapped) {
+            (false, false) => &[("ドラッグ", "なぞって切る"), ("Shift", "伸ばす")],
+            (true, false) => &[("ドラッグ", "なぞって伸ばす"), ("Shift", "切り取る")],
+            (false, true) => &[("ドラッグ", "なぞって切る"), ("Shift を離す", "伸ばす")],
+            (true, true) => &[("ドラッグ", "なぞって伸ばす"), ("Shift を離す", "切り取る")],
+        }
+    }
+
+    fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
             StepInput::Entity { id, at } => {
-                StepOutcome::ApplyAndContinue(Box::new(ExtendEntity::new("EXTEND", id, at)))
+                StepOutcome::ApplyAndContinue(self.command(vec![(id, vec![at])], ctx))
             }
-            StepInput::Point(_) => StepOutcome::Reject("図形の上をクリックしてください".to_owned()),
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
-            StepInput::Number(_) => {
+            // 図形を拾えなかったクリック。外したことを伝えて続行する。
+            StepInput::Point(_) | StepInput::Number(_) => {
                 StepOutcome::Reject("図形の上をクリックしてください".to_owned())
             }
         }
     }
 
-    /// 伸びる部分（元の端から新しい端まで）。実行（`ExtendEntity`）と同じ `extend_line` を、
-    /// 同じ条件の境界で呼ぶ。
     fn entity_preview(
         &self,
         id: EntityId,
         at: Point2,
         ctx: &mut PreviewCtx<'_>,
     ) -> Option<EntityPreview> {
-        let target = line_of(ctx.tool.doc, id)?;
-        let extended = extend_line(&target, ctx.boundaries_except(id), at)?;
-        Some(EntityPreview {
-            removed: Vec::new(),
-            added: vec![Geometry::Line(extended_part(&target, &extended))],
-        })
+        self.trace_preview(&[(id, vec![at])], ctx)
+    }
+
+    fn trace_preview(&self, picked: &[Picked], ctx: &mut PreviewCtx<'_>) -> Option<EntityPreview> {
+        self.effect(picked, ctx).ok()
+    }
+
+    /// 何も起きない図形に乗せたら、クリックした後に出るのと同じ理由を出す（Issue #69）。
+    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &mut PreviewCtx<'_>) -> Option<String> {
+        let refused = self.effect(&[(id, vec![at])], ctx).err()?;
+        Some(reason(&refused))
     }
 }
 
 /// 角丸めと面取りで、線分以外を指したときの断り。
 const LINES_ONLY: &str =
     "線分だけに使えます。矩形やポリラインは、先に EXPLODE で線分に分けてください";
+
+/// 図面の `id` が線分か。
+fn is_line(doc: &Document, id: EntityId) -> bool {
+    let geom = doc.entities().get(id).map(|e| &e.geom);
+    matches!(geom, Some(Geometry::Line(_)))
+}
 
 /// 角丸めと面取りの共通のツール。
 ///
@@ -1118,7 +1200,7 @@ impl Tool for CornerTool {
             StepInput::Entity { id, at } => {
                 // 指したその場で断る。1 本目に受け付けると、矩形の隣の辺を指しても（同じ図形なので）
                 // 「別の線分を」としか出ず、矩形には使えないことが分からない。
-                if line_of(ctx.doc, id).is_none() {
+                if !is_line(ctx.doc, id) {
                     return StepOutcome::Reject(LINES_ONLY.to_owned());
                 }
                 let Some((first_id, pick1)) = self.first else {

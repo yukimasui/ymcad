@@ -181,6 +181,40 @@ impl Slot {
         ParamType::Number
     }
 
+    /// 切ったり伸ばしたりして形が変わっても、このスロットの指す値が変わっていないか。
+    ///
+    /// 変わっていると、式の値を当てはめ直したときに、変えたはずの形が元へ戻る。頂点の番号がずれた
+    /// ポリラインでは、別の頂点が動く。線・円・円弧・ポリラインのほかは `false`。
+    #[must_use]
+    pub fn is_untouched(self, before: &Geometry, after: &Geometry) -> bool {
+        let vertex = |geom: &Geometry, i: u32| match geom {
+            Geometry::Polyline(p) => p.vertices.get(i as usize).map(|v| v.point),
+            _ => None,
+        };
+        if let Self::PolylineVx(i) | Self::PolylineVy(i) = self {
+            // 片方の座標だけがたまたま同じ、別の頂点と取り違えない。
+            return vertex(before, i).is_some() && vertex(before, i) == vertex(after, i);
+        }
+        let value = |geom: &Geometry| -> Option<f64> {
+            Some(match (self, geom) {
+                (Self::LineAx, Geometry::Line(l)) => l.a.x,
+                (Self::LineAy, Geometry::Line(l)) => l.a.y,
+                (Self::LineBx, Geometry::Line(l)) => l.b.x,
+                (Self::LineBy, Geometry::Line(l)) => l.b.y,
+                (Self::CircleCx, Geometry::Circle(c)) => c.center.x,
+                (Self::CircleCy, Geometry::Circle(c)) => c.center.y,
+                (Self::CircleR, Geometry::Circle(c)) => c.radius,
+                (Self::ArcCx, Geometry::Arc(a)) => a.center.x,
+                (Self::ArcCy, Geometry::Arc(a)) => a.center.y,
+                (Self::ArcR, Geometry::Arc(a)) => a.radius,
+                (Self::ArcStart, Geometry::Arc(a)) => a.start_angle,
+                (Self::ArcEnd, Geometry::Arc(a)) => a.end_angle,
+                _ => return None,
+            })
+        };
+        value(before).is_some_and(|v| value(after) == Some(v))
+    }
+
     /// 図形の該当スカラーを `value` に差し替える。
     ///
     /// 差し替えられなければ `false` を返し、**図形は変更しない**。
@@ -413,6 +447,27 @@ mod tests {
     }
 
     // ---- 値の適用 ---------------------------------------------------------
+
+    #[test]
+    fn untouched_slots_are_told_apart() {
+        let before = Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(10.0, 1.0)));
+        let after = Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(4.0, 1.0)));
+        assert!(Slot::LineAx.is_untouched(&before, &after));
+        assert!(!Slot::LineBx.is_untouched(&before, &after));
+        assert!(!Slot::CircleR.is_untouched(&before, &after), "合わない種類");
+
+        // 長方形の、右下（頂点 1）の x と右上（頂点 2）の x は同じ。番号がずれたら別の頂点。
+        let corners = Polyline::rectangle(Point2::ORIGIN, Point2::new(10.0, 6.0));
+        let mut shifted = corners.clone();
+        shifted.vertices.rotate_left(1);
+        let (before, after) = (Geometry::Polyline(corners), Geometry::Polyline(shifted));
+        assert!(Slot::PolylineVx(1).is_untouched(&before, &before));
+        assert!(!Slot::PolylineVx(1).is_untouched(&before, &after));
+        assert!(
+            !Slot::PolylineVx(9).is_untouched(&before, &before),
+            "無い頂点"
+        );
+    }
 
     #[test]
     fn apply_sets_the_scalar() {

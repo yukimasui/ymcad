@@ -471,9 +471,9 @@ fn switching_tools_in_place_updates_the_preview() {
     assert_eq!(preview.added, vec![line(6.0, 0.0, 10.0, 0.0)]);
 }
 
-/// 同じ線分の上で動かしても境界の列は作り直さない。別の線分・図面の変更で作り直す。
+/// 別の線分に乗せても相手の一覧は作り直さない。図面が変わったら作り直す。
 #[test]
-fn boundaries_are_built_once_per_target_and_revision() {
+fn boundaries_are_built_once_per_revision() {
     let (mut doc, ids, _) = cross();
     let mut s = Session::new();
     s.start_command_from_ui("TRIM", &mut doc);
@@ -482,19 +482,18 @@ fn boundaries_are_built_once_per_target_and_revision() {
         h.update(&s, &doc, Some(Point2::new(x, 0.0)), 1.0, false);
         assert!(h.entity_preview().is_some(), "x = {x}");
     }
-    assert_eq!(h.boundaries().built, 1, "同じ線分の上では使い回す");
     h.update(&s, &doc, Some(Point2::new(10.0, 3.0)), 1.0, false);
     assert_eq!(h.highlighted(), [ids[1]], "前提: 縦の線分");
-    assert_eq!(h.boundaries().built, 2, "対象が変われば作り直す");
+    assert_eq!(h.boundaries().built, 1, "対象が変わっても使い回す");
 
     // 横の線分の右側を切る（版番号が進む）。
     s.handle_click(Point2::new(15.0, 0.0), false, 1.0, &mut doc, &mut ScanAll);
     h.update(&s, &doc, Some(Point2::new(10.0, 3.0)), 1.0, false);
-    assert_eq!(h.boundaries().built, 3, "図面が変われば作り直す");
+    assert_eq!(h.boundaries().built, 2, "図面が変われば作り直す");
 }
 
 /// 性能確認: 1 万図形で、TRIM の強調と結果プレビュー（同じ線分の上を動かす）が
-/// 平均 16ms 未満。境界の列の複製は対象が替わったときだけで、動かすたびの計算は交点だけ。
+/// release で平均 4ms 未満。相手の一覧の複製は図面が変わったときだけで、動かすたびの計算は交点だけ。
 #[test]
 fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     let mut doc = ten_thousand(false);
@@ -517,8 +516,9 @@ fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     });
     println!("trim preview update average: {avg:?} (shown {shown})");
     assert!(shown > 150, "長い線分のプレビューを出している: {shown}");
+    let budget = if cfg!(debug_assertions) { 16 } else { 4 };
     assert!(
-        avg.as_millis() < 16,
-        "average trim preview update took {avg:?}, expected < 16ms"
+        avg.as_millis() < budget,
+        "average trim preview update took {avg:?}, expected < {budget}ms"
     );
 }

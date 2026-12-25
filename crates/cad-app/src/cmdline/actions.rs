@@ -41,6 +41,8 @@ pub struct Stage {
     pub gripping: bool,
     /// クリックを図形の指定として受け取る段階（TRIM・FILLET など）。
     pub wants_entity: bool,
+    /// 図形を指す段階で、クリックのほかにマウスでできること（`Tool::pointer_hints`）。
+    pub pointer_hints: &'static [(&'static str, &'static str)],
     /// クリックを、点の位置ではなく側だけに使う段階（`Tool::takes_side`）。
     pub takes_side: bool,
     /// 相対座標・値をクリックで指すときの基準点がある（`Tool::last_point`）。
@@ -154,6 +156,8 @@ pub fn build(
         ]);
     } else if stage.wants_entity || p.ask == Ask::Click {
         items.push(Action::new("クリック", "図形を指す"));
+        let extra = stage.pointer_hints.iter();
+        items.extend(extra.map(|(key, text)| Action::new(*key, *text)));
         if let Some(d) = dim {
             items.extend(dimension_items(d));
         }
@@ -360,6 +364,7 @@ mod tests {
         selecting: false,
         gripping: false,
         wants_entity: false,
+        pointer_hints: &[],
         takes_side: false,
         has_base: true,
         can_step_back: false,
