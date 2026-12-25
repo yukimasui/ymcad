@@ -895,7 +895,7 @@ impl CadApp {
                 &self.doc,
                 c,
                 &self.viewport,
-                self.session.last_point(),
+                self.session.snap_base(),
                 self.session.snap_once(),
             ),
             _ => {
@@ -1475,7 +1475,11 @@ impl CadApp {
         self.idle_click =
             !self.session.has_active_tool() || self.session.text_entry().is_some_and(is_editing);
         if self.snapped.is_none() {
-            if let Some(refusal) = self.session.unsnapped_refusal() {
+            let on_shape = || {
+                let at = self.viewport.screen_to_model(pos);
+                self.snap.points_at_shape(&self.doc, at, &self.viewport)
+            };
+            if let Some(refusal) = self.session.unsnapped_refusal(on_shape) {
                 self.session.cmdline.error(refusal);
                 return;
             }

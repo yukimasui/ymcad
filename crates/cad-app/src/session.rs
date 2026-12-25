@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cad_core::component;
 use cad_core::geom::{Aabb, Point2};
+use cad_core::snap::SnapBase;
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId};
 
 use crate::cmdline::dimension::{self, DimKind};
@@ -557,6 +558,16 @@ impl Session {
         self.aim.first().or_else(of_tool)
     }
 
+    /// 垂線・接点のスナップの元になる点（[`Tool::snap_base`]）。
+    #[must_use]
+    pub fn snap_base(&self) -> Option<SnapBase> {
+        if self.aim.is_between() {
+            // 指すのは 2 点の中点の片方で、ツールの図形が通る点ではない。
+            return self.last_point().map(SnapBase::from);
+        }
+        self.tool.as_ref()?.snap_base()
+    }
+
     /// 寸法入力（長さ・角度、直接距離入力）の基点。実行中のツールが参加していて
     /// 点を待っているときだけ `Some`（[`Tool::dimension_base`]）。
     #[must_use]
@@ -1027,7 +1038,9 @@ impl Session {
         }
 
         let Some(tool) = tools::create(name) else {
-            self.cmdline.error(format!("不明なコマンドです: {name}"));
+            let refusal = AimChoice::refusal_as_command(name);
+            self.cmdline
+                .error(refusal.unwrap_or_else(|| format!("不明なコマンドです: {name}")));
             return;
         };
 

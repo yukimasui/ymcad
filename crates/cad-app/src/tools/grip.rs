@@ -13,6 +13,7 @@
 
 use cad_core::command::{MoveEntities, ReplaceGeometries};
 use cad_core::geom::{Point2, Vec2};
+use cad_core::snap::{SnapBase, TangentBy};
 use cad_core::{Document, EntityId, Geometry};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
@@ -187,6 +188,17 @@ impl Tool for GripTool {
     /// 相対座標 `@dx,dy` は掴んだ点の元の位置から。
     fn last_point(&self) -> Option<Point2> {
         Some(self.from)
+    }
+
+    /// 円の四分点なら、動かすのは半径。中心から円を広げているものとして、垂線・接点を決める。
+    fn snap_base(&self) -> Option<SnapBase> {
+        if !matches!(self.handle(), Handle::CircleQuadrant(_)) {
+            return self.last_point().map(SnapBase::from);
+        }
+        self.dimension_base().map(|center| SnapBase {
+            point: center,
+            tangent: Some(TangentBy::Circle),
+        })
     }
 
     /// 長さ・角度は代表の形の基準から（ユーザー判断 1。線分の端点なら反対側の端点）。

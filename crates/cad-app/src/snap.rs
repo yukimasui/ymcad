@@ -17,7 +17,7 @@
 //!   吸着点よりはっきり近くなったら（[`SWITCH_GAP_RATIO`]）、離すのを待たずに乗り換える
 //!
 //! 乗り換えに差を求めるのは、2 つの点の真ん中で手ぶれのたびに行ったり来たりしないようにするため
-//! （ADR-0055）。
+//! （ADR-0055）。新しい点のほぼ真上を指していれば、小さい差で乗り換える（[`POINTED_GAP_RATIO`]）。
 //!
 //! 最近点だけは掴まない。線の上のどこにでもあるので、カーソルについて線の上を滑る。
 //!
@@ -29,7 +29,7 @@
 
 use cad_core::geom::Point2;
 use cad_core::snap::{
-    detect, detect_best, detect_on_shapes, SnapCandidate, SnapKind, SnapModes, SnapQuery,
+    detect, detect_best, detect_on_shapes, SnapBase, SnapCandidate, SnapKind, SnapModes, SnapQuery,
     SpatialIndex,
 };
 use cad_core::Document;
@@ -41,6 +41,13 @@ pub const RELEASE_RADIUS_PX: f32 = 16.0;
 /// 掴んでいる点から別の点へ乗り換えるのに要る、カーソルからの距離の差。取得半径に対する割合で、
 /// 画面では 4px。
 const SWITCH_GAP_RATIO: f64 = 0.4;
+/// 別の点をほぼ真上から指しているときの、乗り換えの決まり。その点までの距離がこれ以内で、差もこれより
+/// 大きければ乗り換える。取得半径に対する割合で、画面では 2px。
+///
+/// [`SWITCH_GAP_RATIO`] だけだと、4px より近くに並ぶ点へは、真上を指しても移れない。真上なら差が小さくても
+/// よいのは、狙いがはっきりしているから。差を 0 にはしない。2 つの点の両方に近い所で、手ぶれのたびに
+/// 入れ替わる。
+const POINTED_GAP_RATIO: f64 = 0.2;
 
 /// 次の 1 点だけの、スナップの絞り込み。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +102,7 @@ pub struct SnapState {
     /// 現在吸着している候補。
     held: Option<SnapCandidate>,
     /// 直前の [`Self::update`] の基準点。変わったら、掴んでいる垂線・接点は当てにならない。
-    from: Option<Point2>,
+    from: Option<SnapBase>,
 }
 
 impl Default for SnapState {
@@ -209,7 +216,7 @@ impl SnapState {
         cursor: Point2,
         acquire_radius: f64,
         release_radius: f64,
-        from: Option<Point2>,
+        from: Option<SnapBase>,
         once: Option<SnapOnce>,
     ) -> Option<SnapCandidate> {
         let modes = match once {
@@ -272,18 +279,27 @@ impl SnapState {
         let Some(held) = before.filter(|held| held.point.dist(q.cursor) <= release_radius) else {
             return acquire();
         };
-        // 乗り換える先は、図形だけで決まる点。
-        let gap = held.point.dist(q.cursor) - q.radius * SWITCH_GAP_RATIO;
-        if gap < 0.0 {
+        // 掴んでいる点より、`by`（取得半径に対する割合）だけカーソルに近い距離。
+        let distance = held.point.dist(q.cursor);
+        let closer = |by: f64| distance - q.radius * by;
+        if closer(POINTED_GAP_RATIO) <= 0.0 {
             return Some(held);
         }
+        let takes_over = |c: &SnapCandidate| {
+            // 差がちょうど 2px では移らない。[`detect`] が「ほぼ同じ距離」とみなす幅と同じなので、種類の
+            // 優先順位で選んだばかりの点から、カーソルを動かさなくても移ってしまう。
+            let is_pointed = c.distance <= q.radius * POINTED_GAP_RATIO
+                && c.distance < closer(POINTED_GAP_RATIO);
+            is_pointed || c.distance <= closer(SWITCH_GAP_RATIO)
+        };
+        // 乗り換える先は、図形だけで決まる点。
         let points = SnapQuery {
             modes: q.modes.enabled().filter(|kind| kind.is_point()).collect(),
             ..*q
         };
         // いちばん良いものが届かなくても、ほぼ同じ距離で優先順位の低い点が届くことがある。
         let mut found = detect(doc, &self.index, &points).into_iter();
-        found.find(|c| c.distance <= gap).or(Some(held))
+        found.find(takes_over).or(Some(held))
     }
 
     /// 種類を 1 つに絞っているとき、カーソルが載っている図形の、その種類の点（どんなに遠くても）。
@@ -319,12 +335,29 @@ impl SnapState {
         doc: &Document,
         cursor: Point2,
         vp: &crate::viewport::Viewport,
-        from: Option<Point2>,
+        from: Option<SnapBase>,
         once: Option<SnapOnce>,
     ) -> Option<SnapCandidate> {
         let acquire = vp.px_to_model_len(ACQUIRE_RADIUS_PX);
         let release = vp.px_to_model_len(RELEASE_RADIUS_PX);
         self.update(doc, cursor, acquire, release, from, once)
+    }
+
+    /// カーソルが図形の線に載っているか。絞った種類の点へ届くときの「指している」と同じ範囲で見る。
+    pub fn points_at_shape(
+        &mut self,
+        doc: &Document,
+        cursor: Point2,
+        vp: &crate::viewport::Viewport,
+    ) -> bool {
+        self.refresh_index(doc);
+        let query = SnapQuery {
+            cursor,
+            radius: vp.px_to_model_len(ACQUIRE_RADIUS_PX),
+            modes: SnapModes::only(SnapKind::Nearest),
+            from: None,
+        };
+        detect_best(doc, &self.index, &query).is_some()
     }
 }
 
@@ -587,6 +620,60 @@ mod tests {
         }
     }
 
+    /// 点が 4px より近くに並んでいても、真上を指せばどれにも移れる（縮尺によらない）。
+    #[test]
+    fn points_closer_than_four_pixels_can_each_be_reached() {
+        for scale in [0.01, 1.0, 1.0e4] {
+            for gap in [2.5, 3.0, 3.9] {
+                let doc = comb(gap, 5, scale);
+                let there = (0..5).map(|i| (f64::from(i) * gap, 0.0));
+                let path: Vec<_> = there.clone().chain(there.rev()).collect();
+                let seen = walk(&mut SnapState::new(), &doc, scale, path.iter().copied());
+                for ((x, _), got) in path.iter().zip(seen) {
+                    let (got, ..) = got.expect("点の真上");
+                    assert!(
+                        (got - x).abs() < 0.01,
+                        "間隔 {gap}・縮尺 {scale}: {x} で {got}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 混んだ所で手が震えても（幅 2px 足らず）、行ったり来たりしない。どこで震えても、移るのは 1 度まで。
+    #[test]
+    fn a_shaky_hand_never_goes_back_and_forth_between_crowded_points() {
+        for gap in [1.0, 2.0, 2.5, 3.0, 3.9, 4.0, 4.1, 5.0, 6.0] {
+            let doc = comb(gap, 2, 1.0);
+            for from in [0.0, gap] {
+                for middle in 0..=80 {
+                    let middle = gap * (f64::from(middle) / 40.0 - 0.5);
+                    let shake = [-0.99, 0.3, 0.99, -0.4];
+                    let shaking = shake.iter().cycle().take(40).map(|by| (middle + by, 0.0));
+                    let path = std::iter::once((from, 0.0)).chain(shaking);
+                    let moves = changes(&walk(&mut SnapState::new(), &doc, 1.0, path)).len() - 1;
+                    assert!(moves <= 1, "間隔 {gap}・{from} から {middle}: {moves} 回");
+                }
+            }
+        }
+    }
+
+    /// ほぼ同じ距離なので優先順位で選んだ点から、カーソルを動かさないうちに移らない。
+    #[test]
+    fn a_point_chosen_by_priority_stays_while_the_cursor_rests() {
+        // 線の端 (0,0) と、別の 2 本の交点 (3,0)。
+        let doc = doc_of([
+            line((0.0, 0.0), (0.0, 400.0)),
+            line((3.0, -300.0), (3.0, 300.0)),
+            line((-300.0, -300.0), (306.0, 300.0)),
+        ]);
+        for x in (0..=60).map(|i| f64::from(i) * 0.05) {
+            let mut s = SnapState::new();
+            let still = walk(&mut s, &doc, 1.0, std::iter::repeat_n((x, 0.0), 5));
+            assert_eq!(changes(&still).len(), 1, "x = {x}: {still:?}");
+        }
+    }
+
     /// 2 つの点の真ん中で手が震えても、最初に掴んだほうのまま。
     #[test]
     fn a_shaky_hand_between_two_points_keeps_the_first() {
@@ -696,7 +783,7 @@ mod tests {
         let doc = doc_of([line((-500.0, 0.0), (500.0, 0.0))]);
         let mut s = SnapState::new();
         s.set_modes(SnapModes::all());
-        let from = Some(Point2::new(100.0, 80.0));
+        let from = Some(Point2::new(100.0, 80.0).into());
         let mut kind_at = |x| {
             let got = s.update(&doc, Point2::new(x, 1.0), 10.0, 16.0, from, None);
             got.unwrap().kind
@@ -711,7 +798,7 @@ mod tests {
         let doc = doc_of([line((-500.0, 0.0), (500.0, 0.0))]);
         let mut s = SnapState::new();
         let mut foot = |base_x| {
-            let from = Some(Point2::new(base_x, 80.0));
+            let from = Some(Point2::new(base_x, 80.0).into());
             s.update(&doc, Point2::new(100.0, 1.0), 10.0, 16.0, from, None)
                 .map(|c| rounded(c.point).x)
         };
@@ -802,7 +889,7 @@ mod tests {
         let mut x = 0.0;
         average_time(iterations, || {
             x += radius * 0.1;
-            let from = Some(Point2::new(x - 20.0 * radius, 0.0));
+            let from = Some(Point2::new(x - 20.0 * radius, 0.0).into());
             s.update(&doc, Point2::new(x, x), radius, radius * 1.6, from, once);
         })
     }

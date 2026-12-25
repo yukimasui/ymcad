@@ -8,6 +8,7 @@ use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::{
     Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline,
 };
+use cad_core::snap::{SnapBase, TangentBy};
 use cad_core::{Command, Entity, Geometry};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
@@ -173,6 +174,15 @@ impl Tool for CircleTool {
             CircleState::TwoPointsSecond { first } => Some(first),
             _ => None,
         }
+    }
+
+    /// 直径の段階では、円は指した点ではなく真ん中を通る。指した所で相手に触れないので、接点を出さない。
+    fn snap_base(&self) -> Option<SnapBase> {
+        let is_diameter = matches!(self.state, CircleState::Diameter { .. });
+        self.last_point().map(|point| SnapBase {
+            point,
+            tangent: (!is_diameter).then_some(TangentBy::Circle),
+        })
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {

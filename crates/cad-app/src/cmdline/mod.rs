@@ -33,7 +33,8 @@ use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
 use self::keys::{DrawingKey, DrawingKeys};
 
-use crate::tools::{self, CommandSpec};
+use crate::session::AimChoice;
+use crate::tools::{self, CommandKind, CommandSpec};
 
 /// 履歴に残す行数。
 const HISTORY_LIMIT: usize = 200;
@@ -238,7 +239,8 @@ impl Suggestions {
     ///
     /// 1. `↑` `↓` で明示的に選ばれていればそれ
     /// 2. 入力と完全一致する候補があればそれ
-    /// 3. どちらでもなければ先頭候補
+    /// 3. どちらでもなければ先頭候補。ただし、入力が次の 1 点の決め方の言葉（`END` など）で、先頭が
+    ///    その場で効くコマンドなら、何も実行しない（`None`）
     ///
     /// **2 を挟むのが肝。** 候補の並び順は「エイリアス完全一致 → 名前の先頭一致 → …」
     /// なので今は 3 でも同じ結果になるが、`COMMANDS` の並びを変えた瞬間に壊れる。
@@ -255,6 +257,12 @@ impl Suggestions {
             .items
             .iter()
             .position(|c| c.name == upper || c.aliases.contains(&upper.as_str()));
+        // 点を聞かれているつもりで `END` を打つと、ENDCOMP が走ってコンポーネントの編集が終わる
+        // （Issue #117）。聞き返してから効くコマンド（`INS` → INSERT）は、始まっても `Esc` でやめられる。
+        let runs_at_once = matches!(self.items[0].kind, CommandKind::Immediate(_));
+        if exact.is_none() && runs_at_once && AimChoice::is_word(input) {
+            return None;
+        }
         Some(exact.unwrap_or(0))
     }
 
@@ -265,9 +273,10 @@ impl Suggestions {
             .map(|c| c.name.to_owned())
     }
 
-    /// `Tab` で補完する名前。実行される候補と同じものを入れる。
+    /// `Tab` で補完する名前。実行される候補と同じもの。どれも実行されないときは先頭。
     fn completion(&self, input: &str) -> Option<String> {
-        self.effective_name(input)
+        let first = || self.items.first().map(|c| c.name.to_owned());
+        self.effective_name(input).or_else(first)
     }
 }
 
@@ -1527,8 +1536,12 @@ impl CommandLine {
                     });
                 });
         }
+        let keys = match effective {
+            Some(_) => "Enter で ⏎ の行を実行  ↑↓ 選択  Tab 補完",
+            None => "Enter では実行しません  ↑↓ 選択  Tab 補完",
+        };
         ui.monospace(
-            egui::RichText::new("Enter で ⏎ の行を実行  ↑↓ 選択  Tab 補完")
+            egui::RichText::new(keys)
                 .small()
                 .color(ui.visuals().weak_text_color()),
         );
@@ -1953,6 +1966,30 @@ mod tests {
     fn unselected_enter_runs_the_top_suggestion() {
         assert_eq!(effective("L"), Some("LINE"));
         assert_eq!(effective("REC"), Some("RECTANGLE"));
+    }
+
+    /// 次の 1 点の決め方の言葉（`END`）で、その場で効くコマンド（ENDCOMP）は走らない（Issue #117）。
+    /// 自分で選べば走り、`Tab` の補完も効く。聞き返すコマンドは、今までどおり始まる。
+    #[test]
+    fn a_word_for_the_next_point_never_runs_an_instant_command() {
+        for choice in AimChoice::GROUPS.into_iter().flatten() {
+            let s = suggestions_for(choice.word());
+            let index = s.effective_index(choice.word());
+            let runs = index.map(|i| &s.items[i]);
+            assert!(
+                !runs.is_some_and(|c| matches!(c.kind, CommandKind::Immediate(_))),
+                "{}: {runs:?}",
+                choice.word()
+            );
+        }
+        let mut s = suggestions_for("end");
+        assert!(s.is_visible(), "候補には出る");
+        assert_eq!(s.effective_name("end"), None);
+        assert_eq!(s.completion("end").as_deref(), Some("ENDCOMP"));
+        s.move_selection(1);
+        assert_eq!(s.effective_name("end").as_deref(), Some("ENDCOMP"));
+        assert_eq!(effective("ENDC"), Some("ENDCOMP"));
+        assert_eq!(effective("INS"), Some("INSERT"));
     }
 
     /// 完全一致は先頭候補より優先されること。

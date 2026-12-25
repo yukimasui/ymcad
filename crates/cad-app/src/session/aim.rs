@@ -10,6 +10,7 @@ use cad_core::{Document, Geometry};
 use super::{LineKind, Session, StepInput};
 use crate::cmdline::coord;
 use crate::snap::SnapOnce;
+use crate::tools;
 
 /// 次の 1 点に対して選べること。打つ言葉と、`Shift`+右クリックのメニューの項目。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +91,26 @@ impl AimChoice {
     #[must_use]
     pub fn needs_base(self) -> bool {
         matches!(self, Self::Once(SnapOnce::Only(kind)) if kind.needs_base())
+    }
+
+    /// `text` が、次の 1 点の決め方の言葉か。
+    #[must_use]
+    pub fn is_word(text: &str) -> bool {
+        Self::parse(text).is_some()
+    }
+
+    /// 何も実行していないときに言葉を打たれたときの断り。言葉でなければ `None`。
+    pub(super) fn refusal_as_command(text: &str) -> Option<String> {
+        let choice = Self::parse(text)?;
+        let word = choice.word();
+        let command = tools::suggestions(word)
+            .first()
+            .map(|c| format!("。コマンドなら {}", c.name))
+            .unwrap_or_default();
+        Some(format!(
+            "{word}（{}）は、点を聞かれている間に使います{command}",
+            choice.label()
+        ))
     }
 
     /// 打った言葉から。大文字・小文字と全角は区別しない。
@@ -175,6 +196,9 @@ impl Aim {
     }
 }
 
+/// 接点が決まらない段階（CIRCLE の直径）で接点に絞ろうとしたときの断り。
+const NO_TANGENT: &str = "直径を決める間は、接点を使えません（U で半径に戻ると使えます）";
+
 /// 2 点の中点の途中で、点でないものが来たときの案内。
 const NEEDS_POINT: &str = "2 点の中点: 点をクリックするか、座標を入力してください（Esc でやめる）";
 
@@ -230,6 +254,10 @@ impl Session {
             ));
             return;
         }
+        if choice == AimChoice::Once(SnapOnce::Only(SnapKind::Tangent)) && self.lacks_tangent() {
+            self.cmdline.error(NO_TANGENT);
+            return;
+        }
         match choice {
             AimChoice::Once(once) => self.aim.once = Some(once),
             // 途中でもう一度選んだら、1 つ目からやり直す。
@@ -281,11 +309,18 @@ impl Session {
         refuses
     }
 
+    /// 直前の点はあるのに、接点が決まらない段階か。
+    fn lacks_tangent(&self) -> bool {
+        self.snap_base().is_some_and(|base| base.tangent.is_none())
+    }
+
     /// 種類を絞っているのに吸い付いていない所をクリックしたときの断り。断らなくてよければ `None`。
     ///
-    /// 絞ったのは「その点でなければ困る」ときなので、クリックした位置を黙って使わない。
+    /// 絞ったのは「その点でなければ困る」ときなので、クリックした位置を黙って使わない。`on_shape` は、
+    /// 図形の線を指しているか。図形を指しているのに「図形がありません」と言うと、なぜ断られたのか
+    /// 分からないので、理由を分ける。
     #[must_use]
-    pub fn unsnapped_refusal(&self) -> Option<String> {
+    pub fn unsnapped_refusal(&self, on_shape: impl FnOnce() -> bool) -> Option<String> {
         let Some(SnapOnce::Only(kind)) = self.snap_once() else {
             return None;
         };
@@ -296,12 +331,25 @@ impl Session {
                 .tool
                 .as_deref()
                 .is_some_and(|t| t.click_confirms_typed());
-        (!confirms).then(|| {
-            format!(
-                "ここには{}の取れる図形がありません（Esc で絞り込みをやめる）",
-                kind.label()
-            )
-        })
+        if confirms {
+            return None;
+        }
+        if kind == SnapKind::Tangent && self.lacks_tangent() {
+            return Some(NO_TANGENT.to_owned());
+        }
+        let label = kind.label();
+        let why = if on_shape() {
+            match kind {
+                // 遠くに交点があっても届かせない（ADR-0055）。
+                SnapKind::Intersection => format!("近くに{label}がありません"),
+                // 足が線の延長の上に落ちるか、直前の点が線の上にある。
+                SnapKind::Perpendicular => "この線には垂線の足がありません".to_owned(),
+                _ => format!("この図形には{label}がありません"),
+            }
+        } else {
+            format!("ここには{label}の取れる図形がありません")
+        };
+        Some(format!("{why}（Esc で絞り込みをやめる）"))
     }
 
     /// カーソルの位置を、クリックしたらツールへ渡る点に直す。

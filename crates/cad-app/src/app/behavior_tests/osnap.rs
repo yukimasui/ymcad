@@ -257,6 +257,150 @@ fn tangent_and_perpendicular_need_a_previous_point() {
     assert_point(last_point(&h), touch, "接点");
 }
 
+/// 直前に追加された円。
+fn newest_circle(h: &Harness<'_, CadApp>) -> Circle {
+    let last = h.state().doc.entities().iter().last();
+    match &last.expect("図形がある").1.geom {
+        Geometry::Circle(c) => *c,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `c` が、(300,150) を中心とする半径 40 の円に外から接する。
+fn assert_touches_the_circle(c: &Circle, what: &str) {
+    let apart = c.center.dist(p(300.0, 150.0));
+    let gap = apart - c.radius - 40.0;
+    assert!(gap.abs() < 0.001, "{what}: すき間 {gap}");
+}
+
+/// 円の半径を接点で決めると、できた円が相手に接する。絞っても、絞らなくても、`2P` でも。
+#[test]
+fn a_circle_drawn_to_a_tangent_point_touches_the_other_circle() {
+    // (300,150) から (180,60) へ向かう線が、円の縁を横切る所。
+    let foot = p(268.0, 126.0);
+    for (words, filtered) in [
+        (&["C", "180,60"][..], false),
+        (&["C", "180,60"], true),
+        (&["C", "2P", "180,60"], false),
+        (&["C", "2P", "180,60"], true),
+    ] {
+        let (mut h, _) = drawing(true);
+        for word in words {
+            enter(&mut h, word);
+        }
+        let mut at = foot + cad_core::geom::Vec2::new(1.0, 1.0);
+        if filtered {
+            enter(&mut h, "TAN");
+            // 縁を指せば届く。
+            at = p(300.0 - 40.0 * 0.96, 150.0 - 40.0 * 0.28);
+        }
+        hover_model(&mut h, at);
+        assert_eq!(snapped(&h), Some(SnapKind::Tangent), "{words:?}");
+        click_near(&mut h, at);
+        assert_touches_the_circle(&newest_circle(&h), &format!("{words:?}・{filtered}"));
+    }
+}
+
+/// 直径の段階では、円が指した点を通らないので、接点は出さない。絞ろうとすると、使える所を言って断る。
+#[test]
+fn a_diameter_has_no_tangent_point() {
+    const REFUSED: &str = "直径を決める間は、接点を使えません（U で半径に戻ると使えます）";
+    let foot = p(268.0, 126.0);
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "C");
+    enter(&mut h, "180,60");
+    enter(&mut h, "TAN");
+    enter(&mut h, "D");
+    // 半径の段階で絞ったまま、直径へ移った。
+    click_near(&mut h, foot);
+    assert_eq!(errors(&h), [REFUSED]);
+    press(&mut h, egui::Key::Escape);
+    hover_model(&mut h, foot);
+    assert_ne!(snapped(&h), Some(SnapKind::Tangent));
+    enter(&mut h, "TAN");
+    assert_eq!(note(&h), None);
+    assert_eq!(errors(&h), [REFUSED, REFUSED]);
+    enter(&mut h, "U");
+    enter(&mut h, "TAN");
+    click_near(&mut h, foot);
+    assert_touches_the_circle(&newest_circle(&h), "半径へ戻った");
+}
+
+/// 円の半径をグリップで変えるときも、中心から測って接する所に吸い付く。
+#[test]
+fn a_radius_grip_reaches_the_tangent_point() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "C");
+    enter(&mut h, "220,60");
+    enter(&mut h, "15");
+    click_near(&mut h, p(232.0, 69.0));
+    click_near(&mut h, p(235.0, 60.0));
+    assert!(h.state().session.is_gripping(), "前提: 掴んだ");
+    enter(&mut h, "TAN");
+    let center = p(300.0, 150.0);
+    click_near(&mut h, center.lerp(p(220.0, 60.0), 0.34));
+    assert!(!h.state().session.is_gripping(), "置いた");
+    assert_touches_the_circle(&newest_circle(&h), "グリップ");
+}
+
+/// 線の上から引き始めても、始点へ吸い戻されない。短い線が引ける。
+#[test]
+fn a_short_line_can_start_on_another_line() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "L");
+    enter(&mut h, "130,100");
+    let end = p(138.0, 101.0);
+    hover_model(&mut h, p(133.0, 101.0));
+    hover_model(&mut h, end);
+    assert_eq!(snapped(&h), None);
+    click_near(&mut h, end);
+    assert!(last_point(&h).dist(end) < 0.5, "{:?}", last_point(&h));
+    assert_eq!(super::lines(&h).len(), 2);
+}
+
+/// 絞った点が無いときの断りは、図形を指していたかどうかで分ける。
+#[test]
+fn the_refusal_tells_why_there_is_no_point() {
+    let on_line = p(130.0, 101.0);
+    for (word, at, why) in [
+        (
+            "END",
+            p(250.0, 60.0),
+            "ここには端点の取れる図形がありません",
+        ),
+        ("INT", on_line, "近くに交点がありません"),
+        // (250,60) からの足は、線の右の延長の上。
+        ("PER", on_line, "この線には垂線の足がありません"),
+        ("CEN", on_line, "この図形には中心がありません"),
+        ("TAN", on_line, "この図形には接点がありません"),
+    ] {
+        let (mut h, _) = drawing(true);
+        enter(&mut h, "L");
+        enter(&mut h, "250,60");
+        enter(&mut h, word);
+        click_near(&mut h, at);
+        let want = format!("{why}（Esc で絞り込みをやめる）");
+        assert_eq!(errors(&h), [want], "{word}");
+        assert_point(last_point(&h), p(250.0, 60.0), "点は入らない");
+    }
+}
+
+/// 何も実行していないときに打つと、いつ使う言葉かを言う。
+#[test]
+fn a_word_typed_with_no_command_says_when_to_use_it() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "mid");
+    enter(&mut h, "ｅｎｄ");
+    assert!(!h.state().session.has_active_tool());
+    assert_eq!(
+        errors(&h),
+        [
+            "MID（中点）は、点を聞かれている間に使います",
+            "END（端点）は、点を聞かれている間に使います。コマンドなら ENDCOMP",
+        ]
+    );
+}
+
 /// `Shift`+右クリックのメニューからも同じことができる。ただの右クリックは、今までどおり `Enter`。
 #[test]
 fn shift_right_click_offers_the_same_choices() {
