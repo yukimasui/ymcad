@@ -1,5 +1,6 @@
 //! 文字を、DXF R12 の `TEXT` に直す（ADR-0074）。
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::names::Names;
@@ -24,14 +25,15 @@ const FONT: &str = "msgothic.ttc";
 /// R12 の値 1 行の長さの上限。
 const MAX_ROW_BYTES: usize = 255;
 
-/// 図面と全部のコンポーネントの中の文字。
-pub(super) fn texts(doc: &Document) -> impl Iterator<Item = &Text> {
+/// 図面と全部のコンポーネントの中の文字。寸法の文字は中身だけで、場所と大きさは入れていない。
+pub(super) fn texts(doc: &Document) -> impl Iterator<Item = Cow<'_, Text>> {
     let placed = doc.entities().iter().map(|(_, entity)| entity);
     let inside = doc.definitions().iter().flat_map(|(_, def)| &def.entities);
     placed
         .chain(inside)
         .filter_map(|entity| match &entity.geom {
-            Geometry::Text(text) => Some(text),
+            Geometry::Text(text) => Some(Cow::Borrowed(text)),
+            Geometry::Dimension(d) => Some(Cow::Owned(Text::new(Point2::ORIGIN, 1.0, d.label()))),
             _ => None,
         })
 }
@@ -164,7 +166,10 @@ pub(super) fn losses(doc: &Document, names: &Names) -> Vec<String> {
             "何行もある文字 {split} 個は、DXF R12 では 1 行ずつしか書けないため、行ごとの文字に分けました"
         ));
     }
-    let written = texts(doc).flat_map(rows).map(|row| names.text(row.text));
+    let written = texts(doc).flat_map(|text| -> Vec<String> {
+        let rows = rows(&text).into_iter();
+        rows.map(|row| names.text(row.text)).collect()
+    });
     let bytes = |row: &String| match names.code_page {
         Some(page) => page.encode(row).len(),
         None => row.len(),
@@ -186,7 +191,8 @@ pub(super) fn losses(doc: &Document, names: &Names) -> Vec<String> {
 
 /// 中（入れ子の中も）に文字のある、反転した配置の数。
 fn flipped_with_text(doc: &Document) -> usize {
-    let with_text = definitions_with_text(doc.definitions());
+    let is_text = |e: &Entity| matches!(e.geom, Geometry::Text(_) | Geometry::Dimension(_));
+    let with_text = definitions_with(doc.definitions(), is_text);
     let placed = doc.entities().iter().map(|(_, entity)| entity);
     let inside = doc.definitions().iter().flat_map(|(_, def)| &def.entities);
     let is_flipped = |entity: &&Entity| {
@@ -196,18 +202,21 @@ fn flipped_with_text(doc: &Document) -> usize {
     placed.chain(inside).filter(is_flipped).count()
 }
 
-fn definitions_with_text(definitions: &DefinitionTable) -> HashSet<DefinitionId> {
+/// `is_wanted` な図形が、中（入れ子の中も）にある定義。
+pub(super) fn definitions_with(
+    definitions: &DefinitionTable,
+    is_wanted: impl Fn(&Entity) -> bool,
+) -> HashSet<DefinitionId> {
     let mut found = HashSet::new();
     // 入れ子の外側へ 1 段ずつ広げる。
     loop {
-        let has_text = |entity: &Entity| match &entity.geom {
-            Geometry::Text(_) => true,
+        let has = |entity: &Entity| match &entity.geom {
             Geometry::Instance(i) => found.contains(&i.definition),
-            _ => false,
+            _ => is_wanted(entity),
         };
         let all = definitions.iter();
         let next: HashSet<_> = all
-            .filter(|(_, def)| def.entities.iter().any(has_text))
+            .filter(|(_, def)| def.entities.iter().any(has))
             .map(|(id, _)| id)
             .collect();
         if next.len() == found.len() {
@@ -219,5 +228,8 @@ fn definitions_with_text(definitions: &DefinitionTable) -> HashSet<DefinitionId>
 
 /// 中身の文字コードを決めるために見る、全部の行。
 pub(super) fn all_rows(doc: &Document) -> impl Iterator<Item = String> + '_ {
-    texts(doc).flat_map(rows).map(|row| escaped(row.text))
+    texts(doc).flat_map(|text| -> Vec<String> {
+        let rows = rows(&text).into_iter();
+        rows.map(|row| escaped(row.text)).collect()
+    })
 }

@@ -49,6 +49,7 @@ use crate::properties::{
     EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE, NO_WRAP,
 };
 use crate::properties_bind::{EntityBindings, Key, Lock};
+use crate::properties_dimension;
 use crate::properties_edit::{
     display_value, edit_number, edit_toggle, loses_closing_arc, parse_number, same_on_screen,
     Field, Toggle, CLOSING_ARC_LOST,
@@ -87,6 +88,8 @@ const FIELD_WIDTH: f32 = 100.0;
 const ANGLE_STEP: f64 = 0.5;
 /// 倍率のドラッグの速さ [/px]。
 const SCALE_STEP: f64 = 0.01;
+/// 寸法の見た目の数字のドラッグの速さ [/px]。
+const PAPER_STEP: f64 = 0.05;
 
 /// 値がそろっていない数値の欄の値。欄には「（混在）」と出す。打てない値なので、どの値を打っても
 /// 「変わった」と分かり、ドラッグしても変わらない。
@@ -101,6 +104,9 @@ const COMMON_TEXT_FIELDS: [(&str, Field); 5] = [
     ("行送り", Field::TextLineSpacing),
     ("折り返し", Field::TextWrapWidth),
 ];
+
+/// 寸法だけを複数選んだときに、まとめて変えられる数値。
+const COMMON_DIMENSION_FIELDS: [(&str, Field); 5] = properties::DIMENSION_FIELDS;
 
 /// パネルに渡す、描くのに要るもの。
 pub struct PanelInput<'a> {
@@ -138,6 +144,12 @@ fn field_scope(key: Key, id: EntityId, others: &[EntityId]) -> egui::UiBuilder {
 fn step_of(field: Field, input: &PanelInput<'_>) -> f64 {
     match field {
         Field::Scale | Field::TextWidthFactor | Field::TextLineSpacing => SCALE_STEP,
+        // 紙の上の mm と、桁と、倍率。画面の拡大とは関係がない。
+        Field::DimTextHeight
+        | Field::DimArrowSize
+        | Field::DimScale
+        | Field::DimDecimals
+        | Field::DimFactor => PAPER_STEP,
         f if f.is_angle() => ANGLE_STEP,
         _ => input.length_step,
     }
@@ -148,6 +160,7 @@ fn field_text(field: Field, value: f64) -> String {
     match field {
         _ if value == MIXED_VALUE => MIXED.to_owned(),
         Field::TextWrapWidth => fmt_wrap(value),
+        Field::DimDecimals => format!("{value:.0}"),
         _ => fmt_num(value),
     }
 }
@@ -167,7 +180,7 @@ struct Target<'a> {
     doc: &'a Document,
     id: EntityId,
     geom: &'a Geometry,
-    /// 同じ値にするほかの図形（文字を複数選んだとき）。
+    /// 同じ値にするほかの図形（文字か寸法を複数選んだとき）。
     others: &'a [EntityId],
 }
 
@@ -325,7 +338,8 @@ impl PropertiesPanel {
         // （直径・円周・中点など）を仮の形から出すために取っておく（1 フレーム遅れる）。
         let last_preview = std::mem::take(&mut self.preview);
         let summary = self.summary.get(input.doc, input.selection).clone();
-        let texts = self.selected_texts(input, &summary);
+        let texts = self.selected_with_content(input, &summary);
+        let is_dimension = matches!(summary.kinds[..], [(Kind::Dimension, _)]);
         let shown = texts.as_deref().filter(|_| self.open && !input.busy);
         commands.extend(self.content.commit_if_left(input.doc, shown));
         if !self.open {
@@ -379,12 +393,19 @@ impl PropertiesPanel {
                 if let Some(ids) = &texts {
                     let command = self.content.show(ui, input.doc, ids, !input.busy);
                     commands.extend(command);
-                    show_align_row(ui, input, ids, &mut commands);
+                    if !is_dimension {
+                        show_align_row(ui, input, ids, &mut commands);
+                    }
                 }
                 if summary.total == 1 {
                     self.show_items(ui, input, last_preview.first(), &mut commands);
                 } else if let Some(ids) = &texts {
-                    self.show_common_items(ui, input, ids, &mut commands);
+                    let (kind, fields) = if is_dimension {
+                        (Kind::Dimension, COMMON_DIMENSION_FIELDS)
+                    } else {
+                        (Kind::Text, COMMON_TEXT_FIELDS)
+                    };
+                    self.show_common_items(ui, input, ids, kind, &fields, &mut commands);
                 } else {
                     // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
                     self.discard_edit();
@@ -394,9 +415,14 @@ impl PropertiesPanel {
         commands
     }
 
-    /// 文字だけを選んでいれば、選んでいる文字。
-    fn selected_texts(&self, input: &PanelInput<'_>, summary: &Summary) -> Option<Vec<EntityId>> {
-        let is_shown = self.open && matches!(summary.kinds[..], [(Kind::Text, _)]);
+    /// 文字だけか寸法だけを選んでいれば、選んでいる図形。
+    fn selected_with_content(
+        &self,
+        input: &PanelInput<'_>,
+        summary: &Summary,
+    ) -> Option<Vec<EntityId>> {
+        let is_shown =
+            self.open && matches!(summary.kinds[..], [(Kind::Text | Kind::Dimension, _)]);
         let entities = input.doc.entities();
         let ids = input.selection.iter();
         is_shown.then(|| ids.filter(|id| entities.get(*id).is_some()).collect())
@@ -410,7 +436,10 @@ fn show_align_row(
     ids: &[EntityId],
     commands: &mut Vec<Box<dyn Command>>,
 ) {
-    let current = properties_text::common(input.doc, ids, |t| t.align);
+    let current = properties_text::common(input.doc, ids, |g| match g {
+        Geometry::Text(t) => Some(t.align),
+        _ => None,
+    });
     egui::Grid::new("properties_align_row")
         .num_columns(2)
         .min_col_width(LABEL_WIDTH)
@@ -421,7 +450,11 @@ fn show_align_row(
                 let grid = |ui: &mut egui::Ui| text_editor::align_grid(ui, current);
                 if let Some(align) = ui.add_enabled_ui(!input.busy, grid).inner {
                     // 揃えだけでは、文字は成り立たなくならない。
-                    let command = properties_text::change_all(input.doc, ids, |t| t.align = align);
+                    let command = properties_text::change_all(input.doc, ids, |g| {
+                        if let Geometry::Text(t) = g {
+                            t.align = align;
+                        }
+                    });
                     commands.extend(command.ok().flatten());
                 }
                 let name = current.map_or(MIXED, |a| align_name(a).1);
@@ -700,6 +733,9 @@ impl PropertiesPanel {
                         self.show_note(ui, id, key);
                     }
                 }
+                if kind == Kind::Dimension {
+                    properties_dimension::show_rows(ui, doc, &[id], editable, commands);
+                }
                 // ポリラインの束縛された頂点（頂点はパネルの項目に無いので、表示だけの行を足す）。
                 for row in vertex_rows {
                     ui.add(egui::Label::new(row.label).selectable(false));
@@ -724,12 +760,14 @@ impl PropertiesPanel {
         }
     }
 
-    /// 文字だけを複数選んだときの、まとめて変えられる数値。
+    /// 文字だけか寸法だけを複数選んだときの、まとめて変えられる数値。
     fn show_common_items(
         &mut self,
         ui: &mut egui::Ui,
         input: &PanelInput<'_>,
         ids: &[EntityId],
+        kind: Kind,
+        fields: &[(&str, Field)],
         commands: &mut Vec<Box<dyn Command>>,
     ) {
         let doc = input.doc;
@@ -762,12 +800,9 @@ impl PropertiesPanel {
         let lock_of = |field| {
             bindings
                 .iter()
-                .find_map(|b| b.lock(Kind::Text, Key::Number(field)))
+                .find_map(|b| b.lock(kind, Key::Number(field)))
         };
-        if COMMON_TEXT_FIELDS
-            .iter()
-            .any(|(_, f)| lock_of(*f).is_some())
-        {
+        if fields.iter().any(|(_, f)| lock_of(*f).is_some()) {
             ui.colored_label(BOUND_COLOR, BOUND_NOTE);
         }
         egui::Grid::new("properties_common_items")
@@ -775,7 +810,7 @@ impl PropertiesPanel {
             .min_col_width(LABEL_WIDTH)
             .spacing(GRID_SPACING)
             .show(ui, |ui| {
-                for (label, field) in COMMON_TEXT_FIELDS {
+                for (label, field) in fields.iter().copied() {
                     let value_of = |id: &EntityId| {
                         let entity = doc.entities().get(*id)?;
                         display_value(&entity.geom, field)
@@ -802,6 +837,9 @@ impl PropertiesPanel {
                     }
                     ui.end_row();
                     self.show_note(ui, id, Key::Number(field));
+                }
+                if kind == Kind::Dimension {
+                    properties_dimension::show_rows(ui, doc, ids, !input.busy, commands);
                 }
             });
         ui.weak(EDIT_HINT);

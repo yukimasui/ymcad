@@ -136,6 +136,27 @@ fn a_tight_dimension_moves_arrows_and_text_outside() {
     assert!(line.b.x >= parts.text.frame()[1].x);
 }
 
+/// 幅を少しずつ変えても、数字は補助線の間に隙間を残して入るか、完全に外へ出るかのどちらか。
+#[test]
+fn the_text_never_touches_the_extension_lines() {
+    let (mut inside, mut outside) = (0, 0);
+    for step in 0..200 {
+        let width = 1.0 + f64::from(step) * 0.05;
+        let mut d = linear(p(0.0, 0.0), p(width, 0.0), p(0.0, 10.0));
+        d.text = Some("88".to_owned());
+        let gap = d.style.text_gap * 0.99;
+        let text = d.parts().text.bbox();
+        if text.min.x >= gap && text.max.x <= width - gap {
+            inside += 1;
+        } else {
+            let is_outside = text.min.x >= width + gap || text.max.x <= -gap;
+            assert!(is_outside, "幅 {width}: {text:?}");
+            outside += 1;
+        }
+    }
+    assert!(inside > 20 && outside > 20, "{inside} / {outside}");
+}
+
 /// 測る点の片方だけを伸ばすと値が変わり、寸法線の離れと文字の位置は保たれる。
 #[test]
 fn stretching_one_point_changes_the_value_and_keeps_the_gap() {

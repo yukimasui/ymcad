@@ -647,6 +647,9 @@ fn hit_takes_the_nearest_inside_the_square_and_the_newest_on_a_tie() {
 fn random_geometry(rng: &mut Lcg, def: cad_core::DefinitionId) -> Geometry {
     let c = p(rng.next_f64(-100.0, 100.0), rng.next_f64(-100.0, 100.0));
     let r = rng.next_f64(0.5, 30.0);
+    if rng.next_f64(0.0, 1.0) < 0.15 {
+        return random_dimension(rng, c);
+    }
     match rng.below(7) {
         0 => Geometry::Line(Line::new(
             c,
@@ -682,6 +685,38 @@ fn random_geometry(rng: &mut Lcg, def: cad_core::DefinitionId) -> Geometry {
         5 => Geometry::Xline(Xline::at_angle(c, rng.next_f64(0.0, TAU))),
         _ => Geometry::Instance(Instance::new(def, Placement::at(c))),
     }
+}
+
+/// 全種類を混ぜた寸法。文字を動かしたものも混ぜる。
+fn random_dimension(rng: &mut Lcg, c: Point2) -> Geometry {
+    let mut near = |c: Point2| c + Vec2::polar(rng.next_f64(0.0, TAU), rng.next_f64(1.0, 40.0));
+    let (a, b, at) = (near(c), near(c), near(c));
+    let moved = near(at);
+    let shape = match rng.below(5) {
+        0 => DimShape::Linear {
+            a: c,
+            b,
+            angle: None,
+            line_at: at,
+        },
+        1 => DimShape::Linear {
+            a: c,
+            b,
+            angle: Some(rng.next_f64(0.0, TAU)),
+            line_at: at,
+        },
+        2 => DimShape::Radius { center: c, on: a },
+        3 => DimShape::Diameter { center: c, on: a },
+        _ => DimShape::Angular {
+            vertex: c,
+            a,
+            b,
+            arc_at: at,
+        },
+    };
+    let mut d = Dimension::new(shape, cad_core::DimStyle::default());
+    d.text_at = (rng.next_f64(0.0, 1.0) < 0.5).then_some(moved);
+    Geometry::Dimension(Box::new(d))
 }
 
 /// ばらついたふくらみ。直線・ほぼ直線・浅い弧・半円・優弧を、正負とも混ぜる。
@@ -793,6 +828,17 @@ fn naive(geom: &Geometry, handle: Handle, to: Point2) -> Option<Geometry> {
             let is_arc = matches!(Segment::new(a, b, bulge), Segment::Arc(_));
             v[i].bulge = if is_arc { bulge } else { 0.0 };
             Geometry::Polyline(Polyline::with_bulges(v, pl.closed))
+        }
+        (Geometry::Dimension(d), Handle::DimensionPoint(i)) => {
+            let mut points = d.shape.measured_points();
+            points[i] = to;
+            Geometry::Dimension(Box::new(d.with_measured(&points)))
+        }
+        (Geometry::Dimension(d), Handle::DimensionLine(_)) => {
+            Geometry::Dimension(Box::new(d.with_line_at(to)))
+        }
+        (Geometry::Dimension(d), Handle::DimensionText) => {
+            Geometry::Dimension(Box::new(d.with_text_moved(to - from)))
         }
         _ => geom.translated(to - from),
     })

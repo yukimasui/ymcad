@@ -124,6 +124,8 @@ impl Item {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
         let value = if field == Field::TextWrapWidth {
             fmt_wrap(v)
+        } else if field == Field::DimDecimals {
+            format!("{v:.0}")
         } else if field.is_angle() {
             fmt_deg(v)
         } else {
@@ -313,10 +315,19 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::toggle("反転", Toggle::Flipped, i.placement.flipped),
             ]
         }
-        Geometry::Dimension(d) => vec![
-            Item::new("種類", dimension_kind(&d.shape).to_owned()),
-            Item::new("測った値", d.value_text()),
-        ],
+        // 中身は `properties_text.rs`、矢印の形と値の書き方は `properties_dimension.rs` が出す。
+        Geometry::Dimension(d) => {
+            let mut rows = vec![
+                Item::new("種類", dimension_kind(&d.shape).to_owned()),
+                Item::new("測った値", d.value_text()),
+            ];
+            let is_angle = matches!(d.shape, DimShape::Angular { .. });
+            let fields = DIMENSION_FIELDS.into_iter();
+            // 角度には倍率を掛けない。
+            let fields = fields.filter(|(_, f)| !(is_angle && *f == F::DimFactor));
+            rows.extend(fields.map(|(label, field)| num(label, field)));
+            rows
+        }
         // 中身と揃えは `properties_text.rs` が出す。
         Geometry::Text(_) => vec![
             num("位置 X", F::TextX),
@@ -329,6 +340,15 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
         ],
     }
 }
+
+/// 寸法の数値の項目。大きさは紙の上の mm で、図面の上では尺度を掛ける。
+pub const DIMENSION_FIELDS: [(&str, Field); 5] = [
+    ("文字の高さ", Field::DimTextHeight),
+    ("矢印の大きさ", Field::DimArrowSize),
+    ("尺度 1:", Field::DimScale),
+    ("小数の桁", Field::DimDecimals),
+    ("値の倍率", Field::DimFactor),
+];
 
 /// 寸法の種類の名前。
 fn dimension_kind(shape: &DimShape) -> &'static str {

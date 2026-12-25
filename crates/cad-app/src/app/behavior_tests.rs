@@ -24,6 +24,7 @@ mod component_names;
 mod context_menu;
 mod current_layer;
 mod dim_command;
+mod dimension;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;

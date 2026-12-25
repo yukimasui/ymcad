@@ -40,6 +40,7 @@ JSON-RPC を話し、保存されたファイルを validate_ymc.py に通す。
 from __future__ import annotations
 
 import base64
+import cmath
 import json
 import math
 import re
@@ -619,15 +620,15 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     svg = r["content"][1]["text"]
     check(r["content"][1]["type"] == "text" and svg_res["svg_bytes"] == len(svg), "SVG の text ブロック")
     el = svg_elements(svg)
+    # 寸法は 1 つがたくさんの線になるので、別に数える。
+    dimensions = {e["id"]: e["geometry"] for e in entities if e["geometry"]["type"] == "dimension"}
+    is_dimension = lambda e: e.get("data-id") in dimensions
+    check_dimensions(dimensions, {tag: [e for e in found if is_dimension(e)] for tag, found in el.items()})
+    el = {tag: [e for e in found if not is_dimension(e)] for tag, found in el.items()}
     root = el["svg"][0]
     check((root.get("width"), root.get("height"), root.get("viewBox")) == ("640", "480", "0 0 640 480"), "svg の大きさ")
-    # 寸法 7 個は、線・矢印・文字をまとめて描く。どれも何か描いたことだけを見て、下の数えからは外す。
-    dims = {e["id"] for e in entities if e["geometry"]["type"] == "dimension"}
-    drawn = {e.get("data-id") for tag in ("line", "path") for e in el.get(tag, [])}
-    check(len(dims) == 7 and dims <= drawn, f"描いていない寸法: {dims - drawn}")
-    el = {tag: [e for e in found if e.get("data-id") not in dims] for tag, found in el.items()}
-    check(svg_res["entities_drawn"] == 26 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
-    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4・文字 10。インスタンスの
+    check(svg_res["entities_drawn"] == 19 + len(dimensions) and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
+    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4・文字 10（と寸法 7）。インスタンスの
     # 3 つは中身が線 1 と円 1、残りの 1 つはそれを 2 つ入れ子にしたもの。
     # 展開すると 線分 6・円 6・path 13（円弧とポリラインと文字）になる。作図線は非表示のレイヤなので描かない。
     check(len(el.get("line", [])) == 6, f"線分の要素数: {len(el.get('line', []))}（非表示レイヤの作図線を描いていないか）")
@@ -704,13 +705,40 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     c.fails("render", {"bogus": 1}, "bogus")
 
 
+def check_dimensions(dimensions: dict[str, dict], el: dict) -> None:
+    """write_sample の寸法。値が測る点から計算した値と合い、どれも線・矢印・数字が実線で描かれていること。"""
+    check(len(dimensions) == 7, f"寸法の数: {len(dimensions)}")
+    for id_, g in dimensions.items():
+        at = {k: complex(g[k]["x"], g[k]["y"]) for k in ("start", "end", "center", "on", "vertex") if k in g}
+        if g["measures"] == "angle":
+            turn = math.degrees(cmath.phase((at["end"] - at["vertex"]) / (at["start"] - at["vertex"])))
+            want = [turn % 360, -turn % 360]
+        elif g["measures"] == "length":
+            across = at["end"] - at["start"]
+            turned = across if g["angle"] is None else (across * cmath.rect(1, -math.radians(g["angle"]))).real
+            want = [abs(turned) * g["measure_factor"]]
+        else:
+            times = 2 if g["measures"] == "diameter" else 1
+            want = [abs(at["on"] - at["center"]) * times * g["measure_factor"]]
+        check(any(math.isclose(g["value"], w, rel_tol=1e-9) for w in want), f"寸法の値 {g['value']} と {want}: {g}")
+        mine = {tag: [e for e in found if e.get("data-id") == id_] for tag, found in el.items()}
+        check(bool(mine.get("line") or mine.get("path")), f"寸法 {id_} の線が無い")
+        # 数字は、字の線を 1 本の path にしたもの。
+        check(any("L" in p.get("d", "") for p in mine.get("path", [])), f"寸法 {id_} の数字が無い: {mine}")
+        dashed = [e for found in mine.values() for e in found if e.get("stroke-dasharray")]
+        check(not dashed, f"寸法 {id_} が破線になっている")
+    check(bool(el.get("polygon")), "塗りつぶした矢印が 1 つも無い")
+
+
 def check_sample_bulges(c: "Client") -> None:
     """write_sample のポリラインのふくらみが、開いた図面から（DXF からも）読めること。"""
     listed = c.ok("list_entities", {"limit": 1000, "type": "polyline"})["entities"]
     got = c.ok("get_entities", {"ids": [e["id"] for e in listed]})["entities"]
     found = sorted((bulges(e["geometry"]) for e in got), key=len)
+    # DXF から読むと、寸法の矢印（三角形）と黒丸（半円 2 つ）もポリラインになる。
+    mine = [f for f in found if not close_list(f, [1, 1])]
     check(
-        len(found) == 2 and found[0] == [0, 0, 0] and close_list(found[1], SAMPLE_BULGES),
+        mine[0] == [0, 0, 0] and close_list(mine[-1], SAMPLE_BULGES) and all(f == [0, 0, 0] for f in mine[:-1]),
         f"write_sample のポリラインのふくらみ: {found}",
     )
 

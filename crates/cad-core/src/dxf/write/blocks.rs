@@ -1,14 +1,16 @@
 //! コンポーネントを、DXF の `BLOCK` に直す。
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::{dimension, text};
 use crate::component::{Definition, DefinitionId, DefinitionTable, Instance};
 use crate::document::Document;
 use crate::dxf::encoding::cp932_len;
 use crate::dxf::sanitize_layer_name;
 use crate::entity::{Entity, Geometry};
 use crate::expr::{eval, Value};
+use crate::geom::tolerance::eq_len;
 
 /// パラメータの個別上書き（[`Instance::overrides`]）。
 type Overrides = BTreeMap<String, Value>;
@@ -23,8 +25,10 @@ pub(super) struct Block<'a> {
     pub entities: Cow<'a, [Entity]>,
     /// 名前の元。`扉` か、値を変えた形なら `扉_幅300`。重なりはまだ見ていない。
     pub name: String,
-    /// 値を変えた形か。
+    /// 値か倍率を変えた形か。
     pub is_variant: bool,
+    /// このブロックが置かれる倍率。寸法の入っているものだけ、倍率ごとに分ける（ほかは 1）。
+    pub scale: f64,
 }
 
 /// 書き出す `BLOCK` の全部（ADR-0076）。
@@ -39,6 +43,10 @@ pub(super) struct Blocks<'a> {
     base: HashMap<DefinitionId, usize>,
     /// 値を変えた形が、元の形のいくつ後ろか。元と同じ形なら 0。
     offsets: HashMap<(DefinitionId, Shape), usize>,
+    /// 中（入れ子の中も）に寸法のある定義。
+    measured: HashSet<DefinitionId>,
+    /// 倍率つきで置かれる、寸法のある形が何番目か。
+    scaled: HashMap<(DefinitionId, Shape, u64), usize>,
 }
 
 impl<'a> Blocks<'a> {
@@ -67,6 +75,8 @@ impl<'a> Blocks<'a> {
             blocks: Vec::new(),
             base: HashMap::new(),
             offsets: HashMap::new(),
+            measured: text::definitions_with(definitions, dimension::is_dimension),
+            scaled: HashMap::new(),
         };
         for (id, def) in definitions.iter() {
             let first = out.blocks.len();
@@ -85,19 +95,85 @@ impl<'a> Blocks<'a> {
                     entities: contents(def, overrides),
                     name: name_with_values(def, overrides),
                     is_variant: offset > 0,
+                    scale: 1.0,
                 });
             }
         }
+        if !out.measured.is_empty() {
+            out.add_scaled(doc);
+        }
         out
+    }
+
+    /// 寸法のあるコンポーネントを倍率つきで置いたものに、その倍率のブロックを足す。
+    ///
+    /// 画面（[`crate::component::place`]）では、値は置いた大きさになり、文字の大きさは変わらない。`INSERT` の
+    /// 倍率は絵をそのまま引き伸ばすので、数字が合わず、文字も大きくなる。そこで、引き伸ばすと画面と同じに
+    /// なる見た目にしておく。
+    fn add_scaled(&mut self, doc: &Document) {
+        let mut left = Vec::new();
+        let mut add = |entity: &Entity, outer: f64| {
+            if let Geometry::Instance(i) = &entity.geom {
+                left.push((i.clone(), outer));
+            }
+        };
+        doc.entities().iter().for_each(|(_, e)| add(e, 1.0));
+        let inside = self.blocks.iter().flat_map(|b| b.entities.iter());
+        inside.for_each(|e| add(e, 1.0));
+
+        while let Some((instance, outer)) = left.pop() {
+            let id = instance.definition;
+            let (Some(scale), Some(def)) =
+                (self.scale_of(&instance, outer), self.definitions.get(id))
+            else {
+                continue;
+            };
+            let key = (id, shape(def, &instance.overrides), scale.to_bits());
+            if self.scaled.contains_key(&key) {
+                continue;
+            }
+            let mut entities = contents(def, &instance.overrides).into_owned();
+            for entity in &mut entities {
+                match &mut entity.geom {
+                    Geometry::Dimension(d) => {
+                        d.style.measure_factor *= scale;
+                        d.style.scale /= scale;
+                    }
+                    Geometry::Instance(i) => left.push((i.clone(), scale)),
+                    _ => {}
+                }
+            }
+            self.scaled.insert(key, self.blocks.len());
+            let name = name_with_values(def, &instance.overrides);
+            self.blocks.push(Block {
+                definition: def,
+                entities: Cow::Owned(entities),
+                name: format!("{name}_x{}", value_text(&Value::Number(scale))),
+                is_variant: true,
+                scale,
+            });
+        }
+    }
+
+    /// 倍率ごとに分けるブロックの倍率。分けなくてよければ `None`。`outer` は、入っているブロックの倍率。
+    fn scale_of(&self, instance: &Instance, outer: f64) -> Option<f64> {
+        let scale = outer * instance.placement.scale;
+        let is_split = self.measured.contains(&instance.definition) && !eq_len(scale, 1.0);
+        is_split.then_some(scale)
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Block<'a>> {
         self.blocks.iter()
     }
 
-    /// `instance` が指す `BLOCK` が何番目か。定義が見つからなければ `None`。
-    pub fn index_of(&self, instance: &Instance) -> Option<usize> {
+    /// 倍率 `outer` のブロック（図面にじかに置くなら 1）の中の `instance` が指す `BLOCK` が何番目か。
+    /// 定義が見つからなければ `None`。
+    pub fn index_of(&self, instance: &Instance, outer: f64) -> Option<usize> {
         let id = instance.definition;
+        if let Some(scale) = self.scale_of(instance, outer) {
+            let shape = shape(self.definitions.get(id)?, &instance.overrides);
+            return self.scaled.get(&(id, shape, scale.to_bits())).copied();
+        }
         let base = *self.base.get(&id)?;
         if instance.overrides.is_empty() {
             return Some(base);

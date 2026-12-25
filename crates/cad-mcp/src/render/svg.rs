@@ -846,6 +846,44 @@ mod tests {
         assert_eq!(svg_of(&doc, &far, Background::Dark).1.outside_view, 1);
     }
 
+    /// 寸法は、線・塗りつぶした矢印・字を、画面と同じ場所に、レイヤが破線でも実線で書く。
+    #[test]
+    fn a_dimension_is_drawn_from_its_parts() {
+        let shape = cad_core::DimShape::Linear {
+            a: Point2::new(2.0, 2.0),
+            b: Point2::new(22.0, 2.0),
+            angle: None,
+            line_at: Point2::new(2.0, 10.0),
+        };
+        let dim = Dimension::new(shape, cad_core::DimStyle::default());
+        let mut doc = doc_with(vec![on_zero(Geometry::Dimension(Box::new(dim.clone())))]);
+        doc.apply(Box::new(
+            SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Dashed),
+        ))
+        .unwrap();
+        let fit = Fit::new(region(0.0, 0.0, 24.0, 24.0), 480, 480).unwrap();
+        let (svg, stats) = svg_of(&doc, &fit, Background::Dark);
+        assert_eq!(stats.drawn, 1);
+        assert!(!svg.contains("stroke-dasharray"));
+        let count = |tag: &str| svg.matches(tag).count();
+        assert_eq!(
+            (count("<line"), count("<polygon"), count("<path")),
+            (3, 2, 1)
+        );
+
+        let pm = raster::svg_to_pixmap(&svg);
+        let parts = dim.parts();
+        let middles = parts.lines.iter().map(|l| l.a.lerp(l.b, 0.3));
+        let on_text = parts.text.strokes().into_iter().flatten();
+        // 矢印の中ほど。線だけなら塗られない、少し脇の点も見る。
+        let arrows = [Point2::new(4.0, 10.0), Point2::new(4.0, 10.2)];
+        for p in middles.chain(on_text).chain(arrows) {
+            let at = fit.to_px(p);
+            let is_inked = inked(&pm, to_px_index(at.x), to_px_index(at.y), DARK_BG);
+            assert!(is_inked, "{p:?}");
+        }
+    }
+
     /// 注記 1 万個の図面全体を、既定の大きさの PNG にできる（途中の SVG が上限に収まる）。
     #[test]
     fn ten_thousand_texts_fit_in_the_raster_limit() {
