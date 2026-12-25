@@ -4,19 +4,20 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-12-25 昼・DXF のやりとり（書き出しと、読み込みの表示の間違い）を直した。部品の中身の色と、部品を置く操作も直した。次は、DXF の曲線・寸法線</p>
+<p class="stamp">2026-12-25 夜・DXF の曲線と寸法線が出るようになった。部品を置く・編集する操作も直した。ここで、いったん区切り</p>
 <ul>
 <li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> で <code>develop</code> に入れた。<code>main</code> には、まだ入れていない。PR の自動検査は全部通った</li>
 <li>入れた直後に <code>develop</code> の検査が 1 件落ちた件は直した（<a href="https://github.com/yukimasui/ymcad/pull/145">PR #145</a>、マージ済み）。アプリの不具合ではなく、自動保存が同じ 1 秒の中で 2 つ書かれたときの並び順を、テストが決めつけていた</li>
 <li><b>できたこと</b>: いつものキーと右クリック（#116）、Linux への組み込み（#130）、開けない DXF を開けるように（#110）、ポリラインの円弧と角丸の矩形（#120）、コンポーネントの編集で図面が壊れる不具合（#131）、図面の文字に使う線のフォント（#10 の土台）、自動保存（#124）、<b>触って確かめて見つけたところの直し（#140）</b></li>
 <li><b>作業が黙って消える道を見つけて、ふさいだ</b>（<a href="https://github.com/yukimasui/ymcad/issues/140">#140</a>）: 文字や寸法のある DXF に上書きする・別の所で変わったファイルに上書きする・古いほうの自動保存で上書きする・拡張子を打たずに同じ名前で保存する。どれも、<b>上書きの前に何が消えるかを出して聞く</b>ようになった。描きかけのポリラインが <code>Ctrl+N</code> や <code>Ctrl+Q</code> で消えるのも直した。直したあと、同じ手順でもう一度触って確かめた</li>
-<li><b>DXF を開く</b>: 集めた 872 本のうち、開けるものが 772 本 → 862 本（実際の図面 158 本は全部）。さらに、隠してある図形や用紙側の図形が混ざる・色が灰色になる・破線が実線になる、といった<b>表示の間違い</b>を直した（111 本が元の絵に近づいた）。文字・寸法・ハッチング・自由曲線は、まだ出ない（次の段階）</li>
+<li><b>DXF を開く</b>: 集めた 872 本のうち、開けるものが 772 本 → 862 本（実際の図面 158 本は全部）。さらに、隠してある図形や用紙側の図形が混ざる・色が灰色になる・破線が実線になる、といった<b>表示の間違い</b>を直した（111 本が元の絵に近づいた）。自由曲線や寸法線は、この下のとおり出るようになった</li>
 <li><b>DXF を渡す</b>: ymcad が書き出した DXF を、ほかの CAD で開いても同じに見えるようにした（<a href="https://github.com/yukimasui/ymcad/issues/136">#136</a>・<a href="https://github.com/yukimasui/ymcad/issues/141">#141</a>・<a href="https://github.com/yukimasui/ymcad/issues/146">#146</a>）。日本語の名前が読める・値を変えて置いた部品が置いたとおりの寸法になる・破線や一点鎖線が出る。確かめたのは LibreCAD と ezdxf まで。<b>AutoCAD・ijcad・Jw_cad では、まだ確かめていない</b></li>
 <li><b><code>.ymc</code> の版が 4 に上がった</b>（#120）。古い図面は今までどおり開けるが、いまの版で保存した図面は、古い ymcad では開けない。前の版で壊れて開けなくなった <code>.ymc</code> も、いまの版では開ける（#131）</li>
 <li><b>実行ファイルの名前が <code>cad-app</code> から <code>ymcad</code> に変わった</b>（<code>cargo run</code> は今までどおり）</li>
 <li><b>部品（コンポーネント）の色</b>: 部品の中の図形が、自分のレイヤの色・線種・表示で出るようになった（<a href="https://github.com/yukimasui/ymcad/issues/147">#147</a>）。前は、部品 1 つが丸ごと 1 色だった。隠したレイヤの中身は消えて、選べず、スナップもしない。操作の結果が見えないときは、理由と出し方を言う。暗い画面に沈む色は、読める明るさにして描く（色の番号は変わらない）</li>
 <li><b>部品を置く・編集する</b>（<a href="https://github.com/yukimasui/ymcad/issues/142">#142</a>・<a href="https://github.com/yukimasui/ymcad/issues/139">#139</a>）: 置く前に、部品の形が向きつきで見える。角度や倍率は、打ってクリックでも決まる。確認の窓やファイルを選ぶ窓が出ている間に押したボタンで、点が打たれなくなった。<b>元に戻して保存したときと同じ図面になったら「*」が消え、閉じるときに聞かれない</b></li>
-<li><b>いま作っているもの</b>: DXF の自由曲線・楕円・寸法線・引き出し線を、今ある図形で出す（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> の 3 段階目）。できていて、取り込む前の最後の確認をしている。これが終わったら、いったん区切る</li>
+<li><b>DXF の曲線・寸法線</b>（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a>）: 自由曲線・楕円・寸法線・引き出し線・表の線・塗りの輪郭が出るようになった。集めた実際の図面 158 本のうち、元の絵とほぼ同じになるのが 50 → <b>73 本</b>、半分も出ないのが 18 → <b>7 本</b>（どちらも、調べたときの見込みどおり）。<b>文字とハッチングは、まだ出ない</b>（<a href="https://github.com/yukimasui/ymcad/issues/10">#10</a>・<a href="https://github.com/yukimasui/ymcad/issues/127">#127</a>）</li>
+<li><b>ここで、いったん区切り。</b>次は、文字（<a href="https://github.com/yukimasui/ymcad/issues/10">#10</a>）と、それを使う寸法（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a>）</li>
 </ul>
 </section>
 
@@ -72,7 +73,7 @@
 <tr><td>コンポーネント名の「ー」が「-」になる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/105">#105</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">打ったとおりの名前を最優先。表記だけ違う名前は、1 つに決まれば呼び出せる</td></tr>
 <tr><td>下端で打つと入力欄が跳ねる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">画面の中央でも <code>S</code> を打つと左へ 660px 飛んでいた。候補の一覧を別の枠に分けて、入力欄は動かないようにした</td></tr>
 <tr><td>ポリラインに円弧の区間・角丸の矩形・DXF のふくらみ</td><td><a href="https://github.com/yukimasui/ymcad/issues/120">#120</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note"><code>POLYLINE</code> の途中で <code>A</code> を打つと、直前の線になめらかにつながる円弧になる（<code>L</code> で直線、<code>S</code> で途中の点を通す）。<code>RECTANGLE</code> の <code>F</code> で角丸。DXF の家具や敷地の角丸も、円弧のまま読み書きする。<b><code>.ymc</code> の版が 4 に上がり、新しい版で保存した図面は古い ymcad では開けない</b>（古い図面は今までどおり開ける。ADR-0056）</td></tr>
-<tr><td>DXF を開けるように・見えるように（872 本の調査から）</td><td><a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> <a href="https://github.com/yukimasui/ymcad/issues/110">#110</a> <a href="https://github.com/yukimasui/ymcad/issues/137">#137</a></td><td><span class="pill done">2 / 3 段階目を取り込み済み</span></td><td></td><td class="note">①開けないものを無くす（文字コード・バイナリ形式・崩れたファイル。<b>済み</b>）→ ②表示の間違いを直す（隠した図形・用紙側の図形・メッシュ・壊れた値・256 色・線種。<b>済み</b>、ADR-0070）→ ③自由曲線・楕円・寸法線・引き出し線・塗りの輪郭を今ある図形で出す（<b>作業中</b>）</td></tr>
+<tr><td>DXF を開けるように・見えるように（872 本の調査から）</td><td><a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> <a href="https://github.com/yukimasui/ymcad/issues/110">#110</a> <a href="https://github.com/yukimasui/ymcad/issues/137">#137</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">①開けないものを無くす（文字コード・バイナリ形式・崩れたファイル。<b>済み</b>）→ ②表示の間違いを直す（隠した図形・用紙側の図形・メッシュ・壊れた値・256 色・線種。<b>済み</b>、ADR-0070）→ ③自由曲線・楕円・寸法線・引き出し線・塗りの輪郭を今ある図形で出す（<b>済み</b>、ADR-0078）。曲線のずれは大きさの 10 万分の 1 まで。寸法は 1 つのまとまりになり、真ん中の四角で丸ごと動く</td></tr>
 <tr><td>部品を置く・編集する操作と、確認の窓が出たあとに点が打たれる不具合</td><td><a href="https://github.com/yukimasui/ymcad/issues/142">#142</a> <a href="https://github.com/yukimasui/ymcad/issues/139">#139</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">受け入れ基準は全部 ✅。いちばん怖い「変更があるのに、変更なしと言って閉じてしまう」は、乱数で 8 万手動かして 0 件。STRETCH は約 2,700 回試して、見えていた形と結果が全部一致（ADR-0079）</td></tr>
 <tr><td>部品の中身を、自分の色・線種・表示で描く</td><td><a href="https://github.com/yukimasui/ymcad/issues/147">#147</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">集めた DXF で、部品の中の色が参照とずれる図面が 67 枚 → 21 枚。レビュアーが別に書いた計算で、400 図面 × 10 状態の描画・選択・スナップが全部一致。部品 1 万個の図面の描画は速くなった</td></tr>
 <tr><td>書き出した DXF が、ほかの CAD で同じに見えるように</td><td><a href="https://github.com/yukimasui/ymcad/issues/136">#136</a> <a href="https://github.com/yukimasui/ymcad/issues/141">#141</a> <a href="https://github.com/yukimasui/ymcad/issues/146">#146</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">日本語の名前はシフト JIS で書いて、そう名乗る。値を変えて置いた部品は、その寸法のブロック（<code>扉_幅300</code>）として書く。使っている線種の定義と、図面の大きさに合わせた刻みも書く（ADR-0076）</td></tr>
@@ -222,14 +223,22 @@
 <tr><td class="num">105</td><td><span class="area">部品の編集</span><br><span class="sub">#142</span></td><td>画面の言葉は「インスタンス」をやめて「配置」にそろえた。Claude などから使う MCP の説明は「インスタンス」のまま</td><td>MCP の説明もそろえる</td></tr>
 <tr><td class="num">106</td><td><span class="area">保存していない印</span><br><span class="sub">#142</span></td><td><code>Ctrl+Z</code> で保存したときの図面に戻ったら「変更なし」。そのまま閉じると聞かれず、やり直しの手は失われる</td><td>一度でも変えたら、戻しても聞く</td></tr>
 <tr><td class="num">107</td><td><span class="area">STRETCH</span><br><span class="sub">#139</span></td><td>囲んだ図形は囲んだ端だけ、クリックで選んだ図形は丸ごと動く（AutoCAD と同じ）。クリックで選んだだけの <code>STRETCH</code> は移動になるが、何も言わない</td><td>「丸ごと動かします」と 1 行出す</td></tr>
+<tr><td class="num">108</td><td><span class="area">グループ</span><br><span class="sub">#132</span></td><td>全部が選ばれたグループは、<b>つかむ四角を真ん中に 1 つだけ</b>出し、動かすと全部が動く。DXF の寸法だけでなく、自分で作ったグループも同じ。1 つずつ直すには <code>UNGROUP</code></td><td>今までどおり図形ごとに四角を出す / 寸法だけ 1 つにする</td></tr>
+<tr><td class="num">109</td><td><span class="area">曲線</span><br><span class="sub">#132</span></td><td>つかむ四角が画面で 24px より近いと、間引く。拡大すると出てくる。間引かれた点の間を動かすと、そこだけとがる</td><td>間引かない / なめらかに動くようにする（曲線の図形を新しく作ることになる）</td></tr>
+<tr><td class="num">110</td><td><span class="area">DXF を開く</span><br><span class="sub">#132</span></td><td>矢印や塗りつぶしの三角は、輪郭だけの線で出す（塗りはハッチングと一緒に）</td><td>矢印だけ先に塗る</td></tr>
+<tr><td class="num">111</td><td><span class="area">DXF を開く</span><br><span class="sub">#132</span></td><td>寸法を分解（<code>EXPLODE</code>）しても、1 つのまとまりのまま。まとまりを解くのは <code>UNGROUP</code>（案内を出す）</td><td>AutoCAD のように、分解でまとまりも解く</td></tr>
+<tr><td class="num">112</td><td><span class="area">上書きの前に聞く</span><br><span class="sub">#132</span></td><td>曲線や寸法・作図線が「ただの線」になるだけでも、上書きの前に聞く</td><td>文字のように消えるものがあるときだけ聞く</td></tr>
+<tr><td class="num">113</td><td><span class="area">今のレイヤ</span><br><span class="sub">#132</span></td><td>開いたときの今のレイヤは、DXF が覚えているレイヤ → レイヤ 0 → 見えていて鍵の無い最初のレイヤ、の順に選ぶ（<code>.ymc</code> は、まだレイヤ 0 から）</td><td>いつもレイヤ 0</td></tr>
+<tr><td class="num">114</td><td><span class="area">DXF を開く</span><br><span class="sub">#132</span></td><td>とても多い曲線は、粗くして（200 万の点から）、最後は読まずに数える（1,000 万の点から）。どちらも知らせる</td><td>上限を変える</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
 <div class="tablewrap"><table>
 <tr><th>Issue</th><th>種類</th><th>内容</th><th>必要なこと</th></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/149">#149</a></td><td><span class="pill idea">候補</span></td><td>DXF の曲線・寸法線と、部品を置く操作の追いかけ（打ってからクリックしたときの動きをそろえる、線の多い寸法にもつかむ四角を出す、長い知らせ ほか）</td><td class="note">レビューから。急がない</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/143">#143</a></td><td><span class="pill idea">候補</span></td><td>描く・選ぶときの引っかかり（2 回のクリックで囲む、角丸の辺を引くと形が崩れる、角丸の半径を後から変える、描きかけのポリラインも守る ほか）</td><td class="note">操作レビューから</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/148">#148</a></td><td><span class="pill idea">候補</span></td><td>DXF の「切り抜いて表示するブロック」（XCLIP）が、切り抜かずに全部出る</td><td class="note">集めた 872 本のうち 17 本。実際の図面 158 本には無い</td></tr>
-<tr><td><a href="https://github.com/yukimasui/ymcad/issues/138">#138</a></td><td><span class="pill idea">候補</span></td><td>今のレイヤが保存されず、開き直すとレイヤ 0 に戻る</td><td class="note"><code>.ymc</code> の次の版上げ（文字）と一緒に</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/138">#138</a></td><td><span class="pill idea">候補</span></td><td>今のレイヤが <code>.ymc</code> に保存されず、開き直すとレイヤ 0 に戻る（DXF を開くときは、覚えているレイヤを使うようになった）</td><td class="note"><code>.ymc</code> の次の版上げ（文字）と一緒に</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/112">#112</a></td><td><span class="pill idea">候補</span></td><td>コンポーネントパネルの定義一覧: 配置数を出し、置かれたものを先に・匿名ブロックは末尾へ</td><td class="note">#111 の操作レビューから。実機の感想しだい</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/114">#114</a></td><td><span class="pill core">cad-core</span></td><td>相似な入れ子のインスタンスの解決に総数の上限が無い（小さな悪意あるファイルでメモリが尽きうる）</td><td class="note">#111 のコードレビューから</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/106">#106</a></td><td><span class="pill idea">候補</span></td><td>ヒントの改行の位置、HINT の切り替えを 2 つに分けるか（1・2 は PR #107 で済み）</td><td class="note">実機の感想しだい</td></tr>
@@ -244,13 +253,15 @@
 
 <h2 id="shots">画面</h2>
 <div class="grid">
+<figure style="grid-column:1/-1"><img src="img/dxf1225_shapes.png" alt="自由曲線・楕円・寸法・引き出し線・表のある DXF を開いた画面"><figcaption>DXF の曲線と寸法線（#132）: 確かめるために作った図面。前は、白い外枠しか出なかった。寸法を選ぶと全体が選ばれ、<b>真ん中の四角 1 つ</b>で丸ごと動く。文字はまだ出ない</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/dxf1225_ask.png" alt="上書きの前に、消えるものと、ただの線になるものを分けて聞く窓"><figcaption>上書きの前に聞く（#132）: 読めずに<b>消えるもの</b>と、形は残るが<b>ただの線になるもの</b>を分けて出す</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/place1225_ghost.png" alt="扉の部品を置く前に、30 度回した形が黄色い線で見えている画面"><figcaption>部品を置く（#142）: 扉を 30° 回して置こうとしているところ。<b>黄色い線</b>が、いま決めたら置かれる形。角度はカーソルのそばに出る</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/look1225_parts.png" alt="色の違う図形の入った部品を 2 つ、別のレイヤに置いた画面"><figcaption>部品の中身の色（#147）: 同じ部品を、違うレイヤに 2 つ置いたところ。中の図形は自分のレイヤの色・線種のまま。<b>レイヤ 0 で描いた外枠だけ</b>が、置いたレイヤの色になる（左は白、右は橙）</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dxf1225_write.png" alt="書き出した DXF を LibreCAD で開いた画面の、直す前と直した後"><figcaption>DXF を渡す（#136・#141）: ymcad が書き出した DXF を、別の CAD（LibreCAD）で開いたところ。<b>直す前</b>は扉（緑）が見えないほど小さく、レイヤの名前が化けていた。<b>直した後</b>は置いたとおりの寸法で、名前も読める</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dxf1225_read.png" alt="DXF を開いた画面の、直す前と直した後"><figcaption>DXF を開く（#132）: 確かめるために作った図面。<b>直す前</b>は、隠してある図形や用紙側の図枠が混ざり、色は灰色、線種は実線。<b>直した後</b>は、元の CAD で見える形に近い</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/ask1225_overwrite.png" alt="上書きの前に、何が消えるかを出して聞く 2 つの窓"><figcaption>上書きの前に聞く（#140）: 開いたときは読めなかったものを橙で知らせ、上書きしようとすると、何がいくつ消えるかを出して聞く。<code>Enter</code> は別の名前で保存するほう</figcaption></figure>
 <figure style="grid-column:1/-1"><img style="max-width:680px" src="img/autosave1224_recovery.png" alt="起動したときに出る、保存せずに終わった図面を開き直す窓"><figcaption>自動保存（#124）: 強制終了のあとに起動すると、保存していなかった図面を開き直せる。元のファイルは、保存するまで変わらない</figcaption></figure>
-<figure style="grid-column:1/-1"><img src="img/dxf1224_missing.png" alt="DXF を読んだとき、出ないところを赤で示した 3 枚の図面"><figcaption>DXF の調査（#132）: ネットで公開されている図面 3 枚。<b>赤いところが、いまの ymcad では出ない</b>（文字・寸法・ハッチング・引き出し線）。灰色は出ているところ</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/dxf1224_missing.png" alt="DXF を読んだとき、出ないところを赤で示した 3 枚の図面"><figcaption>DXF の調査（#132）: ネットで公開されている図面 3 枚。<b>赤いところが、調べたとき（12 月 24 日）の ymcad では出なかった</b>（文字・寸法・ハッチング・引き出し線）。灰色は出ているところ</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/arcs1224_draw.png" alt="ポリラインの途中で円弧に切り替えて描いているところと、角丸の矩形"><figcaption>ポリラインの円弧（#120）: 途中で <code>A</code> を打つと、直前の線になめらかにつながる円弧になる。右下は <code>RECTANGLE</code> の角丸（グリップで辺も角も動かせる）</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/font1224_sample.png" alt="線のフォントで書いた、寸法・間取り図・記号・英数字の見本"><figcaption>図面の文字に使う線のフォント（#10 の土台）。漢字・かな・記号・英数字を、どの PC でも同じ形で出す。文字を書くコマンドはこれから</figcaption></figure>
 <figure><img src="img/dxfblk1014_before.png" alt="修正前の間取り図"><figcaption>DXF のブロック（#109）修正前: 洗面台・便器・コンロ・洗濯機などブロックで描かれた部分が抜けている</figcaption></figure>
