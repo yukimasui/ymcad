@@ -17,13 +17,14 @@ use std::process::ExitCode;
 
 use cad_core::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, InsertInstance, SetBinding,
-    SetDefinitionParams, SetInstanceOverride, SetLayerProperties,
+    SetDefinitionParams, SetDrawingSettings, SetInstanceOverride, SetLayerProperties,
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
 use cad_core::expr::{parse, ParamType, Value};
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
+use cad_core::settings::DrawingSettings;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{
     AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId, Text,
@@ -252,6 +253,16 @@ fn build() -> cad_core::Result<Document> {
 
     // ---- 図面の設定（形式 v6 以降） ----
     doc.set_current_layer(walls)?;
+    let dim_style = DimStyle {
+        scale: 50.0,
+        ..DimStyle::default()
+    };
+    doc.apply(Box::new(SetDrawingSettings::new(
+        "DIM",
+        DrawingSettings {
+            dim_style: Some(dim_style),
+        },
+    )))?;
 
     Ok(doc)
 }

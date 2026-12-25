@@ -11,6 +11,7 @@ use crate::error::{CadError, Result};
 use crate::geom::Aabb;
 use crate::group::GroupTable;
 use crate::layer::{LayerId, LayerTable};
+use crate::settings::DrawingSettings;
 
 /// 1 つの図面。
 ///
@@ -26,6 +27,7 @@ pub struct Document {
     layers: LayerTable,
     groups: GroupTable,
     definitions: DefinitionTable,
+    settings: DrawingSettings,
     history: UndoStack,
     revision: u64,
     /// いまの中身の番号。適用するたびに新しい番号になり、取り消し・やり直しでは**元の番号に戻る**
@@ -51,6 +53,7 @@ impl Document {
             layers: LayerTable::new(),
             groups: GroupTable::new(),
             definitions: DefinitionTable::new(),
+            settings: DrawingSettings::default(),
         }
         .into_document()
     }
@@ -63,6 +66,7 @@ impl Document {
             layers: self.layers.clone(),
             groups: self.groups.clone(),
             definitions: self.definitions.clone(),
+            settings: self.settings,
         }
     }
 
@@ -90,6 +94,12 @@ impl Document {
     #[must_use]
     pub fn definitions(&self) -> &DefinitionTable {
         &self.definitions
+    }
+
+    /// 図面の設定。
+    #[must_use]
+    pub fn settings(&self) -> &DrawingSettings {
+        &self.settings
     }
 
     /// Undo 履歴。
@@ -151,11 +161,12 @@ impl Document {
     /// コマンドの `execute` が失敗した場合。
     pub fn apply(&mut self, mut command: Box<dyn Command>) -> Result<()> {
         {
-            let mut ctx = EditCtx::new(
+            let mut ctx = EditCtx::of_document(
                 &mut self.entities,
                 &mut self.layers,
                 &mut self.groups,
                 &mut self.definitions,
+                &mut self.settings,
             );
             command.execute(&mut ctx)?;
         }
@@ -183,11 +194,12 @@ impl Document {
         let name = applied.command.name();
 
         let result = {
-            let mut ctx = EditCtx::new(
+            let mut ctx = EditCtx::of_document(
                 &mut self.entities,
                 &mut self.layers,
                 &mut self.groups,
                 &mut self.definitions,
+                &mut self.settings,
             );
             applied.command.undo(&mut ctx)
         };
@@ -219,11 +231,12 @@ impl Document {
         let name = applied.command.name();
 
         let result = {
-            let mut ctx = EditCtx::new(
+            let mut ctx = EditCtx::of_document(
                 &mut self.entities,
                 &mut self.layers,
                 &mut self.groups,
                 &mut self.definitions,
+                &mut self.settings,
             );
             applied.command.execute(&mut ctx)
         };
@@ -300,6 +313,7 @@ pub struct DocumentCopy {
     layers: LayerTable,
     groups: GroupTable,
     definitions: DefinitionTable,
+    settings: DrawingSettings,
 }
 
 impl DocumentCopy {
@@ -311,12 +325,14 @@ impl DocumentCopy {
             layers,
             groups,
             definitions,
+            settings,
         } = self;
         Document {
             entities,
             layers,
             groups,
             definitions,
+            settings,
             history: UndoStack::default(),
             revision: 0,
             state: 0,

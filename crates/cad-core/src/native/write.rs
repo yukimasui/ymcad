@@ -103,6 +103,13 @@ pub fn write_to_bytes(doc: &Document) -> Vec<u8> {
 fn write_settings(w: &mut Writer, doc: &Document, index_of: &Indices) {
     let current = doc.layers().current();
     w.count(index_of.layers.get(&current).copied().unwrap_or(0));
+    match &doc.settings().dim_style {
+        Some(style) => {
+            w.u8(option_tag::SOME);
+            write_dim_style(w, style);
+        }
+        None => w.u8(option_tag::NONE),
+    }
 }
 
 /// パラメータの宣言を書く。

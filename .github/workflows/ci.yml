@@ -47,7 +47,8 @@ jobs:
           cargo run -q -p cad-core --example write_sample -- "$out/sample.ymc"
           python3 tools/validate_ymc.py "$out/sample.ymc" \
             --expect arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7 \
-            --expect-current-layer "壁 outer"
+            --expect-current-layer "壁 outer" \
+            --expect-dim-scale 50
 
           cargo run -q -p cad-core --example write_sample -- "$out/sample.dxf"
           python3 tools/validate_dxf_r12.py "$out/sample.dxf"

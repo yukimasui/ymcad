@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 use crate::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents,
-    SetDefinitionParams, SetLayerProperties,
+    SetDefinitionParams, SetDrawingSettings, SetLayerProperties,
 };
 use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Slot, Value};
 use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
@@ -36,6 +36,7 @@ use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp, MAX_LEVELS};
 use crate::geom::tolerance::eq_len;
 use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use crate::layer::{AciColor, ColorSpec, LayerId, LineType};
+use crate::settings::DrawingSettings;
 use crate::text::{HAlign, Text, TextAlign, VAlign};
 
 use super::{
@@ -95,6 +96,7 @@ struct DefinitionRecord {
 struct SettingsRecord {
     /// 現在レイヤ。書いていないか、範囲外なら `None`。
     current_layer: Option<usize>,
+    drawing: DrawingSettings,
 }
 
 /// バイト列からネイティブ形式の図面を読む。直して開いたときも、そのことは伝えない。
@@ -273,7 +275,15 @@ pub fn read_file_with_warnings(path: &Path) -> Result<(Document, Vec<String>)> {
 /// 図面の設定を読む。
 fn read_settings(r: &mut Reader<'_>, layer_count: usize) -> Result<SettingsRecord> {
     let current_layer = Some(r.count()?).filter(|index| *index < layer_count);
-    Ok(SettingsRecord { current_layer })
+    let dim_style = match r.u8()? {
+        option_tag::NONE => None,
+        option_tag::SOME => Some(read_dim_style(r)?),
+        other => return Err(r.error(format!("寸法の見た目の有無が不正です: {other}"))),
+    };
+    Ok(SettingsRecord {
+        current_layer,
+        drawing: DrawingSettings { dim_style },
+    })
 }
 
 fn read_layer(r: &mut Reader<'_>) -> Result<LayerRecord> {
@@ -681,6 +691,7 @@ fn build_document(
         None => doc.layers().current_on_open(None),
     };
     doc.set_current_layer(current)?;
+    doc.apply(Box::new(SetDrawingSettings::new("OPEN", settings.drawing)))?;
 
     // 開いた直後のファイルは Undo 履歴を持たず、未保存扱いにもしない。
     // `clear_history` を忘れると、読み込みに使ったコマンドが Undo できてしまう。

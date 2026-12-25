@@ -190,6 +190,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "SetBinding",
             "SetDefinitionContents",
             "SetDefinitionParams",
+            "SetDrawingSettings",
             "SetInstanceOverride",
             "SetLayerProperties",
             "StretchEntities",

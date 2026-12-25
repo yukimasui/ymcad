@@ -13,6 +13,7 @@ pub mod offset;
 #[cfg(test)]
 mod redo_ids_tests;
 pub mod replace_geometry;
+mod settings_ops;
 pub mod stack;
 pub mod stretch;
 pub mod transform;
@@ -29,6 +30,7 @@ pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use layer_ops::{AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetLayerProperties};
 pub use offset::OffsetEntities;
 pub use replace_geometry::ReplaceGeometries;
+pub use settings_ops::SetDrawingSettings;
 pub(crate) use stack::Applied;
 pub use stack::UndoStack;
 pub use stretch::StretchEntities;

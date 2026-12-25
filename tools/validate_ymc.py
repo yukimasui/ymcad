@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import struct
 import sys
 import unicodedata
@@ -44,7 +45,7 @@ VERSION_WITH_BULGES = 4
 VERSION_WITH_TEXT = 5
 # 寸法（図形の種類 8）が入った最初の版。
 VERSION_WITH_DIMENSIONS = 6
-# 図面の設定（現在レイヤ）が入った最初の版。
+# 図面の設定（現在レイヤと、これから置く寸法の見た目）が入った最初の版。
 VERSION_WITH_SETTINGS = 6
 
 KIND_NAMES = {
@@ -163,7 +164,7 @@ class Cursor:
         return len(self.data) - self.pos
 
 
-def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | None]:
+def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | None, float | None]:
     """形式を検査し、図形種別ごとの件数と、現在レイヤの名前（v5 までは None）を返す。"""
     c = Cursor(data)
 
@@ -316,6 +317,7 @@ def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | 
 
     # ---- 形式 v6 以降: 図面の設定 ----
     current_layer = None
+    dim_scale = None
     if version >= VERSION_WITH_SETTINGS:
         index = c.u32()
         if index >= layer_count:
@@ -325,6 +327,13 @@ def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | 
         current_layer = layer_names[index]
         if verbose:
             print(f"  現在レイヤ {current_layer!r}")
+        if read_option(c, "図面の設定", "見た目"):
+            style = read_dim_style(c, "図面の設定")
+            if not all(math.isfinite(v) for v in style):
+                raise ValidationError(f"図面の設定（寸法）: 有限でない数があります（{style}）")
+            dim_scale = style[2]
+            if verbose:
+                print(f"  寸法の尺度 {dim_scale}")
 
     # ---- 最も効く検査: 末尾でぴったり尽きること ----
     if c.remaining() != 0:
@@ -343,7 +352,7 @@ def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | 
 
     if verbose:
         print(f"エンティティ {entity_count} 件（定義の中身を含む内訳）: {counts}")
-    return counts, current_layer
+    return counts, current_layer, dim_scale
 
 
 def check_acyclic(names: list[str], references: list[set[int]]) -> None:
@@ -484,6 +493,25 @@ def read_option(c: Cursor, where: str, what: str) -> bool:
     return tag == OPTION_SOME
 
 
+def read_dim_style(c: Cursor, where: str) -> list[float]:
+    """寸法の見た目を読んで検査し、有限でなければならない数の並びを返す。"""
+    text, arrow, offset, overrun, gap, scale, factor = (c.f64() for _ in range(7))
+    sizes = {"文字の高さ": text, "矢印の大きさ": arrow, "尺度": scale, "倍率": factor}
+    for name, value in sizes.items():
+        if not value > 0.0:
+            raise ValidationError(f"{where}（寸法）: {name}が正ではありません（{value}）")
+    for name, value in {"離れ": offset, "出": overrun, "文字の離れ": gap}.items():
+        if not value >= 0.0:
+            raise ValidationError(f"{where}（寸法）: {name}が負です（{value}）")
+    arrow_shape, decimals, angle_decimals, flags = (c.u8() for _ in range(4))
+    if arrow_shape > MAX_DIM_ARROW:
+        raise ValidationError(f"{where}: 未知の寸法の矢印 {arrow_shape}")
+    if max(decimals, angle_decimals) > MAX_DIM_DECIMALS:
+        raise ValidationError(f"{where}（寸法）: 小数の桁が多すぎます")
+    if flags & ~DIM_KNOWN_FLAGS:
+        raise ValidationError(f"{where}: 寸法に未定義のフラグビット {flags:#04x}")
+    return [*sizes.values(), offset, overrun, gap]
+
 def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
     """寸法の中身を読んで検査し、有限でなければならない数の並びを返す。"""
     if version < VERSION_WITH_DIMENSIONS:
@@ -505,22 +533,7 @@ def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
     if read_option(c, where, "文字の場所"):
         flat += [c.f64(), c.f64()]
 
-    text, arrow, offset, overrun, gap, scale, factor = (c.f64() for _ in range(7))
-    sizes = {"文字の高さ": text, "矢印の大きさ": arrow, "尺度": scale, "倍率": factor}
-    for name, value in sizes.items():
-        if not value > 0.0:
-            raise ValidationError(f"{where}（寸法）: {name}が正ではありません（{value}）")
-    for name, value in {"離れ": offset, "出": overrun, "文字の離れ": gap}.items():
-        if not value >= 0.0:
-            raise ValidationError(f"{where}（寸法）: {name}が負です（{value}）")
-    arrow_shape, decimals, angle_decimals, flags = (c.u8() for _ in range(4))
-    if arrow_shape > MAX_DIM_ARROW:
-        raise ValidationError(f"{where}: 未知の寸法の矢印 {arrow_shape}")
-    if max(decimals, angle_decimals) > MAX_DIM_DECIMALS:
-        raise ValidationError(f"{where}（寸法）: 小数の桁が多すぎます")
-    if flags & ~DIM_KNOWN_FLAGS:
-        raise ValidationError(f"{where}: 寸法に未定義のフラグビット {flags:#04x}")
-    return [*flat, *sizes.values(), offset, overrun, gap]
+    return [*flat, *read_dim_style(c, where)]
 
 
 def read_entity(
@@ -680,6 +693,7 @@ def main() -> int:
         help="期待する図形の内訳（例: line=3,arc=1）。指定した種別だけ照合する",
     )
     parser.add_argument("--expect-current-layer", help="期待する現在レイヤの名前")
+    parser.add_argument("--expect-dim-scale", type=float, help="期待する、これから置く寸法の尺度")
     parser.add_argument("--verbose", action="store_true", help="中身を表示する")
     args = parser.parse_args()
 
@@ -690,7 +704,7 @@ def main() -> int:
         return 1
 
     try:
-        counts, current_layer = validate(data, verbose=args.verbose)
+        counts, current_layer, dim_scale = validate(data, verbose=args.verbose)
         if args.expect:
             want = parse_expect(args.expect)
             for name, n in want.items():
@@ -701,6 +715,10 @@ def main() -> int:
         if args.expect_current_layer not in (None, current_layer):
             raise ValidationError(
                 f"現在レイヤが違います: 期待 {args.expect_current_layer!r}、実際 {current_layer!r}"
+            )
+        if args.expect_dim_scale not in (None, dim_scale):
+            raise ValidationError(
+                f"寸法の尺度が違います: 期待 {args.expect_dim_scale}、実際 {dim_scale}"
             )
     except ValidationError as e:
         print(f"NG: {e}", file=sys.stderr)
