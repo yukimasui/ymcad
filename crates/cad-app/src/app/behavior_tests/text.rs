@@ -81,8 +81,8 @@ fn a_text_is_selected_by_a_window() {
         (area.min, on, vec![], "一部だけを窓で"),
         (on, area.min, vec![id], "一部だけを交差で"),
         (
-            Point2::new(blank.x + 2.0, blank.y + 2.0),
-            Point2::new(blank.x - 2.0, blank.y - 2.0),
+            Point2::new(blank.x + 8.0, blank.y + 8.0),
+            Point2::new(blank.x - 8.0, blank.y - 8.0),
             vec![],
             "余白の中だけを交差で",
         ),
