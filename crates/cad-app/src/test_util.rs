@@ -112,7 +112,7 @@ pub fn write_dxf_with_shapes(path: &Path) {
         + &line("0", 0, [0, -20, 120, -20])
         + &arrow(0, 6)
         + &arrow(120, 114)
-        + "0\nMTEXT\n8\n0\n10\n60\n20\n-18\n40\n4\n1\n120\n";
+        + "0\nMTEXT\n8\n0\n10\n60\n20\n-19\n40\n4\n71\n8\n1\n120\n";
     let table: String = [0, 8, 16]
         .map(|y| line("0", 0, [0, -y, 40, -y]))
         .into_iter()
