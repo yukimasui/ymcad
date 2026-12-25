@@ -9,9 +9,10 @@
 //! データは Noto Sans CJK JP の Thin から作った（SIL OFL 1.1。[`LICENSE`]）。形式と由来は
 //! `assets/strokefont/README.md`、作り方は `tools/strokefont/README.md` に書いてある。
 
-use crate::geom::Point2;
+use crate::geom::{Line, Point2};
 use std::cmp::Ordering;
 use std::fmt;
+use std::sync::OnceLock;
 
 /// フォントのデータのライセンス（SIL Open Font License 1.1）の全文。
 ///
@@ -53,6 +54,21 @@ pub fn glyph(c: char) -> Glyph {
         return NOTHING;
     }
     BUILTIN.find(c).unwrap_or(TOFU)
+}
+
+/// [`coarse_glyph`] の線が、[`glyph`] の線からずれてよい幅。大文字の高さに対する倍率。
+pub(super) const COARSE_SAG: f64 = 0.04;
+
+/// 点を間引いた字形。小さく描くと [`glyph`] と見分けが付かず、点は 6 割ほどで済む。
+///
+/// 初めて呼んだときに、全部の字をまとめて間引く。
+pub(super) fn coarse_glyph(c: char) -> Glyph {
+    static COARSE: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+    if is_invisible(c) {
+        return NOTHING;
+    }
+    let (index, data) = COARSE.get_or_init(|| BUILTIN.thinned(COARSE_SAG));
+    Font { index, data }.find(c).unwrap_or(TOFU)
 }
 
 /// 文字 `c` を豆腐にせずに出せるか。
@@ -187,6 +203,35 @@ impl Font {
         Some((u32::from_le_bytes(*code), usize::try_from(offset).ok()?))
     }
 
+    /// 線が `sag`（大文字の高さに対する倍率）より動かない点を除いた、索引とデータ。
+    fn thinned(&self, sag: f64) -> (Vec<u8>, Vec<u8>) {
+        let (mut index, mut data) = (Vec::with_capacity(self.index.len()), Vec::new());
+        for (code, offset) in (0..self.len()).filter_map(|i| self.entry(i)) {
+            let Some((&advance, strokes)) = self.data.get(offset..).and_then(<[u8]>::split_first)
+            else {
+                continue;
+            };
+            let Ok(offset) = u32::try_from(data.len()) else {
+                break;
+            };
+            index.extend_from_slice(&code.to_le_bytes());
+            index.extend_from_slice(&offset.to_le_bytes());
+            data.push(advance);
+            for stroke in (Glyph { advance, strokes }).strokes() {
+                let count_at = data.len();
+                data.push(1);
+                data.extend_from_slice(&stroke.xy[..2]);
+                let points: Vec<Point2> = stroke.points().collect();
+                thin_out(&points, 0, sag, &mut |i| {
+                    data[count_at] += 1;
+                    data.extend_from_slice(&stroke.xy[2 * i..2 * i + 2]);
+                });
+            }
+            data.push(0);
+        }
+        (index, data)
+    }
+
     fn find(&self, c: char) -> Option<Glyph> {
         let (mut lo, mut hi) = (0, self.len());
         while lo < hi {
@@ -202,6 +247,23 @@ impl Font {
             }
         }
         None
+    }
+}
+
+/// 折れ線 `points` のうち、省くと線が `sag` より動く点の番号と、最後の点の番号を、順に `keep` へ渡す。
+/// 番号は `points` の最初の点を `first` とする。
+fn thin_out(points: &[Point2], first: usize, sag: f64, keep: &mut impl FnMut(usize)) {
+    let last = points.len() - 1;
+    let straight = Line::new(points[0], points[last]);
+    let farthest = (1..last)
+        .map(|i| (i, straight.dist_to(points[i])))
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    match farthest {
+        Some((i, dist)) if dist > sag => {
+            thin_out(&points[..=i], first, sag, keep);
+            thin_out(&points[i..], first + i, sag, keep);
+        }
+        _ => keep(first + last),
     }
 }
 
@@ -298,6 +360,35 @@ mod tests {
         }
         // 末尾でぴったり尽きる。
         assert_eq!(end, BUILTIN.data.len());
+    }
+
+    /// 間引いた字形は、どの字も、線の数と両端が同じで、線がほとんど動かない。短い折れは残る。
+    #[test]
+    fn coarse_glyphs_keep_their_shape() {
+        let (mut all, mut left) = (0, 0);
+        for i in 0..BUILTIN.len() {
+            let (code, _) = BUILTIN.entry(i).expect("索引を読める");
+            let c = char::from_u32(code).expect("文字のコード");
+            let coarse = coarse_glyph(c);
+            assert_eq!(coarse.advance, glyph(c).advance);
+            assert_eq!(coarse.strokes().count(), glyph(c).strokes().count());
+            for (thin, stroke) in coarse.strokes().zip(glyph(c).strokes()) {
+                let points: Vec<Point2> = stroke.points().collect();
+                let kept: Vec<Point2> = thin.points().collect();
+                assert_eq!((kept.first(), kept.last()), (points.first(), points.last()));
+                for p in &points {
+                    let lines = kept.windows(2).map(|w| Line::new(w[0], w[1]).dist_to(*p));
+                    let off = lines.fold(f64::INFINITY, f64::min);
+                    assert!(off <= COARSE_SAG, "「{c}」が {off} ずれます");
+                }
+                all += points.len();
+                left += kept.len();
+            }
+        }
+        assert!(3 * left < 2 * all, "点が減っていません: {all} → {left}");
+        // 「1」の先の折れが無いと、斜めの線に見える。
+        let one = coarse_glyph('1').strokes().map(|s| s.points().len());
+        assert!(one.max() >= Some(3));
     }
 
     #[test]

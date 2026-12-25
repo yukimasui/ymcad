@@ -133,6 +133,23 @@ fn small_letters_are_drawn_as_one_shape_in_place() {
     assert!(mesh_points(&viewport(3.5), 1.0).is_empty());
 }
 
+/// 小さい字の線の帯は、どの角でも細らず、伸びもしない（「4」の尖った角が細ると、斜めの線が消えて見える）。
+#[test]
+fn small_letters_keep_their_width_at_corners() {
+    let text = Text::new(Point2::ORIGIN, 3.0, "4A1図");
+    let width = 1.0;
+    let shapes = drawn_shapes(&viewport(2.0), &text, LineType::Continuous, width);
+    let [egui::Shape::Mesh(mesh)] = shapes.as_slice() else {
+        panic!("1 つの図形でない: {shapes:?}");
+    };
+    for cut in mesh.vertices.chunks(3) {
+        for edge in [&cut[0], &cut[2]] {
+            let half = (edge.pos - cut[1].pos).length();
+            assert!((0.99..1.7).contains(&half), "{half}");
+        }
+    }
+}
+
 /// 画面の外の文字は、大きくても小さくても描かない。
 #[test]
 fn text_outside_the_view_is_not_drawn() {

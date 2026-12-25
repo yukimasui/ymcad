@@ -16,6 +16,9 @@ const FADED_PX: f32 = 8.0;
 /// [`SmallLines`] で描く線の、いちばん太いもの [px]。乗せたときの太い帯は、角が欠けて見えるので入れない。
 const THIN_STROKE_PX: f32 = 2.5;
 
+/// 前後の線の向きの余弦がこれより小さい角は、[`SmallLines`] の帯を切り離す（100 度ほどより急に曲がる角）。
+const SHARP_TURN: f32 = -0.2;
+
 /// 文字を描く。
 pub(super) fn draw_text(
     painter: &egui::Painter,
@@ -42,8 +45,7 @@ pub(super) fn draw_text(
 /// 小さい字の線。三角形を直接並べて、1 つの文字を 1 つの図形にまとめる。
 ///
 /// 折れ線を 1 本ずつ egui に渡すと、小さい字の何千個もある図面では、線の数だけの入れ物と三角形への
-/// 変換に時間を取られる。ここでは区間ごとに、真ん中が濃く、外へ向かって消える帯を置く。角のつなぎ目は
-/// 作らない（小さい字では見えない）。
+/// 変換に時間を取られる。ここでは線ごとに、真ん中が濃く、外へ向かって消える帯を置く。
 struct SmallLines<'a> {
     vp: &'a Viewport,
     /// 見えている範囲（モデル空間）。線幅ぶん広げてある。
@@ -51,9 +53,11 @@ struct SmallLines<'a> {
     color: egui::Color32,
     /// 線の真ん中から、消える所までの幅。
     half: f32,
-    mesh: egui::Mesh,
-    /// `mesh` の頂点の数。
-    vertices: u32,
+    /// 線の点を、続けて並べたもの。三角形は、数が決まってから [`Self::draw`] でまとめて作る
+    /// （頂点は場所を取るので、作りながら入れ物を伸ばすと、そのたびの写しで遅くなる）。
+    points: Vec<egui::Pos2>,
+    /// 線ごとの、`points` での終わり。
+    ends: Vec<usize>,
 }
 
 impl<'a> SmallLines<'a> {
@@ -65,54 +69,83 @@ impl<'a> SmallLines<'a> {
             view: vp.visible_model_rect().expanded(margin),
             color: stroke.color,
             half: 0.5 * (stroke.width + pixel),
-            mesh: egui::Mesh::default(),
-            vertices: 0,
+            points: Vec::new(),
+            ends: Vec::new(),
         }
     }
 
     fn add(&mut self, points: &[Point2]) {
-        let is_inside = points.iter().all(|p| self.view.contains(*p));
+        if points.iter().all(|p| self.view.contains(*p)) {
+            self.push(points);
+            return;
+        }
         for pair in points.windows(2) {
-            let line = Line::new(pair[0], pair[1]);
-            let seen = if is_inside {
-                Some(line)
-            } else {
-                line.clip_to(self.view)
-            };
-            if let Some(seen) = seen {
-                let (a, b) = (seen.a, seen.b);
-                self.band(self.vp.model_to_screen(a), self.vp.model_to_screen(b));
+            if let Some(seen) = Line::new(pair[0], pair[1]).clip_to(self.view) {
+                self.push(&[seen.a, seen.b]);
             }
         }
     }
 
-    /// `a` から `b` への帯。
-    fn band(&mut self, a: egui::Pos2, b: egui::Pos2) {
-        let side = (b - a).normalized().rot90() * self.half;
-        if side == egui::Vec2::ZERO {
-            return;
-        }
-        let clear = egui::Color32::TRANSPARENT;
-        for (offset, color) in [
-            (-side, clear),
-            (egui::Vec2::ZERO, self.color),
-            (side, clear),
-        ] {
-            self.mesh.colored_vertex(a + offset, color);
-            self.mesh.colored_vertex(b + offset, color);
-        }
-        let first = self.vertices;
-        for i in [first, first + 2] {
-            self.mesh.add_triangle(i, i + 1, i + 2);
-            self.mesh.add_triangle(i + 1, i + 3, i + 2);
-        }
-        self.vertices += 6;
+    fn push(&mut self, points: &[Point2]) {
+        let on_screen = points.iter().map(|p| self.vp.model_to_screen(*p));
+        self.points.extend(on_screen);
+        self.ends.push(self.points.len());
     }
 
     fn draw(self, painter: &egui::Painter) {
-        if !self.mesh.is_empty() {
-            painter.add(egui::Shape::mesh(self.mesh));
+        if self.points.is_empty() {
+            return;
         }
+        let mut mesh = egui::Mesh::default();
+        mesh.reserve_vertices(3 * self.points.len());
+        mesh.reserve_triangles(4 * (self.points.len() - self.ends.len()));
+        let vertex = |pos, color| egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        };
+        let clear = egui::Color32::TRANSPARENT;
+        // 帯の切れ目を置く。`side` は、線の真ん中から端への向き。次の切れ目とつなぐなら `goes_on`。
+        // 1 つずつ足す `colored_vertex` と `add_triangle` より、まとめて足すほうが速い。
+        let mut next = 0;
+        let mut cut = |p: egui::Pos2, side: egui::Vec2, goes_on: bool| {
+            let side = side * self.half;
+            mesh.vertices.extend_from_slice(&[
+                vertex(p - side, clear),
+                vertex(p, self.color),
+                vertex(p + side, clear),
+            ]);
+            if goes_on {
+                let triangles = [0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4];
+                mesh.indices.extend_from_slice(&triangles.map(|i| next + i));
+            }
+            next += 3;
+        };
+        let mut start = 0;
+        for end in self.ends {
+            let line = &self.points[start..end];
+            start = end;
+            let mut before: Option<egui::Vec2> = None;
+            for (i, p) in line.iter().enumerate() {
+                let after = line.get(i + 1).map(|q| (*q - *p).normalized().rot90());
+                match (before, after) {
+                    // 緩い角は、前後の帯の端が交わる所でつなぐ。
+                    (Some(a), Some(b)) if a.dot(b) > SHARP_TURN => {
+                        cut(*p, (a + b) / (1.0 + a.dot(b)), true);
+                    }
+                    // 尖った角でつなぐと、「4」や「A」の先が伸びるか、細って消える。
+                    (Some(a), Some(b)) => {
+                        cut(*p, a, false);
+                        cut(*p, b, true);
+                    }
+                    (Some(a), None) => cut(*p, a, false),
+                    (None, Some(b)) => cut(*p, b, true),
+                    (None, None) => {}
+                }
+                before = after;
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
