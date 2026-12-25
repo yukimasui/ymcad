@@ -4,7 +4,7 @@ use cad_core::command::{
     AddEntities, AddLayer, DefineComponent, SetCurrentLayer, SetLayerProperties,
 };
 use cad_core::component::{shown_parts, Placement};
-use cad_core::geom::{Line, Point2};
+use cad_core::geom::{Line, Point2, Polyline};
 use cad_core::{AciColor, Entity, Geometry, Instance, LayerId};
 use egui_kittest::Harness;
 
@@ -151,6 +151,94 @@ fn contents_that_vanish_with_the_part_are_counted() {
             }
             assert_eq!(h.state().doc.entities().len(), 4, "{command}");
             assert_eq!(warnings(&h), expected, "{command}");
+        }
+    }
+}
+
+/// 新しく見えなくなった中身は、同時に見えるようになった中身と打ち消さずに数える。ポリラインを一緒に
+/// 分解しても、同じ部品を 2 つ分解しても、消すだけのときも、数を間違えない。
+#[test]
+fn contents_that_appear_do_not_hide_the_ones_that_vanish() {
+    let drawing = |parts: &[f64], polyline: bool| {
+        let mut h = drawing_with(&["柱"]);
+        let inner = h.state().doc.definitions().by_name("MARU").expect("定義");
+        let nested = Instance::new(inner, Placement::at(Point2::new(0.0, 40.0)));
+        let contents = vec![
+            line(Point2::ORIGIN, LayerId::ZERO),
+            line(Point2::new(0.0, 20.0), layer(&h, "床")),
+            Entity::new(Geometry::Instance(nested), layer(&h, "壁")),
+        ];
+        let define = DefineComponent::new("COMPONENT", "SOTO", Point2::ORIGIN, contents);
+        let shown = layer(&h, "家具");
+        let doc = &mut h.state_mut().doc;
+        doc.apply(Box::new(define)).expect("定義");
+        let outer = doc.definitions().by_name("SOTO").expect("定義");
+        let mut placed = Vec::new();
+        if polyline {
+            let shape = Polyline::rectangle(Point2::new(150.0, 10.0), Point2::new(190.0, 40.0));
+            placed.push(Entity::new(Geometry::Polyline(shape), shown));
+        }
+        for y in parts {
+            let part = Instance::new(outer, Placement::at(Point2::new(100.0, *y)));
+            placed.push(Entity::new(Geometry::Instance(part), shown));
+        }
+        doc.apply(Box::new(AddEntities::many("INSERT", placed)))
+            .expect("配置");
+        set_visible(&mut h, "0", false);
+        set_visible(&mut h, "壁", false);
+        h
+    };
+    // 分解は入れ子の中まで開くので、「壁」と一緒に隠れていた「柱」の線は見えるようになる。
+    let said = |count: usize| {
+        vec![format!(
+            "中身の {count} 個は、非表示のレイヤ「0」にあるので見えません。{HOW}"
+        )]
+    };
+    for (parts, polyline, command, expected) in [
+        (&[100.0][..], false, "X", said(1)),
+        (&[100.0], true, "X", said(1)),
+        (&[100.0, 200.0], true, "X", said(2)),
+        (&[100.0, 200.0], true, "E", vec![]),
+        (&[100.0], false, "BE", said(1)),
+    ] {
+        let mut h = drawing(parts, polyline);
+        run(&mut h, command);
+        if command == "BE" {
+            click_model(&mut h, Point2::new(130.0, 120.0));
+        } else {
+            run(&mut h, "ALL");
+            run(&mut h, "");
+        }
+        assert_eq!(warnings(&h), expected, "{command} {parts:?} {polyline}");
+    }
+}
+
+/// 現在のレイヤが非表示のまま描いたら、描いた図形が見えないことと出し方を言う。続けて描いても 1 行だけで、
+/// いつも最後に出る。描くのをやめて残した分も同じ。
+#[test]
+fn drawing_on_a_hidden_current_layer_says_so() {
+    let said =
+        format!("描いた図形は、非表示のレイヤ「壁」（現在のレイヤ）にあるので見えません。{HOW}");
+    for (typed, count) in [
+        (&["L", "100,100", "200,100", "200,200"][..], 2),
+        (&["C", "100,100", "20"], 1),
+        (&["REC", "100,100", "200,200"], 1),
+        (&["PL", "100,100", "200,100", "200,200", ""], 1),
+        (&["PL", "100,100", "200,100", "<Esc>"], 1),
+    ] {
+        for visible in [true, false] {
+            let mut h = drawing_with(&["0"]);
+            set_current(&mut h, "壁");
+            set_visible(&mut h, "壁", visible);
+            for typed in typed {
+                match *typed {
+                    "<Esc>" => press(&mut h, egui::Key::Escape),
+                    typed => run(&mut h, typed),
+                }
+            }
+            assert_eq!(h.state().doc.entities().len(), count, "{typed:?}");
+            let expected = if visible { vec![] } else { vec![said.clone()] };
+            assert_eq!(warnings(&h), expected, "{typed:?}");
         }
     }
 }

@@ -48,8 +48,8 @@ mod shown;
 
 pub use binding::{Binding, ParamDecl, Slot};
 pub use shown::{
-    count_shapes, is_hidden, layer_keeping_looks, layer_to_replace, shown_bbox, shown_contents,
-    shown_parts, Look, ShapeCount, ShownPart,
+    count_lost, count_shapes, is_hidden, layer_keeping_looks, layer_to_replace, shown_bbox,
+    shown_contents, shown_parts, Look, ShapeCount, ShownPart,
 };
 
 use std::borrow::Cow;

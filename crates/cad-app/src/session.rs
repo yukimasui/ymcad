@@ -4,6 +4,7 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
+use cad_core::component;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
@@ -11,7 +12,7 @@ use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
-use crate::editing::{self, EditHistory, EditSession, EXIT_COMMAND};
+use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
@@ -128,6 +129,7 @@ pub const MAX_GRIP_SELECTION: usize = 100;
 const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP で確定）";
 /// コンポーネントの編集を終えたときの案内。
 const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
+const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod steps;
 
@@ -153,6 +155,11 @@ pub struct Session {
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
     /// AutoCAD は交差窓を複数回重ねられるので蓄積する。
     crossing_rects: Vec<Aabb>,
+    /// 選択のうち、交差窓で選んだ図形。残りはクリックや窓選択で選んだもので、STRETCH が丸ごと動かす。
+    ///
+    /// 窓との重なりから後で求めると、グループの相方として一緒に選ばれたものや、伸ばした後にもう一度
+    /// 伸ばすものを、個別に選んだものと取り違える。
+    crossed: Selection,
     /// このフレームで発生したビュー操作。
     view_actions: Vec<ViewAction>,
     /// このフレームで発生した UI 要求。
@@ -171,6 +178,8 @@ pub struct Session {
     /// なるので、[`Self::drop_note`] は返さない。移した直後は選択が空なので、選択の版だけでは
     /// 空のまま進む操作（Undo など）で消えない。
     drop_note: Option<DropNote>,
+    /// これから置くものは置いても見えない、と前もって言った文（[`Self::foretell_unseen`]）。
+    foretold: Option<String>,
 }
 
 impl Default for Session {
@@ -194,11 +203,13 @@ impl Session {
             editing: None,
             edit_history: EditHistory::default(),
             crossing_rects: Vec::new(),
+            crossed: Selection::new(),
             view_actions: Vec::new(),
             ui_actions: Vec::new(),
             settings: ToolSettings::default(),
             cursor: None,
             drop_note: None,
+            foretold: None,
         }
     }
 
@@ -248,6 +259,7 @@ impl Session {
             gripping: self.is_gripping(),
             wants_entity: !self.awaiting_selection && self.wants_entity(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
+            click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
             can_step_back: self.can_step_back(),
         })
     }
@@ -270,6 +282,14 @@ impl Session {
         self.tool.as_ref().is_some_and(|t| t.wants_entity())
     }
 
+    /// カーソルを図形の点へ吸い付けるか。点を受け取らない段階で印を出すと、クリックで決まるように見える。
+    #[must_use]
+    pub fn wants_snap(&self) -> bool {
+        self.wants_point()
+            && !self.wants_entity()
+            && self.tool.as_ref().is_some_and(|t| t.takes_point())
+    }
+
     /// コンポーネントの編集中か。
     #[must_use]
     pub fn editing(&self) -> Option<&EditSession> {
@@ -286,23 +306,74 @@ impl Session {
             return;
         };
 
-        if let Err(reason) = session.finish(doc) {
-            self.cmdline.error(format!(
-                "編集を終えられません: {reason}\n  {}から {EXIT_COMMAND} してください",
-                reason.fix()
-            ));
+        // 編集中に保存したファイルは、編集を終えた形をしている（`ToSave`）。そこから変えていなければ、
+        // 終えた図面はファイルと同じ。
+        let saved = !doc.is_dirty();
+        let untouched = session.leave_untouched(doc);
+        if untouched {
+            self.edit_history.undo();
+        } else if let Err(reason) = session.finish(doc) {
+            self.refuse_to_end(&session, &reason, doc);
             // 編集は続けられるよう、セッションを戻す。
             self.editing = Some(session);
             return;
+        } else {
+            self.edit_history.push(Some(session.clone()), None);
         }
-        self.cmdline.info(EDIT_ENDED);
+        if saved {
+            doc.mark_saved(None);
+        }
+        self.cmdline.info(if untouched {
+            EDIT_ENDED_UNTOUCHED
+        } else {
+            EDIT_ENDED
+        });
         if let Some(note) = session.moved_to_another_layer(doc) {
             self.cmdline.warn(note);
         }
         let back = unseen::hidden_part(doc, session.entrance(), "を図面に戻しましたが");
         self.tell_unseen(back);
+        self.leave_selection();
+    }
+
+    /// 編集の内と外を行き来したので、選択を空にする。
+    ///
+    /// 外で選んであった図形が残ると、中身を消すつもりの Delete で、薄く出ている外の図面が消える（ADR-0079）。
+    fn leave_selection(&mut self) {
         self.selection.clear();
-        self.edit_history.push(Some(session), None);
+        self.forget_windows();
+    }
+
+    /// 編集を終えられない理由を出す。原因の配置があれば、選択して、見える所へ動かす（Issue #142）。
+    ///
+    /// 画面の外や、ほかの図形に紛れた所へ複写していると、言葉だけでは、どれを消せばよいのか探せない。
+    fn refuse_to_end(&mut self, session: &EditSession, reason: &Unfinished, doc: &Document) {
+        let culprits = session.cyclic_parts(doc);
+        let (found, hidden): (Vec<_>, Vec<_>) = culprits
+            .into_iter()
+            .partition(|id| selection::is_editable(doc, *id));
+        let fix = if found.is_empty() {
+            reason.fix()
+        } else {
+            self.selection.clear();
+            self.forget_windows();
+            for id in &found {
+                self.selection.insert(*id);
+            }
+            self.view_actions
+                .push(ViewAction::Reveal(bounds_of(doc, &found)));
+            format!(
+                "原因の配置 {} 個を選択しました。Delete で消すか、U で戻して",
+                found.len()
+            )
+        };
+        self.cmdline.error(format!(
+            "編集を終えられません: {reason}\n  {fix}から {EXIT_COMMAND} してください"
+        ));
+        let hidden = hidden
+            .into_iter()
+            .find_map(|id| unseen::hidden_part(doc, id, "が中にありますが"));
+        self.tell_unseen(hidden);
     }
 
     /// 実行中のツールが**生の文字列**を待っているか。
@@ -383,11 +454,12 @@ impl Session {
         self.cancel();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
-        self.crossing_rects.clear();
+        self.forget_windows();
         self.editing = None;
         self.edit_history = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
+        self.foretold = None;
     }
 
     /// 実行中のコマンドの外で図面が変わった後に、選択と実行中のツールの前提を確かめる
@@ -502,8 +574,10 @@ impl Session {
             selection: &self.selection,
             layer: doc.layers().current(),
             crossing_rects: &self.crossing_rects,
+            crossed: &self.crossed,
             settings: self.settings,
             editing: self.editing.as_ref(),
+            typed: self.cmdline.typed_number(),
         }
     }
 
@@ -517,6 +591,12 @@ impl Session {
             return Vec::new();
         }
         tool.preview(c, &self.ctx(doc))
+    }
+
+    /// ラバーバンドの形を決めている、いまの値（[`Tool::readout`]）。
+    #[must_use]
+    pub fn readout(&self, cursor: Option<Point2>, doc: &Document) -> Option<String> {
+        self.tool.as_ref()?.readout(cursor?, &self.ctx(doc))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -569,8 +649,10 @@ impl Session {
             Some((cmd, note, tool.name()))
         });
         if let Some((cmd, note, name)) = kept {
+            let shown = unseen::Before::new(doc, []);
             if self.apply(cmd, name, doc) {
                 self.cmdline.info(note);
+                self.tell_unseen(shown.note(doc));
                 // 残したので「取り消し」とは言わない。
                 self.end_tool();
             }
@@ -607,7 +689,7 @@ impl Session {
         self.stop_tool();
         if !gripping {
             self.selection.clear();
-            self.crossing_rects.clear();
+            self.forget_windows();
         }
     }
 
@@ -873,18 +955,27 @@ impl Session {
         self.cmdline.remember_command(tool.name());
         let wants_selection = tool.wants_selection();
         self.steps.clear();
+        self.foretold = None;
         self.tool = Some(tool);
 
         if wants_selection && self.selection.is_empty() {
             // 選択をやり直すので、前のコマンドが使った範囲も捨てる。
-            self.crossing_rects.clear();
+            self.forget_windows();
             self.awaiting_selection = true;
         } else if wants_selection {
             // 既に選択済みならそのまま先へ進む。
             self.feed_tool(StepInput::SelectionReady, doc);
             // 始める前に済んでいた選択は、このコマンドの手ではない。ここから戻るとコマンドが終わる。
             self.steps.clear();
+        } else if let Some(input) = self
+            .tool
+            .as_ref()
+            .and_then(|tool| tool.step_from_selection(&self.ctx(doc)))
+        {
+            self.feed_tool(input, doc);
+            self.steps.clear();
         }
+        self.foretell_unseen(doc);
     }
 
     fn run_immediate(&mut self, cmd: Immediate, doc: &mut Document) {
@@ -971,6 +1062,7 @@ impl Session {
             (None, true) => "コンポーネントの編集を始める前に戻りました",
             (None, false) => EDIT_ENDED,
         });
+        self.leave_selection();
         self.cmdline.stop_key_repeat();
     }
 
@@ -1004,6 +1096,7 @@ impl Session {
             StepOutcome::Continue => {
                 self.record_step(before, false, doc);
                 self.tool = Some(tool);
+                self.foretell_unseen(doc);
             }
             StepOutcome::Reject(msg) => {
                 self.cmdline.error(msg);
@@ -1021,8 +1114,10 @@ impl Session {
                 self.apply_and_tell(cmd, name, Some(note), doc);
             }
             StepOutcome::ApplyAndContinue(cmd) => {
+                let shown = unseen::Before::new(doc, []);
                 if self.apply(cmd, name, doc) {
                     self.record_step(before, true, doc);
+                    self.tell_unseen(shown.note(doc));
                 } else {
                     self.record_refused_step(before, tool.as_ref(), doc);
                 }
@@ -1041,7 +1136,7 @@ impl Session {
                 let shown = unseen::Before::new(doc, [instance]);
                 match EditSession::enter(doc, instance) {
                     Ok(session) => {
-                        self.selection.retain_existing(doc);
+                        self.leave_selection();
                         let before = self.editing.replace(session.clone());
                         self.edit_history.push(before, Some(session));
                         self.cmdline.info(EDITING_NOTE);
@@ -1072,8 +1167,23 @@ impl Session {
             if let Some(note) = note {
                 self.cmdline.info(note);
             }
+            // 前もって言ったことは、置いた後の案内が引き継ぐ。同じことを 2 行にしない。
+            if let Some(foretold) = self.foretold.take() {
+                self.cmdline.retract_warning(&foretold);
+            }
             self.tell_unseen(shown.note(doc));
         }
+    }
+
+    /// 置き場所を聞いているコンポーネントが、置いても見えないものなら、決めさせる前に言う（Issue #142）。
+    /// 仮の形が出ないので、黙っていると、何を置こうとしているのか分からない。
+    fn foretell_unseen(&mut self, doc: &Document) {
+        let placing = self.tool.as_ref().and_then(|tool| tool.about_to_place());
+        let Some(def) = placing else {
+            return;
+        };
+        self.foretold = unseen::before_placing(doc, def);
+        self.tell_unseen(self.foretold.clone());
     }
 
     /// 結果が見えないことを、警告の色で言う。続けて何個も置くと同じ文になるので、前に出した行は消す。
@@ -1185,13 +1295,15 @@ impl Session {
         doc: &mut Document,
         picker: &mut dyn Picker,
     ) {
+        self.forget_stale_windows();
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
-            ClickTarget::Point(p) => self.feed_tool(StepInput::Point(p), doc),
+            ClickTarget::Point(p) => self.point_clicked(p, doc),
             ClickTarget::Entity { id, at } => self.feed_tool(StepInput::Entity { id, at }, doc),
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
                     self.selection.clear();
+                    self.forget_stale_windows();
                 }
             }
             ClickTarget::Select(members) => {
@@ -1200,11 +1312,58 @@ impl Session {
                     if shift {
                         self.selection.remove(member);
                     } else {
-                        self.selection.insert(member);
+                        self.select_whole(member);
                     }
                 }
+                self.forget_stale_windows();
                 self.record_selecting(before, false, doc);
             }
+        }
+    }
+
+    /// 点を待っている段階のクリック。数値を打ちかけていれば、見えている仮の形のとおり、その数値で
+    /// 確定する（[`Tool::click_confirms_typed`]）。読めない文字なら、`Enter` と同じように断る。
+    fn point_clicked(&mut self, p: Point2, doc: &mut Document) {
+        let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
+        if !self.cmdline.has_input() || !self.tool.as_deref().is_some_and(confirms) {
+            self.feed_tool(StepInput::Point(p), doc);
+            return;
+        }
+        if self.cmdline.is_composing() {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してからクリックしてください");
+            return;
+        }
+        let number = self.cmdline.typed_number();
+        let text = self.cmdline.take_input();
+        self.cmdline.push_line(LineKind::Input, format!("> {text}"));
+        let input = number.map_or(StepInput::Word(text), StepInput::Number);
+        self.feed_tool(input, doc);
+    }
+
+    /// 選択が空なら、交差窓の記録も捨てる（Issue #139）。
+    ///
+    /// 記録は「いまの選択を、どの窓で選んだか」。選択が空になっても残すと、次に選んだ図形に前の窓が
+    /// 当てはめられ、STRETCH が何も動かさない。選択は図形の削除や取り消しでも空になるので、選ぶ操作の
+    /// 前と後の両方で呼ぶ。
+    fn forget_stale_windows(&mut self) {
+        if self.selection.is_empty() {
+            self.forget_windows();
+        }
+    }
+
+    /// 選択に使った交差窓の記録を捨てる。
+    fn forget_windows(&mut self) {
+        self.crossing_rects.clear();
+        self.crossed.clear();
+    }
+
+    /// 図形を個別に（交差窓でなく）選択へ足す。
+    fn select_whole(&mut self, id: EntityId) {
+        if !self.selection.contains(id) {
+            self.selection.insert(id);
+            // 前に交差窓で選び、外してから選び直したものは、個別に選んだものになる。
+            self.crossed.remove(id);
         }
     }
 
@@ -1227,7 +1386,7 @@ impl Session {
             return;
         }
         self.selection.clear();
-        self.crossing_rects.clear();
+        self.forget_windows();
         for member in selection::expand_to_group(doc, id) {
             self.selection.insert(member);
         }
@@ -1339,10 +1498,10 @@ impl Session {
     ///
     /// 対象はクリックで拾える図形と同じ判定（`selection::selectable_ids`）。非表示・ロックされた
     /// レイヤの図形は入らず、グループのうちロック・非表示の一員も入らない（Issue #51 案 A）。
-    /// インプレース編集中に薄く表示されている図形も入る（クリックで拾えるので。ユーザー判断 6）。
     ///
-    /// インプレース編集中は、選んだうち編集の外の図形の数を案内に添える（Issue #74 の 3。続けて
-    /// ERASE すると外も消えることが案内から読めるように）。
+    /// コンポーネントの編集中は、**編集している中身だけ**を選ぶ（ADR-0079）。外の図形もクリックや
+    /// 囲みでは選べるが、全選択してから消す・動かすのは、中身を描き直すとき。外まで入ると、編集とは
+    /// 関係の無い図面が消える。前から選んであった外の図形も外す。除いた数は案内に添える。
     ///
     /// 選択は UI の状態なので `Command` にはしない（図面も Undo の履歴も変えない）。
     /// 選択待ちなら選択待ちのまま（Enter で確定すると ERASE などが全部に効く）。
@@ -1353,18 +1512,21 @@ impl Session {
             self.info_once(SELECT_ALL_UNAVAILABLE);
             return false;
         }
+        self.forget_stale_windows();
         let before = self.checkpoint(doc);
         let mut selected = 0;
         let mut outside_edit = 0;
         for id in selection::selectable_ids(doc) {
-            self.selection.insert(id);
-            selected += 1;
-            if self.editing.as_ref().is_some_and(|e| !e.contains(id)) {
+            if self.editing.as_ref().is_none_or(|e| e.contains(id)) {
+                self.select_whole(id);
+                selected += 1;
+            } else {
+                self.selection.remove(id);
                 outside_edit += 1;
             }
         }
         self.record_selecting(before, false, doc);
-        let excluded = doc.entities().len().saturating_sub(selected);
+        let excluded = doc.entities().len().saturating_sub(selected + outside_edit);
         self.cmdline
             .info(select_all_notice(selected, outside_edit, excluded));
         true
@@ -1430,6 +1592,7 @@ impl Session {
         if self.wants_point() {
             return;
         }
+        self.forget_stale_windows();
         let before = self.checkpoint(doc);
         let hits = selection::pick_in_rect(doc, rect, mode);
         let hit_any = !hits.is_empty();
@@ -1437,20 +1600,25 @@ impl Session {
             for member in selection::expand_to_group(doc, id) {
                 if shift {
                     self.selection.remove(member);
-                } else {
+                } else if mode == WindowMode::Crossing {
                     self.selection.insert(member);
+                    self.crossed.insert(member);
+                } else {
+                    self.select_whole(member);
                 }
             }
         }
 
         // STRETCH が使う範囲。交差選択のときだけ、追加選択の場合だけ覚える。
-        // Shift での選択解除では範囲を増やさない（動かす対象を広げてしまうため）。
-        let widens = mode == WindowMode::Crossing && !shift;
+        // Shift での選択解除では範囲を増やさない（動かす対象を広げてしまうため）。何も掛からなかった
+        // 窓も数えない（クリックで選んだ図形は丸ごと動くはずが、動く点の無い窓の中だけになってしまう）。
+        let widens = mode == WindowMode::Crossing && !shift && hit_any;
         if widens {
             self.crossing_rects.push(rect);
         }
+        self.forget_stale_windows();
         // 選び済みの図形に交差窓を重ねると、選択は同じでも STRETCH の動かす点が増えるので 1 手に数える。
-        self.record_selecting(before, widens && hit_any, doc);
+        self.record_selecting(before, widens, doc);
     }
 
     /// 選択待ちを終える。
@@ -1467,21 +1635,37 @@ impl Session {
     }
 }
 
-/// 全選択の案内（選んだ数、インプレース編集の外の数、除いた数）。
+/// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
+fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
+    let bounds = |entity: &Entity| {
+        let parts = component::shown_parts(entity, defs, layers);
+        let bounded = parts.filter(|part| part.geom.is_bounded(defs));
+        let shown = bounded.map(|part| part.geom.bbox(defs)).reduce(Aabb::union);
+        shown.or(match &entity.geom {
+            Geometry::Instance(i) => Some(Aabb::from_points([i.placement.origin])),
+            _ => None,
+        })
+    };
+    entities.filter_map(bounds).fold(Aabb::EMPTY, Aabb::union)
+}
+
+/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数）。
 ///
 /// 添え書きは 1 組の括弧にまとめる（「（A）（B）」と並ぶと読みにくい）。
 fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> String {
     let mut notes = Vec::new();
     if outside_edit > 0 {
-        notes.push(format!("編集の外の {outside_edit} 個を含む"));
+        notes.push(format!("編集の外の {outside_edit} 個"));
     }
     if excluded > 0 {
-        notes.push(format!("非表示・ロック中のレイヤの {excluded} 個は除く"));
+        notes.push(format!("非表示・ロック中のレイヤの {excluded} 個"));
     }
     let note = if notes.is_empty() {
         String::new()
     } else {
-        format!("（{}）", notes.join("。"))
+        format!("（{}は除く）", notes.join("と、"))
     };
     if selected == 0 {
         format!("全選択: 選べるオブジェクトがありません{note}")
@@ -4112,12 +4296,18 @@ mod flow_tests {
         let (mut s, mut doc) = setup_two_line_component();
         feed(&mut s, &mut doc, "BE");
         click(&mut s, &mut doc, 5.0, 0.0);
+        for text in ["L", "0,8", "10,8"] {
+            feed(&mut s, &mut doc, text);
+        }
+        enter(&mut s, &mut doc);
         feed(&mut s, &mut doc, "BC");
         assert_eq!(instance_count(&doc), 1);
 
         // 出るのを取り消す → 編集中の要素が戻る。
         feed(&mut s, &mut doc, "U");
-        assert_eq!(doc.entities().len(), 2, "線分 2 本へ戻る");
+        assert_eq!(doc.entities().len(), 3, "線分 3 本へ戻る");
+        feed(&mut s, &mut doc, "U");
+        assert_eq!(doc.entities().len(), 2, "描いた線を取り消した");
         // 入るのを取り消す → インスタンスへ戻る。
         feed(&mut s, &mut doc, "U");
         assert_eq!(instance_count(&doc), 1);

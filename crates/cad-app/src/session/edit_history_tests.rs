@@ -104,6 +104,7 @@ fn undoing_the_end_of_an_edit_resumes_it() {
 #[test]
 fn redoing_enters_and_leaves_the_edit_again() {
     let (mut s, mut doc) = editing_window();
+    draw(&mut s, &mut doc, "0,7", "10,7");
     feed(&mut s, &mut doc, "BC");
     feed(&mut s, &mut doc, "U");
     assert!(s.editing().is_some());
@@ -112,7 +113,7 @@ fn redoing_enters_and_leaves_the_edit_again() {
     assert_eq!(last(&s), EDIT_ENDED);
     assert_eq!(doc.entities().len(), 2);
 
-    feed_all(&mut s, &mut doc, &["U", "U"]);
+    feed_all(&mut s, &mut doc, &["U", "U", "U"]);
     assert!(s.editing().is_none());
     feed(&mut s, &mut doc, "REDO");
     assert_eq!(members(&s, &doc).len(), 2, "入るのをやり直した");
@@ -129,23 +130,24 @@ fn redoing_enters_and_leaves_the_edit_again() {
 #[test]
 fn two_edits_stay_in_step_all_the_way_back_and_forth() {
     let (mut s, mut doc) = editing_window();
+    draw(&mut s, &mut doc, "0,7", "10,7");
     feed(&mut s, &mut doc, "BC");
     enter_edit(&mut s, &mut doc);
     draw(&mut s, &mut doc, "0,8", "10,8");
     feed(&mut s, &mut doc, "BC");
-    assert_eq!(definition_len(&doc), 3, "前提: 2 回目に 1 本足した");
+    assert_eq!(definition_len(&doc), 4, "前提: 1 本ずつ足した");
 
-    // 2 回目を終える → 足した線 → 2 回目に入る → 1 回目を終える → 1 回目に入る。
-    for want in [true, true, false, true, false] {
+    // 2 回目を終える → 足した線 → 2 回目に入る → 1 回目を終える → 足した線 → 1 回目に入る。
+    for want in [true, true, false, true, true, false] {
         feed(&mut s, &mut doc, "U");
         assert_eq!(s.editing().is_some(), want, "{}", last(&s));
     }
     assert_eq!(definition_len(&doc), 2);
-    for want in [true, false, true, true, false] {
+    for want in [true, true, false, true, true, false] {
         feed(&mut s, &mut doc, "REDO");
         assert_eq!(s.editing().is_some(), want, "{}", last(&s));
     }
-    assert_eq!(definition_len(&doc), 3);
+    assert_eq!(definition_len(&doc), 4);
     assert_eq!(doc.entities().len(), 2, "中身は図面に残らない");
     assert!(s.cmdline.history().all(|l| l.kind != LineKind::Error));
 }
@@ -157,12 +159,14 @@ fn an_abandoned_edit_does_not_come_back() {
     feed(&mut s, &mut doc, "U");
     draw(&mut s, &mut doc, "0,70", "10,70");
     enter_edit(&mut s, &mut doc);
+    draw(&mut s, &mut doc, "0,8", "10,8");
     feed(&mut s, &mut doc, "BC");
     let undo = |s: &mut Session, doc: &mut Document| {
         feed(s, doc, "U");
         s.editing().is_some()
     };
     assert!(undo(&mut s, &mut doc), "終えたのを取り消す");
+    assert!(undo(&mut s, &mut doc), "中の線を取り消す");
     assert!(!undo(&mut s, &mut doc), "入るのを取り消す");
     assert!(!undo(&mut s, &mut doc), "線を取り消す");
     assert_eq!(doc.entities().len(), 2);
@@ -194,6 +198,7 @@ fn an_edit_outlives_its_start_in_the_history() {
 #[test]
 fn replacing_the_document_forgets_the_edits() {
     let (mut s, mut doc) = editing_window();
+    draw(&mut s, &mut doc, "0,8", "10,8");
     feed(&mut s, &mut doc, "BC");
     s.document_replaced();
     assert!(s.edit_history.undo().is_none());

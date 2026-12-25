@@ -109,13 +109,11 @@ impl ReplaceGeometries {
             }
             if let (Geometry::Instance(old), Geometry::Instance(new)) = (old_geom, new_geom) {
                 if old.definition != new.definition {
-                    return Err(CadError::NotEditable(
-                        "インスタンスの参照する定義は変えられません",
-                    ));
+                    return Err(CadError::NotEditable("配置の参照する定義は変えられません"));
                 }
                 if old.overrides != new.overrides {
                     return Err(CadError::NotEditable(
-                        "インスタンスのパラメータはここでは変えられません",
+                        "配置のパラメータはここでは変えられません",
                     ));
                 }
             }

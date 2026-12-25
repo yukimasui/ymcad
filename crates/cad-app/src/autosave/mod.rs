@@ -245,7 +245,7 @@ impl Autosave {
     ) -> (Option<String>, Option<f64>) {
         let note = self.receive(now);
         if !doc.is_dirty() {
-            // 保存した（か、まだ何も変えていない）。
+            // 保存した（か、まだ何も変えていない、変えたのを取り消して保存したときの図面に戻った）。
             self.discard();
             return (note, None);
         }
@@ -347,7 +347,8 @@ impl Autosave {
 
     /// いまの図面の自動保存を消す。
     ///
-    /// **呼んでよいのは、利用者が保存したか、保存しないと決めた後だけ。** 保存した後は、すぐに呼ぶ。
+    /// **呼んでよいのは、利用者が保存したか、保存しないと決めたか、取り消して保存したときの図面に戻った
+    /// 後だけ**（ファイルに無い変更が残っていない）。保存した後は、すぐに呼ぶ。
     /// 同じフレームで続けて図面が変わると、[`Self::tick`] は保存したことに気づかない。
     pub fn discard(&mut self) {
         if let Some(old) = self.inherited.take() {

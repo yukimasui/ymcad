@@ -63,7 +63,7 @@ impl Kind {
             Self::Arc => "円弧",
             Self::Polyline => "ポリライン",
             Self::Xline => "作図線",
-            Self::Instance => "インスタンス",
+            Self::Instance => "配置",
         }
     }
 }

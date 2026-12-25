@@ -28,6 +28,7 @@ mod grips;
 mod hint;
 mod hover;
 mod overwrite;
+mod place_part;
 mod polyline_arcs;
 mod properties;
 mod rename;

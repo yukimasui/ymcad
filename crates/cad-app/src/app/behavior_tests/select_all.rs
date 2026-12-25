@@ -368,10 +368,10 @@ fn typing_all_when_idle_is_still_an_unknown_command() {
     );
 }
 
-/// インプレース編集中の全選択は編集の外の図形も含む（ユーザー判断 6）。続けて ERASE すると外も
-/// 消えることが読めるよう、案内に外の数を添える（Issue #74 の 3）。
+/// コンポーネントの編集中の全選択は、編集している中身だけ。続けて Delete を押しても、外の図形は消えない
+/// （ADR-0079）。
 #[test]
-fn ctrl_a_while_editing_in_place_counts_the_entities_outside() {
+fn ctrl_a_while_editing_a_component_leaves_the_outside_alone() {
     use cad_core::command::{DefineComponent, InsertInstance};
     use cad_core::component::Placement;
 
@@ -410,14 +410,17 @@ fn ctrl_a_while_editing_in_place_counts_the_entities_outside() {
         outside.iter().all(|id| !editing.contains(*id)),
         "前提: 2 本は編集の外"
     );
-    let all = h.state().doc.entities().len();
-
     press_ctrl_a(&mut h);
-    assert_eq!(h.state().session.selection.len(), all, "外も含めて全部");
+    let contents = editing.members(&h.state().doc).0;
+    assert_eq!(h.state().session.selection.to_vec(), contents);
     assert_eq!(
         last_info(&h).as_deref(),
-        Some(format!("全選択: {all} 個のオブジェクトを選択（編集の外の 2 個を含む）").as_str()),
+        Some("全選択: 1 個のオブジェクトを選択（編集の外の 2 個は除く）"),
     );
+
+    press(&mut h, egui::Key::Delete);
+    let left: Vec<EntityId> = h.state().doc.entities().ids().collect();
+    assert_eq!(left, outside, "外の線分は残る");
 }
 
 /// 改名欄で Ctrl+A を押すと、欄の文字の全選択になり、図形は選ばれない（PR #71・Issue #68 の穴が

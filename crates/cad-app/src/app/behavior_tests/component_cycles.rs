@@ -4,7 +4,7 @@
 //!   保存したファイルが二度と開けなかった
 //! - コンポーネントの中身だけが使っているレイヤを削除する
 
-use cad_core::command::{AddLayer, DefineComponent, InsertInstance};
+use cad_core::command::{AddLayer, DefineComponent, InsertInstance, SetLayerProperties};
 use cad_core::component::{DefinitionId, Placement};
 use cad_core::geom::{Line, Point2};
 use cad_core::native::{read::read_from_bytes, write::write_to_bytes};
@@ -119,7 +119,8 @@ fn insert_accepts_every_component_outside_an_edit() {
 }
 
 /// INSERT 以外（複写など）で入り込んだ自分自身と、それを含むものは、ENDCOMP が断る。心当たりが
-/// 無くても直せるように、何をすればよいかまで出す。編集は続き、そのとおりにすれば終えられる。
+/// 無くても直せるように、原因の配置を選択して、何をすればよいかまで出す。編集は続き、そのとおりにすれば
+/// 終えられる。
 #[test]
 fn endcomp_refuses_a_copy_of_the_component_and_the_edit_goes_on() {
     /// 「扉」のインスタンスの上の点。
@@ -128,23 +129,18 @@ fn endcomp_refuses_a_copy_of_the_component_and_the_edit_goes_on() {
         (
             ON_OTHER_FRAME,
             "編集を終えられません: コンポーネント「枠」の中に「枠」自身は入れられません\n  \
-             編集中に置いた（複写した）「枠」を消すか、U で戻してから ENDCOMP してください",
+             原因の配置 1 個を選択しました。Delete で消すか、U で戻してから ENDCOMP してください",
         ),
         (
             ON_DOOR,
             "編集を終えられません: コンポーネント「枠」の中に「扉」は入れられません\
              （「扉」が「枠」を含んでいます）\n  \
-             編集中に置いた（複写した）「扉」を消すか、U で戻してから ENDCOMP してください",
+             原因の配置 1 個を選択しました。Delete で消すか、U で戻してから ENDCOMP してください",
         ),
     ];
     type Fix = fn(&mut Harness<'static, CadApp>);
     const FIXES: [(&str, Fix); 2] = [
-        ("消す", |h| {
-            let copy = drawing(h).last().expect("複写したもの").0;
-            h.state_mut().session.selection.clear();
-            h.state_mut().session.selection.insert(copy);
-            run(h, "ERASE");
-        }),
+        ("消す", |h| press(h, egui::Key::Delete)),
         ("U で戻す", |h| run(h, "U")),
     ];
     for (outside, refusal) in COPIES {
@@ -174,6 +170,8 @@ fn endcomp_refuses_a_copy_of_the_component_and_the_edit_goes_on() {
             assert!(h.state().session.editing().is_some(), "編集は続く");
             assert_eq!(drawing(&h), copied, "図面はそのまま");
             assert_eq!(definition(&h), before, "定義もそのまま");
+            let copy = drawing(&h).last().expect("複写したもの").0;
+            assert_eq!(h.state().session.selection.to_vec(), [copy]);
 
             fix(&mut h);
             run(&mut h, "ENDCOMP");
@@ -181,6 +179,78 @@ fn endcomp_refuses_a_copy_of_the_component_and_the_edit_goes_on() {
             assert!(reopens(&h), "{what}: {refusal}");
         }
     }
+}
+
+/// 原因の配置が画面の外にあれば、見える所まで動かす。もう見えていれば、視点は変えない。いくつあっても
+/// 全部を選び、外に元からある配置は選ばない。
+#[test]
+fn endcomp_brings_every_culprit_into_view() {
+    for (copies, moves) in [
+        (&["200,0"][..], false),
+        (&["90000,0"], true),
+        (&["200,0", "-90000,50000"], true),
+    ] {
+        let (mut h, _) = drawing_with_frames(false);
+        enter_edit(&mut h, ON_FRAME);
+        select_at(&mut h, ON_OTHER_FRAME);
+        run(&mut h, "COPY");
+        run(&mut h, "0,0");
+        for to in copies {
+            run(&mut h, to);
+        }
+        press(&mut h, egui::Key::Enter);
+        let all = drawing(&h);
+        let made = &all[all.len() - copies.len()..];
+        let before = h.state().viewport;
+
+        run(&mut h, "ENDCOMP");
+        let ids: Vec<_> = made.iter().map(|(id, _)| *id).collect();
+        assert_eq!(h.state().session.selection.to_vec(), ids, "{copies:?}");
+        let error = errors(&h).pop().expect("断った");
+        let count = format!("原因の配置 {} 個を選択しました", copies.len());
+        assert!(error.contains(&count), "{error}");
+        let app = h.state();
+        let seen = app.viewport.visible_model_rect();
+        for (_, entity) in made {
+            assert!(
+                seen.contains_aabb(&entity.bbox(app.doc.definitions())),
+                "{copies:?}: {seen:?}"
+            );
+        }
+        let moved = app.viewport.center() != before.center();
+        assert_eq!(moved, moves, "{copies:?}");
+    }
+}
+
+/// 原因の配置が隠れていたら、選択できない代わりに、どのレイヤにあるかを言う。
+#[test]
+fn endcomp_names_the_layer_hiding_the_culprit() {
+    let (mut h, frame) = drawing_with_frames(false);
+    let doc = &mut h.state_mut().doc;
+    doc.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
+        .expect("追加");
+    let walls = doc.layers().by_name("壁").expect("ある");
+    enter_edit(&mut h, ON_FRAME);
+    let app = h.state_mut();
+    let at = Placement::at(Point2::new(200.0, 100.0));
+    let copy = InsertInstance::new("COPY", frame, at, walls);
+    app.session.apply_external(Box::new(copy), &mut app.doc);
+    let hide = SetLayerProperties::new(walls).visible(false);
+    app.session.apply_external(Box::new(hide), &mut app.doc);
+    settle(&mut h);
+
+    run(&mut h, "ENDCOMP");
+    assert!(h.state().session.selection.is_empty());
+    let error = errors(&h).pop().expect("断った");
+    assert!(error.contains("（複写した）「枠」を消すか"), "{error}");
+    assert_eq!(
+        lines_of(&h, LineKind::Warning),
+        [
+            "「枠」が中にありますが、置いたレイヤ「壁」が非表示なので見えません。\
+          出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください\
+          （Ctrl+Z で取り消し）"
+        ]
+    );
 }
 
 /// 中身をすべて消したままでは編集を終えられず、編集は続く。
