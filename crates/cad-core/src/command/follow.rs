@@ -214,7 +214,7 @@ impl Moves {
         if !eq_len(old, new) {
             let out = (on - center) * (new / old - 1.0);
             match &mut moved.shape {
-                DimShape::Radius { on, .. } | DimShape::Diameter { on, .. } => *on = *on + out,
+                DimShape::Radius { on, .. } | DimShape::Diameter { on, .. } => *on += out,
                 DimShape::Linear { .. } | DimShape::Angular { .. } => {}
             }
             moved.text_at = moved.text_at.map(|p| p + out);
