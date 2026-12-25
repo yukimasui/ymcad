@@ -127,32 +127,10 @@ impl Extent {
 ///
 /// これより小さいと、漢字はつぶれて読めない。図面全体を表示すると、読めない字の線が何百万本にもなる。
 const READABLE_PX: f64 = 4.0;
-/// 字の線の点を、これより細かくは描かない [px]。
+/// 大文字の高さがこれより小さい文字は、点を間引いた字形（[`font::coarse_glyph`]）で描く [px]。
 ///
 /// 漢字は 1 文字に 50 点ほどあり、小さく見えるときは、ほとんどが同じ画素に重なる。
-const STEP_PX: f64 = 0.7;
-/// 大文字の高さが [`SMALL_PX`] より小さい字の [`STEP_PX`]。
-const SMALL_STEP_PX: f64 = 1.2;
-const SMALL_PX: f64 = 6.0;
-
-/// 折れ線の途中の点のうち、前に残した点と終わりの点から `step` 以上離れたものだけを `kept` に残す。
-/// 両端は必ず残す。
-fn thin_out(points: &[Point2], step: f64, kept: &mut Vec<Point2>) {
-    kept.clear();
-    let [first, middle @ .., last] = points else {
-        return;
-    };
-    kept.push(*first);
-    for p in middle {
-        if kept[kept.len() - 1].dist(*p) >= step {
-            kept.push(*p);
-        }
-    }
-    if kept.len() > 1 && kept[kept.len() - 1].dist(*last) < step {
-        kept.pop();
-    }
-    kept.push(*last);
-}
+const COARSE_PX: f64 = 12.0;
 
 impl Text {
     /// 行送り。`line_spacing` が 1 のときの、高さに対する倍率。
@@ -265,11 +243,21 @@ impl Text {
     /// 字の線を順に `f` へ渡す（図面の座標の折れ線。どれも 2 点以上）。
     ///
     /// `points` は点を並べる入れ物。続けて呼ぶときに同じものを渡すと、確保が 1 回で済む。
-    pub fn for_each_stroke(&self, points: &mut Vec<Point2>, mut f: impl FnMut(&[Point2])) {
+    pub fn for_each_stroke(&self, points: &mut Vec<Point2>, f: impl FnMut(&[Point2])) {
+        self.strokes_with(font::glyph, points, f);
+    }
+
+    /// [`Self::for_each_stroke`] を、`find` で引いた字形で行う。
+    fn strokes_with(
+        &self,
+        find: fn(char) -> font::Glyph,
+        points: &mut Vec<Point2>,
+        mut f: impl FnMut(&[Point2]),
+    ) {
         // `to_model` と同じ計算。向きを 1 点ずつ求め直さないように、ここで 1 回だけ求める。
         let along = Vec2::from_angle(self.rotation);
         let up = along.perp();
-        self.for_each_glyph(&self.layout(), |pen, glyph| {
+        self.for_each_glyph(&self.layout(), find, |pen, glyph| {
             for stroke in glyph.strokes() {
                 points.clear();
                 points.extend(stroke.points().map(|p| {
@@ -289,17 +277,16 @@ impl Text {
 
     /// 1 画素が図面の長さ `px` の画面に描く線を、順に `f` へ渡す。
     ///
-    /// 読める大きさなら字の線（画素より細かい点は省く）。読めない大きさなら、行ごとに、大文字の高さの
+    /// 読める大きさなら字の線（小さい字では、見た目の変わらない点を省く）。読めない大きさなら、行ごとに、大文字の高さの
     /// 真ん中を通る線を 1 本。
     pub fn for_each_visible_stroke(&self, px: f64, mut f: impl FnMut(&[Point2])) {
         if self.is_readable_at(px) {
-            let is_small = self.height < SMALL_PX * px;
-            let step = if is_small { SMALL_STEP_PX } else { STEP_PX } * px;
-            let mut kept = Vec::new();
-            self.for_each_stroke(&mut Vec::new(), |points| {
-                thin_out(points, step, &mut kept);
-                f(&kept);
-            });
+            let find = if self.height < COARSE_PX * px {
+                font::coarse_glyph
+            } else {
+                font::glyph
+            };
+            self.strokes_with(find, &mut Vec::new(), f);
             return;
         }
         let middle = Vec2::new(0.0, 0.5 * self.height);
@@ -311,11 +298,16 @@ impl Text {
     }
 
     /// 字を順に、置く場所（文字の座標系での、ベースラインの左端）と一緒に `f` へ渡す。
-    fn for_each_glyph(&self, layout: &Layout<'_>, mut f: impl FnMut(Point2, font::Glyph)) {
+    fn for_each_glyph(
+        &self,
+        layout: &Layout<'_>,
+        find: fn(char) -> font::Glyph,
+        mut f: impl FnMut(Point2, font::Glyph),
+    ) {
         for line in &layout.lines {
             let mut pen = line.origin;
             for c in line.text.chars() {
-                let glyph = font::glyph(c);
+                let glyph = find(c);
                 f(pen, glyph);
                 pen.x += glyph.advance() * self.height * self.width_factor;
             }
@@ -372,7 +364,7 @@ impl Text {
     pub fn bbox(&self) -> Aabb {
         let layout = self.layout();
         let mut extent = self.local_frame(&layout);
-        self.for_each_glyph(&layout, |pen, glyph| {
+        self.for_each_glyph(&layout, font::glyph, |pen, glyph| {
             for p in glyph.strokes().flat_map(|s| s.points()) {
                 let p = self.scaled_from(pen, p);
                 extent.min = Point2::new(extent.min.x.min(p.x), extent.min.y.min(p.y));
@@ -391,7 +383,7 @@ impl Text {
         let layout = self.layout();
         let p = self.to_local(p);
         let mut best = self.local_frame(&layout).dist_to(p) + 0.25 * self.height;
-        self.for_each_glyph(&layout, |pen, glyph| {
+        self.for_each_glyph(&layout, font::glyph, |pen, glyph| {
             for stroke in glyph.strokes() {
                 let mut points = stroke.points().map(|p| self.scaled_from(pen, p));
                 let Some(mut from) = points.next() else {
