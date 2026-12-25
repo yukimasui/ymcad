@@ -298,7 +298,7 @@ const TOO_HEAVY: &str =
 /// カーソルを通る形にするとき、元の図形から離れていなければならない長さ [px]。
 const MIN_REACH_PX: f64 = 5.0;
 
-const TOO_CLOSE: &str = "置く側へカーソルを動かしてください";
+const TOO_CLOSE: &str = "元の線に近すぎます。置く側へカーソルを動かしてください";
 
 const BAD_DISTANCE: &str = "距離は 0 より大きい値を指定してください";
 
