@@ -26,7 +26,7 @@ pub struct Baseline {
 pub struct Missing {
     /// 図面に何も残っていないもの。
     pub gone: Gone,
-    /// 線は図面にあるが、上書きするとただの線になるもの（`寸法 25・楕円 1・作図線 3`）。
+    /// 形は図面にあるが、上書きするとただの線や文字になるもの（`寸法 25・楕円 1・作図線 3`）。
     pub drawn: Option<String>,
 }
 
@@ -91,7 +91,7 @@ impl Missing {
         }
     }
 
-    /// 上書きするとただの線になるものを、多いほうから 2 種類まで（`寸法や曲線`）。
+    /// 上書きするとただの線や文字になるものを、多いほうから 2 種類まで（`寸法や曲線`）。
     #[must_use]
     pub fn drawn_kinds(&self) -> Option<String> {
         let mut kinds: Vec<&str> = Vec::new();
@@ -106,6 +106,21 @@ impl Missing {
         }
         kinds.truncate(2);
         Some(kinds.join("や"))
+    }
+
+    /// [`drawn`](Self::drawn) のものが、上書きすると何になるか。文字の入るものがあれば、文字も言う。
+    #[must_use]
+    pub fn drawn_as(&self) -> &'static str {
+        const WITH_TEXT: [&str; 5] = ["寸法", "表", "引き出し線", "属性", "ほか"];
+        let list = self.drawn.as_deref().unwrap_or_default();
+        let has_text = list
+            .split('・')
+            .any(|item| WITH_TEXT.iter().any(|kind| item.starts_with(kind)));
+        if has_text {
+            "ただの線や文字"
+        } else {
+            "ただの線"
+        }
     }
 }
 
@@ -197,6 +212,9 @@ mod tests {
         ] {
             let kinds: Vec<_> = kinds.iter().map(|k| (*k, true)).collect();
             assert_eq!(list(&kinds).drawn_kinds().as_deref(), Some(said));
+            let has_text = kinds.iter().any(|(k, _)| ["寸法", "表"].contains(k));
+            let becomes = ["ただの線", "ただの線や文字"][usize::from(has_text)];
+            assert_eq!(list(&kinds).drawn_as(), becomes);
         }
         assert_eq!(list(&[("文字", false)]).drawn_kinds(), None);
     }

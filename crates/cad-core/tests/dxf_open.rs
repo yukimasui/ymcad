@@ -7,7 +7,7 @@ use cad_core::dxf::read::{read_from_bytes, read_from_file, read_from_str, ReadRe
 use cad_core::native::write::write_to_bytes;
 use cad_core::{CadError, Document};
 
-/// 見本。1 行に「グループコード 値」を 1 組ずつ書く。図面の図形は 7 つ（`TEXT` は読まない）。
+/// 見本。1 行に「グループコード 値」を 1 組ずつ書く。図面の図形は 8 つ（`HATCH` は読まない）。
 const SAMPLE: &str = "\
 0 SECTION
 2 HEADER
@@ -115,6 +115,8 @@ const SAMPLE: &str = "\
 20 1.0
 0 SEQEND
 8 壁
+0 HATCH
+8 壁
 0 TEXT
 8 壁
 10 0.0
@@ -219,7 +221,7 @@ fn lost(report: &ReadReport) -> Vec<(&str, usize)> {
 /// 乱れの無い見本を読んだもの。
 fn expected() -> ReadReport {
     let report = read_from_str(&utf8()).unwrap();
-    assert_eq!(report.document.entities().len(), 7);
+    assert_eq!(report.document.entities().len(), 8);
     let layers = report.document.layers();
     let names: Vec<&str> = layers.iter().map(|(_, l)| l.name.as_str()).collect();
     assert_eq!(names, ["0", "壁", "ソファ"]);
@@ -229,8 +231,8 @@ fn expected() -> ReadReport {
         .collect();
     assert_eq!(blocks, [("ドア", 2), ("WINDOW", 1)]);
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
-    assert!(report.warnings[0].contains("文字 1 件"));
-    assert_eq!(lost(&report), [("文字", 1)]);
+    assert!(report.warnings[0].contains("ハッチング 1 件"));
+    assert_eq!(lost(&report), [("ハッチング", 1)]);
     report
 }
 
@@ -363,7 +365,11 @@ fn harmless_disorder_is_read_as_if_it_were_clean() {
         ("改行が \\n", lf.clone()),
         ("改行が \\r", lf.replace('\n', "\r")),
         ("改行が \\r\\r\\n", lf.replace('\n', "\r\r\n")),
-        ("値の前後に空白", lf.replace('\n', " \t\n  ")),
+        (
+            // 文字の中身だけは、空白も中身なので、そのまま。
+            "値の前後に空白",
+            lf.replace('\n', " \t\n  ").replace("  文字 \t", "文字"),
+        ),
         (
             "ENDSEC が余分",
             clean.replace("  0\r\nENDSEC\r\n", &"  0\r\nENDSEC\r\n".repeat(2)),
@@ -432,7 +438,7 @@ fn missing_end_lines_are_read_with_a_warning() {
             assert_eq!(report.warnings[0], broken(&hole), "{end:?}");
             assert_eq!(report.warnings[1..], expected.warnings, "{end:?}");
             let missing = ("壊れている所", missing);
-            assert_eq!(lost(&report), [missing, ("文字", 1)], "{end:?}");
+            assert_eq!(lost(&report), [missing, ("ハッチング", 1)], "{end:?}");
         }
     }
 }
@@ -506,7 +512,7 @@ fn a_section_plane_entity_does_not_end_the_section() {
         "  0\r\nSECTION\r\n  5\r\n1F\r\n  2\r\nA-A\r\n  0\r\nTEXT\r\n",
     );
     let (report, _) = open(text.as_bytes());
-    assert_eq!(report.document.entities().len(), 7);
+    assert_eq!(report.document.entities().len(), 8);
     assert!(report.warnings[0].contains("SECTION"));
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
 }
@@ -628,9 +634,9 @@ fn a_shape_is_read_once_its_end_is_written() {
     for (last, count) in [
         ("SEQEND", 4),
         ("TEXT", 4),
-        ("LWPOLYLINE", 4),
-        ("INSERT", 5),
-        ("ENDSEC", 7),
+        ("LWPOLYLINE", 5),
+        ("INSERT", 6),
+        ("ENDSEC", 8),
     ] {
         let end = text.rfind(&format!("{last}\r\n")).unwrap() + last.len();
         let (report, _) = open(&text.as_bytes()[..end]);
@@ -648,10 +654,10 @@ fn a_file_without_eof_opens_with_a_warning() {
         assert_eq!(
             report.warnings[0],
             "ファイルが途中で終わっています（終わりの印の EOF がありません）。書きかけの図形は捨て、\
-             その前までの図形 7 個を読み込みました。元のファイルをもらい直してください",
+             その前までの図形 8 個を読み込みました。元のファイルをもらい直してください",
             "{end:?}"
         );
-        let missing = [("書きかけの図形", 1), ("文字", 1)];
+        let missing = [("書きかけの図形", 1), ("ハッチング", 1)];
         assert_eq!(lost(&report), missing, "{end:?}");
     }
 }

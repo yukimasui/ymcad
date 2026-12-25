@@ -105,7 +105,7 @@ impl Overwrite {
                     };
                     window
                         .lines
-                        .push(format!("ただの線になるもの: {list}（{how}）"));
+                        .push(format!("{}になるもの: {list}（{how}）", missing.drawn_as()));
                 }
                 window.lines.extend(line);
                 window

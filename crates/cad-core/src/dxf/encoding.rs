@@ -397,7 +397,7 @@ pub(super) fn unescape(name: &str) -> String {
 }
 
 /// 先頭の `\U+XXXX` / `\M+nXXXX` が表す文字と、その長さ。
-fn escaped_char(text: &str) -> Option<(char, usize)> {
+pub(super) fn escaped_char(text: &str) -> Option<(char, usize)> {
     let hex = |at: usize| {
         let digits = text.get(at..at + 4)?;
         let all_hex = digits.bytes().all(|b| b.is_ascii_hexdigit());

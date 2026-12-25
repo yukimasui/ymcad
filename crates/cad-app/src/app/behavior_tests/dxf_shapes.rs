@@ -17,8 +17,8 @@ use crate::test_util::{write_dxf_with_shapes, TempDir};
 const ON_DIMENSION: Point2 = Point2 { x: 60.0, y: -20.0 };
 /// 楕円の線の上（右の端）。
 const ON_ELLIPSE: Point2 = Point2 { x: 100.0, y: 50.0 };
-/// 寸法の、補助線 2 本・寸法線・矢印 2 つ。
-const PARTS: usize = 5;
+/// 寸法の、補助線 2 本・寸法線・矢印 2 つ・数字。
+const PARTS: usize = 6;
 
 /// [`write_dxf_with_shapes`] の図面を開く。
 fn opened(dir: &TempDir) -> Harness<'static, CadApp> {
@@ -115,11 +115,11 @@ fn the_properties_name_the_dimension() {
     h.run_steps(4);
     click_model(&mut h, ON_DIMENSION);
     h.run_steps(2);
-    assert!(shows(&h, "寸法1（グループ・5 個）"));
+    assert!(shows(&h, "寸法1（グループ・6 個）"));
     assert!(shows(&h, "1 本ずつ直すには UNGROUP"));
     click_model(&mut h, ON_ELLIPSE);
     h.run_steps(2);
-    assert!(shows(&h, "6 個を選択"));
+    assert!(shows(&h, "7 個を選択"));
     assert!(!shows(&h, "1 本ずつ直すには UNGROUP"));
 }
 
@@ -243,9 +243,9 @@ fn simplified_shapes_are_told_when_opening_and_overwriting() {
     let mut h = opened(&dir);
     let warnings = lines_of(&h, LineKind::Warning).join("\n");
     for said in [
-        "読み込めない種類の図形は飛ばしました: 文字 1 件",
+        "読み込めない種類の図形は飛ばしました: ハッチング 1 件",
         "楕円 1 件、自由曲線 1 件は、円弧をつないだポリラインで近似しました",
-        "寸法 1 件、引き出し線 1 件、表 1 件は、線だけを読み込みました（文字はまだ出ません）",
+        "寸法 1 件、引き出し線 1 件、表 1 件は、線と文字のまとまりにしました",
         "塗りつぶし 1 件は、輪郭だけを読み込みました",
     ] {
         assert!(warnings.contains(said), "{said}\n{warnings}");
@@ -257,10 +257,10 @@ fn simplified_shapes_are_told_when_opening_and_overwriting() {
         &h,
         "このまま DXF に上書きすると、消えるものがあります"
     ));
-    assert!(shows(&h, "消えるもの: 文字 1"));
+    assert!(shows(&h, "消えるもの: ハッチング 1"));
     assert!(shows(
         &h,
-        "ただの線になるもの: 塗りつぶし 1・寸法 1・引き出し線 1・楕円 1・自由曲線 1・ほか 1 種類\
+        "ただの線や文字になるもの: 塗りつぶし 1・寸法 1・引き出し線 1・楕円 1・自由曲線 1・ほか 1 種類\
          （形は残りますが、塗りつぶしや寸法としては直せなくなります）"
     ));
 }
@@ -273,6 +273,7 @@ fn corners(h: &Harness<'_, CadApp>) -> Vec<Point2> {
         .flat_map(|id| match &doc.entities().get(id).expect("ある").geom {
             Geometry::Line(l) => vec![l.a, l.b],
             Geometry::Polyline(p) => p.points().collect(),
+            Geometry::Text(t) => vec![t.position],
             other => panic!("寸法に無い形: {other:?}"),
         })
         .collect();

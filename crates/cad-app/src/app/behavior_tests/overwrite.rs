@@ -26,8 +26,8 @@ const LOSES: &str = "このまま DXF に上書きすると、消えるものが
 const LOSES_LOOKS: &str = "このまま DXF に上書きすると、見た目の一部が消えます";
 /// 何が消えるかを覚えていない版の自動保存から開いた DXF のとき。
 const MAY_LOSE: &str = "DXF に上書きすると、消えるものがあるかもしれません";
-/// [`write_dxf_with_texts`] を上書きすると消えるもの。
-const LOST: &str = "消えるもの: 文字 2・寸法 1";
+/// [`write_dxf_with_unread`] を上書きすると消えるもの。
+const LOST: &str = "消えるもの: ハッチング 2・寸法 1";
 /// [`write_dxf_with_looks`] を上書きすると消えるもの。
 const LOST_LOOKS: &str = "消えるもの: 厚み 1";
 /// 何が消えるかを覚えていないとき。
@@ -52,9 +52,9 @@ fn write_dxf(path: &Path, sections: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// 線 1 本のほかに、ymcad が読まない図形のある DXF を書き、中身を返す。
-fn write_dxf_with_texts(path: &Path) -> Vec<u8> {
-    let texts = "0\nTEXT\n8\n0\n1\n台所\n0\nMTEXT\n8\n0\n1\n居間\n0\nDIMENSION\n8\n0\n";
-    write_dxf(path, &[("ENTITIES", &format!("{DXF_LINE}{texts}"))])
+fn write_dxf_with_unread(path: &Path) -> Vec<u8> {
+    let unread = "0\nHATCH\n8\n0\n0\nMPOLYGON\n8\n0\n0\nDIMENSION\n8\n0\n";
+    write_dxf(path, &[("ENTITIES", &format!("{DXF_LINE}{unread}"))])
 }
 
 /// 厚みのある線 1 本の DXF を書き、中身を返す。線は読めるが、厚みは表せない。
@@ -119,7 +119,7 @@ fn assert_back(h: &Harness<'_, CadApp>) {
 fn what_the_dxf_would_lose_is_shown_and_enter_saves_as_ymc() {
     let dir = TempDir::new("overwrite_lost");
     let path = dir.join("平面図 2026.12.24.dxf");
-    let original = write_dxf_with_texts(&path);
+    let original = write_dxf_with_unread(&path);
     let (mut h, fake) = edit(&path);
 
     ctrl(&mut h, egui::Key::S);
@@ -213,7 +213,7 @@ fn overwriting_a_dxf_is_asked_once_per_drawing() {
     let dir = TempDir::new("overwrite_once");
     let (mut h, fake) = app_with_fake_dialogs();
     for path in ["a.dxf", "b.DXF"].map(|name| dir.join(name)) {
-        write_dxf_with_texts(&path);
+        write_dxf_with_unread(&path);
         open(&mut h, &path);
         draw_more(&mut h);
         ctrl(&mut h, egui::Key::S);
@@ -261,7 +261,7 @@ fn saving_before_leaving_the_drawing_asks_too() {
     let other = dir.join("次の図面.ymc");
     write_drawing(&other, 5);
     for (leave, outlook, left) in LEAVES {
-        let original = write_dxf_with_texts(&path);
+        let original = write_dxf_with_unread(&path);
         let ask = |h: &mut Harness<'static, CadApp>| {
             leave(h, &other);
             assert!(shows(h, "保存されていない変更があります"), "{outlook}");
@@ -323,7 +323,7 @@ fn it_does_not_ask_when_nothing_would_be_lost() {
 fn picking_the_same_dxf_in_the_dialog_is_not_asked_again() {
     let dir = TempDir::new("overwrite_picked");
     let path = dir.join("a.dxf");
-    write_dxf_with_texts(&path);
+    write_dxf_with_unread(&path);
     let (mut h, fake) = edit(&path);
     ctrl_shift(&mut h, egui::Key::S);
     let suggested = dir.join("a.ymc");
@@ -424,9 +424,9 @@ fn an_old_autosave_does_not_silently_replace_newer_work() {
 /// 最後の 1 つは、何が消えるかを覚えていない版の自動保存から開いたとき（[`reopen`]）。
 type Losing = (fn(&Path) -> Vec<u8>, &'static str, &'static str);
 const LOSING: [Losing; 3] = [
-    (write_dxf_with_texts, LOSES, LOST),
+    (write_dxf_with_unread, LOSES, LOST),
     (write_dxf_with_looks, LOSES_LOOKS, LOST_LOOKS),
-    (write_dxf_with_texts, MAY_LOSE, MAYBE_LOST),
+    (write_dxf_with_unread, MAY_LOSE, MAYBE_LOST),
 ];
 
 /// `path` を開いて線を 1 本足した後に落ちて、自動保存から開き直す。`lost` は [`LOSING`] のもの。
@@ -507,7 +507,7 @@ fn both_reasons_are_asked_about_in_one_window() {
 fn a_change_while_asking_is_asked_about_again() {
     let dir = TempDir::new("overwrite_while");
     let path = dir.join("a.dxf");
-    write_dxf_with_texts(&path);
+    write_dxf_with_unread(&path);
     let (mut h, _) = edit(&path);
     let again = "聞いている間に、ファイルが変わりました";
     ctrl(&mut h, egui::Key::S);
@@ -526,7 +526,7 @@ fn a_change_while_asking_is_asked_about_again() {
 fn failing_to_open_another_file_does_not_forget_what_would_be_lost() {
     let dir = TempDir::new("overwrite_open_failed");
     let (path, broken) = (dir.join("a.dxf"), dir.join("broken.ymc"));
-    let original = write_dxf_with_texts(&path);
+    let original = write_dxf_with_unread(&path);
     std::fs::write(&broken, "これは図面ではない").expect("書ける");
     let (mut h, _) = edit(&path);
     open(&mut h, &broken);
@@ -548,7 +548,7 @@ fn a_failed_save_does_not_forget_what_would_be_lost() {
     let [folder, away] = ["案件", "つながらない"].map(|name| dir.join(name));
     std::fs::create_dir(&folder).expect("作れる");
     let path = folder.join("a.dxf");
-    let original = write_dxf_with_texts(&path);
+    let original = write_dxf_with_unread(&path);
     let (mut h, _) = edit(&path);
     ctrl(&mut h, egui::Key::S);
     std::fs::rename(&folder, &away).expect("動かせる");
@@ -637,7 +637,7 @@ fn a_name_with_dots_gets_the_extension_too() {
 fn no_key_chooses_to_overwrite() {
     let dir = TempDir::new("overwrite_keys");
     let path = dir.join("a.dxf");
-    let original = write_dxf_with_texts(&path);
+    let original = write_dxf_with_unread(&path);
     for tabs in 0..=3 {
         let (mut h, fake) = edit(&path);
         ctrl(&mut h, egui::Key::S);
@@ -662,7 +662,7 @@ fn no_key_chooses_to_overwrite() {
 fn typing_goes_on_after_being_asked_while_composing() {
     let dir = TempDir::new("overwrite_ime");
     let path = dir.join("a.dxf");
-    write_dxf_with_texts(&path);
+    write_dxf_with_unread(&path);
     let (mut h, _) = edit(&path);
     super::hover(&mut h, super::P1);
     frame(&mut h, [preedit("にほ")]);

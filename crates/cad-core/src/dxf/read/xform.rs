@@ -218,6 +218,16 @@ pub(super) struct InsertXform {
 }
 
 impl InsertXform {
+    /// マス目のずれ（列方向・行方向の距離。回転前）が、INSERT の親の座標でどれだけのずれになるか。
+    pub(super) fn step(&self, offset: Vec2) -> Vec2 {
+        let step = offset.rotated(self.rotation);
+        if self.mirror_ocs {
+            Vec2::new(-step.x, step.y)
+        } else {
+            step
+        }
+    }
+
     /// MINSERT のマス目のずれ（列方向・行方向の距離。回転前）を足した変換。
     pub(super) fn matrix(&self, offset: Vec2) -> Affine {
         let ocs = if self.mirror_ocs {
@@ -239,16 +249,21 @@ impl InsertXform {
 ///   （反転での開始角・終了角の入れ替えも `place` の中の `Geometry::mirrored` に任せる。ADR-0020）
 /// - 相似でなければ線分・ポリラインは頂点を写し、円・円弧とポリラインの円弧の区間は
 ///   楕円になるので折れ線で近似する（[`ELLIPSE_SAGITTA_RATIO`]）
-/// - 潰れる変換なら `None`
+/// - 潰れる変換と、文字が小さすぎる・大きすぎて成り立たなくなる変換なら `None`
 pub(super) fn transform_geometry(geom: &Geometry, m: Affine) -> Option<Geometry> {
-    match m.shape() {
+    let is_sound = |geom: &Geometry| match geom {
+        Geometry::Text(t) => t.validate().is_ok(),
+        _ => true,
+    };
+    let moved = match m.shape() {
         Shape::Similar { .. } => {
             let p = m.placement(Point2::ORIGIN)?;
             Some(place(geom, Point2::ORIGIN, p))
         }
         Shape::NonUniform => affine_approx(geom, m),
         Shape::Degenerate => None,
-    }
+    };
+    moved.filter(is_sound)
 }
 
 /// 相似でない行列で写す。円・円弧はポリラインになる。

@@ -610,11 +610,9 @@ SECTION
 2
 ENTITIES
 0
-TEXT
+HATCH
 8
 0
-1
-hello
 0
 LINE
 8
@@ -636,7 +634,7 @@ EOF
     assert_eq!(
         doc.entities().len(),
         1,
-        "TEXT は無視され LINE だけ読まれること"
+        "HATCH は無視され LINE だけ読まれること"
     );
 }
 

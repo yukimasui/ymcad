@@ -169,8 +169,8 @@ fn looks(report: &ReadReport) -> Vec<(String, ColorSpec, Option<String>)> {
 /// 寸法と表は、絵のブロックの線を、1 つずつのグループにして出す。コンポーネントは増えない。
 #[test]
 fn dimensions_and_tables_are_groups_of_lines() {
-    // 1 本目は測った所の印と文字も持つ。どちらも読めないが、寸法 1 件のうちなので、別には数えない。
-    let note = g(0, "POINT") + &at(10, 1.0, 1.0) + &g(0, "MTEXT") + &g(1, "10");
+    // 1 本目は測った所の印も持つ。読めないが、寸法 1 件のうちなので、別には数えない。
+    let note = g(0, "POINT") + &at(10, 1.0, 1.0);
     let blocks = block("*D1", &(line("0", 0, 1.0) + &line("0", 0, 2.0) + &note))
         + &block("*D2", &(line("0", 0, 30.0) + &line("0", 0, 40.0)))
         + &block("*T1", &(line("0", 0, 0.0) + &line("0", 0, 7.0)));
@@ -222,7 +222,7 @@ fn dimensions_and_tables_are_groups_of_lines() {
     };
     assert_eq!(looks(&report), names.map(own), "レイヤと色は、寸法のもの");
     assert!(report.document.definitions().is_empty());
-    let expected = "寸法 3 件、表 1 件は、線だけを読み込みました（文字はまだ出ません）";
+    let expected = "寸法 3 件、表 1 件は、線と文字のまとまりにしました";
     assert_eq!(report.warnings, [expected]);
     assert_eq!(lost(&report), [("寸法", 3), ("表", 1)]);
 }
@@ -310,7 +310,7 @@ fn a_dimension_inside_a_block_becomes_part_of_the_component() {
 /// 絵の無い寸法は、今までどおり読まずに数える。
 #[test]
 fn dimensions_without_a_picture_are_counted_as_not_read() {
-    let blocks = block("*D1", "") + &block("*D2", &(g(0, "TEXT") + &g(1, "10")));
+    let blocks = block("*D1", "") + &block("*D2", &(g(0, "TEXT") + &g(1, " ")));
     let entities = picture("DIMENSION", "*D1", "")
         + &picture("DIMENSION", "*D2", "")
         + &picture("DIMENSION", "NOWHERE", "")
@@ -441,7 +441,7 @@ fn leaders_are_a_line_and_an_arrow() {
         };
         let look = ("0".to_owned(), color, Some("引き出し線1".to_owned()));
         assert_eq!(looks(&report), [look.clone(), look]);
-        let expected = "引き出し線 1 件は、線だけを読み込みました（文字はまだ出ません）";
+        let expected = "引き出し線 1 件は、線と文字のまとまりにしました";
         assert_eq!(report.warnings[0], expected);
         assert_eq!(lost(&report), [("引き出し線", 1)]);
     }
@@ -792,7 +792,7 @@ fn pictures_with_missing_lines_are_said() {
     let tilted = g(0, "CIRCLE") + &at(10, 0.0, 0.0) + &g(40, 1) + &g(210, 1) + &g(230, 0);
     let xref = g(0, "BLOCK") + &g(2, "XREF") + &g(70, 4) + &at(10, 0.0, 0.0) + &g(0, "ENDBLK");
     let huge = insert("ARROW", &(g(70, 32767) + &g(71, 32767)));
-    let text = g(0, "MTEXT") + &g(1, "12");
+    let text = g(0, "MTEXT") + &g(40, 1) + &g(1, "12");
     let missing = [
         insert("NOWHERE", ""),
         insert("XREF", ""),
@@ -813,8 +813,8 @@ fn pictures_with_missing_lines_are_said() {
     dimensions += &(picture("DIMENSION", "*D90", "") + &picture("ACAD_TABLE", "*T1", ""));
     let report = drawing(&blocks, &dimensions);
     let expected = [
-        "寸法 8 件、表 1 件は、線だけを読み込みました（文字はまだ出ません）",
-        "寸法 7 件、表 1 件は、中の線の一部を読み込めませんでした（外部参照・値の壊れた線など）",
+        "寸法 8 件、表 1 件は、線と文字のまとまりにしました",
+        "寸法 7 件、表 1 件は、中の線や文字の一部を読み込めませんでした（外部参照・壊れた値など）",
     ];
     assert_eq!(report.warnings, expected);
 }

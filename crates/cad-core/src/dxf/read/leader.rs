@@ -1,8 +1,10 @@
-//! 引き出し線（`LEADER`・`MULTILEADER`）を、折れ線と矢印の輪郭にする（ADR-0078）。
+//! 引き出し線（`LEADER`・`MULTILEADER`）を、折れ線・矢印の輪郭・文字にする（ADR-0078・0080）。
 
 use std::collections::HashMap;
 
 use super::curve::{self, Budget};
+use super::mtext::Source;
+use super::text::{Outcome, Styles};
 use super::{CommonAttrs, Pair, Reader, Record};
 use crate::entity::Geometry;
 use crate::geom::{Line, Point2, Polyline, Vec2};
@@ -91,7 +93,7 @@ impl DimStyles {
             };
             own.take(code, *value);
         }
-        let name = record.find(3).map(|p| p.value.to_uppercase());
+        let name = record.find(3).map(|p| p.value.trim().to_uppercase());
         let style = name.and_then(|name| self.by_name.get(&name));
         let style = style.map_or(self.header, |style| DimStyle {
             // スタイルに書いていない色は、引き出し線の色に従う印。ヘッダの色は、これから描く寸法のもの。
@@ -162,10 +164,15 @@ fn draw(
     Some(drawn)
 }
 
-/// `MULTILEADER` の引き出し線の部分を線にする。1 本も無ければ `None`。
+/// `MULTILEADER` を、線と文字にする。どちらも無ければ `None`。
 ///
-/// 文字と、文字の代わりのブロックは出さない。図形の中に、入れ子の組が文字の印（`LEADER{`）で書かれている。
-pub(super) fn multileader(record: &Record<'_>, curves: &mut Budget) -> Option<Vec<Geometry>> {
+/// 文字の代わりのブロックは出さない。図形の中に、入れ子の組が文字の印（`LEADER{`）で書かれている。文字の色は、
+/// 線と同じにする。
+pub(super) fn multileader(
+    reader: &mut Reader<'_>,
+    record: &Record<'_>,
+    common: &mut CommonAttrs,
+) -> Option<Vec<Geometry>> {
     /// いま読んでいる組。
     enum Part {
         /// 図形そのもの。
@@ -190,6 +197,7 @@ pub(super) fn multileader(record: &Record<'_>, curves: &mut Budget) -> Option<Ve
 
     let mut part = Part::Whole;
     let mut leaders: Vec<Leader> = Vec::new();
+    let mut label = Label::default();
     let mut arrow = 0.0;
     // 1 = 折れ線、2 = 曲線、0 = 線なし。
     let (mut line_type, mut has_landing) = (1, true);
@@ -204,6 +212,7 @@ pub(super) fn multileader(record: &Record<'_>, curves: &mut Budget) -> Option<Ve
             }
             (Part::Context, 140, _) => arrow = curve::number(p),
             (Part::Context, 301, "}") => part = Part::Whole,
+            (Part::Context, ..) => label.take(p),
             (Part::Leader, 303, "}") => part = Part::Context,
             (Part::Line, 305, "}") => part = Part::Leader,
             (Part::Leader | Part::Line, ..) => {
@@ -227,7 +236,7 @@ pub(super) fn multileader(record: &Record<'_>, curves: &mut Budget) -> Option<Ve
 
     let is_curved = line_type == 2;
     if line_type == 0 {
-        return None;
+        leaders.clear();
     }
     let mut drawn = Vec::new();
     for leader in leaders {
@@ -247,11 +256,68 @@ pub(super) fn multileader(record: &Record<'_>, curves: &mut Budget) -> Option<Ve
                 points.extend(last.filter(|last| points.last() != Some(last)));
             }
             drawn.extend(
-                draw(&points, is_curved, arrow, curves)
+                draw(&points, is_curved, arrow, &mut reader.curves)
                     .into_iter()
                     .flatten(),
             );
         }
     }
+    drawn.extend(label.text(&reader.text_styles, common));
     (!drawn.is_empty()).then_some(drawn)
+}
+
+/// `MULTILEADER` の文字。
+#[derive(Default)]
+struct Label {
+    content: String,
+    at: Vec<Point2>,
+    along: Vec<Point2>,
+    height: f64,
+    wrap: f64,
+    spacing: f64,
+    is_exact: bool,
+    /// 文字スタイルのハンドル。
+    style: String,
+    /// 1 = 左、2 = 中央、3 = 右。
+    side: i32,
+}
+
+impl Label {
+    /// `CONTEXT_DATA{` の組 1 つを受け取る。
+    fn take(&mut self, p: Pair<'_>) {
+        take_point(&mut self.at, p, 12);
+        take_point(&mut self.along, p, 13);
+        match p.code {
+            304 => self.content = p.value.to_owned(),
+            41 => self.height = curve::number(p),
+            43 => self.wrap = curve::number(p),
+            45 => self.spacing = curve::number(p),
+            170 => self.is_exact = p.value == "2",
+            340 => p.value.clone_into(&mut self.style),
+            171 => self.side = p.value.parse().unwrap_or(1),
+            _ => {}
+        }
+    }
+
+    /// 文字の図形。位置や大きさの決まらないものと、見える字の無いものは `None`。
+    fn text(self, styles: &Styles, common: &mut CommonAttrs) -> Option<Geometry> {
+        let along = self.along.first().map(|p| *p - Point2::ORIGIN);
+        let source = Source {
+            content: self.content,
+            position: *self.at.first()?,
+            along: along.and_then(Vec2::normalized).unwrap_or(Vec2::X),
+            height: Some(self.height).filter(|height| *height > 0.0)?,
+            style: styles.by_handle(&self.style),
+            // 基準点は、いつも 1 行目の上。
+            attachment: self.side.clamp(1, 3),
+            wrap: self.wrap,
+            spacing: self.spacing,
+            is_exact: self.is_exact,
+            extent: None,
+        };
+        match source.to_text(common) {
+            Outcome::Read(text) => Some(Geometry::Text(text)),
+            Outcome::Blank | Outcome::Broken => None,
+        }
+    }
 }
