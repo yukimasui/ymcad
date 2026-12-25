@@ -60,7 +60,7 @@ const LAYER_PANEL_MIN_WIDTH: f32 = 330.0;
 const COMPONENT_PANEL_MIN_WIDTH: f32 = 240.0;
 const PROPERTIES_PANEL_MIN_WIDTH: f32 = 200.0;
 /// クリック選択の拾い半径 [px]。画面上で一定になるようモデル空間へ換算して使う。
-const PICK_RADIUS_PX: f32 = 6.0;
+pub(crate) const PICK_RADIUS_PX: f32 = 6.0;
 /// 押した位置から縦か横にこの距離 [px] を超えて動いたら、クリックではなく矩形選択とみなす。
 ///
 /// 押している間に手が滑っただけのクリックを、小さな矩形にしないため。egui がドラッグとみなす 6px より
@@ -267,8 +267,10 @@ pub struct CadApp {
     rect_drag: Option<RectDrag>,
     /// このフレームの頭で、何かの一覧（ポップアップ）が開いていたか。
     popup_was_open: bool,
-    /// いま押されている主ボタンは、一覧を閉じるのに使った。離すまで作図領域には渡さない。
-    popup_dismiss: bool,
+    /// いま押しているボタンは、離すまで作図領域の操作に使わない（[`CadApp::press_is_spent`]）。
+    press_spent: bool,
+    /// いまの中ドラッグを、離すまでパンに使わない（同じ所で決める）。
+    pan_spent: bool,
     /// いまの主ボタンのドラッグは、離しても何もしない。
     ///
     /// - グリップの上で押した … ドラッグを始めた時点で掴んでいる。確定は次のクリック
@@ -322,7 +324,8 @@ impl CadApp {
             rect_drag: None,
             ignore_release: false,
             popup_was_open: false,
-            popup_dismiss: false,
+            press_spent: false,
+            pan_spent: false,
             context_menu: ContextMenu::default(),
             cursor_model: None,
             font_status,
@@ -459,9 +462,21 @@ impl CadApp {
         }
     }
 
+    /// 図形の範囲。見えている図形だけで決める。1 つも見えていなければ、隠れているものも全部で決める。
+    ///
+    /// 隠したレイヤの図形も数えると、見えているものが画面の隅に小さく出る（ADR-0077）。
+    fn drawing_bounds(&self) -> Aabb {
+        let shown = self.doc.shown_bbox();
+        if shown.is_empty() {
+            self.doc.bbox()
+        } else {
+            shown
+        }
+    }
+
     /// ZOOM EXTENTS の対象範囲。図面が空なら既定の図面範囲を使う。
     fn extents(&self) -> Aabb {
-        let b = self.doc.bbox();
+        let b = self.drawing_bounds();
         if b.is_empty() {
             default_drawing_limits()
         } else {
@@ -471,7 +486,7 @@ impl CadApp {
 
     /// ZOOM ALL の対象範囲。図面限界と図形範囲の広い方。
     fn all_bounds(&self) -> Aabb {
-        default_drawing_limits().union(self.doc.bbox())
+        default_drawing_limits().union(self.drawing_bounds())
     }
 
     fn apply_view_action(&mut self, action: ViewAction) {
@@ -485,6 +500,20 @@ impl CadApp {
             ViewAction::ZoomAll => {
                 let b = self.all_bounds();
                 self.viewport.zoom_to_fit(b, FIT_MARGIN);
+            }
+            ViewAction::Reveal(b) => {
+                let seen = self.viewport.visible_model_rect();
+                if seen.contains_aabb(&b) {
+                    return;
+                }
+                // いまの倍率で収まるなら、倍率は変えずに動かすだけにする。
+                if b.width() < seen.width() && b.height() < seen.height() {
+                    let from = self.viewport.model_to_screen(b.center());
+                    let middle = self.viewport.rect().center();
+                    self.viewport.pan_px(middle - from);
+                } else {
+                    self.viewport.zoom_to_fit(b, FIT_MARGIN);
+                }
             }
         }
     }
@@ -620,7 +649,7 @@ impl CadApp {
     /// スナップは点の入力を待っている段階（図形を指す段階を除く。`canvas` の `snap_wanted` と同じ条件）、
     /// 直交・極は基準点のある点の指定（`Session::tracking_base`）で効く。
     fn hint_assists(&self) -> crate::cmdline::actions::Assists {
-        let snap_wanted = self.session.wants_point() && !self.session.wants_entity();
+        let snap_wanted = self.session.wants_snap();
         let now = self.drafting_now();
         let ortho = now.is_on(drafting::Mode::Ortho);
         crate::cmdline::actions::Assists {
@@ -800,7 +829,8 @@ impl CadApp {
         }
         self.fit_opened_drawing(ui, response.rect);
 
-        for action in input::collect_view_actions(&response, ui, &self.viewport) {
+        let spent = self.press_is_spent(&response, ui);
+        for action in input::collect_view_actions(&response, ui, &self.viewport, self.pan_spent) {
             self.apply_view_action(action);
         }
 
@@ -836,7 +866,7 @@ impl CadApp {
         // 選択操作中にマーカーが出ると邪魔になるため。
         // 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など）でも効かせない。交点へ吸い付くと
         // 指した位置がずれ、TRIM がどちら側を切るか決められなくなる（ADR-0042）。
-        let snap_wanted = self.session.wants_point() && !self.session.wants_entity();
+        let snap_wanted = self.session.wants_snap();
         self.snapped = match (raw_cursor, snap_wanted) {
             (Some(c), true) => {
                 self.snap
@@ -858,7 +888,9 @@ impl CadApp {
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
 
-        let active_drag = if self.press_dismisses_popup(&response, ui) {
+        let active_drag = if spent {
+            // メニューを閉じるために押したボタンも、離したことを知らせておく。
+            self.context_menu.blocks_canvas(ui);
             None
         } else {
             self.handle_pointer(&response, ui)
@@ -884,7 +916,8 @@ impl CadApp {
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
 
-        painter.rect_filled(response.rect, 0.0, ui.visuals().extreme_bg_color);
+        let background = ui.visuals().extreme_bg_color;
+        painter.rect_filled(response.rect, 0.0, background);
         render::draw_grid(&painter, &self.viewport, ui.visuals());
         render::draw_origin_marker(&painter, &self.viewport);
         // ホバーの縁取りは図形の下に敷く。上に重ねると線の色（選択色・レイヤ色）が変わり、
@@ -903,6 +936,7 @@ impl CadApp {
             &self.session.selection,
             &mut self.resolved,
             self.session.editing(),
+            background,
         );
 
         // TRIM / EXTEND の結果プレビュー（Issue #34 段階 2）。強調している図形をクリックしたら
@@ -910,26 +944,33 @@ impl CadApp {
         render::draw_entity_preview(
             &painter,
             &self.viewport,
-            self.doc.definitions(),
+            &self.doc,
             self.hover.entity_preview(),
-            ui.visuals().extreme_bg_color,
+            background,
         );
 
         let preview = self.session.preview(self.cursor_model, &self.doc);
-        render::draw_preview(&painter, &self.viewport, self.doc.definitions(), &preview);
+        render::draw_preview(
+            &painter,
+            &self.viewport,
+            &self.doc,
+            &preview,
+            &mut self.resolved,
+        );
         // プロパティパネルで値をドラッグしている間の仮の形（Issue #31 段階 2）。図面はまだ変えて
         // いないので、ラバーバンドと同じ経路で描く。
         if let Some(g) = self.properties_panel.drag_preview() {
             render::draw_preview(
                 &painter,
                 &self.viewport,
-                self.doc.definitions(),
+                &self.doc,
                 std::slice::from_ref(g),
+                &mut self.resolved,
             );
         }
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
-        let grips = self.session.grips(&self.doc);
+        let grips = self.session.grips(&self.doc, pick_tolerance);
         let hovered = self.hover.hovered_grip();
         render::draw_grips(
             &painter,
@@ -942,8 +983,18 @@ impl CadApp {
             render::draw_grip_label(&painter, &self.viewport, g);
         }
 
-        if let Some(hit) = tracked.and_then(|t| t.polar) {
-            render::draw_polar_guide(&painter, &self.viewport, &hit);
+        let polar = tracked.and_then(|t| t.polar);
+        if let Some(hit) = &polar {
+            render::draw_polar_guide(&painter, &self.viewport, hit);
+        }
+        // 値は 1 つだけ出す。打ちかけの角度があると、形は打った角度で、極の角度とは違う。
+        let readout = self.session.readout(self.cursor_model, &self.doc);
+        if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
+            // 吸着した点の右上には、スナップの名前が出る。
+            let named = self.snapped.map(|s| self.viewport.model_to_screen(s.point));
+            render::draw_readout(&painter, at, text, named);
+        } else if let Some(hit) = &polar {
+            render::draw_polar_label(&painter, &self.viewport, hit);
         }
 
         if let Some(candidate) = &self.snapped {
@@ -958,7 +1009,7 @@ impl CadApp {
 
         self.draw_timer.push(started.elapsed());
 
-        if response.dragged_by(egui::PointerButton::Middle) {
+        if response.dragged_by(egui::PointerButton::Middle) && !self.pan_spent {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.contains_pointer() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -993,7 +1044,7 @@ impl CadApp {
             return;
         }
         if fit.size != Some(canvas.size()) && canvas.width() > 0.0 && canvas.height() > 0.0 {
-            let bounds = self.doc.bbox();
+            let bounds = self.drawing_bounds();
             if !bounds.is_empty() {
                 self.viewport.zoom_to_fit(bounds, FIT_MARGIN);
             }
@@ -1010,31 +1061,58 @@ impl CadApp {
         ui.ctx().request_repaint();
     }
 
-    /// このフレームの左右のボタンの操作を、開いている一覧を閉じるのに使うか。
+    /// いま押しているボタンを、作図領域の操作に使ってよくないか。真なら離すまで（ドラッグも）使わない。
     ///
-    /// egui の `Popup` は外側のクリックを下の部品へも通すので、そのままだと一覧を閉じる
-    /// クリックで点が置かれ、選択が外れ、TRIM が線を切り、右なら実行中のコマンドが終わる。
-    /// 一覧が開いている間に作図領域を押したら、離すまで（ドラッグも）作図の操作にしない。
-    /// 特定の一覧ではなく、開いているポップアップすべてに効く。
-    fn press_dismisses_popup(&mut self, response: &egui::Response, ui: &egui::Ui) -> bool {
-        use egui::PointerButton::{Primary, Secondary};
-        let (pressed, down) = ui.input(|i| {
+    /// - **一覧（ポップアップ）を閉じるのに使った。** egui の `Popup` は外側のクリックを下の部品へも
+    ///   通すので、そのままだと一覧を閉じるクリックで点が置かれ、選択が外れ、TRIM が線を切り、右なら
+    ///   実行中のコマンドが終わる。特定の一覧ではなく、開いているポップアップすべてに効く
+    /// - **押している間にモーダルが出た**（未保存・上書きの確認、保存せずに終わった図面の窓、
+    ///   ファイルダイアログ待ち。Issue #139）。egui は離した知らせを押した側へ届けるので、そのままだと、
+    ///   窓の裏で点が置かれる。モーダルが閉じてから離したときも同じ
+    ///
+    /// 毎フレーム 1 回、作図領域のマウスの操作を見る前に呼ぶ。
+    fn press_is_spent(&mut self, response: &egui::Response, ui: &egui::Ui) -> bool {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        let modal = self.files.is_modal();
+        let (primary, secondary, middle, primary_down, any_down) = ui.input(|i| {
             let p = &i.pointer;
             (
-                p.button_pressed(Primary) || p.button_pressed(Secondary),
-                p.button_down(Primary) || p.button_down(Secondary),
+                p.button_pressed(Primary),
+                p.button_pressed(Secondary),
+                p.button_pressed(Middle),
+                p.button_down(Primary),
+                p.any_down(),
             )
         });
-        if pressed && self.popup_was_open && response.contains_pointer() {
-            self.popup_dismiss = true;
+        // 新しく押した。OS のファイルダイアログの上で離すと、離した知らせは届かないので、押し直しで
+        // 始め直す（でないと、ダイアログを閉じた後の最初のクリックが効かない）。左を押したまま右や中を
+        // 押したときは、左がまだ使えないボタンのまま。パンは点も選択も変えないので、左とは別に、中を
+        // 押し直せば使える（左を離した知らせが届かなくても、次に左を押すまで待たせない）。
+        if primary || ((secondary || middle) && !primary_down) {
+            self.press_spent = false;
+        }
+        if middle || !any_down {
+            self.pan_spent = false;
+        }
+        if modal {
+            self.press_spent = true;
+            self.pan_spent = true;
+        }
+        if (primary || secondary) && self.popup_was_open && response.contains_pointer() {
+            self.press_spent = true;
             // ドラッグでは egui の一覧が閉じないので、ここで閉じる。
             egui::Popup::close_all(ui.ctx());
         }
-        let dismiss = self.popup_dismiss;
-        if !down {
-            self.popup_dismiss = false;
+        let spent = self.press_spent;
+        if spent {
+            // 引きかけの矩形は、離しても選択にしない。
+            self.rect_drag = None;
+            self.ignore_release = false;
         }
-        dismiss
+        if !any_down {
+            self.press_spent = false;
+        }
+        spent
     }
 
     /// マウス操作を処理し、描画すべき選択矩形があれば返す。
@@ -1635,7 +1713,8 @@ impl CadApp {
             ignore_release,
             // ポインタの操作の状態で、図面の ID を持たない。
             popup_was_open: _,
-            popup_dismiss: _,
+            press_spent: _,
+            pan_spent: _,
             context_menu,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,

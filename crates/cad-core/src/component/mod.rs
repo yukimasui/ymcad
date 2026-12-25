@@ -44,9 +44,15 @@
 //! 一様倍率なら既存の 5 変種が変換で閉じ、`Ellipse` / `EllipticArc` が要らない。
 
 pub mod binding;
+mod shown;
 
 pub use binding::{Binding, ParamDecl, Slot};
+pub use shown::{
+    count_lost, count_shapes, is_hidden, layer_keeping_looks, layer_to_replace, shown_bbox,
+    shown_contents, shown_parts, Look, ShapeCount, ShownPart,
+};
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entity::{Entity, Geometry};
@@ -306,6 +312,15 @@ impl Definition {
         }
         out
     }
+
+    /// 上書き `overrides` で配置したときの中身。束縛が 1 つも無ければ、複製せずに [`Self::entities`] を貸す。
+    fn contents(&self, overrides: &BTreeMap<String, Value>) -> Cow<'_, [Entity]> {
+        if self.bindings.is_empty() {
+            Cow::Borrowed(&self.entities)
+        } else {
+            Cow::Owned(self.evaluated_entities(&self.param_env(overrides)))
+        }
+    }
 }
 
 /// 定義の一覧。
@@ -502,8 +517,8 @@ impl DefinitionTable {
 /// **失敗しない。** 定義が見つからない・入れ子が深すぎる場合は空を返す
 /// （`Document` に入っている定義は常に妥当なので、通常は起こらない）。
 ///
-/// 結果は毎フレーム使うには重いので、`cad-app` 側で
-/// `Document::revision()` をキーにキャッシュする（ADR-0011）。
+/// 非表示のレイヤにある中身も入る。**描く・選ぶ・スナップするときは、見えている中身だけを返す
+/// [`shown_parts`] を使う。** こちらは、形そのものを問うとき（範囲・距離・分解）に使う。
 #[must_use]
 pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
     resolve_entities(inst, defs)
@@ -520,42 +535,52 @@ pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
 #[must_use]
 pub fn resolve_entities(inst: &Instance, defs: &DefinitionTable) -> Vec<Entity> {
     let mut out = Vec::new();
-    resolve_into(inst, defs, 0, &mut out);
-    out
+    expand(inst, defs, 0, (), &|(), _| Some(()), &mut out);
+    out.into_iter().map(|(entity, ())| entity).collect()
 }
 
-/// 展開の本体。入れ子のために深さを持ち回る。
-fn resolve_into(inst: &Instance, defs: &DefinitionTable, depth: usize, out: &mut Vec<Entity>) {
+/// 展開の本体。中身を、置いた先の座標にして `out` へ積む。入れ子は中身まで展開する。
+///
+/// `inside` は、1 つ外側の見た目と中身から、中身の見た目を決める。`None` なら、その中身を飛ばす
+/// （入れ子の配置なら、その中も全部）。`depth` は入れ子の深さ。
+fn expand<L: Copy>(
+    inst: &Instance,
+    defs: &DefinitionTable,
+    depth: usize,
+    outer: L,
+    inside: &impl Fn(L, &Entity) -> Option<L>,
+    out: &mut Vec<(Entity, L)>,
+) {
     if depth >= MAX_NESTING_DEPTH {
         return;
     }
     let Some(def) = defs.get(inst.definition) else {
         return;
     };
-
-    // パラメータを決めてから中身へ束縛を適用する。
-    // 束縛が 1 つも無ければ、これは中身の複製と同じ（クラシックなブロック）。
-    let entities = if def.bindings.is_empty() {
-        def.entities.clone()
-    } else {
-        def.evaluated_entities(&def.param_env(&inst.overrides))
-    };
-
-    for entity in &entities {
+    for entity in def.contents(&inst.overrides).iter() {
+        let Some(look) = inside(outer, entity) else {
+            continue;
+        };
         match &entity.geom {
             // 入れ子。内側のインスタンスを先に展開し、その結果に外側の配置をかける。
             // 属性は内側のものをそのまま残す。
             Geometry::Instance(inner) => {
                 let start = out.len();
-                resolve_into(inner, defs, depth + 1, out);
-                for e in &mut out[start..] {
+                expand(inner, defs, depth + 1, look, inside, out);
+                for (e, _) in &mut out[start..] {
                     e.geom = place(&e.geom, def.origin, inst.placement);
                 }
             }
             g => {
-                let mut placed = entity.clone();
-                placed.geom = place(g, def.origin, inst.placement);
-                out.push(placed);
+                let geom = place(g, def.origin, inst.placement);
+                let (layer, color, group) = (entity.layer, entity.color, entity.group);
+                let placed = Entity {
+                    geom,
+                    layer,
+                    color,
+                    group,
+                };
+                out.push((placed, look));
             }
         }
     }

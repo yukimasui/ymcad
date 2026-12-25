@@ -3,12 +3,13 @@
 use cad_core::command::edit_geometry::{extend_line, trim_line};
 use cad_core::command::{
     CopyEntities, CornerEntities, CornerKind, CreateGroup, DeleteEntities, ExplodeEntities,
-    ExtendEntity, MirrorCopyEntities, MirrorEntities, MoveEntities, RotateCopyEntities,
-    RotateEntities, ScaleCopyEntities, ScaleEntities, StretchEntities, TrimEntity, Ungroup,
+    ExtendEntity, MacroCommand, MirrorCopyEntities, MirrorEntities, MoveEntities,
+    RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities, StretchEntities,
+    TrimEntity, Ungroup,
 };
 use cad_core::geom::tolerance::is_zero_len;
-use cad_core::geom::{Aabb, Line, Point2};
-use cad_core::{EntityId, Geometry};
+use cad_core::geom::{Aabb, Line, Point2, Vec2};
+use cad_core::{Command, EntityId, Geometry};
 
 use super::entity_preview::{extended_part, line_of, trimmed_away};
 use crate::cmdline::coord;
@@ -191,22 +192,35 @@ fn translated_selection(base: Option<Point2>, cursor: Point2, ctx: &ToolCtx<'_>)
         .collect()
 }
 
-/// 選択中の図形を、交差範囲に入っている点だけずらしたラバーバンドを返す。
-fn stretched_selection(
-    base: Option<Point2>,
-    cursor: Point2,
-    regions: &[Aabb],
-    ctx: &ToolCtx<'_>,
-) -> Vec<Geometry> {
-    let Some(base) = base else {
-        return Vec::new();
-    };
-    let delta = cursor - base;
-    ctx.selection
-        .iter()
-        .filter_map(|id| ctx.doc.entities().get(id))
-        .map(|e| e.geom.stretched(regions, delta))
-        .collect()
+/// 図形 `id` を伸ばすときの範囲。交差窓で選んだものは窓、個別に選んだものは空（丸ごと動く）。
+fn regions_of<'a>(id: EntityId, ctx: &ToolCtx<'a>) -> &'a [Aabb] {
+    if ctx.crossed.contains(id) {
+        ctx.crossing_rects
+    } else {
+        &[]
+    }
+}
+
+/// 選択中の図形を `delta` だけ伸ばした形。
+fn stretched_selection<'a>(
+    delta: Vec2,
+    ctx: &'a ToolCtx<'_>,
+) -> impl Iterator<Item = (&'a Geometry, Geometry)> {
+    ctx.selection.iter().filter_map(move |id| {
+        let geom = &ctx.doc.entities().get(id)?.geom;
+        Some((geom, geom.stretched(regions_of(id, ctx), delta)))
+    })
+}
+
+/// 囲んだ窓の中に、動かせる点が無いときの断り。
+const NOTHING_TO_STRETCH: &str = "囲んだ窓の中に、伸ばす端（頂点）が入っていません。\
+                                  伸ばしたい端を右から左へ囲み足して、もう一度 S を打ってください";
+
+/// 選択のどの図形も、動く点を持たないか。
+fn stretches_nothing(ctx: &ToolCtx<'_>) -> bool {
+    // 動く点があるかだけを知りたいので、動かす量は 0 でなければ何でもよい。
+    let mut stretched = stretched_selection(Vec2::new(1.0, 1.0), ctx);
+    stretched.all(|(before, after)| *before == after)
 }
 
 /// 選択したオブジェクトのうち、交差範囲に入っている定義点だけを移動する。
@@ -216,6 +230,9 @@ fn stretched_selection(
 ///
 /// 範囲は「選択のときに使われた交差窓」。クリックや窓選択だけで選んだ場合は
 /// 範囲が無いので、MOVE と同じく丸ごと移動になる。これは AutoCAD と同じ挙動。
+///
+/// 窓の中に動かせる点が 1 つも無ければ、基点を聞く前に断る（Issue #139）。2 点を指定させてから
+/// 何も起きないと、故障に見える。
 #[derive(Debug, Default, Clone)]
 pub struct StretchTool {
     base: Option<Point2>,
@@ -249,6 +266,9 @@ impl Tool for StretchTool {
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
+            StepInput::SelectionReady if stretches_nothing(ctx) => {
+                StepOutcome::Abort(NOTHING_TO_STRETCH.to_owned())
+            }
             StepInput::SelectionReady => StepOutcome::Continue,
             StepInput::Point(p) => {
                 let Some(base) = self.base else {
@@ -259,11 +279,16 @@ impl Tool for StretchTool {
                 if targets.is_empty() {
                     return StepOutcome::Finish;
                 }
-                StepOutcome::Apply(Box::new(StretchEntities::new(
+                let (crossed, whole): (Vec<_>, Vec<_>) = targets
+                    .into_iter()
+                    .partition(|id| ctx.crossed.contains(*id));
+                let stretch = |targets: Vec<EntityId>, rects: &[Aabb]| -> Box<dyn Command> {
+                    let regions = rects.to_vec();
+                    Box::new(StretchEntities::new("STRETCH", targets, regions, p - base))
+                };
+                StepOutcome::Apply(Box::new(MacroCommand::new(
                     "STRETCH",
-                    targets,
-                    ctx.crossing_rects.to_vec(),
-                    p - base,
+                    vec![stretch(crossed, ctx.crossing_rects), stretch(whole, &[])],
                 )))
             }
             StepInput::Enter => StepOutcome::Finish,
@@ -276,7 +301,11 @@ impl Tool for StretchTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        stretched_selection(self.base, cursor, ctx.crossing_rects, ctx)
+        let Some(base) = self.base else {
+            return Vec::new();
+        };
+        let stretched = stretched_selection(cursor - base, ctx);
+        stretched.map(|(_, after)| after).collect()
     }
 }
 
@@ -762,17 +791,7 @@ impl Tool for UngroupTool {
                 match groups.len() {
                     0 => StepOutcome::Reject("選択した要素はグループに属していません".to_owned()),
                     // 複数のグループにまたがる場合は、まとめて解除する。
-                    _ => {
-                        let commands: Vec<Box<dyn cad_core::Command>> = groups
-                            .into_iter()
-                            .map(|g| {
-                                Box::new(Ungroup::new("UNGROUP", g)) as Box<dyn cad_core::Command>
-                            })
-                            .collect();
-                        StepOutcome::Apply(Box::new(cad_core::command::MacroCommand::new(
-                            "UNGROUP", commands,
-                        )))
-                    }
+                    _ => StepOutcome::Apply(Box::new(Ungroup::many("UNGROUP", groups))),
                 }
             }
             _ => StepOutcome::Reject("Enter で解除を実行してください".to_owned()),
@@ -793,6 +812,10 @@ impl Tool for ExplodeTool {
 
     fn prompt(&self) -> String {
         "分解するオブジェクトを選択 (Enter で確定):".to_owned()
+    }
+
+    fn note_for_groups(&self) -> Option<&'static str> {
+        Some("グループはまとまったままです。まとまりを解くには UNGROUP")
     }
 
     fn wants_selection(&self) -> bool {

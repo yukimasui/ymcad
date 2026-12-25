@@ -185,7 +185,7 @@ impl ComponentPanel {
 
         let targets = selected_instances(doc, selection);
         if targets.is_empty() {
-            ui.weak("（インスタンスを選択すると出ます）");
+            ui.weak("（図面に置いたものを選ぶと、ここに出ます）");
             return;
         }
         // **同じ定義のインスタンスなら、まとめて変えられる。**

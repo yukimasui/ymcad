@@ -44,6 +44,9 @@ pub struct Stage {
     pub has_base: bool,
     /// `Ctrl+Z` で 1 手戻れる（戻る手があり、キーが入力欄の文字に取られない。ADR-0052）。
     pub can_step_back: bool,
+    /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
+    /// （`Tool::click_confirms_typed`）。
+    pub click_confirms: bool,
 }
 
 /// 寸法入力（Issue #20 段階 B）に参加している段階での、`Tab` / `Enter` / `Esc` の効き目。
@@ -164,7 +167,10 @@ pub fn build(
                 items.push(Action::new("数字", name.clone()));
                 if stage.has_base {
                     pointing = true;
-                    items.push(Action::new("クリック", "指して決める"));
+                    // 打った値で決まる間は、下の「入力を確定」にまとめる。
+                    if !(typed && stage.click_confirms) {
+                        items.push(Action::new("クリック", "指して決める"));
+                    }
                 }
             }
             Ask::Text(name) => {
@@ -213,7 +219,12 @@ pub fn build(
         if let Some(e) = enter.take().filter(|e| e.key.contains("Esc")) {
             esc = Some(Action::new("Esc", e.text));
         }
-        enter = Some(Action::new("Enter", "入力を確定"));
+        let key = if stage.click_confirms {
+            "クリック・Enter"
+        } else {
+            "Enter"
+        };
+        enter = Some(Action::new(key, "入力を確定"));
     }
     // 寸法入力: 実際のキー処理の結果どおりに、Enter・Esc の意味を変える。
     if let Some(d) = dim {
@@ -324,6 +335,7 @@ mod tests {
         wants_entity: false,
         has_base: true,
         can_step_back: false,
+        click_confirms: false,
     };
 
     const BOTH_ON: Assists = Assists {

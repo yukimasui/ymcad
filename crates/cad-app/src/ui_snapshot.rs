@@ -19,14 +19,17 @@ use std::path::PathBuf;
 use crate::app::CadApp;
 
 mod autosave;
+mod component_look;
 mod context_menu;
 mod curves;
+mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
 mod overwrite;
+mod place_part;
 mod polyline_arcs;
 mod properties;
 mod rename;

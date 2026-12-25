@@ -71,6 +71,8 @@ struct Ending {
     saved: Vec<u8>,
     /// それがばらの図形のままか。
     loose: bool,
+    /// 編集に入ってから、図面が何も変わっていないか。
+    untouched: bool,
 }
 
 /// 操作 1 種類。`(名前, 出やすさ, 手順)`。断られることも、材料が足りず何も起きないこともある。
@@ -354,10 +356,18 @@ impl Walk {
         let doc = &mut self.doc;
         self.session.handle_submission(Submission::Cancel, doc);
 
-        let applied = self.doc.history().len() - depth;
+        let now = self.doc.history().len();
         if let Some(ending) = ending {
-            self.check_ending(&ending, applied == 1);
+            if ending.untouched {
+                // 変えていない編集は、入ったのを取り消して終わる（ADR-0079）。
+                assert_eq!(now + 1, depth, "種 {}", self.seed);
+                self.at -= 1;
+                self.count("変えていない編集の ENDCOMP");
+                return self.check("変えていない編集の ENDCOMP");
+            }
+            self.check_ending(&ending, now == depth + 1);
         }
+        let applied = now - depth;
         if applied == 0 {
             // 断られたか、材料が無かった。図面も編集の状態も変わらない。
             return self.check(&format!("{what}（何も起きない）"));
@@ -438,6 +448,7 @@ impl Walk {
             members: edit.members,
             saved: write_to_bytes(&saved.doc),
             loose: saved.edited.expect("編集中").loose.is_some(),
+            untouched: entered + 1 == self.at,
         })
     }
 
@@ -573,6 +584,7 @@ fn editing_always_matches_the_drawing_and_never_breaks_it() {
         "編集の中の EDITCOMP を断った",
         "編集中のコンポーネントの REDEFINE を断った",
         "終えられない編集の保存",
+        "変えていない編集の ENDCOMP",
         "上書きのある入口が戻った",
         "グループの一員の入口が戻った",
         "レイヤ 0 でない入口が戻った",

@@ -7,6 +7,8 @@
 //! （Phase 2 では `Z` → `E` を暫定の状態機械で処理していたが、
 //! Phase 3 でコマンドラインへ統合した）。ここが扱うのはマウスだけ。
 
+use cad_core::geom::Aabb;
+
 use crate::viewport::Viewport;
 
 /// ホイールの移動量がこの points ぶんで 1 段ズームする。
@@ -25,21 +27,25 @@ pub enum ViewAction {
     ZoomExtents,
     /// 図面範囲にフィットする（ZOOM ALL）。
     ZoomAll,
+    /// この範囲が見えるようにする。もう全部見えていれば、視点を動かさない。
+    Reveal(Aabb),
 }
 
 /// このフレームのマウス入力から [`ViewAction`] を集める。
 ///
-/// `response` は図面キャンバスのもの。
+/// `response` は図面キャンバスのもの。`pan_spent` … いまの中ドラッグはパンに使わない
+/// （`CadApp::press_is_spent`）。
 #[must_use]
 pub fn collect_view_actions(
     response: &egui::Response,
     ui: &egui::Ui,
     vp: &Viewport,
+    pan_spent: bool,
 ) -> Vec<ViewAction> {
     let mut actions = Vec::new();
 
     // ---- パン: 中ボタンドラッグ ----
-    if response.dragged_by(egui::PointerButton::Middle) {
+    if response.dragged_by(egui::PointerButton::Middle) && !pan_spent {
         let delta = response.drag_delta();
         if delta != egui::Vec2::ZERO {
             actions.push(ViewAction::Pan(delta));

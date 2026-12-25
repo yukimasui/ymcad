@@ -635,6 +635,8 @@ struct Walk {
     history: Vec<Snapshot>,
     /// いま何手目にいるか。
     at: usize,
+    /// 最後に保存したのは何手目か。別の枝へ進んで、もう戻れなくなったら `None`。
+    saved: Option<usize>,
     editing: Option<Editing>,
     seen: Seen,
     /// 断られた理由（[`CadError`] の種類）と回数。
@@ -650,13 +652,15 @@ impl Walk {
             history: vec![Snapshot::of(&doc)],
             doc,
             at: 0,
+            saved: Some(0),
             editing: None,
             seen: Seen::default(),
             refused: BTreeMap::new(),
         }
     }
 
-    /// 図面が「いまの手」を初めて適用した直後と同じであること。
+    /// 図面が「いまの手」を初めて適用した直後と同じであること。未保存でないのは、保存した手にいるときだけ
+    /// （ADR-0079）。
     fn check(&self, what: &str) {
         assert_eq!(
             Snapshot::of(&self.doc),
@@ -665,6 +669,8 @@ impl Walk {
             self.seed,
             self.at
         );
+        let dirty = self.saved != Some(self.at);
+        assert_eq!(self.doc.is_dirty(), dirty, "種 {}、{what}", self.seed);
     }
 
     /// でたらめな 1 手を適用し、その種類の名前を返す。材料が足りない・適用できないものは選び直す。
@@ -703,6 +709,8 @@ impl Walk {
             self.seen.add(&after);
             self.history.truncate(self.at);
             self.history.push(after);
+            self.saved = self.saved.filter(|saved| *saved < self.at);
+            self.check(kind);
             return kind;
         }
     }
@@ -896,6 +904,10 @@ fn any_mix_of_edits_undo_and_redo_restores_the_same_ids() {
     for seed in 0..SEEDS {
         let mut walk = Walk::new(seed);
         for step in 0..STEPS {
+            if step % 5 == 2 {
+                walk.doc.mark_saved(None);
+                walk.saved = Some(walk.at);
+            }
             match walk.rng.below(20) {
                 0..=13 => *applied.entry(walk.apply(step)).or_default() += 1,
                 14..=16 => (0..=walk.rng.below(4)).for_each(|_| walk.undo()),

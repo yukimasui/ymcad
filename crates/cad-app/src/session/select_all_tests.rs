@@ -4,7 +4,10 @@
 //! キー（Ctrl+A）の扱いは `app/behavior_tests/select_all.rs`。
 
 use super::*;
-use cad_core::command::{AddEntities, AddLayer, CreateGroup, SetLayerProperties};
+use cad_core::command::{
+    AddEntities, AddLayer, CreateGroup, DefineComponent, InsertInstance, SetLayerProperties,
+};
+use cad_core::component::Placement;
 use cad_core::geom::Line;
 use cad_core::{AciColor, Entity, LayerId};
 
@@ -88,6 +91,37 @@ fn selects_only_entities_on_editable_layers() {
     );
     assert_eq!(doc.history().len(), history, "Undo の履歴に積まない");
     assert_eq!(doc.revision(), revision, "図面を変えない");
+}
+
+/// 中身が全部、非表示のレイヤにある部品は、非表示のレイヤの図形と同じに扱う（Issue #147）。
+#[test]
+fn leaves_out_an_instance_with_only_hidden_contents() {
+    let mut doc = Document::new();
+    let (_, hidden) = locked_and_hidden(&mut doc);
+    let line = add_line(&mut doc, hidden, 0.0);
+    let contents = vec![doc.entities().get(line).expect("足した線").clone()];
+    let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+    apply(&mut doc, Box::new(define));
+    let part = doc.definitions().by_name("部品").expect("作った定義");
+    let at = Placement::at(Point2::ORIGIN);
+    let insert = InsertInstance::new("INSERT", part, at, LayerId::ZERO);
+    apply(&mut doc, Box::new(insert));
+
+    let mut s = Session::new();
+    assert!(s.select_all(&doc));
+    assert_eq!(selected(&s), Vec::<EntityId>::new());
+    let told = infos(&s);
+    assert!(
+        told.last().is_some_and(|t| t.contains("2 個は除く")),
+        "{told:?}"
+    );
+
+    apply(
+        &mut doc,
+        Box::new(SetLayerProperties::new(hidden).visible(true)),
+    );
+    assert!(s.select_all(&doc));
+    assert_eq!(selected(&s).len(), 2, "表示にすれば、線も部品も選べる");
 }
 
 /// 既に選んでいたものは残したまま、残りを足す（全部選ばれた状態になる）。
@@ -298,10 +332,10 @@ fn all_outside_a_selection_wait_keeps_its_meaning() {
     );
 }
 
-/// インプレース編集中は、薄く表示されている編集の外の図形も入る（クリックで拾えるので。
-/// ユーザー判断 6）。全選択の対象は、待機中のクリックで拾える図形と一致する。
+/// コンポーネントの編集中は、編集している中身だけ。薄く表示されている外の図形は、前から選んであっても
+/// 外す（続けて消しても、外は残る）。クリックなら、外の図形も選べる（ADR-0079）。
 #[test]
-fn includes_entities_dimmed_by_in_place_editing() {
+fn only_the_contents_while_editing_a_component() {
     let mut doc = Document::new();
     let mut s = Session::new();
     // 線分 2 本のコンポーネントと、その外の線分 1 本。
@@ -325,20 +359,21 @@ fn includes_entities_dimmed_by_in_place_editing() {
     let ids: Vec<EntityId> = doc.entities().ids().collect();
     assert_eq!(ids.len(), 3, "前提: 中身 2 本と外の 1 本");
 
+    let inside: Vec<EntityId> = ids.iter().copied().filter(|id| *id != outside).collect();
+    s.selection.insert(outside);
     assert!(s.select_all(&doc));
-    assert_eq!(selected(&s), ids, "薄く表示されている外の線分も入る");
+    assert_eq!(selected(&s), inside, "外の線分は入らない");
     assert_eq!(
         infos(&s).last().map(String::as_str),
-        Some("全選択: 3 個のオブジェクトを選択（編集の外の 1 個を含む）"),
-        "続けて ERASE すると外も消えることが読めるよう、外の数を添える（Issue #74 の 3）"
+        Some("全選択: 2 個のオブジェクトを選択（編集の外の 1 個は除く）"),
     );
 
-    // 待機中のクリックで拾える図形と同じ（各線分の中点をクリックして集める）。
+    // クリックでは、外の線分も選べる（各線分の中点をクリックして集める）。
     let mut clicked = Session::new();
     for y in [0.0, 5.0, 20.0] {
         click(&mut clicked, &mut doc, 5.0, y);
     }
-    assert_eq!(selected(&clicked), selected(&s));
+    assert_eq!(selected(&clicked), ids);
 }
 
 /// `SELECTALL` と打っても同じ。待機中は直前のコマンドとして覚え、選択待ちでは選択待ちのまま選ぶ。
@@ -408,11 +443,11 @@ fn the_notice_puts_the_notes_in_one_pair_of_brackets() {
     );
     assert_eq!(
         select_all_notice(3, 1, 0),
-        "全選択: 3 個のオブジェクトを選択（編集の外の 1 個を含む）"
+        "全選択: 3 個のオブジェクトを選択（編集の外の 1 個は除く）"
     );
     assert_eq!(
         select_all_notice(3, 1, 2),
-        "全選択: 3 個のオブジェクトを選択（編集の外の 1 個を含む。非表示・ロック中のレイヤの 2 個は除く）"
+        "全選択: 3 個のオブジェクトを選択（編集の外の 1 個と、非表示・ロック中のレイヤの 2 個は除く）"
     );
     assert_eq!(
         select_all_notice(0, 0, 2),

@@ -797,7 +797,7 @@ impl Tool for ParamSetTool {
 
     fn prompt(&self) -> String {
         match &self.state {
-            PsetState::Pick => "パラメータを変えるインスタンスをクリック:".to_owned(),
+            PsetState::Pick => "パラメータを変える配置をクリック:".to_owned(),
             PsetState::Name { listing, .. } => {
                 format!("パラメータ名を入力:\n{listing}")
             }
@@ -826,15 +826,13 @@ impl Tool for ParamSetTool {
             StepInput::Number(n) => number_as_name(n),
             StepInput::Enter | StepInput::SelectionReady => return StepOutcome::Finish,
             StepInput::Point(_) => {
-                return StepOutcome::Reject("インスタンスの上をクリックしてください".to_owned())
+                return StepOutcome::Reject("配置の上をクリックしてください".to_owned())
             }
             StepInput::Entity { .. } => unreachable!("上で処理済み"),
         };
 
         match self.state.clone() {
-            PsetState::Pick => {
-                StepOutcome::Reject("インスタンスの上をクリックしてください".to_owned())
-            }
+            PsetState::Pick => StepOutcome::Reject("配置の上をクリックしてください".to_owned()),
             PsetState::Name { target, .. } => self.pick_param(ctx, target, &text),
             PsetState::Value { target, param, .. } => Self::commit(ctx, target, &param, &text),
         }
@@ -847,9 +845,7 @@ impl ParamSetTool {
             return StepOutcome::Reject("選択が古くなっています".to_owned());
         };
         let Geometry::Instance(inst) = &entity.geom else {
-            return StepOutcome::Reject(
-                "コンポーネントのインスタンスをクリックしてください".to_owned(),
-            );
+            return StepOutcome::Reject("コンポーネントの配置をクリックしてください".to_owned());
         };
         let Some(def) = ctx.doc.definitions().get(inst.definition) else {
             return StepOutcome::Reject("コンポーネントが見つかりません".to_owned());

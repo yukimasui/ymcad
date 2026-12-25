@@ -14,6 +14,7 @@ LibreCAD / QCAD で開けるかの最終確認の代わりにはならないが�
 """
 
 import math
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -25,6 +26,10 @@ NOT_IN_R12 = {
 }
 KNOWN_SECTIONS = {"HEADER", "TABLES", "ENTITIES", "BLOCKS", "CLASSES", "OBJECTS"}
 STRUCTURAL = {"SECTION", "ENDSEC", "TABLE", "ENDTAB", "EOF"}
+# $DWGCODEPAGE の名前と、Python のコーデック。ymcad が書くのはこの 2 つだけ（ADR-0076）。
+CODE_PAGES = {"ANSI_932": "cp932", "ANSI_1252": "cp1252"}
+# LTYPE の表に無くてもよい線種。
+BUILT_IN_LINETYPES = {"CONTINUOUS", "BYLAYER", "BYBLOCK"}
 
 
 def is_finite_number(text: str) -> bool:
@@ -34,11 +39,131 @@ def is_finite_number(text: str) -> bool:
         return False
 
 
+def is_handle(text: str) -> bool:
+    return re.fullmatch("[0-9A-F]{1,16}", text) is not None and int(text, 16) > 0
+
+
+def name_key(name: str) -> str:
+    """同じ名前かを比べる形。\\U+XXXX を字に戻し、大文字にそろえる（R12 の名前は区別しない）。"""
+
+    def char(escapes: re.Match[str]) -> str:
+        return bytes.fromhex(escapes[0].replace("\\U+", "")).decode("utf-16-be", "replace")
+
+    return re.sub(r"(?:\\U\+[0-9A-Fa-f]{4})+", char, name).upper()
+
+
+def read_text(path: Path, errors: list[str]) -> tuple[str, str]:
+    """ファイルが名乗る文字コード（$DWGCODEPAGE）で読む。(本文, 名乗り) を返す。
+
+    名乗りを信じて読むソフトで化けないように、名乗りの無い ASCII でない字も、読めないバイトも誤りにする。
+    """
+    raw = path.read_bytes()
+    found = re.search(rb"\$DWGCODEPAGE\r?\n *3\r?\n([^\r\n]*)", raw)
+    declared = found[1].decode("ascii", "replace") if found else ""
+    codec = CODE_PAGES.get(declared, "ascii")
+    if found and declared not in CODE_PAGES:
+        errors.append(f"知らない文字コードを名乗っている: {declared!r}")
+    try:
+        return raw.decode(codec), declared
+    except UnicodeDecodeError as e:
+        line = raw.count(b"\n", 0, e.start) + 1
+        if found:
+            errors.append(f"{line} 行目を、名乗っている文字コード {declared} で読めない: {e}")
+        else:
+            errors.append(f"文字コードを名乗っていないのに、{line} 行目に ASCII でない字がある")
+        return raw.decode(codec, "replace"), declared
+
+
+def split_records(pairs: list[tuple[str, str]]) -> list[tuple[str, list[tuple[str, str]]]]:
+    """グループコード 0 ごとに分ける。(種類, 続く対) の並びを返す。"""
+    records: list[tuple[str, list[tuple[str, str]]]] = []
+    for code, val in pairs:
+        if code == "0":
+            records.append((val, []))
+        elif records:
+            records[-1][1].append((code, val))
+    return records
+
+
+def check_handles(records: list, seed: str | None) -> list[str]:
+    """番号（グループコード 5）が重ならず、どれも次の番号（$HANDSEED）より小さいこと。
+
+    番号が重なった図形を捨てる読み手がある（ezdxf）。番号の無い物（レイヤなど）には $HANDSEED から
+    番号を振るので、それが無いか小さいと、読んだ後で重なる。
+    """
+    # HEADER の 5 は $HANDSEED。
+    handles = [v for kind, body in records if kind != "SECTION" for c, v in body if c == "5"]
+    odd = sorted({h for h in handles if not is_handle(h)})
+    if odd:
+        return [f"番号（グループコード 5）が 1 以上の 16 進の数でない: {odd}"]
+    errors = []
+    numbers = Counter(int(h, 16) for h in handles)
+    repeated = [f"{n:X}" for n, count in sorted(numbers.items()) if count > 1]
+    if repeated:
+        errors.append(f"番号（グループコード 5）が重なっている: {repeated}")
+    if handles and seed is None:
+        errors.append("番号（グループコード 5）を使っているのに、$HANDSEED が無い")
+    elif handles and not (is_handle(seed) and int(seed, 16) > max(numbers)):
+        errors.append(f"$HANDSEED が、使っている番号より大きくない: {seed!r}")
+    return errors
+
+
+def check_names(records: list) -> tuple[list[str], list[str]]:
+    """INSERT が指す BLOCK がどれもあり、ブロックどうし・レイヤどうしの名前が重ならないこと。"""
+
+    def names(kind: str) -> list[str]:
+        return [dict(body).get("2", "") for k, body in records if k == kind]
+
+    errors = []
+    for kind, label in (("BLOCK", "ブロック"), ("LAYER", "レイヤ")):
+        repeated = sorted(n for n, count in Counter(map(name_key, names(kind))).items() if count > 1)
+        if repeated:
+            errors.append(f"{label}の名前が重なっている: {repeated}")
+    missing = sorted(set(map(name_key, names("INSERT"))) - set(map(name_key, names("BLOCK"))))
+    if missing:
+        errors.append(f"無いブロックを指す INSERT がある: {missing}")
+    return errors, names("BLOCK")
+
+
+def check_linetypes(records: list, scale: str | None) -> tuple[list[str], list[str]]:
+    """レイヤの線種が定義されていて、定義の刻みの数と合計が合うこと。"""
+    errors = []
+    defined = []
+    for kind, body in records:
+        if kind != "LTYPE":
+            continue
+        attrs = dict(body)
+        name = attrs.get("2", "")
+        defined.append(name)
+        dashes = [val for code, val in body if code == "49"]
+        if not all(is_finite_number(v) for v in [*dashes, attrs.get("40", "")]):
+            errors.append(f"線種 {name} の刻みか合計が有限の数値でない: {body}")
+            continue
+        if attrs.get("73") != str(len(dashes)):
+            errors.append(f"線種 {name} の刻みの数が合わない: {attrs.get('73')} と {len(dashes)} 個")
+        total = sum(abs(float(v)) for v in dashes)
+        if not math.isclose(total, float(attrs["40"]), abs_tol=1e-9):
+            errors.append(f"線種 {name} の刻みの合計が合わない: {attrs['40']} と {total}")
+    used = {dict(body).get("6", "").upper() for kind, body in records if kind == "LAYER"}
+    missing = sorted(used - {n.upper() for n in defined} - BUILT_IN_LINETYPES)
+    if missing:
+        errors.append(f"定義の無い線種を使うレイヤがある: {missing}")
+    # 読み手は、レイヤを読んだ時に名前で線種を引く。
+    tables = [dict(body).get("2") for kind, body in records if kind == "TABLE"]
+    if "LAYER" in tables and "LTYPE" in tables[tables.index("LAYER") :]:
+        errors.append("LTYPE の表が LAYER の表より後ろにある")
+    if scale is not None and not (is_finite_number(scale) and float(scale) > 0.0):
+        errors.append(f"$LTSCALE が正の数でない: {scale!r}")
+    return errors, defined
+
+
 def validate(path: Path) -> tuple[list[str], list[str], dict]:
     """(エラー, 警告, 概要) を返す。"""
     errors: list[str] = []
     warnings: list[str] = []
-    lines = path.read_text(errors="replace").splitlines()
+    text, declared_encoding = read_text(path, errors)
+    # `splitlines` は改行でない字（U+2028 など）でも分けるので使わない。
+    lines = [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")]
 
     # 1. すべての値は「グループコード行 + 値行」の対
     if len(lines) % 2 != 0:
@@ -77,6 +202,9 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
             header[val] = pairs[i + 1][1]
     if header.get("$ACADVER") != "AC1009":
         errors.append(f"$ACADVER が AC1009 でない: {header.get('$ACADVER')!r}")
+    # 版を読んだ所で文字コードを決め直す読み手がある（LibreCAD）。
+    if [v for v in header if v in ("$ACADVER", "$DWGCODEPAGE")] == ["$DWGCODEPAGE", "$ACADVER"]:
+        errors.append("$DWGCODEPAGE が $ACADVER より前にある")
     for var in ("$INSBASE", "$EXTMIN", "$EXTMAX"):
         if var not in header:
             warnings.append(f"ヘッダ変数 {var} が無い。拒否する読み手がある")
@@ -145,11 +273,21 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
         if name != name.upper() or " " in name:
             warnings.append(f"レイヤ名 {name!r} が R12 で安全な形でない（大文字・空白なし）")
 
+    # 10. 番号・名前・線種
+    records = split_records(pairs)
+    errors += check_handles(records, header.get("$HANDSEED"))
+    name_errors, blocks = check_names(records)
+    linetype_errors, linetypes = check_linetypes(records, header.get("$LTSCALE"))
+    errors += name_errors + linetype_errors
+
     summary = {
         "lines": len(lines),
+        "encoding": declared_encoding or "ASCII（名乗りなし）",
         "sections": sections,
         "entities": dict(Counter(e for e in entities if e not in STRUCTURAL)),
         "arcs": arcs,
+        "blocks": blocks,
+        "linetypes": linetypes,
         "declared_layers": sorted(declared),
         "referenced_layers": sorted(referenced),
     }
@@ -168,9 +306,12 @@ def main() -> int:
     errors, warnings, summary = validate(path)
 
     print(f"検証対象: {path} ({summary['lines']} 行)")
+    print(f"文字コード: {summary['encoding']}")
     print(f"セクション: {summary['sections']}")
     print(f"エンティティ: {summary['entities']}")
     print(f"ポリラインの円弧の区間: {summary['arcs']} 個")
+    print(f"ブロック: {summary['blocks']}")
+    print(f"線種の定義: {summary['linetypes']}")
     print(f"宣言レイヤ: {summary['declared_layers']}")
     print(f"参照レイヤ: {summary['referenced_layers']}")
     print()

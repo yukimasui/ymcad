@@ -24,7 +24,7 @@ use std::path::Path;
 use std::collections::BTreeMap;
 
 use crate::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, SetCurrentLayer, SetDefinitionContents,
     SetDefinitionParams, SetLayerProperties,
 };
 use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Slot, Value};
@@ -502,13 +502,15 @@ fn build_document(
     // まっさらな `Document` にファイル順で 1 コマンド挿入した直後なので、
     // `ids()` の並び（スロット昇順 = 挿入順）の i 番目がファイルの i 番目に対応する。
     let ids: Vec<EntityId> = doc.entities().ids().collect();
-    for (index, name) in groups.iter().enumerate() {
-        let members: Vec<EntityId> = group_of
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| **g == Some(index))
-            .filter_map(|(i, _)| ids.get(i).copied())
-            .collect();
+    // 寸法の多い DXF を保存した図面には、グループが何万もある。グループごとに全部の図形を見ると、
+    // 開くのに何秒もかかる。
+    let mut members_of: Vec<Vec<EntityId>> = vec![Vec::new(); groups.len()];
+    for (id, group) in ids.into_iter().zip(group_of) {
+        if let Some(members) = group.and_then(|index| members_of.get_mut(index)) {
+            members.push(id);
+        }
+    }
+    for (name, members) in groups.iter().zip(members_of) {
         // メンバーのいないグループは `CreateGroup` が空の対象を拒否するので飛ばす。
         // 名前だけのグループを復元できないのは実害が無い（所属はエンティティ側が真実 /
         // ADR-0022 なので、メンバーが居ないグループは選択にも描画にも現れない）。
@@ -521,6 +523,10 @@ fn build_document(
             members,
         )))?;
     }
+
+    // 現在レイヤは保存していない。
+    let current = doc.layers().current_on_open(None);
+    doc.apply(Box::new(SetCurrentLayer::new(current)))?;
 
     // 開いた直後のファイルは Undo 履歴を持たず、未保存扱いにもしない。
     // `clear_history` を忘れると、読み込みに使ったコマンドが Undo できてしまう。

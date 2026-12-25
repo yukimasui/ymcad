@@ -46,6 +46,7 @@ mod test_util;
 mod tools;
 #[cfg(test)]
 mod ui_snapshot;
+mod unseen;
 mod viewport;
 
 /// アプリの ID。`.desktop`・アイコン名・Wayland の app_id・X11 の WM_CLASS を同じ名前にする

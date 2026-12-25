@@ -1,4 +1,4 @@
-//! 読み込まなかったもの。
+//! 読み込まなかったものと、表せない見た目。
 //!
 //! ymcad で開いた `.dxf` へ上書き保存すると、元のファイルから消える。上書きする前に確かめられるように
 //! （ADR-0075）、警告の文とは別に、何がいくつ無いかを型で渡す。
@@ -12,6 +12,11 @@ pub struct Lost {
     pub name: String,
     /// 数。
     pub count: usize,
+    /// 見た目だけのもの（線種・線の太さ）。図形そのものは、図面にある。
+    pub is_look: bool,
+    /// 線は図面にあるが、上書きするとただの線になるもの。今ある図形の線にして読んだもの（文字の無い寸法・
+    /// 近似した曲線）と、作図線。
+    pub is_drawn: bool,
 }
 
 impl Lost {
@@ -19,12 +24,30 @@ impl Lost {
         Self {
             name: name.into(),
             count,
+            is_look: false,
+            is_drawn: false,
+        }
+    }
+
+    /// 線は図面にあるが、上書きするとただの線になるもの。
+    pub(super) fn drawn(name: impl Into<String>, count: usize) -> Self {
+        Self {
+            is_drawn: true,
+            ..Self::new(name, count)
+        }
+    }
+
+    /// 見た目だけのもの。
+    pub(super) fn look(name: impl Into<String>, count: usize) -> Self {
+        Self {
+            is_look: true,
+            ..Self::new(name, count)
         }
     }
 }
 
 /// DXF の図形の種類の、人に見せる名前。**種類の名前を画面に出すときは、ここだけを見る。**
-const NAMES: [(&str, &[&str]); 18] = [
+const NAMES: [(&str, &[&str]); 19] = [
     ("文字", &["TEXT", "MTEXT", "ARCALIGNEDTEXT", "RTEXT"]),
     (
         "寸法",
@@ -38,8 +61,9 @@ const NAMES: [(&str, &[&str]); 18] = [
     ("幾何公差", &["TOLERANCE"]),
     ("点", &["POINT"]),
     ("楕円", &["ELLIPSE"]),
-    ("自由曲線", &["SPLINE"]),
-    ("作図線", &["XLINE", "RAY"]),
+    ("自由曲線", &["SPLINE", "HELIX"]),
+    ("作図線", &["XLINE"]),
+    ("片側だけの作図線", &["RAY"]),
     ("マルチライン", &["MLINE"]),
     ("画像", &["IMAGE"]),
     (
@@ -66,6 +90,21 @@ const NAMES: [(&str, &[&str]); 18] = [
     ),
 ];
 
+/// 今ある図形の線にした種類の名前と、何をしたか。`NAMES` の名前で書く。作図線は、そのまま読めている
+/// （変わるのは上書きするとき）ので、載せない。
+const SIMPLIFIED: [(&[&str], &str); 4] = [
+    (
+        &["楕円", "自由曲線"],
+        "円弧をつないだポリラインで近似しました",
+    ),
+    (
+        &["寸法", "表", "引き出し線"],
+        "線だけを読み込みました（文字はまだ出ません）",
+    ),
+    (&["塗りつぶし"], "輪郭だけを読み込みました"),
+    (&["立体や面"], "上から見た辺の線にしました"),
+];
+
 fn name_of(kind: &str) -> &str {
     NAMES
         .iter()
@@ -73,18 +112,64 @@ fn name_of(kind: &str) -> &str {
         .map_or(kind, |(name, _)| name)
 }
 
-/// 読まなかった図形（DXF の種類名と数）を、人に見せる名前で数え直す。多い順、同数なら名前順。
-pub(super) fn by_name(unread: &BTreeMap<String, usize>) -> Vec<Lost> {
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for (kind, n) in unread {
-        *counts.entry(name_of(kind)).or_default() += n;
+fn listed(lost: &[Lost]) -> String {
+    let each = lost.iter().map(|l| format!("{} {} 件", l.name, l.count));
+    each.collect::<Vec<_>>().join("、")
+}
+
+/// DXF の種類名（`MTEXT`）ごとの、図形の数。
+#[derive(Default)]
+pub(super) struct Kinds(BTreeMap<String, usize>);
+
+impl Kinds {
+    pub(super) fn add(&mut self, kind: &str) {
+        *self.0.entry(kind.to_owned()).or_default() += 1;
     }
-    let mut lost: Vec<Lost> = counts
-        .into_iter()
-        .map(|(name, count)| Lost::new(name, count))
-        .collect();
-    lost.sort_by_key(|l| std::cmp::Reverse(l.count));
-    lost
+
+    pub(super) fn absorb(&mut self, other: &Self) {
+        for (kind, n) in &other.0 {
+            *self.0.entry(kind.clone()).or_default() += n;
+        }
+    }
+
+    /// 全部の種類を合わせた数。
+    pub(super) fn count(&self) -> usize {
+        self.0.values().sum()
+    }
+
+    /// 人に見せる名前で数え直す。多い順、同数なら名前順。
+    pub(super) fn by_name(&self) -> Vec<Lost> {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for (kind, n) in &self.0 {
+            *counts.entry(name_of(kind)).or_default() += n;
+        }
+        let mut lost: Vec<Lost> = counts
+            .into_iter()
+            .map(|(name, count)| Lost::new(name, count))
+            .collect();
+        lost.sort_by_key(|l| std::cmp::Reverse(l.count));
+        lost
+    }
+
+    /// 人に見せる名前と数を並べた文（`文字 7 件、寸法 3 件`）。
+    pub(super) fn list(&self) -> String {
+        listed(&self.by_name())
+    }
+
+    /// 今ある図形の線にした図形の知らせ。扱いが同じものを 1 行にまとめる。
+    pub(super) fn simplified(&self) -> Vec<String> {
+        let all = self.by_name();
+        let line = |(names, how): (&[&str], &str)| {
+            let some = all.iter().filter(|l| names.contains(&&*l.name));
+            let some: Vec<Lost> = some.cloned().collect();
+            (!some.is_empty()).then(|| format!("{}は、{how}", listed(&some)))
+        };
+        SIMPLIFIED.into_iter().filter_map(line).collect()
+    }
+
+    pub(super) fn into_map(self) -> BTreeMap<String, usize> {
+        self.0
+    }
 }
 
 #[cfg(test)]
@@ -100,9 +185,9 @@ mod tests {
             ("OLE2FRAME", 1),
             ("TEXT", 5),
         ];
-        let unread = unread.map(|(kind, n)| (kind.to_owned(), n)).into();
+        let unread = Kinds(unread.map(|(kind, n)| (kind.to_owned(), n)).into());
         let expected = [("文字", 7), ("寸法", 3), ("OLE2FRAME", 1)];
-        assert_eq!(by_name(&unread), expected.map(|(n, c)| Lost::new(n, c)));
+        assert_eq!(unread.by_name(), expected.map(|(n, c)| Lost::new(n, c)));
     }
 
     /// 1 つの種類が 2 つの名前を持たない。読み込める種類は載せない。

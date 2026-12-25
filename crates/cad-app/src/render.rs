@@ -11,9 +11,9 @@ use crate::resolved::ResolvedInstances;
 use crate::selection::{Selection, WindowMode};
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
-use cad_core::component::{self, DefinitionTable};
-use cad_core::geom::{Line, Point2, Polyline, Segment};
-use cad_core::layer::LineType;
+use cad_core::component::{self, Look};
+use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
+use cad_core::layer::{AciColor, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, EntityId, Geometry};
 
@@ -216,19 +216,45 @@ const MAX_DASHES_PER_SEGMENT: usize = 2000;
 /// 選択中のエンティティの色。
 const SELECTED_COLOR: egui::Color32 = egui::Color32::from_rgb(0x4f, 0xc3, 0xf7);
 /// ラバーバンド（確定前）の色。
-const PREVIEW_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
+pub const PREVIEW_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
 
 /// コンポーネント編集中に、編集対象外を淡くする割合。
 ///
 /// 消してしまうと位置関係が分からなくなるので、**見えるが目立たない**程度にする。
 const DIMMED_ALPHA: f32 = 0.25;
 
+/// 背景の上に出す色を、色の番号ごとに 1 回だけ求める。
+///
+/// 求めるのは重く、図面に出てくる番号は少ないので、出てきたものから覚えていく。
+struct Palette {
+    background: (u8, u8, u8),
+    colors: [Option<egui::Color32>; 256],
+}
+
+impl Palette {
+    fn on(background: egui::Color32) -> Self {
+        Self {
+            background: (background.r(), background.g(), background.b()),
+            colors: [None; 256],
+        }
+    }
+
+    fn color(&mut self, aci: AciColor) -> egui::Color32 {
+        let background = self.background;
+        *self.colors[usize::from(aci.0)].get_or_insert_with(|| {
+            let (r, g, b) = aci.rgb_on(background);
+            egui::Color32::from_rgb(r, g, b)
+        })
+    }
+}
+
 /// 図面のエンティティを描く。
 ///
-/// 非表示レイヤの要素と、画面外の要素は描かない。
+/// 見えていない図形と、画面外の図形は描かない。
 ///
-/// `resolved` はコンポーネントインスタンスの展開結果のキャッシュ。
+/// `resolved` はコンポーネントインスタンスの、見えている中身のキャッシュ。
 /// インスタンスは中身を持たないので、これを通さないと描けない。
+/// `background` はキャンバスの背景色。沈む色を読める明るさへ寄せる（[`AciColor::rgb_on`]）。
 pub fn draw_entities(
     painter: &egui::Painter,
     doc: &Document,
@@ -236,6 +262,7 @@ pub fn draw_entities(
     selection: &Selection,
     resolved: &mut ResolvedInstances,
     editing: Option<&EditSession>,
+    background: egui::Color32,
 ) {
     let view = vp.visible_model_rect();
     if view.is_empty() {
@@ -243,16 +270,15 @@ pub fn draw_entities(
     }
     // 線幅ぶんだけ広げてカリングする。境界上の要素が消えないように。
     let cull = view.expanded(vp.px_to_model_len(SELECTED_STROKE_PX));
+    let mut palette = Palette::on(background);
 
     // 展開結果はループの前に 1 回だけ用意する。ループの中で `&mut` を取ると
     // `Document` の借用と衝突し、毎フレーム複製する羽目になる。
     resolved.refresh(doc);
 
     for (id, entity) in doc.entities().iter() {
-        if !doc.layers().is_entity_visible(entity) {
-            continue;
-        }
-        if !cull.intersects(&entity.bbox(doc.definitions())) {
+        let mut parts = resolved.shown_in(&cull, id, entity, doc).peekable();
+        if parts.peek().is_none() {
             continue;
         }
 
@@ -260,37 +286,19 @@ pub fn draw_entities(
         // コンポーネントを編集している間は、**編集の対象外を淡くする**。
         // モーダルにせずに「いまどこを触っているか」を示すための唯一の手がかり。
         let dimmed = editing.is_some_and(|s| !s.contains(id));
-        let color = if selected {
-            SELECTED_COLOR
-        } else {
-            let (r, g, b) = doc.layers().resolve_color(entity).rgb();
-            let base = egui::Color32::from_rgb(r, g, b);
-            if dimmed {
-                base.gamma_multiply(DIMMED_ALPHA)
+        for (geom, look) in parts {
+            let stroke = if selected {
+                egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR)
             } else {
-                base
-            }
-        };
-        let width = if selected {
-            SELECTED_STROKE_PX
-        } else {
-            ENTITY_STROKE_PX
-        };
-
-        // 線種はレイヤから継承する。実線ならパターンは空。
-        let linetype = doc.layers().resolve_linetype(entity);
-        let stroke = egui::Stroke::new(width, color);
-
-        // インスタンスはキャッシュ済みの展開結果を描く。
-        // `draw_geometry` も展開できるが、要素が多いと毎フレーム解決し直すので
-        // ここではキャッシュを使う（結果は同じ）。
-        match &entity.geom {
-            Geometry::Instance(_) => {
-                for g in resolved.get(id).unwrap_or(&[]) {
-                    draw_geometry(painter, vp, doc.definitions(), g, stroke, linetype);
-                }
-            }
-            geom => draw_geometry(painter, vp, doc.definitions(), geom, stroke, linetype),
+                let base = palette.color(look.color);
+                let color = if dimmed {
+                    base.gamma_multiply(DIMMED_ALPHA)
+                } else {
+                    base
+                };
+                egui::Stroke::new(ENTITY_STROKE_PX, color)
+            };
+            draw_geometry(painter, vp, doc, geom, stroke, look.linetype);
         }
     }
 }
@@ -308,7 +316,8 @@ fn hover_color() -> egui::Color32 {
 /// クリックしたら拾われる図形（ホバーの強調、Issue #34）に、半透明の太い縁取りを敷く。
 ///
 /// [`draw_entities`] の**前**に呼ぶ（縁取りを線の下に敷き、線の色を変えない）。
-/// `ids` は `hover::Hover::highlighted` で、非表示レイヤの図形は含まない（拾われないので）。インスタンスは展開結果を描く。
+/// `ids` は `hover::Hover::highlighted` で、非表示レイヤの図形は含まない（拾われないので）。
+/// インスタンスは、見えている中身を縁取る。
 /// 線種は問わず実線で縁取る（破線の隙間で強調が途切れると、どれを指しているか読みにくい）。
 pub fn draw_hover(
     painter: &egui::Painter,
@@ -326,45 +335,31 @@ pub fn draw_hover(
         let Some(entity) = doc.entities().get(id) else {
             continue;
         };
-        match &entity.geom {
-            Geometry::Instance(_) => {
-                for g in resolved.get(id).unwrap_or(&[]) {
-                    draw_geometry(
-                        painter,
-                        vp,
-                        doc.definitions(),
-                        g,
-                        stroke,
-                        LineType::Continuous,
-                    );
-                }
-            }
-            geom => draw_geometry(
-                painter,
-                vp,
-                doc.definitions(),
-                geom,
-                stroke,
-                LineType::Continuous,
-            ),
+        for (geom, _) in resolved.shown_in(&Aabb::UNBOUNDED, id, entity, doc) {
+            draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
         }
     }
 }
 
 /// 確定前のラバーバンドを描く。
 ///
-/// `defs` が必要なのは、**ラバーバンドにコンポーネントのインスタンスが
-/// 含まれうる**から（インスタンスを `MOVE` している最中など）。
+/// `doc` が必要なのは、**ラバーバンドにコンポーネントのインスタンスが
+/// 含まれうる**から（`MOVE` や `INSERT` の最中など）。インスタンスの中身は `resolved` から取る。
 pub fn draw_preview(
     painter: &egui::Painter,
     vp: &Viewport,
-    defs: &DefinitionTable,
+    doc: &Document,
     geoms: &[Geometry],
+    resolved: &mut ResolvedInstances,
 ) {
     let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+    // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
+    let draw = |g: &Geometry| draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
     for g in geoms {
-        // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
-        draw_geometry(painter, vp, defs, g, stroke, LineType::Continuous);
+        match g {
+            Geometry::Instance(inst) => resolved.placed(inst, doc).for_each(|g| draw(&g)),
+            g => draw(g),
+        }
     }
 }
 
@@ -386,7 +381,7 @@ const REMOVED_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x52, 0x52);
 pub fn draw_entity_preview(
     painter: &egui::Painter,
     vp: &Viewport,
-    defs: &DefinitionTable,
+    doc: &Document,
     preview: Option<&EntityPreview>,
     background: egui::Color32,
 ) {
@@ -396,20 +391,20 @@ pub fn draw_entity_preview(
     let erase = egui::Stroke::new(RESULT_ERASE_STROKE_PX, background);
     let removed = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, REMOVED_COLOR);
     for g in &preview.removed {
-        draw_geometry(painter, vp, defs, g, erase, LineType::Continuous);
-        draw_geometry(painter, vp, defs, g, removed, LineType::Dashed);
+        draw_geometry(painter, vp, doc, g, erase, LineType::Continuous);
+        draw_geometry(painter, vp, doc, g, removed, LineType::Dashed);
     }
     let added = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, PREVIEW_COLOR);
     for g in &preview.added {
-        draw_geometry(painter, vp, defs, g, added, LineType::Dashed);
+        draw_geometry(painter, vp, doc, g, added, LineType::Dashed);
     }
 }
 
-/// 図形 1 つを描く。
+/// 図形 1 つを、`stroke` と `linetype` で描く。インスタンスは、見えている中身を全部その 1 色で描く。
 pub fn draw_geometry(
     painter: &egui::Painter,
     vp: &Viewport,
-    defs: &DefinitionTable,
+    doc: &Document,
     geom: &Geometry,
     stroke: egui::Stroke,
     linetype: LineType,
@@ -424,8 +419,14 @@ pub fn draw_geometry(
         // 通るため、インスタンスの `MOVE` でラバーバンドが消えていた。
         // `Aabb::EMPTY` で逃げてはいけないのと同じ話（ADR-0030）。
         Geometry::Instance(i) => {
-            for g in component::resolve(i, defs) {
-                draw_geometry(painter, vp, defs, &g, stroke, linetype);
+            // 形だけを受け取るので、どのレイヤに置いたかは分からない。見えているものとして扱う。
+            let outer = Look {
+                color: AciColor::WHITE,
+                linetype,
+            };
+            let (defs, layers) = (doc.definitions(), doc.layers());
+            for part in component::shown_contents(i, outer, defs, layers) {
+                draw_geometry(painter, vp, doc, &part.geom, stroke, linetype);
             }
         }
         // 作図線は無限に伸びるので、表示範囲へクリップした線分として描く。
@@ -690,6 +691,8 @@ pub fn draw_grip_label(painter: &egui::Painter, vp: &Viewport, group: &GripGroup
 
 /// スナップマーカーの一辺 [px]。
 const SNAP_MARKER_PX: f32 = 9.0;
+/// スナップの名前の 1 行の高さ [px]（少し余らせる）。
+const SNAP_NAME_LINE_PX: f32 = 18.0;
 /// マーカーの線幅 [px]。
 const SNAP_MARKER_STROKE_PX: f32 = 1.6;
 /// 「効いている」ことを示す色（黄緑）。スナップマーカーと、ステータスバーの
@@ -806,11 +809,9 @@ fn closed_path(painter: &egui::Painter, points: &[egui::Pos2], stroke: egui::Str
 /// 補助線と角度表示の色。スナップマーカー（黄緑）と区別できる水色。
 const POLAR_GUIDE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x4f, 0xc3, 0xf7);
 
-/// 極トラッキングで吸い付いているときの補助線（基準点からの点線）と角度の表示を描く。
+/// 極トラッキングで吸い付いているときの補助線（基準点からの点線）を描く。
 ///
-/// 補助線は吸い付いた点から、その角度の向きへキャンバスの端まで伸ばす。
-/// 角度は吸い付いた点（カーソルの近く）の右上に出す。右下はカーソル横の入力欄
-/// （ADR-0034）なので避ける。
+/// 吸い付いた点から、その角度の向きへキャンバスの端まで伸ばす。
 pub fn draw_polar_guide(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) {
     let from = vp.model_to_screen(hit.base);
     let at = vp.model_to_screen(hit.point);
@@ -824,19 +825,48 @@ pub fn draw_polar_guide(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) 
             1.0,
         ));
     }
+}
 
-    let galley = painter.layout_no_wrap(
-        hit.label(),
-        egui::FontId::monospace(12.0),
-        POLAR_GUIDE_COLOR,
-    );
+/// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。
+pub fn draw_polar_label(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) {
+    let at = vp.model_to_screen(hit.point);
+    let font = egui::FontId::monospace(12.0);
+    draw_cursor_label(painter, at, hit.label(), font, POLAR_GUIDE_COLOR);
+}
+
+/// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
+///
+/// `named` … スナップの名前を出している点。名前と重ならないように、その 1 行上に描く。
+pub fn draw_readout(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    text: String,
+    named: Option<egui::Pos2>,
+) {
+    let at = named.map_or(at, |point| {
+        egui::pos2(at.x, at.y.min(point.y) - SNAP_NAME_LINE_PX)
+    });
+    // 日本語が入るので、幅のそろった字体にはしない。
+    let font = egui::FontId::proportional(13.0);
+    draw_cursor_label(painter, at, text, font, PREVIEW_COLOR);
+}
+
+/// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
+fn draw_cursor_label(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    text: String,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let galley = painter.layout_no_wrap(text, font, color);
     let pos = at + egui::vec2(12.0, -12.0 - galley.size().y);
     painter.rect_filled(
         egui::Rect::from_min_size(pos, galley.size()).expand(2.0),
         2.0,
         egui::Color32::from_black_alpha(0xb0),
     );
-    painter.galley(pos, galley, POLAR_GUIDE_COLOR);
+    painter.galley(pos, galley, color);
 }
 
 /// 半直線 `from + dir·t`（t ≥ 0）のうち `rect` の中にある部分。無ければ `None`。
@@ -980,7 +1010,7 @@ mod tests {
     // **`Painter` が実際に線を積んだかを数える**ことで、
     // 空実装に戻したら必ず落ちるようにしてある。
 
-    use cad_core::command::{DefineComponent, InsertInstance};
+    use cad_core::command::{AddLayer, DefineComponent, InsertInstance, SetLayerProperties};
     use cad_core::component::Placement;
     use cad_core::geom::{Line, Point2, PolyVertex};
     use cad_core::{Document, Entity, LayerId};
@@ -1021,6 +1051,9 @@ mod tests {
             _ => 1,
         }
     }
+
+    /// アプリの暗い背景。
+    const BACKGROUND: egui::Color32 = egui::Color32::from_gray(10);
 
     fn test_viewport() -> Viewport {
         let mut vp = Viewport::default();
@@ -1074,7 +1107,7 @@ mod tests {
         draw_geometry(
             &painter,
             &vp,
-            doc.definitions(),
+            &doc,
             &instance_geom.geom,
             egui::Stroke::new(1.0, egui::Color32::WHITE),
             LineType::Continuous,
@@ -1097,7 +1130,7 @@ mod tests {
         draw_geometry(
             &painter,
             &vp,
-            doc.definitions(),
+            &doc,
             &line,
             egui::Stroke::new(1.0, egui::Color32::WHITE),
             LineType::Continuous,
@@ -1112,7 +1145,7 @@ mod tests {
         draw_geometry(
             &painter,
             &test_viewport(),
-            Document::new().definitions(),
+            &Document::new(),
             geom,
             egui::Stroke::new(1.0, egui::Color32::WHITE),
             LineType::Continuous,
@@ -1185,8 +1218,7 @@ mod tests {
 
     /// **ラバーバンドにインスタンスが含まれていても描かれること。**
     ///
-    /// 不具合の再現経路そのもの。`draw_preview` は `draw_geometry` を通るので、
-    /// そこが空実装だとここで 0 になる。
+    /// 不具合の再現経路そのもの。インスタンスは、中身を展開しないと何も描けない。
     #[test]
     fn draw_preview_draws_an_instance_rubber_band() {
         let doc = doc_with_instance();
@@ -1204,7 +1236,7 @@ mod tests {
         let (ctx, painter) = painter_for_test();
         let vp = test_viewport();
 
-        draw_preview(&painter, &vp, doc.definitions(), &moved);
+        draw_preview(&painter, &vp, &doc, &moved, &mut ResolvedInstances::new());
 
         assert!(
             finish_and_count(&ctx) > 0,
@@ -1230,7 +1262,7 @@ mod tests {
         draw_geometry(
             &painter,
             &vp,
-            empty.definitions(),
+            &empty,
             &entity.geom,
             egui::Stroke::new(1.0, egui::Color32::WHITE),
             LineType::Continuous,
@@ -1252,6 +1284,7 @@ mod tests {
             &crate::selection::Selection::new(),
             &mut resolved,
             None,
+            BACKGROUND,
         );
 
         assert!(finish_and_count(&ctx) > 0, "インスタンスが描かれていない");
@@ -1272,9 +1305,135 @@ mod tests {
             &crate::selection::Selection::new(),
             &mut resolved,
             None,
+            BACKGROUND,
         );
 
         assert_eq!(finish_and_count(&ctx), 0, "空の図面では何も描かない");
+    }
+
+    // ---- 中身ごとの色と線種（Issue #147） ----
+
+    /// 描いた水平な線の、高さ（モデル座標）・色・線分の数。破線は、1 本の線がいくつもの線分になる。
+    fn drawn_lines(
+        draw: impl FnOnce(&egui::Painter, &Viewport),
+    ) -> Vec<(f64, egui::Color32, usize)> {
+        let (ctx, painter) = painter_for_test();
+        let vp = test_viewport();
+        draw(&painter, &vp);
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        let mut lines: Vec<(f64, egui::Color32, usize)> = Vec::new();
+        for clipped in output.shapes {
+            let egui::Shape::LineSegment { points, stroke } = clipped.shape else {
+                panic!("線分のはず: {:?}", clipped.shape);
+            };
+            let y = vp.screen_to_model(points[0]).y.round();
+            match lines.last_mut() {
+                Some((last, color, count)) if eq_len(*last, y) && *color == stroke.color => {
+                    *count += 1;
+                }
+                _ => lines.push((y, stroke.color, 1)),
+            }
+        }
+        lines
+    }
+
+    /// 高さ 0・10・20 の線を中身に持つ部品を、赤い一点鎖線のレイヤに置いた図面。線はそれぞれ、
+    /// レイヤ 0・「壁」（暗い赤、隠れ線）・「寸法」（緑、実線）にある。「寸法」と部品の ID も返す。
+    fn doc_with_a_colorful_instance() -> (Document, LayerId, EntityId) {
+        let mut doc = Document::new();
+        let layers = [
+            ("家具", 1, LineType::Center),
+            ("壁", 16, LineType::Hidden),
+            ("寸法", 3, LineType::Continuous),
+        ];
+        for (name, color, linetype) in layers {
+            doc.apply(Box::new(AddLayer::new(name, AciColor(color))))
+                .expect("レイヤを作れるはず");
+            let id = doc.layers().by_name(name).expect("作ったはず");
+            doc.apply(Box::new(SetLayerProperties::new(id).linetype(linetype)))
+                .expect("線種を変えられるはず");
+        }
+        let layer = |name| doc.layers().by_name(name).expect("作ったはず");
+        let (furniture, walls, notes) = (layer("家具"), layer("壁"), layer("寸法"));
+        let line = |y, layer| {
+            let line = Line::new(Point2::new(0.0, y), Point2::new(100.0, y));
+            Entity::new(Geometry::Line(line), layer)
+        };
+        let contents = vec![
+            line(0.0, LayerId::ZERO),
+            line(10.0, walls),
+            line(20.0, notes),
+        ];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義を作れるはず");
+        let def = doc.definitions().by_name("部品").expect("作ったはず");
+        let at = Placement::at(Point2::ORIGIN);
+        doc.apply(Box::new(InsertInstance::new("INSERT", def, at, furniture)))
+            .expect("配置できるはず");
+        let id = doc.entities().ids().next().expect("置いたはず");
+        (doc, notes, id)
+    }
+
+    fn draw_all(doc: &Document, selection: &Selection) -> Vec<(f64, egui::Color32, usize)> {
+        drawn_lines(|painter, vp| {
+            let mut resolved = ResolvedInstances::new();
+            draw_entities(painter, doc, vp, selection, &mut resolved, None, BACKGROUND);
+        })
+    }
+
+    /// 中身は、レイヤ 0 のものだけが置いた側の色と線種に従い、ほかは自分のレイヤの色と線種で描く。
+    /// 選択中は 1 色だが、線種は中身のまま。
+    #[test]
+    fn each_part_of_an_instance_has_its_own_color_and_linetype() {
+        let (doc, _, id) = doc_with_a_colorful_instance();
+        let mut selection = Selection::new();
+        let lines = draw_all(&doc, &selection);
+        let [(y0, c0, center), (y1, c1, hidden), (y2, c2, continuous)] = lines[..] else {
+            panic!("3 本の線のはず: {lines:?}");
+        };
+        assert_eq!([y0, y1, y2], [0.0, 10.0, 20.0]);
+        assert_eq!(c0, egui::Color32::from_rgb(255, 0, 0));
+        let (r, g, b) = AciColor(16).rgb_on((10, 10, 10));
+        assert_eq!(
+            c1,
+            egui::Color32::from_rgb(r, g, b),
+            "暗い赤は明るくして出す"
+        );
+        assert_eq!(c2, egui::Color32::from_rgb(0, 255, 0));
+        assert!(
+            hidden > center && center > 1 && continuous == 1,
+            "{lines:?}"
+        );
+
+        selection.insert(id);
+        let one_color = lines
+            .iter()
+            .map(|&(y, _, count)| (y, SELECTED_COLOR, count));
+        assert_eq!(draw_all(&doc, &selection), one_color.collect::<Vec<_>>());
+    }
+
+    /// 隠したレイヤの中身は、図面にも、ホバーの縁取りにも、ラバーバンドにも出ない。
+    #[test]
+    fn hidden_parts_of_an_instance_are_not_drawn_anywhere() {
+        let (mut doc, notes, id) = doc_with_a_colorful_instance();
+        for (hide, expected) in [(false, vec![0.0, 10.0, 20.0]), (true, vec![0.0, 10.0])] {
+            doc.apply(Box::new(SetLayerProperties::new(notes).visible(!hide)))
+                .expect("表示を変えられるはず");
+            let heights = |lines: Vec<(f64, _, _)>| -> Vec<f64> {
+                lines.into_iter().map(|(y, _, _)| y).collect()
+            };
+            assert_eq!(heights(draw_all(&doc, &Selection::new())), expected);
+            let hovered = drawn_lines(|painter, vp| {
+                draw_hover(painter, &doc, vp, &[id], &mut ResolvedInstances::new());
+            });
+            assert_eq!(heights(hovered), expected, "縁取り");
+            let geom = doc.entities().get(id).expect("あるはず").geom.clone();
+            let preview = drawn_lines(|painter, vp| {
+                draw_preview(painter, vp, &doc, &[geom], &mut ResolvedInstances::new());
+            });
+            assert_eq!(heights(preview), expected, "ラバーバンド");
+        }
     }
 
     // ---- 極トラッキングの補助線 ----
@@ -1335,6 +1494,7 @@ mod tests {
             angle_deg: 45.0,
         };
         draw_polar_guide(&painter, &vp, &hit);
+        draw_polar_label(&painter, &vp, &hit);
         assert!(finish_and_count(&ctx) > 10, "点線の点と角度の表示");
     }
 }

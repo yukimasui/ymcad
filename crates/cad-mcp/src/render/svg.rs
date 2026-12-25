@@ -5,14 +5,13 @@
 //! - 座標は [`Fit`] を通して画像 px にしてから書く（Y の反転もそこ）。SVG の座標系は画像の px そのもの
 //!   （`viewBox="0 0 幅 高さ"`）なので、PNG にするときも拡大縮小しない
 //! - 非表示のレイヤは描かない。表示範囲に入らない図形は書かない（件数は [`Stats`] に残す）
-//! - 色は ACI（`AciColor::rgb`）。**背景が明るいときだけ、白（ACI 7）を黒にする**（ACI の慣習。
-//!   白い背景に白い線を引くと消える）
+//! - 色は ACI。背景に沈む色だけを、読める明るさへ寄せる（`AciColor::rgb_on`。アプリの描画と同じ）
 //! - 破線は線種の `dash_pattern_px`（画像 px で与えられる）をそのまま `stroke-dasharray` にする
 //! - 文字は描かない（図面に文字の図形は無い）
 //! - 無限に伸びる作図線と、表示範囲を横切る線分・ポリラインは、表示範囲で切ってから書く
 //!   （巨大な座標をラスタライザへ渡さないため。アプリの描画と同じ）
-//! - インスタンスは `component::resolve` で図形に展開し、**インスタンス自身のレイヤ・色・線種**で描く
-//!   （アプリの描画と同じ。定義の中の図形が持つレイヤは使わない）
+//! - インスタンスは、見えている中身に展開し、**中身ごとの色・線種**で描く。どれが見えて何色かは
+//!   `component::shown_parts` が決める（アプリの描画と同じ。ADR-0077）
 //! - 円・円弧とポリラインの円弧の区間は `<circle>` / `A` コマンドで書く。ただし半径が
 //!   [`MAX_NATIVE_ARC_RADIUS_PX`] を超えるとき（拡大して大きな円の一部だけを見るときと、ほとんど
 //!   平らな円弧の区間）は折れ線にして切る。半径が桁違いに大きい円弧をラスタライザの精度に任せると、
@@ -25,12 +24,11 @@
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
-use cad_core::component;
-use cad_core::component::DefinitionTable;
+use cad_core::component::{self, Look};
 use cad_core::geom::intersect::line_arc_segment;
 use cad_core::geom::tolerance::{eq_angle, wrap_2pi, wrap_signed};
 use cad_core::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Segment};
-use cad_core::{AciColor, Document, Entity, Geometry};
+use cad_core::{AciColor, Document, Geometry};
 
 use super::fit::Fit;
 use crate::ids::format_id;
@@ -86,22 +84,23 @@ impl Background {
         }
     }
 
-    fn fill(self) -> &'static str {
+    /// 背景の色。
+    fn rgb(self) -> (u8, u8, u8) {
         match self {
-            Self::Dark => "#0a0a0a",
-            Self::Light => "#ffffff",
+            Self::Dark => (10, 10, 10),
+            Self::Light => (255, 255, 255),
         }
     }
 
     /// 図形の色。
     fn stroke(self, color: AciColor) -> String {
-        let (r, g, b) = if self == Self::Light && color == AciColor::WHITE {
-            (0, 0, 0)
-        } else {
-            color.rgb()
-        };
-        format!("#{r:02x}{g:02x}{b:02x}")
+        hex(color.rgb_on(self.rgb()))
     }
+}
+
+/// `#rrggbb`。
+fn hex((r, g, b): (u8, u8, u8)) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 /// 描いたもの・描かなかったものの数（図面の図形 = トップレベルの図形の単位）。
@@ -111,7 +110,7 @@ pub struct Stats {
     pub drawn: usize,
     /// 表示範囲に入らなくて描かなかった図形の数。
     pub outside_view: usize,
-    /// 非表示のレイヤにあって描かなかった図形の数。
+    /// 非表示のレイヤにあって描かなかった図形の数。中身が全部隠れているインスタンスも数える。
     pub hidden: usize,
 }
 
@@ -152,42 +151,39 @@ fn write_svg(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n\
 <rect width=\"{w}\" height=\"{h}\" fill=\"{}\"/>\n\
 <g fill=\"none\" stroke-width=\"{STROKE_PX}\" stroke-linejoin=\"round\">\n",
-        background.fill()
+        hex(background.rgb())
     );
 
-    let defs = doc.definitions();
+    let (defs, layers) = (doc.definitions(), doc.layers());
     // 線幅ぶんだけ広げて切る・省く（境界上の図形が消えないように）。
     let cull = fit.view().expanded(fit.px_to_len(STROKE_PX));
     let mut stats = Stats::default();
     for (id, entity) in doc.entities().iter() {
-        if !doc.layers().is_entity_visible(entity) {
-            stats.hidden += 1;
-            continue;
-        }
-        if !cull.intersects(&entity.bbox(defs)) {
-            stats.outside_view += 1;
-            continue;
-        }
-        let style = Style::of(doc, entity, background);
         let before = out.len();
-        let mut ctx = Ctx {
-            out,
-            fit,
-            cull,
-            style: &style,
-            data_id: format_id(tag, id),
-            defs,
-            max_bytes,
-        };
-        ctx.geometry(&entity.geom);
+        for part in component::shown_parts(entity, defs, layers) {
+            if !cull.intersects(&part.geom.bbox(defs)) {
+                continue;
+            }
+            let mut ctx = Ctx {
+                out: &mut *out,
+                fit,
+                cull,
+                style: &Style::of(part.look, background),
+                data_id: format_id(tag, id),
+                max_bytes,
+            };
+            ctx.geometry(&part.geom);
+            if ctx.is_full() {
+                return Err(too_large(max_bytes));
+            }
+        }
         // 作図線やポリラインは、範囲の中に何も書かないことがある。書いたものだけを「描いた」と数える。
         if out.len() > before {
             stats.drawn += 1;
+        } else if component::is_hidden(entity, defs, layers) {
+            stats.hidden += 1;
         } else {
             stats.outside_view += 1;
-        }
-        if out.len() > max_bytes {
-            return Err(too_large(max_bytes));
         }
     }
     out.push_str("</g>\n</svg>\n");
@@ -214,11 +210,10 @@ struct Style {
 }
 
 impl Style {
-    fn of(doc: &Document, entity: &Entity, background: Background) -> Self {
-        let layers = doc.layers();
+    fn of(look: Look, background: Background) -> Self {
         Self {
-            color: background.stroke(layers.resolve_color(entity)),
-            dashes: layers.resolve_linetype(entity).dash_pattern_px(),
+            color: background.stroke(look.color),
+            dashes: look.linetype.dash_pattern_px(),
         }
     }
 
@@ -242,7 +237,6 @@ struct Ctx<'a> {
     cull: Aabb,
     style: &'a Style,
     data_id: String,
-    defs: &'a DefinitionTable,
     /// `out` の大きさの上限。
     max_bytes: usize,
 }
@@ -263,16 +257,8 @@ impl Ctx<'_> {
                 }
             }
             Geometry::Polyline(p) => self.path(p.segments(), p.closed),
-            Geometry::Instance(i) => {
-                for inner in component::resolve(i, self.defs) {
-                    if self.is_full() {
-                        return;
-                    }
-                    // 展開した図形ごとにも、表示範囲との交わりを見る（インスタンス全体の範囲は広い）。
-                    if self.cull.intersects(&inner.bbox(self.defs)) {
-                        self.geometry(&inner);
-                    }
-                }
+            Geometry::Instance(_) => {
+                unreachable!("write_svg が、見えている中身へ展開してから渡す")
             }
         }
     }
@@ -593,10 +579,10 @@ mod tests {
     use cad_core::command::{
         AddEntities, AddLayer, DefineComponent, InsertInstance, SetLayerProperties,
     };
-    use cad_core::component::Placement;
+    use cad_core::component::{DefinitionTable, Placement};
     use cad_core::geom::{PolyVertex, Polyline, Xline};
     use cad_core::layer::LineType;
-    use cad_core::{ColorSpec, LayerId};
+    use cad_core::{ColorSpec, Entity, LayerId};
 
     use super::super::fit::Px;
     use super::super::raster;
@@ -1348,24 +1334,33 @@ mod tests {
     fn colors_follow_aci_and_flip_white_on_light() {
         let mut doc = Document::new();
         let red = add_layer(&mut doc, "RED", 1);
-        let mut own = Entity::new(line(0.0, 3.0, 9.0, 3.0), red);
-        own.color = ColorSpec::Aci(AciColor(5));
+        let colored = |y, number| {
+            let mut entity = Entity::new(line(0.0, y, 9.0, y), red);
+            entity.color = ColorSpec::Aci(AciColor(number));
+            entity
+        };
         doc.apply(Box::new(AddEntities::many(
             "ADD",
             vec![
                 Entity::new(line(0.0, 1.0, 9.0, 1.0), red),
                 on_zero(line(0.0, 2.0, 9.0, 2.0)),
-                own,
+                colored(3.0, 5),
+                colored(4.0, 18),
+                colored(5.0, 2),
             ],
         )))
         .unwrap();
-        let (dark, _) = svg_of(&doc, &fit10(), Background::Dark);
-        let strokes: Vec<&str> = elements(&dark).iter().map(|e| attr(e, "stroke")).collect();
-        // レイヤの色（赤）、既定色（白）、図形自身の色（青）。
-        assert_eq!(strokes, ["#ff0000", "#ffffff", "#0000ff"]);
-        let (light, _) = svg_of(&doc, &fit10(), Background::Light);
-        let strokes: Vec<&str> = elements(&light).iter().map(|e| attr(e, "stroke")).collect();
-        assert_eq!(strokes, ["#ff0000", "#000000", "#0000ff"]);
+        let strokes = |background| -> Vec<String> {
+            let (svg, _) = svg_of(&doc, &fit10(), background);
+            let elements = elements(&svg);
+            let strokes = elements.iter().map(|e| attr(e, "stroke").to_owned());
+            strokes.collect()
+        };
+        // レイヤの色（赤）、既定色（白）、図形自身の色（青・暗い赤・黄）。背景に沈む色だけを寄せる。
+        let dark = ["#ff0000", "#ffffff", "#0000ff", "#9b3f3f", "#ffff00"];
+        assert_eq!(strokes(Background::Dark), dark);
+        let light = ["#ff0000", "#000000", "#0000ff", "#4c0000", "#9a9a00"];
+        assert_eq!(strokes(Background::Light), light);
     }
 
     fn doc_with_instance(instance_layer_visible: bool) -> (Document, LayerId) {
@@ -1396,7 +1391,7 @@ mod tests {
         (doc, shown)
     }
 
-    /// インスタンスは中身に展開し、インスタンス自身のレイヤの色で描く（アプリと同じ）。
+    /// インスタンスは中身に展開する。レイヤ 0 の中身は、インスタンスのレイヤの色で描く（アプリと同じ）。
     #[test]
     fn instances_are_expanded_with_the_instance_attributes() {
         let (doc, _) = doc_with_instance(true);
@@ -1415,6 +1410,59 @@ mod tests {
         assert_eq!(attr(els[1], "stroke"), "#ffff00");
         assert_eq!(attr(els[0], "data-id"), attr(els[1], "data-id"));
         assert_eq!(stats.drawn, 1, "インスタンス 1 つ");
+    }
+
+    /// レイヤ 0 でない中身は、自分のレイヤの色・線種で描き、レイヤを隠すと消える。中身が全部隠れた
+    /// インスタンスは、非表示に数え、見せる範囲も変えない（Issue #147）。
+    #[test]
+    fn contents_on_their_own_layers_keep_their_looks() {
+        let mut doc = doc_with(vec![on_zero(line(0.0, 0.0, 1.0, 0.0))]);
+        let (walls, notes) = (add_layer(&mut doc, "壁", 1), add_layer(&mut doc, "寸法", 3));
+        doc.apply(Box::new(
+            SetLayerProperties::new(notes).linetype(LineType::Dashed),
+        ))
+        .unwrap();
+        let contents = vec![
+            Entity::new(line(0.0, 5.0, 3.0, 5.0), walls),
+            Entity::new(line(0.0, 9.0, 90.0, 9.0), notes),
+        ];
+        let define = DefineComponent::new("DEF", "部品", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).unwrap();
+        let def = doc.definitions().by_name("部品").unwrap();
+        let at = Placement::at(Point2::ORIGIN);
+        doc.apply(Box::new(InsertInstance::new(
+            "INSERT",
+            def,
+            at,
+            LayerId::ZERO,
+        )))
+        .unwrap();
+
+        let looks = |doc: &Document| -> Vec<(String, bool)> {
+            let (svg, _) = svg_of(doc, &fit10(), Background::Dark);
+            let element = |e: &&str| (attr(e, "stroke").to_owned(), e.contains("dasharray"));
+            elements(&svg).iter().map(element).collect()
+        };
+        let right = |doc: &Document| super::super::default_region(doc).max.x;
+        let hide = |doc: &mut Document, layer| {
+            let props = SetLayerProperties::new(layer).visible(false);
+            doc.apply(Box::new(props)).unwrap();
+        };
+        let look = |color: &str, dashed| (color.to_owned(), dashed);
+        let (white, red, green) = (
+            look("#ffffff", false),
+            look("#ff0000", false),
+            look("#00ff00", true),
+        );
+        assert_eq!(looks(&doc), [white.clone(), red.clone(), green]);
+        assert!(right(&doc) > 90.0);
+        hide(&mut doc, notes);
+        assert_eq!(looks(&doc), [white.clone(), red]);
+        assert!(right(&doc) < 10.0, "隠した中身は、見せる範囲に数えない");
+        hide(&mut doc, walls);
+        assert_eq!(looks(&doc), [white]);
+        let (_, stats) = svg_of(&doc, &fit10(), Background::Dark);
+        assert_eq!((stats.drawn, stats.hidden, stats.outside_view), (1, 1, 0));
     }
 
     #[test]
@@ -1709,23 +1757,6 @@ mod tests {
         assert!(!ring_touches(outside, 10.0, rect)); // 離れている
         assert!(ring_touches(outside, 25.0, rect)); // 範囲を横切る
         assert!(!ring_touches(outside, 40.0, rect)); // 範囲を囲む
-    }
-
-    /// 白い背景で黒に寄せるのは白（ACI 7）だけにしてある。ほかの ACI に「白に近い色」が無いことを固定する
-    /// （`AciColor::rgb` の対応表が広がって白に近い色が増えたら、ここが落ちて見直しを促す。
-    /// Issue #90 の 5: ACI 255 は今の対応表では灰 160 で、白ではない）。
-    #[test]
-    fn only_aci_7_is_near_white_in_the_palette() {
-        let luma = |c: AciColor| {
-            let (r, g, b) = c.rgb();
-            0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
-        };
-        // 黄（ACI 2、輝度 約 237）は色そのものが意味を持つので、白に寄せる側に含めない。
-        let near_white: Vec<u8> = (0..=255_u8)
-            .filter(|n| luma(AciColor(*n)) > 240.0)
-            .collect();
-        assert_eq!(near_white, [7]);
-        assert_eq!(Background::Light.stroke(AciColor(255)), "#a0a0a0");
     }
 
     #[test]

@@ -169,25 +169,6 @@ fn build() -> cad_core::Result<Document> {
         .by_name("内部品")
         .ok_or(cad_core::CadError::DefinitionNotFound)?;
 
-    let nested = Entity::new(
-        Geometry::Instance(Instance::new(
-            inner,
-            Placement::new(Point2::new(8.0, 0.0), 0.5, 2.0, true)
-                .map_err(|_| cad_core::CadError::DegenerateGeometry("配置"))?,
-        )),
-        LayerId::ZERO,
-    );
-    doc.apply(Box::new(DefineComponent::new(
-        "COMPONENT",
-        "外 assembly",
-        Point2::ORIGIN,
-        vec![nested],
-    )))?;
-    let outer = doc
-        .definitions()
-        .by_name("外 assembly")
-        .ok_or(cad_core::CadError::DefinitionNotFound)?;
-
     // ---- パラメータと束縛（形式 v3 以降） ----
     let params = vec![
         ParamDecl::number("幅", 4.0).with_range(1.0, 100.0),
@@ -214,20 +195,41 @@ fn build() -> cad_core::Result<Document> {
         )))?;
     }
 
-    doc.apply(Box::new(InsertInstance::new(
-        "INSERT",
-        inner,
-        Placement::at(Point2::new(30.0, 0.0)),
-        walls,
+    // 入れ子。中の 1 つは値を変えてある。
+    let turned = Placement::new(Point2::new(8.0, 0.0), 0.5, 2.0, true)
+        .map_err(|_| cad_core::CadError::DegenerateGeometry("配置"))?;
+    let mut wide = Instance::new(inner, Placement::at(Point2::new(0.0, 5.0)));
+    wide.overrides.insert("幅".to_owned(), Value::Number(8.0));
+    let nested = [Instance::new(inner, turned), wide];
+    let nested = nested.map(|i| Entity::new(Geometry::Instance(i), LayerId::ZERO));
+    doc.apply(Box::new(DefineComponent::new(
+        "COMPONENT",
+        "外 assembly",
+        Point2::ORIGIN,
+        nested.to_vec(),
     )))?;
-    // 直前に置いたインスタンスへ上書きを付ける。
-    if let Some(last) = doc.entities().ids().last() {
-        doc.apply(Box::new(SetInstanceOverride::set(
-            "PARAM",
-            last,
-            "幅",
-            Value::Number(8.0),
+    let outer = doc
+        .definitions()
+        .by_name("外 assembly")
+        .ok_or(cad_core::CadError::DefinitionNotFound)?;
+
+    // 値を変えて置いたもの。同じ値を 2 つと、違う値を 1 つ（DXF では、形ごとに 1 つの BLOCK になる）。
+    for (y, width) in [(0.0, 8.0), (10.0, 8.0), (20.0, 12.5)] {
+        doc.apply(Box::new(InsertInstance::new(
+            "INSERT",
+            inner,
+            Placement::at(Point2::new(30.0, y)),
+            walls,
         )))?;
+        // 直前に置いたインスタンスへ上書きを付ける。
+        if let Some(last) = doc.entities().ids().last() {
+            doc.apply(Box::new(SetInstanceOverride::set(
+                "PARAM",
+                last,
+                "幅",
+                Value::Number(width),
+            )))?;
+        }
     }
     doc.apply(Box::new(InsertInstance::new(
         "INSERT",

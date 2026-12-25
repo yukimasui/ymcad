@@ -78,6 +78,12 @@ fn read_ok(text: &str) -> read::ReadReport {
     read::read_from_str(text).expect("読めるはず")
 }
 
+/// 上書きすると消えるものの、名前と数。
+fn lost(report: &read::ReadReport) -> Vec<(&str, usize)> {
+    let lost = report.lost.iter().map(|l| (l.name.as_str(), l.count));
+    lost.collect()
+}
+
 // ---- 検査のヘルパー ---------------------------------------------------------
 
 /// 図面の図形をワールド座標に展開した一覧（インスタンスは解決する）。
@@ -492,6 +498,37 @@ fn cycle_inside_an_expansion_terminates() {
     warning_with(&report, "循環");
 }
 
+/// でたらめにつないだブロックでも、循環する参照を全部見つけて落とす。見落とすと、中身を入れる
+/// コマンドが断るので、ファイルが開けない。
+#[test]
+fn every_cycle_is_cut_in_random_references() {
+    let mut state = 1_u64;
+    let mut random = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % below
+    };
+    let mut cyclic = 0;
+    for _ in 0..500 {
+        let blocks = 1 + random(6);
+        let mut inserts = || -> String {
+            let one = |_| {
+                let name = format!("B{}", random(blocks));
+                insert(&name, (0.0, 0.0), &g(41, 1 + random(2)))
+            };
+            (0..3).map(one).collect()
+        };
+        let body = |_| line((0.0, 0.0), (1.0, 0.0)) + &inserts();
+        let bodies: Vec<String> = (0..blocks).map(body).collect();
+        let named = bodies.iter().enumerate();
+        let blocks = named.map(|(n, body)| block(&format!("B{n}"), (0.0, 0.0), body));
+        let report = read_ok(&dxf(&blocks.collect::<String>(), &inserts()));
+        cyclic += usize::from(report.warnings.iter().any(|w| w.contains("循環")));
+    }
+    assert!(cyclic > 400, "ほとんどに循環がある前提: {cyclic}");
+}
+
 #[test]
 fn reference_to_an_undefined_block_is_reported() {
     let report = read_ok(&dxf("", &insert("NOPE", (0.0, 0.0), "")));
@@ -526,7 +563,10 @@ fn color_256_is_bylayer_and_0_is_approximated() {
             ColorSpec::Aci(AciColor(5))
         ]
     );
-    assert!(warning_with(&report, "BYBLOCK").contains('1'));
+    assert_eq!(
+        report.warnings,
+        ["見た目の一部は表せません: ブロックに従う色 1 件（レイヤの色にしました）"]
+    );
 }
 
 /// モデル空間・ペーパー空間・参照されない匿名ブロックは定義にしない。
@@ -550,11 +590,13 @@ fn layout_and_unreferenced_anonymous_blocks_are_not_defined() {
     assert_eq!(names, vec!["*U2", "LIBRARY"]);
 }
 
-/// 用紙（レイアウト）の図形は読まないので、数えて伝える。用紙そのものの枠だけなら、何も言わない。
+/// 用紙（レイアウト）の図形は読まないので、数えて伝える。`BLOCKS` にあっても `ENTITIES` にあっても
+/// （67 = 1）、同じに数える。用紙そのものの枠だけなら、何も言わない。
 #[test]
 fn shapes_on_layouts_are_reported_as_missing() {
-    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let of = |kind: &str| g(0, kind) + &g(8, "0") + &g(67, 1);
     let paper = |name: &str, body: &str| block(name, (0.0, 0.0), body);
+    let drawn = line((0.0, 0.0), (1.0, 0.0));
     // ビューポートの番号（69）と、映す範囲の高さ（45）。空なら書かない。
     let viewports = |all: &[(&str, &str)]| {
         let given = |code, value: &str| match value {
@@ -562,7 +604,7 @@ fn shapes_on_layouts_are_reported_as_missing() {
             _ => g(code, value),
         };
         let one = |(number, view): &(&str, &str)| {
-            of("VIEWPORT") + &g(67, 1) + &g(41, "297.0") + &given(69, number) + &given(45, view)
+            of("VIEWPORT") + &g(41, "297.0") + &given(69, number) + &given(45, view)
         };
         all.iter().map(one).collect::<String>()
     };
@@ -570,7 +612,7 @@ fn shapes_on_layouts_are_reported_as_missing() {
     let (sheet, plan) = ("297.0", "14850.0");
 
     // 図枠: 線 4 本・ポリライン・文字・属性の付いたブロック参照。
-    let frame = line((0.0, 0.0), (9.0, 0.0)).repeat(4)
+    let frame = of("LINE").repeat(4)
         + &of("POLYLINE")
         + &of("VERTEX").repeat(3)
         + &of("SEQEND")
@@ -583,26 +625,24 @@ fn shapes_on_layouts_are_reported_as_missing() {
     let blocks = paper("*Paper_Space", &viewports(&[("0", sheet)]))
         + &paper("*PAPER_SPACE0", &(viewports(&[("0", sheet)]) + &frame))
         + &paper("$PAPER_SPACE", &of("TEXT"));
-    let report = read_ok(&dxf(&blocks, &line((0.0, 0.0), (1.0, 0.0))));
-    assert_eq!(report.document.entities().len(), 1);
-    assert_eq!(
-        report.warnings,
-        ["用紙（レイアウト）の図形 9 件は読み込みませんでした"]
-    );
-    let names = |lost: &[read::Lost]| {
-        let lost = lost.iter().map(|l| (l.name.clone(), l.count));
-        lost.collect::<Vec<_>>()
-    };
-    let expected = ("用紙（レイアウト）の図形".to_owned(), 9);
-    assert_eq!(names(&report.lost), [expected]);
-    let unread = [
-        ("ATTRIB", 1),
-        ("INSERT", 1),
-        ("LINE", 4),
-        ("POLYLINE", 1),
-        ("TEXT", 2),
-    ];
-    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+    let active = viewports(&[("1", sheet)]) + &frame + &of("TEXT");
+    for text in [dxf(&blocks, &drawn), dxf("", &(active + &drawn))] {
+        let report = read_ok(&text);
+        assert_eq!(report.document.entities().len(), 1);
+        assert_eq!(
+            report.warnings,
+            ["用紙（レイアウト）の図形 9 件は読み込みませんでした"]
+        );
+        assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 9)]);
+        let unread = [
+            ("ATTRIB", 1),
+            ("INSERT", 1),
+            ("LINE", 4),
+            ("POLYLINE", 1),
+            ("TEXT", 2),
+        ];
+        assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+    }
 
     for (all, placed) in [
         (&[][..], 0),
@@ -623,20 +663,140 @@ fn shapes_on_layouts_are_reported_as_missing() {
         (&[("3", sheet)], 1),
     ] {
         let viewports = viewports(all);
-        for (text, name) in [
-            (dxf("", &viewports), "ビューポート"),
-            (
-                dxf(&paper("*Paper_Space1", &viewports), ""),
-                "用紙（レイアウト）の図形",
-            ),
+        for text in [
+            dxf("", &viewports),
+            dxf(&paper("*Paper_Space1", &viewports), ""),
         ] {
             let report = read_ok(&text);
-            let expected = (placed > 0).then(|| (name.to_owned(), placed));
-            assert_eq!(names(&report.lost), Vec::from_iter(expected), "{all:?}");
+            let expected = (placed > 0).then_some(("用紙（レイアウト）の図形", placed));
+            assert_eq!(lost(&report), Vec::from_iter(expected), "{all:?}");
             assert_eq!(report.warnings.len(), usize::from(placed > 0), "{all:?}");
             assert_eq!(report.unread.values().sum::<usize>(), placed, "{all:?}");
         }
     }
+}
+
+/// モデル空間に見える形が 1 つも無いときだけ、用紙の図形を図面に出す。
+#[test]
+fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
+    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let on_paper = |kind: &str| of(kind) + &g(67, 1);
+    let shapes = on_paper("LINE") + &g(11, 7.0) + &on_paper("CIRCLE") + &g(40, 2.0);
+    let shown = "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています\
+                 （保存すると、モデル空間の図形になります）";
+    let other_sheet = block("*Paper_Space0", (0.0, 0.0), &of("LINE").repeat(3));
+
+    // モデル空間には、読めない文字と、非表示の図形だけがある。
+    let empty_model = of("TEXT").repeat(2) + &circle((0.0, 0.0), 1.0, &g(60, 1));
+    let report = read_ok(&dxf(&other_sheet, &(empty_model + &shapes)));
+    assert_eq!(report.document.entities().len(), 2);
+    assert_line(&world(&report.document)[0], p(0.0, 0.0), p(7.0, 0.0));
+    assert_eq!(
+        report.warnings,
+        [
+            shown,
+            "読み込めない種類の図形は飛ばしました: 文字 2 件",
+            "ほかの用紙（レイアウト）の図形 3 件は読み込みませんでした",
+            "非表示の図形 1 件は読み込みませんでした",
+        ]
+    );
+    assert_eq!(
+        lost(&report),
+        [
+            ("用紙（レイアウト）の図形", 3),
+            ("文字", 2),
+            ("非表示の図形", 1)
+        ]
+    );
+
+    // モデル空間に 1 つでも読める図形があれば、用紙の図形は出さない。
+    let report = read_ok(&dxf("", &(circle((0.0, 0.0), 1.0, "") + &shapes)));
+    assert_eq!(report.document.entities().len(), 1);
+    assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 2)]);
+
+    // 用紙にも読める図形が無い。
+    let report = read_ok(&dxf("", &on_paper("TEXT")));
+    assert!(report.document.entities().is_empty());
+    assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 1)]);
+
+    // 置いても何も見えない参照: 文字だけのブロックの入れ子・外部参照・定義の無いブロック。
+    let at = |name: &str, extra: &str| insert(name, (0.0, 0.0), extra);
+    let blocks = block("LABEL", (0.0, 0.0), &of("TEXT"))
+        + &block("FRAME", (0.0, 0.0), &at("LABEL", "").repeat(2))
+        + &block("WALL", (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)))
+        + &block("ROOM", (0.0, 0.0), &(at("LABEL", "") + &at("WALL", "")))
+        + &block_with_flags("SITE", 4, (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)));
+    // 文字だけのブロックは、置いてあったことを残す。
+    for (name, count) in [("FRAME", 3), ("SITE", 2), ("NOT DEFINED", 2)] {
+        let report = read_ok(&dxf(&blocks, &(at(name, "") + &shapes)));
+        assert_eq!(report.warnings[0], shown, "{name}");
+        assert_eq!(report.document.entities().len(), count, "{name}");
+        assert_eq!(world(&report.document).len(), 2, "{name}");
+    }
+    for (model, paper) in [
+        // 中身のどこかに、見える形がある。
+        (at("FRAME", "") + &at("ROOM", ""), on_paper("LINE")),
+        // 用紙にも、見えるものが無い。
+        (at("FRAME", ""), at("FRAME", &g(67, 1))),
+    ] {
+        let report = read_ok(&dxf(&blocks, &(model + &paper)));
+        let said = "用紙（レイアウト）の図形 1 件は読み込みませんでした";
+        assert!(report.warnings.contains(&said.to_owned()));
+        assert!(!report.warnings.contains(&shown.to_owned()));
+    }
+}
+
+/// 非表示の図形（60 = 1）は、図面の中でもブロックの中でも読まない。ダイナミックブロックは、
+/// 選んでいない形を非表示にして持っている。
+#[test]
+fn hidden_shapes_are_not_read() {
+    let hidden = g(60, 1);
+    let polyline = g(0, "POLYLINE")
+        + &g(8, "0")
+        + &hidden
+        + &(g(0, "VERTEX") + &g(8, "0") + &g(10, 9.0)).repeat(2)
+        + &g(0, "SEQEND");
+    let attrib = |extra: &str| g(0, "ATTRIB") + &g(8, "0") + extra;
+    let seqend = g(0, "SEQEND");
+    let blocks = block(
+        "DOOR",
+        (0.0, 0.0),
+        &(line((0.0, 0.0), (1.0, 0.0)) + &circle((0.0, 0.0), 5.0, &hidden)),
+    ) + &block("*D7", (0.0, 0.0), &circle((0.0, 0.0), 5.0, &hidden));
+    let ents = polyline
+        + &circle((0.0, 0.0), 1.0, &g(60, 0))
+        // 非表示の参照の属性は、一緒に隠れる。
+        + &insert("DOOR", (0.0, 0.0), &hidden)
+        + &attrib("")
+        + &seqend
+        + &insert("DOOR", (10.0, 0.0), "")
+        + &attrib(&hidden)
+        + &attrib("")
+        + &seqend
+        + &g(0, "TEXT")
+        + &hidden;
+    let report = read_ok(&dxf(&blocks, &ents));
+    let shapes = world(&report.document);
+    assert_eq!(shapes.len(), 2, "{shapes:?}");
+    assert!(matches!(shapes[0], Geometry::Circle(_)));
+    assert_line(&shapes[1], p(10.0, 0.0), p(11.0, 0.0));
+    // 図面のポリライン・参照・文字と、属性 2 つと、使ったブロックの円。定義にしない `*D7` は数えない。
+    assert_eq!(
+        report.warnings,
+        [
+            "読み込めない種類の図形は飛ばしました: 属性 1 件",
+            "非表示の図形 6 件は読み込みませんでした",
+        ]
+    );
+    assert_eq!(lost(&report), [("非表示の図形", 6), ("属性", 1)]);
+    let unread = [
+        ("ATTRIB", 3),
+        ("CIRCLE", 1),
+        ("INSERT", 1),
+        ("POLYLINE", 1),
+        ("TEXT", 1),
+    ];
+    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
 }
 
 /// 外部参照（フラグ 4）は定義にせず、参照は警告する。
@@ -731,18 +891,17 @@ fn what_the_drawing_lacks_is_listed_with_counts() {
         + &insert("X", (0.0, 0.0), "")
         + &insert("A", (0.0, 0.0), &g(41, 2.0))
         + &circle((0.0, 0.0), 1.0, &(g(210, 1.0) + &g(230, 1.0)));
-    let lost = read_ok(&dxf(&blocks, &ents)).lost;
-    let lost: Vec<_> = lost.iter().map(|l| (l.name.as_str(), l.count)).collect();
     assert_eq!(
-        lost,
+        lost(&read_ok(&dxf(&blocks, &ents))),
         [
             ("文字", 4),
-            ("ポリラインの太さ", 3),
             ("ブロック参照", 2),
             ("傾いた図形", 1),
             ("外部参照", 1),
             ("ブロックの定義", 1),
             ("ブロックのまとまり", 1),
+            // 見た目だけのものは、多くても後ろ。
+            ("ポリラインの太さ", 3),
         ]
     );
 
@@ -778,6 +937,81 @@ fn polylines_inside_blocks_are_read_too() {
 
 // ---- 警告の件数はファイル上の件数（展開のたびに数え直さない） ----------------------
 
+/// 座標や大きさの値が壊れている図形は、その図形だけ読まない。ほかの図形は読めて、全体表示も壊れない。
+#[test]
+fn shapes_with_broken_values_are_left_out_one_by_one() {
+    let broken_vertex = g(0, "LWPOLYLINE")
+        + &(g(8, "0") + &g(10, 0.0) + &g(20, 0.0))
+        + &(g(10, "1.#QNAN") + &g(20, 1.0));
+    let ends_at = |y| line((0.0, 0.0), (1.0, 0.0)).replacen(&g(21, 0), &g(21, y), 1);
+    let broken = [
+        line((f64::NAN, 0.0), (1.0, 0.0)),
+        // Windows の CAD の、NaN の書き方。
+        ends_at("-1.#IND"),
+        ends_at("-nan(ind)"),
+        ends_at("NAN(SNAN)"),
+        line((0.0, 0.0), (1e300, 0.0)),
+        circle((0.0, 0.0), f64::INFINITY, ""),
+        circle((0.0, 0.0), 0.0, ""),
+        circle((0.0, 0.0), -1.0, ""),
+        arc((0.0, 0.0), 0.0, 0.0, 90.0, ""),
+        arc((0.0, 0.0), 1.0, 0.0, f64::NAN, ""),
+        broken_vertex,
+        insert("GOOD", (f64::NAN, 0.0), ""),
+        insert("GOOD", (0.0, 0.0), &g(41, "inf")),
+        insert("GOOD", (0.0, 0.0), &g(50, "nan")),
+        insert("GOOD", (0.0, 0.0), &(g(41, 1e200) + &g(42, 1e200))),
+        // 置く所の決まらないブロック。中身が無くても同じ。
+        insert("NOWHERE", (0.0, 0.0), ""),
+        insert("EMPTY", (0.0, 0.0), ""),
+    ];
+    let good = line((0.0, 0.0), (3.0, 4.0));
+    let blocks = block("GOOD", (0.0, 0.0), &(good.clone() + &broken[0]))
+        + &block("NOWHERE", (f64::NAN, 0.0), &good)
+        + &block("EMPTY", (f64::NAN, 0.0), "");
+    let ents = broken.concat() + &good + &insert("GOOD", (7.0, 6.0), "");
+    let report = read_ok(&dxf(&blocks, &ents));
+    let doc = &report.document;
+    // ファイル上の件数。GOOD の中の 1 本も数える。
+    let count = broken.len() + 1;
+    assert_eq!(
+        report.warnings,
+        [format!(
+            "座標や大きさの値が壊れている図形 {count} 件は読み込みませんでした"
+        )]
+    );
+    assert_eq!(lost(&report), [("値の壊れた図形", count)]);
+    assert_eq!(report.unread.values().sum::<usize>(), count);
+    assert_eq!(world(doc).len(), 2);
+    let extents = doc.entities().bbox(doc.definitions());
+    assert!(extents.min.eq_tol(p(0.0, 0.0)) && extents.max.eq_tol(p(10.0, 10.0)));
+
+    // 読んだ図面は、保存して開き直せる。
+    let saved = cad_core::native::write::write_to_bytes(doc);
+    let opened = cad_core::native::read::read_from_bytes(&saved).expect("開ける");
+    assert_eq!(opened.definitions().len(), 3);
+}
+
+/// 倍率は、入れ子を掛け合わせた大きさで調べる。1 段ずつなら、おかしな値には見えない。
+#[test]
+fn scales_that_multiply_out_of_range_are_left_out() {
+    let grown = |name: &str, x: f64| insert(name, (x, 0.0), &(g(41, 1e5) + &g(42, 1e5)));
+    let blocks = block("A", (0.0, 0.0), &circle((0.0, 0.0), 1.0, ""))
+        + &block("B", (0.0, 0.0), &grown("A", 0.0))
+        + &block("C", (0.0, 0.0), &grown("B", 0.0));
+    let ents = insert("C", (0.0, 0.0), "") + &grown("C", 0.0) + &grown("C", 5.0);
+    let report = read_ok(&dxf(&blocks, &ents));
+    assert_eq!(world(&report.document).len(), 1);
+    assert_eq!(lost(&report), [("値の壊れた図形", 2)]);
+
+    // 地図の座標で描いたブロックは、基点も同じ所にあれば、大きな倍率でも置ける。
+    let far = (4e10, 3e10);
+    let blocks = block("SITE", far, &circle(far, 1.0, ""));
+    let report = read_ok(&dxf(&blocks, &grown("SITE", 0.0)));
+    assert_eq!(report.warnings, [""; 0]);
+    assert_eq!(world(&report.document).len(), 1);
+}
+
 /// 縦横別倍率の展開を通る循環でも、ファイル上で落ちる参照 1 本は「1 件」。
 #[test]
 fn cycle_through_an_expansion_is_counted_once() {
@@ -795,18 +1029,18 @@ fn cycle_through_an_expansion_is_counted_once() {
     assert!(w.contains("参照 1 件"), "{w}");
 }
 
-/// MINSERT のマスが全部潰れても、INSERT 1 件なら「1 件」。
+/// MINSERT のマスが全部壊れていても、INSERT 1 件なら「1 件」。
 #[test]
-fn degenerate_minsert_is_counted_once_per_insert() {
+fn broken_minsert_is_counted_once_per_insert() {
     let blocks = block("M", (0.0, 0.0), &line((0.0, 0.0), (1.0, 0.0)));
-    let ins = insert(
-        "M",
-        (0.0, 0.0),
-        &(g(70, 3) + &g(71, 3) + &g(44, "NaN") + &g(45, "NaN")),
-    );
-    let report = read_ok(&dxf(&blocks, &ins));
-    let w = warning_with(&report, "形が潰れる");
-    assert!(w.contains("参照 1 件"), "{w}");
+    let spacing = g(44, "NaN") + &g(45, "NaN");
+    let grid = insert("M", (0.0, 0.0), &(g(70, 3) + &g(71, 3) + &spacing));
+    // 1 つしか置かないなら、間隔は使わない。
+    let one = insert("M", (0.0, 0.0), &spacing);
+    let report = read_ok(&dxf(&blocks, &(grid + &one)));
+    let w = warning_with(&report, "値が壊れている");
+    assert!(w.contains("図形 1 件"), "{w}");
+    assert_eq!(instances(&report.document).len(), 1);
 }
 
 /// 展開されるブロックの中の未定義・外部参照は、何回展開されてもファイル上の 1 件。

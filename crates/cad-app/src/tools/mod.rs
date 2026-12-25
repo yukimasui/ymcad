@@ -20,7 +20,7 @@ pub mod grip;
 pub mod param;
 
 use cad_core::geom::{Aabb, Point2};
-use cad_core::{Command, Document, EntityId, Geometry, LayerId};
+use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
 use crate::file_ops::FileAction;
@@ -102,6 +102,8 @@ pub struct ToolCtx<'a> {
     /// AutoCAD は交差窓を複数回重ねられるので、1 つではなくスライスで持つ。
     /// クリックや窓選択だけで選ばれた場合は空になり、STRETCH は丸ごと移動になる。
     pub crossing_rects: &'a [Aabb],
+    /// 選択のうち、交差窓で選んだ図形。残りは、個別に（クリックや窓選択で）選んだもの。
+    pub crossed: &'a Selection,
     /// コマンド間で覚えておく設定（FILLET の半径など）。
     ///
     /// AutoCAD はこれらをシステム変数として保持し、次回起動時の既定値にする。
@@ -113,6 +115,10 @@ pub struct ToolCtx<'a> {
     /// 編集中は**定義の中身が実エンティティとして図面にある**ので、
     /// `BIND` がクリックで座標を指せる。
     pub editing: Option<&'a crate::editing::EditSession>,
+    /// 入力欄に打ちかけの数値。数値でない・変換中なら `None`。
+    ///
+    /// 点では決められない値（INSERT の倍率）の仮の形を、確定する前に見せるのに使う。
+    pub typed: Option<f64>,
 }
 
 /// コマンド間で保持する設定。
@@ -230,6 +236,26 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// いまの段階が、作図領域の点を受け取るか。受け取らなければ、スナップの印を出さない。
+    fn takes_point(&self) -> bool {
+        true
+    }
+
+    /// 打ちかけの数値があるときのクリックを、その数値の確定にするか。
+    ///
+    /// 打ちかけの数値を仮の形に映す段階だけ真にする。クリックした点を使うと、見えていた形と違うものに
+    /// なり、打った数値は次の段階の入力に回ってしまう。
+    fn click_confirms_typed(&self) -> bool {
+        false
+    }
+
+    /// 始める前の選択だけで済む 1 手があれば、その入力。`Session` が、始めたらすぐに渡す。
+    ///
+    /// 選んだ配置の中を編集したくて始めたのに、同じ配置をもう一度クリックさせない（EDITCOMP。Issue #142）。
+    fn step_from_selection(&self, _ctx: &ToolCtx<'_>) -> Option<StepInput> {
+        None
+    }
+
     /// 開始時に選択を必要とするか（ERASE / MOVE / COPY）。
     fn wants_selection(&self) -> bool {
         false
@@ -270,6 +296,18 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         Vec::new()
     }
 
+    /// ラバーバンドの形を決めている、いまの値（`回転角 45°`）。カーソルのそばに出す。
+    fn readout(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
+    /// いま置き場所を聞いているコンポーネント。
+    ///
+    /// 置いても見えないものなら、置き場所を決めさせる前に、`Session` がそのことを言う（Issue #142）。
+    fn about_to_place(&self) -> Option<DefinitionId> {
+        None
+    }
+
     /// 図形を指す段階で、`id` を `at` でクリックしたら図面がどう変わるか（結果プレビュー）。
     ///
     /// `Session` が、クリックで拾われる図形（`Session::click_target` の
@@ -291,6 +329,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
     /// 引くたびに図面へ入る LINE は、やめても引いた分が残っているので要らない。
     fn keep_on_cancel(&self, _ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
+        None
+    }
+
+    /// 選んだグループを残したまま、一員を別の図形に置き換えるツールなら、その案内。既定は `None`。
+    ///
+    /// `Session` は適用の後に、増えた一員も選んでから案内する。残った一員だけが選ばれたままだと、
+    /// 続けて動かしたときにグループが崩れる（ADR-0078）。
+    fn note_for_groups(&self) -> Option<&'static str> {
         None
     }
 
@@ -493,7 +539,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "COMPONENT",
         aliases: &["B", "BLOCK"],
-        summary: "選択をコンポーネント化（その場でインスタンスに置き換わる）",
+        summary: "選択をコンポーネント化（その場で配置に置き換わる）",
         kind: CommandKind::Tool(|| Box::new(component::ComponentTool::default())),
     },
     CommandSpec {
@@ -505,7 +551,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "REDEFINE",
         aliases: &["RD"],
-        summary: "コンポーネント定義の中身を差し替える（全インスタンスに反映）",
+        summary: "コンポーネント定義の中身を差し替える（全部の配置に反映）",
         kind: CommandKind::Tool(|| Box::new(component::RedefineTool::default())),
     },
     CommandSpec {
@@ -541,7 +587,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "PSET",
         aliases: &["PS"],
-        summary: "インスタンスのパラメータを変える（R でリセット）",
+        summary: "配置のパラメータを変える（R でリセット）",
         kind: CommandKind::Tool(|| Box::new(param::ParamSetTool::default())),
     },
     CommandSpec {

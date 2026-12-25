@@ -18,6 +18,7 @@
 //! 付け替えるのは**1 つ前の手とこの手の間に何も挟まっていなかったときだけ**。いつも付け替えると、
 //! 「線 A → パネルの変更 → 線 B」から 2 手戻ったときに、線 A の代わりにパネルの変更を取り消してしまう。
 
+use cad_core::geom::Aabb;
 use cad_core::Document;
 
 use super::Session;
@@ -48,8 +49,9 @@ pub(super) struct Step {
     awaiting_selection: bool,
     /// 選択。写しは中身を共有するので軽い（[`Selection`]）。
     selection: Selection,
-    /// 交差窓の記録の数。1 つのコマンドの間は末尾に足すだけなので、数だけで戻せる。
-    crossing_rects: usize,
+    /// 交差窓の記録。選択が空になると捨てられる（`Session::forget_stale_windows`）ので、数だけでは戻せない。
+    crossing_rects: Vec<Aabb>,
+    crossed: Selection,
     /// その手で図面へコマンドを適用したか（1 手で適用するのは多くても 1 つ）。
     applied: bool,
     /// その手の前の図面の版番号。
@@ -75,7 +77,8 @@ impl Session {
             tool: tool.clone_box(),
             awaiting_selection: self.awaiting_selection,
             selection: self.selection.clone(),
-            crossing_rects: self.crossing_rects.len(),
+            crossing_rects: self.crossing_rects.clone(),
+            crossed: self.crossed.clone(),
             applied: false,
             before: doc.revision(),
             after: doc.revision(),
@@ -163,7 +166,8 @@ impl Session {
         self.tool = Some(step.tool);
         self.awaiting_selection = step.awaiting_selection;
         self.selection.restore(&step.selection);
-        self.crossing_rects.truncate(step.crossing_rects);
+        self.crossing_rects = step.crossing_rects;
+        self.crossed = step.crossed;
         // 固定した長さ・角度と打ちかけの文字（ボタンで戻したときに残っている）は、取り消した手の
         // 次の入力のためのもの。
         self.cmdline.clear_input();

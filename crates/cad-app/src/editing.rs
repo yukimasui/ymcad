@@ -35,7 +35,7 @@
 use std::fmt;
 
 use cad_core::command::{EnterDefinitionEdit, ExitDefinitionEdit};
-use cad_core::component::{Binding, DefinitionId, Placement};
+use cad_core::component::{would_create_cycle, Binding, DefinitionId, Placement};
 use cad_core::{CadError, Document, Entity, EntityId, Geometry};
 
 mod to_save;
@@ -77,9 +77,7 @@ impl EditSession {
         let entity = doc.entities().get(instance).cloned();
         let entity = entity.ok_or(CadError::EntityNotFound)?;
         let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
+            return Err(CadError::NotEditable("コンポーネントの配置ではありません"));
         };
         let (definition, placement) = (inst.definition, inst.placement);
 
@@ -114,6 +112,13 @@ impl EditSession {
         doc.apply(Box::new(exit)).map_err(Unfinished::Refused)
     }
 
+    /// 編集に入ってから図面が何も変わっていなければ、入る前に戻して `true`（ADR-0079）。
+    ///
+    /// [`Self::finish`] で終えると、中身が同じでも 1 手の変更として残り、見ただけの図面が未保存になる。
+    pub fn leave_untouched(&self, doc: &mut Document) -> bool {
+        doc.history().undo_name() == Some(ENTER_COMMAND) && matches!(doc.undo(), Ok(Some(_)))
+    }
+
     /// 終えた後、入口のインスタンスが別のレイヤに戻っていたら、その案内。
     ///
     /// 図面に無い間は、レイヤを消しても入口のインスタンスは数に入らない。消えていたら
@@ -130,6 +135,12 @@ impl EditSession {
                 layer.name
             )
         })
+    }
+
+    /// 入口になったインスタンス。編集の間は図面に無い。
+    #[must_use]
+    pub fn entrance(&self) -> EntityId {
+        self.entrance.0
     }
 
     /// 編集しているコンポーネントの名前。
@@ -178,6 +189,20 @@ impl EditSession {
         }
 
         (members, origins)
+    }
+
+    /// 中に入っているせいで編集を終えられない配置（編集しているコンポーネント自身と、それを含むもの）。
+    #[must_use]
+    pub fn cyclic_parts(&self, doc: &Document) -> Vec<EntityId> {
+        let defs = doc.definitions();
+        let is_cyclic = |id: &EntityId| {
+            let geom = doc.entities().get(*id).map(|e| &e.geom);
+            matches!(geom, Some(Geometry::Instance(i))
+                if would_create_cycle(self.definition, i.definition, defs))
+        };
+        let (mut members, _) = self.members(doc);
+        members.retain(is_cyclic);
+        members
     }
 
     /// この要素が編集中の集合に入っているか。

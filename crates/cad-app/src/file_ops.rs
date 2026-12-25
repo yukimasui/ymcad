@@ -49,7 +49,7 @@ use cad_core::{dxf, native, CadError, Document};
 use overwrite::Overwrite;
 
 use crate::autosave::{self, Recovery};
-use crate::baseline::{modified, Baseline, Missing};
+use crate::baseline::{modified, Baseline, Gone, Missing};
 use crate::confirm::{Answer, Confirm};
 use crate::editing::{EditSession, Edited, ToSave};
 use crate::file_dialog::{
@@ -57,6 +57,7 @@ use crate::file_dialog::{
 };
 use crate::notice::Notice;
 use crate::shortcuts;
+use crate::unseen;
 
 /// ダイアログを待っている間、結果を見に起きる間隔。結果を送ったスレッドも再描画を起こすので、
 /// これは取りこぼしの保険。
@@ -477,7 +478,7 @@ impl FileOps {
         // ファイルの中身が、図面と同じになった。
         self.baseline = Baseline {
             modified: modified(&path),
-            missing: Missing::Nothing,
+            missing: Missing::default(),
         };
         self.used.push(path);
         match next {
@@ -732,8 +733,13 @@ impl FileOps {
                 // Ctrl+S で元の .dxf に書き戻すことになるので、開いたときと同じ案内をする。
                 if doc.path().is_some_and(is_dxf) {
                     let missing = &self.baseline.missing;
-                    if *missing != Missing::Nothing {
-                        notice.warn(&missing.to_string());
+                    // 「消えるもの」とは言わない。急に終わったせいで、もう消えたように読める。
+                    let only_there = missing.describe("元のファイルにだけあるもの");
+                    let as_lines = missing.drawn.as_ref();
+                    let as_lines =
+                        as_lines.map(|list| format!("上書きするとただの線になるもの: {list}"));
+                    for line in only_there.into_iter().chain(as_lines) {
+                        notice.warn(&line);
                     }
                     explain_dxf(&mut notice, missing);
                 }
@@ -816,7 +822,7 @@ impl FileOps {
     }
 }
 
-/// 名前を付けて保存のダイアログに、最初に入れておく名前。読み込まなかったもののある DXF なら、`.ymc` を
+/// 名前を付けて保存のダイアログに、最初に入れておく名前。上書きすると消えるもののある DXF なら、`.ymc` を
 /// 勧める。
 ///
 /// 元のファイルが変わったかは調べない。つながらない共有フォルダにあると返ってこないので、別の場所へ
@@ -824,7 +830,7 @@ impl FileOps {
 fn suggested_name(doc: &Document, baseline: &Baseline) -> PathBuf {
     match doc.path() {
         None => PathBuf::from(format!("drawing.{NATIVE_EXTENSION}")),
-        Some(path) if is_dxf(path) && baseline.missing != Missing::Nothing => {
+        Some(path) if is_dxf(path) && !baseline.missing.is_nothing() => {
             overwrite::native_name(path)
         }
         Some(path) => with_known_extension(path),
@@ -841,11 +847,11 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
         (report.document, report.warnings, Missing::of(&report.lost))
     } else {
         let (document, warnings) = native::read::read_file_with_warnings(path)?;
-        (document, warnings, Missing::Nothing)
+        (document, warnings, Missing::default())
     };
     loaded.mark_saved(Some(path.to_path_buf()));
     let mut notice = Notice::new(format!("開きました: {}", path.display()));
-    if dxf && loaded.entities().is_empty() {
+    if dxf && shows_nothing(&loaded) {
         notice.warn("ymcad で表示できる図形がありませんでした");
     }
     // 書き出しの警告と同じく、黙って落とさず必ず伝える (ADR-0021)。
@@ -853,9 +859,16 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
         notice.warn(warning);
     }
     if dxf {
+        unseen::explain_opened(&mut notice, &loaded);
         explain_dxf(&mut notice, &missing);
     }
     Ok((loaded, missing, notice))
+}
+
+/// 画面に出る形が 1 つも無いか。文字だけのブロックの配置は、図形として数えても何も出ない。
+fn shows_nothing(doc: &Document) -> bool {
+    let defs = doc.definitions();
+    doc.entities().iter().all(|(_, e)| e.bbox(defs).is_empty())
 }
 
 /// `path` に書く。上書きしてよいかは、呼ぶ前に確かめておく。
@@ -902,16 +915,35 @@ fn write(
 
 /// DXF から開いた図面に、残し方の案内を足す。
 ///
-/// 読み込まなかったものがあるときは、上書きすると消えることも伝える。聞かれるのは上書きするときなので
+/// 図面に無いものがあるときは、上書きすると消えることも伝える。聞かれるのは上書きするときなので
 /// （[`Overwrite`]）、それまでに知っておけるように、開いた時点で言う。
 fn explain_dxf(notice: &mut Notice, missing: &Missing) {
     const KEEP: &str = "ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）";
-    if *missing == Missing::Nothing {
+    if missing.is_nothing() {
         notice.add(&format!("DXF は交換用の形式です。{KEEP}"));
+        return;
+    }
+    let gone = match missing.gone {
+        Gone::Nothing => None,
+        Gone::Unread(_) | Gone::Unknown => Some("読み込まなかったもの"),
+        Gone::Looks(_) => Some("表せない見た目"),
+        Gone::Both(_) => Some("読み込まなかったものと表せない見た目"),
+    };
+    let gone = gone.map(|what| format!("{what}は、元のファイルから消えます。"));
+    let drawn = missing.drawn_kinds();
+    let drawn = drawn.map(|kinds| format!("{kinds}はただの線になります。"));
+    let keep = if drawn.is_some() {
+        "元の DXF を残すなら .ymc で保存してください（Ctrl+Shift+S）"
     } else {
-        notice.fix = Some(format!(
-            "上書きすると、読み込まなかったものは元のファイルから消えます。{KEEP}"
-        ));
+        KEEP
+    };
+    let then: String = gone.into_iter().chain(drawn).collect();
+    let line = format!("上書きすると、{then}{keep}");
+    if notice.warning.is_some() {
+        notice.fix = Some(line);
+    } else {
+        // 作図線だけなら、開いた時点では何も変わっていないので、警告が無い（`fix` は警告の続きにしか出ない）。
+        notice.add(&line);
     }
 }
 
@@ -1162,7 +1194,7 @@ mod tests {
         let warning = save("a.dxf").expect("DXF では失われるものがある");
         assert!(warning.starts_with("注意: "), "{warning}");
         assert!(warning.contains("作図線"), "{warning}");
-        assert!(warning.contains("グループ 1 個"), "{warning}");
+        assert!(warning.contains("まとまり（グループ）1 個"), "{warning}");
         assert_eq!(save("a.ymc"), None, "ネイティブ形式は無損失");
     }
 
@@ -1171,10 +1203,16 @@ mod tests {
 
     /// `entities` だけの DXF を書いて開き、図面と案内を返す。
     fn open_dxf(entities: &str) -> (Document, Notice) {
+        open_dxf_sections(&[("ENTITIES", entities)])
+    }
+
+    /// セクション（名前と中身）を並べた DXF を書いて開き、図面と案内を返す。
+    fn open_dxf_sections(sections: &[(&str, &str)]) -> (Document, Notice) {
         let dir = crate::test_util::TempDir::new("open_dxf");
         let path = dir.join("a.dxf");
-        let text = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
-        std::fs::write(&path, text).unwrap();
+        let section = |(name, body)| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n");
+        let sections: String = sections.iter().copied().map(section).collect();
+        std::fs::write(&path, sections + "0\nEOF\n").unwrap();
         let (doc, _, notice) = load(&path).expect("開ける");
         let opened = format!("開きました: {}", path.display());
         assert!(notice.done.starts_with(&opened), "{notice:?}");
@@ -1191,16 +1229,145 @@ mod tests {
             warning,
             "注意: 読み込めない種類の図形は飛ばしました: 文字 1 件"
         );
-        let fix = notice.fix.expect("どうすればよいか");
-        assert!(fix.contains("元のファイルから消えます"), "{fix}");
-        assert!(fix.contains(".ymc"), "{fix}");
         assert_eq!(notice.done.lines().count(), 1, "同じことを 2 度言わない");
 
-        // 図形が 1 つも無いと画面が真っ白なので、そのことも言う。
-        let (_, notice) = open_dxf(TEXT);
-        let warning = notice.warning.expect("警告");
+        // 何も出ない画面では、壊れたのかと思うので、そのことも言う。文字だけのブロックを置いた図面も。
+        let blocks = format!("0\nBLOCK\n2\nLABEL\n{TEXT}0\nENDBLK\n");
+        let labels = "0\nINSERT\n8\n0\n2\nLABEL\n10\n0\n20\n0\n".repeat(2);
         let first = "注意: ymcad で表示できる図形がありませんでした\n";
-        assert!(warning.starts_with(first), "{warning}");
+        for (entities, count) in [(TEXT, 0), (labels.as_str(), 2)] {
+            let (doc, notice) = open_dxf_sections(&[("BLOCKS", &blocks), ("ENTITIES", entities)]);
+            assert_eq!(doc.entities().len(), count, "前提");
+            let warning = notice.warning.expect("警告");
+            assert!(warning.starts_with(first), "{warning}");
+        }
+        let (_, notice) = open_dxf_sections(&[("BLOCKS", &blocks), ("ENTITIES", LINE)]);
+        let warning = notice.warning.expect("ブロックの文字がある");
+        assert!(!warning.contains("ありませんでした"), "{warning}");
+    }
+
+    /// 作図線は、図面の範囲には入らないが、画面には出る。
+    #[test]
+    fn construction_lines_are_something_to_see() {
+        use cad_core::command::AddEntities;
+        use cad_core::geom::{Point2, Vec2, Xline};
+        use cad_core::{Entity, Geometry, LayerId};
+
+        let mut doc = Document::new();
+        assert!(shows_nothing(&doc));
+        let line = Xline::new(Point2::ORIGIN, Vec2::new(1.0, 1.0)).expect("作図線");
+        let line = Entity::new(Geometry::Xline(line), LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("XLINE", line)))
+            .unwrap();
+        assert!(!shows_nothing(&doc));
+    }
+
+    /// 上書きすると何が消えるかは、当てはまるほうだけを言う。
+    #[test]
+    fn the_advice_names_only_what_would_be_lost() {
+        let thick = format!("{LINE}39\n5\n");
+        for (entities, lost) in [
+            (format!("{LINE}{TEXT}"), "読み込まなかったもの"),
+            (thick.clone(), "表せない見た目"),
+            (
+                format!("{thick}{TEXT}"),
+                "読み込まなかったものと表せない見た目",
+            ),
+        ] {
+            let (_, notice) = open_dxf(&entities);
+            let fix = format!(
+                "上書きすると、{lost}は、元のファイルから消えます。\
+                 ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）"
+            );
+            assert_eq!(notice.fix, Some(fix));
+        }
+        let ellipse = "0\nELLIPSE\n8\n0\n10\n0\n20\n0\n11\n9\n21\n0\n40\n0.5\n";
+        for (entities, lost) in [
+            (ellipse.to_owned(), "曲線はただの線になります。"),
+            (
+                format!("{ellipse}{TEXT}"),
+                "読み込まなかったものは、元のファイルから消えます。曲線はただの線になります。",
+            ),
+        ] {
+            let (_, notice) = open_dxf(&entities);
+            let fix = format!(
+                "上書きすると、{lost}元の DXF を残すなら .ymc で保存してください（Ctrl+Shift+S）"
+            );
+            assert_eq!(notice.fix, Some(fix));
+        }
+    }
+
+    /// 非表示・凍結のレイヤの図形は、見えないだけであることと、出し方を言う。半分以上が見えないなら、
+    /// 警告の色で言う。
+    #[test]
+    fn shapes_on_hidden_layers_are_mentioned() {
+        let layer = |name, flags, color| format!("0\nLAYER\n2\n{name}\n70\n{flags}\n62\n{color}\n");
+        let tables = layer("FROZEN", 1, 7) + &layer("OFF", 0, -7) + &layer("SHOWN", 0, 7);
+        let on = |name| LINE.replace("8\n0\n", &format!("8\n{name}\n"));
+        let hidden = on("FROZEN").repeat(2) + &on("OFF");
+        let open = |hidden: &str, shown: usize| {
+            let shapes = on("SHOWN").repeat(shown) + hidden;
+            let (_, notice) = open_dxf_sections(&[("TABLES", &tables), ("ENTITIES", &shapes)]);
+            (notice.done, notice.warning)
+        };
+        let said = "非表示のレイヤに図形が 3 個あります。\
+                    出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください";
+        let (done, warning) = open(&hidden, 4);
+        assert!(done.lines().any(|line| line.trim() == said), "{done}");
+        assert_eq!(warning, None);
+        let (done, warning) = open(&hidden, 3);
+        assert_eq!(warning, Some(format!("注意: {said}")), "ちょうど半分");
+        assert!(!done.contains("非表示"), "{done}");
+        let (done, warning) = open("", 1);
+        assert!(!done.contains("非表示"), "{done}");
+        assert_eq!(warning, None);
+    }
+
+    /// ブロックの中の、非表示のレイヤの図形も言う。全部隠れた配置は図形として、一部だけなら中身を数え、
+    /// 二重には言わない。何も描かないブロックの配置は数えない。
+    #[test]
+    fn hidden_shapes_inside_blocks_are_mentioned() {
+        let layer = |name, color| format!("0\nLAYER\n2\n{name}\n70\n0\n62\n{color}\n");
+        let tables = layer("OFF", -7) + &layer("SHOWN", 7);
+        let on = |name| LINE.replace("8\n0\n", &format!("8\n{name}\n"));
+        let block = |name, body: &str| format!("0\nBLOCK\n2\n{name}\n{body}0\nENDBLK\n");
+        let blocks = block("ALL", &on("OFF").repeat(3))
+            + &block("PART", &(on("OFF").repeat(2) + &on("SHOWN").repeat(3)))
+            + &block("LABEL", TEXT);
+        let insert = |name| format!("0\nINSERT\n8\nSHOWN\n2\n{name}\n10\n0\n20\n0\n");
+        let open = |entities: String| {
+            let sections = [
+                ("TABLES", tables.as_str()),
+                ("BLOCKS", &blocks),
+                ("ENTITIES", &entities),
+            ];
+            let (_, notice) = open_dxf_sections(&sections);
+            let lines = |text: &str| -> Vec<String> {
+                let about_hidden = text.lines().filter(|line| line.contains("非表示"));
+                let text = about_hidden.map(|line| line.trim().trim_start_matches("注意: "));
+                text.map(str::to_owned).collect()
+            };
+            let warning = notice.warning.unwrap_or_default();
+            (lines(&notice.done), lines(&warning))
+        };
+        let how = "出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください";
+        let entire = |n| format!("非表示のレイヤに図形が {n} 個あります。{how}");
+        let inside =
+            |n| format!("コンポーネントの中に、非表示のレイヤの図形が {n} 個あります。{how}");
+        let also = |n| format!("コンポーネントの中にも、非表示のレイヤの図形が {n} 個あります");
+        let none = Vec::<String>::new;
+
+        // 全部隠れた図面。文字だけの配置があっても、薄まらない。
+        let (done, warning) = open(insert("ALL").repeat(2) + &insert("LABEL").repeat(9));
+        assert_eq!((done, warning), (none(), vec![entire(2)]));
+        // 一部だけ隠れた配置。2 つ置けば、中身も 2 倍。
+        let (done, warning) = open(insert("PART").repeat(2));
+        assert_eq!((done, warning), (vec![inside(4)], none()));
+        // 両方。見えない 5 本は、見えている 7 本より少ない。
+        let (done, warning) = open(insert("ALL") + &insert("PART") + &on("SHOWN").repeat(4));
+        assert_eq!((done, warning), (vec![entire(1), also(2)], none()));
+        let (done, warning) = open(insert("LABEL") + &on("SHOWN"));
+        assert_eq!((done, warning), (none(), none()));
     }
 
     /// 失うものの無い DXF でも、交換用である旨は案内する。ネイティブ形式では出さない。
@@ -1308,13 +1475,13 @@ mod tests {
         assert_eq!(ops.poll(&mut doc, None), FileOutcome::Nothing);
 
         for (name, missing, start) in [
-            ("図面.dxf", Missing::Nothing, "図面.dxf"),
-            ("図面.dxf", Missing::Unknown, "図面.ymc"),
-            ("図面.ymc", Missing::Nothing, "図面.ymc"),
-            ("図面.dxf", Missing::Unknown, "図面-2.ymc"),
+            ("図面.dxf", Missing::default(), "図面.dxf"),
+            ("図面.dxf", Gone::Unknown.into(), "図面.ymc"),
+            ("図面.ymc", Missing::default(), "図面.ymc"),
+            ("図面.dxf", Gone::Unknown.into(), "図面-2.ymc"),
             (
                 "前の版 2026.12.24",
-                Missing::Nothing,
+                Missing::default(),
                 "前の版 2026.12.24.ymc",
             ),
         ] {

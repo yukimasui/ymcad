@@ -1,5 +1,7 @@
 //! グループの操作と分解。
 
+use std::collections::HashSet;
+
 use super::{Command, Created, EditCtx};
 use crate::component::{self, DefinitionTable};
 use crate::entity::{Entity, EntityId, Geometry};
@@ -89,21 +91,30 @@ impl Command for CreateGroup {
 #[derive(Debug)]
 pub struct Ungroup {
     name: &'static str,
-    target: GroupId,
+    targets: Vec<GroupId>,
     /// Undo 用に、取り除いたグループそのものを控える。
-    removed: Option<Group>,
-    /// Undo 用に、所属していた要素を控える。
-    members: Vec<EntityId>,
+    removed: Vec<(GroupId, Group)>,
+    /// Undo 用に、所属していた要素と、そのグループを控える。
+    members: Vec<(EntityId, GroupId)>,
 }
 
 impl Ungroup {
     /// 解除するグループを指定して作る。
     #[must_use]
     pub fn new(name: &'static str, target: GroupId) -> Self {
+        Self::many(name, vec![target])
+    }
+
+    /// 何個かのグループを、まとめて解除する。
+    ///
+    /// 所属は要素の側が持っているので、解除には全部の要素を見る。1 つずつのコマンドを並べると、寸法が何百もある
+    /// 図面で、その回数だけ見ることになる。
+    #[must_use]
+    pub fn many(name: &'static str, targets: Vec<GroupId>) -> Self {
         Self {
             name,
-            target,
-            removed: None,
+            targets,
+            removed: Vec::new(),
             members: Vec::new(),
         }
     }
@@ -112,33 +123,35 @@ impl Ungroup {
 impl Command for Ungroup {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.members.clear();
+        self.removed.clear();
 
-        // 所属はエンティティ側が持っているので、走査して集める。
-        let members: Vec<EntityId> = ctx
-            .entities()
-            .iter()
-            .filter(|(_, e)| e.group == Some(self.target))
-            .map(|(id, _)| id)
-            .collect();
+        for target in &self.targets {
+            match ctx.remove_group(*target) {
+                Ok(group) => self.removed.push((*target, group)),
+                Err(e) => {
+                    self.undo(ctx)?;
+                    return Err(e);
+                }
+            }
+        }
 
-        let removed = ctx.remove_group(self.target)?;
-
-        for id in &members {
+        let targets: HashSet<GroupId> = self.targets.iter().copied().collect();
+        let entities = ctx.entities().iter();
+        let members = entities.filter_map(|(id, e)| Some((id, e.group?)));
+        self.members = members.filter(|(_, g)| targets.contains(g)).collect();
+        for (id, _) in &self.members {
             // 直前に走査して得た ID なので必ず存在する。
             ctx.entity_mut(*id)?.group = None;
         }
-        self.members = members;
-        self.removed = Some(removed);
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(group) = self.removed.take() else {
-            return Ok(());
-        };
-        ctx.restore_group(self.target, group)?;
-        for id in self.members.drain(..) {
-            ctx.entity_mut(id)?.group = Some(self.target);
+        for (id, group) in self.removed.drain(..) {
+            ctx.restore_group(id, group)?;
+        }
+        for (id, group) in self.members.drain(..) {
+            ctx.entity_mut(id)?.group = Some(group);
         }
         Ok(())
     }
@@ -205,7 +218,14 @@ impl ExplodeEntities {
             //
             // **中身が持っていたレイヤ・色に戻る**（AutoCAD と同じ）。
             // インスタンス側の属性を被せると、分解しただけで図面の色分けが崩れる。
-            Geometry::Instance(i) => component::resolve_entities(i, defs),
+            // グループだけは引き継ぐ。寸法の矢印だけが、分解でまとまりから外れないように。
+            Geometry::Instance(i) => {
+                let mut contents = component::resolve_entities(i, defs);
+                for piece in &mut contents {
+                    piece.group = entity.group;
+                }
+                contents
+            }
             _ => Vec::new(),
         }
     }
@@ -486,6 +506,48 @@ mod tests {
         assert_eq!(again.execute(&mut ctx), Err(CadError::GroupNotFound));
     }
 
+    /// まとめて解除すると、頼んだグループだけが解け、Undo で全部戻る。1 つでも無ければ、何も変えない。
+    #[test]
+    fn ungroup_many_takes_only_the_given_groups() {
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let ids: Vec<EntityId> = (0..6)
+            .map(|i| ctx.add_entity(line_entity(f64::from(i))))
+            .collect();
+        let groups: Vec<GroupId> = ids
+            .chunks(2)
+            .zip(["寸法1", "寸法2", "寸法3"])
+            .map(|(pair, name)| {
+                let mut create = CreateGroup::new("GROUP", name, pair.to_vec());
+                create.execute(&mut ctx).unwrap();
+                create.created().unwrap()
+            })
+            .collect();
+        let of = |ctx: &EditCtx<'_>| -> Vec<Option<GroupId>> {
+            let group = |id: &EntityId| ctx.entities().get(*id).unwrap().group;
+            ids.iter().map(group).collect()
+        };
+        let [a, b, c] = [groups[0], groups[1], groups[2]].map(Some);
+
+        let mut cmd = Ungroup::many("UNGROUP", vec![groups[0], groups[2]]);
+        for _ in 0..2 {
+            cmd.execute(&mut ctx).unwrap();
+            assert_eq!(of(&ctx), [None, None, b, b, None, None]);
+            assert_eq!(ctx.groups().len(), 1);
+            cmd.undo(&mut ctx).unwrap();
+            assert_eq!(of(&ctx), [a, a, b, b, c, c]);
+            assert_eq!(ctx.groups().len(), 3);
+        }
+
+        Ungroup::new("UNGROUP", groups[1])
+            .execute(&mut ctx)
+            .unwrap();
+        let mut one_is_gone = Ungroup::many("UNGROUP", groups);
+        assert_eq!(one_is_gone.execute(&mut ctx), Err(CadError::GroupNotFound));
+        assert_eq!(of(&ctx), [a, a, None, None, c, c]);
+        assert_eq!(ctx.groups().len(), 2);
+    }
+
     // ---- ExplodeEntities ----
 
     #[test]
@@ -712,6 +774,36 @@ mod tests {
             piece.layer, inner_layer,
             "中身のレイヤに戻る（配置先のレイヤにならない）"
         );
+    }
+
+    /// 中身は、インスタンスと同じグループに入る。グループに入っていなければ、どこにも入らない。
+    #[test]
+    fn explode_keeps_the_contents_in_the_group() {
+        use crate::command::{DefineComponent, InsertInstance};
+        use crate::component::Placement;
+
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let contents = vec![line_entity(0.0), line_entity(1.0)];
+        let mut def = DefineComponent::new("COMPONENT", "矢印", Point2::ORIGIN, contents);
+        def.execute(&mut ctx).unwrap();
+        let mut place = || {
+            let at = Placement::at(Point2::ORIGIN);
+            let mut ins = InsertInstance::new("INSERT", def.created().unwrap(), at, LayerId::ZERO);
+            ins.execute(&mut ctx).unwrap();
+            ins.created().unwrap()
+        };
+        let (grouped, alone) = (place(), place());
+        let mut group = CreateGroup::new("GROUP", "寸法1", vec![grouped]);
+        group.execute(&mut ctx).unwrap();
+
+        for (target, expected) in [(grouped, group.created()), (alone, None)] {
+            let mut cmd = ExplodeEntities::new("EXPLODE", vec![target]);
+            cmd.execute(&mut ctx).unwrap();
+            let of = |id: &EntityId| ctx.entities().get(*id).unwrap().group;
+            let groups: Vec<_> = cmd.created().iter().map(of).collect();
+            assert_eq!(groups, [expected; 2]);
+        }
     }
 
     /// 分解の Undo でインスタンスが同じ ID で戻ること。

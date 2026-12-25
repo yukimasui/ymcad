@@ -7,7 +7,8 @@
 
 use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
 use cad_core::component::Placement;
-use cad_core::geom::{Line, Point2};
+use cad_core::geom::tolerance::eq_len;
+use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 use egui_kittest::Harness;
 
@@ -120,18 +121,29 @@ fn instances_resolve_from_the_new_drawings_definition_after_replacing() {
     assert_eq!(old_id, new_id, "前提: 同じ ID");
     h.state_mut().doc = old;
     settle(&mut h);
-    let before = h.state().resolved.get(old_id).expect("展開されている");
+    let y_of_the_line = |h: &Harness<'_, CadApp>, id| {
+        let CadApp { doc, resolved, .. } = h.state();
+        let entity = doc.entities().get(id).expect("あるはず");
+        let shown: Vec<_> = resolved
+            .shown_in(&Aabb::UNBOUNDED, id, entity, doc)
+            .collect();
+        match shown[..] {
+            [(Geometry::Line(l), _)] => l.a.y,
+            _ => panic!("線分 1 本に展開されているはず: {shown:?}"),
+        }
+    };
+    let before = y_of_the_line(&h, old_id);
     assert!(
-        matches!(&before[0], Geometry::Line(l) if cad_core::geom::tolerance::eq_len(l.a.y, 100.0)),
-        "前提: 前の図面の位置で展開されている: {before:?}"
+        eq_len(before, 100.0),
+        "前提: 前の図面の位置で展開されている: {before}"
     );
 
     replace_drawing(&mut h, new);
 
-    let after = h.state().resolved.get(new_id).expect("展開されている");
+    let after = y_of_the_line(&h, new_id);
     assert!(
-        matches!(&after[0], Geometry::Line(l) if cad_core::geom::tolerance::eq_len(l.a.y, 250.0)),
-        "新しい図面の定義と置き場所で展開される: {after:?}"
+        eq_len(after, 250.0),
+        "新しい図面の定義と置き場所で展開される: {after}"
     );
 
     // ホバーの強調（ピック）も新しい図面のインスタンスを拾う。

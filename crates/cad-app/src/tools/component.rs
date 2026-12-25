@@ -20,12 +20,16 @@
 use cad_core::command::{
     DefineComponent, DeleteEntities, InsertInstance, MacroCommand, SetDefinitionContents,
 };
-use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
+use cad_core::component::{
+    layer_to_replace, would_create_cycle, DefinitionTable, Instance, Placement,
+};
 use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
 use crate::cmdline::{coord, prompt};
+use crate::drafting::normalize_deg;
 use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
+use crate::properties::fmt_short;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -202,9 +206,8 @@ impl ComponentTool {
             contents.push(entity.clone());
         }
 
-        // 置き換えるインスタンスは、いま選択が置かれているレイヤに載せる。
-        // 複数レイヤに散っている場合は現在レイヤを使う。
-        let layer = single_layer(&contents).unwrap_or(ctx.layer);
+        let layer = layer_to_replace(&contents, ctx.layer, ctx.doc.layers());
+        let layer = layer.unwrap_or(ctx.layer);
 
         // 見た目は変わらないので、できたことを言葉で伝える。
         let done = format!("「{def_name}」を作りました（図形 {} 個）", targets.len());
@@ -224,12 +227,6 @@ impl ComponentTool {
         );
         StepOutcome::ApplyAndTell(Box::new(command), done)
     }
-}
-
-/// 中身が全部同じレイヤなら、そのレイヤ。
-fn single_layer(contents: &[Entity]) -> Option<cad_core::LayerId> {
-    let first = contents.first()?.layer;
-    contents.iter().all(|e| e.layer == first).then_some(first)
 }
 
 /// 名前で定義を引いてから配置するコマンド。
@@ -326,7 +323,30 @@ pub fn insert_refusal(
     })
 }
 
+/// `origin` から `to` への向きを回転角にする。同じ点なら 0。
+fn rotation_toward(origin: Point2, to: Point2) -> f64 {
+    let dir = to - origin;
+    if dir.is_zero() {
+        0.0
+    } else {
+        dir.angle()
+    }
+}
+
+/// カーソルのそばに出す数値。桁が多ければ `1.500e300` の形にする（打ちかけの `1e300` を、数百桁の
+/// 文字にしない）。
+fn fmt_readout(v: f64) -> String {
+    let short = fmt_short(v);
+    if short.len() > 12 {
+        format!("{v:.3e}")
+    } else {
+        short
+    }
+}
+
 /// コンポーネントを配置する。
+///
+/// 位置・回転角・倍率のどの段階でも、いま確定したら置かれる形を、仮の形で見せる（Issue #142）。
 #[derive(Debug, Default, Clone)]
 pub struct InsertTool {
     state: InsertState,
@@ -392,6 +412,20 @@ impl Tool for InsertTool {
         matches!(self.state, InsertState::Naming)
     }
 
+    fn takes_point(&self) -> bool {
+        matches!(
+            self.state,
+            InsertState::Position { .. } | InsertState::Rotation { .. }
+        )
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        matches!(
+            self.state,
+            InsertState::Rotation { .. } | InsertState::Scale { .. }
+        )
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.state, input) {
             // ---- 定義名 ----
@@ -437,12 +471,10 @@ impl Tool for InsertTool {
             }
             // 点で回転を示す。基点からの方向を角度にする。
             (InsertState::Rotation { def, origin }, StepInput::Point(p)) => {
-                let dir = p - origin;
-                let rotation = if dir.is_zero() { 0.0 } else { dir.angle() };
                 self.state = InsertState::Scale {
                     def,
                     origin,
-                    rotation,
+                    rotation: rotation_toward(origin, p),
                 };
                 StepOutcome::Continue
             }
@@ -472,7 +504,61 @@ impl Tool for InsertTool {
             (InsertState::Position { .. }, _) => {
                 StepOutcome::Reject("挿入位置を指定してください".to_owned())
             }
+            (InsertState::Scale { .. }, StepInput::Point(_)) => StepOutcome::Reject(
+                "倍率は数字で打ってください。1 倍のままなら Enter か右クリック".to_owned(),
+            ),
             (_, _) => StepOutcome::Reject("数値を指定してください".to_owned()),
+        }
+    }
+
+    /// 倍率は点で決められないので、カーソルでは変わらない。打ちかけの数値を、確定する前に映す。
+    fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        let (def, placement) = match self.state {
+            InsertState::Naming => return Vec::new(),
+            InsertState::Position { def } => (def, Placement::new(cursor, 0.0, 1.0, false)),
+            InsertState::Rotation { def, origin } => {
+                let typed = ctx.typed.map(f64::to_radians);
+                let rotation = typed.unwrap_or_else(|| rotation_toward(origin, cursor));
+                (def, Placement::new(origin, rotation, 1.0, false))
+            }
+            InsertState::Scale {
+                def,
+                origin,
+                rotation,
+            } => {
+                let scale = ctx.typed.unwrap_or(1.0);
+                (def, Placement::new(origin, rotation, scale, false))
+            }
+        };
+        // 置くレイヤが非表示なら、置いても見えない。
+        let shows = ctx.doc.layers().get(ctx.layer).is_some_and(|l| l.visible);
+        match placement {
+            Ok(placement) if shows => vec![Geometry::Instance(Instance::new(def, placement))],
+            _ => Vec::new(),
+        }
+    }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        match self.state {
+            InsertState::Naming | InsertState::Position { .. } => None,
+            InsertState::Rotation { origin, .. } => {
+                let degrees = ctx.typed.unwrap_or_else(|| {
+                    let pointed = rotation_toward(origin, cursor).to_degrees();
+                    // カーソルの向きは端数だらけなので、読める桁までにする。
+                    normalize_deg((pointed * 10.0).round() / 10.0)
+                });
+                Some(format!("回転角 {}°", fmt_readout(degrees)))
+            }
+            InsertState::Scale { .. } => {
+                Some(format!("倍率 {}", fmt_readout(ctx.typed.unwrap_or(1.0))))
+            }
+        }
+    }
+
+    fn about_to_place(&self) -> Option<DefinitionId> {
+        match self.state {
+            InsertState::Position { def } => Some(def),
+            _ => None,
         }
     }
 }
@@ -645,7 +731,7 @@ impl Tool for EditComponentTool {
     }
 
     fn prompt(&self) -> String {
-        "編集するコンポーネントのインスタンスをクリック:".to_owned()
+        "編集するコンポーネントの配置をクリック:".to_owned()
     }
 
     fn wants_entity(&self) -> bool {
@@ -671,6 +757,22 @@ impl Tool for EditComponentTool {
         Some(reason)
     }
 
+    /// 配置を 1 つだけ選んであれば、クリックせずにその中へ入る。ほかの図形も選んであるときは、どれを
+    /// 編集したいのか分からないので、クリックを待つ。
+    fn step_from_selection(&self, ctx: &ToolCtx<'_>) -> Option<StepInput> {
+        let mut selected = ctx.selection.iter();
+        let (id, None) = (selected.next()?, selected.next()) else {
+            return None;
+        };
+        match &ctx.doc.entities().get(id)?.geom {
+            Geometry::Instance(inst) => {
+                let at = inst.placement.origin;
+                Some(StepInput::Entity { id, at })
+            }
+            _ => None,
+        }
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
             StepInput::Entity { id, .. } => {
@@ -679,7 +781,7 @@ impl Tool for EditComponentTool {
                 };
                 let Geometry::Instance(inst) = &entity.geom else {
                     return StepOutcome::Reject(
-                        "コンポーネントのインスタンスをクリックしてください".to_owned(),
+                        "コンポーネントの配置をクリックしてください".to_owned(),
                     );
                 };
                 if ctx.doc.definitions().get(inst.definition).is_none() {
@@ -687,11 +789,9 @@ impl Tool for EditComponentTool {
                 }
                 StepOutcome::EditComponent(id)
             }
-            StepInput::Point(_) => {
-                StepOutcome::Reject("インスタンスの上をクリックしてください".to_owned())
-            }
+            StepInput::Point(_) => StepOutcome::Reject("配置の上をクリックしてください".to_owned()),
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
-            _ => StepOutcome::Reject("インスタンスをクリックしてください".to_owned()),
+            _ => StepOutcome::Reject("配置をクリックしてください".to_owned()),
         }
     }
 }

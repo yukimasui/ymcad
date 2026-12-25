@@ -44,6 +44,8 @@ src/
 │   ├── id.rs         EntityId { index, generation }
 │   ├── kind.rs       Geometry, Entity
 │   └── store.rs      世代つきアリーナ
+├── component/        コンポーネントの定義・配置・パラメータ（ADR-0028〜0031）
+│   └── shown.rs      見えている中身と、その色・線種。描く・選ぶ・スナップ・全体表示・MCP の絵が通る（ADR-0077）
 ├── layer.rs          LayerId, Layer, LayerTable, AciColor, ColorSpec
 ├── integrity.rs      図面が成り立つ条件。図面に入れるときと、ファイルに書く前に見る（ADR-0067）
 ├── command/
@@ -54,7 +56,7 @@ src/
 │   ├── basic.rs      AddEntities, DeleteEntities
 │   └── replace_geometry.rs  ReplaceGeometries — 既存の図形の形を ID を保って置き換える（ADR-0040）
 ├── native/           `.ymc` の読み書き（下の「ファイル形式」）
-├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050）
+├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050 / ADR-0076）
 ├── text/
 │   └── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 └── document.rs       Document
@@ -95,18 +97,19 @@ src/
 ├── tools/               1 コマンド 1 つの状態機械（`Tool`）。図面を変えるのは `cad-core` の `Command` だけ
 ├── selection.rs, hover.rs, snap.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
 ├── editing.rs, editing/ コンポーネントの編集。図面をファイルへ書くものは `ToSave` を通す（ADR-0067）
+├── unseen.rs            結果が見えないことの知らせの文（ADR-0077 の決定 5）
 ├── ribbon/, context_menu.rs, *_panel.rs, properties*.rs   リボン・右クリックのメニュー・右のパネル
 │
 │   描画
 ├── viewport.rs          モデル空間 ↔ スクリーン空間の変換（`f32` になるのはここだけ）
 ├── render.rs, render/   図面の描画。曲線は `curve.rs` の `Trace` を通す（ADR-0056）
-├── resolved.rs          インスタンスの解決結果のキャッシュ
+├── resolved.rs          見えている中身（形・色・線種）のキャッシュ
 ├── jp_font.rs           日本語フォントを探して読み込む
 │
 │   ファイル
 ├── file_ops.rs, file_ops/   新規・開く・保存と、未保存・上書きの確認（ADR-0075）
 ├── file_dialog.rs       OS のダイアログを別のスレッドで開く（ADR-0047）
-├── baseline.rs          開いた・保存したときの控え（更新時刻と、読み込まなかったもの）
+├── baseline.rs          開いた・保存したときの控え（更新時刻と、元のファイルにだけあるもの）
 ├── confirm.rs, notice.rs    確認の窓と、済んだことの知らせ
 ├── probe.rs             つながらない場所で止まらないように、時間を決めてファイルを調べる
 ├── autosave/            自動保存と、落ちたあとの復帰（ADR-0063）

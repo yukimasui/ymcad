@@ -570,9 +570,7 @@ impl Command for SetInstanceOverride {
             .get(self.target)
             .ok_or(CadError::EntityNotFound)?;
         let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
+            return Err(CadError::NotEditable("コンポーネントの配置ではありません"));
         };
 
         let def = ctx
@@ -621,9 +619,7 @@ impl Command for SetInstanceOverride {
             .get(self.target)
             .ok_or(CadError::EntityNotFound)?;
         let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
+            return Err(CadError::NotEditable("コンポーネントの配置ではありません"));
         };
         let new_inst = Instance {
             definition: inst.definition,
@@ -690,9 +686,7 @@ impl Command for EnterDefinitionEdit {
             .cloned()
             .ok_or(CadError::EntityNotFound)?;
         let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
+            return Err(CadError::NotEditable("コンポーネントの配置ではありません"));
         };
         let def = ctx
             .definitions()
@@ -801,9 +795,7 @@ impl ExitDefinitionEdit {
     fn edited(&self) -> Result<(DefinitionId, Placement)> {
         match &self.entrance.1.geom {
             Geometry::Instance(i) => Ok((i.definition, i.placement)),
-            _ => Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            )),
+            _ => Err(CadError::NotEditable("コンポーネントの配置ではありません")),
         }
     }
 
