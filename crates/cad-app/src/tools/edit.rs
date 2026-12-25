@@ -629,7 +629,7 @@ impl Tool for MirrorTool {
         if axis.is_degenerate() {
             return Vec::new();
         }
-        transformed_selection(ctx, |g| g.mirrored(&axis))
+        transformed_selection(ctx, |g| g.mirrored_readable(&axis))
     }
 }
 

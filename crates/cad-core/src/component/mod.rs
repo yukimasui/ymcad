@@ -605,6 +605,8 @@ fn expand<L: Copy>(
 ///
 /// 反転に `Geometry::mirrored` を使うのは意図的で、
 /// **円弧の開始角・終了角の入れ替え（ADR-0020）を再実装しないため**。
+///
+/// 反転した配置の文字は、定義で読める向きなら読める向きに、逆さまなら逆さまに置く（[`keep_readable`]）。
 #[must_use]
 pub fn place(geom: &Geometry, def_origin: Point2, p: Placement) -> Geometry {
     let centered = geom.translated(Point2::ORIGIN - def_origin);
@@ -616,7 +618,23 @@ pub fn place(geom: &Geometry, def_origin: Point2, p: Placement) -> Geometry {
     // 拡大縮小と回転はどちらも原点まわり。
     let scaled = flipped.scaled(Point2::ORIGIN, p.scale);
     let rotated = scaled.rotated(Point2::ORIGIN, p.rotation);
-    rotated.translated(p.origin - Point2::ORIGIN)
+    let placed = rotated.translated(p.origin - Point2::ORIGIN);
+    keep_readable(geom, placed, p)
+}
+
+/// 反転した配置で移した文字 `after` の読める向きを、移す前（`before`）とそろえる。
+///
+/// 字は裏返さないので、反転すると上下が逆さまになることがある。そのぶんだけを、同じ場所のまま回して
+/// 直す。読めるかどうかだけで決めるので、[`place`] と [`unplace`] のどちらにも使え、往復で元に戻る。
+fn keep_readable(before: &Geometry, after: Geometry, p: Placement) -> Geometry {
+    match (before, after) {
+        (Geometry::Text(before), Geometry::Text(after))
+            if p.flipped && before.is_upright() != after.is_upright() =>
+        {
+            Geometry::Text(after.turned())
+        }
+        (_, after) => after,
+    }
 }
 
 /// [`place`] の逆。ワールド座標の図形を定義座標へ戻す。
@@ -638,7 +656,8 @@ pub fn unplace(geom: &Geometry, def_origin: Point2, p: Placement) -> Geometry {
     } else {
         unscaled
     };
-    unflipped.translated(def_origin - Point2::ORIGIN)
+    let back = unflipped.translated(def_origin - Point2::ORIGIN);
+    keep_readable(geom, back, p)
 }
 
 /// 反転に使う、原点を通る水平線。
@@ -829,6 +848,7 @@ mod tests {
             ],
             // 通過点と、そこから両方向へ 1 進んだ点。
             Geometry::Xline(x) => vec![x.origin, x.point_at(1.0), x.point_at(-1.0)],
+            Geometry::Text(t) => t.strokes().into_iter().flatten().collect(),
             // 区間ごとに両端と途中の点。円弧の区間が反対側へふくらんだら検出できる。
             Geometry::Polyline(pl) => pl
                 .segments()

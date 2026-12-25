@@ -91,6 +91,7 @@ pub(super) const MIRROR_ENTITIES: Tool = Tool {
     name: "mirror_entities",
     title: "図形を鏡に映す",
     description: "図形を axis_a と axis_b を通る直線で鏡に映す（円弧の向き・インスタンスの反転も正しく扱う）。\
+文字は場所だけを映し、字は裏返らない（逆さまになるときは読める向きに直る）。\
 keep_original: true なら元を残して鏡像の複製を作り、新しい ID を created に返す（ids と同じ順）。既定は元を鏡像に置き換える。\
 1 回の呼び出しが undo 1 回ぶん。axis_a と axis_b が同じ点なら拒む。非表示・ロック中のレイヤの図形があれば何もしない。",
     schema: || {
@@ -292,7 +293,7 @@ fn mirror_entities(s: &mut Server, a: &Args) -> ToolResult {
     }
     let keep = a.bool_or("keep_original", false)?;
     let ids = targets(s, a)?;
-    precheck(s, &ids, |g| g.mirrored(&axis))?;
+    precheck(s, &ids, |g| g.mirrored_readable(&axis))?;
     let command: Box<dyn Command> = if keep {
         Box::new(MirrorCopyEntities::new("MIRROR", ids.clone(), axis))
     } else {

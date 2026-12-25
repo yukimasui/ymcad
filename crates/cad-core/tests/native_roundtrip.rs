@@ -752,7 +752,7 @@ fn reading_an_old_file_and_saving_writes_the_current_version() {
 
     let loaded = read::read_from_bytes(&v1).expect("読めるはず");
     let written = write::write_to_bytes(&loaded);
-    assert_eq!(&written[8..12], &4u32.to_le_bytes(), "書き出しは常に現行版");
+    assert_eq!(&written[8..12], &5u32.to_le_bytes(), "書き出しは常に現行版");
     // 内容は変わらない。
     assert_same_drawing(&loaded, &read::read_from_bytes(&written).expect("読める"));
 }
@@ -764,11 +764,9 @@ fn an_out_of_range_definition_reference_is_rejected() {
     let mut bytes = write::write_to_bytes(&doc);
 
     // 最初のインスタンスの定義添字を、あり得ない値へ書き換える。
-    // インスタンスは種別タグ 5 なので、そのバイトを探して直後の u32 を潰す。
-    let at = bytes
-        .iter()
-        .position(|b| *b == 5)
-        .expect("インスタンスの種別タグがあるはず");
+    // 種別タグの直後の u32 が添字。
+    let at = find_first_entity_tag_offset(&doc);
+    assert_eq!(bytes[at], 5, "インスタンスの種別タグ");
     bytes[at + 1..at + 5].copy_from_slice(&99u32.to_le_bytes());
 
     let err = read::read_from_bytes(&bytes).expect_err("範囲外の参照は読めない");
@@ -790,10 +788,8 @@ fn a_zero_scale_placement_is_rejected() {
     let mut bytes = write::write_to_bytes(&doc);
 
     // インスタンスのペイロードは: 種別 1 + 定義添字 4 + 基点 16 + 回転 8 + 倍率 8。
-    let at = bytes
-        .iter()
-        .position(|b| *b == 5)
-        .expect("インスタンスの種別タグ");
+    let at = find_first_entity_tag_offset(&doc);
+    assert_eq!(bytes[at], 5, "インスタンスの種別タグ");
     let scale_at = at + 1 + 4 + 16 + 8;
     bytes[scale_at..scale_at + 8].copy_from_slice(&0.0f64.to_le_bytes());
 
@@ -1258,7 +1254,7 @@ fn a_drawing_without_arcs_is_written_as_before() {
 
     let mut expected = Vec::new();
     expected.extend_from_slice(b"YMCAD\x1a\0\0");
-    expected.extend_from_slice(&4u32.to_le_bytes());
+    expected.extend_from_slice(&5u32.to_le_bytes());
     // レイヤ 1 件（名前 "0"・白・表示・実線）。
     expected.extend_from_slice(&1u32.to_le_bytes());
     expected.extend_from_slice(&1u32.to_le_bytes());
@@ -1315,6 +1311,17 @@ fn a_version_3_file_is_still_readable() {
     }
 }
 
+/// **形式 v4 のファイルが引き続き読めること。** 文字を使っていない図面は、版の数字のほかは v4 と同じ。
+#[test]
+fn a_version_4_file_is_still_readable() {
+    for doc in [build_arc_doc(), build_parametric_doc()] {
+        let mut v4 = write::write_to_bytes(&doc);
+        v4[8..12].copy_from_slice(&4u32.to_le_bytes());
+        let loaded = read::read_from_bytes(&v4).expect("v4 として読めるはず");
+        assert_same_drawing(&doc, &loaded);
+    }
+}
+
 /// v3 と書いてあるのに種類 6 が出てくるファイルは、版か中身のどちらかが壊れている。
 #[test]
 fn arcs_in_an_older_file_are_rejected() {
@@ -1332,8 +1339,8 @@ fn arcs_in_an_older_file_are_rejected() {
 #[test]
 fn the_very_next_format_version_is_rejected() {
     let mut bytes = write::write_to_bytes(&build_arc_doc());
-    bytes[8..12].copy_from_slice(&5u32.to_le_bytes());
-    match read::read_from_bytes(&bytes).expect_err("v5 はまだ読めない") {
+    bytes[8..12].copy_from_slice(&6u32.to_le_bytes());
+    match read::read_from_bytes(&bytes).expect_err("v6 はまだ読めない") {
         CadError::Format { message, .. } => {
             assert!(message.contains("新しいバージョン"), "{message}");
         }
@@ -1374,6 +1381,166 @@ fn every_truncation_of_a_file_with_arcs_is_an_error() {
             "{n} バイトに切り詰めたものが読めてしまった（完全な長さは {}）",
             bytes.len()
         );
+    }
+}
+
+// ---- 文字（形式 v5） ---------------------------------------------------------
+
+/// 全部の揃え・折り返し・色・グループの文字を、図面にもコンポーネントの中にも置いた図面。
+fn build_text_doc() -> Document {
+    use cad_core::command::{DefineComponent, InsertInstance, SetBinding};
+    use cad_core::component::{Binding, Placement, Slot};
+    use cad_core::expr::parse;
+    use cad_core::text::{HAlign, TextAlign, VAlign};
+    use cad_core::Text;
+
+    let mut doc = Document::new();
+    let notes = add_layer(&mut doc, "注記", AciColor::RED);
+    let mut texts = Vec::new();
+    for (i, h) in [
+        (0.0, HAlign::Left),
+        (1.0, HAlign::Center),
+        (2.0, HAlign::Right),
+    ] {
+        for (j, v) in [
+            (0.0, VAlign::Top),
+            (1.0, VAlign::Middle),
+            (2.0, VAlign::Baseline),
+        ] {
+            let text = Text {
+                position: p(i / 3.0, -j / 7.0),
+                height: 2.5 + i / 9.0,
+                rotation: j - i / 3.0,
+                align: TextAlign::new(h, v),
+                width_factor: 0.7 + j,
+                line_spacing: 1.0 + i / 3.0,
+                wrap_width: (i > j).then_some(10.0 / 3.0),
+                content: format!("縮尺 1:{i}\n“図面” {j} ㎡ 𠮷\u{E0100}\n\n"),
+            };
+            let mut entity = Entity::new(Geometry::Text(text), notes);
+            entity.color = ColorSpec::Aci(AciColor(3));
+            texts.push(entity);
+        }
+    }
+    add(&mut doc, texts);
+    let ids: Vec<EntityId> = doc.entities().ids().take(3).collect();
+    doc.apply(Box::new(CreateGroup::new("GROUP", "注記 A", ids)))
+        .expect("グループ");
+
+    let label = Entity::new(
+        Geometry::Text(Text::new(p(1.0, 2.0), 3.0, "部品")),
+        LayerId::ZERO,
+    );
+    doc.apply(Box::new(DefineComponent::new(
+        "COMPONENT",
+        "名札",
+        Point2::ORIGIN,
+        vec![label],
+    )))
+    .expect("定義");
+    let def = doc.definitions().by_name("名札").expect("あるはず");
+    for (slot, expr) in [
+        (Slot::TextX, "1 + 1"),
+        (Slot::TextY, "5"),
+        (Slot::TextHeight, "2 * 2"),
+        (Slot::TextRotation, "30"),
+    ] {
+        let binding = Binding::new(0, slot, parse(expr).expect("式"));
+        doc.apply(Box::new(SetBinding::new("BIND", def, binding)))
+            .expect("束縛");
+    }
+    doc.apply(Box::new(InsertInstance::new(
+        "INSERT",
+        def,
+        Placement::new(p(10.0, 0.0), 0.5, 2.0, true).expect("配置"),
+        notes,
+    )))
+    .expect("配置");
+    doc
+}
+
+/// 文字が、コンポーネントの中・グループ・色・束縛も含めて完全に往復すること。
+#[test]
+fn texts_survive_a_round_trip() {
+    let doc = build_text_doc();
+    let loaded = roundtrip(&doc);
+    assert_same_drawing(&doc, &loaded);
+    let definitions = |doc: &Document| -> Vec<_> {
+        let all = doc.definitions().iter();
+        all.map(|(_, d)| (d.name.clone(), d.entities.clone(), d.bindings.clone()))
+            .collect()
+    };
+    assert_eq!(definitions(&doc).len(), 1);
+    assert_eq!(definitions(&doc), definitions(&loaded));
+    assert_eq!(write::write_to_bytes(&doc), write::write_to_bytes(&loaded));
+}
+
+/// 文字の並び。`tools/validate_ymc.py` もこの並びを読む。
+#[test]
+fn texts_are_written_in_the_documented_layout() {
+    use cad_core::text::{HAlign, TextAlign, VAlign};
+    let mut doc = Document::new();
+    let text = cad_core::Text {
+        align: TextAlign::new(HAlign::Center, VAlign::Baseline),
+        rotation: 0.25,
+        width_factor: 0.5,
+        line_spacing: 2.0,
+        wrap_width: Some(9.0),
+        ..cad_core::Text::new(p(1.0, 2.0), 3.0, "字\nA")
+    };
+    add(
+        &mut doc,
+        vec![Entity::new(Geometry::Text(text), LayerId::ZERO)],
+    );
+    let bytes = write::write_to_bytes(&doc);
+    let tag = find_first_entity_tag_offset(&doc);
+
+    let mut expected = vec![7];
+    for v in [1.0_f64, 2.0, 3.0, 0.25] {
+        expected.extend_from_slice(&v.to_le_bytes());
+    }
+    expected.push(1 + 3 * 2);
+    for v in [0.5_f64, 2.0] {
+        expected.extend_from_slice(&v.to_le_bytes());
+    }
+    expected.push(1);
+    expected.extend_from_slice(&9.0_f64.to_le_bytes());
+    expected.extend_from_slice(&5u32.to_le_bytes());
+    expected.extend_from_slice("字\nA".as_bytes());
+    assert_eq!(&bytes[tag..tag + expected.len()], &expected);
+}
+
+/// v4 と書いてあるのに文字がある・知らない揃え・成り立たない文字は、断る。
+#[test]
+fn broken_texts_are_rejected() {
+    let doc = build_text_doc();
+    let good = write::write_to_bytes(&doc);
+    let tag = find_first_entity_tag_offset(&doc);
+    // 種類 1 + 位置 16 + 高さ 8 + 角度 8 の後ろが揃え。
+    let align = tag + 1 + 16 + 8 + 8;
+    let zero = 0.0_f64.to_le_bytes();
+    let cases: [(usize, &[u8], &str); 4] = [
+        (8, &4u32.to_le_bytes(), "未知の図形種別"),
+        (align, &[9], "未知の文字の揃え"),
+        (tag + 17, &zero, "文字の高さ"),
+        (align + 1 + 16, &[2], "折り返しの幅"),
+    ];
+    for (at, new, expected) in cases {
+        let mut bytes = good.clone();
+        bytes[at..at + new.len()].copy_from_slice(new);
+        match read::read_from_bytes(&bytes).expect_err(expected) {
+            CadError::Format { message, .. } => assert!(message.contains(expected), "{message}"),
+            other => panic!("形式エラーのはず: {other:?}"),
+        }
+    }
+}
+
+/// 文字のあるファイルも、どこで切られても panic しないこと。
+#[test]
+fn every_truncation_of_a_file_with_texts_is_an_error() {
+    let bytes = write::write_to_bytes(&build_text_doc());
+    for n in 0..bytes.len() {
+        assert!(read::read_from_bytes(&bytes[..n]).is_err(), "{n} バイト");
     }
 }
 

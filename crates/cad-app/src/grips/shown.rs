@@ -40,6 +40,7 @@ fn rank(geom: &Geometry, handle: Handle) -> Rank {
         | Handle::CircleCenter
         | Handle::XlineOrigin
         | Handle::InstanceOrigin
+        | Handle::TextOrigin
         | Handle::Group(_) => Rank::Always,
         Handle::Vertex(i) => match geom {
             Geometry::Polyline(p) if !p.closed && (i == 0 || i + 1 == p.vertices.len()) => {

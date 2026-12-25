@@ -49,6 +49,7 @@ mod shift_ortho;
 mod step_back;
 mod stretch;
 mod suggestions;
+mod text;
 mod trim_preview;
 mod unseen;
 mod window_select;

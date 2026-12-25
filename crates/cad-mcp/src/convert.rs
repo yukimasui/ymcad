@@ -26,14 +26,20 @@ use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::expr::{ParamType, Value as ParamValue};
 use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
+use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{AciColor, ColorSpec, Definition, Layer};
-use cad_core::{DefinitionTable, Document, Entity, EntityId, Geometry, Instance};
+use cad_core::{DefinitionTable, Document, Entity, EntityId, Geometry, Instance, Text};
 use serde_json::{json, Map, Value};
 
 use crate::ids::DrawingTag;
 
 /// 図形の種類の名前（JSON の `type`）。並びは `list_entities` の説明にも使う。
-pub const ENTITY_TYPES: [&str; 6] = ["line", "circle", "arc", "xline", "polyline", "instance"];
+pub const ENTITY_TYPES: [&str; 7] = [
+    "line", "circle", "arc", "xline", "polyline", "instance", "text",
+];
+
+/// [`geometry_from_json`] で作れる図形の種類。文字を作る道具はまだ無い（変えることはできる）。
+const CREATABLE_TYPES: [&str; 6] = ["line", "circle", "arc", "xline", "polyline", "instance"];
 
 /// 度 → ラジアン。
 ///
@@ -235,6 +241,7 @@ pub fn geometry_type(g: &Geometry) -> &'static str {
         Geometry::Xline(_) => "xline",
         Geometry::Polyline(_) => "polyline",
         Geometry::Instance(_) => "instance",
+        Geometry::Text(_) => "text",
     }
 }
 
@@ -284,6 +291,17 @@ pub fn geometry_to_json(g: &Geometry, defs: &DefinitionTable) -> Value {
                 "overrides": overrides,
             })
         }
+        Geometry::Text(t) => json!({
+            "position": point_to_json(t.position),
+            "height": t.height,
+            "rotation": rad_to_deg(t.rotation),
+            "content": t.content,
+            "h_align": h_align_name(t.align.h),
+            "v_align": v_align_name(t.align.v),
+            "width_factor": t.width_factor,
+            "line_spacing": t.line_spacing,
+            "wrap_width": t.wrap_width,
+        }),
     };
     let mut out = Map::new();
     out.insert("type".into(), json!(geometry_type(g)));
@@ -320,10 +338,12 @@ pub fn geometry_from_json(v: &Value, defs: &DefinitionTable) -> Result<Geometry,
     let m = v
         .as_object()
         .ok_or_else(|| "図形はオブジェクトで指定してください".to_owned())?;
-    let ty = m
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("図形の type がありません（{}）", ENTITY_TYPES.join(" / ")))?;
+    let ty = m.get("type").and_then(Value::as_str).ok_or_else(|| {
+        format!(
+            "図形の type がありません（{}）",
+            CREATABLE_TYPES.join(" / ")
+        )
+    })?;
     let get = |key: &str| {
         m.get(key)
             .ok_or_else(|| format!("{ty} に {key} がありません"))
@@ -352,10 +372,16 @@ pub fn geometry_from_json(v: &Value, defs: &DefinitionTable) -> Result<Geometry,
             "flipped",
             "overrides",
         ],
+        "text" => {
+            return Err(
+                "文字を新しく作ることはまだできません（図面にある文字を動かす・modify_entities で変えることはできます）"
+                    .to_owned(),
+            )
+        }
         other => {
             return Err(format!(
                 "図形の種類 {other} は扱えません（{}）",
-                ENTITY_TYPES.join(" / ")
+                CREATABLE_TYPES.join(" / ")
             ))
         }
     };
@@ -547,6 +573,18 @@ pub fn apply_fields(
             "flipped",
             "overrides",
         ],
+        Geometry::Text(_) => &[
+            "type",
+            "position",
+            "height",
+            "rotation",
+            "content",
+            "h_align",
+            "v_align",
+            "width_factor",
+            "line_spacing",
+            "wrap_width",
+        ],
     };
     if let Some(extra) = set.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(format!(
@@ -671,9 +709,86 @@ pub fn apply_fields(
             .map_err(|e| e.to_string())?;
             Geometry::Instance(i.with_placement(placement))
         }
+        Geometry::Text(t) => Geometry::Text(Text {
+            position: point("position", t.position)?,
+            height: number("height", t.height)?,
+            rotation: angle("rotation", t.rotation)?,
+            align: TextAlign {
+                h: match set.get("h_align") {
+                    None => t.align.h,
+                    Some(v) => named(v, "h_align", &H_ALIGNS, h_align_name)?,
+                },
+                v: match set.get("v_align") {
+                    None => t.align.v,
+                    Some(v) => named(v, "v_align", &V_ALIGNS, v_align_name)?,
+                },
+            },
+            width_factor: number("width_factor", t.width_factor)?,
+            line_spacing: number("line_spacing", t.line_spacing)?,
+            wrap_width: match set.get("wrap_width") {
+                None => t.wrap_width,
+                Some(Value::Null) => None,
+                Some(v) => Some(number_from_json(v, "wrap_width")?),
+            },
+            content: match set.get("content") {
+                None => t.content.clone(),
+                Some(v) => content_from_json(v, &t.content)?,
+            },
+        }),
     };
     geom.validate().map_err(|e| e.to_string())?;
     Ok(geom)
+}
+
+/// 文字の中身を読む。長さに上限（[`crate::limits::MAX_TEXT_CHARS`]）。いまの中身 `current` のままなら
+/// 長くてもよい（読んだ JSON をそのまま渡し返せるように）。
+fn content_from_json(v: &Value, current: &str) -> Result<String, String> {
+    let content = v
+        .as_str()
+        .ok_or_else(|| "text の content は文字列で指定してください".to_owned())?;
+    let max = crate::limits::MAX_TEXT_CHARS;
+    if content != current && content.chars().nth(max).is_some() {
+        return Err(format!("text の content が長すぎます（上限 {max} 文字）"));
+    }
+    Ok(content.to_owned())
+}
+
+const H_ALIGNS: [HAlign; 3] = [HAlign::Left, HAlign::Center, HAlign::Right];
+const V_ALIGNS: [VAlign; 3] = [VAlign::Top, VAlign::Middle, VAlign::Baseline];
+
+fn h_align_name(h: HAlign) -> &'static str {
+    match h {
+        HAlign::Left => "left",
+        HAlign::Center => "center",
+        HAlign::Right => "right",
+    }
+}
+
+fn v_align_name(v: VAlign) -> &'static str {
+    match v {
+        VAlign::Top => "top",
+        VAlign::Middle => "middle",
+        VAlign::Baseline => "baseline",
+    }
+}
+
+/// `all` のうち、名前が `v` のもの。
+fn named<T: Copy>(
+    v: &Value,
+    key: &str,
+    all: &[T],
+    name: fn(T) -> &'static str,
+) -> Result<T, String> {
+    let found = v
+        .as_str()
+        .and_then(|wanted| all.iter().copied().find(|a| name(*a) == wanted));
+    found.ok_or_else(|| {
+        let names: Vec<&str> = all.iter().map(|a| name(*a)).collect();
+        format!(
+            "text の {key} は {} のどれかで指定してください",
+            names.join(" / ")
+        )
+    })
 }
 
 /// 読んだ頂点からポリラインを作る。`bulge` を書いていない頂点は、`current`（いまの頂点。新しく作る
@@ -916,6 +1031,10 @@ pub fn slot_name(slot: Slot) -> String {
         Slot::PolylineVy(i) => format!("vertices[{i}].y"),
         Slot::InstanceRotation => "rotation".into(),
         Slot::InstanceScale => "scale".into(),
+        Slot::TextX => "position.x".into(),
+        Slot::TextY => "position.y".into(),
+        Slot::TextHeight => "height".into(),
+        Slot::TextRotation => "rotation".into(),
     }
 }
 
@@ -944,6 +1063,10 @@ pub fn slot_from_name(geometry_type: &str, name: &str) -> Option<Slot> {
         ("instance", "origin.y") => Some(Slot::InstanceY),
         ("instance", "rotation") => Some(Slot::InstanceRotation),
         ("instance", "scale") => Some(Slot::InstanceScale),
+        ("text", "position.x") => Some(Slot::TextX),
+        ("text", "position.y") => Some(Slot::TextY),
+        ("text", "height") => Some(Slot::TextHeight),
+        ("text", "rotation") => Some(Slot::TextRotation),
         _ => None,
     };
     if fixed.is_some() || geometry_type != "polyline" {
@@ -1036,6 +1159,7 @@ pub fn slot_fields_hint(g: &Geometry) -> String {
             p.vertices.len().saturating_sub(1)
         ),
         Geometry::Instance(_) => "origin.x, origin.y, rotation, scale".to_owned(),
+        Geometry::Text(_) => "position.x, position.y, height, rotation".to_owned(),
     }
 }
 
@@ -1600,6 +1724,69 @@ mod tests {
         assert!(eq_angle(x.angle(), std::f64::consts::FRAC_PI_2));
     }
 
+    /// 文字は、変えたい項目だけを変えられる。読んだ JSON をそのまま渡し返しても変わらない。
+    /// 新しく作ることは、まだできない。
+    #[test]
+    fn texts_can_be_changed_but_not_created() {
+        let d = defs();
+        let text = Text {
+            rotation: 0.3,
+            align: TextAlign::new(HAlign::Right, VAlign::Top),
+            wrap_width: Some(12.5),
+            ..Text::new(Point2::new(1.0, 2.0), 2.5, "注記\n2 行目")
+        };
+        let now = Geometry::Text(text.clone());
+        let json = geometry_to_json(&now, &d);
+        assert_eq!(json["type"], "text");
+        assert_eq!(json["content"], "注記\n2 行目");
+        assert_eq!(json["h_align"], "right");
+        let same = apply_fields(&now, json.as_object().unwrap(), &d).unwrap();
+        assert_eq!(same, now);
+        assert!(geometry_from_json(&json, &d).is_err());
+
+        let set = json!({"content": "図", "rotation": 90, "v_align": "middle", "wrap_width": null});
+        let changed = apply_fields(&now, set.as_object().unwrap(), &d).unwrap();
+        let expected = Text {
+            rotation: FRAC_PI_2,
+            align: TextAlign::new(HAlign::Right, VAlign::Middle),
+            wrap_width: None,
+            content: "図".to_owned(),
+            ..text
+        };
+        assert_eq!(changed, Geometry::Text(expected));
+
+        for bad in [
+            json!({"height": 0}),
+            json!({"content": " "}),
+            json!({"content": 5}),
+            json!({"h_align": "上"}),
+        ] {
+            let bad = bad.as_object().unwrap();
+            assert!(apply_fields(&now, bad, &d).is_err(), "{bad:?} を拒むこと");
+        }
+    }
+
+    /// 上限の長さの中身は受け取れて、結果の上限の中で読み返せる。それより長い中身は、いまのままなら
+    /// 渡し返せる。
+    #[test]
+    fn text_contents_are_bounded() {
+        use crate::limits::{MAX_RESULT_BYTES, MAX_TEXT_CHARS};
+        let d = defs();
+        let set = |content: &str| json!({ "content": content }).as_object().unwrap().clone();
+        let now = Geometry::Text(Text::new(Point2::ORIGIN, 1.0, "注記"));
+        // JSON でいちばん長くなる字（4 バイト）。
+        let longest = "𠮷".repeat(MAX_TEXT_CHARS);
+        let changed = apply_fields(&now, &set(&longest), &d).unwrap();
+        let bytes = geometry_to_json(&changed, &d).to_string().len();
+        assert!(bytes < MAX_RESULT_BYTES / 2, "{bytes}");
+
+        let long = "x".repeat(MAX_TEXT_CHARS + 1);
+        let refused = apply_fields(&now, &set(&long), &d).unwrap_err();
+        assert!(refused.contains("長すぎます"), "{refused}");
+        let opened = Geometry::Text(Text::new(Point2::ORIGIN, 1.0, long.clone()));
+        assert_eq!(apply_fields(&opened, &set(&long), &d).unwrap(), opened);
+    }
+
     /// 大きすぎる座標は有限でも拒む。作図線は通過点で見る。
     #[test]
     fn extent_is_bounded() {
@@ -1647,6 +1834,10 @@ mod tests {
             ("instance", Slot::InstanceY),
             ("instance", Slot::InstanceRotation),
             ("instance", Slot::InstanceScale),
+            ("text", Slot::TextX),
+            ("text", Slot::TextY),
+            ("text", Slot::TextHeight),
+            ("text", Slot::TextRotation),
         ];
         for (ty, slot) in all {
             let name = slot_name(slot);

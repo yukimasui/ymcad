@@ -358,7 +358,7 @@ impl MirrorEntities {
 impl Command for MirrorEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.reshaped
-            .apply(ctx, &self.targets, |g| g.mirrored(&self.axis))
+            .apply(ctx, &self.targets, |g| g.mirrored_readable(&self.axis))
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
@@ -401,7 +401,7 @@ impl MirrorCopyEntities {
 
 impl Command for MirrorCopyEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let copies = copies_of(ctx, &self.sources, |e| e.mirrored(&self.axis))?;
+        let copies = copies_of(ctx, &self.sources, |e| e.mirrored_readable(&self.axis))?;
         self.created.add_all(ctx, copies)
     }
 

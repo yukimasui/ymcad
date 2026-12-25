@@ -53,6 +53,7 @@ pub enum Kind {
     Polyline,
     Xline,
     Instance,
+    Text,
 }
 
 impl Kind {
@@ -66,6 +67,7 @@ impl Kind {
             Self::Polyline => "ポリライン",
             Self::Xline => "作図線",
             Self::Instance => "配置",
+            Self::Text => "文字",
         }
     }
 }
@@ -80,6 +82,7 @@ pub fn kind_of(geom: &Geometry) -> Kind {
         Geometry::Polyline(_) => Kind::Polyline,
         Geometry::Xline(_) => Kind::Xline,
         Geometry::Instance(_) => Kind::Instance,
+        Geometry::Text(_) => Kind::Text,
     }
 }
 
@@ -190,6 +193,21 @@ fn fmt_radius(r: f64) -> String {
     }
 }
 
+/// 文字の中身。1 行に収まるように、改行を空白にして、長ければ後ろを省く。
+fn content_text(content: &str) -> String {
+    /// 狭めたパネルでも、値の欄に全角で収まる長さ。
+    const MAX_CHARS: usize = 8;
+    let mut chars = content
+        .chars()
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .skip_while(|c| c.is_whitespace());
+    let mut out: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.any(|c| !c.is_whitespace()) {
+        out.push('…');
+    }
+    out
+}
+
 fn yes_no(b: bool) -> String {
     if b { "はい" } else { "いいえ" }.to_owned()
 }
@@ -273,6 +291,13 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::toggle("反転", Toggle::Flipped, i.placement.flipped),
             ]
         }
+        Geometry::Text(t) => vec![
+            Item::new("中身", content_text(&t.content)),
+            num("位置 X", F::TextX),
+            num("位置 Y", F::TextY),
+            num("高さ", F::TextHeight),
+            num("角度", F::TextAngle),
+        ],
     }
 }
 
@@ -344,7 +369,7 @@ impl Summary {
 /// 選択を要約する。図面に無い ID は数えない。
 #[must_use]
 pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
-    let mut counts = [0usize; 6];
+    let mut counts = [0usize; 7];
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
@@ -368,6 +393,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Kind::Polyline,
         Kind::Xline,
         Kind::Instance,
+        Kind::Text,
     ]
     .into_iter()
     .zip(counts)

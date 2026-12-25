@@ -24,7 +24,8 @@
 use cad_core::command::{SetBinding, SetDefinitionParams, SetInstanceOverride};
 use cad_core::component::{Binding, DefinitionId, ParamDecl, Slot};
 use cad_core::expr::{eval, parse, Env, ParamType, Value};
-use cad_core::geom::Point2;
+use cad_core::geom::{Line, Point2};
+use cad_core::text::{HAlign, VAlign};
 use cad_core::{Document, EntityId, Geometry};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
@@ -75,6 +76,10 @@ fn slots_for(geom: &Geometry) -> Vec<Slot> {
         Slot::InstanceY,
         Slot::InstanceRotation,
         Slot::InstanceScale,
+        Slot::TextX,
+        Slot::TextY,
+        Slot::TextHeight,
+        Slot::TextRotation,
     ];
     let mut out: Vec<Slot> = all.into_iter().filter(|s| s.fits(geom)).collect();
     // ポリラインは頂点の数だけ増えるので別に足す。
@@ -231,6 +236,39 @@ fn handles(geom: &Geometry) -> Vec<Handle> {
                 label: "倍率",
             },
         ],
+        Geometry::Text(t) => {
+            // 位置のつまみから離れた辺の真ん中に置く。
+            let [bl, br, tr, tl] = t.frame();
+            let middle = |a, b| Line::new(a, b).midpoint();
+            let (bottom, right) = (middle(bl, br), middle(br, tr));
+            let (top, left) = (middle(tl, tr), middle(bl, tl));
+            vec![
+                Handle::Point {
+                    at: t.position,
+                    x: Slot::TextX,
+                    y: Slot::TextY,
+                    label: "位置",
+                },
+                Handle::Scalar {
+                    at: if t.align.v == VAlign::Top {
+                        bottom
+                    } else {
+                        top
+                    },
+                    slot: Slot::TextHeight,
+                    label: "高さ",
+                },
+                Handle::Scalar {
+                    at: if t.align.h == HAlign::Right {
+                        left
+                    } else {
+                        right
+                    },
+                    slot: Slot::TextRotation,
+                    label: "角度",
+                },
+            ]
+        }
     }
 }
 

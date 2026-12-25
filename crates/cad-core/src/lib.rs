@@ -42,3 +42,4 @@ pub use entity::{Entity, EntityId, EntityStore, Geometry};
 pub use error::{CadError, Result};
 pub use group::{Group, GroupId, GroupTable};
 pub use layer::{AciColor, ColorSpec, Layer, LayerId, LayerTable};
+pub use text::Text;

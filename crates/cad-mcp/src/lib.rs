@@ -81,6 +81,9 @@ pub mod limits {
     /// 5000 個なら 1 回の計算が十数秒で終わる（10,000 個では 1 分を超える）。ふつうの距離なら 5000 個でも 0.1 秒かからない。
     pub const MAX_OFFSET_VERTICES: usize = 5000;
 
+    /// 文字の中身の長さ（文字数）。1 つだけなら、結果の上限（[`MAX_RESULT_BYTES`]）の中で必ず読み返せる。
+    pub const MAX_TEXT_CHARS: usize = 10_000;
+
     /// 図面に置ける図形の数。複製の道具が倍々に増やしても、メモリと保存の時間が青天井にならないように。
     pub const MAX_DRAWING_ENTITIES: usize = 1_000_000;
 

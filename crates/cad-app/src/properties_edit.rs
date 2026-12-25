@@ -61,6 +61,14 @@ pub enum Field {
     Rotation,
     /// インスタンスの倍率。
     Scale,
+    /// 文字の位置 X。
+    TextX,
+    /// 文字の位置 Y。
+    TextY,
+    /// 文字の高さ。
+    TextHeight,
+    /// 文字の角度 [度]。
+    TextAngle,
 }
 
 impl Field {
@@ -69,7 +77,12 @@ impl Field {
     pub fn is_angle(self) -> bool {
         matches!(
             self,
-            Self::LineAngle | Self::ArcStart | Self::ArcEnd | Self::XlineAngle | Self::Rotation
+            Self::LineAngle
+                | Self::ArcStart
+                | Self::ArcEnd
+                | Self::XlineAngle
+                | Self::Rotation
+                | Self::TextAngle
         )
     }
 }
@@ -93,6 +106,8 @@ pub const LENGTH_NOT_POSITIVE: &str = "長さは 0 より大きい値にして�
 pub const RADIUS_NOT_POSITIVE: &str = "半径は 0 より大きい値にしてください";
 /// 0 以下の倍率の理由。
 pub const SCALE_NOT_POSITIVE: &str = "倍率は 0 より大きい値にしてください";
+/// 0 以下の文字の高さの理由。
+pub const HEIGHT_NOT_POSITIVE: &str = "高さは 0 より大きい値にしてください";
 /// 円弧の開始角と終了角を同じにしようとしたときの理由（Issue #31 のユーザー判断 7）。
 pub const ZERO_SWEEP: &str = "掃引が 0° になります（開始角と終了角が同じです）";
 /// 頂点の足りないポリラインを閉じようとしたときの理由。
@@ -137,6 +152,10 @@ pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
         (Geometry::Instance(i), Field::BaseY) => i.placement.origin.y,
         (Geometry::Instance(i), Field::Rotation) => display_deg(i.placement.rotation),
         (Geometry::Instance(i), Field::Scale) => i.placement.scale,
+        (Geometry::Text(t), Field::TextX) => t.position.x,
+        (Geometry::Text(t), Field::TextY) => t.position.y,
+        (Geometry::Text(t), Field::TextHeight) => t.height,
+        (Geometry::Text(t), Field::TextAngle) => display_deg(t.rotation),
         _ => return None,
     })
 }
@@ -273,6 +292,13 @@ pub fn with_number(geom: &Geometry, field: Field, value: f64) -> Result<Geometry
             positive(value, SCALE_NOT_POSITIVE)?;
             i.placement.scale = value;
         }
+        (Geometry::Text(t), Field::TextX) => t.position.x = value,
+        (Geometry::Text(t), Field::TextY) => t.position.y = value,
+        (Geometry::Text(t), Field::TextHeight) => {
+            positive(value, HEIGHT_NOT_POSITIVE)?;
+            t.height = value;
+        }
+        (Geometry::Text(t), Field::TextAngle) => t.rotation = value.to_radians(),
         _ => return Err(NO_SUCH_FIELD.to_owned()),
     }
     // 最後の砦。上で拾い切れない形（端点を重ねた線分、桁あふれの座標など）を止める。

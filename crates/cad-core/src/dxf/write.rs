@@ -12,6 +12,7 @@
 mod blocks;
 mod linetypes;
 mod names;
+mod text;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -103,7 +104,7 @@ fn write_entity_color(w: &mut Writer, color: ColorSpec) {
 struct Header {
     /// 図面の範囲。
     bbox: Aabb,
-    /// 名前が ASCII だけなら `None`（名乗らない）。
+    /// 名前も文字の中身も ASCII だけなら `None`（名乗らない）。
     code_page: Option<CodePage>,
     /// 線種の刻みの倍率。実線だけなら `None`。
     linetype_scale: Option<f64>,
@@ -182,6 +183,10 @@ fn write_tables(w: &mut Writer, doc: &Document, names: &Names, linetypes: &[Line
     }
 
     w.pair(0, "ENDTAB");
+
+    if text::texts(doc).next().is_some() {
+        text::write_style_table(w);
+    }
     w.pair(0, "ENDSEC");
 }
 
@@ -217,8 +222,29 @@ struct Context<'a> {
     xline_span: f64,
 }
 
-/// エンティティ 1 件を書く。`handle` はファイルの中で重ならない番号（16 進）。
-fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, cx: &Context<'_>) {
+/// 図面の図形の ID から作った番号に続く、まだ使っていない番号。
+struct Handles {
+    free: u64,
+}
+
+impl Handles {
+    /// 次の番号（16 進）。
+    fn next(&mut self) -> String {
+        let handle = format!("{:X}", self.free);
+        self.free += 1;
+        handle
+    }
+}
+
+/// エンティティ 1 件を書く。`handle` はファイルの中で重ならない番号（16 進）。2 つ以上の図形に分けて
+/// 書くものは、2 つ目からの番号を `handles` から取る。
+fn write_entity(
+    w: &mut Writer,
+    handles: &mut Handles,
+    handle: &str,
+    entity: &Entity,
+    cx: &Context<'_>,
+) {
     let layer_name = cx.names.layer(entity.layer);
     match &entity.geom {
         Geometry::Line(l) => {
@@ -285,6 +311,7 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, cx: &Context<'_>)
             }
             w.pair(0, "SEQEND");
         }
+        Geometry::Text(t) => text::write_text(w, handles, handle, entity, t, cx),
         // R12 には BLOCK / INSERT があるので、そのまま対応づけられる。
         // パラメータの置き場所は無いので、値を当てはめた形の BLOCK を指す（`Blocks`）。
         Geometry::Instance(i) => {
@@ -321,8 +348,8 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, cx: &Context<'_>)
 ///
 /// R12 のリーダは順に読むので、`INSERT` が参照するブロックが後ろにあると解決できない。
 ///
-/// 中身の番号は `handle` から順に振る。
-fn write_blocks(w: &mut Writer, cx: &Context<'_>, mut handle: u64) {
+/// 中身の番号は `handles` から順に振る。
+fn write_blocks(w: &mut Writer, handles: &mut Handles, cx: &Context<'_>) {
     w.pair(0, "SECTION");
     w.pair(2, "BLOCKS");
 
@@ -339,8 +366,8 @@ fn write_blocks(w: &mut Writer, cx: &Context<'_>, mut handle: u64) {
         w.pair(3, name);
 
         for entity in block.entities.iter() {
-            write_entity(w, &format!("{handle:X}"), entity, cx);
-            handle += 1;
+            let handle = handles.next();
+            write_entity(w, handles, &handle, entity, cx);
         }
 
         w.pair(0, "ENDBLK");
@@ -350,19 +377,19 @@ fn write_blocks(w: &mut Writer, cx: &Context<'_>, mut handle: u64) {
     w.pair(0, "ENDSEC");
 }
 
-fn write_entities(w: &mut Writer, doc: &Document, cx: &Context<'_>) {
+fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Context<'_>) {
     w.pair(0, "SECTION");
     w.pair(2, "ENTITIES");
 
     for (id, entity) in doc.entities().iter() {
-        write_entity(w, &id.to_dxf_handle(), entity, cx);
+        write_entity(w, handles, &id.to_dxf_handle(), entity, cx);
     }
 
     w.pair(0, "ENDSEC");
 }
 
 /// DXF R12 で表せずに、変わるもの・失われるもの。いくつあっても、種類ごとに 1 行。
-fn losses(doc: &Document) -> Vec<String> {
+fn losses(doc: &Document, names: &Names) -> Vec<String> {
     let entities = || doc.entities().iter().map(|(_, e)| e);
     let definitions = || doc.definitions().iter().map(|(_, d)| d);
     let mut warnings = Vec::new();
@@ -376,6 +403,7 @@ fn losses(doc: &Document) -> Vec<String> {
             "作図線 {xlines} 本は DXF R12 に無いため、十分長い線分として書き出しました（読み戻すと線分になります）"
         ));
     }
+    warnings.extend(text::losses(doc, names));
     let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {
         warnings.push(format!(
@@ -410,15 +438,24 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     // 番号（グループコード 5）がファイルの中で重なると、番号で図形を引くソフトが取り違える。
     // 図面の図形は ID から作った番号のままにし、`EntityId` の無いブロックの中身は、その後ろを使う。
     let last = doc.entities().ids().map(|id| u64::from(id.index())).max();
-    let block_handle = last.map_or(1, |index| index + 2);
-    let contents = cx.blocks.iter().map(|block| block.entities.len());
+    let mut handles = Handles {
+        free: last.map_or(1, |index| index + 2),
+    };
+
+    // ヘッダに空いている番号を書くので、図形を先に書いておく。
+    let mut body = Writer::new();
+    // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
+    // INSERT が参照するブロックが後ろにあると解決できない。
+    write_blocks(&mut body, &mut handles, &cx);
+    write_entities(&mut body, &mut handles, doc, &cx);
+
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
     let header = Header {
         bbox,
         code_page,
         linetype_scale: (!linetypes.is_empty()).then(|| linetypes::scale(bbox)),
-        free_handle: block_handle + contents.sum::<usize>() as u64,
+        free_handle: handles.free,
     };
 
     let mut w = Writer::new();
@@ -427,15 +464,12 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     }
     write_header(&mut w, &header);
     write_tables(&mut w, doc, &cx.names, &linetypes);
-    // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
-    // INSERT が参照するブロックが後ろにあると解決できない。
-    write_blocks(&mut w, &cx, block_handle);
-    write_entities(&mut w, doc, &cx);
+    w.buf.push_str(&body.finish());
     w.pair(0, "EOF");
 
     WriteReport {
         text: w.finish(),
-        warnings: losses(doc),
+        warnings: losses(doc, &cx.names),
         code_page,
     }
 }

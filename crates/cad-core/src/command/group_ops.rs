@@ -6,7 +6,7 @@ use super::{Command, Created, EditCtx};
 use crate::component::{self, DefinitionTable};
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
-use crate::geom::Segment;
+use crate::geom::{Polyline, Segment};
 use crate::group::{Group, GroupId};
 
 /// 選択した要素を 1 つのグループにまとめる。
@@ -161,7 +161,7 @@ impl Command for Ungroup {
     }
 }
 
-/// ポリラインを線分と円弧の集合へ、インスタンスを定義の中身へ分解する。
+/// ポリラインを線分と円弧の集合へ、インスタンスを定義の中身へ、文字を字の線（ポリライン）へ分解する。
 ///
 /// 分解できない要素（線分・円・円弧・作図線と、全部の頂点が重なったポリライン）は素通しする。
 /// レイヤ・色・グループ所属は元の要素から引き継ぐ。
@@ -226,7 +226,20 @@ impl ExplodeEntities {
                 }
                 contents
             }
-            _ => Vec::new(),
+            // 属性は、ポリラインと同じく元の要素から引き継ぐ。
+            Geometry::Text(t) => t
+                .strokes()
+                .into_iter()
+                .map(|points| Entity {
+                    geom: Geometry::Polyline(Polyline::new(points, false)),
+                    ..*entity
+                })
+                // ごく小さな文字の、長さが 0 とみなされる線は図面に入れない。
+                .filter(|e| e.geom.validate().is_ok())
+                .collect(),
+            Geometry::Line(_) | Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Xline(_) => {
+                Vec::new()
+            }
         }
     }
 }
@@ -287,7 +300,7 @@ impl Command for ExplodeEntities {
 mod tests {
     use super::*;
     use crate::entity::EntityStore;
-    use crate::geom::{Line, Point2, Polyline};
+    use crate::geom::{Line, Point2};
     use crate::group::GroupTable;
     use crate::layer::{LayerId, LayerTable};
 
