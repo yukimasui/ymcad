@@ -259,6 +259,7 @@ impl Session {
             gripping: self.is_gripping(),
             wants_entity: !self.awaiting_selection && self.wants_entity(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
+            click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
             can_step_back: self.can_step_back(),
         })
     }
