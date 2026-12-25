@@ -39,6 +39,7 @@ mod select_all;
 mod shift_ortho;
 mod suggestions;
 mod text;
+mod text_entry;
 mod trim_preview;
 
 /// 画面の大きさ [px]。

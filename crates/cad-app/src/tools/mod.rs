@@ -19,6 +19,7 @@ pub mod entity_preview;
 pub mod grip;
 pub mod offset;
 pub mod param;
+pub mod text;
 
 use cad_core::geom::{Aabb, OffsetCorner, Point2};
 use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
@@ -70,8 +71,6 @@ pub enum StepOutcome {
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。
     ApplyAndContinue(Box<dyn Command>),
-    /// コマンドを適用し、できたら設定も更新して、同じツールのまま入力を続ける。
-    ApplyAndRemember(Box<dyn Command>, ToolSettings),
     /// ビュー操作を行って終了する（ZOOM）。
     View(ViewAction),
     /// 何も適用せずに終了する。
@@ -85,6 +84,12 @@ pub enum StepOutcome {
     Abort(String),
     /// コマンド間で覚える設定を更新し、同じツールのまま入力を続ける。
     Setting(ToolSettings),
+    /// コマンドを適用し、できたら設定も覚えて、同じツールのまま入力を続ける（OFFSET・TEXT）。
+    ///
+    /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
+    ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// 図面は変えずに、案内を 1 行出して終わる。
+    Done(String),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -120,6 +125,8 @@ pub struct ToolCtx<'a> {
     /// 編集中は**定義の中身が実エンティティとして図面にある**ので、
     /// `BIND` がクリックで座標を指せる。
     pub editing: Option<&'a crate::editing::EditSession>,
+    /// 高さを決めたことが無いときに使う、文字の高さ（[`text::first_height`]）。
+    pub first_text_height: f64,
     /// 入力欄に打ちかけの数値。数値でない・変換中なら `None`。
     ///
     /// 点では決められない値（INSERT の倍率）の仮の形を、確定する前に見せるのに使う。
@@ -149,6 +156,8 @@ pub struct ToolSettings {
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
+    /// TEXT で次に置く文字の高さなど。
+    pub text: text::TextSettings,
 }
 
 impl Default for ToolSettings {
@@ -162,6 +171,7 @@ impl Default for ToolSettings {
             rectangle_radius: 0.0,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
+            text: text::TextSettings::default(),
         }
     }
 }
@@ -386,6 +396,39 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// いまの段階の点を、押した所 `from` から離した所 `to` までのドラッグ（枠の対角）でも受け取るなら、
+    /// その枠の幅。
+    fn box_width(&self, from: Point2, to: Point2, settings: &ToolSettings) -> Option<f64> {
+        let _ = (from, to, settings);
+        None
+    }
+
+    /// [`Self::box_width`] の枠のドラッグが始まった。`from` を 1 つ目の角にする。
+    fn start_box(&mut self, from: Point2) {
+        let _ = from;
+    }
+
+    /// 打った言葉を、大文字や半角に直さずに受け取るか。[`Self::wants_raw_text`] と違い、座標と数値は
+    /// 読み取った値で受け取る。
+    fn keeps_words_as_typed(&self) -> bool {
+        false
+    }
+
+    /// 文字を打っている途中なら、その文字。作図領域に入力欄（`text_editor.rs`）が開く。
+    fn text_entry(&self) -> Option<&text::TextEntry> {
+        None
+    }
+
+    /// [`Self::text_entry`] を、入力欄が書き換えるための口。
+    fn text_entry_mut(&mut self) -> Option<&mut text::TextEntry> {
+        None
+    }
+
+    /// 打っている文字を捨てて、入力欄を閉じる。ツールが続くなら `true`。
+    fn close_entry(&mut self) -> bool {
+        false
+    }
+
     /// グリップ編集（Issue #30、ADR-0045）のツールなら自身。既定は `None`。
     ///
     /// `Session` はこれで、グリップ編集だけの扱い（取り消しても選択を残す・空の Enter と `U` で
@@ -497,6 +540,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["XL"],
         summary: "無限長の作図線",
         kind: CommandKind::Tool(|| Box::new(draw::XlineTool::default())),
+    },
+    CommandSpec {
+        name: "TEXT",
+        aliases: &["T", "MT", "MTEXT", "DT", "DTEXT"],
+        summary: "文字を書く（1 行でも複数行でも）",
+        kind: CommandKind::Tool(|| Box::new(text::TextTool::default())),
+    },
+    CommandSpec {
+        name: "TEXTEDIT",
+        aliases: &["ED", "DDEDIT"],
+        summary: "書いた文字を直す（文字のダブルクリックでも）",
+        kind: CommandKind::Tool(|| Box::new(text::TextEditTool::default())),
     },
     CommandSpec {
         name: "ERASE",

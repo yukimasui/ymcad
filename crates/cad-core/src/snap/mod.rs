@@ -29,7 +29,7 @@ pub enum SnapKind {
     Quadrant,
     /// 交点。
     Intersection,
-    /// 挿入点。インスタンスの基点。
+    /// 挿入点。インスタンスの基点と、文字の揃えの基準点。
     Insertion,
     /// 垂線の足。
     Perpendicular,

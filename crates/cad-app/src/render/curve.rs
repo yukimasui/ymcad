@@ -228,7 +228,10 @@ impl<'a> Trace<'a> {
 ///
 /// 同じ画素座標に重なった点は 1 つにする。先頭に 3 つ以上重なっていると、egui が線の向きを
 /// 決められず、壊れた頂点（NaN）を作る。
+///
+/// 桁のあふれた点（打っている途中の文字に、とても大きな高さを入れたとき）は描かない。
 fn add_open(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: egui::Stroke) {
+    points.retain(|p| p.is_finite());
     points.dedup();
     let mut from = 0;
     for i in 1..points.len().saturating_sub(1) {

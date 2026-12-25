@@ -61,9 +61,26 @@ pub(super) struct Step {
     before: u64,
     /// その手の後の図面の版番号。後の手を戻したときに付け替える（モジュールの説明）。
     after: u64,
+    /// 枠のドラッグで、押した所を 1 つ目の角にした手か。離した所と合わせて 1 手に数える。
+    starts_box: bool,
 }
 
 impl Step {
+    /// 文字を打っている途中の控えか。
+    pub(super) fn is_typing(&self) -> bool {
+        self.tool.text_entry().is_some()
+    }
+
+    /// 打っていた文字の高さ。
+    pub(super) fn typed_height(&self) -> Option<f64> {
+        self.tool.text_entry().map(|e| e.text.height)
+    }
+
+    /// 控えていたツール。
+    pub(super) fn into_tool(self) -> Box<dyn Tool> {
+        self.tool
+    }
+
     /// ツールの段階が、利用者から見て `now` へ進んだか（プロンプト・直前の点・覚えている図形）。
     fn is_followed_by(&self, now: &dyn Tool) -> bool {
         self.tool.prompt() != now.prompt()
@@ -85,7 +102,15 @@ impl Session {
             applied: false,
             before: doc.revision(),
             after: doc.revision(),
+            starts_box: false,
         })
+    }
+
+    /// 直前の手を、枠のドラッグの始まりにする。
+    pub(super) fn mark_box_start(&mut self) {
+        if let Some(step) = self.steps.last_mut() {
+            step.starts_box = true;
+        }
     }
 
     /// 受け取った 1 手の控えを積む。`applied` … その手で図面へコマンドを適用したか。
@@ -95,6 +120,25 @@ impl Session {
             after: doc.revision(),
             ..step
         });
+    }
+
+    /// 文字の入力欄を開いた手の控えを取り出す（打っている間の手があれば、それも捨てる）。
+    pub(super) fn take_opening(&mut self) -> Option<Step> {
+        while let Some(step) = self.steps.pop() {
+            if !step.is_typing() {
+                let started = self.steps.pop_if(|s| s.starts_box);
+                return Some(started.unwrap_or(step));
+            }
+        }
+        None
+    }
+
+    /// 打った文字を置いた手の控え。**入力欄を開いた手と合わせて 1 手にする。** 別々に数えると、置いた
+    /// 文字を取り消したつもりの `Ctrl+Z` で入力欄が開き、続けて押しても入力欄の中の取り消しになる。
+    pub(super) fn record_typed(&mut self, typing: Step, doc: &Document) {
+        let before = typing.before;
+        let step = self.take_opening().unwrap_or(typing);
+        self.record_step(Step { before, ..step }, true, doc);
     }
 
     /// 図面へ適用しようとして断られた手の控え。**ツールの段階が進んだときだけ**積む。
@@ -187,6 +231,9 @@ impl Session {
         // 図形がそうなっていたら中断する（ADR-0039）。外れたことは、そのときに案内済み。
         self.selection.retain_editable(doc);
         self.revalidate(doc, self.selection.len());
+        if self.text_entry().is_some() {
+            self.entries_opened += 1;
+        }
     }
 
     /// 実行中のコマンドだけをやめる。選択と交差窓の記録は残す。
@@ -230,7 +277,25 @@ impl Session {
         self.tool = None;
         self.aim = Aim::default();
         self.awaiting_selection = false;
+        // 打っている途中の控えが残っているのは、`Esc` で捨てた文字だけ（置けば 1 手にまとめる）。
+        if let Some(at) = self.steps.iter().rposition(Step::is_typing) {
+            self.steps.truncate(at + 1);
+            self.discarded = std::mem::take(&mut self.steps);
+        }
         self.steps.clear();
+    }
+
+    /// `Esc` で捨てた文字を、欄ごと戻せるか。図面が変わっていれば、`Ctrl+Z` はその変更の取り消し。
+    #[must_use]
+    pub fn can_restore_discarded(&self, doc: &Document) -> bool {
+        let last = self.discarded.last();
+        self.tool.is_none() && last.is_some_and(|s| s.after == doc.revision())
+    }
+
+    /// `Esc` で捨てた文字を、欄ごと戻す。
+    pub(super) fn restore_discarded(&mut self, doc: &mut Document) {
+        self.steps = std::mem::take(&mut self.discarded);
+        self.step_back(doc);
     }
 }
 

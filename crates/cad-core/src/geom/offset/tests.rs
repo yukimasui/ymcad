@@ -766,6 +766,20 @@ fn how_long_a_thousand_segments_take() {
     }
 }
 
+/// 手間の目安は、距離が小さければ頂点の数に、大きければその 2 乗に比例する。
+#[test]
+fn the_workload_grows_with_the_distance() {
+    let wave = |n: u32| {
+        let points = (0..n).map(|i| pt(f64::from(i), f64::from(i % 2)));
+        Geometry::Polyline(Polyline::new(points.collect(), false))
+    };
+    assert!(workload(&wave(10_000), 1.0) < 50_000.0);
+    assert!((workload(&wave(10_000), 1e6) - 1e8).abs() < 1.0);
+    assert!((workload(&wave(1000), 1e6) - 1e6).abs() < 1.0);
+    let point = Geometry::Polyline(Polyline::new(vec![pt(1.0, 1.0); 3], false));
+    assert!(workload(&point, 0.0) <= 9.0);
+}
+
 /// 図面に置けない大きさの距離は断る。
 #[test]
 fn a_distance_too_large_for_a_drawing_is_refused() {

@@ -8,7 +8,7 @@ use super::steps::{REDO_UNAVAILABLE, STEP_BACK_BLOCKED, STEP_BACK_FORGOTTEN};
 use super::*;
 use cad_core::command::{AddEntities, AddLayer, SetCurrentLayer, SetLayerProperties};
 use cad_core::geom::Line;
-use cad_core::{AciColor, LayerId};
+use cad_core::{AciColor, LayerId, Text};
 
 /// クリックの拾い半径（モデル空間）。
 const PICK: f64 = 0.5;
@@ -19,6 +19,7 @@ const RADIUS: &str = "2";
 const FILLET_RADIUS: &str = "1";
 const CHAMFER_DISTANCES: [&str; 2] = ["1", "2"];
 const OFFSET_DISTANCE: &str = "3";
+const TEXT_HEIGHT: &str = "3";
 /// 戻したときに履歴へ残る行。
 const STEPPED: &str = "1 つ戻しました";
 
@@ -191,10 +192,15 @@ pub(super) fn stage() -> (Session, Document) {
         &["FILLET", "R", FILLET_RADIUS],
         &["CHAMFER", "D", d1, d2],
         &["OFFSET", OFFSET_DISTANCE],
+        &["TEXT", "H", TEXT_HEIGHT, "J", "MC"],
     ] {
         feed_all(&mut s, &mut doc, values);
         esc(&mut s, &mut doc);
     }
+    let text = Text::new(p(200.0, 0.0), 3.0, "ABC");
+    let text = Entity::new(Geometry::Text(text), LayerId::ZERO);
+    doc.apply(Box::new(AddEntities::one("TEXT", text)))
+        .expect("足せる");
     assert_eq!(doc.definitions().iter().count(), 1, "前提: 定義が 1 つ");
     (s, doc)
 }
@@ -239,6 +245,25 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
             ],
         ),
         ("XLINE", vec![T("0,90")]),
+        // 文字: 設定を順に決めて、打っている所まで（置くと 2 手が 1 手にまとまるので、別に確かめる）。
+        (
+            "TEXT",
+            vec![
+                T("H"),
+                T(TEXT_HEIGHT),
+                T("R"),
+                T("0"),
+                T("J"),
+                T("MC"),
+                T("W"),
+                T("0"),
+                T("0,95"),
+            ],
+        ),
+        ("TEXT", vec![T("H"), T("0,95")]),
+        ("TEXT", vec![T("R"), T("0,95")]),
+        ("TEXT", vec![T("W"), T("0,95")]),
+        ("TEXTEDIT", vec![C(201.0, 1.0)]),
         ("XLINE", vec![T("A"), T("30")]),
         ("XLINE", vec![T("H")]),
         ("XLINE", vec![T("O"), T("2"), C(2.0, 0.0)]),

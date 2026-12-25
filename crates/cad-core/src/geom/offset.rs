@@ -82,6 +82,22 @@ pub fn can_offset(geom: &Geometry) -> Result<()> {
     }
 }
 
+/// [`offset`] の手間の目安。およそ「区間の数 × 距離の届く範囲にある区間の数」で、1 あたり 1 マイクロ秒ほど
+/// （リリースビルド）。
+///
+/// 端から端まで一様に並んだ線として見積もる。渦を巻いた線では多めに出る。
+#[must_use]
+pub fn workload(geom: &Geometry, distance: f64) -> f64 {
+    let Geometry::Polyline(p) = geom else {
+        return 1.0;
+    };
+    #[allow(clippy::cast_precision_loss)] // 頂点の数は 2 の 52 乗よりずっと小さい。
+    let n = p.vertex_count() as f64;
+    let near = 2.0 * distance / p.bbox().size().len();
+    // 広がりの無い線では NaN か無限大になる。`min` は 1 を返す。
+    n * (n * near.min(1.0)).max(1.0)
+}
+
 /// 図形を `side` の側へ `distance` だけ平行にずらした形。
 ///
 /// ポリラインは、くびれた所で分かれて 2 つ以上になることがある。

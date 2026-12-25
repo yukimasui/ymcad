@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 
 use cad_core::command::OffsetEntities;
-use cad_core::geom::offset::{can_offset, distance_through, offset, MAX_DISTANCE, TOO_FAR};
+use cad_core::geom::offset::{
+    can_offset, distance_through, offset, workload, MAX_DISTANCE, TOO_FAR,
+};
 use cad_core::geom::{OffsetCorner, Point2, Side};
 use cad_core::{CadError, EntityId, Geometry};
 
@@ -157,6 +159,10 @@ impl OffsetTool {
         let distance = self
             .distance(typed, cursor, ctx)
             .ok_or("距離が決まりません")?;
+        let work: f64 = shapes.iter().map(|g| workload(g, distance)).sum();
+        if work > MAX_WORK {
+            return Err(TOO_HEAVY.to_owned());
+        }
         let sided: Vec<(&Geometry, Side)> = shapes.into_iter().zip(sides.iter().copied()).collect();
         let made = ctx
             .offsets
@@ -248,6 +254,15 @@ impl OffsetTool {
         }
     }
 }
+
+/// 1 回で求める手間（[`workload`]）の上限。リリースビルドで 1 秒ほど。
+///
+/// 仮の形は画面を描く間に求めるので、これより長いと、固まったように見える。区間が 1000 個までの線 1 本なら、
+/// どんな距離でも超えない。頂点が 1 万個の線も、間隔に近い距離なら超えない。
+const MAX_WORK: f64 = 1.1e6;
+
+const TOO_HEAVY: &str =
+    "頂点が多く、この距離では計算に時間がかかりすぎます。距離を小さくするか、線を分けてください";
 
 const BAD_DISTANCE: &str = "距離は 0 より大きい値を指定してください";
 

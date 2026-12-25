@@ -50,6 +50,8 @@ mod step_back;
 mod stretch;
 mod suggestions;
 mod text;
+mod text_entry;
+mod text_rescue;
 mod trim_preview;
 mod unseen;
 mod window_select;
@@ -2940,10 +2942,10 @@ fn ribbon_layer_keeps_the_running_polyline() {
 
 /// ホームのボタンが全部見える幅 [px]。
 ///
-/// Issue #34 段階 3 で「選択」グループ（SELECTALL）を末尾に足して、ホームの並びが約 1310px になり、
-/// 1280px では収まらなくなった（[`only_rarely_used_buttons_are_past_the_edge_at_1280`]）。
+/// SELECTALL（Issue #34）・TEXT・OFFSET を足して、ホームの並びが約 1430px になった。
+/// 1280px では収まらない（[`only_rarely_used_buttons_are_past_the_edge_at_1280`]）。
 /// 収まる幅での振る舞いはこの幅で確かめる。
-const RIBBON_FITS_WIDTH: f32 = 1400.0;
+const RIBBON_FITS_WIDTH: f32 = 1460.0;
 
 /// [`RIBBON_FITS_WIDTH`] の幅のアプリ。
 fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
@@ -2953,11 +2955,11 @@ fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
     h
 }
 
-/// 1280px では、ホームの末尾の UNGROUP・PROPERTIES・SELECTALL だけが「›」の帯の下か表示範囲の外に
-/// あり、ほかのボタンはすべて帯にかからずに見えている。
+/// 1280px では、ホームの末尾の GROUP・UNGROUP・PROPERTIES・SELECTALL だけが「›」の帯の下か
+/// 表示範囲の外にあり、ほかのボタンはすべて帯にかからずに見えている。
 ///
-/// PROPERTIES と SELECTALL はキー（Ctrl+1 / Ctrl+A）でも使える（ADR-0044）。UNGROUP には無いが、
-/// ホームではいちばん使う回数が少ない。ホームにボタンを足して、もっと使うボタンまで隠れるように
+/// PROPERTIES と SELECTALL はキー（Ctrl+1 / Ctrl+A）でも使える（ADR-0044）。GROUP と UNGROUP には
+/// 無いが、ホームでは使う回数が少ない。ホームにボタンを足して、もっと使うボタンまで隠れるように
 /// なったら、ここで気づける。
 #[test]
 fn only_rarely_used_buttons_are_past_the_edge_at_1280() {
@@ -2980,7 +2982,7 @@ fn only_rarely_used_buttons_are_past_the_edge_at_1280() {
         })
         .map(|b| b.name)
         .collect();
-    assert_eq!(hidden, vec!["UNGROUP", "PROPERTIES", "SELECTALL"]);
+    assert_eq!(hidden, vec!["GROUP", "UNGROUP", "PROPERTIES", "SELECTALL"]);
 }
 
 /// 幅が足りないときだけ、送れる側の端に印が出る。

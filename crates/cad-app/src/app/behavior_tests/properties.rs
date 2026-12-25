@@ -19,6 +19,7 @@ use cad_core::geom::Line;
 use cad_core::{AciColor, Entity, EntityId, Geometry, LayerId};
 
 mod edit;
+mod text;
 
 fn open(h: &Harness<'_, CadApp>) -> bool {
     h.state().properties_panel.is_open()

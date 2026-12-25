@@ -540,3 +540,78 @@ fn a_distance_too_large_for_a_drawing_is_not_remembered() {
     too_far(&mut h);
     assert_eq!(shapes(&h).len(), 1);
 }
+
+/// 計算に時間のかかりすぎる組み合わせは、求める前に理由を出して断る。小さい距離なら置ける。
+#[test]
+fn a_shape_too_heavy_to_offset_is_refused_before_computing() {
+    let zigzag = (0..=3000).map(|i| p(f64::from(i), 100.0 + f64::from(i % 2)));
+    let mut h = with(
+        Geometry::Polyline(Polyline::new(zigzag.collect(), false)),
+        true,
+    );
+    run(&mut h, "O");
+    run(&mut h, "2000");
+    click_model(&mut h, p(300.0, 100.0));
+    let runs = h.state().session.offset_runs();
+    hover_model(&mut h, p(300.0, 200.0));
+    assert!(readout(&h).is_some_and(|t| t.contains("時間がかかりすぎます")));
+    click_model(&mut h, p(300.0, 200.0));
+    assert!(errors(&h)
+        .pop()
+        .is_some_and(|t| t.contains("時間がかかりすぎます")));
+    assert_eq!(h.state().session.offset_runs(), runs, "計算しない");
+    hover_model(&mut h, p(300.0, 200.0));
+    run(&mut h, "0.5");
+    assert_eq!(shapes(&h).len(), 2, "小さい距離なら置ける");
+}
+
+/// 側だけを決める段階のヒントは「置く側」。点を通すときは「点」。
+#[test]
+fn the_hint_says_what_the_click_decides() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    run(&mut h, "O");
+    run(&mut h, "35");
+    click_model(&mut h, p(300.0, 100.0));
+    let side = |h: &Harness<'_, CadApp>| h.state().session.hint_stage().expect("実行中").takes_side;
+    assert!(side(&h) && shows(&h, "置く側"));
+    run(&mut h, "T");
+    assert!(!side(&h));
+}
+
+/// OFFSET で距離を覚えても、TEXT の自動で決めた高さは次の文字に引き継がれる。
+#[test]
+fn an_offset_between_texts_keeps_the_automatic_height() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    let heights = |h: &Harness<'_, CadApp>| -> Vec<f64> {
+        let of = |g: Geometry| match g {
+            Geometry::Text(t) => Some(t.height),
+            _ => None,
+        };
+        shapes(h).into_iter().filter_map(of).collect()
+    };
+    let write = |h: &mut Harness<'_, CadApp>, at: Point2| {
+        run(h, "TEXT");
+        click_model(h, at);
+        type_text(h, "abc");
+        press(h, egui::Key::Enter);
+        press(h, egui::Key::Enter);
+        press(h, egui::Key::Escape);
+    };
+    write(&mut h, p(150.0, 200.0));
+    run(&mut h, "O");
+    click_model(&mut h, p(300.0, 100.0));
+    hover_model(&mut h, p(300.0, 150.0));
+    run(&mut h, "30");
+    assert_eq!(shapes(&h).len(), 3, "前提: 置けた");
+    press(&mut h, egui::Key::Escape);
+    // 表示の倍率が変わっても、前の文字と同じ高さになる。
+    h.state_mut().viewport.zoom_about(P1, 5.0);
+    settle(&mut h);
+    let at = h.state().viewport.screen_to_model(P1);
+    write(&mut h, at);
+    let made = heights(&h);
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert!((made[0] - made[1]).abs() < 0.001, "{made:?}");
+}

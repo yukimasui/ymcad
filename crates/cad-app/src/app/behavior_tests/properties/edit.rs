@@ -176,7 +176,8 @@ fn dragging_shows_a_preview_and_commits_once_on_release() {
     assert_eq!(line_of(&h, id), before, "ドラッグ中は図面を変えない");
     assert_eq!(h.state().doc.revision(), revision, "版番号も進まない");
     assert_eq!(undo_depth(&h), depth, "履歴も増えない");
-    let Some(Geometry::Line(preview)) = h.state().properties_panel.drag_preview().cloned() else {
+    let Some(Geometry::Line(preview)) = h.state().properties_panel.drag_preview().first().cloned()
+    else {
         panic!("ドラッグ中は仮の形がある");
     };
     assert_eq!(preview.a, before.a, "仮の形は始点を保つ");
@@ -187,7 +188,7 @@ fn dragging_shows_a_preview_and_commits_once_on_release() {
     assert_eq!(after, preview, "離したら仮の形のとおりに確定する");
     assert_eq!(undo_depth(&h), depth + 1, "Undo 1 段だけ");
     assert!(
-        h.state().properties_panel.drag_preview().is_none(),
+        h.state().properties_panel.drag_preview().is_empty(),
         "離したら仮の形は消える"
     );
 
@@ -261,7 +262,9 @@ fn derived_values_follow_the_preview_while_dragging() {
     let at = drag_field(&mut h, "半径", 10.0, 6);
     // 表示だけの項目は 1 フレーム遅れて追いつくので、マウスを止めたまま数フレーム回す。
     settle(&mut h);
-    let Some(Geometry::Circle(preview)) = h.state().properties_panel.drag_preview().cloned() else {
+    let Some(Geometry::Circle(preview)) =
+        h.state().properties_panel.drag_preview().first().cloned()
+    else {
         panic!("ドラッグ中は仮の円がある");
     };
     assert!(preview.radius > 50.0, "右へ動かすと半径が増える");
@@ -294,7 +297,8 @@ fn line_midpoint_follows_the_preview_while_dragging() {
     assert!(has(&h, "50.0000"), "前提: 中点 X は 50");
     let at = drag_field(&mut h, "長さ", 10.0, 6);
     settle(&mut h);
-    let Some(Geometry::Line(preview)) = h.state().properties_panel.drag_preview().cloned() else {
+    let Some(Geometry::Line(preview)) = h.state().properties_panel.drag_preview().first().cloned()
+    else {
         panic!("ドラッグ中は仮の形がある");
     };
     let mid = preview.midpoint();
@@ -587,7 +591,7 @@ fn replacing_the_drawing_discards_the_edit_in_progress() {
         !h.state().properties_panel.has_edit_state(),
         "図面の入れ替えで編集途中の状態を捨てる"
     );
-    assert!(h.state().properties_panel.drag_preview().is_none());
+    assert!(h.state().properties_panel.drag_preview().is_empty());
 }
 
 /// 選択を別の図形へ変えても、入力中のフォーカスや文字が同じ位置の欄へずれない。

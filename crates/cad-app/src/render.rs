@@ -9,6 +9,7 @@ use crate::editing::EditSession;
 use crate::grips::{Grip, GripGroup};
 use crate::resolved::ResolvedInstances;
 use crate::selection::{Selection, WindowMode};
+use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, Look};
@@ -362,6 +363,29 @@ pub fn draw_preview(
             g => draw(g),
         }
     }
+}
+
+/// 打っている途中の文字の枠の濃さ。
+const TYPING_FRAME_ALPHA: f32 = 0.35;
+
+/// 打っている途中の文字を、置いたときの形で描く。枠を薄く敷くので、まだ 1 文字も打っていないときも、
+/// どこに・どの大きさで置かれるかが見える。
+pub fn draw_typing(painter: &egui::Painter, vp: &Viewport, doc: &Document, entry: &TextEntry) {
+    let corners = entry.frame();
+    if !corners.iter().all(|p| vp.model_to_screen(*p).is_finite()) {
+        // 桁があふれる高さを打った。egui は NaN の入った形で落ちる。
+        return;
+    }
+    let frame = Polyline::new(corners.to_vec(), true);
+    let stroke = egui::Stroke::new(
+        ENTITY_STROKE_PX,
+        PREVIEW_COLOR.gamma_multiply(TYPING_FRAME_ALPHA),
+    );
+    let frame = Geometry::Polyline(frame);
+    draw_geometry(painter, vp, doc, &frame, stroke, LineType::Continuous);
+    let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+    let text = Geometry::Text(entry.text.clone());
+    draw_geometry(painter, vp, doc, &text, stroke, LineType::Continuous);
 }
 
 /// 結果プレビューの破線の線幅 [px]。通常の線（[`ENTITY_STROKE_PX`]）より少し太くして目立たせる。

@@ -33,13 +33,14 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 6] = [
+const TOOL_SOURCES: [&str; 7] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/text.rs"),
 ];
 
 /// 次の 1 点の決め方の言葉（`END`・`M2P` など）は、コマンドの名前・別名とも、ツールのオプションとも
@@ -457,6 +458,21 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .click(2.0, 3.0)
         .esc();
+    // 文字: 打ち終えて次の位置まで。高さ・角度・揃え・折り返しの、それぞれ 2 点目まで。
+    w.text("T").click(0.0, 110.0).text("居間").enter();
+    for option in ["H", "R", "W"] {
+        w.text(option).click(0.0, 110.0).esc().text("T");
+    }
+    w.text("J").text("MC").esc();
+    // 位置を決める前に打った文字。
+    w.text("T").text("台所").esc();
+    // 字の線の上（高さは、1px が図面の 1 のときの最初の値）。
+    let mut strokes = cad_core::text::font::glyph('居').strokes();
+    let ink = strokes.next().and_then(|s| s.points().next()).expect("線");
+    let height = crate::tools::text::first_height(1.0);
+    w.text("ED")
+        .click(height * ink.x, 110.0 + height * ink.y)
+        .enter();
     // 図形を指す（線の位置が変わる前に）
     w.esc().text("TR").enter();
     w.esc().text("EX").enter();
@@ -568,12 +584,13 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
 
 // ---- 案内のとおりに操作できる ------------------------------------------------------
 
-/// 試しにクリックする所。横線・縦線・離れた線・コンポーネントの上と、何も無い所。
-const CLICKS: [(f64, f64); 7] = [
+/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字の上と、何も無い所。
+const CLICKS: [(f64, f64); 8] = [
     (2.0, 0.0),
     (5.0, 3.0),
     (31.0, 0.0),
     (105.0, 0.0),
+    (201.0, 1.0),
     (123.0, 457.0),
     (-31.0, 17.0),
     (64.0, -209.0),
@@ -632,6 +649,10 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // オフセットの距離をまだ決めていないとき（`stage` では決めてある）と、通過点。
         vec![Act::Forget, T("O"), C(2.0, 0.0), T("M")],
         vec![T("O"), T("T"), C(2.0, 0.0)],
+        // 文字を 1 つ置いた後。
+        vec![T("T"), T("0,95"), T("居間"), E],
+        // 位置を決める前に、文字を打った後。
+        vec![T("T"), T("台所")],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {
@@ -701,11 +722,14 @@ fn the_guidance_matches_what_each_prompt_accepts() {
             }
         };
 
-        check(
-            "クリック",
-            offers("クリック"),
-            CLICKS.into_iter().any(clicked),
-        );
+        // 文字を打っている間のクリックは、打った文字の確定。案内は入力欄の下に出し、ここには出さない。
+        if replay(&places[0]).0.text_entry().is_none() {
+            check(
+                "クリック",
+                offers("クリック"),
+                CLICKS.into_iter().any(clicked),
+            );
+        }
         let p = prompt::parse(prompt_text);
         if matches!(p.ask, Ask::Text(_)) {
             check("文字", true, WORDS.into_iter().any(typed));
