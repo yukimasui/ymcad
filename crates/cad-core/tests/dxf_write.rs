@@ -177,6 +177,25 @@ fn handles_are_unique_in_the_file() {
     assert_eq!(handles(&format!("0\n{entities}")), want);
 }
 
+// ---- 文字コード ----------------------------------------------------------------
+
+/// ファイルに書くのは、名乗っている文字コードのバイト列。`text`（UTF-8）を書いても ymcad では読めるので、
+/// 読み戻すだけでは間違いに気づけない。
+#[test]
+fn files_are_written_in_the_declared_code_page() {
+    let mut doc = Document::new();
+    add_layer(&mut doc, "壁", 1);
+    let name = format!("ymcad_dxf_code_page_{}.dxf", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    write::write_to_file(&doc, &path).unwrap();
+    let written = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    let report = write::write_to_string(&doc);
+    assert_eq!(written, *report.bytes());
+    assert_ne!(written, report.text.as_bytes());
+}
+
 // ---- 線種 --------------------------------------------------------------------
 
 /// レイヤの線種を変える。
