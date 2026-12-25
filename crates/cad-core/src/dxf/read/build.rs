@@ -14,7 +14,7 @@
 //! - 前方参照・入れ子があるので、先に全部の定義の器（中身が空）を作って ID を決め、
 //!   次に**内側が先になる順**で中身を入れる。循環する参照は、その順を決める深さ優先探索で
 //!   見つけた後退辺の `INSERT` だけ飛ばして警告する（[`dependency_order`]）。
-//!   最後の砦として、インスタンスを置く前に `would_create_cycle` でも確かめる。
+//!   見落としても、中身を入れるコマンドが断る（`integrity::check_contents`）。
 //! - `INSERT` の変換が相似（反転を含む）ならインスタンス、縦横の倍率が違えば
 //!   その `INSERT` だけ中身を行列で写した通常の図形へ展開する（[`super::xform`]）。
 //!
@@ -33,9 +33,7 @@ use super::{
 use crate::command::{
     AddEntities, AddLayer, DefineComponent, SetDefinitionContents, SetLayerProperties,
 };
-use crate::component::{
-    would_create_cycle, DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH,
-};
+use crate::component::{DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::{CadError, Result};
@@ -642,24 +640,19 @@ struct Converter<'a> {
     back_edges: &'a BackEdges,
     reaches: &'a Reaches,
     layers: &'a HashMap<String, LayerId>,
-    defs: &'a DefinitionTable,
     limits: Limits,
     log: &'a mut Log,
 }
 
-/// 変換先が定義の中身なら、その定義（循環の検査に使う）。
-type Target = Option<DefinitionId>;
-
 impl Converter<'_> {
     /// `raws` を `m`（ブロック座標 → 出力先の座標）で写して `out` に積む。
     ///
-    /// `stack` は展開中のブロックのキー（循環の検出用）。`in_expansion` は
+    /// `stack` は中身を読んでいるブロックのキー（外側が先）。`in_expansion` は
     /// 縦横別倍率の展開の内側か（警告をファイル上の件数で数えるため。[`Log`]）。
     fn convert_all(
         &mut self,
         raws: &[RawEntity],
         m: Affine,
-        target: Target,
         stack: &mut Vec<String>,
         in_expansion: bool,
         out: &mut Vec<Entity>,
@@ -670,7 +663,7 @@ impl Converter<'_> {
                 RawShape::Mesh(lines) => lines,
                 RawShape::Insert(rec) => {
                     let mut place = |this: &mut Self| {
-                        this.convert_insert(rec, raw, m, target, stack, in_expansion, out);
+                        this.convert_insert(rec, raw, m, stack, in_expansion, out);
                     };
                     if !in_expansion {
                         place(self);
@@ -735,13 +728,11 @@ impl Converter<'_> {
     }
 
     /// `INSERT` 1 件（MINSERT なら全部のマス）を変換する。
-    #[allow(clippy::too_many_arguments)]
     fn convert_insert(
         &mut self,
         rec: &InsertRecord,
         raw: &RawEntity,
         m: Affine,
-        target: Target,
         stack: &mut Vec<String>,
         in_expansion: bool,
         out: &mut Vec<Entity>,
@@ -768,6 +759,8 @@ impl Converter<'_> {
         }
         // 循環を作る参照（`dependency_order` が見つけた後退辺）。いま中身を読んでいる
         // ブロック（定義の中身でも展開の中でも、スタックの一番上）からの参照で判定する。
+        // 後退辺を落とした残りは輪にならないので、置くときに確かめ直さない（1 個置くたびに参照先の
+        // 中身をたどると、並べる数の掛け算になり、300 バイトの DXF で 1 分かかった）。
         if let Some(current) = stack.last() {
             if self.back_edges.contains(&(current.clone(), key.clone())) {
                 if count {
@@ -816,16 +809,10 @@ impl Converter<'_> {
         let hits_before = self.log.hits;
         let mut expanded = false;
         let mut degenerate = false;
-        let mut cyclic = false;
 
         // 倍率と向きはどのマスも同じなので、置き方は 1 回だけ決める。
         match ((m * xform.matrix(Vec2::ZERO)).shape(), def_id) {
             (Shape::Degenerate, _) => degenerate = true,
-            (Shape::Similar { .. }, Some(id))
-                if target.is_some_and(|t| would_create_cycle(t, id, self.defs)) =>
-            {
-                cyclic = true;
-            }
             (Shape::Similar { .. }, Some(id)) => {
                 for offset in rec.offsets() {
                     let Some(placement) = (m * xform.matrix(offset)).placement(block.base) else {
@@ -840,14 +827,13 @@ impl Converter<'_> {
                 }
             }
             // 縦横の倍率が違う（または定義にしていない）。中身を写して展開する。
-            _ if stack.contains(&key) => cyclic = true,
             _ if stack.len() >= MAX_NESTING_DEPTH => self.log.hits.too_deep += 1,
             _ => {
                 stack.push(key);
                 for offset in rec.offsets() {
                     let total = m * xform.matrix(offset);
                     let place = |this: &mut Self| {
-                        this.convert_all(&block.contents.entities, total, target, stack, true, out);
+                        this.convert_all(&block.contents.entities, total, stack, true, out);
                     };
                     if !self.count_at_least_one(place) {
                         break;
@@ -867,9 +853,6 @@ impl Converter<'_> {
         }
         if degenerate {
             self.log.degenerate_inserts += 1;
-        }
-        if cyclic {
-            self.log.cycles.add(&block.name);
         }
         if expanded {
             self.log.expanded += 1;
@@ -1001,23 +984,21 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
 
     // 2. 図面の図形を先に変換する。展開の上限（`Limits::max_expanded`）を図面全体で分け合うので、
     //    **目に見える図面の図形に先に回す**（定義の中身を先にすると、入れ子の深いファイルで
-    //    上限を定義が使い切り、図面に何も出なくなる）。図面の図形の変換は定義の ID だけを使い、
-    //    中身は見ない（循環の検査は定義の中身を入れるときだけ）ので、この順で問題ない。
-    let mut entities = Vec::with_capacity(entity_records.len());
-    Converter {
+    //    上限を定義が使い切り、図面に何も出なくなる）。変換は定義の ID だけを使い、中身は
+    //    見ないので、この順で問題ない。
+    let mut converter = Converter {
         table: &table,
         def_ids: &def_ids,
         back_edges: &back_edges,
         reaches: &reaches,
         layers: &layers.ids,
-        defs: doc.definitions(),
         limits,
         log: &mut log,
-    }
-    .convert_all(
+    };
+    let mut entities = Vec::with_capacity(entity_records.len());
+    converter.convert_all(
         &entity_records,
         Affine::IDENTITY,
-        None,
         &mut Vec::new(),
         false,
         &mut entities,
@@ -1029,20 +1010,9 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         let key = block_key(&b.name);
         let id = def_ids[&key];
         let mut contents = Vec::new();
-        Converter {
-            table: &table,
-            def_ids: &def_ids,
-            back_edges: &back_edges,
-            reaches: &reaches,
-            layers: &layers.ids,
-            defs: doc.definitions(),
-            limits,
-            log: &mut log,
-        }
-        .convert_all(
+        converter.convert_all(
             &b.contents.entities,
             Affine::IDENTITY,
-            Some(id),
             &mut vec![key],
             false,
             &mut contents,
@@ -1081,6 +1051,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
 mod tests {
     use super::super::read_with_limits;
     use super::Limits;
+    use crate::entity::Geometry;
 
     fn g(code: i32, v: impl std::fmt::Display) -> String {
         format!("{code}\n{v}\n")
@@ -1140,6 +1111,27 @@ mod tests {
             .unwrap_or_else(|| panic!("警告が無い: {:?}", report.warnings));
         // 2 個目は途中まで、3 個目は全部打ち切り。上限の値も出す。
         assert!(w.contains("2 件") && w.contains('7'), "{w}");
+    }
+
+    /// 並べたものをさらに並べても、置くたびに参照先の中身をたどらない。たどると、並べる数の掛け算
+    /// （この DXF で 100 億回）になって、このテストが終わらない。
+    #[test]
+    fn arrays_of_arrays_do_not_walk_the_contents_for_every_cell() {
+        let grid = |name: &str| minsert(name, 10_000);
+        let blocks = block("C", &line(0.0))
+            + &block("B", &grid("C"))
+            // 縦に 2 倍したものを横に 2 倍すると、形は元と同じなので、T には B がそのまま並ぶ。
+            + &block("S", &(insert("B") + &g(42, 2.0)))
+            + &block("T", &(grid("S") + &g(41, 2.0)));
+        let text = dxf(&blocks, &insert("T"));
+        let report = read_with_limits(&text, Limits::DEFAULT).expect("読める");
+        let defs = report.document.definitions();
+        let contents = |name| {
+            let def = defs.by_name(name).and_then(|id| defs.get(id));
+            def.expect("定義").entities.iter()
+        };
+        let is_instance = |e: &&crate::Entity| matches!(e.geom, Geometry::Instance(_));
+        assert_eq!(contents("T").filter(is_instance).count(), 100_000);
     }
 
     /// 段ごとに掛け算で増える入れ子も、上限で早く止まる（中へ降りない）。

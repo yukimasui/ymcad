@@ -498,6 +498,37 @@ fn cycle_inside_an_expansion_terminates() {
     warning_with(&report, "循環");
 }
 
+/// でたらめにつないだブロックでも、循環する参照を全部見つけて落とす。見落とすと、中身を入れる
+/// コマンドが断るので、ファイルが開けない。
+#[test]
+fn every_cycle_is_cut_in_random_references() {
+    let mut state = 1_u64;
+    let mut random = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % below
+    };
+    let mut cyclic = 0;
+    for _ in 0..500 {
+        let blocks = 1 + random(6);
+        let mut inserts = || -> String {
+            let one = |_| {
+                let name = format!("B{}", random(blocks));
+                insert(&name, (0.0, 0.0), &g(41, 1 + random(2)))
+            };
+            (0..3).map(one).collect()
+        };
+        let body = |_| line((0.0, 0.0), (1.0, 0.0)) + &inserts();
+        let bodies: Vec<String> = (0..blocks).map(body).collect();
+        let named = bodies.iter().enumerate();
+        let blocks = named.map(|(n, body)| block(&format!("B{n}"), (0.0, 0.0), body));
+        let report = read_ok(&dxf(&blocks.collect::<String>(), &inserts()));
+        cyclic += usize::from(report.warnings.iter().any(|w| w.contains("循環")));
+    }
+    assert!(cyclic > 400, "ほとんどに循環がある前提: {cyclic}");
+}
+
 #[test]
 fn reference_to_an_undefined_block_is_reported() {
     let report = read_ok(&dxf("", &insert("NOPE", (0.0, 0.0), "")));
