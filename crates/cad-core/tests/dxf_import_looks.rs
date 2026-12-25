@@ -84,10 +84,14 @@ fn frozen_layers_are_hidden() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
 
+/// 1677 万色の値（420）。
+fn rgb(r: u32, g: u32, b: u32) -> u32 {
+    r << 16 | g << 8 | b
+}
+
 /// 1677 万色の指定（420）は、番号の色（62）より優先し、いちばん近い番号の色にする。
 #[test]
 fn true_colors_become_the_nearest_number() {
-    let rgb = |r: u32, g: u32, b: u32| r << 16 | g << 8 | b;
     let orange = g(62, 7) + &g(420, rgb(255, 128, 0));
     // 番号の色とちょうど同じ色。上の 8 bit を立てて、負の値で書く CAD がある。
     let green = g(420, i64::from(rgb(0, 255, 0)) - (1 << 32) + (0xC2 << 24)) + &g(62, 1);
@@ -113,9 +117,41 @@ fn true_colors_become_the_nearest_number() {
     // ちょうど同じ色は、何も変わらないので数えない。
     assert_eq!(
         report.warnings,
-        ["見た目の一部は表せません: 1677 万色 3 件（近い番号の色にしました）"]
+        ["見た目の一部は表せません: 1677 万色 3 件（255 色のうち近い色にしました）"]
     );
     assert_eq!(lost(&report), []);
+}
+
+/// 黒は 7 番にする（画面では白、紙では黒）。いちばん暗い灰色（250 番）にすると、黒で描いた壁や図枠が、
+/// 暗い画面に沈んで見えない。
+#[test]
+fn true_color_blacks_become_the_color_that_flips_with_the_background() {
+    let cases = [
+        (rgb(0, 0, 0), 7),
+        (rgb(20, 20, 20), 7),
+        (rgb(25, 25, 25), 7),
+        (rgb(50, 50, 50), 7),
+        // 青みのある黒。いちばん近い番号は、250 番ではなく 169 番（暗い青）。
+        (rgb(17, 24, 39), 7),
+        // 250 番ちょうどと、それより明るい灰色。
+        (rgb(51, 51, 51), 250),
+        (rgb(68, 68, 68), 250),
+        // 濃い紺や濃い赤は、どれだけ暗くても色が分かる。
+        (rgb(0, 0, 76), 178),
+        (rgb(0, 0, 51), 168),
+        (rgb(76, 0, 0), 18),
+        (rgb(51, 0, 0), 248),
+    ];
+    let name = |color| format!("L{color:06X}");
+    let layers = cases.map(|(color, _)| layer(&name(color), &g(420, color)));
+    // 添えてある番号の色は見ない。
+    let shapes = cases.map(|(color, _)| line("0", &(g(62, 18) + &g(420, color))));
+    let report = read_ok(&dxf(&layers.concat(), &shapes.concat()));
+    for ((color, n), shape) in cases.into_iter().zip(colors(&report.document)) {
+        let name = name(color);
+        assert_eq!(layer_of(&report, &name).color, AciColor(n), "{name}");
+        assert_eq!(shape, ColorSpec::Aci(AciColor(n)), "{name}");
+    }
 }
 
 /// ymcad に無い線種は、`LTYPE` の刻みを見て、近い線種にする。
@@ -203,6 +239,9 @@ fn looks_that_shapes_cannot_keep_are_counted_in_one_line() {
             ("厚み", 1),
         ]
     );
+    // 上書きの前に、図形は残ると言えるように、見た目だけのものには印を付ける。
+    let looks: Vec<bool> = report.lost.iter().map(|l| l.is_look).collect();
+    assert_eq!(looks, [false, true, true, true, true]);
 }
 
 /// 256 色の見本。どの番号も、灰色に化けず、`.ymc` と `.dxf` のどちらに保存して開いても変わらない。
@@ -307,7 +346,7 @@ fn contents_of_blocks_look_the_same_when_they_are_expanded() {
                 shown, expected,
                 "{inner:?} {outer:?} {scale:?} {outer_scale:?}"
             );
-            // どれも正しい色なので、「BYBLOCK の色」は知らせない。
+            // どれも正しい色なので、「ブロックに従う色」は知らせない。
             let of_looks = |w: &&String| w.contains("見た目");
             assert_eq!(report.warnings.iter().find(of_looks), None);
         }
@@ -329,6 +368,6 @@ fn only_block_colors_that_come_out_wrong_are_reported() {
         + &g(0, "EOF");
     assert_eq!(
         read_ok(&text).warnings,
-        ["見た目の一部は表せません: BYBLOCK の色 2 件（レイヤの色にしました）"]
+        ["見た目の一部は表せません: ブロックに従う色 2 件（レイヤの色にしました）"]
     );
 }

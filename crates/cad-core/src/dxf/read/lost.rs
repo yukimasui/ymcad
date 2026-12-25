@@ -1,4 +1,4 @@
-//! 読み込まなかったもの。
+//! 読み込まなかったものと、表せない見た目。
 //!
 //! ymcad で開いた `.dxf` へ上書き保存すると、元のファイルから消える。上書きする前に確かめられるように
 //! （ADR-0075）、警告の文とは別に、何がいくつ無いかを型で渡す。
@@ -12,6 +12,8 @@ pub struct Lost {
     pub name: String,
     /// 数。
     pub count: usize,
+    /// 見た目だけのもの（線種・線の太さ）。図形そのものは、図面にある。
+    pub is_look: bool,
 }
 
 impl Lost {
@@ -19,6 +21,15 @@ impl Lost {
         Self {
             name: name.into(),
             count,
+            is_look: false,
+        }
+    }
+
+    /// 見た目だけのもの。
+    pub(super) fn look(name: impl Into<String>, count: usize) -> Self {
+        Self {
+            is_look: true,
+            ..Self::new(name, count)
         }
     }
 }

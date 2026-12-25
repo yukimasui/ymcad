@@ -14,7 +14,7 @@
 //! - 前方参照・入れ子があるので、先に全部の定義の器（中身が空）を作って ID を決め、
 //!   次に**内側が先になる順**で中身を入れる。循環する参照は、その順を決める深さ優先探索で
 //!   見つけた後退辺の `INSERT` だけ飛ばして警告する（[`dependency_order`]）。
-//!   最後の砦として、インスタンスを置く前に `would_create_cycle` でも確かめる。
+//!   見落としても、中身を入れるコマンドが断る（`integrity::check_contents`）。
 //! - `INSERT` の変換が相似（反転を含む）ならインスタンス、縦横の倍率が違えば
 //!   その `INSERT` だけ中身を行列で写した通常の図形へ展開する（[`super::xform`]）。
 //!   レイヤ 0 の中身には、置いた `INSERT` のレイヤと色を持たせる（見た目が変わらないように。ADR-0077）。
@@ -34,9 +34,7 @@ use super::{
 use crate::command::{
     AddEntities, AddLayer, DefineComponent, SetDefinitionContents, SetLayerProperties,
 };
-use crate::component::{
-    would_create_cycle, DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH,
-};
+use crate::component::{DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::{CadError, Result};
@@ -68,10 +66,16 @@ const MAX_MINSERT_ITEMS: usize = 100_000;
 /// - MINSERT は、1 件ずつなら [`MAX_MINSERT_ITEMS`] に収まっていても、20 件あれば 200 万図形・370 MB になる
 ///   （1 KB の DXF。Issue #137）
 ///
-/// 1 図形あたり約 400 バイト・1 秒あたり 130 万図形ほどなので、100 万なら 400 MB・1 秒弱で止まる。
+/// 線分なら 190 MB、頂点の多い折れ線（[`VERTICES_PER_ENTITY`]）でも 900 MB・1 秒ほどで止まる。
 /// 実務の図面は大きくても数十万図形で、増やすのはその一部なので、まともなファイルがこの上限に当たる
 /// ことはまず無い。超えたぶんは読まずに警告する。
 const MAX_EXPANDED_ENTITIES: usize = 1_000_000;
+
+/// 折れ線は、この数の頂点ごとに、図形 1 つぶん多く数える（[`MAX_EXPANDED_ENTITIES`] と比べるとき）。
+///
+/// 図形の数だけでは、頂点の多い折れ線を並べた 700 バイトの DXF で、上限に届く前にメモリが尽きる。
+/// 円も、縦横の倍率が違うと 70 頂点ほどの折れ線になる。
+const VERTICES_PER_ENTITY: usize = 16;
 
 /// 読み込みの上限。テストで小さな値を差し込めるように引数で渡す。
 #[derive(Clone, Copy, Debug)]
@@ -177,7 +181,7 @@ struct Log {
     layouts: Kinds,
     /// 表せなかった見た目。
     looks: Looks,
-    /// モデル空間に読める図形が無いので、用紙の図形を図面に入れた。
+    /// モデル空間に見える形が無いので、用紙の図形を図面に入れた。
     shows_paper: bool,
     /// 縦横の倍率が違うので展開した `INSERT` の数。
     expanded: usize,
@@ -187,7 +191,8 @@ struct Log {
     expansion_degenerate: usize,
     /// 展開で作る図形が上限に達して、展開を途中で打ち切った `INSERT` の数。
     expansion_truncated: usize,
-    /// 展開と MINSERT で増やした図形の数（図面全体。[`Limits::max_expanded`] と比べる）。
+    /// 展開と MINSERT で増やした図形の数（図面全体。[`Limits::max_expanded`] と比べる）。頂点の多い
+    /// 折れ線は、多めに数える（[`VERTICES_PER_ENTITY`]）。
     expanded_entities: usize,
     /// 展開の中で起きたこと。外側の `INSERT` 1 件ごとに 1 回だけ数えるための通し番号。
     hits: ExpansionHits,
@@ -211,8 +216,6 @@ struct Log {
     duplicate_blocks: Names,
     /// 入れ子が [`MAX_NESTING_DEPTH`] 段を超える定義の数。
     deep_definitions: usize,
-    /// 警告に出す展開の上限（[`Limits::max_expanded`]）。
-    expansion_limit: usize,
 }
 
 impl Log {
@@ -262,7 +265,8 @@ impl Log {
         let mut w = Vec::new();
         if self.shows_paper {
             w.push(
-                "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています"
+                "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています\
+                 （保存すると、モデル空間の図形になります）"
                     .to_owned(),
             );
         }
@@ -362,8 +366,8 @@ impl Log {
         }
         if self.expansion_truncated > 0 {
             w.push(format!(
-                "展開で作る図形が上限の {} 個に達したため、縦横の倍率が違うブロック参照 {} 件の展開を途中で打ち切りました（その先の図形は読み込んでいません）",
-                self.expansion_limit, self.expansion_truncated
+                "展開で作る図形が多すぎるため、縦横の倍率が違うブロック参照 {} 件の展開を途中で打ち切りました（その先の図形は読み込んでいません）",
+                self.expansion_truncated
             ));
         }
         if self.too_many_items > 0 {
@@ -374,8 +378,8 @@ impl Log {
         }
         if self.over_limit > 0 {
             w.push(format!(
-                "並べる図形が図面全体で {} 個を超えるため、MINSERT {} 件を読み込みませんでした",
-                self.expansion_limit, self.over_limit
+                "図面全体で並べる図形が多すぎるため、MINSERT {} 件を読み込みませんでした",
+                self.over_limit
             ));
         }
         if self.too_deep_expansion > 0 {
@@ -436,6 +440,28 @@ impl<'a> BlockTable<'a> {
             blocks.insert(key, b);
         }
         Self { blocks, layouts }
+    }
+
+    /// 図面に入れると、目に見える形があるか。
+    ///
+    /// 文字だけのブロックの参照は、図形として数えても、画面には何も出ない。
+    fn has_shape(&self, entities: &[RawEntity]) -> bool {
+        let is_visible = |e: &RawEntity| !matches!(e.shape, RawShape::Insert(_));
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut work = vec![entities];
+        while let Some(entities) = work.pop() {
+            if entities.iter().any(is_visible) {
+                return true;
+            }
+            for key in insert_keys(entities) {
+                if let Some(block) = self.blocks.get(&key).filter(|b| !is_xref(b)) {
+                    if seen.insert(key) {
+                        work.push(&block.contents.entities);
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// 定義にするブロックを、ファイルに出てきた順で返す。
@@ -616,24 +642,19 @@ struct Converter<'a> {
     back_edges: &'a BackEdges,
     reaches: &'a Reaches,
     layers: &'a HashMap<String, LayerId>,
-    defs: &'a DefinitionTable,
     limits: Limits,
     log: &'a mut Log,
 }
 
-/// 変換先が定義の中身なら、その定義（循環の検査に使う）。
-type Target = Option<DefinitionId>;
-
 impl Converter<'_> {
     /// `raws` を `m`（ブロック座標 → 出力先の座標）で写して `out` に積む。
     ///
-    /// `stack` は展開中のブロックのキー（循環の検出用）。`in_expansion` は
+    /// `stack` は中身を読んでいるブロックのキー（外側が先）。`in_expansion` は
     /// 縦横別倍率の展開の内側か（警告をファイル上の件数で数えるため。[`Log`]）。
     fn convert_all(
         &mut self,
         raws: &[RawEntity],
         m: Affine,
-        target: Target,
         stack: &mut Vec<String>,
         in_expansion: bool,
         out: &mut Vec<Entity>,
@@ -644,7 +665,7 @@ impl Converter<'_> {
                 RawShape::Mesh(lines) => lines,
                 RawShape::Insert(rec) => {
                     let mut place = |this: &mut Self| {
-                        this.convert_insert(rec, raw, m, target, stack, in_expansion, out);
+                        this.convert_insert(rec, raw, m, stack, in_expansion, out);
                     };
                     if !in_expansion {
                         place(self);
@@ -664,7 +685,13 @@ impl Converter<'_> {
                     transform_geometry(g, m)
                 };
                 match geom {
-                    Some(geom) => out.push(self.entity(geom, raw)),
+                    Some(geom) => {
+                        if in_expansion {
+                            // 写すと頂点が増えるので、写した後の形で数える。
+                            self.log.expanded_entities += extra_weight(&geom);
+                        }
+                        out.push(self.entity(geom, raw));
+                    }
                     // 写さない（恒等の）ときは必ず `Some` なので、ここは展開の中だけ。
                     None => self.log.hits.degenerate += 1,
                 }
@@ -709,13 +736,11 @@ impl Converter<'_> {
     }
 
     /// `INSERT` 1 件（MINSERT なら全部のマス）を変換する。
-    #[allow(clippy::too_many_arguments)]
     fn convert_insert(
         &mut self,
         rec: &InsertRecord,
         raw: &RawEntity,
         m: Affine,
-        target: Target,
         stack: &mut Vec<String>,
         in_expansion: bool,
         out: &mut Vec<Entity>,
@@ -742,6 +767,8 @@ impl Converter<'_> {
         }
         // 循環を作る参照（`dependency_order` が見つけた後退辺）。いま中身を読んでいる
         // ブロック（定義の中身でも展開の中でも、スタックの一番上）からの参照で判定する。
+        // 後退辺を落とした残りは輪にならないので、置くときに確かめ直さない（1 個置くたびに参照先の
+        // 中身をたどると、並べる数の掛け算になり、300 バイトの DXF で 1 分かかった）。
         if let Some(current) = stack.last() {
             if self.back_edges.contains(&(current.clone(), key.clone())) {
                 if count {
@@ -750,7 +777,8 @@ impl Converter<'_> {
                 return;
             }
         }
-        if !is_insert_sound(rec, self.reaches.of(&key).unwrap_or(0.0)) {
+        let contents = self.reaches.of(&key).unwrap_or(0.0);
+        if !is_point_sound(block.base) || !is_insert_sound(rec, contents) {
             if count {
                 self.log.tally.broken.add(raw.kind);
             }
@@ -790,16 +818,10 @@ impl Converter<'_> {
         let hits_before = self.log.hits;
         let mut expanded = false;
         let mut degenerate = false;
-        let mut cyclic = false;
 
         // 倍率と向きはどのマスも同じなので、置き方は 1 回だけ決める。
         match ((m * xform.matrix(Vec2::ZERO)).shape(), def_id) {
             (Shape::Degenerate, _) => degenerate = true,
-            (Shape::Similar { .. }, Some(id))
-                if target.is_some_and(|t| would_create_cycle(t, id, self.defs)) =>
-            {
-                cyclic = true;
-            }
             (Shape::Similar { .. }, Some(id)) => {
                 for offset in rec.offsets() {
                     let Some(placement) = (m * xform.matrix(offset)).placement(block.base) else {
@@ -814,7 +836,6 @@ impl Converter<'_> {
                 }
             }
             // 縦横の倍率が違う（または定義にしていない）。中身を写して展開する。
-            _ if stack.contains(&key) => cyclic = true,
             _ if stack.len() >= MAX_NESTING_DEPTH => self.log.hits.too_deep += 1,
             _ => {
                 stack.push(key);
@@ -822,7 +843,7 @@ impl Converter<'_> {
                 for offset in rec.offsets() {
                     let total = m * xform.matrix(offset);
                     let place = |this: &mut Self| {
-                        this.convert_all(&block.contents.entities, total, target, stack, true, out);
+                        this.convert_all(&block.contents.entities, total, stack, true, out);
                     };
                     if !self.count_at_least_one(place) {
                         break;
@@ -853,9 +874,6 @@ impl Converter<'_> {
         if degenerate {
             self.log.degenerate_inserts += 1;
         }
-        if cyclic {
-            self.log.cycles.add(&block.name);
-        }
         if expanded {
             self.log.expanded += 1;
         }
@@ -870,6 +888,14 @@ impl Converter<'_> {
         if hits.budget > hits_before.budget {
             self.log.expansion_truncated += 1;
         }
+    }
+}
+
+/// 展開と MINSERT で増やす図形の数に、1 つに加えて数えるぶん。
+fn extra_weight(geom: &Geometry) -> usize {
+    match geom {
+        Geometry::Polyline(p) => p.vertices.len() / VERTICES_PER_ENTITY,
+        _ => 0,
     }
 }
 
@@ -936,22 +962,21 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     let mut doc = Document::new();
     let mut log = Log {
         looks: Looks::new(parsed.linetypes),
-        expansion_limit: limits.max_expanded,
         ..Log::default()
     };
     log.tally.absorb(&parsed.model.tally);
 
-    // モデル空間に読める図形が無ければ、空の図面を見せるより、用紙の図形を見せる。
-    log.shows_paper = parsed.model.entities.is_empty() && !parsed.paper.entities.is_empty();
-    let entity_records = if log.shows_paper {
+    let table = BlockTable::new(&parsed.blocks, &mut log);
+    let mut entity_records = parsed.model.entities;
+    // モデル空間に見える形が無ければ、空の図面を見せるより、用紙の図形を見せる。
+    log.shows_paper = !table.has_shape(&entity_records) && table.has_shape(&parsed.paper.entities);
+    if log.shows_paper {
         log.tally.absorb(&parsed.paper.tally);
-        parsed.paper.entities
+        entity_records.extend(parsed.paper.entities);
     } else {
         log.layouts.absorb(&parsed.paper.kinds());
-        parsed.model.entities
-    };
+    }
 
-    let table = BlockTable::new(&parsed.blocks, &mut log);
     let defined = table.to_define(&parsed.blocks, &entity_records);
     for b in &defined {
         log.tally.absorb(&b.contents.tally);
@@ -987,23 +1012,21 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
 
     // 2. 図面の図形を先に変換する。展開の上限（`Limits::max_expanded`）を図面全体で分け合うので、
     //    **目に見える図面の図形に先に回す**（定義の中身を先にすると、入れ子の深いファイルで
-    //    上限を定義が使い切り、図面に何も出なくなる）。図面の図形の変換は定義の ID だけを使い、
-    //    中身は見ない（循環の検査は定義の中身を入れるときだけ）ので、この順で問題ない。
-    let mut entities = Vec::with_capacity(entity_records.len());
-    Converter {
+    //    上限を定義が使い切り、図面に何も出なくなる）。変換は定義の ID だけを使い、中身は
+    //    見ないので、この順で問題ない。
+    let mut converter = Converter {
         table: &table,
         def_ids: &def_ids,
         back_edges: &back_edges,
         reaches: &reaches,
         layers: &layers.ids,
-        defs: doc.definitions(),
         limits,
         log: &mut log,
-    }
-    .convert_all(
+    };
+    let mut entities = Vec::with_capacity(entity_records.len());
+    converter.convert_all(
         &entity_records,
         Affine::IDENTITY,
-        None,
         &mut Vec::new(),
         false,
         &mut entities,
@@ -1015,20 +1038,9 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         let key = block_key(&b.name);
         let id = def_ids[&key];
         let mut contents = Vec::new();
-        Converter {
-            table: &table,
-            def_ids: &def_ids,
-            back_edges: &back_edges,
-            reaches: &reaches,
-            layers: &layers.ids,
-            defs: doc.definitions(),
-            limits,
-            log: &mut log,
-        }
-        .convert_all(
+        converter.convert_all(
             &b.contents.entities,
             Affine::IDENTITY,
-            Some(id),
             &mut vec![key],
             false,
             &mut contents,
@@ -1067,6 +1079,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
 mod tests {
     use super::super::read_with_limits;
     use super::Limits;
+    use crate::entity::Geometry;
 
     fn g(code: i32, v: impl std::fmt::Display) -> String {
         format!("{code}\n{v}\n")
@@ -1124,8 +1137,66 @@ mod tests {
             .iter()
             .find(|w| w.contains("打ち切り"))
             .unwrap_or_else(|| panic!("警告が無い: {:?}", report.warnings));
-        // 2 個目は途中まで、3 個目は全部打ち切り。上限の値も出す。
-        assert!(w.contains("2 件") && w.contains('7'), "{w}");
+        // 2 個目は途中まで、3 個目は全部打ち切り。
+        assert!(w.contains("2 件"), "{w}");
+    }
+
+    /// 頂点の多い図形は、上限を早く使う。図形の数だけを数えると、頂点の多い折れ線を並べた 700 バイトの
+    /// DXF で、上限に届く前にメモリが尽きた。
+    #[test]
+    fn shapes_with_many_vertices_use_up_the_limit_sooner() {
+        let limit = 1000;
+        // 縦横の倍率が違う 100 個の格子を、10 件。図形の数だけなら、上限ちょうど。
+        let grids = (minsert("E", 10) + &g(41, 2.0)).repeat(10);
+        let placed = |shape: &str| -> Vec<usize> {
+            let limits = Limits {
+                max_expanded: limit,
+            };
+            let text = dxf(&block("E", shape), &grids);
+            let report = read_with_limits(&text, limits).expect("読める");
+            let shapes = report.document.entities().iter();
+            let vertices = shapes.map(|(_, e)| match &e.geom {
+                Geometry::Polyline(p) => p.vertices.len(),
+                other => panic!("折れ線のはず: {other:?}"),
+            });
+            vertices.collect()
+        };
+        let polyline = |count: i32, each: &str| {
+            let vertices = (0..count).map(|n| g(10, n) + &g(20, n % 2) + each);
+            g(0, "LWPOLYLINE") + &vertices.collect::<String>()
+        };
+        assert_eq!(placed(&polyline(15, "")).len(), limit);
+        assert_eq!(placed(&polyline(16, "")).len(), limit / 2);
+        // 円とふくらみは、写すと頂点が増える。写した後の数で数える。
+        let circle = g(0, "CIRCLE") + &g(40, 1.0);
+        for shape in [circle, polyline(10, &g(42, 1.0)), polyline(100, "")] {
+            let placed = placed(&shape);
+            let total: usize = placed.iter().sum();
+            let most = super::VERTICES_PER_ENTITY * limit;
+            // 最後の 1 つは、はみ出してよい。
+            assert!((most / 2..=most + placed[0]).contains(&total), "{total}");
+        }
+    }
+
+    /// 並べたものをさらに並べても、置くたびに参照先の中身をたどらない。たどると、並べる数の掛け算
+    /// （この DXF で 100 億回）になって、このテストが終わらない。
+    #[test]
+    fn arrays_of_arrays_do_not_walk_the_contents_for_every_cell() {
+        let grid = |name: &str| minsert(name, 10_000);
+        let blocks = block("C", &line(0.0))
+            + &block("B", &grid("C"))
+            // 縦に 2 倍したものを横に 2 倍すると、形は元と同じなので、T には B がそのまま並ぶ。
+            + &block("S", &(insert("B") + &g(42, 2.0)))
+            + &block("T", &(grid("S") + &g(41, 2.0)));
+        let text = dxf(&blocks, &insert("T"));
+        let report = read_with_limits(&text, Limits::DEFAULT).expect("読める");
+        let defs = report.document.definitions();
+        let contents = |name| {
+            let def = defs.by_name(name).and_then(|id| defs.get(id));
+            def.expect("定義").entities.iter()
+        };
+        let is_instance = |e: &&crate::Entity| matches!(e.geom, Geometry::Instance(_));
+        assert_eq!(contents("T").filter(is_instance).count(), 100_000);
     }
 
     /// 段ごとに掛け算で増える入れ子も、上限で早く止まる（中へ降りない）。
@@ -1180,8 +1251,7 @@ mod tests {
             read_with_limits(&dxf(&blocks, &ents), Limits { max_expanded: 250 }).expect("読める");
         assert_eq!(report.document.entities().len(), 100 * 2 + 40 + 300);
         // 3 件目と、部品の中の 1 件。
-        let expected =
-            "並べる図形が図面全体で 250 個を超えるため、MINSERT 2 件を読み込みませんでした";
+        let expected = "図面全体で並べる図形が多すぎるため、MINSERT 2 件を読み込みませんでした";
         assert_eq!(report.warnings, [expected]);
         let lost: Vec<_> = report.lost.iter().map(|l| (&*l.name, l.count)).collect();
         assert_eq!(lost, [("ブロック参照", 2)]);

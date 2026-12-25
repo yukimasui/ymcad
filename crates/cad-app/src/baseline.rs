@@ -4,7 +4,6 @@
 //! [`FileOps`](crate::file_ops::FileOps) だけ。自動保存は、急に終わった後も同じように聞けるように、
 //! 図面と一緒に書いて引き継ぐ。
 
-use std::fmt;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
@@ -22,40 +21,54 @@ pub struct Baseline {
     pub missing: Missing,
 }
 
-/// 元のファイルにあって、図面に読み込まなかったもの。上書きすると、どこにも残らない。
+/// 元のファイルにあって、図面に無いもの。上書きすると、どこにも残らない。
+///
+/// 文字列は、人に見せる並び（`文字 5・寸法 3`）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Missing {
     /// 無い。または、消えてよいと利用者が決めた。
     #[default]
     Nothing,
-    /// 人に見せる並び（`文字 5・寸法 3`）。
-    Listed(String),
+    /// 読み込まなかったもの。
+    Unread(String),
+    /// 表せない見た目（線種・線の太さ）だけ。図形はすべて図面にある。
+    Looks(String),
+    /// 読み込まなかったものと、表せない見た目。
+    Both(String),
     /// 分からない（この控えを書かない版の自動保存から開いた）。
     Unknown,
 }
 
 impl Missing {
-    /// DXF から読み込まなかったもの。
+    /// DXF を読んで、図面に無いもの。
     #[must_use]
     pub fn of(lost: &[Lost]) -> Self {
-        if lost.is_empty() {
-            return Self::Nothing;
-        }
         let shown = lost.iter().take(MAX_LISTED);
         let mut list: Vec<String> = shown.map(|l| format!("{} {}", l.name, l.count)).collect();
         if let Some(rest @ 1..) = lost.len().checked_sub(MAX_LISTED) {
             list.push(format!("ほか {rest} 種類"));
         }
-        Self::Listed(list.join("・"))
+        let list = list.join("・");
+        let has = |is_look| lost.iter().any(|l| l.is_look == is_look);
+        match (has(false), has(true)) {
+            (false, false) => Self::Nothing,
+            (true, false) => Self::Unread(list),
+            (false, true) => Self::Looks(list),
+            (true, true) => Self::Both(list),
+        }
     }
-}
 
-impl fmt::Display for Missing {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// 何がいくつ無いかの 1 行。`heading` は、並びの前に置く見出し。無いものが無ければ `None`。
+    #[must_use]
+    pub fn describe(&self, heading: &str) -> Option<String> {
         match self {
-            Self::Nothing => f.write_str("読み込まなかったものはありません"),
-            Self::Listed(list) => write!(f, "読み込まなかったもの: {list}"),
-            Self::Unknown => f.write_str("この DXF には、読めなかったものがあったかもしれません"),
+            Self::Nothing => None,
+            Self::Unread(list) | Self::Looks(list) | Self::Both(list) => {
+                Some(format!("{heading}: {list}"))
+            }
+            Self::Unknown => {
+                Some("この DXF には、読めなかったものがあったかもしれません".to_owned())
+            }
         }
     }
 }
@@ -81,24 +94,30 @@ pub fn seconds(modified: &str) -> u64 {
 mod tests {
     use super::*;
 
-    fn listed(kinds: usize) -> Missing {
-        let lost: Vec<Lost> = (0..kinds)
-            .map(|n| Lost {
-                name: format!("種類{n}"),
-                count: 10 - n,
-            })
-            .collect();
-        Missing::of(&lost)
+    /// 読み込まなかったもの `unread` 種類と、表せない見た目 `looks` 種類。
+    fn missing(unread: usize, looks: usize) -> Missing {
+        let kinds = (0..unread + looks).map(|n| Lost {
+            name: format!("種類{n}"),
+            count: 10 - n,
+            is_look: n >= unread,
+        });
+        Missing::of(&kinds.collect::<Vec<_>>())
     }
 
     #[test]
     fn long_lists_are_cut_with_the_number_of_the_rest() {
-        assert_eq!(listed(0), Missing::Nothing);
-        assert_eq!(listed(2), Missing::Listed("種類0 10・種類1 9".to_owned()));
+        assert_eq!(missing(0, 0), Missing::Nothing);
+        assert_eq!(
+            missing(2, 0),
+            Missing::Unread("種類0 10・種類1 9".to_owned())
+        );
         let five = "種類0 10・種類1 9・種類2 8・種類3 7・種類4 6";
-        assert_eq!(listed(5), Missing::Listed(five.to_owned()));
+        assert_eq!(missing(5, 0), Missing::Unread(five.to_owned()));
         let eight = format!("{five}・ほか 3 種類");
-        assert_eq!(listed(8), Missing::Listed(eight));
+        assert_eq!(missing(8, 0), Missing::Unread(eight.clone()));
+        // 並べきれないものも、読み込まなかったものか、見た目だけかは見分ける。
+        assert_eq!(missing(6, 2), Missing::Both(eight));
+        assert_eq!(missing(0, 1), Missing::Looks("種類0 10".to_owned()));
     }
 
     #[test]

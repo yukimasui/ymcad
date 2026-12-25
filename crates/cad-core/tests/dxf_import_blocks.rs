@@ -498,6 +498,37 @@ fn cycle_inside_an_expansion_terminates() {
     warning_with(&report, "循環");
 }
 
+/// でたらめにつないだブロックでも、循環する参照を全部見つけて落とす。見落とすと、中身を入れる
+/// コマンドが断るので、ファイルが開けない。
+#[test]
+fn every_cycle_is_cut_in_random_references() {
+    let mut state = 1_u64;
+    let mut random = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % below
+    };
+    let mut cyclic = 0;
+    for _ in 0..500 {
+        let blocks = 1 + random(6);
+        let mut inserts = || -> String {
+            let one = |_| {
+                let name = format!("B{}", random(blocks));
+                insert(&name, (0.0, 0.0), &g(41, 1 + random(2)))
+            };
+            (0..3).map(one).collect()
+        };
+        let body = |_| line((0.0, 0.0), (1.0, 0.0)) + &inserts();
+        let bodies: Vec<String> = (0..blocks).map(body).collect();
+        let named = bodies.iter().enumerate();
+        let blocks = named.map(|(n, body)| block(&format!("B{n}"), (0.0, 0.0), body));
+        let report = read_ok(&dxf(&blocks.collect::<String>(), &inserts()));
+        cyclic += usize::from(report.warnings.iter().any(|w| w.contains("循環")));
+    }
+    assert!(cyclic > 400, "ほとんどに循環がある前提: {cyclic}");
+}
+
 #[test]
 fn reference_to_an_undefined_block_is_reported() {
     let report = read_ok(&dxf("", &insert("NOPE", (0.0, 0.0), "")));
@@ -534,7 +565,7 @@ fn color_256_is_bylayer_and_0_is_approximated() {
     );
     assert_eq!(
         report.warnings,
-        ["見た目の一部は表せません: BYBLOCK の色 1 件（レイヤの色にしました）"]
+        ["見た目の一部は表せません: ブロックに従う色 1 件（レイヤの色にしました）"]
     );
 }
 
@@ -645,13 +676,14 @@ fn shapes_on_layouts_are_reported_as_missing() {
     }
 }
 
-/// モデル空間に読める図形が 1 つも無いときだけ、用紙の図形を図面に出す。
+/// モデル空間に見える形が 1 つも無いときだけ、用紙の図形を図面に出す。
 #[test]
 fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
     let of = |kind: &str| g(0, kind) + &g(8, "0");
     let on_paper = |kind: &str| of(kind) + &g(67, 1);
     let shapes = on_paper("LINE") + &g(11, 7.0) + &on_paper("CIRCLE") + &g(40, 2.0);
-    let shown = "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています";
+    let shown = "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています\
+                 （保存すると、モデル空間の図形になります）";
     let other_sheet = block("*Paper_Space0", (0.0, 0.0), &of("LINE").repeat(3));
 
     // モデル空間には、読めない文字と、非表示の図形だけがある。
@@ -686,6 +718,32 @@ fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
     let report = read_ok(&dxf("", &on_paper("TEXT")));
     assert!(report.document.entities().is_empty());
     assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 1)]);
+
+    // 置いても何も見えない参照: 文字だけのブロックの入れ子・外部参照・定義の無いブロック。
+    let at = |name: &str, extra: &str| insert(name, (0.0, 0.0), extra);
+    let blocks = block("LABEL", (0.0, 0.0), &of("TEXT"))
+        + &block("FRAME", (0.0, 0.0), &at("LABEL", "").repeat(2))
+        + &block("WALL", (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)))
+        + &block("ROOM", (0.0, 0.0), &(at("LABEL", "") + &at("WALL", "")))
+        + &block_with_flags("SITE", 4, (0.0, 0.0), &line((0.0, 0.0), (5.0, 0.0)));
+    // 文字だけのブロックは、置いてあったことを残す。
+    for (name, count) in [("FRAME", 3), ("SITE", 2), ("NOT DEFINED", 2)] {
+        let report = read_ok(&dxf(&blocks, &(at(name, "") + &shapes)));
+        assert_eq!(report.warnings[0], shown, "{name}");
+        assert_eq!(report.document.entities().len(), count, "{name}");
+        assert_eq!(world(&report.document).len(), 2, "{name}");
+    }
+    for (model, paper) in [
+        // 中身のどこかに、見える形がある。
+        (at("FRAME", "") + &at("ROOM", ""), on_paper("LINE")),
+        // 用紙にも、見えるものが無い。
+        (at("FRAME", ""), at("FRAME", &g(67, 1))),
+    ] {
+        let report = read_ok(&dxf(&blocks, &(model + &paper)));
+        let said = "用紙（レイアウト）の図形 1 件は読み込みませんでした";
+        assert!(report.warnings.contains(&said.to_owned()));
+        assert!(!report.warnings.contains(&shown.to_owned()));
+    }
 }
 
 /// 非表示の図形（60 = 1）は、図面の中でもブロックの中でも読まない。ダイナミックブロックは、
@@ -885,9 +943,13 @@ fn shapes_with_broken_values_are_left_out_one_by_one() {
     let broken_vertex = g(0, "LWPOLYLINE")
         + &(g(8, "0") + &g(10, 0.0) + &g(20, 0.0))
         + &(g(10, "1.#QNAN") + &g(20, 1.0));
+    let ends_at = |y| line((0.0, 0.0), (1.0, 0.0)).replacen(&g(21, 0), &g(21, y), 1);
     let broken = [
         line((f64::NAN, 0.0), (1.0, 0.0)),
-        line((0.0, 0.0), (1.0, 0.0)).replacen("21\n0\n", "21\n-1.#IND\n", 1),
+        // Windows の CAD の、NaN の書き方。
+        ends_at("-1.#IND"),
+        ends_at("-nan(ind)"),
+        ends_at("NAN(SNAN)"),
         line((0.0, 0.0), (1e300, 0.0)),
         circle((0.0, 0.0), f64::INFINITY, ""),
         circle((0.0, 0.0), 0.0, ""),
@@ -899,12 +961,14 @@ fn shapes_with_broken_values_are_left_out_one_by_one() {
         insert("GOOD", (0.0, 0.0), &g(41, "inf")),
         insert("GOOD", (0.0, 0.0), &g(50, "nan")),
         insert("GOOD", (0.0, 0.0), &(g(41, 1e200) + &g(42, 1e200))),
-        // 置く所の決まらないブロック。
+        // 置く所の決まらないブロック。中身が無くても同じ。
         insert("NOWHERE", (0.0, 0.0), ""),
+        insert("EMPTY", (0.0, 0.0), ""),
     ];
     let good = line((0.0, 0.0), (3.0, 4.0));
     let blocks = block("GOOD", (0.0, 0.0), &(good.clone() + &broken[0]))
-        + &block("NOWHERE", (f64::NAN, 0.0), &good);
+        + &block("NOWHERE", (f64::NAN, 0.0), &good)
+        + &block("EMPTY", (f64::NAN, 0.0), "");
     let ents = broken.concat() + &good + &insert("GOOD", (7.0, 6.0), "");
     let report = read_ok(&dxf(&blocks, &ents));
     let doc = &report.document;
@@ -925,7 +989,7 @@ fn shapes_with_broken_values_are_left_out_one_by_one() {
     // 読んだ図面は、保存して開き直せる。
     let saved = cad_core::native::write::write_to_bytes(doc);
     let opened = cad_core::native::read::read_from_bytes(&saved).expect("開ける");
-    assert_eq!(opened.definitions().len(), 2);
+    assert_eq!(opened.definitions().len(), 3);
 }
 
 /// 倍率は、入れ子を掛け合わせた大きさで調べる。1 段ずつなら、おかしな値には見えない。
