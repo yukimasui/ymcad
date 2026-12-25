@@ -17,10 +17,10 @@ fn write_dxf(path: &Path, kinds: usize) {
         "TEXT",
         "DIMENSION",
         "HATCH",
-        "LEADER",
+        "TOLERANCE",
         "ATTDEF",
         "IMAGE",
-        "ELLIPSE",
+        "MLINE",
         "3DSOLID",
     ];
     let mut text = String::from("0\nSECTION\n2\nENTITIES\n");

@@ -23,7 +23,7 @@ pub struct Baseline {
 
 /// 元のファイルにあって、図面に無いもの。上書きすると、どこにも残らない。
 ///
-/// 文字列は、人に見せる並び（`文字 5・寸法 3`）。
+/// 文字列は、人に見せる並び（`文字 5・寸法 3`）。線にして読んだものは、線が残ることも添える。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Missing {
     /// 無い。または、消えてよいと利用者が決めた。
@@ -48,7 +48,11 @@ impl Missing {
         if let Some(rest @ 1..) = lost.len().checked_sub(MAX_LISTED) {
             list.push(format!("ほか {rest} 種類"));
         }
-        let list = list.join("・");
+        let mut list = list.join("・");
+        // 名前と数だけだと、画面に見えている線まで消えるように読める。
+        if lost.iter().any(|l| l.is_drawn) {
+            list += "（画面に出ている線は残ります）";
+        }
         let has = |is_look| lost.iter().any(|l| l.is_look == is_look);
         match (has(false), has(true)) {
             (false, false) => Self::Nothing,
@@ -100,6 +104,7 @@ mod tests {
             name: format!("種類{n}"),
             count: 10 - n,
             is_look: n >= unread,
+            is_drawn: false,
         });
         Missing::of(&kinds.collect::<Vec<_>>())
     }
@@ -118,6 +123,25 @@ mod tests {
         // 並べきれないものも、読み込まなかったものか、見た目だけかは見分ける。
         assert_eq!(missing(6, 2), Missing::Both(eight));
         assert_eq!(missing(0, 1), Missing::Looks("種類0 10".to_owned()));
+    }
+
+    /// 線にして読んだものがあれば、見えている線まで消えるようには読ませない。
+    #[test]
+    fn the_list_says_that_the_lines_on_screen_stay() {
+        let list = |is_drawn| {
+            let kinds = [("文字", false), ("寸法", is_drawn)];
+            let kinds = kinds.map(|(name, is_drawn)| Lost {
+                name: name.to_owned(),
+                count: 2,
+                is_look: false,
+                is_drawn,
+            });
+            Missing::of(&kinds)
+        };
+        let unread = |list: &str| Missing::Unread(list.to_owned());
+        assert_eq!(list(false), unread("文字 2・寸法 2"));
+        let said = "文字 2・寸法 2（画面に出ている線は残ります）";
+        assert_eq!(list(true), unread(said));
     }
 
     #[test]

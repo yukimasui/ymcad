@@ -14,6 +14,8 @@ pub struct Lost {
     pub count: usize,
     /// 見た目だけのもの（線種・線の太さ）。図形そのものは、図面にある。
     pub is_look: bool,
+    /// 今ある図形の線にして読んだもの（文字の無い寸法・近似した曲線）。線は、図面にある。
+    pub is_drawn: bool,
 }
 
 impl Lost {
@@ -22,6 +24,15 @@ impl Lost {
             name: name.into(),
             count,
             is_look: false,
+            is_drawn: false,
+        }
+    }
+
+    /// 今ある図形の線にして読んだもの。
+    pub(super) fn drawn(name: impl Into<String>, count: usize) -> Self {
+        Self {
+            is_drawn: true,
+            ..Self::new(name, count)
         }
     }
 

@@ -1,0 +1,34 @@
+//! DXF の寸法・表・引き出し線・曲線・塗りを、今ある図形の線で出した見た目（ADR-0078）。
+
+use super::{click, harness, shot, STEPS};
+use crate::test_util::{write_dxf_with_shapes, TempDir};
+
+/// 開いたとき（近似・簡略化の案内も）・寸法線をクリックしたとき・上書きの前に聞かれたとき。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_dxf_shapes() {
+    let dir = TempDir::new("dxf_shapes_shot");
+    let path = dir.join("板.dxf");
+    write_dxf_with_shapes(&path);
+    let mut h = harness();
+    h.state_mut().open_path(&path);
+    h.run_steps(40); // 全体表示が落ち着くまで
+    shot(&mut h, "dxf_shapes_opened");
+
+    let on_dimension = cad_core::geom::Point2::new(60.0, -20.0);
+    let pos = h.state().viewport().model_to_screen(on_dimension);
+    click(&mut h, pos);
+    shot(&mut h, "dxf_shapes_dimension_selected");
+
+    super::press(&mut h, egui::Key::Delete);
+    let save = egui::Event::Key {
+        key: egui::Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL,
+    };
+    h.event(save);
+    h.run_steps(STEPS);
+    shot(&mut h, "dxf_shapes_overwrite");
+}

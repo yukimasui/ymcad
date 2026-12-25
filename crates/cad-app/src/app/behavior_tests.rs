@@ -22,6 +22,7 @@ mod component_edit;
 mod component_look;
 mod component_names;
 mod context_menu;
+mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
 mod grips;

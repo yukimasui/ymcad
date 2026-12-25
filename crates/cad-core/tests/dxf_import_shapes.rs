@@ -711,3 +711,22 @@ fn clipped_references_are_said_to_be_shown_whole() {
     assert_eq!(report.warnings, [expected]);
     assert_eq!(lost(&report), [("ブロック参照の切り抜き", 1)]);
 }
+
+/// 線にして読んだものは、上書きしても線が残る。同じ種類に、読めなかったものが混ざっていれば、そうは言わない。
+#[test]
+fn lost_shapes_say_whether_their_lines_are_in_the_drawing() {
+    let blocks = block("*D1", &line("0", 0, 1.0));
+    let read = picture("DIMENSION", "*D1", "");
+    let missing = picture("DIMENSION", "*D9", "");
+    let solid = g(0, "SOLID") + &at(10, 0.0, 0.0) + &at(11, 5.0, 0.0) + &at(12, 0.0, 5.0);
+    let of = |entities: &str| {
+        let report = drawing(&blocks, entities);
+        let lost = report.lost.iter();
+        lost.map(|l| (l.name.clone(), l.count, l.is_drawn))
+            .collect::<Vec<_>>()
+    };
+    let dimension = |count, is_drawn| ("寸法".to_owned(), count, is_drawn);
+    let fill = ("塗りつぶし".to_owned(), 1, true);
+    assert_eq!(of(&(read.repeat(2) + &solid)), [dimension(2, true), fill]);
+    assert_eq!(of(&(read + &missing)), [dimension(2, false)]);
+}

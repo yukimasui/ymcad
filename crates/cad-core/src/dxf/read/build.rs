@@ -249,16 +249,24 @@ impl Log {
             ),
             // 形は残るが、ばらの図形になる。
             ("ブロックのまとまり", self.expanded),
-            ("メッシュ", self.tally.meshes),
             ("グループ", self.groups),
             ("ブロック参照の切り抜き", self.clipped),
             ("用紙（レイアウト）の図形", self.layouts.count()),
         ];
         // 線にして読んだものも、上書きすると、元の種類（文字のある寸法・滑らかな曲線）ではなくなる。
-        let mut kinds = Kinds::default();
-        kinds.absorb(&self.tally.unread);
-        kinds.absorb(&self.tally.simplified);
-        let mut lost = kinds.by_name();
+        let drawn = self.tally.simplified.by_name().into_iter();
+        let mut drawn: Vec<Lost> = drawn.map(|l| Lost::drawn(l.name, l.count)).collect();
+        if self.tally.meshes > 0 {
+            drawn.push(Lost::drawn("メッシュ", self.tally.meshes));
+        }
+        let mut lost = self.tally.unread.by_name();
+        for l in drawn {
+            // 絵のある寸法と無い寸法が混ざっているときは、線が残るとは言わない。
+            match lost.iter_mut().find(|other| other.name == l.name) {
+                Some(other) => other.count += l.count,
+                None => lost.push(l),
+            }
+        }
         lost.extend(
             others
                 .into_iter()
