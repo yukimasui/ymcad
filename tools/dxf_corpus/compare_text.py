@@ -52,12 +52,18 @@ def readings(content: str, encoding: str) -> list[str]:
     return [normalized(c) for c in found]
 
 
+def is_hidden(entity) -> bool:
+    # ezdxf の知らない種類は、`invisible` を聞くだけで例外になる。
+    return entity.dxf.is_supported("invisible") and bool(entity.dxf.get("invisible", 0))
+
+
 def decomposed(entities, doc, depth=0):
     """ブロックや寸法を展開した図形と、引き出し線の中のものか。"""
+    import ezdxf
     from ezdxf.disassemble import recursive_decompose
 
     for entity in entities:
-        if entity.dxf.get("invisible", 0):
+        if is_hidden(entity):
             continue
         if entity.dxftype() == "ACAD_TABLE" and depth < 5:
             # ezdxf は表を展開しない。絵のブロックを、そこに置いた参照として読む。
@@ -72,7 +78,11 @@ def decomposed(entities, doc, depth=0):
                 yield from decomposed([insert], doc, depth + 1)
             continue
         is_leader = entity.dxftype() in ("MULTILEADER", "MLEADER")
-        yield from ((part, is_leader) for part in recursive_decompose([entity]))
+        try:
+            yield from ((part, is_leader) for part in recursive_decompose([entity]))
+        except (ArithmeticError, ValueError, RecursionError, ezdxf.DXFError):
+            # つぶれた参照や、互いに指し合うブロック。残りの図形は比べる。
+            continue
 
 
 def reference(entity):
@@ -175,9 +185,10 @@ def is_line_of(ref, row, encoding) -> bool:
         return False
     left, right, top = (Vec3(row[i], row[i + 1]) for i in (0, 2, 4))
     at = Vec3(ref["at"].x, ref["at"].y) - left
+    # 横は、元の CAD の字の幅が違うぶん（4 割まで）だけ、枠の外でもよい。
     return all(
-        -row[6] / 2 <= at.dot(side.normalize()) <= side.magnitude + row[6] / 2
-        for side in (right - left, top - left)
+        -slack - row[6] / 2 <= at.dot(side.normalize()) <= side.magnitude + slack + row[6] / 2
+        for side, slack in ((right - left, 0.4 * (right - left).magnitude), (top - left, 0.0))
         if side.magnitude
     )
 
@@ -195,7 +206,7 @@ def read_reference(path: str):
         count = 0
         for entity, is_leader in decomposed(space, doc):
             count += 1
-            if entity.dxftype() not in KINDS or entity.dxf.get("invisible", 0):
+            if entity.dxftype() not in KINDS or is_hidden(entity):
                 continue
             try:
                 ref = reference(entity)
