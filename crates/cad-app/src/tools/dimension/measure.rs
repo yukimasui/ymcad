@@ -1,11 +1,13 @@
 //! 何を測るかと、カーソルの位置から寸法の形を決める計算。画面にもツールの段階にも依存しない。
 
-use cad_core::component::shown_parts;
+use cad_core::component::{shown_parts, Slot};
 use cad_core::dimension::{DimShape, DimStyle};
 use cad_core::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_signed};
 use cad_core::geom::{Arc, Line, Point2, Segment, Vec2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+use crate::tools::ToolCtx;
 
 /// 尺度を決めていない図面で、最初の寸法の文字を見せる高さ [px]。
 const FIRST_TEXT_PX: f64 = 14.0;
@@ -524,7 +526,13 @@ pub fn first_scale(px_len: f64) -> f64 {
 /// 大きさ（尺度）を合わせ直す図形。寸法は尺度が違うもの、文字は高さを同じ割合で変える。
 ///
 /// 文字の高さの割合は、前の尺度が分かっているときだけ決まる。ロックしたレイヤのものは変えない。
-pub(super) fn resized(doc: &Document, from: Option<f64>, to: f64) -> Vec<(EntityId, Geometry)> {
+/// コンポーネントの編集中は、高さが式で決まる文字も変えない（変えても、編集を終えると式の値に戻る）。
+pub(super) fn resized(ctx: &ToolCtx<'_>, from: Option<f64>, to: f64) -> Vec<(EntityId, Geometry)> {
+    let doc = ctx.doc;
+    let is_height_bound = |id| {
+        let bindings = ctx.editing.map(|e| e.bindings(doc, id));
+        bindings.is_some_and(|b| b.iter().any(|b| b.slot == Slot::TextHeight))
+    };
     let ratio = from.map(|from| to / from);
     let resize = |geom: &Geometry| match geom {
         Geometry::Dimension(d) if d.style.scale.total_cmp(&to).is_ne() => {
@@ -542,7 +550,7 @@ pub(super) fn resized(doc: &Document, from: Option<f64>, to: f64) -> Vec<(Entity
     };
     doc.entities()
         .iter()
-        .filter(|(_, e)| doc.layers().is_entity_editable(e))
+        .filter(|(id, e)| doc.layers().is_entity_editable(e) && !is_height_bound(*id))
         .filter_map(|(id, e)| Some((id, resize(&e.geom)?)))
         .collect()
 }

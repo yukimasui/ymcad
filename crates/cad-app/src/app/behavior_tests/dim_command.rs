@@ -1,15 +1,21 @@
 //! 寸法を付ける `DIM` の操作（Issue #9 段階 2）。
 
-use cad_core::command::{AddEntities, SetLayerProperties};
+use cad_core::command::{
+    AddEntities, DefineComponent, InsertInstance, SetBinding, SetDefinitionParams,
+    SetLayerProperties,
+};
+use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::dimension::{DimShape, Dimension};
+use cad_core::expr::parse;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Arc, Circle, Line, Point2, Polyline};
+use cad_core::text::Text;
 use cad_core::{Command, Entity, Geometry, LayerId};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::context_menu::drag;
-use super::redo_ids::{click_model, drawing, errors, run};
+use super::redo_ids::{click_model, drawing, enter_edit, errors, run};
 use super::text_entry::double_click;
 use super::{app, hover, press, settle, type_text, CadApp, P1};
 
@@ -571,4 +577,96 @@ fn a_dimension_is_not_a_cutting_edge() {
         press(&mut h, egui::Key::Escape);
         assert_eq!(drawing(&h), before, "{how}");
     }
+}
+
+fn note(x: f64, y: f64) -> Text {
+    Text {
+        wrap_width: Some(80.0),
+        ..Text::new(p(x, y), 10.0, "居間")
+    }
+}
+
+/// 高さ・折り返しの幅が `ratio` 倍になった文字。
+fn scaled(text: &Text, ratio: f64) -> Text {
+    Text {
+        height: text.height * ratio,
+        wrap_width: text.wrap_width.map(|w| w * ratio),
+        ..text.clone()
+    }
+}
+
+fn texts(h: &Harness<'_, CadApp>) -> Vec<Text> {
+    let shapes = drawing(h).into_iter().map(|(_, e)| e.geom);
+    shapes
+        .filter_map(|g| match g {
+            Geometry::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 尺度に合わせると、文字の高さと折り返しの幅も同じ割合で変わり、1 回で戻る。ロックしたレイヤは変わらない。
+#[test]
+fn texts_are_resized_with_the_scale() {
+    let first = note(100.0, 200.0);
+    let mut h = with(vec![Geometry::Text(first.clone())]);
+    for text in ["D", "S", "10"] {
+        run(&mut h, text);
+    }
+    assert_eq!(
+        texts(&h),
+        vec![first.clone()],
+        "前の尺度が無いので、変えない"
+    );
+    for text in ["S", "20", "Y"] {
+        run(&mut h, text);
+    }
+    assert_eq!(texts(&h), vec![scaled(&first, 2.0)]);
+    run(&mut h, "U");
+    assert_eq!(texts(&h), vec![first.clone()]);
+
+    let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
+    let app = h.state_mut();
+    app.doc.apply(Box::new(lock)).expect("ロック");
+    settle(&mut h);
+    press(&mut h, egui::Key::Escape);
+    for text in ["D", "S", "20"] {
+        run(&mut h, text);
+    }
+    assert_eq!(texts(&h), vec![first], "ロックしたレイヤ");
+}
+
+/// コンポーネントの編集中は、高さが式で決まる文字だけを変えない。
+#[test]
+fn a_text_with_a_bound_height_keeps_it() {
+    let mut h = with(Vec::new());
+    let contents =
+        [note(0.0, 0.0), note(0.0, 60.0)].map(|t| Entity::new(Geometry::Text(t), LayerId::ZERO));
+    let define = DefineComponent::new("TEST", "札", Point2::ORIGIN, contents.into());
+    let doc = &mut h.state_mut().doc;
+    doc.apply(Box::new(define)).expect("定義");
+    let def = doc.definitions().by_name("札").expect("札");
+    let params = vec![ParamDecl::number("高さ", 10.0)];
+    let bound = Binding::new(0, Slot::TextHeight, parse("高さ").expect("解析"));
+    let at = Placement::at(p(200.0, 200.0));
+    for cmd in [
+        Box::new(SetDefinitionParams::new("TEST", def, params)) as Box<dyn Command>,
+        Box::new(SetBinding::new("TEST", def, bound)),
+        Box::new(InsertInstance::new("TEST", def, at, LayerId::ZERO)),
+    ] {
+        doc.apply(cmd).expect("下ごしらえ");
+    }
+    settle(&mut h);
+    for text in ["D", "S", "10"] {
+        run(&mut h, text);
+    }
+    press(&mut h, egui::Key::Escape);
+    // 1 つ目の字の足もと。
+    enter_edit(&mut h, p(205.0, 203.0));
+    let before = texts(&h);
+    assert_eq!(before.len(), 2);
+    for text in ["D", "S", "20", "Y"] {
+        run(&mut h, text);
+    }
+    assert_eq!(texts(&h), vec![before[0].clone(), scaled(&before[1], 2.0)]);
 }

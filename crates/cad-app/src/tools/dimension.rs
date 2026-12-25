@@ -360,7 +360,7 @@ impl DimTool {
         if !scale.is_finite() || style.validate().is_err() {
             return StepOutcome::Reject(BAD_SCALE.to_owned());
         }
-        if !resized(ctx.doc, scale_of(ctx), scale).is_empty() {
+        if !resized(ctx, scale_of(ctx), scale).is_empty() {
             self.stage = Stage::Resize {
                 scale,
                 back: Box::new(back.clone()),
@@ -379,7 +379,7 @@ impl DimTool {
         };
         let mut commands: Vec<Box<dyn Command>> = vec![Box::new(self.settle(style))];
         if all {
-            let shapes = resized(ctx.doc, scale_of(ctx), scale);
+            let shapes = resized(ctx, scale_of(ctx), scale);
             commands.push(Box::new(ReplaceGeometries::new(self.name(), shapes)));
         }
         self.stage = back.clone();
