@@ -108,32 +108,41 @@ pub fn shown_contents(
     out.into_iter().map(part).collect()
 }
 
-/// `entity` に、見えている図形が 1 つでもあるか。
+/// `entity` が隠れているか。図形はあるのに、1 つも見えていない（レイヤを表示にすれば出てくる）。
 ///
-/// [`shown_parts`] が空でないのと同じ。形を求めないので、全部の図形に聞いてもよい。
+/// 中身が 1 つも無いインスタンスは、隠れているのではないので `false`。形を求めないので、全部の図形に
+/// 聞いてもよい。
 #[must_use]
-pub fn is_shown(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> bool {
-    fn any(
+pub fn is_hidden(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> bool {
+    /// `look` は `geom` の見た目（見えていなければ `None`）。返すのは、見えている図形が 1 つでも
+    /// あるか。図形が 1 つも無ければ `None`。
+    fn shows(
         geom: &Geometry,
-        look: Look,
+        look: Option<Look>,
         depth: usize,
         defs: &DefinitionTable,
         layers: &LayerTable,
-    ) -> bool {
+    ) -> Option<bool> {
         let Geometry::Instance(inst) = geom else {
-            return true;
+            return Some(look.is_some());
         };
-        let def = defs
-            .get(inst.definition)
-            .filter(|_| depth < MAX_NESTING_DEPTH);
-        def.is_some_and(|def| {
-            def.entities.iter().any(|entity| {
-                look.inside(entity, layers)
-                    .is_some_and(|look| any(&entity.geom, look, depth + 1, defs, layers))
-            })
-        })
+        let def = defs.get(inst.definition)?;
+        if depth >= MAX_NESTING_DEPTH {
+            return None;
+        }
+        // 「無い」「隠れている」「見えている」の順に大きい。いちばん大きいものを返す。
+        let mut any = None;
+        for entity in &def.entities {
+            let inner = look.and_then(|outer| outer.inside(entity, layers));
+            any = any.max(shows(&entity.geom, inner, depth + 1, defs, layers));
+            // 残りを見ても、これより大きくならない。
+            if any == Some(look.is_some()) {
+                break;
+            }
+        }
+        any
     }
-    Look::of(entity, layers).is_some_and(|look| any(&entity.geom, look, 0, defs, layers))
+    shows(&entity.geom, Look::of(entity, layers), 0, defs, layers) == Some(false)
 }
 
 /// `entity` の見えている図形の範囲。見えるものが無ければ `None`。

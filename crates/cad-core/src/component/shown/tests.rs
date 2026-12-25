@@ -62,18 +62,21 @@ fn define(defs: &mut DefinitionTable, name: &str, contents: Vec<Entity>) -> Defi
     defs.insert(Definition::new(name, Point2::ORIGIN, contents))
 }
 
-/// 見えている図形の列。見えるものがあるか・範囲があるかの答えが、列と合うことも見る。
+/// 見えている図形の列。隠れているか・範囲があるかの答えが、列と合うことも見る。
 fn parts<'a>(
     entity: &'a Entity,
     defs: &DefinitionTable,
     layers: &LayerTable,
 ) -> Vec<ShownPart<'a>> {
     let parts: Vec<_> = shown_parts(entity, defs, layers).collect();
-    assert_eq!(is_shown(entity, defs, layers), !parts.is_empty());
-    assert_eq!(
-        shown_bbox(entity, defs, layers).is_some(),
-        !parts.is_empty()
-    );
+    let is_empty = match &entity.geom {
+        Geometry::Instance(inst) => resolve_entities(inst, defs).is_empty(),
+        _ => false,
+    };
+    let hidden = parts.is_empty() && !is_empty;
+    assert_eq!(is_hidden(entity, defs, layers), hidden);
+    let shown = !parts.is_empty();
+    assert_eq!(shown_bbox(entity, defs, layers).is_some(), shown);
     parts
 }
 
@@ -218,14 +221,20 @@ fn contents_off_layer_zero_look_the_same_after_exploding() {
     }
 }
 
-/// 中身の無い定義と、定義の見つからないインスタンスには、見えるものが無い。
+/// 中身の無いインスタンスは、何も見えないが、隠れているのでもない。空のものだけを入れ子にしても同じ。
 #[test]
-fn an_instance_without_contents_shows_nothing() {
-    let l = layers();
+fn an_instance_without_contents_is_not_hidden() {
+    let mut l = layers();
     let mut defs = DefinitionTable::new();
     let empty = define(&mut defs, "空", Vec::new());
-    for table in [defs, DefinitionTable::new()] {
-        let instance = entity(placed(empty, 0.0), l.outer, NONE);
-        assert_eq!(parts(&instance, &table, &l.table), []);
+    let nested = vec![entity(placed(empty, 0.0), l.inner, NONE)];
+    let nested = define(&mut defs, "空の入れ子", nested);
+    l.hide(l.inner);
+    for def in [empty, nested] {
+        let instance = entity(placed(def, 0.0), l.outer, NONE);
+        assert_eq!(parts(&instance, &defs, &l.table), []);
+        assert!(!is_hidden(&instance, &defs, &l.table));
+        // 定義が見つからなくても、同じように扱う。
+        assert_eq!(parts(&instance, &DefinitionTable::new(), &l.table), []);
     }
 }
