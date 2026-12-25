@@ -92,7 +92,12 @@ impl DimStyles {
         }
         let name = record.find(3).map(|p| p.value.to_uppercase());
         let style = name.and_then(|name| self.by_name.get(&name));
-        own.or(style.copied().unwrap_or_default()).or(self.header)
+        let style = style.map_or(self.header, |style| DimStyle {
+            // スタイルに書いていない色は、引き出し線の色に従う印。ヘッダの色は、これから描く寸法のもの。
+            color: style.color.or(Some(0)),
+            ..style.or(self.header)
+        });
+        own.or(style)
     }
 }
 

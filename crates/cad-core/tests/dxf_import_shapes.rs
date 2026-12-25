@@ -730,3 +730,23 @@ fn lost_shapes_say_whether_their_lines_are_in_the_drawing() {
     assert_eq!(of(&(read.repeat(2) + &solid)), [dimension(2, true), fill]);
     assert_eq!(of(&(read + &missing)), [dimension(2, false)]);
 }
+
+/// 引き出し線の色は、スタイルに色が書いていなければ、引き出し線のもの。ヘッダの色（これから描く寸法の色）では
+/// 塗り替えない。
+#[test]
+fn the_header_color_does_not_repaint_leaders_with_a_style() {
+    let leader = |style: &str| {
+        let points = at(10, 0.0, 0.0) + &at(10, 30.0, 0.0);
+        g(0, "LEADER") + &g(8, "0") + &g(62, 3) + &g(3, style) + &g(71, 0) + &points
+    };
+    let header = section("HEADER", &setting("$DIMCLRD", 70, 178));
+    let style = |name: &str, values: &str| g(0, "DIMSTYLE") + &g(2, name) + values;
+    let styles = style("PLAIN", "") + &style("RED", &g(176, 1));
+    let tables = g(0, "TABLE") + &g(2, "DIMSTYLE") + &styles + &g(0, "ENDTAB");
+    let leaders = leader("plain") + &leader("Red") + &leader("NONE");
+    let entities = section("ENTITIES", &leaders);
+    let report = read_ok(&(header + &section("TABLES", &tables) + &entities + &g(0, "EOF")));
+    let colors = report.document.entities().iter().map(|(_, e)| e.color);
+    let expected = [3, 1, 178].map(|n| ColorSpec::Aci(AciColor(n)));
+    assert_eq!(colors.collect::<Vec<_>>(), expected);
+}
