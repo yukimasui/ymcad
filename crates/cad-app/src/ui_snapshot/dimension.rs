@@ -197,3 +197,25 @@ fn ui_snapshot_dimension_variations() {
     add(&mut h, out);
     shot(&mut h, "dimension_c_variations");
 }
+
+/// 選んだ寸法の、つまみとパネル。1 つと、複数。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_dimension_panel() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let mut noted = linear(p(40.0, 60.0), p(200.0, 60.0), None, p(40.0, 90.0));
+    noted.text = Some("4-<>".to_owned());
+    let noted = noted.with_text_at(p(80.0, 90.0));
+    let vertical = linear(p(200.0, 60.0), p(200.0, 200.0), None, p(230.0, 60.0));
+    add(&mut h, vec![entity(noted), entity(vertical)]);
+    let ids: Vec<_> = h.state_mut().parts_mut().0.entities().ids().collect();
+    super::type_text(&mut h, "PR");
+    super::press(&mut h, egui::Key::Enter);
+    h.state_mut().parts_mut().1.selection.insert(ids[0]);
+    h.run_steps(STEPS);
+    shot(&mut h, "dimension_d_panel_one");
+    h.state_mut().parts_mut().1.selection.insert(ids[1]);
+    h.run_steps(STEPS);
+    shot(&mut h, "dimension_e_panel_several");
+}

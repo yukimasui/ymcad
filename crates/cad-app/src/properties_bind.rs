@@ -158,6 +158,11 @@ pub fn source(kind: Kind, key: Key) -> Option<Source> {
             Source::Unbindable
         }
 
+        (
+            Kind::Dimension,
+            N(F::DimTextHeight | F::DimArrowSize | F::DimScale | F::DimDecimals | F::DimFactor),
+        ) => Source::Unbindable,
+
         _ => return None,
     })
 }
@@ -433,6 +438,13 @@ mod tests {
             Geometry::Xline(Xline::horizontal(Point2::ORIGIN)),
             instance(),
             Geometry::Text(cad_core::Text::new(Point2::ORIGIN, 1.0, "文字")),
+            Geometry::Dimension(Box::new(cad_core::Dimension::new(
+                cad_core::DimShape::Radius {
+                    center: Point2::ORIGIN,
+                    on: Point2::new(1.0, 0.0),
+                },
+                cad_core::DimStyle::default(),
+            ))),
         ]
     }
 
@@ -501,6 +513,11 @@ mod tests {
             F::TextWidthFactor,
             F::TextLineSpacing,
             F::TextWrapWidth,
+            F::DimTextHeight,
+            F::DimArrowSize,
+            F::DimScale,
+            F::DimDecimals,
+            F::DimFactor,
         ];
         // 列挙の漏れを型で検出する（変種を足すとここで網羅されずに落ちる）。
         for f in fields {
@@ -529,7 +546,12 @@ mod tests {
                 | F::TextAngle
                 | F::TextWidthFactor
                 | F::TextLineSpacing
-                | F::TextWrapWidth => {}
+                | F::TextWrapWidth
+                | F::DimTextHeight
+                | F::DimArrowSize
+                | F::DimScale
+                | F::DimDecimals
+                | F::DimFactor => {}
             }
         }
         let toggles = [Toggle::Closed, Toggle::Flipped];
