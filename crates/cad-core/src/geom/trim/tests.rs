@@ -225,7 +225,13 @@ fn tangent_joints_are_not_crossings() {
         for radius in [0.5, 7.3, 30.0] {
             let corner = origin + Vec2::new(131.7, 83.1);
             let rounded = Polyline::rounded_rectangle(origin, corner, radius).unwrap();
+            // ふくらみが 6 桁に丸められた角丸（DXF から読んだもの）。直線と弧が、ごくわずかに食い込む。
+            let mut coarse = rounded.clone();
+            for v in coarse.vertices.iter_mut().filter(|v| v.bulge != 0.0) {
+                v.bulge = 0.414_214;
+            }
             for shape in [
+                coarse,
                 rounded.clone(),
                 rounded.reversed(),
                 Polyline::with_bulges(rounded.vertices.clone(), false),

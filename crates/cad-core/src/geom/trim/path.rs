@@ -200,7 +200,7 @@ impl Path {
         let (Some(on_a), Some(on_b)) = (Carrier::of(a), Carrier::of(b)) else {
             return;
         };
-        let mut hits = if joints.is_empty() {
+        let hits = if joints.is_empty() {
             match on_a.hits(&Blade::Segment(*b), self.tol) {
                 Some(hits) => hits,
                 None => return,
@@ -208,18 +208,12 @@ impl Path {
         } else {
             on_a.meet(&on_b)
         };
-        // 隣の区間とは、つなぎ目で必ず交わる。接している（角丸の）つなぎ目では計算の誤差が大きいので、
-        // 近さで見分けず、いちばん近い 1 つをつなぎ目とみなす。
-        for joint in &joints {
-            let far = |hit: &Option<Point2>| hit.map_or(f64::INFINITY, |p| p.dist(*joint));
-            let nearest = usize::from(far(&hits[1]) < far(&hits[0]));
-            hits[nearest] = None;
-        }
         for p in hits.into_iter().flatten() {
             if !is_on(a, p, self.tol) || !is_on(b, p, self.tol) {
                 continue;
             }
-            // 同じ円の続きのように重なって走っている区間には、交わる点は無い。
+            // 隣の区間とは、つなぎ目で必ず交わる。接している（角丸の）つなぎ目では計算の誤差が大きいので、
+            // 点の近さでなく、つなぎ目からそこまで 2 つが重なって走っているかで見分ける。同じ円の続きも同じ。
             let overlaps = |joint: &Point2| {
                 let middle = 0.5 * (along(a, p) + along(a, *joint)) / a.length();
                 on_b.offset(a.point_at(middle)).abs() <= self.tol
