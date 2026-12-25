@@ -110,6 +110,11 @@ fn name_of(kind: &str) -> &str {
         .map_or(kind, |(name, _)| name)
 }
 
+fn listed(lost: &[Lost]) -> String {
+    let each = lost.iter().map(|l| format!("{} {} 件", l.name, l.count));
+    each.collect::<Vec<_>>().join("、")
+}
+
 /// DXF の種類名（`MTEXT`）ごとの、図形の数。
 #[derive(Default)]
 pub(super) struct Kinds(BTreeMap<String, usize>);
@@ -144,13 +149,18 @@ impl Kinds {
         lost
     }
 
+    /// 人に見せる名前と数を並べた文（`文字 7 件、寸法 3 件`）。
+    pub(super) fn list(&self) -> String {
+        listed(&self.by_name())
+    }
+
     /// 今ある図形の線にした図形の知らせ。扱いが同じものを 1 行にまとめる。
     pub(super) fn simplified(&self) -> Vec<String> {
         let all = self.by_name();
         let line = |(names, how): (&[&str], &str)| {
             let some = all.iter().filter(|l| names.contains(&&*l.name));
-            let some: Vec<String> = some.map(|l| format!("{} {} 件", l.name, l.count)).collect();
-            (!some.is_empty()).then(|| format!("{}は、{how}", some.join("、")))
+            let some: Vec<Lost> = some.cloned().collect();
+            (!some.is_empty()).then(|| format!("{}は、{how}", listed(&some)))
         };
         SIMPLIFIED.into_iter().filter_map(line).collect()
     }

@@ -752,3 +752,59 @@ fn the_header_color_does_not_repaint_leaders_with_a_style() {
     let expected = [3, 1, 178].map(|n| ColorSpec::Aci(AciColor(n)));
     assert_eq!(colors.collect::<Vec<_>>(), expected);
 }
+
+/// 色や面の向きの値が壊れていても、前は読み飛ばしていた種類なので、ファイルは開ける。
+#[test]
+fn a_broken_color_or_plane_does_not_refuse_the_file() {
+    let no_color = spline(S_CURVE, &g(62, "red"));
+    let no_plane = spline(S_CURVE, &g(210, "x"));
+    let endless = g(0, "SOLID") + &at(10, 0.0, 0.0) + &at(11, 1.0, 0.0) + &at(12, 0.0, 1.0);
+    let report = entities(&(no_color + &no_plane + &endless + &g(230, "inf")));
+    let doc = &report.document;
+    let colors: Vec<ColorSpec> = doc.entities().iter().map(|(_, e)| e.color).collect();
+    assert_eq!(colors, [ColorSpec::ByLayer], "色の無いものと同じ");
+    assert_eq!(lost(&report), [("値の壊れた図形", 2), ("自由曲線", 1)]);
+
+    // 前から読んでいる種類は、今までどおり、場所を言って断る（ADR-0070 の決定 4）。
+    let text = section(
+        "ENTITIES",
+        &line("0", 1, 0.0).replace("62\n1\n", "62\nred\n"),
+    );
+    let err = read::read_from_str(&(text + &g(0, "EOF"))).expect_err("読めない");
+    assert!(err.to_string().contains("グループコード 62"), "{err}");
+}
+
+/// 寸法や表の絵の中で欠けた線は、黙って消えない。文字や、値 0 の倍率のほかの知らせとは別に、件数を 1 行で言う。
+#[test]
+fn pictures_with_missing_lines_are_said() {
+    let good = line("0", 0, 0.0);
+    let far = line("0", 0, 1e12);
+    let tilted = g(0, "CIRCLE") + &at(10, 0.0, 0.0) + &g(40, 1) + &g(210, 1) + &g(230, 0);
+    let xref = g(0, "BLOCK") + &g(2, "XREF") + &g(70, 4) + &at(10, 0.0, 0.0) + &g(0, "ENDBLK");
+    let huge = insert("ARROW", &(g(70, 32767) + &g(71, 32767)));
+    let text = g(0, "MTEXT") + &g(1, "12");
+    let missing = [
+        insert("NOWHERE", ""),
+        insert("XREF", ""),
+        huge,
+        far,
+        tilted,
+        insert("ARROW", &g(10, 1e12)),
+        // 絵の中の絵。
+        picture("DIMENSION", "*D0", ""),
+    ];
+    let mut blocks = xref + &block("ARROW", &good);
+    let mut dimensions = String::new();
+    for (i, body) in missing.iter().enumerate() {
+        blocks += &block(&format!("*D{i}"), &(good.clone() + body));
+        dimensions += &picture("DIMENSION", &format!("*D{i}"), "");
+    }
+    blocks += &(block("*D90", &(good.clone() + &text)) + &block("*T1", &(good + &missing[0])));
+    dimensions += &(picture("DIMENSION", "*D90", "") + &picture("ACAD_TABLE", "*T1", ""));
+    let report = drawing(&blocks, &dimensions);
+    let expected = [
+        "寸法 8 件、表 1 件は、線だけを読み込みました（文字はまだ出ません）",
+        "寸法 7 件、表 1 件は、中の線の一部を読み込めませんでした（外部参照・値の壊れた線など）",
+    ];
+    assert_eq!(report.warnings, expected);
+}

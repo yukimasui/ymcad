@@ -337,6 +337,8 @@ fn the_current_layer_on_open_is_one_that_shows_what_is_drawn() {
     };
     let wall = g(9, "$CLAYER") + &g(8, "WALL");
     assert_eq!(current("", "", &wall), "WALL");
+    let other_case = g(9, "$CLAYER") + &g(8, "Wall");
+    assert_eq!(current("", "", &other_case), "WALL", "大文字と小文字の違い");
     assert_eq!(current("", "", ""), "0");
     assert_eq!(current("", "", &(g(9, "$CLAYER") + &g(8, "NOWHERE"))), "0");
     for hidden in [&frozen, &off, &locked] {

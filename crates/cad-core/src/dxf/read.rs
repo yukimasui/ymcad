@@ -191,13 +191,12 @@ struct Reader<'a> {
     layers: HashMap<&'a str, usize>,
     /// ブロックの名前（大文字にそろえたもの）→ 番号。
     blocks: HashMap<String, usize>,
-    /// 曲線の近似に使った頂点の数（[`shapes::parse`]）。
-    curve_vertices: usize,
+    curves: curve::Budget,
     dim_styles: DimStyles,
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &'a str) -> Result<Self> {
+    fn new(text: &'a str, limits: &build::Limits) -> Result<Self> {
         let mut reader = Self {
             lines: Lines::new(text),
             next: None,
@@ -208,7 +207,7 @@ impl<'a> Reader<'a> {
             true_colors: HashMap::new(),
             layers: HashMap::new(),
             blocks: HashMap::new(),
-            curve_vertices: 0,
+            curves: curve::Budget::new(limits.fine_vertices, limits.max_vertices),
             dim_styles: DimStyles::default(),
         };
         reader.advance()?;
@@ -774,6 +773,10 @@ struct Tally {
     meshes: usize,
     /// ymcad に同じ種類が無く、今ある図形の線にした図形。
     simplified: Kinds,
+    /// そのうち、曲線が多いので、粗く近似したものの件数。
+    coarse: usize,
+    /// 曲線が多すぎるので読まなかった図形。
+    too_many: Kinds,
     /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
     broken_bulges: usize,
 }
@@ -801,7 +804,8 @@ impl Tally {
     /// 読まなかった図形。
     fn left_out(&self) -> Kinds {
         let mut kinds = Kinds::default();
-        for part in [&self.unread, &self.hidden, &self.oblique, &self.broken] {
+        let reasons = [&self.unread, &self.hidden, &self.oblique];
+        for part in reasons.into_iter().chain([&self.broken, &self.too_many]) {
             kinds.absorb(part);
         }
         kinds
@@ -814,6 +818,8 @@ impl Tally {
         self.broken.absorb(&other.broken);
         self.meshes += other.meshes;
         self.simplified.absorb(&other.simplified);
+        self.coarse += other.coarse;
+        self.too_many.absorb(&other.too_many);
         self.broken_bulges += other.broken_bulges;
     }
 }
@@ -826,10 +832,16 @@ struct CommonAttrs {
     color: ColorSpec,
     ocs: Ocs,
     looks: OwnLooks,
+    /// 押し出し方向の値が読めない。`shapes::KINDS` の図形だけ。
+    is_broken: bool,
 }
 
 impl CommonAttrs {
+    /// 読めない値は、エラーにする（ADR-0070 の決定 4）。ただし、前は読み飛ばしていた種類（`shapes::KINDS`）では、
+    /// 値 1 つのために、開けていたファイルを開けなくしない。色は書いていないものとし、押し出し方向は、その図形だけを
+    /// 値の壊れた図形にする。
     fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Result<Self> {
+        let is_lenient = shapes::KINDS.contains(&record.kind);
         let mut layer = "0";
         let mut color = ColorSpec::ByLayer;
         let mut true_color = None;
@@ -838,11 +850,19 @@ impl CommonAttrs {
         for &p in shapes::common_attrs(record) {
             match p.code {
                 8 => layer = p.value,
-                62 => color = color_from_pair(p, &mut looks)?,
+                62 => match color_from_pair(p, &mut looks) {
+                    Err(_) if is_lenient => {}
+                    read => color = read?,
+                },
                 420 => true_color = reader.true_color(p.value),
-                210 => extrusion[0] = parse_f64_pair(p)?,
-                220 => extrusion[1] = parse_f64_pair(p)?,
-                230 => extrusion[2] = parse_f64_pair(p)?,
+                210 | 220 | 230 => {
+                    let i = usize::from(p.code >= 220) + usize::from(p.code == 230);
+                    extrusion[i] = if is_lenient {
+                        curve::number(p)
+                    } else {
+                        parse_f64_pair(p)?
+                    };
+                }
                 _ => looks.take(p),
             }
         }
@@ -856,6 +876,7 @@ impl CommonAttrs {
             color,
             ocs: Ocs::from_extrusion(extrusion),
             looks,
+            is_broken: is_lenient && !extrusion.iter().all(|e| e.is_finite()),
         })
     }
 }
@@ -1134,6 +1155,11 @@ fn parse_entity<'a>(
     };
 
     let mut common = CommonAttrs::read(reader, record)?;
+    if common.is_broken {
+        tally.broken.add(kind);
+        return Ok(());
+    }
+    reader.curves.start();
     let shape = match kind {
         "LINE" => RawShape::Geom(parse_line(record, &mut common)?),
         "CIRCLE" => RawShape::Geom(parse_circle(record)?),
@@ -1146,6 +1172,7 @@ fn parse_entity<'a>(
             None => {
                 // 文字だけのマルチ引き出し線・辺を全部隠した面・真上へ伸びる作図線は、壊れていない。
                 let kinds = match kind {
+                    _ if reader.curves.is_over => &mut tally.too_many,
                     "MULTILEADER" | "MLEADER" | "3DFACE" | "XLINE" => &mut tally.unread,
                     _ => &mut tally.broken,
                 };
@@ -1175,6 +1202,7 @@ fn parse_entity<'a>(
     }
     if shapes::is_simplified(kind, &shape) {
         tally.simplified.add(kind);
+        tally.coarse += usize::from(reader.curves.is_coarse);
     } else if matches!(shape, RawShape::Lines(_)) {
         tally.meshes += 1;
     }
@@ -1308,7 +1336,7 @@ pub fn read_from_str(text: &str) -> Result<ReadReport> {
 /// [`read_from_str`] の本体。上限をテストから差し込めるように分けてある。
 fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
     let cut = cut_short(text);
-    let mut reader = Reader::new(&text[..cut.unwrap_or(text.len())])?;
+    let mut reader = Reader::new(&text[..cut.unwrap_or(text.len())], &limits)?;
     let mut parsed = Parsed::default();
     let mut has_entities = false;
 

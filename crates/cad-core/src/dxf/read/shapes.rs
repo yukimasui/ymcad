@@ -3,7 +3,6 @@
 use super::{curve, leader, mesh, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
 use crate::dxf::encoding;
 use crate::entity::Geometry;
-use crate::geom::tolerance::CURVE_FIT_RATIO;
 use crate::geom::{Line, Point2, Polyline, Vec2, Xline};
 
 /// ここで読む種類。
@@ -63,27 +62,18 @@ pub(super) fn parse(
     // ほかはどれも、座標はワールド座標。
     common.ocs = Ocs::Identity;
     let attrs = &record.attrs[..];
-    let ratio = curve_ratio(reader);
-    let shape = match record.kind {
-        "ELLIPSE" => RawShape::Geom(curve::ellipse(attrs, ratio)?),
-        "HELIX" => RawShape::Geom(curve::spline(part(attrs, "AcDbSpline"), ratio)?),
-        "SPLINE" => RawShape::Geom(curve::spline(attrs, ratio)?),
+    Some(match record.kind {
+        "ELLIPSE" => RawShape::Geom(curve::ellipse(attrs, &mut reader.curves)?),
+        "HELIX" => RawShape::Geom(curve::spline(
+            part(attrs, "AcDbSpline"),
+            &mut reader.curves,
+        )?),
+        "SPLINE" => RawShape::Geom(curve::spline(attrs, &mut reader.curves)?),
         "3DFACE" => face(record)?,
         "XLINE" => RawShape::Geom(Geometry::Xline(xline(record)?)),
-        "LEADER" => RawShape::Lines(leader::leader(&reader.dim_styles, record, common, ratio)?),
-        _ => RawShape::Lines(leader::multileader(record, ratio)?),
-    };
-    let lines = match &shape {
-        RawShape::Geom(geom) => std::slice::from_ref(geom),
-        RawShape::Lines(lines) => lines,
-        RawShape::Insert(_) | RawShape::Picture(_) => &[],
-    };
-    for line in lines {
-        if let Geometry::Polyline(p) = line {
-            reader.curve_vertices += p.vertices.len();
-        }
-    }
-    Some(shape)
+        "LEADER" => RawShape::Lines(leader::leader(reader, record, common)?),
+        _ => RawShape::Lines(leader::multileader(record, &mut reader.curves)?),
+    })
 }
 
 /// 塗りや面の、4 つの角。4 つ目が無ければ（三角形）、3 つ目と同じ点。3 つ目まで無ければ `None`。
@@ -174,21 +164,6 @@ pub(super) fn is_simplified(kind: &str, shape: &RawShape) -> bool {
             | RawShape::Picture(_)
     );
     KINDS.contains(&kind) && !is_exact
-}
-
-/// 図面全体で、曲線の近似に使った頂点がこの数を超えたら、残りの曲線は粗くする。
-///
-/// 楕円 1 つは、ファイルでは 70 バイト、近似すると 100 頂点（2.7 KB）ほどになる。楕円だけの 10 MB の DXF を
-/// 全部細かく近似すると、400 MB・7 秒かかる。実務の図面の曲線は、多くても数千本で、ここには届かない。
-const MANY_CURVE_VERTICES: usize = 2_000_000;
-
-/// 次の曲線を、差し渡しのどれだけの比まで離してよいか。
-fn curve_ratio(reader: &Reader<'_>) -> f64 {
-    if reader.curve_vertices > MANY_CURVE_VERTICES {
-        CURVE_FIT_RATIO * 100.0
-    } else {
-        CURVE_FIT_RATIO
-    }
 }
 
 /// 属性のうち、`100` の印が `name` の部分。無ければ空。

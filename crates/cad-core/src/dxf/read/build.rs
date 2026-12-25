@@ -81,17 +81,34 @@ const MAX_EXPANDED_ENTITIES: usize = 1_000_000;
 /// 円も、縦横の倍率が違うと 70 頂点ほどの折れ線になる。
 const VERTICES_PER_ENTITY: usize = 16;
 
+/// 図面全体で、曲線の近似に使った頂点がこの数を超えたら、残りの曲線は粗くする（[`super::curve::Budget`]）。
+///
+/// 楕円なら 2 万個ほど。実務の図面の曲線は、多くても数千本で、ここには届かない。
+const FINE_CURVE_VERTICES: usize = 2_000_000;
+
+/// 曲線の近似に使う頂点の数の上限（図面全体で）。これを超える曲線は読まない。
+///
+/// 粗くした楕円は 1 つ 30 頂点ほどなので、合わせて 27 万個ほどまで。楕円だけの 19 MB の DXF で、
+/// 860 MB・3.5 秒になる（上限が無いと、1.5 GB・9 秒）。
+const MAX_CURVE_VERTICES: usize = 10_000_000;
+
 /// 読み込みの上限。テストで小さな値を差し込めるように引数で渡す。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Limits {
     /// 縦横別倍率の展開と MINSERT で増やす図形の数の上限（図面全体で）。
     pub max_expanded: usize,
+    /// 曲線の近似に使う頂点がこの数を超えたら、残りの曲線は粗くする。
+    pub fine_vertices: usize,
+    /// 曲線の近似に使う頂点の数の上限。超える曲線は読まない。
+    pub max_vertices: usize,
 }
 
 impl Limits {
     /// 実際の読み込みで使う上限。
     pub(super) const DEFAULT: Self = Self {
         max_expanded: MAX_EXPANDED_ENTITIES,
+        fine_vertices: FINE_CURVE_VERTICES,
+        max_vertices: MAX_CURVE_VERTICES,
     };
 }
 
@@ -165,6 +182,8 @@ struct ExpansionHits {
     too_deep: usize,
     /// 展開で作る図形の上限に達した。
     budget: usize,
+    /// 寸法や表の絵の中に、読めない線があった。絵のブロックは定義にならないので、ほかでは数えない。
+    missing: usize,
 }
 
 /// 組み立て中に数える、警告のもと。
@@ -195,6 +214,8 @@ struct Log {
     expanded_entities: usize,
     /// 展開の中で起きたこと。外側の `INSERT` 1 件ごとに 1 回だけ数えるための通し番号。
     hits: ExpansionHits,
+    /// 絵の中の線の一部が読めなかった、寸法と表。
+    incomplete: Kinds,
     /// 循環する参照になるので読まなかった `INSERT`。
     cycles: Names,
     /// 定義の無いブロックへの参照。
@@ -259,7 +280,10 @@ impl Log {
         if self.tally.meshes > 0 {
             drawn.push(Lost::drawn("メッシュ", self.tally.meshes));
         }
-        let mut lost = self.tally.unread.by_name();
+        let mut gone = Kinds::default();
+        gone.absorb(&self.tally.unread);
+        gone.absorb(&self.tally.too_many);
+        let mut lost = gone.by_name();
         // 絵のある寸法と無い寸法が混ざっていれば、同じ名前が 2 つ並ぶ。
         lost.extend(drawn);
         lost.extend(
@@ -283,17 +307,30 @@ impl Log {
             );
         }
         if self.tally.unread.count() > 0 {
-            let kinds = self.tally.unread.by_name();
-            let kinds: Vec<String> = kinds
-                .iter()
-                .map(|kind| format!("{} {} 件", kind.name, kind.count))
-                .collect();
             w.push(format!(
                 "読み込めない種類の図形は飛ばしました: {}",
-                kinds.join("、")
+                self.tally.unread.list()
             ));
         }
         w.extend(self.tally.simplified.simplified());
+        if self.tally.coarse > 0 {
+            w.push(format!(
+                "曲線が多いため、{} 件は粗く近似しました（ずれは、曲線の大きさの 1000 分の 1 まで）",
+                self.tally.coarse
+            ));
+        }
+        if self.tally.too_many.count() > 0 {
+            w.push(format!(
+                "曲線が多すぎるため、{}は読み込みませんでした",
+                self.tally.too_many.list()
+            ));
+        }
+        if self.incomplete.count() > 0 {
+            w.push(format!(
+                "{}は、中の線の一部を読み込めませんでした（外部参照・値の壊れた線など）",
+                self.incomplete.list()
+            ));
+        }
         if self.layouts.count() > 0 {
             w.push(format!(
                 "{}用紙（レイアウト）の図形 {} 件は読み込みませんでした",
@@ -802,8 +839,12 @@ impl Converter<'_> {
     ) {
         // ファイル上の問題（参照先・倍率・個数）は、定義の中身を入れるときか図面の図形を
         // 読むときに 1 回だけ数える。展開の中で同じ INSERT に出会っても数えない（[`Log`]）。
+        // ただし、寸法や表の絵のブロックは定義にならないので、絵を読むたびに、欠けたことだけを数える。
         let count = !in_expansion;
         let is_picture = matches!(raw.shape, RawShape::Picture(_));
+        let is_in_picture = in_expansion && self.owner.is_some_and(|owner| owner.is_picture);
+        let missing_before = self.log.hits.missing;
+        self.log.hits.missing += usize::from(is_in_picture);
         let before = out.len();
         let key = rec.key;
         let Some(block) = self.table.blocks.get(&key).copied() else {
@@ -865,6 +906,9 @@ impl Converter<'_> {
             return;
         }
 
+        // ここまで来れば、参照先は読める。
+        self.log.hits.missing = missing_before;
+
         let xform = InsertXform {
             base: block.base,
             insert: rec.insert,
@@ -897,6 +941,15 @@ impl Converter<'_> {
             // 縦横の倍率が違うか、寸法や表の絵。中身を写して展開する。
             _ if stack.len() >= MAX_NESTING_DEPTH => self.log.hits.too_deep += 1,
             _ => {
+                if is_picture {
+                    let Tally {
+                        broken,
+                        oblique,
+                        too_many,
+                        ..
+                    } = &block.contents.tally;
+                    self.log.hits.missing += broken.count() + oblique.count() + too_many.count();
+                }
                 stack.push(key);
                 let (layer, color) = self.look(raw);
                 let outside = self.owner.replace(Owner {
@@ -931,12 +984,14 @@ impl Converter<'_> {
         }
         if is_picture {
             // 絵の中に線が無い（文字だけ・空の）ものは、出ていない。
-            let kinds = if out.len() > before {
-                &mut self.log.tally.simplified
+            if out.len() == before {
+                self.log.tally.unread.add(raw.kind);
             } else {
-                &mut self.log.tally.unread
-            };
-            kinds.add(raw.kind);
+                self.log.tally.simplified.add(raw.kind);
+                if self.log.hits.missing > missing_before {
+                    self.log.incomplete.add(raw.kind);
+                }
+            }
         } else if expanded {
             self.log.expanded += 1;
         }
@@ -1174,7 +1229,13 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     log.deep_definitions = count_too_deep(doc.definitions(), &order_ids);
 
     let current = parsed.current_layer.as_deref();
-    let current = current.and_then(|name| doc.layers().by_name(name));
+    let current = current.and_then(|name| {
+        let layers = doc.layers();
+        // DXF のレイヤ名は大文字・小文字を区別しない。ymcad は区別するので、同じ書き方のものを先に探す。
+        let is_same = |other: &str| other.to_uppercase() == name.to_uppercase();
+        let any_case = || layers.iter().find(|(_, l)| is_same(&l.name));
+        layers.by_name(name).or_else(|| Some(any_case()?.0))
+    });
     let current = doc.layers().current_on_open(current);
     doc.apply(Box::new(SetCurrentLayer::new(current)))?;
 
@@ -1194,9 +1255,17 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
 
 #[cfg(test)]
 mod tests {
-    use super::super::read_with_limits;
+    use super::super::{read_with_limits, ReadReport};
     use super::Limits;
     use crate::entity::Geometry;
+
+    /// 増やす図形の上限だけを、`max_expanded` にしたもの。
+    fn few(max_expanded: usize) -> Limits {
+        Limits {
+            max_expanded,
+            ..Limits::DEFAULT
+        }
+    }
 
     fn g(code: i32, v: impl std::fmt::Display) -> String {
         format!("{code}\n{v}\n")
@@ -1239,6 +1308,43 @@ mod tests {
             + &g(0, "EOF")
     }
 
+    /// 曲線が多すぎると、粗く近似したことと、読まなかったことを言う。使わないブロックの中身は数えない。
+    #[test]
+    fn many_curves_are_said_to_be_coarse_or_left_out() {
+        let ellipse =
+            |layer: &str| g(0, "ELLIPSE") + &g(8, layer) + &g(11, 9.0) + &g(21, 0.0) + &g(40, 0.5);
+        let face =
+            g(0, "3DFACE") + &g(10, 0) + &g(20, 0) + &g(11, 1) + &g(21, 0) + &g(12, 1) + &g(22, 1);
+        let read = |fine_vertices, max_vertices| {
+            let limits = Limits {
+                fine_vertices,
+                max_vertices,
+                ..Limits::DEFAULT
+            };
+            let unused = block("*U1", &ellipse("0"));
+            let text = dxf(&unused, &(ellipse("0") + &face.repeat(50) + &ellipse("0")));
+            read_with_limits(&text, limits).expect("読める")
+        };
+        let coarse =
+            "曲線が多いため、2 件は粗く近似しました（ずれは、曲線の大きさの 1000 分の 1 まで）";
+        let over = "曲線が多すぎるため、楕円 2 件は読み込みませんでした";
+        let has = |report: &ReadReport, line: &str| report.warnings.iter().any(|w| w == line);
+        // 1 つ 100 頂点ほど。面の頂点は数えない。
+        let plenty = read(300, usize::MAX);
+        assert!(plenty.warnings.iter().all(|w| !w.starts_with("曲線が")));
+        assert!(has(&read(50, usize::MAX), coarse));
+        let left_out = read(50, 80);
+        assert!(has(&left_out, over), "{:?}", left_out.warnings);
+        assert_eq!(left_out.document.entities().len(), 50);
+        assert_eq!(left_out.unread["ELLIPSE"], 2);
+        let lost = left_out
+            .lost
+            .iter()
+            .find(|l| l.name == "楕円")
+            .expect("ある");
+        assert!(lost.count == 2 && !lost.is_drawn, "{lost:?}");
+    }
+
     /// 展開で作る図形は上限で止まり、打ち切った INSERT の数を警告する。
     #[test]
     fn expansion_stops_at_the_limit_and_warns() {
@@ -1246,8 +1352,7 @@ mod tests {
         let ents: String = (0..3)
             .map(|i| stretched_insert("E", 10.0 * f64::from(i)))
             .collect();
-        let report = read_with_limits(&dxf(&block("E", &body), &ents), Limits { max_expanded: 7 })
-            .expect("読める");
+        let report = read_with_limits(&dxf(&block("E", &body), &ents), few(7)).expect("読める");
         assert_eq!(report.document.entities().len(), 7, "上限ちょうどで止まる");
         let w = report
             .warnings
@@ -1266,9 +1371,7 @@ mod tests {
         // 縦横の倍率が違う 100 個の格子を、10 件。図形の数だけなら、上限ちょうど。
         let grids = (minsert("E", 10) + &g(41, 2.0)).repeat(10);
         let placed = |shape: &str| -> Vec<usize> {
-            let limits = Limits {
-                max_expanded: limit,
-            };
+            let limits = few(limit);
             let text = dxf(&block("E", shape), &grids);
             let report = read_with_limits(&text, limits).expect("読める");
             let shapes = report.document.entities().iter();
@@ -1346,13 +1449,7 @@ mod tests {
             .map(|i| stretched_insert("L6", f64::from(i)))
             .collect();
         let limit = 50;
-        let report = read_with_limits(
-            &dxf(&blocks, &ents),
-            Limits {
-                max_expanded: limit,
-            },
-        )
-        .expect("読める");
+        let report = read_with_limits(&dxf(&blocks, &ents), few(limit)).expect("読める");
         // 図面の図形に先に回すので、図面には上限ちょうどの図形が出る
         // （定義の中身を先にすると、定義が上限を使い切って図面が空になる）。
         assert_eq!(report.document.entities().len(), limit);
@@ -1378,8 +1475,7 @@ mod tests {
         let blocks = block("E", &line(0.0)) + &block("OUTER", &minsert("E", 10));
         // 100 個 × 3 のうち 2 件と、残りの枠に収まる 40 個。1 個だけの参照は数えない。
         let ents = minsert("E", 10).repeat(3) + &minsert("E", 4) + &insert("E").repeat(300);
-        let report =
-            read_with_limits(&dxf(&blocks, &ents), Limits { max_expanded: 250 }).expect("読める");
+        let report = read_with_limits(&dxf(&blocks, &ents), few(250)).expect("読める");
         assert_eq!(report.document.entities().len(), 100 * 2 + 40 + 300);
         // 3 件目と、部品の中の 1 件。
         let expected = "図面全体で並べる図形が多すぎるため、MINSERT 2 件を読み込みませんでした";
@@ -1394,7 +1490,7 @@ mod tests {
     fn references_that_place_nothing_count_in_an_expansion() {
         let is_cut = |blocks: &str, outermost: &str, max_expanded| {
             let text = dxf(blocks, &(insert(outermost) + &g(41, 2.0)));
-            let report = read_with_limits(&text, Limits { max_expanded }).expect("読める");
+            let report = read_with_limits(&text, few(max_expanded)).expect("読める");
             assert_eq!(report.document.entities().len(), 0);
             report.warnings.iter().any(|w| w.contains("打ち切り"))
         };

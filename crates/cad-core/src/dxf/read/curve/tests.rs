@@ -8,6 +8,11 @@ fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
+/// 歯止めの無い、いつもの細かさ。
+fn plenty() -> Budget {
+    Budget::new(usize::MAX, usize::MAX)
+}
+
 /// 組の並び。
 fn pairs<'a>(all: &[(i32, &'a str)]) -> Vec<Pair<'a>> {
     let pair = |&(code, value)| Pair {
@@ -61,7 +66,7 @@ impl BSpline {
     }
 
     fn fitted(&self) -> Option<Geometry> {
-        fit(&self.beziers()?, CURVE_FIT_RATIO)
+        fit(&self.beziers()?, &mut plenty())
     }
 }
 
@@ -339,7 +344,7 @@ fn a_curve_through_points_is_smooth() {
     }
     let twice = [points[0], points[0], points[1]];
     assert!(
-        matches!(through(&twice, CURVE_FIT_RATIO), Some(Geometry::Line(_))),
+        matches!(through(&twice, &mut plenty()), Some(Geometry::Line(_))),
         "重なる点"
     );
     for broken in [
@@ -347,7 +352,7 @@ fn a_curve_through_points_is_smooth() {
         &[points[0]; 3],
         &[points[0], p(f64::NAN, 0.0)],
     ] {
-        assert_eq!(through(broken, CURVE_FIT_RATIO), None);
+        assert_eq!(through(broken, &mut plenty()), None);
     }
 }
 
@@ -381,7 +386,7 @@ fn ellipses_follow_their_formula() {
         if is_back {
             attrs.extend(back);
         }
-        let geom = ellipse(&pairs(&attrs), CURVE_FIT_RATIO).expect("読める");
+        let geom = ellipse(&pairs(&attrs), &mut plenty()).expect("読める");
         let curve = on_ellipse(is_back, from, to);
         assert_fits(&geom, &curve);
         assert_eq!(polyline(&geom).closed, eq_angle(to - from, 0.0), "{ends:?}");
@@ -392,7 +397,7 @@ fn ellipses_follow_their_formula() {
 /// 比が 1 なら、円か円弧。裏を向いた面と、傾いた面から見て円になるものも。
 #[test]
 fn round_ellipses_become_circles() {
-    let circle = |attrs: &[(i32, &str)]| ellipse(&pairs(attrs), CURVE_FIT_RATIO).expect("読める");
+    let circle = |attrs: &[(i32, &str)]| ellipse(&pairs(attrs), &mut plenty()).expect("読める");
     let round = [(10, "5"), (11, "3"), (21, "4"), (40, "1")];
     let whole = Geometry::Circle(Circle::new(p(5.0, 0.0), 5.0));
     assert_eq!(circle(&round), whole);
@@ -423,7 +428,7 @@ fn round_ellipses_become_circles() {
 #[test]
 fn flat_and_broken_ellipses() {
     let edge_on = [(11, "2"), (40, "0.5"), (220, "1"), (230, "0")];
-    let geom = ellipse(&pairs(&edge_on), CURVE_FIT_RATIO).expect("読める");
+    let geom = ellipse(&pairs(&edge_on), &mut plenty()).expect("読める");
     let box_ = polyline(&geom).bbox();
     assert!(box_.min.eq_tol(p(-2.0, 0.0)) && box_.max.eq_tol(p(2.0, 0.0)));
     for broken in [
@@ -433,10 +438,68 @@ fn flat_and_broken_ellipses() {
         [(11, "2"), (42, "nan")],
         [(11, "1e300"), (40, "0.5")],
     ] {
-        assert_eq!(
-            ellipse(&pairs(&broken), CURVE_FIT_RATIO),
-            None,
-            "{broken:?}"
-        );
+        assert_eq!(ellipse(&pairs(&broken), &mut plenty()), None, "{broken:?}");
     }
+}
+
+/// 重みがけた違いでも、許す幅に収まる。パラメータで等しく取った点は重い側の端に集まるので、曲線の上に広く散らす。
+#[test]
+fn very_uneven_weights_still_fit() {
+    let controls = [p(0.0, 0.0), p(10.0, 30.0), p(40.0, -20.0), p(60.0, 25.0)];
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    for power in [4, 12, 16, 24, 36] {
+        let heavy = f64::from(power).exp2();
+        for heavies in [[false, true, true, false], [true, false, false, false]] {
+            let weights = heavies.map(|is_heavy| if is_heavy { heavy } else { 1.0 });
+            let spline = spline_of(3, &knots, &weights, &controls);
+            let geom = spline.fitted().expect("読める");
+            let shape = polyline(&geom);
+            let tolerance = shape.bbox().size().len() * CURVE_FIT_RATIO;
+            for n in 0..2000 {
+                let t = 1.0 / (1.0 + (50.0 - f64::from(n) / 20.0).exp2());
+                let away = shape.dist_to(spline.by_definition(t));
+                assert!(away <= 1.01 * tolerance, "2^{power} {heavies:?}: {away}");
+            }
+        }
+    }
+}
+
+/// 点とみなす幅のそばまで小さい曲線は、割り続けずに終わる。点に潰れたものは読まない。
+#[test]
+fn tiny_curves_take_few_vertices() {
+    let mut most = 0;
+    for times in [0.4, 1.0, 3.0, 10.0, 50.0, 1000.0, 1_000_000.0] {
+        let major = (times * EPS_LEN).to_string();
+        let attrs = [(11, &*major), (40, "0.5")];
+        match ellipse(&pairs(&attrs), &mut plenty()) {
+            Some(geom) => most = most.max(polyline(&geom).vertices.len()),
+            None => assert!(times < 1.0, "{times}"),
+        }
+    }
+    assert!((100..=400).contains(&most), "{most}");
+}
+
+/// 頂点が多くなると、残りの曲線は粗くなり、上限を超える曲線からは読まない。
+#[test]
+fn many_curves_get_coarse_and_then_stop() {
+    let one = |budget: &mut Budget| {
+        budget.start();
+        let geom = fit(&wave().beziers()?, budget)?;
+        // 終点は、あとで足す。
+        Some(polyline(&geom).vertices.len() - 1)
+    };
+    let fine = one(&mut plenty()).expect("読める");
+    let mut budget = Budget::new(fine, 3 * fine);
+    let mut sizes = Vec::new();
+    while let Some(size) = one(&mut budget) {
+        assert!(sizes.len() < 20, "止まらない");
+        assert_eq!(budget.is_coarse, sizes.len() >= 2, "境は、超えた次から");
+        assert!(!budget.is_over);
+        sizes.push(size);
+    }
+    assert!(budget.is_over);
+    assert_eq!(sizes[..2], [fine, fine]);
+    assert!(sizes[2] < fine / 3, "{sizes:?}");
+    assert!(sizes.iter().sum::<usize>() <= 3 * fine, "{sizes:?}");
+    assert_eq!(one(&mut budget), None, "超えた後は、もう読まない");
 }

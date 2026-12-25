@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::{curve, CommonAttrs, Pair, Record};
+use super::curve::{self, Budget};
+use super::{CommonAttrs, Pair, Reader, Record};
 use crate::entity::Geometry;
 use crate::geom::{Line, Point2, Polyline, Vec2};
 use crate::layer::{AciColor, ColorSpec};
@@ -110,12 +111,11 @@ fn take_point(points: &mut Vec<Point2>, p: Pair<'_>, code: i32) {
 
 /// `LEADER` を線にする。点が足りなければ `None`。
 pub(super) fn leader(
-    styles: &DimStyles,
+    reader: &mut Reader<'_>,
     record: &Record<'_>,
     common: &mut CommonAttrs,
-    ratio: f64,
 ) -> Option<Vec<Geometry>> {
-    let style = styles.of(record);
+    let style = reader.dim_styles.of(record);
     match style.color.map(u8::try_from) {
         Some(Ok(aci @ 1..)) => {
             common.color = ColorSpec::Aci(AciColor(aci));
@@ -133,15 +133,20 @@ pub(super) fn leader(
     // 書いていなければ、矢印がある。
     let has_arrow = record.find(71).is_none() || record.is_set(71);
     let arrow = if has_arrow { style.arrow_length() } else { 0.0 };
-    draw(&points, record.is_set(72), arrow, ratio)
+    draw(&points, record.is_set(72), arrow, &mut reader.curves)
 }
 
 /// 引き出し線 1 本。最初の点に、長さ `arrow` の矢印を付ける（0 なら付けない）。
-fn draw(points: &[Point2], is_curved: bool, arrow: f64, ratio: f64) -> Option<Vec<Geometry>> {
+fn draw(
+    points: &[Point2],
+    is_curved: bool,
+    arrow: f64,
+    curves: &mut Budget,
+) -> Option<Vec<Geometry>> {
     let line = match points {
         [] | [_] => return None,
         [a, b] => Geometry::Line(Line::new(*a, *b)),
-        _ if is_curved => curve::through(points, ratio)?,
+        _ if is_curved => curve::through(points, curves)?,
         _ => Geometry::Polyline(Polyline::new(points.to_vec(), false)),
     };
     let first = points[1] - points[0];
@@ -160,7 +165,7 @@ fn draw(points: &[Point2], is_curved: bool, arrow: f64, ratio: f64) -> Option<Ve
 /// `MULTILEADER` の引き出し線の部分を線にする。1 本も無ければ `None`。
 ///
 /// 文字と、文字の代わりのブロックは出さない。図形の中に、入れ子の組が文字の印（`LEADER{`）で書かれている。
-pub(super) fn multileader(record: &Record<'_>, ratio: f64) -> Option<Vec<Geometry>> {
+pub(super) fn multileader(record: &Record<'_>, curves: &mut Budget) -> Option<Vec<Geometry>> {
     /// いま読んでいる組。
     enum Part {
         /// 図形そのもの。
@@ -241,7 +246,11 @@ pub(super) fn multileader(record: &Record<'_>, ratio: f64) -> Option<Vec<Geometr
             if i == 0 || !bends {
                 points.extend(last.filter(|last| points.last() != Some(last)));
             }
-            drawn.extend(draw(&points, is_curved, arrow, ratio).into_iter().flatten());
+            drawn.extend(
+                draw(&points, is_curved, arrow, curves)
+                    .into_iter()
+                    .flatten(),
+            );
         }
     }
     (!drawn.is_empty()).then_some(drawn)

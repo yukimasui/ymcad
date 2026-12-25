@@ -18,8 +18,11 @@ use crate::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyl
 /// 割らないための歯止め。
 const MAX_SPLITS: u32 = 10;
 
-/// スプラインの次数の上限。計算の手間が次数の 3 乗で増える。ほかの CAD が作るのは 10 くらいまで。
+/// スプラインの次数の上限。計算の手間が次数の 3 乗で増える。AutoCAD で上げられるのは 25 まで。
 const MAX_DEGREE: usize = 25;
+
+/// 曲線が多すぎるときに、差し渡しに対して、離れてよい比（[`Budget`]）。
+pub(super) const COARSE_RATIO: f64 = CURVE_FIT_RATIO * 100.0;
 
 /// 曲線との離れを調べる所。外れやすいまん中から見る。
 const SAMPLES: [f64; 7] = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875];
@@ -27,6 +30,9 @@ const SAMPLES: [f64; 7] = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875];
 /// 有理ベジエ曲線。制御点は `(x × 重み, y × 重み, 重み)`。
 #[derive(Clone, Debug)]
 struct Bezier(Vec<[f64; 3]>);
+
+/// ベジエ曲線 1 本ぶんの制御点の入れ物。
+type Controls = [[f64; 3]; MAX_DEGREE + 1];
 
 fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
@@ -50,16 +56,35 @@ impl Bezier {
     }
 
     fn point_at(&self, t: f64) -> Point2 {
-        // 1 本に何十回も呼ぶので、入れ物を確保しない。
-        let mut points = [[0.0; 3]; MAX_DEGREE + 1];
-        let points = &mut points[..self.0.len()];
-        points.copy_from_slice(&self.0);
-        for level in (1..points.len()).rev() {
-            for i in 0..level {
-                points[i] = mix(points[i], points[i + 1], t);
+        // 1 本に何十回も呼ぶので、割っていく計算（次数の 2 乗）はせず、重み（二項係数と `t` の累乗）を順に作って足す。
+        let mut sum = [0.0; 3];
+        let (mut share, mut done) = (1.0, 0.0);
+        let mut left = self.0[1..].iter().map(|_| 1.0).sum::<f64>();
+        for point in &self.0 {
+            sum = std::array::from_fn(|k| sum[k] * (1.0 - t) + point[k] * share);
+            done += 1.0;
+            share *= t * left / done;
+            left -= 1.0;
+        }
+        project(sum)
+    }
+
+    /// 両端の重みがけた違いなら、同じ形のまま、そろえる。
+    ///
+    /// 片方の端が重いと、パラメータで等しく取った点が、ほとんどその端に集まる。離れを調べても曲線の大部分を
+    /// 見落とし、まん中で割っても先へ進まない。`i` 番目の制御点に `c` の `i` 乗を掛けても、曲線の形は変わらない。
+    fn balanced(mut self) -> Self {
+        let last = self.0.len() - 1;
+        let ratio = self.0[0][2] / self.0[last][2];
+        if !(0.5..=2.0).contains(&ratio) {
+            let step = ratio.powf(1.0 / self.0[1..].iter().map(|_| 1.0).sum::<f64>());
+            let mut scale = 1.0;
+            for point in &mut self.0 {
+                *point = point.map(|x| x * scale);
+                scale *= step;
             }
         }
-        project(points[0])
+        self
     }
 
     /// まん中で割った、前と後ろ。
@@ -77,10 +102,12 @@ impl Bezier {
             back.push(points[level - 1]);
         }
         back.reverse();
-        (Self(front), Self(back))
+        (Self(front).balanced(), Self(back).balanced())
     }
 
     /// 両端での進む向き。端と重なった制御点は飛ばす（端に制御点を重ねて、曲がり方を決める CAD がある）。
+    ///
+    /// どの制御点も端と重なるほど小さければ `None`。
     fn end_directions(&self) -> Option<(Vec2, Vec2)> {
         let points = || self.0.iter().copied().map(project);
         let (start, end) = (self.start(), self.end());
@@ -98,10 +125,9 @@ impl Bezier {
         points.all(|p| chord.dist_to(p) <= tolerance)
     }
 
-    /// 端の向きがそろう 2 つの円弧。向きが決まらないか、大きく曲がりすぎていれば `None`。
-    fn biarc(&self) -> Option<[PolyVertex; 2]> {
+    /// 端の向き（[`Self::end_directions`]）がそろう 2 つの円弧。大きく曲がりすぎていれば `None`。
+    fn biarc(&self, (leaving, arriving): (Vec2, Vec2)) -> Option<[PolyVertex; 2]> {
         let (start, end) = (self.start(), self.end());
-        let (leaving, arriving) = self.end_directions()?;
         let chord = end - start;
         // 弦から 90 度以上それるものは、割ってから考える。円弧は半円より小さくなる。
         if leaving.dot(chord) <= 0.0 || arriving.dot(chord) <= 0.0 {
@@ -169,10 +195,45 @@ impl Bow {
     }
 }
 
+/// 図面全体で、曲線の近似に使う頂点の数。
+///
+/// 楕円 1 つは、ファイルでは 40 バイト、近似すると 100 頂点（2.4 KB）になる。歯止めが無いと、小さなファイルでメモリを
+/// 使い切る。
+pub(super) struct Budget {
+    /// ここまでに使った数。
+    used: usize,
+    /// この数を超えたら、残りの曲線は粗くする。
+    fine: usize,
+    /// この数を超える曲線は、読まない。
+    most: usize,
+    /// 最後に [`Self::start`] を呼んだ後で、粗くした・読まなかった曲線があるか。
+    pub is_coarse: bool,
+    pub is_over: bool,
+}
+
+impl Budget {
+    pub(super) fn new(fine: usize, most: usize) -> Self {
+        Self {
+            used: 0,
+            fine,
+            most,
+            is_coarse: false,
+            is_over: false,
+        }
+    }
+
+    /// 次の図形を読み始める。
+    pub(super) fn start(&mut self) {
+        (self.is_coarse, self.is_over) = (false, false);
+    }
+}
+
 /// 曲線を、円弧と線分の区間に置き換えていく。
 struct Fitter {
     /// 曲線から離れてよい距離。
     tolerance: f64,
+    /// 頂点の数の上限。超えたら、途中でやめる。
+    most: usize,
     /// 終点を除いた、ここまでの頂点。
     vertices: Vec<PolyVertex>,
 }
@@ -187,15 +248,28 @@ impl Fitter {
 
     /// `curve` を足す。`splits` は、ここまでに割った回数。
     fn add(&mut self, curve: &Bezier, splits: u32) {
-        let end = curve.end();
-        // 見て分からないほど平らなら、直線の区間にする。
-        if splits == MAX_SPLITS || curve.is_straight(self.tolerance / 100.0) {
-            self.push(PolyVertex::from(curve.start()), end);
+        if self.vertices.len() > self.most {
             return;
         }
-        if let Some(arcs) = curve.biarc().filter(|a| curve.is_near(*a, self.tolerance)) {
+        let end = curve.end();
+        let directions = curve.end_directions();
+        // 見て分からないほど平らか、点とみなす幅より小さければ、直線の区間にする。小さすぎるものは、割っても
+        // 円弧の向きが決まらない。
+        let Some(directions) = directions.filter(|_| !curve.is_straight(self.tolerance / 100.0))
+        else {
+            self.push(PolyVertex::from(curve.start()), end);
+            return;
+        };
+        let arcs = curve.biarc(directions);
+        // 割る回数を使い切ったら、離れていても、直線よりは近い。
+        let is_last = splits == MAX_SPLITS;
+        if let Some(arcs) = arcs.filter(|a| is_last || curve.is_near(*a, self.tolerance)) {
             self.push(arcs[0], arcs[1].point);
             self.push(arcs[1], end);
+            return;
+        }
+        if is_last {
+            self.push(PolyVertex::from(curve.start()), end);
             return;
         }
         let (front, back) = curve.split();
@@ -204,22 +278,36 @@ impl Fitter {
     }
 }
 
-/// つながったベジエ曲線の並びを、1 本のポリラインか線分にする。点に潰れていれば `None`。
-///
-/// `ratio` は、曲線の差し渡しに対して、離れてよい比。
-fn fit(curves: &[Bezier], ratio: f64) -> Option<Geometry> {
+/// つながったベジエ曲線の並びを、1 本のポリラインか線分にする。点に潰れているか、頂点が多すぎれば `None`。
+fn fit(curves: &[Bezier], budget: &mut Budget) -> Option<Geometry> {
     let on_curve = |c: &Bezier| [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| c.point_at(t));
-    let size = Aabb::from_points(curves.iter().flat_map(on_curve)).size();
+    let size = Aabb::from_points(curves.iter().flat_map(on_curve))
+        .size()
+        .len();
+    if is_zero_len(size) {
+        return None;
+    }
+    let is_coarse = budget.used > budget.fine;
+    let ratio = if is_coarse {
+        COARSE_RATIO
+    } else {
+        CURVE_FIT_RATIO
+    };
     let mut fitter = Fitter {
-        tolerance: size.len() * ratio,
+        tolerance: size * ratio,
+        most: budget.most.saturating_sub(budget.used),
         vertices: Vec::with_capacity(2 * curves.len() + 1),
     };
     for curve in curves {
         fitter.add(curve, 0);
     }
-    if std::env::var_os("YM_DBG").is_some() {
-        eprintln!("FIT {} {}", curves.len(), fitter.vertices.len());
+    // 途中でやめた曲線のぶんも数える。数えないと、大きすぎる曲線が並んだときに、毎回上限まで計算する。
+    budget.used += fitter.vertices.len();
+    if fitter.vertices.len() > fitter.most {
+        budget.is_over = true;
+        return None;
     }
+    budget.is_coarse |= is_coarse;
     let end = curves.last()?.end();
     let start = fitter.vertices.first()?.point;
     // 始点へ戻る曲線は、終点を繰り返さずに閉じる。
@@ -253,7 +341,7 @@ pub(super) fn add_point(points: &mut Vec<Point2>, p: Pair<'_>, is_x: bool) {
 /// `SPLINE` を読む。形が決まらない（節点の数が合わない・減っている、重みが 0 以下など）なら `None`。
 ///
 /// 面の向き（210）は、平らな曲線がどの面にあるかを言うだけで、座標はワールド座標のまま。
-pub(super) fn spline(attrs: &[Pair<'_>], ratio: f64) -> Option<Geometry> {
+pub(super) fn spline(attrs: &[Pair<'_>], budget: &mut Budget) -> Option<Geometry> {
     let mut flags = 0;
     let mut degree = 3;
     let mut knots = Vec::new();
@@ -288,7 +376,7 @@ pub(super) fn spline(attrs: &[Pair<'_>], ratio: f64) -> Option<Geometry> {
         let direction = |v: &[Point2]| v.first().and_then(|v| v.to_vec().normalized());
         curves_through(&through, direction(&leaving), direction(&arriving))
     })?;
-    fit(&curves, ratio)
+    fit(&curves, budget)
 }
 
 /// 非一様有理 B スプライン。
@@ -338,20 +426,29 @@ impl BSpline {
             if from >= to {
                 continue;
             }
-            // ベジエの `i` 番目の制御点は、区間の始まりを `degree - i` 回・終わりを `i` 回使った極形式の値。
-            let control = |i: usize| {
-                let mut d = points[span - degree..=span].to_vec();
-                for level in 1..=degree {
-                    let at = if level <= i { to } else { from };
-                    for j in (level..=degree).rev() {
-                        let low = knots[span - degree + j];
-                        let high = knots[span + 1 + j - level];
-                        d[j] = mix(d[j - 1], d[j], (at - low) / (high - low));
-                    }
+            let step = |d: &mut Controls, level: usize, at: f64| {
+                for j in (level..=degree).rev() {
+                    let low = knots[span - degree + j];
+                    let high = knots[span + 1 + j - level];
+                    d[j] = mix(d[j - 1], d[j], (at - low) / (high - low));
                 }
-                d[degree]
             };
-            let curve = Bezier((0..=degree).map(control).collect());
+            // ベジエの `i` 番目の制御点は、区間の始まりを `degree - i` 回・終わりを `i` 回使った極形式の値。
+            // 終わりを使うところまでは、1 つ前の制御点と同じ計算になる。
+            let mut ends: Controls = [[0.0; 3]; MAX_DEGREE + 1];
+            ends[..=degree].copy_from_slice(&points[span - degree..=span]);
+            let mut curve = Vec::with_capacity(degree + 1);
+            for i in 0..=degree {
+                if i > 0 {
+                    step(&mut ends, i, to);
+                }
+                let mut d = ends;
+                for level in i + 1..=degree {
+                    step(&mut d, level, from);
+                }
+                curve.push(d[degree]);
+            }
+            let curve = Bezier(curve).balanced();
             // 節点が次数より多く重なると、曲線はそこで切れる。1 本の線にならない。
             let before = curves.last().map(Bezier::end);
             if before.is_some_and(|end| !end.eq_tol(curve.start())) {
@@ -414,18 +511,18 @@ fn curves_through(
 }
 
 /// 点を順に通る曲線。端では、隣の点へまっすぐ向かう。点が足りないか、値が壊れていれば `None`。
-pub(super) fn through(points: &[Point2], ratio: f64) -> Option<Geometry> {
+pub(super) fn through(points: &[Point2], budget: &mut Budget) -> Option<Geometry> {
     let mut steps = points.windows(2).filter_map(|w| (w[1] - w[0]).normalized());
     let leaving = steps.next();
     let arriving = steps.next_back().or(leaving);
-    fit(&curves_through(points, leaving, arriving)?, ratio)
+    fit(&curves_through(points, leaving, arriving)?, budget)
 }
 
 /// `ELLIPSE` を読む。値が壊れているか、点に潰れていれば `None`。
 ///
 /// 中心・長軸・面の向きはワールド座標なので、傾いた面の楕円も、上から見た形がそのまま決まる。短軸は、面の向きと
 /// 長軸のどちらにも直角で、長さは比（40）で決まる。面が裏を向いていれば、時計回りになる。
-pub(super) fn ellipse(attrs: &[Pair<'_>], ratio: f64) -> Option<Geometry> {
+pub(super) fn ellipse(attrs: &[Pair<'_>], budget: &mut Budget) -> Option<Geometry> {
     let (mut center, mut major, mut normal) = (Point2::ORIGIN, [0.0; 3], [0.0, 0.0, 1.0]);
     let (mut short_side, mut from, mut to) = (1.0, 0.0, TAU);
     for &p in attrs {
@@ -483,7 +580,7 @@ pub(super) fn ellipse(attrs: &[Pair<'_>], ratio: f64) -> Option<Geometry> {
             weighted(center + offset(angle(2 * n + 2)), 1.0),
         ])
     };
-    fit(&(0..count).map(quarter).collect::<Vec<_>>(), ratio)
+    fit(&(0..count).map(quarter).collect::<Vec<_>>(), budget)
 }
 
 /// 長さを 1 にそろえた、面の向き。向きが無ければ上（既定の向き）。
