@@ -43,6 +43,7 @@ mod snap;
 mod storage;
 #[cfg(test)]
 mod test_util;
+mod text_editor;
 mod tools;
 #[cfg(test)]
 mod ui_snapshot;

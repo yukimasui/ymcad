@@ -18,6 +18,7 @@ pub mod edit;
 pub mod entity_preview;
 pub mod grip;
 pub mod param;
+pub mod text;
 
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
@@ -80,6 +81,12 @@ pub enum StepOutcome {
     Abort(String),
     /// コマンド間で覚える設定を更新し、同じツールのまま入力を続ける。
     Setting(ToolSettings),
+    /// コマンドを適用し、設定を覚えて、同じツールのまま入力を続ける（TEXT）。
+    ///
+    /// 適用できなければ、設定は覚えず、渡す前の状態に戻す（打った文字を捨てない）。
+    ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// 図面は変えずに、案内を 1 行出して終わる。
+    Done(String),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -115,6 +122,8 @@ pub struct ToolCtx<'a> {
     /// 編集中は**定義の中身が実エンティティとして図面にある**ので、
     /// `BIND` がクリックで座標を指せる。
     pub editing: Option<&'a crate::editing::EditSession>,
+    /// 高さを決めたことが無いときに使う、文字の高さ（[`text::first_height`]）。
+    pub first_text_height: f64,
     /// 入力欄に打ちかけの数値。数値でない・変換中なら `None`。
     ///
     /// 点では決められない値（INSERT の倍率）の仮の形を、確定する前に見せるのに使う。
@@ -134,6 +143,8 @@ pub struct ToolSettings {
     pub chamfer_d2: f64,
     /// RECTANGLE の角丸の半径。0 なら角を丸めない。
     pub rectangle_radius: f64,
+    /// TEXT で次に置く文字の高さなど。
+    pub text: text::TextSettings,
 }
 
 impl Default for ToolSettings {
@@ -145,6 +156,7 @@ impl Default for ToolSettings {
             chamfer_d1: 10.0,
             chamfer_d2: 10.0,
             rectangle_radius: 0.0,
+            text: text::TextSettings::default(),
         }
     }
 }
@@ -340,6 +352,26 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// いまの段階の点を、押した所から離した所までのドラッグ（枠の対角）でも受け取るか。
+    fn drags_box(&self) -> bool {
+        false
+    }
+
+    /// 文字を打っている途中なら、その文字。作図領域に入力欄（`text_editor.rs`）が開く。
+    fn text_entry(&self) -> Option<&text::TextEntry> {
+        None
+    }
+
+    /// [`Self::text_entry`] を、入力欄が書き換えるための口。
+    fn text_entry_mut(&mut self) -> Option<&mut text::TextEntry> {
+        None
+    }
+
+    /// 打っている文字を捨てて、入力欄を閉じる。ツールが続くなら `true`。
+    fn close_entry(&mut self) -> bool {
+        false
+    }
+
     /// グリップ編集（Issue #30、ADR-0045）のツールなら自身。既定は `None`。
     ///
     /// `Session` はこれで、グリップ編集だけの扱い（取り消しても選択を残す・空の Enter と `U` で
@@ -451,6 +483,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["XL"],
         summary: "無限長の作図線",
         kind: CommandKind::Tool(|| Box::new(draw::XlineTool::default())),
+    },
+    CommandSpec {
+        name: "TEXT",
+        aliases: &["T", "MT", "MTEXT", "DT", "DTEXT"],
+        summary: "文字を書く（1 行でも複数行でも）",
+        kind: CommandKind::Tool(|| Box::new(text::TextTool::default())),
+    },
+    CommandSpec {
+        name: "TEXTEDIT",
+        aliases: &["ED", "DDEDIT"],
+        summary: "書いた文字を直す（文字のダブルクリックでも）",
+        kind: CommandKind::Tool(|| Box::new(text::TextEditTool::default())),
     },
     CommandSpec {
         name: "ERASE",

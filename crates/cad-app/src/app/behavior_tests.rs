@@ -47,6 +47,7 @@ mod shift_ortho;
 mod step_back;
 mod stretch;
 mod suggestions;
+mod text_entry;
 mod trim_preview;
 mod unseen;
 mod window_select;
@@ -2950,12 +2951,13 @@ fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
     h
 }
 
-/// 1280px では、ホームの末尾の PROPERTIES と SELECTALL だけが「›」の帯の下か表示範囲の外にあり、
+/// 1280px では、ホームの末尾の TEXT・PROPERTIES・SELECTALL だけが「›」の帯の下か表示範囲の外にあり、
 /// ほかのボタンはすべて帯にかからずに見えている。
 ///
 /// はみ出すと両端に帯の幅の余白が付くので、末尾の SELECTALL だけでなく PROPERTIES も帯の下になる。
-/// どちらもキー（Ctrl+1 / Ctrl+A）でも使えるので、送った先にあっても困りにくい（ADR-0044）。
-/// ホームにボタンを足して、キーの無いボタンまで 1280px で隠れるようになったら、ここで気づける。
+/// 後の 2 つはキー（Ctrl+1 / Ctrl+A）でも使えるので、送った先にあっても困りにくい（ADR-0044）。TEXT には
+/// キーが無いが、前に置くと代わりに LAYER が隠れ、覚えたボタンの位置も動く（ADR-0058）。
+/// ホームにボタンを足して、ほかのボタンまで 1280px で隠れるようになったら、ここで気づける。
 #[test]
 fn only_buttons_with_a_shortcut_are_past_the_edge_at_1280() {
     let mut h = app();
@@ -2977,7 +2979,7 @@ fn only_buttons_with_a_shortcut_are_past_the_edge_at_1280() {
         })
         .map(|b| b.name)
         .collect();
-    assert_eq!(hidden, vec!["PROPERTIES", "SELECTALL"]);
+    assert_eq!(hidden, vec!["TEXT", "PROPERTIES", "SELECTALL"]);
 }
 
 /// 幅が足りないときだけ、送れる側の端に印が出る。

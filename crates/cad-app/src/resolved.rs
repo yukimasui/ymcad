@@ -63,6 +63,8 @@ pub struct ResolvedInstances {
     revision: u64,
     /// まだ一度も作られていないか。
     valid: bool,
+    /// いまは描かない図形（[`Self::hide`]）。
+    hidden: Option<EntityId>,
 }
 
 impl ResolvedInstances {
@@ -70,6 +72,11 @@ impl ResolvedInstances {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// この図形（打ち直している文字）を、見えていないことにする。仮の形と重なって読めなくなるため。
+    pub fn hide(&mut self, id: Option<EntityId>) {
+        self.hidden = id;
     }
 
     /// `entity`（図面の `id`）の見えている図形と見た目。`area` に掛からなければ空。
@@ -92,7 +99,8 @@ impl ResolvedInstances {
                 (None, contents.map_or(&[][..], |c| &c.parts))
             }
             geom => {
-                let in_area = area.intersects(&geom.bbox(doc.definitions()));
+                let in_area =
+                    self.hidden != Some(id) && area.intersects(&geom.bbox(doc.definitions()));
                 let look = in_area.then(|| Look::of(entity, doc.layers())).flatten();
                 (look.map(|look| (geom, look)), &[][..])
             }

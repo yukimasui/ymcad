@@ -15,7 +15,7 @@ use cad_core::component::{self, Look};
 use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
 use cad_core::layer::{AciColor, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
-use cad_core::{Document, EntityId, Geometry};
+use cad_core::{Document, EntityId, Geometry, Text};
 
 mod curve;
 mod text;
@@ -362,6 +362,24 @@ pub fn draw_preview(
             g => draw(g),
         }
     }
+}
+
+/// 打っている途中の文字の枠の濃さ。
+const TYPING_FRAME_ALPHA: f32 = 0.35;
+
+/// 打っている途中の文字を、置いたときの形で描く。枠を薄く敷くので、まだ 1 文字も打っていないときも、
+/// どこに・どの大きさで置かれるかが見える。
+pub fn draw_typing(painter: &egui::Painter, vp: &Viewport, doc: &Document, text: &Text) {
+    let frame = Polyline::new(text.frame().to_vec(), true);
+    let stroke = egui::Stroke::new(
+        ENTITY_STROKE_PX,
+        PREVIEW_COLOR.gamma_multiply(TYPING_FRAME_ALPHA),
+    );
+    let frame = Geometry::Polyline(frame);
+    draw_geometry(painter, vp, doc, &frame, stroke, LineType::Continuous);
+    let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+    let text = Geometry::Text(text.clone());
+    draw_geometry(painter, vp, doc, &text, stroke, LineType::Continuous);
 }
 
 /// 結果プレビューの破線の線幅 [px]。通常の線（[`ENTITY_STROKE_PX`]）より少し太くして目立たせる。

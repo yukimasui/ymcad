@@ -61,6 +61,16 @@ pub(super) struct Step {
 }
 
 impl Step {
+    /// 文字を打っている途中の控えか。
+    pub(super) fn is_typing(&self) -> bool {
+        self.tool.text_entry().is_some()
+    }
+
+    /// 控えていたツール。
+    pub(super) fn into_tool(self) -> Box<dyn Tool> {
+        self.tool
+    }
+
     /// ツールの段階が、利用者から見て `now` へ進んだか（プロンプト・直前の点・覚えている図形）。
     fn is_followed_by(&self, now: &dyn Tool) -> bool {
         self.tool.prompt() != now.prompt()
@@ -92,6 +102,24 @@ impl Session {
             after: doc.revision(),
             ..step
         });
+    }
+
+    /// 文字の入力欄を開いた手の控えを取り出す（打っている間の手があれば、それも捨てる）。
+    pub(super) fn take_opening(&mut self) -> Option<Step> {
+        while let Some(step) = self.steps.pop() {
+            if !step.is_typing() {
+                return Some(step);
+            }
+        }
+        None
+    }
+
+    /// 打った文字を置いた手の控え。**入力欄を開いた手と合わせて 1 手にする。** 別々に数えると、置いた
+    /// 文字を取り消したつもりの `Ctrl+Z` で入力欄が開き、続けて押しても入力欄の中の取り消しになる。
+    pub(super) fn record_typed(&mut self, typing: Step, doc: &Document) {
+        let before = typing.before;
+        let step = self.take_opening().unwrap_or(typing);
+        self.record_step(Step { before, ..step }, true, doc);
     }
 
     /// 図面へ適用しようとして断られた手の控え。**ツールの段階が進んだときだけ**積む。
@@ -178,6 +206,9 @@ impl Session {
         // 図形がそうなっていたら中断する（ADR-0039）。外れたことは、そのときに案内済み。
         self.selection.retain_editable(doc);
         self.revalidate(doc, self.selection.len());
+        if self.text_entry().is_some() {
+            self.entries_opened += 1;
+        }
     }
 
     /// 実行中のコマンドだけをやめる。選択と交差窓の記録は残す。
