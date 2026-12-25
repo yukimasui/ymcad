@@ -286,7 +286,12 @@ impl Session {
             return;
         };
 
-        if let Err(reason) = session.finish(doc) {
+        // 編集中に保存したファイルは、編集を終えた形をしている（`ToSave`）。そこから変えていなければ、
+        // 終えた図面はファイルと同じ。
+        let saved = !doc.is_dirty();
+        if session.leave_untouched(doc) {
+            self.edit_history.undo();
+        } else if let Err(reason) = session.finish(doc) {
             self.cmdline.error(format!(
                 "編集を終えられません: {reason}\n  {}から {EXIT_COMMAND} してください",
                 reason.fix()
@@ -294,6 +299,11 @@ impl Session {
             // 編集は続けられるよう、セッションを戻す。
             self.editing = Some(session);
             return;
+        } else {
+            self.edit_history.push(Some(session.clone()), None);
+        }
+        if saved {
+            doc.mark_saved(None);
         }
         self.cmdline.info(EDIT_ENDED);
         if let Some(note) = session.moved_to_another_layer(doc) {
@@ -302,7 +312,6 @@ impl Session {
         let back = unseen::hidden_part(doc, session.entrance(), "を図面に戻しましたが");
         self.tell_unseen(back);
         self.selection.clear();
-        self.edit_history.push(Some(session), None);
     }
 
     /// 実行中のツールが**生の文字列**を待っているか。
@@ -4130,12 +4139,18 @@ mod flow_tests {
         let (mut s, mut doc) = setup_two_line_component();
         feed(&mut s, &mut doc, "BE");
         click(&mut s, &mut doc, 5.0, 0.0);
+        for text in ["L", "0,8", "10,8"] {
+            feed(&mut s, &mut doc, text);
+        }
+        enter(&mut s, &mut doc);
         feed(&mut s, &mut doc, "BC");
         assert_eq!(instance_count(&doc), 1);
 
         // 出るのを取り消す → 編集中の要素が戻る。
         feed(&mut s, &mut doc, "U");
-        assert_eq!(doc.entities().len(), 2, "線分 2 本へ戻る");
+        assert_eq!(doc.entities().len(), 3, "線分 3 本へ戻る");
+        feed(&mut s, &mut doc, "U");
+        assert_eq!(doc.entities().len(), 2, "描いた線を取り消した");
         // 入るのを取り消す → インスタンスへ戻る。
         feed(&mut s, &mut doc, "U");
         assert_eq!(instance_count(&doc), 1);

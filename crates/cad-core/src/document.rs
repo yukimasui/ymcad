@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::command::{Command, EditCtx, UndoStack};
+use crate::command::{Applied, Command, EditCtx, UndoStack};
 use crate::component::{shown_parts, DefinitionTable};
 use crate::entity::EntityStore;
 use crate::error::Result;
@@ -27,7 +27,11 @@ pub struct Document {
     definitions: DefinitionTable,
     history: UndoStack,
     revision: u64,
-    dirty: bool,
+    /// いまの中身の番号。適用するたびに新しい番号になり、取り消し・やり直しでは**元の番号に戻る**
+    /// （[`Self::revision`] は戻らずに増える）。
+    state: u64,
+    /// `path` のファイルと同じ中身の番号。無ければ、どこまで戻しても未保存（[`Self::mark_unsaved`]）。
+    saved: Option<u64>,
     path: Option<PathBuf>,
 }
 
@@ -122,10 +126,11 @@ impl Document {
         self.revision
     }
 
-    /// 保存されていない変更があるか。
+    /// 保存されていない変更があるか。**取り消し・やり直しで、保存したときの図面に戻れば `false`**
+    /// （ADR-0079）。
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.saved != Some(self.state)
     }
 
     /// 関連づけられたファイルパス。
@@ -153,8 +158,15 @@ impl Document {
             );
             command.execute(&mut ctx)?;
         }
-        self.history.push(command);
-        self.mark_changed();
+        self.revision += 1;
+        // 版番号は戻らないので、中身の番号に使っても重ならない。
+        let (before, after) = (self.state, self.revision);
+        self.state = after;
+        self.history.push(Applied {
+            command,
+            before,
+            after,
+        });
         Ok(())
     }
 
@@ -164,10 +176,10 @@ impl Document {
     ///
     /// コマンドの `undo` が失敗した場合。このときコマンドは履歴に残したままにする。
     pub fn undo(&mut self) -> Result<Option<&'static str>> {
-        let Some(mut command) = self.history.pop_for_undo() else {
+        let Some(mut applied) = self.history.pop_for_undo() else {
             return Ok(None);
         };
-        let name = command.name();
+        let name = applied.command.name();
 
         let result = {
             let mut ctx = EditCtx::new(
@@ -176,18 +188,19 @@ impl Document {
                 &mut self.groups,
                 &mut self.definitions,
             );
-            command.undo(&mut ctx)
+            applied.command.undo(&mut ctx)
         };
 
         match result {
             Ok(()) => {
-                self.history.push_undone(command);
-                self.mark_changed();
+                self.revision += 1;
+                self.state = applied.before;
+                self.history.push_undone(applied);
                 Ok(Some(name))
             }
             Err(e) => {
                 // 取り消せなかったものは Undo 列へ戻す。
-                self.history.push_back_done(command);
+                self.history.push_back_done(applied);
                 Err(e)
             }
         }
@@ -199,10 +212,10 @@ impl Document {
     ///
     /// コマンドの `execute` が失敗した場合。
     pub fn redo(&mut self) -> Result<Option<&'static str>> {
-        let Some(mut command) = self.history.pop_for_redo() else {
+        let Some(mut applied) = self.history.pop_for_redo() else {
             return Ok(None);
         };
-        let name = command.name();
+        let name = applied.command.name();
 
         let result = {
             let mut ctx = EditCtx::new(
@@ -211,13 +224,14 @@ impl Document {
                 &mut self.groups,
                 &mut self.definitions,
             );
-            command.execute(&mut ctx)
+            applied.command.execute(&mut ctx)
         };
 
         match result {
             Ok(()) => {
-                self.history.push_back_done(command);
-                self.mark_changed();
+                self.revision += 1;
+                self.state = applied.after;
+                self.history.push_back_done(applied);
                 Ok(Some(name))
             }
             Err(e) => Err(e),
@@ -232,26 +246,22 @@ impl Document {
         self.entities.shrink_after_history_cleared();
     }
 
-    /// 保存済みとして印をつける。
+    /// いまの中身を、保存済みとして印をつける。
     pub fn mark_saved(&mut self, path: Option<PathBuf>) {
-        self.dirty = false;
+        self.saved = Some(self.state);
         if path.is_some() {
             self.path = path;
         }
     }
 
-    /// 保存していない変更がある状態にし、保存先を `path` にする（`None` は保存先なし）。
+    /// 保存していない変更がある状態にし、保存先を `path` にする（`None` は保存先なし）。次に保存するまで、
+    /// 取り消しで戻しても未保存のまま。
     ///
     /// `path` のファイルを開き直しても同じ図面にならないときに使う（自動保存から開いた図面と、
     /// コンポーネントの編集を終えられないまま保存した図面）。
     pub fn mark_unsaved(&mut self, path: Option<PathBuf>) {
-        self.dirty = true;
+        self.saved = None;
         self.path = path;
-    }
-
-    fn mark_changed(&mut self) {
-        self.revision += 1;
-        self.dirty = true;
     }
 }
 
@@ -285,7 +295,8 @@ impl DocumentCopy {
             definitions,
             history: UndoStack::default(),
             revision: 0,
-            dirty: false,
+            state: 0,
+            saved: Some(0),
             path: None,
         }
     }
@@ -557,6 +568,55 @@ mod tests {
         d.mark_saved(Some(PathBuf::from("/tmp/a.dxf")));
         assert!(!d.is_dirty());
         assert_eq!(d.path().unwrap().to_str().unwrap(), "/tmp/a.dxf");
+    }
+
+    /// 保存したときの図面に戻れば、未保存でなくなる。取り消しでも、やり直しでも。
+    #[test]
+    fn coming_back_to_the_saved_drawing_is_not_a_change() {
+        let mut d = Document::new();
+        add(&mut d, 0.0);
+        d.undo().unwrap();
+        assert!(!d.is_dirty(), "何もしていない図面に戻った");
+
+        add(&mut d, 0.0);
+        d.mark_saved(Some(PathBuf::from("/tmp/a.ymc")));
+        add(&mut d, 1.0);
+        d.undo().unwrap();
+        assert!(!d.is_dirty(), "保存した所へ取り消した");
+        d.undo().unwrap();
+        assert!(d.is_dirty(), "保存した所より前");
+        d.redo().unwrap();
+        assert!(!d.is_dirty(), "保存した所へやり直した");
+
+        // 戻してから別のことをすると、保存した図面にはもう戻れない。手の数が同じになっても違う。
+        d.undo().unwrap();
+        add(&mut d, 2.0);
+        assert!(d.is_dirty());
+        d.undo().unwrap();
+        d.redo().unwrap();
+        assert!(d.is_dirty());
+    }
+
+    /// 失敗した操作では変わらない。[`Document::mark_unsaved`] の後は、どこまで戻しても未保存。
+    #[test]
+    fn what_never_matches_the_file_stays_unsaved() {
+        let mut d = Document::new();
+        add(&mut d, 0.0);
+        let id = d.entities().ids().next().unwrap();
+        d.apply(Box::new(DeleteEntities::new("ERASE", vec![id])))
+            .unwrap();
+        d.mark_saved(None);
+        let gone = DeleteEntities::new("ERASE", vec![id]);
+        d.apply(Box::new(gone)).unwrap_err();
+        assert!(!d.is_dirty(), "断られた操作は変更ではない");
+
+        d.mark_unsaved(None);
+        while d.undo().unwrap().is_some() {
+            assert!(d.is_dirty());
+        }
+        while d.redo().unwrap().is_some() {
+            assert!(d.is_dirty());
+        }
     }
 
     #[test]

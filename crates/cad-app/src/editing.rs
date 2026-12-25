@@ -114,6 +114,13 @@ impl EditSession {
         doc.apply(Box::new(exit)).map_err(Unfinished::Refused)
     }
 
+    /// 編集に入ってから図面が何も変わっていなければ、入る前に戻して `true`（ADR-0079）。
+    ///
+    /// [`Self::finish`] で終えると、中身が同じでも 1 手の変更として残り、見ただけの図面が未保存になる。
+    pub fn leave_untouched(&self, doc: &mut Document) -> bool {
+        doc.history().undo_name() == Some(ENTER_COMMAND) && matches!(doc.undo(), Ok(Some(_)))
+    }
+
     /// 終えた後、入口のインスタンスが別のレイヤに戻っていたら、その案内。
     ///
     /// 図面に無い間は、レイヤを消しても入口のインスタンスは数に入らない。消えていたら

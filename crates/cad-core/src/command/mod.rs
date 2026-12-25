@@ -29,6 +29,7 @@ pub use layer_ops::{
     AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetCurrentLayer, SetLayerProperties,
 };
 pub use replace_geometry::ReplaceGeometries;
+pub(crate) use stack::Applied;
 pub use stack::UndoStack;
 pub use stretch::StretchEntities;
 pub use transform::{
