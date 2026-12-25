@@ -109,7 +109,7 @@ fn add_lines(h: &mut Harness<'_, CadApp>, n: u32) -> Vec<EntityId> {
     h.state().doc.entities().ids().collect()
 }
 
-/// `i` 本目（[`add_lines`]）の線分の上の点。履歴で作図領域が縮むので、使う直前に取る。
+/// `i` 本目（[`add_lines`]）の線分の上の点。視点が変わると動くので、使う直前に取る。
 fn on_line(h: &Harness<'_, CadApp>, i: u32) -> egui::Pos2 {
     let y = 100.0 + f64::from(i) * 30.0;
     h.state().viewport.model_to_screen(Point2::new(130.0, y))

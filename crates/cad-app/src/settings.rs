@@ -12,6 +12,7 @@ use cad_core::geom::offset::MAX_DISTANCE;
 use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
 
+use crate::cmdline::history;
 use crate::properties_edit::display_deg;
 use crate::storage;
 use crate::tools::text::{align_name, align_of};
@@ -38,6 +39,8 @@ pub struct Settings {
     pub layer_panel: bool,
     pub properties_panel: bool,
     pub component_panel: bool,
+    /// 画面下の履歴の行数。
+    pub history_rows: u16,
     /// 最大化していないときのウィンドウの幅と高さ [px]。
     pub window_width: f32,
     pub window_height: f32,
@@ -62,6 +65,7 @@ impl Default for Settings {
             layer_panel: false,
             properties_panel: false,
             component_panel: false,
+            history_rows: history::DEFAULT_ROWS,
             window_width: 1280.0,
             window_height: 800.0,
             maximized: false,
@@ -118,6 +122,8 @@ const ITEMS: &[Item] = &[
     switch!("layer_panel", layer_panel),
     switch!("properties_panel", properties_panel),
     switch!("component_panel", component_panel),
+    item!("history_rows", history_rows, parse_rows, |v: u16| v
+        .to_string()),
     switch!("autosave", autosave),
     item!(
         "autosave_interval",
@@ -271,6 +277,10 @@ fn format_snap_modes(modes: SnapModes) -> String {
 
 fn parse_size(text: &str, min: f32) -> Option<f32> {
     text.parse().ok().filter(|v| (min..=MAX_WINDOW).contains(v))
+}
+
+fn parse_rows(text: &str) -> Option<u16> {
+    text.parse().ok().filter(|v| history::ROWS.contains(v))
 }
 
 /// 0 より大きい値だけ。
@@ -490,6 +500,7 @@ mod tests {
             layer_panel: true,
             properties_panel: true,
             component_panel: true,
+            history_rows: 7,
             window_width: 1024.0,
             window_height: 700.5,
             maximized: true,
@@ -580,6 +591,17 @@ mod tests {
         }
         for text in ["4.9", "3601", "0", "-60", "NaN", "inf", "1 分", ""] {
             assert_eq!(parse_interval(text), None, "{text}");
+        }
+    }
+
+    /// 履歴は、見えなくなる行数にも、画面を埋める行数にもしない。
+    #[test]
+    fn history_rows_stay_in_range() {
+        for (text, used) in [("1", 1), ("3", 3), ("30", 30)] {
+            assert_eq!(parse_rows(text), Some(used));
+        }
+        for text in ["0", "31", "-1", "2.5", "三", ""] {
+            assert_eq!(parse_rows(text), None, "{text}");
         }
     }
 

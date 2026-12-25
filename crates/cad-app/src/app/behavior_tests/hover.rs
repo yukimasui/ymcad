@@ -39,7 +39,7 @@ fn seg(x0: f64, y0: f64, x1: f64, y1: f64) -> Line {
     Line::new(Point2::new(x0, y0), Point2::new(x1, y1))
 }
 
-/// モデル座標の点の画面座標。履歴で作図領域が縮むので、使う直前に取る。
+/// モデル座標の点の画面座標。視点が変わると動くので、使う直前に取る。
 fn screen(h: &Harness<'_, CadApp>, p: Point2) -> egui::Pos2 {
     h.state().viewport.model_to_screen(p)
 }

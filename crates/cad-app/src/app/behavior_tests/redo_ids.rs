@@ -58,7 +58,7 @@ fn redo(h: &mut Harness<'_, CadApp>, steps: usize) {
     }
 }
 
-/// モデル座標の点をクリックする。履歴が伸びると作図領域が縮むので、画面座標は直前に取る。
+/// モデル座標の点をクリックする。視点が変わると動くので、画面座標は直前に取る。
 pub(super) fn click_model(h: &mut Harness<'_, CadApp>, at: Point2) {
     let pos = h.state().viewport.model_to_screen(at);
     click(h, pos);

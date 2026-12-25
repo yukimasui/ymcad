@@ -361,7 +361,7 @@ fn shift_in_idle_and_while_selecting_is_unchanged() {
         h.state().session.has_active_tool() && !h.state().session.wants_point(),
         "前提: 選択待ち"
     );
-    // 履歴が伸びて作図領域が縮むので、画面上の位置は取り直す。
+    // 視点が変わると動くので、画面上の位置は取り直す。
     let on = screen(&h, p(130.0, 100.0));
     click(&mut h, on);
     assert_eq!(
