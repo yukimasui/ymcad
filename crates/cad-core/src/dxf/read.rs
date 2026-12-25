@@ -8,7 +8,8 @@
 //! - `LINE` / `CIRCLE` / `ARC` / `POLYLINE`+`VERTEX`+`SEQEND` / `LWPOLYLINE` / `INSERT` は理解する。
 //!   ポリラインは 2 形式ともポリラインとして読み込む（自分では `POLYLINE` 形式でしか
 //!   書き出さないが、他アプリが吐いた `LWPOLYLINE` も受け付ける）。頂点のふくらみ（42）は
-//!   円弧の区間になる。太さは表示しないので、あれば警告する。
+//!   円弧の区間になる。太さは表示しないので、あれば警告する。同じ `POLYLINE` で書かれるメッシュは、
+//!   上から見た辺の線にする（[`mesh`]）。
 //! - `BLOCKS` セクションのブロックはコンポーネント定義に、`INSERT` はインスタンスにする
 //!   （Issue #109、ADR-0050）。組み立ては [`build`] を参照。
 //! - 図面に入れるのは、モデル空間の見えている図形だけ。用紙（レイアウト）の図形と、非表示（60）の図形は、
@@ -28,6 +29,7 @@
 
 mod build;
 mod lost;
+mod mesh;
 mod xform;
 
 use std::collections::BTreeMap;
@@ -293,9 +295,15 @@ impl<'a> Record<'a> {
         self.attrs.iter().find(|p| p.code == code).copied()
     }
 
-    /// `code` の値が 1 か。整数として読めない値でも、エラーにはしない（読まない種類の図形も見るため）。
+    /// `code` の整数。無いときと、読めないときは 0（読まない種類の図形も見るので、エラーにはしない）。
+    fn number(&self, code: i32) -> i32 {
+        let value = self.find(code).and_then(|p| p.value.parse().ok());
+        value.unwrap_or(0)
+    }
+
+    /// `code` の値が 1 か。
     fn is_set(&self, code: i32) -> bool {
-        self.find(code).is_some_and(|p| p.value.parse() == Ok(1))
+        self.number(code) == 1
     }
 
     /// 旗の集まり（70）。無ければ 0。
@@ -550,6 +558,8 @@ struct RawEntity {
 enum RawShape {
     /// 線分・円・円弧・ポリライン（ワールド座標、またはブロック座標）。
     Geom(Geometry),
+    /// メッシュを直した線。
+    Mesh(Vec<Geometry>),
     /// ブロック参照。
     Insert(InsertRecord),
 }
@@ -562,6 +572,9 @@ impl RawShape {
     fn mirrored(self) -> Self {
         match self {
             Self::Geom(geom) => Self::Geom(geom.mirrored(&Y_AXIS)),
+            Self::Mesh(lines) => {
+                Self::Mesh(lines.iter().map(|geom| geom.mirrored(&Y_AXIS)).collect())
+            }
             Self::Insert(rec) => Self::Insert(InsertRecord {
                 mirror_ocs: true,
                 ..rec
@@ -619,6 +632,8 @@ struct Tally {
     byblock: usize,
     /// 太さを持つポリラインの本数（線として読み、太さは落とす）。
     wide: usize,
+    /// 線に直したメッシュの件数。
+    meshes: usize,
     /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
     broken_bulges: usize,
 }
@@ -636,8 +651,7 @@ impl Tally {
     /// ように、用紙をそのままの大きさで映す（高さ 41 と、映す範囲の高さ 45 が同じ）ことも確かめる。
     fn next_viewport_is_sheet(&mut self, viewport: &Record<'_>) -> bool {
         self.viewports += 1;
-        let number = viewport.find(69).and_then(|p| p.value.parse().ok());
-        let number = number.unwrap_or(0);
+        let number = viewport.number(69);
         let height = |code| viewport.find(code).and_then(|p| parse_f64_pair(p).ok());
         let is_full_size =
             matches!((height(41), height(45)), (Some(paper), Some(view)) if eq_len(paper, view));
@@ -659,6 +673,7 @@ impl Tally {
         self.oblique.absorb(&other.oblique);
         self.byblock += other.byblock;
         self.wide += other.wide;
+        self.meshes += other.meshes;
         self.broken_bulges += other.broken_bulges;
     }
 }
@@ -749,13 +764,23 @@ fn parse_arc(record: &Record<'_>) -> Result<Geometry> {
     )))
 }
 
-/// `POLYLINE` のフラグ（70）のうち、頂点がワールド座標になるもの
-/// （8 = 3D ポリライン、16 = 3D メッシュ、64 = ポリフェースメッシュ）。
+/// `POLYLINE` のフラグ（70）の、格子状のメッシュ。
+const GRID_MESH: i32 = 16;
+
+/// `POLYLINE` のフラグ（70）の、面を 1 つずつ書くメッシュ（ポリフェースメッシュ）。
+const POLYFACE_MESH: i32 = 64;
+
+/// `POLYLINE` のフラグ（70）のうち、頂点がワールド座標になるもの（8 = 3D ポリライン）。
 /// それ以外（2D ポリライン）の頂点は OCS。
-const POLYLINE_WCS_FLAGS: i32 = 8 | 16 | 64;
+const POLYLINE_WCS_FLAGS: i32 = 8 | GRID_MESH | POLYFACE_MESH;
 
 /// `VERTEX` のフラグ（70）のうち、スプラインあてはめの**制御点**を表すビット。
 const VERTEX_CONTROL_POINT: i32 = 16;
+
+/// `VERTEX` のフラグ（70）のうち、メッシュの頂点（64）と、ポリフェースメッシュの一部（128）。
+/// 128 だけなら、頂点でなく面で、頂点の番号（71〜74）を持つ。
+const VERTEX_MESH: i32 = 64 | VERTEX_FACE;
+const VERTEX_FACE: i32 = 128;
 
 /// 頂点のふくらみ（42）を読む。
 ///
@@ -776,12 +801,14 @@ fn parse_bulge(p: Pair<'_>, tally: &mut Tally) -> Result<f64> {
 /// 制御点は図に現れない（AutoCAD も既定では表示しない）ので外す。残りが無いときだけ
 /// 制御点を結ぶ。曲線（円弧）をあてはめたポリラインの頂点は、足された頂点も元の頂点も
 /// 曲線の上にあり、あいだの形はふくらみが表すので、そのまま全部使う。
+///
+/// メッシュ（格子・ポリフェース）も同じ形式で書かれる。
 fn parse_polyline(
     reader: &mut Reader<'_>,
     record: &Record<'_>,
     common: &mut CommonAttrs,
     tally: &mut Tally,
-) -> Result<Geometry> {
+) -> Result<RawShape> {
     let flags = record.flags()?;
     for &p in &record.attrs {
         // 頂点に太さが無いときの既定の太さ（始点側・終点側）。
@@ -792,6 +819,7 @@ fn parse_polyline(
 
     let mut vertices = Vec::new();
     let mut control_points = Vec::new();
+    let mut faces = Vec::new();
     while let Some(vertex) = reader.read_if("VERTEX")? {
         let (mut x, mut y, mut bulge) = (0.0, 0.0, 0.0);
         for &p in &vertex.attrs {
@@ -804,13 +832,18 @@ fn parse_polyline(
             }
         }
         let point = PolyVertex::new(Point2::new(x, y), bulge);
-        if vertex.flags()? & VERTEX_CONTROL_POINT != 0 {
+        let vertex_flags = vertex.flags()?;
+        if flags & POLYFACE_MESH != 0 && vertex_flags & VERTEX_MESH == VERTEX_FACE {
+            faces.push([71, 72, 73, 74].map(|code| vertex.number(code)));
+        } else if vertex_flags & VERTEX_CONTROL_POINT != 0 {
             control_points.push(point);
         } else {
             vertices.push(point);
         }
     }
 
+    // 曲面をあてはめた格子では、制御点の数が 71・72、曲面の上の頂点の数が 73・74 になる。
+    let is_fitted = !control_points.is_empty() && !vertices.is_empty();
     if vertices.is_empty() {
         vertices = control_points;
     }
@@ -822,7 +855,22 @@ fn parse_polyline(
         }
     }
     let polyline = Polyline::with_bulges(vertices, flags & 1 != 0);
-    Ok(Geometry::Polyline(polyline))
+    if flags & (POLYFACE_MESH | GRID_MESH) == 0 {
+        return Ok(RawShape::Geom(Geometry::Polyline(polyline)));
+    }
+    let points: Vec<Point2> = polyline.points().collect();
+    Ok(RawShape::Mesh(if flags & POLYFACE_MESH != 0 {
+        mesh::faces(&points, &faces)
+    } else {
+        let [rows, columns] = if is_fitted { [73, 74] } else { [71, 72] };
+        let grid = mesh::Grid {
+            rows: record.number(rows),
+            columns: record.number(columns),
+            rows_close: flags & 1 != 0,
+            columns_close: flags & 32 != 0,
+        };
+        mesh::grid(&points, grid)
+    }))
 }
 
 /// `LWPOLYLINE`（R12 には無いが、新しいアプリが吐いたファイル用に読めるようにする）を読む。
@@ -935,7 +983,7 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
         "LINE" => RawShape::Geom(parse_line(record, &mut common)?),
         "CIRCLE" => RawShape::Geom(parse_circle(record)?),
         "ARC" => RawShape::Geom(parse_arc(record)?),
-        "POLYLINE" => RawShape::Geom(parse_polyline(reader, record, &mut common, tally)?),
+        "POLYLINE" => parse_polyline(reader, record, &mut common, tally)?,
         "LWPOLYLINE" => RawShape::Geom(parse_lwpolyline(record, &mut common, tally)?),
         _ => RawShape::Insert(parse_insert(record)?),
     };
@@ -948,6 +996,7 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
         }
     };
     tally.wide += usize::from(common.is_wide);
+    tally.meshes += usize::from(matches!(shape, RawShape::Mesh(_)));
     out.entities.push(RawEntity {
         kind,
         shape,

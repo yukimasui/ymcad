@@ -229,6 +229,7 @@ impl Log {
             ),
             // 形は残るが、ばらの図形になる。
             ("ブロックのまとまり", self.expanded),
+            ("メッシュ", self.tally.meshes),
             ("ポリラインの太さ", self.tally.wide),
             ("用紙（レイアウト）の図形", self.layouts.count()),
         ];
@@ -280,6 +281,12 @@ impl Log {
                 "縦横の倍率が違うブロック参照 {} 件は、コンポーネントでは表せないため普通の図形に展開しました\
                  （円・円弧と、ポリラインの円弧の区間は、楕円になるので折れ線で近似しています）",
                 self.expanded
+            ));
+        }
+        if self.tally.meshes > 0 {
+            w.push(format!(
+                "立体や曲面のメッシュ {} 件は、上から見た辺の線にしました",
+                self.tally.meshes
             ));
         }
         if self.tally.byblock > 0 {
@@ -466,7 +473,7 @@ impl<'a> BlockTable<'a> {
 fn insert_keys(raws: &[RawEntity]) -> impl Iterator<Item = String> + '_ {
     raws.iter().filter_map(|r| match &r.shape {
         RawShape::Insert(rec) => Some(block_key(&rec.block)),
-        RawShape::Geom(_) => None,
+        RawShape::Geom(_) | RawShape::Mesh(_) => None,
     })
 }
 
@@ -633,24 +640,27 @@ impl Converter<'_> {
         out: &mut Vec<Entity>,
     ) {
         for raw in raws {
-            match &raw.shape {
-                RawShape::Geom(g) => {
-                    if in_expansion && !self.take_expansion_budget() {
-                        continue;
-                    }
-                    let geom = if m == Affine::IDENTITY {
-                        Some(g.clone())
-                    } else {
-                        transform_geometry(g, m)
-                    };
-                    match geom {
-                        Some(geom) => out.push(self.entity(geom, raw)),
-                        // 写さない（恒等の）ときは必ず `Some` なので、ここは展開の中だけ。
-                        None => self.log.hits.degenerate += 1,
-                    }
-                }
+            let geoms = match &raw.shape {
+                RawShape::Geom(geom) => std::slice::from_ref(geom),
+                RawShape::Mesh(lines) => lines,
                 RawShape::Insert(rec) => {
                     self.convert_insert(rec, raw, m, target, stack, in_expansion, out);
+                    continue;
+                }
+            };
+            for g in geoms {
+                if in_expansion && !self.take_expansion_budget() {
+                    continue;
+                }
+                let geom = if m == Affine::IDENTITY {
+                    Some(g.clone())
+                } else {
+                    transform_geometry(g, m)
+                };
+                match geom {
+                    Some(geom) => out.push(self.entity(geom, raw)),
+                    // 写さない（恒等の）ときは必ず `Some` なので、ここは展開の中だけ。
+                    None => self.log.hits.degenerate += 1,
                 }
             }
         }
