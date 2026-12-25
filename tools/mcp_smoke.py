@@ -54,7 +54,7 @@ HERE = Path(__file__).resolve().parent
 VALIDATE_YMC = HERE / "validate_ymc.py"
 
 # write_sample の中身（CI の validate_ymc.py --expect と同じ）。
-SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10"
+SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7"
 
 # write_sample の円弧の区間つきのポリラインのふくらみ（中心角の 1/4 の tan）。頂点の順。
 SAMPLE_BULGES = [0, 1, -0.25, 1 / 3]

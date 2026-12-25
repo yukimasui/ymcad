@@ -19,6 +19,7 @@ use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, EntityId, Geometry};
 
 mod curve;
+mod dimension;
 mod text;
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
@@ -472,6 +473,7 @@ pub fn draw_geometry(
         Geometry::Circle(c) => curve::draw_circle(painter, vp, c, stroke, linetype),
         Geometry::Arc(a) => curve::draw_arc(painter, vp, a, stroke, linetype),
         Geometry::Text(t) => text::draw_text(painter, vp, t, stroke),
+        Geometry::Dimension(d) => dimension::draw_parts(painter, vp, &d.parts(), stroke),
     }
 }
 

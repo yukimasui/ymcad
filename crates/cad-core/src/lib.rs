@@ -21,6 +21,7 @@ mod atomic_write;
 
 pub mod command;
 pub mod component;
+pub mod dimension;
 pub mod document;
 pub mod dxf;
 pub mod entity;
@@ -37,6 +38,7 @@ pub mod text;
 
 pub use command::{Command, EditCtx, UndoStack};
 pub use component::{Definition, DefinitionId, DefinitionTable, Instance, Placement};
+pub use dimension::{DimShape, DimStyle, Dimension};
 pub use document::{Document, DocumentCopy};
 pub use entity::{Entity, EntityId, EntityStore, Geometry};
 pub use error::{CadError, Result};

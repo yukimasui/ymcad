@@ -26,7 +26,7 @@
 
 use cad_core::geom::tolerance::eq_angle;
 use cad_core::geom::{Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2};
-use cad_core::{EntityId, Geometry, GroupId};
+use cad_core::{DimShape, Dimension, EntityId, Geometry, GroupId};
 
 pub mod shown;
 
@@ -67,6 +67,14 @@ pub enum Handle {
     InstanceOrigin,
     /// 文字の揃えの基準点（図形ごと移動）。
     TextOrigin,
+    /// 半径・直径の寸法が測る円の中心（寸法ごと移動）。
+    DimensionCenter,
+    /// 寸法の測る点（[`cad_core::DimShape::measured_points`] の添字）。値が変わる。
+    DimensionPoint(usize),
+    /// 寸法線の端。測る点からの離れを変える。半径・直径では矢印の先で、円の上を回る。
+    DimensionLine(usize),
+    /// 寸法の文字。
+    DimensionText,
     /// 丸ごと選ばれているグループの真ん中（グループごと移動）。図形の点ではないので [`grips_of`] は
     /// 返さず、[`shown`] が置く。
     Group(GroupId),
@@ -88,7 +96,11 @@ impl Handle {
             | Self::ArcCenter
             | Self::XlineOrigin
             | Self::InstanceOrigin
-            | Self::TextOrigin => "図形ごと移動",
+            | Self::TextOrigin
+            | Self::DimensionCenter => "図形ごと移動",
+            Self::DimensionPoint(_) => "測る点を動かす",
+            Self::DimensionLine(_) => "寸法線を動かす",
+            Self::DimensionText => "文字を動かす",
             Self::Group(_) => "まとめて移動",
         }
     }
@@ -104,6 +116,7 @@ impl Handle {
                 | Self::XlineOrigin
                 | Self::InstanceOrigin
                 | Self::TextOrigin
+                | Self::DimensionCenter
                 | Self::Group(_)
         )
     }
@@ -180,6 +193,7 @@ fn is_full_arc(a: &Arc) -> bool {
 /// | ポリライン | 頂点・辺の中点（円弧の区間は弧の中点。閉じていれば最後の辺も） |
 /// | 作図線 | 通過点 |
 /// | インスタンス | 基点 |
+/// | 寸法 | 測る点・寸法線の両端・文字（半径と直径は、中心・矢印の先・文字） |
 #[must_use]
 pub fn grips_of(geom: &Geometry) -> Vec<(Handle, Point2)> {
     match geom {
@@ -224,6 +238,23 @@ pub fn grips_of(geom: &Geometry) -> Vec<(Handle, Point2)> {
         Geometry::Xline(x) => vec![(Handle::XlineOrigin, x.origin)],
         Geometry::Instance(i) => vec![(Handle::InstanceOrigin, i.placement.origin)],
         Geometry::Text(t) => vec![(Handle::TextOrigin, t.position)],
+        Geometry::Dimension(d) => {
+            let text = (Handle::DimensionText, d.parts().text.position);
+            if let DimShape::Radius { center, on } | DimShape::Diameter { center, on } = d.shape {
+                return vec![
+                    (Handle::DimensionCenter, center),
+                    (Handle::DimensionLine(0), on),
+                    text,
+                ];
+            }
+            let points = d.shape.measured_points().into_iter().enumerate();
+            let ends = d.line_ends().into_iter().enumerate();
+            points
+                .map(|(i, p)| (Handle::DimensionPoint(i), p))
+                .chain(ends.map(|(i, p)| (Handle::DimensionLine(i), p)))
+                .chain([text])
+                .collect()
+        }
     }
 }
 
@@ -359,10 +390,21 @@ pub fn apply(geom: &Geometry, handle: Handle, to: Point2) -> Result<Geometry, Gr
             moved.vertices[i] = PolyVertex::new(start, bulge);
             polyline(moved)?
         }
+        (Geometry::Dimension(d), Handle::DimensionPoint(i)) => {
+            let mut points = d.shape.measured_points();
+            points[i] = to;
+            dimension(d.with_measured(&points))
+        }
+        (Geometry::Dimension(d), Handle::DimensionLine(_)) => dimension(d.with_line_at(to)),
+        (Geometry::Dimension(d), Handle::DimensionText) => dimension(d.with_text_moved(to - from)),
         (_, h) if h.moves_whole() => geom.translated(to - from),
         _ => return Err(GripError::NotAGrip),
     };
     valid(moved)
+}
+
+fn dimension(d: Dimension) -> Geometry {
+    Geometry::Dimension(Box::new(d))
 }
 
 /// 最後の関門。ここを通った形は `ReplaceGeometries` でも通る。

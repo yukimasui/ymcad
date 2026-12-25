@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use cad_core::component::DefinitionTable;
 use cad_core::geom::Segment;
 use cad_core::layer::Layer;
-use cad_core::{Document, Geometry, LayerId};
+use cad_core::{DimShape, Document, Geometry, LayerId};
 
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
@@ -54,6 +54,7 @@ pub enum Kind {
     Xline,
     Instance,
     Text,
+    Dimension,
 }
 
 impl Kind {
@@ -68,6 +69,7 @@ impl Kind {
             Self::Xline => "作図線",
             Self::Instance => "配置",
             Self::Text => "文字",
+            Self::Dimension => "寸法",
         }
     }
 }
@@ -83,6 +85,7 @@ pub fn kind_of(geom: &Geometry) -> Kind {
         Geometry::Xline(_) => Kind::Xline,
         Geometry::Instance(_) => Kind::Instance,
         Geometry::Text(_) => Kind::Text,
+        Geometry::Dimension(_) => Kind::Dimension,
     }
 }
 
@@ -310,6 +313,10 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::toggle("反転", Toggle::Flipped, i.placement.flipped),
             ]
         }
+        Geometry::Dimension(d) => vec![
+            Item::new("種類", dimension_kind(&d.shape).to_owned()),
+            Item::new("測った値", d.value_text()),
+        ],
         // 中身と揃えは `properties_text.rs` が出す。
         Geometry::Text(_) => vec![
             num("位置 X", F::TextX),
@@ -320,6 +327,16 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("行送り", F::TextLineSpacing),
             num("折り返し", F::TextWrapWidth),
         ],
+    }
+}
+
+/// 寸法の種類の名前。
+fn dimension_kind(shape: &DimShape) -> &'static str {
+    match shape {
+        DimShape::Linear { .. } => "長さ",
+        DimShape::Radius { .. } => "半径",
+        DimShape::Diameter { .. } => "直径",
+        DimShape::Angular { .. } => "角度",
     }
 }
 
@@ -391,7 +408,7 @@ impl Summary {
 /// 選択を要約する。図面に無い ID は数えない。
 #[must_use]
 pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
-    let mut counts = [0usize; 7];
+    let mut counts = [0usize; 8];
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
@@ -416,6 +433,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Kind::Xline,
         Kind::Instance,
         Kind::Text,
+        Kind::Dimension,
     ]
     .into_iter()
     .zip(counts)

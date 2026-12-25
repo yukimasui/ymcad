@@ -41,6 +41,8 @@ fn rank(geom: &Geometry, handle: Handle) -> Rank {
         | Handle::XlineOrigin
         | Handle::InstanceOrigin
         | Handle::TextOrigin
+        | Handle::DimensionCenter
+        | Handle::DimensionPoint(_)
         | Handle::Group(_) => Rank::Always,
         Handle::Vertex(i) => match geom {
             Geometry::Polyline(p) if !p.closed && (i == 0 || i + 1 == p.vertices.len()) => {
@@ -48,7 +50,7 @@ fn rank(geom: &Geometry, handle: Handle) -> Rank {
             }
             _ => Rank::Corner,
         },
-        Handle::ArcCenter => Rank::Corner,
+        Handle::ArcCenter | Handle::DimensionLine(_) | Handle::DimensionText => Rank::Corner,
         Handle::LineMid
         | Handle::ArcMid
         | Handle::CircleQuadrant(_)

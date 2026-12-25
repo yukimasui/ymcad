@@ -752,7 +752,7 @@ fn reading_an_old_file_and_saving_writes_the_current_version() {
 
     let loaded = read::read_from_bytes(&v1).expect("読めるはず");
     let written = write::write_to_bytes(&loaded);
-    assert_eq!(&written[8..12], &5u32.to_le_bytes(), "書き出しは常に現行版");
+    assert_eq!(&written[8..12], &6u32.to_le_bytes(), "書き出しは常に現行版");
     // 内容は変わらない。
     assert_same_drawing(&loaded, &read::read_from_bytes(&written).expect("読める"));
 }
@@ -1254,7 +1254,7 @@ fn a_drawing_without_arcs_is_written_as_before() {
 
     let mut expected = Vec::new();
     expected.extend_from_slice(b"YMCAD\x1a\0\0");
-    expected.extend_from_slice(&5u32.to_le_bytes());
+    expected.extend_from_slice(&6u32.to_le_bytes());
     // レイヤ 1 件（名前 "0"・白・表示・実線）。
     expected.extend_from_slice(&1u32.to_le_bytes());
     expected.extend_from_slice(&1u32.to_le_bytes());
@@ -1322,6 +1322,17 @@ fn a_version_4_file_is_still_readable() {
     }
 }
 
+/// **形式 v5 のファイルが引き続き読めること。** 寸法を使っていない図面は、版の数字のほかは v5 と同じ。
+#[test]
+fn a_version_5_file_is_still_readable() {
+    for doc in [build_text_doc(), build_parametric_doc()] {
+        let mut v5 = write::write_to_bytes(&doc);
+        v5[8..12].copy_from_slice(&5u32.to_le_bytes());
+        let loaded = read::read_from_bytes(&v5).expect("v5 として読めるはず");
+        assert_same_drawing(&doc, &loaded);
+    }
+}
+
 /// v3 と書いてあるのに種類 6 が出てくるファイルは、版か中身のどちらかが壊れている。
 #[test]
 fn arcs_in_an_older_file_are_rejected() {
@@ -1339,8 +1350,8 @@ fn arcs_in_an_older_file_are_rejected() {
 #[test]
 fn the_very_next_format_version_is_rejected() {
     let mut bytes = write::write_to_bytes(&build_arc_doc());
-    bytes[8..12].copy_from_slice(&6u32.to_le_bytes());
-    match read::read_from_bytes(&bytes).expect_err("v6 はまだ読めない") {
+    bytes[8..12].copy_from_slice(&7u32.to_le_bytes());
+    match read::read_from_bytes(&bytes).expect_err("v7 はまだ読めない") {
         CadError::Format { message, .. } => {
             assert!(message.contains("新しいバージョン"), "{message}");
         }

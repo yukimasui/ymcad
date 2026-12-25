@@ -33,7 +33,7 @@ from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 5
+MAX_KNOWN_VERSION = 6
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
@@ -42,6 +42,8 @@ VERSION_WITH_PARAMS = 3
 VERSION_WITH_BULGES = 4
 # 文字（図形の種類 7 と、束縛スロット 21〜24）が入った最初の版。
 VERSION_WITH_TEXT = 5
+# 寸法（図形の種類 8）が入った最初の版。
+VERSION_WITH_DIMENSIONS = 6
 
 KIND_NAMES = {
     0: "line",
@@ -52,10 +54,18 @@ KIND_NAMES = {
     5: "instance",
     6: "polyline_arcs",  # 円弧の区間（ふくらみ）を 1 つでも持つポリライン
     7: "text",
+    8: "dimension",
 }
 # 束縛スロットの最後の番号。
 LAST_SLOT = 20
 LAST_SLOT_WITH_TEXT = 24
+# 寸法の種類ごとの、点の数（長さは a・b・寸法線、半径と直径は中心・円の上、角度は頂点・a・b・円弧）。
+DIM_POINT_COUNT = {0: 3, 1: 2, 2: 2, 3: 4}
+DIM_LINEAR = 0
+MAX_DIM_ARROW = 4
+MAX_DIM_DECIMALS = 8
+# 末尾の 0 を消す | 3 桁ごとに区切る。
+DIM_KNOWN_FLAGS = 0b11
 # 文字の中身の字数の上限。
 MAX_TEXT_CHARS = 100_000
 LINETYPE_NAMES = {0: "continuous", 1: "dashed", 2: "center", 3: "hidden"}
@@ -100,7 +110,7 @@ MAX_FUNC2 = 3
 MAX_EXPR_DEPTH = 64
 
 # 図形ごとの固定長ペイロードに含まれる f64 の個数。
-# polyline・polyline_arcs・instance・text は可変長なので別扱い。
+# polyline・polyline_arcs・instance・text・dimension は可変長なので別扱い。
 FIXED_F64_COUNT = {0: 4, 1: 3, 2: 5, 3: 4}
 
 
@@ -452,6 +462,53 @@ def read_text(c: Cursor, where: str, version: int) -> list[float]:
     return [x, y, rotation, *sizes.values()]
 
 
+def read_option(c: Cursor, where: str, what: str) -> bool:
+    """値の有無のタグ。"""
+    tag = c.u8()
+    if tag not in (OPTION_NONE, OPTION_SOME):
+        raise ValidationError(f"{where}（寸法）: {what}の有無が 0/1 ではありません（{tag}）")
+    return tag == OPTION_SOME
+
+
+def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
+    """寸法の中身を読んで検査し、有限でなければならない数の並びを返す。"""
+    if version < VERSION_WITH_DIMENSIONS:
+        raise ValidationError(
+            f"{where}: 形式 v{version} に寸法はありません（v{VERSION_WITH_DIMENSIONS} から）"
+        )
+    shape = c.u8()
+    if shape not in DIM_POINT_COUNT:
+        raise ValidationError(f"{where}: 未知の寸法の種類 {shape}")
+    flat = [c.f64() for _ in range(2 * DIM_POINT_COUNT[shape])]
+    if shape == DIM_LINEAR and read_option(c, where, "向き"):
+        flat.append(c.f64())
+    if read_option(c, where, "ひな形"):
+        template = c.string()
+        if not template.strip():
+            raise ValidationError(f"{where}（寸法）: ひな形が空です")
+        if any(unicodedata.category(ch) == "Cc" and ch != "\n" for ch in template):
+            raise ValidationError(f"{where}（寸法）: ひな形に制御文字があります（{template!r}）")
+    if read_option(c, where, "文字の場所"):
+        flat += [c.f64(), c.f64()]
+
+    text, arrow, offset, overrun, gap, scale, factor = (c.f64() for _ in range(7))
+    sizes = {"文字の高さ": text, "矢印の大きさ": arrow, "尺度": scale, "倍率": factor}
+    for name, value in sizes.items():
+        if not value > 0.0:
+            raise ValidationError(f"{where}（寸法）: {name}が正ではありません（{value}）")
+    for name, value in {"離れ": offset, "出": overrun, "文字の離れ": gap}.items():
+        if not value >= 0.0:
+            raise ValidationError(f"{where}（寸法）: {name}が負です（{value}）")
+    arrow_shape, decimals, angle_decimals, flags = (c.u8() for _ in range(4))
+    if arrow_shape > MAX_DIM_ARROW:
+        raise ValidationError(f"{where}: 未知の寸法の矢印 {arrow_shape}")
+    if max(decimals, angle_decimals) > MAX_DIM_DECIMALS:
+        raise ValidationError(f"{where}（寸法）: 小数の桁が多すぎます")
+    if flags & ~DIM_KNOWN_FLAGS:
+        raise ValidationError(f"{where}: 寸法に未定義のフラグビット {flags:#04x}")
+    return [*flat, *sizes.values(), offset, overrun, gap]
+
+
 def read_entity(
     c: Cursor,
     where: str,
@@ -533,6 +590,8 @@ def read_entity(
                 raise ValidationError(f"{where}: 未知のパラメータ値の種別 {tag}")
     elif kind == 7:  # text
         flat = read_text(c, where, version)
+    elif kind == 8:  # dimension
+        flat = read_dimension(c, where, version)
     else:
         flat = [c.f64() for _ in range(FIXED_F64_COUNT[kind])]
 

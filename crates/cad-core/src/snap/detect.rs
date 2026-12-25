@@ -298,6 +298,12 @@ fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) 
         }
         // 字の線には止まらない（どの字の端かは図面では意味を持たず、候補が多すぎて邪魔になる）。
         Geometry::Text(t) => out.push(id, SnapKind::Insertion, t.position),
+        // 測る点と、寸法線の端。並べて付ける寸法を、同じ線の上にそろえられる。
+        Geometry::Dimension(d) => {
+            out.push_all(id, SnapKind::Endpoint, |_| {
+                d.shape.measured_points().into_iter().chain(d.line_ends())
+            });
+        }
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
 }
@@ -312,6 +318,7 @@ fn collect_if_pointed(out: &mut Found<'_>, id: EntityId, geom: &Geometry) -> boo
         Geometry::Arc(a) => is_near(a.dist_to(cursor)),
         Geometry::Xline(x) => is_near(x.dist_to(cursor)),
         Geometry::Text(t) => is_near(t.dist_to(cursor)),
+        Geometry::Dimension(d) => is_near(d.dist_to(cursor)),
         Geometry::Polyline(pl) => {
             let mut is_pointed = false;
             for s in pl.segments().filter(|s| is_near(s.dist_to(cursor))) {
@@ -579,8 +586,8 @@ fn push_curves(
             }
             return;
         }
-        // 字の線は交点の相手にしない。
-        Geometry::Text(_) => return,
+        // 字の線と寸法は交点の相手にしない。
+        Geometry::Text(_) | Geometry::Dimension(_) => return,
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     };
     if !gt_len(curve.dist_to(cursor), reach) {

@@ -1,0 +1,236 @@
+use super::*;
+use crate::geom::tolerance::{eq_angle, eq_len};
+use crate::geom::{Line, Point2, Vec2};
+use std::f64::consts::{FRAC_PI_2, PI};
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn linear(a: Point2, b: Point2, line_at: Point2) -> Dimension {
+    let shape = DimShape::Linear {
+        a,
+        b,
+        angle: None,
+        line_at,
+    };
+    Dimension::new(shape, DimStyle::default())
+}
+
+fn angular(a: Point2, b: Point2, arc_at: Point2) -> Dimension {
+    let vertex = Point2::ORIGIN;
+    let shape = DimShape::Angular {
+        vertex,
+        a,
+        b,
+        arc_at,
+    };
+    Dimension::new(shape, DimStyle::default())
+}
+
+/// 書いた値と、出る字。四捨五入・末尾の 0・桁区切り・符号・大きな数。
+#[test]
+fn values_are_written_as_a_drafter_would() {
+    let style = DimStyle::default();
+    for (value, text) in [
+        (100.0, "100"),
+        (12.5, "12.5"),
+        (12.345, "12.35"),
+        (2.675, "2.68"),
+        (0.125, "0.13"),
+        (99.999, "100"),
+        (0.001, "0"),
+        (-0.001, "0"),
+        (-3.0, "-3"),
+        (0.1 + 0.2, "0.3"),
+        (1234.5, "1234.5"),
+        (1.5e300, "1.5e300"),
+    ] {
+        assert_eq!(style.format_length(value), text, "{value}");
+    }
+    let style = DimStyle {
+        decimals: 1,
+        trim_zeros: false,
+        thousands: true,
+        measure_factor: 1000.0,
+        ..style
+    };
+    for (value, text) in [(0.999, "999.0"), (1.0, "1,000.0"), (1234.56, "1,234,560.0")] {
+        assert_eq!(style.format_length(value), text, "{value}");
+    }
+    assert_eq!(DimStyle::default().format_angle(FRAC_PI_2), "90");
+}
+
+#[test]
+fn a_template_wraps_the_value_and_never_doubles_the_symbol() {
+    let center = Point2::ORIGIN;
+    let on = p(10.0, 0.0);
+    let style = DimStyle::default();
+    let label = |shape: DimShape, text: Option<&str>| {
+        let mut d = Dimension::new(shape, style);
+        d.text = text.map(str::to_owned);
+        d.label()
+    };
+    let line = linear(p(0.0, 0.0), p(20.0, 0.0), p(0.0, 5.0)).shape;
+    let (radius, diameter) = (
+        DimShape::Radius { center, on },
+        DimShape::Diameter { center, on },
+    );
+    assert_eq!(label(line, None), "20");
+    assert_eq!(label(line, Some("φ<>H7")), "φ20H7");
+    assert_eq!(label(line, Some("現場合わせ")), "現場合わせ");
+    assert_eq!(label(radius, None), "R10");
+    assert_eq!(label(radius, Some("4-<>")), "4-R10");
+    assert_eq!(label(radius, Some("R<>")), "R10");
+    assert_eq!(label(diameter, None), "φ20");
+    assert_eq!(label(diameter, Some("2-φ<>")), "2-φ20");
+    let corner = angular(p(1.0, 0.0), p(0.0, 1.0), p(5.0, 5.0)).shape;
+    assert_eq!(label(corner, None), "90°");
+    assert_eq!(label(corner, Some("<>° 以下")), "90° 以下");
+}
+
+/// 上下左右・斜め・逆さまのどの寸法も、文字は線の上（読む向きの上）にあり、下か右から読める。
+#[test]
+fn text_sits_above_the_line_and_reads_from_below_or_the_right() {
+    for step in 0..24 {
+        let turn = f64::from(step) * PI / 12.0;
+        for flip in [1.0, -1.0] {
+            let d =
+                linear(p(0.0, 0.0), p(40.0, 0.0), p(0.0, 8.0 * flip)).rotated(Point2::ORIGIN, turn);
+            let parts = d.parts();
+            assert!(parts.text.is_upright(), "{turn}");
+            let up = Vec2::from_angle(parts.text.rotation).perp();
+            let [from, to] = d.line_ends();
+            let height = (parts.text.position - from).dot(up);
+            assert!(eq_len(height, 0.6 + 1.25), "{turn}: {height}");
+            let middle = Line::new(from, to).midpoint();
+            assert!(eq_len((parts.text.position - middle).dot(up.perp()), 0.0));
+            assert_eq!(d.label(), "40");
+        }
+    }
+    let vertical = linear(p(0.0, 40.0), p(0.0, 0.0), p(8.0, 0.0));
+    assert!(eq_angle(vertical.parts().text.rotation, FRAC_PI_2));
+}
+
+/// 補助線は、測る点から 1 空けて始まり、寸法線を 1.5 越える。測る点の上を通る寸法線には付かない。
+#[test]
+fn extension_lines_leave_a_gap_and_vanish_on_the_points() {
+    let parts = linear(p(0.0, 0.0), p(40.0, 0.0), p(0.0, 8.0)).parts();
+    assert!(parts.lines.contains(&Line::new(p(0.0, 1.0), p(0.0, 9.5))));
+    assert!(parts.lines.contains(&Line::new(p(0.0, 8.0), p(40.0, 8.0))));
+    assert_eq!(parts.lines.len(), 3);
+    let parts = linear(p(0.0, 0.0), p(40.0, 0.0), p(20.0, 0.0)).parts();
+    assert_eq!(parts.lines, [Line::new(p(0.0, 0.0), p(40.0, 0.0))]);
+}
+
+/// 狭いときは、矢印が外から当たり、文字は b の側の外へ出て、その下まで寸法線が続く。
+#[test]
+fn a_tight_dimension_moves_arrows_and_text_outside() {
+    let parts = linear(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 8.0)).parts();
+    let DimFill::Triangle([tip, base, _]) = parts.fills[0] else {
+        panic!("矢印のはず");
+    };
+    assert!(tip.eq_tol(p(0.0, 8.0)) && base.x < 0.0);
+    assert!(parts.text.frame()[0].x > 1.0);
+    let line = parts.lines.last().expect("寸法線");
+    assert!(line.b.x >= parts.text.frame()[1].x);
+}
+
+/// 測る点の片方だけを伸ばすと値が変わり、寸法線の離れと文字の位置は保たれる。
+#[test]
+fn stretching_one_point_changes_the_value_and_keeps_the_gap() {
+    let around = |q: Point2| [crate::geom::Aabb::new(q, q).expanded(1.0)];
+    let d = linear(p(0.0, 0.0), p(40.0, 0.0), p(0.0, 8.0)).with_text_at(p(10.0, 8.0));
+    let long = d.stretched(&around(p(40.0, 0.0)), Vec2::new(20.0, 0.0));
+    assert_eq!(long.label(), "60");
+    assert!(long.text_at.is_some_and(|q| q.eq_tol(p(15.0, 8.0))));
+
+    // 斜めに動かした後も、寸法線は測る 2 点に平行で、離れは 8。
+    let slanted = d.stretched(&around(p(40.0, 0.0)), Vec2::new(0.0, 30.0));
+    assert_eq!(slanted.label(), "50");
+    let [from, to] = slanted.line_ends();
+    assert!(eq_len(from.dist(Point2::ORIGIN), 8.0) && eq_len(to.dist(p(40.0, 30.0)), 8.0));
+
+    // 水平の寸法は、動いた点が寸法線を越えても、測る点の外側に残る。
+    let mut level = d.clone();
+    if let DimShape::Linear { angle, .. } = &mut level.shape {
+        *angle = Some(0.0);
+    }
+    let raised = level.stretched(&around(p(40.0, 0.0)), Vec2::new(5.0, 30.0));
+    assert_eq!(raised.label(), "45");
+    assert!(raised.line_ends().iter().all(|q| eq_len(q.y, 38.0)));
+}
+
+#[test]
+fn transforms_keep_the_letters_and_change_only_the_value() {
+    let d = linear(p(0.0, 0.0), p(40.0, 0.0), p(0.0, 8.0));
+    let double = d.scaled(p(3.0, 4.0), 2.0);
+    assert_eq!(double.label(), "80");
+    assert!(eq_len(double.parts().text.height, 2.5));
+    let axis = Line::new(p(100.0, 0.0), p(100.0, 1.0));
+    let mirrored = d.mirrored(&axis);
+    assert_eq!(mirrored.label(), "40");
+    assert!(mirrored.parts().text.is_upright());
+    let back = mirrored.mirrored(&axis);
+    assert!(back.parts().text.position.eq_tol(d.parts().text.position));
+}
+
+/// 円弧の寸法線がある側の角を測る。鏡像にしても同じ角。
+#[test]
+fn the_arc_side_decides_which_angle_is_measured() {
+    let (a, b) = (p(10.0, 0.0), p(0.0, 10.0));
+    let inner = angular(a, b, p(5.0, 5.0));
+    let outer = angular(a, b, p(-5.0, -5.0));
+    assert_eq!(
+        (inner.label(), outer.label()),
+        ("90°".to_owned(), "270°".to_owned())
+    );
+    let axis = Line::new(p(3.0, 0.0), p(4.0, 5.0));
+    assert_eq!(inner.mirrored(&axis).label(), "90°");
+    assert_eq!(outer.mirrored(&axis).label(), "270°");
+    // 辺の端を動かしても、小さい角のまま。
+    let points = [Point2::ORIGIN, a, p(5.0, -5.0)];
+    assert_eq!(inner.with_measured(&points).label(), "45°");
+}
+
+/// 半径の寸法は、文字を動かすと矢印がそちらを向き、寸法線がいつも中心を通る。
+#[test]
+fn moving_the_text_of_a_radius_turns_the_arrow() {
+    let shape = DimShape::Radius {
+        center: Point2::ORIGIN,
+        on: p(10.0, 0.0),
+    };
+    let d = Dimension::new(shape, DimStyle::default()).with_text_at(p(0.0, 20.0));
+    let DimShape::Radius { on, .. } = d.shape else {
+        panic!("半径のはず");
+    };
+    assert!(on.eq_tol(p(0.0, 10.0)));
+    assert_eq!(d.label(), "R10");
+    // 折れ線の水平なところに文字が乗る。
+    assert!(eq_len(d.parts().text.position.y, 20.0 + 0.6 + 1.25));
+}
+
+/// 退化した寸法は、図面へは入れないが、展開しても落ちない。
+#[test]
+fn degenerate_dimensions_are_refused_but_never_panic() {
+    let o = Point2::ORIGIN;
+    for d in [
+        linear(o, o, p(0.0, 5.0)),
+        angular(p(1.0, 0.0), p(2.0, 0.0), p(5.0, 1.0)),
+        angular(p(1.0, 0.0), p(0.0, 1.0), o),
+        Dimension::new(DimShape::Radius { center: o, on: o }, DimStyle::default()),
+    ] {
+        assert!(d.validate().is_err());
+        assert!(d.validate_values().is_ok(), "{d:?}");
+        assert!(!d.bbox().is_empty());
+    }
+    let mut blank = linear(o, p(10.0, 0.0), p(0.0, 5.0));
+    blank.text = Some("  ".to_owned());
+    assert!(blank.validate().is_err());
+    blank.text = Some("\t<>".to_owned());
+    assert!(blank.validate().is_err());
+    blank.text = None;
+    blank.style.scale = 0.0;
+    assert!(blank.validate().is_err());
+    assert!(linear(o, p(f64::NAN, 0.0), p(0.0, 5.0)).validate().is_err());
+}

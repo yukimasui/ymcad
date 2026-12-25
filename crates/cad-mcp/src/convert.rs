@@ -27,15 +27,22 @@ use cad_core::expr::{ParamType, Value as ParamValue};
 use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
 use cad_core::text::{HAlign, TextAlign, VAlign};
-use cad_core::{AciColor, ColorSpec, Definition, Layer};
+use cad_core::{AciColor, ColorSpec, Definition, DimShape, Dimension, Layer};
 use cad_core::{DefinitionTable, Document, Entity, EntityId, Geometry, Instance, Text};
 use serde_json::{json, Map, Value};
 
 use crate::ids::DrawingTag;
 
 /// 図形の種類の名前（JSON の `type`）。並びは `list_entities` の説明にも使う。
-pub const ENTITY_TYPES: [&str; 7] = [
-    "line", "circle", "arc", "xline", "polyline", "instance", "text",
+pub const ENTITY_TYPES: [&str; 8] = [
+    "line",
+    "circle",
+    "arc",
+    "xline",
+    "polyline",
+    "instance",
+    "text",
+    "dimension",
 ];
 
 /// [`geometry_from_json`] で作れる図形の種類。文字を作る道具はまだ無い（変えることはできる）。
@@ -242,6 +249,7 @@ pub fn geometry_type(g: &Geometry) -> &'static str {
         Geometry::Polyline(_) => "polyline",
         Geometry::Instance(_) => "instance",
         Geometry::Text(_) => "text",
+        Geometry::Dimension(_) => "dimension",
     }
 }
 
@@ -302,6 +310,7 @@ pub fn geometry_to_json(g: &Geometry, defs: &DefinitionTable) -> Value {
             "line_spacing": t.line_spacing,
             "wrap_width": t.wrap_width,
         }),
+        Geometry::Dimension(d) => dimension_to_json(d),
     };
     let mut out = Map::new();
     out.insert("type".into(), json!(geometry_type(g)));
@@ -309,6 +318,57 @@ pub fn geometry_to_json(g: &Geometry, defs: &DefinitionTable) -> Value {
         out.extend(m);
     }
     Value::Object(out)
+}
+
+/// 寸法の、測るもの・値・測る点・見た目。
+fn dimension_to_json(d: &Dimension) -> Value {
+    let mut out = match d.shape {
+        DimShape::Linear {
+            a,
+            b,
+            angle,
+            line_at,
+        } => json!({
+            "measures": "length",
+            "start": point_to_json(a),
+            "end": point_to_json(b),
+            "angle": angle.map(rad_to_deg),
+            "line_at": point_to_json(line_at),
+        }),
+        DimShape::Radius { center, on } => json!({
+            "measures": "radius",
+            "center": point_to_json(center),
+            "on": point_to_json(on),
+        }),
+        DimShape::Diameter { center, on } => json!({
+            "measures": "diameter",
+            "center": point_to_json(center),
+            "on": point_to_json(on),
+        }),
+        DimShape::Angular {
+            vertex,
+            a,
+            b,
+            arc_at,
+        } => json!({
+            "measures": "angle",
+            "vertex": point_to_json(vertex),
+            "start": point_to_json(a),
+            "end": point_to_json(b),
+            "arc_at": point_to_json(arc_at),
+        }),
+    };
+    let value = match d.shape {
+        DimShape::Angular { .. } => rad_to_deg(d.measured()),
+        _ => d.measured() * d.style.measure_factor,
+    };
+    out["value"] = json!(value);
+    out["label"] = json!(d.label());
+    out["template"] = json!(d.text);
+    out["text_at"] = json!(d.text_at.map(point_to_json));
+    out["scale"] = json!(d.style.scale);
+    out["text_height"] = json!(d.style.text_height * d.style.scale);
+    out
 }
 
 /// 図形を JSON から読む。[`geometry_to_json`] の逆。
@@ -585,6 +645,7 @@ pub fn apply_fields(
             "line_spacing",
             "wrap_width",
         ],
+        Geometry::Dimension(_) => return Err(DIMENSION_IS_READ_ONLY.to_owned()),
     };
     if let Some(extra) = set.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(format!(
@@ -709,6 +770,7 @@ pub fn apply_fields(
             .map_err(|e| e.to_string())?;
             Geometry::Instance(i.with_placement(placement))
         }
+        Geometry::Dimension(_) => return Err(DIMENSION_IS_READ_ONLY.to_owned()),
         Geometry::Text(t) => Geometry::Text(Text {
             position: point("position", t.position)?,
             height: number("height", t.height)?,
@@ -739,6 +801,9 @@ pub fn apply_fields(
     geom.validate().map_err(|e| e.to_string())?;
     Ok(geom)
 }
+
+const DIMENSION_IS_READ_ONLY: &str =
+    "寸法（dimension）は、ここからは変えられません（読むこと・動かすこと・消すことはできます）";
 
 /// 文字の中身を読む。長さに上限（[`crate::limits::MAX_TEXT_CHARS`]）。いまの中身 `current` のままなら
 /// 長くてもよい（読んだ JSON をそのまま渡し返せるように）。
@@ -1160,6 +1225,7 @@ pub fn slot_fields_hint(g: &Geometry) -> String {
         ),
         Geometry::Instance(_) => "origin.x, origin.y, rotation, scale".to_owned(),
         Geometry::Text(_) => "position.x, position.y, height, rotation".to_owned(),
+        Geometry::Dimension(_) => "（寸法には束縛できる項目がありません）".to_owned(),
     }
 }
 

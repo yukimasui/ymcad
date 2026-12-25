@@ -25,6 +25,7 @@ use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
 use cad_core::component::{self, Look};
+use cad_core::dimension::{DimFill, Dimension};
 use cad_core::geom::intersect::line_arc_segment;
 use cad_core::geom::tolerance::{eq_angle, wrap_2pi, wrap_signed};
 use cad_core::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Segment};
@@ -213,7 +214,8 @@ impl Style {
     fn of(geom: &Geometry, look: Look, background: Background) -> Self {
         // 字の細かい線を破線にすると読めないので、文字はいつも実線。
         let dashes = match geom {
-            Geometry::Text(_) => &[],
+            // 寸法線も実線で描くもの（画面と同じ）。
+            Geometry::Text(_) | Geometry::Dimension(_) => &[],
             _ => look.linetype.dash_pattern_px(),
         };
         Self {
@@ -265,6 +267,7 @@ impl Ctx<'_> {
             }
             Geometry::Polyline(p) => self.path(p.segments(), p.closed),
             Geometry::Text(t) => self.text(t),
+            Geometry::Dimension(d) => self.dimension(d),
             Geometry::Instance(_) => {
                 unreachable!("write_svg が、見えている中身へ展開してから渡す")
             }
@@ -284,6 +287,44 @@ impl Ctx<'_> {
             }
         });
         self.end_path(start, false);
+    }
+
+    /// 寸法。画面と同じ展開（[`Dimension::parts`]）を、線・円弧・塗り・文字として書く。
+    fn dimension(&mut self, d: &Dimension) {
+        let parts = d.parts();
+        for l in &parts.lines {
+            if let Some(seg) = l.clip_to(self.cull) {
+                self.line(&seg);
+            }
+        }
+        for a in &parts.arcs {
+            self.arc(a);
+        }
+        for fill in &parts.fills {
+            self.fill(fill);
+        }
+        self.text(&parts.text);
+    }
+
+    /// 塗りつぶした矢印と黒丸。
+    fn fill(&mut self, fill: &DimFill) {
+        let outline = fill.outline(self.fit.px_to_len(TESSELLATION_SAGITTA_PX));
+        let bbox = Aabb::from_points(outline.iter().copied());
+        if !self.cull.intersects(&bbox) || self.is_full() {
+            return;
+        }
+        let points = outline.iter().map(|p| {
+            let p = self.fit.to_px(*p);
+            format!("{},{}", num(p.x), num(p.y))
+        });
+        let points: Vec<String> = points.collect();
+        let _ = writeln!(
+            self.out,
+            "<polygon points=\"{}\" fill=\"{}\" stroke=\"none\" data-id=\"{}\"/>",
+            points.join(" "),
+            self.style.color,
+            self.data_id
+        );
     }
 
     fn line(&mut self, l: &Line) {

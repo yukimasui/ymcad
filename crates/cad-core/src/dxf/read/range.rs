@@ -70,6 +70,13 @@ fn reach(geom: &Geometry, from: Point2) -> f64 {
             corners.map(to).fold(to(t.position), farther)
         }
         Geometry::Xline(x) => to(x.origin),
+        // `DIMENSION` は線と文字で読むので、ここには来ない。
+        Geometry::Dimension(d) => d
+            .shape
+            .measured_points()
+            .into_iter()
+            .map(to)
+            .fold(0.0, farther),
         Geometry::Instance(i) => to(i.placement.origin),
     }
 }

@@ -484,8 +484,8 @@ pub fn line_params_extended(target: &Line, cutter: &Geometry) -> Vec<f64> {
         Geometry::Arc(a) => xline_arc(&infinite, a),
         Geometry::Xline(x) => xline_xline(&infinite, x),
         Geometry::Polyline(p) => xline_polyline(&infinite, p),
-        // 字の線は、切ったり伸ばしたりする相手にならない。
-        Geometry::Text(_) => Vec::new(),
+        // 字の線と寸法は、切ったり伸ばしたりする相手にならない。
+        Geometry::Text(_) | Geometry::Dimension(_) => Vec::new(),
         // インスタンスは**呼び出し側が事前に展開する**約束
         // （`command::edit_geometry::cutters_except` を参照）。
         // ここで定義を引けるようにすると、交点計算が図面の状態に依存してしまう。
@@ -510,7 +510,7 @@ fn intersections_with(target: &Line, cutter: &Geometry) -> Vec<Point2> {
         Geometry::Arc(a) => line_arc(target, a),
         Geometry::Xline(x) => xline_line(x, target),
         Geometry::Polyline(p) => line_polyline(target, p),
-        Geometry::Text(_) => Vec::new(),
+        Geometry::Text(_) | Geometry::Dimension(_) => Vec::new(),
         // 上と同じ。インスタンスは呼び出し側が展開してから渡す。
         Geometry::Instance(_) => Vec::new(),
     }

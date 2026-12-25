@@ -294,8 +294,8 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
             Xline::new(m.apply(x.origin), m.apply_vec(x.direction)).map(Geometry::Xline)
         }
         Geometry::Text(t) => stretched_text(t, m).map(Geometry::Text),
-        // DXF から読んだ生の図形にインスタンスは無い（INSERT は別に扱う）。
-        Geometry::Instance(_) => None,
+        // DXF から読んだ生の図形に、インスタンス（INSERT は別に扱う）と寸法（線と文字で読む）は無い。
+        Geometry::Instance(_) | Geometry::Dimension(_) => None,
     }
 }
 

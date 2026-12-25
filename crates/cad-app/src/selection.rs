@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use cad_core::component::{self, DefinitionTable, ShownPart};
 use cad_core::geom::{intersect, Aabb, Line, Point2};
-use cad_core::{Document, Entity, EntityId, Geometry, GroupId, Text};
+use cad_core::{Dimension, Document, Entity, EntityId, Geometry, GroupId, Text};
 
 /// 選択中のエンティティ。
 ///
@@ -367,8 +367,10 @@ fn crosses_rect(geom: &Geometry, rect: Aabb, defs: &DefinitionTable) -> bool {
         return true;
     }
 
-    if let Geometry::Text(t) = geom {
-        return touches_text(t, rect);
+    match geom {
+        Geometry::Text(t) => return touches_text(t, rect),
+        Geometry::Dimension(d) => return touches_dimension(d, rect),
+        _ => {}
     }
     rect_edges(rect)
         .iter()
@@ -389,6 +391,27 @@ fn touches_text(text: &Text, rect: Aabb) -> bool {
         touched |= points.windows(2).any(|w| enters(w[0], w[1]));
     });
     touched
+}
+
+/// 矩形に、寸法の線・矢印・文字のどれかが入っているか。寸法線と図形の間の空いた所では選ばない。
+fn touches_dimension(dim: &Dimension, rect: Aabb) -> bool {
+    let parts = dim.parts();
+    let enters = |a, b| Line::new(a, b).clip_to(rect).is_some();
+    let touches_fill = |outline: &[Point2]| {
+        (0..outline.len()).any(|i| enters(outline[i], outline[(i + 1) % outline.len()]))
+    };
+    parts.lines.iter().any(|l| enters(l.a, l.b))
+        || parts.arcs.iter().any(|a| {
+            rect.contains_aabb(&a.bbox())
+                || rect_edges(rect)
+                    .iter()
+                    .any(|edge| !intersect::line_arc(edge, a).is_empty())
+        })
+        || parts.fills.iter().any(|f| {
+            let coarse = 0.1 * dim.style.arrow_size * dim.style.scale;
+            touches_fill(&f.outline(coarse))
+        })
+        || touches_text(&parts.text, rect)
 }
 
 /// 矩形の 4 辺。
@@ -414,7 +437,9 @@ fn intersections(edge: &Line, geom: &Geometry) -> Vec<Point2> {
         Geometry::Arc(a) => intersect::line_arc(edge, a),
         Geometry::Xline(x) => intersect::xline_line(x, edge),
         Geometry::Polyline(p) => intersect::line_polyline(edge, p),
-        Geometry::Text(_) => unreachable!("crosses_rect が、touches_text で調べる"),
+        Geometry::Text(_) | Geometry::Dimension(_) => {
+            unreachable!("crosses_rect が、線と文字に分けて調べる")
+        }
         Geometry::Instance(_) => unreachable!("pick_in_rect が、見えている中身へ展開してから渡す"),
     }
 }

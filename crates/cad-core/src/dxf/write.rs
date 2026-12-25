@@ -314,6 +314,7 @@ fn write_entity(
             w.pair(0, "SEQEND");
         }
         Geometry::Text(t) => text::write_text(w, handles, handle, entity, t, cx),
+        Geometry::Dimension(_) => {}
         // R12 には BLOCK / INSERT があるので、そのまま対応づけられる。
         // パラメータの置き場所は無いので、値を当てはめた形の BLOCK を指す（`Blocks`）。
         Geometry::Instance(i) => {
