@@ -21,7 +21,7 @@ const MEASURES: [&str; 4] = ["length", "radius", "diameter", "angle"];
 
 /// 受け取る項目。読み取りだけの `value`・`label`・`text_height` も、読んだものをそのまま渡せるように
 /// 断らない（使わない）。
-const KNOWN: [&str; 17] = [
+const KNOWN: [&str; 18] = [
     "type",
     "measures",
     "start",
@@ -35,6 +35,7 @@ const KNOWN: [&str; 17] = [
     "template",
     "text_at",
     "scale",
+    "measure_factor",
     "value",
     "label",
     "text_height",
@@ -44,12 +45,14 @@ const KNOWN: [&str; 17] = [
 pub(super) const ADD_DIMENSION: Tool = Tool {
     name: "add_dimension",
     title: "寸法を付ける",
-    description: "寸法をまとめて付ける（1 回の呼び出しが undo 1 回ぶん）。値は測る点から求まり、点が動けば変わる。\
+    description: "寸法をまとめて付ける（1 回の呼び出しが undo 1 回ぶん）。値は測る点から求まる。\
+図形を動かしても付いてこないので、move_entities などで図形を動かすときは寸法の id も一緒に渡す。\
 dimensions の各要素は measures と形（get_entities の geometry と同じ項目名）:\n\
 - length: start, end（測る 2 点）, line_at（寸法線が通る点）, angle（測る向き。度。0 は水平、90 は垂直。省略か null は 2 点に平行）\n\
 - radius・diameter: center, on（円周の上の点。矢印の先）\n\
 - angle: vertex（頂点）, start, end（2 本の線の上の点）, arc_at（弧が通る点）。測るのは arc_at のある側の角\n\
-どれも省略できる: template（文字のひな形。<> が測った値になる。例 \"4-<>\"、\"<>H7\"）, text_at（文字の位置。円の外に置くと引き出し線が付く）。\n\
+どれも省略できる: template（文字のひな形。<> が測った値になる。例 \"4-<>\"、\"<>H7\"）, text_at（文字の位置。円の外に置くと引き出し線が付く）, \
+measure_factor（測った長さに掛ける倍率。省略時は図面の既定）。\n\
 scale は大きさ（1:100 の図なら 100。紙の上で文字が 2.5mm になる）。図面に決まっていれば省略でき、決まっていなければ必要で、\
 渡した値が図面の既定になる。寸法線どうしの間は 7 × scale が見やすい。\n\
 layer（省略時は現在レイヤ）に置く。1 つでも成り立たなければ何も付けない。返り値の ids は dimensions と同じ順。",
@@ -126,12 +129,11 @@ fn dimension_from_json(item: &Map<String, Value>, style: DimStyle) -> Result<Dim
     if let Some(unknown) = item.keys().find(|k| !KNOWN.contains(&k.as_str())) {
         return Err(format!("知らない項目です: {unknown}"));
     }
-    let style = match given(item, "scale") {
-        Some(v) => DimStyle {
-            scale: number_from_json(v, "scale")?,
-            ..style
-        },
-        None => style,
+    let number = |key, or: f64| given(item, key).map_or(Ok(or), |v| number_from_json(v, key));
+    let style = DimStyle {
+        scale: number("scale", style.scale)?,
+        measure_factor: number("measure_factor", style.measure_factor)?,
+        ..style
     };
     let text = match given(item, "template") {
         Some(v) => {

@@ -111,7 +111,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 |---|---|
 | `add_entities{entities, layer?}` | 図形をまとめて描く。`layer` を省くと現在レイヤ。種類と形は下の表。返り値 `ids` |
 | `modify_entities{changes: [{id, set}]}` | `set` に書いた項目だけ変える（ID・レイヤ・色はそのまま）。`get_entities` の `geometry` をそのまま渡してもよい。ポリラインの `vertices` で `bulge` を書かなかった頂点は、**今のふくらみのまま**（直線に戻すなら `0` と書く） |
-| `add_dimension{dimensions, scale?, layer?}` | 寸法をまとめて付ける。形は下の表。`scale` は大きさ（1:100 の図なら `100`）で、図面に決まっていなければ必要。返り値 `ids`・`labels` |
+| `add_dimension{dimensions, scale?, layer?}` | 寸法をまとめて付ける。形は下の表。`scale` は大きさ（1:100 の図なら `100`）で、図面に決まっていなければ必要。図形を動かしても付いてこないので、`move_entities` などには寸法の `ids` も一緒に渡す。返り値 `ids`・`labels` |
 | `delete_entities{ids}` | 消す（`undo` で同じ ID のまま戻る） |
 | `move_entities{ids, delta, copy?}` | 平行移動。`copy: true` で複製（`created`） |
 | `rotate_entities{ids, center, angle_deg, copy?}` | 回転（度、反時計回りが正） |
@@ -141,7 +141,8 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `radius` / `diameter` | `center`, `on`（円周の上の点） |
 | `angle` | `vertex`, `start`, `end`, `arc_at`（弧が通る点。この点のある側の角を測る） |
 
-どれにも `template`（文字のひな形。`<>` が測った値になる）・`text_at`（文字の位置）・`scale`（その寸法だけの大きさ）を付けられます。
+どれにも `template`（文字のひな形。`<>` が測った値になる）・`text_at`（文字の位置）・`scale`（その寸法だけの大きさ）・
+`measure_factor`（測った長さに掛ける倍率）を付けられます。
 付けた後の寸法は、動かすこと・消すことはできますが、`modify_entities` では変えられません。
 
 インスタンス（`instance`）は `add_entities` では置けません（`insert_component` で置く）。
