@@ -78,6 +78,12 @@ fn read_ok(text: &str) -> read::ReadReport {
     read::read_from_str(text).expect("読めるはず")
 }
 
+/// 上書きすると消えるものの、名前と数。
+fn lost(report: &read::ReadReport) -> Vec<(&str, usize)> {
+    let lost = report.lost.iter().map(|l| (l.name.as_str(), l.count));
+    lost.collect()
+}
+
 // ---- 検査のヘルパー ---------------------------------------------------------
 
 /// 図面の図形をワールド座標に展開した一覧（インスタンスは解決する）。
@@ -550,11 +556,13 @@ fn layout_and_unreferenced_anonymous_blocks_are_not_defined() {
     assert_eq!(names, vec!["*U2", "LIBRARY"]);
 }
 
-/// 用紙（レイアウト）の図形は読まないので、数えて伝える。用紙そのものの枠だけなら、何も言わない。
+/// 用紙（レイアウト）の図形は読まないので、数えて伝える。`BLOCKS` にあっても `ENTITIES` にあっても
+/// （67 = 1）、同じに数える。用紙そのものの枠だけなら、何も言わない。
 #[test]
 fn shapes_on_layouts_are_reported_as_missing() {
-    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let of = |kind: &str| g(0, kind) + &g(8, "0") + &g(67, 1);
     let paper = |name: &str, body: &str| block(name, (0.0, 0.0), body);
+    let drawn = line((0.0, 0.0), (1.0, 0.0));
     // ビューポートの番号（69）と、映す範囲の高さ（45）。空なら書かない。
     let viewports = |all: &[(&str, &str)]| {
         let given = |code, value: &str| match value {
@@ -562,7 +570,7 @@ fn shapes_on_layouts_are_reported_as_missing() {
             _ => g(code, value),
         };
         let one = |(number, view): &(&str, &str)| {
-            of("VIEWPORT") + &g(67, 1) + &g(41, "297.0") + &given(69, number) + &given(45, view)
+            of("VIEWPORT") + &g(41, "297.0") + &given(69, number) + &given(45, view)
         };
         all.iter().map(one).collect::<String>()
     };
@@ -570,7 +578,7 @@ fn shapes_on_layouts_are_reported_as_missing() {
     let (sheet, plan) = ("297.0", "14850.0");
 
     // 図枠: 線 4 本・ポリライン・文字・属性の付いたブロック参照。
-    let frame = line((0.0, 0.0), (9.0, 0.0)).repeat(4)
+    let frame = of("LINE").repeat(4)
         + &of("POLYLINE")
         + &of("VERTEX").repeat(3)
         + &of("SEQEND")
@@ -583,26 +591,24 @@ fn shapes_on_layouts_are_reported_as_missing() {
     let blocks = paper("*Paper_Space", &viewports(&[("0", sheet)]))
         + &paper("*PAPER_SPACE0", &(viewports(&[("0", sheet)]) + &frame))
         + &paper("$PAPER_SPACE", &of("TEXT"));
-    let report = read_ok(&dxf(&blocks, &line((0.0, 0.0), (1.0, 0.0))));
-    assert_eq!(report.document.entities().len(), 1);
-    assert_eq!(
-        report.warnings,
-        ["用紙（レイアウト）の図形 9 件は読み込みませんでした"]
-    );
-    let names = |lost: &[read::Lost]| {
-        let lost = lost.iter().map(|l| (l.name.clone(), l.count));
-        lost.collect::<Vec<_>>()
-    };
-    let expected = ("用紙（レイアウト）の図形".to_owned(), 9);
-    assert_eq!(names(&report.lost), [expected]);
-    let unread = [
-        ("ATTRIB", 1),
-        ("INSERT", 1),
-        ("LINE", 4),
-        ("POLYLINE", 1),
-        ("TEXT", 2),
-    ];
-    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+    let active = viewports(&[("1", sheet)]) + &frame + &of("TEXT");
+    for text in [dxf(&blocks, &drawn), dxf("", &(active + &drawn))] {
+        let report = read_ok(&text);
+        assert_eq!(report.document.entities().len(), 1);
+        assert_eq!(
+            report.warnings,
+            ["用紙（レイアウト）の図形 9 件は読み込みませんでした"]
+        );
+        assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 9)]);
+        let unread = [
+            ("ATTRIB", 1),
+            ("INSERT", 1),
+            ("LINE", 4),
+            ("POLYLINE", 1),
+            ("TEXT", 2),
+        ];
+        assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
+    }
 
     for (all, placed) in [
         (&[][..], 0),
@@ -623,20 +629,113 @@ fn shapes_on_layouts_are_reported_as_missing() {
         (&[("3", sheet)], 1),
     ] {
         let viewports = viewports(all);
-        for (text, name) in [
-            (dxf("", &viewports), "ビューポート"),
-            (
-                dxf(&paper("*Paper_Space1", &viewports), ""),
-                "用紙（レイアウト）の図形",
-            ),
+        for text in [
+            dxf("", &viewports),
+            dxf(&paper("*Paper_Space1", &viewports), ""),
         ] {
             let report = read_ok(&text);
-            let expected = (placed > 0).then(|| (name.to_owned(), placed));
-            assert_eq!(names(&report.lost), Vec::from_iter(expected), "{all:?}");
+            let expected = (placed > 0).then_some(("用紙（レイアウト）の図形", placed));
+            assert_eq!(lost(&report), Vec::from_iter(expected), "{all:?}");
             assert_eq!(report.warnings.len(), usize::from(placed > 0), "{all:?}");
             assert_eq!(report.unread.values().sum::<usize>(), placed, "{all:?}");
         }
     }
+}
+
+/// モデル空間に読める図形が 1 つも無いときだけ、用紙の図形を図面に出す。
+#[test]
+fn paper_shapes_are_shown_when_the_model_space_has_nothing_to_show() {
+    let of = |kind: &str| g(0, kind) + &g(8, "0");
+    let on_paper = |kind: &str| of(kind) + &g(67, 1);
+    let shapes = on_paper("LINE") + &g(11, 7.0) + &on_paper("CIRCLE") + &g(40, 2.0);
+    let shown = "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています";
+    let other_sheet = block("*Paper_Space0", (0.0, 0.0), &of("LINE").repeat(3));
+
+    // モデル空間には、読めない文字と、非表示の図形だけがある。
+    let empty_model = of("TEXT").repeat(2) + &circle((0.0, 0.0), 1.0, &g(60, 1));
+    let report = read_ok(&dxf(&other_sheet, &(empty_model + &shapes)));
+    assert_eq!(report.document.entities().len(), 2);
+    assert_line(&world(&report.document)[0], p(0.0, 0.0), p(7.0, 0.0));
+    assert_eq!(
+        report.warnings,
+        [
+            shown,
+            "読み込めない種類の図形は飛ばしました: 文字 2 件",
+            "ほかの用紙（レイアウト）の図形 3 件は読み込みませんでした",
+            "非表示の図形 1 件は読み込みませんでした",
+        ]
+    );
+    assert_eq!(
+        lost(&report),
+        [
+            ("用紙（レイアウト）の図形", 3),
+            ("文字", 2),
+            ("非表示の図形", 1)
+        ]
+    );
+
+    // モデル空間に 1 つでも読める図形があれば、用紙の図形は出さない。
+    let report = read_ok(&dxf("", &(circle((0.0, 0.0), 1.0, "") + &shapes)));
+    assert_eq!(report.document.entities().len(), 1);
+    assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 2)]);
+
+    // 用紙にも読める図形が無い。
+    let report = read_ok(&dxf("", &on_paper("TEXT")));
+    assert!(report.document.entities().is_empty());
+    assert_eq!(lost(&report), [("用紙（レイアウト）の図形", 1)]);
+}
+
+/// 非表示の図形（60 = 1）は、図面の中でもブロックの中でも読まない。ダイナミックブロックは、
+/// 選んでいない形を非表示にして持っている。
+#[test]
+fn hidden_shapes_are_not_read() {
+    let hidden = g(60, 1);
+    let polyline = g(0, "POLYLINE")
+        + &g(8, "0")
+        + &hidden
+        + &(g(0, "VERTEX") + &g(8, "0") + &g(10, 9.0)).repeat(2)
+        + &g(0, "SEQEND");
+    let attrib = |extra: &str| g(0, "ATTRIB") + &g(8, "0") + extra;
+    let seqend = g(0, "SEQEND");
+    let blocks = block(
+        "DOOR",
+        (0.0, 0.0),
+        &(line((0.0, 0.0), (1.0, 0.0)) + &circle((0.0, 0.0), 5.0, &hidden)),
+    ) + &block("*D7", (0.0, 0.0), &circle((0.0, 0.0), 5.0, &hidden));
+    let ents = polyline
+        + &circle((0.0, 0.0), 1.0, &g(60, 0))
+        // 非表示の参照の属性は、一緒に隠れる。
+        + &insert("DOOR", (0.0, 0.0), &hidden)
+        + &attrib("")
+        + &seqend
+        + &insert("DOOR", (10.0, 0.0), "")
+        + &attrib(&hidden)
+        + &attrib("")
+        + &seqend
+        + &g(0, "TEXT")
+        + &hidden;
+    let report = read_ok(&dxf(&blocks, &ents));
+    let shapes = world(&report.document);
+    assert_eq!(shapes.len(), 2, "{shapes:?}");
+    assert!(matches!(shapes[0], Geometry::Circle(_)));
+    assert_line(&shapes[1], p(10.0, 0.0), p(11.0, 0.0));
+    // 図面のポリライン・参照・文字と、属性 2 つと、使ったブロックの円。定義にしない `*D7` は数えない。
+    assert_eq!(
+        report.warnings,
+        [
+            "読み込めない種類の図形は飛ばしました: 属性 1 件",
+            "非表示の図形 6 件は読み込みませんでした",
+        ]
+    );
+    assert_eq!(lost(&report), [("非表示の図形", 6), ("属性", 1)]);
+    let unread = [
+        ("ATTRIB", 3),
+        ("CIRCLE", 1),
+        ("INSERT", 1),
+        ("POLYLINE", 1),
+        ("TEXT", 1),
+    ];
+    assert_eq!(report.unread, unread.map(|(k, n)| (k.to_owned(), n)).into());
 }
 
 /// 外部参照（フラグ 4）は定義にせず、参照は警告する。
@@ -731,10 +830,8 @@ fn what_the_drawing_lacks_is_listed_with_counts() {
         + &insert("X", (0.0, 0.0), "")
         + &insert("A", (0.0, 0.0), &g(41, 2.0))
         + &circle((0.0, 0.0), 1.0, &(g(210, 1.0) + &g(230, 1.0)));
-    let lost = read_ok(&dxf(&blocks, &ents)).lost;
-    let lost: Vec<_> = lost.iter().map(|l| (l.name.as_str(), l.count)).collect();
     assert_eq!(
-        lost,
+        lost(&read_ok(&dxf(&blocks, &ents))),
         [
             ("文字", 4),
             ("ポリラインの太さ", 3),

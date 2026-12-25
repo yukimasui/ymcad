@@ -73,18 +73,43 @@ fn name_of(kind: &str) -> &str {
         .map_or(kind, |(name, _)| name)
 }
 
-/// 読まなかった図形（DXF の種類名と数）を、人に見せる名前で数え直す。多い順、同数なら名前順。
-pub(super) fn by_name(unread: &BTreeMap<String, usize>) -> Vec<Lost> {
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for (kind, n) in unread {
-        *counts.entry(name_of(kind)).or_default() += n;
+/// DXF の種類名（`MTEXT`）ごとの、図形の数。
+#[derive(Default)]
+pub(super) struct Kinds(BTreeMap<String, usize>);
+
+impl Kinds {
+    pub(super) fn add(&mut self, kind: &str) {
+        *self.0.entry(kind.to_owned()).or_default() += 1;
     }
-    let mut lost: Vec<Lost> = counts
-        .into_iter()
-        .map(|(name, count)| Lost::new(name, count))
-        .collect();
-    lost.sort_by_key(|l| std::cmp::Reverse(l.count));
-    lost
+
+    pub(super) fn absorb(&mut self, other: &Self) {
+        for (kind, n) in &other.0 {
+            *self.0.entry(kind.clone()).or_default() += n;
+        }
+    }
+
+    /// 全部の種類を合わせた数。
+    pub(super) fn count(&self) -> usize {
+        self.0.values().sum()
+    }
+
+    /// 人に見せる名前で数え直す。多い順、同数なら名前順。
+    pub(super) fn by_name(&self) -> Vec<Lost> {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for (kind, n) in &self.0 {
+            *counts.entry(name_of(kind)).or_default() += n;
+        }
+        let mut lost: Vec<Lost> = counts
+            .into_iter()
+            .map(|(name, count)| Lost::new(name, count))
+            .collect();
+        lost.sort_by_key(|l| std::cmp::Reverse(l.count));
+        lost
+    }
+
+    pub(super) fn into_map(self) -> BTreeMap<String, usize> {
+        self.0
+    }
 }
 
 #[cfg(test)]
@@ -100,9 +125,9 @@ mod tests {
             ("OLE2FRAME", 1),
             ("TEXT", 5),
         ];
-        let unread = unread.map(|(kind, n)| (kind.to_owned(), n)).into();
+        let unread = Kinds(unread.map(|(kind, n)| (kind.to_owned(), n)).into());
         let expected = [("文字", 7), ("寸法", 3), ("OLE2FRAME", 1)];
-        assert_eq!(by_name(&unread), expected.map(|(n, c)| Lost::new(n, c)));
+        assert_eq!(unread.by_name(), expected.map(|(n, c)| Lost::new(n, c)));
     }
 
     /// 1 つの種類が 2 つの名前を持たない。読み込める種類は載せない。

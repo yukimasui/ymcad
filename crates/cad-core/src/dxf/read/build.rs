@@ -23,9 +23,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::lost::{self, Lost};
+use super::lost::{Kinds, Lost};
 use super::xform::{transform_geometry, Affine, InsertXform, Shape};
-use super::{BlockRecord, InsertRecord, LayerRecord, RawEntity, RawKind, ReadReport, Tally};
+use super::{
+    BlockRecord, InsertRecord, LayerRecord, Parsed, RawEntity, RawShape, ReadReport, Tally,
+};
 use crate::command::{
     AddEntities, AddLayer, DefineComponent, SetDefinitionContents, SetLayerProperties,
 };
@@ -162,10 +164,12 @@ struct ExpansionHits {
 /// 展開の中では数えない。展開でしか起きないこと（[`ExpansionHits`]）は外側の `INSERT` ごとに 1 回。
 #[derive(Default)]
 struct Log {
-    /// 読むときに数えたもの（`ENTITIES` と、定義にしたブロックのぶん）。
+    /// 読むときに数えたもの（図面の図形と、定義にしたブロックのぶん）。
     tally: Tally,
-    /// 用紙（レイアウト）の図形。どれも読まないので、`tally` とは分けて伝える。
-    layouts: Tally,
+    /// 図面に入れなかった用紙（レイアウト）の図形。
+    layouts: Kinds,
+    /// モデル空間に読める図形が無いので、用紙の図形を図面に入れた。
+    shows_paper: bool,
     /// 縦横の倍率が違うので展開した `INSERT` の数。
     expanded: usize,
     /// 倍率 0 などで潰れるので読まなかった `INSERT` の数。
@@ -215,7 +219,8 @@ impl Log {
             + self.too_many_items
             + self.too_deep_expansion;
         let others = [
-            ("傾いた図形", self.tally.oblique),
+            ("非表示の図形", self.tally.hidden.count()),
+            ("傾いた図形", self.tally.oblique.count()),
             ("ブロック参照", references),
             ("外部参照", self.xrefs.count),
             (
@@ -225,9 +230,9 @@ impl Log {
             // 形は残るが、ばらの図形になる。
             ("ブロックのまとまり", self.expanded),
             ("ポリラインの太さ", self.tally.wide),
-            ("用紙（レイアウト）の図形", self.layout_entities()),
+            ("用紙（レイアウト）の図形", self.layouts.count()),
         ];
-        let mut lost = lost::by_name(&self.tally.unread);
+        let mut lost = self.tally.unread.by_name();
         lost.extend(
             others
                 .into_iter()
@@ -238,15 +243,17 @@ impl Log {
         lost
     }
 
-    /// 用紙（レイアウト）の図形の数。
-    fn layout_entities(&self) -> usize {
-        self.layouts.unread.values().sum()
-    }
-
     fn warnings(&self) -> Vec<String> {
         let mut w = Vec::new();
-        if !self.tally.unread.is_empty() {
-            let kinds: Vec<String> = lost::by_name(&self.tally.unread)
+        if self.shows_paper {
+            w.push(
+                "モデル空間に表示できる図形が無いので、用紙（レイアウト）の図形を表示しています"
+                    .to_owned(),
+            );
+        }
+        if self.tally.unread.count() > 0 {
+            let kinds = self.tally.unread.by_name();
+            let kinds: Vec<String> = kinds
                 .iter()
                 .map(|kind| format!("{} {} 件", kind.name, kind.count))
                 .collect();
@@ -255,10 +262,17 @@ impl Log {
                 kinds.join("、")
             ));
         }
-        if self.layout_entities() > 0 {
+        if self.layouts.count() > 0 {
             w.push(format!(
-                "用紙（レイアウト）の図形 {} 件は読み込みませんでした",
-                self.layout_entities()
+                "{}用紙（レイアウト）の図形 {} 件は読み込みませんでした",
+                if self.shows_paper { "ほかの" } else { "" },
+                self.layouts.count()
+            ));
+        }
+        if self.tally.hidden.count() > 0 {
+            w.push(format!(
+                "非表示の図形 {} 件は読み込みませんでした",
+                self.tally.hidden.count()
             ));
         }
         if self.expanded > 0 {
@@ -274,10 +288,10 @@ impl Log {
                 self.tally.byblock
             ));
         }
-        if self.tally.oblique > 0 {
+        if self.tally.oblique.count() > 0 {
             w.push(format!(
                 "押し出し方向が Z 軸から傾いた図形 {} 件は、2D に落とせないため読み込みませんでした",
-                self.tally.oblique
+                self.tally.oblique.count()
             ));
         }
         if self.tally.wide > 0 {
@@ -389,7 +403,7 @@ impl<'a> BlockTable<'a> {
             }
             let key = block_key(&b.name);
             if is_layout_block(&b.name) {
-                log.layouts.absorb(&b.tally);
+                log.layouts.absorb(&b.contents.kinds());
                 layouts.insert(key);
                 continue;
             }
@@ -429,7 +443,7 @@ impl<'a> BlockTable<'a> {
             let Some(b) = self.blocks.get(&key) else {
                 continue;
             };
-            for inner in insert_keys(&b.entities) {
+            for inner in insert_keys(&b.contents.entities) {
                 choose(inner, &mut chosen, &mut work);
             }
         }
@@ -450,9 +464,9 @@ impl<'a> BlockTable<'a> {
 
 /// 図形の並びの中の `INSERT` が参照するブロックのキー。
 fn insert_keys(raws: &[RawEntity]) -> impl Iterator<Item = String> + '_ {
-    raws.iter().filter_map(|r| match &r.kind {
-        RawKind::Insert(rec) => Some(block_key(&rec.block)),
-        RawKind::Geom(_) => None,
+    raws.iter().filter_map(|r| match &r.shape {
+        RawShape::Insert(rec) => Some(block_key(&rec.block)),
+        RawShape::Geom(_) => None,
     })
 }
 
@@ -501,10 +515,9 @@ fn dependency_order<'a>(
         while let Some(top) = stack.last_mut() {
             let block = top.0;
             let mut child = None;
-            while top.2 < block.entities.len() {
-                let e = &block.entities[top.2];
+            while let Some(e) = block.contents.entities.get(top.2) {
                 top.2 += 1;
-                let RawKind::Insert(rec) = &e.kind else {
+                let RawShape::Insert(rec) = &e.shape else {
                     continue;
                 };
                 let key = block_key(&rec.block);
@@ -620,8 +633,8 @@ impl Converter<'_> {
         out: &mut Vec<Entity>,
     ) {
         for raw in raws {
-            match &raw.kind {
-                RawKind::Geom(g) => {
+            match &raw.shape {
+                RawShape::Geom(g) => {
                     if in_expansion && !self.take_expansion_budget() {
                         continue;
                     }
@@ -636,7 +649,7 @@ impl Converter<'_> {
                         None => self.log.hits.degenerate += 1,
                     }
                 }
-                RawKind::Insert(rec) => {
+                RawShape::Insert(rec) => {
                     self.convert_insert(rec, raw, m, target, stack, in_expansion, out);
                 }
             }
@@ -774,7 +787,8 @@ impl Converter<'_> {
                             continue;
                         }
                         stack.push(key.clone());
-                        self.convert_all(&block.entities, total, target, stack, true, out);
+                        let inner = &block.contents.entities;
+                        self.convert_all(inner, total, target, stack, true, out);
                         stack.pop();
                         expanded = true;
                     }
@@ -843,33 +857,33 @@ fn count_too_deep(defs: &DefinitionTable, order: &[DefinitionId]) -> usize {
 /// `SetLayerProperties` / `DefineComponent` / `SetDefinitionContents` / `AddEntities` を
 /// 順に適用してから [`Document::clear_history`] で Undo 履歴を消し、
 /// まっさらな「開いた直後」の状態に整える。
-pub(super) fn build_document(
-    layer_records: Vec<LayerRecord>,
-    entity_records: Vec<RawEntity>,
-    entity_tally: Tally,
-    block_records: Vec<BlockRecord>,
-    limits: Limits,
-) -> Result<ReadReport> {
+pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadReport> {
     let mut doc = Document::new();
     let mut log = Log {
         expansion_limit: limits.max_expanded,
         ..Log::default()
     };
-    log.tally.absorb(&entity_tally);
+    log.tally.absorb(&parsed.model.tally);
 
-    let table = BlockTable::new(&block_records, &mut log);
-    let defined = table.to_define(&block_records, &entity_records);
+    // モデル空間に読める図形が無ければ、空の図面を見せるより、用紙の図形を見せる。
+    log.shows_paper = parsed.model.entities.is_empty() && !parsed.paper.entities.is_empty();
+    let entity_records = if log.shows_paper {
+        log.tally.absorb(&parsed.paper.tally);
+        parsed.paper.entities
+    } else {
+        log.layouts.absorb(&parsed.paper.kinds());
+        parsed.model.entities
+    };
+
+    let table = BlockTable::new(&parsed.blocks, &mut log);
+    let defined = table.to_define(&parsed.blocks, &entity_records);
     for b in &defined {
-        log.tally.absorb(&b.tally);
+        log.tally.absorb(&b.contents.tally);
     }
 
-    let mut layers = LayerMap::new(&mut doc, &layer_records)?;
-    layers.ensure(
-        &mut doc,
-        entity_records
-            .iter()
-            .chain(defined.iter().flat_map(|b| b.entities.iter())),
-    )?;
+    let mut layers = LayerMap::new(&mut doc, &parsed.layers)?;
+    let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
+    layers.ensure(&mut doc, entity_records.iter().chain(in_blocks))?;
 
     // 1. 定義の器（中身は空）を先に全部作る。前方参照があっても ID が引けるように。
     let mut def_ids: HashMap<String, DefinitionId> = HashMap::new();
@@ -928,7 +942,7 @@ pub(super) fn build_document(
             log: &mut log,
         }
         .convert_all(
-            &b.entities,
+            &b.contents.entities,
             Affine::IDENTITY,
             Some(id),
             &mut vec![key],
@@ -955,13 +969,13 @@ pub(super) fn build_document(
     doc.clear_history();
     doc.mark_saved(None);
 
-    let (warnings, lost) = (log.warnings(), log.lost());
-    log.tally.absorb(&log.layouts);
+    let mut unread = log.tally.left_out();
+    unread.absorb(&log.layouts);
     Ok(ReadReport {
         document: doc,
-        warnings,
-        lost,
-        unread: log.tally.unread,
+        warnings: log.warnings(),
+        lost: log.lost(),
+        unread: unread.into_map(),
     })
 }
 
