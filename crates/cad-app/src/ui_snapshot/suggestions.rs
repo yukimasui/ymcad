@@ -115,7 +115,7 @@ fn ui_snapshot_suggestions_small_window() {
     h.run_steps(20);
     for (cursor, name) in [
         (egui::pos2(400.0, 250.0), "sug_j_small_center"),
-        (egui::pos2(785.0, 385.0), "sug_k_small_corner"),
+        (egui::pos2(785.0, 350.0), "sug_k_small_corner"),
     ] {
         hover(&mut h, cursor);
         type_text(&mut h, "E");
