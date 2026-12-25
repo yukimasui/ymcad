@@ -93,9 +93,9 @@ src/
 │   入力と操作
 ├── input.rs, shortcuts.rs   マウス・キーの解釈と、ショートカットの表
 ├── cmdline/             コマンドラインとカーソル横の入力（座標・寸法・候補・ヒント）
-├── session.rs, session/ コマンドライン・ツール・選択をつなぐ状態機械。途中で 1 手戻る（`steps.rs`）
+├── session.rs, session/ コマンドライン・ツール・選択をつなぐ状態機械。途中で 1 手戻る（`steps.rs`）、次の 1 点の決め方（`aim.rs`）
 ├── tools/               1 コマンド 1 つの状態機械（`Tool`）。図面を変えるのは `cad-core` の `Command` だけ
-├── selection.rs, hover.rs, snap.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
+├── selection.rs, hover.rs, snap.rs, snap_list.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
 ├── editing.rs, editing/ コンポーネントの編集。図面をファイルへ書くものは `ToSave` を通す（ADR-0067）
 ├── unseen.rs            結果が見えないことの知らせの文（ADR-0077 の決定 5）
 ├── ribbon/, context_menu.rs, *_panel.rs, properties*.rs   リボン・右クリックのメニュー・右のパネル
