@@ -50,7 +50,7 @@ fn three_lines() -> (Harness<'static, CadApp>, Vec<EntityId>) {
     (h, ids)
 }
 
-/// 線の上の点（履歴の行が増えると作図領域が縮んで動くので、使う直前に取る）。
+/// 線の上の点（視点が変わると動くので、使う直前に取る）。
 fn screen(h: &Harness<'_, CadApp>, p: Point2) -> egui::Pos2 {
     h.state().viewport.model_to_screen(p)
 }

@@ -1,7 +1,6 @@
 //! グリップ編集（Issue #30 段階 1・2）の見た目。
 //!
-//! 図形はモデル座標で置き、画面上の位置は撮る直前に表示範囲から求める（履歴が伸びると
-//! 作図領域が上下に縮むので）。
+//! 図形はモデル座標で置き、画面上の位置は撮る直前に表示範囲から求める。
 
 use cad_core::command::AddEntities;
 use cad_core::geom::{Arc, Circle, Line, Point2, Polyline};

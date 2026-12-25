@@ -95,7 +95,7 @@ fn ui_snapshot_suggestions_error() {
     shot(&mut h, "sug_i_error_bottom_right_corner");
 }
 
-/// 800×600 で履歴が 10 行埋まった、いちばん狭い作図領域。候補は中央からでも下に入らない。
+/// 800×600 で履歴を 10 行に広げた、狭い作図領域。候補は中央からでも下に入らない。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_suggestions_small_window() {
@@ -107,7 +107,8 @@ fn ui_snapshot_suggestions_small_window() {
                 .map(|f| format!("{} (face {})", f.path.display(), f.index));
             CadApp::new(font)
         });
-    // 1 回で 2 行（打った文字とエラー）。履歴を 10 行より多くし、カーソル横のエラーが消えるまで待つ。
+    h.state_mut().parts_mut().1.cmdline.set_history_rows(10);
+    // 1 回で 2 行（打った文字とエラー）。履歴を埋め、カーソル横のエラーが消えるまで待つ。
     for _ in 0..6 {
         make_error(&mut h);
     }

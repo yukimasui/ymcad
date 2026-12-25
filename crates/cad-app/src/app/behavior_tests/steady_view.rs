@@ -206,6 +206,10 @@ fn a_small_window_does_not_forget_the_rows() {
     h.set_size(egui::vec2(640.0, 480.0));
     settle(&mut h);
     assert!(canvas(&h).height() > 100.0, "{:?}", canvas(&h));
+    // 境目を押しただけでも変えない。
+    drag_edge(&mut h, 0.0);
+    drag_edge(&mut h, 2.0);
+    assert_eq!(h.state().current_settings().history_rows, 20);
     h.set_size(super::SCREEN);
     settle(&mut h);
     assert_eq!(canvas(&h), wide);
@@ -265,6 +269,18 @@ fn a_long_notice_is_shown_whole_over_the_canvas() {
         }],
     );
     settle(&mut h);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: P1,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut h, [button(true)]);
+    let to = P1 + egui::vec2(40.0, 20.0);
+    frame(&mut h, [egui::Event::PointerMoved(to)]);
+    frame(&mut h, [button(false)]);
+    frame(&mut h, super::key(egui::Key::ShiftLeft));
+    settle(&mut h);
     assert!(notice(&h).is_some());
     run(&mut h, "LINE");
     assert_eq!(notice(&h), None);
@@ -299,7 +315,8 @@ fn clicking_the_notice_only_closes_it() {
     assert_eq!(h.state().session.selection.len(), 1);
 }
 
-/// 履歴に収まる知らせでは出ない。履歴を広げていれば、長い知らせでも出ない。
+/// 履歴に収まる知らせでは出ない。履歴を広げていれば、長い知らせでも出ない。履歴を 1 行にしていても、
+/// 既定の行数に収まる知らせでは出ない。
 #[test]
 fn a_notice_that_fits_the_history_needs_no_card() {
     let mut h = app();
@@ -312,6 +329,13 @@ fn a_notice_that_fits_the_history_needs_no_card() {
     let mut h = app();
     h.state_mut().session.cmdline.set_history_rows(15);
     open(&mut h, &path);
+    assert_eq!(notice(&h), None);
+
+    let mut h = app();
+    h.state_mut().session.cmdline.set_history_rows(1);
+    press(&mut h, egui::Key::Escape);
+    h.state_mut().session.cmdline.info("1 行目\n  2 行目");
+    settle(&mut h);
     assert_eq!(notice(&h), None);
 }
 

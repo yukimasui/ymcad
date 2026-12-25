@@ -29,8 +29,8 @@ fn start(h: &mut Harness<'_, CadApp>, name: &str) {
     assert!(h.state().session.has_active_tool(), "前提: {name} が始まる");
 }
 
-/// `pos` をクリックし、入った点（モデル座標）を返す。履歴が伸びて作図領域が縮むので、
-/// 画面の位置からではなく確定の直前のカーソルから取る。
+/// `pos` をクリックし、入った点（モデル座標）を返す。スナップや直交で
+/// 画面の位置とは違う点になりうるので、確定の直前のカーソルから取る。
 fn click_point(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) -> Point2 {
     hover(h, pos);
     let at = cursor(h);

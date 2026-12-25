@@ -29,13 +29,24 @@ const NOTICE_ID: &str = "ymcad_long_notice";
 pub const NOTICE_HOW_TO_CLOSE: &str =
     "クリックするかキーを押すと閉じます。あとから読むときは、画面下の履歴で";
 
+/// 境目を押したときの様子。
+#[derive(Clone, Copy, Debug)]
+struct EdgeDrag {
+    /// 押した高さ [px]。
+    from: f32,
+    /// 見えていた行数。
+    shown: u16,
+    /// 覚えていた行数。低いウィンドウでは、見えていた行数より多い。
+    rows: u16,
+}
+
 /// 履歴の見せ方。
 #[derive(Debug)]
 pub(super) struct HistoryView {
     /// 見せたい行数。ウィンドウが低いときは、これより少なく見せる。
     rows: u16,
-    /// 境目をドラッグしている間の、押した高さと、そのときの行数。
-    drag: Option<(f32, u16)>,
+    /// 境目をドラッグしている間の、押したときの様子。
+    drag: Option<EdgeDrag>,
     /// 利用者の最後の操作より後に足した行の数。
     fresh: usize,
     /// 足した行をまだ描いていない。
@@ -117,10 +128,28 @@ fn line_text(ui: &egui::Ui, line: &HistoryLine, pitch: f32) -> egui::RichText {
         .color(color)
 }
 
-/// 利用者の操作か。マウスを動かすだけ・ホイール・離すのは数えない（読みながらできる）。
+/// 利用者の操作か。マウスを動かすだけ・ホイール・中ボタンのパン・修飾キーだけ・離すのは数えない
+/// （図を見ながら読める）。
 fn is_action(event: &egui::Event) -> bool {
+    use egui::Key;
     match event {
-        egui::Event::Key { pressed, .. } | egui::Event::PointerButton { pressed, .. } => *pressed,
+        egui::Event::Key { key, pressed, .. } => {
+            let modifier = matches!(
+                key,
+                Key::ShiftLeft
+                    | Key::ShiftRight
+                    | Key::ControlLeft
+                    | Key::ControlRight
+                    | Key::AltLeft
+                    | Key::AltRight
+                    | Key::SuperLeft
+                    | Key::SuperRight
+            );
+            *pressed && !modifier
+        }
+        egui::Event::PointerButton {
+            button, pressed, ..
+        } => *pressed && *button != egui::PointerButton::Middle,
         egui::Event::Text(_) => true,
         // 変換が終わった後も、空の `Preedit` を送り続ける日本語入力がある（#10）。
         egui::Event::Ime(egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text)) => {
@@ -206,7 +235,9 @@ impl CommandLine {
                 }
             });
         // 足して丸めた誤差で、ちょうど収まるものをあふれたことにしない。
-        self.view.overflows = fresh_height > height + pitch / 2.0;
+        // 履歴を既定より低くした人には、既定の行数を超えるときだけ札を出す（2 行の案内のたびに出さない）。
+        let enough = height.max(f32::from(DEFAULT_ROWS) * pitch);
+        self.view.overflows = fresh_height > enough + pitch / 2.0;
     }
 
     /// 境目のつまみ。履歴より後に置いて、重なる余白でもつまみを掴ませる。
@@ -223,11 +254,15 @@ impl CommandLine {
                 let from = ui
                     .input(|i| i.pointer.press_origin())
                     .map_or(pointer.y, |p| p.y);
-                self.view.drag = Some((from, self.view.rows.min(most)));
+                let rows = self.view.rows;
+                let shown = rows.min(most);
+                self.view.drag = Some(EdgeDrag { from, shown, rows });
             }
-            if let Some((from, rows)) = self.view.drag {
-                let wanted = f32::from(rows) * pitch + (from - pointer.y);
-                self.view.rows = nearest_rows(wanted, pitch).min(most);
+            if let Some(EdgeDrag { from, shown, rows }) = self.view.drag {
+                let wanted = f32::from(shown) * pitch + (from - pointer.y);
+                let wanted = nearest_rows(wanted, pitch).min(most);
+                // 押しただけ・動かして戻しただけなら、覚えている行数のままにする。
+                self.view.rows = if wanted == shown { rows } else { wanted };
             }
         }
         if !response.dragged() {

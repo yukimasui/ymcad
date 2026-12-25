@@ -69,12 +69,9 @@ fn edge_cursors(canvas: egui::Rect) -> Vec<(String, egui::Pos2)> {
     places
 }
 
-/// 画面下の履歴を、見せる行数（10 行）より多く埋める。
-///
-/// 作図領域がいちばん低いときを見る。
+/// 履歴を 10 行に広げて作図領域を低くし、その下端を整数の px からずらす。
 fn tall_history(h: &mut Harness<'_, CadApp>) {
     h.state_mut().session.cmdline.set_history_rows(10);
-    // 作図領域の下端を、整数の px からずらす。
     h.set_size(super::SCREEN - egui::vec2(0.0, 0.25));
     h.run_steps(SETTLE);
 }
