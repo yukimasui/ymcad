@@ -942,7 +942,7 @@ impl CadApp {
         // 選択のために押している間は、離したときに拾う所（押した所）のものを強調し続ける。
         // 矩形選択のドラッグ中は強調しない（離したら矩形で選ばれるので、乗せた図形とは関係ない）。
         // メニューが開いている間も強調しない（クリックしてもメニューが閉じるだけで、選ばれない）。
-        let traced = self.trace.as_ref().filter(|t| t.is_moving);
+        let traced = self.trace.as_mut().filter(|t| t.is_moving);
         let hover_at = if active_drag.is_some() || self.context_menu.is_open() || traced.is_some() {
             None
         } else if let Some(press) = self.rect_drag {
@@ -954,10 +954,11 @@ impl CadApp {
         let shift = ui.input(|i| i.modifiers.shift);
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
-        if let Some(trace) = traced {
+        let traced = traced.map(|trace| {
             self.hover
-                .update_trace(&self.session, &self.doc, trace.picked());
-        }
+                .update_trace(&self.session, &self.doc, trace, shift);
+            &*trace
+        });
 
         let background = ui.visuals().extreme_bg_color;
         painter.rect_filled(response.rect, 0.0, background);

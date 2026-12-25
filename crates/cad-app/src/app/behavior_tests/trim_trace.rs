@@ -104,24 +104,26 @@ fn tracing_cuts_ten_lines_and_one_undo_brings_them_back() {
     assert_eq!(shapes(&h), before);
 }
 
-/// 途中で `Esc` を押したら、離しても何も起きない。
+/// 途中で `Esc` でやめても `Enter` で終えても、離したときに切れたり選ばれたりしない。
 #[test]
-fn escape_drops_the_trace() {
-    let mut h = ten_lines("TR");
-    let before = shapes(&h);
-    drag_from_empty(&mut h, 150.0, 200.0);
-    assert!(removed(&h) > 0, "前提");
-    press(&mut h, egui::Key::Escape);
-    assert_eq!(removed(&h), 0);
-    let at = screen(&h, 60.0, 200.0);
-    frame(&mut h, [egui::Event::PointerMoved(at)]);
-    release(&mut h, 60.0, 200.0);
-    assert_eq!(shapes(&h), before);
-    assert!(h.state().session.selection.is_empty(), "離した所も選ばない");
-    // 次のクリックは効く。
-    let at = screen(&h, 60.0, 200.0);
-    click(&mut h, at);
-    assert_eq!(h.state().session.selection.len(), 1);
+fn leaving_the_command_drops_the_trace() {
+    for key in [egui::Key::Escape, egui::Key::Enter] {
+        let mut h = ten_lines("TR");
+        let before = shapes(&h);
+        drag_from_empty(&mut h, 150.0, 200.0);
+        assert!(removed(&h) > 0, "前提");
+        press(&mut h, key);
+        assert_eq!(removed(&h), 0, "{key:?}");
+        let at = screen(&h, 60.0, 200.0);
+        frame(&mut h, [egui::Event::PointerMoved(at)]);
+        release(&mut h, 60.0, 200.0);
+        assert_eq!(shapes(&h), before, "{key:?}");
+        assert!(h.state().session.selection.is_empty(), "{key:?}");
+        // 次のクリックは効く。
+        let at = screen(&h, 60.0, 200.0);
+        click(&mut h, at);
+        assert_eq!(h.state().session.selection.len(), 1, "{key:?}");
+    }
 }
 
 /// 図形の上から始めたドラッグは、なぞりにしない。

@@ -522,3 +522,36 @@ fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
         "average trim preview update took {avg:?}, expected < {budget}ms"
     );
 }
+
+/// 性能確認: 1 万図形で、長い線 100 本を横切ってなぞっている間の結果プレビューも、release で平均 4ms 未満。
+#[test]
+fn trace_preview_meets_the_frame_budget_with_ten_thousand_entities() {
+    let mut doc = ten_thousand(false);
+    let long = |i: u32| {
+        let x = 1500.0 * f64::from(i) - 75_000.0;
+        (line(x, -1e5, x, 1e5), LayerId::ZERO)
+    };
+    add(&mut doc, (0..100).map(long).collect());
+    add(&mut doc, vec![(line(-1e5, 0.0, 1e5, 0.0), LayerId::ZERO)]);
+    let mut s = Session::new();
+    s.start_command_from_ui("TRIM", &mut doc);
+    let mut h = Hover::new();
+    let mut trace = Trace::new(&doc, Point2::new(-1e5, 100.0));
+    h.update_trace(&s, &doc, &mut trace, false);
+    let mut x = -1e5;
+    let avg = average_time(200, || {
+        x += 1000.0;
+        trace.move_to(&doc, Point2::new(x, 100.0), |a, b| {
+            h.picker().along(&doc, a, b)
+        });
+        h.update_trace(&s, &doc, &mut trace, false);
+    });
+    println!("trace preview update average: {avg:?}");
+    let shown = h.entity_preview().map_or(0, |p| p.removed.len());
+    assert!(shown >= 100, "消える部分を出している: {shown}");
+    let budget = if cfg!(debug_assertions) { 16 } else { 4 };
+    assert!(
+        avg.as_millis() < budget,
+        "average trace preview update took {avg:?}, expected < {budget}ms"
+    );
+}

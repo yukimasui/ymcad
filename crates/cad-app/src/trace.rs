@@ -9,6 +9,9 @@ use cad_core::geom::Point2;
 use cad_core::{Document, EntityId};
 
 use crate::selection;
+use crate::session::Session;
+use crate::tools::entity_preview::Boundaries;
+use crate::tools::EntityPreview;
 
 /// なぞっている途中の状態。図面には入らない派生データ。
 #[derive(Debug)]
@@ -21,6 +24,18 @@ pub struct Trace {
     revision: u64,
     /// クリックでなく、なぞりとみなすだけ動いたか。
     pub is_moving: bool,
+    /// 図形ごとの結果プレビューの控え。何本も横切った後も、新しく横切った図形だけを計算する。
+    shown: Vec<Shown>,
+    /// 控えたときのコマンドと、`Shift` を押していたか。替わったら計算し直す。
+    shown_for: (Option<&'static str>, bool),
+}
+
+/// 図形 1 つの結果プレビューの控え。
+#[derive(Debug)]
+struct Shown {
+    /// 計算したときの、横切った所の数。
+    crossings: usize,
+    preview: Option<EntityPreview>,
 }
 
 impl Trace {
@@ -32,6 +47,8 @@ impl Trace {
             picked: Vec::new(),
             revision: doc.revision(),
             is_moving: false,
+            shown: Vec::new(),
+            shown_for: (None, false),
         }
     }
 
@@ -71,16 +88,44 @@ impl Trace {
         }
     }
 
+    /// いまなぞり終えたら図面がどう変わるか（`Session::trace_preview` と同じもの）。
+    pub fn preview(
+        &mut self,
+        session: &Session,
+        doc: &Document,
+        shift: bool,
+        boundaries: &mut Boundaries,
+    ) -> Option<EntityPreview> {
+        let shown_for = (session.active_command(), shift);
+        if self.shown_for != shown_for {
+            self.shown.clear();
+            self.shown_for = shown_for;
+        }
+        for (i, picked) in self.picked.iter().enumerate() {
+            let crossings = picked.1.len();
+            if self.shown.get(i).is_some_and(|s| s.crossings == crossings) {
+                continue;
+            }
+            // 切り方は図形ごとに決まるので、1 つずつ求めて並べても、まとめて求めたのと同じになる。
+            let preview = session.trace_preview(std::slice::from_ref(picked), doc, boundaries);
+            let shown = Shown { crossings, preview };
+            match self.shown.get_mut(i) {
+                Some(known) => *known = shown,
+                None => self.shown.push(shown),
+            }
+        }
+        let parts = self.shown.iter().filter_map(|s| s.preview.clone());
+        parts.reduce(|mut all, part| {
+            all.removed.extend(part.removed);
+            all.added.extend(part.added);
+            all
+        })
+    }
+
     /// 通った点。
     #[must_use]
     pub fn path(&self) -> &[Point2] {
         &self.path
-    }
-
-    /// 横切った図形と、それぞれの横切った所。
-    #[must_use]
-    pub fn picked(&self) -> &[Picked] {
-        &self.picked
     }
 
     /// なぞり終えて、横切った図形を渡す。

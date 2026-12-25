@@ -26,7 +26,6 @@
 //! グリップは選択から作るので、結果を使い回す鍵に**選択の版**も入れる（選び直したら、同じ位置でも
 //! 計算し直す）。
 
-use cad_core::command::Picked;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::snap::SpatialIndex;
 use cad_core::{Document, EntityId};
@@ -36,6 +35,7 @@ use crate::selection::{self, Picker};
 use crate::session::{ClickTarget, PickStage, Session};
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::EntityPreview;
+use crate::trace::Trace;
 
 /// 空間インデックスで候補を絞って拾う。
 ///
@@ -188,8 +188,14 @@ impl Hover {
     }
 
     /// なぞっている間の結果プレビューを決める。強調や理由は出さない（[`Self::update`] に `None` を渡した後に呼ぶ）。
-    pub fn update_trace(&mut self, session: &Session, doc: &Document, picked: &[Picked]) {
-        self.preview = session.trace_preview(picked, doc, &mut self.boundaries);
+    pub fn update_trace(
+        &mut self,
+        session: &Session,
+        doc: &Document,
+        trace: &mut Trace,
+        shift: bool,
+    ) {
+        self.preview = trace.preview(session, doc, shift, &mut self.boundaries);
     }
 
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。

@@ -422,12 +422,19 @@ fn the_preview_matches_the_trace() {
             let ids = doc.entities().ids().collect();
             trace.move_to(&doc, Point2::new(x, rng.next_f64(-50.0, 50.0)), |_, _| ids);
         }
-        let picked = trace.finish();
+        let mut one_by_one = Vec::new();
         for command in ["TRIM", "EXTEND"] {
+            let mut s = Session::new();
+            s.start_command_from_ui(command, &mut doc);
+            one_by_one.push(trace.preview(&s, &doc, false, &mut Boundaries::default()));
+        }
+        let picked = trace.finish();
+        for (command, drawn) in ["TRIM", "EXTEND"].into_iter().zip(one_by_one) {
             let what = format!("seed {seed} {command}");
             let mut s = Session::new();
             s.start_command_from_ui(command, &mut doc);
             let shown = s.trace_preview(&picked, &doc, &mut Boundaries::default());
+            assert_eq!(shown, drawn, "画面に出すもの: {what}");
             let before = shapes(&doc);
             let changed = act(command, false, &mut doc, &picked, true);
             assert_eq!(changed, shown.is_some(), "{what}");
