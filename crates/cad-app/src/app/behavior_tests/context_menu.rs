@@ -21,7 +21,7 @@ use super::{
 
 const P3: egui::Pos2 = egui::pos2(650.0, 500.0);
 
-fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+pub(super) fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
         pos,
         button,
@@ -41,7 +41,12 @@ pub(super) fn right_click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
 }
 
 /// `from` で押して `to` で離す。
-fn drag(h: &mut Harness<'_, CadApp>, b: egui::PointerButton, from: egui::Pos2, to: egui::Pos2) {
+pub(super) fn drag(
+    h: &mut Harness<'_, CadApp>,
+    b: egui::PointerButton,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
     hold_and_move(h, b, from, to);
     frame(h, [button(to, b, false)]);
     settle(h);

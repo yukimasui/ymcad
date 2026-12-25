@@ -4,13 +4,21 @@ use std::collections::VecDeque;
 
 use super::Command;
 
+/// 適用したコマンド 1 つと、その前後の図面の状態の番号（`Document::is_dirty`）。
+#[derive(Debug)]
+pub(crate) struct Applied {
+    pub(crate) command: Box<dyn Command>,
+    pub(crate) before: u64,
+    pub(crate) after: u64,
+}
+
 /// 取り消し履歴。
 ///
 /// 上限を超えた分は古い方から捨てる。
 #[derive(Debug)]
 pub struct UndoStack {
-    done: VecDeque<Box<dyn Command>>,
-    undone: Vec<Box<dyn Command>>,
+    done: VecDeque<Applied>,
+    undone: Vec<Applied>,
     limit: usize,
 }
 
@@ -49,13 +57,13 @@ impl UndoStack {
     /// 次に Undo される操作の名前。
     #[must_use]
     pub fn undo_name(&self) -> Option<&'static str> {
-        self.done.back().map(|c| c.name())
+        self.done.back().map(|a| a.command.name())
     }
 
     /// 次に Redo される操作の名前。
     #[must_use]
     pub fn redo_name(&self) -> Option<&'static str> {
-        self.undone.last().map(|c| c.name())
+        self.undone.last().map(|a| a.command.name())
     }
 
     /// 保持している Undo 可能な操作数。
@@ -79,32 +87,37 @@ impl UndoStack {
     // ---- `Document` からのみ使う ----------------------------------------
 
     /// 適用済みコマンドを積む。Redo 列は捨てる。
-    pub(crate) fn push(&mut self, command: Box<dyn Command>) {
+    pub(crate) fn push(&mut self, applied: Applied) {
         self.undone.clear();
-        self.done.push_back(command);
+        self.done.push_back(applied);
         while self.done.len() > self.limit {
             self.done.pop_front();
         }
     }
 
     /// Undo 対象を取り出す。
-    pub(crate) fn pop_for_undo(&mut self) -> Option<Box<dyn Command>> {
+    pub(crate) fn pop_for_undo(&mut self) -> Option<Applied> {
         self.done.pop_back()
     }
 
     /// Undo に成功したコマンドを Redo 列へ移す。
-    pub(crate) fn push_undone(&mut self, command: Box<dyn Command>) {
-        self.undone.push(command);
+    pub(crate) fn push_undone(&mut self, applied: Applied) {
+        self.undone.push(applied);
     }
 
     /// Redo 対象を取り出す。
-    pub(crate) fn pop_for_redo(&mut self) -> Option<Box<dyn Command>> {
+    pub(crate) fn pop_for_redo(&mut self) -> Option<Applied> {
         self.undone.pop()
     }
 
+    /// Redo 列を捨てる。
+    pub(crate) fn forget_undone(&mut self) {
+        self.undone.clear();
+    }
+
     /// Undo に失敗したコマンドを元の位置へ戻す。
-    pub(crate) fn push_back_done(&mut self, command: Box<dyn Command>) {
-        self.done.push_back(command);
+    pub(crate) fn push_back_done(&mut self, applied: Applied) {
+        self.done.push_back(applied);
     }
 
     /// 履歴をすべて捨てる。

@@ -277,7 +277,13 @@ fn insert_can_be_done_as_the_guidance_says() {
         assert_eq!(clicking.as_deref(), Some("指して決める"));
         assert_eq!(text_of(&rotation, "Enter").as_deref(), Some("0"));
         if typed {
-            run(&mut h, "90");
+            // 打ちかけている間は、クリックも打った値で決まる。
+            type_text(&mut h, "90");
+            let typing = actions(&h);
+            assert_eq!(text_of(&typing, "クリック"), None);
+            let both = text_of(&typing, "クリック・Enter");
+            assert_eq!(both.as_deref(), Some("入力を確定"));
+            press(&mut h, egui::Key::Enter);
         } else {
             // 挿入位置の真上。
             click(&mut h, P1 - egui::vec2(0.0, 80.0));

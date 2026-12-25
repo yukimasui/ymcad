@@ -167,23 +167,22 @@ pub struct ShapeCount {
     pub hidden_by: BTreeSet<LayerId>,
 }
 
-/// `entities` の図形を、インスタンスは中身に展開して数える。
-///
-/// 見えなくなった理由を言葉で伝えるのに使う。描く・選ぶの判定は [`shown_parts`] と [`is_hidden`]。
-#[must_use]
-pub fn count_shapes<'a>(
-    entities: impl IntoIterator<Item = &'a Entity>,
+/// `entity` の図形ごとに、それを隠しているレイヤを `f` へ渡す（見えていれば空）。インスタンスは中身に
+/// 展開する。順番は、定義の中身の順。
+fn each_shape(
+    entity: &Entity,
     defs: &DefinitionTable,
     layers: &LayerTable,
-) -> ShapeCount {
+    f: &mut dyn FnMut(&[LayerId]),
+) {
     /// `hiding` は、外側のインスタンスを隠しているレイヤ。
-    fn count(
+    fn walk(
         entity: &Entity,
         depth: usize,
         hiding: &mut Vec<LayerId>,
         defs: &DefinitionTable,
         layers: &LayerTable,
-        counted: &mut ShapeCount,
+        f: &mut dyn FnMut(&[LayerId]),
     ) {
         // レイヤ 0 の中身は、外と一緒に見え隠れする。
         let has_own_layer = depth == 0 || entity.layer != LayerId::ZERO;
@@ -195,23 +194,70 @@ pub fn count_shapes<'a>(
             let def = defs.get(inst.definition);
             for inner in def.iter().flat_map(|def| &def.entities) {
                 if depth < MAX_NESTING_DEPTH {
-                    count(inner, depth + 1, hiding, defs, layers, counted);
+                    walk(inner, depth + 1, hiding, defs, layers, f);
                 }
             }
         } else {
-            counted.total += 1;
-            counted.hidden += usize::from(!hiding.is_empty());
-            counted.hidden_by.extend(hiding.iter());
+            f(hiding);
         }
         if hides {
             hiding.pop();
         }
     }
+    walk(entity, 0, &mut Vec::new(), defs, layers, f);
+}
+
+/// `entities` の図形を、インスタンスは中身に展開して数える。
+///
+/// 見えなくなった理由を言葉で伝えるのに使う。描く・選ぶの判定は [`shown_parts`] と [`is_hidden`]。
+#[must_use]
+pub fn count_shapes<'a>(
+    entities: impl IntoIterator<Item = &'a Entity>,
+    defs: &DefinitionTable,
+    layers: &LayerTable,
+) -> ShapeCount {
     let mut counted = ShapeCount::default();
     for entity in entities {
-        count(entity, 0, &mut Vec::new(), defs, layers, &mut counted);
+        each_shape(entity, defs, layers, &mut |hiding| {
+            counted.total += 1;
+            counted.hidden += usize::from(!hiding.is_empty());
+            counted.hidden_by.extend(hiding);
+        });
     }
     counted
+}
+
+/// 図面のインスタンス `instance` を、その定義の中身 `contents` に置き換えたら見えなくなった図形。
+/// 前から隠れていたものは数えず、`hidden_by` は、見えなくしたレイヤだけになる。
+///
+/// `contents` は、定義の中身の順なら、入れ子を配置のまま含んでいても、中身に展開してあってもよい。
+///
+/// 前後の、隠れている数の差では求められない。レイヤ 0 の中身が見えなくなるのと同時に、隠したレイヤに
+/// 置いた入れ子の中身が見えるようになると、打ち消し合う。
+#[must_use]
+pub fn count_lost<'a>(
+    instance: &Entity,
+    contents: impl IntoIterator<Item = &'a Entity>,
+    defs: &DefinitionTable,
+    layers: &LayerTable,
+) -> ShapeCount {
+    let mut was_visible = Vec::new();
+    each_shape(instance, defs, layers, &mut |hiding| {
+        was_visible.push(hiding.is_empty());
+    });
+    // 同じ順にたどれば、同じ図形どうしになる。
+    let mut was_visible = was_visible.into_iter();
+    let mut lost = ShapeCount::default();
+    for entity in contents {
+        each_shape(entity, defs, layers, &mut |hiding| {
+            lost.total += 1;
+            if was_visible.next() == Some(true) && !hiding.is_empty() {
+                lost.hidden += 1;
+                lost.hidden_by.extend(hiding);
+            }
+        });
+    }
+    lost
 }
 
 /// 図形 `contents` を、それを中身にしたインスタンスに置き換えるとき、見た目を変えないために置くレイヤ。

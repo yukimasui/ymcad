@@ -4,7 +4,7 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-12-25 昼・DXF のやりとり（書き出しと、読み込みの表示の間違い）を直した。次は、部品の中身の色と、DXF の曲線・寸法線</p>
+<p class="stamp">2026-12-25 昼・DXF のやりとり（書き出しと、読み込みの表示の間違い）を直した。部品の中身の色も直した。次は、DXF の曲線・寸法線と、部品を置く操作</p>
 <ul>
 <li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> で <code>develop</code> に入れた。<code>main</code> には、まだ入れていない。PR の自動検査は全部通った</li>
 <li>入れた直後に <code>develop</code> の検査が 1 件落ちた件は直した（<a href="https://github.com/yukimasui/ymcad/pull/145">PR #145</a>、マージ済み）。アプリの不具合ではなく、自動保存が同じ 1 秒の中で 2 つ書かれたときの並び順を、テストが決めつけていた</li>
@@ -14,7 +14,8 @@
 <li><b>DXF を渡す</b>: ymcad が書き出した DXF を、ほかの CAD で開いても同じに見えるようにした（<a href="https://github.com/yukimasui/ymcad/issues/136">#136</a>・<a href="https://github.com/yukimasui/ymcad/issues/141">#141</a>・<a href="https://github.com/yukimasui/ymcad/issues/146">#146</a>）。日本語の名前が読める・値を変えて置いた部品が置いたとおりの寸法になる・破線や一点鎖線が出る。確かめたのは LibreCAD と ezdxf まで。<b>AutoCAD・ijcad・Jw_cad では、まだ確かめていない</b></li>
 <li><b><code>.ymc</code> の版が 4 に上がった</b>（#120）。古い図面は今までどおり開けるが、いまの版で保存した図面は、古い ymcad では開けない。前の版で壊れて開けなくなった <code>.ymc</code> も、いまの版では開ける（#131）</li>
 <li><b>実行ファイルの名前が <code>cad-app</code> から <code>ymcad</code> に変わった</b>（<code>cargo run</code> は今までどおり）</li>
-<li><b>いま作っているもの</b>: ① 部品（コンポーネント）の中身を、自分の色・線の種類・表示で描く（<a href="https://github.com/yukimasui/ymcad/issues/147">#147</a>）② DXF の自由曲線・楕円・寸法線・引き出し線を、今ある図形で出す（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> の 3 段階目）。この 2 つが終わったら、いったん区切る</li>
+<li><b>部品（コンポーネント）の色</b>: 部品の中の図形が、自分のレイヤの色・線種・表示で出るようになった（<a href="https://github.com/yukimasui/ymcad/issues/147">#147</a>）。前は、部品 1 つが丸ごと 1 色だった。隠したレイヤの中身は消えて、選べず、スナップもしない。操作の結果が見えないときは、理由と出し方を言う。暗い画面に沈む色は、読める明るさにして描く（色の番号は変わらない）</li>
+<li><b>いま作っているもの</b>: ① DXF の自由曲線・楕円・寸法線・引き出し線を、今ある図形で出す（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> の 3 段階目）② 部品を置く前に形が見えるように・確認の窓が出たあとに点が打たれる不具合（<a href="https://github.com/yukimasui/ymcad/issues/142">#142</a>・<a href="https://github.com/yukimasui/ymcad/issues/139">#139</a>）。この 2 つが終わったら、いったん区切る</li>
 </ul>
 </section>
 
@@ -71,6 +72,7 @@
 <tr><td>下端で打つと入力欄が跳ねる（不具合）</td><td><a href="https://github.com/yukimasui/ymcad/issues/93">#93</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">画面の中央でも <code>S</code> を打つと左へ 660px 飛んでいた。候補の一覧を別の枠に分けて、入力欄は動かないようにした</td></tr>
 <tr><td>ポリラインに円弧の区間・角丸の矩形・DXF のふくらみ</td><td><a href="https://github.com/yukimasui/ymcad/issues/120">#120</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note"><code>POLYLINE</code> の途中で <code>A</code> を打つと、直前の線になめらかにつながる円弧になる（<code>L</code> で直線、<code>S</code> で途中の点を通す）。<code>RECTANGLE</code> の <code>F</code> で角丸。DXF の家具や敷地の角丸も、円弧のまま読み書きする。<b><code>.ymc</code> の版が 4 に上がり、新しい版で保存した図面は古い ymcad では開けない</b>（古い図面は今までどおり開ける。ADR-0056）</td></tr>
 <tr><td>DXF を開けるように・見えるように（872 本の調査から）</td><td><a href="https://github.com/yukimasui/ymcad/issues/132">#132</a> <a href="https://github.com/yukimasui/ymcad/issues/110">#110</a> <a href="https://github.com/yukimasui/ymcad/issues/137">#137</a></td><td><span class="pill done">2 / 3 段階目を取り込み済み</span></td><td></td><td class="note">①開けないものを無くす（文字コード・バイナリ形式・崩れたファイル。<b>済み</b>）→ ②表示の間違いを直す（隠した図形・用紙側の図形・メッシュ・壊れた値・256 色・線種。<b>済み</b>、ADR-0070）→ ③自由曲線・楕円・寸法線・引き出し線・塗りの輪郭を今ある図形で出す（<b>作業中</b>）</td></tr>
+<tr><td>部品の中身を、自分の色・線種・表示で描く</td><td><a href="https://github.com/yukimasui/ymcad/issues/147">#147</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">集めた DXF で、部品の中の色が参照とずれる図面が 67 枚 → 21 枚。レビュアーが別に書いた計算で、400 図面 × 10 状態の描画・選択・スナップが全部一致。部品 1 万個の図面の描画は速くなった</td></tr>
 <tr><td>書き出した DXF が、ほかの CAD で同じに見えるように</td><td><a href="https://github.com/yukimasui/ymcad/issues/136">#136</a> <a href="https://github.com/yukimasui/ymcad/issues/141">#141</a> <a href="https://github.com/yukimasui/ymcad/issues/146">#146</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">日本語の名前はシフト JIS で書いて、そう名乗る。値を変えて置いた部品は、その寸法のブロック（<code>扉_幅300</code>）として書く。使っている線種の定義と、図面の大きさに合わせた刻みも書く（ADR-0076）</td></tr>
 <tr><td>ファイルまわり（引数で開く・ドロップ・最近使ったファイル・設定を覚える）</td><td><a href="https://github.com/yukimasui/ymcad/issues/118">#118</a> <a href="https://github.com/yukimasui/ymcad/issues/113">#113</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">開いたら全体表示（#113）も。実行ファイルの名前は <code>cad-app</code> から <code>ymcad</code> に変わった。Wayland で直接動かしているときはドロップが効かない（部品の側が未対応）</td></tr>
 <tr><td>Linux への組み込み（アプリの一覧・アイコン・<code>.ymc</code> のダブルクリック・配布）</td><td><a href="https://github.com/yukimasui/ymcad/issues/130">#130</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note"><code>.deb</code>・<code>install.sh</code>・自分でビルドの 3 つの入れ方。<code>.dxf</code> を開くアプリは勝手に変えない。日本語のフォントが決まった場所に無い PC でも探し出す</td></tr>
@@ -206,6 +208,11 @@
 <tr><td class="num">93</td><td><span class="area">選択</span><br><span class="sub">#140</span></td><td>クリックは<b>押した位置</b>の図形を選ぶ。縦横とも 10px までの動きは、手が滑っただけとみなす</td><td>もっと小さい動きから矩形選択にする（前は 6〜10px のあたりで決まっていなかった）</td></tr>
 <tr><td class="num">94</td><td><span class="area">上書きの前に聞く</span><br><span class="sub">#140</span></td><td>DXF の用紙（レイアウト）は、枠しか無ければ聞かない。用紙に描いた図枠や、置いたビューポートがあれば聞く</td><td>用紙のものは、いつも聞かない / 用紙も読んで表示する（今は表示しない）</td></tr>
 <tr><td class="num">95</td><td><span class="area">コンポーネントの編集</span><br><span class="sub">#140</span></td><td>編集中であることはステータスバーに出し、<b>押すと編集を終える</b>（<code>ENDCOMP</code> と同じ）</td><td>出すだけにする / 作図領域の上に帯を出す</td></tr>
+<tr><td class="num">96</td><td><span class="area">部品の見た目</span><br><span class="sub">#147</span></td><td>部品に付けた色は、レイヤ 0 で描いた中身にも効く（AutoCAD では「ブロックに従う」色の中身だけ）</td><td>AutoCAD と同じにする（ymcad には「ブロックに従う」の指定が無いので、足すことになる）</td></tr>
+<tr><td class="num">97</td><td><span class="area">部品の見た目</span><br><span class="sub">#147</span></td><td>部品を置いたレイヤを隠すと、中身は全部消える（AutoCAD の「フリーズ」と同じ）</td><td>「非表示」では、別のレイヤの中身は残す（AutoCAD の OFF と同じ）</td></tr>
+<tr><td class="num">98</td><td><span class="area">部品の見た目</span><br><span class="sub">#147</span></td><td>背景に沈む色は、背景との明るさの比が 3 になるまで明るく（白い背景では暗く）して描く。1〜9 番は見慣れた色を残すが、青（5 番）は細い線だとまだ暗い。250 番と 251 番は同じ灰色になる</td><td>比を変える・青も明るくする・何もしない</td></tr>
+<tr><td class="num">99</td><td><span class="area">部品の見た目</span><br><span class="sub">#147</span></td><td>隠れて見えない部品を続けて置くと、同じ知らせは増えず、いちばん下へ移る</td><td>毎回 1 行ずつ出す・2 回目からは出さない</td></tr>
+<tr><td class="num">100</td><td><span class="area">部品の見た目</span><br><span class="sub">#147</span></td><td>部品にしたときの置き先は、レイヤ 0 の図形が混ざればレイヤ 0、全部同じならそのレイヤ、それ以外は現在レイヤ（隠している・ロックしているなら、先頭の図形のレイヤ）</td><td>いつも現在レイヤに置く（見た目が変わることがある）</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
@@ -230,6 +237,7 @@
 
 <h2 id="shots">画面</h2>
 <div class="grid">
+<figure style="grid-column:1/-1"><img src="img/look1225_parts.png" alt="色の違う図形の入った部品を 2 つ、別のレイヤに置いた画面"><figcaption>部品の中身の色（#147）: 同じ部品を、違うレイヤに 2 つ置いたところ。中の図形は自分のレイヤの色・線種のまま。<b>レイヤ 0 で描いた外枠だけ</b>が、置いたレイヤの色になる（左は白、右は橙）</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dxf1225_write.png" alt="書き出した DXF を LibreCAD で開いた画面の、直す前と直した後"><figcaption>DXF を渡す（#136・#141）: ymcad が書き出した DXF を、別の CAD（LibreCAD）で開いたところ。<b>直す前</b>は扉（緑）が見えないほど小さく、レイヤの名前が化けていた。<b>直した後</b>は置いたとおりの寸法で、名前も読める</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dxf1225_read.png" alt="DXF を開いた画面の、直す前と直した後"><figcaption>DXF を開く（#132）: 確かめるために作った図面。<b>直す前</b>は、隠してある図形や用紙側の図枠が混ざり、色は灰色、線種は実線。<b>直した後</b>は、元の CAD で見える形に近い</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/ask1225_overwrite.png" alt="上書きの前に、何が消えるかを出して聞く 2 つの窓"><figcaption>上書きの前に聞く（#140）: 開いたときは読めなかったものを橙で知らせ、上書きしようとすると、何がいくつ消えるかを出して聞く。<code>Enter</code> は別の名前で保存するほう</figcaption></figure>

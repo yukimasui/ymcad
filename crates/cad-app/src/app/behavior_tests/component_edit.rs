@@ -44,6 +44,7 @@ const ON_WINDOW: Point2 = Point2 { x: 110.0, y: 180.0 };
 const NESTED: &str = "「枠」を編集中です。先に ENDCOMP で終えてください";
 /// 編集を終えたときの案内。
 const ENDED: &str = "コンポーネントの編集を終えました";
+const ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 fn line(length: f64, layer: LayerId) -> Entity {
     let line = Line::new(Point2::ORIGIN, Point2::new(length, 0.0));
@@ -224,9 +225,127 @@ fn a_nested_component_is_edited_from_a_placement_of_its_own() {
     assert_eq!(errors(&h), [told]);
 }
 
+// ---- 選んでから始める -------------------------------------------------------------
+
+/// 配置を 1 つだけ選んであれば、クリックせずにその編集に入る（打っても、リボンのボタンでも）。
+/// ほかの図形も選んであるときと、配置でない図形だけのときは、今までどおりクリックを待つ。
+#[test]
+fn editcomp_enters_the_selected_part_at_once() {
+    type Start = fn(&mut Harness<'static, CadApp>);
+    const STARTS: [(&str, Start); 2] = [
+        ("名前を打つ", |h| run(h, "EDITCOMP")),
+        ("リボンのボタン", |h| {
+            press_tab(h, "コンポーネント");
+            press_ribbon(h, "EDITCOMP");
+        }),
+    ];
+    for on in [false, true] {
+        for (what, start) in STARTS {
+            let (mut h, _) = app_with_a_dressed_frame(on);
+            let id = select_at(&mut h, ON_OTHER_FRAME);
+            start(&mut h);
+            let session = &h.state().session;
+            let editing = session.editing().expect("編集に入った");
+            assert_eq!(editing.entrance(), id, "{what}（動的入力 {on}）");
+            assert!(!session.has_active_tool(), "{what}（動的入力 {on}）");
+            assert!(session.selection.is_empty(), "{what}（動的入力 {on}）");
+            assert_eq!(errors(&h), Vec::<String>::new());
+        }
+    }
+
+    let (mut h, _) = app_with_a_dressed_frame(false);
+    select_at(&mut h, ON_OTHER_FRAME);
+    click_model(&mut h, ON_WINDOW);
+    assert_eq!(h.state().session.selection.len(), 2, "前提: 2 つ選んだ");
+    run(&mut h, "EDITCOMP");
+    assert!(h.state().session.editing().is_none(), "どちらか分からない");
+    click_model(&mut h, ON_WINDOW);
+    assert!(h.state().session.editing().is_some(), "クリックで決める");
+}
+
+/// 編集に入ったら、外で選んであったものは選択から外れる。中身を消すつもりの Delete で、薄く出ている外の
+/// 図面が消えないように。取り消し・やり直しで出入りしたときと、編集を終えたときも同じ（ADR-0079）。
+#[test]
+fn entering_an_edit_drops_the_selection() {
+    let (mut h, _) = app_with_a_dressed_frame(true);
+    let whole = drawing(&h);
+    let select_all = |h: &mut Harness<'_, CadApp>| {
+        run(h, "SELECTALL");
+        assert!(!h.state().session.selection.is_empty(), "前提: 選んだ");
+    };
+    let nothing_goes = |h: &mut Harness<'_, CadApp>, what: &str| {
+        let before = drawing(h);
+        assert!(h.state().session.selection.is_empty(), "{what}");
+        press(h, egui::Key::Delete);
+        assert_eq!(drawing(h), before, "{what}");
+    };
+
+    select_all(&mut h);
+    run(&mut h, "BE");
+    click_model(&mut h, ON_FRAME);
+    assert!(h.state().session.editing().is_some(), "前提: 編集に入った");
+    nothing_goes(&mut h, "編集に入った");
+
+    // 外の図形を選んでから、入ったのを取り消す。
+    click_model(&mut h, ON_WINDOW);
+    assert_eq!(h.state().session.selection.len(), 1, "前提: 外を選んだ");
+    run(&mut h, "U");
+    assert_eq!(drawing(&h), whole, "前提: 入る前に戻った");
+    nothing_goes(&mut h, "入ったのを取り消した");
+
+    select_all(&mut h);
+    run(&mut h, "REDO");
+    assert!(h.state().session.editing().is_some(), "前提: 入り直した");
+    nothing_goes(&mut h, "やり直しで入った");
+
+    click_model(&mut h, ON_WINDOW);
+    assert_eq!(h.state().session.selection.len(), 1, "前提: 外を選んだ");
+    run(&mut h, "BC");
+    assert!(h.state().session.editing().is_none(), "前提: 編集を終えた");
+    nothing_goes(&mut h, "編集を終えた");
+}
+
+/// 図面に置いたものは、画面ではどこでも「配置」と呼ぶ。「インスタンス」は出さない。
+#[test]
+fn the_screen_calls_a_placed_component_a_placement() {
+    let (mut h, _) = app_with_a_dressed_frame(true);
+    let clean = |h: &Harness<'_, CadApp>, what: &str| {
+        let shapes = h.output().shapes.iter();
+        let texts: Vec<_> = shapes
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("配置")), "{what}");
+        let old = texts.iter().find(|t| t.contains("インスタンス"));
+        assert_eq!(old, None, "{what}");
+    };
+    h.state_mut().component_panel.toggle();
+    settle(&mut h);
+    clean(&h, "コンポーネントのパネル");
+    for command in ["BE", "PS"] {
+        run(&mut h, command);
+        clean(&h, command);
+        // 何も無い所を押したときの断り。
+        click_model(&mut h, Point2::new(-20.0, -20.0));
+        clean(&h, command);
+        press(&mut h, egui::Key::Escape);
+    }
+    run(&mut h, "PR");
+    select_at(&mut h, ON_OTHER_FRAME);
+    clean(&h, "プロパティパネル");
+    for command in crate::tools::COMMANDS {
+        let help = crate::cmdline::command_help::description(command.name);
+        let texts = format!("{} {help:?}", command.summary);
+        assert!(!texts.contains("インスタンス"), "{texts}");
+    }
+}
+
 // ---- 入口の配置の持ち物 -----------------------------------------------------------
 
-/// 何も変えずに終えたら、図面は入る前と同じ。取り消し・やり直しでも同じ。
+/// 何も変えずに終えたら、図面は入る前と同じで、履歴にも残らない（ADR-0079）。続けて `Ctrl+Z` を押すと、
+/// 編集の前の操作が戻る。間違えて終えたら、やり直しで編集に戻れる。
 #[test]
 fn an_edit_without_changes_leaves_the_drawing_as_it_was() {
     let (mut h, _) = app_with_a_dressed_frame(false);
@@ -236,15 +355,86 @@ fn an_edit_without_changes_leaves_the_drawing_as_it_was() {
     assert_ne!(inside, before, "前提: 中身が図面に出ている");
     run(&mut h, "ENDCOMP");
     assert_eq!(drawing(&h), before);
+    assert!(h.state().session.editing().is_none());
+    let told = lines_of(&h, LineKind::Info);
+    assert_eq!(told.last().map(String::as_str), Some(ENDED_UNTOUCHED));
+
+    run(&mut h, "REDO");
+    assert_eq!(drawing(&h), inside, "編集に戻る");
+    assert!(h.state().session.editing().is_some());
+    draw_inside(&mut h);
+    run(&mut h, "ENDCOMP");
+    assert_eq!(frame_parts(&h), 2, "戻った編集で描いた線も定義に入る");
 
     run(&mut h, "U");
-    assert_eq!(drawing(&h), inside, "編集の続きに戻る");
     run(&mut h, "U");
-    assert_eq!(drawing(&h), before, "入る前に戻る");
-    run(&mut h, "REDO");
-    run(&mut h, "REDO");
+    run(&mut h, "ENDCOMP");
     assert_eq!(drawing(&h), before);
+    let groups = |h: &Harness<'_, CadApp>| h.state().doc.groups().iter().count();
+    assert_eq!(groups(&h), 1, "前提: 編集の前に、組にした");
+    run(&mut h, "U");
+    assert_eq!(groups(&h), 0, "編集の前の操作が戻る");
     assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 中を見ただけでは、タイトルに `*` が付かない。変えて終えれば付く。変えたのを取り消してから終えても付かない。
+#[test]
+fn just_looking_inside_leaves_nothing_to_save() {
+    type Look = fn(&mut Harness<'static, CadApp>);
+    const WAYS: [(&str, bool, Look); 3] = [
+        ("見ただけ", false, |_| {}),
+        ("描いて取り消した", false, |h| {
+            draw_inside(h);
+            run(h, "U");
+        }),
+        ("描いた", true, draw_inside),
+    ];
+    for (what, marked, look) in WAYS {
+        let (mut h, _) = app_with_a_dressed_frame(false);
+        h.state_mut().doc.mark_saved(Some("/tmp/枠.ymc".into()));
+        settle(&mut h);
+        assert_eq!(h.state().window_title(), "枠.ymc — ymcad", "前提");
+        enter_edit(&mut h, ON_FRAME);
+        look(&mut h);
+        run(&mut h, "ENDCOMP");
+        assert!(h.state().session.editing().is_none(), "{what}");
+        let title = h.state().window_title();
+        assert_eq!(title.starts_with('*'), marked, "{what}: {title}");
+    }
+}
+
+/// 編集中に保存したら、ファイルは編集を終えた形をしている。そのまま終えれば、もう保存するものは無い。
+#[test]
+fn ending_an_edit_right_after_saving_leaves_nothing_to_save() {
+    let dir = TempDir::new("save-then-endcomp");
+    for draws in [false, true] {
+        let (mut h, _) = app_with_a_dressed_frame(false);
+        enter_edit(&mut h, ON_FRAME);
+        if draws {
+            draw_inside(&mut h);
+        }
+        let path = dir.path().join(format!("{draws}.ymc"));
+        save(&mut h, &path);
+        run(&mut h, "ENDCOMP");
+        assert!(!h.state().doc.is_dirty(), "描いた: {draws}");
+        let opened = native::read::read_from_file(&path).expect("開ける");
+        assert_eq!(described(&opened), described(&h.state().doc));
+
+        run(&mut h, "U");
+        assert!(h.state().doc.is_dirty(), "ファイルと違う図面に戻った");
+    }
+}
+
+/// `Ctrl+Z` で保存したときの図面まで戻れば、`*` が消える。やり直せばまた付く。
+#[test]
+fn undoing_back_to_the_saved_drawing_clears_the_mark() {
+    let (mut h, _) = app_with_a_dressed_frame(false);
+    h.state_mut().doc.mark_saved(Some("/tmp/枠.ymc".into()));
+    draw_inside(&mut h);
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(h.state().window_title(), "枠.ymc — ymcad");
+    ctrl(&mut h, egui::Key::Y);
+    assert_eq!(h.state().window_title(), "*枠.ymc — ymcad");
 }
 
 /// 中身を変えたら、変わるのは定義だけ。入口の配置も、ほかの配置も、持ち物は同じ。

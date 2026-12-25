@@ -155,6 +155,7 @@ pub(super) fn state(s: &Session, doc: &Document) -> Vec<String> {
         format!("選択待ち {}", s.awaiting_selection),
         format!("選択 {:?}", s.selection.to_vec()),
         format!("交差窓 {:?}", s.crossing_rects),
+        format!("交差窓で選んだもの {:?}", s.crossed.to_vec()),
         format!("直前の点 {:?}", s.last_point()),
         format!("寸法の基点 {:?}", s.dimension_base()),
         format!("直交の基点 {:?}", s.tracking_base()),
