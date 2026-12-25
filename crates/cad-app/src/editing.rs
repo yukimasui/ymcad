@@ -77,9 +77,7 @@ impl EditSession {
         let entity = doc.entities().get(instance).cloned();
         let entity = entity.ok_or(CadError::EntityNotFound)?;
         let Geometry::Instance(inst) = &entity.geom else {
-            return Err(CadError::NotEditable(
-                "コンポーネントのインスタンスではありません",
-            ));
+            return Err(CadError::NotEditable("コンポーネントの配置ではありません"));
         };
         let (definition, placement) = (inst.definition, inst.placement);
 

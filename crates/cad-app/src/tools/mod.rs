@@ -516,7 +516,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "COMPONENT",
         aliases: &["B", "BLOCK"],
-        summary: "選択をコンポーネント化（その場でインスタンスに置き換わる）",
+        summary: "選択をコンポーネント化（その場で配置に置き換わる）",
         kind: CommandKind::Tool(|| Box::new(component::ComponentTool::default())),
     },
     CommandSpec {
@@ -528,7 +528,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "REDEFINE",
         aliases: &["RD"],
-        summary: "コンポーネント定義の中身を差し替える（全インスタンスに反映）",
+        summary: "コンポーネント定義の中身を差し替える（全部の配置に反映）",
         kind: CommandKind::Tool(|| Box::new(component::RedefineTool::default())),
     },
     CommandSpec {
@@ -564,7 +564,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "PSET",
         aliases: &["PS"],
-        summary: "インスタンスのパラメータを変える（R でリセット）",
+        summary: "配置のパラメータを変える（R でリセット）",
         kind: CommandKind::Tool(|| Box::new(param::ParamSetTool::default())),
     },
     CommandSpec {

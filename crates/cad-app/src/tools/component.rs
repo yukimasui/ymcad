@@ -703,7 +703,7 @@ impl Tool for EditComponentTool {
     }
 
     fn prompt(&self) -> String {
-        "編集するコンポーネントのインスタンスをクリック:".to_owned()
+        "編集するコンポーネントの配置をクリック:".to_owned()
     }
 
     fn wants_entity(&self) -> bool {
@@ -753,7 +753,7 @@ impl Tool for EditComponentTool {
                 };
                 let Geometry::Instance(inst) = &entity.geom else {
                     return StepOutcome::Reject(
-                        "コンポーネントのインスタンスをクリックしてください".to_owned(),
+                        "コンポーネントの配置をクリックしてください".to_owned(),
                     );
                 };
                 if ctx.doc.definitions().get(inst.definition).is_none() {
@@ -761,11 +761,9 @@ impl Tool for EditComponentTool {
                 }
                 StepOutcome::EditComponent(id)
             }
-            StepInput::Point(_) => {
-                StepOutcome::Reject("インスタンスの上をクリックしてください".to_owned())
-            }
+            StepInput::Point(_) => StepOutcome::Reject("配置の上をクリックしてください".to_owned()),
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
-            _ => StepOutcome::Reject("インスタンスをクリックしてください".to_owned()),
+            _ => StepOutcome::Reject("配置をクリックしてください".to_owned()),
         }
     }
 }

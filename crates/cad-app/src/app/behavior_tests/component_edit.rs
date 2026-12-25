@@ -262,6 +262,43 @@ fn editcomp_enters_the_selected_part_at_once() {
     assert!(h.state().session.editing().is_some(), "クリックで決める");
 }
 
+/// 図面に置いたものは、画面ではどこでも「配置」と呼ぶ。「インスタンス」は出さない。
+#[test]
+fn the_screen_calls_a_placed_component_a_placement() {
+    let (mut h, _) = app_with_a_dressed_frame(true);
+    let clean = |h: &Harness<'_, CadApp>, what: &str| {
+        let shapes = h.output().shapes.iter();
+        let texts: Vec<_> = shapes
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("配置")), "{what}");
+        let old = texts.iter().find(|t| t.contains("インスタンス"));
+        assert_eq!(old, None, "{what}");
+    };
+    h.state_mut().component_panel.toggle();
+    settle(&mut h);
+    clean(&h, "コンポーネントのパネル");
+    for command in ["BE", "PS"] {
+        run(&mut h, command);
+        clean(&h, command);
+        // 何も無い所を押したときの断り。
+        click_model(&mut h, Point2::new(-20.0, -20.0));
+        clean(&h, command);
+        press(&mut h, egui::Key::Escape);
+    }
+    run(&mut h, "PR");
+    select_at(&mut h, ON_OTHER_FRAME);
+    clean(&h, "プロパティパネル");
+    for command in crate::tools::COMMANDS {
+        let help = crate::cmdline::command_help::description(command.name);
+        let texts = format!("{} {help:?}", command.summary);
+        assert!(!texts.contains("インスタンス"), "{texts}");
+    }
+}
+
 // ---- 入口の配置の持ち物 -----------------------------------------------------------
 
 /// 何も変えずに終えたら、図面は入る前と同じで、履歴にも残らない（ADR-0079）。続けて `Ctrl+Z` を押すと、
