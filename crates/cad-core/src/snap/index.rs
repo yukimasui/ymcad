@@ -11,10 +11,10 @@
 //! ノードすべて（そのようにまたいでいる祖先ノードの要素も含む）を辿って集める。
 //! false positive（過剰な候補）は許容するが、false negative（見落とし）は禁止。
 
-use crate::component::shown_bbox;
+use crate::component::{shown_parts, DefinitionTable};
 use crate::document::Document;
-use crate::entity::EntityId;
-use crate::geom::{Aabb, Point2};
+use crate::entity::{EntityId, Geometry};
+use crate::geom::{Aabb, Point2, Segment};
 
 /// 1 ノードを子へ分割する条件となる要素数の閾値。
 const SPLIT_THRESHOLD: usize = 8;
@@ -105,6 +105,36 @@ impl Node {
     }
 }
 
+/// 中心を索引の範囲に入れる、いちばん浅い円弧の中心角 [rad]（約 6 度）。
+///
+/// 円弧の中心は、弧の長さ / 中心角 だけ離れる。ごく平らな弧（直線を円弧で書き出した DXF など）の中心は
+/// 図面のはるか外にあり、1 つ入れただけで四分木の区画が図面全体より大きくなって、絞り込めなくなる。
+const MIN_CENTER_SWEEP: f64 = 0.1;
+
+/// スナップする点まで広げた、図形の範囲。円弧の中心は、円弧の範囲の外に出ることがある。
+fn snap_bbox(geom: &Geometry, defs: &DefinitionTable) -> Aabb {
+    let bbox = geom.bbox(defs);
+    let with_center = |bbox: Aabb, sweep: f64, center: Point2| {
+        if sweep.abs() < MIN_CENTER_SWEEP {
+            bbox
+        } else {
+            bbox.union_point(center)
+        }
+    };
+    match geom {
+        Geometry::Arc(a) => with_center(bbox, a.sweep(), a.center),
+        Geometry::Polyline(pl) => pl.segments().fold(bbox, |bbox, s| match s {
+            Segment::Arc(a) => with_center(bbox, a.sweep(), a.center()),
+            Segment::Line(_) => bbox,
+        }),
+        // 折り返した中央揃えなどでは、基準点が字の外に出る。
+        Geometry::Text(t) => bbox.union_point(t.position),
+        Geometry::Line(_) | Geometry::Circle(_) | Geometry::Xline(_) | Geometry::Instance(_) => {
+            bbox
+        }
+    }
+}
+
 /// `bbox` が `bounds` を 4 分割したうちのどれか 1 つに完全に収まるなら、その添字を返す。
 /// 境界をまたぐ場合、または `bbox` が空の場合は `None`。
 ///
@@ -131,13 +161,26 @@ fn child_index_containing(bounds: Aabb, bbox: Aabb) -> Option<usize> {
 impl SpatialIndex {
     /// 図面全体から構築する。見えていない図形は入れず、範囲も見えている図形
     /// （[`shown_parts`](crate::component::shown_parts)）だけで決める。
+    ///
+    /// スナップする点が図形の範囲の外にあるもの（円弧の中心・インスタンスの基点）は、その点まで範囲を
+    /// 広げる（[`snap_bbox`]）。
     #[must_use]
     pub fn build(doc: &Document) -> Self {
         let (defs, layers) = (doc.definitions(), doc.layers());
         let items: Vec<(EntityId, Aabb)> = doc
             .entities()
             .iter()
-            .filter_map(|(id, e)| Some((id, shown_bbox(e, defs, layers)?)))
+            .filter_map(|(id, e)| {
+                let boxes = shown_parts(e, defs, layers).map(|part| snap_bbox(&part.geom, defs));
+                let bbox = boxes.reduce(Aabb::union)?;
+                Some((
+                    id,
+                    match &e.geom {
+                        Geometry::Instance(inst) => bbox.union_point(inst.placement.origin),
+                        _ => bbox,
+                    },
+                ))
+            })
             .collect();
 
         let bounds = items
@@ -191,7 +234,6 @@ impl Default for SpatialIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::DefinitionTable;
 
     /// テスト用の空の定義テーブル。
     ///

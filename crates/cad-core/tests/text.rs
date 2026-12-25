@@ -299,7 +299,7 @@ fn only_the_anchor_snaps() {
         let found = detect(&doc, &index, &query).into_iter();
         found.map(|s| (s.kind, s.point)).collect()
     };
-    assert_eq!(at(p(10.3, 20.2)), [(SnapKind::Endpoint, p(10.0, 20.0))]);
+    assert_eq!(at(p(10.3, 20.2)), [(SnapKind::Insertion, p(10.0, 20.0))]);
     let far_from_the_anchor = note().strokes()[0][1];
     assert_eq!(at(far_from_the_anchor), []);
 }

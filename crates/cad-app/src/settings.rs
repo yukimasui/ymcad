@@ -8,8 +8,13 @@
 
 use std::path::PathBuf;
 
+use cad_core::snap::{SnapKind, SnapModes};
+
+use crate::properties_edit::display_deg;
 use crate::storage;
+use crate::tools::text::{align_name, align_of};
 use crate::tools::ToolSettings;
+use cad_core::geom::tolerance::wrap_signed;
 
 /// 変わってから書くまでに、落ち着くのを待つ秒数。
 pub const SETTLE_SECONDS: f64 = 1.0;
@@ -22,6 +27,8 @@ const MAX_WINDOW: f32 = 16384.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub osnap: bool,
+    /// 吸い付くスナップの種類。
+    pub osnap_modes: SnapModes,
     pub ortho: bool,
     pub polar: bool,
     pub dynamic_input: bool,
@@ -33,7 +40,7 @@ pub struct Settings {
     pub window_width: f32,
     pub window_height: f32,
     pub maximized: bool,
-    /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径。
+    /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径・TEXT の高さなど。
     pub tools: ToolSettings,
     /// 自動保存（Issue #124）をするか。画面からは切り替えられない。
     pub autosave: bool,
@@ -45,6 +52,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             osnap: true,
+            osnap_modes: SnapModes::default(),
             ortho: false,
             polar: false,
             dynamic_input: true,
@@ -95,6 +103,12 @@ macro_rules! switch {
 /// 名前・読む・書くの表。書き出すときはこの順。
 const ITEMS: &[Item] = &[
     switch!("osnap", osnap),
+    item!(
+        "osnap_modes",
+        osnap_modes,
+        parse_snap_modes,
+        format_snap_modes
+    ),
     switch!("ortho", ortho),
     switch!("polar", polar),
     switch!("dynamic_input", dynamic_input),
@@ -146,6 +160,28 @@ const ITEMS: &[Item] = &[
         parse_length_or_zero,
         |v: f64| v.to_string()
     ),
+    // 図面に合わせて決める（まだ決めていない）高さは `auto`、折り返さないのは 0。
+    item!(
+        "text_height",
+        tools.text.height,
+        |t| match t {
+            "auto" => Some(None),
+            _ => parse_length(t).map(Some),
+        },
+        |v: Option<f64>| v.map_or("auto".to_owned(), |v| v.to_string())
+    ),
+    item!("text_angle", tools.text.rotation, parse_angle, |v: f64| {
+        display_deg(v).to_string()
+    }),
+    item!("text_align", tools.text.align, align_of, |v| align_name(v)
+        .0
+        .to_owned()),
+    item!(
+        "text_wrap_width",
+        tools.text.wrap_width,
+        |t| parse_length_or_zero(t).map(|v| Some(v).filter(|v| *v > 0.0)),
+        |v: Option<f64>| v.unwrap_or(0.0).to_string()
+    ),
 ];
 
 fn parse_switch(text: &str) -> Option<bool> {
@@ -158,6 +194,50 @@ fn parse_switch(text: &str) -> Option<bool> {
 
 fn format_switch(on: bool) -> String {
     if on { "on" } else { "off" }.to_owned()
+}
+
+/// ファイルに書く、スナップの種類の名前。変えると、前に書いた設定が読めなくなる。
+fn snap_kind_name(kind: SnapKind) -> &'static str {
+    match kind {
+        SnapKind::Endpoint => "endpoint",
+        SnapKind::Midpoint => "midpoint",
+        SnapKind::Center => "center",
+        SnapKind::Centroid => "centroid",
+        SnapKind::Quadrant => "quadrant",
+        SnapKind::Intersection => "intersection",
+        SnapKind::Insertion => "insertion",
+        SnapKind::Perpendicular => "perpendicular",
+        SnapKind::Tangent => "tangent",
+        SnapKind::Nearest => "nearest",
+    }
+}
+
+/// 1 つも選んでいないとき。空にすると、値を消してしまった行と見分けられない。
+const NO_SNAP_KINDS: &str = "none";
+
+/// 空白で区切った種類の名前。知らない名前が 1 つでもあれば使わない。
+fn parse_snap_modes(text: &str) -> Option<SnapModes> {
+    if text == NO_SNAP_KINDS {
+        return Some(SnapModes::none());
+    }
+    let kind = |name| {
+        SnapKind::all()
+            .into_iter()
+            .find(|k| snap_kind_name(*k) == name)
+    };
+    let modes: SnapModes = text.split_whitespace().map(kind).collect::<Option<_>>()?;
+    (modes != SnapModes::none()).then_some(modes)
+}
+
+fn format_snap_modes(modes: SnapModes) -> String {
+    if modes == SnapModes::none() {
+        return NO_SNAP_KINDS.to_owned();
+    }
+    modes
+        .enabled()
+        .map(snap_kind_name)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse_size(text: &str, min: f32) -> Option<f32> {
@@ -174,6 +254,14 @@ fn parse_length_or_zero(text: &str) -> Option<f64> {
     text.parse()
         .ok()
         .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+}
+
+/// 度で読み、ラジアンにする。
+fn parse_angle(text: &str) -> Option<f64> {
+    text.parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
+        .map(|v| wrap_signed(v.to_radians()))
 }
 
 /// 自動保存の間隔。短すぎると書き続け、長すぎると失う作業が増える。
@@ -353,10 +441,13 @@ impl SettingsStore {
 mod tests {
     use super::*;
     use crate::test_util::TempDir;
+    use crate::tools::text::TextSettings;
+    use cad_core::text::{HAlign, TextAlign, VAlign};
 
     fn changed() -> Settings {
         Settings {
             osnap: false,
+            osnap_modes: [SnapKind::Center, SnapKind::Nearest].into_iter().collect(),
             ortho: true,
             polar: true,
             dynamic_input: false,
@@ -372,6 +463,12 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
+                text: TextSettings {
+                    height: Some(2.5),
+                    rotation: std::f64::consts::FRAC_PI_2,
+                    align: TextAlign::new(HAlign::Center, VAlign::Middle),
+                    wrap_width: Some(120.5),
+                },
             },
             autosave: false,
             autosave_interval: 90.5,
@@ -400,6 +497,24 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    /// スナップの種類は名前で書く。空・知らない名前・書きかけは使わず、1 つも選んでいないのとは区別する。
+    #[test]
+    fn snap_kinds_are_written_by_name() {
+        let all = SnapKind::all().map(SnapModes::only);
+        let some = [SnapModes::none(), SnapModes::default(), SnapModes::all()];
+        for modes in all.into_iter().chain(some) {
+            assert_eq!(parse_snap_modes(&format_snap_modes(modes)), Some(modes));
+        }
+        let corner = [SnapKind::Endpoint, SnapKind::Intersection];
+        assert_eq!(
+            parse_snap_modes("endpoint  intersection"),
+            Some(corner.into_iter().collect())
+        );
+        for text in ["", "endpoint corner", "端点", "none endpoint"] {
+            assert_eq!(parse_snap_modes(text), None, "{text}");
+        }
     }
 
     /// 自動保存の間隔は、書き続ける値も、いつまでも書かない値も受けない。

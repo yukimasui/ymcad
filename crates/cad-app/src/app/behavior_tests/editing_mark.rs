@@ -100,6 +100,23 @@ fn the_status_bar_says_which_component_is_being_edited() {
     assert_eq!(errors(&h), Vec::<String>::new());
 }
 
+/// 編集中に `END` を打っても、編集は終わらない（Issue #117）。候補から自分で選べば終わる。
+#[test]
+fn the_word_for_an_endpoint_does_not_end_the_edit() {
+    let mut h = app_with_component(SCREEN.x, "扉");
+    enter_edit(&mut h, ON_DOOR);
+    run(&mut h, "END");
+    assert!(h.state().session.editing().is_some(), "編集は続く");
+    assert_eq!(
+        errors(&h),
+        ["END（端点）は、点を聞かれている間に使います。コマンドなら ENDCOMP"]
+    );
+    super::type_text(&mut h, "END");
+    press(&mut h, egui::Key::ArrowDown);
+    press(&mut h, egui::Key::Enter);
+    assert!(h.state().session.editing().is_none(), "選んだので終わる");
+}
+
 /// 狭いウィンドウでは、「実行中」の欄に「編集中」とだけ出す。レイヤと選択は押し出さない。
 #[test]
 fn a_narrow_window_keeps_the_layer_and_the_selection() {

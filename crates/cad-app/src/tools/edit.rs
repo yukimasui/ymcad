@@ -566,6 +566,10 @@ impl Tool for MirrorTool {
         true
     }
 
+    fn takes_point(&self) -> bool {
+        self.axis.is_none()
+    }
+
     fn last_point(&self) -> Option<Point2> {
         self.first
     }
@@ -657,6 +661,10 @@ impl Tool for ZoomTool {
 
     fn prompt(&self) -> String {
         "ZOOM オプションを指定 [全体(A)/範囲(E)]:".to_owned()
+    }
+
+    fn takes_point(&self) -> bool {
+        false
     }
 
     fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -1050,6 +1058,11 @@ impl Tool for CornerTool {
     fn wants_entity(&self) -> bool {
         // 値の入力待ちのあいだは図形を拾わない。
         self.editing.is_none()
+    }
+
+    /// 線分を指すか、値を打つかのどちらか。
+    fn takes_point(&self) -> bool {
+        false
     }
 
     /// 1 本目に拾った線分（ADR-0039）。

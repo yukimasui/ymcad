@@ -4,7 +4,7 @@ use super::aabb::Aabb;
 use super::line::Line;
 use super::point::{Point2, Vec2};
 use super::segment::{ArcSegment, Segment};
-use super::tolerance::{gt_len, is_zero_len};
+use super::tolerance::{eq_len, gt_len, is_zero_len};
 
 /// ポリラインの頂点。
 ///
@@ -280,6 +280,39 @@ impl Polyline {
         self.segments()
             .map(|s| 0.5 * (s.start() - origin).cross(s.end() - origin) + s.area_beyond_chord())
             .sum()
+    }
+
+    /// 囲む面積の重心（図心）。開いているものと、面積が 0 に近いもの（1 本の線に潰れた形・向きが逆の
+    /// 部分どうしが打ち消し合う 8 の字）には無い。
+    ///
+    /// 自分と交わる形では [`Self::area`] と同じく逆回りの部分を引くので、重心が形の外へ飛び出すことが
+    /// ある。図形の範囲の外なら、意味のある点ではないので `None`。
+    #[must_use]
+    pub fn centroid(&self) -> Option<Point2> {
+        let origin = self.vertices.first()?.point;
+        if !self.closed {
+            return None;
+        }
+        let mut area = 0.0;
+        let mut moment = Vec2::ZERO;
+        for s in self.segments() {
+            let (a, b) = (s.start() - origin, s.end() - origin);
+            let triangle = 0.5 * a.cross(b);
+            let beyond = s.area_beyond_chord();
+            area += triangle + beyond;
+            moment = moment
+                + (a + b) * (triangle / 3.0)
+                + (a + b) * (0.5 * beyond)
+                + s.moment_beyond_chord();
+        }
+        let bounds = self.bbox();
+        let extent = bounds.width().max(bounds.height());
+        // 面積を、同じ長さの帯の幅に直して比べる。
+        let is_flat = is_zero_len(extent) || eq_len(extent + area.abs() / extent, extent);
+        if is_flat {
+            return None;
+        }
+        Some(origin + moment / area).filter(|c| bounds.contains(*c))
     }
 
     /// 広がりを持たない（頂点 0 or 1、または全頂点が同一点）か。
@@ -951,5 +984,83 @@ mod tests {
         let circle = Polyline::with_bulges(vec![v(-5.0, 0.0, 1.0), v(5.0, 0.0, 1.0)], true);
         let far = circle.translated(Vec2::new(1.0e8, -1.0e8));
         assert!((far.area() - 25.0 * PI).abs() < 1.0e6 * EPS_LEN);
+    }
+
+    /// 図心を、手で分かる値と比べる。図面の原点から遠くても、回る向きが逆でも同じ所になる。
+    #[test]
+    fn the_centroid_is_the_center_of_mass() {
+        let half_disc = 4.0 * 5.0 / (3.0 * PI);
+        let cases = [
+            (
+                Polyline::rectangle(Point2::ORIGIN, Point2::new(10.0, 4.0)),
+                (5.0, 2.0),
+            ),
+            (
+                Polyline::with_bulges(
+                    vec![v(0.0, 0.0, 0.0), v(9.0, 0.0, 0.0), v(0.0, 6.0, 0.0)],
+                    true,
+                ),
+                (3.0, 2.0),
+            ),
+            // 直径を下にした半円。
+            (
+                Polyline::with_bulges(vec![v(-5.0, 0.0, 0.0), v(5.0, 0.0, 1.0)], true),
+                (0.0, half_disc),
+            ),
+            (
+                Polyline::with_bulges(vec![v(-5.0, 0.0, 1.0), v(5.0, 0.0, 1.0)], true),
+                (0.0, 0.0),
+            ),
+        ];
+        for (shape, (x, y)) in cases {
+            for by in [Vec2::ZERO, Vec2::new(1.0e6, -1.0e6)] {
+                for p in [shape.translated(by), shape.translated(by).reversed()] {
+                    let want = Point2::new(x, y) + by;
+                    let got = p.centroid().unwrap();
+                    assert!(got.dist(want) < 1.0e3 * EPS_LEN, "{p:?}: {got:?}");
+                }
+            }
+        }
+    }
+
+    /// ふくらみのどの大きさでも、細かい折れ線にした形の図心と一致する（級数と式の境目を含む）。
+    #[test]
+    fn the_centroid_of_arcs_matches_a_fine_polygon() {
+        const SAGITTA: f64 = 1.0 / 1.0e6;
+        for bulge in [0.001, 0.049, 0.051, 0.3, 1.0, 2.5, -0.049, -0.051, -0.2] {
+            let p = Polyline::with_bulges(
+                vec![v(0.0, 0.0, 0.0), v(40.0, 0.0, bulge), v(40.0, 30.0, 0.0)],
+                true,
+            );
+            let fold = Polyline::new(p.tessellate(SAGITTA), true);
+            let (got, want) = (p.centroid().unwrap(), fold.centroid().unwrap());
+            assert!(
+                got.dist(want) < 10.0 * SAGITTA,
+                "ふくらみ {bulge}: {got:?}（折れ線 {want:?}）"
+            );
+        }
+    }
+
+    /// 開いた形・面積の無い形・打ち消し合う 8 の字・外へ飛び出す形には、図心が無い。
+    #[test]
+    fn shapes_without_a_meaningful_area_have_no_centroid() {
+        let closed = |points: &[(f64, f64)]| {
+            let points = points.iter().map(|(x, y)| Point2::new(*x, *y));
+            Polyline::new(points.collect(), true)
+        };
+        let square = Polyline::rectangle(Point2::ORIGIN, Point2::new(10.0, 10.0));
+        let eight = [(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.0)];
+        // 8 の字の片方だけ少し大きい。差し引きの面積が小さく、重心が遠くへ飛ぶ。
+        let lopsided = [(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.5)];
+        for p in [
+            square.with_closed(false),
+            closed(&[(0.0, 0.0), (10.0, 5.0), (20.0, 10.0)]),
+            closed(&[(3.0, 3.0), (3.0, 3.0), (3.0, 3.0)]),
+            closed(&eight),
+            closed(&lopsided),
+            closed(&[]),
+        ] {
+            assert_eq!(p.centroid(), None, "{p:?}");
+        }
     }
 }

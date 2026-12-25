@@ -14,6 +14,8 @@
 //! - メニューの外のクリックは、閉じるのと同時に下の作図領域にも届き、選択や点の指定になる
 
 use crate::cmdline::keys::DrawingKey;
+use crate::render;
+use crate::session::AimChoice;
 use crate::shortcuts;
 
 /// 押した位置からこれより大きく動いたら右クリックとして扱わない [px]。
@@ -23,6 +25,8 @@ use crate::shortcuts;
 const RIGHT_CLICK_SLOP_PX: f32 = 12.0;
 /// 項目の最小の大きさ [px]。
 const ITEM_MIN_SIZE: egui::Vec2 = egui::vec2(180.0, 24.0);
+/// 項目の頭に印を描く場所の大きさ [px]。
+const MARK_SPACE: egui::Vec2 = egui::vec2(16.0, 16.0);
 /// 項目の左右の余白 [px]。
 const ITEM_PAD: f32 = 6.0;
 
@@ -41,6 +45,8 @@ pub enum Item {
     ZoomAll,
     /// プロパティパネルを開閉する。`Ctrl+1` と同じ。
     Properties,
+    /// 次の 1 点の決め方を選ぶ。`END` などを打つのと同じ。
+    Aim(AimChoice),
 }
 
 /// 項目の中身と有効・無効を決める、いまの状態。
@@ -54,6 +60,8 @@ pub struct Situation<'a> {
     pub can_redo: bool,
     /// 図形を選んでいるか。
     pub has_selection: bool,
+    /// 直前に確定した点があるか。
+    pub has_base: bool,
 }
 
 /// メニューの 1 行。
@@ -139,9 +147,24 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
     ]
 }
 
+/// 点を聞かれている間の `Shift`+右クリックで出す、次の 1 点の決め方。
+fn aim_rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
+    let row = |choice: &AimChoice| Row {
+        item: Item::Aim(*choice),
+        label: choice.label().to_owned(),
+        key: Some(choice.word().to_owned()),
+        enabled: now.has_base || !choice.needs_base(),
+    };
+    AimChoice::GROUPS
+        .iter()
+        .map(|group| group.iter().map(row).collect())
+        .collect()
+}
+
 /// 開いているメニュー。
 #[derive(Clone, Copy, Debug)]
 struct Open {
+    rows: fn(&Situation<'_>) -> Vec<Vec<Row>>,
     /// 右クリックした位置（画面座標）。
     at: egui::Pos2,
     /// 描いた範囲（前のフレーム）。外を押されたかの判定に使う。まだ描いていなければ `NOTHING`。
@@ -167,7 +190,17 @@ impl ContextMenu {
 
     /// `at` を左上にして開く。
     pub fn open(&mut self, at: egui::Pos2) {
+        self.open_with(rows, at);
+    }
+
+    /// 次の 1 点の決め方のメニューを開く。
+    pub fn open_aim(&mut self, at: egui::Pos2) {
+        self.open_with(aim_rows, at);
+    }
+
+    fn open_with(&mut self, rows: fn(&Situation<'_>) -> Vec<Vec<Row>>, at: egui::Pos2) {
         self.open = Some(Open {
+            rows,
             at,
             rect: egui::Rect::NOTHING,
         });
@@ -270,7 +303,7 @@ impl ContextMenu {
             // 行のあいだに、押しても何も起きない隙間を作らない。
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut chosen = None;
-            for (i, group) in rows(now).iter().enumerate() {
+            for (i, group) in (open.rows)(now).iter().enumerate() {
                 if i > 0 {
                     ui.separator();
                 }
@@ -294,16 +327,40 @@ impl ContextMenu {
 
 /// 1 行を描き、押されたら真。
 ///
+/// 次の 1 点の決め方には、作図領域と `OSNAP` の一覧に出るのと同じ印を付ける。
+///
 /// `Sense::click()` は `FOCUSABLE` を含むので、`Sense::CLICK` にする。キーボードのフォーカスは
 /// いつもコマンドラインに置いておく（リボンのボタンと同じ。ADR-0037）。
 fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
-    let mut button = egui::Button::new(&row.label)
+    let label = egui::Atom::from(row.label.as_str());
+    let mark_id = egui::Id::new("menu_mark");
+    let atoms = match row.item {
+        Item::Aim(_) => vec![egui::Atom::custom(mark_id, MARK_SPACE), label],
+        _ => vec![label],
+    };
+    let mut button = egui::Button::new(egui::Atoms::from(atoms))
         .sense(egui::Sense::CLICK)
         .min_size(ITEM_MIN_SIZE);
     if let Some(key) = &row.key {
         button = button.shortcut_text(key);
     }
-    ui.add_enabled(row.enabled, button).clicked()
+    ui.add_enabled_ui(row.enabled, |ui| {
+        let shown = button.atom_ui(ui);
+        let mark = match row.item {
+            Item::Aim(choice) => choice.mark(),
+            _ => None,
+        };
+        if let Some((rect, kind)) = shown.rect(mark_id).zip(mark) {
+            let color = if row.enabled {
+                render::ON_COLOR
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            render::draw_snap_symbol(ui.painter(), rect.center(), kind, color);
+        }
+        shown.response.clicked()
+    })
+    .inner
 }
 
 /// 文字やキーが打たれたか。`Shift` などの修飾キーだけなら打っていない（次のキーを待つ）。
@@ -342,6 +399,7 @@ mod tests {
         can_undo: true,
         can_redo: true,
         has_selection: true,
+        has_base: true,
     };
 
     /// 並びを「名前|キー」の行で書き出す。使えない項目は頭に `-`、区切りは空の行。
@@ -398,6 +456,7 @@ mod tests {
             can_undo: false,
             can_redo: false,
             has_selection: false,
+            has_base: false,
         };
         let off: Vec<String> = listing(&nothing)
             .into_iter()

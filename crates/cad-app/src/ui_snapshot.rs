@@ -28,6 +28,7 @@ mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
+mod osnap;
 mod overwrite;
 mod place_part;
 mod polyline_arcs;
@@ -37,6 +38,7 @@ mod select_all;
 mod shift_ortho;
 mod suggestions;
 mod text;
+mod text_entry;
 mod trim_preview;
 
 /// 画面の大きさ [px]。

@@ -31,6 +31,7 @@ mod properties;
 mod properties_bind;
 mod properties_edit;
 mod properties_panel;
+mod properties_text;
 mod recent;
 mod render;
 mod resolved;
@@ -40,9 +41,11 @@ mod session;
 mod settings;
 mod shortcuts;
 mod snap;
+mod snap_list;
 mod storage;
 #[cfg(test)]
 mod test_util;
+mod text_editor;
 mod tools;
 #[cfg(test)]
 mod ui_snapshot;

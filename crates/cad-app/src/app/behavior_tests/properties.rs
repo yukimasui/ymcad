@@ -19,6 +19,7 @@ use cad_core::geom::Line;
 use cad_core::{AciColor, Entity, EntityId, Geometry, LayerId};
 
 mod edit;
+mod text;
 
 fn open(h: &Harness<'_, CadApp>) -> bool {
     h.state().properties_panel.is_open()
@@ -207,7 +208,7 @@ fn ctrl_1_does_nothing_while_the_modal_is_open() {
 /// リボンのボタンとコマンド名（PR / PROPERTIES）でも開閉する。
 #[test]
 fn ribbon_button_and_command_toggle_the_panel() {
-    let mut h = app();
+    let mut h = app_where_the_ribbon_fits();
     hover(&mut h, P1);
     press_ribbon(&mut h, "PROPERTIES");
     assert!(open(&h), "ボタンで開く");
@@ -227,7 +228,7 @@ fn ribbon_button_and_command_toggle_the_panel() {
 #[test]
 fn toggling_keeps_the_running_line() {
     for via_key in [true, false] {
-        let mut h = app();
+        let mut h = app_where_the_ribbon_fits();
         hover(&mut h, P1);
         type_text(&mut h, "L");
         press(&mut h, egui::Key::Enter);
