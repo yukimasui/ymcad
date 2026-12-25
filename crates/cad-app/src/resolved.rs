@@ -1,4 +1,4 @@
-//! コンポーネントインスタンスの、見えている中身のキャッシュ。
+//! コンポーネントインスタンスの見えている中身と、文字の範囲のキャッシュ。
 //!
 //! # なぜ `Document` に入れないか
 //!
@@ -54,6 +54,8 @@ pub struct ResolvedInstances {
     /// インスタンス以外のエンティティは入れない（そのまま使えるので不要）。
     /// 何も見えていないインスタンスも入れない。
     map: HashMap<EntityId, Contents>,
+    /// 文字の `EntityId` → 範囲。字の線を全部たどって求めるので、描くたびに求めると重い。
+    texts: HashMap<EntityId, Aabb>,
     /// 仮の形にする定義 → 見えている中身。
     loose: HashMap<DefinitionId, Loose>,
     /// `loose` の中身を展開した回数（テスト用）。
@@ -99,8 +101,9 @@ impl ResolvedInstances {
                 (None, contents.map_or(&[][..], |c| &c.parts))
             }
             geom => {
-                let in_area =
-                    self.hidden != Some(id) && area.intersects(&geom.bbox(doc.definitions()));
+                let bbox = self.texts.get(&id).copied();
+                let bbox = bbox.unwrap_or_else(|| geom.bbox(doc.definitions()));
+                let in_area = self.hidden != Some(id) && area.intersects(&bbox);
                 let look = in_area.then(|| Look::of(entity, doc.layers())).flatten();
                 (look.map(|look| (geom, look)), &[][..])
             }
@@ -117,11 +120,17 @@ impl ResolvedInstances {
             return;
         }
         self.map.clear();
+        self.texts.clear();
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         for (id, entity) in doc.entities().iter() {
-            let Geometry::Instance(inst) = &entity.geom else {
-                continue;
+            let inst = match &entity.geom {
+                Geometry::Instance(inst) => inst,
+                Geometry::Text(text) => {
+                    self.texts.insert(id, text.bbox());
+                    continue;
+                }
+                _ => continue,
             };
             let Some(outer) = Look::of(entity, layers) else {
                 continue;

@@ -54,7 +54,7 @@ HERE = Path(__file__).resolve().parent
 VALIDATE_YMC = HERE / "validate_ymc.py"
 
 # write_sample の中身（CI の validate_ymc.py --expect と同じ）。
-SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2"
+SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10"
 
 # write_sample の円弧の区間つきのポリラインのふくらみ（中心角の 1/4 の tan）。頂点の順。
 SAMPLE_BULGES = [0, 1, -0.25, 1 / 3]
@@ -596,7 +596,7 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     check(math.isclose(ppu_of(sc), ppu) and math.isclose(480 / (view["max"]["y"] - view["min"]["y"]), ppu),
           f"pixels_per_unit が view と合わない: {sc}")
 
-    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 9 つ（作図線は非表示レイヤ）---
+    # --- SVG: 解析して要素数と座標を見る。write_sample は表示中の図形 19 個（作図線は非表示レイヤ）---
     r = c.call("render", {"format": "svg", "width": 640, "height": 480})
     check(r.get("isError") is False, f"render(svg) が失敗: {r}")
     svg_res = r["structuredContent"]
@@ -605,14 +605,14 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     el = svg_elements(svg)
     root = el["svg"][0]
     check((root.get("width"), root.get("height"), root.get("viewBox")) == ("640", "480", "0 0 640 480"), "svg の大きさ")
-    check(svg_res["entities_drawn"] == 9 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
-    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4。インスタンスの
+    check(svg_res["entities_drawn"] == 19 and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
+    # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4・文字 10。インスタンスの
     # 3 つは中身が線 1 と円 1、残りの 1 つはそれを 2 つ入れ子にしたもの。
-    # 展開すると 線分 6・円 6・path 3（円弧とポリライン）になる。作図線は非表示のレイヤなので描かない。
+    # 展開すると 線分 6・円 6・path 13（円弧とポリラインと文字）になる。作図線は非表示のレイヤなので描かない。
     check(len(el.get("line", [])) == 6, f"線分の要素数: {len(el.get('line', []))}（非表示レイヤの作図線を描いていないか）")
     check(len(el.get("circle", [])) == 6, f"円の要素数: {len(el.get('circle', []))}")
     paths = el.get("path", [])
-    check(len(paths) == 3, f"path の要素数: {len(paths)}")
+    check(len(paths) == 13, f"path の要素数: {len(paths)}")
     check(sum("A" in p.get("d", "") for p in paths) == 2, "A コマンドのある path（円弧と、円弧の区間つきのポリライン）が 2 つでない")
     check(sum(p.get("d", "").endswith("Z") for p in paths) == 2, "閉じたポリラインの Z が 2 つでない")
     check(len(el["rect"]) == 1 and el["rect"][0].get("fill") == "#0a0a0a", "背景の rect")
@@ -755,7 +755,7 @@ def run(binary: Path, root: Path) -> list[Path]:
     types = sorted(e["geometry"]["type"] for e in got["entities"])
     # 図面に直接置かれた図形だけ（定義の中の図形は数えない。validate_ymc.py の --expect とは違う）。
     check(
-        set(types) == {"arc", "circle", "instance", "line", "polyline", "xline"},
+        set(types) == {"arc", "circle", "instance", "line", "polyline", "text", "xline"},
         f"write_sample の図形の種類と違う: {types}",
     )
     # 角度は度で出ること。write_sample の円弧は 0.25 → 2.75 ラジアン。

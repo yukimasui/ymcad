@@ -125,6 +125,35 @@ def check_names(records: list) -> tuple[list[str], list[str]]:
     return errors, names("BLOCK")
 
 
+def check_texts(records: list) -> list[str]:
+    """文字に、置く場所・高さ・中身・ある書体がそろっていて、揃えを変えたら基準点もあること。"""
+    errors = []
+    styles = {dict(body).get("2", "").upper() for kind, body in records if kind == "STYLE"}
+    for kind, body in records:
+        if kind != "TEXT":
+            continue
+        attrs = dict(body)
+        horizontal, vertical = attrs.get("72", "0"), attrs.get("73", "0")
+        numbers = ["10", "20", "40"]
+        if (horizontal, vertical) != ("0", "0"):
+            numbers += ["11", "21"]
+        numbers += [code for code in ("41", "50") if code in attrs]
+        odd = [code for code in numbers if not is_finite_number(attrs.get(code, ""))]
+        if odd:
+            errors.append(f"TEXT の {odd} が無いか、有限の数値でない: {attrs}")
+            continue
+        for code, label in (("40", "高さ"), ("41", "幅の倍率")):
+            if not float(attrs.get(code, "1")) > 0.0:
+                errors.append(f"TEXT の{label}が正でない: {attrs}")
+        if horizontal not in ("0", "1", "2") or vertical not in ("0", "1", "2", "3"):
+            errors.append(f"TEXT の揃え (72, 73) = ({horizontal}, {vertical}) を ymcad は書かない")
+        if not attrs.get("1", "").strip():
+            errors.append(f"TEXT に中身がない: {attrs}")
+        if attrs.get("7", "").upper() not in styles:
+            errors.append(f"定義の無い書体を使う TEXT がある: {attrs.get('7')!r}")
+    return errors
+
+
 def check_linetypes(records: list, scale: str | None) -> tuple[list[str], list[str]]:
     """レイヤの線種が定義されていて、定義の刻みの数と合計が合うこと。"""
     errors = []
@@ -278,7 +307,7 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
     errors += check_handles(records, header.get("$HANDSEED"))
     name_errors, blocks = check_names(records)
     linetype_errors, linetypes = check_linetypes(records, header.get("$LTSCALE"))
-    errors += name_errors + linetype_errors
+    errors += name_errors + linetype_errors + check_texts(records)
 
     summary = {
         "lines": len(lines),
