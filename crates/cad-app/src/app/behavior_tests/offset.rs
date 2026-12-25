@@ -1,0 +1,399 @@
+//! OFFSET の操作（Issue #122）。
+
+use cad_core::command::{AddEntities, DefineComponent, InsertInstance, SetLayerProperties};
+use cad_core::component::Placement;
+use cad_core::geom::{Circle, Line, OffsetCorner, Point2, Polyline};
+use cad_core::{Command, Entity, Geometry, LayerId};
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::Harness;
+
+use super::redo_ids::{click_model, drawing, errors, run};
+use super::{app, app_with_dynamic, hover, key_with, press, settle, type_text, CadApp, P1};
+use crate::test_util::average_time;
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn put(h: &mut Harness<'_, CadApp>, cmd: Box<dyn Command>) {
+    let app = h.state_mut();
+    app.session.apply_external(cmd, &mut app.doc);
+    settle(h);
+}
+
+fn add(h: &mut Harness<'_, CadApp>, geom: Geometry) {
+    let e = Entity::new(geom, LayerId::ZERO);
+    put(h, Box::new(AddEntities::one("TEST", e)));
+}
+
+fn room() -> Geometry {
+    Geometry::Polyline(Polyline::rectangle(p(100.0, 100.0), p(500.0, 400.0)))
+}
+
+/// `geom` だけがある図面。カーソルは作図領域の上。
+fn with(geom: Geometry, dynamic: bool) -> Harness<'static, CadApp> {
+    let mut h = app_with_dynamic(dynamic);
+    hover(&mut h, P1);
+    add(&mut h, geom);
+    h
+}
+
+fn hover_model(h: &mut Harness<'_, CadApp>, at: Point2) {
+    let pos = h.state().viewport.model_to_screen(at);
+    hover(h, pos);
+}
+
+/// 図面にある図形の形（置いた順）。
+fn shapes(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
+    drawing(h).into_iter().map(|(_, e)| e.geom).collect()
+}
+
+fn corners(g: &Geometry) -> Vec<(f64, f64)> {
+    let Geometry::Polyline(p) = g else {
+        panic!("ポリラインのはず: {g:?}");
+    };
+    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+    let mut all: Vec<_> = p.points().map(|q| (round(q.x), round(q.y))).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    all
+}
+
+fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(f64, f64)> {
+    vec![(x0, y0), (x0, y1), (x1, y0), (x1, y1)]
+}
+
+fn preview(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
+    let app = h.state();
+    app.session.preview(app.cursor_model, &app.doc)
+}
+
+fn readout(h: &Harness<'_, CadApp>) -> Option<String> {
+    let app = h.state();
+    let refusal = app.hover.refusal().map(str::to_owned);
+    refusal.or_else(|| app.session.readout(app.cursor_model, &app.doc))
+}
+
+fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+
+/// 受け入れ基準の 1〜2: 部屋の外形から壁の線。次からは 2 回クリックするだけ。
+#[test]
+fn a_wall_line_from_the_room_outline() {
+    for dynamic in [true, false] {
+        let mut h = with(room(), dynamic);
+        run(&mut h, "O");
+        click_model(&mut h, p(300.0, 100.0));
+        hover_model(&mut h, p(300.0, 180.0));
+        type_text(&mut h, "120");
+        assert_eq!(corners(&preview(&h)[0]), square(220.0, 220.0, 380.0, 280.0));
+        press(&mut h, egui::Key::Enter);
+        let made = shapes(&h);
+        assert_eq!(made.len(), 2, "動的入力 {dynamic}");
+        assert_eq!(corners(&made[1]), square(220.0, 220.0, 380.0, 280.0));
+
+        // 同じ距離で外側へ。クリックした所までの遠さは関係ない。
+        assert!(shows(&h, "オフセットする図形をクリック"));
+        click_model(&mut h, p(300.0, 100.0));
+        hover_model(&mut h, p(300.0, 90.0));
+        assert!(shows(&h, "置く側を指定（距離 120）"));
+        click_model(&mut h, p(300.0, 90.0));
+        let made = shapes(&h);
+        assert_eq!(made.len(), 3);
+        assert_eq!(corners(&made[2]), square(-20.0, -20.0, 620.0, 520.0));
+
+        // 1 回で 1 本ずつ戻る。
+        press(&mut h, egui::Key::Enter);
+        assert!(!h.state().session.has_active_tool());
+        run(&mut h, "U");
+        assert_eq!(shapes(&h).len(), 2);
+        run(&mut h, "U");
+        assert_eq!(shapes(&h), vec![room()]);
+        assert_eq!(errors(&h), Vec::<String>::new());
+    }
+}
+
+/// 見えている仮の形と、クリックで入る形が同じ。最初の 1 回はカーソルを通り、その距離を覚える。
+#[test]
+fn the_first_offset_passes_the_cursor_and_is_remembered() {
+    let mut h = with(room(), true);
+    run(&mut h, "OF");
+    click_model(&mut h, p(300.0, 100.0));
+    assert!(shows(&h, "通過点か距離を指定"));
+    hover_model(&mut h, p(300.0, 150.0));
+    let seen = preview(&h);
+    click_model(&mut h, p(300.0, 150.0));
+    let made = shapes(&h);
+    assert_eq!(made[1..], seen[..]);
+    let distance = h.state().session.tool_settings().offset_distance;
+    assert!((distance - 50.0).abs() < 1.0, "{distance}");
+}
+
+/// `T` は指した点を通り、覚えている距離を変えない。もう一度で戻る。
+#[test]
+fn through_a_point_leaves_the_distance_alone() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    run(&mut h, "O");
+    run(&mut h, "30");
+    run(&mut h, "T");
+    click_model(&mut h, p(300.0, 100.0));
+    run(&mut h, "250,170");
+    let Geometry::Line(made) = shapes(&h)[1] else {
+        panic!("線のはず");
+    };
+    assert_eq!(made, Line::new(p(100.0, 170.0), p(500.0, 170.0)));
+    run(&mut h, "T");
+    click_model(&mut h, p(300.0, 100.0));
+    run(&mut h, "250,170");
+    let Geometry::Line(made) = shapes(&h)[2] else {
+        panic!("線のはず");
+    };
+    assert_eq!(made, Line::new(p(100.0, 130.0), p(500.0, 130.0)));
+}
+
+/// `M` は、置いた線がカーソルを追い越しても、同じ側へ等間隔に続く。1 手ずつ戻れる。
+#[test]
+fn repeating_keeps_going_to_the_same_side() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    run(&mut h, "O");
+    run(&mut h, "30");
+    run(&mut h, "M");
+    click_model(&mut h, p(300.0, 100.0));
+    click_model(&mut h, p(300.0, 115.0));
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Enter);
+    let heights = |h: &Harness<'_, CadApp>| -> Vec<f64> {
+        let all = shapes(h).into_iter();
+        all.map(|g| match g {
+            Geometry::Line(l) => l.a.y,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+    };
+    assert_eq!(heights(&h), [100.0, 130.0, 160.0, 190.0]);
+    super::frame(&mut h, key_with(egui::Key::Z, egui::Modifiers::CTRL));
+    settle(&mut h);
+    assert_eq!(heights(&h), [100.0, 130.0, 160.0]);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(heights(&h), [100.0, 130.0, 160.0, 190.0]);
+
+    // やめると、次の図形を選ぶ段階に戻る。
+    run(&mut h, "M");
+    press(&mut h, egui::Key::Enter);
+    assert!(!h.state().session.has_active_tool());
+    assert_eq!(heights(&h).len(), 4);
+    assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 角のつなぎ方は次の回も同じ。
+#[test]
+fn the_corner_style_is_remembered() {
+    let mut h = with(room(), true);
+    run(&mut h, "O");
+    run(&mut h, "10");
+    run(&mut h, "G");
+    press(&mut h, egui::Key::Escape);
+    run(&mut h, "O");
+    assert!(shows(&h, "角(G)=丸める"));
+    click_model(&mut h, p(300.0, 100.0));
+    run(&mut h, "300,50");
+    let Geometry::Polyline(made) = &shapes(&h)[1] else {
+        panic!("ポリラインのはず");
+    };
+    assert!(made.has_bulge() && made.closed && made.vertex_count() == 8);
+    let corner = h.state().session.tool_settings().offset_corner;
+    assert_eq!(corner, OffsetCorner::Round);
+}
+
+/// 選んでから始めたら、その図形を元にする。使えないものは理由を言って外す。
+#[test]
+fn the_selection_is_used_as_the_source() {
+    let mut h = with(room(), true);
+    add(&mut h, Geometry::Circle(Circle::new(p(300.0, 250.0), 60.0)));
+    run(&mut h, "O");
+    run(&mut h, "20");
+    press(&mut h, egui::Key::Escape);
+    run(&mut h, "SELECTALL");
+    run(&mut h, "O");
+    assert!(shows(&h, "置く側を指定"));
+    // 部屋の内側で、円の外側。
+    run(&mut h, "300,150");
+    let made = shapes(&h);
+    assert_eq!(corners(&made[2]), square(120.0, 120.0, 480.0, 380.0));
+    assert_eq!(
+        made[3],
+        Geometry::Circle(Circle::new(p(300.0, 250.0), 80.0))
+    );
+    // まとめて 1 回で戻る。
+    press(&mut h, egui::Key::Enter);
+    run(&mut h, "U");
+    assert_eq!(shapes(&h).len(), 2);
+}
+
+/// 対象にできないものは、乗せたときに理由が出て、クリックしても断る。
+#[test]
+fn a_component_says_why_it_cannot_be_offset() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let line = Geometry::Line(Line::new(p(0.0, 0.0), p(200.0, 0.0)));
+    let contents = vec![Entity::new(line, LayerId::ZERO)];
+    put(
+        &mut h,
+        Box::new(DefineComponent::new(
+            "TEST",
+            "MARU",
+            Point2::ORIGIN,
+            contents,
+        )),
+    );
+    let def = h.state().doc.definitions().by_name("MARU").expect("定義");
+    let at = Placement::at(p(200.0, 200.0));
+    put(
+        &mut h,
+        Box::new(InsertInstance::new("TEST", def, at, LayerId::ZERO)),
+    );
+    run(&mut h, "O");
+    hover_model(&mut h, p(300.0, 200.0));
+    let why = readout(&h).expect("理由が出る");
+    assert!(why.contains("コンポーネント"), "{why}");
+    click_model(&mut h, p(300.0, 200.0));
+    assert_eq!(errors(&h), vec![why]);
+    hover_model(&mut h, p(300.0, 300.0));
+    assert_eq!(readout(&h), None);
+
+    // 選んでから始めても同じ。ほかに使えるものがあれば、それだけを使う。
+    press(&mut h, egui::Key::Escape);
+    run(&mut h, "SELECTALL");
+    run(&mut h, "O");
+    assert_eq!(errors(&h).len(), 2);
+    assert!(shows(&h, "オフセットする図形をクリック"));
+    press(&mut h, egui::Key::Escape);
+    add(&mut h, room());
+    run(&mut h, "SELECTALL");
+    run(&mut h, "O");
+    assert!(shows(&h, "選んだ図形のうち 1 個は使いません"));
+    assert!(shows(&h, "通過点か距離を指定"));
+}
+
+/// 形が残らない側では、仮の形の代わりに理由が出て、置けない。距離も覚えない。
+#[test]
+fn a_shape_that_vanishes_is_refused_with_a_reason() {
+    let mut h = with(room(), true);
+    run(&mut h, "O");
+    click_model(&mut h, p(300.0, 100.0));
+    hover_model(&mut h, p(300.0, 200.0));
+    type_text(&mut h, "150");
+    assert!(preview(&h).is_empty());
+    let why = readout(&h).expect("理由が出る");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(errors(&h), vec![why]);
+    assert_eq!(shapes(&h).len(), 1);
+    assert!(h.state().session.tool_settings().offset_distance <= 0.0);
+    // 元の図形を選んだまま、打ち直せる。
+    run(&mut h, "-5");
+    assert_eq!(errors(&h).len(), 2);
+    hover_model(&mut h, p(300.0, 200.0));
+    run(&mut h, "100");
+    assert_eq!(shapes(&h).len(), 2);
+}
+
+/// 固定したレイヤの図形は拾わない（TRIM と同じ）。選んだ後に固定されたら中断する。
+#[test]
+fn shapes_on_a_locked_layer_are_left_alone() {
+    let lock = |h: &mut Harness<'_, CadApp>, on| {
+        put(
+            h,
+            Box::new(SetLayerProperties::new(LayerId::ZERO).locked(on)),
+        );
+    };
+    let mut h = with(room(), true);
+    run(&mut h, "O");
+    lock(&mut h, true);
+    click_model(&mut h, p(300.0, 100.0));
+    assert_eq!(errors(&h), ["図形の上をクリックしてください"]);
+    lock(&mut h, false);
+    click_model(&mut h, p(300.0, 100.0));
+    lock(&mut h, true);
+    assert!(!h.state().session.has_active_tool());
+    assert_eq!(shapes(&h).len(), 1);
+}
+
+/// コンポーネントの編集中に置いたものは、その中身になる。
+#[test]
+fn an_offset_made_while_editing_belongs_to_the_component() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let contents = vec![Entity::new(room(), LayerId::ZERO)];
+    put(
+        &mut h,
+        Box::new(DefineComponent::new(
+            "TEST",
+            "MARU",
+            Point2::ORIGIN,
+            contents,
+        )),
+    );
+    let def = h.state().doc.definitions().by_name("MARU").expect("定義");
+    let at = Placement::at(Point2::ORIGIN);
+    put(
+        &mut h,
+        Box::new(InsertInstance::new("TEST", def, at, LayerId::ZERO)),
+    );
+    run(&mut h, "BE");
+    click_model(&mut h, p(300.0, 100.0));
+    run(&mut h, "O");
+    run(&mut h, "20");
+    click_model(&mut h, p(300.0, 100.0));
+    run(&mut h, "300,200");
+    press(&mut h, egui::Key::Enter);
+    run(&mut h, "ENDCOMP");
+    let doc = &h.state().doc;
+    assert_eq!(doc.entities().len(), 1);
+    let contents = &doc.definitions().get(def).expect("定義").entities;
+    assert_eq!(contents.len(), 2, "{:?}", errors(&h));
+}
+
+/// 固定した距離（`Tab`）は、クリックでも使われる。
+#[test]
+fn a_locked_distance_is_used_by_the_click() {
+    let line = Line::new(p(100.0, 100.0), p(500.0, 100.0));
+    let mut h = with(Geometry::Line(line), true);
+    run(&mut h, "O");
+    click_model(&mut h, p(300.0, 100.0));
+    hover_model(&mut h, p(300.0, 150.0));
+    type_text(&mut h, "35");
+    press(&mut h, egui::Key::Tab);
+    click_model(&mut h, p(300.0, 150.0));
+    let expected = Line::new(p(100.0, 135.0), p(500.0, 135.0));
+    assert_eq!(shapes(&h)[1], Geometry::Line(expected));
+}
+
+/// カーソルだけが動いている間は計算し直さないので、1000 区間でも仮の形が引っかからない。
+#[test]
+fn a_thousand_segments_do_not_slow_the_preview() {
+    let wave = (0..=1000).map(|i| {
+        let x = f64::from(i);
+        p(x, 100.0 + 20.0 * (0.1 * x).sin())
+    });
+    let mut h = with(
+        Geometry::Polyline(Polyline::new(wave.collect(), false)),
+        true,
+    );
+    run(&mut h, "O");
+    run(&mut h, "10");
+    run(&mut h, "SELECTALL");
+    press(&mut h, egui::Key::Escape);
+    run(&mut h, "SELECTALL");
+    run(&mut h, "O");
+    let app = h.state();
+    let mut x = 0.0;
+    let time = average_time(50, || {
+        x += 1.0;
+        let made = app.session.preview(Some(p(300.0 + x, 300.0)), &app.doc);
+        assert_eq!(made.len(), 1);
+    });
+    let limit = if cfg!(debug_assertions) { 80.0 } else { 8.0 };
+    assert!(time.as_secs_f64() * 1000.0 < limit, "{time:?}");
+}

@@ -47,16 +47,17 @@ pub static TABS: &[TabSpec] = &[
                 title: "修正",
                 commands: &[
                     "ERASE", "MOVE", "COPY", "STRETCH", "ROTATE", "SCALE", "MIRROR", "TRIM",
-                    "EXTEND", "FILLET", "CHAMFER", "EXPLODE",
+                    "EXTEND", "FILLET", "CHAMFER", "OFFSET", "EXPLODE",
                 ],
+            },
+            // 日常使うレイヤを、幅 1280px でも見える所に置く（後ろほど「›」の先になる）。
+            GroupSpec {
+                title: "レイヤ",
+                commands: &["LAYER"],
             },
             GroupSpec {
                 title: "グループ",
                 commands: &["GROUP", "UNGROUP"],
-            },
-            GroupSpec {
-                title: "レイヤ",
-                commands: &["LAYER"],
             },
             GroupSpec {
                 title: "プロパティ",

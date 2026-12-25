@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use super::step_back_tests::{act, scripts, stage, Act};
 use super::*;
 use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
-use crate::cmdline::dimension::{DimKind, Field};
+use crate::cmdline::dimension::Field;
 use crate::cmdline::prompt::{self, Ask};
 use cad_core::command::AddEntities;
 use cad_core::geom::Line;
@@ -32,12 +32,13 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 5] = [
+const TOOL_SOURCES: [&str; 6] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
+    include_str!("../tools/offset.rs"),
 ];
 
 /// プロンプトを組み立てる関数の頭。
@@ -173,10 +174,11 @@ fn matches_template(template: &str, actual: &str) -> bool {
             return rest.len() > part.len() && rest.ends_with(part);
         } else {
             // 置き換えの後ろは空でない文字列のあとに `part` が続く。
-            let Some(at) = rest.get(1..).and_then(|r| r.find(part)) else {
+            let first = rest.chars().next().map_or(0, char::len_utf8);
+            let Some(at) = rest[first..].find(part) else {
                 return false;
             };
-            rest = &rest[1 + at + part.len()..];
+            rest = &rest[first + at + part.len()..];
         }
     }
     rest.is_empty()
@@ -271,10 +273,10 @@ fn template_matching() {
 
 /// 今の段階の「今できること」（何も打っていないとき）。何も実行していなければ `None`。
 fn guidance(s: &Session) -> Option<actions::Actions> {
-    let dim = s.dimension_base().map(|_| DimHint {
-        kind: DimKind::LengthAngle,
+    let dim = (s.dimension_base().is_some() || s.takes_distance()).then(|| DimHint {
+        kind: s.dimension_kind(),
         field: Some(Field::Length),
-        tab: Some(DimTab::Move(Field::Angle)),
+        tab: (!s.takes_distance()).then_some(DimTab::Move(Field::Angle)),
         enter_confirms: false,
         esc: None,
     });
@@ -449,6 +451,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .esc();
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
+    // まだ距離を決めていないうちと、決めた後。
+    w.esc().text("O").click(33.0, 0.0);
+    w.text("M").text("T").text("M").text("T").click(33.0, 4.0);
+    w.click(33.0, 0.0).text("M");
     w.esc()
         .text("M")
         .text("ALL")
@@ -605,6 +611,9 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
             C(2.0, 0.0),
         ],
         vec![T("XL"), T("V")],
+        // オフセットの距離をまだ決めていないとき（`stage` では決めてある）と、通過点。
+        vec![Act::Forget, T("O"), C(2.0, 0.0), T("M")],
+        vec![T("O"), T("T"), C(2.0, 0.0)],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {

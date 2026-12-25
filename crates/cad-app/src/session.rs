@@ -24,6 +24,7 @@ use crate::selection::{self, Picker, Selection, WindowMode};
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
+use crate::tools::offset::OffsetCache;
 use crate::tools::{
     self, EntityPreview, Immediate, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings,
 };
@@ -186,6 +187,8 @@ pub struct Session {
     shown_grips: ShownGrips,
     /// これから置くものは置いても見えない、と前もって言った文（[`Self::foretell_unseen`]）。
     foretold: Option<String>,
+    /// OFFSET の、最後に求めた形。
+    offsets: OffsetCache,
 }
 
 impl Default for Session {
@@ -217,6 +220,7 @@ impl Session {
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
+            offsets: OffsetCache::default(),
         }
     }
 
@@ -526,6 +530,25 @@ impl Session {
         self.tool.as_ref().and_then(|t| t.dimension_base())
     }
 
+    /// 寸法入力の欄に、点ではなく値だけを入れる段階か（[`Tool::takes_distance`]）。
+    #[must_use]
+    pub fn takes_distance(&self) -> bool {
+        !self.awaiting_selection && self.tool.as_ref().is_some_and(|t| t.takes_distance())
+    }
+
+    /// 値だけの欄に出す、いまの値（[`Tool::distance_now`]）。
+    #[must_use]
+    pub fn distance_now(&self, cursor: Option<Point2>, doc: &Document) -> Option<f64> {
+        self.tool.as_ref()?.distance_now(cursor, &self.ctx(doc))
+    }
+
+    /// 打ちかけの数値。値だけの欄なら、`Tab` で固定した値も。
+    fn typed_value(&self) -> Option<f64> {
+        let locked = || self.cmdline.dimension_locks()?.length;
+        let typed = self.cmdline.typed_number();
+        typed.or_else(|| self.takes_distance().then(locked).flatten())
+    }
+
     /// 寸法入力の欄の見せ方（[`Tool::dimension_kind`]）。
     #[must_use]
     pub fn dimension_kind(&self) -> DimKind {
@@ -585,7 +608,9 @@ impl Session {
             crossed: &self.crossed,
             settings: self.settings,
             editing: self.editing.as_ref(),
-            typed: self.cmdline.typed_number(),
+            typed: self.typed_value(),
+            cursor: self.cursor,
+            offsets: &self.offsets,
         }
     }
 
@@ -605,6 +630,14 @@ impl Session {
     #[must_use]
     pub fn readout(&self, cursor: Option<Point2>, doc: &Document) -> Option<String> {
         self.tool.as_ref()?.readout(cursor?, &self.ctx(doc))
+    }
+
+    /// `target` をクリックしても断られるなら、その理由（[`Tool::entity_refusal`]）。
+    pub fn entity_refusal(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
+        let ClickTarget::Entity { id, .. } = *target else {
+            return None;
+        };
+        self.tool.as_ref()?.entity_refusal(id, &self.ctx(doc))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -635,6 +668,10 @@ impl Session {
 
     /// 寸法入力の欄で確定された値を点にしてツールへ送る。
     fn handle_dimension(&mut self, values: dimension::DimValues, doc: &mut Document) {
+        if let Some(distance) = values.length.filter(|_| self.takes_distance()) {
+            self.feed_tool(StepInput::Number(distance), doc);
+            return;
+        }
         let Some(base) = self.dimension_base() else {
             // 確定までの間にツールが終わった（同じフレームのクリックなど）。
             self.cmdline.error("いまは長さ・角度で点を指定できません");
@@ -1115,15 +1152,15 @@ impl Session {
         self.cmdline.dismiss_error();
         // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
         let was_selecting = std::mem::take(&mut self.awaiting_selection);
-        // 点を受け取ったら寸法入力の固定を外す（次の点へ進んだ）。
+        // 点か値を受け取ったら寸法入力の固定を外す（次の点へ進んだ）。
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
-        let is_point = matches!(input, StepInput::Point(_));
+        let is_value = matches!(input, StepInput::Point(_) | StepInput::Number(_));
         let is_enter = matches!(input, StepInput::Enter);
 
         let outcome = tool.step(input, &self.ctx(doc));
 
         let name = tool.name();
-        if is_point && !matches!(outcome, StepOutcome::Reject(_)) {
+        if is_value && !matches!(outcome, StepOutcome::Reject(_)) {
             self.cmdline.reset_dimension();
         }
         match outcome {
@@ -1131,6 +1168,11 @@ impl Session {
                 self.record_step(before, false, doc);
                 self.tool = Some(tool);
                 self.foretell_unseen(doc);
+            }
+            StepOutcome::ContinueAndTell(note) => {
+                self.cmdline.info(note);
+                self.record_step(before, false, doc);
+                self.tool = Some(tool);
             }
             StepOutcome::Reject(msg) => {
                 self.cmdline.error(msg);
@@ -1155,14 +1197,12 @@ impl Session {
                 self.apply_and_tell(cmd, name, Some(note), doc);
             }
             StepOutcome::ApplyAndContinue(cmd) => {
-                let shown = unseen::Before::new(doc, []);
-                if self.apply(cmd, name, doc) {
-                    self.record_step(before, true, doc);
-                    self.tell_unseen(shown.note(doc));
-                } else {
-                    self.record_refused_step(before, tool.as_ref(), doc);
+                self.apply_and_continue(cmd, tool, before, doc);
+            }
+            StepOutcome::ApplyAndRemember(cmd, settings) => {
+                if self.apply_and_continue(cmd, tool, before, doc) {
+                    self.settings = settings;
                 }
-                self.tool = Some(tool);
             }
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
@@ -1193,6 +1233,27 @@ impl Session {
         if self.tool.is_none() {
             self.end_tool();
         }
+    }
+
+    /// 図面へ適用し、`tool` のまま続ける。適用できたかを返す。`before` … この手の前の控え。
+    fn apply_and_continue(
+        &mut self,
+        cmd: Box<dyn cad_core::Command>,
+        mut tool: Box<dyn Tool>,
+        before: steps::Step,
+        doc: &mut Document,
+    ) -> bool {
+        let shown = unseen::Before::new(doc, []);
+        let applied = self.apply(cmd, tool.name(), doc);
+        if applied {
+            tool.placed(&shown.created(doc));
+            self.record_step(before, true, doc);
+            self.tell_unseen(shown.note(doc));
+        } else {
+            self.record_refused_step(before, tool.as_ref(), doc);
+        }
+        self.tool = Some(tool);
+        applied
     }
 
     /// 図面へ適用し、できたら `note` を知らせる。結果に見えないものがあれば、それも言う。できたかを返す。
@@ -1371,6 +1432,16 @@ impl Session {
     /// 確定する（[`Tool::click_confirms_typed`]）。読めない文字なら、`Enter` と同じように断る。
     fn point_clicked(&mut self, p: Point2, doc: &mut Document) {
         let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
+        // `Tab` で固定した距離。入力欄は空になっている。
+        let locked = self.typed_value().filter(|_| {
+            self.takes_distance()
+                && !self.cmdline.has_input()
+                && self.tool.as_deref().is_some_and(confirms)
+        });
+        if let Some(distance) = locked {
+            self.feed_tool(StepInput::Number(distance), doc);
+            return;
+        }
         if !self.cmdline.has_input() || !self.tool.as_deref().is_some_and(confirms) {
             self.feed_tool(StepInput::Point(p), doc);
             return;

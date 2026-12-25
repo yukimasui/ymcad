@@ -28,6 +28,7 @@ mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
+mod offset;
 mod overwrite;
 mod place_part;
 mod polyline_arcs;

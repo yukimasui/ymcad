@@ -38,6 +38,12 @@ impl Before {
         }
     }
 
+    /// 適用した後の `doc` で増えた図形。
+    pub fn created(&self, doc: &Document) -> Vec<EntityId> {
+        let ids = doc.entities().ids();
+        ids.filter(|id| Some(id.index()) > self.newest).collect()
+    }
+
     /// 適用した後の `doc` で、置いた部品か描いた図形が見えないか、部品を中身に置き換えて見えなくなった
     /// ものがあれば、その案内。
     #[must_use]

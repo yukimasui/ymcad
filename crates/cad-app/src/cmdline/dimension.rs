@@ -49,6 +49,8 @@ pub enum DimKind {
     /// 「半径」の 1 欄だけ（円の四分点のグリップ。Issue #30 段階 2）。角度は半径に意味が無いので
     /// 出さず、`Tab` でも移らない（`Tab` は半径を固定するだけ）。
     Radius,
+    /// 「距離」の 1 欄だけ（OFFSET）。点ではなく値だけを決める（`Tool::takes_distance`）。
+    Distance,
 }
 
 impl DimKind {
@@ -57,7 +59,7 @@ impl DimKind {
     pub fn fields(self) -> &'static [Field] {
         match self {
             Self::LengthAngle | Self::ChordAngle => &[Field::Length, Field::Angle],
-            Self::Radius => &[Field::Length],
+            Self::Radius | Self::Distance => &[Field::Length],
         }
     }
 
@@ -66,6 +68,7 @@ impl DimKind {
     pub fn name(self, field: Field) -> &'static str {
         match (self, field) {
             (Self::Radius, Field::Length) => "半径",
+            (Self::Distance, Field::Length) => "距離",
             (Self::ChordAngle, Field::Length) => "弦の長さ",
             (_, Field::Length) => "長さ",
             (_, Field::Angle) => "角度",

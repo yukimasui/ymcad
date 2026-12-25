@@ -149,6 +149,9 @@ pub fn build(
         ]);
     } else if stage.wants_entity || p.ask == Ask::Click {
         items.push(Action::new("クリック", "図形を指す"));
+        if let Some(d) = dim {
+            items.extend(dimension_items(d));
+        }
     } else if stage.gripping || p.ask == Ask::Point {
         pointing = true;
         let what = if stage.gripping { "移動先" } else { "点" };
