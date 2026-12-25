@@ -365,7 +365,8 @@ impl Path {
             let hits = carrier.hits(blade, tol).unwrap_or_default();
             for p in hits.into_iter().flatten() {
                 let ahead = ahead_of(&tip, p);
-                let is_reachable = ahead > tol.max(self.least) && ahead < limit - self.least;
+                let least = tol.max(self.least);
+                let is_reachable = ahead > least && ahead < limit - least;
                 if is_reachable && best.is_none_or(|(d, _)| ahead < d) {
                     best = Some((ahead, p));
                 }

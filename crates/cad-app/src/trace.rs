@@ -1,6 +1,6 @@
 //! なぞって指す（TRIM / EXTEND。ADR-0060）。
 //!
-//! 何も無い所から左ドラッグで線を引くと、横切った図形をまとめて切る・伸ばす。ここは、引いた跡と、跡が
+//! 左ドラッグで線を引くと、押した図形と横切った図形をまとめて切る・伸ばす。ここは、引いた跡と、跡が
 //! 横切った図形を貯めるだけで、どう切れるかは知らない（`Session::trace_preview` / `Session::handle_trace`）。
 
 use cad_core::command::Picked;
@@ -18,7 +18,7 @@ use crate::tools::EntityPreview;
 pub struct Trace {
     /// 通った点。
     path: Vec<Point2>,
-    /// 横切った図形と、それぞれの横切った所（横切った順）。
+    /// 押した図形と横切った図形。それぞれの、指した所か横切った所（通った順）。
     picked: Vec<Picked>,
     /// なぞり始めたときの図面の版番号。変わったら続けられない。
     revision: u64,
@@ -39,12 +39,12 @@ struct Shown {
 }
 
 impl Trace {
-    /// `from` を押した。
+    /// `from` を押した。`pressed` は、そこにあった図形。
     #[must_use]
-    pub fn new(doc: &Document, from: Point2) -> Self {
+    pub fn new(doc: &Document, from: Point2, pressed: Option<Picked>) -> Self {
         Self {
             path: vec![from],
-            picked: Vec::new(),
+            picked: pressed.into_iter().collect(),
             revision: doc.revision(),
             is_moving: false,
             shown: Vec::new(),

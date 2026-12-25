@@ -418,7 +418,7 @@ fn the_preview_matches_the_trace() {
     for seed in 21..=80 {
         let mut rng = Lcg::new(seed);
         let (mut doc, _) = random_drawing(&mut rng);
-        let mut trace = Trace::new(&doc, Point2::new(-60.0, rng.next_f64(-50.0, 50.0)));
+        let mut trace = Trace::new(&doc, Point2::new(-60.0, rng.next_f64(-50.0, 50.0)), None);
         for x in [-20.0, 20.0, 60.0] {
             let ids = doc.entities().ids().collect();
             trace.move_to(&doc, Point2::new(x, rng.next_f64(-50.0, 50.0)), |_, _| ids);

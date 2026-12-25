@@ -197,7 +197,6 @@ fn an_arc_is_cut_and_keeps_its_far_end() {
 
 // ---- ポリライン ------------------------------------------------------------------
 
-/// 閉じた形は、切った所から開いた 1 本になる。角はそのまま残る。
 /// 半径の大きい円弧の端や、円の近い 2 か所で切っても、短すぎる切れ端が 1 周の円に化けない。
 #[test]
 fn a_tiny_piece_of_a_huge_arc_never_becomes_a_circle() {
@@ -234,6 +233,7 @@ fn a_tiny_piece_of_a_huge_arc_never_becomes_a_circle() {
     assert!(slivers > 500, "切れ端が残った回数: {slivers}");
 }
 
+/// 閉じた形は、切った所から開いた 1 本になる。角はそのまま残る。
 #[test]
 fn a_rectangle_opens_where_it_is_cut() {
     let target = Geometry::Polyline(Polyline::rectangle(p(0.0, 0.0), p(10.0, 6.0)));

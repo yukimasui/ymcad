@@ -382,7 +382,7 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
-    /// 何も無い所から始めたドラッグを、横切った図形の指定（[`Self::trace`]）として受け取るか。
+    /// 左ドラッグを、押した図形と横切った図形の指定（[`Self::trace`]）として受け取るか。
     ///
     /// [`Self::wants_entity`] の段階だけで効く。
     fn wants_trace(&self) -> bool {

@@ -1641,7 +1641,7 @@ impl Session {
         self.tool.as_ref()?.trace_preview(picked, &mut ctx)
     }
 
-    /// 何も無い所から始めたドラッグを、なぞって指す操作として受け取るか（[`Tool::wants_trace`]）。
+    /// 左ドラッグを、なぞって指す操作として受け取るか（[`Tool::wants_trace`]）。
     #[must_use]
     pub fn wants_trace(&self) -> bool {
         self.pick_stage() == PickStage::Entity

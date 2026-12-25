@@ -570,7 +570,7 @@ fn trace_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     let mut s = Session::new();
     s.start_command_from_ui("TRIM", &mut doc);
     let mut h = Hover::new();
-    let mut trace = Trace::new(&doc, Point2::new(-1e5, 100.0));
+    let mut trace = Trace::new(&doc, Point2::new(-1e5, 100.0), None);
     h.update_trace(&s, &doc, &mut trace, false);
     let mut x = -1e5;
     let avg = average_time(200, || {

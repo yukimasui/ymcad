@@ -288,7 +288,7 @@ pub struct CadApp {
     text_editor: TextEditor,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
     box_from: Option<Point2>,
-    /// なぞって指している途中の跡（TRIM / EXTEND）。何も無い所を押したときから、離すまで。
+    /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
     trace: Option<Trace>,
     /// 前のクリックのとき、コマンドを実行していなかったか。コマンドの最後のクリックに続けて押したのを、
     /// ダブルクリックにしない。
@@ -1309,7 +1309,7 @@ impl CadApp {
         // この状態では矩形選択に入らないので、離されたら常に点として拾ってよい。
         // 距離の閾値は設けない（手が動いていても拾えるようにするのが目的）。
         if self.session.wants_point() {
-            if self.drag_box(response, ui) || self.drag_trace(response, ui, shift) {
+            if self.drag_box(response, ui) || self.drag_trace(response, ui, shift, pick_tolerance) {
                 return None;
             }
             // 押している間に（キーで）コマンドが始まった。離しても選択にしない。
@@ -1508,7 +1508,14 @@ impl CadApp {
     ///
     /// なぞっている間と、なぞり終えたフレームで `true`。まだクリックの範囲なら `false` で、離すとふつうの
     /// クリックになる。図形の上を押しても始められる。混んだ所には、図形から離れて押せる所が無い。
-    fn drag_trace(&mut self, response: &egui::Response, ui: &egui::Ui, shift: bool) -> bool {
+    /// 押した図形は、横切らなくても含める。線の真上を押すと、横切ったかが計算の誤差で決まってしまう。
+    fn drag_trace(
+        &mut self,
+        response: &egui::Response,
+        ui: &egui::Ui,
+        shift: bool,
+        pick_tolerance: f64,
+    ) -> bool {
         let events = ui.input(|i| i.events.clone());
         for event in &events {
             match event {
@@ -1519,7 +1526,15 @@ impl CadApp {
                     ..
                 } if response.contains_pointer() && self.may_trace(*pos) => {
                     let from = self.viewport.screen_to_model(*pos);
-                    self.trace = Some(Trace::new(&self.doc, from));
+                    let picker = self.hover.picker();
+                    let pressed =
+                        self.session
+                            .click_target(from, pick_tolerance, shift, &self.doc, picker);
+                    let pressed = match pressed {
+                        ClickTarget::Entity { id, at } => Some((id, vec![at])),
+                        _ => None,
+                    };
+                    self.trace = Some(Trace::new(&self.doc, from, pressed));
                 }
                 egui::Event::PointerMoved(pos) => self.trace_to(*pos),
                 egui::Event::PointerButton {

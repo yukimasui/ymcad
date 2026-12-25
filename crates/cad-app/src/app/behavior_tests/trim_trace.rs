@@ -154,6 +154,28 @@ fn a_drag_from_a_shape_traces_and_a_shaky_click_still_clicks() {
     }
 }
 
+/// 線の手前・真上・少し先のどこを押しても、同じ向きに引けば同じ結果。押した線を必ず含む。
+#[test]
+fn the_pressed_line_is_always_part_of_the_trace() {
+    for to in [105.0, 45.0] {
+        let results = [-3.0, 0.0, 3.0].map(|off| {
+            let mut h = ten_lines("TR");
+            let from = screen(&h, 60.0, 200.0) + egui::vec2(off, 0.0);
+            let far = screen(&h, to, 200.0);
+            let before = shapes(&h);
+            frame(&mut h, [egui::Event::PointerMoved(from)]);
+            frame(&mut h, [button(from, true)]);
+            frame(&mut h, [egui::Event::PointerMoved(far)]);
+            release(&mut h, to, 200.0);
+            let after = shapes(&h);
+            assert_ne!(after[1], before[1], "{to} へ {off}px から");
+            after
+        });
+        assert_eq!(results[0], results[1], "{to}");
+        assert_eq!(results[1], results[2], "{to}");
+    }
+}
+
 #[test]
 fn a_trace_over_nothing_says_so() {
     let mut h = ten_lines("TR");
