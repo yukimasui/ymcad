@@ -79,35 +79,71 @@ fn corner_commands_show_their_values_from_the_start() {
     let on_up = up.midpoint();
 
     run(&mut h, "FILLET");
-    assert!(shows(&h, "1 本目の線分をクリック [半径(R)=10]:"));
+    assert!(shows(
+        &h,
+        "1 本目の線をクリック [半径(R)=10/ポリライン全体(P)] <Enter で終了>:"
+    ));
     run(&mut h, "R");
-    assert!(shows(&h, "半径を指定 <Enter で 10 のまま>:"));
+    assert!(shows(
+        &h,
+        "半径を指定（0 で角をつなぐ） <Enter で 10 のまま>:"
+    ));
     run(&mut h, "5");
-    assert!(shows(&h, "1 本目の線分をクリック [半径(R)=5]:"));
+    assert!(shows(
+        &h,
+        "1 本目の線をクリック [半径(R)=5/ポリライン全体(P)] <Enter で終了>:"
+    ));
     click_model(&mut h, on_across);
-    assert!(shows(&h, "2 本目の線分をクリック [半径(R)=5]:"));
+    assert!(shows(
+        &h,
+        "2 本目の線をクリック [半径(R)=5] <Shift を押している間は角をつなぐ>:"
+    ));
     click_model(&mut h, on_up);
     run(&mut h, "");
     run(&mut h, "FILLET");
-    assert!(shows(&h, "1 本目の線分をクリック [半径(R)=5]:"), "次の回も");
+    assert!(
+        shows(
+            &h,
+            "1 本目の線をクリック [半径(R)=5/ポリライン全体(P)] <Enter で終了>:"
+        ),
+        "次の回も"
+    );
     run(&mut h, "");
 
     // CHAMFER は、2 つの距離が同じなら 1 つ、違えば両方。
     run(&mut h, "CHAMFER");
-    assert!(shows(&h, "1 本目の線分をクリック [距離(D)=10]:"));
+    assert!(shows(
+        &h,
+        "1 本目の線をクリック [距離(D)=10/ポリライン全体(P)] <Enter で終了>:"
+    ));
     run(&mut h, "D");
-    assert!(shows(&h, "1 本目の距離を指定 <Enter で 10 のまま>:"));
+    assert!(shows(
+        &h,
+        "1 本目の距離を指定（0 で角をつなぐ） <Enter で 10 のまま>:"
+    ));
     run(&mut h, "3");
     assert!(shows(&h, "2 本目の距離を指定 <Enter で 10 のまま>:"));
     run(&mut h, "1.25");
-    assert!(shows(&h, "1 本目の線分をクリック [距離(D)=3, 1.25]:"));
+    assert!(shows(
+        &h,
+        "1 本目の線をクリック [距離(D)=3, 1.25/ポリライン全体(P)] <Enter で終了>:"
+    ));
     click_model(&mut h, on_across);
-    assert!(shows(&h, "2 本目の線分をクリック [距離(D)=3, 1.25]:"));
+    assert!(shows(
+        &h,
+        "2 本目の線をクリック [距離(D)=3, 1.25] <Shift を押している間は角をつなぐ>:"
+    ));
     run(&mut h, "D");
-    assert!(shows(&h, "1 本目の距離を指定 <Enter で 3, 1.25 のまま>:"));
+    assert!(shows(
+        &h,
+        "1 本目の距離を指定（0 で角をつなぐ） <Enter で 3, 1.25 のまま>:"
+    ));
     run(&mut h, "");
     assert!(
-        shows(&h, "2 本目の線分をクリック [距離(D)=3, 1.25]:"),
+        shows(
+            &h,
+            "2 本目の線をクリック [距離(D)=3, 1.25] <Shift を押している間は角をつなぐ>:"
+        ),
         "書いてあるとおり、両方そのまま"
     );
     assert_eq!(errors(&h), Vec::<String>::new());

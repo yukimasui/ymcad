@@ -39,7 +39,7 @@ src/
 │   ├── segment.rs    Segment, ArcSegment — ポリラインの 1 区間（直線か円弧。ADR-0056）
 │   ├── aabb.rs       Aabb
 │   ├── intersect.rs  交点計算
-│   ├── corner.rs     2 本の線分の角（FILLET / CHAMFER）
+│   ├── corner.rs     角の処理（FILLET / CHAMFER）。図形への当てはめは corner/shape.rs（ADR-0081）
 │   └── offset.rs     平行にずらした形（OFFSET）。ポリラインは offset/outline.rs（ADR-0061）
 ├── entity/
 │   ├── id.rs         EntityId { index, generation }
