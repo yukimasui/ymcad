@@ -71,16 +71,12 @@ fn edge_cursors(canvas: egui::Rect) -> Vec<(String, egui::Pos2)> {
 
 /// 画面下の履歴を、見せる行数（10 行）より多く埋める。
 ///
-/// 履歴の欄は中身に合わせて 10 行まで伸び、そのぶん作図領域が下から縮む。縮むと、下端寄りでは
-/// 候補やエラーと関係なく枠が置き直されるので、先に伸ばしきっておく。1 フレームに 1 行ずつ伸びる。
-fn fill_history(h: &mut Harness<'_, CadApp>) {
-    for i in 0..30 {
-        h.state_mut().session.cmdline.info(format!("履歴 {i}"));
-    }
-    h.run_steps(12);
-    let area = canvas(h);
-    h.run_steps(3);
-    assert_eq!(canvas(h), area, "前提: 履歴の欄は伸びきった");
+/// 作図領域がいちばん低いときを見る。
+fn tall_history(h: &mut Harness<'_, CadApp>) {
+    h.state_mut().session.cmdline.set_history_rows(10);
+    // 作図領域の下端を、整数の px からずらす。
+    h.set_size(super::SCREEN - egui::vec2(0.0, 0.25));
+    h.run_steps(SETTLE);
 }
 
 /// `a` と `b` が重ならない（辺が接するだけなら重ならない）。
@@ -162,12 +158,10 @@ fn input_box_never_moves_while_candidates_come_and_go() {
 
 /// **エラーが出ても、3 秒後に消えても、入力欄の矩形が 1px も変わらない。** エラーの行も
 /// 候補と同じ理由（入力欄の `Area` の大きさが変わる）で跳ねていた。
-///
-/// 確定するたびに履歴が増えて作図領域が縮む影響は、先に履歴を埋めて除く（[`fill_history`]）。
 #[test]
 fn input_box_never_moves_while_an_error_comes_and_goes() {
     let mut h = app_with_dynamic(true);
-    fill_history(&mut h);
+    tall_history(&mut h);
     let area = canvas(&h);
     for (what, cursor) in edge_cursors(area) {
         hover(&mut h, cursor);
@@ -233,12 +227,11 @@ fn candidates_are_fully_visible_from_the_frame_they_appear() {
 /// 作図領域のどこにカーソルがあっても、候補・エラー・ヒントは入力欄の枠にもカーソルの周りにも、
 /// 互いにも重ならず、作図領域の内側にある。
 ///
-/// 履歴を埋めておくのは、作図領域がいちばん低く、下端が端数になる（整数の px にそろわない）状態で
-/// 見るため。
+/// 作図領域が低く、下端が端数になる（整数の px にそろわない）状態で見る。
 #[test]
 fn candidates_errors_and_hints_are_clear_everywhere() {
     let mut h = app_with_dynamic(true);
-    fill_history(&mut h);
+    tall_history(&mut h);
     let area = canvas(&h);
     assert!(
         area.bottom().fract() > 0.0,

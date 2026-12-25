@@ -75,6 +75,8 @@ const HINT_DORMANT_OPACITY: f32 = 0.45;
 
 /// 全体表示の後、作図領域の大きさの変化に追わせる時間 [秒]。
 const FIT_SETTLE_SECONDS: f64 = 1.0;
+/// 履歴を広げても、作図領域・プロンプト・ステータスバーに残す高さ [px]。
+const HISTORY_LEAVES: f32 = 240.0;
 /// 最大化を頼んでから、効くのを待つ時間の上限 [秒]（対応しないウィンドウマネージャがある）。
 const MAXIMIZE_WAIT_SECONDS: f64 = 3.0;
 
@@ -426,6 +428,7 @@ impl CadApp {
         if self.component_panel.is_open() != s.component_panel {
             self.component_panel.toggle();
         }
+        self.session.cmdline.set_history_rows(s.history_rows);
         self.window = WindowState {
             size: egui::vec2(s.window_width, s.window_height),
             maximized: s.maximized,
@@ -448,6 +451,7 @@ impl CadApp {
             layer_panel: self.layer_panel.is_open(),
             properties_panel: self.properties_panel.is_open(),
             component_panel: self.component_panel.is_open(),
+            history_rows: self.session.cmdline.history_rows(),
             window_width: self.window.size.x,
             window_height: self.window.size.y,
             maximized: self.window.maximized,
@@ -637,10 +641,11 @@ impl CadApp {
         }
     }
 
-    fn command_area(&mut self, ui: &mut egui::Ui) {
+    /// `history_room` … 履歴に使ってよい高さ [px]。
+    fn command_area(&mut self, ui: &mut egui::Ui, history_room: f32) {
         let prompt = self.session.prompt();
         self.session.cmdline.set_note(self.session.aim_note());
-        self.session.cmdline.show_bottom(ui, &prompt);
+        self.session.cmdline.show_bottom(ui, &prompt, history_room);
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
         if !self.session.cmdline.frame_is_dynamic() {
@@ -2498,6 +2503,8 @@ impl CadApp {
 impl eframe::App for CadApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // どの操作の処理よりも先。このフレームの操作で出た知らせを、前の知らせと分ける。
+        self.session.cmdline.note_user_action(&ctx);
         // 順序に依存する: `handle_file_input` が先でなければ、このフレームで開いた
         // モーダルを `begin_frame` が知らず、1 フレーム分キーを奪ってしまう（Issue #24）。
         // 一覧はこのフレームの中で閉じうるので、描く前の状態を覚える。
@@ -2548,12 +2555,16 @@ impl eframe::App for CadApp {
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }
-        egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui));
+        let history_room = ui.available_height() - HISTORY_LEAVES;
+        egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui, history_room));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         self.layer_area(ui);
         self.component_area(ui);
         self.properties_area(ui);
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        self.session
+            .cmdline
+            .show_long_notice(&ctx, self.viewport.rect());
         self.dynamic_input_area(&ctx);
         self.text_editor.show(
             &ctx,

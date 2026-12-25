@@ -10,9 +10,7 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::file_dialog::{ctrl, draw_a_line};
-use super::{
-    app, app_with_dynamic, click, frame, hover, key, press, settle, type_text, CadApp, P1, P2,
-};
+use super::{app, app_with_dynamic, click, hover, press, settle, type_text, CadApp, P1, P2};
 
 /// 最後のフレームで、ウィンドウに出した指示。
 fn commands(h: &Harness<'_, CadApp>) -> Vec<egui::ViewportCommand> {
@@ -52,20 +50,20 @@ fn nothing_is_repainted_while_idle() {
     assert_rests(&mut h, "選んで、パネルを出した後");
 }
 
-/// 履歴が伸びて作図領域が縮んだら、ステータスバーの座標も合わせてから休む。
+/// 作図領域が縮んで、カーソルがその外になったら、ステータスバーの座標も消してから休む。
 #[test]
 fn the_shown_coordinates_follow_the_canvas_before_resting() {
     for dynamic in [false, true] {
         let mut h = app_with_dynamic(dynamic);
-        hover(&mut h, P1);
-        let before = h.state().cursor_model;
-        frame(&mut h, [egui::Event::Text("L".to_owned())]);
-        frame(&mut h, key(egui::Key::Enter));
+        let edge = h.state().viewport.rect().center_bottom() - egui::vec2(0.0, 5.0);
+        hover(&mut h, edge);
+        assert!(h.state().cursor_model.is_some(), "前提");
+        h.state_mut().session.cmdline.set_history_rows(6);
+        h.step();
         h.run(); // 本物の画面と同じく、頼まれている間だけ描く
-        let at = h.state().cursor_model.expect("作図領域の上にある");
-        assert_ne!(before, Some(at), "前提: 作図領域が縮んだ");
+        assert_eq!(h.state().cursor_model, None, "前提: 作図領域が縮んだ");
         let width = h.state().coord_width;
-        let coords = format!("X {:>width$.4}  Y {:>width$.4}", at.x, at.y);
+        let coords = format!("X {:>width$}  Y {:>width$}", "-", "-");
         assert!(
             h.query_by_label(&coords).is_some(),
             "動的入力 {dynamic}: {coords}"

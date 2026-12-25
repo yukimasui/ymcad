@@ -37,6 +37,7 @@ mod properties;
 mod rename;
 mod select_all;
 mod shift_ortho;
+mod steady_view;
 mod suggestions;
 mod text;
 mod text_entry;
