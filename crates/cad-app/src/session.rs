@@ -172,6 +172,8 @@ pub struct Session {
     /// なるので、[`Self::drop_note`] は返さない。移した直後は選択が空なので、選択の版だけでは
     /// 空のまま進む操作（Undo など）で消えない。
     drop_note: Option<DropNote>,
+    /// これから置くものは置いても見えない、と前もって言った文（[`Self::foretell_unseen`]）。
+    foretold: Option<String>,
 }
 
 impl Default for Session {
@@ -200,6 +202,7 @@ impl Session {
             settings: ToolSettings::default(),
             cursor: None,
             drop_note: None,
+            foretold: None,
         }
     }
 
@@ -427,6 +430,7 @@ impl Session {
         self.edit_history = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
+        self.foretold = None;
     }
 
     /// 実行中のコマンドの外で図面が変わった後に、選択と実行中のツールの前提を確かめる
@@ -543,6 +547,7 @@ impl Session {
             crossing_rects: &self.crossing_rects,
             settings: self.settings,
             editing: self.editing.as_ref(),
+            typed: self.cmdline.typed_number(),
         }
     }
 
@@ -556,6 +561,12 @@ impl Session {
             return Vec::new();
         }
         tool.preview(c, &self.ctx(doc))
+    }
+
+    /// ラバーバンドの形を決めている、いまの値（[`Tool::readout`]）。
+    #[must_use]
+    pub fn readout(&self, cursor: Option<Point2>, doc: &Document) -> Option<String> {
+        self.tool.as_ref()?.readout(cursor?, &self.ctx(doc))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -914,6 +925,7 @@ impl Session {
         self.cmdline.remember_command(tool.name());
         let wants_selection = tool.wants_selection();
         self.steps.clear();
+        self.foretold = None;
         self.tool = Some(tool);
 
         if wants_selection && self.selection.is_empty() {
@@ -933,6 +945,7 @@ impl Session {
             self.feed_tool(input, doc);
             self.steps.clear();
         }
+        self.foretell_unseen(doc);
     }
 
     fn run_immediate(&mut self, cmd: Immediate, doc: &mut Document) {
@@ -1052,6 +1065,7 @@ impl Session {
             StepOutcome::Continue => {
                 self.record_step(before, false, doc);
                 self.tool = Some(tool);
+                self.foretell_unseen(doc);
             }
             StepOutcome::Reject(msg) => {
                 self.cmdline.error(msg);
@@ -1122,8 +1136,23 @@ impl Session {
             if let Some(note) = note {
                 self.cmdline.info(note);
             }
+            // 前もって言ったことは、置いた後の案内が引き継ぐ。同じことを 2 行にしない。
+            if let Some(foretold) = self.foretold.take() {
+                self.cmdline.retract_warning(&foretold);
+            }
             self.tell_unseen(shown.note(doc));
         }
+    }
+
+    /// 置き場所を聞いているコンポーネントが、置いても見えないものなら、決めさせる前に言う（Issue #142）。
+    /// 仮の形が出ないので、黙っていると、何を置こうとしているのか分からない。
+    fn foretell_unseen(&mut self, doc: &Document) {
+        let placing = self.tool.as_ref().and_then(|tool| tool.about_to_place());
+        let Some(def) = placing else {
+            return;
+        };
+        self.foretold = unseen::before_placing(doc, def);
+        self.tell_unseen(self.foretold.clone());
     }
 
     /// 結果が見えないことを、警告の色で言う。続けて何個も置くと同じ文になるので、前に出した行は消す。

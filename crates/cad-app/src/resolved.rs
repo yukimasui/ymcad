@@ -15,15 +15,20 @@
 //! 最後の点が「定義を編集すると全インスタンスが変わる」の実装そのもの。
 //! インスタンス側を書き換える処理はどこにも無い。
 //!
+//! 図面にまだ無い、仮の形のインスタンス（MOVE や INSERT の途中）は、置く前の中身をためておき、
+//! カーソルが動くたびに移すだけにする（[`ResolvedInstances::placed`]）。
+//!
 //! どの中身が見えて、何色で描くかは [`component::shown_parts`] が決める（ADR-0077）。
 //!
 //! [`SpatialIndex`]: cad_core::snap::index::SpatialIndex
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use cad_core::component::{self, Look, ShownPart};
-use cad_core::geom::Aabb;
-use cad_core::{Document, Entity, EntityId, Geometry};
+use cad_core::component::{self, DefinitionId, Instance, Look, Placement, ShownPart};
+use cad_core::expr::Value;
+use cad_core::geom::{Aabb, Point2};
+use cad_core::layer::LineType;
+use cad_core::{AciColor, Document, Entity, EntityId, Geometry};
 
 /// インスタンス 1 つの、見えている中身。
 #[derive(Debug)]
@@ -31,6 +36,14 @@ struct Contents {
     parts: Vec<ShownPart<'static>>,
     /// `parts` 全部の範囲。
     bounds: Aabb,
+}
+
+/// まだ図面に無いインスタンスの、見えている中身。基点を原点に、等倍・回転なしで置いたときの座標。
+#[derive(Debug)]
+struct Loose {
+    /// 中身の形を決める、パラメータの上書き。
+    overrides: BTreeMap<String, Value>,
+    parts: Vec<Geometry>,
 }
 
 /// 見えている中身のキャッシュ。
@@ -41,6 +54,11 @@ pub struct ResolvedInstances {
     /// インスタンス以外のエンティティは入れない（そのまま使えるので不要）。
     /// 何も見えていないインスタンスも入れない。
     map: HashMap<EntityId, Contents>,
+    /// 仮の形にする定義 → 見えている中身。
+    loose: HashMap<DefinitionId, Loose>,
+    /// `loose` の中身を展開した回数（テスト用）。
+    #[cfg(test)]
+    pub(crate) expanded: usize,
     /// キャッシュを作ったときの図面の版番号。
     revision: u64,
     /// まだ一度も作られていないか。
@@ -91,6 +109,7 @@ impl ResolvedInstances {
             return;
         }
         self.map.clear();
+        self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         for (id, entity) in doc.entities().iter() {
             let Geometry::Instance(inst) = &entity.geom else {
@@ -107,6 +126,43 @@ impl ResolvedInstances {
         }
         self.revision = doc.revision();
         self.valid = true;
+    }
+
+    /// まだ図面に無いインスタンス `inst` の、見えている中身。`inst` は、見えているレイヤに置くものとする。
+    ///
+    /// 展開は、同じ版の図面で同じ定義なら 1 回だけ。仮の形は、カーソルが動くたびに描き直すため。
+    pub fn placed<'a>(
+        &'a mut self,
+        inst: &'a Instance,
+        doc: &Document,
+    ) -> impl Iterator<Item = Geometry> + 'a {
+        self.refresh(doc);
+        let known = self.loose.get(&inst.definition);
+        if known.is_none_or(|loose| loose.overrides != inst.overrides) {
+            // 色は仮の形の色で描くので、何でもよい。
+            let look = Look {
+                color: AciColor::WHITE,
+                linetype: LineType::Continuous,
+            };
+            let mut unplaced = Instance::new(inst.definition, Placement::at(Point2::ORIGIN));
+            unplaced.overrides.clone_from(&inst.overrides);
+            let (defs, layers) = (doc.definitions(), doc.layers());
+            let parts = component::shown_contents(&unplaced, look, defs, layers);
+            let parts = parts.into_iter().map(|part| part.geom.into_owned());
+            let loose = Loose {
+                overrides: unplaced.overrides,
+                parts: parts.collect(),
+            };
+            self.loose.insert(inst.definition, loose);
+            #[cfg(test)]
+            {
+                self.expanded += 1;
+            }
+        }
+        let parts = &self.loose[&inst.definition].parts;
+        parts
+            .iter()
+            .map(|geom| component::place(geom, Point2::ORIGIN, inst.placement))
     }
 
     /// キャッシュしているインスタンスの数。

@@ -947,11 +947,23 @@ impl CadApp {
         );
 
         let preview = self.session.preview(self.cursor_model, &self.doc);
-        render::draw_preview(&painter, &self.viewport, &self.doc, &preview);
+        render::draw_preview(
+            &painter,
+            &self.viewport,
+            &self.doc,
+            &preview,
+            &mut self.resolved,
+        );
         // プロパティパネルで値をドラッグしている間の仮の形（Issue #31 段階 2）。図面はまだ変えて
         // いないので、ラバーバンドと同じ経路で描く。
         if let Some(g) = self.properties_panel.drag_preview() {
-            render::draw_preview(&painter, &self.viewport, &self.doc, std::slice::from_ref(g));
+            render::draw_preview(
+                &painter,
+                &self.viewport,
+                &self.doc,
+                std::slice::from_ref(g),
+                &mut self.resolved,
+            );
         }
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
@@ -968,8 +980,16 @@ impl CadApp {
             render::draw_grip_label(&painter, &self.viewport, g);
         }
 
-        if let Some(hit) = tracked.and_then(|t| t.polar) {
-            render::draw_polar_guide(&painter, &self.viewport, &hit);
+        let polar = tracked.and_then(|t| t.polar);
+        if let Some(hit) = &polar {
+            render::draw_polar_guide(&painter, &self.viewport, hit);
+        }
+        // 値は 1 つだけ出す。打ちかけの角度があると、形は打った角度で、極の角度とは違う。
+        let readout = self.session.readout(self.cursor_model, &self.doc);
+        if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
+            render::draw_readout(&painter, at, text);
+        } else if let Some(hit) = &polar {
+            render::draw_polar_label(&painter, &self.viewport, hit);
         }
 
         if let Some(candidate) = &self.snapped {

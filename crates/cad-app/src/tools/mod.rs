@@ -20,7 +20,7 @@ pub mod grip;
 pub mod param;
 
 use cad_core::geom::{Aabb, Point2};
-use cad_core::{Command, Document, EntityId, Geometry, LayerId};
+use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
 use crate::file_ops::FileAction;
@@ -113,6 +113,10 @@ pub struct ToolCtx<'a> {
     /// 編集中は**定義の中身が実エンティティとして図面にある**ので、
     /// `BIND` がクリックで座標を指せる。
     pub editing: Option<&'a crate::editing::EditSession>,
+    /// 入力欄に打ちかけの数値。数値でない・変換中なら `None`。
+    ///
+    /// 点では決められない値（INSERT の倍率）の仮の形を、確定する前に見せるのに使う。
+    pub typed: Option<f64>,
 }
 
 /// コマンド間で保持する設定。
@@ -275,6 +279,18 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         Vec::new()
+    }
+
+    /// ラバーバンドの形を決めている、いまの値（`回転角 45°`）。カーソルのそばに出す。
+    fn readout(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
+    /// いま置き場所を聞いているコンポーネント。
+    ///
+    /// 置いても見えないものなら、置き場所を決めさせる前に、`Session` がそのことを言う（Issue #142）。
+    fn about_to_place(&self) -> Option<DefinitionId> {
+        None
     }
 
     /// 図形を指す段階で、`id` を `at` でクリックしたら図面がどう変わるか（結果プレビュー）。

@@ -483,9 +483,23 @@ impl CommandLine {
 
     /// 警告を表示する。同じ警告が履歴にもうあれば、増やさずに、いちばん下へ移す。
     pub fn warn_moving_down(&mut self, text: String) {
+        self.retract_warning(&text);
+        self.warn(text);
+    }
+
+    /// 入力欄に打ちかけの数値。数値でなければ `None`。変換中の文字列は、まだ何を打つか決まっていない。
+    #[must_use]
+    pub fn typed_number(&self) -> Option<f64> {
+        if self.composing {
+            return None;
+        }
+        coord::parse_number(&self.input)
+    }
+
+    /// 出した警告を取り下げる（履歴から消す）。
+    pub fn retract_warning(&mut self, text: &str) {
         let kind = LineKind::Warning;
         self.history.retain(|l| l.kind != kind || l.text != text);
-        self.warn(text);
     }
 
     /// エラーを表示する。

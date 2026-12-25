@@ -216,7 +216,7 @@ const MAX_DASHES_PER_SEGMENT: usize = 2000;
 /// 選択中のエンティティの色。
 const SELECTED_COLOR: egui::Color32 = egui::Color32::from_rgb(0x4f, 0xc3, 0xf7);
 /// ラバーバンド（確定前）の色。
-const PREVIEW_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
+pub const PREVIEW_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
 
 /// コンポーネント編集中に、編集対象外を淡くする割合。
 ///
@@ -344,12 +344,22 @@ pub fn draw_hover(
 /// 確定前のラバーバンドを描く。
 ///
 /// `doc` が必要なのは、**ラバーバンドにコンポーネントのインスタンスが
-/// 含まれうる**から（インスタンスを `MOVE` している最中など）。
-pub fn draw_preview(painter: &egui::Painter, vp: &Viewport, doc: &Document, geoms: &[Geometry]) {
+/// 含まれうる**から（`MOVE` や `INSERT` の最中など）。インスタンスの中身は `resolved` から取る。
+pub fn draw_preview(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    doc: &Document,
+    geoms: &[Geometry],
+    resolved: &mut ResolvedInstances,
+) {
     let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+    // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
+    let draw = |g: &Geometry| draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
     for g in geoms {
-        // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
-        draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
+        match g {
+            Geometry::Instance(inst) => resolved.placed(inst, doc).for_each(|g| draw(&g)),
+            g => draw(g),
+        }
     }
 }
 
@@ -797,11 +807,9 @@ fn closed_path(painter: &egui::Painter, points: &[egui::Pos2], stroke: egui::Str
 /// 補助線と角度表示の色。スナップマーカー（黄緑）と区別できる水色。
 const POLAR_GUIDE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x4f, 0xc3, 0xf7);
 
-/// 極トラッキングで吸い付いているときの補助線（基準点からの点線）と角度の表示を描く。
+/// 極トラッキングで吸い付いているときの補助線（基準点からの点線）を描く。
 ///
-/// 補助線は吸い付いた点から、その角度の向きへキャンバスの端まで伸ばす。
-/// 角度は吸い付いた点（カーソルの近く）の右上に出す。右下はカーソル横の入力欄
-/// （ADR-0034）なので避ける。
+/// 吸い付いた点から、その角度の向きへキャンバスの端まで伸ばす。
 pub fn draw_polar_guide(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) {
     let from = vp.model_to_screen(hit.base);
     let at = vp.model_to_screen(hit.point);
@@ -815,19 +823,38 @@ pub fn draw_polar_guide(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) 
             1.0,
         ));
     }
+}
 
-    let galley = painter.layout_no_wrap(
-        hit.label(),
-        egui::FontId::monospace(12.0),
-        POLAR_GUIDE_COLOR,
-    );
+/// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。
+pub fn draw_polar_label(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) {
+    let at = vp.model_to_screen(hit.point);
+    let font = egui::FontId::monospace(12.0);
+    draw_cursor_label(painter, at, hit.label(), font, POLAR_GUIDE_COLOR);
+}
+
+/// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
+pub fn draw_readout(painter: &egui::Painter, at: egui::Pos2, text: String) {
+    // 日本語が入るので、幅のそろった字体にはしない。
+    let font = egui::FontId::proportional(13.0);
+    draw_cursor_label(painter, at, text, font, PREVIEW_COLOR);
+}
+
+/// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
+fn draw_cursor_label(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    text: String,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let galley = painter.layout_no_wrap(text, font, color);
     let pos = at + egui::vec2(12.0, -12.0 - galley.size().y);
     painter.rect_filled(
         egui::Rect::from_min_size(pos, galley.size()).expand(2.0),
         2.0,
         egui::Color32::from_black_alpha(0xb0),
     );
-    painter.galley(pos, galley, POLAR_GUIDE_COLOR);
+    painter.galley(pos, galley, color);
 }
 
 /// 半直線 `from + dir·t`（t ≥ 0）のうち `rect` の中にある部分。無ければ `None`。
@@ -1179,8 +1206,7 @@ mod tests {
 
     /// **ラバーバンドにインスタンスが含まれていても描かれること。**
     ///
-    /// 不具合の再現経路そのもの。`draw_preview` は `draw_geometry` を通るので、
-    /// そこが空実装だとここで 0 になる。
+    /// 不具合の再現経路そのもの。インスタンスは、中身を展開しないと何も描けない。
     #[test]
     fn draw_preview_draws_an_instance_rubber_band() {
         let doc = doc_with_instance();
@@ -1198,7 +1224,7 @@ mod tests {
         let (ctx, painter) = painter_for_test();
         let vp = test_viewport();
 
-        draw_preview(&painter, &vp, &doc, &moved);
+        draw_preview(&painter, &vp, &doc, &moved, &mut ResolvedInstances::new());
 
         assert!(
             finish_and_count(&ctx) > 0,
@@ -1391,7 +1417,9 @@ mod tests {
             });
             assert_eq!(heights(hovered), expected, "縁取り");
             let geom = doc.entities().get(id).expect("あるはず").geom.clone();
-            let preview = drawn_lines(|painter, vp| draw_preview(painter, vp, &doc, &[geom]));
+            let preview = drawn_lines(|painter, vp| {
+                draw_preview(painter, vp, &doc, &[geom], &mut ResolvedInstances::new());
+            });
             assert_eq!(heights(preview), expected, "ラバーバンド");
         }
     }
@@ -1454,6 +1482,7 @@ mod tests {
             angle_deg: 45.0,
         };
         draw_polar_guide(&painter, &vp, &hit);
+        draw_polar_label(&painter, &vp, &hit);
         assert!(finish_and_count(&ctx) > 10, "点線の点と角度の表示");
     }
 }

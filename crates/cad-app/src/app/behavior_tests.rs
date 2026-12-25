@@ -29,6 +29,7 @@ mod hint;
 mod hint_actions;
 mod hover;
 mod idle;
+mod insert_ghost;
 mod layer_delete;
 mod leaving_midway;
 mod open_file;

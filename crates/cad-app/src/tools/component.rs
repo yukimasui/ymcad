@@ -20,12 +20,16 @@
 use cad_core::command::{
     DefineComponent, DeleteEntities, InsertInstance, MacroCommand, SetDefinitionContents,
 };
-use cad_core::component::{layer_to_replace, would_create_cycle, DefinitionTable, Placement};
+use cad_core::component::{
+    layer_to_replace, would_create_cycle, DefinitionTable, Instance, Placement,
+};
 use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
 use crate::cmdline::{coord, prompt};
+use crate::drafting::normalize_deg;
 use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
+use crate::properties::fmt_short;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -319,7 +323,19 @@ pub fn insert_refusal(
     })
 }
 
+/// `origin` から `to` への向きを回転角にする。同じ点なら 0。
+fn rotation_toward(origin: Point2, to: Point2) -> f64 {
+    let dir = to - origin;
+    if dir.is_zero() {
+        0.0
+    } else {
+        dir.angle()
+    }
+}
+
 /// コンポーネントを配置する。
+///
+/// 位置・回転角・倍率のどの段階でも、いま確定したら置かれる形を、仮の形で見せる（Issue #142）。
 #[derive(Debug, Default, Clone)]
 pub struct InsertTool {
     state: InsertState,
@@ -430,12 +446,10 @@ impl Tool for InsertTool {
             }
             // 点で回転を示す。基点からの方向を角度にする。
             (InsertState::Rotation { def, origin }, StepInput::Point(p)) => {
-                let dir = p - origin;
-                let rotation = if dir.is_zero() { 0.0 } else { dir.angle() };
                 self.state = InsertState::Scale {
                     def,
                     origin,
-                    rotation,
+                    rotation: rotation_toward(origin, p),
                 };
                 StepOutcome::Continue
             }
@@ -466,6 +480,57 @@ impl Tool for InsertTool {
                 StepOutcome::Reject("挿入位置を指定してください".to_owned())
             }
             (_, _) => StepOutcome::Reject("数値を指定してください".to_owned()),
+        }
+    }
+
+    /// 倍率は点で決められないので、カーソルでは変わらない。打ちかけの数値を、確定する前に映す。
+    fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        let (def, placement) = match self.state {
+            InsertState::Naming => return Vec::new(),
+            InsertState::Position { def } => (def, Placement::new(cursor, 0.0, 1.0, false)),
+            InsertState::Rotation { def, origin } => {
+                let typed = ctx.typed.map(f64::to_radians);
+                let rotation = typed.unwrap_or_else(|| rotation_toward(origin, cursor));
+                (def, Placement::new(origin, rotation, 1.0, false))
+            }
+            InsertState::Scale {
+                def,
+                origin,
+                rotation,
+            } => {
+                let scale = ctx.typed.unwrap_or(1.0);
+                (def, Placement::new(origin, rotation, scale, false))
+            }
+        };
+        // 置くレイヤが非表示なら、置いても見えない。
+        let shows = ctx.doc.layers().get(ctx.layer).is_some_and(|l| l.visible);
+        match placement {
+            Ok(placement) if shows => vec![Geometry::Instance(Instance::new(def, placement))],
+            _ => Vec::new(),
+        }
+    }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        match self.state {
+            InsertState::Naming | InsertState::Position { .. } => None,
+            InsertState::Rotation { origin, .. } => {
+                let degrees = ctx.typed.unwrap_or_else(|| {
+                    let pointed = rotation_toward(origin, cursor).to_degrees();
+                    // カーソルの向きは端数だらけなので、読める桁までにする。
+                    normalize_deg((pointed * 10.0).round() / 10.0)
+                });
+                Some(format!("回転角 {}°", fmt_short(degrees)))
+            }
+            InsertState::Scale { .. } => {
+                Some(format!("倍率 {}", fmt_short(ctx.typed.unwrap_or(1.0))))
+            }
+        }
+    }
+
+    fn about_to_place(&self) -> Option<DefinitionId> {
+        match self.state {
+            InsertState::Position { def } => Some(def),
+            _ => None,
         }
     }
 }

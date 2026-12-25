@@ -6,7 +6,8 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use cad_core::component::{self, ShapeCount};
+use cad_core::component::{self, DefinitionId, Instance, Placement, ShapeCount};
+use cad_core::geom::Point2;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use crate::notice::Notice;
@@ -142,6 +143,35 @@ fn contents_among(part: &Entity, created: &[&Entity], doc: &Document) -> Option<
 #[must_use]
 pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<String> {
     let entity = doc.entities().get(id)?;
+    let (part, why) = why_hidden(doc, entity, "置いたレイヤ")?;
+    Some(format!(
+        "「{part}」{what_was_done}、{why}。{HOW_TO_SHOW}（Ctrl+Z で取り消し）"
+    ))
+}
+
+/// コンポーネント `def` を現在のレイヤに置いても、何も見えないなら、置く前に言う文。
+#[must_use]
+pub fn before_placing(doc: &Document, def: DefinitionId) -> Option<String> {
+    let instance = Instance::new(def, Placement::at(Point2::ORIGIN));
+    let entity = Entity::new(Geometry::Instance(instance), doc.layers().current());
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    if component::count_shapes([&entity], defs, layers).total == 0 {
+        let part = &defs.get(def)?.name;
+        return Some(format!(
+            "「{part}」は、中に図形が無いので、置いても見えません"
+        ));
+    }
+    let (part, why) = why_hidden(doc, &entity, "現在のレイヤ")?;
+    Some(format!("「{part}」は、置いても、{why}。{HOW_TO_SHOW}"))
+}
+
+/// 部品 `entity` が全部隠れていれば、名前と「〜が非表示なので見えません」。`its_layer` は、部品を置いた
+/// レイヤの呼び方。
+fn why_hidden<'d>(
+    doc: &'d Document,
+    entity: &Entity,
+    its_layer: &str,
+) -> Option<(&'d str, String)> {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let Geometry::Instance(inst) = &entity.geom else {
         return None;
@@ -149,19 +179,19 @@ pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<
     if !component::is_hidden(entity, defs, layers) {
         return None;
     }
-    let part = &defs.get(inst.definition)?.name;
     let by = component::count_shapes([entity], defs, layers).hidden_by;
     let inner: Vec<_> = by.iter().filter(|id| **id != entity.layer).collect();
     let mut hiding = Vec::new();
     if inner.len() < by.len() {
-        hiding.push(format!("置いたレイヤ{}", names(doc, [&entity.layer])));
+        hiding.push(format!("{its_layer}{}", names(doc, [&entity.layer])));
     }
     if !inner.is_empty() {
         hiding.push(format!("中身のレイヤ{}", names(doc, inner)));
     }
-    Some(format!(
-        "「{part}」{what_was_done}、{}が非表示なので見えません。{HOW_TO_SHOW}（Ctrl+Z で取り消し）",
-        hiding.join("と、")
+    let part = defs.get(inst.definition)?.name.as_str();
+    Some((
+        part,
+        format!("{}が非表示なので見えません", hiding.join("と、")),
     ))
 }
 
