@@ -7,7 +7,8 @@
 - 中身は、空白と、分数の区切り（`/` `^` `#`）を除いて同じか
 - 位置は、揃えの基準点が枠のどこに来るかで比べる（枠の幅はフォントで違うので）。ずれは、高さに対する割合
 - 向きは、字の並ぶ直線の向き。裏返しの字は、ymcad では読める字で同じ場所に出すので、枠が同じ場所なら合っているとみなす
-- `rows` は、折り返しのある `MTEXT` の行の数。元の CAD が組んだ高さを書いてあるファイルだけで比べる
+- 引き出し線の文字は、ezdxf では、元の CAD が組んだ 1 行ずつの文字になるので、ymcad の同じ文字の枠の中にあれば合っているとみなす
+- 文字コードを ezdxf が取り違えたときは、正しい文字コードで読み直した中身と比べる
 
 使い方:
 
@@ -21,6 +22,7 @@ import collections
 import concurrent.futures
 import json
 import math
+import re
 import resource
 import subprocess
 import sys
@@ -39,8 +41,19 @@ def normalized(content: str) -> str:
     return "".join(content.translate(SPECIAL).split()).replace("\u200b", "")
 
 
+def readings(content: str, encoding: str) -> list[str]:
+    """`content` と、ファイルの文字コードを取り違えていたとしたときの、正しい読み。"""
+    found = [content]
+    for right in () if content.isascii() else ("cp932", "utf-8"):
+        try:
+            found.append(content.encode(encoding, "surrogateescape").decode(right))
+        except (UnicodeError, LookupError):
+            pass
+    return [normalized(c) for c in found]
+
+
 def decomposed(entities, doc, depth=0):
-    """ブロックや寸法を展開した図形。"""
+    """ブロックや寸法を展開した図形と、引き出し線の中のものか。"""
     from ezdxf.disassemble import recursive_decompose
 
     for entity in entities:
@@ -58,7 +71,8 @@ def decomposed(entities, doc, depth=0):
                 insert = Insert.new(dxfattribs={"name": name, "insert": at}, doc=doc)
                 yield from decomposed([insert], doc, depth + 1)
             continue
-        yield from recursive_decompose([entity])
+        is_leader = entity.dxftype() in ("MULTILEADER", "MLEADER")
+        yield from ((part, is_leader) for part in recursive_decompose([entity]))
 
 
 def reference(entity):
@@ -80,14 +94,20 @@ def reference(entity):
         along = Vec3(entity.get_text_direction()).normalize()
         cell = min(max(dxf.get("attachment_point", 1), 1), 9) - 1
         raw = entity.text
+        at, fx = Vec3(dxf.insert), cell % 3 / 2
+        # 段落の揃えは、折り返しの幅の中での揃え。揃えの基準点が、枠のほかの端へ移る。
+        paragraph = re.search(r"\\p[^;]*q([lrc])", raw)
+        if paragraph and dxf.get("width", 0):
+            to = {"l": 0.0, "c": 0.5, "r": 1.0}[paragraph[1]]
+            at, fx = at + along * ((to - fx) * dxf.width), to
         return {
             "kind": kind,
             "content": plain_mtext(raw).replace("%%%", "%"),
-            "at": Vec3(dxf.insert),
+            "at": at,
             "along": along,
             "up": normal.cross(along),
             "height": dxf.get("char_height", 0) or 0,
-            "fraction": (cell % 3 / 2, 1 - cell // 3 / 2),
+            "fraction": (fx, 1 - cell // 3 / 2),
             "lift": 0.0,
             "raw": raw,
             "is_free": "\\H" in raw or "\\p" in raw,
@@ -99,17 +119,18 @@ def reference(entity):
     angle = math.radians(dxf.get("rotation", 0))
     along = Vec3.from_angle(angle)
     at = first if (h, v) == (0, 0) or second is None else Vec3(second)
-    if h in (3, 5) and second is not None and not first.isclose(Vec3(second)):
+    is_fitted = h in (3, 5) and second is not None and not first.isclose(Vec3(second))
+    if is_fitted:
         at, along = first, (Vec3(second) - first).normalize()
     along = Vec3(ocs.to_wcs(along))
     up = normal.cross(along)
     flags = dxf.get("text_generation_flag", 0)
     fx = {1: 0.5, 2: 1.0, 4: 0.5}.get(h, 0.0)
-    if flags & 2 and h not in (3, 5):
+    if flags & 2 and not is_fitted:
         along = -along
     if flags & 4:
         up = -up
-    if flags & 2 and h in (3, 5) and flags & 4:
+    if flags & 2 and is_fitted and flags & 4:
         along, fx = -along, 1.0
     raw = dxf.tag if kind == "ATTDEF" else dxf.text
     fy = 0.5 if h == 4 else {2: 0.5, 3: 1.0}.get(v, 0.0)
@@ -146,6 +167,21 @@ def difference(ref, row):
     return (at - Vec3(base.x, base.y)).magnitude / height, abs(along.cross(ref["along"]).z), row[6] / height
 
 
+def is_line_of(ref, row, encoding) -> bool:
+    """`ref` が、文字 `row` の中の 1 行か（中身が含まれ、枠の中にあるか）。"""
+    from ezdxf.math import Vec3
+
+    if not any(text in normalized(row[8]) for text in readings(ref["content"], encoding)):
+        return False
+    left, right, top = (Vec3(row[i], row[i + 1]) for i in (0, 2, 4))
+    at = Vec3(ref["at"].x, ref["at"].y) - left
+    return all(
+        -row[6] / 2 <= at.dot(side.normalize()) <= side.magnitude + row[6] / 2
+        for side in (right - left, top - left)
+        if side.magnitude
+    )
+
+
 def read_reference(path: str):
     import ezdxf.recover
 
@@ -157,7 +193,7 @@ def read_reference(path: str):
     found, failed = [], 0
     for space in (doc.modelspace(), doc.paperspace()):
         count = 0
-        for entity in decomposed(space, doc):
+        for entity, is_leader in decomposed(space, doc):
             count += 1
             if entity.dxftype() not in KINDS or entity.dxf.get("invisible", 0):
                 continue
@@ -167,11 +203,11 @@ def read_reference(path: str):
                 failed += 1
                 continue
             if ref and normalized(ref["content"]):
-                found.append(ref)
+                found.append(ref | {"is_leader": is_leader})
         if count:
             # 用紙の図形は、モデル空間が空のときだけ比べる。
             break
-    return found, failed
+    return found, failed, doc.encoding
 
 
 def unescaped(content: str) -> str:
@@ -194,14 +230,17 @@ def compare(binary: str, path: str) -> dict:
     read = read_reference(path)
     if read is None:
         return {**out, "ymcad": len(rows), "skipped": "ezdxf が読めない"}
-    refs, failed = read
+    refs, failed, encoding = read
     out |= {"ymcad": len(rows), "ezdxf": len(refs), "failed": failed, "ok": 0, "bad": []}
     waiting = collections.defaultdict(list)
     for row in rows:
         waiting[normalized(row[8])].append(row)
     left = []
     for ref in refs:
-        same = waiting.get(normalized(ref["content"]))
+        if ref["is_leader"]:
+            left.append(ref)
+            continue
+        same = next(filter(None, map(waiting.get, readings(ref["content"], encoding))), None)
         if not same:
             left.append(ref)
             continue
@@ -220,9 +259,16 @@ def compare(binary: str, path: str) -> dict:
             out["bad"].append({**detail, "kind": ref["kind"], "raw": ref["raw"][:80]})
         else:
             out["ok"] += 1
+    rest = [row for same in waiting.values() for row in same]
+    used = set()
     for ref in left:
+        holders = [i for i, row in enumerate(rest) if is_line_of(ref, row, encoding)]
+        if holders:
+            used.add(holders[0])
+            out["ok"] += 1
+            continue
         out["bad"].append({"why": "中身", "kind": ref["kind"], "raw": ref["raw"][:200], "plain": ref["content"][:200]})
-    out["extra"] = [row[8][:80] for rest in waiting.values() for row in rest]
+    out["extra"] = [row[8][:80] for i, row in enumerate(rest) if i not in used]
     return out
 
 
@@ -254,7 +300,7 @@ def main() -> None:
     paths = sorted(str(p) for p in args.files.rglob("*") if p.suffix.lower() == ".dxf" and args.only in p.name)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         results = list(pool.map(worker, [(args.binary, p) for p in paths]))
-    args.out.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    args.out.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
 
     compared = [r for r in results if r.get("ezdxf")]
     total, ok = (sum(r[key] for r in compared) for key in ("ezdxf", "ok"))
