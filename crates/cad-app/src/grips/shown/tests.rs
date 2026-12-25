@@ -58,9 +58,12 @@ fn a_whole_group_has_one_grip_in_the_middle() {
     assert_eq!(own.len(), 3, "外の線分の両端と中点: {own:?}");
     assert!(own.iter().all(|g| g.id == ids[2]));
 
-    let part = shown(&doc, &select(&ids[..1]), 1.0);
-    assert!(!part.iter().any(is_group), "一部だけ: {part:?}");
-    assert_eq!(part.len(), 3);
+    group(&mut doc, "大きい組", &ids);
+    for some in [&ids[..1], &ids[..2]] {
+        let part = shown(&doc, &select(some), 1.0);
+        assert!(!part.iter().any(is_group), "一部だけ: {part:?}");
+        assert!(part.iter().any(|g| g.handle == Handle::LineEnd));
+    }
 }
 
 /// 作図線だけのグループは範囲が無いので、最初の作図線の通過点に置く。混ざっていれば範囲のあるものの真ん中。
