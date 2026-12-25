@@ -501,9 +501,9 @@ impl Tool for DimTool {
                     "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)] <Enter で終了>:"
                 ),
             },
-            Stage::Start { chain: Some(_) } => format!(
-                "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/元に戻す(U)] <Enter で最初へ>:"
-            ),
+            Stage::Start { chain: Some(_) } => {
+                format!("続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}] <Enter で最初へ>:")
+            }
             Stage::Second { .. } => "寸法の 2 点目を指定 [文字(T)/尺度(S)]:".to_owned(),
             Stage::SecondLine { .. } => "角度の 2 本目の線をクリック [文字(T)/尺度(S)]:".to_owned(),
             Stage::Place { target, turn } => {

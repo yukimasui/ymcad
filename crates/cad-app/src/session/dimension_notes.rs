@@ -2,7 +2,10 @@
 //!
 //! 値は図面のどこかで黙って変わるので、変えた本人が気づけるように言う。
 
-use cad_core::command::dimensions_on;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use cad_core::command::{dimensions_on, FollowDimensions};
 use cad_core::{Command, Document, EntityId, Geometry};
 
 /// 図形を変える前の控え。
@@ -10,8 +13,10 @@ use cad_core::{Command, Document, EntityId, Geometry};
 pub struct Before {
     /// 寸法と、書いてある文字。形を変えないコマンドでは空。
     labels: Vec<(EntityId, String)>,
-    /// 置いていかれる寸法の数。
+    /// 回転などで置いていかれる寸法の数。
     left: usize,
+    /// 図形に付いていこうとして、行き先が決まらなかった寸法の数。
+    lost: Arc<AtomicUsize>,
 }
 
 fn label(doc: &Document, id: EntityId) -> Option<String> {
@@ -33,7 +38,13 @@ impl Before {
                 .filter_map(|id| Some((id, label(doc, id)?)))
                 .collect(),
             left: dimensions_on(doc, &cmd.turns()).len(),
+            lost: Arc::default(),
         }
+    }
+
+    /// `cmd` が動かせなかった寸法も数える。
+    pub fn watch(&mut self, cmd: &FollowDimensions) {
+        self.lost = cmd.left();
     }
 
     /// 値の変わった寸法があれば、その数。
@@ -46,7 +57,13 @@ impl Before {
 
     /// 図形に付いてこなかった寸法があれば、その数。
     pub fn left_behind(&self) -> Option<String> {
-        let n = self.left;
-        (n > 0).then(|| format!("寸法 {n} つは付いてきていません（一緒に選ぶと動きます）"))
+        let lost = self.lost.load(Ordering::Relaxed);
+        let how = if lost == 0 {
+            "（一緒に選ぶと動きます）"
+        } else {
+            ""
+        };
+        let n = self.left + lost;
+        (n > 0).then(|| format!("寸法 {n} つは付いてきていません{how}"))
     }
 }

@@ -1595,9 +1595,13 @@ impl Session {
         doc: &mut Document,
     ) -> bool {
         let follows = self.settings.dimensions_follow;
-        let dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
+        let mut dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
         let cmd = if follows {
-            Box::new(FollowDimensions::new(cmd))
+            let cmd = FollowDimensions::new(cmd);
+            if let Some(dims) = &mut dims {
+                dims.watch(&cmd);
+            }
+            Box::new(cmd)
         } else {
             cmd
         };
