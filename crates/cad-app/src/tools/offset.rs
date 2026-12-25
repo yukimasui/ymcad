@@ -109,7 +109,7 @@ impl OffsetCache {
 }
 
 /// 断る理由。「編集できません:」などの前置きは、カーソルのそばに出すには長いので付けない。
-fn reason(e: &CadError) -> String {
+pub(super) fn reason(e: &CadError) -> String {
     match e {
         CadError::DegenerateGeometry(why) | CadError::NotEditable(why) => (*why).to_owned(),
         other => other.to_string(),
@@ -454,7 +454,7 @@ impl Tool for OffsetTool {
         self.distance(ctx.typed, cursor, ctx)
     }
 
-    fn entity_refusal(&self, id: EntityId, ctx: &ToolCtx<'_>) -> Option<String> {
+    fn entity_refusal(&self, id: EntityId, _at: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
         let e = ctx.doc.entities().get(id)?;
         can_offset(&e.geom).err().map(|e| reason(&e))
     }

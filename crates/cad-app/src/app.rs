@@ -922,6 +922,7 @@ impl CadApp {
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
 
+        self.session.set_shift(ui.input(|i| i.modifiers.shift));
         let active_drag = if spent {
             // メニューを閉じるために押したボタンも、離したことを知らせておく。
             self.context_menu.blocks_canvas(ui);

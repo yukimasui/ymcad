@@ -141,19 +141,19 @@ const ITEMS: &[Item] = &[
     item!(
         "fillet_radius",
         tools.fillet_radius,
-        parse_length,
+        parse_length_or_zero,
         |v: f64| v.to_string()
     ),
     item!(
         "chamfer_distance1",
         tools.chamfer_d1,
-        parse_length,
+        parse_length_or_zero,
         |v: f64| v.to_string()
     ),
     item!(
         "chamfer_distance2",
         tools.chamfer_d2,
-        parse_length,
+        parse_length_or_zero,
         |v: f64| v.to_string()
     ),
     item!(
@@ -273,12 +273,12 @@ fn parse_size(text: &str, min: f32) -> Option<f32> {
     text.parse().ok().filter(|v| (min..=MAX_WINDOW).contains(v))
 }
 
-/// 画面（FILLET の `R`・CHAMFER の `D`）と同じく、0 より大きい値だけ。
+/// 0 より大きい値だけ。
 fn parse_length(text: &str) -> Option<f64> {
     parse_length_or_zero(text).filter(|v| *v > 0.0)
 }
 
-/// 0 以上の値。RECTANGLE の角丸は 0 も使える。OFFSET の距離の 0 は「まだ決めていない」。
+/// 0 以上の値。RECTANGLE の角丸は 0 も使える。FILLET と CHAMFER の 0 は「角をつなぐ」。OFFSET の距離の 0 は「まだ決めていない」。
 fn parse_length_or_zero(text: &str) -> Option<f64> {
     text.parse()
         .ok()
@@ -324,6 +324,12 @@ fn parse(text: &str) -> (Settings, Vec<usize>) {
         if !ok {
             bad.push(i + 1);
         }
+    }
+    // 片方だけ 0 の面取りは無い（画面でも決められない）。手で書いたものは、既定に戻す。
+    let tools = &mut settings.tools;
+    if (tools.chamfer_d1 > 0.0) != (tools.chamfer_d2 > 0.0) {
+        let usual = ToolSettings::default();
+        (tools.chamfer_d1, tools.chamfer_d2) = (usual.chamfer_d1, usual.chamfer_d2);
     }
     (settings, bad)
 }
@@ -517,7 +523,7 @@ mod tests {
     #[test]
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
-                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n\
+                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = -0.1\n\
                     rectangle_radius = -0.5\noffset_distance = -1\noffset_corner = 丸\n";
         let (s, bad) = parse(text);
         assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11, 12, 13]);
@@ -529,6 +535,23 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    /// 半径・距離の 0（角をつなぐ）は覚える。面取りの片方だけの 0 は使えないので、既定に戻す。
+    #[test]
+    fn zero_corner_values_are_kept_unless_only_one_distance_is_zero() {
+        let corners = |text: &str| {
+            let (s, bad) = parse(text);
+            assert!(bad.is_empty(), "{bad:?}");
+            [
+                s.tools.fillet_radius,
+                s.tools.chamfer_d1,
+                s.tools.chamfer_d2,
+            ]
+        };
+        let zeros = "fillet_radius = 0\nchamfer_distance1 = 0\nchamfer_distance2 = 0\n";
+        assert_eq!(corners(zeros), [0.0; 3]);
+        assert_eq!(corners("chamfer_distance2 = 0\n"), [10.0; 3]);
     }
 
     /// スナップの種類は名前で書く。空・知らない名前・書きかけは使わず、1 つも選んでいないのとは区別する。

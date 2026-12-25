@@ -186,10 +186,10 @@ impl Hover {
         self.refusal.as_deref()
     }
 
-    /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分）。
+    /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分・FILLET の弧）。
     ///
     /// 強調している図形（[`Self::highlighted`]）をクリックした結果。計算できない
-    /// （線分以外・交点が無い等）・強調しない場面では `None`。
+    /// （使えない図形・交点が無い等）・強調しない場面では `None`。
     #[must_use]
     pub fn entity_preview(&self) -> Option<&EntityPreview> {
         self.preview.as_ref().filter(|_| self.shown)
