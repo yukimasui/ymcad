@@ -868,14 +868,22 @@ fn shows_nothing(doc: &Document) -> bool {
 }
 
 /// 非表示のレイヤに図形があれば、足りないのではなく見えていないだけであることと、出し方を案内に足す。
+///
+/// 半分以上が見えない図面は、読み込みに失敗したように見えるので、見落とさないように警告の色で言う。
 fn explain_hidden(notice: &mut Notice, doc: &Document) {
     let (shapes, layers) = (doc.entities().iter(), doc.layers());
     let hidden = shapes.filter(|(_, e)| !layers.is_entity_visible(e)).count();
-    if hidden > 0 {
-        notice.add(&format!(
-            "非表示のレイヤに図形が {hidden} 個あります。\
-             出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください"
-        ));
+    if hidden == 0 {
+        return;
+    }
+    let line = format!(
+        "非表示のレイヤに図形が {hidden} 個あります。\
+         出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください"
+    );
+    if hidden * 2 >= doc.entities().len() {
+        notice.warn(&line);
+    } else {
+        notice.add(&line);
     }
 }
 
@@ -1277,23 +1285,30 @@ mod tests {
         }
     }
 
-    /// 非表示・凍結のレイヤの図形は、見えないだけであることと、出し方を言う。
+    /// 非表示・凍結のレイヤの図形は、見えないだけであることと、出し方を言う。半分以上が見えないなら、
+    /// 警告の色で言う。
     #[test]
     fn shapes_on_hidden_layers_are_mentioned() {
         let layer = |name, flags, color| format!("0\nLAYER\n2\n{name}\n70\n{flags}\n62\n{color}\n");
         let tables = layer("FROZEN", 1, 7) + &layer("OFF", 0, -7) + &layer("SHOWN", 0, 7);
         let on = |name| LINE.replace("8\n0\n", &format!("8\n{name}\n"));
-        let open = |shapes: &str| {
-            let (_, notice) = open_dxf_sections(&[("TABLES", &tables), ("ENTITIES", shapes)]);
-            assert_eq!(notice.warning, None, "困ることではない");
-            notice.done
+        let hidden = on("FROZEN").repeat(2) + &on("OFF");
+        let open = |hidden: &str, shown: usize| {
+            let shapes = on("SHOWN").repeat(shown) + hidden;
+            let (_, notice) = open_dxf_sections(&[("TABLES", &tables), ("ENTITIES", &shapes)]);
+            (notice.done, notice.warning)
         };
-        let done = open(&(on("FROZEN").repeat(2) + &on("OFF") + &on("SHOWN")));
         let said = "非表示のレイヤに図形が 3 個あります。\
                     出すには、レイヤパネル（LAYER）で、そのレイヤのチェックを入れてください";
+        let (done, warning) = open(&hidden, 4);
         assert!(done.lines().any(|line| line.trim() == said), "{done}");
-        let done = open(&on("SHOWN"));
+        assert_eq!(warning, None);
+        let (done, warning) = open(&hidden, 3);
+        assert_eq!(warning, Some(format!("注意: {said}")), "ちょうど半分");
         assert!(!done.contains("非表示"), "{done}");
+        let (done, warning) = open("", 1);
+        assert!(!done.contains("非表示"), "{done}");
+        assert_eq!(warning, None);
     }
 
     /// 失うものの無い DXF でも、交換用である旨は案内する。ネイティブ形式では出さない。

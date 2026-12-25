@@ -63,8 +63,9 @@ impl Missing {
     pub fn describe(&self, heading: &str) -> Option<String> {
         match self {
             Self::Nothing => None,
-            Self::Unread(list) | Self::Both(list) => Some(format!("{heading}: {list}")),
-            Self::Looks(list) => Some(format!("{heading}: {list}（図形はすべて残ります）")),
+            Self::Unread(list) | Self::Looks(list) | Self::Both(list) => {
+                Some(format!("{heading}: {list}"))
+            }
             Self::Unknown => {
                 Some("この DXF には、読めなかったものがあったかもしれません".to_owned())
             }
