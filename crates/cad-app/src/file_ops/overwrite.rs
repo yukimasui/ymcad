@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{is_dxf, name_of, with_known_extension, NATIVE_EXTENSION};
-use crate::baseline::{modified, seconds, Baseline, Missing};
+use crate::baseline::{modified, seconds, Baseline, Gone, Missing};
 use crate::clock;
 use crate::confirm::Confirm;
 use crate::probe;
@@ -39,11 +39,10 @@ impl Overwrite {
         let missing = if is_dxf(path) {
             baseline.missing.clone()
         } else {
-            Missing::Nothing
+            Missing::default()
         };
         let changed = (baseline.modified.as_ref() != Some(&now)).then_some(now);
-        (missing != Missing::Nothing || changed.is_some())
-            .then_some(Self::Source { missing, changed })
+        (!missing.is_nothing() || changed.is_some()).then_some(Self::Source { missing, changed })
     }
 
     /// 聞く窓。`path` は上書きするファイル。
@@ -65,10 +64,7 @@ impl Overwrite {
                     time(now)
                 ));
             }
-            Self::Source {
-                missing: Missing::Nothing,
-                changed,
-            } => {
+            Self::Source { missing, changed } if missing.is_nothing() => {
                 "このファイルは、別の所で変わっています".clone_into(&mut window.title);
                 let changed = changed.as_deref().map(time);
                 let changed = changed.map(|time| format!("変わった時刻: {time}"));
@@ -80,7 +76,7 @@ impl Overwrite {
             }
             Self::Source { missing, changed } => {
                 const LOSES: &str = "このまま DXF に上書きすると、消えるものがあります";
-                let (title, line) = match (missing, changed) {
+                let (title, line) = match (&missing.gone, changed) {
                     // 別の所で足された図形も消える。見た目だけとも、かもしれないとも言わない。
                     (_, Some(changed)) => (
                         LOSES,
@@ -89,17 +85,28 @@ impl Overwrite {
                             time(changed)
                         )),
                     ),
-                    (Missing::Looks(_), None) => (
+                    (Gone::Nothing, None) => ("このまま DXF に上書きすると、元に戻せません", None),
+                    (Gone::Looks(_), None) if missing.drawn.is_none() => (
                         "このまま DXF に上書きすると、見た目の一部が消えます",
                         Some("図形はすべて残ります。".to_owned()),
                     ),
-                    (Missing::Unknown, None) => {
+                    (Gone::Unknown, None) => {
                         ("DXF に上書きすると、消えるものがあるかもしれません", None)
                     }
                     (_, None) => (LOSES, None),
                 };
                 title.clone_into(&mut window.title);
                 window.lines.extend(missing.describe("消えるもの"));
+                if let (Some(list), Some(kinds)) = (&missing.drawn, missing.drawn_kinds()) {
+                    let how = if kinds == "作図線" {
+                        "端のある、長い線分になります".to_owned()
+                    } else {
+                        format!("形は残りますが、{kinds}としては直せなくなります")
+                    };
+                    window
+                        .lines
+                        .push(format!("ただの線になるもの: {list}（{how}）"));
+                }
                 window.lines.extend(line);
                 window
                     .lines
@@ -115,7 +122,7 @@ impl Overwrite {
     #[must_use]
     pub fn instead(&self, path: &Path) -> PathBuf {
         match self {
-            Self::Source { missing, .. } if *missing != Missing::Nothing => native_name(path),
+            Self::Source { missing, .. } if !missing.is_nothing() => native_name(path),
             _ => unused(&with_known_extension(path)),
         }
     }
@@ -157,7 +164,7 @@ mod tests {
     #[test]
     fn it_only_asks_when_something_would_be_lost() {
         let dir = TempDir::new("overwrite");
-        let texts = || Missing::Unread("文字 5".to_owned());
+        let texts = || Missing::from(Gone::Unread("文字 5".to_owned()));
         for name in ["a.ymc", "a.dxf"] {
             let path = dir.join(name);
             let source = Some(path.as_path());
@@ -167,16 +174,20 @@ mod tests {
             std::fs::write(&path, "x").expect("書ける");
             let now = modified(&path);
             assert!(now.is_some());
-            assert_eq!(of(&baseline(now.clone(), Missing::Nothing)), None);
+            assert_eq!(of(&baseline(now.clone(), Missing::default())), None);
             let changed = Overwrite::Source {
-                missing: Missing::Nothing,
+                missing: Missing::default(),
                 changed: now.clone(),
             };
-            let before = baseline(Some("1.0".to_owned()), Missing::Nothing);
+            let before = baseline(Some("1.0".to_owned()), Missing::default());
             assert_eq!(of(&before), Some(changed));
 
             // 図面に無いものがあって聞くのは、DXF に書き戻すときだけ。
-            for missing in [texts(), Missing::Unknown] {
+            let drawn = Missing {
+                gone: Gone::Nothing,
+                drawn: Some("寸法 1".to_owned()),
+            };
+            for missing in [texts(), Gone::Unknown.into(), drawn] {
                 let lost = Overwrite::Source {
                     missing: missing.clone(),
                     changed: None,
@@ -197,8 +208,8 @@ mod tests {
             missing,
             changed: Some("1.0".to_owned()),
         };
-        let same = changed(Missing::Nothing);
-        let dxf = changed(Missing::Unknown);
+        let same = changed(Missing::default());
+        let dxf = changed(Gone::Unknown.into());
         for (what, path, expected) in [
             (&same, "図面.ymc", "図面-2.ymc"),
             (&same, "図面.ymc", "図面-3.ymc"),

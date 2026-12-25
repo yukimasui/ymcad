@@ -49,7 +49,7 @@ use cad_core::{dxf, native, CadError, Document};
 use overwrite::Overwrite;
 
 use crate::autosave::{self, Recovery};
-use crate::baseline::{modified, Baseline, Missing};
+use crate::baseline::{modified, Baseline, Gone, Missing};
 use crate::confirm::{Answer, Confirm};
 use crate::editing::{EditSession, Edited, ToSave};
 use crate::file_dialog::{
@@ -478,7 +478,7 @@ impl FileOps {
         // ファイルの中身が、図面と同じになった。
         self.baseline = Baseline {
             modified: modified(&path),
-            missing: Missing::Nothing,
+            missing: Missing::default(),
         };
         self.used.push(path);
         match next {
@@ -735,7 +735,10 @@ impl FileOps {
                     let missing = &self.baseline.missing;
                     // 「消えるもの」とは言わない。急に終わったせいで、もう消えたように読める。
                     let only_there = missing.describe("元のファイルにだけあるもの");
-                    if let Some(line) = only_there {
+                    let as_lines = missing.drawn.as_ref();
+                    let as_lines =
+                        as_lines.map(|list| format!("上書きするとただの線になるもの: {list}"));
+                    for line in only_there.into_iter().chain(as_lines) {
                         notice.warn(&line);
                     }
                     explain_dxf(&mut notice, missing);
@@ -827,7 +830,7 @@ impl FileOps {
 fn suggested_name(doc: &Document, baseline: &Baseline) -> PathBuf {
     match doc.path() {
         None => PathBuf::from(format!("drawing.{NATIVE_EXTENSION}")),
-        Some(path) if is_dxf(path) && baseline.missing != Missing::Nothing => {
+        Some(path) if is_dxf(path) && !baseline.missing.is_nothing() => {
             overwrite::native_name(path)
         }
         Some(path) => with_known_extension(path),
@@ -844,7 +847,7 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
         (report.document, report.warnings, Missing::of(&report.lost))
     } else {
         let (document, warnings) = native::read::read_file_with_warnings(path)?;
-        (document, warnings, Missing::Nothing)
+        (document, warnings, Missing::default())
     };
     loaded.mark_saved(Some(path.to_path_buf()));
     let mut notice = Notice::new(format!("開きました: {}", path.display()));
@@ -916,18 +919,32 @@ fn write(
 /// （[`Overwrite`]）、それまでに知っておけるように、開いた時点で言う。
 fn explain_dxf(notice: &mut Notice, missing: &Missing) {
     const KEEP: &str = "ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）";
-    let lost = match missing {
-        Missing::Nothing => {
-            notice.add(&format!("DXF は交換用の形式です。{KEEP}"));
-            return;
-        }
-        Missing::Unread(_) | Missing::Unknown => "読み込まなかったもの",
-        Missing::Looks(_) => "表せない見た目",
-        Missing::Both(_) => "読み込まなかったものと表せない見た目",
+    if missing.is_nothing() {
+        notice.add(&format!("DXF は交換用の形式です。{KEEP}"));
+        return;
+    }
+    let gone = match missing.gone {
+        Gone::Nothing => None,
+        Gone::Unread(_) | Gone::Unknown => Some("読み込まなかったもの"),
+        Gone::Looks(_) => Some("表せない見た目"),
+        Gone::Both(_) => Some("読み込まなかったものと表せない見た目"),
     };
-    notice.fix = Some(format!(
-        "上書きすると、{lost}は、元のファイルから消えます。{KEEP}"
-    ));
+    let gone = gone.map(|what| format!("{what}は、元のファイルから消えます。"));
+    let drawn = missing.drawn_kinds();
+    let drawn = drawn.map(|kinds| format!("{kinds}はただの線になります。"));
+    let keep = if drawn.is_some() {
+        "元の DXF を残すなら .ymc で保存してください（Ctrl+Shift+S）"
+    } else {
+        KEEP
+    };
+    let then: String = gone.into_iter().chain(drawn).collect();
+    let line = format!("上書きすると、{then}{keep}");
+    if notice.warning.is_some() {
+        notice.fix = Some(line);
+    } else {
+        // 作図線だけなら、開いた時点では何も変わっていないので、警告が無い（`fix` は警告の続きにしか出ない）。
+        notice.add(&line);
+    }
 }
 
 /// このフレームのキー入力からファイル操作を拾う。
@@ -1177,7 +1194,7 @@ mod tests {
         let warning = save("a.dxf").expect("DXF では失われるものがある");
         assert!(warning.starts_with("注意: "), "{warning}");
         assert!(warning.contains("作図線"), "{warning}");
-        assert!(warning.contains("グループ 1 個"), "{warning}");
+        assert!(warning.contains("まとまり（グループ）1 個"), "{warning}");
         assert_eq!(save("a.ymc"), None, "ネイティブ形式は無損失");
     }
 
@@ -1261,6 +1278,20 @@ mod tests {
             let fix = format!(
                 "上書きすると、{lost}は、元のファイルから消えます。\
                  ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）"
+            );
+            assert_eq!(notice.fix, Some(fix));
+        }
+        let ellipse = "0\nELLIPSE\n8\n0\n10\n0\n20\n0\n11\n9\n21\n0\n40\n0.5\n";
+        for (entities, lost) in [
+            (ellipse.to_owned(), "曲線はただの線になります。"),
+            (
+                format!("{ellipse}{TEXT}"),
+                "読み込まなかったものは、元のファイルから消えます。曲線はただの線になります。",
+            ),
+        ] {
+            let (_, notice) = open_dxf(&entities);
+            let fix = format!(
+                "上書きすると、{lost}元の DXF を残すなら .ymc で保存してください（Ctrl+Shift+S）"
             );
             assert_eq!(notice.fix, Some(fix));
         }
@@ -1444,13 +1475,13 @@ mod tests {
         assert_eq!(ops.poll(&mut doc, None), FileOutcome::Nothing);
 
         for (name, missing, start) in [
-            ("図面.dxf", Missing::Nothing, "図面.dxf"),
-            ("図面.dxf", Missing::Unknown, "図面.ymc"),
-            ("図面.ymc", Missing::Nothing, "図面.ymc"),
-            ("図面.dxf", Missing::Unknown, "図面-2.ymc"),
+            ("図面.dxf", Missing::default(), "図面.dxf"),
+            ("図面.dxf", Gone::Unknown.into(), "図面.ymc"),
+            ("図面.ymc", Missing::default(), "図面.ymc"),
+            ("図面.dxf", Gone::Unknown.into(), "図面-2.ymc"),
             (
                 "前の版 2026.12.24",
-                Missing::Nothing,
+                Missing::default(),
                 "前の版 2026.12.24.ymc",
             ),
         ] {

@@ -7,15 +7,17 @@
 //!
 //! ほかのツールと同じ `Tool` なので、スナップ・直交・極トラッキング（`tracking_base`）・
 //! 寸法入力と直接距離入力（`dimension_base`）・座標の打ち込みがそのまま効く。
+//! 丸ごと選んだグループには一員ごとのグリップの代わりに 1 つだけ出て、全員を平行移動する
+//! （ADR-0045 の決定 12）。
 //! 名前で始めるコマンドではない（コマンド表に無く、空の Enter で再実行されない）。
 
-use cad_core::command::ReplaceGeometries;
-use cad_core::geom::Point2;
+use cad_core::command::{MoveEntities, ReplaceGeometries};
+use cad_core::geom::{Point2, Vec2};
 use cad_core::{Document, EntityId, Geometry};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::dimension::DimKind;
-use crate::grips::{self, Grip, GripGroup, Handle};
+use crate::grips::{self, Grip, GripError, GripGroup, Handle};
 use crate::properties::kind_of;
 use crate::selection;
 
@@ -45,7 +47,7 @@ pub struct GripTool {
     targets: Vec<Target>,
     /// 掴んだ点の元の位置（相対座標 `@` の基準）。
     from: Point2,
-    /// 乗せたときと同じ案内（「端点を動かす（2 個）」など）。プロンプトに出す。
+    /// プロンプトに出す案内（[`GripGroup::prompt_label`]。「端点を動かす（2 個）」など）。
     label: String,
 }
 
@@ -57,8 +59,11 @@ impl GripTool {
         let mut targets = Vec::new();
         for (id, handles) in group.parts() {
             let original = doc.entities().get(id)?.geom.clone();
-            for h in &handles {
-                grips::position(&original, *h)?;
+            // まとまりのグリップは、図形の点ではない。
+            if group.whole_group().is_none() {
+                for h in &handles {
+                    grips::position(&original, *h)?;
+                }
             }
             targets.push(Target {
                 id,
@@ -66,11 +71,14 @@ impl GripTool {
                 original,
             });
         }
-        let from = grips::position(&targets.first()?.original, rep.handle)?;
+        let from = match group.whole_group() {
+            Some(_) => rep.at,
+            None => grips::position(&targets.first()?.original, rep.handle)?,
+        };
         Some(Self {
             targets,
             from,
-            label: group.label(),
+            label: group.prompt_label(),
         })
     }
 
@@ -104,6 +112,11 @@ impl GripTool {
         self.first().handles[0]
     }
 
+    /// まとまりのグリップを掴んでいるか。
+    fn moves_group(&self) -> bool {
+        matches!(self.handle(), Handle::Group(_))
+    }
+
     /// 代表の図形。長さ・角度の基点を決める。
     fn first(&self) -> &Target {
         &self.targets[0]
@@ -112,6 +125,17 @@ impl GripTool {
     /// `to` へ動かした形の列。どれか 1 つでも成り立たなければ、どの図形のどの理由かを書いた
     /// 文言で `Err`（全部か無しか）。
     fn moved(&self, to: Point2) -> Result<Vec<(EntityId, Geometry)>, String> {
+        if self.moves_group() {
+            // 元の位置なら動かさない（ほかのグリップの恒等性と同じ）。
+            let by = if to.eq_tol(self.from) {
+                Vec2::ZERO
+            } else {
+                to - self.from
+            };
+            let shift = |t: &Target| Ok((t.id, grips::shift(&t.original, by)?));
+            let moved: Result<_, GripError> = self.targets.iter().map(shift).collect();
+            return moved.map_err(|e| e.message());
+        }
         let parts: Vec<(&Geometry, &[Handle])> = self
             .targets
             .iter()
@@ -167,6 +191,9 @@ impl Tool for GripTool {
 
     /// 長さ・角度は代表の形の基準から（ユーザー判断 1。線分の端点なら反対側の端点）。
     fn dimension_base(&self) -> Option<Point2> {
+        if self.moves_group() {
+            return Some(self.from);
+        }
         let t = self.first();
         grips::dimension_base(&t.original, self.handle())
     }
@@ -216,6 +243,12 @@ impl Tool for GripTool {
         if changed.is_empty() {
             // 元の位置でのクリック。履歴を増やさずに終える（ADR-0040 の補足）。
             return StepOutcome::Finish;
+        }
+        if self.moves_group() {
+            // `MOVE` と同じコマンドで動かす（結果をそろえる）。
+            let ids = self.held_entities();
+            let by = to - self.from;
+            return StepOutcome::Apply(Box::new(MoveEntities::new(GRIP_COMMAND, ids, by)));
         }
         StepOutcome::Apply(Box::new(ReplaceGeometries::new(GRIP_COMMAND, changed)))
     }

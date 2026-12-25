@@ -324,7 +324,7 @@ fn selecting_ten_thousand_entities_shows_no_grips_and_says_so() {
     settle(&mut h);
     assert_eq!(h.state().session.selection.len(), 10_000, "前提: 全選択");
     assert!(h.state().session.grips_suppressed());
-    assert!(h.state().session.grips(&h.state().doc).is_empty());
+    assert!(h.state().session.grips(&h.state().doc, 1.0).is_empty());
     assert!(
         h.query_by_label_contains("グリップなし").is_some(),
         "ステータスバーで知らせる"

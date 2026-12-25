@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use cad_core::{native, Document};
 
 use super::launch::{Id, Launch};
-use crate::baseline::{Baseline, Missing};
+use crate::baseline::{Baseline, Gone, Missing};
 use crate::storage::Staged;
 
 /// 図面のことを書いたファイルの拡張子。
@@ -58,12 +58,19 @@ impl Info {
             put("source_modified", modified.as_bytes());
         }
         // 無いことも書く。この項目を書かない版（ADR-0075 より前）のものと見分けるため。
-        match &self.baseline.missing {
-            Missing::Nothing => put("source_only", b""),
-            Missing::Unread(list) => put("source_only", list.as_bytes()),
-            Missing::Looks(list) => put("source_only_looks", list.as_bytes()),
-            Missing::Both(list) => put("source_only_both", list.as_bytes()),
-            Missing::Unknown => {}
+        // 上書きするとただの線になるものがあれば、それだけを読まない版が「消えるものは無い」と思わないように、
+        // 空の項目は書かない。
+        let Missing { gone, drawn } = &self.baseline.missing;
+        if let Some(list) = drawn {
+            put("source_only_drawn", list.as_bytes());
+        }
+        match gone {
+            Gone::Nothing if drawn.is_some() => {}
+            Gone::Nothing => put("source_only", b""),
+            Gone::Unread(list) => put("source_only", list.as_bytes()),
+            Gone::Looks(list) => put("source_only_looks", list.as_bytes()),
+            Gone::Both(list) => put("source_only_both", list.as_bytes()),
+            Gone::Unknown => {}
         }
         match &self.component {
             Some(Component::Finished(name)) => put("component", name.as_bytes()),
@@ -85,10 +92,8 @@ impl Info {
             return None;
         }
         let mut source = None;
-        let mut baseline = Baseline {
-            modified: None,
-            missing: Missing::Unknown,
-        };
+        let mut modified = None;
+        let (mut gone, mut drawn) = (None, None);
         let mut component = None;
         let mut machine = None;
         let mut saved_at = None;
@@ -106,11 +111,12 @@ impl Info {
             }
             let value = String::from_utf8(value).ok()?;
             match name {
-                "source_modified" => baseline.modified = Some(value),
-                "source_only" if value.is_empty() => baseline.missing = Missing::Nothing,
-                "source_only" => baseline.missing = Missing::Unread(value),
-                "source_only_looks" => baseline.missing = Missing::Looks(value),
-                "source_only_both" => baseline.missing = Missing::Both(value),
+                "source_modified" => modified = Some(value),
+                "source_only" if value.is_empty() => gone = Some(Gone::Nothing),
+                "source_only" => gone = Some(Gone::Unread(value)),
+                "source_only_looks" => gone = Some(Gone::Looks(value)),
+                "source_only_both" => gone = Some(Gone::Both(value)),
+                "source_only_drawn" => drawn = Some(value),
                 "component" => component = Some(Component::Finished(value)),
                 "loose_component" => component = Some(Component::Loose(value)),
                 "emptied_component" => component = Some(Component::Emptied(value)),
@@ -120,9 +126,17 @@ impl Info {
                 _ => {}
             }
         }
+        let gone = gone.unwrap_or(if drawn.is_some() {
+            Gone::Nothing
+        } else {
+            Gone::Unknown
+        });
         Some(Self {
             source,
-            baseline,
+            baseline: Baseline {
+                modified,
+                missing: Missing { gone, drawn },
+            },
             component,
             machine: machine?,
             saved_at: saved_at?,
@@ -363,7 +377,7 @@ mod tests {
             source: source.map(|b| PathBuf::from(OsString::from_vec(b.to_vec()))),
             baseline: Baseline {
                 modified: source.map(|_| "1.000000002".to_owned()),
-                missing: Missing::Nothing,
+                missing: Missing::default(),
             },
             component: None,
             machine: "pc pid:[1]".to_owned(),
@@ -387,28 +401,49 @@ mod tests {
             "/d/\u{85}\u{2028}.ymc".as_bytes(),
         ];
         for source in sources {
-            for (component, missing) in [
-                (None, Missing::Nothing),
+            for (component, gone) in [
+                (None, Gone::Nothing),
                 (
                     Some(Component::Finished("窓\n = %".to_owned())),
-                    Missing::Unread("文字 5・寸法 3".to_owned()),
+                    Gone::Unread("文字 5・寸法 3".to_owned()),
                 ),
-                (Some(Component::Loose(String::new())), Missing::Unknown),
+                (Some(Component::Loose(String::new())), Gone::Unknown),
                 (
                     Some(Component::Emptied("窓".to_owned())),
-                    Missing::Unread("A\n = %".to_owned()),
+                    Gone::Unread("A\n = %".to_owned()),
                 ),
-                (None, Missing::Looks("厚み 1".to_owned())),
-                (None, Missing::Both("文字 5・厚み 1".to_owned())),
+                (None, Gone::Looks("厚み 1".to_owned())),
+                (None, Gone::Both("文字 5・厚み 1".to_owned())),
             ] {
                 let mut i = info(Some(source));
                 i.component = component;
-                i.baseline.missing = missing;
-                assert_eq!(Info::parse(i.render().as_bytes()), Some(i));
+                for drawn in [None, Some("寸法 25・楕円 1".to_owned())] {
+                    // 分からない控えには、線にしたものの数も無い。
+                    if drawn.is_some() && gone == Gone::Unknown {
+                        continue;
+                    }
+                    i.baseline.missing = Missing {
+                        gone: gone.clone(),
+                        drawn,
+                    };
+                    assert_eq!(Info::parse(i.render().as_bytes()), Some(i.clone()));
+                }
             }
         }
         let untitled = info(None);
         assert_eq!(Info::parse(untitled.render().as_bytes()), Some(untitled));
+    }
+
+    /// 上書きするとただの線になるものしか無いときは、「消えるものは無い」と書かない。それを読まない前の版が、
+    /// 聞かずに上書きしてしまう。
+    #[test]
+    fn what_becomes_plain_lines_is_not_written_as_nothing_missing() {
+        let mut i = info(Some(b"/d/a.dxf"));
+        let says_nothing = |i: &Info| i.render().lines().any(|l| l.starts_with("source_only ="));
+        i.baseline.missing = Missing::default();
+        assert!(says_nothing(&i));
+        i.baseline.missing.drawn = Some("寸法 1".to_owned());
+        assert!(!says_nothing(&i), "{}", i.render());
     }
 
     /// どこで切れていても、切れたパスを正しい場所だと思わない。

@@ -94,6 +94,64 @@ impl Lcg {
     }
 }
 
+/// ymcad に同じ種類の無い図形（寸法・表・引き出し線・楕円・自由曲線・塗り）のある DXF を書く。
+///
+/// 板 `(0,0)`〜`(120,80)` の下に、幅の寸法（寸法線は `y = -20`、文字と塗った矢印つき）がある。
+pub fn write_dxf_with_shapes(path: &Path) {
+    let line = |layer: &str, color: i32, [x1, y1, x2, y2]: [i32; 4]| {
+        format!("0\nLINE\n8\n{layer}\n62\n{color}\n10\n{x1}\n20\n{y1}\n11\n{x2}\n21\n{y2}\n")
+    };
+    let arrow = |tip: i32, tail: i32| {
+        format!(
+            "0\nSOLID\n8\n0\n62\n0\n10\n{tip}\n20\n-20\n11\n{tail}\n21\n-21\n12\n{tail}\n22\n-19\n"
+        )
+    };
+    let dimension = line("0", 0, [0, -2, 0, -24])
+        + &line("0", 0, [120, -2, 120, -24])
+        + &line("0", 0, [0, -20, 120, -20])
+        + &arrow(0, 6)
+        + &arrow(120, 114)
+        + "0\nMTEXT\n8\n0\n10\n60\n20\n-18\n40\n4\n1\n120\n";
+    let table: String = [0, 8, 16]
+        .map(|y| line("0", 0, [0, -y, 40, -y]))
+        .into_iter()
+        .chain([0, 20, 40].map(|x| line("0", 0, [x, 0, x, -16])))
+        .collect();
+    let blocks: String = [("*D1", dimension), ("*T1", table)]
+        .map(|(name, body)| format!("0\nBLOCK\n2\n{name}\n70\n1\n{body}0\nENDBLK\n"))
+        .concat();
+    let layers = [("PLATE", 7), ("DIM", 3), ("CURVE", 1)]
+        .map(|(name, color)| format!("0\nLAYER\n2\n{name}\n70\n0\n62\n{color}\n"))
+        .concat();
+    let corners = [
+        [0, 0, 120, 0],
+        [120, 0, 120, 80],
+        [120, 80, 0, 80],
+        [0, 80, 0, 0],
+    ];
+    let shapes = corners.map(|to| line("PLATE", 256, to)).concat()
+        + "0\nDIMENSION\n8\nDIM\n2\n*D1\n"
+        + "0\nACAD_TABLE\n5\nA1\n100\nAcDbEntity\n8\nDIM\n100\nAcDbBlockReference\n2\n*T1\n\
+           10\n140\n20\n80\n100\nAcDbTable\n11\n1\n21\n0\n"
+        + "0\nLEADER\n8\nDIM\n71\n1\n76\n3\n10\n90\n20\n55\n10\n105\n20\n95\n10\n125\n20\n95\n\
+           40\n4\n"
+        + "0\nELLIPSE\n8\nCURVE\n10\n75\n20\n40\n11\n25\n21\n10\n40\n0.5\n41\n0\n42\n6.283185307179586\n"
+        + "0\nSPLINE\n8\nCURVE\n70\n8\n71\n3\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n\
+           10\n5\n20\n10\n10\n60\n20\n30\n10\n-20\n20\n50\n10\n35\n20\n70\n"
+        + "0\nSOLID\n8\nPLATE\n10\n100\n20\n5\n11\n115\n21\n5\n12\n100\n22\n20\n13\n115\n23\n20\n"
+        + "0\nTEXT\n8\n0\n10\n0\n20\n90\n40\n4\n1\nPLATE\n";
+    let sections = [
+        ("HEADER", "9\n$DIMASZ\n40\n6\n".to_owned()),
+        ("TABLES", format!("0\nTABLE\n2\nLAYER\n{layers}0\nENDTAB\n")),
+    ]
+    .into_iter()
+    .chain([("BLOCKS", blocks), ("ENTITIES", shapes)]);
+    let sections: String = sections
+        .map(|(name, body)| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n"))
+        .collect();
+    std::fs::write(path, sections + "0\nEOF\n").expect("書ける");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

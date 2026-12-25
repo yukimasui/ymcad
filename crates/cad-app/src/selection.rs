@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use cad_core::component::{self, DefinitionTable, ShownPart};
 use cad_core::geom::{intersect, Aabb, Line, Point2};
-use cad_core::{Document, Entity, EntityId, Geometry};
+use cad_core::{Document, Entity, EntityId, Geometry, GroupId};
 
 /// 選択中のエンティティ。
 ///
@@ -288,11 +288,41 @@ pub fn expand_to_group(doc: &Document, id: EntityId) -> Vec<EntityId> {
             Vec::new()
         };
     };
-    doc.entities()
-        .iter()
-        .filter(|(_, e)| e.group == Some(group) && is_selectable(doc, e))
-        .map(|(other, _)| other)
-        .collect()
+    members_of(doc, &BTreeSet::from([group]))
+}
+
+/// `selection` に一員がいるグループ。
+#[must_use]
+pub fn groups_of(doc: &Document, selection: &Selection) -> BTreeSet<GroupId> {
+    let entities = selection.iter().filter_map(|id| doc.entities().get(id));
+    entities.filter_map(|e| e.group).collect()
+}
+
+/// `selection` に、選べる一員が全部入っているグループ。
+#[must_use]
+pub fn whole_groups_of(doc: &Document, selection: &Selection) -> BTreeSet<GroupId> {
+    let mut groups = groups_of(doc, selection);
+    if groups.is_empty() {
+        return groups;
+    }
+    for (id, entity) in doc.entities().iter() {
+        if let Some(group) = entity.group.filter(|g| groups.contains(g)) {
+            if !selection.contains(id) && is_selectable(doc, entity) {
+                groups.remove(&group);
+            }
+        }
+    }
+    groups
+}
+
+/// `groups` の、選べる一員すべて（[`expand_to_group`] と同じ判定）。
+#[must_use]
+pub fn members_of(doc: &Document, groups: &BTreeSet<GroupId>) -> Vec<EntityId> {
+    let members = doc.entities().iter().filter(|(_, e)| {
+        let grouped = e.group.is_some_and(|g| groups.contains(&g));
+        grouped && is_selectable(doc, e)
+    });
+    members.map(|(id, _)| id).collect()
 }
 
 /// 矩形に掛かるエンティティを集める。インスタンスは、見えている中身だけで決める。

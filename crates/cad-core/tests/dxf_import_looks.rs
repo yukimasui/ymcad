@@ -289,6 +289,69 @@ fn every_color_and_layer_survives_saving() {
     }
 }
 
+/// 透過と、図形ごとの線種の尺度も持てない。見た目が変わらない指定は数えない。
+#[test]
+fn transparency_and_linetype_scale_are_counted() {
+    let tables = ltype("DASHED", &[1.0, -0.5]) + &layer("0", "") + &layer("D", &g(6, "DASHED"));
+    let half = 0x0200_0080;
+    let entities = [
+        line("0", &g(440, half)),
+        // 全く透けない・レイヤに従う・ブロックに従う・読めない値。
+        line("0", &g(440, 0x0200_00ff)),
+        line("0", &g(440, 0)),
+        line("0", &g(440, 0x0100_0000)),
+        line("0", &g(440, "x")),
+        line("D", &g(48, 2.0)),
+        line("0", &(g(6, "DASHED") + &g(48, 0.5))),
+        // 元のままの尺度・実線・壊れた値。
+        line("D", &g(48, 1.0)),
+        line("0", &g(48, 3.0)),
+        line("D", &g(48, "NaN")),
+    ];
+    let report = read_ok(&dxf(&tables, &entities.concat()));
+    let expected = [
+        ("図形ごとの線種の尺度", 2),
+        ("図形ごとの線種", 1),
+        ("透過", 1),
+    ];
+    assert_eq!(lost(&report), expected);
+    assert!(report.lost.iter().all(|l| l.is_look), "図形は残る");
+    let expected =
+        "見た目の一部は表せません: 図形ごとの線種の尺度 2 件、図形ごとの線種 1 件、透過 1 件";
+    assert_eq!(report.warnings, [expected]);
+}
+
+/// 開いた直後の現在レイヤは、ファイルに書いてあるもの。描いた線が見えないなら、レイヤ 0、見えるレイヤの順。
+#[test]
+fn the_current_layer_on_open_is_one_that_shows_what_is_drawn() {
+    let frozen = g(70, 1);
+    let off = g(62, -7);
+    let locked = g(70, 4);
+    let current = |zero: &str, wall: &str, setting: &str| {
+        let tables = layer("0", zero) + &layer("WALL", wall) + &layer("DOOR", "");
+        let header = section("HEADER", &(g(9, "$INSUNITS") + &g(70, 4) + setting));
+        let mut report = read_ok(&(header + &dxf(&tables, "")));
+        assert!(!report.document.is_dirty() && report.document.undo().expect("戻せる").is_none());
+        let layers = report.document.layers();
+        layers.get(layers.current()).expect("ある").name.clone()
+    };
+    let wall = g(9, "$CLAYER") + &g(8, "WALL");
+    assert_eq!(current("", "", &wall), "WALL");
+    let other_case = g(9, "$CLAYER") + &g(8, "Wall");
+    assert_eq!(current("", "", &other_case), "WALL", "大文字と小文字の違い");
+    assert_eq!(current("", "", ""), "0");
+    assert_eq!(current("", "", &(g(9, "$CLAYER") + &g(8, "NOWHERE"))), "0");
+    for hidden in [&frozen, &off, &locked] {
+        assert_eq!(current("", hidden, &wall), "0");
+        assert_eq!(current(hidden, "", &wall), "WALL");
+        assert_eq!(current(hidden, hidden, &wall), "DOOR");
+    }
+    // どのレイヤも見えない。
+    let hidden = layer("0", &frozen) + &layer("WALL", &off);
+    let report = read_ok(&dxf(&hidden, ""));
+    assert_eq!(report.document.layers().current(), cad_core::LayerId::ZERO);
+}
+
 /// 図面に見えている図形の、色の番号と線種。ブロックの中の図形も 1 つずつ。
 fn shown_looks(doc: &Document) -> Vec<(u8, LineType)> {
     let shapes = doc.entities().iter();

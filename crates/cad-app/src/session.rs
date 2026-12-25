@@ -4,15 +4,19 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use cad_core::component;
 use cad_core::geom::{Aabb, Point2};
-use cad_core::{Document, Entity, EntityId, Geometry};
+use cad_core::{Document, Entity, EntityId, Geometry, GroupId};
 
 use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
+use crate::grips::shown::ShownGrips;
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
@@ -178,6 +182,8 @@ pub struct Session {
     /// なるので、[`Self::drop_note`] は返さない。移した直後は選択が空なので、選択の版だけでは
     /// 空のまま進む操作（Undo など）で消えない。
     drop_note: Option<DropNote>,
+    /// 画面に出すグリップの一覧（図面・選択・縮尺が変わるまで使い回す）。
+    shown_grips: ShownGrips,
     /// これから置くものは置いても見えない、と前もって言った文（[`Self::foretell_unseen`]）。
     foretold: Option<String>,
 }
@@ -209,6 +215,7 @@ impl Session {
             settings: ToolSettings::default(),
             cursor: None,
             drop_note: None,
+            shown_grips: ShownGrips::default(),
             foretold: None,
         }
     }
@@ -459,6 +466,7 @@ impl Session {
         self.edit_history = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
+        self.shown_grips.clear();
         self.foretold = None;
     }
 
@@ -1023,6 +1031,9 @@ impl Session {
             Immediate::Undo | Immediate::Redo => {}
         }
 
+        let groups = selection::whole_groups_of(doc, &self.selection);
+        let crossed = selection::groups_of(doc, &self.crossed);
+        let mut is_across_edit = false;
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -1032,7 +1043,8 @@ impl Session {
             Ok(Some(name)) => {
                 self.cmdline
                     .info(format!("{}: {}", cmd.name(), display_name(name)));
-                if matches!(name, editing::ENTER_COMMAND | editing::EXIT_COMMAND) {
+                is_across_edit = matches!(name, editing::ENTER_COMMAND | editing::EXIT_COMMAND);
+                if is_across_edit {
                     self.follow_edit_history(cmd);
                 }
             }
@@ -1044,6 +1056,28 @@ impl Session {
             Err(e) => self.cmdline.error(format!("{}: {e}", cmd.name())),
         }
         self.selection.retain_editable(doc);
+        // 編集の境目では、選択は空のままにする（ADR-0079）。
+        if !is_across_edit {
+            self.select_members(&groups, &crossed, doc);
+        }
+    }
+
+    /// `groups` の、選べる一員を全部選ぶ。分解やその取り消しで一員が入れ替わっても、まとまりが欠けない。
+    ///
+    /// `crossed` は、図面が変わる前に交差窓で選んであったグループ。入れ替わった一員も、同じ窓で選んだことに
+    /// する。個別に選んだものにすると、続く STRETCH で、窓の外にあった矢印まで動く。
+    fn select_members(
+        &mut self,
+        groups: &BTreeSet<GroupId>,
+        crossed: &BTreeSet<GroupId>,
+        doc: &Document,
+    ) {
+        for id in selection::members_of(doc, groups) {
+            self.select_whole(id);
+        }
+        for id in selection::members_of(doc, &(groups & crossed)) {
+            self.crossed.insert(id);
+        }
     }
 
     /// コンポーネントの編集の出入りを取り消した・やり直した後に、編集中かどうかも合わせる。
@@ -1108,7 +1142,14 @@ impl Session {
                 self.tool = Some(tool);
             }
             StepOutcome::Apply(cmd) => {
-                self.apply_and_tell(cmd, name, None, doc);
+                let groups = selection::groups_of(doc, &self.selection);
+                let crossed = selection::groups_of(doc, &self.crossed);
+                let applied = self.apply_and_tell(cmd, name, None, doc);
+                let note = tool.note_for_groups().filter(|_| applied);
+                if let Some(note) = note.filter(|_| !groups.is_empty()) {
+                    self.select_members(&groups, &crossed, doc);
+                    self.cmdline.info(note);
+                }
             }
             StepOutcome::ApplyAndTell(cmd, note) => {
                 self.apply_and_tell(cmd, name, Some(note), doc);
@@ -1154,16 +1195,17 @@ impl Session {
         }
     }
 
-    /// 図面へ適用し、できたら `note` を知らせる。結果に見えないものがあれば、それも言う。
+    /// 図面へ適用し、できたら `note` を知らせる。結果に見えないものがあれば、それも言う。できたかを返す。
     fn apply_and_tell(
         &mut self,
         cmd: Box<dyn cad_core::Command>,
         name: &'static str,
         note: Option<String>,
         doc: &mut Document,
-    ) {
+    ) -> bool {
         let shown = unseen::Before::new(doc, self.selection.to_vec());
-        if self.apply(cmd, name, doc) {
+        let applied = self.apply(cmd, name, doc);
+        if applied {
             if let Some(note) = note {
                 self.cmdline.info(note);
             }
@@ -1173,6 +1215,7 @@ impl Session {
             }
             self.tell_unseen(shown.note(doc));
         }
+        applied
     }
 
     /// 置き場所を聞いているコンポーネントが、置いても見えないものなら、決めさせる前に言う（Issue #142）。
@@ -1242,8 +1285,11 @@ impl Session {
         picker: &mut dyn Picker,
     ) -> ClickTarget {
         if !shift && self.grips_enabled() {
-            if let Some(g) = grips::hit(&self.grips(doc), model, pick_tolerance) {
-                return ClickTarget::Grip(g);
+            let shown = self.grips(doc, pick_tolerance);
+            if let Some(g) = grips::hit(&shown, model, pick_tolerance) {
+                let group = g.whole_group().and_then(|id| doc.groups().get(id));
+                let name = group.map(|group| group.name.clone());
+                return ClickTarget::Grip(g.named(name));
             }
         }
         match self.pick_stage() {
@@ -1428,30 +1474,24 @@ impl Session {
     /// 編集できない図形（削除・ロック・非表示）と、インプレース編集中に束縛（式）の付いた図形には
     /// 出さない。束縛の付いた座標を動かしても、`ENDCOMP` で書き戻すと式の値で上書きされ、
     /// 動かした形が黙って消えるため（プロパティパネルと同じ。`EditSession::is_bound`）。
+    ///
+    /// `pick_tolerance` は [`Self::click_target`] に渡すのと同じ拾い半径。混み合ったグリップを間引く
+    /// 間隔が決まるので、描くときも同じ値を渡す（見えているものと掴めるものを一致させる）。
     #[must_use]
-    pub fn grips(&self, doc: &Document) -> Vec<Grip> {
+    pub fn grips(&self, doc: &Document, pick_tolerance: f64) -> Rc<[Grip]> {
         let tool_allows = self.tool.as_ref().is_none_or(|t| t.grip().is_some());
         if !tool_allows || !self.grips_allowed_for_selection() {
-            return Vec::new();
+            return Rc::default();
         }
-        let mut out = Vec::new();
-        for id in self.selection.iter() {
-            if !selection::is_editable(doc, id) {
-                continue;
+        let bound = match &self.editing {
+            Some(e) => {
+                let ids = self.selection.iter();
+                ids.filter(|id| e.is_bound(doc, *id)).collect()
             }
-            if self.editing.as_ref().is_some_and(|e| e.is_bound(doc, id)) {
-                continue;
-            }
-            let Some(entity) = doc.entities().get(id) else {
-                continue;
-            };
-            out.extend(
-                grips::grips_of(&entity.geom)
-                    .into_iter()
-                    .map(|(handle, at)| Grip { id, handle, at }),
-            );
-        }
-        out
+            None => Vec::new(),
+        };
+        self.shown_grips
+            .get(doc, &self.selection, bound, pick_tolerance)
     }
 
     /// 掴んでいるグリップ（赤く描く）。掴んでいなければ空。

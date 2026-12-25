@@ -342,10 +342,10 @@ fn empty_enter_after_a_grip_edit_does_not_repeat_it() {
 #[test]
 fn no_grips_while_a_command_runs_or_waits_for_a_selection() {
     let (mut s, mut doc, id) = selected_line();
-    assert!(!s.grips(&doc).is_empty(), "前提: 待機中は出る");
+    assert!(!s.grips(&doc, PICK).is_empty(), "前提: 待機中は出る");
 
     feed(&mut s, &mut doc, "LINE");
-    assert!(s.grips(&doc).is_empty(), "LINE の実行中");
+    assert!(s.grips(&doc, PICK).is_empty(), "LINE の実行中");
     assert!(!s.grips_enabled());
     assert_eq!(
         s.click_target(p(10.0, 0.0), PICK, false, &doc, &mut selection::ScanAll),
@@ -359,7 +359,7 @@ fn no_grips_while_a_command_runs_or_waits_for_a_selection() {
     click(&mut s, &mut doc, p(5.0, 0.0));
     assert!(s.selection.contains(id), "前提: 選択待ちで選んだ");
     assert_eq!(s.active_command(), Some("ERASE"));
-    assert!(s.grips(&doc).is_empty(), "選択待ち");
+    assert!(s.grips(&doc, PICK).is_empty(), "選択待ち");
     click(&mut s, &mut doc, p(10.0, 0.0));
     assert!(!s.is_gripping(), "選択待ちでは掴まない");
 }
@@ -404,7 +404,7 @@ fn too_many_selected_entities_show_no_grips() {
     s.selection.insert(ids[MAX_GRIP_SELECTION]);
     assert!(!s.grips_enabled(), "上限を超えたら出ない");
     assert!(s.grips_suppressed(), "知らせる");
-    assert!(s.grips(&doc).is_empty());
+    assert!(s.grips(&doc, PICK).is_empty());
     assert!(matches!(
         s.click_target(p(10.0, 0.0), PICK, false, &doc, &mut selection::ScanAll),
         ClickTarget::Select(_)
@@ -455,7 +455,7 @@ fn bound_entities_in_a_component_edit_have_no_grips() {
     let entered: Vec<EntityId> = doc.entities().ids().collect();
     s.selection.insert(entered[0]);
     s.selection.insert(entered[1]);
-    let with_grips: Vec<EntityId> = s.grips(&doc).iter().map(|g| g.id).collect();
+    let with_grips: Vec<EntityId> = s.grips(&doc, PICK).iter().map(|g| g.id).collect();
     assert!(with_grips.contains(&entered[0]), "束縛の無い中身には出る");
     assert!(
         !with_grips.contains(&entered[1]),
@@ -553,6 +553,16 @@ fn replacing_the_document_drops_the_grip_and_the_selection() {
     s.document_replaced();
     assert!(!s.is_gripping());
     assert!(s.selection.is_empty(), "前の図面の ID を残さない");
+}
+
+/// 図面を入れ替えたら、前の図面のグリップの一覧も手放す。
+#[test]
+fn replacing_the_document_lets_go_of_the_list_of_grips() {
+    let (mut s, doc, _) = selected_line();
+    let shown = std::rc::Rc::downgrade(&s.grips(&doc, PICK));
+    assert!(shown.upgrade().is_some(), "前提: 使い回すために持っている");
+    s.document_replaced();
+    assert!(shown.upgrade().is_none());
 }
 
 /// リボンを押したらグリップを取り消し、選択を残したままそのコマンドを始める。
@@ -832,4 +842,108 @@ fn stretch_widens_a_rounded_rectangle_as_the_caution_says() {
     feed(&mut s, &mut doc, "0,0");
     feed(&mut s, &mut doc, "10,0");
     assert_eq!(geom(&doc, id), rounded(50.0));
+}
+
+// ---- まとまり（グループ） --------------------------------------------------
+
+/// 線分 2 本のグループを選んだ状態。範囲は (0,0)〜(10,6)。
+fn selected_group() -> (Session, Document, Vec<EntityId>) {
+    let mut doc = Document::new();
+    let ids = vec![
+        add(&mut doc, line_geom(p(0.0, 0.0), p(10.0, 0.0))),
+        add(&mut doc, line_geom(p(0.0, 0.0), p(0.0, 6.0))),
+    ];
+    let group = cad_core::command::CreateGroup::new("GROUP", "角", ids.clone());
+    doc.apply(Box::new(group)).expect("まとめる");
+    let mut s = Session::new();
+    ids.iter().for_each(|id| s.selection.insert(*id));
+    (s, doc, ids)
+}
+
+/// 取り消し・やり直しは、一部だけ選んであったグループを広げない。
+#[test]
+fn undo_does_not_widen_a_partly_selected_group() {
+    let (mut s, mut doc, ids) = selected_group();
+    add(&mut doc, line_geom(p(50.0, 0.0), p(60.0, 0.0)));
+    s.selection.remove(ids[1]);
+    for command in ["UNDO", "REDO"] {
+        feed(&mut s, &mut doc, command);
+        assert_eq!(s.selection.to_vec(), [ids[0]], "{command}");
+    }
+}
+
+/// 自分で作ったグループも、真ん中の 1 つで全部動く。線の真ん中や端は掴めない。
+#[test]
+fn a_group_moves_as_one_from_its_middle() {
+    let (mut s, mut doc, ids) = selected_group();
+    for own in [p(10.0, 0.0), p(5.0, 0.0), p(0.0, 6.0)] {
+        click(&mut s, &mut doc, own);
+        assert!(!s.is_gripping(), "一員ごとの点は出ない: {own:?}");
+    }
+
+    let target = s.click_target(p(5.0, 3.0), PICK, false, &doc, &mut selection::ScanAll);
+    let ClickTarget::Grip(grip) = &target else {
+        panic!("真ん中: {target:?}");
+    };
+    assert_eq!(grip.label(), "まとめて移動（角）");
+
+    click(&mut s, &mut doc, p(5.0, 3.0));
+    assert!(s.is_gripping());
+    // 名前は、案内が打つ選択肢と取り違えるので、プロンプトには入れない。
+    assert_eq!(
+        s.prompt(),
+        "** まとめて移動 ** 点を指定 (空の Enter・Esc で取り消し):"
+    );
+    assert_eq!(s.preview(Some(p(6.0, 5.0)), &doc).len(), 2, "仮の形も全部");
+    click(&mut s, &mut doc, p(6.0, 5.0));
+    assert_eq!(geom(&doc, ids[0]), line_geom(p(1.0, 2.0), p(11.0, 2.0)));
+    assert_eq!(geom(&doc, ids[1]), line_geom(p(1.0, 2.0), p(1.0, 8.0)));
+
+    assert_eq!(doc.undo().expect("戻せる"), Some("GRIP"), "Undo 1 回");
+    assert_eq!(geom(&doc, ids[0]), line_geom(p(0.0, 0.0), p(10.0, 0.0)));
+    assert_eq!(geom(&doc, ids[1]), line_geom(p(0.0, 0.0), p(0.0, 6.0)));
+}
+
+/// 長さと角度は、掴んだ点からの移動量。元の位置なら何も変えない。
+#[test]
+fn a_group_grip_takes_distances_from_where_it_was() {
+    let (mut s, mut doc, ids) = selected_group();
+    click(&mut s, &mut doc, p(5.0, 3.0));
+    feed(&mut s, &mut doc, "@10,0");
+    assert_eq!(geom(&doc, ids[1]), line_geom(p(10.0, 0.0), p(10.0, 6.0)));
+
+    let revision = doc.revision();
+    click(&mut s, &mut doc, p(15.0, 3.0));
+    click(&mut s, &mut doc, p(15.0, 3.0));
+    assert!(!s.is_gripping());
+    assert_eq!(doc.revision(), revision, "履歴を増やさない");
+}
+
+/// ロックしたレイヤの一員は選ばれないので、`MOVE` と同じく残る。残りの選べる一員はまとめて動く。
+#[test]
+fn a_locked_member_stays_like_with_move() {
+    let (mut s, mut doc, ids) = selected_group();
+    let locked = add(&mut doc, line_geom(p(0.0, 9.0), p(9.0, 9.0)));
+    doc.apply(Box::new(AddLayer::new("鍵", AciColor::WHITE)))
+        .expect("足せる");
+    let layer = doc.layers().by_name("鍵").expect("ある");
+    let mut members = ids.clone();
+    members.push(locked);
+    for cmd in [
+        Box::new(cad_core::command::CreateGroup::new("GROUP", "三", members))
+            as Box<dyn cad_core::Command>,
+        Box::new(cad_core::command::MoveEntitiesToLayer::new(
+            vec![locked],
+            layer,
+        )),
+        Box::new(SetLayerProperties::new(layer).locked(true)),
+    ] {
+        doc.apply(cmd).expect("できる");
+    }
+    click(&mut s, &mut doc, p(5.0, 3.0));
+    assert!(s.is_gripping(), "選べる 2 本の真ん中");
+    click(&mut s, &mut doc, p(5.0, 4.0));
+    assert_eq!(geom(&doc, ids[0]), line_geom(p(0.0, 1.0), p(10.0, 1.0)));
+    assert_eq!(geom(&doc, ids[1]), line_geom(p(0.0, 1.0), p(0.0, 7.0)));
+    assert_eq!(geom(&doc, locked), line_geom(p(0.0, 9.0), p(9.0, 9.0)));
 }

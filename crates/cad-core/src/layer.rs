@@ -398,6 +398,20 @@ impl LayerTable {
         self.current
     }
 
+    /// ファイルを開いた直後に、現在レイヤにするもの。
+    ///
+    /// `preferred`、レイヤ `"0"`、ID の小さい順に見て、最初の、描いた線が見えて選べるもの。どれも
+    /// 見えないかロックされていれば `"0"`。画面の操作では現在レイヤを隠せないが、レイヤ `"0"` を隠した
+    /// ファイルを開くと、描いた線が出ない（Issue #132・#138）。
+    #[must_use]
+    pub fn current_on_open(&self, preferred: Option<LayerId>) -> LayerId {
+        let first = preferred.into_iter().chain([LayerId::ZERO]);
+        first
+            .chain(self.iter().map(|(id, _)| id))
+            .find(|id| self.get(*id).is_some_and(Layer::is_editable))
+            .unwrap_or(LayerId::ZERO)
+    }
+
     /// ID 昇順で走査する。
     pub fn iter(&self) -> impl Iterator<Item = (LayerId, &Layer)> + '_ {
         self.layers.iter().enumerate().filter_map(|(i, l)| {

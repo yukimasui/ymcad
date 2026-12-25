@@ -3,13 +3,17 @@
 //! # 方針
 //!
 //! - 知らないセクション・知らないエンティティ種別は **エラーにせず読み飛ばす**。
-//!   現実の DXF ファイルには本プロトタイプが扱わない要素（`TEXT`, `DIMENSION`, …）が
+//!   現実の DXF ファイルには本プロトタイプが扱わない要素（`TEXT`, `HATCH`, …）が
 //!   大量に含まれるため。読まなかった種類と件数は警告で返す（[`ReadReport`]）。
 //! - `LINE` / `CIRCLE` / `ARC` / `POLYLINE`+`VERTEX`+`SEQEND` / `LWPOLYLINE` / `INSERT` は理解する。
 //!   ポリラインは 2 形式ともポリラインとして読み込む（自分では `POLYLINE` 形式でしか
 //!   書き出さないが、他アプリが吐いた `LWPOLYLINE` も受け付ける）。頂点のふくらみ（42）は
 //!   円弧の区間になる。太さは表示しないので、あれば警告する。同じ `POLYLINE` で書かれるメッシュは、
 //!   上から見た辺の線にする（[`mesh`]）。
+//! - 同じ種類の無い図形も、線として出せるものは今ある図形にする（ADR-0078）。`SPLINE` / `ELLIPSE` は円弧を
+//!   つないだポリライン（[`curve`]）、寸法・表・引き出し線は線だけのグループ、`SOLID` / `TRACE` は輪郭、
+//!   `3DFACE` は辺の線（[`shapes`]・[`leader`]）。そうしたことは警告で返す。
+//! - `OBJECTS` セクションからは、図形のまとまり（`GROUP`）とブロック参照の切り抜きを数えるだけ（[`objects`]）。
 //! - `BLOCKS` セクションのブロックはコンポーネント定義に、`INSERT` はインスタンスにする
 //!   （Issue #109、ADR-0050）。組み立ては [`build`] を参照。
 //! - 図面に入れるのは、モデル空間の見えている図形だけ。用紙（レイアウト）の図形と、非表示（60）の図形は、
@@ -30,19 +34,25 @@
 //!   続きを読むと、形の違う図面を黙って見せることになるため。
 
 mod build;
+mod curve;
+mod leader;
 mod linetype;
 mod looks;
 mod lost;
 mod mesh;
+mod objects;
 mod range;
+mod shapes;
 mod xform;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use leader::DimStyles;
 use linetype::Linetypes;
 use looks::OwnLooks;
 use lost::Kinds;
+use objects::{Handle, Objects};
 
 use super::{binary, deg_to_rad, encoding};
 use crate::document::Document;
@@ -177,10 +187,16 @@ struct Reader<'a> {
     broken: usize,
     /// もう探した 1677 万色（420）→ [`looks::true_color`] の結果。
     true_colors: HashMap<&'a str, Option<(AciColor, bool)>>,
+    /// レイヤの名前（ファイルに書いてあるまま）→ 番号。
+    layers: HashMap<&'a str, usize>,
+    /// ブロックの名前（大文字にそろえたもの）→ 番号。
+    blocks: HashMap<String, usize>,
+    curves: curve::Budget,
+    dim_styles: DimStyles,
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &'a str) -> Result<Self> {
+    fn new(text: &'a str, limits: &build::Limits) -> Result<Self> {
         let mut reader = Self {
             lines: Lines::new(text),
             next: None,
@@ -189,6 +205,10 @@ impl<'a> Reader<'a> {
             record: "",
             broken: 0,
             true_colors: HashMap::new(),
+            layers: HashMap::new(),
+            blocks: HashMap::new(),
+            curves: curve::Budget::new(limits.fine_vertices, limits.max_vertices),
+            dim_styles: DimStyles::default(),
         };
         reader.advance()?;
         Ok(reader)
@@ -289,6 +309,30 @@ impl<'a> Reader<'a> {
     fn true_color(&mut self, value: &'a str) -> Option<(AciColor, bool)> {
         let known = self.true_colors.entry(value);
         *known.or_insert_with(|| looks::true_color(value))
+    }
+
+    /// レイヤの名前の番号。出てきた順に 0 から。
+    ///
+    /// 図形にもブロックの参照にも、名前でなく番号を持たせる。名前のままだと、並べたブロックの図形を増やすたびに
+    /// 引き直すことになり、5 万文字の名前がある 50 KB の DXF で 15 秒かかった。
+    fn layer_number(&mut self, name: &'a str) -> usize {
+        let next = self.layers.len();
+        *self.layers.entry(name).or_insert(next)
+    }
+
+    /// ブロックの名前の番号。DXF のブロック名は大文字・小文字を区別しない。
+    fn block_number(&mut self, name: &str) -> usize {
+        let next = self.blocks.len();
+        *self.blocks.entry(name.to_uppercase()).or_insert(next)
+    }
+
+    /// 番号の順に並べた、レイヤの名前。
+    fn layer_names(&self) -> Vec<String> {
+        let mut names = vec![String::new(); self.layers.len()];
+        for (name, number) in &self.layers {
+            names[*number] = encoding::unescape(name);
+        }
+        names
     }
 }
 
@@ -422,6 +466,23 @@ struct LayerRecord {
     lineweight: i32,
 }
 
+// ---- HEADER セクション ------------------------------------------------------
+
+/// `HEADER` セクションから、使う設定を読む。名前（9）の後ろに、値の組が続く。
+fn parse_header(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
+    let mut attrs = Vec::new();
+    reader.read_attrs(&mut attrs)?;
+    for pair in attrs.windows(2) {
+        if let [Pair { code: 9, value, .. }, setting] = pair {
+            if *value == "$CLAYER" {
+                out.current_layer = Some(encoding::unescape(setting.value));
+            }
+            reader.dim_styles.take_header(value, *setting);
+        }
+    }
+    Ok(())
+}
+
 // ---- TABLES セクション ------------------------------------------------------
 
 fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
@@ -476,6 +537,7 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
         match record.kind {
             "LAYER" => out.layers.extend(build_layer_record(&record.attrs)?),
             "LTYPE" => out.linetypes.add(&record.attrs),
+            "DIMSTYLE" => reader.dim_styles.add(&record),
             _ => {}
         }
     }
@@ -550,12 +612,17 @@ const Y_AXIS: Line = Line {
 #[derive(Default)]
 struct Parsed {
     layers: Vec<LayerRecord>,
+    /// ヘッダに書いてある、現在レイヤの名前（`$CLAYER`）。
+    current_layer: Option<String>,
+    /// 図形のレイヤの名前（[`RawEntity::layer`] の順）。
+    layer_names: Vec<String>,
     linetypes: Linetypes,
     blocks: Vec<BlockRecord>,
     /// `ENTITIES` の、モデル空間の図形。
     model: Contents,
     /// `ENTITIES` の、用紙（レイアウト）の図形。
     paper: Contents,
+    objects: Objects,
 }
 
 /// モデル空間・用紙・ブロックの、どれか 1 つの中身。
@@ -576,12 +643,14 @@ impl Contents {
     }
 }
 
-/// 読んだ図形 1 つ。レイヤは名前のまま持ち、`Document` の組み立てで解決する。
+/// 読んだ図形 1 つ。
 struct RawEntity {
     /// DXF の種類名。
     kind: &'static str,
+    handle: Handle,
     shape: RawShape,
-    layer: String,
+    /// レイヤの名前の番号（[`Parsed::layer_names`]）。`Document` の組み立てで解決する。
+    layer: usize,
     color: ColorSpec,
     looks: OwnLooks,
 }
@@ -590,13 +659,25 @@ struct RawEntity {
 enum RawShape {
     /// 線分・円・円弧・ポリライン（ワールド座標、またはブロック座標）。
     Geom(Geometry),
-    /// メッシュを直した線（1 本以上）。
-    Mesh(Vec<Geometry>),
+    /// 1 つの図形を直した、何本かの線（1 本以上）。
+    Lines(Vec<Geometry>),
     /// ブロック参照。
     Insert(InsertRecord),
+    /// 絵をブロックに描いてある図形（寸法・表）。置いた所の図形として、ばらの線で出す。
+    Picture(InsertRecord),
 }
 
 impl RawShape {
+    /// ブロックへの参照なら、その中身。
+    ///
+    /// 参照をたどる所は、ここを通す。`Insert` だけを見ると、自分を指す寸法のような循環を見落とす。
+    fn reference(&self) -> Option<&InsertRecord> {
+        match self {
+            Self::Insert(rec) | Self::Picture(rec) => Some(rec),
+            Self::Geom(_) | Self::Lines(_) => None,
+        }
+    }
+
     /// 押し出し方向が Z<0 の図形を、ワールドへ移す。
     ///
     /// 鏡像に `Geometry::mirrored` を使うのは、円弧の開始角・終了角の入れ替え
@@ -604,21 +685,20 @@ impl RawShape {
     fn mirrored(self) -> Self {
         match self {
             Self::Geom(geom) => Self::Geom(geom.mirrored(&Y_AXIS)),
-            Self::Mesh(lines) => {
-                Self::Mesh(lines.iter().map(|geom| geom.mirrored(&Y_AXIS)).collect())
+            Self::Lines(lines) => {
+                Self::Lines(lines.iter().map(|geom| geom.mirrored(&Y_AXIS)).collect())
             }
-            Self::Insert(rec) => Self::Insert(InsertRecord {
-                mirror_ocs: true,
-                ..rec
-            }),
+            Self::Insert(rec) => Self::Insert(rec.mirrored()),
+            Self::Picture(rec) => Self::Picture(rec.mirrored()),
         }
     }
 }
 
 /// `INSERT` 1 件ぶんの中間表現。
 struct InsertRecord {
-    /// 参照するブロック名（2）。
+    /// 参照するブロック名（2）と、その番号（[`Reader::block_number`]）。
     block: String,
+    key: usize,
     /// 挿入点（10/20、OCS）。
     insert: Point2,
     /// X / Y 倍率（41/42、既定 1）。43（Z）は 2D なので使わない。
@@ -636,10 +716,37 @@ struct InsertRecord {
     row_spacing: f64,
 }
 
+impl InsertRecord {
+    /// `block`（番号は `key`）を、`insert` に `rotation` 回して、そのままの大きさで 1 つ置く。
+    fn at(block: String, key: usize, insert: Point2, rotation: f64) -> Self {
+        Self {
+            block,
+            key,
+            insert,
+            sx: 1.0,
+            sy: 1.0,
+            rotation,
+            mirror_ocs: false,
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+        }
+    }
+
+    fn mirrored(self) -> Self {
+        Self {
+            mirror_ocs: true,
+            ..self
+        }
+    }
+}
+
 /// `BLOCK` … `ENDBLK` 1 つぶんの中間表現。
 struct BlockRecord {
-    /// ブロック名（2）。
+    /// ブロック名（2）と、その番号（[`Reader::block_number`]）。
     name: String,
+    key: usize,
     /// フラグ（70）。1 = 匿名、4 = 外部参照、8 = 外部参照のオーバーレイ。
     flags: i32,
     /// 基点（10/20）。
@@ -664,6 +771,12 @@ struct Tally {
     viewports: usize,
     /// 線に直したメッシュの件数。
     meshes: usize,
+    /// ymcad に同じ種類が無く、今ある図形の線にした図形。
+    simplified: Kinds,
+    /// そのうち、曲線が多いので、粗く近似したものの件数。
+    coarse: usize,
+    /// 曲線が多すぎるので読まなかった図形。
+    too_many: Kinds,
     /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
     broken_bulges: usize,
 }
@@ -691,7 +804,8 @@ impl Tally {
     /// 読まなかった図形。
     fn left_out(&self) -> Kinds {
         let mut kinds = Kinds::default();
-        for part in [&self.unread, &self.hidden, &self.oblique, &self.broken] {
+        let reasons = [&self.unread, &self.hidden, &self.oblique];
+        for part in reasons.into_iter().chain([&self.broken, &self.too_many]) {
             kinds.absorb(part);
         }
         kinds
@@ -703,6 +817,9 @@ impl Tally {
         self.oblique.absorb(&other.oblique);
         self.broken.absorb(&other.broken);
         self.meshes += other.meshes;
+        self.simplified.absorb(&other.simplified);
+        self.coarse += other.coarse;
+        self.too_many.absorb(&other.too_many);
         self.broken_bulges += other.broken_bulges;
     }
 }
@@ -711,27 +828,41 @@ impl Tally {
 
 /// 図形に共通する属性。
 struct CommonAttrs {
-    layer: String,
+    layer: usize,
     color: ColorSpec,
     ocs: Ocs,
     looks: OwnLooks,
+    /// 押し出し方向の値が読めない。`shapes::KINDS` の図形だけ。
+    is_broken: bool,
 }
 
 impl CommonAttrs {
+    /// 読めない値は、エラーにする（ADR-0070 の決定 4）。ただし、前は読み飛ばしていた種類（`shapes::KINDS`）では、
+    /// 値 1 つのために、開けていたファイルを開けなくしない。色は書いていないものとし、押し出し方向は、その図形だけを
+    /// 値の壊れた図形にする。
     fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Result<Self> {
+        let is_lenient = shapes::KINDS.contains(&record.kind);
         let mut layer = "0";
         let mut color = ColorSpec::ByLayer;
         let mut true_color = None;
         let mut looks = OwnLooks::default();
         let mut extrusion = [0.0, 0.0, 1.0];
-        for &p in &record.attrs {
+        for &p in shapes::common_attrs(record) {
             match p.code {
                 8 => layer = p.value,
-                62 => color = color_from_pair(p, &mut looks)?,
+                62 => match color_from_pair(p, &mut looks) {
+                    Err(_) if is_lenient => {}
+                    read => color = read?,
+                },
                 420 => true_color = reader.true_color(p.value),
-                210 => extrusion[0] = parse_f64_pair(p)?,
-                220 => extrusion[1] = parse_f64_pair(p)?,
-                230 => extrusion[2] = parse_f64_pair(p)?,
+                210 | 220 | 230 => {
+                    let i = usize::from(p.code >= 220) + usize::from(p.code == 230);
+                    extrusion[i] = if is_lenient {
+                        curve::number(p)
+                    } else {
+                        parse_f64_pair(p)?
+                    };
+                }
                 _ => looks.take(p),
             }
         }
@@ -741,10 +872,11 @@ impl CommonAttrs {
             looks.is_byblock = false;
         }
         Ok(Self {
-            layer: encoding::unescape(layer),
+            layer: reader.layer_number(layer),
             color,
             ocs: Ocs::from_extrusion(extrusion),
             looks,
+            is_broken: is_lenient && !extrusion.iter().all(|e| e.is_finite()),
         })
     }
 }
@@ -896,7 +1028,7 @@ fn parse_polyline(
         return Ok(RawShape::Geom(Geometry::Polyline(polyline)));
     }
     let points: Vec<Point2> = polyline.points().collect();
-    Ok(RawShape::Mesh(if flags & POLYFACE_MESH != 0 {
+    Ok(RawShape::Lines(if flags & POLYFACE_MESH != 0 {
         mesh::faces(&points, &faces)
     } else {
         let [rows, columns] = if is_fitted { [73, 74] } else { [71, 72] };
@@ -946,7 +1078,7 @@ fn parse_lwpolyline(
 }
 
 /// `INSERT`（と MINSERT）を読む。
-fn parse_insert(record: &Record<'_>) -> Result<InsertRecord> {
+fn parse_insert(reader: &mut Reader<'_>, record: &Record<'_>) -> Result<InsertRecord> {
     let mut block = String::new();
     let (mut ix, mut iy) = (0.0, 0.0);
     let (mut sx, mut sy, mut rot_deg) = (1.0, 1.0, 0.0);
@@ -970,21 +1102,20 @@ fn parse_insert(record: &Record<'_>) -> Result<InsertRecord> {
     let count = |n: i32| u32::try_from(n).unwrap_or(0).max(1);
     // 1 列・1 行なら、間隔は使わない。
     let spacing = |n: i32, spacing: f64| if n > 1 { spacing } else { 0.0 };
+    let key = reader.block_number(&block);
+    let insert = Point2::new(ix, iy);
     Ok(InsertRecord {
-        block,
-        insert: Point2::new(ix, iy),
         sx,
         sy,
-        rotation: deg_to_rad(rot_deg),
-        mirror_ocs: false,
         cols: count(cols),
         rows: count(rows),
         col_spacing: spacing(cols, col_spacing),
         row_spacing: spacing(rows, row_spacing),
+        ..InsertRecord::at(block, key, insert, deg_to_rad(rot_deg))
     })
 }
 
-/// 読める種類の図形。
+/// そのままの形で読める種類の図形。ほかに、線にして読める種類がある（[`shapes::KINDS`]）。
 const READABLE: [&str; 6] = ["LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE", "INSERT"];
 
 /// 図形 1 つを `out` に足す。読まない図形は、理由ごとに数える。
@@ -1017,19 +1148,38 @@ fn parse_entity<'a>(
         tally.hidden.add(record.kind);
         return Ok(());
     }
-    let Some(kind) = READABLE.into_iter().find(|kind| *kind == record.kind) else {
+    let mut readable = READABLE.into_iter().chain(shapes::KINDS);
+    let Some(kind) = readable.find(|kind| *kind == record.kind) else {
         tally.unread.add(record.kind);
         return Ok(());
     };
 
     let mut common = CommonAttrs::read(reader, record)?;
+    if common.is_broken {
+        tally.broken.add(kind);
+        return Ok(());
+    }
+    reader.curves.start();
     let shape = match kind {
         "LINE" => RawShape::Geom(parse_line(record, &mut common)?),
         "CIRCLE" => RawShape::Geom(parse_circle(record)?),
         "ARC" => RawShape::Geom(parse_arc(record)?),
         "POLYLINE" => parse_polyline(reader, record, &mut common, tally)?,
         "LWPOLYLINE" => RawShape::Geom(parse_lwpolyline(record, &mut common, tally)?),
-        _ => RawShape::Insert(parse_insert(record)?),
+        "INSERT" => RawShape::Insert(parse_insert(reader, record)?),
+        _ => match shapes::parse(reader, record, &mut common) {
+            Some(shape) => shape,
+            None => {
+                // 文字だけのマルチ引き出し線・辺を全部隠した面・真上へ伸びる作図線は、壊れていない。
+                let kinds = match kind {
+                    _ if reader.curves.is_over => &mut tally.too_many,
+                    "MULTILEADER" | "MLEADER" | "3DFACE" | "XLINE" => &mut tally.unread,
+                    _ => &mut tally.broken,
+                };
+                kinds.add(kind);
+                return Ok(());
+            }
+        },
     };
     let shape = match common.ocs {
         Ocs::Identity => shape,
@@ -1042,17 +1192,23 @@ fn parse_entity<'a>(
     let is_sound = match &shape {
         RawShape::Geom(geom) => range::is_sound(geom),
         // 頂点や面の数が壊れていると、線が 1 本も引けない。
-        RawShape::Mesh(lines) => !lines.is_empty() && lines.iter().all(range::is_sound),
+        RawShape::Lines(lines) => !lines.is_empty() && lines.iter().all(range::is_sound),
         // 参照先の大きさが分かってから調べる。
-        RawShape::Insert(_) => true,
+        RawShape::Insert(_) | RawShape::Picture(_) => true,
     };
     if !is_sound {
         tally.broken.add(kind);
         return Ok(());
     }
-    tally.meshes += usize::from(matches!(shape, RawShape::Mesh(_)));
+    if shapes::is_simplified(kind, &shape) {
+        tally.simplified.add(kind);
+        tally.coarse += usize::from(reader.curves.is_coarse);
+    } else if matches!(shape, RawShape::Lines(_)) {
+        tally.meshes += 1;
+    }
     out.entities.push(RawEntity {
         kind,
+        handle: record.find(5).map_or(0, |p| objects::handle(p.value)),
         shape,
         layer: common.layer,
         color: common.color,
@@ -1106,8 +1262,10 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
             _ => {}
         }
     }
+    let name = name.or(alt_name).unwrap_or_default();
     let mut block = BlockRecord {
-        name: name.or(alt_name).unwrap_or_default(),
+        key: reader.block_number(&name),
+        name,
         flags,
         base: Point2::new(bx, by),
         contents: Contents::default(),
@@ -1178,7 +1336,7 @@ pub fn read_from_str(text: &str) -> Result<ReadReport> {
 /// [`read_from_str`] の本体。上限をテストから差し込めるように分けてある。
 fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
     let cut = cut_short(text);
-    let mut reader = Reader::new(&text[..cut.unwrap_or(text.len())])?;
+    let mut reader = Reader::new(&text[..cut.unwrap_or(text.len())], &limits)?;
     let mut parsed = Parsed::default();
     let mut has_entities = false;
 
@@ -1187,13 +1345,15 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
             continue;
         }
         match reader.next.map(|name| name.value) {
+            Some("HEADER") => parse_header(&mut reader, &mut parsed)?,
             Some("TABLES") => parse_tables(&mut reader, &mut parsed)?,
             Some("BLOCKS") => parse_blocks(&mut reader, &mut parsed.blocks)?,
             Some("ENTITIES") => {
                 has_entities = true;
                 parse_entities(&mut reader, &mut parsed)?;
             }
-            Some("HEADER" | "CLASSES" | "OBJECTS" | "THUMBNAILIMAGE" | "ACDSDATA") => {}
+            Some("OBJECTS") => objects::parse(&mut reader, &mut parsed.objects)?,
+            Some("CLASSES" | "THUMBNAILIMAGE" | "ACDSDATA") => {}
             // 名前が壊れている。中身は読めない。
             _ => reader.broken += 1,
         }
@@ -1207,6 +1367,7 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
                 .to_owned(),
         });
     }
+    parsed.layer_names = reader.layer_names();
     let mut report = build::build_document(parsed, limits)?;
     if cut.is_some() {
         let warning = format!(

@@ -647,7 +647,8 @@ fn saving_an_edit_that_cannot_end_warns_and_leaves_the_drawing_unsaved() {
     let dir = TempDir::new("edit_saved_loose");
     let warning = format!("{SAVED_LOOSE}\n  {HOW_TO_FIX}");
     // DXF で失われるもの。直し方と離れないように、編集の警告より先に出る。
-    let of_dxf = "グループ 1 個は DXF R12 に無いため失われます（図形は残ります）\n  \
+    let of_dxf =
+        "まとまり（グループ）1 個は、DXF に保存できません。次に開くと 1 つずつの図形になります\n  \
         コンポーネント 1 件のパラメータは DXF R12 に無いため失われます\
         （形はそのまま残ります）\n  ";
     // 決まっている保存先へ書いたときと、別の名前にしたとき。3 つ目の入り口（終了の前の確認）は
