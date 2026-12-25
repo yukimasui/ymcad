@@ -10,6 +10,7 @@ use super::aim::Aim;
 use super::Session;
 use crate::selection::Picker;
 use crate::tools::component::EditComponentTool;
+use crate::tools::dimension::edit::{shown_template, DimTextTool};
 use crate::tools::text::{first_height, TextEditTool, TextEntry};
 use crate::tools::{Immediate, StepInput, Tool, ToolSettings};
 
@@ -162,7 +163,7 @@ impl Session {
         self.mark_box_start();
     }
 
-    /// ダブルクリックした図形の編集を始める。文字なら打ち直し、コンポーネントの配置なら中身の編集。
+    /// ダブルクリックした図形の編集を始める。文字と寸法なら打ち直し、コンポーネントの配置なら中身の編集。
     /// 始めたら `true`（そのクリックは、選択や点の指定には使わない）。
     ///
     /// 選んである図形では、1 回目のクリックがグリップを掴んでいることがある。まだ動かしていないので、
@@ -180,9 +181,14 @@ impl Session {
         let Some(id) = picker.pick(doc, at, pick_tolerance) else {
             return false;
         };
+        let mut first = String::new();
         let tool: Box<dyn Tool> = match doc.entities().get(id).map(|e| &e.geom) {
             Some(Geometry::Text(_)) => Box::new(TextEditTool::default()),
             Some(Geometry::Instance(_)) => Box::new(EditComponentTool),
+            Some(Geometry::Dimension(dim)) => {
+                shown_template(dim).clone_into(&mut first);
+                Box::new(DimTextTool::default())
+            }
             _ => return false,
         };
         if self.is_gripping() {
@@ -198,6 +204,7 @@ impl Session {
         self.tool = Some(tool);
         self.feed_tool(StepInput::Entity { id, at }, doc);
         self.steps.clear();
+        self.cmdline.fill_input(first);
         true
     }
 }

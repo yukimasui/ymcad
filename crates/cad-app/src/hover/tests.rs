@@ -183,7 +183,7 @@ fn ties_go_to_the_later_entity_whatever_the_candidate_order() {
         vec![ids[1], ids[2], ids[0], ids[2]],
     ] {
         assert_eq!(
-            selection::pick_among(&doc, order.clone(), at, 1.0),
+            selection::pick_among(&doc, order.clone(), at, 1.0, &|_| true),
             Some(ids[2]),
             "{order:?}"
         );

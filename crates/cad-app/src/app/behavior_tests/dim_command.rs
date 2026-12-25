@@ -1,0 +1,450 @@
+//! 寸法を付ける `DIM` の操作（Issue #9 段階 2）。
+
+use cad_core::command::{AddEntities, SetLayerProperties};
+use cad_core::dimension::{DimShape, Dimension};
+use cad_core::geom::tolerance::eq_len;
+use cad_core::geom::{Arc, Circle, Line, Point2, Polyline};
+use cad_core::{Command, Entity, Geometry, LayerId};
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::Harness;
+
+use super::redo_ids::{click_model, drawing, errors, run};
+use super::text_entry::double_click;
+use super::{app, hover, press, settle, type_text, CadApp, P1};
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn add(h: &mut Harness<'_, CadApp>, shapes: Vec<Geometry>) {
+    let entities = shapes.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
+    let cmd: Box<dyn Command> = Box::new(AddEntities::many("TEST", entities.collect()));
+    let app = h.state_mut();
+    app.session.apply_external(cmd, &mut app.doc);
+    settle(h);
+}
+
+fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
+    let mut h = app();
+    h.set_size(egui::vec2(2000.0, 1300.0));
+    settle(&mut h);
+    hover(&mut h, P1);
+    let shown = h.state().viewport.visible_model_rect();
+    assert!(shown.min.x < 0.0 && shown.min.y < 50.0, "{shown:?}");
+    assert!(shown.max.x > 600.0 && shown.max.y > 420.0, "{shown:?}");
+    add(&mut h, shapes);
+    h
+}
+
+fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
+    Geometry::Line(Line::new(p(a.0, a.1), p(b.0, b.1)))
+}
+
+fn hover_model(h: &mut Harness<'_, CadApp>, at: Point2) {
+    let pos = h.state().viewport.model_to_screen(at);
+    hover(h, pos);
+}
+
+/// 図面にある寸法（置いた順）。
+fn dims(h: &Harness<'_, CadApp>) -> Vec<Dimension> {
+    let shapes = drawing(h).into_iter().map(|(_, e)| e.geom);
+    shapes
+        .filter_map(|g| match g {
+            Geometry::Dimension(d) => Some(*d),
+            _ => None,
+        })
+        .collect()
+}
+
+fn labels(h: &Harness<'_, CadApp>) -> Vec<String> {
+    dims(h).iter().map(Dimension::label).collect()
+}
+
+fn preview(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
+    let app = h.state();
+    app.session.preview(app.cursor_model, &app.doc)
+}
+
+fn sample(h: &Harness<'_, CadApp>) -> Dimension {
+    match &preview(h)[..] {
+        [Geometry::Dimension(d)] => (**d).clone(),
+        other => panic!(
+            "見本は寸法 1 つのはず: {other:?} {:?} {:?}",
+            h.state().session.prompt(),
+            errors(h)
+        ),
+    }
+}
+
+fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
+    h.query_all_by_label_contains(text).next().is_some()
+}
+
+fn level(d: &Dimension) -> f64 {
+    d.line_ends()[0].y
+}
+
+/// 受け入れ基準: `D` → 図形 → 位置の 3 手。乗せた時点で値が見え、見えている形がそのまま入る。
+#[test]
+fn a_shape_is_dimensioned_in_three_steps() {
+    let circle = Geometry::Circle(Circle::new(p(300.0, 250.0), 80.0));
+    let half = Geometry::Arc(Arc::new(p(300.0, 250.0), 80.0, 0.0, std::f64::consts::PI));
+    let wall = line((100.0, 100.0), (500.0, 100.0));
+    let room = Geometry::Polyline(Polyline::rectangle(p(100.0, 100.0), p(500.0, 400.0)));
+    for (shape, on, at, label) in [
+        (wall.clone(), p(250.0, 100.0), p(260.0, 160.0), "400"),
+        // 真ん中・四半円点に吸い付いていても、図形を指したことになる。
+        (wall, p(300.0, 100.0), p(260.0, 160.0), "400"),
+        (room, p(500.0, 200.0), p(550.0, 230.0), "300"),
+        (circle.clone(), p(380.0, 250.0), p(420.0, 300.0), "φ160"),
+        (circle, p(300.0, 170.0), p(300.0, 260.0), "φ160"),
+        (half, p(300.0, 330.0), p(320.0, 360.0), "R80"),
+    ] {
+        let mut h = with(vec![shape]);
+        run(&mut h, "D");
+        hover_model(&mut h, on);
+        assert_eq!(sample(&h).label(), label, "乗せただけで値が見える");
+        click_model(&mut h, on);
+        hover_model(&mut h, at);
+        let seen = sample(&h);
+        click_model(&mut h, at);
+        assert_eq!(dims(&h), vec![seen]);
+        assert_eq!(labels(&h), vec![label]);
+        assert_eq!(errors(&h), Vec::<String>::new());
+        run(&mut h, "U");
+        assert!(dims(&h).is_empty(), "1 回で消える");
+        assert_eq!(h.state().doc.settings().dim_style, None, "大きさも戻る");
+    }
+}
+
+/// 角度と、平行な線の間も、2 本目をクリックするだけ。
+#[test]
+fn a_second_line_measures_the_angle_or_the_gap() {
+    let base = line((100.0, 100.0), (400.0, 100.0));
+    let slope = line((100.0, 100.0), (300.0, 300.0));
+    let mut h = with(vec![base.clone(), slope]);
+    run(&mut h, "D");
+    click_model(&mut h, p(330.0, 100.0));
+    click_model(&mut h, p(220.0, 220.0));
+    click_model(&mut h, p(260.0, 160.0));
+    assert_eq!(labels(&h), vec!["45°"]);
+    // 反対側の角は 135 度。
+    click_model(&mut h, p(330.0, 100.0));
+    click_model(&mut h, p(180.0, 180.0));
+    click_model(&mut h, p(60.0, 160.0));
+    assert_eq!(labels(&h), vec!["45°", "135°"]);
+
+    let mut h = with(vec![base, line((150.0, 220.0), (450.0, 220.0))]);
+    run(&mut h, "D");
+    click_model(&mut h, p(210.0, 100.0));
+    click_model(&mut h, p(210.0, 220.0));
+    click_model(&mut h, p(270.0, 160.0));
+    assert_eq!(labels(&h), vec!["120"]);
+    assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 2 点からは、カーソルのある側で水平・垂直・平行が切り替わる。`H`・`V`・`A` で固定できる。
+#[test]
+fn two_points_turn_with_the_cursor() {
+    let mut h = with(vec![line((200.0, 150.0), (400.0, 300.0))]);
+    run(&mut h, "D");
+    click_model(&mut h, p(200.0, 150.0));
+    assert!(shows(&h, "2 点目"));
+    click_model(&mut h, p(400.0, 300.0));
+    let above = p(300.0, 360.0);
+    for (at, label) in [
+        (above, "200"),
+        (p(460.0, 220.0), "150"),
+        (p(460.0, 100.0), "250"),
+    ] {
+        hover_model(&mut h, at);
+        assert_eq!(sample(&h).label(), label);
+    }
+    hover_model(&mut h, above);
+    for (key, label) in [("V", "150"), ("A", "250"), ("H", "200"), ("H", "200")] {
+        run(&mut h, key);
+        assert_eq!(sample(&h).label(), label, "{key}");
+    }
+    click_model(&mut h, above);
+    assert_eq!(labels(&h), vec!["200"]);
+}
+
+/// 斜めの線を選んだら、線の真横にいる間は線の長さ。水平の長さに黙って変わらない。
+#[test]
+fn a_slanted_line_keeps_its_own_length() {
+    let mut h = with(vec![line((100.0, 150.0), (400.0, 190.0))]);
+    run(&mut h, "D");
+    click_model(&mut h, p(175.0, 160.0));
+    hover_model(&mut h, p(250.0, 260.0));
+    assert_eq!(sample(&h).label(), "302.65");
+    run(&mut h, "H");
+    assert_eq!(sample(&h).label(), "300");
+}
+
+/// 数字で、測る線からの離れを決める。クリックでも確定する。
+#[test]
+fn a_typed_distance_places_the_line() {
+    let mut h = with(vec![line((100.0, 100.0), (500.0, 100.0))]);
+    for clicks in [false, true] {
+        run(&mut h, "D");
+        click_model(&mut h, p(250.0, 100.0));
+        hover_model(&mut h, p(260.0, 130.0));
+        type_text(&mut h, "70");
+        assert!(eq_len(level(&sample(&h)), 170.0));
+        if clicks {
+            click_model(&mut h, p(260.0, 130.0));
+        } else {
+            press(&mut h, egui::Key::Enter);
+        }
+        assert!(eq_len(level(dims(&h).last().expect("置いた")), 170.0));
+        press(&mut h, egui::Key::Escape);
+    }
+    // 下側なら、下へ。
+    run(&mut h, "D");
+    click_model(&mut h, p(250.0, 100.0));
+    hover_model(&mut h, p(260.0, 60.0));
+    type_text(&mut h, "70");
+    press(&mut h, egui::Key::Enter);
+    assert!(eq_len(level(dims(&h).last().expect("置いた")), 30.0));
+}
+
+/// 3 つ並んだ部屋。
+fn rooms() -> Vec<Geometry> {
+    vec![
+        Geometry::Polyline(Polyline::rectangle(p(100.0, 100.0), p(500.0, 300.0))),
+        line((230.0, 100.0), (230.0, 300.0)),
+        line((380.0, 100.0), (380.0, 300.0)),
+    ]
+}
+
+/// 受け入れ基準: 部屋 3 つの連続寸法と全体の寸法が、`D` のほかはキーを打たずに入る。
+#[test]
+fn rooms_are_dimensioned_without_typing() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    for x in [100.0, 230.0] {
+        click_model(&mut h, p(x, 300.0));
+    }
+    click_model(&mut h, p(165.0, 330.0));
+    for x in [380.0, 500.0] {
+        hover_model(&mut h, p(x, 300.0));
+        assert_eq!(preview(&h).len(), 1, "続きが見える");
+        click_model(&mut h, p(x, 300.0));
+    }
+    assert_eq!(labels(&h), vec!["130", "150", "120"]);
+    let first = level(&dims(&h)[0]);
+    assert!(dims(&h).iter().all(|d| eq_len(level(d), first)));
+
+    // 全体は、両端から測り直す。1 段外の所にそろう。
+    for x in [100.0, 500.0] {
+        click_model(&mut h, p(x, 300.0));
+    }
+    let scale = dims(&h)[0].style.scale;
+    let row = 7.0 * scale;
+    let near = p(300.0, first + row + h.state().viewport.px_to_model_len(3.0));
+    click_model(&mut h, near);
+    assert_eq!(labels(&h).last().map(String::as_str), Some("400"));
+    assert!(eq_len(level(&dims(&h)[3]), first + row));
+    assert_eq!(errors(&h), Vec::<String>::new());
+    press(&mut h, egui::Key::Enter);
+    assert!(h.state().session.has_active_tool(), "最初へ戻る");
+    press(&mut h, egui::Key::Enter);
+    assert!(!h.state().session.has_active_tool());
+    for left in [3, 2, 1, 0] {
+        run(&mut h, "U");
+        assert_eq!(dims(&h).len(), left);
+    }
+}
+
+/// 同じ高さの寸法線にそろう。そろえた相手まで点線が出て、そろえた所に入る。
+#[test]
+fn dimension_lines_line_up() {
+    let walls = [
+        line((100.0, 100.0), (250.0, 100.0)),
+        line((350.0, 120.0), (500.0, 120.0)),
+    ];
+    let mut h = with(walls.to_vec());
+    run(&mut h, "D");
+    click_model(&mut h, p(150.0, 100.0));
+    click_model(&mut h, p(160.0, 170.0));
+    press(&mut h, egui::Key::Enter);
+    click_model(&mut h, p(390.0, 120.0));
+    let to = level(&dims(&h)[0]);
+    let guides = |h: &Harness<'_, CadApp>| {
+        let app = h.state();
+        app.session.guides(app.cursor_model, &app.doc).len()
+    };
+    hover_model(&mut h, p(400.0, to + 40.0));
+    assert_eq!(guides(&h), 0, "離れていれば、そろえない");
+    hover_model(&mut h, p(400.0, to + 3.0));
+    assert_eq!(guides(&h), 1);
+    click_model(&mut h, p(400.0, to + 3.0));
+    assert!(eq_len(level(&dims(&h)[1]), to));
+}
+
+/// `B` で、同じ端から測る寸法を段にして重ねる。
+#[test]
+fn rows_are_stacked_from_the_same_end() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    for x in [100.0, 230.0] {
+        click_model(&mut h, p(x, 300.0));
+    }
+    click_model(&mut h, p(165.0, 320.0));
+    run(&mut h, "B");
+    for x in [380.0, 500.0] {
+        click_model(&mut h, p(x, 300.0));
+    }
+    assert_eq!(labels(&h), vec!["130", "280", "400"]);
+    let row = 7.0 * dims(&h)[0].style.scale;
+    let levels: Vec<f64> = dims(&h).iter().map(level).collect();
+    assert!(eq_len(levels[1] - levels[0], row) && eq_len(levels[2] - levels[1], row));
+}
+
+/// 大きさは最初の 1 つで決まって知らせ、2 つ目からは変わらない。`S` で変えると、今ある寸法もそろう。
+#[test]
+fn the_scale_is_decided_once_and_can_be_changed_for_all() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    click_model(&mut h, p(165.0, 100.0));
+    click_model(&mut h, p(165.0, 60.0));
+    let first = dims(&h)[0].style;
+    let px = first.text_height * first.scale / h.state().viewport.px_to_model_len(1.0);
+    assert!((9.0..=21.0).contains(&px), "{px}px");
+    assert!(shows(&h, "寸法の大きさ: "), "決めた尺度を知らせる");
+    assert_eq!(h.state().doc.settings().dim_style, Some(first));
+
+    press(&mut h, egui::Key::Enter);
+    for text in ["S", "1:20", "Y"] {
+        run(&mut h, text);
+    }
+    assert!(eq_len(dims(&h)[0].style.scale, 20.0));
+    assert!(shows(&h, "寸法の大きさ: 1:20"));
+    run(&mut h, "U");
+    assert_eq!(dims(&h)[0].style, first, "1 回で寸法も設定も戻る");
+    assert_eq!(h.state().doc.settings().dim_style, Some(first));
+
+    press(&mut h, egui::Key::Escape);
+    for text in ["D", "S", "2:1", "N"] {
+        run(&mut h, text);
+    }
+    assert_eq!(dims(&h)[0].style, first, "今あるものは変えない");
+    click_model(&mut h, p(165.0, 300.0));
+    click_model(&mut h, p(165.0, 340.0));
+    assert!(eq_len(dims(&h)[1].style.scale, 0.5));
+    for bad in ["0", "-3", "1:0", "abc"] {
+        run(&mut h, "S");
+        run(&mut h, bad);
+        assert!(
+            errors(&h).last().is_some_and(|e| e.contains("尺度")),
+            "{bad}"
+        );
+        press(&mut h, egui::Key::Enter);
+    }
+}
+
+/// ひな形 `T` は次の 1 つだけ。置いた後は、ダブルクリックで直せる。
+#[test]
+fn the_words_of_a_dimension() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    run(&mut h, "T");
+    run(&mut h, "4-%%c<>H7");
+    click_model(&mut h, p(165.0, 100.0));
+    click_model(&mut h, p(165.0, 60.0));
+    assert_eq!(labels(&h), vec!["4-φ400H7"]);
+    click_model(&mut h, p(500.0, 160.0));
+    click_model(&mut h, p(540.0, 170.0));
+    assert_eq!(labels(&h)[1], "200");
+    press(&mut h, egui::Key::Escape);
+    press(&mut h, egui::Key::Escape);
+
+    let double_click = |h: &mut Harness<'_, CadApp>, d: &Dimension| {
+        let ends = d.line_ends();
+        let at = Line::new(ends[0], ends[1]).point_at(0.25);
+        let pos = h.state().viewport.model_to_screen(at);
+        double_click(h, pos);
+    };
+    let second = dims(&h)[1].clone();
+    double_click(&mut h, &second);
+    assert_eq!(h.state().session.active_command(), Some("DIMTEXT"));
+    assert_eq!(h.state().session.cmdline.input(), "<>");
+    type_text(&mut h, " 以上");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(labels(&h)[1], "200 以上");
+    assert!(!h.state().session.has_active_tool());
+    run(&mut h, "U");
+    assert_eq!(labels(&h)[1], "200");
+}
+
+/// `P` か、次の点の決め方を選んでいる間は、図形の途中でも点を指せる。
+#[test]
+fn the_middle_of_a_shape_can_be_a_point() {
+    let middle = p(300.0, 100.0);
+    let mut h = with(vec![line((100.0, 100.0), (500.0, 100.0))]);
+    for how in ["P", "MID"] {
+        run(&mut h, "D");
+        run(&mut h, how);
+        click_model(&mut h, middle);
+        assert!(shows(&h, "2 点目"), "{how}");
+        click_model(&mut h, p(500.0, 100.0));
+        click_model(&mut h, p(400.0, 180.0));
+        assert_eq!(labels(&h).last().map(String::as_str), Some("200"), "{how}");
+        press(&mut h, egui::Key::Escape);
+    }
+}
+
+/// 図形を選ぶクリックがダブルクリックになっても、線の上に寸法線を置かない。
+#[test]
+fn a_double_click_does_not_place_the_line_on_the_wall() {
+    let mut h = with(vec![line((100.0, 100.0), (500.0, 100.0))]);
+    run(&mut h, "D");
+    click_model(&mut h, p(250.0, 100.0));
+    click_model(&mut h, p(250.0, 100.0));
+    assert!(dims(&h).is_empty());
+    assert!(errors(&h).last().is_some_and(|e| e.contains("近すぎます")));
+    click_model(&mut h, p(250.0, 150.0));
+    assert_eq!(labels(&h), vec!["400"]);
+}
+
+/// 種類を決めて始めるコマンド。合わない図形は断る。
+#[test]
+fn the_commands_for_one_kind() {
+    let circle = Geometry::Circle(Circle::new(p(300.0, 250.0), 80.0));
+    let slope = line((100.0, 100.0), (500.0, 130.0));
+    let mut h = with(vec![circle, slope]);
+    let (on, out, wall) = (p(380.0, 250.0), p(430.0, 300.0), p(180.0, 106.0));
+    for (name, on, at, label) in [
+        ("DRA", on, out, "R80"),
+        ("DDI", on, out, "φ160"),
+        ("DLI", wall, p(300.0, 60.0), "400"),
+        ("DAL", wall, p(560.0, 60.0), "401.12"),
+    ] {
+        run(&mut h, name);
+        click_model(&mut h, on);
+        click_model(&mut h, at);
+        assert_eq!(labels(&h).last().map(String::as_str), Some(label), "{name}");
+        press(&mut h, egui::Key::Escape);
+        press(&mut h, egui::Key::Escape);
+    }
+    run(&mut h, "DRA");
+    click_model(&mut h, wall);
+    assert!(errors(&h).last().is_some_and(|e| e.contains("円か円弧")));
+    assert_eq!(dims(&h).len(), 4);
+}
+
+/// ロックしたレイヤの線は図形として拾わない。クリックした所は点になるので、2 点で測れる。
+#[test]
+fn a_locked_wall_is_measured_by_its_points() {
+    let mut h = with(vec![line((100.0, 100.0), (500.0, 100.0))]);
+    let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
+    let app = h.state_mut();
+    app.session.apply_external(Box::new(lock), &mut app.doc);
+    settle(&mut h);
+    run(&mut h, "D");
+    click_model(&mut h, p(100.0, 100.0));
+    click_model(&mut h, p(500.0, 100.0));
+    click_model(&mut h, p(300.0, 150.0));
+    let made = dims(&h);
+    assert!(matches!(made[0].shape, DimShape::Linear { .. }), "{made:?}");
+}

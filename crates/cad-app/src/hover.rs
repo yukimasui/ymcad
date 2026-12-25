@@ -28,7 +28,7 @@
 
 use cad_core::geom::{Aabb, Point2};
 use cad_core::snap::SpatialIndex;
-use cad_core::{Document, EntityId};
+use cad_core::{Document, Entity, EntityId};
 
 use crate::grips::GripGroup;
 use crate::selection::{self, Picker};
@@ -71,9 +71,15 @@ impl PickIndex {
 }
 
 impl Picker for PickIndex {
-    fn pick(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> {
+    fn pick_usable(
+        &mut self,
+        doc: &Document,
+        pos: Point2,
+        tolerance: f64,
+        usable: &dyn Fn(&Entity) -> bool,
+    ) -> Option<EntityId> {
         let candidates = self.candidates(doc, pos, tolerance);
-        selection::pick_among(doc, candidates, pos, tolerance)
+        selection::pick_among(doc, candidates, pos, tolerance, usable)
     }
 }
 
@@ -159,7 +165,9 @@ impl Hover {
             grips: session.grips_enabled(),
             shift,
         };
-        if !self.last.as_ref().is_some_and(|(k, _)| *k == key) {
+        // 点か図形かは、吸い付いている点と実行中のツールの状態でも決まる。
+        let is_fresh = self.last.as_ref().is_some_and(|(k, _)| *k == key);
+        if !is_fresh || session.takes_shapes() {
             let target = session.click_target(pos, tolerance, shift, doc, &mut self.picker);
             self.last = Some((key, target));
             #[cfg(test)]
@@ -207,6 +215,15 @@ impl Hover {
     pub fn hovered_grip(&self) -> Option<&GripGroup> {
         match (&self.last, self.shown) {
             (Some((_, ClickTarget::Grip(g))), true) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// クリックしたら指すことになる図形と、その位置。
+    #[must_use]
+    pub fn pointed(&self) -> Option<(EntityId, Point2)> {
+        match (&self.last, self.shown) {
+            (Some((_, ClickTarget::Entity { id, at })), true) => Some((*id, *at)),
             _ => None,
         }
     }

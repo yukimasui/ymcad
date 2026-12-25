@@ -22,6 +22,7 @@ mod autosave;
 mod component_look;
 mod context_menu;
 mod curves;
+mod dim_command;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;

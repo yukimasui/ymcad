@@ -52,7 +52,7 @@ pub static TABS: &[TabSpec] = &[
             },
             GroupSpec {
                 title: "注釈",
-                commands: &["TEXT"],
+                commands: &["TEXT", "DIM"],
             },
             // 日常使うレイヤを、幅 1280px でも見える所に置く（後ろほど「›」の先になる）。
             GroupSpec {
@@ -123,9 +123,18 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `QUIT` … 押し間違えるとアプリが閉じかける（未保存なら確認が出るが、保存済みなら
 ///   そのまま閉じる）。ウィンドウの ✕ と、打って使う `QUIT` で足りる
 /// - `TEXTEDIT` … 直したい文字をダブルクリックするほうが早い。ボタンは押してから文字を指すことになる
+/// - `DIMLINEAR` など、種類を決めて始める寸法 … `DIM` が指したもので見分ける。打ち慣れた人のための名前
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
-pub static EXCLUDED: &[&str] = &["QUIT", "TEXTEDIT"];
+pub static EXCLUDED: &[&str] = &[
+    "QUIT",
+    "TEXTEDIT",
+    "DIMLINEAR",
+    "DIMALIGNED",
+    "DIMRADIUS",
+    "DIMDIAMETER",
+    "DIMANGULAR",
+];
 
 /// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセスの順に返す（テスト用）。
 #[cfg(test)]

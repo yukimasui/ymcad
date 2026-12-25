@@ -589,6 +589,12 @@ impl CommandLine {
         std::mem::take(&mut self.input)
     }
 
+    /// 入力欄に、直してもらう文字を入れる。続けて打つと、その後ろに足される。
+    pub fn fill_input(&mut self, text: String) {
+        self.input = text;
+        self.caret_to_end = true;
+    }
+
     /// 入力欄を空にする。
     pub fn clear_input(&mut self) {
         self.input.clear();

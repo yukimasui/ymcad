@@ -918,6 +918,7 @@ impl CadApp {
         let cursor = tracked.map(|t| t.point);
         // 直接距離入力と寸法入力の向きはこの位置（固定をかける前）から決める。
         self.session.set_cursor(cursor);
+        self.session.set_snapped(self.snapped.map(|s| s.kind));
         // 寸法入力で固定した値（錠前）をかける。ラバーバンドはこの位置で描き、
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
@@ -949,6 +950,7 @@ impl CadApp {
         let shift = ui.input(|i| i.modifiers.shift);
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
+        self.session.set_pointed(self.hover.pointed());
 
         let background = ui.visuals().extreme_bg_color;
         painter.rect_filled(response.rect, 0.0, background);
@@ -1021,6 +1023,9 @@ impl CadApp {
             &preview,
             &mut self.resolved,
         );
+        for guide in self.session.guides(self.cursor_model, &self.doc) {
+            render::draw_guide(&painter, &self.viewport, &guide);
+        }
         // プロパティパネルで値をドラッグしている間の仮の形（Issue #31 段階 2）。図面はまだ変えて
         // いないので、ラバーバンドと同じ経路で描く。
         render::draw_preview(

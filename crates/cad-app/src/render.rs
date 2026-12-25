@@ -947,6 +947,15 @@ pub fn draw_polar_guide(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) 
     }
 }
 
+/// ほかの図形にそろえていることを示す点線を描く。
+pub fn draw_guide(painter: &egui::Painter, vp: &Viewport, line: &Line) {
+    let Some(shown) = line.clip_to(vp.visible_model_rect()) else {
+        return;
+    };
+    let ends = [vp.model_to_screen(shown.a), vp.model_to_screen(shown.b)];
+    painter.extend(egui::Shape::dotted_line(&ends, POLAR_GUIDE_COLOR, 5.0, 1.0));
+}
+
 /// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。
 pub fn draw_polar_label(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) {
     let at = vp.model_to_screen(hit.point);

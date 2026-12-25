@@ -13,6 +13,7 @@
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
 pub mod component;
+pub mod dimension;
 pub mod draw;
 pub mod edit;
 pub mod entity_preview;
@@ -21,9 +22,9 @@ pub mod offset;
 pub mod param;
 pub mod text;
 
-use cad_core::geom::{Aabb, OffsetCorner, Point2};
-use cad_core::snap::SnapBase;
-use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
+use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
+use cad_core::snap::{SnapBase, SnapKind};
+use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
 use crate::file_ops::FileAction;
@@ -138,6 +139,12 @@ pub struct ToolCtx<'a> {
     ///
     /// 数値や空の `Enter` で、向きや側をカーソルから決めるのに使う。
     pub cursor: Option<Point2>,
+    /// カーソルが吸い付いている点の種類。
+    pub snapped: Option<SnapKind>,
+    /// クリックしたら指すことになる図形と、その位置。
+    ///
+    /// ラバーバンドを、クリックした後の形で見せるのに使う（DIM）。
+    pub pointed: Option<(EntityId, Point2)>,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
 }
@@ -339,6 +346,25 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// 点を待っている段階で、図形の途中のクリックを [`StepInput::Entity`] として受け取りたいか。
+    ///
+    /// 点と図形のどちらから始めてもよいツール（DIM）で使う。指した図形ごとに
+    /// [`Self::takes_shape`] で決め、使わない図形なら [`StepInput::Point`] のまま届く。
+    /// `typed` … 打ちかけか、`Tab` で固定した値。
+    fn takes_shapes(&self, _typed: Option<f64>) -> bool {
+        false
+    }
+
+    /// [`Self::takes_shapes`] の間に、`at` で指した `entity` を図形として受け取るか。
+    fn takes_shape(&self, _entity: &Entity, _at: Point2, _ctx: &ToolCtx<'_>) -> bool {
+        false
+    }
+
+    /// [`Self::takes_shapes`] の間に、`snapped` に吸い付いているクリックでも、点より図形を先にするか。
+    fn prefers_shape(&self, _snapped: SnapKind) -> bool {
+        false
+    }
+
     /// いま**生の文字列**を待っているか。
     ///
     /// 通常の入力は `Session::interpret` が座標・数値として解釈し、
@@ -362,6 +388,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        Vec::new()
+    }
+
+    /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
+    fn guides(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
         Vec::new()
     }
 
@@ -575,6 +606,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["ED", "DDEDIT"],
         summary: "書いた文字を直す（文字のダブルクリックでも）",
         kind: CommandKind::Tool(|| Box::new(text::TextEditTool::default())),
+    },
+    CommandSpec {
+        name: "DIM",
+        aliases: &["D"],
+        summary: "寸法（図形か 2 点を指すだけ）",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::default())),
+    },
+    CommandSpec {
+        name: "DIMLINEAR",
+        aliases: &["DLI"],
+        summary: "水平・垂直の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::linear())),
+    },
+    CommandSpec {
+        name: "DIMALIGNED",
+        aliases: &["DAL"],
+        summary: "斜めの線に平行な寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::aligned())),
+    },
+    CommandSpec {
+        name: "DIMRADIUS",
+        aliases: &["DRA"],
+        summary: "半径の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::radius())),
+    },
+    CommandSpec {
+        name: "DIMDIAMETER",
+        aliases: &["DDI"],
+        summary: "直径の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::diameter())),
+    },
+    CommandSpec {
+        name: "DIMANGULAR",
+        aliases: &["DAN"],
+        summary: "角度の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::angular())),
     },
     CommandSpec {
         name: "ERASE",
