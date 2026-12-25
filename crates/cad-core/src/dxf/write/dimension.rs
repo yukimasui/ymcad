@@ -3,12 +3,12 @@
 //! 見える絵は、[`Dimension::parts`] を名前の無いブロック（`*D1`…）に書く。`DIMENSION` には、測る点と
 //! 見た目の設定（`DIMSTYLE`）も書くので、ほかの CAD で動かしたときも寸法として働く。
 
+use super::blocks::Placed;
 use super::{text, write_entity_color, Context, Handles, Writer};
 use crate::dimension::{ArrowShape, DimFill, DimParts, DimShape, DimStyle, Dimension};
 use crate::document::Document;
 use crate::dxf::rad_to_deg;
 use crate::entity::{Entity, Geometry};
-use crate::geom::tolerance::{eq_angle, wrap_2pi};
 use crate::geom::Point2;
 
 /// 図形を書くあいだに増える、寸法の絵のブロックと見た目の表。
@@ -37,7 +37,7 @@ fn point(w: &mut Writer, code: i32, p: Point2) {
     w.pair_f64(code + 10, p.y);
 }
 
-/// 寸法 1 つを書く。絵のブロックは、別に溜める。
+/// 寸法 1 つを書く。絵のブロックは、別に溜める。`outer` は、入っているブロックの置かれ方。
 pub(super) fn write_dimension(
     w: &mut Writer,
     handles: &mut Handles,
@@ -45,8 +45,9 @@ pub(super) fn write_dimension(
     entity: &Entity,
     dim: &Dimension,
     cx: &Context<'_>,
+    outer: Placed,
 ) {
-    let parts = dim.parts();
+    let parts = dim.parts_for_turn(outer.text_turn());
     handles.dimensions.count += 1;
     let block = format!("*D{}", handles.dimensions.count);
     let styles = &mut handles.dimensions.styles;
@@ -88,15 +89,11 @@ pub(super) fn write_dimension(
             arc_at,
         } => {
             // 反時計回りに見て、弧の始まりの側から書く。弧の通る側を見ずに、この順だけで測るソフトがある。
-            let turn = wrap_2pi((b - vertex).angle() - (a - vertex).angle());
-            let (first, second) = if eq_angle(turn, dim.measured()) {
-                (a, b)
-            } else {
-                (b, a)
-            };
-            point(w, 10, arc_at);
-            point(w, 13, first);
-            point(w, 14, second);
+            // 弧の点は真ん中にする。辺の上の点では、どちらの側の角かが読む側の誤差で変わる。
+            let ends = dim.counterclockwise().unwrap_or([a, b, arc_at]);
+            point(w, 10, ends[2]);
+            point(w, 13, ends[0]);
+            point(w, 14, ends[1]);
             point(w, 15, vertex);
             5
         }
@@ -109,8 +106,8 @@ pub(super) fn write_dimension(
         w.pair_f64(50, rad_to_deg(rotation));
     }
     // 書かなければ測った値になる。ほかの CAD で動かしたときに、値が付いてくる。
-    if let Some(content) = &dim.text {
-        w.pair(1, cx.names.text(content).replace('\n', "\\P"));
+    if let Some(content) = dim.template_without_symbols() {
+        w.pair(1, cx.names.text(&content).replace('\n', "\\P"));
     }
 
     // 絵の中の番号も `handles` から取るので、溜めているものを一度外す。

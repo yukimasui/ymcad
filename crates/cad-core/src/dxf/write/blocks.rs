@@ -2,21 +2,99 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::f64::consts::PI;
 
 use super::{dimension, text};
-use crate::component::{Definition, DefinitionId, DefinitionTable, Instance};
+use crate::component::{Definition, DefinitionId, DefinitionTable, Instance, Placement};
+use crate::dimension::Dimension;
 use crate::document::Document;
 use crate::dxf::encoding::cp932_len;
-use crate::dxf::sanitize_layer_name;
+use crate::dxf::{rad_to_deg, sanitize_layer_name};
 use crate::entity::{Entity, Geometry};
 use crate::expr::{eval, Value};
-use crate::geom::tolerance::eq_len;
+use crate::geom::tolerance::{eq_angle, eq_len, wrap_signed};
 
 /// パラメータの個別上書き（[`Instance::overrides`]）。
 type Overrides = BTreeMap<String, Value>;
 
 /// 束縛の式を計算した値の並び（計算できないものは `None`）。同じ定義でこれが同じなら、同じ形になる。
 type Shape = Vec<Option<u64>>;
+
+/// ブロックの置かれ方のうち、中の寸法の絵が変わるもの。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Placed {
+    scale: f64,
+    /// 回転 \[rad\]。(-π, π]。
+    turn: f64,
+    flipped: bool,
+}
+
+type PlacedKey = (u64, u64, bool);
+
+impl Placed {
+    /// 図面にじかに置いたもの。
+    pub const PLAIN: Self = Self {
+        scale: 1.0,
+        turn: 0.0,
+        flipped: false,
+    };
+
+    /// この置かれ方のブロックの中に、`inner` で置いたもの。
+    fn then(self, inner: &Placement) -> Self {
+        let scale = self.scale * inner.scale;
+        let inner_turn = if self.flipped {
+            -inner.rotation
+        } else {
+            inner.rotation
+        };
+        let turn = wrap_signed(self.turn + inner_turn);
+        let plain = |turn| [0.0, PI].into_iter().find(|t| eq_angle(*t, turn));
+        Self {
+            scale: if eq_len(scale, 1.0) { 1.0 } else { scale },
+            turn: plain(turn).unwrap_or(turn),
+            flipped: self.flipped != inner.flipped,
+        }
+    }
+
+    /// 寸法の字を読める向きにするために見る回転。反転した中の字は、ほかの CAD では裏返しになるので、
+    /// 向きを直しても読めない（保存のときに知らせる）。
+    pub fn text_turn(self) -> f64 {
+        if self.flipped {
+            0.0
+        } else {
+            self.turn
+        }
+    }
+
+    fn key(self) -> PlacedKey {
+        (self.scale.to_bits(), self.turn.to_bits(), self.flipped)
+    }
+
+    /// 引き伸ばすと画面と同じ大きさ・同じ値になる寸法。
+    fn resized(self, dim: &mut Dimension) {
+        dim.style.measure_factor *= self.scale;
+        dim.style.scale /= self.scale;
+    }
+
+    /// ブロックの名前の後ろに付けるもの。
+    fn suffix(self) -> String {
+        let number = |n| value_text(&Value::Number(n));
+        let mut out = String::new();
+        if self.scale != 1.0 {
+            out += &format!("_x{}", number(self.scale));
+        }
+        if self.turn != 0.0 {
+            out += &format!("_r{}", number(rad_to_deg(self.turn)));
+        }
+        if self.flipped {
+            out.push_str("_m");
+        }
+        out
+    }
+}
+
+/// 形と置かれ方ごとの、[`Blocks::settled`] の答え。
+type Settled = HashMap<(DefinitionId, Shape, PlacedKey), Placed>;
 
 /// 書き出す `BLOCK` 1 つ。
 pub(super) struct Block<'a> {
@@ -25,10 +103,10 @@ pub(super) struct Block<'a> {
     pub entities: Cow<'a, [Entity]>,
     /// 名前の元。`扉` か、値を変えた形なら `扉_幅300`。重なりはまだ見ていない。
     pub name: String,
-    /// 値か倍率を変えた形か。
+    /// 値か置かれ方を変えた形か。
     pub is_variant: bool,
-    /// このブロックが置かれる倍率。寸法の入っているものだけ、倍率ごとに分ける（ほかは 1）。
-    pub scale: f64,
+    /// このブロックの置かれ方。寸法の入っているものだけ、絵が変わるごとに分ける。
+    pub placed: Placed,
 }
 
 /// 書き出す `BLOCK` の全部（ADR-0076）。
@@ -45,8 +123,8 @@ pub(super) struct Blocks<'a> {
     offsets: HashMap<(DefinitionId, Shape), usize>,
     /// 中（入れ子の中も）に寸法のある定義。
     measured: HashSet<DefinitionId>,
-    /// 倍率つきで置かれる、寸法のある形が何番目か。
-    scaled: HashMap<(DefinitionId, Shape, u64), usize>,
+    /// 寸法のある形を、その置かれ方で置いたときに指すものが何番目か。
+    placed: HashMap<(DefinitionId, Shape, PlacedKey), usize>,
 }
 
 impl<'a> Blocks<'a> {
@@ -76,7 +154,7 @@ impl<'a> Blocks<'a> {
             base: HashMap::new(),
             offsets: HashMap::new(),
             measured: text::definitions_with(definitions, dimension::is_dimension),
-            scaled: HashMap::new(),
+            placed: HashMap::new(),
         };
         for (id, def) in definitions.iter() {
             let first = out.blocks.len();
@@ -95,85 +173,131 @@ impl<'a> Blocks<'a> {
                     entities: contents(def, overrides),
                     name: name_with_values(def, overrides),
                     is_variant: offset > 0,
-                    scale: 1.0,
+                    placed: Placed::PLAIN,
                 });
             }
         }
         if !out.measured.is_empty() {
-            out.add_scaled(doc);
+            out.add_placed(doc);
         }
         out
     }
 
-    /// 寸法のあるコンポーネントを倍率つきで置いたものに、その倍率のブロックを足す。
+    /// 寸法のあるコンポーネントを、倍率つきや逆さまに置いたものに、そのためのブロックを足す。
     ///
-    /// 画面（[`crate::component::place`]）では、値は置いた大きさになり、文字の大きさは変わらない。`INSERT` の
-    /// 倍率は絵をそのまま引き伸ばすので、数字が合わず、文字も大きくなる。そこで、引き伸ばすと画面と同じに
-    /// なる見た目にしておく。
-    fn add_scaled(&mut self, doc: &Document) {
+    /// 画面（[`crate::component::place`]）では、値は置いた大きさになり、文字の大きさは変わらず、読める向きに
+    /// 並ぶ。`INSERT` は絵をそのまま引き伸ばして回すので、数字が合わず、逆さまの `66` は `99` に読める。
+    /// そこで、置くと画面と同じになる絵にしておく。
+    fn add_placed(&mut self, doc: &Document) {
         let mut left = Vec::new();
-        let mut add = |entity: &Entity, outer: f64| {
+        let mut add = |entity: &Entity| {
             if let Geometry::Instance(i) = &entity.geom {
-                left.push((i.clone(), outer));
+                left.push((i.clone(), Placed::PLAIN));
             }
         };
-        doc.entities().iter().for_each(|(_, e)| add(e, 1.0));
+        doc.entities().iter().for_each(|(_, e)| add(e));
         let inside = self.blocks.iter().flat_map(|b| b.entities.iter());
-        inside.for_each(|e| add(e, 1.0));
+        inside.for_each(add);
 
+        let mut settled = Settled::new();
         while let Some((instance, outer)) = left.pop() {
             let id = instance.definition;
-            let (Some(scale), Some(def)) =
-                (self.scale_of(&instance, outer), self.definitions.get(id))
-            else {
+            let Some(def) = self.definitions.get(id) else {
                 continue;
             };
-            let key = (id, shape(def, &instance.overrides), scale.to_bits());
-            if self.scaled.contains_key(&key) {
+            let raw = outer.then(&instance.placement);
+            let shape = shape(def, &instance.overrides);
+            let key = (id, shape.clone(), raw.key());
+            if !self.measured.contains(&id) || self.placed.contains_key(&key) {
+                continue;
+            }
+            let placed = self.settled(&instance, raw, &mut settled);
+            let same = (id, shape, placed.key());
+            let known = if placed == Placed::PLAIN {
+                self.plain_index(&instance)
+            } else {
+                self.placed.get(&same).copied()
+            };
+            if let Some(index) = known {
+                self.placed.insert(key, index);
                 continue;
             }
             let mut entities = contents(def, &instance.overrides).into_owned();
             for entity in &mut entities {
                 match &mut entity.geom {
-                    Geometry::Dimension(d) => {
-                        d.style.measure_factor *= scale;
-                        d.style.scale /= scale;
-                    }
-                    Geometry::Instance(i) => left.push((i.clone(), scale)),
+                    Geometry::Dimension(d) => placed.resized(d),
+                    Geometry::Instance(i) => left.push((i.clone(), placed)),
                     _ => {}
                 }
             }
-            self.scaled.insert(key, self.blocks.len());
-            let name = name_with_values(def, &instance.overrides);
+            self.placed.insert(key, self.blocks.len());
+            self.placed.insert(same, self.blocks.len());
             self.blocks.push(Block {
                 definition: def,
                 entities: Cow::Owned(entities),
-                name: format!("{name}_x{}", value_text(&Value::Number(scale))),
+                name: name_with_values(def, &instance.overrides) + &placed.suffix(),
                 is_variant: true,
-                scale,
+                placed,
             });
         }
     }
 
-    /// 倍率ごとに分けるブロックの倍率。分けなくてよければ `None`。`outer` は、入っているブロックの倍率。
-    fn scale_of(&self, instance: &Instance, outer: f64) -> Option<f64> {
-        let scale = outer * instance.placement.scale;
-        let is_split = self.measured.contains(&instance.definition) && !eq_len(scale, 1.0);
-        is_split.then_some(scale)
+    /// `placed` で置いた `instance` の中の寸法が、回していないときか 180 度回したときと同じ絵なら、その
+    /// 置かれ方。いろいろな向きに置いただけで、同じ中身のブロックが並ばないようにする。
+    fn settled(&self, instance: &Instance, placed: Placed, known: &mut Settled) -> Placed {
+        let id = instance.definition;
+        let Some(def) = self.definitions.get(id) else {
+            return Placed::PLAIN;
+        };
+        let key = (id, shape(def, &instance.overrides), placed.key());
+        if let Some(found) = known.get(&key) {
+            return *found;
+        }
+        let entities = contents(def, &instance.overrides);
+        let mut is_same = |other: Placed| {
+            entities.iter().all(|entity| match &entity.geom {
+                Geometry::Dimension(d) => {
+                    let mut d = d.clone();
+                    placed.resized(&mut d);
+                    has_same_text(&d, other.text_turn(), placed.text_turn())
+                }
+                Geometry::Instance(i) if self.measured.contains(&i.definition) => {
+                    self.settled(i, other.then(&i.placement), known)
+                        == self.settled(i, placed.then(&i.placement), known)
+                }
+                _ => true,
+            })
+        };
+        let candidates = [0.0, PI].map(|turn| Placed {
+            turn,
+            flipped: false,
+            ..placed
+        });
+        let found = candidates.into_iter().find(|c| is_same(*c));
+        let found = found.unwrap_or(placed);
+        known.insert(key, found);
+        found
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Block<'a>> {
         self.blocks.iter()
     }
 
-    /// 倍率 `outer` のブロック（図面にじかに置くなら 1）の中の `instance` が指す `BLOCK` が何番目か。
-    /// 定義が見つからなければ `None`。
-    pub fn index_of(&self, instance: &Instance, outer: f64) -> Option<usize> {
+    /// `outer` のブロック（図面にじかに置くなら [`Placed::PLAIN`]）の中の `instance` が指す `BLOCK` が
+    /// 何番目か。定義が見つからなければ `None`。
+    pub fn index_of(&self, instance: &Instance, outer: Placed) -> Option<usize> {
         let id = instance.definition;
-        if let Some(scale) = self.scale_of(instance, outer) {
-            let shape = shape(self.definitions.get(id)?, &instance.overrides);
-            return self.scaled.get(&(id, shape, scale.to_bits())).copied();
+        if !self.measured.contains(&id) {
+            return self.plain_index(instance);
         }
+        let shape = shape(self.definitions.get(id)?, &instance.overrides);
+        let key = (id, shape, outer.then(&instance.placement).key());
+        self.placed.get(&key).copied()
+    }
+
+    /// 置かれ方を見ないときに指すもの。
+    fn plain_index(&self, instance: &Instance) -> Option<usize> {
+        let id = instance.definition;
         let base = *self.base.get(&id)?;
         if instance.overrides.is_empty() {
             return Some(base);
@@ -181,6 +305,15 @@ impl<'a> Blocks<'a> {
         let shape = shape(self.definitions.get(id)?, &instance.overrides);
         Some(base + self.offsets.get(&(id, shape))?)
     }
+}
+
+/// `a` と `b` のどちらの回転で置いても、字の場所と向きが同じになるか。
+fn has_same_text(dim: &Dimension, a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    let [a, b] = [a, b].map(|turn| dim.parts_for_turn(turn).text);
+    a.position.eq_tol(b.position) && eq_angle(a.rotation, b.rotation)
 }
 
 /// 値を当てはめた中身。画面に出る形（[`crate::component::resolve`]）と同じ決まり。

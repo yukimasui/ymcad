@@ -737,6 +737,24 @@ fn dimension(shape: DimShape) -> Dimension {
     Dimension::new(shape, DimStyle::default())
 }
 
+/// 画面に出る寸法の数字と、その場所・高さ・向き。
+fn labels(doc: &Document) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for geom in shapes(doc).into_iter().flatten() {
+        let text = match geom {
+            Geometry::Dimension(d) => d.parts().text,
+            Geometry::Text(text) => text,
+            _ => continue,
+        };
+        let (at, up) = (text.position, Vec2::from_angle(text.rotation));
+        let numbers = [at.x, at.y, text.height, up.x, up.y];
+        // `-0.000` と `0.000` を分けない。
+        let numbers = numbers.map(|v| format!("{:.5}", v + 0.0).replace("-0.00000", "0.00000"));
+        out.push((text.content, numbers.join(" ")));
+    }
+    out
+}
+
 /// (`x`, 0) から幅 50 の、水平な寸法。
 fn width_50(x: f64) -> Dimension {
     dimension(DimShape::Linear {
@@ -872,22 +890,6 @@ fn dimensions_in_scaled_components_look_the_same() {
         doc.apply(Box::new(AddEntities::one("INSERT", entity)))
             .unwrap();
     }
-    let labels = |doc: &Document| -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for geom in shapes(doc).into_iter().flatten() {
-            let text = match geom {
-                Geometry::Dimension(d) => d.parts().text,
-                Geometry::Text(text) => text,
-                _ => continue,
-            };
-            let at = text.position;
-            out.push((
-                text.content,
-                format!("{:.6} {:.6} {:.6}", at.x, at.y, text.height),
-            ));
-        }
-        out
-    };
     let before = labels(&doc);
     let values: Vec<&str> = before.iter().map(|(v, _)| v.as_str()).collect();
     assert_eq!(values, ["150", "25", "300", "50", "50", "300"]);
@@ -899,4 +901,66 @@ fn dimensions_in_scaled_components_look_the_same() {
     };
     assert_eq!(content(&before), content(&after));
     assert_eq!(before, after);
+}
+
+/// 回して置いたコンポーネントの中の数字も、開き直すと画面と同じ場所・同じ向きになる（逆さまの 66 は 99 に
+/// 読める）。絵の変わらない向きでは、ブロックを増やさない。
+#[test]
+fn dimensions_in_turned_components_read_the_same_way() {
+    let mut doc = Document::new();
+    let mut radius = dimension(DimShape::Radius {
+        center: p(0.0, 0.0),
+        on: p(4.0, 0.0),
+    });
+    radius.text_at = Some(p(9.0, 5.0));
+    let flat = define(&mut doc, "flat", vec![boxed(width_50(0.0))], vec![], &[]);
+    let leader = define(&mut doc, "leader", vec![boxed(radius)], vec![], &[]);
+    let at = |x, turn: f64, scale, flipped| {
+        Placement::new(p(x, 0.0), turn.to_radians(), scale, flipped).unwrap()
+    };
+    let nested = vec![
+        instance(flat, at(0.0, 170.0, 1.0, false), &[]),
+        instance(leader, at(60.0, 0.0, 1.0, false), &[]),
+    ];
+    let outer = define(&mut doc, "outer", nested, vec![], &[]);
+    let turns = [
+        0.0, 20.0, 89.0, 90.0, 91.0, 170.0, 180.0, 269.0, 270.0, 271.0,
+    ];
+    let mut x = 0.0;
+    let mut place = |doc: &mut Document, definition, turn, scale, flipped| {
+        x += 500.0;
+        let geom = instance(definition, at(x, turn, scale, flipped), &[]);
+        let entity = Entity::new(geom, LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+            .unwrap();
+    };
+    for turn in turns {
+        place(&mut doc, flat, turn, 1.0, false);
+    }
+    let blocks = |doc: &Document| {
+        let file = write::write_to_string(doc).text;
+        let names = records(&file, "BLOCK").into_iter().map(|b| b[&2].clone());
+        names.filter(|n| n.starts_with("FLAT")).collect::<Vec<_>>()
+    };
+    let is_same_when_opened = |doc: &Document| {
+        let report = write::write_to_string(doc);
+        let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+        assert_eq!(labels(doc), labels(&loaded));
+    };
+    is_same_when_opened(&doc);
+    assert_eq!(blocks(&doc), ["FLAT", "FLAT_R180"]);
+    for turn in turns {
+        place(&mut doc, leader, turn, 1.0, false);
+        place(&mut doc, outer, turn, 2.0, false);
+    }
+    is_same_when_opened(&doc);
+
+    // 反転したものは、ほかの CAD では字が裏返るので向きを直さない。数字は残らず書く。
+    for turn in turns {
+        place(&mut doc, outer, turn, 2.0, true);
+    }
+    let report = write::write_to_string(&doc);
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    let numbers = |doc: &Document| labels(doc).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(numbers(&doc), numbers(&loaded));
 }

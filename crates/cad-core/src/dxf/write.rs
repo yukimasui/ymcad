@@ -29,7 +29,7 @@ use crate::entity::{Entity, Geometry};
 use crate::error::Result;
 use crate::geom::{Aabb, Point2};
 use crate::layer::{ColorSpec, LineType};
-use blocks::Blocks;
+use blocks::{Blocks, Placed};
 use dimension::Dimensions;
 use names::Names;
 
@@ -250,15 +250,15 @@ impl Handles {
 }
 
 /// エンティティ 1 件を書く。`handle` はファイルの中で重ならない番号（16 進）。2 つ以上の図形に分けて
-/// 書くものは、2 つ目からの番号を `handles` から取る。`scale` は、図形が入っているブロックの倍率
-/// （[`blocks::Block::scale`]）。
+/// 書くものは、2 つ目からの番号を `handles` から取る。`outer` は、図形が入っているブロックの置かれ方
+/// （[`blocks::Block::placed`]）。
 fn write_entity(
     w: &mut Writer,
     handles: &mut Handles,
     handle: &str,
     entity: &Entity,
     cx: &Context<'_>,
-    scale: f64,
+    outer: Placed,
 ) {
     let layer_name = cx.names.layer(entity.layer);
     match &entity.geom {
@@ -327,11 +327,13 @@ fn write_entity(
             w.pair(0, "SEQEND");
         }
         Geometry::Text(t) => text::write_text(w, handles, handle, entity, t, cx),
-        Geometry::Dimension(d) => dimension::write_dimension(w, handles, handle, entity, d, cx),
+        Geometry::Dimension(d) => {
+            dimension::write_dimension(w, handles, handle, entity, d, cx, outer);
+        }
         // R12 には BLOCK / INSERT があるので、そのまま対応づけられる。
         // パラメータの置き場所は無いので、値を当てはめた形の BLOCK を指す（`Blocks`）。
         Geometry::Instance(i) => {
-            let Some(block) = cx.blocks.index_of(i, scale) else {
+            let Some(block) = cx.blocks.index_of(i, outer) else {
                 // 定義が見つからないインスタンスは書けない。
                 // `Document` の不変条件では起こらないが、黙って壊れた DXF を
                 // 吐くより何も書かないほうがよい。
@@ -380,7 +382,7 @@ fn write_blocks(w: &mut Writer, handles: &mut Handles, cx: &Context<'_>) {
 
         for entity in block.entities.iter() {
             let handle = handles.next();
-            write_entity(w, handles, &handle, entity, cx, block.scale);
+            write_entity(w, handles, &handle, entity, cx, block.placed);
         }
 
         w.pair(0, "ENDBLK");
@@ -393,7 +395,7 @@ fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Co
     w.pair(2, "ENTITIES");
 
     for (id, entity) in doc.entities().iter() {
-        write_entity(w, handles, &id.to_dxf_handle(), entity, cx, 1.0);
+        write_entity(w, handles, &id.to_dxf_handle(), entity, cx, Placed::PLAIN);
     }
 
     w.pair(0, "ENDSEC");
