@@ -22,6 +22,30 @@ pub struct DimParts {
     pub text_at: Point2,
 }
 
+impl DimParts {
+    /// `center` を中心に `angle` \[rad\] だけ、文字の向きごと回したもの（文字は読める向きに直さない）。
+    fn rotated(self, center: Point2, angle: f64) -> Self {
+        let rot = |p: Point2| center + (p - center).rotated(angle);
+        let fill = |fill| match fill {
+            DimFill::Triangle(points) => DimFill::Triangle(points.map(rot)),
+            DimFill::Disc(c) => DimFill::Disc(Circle::new(rot(c.center), c.radius)),
+        };
+        let arc = |a: Arc| {
+            let (start, end) = (a.start_angle + angle, a.end_angle + angle);
+            Arc::new(rot(a.center), a.radius, start, end)
+        };
+        Self {
+            lines: (self.lines.iter())
+                .map(|l| Line::new(rot(l.a), rot(l.b)))
+                .collect(),
+            arcs: self.arcs.into_iter().map(arc).collect(),
+            fills: self.fills.into_iter().map(fill).collect(),
+            text: self.text.rotated(center, angle),
+            text_at: rot(self.text_at),
+        }
+    }
+}
+
 /// 塗りつぶす形。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DimFill {
@@ -194,6 +218,17 @@ impl DimParts {
             .chain(arcs)
             .chain(fills)
             .fold(self.text.dist_to(p), f64::min)
+    }
+}
+
+impl Dimension {
+    /// `turn` \[rad\] だけ回して置いたときに、読める向きになる展開。回す前の座標で返す。
+    pub(crate) fn parts_for_turn(&self, turn: f64) -> DimParts {
+        if turn == 0.0 {
+            return self.parts();
+        }
+        let center = self.shape.measured_points()[0];
+        self.rotated(center, turn).parts().rotated(center, -turn)
     }
 }
 

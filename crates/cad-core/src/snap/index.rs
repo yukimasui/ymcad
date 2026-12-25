@@ -129,11 +129,12 @@ fn snap_bbox(geom: &Geometry, defs: &DefinitionTable) -> Aabb {
         }),
         // 折り返した中央揃えなどでは、基準点が字の外に出る。
         Geometry::Text(t) => bbox.union_point(t.position),
-        // 測る点は、補助線の離れのぶん、線の外にある。
+        // 測る点は、補助線の離れのぶん、線の外にある。外から指す直径の反対側の端も、線の外。
         Geometry::Dimension(d) => d
             .shape
             .measured_points()
             .into_iter()
+            .chain(d.line_ends())
             .fold(bbox, Aabb::union_point),
         Geometry::Line(_) | Geometry::Circle(_) | Geometry::Xline(_) | Geometry::Instance(_) => {
             bbox

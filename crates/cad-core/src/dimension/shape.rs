@@ -77,6 +77,26 @@ pub(super) struct AngleSpan {
     pub b_is_end: bool,
 }
 
+/// `p` が `vertex` から `to` への半直線の上にあるとみなせるか。
+///
+/// 向きの差では比べない。座標が大きいと、誤差のぶんだけで [`EPS_ANGLE`](crate::geom::EPS_ANGLE) を超える。
+fn is_on_ray(vertex: Point2, to: Point2, p: Point2) -> bool {
+    let (Some(along), v) = (direction(vertex, to), p - vertex) else {
+        return false;
+    };
+    let largest = [vertex, to, p]
+        .into_iter()
+        .fold(0.0, |m: f64, q| m.max(q.x.abs()).max(q.y.abs()));
+    // `to` が頂点に近いほど、その座標の誤差が `p` の所で大きくなる。
+    let reach = (v.len() / vertex.dist(to)).max(1.0);
+    v.dot(along) > 0.0 && v.cross(along).abs() <= len_tolerance(largest, 0.0) * reach
+}
+
+/// `a` と `b` が、頂点を挟んで反対の向き（180 度）とみなせるか。
+fn is_straight(vertex: Point2, a: Point2, b: Point2) -> bool {
+    is_on_ray(vertex, a, vertex + (vertex - b))
+}
+
 /// `a` から `b` への向き。座標の誤差しか無い成分は 0 とみなす（縦の寸法が、誤差で上から下へ読む
 /// 向きにならないように）。2 点が同じなら `None`。
 pub(super) fn direction(a: Point2, b: Point2) -> Option<Vec2> {
@@ -168,11 +188,23 @@ pub(super) fn linear_ends(
 }
 
 /// 角度の寸法の円弧。`arc_at` がある側を選ぶ。
+///
+/// `arc_at` が辺の上にあれば、180 度以下の側にする。どちらの側かが計算の誤差で決まると、鏡像や回転の
+/// たびに 30 度が 330 度に変わる。
 pub(super) fn angle_span(vertex: Point2, a: Point2, b: Point2, arc_at: Point2) -> AngleSpan {
     let angle_to = |p: Point2| direction(vertex, p).map_or(0.0, Vec2::angle);
     let (from, to) = (angle_to(a), angle_to(b));
     let sweep = wrap_2pi(to - from);
-    let b_is_end = wrap_2pi(angle_to(arc_at) - from) <= sweep;
+    let b_is_end = if is_straight(vertex, a, b) {
+        // どちらの側も 180 度なので、辺の上なら `a` から反時計回りの側に決める。
+        is_on_ray(vertex, a, arc_at)
+            || is_on_ray(vertex, b, arc_at)
+            || wrap_2pi(angle_to(arc_at) - from) <= sweep
+    } else if is_on_ray(vertex, a, arc_at) || is_on_ray(vertex, b, arc_at) {
+        sweep <= PI
+    } else {
+        wrap_2pi(angle_to(arc_at) - from) <= sweep
+    };
     let radius = arc_at.dist(vertex);
     if b_is_end {
         AngleSpan {
@@ -244,13 +276,7 @@ impl Dimension {
         while let Some(at) = rest.find("<>") {
             out.push_str(&rest[..at]);
             rest = &rest[at + 2..];
-            // 直径の記号は、打ち方が何通りもある。
-            let has_symbol = match before {
-                "" => true,
-                "φ" => out.ends_with(['φ', 'Φ', 'ø', 'Ø', '⌀', '∅']),
-                before => out.ends_with(before),
-            };
-            if !has_symbol {
+            if !ends_with_symbol(&out, before) {
                 out.push_str(before);
             }
             out.push_str(&digits);
@@ -267,6 +293,41 @@ impl Dimension {
             DimShape::Angular { .. } => self.style.format_angle(self.measured()),
             _ => self.style.format_length(self.measured()),
         }
+    }
+
+    /// DXF に書くひな形。`<>` に付く記号は読む側が足すので、ひな形が自分で付けたものは外す。
+    pub(crate) fn template_without_symbols(&self) -> Option<String> {
+        let (before, after) = self.symbols();
+        let mut out = String::new();
+        let mut rest = self.text.as_deref()?;
+        while let Some(at) = rest.find("<>") {
+            out.push_str(&rest[..at]);
+            if !before.is_empty() && ends_with_symbol(&out, before) {
+                out.pop();
+            }
+            out.push_str("<>");
+            rest = &rest[at + 2..];
+            rest = rest.strip_prefix(after).unwrap_or(rest);
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
+    /// 角度の寸法で、円弧の反時計回りの始まりと終わりの側の測る点と、円弧の真ん中。ほかの寸法では `None`。
+    pub(crate) fn counterclockwise(&self) -> Option<[Point2; 3]> {
+        let DimShape::Angular {
+            vertex,
+            a,
+            b,
+            arc_at,
+        } = self.shape
+        else {
+            return None;
+        };
+        let span = angle_span(vertex, a, b, arc_at);
+        let middle = vertex + Vec2::polar(span.start + 0.5 * span.sweep, span.radius);
+        let (start, end) = if span.b_is_end { (a, b) } else { (b, a) };
+        Some([start, end, middle])
     }
 
     /// 値の前と後に付く記号。
@@ -462,7 +523,8 @@ impl Dimension {
                 arc_at,
             } => {
                 let old = angle_span(vertex, a, b, arc_at);
-                self.angular_between([to[0], to[1], to[2]], old, vertex)
+                let is_small = old.sweep <= PI || is_straight(vertex, a, b);
+                self.angular_between([to[0], to[1], to[2]], old, is_small, vertex)
             }
             DimShape::Radius { .. } | DimShape::Diameter { .. } => self.clone(),
         }
@@ -516,12 +578,25 @@ impl Dimension {
     }
 
     /// 角度の寸法の `[頂点, a, b]` を `to` にする。円弧の半径と、弧に沿った位置の割合を保つ。
-    fn angular_between(&self, to: [Point2; 3], old: AngleSpan, old_vertex: Point2) -> Self {
+    ///
+    /// `is_small` は、今の角が 180 度以下とみなせるか。
+    fn angular_between(
+        &self,
+        to: [Point2; 3],
+        old: AngleSpan,
+        is_small: bool,
+        old_vertex: Point2,
+    ) -> Self {
         let [vertex, a, b] = to;
         let angle_to = |p| direction(vertex, p).map_or(0.0, Vec2::angle);
         let sweep = wrap_2pi(angle_to(b) - angle_to(a));
         // 辺が反対側へまわっても、180 度より小さい角は小さいまま（大きい角は大きいまま）にする。
-        let b_is_end = (sweep <= PI) == (old.sweep <= PI);
+        // ちょうど 180 度では誤差でどちらにもなるので、弧を今の側に残す。
+        let b_is_end = if is_straight(vertex, a, b) {
+            old.b_is_end
+        } else {
+            (sweep <= PI) == is_small
+        };
         let (start, sweep) = if b_is_end {
             (angle_to(a), sweep)
         } else {
@@ -629,6 +704,14 @@ impl Dimension {
             turn_to(*center, on, p);
         }
         out
+    }
+}
+
+/// `text` が、値の前に付く記号 `symbol` で終わるか。直径の記号は、打ち方が何通りもある。
+fn ends_with_symbol(text: &str, symbol: &str) -> bool {
+    match symbol {
+        "φ" => text.ends_with(['φ', 'Φ', 'ø', 'Ø', '⌀', '∅']),
+        symbol => text.ends_with(symbol),
     }
 }
 

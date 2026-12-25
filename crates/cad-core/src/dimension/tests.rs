@@ -1,4 +1,5 @@
 use super::*;
+use crate::component::{place, Placement};
 use crate::geom::tolerance::{eq_angle, eq_len};
 use crate::geom::{Line, Point2, Vec2};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -194,6 +195,100 @@ fn transforms_keep_the_letters_and_change_only_the_value() {
     assert!(mirrored.parts().text.is_upright());
     let back = mirrored.mirrored(&axis);
     assert!(back.parts().text.position.eq_tol(d.parts().text.position));
+}
+
+/// 円弧が辺の上（吸い付かせた端点・辺の真ん中）を通っていても、鏡像・回転・反転した配置で角が変わらない。
+#[test]
+fn an_arc_on_a_side_keeps_its_angle_through_transforms() {
+    let mut rng = crate::snap::test_util::Lcg::new(9);
+    for round in 0..2000 {
+        // 座標が大きいほど、点の誤差も大きい。
+        let far = [0.0, 1000.0, 1.0e7][round % 3];
+        let vertex = p(rng.next_f64(-1.0, 1.0) * far, rng.next_f64(-1.0, 1.0) * far);
+        let (from, turn) = (rng.next_f64(-PI, PI), rng.next_f64(0.2, 3.0));
+        let on = |angle: f64, len: f64| vertex + Vec2::polar(angle, len);
+        let (a, b) = (on(from, 40.0), on(from + turn, 7.0));
+        for arc_at in [
+            a,
+            b,
+            a.lerp(vertex, 0.5),
+            b.lerp(vertex, 0.5),
+            on(from, 90.0),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                let shape = DimShape::Angular {
+                    vertex,
+                    a,
+                    b,
+                    arc_at,
+                };
+                let d = Dimension::new(shape, DimStyle::default());
+                let is_kept = |d: &Dimension| (d.measured() - turn).abs() < 0.001;
+                assert!(is_kept(&d), "{d:?}");
+                let angle = rng.next_f64(-PI, PI);
+                let axis = Line::new(vertex, vertex + Vec2::from_angle(angle));
+                let center = p(rng.next_f64(-50.0, 50.0), 3.0);
+                let placement = Placement::new(center, angle, 1.5, true).unwrap();
+                let geom = crate::Geometry::Dimension(Box::new(d.clone()));
+                let crate::Geometry::Dimension(placed) = place(&geom, center, placement) else {
+                    panic!("寸法のはず");
+                };
+                for moved in [d.mirrored(&axis), d.rotated(center, angle), *placed] {
+                    assert!(is_kept(&moved), "{d:?} → {moved:?}");
+                }
+            }
+        }
+    }
+}
+
+/// 180 度の角では、辺の上で測る点を伸ばしても、弧と文字は同じ側に残る。
+#[test]
+fn a_straight_angle_stays_on_its_side() {
+    for step in 0..200 {
+        let dir = Vec2::from_angle(f64::from(step) * 0.031);
+        let vertex = p(1234.5, -77.7);
+        for (side, sign) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            let (a, b) = (vertex + dir * (30.0 * sign), vertex - dir * (20.0 * sign));
+            let shape = DimShape::Angular {
+                vertex,
+                a,
+                b,
+                arc_at: vertex + dir.perp() * (15.0 * side),
+            };
+            let d = Dimension::new(shape, DimStyle::default());
+            let moved = d.with_measured(&[vertex, vertex + dir * (47.3 * sign), b]);
+            assert_eq!(moved.label(), "180°");
+            let DimShape::Angular { arc_at, .. } = moved.shape else {
+                panic!("角度のはず");
+            };
+            assert!(
+                (arc_at - vertex).dot(dir.perp()) * side > 14.0,
+                "{step} {side}"
+            );
+        }
+    }
+}
+
+/// DXF のひな形では、`<>` に付く記号を 1 つだけ外す（読む側が足すので、残すと二重になる）。
+#[test]
+fn symbols_next_to_the_value_are_left_to_the_reader() {
+    let (center, on) = (p(0.0, 0.0), p(5.0, 0.0));
+    let diameter = Dimension::new(DimShape::Diameter { center, on }, DimStyle::default());
+    let radius = Dimension::new(DimShape::Radius { center, on }, DimStyle::default());
+    let angle = angular(p(10.0, 0.0), p(0.0, 10.0), p(5.0, 5.0));
+    let length = linear(p(0.0, 0.0), p(5.0, 0.0), p(0.0, 5.0));
+    for (mut d, text, want) in [
+        (diameter.clone(), "4-φ<> 通し", "4-<> 通し"),
+        (diameter.clone(), "⌀<>/Ø<>", "<>/<>"),
+        (diameter.clone(), "φφ<>", "φ<>"),
+        (diameter, "φ <>", "φ <>"),
+        (radius, "R<>", "<>"),
+        (angle, "約 <>°", "約 <>"),
+        (length, "φ<>", "φ<>"),
+    ] {
+        d.text = Some(text.to_owned());
+        assert_eq!(d.template_without_symbols().as_deref(), Some(want));
+    }
 }
 
 /// 円弧の寸法線がある側の角を測る。鏡像にしても同じ角。

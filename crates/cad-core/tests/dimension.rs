@@ -374,3 +374,25 @@ fn snaps_stop_on_the_measured_points_and_the_line_ends() {
         assert!(hit, "{target:?}: {found:?}");
     }
 }
+
+/// 外から指す直径の、反対側の端にも止まる（線も字も無い所なので、図形の範囲だけでは拾えない）。
+#[test]
+fn snaps_reach_the_far_end_of_an_outside_diameter() {
+    let shape = DimShape::Diameter {
+        center: p(0.0, 0.0),
+        on: p(3.0, 0.0),
+    };
+    let mut d = Dimension::new(shape, DimStyle::default());
+    d.text_at = Some(p(20.0, 0.0));
+    let far = p(-3.0, 0.0);
+    assert!(!d.bbox().contains(far));
+    let (doc, _) = doc_with(vec![d]);
+    let query = SnapQuery {
+        cursor: far + Vec2::new(-0.1, 0.1),
+        radius: 0.5,
+        modes: SnapModes::all(),
+        from: None,
+    };
+    let found = detect(&doc, &SpatialIndex::build(&doc), &query);
+    assert!(found.iter().any(|c| c.point.eq_tol(far)), "{found:?}");
+}
