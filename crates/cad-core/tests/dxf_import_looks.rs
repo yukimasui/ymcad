@@ -1,7 +1,10 @@
 //! DXF のレイヤと図形の見た目（表示・色・線種・線の太さ）の読み込み（ADR-0070）。
 
 use cad_core::dxf::read::{self, ReadReport};
-use cad_core::Layer;
+use cad_core::dxf::write;
+use cad_core::layer::LineType;
+use cad_core::native;
+use cad_core::{AciColor, ColorSpec, Document, Layer};
 
 /// グループコード 1 組。
 fn g(code: i32, v: impl std::fmt::Display) -> String {
@@ -13,13 +16,38 @@ fn layer(name: &str, extra: &str) -> String {
     g(0, "LAYER") + &g(2, name) + extra
 }
 
+/// `LTYPE` テーブルの 1 レコード。`pattern` は刻み（49）。
+fn ltype(name: &str, pattern: &[f64]) -> String {
+    let dashes: String = pattern.iter().map(|dash| g(49, dash)).collect();
+    g(0, "LTYPE") + &g(2, name) + &g(73, pattern.len()) + &dashes
+}
+
+/// レイヤ `on` の線分。`extra` に 6・62・370 などを足す。
+fn line(on: &str, extra: &str) -> String {
+    g(0, "LINE") + &g(8, on) + extra + &g(11, 1.0)
+}
+
+fn section(name: &str, body: &str) -> String {
+    g(0, "SECTION") + &g(2, name) + body + &g(0, "ENDSEC")
+}
+
 fn dxf(tables: &str, entities: &str) -> String {
-    let section = |name, body: &str| g(0, "SECTION") + &g(2, name) + body + &g(0, "ENDSEC");
     section("TABLES", tables) + &section("ENTITIES", entities) + &g(0, "EOF")
 }
 
 fn read_ok(text: &str) -> ReadReport {
     read::read_from_str(text).expect("読めるはず")
+}
+
+/// 上書きすると消えるものの、名前と数。
+fn lost(report: &ReadReport) -> Vec<(&str, usize)> {
+    let lost = report.lost.iter().map(|l| (l.name.as_str(), l.count));
+    lost.collect()
+}
+
+/// 図形の色を、ファイルの順に。
+fn colors(doc: &Document) -> Vec<ColorSpec> {
+    doc.entities().iter().map(|(_, e)| e.color).collect()
 }
 
 fn layer_of<'a>(report: &'a ReadReport, name: &str) -> &'a Layer {
@@ -53,4 +81,168 @@ fn frozen_layers_are_hidden() {
         assert_eq!(layer.locked, flags & 4 != 0, "{name}");
     }
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+/// 1677 万色の指定（420）は、番号の色（62）より優先し、いちばん近い番号の色にする。
+#[test]
+fn true_colors_become_the_nearest_number() {
+    let rgb = |r: u32, g: u32, b: u32| r << 16 | g << 8 | b;
+    let orange = g(62, 7) + &g(420, rgb(255, 128, 0));
+    // 番号の色とちょうど同じ色。上の 8 bit を立てて、負の値で書く CAD がある。
+    let green = g(420, i64::from(rgb(0, 255, 0)) - (1 << 32) + (0xC2 << 24)) + &g(62, 1);
+    let tables = layer("ORANGE", &(g(70, 0) + &orange))
+        + &layer("GREEN", &green)
+        // 非表示の印は、62 の符号のまま。
+        + &layer("OFF", &(g(62, -7) + &g(420, rgb(255, 128, 0))));
+    let shapes = line("ORANGE", "")
+        + &line("0", &orange)
+        + &line("0", &green)
+        // 数値として読めない値は、書いていないのと同じ。
+        + &line("0", &(g(62, 5) + &g(420, "green")));
+    let report = read_ok(&dxf(&tables, &shapes));
+    let aci = |n| ColorSpec::Aci(AciColor(n));
+    assert_eq!(layer_of(&report, "ORANGE").color, AciColor(30));
+    assert_eq!(layer_of(&report, "GREEN").color, AciColor(3));
+    let off = layer_of(&report, "OFF");
+    assert_eq!((off.color, off.visible), (AciColor(30), false));
+    assert_eq!(
+        colors(&report.document),
+        [ColorSpec::ByLayer, aci(30), aci(3), aci(5)]
+    );
+    // ちょうど同じ色は、何も変わらないので数えない。
+    assert_eq!(
+        report.warnings,
+        ["見た目の一部は表せません: 1677 万色 3 件（近い番号の色にしました）"]
+    );
+    assert_eq!(lost(&report), []);
+}
+
+/// ymcad に無い線種は、`LTYPE` の刻みを見て、近い線種にする。
+#[test]
+fn unknown_layer_linetypes_become_the_closest_one() {
+    let cases = [
+        ("BORDER", "Dash dot", LineType::Center),
+        ("AXIS", "CENTER", LineType::Center),
+        ("BACK", "HIDDEN2", LineType::Hidden),
+        ("CUT", "ACAD_ISO02W100", LineType::Dashed),
+        ("WALL", "Durchgehend", LineType::Continuous),
+        ("EDGE", "Continuous", LineType::Continuous),
+        ("XREF", "PLAN$0$DASHED2", LineType::Dashed),
+    ];
+    let layers = cases.map(|(name, linetype, _)| layer(name, &g(6, linetype)));
+    // 線種の表が、レイヤより後ろにあっても引ける。
+    let tables = layers.concat()
+        + &ltype("DASH DOT", &[0.5, -0.25, 0.0, -0.25])
+        + &ltype("Hidden2", &[0.125, -0.0625])
+        + &ltype("ACAD_ISO02W100", &[12.0, -3.0])
+        + &ltype("DURCHGEHEND", &[]);
+    let report = read_ok(&dxf(&tables, ""));
+    for (name, linetype, expected) in cases {
+        assert_eq!(layer_of(&report, name).linetype, expected, "{linetype}");
+    }
+    // 実線を別の名前で書いただけのものは、見た目が変わらないので数えない。
+    assert_eq!(
+        report.warnings,
+        ["見た目の一部は表せません: レイヤの線種 4 件（近い線種にしました）"]
+    );
+    assert_eq!(lost(&report), []);
+}
+
+/// 図形ごとの線種・線の太さ・厚みと、レイヤの線の太さは持てない。レイヤと違うものだけを数え、1 行で知らせる。
+#[test]
+fn looks_that_shapes_cannot_keep_are_counted_in_one_line() {
+    let tables = layer("DASHED", &(g(6, "DASHED") + &g(370, 50)))
+        // 太さを決めていないレイヤ。0 と 25 は、書かないのと同じに扱う。
+        + &layer("PLAIN", &(g(6, "CONTINUOUS") + &g(370, -3)))
+        + &layer("THIN", &g(370, 0))
+        + &layer("USUAL", &g(370, 25))
+        + &ltype("DASHED2", &[6.0, -3.0]);
+    // どれも、レイヤのままと同じ見た目になる。
+    let same = line("DASHED", &(g(6, "ByLayer") + &g(370, -1) + &g(39, 0.0)))
+        + &line("DASHED", &(g(6, "BYBLOCK") + &g(370, -2)))
+        + &line("DASHED", &(g(6, "Dashed2") + &g(370, 50)))
+        + &line("PLAIN", &(g(6, "Continuous") + &g(370, 25)))
+        + &line("PLAIN", &(g(6, "") + &g(370, "thin") + &g(39, "NaN")));
+    let layer_only = "見た目の一部は表せません: レイヤの線の太さ 1 件";
+    let report = read_ok(&dxf(&tables, &same));
+    assert_eq!(report.warnings, [layer_only]);
+    assert_eq!(lost(&report), [("レイヤの線の太さ", 1)]);
+
+    let different = line("DASHED", &g(6, "CENTER"))
+        + &line("PLAIN", &(g(6, "DASHED") + &g(370, 50))).repeat(2)
+        + &line("NOT IN THE TABLE", &(g(6, "HIDDEN") + &g(370, 13)))
+        + &line("PLAIN", &g(39, 2.5));
+    // 使われない匿名ブロックの中は数えない。
+    let block = |name: &str| {
+        g(0, "BLOCK") + &g(2, name) + &line("PLAIN", &g(6, "HIDDEN")) + &g(0, "ENDBLK")
+    };
+    let text = section("TABLES", &tables)
+        + &section("BLOCKS", &(block("PART") + &block("*D1")))
+        + &section("ENTITIES", &(different + &g(0, "TEXT")))
+        + &g(0, "EOF");
+    let report = read_ok(&text);
+    assert_eq!(
+        report.warnings,
+        [
+            "読み込めない種類の図形は飛ばしました: 文字 1 件",
+            "見た目の一部は表せません: 図形ごとの線種 5 件、図形ごとの線の太さ 3 件、\
+             レイヤの線の太さ 1 件、厚み 1 件",
+        ]
+    );
+    // 形の無いものを先に。見た目だけのものは、数が多くても後ろ。
+    assert_eq!(
+        lost(&report),
+        [
+            ("文字", 1),
+            ("図形ごとの線種", 5),
+            ("図形ごとの線の太さ", 3),
+            ("レイヤの線の太さ", 1),
+            ("厚み", 1),
+        ]
+    );
+}
+
+/// 256 色の見本。どの番号も、灰色に化けず、`.ymc` と `.dxf` のどちらに保存して開いても変わらない。
+#[test]
+fn every_color_and_layer_survives_saving() {
+    let linetypes = ["CONTINUOUS", "DASHED", "CENTER", "HIDDEN"];
+    let number = |n: u8| usize::from(n);
+    let tables: String = (1..=u8::MAX)
+        .map(|n| {
+            // 3 枚に 1 枚を消し、5 枚に 1 枚を凍結する。
+            let color = i32::from(n) * if n % 3 == 0 { -1 } else { 1 };
+            let props =
+                g(62, color) + &g(70, i32::from(n % 5 == 0)) + &g(6, linetypes[number(n) % 4]);
+            layer(&format!("L{n}"), &props)
+        })
+        .collect();
+    let shapes: String = (1..=u8::MAX)
+        .map(|n| line(&format!("L{n}"), &g(62, n)))
+        .collect();
+    let read = read_ok(&dxf(&tables, &shapes));
+    assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+
+    let looks =
+        |doc: &Document| -> Vec<Layer> { doc.layers().iter().map(|(_, l)| l.clone()).collect() };
+    let ymc = native::write::write_to_bytes(&read.document);
+    let ymc = native::read::read_from_bytes(&ymc).expect("開ける");
+    let dxf = read_ok(&write::write_to_string(&read.document).text).document;
+    for doc in [&read.document, &ymc, &dxf] {
+        assert_eq!(looks(doc), looks(&read.document));
+        assert_eq!(colors(doc).len(), 255);
+        for (n, color) in (1..=u8::MAX).zip(colors(doc)) {
+            let aci = AciColor(n);
+            assert_eq!(color, ColorSpec::Aci(aci));
+            let id = doc
+                .layers()
+                .by_name(&format!("L{n}"))
+                .expect("レイヤがある");
+            let layer = doc.layers().get(id).expect("引ける");
+            assert_eq!(layer.color, aci);
+            assert_eq!(layer.visible, n % 3 != 0 && n % 5 != 0, "{n}");
+            let (r, g, b) = aci.rgb();
+            let is_gray = r == g && g == b;
+            assert_eq!(is_gray, matches!(n, 7..=9 | 250..), "{n}: {r},{g},{b}");
+        }
+    }
 }

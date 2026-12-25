@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::looks::Looks;
 use super::lost::{Kinds, Lost};
 use super::range::{is_insert_sound, is_point_sound, Reaches};
 use super::xform::{transform_geometry, Affine, InsertXform, Shape};
@@ -169,6 +170,8 @@ struct Log {
     tally: Tally,
     /// 図面に入れなかった用紙（レイアウト）の図形。
     layouts: Kinds,
+    /// 表せなかった見た目。
+    looks: Looks,
     /// モデル空間に読める図形が無いので、用紙の図形を図面に入れた。
     shows_paper: bool,
     /// 縦横の倍率が違うので展開した `INSERT` の数。
@@ -206,9 +209,10 @@ struct Log {
 }
 
 impl Log {
-    /// 元のファイルにあって、図面に無いもの。多い順。
+    /// 元のファイルにあって、図面に無いもの。多い順で、見た目だけのものは後ろ（多くなりやすいので、
+    /// 混ぜると、図形が無いことが埋もれる）。
     ///
-    /// 何が無いかを言えるものだけにする。BYBLOCK の色と、壊れていたふくらみは入れない（警告だけ）。
+    /// 何が無いかを言えるものだけにする。近いものにした色と線種、壊れていたふくらみは入れない（警告だけ）。
     fn lost(&self) -> Vec<Lost> {
         // 理由の違いは警告に書いてある。
         let references = self.cycles.count
@@ -232,7 +236,6 @@ impl Log {
             // 形は残るが、ばらの図形になる。
             ("ブロックのまとまり", self.expanded),
             ("メッシュ", self.tally.meshes),
-            ("ポリラインの太さ", self.tally.wide),
             ("用紙（レイアウト）の図形", self.layouts.count()),
         ];
         let mut lost = self.tally.unread.by_name();
@@ -243,6 +246,7 @@ impl Log {
                 .map(|(name, count)| Lost::new(name, count)),
         );
         lost.sort_by_key(|l| std::cmp::Reverse(l.count));
+        lost.extend(self.looks.lost());
         lost
     }
 
@@ -297,22 +301,10 @@ impl Log {
                 self.tally.meshes
             ));
         }
-        if self.tally.byblock > 0 {
-            w.push(format!(
-                "色が BYBLOCK の図形 {} 件は、BYLAYER（レイヤの色）として読み込みました",
-                self.tally.byblock
-            ));
-        }
         if self.tally.oblique.count() > 0 {
             w.push(format!(
                 "押し出し方向が Z 軸から傾いた図形 {} 件は、2D に落とせないため読み込みませんでした",
                 self.tally.oblique.count()
-            ));
-        }
-        if self.tally.wide > 0 {
-            w.push(format!(
-                "ポリラインの太さは表示しません（{} 本）",
-                self.tally.wide
             ));
         }
         if self.tally.broken_bulges > 0 {
@@ -396,6 +388,7 @@ impl Log {
                 self.duplicate_blocks.list()
             ));
         }
+        w.extend(self.looks.warning());
         w
     }
 }
@@ -572,14 +565,20 @@ struct LayerMap {
 }
 
 impl LayerMap {
-    fn new(doc: &mut Document, records: &[LayerRecord]) -> Result<Self> {
+    fn new(doc: &mut Document, records: &[LayerRecord], looks: &mut Looks) -> Result<Self> {
         let mut map = Self {
             ids: HashMap::from([("0".to_owned(), LayerId::ZERO)]),
         };
         // 同じ名前のレコードが 2 つあれば 1 つのレイヤにまとめ、属性は後のものにする。
         for rec in records {
             let id = map.find_or_add(doc, &rec.name, rec.color)?;
-            apply_layer_props(doc, id, rec)?;
+            // レイヤレコードの属性（色・表示・ロック・線種）を対象レイヤへ適用する。
+            let props = SetLayerProperties::new(id)
+                .color(rec.color)
+                .visible(rec.visible)
+                .locked(rec.locked)
+                .linetype(looks.count_layer(rec));
+            doc.apply(Box::new(props))?;
         }
         Ok(map)
     }
@@ -606,17 +605,6 @@ impl LayerMap {
         }
         Ok(())
     }
-}
-
-/// レイヤレコードの属性（色・表示・ロック・線種）を対象レイヤへ適用する。
-fn apply_layer_props(doc: &mut Document, id: LayerId, rec: &LayerRecord) -> Result<()> {
-    doc.apply(Box::new(
-        SetLayerProperties::new(id)
-            .color(rec.color)
-            .visible(rec.visible)
-            .locked(rec.locked)
-            .linetype(rec.linetype),
-    ))
 }
 
 /// 中間表現の図形を `Entity` へ変換する。
@@ -894,6 +882,7 @@ fn count_too_deep(defs: &DefinitionTable, order: &[DefinitionId]) -> usize {
 pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadReport> {
     let mut doc = Document::new();
     let mut log = Log {
+        looks: Looks::new(parsed.linetypes),
         expansion_limit: limits.max_expanded,
         ..Log::default()
     };
@@ -915,9 +904,13 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         log.tally.absorb(&b.contents.tally);
     }
 
-    let mut layers = LayerMap::new(&mut doc, &parsed.layers)?;
+    let mut layers = LayerMap::new(&mut doc, &parsed.layers, &mut log.looks)?;
     let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
-    layers.ensure(&mut doc, entity_records.iter().chain(in_blocks))?;
+    let used = || entity_records.iter().chain(in_blocks.clone());
+    layers.ensure(&mut doc, used())?;
+    for raw in used() {
+        log.looks.count(&raw.looks, &raw.layer);
+    }
 
     // 1. 定義の器（中身は空）を先に全部作る。前方参照があっても ID が引けるように。
     let mut def_ids: HashMap<String, DefinitionId> = HashMap::new();

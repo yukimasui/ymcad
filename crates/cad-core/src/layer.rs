@@ -71,7 +71,7 @@ impl AciColor {
     /// 見た目がいちばん近い色（1〜255 番）。同じだけ近ければ小さい番号。
     ///
     /// 近さは CIELAB の距離で測る。RGB のままの距離だと、黒が暗い赤（18 番）に、薄い桃色が灰色になる
-    /// （ADR-0070 の決定 6）。
+    /// （ADR-0070 の決定 9）。
     #[must_use]
     pub fn nearest(r: u8, g: u8, b: u8) -> Self {
         /// 1〜255 番の [`lab`]。
@@ -80,14 +80,12 @@ impl AciColor {
             aci.map(|c| (c, lab(c.rgb()))).collect()
         });
         let wanted = lab((r, g, b));
-        let distance = |of: &[f64; 3]| -> f64 {
+        let distances = PALETTE.iter().map(|(aci, of)| {
             let squares = wanted.iter().zip(of).map(|(a, b)| (a - b).powi(2));
-            squares.sum()
-        };
-        let nearest = PALETTE
-            .iter()
-            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)));
-        nearest.map_or(Self::WHITE, |(aci, _)| *aci)
+            (squares.sum::<f64>(), *aci)
+        });
+        let nearest = distances.min_by(|(a, _), (b, _)| a.total_cmp(b));
+        nearest.map_or(Self::WHITE, |(_, aci)| aci)
     }
 }
 

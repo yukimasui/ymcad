@@ -368,7 +368,7 @@ fn widths_are_dropped_with_a_warning() {
     assert_eq!(report.document.entities().len(), 7, "線としては全部読む");
     assert_eq!(
         warning_with(&report, "太さ"),
-        "ポリラインの太さは表示しません（4 本）"
+        "見た目の一部は表せません: ポリラインの太さ 4 件"
     );
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
 }

@@ -532,7 +532,10 @@ fn color_256_is_bylayer_and_0_is_approximated() {
             ColorSpec::Aci(AciColor(5))
         ]
     );
-    assert!(warning_with(&report, "BYBLOCK").contains('1'));
+    assert_eq!(
+        report.warnings,
+        ["見た目の一部は表せません: BYBLOCK の色 1 件（レイヤの色にしました）"]
+    );
 }
 
 /// モデル空間・ペーパー空間・参照されない匿名ブロックは定義にしない。
@@ -834,12 +837,13 @@ fn what_the_drawing_lacks_is_listed_with_counts() {
         lost(&read_ok(&dxf(&blocks, &ents))),
         [
             ("文字", 4),
-            ("ポリラインの太さ", 3),
             ("ブロック参照", 2),
             ("傾いた図形", 1),
             ("外部参照", 1),
             ("ブロックの定義", 1),
             ("ブロックのまとまり", 1),
+            // 見た目だけのものは、多くても後ろ。
+            ("ポリラインの太さ", 3),
         ]
     );
 

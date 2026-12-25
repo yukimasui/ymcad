@@ -18,6 +18,7 @@
 //!   ワールドへ移すときに Y 軸で鏡像にする。Z 軸から傾いた押し出しは 2D に落とせないので
 //!   読まずに警告する。`LINE` の座標はワールド座標（WCS）なので押し出し方向に関係しない。
 //! - `LAYER` テーブルを読み、レイヤの色・表示・ロック・線種を復元する。凍結は非表示にする。
+//!   1677 万色（420）と、ymcad に無い線種は、近いものにする（[`looks`]・[`linetype`]）。
 //!   テーブルに無いレイヤ名をエンティティが参照している場合は、その場で作る。
 //! - ファイルはバイト列で受け取る（[`read_from_bytes`]）。文字コードは [`encoding`] で決め、バイナリ形式は
 //!   [`binary`] でテキスト形式の並びに直すので、ここから先は 1 つの読み方だけを持つ（ADR-0070）。
@@ -29,6 +30,8 @@
 //!   続きを読むと、形の違う図面を黙って見せることになるため。
 
 mod build;
+mod linetype;
+mod looks;
 mod lost;
 mod mesh;
 mod range;
@@ -37,6 +40,8 @@ mod xform;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use linetype::Linetypes;
+use looks::OwnLooks;
 use lost::Kinds;
 
 use super::{binary, deg_to_rad, encoding};
@@ -45,7 +50,7 @@ use crate::entity::Geometry;
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::{eq_len, is_zero_len};
 use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline};
-use crate::layer::{AciColor, ColorSpec, LineType};
+use crate::layer::{AciColor, ColorSpec};
 
 pub use lost::Lost;
 
@@ -61,7 +66,8 @@ pub struct ReadReport {
     /// 近似・欠落の警告。
     pub warnings: Vec<String>,
     /// 元のファイルにあって `document` に無いもの。空でなければ、`document` で元のファイルを上書きすると
-    /// 消えるものがある（ADR-0075）。大事な順に並ぶ（途中で切れた所と壊れている所、あとは多い順）。
+    /// 消えるものがある（ADR-0075）。大事な順に並ぶ。途中で切れた所と壊れている所、図形や部品、
+    /// 見た目だけのものの順で、同じ中では多い順。
     pub lost: Vec<Lost>,
     /// 読まなかった図形の、DXF の種類名（`MTEXT`）と数。元のファイルと突き合わせるときに使う。
     /// 用紙（レイアウト）の図形・非表示の図形・値の壊れた図形も入るので、`LINE` のように読める種類の
@@ -390,22 +396,18 @@ fn parse_i32_pair(p: Pair<'_>) -> Result<i32> {
     })
 }
 
-fn linetype_from_dxf_name(name: &str) -> LineType {
-    match name.trim().to_ascii_uppercase().as_str() {
-        "DASHED" => LineType::Dashed,
-        "CENTER" => LineType::Center,
-        "HIDDEN" => LineType::Hidden,
-        _ => LineType::Continuous,
-    }
-}
-
 /// `LAYER` テーブルの 1 レコードぶんの中間表現。
 struct LayerRecord {
     name: String,
     color: AciColor,
+    /// 色の指定（420）を、近い番号の色にした。
+    is_recolored: bool,
     visible: bool,
     locked: bool,
-    linetype: LineType,
+    /// 線種の名前（6）。`LTYPE` テーブルが後ろにあってもよいように、組み立てるときに線種へ直す。
+    linetype: String,
+    /// 線の太さ（370）。負の値は、決まった太さが無いという印。
+    lineweight: i32,
 }
 
 // ---- TABLES セクション ------------------------------------------------------
@@ -413,10 +415,12 @@ struct LayerRecord {
 fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
     let mut name = None;
     let mut color = AciColor::WHITE;
+    let mut true_color = None;
     let mut visible = true;
     let mut frozen = false;
     let mut locked = false;
-    let mut linetype = LineType::Continuous;
+    let mut linetype = String::new();
+    let mut lineweight = -1;
 
     for &p in attrs {
         match p.code {
@@ -426,32 +430,41 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
                 visible = raw >= 0;
                 color = AciColor(u8::try_from(raw.unsigned_abs()).unwrap_or(AciColor::WHITE.0));
             }
+            420 => true_color = looks::true_color(p.value),
             70 => {
                 let flags = parse_i32_pair(p)?;
                 frozen = flags & 1 != 0;
                 locked = flags & 4 != 0;
             }
-            6 => linetype = linetype_from_dxf_name(p.value),
+            6 => linetype = p.value.to_owned(),
+            370 => lineweight = p.value.parse().unwrap_or(lineweight),
             _ => {}
         }
     }
 
+    // 1677 万色があるとき、番号の色は、古い CAD のための近い色。
+    let (color, is_recolored) = true_color.unwrap_or((color, false));
     Ok(name.map(|name| LayerRecord {
         name,
         color,
+        is_recolored,
         // ymcad に凍結は無い。見えないことは同じ。
         visible: visible && !frozen,
         locked,
         linetype,
+        lineweight,
     }))
 }
 
-/// `TABLES` セクションから、レイヤ（`LAYER` テーブルのレコード）を読む。
+/// `TABLES` セクションから、レイヤと線種を読む。
 fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
     while let Some(p) = reader.next_record()? {
-        if p.value == "LAYER" {
-            out.layers
-                .extend(build_layer_record(&reader.read_attrs()?)?);
+        match p.value {
+            "LAYER" => out
+                .layers
+                .extend(build_layer_record(&reader.read_attrs()?)?),
+            "LTYPE" => out.linetypes.add(&reader.read_attrs()?),
+            _ => {}
         }
     }
     Ok(())
@@ -466,14 +479,11 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
 ///   （変種を足すのはエンティティモデルの変更になる。ADR-0050）
 /// - `1..=255` は ACI。負の値（エンティティでは本来使わない）は絶対値を取る
 /// - それ以外（`257` = BYOBJECT など）は BYLAYER
-fn color_from_pair(p: Pair<'_>, tally: &mut Tally) -> Result<ColorSpec> {
+fn color_from_pair(p: Pair<'_>, looks: &mut OwnLooks) -> Result<ColorSpec> {
     let raw = parse_i32_pair(p)?.unsigned_abs();
-    Ok(match raw {
-        0 => {
-            tally.byblock += 1;
-            ColorSpec::ByLayer
-        }
-        1..=255 => ColorSpec::Aci(AciColor(u8::try_from(raw).unwrap_or(u8::MAX))),
+    looks.is_byblock = raw == 0;
+    Ok(match u8::try_from(raw) {
+        Ok(aci @ 1..) => ColorSpec::Aci(AciColor(aci)),
         _ => ColorSpec::ByLayer,
     })
 }
@@ -527,6 +537,7 @@ const Y_AXIS: Line = Line {
 #[derive(Default)]
 struct Parsed {
     layers: Vec<LayerRecord>,
+    linetypes: Linetypes,
     blocks: Vec<BlockRecord>,
     /// `ENTITIES` の、モデル空間の図形。
     model: Contents,
@@ -559,6 +570,7 @@ struct RawEntity {
     shape: RawShape,
     layer: String,
     color: ColorSpec,
+    looks: OwnLooks,
 }
 
 /// 図形の中身。`INSERT` は参照先のブロックが揃ってから解決するので別に持つ。
@@ -637,10 +649,6 @@ struct Tally {
     broken: Kinds,
     /// ビューポートの件数（用紙そのものの枠も含む）。
     viewports: usize,
-    /// BYBLOCK を BYLAYER に寄せた件数。
-    byblock: usize,
-    /// 太さを持つポリラインの本数（線として読み、太さは落とす）。
-    wide: usize,
     /// 線に直したメッシュの件数。
     meshes: usize,
     /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
@@ -681,8 +689,6 @@ impl Tally {
         self.hidden.absorb(&other.hidden);
         self.oblique.absorb(&other.oblique);
         self.broken.absorb(&other.broken);
-        self.byblock += other.byblock;
-        self.wide += other.wide;
         self.meshes += other.meshes;
         self.broken_bulges += other.broken_bulges;
     }
@@ -695,30 +701,37 @@ struct CommonAttrs {
     layer: String,
     color: ColorSpec,
     ocs: Ocs,
-    /// 太さのあるポリライン。
-    is_wide: bool,
+    looks: OwnLooks,
 }
 
 impl CommonAttrs {
-    fn read(record: &Record<'_>, tally: &mut Tally) -> Result<Self> {
+    fn read(record: &Record<'_>) -> Result<Self> {
         let mut layer = "0".to_owned();
         let mut color = ColorSpec::ByLayer;
+        let mut true_color = None;
+        let mut looks = OwnLooks::read(record);
         let mut extrusion = [0.0, 0.0, 1.0];
         for &p in &record.attrs {
             match p.code {
                 8 => layer = encoding::unescape(p.value),
-                62 => color = color_from_pair(p, tally)?,
+                62 => color = color_from_pair(p, &mut looks)?,
+                420 => true_color = looks::true_color(p.value),
                 210 => extrusion[0] = parse_f64_pair(p)?,
                 220 => extrusion[1] = parse_f64_pair(p)?,
                 230 => extrusion[2] = parse_f64_pair(p)?,
                 _ => {}
             }
         }
+        if let Some((nearest, is_recolored)) = true_color {
+            color = ColorSpec::Aci(nearest);
+            looks.is_recolored = is_recolored;
+            looks.is_byblock = false;
+        }
         Ok(Self {
             layer,
             color,
             ocs: Ocs::from_extrusion(extrusion),
-            is_wide: false,
+            looks,
         })
     }
 }
@@ -823,7 +836,7 @@ fn parse_polyline(
     for &p in &record.attrs {
         // 頂点に太さが無いときの既定の太さ（始点側・終点側）。
         if matches!(p.code, 40 | 41) {
-            common.is_wide |= parse_f64_pair(p)? > 0.0;
+            common.looks.is_wide |= parse_f64_pair(p)? > 0.0;
         }
     }
 
@@ -836,7 +849,7 @@ fn parse_polyline(
             match p.code {
                 10 => x = parse_f64_pair(p)?,
                 20 => y = parse_f64_pair(p)?,
-                40 | 41 => common.is_wide |= parse_f64_pair(p)? > 0.0,
+                40 | 41 => common.looks.is_wide |= parse_f64_pair(p)? > 0.0,
                 42 => bulge = parse_bulge(p, tally)?,
                 _ => {}
             }
@@ -910,7 +923,7 @@ fn parse_lwpolyline(
                 }
             }
             // 頂点ごとの太さ（始点側・終点側）と、全体で一定の太さ。
-            40 | 41 | 43 => common.is_wide |= parse_f64_pair(p)? > 0.0,
+            40 | 41 | 43 => common.looks.is_wide |= parse_f64_pair(p)? > 0.0,
             _ => {}
         }
     }
@@ -990,7 +1003,7 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
         return Ok(());
     };
 
-    let mut common = CommonAttrs::read(record, tally)?;
+    let mut common = CommonAttrs::read(record)?;
     let shape = match kind {
         "LINE" => RawShape::Geom(parse_line(record, &mut common)?),
         "CIRCLE" => RawShape::Geom(parse_circle(record)?),
@@ -1017,13 +1030,13 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
         tally.broken.add(kind);
         return Ok(());
     }
-    tally.wide += usize::from(common.is_wide);
     tally.meshes += usize::from(matches!(shape, RawShape::Mesh(_)));
     out.entities.push(RawEntity {
         kind,
         shape,
         layer: common.layer,
         color: common.color,
+        looks: common.looks,
     });
     Ok(())
 }
