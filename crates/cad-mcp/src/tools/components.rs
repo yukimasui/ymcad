@@ -31,7 +31,7 @@ use cad_core::command::{
     DefineComponent, DeleteEntities, EditCtx, InsertInstance, SetBinding, SetDefinitionParams,
     SetInstanceOverride,
 };
-use cad_core::component::{param_cycle, Binding, ParamDecl, Placement};
+use cad_core::component::{layer_keeping_looks, param_cycle, Binding, ParamDecl, Placement};
 use cad_core::expr::{eval, Env, Value as ParamValue};
 use cad_core::{
     CadError, Command, Definition, DefinitionId, Document, Entity, EntityId, Geometry, Instance,
@@ -66,7 +66,7 @@ origin は基点（配置するとこの点が配置先に来る）。中身の�
 - from_ids: 既定（replace_with_instance: true）では、元の図形を消して同じ場所にインスタンスを 1 つ置き、見た目を変えない\
 （アプリの COMPONENT と同じ。置いたインスタンスの ID は instance）。replace_with_instance: false なら元の図形は残し、定義だけを作る。\
 非表示・ロック中のレイヤの図形があれば拒む\n\
-- entities: 定義だけを作る（中身はレイヤ 0。置くのは insert_component）\n\
+- entities: 定義だけを作る（中身はレイヤ 0 なので、置いたインスタンスのレイヤの色で出る。置くのは insert_component）\n\
 返り値の contents は定義の中の図形の添字（index）と種類で、bind の entity_index に使う。\
 名前は前後の空白・制御文字なし・255 文字まで・既存のコンポーネントと重ならないこと。\
 パラメータは set_component_params、座標への式の束縛は bind で足す。",
@@ -548,12 +548,6 @@ impl Command for PlaceInstance {
 
 // ---- define_component --------------------------------------------------------
 
-/// 中身が全部同じレイヤなら、そのレイヤ（アプリの `single_layer` と同じ）。
-fn single_layer(contents: &[Entity]) -> Option<LayerId> {
-    let first = contents.first()?.layer;
-    contents.iter().all(|e| e.layer == first).then_some(first)
-}
-
 fn define_component(s: &mut Server, a: &Args) -> ToolResult {
     let name = a.req_str("name")?.to_owned();
     check_component_name(&s.doc, &name)?;
@@ -597,8 +591,7 @@ fn define_from_ids(
         contents.clone(),
     ))];
     if replace {
-        // 置き換えるインスタンスは、中身が載っていたレイヤへ。散っていれば現在レイヤ（アプリと同じ）。
-        let layer = match single_layer(&contents) {
+        let layer = match layer_keeping_looks(&contents) {
             Some(l) => l,
             None => destination_layer(s, None)?,
         };
@@ -1221,6 +1214,33 @@ mod tests {
         assert_eq!(g["geometry"]["component"], "窓");
         assert_eq!(g["layer"], "0", "中身が載っていたレイヤ");
         assert_eq!(resolved(&s, &inst).len(), 2, "見た目は変わらない");
+    }
+
+    /// レイヤの散った図形は現在レイヤに置くので、そこが非表示・ロック中なら拒む。図面は変わらない。
+    #[test]
+    fn scattered_shapes_are_not_replaced_onto_an_unusable_current_layer() {
+        let dir = TempDir::new("comp-scattered");
+        for unusable in [json!({"visible": false}), json!({"locked": true})] {
+            let mut s = server(&dir);
+            for name in ["壁", "家具", "いま"] {
+                ok(&mut s, "add_layer", json!({"name": name, "color": 1}));
+            }
+            let ids = ["壁", "家具"].map(|layer| {
+                let line = json!({"type": "line", "start": [0, 0], "end": [1, 0]});
+                let drawn = json!({"layer": layer, "entities": [line]});
+                ok(&mut s, "add_entities", drawn)["ids"][0].clone()
+            });
+            let mut change = unusable.clone();
+            change["name"] = json!("いま");
+            change["make_current"] = json!(true);
+            ok(&mut s, "update_layer", change);
+
+            let before = write_to_bytes(&s.doc);
+            let define = json!({"name": "部品", "origin": [0, 0], "from_ids": ids});
+            let why = err(&mut s, "define_component", define);
+            assert!(why.contains("いま") && why.contains("置けません"), "{why}");
+            assert_eq!(write_to_bytes(&s.doc), before, "{unusable}");
+        }
     }
 
     /// redo では、名前で引き直した定義に、初回と同じ ID のインスタンスを戻す。

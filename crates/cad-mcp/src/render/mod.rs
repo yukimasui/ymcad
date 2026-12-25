@@ -155,20 +155,13 @@ const MARGIN_RATIO: f64 = 0.05;
 /// 図面が空のとき（何も描けないとき）に見せる範囲の一辺の半分。
 const EMPTY_HALF_SPAN: f64 = 10.0;
 
-/// 見せる範囲の既定: 表示中の図形（インスタンスの中身を含む）の範囲に余白を付けたもの。
+/// 見せる範囲の既定: 見えている図形（[`Document::shown_bbox`]）の範囲に余白を付けたもの。
 ///
 /// 作図線は含めない（無限に伸びるので。表示範囲で切って描く）。非表示のレイヤは含めない。
 /// 描くものが無ければ原点まわりの一定の範囲。
 #[must_use]
 pub fn default_region(doc: &Document) -> Aabb {
-    let defs = doc.definitions();
-    let extent = doc
-        .entities()
-        .iter()
-        .filter(|(_, e)| doc.layers().is_entity_visible(e) && e.geom.is_bounded(defs))
-        .map(|(_, e)| e.bbox(defs))
-        .filter(|b| !b.is_empty())
-        .fold(Aabb::EMPTY, Aabb::union);
+    let extent = doc.shown_bbox();
     let finite = [extent.min.x, extent.min.y, extent.max.x, extent.max.y]
         .iter()
         .all(|v| v.is_finite());

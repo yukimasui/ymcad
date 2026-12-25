@@ -17,6 +17,7 @@
 //!   見落としても、中身を入れるコマンドが断る（`integrity::check_contents`）。
 //! - `INSERT` の変換が相似（反転を含む）ならインスタンス、縦横の倍率が違えば
 //!   その `INSERT` だけ中身を行列で写した通常の図形へ展開する（[`super::xform`]）。
+//!   レイヤ 0 の中身には、置いた `INSERT` のレイヤと色を持たせる（見た目が変わらないように。ADR-0077）。
 //!
 //! 組み立ては**コマンド経由だけ**で行い、最後に Undo 履歴を消して未保存の印も外す
 //! （`Document` の変更経路は `Command` しかない。`cad-core` 全体の不変条件）。
@@ -39,7 +40,7 @@ use crate::entity::{Entity, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::is_zero_len;
 use crate::geom::{Point2, Vec2};
-use crate::layer::{AciColor, LayerId};
+use crate::layer::{AciColor, ColorSpec, LayerId};
 
 /// 読み込みで適用するコマンドの名前（履歴は最後に消すので画面には出ない）。
 const COMMAND_NAME: &str = "DXF_IMPORT";
@@ -724,14 +725,14 @@ impl Converter<'_> {
     }
 
     fn entity(&self, geom: Geometry, raw: &RawEntity) -> Entity {
-        let layer = self
-            .layers
-            .get(&raw.layer)
-            .copied()
-            .unwrap_or(LayerId::ZERO);
-        let mut e = Entity::new(geom, layer);
+        let mut e = Entity::new(geom, self.layer_of(raw));
         e.color = raw.color;
         e
+    }
+
+    fn layer_of(&self, raw: &RawEntity) -> LayerId {
+        let id = self.layers.get(&raw.layer).copied();
+        id.unwrap_or(LayerId::ZERO)
     }
 
     /// `INSERT` 1 件（MINSERT なら全部のマス）を変換する。
@@ -838,6 +839,7 @@ impl Converter<'_> {
             _ if stack.len() >= MAX_NESTING_DEPTH => self.log.hits.too_deep += 1,
             _ => {
                 stack.push(key);
+                let first = out.len();
                 for offset in rec.offsets() {
                     let total = m * xform.matrix(offset);
                     let place = |this: &mut Self| {
@@ -849,6 +851,16 @@ impl Converter<'_> {
                     expanded = true;
                 }
                 stack.pop();
+                // 展開すると、レイヤ 0 の中身には、従う相手が無くなる。従っていたものを持たせる。
+                let layer = self.layer_of(raw);
+                for e in &mut out[first..] {
+                    if e.layer == LayerId::ZERO {
+                        e.layer = layer;
+                        if e.color == ColorSpec::ByLayer {
+                            e.color = raw.color;
+                        }
+                    }
+                }
             }
         }
 
@@ -972,10 +984,11 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
 
     let mut layers = LayerMap::new(&mut doc, &parsed.layers, &mut log.looks)?;
     let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
-    for raw in entity_records.iter().chain(in_blocks) {
+    let in_drawing = entity_records.iter().map(|raw| (raw, false));
+    for (raw, is_in_block) in in_drawing.chain(in_blocks.map(|raw| (raw, true))) {
         // 図形が参照しているのに、テーブルに無いレイヤを作る。
         layers.find_or_add(&mut doc, &raw.layer, AciColor::WHITE)?;
-        log.looks.count(&raw.looks, &raw.layer);
+        log.looks.count(&raw.looks, &raw.layer, is_in_block);
     }
 
     // 1. 定義の器（中身は空）を先に全部作る。前方参照があっても ID が引けるように。

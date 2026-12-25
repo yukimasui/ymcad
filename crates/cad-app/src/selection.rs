@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cad_core::component::{self, DefinitionTable};
+use cad_core::component::{self, DefinitionTable, ShownPart};
 use cad_core::geom::{intersect, Aabb, Line, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
@@ -132,6 +132,9 @@ impl Selection {
 
 /// 図形が選ぶ・拾う対象になるか（表示中でロックされていないレイヤにある）。
 ///
+/// コンポーネントのインスタンスは、中身が全部隠れているとき（[`component::is_hidden`]）も対象に
+/// ならない。レイヤが非表示の図形と同じ扱い（ADR-0077）。
+///
 /// クリック（[`pick_among`]）・矩形選択（[`pick_in_rect`]）・グループの展開（[`expand_to_group`]）・
 /// 全選択（[`selectable_ids`]）・選択の見直し（[`is_editable`]）が**すべてここを通る**。
 /// 判定を 1 つにしておけば、「クリックで拾える図形」と「全選択で選ばれる図形」がずれない。
@@ -139,10 +142,16 @@ impl Selection {
 /// インプレース編集（ADR-0033）中かどうかは見ない。編集の外の図形は薄く表示されるが、
 /// クリックで拾えるので、全選択にも入る（Issue #34 ユーザー判断 6、ADR-0044）。
 fn is_selectable(doc: &Document, entity: &Entity) -> bool {
-    doc.layers().is_entity_editable(entity)
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    layers.is_entity_editable(entity) && !component::is_hidden(entity, defs, layers)
 }
 
-/// エンティティがあり、編集できるレイヤ（表示中でロックされていない）にあるか。
+/// `entity` の見えている図形（[`component::shown_parts`]）。拾う・選ぶ判定は、これだけを相手にする。
+fn shown<'a>(doc: &Document, entity: &'a Entity) -> impl Iterator<Item = ShownPart<'a>> {
+    component::shown_parts(entity, doc.definitions(), doc.layers())
+}
+
+/// エンティティがあり、選べるか（表示中でロックされていない）。
 #[must_use]
 pub fn is_editable(doc: &Document, id: EntityId) -> bool {
     doc.entities()
@@ -198,7 +207,7 @@ pub fn pick_at(doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> 
 /// 候補の列から、クリック位置で拾われるエンティティを 1 つ選ぶ。
 ///
 /// - 非表示・ロックされたレイヤの要素、存在しない ID は対象外
-/// - 拾い半径 `tolerance` の内側で **最も近いもの**
+/// - 拾い半径 `tolerance` の内側で **最も近いもの**。インスタンスは、見えている中身までの距離
 /// - 距離が同じなら **`EntityId` の大きいもの**（後から作られた = 手前に描かれるもの）
 ///
 /// 同じ距離の決め方を候補の並び順に頼らないので、空間インデックスが返す順序
@@ -218,7 +227,10 @@ pub fn pick_among(
         if !is_selectable(doc, entity) {
             continue;
         }
-        let d = entity.geom.dist_to(doc.definitions(), pos);
+        let distances = shown(doc, entity).map(|part| part.geom.dist_to(doc.definitions(), pos));
+        let Some(d) = distances.reduce(f64::min) else {
+            continue;
+        };
         if d.is_nan() || d > tolerance {
             continue;
         }
@@ -283,15 +295,18 @@ pub fn expand_to_group(doc: &Document, id: EntityId) -> Vec<EntityId> {
         .collect()
 }
 
-/// 矩形に掛かるエンティティを集める。
+/// 矩形に掛かるエンティティを集める。インスタンスは、見えている中身だけで決める。
 #[must_use]
 pub fn pick_in_rect(doc: &Document, rect: Aabb, mode: WindowMode) -> Vec<EntityId> {
+    let (defs, layers) = (doc.definitions(), doc.layers());
     doc.entities()
         .iter()
         .filter(|(_, e)| is_selectable(doc, e))
         .filter(|(_, e)| match mode {
-            WindowMode::Window => rect.contains_aabb(&e.bbox(doc.definitions())),
-            WindowMode::Crossing => crosses_rect(&e.geom, rect, doc.definitions()),
+            WindowMode::Window => {
+                component::shown_bbox(e, defs, layers).is_some_and(|b| rect.contains_aabb(&b))
+            }
+            WindowMode::Crossing => shown(doc, e).any(|part| crosses_rect(&part.geom, rect, defs)),
         })
         .map(|(id, _)| id)
         .collect()
@@ -305,11 +320,9 @@ pub fn pick_in_rect(doc: &Document, rect: Aabb, mode: WindowMode) -> Vec<EntityI
 /// 1. 図形全体が矩形に収まっていれば掛かっている
 /// 2. そうでなければ矩形の 4 辺と実際に交点を持つか調べる
 ///
-/// の 2 段で厳密に判定する。
-/// `defs` はコンポーネントインスタンスを中身へ展開するために必要
-/// （[`cad_core::Geometry::bbox`] と同じ理由）。
+/// の 2 段で厳密に判定する。インスタンスは、中身へ展開してから渡すこと（[`shown`]）。
 #[must_use]
-pub fn crosses_rect(geom: &Geometry, rect: Aabb, defs: &DefinitionTable) -> bool {
+fn crosses_rect(geom: &Geometry, rect: Aabb, defs: &DefinitionTable) -> bool {
     if rect.is_empty() {
         return false;
     }
@@ -326,7 +339,7 @@ pub fn crosses_rect(geom: &Geometry, rect: Aabb, defs: &DefinitionTable) -> bool
 
     rect_edges(rect)
         .iter()
-        .any(|edge| !intersections(edge, geom, defs).is_empty())
+        .any(|edge| !intersections(edge, geom).is_empty())
 }
 
 /// 矩形の 4 辺。
@@ -345,19 +358,14 @@ fn rect_edges(rect: Aabb) -> [Line; 4] {
 }
 
 /// 線分と図形の交点。
-fn intersections(edge: &Line, geom: &Geometry, defs: &DefinitionTable) -> Vec<Point2> {
+fn intersections(edge: &Line, geom: &Geometry) -> Vec<Point2> {
     match geom {
         Geometry::Line(l) => intersect::line_line(edge, l),
         Geometry::Circle(c) => intersect::line_circle(edge, c),
         Geometry::Arc(a) => intersect::line_arc(edge, a),
         Geometry::Xline(x) => intersect::xline_line(x, edge),
         Geometry::Polyline(p) => intersect::line_polyline(edge, p),
-        // 中身をワールド座標へ展開して、その各図形との交点を集める。
-        // 展開結果にインスタンスは含まれないので、再帰は 1 段で止まる。
-        Geometry::Instance(i) => component::resolve(i, defs)
-            .iter()
-            .flat_map(|g| intersections(edge, g, defs))
-            .collect(),
+        Geometry::Instance(_) => unreachable!("pick_in_rect が、見えている中身へ展開してから渡す"),
     }
 }
 
@@ -365,10 +373,7 @@ fn intersections(edge: &Line, geom: &Geometry, defs: &DefinitionTable) -> Vec<Po
 mod tests {
     use super::*;
 
-    /// テスト用の空の定義テーブル。
-    ///
-    /// ここのテストはコンポーネントを含まないので空でよい。
-    /// インスタンスの選択は `resolved.rs` と結合テストで確かめる。
+    /// テスト用の空の定義テーブル。コンポーネントを含まない図形だけを調べるところで使う。
     fn defs() -> DefinitionTable {
         DefinitionTable::new()
     }
@@ -666,6 +671,67 @@ mod tests {
         // 弧だけに掛かる矩形と、弦（線は無い）だけに掛かる矩形。
         assert_eq!(crossing(rect(4.0, -6.0, 6.0, -4.0)), 1);
         assert_eq!(crossing(rect(4.0, -1.0, 6.0, 1.0)), 0);
+    }
+
+    /// インスタンスは、見えている中身だけで選ばれる。隠したレイヤの中身の所では拾わず、窓と交差の
+    /// 判定にも入れない。中身が全部隠れたら、どうやっても選べない。
+    #[test]
+    fn an_instance_is_picked_by_its_shown_contents() {
+        use cad_core::command::{AddLayer, DefineComponent, InsertInstance, SetLayerProperties};
+        use cad_core::component::Placement;
+        use cad_core::layer::AciColor;
+
+        let mut d = Document::new();
+        for name in ["壁", "寸法"] {
+            d.apply(Box::new(AddLayer::new(name, AciColor::WHITE)))
+                .unwrap();
+        }
+        let layer = |name| d.layers().by_name(name).unwrap();
+        let (walls, notes) = (layer("壁"), layer("寸法"));
+        // 高さ 0 に「壁」の線、高さ 10 に「寸法」の線。
+        let contents = vec![
+            Entity::new(line(0.0, 0.0, 10.0, 0.0), walls),
+            Entity::new(line(0.0, 10.0, 10.0, 10.0), notes),
+        ];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+        d.apply(Box::new(define)).unwrap();
+        let def = d.definitions().by_name("部品").unwrap();
+        let at = Placement::at(Point2::ORIGIN);
+        d.apply(Box::new(InsertInstance::new(
+            "INSERT",
+            def,
+            at,
+            LayerId::ZERO,
+        )))
+        .unwrap();
+        let id = d.entities().ids().next().unwrap();
+
+        // 「壁」の線の上、「寸法」の線の上、「壁」の線だけを囲む窓、「寸法」の線だけに掛かる交差、
+        // 「寸法」の線だけがすっぽり入る交差、全選択。
+        let picked = |d: &Document| {
+            let at = |y| pick_at(d, Point2::new(5.0, y), 1.0) == Some(id);
+            let by = |r, mode| pick_in_rect(d, r, mode) == [id];
+            [
+                at(0.0),
+                at(10.0),
+                by(rect(-1.0, -1.0, 11.0, 1.0), WindowMode::Window),
+                by(rect(4.0, 9.0, 6.0, 11.0), WindowMode::Crossing),
+                by(rect(-1.0, 9.0, 11.0, 11.0), WindowMode::Crossing),
+                selectable_ids(d).eq([id]),
+            ]
+        };
+        let show = |d: &mut Document, layer, on| {
+            let props = SetLayerProperties::new(layer).visible(on);
+            d.apply(Box::new(props)).unwrap();
+        };
+        assert_eq!(picked(&d), [true, true, false, true, true, true]);
+        show(&mut d, notes, false);
+        assert_eq!(picked(&d), [true, false, true, false, false, true]);
+        show(&mut d, walls, false);
+        assert_eq!(picked(&d), [false; 6], "中身が全部隠れている");
+        assert!(!is_editable(&d, id));
+        show(&mut d, notes, true);
+        assert_eq!(picked(&d), [false, true, false, true, true, true]);
     }
 
     #[test]

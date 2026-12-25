@@ -852,6 +852,24 @@ def compare_images(ref: Raster | None, ymcad_rgb, tol: int) -> dict:
     return out
 
 
+def readable_on_white(rgb):
+    """ymcad が白い背景に描く色（`AciColor::rgb_on`）。
+
+    黄や水色のように白に沈む色は、背景との明るさの比（WCAG）が 3 になるまで、色みを保って濃くする。
+    白い線（ymcad では黒になる）は、白のまま返す。
+    """
+    import numpy as np
+
+    v = rgb / 255
+    light = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+    luminance = light @ (0.2126, 0.7152, 0.0722)
+    wanted = 1.05 / 3 - 0.05
+    sinks = (luminance > wanted) & (rgb.min(axis=2) < 255)
+    light *= np.where(sinks, wanted / np.maximum(luminance, wanted), 1.0)[..., None]
+    v = np.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+    return np.rint(v * 255).astype("int16")
+
+
 def color_check(ref_rgb, ref_sup, ym_rgb, ym) -> dict:
     """対応する種類の線のうち、すぐ隣（1 px）まで見ても同じ色の線が無い割合と、多い組。
 
@@ -862,7 +880,7 @@ def color_check(ref_rgb, ref_sup, ym_rgb, ym) -> dict:
     import numpy as np
 
     h, w = ref_sup.shape
-    want = (255 - ref_rgb).astype(float)
+    want = (255 - readable_on_white(ref_rgb)).astype(float)
     norm = (want**2).sum(axis=2)
     sel = ref_sup & (norm > 0)
     best = np.full((h, w), 1e9)

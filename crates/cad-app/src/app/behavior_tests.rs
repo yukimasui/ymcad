@@ -19,6 +19,7 @@ mod autosave;
 mod basic_keys;
 mod component_cycles;
 mod component_edit;
+mod component_look;
 mod component_names;
 mod context_menu;
 mod editing_mark;
@@ -43,6 +44,7 @@ mod shift_ortho;
 mod step_back;
 mod suggestions;
 mod trim_preview;
+mod unseen;
 mod window_select;
 
 /// 画面の大きさ [px]。

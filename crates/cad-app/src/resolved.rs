@@ -1,34 +1,46 @@
-//! コンポーネントインスタンスの解決結果のキャッシュ。
+//! コンポーネントインスタンスの、見えている中身のキャッシュ。
 //!
 //! # なぜ `Document` に入れないか
 //!
 //! インスタンスをワールド座標の図形列へ展開するのは、パラメータの評価を含むので重い。
-//! 描画・ピック・矩形選択で毎フレーム何度も必要になるが、
-//! **これは派生データなので `Document` には入れない**（ADR-0011）。
+//! 描画で毎フレーム必要になるが、**これは派生データなので `Document` には入れない**（ADR-0011）。
 //!
 //! `Document::revision()` をキーに再構築する。`snap.rs` の [`SpatialIndex`] と
 //! まったく同じ仕組みで、
 //!
 //! - すべてのコマンドがキャッシュの更新を意識しなくてよい
 //! - Undo / Redo でも revision が進むので、巻き戻しで自動的に無効化される
-//! - **定義を編集すると revision が進むので、全インスタンスが自動的に追従する**
+//! - **定義やレイヤを変えると revision が進むので、全インスタンスが自動的に追従する**
 //!
 //! 最後の点が「定義を編集すると全インスタンスが変わる」の実装そのもの。
 //! インスタンス側を書き換える処理はどこにも無い。
+//!
+//! どの中身が見えて、何色で描くかは [`component::shown_parts`] が決める（ADR-0077）。
 //!
 //! [`SpatialIndex`]: cad_core::snap::index::SpatialIndex
 
 use std::collections::HashMap;
 
-use cad_core::{Document, EntityId, Geometry};
+use cad_core::component::{self, Look, ShownPart};
+use cad_core::geom::Aabb;
+use cad_core::{Document, Entity, EntityId, Geometry};
 
-/// 解決済みインスタンスのキャッシュ。
+/// インスタンス 1 つの、見えている中身。
+#[derive(Debug)]
+struct Contents {
+    parts: Vec<ShownPart<'static>>,
+    /// `parts` 全部の範囲。
+    bounds: Aabb,
+}
+
+/// 見えている中身のキャッシュ。
 #[derive(Debug, Default)]
 pub struct ResolvedInstances {
-    /// インスタンスの `EntityId` → ワールド座標の図形列。
+    /// インスタンスの `EntityId` → 見えている中身（ワールド座標）。
     ///
     /// インスタンス以外のエンティティは入れない（そのまま使えるので不要）。
-    map: HashMap<EntityId, Vec<Geometry>>,
+    /// 何も見えていないインスタンスも入れない。
+    map: HashMap<EntityId, Contents>,
     /// キャッシュを作ったときの図面の版番号。
     revision: u64,
     /// まだ一度も作られていないか。
@@ -42,30 +54,55 @@ impl ResolvedInstances {
         Self::default()
     }
 
-    /// `id` の解決結果を返す。
+    /// `entity`（図面の `id`）の見えている図形と見た目。`area` に掛からなければ空。
     ///
-    /// インスタンスでないエンティティ、存在しない ID では `None`。
+    /// 中身は [`component::shown_parts`] と同じ。インスタンスは、キャッシュから返す。
     ///
     /// **[`Self::refresh`] を先に呼ぶこと。** ここでは版を確認しない。
     /// 描画ループの中で `&mut self` を取ると、`Document` の借用と衝突して
     /// 毎フレーム複製する羽目になる。更新と読み取りを分けてある。
-    #[must_use]
-    pub fn get(&self, id: EntityId) -> Option<&[Geometry]> {
-        self.map.get(&id).map(Vec::as_slice)
+    pub fn shown_in<'a>(
+        &'a self,
+        area: &Aabb,
+        id: EntityId,
+        entity: &'a Entity,
+        doc: &Document,
+    ) -> impl Iterator<Item = (&'a Geometry, Look)> {
+        let (itself, contents) = match &entity.geom {
+            Geometry::Instance(_) => {
+                let contents = self.map.get(&id).filter(|c| area.intersects(&c.bounds));
+                (None, contents.map_or(&[][..], |c| &c.parts))
+            }
+            geom => {
+                let in_area = area.intersects(&geom.bbox(doc.definitions()));
+                let look = in_area.then(|| Look::of(entity, doc.layers())).flatten();
+                (look.map(|look| (geom, look)), &[][..])
+            }
+        };
+        let contents = contents.iter().map(|part| (&*part.geom, part.look));
+        itself.into_iter().chain(contents)
     }
 
     /// 版が変わっていれば作り直す。
     ///
-    /// 描画・ピック・選択の前に 1 回呼ぶ。何度呼んでも安い（版の比較だけ）。
+    /// 描画の前に 1 回呼ぶ。何度呼んでも安い（版の比較だけ）。
     pub fn refresh(&mut self, doc: &Document) {
         if self.valid && self.revision == doc.revision() {
             return;
         }
         self.map.clear();
+        let (defs, layers) = (doc.definitions(), doc.layers());
         for (id, entity) in doc.entities().iter() {
-            if let Geometry::Instance(i) = &entity.geom {
-                self.map
-                    .insert(id, cad_core::component::resolve(i, doc.definitions()));
+            let Geometry::Instance(inst) = &entity.geom else {
+                continue;
+            };
+            let Some(outer) = Look::of(entity, layers) else {
+                continue;
+            };
+            let parts = component::shown_contents(inst, outer, defs, layers);
+            let boxes = parts.iter().map(|part| part.geom.bbox(defs));
+            if let Some(bounds) = boxes.reduce(Aabb::union) {
+                self.map.insert(id, Contents { parts, bounds });
             }
         }
         self.revision = doc.revision();
@@ -84,9 +121,8 @@ mod tests {
     use super::*;
     use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
     use cad_core::component::Placement;
-    use cad_core::geom::tolerance::eq_len;
     use cad_core::geom::{Line, Point2};
-    use cad_core::{Entity, LayerId};
+    use cad_core::LayerId;
 
     fn line(x: f64) -> Entity {
         Entity::new(
@@ -117,19 +153,36 @@ mod tests {
         (doc, id)
     }
 
+    /// 更新したキャッシュから、`id` の見えている図形を取り出す。
+    fn shown<'a>(
+        cache: &'a mut ResolvedInstances,
+        doc: &'a Document,
+        id: EntityId,
+        area: Aabb,
+    ) -> Vec<(&'a Geometry, Look)> {
+        cache.refresh(doc);
+        let entity = doc.entities().get(id).expect("あるはず");
+        cache.shown_in(&area, id, entity, doc).collect()
+    }
+
+    /// 見えている中身が、置いた先の座標と見た目で、キャッシュから返る。範囲に掛からなければ返らない。
     #[test]
     fn instance_resolves_to_its_contents() {
         let (doc, id) = doc_with_one_instance();
         let mut cache = ResolvedInstances::new();
 
-        cache.refresh(&doc);
-        let resolved = cache.get(id).expect("インスタンスのはず");
-        assert_eq!(resolved.len(), 1, "中身は線分 1 本");
-        let Geometry::Line(l) = &resolved[0] else {
-            panic!("線分のはず: {:?}", resolved[0]);
-        };
-        // 基点 (0,0) の定義を (10,0) へ置いたので、線分も 10 ずれる。
-        assert!(eq_len(l.a.x, 10.0), "x = {}", l.a.x);
+        let resolved = shown(&mut cache, &doc, id, Aabb::UNBOUNDED);
+        let entity = doc.entities().get(id).expect("あるはず");
+        let parts = component::shown_parts(entity, doc.definitions(), doc.layers());
+        let expected: Vec<_> = parts.map(|p| (p.geom.into_owned(), p.look)).collect();
+        assert_eq!(expected.len(), 1, "中身は線分 1 本");
+        let resolved: Vec<_> = resolved.into_iter().map(|(g, l)| (g.clone(), l)).collect();
+        assert_eq!(resolved, expected);
+
+        // 基点 (0,0) の定義を (10,0) へ置いたので、線分は x が 10 から 11 まで。
+        let area = |x| Aabb::new(Point2::new(x, -1.0), Point2::new(x + 1.0, 1.0));
+        assert_eq!(shown(&mut cache, &doc, id, area(10.5)).len(), 1);
+        assert_eq!(shown(&mut cache, &doc, id, area(0.0)).len(), 0);
     }
 
     /// **版が同じ間は作り直さないこと。**
@@ -155,8 +208,7 @@ mod tests {
     fn editing_the_definition_updates_the_instance() {
         let (mut doc, id) = doc_with_one_instance();
         let mut cache = ResolvedInstances::new();
-        cache.refresh(&doc);
-        assert_eq!(cache.get(id).expect("あるはず").len(), 1);
+        assert_eq!(shown(&mut cache, &doc, id, Aabb::UNBOUNDED).len(), 1);
 
         // 定義の中身を線分 2 本に差し替える。
         let def = doc.definitions().by_name("部品").expect("あるはず");
@@ -168,9 +220,8 @@ mod tests {
         )))
         .expect("差し替えられるはず");
 
-        cache.refresh(&doc);
         assert_eq!(
-            cache.get(id).expect("あるはず").len(),
+            shown(&mut cache, &doc, id, Aabb::UNBOUNDED).len(),
             2,
             "インスタンスに触っていないのに中身が増える"
         );
@@ -190,7 +241,7 @@ mod tests {
         assert_eq!(cache.len(), 0, "配置が消えたらキャッシュからも消える");
     }
 
-    /// インスタンス以外はキャッシュに入らないこと。
+    /// インスタンス以外はキャッシュに入らず、図面のものがそのまま返ること。
     ///
     /// 展開が要らないものを持つと、無駄に複製したうえ版ごとに作り直すことになる。
     #[test]
@@ -201,8 +252,9 @@ mod tests {
         let id = doc.entities().ids().next().expect("あるはず");
 
         let mut cache = ResolvedInstances::new();
-        cache.refresh(&doc);
+        let resolved = shown(&mut cache, &doc, id, Aabb::UNBOUNDED);
+        let entity = doc.entities().get(id).expect("あるはず");
+        assert!(matches!(resolved[..], [(geom, _)] if std::ptr::eq(geom, &entity.geom)));
         assert_eq!(cache.len(), 0, "線分はキャッシュに入らない");
-        assert!(cache.get(id).is_none());
     }
 }

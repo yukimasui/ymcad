@@ -33,7 +33,7 @@ fn painted(
     let painter = egui::Painter::new(ctx.clone(), layer, vp.rect());
     let stroke = egui::Stroke::new(width, egui::Color32::WHITE);
     let doc = cad_core::Document::new();
-    super::super::draw_geometry(&painter, vp, doc.definitions(), geom, stroke, linetype);
+    super::super::draw_geometry(&painter, vp, &doc, geom, stroke, linetype);
     let mut output = ctx.end_pass();
     output.textures_delta.clear();
     let paths = output

@@ -3,9 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetLayerProperties};
+use cad_core::component::Placement;
+use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::{AciColor, Document, Entity, Geometry, Instance, LayerId};
 use egui_kittest::kittest::Queryable as _;
 
 use super::file_dialog::{draw_a_line, lines_of, write_drawing};
+use super::redo_ids::run;
 use super::{app, lines, press, CadApp};
 use crate::cmdline::LineKind;
 use crate::test_util::TempDir;
@@ -104,13 +109,12 @@ pub(super) fn draw_more(h: &mut egui_kittest::Harness<'_, CadApp>) {
     assert!(h.state().doc.is_dirty(), "前提: 未保存");
 }
 
-/// 図面の全体が作図領域に収まっていて、点のように小さくもない。
-fn assert_fitted(h: &egui_kittest::Harness<'_, CadApp>) {
+/// `bounds` の全体が作図領域に収まっていて、点のように小さくもない。
+fn assert_fitted(h: &egui_kittest::Harness<'_, CadApp>, bounds: Aabb) {
     let app = h.state();
-    let b = app.doc.bbox();
     let rect = app.viewport.rect();
-    let a = app.viewport.model_to_screen(b.min);
-    let c = app.viewport.model_to_screen(b.max);
+    let a = app.viewport.model_to_screen(bounds.min);
+    let c = app.viewport.model_to_screen(bounds.max);
     let drawn = egui::Rect::from_two_pos(a, c);
     assert!(
         rect.expand(1.0).contains_rect(drawn),
@@ -144,7 +148,7 @@ fn opening_fits_the_view_and_new_keeps_it() {
 
     let mut h = app();
     open(&mut h, &path);
-    assert_fitted(&h);
+    assert_fitted(&h, h.state().doc.bbox());
 
     let scale = h.state().viewport.scale();
     let center = h.state().viewport.screen_to_model(super::P1);
@@ -156,6 +160,56 @@ fn opening_fits_the_view_and_new_keeps_it() {
     ));
     let after = h.state().viewport.screen_to_model(super::P1);
     assert!(cad_core::geom::tolerance::eq_len(after.x, center.x));
+}
+
+/// 開いたときの全体表示と ZOOM E は、見えている図形に合わせる。隠したレイヤの図形も、部品の中の
+/// 隠した図形も数えない。1 つも見えていなければ、隠れているものに合わせる（Issue #147）。
+#[test]
+fn fitting_the_view_ignores_what_is_hidden() {
+    let dir = TempDir::new("open_fit_hidden");
+    let path = dir.join("hidden.ymc");
+    let mut doc = Document::new();
+    for name in ["用紙", "壁"] {
+        doc.apply(Box::new(AddLayer::new(name, AciColor::RED)))
+            .expect("レイヤ");
+    }
+    let layer = |name| doc.layers().by_name(name).expect("作ったレイヤ");
+    let (sheet, wall) = (layer("用紙"), layer("壁"));
+    let line = |x, y, layer| {
+        let line = Line::new(Point2::ORIGIN, Point2::new(x, y));
+        Entity::new(Geometry::Line(line), layer)
+    };
+    let contents = vec![line(100.0, 40.0, wall), line(3_000.0, 9_000.0, sheet)];
+    let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+    doc.apply(Box::new(define)).expect("定義");
+    let part = doc.definitions().by_name("部品").expect("作った定義");
+    let part = Instance::new(part, Placement::at(Point2::ORIGIN));
+    let part = Entity::new(Geometry::Instance(part), LayerId::ZERO);
+    let shapes = vec![part, line(8_000.0, 2_000.0, sheet)];
+    doc.apply(Box::new(AddEntities::many("TEST", shapes)))
+        .expect("図形");
+    doc.apply(Box::new(SetLayerProperties::new(sheet).visible(false)))
+        .expect("隠せる");
+    cad_core::native::write::write_to_file(&doc, &path).expect("書ける");
+
+    let bounds = |x, y| Aabb::new(Point2::ORIGIN, Point2::new(x, y));
+    let mut h = app();
+    open(&mut h, &path);
+    assert_fitted(&h, bounds(100.0, 40.0));
+
+    let zoom_extents = |h: &mut egui_kittest::Harness<'_, CadApp>| {
+        run(h, "Z");
+        run(h, "E");
+    };
+    super::hover(&mut h, super::P1);
+    h.state_mut().viewport.zoom_about(super::P1, 0.01);
+    zoom_extents(&mut h);
+    assert_fitted(&h, bounds(100.0, 40.0));
+
+    let hide = SetLayerProperties::new(wall).visible(false);
+    h.state_mut().doc.apply(Box::new(hide)).expect("隠せる");
+    zoom_extents(&mut h);
+    assert_fitted(&h, bounds(8_000.0, 9_000.0));
 }
 
 /// 空の図面を開いても視点は変えない。
@@ -222,7 +276,7 @@ fn dropping_a_file_opens_it() {
     drop_files(&mut h, &[&path]);
     assert_eq!(h.state().doc.path(), Some(path.as_path()));
     assert_eq!(lines(&h).len(), 2);
-    assert_fitted(&h);
+    assert_fitted(&h, h.state().doc.bbox());
 }
 
 #[test]
@@ -626,7 +680,7 @@ fn a_tall_drawing_stays_fitted_when_the_history_grows() {
         h.state().viewport.rect().height() < before,
         "前提: 作図領域が縮んだ"
     );
-    assert_fitted(&h);
+    assert_fitted(&h, h.state().doc.bbox());
     assert!(h.state().fit_after_open.is_none(), "1 秒ほどで終わる");
 }
 

@@ -45,8 +45,8 @@ use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
 use crate::properties::{
-    self, fmt_num, kind_of, CommonLayer, Editor, Summary, SummaryCache, BUSY_NOTE, EMPTY_NOTE,
-    MIXED_LAYER, MULTI_NOTE,
+    self, fmt_num, kind_of, CommonLayer, Editor, Kind, Summary, SummaryCache, BUSY_NOTE,
+    EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE,
 };
 use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_edit::{
@@ -258,6 +258,7 @@ impl PropertiesPanel {
                     ui,
                     input.doc,
                     input.selection,
+                    &summary,
                     layer,
                     input.busy,
                     &mut commands,
@@ -287,6 +288,10 @@ fn show_header(ui: &mut egui::Ui, summary: &Summary) {
     ui.weak(summary.kinds_text());
 }
 
+/// 部品を選んでいるときの、レイヤの案内。レイヤを変えても色が変わらない中身がある（ADR-0077）。
+const LAYER_OF_A_COMPONENT: &str =
+    "レイヤ 0 で描いた中身だけが、このレイヤの色と線種になります。ほかの中身は、自分のレイヤのままです";
+
 /// レイヤのドロップダウン。選んだレイヤへ選択全部を移す（1 回の Undo で戻る）。
 ///
 /// ロック・非表示のレイヤも選べる（印つき）。移した結果、選択は外れる。
@@ -294,6 +299,7 @@ fn show_layer_row(
     ui: &mut egui::Ui,
     doc: &Document,
     selection: &Selection,
+    summary: &Summary,
     layer: CommonLayer,
     busy: bool,
     commands: &mut Vec<Box<dyn Command>>,
@@ -311,9 +317,15 @@ fn show_layer_row(
         .min_col_width(LABEL_WIDTH)
         .spacing(GRID_SPACING)
         .show(ui, |ui| {
-            ui.add(egui::Label::new("レイヤ").selectable(false));
+            let has_component = summary.kinds.iter().any(|(k, _)| *k == Kind::Instance);
+            let explain = |response: egui::Response| {
+                if has_component {
+                    response.on_hover_text(LAYER_OF_A_COMPONENT);
+                }
+            };
+            explain(ui.add(egui::Label::new("レイヤ").selectable(false)));
             ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("properties_layer")
+                let list = egui::ComboBox::from_id_salt("properties_layer")
                     .selected_text(current)
                     .width(ui.available_width() - ui.spacing().item_spacing.x)
                     .show_ui(ui, |ui| {
@@ -331,6 +343,7 @@ fn show_layer_row(
                             }
                         }
                     });
+                explain(list.response);
             });
             ui.end_row();
         });
