@@ -736,8 +736,9 @@ impl FileOps {
                     // 「消えるもの」とは言わない。急に終わったせいで、もう消えたように読める。
                     let only_there = missing.describe("元のファイルにだけあるもの");
                     let as_lines = missing.drawn.as_ref();
-                    let as_lines =
-                        as_lines.map(|list| format!("上書きするとただの線になるもの: {list}"));
+                    let as_lines = as_lines.map(|list| {
+                        format!("上書きすると{}になるもの: {list}", missing.drawn_as())
+                    });
                     for line in only_there.into_iter().chain(as_lines) {
                         notice.warn(&line);
                     }
@@ -931,7 +932,7 @@ fn explain_dxf(notice: &mut Notice, missing: &Missing) {
     };
     let gone = gone.map(|what| format!("{what}は、元のファイルから消えます。"));
     let drawn = missing.drawn_kinds();
-    let drawn = drawn.map(|kinds| format!("{kinds}はただの線になります。"));
+    let drawn = drawn.map(|kinds| format!("{kinds}は{}になります。", missing.drawn_as()));
     let keep = if drawn.is_some() {
         "元の DXF を残すなら .ymc で保存してください（Ctrl+Shift+S）"
     } else {
@@ -1198,7 +1199,7 @@ mod tests {
         assert_eq!(save("a.ymc"), None, "ネイティブ形式は無損失");
     }
 
-    const TEXT: &str = "0\nTEXT\n8\n0\n1\nhello\n";
+    const HATCH: &str = "0\nHATCH\n8\n0\n";
     const LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n";
 
     /// `entities` だけの DXF を書いて開き、図面と案内を返す。
@@ -1223,26 +1224,26 @@ mod tests {
     /// （Issue #109）。
     #[test]
     fn opening_dxf_reports_read_warnings() {
-        let (_, notice) = open_dxf(&format!("{LINE}{TEXT}"));
+        let (_, notice) = open_dxf(&format!("{LINE}{HATCH}"));
         let warning = notice.warning.expect("読み込まなかったものがある");
         assert_eq!(
             warning,
-            "注意: 読み込めない種類の図形は飛ばしました: 文字 1 件"
+            "注意: 読み込めない種類の図形は飛ばしました: ハッチング 1 件"
         );
         assert_eq!(notice.done.lines().count(), 1, "同じことを 2 度言わない");
 
-        // 何も出ない画面では、壊れたのかと思うので、そのことも言う。文字だけのブロックを置いた図面も。
-        let blocks = format!("0\nBLOCK\n2\nLABEL\n{TEXT}0\nENDBLK\n");
+        // 何も出ない画面では、壊れたのかと思うので、そのことも言う。空のブロックを置いた図面も。
+        let blocks = format!("0\nBLOCK\n2\nLABEL\n{HATCH}0\nENDBLK\n");
         let labels = "0\nINSERT\n8\n0\n2\nLABEL\n10\n0\n20\n0\n".repeat(2);
         let first = "注意: ymcad で表示できる図形がありませんでした\n";
-        for (entities, count) in [(TEXT, 0), (labels.as_str(), 2)] {
+        for (entities, count) in [(HATCH, 0), (labels.as_str(), 2)] {
             let (doc, notice) = open_dxf_sections(&[("BLOCKS", &blocks), ("ENTITIES", entities)]);
             assert_eq!(doc.entities().len(), count, "前提");
             let warning = notice.warning.expect("警告");
             assert!(warning.starts_with(first), "{warning}");
         }
         let (_, notice) = open_dxf_sections(&[("BLOCKS", &blocks), ("ENTITIES", LINE)]);
-        let warning = notice.warning.expect("ブロックの文字がある");
+        let warning = notice.warning.expect("ブロックのハッチングがある");
         assert!(!warning.contains("ありませんでした"), "{warning}");
     }
 
@@ -1267,10 +1268,10 @@ mod tests {
     fn the_advice_names_only_what_would_be_lost() {
         let thick = format!("{LINE}39\n5\n");
         for (entities, lost) in [
-            (format!("{LINE}{TEXT}"), "読み込まなかったもの"),
+            (format!("{LINE}{HATCH}"), "読み込まなかったもの"),
             (thick.clone(), "表せない見た目"),
             (
-                format!("{thick}{TEXT}"),
+                format!("{thick}{HATCH}"),
                 "読み込まなかったものと表せない見た目",
             ),
         ] {
@@ -1285,7 +1286,7 @@ mod tests {
         for (entities, lost) in [
             (ellipse.to_owned(), "曲線はただの線になります。"),
             (
-                format!("{ellipse}{TEXT}"),
+                format!("{ellipse}{HATCH}"),
                 "読み込まなかったものは、元のファイルから消えます。曲線はただの線になります。",
             ),
         ] {
@@ -1333,7 +1334,7 @@ mod tests {
         let block = |name, body: &str| format!("0\nBLOCK\n2\n{name}\n{body}0\nENDBLK\n");
         let blocks = block("ALL", &on("OFF").repeat(3))
             + &block("PART", &(on("OFF").repeat(2) + &on("SHOWN").repeat(3)))
-            + &block("LABEL", TEXT);
+            + &block("LABEL", HATCH);
         let insert = |name| format!("0\nINSERT\n8\nSHOWN\n2\n{name}\n10\n0\n20\n0\n");
         let open = |entities: String| {
             let sections = [
@@ -1357,7 +1358,7 @@ mod tests {
         let also = |n| format!("コンポーネントの中にも、非表示のレイヤの図形が {n} 個あります");
         let none = Vec::<String>::new;
 
-        // 全部隠れた図面。文字だけの配置があっても、薄まらない。
+        // 全部隠れた図面。空のブロックの配置があっても、薄まらない。
         let (done, warning) = open(insert("ALL").repeat(2) + &insert("LABEL").repeat(9));
         assert_eq!((done, warning), (none(), vec![entire(2)]));
         // 一部だけ隠れた配置。2 つ置けば、中身も 2 倍。

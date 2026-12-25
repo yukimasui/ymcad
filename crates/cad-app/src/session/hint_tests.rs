@@ -18,8 +18,9 @@ use std::collections::BTreeMap;
 use super::step_back_tests::{act, scripts, stage, Act};
 use super::*;
 use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
-use crate::cmdline::dimension::{DimKind, Field};
+use crate::cmdline::dimension::Field;
 use crate::cmdline::prompt::{self, Ask};
+use crate::snap::SnapStatus;
 use cad_core::command::AddEntities;
 use cad_core::geom::Line;
 use cad_core::{Entity, LayerId};
@@ -32,13 +33,32 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 5] = [
+const TOOL_SOURCES: [&str; 7] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
+    include_str!("../tools/offset.rs"),
+    include_str!("../tools/text.rs"),
 ];
+
+/// 次の 1 点の決め方の言葉（`END`・`M2P` など）は、コマンドの名前・別名とも、ツールのオプションとも
+/// 重ならない。重なると、オプションのつもりの言葉がスナップの絞り込みになる。
+#[test]
+fn the_words_for_the_next_point_are_not_used_by_any_tool() {
+    let groups = AimChoice::GROUPS.into_iter().flatten();
+    let words: Vec<_> = groups.map(|c| c.word()).chain(["MTP"]).collect();
+    assert_eq!(words.len(), 13);
+    for word in words {
+        assert!(tools::lookup(word).is_none(), "{word} はコマンドの名前");
+        for src in TOOL_SOURCES {
+            for used in [format!("\"{word}\""), format!("({word})")] {
+                assert!(!src.contains(&used), "{used} がツールで使われている");
+            }
+        }
+    }
+}
 
 /// プロンプトを組み立てる関数の頭。
 const PROMPT_HEADS: [&str; 2] = [
@@ -173,10 +193,11 @@ fn matches_template(template: &str, actual: &str) -> bool {
             return rest.len() > part.len() && rest.ends_with(part);
         } else {
             // 置き換えの後ろは空でない文字列のあとに `part` が続く。
-            let Some(at) = rest.get(1..).and_then(|r| r.find(part)) else {
+            let first = rest.chars().next().map_or(0, char::len_utf8);
+            let Some(at) = rest[first..].find(part) else {
                 return false;
             };
-            rest = &rest[1 + at + part.len()..];
+            rest = &rest[first + at + part.len()..];
         }
     }
     rest.is_empty()
@@ -184,7 +205,7 @@ fn matches_template(template: &str, actual: &str) -> bool {
 
 /// 点の段階らしい、どこにでもある作図補助。
 const ASSISTS: Assists = Assists {
-    osnap: Some(true),
+    osnap: Some(SnapStatus::On),
     tracking: Some(Tracking {
         ortho: false,
         polar: false,
@@ -271,15 +292,15 @@ fn template_matching() {
 
 /// 今の段階の「今できること」（何も打っていないとき）。何も実行していなければ `None`。
 fn guidance(s: &Session) -> Option<actions::Actions> {
-    let dim = s.dimension_base().map(|_| DimHint {
-        kind: DimKind::LengthAngle,
+    let dim = (s.dimension_base().is_some() || s.takes_distance()).then(|| DimHint {
+        kind: s.dimension_kind(),
         field: Some(Field::Length),
-        tab: Some(DimTab::Move(Field::Angle)),
+        tab: (!s.takes_distance()).then_some(DimTab::Move(Field::Angle)),
         enter_confirms: false,
         esc: None,
     });
     let assists = Assists {
-        osnap: Some(true),
+        osnap: Some(SnapStatus::On),
         tracking: s.tracking_base().map(|_| Tracking::default()),
     };
     Some(actions::build(
@@ -437,6 +458,21 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .click(2.0, 3.0)
         .esc();
+    // 文字: 打ち終えて次の位置まで。高さ・角度・揃え・折り返しの、それぞれ 2 点目まで。
+    w.text("T").click(0.0, 110.0).text("居間").enter();
+    for option in ["H", "R", "W"] {
+        w.text(option).click(0.0, 110.0).esc().text("T");
+    }
+    w.text("J").text("MC").esc();
+    // 位置を決める前に打った文字。
+    w.text("T").text("台所").esc();
+    // 字の線の上（高さは、1px が図面の 1 のときの最初の値）。
+    let mut strokes = cad_core::text::font::glyph('居').strokes();
+    let ink = strokes.next().and_then(|s| s.points().next()).expect("線");
+    let height = crate::tools::text::first_height(1.0);
+    w.text("ED")
+        .click(height * ink.x, 110.0 + height * ink.y)
+        .enter();
     // 図形を指す（線の位置が変わる前に）
     w.esc().text("TR").enter();
     w.esc().text("EX").enter();
@@ -449,6 +485,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .esc();
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
+    // まだ距離を決めていないうちと、決めた後。
+    w.esc().text("O").click(33.0, 0.0);
+    w.text("M").text("T").text("M").text("T").click(33.0, 14.0);
+    w.click(33.0, 0.0).text("M");
     w.esc()
         .text("M")
         .text("ALL")
@@ -544,12 +584,13 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
 
 // ---- 案内のとおりに操作できる ------------------------------------------------------
 
-/// 試しにクリックする所。横線・縦線・離れた線・コンポーネントの上と、何も無い所。
-const CLICKS: [(f64, f64); 7] = [
+/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字の上と、何も無い所。
+const CLICKS: [(f64, f64); 8] = [
     (2.0, 0.0),
     (5.0, 3.0),
     (31.0, 0.0),
     (105.0, 0.0),
+    (201.0, 1.0),
     (123.0, 457.0),
     (-31.0, 17.0),
     (64.0, -209.0),
@@ -605,6 +646,13 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
             C(2.0, 0.0),
         ],
         vec![T("XL"), T("V")],
+        // オフセットの距離をまだ決めていないとき（`stage` では決めてある）と、通過点。
+        vec![Act::Forget, T("O"), C(2.0, 0.0), T("M")],
+        vec![T("O"), T("T"), C(2.0, 0.0)],
+        // 文字を 1 つ置いた後。
+        vec![T("T"), T("0,95"), T("居間"), E],
+        // 位置を決める前に、文字を打った後。
+        vec![T("T"), T("台所")],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {
@@ -617,6 +665,25 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         }
     }
     out
+}
+
+/// スナップの印と、次の 1 点の決め方（`END`・`Shift`+右クリック）は、クリックで点を受け取る段階だけで
+/// 効く。名前・式・数値を打つ段階と、図形を指す段階、側だけを決める段階（OFFSET）では効かない。
+#[test]
+fn snapping_works_exactly_where_a_click_gives_a_point() {
+    let mut wrong = Vec::new();
+    for ((name, prompt_text), places) in &stages() {
+        let (s, _) = replay(&places[0]);
+        let built = guidance(&s).expect("実行中");
+        let asks_point = built.items.iter().any(|a| a.key == "クリック")
+            && s.wants_point()
+            && !s.wants_entity()
+            && !s.takes_side();
+        if s.wants_snap() != asks_point {
+            wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// **案内にある操作は受け付けられ、案内に無いクリックと数字は受け付けられない。** 全部のコマンドの
@@ -655,11 +722,14 @@ fn the_guidance_matches_what_each_prompt_accepts() {
             }
         };
 
-        check(
-            "クリック",
-            offers("クリック"),
-            CLICKS.into_iter().any(clicked),
-        );
+        // 文字を打っている間のクリックは、打った文字の確定。案内は入力欄の下に出し、ここには出さない。
+        if replay(&places[0]).0.text_entry().is_none() {
+            check(
+                "クリック",
+                offers("クリック"),
+                CLICKS.into_iter().any(clicked),
+            );
+        }
         let p = prompt::parse(prompt_text);
         if matches!(p.ask, Ask::Text(_)) {
             check("文字", true, WORDS.into_iter().any(typed));

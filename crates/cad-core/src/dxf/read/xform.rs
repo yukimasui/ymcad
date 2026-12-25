@@ -17,6 +17,7 @@ use crate::component::{place, Placement};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_2pi};
 use crate::geom::{ArcSegment, Point2, Polyline, Vec2, Xline};
+use crate::text::Text;
 
 /// 円・円弧を楕円へ写すときのポリライン近似の細かさ（半径に対するサジッタの比）。
 ///
@@ -217,6 +218,16 @@ pub(super) struct InsertXform {
 }
 
 impl InsertXform {
+    /// マス目のずれ（列方向・行方向の距離。回転前）が、INSERT の親の座標でどれだけのずれになるか。
+    pub(super) fn step(&self, offset: Vec2) -> Vec2 {
+        let step = offset.rotated(self.rotation);
+        if self.mirror_ocs {
+            Vec2::new(-step.x, step.y)
+        } else {
+            step
+        }
+    }
+
     /// MINSERT のマス目のずれ（列方向・行方向の距離。回転前）を足した変換。
     pub(super) fn matrix(&self, offset: Vec2) -> Affine {
         let ocs = if self.mirror_ocs {
@@ -238,16 +249,21 @@ impl InsertXform {
 ///   （反転での開始角・終了角の入れ替えも `place` の中の `Geometry::mirrored` に任せる。ADR-0020）
 /// - 相似でなければ線分・ポリラインは頂点を写し、円・円弧とポリラインの円弧の区間は
 ///   楕円になるので折れ線で近似する（[`ELLIPSE_SAGITTA_RATIO`]）
-/// - 潰れる変換なら `None`
+/// - 潰れる変換と、文字が小さすぎる・大きすぎて成り立たなくなる変換なら `None`
 pub(super) fn transform_geometry(geom: &Geometry, m: Affine) -> Option<Geometry> {
-    match m.shape() {
+    let is_sound = |geom: &Geometry| match geom {
+        Geometry::Text(t) => t.validate().is_ok(),
+        _ => true,
+    };
+    let moved = match m.shape() {
         Shape::Similar { .. } => {
             let p = m.placement(Point2::ORIGIN)?;
             Some(place(geom, Point2::ORIGIN, p))
         }
         Shape::NonUniform => affine_approx(geom, m),
         Shape::Degenerate => None,
-    }
+    };
+    moved.filter(is_sound)
 }
 
 /// 相似でない行列で写す。円・円弧はポリラインになる。
@@ -277,9 +293,39 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
         Geometry::Xline(x) => {
             Xline::new(m.apply(x.origin), m.apply_vec(x.direction)).map(Geometry::Xline)
         }
+        Geometry::Text(t) => stretched_text(t, m).map(Geometry::Text),
         // DXF から読んだ生の図形にインスタンスは無い（INSERT は別に扱う）。
         Geometry::Instance(_) => None,
     }
+}
+
+/// 文字を、相似でない行列で写す。字を斜めには歪められないので、行の向き・行の長さ・字の高さだけを合わせる。
+/// 行が倍率の軸に沿っていれば（縦横で違う倍率の `INSERT` の中の文字は、ほとんどがこれ）正確。
+///
+/// 反転する行列でも、字は裏返さない（[`Text::mirrored`] と同じ）。
+fn stretched_text(text: &Text, m: Affine) -> Option<Text> {
+    let along = m.apply_vec(Vec2::from_angle(text.rotation));
+    let up = m.apply_vec(Vec2::from_angle(text.rotation).perp());
+    let (length, area) = (along.len(), along.cross(up));
+    if is_zero_len(length) || is_zero_len(area / length) {
+        return None;
+    }
+    let height = area.abs() / length;
+    let mut out = text.clone();
+    out.position = m.apply(text.position);
+    out.height *= height;
+    out.width_factor *= length / height;
+    out.wrap_width = text.wrap_width.map(|w| w * length);
+    out.rotation = along.angle();
+    if area < 0.0 {
+        out.rotation = (-along).angle();
+        out.align.h = text.align.h.swapped();
+        // 反転で上下が逆さまになったぶんは直す（相似な変換が通る `place` と同じ）。
+        if out.is_upright() != text.is_upright() {
+            out = out.turned();
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -422,5 +468,34 @@ mod tests {
         // (1,0)→(-1,0)、(0,1)→(0,1)。反時計回りに 90° から 180°。
         assert!(m.start_point().eq_tol(p(0.0, 1.0)));
         assert!(m.end_point().eq_tol(p(-1.0, 0.0)));
+    }
+
+    /// 縦横で倍率の違う行列で写した文字は、枠が、写した枠とちょうど重なる。反転しても字は裏返らない。
+    #[test]
+    fn a_stretched_text_covers_the_mapped_frame() {
+        use crate::text::{HAlign, TextAlign, VAlign};
+        for (rotation, sx, sy) in [
+            (0.0, 2.0, 0.5),
+            (FRAC_PI_2, 2.0, 0.5),
+            (0.0, -2.0, 0.5),
+            (0.0, 2.0, -0.5),
+            (PI, 2.0, -0.5),
+            (FRAC_PI_2, -3.0, 1.0),
+        ] {
+            let text = Text {
+                rotation,
+                align: TextAlign::new(HAlign::Right, VAlign::Top),
+                wrap_width: Some(9.0),
+                ..Text::new(p(3.0, 1.0), 2.0, "Room 12 東側の部屋")
+            };
+            let m = insert(sx, sy, 0.0, false).matrix(Vec2::ZERO);
+            let out = stretched_text(&text, m).unwrap();
+            assert_eq!(out.layout().lines.len(), text.layout().lines.len());
+            for corner in text.frame().map(|c| m.apply(c)) {
+                let hit = out.frame().iter().any(|c| c.eq_tol(corner));
+                assert!(hit, "{rotation} {sx} {sy}: {corner:?} {:?}", out.frame());
+            }
+            assert_eq!(out.is_upright(), text.is_upright(), "{rotation} {sx} {sy}");
+        }
     }
 }

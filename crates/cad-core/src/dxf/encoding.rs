@@ -396,8 +396,13 @@ pub(super) fn unescape(name: &str) -> String {
     out
 }
 
+/// `text` の先頭が、[`unescape`] で別の字に直る書き方か。
+pub(super) fn is_escape(text: &str) -> bool {
+    escaped_char(text).is_some()
+}
+
 /// 先頭の `\U+XXXX` / `\M+nXXXX` が表す文字と、その長さ。
-fn escaped_char(text: &str) -> Option<(char, usize)> {
+pub(super) fn escaped_char(text: &str) -> Option<(char, usize)> {
     let hex = |at: usize| {
         let digits = text.get(at..at + 4)?;
         let all_hex = digits.bytes().all(|b| b.is_ascii_hexdigit());

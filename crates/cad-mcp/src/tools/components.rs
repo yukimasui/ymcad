@@ -162,7 +162,7 @@ pub(super) const BIND: Tool = Tool {
 同じ項目に束縛があれば置き換える）。entity_index は定義の中の図形の添字（define_component の contents、\
 list_components の contents: true で見られる）。slot は図形の JSON の項目名で、list_components の bindings の field と同じ綴り:\n\
 line: start.x, start.y, end.x, end.y / circle: center.x, center.y, radius / arc: center.x, center.y, radius, start_angle, end_angle / \
-xline: origin.x, origin.y, angle / polyline: vertices[i].x, vertices[i].y / instance: origin.x, origin.y, rotation, scale\n\
+xline: origin.x, origin.y, angle / polyline: vertices[i].x, vertices[i].y / text: position.x, position.y, height, rotation / instance: origin.x, origin.y, rotation, scale\n\
 座標は定義の中の座標（define_component で渡した座標のまま）。expr は数値になる式（例 \"幅 / 2\"、\"if 開く then 90 else 0\"）。\
 角度の項目（start_angle・end_angle・angle・rotation）は度。宣言されていないパラメータの参照・数値にならない式は拒む。\
 既定値で図形が成り立たない（半径が 0 以下など）ときは warnings に出す（そのインスタンスではその項目が定義のままになる）。",

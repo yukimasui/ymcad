@@ -20,7 +20,12 @@ const MAX_COORDINATE: f64 = 1e11;
 
 /// 図面に置ける形か。NaN はどの比べでも偽になるので、置けない側になる。
 pub(super) fn is_sound(geom: &Geometry) -> bool {
-    reach(geom, Point2::ORIGIN) <= MAX_COORDINATE
+    let is_text_sound = match geom {
+        // 文字は、枠の大きさのほかにも条件がある（倍率・行送りなど）。
+        Geometry::Text(t) => t.validate().is_ok(),
+        _ => true,
+    };
+    is_text_sound && reach(geom, Point2::ORIGIN) <= MAX_COORDINATE
 }
 
 /// 図面に置ける点か。
@@ -57,6 +62,12 @@ fn reach(geom: &Geometry, from: Point2) -> f64 {
             let others = [Point2::new(min.x, max.y), Point2::new(max.x, min.y)];
             let corners = [min, max].into_iter().chain(others);
             corners.map(to).fold(vertices, farther)
+        }
+        Geometry::Text(t) => {
+            let Aabb { min, max } = t.bbox();
+            let others = [Point2::new(min.x, max.y), Point2::new(max.x, min.y)];
+            let corners = [min, max].into_iter().chain(others);
+            corners.map(to).fold(to(t.position), farther)
         }
         Geometry::Xline(x) => to(x.origin),
         Geometry::Instance(i) => to(i.placement.origin),

@@ -385,7 +385,7 @@ fn a_bound_vertex_may_collapse_an_arc() {
             cursor: Point2::ORIGIN,
             radius: 50.0,
             modes: SnapModes::all(),
-            from: Some(p(3.0, 3.0)),
+            from: Some(p(3.0, 3.0).into()),
         };
         assert!(detect(&doc, &index, &query)
             .iter()

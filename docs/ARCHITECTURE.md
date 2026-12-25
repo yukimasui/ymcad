@@ -39,7 +39,8 @@ src/
 │   ├── segment.rs    Segment, ArcSegment — ポリラインの 1 区間（直線か円弧。ADR-0056）
 │   ├── aabb.rs       Aabb
 │   ├── intersect.rs  交点計算
-│   └── corner.rs     2 本の線分の角（FILLET / CHAMFER）
+│   ├── corner.rs     2 本の線分の角（FILLET / CHAMFER）
+│   └── offset.rs     平行にずらした形（OFFSET）。ポリラインは offset/outline.rs（ADR-0061）
 ├── entity/
 │   ├── id.rs         EntityId { index, generation }
 │   ├── kind.rs       Geometry, Entity
@@ -58,7 +59,9 @@ src/
 ├── native/           `.ymc` の読み書き（下の「ファイル形式」）
 ├── dxf/              DXF R12 の読み書き（交換用。ADR-0014 / ADR-0021 / ADR-0050 / ADR-0076）
 ├── text/
-│   └── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
+│   ├── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
+│   ├── layout.rs     組版（行の分け方・禁則・各行の場所）
+│   └── shape.rs      図形としての文字（`Text`。線・枠・距離・変形）
 └── document.rs       Document
 ```
 
@@ -82,6 +85,7 @@ src/
 | v2 | コンポーネントの定義とインスタンス |
 | v3 | 定義のパラメータと、式の束縛 |
 | v4 | ポリラインの円弧の区間（図形の種類 6。直線だけのポリラインは今までの種類 4 のまま。ADR-0056） |
+| v5 | 文字（図形の種類 7 と、束縛の項目 21〜24。ADR-0074） |
 
 ## `cad-app`
 
@@ -93,17 +97,18 @@ src/
 │   入力と操作
 ├── input.rs, shortcuts.rs   マウス・キーの解釈と、ショートカットの表
 ├── cmdline/             コマンドラインとカーソル横の入力（座標・寸法・候補・ヒント）
-├── session.rs, session/ コマンドライン・ツール・選択をつなぐ状態機械。途中で 1 手戻る（`steps.rs`）
+├── session.rs, session/ コマンドライン・ツール・選択をつなぐ状態機械。途中で 1 手戻る（`steps.rs`）、次の 1 点の決め方（`aim.rs`）
 ├── tools/               1 コマンド 1 つの状態機械（`Tool`）。図面を変えるのは `cad-core` の `Command` だけ
-├── selection.rs, hover.rs, snap.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
+├── selection.rs, hover.rs, snap.rs, snap_list.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
 ├── editing.rs, editing/ コンポーネントの編集。図面をファイルへ書くものは `ToSave` を通す（ADR-0067）
 ├── unseen.rs            結果が見えないことの知らせの文（ADR-0077 の決定 5）
+├── text_editor.rs, session/typing.rs   文字をその場で打つ入力欄と、確定・取り消し（ADR-0058）
 ├── ribbon/, context_menu.rs, *_panel.rs, properties*.rs   リボン・右クリックのメニュー・右のパネル
 │
 │   描画
 ├── viewport.rs          モデル空間 ↔ スクリーン空間の変換（`f32` になるのはここだけ）
 ├── render.rs, render/   図面の描画。曲線は `curve.rs` の `Trace` を通す（ADR-0056）
-├── resolved.rs          見えている中身（形・色・線種）のキャッシュ
+├── resolved.rs          見えている中身（形・色・線種）と、文字の範囲のキャッシュ
 ├── jp_font.rs           日本語フォントを探して読み込む
 │
 │   ファイル

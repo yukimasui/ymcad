@@ -7,7 +7,7 @@
 //! - 非表示のレイヤは描かない。表示範囲に入らない図形は書かない（件数は [`Stats`] に残す）
 //! - 色は ACI。背景に沈む色だけを、読める明るさへ寄せる（`AciColor::rgb_on`。アプリの描画と同じ）
 //! - 破線は線種の `dash_pattern_px`（画像 px で与えられる）をそのまま `stroke-dasharray` にする
-//! - 文字は描かない（図面に文字の図形は無い）
+//! - 文字は、線フォントの線を `<path>` で書く（`<text>` にしない。見る側のフォントで形が変わるため）
 //! - 無限に伸びる作図線と、表示範囲を横切る線分・ポリラインは、表示範囲で切ってから書く
 //!   （巨大な座標をラスタライザへ渡さないため。アプリの描画と同じ）
 //! - インスタンスは、見えている中身に展開し、**中身ごとの色・線種**で描く。どれが見えて何色かは
@@ -28,7 +28,7 @@ use cad_core::component::{self, Look};
 use cad_core::geom::intersect::line_arc_segment;
 use cad_core::geom::tolerance::{eq_angle, wrap_2pi, wrap_signed};
 use cad_core::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Segment};
-use cad_core::{AciColor, Document, Geometry};
+use cad_core::{AciColor, Document, Geometry, Text};
 
 use super::fit::Fit;
 use crate::ids::format_id;
@@ -168,7 +168,7 @@ fn write_svg(
                 out: &mut *out,
                 fit,
                 cull,
-                style: &Style::of(part.look, background),
+                style: &Style::of(&part.geom, part.look, background),
                 data_id: format_id(tag, id),
                 max_bytes,
             };
@@ -210,10 +210,15 @@ struct Style {
 }
 
 impl Style {
-    fn of(look: Look, background: Background) -> Self {
+    fn of(geom: &Geometry, look: Look, background: Background) -> Self {
+        // 字の細かい線を破線にすると読めないので、文字はいつも実線。
+        let dashes = match geom {
+            Geometry::Text(_) => &[],
+            _ => look.linetype.dash_pattern_px(),
+        };
         Self {
             color: background.stroke(look.color),
-            dashes: look.linetype.dash_pattern_px(),
+            dashes,
         }
     }
 
@@ -228,6 +233,8 @@ impl Style {
         s
     }
 }
+
+const PATH_START: &str = "<path d=\"";
 
 /// 1 つの図形を書くための持ち物。
 struct Ctx<'a> {
@@ -257,10 +264,26 @@ impl Ctx<'_> {
                 }
             }
             Geometry::Polyline(p) => self.path(p.segments(), p.closed),
+            Geometry::Text(t) => self.text(t),
             Geometry::Instance(_) => {
                 unreachable!("write_svg が、見えている中身へ展開してから渡す")
             }
         }
+    }
+
+    /// 文字。1 つの図形の線を、全部 1 つの `<path>` にまとめる。画面と同じく、読めない大きさなら行ごとの線。
+    fn text(&mut self, t: &Text) {
+        let start = self.begin_path();
+        let mut pen = None;
+        t.for_each_visible_stroke(self.fit.px_to_len(1.0), |points| {
+            for w in points.windows(2) {
+                if self.is_full() {
+                    return;
+                }
+                self.line_to(&Line::new(w[0], w[1]), &mut pen);
+            }
+        });
+        self.end_path(start, false);
     }
 
     fn line(&mut self, l: &Line) {
@@ -370,9 +393,7 @@ impl Ctx<'_> {
     /// `out` へ直接書き、上限（`max_bytes`）を超えたらその場で打ち切る（頂点が数百万あっても、
     /// 上限を超えたぶんは書かない）。
     fn path(&mut self, segments: impl Iterator<Item = Segment>, closed: bool) {
-        let start = self.out.len();
-        self.out.push_str("<path d=\"");
-        let body = self.out.len();
+        let start = self.begin_path();
         let mut pen = None;
         let mut unbroken = true;
         for segment in segments {
@@ -384,12 +405,23 @@ impl Ctx<'_> {
                 Segment::Arc(a) => self.arc_to(&a, &mut pen),
             };
         }
-        if self.out.len() == body {
-            // 範囲の中に何も書かなかった。
+        self.end_path(start, closed && unbroken);
+    }
+
+    /// `<path>` を書き始める。返すのは、書き始めた位置（[`Self::end_path`] に渡す）。
+    fn begin_path(&mut self) -> usize {
+        let start = self.out.len();
+        self.out.push_str(PATH_START);
+        start
+    }
+
+    /// 書きかけの `<path>` を終える。範囲の中に何も書いていなければ、`<path>` ごと消す。
+    fn end_path(&mut self, start: usize, closed: bool) {
+        if self.out.len() == start + PATH_START.len() {
             self.out.truncate(start);
             return;
         }
-        if closed && unbroken {
+        if closed {
             self.out.push('Z');
         }
         let _ = writeln!(self.out, "\"{}/>", self.style.attrs(&self.data_id));
@@ -740,6 +772,66 @@ mod tests {
         assert_eq!(attr(els[0], "cx"), "50");
         assert_eq!(attr(els[0], "cy"), "50");
         assert_eq!(attr(els[0], "r"), "20");
+    }
+
+    /// 文字は字の線を 1 つの `<path>` で、レイヤが破線でも実線で書く。PNG でも字の線の所に色が付く。
+    #[test]
+    fn a_text_is_drawn_with_its_own_strokes() {
+        let text = Text::new(Point2::new(1.0, 3.0), 4.0, "図A");
+        let mut doc = doc_with(vec![on_zero(Geometry::Text(text.clone()))]);
+        doc.apply(Box::new(
+            SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Dashed),
+        ))
+        .unwrap();
+        let fit = Fit::new(region(0.0, 0.0, 12.0, 12.0), 240, 240).unwrap();
+        let (svg, stats) = svg_of(&doc, &fit, Background::Dark);
+        assert_eq!(stats.drawn, 1);
+        let els = elements(&svg);
+        assert_eq!(els.len(), 1, "{svg}");
+        assert!(!els[0].contains("stroke-dasharray"));
+        assert_eq!(attr(els[0], "d").matches('M').count(), text.strokes().len());
+
+        let pm = raster::svg_to_pixmap(&svg);
+        for p in text.strokes().into_iter().flatten() {
+            let at = fit.to_px(p);
+            assert!(inked(&pm, to_px_index(at.x), to_px_index(at.y), DARK_BG));
+        }
+        // 読めないほど小さければ、線 1 本。
+        let small = Fit::new(region(0.0, 0.0, 400.0, 400.0), 240, 240).unwrap();
+        let (svg, _) = svg_of(&doc, &small, Background::Dark);
+        assert_eq!(attr(elements(&svg)[0], "d").matches('L').count(), 1);
+        // 範囲の外の文字は描かない。
+        let far = Fit::new(region(50.0, 50.0, 60.0, 60.0), 240, 240).unwrap();
+        assert_eq!(svg_of(&doc, &far, Background::Dark).1.outside_view, 1);
+    }
+
+    /// 注記 1 万個の図面全体を、既定の大きさの PNG にできる（途中の SVG が上限に収まる）。
+    #[test]
+    fn ten_thousand_texts_fit_in_the_raster_limit() {
+        let notes = (0..10_000_u32).map(|i| {
+            let at = Point2::new(f64::from(i % 100) * 20.0, f64::from(i / 100) * 15.0);
+            on_zero(Geometry::Text(Text::new(at, 3.0, "部品番号 A-102")))
+        });
+        let doc = doc_with(notes.collect());
+        let fit = Fit::new(region(0.0, 0.0, 2000.0, 1500.0), 1024, 768).unwrap();
+        let (svg, stats) = svg_of(&doc, &fit, Background::Dark);
+        assert_eq!(stats.drawn, 10_000);
+        assert!(svg.len() < crate::render::MAX_RASTER_SVG_BYTES);
+    }
+
+    /// 上限を超えたら、長い文字 1 つの途中でも書くのをやめる。
+    #[test]
+    fn a_long_text_stops_at_the_limit() {
+        let text = Text {
+            wrap_width: Some(300.0),
+            ..Text::new(Point2::new(0.0, 100.0), 4.0, "図".repeat(20_000))
+        };
+        let doc = doc_with(vec![on_zero(Geometry::Text(text))]);
+        let fit = Fit::new(region(0.0, 0.0, 400.0, 400.0), 1024, 1024).unwrap();
+        let mut out = String::new();
+        let max = 10_000;
+        assert!(write_svg(&mut out, &doc, TAG, &fit, Background::Dark, max).is_err());
+        assert!(out.len() < max + 200, "{}", out.len());
     }
 
     #[test]

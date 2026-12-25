@@ -422,7 +422,7 @@ fn saving_records_the_file_and_escape_closes_the_menu_only() {
 }
 
 /// 設定を置いたアプリ（起動し直すのと同じように、毎回読み直す）。
-fn app_with_settings(path: &Path) -> egui_kittest::Harness<'static, CadApp> {
+pub(super) fn app_with_settings(path: &Path) -> egui_kittest::Harness<'static, CadApp> {
     let mut h = app();
     h.state_mut()
         .use_storage(crate::app::Storage::open(crate::storage::Places {

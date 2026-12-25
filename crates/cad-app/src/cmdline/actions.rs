@@ -12,6 +12,7 @@
 
 use super::dimension::{DimKind, Field};
 use super::prompt::{self, Ask};
+use crate::snap::SnapStatus;
 
 /// 操作 1 つ。キーを先に書いて目で拾いやすくする（`C 閉じる`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub struct Stage {
     pub gripping: bool,
     /// クリックを図形の指定として受け取る段階（TRIM・FILLET など）。
     pub wants_entity: bool,
+    /// クリックを、点の位置ではなく側だけに使う段階（`Tool::takes_side`）。
+    pub takes_side: bool,
     /// 相対座標・値をクリックで指すときの基準点がある（`Tool::last_point`）。
     pub has_base: bool,
     /// `Ctrl+Z` で 1 手戻れる（戻る手があり、キーが入力欄の文字に取られない。ADR-0052）。
@@ -47,6 +50,8 @@ pub struct Stage {
     /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
     /// （`Tool::click_confirms_typed`）。
     pub click_confirms: bool,
+    /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
+    pub esc: Option<&'static str>,
 }
 
 /// 寸法入力（Issue #20 段階 B）に参加している段階での、`Tab` / `Enter` / `Esc` の効き目。
@@ -91,8 +96,8 @@ pub struct EscClears {
 /// 作図補助の、いま実際に効いている状態。効かない段階では `None`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Assists {
-    /// オブジェクトスナップ（F3）が効く段階なら、オンか。
-    pub osnap: Option<bool>,
+    /// オブジェクトスナップ（F3）が効く段階なら、その状態。
+    pub osnap: Option<SnapStatus>,
     /// 直交（F8）・極（F10）が効く段階（基準点のある点の指定）なら、その状態。
     pub tracking: Option<Tracking>,
 }
@@ -149,9 +154,19 @@ pub fn build(
         ]);
     } else if stage.wants_entity || p.ask == Ask::Click {
         items.push(Action::new("クリック", "図形を指す"));
+        if let Some(d) = dim {
+            items.extend(dimension_items(d));
+        }
     } else if stage.gripping || p.ask == Ask::Point {
         pointing = true;
-        let what = if stage.gripping { "移動先" } else { "点" };
+        let what = match (stage.gripping, stage.takes_side) {
+            (true, _) => "移動先",
+            (false, true) => "置く側",
+            (false, false) => "点",
+        };
+        if let Some(value) = &p.or_value {
+            items.push(Action::new("数字", value.clone()));
+        }
         items.push(Action::new("クリック", what));
         if let Some(d) = dim {
             items.extend(dimension_items(d));
@@ -226,6 +241,17 @@ pub fn build(
         };
         enter = Some(Action::new(key, "入力を確定"));
     }
+    let split_escape = |enter: &mut Option<Action>| {
+        // 空の Enter と Esc がまとめて書かれていた（グリップの `空の Enter・Esc で取り消し`）なら、
+        // Esc だけ意味が変わったので、まとまりから Esc を外す（Issue #106 の 2）。
+        if let Some(e) = enter.as_mut().filter(|e| e.key.contains("Esc")) {
+            e.key = without_escape(&e.key);
+        }
+    };
+    if let Some(what) = stage.esc {
+        esc = Some(Action::new("Esc", what));
+        split_escape(&mut enter);
+    }
     // 寸法入力: 実際のキー処理の結果どおりに、Enter・Esc の意味を変える。
     if let Some(d) = dim {
         if d.enter_confirms {
@@ -238,11 +264,7 @@ pub fn build(
                 _ => "入力を消す",
             };
             esc = Some(Action::new("Esc", what));
-            // 空の Enter と Esc がまとめて書かれていた（グリップの `空の Enter・Esc で取り消し`）なら、
-            // Esc は上の意味に変わったので、まとまりから Esc を外す（Issue #106 の 2）。
-            if let Some(e) = enter.as_mut().filter(|e| e.key.contains("Esc")) {
-                e.key = without_escape(&e.key);
-            }
+            split_escape(&mut enter);
         }
     }
     items.extend(enter);
@@ -295,8 +317,13 @@ fn text_to_type(name: &str) -> String {
 fn status_items(a: Assists) -> Vec<Action> {
     let on_off = |on: bool| if on { "オン" } else { "オフ" };
     let mut status = Vec::new();
-    if let Some(on) = a.osnap {
-        status.push(Action::new("F3", format!("スナップ {}", on_off(on))));
+    if let Some(snap) = a.osnap {
+        let state = match snap {
+            SnapStatus::On => "スナップ オン",
+            SnapStatus::Off => "スナップ オフ",
+            SnapStatus::NoKinds => "スナップ 種類がすべてオフ",
+        };
+        status.push(Action::new("F3", state));
     }
     if let Some(t) = a.tracking {
         let shift = if t.shift { "（Shift の間）" } else { "" };
@@ -333,13 +360,15 @@ mod tests {
         selecting: false,
         gripping: false,
         wants_entity: false,
+        takes_side: false,
         has_base: true,
         can_step_back: false,
         click_confirms: false,
+        esc: None,
     };
 
     const BOTH_ON: Assists = Assists {
-        osnap: Some(true),
+        osnap: Some(SnapStatus::On),
         tracking: Some(Tracking {
             ortho: false,
             polar: true,
@@ -671,7 +700,7 @@ mod tests {
     #[test]
     fn assists_reflect_what_is_in_effect() {
         let shift = Assists {
-            osnap: Some(false),
+            osnap: Some(SnapStatus::Off),
             tracking: Some(Tracking {
                 ortho: true,
                 polar: true,
@@ -695,11 +724,21 @@ mod tests {
             None,
             false,
             Assists {
-                osnap: Some(true),
+                osnap: Some(SnapStatus::On),
                 tracking: None,
             },
         );
         assert_eq!(first.status, vec![Action::new("F3", "スナップ オン")]);
+
+        let no_kinds = Assists {
+            osnap: Some(SnapStatus::NoKinds),
+            tracking: None,
+        };
+        let a = build("基点を指定:", POINT, None, false, no_kinds);
+        assert_eq!(
+            a.status,
+            vec![Action::new("F3", "スナップ 種類がすべてオフ")]
+        );
     }
 
     #[test]

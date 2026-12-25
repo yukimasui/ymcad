@@ -88,6 +88,13 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
             let what = format!("{name} {prompt:?} {script:?}");
             let (mut s, mut doc) = replay(&script);
             let before = shapes(&doc);
+            if s.text_entry().is_some() {
+                // 文字の入力欄の `Esc` は、打った文字だけを捨てる（`text_editor.rs`）。
+                s.discard_typing(&doc);
+                assert_eq!(shapes(&doc), before, "{what}");
+                assert!(s.text_entry().is_none(), "{what}");
+                continue;
+            }
             s.handle_submission(Submission::Cancel, &mut doc);
             assert_eq!(s.active_command(), None, "{what}");
             if name != "POLYLINE" {
@@ -135,6 +142,7 @@ fn midway_it_asks_for_what_is_missing() {
         ("MIRROR", picked(&[T("0,0")]), "対称軸の 2 点目を指定"),
         ("INSERT", vec![T("BOX")], "挿入位置を指定"),
         ("FILLET", vec![C(2.0, 0.0)], "2 本目の線分をクリック"),
+        ("OFFSET", vec![C(2.0, 0.0)], "置く側を指定"),
         // 1 つ仕上げた後でも、次の 1 つの途中なら同じ。
         (
             "FILLET",
@@ -193,6 +201,7 @@ fn with_nothing_in_progress_it_ends() {
         ("COMPONENT", picked(&[]), false),
         ("PARAM", vec![], false),
         ("TRIM", vec![], false),
+        ("OFFSET", vec![T("5"), T("G"), T("G")], false),
         // 値を決めただけで、はじめの段階に戻っている。
         ("RECTANGLE", vec![T("F"), T("3")], false),
         ("FILLET", vec![T("R"), T("3")], false),
@@ -204,6 +213,7 @@ fn with_nothing_in_progress_it_ends() {
         // 1 つ以上描いて、次を待っている。
         ("COPY", picked(&[T("0,0"), T("0,100")]), true),
         ("TRIM", vec![C(8.0, 0.0)], true),
+        ("OFFSET", vec![C(2.0, 0.0), T("2,30")], true),
         ("FILLET", vec![C(2.0, 0.0), C(5.0, 3.0)], true),
         (
             "FILLET",

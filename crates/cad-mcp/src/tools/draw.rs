@@ -62,7 +62,8 @@ pub(super) const MODIFY_ENTITIES: Tool = Tool {
     title: "図形の形を変える",
     description: "既存の図形の形を、set に書いた項目だけ変える（ID・レイヤ・色は変わらない。1 回の呼び出しが undo 1 回ぶん）。\
 項目名は get_entities の geometry と同じ（line: start, end / circle: center, radius / arc: center, radius, start_angle, end_angle か 3 点 start, through, end / \
-xline: origin, angle・direction・through / polyline: vertices, closed / instance: origin, rotation, scale, flipped）。角度は度、数値は式の文字列も可。\
+xline: origin, angle・direction・through / polyline: vertices, closed / text: content, position, height, rotation, h_align（left / center / right）, v_align（top / middle / baseline）, width_factor, line_spacing, wrap_width（null は折り返さない） / \
+instance: origin, rotation, scale, flipped）。角度は度、数値は式の文字列も可。\
 polyline の vertices は全部の頂点を書く（bulge を書かない頂点は今の円弧のまま。直線に戻すなら bulge を 0 にする）。\
 get_entities の geometry をそのまま set に渡してもよい。変えられないもの: 種類、ポリラインの頂点の数（作り直すなら delete_entities と add_entities）、\
 インスタンスの component と overrides（同じ値なら渡してよい。上書きは set_instance_params で変える）。非表示・ロック中のレイヤの図形、1 つでも成立しない形があれば何も変えない。",
@@ -271,26 +272,42 @@ pub(super) fn precheck(
     targets: &[cad_core::EntityId],
     make: impl Fn(&Geometry) -> Geometry,
 ) -> Result<(), String> {
+    precheck_each(s, targets, |g| Ok(vec![make(g)])).map(|_| ())
+}
+
+/// [`precheck`] の、1 つの図形から 0 個以上の形ができる版。できる形の数を返す。
+pub(super) fn precheck_each(
+    s: &Server,
+    targets: &[cad_core::EntityId],
+    make: impl Fn(&Geometry) -> Result<Vec<Geometry>, String>,
+) -> Result<usize, String> {
     let defs = s.doc.definitions();
     let ids = id_strings(s, targets);
     let mut problems = Vec::new();
+    let mut count = 0;
+    let check = |g: &Geometry| {
+        g.validate()
+            .map_err(|e| e.to_string())
+            .and_then(|()| check_extent(g, defs))
+    };
     for (id, raw) in targets.iter().zip(&ids) {
         let Some(e) = s.doc.entities().get(*id) else {
             continue;
         };
-        let g = make(&e.geom);
-        if let Err(err) = g
-            .validate()
-            .map_err(|e| e.to_string())
-            .and_then(|()| check_extent(&g, defs))
-        {
-            problems.push(format!("{raw}: 変形した結果が成り立ちません（{err}）"));
+        let made = make(&e.geom).and_then(|made| {
+            made.iter().try_for_each(check)?;
+            Ok(made.len())
+        });
+        match made {
+            Ok(n) => count += n,
+            Err(err) => problems.push(format!("{raw}: 変形した結果が成り立ちません（{err}）")),
         }
     }
     join_problems(
         problems,
         "1 つでも成り立たない図形があるので、何も変えていません。",
-    )
+    )?;
+    Ok(count)
 }
 
 #[cfg(test)]

@@ -77,6 +77,9 @@ DEFAULT_SUPPORTED = (
 # ymcad が線だけを出す種類。文字と矢印の塗りは「対応する種類」の絵に数えない。
 LINES_ONLY_KINDS = {"DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION", "ACAD_TABLE", "LEADER", "MULTILEADER"}
 
+# 文字の種類。字の形はフォントで違うので、どちらの絵でも点数に入れない（`compare_text.py` で比べる）。
+TEXT_KINDS = {"TEXT", "MTEXT", "ATTRIB", "ATTDEF"}
+
 # ymcad が輪郭だけを出す種類。塗りの内側は「対応する種類」の絵に数えない。
 OUTLINE_KINDS = {"SOLID", "TRACE"}
 
@@ -621,6 +624,19 @@ class Raster:
         self.all = self._new()
         self.sup = self._new()
         self.kinds: dict[str, object] = {}
+        # 文字のあるあたり。
+        self.text = self._new()
+
+    def _mark_text(self, pts) -> None:
+        """文字の範囲（画素）と、そのまわりを覚える。ymcad の字は、幅が 3 割ほど違うことがある。"""
+        import numpy as np
+
+        pts = pts[np.isfinite(pts).all(axis=1)]
+        if len(pts):
+            (x0, y0), (x1, y1) = pts.min(axis=0), pts.max(axis=0)
+            dx, dy = 0.3 * (x1 - x0) + (y1 - y0), y1 - y0
+            box = np.clip([x0 - dx, y0 - dy, x1 + dx, y1 + dy], -10.0, 10.0 * WIDTH)
+            self._draw(self.text).rectangle(box.tolist(), fill=255)
 
     def to_px(self, pts):
         import numpy as np
@@ -707,6 +723,8 @@ class Raster:
             rgb = tuple(int(color[i : i + 2], 16) for i in (1, 3, 5))
             if len(color) == 9 and int(color[7:9], 16) < 16:
                 continue  # ほぼ透明
+            if op in ("F", "H") and kind in TEXT_KINDS | LINES_ONLY_KINDS:
+                self._mark_text(np.concatenate([self.to_px(flatten(p, flat)) for p in data]))
             if op == "L":
                 self._segments(self.to_px(np.asarray(data, dtype=float).reshape(-1, 2)).reshape(-1, 4), kind, rgb)
             elif op == "P":
@@ -846,6 +864,8 @@ def compare_images(ref: Raster | None, ymcad_rgb, tol: int) -> dict:
     ref_all = np.asarray(ref.all) > 0 if ref else np.zeros_like(ym)
     ref_sup = np.asarray(ref.sup) > 0 if ref else np.zeros_like(ym)
     near_ym, near_ref = dilate(ym, tol), dilate(ref_all, tol)
+    if ref:
+        near_ref |= np.asarray(ref.text) > 0
 
     def ratio(a, b):
         return round(float(a) / float(b), 4) if b else None

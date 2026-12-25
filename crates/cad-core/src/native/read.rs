@@ -35,11 +35,12 @@ use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp, MAX_LEVELS};
 use crate::geom::tolerance::eq_len;
 use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use crate::layer::{AciColor, ColorSpec, LayerId, LineType};
+use crate::text::{HAlign, Text, TextAlign, VAlign};
 
 use super::{
     color_tag, expr_tag, kind, layer_flags, linetype, option_tag, param_type, placement_flags,
     slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES, VERSION_WITH_COMPONENTS,
-    VERSION_WITH_PARAMS,
+    VERSION_WITH_PARAMS, VERSION_WITH_TEXT,
 };
 
 /// 読み取ったレイヤ 1 件。
@@ -371,6 +372,25 @@ fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
                 Polyline::with_bulges(vertices, closed),
             )))
         }
+        kind::TEXT if version >= VERSION_WITH_TEXT => {
+            let text = Text {
+                position: r.point()?,
+                height: r.f64()?,
+                rotation: r.f64()?,
+                align: read_align(r)?,
+                width_factor: r.f64()?,
+                line_spacing: r.f64()?,
+                wrap_width: match r.u8()? {
+                    option_tag::NONE => None,
+                    option_tag::SOME => Some(r.f64()?),
+                    other => return Err(r.error(format!("未知の折り返しの幅の指定です: {other}"))),
+                },
+                content: r.string()?,
+            };
+            text.validate()
+                .map_err(|e| r.error(format!("文字が妥当ではありません: {e}")))?;
+            Ok(GeomRecord::Plain(Geometry::Text(text)))
+        }
         kind::INSTANCE => {
             let definition_index = r.count()?;
             let origin = r.point()?;
@@ -414,6 +434,23 @@ fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
         }
         other => Err(r.error(format!("未知の図形種別です: {other}"))),
     }
+}
+
+/// 文字の揃え（横 + 3 × 縦）を読む。
+fn read_align(r: &mut Reader<'_>) -> Result<TextAlign> {
+    let code = r.u8()?;
+    let h = match code % 3 {
+        0 => HAlign::Left,
+        1 => HAlign::Center,
+        _ => HAlign::Right,
+    };
+    let v = match code / 3 {
+        0 => VAlign::Top,
+        1 => VAlign::Middle,
+        2 => VAlign::Baseline,
+        _ => return Err(r.error(format!("未知の文字の揃えです: {code}"))),
+    };
+    Ok(TextAlign::new(h, v))
 }
 
 /// 読み取った内容から、**コマンド経由でのみ** [`Document`] を組み立てる。
@@ -590,6 +627,10 @@ fn read_slot(r: &mut Reader<'_>) -> Result<Slot> {
         slot_tag::INSTANCE_Y => Slot::InstanceY,
         slot_tag::INSTANCE_ROTATION => Slot::InstanceRotation,
         slot_tag::INSTANCE_SCALE => Slot::InstanceScale,
+        slot_tag::TEXT_X => Slot::TextX,
+        slot_tag::TEXT_Y => Slot::TextY,
+        slot_tag::TEXT_HEIGHT => Slot::TextHeight,
+        slot_tag::TEXT_ROTATION => Slot::TextRotation,
         other => return Err(r.error(format!("未知の束縛スロットです: {other}"))),
     })
 }

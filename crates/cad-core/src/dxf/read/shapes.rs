@@ -1,4 +1,4 @@
-//! ymcad に同じ種類の無い図形を、今ある図形の線にする（ADR-0078）。
+//! ymcad に同じ種類の無い図形を、今ある図形にする（ADR-0078）。
 
 use super::{curve, leader, mesh, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
 use crate::dxf::encoding;
@@ -72,7 +72,7 @@ pub(super) fn parse(
         "3DFACE" => face(record)?,
         "XLINE" => RawShape::Geom(Geometry::Xline(xline(record)?)),
         "LEADER" => RawShape::Lines(leader::leader(reader, record, common)?),
-        _ => RawShape::Lines(leader::multileader(record, &mut reader.curves)?),
+        _ => RawShape::Lines(leader::multileader(reader, record, common)?),
     })
 }
 

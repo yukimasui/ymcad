@@ -47,16 +47,21 @@ pub static TABS: &[TabSpec] = &[
                 title: "修正",
                 commands: &[
                     "ERASE", "MOVE", "COPY", "STRETCH", "ROTATE", "SCALE", "MIRROR", "TRIM",
-                    "EXTEND", "FILLET", "CHAMFER", "EXPLODE",
+                    "EXTEND", "FILLET", "CHAMFER", "OFFSET", "EXPLODE",
                 ],
+            },
+            GroupSpec {
+                title: "注釈",
+                commands: &["TEXT"],
+            },
+            // 日常使うレイヤを、幅 1280px でも見える所に置く（後ろほど「›」の先になる）。
+            GroupSpec {
+                title: "レイヤ",
+                commands: &["LAYER"],
             },
             GroupSpec {
                 title: "グループ",
                 commands: &["GROUP", "UNGROUP"],
-            },
-            GroupSpec {
-                title: "レイヤ",
-                commands: &["LAYER"],
             },
             GroupSpec {
                 title: "プロパティ",
@@ -117,9 +122,10 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 ///
 /// - `QUIT` … 押し間違えるとアプリが閉じかける（未保存なら確認が出るが、保存済みなら
 ///   そのまま閉じる）。ウィンドウの ✕ と、打って使う `QUIT` で足りる
+/// - `TEXTEDIT` … 直したい文字をダブルクリックするほうが早い。ボタンは押してから文字を指すことになる
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
-pub static EXCLUDED: &[&str] = &["QUIT"];
+pub static EXCLUDED: &[&str] = &["QUIT", "TEXTEDIT"];
 
 /// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセスの順に返す（テスト用）。
 #[cfg(test)]

@@ -8,7 +8,7 @@ use super::steps::{REDO_UNAVAILABLE, STEP_BACK_BLOCKED, STEP_BACK_FORGOTTEN};
 use super::*;
 use cad_core::command::{AddEntities, AddLayer, SetCurrentLayer, SetLayerProperties};
 use cad_core::geom::Line;
-use cad_core::{AciColor, LayerId};
+use cad_core::{AciColor, LayerId, Text};
 
 /// クリックの拾い半径（モデル空間）。
 const PICK: f64 = 0.5;
@@ -18,6 +18,8 @@ const PICK: f64 = 0.5;
 const RADIUS: &str = "2";
 const FILLET_RADIUS: &str = "1";
 const CHAMFER_DISTANCES: [&str; 2] = ["1", "2"];
+const OFFSET_DISTANCE: &str = "3";
+const TEXT_HEIGHT: &str = "3";
 /// 戻したときに履歴へ残る行。
 const STEPPED: &str = "1 つ戻しました";
 
@@ -135,6 +137,8 @@ pub(super) enum Act {
     S(f64, f64),
     /// 交差窓（右→左のドラッグ）。
     X((f64, f64), (f64, f64)),
+    /// 覚えた設定（半径や距離）を、はじめの値に戻す。
+    Forget,
 }
 
 pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
@@ -144,6 +148,7 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
         Act::C(x, y) => click(s, doc, x, y),
         Act::S(x, y) => shift_click(s, doc, x, y),
         Act::X(a, b) => crossing(s, doc, p(a.0, a.1), p(b.0, b.1)),
+        Act::Forget => s.set_tool_settings(crate::tools::ToolSettings::default()),
     }
 }
 
@@ -186,10 +191,16 @@ pub(super) fn stage() -> (Session, Document) {
         &["REC", "F", RADIUS][..],
         &["FILLET", "R", FILLET_RADIUS],
         &["CHAMFER", "D", d1, d2],
+        &["OFFSET", OFFSET_DISTANCE],
+        &["TEXT", "H", TEXT_HEIGHT, "J", "MC"],
     ] {
         feed_all(&mut s, &mut doc, values);
         esc(&mut s, &mut doc);
     }
+    let text = Text::new(p(200.0, 0.0), 3.0, "ABC");
+    let text = Entity::new(Geometry::Text(text), LayerId::ZERO);
+    doc.apply(Box::new(AddEntities::one("TEXT", text)))
+        .expect("足せる");
     assert_eq!(doc.definitions().iter().count(), 1, "前提: 定義が 1 つ");
     (s, doc)
 }
@@ -234,6 +245,25 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
             ],
         ),
         ("XLINE", vec![T("0,90")]),
+        // 文字: 設定を順に決めて、打っている所まで（置くと 2 手が 1 手にまとまるので、別に確かめる）。
+        (
+            "TEXT",
+            vec![
+                T("H"),
+                T(TEXT_HEIGHT),
+                T("R"),
+                T("0"),
+                T("J"),
+                T("MC"),
+                T("W"),
+                T("0"),
+                T("0,95"),
+            ],
+        ),
+        ("TEXT", vec![T("H"), T("0,95")]),
+        ("TEXT", vec![T("R"), T("0,95")]),
+        ("TEXT", vec![T("W"), T("0,95")]),
+        ("TEXTEDIT", vec![C(201.0, 1.0)]),
         ("XLINE", vec![T("A"), T("30")]),
         ("XLINE", vec![T("H")]),
         ("XLINE", vec![T("O"), T("2"), C(2.0, 0.0)]),
@@ -288,6 +318,21 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 C(2.0, 0.0),
                 C(5.0, 3.0),
                 C(31.0, 0.0),
+            ],
+        ),
+        // 置く → 角の切り替え → 続けて置く → 通過点。
+        (
+            "OFFSET",
+            vec![
+                T(OFFSET_DISTANCE),
+                C(2.0, 0.0),
+                T("2,30"),
+                T("M"),
+                C(31.0, 0.0),
+                C(31.0, -20.0),
+                E,
+                T("T"),
+                C(31.0, -35.0),
             ],
         ),
         ("GROUP", picked(&[])),

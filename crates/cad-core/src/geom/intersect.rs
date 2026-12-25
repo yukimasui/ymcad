@@ -232,7 +232,7 @@ pub fn xline_xline(a: &Xline, b: &Xline) -> Vec<Point2> {
 /// 値が円周までの符号つき距離とほぼ同じになる）。`α` は曲率の半分なので、
 /// 平らな弧では 0 に近づくだけで、どの係数も有限のまま精度が落ちない。
 #[derive(Clone, Copy, Debug)]
-struct Rim {
+pub(super) struct Rim {
     origin: Point2,
     alpha: f64,
     beta: Vec2,
@@ -242,7 +242,7 @@ struct Rim {
 }
 
 impl Rim {
-    fn of_circle(c: &Circle) -> Self {
+    pub(super) fn of_circle(c: &Circle) -> Self {
         Self {
             origin: c.center,
             alpha: 0.5 / c.radius,
@@ -252,7 +252,7 @@ impl Rim {
         }
     }
 
-    fn of_segment(a: &ArcSegment) -> Self {
+    pub(super) fn of_segment(a: &ArcSegment) -> Self {
         let (sin, cos) = a.half_sin_cos();
         let chord = a.chord().vector();
         let length = chord.len();
@@ -284,7 +284,7 @@ impl Rim {
 
     /// 点 `through` を通り単位ベクトル `dir` を向く直線との交点。直線に沿った順に 0〜2 個。
     /// 接する場合は 1 個。
-    fn meet_line(&self, through: Point2, dir: Vec2) -> Vec<Point2> {
+    pub(super) fn meet_line(&self, through: Point2, dir: Vec2) -> [Option<Point2>; 2] {
         // 原点から直線へ下ろした足を基準にする。`through` が遠くにあっても桁落ちしない。
         let foot = dir.perp() * dir.cross(through - self.origin);
         // 足からの距離 t について `α t² + 2h t + g = 0`。
@@ -298,26 +298,23 @@ impl Rim {
         let depth = 2.0 * disc / (self.alpha.abs() * (1.0 + lean));
         let tolerance = len_tolerance(self.size, foot.len());
 
-        let mut along = if depth < -tolerance {
-            Vec::new()
+        let on = |t: f64| Some(self.origin + foot + dir * t);
+        if depth < -tolerance {
+            [None, None]
         } else if depth <= tolerance {
             // 接する場合はほぼ同一の 2 点ではなく、中心から下ろした足の 1 点だけを返す。
-            vec![-h / self.alpha]
+            [on(-h / self.alpha), None]
         } else {
             // 2 つの根の片方は、そのまま解くと桁落ちする（平らな弧では `α` がほぼ 0）。
             // 桁落ちしないほうを先に求め、もう片方は根の積から出す。
             let q = -(h + disc.sqrt().copysign(h));
-            vec![q / self.alpha, g / q]
-        };
-        along.sort_by(f64::total_cmp);
-        along
-            .into_iter()
-            .map(|t| self.origin + foot + dir * t)
-            .collect()
+            let (t, u) = (q / self.alpha, g / q);
+            [on(t.min(u)), on(t.max(u))]
+        }
     }
 
     /// 2 つの円周の交点。0〜2 個。同じ円・同心円は無限個か 0 個なので空を返す。
-    fn meet(&self, other: &Self) -> Vec<Point2> {
+    pub(super) fn meet(&self, other: &Self) -> [Option<Point2>; 2] {
         // 小さいほう（曲率の大きいほう）の円の上で解く。ほぼ直線の弧と小さな円なら、
         // 「直線と円の交点」とほとんど同じ計算になり、精度が落ちない。
         let (small, big) = if self.alpha.abs() >= other.alpha.abs() {
@@ -335,7 +332,7 @@ impl Rim {
         // 引き算で桁が残らないほど同じ円に近ければ、交点は決まらない。
         let centers = length / (2.0 * (small.alpha * big.alpha).abs());
         if is_zero_len(centers) || length <= EPS_REL * (n1.len() + n2.len()) {
-            return Vec::new();
+            return [None, None];
         }
         let unit = normal / length;
         let through = small.origin - unit * (offset / length);
@@ -365,6 +362,7 @@ pub fn line_arc_segment(l: &Line, a: &ArcSegment) -> Vec<Point2> {
     Rim::of_segment(a)
         .meet_line(l.a, dir)
         .into_iter()
+        .flatten()
         .filter(|p| in_unit_range(l.closest_param(*p)) && is_within(a, *p))
         .collect()
 }
@@ -375,6 +373,7 @@ pub fn xline_arc_segment(x: &Xline, a: &ArcSegment) -> Vec<Point2> {
     Rim::of_segment(a)
         .meet_line(x.origin, x.direction)
         .into_iter()
+        .flatten()
         .filter(|p| is_within(a, *p))
         .collect()
 }
@@ -388,6 +387,7 @@ pub fn circle_arc_segment(c: &Circle, a: &ArcSegment) -> Vec<Point2> {
     Rim::of_circle(c)
         .meet(&Rim::of_segment(a))
         .into_iter()
+        .flatten()
         .filter(|p| is_within(a, *p))
         .collect()
 }
@@ -407,6 +407,7 @@ pub fn arc_segments(a: &ArcSegment, b: &ArcSegment) -> Vec<Point2> {
     Rim::of_segment(a)
         .meet(&Rim::of_segment(b))
         .into_iter()
+        .flatten()
         .filter(|p| is_within(a, *p) && is_within(b, *p))
         .collect()
 }
@@ -483,6 +484,8 @@ pub fn line_params_extended(target: &Line, cutter: &Geometry) -> Vec<f64> {
         Geometry::Arc(a) => xline_arc(&infinite, a),
         Geometry::Xline(x) => xline_xline(&infinite, x),
         Geometry::Polyline(p) => xline_polyline(&infinite, p),
+        // 字の線は、切ったり伸ばしたりする相手にならない。
+        Geometry::Text(_) => Vec::new(),
         // インスタンスは**呼び出し側が事前に展開する**約束
         // （`command::edit_geometry::cutters_except` を参照）。
         // ここで定義を引けるようにすると、交点計算が図面の状態に依存してしまう。
@@ -507,6 +510,7 @@ fn intersections_with(target: &Line, cutter: &Geometry) -> Vec<Point2> {
         Geometry::Arc(a) => line_arc(target, a),
         Geometry::Xline(x) => xline_line(x, target),
         Geometry::Polyline(p) => line_polyline(target, p),
+        Geometry::Text(_) => Vec::new(),
         // 上と同じ。インスタンスは呼び出し側が展開してから渡す。
         Geometry::Instance(_) => Vec::new(),
     }

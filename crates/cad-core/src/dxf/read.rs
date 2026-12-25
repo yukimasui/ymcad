@@ -3,7 +3,7 @@
 //! # 方針
 //!
 //! - 知らないセクション・知らないエンティティ種別は **エラーにせず読み飛ばす**。
-//!   現実の DXF ファイルには本プロトタイプが扱わない要素（`TEXT`, `HATCH`, …）が
+//!   現実の DXF ファイルには本プロトタイプが扱わない要素（`HATCH`, `IMAGE`, …）が
 //!   大量に含まれるため。読まなかった種類と件数は警告で返す（[`ReadReport`]）。
 //! - `LINE` / `CIRCLE` / `ARC` / `POLYLINE`+`VERTEX`+`SEQEND` / `LWPOLYLINE` / `INSERT` は理解する。
 //!   ポリラインは 2 形式ともポリラインとして読み込む（自分では `POLYLINE` 形式でしか
@@ -11,8 +11,10 @@
 //!   円弧の区間になる。太さは表示しないので、あれば警告する。同じ `POLYLINE` で書かれるメッシュは、
 //!   上から見た辺の線にする（[`mesh`]）。
 //! - 同じ種類の無い図形も、線として出せるものは今ある図形にする（ADR-0078）。`SPLINE` / `ELLIPSE` は円弧を
-//!   つないだポリライン（[`curve`]）、寸法・表・引き出し線は線だけのグループ、`SOLID` / `TRACE` は輪郭、
+//!   つないだポリライン（[`curve`]）、寸法・表・引き出し線は線と文字のグループ、`SOLID` / `TRACE` は輪郭、
 //!   `3DFACE` は辺の線（[`shapes`]・[`leader`]）。そうしたことは警告で返す。
+//! - `TEXT` / `MTEXT` / `ATTRIB` / `ATTDEF` は文字の図形にする（[`text`]・[`mtext`]、ADR-0080）。ブロック参照の
+//!   属性は、参照と 1 つのグループにする。
 //! - `OBJECTS` セクションからは、図形のまとまり（`GROUP`）とブロック参照の切り抜きを数えるだけ（[`objects`]）。
 //! - `BLOCKS` セクションのブロックはコンポーネント定義に、`INSERT` はインスタンスにする
 //!   （Issue #109、ADR-0050）。組み立ては [`build`] を参照。
@@ -40,9 +42,11 @@ mod linetype;
 mod looks;
 mod lost;
 mod mesh;
+mod mtext;
 mod objects;
 mod range;
 mod shapes;
+mod text;
 mod xform;
 
 use std::collections::{BTreeMap, HashMap};
@@ -53,7 +57,9 @@ use linetype::Linetypes;
 use looks::OwnLooks;
 use lost::Kinds;
 use objects::{Handle, Objects};
+use text::{Outcome, Styles};
 
+use super::write::is_split;
 use super::{binary, deg_to_rad, encoding};
 use crate::document::Document;
 use crate::entity::Geometry;
@@ -114,8 +120,19 @@ impl<'a> Lines<'a> {
         }
     }
 
+    /// ファイルの先頭にある注釈（999）。書いたソフトの名前を入れるものがある。無ければ空。
+    fn first_comment(mut self) -> &'a str {
+        let is_comment = self.line() == Some("999");
+        self.line().filter(|_| is_comment).unwrap_or_default()
+    }
+
     /// 1 行を、前後の空白を除いて取り出す（`\r\n` の `\r` もここで落ちる）。
     fn line(&mut self) -> Option<&'a str> {
+        self.untrimmed().map(str::trim_ascii)
+    }
+
+    /// 1 行を、空白を残して取り出す。
+    fn untrimmed(&mut self) -> Option<&'a str> {
         if self.rest.is_empty() {
             return None;
         }
@@ -124,7 +141,7 @@ impl<'a> Lines<'a> {
         let line = &self.rest[..end.unwrap_or(self.rest.len())];
         self.rest = end.map_or("", |end| &self.rest[end + 1..]);
         self.count += 1;
-        Some(line.trim_ascii())
+        Some(line.trim_end_matches('\r'))
     }
 
     /// グループコードの行・値の行の組を取り出す。注釈（999）は、どこにあっても飛ばす。
@@ -144,7 +161,13 @@ impl<'a> Lines<'a> {
                     ),
                 });
             };
-            let Some(value) = self.line() else {
+            // 文字の中身（1・3・304）は、前後の空白にも意味がある。長い文字は、単語の間でも分けて書く。
+            let is_content = matches!(code, 1 | 3 | 304);
+            let Some(value) = (if is_content {
+                self.untrimmed()
+            } else {
+                self.line()
+            }) else {
                 break;
             };
             if code != 999 {
@@ -193,6 +216,7 @@ struct Reader<'a> {
     blocks: HashMap<String, usize>,
     curves: curve::Budget,
     dim_styles: DimStyles,
+    text_styles: Styles,
 }
 
 impl<'a> Reader<'a> {
@@ -209,6 +233,7 @@ impl<'a> Reader<'a> {
             blocks: HashMap::new(),
             curves: curve::Budget::new(limits.fine_vertices, limits.max_vertices),
             dim_styles: DimStyles::default(),
+            text_styles: Styles::new(Lines::new(text).first_comment()),
         };
         reader.advance()?;
         Ok(reader)
@@ -478,6 +503,7 @@ fn parse_header(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
                 out.current_layer = Some(encoding::unescape(setting.value));
             }
             reader.dim_styles.take_header(value, *setting);
+            reader.text_styles.take_header(value, *setting);
         }
     }
     Ok(())
@@ -538,6 +564,7 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
             "LAYER" => out.layers.extend(build_layer_record(&record.attrs)?),
             "LTYPE" => out.linetypes.add(&record.attrs),
             "DIMSTYLE" => reader.dim_styles.add(&record),
+            "STYLE" => reader.text_styles.add(&record),
             _ => {}
         }
     }
@@ -550,8 +577,8 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
 ///
 /// - `256` は BYLAYER（`ColorSpec::ByLayer`）
 /// - `0` は BYBLOCK。`ColorSpec` に BYBLOCK が無いので BYLAYER に寄せ、件数を数えて警告する
-///   （変種を足すのはエンティティモデルの変更になる。ADR-0050）。ブロックの中のレイヤ 0 の図形は、それで
-///   正しい色になるので数えない（ADR-0077）
+///   （変種を足すのはエンティティモデルの変更になる。ADR-0050）。ブロックの中のレイヤ 0 の図形と、
+///   ブロック参照の属性は、置いた側の色になるので数えない（ADR-0077・0080）
 /// - `1..=255` は ACI。負の値（エンティティでは本来使わない）は絶対値を取る
 /// - それ以外（`257` = BYOBJECT など）は BYLAYER
 fn color_from_pair(p: Pair<'_>, looks: &mut OwnLooks) -> Result<ColorSpec> {
@@ -653,17 +680,19 @@ struct RawEntity {
     layer: usize,
     color: ColorSpec,
     looks: OwnLooks,
+    /// この後ろに並ぶ図形のうち、これと 1 つにまとめる数（ブロック参照の、見える属性）。
+    followers: usize,
 }
 
 /// 図形の中身。`INSERT` は参照先のブロックが揃ってから解決するので別に持つ。
 enum RawShape {
-    /// 線分・円・円弧・ポリライン（ワールド座標、またはブロック座標）。
+    /// 線分・円・円弧・ポリライン・文字（ワールド座標、またはブロック座標）。
     Geom(Geometry),
-    /// 1 つの図形を直した、何本かの線（1 本以上）。
+    /// 1 つの図形を直した、何本かの線と文字（1 つ以上）。
     Lines(Vec<Geometry>),
     /// ブロック参照。
     Insert(InsertRecord),
-    /// 絵をブロックに描いてある図形（寸法・表）。置いた所の図形として、ばらの線で出す。
+    /// 絵をブロックに描いてある図形（寸法・表）。置いた所の図形として、ばらの線と文字で出す。
     Picture(InsertRecord),
 }
 
@@ -773,12 +802,16 @@ struct Tally {
     meshes: usize,
     /// ymcad に同じ種類が無く、今ある図形の線にした図形。
     simplified: Kinds,
-    /// そのうち、曲線が多いので、粗く近似したものの件数。
+    /// 文字のまま読めたが、書くと行ごとに分かれる文字の件数。
+    multiline: usize,
+    /// `simplified` のうち、曲線が多いので、粗く近似したものの件数。
     coarse: usize,
     /// 曲線が多すぎるので読まなかった図形。
     too_many: Kinds,
     /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
     broken_bulges: usize,
+    /// 属性のひな形（`ATTDEF`）の件数。元の CAD でも、置いた所には出ない。
+    templates: usize,
 }
 
 impl Tally {
@@ -818,9 +851,11 @@ impl Tally {
         self.broken.absorb(&other.broken);
         self.meshes += other.meshes;
         self.simplified.absorb(&other.simplified);
+        self.multiline += other.multiline;
         self.coarse += other.coarse;
         self.too_many.absorb(&other.too_many);
         self.broken_bulges += other.broken_bulges;
+        self.templates += other.templates;
     }
 }
 
@@ -832,16 +867,16 @@ struct CommonAttrs {
     color: ColorSpec,
     ocs: Ocs,
     looks: OwnLooks,
-    /// 押し出し方向の値が読めない。`shapes::KINDS` の図形だけ。
+    /// 押し出し方向の値が読めない。`shapes::KINDS` と `text::KINDS` の図形だけ。
     is_broken: bool,
 }
 
 impl CommonAttrs {
-    /// 読めない値は、エラーにする（ADR-0070 の決定 4）。ただし、前は読み飛ばしていた種類（`shapes::KINDS`）では、
+    /// 読めない値は、エラーにする（ADR-0070 の決定 4）。ただし、前は読み飛ばしていた種類（`shapes::KINDS` と `text::KINDS`）では、
     /// 値 1 つのために、開けていたファイルを開けなくしない。色は書いていないものとし、押し出し方向は、その図形だけを
     /// 値の壊れた図形にする。
     fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Result<Self> {
-        let is_lenient = shapes::KINDS.contains(&record.kind);
+        let is_lenient = shapes::KINDS.contains(&record.kind) || text::KINDS.contains(&record.kind);
         let mut layer = "0";
         let mut color = ColorSpec::ByLayer;
         let mut true_color = None;
@@ -1115,40 +1150,54 @@ fn parse_insert(reader: &mut Reader<'_>, record: &Record<'_>) -> Result<InsertRe
     })
 }
 
-/// そのままの形で読める種類の図形。ほかに、線にして読める種類がある（[`shapes::KINDS`]）。
+/// そのままの形で読める種類の図形。ほかに、線にして読める種類（[`shapes::KINDS`]）と、文字（[`text::KINDS`]）がある。
 const READABLE: [&str; 6] = ["LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE", "INSERT"];
 
-/// 図形 1 つを `out` に足す。読まない図形は、理由ごとに数える。
+/// 図形 1 つと、それに続く属性を `out` に足す。読まない図形は、理由ごとに数える。
 ///
-/// `ENTITIES` とブロックの中身で**同じ関数**を使う。
+/// `ENTITIES` とブロックの中身で**同じ関数**を使う。`is_in_block` は、ブロックの中身か。
 fn parse_entity<'a>(
     reader: &mut Reader<'a>,
     record: &Record<'a>,
+    is_in_block: bool,
     out: &mut Contents,
 ) -> Result<()> {
-    let tally = &mut out.tally;
-    if !tally.is_entity(record) {
+    if !out.tally.is_entity(record) {
         return Ok(());
     }
-    let is_hidden = record.is_set(HIDDEN);
+    let first = out.entities.len();
+    if is_in_block && text::is_template(record) {
+        out.tally.templates += 1;
+    } else {
+        parse_shape(reader, record, out)?;
+    }
     if record.kind == "INSERT" {
-        // 続く属性は文字なので読めない。持ち主と同じ所にあり、持ち主が非表示なら一緒に隠れる。
+        // 続く属性は、置いた所の座標で書いた文字。持ち主が非表示なら一緒に隠れる。
         let mut attrib = Record::default();
         while reader.read_if("ATTRIB", &mut attrib)? {
-            let is_hidden = is_hidden || attrib.is_set(HIDDEN);
-            let kinds = if is_hidden {
-                &mut tally.hidden
+            if record.is_set(HIDDEN) {
+                out.tally.hidden.add(attrib.kind);
             } else {
-                &mut tally.unread
-            };
-            kinds.add(attrib.kind);
+                parse_shape(reader, &attrib, out)?;
+            }
+        }
+        let count = out.entities.len() - first;
+        if count > 1 {
+            // 参照そのものを読まなかったときは、残った属性どうしをまとめる。
+            out.entities[first].followers = count - 1;
         }
     }
-    if is_hidden {
+    Ok(())
+}
+
+/// 図形 1 つを `out` に足す。
+fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Contents) -> Result<()> {
+    let tally = &mut out.tally;
+    if record.is_set(HIDDEN) || text::is_invisible(record) {
         tally.hidden.add(record.kind);
         return Ok(());
     }
-    let mut readable = READABLE.into_iter().chain(shapes::KINDS);
+    let mut readable = READABLE.into_iter().chain(shapes::KINDS).chain(text::KINDS);
     let Some(kind) = readable.find(|kind| *kind == record.kind) else {
         tally.unread.add(record.kind);
         return Ok(());
@@ -1167,10 +1216,20 @@ fn parse_entity<'a>(
         "POLYLINE" => parse_polyline(reader, record, &mut common, tally)?,
         "LWPOLYLINE" => RawShape::Geom(parse_lwpolyline(record, &mut common, tally)?),
         "INSERT" => RawShape::Insert(parse_insert(reader, record)?),
+        _ if text::KINDS.contains(&kind) => {
+            match text::parse(&reader.text_styles, record, &mut common) {
+                Outcome::Read(text) => RawShape::Geom(Geometry::Text(text)),
+                Outcome::Blank => return Ok(()),
+                Outcome::Broken => {
+                    tally.broken.add(kind);
+                    return Ok(());
+                }
+            }
+        }
         _ => match shapes::parse(reader, record, &mut common) {
             Some(shape) => shape,
             None => {
-                // 文字だけのマルチ引き出し線・辺を全部隠した面・真上へ伸びる作図線は、壊れていない。
+                // 線も文字も無いマルチ引き出し線・辺を全部隠した面・真上へ伸びる作図線は、壊れていない。
                 let kinds = match kind {
                     _ if reader.curves.is_over => &mut tally.too_many,
                     "MULTILEADER" | "MLEADER" | "3DFACE" | "XLINE" => &mut tally.unread,
@@ -1183,7 +1242,12 @@ fn parse_entity<'a>(
     };
     let shape = match common.ocs {
         Ocs::Identity => shape,
-        Ocs::MirrorX => shape.mirrored(),
+        Ocs::MirrorX => match shape {
+            RawShape::Geom(Geometry::Text(text)) => {
+                RawShape::Geom(text::mirrored(&text, &mut common))
+            }
+            shape => shape.mirrored(),
+        },
         Ocs::Oblique => {
             tally.oblique.add(kind);
             return Ok(());
@@ -1200,11 +1264,13 @@ fn parse_entity<'a>(
         tally.broken.add(kind);
         return Ok(());
     }
-    if shapes::is_simplified(kind, &shape) {
+    if matches!(kind, "ATTRIB" | "ATTDEF") || shapes::is_simplified(kind, &shape) {
         tally.simplified.add(kind);
         tally.coarse += usize::from(reader.curves.is_coarse);
     } else if matches!(shape, RawShape::Lines(_)) {
         tally.meshes += 1;
+    } else if matches!(&shape, RawShape::Geom(Geometry::Text(text)) if is_split(text)) {
+        tally.multiline += 1;
     }
     out.entities.push(RawEntity {
         kind,
@@ -1213,6 +1279,7 @@ fn parse_entity<'a>(
         layer: common.layer,
         color: common.color,
         looks: common.looks,
+        followers: 0,
     });
     Ok(())
 }
@@ -1227,7 +1294,7 @@ fn parse_entities(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
         } else {
             &mut out.model
         };
-        parse_entity(reader, &record, space)?;
+        parse_entity(reader, &record, false, space)?;
     }
     Ok(())
 }
@@ -1255,7 +1322,7 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
     for &p in &record.attrs {
         match p.code {
             2 => name = Some(encoding::unescape(p.value)),
-            3 => alt_name = Some(encoding::unescape(p.value)),
+            3 => alt_name = Some(encoding::unescape(p.value.trim())),
             70 => flags = parse_i32_pair(p)?,
             10 => bx = parse_f64_pair(p)?,
             20 => by = parse_f64_pair(p)?,
@@ -1280,7 +1347,7 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
         record.read(reader, p.value)?;
         let contents = &mut block.contents;
         if !is_layout {
-            parse_entity(reader, &record, contents)?;
+            parse_entity(reader, &record, true, contents)?;
         } else if contents.tally.is_entity(&record) {
             contents.tally.unread.add(record.kind);
         }

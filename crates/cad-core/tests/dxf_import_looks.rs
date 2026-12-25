@@ -217,13 +217,13 @@ fn looks_that_shapes_cannot_keep_are_counted_in_one_line() {
     };
     let text = section("TABLES", &tables)
         + &section("BLOCKS", &(block("PART") + &block("*D1")))
-        + &section("ENTITIES", &(different + &g(0, "TEXT")))
+        + &section("ENTITIES", &(different + &g(0, "HATCH")))
         + &g(0, "EOF");
     let report = read_ok(&text);
     assert_eq!(
         report.warnings,
         [
-            "読み込めない種類の図形は飛ばしました: 文字 1 件",
+            "読み込めない種類の図形は飛ばしました: ハッチング 1 件",
             "見た目の一部は表せません: 図形ごとの線種 5 件、図形ごとの線の太さ 3 件、\
              レイヤの線の太さ 1 件、厚み 1 件",
         ]
@@ -232,7 +232,7 @@ fn looks_that_shapes_cannot_keep_are_counted_in_one_line() {
     assert_eq!(
         lost(&report),
         [
-            ("文字", 1),
+            ("ハッチング", 1),
             ("図形ごとの線種", 5),
             ("図形ごとの線の太さ", 3),
             ("レイヤの線の太さ", 1),

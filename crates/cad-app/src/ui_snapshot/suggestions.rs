@@ -29,6 +29,18 @@ fn ui_snapshot_suggestions_center() {
     shot(&mut h, "sug_a_center");
 }
 
+/// 何も実行していないときの `END`。ENDCOMP は候補に出るが、`⏎` の目印は付かない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_suggestions_nothing_runs() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    type_text(&mut h, "END");
+    shot(&mut h, "sug_nothing_runs");
+    press(&mut h, egui::Key::Enter);
+    shot(&mut h, "sug_nothing_ran");
+}
+
 /// 起動して最初の `S` で、候補が出た最初のフレーム（下端の近く）。落ち着いた後と同じに見える。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]

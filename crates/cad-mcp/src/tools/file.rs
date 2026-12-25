@@ -55,7 +55,7 @@ pub(super) const OPEN_DRAWING: Tool = Tool {
 図面の通し番号が進み、前の図面の図形 ID は使えなくなる。いまの図面に未保存の変更があるときは discard_changes: true が要る。\
 DXF はテキスト・バイナリのどちらの形式でもよく、文字コード（シフト JIS など）は見分けて encoding に返す（.ymc なら null）。\
 DXF のブロックはコンポーネントとして読む。表せず近似・欠落したもの（縦横の倍率が違うブロック参照の展開、読まなかった図形の種類と件数、図形ごとの線種・線の太さなど）や、\
-途中で切れていたこと・文字が化けたかもしれないことは warnings に出る。読まなかった図形（用紙＝レイアウトの図形・非表示の図形・値の壊れた図形も）は、unread にも DXF の種類名ごとの数で返す（例 {\"TEXT\": 5}）。\
+途中で切れていたこと・文字が化けたかもしれないことは warnings に出る。読まなかった図形（用紙＝レイアウトの図形・非表示の図形・値の壊れた図形も）は、unread にも DXF の種類名ごとの数で返す（例 {\"HATCH\": 5}）。\
 壊れた .ymc を直して開いたときも、何を直したかが warnings に出る（保存するまでファイルは変わらない）。",
     schema: || {
         (
@@ -477,7 +477,7 @@ mod tests {
         let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n\
                     0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
                     0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n2\nB\n10\n0\n20\n0\n41\n2\n\
-                    0\nTEXT\n8\n0\n1\nhello\n0\nENDSEC\n0\nEOF\n";
+                    0\nHATCH\n8\n0\n0\nENDSEC\n0\nEOF\n";
         std::fs::write(dir.path().join("w.dxf"), text).unwrap();
         let mut s = server(&dir);
 
@@ -491,11 +491,11 @@ mod tests {
             .collect();
         assert!(warnings[0].contains("交換用"), "{warnings:?}");
         assert!(
-            warnings.iter().any(|w| w.contains("文字 1 件")),
+            warnings.iter().any(|w| w.contains("ハッチング 1 件")),
             "{warnings:?}"
         );
         assert!(warnings.iter().any(|w| w.contains("展開")), "{warnings:?}");
-        assert_eq!(r["unread"], json!({"TEXT": 1}));
+        assert_eq!(r["unread"], json!({"HATCH": 1}));
 
         ok(&mut s, "save_drawing", json!({"path": "w.ymc"}));
         let r = ok(&mut s, "open_drawing", json!({"path": "w.ymc"}));

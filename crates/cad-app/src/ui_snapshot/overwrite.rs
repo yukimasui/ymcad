@@ -14,7 +14,7 @@ use crate::test_util::TempDir;
 /// 平面図のつもりの線と、ymcad が読まない `kinds` 種類の図形がある DXF。
 fn write_dxf(path: &Path, kinds: usize) {
     const UNREAD: [&str; 8] = [
-        "TEXT",
+        "OLE2FRAME",
         "DIMENSION",
         "HATCH",
         "TOLERANCE",
@@ -36,8 +36,8 @@ fn write_dxf(path: &Path, kinds: usize) {
     std::fs::write(path, text).expect("書ける");
 }
 
-/// 線種・線の太さのある線と、凍結したレイヤの図形と、`texts` 個の文字がある DXF。
-fn write_dxf_with_looks(path: &Path, texts: usize) {
+/// 線種・線の太さのある線と、凍結したレイヤの図形と、`hatches` 個のハッチングがある DXF。
+fn write_dxf_with_looks(path: &Path, hatches: usize) {
     let layer =
         |name, frozen, weight| format!("0\nLAYER\n2\n{name}\n70\n{frozen}\n62\n7\n370\n{weight}\n");
     let line = |layer: &str, y: usize, looks: &str| {
@@ -45,7 +45,7 @@ fn write_dxf_with_looks(path: &Path, texts: usize) {
     };
     let section = |name, body: &str| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n");
     let layers = layer("壁", 0, 50) + &layer("家具", 1, 35);
-    let mut shapes = "0\nTEXT\n8\n0\n1\n台所\n".repeat(texts);
+    let mut shapes = "0\nHATCH\n8\n0\n".repeat(hatches);
     for n in 0..12 {
         let weight = if n < 7 { "370\n100\n" } else { "" };
         shapes += &line("壁", n * 5, &format!("6\nDASHED\n{weight}"));
@@ -125,12 +125,12 @@ fn ui_snapshot_overwrite_dxf() {
 fn ui_snapshot_overwrite_dxf_looks() {
     let dir = TempDir::new("overwrite_looks_shot");
     let path = dir.join("1階平面図.dxf");
-    for (name, texts, changed) in [
+    for (name, hatches, changed) in [
         ("looks", 0, false),
         ("looks_changed_too", 0, true),
         ("both", 5, false),
     ] {
-        write_dxf_with_looks(&path, texts);
+        write_dxf_with_looks(&path, hatches);
         let mut h = harness();
         open(&mut h, &path);
         if changed {
@@ -144,6 +144,25 @@ fn ui_snapshot_overwrite_dxf_looks() {
         h.run_steps(STEPS);
         shot(&mut h, &format!("overwrite_dxf_{name}_800"));
     }
+}
+
+/// 何行もある文字だけの DXF を、開いたとき・保存するとき。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_overwrite_dxf_split() {
+    let dir = TempDir::new("overwrite_split_shot");
+    let path = dir.join("注記.dxf");
+    let note = r"注記\P1. 寸法は mm とする\P2. 指示のない角は面取りする";
+    let text = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nMTEXT\n8\n0\n10\n0\n20\n60\n40\n3\n71\n1\n1\n{note}\n\
+         0\nENDSEC\n0\nEOF\n"
+    );
+    std::fs::write(&path, text).expect("書ける");
+    let mut h = harness();
+    open(&mut h, &path);
+    shot(&mut h, "overwrite_dxf_split_opened");
+    ctrl(&mut h, egui::Key::S, false);
+    shot(&mut h, "overwrite_dxf_split");
 }
 
 /// 消えるものの無い DXF を開いたとき・別の所で変わったとき・拡張子を足した名前がもうあったとき。

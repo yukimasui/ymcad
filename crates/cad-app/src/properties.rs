@@ -53,6 +53,7 @@ pub enum Kind {
     Polyline,
     Xline,
     Instance,
+    Text,
 }
 
 impl Kind {
@@ -66,6 +67,7 @@ impl Kind {
             Self::Polyline => "ポリライン",
             Self::Xline => "作図線",
             Self::Instance => "配置",
+            Self::Text => "文字",
         }
     }
 }
@@ -80,6 +82,7 @@ pub fn kind_of(geom: &Geometry) -> Kind {
         Geometry::Polyline(_) => Kind::Polyline,
         Geometry::Xline(_) => Kind::Xline,
         Geometry::Instance(_) => Kind::Instance,
+        Geometry::Text(_) => Kind::Text,
     }
 }
 
@@ -116,7 +119,9 @@ impl Item {
     /// 数値で編集できる項目。表示は [`display_value`]（角度は度に `°` を付ける）。
     fn number(label: &'static str, geom: &Geometry, field: Field) -> Self {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
-        let value = if field.is_angle() {
+        let value = if field == Field::TextWrapWidth {
+            fmt_wrap(v)
+        } else if field.is_angle() {
             fmt_deg(v)
         } else {
             fmt_num(v)
@@ -161,10 +166,42 @@ pub fn fmt_short(v: f64) -> String {
     }
 }
 
+/// [`fmt_short`] で長くなりすぎる値は、指数で表す。幅の決まった欄とプロンプトに使う（`1` の後に 0 が
+/// 300 個並ぶと、画面の外まで広がる）。
+#[must_use]
+pub fn fmt_compact(v: f64) -> String {
+    const MAX_CHARS: usize = 12;
+    let short = fmt_short(v);
+    if short.chars().count() <= MAX_CHARS {
+        return short;
+    }
+    let long = format!("{v:.3e}");
+    match long.split_once('e') {
+        Some((digits, power)) => {
+            let digits = digits.trim_end_matches('0').trim_end_matches('.');
+            format!("{digits}e{power}")
+        }
+        None => long,
+    }
+}
+
 /// 度の値を `45.0000°` の形で表示する（正規化はしない）。
 #[must_use]
 pub fn fmt_deg(deg: f64) -> String {
     format!("{}°", fmt_num(deg))
+}
+
+/// 折り返さない文字の、折り返しの幅の欄に出す文字。
+pub const NO_WRAP: &str = "なし";
+
+/// 折り返しの幅。0 は「折り返さない」。
+#[must_use]
+pub fn fmt_wrap(v: f64) -> String {
+    if v > 0.0 {
+        fmt_num(v)
+    } else {
+        NO_WRAP.to_owned()
+    }
 }
 
 /// 円弧の区間の数と半径。`4（半径 10）`、半径がそろっていなければ `3（半径 5〜20）`。
@@ -273,6 +310,16 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::toggle("反転", Toggle::Flipped, i.placement.flipped),
             ]
         }
+        // 中身と揃えは `properties_text.rs` が出す。
+        Geometry::Text(_) => vec![
+            num("位置 X", F::TextX),
+            num("位置 Y", F::TextY),
+            num("高さ", F::TextHeight),
+            num("角度", F::TextAngle),
+            num("幅の倍率", F::TextWidthFactor),
+            num("行送り", F::TextLineSpacing),
+            num("折り返し", F::TextWrapWidth),
+        ],
     }
 }
 
@@ -344,7 +391,7 @@ impl Summary {
 /// 選択を要約する。図面に無い ID は数えない。
 #[must_use]
 pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
-    let mut counts = [0usize; 6];
+    let mut counts = [0usize; 7];
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
@@ -368,6 +415,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Kind::Polyline,
         Kind::Xline,
         Kind::Instance,
+        Kind::Text,
     ]
     .into_iter()
     .zip(counts)

@@ -81,6 +81,43 @@ pub(super) fn draw_polyline(
     trace.draw(painter, polyline.closed, stroke, linetype);
 }
 
+/// たくさんの折れ線を、それぞれつながった実線で描く。
+pub(super) struct SolidLines<'a> {
+    vp: &'a Viewport,
+    stroke: egui::Stroke,
+    /// 見えている範囲（モデル空間）。線幅ぶん広げてある。
+    view: Aabb,
+    shapes: Vec<egui::Shape>,
+}
+
+impl<'a> SolidLines<'a> {
+    pub fn new(vp: &'a Viewport, stroke: egui::Stroke) -> Self {
+        Self {
+            vp,
+            stroke,
+            view: Trace::new(vp, stroke).view,
+            shapes: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, points: &[Point2]) {
+        if points.iter().all(|p| self.view.contains(*p)) {
+            let screen = points.iter().map(|p| self.vp.model_to_screen(*p));
+            add_open(&mut self.shapes, screen.collect(), self.stroke);
+            return;
+        }
+        let mut trace = Trace::new(self.vp, self.stroke);
+        trace.follow(points, 0.0);
+        for run in trace.runs {
+            add_open(&mut self.shapes, run.points, self.stroke);
+        }
+    }
+
+    pub fn draw(self, painter: &egui::Painter) {
+        painter.extend(self.shapes);
+    }
+}
+
 /// 曲線を始点から順にたどって、見えている部分をひと続きごとに集めたもの。
 ///
 /// 見えている範囲の外は切り落とす（極端にズームしたとき巨大なスクリーン座標を渡さないため）。
@@ -191,7 +228,10 @@ impl<'a> Trace<'a> {
 ///
 /// 同じ画素座標に重なった点は 1 つにする。先頭に 3 つ以上重なっていると、egui が線の向きを
 /// 決められず、壊れた頂点（NaN）を作る。
+///
+/// 桁のあふれた点（打っている途中の文字に、とても大きな高さを入れたとき）は描かない。
 fn add_open(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: egui::Stroke) {
+    points.retain(|p| p.is_finite());
     points.dedup();
     let mut from = 0;
     for i in 1..points.len().saturating_sub(1) {

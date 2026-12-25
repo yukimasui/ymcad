@@ -17,9 +17,12 @@ pub mod draw;
 pub mod edit;
 pub mod entity_preview;
 pub mod grip;
+pub mod offset;
 pub mod param;
+pub mod text;
 
-use cad_core::geom::{Aabb, Point2};
+use cad_core::geom::{Aabb, OffsetCorner, Point2};
+use cad_core::snap::SnapBase;
 use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
@@ -59,6 +62,8 @@ pub enum StepInput {
 pub enum StepOutcome {
     /// まだ入力を待つ。
     Continue,
+    /// まだ入力を待ち、1 行知らせる（灰色）。
+    ContinueAndTell(String),
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
     /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
@@ -80,6 +85,12 @@ pub enum StepOutcome {
     Abort(String),
     /// コマンド間で覚える設定を更新し、同じツールのまま入力を続ける。
     Setting(ToolSettings),
+    /// コマンドを適用し、できたら設定も覚えて、同じツールのまま入力を続ける（OFFSET・TEXT）。
+    ///
+    /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
+    ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// 図面は変えずに、案内を 1 行出して終わる。
+    Done(String),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -115,10 +126,20 @@ pub struct ToolCtx<'a> {
     /// 編集中は**定義の中身が実エンティティとして図面にある**ので、
     /// `BIND` がクリックで座標を指せる。
     pub editing: Option<&'a crate::editing::EditSession>,
+    /// 高さを決めたことが無いときに使う、文字の高さ（[`text::first_height`]）。
+    pub first_text_height: f64,
+    /// 画面の 1px に当たる図面の長さ。
+    pub px_len: f64,
     /// 入力欄に打ちかけの数値。数値でない・変換中なら `None`。
     ///
     /// 点では決められない値（INSERT の倍率）の仮の形を、確定する前に見せるのに使う。
     pub typed: Option<f64>,
+    /// カーソルの位置（スナップなどの後）。作図領域の外なら `None`。
+    ///
+    /// 数値や空の `Enter` で、向きや側をカーソルから決めるのに使う。
+    pub cursor: Option<Point2>,
+    /// OFFSET の、最後に求めた形。
+    pub offsets: &'a offset::OffsetCache,
 }
 
 /// コマンド間で保持する設定。
@@ -134,6 +155,12 @@ pub struct ToolSettings {
     pub chamfer_d2: f64,
     /// RECTANGLE の角丸の半径。0 なら角を丸めない。
     pub rectangle_radius: f64,
+    /// OFFSET の距離。0 なら、まだ決めていない。
+    pub offset_distance: f64,
+    /// OFFSET の角のつなぎ方。
+    pub offset_corner: OffsetCorner,
+    /// TEXT で次に置く文字の高さなど。
+    pub text: text::TextSettings,
 }
 
 impl Default for ToolSettings {
@@ -145,6 +172,9 @@ impl Default for ToolSettings {
             chamfer_d1: 10.0,
             chamfer_d2: 10.0,
             rectangle_radius: 0.0,
+            offset_distance: 0.0,
+            offset_corner: OffsetCorner::default(),
+            text: text::TextSettings::default(),
         }
     }
 }
@@ -191,6 +221,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 垂線・接点のスナップの元になる点。既定は、直前の点から線を引いているとみなす。
+    ///
+    /// **できる図形が、指した点で相手に触れる**ように答える。円を引いているのに線の接点を渡すと、吸い付いた
+    /// 点を通る円が相手と交わる（CIRCLE の半径）。
+    fn snap_base(&self) -> Option<SnapBase> {
+        self.last_point().map(SnapBase::from)
+    }
+
     /// 寸法入力（長さ・角度での指定と直接距離入力）に参加するなら、その基点。
     ///
     /// `Some(base)` を返す間だけ、「次の点は base からの長さ・角度で指定できる」ことを
@@ -207,6 +245,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 寸法入力の欄の見せ方。
     fn dimension_kind(&self) -> DimKind {
         DimKind::default()
+    }
+
+    /// 寸法入力の欄に、点ではなく**値だけ**を入れさせるか（OFFSET の距離）。
+    ///
+    /// 真の間は欄が出て、打った値は [`StepInput::Number`] で届く。点を決める基点は無いので、
+    /// [`Self::dimension_base`] は `None` のままにする。
+    fn takes_distance(&self) -> bool {
+        false
+    }
+
+    /// [`Self::takes_distance`] の欄に出す、いまの値。
+    fn distance_now(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Option<f64> {
+        None
     }
 
     /// 直交モード（F8）・極トラッキング（F10）の基準点（ADR-0038）。
@@ -239,6 +290,21 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// いまの段階が、作図領域の点を受け取るか。受け取らなければ、スナップの印を出さない。
     fn takes_point(&self) -> bool {
         true
+    }
+
+    /// `p` のクリックを、点として渡す前に断るなら、その理由。
+    ///
+    /// 打った座標には使わない。画面で近すぎて指し間違いと区別できないクリックだけを断る。
+    fn click_refusal(&self, _p: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
+    /// クリックを、点の位置ではなく**どちらの側か**にだけ使うか（距離が決まっている OFFSET）。
+    ///
+    /// 真の間はスナップを効かせない。元の線のすぐそばを指すと線の上の点へ吸い付き、側が決まらない。
+    /// `typed` … 打ちかけか、`Tab` で固定した値。
+    fn takes_side(&self, _settings: &ToolSettings, _typed: Option<f64>) -> bool {
+        false
     }
 
     /// 打ちかけの数値があるときのクリックを、その数値の確定にするか。
@@ -291,6 +357,9 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 1 手ぶんの入力を処理する。
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome;
 
+    /// 適用して続けた手（[`StepOutcome::ApplyAndContinue`] など）で、図面に増えた図形を受け取る。
+    fn placed(&mut self, _new: &[EntityId]) {}
+
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         Vec::new()
@@ -324,6 +393,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 図形を指す段階で、`id` を対象にできない理由。乗せたときに、カーソルのそばに出す。
+    fn entity_refusal(&self, _id: EntityId, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
     /// 途中でやめる（`Esc`）ときに図面へ残す分と、残したことの案内。既定は `None`（残すものが無い）。
     ///
     /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
@@ -338,6 +412,44 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 続けて動かしたときにグループが崩れる（ADR-0078）。
     fn note_for_groups(&self) -> Option<&'static str> {
         None
+    }
+
+    /// 途中でやめたときに、図面に残らなかったもの（打った文字など）があれば、その案内。
+    fn note_on_cancel(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// いまの段階の点を、押した所 `from` から離した所 `to` までのドラッグ（枠の対角）でも受け取るなら、
+    /// その枠の幅。
+    fn box_width(&self, from: Point2, to: Point2, ctx: &ToolCtx<'_>) -> Option<f64> {
+        let _ = (from, to, ctx);
+        None
+    }
+
+    /// [`Self::box_width`] の枠のドラッグが始まった。`from` を 1 つ目の角にする。
+    fn start_box(&mut self, from: Point2) {
+        let _ = from;
+    }
+
+    /// 打った言葉を、大文字や半角に直さずに受け取るか。[`Self::wants_raw_text`] と違い、座標と数値は
+    /// 読み取った値で受け取る。
+    fn keeps_words_as_typed(&self) -> bool {
+        false
+    }
+
+    /// 文字を打っている途中なら、その文字。作図領域に入力欄（`text_editor.rs`）が開く。
+    fn text_entry(&self) -> Option<&text::TextEntry> {
+        None
+    }
+
+    /// [`Self::text_entry`] を、入力欄が書き換えるための口。
+    fn text_entry_mut(&mut self) -> Option<&mut text::TextEntry> {
+        None
+    }
+
+    /// 打っている文字を捨てて、入力欄を閉じる。ツールが続くなら `true`。
+    fn close_entry(&mut self) -> bool {
+        false
     }
 
     /// グリップ編集（Issue #30、ADR-0045）のツールなら自身。既定は `None`。
@@ -453,6 +565,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(draw::XlineTool::default())),
     },
     CommandSpec {
+        name: "TEXT",
+        aliases: &["T", "MT", "MTEXT", "DT", "DTEXT"],
+        summary: "文字を書く（1 行でも複数行でも）",
+        kind: CommandKind::Tool(|| Box::new(text::TextTool::default())),
+    },
+    CommandSpec {
+        name: "TEXTEDIT",
+        aliases: &["ED", "DDEDIT"],
+        summary: "書いた文字を直す（文字のダブルクリックでも）",
+        kind: CommandKind::Tool(|| Box::new(text::TextEditTool::default())),
+    },
+    CommandSpec {
         name: "ERASE",
         aliases: &["E", "DEL"],
         summary: "選択オブジェクトの削除",
@@ -517,6 +641,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["CHA"],
         summary: "面取り（線分同士）",
         kind: CommandKind::Tool(|| Box::new(edit::CornerTool::chamfer())),
+    },
+    CommandSpec {
+        name: "OFFSET",
+        aliases: &["O", "OF"],
+        summary: "平行な複写（距離・通過点）",
+        kind: CommandKind::Tool(|| Box::new(offset::OffsetTool::default())),
     },
     CommandSpec {
         name: "GROUP",

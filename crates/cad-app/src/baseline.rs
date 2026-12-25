@@ -9,8 +9,11 @@ use std::path::Path;
 
 use cad_core::dxf::read::Lost;
 
-/// 並べる種類の数の上限。残りは「ほか N 種類」にする。
+/// 並べる種類の数の上限。残りは「ほか N 種類」にする（残りが 1 種類なら、それも並べる）。
 const MAX_LISTED: usize = 5;
+
+/// 上書きすると行ごとに分かれる文字の、`cad_core` が付ける名前。
+const MULTILINE: &str = "何行もある文字";
 
 /// 図面と元のファイルの中身が同じだったとき（開いた・保存したとき）に分かっていたこと。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,7 +29,7 @@ pub struct Baseline {
 pub struct Missing {
     /// 図面に何も残っていないもの。
     pub gone: Gone,
-    /// 線は図面にあるが、上書きするとただの線になるもの（`寸法 25・楕円 1・作図線 3`）。
+    /// 形は図面にあるが、上書きするとただの線や文字になるもの（`寸法 25・楕円 1・作図線 3`）。
     pub drawn: Option<String>,
 }
 
@@ -91,7 +94,7 @@ impl Missing {
         }
     }
 
-    /// 上書きするとただの線になるものを、多いほうから 2 種類まで（`寸法や曲線`）。
+    /// 上書きするとただの線や文字になるものを、多いほうから 2 種類まで（`寸法や曲線`）。
     #[must_use]
     pub fn drawn_kinds(&self) -> Option<String> {
         let mut kinds: Vec<&str> = Vec::new();
@@ -107,13 +110,43 @@ impl Missing {
         kinds.truncate(2);
         Some(kinds.join("や"))
     }
+
+    /// [`drawn`](Self::drawn) のものが、何行もある文字だけか。
+    #[must_use]
+    pub fn is_only_split(&self) -> bool {
+        self.drawn_kinds().as_deref() == Some(MULTILINE)
+    }
+
+    /// [`drawn`](Self::drawn) のものが、上書きすると何になるか。文字の入るものがあれば、文字も言う。
+    #[must_use]
+    pub fn drawn_as(&self) -> &'static str {
+        const WITH_TEXT: [&str; 6] = ["寸法", "表", "引き出し線", "属性", MULTILINE, "ほか"];
+        if self.is_only_split() {
+            return "行ごとの文字";
+        }
+        let list = self.drawn.as_deref().unwrap_or_default();
+        let has_text = list
+            .split('・')
+            .any(|item| WITH_TEXT.iter().any(|kind| item.starts_with(kind)));
+        if has_text {
+            "ただの線や文字"
+        } else {
+            "ただの線"
+        }
+    }
 }
 
 /// 名前と数の並び。多すぎる種類は「ほか N 種類」にする。
 fn listed(lost: &[&Lost]) -> String {
-    let shown = lost.iter().take(MAX_LISTED);
+    // 1 種類だけ伏せても、短くならない。
+    let count = if lost.len() == MAX_LISTED + 1 {
+        lost.len()
+    } else {
+        MAX_LISTED
+    };
+    let shown = lost.iter().take(count);
     let mut list: Vec<String> = shown.map(|l| format!("{} {}", l.name, l.count)).collect();
-    if let Some(rest @ 1..) = lost.len().checked_sub(MAX_LISTED) {
+    if let Some(rest @ 1..) = lost.len().checked_sub(count) {
         list.push(format!("ほか {rest} 種類"));
     }
     list.join("・")
@@ -160,6 +193,8 @@ mod tests {
         );
         let five = "種類0 10・種類1 9・種類2 8・種類3 7・種類4 6";
         assert_eq!(missing(5, 0), Gone::Unread(five.to_owned()).into());
+        let six = format!("{five}・種類5 5");
+        assert_eq!(missing(6, 0), Gone::Unread(six).into());
         let eight = format!("{five}・ほか 3 種類");
         assert_eq!(missing(8, 0), Gone::Unread(eight.clone()).into());
         // 並べきれないものも、読み込まなかったものか、見た目だけかは見分ける。
@@ -197,8 +232,17 @@ mod tests {
         ] {
             let kinds: Vec<_> = kinds.iter().map(|k| (*k, true)).collect();
             assert_eq!(list(&kinds).drawn_kinds().as_deref(), Some(said));
+            let has_text = kinds.iter().any(|(k, _)| ["寸法", "表"].contains(k));
+            let becomes = ["ただの線", "ただの線や文字"][usize::from(has_text)];
+            assert_eq!(list(&kinds).drawn_as(), becomes);
         }
         assert_eq!(list(&[("文字", false)]).drawn_kinds(), None);
+
+        // 何行もある文字だけなら、線になるとは言わない。
+        let split = list(&[(MULTILINE, true)]);
+        assert_eq!(split.drawn_as(), "行ごとの文字");
+        let mixed = list(&[(MULTILINE, true), ("楕円", true)]);
+        assert_eq!(mixed.drawn_as(), "ただの線や文字");
     }
 
     #[test]

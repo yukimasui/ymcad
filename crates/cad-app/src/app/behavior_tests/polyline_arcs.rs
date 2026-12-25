@@ -6,7 +6,7 @@
 use cad_core::command::{AddEntities, DefineComponent};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, PolyVertex, Polyline, Vec2};
-use cad_core::snap::SnapKind;
+use cad_core::snap::{SnapKind, SnapModes};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
@@ -125,6 +125,8 @@ fn dragging_the_grip_on_an_arc_changes_its_bulge() {
 #[test]
 fn the_cursor_snaps_to_the_points_of_an_arc() {
     let (mut h, _) = app_with(vec![Geometry::Polyline(hook())]);
+    // 最近点は、はじめは切ってある（ADR-0055）。
+    h.state_mut().snap.set_modes(SnapModes::all());
     type_text(&mut h, "L");
     press(&mut h, egui::Key::Enter);
     let mut snapped = |at: Point2| {
