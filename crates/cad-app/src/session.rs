@@ -24,6 +24,7 @@ use crate::selection::{self, Picker, Selection, WindowMode};
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
+use crate::tools::text::TextEntry;
 use crate::tools::{
     self, EntityPreview, Immediate, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings,
 };
@@ -137,6 +138,7 @@ const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えま�
 
 mod aim;
 mod steps;
+mod typing;
 
 pub use aim::AimChoice;
 
@@ -178,6 +180,16 @@ pub struct Session {
     /// 直接距離入力と寸法入力の `Enter` で、向きや欠けた値をカーソルから決めるのに使う。
     /// カーソルが作図領域の外にあるときは `None`。
     cursor: Option<Point2>,
+    /// 画面の 1px に当たる図面の長さ。文字の最初の高さを、いまの表示から決めるのに使う。
+    px_len: f64,
+    /// 文字の入力欄を開いた回数（[`Self::entries_opened`]）。
+    entries_opened: u64,
+    /// この図面で、自動で決めて使った文字の高さ。拡大や縮小で、次の文字の大きさが変わらないように。
+    auto_text_height: Option<f64>,
+    /// `Esc` で捨てた文字までの手。コマンドが終わった直後の `Ctrl+Z` で戻す（`steps.rs`）。
+    discarded: Vec<steps::Step>,
+    /// 文字の入力欄の中で効かせる、ボタンの元に戻す・やり直す。
+    undo_in_field: Option<Immediate>,
     /// 選択から外れた理由の案内と、そのときの図面と選択の版番号。
     ///
     /// コマンドラインは画面の下で、操作した人が見ているのは右のパネルなので、パネルにも出す。
@@ -219,6 +231,11 @@ impl Session {
             ui_actions: Vec::new(),
             settings: ToolSettings::default(),
             cursor: None,
+            px_len: 1.0,
+            entries_opened: 0,
+            auto_text_height: None,
+            discarded: Vec::new(),
+            undo_in_field: None,
             aim: aim::Aim::default(),
             drop_note: None,
             shown_grips: ShownGrips::default(),
@@ -261,7 +278,7 @@ impl Session {
             return prompt.to_owned();
         }
         match &self.tool {
-            Some(t) => t.prompt_with(&self.settings),
+            Some(t) => t.prompt_with(&self.shown_settings()),
             None => IDLE_PROMPT.to_owned(),
         }
     }
@@ -422,7 +439,15 @@ impl Session {
     /// 適用の後に、選択と実行中のツールの前提を確かめる（[`Self::revalidate`]、ADR-0039）。
     /// パネルの開閉は実行中のコマンドを中断しない（ADR-0037）ので、コマンドの途中で
     /// レイヤの削除・ロック・非表示が起きうる。
+    ///
+    /// 文字の変換中は断る。直している文字のレイヤを固定すると、[`Self::revalidate`] が打った分ごと
+    /// 取り消してしまう（変換中でなければ、パネルを押した時点で確定している）。
     pub fn apply_external(&mut self, cmd: Box<dyn cad_core::Command>, doc: &mut Document) {
+        if self.text_entry().is_some_and(TextEntry::is_composing) {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してからもう一度");
+            return;
+        }
         let name = cmd.name();
         // `apply` は消えた図形を選択から外すので、外れた数は適用の前から数える。
         let selected_before = self.selection.len();
@@ -481,6 +506,8 @@ impl Session {
         self.drop_note = None;
         self.shown_grips.clear();
         self.foretold = None;
+        self.auto_text_height = None;
+        self.discarded.clear();
     }
 
     /// 実行中のコマンドの外で図面が変わった後に、選択と実行中のツールの前提を確かめる
@@ -599,6 +626,7 @@ impl Session {
             crossing_rects: &self.crossing_rects,
             crossed: &self.crossed,
             settings: self.settings,
+            first_text_height: self.first_text_height(),
             editing: self.editing.as_ref(),
             typed: self.cmdline.typed_number(),
         }
@@ -813,7 +841,12 @@ impl Session {
                 }
                 return;
             }
+            let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
+            let as_typed = self.tool.as_deref().is_some_and(as_typed);
             match Self::interpret(text, self.last_point()) {
+                Ok(StepInput::Word(_)) if as_typed => {
+                    self.feed_tool(StepInput::Word(text.to_owned()), doc);
+                }
                 Ok(input) => self.feed_tool(input, doc),
                 Err(msg) => self.cmdline.error(msg),
             }
@@ -922,21 +955,32 @@ impl Session {
     /// - パネルの「配置」 … [`Self::start_tool_directly`]（名前では作れない、対象の定義が
     ///   決まったツールを渡す）。こちらは何も実行していなくても `interrupt` する
     pub fn start_command_from_ui(&mut self, name: &str, doc: &mut Document) {
-        if self.cmdline.is_composing() {
+        if self.is_composing() {
             self.cmdline
                 .error("変換中です。確定するか Esc で取り消してから押してください");
             return;
+        }
+        let immediate = tools::immediate(name);
+        if let Some(cmd @ (Immediate::Undo | Immediate::Redo)) = immediate {
+            if self.text_entry().is_some() {
+                // 図面は変わらないので、履歴に行を残さない。
+                self.run_immediate(cmd, doc);
+                return;
+            }
         }
         let busy = self.tool.is_some() || self.awaiting_selection;
         // 選択待ちの SELECTALL は中断せずに選び足す（Ctrl+A・打った名前と同じ。ADR-0044）。
         // 中断すると、ERASE を始めてから押したときに ERASE が消えてしまう。
         let selects_into_waiting =
             |c: &Immediate| *c == Immediate::SelectAll && self.awaiting_selection;
-        if let Some(cmd) = tools::immediate(name)
-            .filter(|c| busy && (c.keeps_running_command() || selects_into_waiting(c)))
+        if let Some(cmd) =
+            immediate.filter(|c| busy && (c.keeps_running_command() || selects_into_waiting(c)))
         {
             self.cmdline.push_line(LineKind::Input, format!("> {name}"));
             self.run_immediate(cmd, doc);
+            return;
+        }
+        if self.refuse_unplaceable() {
             return;
         }
         if busy {
@@ -962,6 +1006,14 @@ impl Session {
     /// パネルのボタンから、名前を打たせずにコマンドを始めるために使う。
     /// コマンドラインから起動したときと同じ経路（`begin_tool`）を通す。
     pub fn start_tool_directly(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
+        if self.is_composing() {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してから押してください");
+            return;
+        }
+        if self.refuse_unplaceable() {
+            return;
+        }
         self.interrupt(doc);
         self.begin_tool(tool, doc);
     }
@@ -992,6 +1044,7 @@ impl Session {
         self.cmdline.remember_command(tool.name());
         let wants_selection = tool.wants_selection();
         self.steps.clear();
+        self.discarded.clear();
         self.foretold = None;
         self.tool = Some(tool);
 
@@ -1042,6 +1095,11 @@ impl Session {
                 self.ui_actions.push(UiAction::File(action));
                 return;
             }
+            // 打っている文字があれば、1 手戻ると全部消える。入力欄の中の取り消しにする。
+            Immediate::Undo | Immediate::Redo if self.text_entry().is_some() => {
+                self.undo_in_field = Some(cmd);
+                return;
+            }
             // コマンドの途中の UNDO は、図面ではなくそのコマンドの手を 1 つ戻す（ADR-0052）。
             // REDO は使えない（戻した手はツールの状態ごと捨てているので、やり直せない）。
             Immediate::Undo if self.tool.is_some() => {
@@ -1055,6 +1113,10 @@ impl Session {
             }
             Immediate::Redo if self.tool.is_some() => {
                 self.info_once(steps::REDO_UNAVAILABLE);
+                return;
+            }
+            Immediate::Undo if self.can_restore_discarded(doc) => {
+                self.restore_discarded(doc);
                 return;
             }
             Immediate::Undo | Immediate::Redo => {}
@@ -1159,6 +1221,7 @@ impl Session {
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
         let is_point = matches!(input, StepInput::Point(_));
         let is_enter = matches!(input, StepInput::Enter);
+        let was_typing = before.is_typing();
 
         let outcome = tool.step(input, &self.ctx(doc));
 
@@ -1170,7 +1233,12 @@ impl Session {
         }
         match outcome {
             StepOutcome::Continue => {
-                self.record_step(before, false, doc);
+                if was_typing && tool.text_entry().is_none() {
+                    // 何も打たずに入力欄を閉じた。開く前に戻っただけなので、手には数えない。
+                    self.take_opening();
+                } else {
+                    self.record_step(before, false, doc);
+                }
                 self.tool = Some(tool);
                 self.foretell_unseen(doc);
             }
@@ -1206,6 +1274,21 @@ impl Session {
                 }
                 self.tool = Some(tool);
             }
+            StepOutcome::ApplyAndRemember(cmd, settings) => {
+                let shown = unseen::Before::new(doc, []);
+                if self.apply(cmd, name, doc) {
+                    self.settings = settings;
+                    if settings.text.height.is_none() {
+                        self.auto_text_height = before.typed_height();
+                    }
+                    self.record_typed(before, doc);
+                    self.tell_unseen(shown.note(doc));
+                    self.tool = Some(tool);
+                } else {
+                    self.tool = Some(before.into_tool());
+                }
+            }
+            StepOutcome::Done(note) => self.cmdline.info(note),
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
             }
@@ -1234,6 +1317,9 @@ impl Session {
         }
         if self.tool.is_none() {
             self.end_tool();
+        }
+        if !was_typing && self.text_entry().is_some() {
+            self.entries_opened += 1;
         }
     }
 
@@ -1412,6 +1498,10 @@ impl Session {
     /// 点を待っている段階のクリック。数値を打ちかけていれば、見えている仮の形のとおり、その数値で
     /// 確定する（[`Tool::click_confirms_typed`]）。読めない文字なら、`Enter` と同じように断る。
     fn point_clicked(&mut self, p: Point2, doc: &mut Document) {
+        if self.text_entry().is_some() {
+            self.clicked_outside_entry(p, doc);
+            return;
+        }
         let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
         if !self.cmdline.has_input()
             || self.aim.is_between()
@@ -1555,6 +1645,7 @@ impl Session {
     /// （`remember_command` しない。空の Enter で GRIP が再実行されると、掴んでいない状態で
     /// 何を動かすのか決まらない）。掴めるのは [`Self::grips_enabled`] の間だけ。
     pub fn start_grip(&mut self, group: &GripGroup, doc: &Document) {
+        self.discarded.clear();
         if !self.grips_enabled() {
             return;
         }

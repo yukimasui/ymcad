@@ -101,6 +101,7 @@ src/
 ├── selection.rs, hover.rs, snap.rs, snap_list.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
 ├── editing.rs, editing/ コンポーネントの編集。図面をファイルへ書くものは `ToSave` を通す（ADR-0067）
 ├── unseen.rs            結果が見えないことの知らせの文（ADR-0077 の決定 5）
+├── text_editor.rs, session/typing.rs   文字をその場で打つ入力欄と、確定・取り消し（ADR-0058）
 ├── ribbon/, context_menu.rs, *_panel.rs, properties*.rs   リボン・右クリックのメニュー・右のパネル
 │
 │   描画

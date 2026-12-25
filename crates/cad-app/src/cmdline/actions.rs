@@ -155,6 +155,9 @@ pub fn build(
     } else if stage.gripping || p.ask == Ask::Point {
         pointing = true;
         let what = if stage.gripping { "移動先" } else { "点" };
+        if let Some(value) = &p.or_value {
+            items.push(Action::new("数字", value.clone()));
+        }
         items.push(Action::new("クリック", what));
         if let Some(d) = dim {
             items.extend(dimension_items(d));

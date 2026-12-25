@@ -45,15 +45,18 @@ use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
 use crate::properties::{
-    self, fmt_num, kind_of, CommonLayer, Editor, Kind, Summary, SummaryCache, BUSY_NOTE,
-    EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE,
+    self, fmt_num, fmt_wrap, kind_of, CommonLayer, Editor, Kind, Summary, SummaryCache, BUSY_NOTE,
+    EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE, NO_WRAP,
 };
 use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_edit::{
-    edit_number, edit_toggle, loses_closing_arc, parse_number, same_on_screen, Field, Toggle,
-    CLOSING_ARC_LOST,
+    display_value, edit_number, edit_toggle, loses_closing_arc, parse_number, same_on_screen,
+    Field, Toggle, CLOSING_ARC_LOST,
 };
+use crate::properties_text::{self, ContentField, MIXED};
 use crate::selection::Selection;
+use crate::text_editor;
+use crate::tools::text::align_name;
 
 /// コマンド実行中の案内の色（ステータスバーの「実行中」と同じ琥珀色）。
 pub const BUSY_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
@@ -85,6 +88,20 @@ const ANGLE_STEP: f64 = 0.5;
 /// 倍率のドラッグの速さ [/px]。
 const SCALE_STEP: f64 = 0.01;
 
+/// 値がそろっていない数値の欄の値。欄には「（混在）」と出す。打てない値なので、どの値を打っても
+/// 「変わった」と分かり、ドラッグしても変わらない。
+const MIXED_VALUE: f64 = f64::MAX;
+/// 仮の形を出す図形の数の上限（たくさん選んでドラッグしても重くならないように）。
+const MAX_PREVIEWS: usize = 300;
+/// 文字だけを複数選んだときに、まとめて変えられる数値。
+const COMMON_TEXT_FIELDS: [(&str, Field); 5] = [
+    ("高さ", Field::TextHeight),
+    ("角度", Field::TextAngle),
+    ("幅の倍率", Field::TextWidthFactor),
+    ("行送り", Field::TextLineSpacing),
+    ("折り返し", Field::TextWrapWidth),
+];
+
 /// パネルに渡す、描くのに要るもの。
 pub struct PanelInput<'a> {
     /// 図面。
@@ -111,8 +128,37 @@ pub struct PanelInput<'a> {
 /// 子の ID には親の「次の自動 ID」（並び順）が混ざる（egui 0.36 の `Ui::new_child`）ので、
 /// 上の行に理由の行が出入りすると ID が変わり、入力中の欄がフォーカスを失う（テストで実測）。
 /// `UiBuilder::id` は親に依存しない ID を与える。
-fn field_scope(key: Key, id: EntityId) -> egui::UiBuilder {
-    egui::UiBuilder::new().id(egui::Id::new(("properties_field", id, key)))
+///
+/// `others` … まとめて変えるほかの図形。選択が変わったら別の欄になる。
+fn field_scope(key: Key, id: EntityId, others: &[EntityId]) -> egui::UiBuilder {
+    egui::UiBuilder::new().id(egui::Id::new(("properties_field", id, others, key)))
+}
+
+/// ドラッグの速さ。
+fn step_of(field: Field, input: &PanelInput<'_>) -> f64 {
+    match field {
+        Field::Scale | Field::TextWidthFactor | Field::TextLineSpacing => SCALE_STEP,
+        f if f.is_angle() => ANGLE_STEP,
+        _ => input.length_step,
+    }
+}
+
+/// 欄に出す値。
+fn field_text(field: Field, value: f64) -> String {
+    match field {
+        _ if value == MIXED_VALUE => MIXED.to_owned(),
+        Field::TextWrapWidth => fmt_wrap(value),
+        _ => fmt_num(value),
+    }
+}
+
+/// 欄に打たれた値。欄に出ている「（混在）」「なし」は、そのまま確定しても元の値になる。
+fn parse_field(field: Field, text: &str) -> Result<f64, &'static str> {
+    match text.trim() {
+        MIXED => Ok(MIXED_VALUE),
+        NO_WRAP if field == Field::TextWrapWidth => Ok(0.0),
+        text => parse_number(text),
+    }
 }
 
 /// 編集する図形（図面・ID・いまの形）。
@@ -121,6 +167,32 @@ struct Target<'a> {
     doc: &'a Document,
     id: EntityId,
     geom: &'a Geometry,
+    /// 同じ値にするほかの図形（文字を複数選んだとき）。
+    others: &'a [EntityId],
+}
+
+impl Target<'_> {
+    /// 項目を `value` にした新しい形。変わらないものは入らない。
+    ///
+    /// # Errors
+    ///
+    /// どれか 1 つでも不正なら、画面に出す理由。
+    fn edited(
+        &self,
+        field: Field,
+        value: f64,
+        limit: usize,
+    ) -> Result<Vec<(EntityId, Geometry)>, String> {
+        let entities = self.doc.entities();
+        let others = self.others.iter();
+        let others = others.filter_map(|id| entities.get(*id).map(|e| (*id, &e.geom)));
+        let all = std::iter::once((self.id, self.geom)).chain(others);
+        let edited = all.take(limit).map(|(id, geom)| {
+            let new = edit_number(geom, field, value)?;
+            Ok(new.map(|g| (id, g)))
+        });
+        edited.filter_map(Result::transpose).collect()
+    }
 }
 
 /// 編集中の項目。フォーカスを得たとき・ドラッグを始めたときに作る。
@@ -155,8 +227,12 @@ pub struct PropertiesPanel {
     editing: Option<Editing>,
     /// 項目の下に出す理由。
     note: Option<Note>,
-    /// ドラッグ中の仮の形（このフレームで描く分）。
-    preview: Option<Geometry>,
+    /// ドラッグ中の仮の形（このフレームで描く分）。先頭は `editing` の図形。
+    preview: Vec<Geometry>,
+    /// 文字の中身の欄。
+    content: ContentField,
+    /// 前のフレームで、いっしょに変える相手だった図形。
+    others: Vec<EntityId>,
     /// このフレームで確定した変更で、画面からは分かりにくく失われたもの。
     lost: Option<&'static str>,
 }
@@ -189,7 +265,7 @@ impl PropertiesPanel {
     /// 編集中の項目か、項目の下の理由か、仮の形を持っているか（テスト用）。
     #[cfg(test)]
     pub fn has_edit_state(&self) -> bool {
-        self.editing.is_some() || self.note.is_some() || self.preview.is_some()
+        self.editing.is_some() || self.note.is_some() || !self.preview.is_empty()
     }
 
     /// 図面が丸ごと入れ替わったとき（NEW / OPEN）に呼ぶ。要約のキャッシュと、編集中の値・
@@ -200,18 +276,36 @@ impl PropertiesPanel {
     pub fn invalidate(&mut self) {
         self.summary.invalidate();
         self.discard_edit();
+        self.content.forget();
+    }
+
+    /// 打ちかけの文字の中身を、変換しているか。
+    #[must_use]
+    pub fn is_composing(&self) -> bool {
+        self.content.is_composing()
+    }
+
+    /// フレームの最初に呼ぶ（[`ContentField::begin_frame`]）。
+    pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.content.begin_frame(ctx);
+    }
+
+    /// 打ちかけの文字の中身を確定する。保存や終了の前に、打った文字が黙って消えないように呼ぶ。
+    #[must_use]
+    pub fn finish_content(&mut self, doc: &Document) -> Option<Box<dyn Command>> {
+        self.content.commit(doc)
     }
 
     /// ドラッグ中の仮の形。キャンバスがラバーバンドと同じ経路で描く（図面はまだ変えていない）。
     #[must_use]
-    pub fn drag_preview(&self) -> Option<&Geometry> {
-        self.preview.as_ref()
+    pub fn drag_preview(&self) -> &[Geometry] {
+        &self.preview
     }
 
     fn discard_edit(&mut self) {
         self.editing = None;
         self.note = None;
-        self.preview = None;
+        self.preview.clear();
     }
 
     /// パネルを描画し、実行すべきコマンドを返す。
@@ -220,7 +314,11 @@ impl PropertiesPanel {
         let mut commands: Vec<Box<dyn Command>> = Vec::new();
         // 仮の形はドラッグしているフレームだけ描く。前のフレームの分は、表の表示だけの値
         // （直径・円周・中点など）を仮の形から出すために取っておく（1 フレーム遅れる）。
-        let last_preview = self.preview.take();
+        let last_preview = std::mem::take(&mut self.preview);
+        let summary = self.summary.get(input.doc, input.selection).clone();
+        let texts = self.selected_texts(input, &summary);
+        let shown = texts.as_deref().filter(|_| self.open && !input.busy);
+        commands.extend(self.content.commit_if_left(input.doc, shown));
         if !self.open {
             return commands;
         }
@@ -239,7 +337,6 @@ impl PropertiesPanel {
             self.discard_edit();
         }
 
-        let summary = self.summary.get(input.doc, input.selection).clone();
         let (Some(layer), true) = (summary.layer, summary.total > 0) else {
             if let Some(note) = input.drop_note {
                 ui.colored_label(DROP_NOTE_COLOR, note);
@@ -264,8 +361,21 @@ impl PropertiesPanel {
                     &mut commands,
                 );
                 ui.separator();
+                let others = texts.as_deref().and_then(|ids| ids.get(1..));
+                let others = others.unwrap_or_default();
+                if self.others != others {
+                    self.others = others.to_vec();
+                    self.discard_edit();
+                }
+                if let Some(ids) = &texts {
+                    let command = self.content.show(ui, input.doc, ids, !input.busy);
+                    commands.extend(command);
+                    show_align_row(ui, input, ids, &mut commands);
+                }
                 if summary.total == 1 {
-                    self.show_items(ui, input, last_preview.as_ref(), &mut commands);
+                    self.show_items(ui, input, last_preview.first(), &mut commands);
+                } else if let Some(ids) = &texts {
+                    self.show_common_items(ui, input, ids, &mut commands);
                 } else {
                     // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
                     self.discard_edit();
@@ -274,6 +384,42 @@ impl PropertiesPanel {
             });
         commands
     }
+
+    /// 文字だけを選んでいれば、選んでいる文字。
+    fn selected_texts(&self, input: &PanelInput<'_>, summary: &Summary) -> Option<Vec<EntityId>> {
+        let is_shown = self.open && matches!(summary.kinds[..], [(Kind::Text, _)]);
+        let entities = input.doc.entities();
+        let ids = input.selection.iter();
+        is_shown.then(|| ids.filter(|id| entities.get(*id).is_some()).collect())
+    }
+}
+
+/// 揃えの行。押したら、選んでいる文字を全部その揃えにする（1 回の押下 = Undo 1 回）。
+fn show_align_row(
+    ui: &mut egui::Ui,
+    input: &PanelInput<'_>,
+    ids: &[EntityId],
+    commands: &mut Vec<Box<dyn Command>>,
+) {
+    let current = properties_text::common(input.doc, ids, |t| t.align);
+    egui::Grid::new("properties_align_row")
+        .num_columns(2)
+        .min_col_width(LABEL_WIDTH)
+        .spacing(GRID_SPACING)
+        .show(ui, |ui| {
+            ui.add(egui::Label::new("揃え").selectable(false));
+            ui.horizontal(|ui| {
+                let grid = |ui: &mut egui::Ui| text_editor::align_grid(ui, current);
+                if let Some(align) = ui.add_enabled_ui(!input.busy, grid).inner {
+                    // 揃えだけでは、文字は成り立たなくならない。
+                    let command = properties_text::change_all(input.doc, ids, |t| t.align = align);
+                    commands.extend(command.ok().flatten());
+                }
+                let name = current.map_or(MIXED, |a| align_name(a).1);
+                ui.add(egui::Label::new(name).selectable(false));
+            });
+            ui.end_row();
+        });
 }
 
 /// グループを選んでいるときの、中の図形の直し方。
@@ -498,7 +644,12 @@ impl PropertiesPanel {
             self.note = None;
         }
 
-        let target = Target { doc, id, geom };
+        let target = Target {
+            doc,
+            id,
+            geom,
+            others: &[],
+        };
         // ドラッグ中は、表示だけの項目（円の直径・円周、円弧の掃引角・弧長、線分の中点など）も
         // 仮の形から出す。図形は仮の形に変わって見えるのに、数字だけ元のままになるのを防ぐ。
         // 仮の形を使うのは、いまの編集（同じ図形・同じ版）に結び付いているときだけ。
@@ -521,11 +672,7 @@ impl PropertiesPanel {
                     ui.add(egui::Label::new(item.label).selectable(false));
                     let key = match (item.editor, editable, lock) {
                         (Some(Editor::Number(field, value)), true, None) => {
-                            let step = match field {
-                                Field::Scale => SCALE_STEP,
-                                f if f.is_angle() => ANGLE_STEP,
-                                _ => input.length_step,
-                            };
+                            let step = step_of(field, input);
                             self.number_field(ui, target, field, value, step, commands);
                             has_number = true;
                             Some(Key::Number(field))
@@ -540,21 +687,8 @@ impl PropertiesPanel {
                         }
                     };
                     ui.end_row();
-                    let note = self
-                        .note
-                        .as_ref()
-                        .filter(|n| Some(n.key) == key && n.id == id)
-                        .map(|n| n.text.clone());
-                    if let Some(text) = note {
-                        // 項目のすぐ下に、理由を赤字で出す。
-                        ui.label("");
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(text).color(ui.visuals().error_fg_color),
-                            )
-                            .wrap(),
-                        );
-                        ui.end_row();
+                    if let Some(key) = key {
+                        self.show_note(ui, id, key);
                     }
                 }
                 // ポリラインの束縛された頂点（頂点はパネルの項目に無いので、表示だけの行を足す）。
@@ -570,6 +704,100 @@ impl PropertiesPanel {
         }
     }
 
+    /// 項目のすぐ下に、理由を赤字で出す。
+    fn show_note(&self, ui: &mut egui::Ui, id: EntityId, key: Key) {
+        let note = self.note.as_ref().filter(|n| n.key == key && n.id == id);
+        if let Some(note) = note {
+            ui.label("");
+            let text = egui::RichText::new(&note.text).color(ui.visuals().error_fg_color);
+            ui.add(egui::Label::new(text).wrap());
+            ui.end_row();
+        }
+    }
+
+    /// 文字だけを複数選んだときの、まとめて変えられる数値。
+    fn show_common_items(
+        &mut self,
+        ui: &mut egui::Ui,
+        input: &PanelInput<'_>,
+        ids: &[EntityId],
+        commands: &mut Vec<Box<dyn Command>>,
+    ) {
+        let doc = input.doc;
+        let Some((id, first)) = ids
+            .first()
+            .and_then(|id| Some((*id, doc.entities().get(*id)?)))
+        else {
+            return;
+        };
+        if input.busy {
+            self.discard_edit();
+        }
+        if self
+            .note
+            .as_ref()
+            .is_some_and(|n| n.revision != doc.revision())
+        {
+            self.note = None;
+        }
+        let target = Target {
+            doc,
+            id,
+            geom: &first.geom,
+            others: ids.get(1..).unwrap_or_default(),
+        };
+        let bindings: Vec<EntityBindings> = input.component_edit.map_or_else(Vec::new, |s| {
+            let of = |id: &EntityId| EntityBindings::new(s.placement(), s.bindings(doc, *id));
+            ids.iter().map(of).filter(|b| !b.is_empty()).collect()
+        });
+        let lock_of = |field| {
+            bindings
+                .iter()
+                .find_map(|b| b.lock(Kind::Text, Key::Number(field)))
+        };
+        if COMMON_TEXT_FIELDS
+            .iter()
+            .any(|(_, f)| lock_of(*f).is_some())
+        {
+            ui.colored_label(BOUND_COLOR, BOUND_NOTE);
+        }
+        egui::Grid::new("properties_common_items")
+            .num_columns(2)
+            .min_col_width(LABEL_WIDTH)
+            .spacing(GRID_SPACING)
+            .show(ui, |ui| {
+                for (label, field) in COMMON_TEXT_FIELDS {
+                    let value_of = |id: &EntityId| {
+                        let entity = doc.entities().get(*id)?;
+                        display_value(&entity.geom, field)
+                    };
+                    let first = value_of(&id).unwrap_or(MIXED_VALUE);
+                    // 画面で同じに見える値は、そろっていると見る。
+                    let shown = fmt_num(first);
+                    let is_same = |v: f64| v == first || fmt_num(v) == shown;
+                    let is_common = target.others.iter().filter_map(value_of).all(is_same);
+                    let value = if is_common { first } else { MIXED_VALUE };
+                    ui.add(egui::Label::new(label).selectable(false));
+                    let lock = lock_of(field);
+                    if input.busy || lock.is_some() {
+                        let suffix = if is_common && field.is_angle() {
+                            "°"
+                        } else {
+                            ""
+                        };
+                        let text = format!("{}{suffix}", field_text(field, value));
+                        show_value(ui, text, lock.as_ref());
+                    } else {
+                        let step = step_of(field, input);
+                        self.number_field(ui, target, field, value, step, commands);
+                    }
+                    ui.end_row();
+                    self.show_note(ui, id, Key::Number(field));
+                }
+            });
+        ui.weak(EDIT_HINT);
+    }
+
     /// 数値の項目 1 つ。確定は Enter・フォーカス外れ・ドラッグを離したときの 1 回だけ。
     ///
     /// `value` はいま表示している値（角度は度）。
@@ -582,7 +810,7 @@ impl PropertiesPanel {
         step: f64,
         commands: &mut Vec<Box<dyn Command>>,
     ) {
-        let Target { doc, id, geom } = target;
+        let Target { doc, id, .. } = target;
         let revision = doc.revision();
         let mine = |e: &Editing| e.id == id && e.field == field;
         let pending = self
@@ -597,18 +825,22 @@ impl PropertiesPanel {
         // 欄が前の図形の入力中の文字やフォーカスを引き継がない。理由の行が出入りして並びが
         // ずれても、入力中の欄がフォーカスを失わない（[`field_scope`]）。
         let response = ui
-            .scope_builder(field_scope(Key::Number(field), id), |ui| {
+            .scope_builder(field_scope(Key::Number(field), id, target.others), |ui| {
                 // 入力欄の幅は `interact_size.x` で決まる（既定の約 40px では 4 桁の値が隠れる）。
                 ui.spacing_mut().interact_size.x = FIELD_WIDTH;
                 let mut drag = egui::DragValue::new(&mut v)
                     .speed(step)
                     // 表示はステータスバー・段階 1 と同じ 4 桁。`range` は付けない（黙って丸め込まない）。
-                    .custom_formatter(|n, _| fmt_num(n))
+                    .custom_formatter(|n, _| field_text(field, n))
                     // 既定の読み取りは `nan`・`inf` を受け、全角数字を受けない。
-                    .custom_parser(|s| parse_number(s).map_err(|e| parse_error.set(Some(e))).ok())
+                    .custom_parser(|s| {
+                        parse_field(field, s)
+                            .map_err(|e| parse_error.set(Some(e)))
+                            .ok()
+                    })
                     // 打っている途中の値で図形を変えない。
                     .update_while_editing(false);
-                if field.is_angle() {
+                if field.is_angle() && shown != MIXED_VALUE {
                     drag = drag.suffix("°");
                 }
                 ui.add(drag)
@@ -653,8 +885,8 @@ impl PropertiesPanel {
                 }
             }
             if response.dragged() {
-                self.update_preview(doc, id, geom, field);
-                if self.preview.is_some() {
+                self.update_preview(target, field);
+                if !self.preview.is_empty() {
                     // 表の表示だけの値は 1 フレーム遅れて追いつく。マウスを止めても追いつかせる。
                     ui.ctx().request_repaint();
                 }
@@ -707,10 +939,10 @@ impl PropertiesPanel {
         value: bool,
         commands: &mut Vec<Box<dyn Command>>,
     ) {
-        let Target { doc, id, geom } = target;
+        let Target { doc, id, geom, .. } = target;
         let mut checked = value;
         let response = ui
-            .scope_builder(field_scope(Key::Toggle(toggle), id), |ui| {
+            .scope_builder(field_scope(Key::Toggle(toggle), id, target.others), |ui| {
                 ui.checkbox(&mut checked, "")
             })
             .inner;
@@ -735,7 +967,8 @@ impl PropertiesPanel {
     }
 
     /// ドラッグ中の仮の形を作る。不正な値なら仮の形は出さず、理由を出す。
-    fn update_preview(&mut self, doc: &Document, id: EntityId, geom: &Geometry, field: Field) {
+    fn update_preview(&mut self, target: Target<'_>, field: Field) {
+        let Target { doc, id, .. } = target;
         let Some(p) = self
             .editing
             .filter(|e| e.id == id && e.field == field && e.revision == doc.revision())
@@ -743,9 +976,9 @@ impl PropertiesPanel {
         else {
             return;
         };
-        match edit_number(geom, field, p) {
-            Ok(g) => {
-                self.preview = g;
+        match target.edited(field, p, MAX_PREVIEWS) {
+            Ok(edited) => {
+                self.preview = edited.into_iter().map(|(_, g)| g).collect();
                 self.clear_note(id, Key::Number(field));
             }
             Err(e) => self.set_note(id, Key::Number(field), doc.revision(), e),
@@ -760,7 +993,7 @@ impl PropertiesPanel {
         value: f64,
         commands: &mut Vec<Box<dyn Command>>,
     ) {
-        let Target { doc, id, geom } = target;
+        let Target { doc, id, .. } = target;
         let key = Key::Number(field);
         let revision = doc.revision();
         let session = self.editing.filter(|e| e.id == id && e.field == field);
@@ -773,12 +1006,13 @@ impl PropertiesPanel {
             self.set_note(id, key, revision, STALE_NOTE.to_owned());
             return;
         }
-        match edit_number(geom, field, value) {
-            Ok(Some(g)) => {
+        match target.edited(field, value, usize::MAX) {
+            Ok(edited) => {
                 self.clear_note(id, key);
-                commands.push(Box::new(ReplaceGeometries::one(EDIT_COMMAND, id, g)));
+                if !edited.is_empty() {
+                    commands.push(Box::new(ReplaceGeometries::new(EDIT_COMMAND, edited)));
+                }
             }
-            Ok(None) => self.clear_note(id, key),
             Err(e) => self.set_note(id, key, revision, e),
         }
     }
@@ -787,7 +1021,7 @@ impl PropertiesPanel {
         if self.editing.is_some_and(|e| e.id == id && e.field == field) {
             self.editing = None;
         }
-        self.preview = None;
+        self.preview.clear();
     }
 
     fn set_note(&mut self, id: EntityId, key: Key, revision: u64, text: String) {

@@ -10,8 +10,11 @@ use std::path::PathBuf;
 
 use cad_core::snap::{SnapKind, SnapModes};
 
+use crate::properties_edit::display_deg;
 use crate::storage;
+use crate::tools::text::{align_name, align_of};
 use crate::tools::ToolSettings;
+use cad_core::geom::tolerance::wrap_signed;
 
 /// 変わってから書くまでに、落ち着くのを待つ秒数。
 pub const SETTLE_SECONDS: f64 = 1.0;
@@ -37,7 +40,7 @@ pub struct Settings {
     pub window_width: f32,
     pub window_height: f32,
     pub maximized: bool,
-    /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径。
+    /// FILLET の半径・CHAMFER の距離・RECTANGLE の角丸の半径・TEXT の高さなど。
     pub tools: ToolSettings,
     /// 自動保存（Issue #124）をするか。画面からは切り替えられない。
     pub autosave: bool,
@@ -157,6 +160,28 @@ const ITEMS: &[Item] = &[
         parse_length_or_zero,
         |v: f64| v.to_string()
     ),
+    // 図面に合わせて決める（まだ決めていない）高さは `auto`、折り返さないのは 0。
+    item!(
+        "text_height",
+        tools.text.height,
+        |t| match t {
+            "auto" => Some(None),
+            _ => parse_length(t).map(Some),
+        },
+        |v: Option<f64>| v.map_or("auto".to_owned(), |v| v.to_string())
+    ),
+    item!("text_angle", tools.text.rotation, parse_angle, |v: f64| {
+        display_deg(v).to_string()
+    }),
+    item!("text_align", tools.text.align, align_of, |v| align_name(v)
+        .0
+        .to_owned()),
+    item!(
+        "text_wrap_width",
+        tools.text.wrap_width,
+        |t| parse_length_or_zero(t).map(|v| Some(v).filter(|v| *v > 0.0)),
+        |v: Option<f64>| v.unwrap_or(0.0).to_string()
+    ),
 ];
 
 fn parse_switch(text: &str) -> Option<bool> {
@@ -229,6 +254,14 @@ fn parse_length_or_zero(text: &str) -> Option<f64> {
     text.parse()
         .ok()
         .filter(|v: &f64| v.is_finite() && *v >= 0.0)
+}
+
+/// 度で読み、ラジアンにする。
+fn parse_angle(text: &str) -> Option<f64> {
+    text.parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
+        .map(|v| wrap_signed(v.to_radians()))
 }
 
 /// 自動保存の間隔。短すぎると書き続け、長すぎると失う作業が増える。
@@ -408,6 +441,8 @@ impl SettingsStore {
 mod tests {
     use super::*;
     use crate::test_util::TempDir;
+    use crate::tools::text::TextSettings;
+    use cad_core::text::{HAlign, TextAlign, VAlign};
 
     fn changed() -> Settings {
         Settings {
@@ -428,6 +463,12 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
+                text: TextSettings {
+                    height: Some(2.5),
+                    rotation: std::f64::consts::FRAC_PI_2,
+                    align: TextAlign::new(HAlign::Center, VAlign::Middle),
+                    wrap_width: Some(120.5),
+                },
             },
             autosave: false,
             autosave_interval: 90.5,

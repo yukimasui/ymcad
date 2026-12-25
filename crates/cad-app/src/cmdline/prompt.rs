@@ -57,6 +57,8 @@ pub struct Prompt {
     pub head: String,
     /// 求めているもの。
     pub ask: Ask,
+    /// 点の代わりに打てる値の名前（`文字の高さか、高さを測る 1 点目を指定` の `文字の高さ`）。
+    pub or_value: Option<String>,
     /// `[...]` のオプション。
     pub options: Vec<PromptOption>,
     /// `<Enter で終了>`・`<R でリセット>`・`(Enter で削除)` のような、キーと意味の添え書き。
@@ -126,9 +128,14 @@ pub fn parse(prompt: &str) -> Prompt {
     head.push_str(rest);
     let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
     let ask = classify(&head, &options);
+    let or_value = head
+        .split_once("か、")
+        .filter(|_| ask == Ask::Point)
+        .map(|(value, _)| unquote(value));
     Prompt {
         head,
         ask,
+        or_value,
         options,
         keys,
         default,
@@ -294,6 +301,15 @@ mod tests {
         assert_eq!(p.keys, vec![key("Enter", "終了")]);
         assert_eq!(p.default, None);
         assert!(p.notes.is_empty());
+    }
+
+    #[test]
+    fn a_value_or_a_point() {
+        let p = parse("文字の高さか、高さを測る 1 点目を指定 <Enter で 2.5 のまま>:");
+        assert_eq!(p.ask, Ask::Point);
+        assert_eq!(p.or_value.as_deref(), Some("文字の高さ"));
+        assert_eq!(p.keys, vec![key("Enter", "2.5 のまま")]);
+        assert_eq!(parse("円の中心点を指定:").or_value, None);
     }
 
     #[test]

@@ -119,7 +119,9 @@ impl Item {
     /// 数値で編集できる項目。表示は [`display_value`]（角度は度に `°` を付ける）。
     fn number(label: &'static str, geom: &Geometry, field: Field) -> Self {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
-        let value = if field.is_angle() {
+        let value = if field == Field::TextWrapWidth {
+            fmt_wrap(v)
+        } else if field.is_angle() {
             fmt_deg(v)
         } else {
             fmt_num(v)
@@ -170,6 +172,19 @@ pub fn fmt_deg(deg: f64) -> String {
     format!("{}°", fmt_num(deg))
 }
 
+/// 折り返さない文字の、折り返しの幅の欄に出す文字。
+pub const NO_WRAP: &str = "なし";
+
+/// 折り返しの幅。0 は「折り返さない」。
+#[must_use]
+pub fn fmt_wrap(v: f64) -> String {
+    if v > 0.0 {
+        fmt_num(v)
+    } else {
+        NO_WRAP.to_owned()
+    }
+}
+
 /// 円弧の区間の数と半径。`4（半径 10）`、半径がそろっていなければ `3（半径 5〜20）`。
 /// 円弧が無ければ `None`。
 ///
@@ -191,21 +206,6 @@ fn fmt_radius(r: f64) -> String {
     } else {
         format!("{r:.1e}")
     }
-}
-
-/// 文字の中身。1 行に収まるように、改行を空白にして、長ければ後ろを省く。
-fn content_text(content: &str) -> String {
-    /// 狭めたパネルでも、値の欄に全角で収まる長さ。
-    const MAX_CHARS: usize = 8;
-    let mut chars = content
-        .chars()
-        .map(|c| if c == '\n' { ' ' } else { c })
-        .skip_while(|c| c.is_whitespace());
-    let mut out: String = chars.by_ref().take(MAX_CHARS).collect();
-    if chars.any(|c| !c.is_whitespace()) {
-        out.push('…');
-    }
-    out
 }
 
 fn yes_no(b: bool) -> String {
@@ -291,12 +291,15 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::toggle("反転", Toggle::Flipped, i.placement.flipped),
             ]
         }
-        Geometry::Text(t) => vec![
-            Item::new("中身", content_text(&t.content)),
+        // 中身と揃えは `properties_text.rs` が出す。
+        Geometry::Text(_) => vec![
             num("位置 X", F::TextX),
             num("位置 Y", F::TextY),
             num("高さ", F::TextHeight),
             num("角度", F::TextAngle),
+            num("幅の倍率", F::TextWidthFactor),
+            num("行送り", F::TextLineSpacing),
+            num("折り返し", F::TextWrapWidth),
         ],
     }
 }

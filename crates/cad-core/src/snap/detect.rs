@@ -280,11 +280,7 @@ fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) 
             }
         }
         // 字の線には止まらない（どの字の端かは図面では意味を持たず、候補が多すぎて邪魔になる）。
-        Geometry::Text(t) => {
-            if q.modes.is_enabled(SnapKind::Endpoint) {
-                maybe_push(out, q, id, SnapKind::Endpoint, t.position);
-            }
-        }
+        Geometry::Text(t) => out.push(id, SnapKind::Insertion, t.position),
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
 }
@@ -298,6 +294,7 @@ fn collect_if_pointed(out: &mut Found<'_>, id: EntityId, geom: &Geometry) -> boo
         Geometry::Circle(c) => is_near(c.dist_to(cursor)),
         Geometry::Arc(a) => is_near(a.dist_to(cursor)),
         Geometry::Xline(x) => is_near(x.dist_to(cursor)),
+        Geometry::Text(t) => is_near(t.dist_to(cursor)),
         Geometry::Polyline(pl) => {
             let mut is_pointed = false;
             for s in pl.segments().filter(|s| is_near(s.dist_to(cursor))) {
@@ -530,7 +527,7 @@ fn push_curves(
             return;
         }
         // 字の線は交点の相手にしない。
-        Geometry::Text(_) => {}
+        Geometry::Text(_) => return,
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     };
     if !gt_len(curve.dist_to(cursor), reach) {

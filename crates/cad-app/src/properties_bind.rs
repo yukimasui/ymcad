@@ -95,7 +95,7 @@ pub enum Source {
         /// 元の値の呼び名（案内に出す）。
         what: &'static str,
     },
-    /// 束縛できる値が無い（ポリラインの閉じ、インスタンスの反転）。いつでも編集できる。
+    /// 束縛できる値が無い（ポリラインの閉じ、インスタンスの反転、文字の幅の倍率など）。いつでも編集できる。
     Unbindable,
 }
 
@@ -154,6 +154,9 @@ pub fn source(kind: Kind, key: Key) -> Option<Source> {
         (Kind::Text, N(F::TextY)) => coord(Slot::TextX, Slot::TextY, Axis::Y),
         (Kind::Text, N(F::TextHeight)) => Source::Scalar(Slot::TextHeight),
         (Kind::Text, N(F::TextAngle)) => Source::Scalar(Slot::TextRotation),
+        (Kind::Text, N(F::TextWidthFactor | F::TextLineSpacing | F::TextWrapWidth)) => {
+            Source::Unbindable
+        }
 
         _ => return None,
     })
@@ -495,6 +498,9 @@ mod tests {
             F::TextY,
             F::TextHeight,
             F::TextAngle,
+            F::TextWidthFactor,
+            F::TextLineSpacing,
+            F::TextWrapWidth,
         ];
         // 列挙の漏れを型で検出する（変種を足すとここで網羅されずに落ちる）。
         for f in fields {
@@ -520,7 +526,10 @@ mod tests {
                 | F::TextX
                 | F::TextY
                 | F::TextHeight
-                | F::TextAngle => {}
+                | F::TextAngle
+                | F::TextWidthFactor
+                | F::TextLineSpacing
+                | F::TextWrapWidth => {}
             }
         }
         let toggles = [Toggle::Closed, Toggle::Flipped];

@@ -127,6 +127,8 @@ fn snap_bbox(geom: &Geometry, defs: &DefinitionTable) -> Aabb {
             Segment::Arc(a) => with_center(bbox, a.sweep(), a.center()),
             Segment::Line(_) => bbox,
         }),
+        // 折り返した中央揃えなどでは、基準点が字の外に出る。
+        Geometry::Text(t) => bbox.union_point(t.position),
         Geometry::Line(_) | Geometry::Circle(_) | Geometry::Xline(_) | Geometry::Instance(_) => {
             bbox
         }
