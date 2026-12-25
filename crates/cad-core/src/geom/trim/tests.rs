@@ -198,6 +198,42 @@ fn an_arc_is_cut_and_keeps_its_far_end() {
 // ---- ポリライン ------------------------------------------------------------------
 
 /// 閉じた形は、切った所から開いた 1 本になる。角はそのまま残る。
+/// 半径の大きい円弧の端や、円の近い 2 か所で切っても、短すぎる切れ端が 1 周の円に化けない。
+#[test]
+fn a_tiny_piece_of_a_huge_arc_never_becomes_a_circle() {
+    let mut rng = Lcg::new(8);
+    let mut slivers = 0;
+    for n in 0..3000 {
+        let radius = [1.0e5, 1.0e6, 1.0e7][n % 3];
+        let from = rng.next_f64(0.0, TAU);
+        let to = from + rng.next_f64(0.3, 5.0);
+        let near = rng.next_f64(0.0, 5.0) * crate::geom::EPS_ANGLE;
+        let spoke = |a: f64| {
+            let out = Vec2::polar(a, radius);
+            Geometry::Line(Line::new(
+                Point2::ORIGIN + out * 0.5,
+                Point2::ORIGIN + out * 1.5,
+            ))
+        };
+        let far = Point2::ORIGIN + Vec2::polar(from + 0.2, radius);
+        let arc = Geometry::Arc(Arc::new(Point2::ORIGIN, radius, from, to));
+        let circle = circle(0.0, 0.0, radius);
+        for (target, others) in [
+            (&arc, vec![spoke(from + near)]),
+            (&circle, vec![spoke(from), spoke(from + near)]),
+        ] {
+            let Ok(r) = cut(target, &others, far) else {
+                continue;
+            };
+            slivers += usize::from(!r.kept.is_empty());
+            let total: f64 = r.kept.iter().chain(&r.removed).map(length).sum();
+            let error = (total - length(target)).abs() / radius;
+            assert!(error < 0.000_001, "{n}: {error} {r:?}");
+        }
+    }
+    assert!(slivers > 500, "切れ端が残った回数: {slivers}");
+}
+
 #[test]
 fn a_rectangle_opens_where_it_is_cut() {
     let target = Geometry::Polyline(Polyline::rectangle(p(0.0, 0.0), p(10.0, 6.0)));

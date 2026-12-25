@@ -11,7 +11,7 @@ use crate::entity::Geometry;
 use crate::geom::arc::{Arc, Circle};
 use crate::geom::polyline::{PolyVertex, Polyline};
 use crate::geom::segment::Segment;
-use crate::geom::tolerance::{eq_angle, len_tolerance, wrap_2pi};
+use crate::geom::tolerance::{eq_angle, len_tolerance, wrap_2pi, EPS_ANGLE};
 use crate::geom::{Aabb, Line, Point2, Vec2};
 
 /// 切った後に、元の種類の図形へ戻すための控え。
@@ -39,6 +39,8 @@ pub(super) struct Path {
     pub(super) closed: bool,
     /// 同じ所とみなす長さの差。
     pub(super) tol: f64,
+    /// これ以下の長さの部分は作らない。円と円弧では、角度の差が無いとみなされて 1 周に読まれる長さより大きい。
+    pub(super) least: f64,
     bounds: Aabb,
     source: Source,
 }
@@ -77,8 +79,15 @@ impl Path {
         // 両端の出会いで切れて、クリックした 1 回で全部消える。
         let gap = pieces[0].start().dist(pieces[pieces.len() - 1].end());
         let closed = closed || (matches!(source, Source::Polyline) && gap <= tol);
+        let least = match source {
+            Source::Circle(Circle { radius, .. }) | Source::Arc(Arc { radius, .. }) => {
+                tol.max(2.0 * EPS_ANGLE * radius)
+            }
+            Source::Line | Source::Polyline => tol,
+        };
         Some(Self {
             tol,
+            least,
             pieces,
             starts,
             closed,
@@ -162,12 +171,15 @@ impl Path {
             *cut = self.snapped(*cut);
         }
         cuts.sort_by(f64::total_cmp);
-        cuts.dedup_by(|a, b| (*a - *b).abs() <= self.tol);
+        cuts.dedup_by(|a, b| (*a - *b).abs() <= self.least);
         cuts
     }
 
     /// 区間の境目と同じ所とみなせる長さなら、その境目の長さ。閉じた形の終わりは 0。
     fn snapped(&self, at: f64) -> f64 {
+        if at <= self.least || (self.closed && at >= self.length() - self.least) {
+            return 0.0;
+        }
         let next = self.starts.partition_point(|s| *s < at);
         let near = [next.checked_sub(1), Some(next)].into_iter().flatten();
         let nearest = near
@@ -175,7 +187,6 @@ impl Path {
             .min_by(|a, b| (*a - at).abs().total_cmp(&(*b - at).abs()));
         match nearest {
             Some(s) if (s - at).abs() > self.tol => at,
-            Some(s) if self.closed && *s >= self.length() - self.tol => 0.0,
             Some(s) => *s,
             None => at,
         }
@@ -354,7 +365,7 @@ impl Path {
             let hits = carrier.hits(blade, tol).unwrap_or_default();
             for p in hits.into_iter().flatten() {
                 let ahead = ahead_of(&tip, p);
-                let is_reachable = ahead > tol && ahead < limit - tol;
+                let is_reachable = ahead > tol.max(self.least) && ahead < limit - self.least;
                 if is_reachable && best.is_none_or(|(d, _)| ahead < d) {
                     best = Some((ahead, p));
                 }

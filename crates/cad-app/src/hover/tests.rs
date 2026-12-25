@@ -523,6 +523,40 @@ fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     );
 }
 
+/// 性能確認: 1 万図形と、その端から端までの横線 1,000 本を囲む外枠に乗せても、release で平均 4ms 未満。
+/// 相手どうしの範囲がたくさん重なる図面で、相手どうしを比べない。
+#[test]
+fn a_frame_around_everything_is_previewed_within_the_frame_budget() {
+    let mut doc = ten_thousand(false);
+    let across = |i: u32| {
+        let y = 200.0 * f64::from(i) - 1e5;
+        (line(-1.2e5, y, 1.2e5, y), LayerId::ZERO)
+    };
+    add(&mut doc, (0..1000).map(across).collect());
+    let e = 1.1e5;
+    let corners = [(-e, -e), (e, -e), (e, e), (-e, e)].map(|(x, y)| Point2::new(x, y));
+    let around = Geometry::Polyline(Polyline::new(corners.into(), true));
+    let around = add(&mut doc, vec![(around, LayerId::ZERO)])[0];
+    let mut s = Session::new();
+    s.start_command_from_ui("TRIM", &mut doc);
+    let mut h = Hover::new();
+    let mut x = -1e5;
+    h.update(&s, &doc, Some(Point2::new(x, -e)), 5.0, false);
+    let mut shown = 0;
+    let avg = average_time(200, || {
+        x += 500.0;
+        h.update(&s, &doc, Some(Point2::new(x, -e)), 5.0, false);
+        shown += usize::from(h.highlighted() == [around] && h.entity_preview().is_some());
+    });
+    println!("frame preview update average: {avg:?} (shown {shown})");
+    assert!(shown > 150, "外枠のプレビューを出している: {shown}");
+    let budget = if cfg!(debug_assertions) { 40 } else { 4 };
+    assert!(
+        avg.as_millis() < budget,
+        "average frame preview update took {avg:?}, expected < {budget}ms"
+    );
+}
+
 /// 性能確認: 1 万図形で、長い線 100 本を横切ってなぞっている間の結果プレビューも、release で平均 4ms 未満。
 #[test]
 fn trace_preview_meets_the_frame_budget_with_ten_thousand_entities() {

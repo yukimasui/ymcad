@@ -126,20 +126,32 @@ fn leaving_the_command_drops_the_trace() {
     }
 }
 
-/// 図形の上から始めたドラッグは、なぞりにしない。
+/// 図形の上を押しても、動かせばなぞりになる。手ぶれの範囲（10px まで）なら、いままでどおりのクリック。
 #[test]
-fn a_drag_from_a_shape_is_still_a_click() {
-    let mut h = ten_lines("TR");
-    let (from, to) = (screen(&h, 60.0, 220.0), screen(&h, 60.0, 180.0));
-    let before = shapes(&h);
-    frame(&mut h, [egui::Event::PointerMoved(from)]);
-    frame(&mut h, [button(from, true)]);
-    frame(&mut h, [egui::Event::PointerMoved(to)]);
-    frame(&mut h, [button(to, false)]);
-    settle(&mut h);
-    let changed = shapes(&h);
-    let changed = changed.iter().zip(&before).filter(|(a, b)| a != b);
-    assert_eq!(changed.count(), 1);
+fn a_drag_from_a_shape_traces_and_a_shaky_click_still_clicks() {
+    for (is_trace, cut) in [(false, 1), (true, 3)] {
+        let mut h = ten_lines("TR");
+        // 線から 3px。クリックなら、この線を拾う。
+        let from = screen(&h, 60.0, 200.0) - egui::vec2(3.0, 0.0);
+        let far = screen(&h, 105.0, 200.0);
+        let to = if is_trace {
+            far
+        } else {
+            from + egui::vec2(8.0, 0.0)
+        };
+        let before = shapes(&h);
+        frame(&mut h, [egui::Event::PointerMoved(from)]);
+        frame(&mut h, [button(from, true)]);
+        frame(&mut h, [egui::Event::PointerMoved(to)]);
+        // 手ぶれでも、離した所に図形がある。
+        let to = if is_trace { to } else { from };
+        frame(&mut h, [egui::Event::PointerMoved(to)]);
+        frame(&mut h, [button(to, false)]);
+        settle(&mut h);
+        let changed = shapes(&h);
+        let changed = changed.iter().zip(&before).filter(|(a, b)| a != b);
+        assert_eq!(changed.count(), cut, "なぞった: {is_trace}");
+    }
 }
 
 #[test]
@@ -149,7 +161,11 @@ fn a_trace_over_nothing_says_so() {
     drag_from_empty(&mut h, 50.0, 240.0);
     release(&mut h, 50.0, 240.0);
     assert_eq!(shapes(&h), before);
-    assert!(errors(&h).contains("横切っていません"), "{}", errors(&h));
+    assert!(
+        errors(&h).contains("切る図形を横切っていません"),
+        "{}",
+        errors(&h)
+    );
 }
 
 /// `Shift` を押している間は、プロンプト・見えるもの・クリックの結果がそろって EXTEND になる。
@@ -168,7 +184,7 @@ fn shift_turns_trim_into_extend_while_held() {
     assert!(h.state().session.prompt().starts_with("切り取る"));
     assert_eq!(
         h.state().hover.refusal(),
-        Some("交わる図形がありません（丸ごと消すなら E）")
+        Some("交わる図形がありません（丸ごと消すなら Enter で終えてから E）")
     );
 
     let hold = egui::Event::ModifiersChanged;
@@ -184,4 +200,22 @@ fn shift_turns_trim_into_extend_while_held() {
 
     frame(&mut h, [hold(egui::Modifiers::NONE)]);
     assert!(h.state().session.prompt().starts_with("切り取る"));
+}
+
+/// 入れ替えている間に断られたら、実際にしているほうの名前で言い、「編集できません」は付けない。
+#[test]
+fn a_refusal_while_shifted_names_what_was_done() {
+    let mut h = ten_lines("TR");
+    frame(
+        &mut h,
+        [egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+    );
+    let at = screen(&h, 60.0, 240.0);
+    click(&mut h, at);
+    let said = errors(&h);
+    assert!(
+        said.contains("EXTEND: この向きに、伸ばす先の図形がありません"),
+        "{said}"
+    );
+    assert!(!said.contains("編集できません"), "{said}");
 }
