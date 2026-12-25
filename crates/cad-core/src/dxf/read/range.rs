@@ -77,7 +77,7 @@ impl Reaches {
             let shapes = block.contents.entities.iter().map(|e| &e.shape);
             let farthest = shapes.filter_map(|shape| match shape {
                 RawShape::Geom(geom) => Some(reach(geom, block.base)),
-                RawShape::Mesh(lines) => {
+                RawShape::Lines(lines) => {
                     let lines = lines.iter().map(|line| reach(line, block.base));
                     lines.reduce(farther)
                 }

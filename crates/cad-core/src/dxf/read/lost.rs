@@ -49,7 +49,7 @@ const NAMES: [(&str, &[&str]); 18] = [
     ("幾何公差", &["TOLERANCE"]),
     ("点", &["POINT"]),
     ("楕円", &["ELLIPSE"]),
-    ("自由曲線", &["SPLINE"]),
+    ("自由曲線", &["SPLINE", "HELIX"]),
     ("作図線", &["XLINE", "RAY"]),
     ("マルチライン", &["MLINE"]),
     ("画像", &["IMAGE"]),
@@ -76,6 +76,12 @@ const NAMES: [(&str, &[&str]); 18] = [
         ],
     ),
 ];
+
+/// 今ある図形の線にした種類の名前と、何をしたか。`NAMES` の名前で書く。
+const SIMPLIFIED: [(&[&str], &str); 1] = [(
+    &["楕円", "自由曲線"],
+    "円弧をつないだポリラインで近似しました",
+)];
 
 fn name_of(kind: &str) -> &str {
     NAMES
@@ -116,6 +122,17 @@ impl Kinds {
             .collect();
         lost.sort_by_key(|l| std::cmp::Reverse(l.count));
         lost
+    }
+
+    /// 今ある図形の線にした図形の知らせ。扱いが同じものを 1 行にまとめる。
+    pub(super) fn simplified(&self) -> Vec<String> {
+        let all = self.by_name();
+        let line = |(names, how): (&[&str], &str)| {
+            let some = all.iter().filter(|l| names.contains(&&*l.name));
+            let some: Vec<String> = some.map(|l| format!("{} {} 件", l.name, l.count)).collect();
+            (!some.is_empty()).then(|| format!("{}は、{how}", some.join("、")))
+        };
+        SIMPLIFIED.into_iter().filter_map(line).collect()
     }
 
     pub(super) fn into_map(self) -> BTreeMap<String, usize> {

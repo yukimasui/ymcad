@@ -30,11 +30,13 @@
 //!   続きを読むと、形の違う図面を黙って見せることになるため。
 
 mod build;
+mod curve;
 mod linetype;
 mod looks;
 mod lost;
 mod mesh;
 mod range;
+mod shapes;
 mod xform;
 
 use std::collections::{BTreeMap, HashMap};
@@ -181,6 +183,8 @@ struct Reader<'a> {
     layers: HashMap<&'a str, usize>,
     /// ブロックの名前（大文字にそろえたもの）→ 番号。
     blocks: HashMap<String, usize>,
+    /// 曲線の近似に使った頂点の数（[`shapes::parse`]）。
+    curve_vertices: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -195,6 +199,7 @@ impl<'a> Reader<'a> {
             true_colors: HashMap::new(),
             layers: HashMap::new(),
             blocks: HashMap::new(),
+            curve_vertices: 0,
         };
         reader.advance()?;
         Ok(reader)
@@ -622,8 +627,8 @@ struct RawEntity {
 enum RawShape {
     /// 線分・円・円弧・ポリライン（ワールド座標、またはブロック座標）。
     Geom(Geometry),
-    /// メッシュを直した線（1 本以上）。
-    Mesh(Vec<Geometry>),
+    /// 1 つの図形を直した、何本かの線（1 本以上）。
+    Lines(Vec<Geometry>),
     /// ブロック参照。
     Insert(InsertRecord),
 }
@@ -636,8 +641,8 @@ impl RawShape {
     fn mirrored(self) -> Self {
         match self {
             Self::Geom(geom) => Self::Geom(geom.mirrored(&Y_AXIS)),
-            Self::Mesh(lines) => {
-                Self::Mesh(lines.iter().map(|geom| geom.mirrored(&Y_AXIS)).collect())
+            Self::Lines(lines) => {
+                Self::Lines(lines.iter().map(|geom| geom.mirrored(&Y_AXIS)).collect())
             }
             Self::Insert(rec) => Self::Insert(InsertRecord {
                 mirror_ocs: true,
@@ -698,6 +703,8 @@ struct Tally {
     viewports: usize,
     /// 線に直したメッシュの件数。
     meshes: usize,
+    /// ymcad に同じ種類が無く、今ある図形の線にした図形。
+    simplified: Kinds,
     /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
     broken_bulges: usize,
 }
@@ -737,6 +744,7 @@ impl Tally {
         self.oblique.absorb(&other.oblique);
         self.broken.absorb(&other.broken);
         self.meshes += other.meshes;
+        self.simplified.absorb(&other.simplified);
         self.broken_bulges += other.broken_bulges;
     }
 }
@@ -930,7 +938,7 @@ fn parse_polyline(
         return Ok(RawShape::Geom(Geometry::Polyline(polyline)));
     }
     let points: Vec<Point2> = polyline.points().collect();
-    Ok(RawShape::Mesh(if flags & POLYFACE_MESH != 0 {
+    Ok(RawShape::Lines(if flags & POLYFACE_MESH != 0 {
         mesh::faces(&points, &faces)
     } else {
         let [rows, columns] = if is_fitted { [73, 74] } else { [71, 72] };
@@ -1019,7 +1027,7 @@ fn parse_insert(reader: &mut Reader<'_>, record: &Record<'_>) -> Result<InsertRe
     })
 }
 
-/// 読める種類の図形。
+/// そのままの形で読める種類の図形。ほかに、線にして読める種類がある（[`shapes::KINDS`]）。
 const READABLE: [&str; 6] = ["LINE", "CIRCLE", "ARC", "POLYLINE", "LWPOLYLINE", "INSERT"];
 
 /// 図形 1 つを `out` に足す。読まない図形は、理由ごとに数える。
@@ -1052,7 +1060,8 @@ fn parse_entity<'a>(
         tally.hidden.add(record.kind);
         return Ok(());
     }
-    let Some(kind) = READABLE.into_iter().find(|kind| *kind == record.kind) else {
+    let mut readable = READABLE.into_iter().chain(shapes::KINDS);
+    let Some(kind) = readable.find(|kind| *kind == record.kind) else {
         tally.unread.add(record.kind);
         return Ok(());
     };
@@ -1064,7 +1073,14 @@ fn parse_entity<'a>(
         "ARC" => RawShape::Geom(parse_arc(record)?),
         "POLYLINE" => parse_polyline(reader, record, &mut common, tally)?,
         "LWPOLYLINE" => RawShape::Geom(parse_lwpolyline(record, &mut common, tally)?),
-        _ => RawShape::Insert(parse_insert(reader, record)?),
+        "INSERT" => RawShape::Insert(parse_insert(reader, record)?),
+        _ => match shapes::parse(reader, record, &mut common) {
+            Some(shape) => shape,
+            None => {
+                tally.broken.add(kind);
+                return Ok(());
+            }
+        },
     };
     let shape = match common.ocs {
         Ocs::Identity => shape,
@@ -1077,7 +1093,7 @@ fn parse_entity<'a>(
     let is_sound = match &shape {
         RawShape::Geom(geom) => range::is_sound(geom),
         // 頂点や面の数が壊れていると、線が 1 本も引けない。
-        RawShape::Mesh(lines) => !lines.is_empty() && lines.iter().all(range::is_sound),
+        RawShape::Lines(lines) => !lines.is_empty() && lines.iter().all(range::is_sound),
         // 参照先の大きさが分かってから調べる。
         RawShape::Insert(_) => true,
     };
@@ -1085,7 +1101,11 @@ fn parse_entity<'a>(
         tally.broken.add(kind);
         return Ok(());
     }
-    tally.meshes += usize::from(matches!(shape, RawShape::Mesh(_)));
+    if shapes::is_simplified(kind, &shape) {
+        tally.simplified.add(kind);
+    } else if matches!(shape, RawShape::Lines(_)) {
+        tally.meshes += 1;
+    }
     out.entities.push(RawEntity {
         kind,
         shape,

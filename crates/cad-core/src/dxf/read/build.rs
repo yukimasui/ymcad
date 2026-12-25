@@ -243,7 +243,11 @@ impl Log {
             ("メッシュ", self.tally.meshes),
             ("用紙（レイアウト）の図形", self.layouts.count()),
         ];
-        let mut lost = self.tally.unread.by_name();
+        // 線にして読んだものも、上書きすると、元の種類（文字のある寸法・滑らかな曲線）ではなくなる。
+        let mut kinds = Kinds::default();
+        kinds.absorb(&self.tally.unread);
+        kinds.absorb(&self.tally.simplified);
+        let mut lost = kinds.by_name();
         lost.extend(
             others
                 .into_iter()
@@ -275,6 +279,7 @@ impl Log {
                 kinds.join("、")
             ));
         }
+        w.extend(self.tally.simplified.simplified());
         if self.layouts.count() > 0 {
             w.push(format!(
                 "{}用紙（レイアウト）の図形 {} 件は読み込みませんでした",
@@ -507,7 +512,7 @@ impl<'a> BlockTable<'a> {
 fn insert_keys(raws: &[RawEntity]) -> impl Iterator<Item = usize> + '_ {
     raws.iter().filter_map(|r| match &r.shape {
         RawShape::Insert(rec) => Some(rec.key),
-        RawShape::Geom(_) | RawShape::Mesh(_) => None,
+        RawShape::Geom(_) | RawShape::Lines(_) => None,
     })
 }
 
@@ -653,7 +658,7 @@ impl Converter<'_> {
         for raw in raws {
             let geoms = match &raw.shape {
                 RawShape::Geom(geom) => std::slice::from_ref(geom),
-                RawShape::Mesh(lines) => lines,
+                RawShape::Lines(lines) => lines,
                 RawShape::Insert(rec) => {
                     let mut place = |this: &mut Self| {
                         this.convert_insert(rec, raw, m, stack, in_expansion, out);
