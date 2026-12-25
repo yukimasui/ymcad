@@ -13,6 +13,7 @@
 <li><b>スナップ</b>（<a href="https://github.com/yukimasui/ymcad/issues/117">#117</a>）: いちばん近い点に吸い付く。種類ごとに切り替えられ、次の 1 点だけ「中心」などに絞れる</li>
 <li><b>OFFSET</b>（<a href="https://github.com/yukimasui/ymcad/issues/122">#122</a>）: 線をクリック → 置く側をクリック、で平行な線。ポリラインや角丸もそのまま</li>
 </ul></li>
+<li><b>検査は全部通った</b>: テスト 2,954 件・release のビルド・画面の写真 114 枚で、失敗 0。すべてコードレビューと操作レビューを通した（最後の小さい直しは、コードレビューだけ）</li>
 <li><b><code>.ymc</code> の版が 5 に上がった</b>（文字が入ったため）。古い図面は今までどおり開けるが、この版で保存した図面は、前の ymcad では開けない</li>
 <li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> と <a href="https://github.com/yukimasui/ymcad/pull/150">PR #150</a> で <code>develop</code> に入れた。<code>main</code> には、まだ入れていない。PR の自動検査は全部通った</li>
 <li>入れた直後に <code>develop</code> の検査が 1 件落ちた件は直した（<a href="https://github.com/yukimasui/ymcad/pull/145">PR #145</a>、マージ済み）。アプリの不具合ではなく、自動保存が同じ 1 秒の中で 2 つ書かれたときの並び順を、テストが決めつけていた</li>
@@ -284,6 +285,7 @@
 <div class="grid">
 <figure style="grid-column:1/-1"><img src="img/text1226_type.png" alt="30 度に傾けた文字を、図面の上で打っているところ"><figcaption>文字（#10）: 30° に傾けた文字を打っているところ。<b>打つそばから、本物の大きさと向きで見える</b>。高さ・角度・揃え・記号はマウスで選べる</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dxf1226_text.png" alt="DXF を開いて、寸法の数字と図面の名前が文字で出ている画面"><figcaption>DXF の文字（#10）: 確かめるために作った図面。寸法の「120」と「PLATE」が、文字として出る（前は線だけだった）</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/ask1226_split.png" alt="何行もある文字の DXF に上書きする前に聞く窓"><figcaption>上書きの前に聞く（#10）: 何行もある注記は、DXF に書くと 1 行ずつに分かれる。黙って分けずに、先に聞く</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/osnap1226_reach.png" alt="円の縁を指すと、離れた中心に吸い付いている画面"><figcaption>スナップ（#117）: <code>CEN</code> と打ってから円の縁を指したところ。<b>紫の円の中心に届く</b>（点線がつながりを示す）</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/osnap1226_list.png" alt="ステータスバーから開いた、スナップの種類の一覧"><figcaption>スナップの種類（#117）: 下の <code>OSNAP</code> の横の ▾ から、種類ごとに切り替える</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/offset1226.png" alt="角を丸くして、外側へ平行にずらしているところ"><figcaption>OFFSET（#122）: 距離を打って、外側へずらすところ。角は丸くも尖らせてもできる</figcaption></figure>
