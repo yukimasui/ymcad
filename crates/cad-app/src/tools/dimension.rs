@@ -498,16 +498,14 @@ impl Tool for DimTool {
                     "角度の 1 本目の線をクリック [文字(T)/尺度(S)] <Enter で終了>:".to_owned()
                 }
                 _ => format!(
-                    "寸法を付ける図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)] <Enter で終了>:"
+                    "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)] <Enter で終了>:"
                 ),
             },
             Stage::Start { chain: Some(_) } => format!(
-                "続ける点か次の図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/文字(T)/尺度(S)/元に戻す(U)] <Enter で最初へ>:"
+                "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/文字(T)/尺度(S)/元に戻す(U)] <Enter で最初へ>:"
             ),
             Stage::Second { .. } => "寸法の 2 点目を指定 [文字(T)/尺度(S)]:".to_owned(),
-            Stage::SecondLine { .. } => {
-                "角度の 2 本目の線をクリック [文字(T)/尺度(S)]:".to_owned()
-            }
+            Stage::SecondLine { .. } => "角度の 2 本目の線をクリック [文字(T)/尺度(S)]:".to_owned(),
             Stage::Place { target, turn } => {
                 let way = match turn {
                     None => "向きは自動",
@@ -517,7 +515,7 @@ impl Tool for DimTool {
                 };
                 match (target, self.kind) {
                     (Target::Span { on_line: true, .. }, Kind::Any) => format!(
-                        "もう 1 本の線か寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)]:"
+                        "別の線か位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)]:"
                     ),
                     (Target::Span { .. }, Kind::Any) => format!(
                         "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)]:"
@@ -542,7 +540,9 @@ impl Tool for DimTool {
             }
             Stage::Resize { scale, .. } => {
                 let scale = scale_text(*scale);
-                format!("今ある寸法と文字も {scale} の大きさに合わせますか? [はい(Y)/いいえ(N)] <Y>:")
+                format!(
+                    "今ある寸法と文字も {scale} の大きさに合わせますか? [はい(Y)/いいえ(N)] <Y>:"
+                )
             }
         }
     }
