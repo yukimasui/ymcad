@@ -875,6 +875,75 @@ fn polylines_inside_blocks_are_read_too() {
 
 // ---- 警告の件数はファイル上の件数（展開のたびに数え直さない） ----------------------
 
+/// 座標や大きさの値が壊れている図形は、その図形だけ読まない。ほかの図形は読めて、全体表示も壊れない。
+#[test]
+fn shapes_with_broken_values_are_left_out_one_by_one() {
+    let broken_vertex = g(0, "LWPOLYLINE")
+        + &(g(8, "0") + &g(10, 0.0) + &g(20, 0.0))
+        + &(g(10, "1.#QNAN") + &g(20, 1.0));
+    let broken = [
+        line((f64::NAN, 0.0), (1.0, 0.0)),
+        line((0.0, 0.0), (1.0, 0.0)).replacen("21\n0\n", "21\n-1.#IND\n", 1),
+        line((0.0, 0.0), (1e300, 0.0)),
+        circle((0.0, 0.0), f64::INFINITY, ""),
+        circle((0.0, 0.0), 0.0, ""),
+        circle((0.0, 0.0), -1.0, ""),
+        arc((0.0, 0.0), 0.0, 0.0, 90.0, ""),
+        arc((0.0, 0.0), 1.0, 0.0, f64::NAN, ""),
+        broken_vertex,
+        insert("GOOD", (f64::NAN, 0.0), ""),
+        insert("GOOD", (0.0, 0.0), &g(41, "inf")),
+        insert("GOOD", (0.0, 0.0), &g(50, "nan")),
+        insert("GOOD", (0.0, 0.0), &(g(41, 1e200) + &g(42, 1e200))),
+        // 置く所の決まらないブロック。
+        insert("NOWHERE", (0.0, 0.0), ""),
+    ];
+    let good = line((0.0, 0.0), (3.0, 4.0));
+    let blocks = block("GOOD", (0.0, 0.0), &(good.clone() + &broken[0]))
+        + &block("NOWHERE", (f64::NAN, 0.0), &good);
+    let ents = broken.concat() + &good + &insert("GOOD", (7.0, 6.0), "");
+    let report = read_ok(&dxf(&blocks, &ents));
+    let doc = &report.document;
+    // ファイル上の件数。GOOD の中の 1 本も数える。
+    let count = broken.len() + 1;
+    assert_eq!(
+        report.warnings,
+        [format!(
+            "座標や大きさの値が壊れている図形 {count} 件は読み込みませんでした"
+        )]
+    );
+    assert_eq!(lost(&report), [("値の壊れた図形", count)]);
+    assert_eq!(report.unread.values().sum::<usize>(), count);
+    assert_eq!(world(doc).len(), 2);
+    let extents = doc.entities().bbox(doc.definitions());
+    assert!(extents.min.eq_tol(p(0.0, 0.0)) && extents.max.eq_tol(p(10.0, 10.0)));
+
+    // 読んだ図面は、保存して開き直せる。
+    let saved = cad_core::native::write::write_to_bytes(doc);
+    let opened = cad_core::native::read::read_from_bytes(&saved).expect("開ける");
+    assert_eq!(opened.definitions().len(), 2);
+}
+
+/// 倍率は、入れ子を掛け合わせた大きさで調べる。1 段ずつなら、おかしな値には見えない。
+#[test]
+fn scales_that_multiply_out_of_range_are_left_out() {
+    let grown = |name: &str, x: f64| insert(name, (x, 0.0), &(g(41, 1e5) + &g(42, 1e5)));
+    let blocks = block("A", (0.0, 0.0), &circle((0.0, 0.0), 1.0, ""))
+        + &block("B", (0.0, 0.0), &grown("A", 0.0))
+        + &block("C", (0.0, 0.0), &grown("B", 0.0));
+    let ents = insert("C", (0.0, 0.0), "") + &grown("C", 0.0) + &grown("C", 5.0);
+    let report = read_ok(&dxf(&blocks, &ents));
+    assert_eq!(world(&report.document).len(), 1);
+    assert_eq!(lost(&report), [("値の壊れた図形", 2)]);
+
+    // 地図の座標で描いたブロックは、基点も同じ所にあれば、大きな倍率でも置ける。
+    let far = (4e10, 3e10);
+    let blocks = block("SITE", far, &circle(far, 1.0, ""));
+    let report = read_ok(&dxf(&blocks, &grown("SITE", 0.0)));
+    assert_eq!(report.warnings, [""; 0]);
+    assert_eq!(world(&report.document).len(), 1);
+}
+
 /// 縦横別倍率の展開を通る循環でも、ファイル上で落ちる参照 1 本は「1 件」。
 #[test]
 fn cycle_through_an_expansion_is_counted_once() {
@@ -892,18 +961,18 @@ fn cycle_through_an_expansion_is_counted_once() {
     assert!(w.contains("参照 1 件"), "{w}");
 }
 
-/// MINSERT のマスが全部潰れても、INSERT 1 件なら「1 件」。
+/// MINSERT のマスが全部壊れていても、INSERT 1 件なら「1 件」。
 #[test]
-fn degenerate_minsert_is_counted_once_per_insert() {
+fn broken_minsert_is_counted_once_per_insert() {
     let blocks = block("M", (0.0, 0.0), &line((0.0, 0.0), (1.0, 0.0)));
-    let ins = insert(
-        "M",
-        (0.0, 0.0),
-        &(g(70, 3) + &g(71, 3) + &g(44, "NaN") + &g(45, "NaN")),
-    );
-    let report = read_ok(&dxf(&blocks, &ins));
-    let w = warning_with(&report, "形が潰れる");
-    assert!(w.contains("参照 1 件"), "{w}");
+    let spacing = g(44, "NaN") + &g(45, "NaN");
+    let grid = insert("M", (0.0, 0.0), &(g(70, 3) + &g(71, 3) + &spacing));
+    // 1 つしか置かないなら、間隔は使わない。
+    let one = insert("M", (0.0, 0.0), &spacing);
+    let report = read_ok(&dxf(&blocks, &(grid + &one)));
+    let w = warning_with(&report, "値が壊れている");
+    assert!(w.contains("図形 1 件"), "{w}");
+    assert_eq!(instances(&report.document).len(), 1);
 }
 
 /// 展開されるブロックの中の未定義・外部参照は、何回展開されてもファイル上の 1 件。

@@ -22,6 +22,7 @@
 //! - ファイルはバイト列で受け取る（[`read_from_bytes`]）。文字コードは [`encoding`] で決め、バイナリ形式は
 //!   [`binary`] でテキスト形式の並びに直すので、ここから先は 1 つの読み方だけを持つ（ADR-0070）。
 //! - 並びの乱れは、形が 1 通りに決まるものだけ直して読む（`EOF` の後ろのごみ・小数点のカンマ・指数の `D`）。
+//! - 座標や大きさが NaN・無限大・けた違いに大きい図形は、その図形だけ読まずに警告する（[`range`]）。
 //! - 途中で切れたファイルは、切れる前までを読む。区切りの行（`SECTION` や `SEQEND`）が欠けたものと、
 //!   `ENTITIES` の無いものも読む。どれも図形が足りないかもしれないので、警告する。
 //! - 行の組がずれているものと、数値としてパースできない値は、[`CadError::Parse`] で場所を報告する。
@@ -30,6 +31,7 @@
 mod build;
 mod lost;
 mod mesh;
+mod range;
 mod xform;
 
 use std::collections::BTreeMap;
@@ -62,7 +64,8 @@ pub struct ReadReport {
     /// 消えるものがある（ADR-0075）。大事な順に並ぶ（途中で切れた所と壊れている所、あとは多い順）。
     pub lost: Vec<Lost>,
     /// 読まなかった図形の、DXF の種類名（`MTEXT`）と数。元のファイルと突き合わせるときに使う。
-    /// 用紙（レイアウト）の図形や非表示の図形も入るので、`LINE` のように読める種類のこともある。
+    /// 用紙（レイアウト）の図形・非表示の図形・値の壊れた図形も入るので、`LINE` のように読める種類の
+    /// こともある。
     pub unread: BTreeMap<String, usize>,
 }
 
@@ -354,6 +357,10 @@ fn cut_short(text: &str) -> Option<usize> {
 /// 実数を読む。指数を `D` で書くもの（`1.0D+02`）と、小数点がカンマのもの（`0,5`）も受ける。
 fn parse_f64_pair(p: Pair<'_>) -> Result<f64> {
     let relaxed = || {
+        // 古い Windows の道具で作られた CAD は、NaN と無限大を `-1.#IND`・`1.#QNAN`・`1.#INF` と書く。
+        if p.value.contains("1.#") {
+            return Some(f64::NAN);
+        }
         let value = p.value.replace(['D', 'd'], "E").replace(',', ".");
         // 桁の 1 つが `D` に化けたもの（`58.1D964`）を、無限大にしない。
         value.parse().ok().filter(|v: &f64| v.is_finite())
@@ -626,6 +633,8 @@ struct Tally {
     hidden: Kinds,
     /// 押し出し方向が傾いている図形。
     oblique: Kinds,
+    /// 座標や大きさの値が壊れている図形。
+    broken: Kinds,
     /// ビューポートの件数（用紙そのものの枠も含む）。
     viewports: usize,
     /// BYBLOCK を BYLAYER に寄せた件数。
@@ -661,7 +670,7 @@ impl Tally {
     /// 読まなかった図形。
     fn left_out(&self) -> Kinds {
         let mut kinds = Kinds::default();
-        for part in [&self.unread, &self.hidden, &self.oblique] {
+        for part in [&self.unread, &self.hidden, &self.oblique, &self.broken] {
             kinds.absorb(part);
         }
         kinds
@@ -671,6 +680,7 @@ impl Tally {
         self.unread.absorb(&other.unread);
         self.hidden.absorb(&other.hidden);
         self.oblique.absorb(&other.oblique);
+        self.broken.absorb(&other.broken);
         self.byblock += other.byblock;
         self.wide += other.wide;
         self.meshes += other.meshes;
@@ -931,6 +941,8 @@ fn parse_insert(record: &Record<'_>) -> Result<InsertRecord> {
         }
     }
     let count = |n: i32| u32::try_from(n).unwrap_or(0).max(1);
+    // 1 列・1 行なら、間隔は使わない。
+    let spacing = |n: i32, spacing: f64| if n > 1 { spacing } else { 0.0 };
     Ok(InsertRecord {
         block,
         insert: Point2::new(ix, iy),
@@ -940,8 +952,8 @@ fn parse_insert(record: &Record<'_>) -> Result<InsertRecord> {
         mirror_ocs: false,
         cols: count(cols),
         rows: count(rows),
-        col_spacing,
-        row_spacing,
+        col_spacing: spacing(cols, col_spacing),
+        row_spacing: spacing(rows, row_spacing),
     })
 }
 
@@ -995,6 +1007,16 @@ fn parse_entity(reader: &mut Reader<'_>, record: &Record<'_>, out: &mut Contents
             return Ok(());
         }
     };
+    let is_sound = match &shape {
+        RawShape::Geom(geom) => range::is_sound(geom),
+        RawShape::Mesh(lines) => lines.iter().all(range::is_sound),
+        // 参照先の大きさが分かってから調べる。
+        RawShape::Insert(_) => true,
+    };
+    if !is_sound {
+        tally.broken.add(kind);
+        return Ok(());
+    }
     tally.wide += usize::from(common.is_wide);
     tally.meshes += usize::from(matches!(shape, RawShape::Mesh(_)));
     out.entities.push(RawEntity {

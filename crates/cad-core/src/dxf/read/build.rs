@@ -24,6 +24,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::lost::{Kinds, Lost};
+use super::range::{is_insert_sound, is_point_sound, Reaches};
 use super::xform::{transform_geometry, Affine, InsertXform, Shape};
 use super::{
     BlockRecord, InsertRecord, LayerRecord, Parsed, RawEntity, RawShape, ReadReport, Tally,
@@ -38,7 +39,7 @@ use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::is_zero_len;
-use crate::geom::Vec2;
+use crate::geom::{Point2, Vec2};
 use crate::layer::{AciColor, LayerId};
 
 /// 読み込みで適用するコマンドの名前（履歴は最後に消すので画面には出ない）。
@@ -84,7 +85,7 @@ impl Limits {
 const MAX_LISTED_NAMES: usize = 5;
 
 /// 参照を引くためのキー。DXF のブロック名は大文字・小文字を区別しない。
-fn block_key(name: &str) -> String {
+pub(super) fn block_key(name: &str) -> String {
     name.to_uppercase()
 }
 
@@ -221,6 +222,7 @@ impl Log {
         let others = [
             ("非表示の図形", self.tally.hidden.count()),
             ("傾いた図形", self.tally.oblique.count()),
+            ("値の壊れた図形", self.tally.broken.count()),
             ("ブロック参照", references),
             ("外部参照", self.xrefs.count),
             (
@@ -274,6 +276,12 @@ impl Log {
             w.push(format!(
                 "非表示の図形 {} 件は読み込みませんでした",
                 self.tally.hidden.count()
+            ));
+        }
+        if self.tally.broken.count() > 0 {
+            w.push(format!(
+                "座標や大きさの値が壊れている図形 {} 件は読み込みませんでした",
+                self.tally.broken.count()
             ));
         }
         if self.expanded > 0 {
@@ -616,6 +624,7 @@ struct Converter<'a> {
     table: &'a BlockTable<'a>,
     def_ids: &'a HashMap<String, DefinitionId>,
     back_edges: &'a BackEdges,
+    reaches: &'a Reaches,
     layers: &'a HashMap<String, LayerId>,
     defs: &'a DefinitionTable,
     limits: Limits,
@@ -729,6 +738,12 @@ impl Converter<'_> {
                 return;
             }
         }
+        if !is_insert_sound(rec, self.reaches.of(&key).unwrap_or(0.0)) {
+            if count {
+                self.log.tally.broken.add(raw.kind);
+            }
+            return;
+        }
         if is_zero_len(rec.sx) || is_zero_len(rec.sy) {
             if count {
                 self.log.degenerate_inserts += 1;
@@ -836,6 +851,15 @@ impl Converter<'_> {
     }
 }
 
+/// 定義の基点。値が壊れていれば原点にする（そのブロックの参照は、置く所が決まらないので読まない）。
+fn sound_base(block: &BlockRecord) -> Point2 {
+    if is_point_sound(block.base) {
+        block.base
+    } else {
+        Point2::ORIGIN
+    }
+}
+
 /// 入れ子が [`MAX_NESTING_DEPTH`] 段を超える定義の数。
 ///
 /// `component::resolve` はそれより深い部分を黙って描かない（無限再帰の歯止め）ので、
@@ -901,7 +925,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         doc.apply(Box::new(DefineComponent::new(
             COMMAND_NAME,
             b.name.clone(),
-            b.base,
+            sound_base(b),
             Vec::new(),
         )))?;
         let id = doc
@@ -912,6 +936,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     }
 
     let (order, back_edges) = dependency_order(&defined, &entity_records);
+    let reaches = Reaches::new(&order);
 
     // 2. 図面の図形を先に変換する。展開の上限（`Limits::max_expanded`）を図面全体で分け合うので、
     //    **目に見える図面の図形に先に回す**（定義の中身を先にすると、入れ子の深いファイルで
@@ -922,6 +947,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         table: &table,
         def_ids: &def_ids,
         back_edges: &back_edges,
+        reaches: &reaches,
         layers: &layers.ids,
         defs: doc.definitions(),
         limits,
@@ -946,6 +972,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
             table: &table,
             def_ids: &def_ids,
             back_edges: &back_edges,
+            reaches: &reaches,
             layers: &layers.ids,
             defs: doc.definitions(),
             limits,
@@ -962,7 +989,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         doc.apply(Box::new(SetDefinitionContents::new(
             COMMAND_NAME,
             id,
-            b.base,
+            sound_base(b),
             contents,
         )))?;
         order_ids.push(id);
