@@ -534,6 +534,36 @@ mod tests {
         }
     }
 
+    /// 中身が全部、非表示のレイヤにあるインスタンスは、アプリで選べないので、変えられない（Issue #147）。
+    #[test]
+    fn an_instance_with_only_hidden_contents_is_rejected() {
+        let dir = TempDir::new("xf-hidden-contents");
+        let mut s = layered(&dir);
+        let wall = eid(&s, 1);
+        let made = ok(
+            &mut s,
+            "define_component",
+            json!({"name": "部品", "origin": [0, 0], "from_ids": [wall], "replace_with_instance": false}),
+        );
+        assert_eq!(made["entity_count"], 1);
+        let placed = json!({"component": "部品", "origin": [0, 0], "layer": "0"});
+        let placed = ok(&mut s, "insert_component", placed);
+        let args = json!({"ids": [placed["id"]], "delta": [1, 0]});
+        mutate(&mut s, "move_entities", args.clone());
+
+        let hide = |s: &mut Server, hide: bool| {
+            ok(s, "update_layer", json!({"name": "WALL", "visible": !hide}));
+        };
+        hide(&mut s, true);
+        let msg = rejected(&mut s, "move_entities", args.clone());
+        assert!(
+            msg.contains("中身が全部") && msg.contains("update_layer"),
+            "{msg}"
+        );
+        hide(&mut s, false);
+        mutate(&mut s, "move_entities", args);
+    }
+
     #[test]
     fn set_entity_layer_moves_between_editable_layers() {
         let dir = TempDir::new("xf-layer");

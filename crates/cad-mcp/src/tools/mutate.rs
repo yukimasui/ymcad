@@ -8,12 +8,12 @@
 //!   [`check_extent`](crate::convert::check_extent)（大きさの上限）に通す。変形は結果の形を
 //!   `translated` / `rotated` / `scaled` / `mirrored` で試しに求めてから確かめる
 //! - **非表示・ロック中のレイヤの図形を対象にしたら、呼び出しごと拒む**（一部だけ処理しない）。
-//!   アプリでは選べない図形なので、LLM にだけ触らせない
+//!   中身が全部、非表示のレイヤにあるインスタンスも同じ。アプリでは選べない図形なので、LLM にだけ触らせない
 //! - 新しい図形の ID は「適用前のスロット番号の最大値より大きいもの」で拾う。
 //!   `EntityStore` はスロット番号を再利用しない（`entity/store.rs`）ので、適用で増えた図形だけが当たる
 
 use cad_core::command::MacroCommand;
-use cad_core::{Command, Document, EntityId, LayerId};
+use cad_core::{component, Command, Document, EntityId, LayerId};
 
 use crate::ids::{format_id, resolve_ids};
 use crate::limits::MAX_DRAWING_ENTITIES;
@@ -42,7 +42,7 @@ pub(super) fn apply(
 /// ID の文字列を、**編集できる**図形の ID にする（順序は入力どおり）。
 ///
 /// [`resolve_ids`] の検査（形・起動・図面・存在・重複）に加えて、非表示・ロック中のレイヤの
-/// 図形があれば全体を拒む。
+/// 図形（と、中身が全部隠れているインスタンス）があれば全体を拒む。
 ///
 /// # Errors
 ///
@@ -56,6 +56,10 @@ pub(super) fn editable_targets(s: &Server, ids: &[String]) -> Result<Vec<EntityI
         };
         if let Some(why) = layer_problem(&s.doc, e.layer) {
             problems.push(format!("ID {raw} は{why}の図形です"));
+        } else if component::is_hidden(e, s.doc.definitions(), s.doc.layers()) {
+            problems.push(format!(
+                "ID {raw} は、中身が全部、非表示のレイヤにあるインスタンスです"
+            ));
         }
     }
     if problems.is_empty() {

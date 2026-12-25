@@ -66,7 +66,7 @@ origin は基点（配置するとこの点が配置先に来る）。中身の�
 - from_ids: 既定（replace_with_instance: true）では、元の図形を消して同じ場所にインスタンスを 1 つ置き、見た目を変えない\
 （アプリの COMPONENT と同じ。置いたインスタンスの ID は instance）。replace_with_instance: false なら元の図形は残し、定義だけを作る。\
 非表示・ロック中のレイヤの図形があれば拒む\n\
-- entities: 定義だけを作る（中身はレイヤ 0。置くのは insert_component）\n\
+- entities: 定義だけを作る（中身はレイヤ 0 なので、置いたインスタンスのレイヤの色で出る。置くのは insert_component）\n\
 返り値の contents は定義の中の図形の添字（index）と種類で、bind の entity_index に使う。\
 名前は前後の空白・制御文字なし・255 文字まで・既存のコンポーネントと重ならないこと。\
 パラメータは set_component_params、座標への式の束縛は bind で足す。",
