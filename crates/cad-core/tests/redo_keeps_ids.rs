@@ -19,7 +19,7 @@ use cad_core::command::{
     ExplodeEntities, ExtendEntity, InsertInstance, MacroCommand, MirrorCopyEntities,
     MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities, RenameLayer,
     ReplaceGeometries, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
-    SetBinding, SetCurrentLayer, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
+    SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
     SetLayerProperties, StretchEntities, TrimEntity, Ungroup,
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
@@ -54,7 +54,6 @@ fn circle_on(layer: LayerId) -> Entity {
 struct Snapshot {
     entities: Vec<(EntityId, Entity)>,
     layers: Vec<(LayerId, Layer)>,
-    current_layer: LayerId,
     groups: Vec<(GroupId, Group)>,
     definitions: Vec<(DefinitionId, Definition)>,
 }
@@ -68,7 +67,6 @@ impl Snapshot {
                 .map(|(id, e)| (id, e.clone()))
                 .collect(),
             layers: doc.layers().iter().map(|(id, l)| (id, l.clone())).collect(),
-            current_layer: doc.layers().current(),
             groups: doc.groups().iter().map(|(id, g)| (id, g.clone())).collect(),
             definitions: doc
                 .definitions()
@@ -144,18 +142,20 @@ fn redo_puts_the_circle_back_on_the_same_layer() {
     );
 }
 
-/// (B) の、間で現在レイヤを切り替える手順（アプリのレイヤパネルでの操作）。
+/// (B) の、間で現在レイヤを切り替える手順（アプリのレイヤパネルでの操作）。切り替えは 1 手に数えないが、
+/// 足したレイヤが取り消しで消えて、やり直しで戻れば、また現在レイヤになる。
 #[test]
-fn redo_of_set_current_layer_finds_the_recreated_layer() {
+fn redo_makes_the_recreated_layer_current_again() {
     let mut doc = Document::new();
     doc.apply(Box::new(AddLayer::new("W", AciColor::RED)))
         .unwrap();
     let wall = doc.layers().by_name("W").unwrap();
-    doc.apply(Box::new(SetCurrentLayer::new(wall))).unwrap();
+    doc.set_current_layer(wall).unwrap();
     doc.apply(Box::new(AddEntities::one("CIRCLE", circle_on(wall))))
         .unwrap();
 
-    undo_then_redo(&mut doc, 3);
+    undo_then_redo(&mut doc, 2);
+    assert_eq!(doc.layers().current(), wall);
 }
 
 /// (C) 描く → 選択をコンポーネントに置き換える → 置いたインスタンスを動かす → 全部取り消してやり直す。
@@ -515,9 +515,6 @@ const KINDS: &[(&str, u32, Make)] = &[
     ("AddLayer", 3, |m| {
         Some(Box::new(AddLayer::new(m.layer_name("L"), AciColor::RED)))
     }),
-    ("SetCurrentLayer", 2, |m| {
-        Some(Box::new(SetCurrentLayer::new(m.layer()?)))
-    }),
     ("RenameLayer", 1, |m| {
         Some(Box::new(RenameLayer::new(m.layer()?, m.layer_name("R"))))
     }),
@@ -755,6 +752,15 @@ impl Walk {
             .expect("total 未満なので必ずどれかに当たる")
     }
 
+    /// 現在レイヤを切り替える。1 手に数えず、図面のほかの所も、未保存かどうかも変わらない。
+    fn switch_current_layer(&mut self) {
+        let layers: Vec<LayerId> = self.doc.layers().iter().map(|(id, _)| id).collect();
+        let layer = layers[self.rng.below(u32::try_from(layers.len()).expect("少ない")) as usize];
+        self.doc.set_current_layer(layer).expect("ある");
+        assert_eq!(self.doc.layers().current(), layer);
+        self.check("現在レイヤの切り替え");
+    }
+
     /// 1 手取り消す。最初まで戻っていれば何も起きない。
     fn undo(&mut self) {
         let done = self.doc.undo();
@@ -858,9 +864,9 @@ fn saved(doc: &Document) -> Result<Vec<String>, &'static str> {
         })
     };
 
-    // 現在レイヤは .ymc に入らないので、指す先があることだけを見る。
-    layers.get(layers.current()).ok_or("無い現在レイヤ")?;
-    let mut lines: Vec<String> = layers.iter().map(|(_, l)| format!("{l:?}")).collect();
+    let current = &layers.get(layers.current()).ok_or("無い現在レイヤ")?.name;
+    let mut lines = vec![format!("現在レイヤ {current}")];
+    lines.extend(layers.iter().map(|(_, l)| format!("{l:?}")));
     for (_, def) in defs.iter() {
         let (origin, params, bindings) = (def.origin, &def.params, &def.bindings);
         lines.push(format!("{} {origin:?} {params:?} {bindings:?}", def.name));
@@ -920,10 +926,11 @@ fn any_mix_of_edits_undo_and_redo_restores_the_same_ids() {
                 walk.doc.mark_saved(None);
                 walk.saved = Some(walk.at);
             }
-            match walk.rng.below(20) {
+            match walk.rng.below(22) {
                 0..=13 => *applied.entry(walk.apply(step)).or_default() += 1,
                 14..=16 => (0..=walk.rng.below(4)).for_each(|_| walk.undo()),
-                _ => (0..=walk.rng.below(4)).for_each(|_| walk.redo()),
+                17..=19 => (0..=walk.rng.below(4)).for_each(|_| walk.redo()),
+                _ => walk.switch_current_layer(),
             }
         }
         lengths += walk.history.len();

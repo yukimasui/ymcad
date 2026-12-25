@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use crate::command::{Applied, Command, EditCtx, UndoStack};
 use crate::component::{shown_parts, DefinitionTable};
 use crate::entity::EntityStore;
-use crate::error::Result;
+use crate::error::{CadError, Result};
 use crate::geom::Aabb;
 use crate::group::GroupTable;
-use crate::layer::LayerTable;
+use crate::layer::{LayerId, LayerTable};
 
 /// 1 つの図面。
 ///
@@ -18,6 +18,7 @@ use crate::layer::LayerTable;
 ///
 /// [`apply`](Self::apply) / [`undo`](Self::undo) / [`redo`](Self::redo) 以外に
 /// エンティティを変更する手段を **意図的に用意していない**。
+/// 現在レイヤだけは、図形を変えないので [`set_current_layer`](Self::set_current_layer) で切り替える。
 /// `entities_mut` や `DerefMut` を生やすと、その瞬間に Undo の正しさが失われる。
 #[derive(Debug)]
 pub struct Document {
@@ -243,6 +244,24 @@ impl Document {
         }
     }
 
+    /// 現在レイヤを切り替える。`.ymc` にはこれも書く。
+    ///
+    /// **取り消しの 1 手にも、未保存の変更にもしない**（ADR-0082）。版番号は進む。
+    ///
+    /// # Errors
+    ///
+    /// 存在しないレイヤの場合 [`CadError::LayerNotFound`]。
+    pub fn set_current_layer(&mut self, id: LayerId) -> Result<()> {
+        if self.layers.get(id).is_none() {
+            return Err(CadError::LayerNotFound);
+        }
+        if self.layers.current() != id {
+            self.revision += 1;
+        }
+        self.layers.set_current(id);
+        Ok(())
+    }
+
     /// Undo 履歴を捨てる。
     ///
     /// 履歴が無くなって初めて、削除済みスロットを安全に回収できる。
@@ -312,13 +331,12 @@ mod tests {
     use super::*;
     use crate::command::{
         AddEntities, AddLayer, DefineComponent, DeleteEntities, InsertInstance, MacroCommand,
-        SetCurrentLayer, SetLayerProperties,
+        SetLayerProperties,
     };
     use crate::component::Placement;
     use crate::entity::{Entity, Geometry};
-    use crate::error::CadError;
     use crate::geom::{Line, Point2, Xline};
-    use crate::layer::{AciColor, LayerId};
+    use crate::layer::AciColor;
 
     fn line(x: f64) -> Entity {
         Entity::new(
@@ -413,7 +431,7 @@ mod tests {
         d.apply(Box::new(AddLayer::new("壁", AciColor::RED)))
             .unwrap();
         let wall = d.layers().by_name("壁").unwrap();
-        d.apply(Box::new(SetCurrentLayer::new(wall))).unwrap();
+        d.set_current_layer(wall).unwrap();
         d.mark_saved(Some(PathBuf::from("/tmp/a.ymc")));
         let revision = d.revision();
 

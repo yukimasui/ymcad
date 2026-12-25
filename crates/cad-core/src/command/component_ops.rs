@@ -766,6 +766,8 @@ pub struct ExitDefinitionEdit {
     removed: Vec<(EntityId, Entity)>,
     /// Undo 用に控えた、定義の差し替え前の中身。
     previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
+    /// 初めて終えたときの現在レイヤ（[`Self::returning`]）。
+    current_layer: Option<LayerId>,
 }
 
 impl ExitDefinitionEdit {
@@ -788,6 +790,7 @@ impl ExitDefinitionEdit {
             origins,
             removed: Vec::new(),
             previous: None,
+            current_layer: None,
         }
     }
 
@@ -800,10 +803,14 @@ impl ExitDefinitionEdit {
     }
 
     /// 図面に戻すインスタンス。編集の間に無くなったレイヤ・グループだけを付け替える。
-    fn returning(&self, ctx: &EditCtx<'_>) -> Entity {
+    ///
+    /// 付け替える先は、初めて終えたときの現在レイヤ。取り消した後に現在レイヤを切り替えていても、
+    /// やり直しでは同じ図面に戻る。
+    fn returning(&mut self, ctx: &EditCtx<'_>) -> Entity {
+        let current = *self.current_layer.get_or_insert(ctx.layers().current());
         let mut instance = self.entrance.1.clone();
         if ctx.layers().get(instance.layer).is_none() {
-            instance.layer = ctx.layers().current();
+            instance.layer = current;
         }
         instance.group = instance.group.filter(|g| ctx.groups().get(*g).is_some());
         instance
@@ -2211,7 +2218,7 @@ mod tests {
     /// 図面に無い間は、`DeleteLayer` も `Ungroup` も入口のインスタンスに気づかない。
     #[test]
     fn an_instance_comes_back_without_the_layer_and_group_it_lost() {
-        use crate::command::{DeleteLayer, SetCurrentLayer, Ungroup};
+        use crate::command::{DeleteLayer, Ungroup};
 
         let (mut e, mut l, mut g, mut d) = new_parts();
         let (_, inst) = setup_editable(&mut e, &mut l, &mut g, &mut d);
@@ -2221,22 +2228,30 @@ mod tests {
 
         let (entrance, members) = enter(&mut ctx, inst);
         let current = ctx.add_layer(Layer::new("現在", AciColor::RED));
-        let lose: [Box<dyn Command>; 3] = [
-            Box::new(SetCurrentLayer::new(current)),
+        l.set_current(current);
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let lose: [Box<dyn Command>; 2] = [
             Box::new(DeleteLayer::new(layer)),
             Box::new(Ungroup::new("UNGROUP", group)),
         ];
         for mut cmd in lose {
             cmd.execute(&mut ctx).expect("止まらない");
         }
-        ExitDefinitionEdit::new("ENDCOMP", entrance, members, vec![Some(0), Some(1)])
-            .execute(&mut ctx)
-            .expect("出る");
+        let origins = vec![Some(0), Some(1)];
+        let mut exit = ExitDefinitionEdit::new("ENDCOMP", entrance, members, origins);
+        exit.execute(&mut ctx).expect("出る");
         let expected = Entity {
             layer: current,
             group: None,
             ..before
         };
+        assert_eq!(ctx.entities().get(inst), Some(&expected));
+
+        // 取り消した後に現在レイヤを切り替えても、やり直しでは同じ所に戻る。
+        exit.undo(&mut ctx).expect("戻す");
+        l.set_current(LayerId::ZERO);
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        exit.execute(&mut ctx).expect("やり直す");
         assert_eq!(ctx.entities().get(inst), Some(&expected));
     }
 

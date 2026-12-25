@@ -33,7 +33,7 @@ from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 5
+MAX_KNOWN_VERSION = 6
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
@@ -42,6 +42,8 @@ VERSION_WITH_PARAMS = 3
 VERSION_WITH_BULGES = 4
 # 文字（図形の種類 7 と、束縛スロット 21〜24）が入った最初の版。
 VERSION_WITH_TEXT = 5
+# 図面の設定（現在レイヤ）が入った最初の版。
+VERSION_WITH_SETTINGS = 6
 
 KIND_NAMES = {
     0: "line",
@@ -151,8 +153,8 @@ class Cursor:
         return len(self.data) - self.pos
 
 
-def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
-    """形式を検査し、図形種別ごとの件数を返す。"""
+def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | None]:
+    """形式を検査し、図形種別ごとの件数と、現在レイヤの名前（v5 までは None）を返す。"""
     c = Cursor(data)
 
     magic = c.take(len(MAGIC))
@@ -302,6 +304,18 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
             )
     check_acyclic(definition_names, references)
 
+    # ---- 形式 v6 以降: 図面の設定 ----
+    current_layer = None
+    if version >= VERSION_WITH_SETTINGS:
+        index = c.u32()
+        if index >= layer_count:
+            raise ValidationError(
+                f"現在レイヤの参照が範囲外 {index}（レイヤ数 {layer_count}）"
+            )
+        current_layer = layer_names[index]
+        if verbose:
+            print(f"  現在レイヤ {current_layer!r}")
+
     # ---- 最も効く検査: 末尾でぴったり尽きること ----
     if c.remaining() != 0:
         raise ValidationError(
@@ -319,7 +333,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
 
     if verbose:
         print(f"エンティティ {entity_count} 件（定義の中身を含む内訳）: {counts}")
-    return counts
+    return counts, current_layer
 
 
 def check_acyclic(names: list[str], references: list[set[int]]) -> None:
@@ -606,6 +620,7 @@ def main() -> int:
         "--expect",
         help="期待する図形の内訳（例: line=3,arc=1）。指定した種別だけ照合する",
     )
+    parser.add_argument("--expect-current-layer", help="期待する現在レイヤの名前")
     parser.add_argument("--verbose", action="store_true", help="中身を表示する")
     args = parser.parse_args()
 
@@ -616,7 +631,7 @@ def main() -> int:
         return 1
 
     try:
-        counts = validate(data, verbose=args.verbose)
+        counts, current_layer = validate(data, verbose=args.verbose)
         if args.expect:
             want = parse_expect(args.expect)
             for name, n in want.items():
@@ -624,6 +639,10 @@ def main() -> int:
                     raise ValidationError(
                         f"{name} の件数が合いません: 期待 {n}、実際 {counts[name]}"
                     )
+        if args.expect_current_layer not in (None, current_layer):
+            raise ValidationError(
+                f"現在レイヤが違います: 期待 {args.expect_current_layer!r}、実際 {current_layer!r}"
+            )
     except ValidationError as e:
         print(f"NG: {e}", file=sys.stderr)
         return 1

@@ -103,8 +103,8 @@ impl Edited {
 
 #[cfg(test)]
 mod tests {
+    use cad_core::command::Command;
     use cad_core::command::{AddLayer, DefineComponent, DeleteLayer, InsertInstance};
-    use cad_core::command::{Command, SetCurrentLayer};
     use cad_core::component::Placement;
     use cad_core::geom::{Line, Point2};
     use cad_core::native::write::write_to_bytes;
@@ -131,7 +131,7 @@ mod tests {
         let (axes, walls) = (layer("通り芯"), layer("壁"));
         let at = Placement::at(Point2::new(5.0, 5.0));
         apply(&mut doc, InsertInstance::new("INSERT", frame, at, axes));
-        apply(&mut doc, SetCurrentLayer::new(walls));
+        doc.set_current_layer(walls).expect("切り替えられる");
         doc
     }
 

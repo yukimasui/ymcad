@@ -2305,6 +2305,9 @@ impl CadApp {
                 for cmd in commands {
                     self.session.apply_external(cmd, &mut self.doc);
                 }
+                if let Some(layer) = self.layer_panel.take_chosen() {
+                    self.session.set_current_layer(layer, &mut self.doc);
+                }
                 match self.layer_panel.take_notice() {
                     Some(PanelNotice::Info(text)) => self.session.cmdline.info(text),
                     Some(PanelNotice::Warning(text)) => self.session.cmdline.warn(text),

@@ -6,7 +6,7 @@
 
 use super::steps::{REDO_UNAVAILABLE, STEP_BACK_BLOCKED, STEP_BACK_FORGOTTEN};
 use super::*;
-use cad_core::command::{AddEntities, AddLayer, SetCurrentLayer, SetLayerProperties};
+use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
 use cad_core::geom::Line;
 use cad_core::{AciColor, LayerId, Text};
 
@@ -908,7 +908,7 @@ fn locked_entities_do_not_come_back_into_the_selection() {
         .expect("レイヤ");
     let l1 = doc.layers().by_name("L1").expect("ある");
     let a = add_line(&mut doc, p(0.0, 0.0), p(10.0, 0.0));
-    doc.apply(Box::new(SetCurrentLayer::new(l1))).expect("切替");
+    doc.set_current_layer(l1).expect("切替");
     doc.apply(Box::new(AddEntities::one(
         "LINE",
         Entity::new(Geometry::Line(Line::new(p(0.0, 5.0), p(10.0, 5.0))), l1),

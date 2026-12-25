@@ -1,4 +1,6 @@
-//! レイヤ操作のコマンド（追加・属性変更・改名・現在レイヤ切替・削除・移動）。
+//! レイヤ操作のコマンド（追加・属性変更・改名・削除・移動）。
+//!
+//! 現在レイヤの切り替えはコマンドではない（[`Document::set_current_layer`](crate::Document::set_current_layer)）。
 
 use super::{Command, Created, EditCtx};
 use crate::entity::{Entity, EntityId};
@@ -179,44 +181,6 @@ impl Command for RenameLayer {
     }
 }
 
-/// 現在レイヤを切り替える。
-#[derive(Debug)]
-pub struct SetCurrentLayer {
-    target: LayerId,
-    /// Undo で戻すための、変更前の現在レイヤ。
-    prev: Option<LayerId>,
-}
-
-impl SetCurrentLayer {
-    /// 切り替え先を指定して作る。
-    #[must_use]
-    pub fn new(target: LayerId) -> Self {
-        Self { target, prev: None }
-    }
-}
-
-impl Command for SetCurrentLayer {
-    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        if ctx.layers().get(self.target).is_none() {
-            return Err(CadError::LayerNotFound);
-        }
-        self.prev = Some(ctx.layers().current());
-        ctx.set_current_layer(self.target);
-        Ok(())
-    }
-
-    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        if let Some(prev) = self.prev.take() {
-            ctx.set_current_layer(prev);
-        }
-        Ok(())
-    }
-
-    fn name(&self) -> &'static str {
-        "LAYER_CURRENT"
-    }
-}
-
 /// レイヤを削除する。所属エンティティも一緒に消し、Undo で両方戻す。
 ///
 /// **コンポーネントの中身が使っているレイヤは削除できない**（[`CadError::LayerInUse`]）。
@@ -229,6 +193,8 @@ pub struct DeleteLayer {
     removed_layer: Option<Layer>,
     /// Undo で元の `EntityId` のまま戻すために保持する、削除したエンティティ。
     removed_entities: Vec<(EntityId, Entity)>,
+    /// 一度消したことがある（＝いまはやり直し）。
+    is_redo: bool,
 }
 
 impl DeleteLayer {
@@ -239,6 +205,7 @@ impl DeleteLayer {
             target,
             removed_layer: None,
             removed_entities: Vec::new(),
+            is_redo: false,
         }
     }
 }
@@ -248,7 +215,9 @@ impl Command for DeleteLayer {
         if self.target == LayerId::ZERO {
             return Err(CadError::NotEditable("レイヤ \"0\" は削除できません"));
         }
-        if ctx.layers().current() == self.target {
+        // 取り消しで戻ったレイヤを現在レイヤにしてからでも、やり直せる。切り替えは履歴に無いので、
+        // ここで断ると、その先の操作までやり直せなくなる。消した後の現在レイヤは `"0"`。
+        if !self.is_redo && ctx.layers().current() == self.target {
             return Err(CadError::NotEditable("現在レイヤは削除できません"));
         }
         let layer = ctx
@@ -288,6 +257,7 @@ impl Command for DeleteLayer {
         match ctx.remove_layer(self.target) {
             Ok(layer) => {
                 self.removed_layer = Some(layer);
+                self.is_redo = true;
                 Ok(())
             }
             Err(err) => {
@@ -713,61 +683,6 @@ mod tests {
         assert_eq!(result, Err(CadError::LayerNotFound));
     }
 
-    // ---- SetCurrentLayer ---------------------------------------------------
-
-    #[test]
-    fn set_current_layer_execute_switches_current() {
-        let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
-        let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
-        let id = ctx.add_layer(Layer::new("WALL", AciColor::WHITE));
-
-        let mut cmd = SetCurrentLayer::new(id);
-        cmd.execute(&mut ctx).unwrap();
-
-        assert_eq!(ctx.layers().current(), id);
-    }
-
-    #[test]
-    fn set_current_layer_undo_restores_previous_current() {
-        let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
-        let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
-        let id = ctx.add_layer(Layer::new("WALL", AciColor::WHITE));
-
-        let mut cmd = SetCurrentLayer::new(id);
-        cmd.execute(&mut ctx).unwrap();
-        cmd.undo(&mut ctx).unwrap();
-
-        assert_eq!(ctx.layers().current(), LayerId::ZERO);
-    }
-
-    #[test]
-    fn set_current_layer_redo_after_undo_switches_again() {
-        let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
-        let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
-        let id = ctx.add_layer(Layer::new("WALL", AciColor::WHITE));
-
-        let mut cmd = SetCurrentLayer::new(id);
-        cmd.execute(&mut ctx).unwrap();
-        cmd.undo(&mut ctx).unwrap();
-        cmd.execute(&mut ctx).unwrap();
-
-        assert_eq!(ctx.layers().current(), id);
-    }
-
-    #[test]
-    fn set_current_layer_missing_layer_fails_and_leaves_current_unchanged() {
-        let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
-        let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
-        let id = ctx.add_layer(Layer::new("GHOST", AciColor::WHITE));
-        ctx.remove_layer(id).unwrap();
-
-        let mut cmd = SetCurrentLayer::new(id);
-        let result = cmd.execute(&mut ctx);
-
-        assert_eq!(result, Err(CadError::LayerNotFound));
-        assert_eq!(ctx.layers().current(), LayerId::ZERO);
-    }
-
     // ---- DeleteLayer -----------------------------------------------------
 
     #[test]
@@ -841,9 +756,9 @@ mod tests {
     #[test]
     fn delete_current_layer_is_rejected() {
         let (mut entities, mut layers, mut groups, mut definitions) = new_parts();
+        let id = layers.insert(Layer::new("WALL", AciColor::WHITE));
+        layers.set_current(id);
         let mut ctx = EditCtx::new(&mut entities, &mut layers, &mut groups, &mut definitions);
-        let id = ctx.add_layer(Layer::new("WALL", AciColor::WHITE));
-        ctx.set_current_layer(id);
 
         let mut cmd = DeleteLayer::new(id);
         let result = cmd.execute(&mut ctx);

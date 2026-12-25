@@ -1,8 +1,6 @@
 //! コンポーネントは、置く前に、置かれる形が見えること（Issue #142）。
 
-use cad_core::command::{
-    AddEntities, AddLayer, DefineComponent, SetCurrentLayer, SetLayerProperties,
-};
+use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetLayerProperties};
 use cad_core::component::shown_parts;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, Vec2};
@@ -36,8 +34,8 @@ fn drawing(dynamic: bool) -> Harness<'static, CadApp> {
     let contents = vec![line(0.0, LayerId::ZERO), line(20.0, layer(doc, "壁"))];
     let define = DefineComponent::new("COMPONENT", "MARU", Point2::ORIGIN, contents);
     doc.apply(Box::new(define)).expect("定義");
-    let furniture = SetCurrentLayer::new(layer(doc, "家具"));
-    doc.apply(Box::new(furniture)).expect("現在レイヤ");
+    let furniture = layer(doc, "家具");
+    doc.set_current_layer(furniture).expect("現在レイヤ");
     settle(&mut h);
     hover(&mut h, P1);
     h

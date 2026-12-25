@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use cad_core::command::{
-    AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetCurrentLayer, SetLayerProperties,
+    AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetLayerProperties,
 };
 use cad_core::layer::LineType;
 use cad_core::{AciColor, CadError, Command, Document, LayerId};
@@ -104,6 +104,8 @@ pub struct LayerPanel {
     color_picker_for: Option<LayerId>,
     /// コマンドラインへ出す案内（[`LayerPanel::take_notice`] で取り出す）。
     notice: Option<PanelNotice>,
+    /// 現在レイヤに選ばれたレイヤ（[`LayerPanel::take_chosen`] で取り出す）。
+    chosen: Option<LayerId>,
 }
 
 /// パネルからコマンドラインへ出す案内。
@@ -227,6 +229,13 @@ impl LayerPanel {
     /// コマンドラインへ出す案内を取り出す（描いた後に呼ぶ）。
     pub fn take_notice(&mut self) -> Option<PanelNotice> {
         self.notice.take()
+    }
+
+    /// 現在レイヤに選ばれたレイヤを取り出す（描いた後に呼ぶ）。
+    ///
+    /// 取り消しの 1 手にしないので、[`Self::show`] が返すコマンドとは別に渡す（ADR-0082）。
+    pub fn take_chosen(&mut self) -> Option<LayerId> {
+        self.chosen.take()
     }
 
     /// 開閉を切り替える。
@@ -367,7 +376,7 @@ impl LayerPanel {
                 .clicked()
                 && !is_current
             {
-                commands.push(Box::new(SetCurrentLayer::new(id)));
+                self.chosen = Some(id);
             }
 
             // 表示 / 非表示。
@@ -669,7 +678,7 @@ mod tests {
             doc.apply(Box::new(define)).unwrap();
             doc.apply(Box::new(AddEntities::one("LINE", line_on(drawn))))
                 .unwrap();
-            doc.apply(Box::new(SetCurrentLayer::new(current))).unwrap();
+            doc.set_current_layer(current).unwrap();
             doc
         };
 

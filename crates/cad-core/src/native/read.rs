@@ -24,7 +24,7 @@ use std::path::Path;
 use std::collections::BTreeMap;
 
 use crate::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, SetCurrentLayer, SetDefinitionContents,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents,
     SetDefinitionParams, SetLayerProperties,
 };
 use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Slot, Value};
@@ -40,7 +40,7 @@ use crate::text::{HAlign, Text, TextAlign, VAlign};
 use super::{
     color_tag, expr_tag, kind, layer_flags, linetype, option_tag, param_type, placement_flags,
     slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES, VERSION_WITH_COMPONENTS,
-    VERSION_WITH_PARAMS, VERSION_WITH_TEXT,
+    VERSION_WITH_PARAMS, VERSION_WITH_SETTINGS, VERSION_WITH_TEXT,
 };
 
 /// 読み取ったレイヤ 1 件。
@@ -86,6 +86,13 @@ struct DefinitionRecord {
     params: Vec<ParamDecl>,
     /// 形式 v3 以降。古い版では空。
     bindings: Vec<Binding>,
+}
+
+/// 読み取った図面の設定。形式 v6 より前のファイルでは既定値。
+#[derive(Default)]
+struct SettingsRecord {
+    /// 現在レイヤ。書いていないか、範囲外なら `None`。
+    current_layer: Option<usize>,
 }
 
 /// バイト列からネイティブ形式の図面を読む。直して開いたときも、そのことは伝えない。
@@ -186,6 +193,12 @@ pub fn read_with_warnings(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
         }
     }
 
+    let settings = if version >= VERSION_WITH_SETTINGS {
+        read_settings(&mut r, layers.len())?
+    } else {
+        SettingsRecord::default()
+    };
+
     // 定義の添字が範囲内であることを、組み立てる前にまとめて検査する。
     // 前方参照があるので、読みながらでは検査できない。
     let def_count = definitions.len();
@@ -219,8 +232,17 @@ pub fn read_with_warnings(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
         )));
     }
 
-    let warnings = repair::repair(&groups, &mut definitions, &mut entities);
-    let doc = build_document(layers, groups, definitions, entities)?;
+    let mut warnings = repair::repair(&groups, &mut definitions, &mut entities);
+    let is_current_broken = version >= VERSION_WITH_SETTINGS && settings.current_layer.is_none();
+    let doc = build_document(layers, groups, definitions, entities, &settings)?;
+    if is_current_broken {
+        let layers = doc.layers();
+        let name = layers.get(layers.current()).map(|l| l.name.as_str());
+        warnings.push(format!(
+            "現在レイヤの記録が壊れていたので、レイヤ「{}」を現在レイヤにしました",
+            name.unwrap_or("0")
+        ));
+    }
     Ok((doc, warnings))
 }
 
@@ -244,6 +266,12 @@ pub fn read_file_with_warnings(path: &Path) -> Result<(Document, Vec<String>)> {
     let (mut doc, warnings) = read_with_warnings(&bytes)?;
     doc.mark_saved(Some(path.to_path_buf()));
     Ok((doc, warnings))
+}
+
+/// 図面の設定を読む。
+fn read_settings(r: &mut Reader<'_>, layer_count: usize) -> Result<SettingsRecord> {
+    let current_layer = Some(r.count()?).filter(|index| *index < layer_count);
+    Ok(SettingsRecord { current_layer })
 }
 
 fn read_layer(r: &mut Reader<'_>) -> Result<LayerRecord> {
@@ -459,6 +487,7 @@ fn build_document(
     groups: Vec<String>,
     definitions: Vec<DefinitionRecord>,
     entities: Vec<EntityRecord>,
+    settings: &SettingsRecord,
 ) -> Result<Document> {
     let mut doc = Document::new();
 
@@ -561,9 +590,15 @@ fn build_document(
         )))?;
     }
 
-    // 現在レイヤは保存していない。
-    let current = doc.layers().current_on_open(None);
-    doc.apply(Box::new(SetCurrentLayer::new(current)))?;
+    // 現在レイヤは、非表示・ロック中でも保存したとおりにする（レイヤパネルで選べる）。
+    let saved = settings
+        .current_layer
+        .and_then(|index| layer_ids.get(index));
+    let current = match saved {
+        Some(id) => *id,
+        None => doc.layers().current_on_open(None),
+    };
+    doc.set_current_layer(current)?;
 
     // 開いた直後のファイルは Undo 履歴を持たず、未保存扱いにもしない。
     // `clear_history` を忘れると、読み込みに使ったコマンドが Undo できてしまう。

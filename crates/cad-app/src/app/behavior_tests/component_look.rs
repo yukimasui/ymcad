@@ -3,7 +3,7 @@
 //! 決まりの表は `cad-core` の `component/shown.rs`。ここでは、レイヤパネルを操作して、描く・選ぶ・
 //! スナップするの 3 つが食い違わないことを見る。
 
-use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetCurrentLayer};
+use cad_core::command::{AddEntities, AddLayer, DefineComponent};
 use cad_core::component::Placement;
 use cad_core::geom::{Line, Point2};
 use cad_core::{AciColor, Entity, EntityId, Geometry, Instance, LayerId};
@@ -128,8 +128,7 @@ fn making_a_component_does_not_change_how_its_shapes_look() {
     let (mut h, _) = drawing_with_a_part();
     let doc = &mut h.state_mut().doc;
     let furniture = doc.layers().by_name("家具").expect("作ったレイヤ");
-    doc.apply(Box::new(SetCurrentLayer::new(furniture)))
-        .expect("現在レイヤ");
+    doc.set_current_layer(furniture).expect("現在レイヤ");
     let explode = |h: &mut Harness<'_, CadApp>| {
         for typed in ["X", "ALL", ""] {
             run(h, typed);
