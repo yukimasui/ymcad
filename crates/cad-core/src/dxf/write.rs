@@ -14,6 +14,7 @@ mod names;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::Path;
 
 use super::encoding::CodePage;
@@ -60,11 +61,6 @@ const COORD_DECIMALS: usize = 12;
 /// 弧の高さの誤差が座標の約束（1e-9）を上回るので、`f64` の桁を落とさないところまで書く。
 const BULGE_DECIMALS: usize = 17;
 
-/// `f64` を DXF の値行として書き出す。
-fn fmt_f64(v: f64) -> String {
-    format!("{v:.COORD_DECIMALS$}")
-}
-
 /// グループコード行・値行のペアを積み上げていく単純なバッファ。
 struct Writer {
     buf: String,
@@ -76,21 +72,18 @@ impl Writer {
     }
 
     /// グループコードと文字列値の 1 ペアを書く。
-    fn pair(&mut self, code: i32, value: &str) {
-        self.buf.push_str(&code.to_string());
-        self.buf.push('\n');
-        self.buf.push_str(value);
-        self.buf.push('\n');
+    fn pair(&mut self, code: i32, value: impl std::fmt::Display) {
+        let _ = write!(self.buf, "{code}\n{value}\n");
     }
 
     /// グループコードと数値（整数）の 1 ペアを書く。
     fn pair_i32(&mut self, code: i32, value: i32) {
-        self.pair(code, &value.to_string());
+        self.pair(code, value);
     }
 
     /// グループコードと `f64` 値の 1 ペアを書く。
     fn pair_f64(&mut self, code: i32, value: f64) {
-        self.pair(code, &fmt_f64(value));
+        self.pair(code, format_args!("{value:.COORD_DECIMALS$}"));
     }
 
     fn finish(self) -> String {
@@ -149,7 +142,7 @@ fn write_header(
     // 無いと 1 から振って、図形の番号と重なるソフトがある（ezdxf）。
     if let Some(handle) = free_handle {
         w.pair(9, "$HANDSEED");
-        w.pair(5, &format!("{handle:X}"));
+        w.pair(5, format_args!("{handle:X}"));
     }
 
     w.pair(0, "ENDSEC");
@@ -275,7 +268,7 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, cx: &Context<'_>)
                 w.pair_f64(20, v.point.y);
                 // 省略時の既定が 0（直線）なので、円弧の区間だけに書く。
                 if v.bulge != 0.0 {
-                    w.pair(42, &format!("{:.BULGE_DECIMALS$}", v.bulge));
+                    w.pair(42, format_args!("{:.BULGE_DECIMALS$}", v.bulge));
                 }
             }
             w.pair(0, "SEQEND");
