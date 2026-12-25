@@ -387,6 +387,19 @@ fn placed_components_keep_their_shape() {
     assert_eq!(block_names_after_round_trip(&doc).len(), 3 * 3 + 1 + 18 * 2);
 }
 
+/// 大文字と小文字だけが違う名前のコンポーネントが、開いたときに 1 つの形にまとまらない。
+#[test]
+fn names_that_differ_only_in_case_do_not_merge_shapes() {
+    let mut doc = Document::new();
+    // `ø` と `Ø` は cp932 に無いので、ファイルの中では `\U+00F8` と `\U+00D8`。
+    for (name, length) in [("穴ø10", 200.0), ("穴Ø10", 300.0)] {
+        let hole = vec![line(p(0.0, 0.0), p(length, 0.0))];
+        let hole = define(&mut doc, name, hole, Vec::new(), &[]);
+        place(&mut doc, hole, &[]);
+    }
+    assert_eq!(block_names_after_round_trip(&doc), ["穴ø10", "穴Ø10_2"]);
+}
+
 /// 既定値を後から変えた定義も、値を変えていない配置が画面と同じ形になる。
 #[test]
 fn a_changed_default_is_written_as_seen_on_screen() {

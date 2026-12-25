@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::blocks::Blocks;
 use crate::document::Document;
-use crate::dxf::encoding::CodePage;
+use crate::dxf::encoding::{unescape, CodePage};
 use crate::dxf::sanitize_layer_name;
 use crate::layer::LayerId;
 
@@ -77,14 +77,20 @@ impl Names {
 /// 大文字にそろえて引くので、`ａ` と `Ａ` を両方書くと、開いたときに 1 つにまとまってしまう。
 #[derive(Default)]
 struct Used {
-    /// 大文字にそろえた名前 → 同じ名前がまた来たときに、次に試す番号。
+    /// 名前（[`Self::key`]）→ 同じ名前がまた来たときに、次に試す番号。
     next: HashMap<String, u32>,
 }
 
 impl Used {
+    /// 同じ名前かを比べる形。読む側が引くときと同じく、`\U+XXXX` を字に戻してから大文字にそろえる
+    /// （書いた字のままでは、`ø` と `Ø` が `\U+00F8` と `\U+00D8` で、別の名前に見える）。
+    fn key(name: &str) -> String {
+        unescape(name).to_uppercase()
+    }
+
     /// 重ならない名前にする。使ってある名前なら `_2`, `_3`, … を付ける。
     fn unique(&mut self, name: String) -> String {
-        let key = name.to_uppercase();
+        let key = Self::key(&name);
         let Some(&(mut number)) = self.next.get(&key) else {
             self.next.insert(key, 2);
             return name;
@@ -92,7 +98,7 @@ impl Used {
         loop {
             let candidate = format!("{name}_{number}");
             number += 1;
-            let candidate_key = candidate.to_uppercase();
+            let candidate_key = Self::key(&candidate);
             if !self.next.contains_key(&candidate_key) {
                 self.next.insert(candidate_key, 2);
                 self.next.insert(key, number);
@@ -267,10 +273,21 @@ mod tests {
     /// 字を書き換えて同じになる名前と、大文字と小文字だけが違う名前は、番号を付けて分ける。
     #[test]
     fn names_that_become_the_same_are_numbered() {
-        let names = ["A〜B", "A～B", "Ａ", "ａ", "Wall", "WALL", "WALL_2", "wall"];
-        let want = [
-            "A～B", "A～B_2", "Ａ", "ａ_2", "WALL", "WALL_2", "WALL_2_2", "WALL_3",
+        // 後ろの 3 つはミューとマイクロ。大文字はどちらも `Μ` で、マイクロは cp932 に無い。
+        let same = [
+            ("A〜B", "A～B"),
+            ("A～B", "A～B_2"),
+            ("Ａ", "Ａ"),
+            ("ａ", "ａ_2"),
+            ("Wall", "WALL"),
+            ("WALL", "WALL_2"),
+            ("WALL_2", "WALL_2_2"),
+            ("wall", "WALL_3"),
+            ("\u{3BC}", "\u{3BC}"),
+            ("\u{B5}", "\u{B5}_2"),
+            ("\u{3BC}_2", "\u{3BC}_2_2"),
         ];
+        let (names, want): (Vec<_>, Vec<_>) = same.into_iter().unzip();
         let (layers, blocks, _) = read_back(&drawing(&names, &names));
         assert_eq!(layers, want);
         assert_eq!(blocks, want);
