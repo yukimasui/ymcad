@@ -36,6 +36,7 @@ mod linetype;
 mod looks;
 mod lost;
 mod mesh;
+mod objects;
 mod range;
 mod shapes;
 mod xform;
@@ -47,6 +48,7 @@ use leader::DimStyles;
 use linetype::Linetypes;
 use looks::OwnLooks;
 use lost::Kinds;
+use objects::{Handle, Objects};
 
 use super::{binary, deg_to_rad, encoding};
 use crate::document::Document;
@@ -611,6 +613,7 @@ struct Parsed {
     model: Contents,
     /// `ENTITIES` の、用紙（レイアウト）の図形。
     paper: Contents,
+    objects: Objects,
 }
 
 /// モデル空間・用紙・ブロックの、どれか 1 つの中身。
@@ -635,6 +638,7 @@ impl Contents {
 struct RawEntity {
     /// DXF の種類名。
     kind: &'static str,
+    handle: Handle,
     shape: RawShape,
     /// レイヤの名前の番号（[`Parsed::layer_names`]）。`Document` の組み立てで解決する。
     layer: usize,
@@ -1166,6 +1170,7 @@ fn parse_entity<'a>(
     }
     out.entities.push(RawEntity {
         kind,
+        handle: record.find(5).map_or(0, |p| objects::handle(p.value)),
         shape,
         layer: common.layer,
         color: common.color,
@@ -1309,7 +1314,8 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
                 has_entities = true;
                 parse_entities(&mut reader, &mut parsed)?;
             }
-            Some("CLASSES" | "OBJECTS" | "THUMBNAILIMAGE" | "ACDSDATA") => {}
+            Some("OBJECTS") => objects::parse(&mut reader, &mut parsed.objects)?,
+            Some("CLASSES" | "THUMBNAILIMAGE" | "ACDSDATA") => {}
             // 名前が壊れている。中身は読めない。
             _ => reader.broken += 1,
         }

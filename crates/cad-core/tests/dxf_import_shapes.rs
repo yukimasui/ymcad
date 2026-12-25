@@ -655,3 +655,59 @@ fn arrows_inside_a_dimension_belong_to_it() {
     assert_eq!(lost(&report), [("寸法", 1)]);
     assert_eq!(report.warnings.len(), 1);
 }
+
+fn with_handle(entity: &str, handle: &str) -> String {
+    entity.replacen("8\n", &format!("5\n{handle}\n8\n"), 1)
+}
+
+/// まとまり（GROUP）は読まない。黙って落とさず、中の図形が 2 つ以上あるものを数える。
+#[test]
+fn groups_are_said_to_be_lost() {
+    let entities: String = ["A1", "A2", "A3"]
+        .map(|handle| with_handle(&line("0", 1, 0.0), handle))
+        .concat();
+    let group = |members: &[&str]| {
+        let members: String = members.iter().map(|m| g(340, m)).collect();
+        g(0, "GROUP") + &g(5, "F0") + &g(330, "A1") + &g(300, "") + &members
+    };
+    // 1 つしか残らないもの・空のものは、まとまりではない。
+    let groups = group(&["A1", "a2"]) + &group(&["A3", "BB"]) + &group(&[]) + &group(&["0", "x"]);
+    let text = section("ENTITIES", &entities) + &section("OBJECTS", &groups) + &g(0, "EOF");
+    let report = read_ok(&text);
+    let expected =
+        "グループ 1 件は、まとまりを読み込みませんでした（中の図形は、1 つずつ選べます）";
+    assert_eq!(report.warnings, [expected]);
+    assert_eq!(lost(&report), [("グループ", 1)]);
+}
+
+/// 切り抜いて表示するブロック参照は、切り抜かずに全部を出していると知らせる。
+#[test]
+fn clipped_references_are_said_to_be_shown_whole() {
+    let references: String = ["B1", "B2", "B3"]
+        .map(|handle| with_handle(&insert("DOOR", ""), handle))
+        .concat();
+    // 参照 → 拡張辞書 → ACAD_FILTER の辞書 → 切り抜き。
+    let dictionary = |handle: &str, owner: &str| {
+        let reactor = g(102, "{ACAD_REACTORS") + &g(330, "99") + &g(102, "}");
+        g(0, "DICTIONARY") + &g(5, handle) + &reactor + &g(330, owner)
+    };
+    let filter = |owner: &str, is_on: i32| {
+        g(0, "SPATIAL_FILTER") + &g(5, "E9") + &g(330, owner) + &g(71, is_on)
+    };
+    let objects = dictionary("C1", "B1")
+        + &dictionary("D1", "C1")
+        + &filter("D1", 1)
+        // 切り抜きを切ってあるもの。
+        + &filter("D2", 0)
+        + &dictionary("D2", "C2")
+        + &dictionary("C2", "B2")
+        // 持ち主のいないもの。
+        + &filter("77", 1);
+    let blocks = section("BLOCKS", &block("DOOR", &line("0", 1, 0.0)));
+    let entities = section("ENTITIES", &references);
+    let report = read_ok(&(blocks + &entities + &section("OBJECTS", &objects) + &g(0, "EOF")));
+    assert_eq!(report.document.entities().len(), 3);
+    let expected = "切り抜いて表示するブロック参照 1 件は、切り抜かずに全部を表示しています";
+    assert_eq!(report.warnings, [expected]);
+    assert_eq!(lost(&report), [("ブロック参照の切り抜き", 1)]);
+}

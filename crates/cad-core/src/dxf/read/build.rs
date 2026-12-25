@@ -28,6 +28,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::looks::Looks;
 use super::lost::{Kinds, Lost};
+use super::objects::Handle;
 use super::range::{is_insert_sound, is_point_sound, Reaches};
 use super::xform::{transform_geometry, Affine, InsertXform, Shape};
 use super::{
@@ -213,6 +214,10 @@ struct Log {
     duplicate_blocks: Names,
     /// 入れ子が [`MAX_NESTING_DEPTH`] 段を超える定義の数。
     deep_definitions: usize,
+    /// 読んだ図形が 2 つ以上あるグループの数。
+    groups: usize,
+    /// 切り抜いて表示するブロック参照の数。
+    clipped: usize,
 }
 
 impl Log {
@@ -244,6 +249,8 @@ impl Log {
             // 形は残るが、ばらの図形になる。
             ("ブロックのまとまり", self.expanded),
             ("メッシュ", self.tally.meshes),
+            ("グループ", self.groups),
+            ("ブロック参照の切り抜き", self.clipped),
             ("用紙（レイアウト）の図形", self.layouts.count()),
         ];
         // 線にして読んだものも、上書きすると、元の種類（文字のある寸法・滑らかな曲線）ではなくなる。
@@ -394,6 +401,18 @@ impl Log {
             w.push(format!(
                 "入れ子が {MAX_NESTING_DEPTH} 段を超えるコンポーネントが {} 件あり、深い部分は表示されません",
                 self.deep_definitions
+            ));
+        }
+        if self.clipped > 0 {
+            w.push(format!(
+                "切り抜いて表示するブロック参照 {} 件は、切り抜かずに全部を表示しています",
+                self.clipped
+            ));
+        }
+        if self.groups > 0 {
+            w.push(format!(
+                "グループ {} 件は、まとまりを読み込みませんでした（中の図形は、1 つずつ選べます）",
+                self.groups
             ));
         }
         if self.nameless_blocks > 0 {
@@ -1035,6 +1054,16 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
     for raw in entity_records.iter().chain(in_blocks) {
         log.looks.count(&raw.looks, &parsed.layer_names[raw.layer]);
+        let is_clipped = || parsed.objects.clipped.contains(&raw.handle);
+        log.clipped += usize::from(matches!(raw.shape, RawShape::Insert(_)) && is_clipped());
+    }
+    if !parsed.objects.groups.is_empty() {
+        let read: HashSet<Handle> = entity_records.iter().map(|raw| raw.handle).collect();
+        let is_group = |members: &&Vec<Handle>| {
+            let left = members.iter().filter(|h| **h != 0 && read.contains(h));
+            left.count() > 1
+        };
+        log.groups = parsed.objects.groups.iter().filter(is_group).count();
     }
     let layer_ids: Vec<(LayerId, AciColor)> = layer_ids
         .into_iter()

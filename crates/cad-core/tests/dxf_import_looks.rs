@@ -287,3 +287,35 @@ fn every_color_and_layer_survives_saving() {
         }
     }
 }
+
+/// 透過と、図形ごとの線種の尺度も持てない。見た目が変わらない指定は数えない。
+#[test]
+fn transparency_and_linetype_scale_are_counted() {
+    let tables = ltype("DASHED", &[1.0, -0.5]) + &layer("0", "") + &layer("D", &g(6, "DASHED"));
+    let half = 0x0200_0080;
+    let entities = [
+        line("0", &g(440, half)),
+        // 全く透けない・レイヤに従う・ブロックに従う・読めない値。
+        line("0", &g(440, 0x0200_00ff)),
+        line("0", &g(440, 0)),
+        line("0", &g(440, 0x0100_0000)),
+        line("0", &g(440, "x")),
+        line("D", &g(48, 2.0)),
+        line("0", &(g(6, "DASHED") + &g(48, 0.5))),
+        // 元のままの尺度・実線・壊れた値。
+        line("D", &g(48, 1.0)),
+        line("0", &g(48, 3.0)),
+        line("D", &g(48, "NaN")),
+    ];
+    let report = read_ok(&dxf(&tables, &entities.concat()));
+    let expected = [
+        ("図形ごとの線種の尺度", 2),
+        ("図形ごとの線種", 1),
+        ("透過", 1),
+    ];
+    assert_eq!(lost(&report), expected);
+    assert!(report.lost.iter().all(|l| l.is_look), "図形は残る");
+    let expected =
+        "見た目の一部は表せません: 図形ごとの線種の尺度 2 件、図形ごとの線種 1 件、透過 1 件";
+    assert_eq!(report.warnings, [expected]);
+}

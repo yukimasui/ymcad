@@ -1,6 +1,6 @@
 //! 形は読めても、ymcad では表せない見た目（ADR-0070 の決定 10）。
 //!
-//! 図形ごとの線種・線の太さ・厚みは、持つ所が無いので落ちる。1677 万色と、ymcad に無いレイヤの線種は、
+//! 図形ごとの線種・線の太さ・厚み・透過は、持つ所が無いので落ちる。1677 万色と、ymcad に無いレイヤの線種は、
 //! 近いものにする。形は出ているので気づきにくい。種類ごとに行を分けると長くなるので、1 行で知らせる。
 
 use std::collections::HashMap;
@@ -65,6 +65,10 @@ pub(super) struct OwnLooks {
     lineweight: Option<i32>,
     /// 厚み（39）がある。
     is_thick: bool,
+    /// 透けて見える（440）。レイヤやブロックに従うものは含まない。
+    is_transparent: bool,
+    /// 線種の尺度（48）が、図面全体の尺度のままでない。
+    is_scaled: bool,
     /// 太さのあるポリライン。
     pub is_wide: bool,
     /// 色の指定（420）を、近い番号の色にした。
@@ -94,6 +98,15 @@ impl OwnLooks {
                 let thickness = parse_f64_pair(p).unwrap_or(0.0);
                 self.is_thick = thickness.is_finite() && !is_zero_len(thickness);
             }
+            48 => {
+                let scale = parse_f64_pair(p).unwrap_or(1.0);
+                self.is_scaled = scale.is_finite() && !is_zero_len(scale - 1.0);
+            }
+            440 => {
+                // 上の 8 bit が 2 なら、下の 8 bit が濃さ（255 は透けない）。ほかは、レイヤかブロックに従う。
+                let [how, .., opacity] = p.value.parse().unwrap_or(0_u32).to_be_bytes();
+                self.is_transparent = how == 2 && opacity != u8::MAX;
+            }
             _ => {}
         }
     }
@@ -112,6 +125,8 @@ pub(super) struct Looks {
     layer_lineweights: usize,
     wide: usize,
     thick: usize,
+    transparent: usize,
+    scaled: usize,
     recolored: usize,
     byblock: usize,
     layer_linetypes: usize,
@@ -141,17 +156,22 @@ impl Looks {
     ///
     /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。
     pub(super) fn count(&mut self, own: &OwnLooks, layer: &str) {
-        if own.linetype.is_some() || own.lineweight.is_some() {
+        if own.linetype.is_some() || own.lineweight.is_some() || own.is_scaled {
             let of_layer = self.layers.get(layer).copied();
             let (linetype, lineweight) =
                 of_layer.unwrap_or((LineType::Continuous, DEFAULT_LINEWEIGHT));
+            let mut shown = linetype;
             if let Some(name) = &own.linetype {
-                self.linetypes += usize::from(self.linetype(name) != linetype);
+                shown = self.linetype(name);
+                self.linetypes += usize::from(shown != linetype);
             }
+            // 実線に、尺度は関係ない。
+            self.scaled += usize::from(own.is_scaled && shown != LineType::Continuous);
             let differs = own.lineweight.is_some_and(|weight| weight != lineweight);
             self.lineweights += usize::from(differs);
         }
         self.thick += usize::from(own.is_thick);
+        self.transparent += usize::from(own.is_transparent);
         self.wide += usize::from(own.is_wide);
         self.recolored += usize::from(own.is_recolored);
         self.byblock += usize::from(own.is_byblock);
@@ -175,6 +195,8 @@ impl Looks {
             ("レイヤの線の太さ", self.layer_lineweights),
             ("ポリラインの太さ", self.wide),
             ("厚み", self.thick),
+            ("透過", self.transparent),
+            ("図形ごとの線種の尺度", self.scaled),
         ];
         let some = all.into_iter().filter(|(_, count)| *count > 0);
         let mut lost: Vec<Lost> = some.map(|(name, count)| Lost::look(name, count)).collect();
