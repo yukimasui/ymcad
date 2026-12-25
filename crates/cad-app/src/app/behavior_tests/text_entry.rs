@@ -179,16 +179,41 @@ fn keys_during_a_conversion_belong_to_the_ime() {
     assert!(texts(&h).is_empty());
 }
 
-/// 変換中は、欄が動かない（IME の候補の窓が付いて出る）。行が増えて仮の形が伸びても。
+/// 変換中は、欄が動かない（IME の候補の窓が付いて出る）。中央揃えの文字が左右に伸びても。
 #[test]
 fn the_field_stays_put_during_a_conversion() {
-    let mut h = typing_at_p1(true);
+    let mut h = app();
+    hover(&mut h, P1);
+    for typed in ["T", "J", "MC"] {
+        run(&mut h, typed);
+    }
+    click(&mut h, P1);
     type_text(&mut h, "1 行目");
     let before = field(&h);
     for text in ["あ", "あい", "愛"] {
         frame(&mut h, [preedit(text)]);
         settle(&mut h);
         assert_eq!(field(&h), before, "{text}");
+    }
+    frame(&mut h, [commit("愛")]);
+    settle(&mut h);
+    assert!(field(&h).left() < before.left(), "確定したら追いつく");
+}
+
+/// 変換中にクリックしても、IME を 1 フレームも止めない（止めると、OS の側の変換が取り消される）。
+#[test]
+fn a_click_does_not_stop_the_ime() {
+    let mut h = typing_at_p1(true);
+    frame(&mut h, [preedit("しんしつ")]);
+    settle(&mut h);
+    let press = |down| button(P2, PointerButton::Primary, down);
+    for events in [
+        vec![Event::PointerMoved(P2), press(true)],
+        vec![press(false)],
+        vec![],
+    ] {
+        frame(&mut h, events);
+        assert!(h.output().platform_output.ime.is_some());
     }
 }
 
@@ -710,4 +735,32 @@ fn a_component_inside_an_edit_is_refused() {
     assert_eq!(contents(&h), ["窓"]);
     assert!(h.state().session.editing().is_some());
     assert!(!shows(&h, "文字を入力"));
+}
+
+/// コマンドを終わらせたクリックに続けてもう 1 回押しても、打ち直しにならない。
+#[test]
+fn the_click_that_ends_a_command_does_not_start_an_edit() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let id = add_text(&mut h, P2, "居間");
+    // 履歴の欄を伸びきらせる。クリックの間に作図領域が縮むと、2 回目が文字に当たらない。
+    for _ in 0..5 {
+        run(&mut h, "L");
+        press(&mut h, Key::Escape);
+    }
+    // 文字に重ならない線を動かし、目的点に文字の上を指す。
+    run(&mut h, "L");
+    for x in [500.0, 550.0] {
+        click(&mut h, egui::pos2(x, 450.0));
+    }
+    press(&mut h, Key::Escape);
+    run(&mut h, "M");
+    click(&mut h, egui::pos2(525.0, 450.0));
+    press(&mut h, Key::Enter);
+    click(&mut h, egui::pos2(300.0, 450.0));
+    let before = lines(&h);
+    double_click_text(&mut h, id);
+    assert_ne!(lines(&h), before, "前提: 線が動いて終わった");
+    assert_eq!(h.state().session.active_command(), None);
+    assert_eq!(typing(&h), None);
 }
