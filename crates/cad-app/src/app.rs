@@ -74,18 +74,45 @@ const DRAG_THRESHOLD_PX: f32 = 10.0;
 /// 動的入力がオフで効いていない間の、ステータスバーの `HINT` の ON の色の濃さ（Issue #27）。
 const HINT_DORMANT_OPACITY: f32 = 0.45;
 
-/// 開いた後、作図領域の大きさの変化に全体表示を追わせる時間 [秒]。
+/// 全体表示の後、作図領域の大きさの変化に追わせる時間 [秒]。
 const FIT_SETTLE_SECONDS: f64 = 1.0;
+/// 履歴を広げても、作図領域・プロンプト・ステータスバーに残す高さ [px]。
+const HISTORY_LEAVES: f32 = 240.0;
 /// 最大化を頼んでから、効くのを待つ時間の上限 [秒]（対応しないウィンドウマネージャがある）。
 const MAXIMIZE_WAIT_SECONDS: f64 = 3.0;
 
-/// 開いた図面の全体表示の状態。
-#[derive(Clone, Copy, Debug, Default)]
-struct FitAfterOpen {
+/// 何を画面に収めるか。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FitTo {
+    /// 図形。1 つも無ければ視点を変えない（図面を開いたとき）。
+    Shapes,
+    /// 図形。1 つも無ければ既定の図面範囲（ZOOM EXTENTS）。
+    Extents,
+    /// 図面範囲と図形（ZOOM ALL・起動したとき）。
+    All,
+}
+
+/// 全体表示の最中。
+///
+/// 作図領域の大きさが変わっても図は動かない（ADR-0059）ので、全体表示の直後に大きさが変わると、
+/// 収めたはずの図がずれたままになる。落ち着くまで合わせ直す。
+#[derive(Clone, Copy, Debug)]
+struct Fitting {
+    to: FitTo,
     /// 最後に合わせたときの作図領域の大きさ。
     size: Option<egui::Vec2>,
     /// 時間を数え始めた時刻 [秒]。
     since: Option<f64>,
+}
+
+impl Fitting {
+    fn new(to: FitTo) -> Self {
+        Self {
+            to,
+            size: None,
+            since: None,
+        }
+    }
 }
 
 /// 起動時の最大化の要求。
@@ -303,8 +330,8 @@ pub struct CadApp {
     draw_timer: DrawTimer,
     /// 起動直後に一度だけ図面範囲へフィットさせるためのフラグ。
     initialized: bool,
-    /// ファイルを開いたので全体表示にしている最中（Issue #113）。
-    fit_after_open: Option<FitAfterOpen>,
+    /// 全体表示にしている最中（Issue #113・#121）。
+    fitting: Option<Fitting>,
     /// 起動時にウィンドウを最大化する要求の進み具合。
     maximize: Maximize,
     /// ステータスバーの座標の欄の文字数。一度広がったら縮めない（[`coord_width_for`]）。
@@ -352,7 +379,7 @@ impl CadApp {
             font_status,
             draw_timer: DrawTimer::new(),
             initialized: false,
-            fit_after_open: None,
+            fitting: None,
             maximize: Maximize::Done,
             coord_width: COORD_MIN_WIDTH,
         }
@@ -405,6 +432,7 @@ impl CadApp {
         if self.component_panel.is_open() != s.component_panel {
             self.component_panel.toggle();
         }
+        self.session.cmdline.set_history_rows(s.history_rows);
         self.window = WindowState {
             size: egui::vec2(s.window_width, s.window_height),
             maximized: s.maximized,
@@ -427,6 +455,7 @@ impl CadApp {
             layer_panel: self.layer_panel.is_open(),
             properties_panel: self.properties_panel.is_open(),
             component_panel: self.component_panel.is_open(),
+            history_rows: self.session.cmdline.history_rows(),
             window_width: self.window.size.x,
             window_height: self.window.size.y,
             maximized: self.window.maximized,
@@ -497,33 +526,30 @@ impl CadApp {
         }
     }
 
-    /// ZOOM EXTENTS の対象範囲。図面が空なら既定の図面範囲を使う。
-    fn extents(&self) -> Aabb {
-        let b = self.drawing_bounds();
-        if b.is_empty() {
-            default_drawing_limits()
-        } else {
-            b
+    /// 全体表示で収める範囲。空なら視点を変えない。
+    fn fit_bounds(&self, to: FitTo) -> Aabb {
+        let shapes = self.drawing_bounds();
+        match to {
+            FitTo::Shapes => shapes,
+            FitTo::Extents if !shapes.is_empty() => shapes,
+            FitTo::Extents | FitTo::All => default_drawing_limits().union(shapes),
         }
     }
 
-    /// ZOOM ALL の対象範囲。図面限界と図形範囲の広い方。
-    fn all_bounds(&self) -> Aabb {
-        default_drawing_limits().union(self.drawing_bounds())
+    /// 全体表示にする。作図領域の大きさが落ち着くまで、[`Self::keep_fitting`] が合わせ直す。
+    fn fit(&mut self, to: FitTo) {
+        self.viewport.zoom_to_fit(self.fit_bounds(to), FIT_MARGIN);
+        self.fitting = Some(Fitting::new(to));
     }
 
     fn apply_view_action(&mut self, action: ViewAction) {
+        // 視点をほかへ動かしたら、前の全体表示には戻さない。
+        self.fitting = None;
         match action {
             ViewAction::Pan(delta) => self.viewport.pan_px(delta),
             ViewAction::ZoomAt { anchor, factor } => self.viewport.zoom_about(anchor, factor),
-            ViewAction::ZoomExtents => {
-                let b = self.extents();
-                self.viewport.zoom_to_fit(b, FIT_MARGIN);
-            }
-            ViewAction::ZoomAll => {
-                let b = self.all_bounds();
-                self.viewport.zoom_to_fit(b, FIT_MARGIN);
-            }
+            ViewAction::ZoomExtents => self.fit(FitTo::Extents),
+            ViewAction::ZoomAll => self.fit(FitTo::All),
             ViewAction::Reveal(b) => {
                 let seen = self.viewport.visible_model_rect();
                 if seen.contains_aabb(&b) {
@@ -619,10 +645,11 @@ impl CadApp {
         }
     }
 
-    fn command_area(&mut self, ui: &mut egui::Ui) {
+    /// `history_room` … 履歴に使ってよい高さ [px]。
+    fn command_area(&mut self, ui: &mut egui::Ui, history_room: f32) {
         let prompt = self.session.prompt();
         self.session.cmdline.set_note(self.session.aim_note());
-        self.session.cmdline.show_bottom(ui, &prompt);
+        self.session.cmdline.show_bottom(ui, &prompt, history_room);
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
         if !self.session.cmdline.frame_is_dynamic() {
@@ -849,7 +876,7 @@ impl CadApp {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         if response.rect != self.viewport.rect() {
-            // カーソルの下の座標が変わる。ステータスバーは先に描いてあるので、もう 1 回描かないと、
+            // カーソルが作図領域の外になりうる。ステータスバーは先に描いてあるので、もう 1 回描かないと、
             // 次に何か起きるまで前の座標が残る。
             ui.ctx().request_repaint();
         }
@@ -857,11 +884,14 @@ impl CadApp {
 
         // 初回だけ図面範囲へ合わせる。以降はユーザーの操作に任せる。
         if !self.initialized && response.rect.width() > 0.0 {
-            let b = self.all_bounds();
-            self.viewport.zoom_to_fit(b, FIT_MARGIN);
             self.initialized = true;
+            match &mut self.fitting {
+                // 引数で渡されたファイルが空なら、既定の図面範囲を見せる。
+                Some(opened) => opened.to = FitTo::Extents,
+                None => self.fit(FitTo::All),
+            }
         }
-        self.fit_opened_drawing(ui, response.rect);
+        self.keep_fitting(ui, response.rect);
 
         let spent = self.press_is_spent(&response, ui);
         for action in input::collect_view_actions(&response, ui, &self.viewport, self.pan_spent) {
@@ -1103,13 +1133,13 @@ impl CadApp {
         }
     }
 
-    /// 開いた図面の全体表示。空の図面では視点を変えない。
+    /// 全体表示を、作図領域の大きさが落ち着くまで続ける。
     ///
-    /// 開いた直後は作図領域の大きさがまだ動く（開いた案内で画面下が伸びる、起動時の最大化が
-    /// 後から効く）。大きさが変わるたびに合わせ直し、[`FIT_SETTLE_SECONDS`] たつか、利用者が
+    /// 全体表示にした直後は、作図領域の大きさがまだ動くことがある（起動した最初のフレームの仮の大きさ、
+    /// 後から効く最大化）。大きさが変わるたびに合わせ直し、[`FIT_SETTLE_SECONDS`] たつか、利用者が
     /// 何か操作したら終わる。
-    fn fit_opened_drawing(&mut self, ui: &egui::Ui, canvas: egui::Rect) {
-        let Some(mut fit) = self.fit_after_open.take() else {
+    fn keep_fitting(&mut self, ui: &egui::Ui, canvas: egui::Rect) {
+        let Some(mut fit) = self.fitting.take() else {
             return;
         };
         let (now, acted) = ui.input(|i| {
@@ -1126,15 +1156,13 @@ impl CadApp {
             });
             (i.time, acted)
         });
-        // 開いたフレームの入力（確認の Enter など）は、開くための操作なので数えない。
+        // 頼んだフレームの入力（確認の Enter など）は、頼むための操作なので数えない。
         if fit.size.is_some() && acted {
             return;
         }
         if fit.size != Some(canvas.size()) && canvas.width() > 0.0 && canvas.height() > 0.0 {
-            let bounds = self.drawing_bounds();
-            if !bounds.is_empty() {
-                self.viewport.zoom_to_fit(bounds, FIT_MARGIN);
-            }
+            let bounds = self.fit_bounds(fit.to);
+            self.viewport.zoom_to_fit(bounds, FIT_MARGIN);
             fit.size = Some(canvas.size());
         }
         // 最大化を待っている間は、時間を数え始めない。
@@ -1144,7 +1172,7 @@ impl CadApp {
                 return;
             }
         }
-        self.fit_after_open = Some(fit);
+        self.fitting = Some(fit);
         ui.ctx().request_repaint();
     }
 
@@ -1967,7 +1995,7 @@ impl CadApp {
         let Self {
             // 図面そのものは呼び出し側が入れ替え済み。
             doc: _,
-            // 視点はここでは動かさない。開いたときの全体表示は `fit_after_open` で行う。
+            // 視点はここでは動かさない。開いたときの全体表示は `fitting` で行う。
             viewport: _,
             session,
             snap,
@@ -2013,7 +2041,7 @@ impl CadApp {
             font_status: _,
             draw_timer: _,
             initialized: _,
-            fit_after_open,
+            fitting,
             // ウィンドウの状態で、図面の ID を持たない。
             maximize: _,
             coord_width,
@@ -2039,7 +2067,7 @@ impl CadApp {
         // 前の図面のグリップを掴んだドラッグ（`document_replaced` がグリップを取り消している）。
         *ignore_release = false;
         // 前に開いた図面の全体表示が残っていても、入れ替えた後（NEW）には掛けない。
-        *fit_after_open = None;
+        *fitting = None;
         // 前の図面の選択・取り消しの履歴に対して開いたメニュー。
         context_menu.reset();
         // 前の図面で押したボタン。
@@ -2158,7 +2186,7 @@ impl CadApp {
             }
             FileOutcome::Opened(notice) => {
                 self.drop_derived_state();
-                self.fit_after_open = Some(FitAfterOpen::default());
+                self.fitting = Some(Fitting::new(FitTo::Shapes));
                 self.tell(notice);
             }
             FileOutcome::Failed(msg) => self.session.cmdline.error(msg),
@@ -2577,6 +2605,8 @@ impl CadApp {
 impl eframe::App for CadApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // どの操作の処理よりも先。このフレームの操作で出た知らせを、前の知らせと分ける。
+        self.session.cmdline.note_user_action(&ctx);
         // 順序に依存する: `handle_file_input` が先でなければ、このフレームで開いた
         // モーダルを `begin_frame` が知らず、1 フレーム分キーを奪ってしまう（Issue #24）。
         // 一覧はこのフレームの中で閉じうるので、描く前の状態を覚える。
@@ -2629,12 +2659,16 @@ impl eframe::App for CadApp {
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }
-        egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui));
+        let history_room = ui.available_height() - HISTORY_LEAVES;
+        egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui, history_room));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         self.layer_area(ui);
         self.component_area(ui);
         self.properties_area(ui);
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        self.session
+            .cmdline
+            .show_long_notice(&ctx, self.viewport.rect());
         self.dynamic_input_area(&ctx);
         self.text_editor.show(
             &ctx,

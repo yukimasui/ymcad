@@ -53,7 +53,7 @@ fn add(h: &mut Harness<'_, CadApp>, geoms: Vec<Geometry>) -> Vec<EntityId> {
     ids
 }
 
-/// モデル座標の点の画面座標。履歴で作図領域が縮むので、使う直前に取る。
+/// モデル座標の点の画面座標。視点が変わると動くので、使う直前に取る。
 fn screen(h: &Harness<'_, CadApp>, at: Point2) -> egui::Pos2 {
     h.state().viewport().model_to_screen(at)
 }

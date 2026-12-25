@@ -48,6 +48,7 @@ mod rename;
 mod replaced_caches;
 mod select_all;
 mod shift_ortho;
+mod steady_view;
 mod step_back;
 mod stretch;
 mod suggestions;
@@ -1282,7 +1283,7 @@ mod panel_during_command {
         (h, l1)
     }
 
-    /// i 本目の線分上の点（画面座標）。履歴で作図領域が縮むので、毎回モデル座標から取る。
+    /// i 本目の線分上の点（画面座標）。視点が変わると動くので、毎回モデル座標から取る。
     fn on_line(h: &Harness<'_, CadApp>, i: usize, t: f64) -> egui::Pos2 {
         let l = lines(h)[i];
         h.state().viewport.model_to_screen(l.a.lerp(l.b, t))
@@ -1844,8 +1845,7 @@ fn direct_distance_works_in_both_modes() {
     for on in [false, true] {
         let (mut h, base) = line_with_first_point(on);
         type_text(&mut h, "100");
-        // 向きは確定した時点のカーソルから決まる。画面下の履歴が伸びると作図領域が
-        // 縮んで P2 のモデル座標が変わるので、確定前に取っておく。
+        // 向きは確定した時点のカーソルから決まるので、確定前に取っておく。
         let cursor = h.state().cursor_model.expect("カーソルはキャンバスの上");
         press(&mut h, egui::Key::Enter);
         let toward = cursor - base;
@@ -2420,7 +2420,7 @@ fn mirror_yes_no_prompt_is_not_tracked() {
 
     type_text(&mut h, "MI");
     press(&mut h, egui::Key::Enter);
-    // 線分の中点を選ぶ。履歴が伸びて作図領域が縮むので、画面位置はモデル座標から取り直す。
+    // 線分の中点を選ぶ。画面位置はモデル座標から取り直す。
     let l = lines(&h)[0];
     let mid = h.state().viewport.model_to_screen(l.a.lerp(l.b, 0.5));
     click(&mut h, mid);

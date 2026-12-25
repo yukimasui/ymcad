@@ -54,7 +54,7 @@ fn app_with(geoms: Vec<Geometry>) -> (Harness<'static, CadApp>, Vec<EntityId>) {
     (h, ids)
 }
 
-/// モデル座標の点に乗せる。履歴で作図領域が縮むので、画面の位置は毎回求める。
+/// モデル座標の点に乗せる。視点が変わると動くので、画面の位置は毎回求める。
 fn hover_at(h: &mut Harness<'_, CadApp>, at: Point2) {
     let pos = h.state().viewport.model_to_screen(at);
     hover(h, pos);

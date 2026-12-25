@@ -20,6 +20,7 @@ pub mod coord;
 pub mod dimension;
 pub mod dynamic;
 pub mod hint;
+pub mod history;
 pub mod keys;
 pub mod prompt;
 
@@ -31,6 +32,7 @@ use cad_core::geom::Point2;
 use self::dimension::{DimKind, DimState, DimValues, Field, Live, TabOutcome};
 use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
+use self::history::HistoryView;
 use self::keys::{DrawingKey, DrawingKeys};
 
 use crate::session::AimChoice;
@@ -38,10 +40,10 @@ use crate::tools::{self, CommandKind, CommandSpec};
 
 /// 履歴に残す行数。
 const HISTORY_LIMIT: usize = 200;
-/// 画面に見せる履歴の行数。
-const HISTORY_VISIBLE_ROWS: f32 = 10.0;
 /// 入力欄の `TextEdit` の ID。
 const INPUT_ID: &str = "ymcad_cmdline_input";
+/// 入力欄の余白 [px]。
+const INPUT_MARGIN: egui::Margin = egui::Margin::symmetric(4, 2);
 /// 変換中の目印。
 const COMPOSING_BADGE: &str = "[変換中]";
 /// `[変換中]` の色。
@@ -287,6 +289,8 @@ pub struct CommandLine {
     /// `composing` が真の間は解釈してはいけない。
     input: String,
     history: VecDeque<HistoryLine>,
+    /// 履歴の見せ方。
+    view: HistoryView,
     /// 直前に実行したコマンド名（空 Enter による再実行用）。
     last_command: Option<String>,
     /// IME で変換中か。
@@ -431,6 +435,7 @@ impl CommandLine {
         Self {
             input: String::new(),
             history: VecDeque::new(),
+            view: HistoryView::default(),
             last_command: None,
             composing: false,
             caret_to_end: false,
@@ -482,6 +487,7 @@ impl CommandLine {
             kind,
             text: text.into(),
         });
+        self.view.line_added();
         while self.history.len() > HISTORY_LIMIT {
             self.history.pop_front();
         }
@@ -515,7 +521,16 @@ impl CommandLine {
     /// 出した警告を取り下げる（履歴から消す）。
     pub fn retract_warning(&mut self, text: &str) {
         let kind = LineKind::Warning;
-        self.history.retain(|l| l.kind != kind || l.text != text);
+        let settled = self.history.len().saturating_sub(self.view.fresh());
+        let mut index = 0;
+        self.history.retain(|l| {
+            let gone = l.kind == kind && l.text == text;
+            if gone && index >= settled {
+                self.view.fresh_line_removed();
+            }
+            index += 1;
+            !gone
+        });
     }
 
     /// エラーを表示する。
@@ -536,6 +551,7 @@ impl CommandLine {
         let last = newest.next().filter(|l| l.kind == LineKind::Error);
         if last.is_some() && last == newest.next() {
             self.history.pop_back();
+            self.view.fresh_line_removed();
         }
     }
 
@@ -753,12 +769,14 @@ impl CommandLine {
     /// - 動的入力がオン … 履歴と、読み取り専用のプロンプト 1 行だけ。
     ///   入力欄と候補はカーソル横（[`Self::show_floating`]）に出る
     ///
-    /// `prompt` … 実行中コマンドの案内（例: `線分の始点を指定:`）
-    pub fn show_bottom(&mut self, ui: &mut egui::Ui, prompt: &str) {
-        self.show_history(ui);
+    /// `prompt` … 実行中コマンドの案内（例: `線分の始点を指定:`）。
+    /// `room` … 履歴に使ってよい高さ [px]
+    pub fn show_bottom(&mut self, ui: &mut egui::Ui, prompt: &str, room: f32) {
+        self.show_history(ui, room);
         if self.dynamic.frame_enabled {
             // プロンプトは下にも残す。カーソル横を見落としても、履歴の続きとして読める。
             ui.horizontal(|ui| {
+                ui.set_min_height(input_row_height(ui));
                 ui.monospace(prompt);
                 ui.weak(egui::RichText::new("（入力はカーソル横  F12 で切替）").small());
             });
@@ -767,6 +785,7 @@ impl CommandLine {
         self.show_suggestions(ui);
 
         ui.horizontal(|ui| {
+            ui.set_min_height(input_row_height(ui));
             ui.monospace(prompt);
             if let Some(note) = &self.note {
                 ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
@@ -829,6 +848,7 @@ impl CommandLine {
                     escape: true,
                 })
                 .desired_width(width)
+                .margin(INPUT_MARGIN)
                 // モーダルが出ている間は文字も受けない（Issue #24）。キー（Enter / Esc / Space）は
                 // `begin_frame` で奪わないが、文字は入力欄がフォーカスを持ったままだと入ってしまう。
                 // 描くのはやめない（描かないとフォーカスの扱いが変わる）。
@@ -1546,25 +1566,12 @@ impl CommandLine {
                 .color(ui.visuals().weak_text_color()),
         );
     }
+}
 
-    fn show_history(&self, ui: &mut egui::Ui) {
-        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-        egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .max_height(row_height * HISTORY_VISIBLE_ROWS)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for line in self.history() {
-                    let color = match line.kind {
-                        LineKind::Input => ui.visuals().text_color(),
-                        LineKind::Info => ui.visuals().weak_text_color(),
-                        LineKind::Warning => ui.visuals().warn_fg_color,
-                        LineKind::Error => ERROR_COLOR,
-                    };
-                    ui.colored_label(color, egui::RichText::new(&line.text).monospace());
-                }
-            });
-    }
+/// 画面下のプロンプトの行の高さ [px]。入力欄があってもなくても同じにする。
+fn input_row_height(ui: &egui::Ui) -> f32 {
+    let edit = ui.text_style_height(&egui::TextStyle::Monospace) + INPUT_MARGIN.sum().y;
+    edit.max(ui.spacing().interact_size.y).ceil()
 }
 
 /// egui の矩形を、配置の純粋関数が扱う領域に写す。

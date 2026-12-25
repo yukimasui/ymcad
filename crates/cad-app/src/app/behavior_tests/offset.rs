@@ -403,7 +403,7 @@ fn a_thousand_segments_do_not_slow_the_preview() {
     assert!(time.as_secs_f64() * 1000.0 < limit, "{time:?}");
 }
 
-/// 元の線から画面で `px` だけ離れた所を指す（履歴で作図領域が縮むので、使う直前に求める）。
+/// 元の線から画面で `px` だけ離れた所を指す（視点が変わると動くので、使う直前に求める）。
 fn click_beside(h: &mut Harness<'_, CadApp>, at: Point2, px: f32) {
     let pos = h.state().viewport.model_to_screen(at) - egui::vec2(0.0, px);
     hover(h, pos);

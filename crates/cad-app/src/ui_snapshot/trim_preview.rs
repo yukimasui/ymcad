@@ -1,7 +1,6 @@
 //! TRIM / EXTEND の結果プレビュー（Issue #34 段階 2）の見た目。
 //!
-//! 作図領域は履歴が伸びると上下に縮み、画面上の y がずれる（x はずれない）。
-//! 乗せる位置が図形から外れないよう、乗せる図形は縦の線分にする。
+//! 乗せる位置が上下に少しずれても図形から外れないよう、乗せる図形は縦の線分にする。
 
 use cad_core::command::AddEntities;
 use cad_core::geom::{Circle, Line, Point2, Polyline};

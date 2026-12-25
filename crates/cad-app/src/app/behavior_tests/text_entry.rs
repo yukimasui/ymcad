@@ -95,7 +95,7 @@ pub(super) fn on_text(h: &Harness<'_, CadApp>, id: EntityId) -> egui::Pos2 {
 }
 
 pub(super) fn double_click_text(h: &mut Harness<'_, CadApp>, id: EntityId) {
-    // 履歴が伸びると作図領域が縮むので、そのつど場所を取り直す。
+    // 視点が変わると動くので、そのつど場所を取り直す。
     let at = on_text(h, id);
     double_click(h, at);
 }
@@ -743,7 +743,7 @@ fn the_click_that_ends_a_command_does_not_start_an_edit() {
     let mut h = app();
     hover(&mut h, P1);
     let id = add_text(&mut h, P2, "居間");
-    // 履歴の欄を伸びきらせる。クリックの間に作図領域が縮むと、2 回目が文字に当たらない。
+    // 履歴が何行あっても、クリックの間に文字の場所は動かない。
     for _ in 0..5 {
         run(&mut h, "L");
         press(&mut h, Key::Escape);
