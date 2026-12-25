@@ -223,6 +223,8 @@ impl Session {
     pub fn new() -> Self {
         let mut cmdline = CommandLine::new();
         cmdline.info("ymcad — コマンド名またはエイリアスを入力してください (例: L, C, REC)");
+        // 図面を開いたときの札に、起動の案内を混ぜない。
+        cmdline.notices_read();
         Self {
             cmdline,
             selection: Selection::new(),

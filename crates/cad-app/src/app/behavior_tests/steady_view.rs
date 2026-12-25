@@ -146,6 +146,24 @@ fn the_history_keeps_its_height_in_whole_rows() {
     assert_eq!(canvas(&h), start, "動的入力がオフでも同じ高さ");
 }
 
+/// 上に続きがあるときだけ、その行数が出る。高さは変わらない。
+#[test]
+fn the_history_tells_how_many_rows_are_above() {
+    let mut h = app();
+    let start = canvas(&h);
+    assert!(h.query_by_label_contains("↑ あと").is_none());
+    for i in 0..9 {
+        h.state_mut().session.cmdline.info(format!("{i} 行目"));
+    }
+    settle(&mut h);
+    // 起動の案内と合わせて 10 行。
+    let mark = h.get_by_label("↑ あと 7 行").rect();
+    let (rect, pitch) = h.state().session.cmdline.history_drawn();
+    assert!(rect.contains_rect(mark), "{mark:?} / {rect:?}");
+    assert!(mark.height() <= pitch);
+    assert_eq!(canvas(&h), start);
+}
+
 /// 履歴の上の境目を、`dy` だけドラッグする。
 fn drag_edge(h: &mut Harness<'_, CadApp>, dy: f32) {
     let (rect, _) = h.state().session.cmdline.history_drawn();
@@ -256,6 +274,10 @@ fn a_long_notice_is_shown_whole_over_the_canvas() {
         .map(|n| n.rect())
         .find(|r| card.contains_rect(*r));
     assert!(warning.is_some(), "注意の頭から見える");
+    let greeting = h
+        .get_all_by_label_contains("ymcad — コマンド名")
+        .filter(|n| card.contains_rect(n.rect()));
+    assert_eq!(greeting.count(), 0, "起動の案内は混ぜない");
 
     // 読みながら見る所を変えても閉じない。何か打てば閉じる。
     hover(&mut h, P1);
