@@ -106,6 +106,9 @@ const SIMPLIFIED: [(&[&str], &str); 5] = [
     (&["立体や面"], "上から見た辺の線にしました"),
 ];
 
+/// 名前の表に無い種類（線や円）を、まとめて呼ぶ名前。
+pub(super) const SHAPE: &str = "図形";
+
 fn name_of(kind: &str) -> &str {
     NAMES
         .iter()
@@ -113,7 +116,7 @@ fn name_of(kind: &str) -> &str {
         .map_or(kind, |(name, _)| name)
 }
 
-fn listed(lost: &[Lost]) -> String {
+pub(super) fn listed(lost: &[Lost]) -> String {
     let each = lost.iter().map(|l| format!("{} {} 件", l.name, l.count));
     each.collect::<Vec<_>>().join("、")
 }
@@ -140,6 +143,15 @@ impl Kinds {
 
     /// 人に見せる名前で数え直す。多い順、同数なら名前順。
     pub(super) fn by_name(&self) -> Vec<Lost> {
+        self.counted(name_of)
+    }
+
+    /// [`by_name`](Self::by_name) と同じ。ただし、名前の表に無い種類は「図形」にまとめる。
+    pub(super) fn by_common_name(&self) -> Vec<Lost> {
+        self.counted(|kind| Some(name_of(kind)).filter(|n| *n != kind).unwrap_or(SHAPE))
+    }
+
+    fn counted<'a>(&'a self, name_of: impl Fn(&'a str) -> &'a str) -> Vec<Lost> {
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for (kind, n) in &self.0 {
             *counts.entry(name_of(kind)).or_default() += n;

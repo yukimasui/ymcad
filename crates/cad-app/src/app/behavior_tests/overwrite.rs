@@ -166,6 +166,48 @@ fn losing_only_looks_does_not_sound_like_losing_shapes() {
     assert_saved(&h, &path);
 }
 
+/// 何行もある文字は、行ごとに分かれて、1 つの文字には戻せない。書いた後に知らせるのでなく、先に聞く。
+/// 1 行に収まる文字だけなら聞かない。
+#[test]
+fn a_text_that_would_be_split_is_asked_about() {
+    let dir = TempDir::new("overwrite_split");
+    let path = dir.join("a.dxf");
+    let note = |text: &str| format!("0\nMTEXT\n8\n0\n10\n0\n20\n9\n40\n2\n71\n1\n1\n{text}\n");
+    let split = "行ごとの文字になるもの: 何行もある文字 1（形は残りますが、1 つの文字としては直せなくなります）";
+    for (rest, title, line) in [
+        ("", "このまま DXF に上書きすると、元に戻せません", split),
+        ("0\nHATCH\n8\n0\n", LOSES, split),
+        (
+            "0\nELLIPSE\n8\n0\n10\n0\n20\n0\n11\n9\n21\n0\n40\n0.5\n",
+            "このまま DXF に上書きすると、元に戻せません",
+            "ただの線や文字になるもの: 楕円 1・何行もある文字 1\
+             （形は残りますが、曲線や何行もある文字としては直せなくなります）",
+        ),
+    ] {
+        let original = write_dxf(&path, &[("ENTITIES", &(note(r"上\P下") + rest))]);
+        let (mut h, _) = edit(&path);
+        ctrl(&mut h, egui::Key::S);
+        assert!(asks(&h, title), "{line}");
+        assert!(asks(&h, line), "{line}");
+        press(&mut h, egui::Key::Escape);
+        assert_back(&h);
+        assert_eq!(bytes(&path), original);
+
+        ctrl(&mut h, egui::Key::S);
+        push(&mut h, "DXF に上書き", 0);
+        assert!(!h.state().files.is_modal() && !h.state().doc.is_dirty());
+        assert_ne!(bytes(&path), original);
+        draw_more(&mut h);
+        ctrl(&mut h, egui::Key::S);
+        assert!(!h.state().files.is_modal(), "1 度だけ聞く");
+    }
+
+    write_dxf(&path, &[("ENTITIES", &note("上"))]);
+    let (mut h, _) = edit(&path);
+    ctrl(&mut h, egui::Key::S);
+    assert_saved(&h, &path);
+}
+
 /// 図形のセクションの名前が壊れた DXF と、用紙（レイアウト）に図枠のある DXF も、黙って上書きしない。
 /// 用紙そのものの枠だけなら聞かない。
 #[test]

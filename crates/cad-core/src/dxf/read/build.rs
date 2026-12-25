@@ -28,7 +28,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::looks::Looks;
-use super::lost::{Kinds, Lost};
+use super::lost::{listed, Kinds, Lost, SHAPE};
 use super::objects::Handle;
 use super::range::{is_insert_sound, is_point_sound, Reaches};
 use super::xform::{transform_geometry, Affine, InsertXform, Shape};
@@ -276,7 +276,6 @@ impl Log {
         let others = [
             ("非表示の図形", self.tally.hidden.count()),
             ("傾いた図形", self.tally.oblique.count()),
-            ("値の壊れた図形", self.tally.broken.count()),
             ("ブロック参照", references),
             ("外部参照", self.xrefs.count),
             (
@@ -296,12 +295,18 @@ impl Log {
         if self.tally.meshes > 0 {
             drawn.push(Lost::drawn("メッシュ", self.tally.meshes));
         }
+        // 開いた時点では何も変わっていないので、警告には出さない。
+        if self.tally.multiline > 0 {
+            drawn.push(Lost::drawn("何行もある文字", self.tally.multiline));
+        }
         let mut gone = Kinds::default();
         gone.absorb(&self.tally.unread);
         gone.absorb(&self.tally.too_many);
         let mut lost = gone.by_name();
         // 絵のある寸法と無い寸法が混ざっていれば、同じ名前が 2 つ並ぶ。
         lost.extend(drawn);
+        let broken = self.tally.broken.by_common_name().into_iter();
+        lost.extend(broken.map(|l| Lost::new(format!("値の壊れた{}", l.name), l.count)));
         lost.extend(
             others
                 .into_iter()
@@ -361,8 +366,16 @@ impl Log {
             ));
         }
         if self.tally.broken.count() > 0 {
+            let kinds = self.tally.broken.by_common_name();
+            // 「図形」だけなら、言い足すことは無い。
+            let is_plain = kinds.iter().all(|l| l.name == SHAPE);
+            let kinds = if is_plain {
+                String::new()
+            } else {
+                format!("（{}）", listed(&kinds))
+            };
             w.push(format!(
-                "座標や大きさの値が壊れている図形 {} 件は読み込みませんでした",
+                "座標や大きさの値が壊れている図形 {} 件は読み込みませんでした{kinds}",
                 self.tally.broken.count()
             ));
         }

@@ -59,6 +59,7 @@ use lost::Kinds;
 use objects::{Handle, Objects};
 use text::{Outcome, Styles};
 
+use super::write::is_split;
 use super::{binary, deg_to_rad, encoding};
 use crate::document::Document;
 use crate::entity::Geometry;
@@ -801,7 +802,9 @@ struct Tally {
     meshes: usize,
     /// ymcad に同じ種類が無く、今ある図形の線にした図形。
     simplified: Kinds,
-    /// そのうち、曲線が多いので、粗く近似したものの件数。
+    /// 文字のまま読めたが、書くと行ごとに分かれる文字の件数。
+    multiline: usize,
+    /// `simplified` のうち、曲線が多いので、粗く近似したものの件数。
     coarse: usize,
     /// 曲線が多すぎるので読まなかった図形。
     too_many: Kinds,
@@ -848,6 +851,7 @@ impl Tally {
         self.broken.absorb(&other.broken);
         self.meshes += other.meshes;
         self.simplified.absorb(&other.simplified);
+        self.multiline += other.multiline;
         self.coarse += other.coarse;
         self.too_many.absorb(&other.too_many);
         self.broken_bulges += other.broken_bulges;
@@ -1265,6 +1269,8 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         tally.coarse += usize::from(reader.curves.is_coarse);
     } else if matches!(shape, RawShape::Lines(_)) {
         tally.meshes += 1;
+    } else if matches!(&shape, RawShape::Geom(Geometry::Text(text)) if is_split(text)) {
+        tally.multiline += 1;
     }
     out.entities.push(RawEntity {
         kind,

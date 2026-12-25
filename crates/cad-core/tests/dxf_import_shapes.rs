@@ -105,11 +105,12 @@ fn broken_curves_are_counted_and_the_rest_is_read() {
         panic!("円だけのはず")
     };
     assert_eq!((circle.center, circle.radius), (p(1.0, 2.0), 3.0));
-    let expected = "座標や大きさの値が壊れている図形 4 件は読み込みませんでした";
+    let expected =
+        "座標や大きさの値が壊れている図形 4 件は読み込みませんでした（自由曲線 3 件、楕円 1 件）";
     assert_eq!(report.warnings, [expected]);
     assert_eq!(
         lost(&report),
-        [("値の壊れた図形", 4)],
+        [("値の壊れた自由曲線", 3), ("値の壊れた楕円", 1)],
         "円になった楕円は、消えない"
     );
 }
@@ -320,7 +321,7 @@ fn dimensions_without_a_picture_are_counted_as_not_read() {
     assert!(report.document.entities().is_empty());
     let expected = [
         "読み込めない種類の図形は飛ばしました: 寸法 4 件",
-        "座標や大きさの値が壊れている図形 1 件は読み込みませんでした",
+        "座標や大きさの値が壊れている図形 1 件は読み込みませんでした（寸法 1 件）",
     ];
     assert_eq!(report.warnings, expected);
     assert_eq!(report.unread["DIMENSION"], 5);
@@ -486,7 +487,10 @@ fn broken_leaders_are_counted() {
     let good = leader(&[(0.0, 0.0), (1.0, 1.0)], "");
     let report = entities(&(far + &not_a_number + &one + &leader(&[], "") + &good));
     assert_eq!(report.unread["LEADER"], 4);
-    assert_eq!(lost(&report), [("値の壊れた図形", 4), ("引き出し線", 1)]);
+    assert_eq!(
+        lost(&report),
+        [("値の壊れた引き出し線", 4), ("引き出し線", 1)]
+    );
 }
 
 /// マルチ引き出し線。線が 2 本集まって、水平の部分から文字へ続く。
@@ -591,7 +595,7 @@ fn filled_shapes_are_drawn_as_outlines() {
             + &corners("SOLID", &[a, (f64::NAN, 0.0), c], "")
             + &corners("TRACE", &[a, (1e12, 0.0), c], "")),
     );
-    assert_eq!(lost(&report), [("値の壊れた図形", 4)]);
+    assert_eq!(lost(&report), [("値の壊れた塗りつぶし", 4)]);
 }
 
 /// 面は、上から見た辺。見えない辺は描かない。
@@ -650,7 +654,7 @@ fn construction_lines_stay_construction_lines() {
         ("作図線", 1, false),
         ("片側だけの作図線", 1, false),
         ("作図線", 1, true),
-        ("値の壊れた図形", 1, false),
+        ("値の壊れた作図線", 1, false),
     ];
     assert_eq!(each, expected);
     assert_eq!(entities.warnings.len(), 2, "{:?}", entities.warnings);
@@ -773,7 +777,12 @@ fn a_broken_color_or_plane_does_not_refuse_the_file() {
     let doc = &report.document;
     let colors: Vec<ColorSpec> = doc.entities().iter().map(|(_, e)| e.color).collect();
     assert_eq!(colors, [ColorSpec::ByLayer], "色の無いものと同じ");
-    assert_eq!(lost(&report), [("値の壊れた図形", 2), ("自由曲線", 1)]);
+    let expected = [
+        ("自由曲線", 1),
+        ("値の壊れた塗りつぶし", 1),
+        ("値の壊れた自由曲線", 1),
+    ];
+    assert_eq!(lost(&report), expected);
 
     // 前から読んでいる種類は、今までどおり、場所を言って断る（ADR-0070 の決定 4）。
     let text = section(
