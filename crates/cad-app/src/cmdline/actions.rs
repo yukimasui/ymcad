@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn picking_an_entity_with_an_option() {
         let a = build(
-            "1 本目の線分をクリック [半径(R)=10]:",
+            "1 本目の線をクリック [半径(R)=10/ポリライン全体(P)] <Enter で終了>:",
             Stage {
                 wants_entity: true,
                 ..Stage::default()
@@ -621,7 +621,7 @@ mod tests {
             false,
             BOTH_ON,
         );
-        assert_eq!(keys(&a), vec!["クリック", "R", "Esc"]);
+        assert_eq!(keys(&a), vec!["クリック", "R", "P", "Enter", "Esc"]);
         assert_eq!(find(&a, "R"), Some("半径=10"), "使われる値も出る");
         assert!(a.status.is_empty(), "図形を指す段階ではスナップは効かない");
     }

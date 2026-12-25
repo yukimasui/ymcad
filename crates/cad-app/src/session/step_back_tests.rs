@@ -307,6 +307,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 T("R"),
                 E,
                 C(31.0, 0.0),
+                T("P"),
             ],
         ),
         (
@@ -318,6 +319,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 C(2.0, 0.0),
                 C(5.0, 3.0),
                 C(31.0, 0.0),
+                T("P"),
             ],
         ),
         // 置く → 角の切り替え → 続けて置く → 通過点。
@@ -781,21 +783,30 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 2);
-    assert_eq!(s.prompt(), "2 本目の線分をクリック [半径(R)=3]:");
+    assert_eq!(
+        s.prompt(),
+        "2 本目の線をクリック [半径(R)=3] <Shift を押している間は角をつなぐ>:"
+    );
     click(&mut s, &mut doc, 0.0, 8.0);
     assert_eq!(doc.entities().len(), 3, "2 本目から打ち直せる");
     u(&mut s, &mut doc);
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)=3]:");
+    assert_eq!(
+        s.prompt(),
+        "1 本目の線をクリック [半径(R)=3/ポリライン全体(P)] <Enter で終了>:"
+    );
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "半径を指定 <Enter で 3 のまま>:");
+    assert_eq!(
+        s.prompt(),
+        "半径を指定（0 で角をつなぐ） <Enter で 3 のまま>:"
+    );
     assert!(
         cad_core::geom::tolerance::eq_len(s.settings.fillet_radius, 3.0),
         "覚えた半径は戻さない"
     );
 }
 
-/// 断られた FILLET は 1 本目からやり直しになるので、手に数えて 2 本目待ちへ戻れる。
+/// 断られた FILLET は 1 本目を覚えたままなので、手に数えない。すぐ別の線を指せて、戻すと 1 本目待ち。
 #[test]
 fn a_refused_corner_can_be_retried_from_the_second_pick() {
     let (mut s, mut doc) = (Session::new(), Document::new());
@@ -807,11 +818,11 @@ fn a_refused_corner_can_be_retried_from_the_second_pick() {
     click(&mut s, &mut doc, 8.0, 5.0);
     assert_eq!(errors(&s).len(), 1, "前提: 平行で断られた");
     assert_eq!(doc.entities().len(), 3);
-    let revision = doc.revision();
+    assert!(s.prompt().starts_with("2 本目の線"), "{}", s.prompt());
 
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "2 本目の線分をクリック [半径(R)=1]:");
-    assert_eq!(doc.revision(), revision, "図面は変えていないので戻さない");
+    assert!(s.prompt().starts_with("1 本目の線"), "{}", s.prompt());
+    click(&mut s, &mut doc, 8.0, 0.0);
     click(&mut s, &mut doc, 0.0, 30.0);
     assert_eq!(doc.entities().len(), 4, "丸められた: {:?}", errors(&s));
 }
@@ -933,7 +944,10 @@ fn steps_that_did_not_touch_the_drawing_can_always_go_back() {
     click(&mut s, &mut doc, 55.0, 0.0);
     panel_change(&mut s, &mut doc);
     u(&mut s, &mut doc);
-    assert_eq!(s.prompt(), "1 本目の線分をクリック [半径(R)=3]:");
+    assert_eq!(
+        s.prompt(),
+        "1 本目の線をクリック [半径(R)=3/ポリライン全体(P)] <Enter で終了>:"
+    );
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 4, "丸めた手は戻さない");
     assert_eq!(count(&s, STEP_BACK_BLOCKED), 1);
@@ -979,7 +993,7 @@ fn a_restored_tool_does_not_keep_a_locked_entity() {
     add_line(&mut doc, p(0.0, 5.0), p(10.0, 5.0));
     feed(&mut s, &mut doc, "F");
     click(&mut s, &mut doc, 8.0, 0.0);
-    click(&mut s, &mut doc, 8.0, 5.0); // 平行で断られ、1 本目待ちに戻る
+    feed(&mut s, &mut doc, "P"); // 1 本目を忘れて、ポリライン全体を待つ
     s.apply_external(
         Box::new(SetLayerProperties::new(LayerId::ZERO).locked(true)),
         &mut doc,

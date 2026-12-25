@@ -157,7 +157,7 @@ impl Session {
     /// 図面へ適用しようとして断られた手の控え。**ツールの段階が進んだときだけ**積む。
     ///
     /// 交点の無い線をクリックした TRIM のように何も変わらなかった手を数えると、「1 つ戻しました」と
-    /// 出るのに何も戻らない。FILLET は断られると 1 本目からやり直しになるので、数えて 2 本目待ちへ戻れるようにする。
+    /// 出るのに何も戻らない。断られて前の段階へ戻るツールなら、数えて、指し直せるようにする。
     pub(super) fn record_refused_step(&mut self, step: Step, now: &dyn Tool, doc: &Document) {
         if step.is_followed_by(now) {
             self.record_step(step, false, doc);
