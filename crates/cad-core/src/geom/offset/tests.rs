@@ -387,15 +387,61 @@ fn random_square_shapes_keep_the_distance_and_miss_nothing() {
 #[test]
 #[ignore = "数分かかる"]
 fn many_random_shapes_keep_the_distance() {
-    for seed in 0..40 {
-        run_random(1000 + 2 * seed, 1000);
-        run_steps(5000 + 2 * seed, 100);
-    }
+    // 時間がかかるので、種を分けて並行に流す。
+    std::thread::scope(|s| {
+        for first in 0..4 {
+            s.spawn(move || {
+                for seed in (first..40).step_by(4) {
+                    run_random(1000 + 2 * seed, 1000);
+                    run_steps(5000 + 2 * seed, 100);
+                }
+            });
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
 // 決まった形
 // ---------------------------------------------------------------------------
+
+/// 折れているのが分からないほど浅い角でも、線が途切れない。
+///
+/// 2 本がほとんど平行なので、交点の位置は線に沿って大きく揺れる。
+#[test]
+fn a_corner_that_is_almost_straight_does_not_break_the_line() {
+    let mut rng = Lcg::new(77);
+    for step in 0..100 {
+        let bend = 10f64.powf(-11.0 + 0.1 * f64::from(step));
+        for _ in 0..12 {
+            let (d, turn) = (rng.next_f64(0.5, 60.0), rng.next_f64(0.0, 6.0));
+            let place = |x: f64, y: f64| Point2::ORIGIN + pt(x, y).to_vec().rotated(turn);
+            // 上下の辺の真ん中が、片方は内へ、片方は外へ、わずかに折れている。
+            let dip = 150.0 * bend;
+            for bulge in [0.0, 0.2, -0.2] {
+                let mut vertices = vec![
+                    PolyVertex::from(place(0.0, 0.0)),
+                    PolyVertex::from(place(150.0, dip)),
+                    PolyVertex::from(place(300.0, 0.0)),
+                    PolyVertex::from(place(300.0, 200.0)),
+                    PolyVertex::from(place(150.0, 200.0 + dip)),
+                    PolyVertex::from(place(0.0, 200.0)),
+                ];
+                vertices[2].bulge = bulge;
+                let p = Polyline::with_bulges(vertices, true);
+                for (side, corner) in [Side::Left, Side::Right]
+                    .into_iter()
+                    .flat_map(|s| [OffsetCorner::Sharp, OffsetCorner::Round].map(|c| (s, c)))
+                {
+                    let made = shift(&p, d, side, corner);
+                    assert!(
+                        made.len() == 1 && made[0].closed,
+                        "角 {bend:e} 距離 {d} {side:?} {corner:?}\n{p:?}\n→ {made:?}"
+                    );
+                }
+            }
+        }
+    }
+}
 
 fn only(found: Vec<Polyline>) -> Polyline {
     assert_eq!(found.len(), 1, "{found:?}");

@@ -306,6 +306,7 @@ impl Outline {
             .collect();
         let (candidates, tips) = self.candidates(&bodies, corner);
         let bands = self.bands(&bodies);
+        let used = used_bodies(&bodies, &candidates);
         let band_blocks = blocks(bands.iter().map(|b| b.bounds));
         let tip_blocks = blocks(tips.iter().map(|t| t.bounds));
 
@@ -325,7 +326,7 @@ impl Outline {
                     continue;
                 }
                 alive.remove(&band.edges, |m, normal| {
-                    self.is_in_band(c, i, band, bodies[i].as_ref(), m, normal)
+                    self.is_in_band(c, i, band, used[i].as_ref(), m, normal)
                 });
                 if alive.is_empty() {
                     break;
@@ -370,6 +371,7 @@ impl Outline {
     }
 
     /// 候補 `c` の上の点 `m`（`normal` は進行方向の左）が、区間 `i` の帯の中にあるか。
+    /// `body` … 区間 `i` をずらした線の、使う部分。
     fn is_in_band(
         &self,
         c: &Candidate,
@@ -502,15 +504,16 @@ impl Outline {
             .carrier
             .meet(&second.carrier)
             .filter(|x| (x.dist(vertex) - self.d).abs() <= gap)
-            .map(|x| {
-                (
-                    x.dist(vertex),
-                    param_on(&first.curve, x),
-                    param_on(&second.curve, x),
-                )
-            })
-            .find(|(_, t, u)| (0.0..=1.0).contains(t) && (0.0..=1.0).contains(u));
-        if let Some((_, t, u)) = hit {
+            .map(|x| (param_on(&first.curve, x), param_on(&second.curve, x)));
+        // 平行に近いほど、交点は線に沿って大きく揺れ、線の外に出ることもある。そのときは、重なりの
+        // 真ん中（どちらの端からも、すき間の半分）で切る。曲がりの分のずれは、すき間の 2 乗で小さい。
+        let half = 0.5 * gap;
+        let middle = (
+            1.0 - half / first.curve.length(),
+            half / second.curve.length(),
+        );
+        let on_both = |(t, u): &(f64, f64)| (0.0..=1.0).contains(t) && (0.0..=1.0).contains(u);
+        if let Some((t, u)) = hit.chain([middle]).find(on_both) {
             candidates[a].range.1 = t;
             candidates[b].range.0 = u;
         }
@@ -641,6 +644,32 @@ impl Outline {
         let is_flat = || p.area().abs() <= self.slack() * p.length();
         (!closed || (p.can_close() && !is_flat())).then_some(p)
     }
+}
+
+/// ずらした線のうち、浅い角で切り詰めた後に使う部分。
+///
+/// 切り捨てた余りは隣の線とほとんど重なっている。残しておくと、隣の線のほうが「同じ線が 2 本ある」と
+/// みなされて削られ、つなぎ目が空く。
+fn used_bodies(bodies: &[Option<Segment>], candidates: &[Candidate]) -> Vec<Option<Segment>> {
+    let mut used = bodies.to_vec();
+    for c in candidates {
+        let Some(body) = c.owner.and_then(|i| used[i].as_mut()) else {
+            continue;
+        };
+        let cut = |t: f64| {
+            let x = c.curve.point_at(t);
+            (param_on(body, x), x)
+        };
+        let (from, to) = c.range;
+        let start = if from > 0.0 {
+            cut(from)
+        } else {
+            (0.0, body.start())
+        };
+        let end = if to < 1.0 { cut(to) } else { (1.0, body.end()) };
+        *body = part(body, start, end);
+    }
+    used
 }
 
 /// 点 `x` まで `s` を延ばしたときの、`x` のパラメータ。`forward` なら終わりを、でなければ始まりを延ばす。
