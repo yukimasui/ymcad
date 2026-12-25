@@ -555,6 +555,16 @@ fn replacing_the_document_drops_the_grip_and_the_selection() {
     assert!(s.selection.is_empty(), "前の図面の ID を残さない");
 }
 
+/// 図面を入れ替えたら、前の図面のグリップの一覧も手放す。
+#[test]
+fn replacing_the_document_lets_go_of_the_list_of_grips() {
+    let (mut s, doc, _) = selected_line();
+    let shown = std::rc::Rc::downgrade(&s.grips(&doc, PICK));
+    assert!(shown.upgrade().is_some(), "前提: 使い回すために持っている");
+    s.document_replaced();
+    assert!(shown.upgrade().is_none());
+}
+
 /// リボンを押したらグリップを取り消し、選択を残したままそのコマンドを始める。
 #[test]
 fn a_ribbon_button_cancels_the_grip_and_keeps_the_selection() {
@@ -848,6 +858,18 @@ fn selected_group() -> (Session, Document, Vec<EntityId>) {
     let mut s = Session::new();
     ids.iter().for_each(|id| s.selection.insert(*id));
     (s, doc, ids)
+}
+
+/// 取り消し・やり直しは、一部だけ選んであったグループを広げない。
+#[test]
+fn undo_does_not_widen_a_partly_selected_group() {
+    let (mut s, mut doc, ids) = selected_group();
+    add(&mut doc, line_geom(p(50.0, 0.0), p(60.0, 0.0)));
+    s.selection.remove(ids[1]);
+    for command in ["UNDO", "REDO"] {
+        feed(&mut s, &mut doc, command);
+        assert_eq!(s.selection.to_vec(), [ids[0]], "{command}");
+    }
 }
 
 /// 自分で作ったグループも、真ん中の 1 つで全部動く。線の真ん中や端は掴めない。

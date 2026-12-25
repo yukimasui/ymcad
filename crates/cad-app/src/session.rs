@@ -4,11 +4,12 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use cad_core::component;
 use cad_core::geom::{Aabb, Point2};
-use cad_core::{Document, Entity, EntityId, Geometry};
+use cad_core::{Document, Entity, EntityId, Geometry, GroupId};
 
 use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
@@ -1030,6 +1031,9 @@ impl Session {
             Immediate::Undo | Immediate::Redo => {}
         }
 
+        let groups = selection::whole_groups_of(doc, &self.selection);
+        let crossed = selection::groups_of(doc, &self.crossed);
+        let mut is_across_edit = false;
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -1039,7 +1043,8 @@ impl Session {
             Ok(Some(name)) => {
                 self.cmdline
                     .info(format!("{}: {}", cmd.name(), display_name(name)));
-                if matches!(name, editing::ENTER_COMMAND | editing::EXIT_COMMAND) {
+                is_across_edit = matches!(name, editing::ENTER_COMMAND | editing::EXIT_COMMAND);
+                if is_across_edit {
                     self.follow_edit_history(cmd);
                 }
             }
@@ -1051,6 +1056,28 @@ impl Session {
             Err(e) => self.cmdline.error(format!("{}: {e}", cmd.name())),
         }
         self.selection.retain_editable(doc);
+        // 編集の境目では、選択は空のままにする（ADR-0079）。
+        if !is_across_edit {
+            self.select_members(&groups, &crossed, doc);
+        }
+    }
+
+    /// `groups` の、選べる一員を全部選ぶ。分解やその取り消しで一員が入れ替わっても、まとまりが欠けない。
+    ///
+    /// `crossed` は、図面が変わる前に交差窓で選んであったグループ。入れ替わった一員も、同じ窓で選んだことに
+    /// する。個別に選んだものにすると、続く STRETCH で、窓の外にあった矢印まで動く。
+    fn select_members(
+        &mut self,
+        groups: &BTreeSet<GroupId>,
+        crossed: &BTreeSet<GroupId>,
+        doc: &Document,
+    ) {
+        for id in selection::members_of(doc, groups) {
+            self.select_whole(id);
+        }
+        for id in selection::members_of(doc, &(groups & crossed)) {
+            self.crossed.insert(id);
+        }
     }
 
     /// コンポーネントの編集の出入りを取り消した・やり直した後に、編集中かどうかも合わせる。
@@ -1120,14 +1147,7 @@ impl Session {
                 let applied = self.apply_and_tell(cmd, name, None, doc);
                 let note = tool.note_for_groups().filter(|_| applied);
                 if let Some(note) = note.filter(|_| !groups.is_empty()) {
-                    for id in selection::members_of(doc, &groups) {
-                        self.select_whole(id);
-                    }
-                    // 交差窓で選んだグループの一員を分けたものも、同じ窓で選んだことにする。個別に選んだものに
-                    // すると、続く STRETCH で、窓の外にあった矢印まで動く。
-                    for id in selection::members_of(doc, &crossed) {
-                        self.crossed.insert(id);
-                    }
+                    self.select_members(&groups, &crossed, doc);
                     self.cmdline.info(note);
                 }
             }

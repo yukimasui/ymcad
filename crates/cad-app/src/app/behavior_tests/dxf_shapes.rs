@@ -147,6 +147,36 @@ fn an_exploded_dimension_stays_together() {
     assert_eq!(selected(&h).len(), 1);
 }
 
+/// 分解を取り消しても、やり直しても、選んだ寸法はまとまったまま。グリップは 1 つで、`Delete` で全部消える。
+#[test]
+fn an_exploded_dimension_stays_together_through_undo_and_redo() {
+    let dir = TempDir::new("dxf_shapes_explode_undo");
+    for steps in 0..4 {
+        let mut h = opened(&dir);
+        let all = h.state().doc.entities().len();
+        click_model(&mut h, ON_DIMENSION);
+        let whole = selected(&h);
+        run(&mut h, "X");
+        let exploded = selected(&h);
+        for step in 0..steps {
+            let (key, expected) = if step % 2 == 0 {
+                (egui::Key::Z, &whole)
+            } else {
+                (egui::Key::Y, &exploded)
+            };
+            ctrl(&mut h, key);
+            assert_eq!(selected(&h), *expected, "{step}");
+        }
+        let app = h.state();
+        let pick = app.viewport.px_to_model_len(crate::app::PICK_RADIUS_PX);
+        let grips = app.session.grips(&app.doc, pick);
+        assert!(!grips.is_empty());
+        assert!(grips.iter().all(|g| g.at == grips[0].at), "グリップは 1 つ");
+        press(&mut h, egui::Key::Delete);
+        assert_eq!(h.state().doc.entities().len(), all - PARTS, "{steps}");
+    }
+}
+
 /// 選んだ楕円には、線の上をもう一度クリックできるすき間がある。寄ると、間引いた所も掴める。
 #[test]
 fn a_selected_curve_can_still_be_clicked() {
@@ -250,13 +280,20 @@ fn corners(h: &Harness<'_, CadApp>) -> Vec<Point2> {
     points
 }
 
-/// 寸法の片側だけを右から左へ囲んで STRETCH すると、そちら側だけが動く。矢印を分解した後も同じ。
-/// クリックで選んで分解したものは、丸ごと動く。
+/// 寸法の片側だけを右から左へ囲んで STRETCH すると、そちら側だけが動く。矢印を分解した後も、それを取り消した
+/// 後・やり直した後も同じ。クリックで選んで分解したものは、丸ごと動く。
 #[test]
 fn a_dimension_stretches_on_the_side_that_was_crossed() {
     let dir = TempDir::new("dxf_shapes_stretch");
-    for (is_crossed, is_exploded) in [(true, false), (true, true), (false, true)] {
-        let what = format!("囲んだ {is_crossed}・分解した {is_exploded}");
+    for (is_crossed, steps) in [
+        (true, &[][..]),
+        (true, &["X"]),
+        (true, &["X", "U"]),
+        (true, &["X", "U", "REDO"]),
+        (false, &["X"]),
+        (false, &["X", "U"]),
+    ] {
+        let what = format!("囲んだ {is_crossed}・{steps:?}");
         let mut h = opened(&dir);
         if is_crossed {
             let screen = |x, y| h.state().viewport.model_to_screen(Point2::new(x, y));
@@ -266,9 +303,9 @@ fn a_dimension_stretches_on_the_side_that_was_crossed() {
             click_model(&mut h, ON_DIMENSION);
         }
         assert_eq!(selected(&h).len(), PARTS, "{what}");
-        if is_exploded {
-            run(&mut h, "X");
-            assert!(selected(&h).len() > PARTS, "{what}");
+        for step in steps {
+            run(&mut h, step);
+            assert_eq!(selected(&h).len() > PARTS, *step != "U", "{what}");
         }
         let before = corners(&h);
         run(&mut h, "S");
@@ -310,11 +347,8 @@ fn stretching_after_moving_by_the_grip_is_refused_like_after_move() {
     }
 }
 
-/// 部品の中の寸法は、編集中は 1 本ずつの図形（定義の中にグループは無い）。外の寸法は、編集中でも丸ごと動き、
-/// 部品には入らない。
-#[test]
-fn dimensions_can_be_grabbed_during_a_component_edit() {
-    let dir = TempDir::new("dxf_shapes_edit");
+/// [`write_dxf_with_shapes`] の図面の下に、寸法の入った部品も置いて開く。部品の寸法線のまん中も返す。
+fn opened_with_a_part(dir: &TempDir) -> (Harness<'static, CadApp>, Point2) {
     let path = dir.join("部品.dxf");
     write_dxf_with_shapes(&path);
     let text = std::fs::read_to_string(&path).expect("読める");
@@ -325,7 +359,15 @@ fn dimensions_can_be_grabbed_during_a_component_edit() {
     let mut h = app();
     open(&mut h, &path);
     h.run_steps(8);
-    let inside = Point2::new(ON_DIMENSION.x, ON_DIMENSION.y - 60.0);
+    (h, Point2::new(ON_DIMENSION.x, ON_DIMENSION.y - 60.0))
+}
+
+/// 部品の中の寸法は、編集中は 1 本ずつの図形（定義の中にグループは無い）。外の寸法は、編集中でも丸ごと動き、
+/// 部品には入らない。
+#[test]
+fn dimensions_can_be_grabbed_during_a_component_edit() {
+    let dir = TempDir::new("dxf_shapes_edit");
+    let (mut h, inside) = opened_with_a_part(&dir);
     enter_edit(&mut h, inside);
 
     click_model(&mut h, inside);
@@ -359,6 +401,25 @@ fn dimensions_can_be_grabbed_during_a_component_edit() {
     assert_eq!(lines.collect::<Vec<_>>(), [-14.0], "寸法線だけが上がった");
     click_model(&mut h, Point2::new(ON_DIMENSION.x, ON_DIMENSION.y - 6.0));
     assert_eq!(corners(&h), moved);
+}
+
+/// 編集の境目を取り消しで越えたら、丸ごと選んであった外の寸法も選び直さない（ADR-0079）。
+#[test]
+fn undoing_into_or_out_of_an_edit_leaves_nothing_selected() {
+    let dir = TempDir::new("dxf_shapes_edit_undo");
+    let (mut h, inside) = opened_with_a_part(&dir);
+    enter_edit(&mut h, inside);
+    click_model(&mut h, ON_DIMENSION);
+    assert_eq!(selected(&h).len(), PARTS, "前提: 外の寸法を丸ごと");
+    ctrl(&mut h, egui::Key::Z);
+    assert!(h.state().session.editing().is_none(), "前提: 編集の外へ");
+    assert_eq!(selected(&h), []);
+
+    click_model(&mut h, ON_DIMENSION);
+    assert_eq!(selected(&h).len(), PARTS);
+    ctrl(&mut h, egui::Key::Y);
+    assert!(h.state().session.editing().is_some(), "前提: 編集の中へ");
+    assert_eq!(selected(&h), []);
 }
 
 /// 開いただけ・取り消して戻しただけの図面は、未保存ではない。それでも、上書きすると消えるものがあれば聞く。

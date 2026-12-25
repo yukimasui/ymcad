@@ -298,6 +298,23 @@ pub fn groups_of(doc: &Document, selection: &Selection) -> BTreeSet<GroupId> {
     entities.filter_map(|e| e.group).collect()
 }
 
+/// `selection` に、選べる一員が全部入っているグループ。
+#[must_use]
+pub fn whole_groups_of(doc: &Document, selection: &Selection) -> BTreeSet<GroupId> {
+    let mut groups = groups_of(doc, selection);
+    if groups.is_empty() {
+        return groups;
+    }
+    for (id, entity) in doc.entities().iter() {
+        if let Some(group) = entity.group.filter(|g| groups.contains(g)) {
+            if !selection.contains(id) && is_selectable(doc, entity) {
+                groups.remove(&group);
+            }
+        }
+    }
+    groups
+}
+
 /// `groups` の、選べる一員すべて（[`expand_to_group`] と同じ判定）。
 #[must_use]
 pub fn members_of(doc: &Document, groups: &BTreeSet<GroupId>) -> Vec<EntityId> {

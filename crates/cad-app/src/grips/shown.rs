@@ -88,27 +88,18 @@ fn whole_groups(
     selection: &Selection,
     bound: &[EntityId],
 ) -> BTreeMap<GroupId, Point2> {
+    let wholes = selection::whole_groups_of(doc, selection);
     let mut selected: BTreeMap<GroupId, Vec<EntityId>> = BTreeMap::new();
     for id in selection
         .iter()
         .filter(|id| selection::is_editable(doc, *id))
     {
-        if let Some(group) = doc.entities().get(id).and_then(|e| e.group) {
+        let group = doc.entities().get(id).and_then(|e| e.group);
+        if let Some(group) = group.filter(|g| wholes.contains(g)) {
             selected.entry(group).or_default().push(id);
         }
     }
     selected.retain(|_, ids| ids.len() >= 2 && !ids.iter().any(|id| bound.contains(id)));
-    if selected.is_empty() {
-        return BTreeMap::new();
-    }
-    for (id, entity) in doc.entities().iter() {
-        let Some(group) = entity.group.filter(|g| selected.contains_key(g)) else {
-            continue;
-        };
-        if !selection.contains(id) && selection::is_editable(doc, id) {
-            selected.remove(&group);
-        }
-    }
     let place = |(group, ids): (GroupId, Vec<EntityId>)| Some((group, middle(doc, &ids)?));
     selected.into_iter().filter_map(place).collect()
 }
@@ -208,7 +199,7 @@ impl ShownGrips {
         grips
     }
 
-    /// 図面を入れ替えた。版番号が前の図面と重なりうるので捨てる。
+    /// 図面を入れ替えた。前の図面の一覧を持ち続けないように捨てる。
     pub fn clear(&self) {
         self.last.replace(None);
     }
