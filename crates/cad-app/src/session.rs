@@ -129,6 +129,7 @@ pub const MAX_GRIP_SELECTION: usize = 100;
 const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP で確定）";
 /// コンポーネントの編集を終えたときの案内。
 const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
+const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod steps;
 
@@ -280,6 +281,14 @@ impl Session {
         self.tool.as_ref().is_some_and(|t| t.wants_entity())
     }
 
+    /// カーソルを図形の点へ吸い付けるか。点を受け取らない段階で印を出すと、クリックで決まるように見える。
+    #[must_use]
+    pub fn wants_snap(&self) -> bool {
+        self.wants_point()
+            && !self.wants_entity()
+            && self.tool.as_ref().is_some_and(|t| t.takes_point())
+    }
+
     /// コンポーネントの編集中か。
     #[must_use]
     pub fn editing(&self) -> Option<&EditSession> {
@@ -299,7 +308,8 @@ impl Session {
         // 編集中に保存したファイルは、編集を終えた形をしている（`ToSave`）。そこから変えていなければ、
         // 終えた図面はファイルと同じ。
         let saved = !doc.is_dirty();
-        if session.leave_untouched(doc) {
+        let untouched = session.leave_untouched(doc);
+        if untouched {
             self.edit_history.undo();
         } else if let Err(reason) = session.finish(doc) {
             self.refuse_to_end(&session, &reason, doc);
@@ -312,12 +322,23 @@ impl Session {
         if saved {
             doc.mark_saved(None);
         }
-        self.cmdline.info(EDIT_ENDED);
+        self.cmdline.info(if untouched {
+            EDIT_ENDED_UNTOUCHED
+        } else {
+            EDIT_ENDED
+        });
         if let Some(note) = session.moved_to_another_layer(doc) {
             self.cmdline.warn(note);
         }
         let back = unseen::hidden_part(doc, session.entrance(), "を図面に戻しましたが");
         self.tell_unseen(back);
+        self.leave_selection();
+    }
+
+    /// 編集の内と外を行き来したので、選択を空にする。
+    ///
+    /// 外で選んであった図形が残ると、中身を消すつもりの Delete で、薄く出ている外の図面が消える（ADR-0079）。
+    fn leave_selection(&mut self) {
         self.selection.clear();
         self.forget_windows();
     }
@@ -1040,6 +1061,7 @@ impl Session {
             (None, true) => "コンポーネントの編集を始める前に戻りました",
             (None, false) => EDIT_ENDED,
         });
+        self.leave_selection();
         self.cmdline.stop_key_repeat();
     }
 
@@ -1113,7 +1135,7 @@ impl Session {
                 let shown = unseen::Before::new(doc, [instance]);
                 match EditSession::enter(doc, instance) {
                     Ok(session) => {
-                        self.selection.retain_existing(doc);
+                        self.leave_selection();
                         let before = self.editing.replace(session.clone());
                         self.edit_history.push(before, Some(session));
                         self.cmdline.info(EDITING_NOTE);
@@ -1275,7 +1297,7 @@ impl Session {
         self.forget_stale_windows();
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
-            ClickTarget::Point(p) => self.feed_tool(StepInput::Point(p), doc),
+            ClickTarget::Point(p) => self.point_clicked(p, doc),
             ClickTarget::Entity { id, at } => self.feed_tool(StepInput::Entity { id, at }, doc),
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
@@ -1296,6 +1318,26 @@ impl Session {
                 self.record_selecting(before, false, doc);
             }
         }
+    }
+
+    /// 点を待っている段階のクリック。数値を打ちかけていれば、見えている仮の形のとおり、その数値で
+    /// 確定する（[`Tool::click_confirms_typed`]）。読めない文字なら、`Enter` と同じように断る。
+    fn point_clicked(&mut self, p: Point2, doc: &mut Document) {
+        let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
+        if !self.cmdline.has_input() || !self.tool.as_deref().is_some_and(confirms) {
+            self.feed_tool(StepInput::Point(p), doc);
+            return;
+        }
+        if self.cmdline.is_composing() {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してからクリックしてください");
+            return;
+        }
+        let number = self.cmdline.typed_number();
+        let text = self.cmdline.take_input();
+        self.cmdline.push_line(LineKind::Input, format!("> {text}"));
+        let input = number.map_or(StepInput::Word(text), StepInput::Number);
+        self.feed_tool(input, doc);
     }
 
     /// 選択が空なら、交差窓の記録も捨てる（Issue #139）。

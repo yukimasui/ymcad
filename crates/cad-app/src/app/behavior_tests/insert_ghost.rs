@@ -1,6 +1,8 @@
 //! コンポーネントは、置く前に、置かれる形が見えること（Issue #142）。
 
-use cad_core::command::{AddLayer, DefineComponent, SetCurrentLayer, SetLayerProperties};
+use cad_core::command::{
+    AddEntities, AddLayer, DefineComponent, SetCurrentLayer, SetLayerProperties,
+};
 use cad_core::component::shown_parts;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, Vec2};
@@ -8,7 +10,7 @@ use cad_core::{AciColor, Entity, Geometry, LayerId};
 use egui_kittest::Harness;
 
 use super::component_cycles::button;
-use super::file_dialog::lines_of;
+use super::file_dialog::{ctrl, lines_of};
 use super::redo_ids::{errors, run};
 use super::{app_with_dynamic, click, hover, model, press, settle, type_text, CadApp, P1};
 use crate::cmdline::LineKind;
@@ -197,6 +199,124 @@ fn the_clicked_angle_is_the_shown_one() {
     assert!(!eq_len(placed[0].a.y, placed[0].b.y), "前提: 傾いている");
 }
 
+/// 角度や倍率を打ってから `Enter` の代わりにクリックしても、見えていた形で置かれる。打った数値が次の
+/// 段階の入力に回らない。
+#[test]
+fn a_click_confirms_the_typed_value() {
+    for on in [false, true] {
+        let mut h = drawing(on);
+        run(&mut h, "I");
+        run(&mut h, "MARU");
+        // 90° に回した形が、作図領域の上で切れない所。
+        let at = P1 + egui::vec2(0.0, 80.0);
+        click(&mut h, at);
+        let origin = h.state().session.last_point().expect("位置を決めた");
+        type_text(&mut h, "90");
+        click(&mut h, at + egui::vec2(150.0, 0.0));
+        assert_eq!(h.state().session.prompt(), "倍率を指定 <Enter で 1>:");
+        assert!(!h.state().session.cmdline.has_input(), "動的入力 {on}");
+        assert_placed(&h, &ghost(&h), (origin, 90.0, 1.0), "角度");
+
+        type_text(&mut h, "0.5");
+        click(&mut h, at + egui::vec2(150.0, 0.0));
+        assert_eq!(errors(&h), Vec::<String>::new(), "動的入力 {on}");
+        assert_placed(&h, &placed_lines(&h), (origin, 90.0, 0.5), "置いた");
+        assert!(!h.state().session.cmdline.has_input(), "動的入力 {on}");
+    }
+}
+
+/// 数値として読めない文字のままクリックしたら、`Enter` と同じように断る。倍率の段階で、何も打たずに
+/// クリックしたら、どうすればよいかを言う。
+#[test]
+fn a_click_without_a_usable_value_says_what_to_type() {
+    for on in [false, true] {
+        for by_click in [false, true] {
+            let mut h = drawing(on);
+            run(&mut h, "I");
+            run(&mut h, "MARU");
+            click(&mut h, P1);
+            type_text(&mut h, "9x");
+            if by_click {
+                click(&mut h, P1 + egui::vec2(150.0, 0.0));
+            } else {
+                press(&mut h, egui::Key::Enter);
+            }
+            assert_eq!(errors(&h), ["数値を指定してください"], "{on} {by_click}");
+            assert_eq!(h.state().session.prompt(), "回転角を指定 <Enter で 0>:");
+            assert!(!h.state().session.cmdline.has_input());
+
+            press(&mut h, egui::Key::Enter);
+            click(&mut h, P1 + egui::vec2(150.0, 0.0));
+            assert_eq!(
+                errors(&h).last().map(String::as_str),
+                Some("倍率は数字で打ってください。1 倍のままなら Enter か右クリック")
+            );
+            assert!(h.state().doc.entities().is_empty());
+        }
+    }
+}
+
+/// 値とスナップの名前が重ならない。点を受け取らない倍率の段階では、スナップの印を出さない。
+#[test]
+fn the_value_does_not_cover_the_snap_name() {
+    let mut h = drawing(true);
+    let target = line(0.0, LayerId::ZERO);
+    let add = AddEntities::one("LINE", target);
+    h.state_mut().doc.apply(Box::new(add)).expect("線");
+    run(&mut h, "I");
+    run(&mut h, "MARU");
+    click(&mut h, P1);
+    let end = h.state().viewport.model_to_screen(Point2::new(100.0, 0.0));
+    let rect_of = |h: &Harness<'_, CadApp>, word: &str| {
+        let rect = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with(word) => {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        };
+        h.output().shapes.iter().find_map(rect)
+    };
+    for off in [
+        egui::vec2(0.0, 0.0),
+        egui::vec2(3.0, 5.0),
+        egui::vec2(-3.0, -5.0),
+    ] {
+        hover(&mut h, end + off);
+        let name = rect_of(&h, "端点").expect("スナップの名前");
+        let value = rect_of(&h, "回転角 ").expect("値");
+        assert!(!name.intersects(value), "{off:?}: {name:?} {value:?}");
+    }
+    press(&mut h, egui::Key::Enter);
+    hover(&mut h, end + egui::vec2(1.0, 0.0));
+    assert!(h.state().snapped.is_none());
+    assert_eq!(rect_of(&h, "端点"), None);
+}
+
+/// 桁の多い値を打っても、画面を横切る長い文字にしない。
+#[test]
+fn a_huge_value_is_shown_short() {
+    let mut h = drawing(true);
+    run(&mut h, "I");
+    run(&mut h, "MARU");
+    click(&mut h, P1);
+    for (typed, angle, scale) in [
+        ("1e300", "回転角 1.000e300°", "倍率 1.000e300"),
+        ("1234567.5", "回転角 1234567.5°", "倍率 1234567.5"),
+    ] {
+        type_text(&mut h, typed);
+        assert_eq!(shown_text(&h, "回転角").as_deref(), Some(angle));
+        press(&mut h, egui::Key::Enter);
+        type_text(&mut h, typed);
+        assert_eq!(shown_text(&h, "倍率").as_deref(), Some(scale));
+        h.state_mut().session.cmdline.clear_input();
+        ctrl(&mut h, egui::Key::Z);
+    }
+    // 0 に近い値も同じ。
+    type_text(&mut h, "0.0000000000000000001");
+    let text = shown_text(&h, "回転角").expect("値");
+    assert!(text.chars().count() < 16, "{text}");
+}
+
 /// 極トラッキングが効いていても、カーソルのそばの角度は 1 つだけ。角度を打つと、打ったほうになる。
 #[test]
 fn only_one_angle_is_shown_while_tracking() {
@@ -284,6 +404,14 @@ fn an_empty_part_is_announced_too() {
     assert_eq!(
         lines_of(&h, LineKind::Warning),
         ["「文字だけ」は、中に図形が無いので、置いても見えません"]
+    );
+    click(&mut h, P1);
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().doc.entities().len(), 1);
+    assert_eq!(
+        lines_of(&h, LineKind::Warning),
+        ["「文字だけ」を置きましたが、中に図形が無いので見えません（Ctrl+Z で取り消し）"]
     );
 }
 

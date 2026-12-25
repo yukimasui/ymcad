@@ -649,7 +649,7 @@ impl CadApp {
     /// スナップは点の入力を待っている段階（図形を指す段階を除く。`canvas` の `snap_wanted` と同じ条件）、
     /// 直交・極は基準点のある点の指定（`Session::tracking_base`）で効く。
     fn hint_assists(&self) -> crate::cmdline::actions::Assists {
-        let snap_wanted = self.session.wants_point() && !self.session.wants_entity();
+        let snap_wanted = self.session.wants_snap();
         let now = self.drafting_now();
         let ortho = now.is_on(drafting::Mode::Ortho);
         crate::cmdline::actions::Assists {
@@ -866,7 +866,7 @@ impl CadApp {
         // 選択操作中にマーカーが出ると邪魔になるため。
         // 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など）でも効かせない。交点へ吸い付くと
         // 指した位置がずれ、TRIM がどちら側を切るか決められなくなる（ADR-0042）。
-        let snap_wanted = self.session.wants_point() && !self.session.wants_entity();
+        let snap_wanted = self.session.wants_snap();
         self.snapped = match (raw_cursor, snap_wanted) {
             (Some(c), true) => {
                 self.snap
@@ -990,7 +990,9 @@ impl CadApp {
         // 値は 1 つだけ出す。打ちかけの角度があると、形は打った角度で、極の角度とは違う。
         let readout = self.session.readout(self.cursor_model, &self.doc);
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
-            render::draw_readout(&painter, at, text);
+            // 吸着した点の右上には、スナップの名前が出る。
+            let named = self.snapped.map(|s| self.viewport.model_to_screen(s.point));
+            render::draw_readout(&painter, at, text, named);
         } else if let Some(hit) = &polar {
             render::draw_polar_label(&painter, &self.viewport, hit);
         }
@@ -1084,7 +1086,8 @@ impl CadApp {
         });
         // 新しく押した。OS のファイルダイアログの上で離すと、離した知らせは届かないので、押し直しで
         // 始め直す（でないと、ダイアログを閉じた後の最初のクリックが効かない）。左を押したまま右や中を
-        // 押したときは、左がまだ使えないボタンのまま。
+        // 押したときは、左がまだ使えないボタンのまま。パンは点も選択も変えないので、左とは別に、中を
+        // 押し直せば使える（左を離した知らせが届かなくても、次に左を押すまで待たせない）。
         if primary || ((secondary || middle) && !primary_down) {
             self.press_spent = false;
         }

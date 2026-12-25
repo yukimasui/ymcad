@@ -333,6 +333,17 @@ fn rotation_toward(origin: Point2, to: Point2) -> f64 {
     }
 }
 
+/// カーソルのそばに出す数値。桁が多ければ `1.500e300` の形にする（打ちかけの `1e300` を、数百桁の
+/// 文字にしない）。
+fn fmt_readout(v: f64) -> String {
+    let short = fmt_short(v);
+    if short.len() > 12 {
+        format!("{v:.3e}")
+    } else {
+        short
+    }
+}
+
 /// コンポーネントを配置する。
 ///
 /// 位置・回転角・倍率のどの段階でも、いま確定したら置かれる形を、仮の形で見せる（Issue #142）。
@@ -399,6 +410,20 @@ impl Tool for InsertTool {
     /// 定義名の段階だけ打ったまま受ける。回転角・倍率は数値として読ませる。
     fn wants_raw_text(&self) -> bool {
         matches!(self.state, InsertState::Naming)
+    }
+
+    fn takes_point(&self) -> bool {
+        matches!(
+            self.state,
+            InsertState::Position { .. } | InsertState::Rotation { .. }
+        )
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        matches!(
+            self.state,
+            InsertState::Rotation { .. } | InsertState::Scale { .. }
+        )
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -479,6 +504,9 @@ impl Tool for InsertTool {
             (InsertState::Position { .. }, _) => {
                 StepOutcome::Reject("挿入位置を指定してください".to_owned())
             }
+            (InsertState::Scale { .. }, StepInput::Point(_)) => StepOutcome::Reject(
+                "倍率は数字で打ってください。1 倍のままなら Enter か右クリック".to_owned(),
+            ),
             (_, _) => StepOutcome::Reject("数値を指定してください".to_owned()),
         }
     }
@@ -519,10 +547,10 @@ impl Tool for InsertTool {
                     // カーソルの向きは端数だらけなので、読める桁までにする。
                     normalize_deg((pointed * 10.0).round() / 10.0)
                 });
-                Some(format!("回転角 {}°", fmt_short(degrees)))
+                Some(format!("回転角 {}°", fmt_readout(degrees)))
             }
             InsertState::Scale { .. } => {
-                Some(format!("倍率 {}", fmt_short(ctx.typed.unwrap_or(1.0))))
+                Some(format!("倍率 {}", fmt_readout(ctx.typed.unwrap_or(1.0))))
             }
         }
     }

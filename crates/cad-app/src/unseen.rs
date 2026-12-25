@@ -90,6 +90,10 @@ fn hidden_drawing<'a>(created: impl Iterator<Item = &'a Entity>, doc: &Document)
 /// 部品 `replaced` を中身に置き換えて、見えなくなったものがあれば、その案内。`created` は、同じ操作で
 /// 図面に入った図形。
 fn lost_contents(replaced: &[&Entity], created: &[&Entity], doc: &Document) -> Option<String> {
+    if created.is_empty() {
+        // 消しただけ。大きな部品の中身を開いてまで比べない。
+        return None;
+    }
     let (defs, layers) = (doc.definitions(), doc.layers());
     let mut lost = ShapeCount::default();
     let mut rest = created;
@@ -142,10 +146,15 @@ fn contents_among(part: &Entity, created: &[&Entity], doc: &Document) -> Option<
         .or_else(|| find(&defs.get(inst.definition)?.entities))
 }
 
-/// 図面の部品 `id` が全部隠れていれば、「「名前」`what_was_done`、見えません」という案内。
+/// 図面の部品 `id` が全部隠れているか、中に図形が無ければ、「「名前」`what_was_done`、見えません」という案内。
 #[must_use]
 pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<String> {
     let entity = doc.entities().get(id)?;
+    if let Some(part) = empty_part(doc, entity) {
+        return Some(format!(
+            "「{part}」{what_was_done}、中に図形が無いので見えません（Ctrl+Z で取り消し）"
+        ));
+    }
     let (part, why) = why_hidden(doc, entity, "置いたレイヤ")?;
     Some(format!(
         "「{part}」{what_was_done}、{why}。{HOW_TO_SHOW}（Ctrl+Z で取り消し）"
@@ -157,15 +166,24 @@ pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<
 pub fn before_placing(doc: &Document, def: DefinitionId) -> Option<String> {
     let instance = Instance::new(def, Placement::at(Point2::ORIGIN));
     let entity = Entity::new(Geometry::Instance(instance), doc.layers().current());
-    let (defs, layers) = (doc.definitions(), doc.layers());
-    if component::count_shapes([&entity], defs, layers).total == 0 {
-        let part = &defs.get(def)?.name;
+    if let Some(part) = empty_part(doc, &entity) {
         return Some(format!(
             "「{part}」は、中に図形が無いので、置いても見えません"
         ));
     }
     let (part, why) = why_hidden(doc, &entity, "現在のレイヤ")?;
     Some(format!("「{part}」は、置いても、{why}。{HOW_TO_SHOW}"))
+}
+
+/// `entity` が、中に図形の無い部品（文字だけのブロックなど）なら、その名前。
+fn empty_part<'d>(doc: &'d Document, entity: &Entity) -> Option<&'d str> {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let Geometry::Instance(inst) = &entity.geom else {
+        return None;
+    };
+    let is_empty = component::count_shapes([entity], defs, layers).total == 0;
+    let part = defs.get(inst.definition).filter(|_| is_empty)?;
+    Some(&part.name)
 }
 
 /// 部品 `entity` が全部隠れていれば、名前と「〜が非表示なので見えません」。`its_layer` は、部品を置いた

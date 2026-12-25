@@ -44,6 +44,7 @@ const ON_WINDOW: Point2 = Point2 { x: 110.0, y: 180.0 };
 const NESTED: &str = "「枠」を編集中です。先に ENDCOMP で終えてください";
 /// 編集を終えたときの案内。
 const ENDED: &str = "コンポーネントの編集を終えました";
+const ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 fn line(length: f64, layer: LayerId) -> Entity {
     let line = Line::new(Point2::ORIGIN, Point2::new(length, 0.0));
@@ -262,6 +263,42 @@ fn editcomp_enters_the_selected_part_at_once() {
     assert!(h.state().session.editing().is_some(), "クリックで決める");
 }
 
+/// 編集に入ったら、外で選んであったものは選択から外れる。中身を消すつもりの Delete で、薄く出ている外の
+/// 図面が消えないように。取り消し・やり直しで出入りしたときも同じ（ADR-0079）。
+#[test]
+fn entering_an_edit_drops_the_selection() {
+    let (mut h, _) = app_with_a_dressed_frame(true);
+    let whole = drawing(&h);
+    let select_all = |h: &mut Harness<'_, CadApp>| {
+        run(h, "SELECTALL");
+        assert!(!h.state().session.selection.is_empty(), "前提: 選んだ");
+    };
+    let nothing_goes = |h: &mut Harness<'_, CadApp>, what: &str| {
+        let before = drawing(h);
+        assert!(h.state().session.selection.is_empty(), "{what}");
+        press(h, egui::Key::Delete);
+        assert_eq!(drawing(h), before, "{what}");
+    };
+
+    select_all(&mut h);
+    run(&mut h, "BE");
+    click_model(&mut h, ON_FRAME);
+    assert!(h.state().session.editing().is_some(), "前提: 編集に入った");
+    nothing_goes(&mut h, "編集に入った");
+
+    // 外の図形を選んでから、入ったのを取り消す。
+    click_model(&mut h, ON_WINDOW);
+    assert_eq!(h.state().session.selection.len(), 1, "前提: 外を選んだ");
+    run(&mut h, "U");
+    assert_eq!(drawing(&h), whole, "前提: 入る前に戻った");
+    nothing_goes(&mut h, "入ったのを取り消した");
+
+    select_all(&mut h);
+    run(&mut h, "REDO");
+    assert!(h.state().session.editing().is_some(), "前提: 入り直した");
+    nothing_goes(&mut h, "やり直しで入った");
+}
+
 /// 図面に置いたものは、画面ではどこでも「配置」と呼ぶ。「インスタンス」は出さない。
 #[test]
 fn the_screen_calls_a_placed_component_a_placement() {
@@ -314,7 +351,7 @@ fn an_edit_without_changes_leaves_the_drawing_as_it_was() {
     assert_eq!(drawing(&h), before);
     assert!(h.state().session.editing().is_none());
     let told = lines_of(&h, LineKind::Info);
-    assert_eq!(told.last().map(String::as_str), Some(ENDED));
+    assert_eq!(told.last().map(String::as_str), Some(ENDED_UNTOUCHED));
 
     run(&mut h, "REDO");
     assert_eq!(drawing(&h), inside, "編集に戻る");

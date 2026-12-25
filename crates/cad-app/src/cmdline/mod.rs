@@ -568,6 +568,11 @@ impl CommandLine {
         self.dynamic.anchor = Some(pos);
     }
 
+    /// 打ちかけの文字を取り出し、入力欄を空にする。変換中に呼んではいけない（ADR-0002）。
+    pub fn take_input(&mut self) -> String {
+        std::mem::take(&mut self.input)
+    }
+
     /// 入力欄を空にする。
     pub fn clear_input(&mut self) {
         self.input.clear();

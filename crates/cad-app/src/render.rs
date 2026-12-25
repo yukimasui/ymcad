@@ -691,6 +691,8 @@ pub fn draw_grip_label(painter: &egui::Painter, vp: &Viewport, group: &GripGroup
 
 /// スナップマーカーの一辺 [px]。
 const SNAP_MARKER_PX: f32 = 9.0;
+/// スナップの名前の 1 行の高さ [px]（少し余らせる）。
+const SNAP_NAME_LINE_PX: f32 = 18.0;
 /// マーカーの線幅 [px]。
 const SNAP_MARKER_STROKE_PX: f32 = 1.6;
 /// 「効いている」ことを示す色（黄緑）。スナップマーカーと、ステータスバーの
@@ -833,7 +835,17 @@ pub fn draw_polar_label(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) 
 }
 
 /// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
-pub fn draw_readout(painter: &egui::Painter, at: egui::Pos2, text: String) {
+///
+/// `named` … スナップの名前を出している点。名前と重ならないように、その 1 行上に描く。
+pub fn draw_readout(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    text: String,
+    named: Option<egui::Pos2>,
+) {
+    let at = named.map_or(at, |point| {
+        egui::pos2(at.x, at.y.min(point.y) - SNAP_NAME_LINE_PX)
+    });
     // 日本語が入るので、幅のそろった字体にはしない。
     let font = egui::FontId::proportional(13.0);
     draw_cursor_label(painter, at, text, font, PREVIEW_COLOR);
