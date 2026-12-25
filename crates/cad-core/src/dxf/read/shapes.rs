@@ -154,14 +154,14 @@ fn picture(reader: &mut Reader<'_>, record: &Record<'_>) -> InsertRecord {
     InsertRecord::at(block, key, at, rotation)
 }
 
-/// 形や見た目の一部を省いて読んだか。ちょうど同じ形にできたものは、省いていない。
+/// 上書きすると、元の種類ではなくなるか。形や見た目の一部を省いて読んだものと、作図線（そのまま読めるが、
+/// 書くときに長い線分になる）。円や円弧ちょうどにできたものは、省いていない。
 ///
 /// 絵がブロックにあるもの（寸法・表）は、絵を見つけたあとで数える（[`super::build`]）。
 pub(super) fn is_simplified(kind: &str, shape: &RawShape) -> bool {
     let is_exact = matches!(
         shape,
-        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Xline(_))
-            | RawShape::Picture(_)
+        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_)) | RawShape::Picture(_)
     );
     KINDS.contains(&kind) && !is_exact
 }

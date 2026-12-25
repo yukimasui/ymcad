@@ -58,7 +58,7 @@ impl Info {
             put("source_modified", modified.as_bytes());
         }
         // 無いことも書く。この項目を書かない版（ADR-0075 より前）のものと見分けるため。
-        // ただの線にして読んだものがあれば、それだけを読まない版が「消えるものは無い」と思わないように、
+        // 上書きするとただの線になるものがあれば、それだけを読まない版が「消えるものは無い」と思わないように、
         // 空の項目は書かない。
         let Missing { gone, drawn } = &self.baseline.missing;
         if let Some(list) = drawn {
@@ -432,6 +432,18 @@ mod tests {
         }
         let untitled = info(None);
         assert_eq!(Info::parse(untitled.render().as_bytes()), Some(untitled));
+    }
+
+    /// 上書きするとただの線になるものしか無いときは、「消えるものは無い」と書かない。それを読まない前の版が、
+    /// 聞かずに上書きしてしまう。
+    #[test]
+    fn what_becomes_plain_lines_is_not_written_as_nothing_missing() {
+        let mut i = info(Some(b"/d/a.dxf"));
+        let says_nothing = |i: &Info| i.render().lines().any(|l| l.starts_with("source_only ="));
+        i.baseline.missing = Missing::default();
+        assert!(says_nothing(&i));
+        i.baseline.missing.drawn = Some("寸法 1".to_owned());
+        assert!(!says_nothing(&i), "{}", i.render());
     }
 
     /// どこで切れていても、切れたパスを正しい場所だと思わない。

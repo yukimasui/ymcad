@@ -736,7 +736,8 @@ impl FileOps {
                     // 「消えるもの」とは言わない。急に終わったせいで、もう消えたように読める。
                     let only_there = missing.describe("元のファイルにだけあるもの");
                     let as_lines = missing.drawn.as_ref();
-                    let as_lines = as_lines.map(|list| format!("ただの線で読み込んだもの: {list}"));
+                    let as_lines =
+                        as_lines.map(|list| format!("上書きするとただの線になるもの: {list}"));
                     for line in only_there.into_iter().chain(as_lines) {
                         notice.warn(&line);
                     }
@@ -937,7 +938,13 @@ fn explain_dxf(notice: &mut Notice, missing: &Missing) {
         KEEP
     };
     let then: String = gone.into_iter().chain(drawn).collect();
-    notice.fix = Some(format!("上書きすると、{then}{keep}"));
+    let line = format!("上書きすると、{then}{keep}");
+    if notice.warning.is_some() {
+        notice.fix = Some(line);
+    } else {
+        // 作図線だけなら、開いた時点では何も変わっていないので、警告が無い（`fix` は警告の続きにしか出ない）。
+        notice.add(&line);
+    }
 }
 
 /// このフレームのキー入力からファイル操作を拾う。

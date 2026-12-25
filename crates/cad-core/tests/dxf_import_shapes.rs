@@ -643,7 +643,17 @@ fn construction_lines_stay_construction_lines() {
     assert_eq!((line.origin, line.direction), (p(5.0, 6.0), Vec2::Y));
     let expected = "読み込めない種類の図形は飛ばしました: 作図線 1 件、片側だけの作図線 1 件";
     assert_eq!(entities.warnings[0], expected);
-    assert_eq!(lost(&entities)[2], ("値の壊れた図形", 1));
+    // そのまま読めていても、上書きすると長い線分になるので、読めなかったものとは分けて数える。
+    let each = entities.lost.iter();
+    let each: Vec<_> = each.map(|l| (&*l.name, l.count, l.is_drawn)).collect();
+    let expected = [
+        ("作図線", 1, false),
+        ("片側だけの作図線", 1, false),
+        ("作図線", 1, true),
+        ("値の壊れた図形", 1, false),
+    ];
+    assert_eq!(each, expected);
+    assert_eq!(entities.warnings.len(), 2, "{:?}", entities.warnings);
 }
 
 /// 塗りの矢印を持つ寸法は、寸法 1 件。塗りつぶしとしては数えない。

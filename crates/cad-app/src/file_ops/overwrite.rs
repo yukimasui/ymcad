@@ -98,9 +98,14 @@ impl Overwrite {
                 title.clone_into(&mut window.title);
                 window.lines.extend(missing.describe("消えるもの"));
                 if let (Some(list), Some(kinds)) = (&missing.drawn, missing.drawn_kinds()) {
-                    window.lines.push(format!(
-                        "ただの線になるもの: {list}（形は残りますが、{kinds}としては直せなくなります）"
-                    ));
+                    let how = if kinds == "作図線" {
+                        "端のある、長い線分になります".to_owned()
+                    } else {
+                        format!("形は残りますが、{kinds}としては直せなくなります")
+                    };
+                    window
+                        .lines
+                        .push(format!("ただの線になるもの: {list}（{how}）"));
                 }
                 window.lines.extend(line);
                 window
@@ -178,7 +183,11 @@ mod tests {
             assert_eq!(of(&before), Some(changed));
 
             // 図面に無いものがあって聞くのは、DXF に書き戻すときだけ。
-            for missing in [texts(), Gone::Unknown.into()] {
+            let drawn = Missing {
+                gone: Gone::Nothing,
+                drawn: Some("寸法 1".to_owned()),
+            };
+            for missing in [texts(), Gone::Unknown.into(), drawn] {
                 let lost = Overwrite::Source {
                     missing: missing.clone(),
                     changed: None,

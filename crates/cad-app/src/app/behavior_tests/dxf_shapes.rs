@@ -422,6 +422,35 @@ fn undoing_into_or_out_of_an_edit_leaves_nothing_selected() {
     assert_eq!(selected(&h), []);
 }
 
+/// 作図線はそのまま読めるが、上書きすると長い線分になるので、その前に聞く。
+#[test]
+fn a_construction_line_is_told_before_overwriting() {
+    let dir = TempDir::new("dxf_shapes_xline");
+    let path = dir.join("作図線.dxf");
+    let xline = "0\nXLINE\n8\n0\n10\n0\n20\n5\n11\n1\n21\n0\n";
+    let text = format!("0\nSECTION\n2\nENTITIES\n{xline}0\nENDSEC\n0\nEOF\n");
+    std::fs::write(&path, &text).expect("書ける");
+    let mut h = app();
+    open(&mut h, &path);
+    h.run_steps(8);
+    let shapes: Vec<_> = h.state().doc.entities().iter().collect();
+    assert!(matches!(shapes[..], [(_, e)] if matches!(e.geom, Geometry::Xline(_))));
+    // 開いた時点では何も変わっていないので、警告はしない。上書きしたときのことだけ言う。
+    assert_eq!(lines_of(&h, LineKind::Warning), Vec::<String>::new());
+    let told = lines_of(&h, LineKind::Info).join("\n");
+    let said = "上書きすると、作図線はただの線になります。\
+                元の DXF を残すなら .ymc で保存してください（Ctrl+Shift+S）";
+    assert!(told.contains(said), "{told}");
+
+    ctrl(&mut h, egui::Key::S);
+    assert!(shows(&h, "このまま DXF に上書きすると、元に戻せません"));
+    assert!(shows(
+        &h,
+        "ただの線になるもの: 作図線 1（端のある、長い線分になります）"
+    ));
+    assert_eq!(std::fs::read_to_string(&path).expect("読める"), text);
+}
+
 /// 開いただけ・取り消して戻しただけの図面は、未保存ではない。それでも、上書きすると消えるものがあれば聞く。
 /// 上書きした後は、もう聞かない。
 #[test]
