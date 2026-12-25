@@ -55,6 +55,24 @@ const NAME_MIN_WIDTH: f32 = 40.0;
 /// 色見本の一辺 [px]。
 const SWATCH_PX: f32 = 14.0;
 
+/// 色見本のボタン。番号の色そのものを出す（図面の線は、背景に沈む色を明るくして描く）。
+///
+/// 暗い色は、枠が無いと何も無いように見える。指している間は、ボタンの枠が代わりに出る。
+fn swatch(ui: &mut egui::Ui, color: AciColor) -> egui::Response {
+    let (r, g, b) = color.rgb();
+    let button = egui::Button::new("")
+        .fill(egui::Color32::from_rgb(r, g, b))
+        .min_size(egui::vec2(SWATCH_PX, SWATCH_PX));
+    let response = ui.add(button);
+    if !response.hovered() {
+        let corners = ui.visuals().widgets.inactive.corner_radius;
+        let frame = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
+        let painter = ui.painter();
+        painter.rect_stroke(response.rect, corners, frame, egui::StrokeKind::Inside);
+    }
+    response
+}
+
 /// レイヤパネルの状態。
 #[derive(Debug, Default)]
 pub struct LayerPanel {
@@ -359,15 +377,8 @@ impl LayerPanel {
             }
 
             // 色見本。
-            let (r, g, b) = layer.color.rgb();
-            let swatch = egui::Color32::from_rgb(r, g, b);
-            if ui
-                .add(
-                    egui::Button::new("")
-                        .fill(swatch)
-                        .min_size(egui::vec2(SWATCH_PX, SWATCH_PX)),
-                )
-                .on_hover_text("色を変更")
+            if swatch(ui, layer.color)
+                .on_hover_text(format!("色 {} 番（クリックで変更）", layer.color.0))
                 .clicked()
             {
                 self.color_picker_for = if self.color_picker_for == Some(id) {
@@ -494,15 +505,8 @@ impl LayerPanel {
             ui.horizontal_wrapped(|ui| {
                 ui.label("色:");
                 for aci in PALETTE {
-                    let (r, g, b) = aci.rgb();
-                    if ui
-                        .add(
-                            egui::Button::new("")
-                                .fill(egui::Color32::from_rgb(r, g, b))
-                                .min_size(egui::vec2(SWATCH_PX, SWATCH_PX)),
-                        )
-                        .clicked()
-                    {
+                    let label = format!("色 {} 番にする", aci.0);
+                    if swatch(ui, aci).on_hover_text(label).clicked() {
                         commands.push(Box::new(SetLayerProperties::new(id).color(aci)));
                         self.color_picker_for = None;
                     }
