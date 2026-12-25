@@ -9,7 +9,7 @@ use super::linetype::Linetypes;
 use super::lost::Lost;
 use super::{parse_f64_pair, LayerRecord, Pair};
 use crate::geom::tolerance::is_zero_len;
-use crate::layer::{AciColor, LineType};
+use crate::layer::{lab, squared_distance, AciColor, LineType};
 
 /// 指定の無い線の太さ（370 の単位は 1/100 mm）。多くの CAD の既定が 0.25 mm。
 const DEFAULT_LINEWEIGHT: i32 = 25;
@@ -25,13 +25,35 @@ fn effective_lineweight(lineweight: i32) -> i32 {
     }
 }
 
-/// 1677 万色の指定（420）にいちばん近い番号の色と、違う色になったか。値を読めなければ `None`。
+/// 1677 万色の指定（420）を直した番号の色と、違う色になったか。値を読めなければ `None`。
+///
+/// いちばん近い番号にする。ただし、黒は 7 番（画面では白、紙では黒）にする。
 pub(super) fn true_color(value: &str) -> Option<(AciColor, bool)> {
     // 上の 8 bit は色ではない（符号つきで書く CAD では、負の値になる）。
     let rgb = value.parse::<i64>().ok()? & 0xFF_FFFF;
     let [_, r, g, b] = u32::try_from(rgb).ok()?.to_be_bytes();
+    let rgb = (r, g, b);
     let nearest = AciColor::nearest(r, g, b);
-    Some((nearest, nearest.rgb() != (r, g, b)))
+    let color = if is_black(rgb, nearest) {
+        AciColor::WHITE
+    } else {
+        nearest
+    };
+    Some((color, color.rgb() != rgb))
+}
+
+/// 黒か。`nearest` は、いちばん近い番号の色。
+///
+/// 番号の色に黒は無い。いちばん暗い灰色（250 番）にすると、黒で描いた壁や図枠が、暗い画面に沈んで
+/// 見えない。そこで、250 番より暗い灰色のほうが `nearest` より近い色は、黒とみなす。
+fn is_black(rgb: (u8, u8, u8), nearest: AciColor) -> bool {
+    let color = lab(rgb);
+    let [darkest, ..] = lab(AciColor(250).rgb());
+    // 250 番より暗い灰色のうち、いちばん近いものは、同じ明るさのもの。
+    let [lightness, ..] = color;
+    let gray = [lightness, 0.0, 0.0];
+    let nearest = lab(nearest.rgb());
+    lightness < darkest && squared_distance(color, gray) < squared_distance(color, nearest)
 }
 
 /// 図形 1 つに書いてあった、そのままでは持てない見た目。

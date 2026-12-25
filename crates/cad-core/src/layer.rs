@@ -80,10 +80,9 @@ impl AciColor {
             aci.map(|c| (c, lab(c.rgb()))).collect()
         });
         let wanted = lab((r, g, b));
-        let distances = PALETTE.iter().map(|(aci, of)| {
-            let squares = wanted.iter().zip(of).map(|(a, b)| (a - b).powi(2));
-            (squares.sum::<f64>(), *aci)
-        });
+        let distances = PALETTE
+            .iter()
+            .map(|(aci, of)| (squared_distance(wanted, *of), *aci));
         let nearest = distances.min_by(|(a, _), (b, _)| a.total_cmp(b));
         nearest.map_or(Self::WHITE, |(_, aci)| aci)
     }
@@ -113,8 +112,10 @@ fn wheel(n: u8) -> (u8, u8, u8) {
     (channel(r), channel(g), channel(b))
 }
 
-/// CIELAB（白は D65）。距離が、人の目に見える色の違いにほぼ比例する。
-fn lab((r, g, b): (u8, u8, u8)) -> [f64; 3] {
+/// CIELAB（白は D65）。明るさ（0 が黒、100 が白）と、色味の 2 つ（灰色はどちらも 0）。
+///
+/// 距離が、人の目に見える色の違いにほぼ比例する。
+pub(crate) fn lab((r, g, b): (u8, u8, u8)) -> [f64; 3] {
     let linear = |v: u8| {
         let v = f64::from(v) / 255.0;
         if v <= 0.040_45 {
@@ -135,6 +136,12 @@ fn lab((r, g, b): (u8, u8, u8)) -> [f64; 3] {
     let y = f(0.212_673 * r + 0.715_152 * g + 0.072_175 * b);
     let z = f((0.019_334 * r + 0.119_192 * g + 0.950_304 * b) / 1.088_83);
     [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+}
+
+/// 2 つの色（[`lab`]）の距離の 2 乗。
+pub(crate) fn squared_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let squares = a.iter().zip(b).map(|(a, b)| (a - b).powi(2));
+    squares.sum()
 }
 
 /// エンティティの色指定。
