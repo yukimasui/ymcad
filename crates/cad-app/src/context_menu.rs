@@ -14,6 +14,7 @@
 //! - メニューの外のクリックは、閉じるのと同時に下の作図領域にも届き、選択や点の指定になる
 
 use crate::cmdline::keys::DrawingKey;
+use crate::render;
 use crate::session::AimChoice;
 use crate::shortcuts;
 
@@ -24,6 +25,8 @@ use crate::shortcuts;
 const RIGHT_CLICK_SLOP_PX: f32 = 12.0;
 /// 項目の最小の大きさ [px]。
 const ITEM_MIN_SIZE: egui::Vec2 = egui::vec2(180.0, 24.0);
+/// 項目の頭に印を描く場所の大きさ [px]。
+const MARK_SPACE: egui::Vec2 = egui::vec2(16.0, 16.0);
 /// 項目の左右の余白 [px]。
 const ITEM_PAD: f32 = 6.0;
 
@@ -324,16 +327,40 @@ impl ContextMenu {
 
 /// 1 行を描き、押されたら真。
 ///
+/// 次の 1 点の決め方には、作図領域と `OSNAP` の一覧に出るのと同じ印を付ける。
+///
 /// `Sense::click()` は `FOCUSABLE` を含むので、`Sense::CLICK` にする。キーボードのフォーカスは
 /// いつもコマンドラインに置いておく（リボンのボタンと同じ。ADR-0037）。
 fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
-    let mut button = egui::Button::new(&row.label)
+    let label = egui::Atom::from(row.label.as_str());
+    let mark_id = egui::Id::new("menu_mark");
+    let atoms = match row.item {
+        Item::Aim(_) => vec![egui::Atom::custom(mark_id, MARK_SPACE), label],
+        _ => vec![label],
+    };
+    let mut button = egui::Button::new(egui::Atoms::from(atoms))
         .sense(egui::Sense::CLICK)
         .min_size(ITEM_MIN_SIZE);
     if let Some(key) = &row.key {
         button = button.shortcut_text(key);
     }
-    ui.add_enabled(row.enabled, button).clicked()
+    ui.add_enabled_ui(row.enabled, |ui| {
+        let shown = button.atom_ui(ui);
+        let mark = match row.item {
+            Item::Aim(choice) => choice.mark(),
+            _ => None,
+        };
+        if let Some((rect, kind)) = shown.rect(mark_id).zip(mark) {
+            let color = if row.enabled {
+                render::ON_COLOR
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            render::draw_snap_symbol(ui.painter(), rect.center(), kind, color);
+        }
+        shown.response.clicked()
+    })
+    .inner
 }
 
 /// 文字やキーが打たれたか。`Shift` などの修飾キーだけなら打っていない（次のキーを待つ）。

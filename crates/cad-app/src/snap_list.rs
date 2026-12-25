@@ -7,7 +7,7 @@ use cad_core::snap::{SnapKind, SnapModes};
 
 use crate::render;
 use crate::session::AimChoice;
-use crate::snap::SnapOnce;
+use crate::snap::{SnapOnce, SnapStatus};
 
 /// 1 行の大きさ [px]。
 const ROW: egui::Vec2 = egui::vec2(176.0, 24.0);
@@ -65,12 +65,12 @@ pub fn button(ui: &mut egui::Ui) -> egui::Response {
         .on_hover_text(NAME)
 }
 
-/// 開いていれば `anchor` のそばに描き、変わった設定を返す。`enabled` … 全体の ON / OFF。
+/// 開いていれば `anchor` のそばに描き、変わった設定を返す。
 pub fn show(
     anchor: &egui::Response,
     toggle: Option<Toggle>,
     mut modes: SnapModes,
-    enabled: bool,
+    status: SnapStatus,
 ) -> Option<SnapModes> {
     let before = modes;
     let set = toggle.map(|t| match t {
@@ -84,8 +84,13 @@ pub fn show(
         .show(|ui| {
             // 行のあいだに、押しても何も起きない隙間を作らない。
             ui.spacing_mut().item_spacing.y = 0.0;
-            if !enabled {
-                ui.weak("OSNAP がオフの間は効きません");
+            let note = match status {
+                SnapStatus::On => None,
+                SnapStatus::Off => Some("OSNAP がオフの間は効きません"),
+                SnapStatus::NoKinds => Some("全部オフなので、吸い付きません"),
+            };
+            if let Some(note) = note {
+                ui.weak(note);
                 ui.separator();
             }
             for kind in SnapKind::all() {

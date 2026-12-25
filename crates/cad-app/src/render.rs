@@ -736,6 +736,39 @@ pub fn draw_snap_marker(
     }
 }
 
+/// カーソルから離れた点へ吸い付いているときの、カーソルと印をつなぐ点線。
+///
+/// 印が画面の外なら、つながりが見えないので、名前をカーソルの左上に出す（右上は値の表示、右下は入力欄）。
+pub fn draw_snap_reach(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    cursor: egui::Pos2,
+    candidate: &SnapCandidate,
+) {
+    let marker = vp.model_to_screen(candidate.point);
+    let rect = painter.clip_rect();
+    // 画面のはるか外まで点線にすると、点の数が距離に比例して増える。
+    let is_visible = rect.contains(marker);
+    let end = if is_visible {
+        Some(marker)
+    } else {
+        clip_ray(cursor, marker - cursor, rect).map(|(_, end)| end)
+    };
+    if let Some(end) = end {
+        let stroke = egui::Stroke::new(1.0, SNAP_MARKER_COLOR.gamma_multiply(0.6));
+        painter.add(egui::Shape::dashed_line(&[cursor, end], stroke, 4.0, 4.0));
+    }
+    if !is_visible {
+        painter.text(
+            cursor + egui::vec2(-SNAP_MARKER_PX, -SNAP_MARKER_PX),
+            egui::Align2::RIGHT_BOTTOM,
+            format!("{}（画面の外）", candidate.kind.label()),
+            egui::FontId::monospace(12.0),
+            SNAP_MARKER_COLOR,
+        );
+    }
+}
+
 /// 2 点の中点の、いま決まる点の印。スナップの中点と同じ形で描く。
 pub fn draw_middle(painter: &egui::Painter, vp: &Viewport, at: Point2) {
     let c = vp.model_to_screen(at);

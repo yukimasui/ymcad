@@ -76,6 +76,16 @@ impl AimChoice {
         }
     }
 
+    /// 一覧に付ける、作図領域に出るのと同じ印。スナップなしには無い。
+    #[must_use]
+    pub fn mark(self) -> Option<SnapKind> {
+        match self {
+            Self::Once(SnapOnce::Only(kind)) => Some(kind),
+            Self::Once(SnapOnce::Off) => None,
+            Self::Between => Some(SnapKind::Midpoint),
+        }
+    }
+
     /// 直前の点が無いと使えないか。
     #[must_use]
     pub fn needs_base(self) -> bool {
@@ -236,9 +246,9 @@ impl Session {
 
     /// 点を聞かれている間に打たれた言葉を、次の 1 点の決め方として扱えたら `true`。
     ///
-    /// 名前や式を打つ段階（[`Session::wants_raw_text`]）では、名前の一部なので扱わない。
+    /// 名前や式を打つ段階では、名前の一部なので扱わない（[`Session::wants_snap`] が偽）。
     pub(super) fn handle_aim_text(&mut self, text: &str, doc: &mut Document) -> bool {
-        if !self.wants_snap() || self.wants_raw_text() {
+        if !self.wants_snap() {
             return false;
         }
         if let Some(choice) = AimChoice::parse(text) {
@@ -288,7 +298,7 @@ impl Session {
                 .is_some_and(|t| t.click_confirms_typed());
         (!confirms).then(|| {
             format!(
-                "カーソルのそばに{}がありません（Esc で絞り込みをやめる）",
+                "ここには{}の取れる図形がありません（Esc で絞り込みをやめる）",
                 kind.label()
             )
         })

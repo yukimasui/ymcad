@@ -120,6 +120,41 @@ fn ui_snapshot_osnap_list() {
     shot(&mut h, "osnap_list");
 }
 
+/// 指した図形の離れた点へ吸い付いているところ。点が画面の中と外。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_osnap_reach() {
+    let mut h = drawing();
+    enter(&mut h, "L");
+    enter(&mut h, "20,150");
+    enter(&mut h, "CEN");
+    let rim = screen(&h, p(220.0 + 40.0 * 0.6, 80.0 + 40.0 * 0.8));
+    hover(&mut h, rim);
+    shot(&mut h, "osnap_reach");
+
+    let big = Geometry::Circle(Circle::new(p(-900.0, 100.0), 1000.0));
+    let (doc, _) = h.state_mut().parts_mut();
+    let add = AddEntities::one("TEST", Entity::new(big, LayerId::ZERO));
+    doc.apply(Box::new(add)).expect("足せる");
+    let rim = screen(&h, p(100.0, 100.0));
+    hover(&mut h, rim);
+    shot(&mut h, "osnap_reach_off_screen");
+}
+
+/// 種類を全部オフにした一覧と、下の行。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_osnap_no_kinds() {
+    let mut h = drawing();
+    let mut settings = h.state().current_settings();
+    settings.osnap_modes = SnapModes::none();
+    h.state_mut().apply_settings(&settings);
+    enter(&mut h, "L");
+    let at = h.get_by_label("スナップの種類を選ぶ").rect().center();
+    click(&mut h, at, Primary);
+    shot(&mut h, "osnap_no_kinds");
+}
+
 /// 次の 1 点だけの絞り込み・断り・メニュー・2 点の中点。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]

@@ -1060,6 +1060,11 @@ impl Tool for CornerTool {
         self.editing.is_none()
     }
 
+    /// 線分を指すか、値を打つかのどちらか。
+    fn takes_point(&self) -> bool {
+        false
+    }
+
     /// 1 本目に拾った線分（ADR-0039）。
     fn held_entities(&self) -> Vec<cad_core::EntityId> {
         self.first.map(|(id, _)| id).into_iter().collect()

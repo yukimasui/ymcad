@@ -16,6 +16,7 @@ use super::{
     app, app_with_dynamic, assert_point, click, frame, hover, input_lines, press, settle,
     type_text, CadApp, P1,
 };
+use crate::snap::SnapStatus;
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -97,7 +98,7 @@ fn a_typed_kind_applies_to_the_next_point_only() {
     // 全角・小文字でもよい。
     enter(&mut h, "ｅｎｄ");
     assert_eq!(note(&h).as_deref(), Some("次の 1 点: 端点だけ"));
-    assert_eq!(snapped(&h), None, "中点はもう拾わない");
+    assert_eq!(snapped(&h), Some(SnapKind::Endpoint), "中点はもう拾わない");
     click_near(&mut h, p(198.0, 101.0));
     assert_point(last_point(&h), p(200.0, 100.0), "端点に入る");
     assert_eq!(note(&h), None, "1 点で終わる");
@@ -118,13 +119,13 @@ fn the_note_is_shown_below_without_dynamic_input() {
     assert!(h.state().session.has_active_tool(), "コマンドは続く");
 }
 
-/// 絞った点が無い所のクリックは断り、絞り込みは続く。`Esc` は絞り込みだけを外し、コマンドは続く。
+/// 絞った点の取れる図形が無い所のクリックは断り、絞り込みは続く。`Esc` は絞り込みだけを外し、コマンドは続く。
 #[test]
 fn a_click_without_the_wanted_point_is_refused_and_escape_drops_only_the_filter() {
     let (mut h, _) = drawing(true);
     enter(&mut h, "L");
     enter(&mut h, "END");
-    click_near(&mut h, p(150.0, 100.0));
+    click_near(&mut h, p(250.0, 60.0));
     assert_eq!(h.state().session.last_point(), None, "点は入らない");
     assert_eq!(errors(&h).len(), 1);
     assert_eq!(note(&h).as_deref(), Some("次の 1 点: 端点だけ"));
@@ -167,6 +168,75 @@ fn the_filter_works_while_osnap_is_off() {
     assert_point(last_point(&h), p(340.0, 150.0), "円の右の点");
     hover_model(&mut h, p(199.0, 101.0));
     assert_eq!(snapped(&h), None, "全体は切れたまま");
+}
+
+/// 絞っている間は、図形のどこかを指せば、その図形の点が入る。大きな円の縁を指して中心を取る。
+#[test]
+fn pointing_at_a_shape_takes_its_far_point() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "L");
+    // 円の右上の縁。中心からも四半円点からも離れている。
+    let rim = p(300.0 + 40.0 * 0.8, 150.0 + 40.0 * 0.6);
+    hover_model(&mut h, rim);
+    assert_eq!(snapped(&h), None, "絞らなければ、何にも吸い付かない");
+    enter(&mut h, "CEN");
+    click_near(&mut h, rim);
+    assert_point(last_point(&h), p(300.0, 150.0), "円の中心");
+    enter(&mut h, "MID");
+    click_near(&mut h, p(125.0, 189.0));
+    assert_point(last_point(&h), p(150.0, 190.0), "矩形の上の辺の中点");
+}
+
+/// 最近点は、カーソルについて線の上を滑る。クリックした所の点が入る。
+#[test]
+fn the_nearest_point_follows_the_cursor_along_the_line() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "L");
+    enter(&mut h, "NEA");
+    for x in [120.0, 122.0, 125.0, 129.0] {
+        hover_model(&mut h, p(x, 101.0));
+    }
+    click_near(&mut h, p(130.0, 101.0));
+    let got = last_point(&h);
+    assert!(got.dist(p(130.0, 100.0)) < 0.5, "{got:?}");
+}
+
+/// オプションとその値を挟んでも、絞り込みは残る。値を打つ段階では、印もメニューも出ない。
+#[test]
+fn the_filter_waits_while_a_value_is_typed() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "REC");
+    enter(&mut h, "END");
+    enter(&mut h, "F");
+    hover_model(&mut h, p(199.0, 101.0));
+    assert_eq!((snapped(&h), note(&h)), (None, None), "半径を打つ段階");
+    enter(&mut h, "M2P");
+    assert!(
+        h.state().session.prompt().contains("半径"),
+        "中点にならない"
+    );
+    shift_right_click(&mut h, p(250.0, 60.0));
+    assert!(!h.state().context_menu.is_open(), "Enter と同じ");
+    assert_eq!(note(&h).as_deref(), Some("次の 1 点: 端点だけ"), "続きから");
+    enter(&mut h, "F");
+    enter(&mut h, "3");
+    assert_eq!(note(&h).as_deref(), Some("次の 1 点: 端点だけ"));
+    click_near(&mut h, p(198.0, 101.0));
+    assert_point(last_point(&h), p(200.0, 100.0), "端点");
+    assert_eq!(note(&h), None);
+}
+
+/// 名前を打つ段階では、印もメニューも出ない。
+#[test]
+fn nothing_snaps_while_a_component_is_named() {
+    let (mut h, _) = drawing(true);
+    click_near(&mut h, p(130.0, 100.0));
+    enter(&mut h, "COMPONENT");
+    enter(&mut h, "0,0");
+    hover_model(&mut h, p(199.0, 101.0));
+    assert_eq!(snapped(&h), None);
+    enter(&mut h, "END");
+    assert!(h.state().doc.definitions().by_name("END").is_some());
 }
 
 /// 接点と垂線は、直前の点が無いと決まらない。1 点目では断り、2 点目では効く。
@@ -445,6 +515,31 @@ fn closing_the_list_leaves_the_command_alone() {
     // キーボードはコマンドラインのまま。
     enter(&mut h, "10,0");
     assert_point(last_point(&h), p(10.0, 0.0), "続けて打てる");
+}
+
+/// 種類を全部オフにしたら、吸い付かないことが一覧とヒントで分かる。絞っている間は、F3 も種類の設定も
+/// 関係ないので、ヒントに出さない。
+#[test]
+fn turning_every_kind_off_is_visible() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "L");
+    let hint = |h: &Harness<'_, CadApp>| h.state().hint_assists().osnap;
+    assert_eq!(hint(&h), Some(SnapStatus::On));
+    click_label(&mut h, LIST_BUTTON);
+    for kind in SnapModes::default().enabled() {
+        assert!(h.query_by_label("全部オフなので、吸い付きません").is_none());
+        click_label(&mut h, kind.label());
+    }
+    assert!(h.query_by_label("全部オフなので、吸い付きません").is_some());
+    assert_eq!(hint(&h), Some(SnapStatus::NoKinds));
+    press(&mut h, egui::Key::Escape);
+
+    enter(&mut h, "END");
+    assert_eq!(hint(&h), None);
+    press(&mut h, egui::Key::F3);
+    assert_eq!(hint(&h), None);
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(hint(&h), Some(SnapStatus::Off));
 }
 
 /// 種類の設定は、起動し直しても残る。

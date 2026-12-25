@@ -20,6 +20,7 @@ use super::*;
 use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
 use crate::cmdline::dimension::{DimKind, Field};
 use crate::cmdline::prompt::{self, Ask};
+use crate::snap::SnapStatus;
 use cad_core::command::AddEntities;
 use cad_core::geom::Line;
 use cad_core::{Entity, LayerId};
@@ -201,7 +202,7 @@ fn matches_template(template: &str, actual: &str) -> bool {
 
 /// 点の段階らしい、どこにでもある作図補助。
 const ASSISTS: Assists = Assists {
-    osnap: Some(true),
+    osnap: Some(SnapStatus::On),
     tracking: Some(Tracking {
         ortho: false,
         polar: false,
@@ -296,7 +297,7 @@ fn guidance(s: &Session) -> Option<actions::Actions> {
         esc: None,
     });
     let assists = Assists {
-        osnap: Some(true),
+        osnap: Some(SnapStatus::On),
         tracking: s.tracking_base().map(|_| Tracking::default()),
     };
     Some(actions::build(
@@ -634,6 +635,23 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         }
     }
     out
+}
+
+/// スナップの印と、次の 1 点の決め方（`END`・`Shift`+右クリック）は、クリックで点を受け取る段階だけで
+/// 効く。名前・式・数値を打つ段階と、図形を指す段階では効かない。
+#[test]
+fn snapping_works_exactly_where_a_click_gives_a_point() {
+    let mut wrong = Vec::new();
+    for ((name, prompt_text), places) in &stages() {
+        let (s, _) = replay(&places[0]);
+        let built = guidance(&s).expect("実行中");
+        let asks_point =
+            built.items.iter().any(|a| a.key == "クリック") && s.wants_point() && !s.wants_entity();
+        if s.wants_snap() != asks_point {
+            wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// **案内にある操作は受け付けられ、案内に無いクリックと数字は受け付けられない。** 全部のコマンドの

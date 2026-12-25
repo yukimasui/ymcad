@@ -299,11 +299,14 @@ impl Session {
         self.tool.as_ref().is_some_and(|t| t.wants_entity())
     }
 
-    /// カーソルを図形の点へ吸い付けるか。点を受け取らない段階で印を出すと、クリックで決まるように見える。
+    /// カーソルを図形の点へ吸い付けるか。次の 1 点の決め方（[`aim`]）を選べるのも、この間だけ。
+    ///
+    /// 名前・式・数値を打つ段階では偽。印を出すと、クリックで決まるように見える。
     #[must_use]
     pub fn wants_snap(&self) -> bool {
         self.wants_point()
             && !self.wants_entity()
+            && !self.wants_raw_text()
             && self.tool.as_ref().is_some_and(|t| t.takes_point())
     }
 
@@ -1156,16 +1159,13 @@ impl Session {
         // 断られたら外さない（同じ固定のまま打ち直せるように）。
         let is_point = matches!(input, StepInput::Point(_));
         let is_enter = matches!(input, StepInput::Enter);
-        // オプションの言葉では、聞かれている点はまだ決まらない。
-        let is_word = matches!(input, StepInput::Word(_));
 
         let outcome = tool.step(input, &self.ctx(doc));
 
         let name = tool.name();
+        // オプションの言葉や、その値（RECTANGLE の角丸の半径など）では、聞かれている点はまだ決まらない。
         if is_point && !matches!(outcome, StepOutcome::Reject(_)) {
             self.cmdline.reset_dimension();
-        }
-        if !is_word && !matches!(outcome, StepOutcome::Reject(_)) {
             self.aim = aim::Aim::default();
         }
         match outcome {
