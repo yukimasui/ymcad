@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 
-use super::build::block_key;
 use super::{BlockRecord, InsertRecord, RawShape};
 use crate::entity::Geometry;
 use crate::geom::{Aabb, Point2};
@@ -64,11 +63,11 @@ fn reach(geom: &Geometry, from: Point2) -> f64 {
     }
 }
 
-/// ブロック名（大文字にそろえたもの）→ 基点から、中身のいちばん遠い所までの距離。
+/// ブロック（の名前の番号）→ 基点から、中身のいちばん遠い所までの距離。
 ///
 /// 中身を見ずに `INSERT` の値だけを見ると、`1e9` 倍の入れ子のように、掛け合わせて初めて大きすぎるものを
 /// 見落とす。
-pub(super) struct Reaches(HashMap<String, f64>);
+pub(super) struct Reaches(HashMap<usize, f64>);
 
 impl Reaches {
     /// `order` は内側が先の順。
@@ -83,20 +82,20 @@ impl Reaches {
                     lines.reduce(farther)
                 }
                 RawShape::Insert(rec) => {
-                    let inner = reaches.of(&block_key(&rec.block))?;
+                    let inner = reaches.of(rec.key)?;
                     is_insert_sound(rec, inner).then(|| rec.reach(inner, block.base))
                 }
             });
             if let Some(farthest) = farthest.reduce(farther) {
-                reaches.0.insert(block_key(&block.name), farthest);
+                reaches.0.insert(block.key, farthest);
             }
         }
         reaches
     }
 
     /// 参照先まで見ても図形が 1 つも無いブロックは `None`。
-    pub(super) fn of(&self, key: &str) -> Option<f64> {
-        self.0.get(key).copied()
+    pub(super) fn of(&self, key: usize) -> Option<f64> {
+        self.0.get(&key).copied()
     }
 }
 

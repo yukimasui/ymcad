@@ -93,11 +93,6 @@ impl Limits {
 /// 警告に並べるブロック名の最大数。残りは「ほか N 件」にまとめる。
 const MAX_LISTED_NAMES: usize = 5;
 
-/// 参照を引くためのキー。DXF のブロック名は大文字・小文字を区別しない。
-pub(super) fn block_key(name: &str) -> String {
-    name.to_uppercase()
-}
-
 /// モデル空間・ペーパー空間を表すブロック名か。
 pub(super) fn is_layout_block(name: &str) -> bool {
     let upper = name.to_uppercase();
@@ -410,11 +405,11 @@ impl Log {
     }
 }
 
-/// ブロック名（大文字にそろえたもの）→ ブロック。
+/// ブロック（の名前の番号）→ ブロック。
 struct BlockTable<'a> {
-    blocks: HashMap<String, &'a BlockRecord>,
+    blocks: HashMap<usize, &'a BlockRecord>,
     /// モデル空間・ペーパー空間のブロック名（参照されたときの警告の出し分けに使う）。
-    layouts: HashSet<String>,
+    layouts: HashSet<usize>,
 }
 
 impl<'a> BlockTable<'a> {
@@ -426,7 +421,7 @@ impl<'a> BlockTable<'a> {
                 log.nameless_blocks += 1;
                 continue;
             }
-            let key = block_key(&b.name);
+            let key = b.key;
             if is_layout_block(&b.name) {
                 log.layouts.absorb(&b.contents.kinds());
                 layouts.insert(key);
@@ -446,7 +441,7 @@ impl<'a> BlockTable<'a> {
     /// 文字だけのブロックの参照は、図形として数えても、画面には何も出ない。
     fn has_shape(&self, entities: &[RawEntity]) -> bool {
         let is_visible = |e: &RawEntity| !matches!(e.shape, RawShape::Insert(_));
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<usize> = HashSet::new();
         let mut work = vec![entities];
         while let Some(entities) = work.pop() {
             if entities.iter().any(is_visible) {
@@ -469,18 +464,18 @@ impl<'a> BlockTable<'a> {
         records: &'a [BlockRecord],
         entities: &[RawEntity],
     ) -> Vec<&'a BlockRecord> {
-        let mut chosen: HashSet<String> = HashSet::new();
-        let mut work: Vec<String> = Vec::new();
-        let choose = |key: String, chosen: &mut HashSet<String>, work: &mut Vec<String>| {
+        let mut chosen: HashSet<usize> = HashSet::new();
+        let mut work: Vec<usize> = Vec::new();
+        let choose = |key: usize, chosen: &mut HashSet<usize>, work: &mut Vec<usize>| {
             let usable = self.blocks.get(&key).is_some_and(|b| !is_xref(b));
-            if usable && chosen.insert(key.clone()) {
+            if usable && chosen.insert(key) {
                 work.push(key);
             }
         };
 
         for (key, b) in &self.blocks {
             if !is_anonymous(b) {
-                choose(key.clone(), &mut chosen, &mut work);
+                choose(*key, &mut chosen, &mut work);
             }
         }
         for key in insert_keys(entities) {
@@ -498,27 +493,26 @@ impl<'a> BlockTable<'a> {
         records
             .iter()
             .filter(|b| {
-                let key = block_key(&b.name);
-                chosen.contains(&key)
+                chosen.contains(&b.key)
                     && self
                         .blocks
-                        .get(&key)
+                        .get(&b.key)
                         .is_some_and(|&kept| std::ptr::eq(kept, *b))
             })
             .collect()
     }
 }
 
-/// 図形の並びの中の `INSERT` が参照するブロックのキー。
-fn insert_keys(raws: &[RawEntity]) -> impl Iterator<Item = String> + '_ {
+/// 図形の並びの中の `INSERT` が参照するブロックの番号。
+fn insert_keys(raws: &[RawEntity]) -> impl Iterator<Item = usize> + '_ {
     raws.iter().filter_map(|r| match &r.shape {
-        RawShape::Insert(rec) => Some(block_key(&rec.block)),
+        RawShape::Insert(rec) => Some(rec.key),
         RawShape::Geom(_) | RawShape::Mesh(_) => None,
     })
 }
 
-/// 循環を断つために落とす参照（親のブロックのキー, 参照先のキー）。
-type BackEdges = HashSet<(String, String)>;
+/// 循環を断つために落とす参照（親のブロックの番号, 参照先の番号）。
+type BackEdges = HashSet<(usize, usize)>;
 
 /// 定義を「内側が先」の順に並べ（深さ優先の帰りがけ順）、循環を作る参照を見つける。
 ///
@@ -541,54 +535,51 @@ fn dependency_order<'a>(
         Done,
     }
 
-    let by_key: HashMap<String, &'a BlockRecord> =
-        defined.iter().map(|b| (block_key(&b.name), *b)).collect();
+    let by_key: HashMap<usize, &'a BlockRecord> = defined.iter().map(|b| (b.key, *b)).collect();
     let roots: Vec<&'a BlockRecord> = insert_keys(entities)
         .filter_map(|k| by_key.get(&k).copied())
         .chain(defined.iter().copied())
         .collect();
-    let mut mark: HashMap<String, Mark> = HashMap::new();
+    let mut mark: HashMap<usize, Mark> = HashMap::new();
     let mut back_edges = BackEdges::new();
     let mut order = Vec::with_capacity(defined.len());
 
     for root in roots {
-        let root_key = block_key(&root.name);
-        if mark.contains_key(&root_key) {
+        if mark.contains_key(&root.key) {
             continue;
         }
-        mark.insert(root_key.clone(), Mark::Open);
-        // (ブロック, そのキー, 次に見る中身の添字)
-        let mut stack: Vec<(&'a BlockRecord, String, usize)> = vec![(root, root_key, 0)];
+        mark.insert(root.key, Mark::Open);
+        // (ブロック, 次に見る中身の添字)
+        let mut stack: Vec<(&'a BlockRecord, usize)> = vec![(root, 0)];
         while let Some(top) = stack.last_mut() {
             let block = top.0;
             let mut child = None;
-            while let Some(e) = block.contents.entities.get(top.2) {
-                top.2 += 1;
+            while let Some(e) = block.contents.entities.get(top.1) {
+                top.1 += 1;
                 let RawShape::Insert(rec) = &e.shape else {
                     continue;
                 };
-                let key = block_key(&rec.block);
-                let Some(&c) = by_key.get(&key) else {
+                let Some(&inner) = by_key.get(&rec.key) else {
                     continue;
                 };
-                match mark.get(&key) {
+                match mark.get(&rec.key) {
                     None => {
-                        child = Some((c, key));
+                        child = Some(inner);
                         break;
                     }
                     Some(Mark::Open) => {
-                        back_edges.insert((top.1.clone(), key));
+                        back_edges.insert((block.key, rec.key));
                     }
                     Some(Mark::Done) => {}
                 }
             }
             match child {
-                Some((c, key)) => {
-                    mark.insert(key.clone(), Mark::Open);
-                    stack.push((c, key, 0));
+                Some(inner) => {
+                    mark.insert(inner.key, Mark::Open);
+                    stack.push((inner, 0));
                 }
                 None => {
-                    mark.insert(top.1.clone(), Mark::Done);
+                    mark.insert(block.key, Mark::Done);
                     order.push(block);
                     stack.pop();
                 }
@@ -637,10 +628,11 @@ impl LayerMap {
 /// 中間表現の図形を `Entity` へ変換する。
 struct Converter<'a> {
     table: &'a BlockTable<'a>,
-    def_ids: &'a HashMap<String, DefinitionId>,
+    def_ids: &'a HashMap<usize, DefinitionId>,
     back_edges: &'a BackEdges,
     reaches: &'a Reaches,
-    layers: &'a HashMap<String, LayerId>,
+    /// 図形のレイヤ（[`Parsed::layer_names`] の順）。
+    layers: &'a [LayerId],
     limits: Limits,
     log: &'a mut Log,
 }
@@ -648,13 +640,13 @@ struct Converter<'a> {
 impl Converter<'_> {
     /// `raws` を `m`（ブロック座標 → 出力先の座標）で写して `out` に積む。
     ///
-    /// `stack` は中身を読んでいるブロックのキー（外側が先）。`in_expansion` は
+    /// `stack` は中身を読んでいるブロックの番号（外側が先）。`in_expansion` は
     /// 縦横別倍率の展開の内側か（警告をファイル上の件数で数えるため。[`Log`]）。
     fn convert_all(
         &mut self,
         raws: &[RawEntity],
         m: Affine,
-        stack: &mut Vec<String>,
+        stack: &mut Vec<usize>,
         in_expansion: bool,
         out: &mut Vec<Entity>,
     ) {
@@ -724,12 +716,7 @@ impl Converter<'_> {
     }
 
     fn entity(&self, geom: Geometry, raw: &RawEntity) -> Entity {
-        let layer = self
-            .layers
-            .get(&raw.layer)
-            .copied()
-            .unwrap_or(LayerId::ZERO);
-        let mut e = Entity::new(geom, layer);
+        let mut e = Entity::new(geom, self.layers[raw.layer]);
         e.color = raw.color;
         e
     }
@@ -740,14 +727,14 @@ impl Converter<'_> {
         rec: &InsertRecord,
         raw: &RawEntity,
         m: Affine,
-        stack: &mut Vec<String>,
+        stack: &mut Vec<usize>,
         in_expansion: bool,
         out: &mut Vec<Entity>,
     ) {
         // ファイル上の問題（参照先・倍率・個数）は、定義の中身を入れるときか図面の図形を
         // 読むときに 1 回だけ数える。展開の中で同じ INSERT に出会っても数えない（[`Log`]）。
         let count = !in_expansion;
-        let key = block_key(&rec.block);
+        let key = rec.key;
         let Some(block) = self.table.blocks.get(&key).copied() else {
             if count {
                 if self.table.layouts.contains(&key) {
@@ -769,14 +756,14 @@ impl Converter<'_> {
         // 後退辺を落とした残りは輪にならないので、置くときに確かめ直さない（1 個置くたびに参照先の
         // 中身をたどると、並べる数の掛け算になり、300 バイトの DXF で 1 分かかった）。
         if let Some(current) = stack.last() {
-            if self.back_edges.contains(&(current.clone(), key.clone())) {
+            if self.back_edges.contains(&(*current, key)) {
                 if count {
                     self.log.cycles.add(&block.name);
                 }
                 return;
             }
         }
-        let contents = self.reaches.of(&key).unwrap_or(0.0);
+        let contents = self.reaches.of(key).unwrap_or(0.0);
         if !is_point_sound(block.base) || !is_insert_sound(rec, contents) {
             if count {
                 self.log.tally.broken.add(raw.kind);
@@ -834,7 +821,7 @@ impl Converter<'_> {
                     out.push(self.entity(inst, raw));
                 }
             }
-            // 縦横の倍率が違う（または定義にしていない）。中身を写して展開する。
+            // 縦横の倍率が違う。中身を写して展開する。
             _ if stack.len() >= MAX_NESTING_DEPTH => self.log.hits.too_deep += 1,
             _ => {
                 stack.push(key);
@@ -971,15 +958,25 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     }
 
     let mut layers = LayerMap::new(&mut doc, &parsed.layers, &mut log.looks)?;
+    let mut layer_ids = vec![None; parsed.layer_names.len()];
     let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
     for raw in entity_records.iter().chain(in_blocks) {
-        // 図形が参照しているのに、テーブルに無いレイヤを作る。
-        layers.find_or_add(&mut doc, &raw.layer, AciColor::WHITE)?;
-        log.looks.count(&raw.looks, &raw.layer);
+        let name = &parsed.layer_names[raw.layer];
+        if layer_ids[raw.layer].is_none() {
+            // 図形が参照しているのに、テーブルに無いレイヤは作る。
+            let id = layers.find_or_add(&mut doc, name, AciColor::WHITE)?;
+            layer_ids[raw.layer] = Some(id);
+        }
+        log.looks.count(&raw.looks, name);
     }
+    // 図面に使わないブロックのレイヤは、作らない。
+    let layer_ids: Vec<LayerId> = layer_ids
+        .into_iter()
+        .map(|id| id.unwrap_or(LayerId::ZERO))
+        .collect();
 
     // 1. 定義の器（中身は空）を先に全部作る。前方参照があっても ID が引けるように。
-    let mut def_ids: HashMap<String, DefinitionId> = HashMap::new();
+    let mut def_ids: HashMap<usize, DefinitionId> = HashMap::new();
     for b in &defined {
         doc.apply(Box::new(DefineComponent::new(
             COMMAND_NAME,
@@ -991,7 +988,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
             .definitions()
             .by_name(&b.name)
             .ok_or(CadError::DefinitionNotFound)?;
-        def_ids.insert(block_key(&b.name), id);
+        def_ids.insert(b.key, id);
     }
 
     let (order, back_edges) = dependency_order(&defined, &entity_records);
@@ -1006,7 +1003,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         def_ids: &def_ids,
         back_edges: &back_edges,
         reaches: &reaches,
-        layers: &layers.ids,
+        layers: &layer_ids,
         limits,
         log: &mut log,
     };
@@ -1022,13 +1019,12 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     // 3. 内側が先の順に中身を入れる。循環になる参照は Converter が飛ばす。
     let mut order_ids = Vec::with_capacity(order.len());
     for b in order {
-        let key = block_key(&b.name);
-        let id = def_ids[&key];
+        let id = def_ids[&b.key];
         let mut contents = Vec::new();
         converter.convert_all(
             &b.contents.entities,
             Affine::IDENTITY,
-            &mut vec![key],
+            &mut vec![b.key],
             false,
             &mut contents,
         );
@@ -1184,6 +1180,20 @@ mod tests {
         };
         let is_instance = |e: &&crate::Entity| matches!(e.geom, Geometry::Instance(_));
         assert_eq!(contents("T").filter(is_instance).count(), 100_000);
+    }
+
+    /// 図形を増やすたびに、レイヤとブロックの名前を引き直さない。引き直すと、長い名前の長さとの掛け算
+    /// （この DXF で 1000 億文字）になって、このテストが終わらない。
+    #[test]
+    fn long_names_are_not_looked_up_for_every_shape() {
+        let long = "x".repeat(50_000);
+        let on_long_layer = g(0, "LINE") + &g(8, &long) + &g(11, 1.0);
+        let blocks = block(&long, &on_long_layer)
+            + &block("ROW", &minsert(&long, 1000))
+            + &block("GRID", &minsert("ROW", 10));
+        let text = dxf(&blocks, &(insert("GRID") + &g(41, 2.0)));
+        let report = read_with_limits(&text, Limits::DEFAULT).expect("読める");
+        assert_eq!(report.document.entities().len(), 1_000_000);
     }
 
     /// 段ごとに掛け算で増える入れ子も、上限で早く止まる（中へ降りない）。

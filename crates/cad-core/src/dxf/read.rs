@@ -177,6 +177,10 @@ struct Reader<'a> {
     broken: usize,
     /// もう探した 1677 万色（420）→ [`looks::true_color`] の結果。
     true_colors: HashMap<&'a str, Option<(AciColor, bool)>>,
+    /// レイヤの名前（ファイルに書いてあるまま）→ 番号。
+    layers: HashMap<&'a str, usize>,
+    /// ブロックの名前（大文字にそろえたもの）→ 番号。
+    blocks: HashMap<String, usize>,
 }
 
 impl<'a> Reader<'a> {
@@ -189,6 +193,8 @@ impl<'a> Reader<'a> {
             record: "",
             broken: 0,
             true_colors: HashMap::new(),
+            layers: HashMap::new(),
+            blocks: HashMap::new(),
         };
         reader.advance()?;
         Ok(reader)
@@ -289,6 +295,30 @@ impl<'a> Reader<'a> {
     fn true_color(&mut self, value: &'a str) -> Option<(AciColor, bool)> {
         let known = self.true_colors.entry(value);
         *known.or_insert_with(|| looks::true_color(value))
+    }
+
+    /// レイヤの名前の番号。出てきた順に 0 から。
+    ///
+    /// 図形にもブロックの参照にも、名前でなく番号を持たせる。名前のままだと、並べたブロックの図形を増やすたびに
+    /// 引き直すことになり、5 万文字の名前がある 50 KB の DXF で 15 秒かかった。
+    fn layer_number(&mut self, name: &'a str) -> usize {
+        let next = self.layers.len();
+        *self.layers.entry(name).or_insert(next)
+    }
+
+    /// ブロックの名前の番号。DXF のブロック名は大文字・小文字を区別しない。
+    fn block_number(&mut self, name: &str) -> usize {
+        let next = self.blocks.len();
+        *self.blocks.entry(name.to_uppercase()).or_insert(next)
+    }
+
+    /// 番号の順に並べた、レイヤの名前。
+    fn layer_names(&self) -> Vec<String> {
+        let mut names = vec![String::new(); self.layers.len()];
+        for (name, number) in &self.layers {
+            names[*number] = encoding::unescape(name);
+        }
+        names
     }
 }
 
@@ -549,6 +579,8 @@ const Y_AXIS: Line = Line {
 #[derive(Default)]
 struct Parsed {
     layers: Vec<LayerRecord>,
+    /// 図形のレイヤの名前（[`RawEntity::layer`] の順）。
+    layer_names: Vec<String>,
     linetypes: Linetypes,
     blocks: Vec<BlockRecord>,
     /// `ENTITIES` の、モデル空間の図形。
@@ -575,12 +607,13 @@ impl Contents {
     }
 }
 
-/// 読んだ図形 1 つ。レイヤは名前のまま持ち、`Document` の組み立てで解決する。
+/// 読んだ図形 1 つ。
 struct RawEntity {
     /// DXF の種類名。
     kind: &'static str,
     shape: RawShape,
-    layer: String,
+    /// レイヤの名前の番号（[`Parsed::layer_names`]）。`Document` の組み立てで解決する。
+    layer: usize,
     color: ColorSpec,
     looks: OwnLooks,
 }
@@ -616,8 +649,9 @@ impl RawShape {
 
 /// `INSERT` 1 件ぶんの中間表現。
 struct InsertRecord {
-    /// 参照するブロック名（2）。
+    /// 参照するブロック名（2）と、その番号（[`Reader::block_number`]）。
     block: String,
+    key: usize,
     /// 挿入点（10/20、OCS）。
     insert: Point2,
     /// X / Y 倍率（41/42、既定 1）。43（Z）は 2D なので使わない。
@@ -637,8 +671,9 @@ struct InsertRecord {
 
 /// `BLOCK` … `ENDBLK` 1 つぶんの中間表現。
 struct BlockRecord {
-    /// ブロック名（2）。
+    /// ブロック名（2）と、その番号（[`Reader::block_number`]）。
     name: String,
+    key: usize,
     /// フラグ（70）。1 = 匿名、4 = 外部参照、8 = 外部参照のオーバーレイ。
     flags: i32,
     /// 基点（10/20）。
@@ -710,7 +745,7 @@ impl Tally {
 
 /// 図形に共通する属性。
 struct CommonAttrs {
-    layer: String,
+    layer: usize,
     color: ColorSpec,
     ocs: Ocs,
     looks: OwnLooks,
@@ -740,7 +775,7 @@ impl CommonAttrs {
             looks.is_byblock = false;
         }
         Ok(Self {
-            layer: encoding::unescape(layer),
+            layer: reader.layer_number(layer),
             color,
             ocs: Ocs::from_extrusion(extrusion),
             looks,
@@ -945,7 +980,7 @@ fn parse_lwpolyline(
 }
 
 /// `INSERT`（と MINSERT）を読む。
-fn parse_insert(record: &Record<'_>) -> Result<InsertRecord> {
+fn parse_insert(reader: &mut Reader<'_>, record: &Record<'_>) -> Result<InsertRecord> {
     let mut block = String::new();
     let (mut ix, mut iy) = (0.0, 0.0);
     let (mut sx, mut sy, mut rot_deg) = (1.0, 1.0, 0.0);
@@ -970,6 +1005,7 @@ fn parse_insert(record: &Record<'_>) -> Result<InsertRecord> {
     // 1 列・1 行なら、間隔は使わない。
     let spacing = |n: i32, spacing: f64| if n > 1 { spacing } else { 0.0 };
     Ok(InsertRecord {
+        key: reader.block_number(&block),
         block,
         insert: Point2::new(ix, iy),
         sx,
@@ -1028,7 +1064,7 @@ fn parse_entity<'a>(
         "ARC" => RawShape::Geom(parse_arc(record)?),
         "POLYLINE" => parse_polyline(reader, record, &mut common, tally)?,
         "LWPOLYLINE" => RawShape::Geom(parse_lwpolyline(record, &mut common, tally)?),
-        _ => RawShape::Insert(parse_insert(record)?),
+        _ => RawShape::Insert(parse_insert(reader, record)?),
     };
     let shape = match common.ocs {
         Ocs::Identity => shape,
@@ -1105,8 +1141,10 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
             _ => {}
         }
     }
+    let name = name.or(alt_name).unwrap_or_default();
     let mut block = BlockRecord {
-        name: name.or(alt_name).unwrap_or_default(),
+        key: reader.block_number(&name),
+        name,
         flags,
         base: Point2::new(bx, by),
         contents: Contents::default(),
@@ -1206,6 +1244,7 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
                 .to_owned(),
         });
     }
+    parsed.layer_names = reader.layer_names();
     let mut report = build::build_document(parsed, limits)?;
     if cut.is_some() {
         let warning = format!(
