@@ -134,6 +134,7 @@ fn a_narrow_window_keeps_the_layer_and_the_selection() {
         assert!(mark.max <= width, "幅 {width}: 画面の中 ({mark:?})");
         assert_eq!(fixed_items(&h, items), before, "幅 {width}: 何も動かない");
 
+        hover(&mut h, P1); // 線から離す（吸い付くと OSNAP の欄に種類が出る）
         run(&mut h, "L");
         assert_eq!(across(&h, "編集中"), Some(mark), "幅 {width}: 実行中も");
         assert_eq!(fixed_items(&h, items), before, "幅 {width}: 実行中も");

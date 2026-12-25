@@ -188,14 +188,14 @@ impl Hover {
         // 結果プレビューは毎回ツールに聞く。強調する図形が同じでも、実行中のツールが
         // 替わる（TRIM → EXTEND。`Shift` でも）と結果が変わるので、上の鍵では使い回せない。
         // 重いのは相手の一覧の複製で、そちらは `Boundaries` が版番号で使い回す。
-        self.preview = self
-            .last
-            .as_ref()
-            .and_then(|(_, target)| session.entity_preview(target, doc, &mut self.boundaries));
-        self.refusal = self
-            .last
-            .as_ref()
-            .and_then(|(_, target)| session.entity_refusal(target, doc, &mut self.boundaries));
+        let shown = match &self.last {
+            Some((_, target)) => session.entity_preview(target, doc, &mut self.boundaries),
+            None => Ok(None),
+        };
+        (self.preview, self.refusal) = match shown {
+            Ok(preview) => (preview, None),
+            Err(why) => (None, Some(why)),
+        };
         self.note = self
             .last
             .as_ref()

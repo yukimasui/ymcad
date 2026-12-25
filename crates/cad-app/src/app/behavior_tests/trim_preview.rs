@@ -35,7 +35,7 @@ fn add(h: &mut Harness<'_, CadApp>, geoms: Vec<Geometry>) -> Vec<EntityId> {
         .collect()
 }
 
-/// モデル座標の点の画面座標。履歴で作図領域が縮むので、使う直前に取る。
+/// モデル座標の点の画面座標。
 fn screen(h: &Harness<'_, CadApp>, p: Point2) -> egui::Pos2 {
     h.state().viewport.model_to_screen(p)
 }
@@ -211,7 +211,8 @@ fn only_the_reason_for_shapes_that_cannot_change() {
         assert_eq!(shown, vec![ids[0]], "{command}: 円を強調");
         assert_eq!(preview.is_some(), circle_is_cut, "{command}: 円");
         assert_eq!(h.state().hover.refusal().is_none(), circle_is_cut);
-        let (shown, preview) = hover_at(&mut h, Point2::new(350.0, 150.0));
+        // 右半分に乗せる。真ん中だと、どちらの端を伸ばすかが画面の座標の端数で決まる。
+        let (shown, preview) = hover_at(&mut h, Point2::new(370.0, 150.0));
         assert_eq!(shown, vec![ids[2]], "{command}: 離れた線分を強調");
         assert_eq!(preview, None, "{command}: 交点が無ければ出ない");
         assert!(h.state().hover.refusal().is_some(), "{command}: 理由が出る");

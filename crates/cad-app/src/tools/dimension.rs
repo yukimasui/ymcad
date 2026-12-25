@@ -14,7 +14,7 @@ use cad_core::settings::DrawingSettings;
 use cad_core::snap::SnapKind;
 use cad_core::{CadError, Command, Entity, EntityId, Geometry};
 
-use super::{PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
+use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::coord;
 use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
@@ -570,12 +570,20 @@ impl Tool for DimTool {
         }
     }
 
-    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &mut PreviewCtx<'_>) -> Option<String> {
+    /// 測れない図形に乗せたら、クリックした後に出るのと同じ理由を出す。測れるなら、見本は寸法のほうで出る。
+    fn entity_preview(
+        &self,
+        id: EntityId,
+        at: Point2,
+        ctx: &mut PreviewCtx<'_>,
+    ) -> Result<Option<EntityPreview>, String> {
         let ctx = &ctx.tool;
-        let entity = ctx.doc.entities().get(id)?;
-        self.after_shape(entity, at, ctx)
-            .is_none()
-            .then(|| self.wanted().to_owned())
+        match ctx.doc.entities().get(id) {
+            Some(entity) if self.after_shape(entity, at, ctx).is_none() => {
+                Err(self.wanted().to_owned())
+            }
+            _ => Ok(None),
+        }
     }
 
     fn takes_shapes(&self, typed: Option<f64>) -> bool {

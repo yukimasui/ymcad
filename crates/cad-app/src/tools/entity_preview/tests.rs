@@ -59,7 +59,8 @@ fn preview(
     let mut s = Session::new();
     s.start_command_from_ui(command, doc);
     assert_eq!(s.active_command(), Some(command), "前提");
-    s.entity_preview(&ClickTarget::Entity { id, at }, doc, boundaries)
+    let shown = s.entity_preview(&ClickTarget::Entity { id, at }, doc, boundaries);
+    shown.ok().flatten()
 }
 
 /// いつも決まった図形を拾う。重なった所でも、狙った図形をクリックできる。
@@ -207,7 +208,7 @@ fn other_tools_have_no_preview() {
             &doc,
             &mut Boundaries::default()
         ),
-        None
+        Ok(None)
     );
 }
 
@@ -387,8 +388,8 @@ fn the_preview_matches_the_click() {
                 s.set_shift(shift);
                 let target = ClickTarget::Entity { id, at };
                 let shown = s.entity_preview(&target, &doc, &mut boundaries);
-                let reason = s.entity_refusal(&target, &doc, &mut boundaries);
-                assert_eq!(shown.is_none(), reason.is_some(), "理由が出る: {what}");
+                assert_ne!(shown, Ok(None), "見え方か理由のどちらかが出る: {what}");
+                let shown = shown.ok().flatten();
                 let before = shapes(&doc);
                 let changed = act(command, shift, &mut doc, &[(id, vec![at])], false);
                 assert_eq!(changed, shown.is_some(), "{what}");
@@ -423,7 +424,7 @@ fn the_preview_matches_the_trace() {
     for seed in 21..=80 {
         let mut rng = Lcg::new(seed);
         let (mut doc, _) = random_drawing(&mut rng);
-        let mut trace = Trace::new(&doc, Point2::new(-60.0, rng.next_f64(-50.0, 50.0)));
+        let mut trace = Trace::new(&doc, Point2::new(-60.0, rng.next_f64(-50.0, 50.0)), None);
         for x in [-20.0, 20.0, 60.0] {
             let ids = doc.entities().ids().collect();
             trace.move_to(&doc, Point2::new(x, rng.next_f64(-50.0, 50.0)), |_, _| ids);

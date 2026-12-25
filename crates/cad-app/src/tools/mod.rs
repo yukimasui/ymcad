@@ -421,7 +421,7 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
-    /// 何も無い所から始めたドラッグを、横切った図形の指定（[`Self::trace`]）として受け取るか。
+    /// 左ドラッグを、押した図形と横切った図形の指定（[`Self::trace`]）として受け取るか。
     ///
     /// [`Self::wants_entity`] の段階だけで効く。
     fn wants_trace(&self) -> bool {
@@ -432,6 +432,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 何も横切らなければ空。[`Self::wants_trace`] が真のときだけ呼ばれる。
     fn trace(&mut self, _picked: Vec<Picked>, _ctx: &ToolCtx<'_>) -> StepOutcome {
         StepOutcome::Continue
+    }
+
+    /// いましていることの名前。`Shift` で働きが入れ替わるコマンドだけ、[`Self::name`] と違う。
+    fn name_now(&self, _shift: bool) -> &'static str {
+        self.name()
     }
 
     /// `Shift` を押している間だけ働きが変わるコマンドの、押している間のプロンプト。
@@ -449,15 +454,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// `Session` が、クリックで拾われる図形（`Session::click_target` の `ClickTarget::Entity`。ホバーの
     /// 強調と同じもの）を渡す。**[`Self::step`] に `StepInput::Entity { id, at }` が来たときと同じ
     /// 結果**を、図面を変えずに返すこと。
-    /// 結果を計算できない（対象外の種類・交点が無い等）ときは `None`（強調だけが出る）。
-    /// 既定は `None`（TRIM / EXTEND と、FILLET / CHAMFER の 2 本目が実装する。ADR-0043・0081）。
+    /// まだ何も変わらない（1 本目を指す段階など）なら `Ok(None)` で、強調だけが出る。
+    /// 既定は `Ok(None)`（TRIM / EXTEND と、FILLET / CHAMFER の 2 本目が実装する。ADR-0043・0081）。
+    ///
+    /// # Errors
+    ///
+    /// クリックしても断られる理由。乗せたときに、カーソルのそばに出す。
     fn entity_preview(
         &self,
         _id: EntityId,
         _at: Point2,
         _ctx: &mut PreviewCtx<'_>,
-    ) -> Option<EntityPreview> {
-        None
+    ) -> Result<Option<EntityPreview>, String> {
+        Ok(None)
     }
 
     /// なぞり終えたら図面がどう変わるか。[`Self::entity_preview`] の、なぞったとき（[`Self::trace`]）の版。
@@ -466,16 +475,6 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         _picked: &[Picked],
         _ctx: &mut PreviewCtx<'_>,
     ) -> Option<EntityPreview> {
-        None
-    }
-
-    /// 図形を指す段階で、`id` を `at` でクリックしても断られる理由。乗せたときに、カーソルのそばに出す。
-    fn entity_refusal(
-        &self,
-        _id: EntityId,
-        _at: Point2,
-        _ctx: &mut PreviewCtx<'_>,
-    ) -> Option<String> {
         None
     }
 

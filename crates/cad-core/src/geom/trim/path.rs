@@ -11,7 +11,7 @@ use crate::entity::Geometry;
 use crate::geom::arc::{Arc, Circle};
 use crate::geom::polyline::{PolyVertex, Polyline};
 use crate::geom::segment::Segment;
-use crate::geom::tolerance::{eq_angle, len_tolerance, wrap_2pi};
+use crate::geom::tolerance::{eq_angle, len_tolerance, wrap_2pi, EPS_ANGLE};
 use crate::geom::{Aabb, Line, Point2, Vec2};
 
 /// 切った後に、元の種類の図形へ戻すための控え。
@@ -39,6 +39,8 @@ pub(super) struct Path {
     pub(super) closed: bool,
     /// 同じ所とみなす長さの差。
     pub(super) tol: f64,
+    /// これ以下の長さの部分は作らない。円と円弧では、角度の差が無いとみなされて 1 周に読まれる長さより大きい。
+    pub(super) least: f64,
     bounds: Aabb,
     source: Source,
 }
@@ -75,8 +77,20 @@ impl Path {
             starts.push(total);
         }
         let bounds = pieces.iter().fold(Aabb::EMPTY, |b, s| b.union(s.bbox()));
+        let tol = tolerance_around(&bounds).max(len_tolerance(total, total));
+        // 始点をもう一度指して閉じた部屋や DXF の輪は、開いたポリラインでも切れ目が無い。端として扱うと、
+        // 両端の出会いで切れて、クリックした 1 回で全部消える。
+        let gap = pieces[0].start().dist(pieces[pieces.len() - 1].end());
+        let closed = closed || (matches!(source, Source::Polyline) && gap <= tol);
+        let least = match source {
+            Source::Circle(Circle { radius, .. }) | Source::Arc(Arc { radius, .. }) => {
+                tol.max(2.0 * EPS_ANGLE * radius)
+            }
+            Source::Line | Source::Polyline => tol,
+        };
         Some(Self {
-            tol: tolerance_around(&bounds).max(len_tolerance(total, total)),
+            tol,
+            least,
             pieces,
             starts,
             closed,
@@ -105,18 +119,25 @@ impl Path {
 
     /// `edges` か自分と交わる所。始点からの長さの順。閉じた形の継ぎ目は 0 にそろえる。
     pub(super) fn cuts<'a>(&self, edges: impl IntoIterator<Item = Edge<'a>>) -> Vec<f64> {
-        /// 左端の順に並べて、範囲の重なる組だけを確かめる。
-        enum Item {
-            Own(usize),
-            Other(Blade),
-        }
         let mut cuts = Vec::new();
-        let mut items: Vec<(Aabb, Item)> = self
+        // 左端の順に並べた自分の区間と、そこまでの右端の最大。範囲の重なる区間だけを二分探索で取り出す。
+        // 相手どうしは比べない（図面の図形の数の 2 乗になる）。
+        let mut own: Vec<(Aabb, usize)> = self
             .pieces
             .iter()
             .enumerate()
-            .map(|(i, s)| (s.bbox().expanded(self.tol), Item::Own(i)))
+            .map(|(i, s)| (s.bbox().expanded(self.tol), i))
             .collect();
+        own.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
+        let mut reach = f64::NEG_INFINITY;
+        let reaches: Vec<f64> = own
+            .iter()
+            .map(|(b, _)| {
+                reach = reach.max(b.max.x);
+                reach
+            })
+            .collect();
+
         for edge in edges {
             if !edge.bounds.intersects(&self.bounds) {
                 continue;
@@ -128,43 +149,50 @@ impl Path {
                     }
                 }
                 Blade::Segment(s) => {
-                    let bounds = s.bbox();
-                    if bounds.intersects(&self.bounds) {
-                        items.push((bounds.expanded(self.tol), Item::Other(blade)));
+                    let bounds = s.bbox().expanded(self.tol);
+                    let from = reaches.partition_point(|x| *x < bounds.min.x);
+                    let near = own[from..].iter();
+                    for (b, i) in near.take_while(|(b, _)| b.min.x <= bounds.max.x) {
+                        if b.intersects(&bounds) {
+                            self.cut_by(*i, &blade, &mut cuts);
+                        }
                     }
                 }
             });
         }
-        items.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
-        for (k, (a, first)) in items.iter().enumerate() {
-            for (b, second) in &items[k + 1..] {
-                if b.min.x > a.max.x {
-                    break;
-                }
-                if b.min.y > a.max.y || a.min.y > b.max.y {
-                    continue;
-                }
-                match (first, second) {
-                    (Item::Own(i), Item::Own(j)) => self.cut_itself(*i, *j, &mut cuts),
-                    (Item::Own(i), Item::Other(blade)) | (Item::Other(blade), Item::Own(i)) => {
-                        self.cut_by(*i, blade, &mut cuts);
-                    }
-                    (Item::Other(_), Item::Other(_)) => {}
+        for (k, (a, i)) in own.iter().enumerate() {
+            let near = own[k + 1..].iter();
+            for (b, j) in near.take_while(|(b, _)| b.min.x <= a.max.x) {
+                if a.intersects(b) {
+                    self.cut_itself(*i, *j, &mut cuts);
                 }
             }
         }
 
-        if self.closed {
-            let end = self.length() - self.tol;
-            for cut in &mut cuts {
-                if *cut >= end || *cut <= self.tol {
-                    *cut = 0.0;
-                }
-            }
+        // 角をかすめる線は、角の手前と先の 2 か所で切る。どちらも角と同じ所なら、角で 1 回切ったことにする。
+        for cut in &mut cuts {
+            *cut = self.snapped(*cut);
         }
         cuts.sort_by(f64::total_cmp);
-        cuts.dedup_by(|a, b| (*a - *b).abs() <= self.tol);
+        cuts.dedup_by(|a, b| (*a - *b).abs() <= self.least);
         cuts
+    }
+
+    /// 区間の境目と同じ所とみなせる長さなら、その境目の長さ。閉じた形の終わりは 0。
+    fn snapped(&self, at: f64) -> f64 {
+        if at <= self.least || (self.closed && at >= self.length() - self.least) {
+            return 0.0;
+        }
+        let next = self.starts.partition_point(|s| *s < at);
+        let near = [next.checked_sub(1), Some(next)].into_iter().flatten();
+        let nearest = near
+            .filter_map(|i| self.starts.get(i))
+            .min_by(|a, b| (*a - at).abs().total_cmp(&(*b - at).abs()));
+        match nearest {
+            Some(s) if (s - at).abs() > self.tol => at,
+            Some(s) => *s,
+            None => at,
+        }
     }
 
     /// `i` 番目の区間が `blade` と交わる所を足す。
@@ -279,7 +307,10 @@ impl Path {
             for (i, s) in self.pieces.iter().enumerate() {
                 let (start, end) = (before + self.starts[i], before + self.starts[i + 1]);
                 let (lo, hi) = (from.max(start), to.min(end));
-                if hi - lo <= self.tol {
+                // 切る所は頂点にそろえてある（[`Self::snapped`]）ので、残る端数は区間 1 つより短い区間だけ。
+                // 許容誤差より短い区間も、まるごと入るなら落とさない。
+                let is_whole = (lo, hi) == (start, end);
+                if hi - lo <= self.tol && !is_whole {
                     continue;
                 }
                 let length = s.length();
@@ -337,7 +368,8 @@ impl Path {
             let hits = carrier.hits(blade, tol).unwrap_or_default();
             for p in hits.into_iter().flatten() {
                 let ahead = ahead_of(&tip, p);
-                let is_reachable = ahead > tol && ahead < limit - tol;
+                let least = tol.max(self.least);
+                let is_reachable = ahead > least && ahead < limit - least;
                 if is_reachable && best.is_none_or(|(d, _)| ahead < d) {
                     best = Some((ahead, p));
                 }

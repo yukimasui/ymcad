@@ -346,8 +346,9 @@ fn what_is_shown_is_what_a_click_does() {
             };
             s.set_shift(shift);
             let target = s.click_target(q, PICK, shift, &doc, &mut selection::ScanAll);
-            let shown = s.entity_preview(&target, &doc, &mut Boundaries::default());
-            let refusal = s.entity_refusal(&target, &doc, &mut Boundaries::default());
+            let preview = s.entity_preview(&target, &doc, &mut Boundaries::default());
+            let refusal = preview.clone().err();
+            let shown = preview.ok().flatten();
             let known = errors(&s).len();
             s.handle_click(q, shift, PICK, &mut doc, &mut selection::ScanAll);
             let after = shapes(&doc);

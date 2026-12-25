@@ -35,6 +35,12 @@ fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
     let mut h = app();
     h.set_size(egui::vec2(2000.0, 1300.0));
     settle(&mut h);
+    // 原点を左下に寄せて、下の点が全部入るようにする。
+    let view = &mut h.state_mut().viewport;
+    let corner = view.visible_model_rect().min;
+    let shift = view.model_to_screen_vec(corner - p(-100.0, -100.0));
+    view.pan_px(shift);
+    settle(&mut h);
     hover(&mut h, P1);
     let shown = h.state().viewport.visible_model_rect();
     assert!(shown.min.x < 0.0 && shown.min.y < 50.0, "{shown:?}");
@@ -317,7 +323,8 @@ fn the_scale_is_decided_once_and_can_be_changed_for_all() {
     click_model(&mut h, p(165.0, 60.0));
     let first = dims(&h)[0].style;
     let px = first.text_height * first.scale / h.state().viewport.px_to_model_len(1.0);
-    assert!((9.0..=21.0).contains(&px), "{px}px");
+    // 1・2・5 の並びに丸めるので、14px から √2.5 倍までずれる。
+    assert!((8.8..=22.2).contains(&px), "{px}px");
     assert!(shows(&h, "寸法の大きさ: "), "決めた尺度を知らせる");
     assert_eq!(h.state().doc.settings().dim_style, Some(first));
 
