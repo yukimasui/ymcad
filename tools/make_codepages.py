@@ -5,7 +5,7 @@
 ----------
 R2004 以前の DXF はシフト JIS などで書かれている。cad-core は依存パッケージを持たない
 （設計原則 10）ので、変換表を自分で持つ。手で写すと間違えるので、Python の標準の
-コーデックから作る（ADR-0070）。
+コーデックから作る（ADR-0070）。書き出すとき（ADR-0076）も、同じ表を逆に引いて使う。
 
 表の形（読む側は crates/cad-core/src/dxf/encoding.rs）
 ------------------------------------------------------
@@ -23,8 +23,8 @@ R2004 以前の DXF はシフト JIS などで書かれている。cad-core は�
     python3 tools/make_codepages.py           # 表を作り直す
     python3 tools/make_codepages.py --check   # いまの表を、標準のコーデックと全部の符号位置で比べる
 
-どちらも、文字コードごとの要約値を出す。PAGES を変えたら、encoding.rs の PAGES と、
-同じファイルのテストの要約値も合わせること。
+どちらも、文字コードごとの要約値を出す（書くのに使う文字コードは、逆に引いた結果の要約値も）。
+PAGES・WRITTEN を変えたら、encoding.rs の PAGES と、同じファイルのテストの要約値も合わせること。
 """
 
 import sys
@@ -39,6 +39,8 @@ PAGES = [
     "cp874", "cp437", "cp850", "cp852", "cp866", "latin-1", "mac-roman",
 ]
 DOUBLE = 4
+# 書き出すのに使う文字コード。
+WRITTEN = ["cp932", "cp1252"]
 
 HIGH = range(0x80, 0x100)
 LEADS = range(0x81, 0xFF)
@@ -94,13 +96,34 @@ def inputs(page: int):
                 yield bytes([first, second])
 
 
-def digest(codec: str, page: int) -> int:
-    """全部の符号位置の要約（FNV-1a 64 ビット）。表ではなくコーデックから求める。"""
+def digest(units) -> int:
+    """2 バイトの値の並びの要約（FNV-1a 64 ビット）。"""
     h = 0xCBF29CE484222325
-    for data in inputs(page):
-        for b in char_of(codec, data).to_bytes(2, "little"):
+    for unit in units:
+        for b in unit.to_bytes(2, "little"):
             h = ((h ^ b) * 0x100000001B3) % (1 << 64)
     return h
+
+
+# 書くときに番号を調べる字。ASCII とサロゲートのほかの、U+FFFF までの全部。
+CHARS = [c for c in range(0x80, 0x10000) if not 0xD800 <= c < 0xE000]
+
+
+def code_of(codec: str, c: int) -> int:
+    """文字 `c` の番号。書けないか、読み戻すと別の字になる（`〜` → `～` のような片道の変換）なら 0。"""
+    try:
+        data = chr(c).encode(codec)
+    except UnicodeEncodeError:
+        return UNDEFINED
+    return int.from_bytes(data, "big") if char_of(codec, data) == c else UNDEFINED
+
+
+def reverse(table: bytes, page: int) -> dict[int, int]:
+    """表を逆に引いたもの（encoding.rs と同じ決まり。番号が 2 つ以上ある字は、いちばん小さい番号）。"""
+    codes: dict[int, int] = {}
+    for data in sorted(inputs(page), key=lambda data: int.from_bytes(data, "big")):
+        codes.setdefault(lookup(table, page, data), int.from_bytes(data, "big"))
+    return codes
 
 
 def main() -> int:
@@ -118,10 +141,19 @@ def main() -> int:
                 if lookup(table, page, data) != char_of(codec, data):
                     print(f"{codec}: {data.hex()} がコーデックと違います", file=sys.stderr)
                     return 1
+        for codec in WRITTEN:
+            codes = reverse(table, PAGES.index(codec))
+            for c in CHARS:
+                if codes.get(c, UNDEFINED) != code_of(codec, c):
+                    print(f"{codec}: U+{c:04X} の番号がコーデックと違います", file=sys.stderr)
+                    return 1
     else:
         TABLE.write_bytes(table)
+    # 要約値は、表ではなくコーデックから求める。
     for page, codec in enumerate(PAGES):
-        print(f"{codec:10} {digest(codec, page):#018x}")
+        print(f"{codec:10} {digest(char_of(codec, data) for data in inputs(page)):#018x}")
+    for codec in WRITTEN:
+        print(f"{codec:10} {digest(code_of(codec, c) for c in CHARS):#018x}（書く側）")
     print(f"{'一致' if check else '作成'}: {TABLE}（{len(table)} バイト）")
     return 0
 
