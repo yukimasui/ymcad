@@ -152,7 +152,7 @@ fn unknown_layer_linetypes_become_the_closest_one() {
 #[test]
 fn looks_that_shapes_cannot_keep_are_counted_in_one_line() {
     let tables = layer("DASHED", &(g(6, "DASHED") + &g(370, 50)))
-        // 太さを決めていないレイヤ。0 と 25 は、書かないのと同じに扱う。
+        // 太さを決めていないレイヤ。0（いちばん細い）と 25（既定）は、書かないのと同じに扱う。
         + &layer("PLAIN", &(g(6, "CONTINUOUS") + &g(370, -3)))
         + &layer("THIN", &g(370, 0))
         + &layer("USUAL", &g(370, 25))
@@ -162,6 +162,8 @@ fn looks_that_shapes_cannot_keep_are_counted_in_one_line() {
         + &line("DASHED", &(g(6, "BYBLOCK") + &g(370, -2)))
         + &line("DASHED", &(g(6, "Dashed2") + &g(370, 50)))
         + &line("PLAIN", &(g(6, "Continuous") + &g(370, 25)))
+        + &line("THIN", &g(370, 25))
+        + &line("USUAL", &g(370, 0))
         + &line("PLAIN", &(g(6, "") + &g(370, "thin") + &g(39, "NaN")));
     let layer_only = "見た目の一部は表せません: レイヤの線の太さ 1 件";
     let report = read_ok(&dxf(&tables, &same));

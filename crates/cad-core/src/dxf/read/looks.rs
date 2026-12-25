@@ -14,6 +14,17 @@ use crate::layer::{AciColor, LineType};
 /// 指定の無い線の太さ（370 の単位は 1/100 mm）。多くの CAD の既定が 0.25 mm。
 const DEFAULT_LINEWEIGHT: i32 = 25;
 
+/// 決めていないのと同じ線の太さを、既定の太さにそろえる。
+///
+/// 負の値は、決まった太さが無いという印。0（いちばん細い線）も、全部のレイヤや図形に書く CAD が多く、
+/// 別の太さとして数えると、太さを使っていない図面でも、上書きの前に毎回聞くことになる。
+fn effective_lineweight(lineweight: i32) -> i32 {
+    match lineweight {
+        ..=0 => DEFAULT_LINEWEIGHT,
+        _ => lineweight,
+    }
+}
+
 /// 1677 万色の指定（420）にいちばん近い番号の色と、違う色になったか。値を読めなければ `None`。
 pub(super) fn true_color(value: &str) -> Option<(AciColor, bool)> {
     // 上の 8 bit は色ではない（符号つきで書く CAD では、負の値になる）。
@@ -53,7 +64,10 @@ impl OwnLooks {
                         .any(|name| p.value.eq_ignore_ascii_case(name));
                     own.linetype = (!follows).then(|| p.value.to_owned());
                 }
-                370 => own.lineweight = p.value.parse().ok().filter(|weight| *weight >= 0),
+                370 => {
+                    let lineweight = p.value.parse().ok().filter(|weight| *weight >= 0);
+                    own.lineweight = lineweight.map(effective_lineweight);
+                }
                 39 => {
                     let thickness = parse_f64_pair(p).unwrap_or(0.0);
                     own.is_thick = thickness.is_finite() && !is_zero_len(thickness);
@@ -94,13 +108,8 @@ impl Looks {
         let (linetype, is_replaced) = self.linetype_table.nearest(&layer.linetype);
         self.layer_linetypes += usize::from(is_replaced);
         self.recolored += usize::from(layer.is_recolored);
-        let lineweight = match layer.lineweight {
-            ..0 => DEFAULT_LINEWEIGHT,
-            weight => weight,
-        };
-        // 0 と既定の太さは、決めていないのと同じ。全部のレイヤにどちらかを書く CAD が多く、数えると、
-        // 太さを使っていない図面でも、上書きの前に毎回聞くことになる。
-        self.layer_lineweights += usize::from(![0, DEFAULT_LINEWEIGHT].contains(&lineweight));
+        let lineweight = effective_lineweight(layer.lineweight);
+        self.layer_lineweights += usize::from(lineweight != DEFAULT_LINEWEIGHT);
         self.layers
             .insert(layer.name.clone(), (linetype, lineweight));
         linetype
