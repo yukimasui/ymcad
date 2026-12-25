@@ -6,7 +6,7 @@
 <h2>いまの状況</h2>
 <p class="stamp">2026-12-26 朝・文字を書けるようになった。DXF の文字も読める。スナップと OFFSET も入った</p>
 <ul>
-<li><b>12 月 26 日の未明に入れたもの</b>（<code>claude/busy-cray-qzisgo</code> にあって、<code>develop</code> にはまだ）:
+<li><b>12 月 26 日の未明に入れたもの</b>（<a href="https://github.com/yukimasui/ymcad/pull/152">PR #152</a> で <code>develop</code> に入れた）:
 <ul>
 <li><b>文字</b>（<a href="https://github.com/yukimasui/ymcad/issues/10">#10</a>）: <code>TEXT</code> で図面の上にそのまま打てる。日本語入力の変換を決める <code>Enter</code> と、文字を置く <code>Enter</code> を取り違えない。ダブルクリックで直す。打った文字は、間違えて <code>Esc</code> を押しても <code>Ctrl+Z</code> で戻る</li>
 <li><b>DXF の文字</b>（<a href="https://github.com/yukimasui/ymcad/issues/10">#10</a>）: 集めた図面の文字 12,458 個のうち、<b>中身・位置・向き・高さが全部同じものが 94.2%</b>。少し甘く見た分（引き出し線の文字など）も入れると 99.4%</li>
@@ -26,7 +26,7 @@
 <li><b>部品（コンポーネント）の色</b>: 部品の中の図形が、自分のレイヤの色・線種・表示で出るようになった（<a href="https://github.com/yukimasui/ymcad/issues/147">#147</a>）。前は、部品 1 つが丸ごと 1 色だった。隠したレイヤの中身は消えて、選べず、スナップもしない。操作の結果が見えないときは、理由と出し方を言う。暗い画面に沈む色は、読める明るさにして描く（色の番号は変わらない）</li>
 <li><b>部品を置く・編集する</b>（<a href="https://github.com/yukimasui/ymcad/issues/142">#142</a>・<a href="https://github.com/yukimasui/ymcad/issues/139">#139</a>）: 置く前に、部品の形が向きつきで見える。角度や倍率は、打ってクリックでも決まる。確認の窓やファイルを選ぶ窓が出ている間に押したボタンで、点が打たれなくなった。<b>元に戻して保存したときと同じ図面になったら「*」が消え、閉じるときに聞かれない</b></li>
 <li><b>DXF の曲線・寸法線</b>（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a>）: 自由曲線・楕円・寸法線・引き出し線・表の線・塗りの輪郭が出るようになった。集めた実際の図面 158 本のうち、元の絵とほぼ同じになるのが 50 → <b>73 本</b>、半分も出ないのが 18 → <b>7 本</b>（どちらも、調べたときの見込みどおり）。<b>ハッチングは、まだ出ない</b>（<a href="https://github.com/yukimasui/ymcad/issues/127">#127</a>）</li>
-<li><b>次は、寸法</b>（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a>。文字が入ったので始められる）、TRIM / FILLET を円・円弧・ポリラインへ（<a href="https://github.com/yukimasui/ymcad/issues/123">#123</a>）、コピーと貼り付け（<a href="https://github.com/yukimasui/ymcad/issues/125">#125</a>）</li>
+<li><b>次は、今のレイヤを <code>.ymc</code> に保存する</b>（<a href="https://github.com/yukimasui/ymcad/issues/138">#138</a>、承認済み）。続けて<b>寸法</b>（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a>。文字が入ったので始められる）、TRIM / FILLET を円・円弧・ポリラインへ（<a href="https://github.com/yukimasui/ymcad/issues/123">#123</a>）、コピーと貼り付け（<a href="https://github.com/yukimasui/ymcad/issues/125">#125</a>）</li>
 </ul>
 </section>
 
@@ -42,8 +42,6 @@
 <tr><td><code>.deb</code> の連絡先（Maintainer）</td><td>配布用のパッケージに必ず要る項目。いまは仮の値（<code>ymcad developers &lt;ymcad@localhost&gt;</code>）。公開されるので、名前とメールアドレスをどうするか（<a href="https://github.com/yukimasui/ymcad/issues/130">#130</a>）</td></tr>
 <tr><td>ライセンスの書き方</td><td>文字のフォントのデータだけが SIL OFL 1.1（本体は MIT のまま）。配布物にはライセンスの文を入れてある。<code>Cargo.toml</code> とアプリの情報の「MIT」を、正確に <code>MIT AND OFL-1.1</code> と書き直してよいか（公開リポジトリなので確認したい）</td></tr>
 <tr><td><code>CLAUDE.md</code> の「非スコープ」</td><td>OFFSET・ハッチング・寸法・文字・印刷・自動保存は承認をもらったが、<code>CLAUDE.md</code> の「着手しない」の一覧にはまだ載っている。外してよいか</td></tr>
-<tr><td>この作業を <code>develop</code> へ入れるか</td><td>文字・スナップ・OFFSET の分。まだ PR は作っていない</td></tr>
-<tr><td>「今のレイヤ」を <code>.ymc</code> に保存するか（<a href="https://github.com/yukimasui/ymcad/issues/138">#138</a>）</td><td>いまは、開き直すといつもレイヤ 0 に戻る。保存するには <code>.ymc</code> の形を変える。<b>版 5 がまだ <code>develop</code> に入っていない今なら、版を上げ直さずに入れられる</b></td></tr>
 <tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）・10/13 の分（#97・#99・#100・#101・#103・#104・#107）・12/24 からの分（<a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a>）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
 </table></div>
 
