@@ -271,26 +271,42 @@ pub(super) fn precheck(
     targets: &[cad_core::EntityId],
     make: impl Fn(&Geometry) -> Geometry,
 ) -> Result<(), String> {
+    precheck_each(s, targets, |g| Ok(vec![make(g)])).map(|_| ())
+}
+
+/// [`precheck`] の、1 つの図形から 0 個以上の形ができる版。できる形の数を返す。
+pub(super) fn precheck_each(
+    s: &Server,
+    targets: &[cad_core::EntityId],
+    make: impl Fn(&Geometry) -> Result<Vec<Geometry>, String>,
+) -> Result<usize, String> {
     let defs = s.doc.definitions();
     let ids = id_strings(s, targets);
     let mut problems = Vec::new();
+    let mut count = 0;
+    let check = |g: &Geometry| {
+        g.validate()
+            .map_err(|e| e.to_string())
+            .and_then(|()| check_extent(g, defs))
+    };
     for (id, raw) in targets.iter().zip(&ids) {
         let Some(e) = s.doc.entities().get(*id) else {
             continue;
         };
-        let g = make(&e.geom);
-        if let Err(err) = g
-            .validate()
-            .map_err(|e| e.to_string())
-            .and_then(|()| check_extent(&g, defs))
-        {
-            problems.push(format!("{raw}: 変形した結果が成り立ちません（{err}）"));
+        let made = make(&e.geom).and_then(|made| {
+            made.iter().try_for_each(check)?;
+            Ok(made.len())
+        });
+        match made {
+            Ok(n) => count += n,
+            Err(err) => problems.push(format!("{raw}: 変形した結果が成り立ちません（{err}）")),
         }
     }
     join_problems(
         problems,
         "1 つでも成り立たない図形があるので、何も変えていません。",
-    )
+    )?;
+    Ok(count)
 }
 
 #[cfg(test)]

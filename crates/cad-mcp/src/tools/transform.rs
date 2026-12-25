@@ -1,5 +1,5 @@
 //! 変形の道具: `move_entities` / `rotate_entities` / `scale_entities` / `mirror_entities` /
-//! `set_entity_layer`。
+//! `offset_entities` / `set_entity_layer`。
 //!
 //! その場で変える版と複製を作る版は、`cad-core` の別のコマンドを使う（ADR-0019: Undo の中身が
 //! 根本的に違う）。どちらも結果の形を `Geometry` の同じ変換で試しに求め、適用の前に確かめる
@@ -7,13 +7,14 @@
 
 use cad_core::command::{
     CopyEntities, MirrorCopyEntities, MirrorEntities, MoveEntities, MoveEntitiesToLayer,
-    RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
+    OffsetEntities, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
 };
-use cad_core::geom::{Line, Point2, Vec2};
+use cad_core::geom::offset::can_offset;
+use cad_core::geom::{offset, Line, OffsetCorner, Point2, Side, Vec2};
 use cad_core::{Command, EntityId};
 use serde_json::{json, Value};
 
-use super::draw::{ids_schema, precheck};
+use super::draw::{ids_schema, precheck, precheck_each};
 use super::mutate::{
     apply, created_since, destination_layer, editable_targets, ensure_capacity, id_strings,
     max_slot,
@@ -106,6 +107,29 @@ keep_original: true なら元を残して鏡像の複製を作り、新しい ID
     destructive: true,
     idempotent: false,
     run: mirror_entities,
+};
+
+pub(super) const OFFSET_ENTITIES: Tool = Tool {
+    name: "offset_entities",
+    title: "図形を平行にずらした複写を作る",
+    description: "図形を distance だけ平行にずらした複写を作る（壁の厚み・等間隔の線）。元は残り、新しい ID を created に返す（ids の順）。\
+toward のある側へずらす（囲みの内側の点なら内側）。線分・作図線は平行に、円・円弧は半径が変わり、ポリラインは円弧の区間を円弧のまま保つ。\
+くびれた形を内側へずらすと 2 つ以上に分かれることがある。corner は凸の角のつなぎ方で、sharp（既定）は尖らせ、round は丸める。\
+1 回の呼び出しが undo 1 回ぶん。形が残らない図形（円の内側へ半径以上など）・インスタンス・非表示やロック中のレイヤの図形があれば何もしない。",
+    schema: || {
+        (
+            with_ids(json!({
+                "distance": number_schema("ずらす距離（0 より大きい）"),
+                "toward": point_schema("ずらす側にある点"),
+                "corner": { "type": "string", "enum": ["sharp", "round"], "description": "凸の角のつなぎ方（既定 sharp）" },
+            })),
+            &["ids", "distance", "toward"],
+        )
+    },
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+    run: offset_entities,
 };
 
 pub(super) const SET_ENTITY_LAYER: Tool = Tool {
@@ -277,6 +301,41 @@ fn mirror_entities(s: &mut Server, a: &Args) -> ToolResult {
     finish(s, &ids, keep, command, "MIRROR")
 }
 
+fn offset_entities(s: &mut Server, a: &Args) -> ToolResult {
+    let distance = req_number(a, "distance")?;
+    if distance <= 0.0 {
+        return Err(format!(
+            "distance は 0 より大きい数で指定してください（受け取った値: {distance}）。側は toward で決めます"
+        ));
+    }
+    let toward = req_point(a, "toward")?;
+    let corner = match a.opt_str("corner")? {
+        None | Some("sharp") => OffsetCorner::Sharp,
+        Some("round") => OffsetCorner::Round,
+        Some(other) => {
+            return Err(format!(
+                "corner は sharp か round で指定してください（受け取った値: {other}）"
+            ))
+        }
+    };
+    let ids = targets(s, a)?;
+    let side = |g: &_| {
+        can_offset(g).map_err(|e| e.to_string())?;
+        Side::toward(g, toward)
+            .ok_or_else(|| "toward が図形の上にあり、どちら側か決まりません".to_owned())
+    };
+    let count = precheck_each(s, &ids, |g| {
+        offset(g, distance, side(g)?, corner).map_err(|e| e.to_string())
+    })?;
+    ensure_capacity(&s.doc, count)?;
+    let sources = ids.iter().filter_map(|id| {
+        let geom = &s.doc.entities().get(*id)?.geom;
+        Some((*id, side(geom).ok()?))
+    });
+    let command = OffsetEntities::new("OFFSET", sources.collect(), distance, corner);
+    finish(s, &ids, true, Box::new(command), "OFFSET")
+}
+
 fn set_entity_layer(s: &mut Server, a: &Args) -> ToolResult {
     let name = a.req_str("layer")?;
     let ids = targets(s, a)?;
@@ -423,6 +482,90 @@ mod tests {
         }
         let (_, b) = line_of(&mut s, &id);
         assert!(close(b, 25.0, 0.0), "複製では元は変わらない");
+    }
+
+    #[test]
+    fn offset_makes_parallel_copies() {
+        let dir = TempDir::new("xf-offset");
+        let mut s = layered(&dir);
+        let line = add_line(&mut s);
+        let args = json!({"ids": [line], "distance": "6/2", "toward": [100, 1]});
+        let r = mutate(&mut s, "offset_entities", args);
+        assert_eq!(s.doc.history().undo_name(), Some("OFFSET"));
+        let made = r["created"][0].as_str().unwrap().to_owned();
+        let (a, b) = line_of(&mut s, &made);
+        assert!(close(a, 0.0, 3.0) && close(b, 10.0, 3.0));
+
+        // くびれた形は 2 つに分かれ、角は指定どおりにつなぐ。
+        let waist = json!({"type": "polyline", "closed": true, "vertices": [
+            [0, 0], [40, 0], [40, 8], [60, 8], [60, 0], [100, 0],
+            [100, 40], [60, 40], [60, 12], [40, 12], [40, 40], [0, 40]]});
+        let r = ok(&mut s, "add_entities", json!({ "entities": [waist] }));
+        let id = r["ids"][0].clone();
+        let inside = json!({"ids": [id], "distance": 5, "toward": [20, 20]});
+        let r = mutate(&mut s, "offset_entities", inside);
+        assert_eq!(r["created"].as_array().unwrap().len(), 2);
+        let round = json!({"ids": [id], "distance": 1, "toward": [-9, 20], "corner": "round"});
+        let r = mutate(&mut s, "offset_entities", round);
+        let got = ok(&mut s, "get_entities", json!({ "ids": r["created"] }));
+        let made = got["entities"][0]["geometry"]["vertices"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(made.iter().any(|v| v.get("bulge").is_some()));
+    }
+
+    #[test]
+    fn offset_refuses_what_leaves_no_shape() {
+        let dir = TempDir::new("xf-offset-bad");
+        let mut s = layered(&dir);
+        let line = add_line(&mut s);
+        let circle = json!({"type": "circle", "center": [50, 50], "radius": 10});
+        let r = ok(&mut s, "add_entities", json!({ "entities": [circle] }));
+        let circle = r["ids"][0].clone();
+        let part = json!({"name": "P", "origin": [0, 0], "from_ids": [circle], "replace_with_instance": false});
+        ok(&mut s, "define_component", part);
+        let r = ok(
+            &mut s,
+            "insert_component",
+            json!({"component": "P", "origin": [0, 0]}),
+        );
+        let part = r["id"].clone();
+        let locked = eid(&s, 2);
+        for (args, needle) in [
+            (
+                json!({"ids": [line, circle], "distance": 10, "toward": [50, 50]}),
+                "半径以上",
+            ),
+            (
+                json!({"ids": [line], "distance": 1, "toward": [5, 0]}),
+                "toward",
+            ),
+            (
+                json!({"ids": [line], "distance": 0, "toward": [5, 1]}),
+                "0 より大きい",
+            ),
+            (json!({"ids": [line], "distance": 1}), "toward"),
+            (
+                json!({"ids": [line], "distance": 1, "toward": [5, 1], "corner": "x"}),
+                "corner",
+            ),
+            (
+                json!({"ids": [part], "distance": 1, "toward": [5, 1]}),
+                "コンポーネント",
+            ),
+            (
+                json!({"ids": [locked], "distance": 1, "toward": [5, 1]}),
+                "ロック中",
+            ),
+            (
+                json!({"ids": [line], "distance": 2_000_000_000.0, "toward": [5, 1]}),
+                "上限",
+            ),
+        ] {
+            let msg = rejected(&mut s, "offset_entities", args.clone());
+            assert!(msg.contains(needle), "{args}: {msg}");
+        }
     }
 
     /// 円弧の鏡像は向きを保つ（開始角と終了角が入れ替わる。ADR-0020）。cad-core の変換をそのまま使うこと。

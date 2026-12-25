@@ -116,6 +116,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `rotate_entities{ids, center, angle_deg, copy?}` | 回転（度、反時計回りが正） |
 | `scale_entities{ids, center, factor, copy?}` | 拡大縮小。`factor` は 0 より大きい（裏返すなら `mirror_entities`） |
 | `mirror_entities{ids, axis_a, axis_b, keep_original?}` | 2 点を通る直線で鏡に映す。既定は元を置き換え、`keep_original: true` で複製 |
+| `offset_entities{ids, distance, toward, corner?}` | 平行にずらした複写を作る（元は残る。`created`）。`toward` はずらす側にある点（囲みの内側の点なら内側）。`corner` は凸の角で、`sharp`（既定）は尖らせ、`round` は丸める。くびれた形は 2 つ以上に分かれることがある。形が残らない図形とインスタンスは拒む |
 | `set_entity_layer{ids, layer}` | 別のレイヤへ移す |
 | `add_layer{name, color, linetype?}` | レイヤを作る。`color` は ACI 1〜255、`linetype` は `continuous` / `dashed` / `center` / `hidden`。同名は拒む |
 | `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回）。レイヤ 0 の名前は変えられない |
