@@ -525,12 +525,13 @@ fn the_lines_of_a_multileader_are_drawn() {
         .iter()
         .all(|look| look.0 == "0" && look.2 == group));
 
+    // 水平の部分を付けないなら、どの線も文字の所までまっすぐ届く。曲線でも、そこで終わる。
     let report = entities(&whole(&leaders, &(g(170, 1) + &g(291, 0))));
-    assert_eq!(
-        points(&report)[0],
-        [(0.0, 0.0), (50.0, 20.0)],
-        "水平の部分なし"
-    );
+    let drawn = points(&report);
+    assert_eq!(drawn[0], [(0.0, 0.0), (58.0, 20.0)]);
+    assert_eq!(drawn[2], [(0.0, 40.0), (20.0, 40.0), (58.0, 20.0)]);
+    let report = entities(&whole(&leaders, &(g(170, 2) + &g(291, 1))));
+    assert_eq!(points(&report)[2].last(), Some(&(58.0, 20.0)));
     // 線を出さないもの・文字だけのもの・組が途中で終わるもの。
     let cut = g(302, "LEADER{") + &ends + &g(304, "LEADER_LINE{");
     for (leaders, style) in [(&*leaders, 0), ("", 1), (&*cut, 1)] {

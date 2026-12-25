@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::{curve, CommonAttrs, Pair, Record};
 use crate::entity::Geometry;
-use crate::geom::{Line, Point2, Polyline};
+use crate::geom::{Line, Point2, Polyline, Vec2};
 use crate::layer::{AciColor, ColorSpec};
 
 /// 寸法スタイルのうち、引き出し線の見た目を決めるもの。書いていないものは `None`。
@@ -227,14 +227,19 @@ pub(super) fn multileader(record: &Record<'_>, ratio: f64) -> Option<Vec<Geometr
     let mut drawn = Vec::new();
     for leader in leaders {
         let end = leader.end.first().copied();
-        let landing = leader.landing.first().map(|p| *p - Point2::ORIGIN);
-        let landing = landing.filter(|_| has_landing && !is_curved);
+        // 文字に届く点。向きが書いていなければ、右。
+        let along = leader.landing.first().map(|p| *p - Point2::ORIGIN);
+        let along = along.and_then(Vec2::normalized).unwrap_or(Vec2::X);
+        let last = end.map(|end| end + along * leader.landing_length);
+        let bends = has_landing && !is_curved;
         let lines = leader.lines.into_iter().filter(|line| !line.is_empty());
         for (i, mut points) in lines.enumerate() {
-            points.extend(end);
-            // 水平の部分は、何本集まっていても 1 つ。
-            if let (0, Some(end), Some(along)) = (i, end, landing) {
-                points.push(end + along * leader.landing_length);
+            if bends {
+                points.extend(end);
+            }
+            // 水平の部分は、何本集まっていても 1 つ。付けない設定なら、どの線も文字までまっすぐ届く。
+            if i == 0 || !bends {
+                points.extend(last.filter(|last| points.last() != Some(last)));
             }
             drawn.extend(draw(&points, is_curved, arrow, ratio).into_iter().flatten());
         }
