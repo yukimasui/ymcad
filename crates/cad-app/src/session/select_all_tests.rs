@@ -4,7 +4,10 @@
 //! キー（Ctrl+A）の扱いは `app/behavior_tests/select_all.rs`。
 
 use super::*;
-use cad_core::command::{AddEntities, AddLayer, CreateGroup, SetLayerProperties};
+use cad_core::command::{
+    AddEntities, AddLayer, CreateGroup, DefineComponent, InsertInstance, SetLayerProperties,
+};
+use cad_core::component::Placement;
 use cad_core::geom::Line;
 use cad_core::{AciColor, Entity, LayerId};
 
@@ -88,6 +91,37 @@ fn selects_only_entities_on_editable_layers() {
     );
     assert_eq!(doc.history().len(), history, "Undo の履歴に積まない");
     assert_eq!(doc.revision(), revision, "図面を変えない");
+}
+
+/// 中身が全部、非表示のレイヤにある部品は、非表示のレイヤの図形と同じに扱う（Issue #147）。
+#[test]
+fn leaves_out_an_instance_with_only_hidden_contents() {
+    let mut doc = Document::new();
+    let (_, hidden) = locked_and_hidden(&mut doc);
+    let line = add_line(&mut doc, hidden, 0.0);
+    let contents = vec![doc.entities().get(line).expect("足した線").clone()];
+    let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+    apply(&mut doc, Box::new(define));
+    let part = doc.definitions().by_name("部品").expect("作った定義");
+    let at = Placement::at(Point2::ORIGIN);
+    let insert = InsertInstance::new("INSERT", part, at, LayerId::ZERO);
+    apply(&mut doc, Box::new(insert));
+
+    let mut s = Session::new();
+    assert!(s.select_all(&doc));
+    assert_eq!(selected(&s), Vec::<EntityId>::new());
+    let told = infos(&s);
+    assert!(
+        told.last().is_some_and(|t| t.contains("2 個は除く")),
+        "{told:?}"
+    );
+
+    apply(
+        &mut doc,
+        Box::new(SetLayerProperties::new(hidden).visible(true)),
+    );
+    assert!(s.select_all(&doc));
+    assert_eq!(selected(&s).len(), 2, "表示にすれば、線も部品も選べる");
 }
 
 /// 既に選んでいたものは残したまま、残りを足す（全部選ばれた状態になる）。

@@ -19,6 +19,7 @@ mod autosave;
 mod basic_keys;
 mod component_cycles;
 mod component_edit;
+mod component_look;
 mod component_names;
 mod context_menu;
 mod editing_mark;
