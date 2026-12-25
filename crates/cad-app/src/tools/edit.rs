@@ -879,14 +879,6 @@ impl CutTool {
         self.is_extend != shift
     }
 
-    fn prompt_for(&self, shift: bool) -> String {
-        if self.extends(shift) {
-            "伸ばす側の端をクリック <Enter で終了>:".to_owned()
-        } else {
-            "切り取る部分をクリック <Enter で終了>:".to_owned()
-        }
-    }
-
     fn command(&self, picked: Vec<Picked>, ctx: &ToolCtx<'_>) -> Box<dyn Command> {
         if self.extends(ctx.shift) {
             return Box::new(ExtendEntities::new("EXTEND", picked));
@@ -961,11 +953,18 @@ impl Tool for CutTool {
     }
 
     fn prompt(&self) -> String {
-        self.prompt_for(false)
+        if self.is_extend {
+            "伸ばす側の端をクリック <Enter で終了>:".to_owned()
+        } else {
+            "切り取る部分をクリック <Enter で終了>:".to_owned()
+        }
     }
 
     fn prompt_while_shift(&self) -> Option<String> {
-        Some(self.prompt_for(true))
+        let other = Self {
+            is_extend: !self.is_extend,
+        };
+        Some(other.prompt())
     }
 
     fn wants_entity(&self) -> bool {
