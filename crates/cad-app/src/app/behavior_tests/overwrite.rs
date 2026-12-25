@@ -21,8 +21,12 @@ use crate::test_util::TempDir;
 
 /// 読み込まなかったもののある DXF のとき。
 const LOSES: &str = "このまま DXF に上書きすると、消えるものがあります";
-/// [`write_dxf_with_texts`] で、読み込まないもの。
-const LOST: &str = "読み込まなかったもの: 文字 2・寸法 1";
+/// 読み込まなかったものは無く、表せない見た目だけがある DXF のとき。
+const LOSES_LOOKS: &str = "このまま DXF に上書きすると、見た目の一部が消えます";
+/// [`write_dxf_with_texts`] を上書きすると消えるもの。
+const LOST: &str = "消えるもの: 文字 2・寸法 1";
+/// [`write_dxf_with_looks`] を上書きすると消えるもの。
+const LOST_LOOKS: &str = "消えるもの: 厚み 1（図形はすべて残ります）";
 /// 別の所で変わったとき。
 const CHANGED: &str = "このファイルは、別の所で変わっています";
 
@@ -42,6 +46,11 @@ fn write_dxf(path: &Path, sections: &[(&str, &str)]) -> Vec<u8> {
 fn write_dxf_with_texts(path: &Path) -> Vec<u8> {
     let texts = "0\nTEXT\n8\n0\n1\n台所\n0\nMTEXT\n8\n0\n1\n居間\n0\nDIMENSION\n8\n0\n";
     write_dxf(path, &[("ENTITIES", &format!("{DXF_LINE}{texts}"))])
+}
+
+/// 厚みのある線 1 本の DXF を書き、中身を返す。線は読めるが、厚みは表せない。
+fn write_dxf_with_looks(path: &Path) -> Vec<u8> {
+    write_dxf(path, &[("ENTITIES", &format!("{DXF_LINE}39\n5\n"))])
 }
 
 fn bytes(path: &Path) -> Vec<u8> {
@@ -122,6 +131,26 @@ fn what_the_dxf_would_lose_is_shown_and_enter_saves_as_ymc() {
     assert_saved(&h, &ymc);
 }
 
+/// 線種・線の太さ・厚みなどの見た目だけが消えるときは、図形が消えるのではないことが分かる。
+#[test]
+fn losing_only_looks_does_not_sound_like_losing_shapes() {
+    let dir = TempDir::new("overwrite_looks");
+    let path = dir.join("a.dxf");
+    let original = write_dxf_with_looks(&path);
+    let (mut h, _) = edit(&path);
+    ctrl(&mut h, egui::Key::S);
+    assert!(shows(&h, LOSES_LOOKS));
+    assert!(shows(&h, LOST_LOOKS));
+    assert!(!shows(&h, LOSES));
+    press(&mut h, egui::Key::Escape);
+    assert_back(&h);
+    assert_eq!(bytes(&path), original);
+
+    ctrl(&mut h, egui::Key::S);
+    push(&mut h, "DXF に上書き", 0);
+    assert_saved(&h, &path);
+}
+
 /// 図形のセクションの名前が壊れた DXF と、用紙（レイアウト）に図枠のある DXF も、黙って上書きしない。
 /// 用紙そのものの枠だけなら聞かない。
 #[test]
@@ -156,7 +185,7 @@ fn damage_and_shapes_on_layouts_are_asked_about_too() {
         }
         assert!(warnings.contains(said), "{warnings}");
         assert!(shows(&h, LOSES), "{asked}");
-        assert!(shows(&h, &format!("読み込まなかったもの: {asked}")));
+        assert!(shows(&h, &format!("消えるもの: {asked}")));
         press(&mut h, egui::Key::Escape);
         assert_back(&h);
         assert_eq!(bytes(&path), original, "{asked}");
@@ -375,18 +404,24 @@ fn an_old_autosave_does_not_silently_replace_newer_work() {
     assert_saved(&h, &path);
 }
 
-/// 落ちた後でも、読み込まなかったものを忘れない。覚えていない版の自動保存なら、あるかもしれないと言う。
+/// 落ちた後でも、上書きすると消えるものを忘れない。覚えていない版の自動保存なら、あるかもしれないと言う。
 #[test]
 fn what_the_dxf_would_lose_is_remembered_after_a_crash() {
+    type Write = fn(&Path) -> Vec<u8>;
     let maybe = "この DXF には、読めなかったものがあったかもしれません";
-    for remembered in [true, false] {
+    let cases: [(Write, &str); 3] = [
+        (write_dxf_with_texts, LOST),
+        (write_dxf_with_looks, LOST_LOOKS),
+        (write_dxf_with_texts, maybe),
+    ];
+    for (write, asked) in cases {
         // 毎回、別のパソコンで試す。前の回のものが残っていると、同じ秒に書かれたときに
         // どちらが最初に並ぶか決まらない。
         let pc = Pc::new();
         let path = pc.dir.join("a.dxf");
-        let original = write_dxf_with_texts(&path);
+        let original = write(&path);
         pc.crash(100, Some(&path));
-        if !remembered {
+        if asked == maybe {
             let info = pc.dir.join("autosave/100-7-1.info");
             let text = std::fs::read_to_string(&info).expect("ある");
             let before = text.lines().count();
@@ -399,16 +434,17 @@ fn what_the_dxf_would_lose_is_remembered_after_a_crash() {
         }
         let mut h = pc.start(200, None);
         press(&mut h, egui::Key::Enter);
-        let said = if remembered { LOST } else { maybe };
+        // 開いたときは、落ちたせいで消えたように読めないように言う。
+        let said = asked.replace("消えるもの", "元のファイルにだけあるもの");
         let warnings = lines_of(&h, LineKind::Warning).join("\n");
-        assert!(warnings.contains(said), "開いたとき: {warnings}");
+        assert!(warnings.contains(&said), "開いたとき: {warnings}");
         assert!(warnings.contains("元のファイルから消えます"), "{warnings}");
         let info = lines_of(&h, LineKind::Info).join("\n");
         let how = "まだ保存していません（別の名前で保存: Ctrl+Shift+S）";
         assert!(info.contains(how), "上書きを勧めない: {info}");
 
         ctrl(&mut h, egui::Key::S);
-        assert!(shows(&h, said), "保存するとき");
+        assert!(shows(&h, asked), "保存するとき");
         press(&mut h, egui::Key::Escape);
         assert_back(&h);
         assert_eq!(bytes(&path), original);

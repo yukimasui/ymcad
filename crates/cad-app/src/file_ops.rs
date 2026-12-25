@@ -732,8 +732,10 @@ impl FileOps {
                 // Ctrl+S で元の .dxf に書き戻すことになるので、開いたときと同じ案内をする。
                 if doc.path().is_some_and(is_dxf) {
                     let missing = &self.baseline.missing;
-                    if *missing != Missing::Nothing {
-                        notice.warn(&missing.to_string());
+                    // 「消えるもの」とは言わない。急に終わったせいで、もう消えたように読める。
+                    let only_there = missing.describe("元のファイルにだけあるもの");
+                    if let Some(line) = only_there {
+                        notice.warn(&line);
                     }
                     explain_dxf(&mut notice, missing);
                 }
@@ -816,7 +818,7 @@ impl FileOps {
     }
 }
 
-/// 名前を付けて保存のダイアログに、最初に入れておく名前。読み込まなかったもののある DXF なら、`.ymc` を
+/// 名前を付けて保存のダイアログに、最初に入れておく名前。上書きすると消えるもののある DXF なら、`.ymc` を
 /// 勧める。
 ///
 /// 元のファイルが変わったかは調べない。つながらない共有フォルダにあると返ってこないので、別の場所へ
@@ -902,17 +904,22 @@ fn write(
 
 /// DXF から開いた図面に、残し方の案内を足す。
 ///
-/// 読み込まなかったものがあるときは、上書きすると消えることも伝える。聞かれるのは上書きするときなので
+/// 図面に無いものがあるときは、上書きすると消えることも伝える。聞かれるのは上書きするときなので
 /// （[`Overwrite`]）、それまでに知っておけるように、開いた時点で言う。
 fn explain_dxf(notice: &mut Notice, missing: &Missing) {
     const KEEP: &str = "ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）";
-    if *missing == Missing::Nothing {
-        notice.add(&format!("DXF は交換用の形式です。{KEEP}"));
-    } else {
-        notice.fix = Some(format!(
-            "上書きすると、読み込まなかったものは元のファイルから消えます。{KEEP}"
-        ));
-    }
+    let lost = match missing {
+        Missing::Nothing => {
+            notice.add(&format!("DXF は交換用の形式です。{KEEP}"));
+            return;
+        }
+        Missing::Unread(_) | Missing::Unknown => "読み込まなかったもの",
+        Missing::Looks(_) => "表せない見た目",
+        Missing::Both(_) => "読み込まなかったものと表せない見た目",
+    };
+    notice.fix = Some(format!(
+        "上書きすると、{lost}は、元のファイルから消えます。{KEEP}"
+    ));
 }
 
 /// このフレームのキー入力からファイル操作を拾う。
@@ -1171,10 +1178,16 @@ mod tests {
 
     /// `entities` だけの DXF を書いて開き、図面と案内を返す。
     fn open_dxf(entities: &str) -> (Document, Notice) {
+        open_dxf_sections(&[("ENTITIES", entities)])
+    }
+
+    /// セクション（名前と中身）を並べた DXF を書いて開き、図面と案内を返す。
+    fn open_dxf_sections(sections: &[(&str, &str)]) -> (Document, Notice) {
         let dir = crate::test_util::TempDir::new("open_dxf");
         let path = dir.join("a.dxf");
-        let text = format!("0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
-        std::fs::write(&path, text).unwrap();
+        let section = |(name, body)| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n");
+        let sections: String = sections.iter().copied().map(section).collect();
+        std::fs::write(&path, sections + "0\nEOF\n").unwrap();
         let (doc, _, notice) = load(&path).expect("開ける");
         let opened = format!("開きました: {}", path.display());
         assert!(notice.done.starts_with(&opened), "{notice:?}");
@@ -1191,9 +1204,6 @@ mod tests {
             warning,
             "注意: 読み込めない種類の図形は飛ばしました: 文字 1 件"
         );
-        let fix = notice.fix.expect("どうすればよいか");
-        assert!(fix.contains("元のファイルから消えます"), "{fix}");
-        assert!(fix.contains(".ymc"), "{fix}");
         assert_eq!(notice.done.lines().count(), 1, "同じことを 2 度言わない");
 
         // 図形が 1 つも無いと画面が真っ白なので、そのことも言う。
@@ -1201,6 +1211,27 @@ mod tests {
         let warning = notice.warning.expect("警告");
         let first = "注意: ymcad で表示できる図形がありませんでした\n";
         assert!(warning.starts_with(first), "{warning}");
+    }
+
+    /// 上書きすると何が消えるかは、当てはまるほうだけを言う。
+    #[test]
+    fn the_advice_names_only_what_would_be_lost() {
+        let thick = format!("{LINE}39\n5\n");
+        for (entities, lost) in [
+            (format!("{LINE}{TEXT}"), "読み込まなかったもの"),
+            (thick.clone(), "表せない見た目"),
+            (
+                format!("{thick}{TEXT}"),
+                "読み込まなかったものと表せない見た目",
+            ),
+        ] {
+            let (_, notice) = open_dxf(&entities);
+            let fix = format!(
+                "上書きすると、{lost}は、元のファイルから消えます。\
+                 ymcad の図面として残すなら .ymc で保存してください（Ctrl+Shift+S）"
+            );
+            assert_eq!(notice.fix, Some(fix));
+        }
     }
 
     /// 失うものの無い DXF でも、交換用である旨は案内する。ネイティブ形式では出さない。

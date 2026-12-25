@@ -60,7 +60,9 @@ impl Info {
         // 無いことも書く。この項目を書かない版（ADR-0075 より前）のものと見分けるため。
         match &self.baseline.missing {
             Missing::Nothing => put("source_only", b""),
-            Missing::Listed(list) => put("source_only", list.as_bytes()),
+            Missing::Unread(list) => put("source_only", list.as_bytes()),
+            Missing::Looks(list) => put("source_only_looks", list.as_bytes()),
+            Missing::Both(list) => put("source_only_both", list.as_bytes()),
             Missing::Unknown => {}
         }
         match &self.component {
@@ -106,7 +108,9 @@ impl Info {
             match name {
                 "source_modified" => baseline.modified = Some(value),
                 "source_only" if value.is_empty() => baseline.missing = Missing::Nothing,
-                "source_only" => baseline.missing = Missing::Listed(value),
+                "source_only" => baseline.missing = Missing::Unread(value),
+                "source_only_looks" => baseline.missing = Missing::Looks(value),
+                "source_only_both" => baseline.missing = Missing::Both(value),
                 "component" => component = Some(Component::Finished(value)),
                 "loose_component" => component = Some(Component::Loose(value)),
                 "emptied_component" => component = Some(Component::Emptied(value)),
@@ -387,13 +391,15 @@ mod tests {
                 (None, Missing::Nothing),
                 (
                     Some(Component::Finished("窓\n = %".to_owned())),
-                    Missing::Listed("文字 5・寸法 3".to_owned()),
+                    Missing::Unread("文字 5・寸法 3".to_owned()),
                 ),
                 (Some(Component::Loose(String::new())), Missing::Unknown),
                 (
                     Some(Component::Emptied("窓".to_owned())),
-                    Missing::Listed("A\n = %".to_owned()),
+                    Missing::Unread("A\n = %".to_owned()),
                 ),
+                (None, Missing::Looks("厚み 1".to_owned())),
+                (None, Missing::Both("文字 5・厚み 1".to_owned())),
             ] {
                 let mut i = info(Some(source));
                 i.component = component;

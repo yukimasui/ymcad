@@ -177,7 +177,7 @@ impl Looks {
             ("厚み", self.thick),
         ];
         let some = all.into_iter().filter(|(_, count)| *count > 0);
-        let mut lost: Vec<Lost> = some.map(|(name, count)| Lost::new(name, count)).collect();
+        let mut lost: Vec<Lost> = some.map(|(name, count)| Lost::look(name, count)).collect();
         lost.sort_by_key(|l| std::cmp::Reverse(l.count));
         lost
     }
@@ -188,8 +188,8 @@ impl Looks {
         let lost = lost.iter().map(|l| format!("{} {} 件", l.name, l.count));
         // 近いものにして残したもの。
         let replaced = [
-            ("1677 万色", self.recolored, "近い番号の色"),
-            ("BYBLOCK の色", self.byblock, "レイヤの色"),
+            ("1677 万色", self.recolored, "255 色のうち近い色"),
+            ("ブロックに従う色", self.byblock, "レイヤの色"),
             ("レイヤの線種", self.layer_linetypes, "近い線種"),
         ];
         let replaced = replaced

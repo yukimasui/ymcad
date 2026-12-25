@@ -534,7 +534,7 @@ fn color_256_is_bylayer_and_0_is_approximated() {
     );
     assert_eq!(
         report.warnings,
-        ["見た目の一部は表せません: BYBLOCK の色 1 件（レイヤの色にしました）"]
+        ["見た目の一部は表せません: ブロックに従う色 1 件（レイヤの色にしました）"]
     );
 }
 

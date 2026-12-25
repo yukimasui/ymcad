@@ -116,7 +116,7 @@ fn true_colors_become_the_nearest_number() {
     // ちょうど同じ色は、何も変わらないので数えない。
     assert_eq!(
         report.warnings,
-        ["見た目の一部は表せません: 1677 万色 3 件（近い番号の色にしました）"]
+        ["見た目の一部は表せません: 1677 万色 3 件（255 色のうち近い色にしました）"]
     );
     assert_eq!(lost(&report), []);
 }
@@ -238,6 +238,9 @@ fn looks_that_shapes_cannot_keep_are_counted_in_one_line() {
             ("厚み", 1),
         ]
     );
+    // 上書きの前に、図形は残ると言えるように、見た目だけのものには印を付ける。
+    let looks: Vec<bool> = report.lost.iter().map(|l| l.is_look).collect();
+    assert_eq!(looks, [false, true, true, true, true]);
 }
 
 /// 256 色の見本。どの番号も、灰色に化けず、`.ymc` と `.dxf` のどちらに保存して開いても変わらない。
