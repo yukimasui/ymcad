@@ -515,13 +515,17 @@ impl Pieces {
     }
 
     /// 2 辺が、角にならずに滑らかにつながっているか。
+    ///
+    /// 座標が 6 桁ほどに丸められた図面（DXF など）では、向きはわずかにずれるが、線と円は触れたままなので、
+    /// 触れているかでも見る。
     fn is_smooth(&self, a: usize, b: usize) -> bool {
         let (a, b) = (&self.edges[a], &self.edges[b]);
         // 円弧の向きは半径の長さを持つので、そろえてから比べる。
         let unit = |v: crate::geom::Vec2| v.normalized();
         match (unit(a.heading(a.end)), unit(b.heading(b.start))) {
             (Some(before), Some(after)) => {
-                is_zero_len(before.cross(after)) && before.dot(after) > 0.0
+                before.dot(after) > 0.0
+                    && (is_zero_len(before.cross(after)) || a.carrier.kisses(&b.carrier))
             }
             _ => false,
         }
