@@ -1,6 +1,6 @@
 //! DXF の寸法・表・引き出し線・曲線・塗りを、今ある図形の線で出すこと（Issue #132、ADR-0078）。
 
-use cad_core::geom::Point2;
+use cad_core::geom::{Aabb, Point2};
 use cad_core::EntityId;
 use egui_kittest::Harness;
 
@@ -13,6 +13,8 @@ use crate::test_util::{write_dxf_with_shapes, TempDir};
 
 /// 寸法線のまん中。
 const ON_DIMENSION: Point2 = Point2 { x: 60.0, y: -20.0 };
+/// 楕円の線の上（右の端）。
+const ON_ELLIPSE: Point2 = Point2 { x: 100.0, y: 50.0 };
 /// 寸法の、補助線 2 本・寸法線・矢印 2 つ。
 const PARTS: usize = 5;
 
@@ -30,14 +32,14 @@ fn selected(h: &Harness<'_, CadApp>) -> Vec<EntityId> {
     h.state().session.selection.to_vec()
 }
 
-/// 選んでいる図形の左下。
-fn corner(h: &Harness<'_, CadApp>) -> Point2 {
+/// 選んでいる図形の範囲。
+fn area(h: &Harness<'_, CadApp>) -> Aabb {
     let doc = &h.state().doc;
     let boxes = selected(h).into_iter().filter_map(|id| {
         let entity = doc.entities().get(id)?;
         Some(entity.geom.bbox(doc.definitions()))
     });
-    boxes.reduce(|a, b| a.union(b)).expect("選んでいる").min
+    boxes.reduce(Aabb::union).expect("選んでいる")
 }
 
 /// 寸法はどこをクリックしても全体が選ばれ、消せて、動かせて、ばらせる。
@@ -56,7 +58,7 @@ fn a_dimension_is_handled_as_a_whole() {
 
     press(&mut h, egui::Key::Escape);
     click_model(&mut h, ON_DIMENSION);
-    let before = corner(&h);
+    let before = area(&h).min;
     run(&mut h, "MOVE");
     run(&mut h, "0,0");
     run(&mut h, "0,6");
@@ -64,13 +66,86 @@ fn a_dimension_is_handled_as_a_whole() {
     let moved = Point2::new(ON_DIMENSION.x, ON_DIMENSION.y + 6.0);
     click_model(&mut h, moved);
     assert_eq!(selected(&h).len(), PARTS, "動かしても、まとまったまま");
-    let after = corner(&h);
+    let after = area(&h).min;
     assert!(cad_core::geom::tolerance::eq_len(after.y, before.y + 6.0));
 
     run(&mut h, "UNGROUP");
     press(&mut h, egui::Key::Escape);
     click_model(&mut h, moved);
     assert_eq!(selected(&h).len(), 1, "ばらしたら、寸法線だけ");
+}
+
+/// 選んだ寸法を真ん中のグリップでつまんで動かすと、全部が動く。`Ctrl+Z` 1 回で戻る。
+#[test]
+fn a_dimension_moves_whole_by_its_grip() {
+    let dir = TempDir::new("dxf_shapes_grip");
+    let mut h = opened(&dir);
+    click_model(&mut h, ON_DIMENSION);
+    let shapes = |h: &Harness<'_, CadApp>| -> Vec<_> {
+        let entities = h.state().doc.entities();
+        let ids = selected(h).into_iter();
+        ids.map(|id| entities.get(id).expect("ある").geom.clone())
+            .collect()
+    };
+    let before = shapes(&h);
+    let grip = area(&h).center();
+    click_model(&mut h, grip);
+    let hot = h.state().session.hot_grips();
+    assert_eq!(hot.len(), PARTS, "全員を掴む");
+
+    run(&mut h, "@0,6");
+    let after = shapes(&h);
+    assert_eq!(after.len(), PARTS, "選んだまま");
+    let up = cad_core::geom::Vec2::new(0.0, 6.0);
+    let expected: Vec<_> = before.iter().map(|g| g.translated(up)).collect();
+    assert_eq!(after, expected);
+
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(shapes(&h), before);
+}
+
+/// 選んだ楕円には、線の上をもう一度クリックできるすき間がある。寄ると、間引いた所も掴める。
+#[test]
+fn a_selected_curve_can_still_be_clicked() {
+    let dir = TempDir::new("dxf_shapes_curve");
+    let mut h = opened(&dir);
+    click_model(&mut h, ON_ELLIPSE);
+    let ids = selected(&h);
+    assert_eq!(ids.len(), 1, "前提: 楕円");
+    let all = {
+        let entity = h.state().doc.entities().get(ids[0]).expect("ある");
+        crate::grips::grips_of(&entity.geom)
+    };
+    // 画面で、出ているグリップの掴める四角の外にあるグリップ。
+    let hidden = |h: &Harness<'_, CadApp>| -> Vec<Point2> {
+        let app = h.state();
+        let pick = app.viewport.px_to_model_len(crate::app::PICK_RADIUS_PX);
+        let shown = app.session.grips(&app.doc, pick);
+        let apart = |a: Point2, b: Point2| (a.x - b.x).abs().max((a.y - b.y).abs()) > pick;
+        let outside = all.iter().map(|(_, at)| *at);
+        outside
+            .filter(|at| shown.iter().all(|g| apart(g.at, *at)))
+            .collect()
+    };
+    let thinned = hidden(&h);
+    assert!(
+        thinned.len() * 3 > all.len(),
+        "{} / {}",
+        thinned.len(),
+        all.len()
+    );
+
+    click_model(&mut h, thinned[0]);
+    assert!(!h.state().session.is_gripping());
+    assert_eq!(selected(&h), ids, "選んだまま");
+
+    h.state_mut()
+        .viewport
+        .zoom_to_fit(Aabb::new(thinned[0], thinned[0]).expanded(1.0), 0.0);
+    h.run_steps(2);
+    assert!(hidden(&h).is_empty(), "寄ると全部出る");
+    click_model(&mut h, thinned[0]);
+    assert!(h.state().session.is_gripping());
 }
 
 /// `.ymc` に保存して開いても、寸法はまとまったまま。

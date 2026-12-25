@@ -4,6 +4,8 @@
 //! 図面を変更するのは `Document::apply` / `undo` / `redo` だけで、
 //! ラバーバンドなどの途中状態は一切 `Document` に入れない。
 
+use std::rc::Rc;
+
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry};
 
@@ -12,6 +14,7 @@ use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, EXIT_COMMAND};
+use crate::grips::shown::ShownGrips;
 use crate::grips::{self, Grip, GripGroup};
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
@@ -171,6 +174,8 @@ pub struct Session {
     /// なるので、[`Self::drop_note`] は返さない。移した直後は選択が空なので、選択の版だけでは
     /// 空のまま進む操作（Undo など）で消えない。
     drop_note: Option<DropNote>,
+    /// 画面に出すグリップの一覧（図面・選択・縮尺が変わるまで使い回す）。
+    shown_grips: ShownGrips,
 }
 
 impl Default for Session {
@@ -199,6 +204,7 @@ impl Session {
             settings: ToolSettings::default(),
             cursor: None,
             drop_note: None,
+            shown_grips: ShownGrips::default(),
         }
     }
 
@@ -388,6 +394,7 @@ impl Session {
         self.edit_history = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
+        self.shown_grips.clear();
     }
 
     /// 実行中のコマンドの外で図面が変わった後に、選択と実行中のツールの前提を確かめる
@@ -1132,8 +1139,11 @@ impl Session {
         picker: &mut dyn Picker,
     ) -> ClickTarget {
         if !shift && self.grips_enabled() {
-            if let Some(g) = grips::hit(&self.grips(doc), model, pick_tolerance) {
-                return ClickTarget::Grip(g);
+            let shown = self.grips(doc, pick_tolerance);
+            if let Some(g) = grips::hit(&shown, model, pick_tolerance) {
+                let group = g.whole_group().and_then(|id| doc.groups().get(id));
+                let name = group.map(|group| group.name.clone());
+                return ClickTarget::Grip(g.named(name));
             }
         }
         match self.pick_stage() {
@@ -1269,30 +1279,24 @@ impl Session {
     /// 編集できない図形（削除・ロック・非表示）と、インプレース編集中に束縛（式）の付いた図形には
     /// 出さない。束縛の付いた座標を動かしても、`ENDCOMP` で書き戻すと式の値で上書きされ、
     /// 動かした形が黙って消えるため（プロパティパネルと同じ。`EditSession::is_bound`）。
+    ///
+    /// `pick_tolerance` は [`Self::click_target`] に渡すのと同じ拾い半径。混み合ったグリップを間引く
+    /// 間隔が決まるので、描くときも同じ値を渡す（見えているものと掴めるものを一致させる）。
     #[must_use]
-    pub fn grips(&self, doc: &Document) -> Vec<Grip> {
+    pub fn grips(&self, doc: &Document, pick_tolerance: f64) -> Rc<[Grip]> {
         let tool_allows = self.tool.as_ref().is_none_or(|t| t.grip().is_some());
         if !tool_allows || !self.grips_allowed_for_selection() {
-            return Vec::new();
+            return Rc::default();
         }
-        let mut out = Vec::new();
-        for id in self.selection.iter() {
-            if !selection::is_editable(doc, id) {
-                continue;
+        let bound = match &self.editing {
+            Some(e) => {
+                let ids = self.selection.iter();
+                ids.filter(|id| e.is_bound(doc, *id)).collect()
             }
-            if self.editing.as_ref().is_some_and(|e| e.is_bound(doc, id)) {
-                continue;
-            }
-            let Some(entity) = doc.entities().get(id) else {
-                continue;
-            };
-            out.extend(
-                grips::grips_of(&entity.geom)
-                    .into_iter()
-                    .map(|(handle, at)| Grip { id, handle, at }),
-            );
-        }
-        out
+            None => Vec::new(),
+        };
+        self.shown_grips
+            .get(doc, &self.selection, bound, pick_tolerance)
     }
 
     /// 掴んでいるグリップ（赤く描く）。掴んでいなければ空。

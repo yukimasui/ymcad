@@ -26,7 +26,9 @@
 
 use cad_core::geom::tolerance::eq_angle;
 use cad_core::geom::{Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2};
-use cad_core::{EntityId, Geometry};
+use cad_core::{EntityId, Geometry, GroupId};
+
+pub mod shown;
 
 /// 図形の上のどのグリップか。
 ///
@@ -63,6 +65,9 @@ pub enum Handle {
     XlineOrigin,
     /// インスタンスの基点（図形ごと移動）。
     InstanceOrigin,
+    /// 丸ごと選ばれているグループの真ん中（グループごと移動）。図形の点ではないので [`grips_of`] は
+    /// 返さず、[`shown`] が置く。
+    Group(GroupId),
 }
 
 impl Handle {
@@ -81,6 +86,7 @@ impl Handle {
             | Self::ArcCenter
             | Self::XlineOrigin
             | Self::InstanceOrigin => "図形ごと移動",
+            Self::Group(_) => "まとめて移動",
         }
     }
 
@@ -94,6 +100,7 @@ impl Handle {
                 | Self::ArcCenter
                 | Self::XlineOrigin
                 | Self::InstanceOrigin
+                | Self::Group(_)
         )
     }
 }
@@ -350,12 +357,27 @@ pub fn apply(geom: &Geometry, handle: Handle, to: Point2) -> Result<Geometry, Gr
         (_, h) if h.moves_whole() => geom.translated(to - from),
         _ => return Err(GripError::NotAGrip),
     };
+    valid(moved)
+}
 
-    // 最後の関門。ここを通った形は `ReplaceGeometries` でも通る。
+/// 最後の関門。ここを通った形は `ReplaceGeometries` でも通る。
+fn valid(moved: Geometry) -> Result<Geometry, GripError> {
     moved
         .validate()
         .map_err(|e| GripError::Invalid(e.to_string()))?;
     Ok(moved)
+}
+
+/// `by` だけ平行移動した形（まとまりのグリップ）。
+///
+/// # Errors
+///
+/// 行き先が有限でない・図形として成り立たない。
+pub fn shift(geom: &Geometry, by: Vec2) -> Result<Geometry, GripError> {
+    if !by.x.is_finite() || !by.y.is_finite() {
+        return Err(GripError::NotFinite);
+    }
+    valid(geom.translated(by))
 }
 
 fn polyline(p: Polyline) -> Result<Geometry, GripError> {
@@ -445,9 +467,27 @@ pub fn apply_group(
 #[derive(Clone, Debug, PartialEq)]
 pub struct GripGroup {
     grips: Vec<Grip>,
+    /// まとまりのグリップなら、グループの名前（[`Self::named`]）。
+    group_name: Option<String>,
 }
 
 impl GripGroup {
+    /// 丸ごと動かすグループ（[`Handle::Group`]）。
+    #[must_use]
+    pub fn whole_group(&self) -> Option<GroupId> {
+        match self.representative().handle {
+            Handle::Group(group) => Some(group),
+            _ => None,
+        }
+    }
+
+    /// 案内に出すグループの名前を付ける。
+    #[must_use]
+    pub fn named(mut self, name: Option<String>) -> Self {
+        self.group_name = name;
+        self
+    }
+
     /// 代表のグリップ。
     #[must_use]
     pub fn representative(&self) -> Grip {
@@ -498,6 +538,9 @@ impl GripGroup {
     /// （「端点を動かす（2 個）」）。
     #[must_use]
     pub fn label(&self) -> String {
+        if let (Some(_), Some(name)) = (self.whole_group(), &self.group_name) {
+            return format!("{}（{name}）", self.representative().handle.label());
+        }
         let parts = self.parts();
         let first = parts[0].1[0].label();
         if parts.len() == 1 {
@@ -515,6 +558,9 @@ impl GripGroup {
 /// 最も近いものが同じ距離で複数あれば `EntityId` の大きい方（後から作った = 手前に描かれる方。
 /// 図形のピックと同じ）。束の代表は、束の中で `EntityId` の大きい方、同じ図形なら並び
 /// （[`Handle`] の順 = [`grips_of`] の順）で先のもの。束の残りは `EntityId` の大きい順。
+///
+/// まとまりのグリップは、同じグループのものだけを束にする。位置は範囲の真ん中で、ほかの図形の点と
+/// 重なってもつながっているわけではない。
 #[must_use]
 pub fn hit(grips: &[Grip], at: Point2, tolerance: f64) -> Option<GripGroup> {
     let mut best: Option<(Grip, f64)> = None;
@@ -536,11 +582,19 @@ pub fn hit(grips: &[Grip], at: Point2, tolerance: f64) -> Option<GripGroup> {
     let mut group: Vec<Grip> = grips
         .iter()
         .filter(|g| g.at.eq_tol(nearest.at))
+        .filter(|g| match (nearest.handle, g.handle) {
+            (Handle::Group(a), Handle::Group(b)) => a == b,
+            (Handle::Group(_), _) | (_, Handle::Group(_)) => false,
+            _ => true,
+        })
         .copied()
         .collect();
     // 代表を先頭に（EntityId の大きい順、同じ図形なら並びの順）。
     group.sort_by(|a, b| b.id.cmp(&a.id).then(a.handle.cmp(&b.handle)));
-    Some(GripGroup { grips: group })
+    Some(GripGroup {
+        grips: group,
+        group_name: None,
+    })
 }
 
 #[cfg(test)]

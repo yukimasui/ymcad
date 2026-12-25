@@ -60,7 +60,7 @@ const LAYER_PANEL_MIN_WIDTH: f32 = 330.0;
 const COMPONENT_PANEL_MIN_WIDTH: f32 = 240.0;
 const PROPERTIES_PANEL_MIN_WIDTH: f32 = 200.0;
 /// クリック選択の拾い半径 [px]。画面上で一定になるようモデル空間へ換算して使う。
-const PICK_RADIUS_PX: f32 = 6.0;
+pub(crate) const PICK_RADIUS_PX: f32 = 6.0;
 /// 押した位置から縦か横にこの距離 [px] を超えて動いたら、クリックではなく矩形選択とみなす。
 ///
 /// 押している間に手が滑っただけのクリックを、小さな矩形にしないため。egui がドラッグとみなす 6px より
@@ -938,7 +938,7 @@ impl CadApp {
         }
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
-        let grips = self.session.grips(&self.doc);
+        let grips = self.session.grips(&self.doc, pick_tolerance);
         let hovered = self.hover.hovered_grip();
         render::draw_grips(
             &painter,

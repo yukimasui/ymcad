@@ -20,6 +20,15 @@ fn ui_snapshot_dxf_shapes() {
     click(&mut h, pos);
     shot(&mut h, "dxf_shapes_dimension_selected");
 
+    // 寸法は外して、楕円と自由曲線を選ぶ（混み合ったグリップの間引き）。
+    super::press(&mut h, egui::Key::Escape);
+    for on_curve in [(100.0, 50.0), (5.0, 10.0)] {
+        let at = cad_core::geom::Point2::new(on_curve.0, on_curve.1);
+        let pos = h.state().viewport().model_to_screen(at);
+        click(&mut h, pos);
+    }
+    shot(&mut h, "dxf_shapes_curves_selected");
+
     super::press(&mut h, egui::Key::Delete);
     let save = egui::Event::Key {
         key: egui::Key::S,
