@@ -1223,17 +1223,16 @@ mod tests {
         for unusable in [json!({"visible": false}), json!({"locked": true})] {
             let mut s = server(&dir);
             for name in ["壁", "家具", "いま"] {
-                ok(&mut s, "add_layer", json!({ "name": name }));
+                ok(&mut s, "add_layer", json!({"name": name, "color": 1}));
             }
-            let line =
-                |layer| json!({"type": "line", "start": [0, 0], "end": [1, 0], "layer": layer});
-            let drawn = json!({"entities": [line("壁"), line("家具")]});
-            let ids = ok(&mut s, "add_entities", drawn)["ids"].clone();
-            let current = s.doc.layers().by_name("いま").expect("作ったレイヤ");
-            let set_current = cad_core::command::SetCurrentLayer::new(current);
-            s.doc.apply(Box::new(set_current)).expect("現在レイヤ");
+            let ids = ["壁", "家具"].map(|layer| {
+                let line = json!({"type": "line", "start": [0, 0], "end": [1, 0]});
+                let drawn = json!({"layer": layer, "entities": [line]});
+                ok(&mut s, "add_entities", drawn)["ids"][0].clone()
+            });
             let mut change = unusable.clone();
             change["name"] = json!("いま");
+            change["make_current"] = json!(true);
             ok(&mut s, "update_layer", change);
 
             let before = write_to_bytes(&s.doc);
