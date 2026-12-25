@@ -459,8 +459,9 @@ const KINDS: &[(&str, u32, Make)] = &[
     }),
     ("CornerEntities", 4, |m| {
         let ((first, at1), (second, at2)) = (m.point_on_a_line()?, m.point_on_a_line()?);
-        let kind = match m.rng.below(2) {
+        let kind = match m.rng.below(3) {
             0 => CornerKind::Fillet { radius: 0.5 },
+            1 => CornerKind::Fillet { radius: 0.0 },
             _ => CornerKind::Chamfer { d1: 0.5, d2: 0.5 },
         };
         Some(Box::new(CornerEntities::new(
