@@ -550,6 +550,16 @@ impl GripGroup {
         let label = if same { first } else { "点を動かす" };
         format!("{label}（{} 個）", parts.len())
     }
+
+    /// 掴んでいる間のプロンプトに出す案内。グループの名前は入れない。名前は何でも付けられるので、
+    /// プロンプトを読むヒント（`cmdline::prompt`）が、打つ選択肢と取り違える。
+    #[must_use]
+    pub fn prompt_label(&self) -> String {
+        if self.whole_group().is_some() {
+            return self.representative().handle.label().to_owned();
+        }
+        self.label()
+    }
 }
 
 /// `at` に当たるグリップの束。グリップを中心とする一辺 `2 × tolerance` の正方形（画面上で一定の

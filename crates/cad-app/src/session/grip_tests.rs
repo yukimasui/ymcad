@@ -867,6 +867,11 @@ fn a_group_moves_as_one_from_its_middle() {
 
     click(&mut s, &mut doc, p(5.0, 3.0));
     assert!(s.is_gripping());
+    // 名前は、案内が打つ選択肢と取り違えるので、プロンプトには入れない。
+    assert_eq!(
+        s.prompt(),
+        "** まとめて移動 ** 点を指定 (空の Enter・Esc で取り消し):"
+    );
     assert_eq!(s.preview(Some(p(6.0, 5.0)), &doc).len(), 2, "仮の形も全部");
     click(&mut s, &mut doc, p(6.0, 5.0));
     assert_eq!(geom(&doc, ids[0]), line_geom(p(1.0, 2.0), p(11.0, 2.0)));

@@ -47,7 +47,7 @@ pub struct GripTool {
     targets: Vec<Target>,
     /// 掴んだ点の元の位置（相対座標 `@` の基準）。
     from: Point2,
-    /// 乗せたときと同じ案内（「端点を動かす（2 個）」など）。プロンプトに出す。
+    /// プロンプトに出す案内（[`GripGroup::prompt_label`]。「端点を動かす（2 個）」など）。
     label: String,
 }
 
@@ -78,7 +78,7 @@ impl GripTool {
         Some(Self {
             targets,
             from,
-            label: group.label(),
+            label: group.prompt_label(),
         })
     }
 

@@ -85,10 +85,7 @@ impl Overwrite {
                             time(changed)
                         )),
                     ),
-                    (Gone::Nothing, None) => (
-                        "このまま DXF に上書きすると、元に戻せないものがあります",
-                        None,
-                    ),
+                    (Gone::Nothing, None) => ("このまま DXF に上書きすると、元に戻せません", None),
                     (Gone::Looks(_), None) if missing.drawn.is_none() => (
                         "このまま DXF に上書きすると、見た目の一部が消えます",
                         Some("図形はすべて残ります。".to_owned()),
