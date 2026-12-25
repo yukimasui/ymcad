@@ -1,7 +1,7 @@
 //! 書式のある、複数行の文字（`MTEXT`）を読む（ADR-0080）。
 //!
 //! 中身には、書式の記号（`\H2.5;`・`{…}`）が混ざっている。文字の図形が持てる書式は 1 つなので、途中で変わるものは、
-//! いちばん多くの字に効いている書式にそろえる。
+//! いちばん広く使われている書式（字の数と高さの積で比べる）にそろえる。
 
 use super::looks::{self, TextLook};
 use super::text::{self, Outcome, Style, Styles};
@@ -49,7 +49,7 @@ struct Format {
 /// 書式を外した中身。
 struct Plain {
     content: String,
-    /// いちばん多くの字に効いている書式。
+    /// いちばん広く使われている書式。
     format: Format,
     /// 途中で書式が変わる。上下に重ねた字も、1 行に並べたので、これに入れる。
     is_mixed: bool,
@@ -291,8 +291,14 @@ impl Plain {
         parser.run(raw);
         let formats = &parser.formats;
         let used = formats.iter().filter(|(_, count)| *count > 0).count();
-        // 同じ数なら、先に出てきたほう。
-        let most = formats.iter().rev().max_by_key(|(_, count)| *count);
+        // 同じなら、先に出てきたほう。
+        let area = |(format, count): &(Format, usize)| {
+            f64::from(u32::try_from(*count).unwrap_or(u32::MAX)) * format.height
+        };
+        let most = formats
+            .iter()
+            .rev()
+            .max_by(|a, b| area(a).total_cmp(&area(b)));
         Self {
             format: most.map_or(base, |(format, _)| *format),
             is_mixed: used > 1 || parser.is_stacked,

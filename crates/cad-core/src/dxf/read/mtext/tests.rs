@@ -74,7 +74,7 @@ fn broken_codes_do_not_stop_the_rest() {
     assert_eq!((&*plain.content, plain.is_mixed), ("深後", true));
 }
 
-/// 全体で同じ書式ならそれを使い、途中で変わるなら、いちばん多くの字に効いているものにそろえる。
+/// 全体で同じ書式ならそれを使い、途中で変わるなら、いちばん広く使われているものにそろえる。
 #[test]
 fn the_most_used_format_is_kept() {
     let red = ColorSpec::Aci(AciColor(1));
@@ -90,8 +90,11 @@ fn the_most_used_format_is_kept() {
     let mixed = parse(r"{\H1;\C1;小}\Q15;大きい字");
     assert_eq!((mixed.format.height, mixed.format.slant), (2.0, 15.0));
     assert_eq!((color(&mixed), mixed.is_mixed), (None, true));
-    // 同じ数なら、先のもの。
-    assert_eq!(parse(r"ab{\H1;cd}").format.height, 2.0);
+    // 同じなら、先のもの。
+    assert!(parse(r"ab{\C1;cd}").format.paint.is_none());
+    // 小さく添えた公差のほうが字の数が多くても、寸法の値の大きさにする。
+    assert_eq!(parse(r"100{\H0.6x;±0.1}").format.height, 2.0);
+    assert_eq!(parse(r"A{\H0.6x;とても長い説明}").format.height, 1.2);
     // フォントだけの違いは、数えない。線は別に数える。
     let lined = parse(r"{\fA;\L前\l}{\fB;後}");
     assert_eq!((lined.is_mixed, lined.is_lined), (false, true));
