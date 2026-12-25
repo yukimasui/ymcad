@@ -79,7 +79,7 @@ pub enum Source {
         /// この項目が図面の X か Y か。
         axis: Axis,
     },
-    /// 1 つのスロットだけで決まる（半径・倍率・作図線の角度・インスタンスの回転）。
+    /// 1 つのスロットだけで決まる（半径・倍率・作図線の角度・インスタンスの回転・文字の高さと角度）。
     Scalar(Slot),
     /// 円弧の開始角・終了角。反転した配置では `other` の側で決まる。
     ArcAngle {
@@ -149,6 +149,11 @@ pub fn source(kind: Kind, key: Key) -> Option<Source> {
         (Kind::Instance, N(F::Rotation)) => Source::Scalar(Slot::InstanceRotation),
         (Kind::Instance, N(F::Scale)) => Source::Scalar(Slot::InstanceScale),
         (Kind::Instance, T(Toggle::Flipped)) => Source::Unbindable,
+
+        (Kind::Text, N(F::TextX)) => coord(Slot::TextX, Slot::TextY, Axis::X),
+        (Kind::Text, N(F::TextY)) => coord(Slot::TextX, Slot::TextY, Axis::Y),
+        (Kind::Text, N(F::TextHeight)) => Source::Scalar(Slot::TextHeight),
+        (Kind::Text, N(F::TextAngle)) => Source::Scalar(Slot::TextRotation),
 
         _ => return None,
     })
@@ -424,6 +429,7 @@ mod tests {
             )),
             Geometry::Xline(Xline::horizontal(Point2::ORIGIN)),
             instance(),
+            Geometry::Text(cad_core::Text::new(Point2::ORIGIN, 1.0, "文字")),
         ]
     }
 
@@ -485,6 +491,10 @@ mod tests {
             F::BaseY,
             F::Rotation,
             F::Scale,
+            F::TextX,
+            F::TextY,
+            F::TextHeight,
+            F::TextAngle,
         ];
         // 列挙の漏れを型で検出する（変種を足すとここで網羅されずに落ちる）。
         for f in fields {
@@ -506,7 +516,11 @@ mod tests {
                 | F::BaseX
                 | F::BaseY
                 | F::Rotation
-                | F::Scale => {}
+                | F::Scale
+                | F::TextX
+                | F::TextY
+                | F::TextHeight
+                | F::TextAngle => {}
             }
         }
         let toggles = [Toggle::Closed, Toggle::Flipped];
@@ -546,6 +560,10 @@ mod tests {
             Slot::InstanceY,
             Slot::InstanceRotation,
             Slot::InstanceScale,
+            Slot::TextX,
+            Slot::TextY,
+            Slot::TextHeight,
+            Slot::TextRotation,
         ];
         for s in &slots {
             match s {
@@ -569,7 +587,11 @@ mod tests {
                 | Slot::InstanceX
                 | Slot::InstanceY
                 | Slot::InstanceRotation
-                | Slot::InstanceScale => {}
+                | Slot::InstanceScale
+                | Slot::TextX
+                | Slot::TextY
+                | Slot::TextHeight
+                | Slot::TextRotation => {}
             }
         }
         slots

@@ -99,10 +99,11 @@ pub(crate) const MAGIC: &[u8; 8] = b"YMCAD\x1a\0\0";
 /// | 2 | コンポーネント定義とインスタンス |
 /// | 3 | パラメータの宣言と式の束縛 |
 /// | 4 | ポリラインの円弧の区間（図形の種類 [`kind::POLYLINE_WITH_BULGES`]） |
+/// | 5 | 文字（図形の種類 [`kind::TEXT`] と、その束縛の [`slot_tag`]） |
 ///
 /// **古い版は読めるまま保つ。** 追加は常に既存の並びの**後ろ**へ足すか、
 /// 図形の新しい種類（[`kind`]）として足す。
-pub(crate) const FORMAT_VERSION: u32 = 4;
+pub(crate) const FORMAT_VERSION: u32 = 5;
 
 /// コンポーネント定義セクションが入った最初の版。
 pub(crate) const VERSION_WITH_COMPONENTS: u32 = 2;
@@ -112,6 +113,9 @@ pub(crate) const VERSION_WITH_PARAMS: u32 = 3;
 
 /// ポリラインのふくらみ（円弧の区間）が入った最初の版。
 pub(crate) const VERSION_WITH_BULGES: u32 = 4;
+
+/// 文字が入った最初の版。
+pub(crate) const VERSION_WITH_TEXT: u32 = 5;
 
 /// 標準のファイル拡張子（ドットなし）。
 pub const EXTENSION: &str = "ymc";
@@ -139,6 +143,11 @@ pub(crate) mod kind {
     /// 直線だけのポリラインは [`POLYLINE`] のまま書く。円弧の区間を使っていない図面の
     /// バイト列が、版の数字のほかは変わらないようにするため（ADR-0056）。
     pub const POLYLINE_WITH_BULGES: u8 = 6;
+    /// [`crate::Geometry::Text`]（形式 v5 以降）。`position 2×f64 | height f64 | rotation f64 |
+    /// align u8 | width_factor f64 | line_spacing f64 | wrap_tag u8（0=None, 1=Some[+f64]）| 中身`。
+    ///
+    /// `align` は横 + 3 × 縦。横は 0=左 1=中央 2=右、縦は 0=上 1=中央 2=ベースライン。
+    pub const TEXT: u8 = 7;
 }
 
 /// インスタンスの配置に付くフラグのビット位置。
@@ -168,7 +177,7 @@ pub(crate) mod color_tag {
     pub const ACI: u8 = 1;
 }
 
-/// `Option` を表すタグ（グループ所属に使う）。
+/// `Option` を表すタグ。
 pub(crate) mod option_tag {
     /// 値なし。
     pub const NONE: u8 = 0;
@@ -260,6 +269,14 @@ pub(crate) mod slot_tag {
     pub const INSTANCE_ROTATION: u8 = 19;
     /// インスタンスの倍率。
     pub const INSTANCE_SCALE: u8 = 20;
+    /// 文字の基準点 X（形式 v5 以降。以下同じ）。
+    pub const TEXT_X: u8 = 21;
+    /// 文字の基準点 Y。
+    pub const TEXT_Y: u8 = 22;
+    /// 文字の高さ。
+    pub const TEXT_HEIGHT: u8 = 23;
+    /// 文字の角度。
+    pub const TEXT_ROTATION: u8 = 24;
 }
 
 /// 線種を表すタグ。

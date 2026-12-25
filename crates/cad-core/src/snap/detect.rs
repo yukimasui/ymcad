@@ -213,6 +213,12 @@ fn collect_point_candidates(
                 }
             }
         }
+        // 字の線には止まらない（どの字の端かは図面では意味を持たず、候補が多すぎて邪魔になる）。
+        Geometry::Text(t) => {
+            if q.modes.is_enabled(SnapKind::Endpoint) {
+                maybe_push(out, q, id, SnapKind::Endpoint, t.position);
+            }
+        }
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
 }
@@ -340,6 +346,8 @@ fn push_curves(id: EntityId, geom: &Geometry, area: Aabb, out: &mut Vec<(EntityI
                 ));
             }
         }
+        // 字の線は交点の相手にしない。
+        Geometry::Text(_) => {}
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
 }

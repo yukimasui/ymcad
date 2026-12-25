@@ -19,6 +19,7 @@ use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp};
 use crate::geom::Point2;
 use crate::group::GroupId;
 use crate::layer::{ColorSpec, Layer, LayerId, LineType};
+use crate::text::{HAlign, TextAlign, VAlign};
 
 use super::{
     color_tag, expr_tag, kind, layer_flags, linetype, option_tag, param_type, placement_flags,
@@ -150,6 +151,10 @@ fn write_slot(w: &mut Writer, slot: Slot) {
         Slot::InstanceY => w.u8(slot_tag::INSTANCE_Y),
         Slot::InstanceRotation => w.u8(slot_tag::INSTANCE_ROTATION),
         Slot::InstanceScale => w.u8(slot_tag::INSTANCE_SCALE),
+        Slot::TextX => w.u8(slot_tag::TEXT_X),
+        Slot::TextY => w.u8(slot_tag::TEXT_Y),
+        Slot::TextHeight => w.u8(slot_tag::TEXT_HEIGHT),
+        Slot::TextRotation => w.u8(slot_tag::TEXT_ROTATION),
     }
 }
 
@@ -394,6 +399,23 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices) {
                 }
             }
         }
+        Geometry::Text(t) => {
+            w.u8(kind::TEXT);
+            w.point(t.position);
+            w.f64(t.height);
+            w.f64(t.rotation);
+            w.u8(align_code(t.align));
+            w.f64(t.width_factor);
+            w.f64(t.line_spacing);
+            match t.wrap_width {
+                Some(width) => {
+                    w.u8(option_tag::SOME);
+                    w.f64(width);
+                }
+                None => w.u8(option_tag::NONE),
+            }
+            w.string(&t.content);
+        }
         Geometry::Instance(i) => {
             w.u8(kind::INSTANCE);
             w.count(idx.definitions.get(&i.definition).copied().unwrap_or(0));
@@ -413,6 +435,21 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices) {
             }
         }
     }
+}
+
+/// 文字の揃えの番号（横 + 3 × 縦）。**既存の値は変えない。**
+fn align_code(align: TextAlign) -> u8 {
+    let h = match align.h {
+        HAlign::Left => 0,
+        HAlign::Center => 1,
+        HAlign::Right => 2,
+    };
+    let v = match align.v {
+        VAlign::Top => 0,
+        VAlign::Middle => 1,
+        VAlign::Baseline => 2,
+    };
+    h + 3 * v
 }
 
 /// バイト列を組み立てる小さなヘルパ。

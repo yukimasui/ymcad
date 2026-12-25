@@ -81,6 +81,18 @@ pub(super) fn draw_polyline(
     trace.draw(painter, polyline.closed, stroke, linetype);
 }
 
+/// 折れ線 `points` を、つながった実線で描く。
+pub(super) fn draw_open(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    points: &[Point2],
+    stroke: egui::Stroke,
+) {
+    let mut trace = Trace::new(vp, stroke);
+    trace.follow(points, 0.0);
+    trace.draw(painter, false, stroke, LineType::Continuous);
+}
+
 /// 曲線を始点から順にたどって、見えている部分をひと続きごとに集めたもの。
 ///
 /// 見えている範囲の外は切り落とす（極端にズームしたとき巨大なスクリーン座標を渡さないため）。

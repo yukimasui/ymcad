@@ -4,6 +4,7 @@ use crate::component::{self, DefinitionTable, Instance};
 use crate::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
 use crate::group::GroupId;
 use crate::layer::{ColorSpec, LayerId};
+use crate::text::Text;
 
 /// 図形の実体。
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +19,8 @@ pub enum Geometry {
     Xline(Xline),
     /// ポリライン（線分と円弧の区間をつないだ列）。
     Polyline(Polyline),
+    /// 文字。
+    Text(Text),
     /// 配置されたコンポーネント（[`crate::component`] を参照）。
     ///
     /// 中身は自分では持たず、定義を ID で参照する。
@@ -46,6 +49,7 @@ impl Geometry {
             // `EntityStore::bbox` が `is_bounded` を見て除外する。
             Self::Xline(_) => Aabb::UNBOUNDED,
             Self::Polyline(p) => p.bbox(),
+            Self::Text(t) => t.bbox(),
             Self::Instance(i) => component::instance_bbox(i, defs),
         }
     }
@@ -61,6 +65,7 @@ impl Geometry {
             Self::Arc(a) => a.dist_to(p),
             Self::Xline(x) => x.dist_to(p),
             Self::Polyline(pl) => pl.dist_to(p),
+            Self::Text(t) => t.dist_to(p),
             Self::Instance(i) => component::instance_dist_to(i, defs, p),
         }
     }
@@ -88,6 +93,7 @@ impl Geometry {
             Self::Xline(_) => "XLINE",
             // DXF R12 での LWPOLYLINE 相当の名前（Phase 6 の DXF 出力で使う）。
             Self::Polyline(_) => "LWPOLYLINE",
+            Self::Text(_) => "TEXT",
             // DXF R12 の INSERT 相当。
             Self::Instance(_) => "INSERT",
         }
@@ -108,6 +114,7 @@ impl Geometry {
     /// | 円弧 | 円の条件に加えて、開始角・終了角が非有限 |
     /// | 作図線 | 通過点が非有限、方向が単位ベクトルでない（[`Xline::new`] で作ること） |
     /// | ポリライン | 頂点・ふくらみが非有限、頂点が 2 未満、閉じた形にできない頂点数（[`Polyline::can_close`]。直線だけなら 3 要る）、開いているのに最後の頂点にふくらみがある、全頂点が同一点、円弧の区間が大きすぎて範囲を f64 で表せない |
+    /// | 文字 | [`Text::validate`] に通らない（数が非有限、高さ・倍率・折り返しの幅が 0 以下、見える文字が無い、改行のほかの制御文字がある） |
     /// | インスタンス | 配置が [`crate::component::Placement::new`] の検証に通らない（基点・回転が非有限、倍率が 0 以下） |
     ///
     /// 開始角と終了角がトレランス内で一致する円弧は**拒まない**。[`Arc::sweep`] の約束どおり
@@ -184,6 +191,7 @@ impl Geometry {
                     return Err(DegenerateGeometry("ポリラインの長さが 0 です"));
                 }
             }
+            Self::Text(t) => t.validate()?,
             Self::Instance(i) => {
                 let pl = i.placement;
                 component::Placement::new(pl.origin, pl.rotation, pl.scale, pl.flipped)?;
@@ -201,6 +209,7 @@ impl Geometry {
             Self::Arc(a) => Self::Arc(a.translated(v)),
             Self::Xline(x) => Self::Xline(x.translated(v)),
             Self::Polyline(p) => Self::Polyline(p.translated(v)),
+            Self::Text(t) => Self::Text(t.translated(v)),
             // 中身は触らず、配置の基点だけを動かす。
             Self::Instance(i) => {
                 let mut p = i.placement;
@@ -250,6 +259,14 @@ impl Geometry {
             // 動くのは範囲内の頂点だけ。円弧の区間はふくらみ（中心角）を保つので、
             // 片端だけが動くと同じ中心角のまま伸び縮みする。
             Self::Polyline(p) => Self::Polyline(p.map_points(move_if_inside)),
+            // 円と同じ。字の大きさや折り返しの幅は変わらない。
+            Self::Text(t) => {
+                if inside(t.position) {
+                    Self::Text(t.translated(delta))
+                } else {
+                    Self::Text(t.clone())
+                }
+            }
             // インスタンスは変形できない。AutoCAD と同じく、基点が範囲に入っていれば
             // 全体を平行移動し、そうでなければ動かさない。
             Self::Instance(i) => {
@@ -281,6 +298,7 @@ impl Geometry {
             )),
             Self::Xline(x) => Self::Xline(x.rotated(center, angle)),
             Self::Polyline(p) => Self::Polyline(p.map_points(rot)),
+            Self::Text(t) => Self::Text(t.rotated(center, angle)),
             // 基点を回し、配置の回転角に加える。中身は触らない。
             Self::Instance(i) => {
                 let mut pl = i.placement;
@@ -316,6 +334,7 @@ impl Geometry {
             Self::Xline(x) => Self::Xline(x.scaled(center, factor)),
             // 負の倍率は 180 度の回転なので回る向きは変わらない。ふくらみもそのまま。
             Self::Polyline(p) => Self::Polyline(p.map_points(scale)),
+            Self::Text(t) => Self::Text(t.scaled(center, factor)),
             // 基点を移し、配置の倍率にかける。
             //
             // `Placement` の不変条件は「倍率は正」なので、負の factor は絶対値へ回す。
@@ -366,6 +385,8 @@ impl Geometry {
             Self::Xline(x) => Self::Xline(x.mirrored(axis)),
             // 円弧の区間も `Arc` と同じく回る向きが逆になる（ふくらみの符号が変わる）。
             Self::Polyline(p) => Self::Polyline(p.reflected(|v| reflect_point(axis, v))),
+            // 字は裏返さない（枠だけが鏡像の位置に来る）。
+            Self::Text(t) => Self::Text(t.mirrored(axis)),
             // 中身は触らず、配置だけを鏡像にする。
             //
             // インスタンスの変換を複素数で書くと `z → s·e^{iφ}·z + t`（非反転）または
@@ -388,6 +409,16 @@ impl Geometry {
                 pl.flipped = !pl.flipped;
                 Self::Instance(i.with_placement(pl))
             }
+        }
+    }
+
+    /// 利用者が鏡像にした結果（MIRROR）。[`Self::mirrored`] と違い、上下逆さまに読める向きになった文字は、
+    /// 同じ場所のまま読める向きに直す。
+    #[must_use]
+    pub fn mirrored_readable(&self, axis: &Line) -> Self {
+        match self.mirrored(axis) {
+            Self::Text(t) => Self::Text(t.upright()),
+            other => other,
         }
     }
 }
@@ -500,11 +531,12 @@ impl Entity {
         }
     }
 
-    /// `axis` を鏡像軸として反転した複製を作る（レイヤ・色は変わらない）。
+    /// `axis` を鏡像軸として反転した複製を作る（レイヤ・色は変わらない）。文字は読める向きにする
+    /// （[`Geometry::mirrored_readable`]）。
     #[must_use]
-    pub fn mirrored(&self, axis: &Line) -> Self {
+    pub fn mirrored_readable(&self, axis: &Line) -> Self {
         Self {
-            geom: self.geom.mirrored(axis),
+            geom: self.geom.mirrored_readable(axis),
             layer: self.layer,
             color: self.color,
             group: self.group,
@@ -1017,7 +1049,7 @@ mod tests {
     #[test]
     fn entity_mirrored_keeps_layer_and_color() {
         let e = Entity::new(line_geom((2.0, 3.0), (5.0, -1.0)), LayerId::ZERO);
-        let mirrored = e.mirrored(&x_axis());
+        let mirrored = e.mirrored_readable(&x_axis());
         assert_eq!(mirrored.layer, e.layer);
         assert_eq!(mirrored.color, e.color);
         let l = line_at(&mirrored.geom);

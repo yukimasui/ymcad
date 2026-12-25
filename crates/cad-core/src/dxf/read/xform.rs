@@ -17,6 +17,7 @@ use crate::component::{place, Placement};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_2pi};
 use crate::geom::{ArcSegment, Point2, Polyline, Vec2, Xline};
+use crate::text::Text;
 
 /// 円・円弧を楕円へ写すときのポリライン近似の細かさ（半径に対するサジッタの比）。
 ///
@@ -277,9 +278,39 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
         Geometry::Xline(x) => {
             Xline::new(m.apply(x.origin), m.apply_vec(x.direction)).map(Geometry::Xline)
         }
+        Geometry::Text(t) => stretched_text(t, m).map(Geometry::Text),
         // DXF から読んだ生の図形にインスタンスは無い（INSERT は別に扱う）。
         Geometry::Instance(_) => None,
     }
+}
+
+/// 文字を、相似でない行列で写す。字を斜めには歪められないので、行の向き・行の長さ・字の高さだけを合わせる。
+/// 行が倍率の軸に沿っていれば（縦横で違う倍率の `INSERT` の中の文字は、ほとんどがこれ）正確。
+///
+/// 反転する行列でも、字は裏返さない（[`Text::mirrored`] と同じ）。
+fn stretched_text(text: &Text, m: Affine) -> Option<Text> {
+    let along = m.apply_vec(Vec2::from_angle(text.rotation));
+    let up = m.apply_vec(Vec2::from_angle(text.rotation).perp());
+    let (length, area) = (along.len(), along.cross(up));
+    if is_zero_len(length) || is_zero_len(area / length) {
+        return None;
+    }
+    let height = area.abs() / length;
+    let mut out = text.clone();
+    out.position = m.apply(text.position);
+    out.height *= height;
+    out.width_factor *= length / height;
+    out.wrap_width = text.wrap_width.map(|w| w * length);
+    out.rotation = along.angle();
+    if area < 0.0 {
+        out.rotation = (-along).angle();
+        out.align.h = text.align.h.swapped();
+        // 反転で上下が逆さまになったぶんは直す（相似な変換が通る `place` と同じ）。
+        if out.is_upright() != text.is_upright() {
+            out = out.turned();
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]

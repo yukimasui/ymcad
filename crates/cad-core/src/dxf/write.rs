@@ -285,6 +285,7 @@ fn write_entity(w: &mut Writer, handle: &str, entity: &Entity, cx: &Context<'_>)
             }
             w.pair(0, "SEQEND");
         }
+        Geometry::Text(_) => {}
         // R12 には BLOCK / INSERT があるので、そのまま対応づけられる。
         // パラメータの置き場所は無いので、値を当てはめた形の BLOCK を指す（`Blocks`）。
         Geometry::Instance(i) => {

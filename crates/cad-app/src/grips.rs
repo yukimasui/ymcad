@@ -65,6 +65,8 @@ pub enum Handle {
     XlineOrigin,
     /// インスタンスの基点（図形ごと移動）。
     InstanceOrigin,
+    /// 文字の揃えの基準点（図形ごと移動）。
+    TextOrigin,
     /// 丸ごと選ばれているグループの真ん中（グループごと移動）。図形の点ではないので [`grips_of`] は
     /// 返さず、[`shown`] が置く。
     Group(GroupId),
@@ -85,7 +87,8 @@ impl Handle {
             | Self::CircleCenter
             | Self::ArcCenter
             | Self::XlineOrigin
-            | Self::InstanceOrigin => "図形ごと移動",
+            | Self::InstanceOrigin
+            | Self::TextOrigin => "図形ごと移動",
             Self::Group(_) => "まとめて移動",
         }
     }
@@ -100,6 +103,7 @@ impl Handle {
                 | Self::ArcCenter
                 | Self::XlineOrigin
                 | Self::InstanceOrigin
+                | Self::TextOrigin
                 | Self::Group(_)
         )
     }
@@ -219,6 +223,7 @@ pub fn grips_of(geom: &Geometry) -> Vec<(Handle, Point2)> {
         }
         Geometry::Xline(x) => vec![(Handle::XlineOrigin, x.origin)],
         Geometry::Instance(i) => vec![(Handle::InstanceOrigin, i.placement.origin)],
+        Geometry::Text(t) => vec![(Handle::TextOrigin, t.position)],
     }
 }
 

@@ -268,7 +268,7 @@ fn mirror_entities(s: &mut Server, a: &Args) -> ToolResult {
     }
     let keep = a.bool_or("keep_original", false)?;
     let ids = targets(s, a)?;
-    precheck(s, &ids, |g| g.mirrored(&axis))?;
+    precheck(s, &ids, |g| g.mirrored_readable(&axis))?;
     let command: Box<dyn Command> = if keep {
         Box::new(MirrorCopyEntities::new("MIRROR", ids.clone(), axis))
     } else {

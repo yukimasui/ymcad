@@ -18,6 +18,7 @@ use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, EntityId, Geometry};
 
 mod curve;
+mod text;
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -446,6 +447,7 @@ pub fn draw_geometry(
         Geometry::Polyline(p) => draw_polyline(painter, vp, p, stroke, linetype),
         Geometry::Circle(c) => curve::draw_circle(painter, vp, c, stroke, linetype),
         Geometry::Arc(a) => curve::draw_arc(painter, vp, a, stroke, linetype),
+        Geometry::Text(t) => text::draw_text(painter, vp, t, stroke),
     }
 }
 

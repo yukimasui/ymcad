@@ -46,7 +46,8 @@ pub(crate) fn check_entity(entity: &Entity, ctx: &EditCtx<'_>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// インスタンスの定義が無い、配置・作図線の方向・ポリラインのふくらみが範囲外の場合。
+/// インスタンスの定義が無い、配置・作図線の方向・ポリラインのふくらみが範囲外の場合と、文字の値が範囲外か、
+/// 見える文字が無い場合。
 pub(crate) fn check_geometry(geom: &Geometry, defs: &DefinitionTable) -> Result<()> {
     match geom {
         Geometry::Instance(i) => {
@@ -55,7 +56,7 @@ pub(crate) fn check_geometry(geom: &Geometry, defs: &DefinitionTable) -> Result<
             }
             geom.validate()
         }
-        Geometry::Xline(_) => geom.validate(),
+        Geometry::Xline(_) | Geometry::Text(_) => geom.validate(),
         Geometry::Polyline(p) if p.vertices.iter().any(|v| !v.bulge.is_finite()) => Err(
             CadError::DegenerateGeometry("ポリラインのふくらみが有限ではありません"),
         ),

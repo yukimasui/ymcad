@@ -77,6 +77,14 @@ pub enum Slot {
     InstanceRotation,
     /// インスタンスの倍率。**正でなければならない。**
     InstanceScale,
+    /// 文字の基準点 X。
+    TextX,
+    /// 文字の基準点 Y。
+    TextY,
+    /// 文字の高さ。**正でなければならない。**
+    TextHeight,
+    /// 文字の角度。**度**で受け取る。
+    TextRotation,
 }
 
 impl Slot {
@@ -102,6 +110,10 @@ impl Slot {
             Self::InstanceY => "配置Y",
             Self::InstanceRotation => "回転",
             Self::InstanceScale => "倍率",
+            Self::TextX => "位置X",
+            Self::TextY => "位置Y",
+            Self::TextHeight => "高さ",
+            Self::TextRotation => "角度",
         }
     }
 
@@ -110,14 +122,21 @@ impl Slot {
     pub fn is_angle(self) -> bool {
         matches!(
             self,
-            Self::ArcStart | Self::ArcEnd | Self::XlineAngle | Self::InstanceRotation
+            Self::ArcStart
+                | Self::ArcEnd
+                | Self::XlineAngle
+                | Self::InstanceRotation
+                | Self::TextRotation
         )
     }
 
     /// 正でなければならないスロットか。
     #[must_use]
     pub fn must_be_positive(self) -> bool {
-        matches!(self, Self::CircleR | Self::ArcR | Self::InstanceScale)
+        matches!(
+            self,
+            Self::CircleR | Self::ArcR | Self::InstanceScale | Self::TextHeight
+        )
     }
 
     /// この図形に対して意味を持つスロットか。
@@ -145,6 +164,10 @@ impl Slot {
                 Self::PolylineVx(i) | Self::PolylineVy(i) => (i as usize) < p.vertices.len(),
                 _ => false,
             },
+            Geometry::Text(_) => matches!(
+                self,
+                Self::TextX | Self::TextY | Self::TextHeight | Self::TextRotation
+            ),
             Geometry::Instance(_) => matches!(
                 self,
                 Self::InstanceX | Self::InstanceY | Self::InstanceRotation | Self::InstanceScale
@@ -218,6 +241,11 @@ impl Slot {
             (Self::InstanceY, Geometry::Instance(inst)) => inst.placement.origin.y = v,
             (Self::InstanceRotation, Geometry::Instance(inst)) => inst.placement.rotation = v,
             (Self::InstanceScale, Geometry::Instance(inst)) => inst.placement.scale = v,
+
+            (Self::TextX, Geometry::Text(t)) => t.position.x = v,
+            (Self::TextY, Geometry::Text(t)) => t.position.y = v,
+            (Self::TextHeight, Geometry::Text(t)) => t.height = v,
+            (Self::TextRotation, Geometry::Text(t)) => t.rotation = v,
 
             // スロットと図形の組み合わせが合わない。
             _ => return false,
