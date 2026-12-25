@@ -494,13 +494,15 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     // 図形を指す（線の位置が変わる前に）
     w.esc().text("TR").enter();
     w.esc().text("EX").enter();
-    w.esc().text("F").text("R").text("2").click(2.0, 0.0).esc();
+    w.esc().text("F").text("R").text("2").click(2.0, 0.0);
+    w.text("P").esc();
     w.esc()
         .text("CHA")
         .text("D")
         .text("1")
         .text("1")
         .click(2.0, 0.0)
+        .text("P")
         .esc();
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
     // まだ距離を決めていないうちと、決めた後。
@@ -603,7 +605,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
 // ---- 案内のとおりに操作できる ------------------------------------------------------
 
 /// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字・円の上と、何も無い所。
-const CLICKS: [(f64, f64); 9] = [
+const CLICKS: [(f64, f64); 10] = [
     (2.0, 0.0),
     (5.0, 3.0),
     (31.0, 0.0),
@@ -613,6 +615,7 @@ const CLICKS: [(f64, f64); 9] = [
     (123.0, 457.0),
     (-31.0, 17.0),
     (64.0, -209.0),
+    (310.0, 0.0),
 ];
 /// 名前や式を打つ段階で試す文字（コンポーネント名・新しい名前・パラメータ名・番号・座標の名前）。
 const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
@@ -645,6 +648,7 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
     let scripted = scripts()
         .into_iter()
         .map(|(name, script)| [&[T(name)], &script[..]].concat());
+    let corner = [T("PL"), T("300,0"), T("320,0"), T("320,20"), E];
     // コマンドごとの台本に無い段階。
     let more = [
         // グリップ（線を選んで、端点を掴む）。
@@ -668,6 +672,9 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // オフセットの距離をまだ決めていないとき（`stage` では決めてある）と、通過点。
         vec![Act::Forget, T("O"), C(2.0, 0.0), T("M")],
         vec![T("O"), T("T"), C(2.0, 0.0)],
+        // ポリラインの角をまとめて（`CLICKS` の最後が、その上）。
+        [&corner[..], &[T("F"), T("P")]].concat(),
+        [&corner[..], &[T("CHA"), T("P")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。

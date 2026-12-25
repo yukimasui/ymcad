@@ -114,6 +114,8 @@ pub struct Hover {
     preview: Option<EntityPreview>,
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。
     refusal: Option<String>,
+    /// クリックする前に知らせること。
+    note: Option<String>,
     /// 計算し直した回数（使い回しのテスト用）。
     #[cfg(test)]
     computed: usize,
@@ -152,6 +154,7 @@ impl Hover {
             self.shown = false;
             self.preview = None;
             self.refusal = None;
+            self.note = None;
             return;
         };
         self.shown = true;
@@ -186,6 +189,16 @@ impl Hover {
             .last
             .as_ref()
             .and_then(|(_, target)| session.entity_refusal(target, doc));
+        self.note = self
+            .last
+            .as_ref()
+            .and_then(|(_, target)| session.entity_note(target, doc));
+    }
+
+    /// 乗せている図形をクリックする前に知らせること（一部の角だけが丸まる、など）。
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。
@@ -194,10 +207,10 @@ impl Hover {
         self.refusal.as_deref()
     }
 
-    /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分）。
+    /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分・FILLET の弧）。
     ///
     /// 強調している図形（[`Self::highlighted`]）をクリックした結果。計算できない
-    /// （線分以外・交点が無い等）・強調しない場面では `None`。
+    /// （使えない図形・交点が無い等）・強調しない場面では `None`。
     #[must_use]
     pub fn entity_preview(&self) -> Option<&EntityPreview> {
         self.preview.as_ref().filter(|_| self.shown)

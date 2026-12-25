@@ -570,8 +570,7 @@ impl Tool for DimTool {
         }
     }
 
-    fn entity_refusal(&self, id: EntityId, ctx: &ToolCtx<'_>) -> Option<String> {
-        let at = ctx.cursor?;
+    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
         let entity = ctx.doc.entities().get(id)?;
         self.after_shape(entity, at, ctx)
             .is_none()

@@ -22,6 +22,7 @@ mod component_edit;
 mod component_look;
 mod component_names;
 mod context_menu;
+mod corners;
 mod current_layer;
 mod dim_command;
 mod dimension;

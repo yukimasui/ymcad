@@ -73,6 +73,8 @@ pub enum StepOutcome {
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。
     ApplyAndContinue(Box<dyn Command>),
+    /// [`Self::ApplyAndContinue`] に加えて、適用できたら 1 行知らせる（灰色）。
+    ApplyContinueAndTell(Box<dyn Command>, String),
     /// ビュー操作を行って終了する（ZOOM）。
     View(ViewAction),
     /// 何も適用せずに終了する。
@@ -147,6 +149,8 @@ pub struct ToolCtx<'a> {
     pub pointed: Option<(EntityId, Point2)>,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
+    /// `Shift` を押しているか。
+    pub shift: bool,
 }
 
 /// コマンド間で保持する設定。
@@ -417,7 +421,7 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// `ClickTarget::Entity`。ホバーの強調と同じもの）を渡す。**[`Self::step`] に
     /// `StepInput::Entity { id, at }` が来たときと同じ結果**を、図面を変えずに返すこと。
     /// 結果を計算できない（対象外の種類・交点が無い等）ときは `None`（強調だけが出る）。
-    /// 既定は `None`（TRIM / EXTEND だけが実装する。ADR-0043）。
+    /// 既定は `None`（TRIM / EXTEND と、FILLET / CHAMFER の 2 本目が実装する。ADR-0043・0081）。
     fn entity_preview(
         &self,
         _id: EntityId,
@@ -427,8 +431,21 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
-    /// 図形を指す段階で、`id` を対象にできない理由。乗せたときに、カーソルのそばに出す。
-    fn entity_refusal(&self, _id: EntityId, _ctx: &ToolCtx<'_>) -> Option<String> {
+    /// 図形を指す段階で、`id` の `at` を対象にできない理由。乗せたときに、カーソルのそばに出す。
+    fn entity_refusal(&self, _id: EntityId, _at: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
+    /// 図形を指す段階で、`id` の `at` をクリックする前に知らせること。できるが、思ったとおりとは限らないとき
+    /// （収まらない角がある FILLET の `P`）。カーソルのそばに出す。
+    fn entity_note(&self, _id: EntityId, _at: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
+    /// 次の手のために覚えている図形の、指した部分（FILLET の 1 本目の辺）。画面で印を付けておく。
+    ///
+    /// 断られても 1 本目を覚えたままなので、印が無いと、次の組を始めたつもりのクリックが 2 本目になる。
+    fn held_part(&self, _ctx: &ToolCtx<'_>) -> Option<Geometry> {
         None
     }
 
@@ -703,13 +720,13 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "FILLET",
         aliases: &["F"],
-        summary: "角丸め（線分同士）",
+        summary: "角丸め（半径 0 で角をつなぐ）",
         kind: CommandKind::Tool(|| Box::new(edit::CornerTool::fillet())),
     },
     CommandSpec {
         name: "CHAMFER",
         aliases: &["CHA"],
-        summary: "面取り（線分同士）",
+        summary: "面取り（距離 0 で角をつなぐ）",
         kind: CommandKind::Tool(|| Box::new(edit::CornerTool::chamfer())),
     },
     CommandSpec {
