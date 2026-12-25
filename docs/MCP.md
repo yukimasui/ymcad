@@ -72,7 +72,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | ファイル形式 | **拡張子だけで決まります。** `.ymc` が保存形式（無損失）、`.dxf` は交換用（R12・非可逆。保存すると警告が返ります）。拡張子が無ければ `.ymc` を付けます |
 | 失敗 | 道具の失敗は `isError: true` と日本語の説明。LLM が読んで引数を直せるように書いてあります |
 | 結果 | 成功は `structuredContent`（オブジェクト）と、同じ JSON の text の両方で返します |
-| 図面の変更 | 図面を変える道具は、**1 回の呼び出しで Undo 1 回ぶん**（`undo` の 1 回 = 呼び出し 1 回）。**1 つでも不正な値があれば何も変えません**（一部だけ処理しない） |
+| 図面の変更 | 図面を変える道具は、**1 回の呼び出しで Undo 1 回ぶん**（`undo` の 1 回 = 呼び出し 1 回。現在レイヤの切り替えだけは数えません）。**1 つでも不正な値があれば何も変えません**（一部だけ処理しない） |
 | 編集できない図形 | **非表示・ロック中のレイヤの図形**を対象にすると、呼び出しごと拒みます（アプリでも選べない図形なので）。中身が全部、非表示のレイヤにあるインスタンスも、置く・移す先のレイヤも同じ。`update_layer` で表示する・ロックを外してから |
 | 新しい図形の ID | `add_entities` は `ids`、複製（`copy` / `keep_original`）は `created` に、入力と同じ順で返します。インスタンスは `insert_component` の `id` と `define_component` の `instance` です |
 | `undo` / `redo` と ID | **`undo` で戻した図形も、`redo` で作り直した図形も、前と同じ ID です。** 下の「undo / redo と ID」も読んでください |
@@ -119,7 +119,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `offset_entities{ids, distance, toward, corner?}` | 平行にずらした複写を作る（元は残る。`created`）。`toward` はずらす側にある点（囲みの内側の点なら内側）。`corner` は凸の角で、`sharp`（既定）は尖らせ、`round` は丸める。くびれた形は 2 つ以上に分かれることがある。形が残らない図形とインスタンスは拒む |
 | `set_entity_layer{ids, layer}` | 別のレイヤへ移す |
 | `add_layer{name, color, linetype?}` | レイヤを作る。`color` は ACI 1〜255、`linetype` は `continuous` / `dashed` / `center` / `hidden`。同名は拒む |
-| `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回）。レイヤ 0 の名前は変えられない |
+| `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回。現在レイヤの切り替え `make_current` だけは Undo に数えず、`undo` しても戻らない。図面と一緒に保存される）。レイヤ 0 の名前は変えられない |
 | `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤ・コンポーネントの中身が使っているレイヤは消せない（中身のレイヤを変える道具は無いので、ymcad の画面で `EDITCOMP` → 別のレイヤへ移す → `ENDCOMP`）。ロック中のレイヤに図形があれば拒む |
 
 `add_entities` で描ける形（`modify_entities` の `set` も同じ項目名）:

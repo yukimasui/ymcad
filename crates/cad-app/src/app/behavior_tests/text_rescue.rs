@@ -184,6 +184,26 @@ fn discarded_text_comes_back_after_the_command_ended() {
     assert_eq!(typing(&h), None);
 }
 
+/// 捨てた後に現在レイヤを替えても、`Ctrl+Z` で戻るのは文字。前に描いた線は消えない。
+#[test]
+fn discarded_text_comes_back_after_switching_the_current_layer() {
+    let mut h = typing_after_a_line();
+    let doc = &mut h.state_mut().doc;
+    let add = cad_core::command::AddLayer::new("壁", cad_core::AciColor::RED);
+    doc.apply(Box::new(add)).expect("レイヤ");
+    let wall = doc.layers().by_name("壁").expect("ある");
+    type_text(&mut h, "長い説明");
+    for _ in 0..3 {
+        press(&mut h, Key::Escape);
+    }
+    let app = h.state_mut();
+    app.session.set_current_layer(wall, &mut app.doc);
+    settle(&mut h);
+    command(&mut h, Key::Z);
+    assert_eq!(typing(&h).as_deref(), Some("長い説明"));
+    assert_eq!(lines(&h).len(), 1);
+}
+
 /// 直している途中の `Esc` も同じ。
 #[test]
 fn a_discarded_edit_comes_back() {

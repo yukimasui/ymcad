@@ -245,6 +245,9 @@ fn build() -> cad_core::Result<Document> {
     // ---- 文字（形式 v5 以降） ----
     doc.apply(Box::new(AddEntities::many("TEXT", texts(walls))))?;
 
+    // ---- 図面の設定（形式 v6 以降） ----
+    doc.set_current_layer(walls)?;
+
     Ok(doc)
 }
 

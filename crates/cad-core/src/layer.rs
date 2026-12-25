@@ -329,6 +329,7 @@ impl Layer {
 pub struct LayerTable {
     layers: Vec<Option<Layer>>,
     by_name: BTreeMap<String, LayerId>,
+    /// 最後に選ばれたレイヤ。取り消しで消えていることがある（[`Self::current`]）。
     current: LayerId,
 }
 
@@ -393,16 +394,20 @@ impl LayerTable {
     }
 
     /// 現在レイヤ。新規に作図した要素はここへ入る。
+    ///
+    /// 選んだレイヤが取り消しで消えている間は `"0"`。やり直しで同じ ID のまま戻れば
+    /// （ID は使い回さない）、また選んだレイヤになる。
     #[must_use]
     pub fn current(&self) -> LayerId {
-        self.current
+        self.get(self.current)
+            .map_or(LayerId::ZERO, |_| self.current)
     }
 
-    /// ファイルを開いた直後に、現在レイヤにするもの。
+    /// 開いたファイルに ymcad の現在レイヤが書いていないときに、現在レイヤにするもの。
     ///
     /// `preferred`、レイヤ `"0"`、ID の小さい順に見て、最初の、描いた線が見えて選べるもの。どれも
-    /// 見えないかロックされていれば `"0"`。画面の操作では現在レイヤを隠せないが、レイヤ `"0"` を隠した
-    /// ファイルを開くと、描いた線が出ない（Issue #132・#138）。
+    /// 見えないかロックされていれば `"0"`。レイヤ `"0"` を隠したファイルを開いて、本人が選んでいない
+    /// レイヤに描いた線が出ないと、理由が分からない（Issue #132）。
     #[must_use]
     pub fn current_on_open(&self, preferred: Option<LayerId>) -> LayerId {
         let first = preferred.into_iter().chain([LayerId::ZERO]);
@@ -494,9 +499,8 @@ impl LayerTable {
 
     /// レイヤを取り除く。取り除いた中身を返す（Undo で書き戻すため）。
     ///
-    /// `by_name` も合わせて更新する。取り除いたレイヤが現在レイヤだった場合は
-    /// `"0"` へ戻す（呼び出し側の [`command::layer_ops::DeleteLayer`](crate::command::layer_ops::DeleteLayer)
-    /// は現在レイヤの削除自体を拒否するので、通常この分岐は通らない）。
+    /// `by_name` も合わせて更新する。現在レイヤを取り除いた場合は、戻すまで `"0"` が
+    /// 現在レイヤになる（[`Self::current`]）。
     ///
     /// # Errors
     ///
@@ -508,9 +512,6 @@ impl LayerTable {
             .ok_or(CadError::LayerNotFound)?;
         let layer = slot.take().ok_or(CadError::LayerNotFound)?;
         self.by_name.remove(&layer.name);
-        if self.current == id {
-            self.current = LayerId::ZERO;
-        }
         Ok(layer)
     }
 
@@ -801,14 +802,16 @@ mod tests {
     }
 
     #[test]
-    fn remove_resets_current_to_zero_when_current_is_removed() {
+    fn current_is_zero_while_the_chosen_layer_is_gone() {
         let mut t = LayerTable::new();
         let id = t.insert(Layer::new("WALL", AciColor::WHITE));
         t.set_current(id);
         assert_eq!(t.current(), id);
 
-        t.remove(id).unwrap();
+        let removed = t.remove(id).unwrap();
         assert_eq!(t.current(), LayerId::ZERO);
+        t.restore(id, removed).unwrap();
+        assert_eq!(t.current(), id);
     }
 
     #[test]

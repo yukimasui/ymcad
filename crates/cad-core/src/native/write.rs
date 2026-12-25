@@ -92,7 +92,16 @@ pub fn write_to_bytes(doc: &Document) -> Vec<u8> {
         }
     }
 
+    // ---- 形式 v6 以降 ----
+    write_settings(&mut w, doc, &index_of);
+
     w.finish()
+}
+
+/// 図面の設定を書く。図形でも定義でもない、図面に 1 つだけのもの。
+fn write_settings(w: &mut Writer, doc: &Document, index_of: &Indices) {
+    let current = doc.layers().current();
+    w.count(index_of.layers.get(&current).copied().unwrap_or(0));
 }
 
 /// パラメータの宣言を書く。

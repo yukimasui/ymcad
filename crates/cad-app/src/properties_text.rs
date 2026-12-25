@@ -99,6 +99,13 @@ impl ContentField {
         self.held.ignore_repeats(ctx);
     }
 
+    /// 図形は変わらず、版番号だけが進んだ（`PropertiesPanel::follow_revision`）。
+    pub fn follow_revision(&mut self, before: u64, now: u64) {
+        if let Some(d) = self.draft.as_mut().filter(|d| d.revision == before) {
+            d.revision = now;
+        }
+    }
+
     /// 変換中か。
     #[must_use]
     pub fn is_composing(&self) -> bool {

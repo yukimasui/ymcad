@@ -128,18 +128,19 @@ fn pairs(text: &str) -> Vec<(i32, &str)> {
 
 // ---- 前の書き方と同じであること -------------------------------------------------
 
-/// 変える理由の無い図面は、足した `$HANDSEED` のほかは、ADR-0076 より前の書き手とバイト単位で同じ。
+/// 変える理由の無い図面は、足した `$CLAYER`・`$HANDSEED` のほかは、ADR-0076 より前の書き手とバイト単位で同じ。
 #[test]
 fn a_plain_drawing_is_written_as_before() {
     let before = include_str!("data/plain_before_adr0076.dxf");
     let after = write::write_to_string(&plain()).bytes().into_owned();
     let after = String::from_utf8(after).unwrap();
     // 図形は 6 個で、番号は 1 から 6 まで。
-    let (head, tail) = after.split_once("9\n$HANDSEED\n5\n7\n").unwrap();
+    let added = "9\n$CLAYER\n8\n0\n9\n$HANDSEED\n5\n7\n";
+    let (head, tail) = after.split_once(added).unwrap();
     assert_eq!(format!("{head}{tail}"), before);
 }
 
-/// 値を変えていないコンポーネントは、番号（グループコード 5 と `$HANDSEED`）のほかは前と同じ。
+/// 値を変えていないコンポーネントは、番号（グループコード 5 と `$HANDSEED`）と `$CLAYER` のほかは前と同じ。
 #[test]
 fn components_are_written_as_before_except_for_handles() {
     let before = include_str!("data/components_before_adr0076.dxf");
@@ -147,9 +148,35 @@ fn components_are_written_as_before_except_for_handles() {
     let without_handles = |text| {
         let mut pairs = pairs(text);
         pairs.retain(|(code, v)| *code != 5 && *v != "$HANDSEED");
+        if let Some(at) = pairs.iter().position(|(_, v)| *v == "$CLAYER") {
+            assert_eq!(pairs.remove(at + 1), (8, "0"));
+            pairs.remove(at);
+        }
         pairs
     };
     assert_eq!(without_handles(&after), without_handles(before));
+}
+
+/// 現在レイヤは `$CLAYER` に、レイヤの表と同じ書き方の名前で書く。読むと、そのレイヤが現在レイヤになる。
+#[test]
+fn the_current_layer_is_written_as_clayer() {
+    // DXF では、名前の書き方が変わるものも。
+    for name in ["WALL", "壁 outer", "a|é"] {
+        let mut doc = plain();
+        let layer = add_layer(&mut doc, name, 1);
+        doc.set_current_layer(layer).unwrap();
+        let text = write::write_to_string(&doc).text;
+        let pairs = pairs(&text);
+        let at = pairs.iter().position(|(_, v)| *v == "$CLAYER").unwrap();
+        let (code, written) = pairs[at + 1];
+        assert_eq!(code, 8);
+        let listed = pairs.windows(2).any(|w| w == [(0, "LAYER"), (2, written)]);
+        assert!(listed, "{name}: {written}");
+
+        let opened = read::read_from_str(&text).unwrap().document;
+        let current = opened.layers().get(opened.layers().current()).unwrap();
+        assert_eq!(current.color, AciColor(1), "{name}: {}", current.name);
+    }
 }
 
 // ---- 番号（グループコード 5） ---------------------------------------------------

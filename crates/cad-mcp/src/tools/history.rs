@@ -14,6 +14,7 @@ pub(super) const UNDO: Tool = Tool {
     name: "undo",
     title: "取り消し",
     description: "直前の操作を steps 回取り消す（既定 1）。取り消せる操作が尽きたらそこで止まる（エラーにはしない）。\
+現在レイヤの切り替え（update_layer の make_current）は操作に数えず、戻らない。\
 取り消した操作の名前の一覧を返す。ファイルには何も書かない。図面を開き直した直後は履歴が空。",
     schema: || (steps_schema("取り消す回数"), &[]),
     read_only: false,

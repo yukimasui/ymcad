@@ -81,6 +81,20 @@ fn content_is_edited_in_several_lines_and_undone_once() {
     assert_eq!(contents(&h), ["居間"]);
 }
 
+/// 打ったまま現在レイヤの丸を押しても、打った文字は捨てない。
+#[test]
+fn choosing_the_current_layer_keeps_the_unfinished_content() {
+    let mut h = with(&[("居間", 5.0)]);
+    external(&mut h, Box::new(AddLayer::new("壁", AciColor::RED)));
+    let wall = h.state().doc.layers().by_name("壁").expect("ある");
+    open_layer_panel(&mut h);
+    click_content(&mut h);
+    frame(&mut h, [Event::Text("A".to_owned())]);
+    press_last_layer_radio(&mut h);
+    assert_eq!(h.state().doc.layers().current(), wall);
+    assert_eq!(contents(&h), ["居間A"]);
+}
+
 /// 変換を確定した `Enter` では確定しない。変換中の `Esc` も取り消しにならない。
 #[test]
 fn the_enter_that_ends_a_conversion_does_not_commit_the_content() {

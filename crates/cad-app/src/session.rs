@@ -10,7 +10,7 @@ use std::rc::Rc;
 use cad_core::component;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::snap::SnapBase;
-use cad_core::{Document, Entity, EntityId, Geometry, GroupId};
+use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
 use crate::cmdline::dimension::{self, DimKind};
 use crate::cmdline::keys::DrawingKey;
@@ -465,12 +465,7 @@ impl Session {
     /// 文字の変換中と、打っている文字を図面に置けない間は断る。直している文字のレイヤを固定すると、[`Self::revalidate`] が打った分ごと
     /// 取り消してしまう（変換中でなければ、パネルを押した時点で確定している）。
     pub fn apply_external(&mut self, cmd: Box<dyn cad_core::Command>, doc: &mut Document) {
-        if self.text_entry().is_some_and(TextEntry::is_composing) {
-            self.cmdline
-                .error("変換中です。確定するか Esc で取り消してからもう一度");
-            return;
-        }
-        if self.refuse_unplaceable() {
+        if self.refuse_panel_change() {
             return;
         }
         let name = cmd.name();
@@ -484,6 +479,29 @@ impl Session {
         if was_idle && name == MOVE_TO_LAYER_COMMAND {
             self.note_moved_out(&ids_before, doc);
         }
+    }
+
+    /// 現在レイヤを切り替える。文字を打っている間に断るのは [`Self::apply_external`] と同じ
+    /// （打っている文字が、始めたときと違うレイヤに入る）。
+    pub fn set_current_layer(&mut self, layer: LayerId, doc: &mut Document) {
+        if self.refuse_panel_change() {
+            return;
+        }
+        let before = doc.revision();
+        match doc.set_current_layer(layer) {
+            Ok(()) => self.follow_revision(before, doc),
+            Err(e) => self.cmdline.error(format!("現在レイヤの切り替え: {e}")),
+        }
+    }
+
+    /// 文字の変換中か、打っている文字を図面に置けない間なら、理由を言って `true`。
+    fn refuse_panel_change(&mut self) -> bool {
+        if self.text_entry().is_some_and(TextEntry::is_composing) {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してからもう一度");
+            return true;
+        }
+        self.refuse_unplaceable()
     }
 
     /// レイヤへ移した結果、選択から外れた図形があれば案内する（実行中でないときだけ）。
