@@ -44,6 +44,8 @@ src/
 │   ├── id.rs         EntityId { index, generation }
 │   ├── kind.rs       Geometry, Entity
 │   └── store.rs      世代つきアリーナ
+├── component/        コンポーネントの定義・配置・パラメータ（ADR-0028〜0031）
+│   └── shown.rs      見えている中身と、その色・線種。描く・選ぶ・スナップ・全体表示・MCP の絵が通る（ADR-0077）
 ├── layer.rs          LayerId, Layer, LayerTable, AciColor, ColorSpec
 ├── integrity.rs      図面が成り立つ条件。図面に入れるときと、ファイルに書く前に見る（ADR-0067）
 ├── command/
@@ -100,7 +102,7 @@ src/
 │   描画
 ├── viewport.rs          モデル空間 ↔ スクリーン空間の変換（`f32` になるのはここだけ）
 ├── render.rs, render/   図面の描画。曲線は `curve.rs` の `Trace` を通す（ADR-0056）
-├── resolved.rs          インスタンスの解決結果のキャッシュ
+├── resolved.rs          見えている中身（形・色・線種）のキャッシュ
 ├── jp_font.rs           日本語フォントを探して読み込む
 │
 │   ファイル
