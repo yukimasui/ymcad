@@ -376,3 +376,166 @@ fn nested_dimensions_stop_at_the_limit() {
     assert!(report.document.entities().len() <= 1_000_000);
     assert!(report.warnings.iter().any(|w| w.contains("打ち切り")));
 }
+
+/// 引き出し線の点。
+fn leader(points: &[(f64, f64)], extra: &str) -> String {
+    let points: String = points.iter().map(|&(x, y)| at(10, x, y)).collect();
+    g(0, "LEADER") + &g(8, "0") + &g(62, 0) + &g(3, "Note") + extra + &points
+}
+
+/// ヘッダの変数 1 つ。
+fn setting(name: &str, code: i32, value: impl std::fmt::Display) -> String {
+    g(9, name) + &g(code, value)
+}
+
+/// 矢印の輪郭の、先・付け根の中央・付け根の幅。
+fn arrow(shape: &Geometry) -> (Point2, Point2, f64) {
+    let Geometry::Polyline(outline) = shape else {
+        panic!("矢印のはず: {shape:?}")
+    };
+    let points: Vec<Point2> = outline.points().collect();
+    assert!(outline.closed && points.len() == 3);
+    let base = points[1].lerp(points[2], 0.5);
+    (points[0], base, points[1].dist(points[2]))
+}
+
+/// 引き出し線は、折れ線と矢印のグループ。矢印の長さは、図形・スタイル・ヘッダの順に見て決まる。
+#[test]
+fn leaders_are_a_line_and_an_arrow() {
+    let path = [(0.0, 0.0), (30.0, 0.0), (40.0, 10.0)];
+    let header = setting("$DIMASZ", 40, 3) + &setting("$DIMSCALE", 40, 2);
+    let style = |values: &str| {
+        let style = g(0, "DIMSTYLE") + &g(2, "NOTE") + values;
+        section(
+            "TABLES",
+            &(g(0, "TABLE") + &g(2, "DIMSTYLE") + &style + &g(0, "ENDTAB")),
+        )
+    };
+    let own = |values: &str| g(1001, "ACAD") + &g(1000, "DSTYLE") + &g(1002, "{") + values;
+    let read = |tables: &str, entity: &str| {
+        let header = section("HEADER", &header);
+        read_ok(&(header + tables + &section("ENTITIES", entity) + &g(0, "EOF")))
+    };
+    let own_size = own(&(g(1070, 176) + &g(1070, 1) + &g(1070, 41) + &g(1040, 1.5)));
+    for (tables, extra, length) in [
+        (String::new(), String::new(), 6.0),
+        (style(&(g(40, 1) + &g(41, 5))), String::new(), 5.0),
+        // 書いていないほうは、ヘッダの値。倍率 0 は、倍率ではない。
+        (style(&g(41, 4)), String::new(), 8.0),
+        (style(&(g(40, 0) + &g(41, 4))), String::new(), 4.0),
+        (style(&(g(40, 1) + &g(41, 5))), own_size, 1.5),
+    ] {
+        let report = read(&tables, &(leader(&path, "") + &extra));
+        let shapes = shapes(&report);
+        let [Geometry::Polyline(line), triangle] = &shapes[..] else {
+            panic!("折れ線と矢印のはず: {shapes:?}")
+        };
+        assert!(!line.closed && line.points().eq(path.map(|(x, y)| p(x, y))));
+        let (tip, base, width) = arrow(triangle);
+        assert_eq!((tip, base), (p(0.0, 0.0), p(length, 0.0)));
+        assert!(is_zero_len(width - length / 3.0));
+        let color = if extra.is_empty() {
+            ColorSpec::ByLayer
+        } else {
+            ColorSpec::Aci(AciColor::RED)
+        };
+        let look = ("0".to_owned(), color, Some("引き出し線1".to_owned()));
+        assert_eq!(looks(&report), [look.clone(), look]);
+        let expected = "引き出し線 1 件は、線だけを表示しています（文字はまだ出ません）";
+        assert_eq!(report.warnings[0], expected);
+        assert_eq!(lost(&report), [("引き出し線", 1)]);
+    }
+
+    // 矢印を付けないもの・最初の区間が短いもの・壊れた大きさ。1 本だけなら、グループにしない。
+    let short = [(0.0, 0.0), (11.0, 0.0), (40.0, 10.0)];
+    for (points, extra) in [
+        (path, g(71, 0)),
+        (short, g(71, 1)),
+        (path, own(&(g(1070, 41) + &g(1040, "x")))),
+    ] {
+        let report = read("", &leader(&points, &extra));
+        assert_eq!(looks(&report), [("0".to_owned(), ColorSpec::ByLayer, None)]);
+    }
+}
+
+/// 曲線の引き出し線は、点を全部通る。
+#[test]
+fn a_curved_leader_passes_its_points() {
+    let path = [(0.0, 0.0), (30.0, 10.0), (40.0, 40.0), (80.0, 45.0)];
+    let report = entities(&leader(&path, &(g(71, 1) + &g(72, 1))));
+    let shapes = shapes(&report);
+    let Geometry::Polyline(curve) = &shapes[0] else {
+        panic!("ポリラインのはず")
+    };
+    assert!(curve.has_bulge() && !curve.closed);
+    for (x, y) in path {
+        assert!(
+            curve.points().any(|q| is_zero_len(q.dist(p(x, y)))),
+            "{x} {y}"
+        );
+    }
+    assert_eq!(shapes.len(), 2, "矢印");
+}
+
+/// 点が足りないか、値の壊れた引き出し線は、その 1 件だけ読まない。
+#[test]
+fn broken_leaders_are_counted() {
+    let far = leader(&[(0.0, 0.0), (1e12, 0.0)], "");
+    let not_a_number = leader(&[(0.0, 0.0), (f64::NAN, 0.0), (3.0, 3.0)], &g(72, 1));
+    let one = leader(&[(1.0, 1.0)], "");
+    let good = leader(&[(0.0, 0.0), (1.0, 1.0)], "");
+    let report = entities(&(far + &not_a_number + &one + &leader(&[], "") + &good));
+    assert_eq!(report.unread["LEADER"], 4);
+    assert_eq!(lost(&report), [("値の壊れた図形", 4), ("引き出し線", 1)]);
+}
+
+/// マルチ引き出し線。線が 2 本集まって、水平の部分から文字へ続く。
+#[test]
+fn the_lines_of_a_multileader_are_drawn() {
+    let one = |points: &str| g(304, "LEADER_LINE{") + points + &g(91, 0) + &g(305, "}");
+    let ends = at(10, 50.0, 20.0) + &at(11, 1.0, 0.0) + &g(90, 0) + &g(40, 8);
+    let lines = one(&at(10, 0.0, 0.0)) + &one(&(at(10, 0.0, 40.0) + &at(10, 20.0, 40.0)));
+    let leaders = g(302, "LEADER{") + &g(290, 1) + &ends + &lines + &g(303, "}");
+    let context = |leaders: &str| {
+        let head = g(300, "CONTEXT_DATA{") + &g(40, 9) + &at(10, 60.0, 20.0) + &g(140, 3);
+        let text = g(290, 1) + &g(304, "note") + &at(11, 0.0, 0.0) + &at(12, 60.0, 20.0);
+        head + &text + leaders + &g(301, "}")
+    };
+    let whole = |leaders: &str, style: &str| {
+        let head = g(0, "MULTILEADER") + &g(100, "AcDbEntity") + &g(8, "0");
+        head + &g(100, "AcDbMLeader") + &context(leaders) + &g(8, "x") + style
+    };
+    let points = |report: &ReadReport| {
+        let line = |shape: &Geometry| match shape {
+            Geometry::Line(l) => vec![(l.a.x, l.a.y), (l.b.x, l.b.y)],
+            Geometry::Polyline(q) => q.points().map(|q| (q.x, q.y)).collect(),
+            _ => panic!("線のはず: {shape:?}"),
+        };
+        shapes(report).iter().map(line).collect::<Vec<_>>()
+    };
+
+    let report = entities(&whole(&leaders, &(g(170, 1) + &g(291, 1))));
+    let drawn = points(&report);
+    assert_eq!(drawn.len(), 4, "線 2 本と、矢印 2 つ");
+    assert_eq!(drawn[0], [(0.0, 0.0), (50.0, 20.0), (58.0, 20.0)]);
+    assert_eq!(drawn[2], [(0.0, 40.0), (20.0, 40.0), (50.0, 20.0)]);
+    assert_eq!(drawn[3][0], (0.0, 40.0), "矢印の先");
+    let group = Some("引き出し線1".to_owned());
+    assert!(looks(&report)
+        .iter()
+        .all(|look| look.0 == "0" && look.2 == group));
+
+    let report = entities(&whole(&leaders, &(g(170, 1) + &g(291, 0))));
+    assert_eq!(
+        points(&report)[0],
+        [(0.0, 0.0), (50.0, 20.0)],
+        "水平の部分なし"
+    );
+    // 線を出さないもの・文字だけのもの・組が途中で終わるもの。
+    let cut = g(302, "LEADER{") + &ends + &g(304, "LEADER_LINE{");
+    for (leaders, style) in [(&*leaders, 0), ("", 1), (&*cut, 1)] {
+        let report = entities(&whole(leaders, &g(170, style)));
+        assert!(report.document.entities().is_empty());
+        assert_eq!(lost(&report), [("引き出し線", 1)]);
+    }
+}

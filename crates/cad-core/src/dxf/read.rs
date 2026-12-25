@@ -31,6 +31,7 @@
 
 mod build;
 mod curve;
+mod leader;
 mod linetype;
 mod looks;
 mod lost;
@@ -42,6 +43,7 @@ mod xform;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use leader::DimStyles;
 use linetype::Linetypes;
 use looks::OwnLooks;
 use lost::Kinds;
@@ -185,6 +187,7 @@ struct Reader<'a> {
     blocks: HashMap<String, usize>,
     /// 曲線の近似に使った頂点の数（[`shapes::parse`]）。
     curve_vertices: usize,
+    dim_styles: DimStyles,
 }
 
 impl<'a> Reader<'a> {
@@ -200,6 +203,7 @@ impl<'a> Reader<'a> {
             layers: HashMap::new(),
             blocks: HashMap::new(),
             curve_vertices: 0,
+            dim_styles: DimStyles::default(),
         };
         reader.advance()?;
         Ok(reader)
@@ -457,6 +461,20 @@ struct LayerRecord {
     lineweight: i32,
 }
 
+// ---- HEADER セクション ------------------------------------------------------
+
+/// `HEADER` セクションから、使う設定を読む。名前（9）の後ろに、値の組が続く。
+fn parse_header(reader: &mut Reader<'_>) -> Result<()> {
+    let mut attrs = Vec::new();
+    reader.read_attrs(&mut attrs)?;
+    for pair in attrs.windows(2) {
+        if let [Pair { code: 9, value, .. }, setting] = pair {
+            reader.dim_styles.take_header(value, *setting);
+        }
+    }
+    Ok(())
+}
+
 // ---- TABLES セクション ------------------------------------------------------
 
 fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
@@ -511,6 +529,7 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
         match record.kind {
             "LAYER" => out.layers.extend(build_layer_record(&record.attrs)?),
             "LTYPE" => out.linetypes.add(&record.attrs),
+            "DIMSTYLE" => reader.dim_styles.add(&record),
             _ => {}
         }
     }
@@ -1111,7 +1130,12 @@ fn parse_entity<'a>(
         _ => match shapes::parse(reader, record, &mut common) {
             Some(shape) => shape,
             None => {
-                tally.broken.add(kind);
+                // マルチ引き出し線は、文字だけのものもある。
+                let kinds = match kind {
+                    "MULTILEADER" | "MLEADER" => &mut tally.unread,
+                    _ => &mut tally.broken,
+                };
+                kinds.add(kind);
                 return Ok(());
             }
         },
@@ -1278,13 +1302,14 @@ fn read_with_limits(text: &str, limits: build::Limits) -> Result<ReadReport> {
             continue;
         }
         match reader.next.map(|name| name.value) {
+            Some("HEADER") => parse_header(&mut reader)?,
             Some("TABLES") => parse_tables(&mut reader, &mut parsed)?,
             Some("BLOCKS") => parse_blocks(&mut reader, &mut parsed.blocks)?,
             Some("ENTITIES") => {
                 has_entities = true;
                 parse_entities(&mut reader, &mut parsed)?;
             }
-            Some("HEADER" | "CLASSES" | "OBJECTS" | "THUMBNAILIMAGE" | "ACDSDATA") => {}
+            Some("CLASSES" | "OBJECTS" | "THUMBNAILIMAGE" | "ACDSDATA") => {}
             // 名前が壊れている。中身は読めない。
             _ => reader.broken += 1,
         }

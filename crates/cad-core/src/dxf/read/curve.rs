@@ -413,10 +413,12 @@ fn curves_through(
     Some((0..steps.len()).map(curve).collect())
 }
 
-/// 点を順に通る曲線。端の向きが無ければ、端で曲がりが 0 になる。点が足りないか、値が壊れていれば `None`。
-#[allow(dead_code)] // 引き出し線で使う
+/// 点を順に通る曲線。端では、隣の点へまっすぐ向かう。点が足りないか、値が壊れていれば `None`。
 pub(super) fn through(points: &[Point2], ratio: f64) -> Option<Geometry> {
-    fit(&curves_through(points, None, None)?, ratio)
+    let mut steps = points.windows(2).filter_map(|w| (w[1] - w[0]).normalized());
+    let leaving = steps.next();
+    let arriving = steps.next_back().or(leaving);
+    fit(&curves_through(points, leaving, arriving)?, ratio)
 }
 
 /// `ELLIPSE` を読む。値が壊れているか、点に潰れていれば `None`。

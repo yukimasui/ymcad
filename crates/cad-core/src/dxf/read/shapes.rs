@@ -1,13 +1,13 @@
 //! ymcad に同じ種類の無い図形を、今ある図形の線にする（ADR-0078）。
 
-use super::{curve, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
+use super::{curve, leader, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
 use crate::dxf::encoding;
 use crate::entity::Geometry;
 use crate::geom::tolerance::CURVE_FIT_RATIO;
 use crate::geom::Point2;
 
 /// ここで読む種類。
-pub(super) const KINDS: [&str; 7] = [
+pub(super) const KINDS: [&str; 10] = [
     "SPLINE",
     "ELLIPSE",
     "HELIX",
@@ -15,6 +15,9 @@ pub(super) const KINDS: [&str; 7] = [
     "ARC_DIMENSION",
     "LARGE_RADIAL_DIMENSION",
     "ACAD_TABLE",
+    "LEADER",
+    "MULTILEADER",
+    "MLEADER",
 ];
 
 /// 何本もの線になる図形を、まとめるグループの名前（後ろに番号を付ける）。1 本で済む種類は `None`。
@@ -22,16 +25,17 @@ pub(super) fn group_name(kind: &str) -> Option<&'static str> {
     match kind {
         "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" => Some("寸法"),
         "ACAD_TABLE" => Some("表"),
+        "LEADER" | "MULTILEADER" | "MLEADER" => Some("引き出し線"),
         _ => None,
     }
 }
 
 /// レイヤや色など、どの図形にもある属性を探す範囲。
 ///
-/// 表は、同じグループコードを、マスの色などにも使う。
+/// 表とマルチ引き出し線は、同じグループコードを、マスの色などにも使う。
 pub(super) fn common_attrs<'p, 'a>(record: &'p Record<'a>) -> &'p [Pair<'a>] {
     match record.kind {
-        "ACAD_TABLE" => part(&record.attrs, "AcDbEntity"),
+        "ACAD_TABLE" | "MULTILEADER" | "MLEADER" => part(&record.attrs, "AcDbEntity"),
         _ => &record.attrs,
     }
 }
@@ -44,7 +48,7 @@ pub(super) fn parse(
     record: &Record<'_>,
     common: &mut CommonAttrs,
 ) -> Option<RawShape> {
-    if group_name(record.kind).is_some() {
+    if matches!(group_name(record.kind), Some("寸法" | "表")) {
         return Some(RawShape::Picture(picture(reader, record)));
     }
     // どれも、座標はワールド座標。
@@ -52,14 +56,23 @@ pub(super) fn parse(
     let attrs = &record.attrs[..];
     let ratio = curve_ratio(reader);
     let shape = match record.kind {
-        "ELLIPSE" => curve::ellipse(attrs, ratio),
-        "HELIX" => curve::spline(part(attrs, "AcDbSpline"), ratio),
-        _ => curve::spline(attrs, ratio),
-    }?;
-    if let Geometry::Polyline(p) = &shape {
-        reader.curve_vertices += p.vertices.len();
+        "ELLIPSE" => RawShape::Geom(curve::ellipse(attrs, ratio)?),
+        "HELIX" => RawShape::Geom(curve::spline(part(attrs, "AcDbSpline"), ratio)?),
+        "SPLINE" => RawShape::Geom(curve::spline(attrs, ratio)?),
+        "LEADER" => RawShape::Lines(leader::leader(&reader.dim_styles, record, common, ratio)?),
+        _ => RawShape::Lines(leader::multileader(record, ratio)?),
+    };
+    let lines = match &shape {
+        RawShape::Geom(geom) => std::slice::from_ref(geom),
+        RawShape::Lines(lines) => lines,
+        RawShape::Insert(_) | RawShape::Picture(_) => &[],
+    };
+    for line in lines {
+        if let Geometry::Polyline(p) = line {
+            reader.curve_vertices += p.vertices.len();
+        }
     }
-    Some(RawShape::Geom(shape))
+    Some(shape)
 }
 
 /// 絵のブロック（2）を、どこに、どの向きで置くか。
