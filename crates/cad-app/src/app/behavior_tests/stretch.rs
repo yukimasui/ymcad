@@ -1,6 +1,6 @@
 //! STRETCH は、いまの選択に使った窓だけを見て、動かすものが無ければ理由を言う（Issue #139）。
 
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, CreateGroup};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2};
 use cad_core::{Entity, Geometry, LayerId};
@@ -9,10 +9,11 @@ use egui_kittest::Harness;
 
 use super::context_menu::drag;
 use super::redo_ids::{click_model, errors, run};
-use super::{app, frame, hover, lines, press, settle, CadApp, P1};
+use super::{app, frame, hover, lines, model, press, settle, CadApp, P1, P2};
+use crate::render::PREVIEW_COLOR;
 
-const NOTHING: &str = "STRETCH: 伸ばす頂点が、囲んだ窓の中にありません。\
-                       右から左へ囲んで選び直してください";
+const NOTHING: &str = "STRETCH: 囲んだ窓の中に、伸ばす端（頂点）が入っていません。\
+                       伸ばしたい端を右から左へ囲み足して、もう一度 S を打ってください";
 
 /// (100,100)-(200,100) と (100,200)-(200,200) の横線。
 fn two_lines() -> Harness<'static, CadApp> {
@@ -135,4 +136,91 @@ fn an_empty_window_does_not_narrow_the_selection() {
     run(&mut h, "0,0");
     run(&mut h, "0,30");
     assert_heights(&h, [(130.0, 130.0), (200.0, 200.0)], "丸ごと");
+}
+
+/// `S` の基点を 0,0 にして、目的点を 0,30 で決める。決める前に見えていた形と、同じ形になる。
+fn stretch_up(h: &mut Harness<'_, CadApp>) {
+    run(h, "S");
+    run(h, "0,0");
+    hover(h, P2);
+    let shown = h.output().shapes.iter().filter_map(|s| match s.shape {
+        egui::Shape::LineSegment { points, stroke } if stroke.color == PREVIEW_COLOR => {
+            Some((model(h, points[0]), model(h, points[1])))
+        }
+        _ => None,
+    });
+    let shown: Vec<_> = shown.collect();
+    let cursor = model(h, P2);
+    let before = lines(h);
+    run(h, "0,30");
+    // 仮の形で動いていた端と、実際に動いた端が同じ。
+    for ((line, now), (a, b)) in before.iter().zip(lines(h)).zip(shown) {
+        let px = h.state().viewport.px_to_model_len(1.0);
+        for (was, now, shown) in [(line.a, now.a, a), (line.b, now.b, b)] {
+            let moved = !eq_len(was.y, now.y);
+            let expected = if moved {
+                was + (cursor - Point2::ORIGIN)
+            } else {
+                was
+            };
+            assert!(shown.dist(expected) < px, "{shown:?} != {expected:?}");
+        }
+    }
+}
+
+/// 端を囲んだ後に、クリックか、左から右の窓で足した図形は、丸ごと動く。囲んだ線は、囲んだ端だけ。
+/// 続けてもう一度伸ばしても、動くものは変わらない。
+#[test]
+fn shapes_picked_one_by_one_move_whole() {
+    type Add = fn(&mut Harness<'static, CadApp>);
+    const WAYS: [(&str, Add); 3] = [
+        ("クリック", |h| {
+            click_model(h, Point2::new(130.0, 200.0));
+        }),
+        ("左から右の窓", |h| {
+            window(h, Point2::new(80.0, 180.0), Point2::new(220.0, 220.0));
+        }),
+        ("全選択", |h| run(h, "SELECTALL")),
+    ];
+    for (what, add) in WAYS {
+        let mut h = two_lines();
+        around_the_end(&mut h);
+        add(&mut h);
+        assert_eq!(h.state().session.selection.len(), 2, "前提: {what}");
+        stretch_up(&mut h);
+        assert_eq!(errors(&h), Vec::<String>::new(), "{what}");
+        assert_heights(&h, [(100.0, 130.0), (230.0, 230.0)], what);
+
+        run(&mut h, "U");
+        assert_heights(&h, [(100.0, 100.0), (200.0, 200.0)], "1 回で戻る");
+    }
+}
+
+/// 交差窓に掛かった図形の、グループの相方は、個別に選んだものではない。窓の外なので動かない。
+#[test]
+fn a_partner_of_a_crossed_shape_stays() {
+    let mut h = two_lines();
+    let ids: Vec<_> = h.state().doc.entities().ids().collect();
+    let app = h.state_mut();
+    let group = CreateGroup::new("GROUP", "組", ids);
+    app.session.apply_external(Box::new(group), &mut app.doc);
+    window(&mut h, Point2::new(220.0, 80.0), Point2::new(180.0, 120.0));
+    assert_eq!(h.state().session.selection.len(), 2, "前提: 相方も選ばれる");
+    stretch_up(&mut h);
+    assert_heights(&h, [(100.0, 130.0), (200.0, 200.0)], "囲んだ端だけ");
+}
+
+/// 伸ばした線が窓の外へ出ても、もう一度の STRETCH で丸ごと動いたりしない。動かせる端が無いと言う。
+#[test]
+fn a_stretched_line_is_not_taken_for_one_picked_alone() {
+    let mut h = two_lines();
+    around_the_end(&mut h);
+    run(&mut h, "S");
+    for typed in ["0,0", "0,90"] {
+        run(&mut h, typed);
+    }
+    assert_heights(&h, [(100.0, 190.0), (200.0, 200.0)], "前提");
+    run(&mut h, "S");
+    assert_eq!(errors(&h), [NOTHING]);
+    assert_heights(&h, [(100.0, 190.0), (200.0, 200.0)], "そのまま");
 }

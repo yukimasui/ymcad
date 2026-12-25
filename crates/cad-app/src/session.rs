@@ -154,6 +154,11 @@ pub struct Session {
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
     /// AutoCAD は交差窓を複数回重ねられるので蓄積する。
     crossing_rects: Vec<Aabb>,
+    /// 選択のうち、交差窓で選んだ図形。残りはクリックや窓選択で選んだもので、STRETCH が丸ごと動かす。
+    ///
+    /// 窓との重なりから後で求めると、グループの相方として一緒に選ばれたものや、伸ばした後にもう一度
+    /// 伸ばすものを、個別に選んだものと取り違える。
+    crossed: Selection,
     /// このフレームで発生したビュー操作。
     view_actions: Vec<ViewAction>,
     /// このフレームで発生した UI 要求。
@@ -197,6 +202,7 @@ impl Session {
             editing: None,
             edit_history: EditHistory::default(),
             crossing_rects: Vec::new(),
+            crossed: Selection::new(),
             view_actions: Vec::new(),
             ui_actions: Vec::new(),
             settings: ToolSettings::default(),
@@ -313,6 +319,7 @@ impl Session {
         let back = unseen::hidden_part(doc, session.entrance(), "を図面に戻しましたが");
         self.tell_unseen(back);
         self.selection.clear();
+        self.forget_windows();
     }
 
     /// 編集を終えられない理由を出す。原因の配置があれば、選択して、見える所へ動かす（Issue #142）。
@@ -327,7 +334,7 @@ impl Session {
             reason.fix()
         } else {
             self.selection.clear();
-            self.crossing_rects.clear();
+            self.forget_windows();
             for id in &found {
                 self.selection.insert(*id);
             }
@@ -425,7 +432,7 @@ impl Session {
         self.cancel();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
-        self.crossing_rects.clear();
+        self.forget_windows();
         self.editing = None;
         self.edit_history = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
@@ -545,6 +552,7 @@ impl Session {
             selection: &self.selection,
             layer: doc.layers().current(),
             crossing_rects: &self.crossing_rects,
+            crossed: &self.crossed,
             settings: self.settings,
             editing: self.editing.as_ref(),
             typed: self.cmdline.typed_number(),
@@ -659,7 +667,7 @@ impl Session {
         self.stop_tool();
         if !gripping {
             self.selection.clear();
-            self.crossing_rects.clear();
+            self.forget_windows();
         }
     }
 
@@ -930,7 +938,7 @@ impl Session {
 
         if wants_selection && self.selection.is_empty() {
             // 選択をやり直すので、前のコマンドが使った範囲も捨てる。
-            self.crossing_rects.clear();
+            self.forget_windows();
             self.awaiting_selection = true;
         } else if wants_selection {
             // 既に選択済みならそのまま先へ進む。
@@ -1281,7 +1289,7 @@ impl Session {
                     if shift {
                         self.selection.remove(member);
                     } else {
-                        self.selection.insert(member);
+                        self.select_whole(member);
                     }
                 }
                 self.forget_stale_windows();
@@ -1297,7 +1305,22 @@ impl Session {
     /// 前と後の両方で呼ぶ。
     fn forget_stale_windows(&mut self) {
         if self.selection.is_empty() {
-            self.crossing_rects.clear();
+            self.forget_windows();
+        }
+    }
+
+    /// 選択に使った交差窓の記録を捨てる。
+    fn forget_windows(&mut self) {
+        self.crossing_rects.clear();
+        self.crossed.clear();
+    }
+
+    /// 図形を個別に（交差窓でなく）選択へ足す。
+    fn select_whole(&mut self, id: EntityId) {
+        if !self.selection.contains(id) {
+            self.selection.insert(id);
+            // 前に交差窓で選び、外してから選び直したものは、個別に選んだものになる。
+            self.crossed.remove(id);
         }
     }
 
@@ -1320,7 +1343,7 @@ impl Session {
             return;
         }
         self.selection.clear();
-        self.crossing_rects.clear();
+        self.forget_windows();
         for member in selection::expand_to_group(doc, id) {
             self.selection.insert(member);
         }
@@ -1452,7 +1475,7 @@ impl Session {
         let mut outside_edit = 0;
         for id in selection::selectable_ids(doc) {
             if self.editing.as_ref().is_none_or(|e| e.contains(id)) {
-                self.selection.insert(id);
+                self.select_whole(id);
                 selected += 1;
             } else {
                 self.selection.remove(id);
@@ -1534,8 +1557,11 @@ impl Session {
             for member in selection::expand_to_group(doc, id) {
                 if shift {
                     self.selection.remove(member);
-                } else {
+                } else if mode == WindowMode::Crossing {
                     self.selection.insert(member);
+                    self.crossed.insert(member);
+                } else {
+                    self.select_whole(member);
                 }
             }
         }

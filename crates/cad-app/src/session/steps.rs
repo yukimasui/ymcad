@@ -51,6 +51,7 @@ pub(super) struct Step {
     selection: Selection,
     /// 交差窓の記録。選択が空になると捨てられる（`Session::forget_stale_windows`）ので、数だけでは戻せない。
     crossing_rects: Vec<Aabb>,
+    crossed: Selection,
     /// その手で図面へコマンドを適用したか（1 手で適用するのは多くても 1 つ）。
     applied: bool,
     /// その手の前の図面の版番号。
@@ -77,6 +78,7 @@ impl Session {
             awaiting_selection: self.awaiting_selection,
             selection: self.selection.clone(),
             crossing_rects: self.crossing_rects.clone(),
+            crossed: self.crossed.clone(),
             applied: false,
             before: doc.revision(),
             after: doc.revision(),
@@ -165,6 +167,7 @@ impl Session {
         self.awaiting_selection = step.awaiting_selection;
         self.selection.restore(&step.selection);
         self.crossing_rects = step.crossing_rects;
+        self.crossed = step.crossed;
         // 固定した長さ・角度と打ちかけの文字（ボタンで戻したときに残っている）は、取り消した手の
         // 次の入力のためのもの。
         self.cmdline.clear_input();
