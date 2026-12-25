@@ -18,6 +18,7 @@ pub mod segment;
 #[cfg(test)]
 pub(crate) mod test_util;
 pub mod tolerance;
+pub mod trim;
 pub mod xline;
 
 pub use aabb::Aabb;

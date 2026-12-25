@@ -22,7 +22,7 @@ use crate::recent::RecentFiles;
 use crate::render;
 use crate::resolved::ResolvedInstances;
 use crate::ribbon::{Press, Ribbon};
-use crate::selection::WindowMode;
+use crate::selection::{Picker, WindowMode};
 use crate::session::{ClickTarget, Session, UiAction};
 use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
 use crate::shortcuts;
@@ -31,6 +31,7 @@ use crate::snap_list;
 use crate::storage::Places;
 use crate::text_editor::TextEditor;
 use crate::tools::text::TextEntry;
+use crate::trace::Trace;
 use crate::viewport::Viewport;
 
 /// ZOOM ALL で使う既定の図面範囲（A3 横 420 × 297 mm）。
@@ -287,6 +288,8 @@ pub struct CadApp {
     text_editor: TextEditor,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
     box_from: Option<Point2>,
+    /// なぞって指している途中の跡（TRIM / EXTEND）。何も無い所を押したときから、離すまで。
+    trace: Option<Trace>,
     /// 前のクリックのとき、コマンドを実行していなかったか。コマンドの最後のクリックに続けて押したのを、
     /// ダブルクリックにしない。
     idle_click: bool,
@@ -342,6 +345,7 @@ impl CadApp {
             context_menu: ContextMenu::default(),
             text_editor: TextEditor::default(),
             box_from: None,
+            trace: None,
             idle_click: false,
             typed_at: None,
             cursor_model: None,
@@ -923,7 +927,6 @@ impl CadApp {
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
 
-        self.session.set_shift(ui.input(|i| i.modifiers.shift));
         let active_drag = if spent {
             // メニューを閉じるために押したボタンも、離したことを知らせておく。
             self.context_menu.blocks_canvas(ui);
@@ -940,7 +943,8 @@ impl CadApp {
         // 選択のために押している間は、離したときに拾う所（押した所）のものを強調し続ける。
         // 矩形選択のドラッグ中は強調しない（離したら矩形で選ばれるので、乗せた図形とは関係ない）。
         // メニューが開いている間も強調しない（クリックしてもメニューが閉じるだけで、選ばれない）。
-        let hover_at = if active_drag.is_some() || self.context_menu.is_open() {
+        let traced = self.trace.as_mut().filter(|t| t.is_moving);
+        let hover_at = if active_drag.is_some() || self.context_menu.is_open() || traced.is_some() {
             None
         } else if let Some(press) = self.rect_drag {
             Some(self.viewport.screen_to_model(press.from))
@@ -952,6 +956,11 @@ impl CadApp {
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
         self.session.set_pointed(self.hover.pointed());
+        let traced = traced.map(|trace| {
+            self.hover
+                .update_trace(&self.session, &self.doc, trace, shift);
+            &*trace
+        });
 
         let background = ui.visuals().extreme_bg_color;
         painter.rect_filled(response.rect, 0.0, background);
@@ -1006,6 +1015,9 @@ impl CadApp {
             self.hover.entity_preview(),
             background,
         );
+        if let Some(trace) = traced {
+            render::draw_trace(&painter, &self.viewport, trace.path());
+        }
 
         // 置いた直後は、置いた文字の上に次の見本が重なって読めない。マウスを動かすまで出さない。
         let pointer = ui.input(|i| i.pointer.latest_pos());
@@ -1258,7 +1270,13 @@ impl CadApp {
         // 最初に離した位置。離した後も、同じフレームの中でカーソルは動く。
         let released_at = events.iter().find(|(_, down)| !down).map(|(pos, _)| *pos);
 
-        // ---- 離しても何もしないドラッグ（グリップの上か、作図領域の外で押した） ----
+        // なぞっている間に、Esc でやめた・Ctrl+Z で戻したなど。続きは捨てて、離しても何もしない。
+        let is_stale = |t: &Trace| !self.session.wants_trace() || !t.is_current(&self.doc);
+        if self.trace.as_ref().is_some_and(is_stale) {
+            self.ignore_release = self.trace.take().is_some_and(|t| t.is_moving);
+        }
+
+        // ---- 離しても何もしないドラッグ（グリップの上か、作図領域の外で押した、なぞるのをやめた） ----
         //
         // グリップは、押してドラッグした時点で掴んでいるので、離したときの解放は確定のクリックにしない
         // （確定は次のクリック）。ドラッグの途中で Esc で取り消していても、解放は捨てる
@@ -1296,7 +1314,7 @@ impl CadApp {
         // この状態では矩形選択に入らないので、離されたら常に点として拾ってよい。
         // 距離の閾値は設けない（手が動いていても拾えるようにするのが目的）。
         if self.session.wants_point() {
-            if self.drag_box(response, ui) {
+            if self.drag_box(response, ui) || self.drag_trace(response, ui, shift, pick_tolerance) {
                 return None;
             }
             // 押している間に（キーで）コマンドが始まった。離しても選択にしない。
@@ -1489,6 +1507,81 @@ impl CadApp {
         self.session.start_box(from, &self.doc);
         // 動かして離すまでが 1 フレームに収まっていれば、離した所も続けて渡す。
         !response.drag_stopped_by(egui::PointerButton::Primary)
+    }
+
+    /// 何も無い所から始めたドラッグで、図形を横切ってなぞる段階（TRIM / EXTEND）。
+    ///
+    /// なぞっている間と、なぞり終えたフレームで `true`。まだクリックの範囲なら `false` で、離すとふつうの
+    /// クリックになる。図形の上を押したときは始めない。1 本を切るつもりで手が揺れても、いままでどおり切れる。
+    fn drag_trace(
+        &mut self,
+        response: &egui::Response,
+        ui: &egui::Ui,
+        shift: bool,
+        pick_tolerance: f64,
+    ) -> bool {
+        let events = ui.input(|i| i.events.clone());
+        for event in &events {
+            match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } if response.contains_pointer() && self.may_trace(*pos, pick_tolerance) => {
+                    let from = self.viewport.screen_to_model(*pos);
+                    self.trace = Some(Trace::new(&self.doc, from));
+                }
+                egui::Event::PointerMoved(pos) => self.trace_to(*pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => {
+                    self.trace_to(*pos);
+                    let Some(trace) = self.trace.take().filter(|t| t.is_moving) else {
+                        return false;
+                    };
+                    self.session
+                        .handle_trace(trace.finish(), shift, &mut self.doc);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            // 離した知らせが来なかった（押している間に OS にマウスを奪われたときなど）。
+            self.trace = None;
+        }
+        self.trace.as_ref().is_some_and(|t| t.is_moving)
+    }
+
+    /// `pos` を押したら、なぞり始めるか。
+    fn may_trace(&mut self, pos: egui::Pos2, pick_tolerance: f64) -> bool {
+        let at = self.viewport.screen_to_model(pos);
+        self.session.wants_trace()
+            && self.viewport.rect().contains(pos)
+            && self
+                .hover
+                .picker()
+                .pick(&self.doc, at, pick_tolerance)
+                .is_none()
+    }
+
+    /// なぞっているポインタが `pos` へ動いた。
+    fn trace_to(&mut self, pos: egui::Pos2) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
+        let from = self.viewport.model_to_screen(trace.path()[0]);
+        if !trace.is_moving && from.distance(pos) <= DRAG_THRESHOLD_PX {
+            return;
+        }
+        trace.is_moving = true;
+        let picker = self.hover.picker();
+        let to = self.viewport.screen_to_model(pos);
+        trace.move_to(&self.doc, to, |a, b| picker.along(&self.doc, a, b));
     }
 
     /// スクリーン座標を入力点として `Session` へ渡す。
@@ -1915,6 +2008,7 @@ impl CadApp {
             // 打っている文字は `session` が持つ。入力欄は、それが無くなれば次のフレームで閉じる。
             text_editor: _,
             box_from,
+            trace,
             idle_click,
             typed_at,
             // 次のフレームのポインタ位置で上書きされる。
@@ -1953,6 +2047,7 @@ impl CadApp {
         context_menu.reset();
         // 前の図面で押したボタン。
         *box_from = None;
+        *trace = None;
         *idle_click = false;
         *typed_at = None;
         // 座標の欄も最小の幅へ戻す（広がったままにしない）。
@@ -2529,6 +2624,8 @@ impl eframe::App for CadApp {
         // Shift の一時反転（Issue #36）。キーの持ち主と変換中が決まった後、ステータスバーと
         // キャンバスより前に 1 回だけ決める（同じフレームの表示と拘束が同じ Shift の値を見る）。
         self.shift_flip = self.shift_flip_for_frame(&ctx);
+        // プロンプトとヒントを描く前に伝える。
+        self.session.set_shift(ctx.input(|i| i.modifiers.shift));
         // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete）。効く段階かは `Session` が決める。
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {

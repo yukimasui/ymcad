@@ -515,3 +515,60 @@ fn following_can_be_turned_off() {
     }
     assert_eq!(dims(&h), before);
 }
+
+/// 端が変わる編集（TRIM・EXTEND・FILLET・CHAMFER）では、測る点は元の角に残る（ADR-0069）。
+#[test]
+fn cutting_and_rounding_leave_the_measured_points() {
+    let floor = line((100.0, 100.0), (500.0, 100.0));
+    let post = line((400.0, 60.0), (400.0, 300.0));
+    let wall = line((500.0, 100.0), (500.0, 300.0));
+    let far = line((560.0, 60.0), (560.0, 300.0));
+    for (how, other, clicks) in [
+        ("TRIM", post, vec![p(450.0, 100.0)]),
+        ("EXTEND", far, vec![p(450.0, 100.0)]),
+        (
+            "FILLET",
+            wall.clone(),
+            vec![p(300.0, 100.0), p(500.0, 200.0)],
+        ),
+        ("CHAMFER", wall, vec![p(300.0, 100.0), p(500.0, 200.0)]),
+    ] {
+        let mut h = with(vec![floor.clone(), other]);
+        run(&mut h, "D");
+        click_model(&mut h, p(250.0, 100.0));
+        click_model(&mut h, p(260.0, 40.0));
+        press(&mut h, egui::Key::Escape);
+        let (before, placed) = (drawing(&h), dims(&h));
+        assert_eq!(placed.len(), 1);
+        run(&mut h, how);
+        for at in clicks {
+            click_model(&mut h, at);
+        }
+        press(&mut h, egui::Key::Escape);
+        assert_eq!(errors(&h), Vec::<String>::new(), "{how}");
+        assert_ne!(drawing(&h)[0], before[0], "{how}: 線の端は変わった");
+        assert_eq!(dims(&h), placed, "{how}");
+    }
+}
+
+/// 寸法の線は、TRIM・EXTEND の相手にならない。寸法そのものも切れない。
+#[test]
+fn a_dimension_is_not_a_cutting_edge() {
+    // 縦の寸法の寸法線（x = 300 あたり）が、横の線をまたぐ。
+    let wall = line((200.0, 50.0), (200.0, 300.0));
+    let crossed = line((250.0, 150.0), (500.0, 150.0));
+    let mut h = with(vec![wall, crossed]);
+    run(&mut h, "D");
+    click_model(&mut h, p(200.0, 220.0));
+    click_model(&mut h, p(300.0, 220.0));
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(labels(&h), vec!["250"]);
+    let before = drawing(&h);
+    for how in ["TRIM", "EXTEND"] {
+        run(&mut h, how);
+        click_model(&mut h, p(450.0, 150.0));
+        click_model(&mut h, p(300.0, 250.0));
+        press(&mut h, egui::Key::Escape);
+        assert_eq!(drawing(&h), before, "{how}");
+    }
+}

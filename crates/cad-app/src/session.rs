@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cad_core::command::FollowDimensions;
+use cad_core::command::{FollowDimensions, Picked};
 use cad_core::component;
 use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
@@ -293,7 +293,10 @@ impl Session {
             return prompt.to_owned();
         }
         match &self.tool {
-            Some(t) => t.prompt_with(&self.shown_settings()),
+            Some(t) => {
+                let shifted = self.shift.then(|| t.prompt_while_shift()).flatten();
+                shifted.unwrap_or_else(|| t.prompt_with(&self.shown_settings()))
+            }
             None => IDLE_PROMPT.to_owned(),
         }
     }
@@ -306,6 +309,10 @@ impl Session {
             selecting: self.awaiting_selection,
             gripping: self.is_gripping(),
             wants_entity: !self.awaiting_selection && self.wants_entity(),
+            pointer_hints: self
+                .tool
+                .as_ref()
+                .map_or(&[], |t| t.pointer_hints(self.shift)),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
             click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
@@ -773,11 +780,17 @@ impl Session {
     }
 
     /// `target` をクリックしても断られるなら、その理由（[`Tool::entity_refusal`]）。
-    pub fn entity_refusal(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
+    pub fn entity_refusal(
+        &self,
+        target: &ClickTarget,
+        doc: &Document,
+        boundaries: &mut Boundaries,
+    ) -> Option<String> {
         let ClickTarget::Entity { id, at } = *target else {
             return None;
         };
-        self.tool.as_ref()?.entity_refusal(id, at, &self.ctx(doc))
+        let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
+        self.tool.as_ref()?.entity_refusal(id, at, &mut ctx)
     }
 
     /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
@@ -1354,6 +1367,29 @@ impl Session {
                 }
             }
         }
+        // 点が決まったら、寸法入力の固定と、次の 1 点の決め方を外す（次の点へ進んだ）。
+        // 断られたら外さない（同じ固定のまま打ち直せるように）。
+        // オプションの言葉や、その値（RECTANGLE の角丸の半径など）では、聞かれている点はまだ決まらない。
+        // 値だけの欄（OFFSET の距離）では、値が点の代わりになる。
+        let settles = match input {
+            StepInput::Point(_) => true,
+            StepInput::Number(_) => self.tool.as_ref().is_some_and(|t| t.takes_distance()),
+            _ => false,
+        };
+        let is_enter = matches!(input, StepInput::Enter);
+        self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+    }
+
+    /// ツールを 1 手進めて、結果を処理する（[`Self::feed_tool`] の本体）。
+    ///
+    /// `settles` … 聞かれている点が決まる手か。`is_enter` … 空の `Enter` か。
+    fn advance(
+        &mut self,
+        settles: bool,
+        is_enter: bool,
+        step: impl FnOnce(&mut dyn Tool, &ToolCtx<'_>) -> StepOutcome,
+        doc: &mut Document,
+    ) {
         let Some(before) = self.checkpoint(doc) else {
             return;
         };
@@ -1364,19 +1400,9 @@ impl Session {
         self.cmdline.dismiss_error();
         // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
         let was_selecting = std::mem::take(&mut self.awaiting_selection);
-        // 点が決まったら、寸法入力の固定と、次の 1 点の決め方を外す（次の点へ進んだ）。
-        // 断られたら外さない（同じ固定のまま打ち直せるように）。
-        // オプションの言葉や、その値（RECTANGLE の角丸の半径など）では、聞かれている点はまだ決まらない。
-        // 値だけの欄（OFFSET の距離）では、値が点の代わりになる。
-        let settles = match input {
-            StepInput::Point(_) => true,
-            StepInput::Number(_) => tool.takes_distance(),
-            _ => false,
-        };
-        let is_enter = matches!(input, StepInput::Enter);
         let was_typing = before.is_typing();
 
-        let outcome = tool.step(input, &self.ctx(doc));
+        let outcome = step(tool.as_mut(), &self.ctx(doc));
 
         let name = tool.name();
         if settles && !matches!(outcome, StepOutcome::Reject(_)) {
@@ -1678,9 +1704,32 @@ impl Session {
         let ClickTarget::Entity { id, at } = *target else {
             return None;
         };
-        let tool = self.tool.as_ref()?;
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
-        tool.entity_preview(id, at, &mut ctx)
+        self.tool.as_ref()?.entity_preview(id, at, &mut ctx)
+    }
+
+    /// いまなぞり終えたら図面がどう変わるか。`picked` は、横切った図形と、それぞれの横切った所。
+    pub fn trace_preview(
+        &self,
+        picked: &[Picked],
+        doc: &Document,
+        boundaries: &mut Boundaries,
+    ) -> Option<EntityPreview> {
+        let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
+        self.tool.as_ref()?.trace_preview(picked, &mut ctx)
+    }
+
+    /// 何も無い所から始めたドラッグを、なぞって指す操作として受け取るか（[`Tool::wants_trace`]）。
+    #[must_use]
+    pub fn wants_trace(&self) -> bool {
+        self.pick_stage() == PickStage::Entity
+            && self.tool.as_ref().is_some_and(|t| t.wants_trace())
+    }
+
+    /// なぞり終えた。`picked` は、横切った図形と、それぞれの横切った所。
+    pub fn handle_trace(&mut self, picked: Vec<Picked>, shift: bool, doc: &mut Document) {
+        self.shift = shift;
+        self.advance(false, false, |tool, ctx| tool.trace(picked, ctx), doc);
     }
 
     /// キャンバスがクリックされた。
@@ -4614,6 +4663,35 @@ mod flow_tests {
             1,
             "束縛が残る"
         );
+    }
+
+    /// 編集中に、式の付いた線を切る。式の指す端を切ったら式は外れ、切った形のまま残る（ADR-0060）。
+    /// 反対の端を切ったのなら、式は残る。
+    #[test]
+    fn trimming_a_bound_line_keeps_the_cut() {
+        for (x, kept, bindings) in [(9.0, (0.0, 4.0), 0), (1.0, (4.0, 10.0), 1)] {
+            let (mut s, mut doc) = setup_two_line_component();
+            for word in ["PA", "窓", "幅", "10", "BI", "窓", "0", "終点X", "幅"] {
+                feed(&mut s, &mut doc, word);
+            }
+            feed(&mut s, &mut doc, "BE");
+            click(&mut s, &mut doc, 5.0, 0.0);
+            draw_line(&mut s, &mut doc, "4,-1", "4,1");
+            feed(&mut s, &mut doc, "TR");
+            click(&mut s, &mut doc, x, 0.0);
+            enter(&mut s, &mut doc);
+            feed(&mut s, &mut doc, "BC");
+            assert!(s.editing().is_none(), "前提: 終えられた");
+
+            let def = doc.definitions().by_name("窓").expect("あるはず");
+            let def = doc.definitions().get(def).expect("引ける");
+            let flat = def.entities.iter().filter_map(|e| match &e.geom {
+                Geometry::Line(l) if l.a.y == 0.0 && l.b.y == 0.0 => Some((l.a.x, l.b.x)),
+                _ => None,
+            });
+            assert_eq!(flat.collect::<Vec<_>>(), [kept], "{x} を切った");
+            assert_eq!(def.bindings.len(), bindings, "{x} を切った");
+        }
     }
 
     /// インスタンス以外をクリックしたら断ること。

@@ -86,13 +86,24 @@ const CREATING: &[Case] = &[
         },
     },
     Case {
-        command: "TrimEntity",
+        command: "TrimEntities",
         build: |ctx| {
             let target = ctx.add_entity(segment(p(0.0, 0.0), p(10.0, 0.0)));
             ctx.add_entity(segment(p(3.0, -1.0), p(3.0, 1.0)));
             ctx.add_entity(segment(p(7.0, -1.0), p(7.0, 1.0)));
             // 真ん中を抜くので 2 本になる。
-            Box::new(TrimEntity::new("TEST", target, p(5.0, 0.0)))
+            Box::new(TrimEntities::one("TEST", target, p(5.0, 0.0)))
+        },
+    },
+    // 残りを全部新しい図形にして、元の図形は取り除く。
+    Case {
+        command: "TrimEntities",
+        build: |ctx| {
+            let target = ctx.add_entity(segment(p(0.0, 0.0), p(10.0, 0.0)));
+            ctx.add_entity(segment(p(3.0, -1.0), p(3.0, 1.0)));
+            ctx.add_entity(segment(p(7.0, -1.0), p(7.0, 1.0)));
+            let cut = TrimEntities::one("TEST", target, p(5.0, 0.0));
+            Box::new(cut.with_new_ids(vec![target]))
         },
     },
     Case {
@@ -179,7 +190,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     (
         "既にある物の中身を変えるだけで、作らない",
         &[
-            "ExtendEntity",
+            "ExtendEntities",
             "FollowDimensions",
             "MirrorEntities",
             "MoveEntities",

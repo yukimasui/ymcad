@@ -14,7 +14,7 @@ use cad_core::settings::DrawingSettings;
 use cad_core::snap::SnapKind;
 use cad_core::{CadError, Command, Entity, EntityId, Geometry};
 
-use super::{StepInput, StepOutcome, Tool, ToolCtx};
+use super::{PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::coord;
 use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
@@ -570,7 +570,8 @@ impl Tool for DimTool {
         }
     }
 
-    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+    fn entity_refusal(&self, id: EntityId, at: Point2, ctx: &mut PreviewCtx<'_>) -> Option<String> {
+        let ctx = &ctx.tool;
         let entity = ctx.doc.entities().get(id)?;
         self.after_shape(entity, at, ctx)
             .is_none()
