@@ -2,9 +2,12 @@
 //!
 //! 乗せる位置が上下に少しずれても図形から外れないよう、乗せる図形は縦の線分にする。
 
+use cad_core::command::AddEntities;
+use cad_core::geom::{Circle, Line, Point2, Polyline};
+use cad_core::{Entity, Geometry, LayerId};
 use egui_kittest::Harness;
 
-use super::{click, harness, hover, press, shot, type_text, CadApp};
+use super::{click, harness, hover, press, shot, type_text, CadApp, CANVAS_CENTER};
 
 /// 画面上の 2 点を結ぶ線分を引く。
 fn draw_line(h: &mut Harness<'_, CadApp>, a: egui::Pos2, b: egui::Pos2) {
@@ -43,4 +46,55 @@ fn ui_snapshot_extend_preview() {
     press(&mut h, egui::Key::Enter);
     hover(&mut h, egui::pos2(642.0, 340.0));
     shot(&mut h, "trim_preview_c_extend_grows_to_the_boundary");
+}
+
+/// 円と角丸の四角形も切れる。何も起きない図形では理由が出る。なぞっている間は、跡の線と、消える部分が全部見える。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_trim_curves_and_trace() {
+    let p = Point2::new;
+    let line = |a: Point2, b: Point2| Geometry::Line(Line::new(a, b));
+    let mut geoms = vec![
+        Geometry::Circle(Circle::new(p(60.0, 160.0), 35.0)),
+        Geometry::Polyline(
+            Polyline::rounded_rectangle(p(110.0, 120.0), p(190.0, 200.0), 15.0)
+                .expect("作れる大きさ"),
+        ),
+        line(p(10.0, 170.0), p(280.0, 170.0)),
+        line(p(40.0, 90.0), p(120.0, 90.0)),
+    ];
+    geoms.extend((0..8_u8).map(|i| {
+        let x = 205.0 + 8.0 * f64::from(i);
+        line(p(x, 110.0), p(x, 220.0))
+    }));
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let entities = geoms.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
+    let add = AddEntities::many("TEST", entities.collect());
+    let (doc, session) = h.state_mut().parts_mut();
+    session.apply_external(Box::new(add), doc);
+    type_text(&mut h, "TR");
+    press(&mut h, egui::Key::Enter);
+
+    let screen = |h: &Harness<'_, CadApp>, at| h.state().viewport().model_to_screen(at);
+    for (at, name) in [
+        (p(60.0, 125.0), "trim_preview_d_circle"),
+        (p(190.0, 150.0), "trim_preview_e_rounded_rectangle"),
+        (p(80.0, 90.0), "trim_preview_f_reason"),
+    ] {
+        let pos = screen(&h, at);
+        hover(&mut h, pos);
+        shot(&mut h, name);
+    }
+    let (from, to) = (screen(&h, p(198.0, 130.0)), screen(&h, p(270.0, 150.0)));
+    hover(&mut h, from);
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(1);
+    hover(&mut h, to);
+    shot(&mut h, "trim_preview_g_trace");
 }

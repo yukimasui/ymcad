@@ -1,24 +1,24 @@
 //! `entity_preview` のテスト（GPU なし）。
 //!
-//! いちばん大事なのは「プレビュー == クリックの結果」。プレビューを計算してから、同じ `at` で
-//! `TrimEntity` / `ExtendEntity` を実際に適用し、残った形・伸びた形と照合する。境界には
-//! インスタンス・作図線・非表示・ロックのレイヤを混ぜ、`cad-core` の `cutters_except` と
-//! 条件が同じことも固定する（条件がずれると、どこかで結果が食い違って落ちる）。
+//! いちばん大事なのは「プレビュー == クリックの結果」。プレビューを計算してから、同じ所を実際に
+//! クリックし（なぞり）、残った形・伸びた形と照合する。相手には、インスタンス・作図線・非表示・ロックの
+//! レイヤを混ぜる（相手の条件がずれると、どこかで結果が食い違って落ちる）。
 
 use std::f64::consts::PI;
 
 use cad_core::command::{
-    AddEntities, AddLayer, DefineComponent, ExtendEntity, InsertInstance, SetLayerProperties,
-    TrimEntity,
+    AddEntities, AddLayer, DefineComponent, InsertInstance, Picked, SetLayerProperties,
 };
 use cad_core::component::Placement;
-use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
+use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline};
 use cad_core::layer::AciColor;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use super::*;
+use crate::selection::Picker;
 use crate::session::{ClickTarget, Session};
 use crate::test_util::Lcg;
+use crate::trace::Trace;
 
 fn seg(x0: f64, y0: f64, x1: f64, y1: f64) -> Line {
     Line::new(Point2::new(x0, y0), Point2::new(x1, y1))
@@ -62,78 +62,30 @@ fn preview(
     s.entity_preview(&ClickTarget::Entity { id, at }, doc, boundaries)
 }
 
-fn only_line(geoms: &[Geometry]) -> Line {
-    match geoms {
-        [Geometry::Line(l)] => *l,
-        other => panic!("線分 1 本のはず: {other:?}"),
+/// いつも決まった図形を拾う。重なった所でも、狙った図形をクリックできる。
+struct Always(EntityId);
+
+impl Picker for Always {
+    fn pick(&mut self, _: &Document, _: Point2, _: f64) -> Option<EntityId> {
+        Some(self.0)
     }
 }
 
-// ---- trimmed_away / extended_part ----------------------------------------------
-
-/// 残る線分が 0 本なら、線分全体が消える。
-#[test]
-fn trimmed_away_with_nothing_left_is_the_whole_line() {
-    let target = seg(0.0, 0.0, 10.0, 0.0);
-    assert_eq!(trimmed_away(&target, &[]), Some(target));
+/// `command` を始めて、クリックする（なぞる）。図面が変わったか。
+fn act(command: &str, shift: bool, doc: &mut Document, picked: &[Picked], traced: bool) -> bool {
+    let mut s = Session::new();
+    s.start_command_from_ui(command, doc);
+    let before = doc.revision();
+    if traced {
+        s.handle_trace(picked.to_vec(), shift, doc);
+    } else {
+        let (id, at) = &picked[0];
+        s.handle_click(at[0], shift, 1.0, doc, &mut Always(*id));
+    }
+    doc.revision() != before
 }
 
-/// 1 本残るなら、その反対側が消える（始点側が残る場合・終点側が残る場合）。
-#[test]
-fn trimmed_away_with_one_left_is_the_other_side() {
-    let target = seg(0.0, 0.0, 10.0, 0.0);
-    // 始点側（0〜4）が残る → 4〜10 が消える。
-    assert_eq!(
-        trimmed_away(&target, &[seg(0.0, 0.0, 4.0, 0.0)]),
-        Some(seg(4.0, 0.0, 10.0, 0.0))
-    );
-    // 終点側（6〜10）が残る → 0〜6 が消える。
-    assert_eq!(
-        trimmed_away(&target, &[seg(6.0, 0.0, 10.0, 0.0)]),
-        Some(seg(0.0, 0.0, 6.0, 0.0))
-    );
-}
-
-/// 2 本残るなら、その間が消える。
-#[test]
-fn trimmed_away_with_two_left_is_the_middle() {
-    let target = seg(0.0, 0.0, 10.0, 0.0);
-    assert_eq!(
-        trimmed_away(
-            &target,
-            &[seg(0.0, 0.0, 3.0, 0.0), seg(7.0, 0.0, 10.0, 0.0)]
-        ),
-        Some(seg(3.0, 0.0, 7.0, 0.0))
-    );
-}
-
-/// `trim_line` が返さない形（3 本以上）は計算しない。
-#[test]
-fn trimmed_away_rejects_three_pieces() {
-    let target = seg(0.0, 0.0, 10.0, 0.0);
-    let pieces = [
-        seg(0.0, 0.0, 1.0, 0.0),
-        seg(2.0, 0.0, 3.0, 0.0),
-        seg(4.0, 0.0, 10.0, 0.0),
-    ];
-    assert_eq!(trimmed_away(&target, &pieces), None);
-}
-
-/// 伸びる部分は、元の端から新しい端まで（終点側・始点側）。
-#[test]
-fn extended_part_runs_from_the_old_end_to_the_new_end() {
-    let target = seg(0.0, 0.0, 10.0, 0.0);
-    assert_eq!(
-        extended_part(&target, &seg(0.0, 0.0, 15.0, 0.0)),
-        seg(10.0, 0.0, 15.0, 0.0)
-    );
-    assert_eq!(
-        extended_part(&target, &seg(-5.0, 0.0, 10.0, 0.0)),
-        seg(0.0, 0.0, -5.0, 0.0)
-    );
-}
-
-// ---- 境界の条件（cutters_except と同じ） -------------------------------------------
+// ---- 境界の条件 -------------------------------------------
 
 /// 横の線分 1 本と、それを縦に横切る境界 1 つだけの図面。境界の置き方を変えて試す。
 fn crossing(kind: &str) -> (Document, EntityId) {
@@ -160,7 +112,7 @@ fn crossing(kind: &str) -> (Document, EntityId) {
                 .expect("隠せるはず");
         }
         "instance" => {
-            // 中身が縦の線分 1 本の部品を、同じ位置に置く（#60: 今は境界にならない）。
+            // 中身が縦の線分 1 本の部品を、同じ位置に置く（#60）。
             doc.apply(Box::new(DefineComponent::new(
                 "COMPONENT",
                 "縦",
@@ -182,15 +134,15 @@ fn crossing(kind: &str) -> (Document, EntityId) {
     (doc, target)
 }
 
-/// ロックされたレイヤの図形は境界になり、非表示のレイヤの図形とインスタンスはならない。
-/// プレビューの有無と、実行の成否が一致する（`cutters_except` と同じ条件）。
+/// ロックされたレイヤの図形とインスタンスの中身は境界になり、非表示のレイヤの図形はならない。
+/// プレビューの有無と、実行の成否が一致する。
 #[test]
 fn boundaries_follow_the_same_rules_as_the_command() {
     for (kind, expected) in [
         ("plain", true),
         ("locked", true),
         ("hidden", false),
-        ("instance", false),
+        ("instance", true),
     ] {
         for command in ["TRIM", "EXTEND"] {
             let (mut doc, target) = crossing(kind);
@@ -206,23 +158,15 @@ fn boundaries_follow_the_same_rules_as_the_command() {
             };
             let got = preview(command, &mut doc, &mut Boundaries::default(), id, at);
             assert_eq!(got.is_some(), expected, "{kind} {command}: プレビュー");
-            let result = if command == "TRIM" {
-                doc.apply(Box::new(TrimEntity::new("TRIM", id, at)))
-            } else {
-                doc.apply(Box::new(ExtendEntity::new("EXTEND", id, at)))
-            };
-            assert_eq!(
-                result.is_ok(),
-                expected,
-                "{kind} {command}: 実行 {result:?}"
-            );
+            let changed = act(command, false, &mut doc, &[(id, vec![at])], false);
+            assert_eq!(changed, expected, "{kind} {command}: 実行");
         }
     }
 }
 
-/// 線分以外（円）には結果プレビューを出さない（強調だけ）。
+/// 円は交わりが 2 つあれば切れる。伸ばす端は無い。
 #[test]
-fn non_lines_have_no_preview() {
+fn a_circle_is_cut_but_not_extended() {
     let mut doc = Document::new();
     let ids = add(
         &mut doc,
@@ -235,13 +179,11 @@ fn non_lines_have_no_preview() {
         ],
     );
     let at = Point2::new(0.0, 5.0);
-    for command in ["TRIM", "EXTEND"] {
-        assert_eq!(
-            preview(command, &mut doc, &mut Boundaries::default(), ids[0], at),
-            None,
-            "{command}"
-        );
-    }
+    let mut boundaries = Boundaries::default();
+    let cut = preview("TRIM", &mut doc, &mut boundaries, ids[0], at).expect("切れる");
+    assert!(matches!(cut.removed[..], [Geometry::Arc(_)]));
+    let grown = preview("EXTEND", &mut doc, &mut boundaries, ids[0], at);
+    assert_eq!(grown, None);
 }
 
 /// TRIM / EXTEND 以外のツールは結果プレビューを出さない（既定の `None`）。
@@ -266,7 +208,7 @@ fn other_tools_have_no_preview() {
 // ---- プレビューと実行結果の一致（乱数） --------------------------------------------
 
 /// 線分を中心に、円・円弧・ポリライン・作図線・インスタンスを混ぜ、一部を非表示・ロックのレイヤに置く。
-/// 返り値は図面と、対象にする線分（表示中）の ID。
+/// 返り値は図面と、対象にする図形（表示中）の ID。
 fn random_drawing(rng: &mut Lcg) -> (Document, Vec<EntityId>) {
     let mut doc = Document::new();
     let locked = add_layer(&mut doc, "LOCKED");
@@ -321,7 +263,7 @@ fn random_drawing(rng: &mut Lcg) -> (Document, Vec<EntityId>) {
             1 => hidden,
             _ => LayerId::ZERO,
         };
-        is_target.push(matches!(geom, Geometry::Line(_)) && layer != hidden);
+        is_target.push(!matches!(geom, Geometry::Instance(_)) && layer == LayerId::ZERO);
         geoms.push((geom, layer));
     }
     let ids = add(&mut doc, geoms);
@@ -337,149 +279,191 @@ fn random_drawing(rng: &mut Lcg) -> (Document, Vec<EntityId>) {
     (doc, targets)
 }
 
-/// 線分上の点（と、少し外れた点）。クリック位置として試す。
-fn clicks_on(rng: &mut Lcg, line: &Line) -> Vec<Point2> {
-    let normal = line.dir().map_or(Vec2::new(0.0, 1.0), Vec2::perp);
-    (0..6)
-        .map(|_| line.point_at(rng.next_f64(0.0, 1.0)) + normal * rng.next_f64(-0.5, 0.5))
-        .collect()
+/// 長さ。
+fn length(geom: &Geometry) -> f64 {
+    match geom {
+        Geometry::Line(l) => l.length(),
+        Geometry::Circle(c) => 2.0 * PI * c.radius,
+        Geometry::Arc(a) => a.length(),
+        Geometry::Polyline(p) => p.length(),
+        // 作図線は切れない・伸ばせないので、同じ長さのままでよい。
+        _ => 0.0,
+    }
 }
 
-/// `parts` を `target` の向きに揃えて並べ、`target` の始点から終点まで隙間も重なりも無く
-/// つながっているか。
-fn tiles(target: &Line, parts: &[Line]) -> bool {
-    let mut parts: Vec<Line> = parts
+/// 図形の上の点。端から端までの、おおよそ `t` の所。
+fn point_on(geom: &Geometry, t: f64) -> Point2 {
+    match geom {
+        Geometry::Line(l) => l.point_at(t),
+        Geometry::Circle(c) => c.center + Vec2::polar(2.0 * PI * t, c.radius),
+        Geometry::Arc(a) => {
+            let turn = (a.end_angle - a.start_angle).rem_euclid(2.0 * PI);
+            a.center + Vec2::polar(a.start_angle + turn * t, a.radius)
+        }
+        Geometry::Polyline(p) => {
+            let parts: Vec<Geometry> = p
+                .segments()
+                .map(|s| match s {
+                    Segment::Line(l) => Geometry::Line(l),
+                    Segment::Arc(a) => Geometry::Arc(a.to_arc().expect("弧")),
+                })
+                .collect();
+            let i = (0..parts.len())
+                .rev()
+                .find(|i| t * usize_to_f64(parts.len()) >= usize_to_f64(*i))
+                .unwrap_or(0);
+            let rest = t * usize_to_f64(parts.len()) - usize_to_f64(i);
+            point_on(&parts[i], rest.min(1.0))
+        }
+        Geometry::Xline(x) => x.origin,
+        other => panic!("対象にしない図形: {other:?}"),
+    }
+}
+
+fn usize_to_f64(n: usize) -> f64 {
+    f64::from(u32::try_from(n).expect("小さい数"))
+}
+
+fn shapes(doc: &Document) -> Vec<(EntityId, Geometry)> {
+    let entities = doc.entities().iter();
+    entities.map(|(id, e)| (id, e.geom.clone())).collect()
+}
+
+/// プレビューと、実際に変わったところが同じか。変わる前（`before`）と後の図形だけから調べる。
+fn check(before: &[(EntityId, Geometry)], doc: &Document, shown: &EntityPreview, what: &str) {
+    let after = shapes(doc);
+    let total = |list: &[(EntityId, Geometry)]| list.iter().map(|(_, g)| length(g)).sum::<f64>();
+    let sum = |list: &[Geometry]| list.iter().map(length).sum::<f64>();
+    let expected = total(before) - sum(&shown.removed) + sum(&shown.added);
+    assert!((total(&after) - expected).abs() < 0.001, "長さ: {what}");
+
+    let defs = doc.definitions();
+    let changed: Vec<&Geometry> = after
         .iter()
-        .map(|p| {
-            if target.closest_param(p.a) <= target.closest_param(p.b) {
-                *p
-            } else {
-                Line::new(p.b, p.a)
-            }
-        })
+        .filter(|now| !before.contains(now))
+        .map(|(_, g)| g)
         .collect();
-    parts.sort_by(|p, q| {
-        target
-            .closest_param(p.a)
-            .total_cmp(&target.closest_param(q.a))
-    });
-    let mut at = target.a;
-    for p in &parts {
-        if !p.a.eq_tol(at) {
-            return false;
+    let old: Vec<&Geometry> = before
+        .iter()
+        .filter(|was| !after.contains(was))
+        .map(|(_, g)| g)
+        .collect();
+    let on = |list: &[&Geometry], p: Point2| list.iter().any(|g| g.dist_to(defs, p) < 0.001);
+    // 切り口（端や頂点）は残る側にもあるので、避ける。
+    for t in [0.13, 0.47, 0.87] {
+        for gone in &shown.removed {
+            let p = point_on(gone, t);
+            assert!(on(&old, p) && !on(&changed, p), "消えていない所: {what}");
         }
-        at = p.b;
+        for new in &shown.added {
+            assert!(on(&changed, point_on(new, t)), "伸びていない所: {what}");
+        }
     }
-    at.eq_tol(target.b)
 }
 
-/// TRIM: プレビューで消える部分と、実際に適用して残った線分を合わせると、元の線分に
-/// ぴったり戻る（消える部分 = 元 − 残り）。プレビューが出ないのは、実行が失敗するときだけ。
+/// 乗せて見えたものと、クリックした結果が同じ。見えないのは、断られるときだけ。`Shift` を押していても同じ。
 #[test]
-fn trim_preview_matches_the_result() {
-    let (mut ok, mut failed) = (0, 0);
-    for seed in 1..=10 {
+fn the_preview_matches_the_click() {
+    let (mut cut, mut grown, mut refused) = (0, 0, 0);
+    for seed in 1..=16 {
         let mut rng = Lcg::new(seed);
         let (mut doc, targets) = random_drawing(&mut rng);
         let mut boundaries = Boundaries::default();
         for id in targets {
-            let target = line_of(&doc, id).expect("線分");
-            for at in clicks_on(&mut rng, &target) {
-                let shown = preview("TRIM", &mut doc, &mut boundaries, id, at);
-                let before: Vec<EntityId> = doc.entities().ids().collect();
-                let result = doc.apply(Box::new(TrimEntity::new("TRIM", id, at)));
+            for _ in 0..4 {
+                let geom = &doc.entities().get(id).expect("ある").geom;
+                let at = point_on(geom, rng.next_f64(0.0, 1.0));
+                let command = ["TRIM", "EXTEND"][usize::from(rng.below(2) == 0)];
+                let shift = rng.below(3) == 0;
+                let what = format!("seed {seed} {command} shift {shift} {geom:?} {at:?}");
+                let mut s = Session::new();
+                s.start_command_from_ui(command, &mut doc);
+                s.set_shift(shift);
+                let target = ClickTarget::Entity { id, at };
+                let shown = s.entity_preview(&target, &doc, &mut boundaries);
+                let reason = s.entity_refusal(&target, &doc, &mut boundaries);
+                assert_eq!(shown.is_none(), reason.is_some(), "理由が出る: {what}");
+                let before = shapes(&doc);
+                let changed = act(command, shift, &mut doc, &[(id, vec![at])], false);
+                assert_eq!(changed, shown.is_some(), "{what}");
                 let Some(shown) = shown else {
-                    assert!(result.is_err(), "seed {seed}: プレビューなし → 失敗する");
-                    failed += 1;
+                    refused += 1;
                     continue;
                 };
-                assert!(result.is_ok(), "seed {seed}: プレビューあり → 成功する");
-                assert!(shown.added.is_empty());
-                let removed = only_line(&shown.removed);
-                let mut parts: Vec<Line> = new_ids(&doc, &before)
-                    .into_iter()
-                    .map(|n| line_of(&doc, n).expect("残りは線分"))
-                    .collect();
-                assert!(doc.entities().get(id).is_none(), "元の線分は消える");
-                parts.push(removed);
-                assert!(
-                    tiles(&target, &parts),
-                    "seed {seed}: 消える部分 {removed:?} と残り {parts:?} が {target:?} にならない"
-                );
+                let trims = (command == "TRIM") != shift;
+                assert_eq!(shown.added.is_empty(), trims, "{what}");
+                assert_eq!(shown.removed.is_empty(), !trims, "{what}");
+                if trims {
+                    cut += 1;
+                } else {
+                    grown += 1;
+                }
+                check(&before, &doc, &shown, &what);
                 doc.undo().expect("戻せるはず");
-                ok += 1;
+                assert_eq!(shapes(&doc), before, "元どおり: {what}");
             }
         }
     }
     assert!(
-        ok > 100 && failed > 20,
-        "成功 {ok} 件・失敗 {failed} 件を試している"
+        cut > 200 && grown > 50 && refused > 50,
+        "{cut} {grown} {refused}"
     );
 }
 
-/// EXTEND: 実際に伸ばした線分 = 元の線分 + プレビューで伸びる部分。
-/// プレビューが出ないのは、実行が失敗するときだけ。
+/// なぞっている間に見えたものと、離した結果が同じ。1 回の取り消しで全部戻る。
 #[test]
-fn extend_preview_matches_the_result() {
-    let (mut ok, mut failed) = (0, 0);
-    for seed in 11..=18 {
+fn the_preview_matches_the_trace() {
+    let mut changed_many = 0;
+    for seed in 21..=80 {
         let mut rng = Lcg::new(seed);
-        let (mut doc, targets) = random_drawing(&mut rng);
-        let mut boundaries = Boundaries::default();
-        for id in targets {
-            let target = line_of(&doc, id).expect("線分");
-            for at in clicks_on(&mut rng, &target) {
-                let shown = preview("EXTEND", &mut doc, &mut boundaries, id, at);
-                let result = doc.apply(Box::new(ExtendEntity::new("EXTEND", id, at)));
-                let Some(shown) = shown else {
-                    assert!(result.is_err(), "seed {seed}: プレビューなし → 失敗する");
-                    failed += 1;
-                    continue;
-                };
-                assert!(result.is_ok(), "seed {seed}: プレビューあり → 成功する");
-                assert!(shown.removed.is_empty());
-                let added = only_line(&shown.added);
-                let got = line_of(&doc, id).expect("伸ばした線分");
-                assert!(
-                    tiles(&got, &[target, added]),
-                    "seed {seed}: {got:?} != {target:?} + {added:?}"
-                );
-                // 伸びる部分は元の端のどちらかから始まる。
-                assert!(added.a.eq_tol(target.a) || added.a.eq_tol(target.b));
-                doc.undo().expect("戻せるはず");
-                ok += 1;
-            }
+        let (mut doc, _) = random_drawing(&mut rng);
+        let mut trace = Trace::new(&doc, Point2::new(-60.0, rng.next_f64(-50.0, 50.0)));
+        for x in [-20.0, 20.0, 60.0] {
+            let ids = doc.entities().ids().collect();
+            trace.move_to(&doc, Point2::new(x, rng.next_f64(-50.0, 50.0)), |_, _| ids);
+        }
+        let mut one_by_one = Vec::new();
+        for command in ["TRIM", "EXTEND"] {
+            let mut s = Session::new();
+            s.start_command_from_ui(command, &mut doc);
+            one_by_one.push(trace.preview(&s, &doc, false, &mut Boundaries::default()));
+        }
+        let picked = trace.finish();
+        for (command, drawn) in ["TRIM", "EXTEND"].into_iter().zip(one_by_one) {
+            let what = format!("seed {seed} {command}");
+            let mut s = Session::new();
+            s.start_command_from_ui(command, &mut doc);
+            let shown = s.trace_preview(&picked, &doc, &mut Boundaries::default());
+            assert_eq!(shown, drawn, "画面に出すもの: {what}");
+            let before = shapes(&doc);
+            let changed = act(command, false, &mut doc, &picked, true);
+            assert_eq!(changed, shown.is_some(), "{what}");
+            let Some(shown) = shown else { continue };
+            changed_many += usize::from(shown.removed.len() + shown.added.len() > 3);
+            check(&before, &doc, &shown, &what);
+            doc.undo().expect("戻せるはず");
+            assert_eq!(shapes(&doc), before, "1 回で元どおり: {what}");
         }
     }
-    assert!(
-        ok > 50 && failed > 20,
-        "成功 {ok} 件・失敗 {failed} 件を試している"
-    );
+    assert!(changed_many > 60, "{changed_many}");
 }
 
 // ---- キャッシュ ---------------------------------------------------------------
 
-/// 境界の列は、版番号と対象が同じなら作り直さない。どちらかが変われば作り直す。
+/// 相手の一覧は、版番号が同じなら、対象が替わっても作り直さない。
 #[test]
-fn boundaries_are_reused_per_revision_and_target() {
+fn boundaries_are_reused_per_revision() {
     let (mut doc, target) = crossing("plain");
-    let other = add(
-        &mut doc,
-        vec![(Geometry::Line(seg(0.0, 3.0, 10.0, 3.0)), LayerId::ZERO)],
-    )[0];
+    let line = |y: f64| (Geometry::Line(seg(0.0, y, 10.0, y)), LayerId::ZERO);
+    let other = add(&mut doc, vec![line(3.0)])[0];
     let mut b = Boundaries::default();
-    assert_eq!(b.except(&doc, target).len(), 2);
-    assert_eq!(b.except(&doc, target).len(), 2);
-    assert_eq!(b.built, 1, "同じなら使い回す");
-    assert_eq!(b.except(&doc, other).len(), 2);
-    assert_eq!(b.built, 2, "対象が変われば作り直す");
-    add(
-        &mut doc,
-        vec![(Geometry::Line(seg(0.0, 9.0, 10.0, 9.0)), LayerId::ZERO)],
-    );
-    assert_eq!(b.except(&doc, other).len(), 3, "足した図形が入る");
-    assert_eq!(b.built, 3, "版番号が変われば作り直す");
+    let count = |b: &mut Boundaries, doc: &Document, id| b.of(doc).except(id).count();
+    assert_eq!(count(&mut b, &doc, target), 2);
+    assert_eq!(count(&mut b, &doc, other), 2);
+    assert_eq!(b.built, 1, "対象が替わっても使い回す");
+    add(&mut doc, vec![line(9.0)]);
+    assert_eq!(count(&mut b, &doc, other), 3, "足した図形が入る");
     doc.undo().expect("戻せるはず");
-    assert_eq!(b.except(&doc, other).len(), 2, "戻した図形は入らない");
-    assert_eq!(b.built, 4, "Undo でも版番号は進む");
+    assert_eq!(count(&mut b, &doc, other), 2, "戻した図形は入らない");
+    assert_eq!(b.built, 3, "Undo でも版番号は進む");
 }

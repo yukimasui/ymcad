@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(
             lines("TRIM"),
             (
-                "TRIM — 線分を切り取る（他の全図形が境界）".to_owned(),
+                "TRIM — 切り取る（他の全図形が境界）".to_owned(),
                 "打つ: TR / TRIM".to_owned()
             )
         );

@@ -11,7 +11,6 @@ use super::polyline::Polyline;
 use super::segment::{ArcSegment, Segment};
 use super::tolerance::{eq_len, gt_len, is_zero_len, len_tolerance, lt_len, EPS_REL};
 use super::xline::Xline;
-use crate::entity::Geometry;
 
 /// パラメータ `t` が `[0, 1]` にトレランス込みで収まるか（線分・円弧の範囲判定用）。
 fn in_unit_range(t: f64) -> bool {
@@ -270,6 +269,11 @@ impl Rim {
         self.alpha * q.len_sq() + self.beta.dot(q) + self.gamma
     }
 
+    /// 円周から `p` までの、ほぼ符号つきの距離（近いほど正確）。
+    pub(super) fn offset(&self, p: Point2) -> f64 {
+        self.at(p - self.origin)
+    }
+
     /// 同じ円周を、別の点を原点にして表し直す。
     fn seen_from(&self, origin: Point2) -> Self {
         let shift = origin - self.origin;
@@ -432,88 +436,6 @@ pub fn xline_polyline(x: &Xline, p: &Polyline) -> Vec<Point2> {
             Segment::Arc(arc) => xline_arc_segment(x, &arc),
         })
         .collect()
-}
-
-// ---------------------------------------------------------------------------
-// パラメータつきの交点 — TRIM / EXTEND 用
-// ---------------------------------------------------------------------------
-//
-// 上の関数群は交点の座標しか返さない。TRIM は「線分のどちら側を切るか」を、
-// EXTEND は「どちらへ伸ばすか」を決める必要があり、そのためには
-// **対象図形上のどこで交わったか**をパラメータで知る必要がある。
-
-/// 線分 `target` 上での交点パラメータ（`0.0` が始点、`1.0` が終点）。
-///
-/// `cutter` は有界な実体として扱う（線分なら線分の範囲内でのみ交わる）。
-/// 結果は昇順に並ぶ。
-#[must_use]
-pub fn line_params_against(target: &Line, cutter: &Geometry) -> Vec<f64> {
-    let mut params: Vec<f64> = intersections_with(target, cutter)
-        .into_iter()
-        .map(|p| target.closest_param(p))
-        .filter(|t| in_unit_range(*t))
-        .collect();
-    params.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    params.dedup_by(|a, b| eq_len(*a, *b));
-    params
-}
-
-/// 線分を **無限直線として延長したとき** の交点パラメータ。
-///
-/// EXTEND が「伸ばした先で何と交わるか」を知るために使う。
-/// `0.0` が始点、`1.0` が終点なので、`t > 1.0` は終点側、`t < 0.0` は始点側の延長。
-///
-/// 相手（`cutter`）は有界な実体のまま扱う。伸ばすのは対象だけで、
-/// 相手まで無限に延ばしてしまうと AutoCAD の挙動と食い違う。
-#[must_use]
-pub fn line_params_extended(target: &Line, cutter: &Geometry) -> Vec<f64> {
-    let Some(dir) = target.dir() else {
-        return Vec::new();
-    };
-    let Some(infinite) = Xline::new(target.a, dir) else {
-        return Vec::new();
-    };
-    let length = target.length();
-    if is_zero_len(length) {
-        return Vec::new();
-    }
-
-    let hits = match cutter {
-        Geometry::Line(l) => xline_line(&infinite, l),
-        Geometry::Circle(c) => xline_circle(&infinite, c),
-        Geometry::Arc(a) => xline_arc(&infinite, a),
-        Geometry::Xline(x) => xline_xline(&infinite, x),
-        Geometry::Polyline(p) => xline_polyline(&infinite, p),
-        // 字の線は、切ったり伸ばしたりする相手にならない。
-        Geometry::Text(_) => Vec::new(),
-        // インスタンスは**呼び出し側が事前に展開する**約束
-        // （`command::edit_geometry::cutters_except` を参照）。
-        // ここで定義を引けるようにすると、交点計算が図面の状態に依存してしまう。
-        Geometry::Instance(_) => Vec::new(),
-    };
-
-    // 無限直線のパラメータ（距離）を、線分のパラメータ（0..1）へ直す。
-    let mut params: Vec<f64> = hits
-        .into_iter()
-        .map(|p| infinite.param_at(p) / length)
-        .collect();
-    params.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    params.dedup_by(|a, b| eq_len(*a, *b));
-    params
-}
-
-/// 線分と任意の図形の交点（どちらも有界な範囲で）。
-fn intersections_with(target: &Line, cutter: &Geometry) -> Vec<Point2> {
-    match cutter {
-        Geometry::Line(l) => line_line(target, l),
-        Geometry::Circle(c) => line_circle(target, c),
-        Geometry::Arc(a) => line_arc(target, a),
-        Geometry::Xline(x) => xline_line(x, target),
-        Geometry::Polyline(p) => line_polyline(target, p),
-        Geometry::Text(_) => Vec::new(),
-        // 上と同じ。インスタンスは呼び出し側が展開してから渡す。
-        Geometry::Instance(_) => Vec::new(),
-    }
 }
 
 #[cfg(test)]
@@ -1154,34 +1076,5 @@ mod tests {
             found += hits.len();
         }
         assert!(found > 100, "交点が {found} 個しか無く、確かめられていない");
-    }
-
-    /// TRIM / EXTEND が使うパラメータ。角丸の四角形の丸い角に当たる。
-    #[test]
-    fn line_params_see_the_arcs_of_a_polyline() {
-        // 幅・高さ 20、右上の角だけ半径 5 の四分円。
-        let q = (PI / 8.0).tan();
-        let rounded = Geometry::Polyline(Polyline::with_bulges(
-            vec![
-                PolyVertex::from(p(0.0, 0.0)),
-                PolyVertex::from(p(20.0, 0.0)),
-                PolyVertex::new(p(20.0, 15.0), q),
-                PolyVertex::from(p(15.0, 20.0)),
-                PolyVertex::from(p(0.0, 20.0)),
-            ],
-            true,
-        ));
-        // 角の弧の中心 (15, 15) を通る 45 度の線。弧とは 15 + 5/√2 で交わる。
-        let corner = 15.0 + 5.0 / 2.0_f64.sqrt();
-        let target = Line::new(p(10.0, 10.0), p(30.0, 30.0));
-        let params = line_params_against(&target, &rounded);
-        assert_eq!(params.len(), 1, "{params:?}");
-        assert!(target.point_at(params[0]).eq_tol(p(corner, corner)));
-        // 手前で終わっている線分を伸ばすと、同じ弧に届く。
-        let short = Line::new(p(10.0, 10.0), p(12.0, 12.0));
-        assert!(line_params_against(&short, &rounded).is_empty());
-        let params = line_params_extended(&short, &rounded);
-        let last = params.last().copied().expect("届くはず");
-        assert!(last > 1.0 && short.point_at(last).eq_tol(p(corner, corner)));
     }
 }

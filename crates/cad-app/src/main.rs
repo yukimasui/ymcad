@@ -47,6 +47,7 @@ mod storage;
 mod test_util;
 mod text_editor;
 mod tools;
+mod trace;
 #[cfg(test)]
 mod ui_snapshot;
 mod unseen;

@@ -9,7 +9,7 @@ use cad_core::geom::offset::{
 use cad_core::geom::{OffsetCorner, Point2, Side};
 use cad_core::{CadError, EntityId, Geometry};
 
-use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
+use super::{PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
 
@@ -454,8 +454,13 @@ impl Tool for OffsetTool {
         self.distance(ctx.typed, cursor, ctx)
     }
 
-    fn entity_refusal(&self, id: EntityId, _at: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
-        let e = ctx.doc.entities().get(id)?;
+    fn entity_refusal(
+        &self,
+        id: EntityId,
+        _at: Point2,
+        ctx: &mut PreviewCtx<'_>,
+    ) -> Option<String> {
+        let e = ctx.tool.doc.entities().get(id)?;
         can_offset(&e.geom).err().map(|e| reason(&e))
     }
 }

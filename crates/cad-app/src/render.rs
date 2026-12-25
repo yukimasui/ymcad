@@ -438,6 +438,16 @@ pub fn draw_entity_preview(
     }
 }
 
+/// なぞった跡の線幅 [px]。
+const TRACE_STROKE_PX: f32 = 1.0;
+
+/// なぞって指している間に、通った跡を描く。仮の線なので、ラバーバンドと同じ色。
+pub fn draw_trace(painter: &egui::Painter, vp: &Viewport, path: &[Point2]) {
+    let points = path.iter().map(|p| vp.model_to_screen(*p)).collect();
+    let stroke = egui::Stroke::new(TRACE_STROKE_PX, PREVIEW_COLOR);
+    painter.add(egui::Shape::line(points, stroke));
+}
+
 /// 図形 1 つを、`stroke` と `linetype` で描く。インスタンスは、見えている中身を全部その 1 色で描く。
 pub fn draw_geometry(
     painter: &egui::Painter,

@@ -16,11 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use cad_core::command::{
     AddEntities, AddLayer, CopyEntities, CornerEntities, CornerKind, CreateGroup, DefineComponent,
     DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit, ExitDefinitionEdit,
-    ExplodeEntities, ExtendEntity, InsertInstance, MacroCommand, MirrorCopyEntities,
+    ExplodeEntities, ExtendEntities, InsertInstance, MacroCommand, MirrorCopyEntities,
     MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities, RenameLayer,
     ReplaceGeometries, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
     SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
-    SetLayerProperties, StretchEntities, TrimEntity, Ungroup,
+    SetLayerProperties, StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
 use cad_core::expr::{parse, ParamType, Value};
@@ -453,9 +453,9 @@ const KINDS: &[(&str, u32, Make)] = &[
             "OFFSET", sources, 0.5, corner,
         )))
     }),
-    ("TrimEntity", 4, |m| {
+    ("TrimEntities", 4, |m| {
         let (id, at) = m.point_on_a_line()?;
-        Some(Box::new(TrimEntity::new("TRIM", id, at)))
+        Some(Box::new(TrimEntities::one("TRIM", id, at)))
     }),
     ("CornerEntities", 4, |m| {
         let ((first, at1), (second, at2)) = (m.point_on_a_line()?, m.point_on_a_line()?);
@@ -468,9 +468,9 @@ const KINDS: &[(&str, u32, Make)] = &[
             "CORNER", first, second, at1, at2, kind,
         )))
     }),
-    ("ExtendEntity", 6, |m| {
+    ("ExtendEntities", 6, |m| {
         let (id, at) = m.point_on_a_line()?;
-        Some(Box::new(ExtendEntity::new("EXTEND", id, at)))
+        Some(Box::new(ExtendEntities::one("EXTEND", id, at)))
     }),
     ("MoveEntities", 4, |m| {
         let by = Vec2::new(1.0, -2.0);
