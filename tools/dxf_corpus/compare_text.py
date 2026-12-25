@@ -8,6 +8,7 @@
 - 位置は、揃えの基準点が枠のどこに来るかで比べる（枠の幅はフォントで違うので）。ずれは、高さに対する割合
 - 向きは、字の並ぶ直線の向き。裏返しの字は、ymcad では読める字で同じ場所に出すので、枠が同じ場所なら合っているとみなす
 - 引き出し線の文字は、ezdxf では、元の CAD が組んだ 1 行ずつの文字になるので、ymcad の同じ文字の枠の中にあれば合っているとみなす
+- 甘く見て合っているとみなしたもの（引き出し線、途中で高さや段落の揃えが変わるもの、180 度逆のもの）は、件数を分けて出す
 - 文字コードを ezdxf が取り違えたときは、正しい文字コードで読み直した中身と比べる
 
 使い方:
@@ -33,7 +34,16 @@ SECONDS = 90
 MEMORY = 4 << 30
 # ベースラインから下の、字の下端まで。高さに対する割合（ymcad の `DESCENDER` と同じ）。
 DESCENDER = 0.3
+# ベースラインの下に出る字。`MTEXT` の枠は、最後の行にこれがあるときだけ、下へ伸びる（ADR-0080）。
+DESCENDING = set("gjpqyçQ@$|/,;()[]{}ДЦЩдруфцщ")
 KINDS = ("TEXT", "MTEXT", "ATTRIB", "ATTDEF")
+# 合っているとみなしたものの数え方。1 つ目が厳しく見たもので、残りは甘く見たもの。
+OK = {
+    "ok": "中身・位置・向き・高さが同じ",
+    "turned": "180 度逆",
+    "loose": "途中で高さや段落の揃えが変わる（位置は高さ 1 つ分まで、高さは見ない）",
+    "leader": "引き出し線（ymcad の文字の枠の中にある）",
+}
 SPECIAL = str.maketrans({"Ø": "⌀", "/": None, "^": None, "#": None})
 
 
@@ -57,8 +67,8 @@ def is_hidden(entity) -> bool:
     return entity.dxf.is_supported("invisible") and bool(entity.dxf.get("invisible", 0))
 
 
-def decomposed(entities, doc, depth=0):
-    """ブロックや寸法を展開した図形と、引き出し線の中のものか。"""
+def decomposed(entities, doc, broken, depth=0):
+    """ブロックや寸法を展開した図形と、引き出し線の中のものか。展開できなかったものの種類は `broken` に足す。"""
     import ezdxf
     from ezdxf.disassemble import recursive_decompose
 
@@ -75,17 +85,26 @@ def decomposed(entities, doc, depth=0):
 
                 at = entity.dxf.get("insert", (0, 0, 0))
                 insert = Insert.new(dxfattribs={"name": name, "insert": at}, doc=doc)
-                yield from decomposed([insert], doc, depth + 1)
+                yield from decomposed([insert], doc, broken, depth + 1)
             continue
         is_leader = entity.dxftype() in ("MULTILEADER", "MLEADER")
         try:
             yield from ((part, is_leader) for part in recursive_decompose([entity]))
-        except (ArithmeticError, ValueError, RecursionError, ezdxf.DXFError):
-            # つぶれた参照や、互いに指し合うブロック。残りの図形は比べる。
-            continue
+        except (ArithmeticError, TypeError, ValueError, RecursionError, ezdxf.DXFError):
+            # つぶれた参照、置く場所の無い参照、互いに指し合うブロック。残りの図形は比べる。
+            broken.append(entity.dxftype())
 
 
-def reference(entity):
+def lifts(path: str) -> tuple[float, float, float]:
+    """`MTEXT` の「上」「中」「下」で、字の下に出る部分のどれだけを上げるか。書いたソフトで違う（ADR-0080）。"""
+    with open(path, "rb") as file:
+        code, comment = file.readline().strip(), file.readline().strip()
+    if code == b"999" and comment.startswith(b"dxflib 2."):
+        return 0.0, 0.0, 0.0
+    return 0.0, 0.0 if code == b"999" and comment.startswith(b"dxfrw ") else 0.5, 1.0
+
+
+def reference(entity, lift):
     """文字 1 つの、中身・基準点・字の並ぶ向き・字の上の向き・高さ・枠の中での基準点の位置。"""
     from ezdxf.math import Vec3
     from ezdxf.tools.text import plain_mtext, plain_text
@@ -110,15 +129,17 @@ def reference(entity):
         if paragraph and dxf.get("width", 0):
             to = {"l": 0.0, "c": 0.5, "r": 1.0}[paragraph[1]]
             at, fx = at + along * ((to - fx) * dxf.width), to
+        content = plain_mtext(raw).replace("%%%", "%")
+        last = content.split("\n")[-1]
         return {
             "kind": kind,
-            "content": plain_mtext(raw).replace("%%%", "%"),
+            "content": content,
             "at": at,
             "along": along,
             "up": normal.cross(along),
             "height": dxf.get("char_height", 0) or 0,
             "fraction": (fx, 1 - cell // 3 / 2),
-            "lift": 0.0,
+            "lift": DESCENDER * lift[cell // 3] * (not DESCENDING.isdisjoint(last)),
             "raw": raw,
             "is_free": "\\H" in raw or "\\p" in raw,
         }
@@ -177,6 +198,11 @@ def difference(ref, row):
     return (at - Vec3(base.x, base.y)).magnitude / height, abs(along.cross(ref["along"]).z), row[6] / height
 
 
+def is_reversed(ref, row) -> bool:
+    """字の並ぶ向きが逆か（裏返しの字と、逆さに読んだ字）。"""
+    return (row[2] - row[0]) * ref["along"].x + (row[3] - row[1]) * ref["along"].y < 0
+
+
 def is_line_of(ref, row, encoding) -> bool:
     """`ref` が、文字 `row` の中の 1 行か（中身が含まれ、枠の中にあるか）。"""
     from ezdxf.math import Vec3
@@ -201,15 +227,16 @@ def read_reference(path: str):
     except Exception:
         # 先頭のごみなどで recover が読めないものは、比べない。
         return None
-    found, failed = [], 0
+    found, failed, broken = [], 0, []
+    lift = lifts(path)
     for space in (doc.modelspace(), doc.paperspace()):
         count = 0
-        for entity, is_leader in decomposed(space, doc):
+        for entity, is_leader in decomposed(space, doc, broken):
             count += 1
             if entity.dxftype() not in KINDS or is_hidden(entity):
                 continue
             try:
-                ref = reference(entity)
+                ref = reference(entity, lift)
             except Exception:
                 failed += 1
                 continue
@@ -218,7 +245,7 @@ def read_reference(path: str):
         if count:
             # 用紙の図形は、モデル空間が空のときだけ比べる。
             break
-    return found, failed, doc.encoding
+    return found, failed, broken, doc.encoding
 
 
 def unescaped(content: str) -> str:
@@ -227,7 +254,10 @@ def unescaped(content: str) -> str:
 
 def compare(binary: str, path: str) -> dict:
     out = {"file": Path(path).name}
-    run = subprocess.run([binary, path], capture_output=True, text=True, timeout=SECONDS, encoding="utf-8")
+    try:
+        run = subprocess.run([binary, path], capture_output=True, text=True, timeout=SECONDS, encoding="utf-8")
+    except subprocess.TimeoutExpired:
+        return {**out, "error": "ymcad の時間切れ"}
     if run.returncode:
         return {**out, "error": run.stderr[-200:]}
     head, *lines = run.stdout.split("\n")[:-1]
@@ -241,8 +271,9 @@ def compare(binary: str, path: str) -> dict:
     read = read_reference(path)
     if read is None:
         return {**out, "ymcad": len(rows), "skipped": "ezdxf が読めない"}
-    refs, failed, encoding = read
-    out |= {"ymcad": len(rows), "ezdxf": len(refs), "failed": failed, "ok": 0, "bad": []}
+    refs, failed, broken, encoding = read
+    out |= {"ymcad": len(rows), "ezdxf": len(refs), "failed": failed, "broken": broken, "bad": []}
+    out |= dict.fromkeys(OK, 0)
     waiting = collections.defaultdict(list)
     for row in rows:
         waiting[normalized(row[8])].append(row)
@@ -258,25 +289,21 @@ def compare(binary: str, path: str) -> dict:
         scores = [difference(ref, row) for row in same]
         best = min(range(len(same)), key=lambda i: scores[i][0])
         row, (shift, turn, ratio) = same.pop(best), scores[best]
-        wrong = []
-        if shift > 0.2 and not (ref["is_free"] and shift < 1):
-            wrong.append("位置")
-        if turn > 0.01:
-            wrong.append("向き")
-        if abs(ratio - 1) > 0.02 and not ref["is_free"]:
-            wrong.append("高さ")
-        if wrong:
+        wrong = {"位置": shift > 0.2, "向き": turn > 0.01, "高さ": abs(ratio - 1) > 0.02}
+        wrong = [name for name, is_wrong in wrong.items() if is_wrong]
+        is_loose = bool(wrong) and ref["is_free"] and shift < 1 and "向き" not in wrong
+        if wrong and not is_loose:
             detail = {"why": "・".join(wrong), "shift": round(shift, 3), "ratio": round(ratio, 3)}
             out["bad"].append({**detail, "kind": ref["kind"], "raw": ref["raw"][:80]})
         else:
-            out["ok"] += 1
+            out["loose" if is_loose else "turned" if is_reversed(ref, row) else "ok"] += 1
     rest = [row for same in waiting.values() for row in same]
     used = set()
     for ref in left:
-        holders = [i for i, row in enumerate(rest) if is_line_of(ref, row, encoding)]
+        holders = [i for i, row in enumerate(rest) if ref["is_leader"] and is_line_of(ref, row, encoding)]
         if holders:
             used.add(holders[0])
-            out["ok"] += 1
+            out["leader"] += 1
             continue
         out["bad"].append({"why": "中身", "kind": ref["kind"], "raw": ref["raw"][:200], "plain": ref["content"][:200]})
     out["extra"] = [row[8][:80] for i, row in enumerate(rest) if i not in used]
@@ -293,8 +320,12 @@ def worker(args) -> dict:
             preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY)),
         )
         return json.loads(run.stdout)
-    except Exception as e:
-        return {"file": Path(path).name, "skipped": f"比べられない: {type(e).__name__}"}
+    except subprocess.TimeoutExpired:
+        # ymcad の時間切れは、`compare` が先に見つける。
+        return {"file": Path(path).name, "skipped": "ezdxf の時間切れ"}
+    except json.JSONDecodeError:
+        last = run.stderr.decode("utf-8", "replace").strip().split("\n")[-1]
+        return {"file": Path(path).name, "skipped": f"比べる道具が止まった: {last[:80]}"}
 
 
 def main() -> None:
@@ -314,8 +345,15 @@ def main() -> None:
     args.out.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
 
     compared = [r for r in results if r.get("ezdxf")]
-    total, ok = (sum(r[key] for r in compared) for key in ("ezdxf", "ok"))
+    total = sum(r["ezdxf"] for r in compared)
+    counts = {key: sum(r[key] for r in compared) for key in OK}
+    ok = sum(counts.values())
     print(f"{len(results)} 本。文字のある {len(compared)} 本の {total} 個のうち、合うもの {ok}（{ok / max(total, 1):.1%}）")
+    for key, name in OK.items():
+        print(f"  {name}: {counts[key]}（{counts[key] / max(total, 1):.1%}）")
+    failed = sum(r.get("failed", 0) for r in results)
+    broken = collections.Counter(kind for r in results for kind in r.get("broken", []))
+    print(f"ezdxf で読めず、比べていないもの: 文字 {failed} 個、展開できない図形 {sum(broken.values())} 個 {dict(broken)}")
     print(f"ymcad だけにある文字 {sum(len(r.get('extra', [])) for r in results)} 個")
     print(f"開く時間の合計 {sum(r.get('ms', 0) for r in results):.0f} ms")
     for key in ("error", "skipped"):
