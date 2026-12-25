@@ -24,10 +24,12 @@ const HANDLE_MARGIN: f32 = 3.0;
 const NOTICE_MARGIN: f32 = 8.0;
 /// 札に使ってよい、作図領域の高さの割合。
 const NOTICE_MAX_PART: f32 = 0.5;
+/// 上に続きがあるときの印（「↑ あと N 行」）のために、右に空ける幅 [px]。
+const MORE_WIDTH: f32 = 84.0;
 const NOTICE_ID: &str = "ymcad_long_notice";
 /// 札の下に添える、閉じ方。
 pub const NOTICE_HOW_TO_CLOSE: &str =
-    "クリックするかキーを押すと閉じます。あとから読むときは、画面下の履歴で";
+    "クリックするかキーを押すと閉じます。あとからは、画面下の履歴で読めます";
 
 /// 境目を押したときの様子。
 #[derive(Clone, Copy, Debug)]
@@ -171,6 +173,11 @@ impl CommandLine {
         self.view.rows
     }
 
+    /// ここまでの行を、札に出す知らせに数えない。
+    pub fn notices_read(&mut self) {
+        self.view.fresh = 0;
+    }
+
     /// 利用者が何か操作したら、それまでの知らせは読んだことにする（札を閉じる）。
     ///
     /// フレームのいちばん初めに呼ぶ。ファイルの操作やリボンの処理より後だと、このフレームの操作で
@@ -179,7 +186,7 @@ impl CommandLine {
         let acted =
             ctx.input(|i| i.events.iter().any(is_action) || !i.raw.dropped_files.is_empty());
         if acted {
-            self.view.fresh = 0;
+            self.notices_read();
         }
     }
 
@@ -213,13 +220,15 @@ impl CommandLine {
         let added = std::mem::take(&mut self.view.added);
         // 端をぼかさない。3 行しか無いのに、いちばん上の行が読みにくくなる。
         ui.spacing_mut().scroll.fade.strength = 0.0;
-        egui::ScrollArea::vertical()
+        let area = ui.max_rect();
+        let scrolled = egui::ScrollArea::vertical()
             .stick_to_bottom(true)
             .auto_shrink(false)
             .min_scrolled_height(0.0)
             .max_height(height)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_max_width((area.width() - MORE_WIDTH).max(0.0));
                 for (i, line) in self.history.iter().enumerate() {
                     let shown = ui.label(line_text(ui, line, pitch));
                     if i >= settled {
@@ -234,6 +243,21 @@ impl CommandLine {
                     );
                 }
             });
+        let above = scrolled.state.offset.y / pitch;
+        if above > 0.5 {
+            // いちばん上の行の右の、空けてある所に出す。高さは増やさない。
+            let row = egui::Rect::from_min_max(
+                area.right_top() - egui::vec2(MORE_WIDTH, 0.0),
+                area.right_top() + egui::vec2(0.0, pitch),
+            );
+            let more = egui::RichText::new(format!("↑ あと {:.0} 行", above.round())).small();
+            ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(row)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            )
+            .add(egui::Label::new(more).selectable(false));
+        }
         // 足して丸めた誤差で、ちょうど収まるものをあふれたことにしない。
         // 履歴を既定より低くした人には、既定の行数を超えるときだけ札を出す（2 行の案内のたびに出さない）。
         let enough = height.max(f32::from(DEFAULT_ROWS) * pitch);
@@ -318,7 +342,9 @@ impl CommandLine {
                             }
                         });
                     ui.add_space(LINE_GAP);
-                    let how = egui::RichText::new(NOTICE_HOW_TO_CLOSE).small().weak();
+                    let how = egui::RichText::new(NOTICE_HOW_TO_CLOSE)
+                        .monospace()
+                        .color(ui.visuals().text_color());
                     ui.add(egui::Label::new(how).selectable(false));
                 });
             });
