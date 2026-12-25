@@ -123,9 +123,46 @@ impl Extent {
     }
 }
 
+/// 大文字の高さがこれより小さい文字は、字の代わりに行ごとの線 1 本で描く [px]。
+///
+/// これより小さいと、漢字はつぶれて読めない。図面全体を表示すると、読めない字の線が何百万本にもなる。
+const READABLE_PX: f64 = 4.0;
+/// 字の線の点を、これより細かくは描かない [px]。
+///
+/// 漢字は 1 文字に 50 点ほどあり、小さく見えるときは、ほとんどが同じ画素に重なる。
+const STEP_PX: f64 = 0.7;
+/// 大文字の高さが [`SMALL_PX`] より小さい字の [`STEP_PX`]。
+const SMALL_STEP_PX: f64 = 1.2;
+const SMALL_PX: f64 = 6.0;
+
+/// 折れ線の途中の点のうち、前に残した点と終わりの点から `step` 以上離れたものだけを `kept` に残す。
+/// 両端は必ず残す。
+fn thin_out(points: &[Point2], step: f64, kept: &mut Vec<Point2>) {
+    kept.clear();
+    let [first, middle @ .., last] = points else {
+        return;
+    };
+    kept.push(*first);
+    for p in middle {
+        if kept[kept.len() - 1].dist(*p) >= step {
+            kept.push(*p);
+        }
+    }
+    if kept.len() > 1 && kept[kept.len() - 1].dist(*last) < step {
+        kept.pop();
+    }
+    kept.push(*last);
+}
+
 impl Text {
     /// 行送り。`line_spacing` が 1 のときの、高さに対する倍率。
     pub const LINE_PITCH: f64 = 5.0 / 3.0;
+
+    /// 中身の字数の上限。改行も数える。
+    ///
+    /// 仕様書を丸ごと貼っても足りる長さ。字ごとに線が何十本もあるので、上限が無いと、1 つの文字だけで
+    /// 図面が開けないほど重くなる。
+    pub const MAX_CHARS: usize = 100_000;
 
     /// 枠の上下の余白。高さに対する倍率。漢字とかなは、ちょうどこの中に収まる。
     ///
@@ -152,7 +189,8 @@ impl Text {
     /// # Errors
     ///
     /// 数が有限でない・高さや倍率や折り返しの幅が正でない・大きすぎて範囲を表せない・見える文字が
-    /// 1 つも無い（選べず、消せなくなる）・改行のほかの制御文字がある場合。
+    /// 1 つも無い（選べず、消せなくなる）・改行のほかの制御文字がある・中身が [`Self::MAX_CHARS`] より
+    /// 長い場合。
     pub fn validate(&self) -> Result<()> {
         use CadError::DegenerateGeometry;
         let is_positive = |v: f64| v.is_finite() && v > 0.0;
@@ -176,6 +214,9 @@ impl Text {
             return Err(DegenerateGeometry(
                 "文字の折り返しの幅は 0 より大きい有限の値でなければなりません",
             ));
+        }
+        if self.content.chars().nth(Self::MAX_CHARS).is_some() {
+            return Err(DegenerateGeometry("文字の中身が長すぎます（10 万字まで）"));
         }
         if self.content.chars().any(|c| c != '\n' && c.is_control()) {
             return Err(DegenerateGeometry("文字に使えない制御文字が入っています"));
@@ -238,6 +279,35 @@ impl Text {
                 f(points);
             }
         });
+    }
+
+    /// 1 画素が図面の長さ `px` のとき、字の形が読めるか。
+    #[must_use]
+    pub fn is_readable_at(&self, px: f64) -> bool {
+        self.height >= READABLE_PX * px
+    }
+
+    /// 1 画素が図面の長さ `px` の画面に描く線を、順に `f` へ渡す。
+    ///
+    /// 読める大きさなら字の線（画素より細かい点は省く）。読めない大きさなら、行ごとに、大文字の高さの
+    /// 真ん中を通る線を 1 本。
+    pub fn for_each_visible_stroke(&self, px: f64, mut f: impl FnMut(&[Point2])) {
+        if self.is_readable_at(px) {
+            let is_small = self.height < SMALL_PX * px;
+            let step = if is_small { SMALL_STEP_PX } else { STEP_PX } * px;
+            let mut kept = Vec::new();
+            self.for_each_stroke(&mut Vec::new(), |points| {
+                thin_out(points, step, &mut kept);
+                f(&kept);
+            });
+            return;
+        }
+        let middle = Vec2::new(0.0, 0.5 * self.height);
+        for line in self.layout().lines.iter().filter(|line| line.width > 0.0) {
+            let from = line.origin + middle;
+            let to = from + Vec2::new(line.width, 0.0);
+            f(&[self.to_model(from), self.to_model(to)]);
+        }
     }
 
     /// 字を順に、置く場所（文字の座標系での、ベースラインの左端）と一緒に `f` へ渡す。
