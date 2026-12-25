@@ -1,0 +1,180 @@
+//! 形は読めても、ymcad では表せない見た目（ADR-0070 の決定 10）。
+//!
+//! 図形ごとの線種・線の太さ・厚みは、持つ所が無いので落ちる。1677 万色と、ymcad に無いレイヤの線種は、
+//! 近いものにする。形は出ているので気づきにくい。種類ごとに行を分けると長くなるので、1 行で知らせる。
+
+use std::collections::HashMap;
+
+use super::linetype::Linetypes;
+use super::lost::Lost;
+use super::{parse_f64_pair, LayerRecord, Pair};
+use crate::geom::tolerance::is_zero_len;
+use crate::layer::{AciColor, LineType};
+
+/// 指定の無い線の太さ（370 の単位は 1/100 mm）。多くの CAD の既定が 0.25 mm。
+const DEFAULT_LINEWEIGHT: i32 = 25;
+
+/// 決めていないのと同じ線の太さを、既定の太さにそろえる。
+///
+/// 負の値は、決まった太さが無いという印。0（いちばん細い線）も、全部のレイヤや図形に書く CAD が多く、
+/// 別の太さとして数えると、太さを使っていない図面でも、上書きの前に毎回聞くことになる。
+fn effective_lineweight(lineweight: i32) -> i32 {
+    match lineweight {
+        ..=0 => DEFAULT_LINEWEIGHT,
+        _ => lineweight,
+    }
+}
+
+/// 1677 万色の指定（420）にいちばん近い番号の色と、違う色になったか。値を読めなければ `None`。
+pub(super) fn true_color(value: &str) -> Option<(AciColor, bool)> {
+    // 上の 8 bit は色ではない（符号つきで書く CAD では、負の値になる）。
+    let rgb = value.parse::<i64>().ok()? & 0xFF_FFFF;
+    let [_, r, g, b] = u32::try_from(rgb).ok()?.to_be_bytes();
+    let nearest = AciColor::nearest(r, g, b);
+    Some((nearest, nearest.rgb() != (r, g, b)))
+}
+
+/// 図形 1 つに書いてあった、そのままでは持てない見た目。
+#[derive(Default)]
+pub(super) struct OwnLooks {
+    /// 線種（6）の名前。レイヤやブロックに従うものは `None`。
+    linetype: Option<String>,
+    /// 線の太さ（370）。レイヤやブロックに従うものは `None`。
+    lineweight: Option<i32>,
+    /// 厚み（39）がある。
+    is_thick: bool,
+    /// 太さのあるポリライン。
+    pub is_wide: bool,
+    /// 色の指定（420）を、近い番号の色にした。
+    pub is_recolored: bool,
+    /// 色が BYBLOCK。
+    pub is_byblock: bool,
+}
+
+impl OwnLooks {
+    /// 図形の属性を 1 つ受け取る。見た目に関係しないものは捨てる。
+    ///
+    /// 値を読めないものは、書いていないのと同じに扱う。見た目のために、開けないファイルを増やさない。
+    pub(super) fn take(&mut self, p: Pair<'_>) {
+        match p.code {
+            6 => {
+                let follows = ["", "BYLAYER", "BYBLOCK"];
+                let follows = follows
+                    .iter()
+                    .any(|name| p.value.eq_ignore_ascii_case(name));
+                self.linetype = (!follows).then(|| p.value.to_owned());
+            }
+            370 => {
+                let lineweight = p.value.parse().ok().filter(|weight| *weight >= 0);
+                self.lineweight = lineweight.map(effective_lineweight);
+            }
+            39 => {
+                let thickness = parse_f64_pair(p).unwrap_or(0.0);
+                self.is_thick = thickness.is_finite() && !is_zero_len(thickness);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 表せなかった見た目の数。
+#[derive(Default)]
+pub(super) struct Looks {
+    linetype_table: Linetypes,
+    /// 図形ごとの線種の名前 → もう調べた、いちばん近い線種。同じ名前が、図形の数だけ出てくる。
+    known_linetypes: HashMap<String, LineType>,
+    /// レイヤの名前 → 線種と線の太さ。図形ごとの指定が、レイヤと違うかを見る。
+    layers: HashMap<String, (LineType, i32)>,
+    linetypes: usize,
+    lineweights: usize,
+    layer_lineweights: usize,
+    wide: usize,
+    thick: usize,
+    recolored: usize,
+    byblock: usize,
+    layer_linetypes: usize,
+}
+
+impl Looks {
+    pub(super) fn new(linetype_table: Linetypes) -> Self {
+        Self {
+            linetype_table,
+            ..Self::default()
+        }
+    }
+
+    /// レイヤ 1 枚を数えて、線種を返す。図形を数える前に、全部のレイヤを数えること。
+    pub(super) fn count_layer(&mut self, layer: &LayerRecord) -> LineType {
+        let (linetype, is_replaced) = self.linetype_table.nearest(&layer.linetype);
+        self.layer_linetypes += usize::from(is_replaced);
+        self.recolored += usize::from(layer.is_recolored);
+        let lineweight = effective_lineweight(layer.lineweight);
+        self.layer_lineweights += usize::from(lineweight != DEFAULT_LINEWEIGHT);
+        self.layers
+            .insert(layer.name.clone(), (linetype, lineweight));
+        linetype
+    }
+
+    /// `layer` にある図形 1 つを数える。
+    ///
+    /// レイヤの線種・線の太さと同じ指定は、落ちても見た目が変わらないので数えない。
+    pub(super) fn count(&mut self, own: &OwnLooks, layer: &str) {
+        if own.linetype.is_some() || own.lineweight.is_some() {
+            let of_layer = self.layers.get(layer).copied();
+            let (linetype, lineweight) =
+                of_layer.unwrap_or((LineType::Continuous, DEFAULT_LINEWEIGHT));
+            if let Some(name) = &own.linetype {
+                self.linetypes += usize::from(self.linetype(name) != linetype);
+            }
+            let differs = own.lineweight.is_some_and(|weight| weight != lineweight);
+            self.lineweights += usize::from(differs);
+        }
+        self.thick += usize::from(own.is_thick);
+        self.wide += usize::from(own.is_wide);
+        self.recolored += usize::from(own.is_recolored);
+        self.byblock += usize::from(own.is_byblock);
+    }
+
+    /// 図形ごとの線種の名前 `name` に、いちばん近い線種。
+    fn linetype(&mut self, name: &str) -> LineType {
+        if let Some(known) = self.known_linetypes.get(name) {
+            return *known;
+        }
+        let (nearest, _) = self.linetype_table.nearest(name);
+        self.known_linetypes.insert(name.to_owned(), nearest);
+        nearest
+    }
+
+    /// 上書きすると、元のファイルから消えるもの。多い順。
+    pub(super) fn lost(&self) -> Vec<Lost> {
+        let all = [
+            ("図形ごとの線種", self.linetypes),
+            ("図形ごとの線の太さ", self.lineweights),
+            ("レイヤの線の太さ", self.layer_lineweights),
+            ("ポリラインの太さ", self.wide),
+            ("厚み", self.thick),
+        ];
+        let some = all.into_iter().filter(|(_, count)| *count > 0);
+        let mut lost: Vec<Lost> = some.map(|(name, count)| Lost::new(name, count)).collect();
+        lost.sort_by_key(|l| std::cmp::Reverse(l.count));
+        lost
+    }
+
+    /// 開いたときの知らせ。全部を表せていれば `None`。
+    pub(super) fn warning(&self) -> Option<String> {
+        let lost = self.lost();
+        let lost = lost.iter().map(|l| format!("{} {} 件", l.name, l.count));
+        // 近いものにして残したもの。
+        let replaced = [
+            ("1677 万色", self.recolored, "近い番号の色"),
+            ("BYBLOCK の色", self.byblock, "レイヤの色"),
+            ("レイヤの線種", self.layer_linetypes, "近い線種"),
+        ];
+        let replaced = replaced
+            .into_iter()
+            .filter(|(_, count, _)| *count > 0)
+            .map(|(name, count, with)| format!("{name} {count} 件（{with}にしました）"));
+        let all: Vec<String> = lost.chain(replaced).collect();
+        (!all.is_empty()).then(|| format!("見た目の一部は表せません: {}", all.join("、")))
+    }
+}
