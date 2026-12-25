@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use crate::app::CadApp;
 
 mod autosave;
+mod component_look;
 mod context_menu;
 mod curves;
 mod editing_mark;

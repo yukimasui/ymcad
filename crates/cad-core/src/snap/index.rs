@@ -11,6 +11,7 @@
 //! ノードすべて（そのようにまたいでいる祖先ノードの要素も含む）を辿って集める。
 //! false positive（過剰な候補）は許容するが、false negative（見落とし）は禁止。
 
+use crate::component::shown_bbox;
 use crate::document::Document;
 use crate::entity::EntityId;
 use crate::geom::{Aabb, Point2};
@@ -128,14 +129,15 @@ fn child_index_containing(bounds: Aabb, bbox: Aabb) -> Option<usize> {
 }
 
 impl SpatialIndex {
-    /// 図面全体から構築する。非表示レイヤの要素は入れない。
+    /// 図面全体から構築する。見えていない図形は入れず、範囲も見えている図形
+    /// （[`shown_parts`](crate::component::shown_parts)）だけで決める。
     #[must_use]
     pub fn build(doc: &Document) -> Self {
+        let (defs, layers) = (doc.definitions(), doc.layers());
         let items: Vec<(EntityId, Aabb)> = doc
             .entities()
             .iter()
-            .filter(|(_, e)| doc.layers().is_entity_visible(e))
-            .map(|(id, e)| (id, e.bbox(doc.definitions())))
+            .filter_map(|(id, e)| Some((id, shown_bbox(e, defs, layers)?)))
             .collect();
 
         let bounds = items

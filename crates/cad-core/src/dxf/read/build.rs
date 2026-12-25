@@ -19,7 +19,7 @@
 //! - 寸法（`*D…`）と表（`*T…`）の絵のブロックは、定義にせず、いつも展開して 1 つのグループにする
 //!   （ADR-0078）。ブロックの中の寸法は、その定義の中身の図形になる（定義の中にグループは無い）。
 //! - 展開すると、置いた側に従っていた中身（レイヤ 0・BYBLOCK）には、従う相手が無くなる。置いた側の
-//!   レイヤと色を持たせる（[`Owner`]）。
+//!   レイヤと色を持たせる（[`Owner`]。見た目が変わらないように。ADR-0077・0078）。
 //!
 //! 組み立ては**コマンド経由だけ**で行い、最後に Undo 履歴を消して未保存の印も外す
 //! （`Document` の変更経路は `Command` しかない。`cad-core` 全体の不変条件）。
@@ -1053,8 +1053,10 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         }
     }
     let in_blocks = defined.iter().flat_map(|b| &b.contents.entities);
-    for raw in entity_records.iter().chain(in_blocks) {
-        log.looks.count(&raw.looks, &parsed.layer_names[raw.layer]);
+    let in_drawing = entity_records.iter().map(|raw| (raw, false));
+    for (raw, is_in_block) in in_drawing.chain(in_blocks.map(|raw| (raw, true))) {
+        let layer = &parsed.layer_names[raw.layer];
+        log.looks.count(&raw.looks, layer, is_in_block);
         let is_clipped = || parsed.objects.clipped.contains(&raw.handle);
         log.clipped += usize::from(matches!(raw.shape, RawShape::Insert(_)) && is_clipped());
     }

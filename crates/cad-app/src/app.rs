@@ -459,9 +459,21 @@ impl CadApp {
         }
     }
 
+    /// 図形の範囲。見えている図形だけで決める。1 つも見えていなければ、隠れているものも全部で決める。
+    ///
+    /// 隠したレイヤの図形も数えると、見えているものが画面の隅に小さく出る（ADR-0077）。
+    fn drawing_bounds(&self) -> Aabb {
+        let shown = self.doc.shown_bbox();
+        if shown.is_empty() {
+            self.doc.bbox()
+        } else {
+            shown
+        }
+    }
+
     /// ZOOM EXTENTS の対象範囲。図面が空なら既定の図面範囲を使う。
     fn extents(&self) -> Aabb {
-        let b = self.doc.bbox();
+        let b = self.drawing_bounds();
         if b.is_empty() {
             default_drawing_limits()
         } else {
@@ -471,7 +483,7 @@ impl CadApp {
 
     /// ZOOM ALL の対象範囲。図面限界と図形範囲の広い方。
     fn all_bounds(&self) -> Aabb {
-        default_drawing_limits().union(self.doc.bbox())
+        default_drawing_limits().union(self.drawing_bounds())
     }
 
     fn apply_view_action(&mut self, action: ViewAction) {
@@ -884,7 +896,8 @@ impl CadApp {
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
 
-        painter.rect_filled(response.rect, 0.0, ui.visuals().extreme_bg_color);
+        let background = ui.visuals().extreme_bg_color;
+        painter.rect_filled(response.rect, 0.0, background);
         render::draw_grid(&painter, &self.viewport, ui.visuals());
         render::draw_origin_marker(&painter, &self.viewport);
         // ホバーの縁取りは図形の下に敷く。上に重ねると線の色（選択色・レイヤ色）が変わり、
@@ -903,6 +916,7 @@ impl CadApp {
             &self.session.selection,
             &mut self.resolved,
             self.session.editing(),
+            background,
         );
 
         // TRIM / EXTEND の結果プレビュー（Issue #34 段階 2）。強調している図形をクリックしたら
@@ -910,22 +924,17 @@ impl CadApp {
         render::draw_entity_preview(
             &painter,
             &self.viewport,
-            self.doc.definitions(),
+            &self.doc,
             self.hover.entity_preview(),
-            ui.visuals().extreme_bg_color,
+            background,
         );
 
         let preview = self.session.preview(self.cursor_model, &self.doc);
-        render::draw_preview(&painter, &self.viewport, self.doc.definitions(), &preview);
+        render::draw_preview(&painter, &self.viewport, &self.doc, &preview);
         // プロパティパネルで値をドラッグしている間の仮の形（Issue #31 段階 2）。図面はまだ変えて
         // いないので、ラバーバンドと同じ経路で描く。
         if let Some(g) = self.properties_panel.drag_preview() {
-            render::draw_preview(
-                &painter,
-                &self.viewport,
-                self.doc.definitions(),
-                std::slice::from_ref(g),
-            );
+            render::draw_preview(&painter, &self.viewport, &self.doc, std::slice::from_ref(g));
         }
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
@@ -993,7 +1002,7 @@ impl CadApp {
             return;
         }
         if fit.size != Some(canvas.size()) && canvas.width() > 0.0 && canvas.height() > 0.0 {
-            let bounds = self.doc.bbox();
+            let bounds = self.drawing_bounds();
             if !bounds.is_empty() {
                 self.viewport.zoom_to_fit(bounds, FIT_MARGIN);
             }

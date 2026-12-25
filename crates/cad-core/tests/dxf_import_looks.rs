@@ -1,5 +1,6 @@
 //! DXF のレイヤと図形の見た目（表示・色・線種・線の太さ）の読み込み（ADR-0070）。
 
+use cad_core::component::shown_parts;
 use cad_core::dxf::read::{self, ReadReport};
 use cad_core::dxf::write;
 use cad_core::layer::LineType;
@@ -347,4 +348,87 @@ fn the_current_layer_on_open_is_one_that_shows_what_is_drawn() {
     let hidden = layer("0", &frozen) + &layer("WALL", &off);
     let report = read_ok(&dxf(&hidden, ""));
     assert_eq!(report.document.layers().current(), cad_core::LayerId::ZERO);
+}
+
+/// 図面に見えている図形の、色の番号と線種。ブロックの中の図形も 1 つずつ。
+fn shown_looks(doc: &Document) -> Vec<(u8, LineType)> {
+    let shapes = doc.entities().iter();
+    let parts = shapes.flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers()));
+    let looks = parts.map(|part| (part.look.color.0, part.look.linetype));
+    looks.collect()
+}
+
+/// ブロックの中の図形は、ほかの CAD と同じ色・線種で見える。縦横の倍率が違って、普通の図形に展開しても同じ。
+#[test]
+fn contents_of_blocks_look_the_same_when_they_are_expanded() {
+    const BYBLOCK: i32 = 0;
+    const BYLAYER: i32 = 256;
+    let tables = layer("WALL", &(g(62, 1) + &g(6, "DASHED")))
+        + &layer("DOOR", &(g(62, 3) + &g(6, "CENTER")))
+        + &layer("OFF", &g(62, -4));
+    let block = |name: &str, body: &str| g(0, "BLOCK") + &g(2, name) + body + &g(0, "ENDBLK");
+    let insert = |name: &str, on: &str, color: i32, scale: &str| {
+        g(0, "INSERT") + &g(8, on) + &g(2, name) + &g(62, color) + scale
+    };
+    let part = line("0", &g(62, BYLAYER))
+        + &line("0", &g(62, BYBLOCK))
+        + &line("0", &g(62, 6))
+        + &line("WALL", &g(62, BYLAYER))
+        + &line("WALL", &g(62, 6))
+        + &line("OFF", &g(62, 6));
+    // 内側と外側を置いたレイヤと色。後ろは、レイヤ 0 の中身のうち、自分の色の無いものの色と線種。
+    let cases = [
+        (("0", BYLAYER), ("DOOR", BYLAYER), (3, LineType::Center)),
+        (("0", BYBLOCK), ("DOOR", BYLAYER), (3, LineType::Center)),
+        (("0", BYLAYER), ("DOOR", 5), (5, LineType::Center)),
+        (("0", 2), ("DOOR", 5), (2, LineType::Center)),
+        (("WALL", BYLAYER), ("DOOR", 5), (1, LineType::Dashed)),
+        (("WALL", 2), ("0", BYLAYER), (2, LineType::Dashed)),
+    ];
+    let stretched = g(41, 2.0);
+    for (inner, outer, (color, linetype)) in cases {
+        for (scale, outer_scale) in [("", ""), (&*stretched, ""), ("", &*stretched)] {
+            let blocks =
+                block("PART", &part) + &block("UNIT", &insert("PART", inner.0, inner.1, scale));
+            let text = section("TABLES", &tables)
+                + &section("BLOCKS", &blocks)
+                + &section("ENTITIES", &insert("UNIT", outer.0, outer.1, outer_scale))
+                + &g(0, "EOF");
+            let report = read_ok(&text);
+            let expected = [
+                (color, linetype),
+                (color, linetype),
+                (6, linetype),
+                (1, LineType::Dashed),
+                (6, LineType::Dashed),
+            ];
+            let shown = shown_looks(&report.document);
+            assert_eq!(
+                shown, expected,
+                "{inner:?} {outer:?} {scale:?} {outer_scale:?}"
+            );
+            // どれも正しい色なので、「ブロックに従う色」は知らせない。
+            let of_looks = |w: &&String| w.contains("見た目");
+            assert_eq!(report.warnings.iter().find(of_looks), None);
+        }
+    }
+}
+
+/// 「ブロックに従う」色を持てないと知らせるのは、違う色になるものだけ。
+#[test]
+fn only_block_colors_that_come_out_wrong_are_reported() {
+    let from_block = g(62, 0);
+    let part = line("0", &from_block).repeat(3) + &line("WALL", &from_block);
+    let text = section("TABLES", &layer("WALL", &g(62, 1)))
+        + &section(
+            "BLOCKS",
+            &(g(0, "BLOCK") + &g(2, "PART") + &part + &g(0, "ENDBLK")),
+        )
+        // 図面に直接置いたものは、レイヤ 0 でも、従う相手が無い。
+        + &section("ENTITIES", &line("0", &from_block))
+        + &g(0, "EOF");
+    assert_eq!(
+        read_ok(&text).warnings,
+        ["見た目の一部は表せません: ブロックに従う色 2 件（レイヤの色にしました）"]
+    );
 }

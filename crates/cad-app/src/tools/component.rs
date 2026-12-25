@@ -20,7 +20,7 @@
 use cad_core::command::{
     DefineComponent, DeleteEntities, InsertInstance, MacroCommand, SetDefinitionContents,
 };
-use cad_core::component::{would_create_cycle, DefinitionTable, Placement};
+use cad_core::component::{layer_to_replace, would_create_cycle, DefinitionTable, Placement};
 use cad_core::geom::Point2;
 use cad_core::{DefinitionId, Entity, Geometry};
 
@@ -202,9 +202,8 @@ impl ComponentTool {
             contents.push(entity.clone());
         }
 
-        // 置き換えるインスタンスは、いま選択が置かれているレイヤに載せる。
-        // 複数レイヤに散っている場合は現在レイヤを使う。
-        let layer = single_layer(&contents).unwrap_or(ctx.layer);
+        let layer = layer_to_replace(&contents, ctx.layer, ctx.doc.layers());
+        let layer = layer.unwrap_or(ctx.layer);
 
         // 見た目は変わらないので、できたことを言葉で伝える。
         let done = format!("「{def_name}」を作りました（図形 {} 個）", targets.len());
@@ -224,12 +223,6 @@ impl ComponentTool {
         );
         StepOutcome::ApplyAndTell(Box::new(command), done)
     }
-}
-
-/// 中身が全部同じレイヤなら、そのレイヤ。
-fn single_layer(contents: &[Entity]) -> Option<cad_core::LayerId> {
-    let first = contents.first()?.layer;
-    contents.iter().all(|e| e.layer == first).then_some(first)
 }
 
 /// 名前で定義を引いてから配置するコマンド。

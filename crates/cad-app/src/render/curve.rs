@@ -564,6 +564,7 @@ mod tests {
                         &selection,
                         &mut resolved,
                         None,
+                        egui::Color32::BLACK,
                     );
                     build.push(start.elapsed());
                     let mut output = ctx.end_pass();
