@@ -14,7 +14,7 @@ use cad_core::{Command, Document, EntityId, Geometry, Text};
 
 use crate::properties_edit::reason;
 use crate::properties_panel::{EDIT_COMMAND, STALE_NOTE};
-use crate::text_editor::{self, Then};
+use crate::text_editor::{self, HeldKey, Ime, Then};
 
 /// 値がそろっていないときに、欄に出す文字。
 pub const MIXED: &str = "（混在）";
@@ -85,12 +85,18 @@ pub struct ContentField {
     draft: Option<Draft>,
     /// 確定できなかった理由と、それを出す選択・図面の版番号。
     note: Option<(Vec<EntityId>, u64, String)>,
+    held: HeldKey,
 }
 
 impl ContentField {
     /// 打ちかけの中身と理由を捨てる（図面が入れ替わったとき）。
     pub fn forget(&mut self) {
         *self = Self::default();
+    }
+
+    /// フレームの最初に呼ぶ。欄を閉じたキーを押し続けても、コマンドラインに届かないようにする。
+    pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.held.ignore_repeats(ctx);
     }
 
     /// 変換中か。
@@ -107,7 +113,9 @@ impl ContentField {
             return None;
         }
         let result = if draft.revision == doc.revision() {
-            change_all(doc, &draft.ids, |t| t.content.clone_from(&draft.text))
+            // 打つ画面と同じく、見えない末尾の空白と改行は落とす。
+            let content = draft.text.trim_end();
+            change_all(doc, &draft.ids, |t| content.clone_into(&mut t.content))
         } else {
             Err(STALE_NOTE.to_owned())
         };
@@ -147,12 +155,12 @@ impl ContentField {
         if let Some(draft) = &mut self.draft {
             let ime = ctx.input_mut(|i| {
                 i.events.iter_mut().for_each(text_editor::clean);
-                text_editor::ime_state(&i.events)
+                Ime::read(&i.events, draft.is_composing)
             });
-            let was_composing = draft.is_composing;
-            draft.is_composing = ime.unwrap_or(was_composing);
-            if !was_composing && ime.is_none() && ctx.memory(|m| m.has_focus(id)) {
+            draft.is_composing = ime.is_composing;
+            if !ime.has_keys && ctx.memory(|m| m.has_focus(id)) {
                 then = text_editor::take_keys(&ctx);
+                self.held.hold(then);
             }
         }
 
@@ -175,6 +183,11 @@ impl ContentField {
 
         if has_focus && self.draft.is_none() {
             self.note = None;
+            // 前に開いたときに打った文字が、`Ctrl+Z` で出てこないようにする。
+            if let Some(mut state) = egui::TextEdit::load_state(&ctx, id) {
+                state.clear_undoer();
+                state.store(&ctx, id);
+            }
             self.draft = Some(Draft {
                 ids: ids.to_vec(),
                 revision: doc.revision(),

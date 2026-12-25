@@ -463,6 +463,8 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         w.text(option).click(0.0, 110.0).esc().text("T");
     }
     w.text("J").text("MC").esc();
+    // 位置を決める前に打った文字。
+    w.text("T").text("台所").esc();
     // 字の線の上（高さは、1px が図面の 1 のときの最初の値）。
     let mut strokes = cad_core::text::font::glyph('居').strokes();
     let ink = strokes.next().and_then(|s| s.points().next()).expect("線");
@@ -641,6 +643,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         vec![T("XL"), T("V")],
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
+        // 位置を決める前に、文字を打った後。
+        vec![T("T"), T("台所")],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {

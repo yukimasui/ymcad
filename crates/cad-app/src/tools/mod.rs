@@ -352,8 +352,21 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
-    /// いまの段階の点を、押した所から離した所までのドラッグ（枠の対角）でも受け取るか。
-    fn drags_box(&self) -> bool {
+    /// いまの段階の点を、押した所 `from` から離した所 `to` までのドラッグ（枠の対角）でも受け取るなら、
+    /// その枠の幅。
+    fn box_width(&self, from: Point2, to: Point2, settings: &ToolSettings) -> Option<f64> {
+        let _ = (from, to, settings);
+        None
+    }
+
+    /// [`Self::box_width`] の枠のドラッグが始まった。`from` を 1 つ目の角にする。
+    fn start_box(&mut self, from: Point2) {
+        let _ = from;
+    }
+
+    /// 打った言葉を、大文字や半角に直さずに受け取るか。[`Self::wants_raw_text`] と違い、座標と数値は
+    /// 読み取った値で受け取る。
+    fn keeps_words_as_typed(&self) -> bool {
         false
     }
 

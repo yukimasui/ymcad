@@ -202,3 +202,76 @@ fn the_text_items_only_show_values_during_a_command() {
     click(&mut h, cell);
     assert_eq!(texts(&h), before);
 }
+
+/// 変換を終えた後も空の `Preedit` が届き続ける環境でも、`Enter` で確定できる。
+#[test]
+fn empty_preedits_do_not_block_the_enter() {
+    let mut h = with(&[("部屋", 5.0)]);
+    click_content(&mut h);
+    frame(&mut h, [preedit("しつ")]);
+    let done = ime(ImeEvent::Commit("室".to_owned()));
+    frame(&mut h, [preedit("")].into_iter().chain(done));
+    frame(&mut h, [preedit("")]);
+    frame(&mut h, [preedit("")].into_iter().chain(key(Key::Enter)));
+    settle(&mut h);
+    assert_eq!(contents(&h), ["部屋室"]);
+}
+
+/// 確定した `Enter` を押し続けても、直前のコマンドは始まらない。
+#[test]
+fn holding_the_enter_does_not_start_a_command() {
+    let mut h = with(&[("居間", 5.0)]);
+    click_content(&mut h);
+    frame(&mut h, [Event::Text("1".to_owned())]);
+    let started = |h: &Harness<'_, CadApp>| {
+        let lines = h.state().session.cmdline.history();
+        lines.filter(|l| l.kind == LineKind::Input).count()
+    };
+    let before = started(&h);
+    let [down, up] = key(Key::Enter);
+    for _ in 0..6 {
+        frame(&mut h, [down.clone()]);
+    }
+    assert_eq!(contents(&h), ["居間1"]);
+    assert_eq!(started(&h), before);
+    frame(&mut h, [up]);
+    press(&mut h, Key::Enter);
+    assert_eq!(
+        started(&h),
+        before + 1,
+        "押し直せば、直前のコマンドを繰り返す"
+    );
+}
+
+/// 末尾に空白や改行を足しただけなら、変えない。
+#[test]
+fn trailing_blanks_are_not_a_change() {
+    let mut h = with(&[("居間", 5.0)]);
+    let before = h.state().doc.revision();
+    click_content(&mut h);
+    frame(&mut h, [Event::Text(" ".to_owned())]);
+    frame(&mut h, key_with(Key::Enter, Modifiers::SHIFT));
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    assert_eq!(h.state().doc.revision(), before);
+}
+
+/// 図面の取り消しの後に欄を開き直しても、前に打った文字は出てこない。
+#[test]
+fn undo_in_a_reopened_field_does_not_bring_back_old_text() {
+    let mut h = with(&[("居間", 5.0)]);
+    click_content(&mut h);
+    frame(&mut h, [Event::Text("1".to_owned())]);
+    h.run_steps(10);
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    let undo = || key_with(Key::Z, Modifiers::CTRL.plus(Modifiers::COMMAND));
+    frame(&mut h, undo());
+    settle(&mut h);
+    assert_eq!(contents(&h), ["居間"], "前提: 図面を戻した");
+    click_content(&mut h);
+    frame(&mut h, undo());
+    settle(&mut h);
+    click(&mut h, P1);
+    assert_eq!(contents(&h), ["居間"]);
+}

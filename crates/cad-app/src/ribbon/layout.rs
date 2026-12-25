@@ -51,16 +51,16 @@ pub static TABS: &[TabSpec] = &[
                 ],
             },
             GroupSpec {
-                title: "グループ",
-                commands: &["GROUP", "UNGROUP"],
+                title: "注釈",
+                commands: &["TEXT"],
             },
             GroupSpec {
                 title: "レイヤ",
                 commands: &["LAYER"],
             },
             GroupSpec {
-                title: "注釈",
-                commands: &["TEXT"],
+                title: "グループ",
+                commands: &["GROUP", "UNGROUP"],
             },
             GroupSpec {
                 title: "プロパティ",

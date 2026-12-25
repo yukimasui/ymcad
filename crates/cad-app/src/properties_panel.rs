@@ -285,6 +285,11 @@ impl PropertiesPanel {
         self.content.is_composing()
     }
 
+    /// フレームの最初に呼ぶ（[`ContentField::begin_frame`]）。
+    pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.content.begin_frame(ctx);
+    }
+
     /// 打ちかけの文字の中身を確定する。保存や終了の前に、打った文字が黙って消えないように呼ぶ。
     #[must_use]
     pub fn finish_content(&mut self, doc: &Document) -> Option<Box<dyn Command>> {

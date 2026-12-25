@@ -50,6 +50,7 @@ mod stretch;
 mod suggestions;
 mod text;
 mod text_entry;
+mod text_rescue;
 mod trim_preview;
 mod unseen;
 mod window_select;
@@ -2941,7 +2942,7 @@ fn ribbon_layer_keeps_the_running_polyline() {
 /// ホームのボタンが全部見える幅 [px]。
 ///
 /// Issue #34 段階 3 で「選択」グループ（SELECTALL）を末尾に足して、ホームの並びが約 1310px になり、
-/// 1280px では収まらなくなった（[`only_buttons_with_a_shortcut_are_past_the_edge_at_1280`]）。
+/// 1280px では収まらなくなった（[`only_rarely_used_buttons_are_past_the_edge_at_1280`]）。
 /// 収まる幅での振る舞いはこの幅で確かめる。
 const RIBBON_FITS_WIDTH: f32 = 1400.0;
 
@@ -2953,15 +2954,14 @@ fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
     h
 }
 
-/// 1280px では、ホームの末尾の TEXT・PROPERTIES・SELECTALL だけが「›」の帯の下か表示範囲の外にあり、
-/// ほかのボタンはすべて帯にかからずに見えている。
+/// 1280px では、ホームの末尾の UNGROUP・PROPERTIES・SELECTALL だけが「›」の帯の下か表示範囲の外に
+/// あり、ほかのボタンはすべて帯にかからずに見えている。
 ///
-/// はみ出すと両端に帯の幅の余白が付くので、末尾の SELECTALL だけでなく PROPERTIES も帯の下になる。
-/// 後の 2 つはキー（Ctrl+1 / Ctrl+A）でも使えるので、送った先にあっても困りにくい（ADR-0044）。TEXT には
-/// キーが無いが、前に置くと代わりに LAYER が隠れ、覚えたボタンの位置も動く（ADR-0058）。
-/// ホームにボタンを足して、ほかのボタンまで 1280px で隠れるようになったら、ここで気づける。
+/// PROPERTIES と SELECTALL はキー（Ctrl+1 / Ctrl+A）でも使える（ADR-0044）。UNGROUP には無いが、
+/// ホームではいちばん使う回数が少ない。ホームにボタンを足して、もっと使うボタンまで隠れるように
+/// なったら、ここで気づける。
 #[test]
-fn only_buttons_with_a_shortcut_are_past_the_edge_at_1280() {
+fn only_rarely_used_buttons_are_past_the_edge_at_1280() {
     let mut h = app();
     h.set_size(egui::vec2(1280.0, SCREEN.y));
     settle(&mut h);
@@ -2981,7 +2981,7 @@ fn only_buttons_with_a_shortcut_are_past_the_edge_at_1280() {
         })
         .map(|b| b.name)
         .collect();
-    assert_eq!(hidden, vec!["TEXT", "PROPERTIES", "SELECTALL"]);
+    assert_eq!(hidden, vec!["UNGROUP", "PROPERTIES", "SELECTALL"]);
 }
 
 /// 幅が足りないときだけ、送れる側の端に印が出る。

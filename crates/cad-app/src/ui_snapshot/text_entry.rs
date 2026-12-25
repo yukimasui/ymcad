@@ -114,3 +114,41 @@ fn ui_snapshot_text_properties() {
         shot(&mut h, &format!("text_{width}_r_busy"));
     }
 }
+
+/// 欄の下の注意（読めない高さ・空にした中身）と、上下に入らない文字の横に出す欄・先に打った文字の見本。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_text_notices() {
+    for width in [1280.0, 800.0] {
+        let mut h = harness();
+        h.set_size(egui::vec2(width, 800.0));
+        h.run_steps(STEPS);
+        let at = egui::pos2(width * 0.3, 200.0);
+        hover(&mut h, at);
+        for typed in ["T", "H", "0.2"] {
+            run(&mut h, typed);
+        }
+        click(&mut h, at);
+        type_text(&mut h, "居間");
+        shot(&mut h, &format!("text_{width}_s_too_small"));
+        press(&mut h, egui::Key::Escape);
+        for typed in ["H", "12", "台所"] {
+            run(&mut h, typed);
+        }
+        shot(&mut h, &format!("text_{width}_t_typed_ahead"));
+        click(&mut h, at);
+        for _ in 0..10 {
+            new_line(&mut h);
+            type_text(&mut h, "階段");
+        }
+        shot(&mut h, &format!("text_{width}_u_beside"));
+        press(&mut h, egui::Key::Enter);
+        press(&mut h, egui::Key::Enter);
+        run(&mut h, "SELECTALL");
+        run(&mut h, "ED");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(STEPS);
+        press(&mut h, egui::Key::Backspace);
+        shot(&mut h, &format!("text_{width}_v_blank_edit"));
+    }
+}

@@ -22,18 +22,18 @@ use super::{
 use crate::cmdline::LineKind;
 use crate::file_dialog::DialogReply;
 
-fn commit(text: &str) -> Event {
+pub(super) fn commit(text: &str) -> Event {
     Event::Ime(egui::ImeEvent::Commit(text.to_owned()))
 }
 
 /// `Ctrl` つきのキー。`TextEdit` は `command`（Linux では `Ctrl` と一緒に立つ）を見る。
-fn command(h: &mut Harness<'_, CadApp>, k: Key) {
+pub(super) fn command(h: &mut Harness<'_, CadApp>, k: Key) {
     frame(h, key_with(k, Modifiers::CTRL.plus(Modifiers::COMMAND)));
     settle(h);
 }
 
 /// 図面の文字。
-fn texts(h: &Harness<'_, CadApp>) -> Vec<Text> {
+pub(super) fn texts(h: &Harness<'_, CadApp>) -> Vec<Text> {
     let entities = h.state().doc.entities().iter();
     entities
         .filter_map(|(_, e)| match &e.geom {
@@ -43,28 +43,28 @@ fn texts(h: &Harness<'_, CadApp>) -> Vec<Text> {
         .collect()
 }
 
-fn contents(h: &Harness<'_, CadApp>) -> Vec<String> {
+pub(super) fn contents(h: &Harness<'_, CadApp>) -> Vec<String> {
     texts(h).into_iter().map(|t| t.content).collect()
 }
 
 /// 打っている途中の文字。欄が閉じていれば `None`。
-fn typing(h: &Harness<'_, CadApp>) -> Option<String> {
+pub(super) fn typing(h: &Harness<'_, CadApp>) -> Option<String> {
     let entry = h.state().session.text_entry()?;
     Some(entry.text.content.clone())
 }
 
-fn field(h: &Harness<'_, CadApp>) -> egui::Rect {
+pub(super) fn field(h: &Harness<'_, CadApp>) -> egui::Rect {
     h.state().text_editor.rect().expect("欄が開いている")
 }
 
 /// `T` を始めて `P1` をクリックした所。
-fn typing_at_p1(dynamic: bool) -> Harness<'static, CadApp> {
+pub(super) fn typing_at_p1(dynamic: bool) -> Harness<'static, CadApp> {
     let mut h = app_with_dynamic(dynamic);
     start_typing(&mut h);
     h
 }
 
-fn start_typing(h: &mut Harness<'_, CadApp>) {
+pub(super) fn start_typing(h: &mut Harness<'_, CadApp>) {
     hover(h, P1);
     run(h, "T");
     click(h, P1);
@@ -72,7 +72,7 @@ fn start_typing(h: &mut Harness<'_, CadApp>) {
 }
 
 /// `at` に文字を 1 つ足す。
-fn add_text(h: &mut Harness<'_, CadApp>, at: egui::Pos2, content: &str) -> EntityId {
+pub(super) fn add_text(h: &mut Harness<'_, CadApp>, at: egui::Pos2, content: &str) -> EntityId {
     let text = Text::new(model(h, at), 20.0, content);
     let doc = &mut h.state_mut().doc;
     let entity = Entity::new(Geometry::Text(text), LayerId::ZERO);
@@ -84,7 +84,7 @@ fn add_text(h: &mut Harness<'_, CadApp>, at: egui::Pos2, content: &str) -> Entit
 }
 
 /// 図形 `id` の真ん中の、画面での場所。
-fn on_text(h: &Harness<'_, CadApp>, id: EntityId) -> egui::Pos2 {
+pub(super) fn on_text(h: &Harness<'_, CadApp>, id: EntityId) -> egui::Pos2 {
     let doc = &h.state().doc;
     let bbox = doc
         .entities()
@@ -94,21 +94,21 @@ fn on_text(h: &Harness<'_, CadApp>, id: EntityId) -> egui::Pos2 {
     h.state().viewport.model_to_screen(bbox.center())
 }
 
-fn double_click_text(h: &mut Harness<'_, CadApp>, id: EntityId) {
+pub(super) fn double_click_text(h: &mut Harness<'_, CadApp>, id: EntityId) {
     // 履歴が伸びると作図領域が縮むので、そのつど場所を取り直す。
     let at = on_text(h, id);
     double_click(h, at);
 }
 
 /// 1 回のクリックを 1 フレームに収める（`rename.rs` と同じ理由）。
-fn double_click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
+pub(super) fn double_click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
     let press = |down| button(pos, PointerButton::Primary, down);
     frame(h, [Event::PointerMoved(pos), press(true), press(false)]);
     frame(h, [press(true), press(false)]);
     settle(h);
 }
 
-fn click_label(h: &mut Harness<'_, CadApp>, label: &str) {
+pub(super) fn click_label(h: &mut Harness<'_, CadApp>, label: &str) {
     let found = h.query_all_by_label(label).next();
     let at = found.unwrap_or_else(|| panic!("{label} がある")).rect();
     click(h, at.center());

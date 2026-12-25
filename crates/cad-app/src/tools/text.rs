@@ -12,6 +12,7 @@ use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{Command, Entity, EntityId, Geometry, Text};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
+use crate::cmdline::coord;
 use crate::properties::fmt_short;
 use crate::properties_edit::display_deg;
 
@@ -61,7 +62,7 @@ pub fn align_of(key: &str) -> Option<TextAlign> {
 /// 次に置く文字の設定。前に置いた文字のものを覚える。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextSettings {
-    /// 高さ。`None` は、まだ決めていない（いまの表示に合わせて決める。[`first_height`]）。
+    /// 利用者が決めた高さ。`None` は自動（[`ToolCtx::first_text_height`]）。
     pub height: Option<f64>,
     /// 行の向き \[rad\]。
     pub rotation: f64,
@@ -86,9 +87,13 @@ impl TextSettings {
         }
     }
 
-    fn of(text: &Text) -> Self {
+    /// この設定で打ち始めた `entry` を、`text` として置いた後の設定。
+    ///
+    /// 高さは、変えたときだけ覚える。自動で決めた高さまで覚えると、大きさの違う図面で点にしか見えない。
+    fn after(&self, entry: &TextEntry, text: &Text) -> Self {
+        let is_changed = text.height.total_cmp(&entry.first_height).is_ne();
         Self {
-            height: Some(text.height),
+            height: is_changed.then_some(text.height).or(self.height),
             rotation: text.rotation,
             align: text.align,
             wrap_width: text.wrap_width,
@@ -138,6 +143,23 @@ pub struct TextEntry {
     composing: bool,
     /// 変換中の文字が入る前の中身。
     settled: String,
+    /// 打ち始めたときの高さ。
+    first_height: f64,
+    /// 1 行目を動かさないときの、1 行目のベースラインの左端（クリックした所）。
+    ///
+    /// 既定の左下は最後の行が基準なので、そのままでは改行するたびに、打った行が上へずれる。
+    first_line: Option<Point2>,
+    /// いまの形から求めたもの。長い文字では毎フレーム求め直すと重い。
+    measured: Option<Box<Measured>>,
+}
+
+/// 形から求めたもの。
+#[derive(Clone, Debug, PartialEq)]
+struct Measured {
+    /// 求めたときの形。
+    text: Text,
+    frame: [Point2; 4],
+    problem: Option<String>,
 }
 
 /// 打ち終えた結果。
@@ -154,23 +176,85 @@ enum Outcome {
 }
 
 impl TextEntry {
+    /// 新しく置く文字を打ち始める。
     fn new(text: Text) -> Self {
+        let keeps_first_line = text.align == TextAlign::default();
+        let mut entry = Self {
+            first_line: keeps_first_line.then_some(text.position),
+            ..Self::of(text)
+        };
+        entry.measure();
+        entry
+    }
+
+    fn of(text: Text) -> Self {
         Self {
             settled: text.content.clone(),
+            first_height: text.height,
             text,
             original: None,
             is_bound: false,
             composing: false,
+            first_line: None,
+            measured: None,
         }
     }
 
     /// 図面の文字を直し始める。
     fn editing(id: EntityId, text: &Text, ctx: &ToolCtx<'_>) -> Self {
-        Self {
+        let mut entry = Self {
             original: Some((id, text.clone())),
             is_bound: ctx.editing.is_some_and(|e| e.is_bound(ctx.doc, id)),
-            ..Self::new(text.clone())
+            ..Self::of(text.clone())
+        };
+        entry.measure();
+        entry
+    }
+
+    /// 揃えを選んだ。クリックした所を、選んだ側の基準点にする。
+    pub fn pick_align(&mut self, align: TextAlign) {
+        self.text.align = align;
+        if let Some(clicked) = self.first_line.take() {
+            self.text.position = clicked;
         }
+    }
+
+    /// 1 行目が動かないように、`text` の位置を決める（[`Self::first_line`]）。
+    fn hold_first_line(&self, text: &mut Text) {
+        if let Some(clicked) = self.first_line {
+            let up = Vec2::from_angle(text.rotation).perp();
+            let rise = text.layout().lines[0].origin.y;
+            // 桁があふれる高さを打った。置けないので断るが、直せるまで画面には出ている。
+            let rise = if rise.is_finite() { rise } else { 0.0 };
+            text.position = clicked - up * rise;
+        }
+    }
+
+    /// 形が変わっていれば、求め直す。
+    fn measure(&mut self) {
+        if self.measured.as_ref().is_some_and(|m| m.text == self.text) {
+            return;
+        }
+        let mut text = self.text.clone();
+        self.hold_first_line(&mut text);
+        self.text.position = text.position;
+        let problem = match self.outcome() {
+            Outcome::Invalid(why) => Some(why),
+            _ => None,
+        };
+        self.measured = Some(Box::new(Measured {
+            frame: text.frame(),
+            text,
+            problem,
+        }));
+    }
+
+    /// 文字の枠（[`Text::frame`]）。
+    #[must_use]
+    pub fn frame(&self) -> [Point2; 4] {
+        self.measured
+            .as_ref()
+            .map_or_else(|| self.text.frame(), |m| m.frame)
     }
 
     /// 直している文字。打っている間は、図面にある元の形を描かない（重なって読めない）。
@@ -194,7 +278,9 @@ impl TextEntry {
     pub fn settle(&mut self) {
         if !self.composing && self.settled != self.text.content {
             self.settled.clone_from(&self.text.content);
+            self.measured = None;
         }
+        self.measure();
     }
 
     /// 変換の続きがもう届かなくなった（ほかの入力欄へ移った・終了する）。打った文字が黙って消えない
@@ -205,17 +291,15 @@ impl TextEntry {
     }
 
     /// 見える文字が無いか。
-    fn is_blank(&self) -> bool {
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
         self.settled.trim().is_empty()
     }
 
     /// 捨てると失うものがあるか（打った文字か、直した値）。
     #[must_use]
     pub fn is_worth_keeping(&self) -> bool {
-        match &self.original {
-            Some((_, old)) => old.content != self.settled || *old != self.text,
-            None => !self.is_blank(),
-        }
+        matches!(self.outcome(), Outcome::Ready(_) | Outcome::Invalid(_))
     }
 
     fn outcome(&self) -> Outcome {
@@ -223,7 +307,8 @@ impl TextEntry {
             content: self.settled.clone(),
             ..self.text.clone()
         };
-        if self.original.as_ref().is_some_and(|(_, old)| *old == text) {
+        let is_same = |text: &Text| self.original.as_ref().is_some_and(|(_, old)| old == text);
+        if is_same(&text) {
             return Outcome::Same;
         }
         if self.is_blank() {
@@ -231,6 +316,10 @@ impl TextEntry {
         }
         // 見えない末尾の改行を残すと、行が 1 つ多い分だけ文字がずれて置かれる。
         text.content.truncate(text.content.trim_end().len());
+        self.hold_first_line(&mut text);
+        if is_same(&text) {
+            return Outcome::Same;
+        }
         match text.validate() {
             Ok(()) => Outcome::Ready(text),
             Err(e) => Outcome::Invalid(e.to_string()),
@@ -239,11 +328,8 @@ impl TextEntry {
 
     /// いまの形では置けない理由。空の間は `None`（まだ打っていないだけ）。
     #[must_use]
-    pub fn problem(&self) -> Option<String> {
-        match self.outcome() {
-            Outcome::Invalid(why) => Some(why),
-            _ => None,
-        }
+    pub fn problem(&self) -> Option<&str> {
+        self.measured.as_ref()?.problem.as_deref()
     }
 
     /// 途中でやめても図面に残す分（確定した文字だけ）。
@@ -283,6 +369,8 @@ pub struct TextTool {
     stage: Stage,
     /// 直前に置いた文字の位置。`@` の基準。
     last: Option<Point2>,
+    /// 位置を決める前に打った文字。次に開く欄に入れておく。
+    typed_ahead: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -380,15 +468,25 @@ impl TextTool {
         })
     }
 
-    /// 位置待ちのオプション。
-    fn option(&mut self, word: &str) -> StepOutcome {
-        self.stage = match word {
+    /// 位置待ちで打った言葉。オプションでなければ、置く文字として次の欄へ引き継ぐ。
+    fn option(&mut self, word: String) -> StepOutcome {
+        self.stage = match coord::normalize_ascii(&word).trim().to_uppercase().as_str() {
             "H" => Stage::Height,
             "R" => Stage::Angle,
             "J" => Stage::Align,
             "W" => Stage::Wrap,
-            _ => return StepOutcome::Reject(format!("不明なオプションです: {word}")),
+            _ => {
+                self.typed_ahead = Some(word);
+                Stage::Place
+            }
         };
+        StepOutcome::Continue
+    }
+
+    /// `text` の所に、入力欄を開く。
+    fn open(&mut self, text: Text) -> StepOutcome {
+        self.typed_ahead = None;
+        self.stage = Stage::Typing(Box::new(TextEntry::new(text)));
         StepOutcome::Continue
     }
 
@@ -400,10 +498,10 @@ impl TextTool {
         match entry.outcome() {
             Outcome::Ready(text) => {
                 let settings = ToolSettings {
-                    text: TextSettings::of(&text),
+                    text: ctx.settings.text.after(entry, &text),
                     ..ctx.settings
                 };
-                self.last = Some(text.position);
+                self.last = Some(entry.first_line.unwrap_or(text.position));
                 self.stage = Stage::Place;
                 StepOutcome::ApplyAndRemember(adding(text, ctx), settings)
             }
@@ -434,6 +532,9 @@ impl Tool for TextTool {
             .wrap_width
             .map_or("なし".to_owned(), fmt_short);
         match &self.stage {
+            Stage::Place if self.typed_ahead.is_some() => format!(
+                "打った文字の位置を指定 [高さ(H)={height}/角度(R)={angle}/揃え(J)={align}/折り返しの幅(W)={wrap}]:"
+            ),
             Stage::Place if self.last.is_some() => format!(
                 "次の文字の位置を指定 [高さ(H)={height}/角度(R)={angle}/揃え(J)={align}/折り返しの幅(W)={wrap}/元に戻す(U)] <Enter で終了>:"
             ),
@@ -479,8 +580,24 @@ impl Tool for TextTool {
         self.stage != Stage::Align
     }
 
-    fn drags_box(&self) -> bool {
-        self.stage == Stage::Wrap
+    fn click_confirms_typed(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Height | Stage::HeightTo(_) | Stage::Angle | Stage::AngleTo(_)
+        )
+    }
+
+    fn box_width(&self, from: Point2, to: Point2, settings: &ToolSettings) -> Option<f64> {
+        matches!(self.stage, Stage::Place | Stage::Wrap)
+            .then(|| WrapBox::new(from, to, settings.text.rotation).width())
+    }
+
+    fn start_box(&mut self, from: Point2) {
+        self.stage = Stage::WrapTo(from);
+    }
+
+    fn keeps_words_as_typed(&self) -> bool {
+        self.stage == Stage::Place
     }
 
     fn wants_raw_text(&self) -> bool {
@@ -502,10 +619,14 @@ impl Tool for TextTool {
             }
 
             (Stage::Place, Point(p)) => {
-                self.stage = Stage::Typing(Box::new(TextEntry::new(settings.text(p, ctx, ""))));
-                StepOutcome::Continue
+                let content = self.typed_ahead.as_deref().unwrap_or_default();
+                let text = settings.text(p, ctx, content);
+                self.open(text)
             }
-            (Stage::Place, Word(w)) => self.option(&w),
+            (Stage::Place, Word(w)) => self.option(w),
+            (Stage::Place, Enter | SelectionReady) if self.typed_ahead.is_some() => {
+                StepOutcome::Reject("文字の位置をクリックしてください（Esc でやめる）".to_owned())
+            }
             (Stage::Place, Enter | SelectionReady) => StepOutcome::Finish,
             (Stage::Place, Number(_)) => {
                 StepOutcome::Reject("座標を指定してください (例: 100,50 / @100<45)".to_owned())
@@ -560,11 +681,11 @@ impl Tool for TextTool {
                     return StepOutcome::Reject("枠の幅が 0 です".to_owned());
                 }
                 let h = settings.align.h;
-                let mut text = settings.text(frame.anchor(h), ctx, "");
+                let content = self.typed_ahead.as_deref().unwrap_or_default();
+                let mut text = settings.text(frame.anchor(h), ctx, content);
                 text.align = TextAlign::new(h, VAlign::Top);
                 text.wrap_width = Some(frame.width());
-                self.stage = Stage::Typing(Box::new(TextEntry::new(text)));
-                StepOutcome::Continue
+                self.open(text)
             }
 
             (_, Entity { .. }) => {
@@ -612,7 +733,8 @@ impl Tool for TextTool {
             }
             Stage::Typing(_) => return Vec::new(),
         }
-        let sample = settings.text(at, ctx, SAMPLE);
+        let content = self.typed_ahead.as_deref().unwrap_or(SAMPLE);
+        let sample = settings.text(at, ctx, content);
         let sample = sample.validate().is_ok().then_some(Geometry::Text(sample));
         guide.into_iter().chain(sample).collect()
     }
@@ -776,6 +898,7 @@ impl Tool for TextEditTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::average_time;
     use cad_core::geom::tolerance::eq_len;
 
     #[test]
@@ -813,6 +936,24 @@ mod tests {
                 let p = frame.anchor(h);
                 assert!(eq_len(p.x, x) && eq_len(p.y, 50.0), "{p:?}");
             }
+        }
+    }
+
+    /// 長い文字でも、変わっていない間は毎フレーム求め直さない。
+    #[test]
+    fn an_unchanged_entry_is_not_measured_again() {
+        for count in [10_000, 100_000] {
+            let mut entry = TextEntry::new(Text::new(Point2::ORIGIN, 2.5, "あ".repeat(count)));
+            let changed = average_time(3, || {
+                entry.measured = None;
+                entry.settle();
+            });
+            let unchanged = average_time(20, || {
+                entry.settle();
+                std::hint::black_box((entry.frame(), entry.problem()));
+            });
+            println!("{count} 字: 変わったとき {changed:?}、変わらないとき {unchanged:?}");
+            assert!(unchanged * 5 < changed, "{unchanged:?} / {changed:?}");
         }
     }
 }

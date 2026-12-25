@@ -290,6 +290,8 @@ pub struct CadApp {
     /// 前のクリックのとき、コマンドを実行していなかったか。コマンドの最後のクリックに続けて押したのを、
     /// ダブルクリックにしない。
     idle_click: bool,
+    /// 文字を打ち終えたときのマウスの位置。動かすか、次に何か打つまで。
+    typed_at: Option<egui::Pos2>,
     /// 直近フレームのカーソル位置（モデル座標）。
     cursor_model: Option<Point2>,
     /// 読み込めた日本語フォントの情報。読み込めなかった場合は `None`。
@@ -341,6 +343,7 @@ impl CadApp {
             text_editor: TextEditor::default(),
             box_from: None,
             idle_click: false,
+            typed_at: None,
             cursor_model: None,
             font_status,
             draw_timer: DrawTimer::new(),
@@ -978,7 +981,7 @@ impl CadApp {
             background,
         );
         if let Some(entry) = typing {
-            render::draw_typing(&painter, &self.viewport, &self.doc, &entry.text);
+            render::draw_typing(&painter, &self.viewport, &self.doc, entry);
         }
 
         // TRIM / EXTEND の結果プレビュー（Issue #34 段階 2）。強調している図形をクリックしたら
@@ -991,7 +994,18 @@ impl CadApp {
             background,
         );
 
-        let preview = self.session.preview(self.cursor_model, &self.doc);
+        // 置いた直後は、置いた文字の上に次の見本が重なって読めない。マウスを動かすまで出さない。
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        if self.session.text_entry().is_some() {
+            self.typed_at = pointer;
+        } else if self.typed_at != pointer || ui.input(has_typed) {
+            self.typed_at = None;
+        }
+        let preview = if self.typed_at.is_some() {
+            Vec::new()
+        } else {
+            self.session.preview(self.cursor_model, &self.doc)
+        };
         render::draw_preview(
             &painter,
             &self.viewport,
@@ -1383,7 +1397,7 @@ impl CadApp {
         let history = self.doc.history();
         let now = context_menu::Situation {
             last_command: self.session.cmdline.last_command(),
-            can_undo: history.can_undo(),
+            can_undo: history.can_undo() || self.session.can_restore_discarded(&self.doc),
             can_redo: history.can_redo(),
             has_selection: !self.session.selection.is_empty(),
             has_base: self.session.last_point().is_some(),
@@ -1433,20 +1447,33 @@ impl CadApp {
             let pos = ui.input(|i| i.pointer.interact_pos());
             self.box_from = pos.map(|p| self.track(self.viewport.screen_to_model(p)).point);
         }
-        if !self.session.drags_box() || !response.drag_started_by(egui::PointerButton::Primary) {
-            return false;
+        if !ui.input(|i| i.pointer.primary_down())
+            && !response.drag_stopped_by(egui::PointerButton::Primary)
+        {
+            self.box_from = None;
         }
-        let Some(from) = self.box_from.take() else {
+        let Some((from, to)) = self.box_from.zip(ui.input(|i| i.pointer.interact_pos())) else {
             return false;
         };
-        self.session.start_box(from, &mut self.doc);
+        // クリックのときの手の揺れや、押したまま止まっているだけでは、枠にしない。
+        let to = self.viewport.screen_to_model(to);
+        let threshold = self.viewport.px_to_model_len(DRAG_THRESHOLD_PX);
+        let width = self.session.box_width(from, to);
+        if width.is_none_or(|w| w <= threshold) {
+            return false;
+        }
+        self.box_from = None;
+        self.session.start_box(from, &self.doc);
         // 動かして離すまでが 1 フレームに収まっていれば、離した所も続けて渡す。
         !response.drag_stopped_by(egui::PointerButton::Primary)
     }
 
     /// スクリーン座標を入力点として `Session` へ渡す。
     fn place_point(&mut self, pos: egui::Pos2, shift: bool, pick_tolerance: f64) {
-        self.idle_click = !self.session.has_active_tool();
+        // 直している文字の外のクリックは、確定するだけ。続けてもう一度押せば、ダブルクリックになる。
+        let is_editing = |e: &TextEntry| e.target().is_some();
+        self.idle_click =
+            !self.session.has_active_tool() || self.session.text_entry().is_some_and(is_editing);
         if self.snapped.is_none() {
             if let Some(refusal) = self.session.unsnapped_refusal() {
                 self.session.cmdline.error(refusal);
@@ -1473,6 +1500,16 @@ impl CadApp {
         }
         self.snap.release();
     }
+}
+
+/// このフレームに、キーか文字が打たれたか。
+fn has_typed(i: &egui::InputState) -> bool {
+    i.events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
+        )
+    })
 }
 
 impl CadApp {
@@ -1852,6 +1889,7 @@ impl CadApp {
             text_editor: _,
             box_from,
             idle_click,
+            typed_at,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,
             font_status: _,
@@ -1889,6 +1927,7 @@ impl CadApp {
         // 前の図面で押したボタン。
         *box_from = None;
         *idle_click = false;
+        *typed_at = None;
         // 座標の欄も最小の幅へ戻す（広がったままにしない）。
         *coord_width = COORD_MIN_WIDTH;
         // 前の図面の自動保存。入れ替わるのは、保存したか、保存しないと利用者が決めた後だけ。
@@ -1937,6 +1976,9 @@ impl CadApp {
         }
         if quits {
             self.session.adopt_preedit();
+        }
+        if self.session.refuse_unplaceable() {
+            return;
         }
         if leaves {
             self.session.keep_drawn(&mut self.doc);
@@ -2066,6 +2108,10 @@ impl CadApp {
         }
         self.session.adopt_preedit();
         self.finish_panel_content();
+        if self.session.refuse_unplaceable() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return true;
+        }
         self.session.keep_drawn(&mut self.doc);
         if self.doc.is_dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2415,8 +2461,10 @@ impl eframe::App for CadApp {
             &mut self.session,
             &mut self.doc,
             self.viewport.rect(),
+            self.ribbon.undo_buttons(),
             self.files.is_modal(),
         );
+        self.properties_panel.begin_frame(&ctx);
         self.handle_file_input(&ctx);
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
         self.context_menu.begin_frame(&ctx, self.files.is_modal());

@@ -84,6 +84,8 @@ pub struct Ribbon {
     /// はみ出している間は、並びの両端に帯の幅だけ余白を足し、左右両方に帯を置く。
     /// 余白を足す前の幅で判定するので、余白のせいで判定が振動することはない。
     overflowing: bool,
+    /// 元に戻す・やり直すのボタンの範囲。
+    undo_buttons: Option<egui::Rect>,
     /// 直前に描いた結果（テスト用）。
     #[cfg(test)]
     probe: Probe,
@@ -139,6 +141,12 @@ impl Ribbon {
         &self.probe
     }
 
+    /// 前のフレームに描いた、元に戻す・やり直すのボタンの範囲。
+    #[must_use]
+    pub fn undo_buttons(&self) -> egui::Rect {
+        self.undo_buttons.unwrap_or(egui::Rect::NOTHING)
+    }
+
     /// リボンを描く。押されたものを返す。
     ///
     /// `active` … 実行中のコマンド名（`Session::active_command`）。そのボタンを強調する。
@@ -162,6 +170,7 @@ impl Ribbon {
         let top = ui.min_rect().min;
 
         let mut pressed = None;
+        self.undo_buttons = None;
         ui.horizontal(|ui| {
             self.show_tabs(ui, active);
             // クイックアクセスはタブの直後に区切り線を挟んで置く。右端だと 1280px で
@@ -375,6 +384,9 @@ impl Ribbon {
     ) -> bool {
         let size = egui::vec2(QUICK_ICON_PX + 2.0 * BUTTON_PAD + 2.0, QUICK_ICON_PX + 2.0);
         let (rect, response) = allocate_button(ui, name, size);
+        if matches!(name, "UNDO" | "REDO") {
+            self.undo_buttons = Some(self.undo_buttons().union(rect));
+        }
         if ui.is_rect_visible(rect) {
             let color = paint_button_background(ui, rect, &response, highlighted);
             let icon_rect = egui::Rect::from_center_size(

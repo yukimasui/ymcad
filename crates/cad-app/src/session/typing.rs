@@ -6,15 +6,12 @@
 use cad_core::geom::Point2;
 use cad_core::{Document, Geometry};
 
+use super::aim::Aim;
 use super::Session;
 use crate::selection::Picker;
 use crate::tools::component::EditComponentTool;
 use crate::tools::text::{first_height, TextEditTool, TextEntry};
-use crate::tools::{StepInput, Tool, ToolSettings};
-
-/// 打っている間に、ボタンで元に戻す・やり直すを頼まれたときの案内。
-pub(super) const UNDO_IS_IN_THE_FIELD: &str =
-    "文字を打っている間は、Ctrl+Z / Ctrl+Y で打った文字を戻せます（図面は、確定か Esc の後で）";
+use crate::tools::{Immediate, StepInput, Tool, ToolSettings};
 
 /// 打った文字を `Esc` で捨てたときの案内。
 const DISCARDED: &str = "打った文字を捨てました（Ctrl+Z で戻せます）";
@@ -56,8 +53,31 @@ impl Session {
     /// プロンプトに出す設定。まだ決めていない文字の高さは、いま使われる値にする。
     pub(super) fn shown_settings(&self) -> ToolSettings {
         let mut shown = self.settings;
-        shown.text.height.get_or_insert(first_height(self.px_len));
+        shown.text.height.get_or_insert(self.first_text_height());
         shown
+    }
+
+    /// 利用者が高さを決めていないときの、次の文字の高さ。
+    pub(super) fn first_text_height(&self) -> f64 {
+        self.auto_text_height
+            .unwrap_or_else(|| first_height(self.px_len))
+    }
+
+    /// 入力欄の中で効かせる、ボタンの元に戻す・やり直す。
+    pub fn take_undo_in_field(&mut self) -> Option<Immediate> {
+        self.undo_in_field.take()
+    }
+
+    /// 打っている文字がこのままでは図面に置けない（長すぎるなど）なら、断って `true`。打った文字が
+    /// 消える操作（別のコマンド・新規・開く・終了）と、文字が入らない保存の前に呼ぶ。
+    pub fn refuse_unplaceable(&mut self) -> bool {
+        let Some(why) = self.text_entry().and_then(TextEntry::problem) else {
+            return false;
+        };
+        let refusal =
+            format!("打っている文字を図面に置けません（{why}）。直すか、Esc で捨ててからもう一度");
+        self.cmdline.error(refusal);
+        true
     }
 
     /// 打っている文字を確定する（`Enter`・右クリックと同じ）。変換中は確定しない。
@@ -91,13 +111,17 @@ impl Session {
         };
         let before = self.checkpoint(doc);
         self.cmdline.dismiss_error();
+        match before.filter(|_| worth_keeping) {
+            Some(before) => self.record_step(before, false, doc),
+            None => {
+                self.take_opening();
+            }
+        }
         if !self.tool.as_mut().is_some_and(|tool| tool.close_entry()) {
             self.stop_tool();
-        } else if let Some(before) = before.filter(|_| worth_keeping) {
-            self.record_step(before, false, doc);
+        }
+        if worth_keeping {
             self.cmdline.info(DISCARDED);
-        } else {
-            self.take_opening();
         }
     }
 
@@ -115,15 +139,26 @@ impl Session {
         }
     }
 
-    /// いまの段階の 1 点目を、押した所で受け取るか（枠のドラッグ）。
+    /// いま `from` を押して `to` までドラッグすると枠になるなら、その幅。
     #[must_use]
-    pub fn drags_box(&self) -> bool {
-        self.wants_point() && self.tool.as_ref().is_some_and(|t| t.drags_box())
+    pub fn box_width(&self, from: Point2, to: Point2) -> Option<f64> {
+        let is_point = self.wants_point() && !self.aim.is_between();
+        let tool = self.tool.as_ref().filter(|_| is_point)?;
+        tool.box_width(from, to, &self.settings)
     }
 
     /// 枠のドラッグが始まった。押した所を 1 つ目の角にする。
-    pub fn start_box(&mut self, from: Point2, doc: &mut Document) {
-        self.feed_tool(StepInput::Point(from), doc);
+    pub fn start_box(&mut self, from: Point2, doc: &Document) {
+        let Some(before) = self.checkpoint(doc) else {
+            return;
+        };
+        if let Some(tool) = &mut self.tool {
+            tool.start_box(from);
+        }
+        self.cmdline.dismiss_error();
+        self.aim = Aim::default();
+        self.record_step(before, false, doc);
+        self.mark_box_start();
     }
 
     /// ダブルクリックした図形の編集を始める。文字なら打ち直し、コンポーネントの配置なら中身の編集。
@@ -158,6 +193,7 @@ impl Session {
             self.cmdline.error(reason);
             return true;
         }
+        self.discarded.clear();
         self.tool = Some(tool);
         self.feed_tool(StepInput::Entity { id, at }, doc);
         self.steps.clear();

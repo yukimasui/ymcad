@@ -14,11 +14,13 @@
 //!
 //! 未確定の文字も `TextEdit` は中身へ直に書く（ADR-0002）。変換中は `Enter`・`Esc` を取らず
 //! （IME のもの）、外側のクリックでも確定しない。変換を確定した `Enter` は、`Commit` と同じフレームに
-//! 届いても使わない。変換中にフォーカスを失うと未確定の文字の行き先が無くなるので、開いている間は
+//! 届いても使わない。変換を終えた後も空の `Preedit` を送り続ける環境があるので、中身のある知らせだけを
+//! IME のものと数える（[`Ime`]）。変換中にフォーカスを失うと未確定の文字の行き先が無くなるので、開いている間は
 //! 「外側のクリックでフォーカスを外す」egui の動きを止める。欄の場所も変換中は動かさない
 //! （IME の候補の窓が跳ねる）。
 
 use cad_core::geom::tolerance::wrap_signed;
+use cad_core::geom::Point2;
 use cad_core::text::TextAlign;
 use cad_core::{Document, Text};
 use egui::text::{CCursor, CCursorRange};
@@ -28,6 +30,7 @@ use crate::properties::fmt_short;
 use crate::properties_edit::{display_deg, parse_number};
 use crate::session::Session;
 use crate::tools::text::{TextEntry, ALIGNS};
+use crate::tools::Immediate;
 use crate::viewport::Viewport;
 
 /// 欄の幅 [px]。
@@ -47,6 +50,11 @@ const SYMBOLS: [&str; 12] = ["φ", "°", "±", "×", "㎡", "㎜", "□", "①",
 /// 欄の下に出すキーの案内。
 pub const KEYS: &str = "Enter 確定 · Shift+Enter 改行 · Esc 取り消し";
 
+/// 直している文字の中身が空のとき、[`KEYS`] の代わりに出す案内。
+const KEPT_IF_BLANK: &str = "空なら元のまま（消すのは Delete）";
+/// 画面でこれより低い文字 [px] は、読めないと注意する。
+const MIN_READABLE_PX: f64 = 4.0;
+
 /// このフレームで、欄を描いた後にすること。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Then {
@@ -65,15 +73,15 @@ pub struct TextEditor {
     /// いま開いている欄の番号（[`Session::entries_opened`]）。変わったら、別の文字を打ち始めた。
     opened: u64,
     then: Then,
-    /// 欄を閉じたキー。離すまで、押しっぱなしの繰り返しを捨てる（コマンドの終了やもう一度の実行に
-    /// なってしまう）。
-    held: Option<Key>,
+    held: HeldKey,
     /// 前のフレームに描いた場所。閉じている間は `None`。
     rect: Option<egui::Rect>,
-    /// 文字の枠の上に出しているか。
-    above: bool,
+    /// 文字の枠のどちら側に出しているか。
+    side: Side,
     /// 数値の欄を打っているか。
     in_values: bool,
+    /// 数値の欄で日本語の変換中か。文字の側の「変換中」とは別（混ぜると、フォーカスが文字の欄へ移る）。
+    values_composing: bool,
     /// 数値の欄を打ち始める前の値。
     values: Option<Values>,
     /// 数値を元に戻し続ける残りのフレーム数。`DragValue` は `Esc` の次のフレームで打ちかけを値にする
@@ -81,6 +89,48 @@ pub struct TextEditor {
     reverting: u8,
     /// 変換中に、利用者がほかの入力欄へ移った。フォーカスを取り返さない。
     left: bool,
+}
+
+/// 欄を出す側。いま打っている行を隠さない。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Side {
+    #[default]
+    Below,
+    Above,
+    Right,
+    Left,
+}
+
+/// 欄を閉じたキー。離すまで、押しっぱなしの繰り返しを捨てる（コマンドの終了やもう一度の実行に
+/// なってしまう）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeldKey(Option<Key>);
+
+impl HeldKey {
+    /// 欄を閉じたキーを覚える。
+    pub fn hold(&mut self, then: Then) {
+        self.0 = match then {
+            Then::KeepTyping => return,
+            Then::Confirm => Some(Key::Enter),
+            Then::Discard => Some(Key::Escape),
+        };
+    }
+
+    /// 覚えたキーの繰り返しを捨てる。フレームの最初に、ほかの誰もキーを見ていないうちに呼ぶ。
+    pub fn ignore_repeats(&mut self, ctx: &egui::Context) {
+        let Some(held) = self.0 else {
+            return;
+        };
+        let is_down = ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if *key == held)
+            });
+            i.key_down(held)
+        });
+        if !is_down {
+            self.0 = None;
+        }
+    }
 }
 
 impl TextEditor {
@@ -101,16 +151,18 @@ impl TextEditor {
     /// フレームの最初（ほかの誰もキーを見ていないうち）に呼ぶ。キーを取り、変換中かを決める。
     ///
     /// `canvas` … 作図領域。そこより外（リボン・パネルなど）を押したら、押したものが働く前に確定する。
+    /// `undo_buttons` … 元に戻す・やり直すのボタン。欄の中で効かせるので、押しても確定しない。
     pub fn begin_frame(
         &mut self,
         ctx: &egui::Context,
         session: &mut Session,
         doc: &mut Document,
         canvas: egui::Rect,
+        undo_buttons: egui::Rect,
         modal: bool,
     ) {
         self.then = Then::KeepTyping;
-        self.ignore_held_key(ctx);
+        self.held.ignore_repeats(ctx);
         keep_focus_on_clicks(ctx, session.text_entry().is_some());
         if session.entries_opened() != self.opened {
             *self = Self {
@@ -126,22 +178,39 @@ impl TextEditor {
         if modal {
             return;
         }
-        let was_composing = entry.is_composing();
+        let was_composing = if self.in_values {
+            self.values_composing
+        } else {
+            entry.is_composing()
+        };
         let ime = ctx.input_mut(|i| {
             i.events.iter_mut().for_each(clean);
-            ime_state(&i.events)
+            Ime::read(&i.events, was_composing)
         });
-        if !self.left {
-            entry.set_composing(ime.unwrap_or(was_composing));
-        }
-        let ime_is_busy = was_composing || ime.is_some();
-
+        self.values_composing = self.in_values && ime.is_composing;
         if self.in_values {
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if ime.has_keys {
+                // 変換を決めた `Enter` で数値の欄を閉じない。次の `Enter` が、文字の確定になってしまう。
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    });
+                });
+            } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.reverting = 3;
             }
-        } else if !ime_is_busy && !self.left {
-            self.then = take_keys(ctx);
+        } else if !self.left {
+            entry.set_composing(ime.is_composing);
+            if !ime.has_keys {
+                self.then = take_keys(ctx);
+            }
         }
 
         let pressed_at = ctx.input(|i| {
@@ -149,26 +218,13 @@ impl TextEditor {
                 || i.pointer.button_pressed(egui::PointerButton::Secondary);
             i.pointer.interact_pos().filter(|_| pressed)
         });
-        let is_outside =
-            |pos: egui::Pos2| !canvas.contains(pos) && !self.rect.is_some_and(|r| r.contains(pos));
+        let is_outside = |pos: egui::Pos2| {
+            !canvas.contains(pos)
+                && !self.rect.is_some_and(|r| r.contains(pos))
+                && !undo_buttons.contains(pos)
+        };
         if pressed_at.is_some_and(is_outside) {
             session.finish_typing(doc);
-        }
-    }
-
-    /// 欄を閉じたキーを、離すまで効かなくする。
-    fn ignore_held_key(&mut self, ctx: &egui::Context) {
-        let Some(held) = self.held else {
-            return;
-        };
-        let is_down = ctx.input_mut(|i| {
-            i.events.retain(|e| {
-                !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if *key == held)
-            });
-            i.key_down(held)
-        });
-        if !is_down {
-            self.held = None;
         }
     }
 
@@ -189,10 +245,14 @@ impl TextEditor {
                 ..Self::default()
             };
         }
+        let undo = session.take_undo_in_field();
         let Some(entry) = session.text_entry_mut() else {
             self.rect = None;
             return;
         };
+        if let Some(undo) = undo {
+            self.press_undo(ctx, undo);
+        }
         let before = entry.text.clone();
         self.draw(ctx, entry, viewport, modal);
         entry.settle();
@@ -200,18 +260,32 @@ impl TextEditor {
             // 仮の形は、もう描き終えた作図領域にある。
             ctx.request_repaint();
         }
-        match std::mem::take(&mut self.then) {
+        let then = std::mem::take(&mut self.then);
+        match then {
             Then::KeepTyping => return,
-            Then::Confirm => {
-                session.finish_typing(doc);
-                self.held = Some(Key::Enter);
-            }
-            Then::Discard => {
-                session.discard_typing(doc);
-                self.held = Some(Key::Escape);
-            }
+            Then::Confirm => session.finish_typing(doc),
+            Then::Discard => session.discard_typing(doc),
         }
+        self.held.hold(then);
         ctx.request_repaint();
+    }
+
+    /// ボタンの元に戻す・やり直すを、打つ欄へ `Ctrl+Z`・`Ctrl+Y` として渡す。
+    fn press_undo(&mut self, ctx: &egui::Context, undo: Immediate) {
+        let key = match undo {
+            Immediate::Redo => Key::Y,
+            _ => Key::Z,
+        };
+        ctx.memory_mut(|m| m.request_focus(self.field_id()));
+        ctx.input_mut(|i| {
+            i.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+            });
+        });
     }
 
     fn draw(
@@ -225,7 +299,7 @@ impl TextEditor {
         let is_composing = entry.is_composing();
         let place = match self.rect {
             Some(rect) if is_composing => rect.min,
-            last => self.place(&entry.text, viewport, last.map(|r| r.size())),
+            last => self.place(entry.frame(), viewport, last.map(|r| r.size())),
         };
         let id = egui::Id::new("text_editor");
         let area = || {
@@ -261,7 +335,7 @@ impl TextEditor {
                         });
                         ui.add_enabled_ui(changeable, |ui| {
                             if let Some(align) = align_grid(ui, Some(entry.text.align)) {
-                                entry.text.align = align;
+                                entry.pick_align(align);
                             }
                         });
                     });
@@ -280,13 +354,15 @@ impl TextEditor {
                             .show(ui);
                     });
                 // 理由が出入りしても高さが変わらないように、案内と同じ行に出す。
-                match entry.problem() {
-                    Some(why) => {
-                        ui.colored_label(ui.visuals().error_fg_color, why);
-                    }
-                    None => {
-                        ui.weak(egui::RichText::new(KEYS).small());
-                    }
+                if let Some(why) = entry.problem() {
+                    ui.colored_label(ui.visuals().error_fg_color, why);
+                } else if entry.target().is_some() && entry.is_blank() && !is_composing {
+                    ui.weak(egui::RichText::new(KEPT_IF_BLANK).small());
+                } else if let Some(warning) = size_warning(entry, viewport) {
+                    let warning = egui::RichText::new(warning).small();
+                    ui.colored_label(ui.visuals().warn_fg_color, warning);
+                } else {
+                    ui.weak(egui::RichText::new(KEYS).small());
                 }
             });
         });
@@ -295,32 +371,46 @@ impl TextEditor {
         self.keep_values(&mut entry.text);
     }
 
-    /// 欄の左上。文字の枠のすぐ下、入らなければ上。
+    /// 欄の左上。文字の枠のすぐ下、入らなければ上、右、左の順。
     fn place(
         &mut self,
-        text: &Text,
+        frame: [Point2; 4],
         viewport: &Viewport,
         last_size: Option<egui::Vec2>,
     ) -> egui::Pos2 {
         let canvas = viewport.rect();
-        let height = last_size.map_or(160.0, |s| s.y);
-        let on_screen = text.frame().map(|p| viewport.model_to_screen(p));
+        let size = last_size.unwrap_or(egui::vec2(WIDTH + GAP, 160.0));
+        let on_screen = frame.map(|p| viewport.model_to_screen(p));
         let frame = egui::Rect::from_points(&on_screen);
         if !frame.is_finite() {
             return canvas.min;
         }
-        let below = frame.bottom() + GAP;
-        let above = frame.top() - GAP - height;
-        let fits_below = below + height <= canvas.bottom();
-        let fits_above = above >= canvas.top();
-        // 行が増えるたびに上下へ跳ねないように、いまの側に入る間はそのままにする。
-        self.above = if self.above {
-            fits_above
-        } else {
-            !fits_below && fits_above
+        let gap = egui::Vec2::splat(GAP);
+        let corner = |side| match side {
+            Side::Below => egui::pos2(frame.left(), frame.bottom() + gap.y),
+            Side::Above => egui::pos2(frame.left(), frame.top() - gap.y - size.y),
+            Side::Right => egui::pos2(frame.right() + gap.x, frame.top()),
+            Side::Left => egui::pos2(frame.left() - gap.x - size.x, frame.top()),
         };
-        let y = if self.above { above } else { below };
-        egui::pos2(frame.left(), y)
+        let fits = |side: &Side| {
+            let at = corner(*side);
+            match side {
+                Side::Below => at.y + size.y <= canvas.bottom(),
+                Side::Above => at.y >= canvas.top(),
+                Side::Right => at.x + size.x <= canvas.right(),
+                Side::Left => at.x >= canvas.left(),
+            }
+        };
+        // 行が増えるたびに跳ねないように、いまの側に入る間はそのままにする。
+        if !fits(&self.side) {
+            let sides = [Side::Below, Side::Above, Side::Right, Side::Left];
+            match sides.into_iter().find(fits) {
+                Some(side) => self.side = side,
+                // 画面いっぱいの文字。行は下へ増えるので、上の端に寄せる。
+                None => return canvas.min,
+            }
+        }
+        corner(self.side)
     }
 
     /// キーを、打つ欄か数値の欄に届ける。
@@ -343,7 +433,9 @@ impl TextEditor {
             // ように、見えているとおりに残す。
             entry.adopt_preedit();
             self.left = true;
-        } else if !self.in_values && !self.left {
+        } else if !self.in_values && (!self.left || focused.is_none()) {
+            // 変換中に移った先の欄を離れたら、続きが打てるように取り返す。
+            self.left = false;
             ctx.memory_mut(|m| m.request_focus(field));
         }
     }
@@ -410,20 +502,40 @@ pub fn clean(event: &mut egui::Event) {
     }
 }
 
-/// このフレームに IME の知らせがあれば、その後で変換中か。
-pub fn ime_state(events: &[egui::Event]) -> Option<bool> {
-    let mut state = None;
-    for event in events {
-        match event {
-            // 空の Preedit は変換の取り消し。
-            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                state = Some(!text.is_empty())
-            }
-            egui::Event::Ime(egui::ImeEvent::Commit(_)) => state = Some(false),
-            _ => {}
+/// このフレームの IME の様子。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ime {
+    /// このフレームの知らせの後で、変換中か。
+    pub is_composing: bool,
+    /// このフレームの `Enter`・`Esc` は IME のものか。
+    pub has_keys: bool,
+}
+
+impl Ime {
+    /// `was_composing` … 前のフレームで変換中だったか。
+    ///
+    /// 変換中でないときの空の `Preedit` は数えない。GNOME の Wayland で fcitx5 を使うと、変換を終えた後も
+    /// 届き続けることがあり（`cmdline/keys.rs`）、数えるとその間 `Enter` も `Esc` も効かなくなる。
+    pub fn read(events: &[egui::Event], was_composing: bool) -> Self {
+        let mut ime = Self {
+            is_composing: was_composing,
+            has_keys: was_composing,
+        };
+        for event in events {
+            let egui::Event::Ime(event) = event else {
+                continue;
+            };
+            let (text, is_composing) = match event {
+                // 変換中の空の Preedit は、変換の取り消し。
+                egui::ImeEvent::Preedit { text, .. } => (text, !text.is_empty()),
+                egui::ImeEvent::Commit(text) => (text, false),
+                _ => continue,
+            };
+            ime.is_composing = is_composing;
+            ime.has_keys |= !text.is_empty();
         }
+        ime
     }
-    state
 }
 
 /// 打つ欄の `Enter`・`Esc`・`Tab` を取る。`Shift+Enter`（改行）は残す。
@@ -461,6 +573,23 @@ pub fn take_keys(ctx: &egui::Context) -> Then {
         });
     });
     then
+}
+
+/// 新しく置く文字が、画面で読めない大きさなら、その注意。前に決めた高さは、大きさの違う図面でも使う。
+fn size_warning(entry: &TextEntry, viewport: &Viewport) -> Option<String> {
+    let px = entry.text.height / viewport.px_to_model_len(1.0);
+    let how = if px < MIN_READABLE_PX {
+        "小さく"
+    } else if px > f64::from(viewport.rect().height()) / 2.0 {
+        "大きく"
+    } else {
+        return None;
+    };
+    let height = fmt_short(entry.text.height);
+    entry
+        .target()
+        .is_none()
+        .then(|| format!("この表示では{how}見えます。上の「高さ」（{height}）で変えられます"))
 }
 
 /// 高さ・角度・折り返しの幅。数値の欄を打っているかを返す。
