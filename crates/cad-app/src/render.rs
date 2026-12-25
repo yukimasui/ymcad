@@ -730,8 +730,12 @@ const SNAP_MARKER_COLOR: egui::Color32 = ON_COLOR;
 /// | 端点 | 四角 |
 /// | 中点 | 三角 |
 /// | 中心 | 円 |
+/// | 図心 | 円に十字 |
+/// | 四半円点 | ひし形 |
 /// | 交点 | ✕ |
+/// | 挿入点 | 斜めにずれた 2 つの四角 |
 /// | 垂線 | 直角記号 |
+/// | 接点 | 円と、その上に接する線 |
 /// | 最近点 | 砂時計 |
 pub fn draw_snap_marker(
     painter: &egui::Painter,
@@ -740,10 +744,68 @@ pub fn draw_snap_marker(
     show_tooltip: bool,
 ) {
     let c = vp.model_to_screen(candidate.point);
-    let h = SNAP_MARKER_PX / 2.0;
-    let stroke = egui::Stroke::new(SNAP_MARKER_STROKE_PX, SNAP_MARKER_COLOR);
+    draw_snap_symbol(painter, c, candidate.kind, SNAP_MARKER_COLOR);
+    if show_tooltip {
+        painter.text(
+            egui::pos2(c.x + SNAP_MARKER_PX, c.y - SNAP_MARKER_PX),
+            egui::Align2::LEFT_BOTTOM,
+            candidate.kind.label(),
+            egui::FontId::monospace(12.0),
+            SNAP_MARKER_COLOR,
+        );
+    }
+}
 
-    match candidate.kind {
+/// カーソルから離れた点へ吸い付いているときの、カーソルと印をつなぐ点線。
+///
+/// 印が画面の外なら、つながりが見えないので、名前をカーソルの左上に出す（右上は値の表示、右下は入力欄）。
+pub fn draw_snap_reach(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    cursor: egui::Pos2,
+    candidate: &SnapCandidate,
+) {
+    let marker = vp.model_to_screen(candidate.point);
+    let rect = painter.clip_rect();
+    // 画面のはるか外まで点線にすると、点の数が距離に比例して増える。
+    let is_visible = rect.contains(marker);
+    let end = if is_visible {
+        Some(marker)
+    } else {
+        clip_ray(cursor, marker - cursor, rect).map(|(_, end)| end)
+    };
+    if let Some(end) = end {
+        let stroke = egui::Stroke::new(1.0, SNAP_MARKER_COLOR.gamma_multiply(0.6));
+        painter.add(egui::Shape::dashed_line(&[cursor, end], stroke, 4.0, 4.0));
+    }
+    if !is_visible {
+        painter.text(
+            cursor + egui::vec2(-SNAP_MARKER_PX, -SNAP_MARKER_PX),
+            egui::Align2::RIGHT_BOTTOM,
+            format!("{}（画面の外）", candidate.kind.label()),
+            egui::FontId::monospace(12.0),
+            SNAP_MARKER_COLOR,
+        );
+    }
+}
+
+/// 2 点の中点の、いま決まる点の印。スナップの中点と同じ形で描く。
+pub fn draw_middle(painter: &egui::Painter, vp: &Viewport, at: Point2) {
+    let c = vp.model_to_screen(at);
+    draw_snap_symbol(painter, c, SnapKind::Midpoint, SNAP_MARKER_COLOR);
+}
+
+/// スナップの種類の記号だけを描く。形は [`draw_snap_marker`] の表。
+pub fn draw_snap_symbol(
+    painter: &egui::Painter,
+    c: egui::Pos2,
+    kind: SnapKind,
+    color: egui::Color32,
+) {
+    let h = SNAP_MARKER_PX / 2.0;
+    let stroke = egui::Stroke::new(SNAP_MARKER_STROKE_PX, color);
+
+    match kind {
         SnapKind::Endpoint => {
             painter.rect_stroke(
                 egui::Rect::from_center_size(c, egui::vec2(SNAP_MARKER_PX, SNAP_MARKER_PX)),
@@ -765,6 +827,28 @@ pub fn draw_snap_marker(
         }
         SnapKind::Center => {
             painter.circle_stroke(c, h, stroke);
+        }
+        SnapKind::Centroid => {
+            painter.circle_stroke(c, h, stroke);
+            // 円の外まで伸ばす。中心の印と、引いて見ても違って見える。
+            let arm = h + 3.0;
+            for along in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
+                painter.line_segment([c - along, c + along], stroke);
+            }
+        }
+        SnapKind::Quadrant => {
+            // 四角より小さく見えるので、少し大きくする。
+            let h = h + 1.5;
+            closed_path(
+                painter,
+                &[
+                    egui::pos2(c.x, c.y - h),
+                    egui::pos2(c.x + h, c.y),
+                    egui::pos2(c.x, c.y + h),
+                    egui::pos2(c.x - h, c.y),
+                ],
+                stroke,
+            );
         }
         SnapKind::Intersection => {
             painter.line_segment(
@@ -789,6 +873,24 @@ pub fn draw_snap_marker(
             painter.line_segment([egui::pos2(c.x - h, c.y), egui::pos2(c.x, c.y)], stroke);
             painter.line_segment([egui::pos2(c.x, c.y), egui::pos2(c.x, c.y + h)], stroke);
         }
+        SnapKind::Insertion => {
+            for offset in [egui::vec2(-h / 2.0, h / 2.0), egui::vec2(h / 2.0, -h / 2.0)] {
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(c + offset, egui::Vec2::splat(h + 2.0)),
+                    0.0,
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+        SnapKind::Tangent => {
+            painter.circle_stroke(c, h - 1.0, stroke);
+            let y = c.y - h + 1.0;
+            painter.line_segment(
+                [egui::pos2(c.x - h - 1.5, y), egui::pos2(c.x + h + 1.5, y)],
+                stroke,
+            );
+        }
         SnapKind::Nearest => {
             // 砂時計。
             closed_path(
@@ -802,16 +904,6 @@ pub fn draw_snap_marker(
                 stroke,
             );
         }
-    }
-
-    if show_tooltip {
-        painter.text(
-            egui::pos2(c.x + SNAP_MARKER_PX, c.y - SNAP_MARKER_PX),
-            egui::Align2::LEFT_BOTTOM,
-            candidate.kind.label(),
-            egui::FontId::monospace(12.0),
-            SNAP_MARKER_COLOR,
-        );
     }
 }
 

@@ -41,6 +41,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod snap;
+mod snap_list;
 mod storage;
 #[cfg(test)]
 mod test_util;

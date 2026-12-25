@@ -21,6 +21,7 @@
 use cad_core::geom::Aabb;
 use cad_core::Document;
 
+use super::aim::Aim;
 use super::Session;
 use crate::cmdline::prompt;
 use crate::selection::Selection;
@@ -39,6 +40,8 @@ pub(crate) const STEP_BACK_FORGOTTEN: &str =
 
 /// コマンドの途中でやり直しを頼まれたときの案内。
 pub(crate) const REDO_UNAVAILABLE: &str = "コマンドの途中ではやり直せません";
+
+const STEPPED_BACK: &str = "1 つ戻しました";
 
 /// 1 手ぶんの控え。**その手をツールへ渡す前**の状態。
 #[derive(Debug)]
@@ -164,6 +167,11 @@ impl Session {
     /// 1 手ずつ戻っている）。グリップを掴んでいる間は、`Esc` と同じグリップの取り消し。
     pub(super) fn step_back(&mut self, doc: &mut Document) {
         self.cmdline.dismiss_error();
+        if self.aim.step_back() {
+            self.cmdline.clear_input();
+            self.cmdline.info(STEPPED_BACK);
+            return;
+        }
         if self.is_gripping() {
             self.cancel();
             return;
@@ -192,6 +200,7 @@ impl Session {
         }
 
         self.tool = Some(step.tool);
+        self.aim = Aim::default();
         self.awaiting_selection = step.awaiting_selection;
         self.selection.restore(&step.selection);
         self.crossing_rects = step.crossing_rects;
@@ -200,7 +209,7 @@ impl Session {
         // 次の入力のためのもの。
         self.cmdline.clear_input();
         self.cmdline.reset_dimension();
-        self.cmdline.info("1 つ戻しました");
+        self.cmdline.info(STEPPED_BACK);
 
         // 控えを取った後に削除・ロック・非表示になった図形は、選択に戻さない。ツールが覚えている
         // 図形がそうなっていたら中断する（ADR-0039）。外れたことは、そのときに案内済み。
@@ -250,6 +259,7 @@ impl Session {
     /// コマンドが終わった。ツールと、その途中だけの状態を片付ける。
     pub(super) fn end_tool(&mut self) {
         self.tool = None;
+        self.aim = Aim::default();
         self.awaiting_selection = false;
         self.steps.clear();
     }

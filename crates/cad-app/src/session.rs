@@ -136,8 +136,11 @@ const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP �
 const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
+mod aim;
 mod steps;
 mod typing;
+
+pub use aim::AimChoice;
 
 /// コマンドラインとツールの実行状態。
 pub struct Session {
@@ -192,6 +195,8 @@ pub struct Session {
     shown_grips: ShownGrips,
     /// これから置くものは置いても見えない、と前もって言った文（[`Self::foretell_unseen`]）。
     foretold: Option<String>,
+    /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
+    aim: aim::Aim,
 }
 
 impl Default for Session {
@@ -222,6 +227,7 @@ impl Session {
             cursor: None,
             px_len: 1.0,
             entries_opened: 0,
+            aim: aim::Aim::default(),
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
@@ -259,6 +265,9 @@ impl Session {
         if self.awaiting_selection {
             return SELECT_PROMPT.to_owned();
         }
+        if let Some(prompt) = self.aim.prompt() {
+            return prompt.to_owned();
+        }
         match &self.tool {
             Some(t) => t.prompt_with(&self.shown_settings()),
             None => IDLE_PROMPT.to_owned(),
@@ -275,7 +284,8 @@ impl Session {
             wants_entity: !self.awaiting_selection && self.wants_entity(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
             click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
-            can_step_back: self.can_step_back(),
+            can_step_back: self.can_step_back() || self.aim.is_between(),
+            esc: self.aim_escape(),
         })
     }
 
@@ -297,11 +307,14 @@ impl Session {
         self.tool.as_ref().is_some_and(|t| t.wants_entity())
     }
 
-    /// カーソルを図形の点へ吸い付けるか。点を受け取らない段階で印を出すと、クリックで決まるように見える。
+    /// カーソルを図形の点へ吸い付けるか。次の 1 点の決め方（[`aim`]）を選べるのも、この間だけ。
+    ///
+    /// 名前・式・数値を打つ段階では偽。印を出すと、クリックで決まるように見える。
     #[must_use]
     pub fn wants_snap(&self) -> bool {
         self.wants_point()
             && !self.wants_entity()
+            && !self.wants_raw_text()
             && self.tool.as_ref().is_some_and(|t| t.takes_point())
             // 直している文字の外のクリックは、確定するだけで、点にはしない。
             && self.text_entry().is_none_or(|e| e.target().is_none())
@@ -520,17 +533,19 @@ impl Session {
         }
     }
 
-    /// 相対座標入力と垂線スナップの基準となる、直前に確定した点。
+    /// 相対座標入力と垂線・接点スナップの基準となる、直前に確定した点。
     #[must_use]
     pub fn last_point(&self) -> Option<Point2> {
-        self.tool.as_ref().and_then(|t| t.last_point())
+        let of_tool = || self.tool.as_ref().and_then(|t| t.last_point());
+        self.aim.first().or_else(of_tool)
     }
 
     /// 寸法入力（長さ・角度、直接距離入力）の基点。実行中のツールが参加していて
     /// 点を待っているときだけ `Some`（[`Tool::dimension_base`]）。
     #[must_use]
     pub fn dimension_base(&self) -> Option<Point2> {
-        if self.awaiting_selection {
+        // 2 点の中点の途中の点は、ツールの基点からの長さでは決まらない。
+        if self.awaiting_selection || self.aim.is_between() {
             return None;
         }
         self.tool.as_ref().and_then(|t| t.dimension_base())
@@ -548,7 +563,7 @@ impl Session {
     /// 点の指定を待っていて、ツールが基準点を持つときだけ `Some`。
     #[must_use]
     pub fn tracking_base(&self) -> Option<Point2> {
-        if !self.wants_point() || self.wants_entity() {
+        if !self.wants_point() || self.wants_entity() || self.aim.is_between() {
             return None;
         }
         self.tool.as_ref().and_then(|t| t.tracking_base())
@@ -609,13 +624,16 @@ impl Session {
         if self.awaiting_selection {
             return Vec::new();
         }
-        tool.preview(c, &self.ctx(doc))
+        let mut shapes = tool.preview(self.aimed(c), &self.ctx(doc));
+        shapes.extend(self.aim_preview(c));
+        shapes
     }
 
     /// ラバーバンドの形を決めている、いまの値（[`Tool::readout`]）。
     #[must_use]
     pub fn readout(&self, cursor: Option<Point2>, doc: &Document) -> Option<String> {
-        self.tool.as_ref()?.readout(cursor?, &self.ctx(doc))
+        let cursor = self.aimed(cursor?);
+        self.tool.as_ref()?.readout(cursor, &self.ctx(doc))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -624,7 +642,11 @@ impl Session {
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         match submission {
             Submission::None => {}
-            Submission::Cancel => self.interrupt(doc),
+            Submission::Cancel => {
+                if !self.drop_aim() {
+                    self.interrupt(doc);
+                }
+            }
             Submission::Empty => {
                 self.handle_empty_enter(doc);
                 // `Enter` は押し続けられる。同じ断りが並ぶと、前の行が押し流される（Issue #140）。
@@ -718,6 +740,9 @@ impl Session {
             self.finish_selection(doc);
             return;
         }
+        if self.refuse_enter_between() {
+            return;
+        }
         // グリップを掴んでいる間の空の Enter は取り消し（選択は残る）。GRIP は再実行の対象にならない。
         if self.is_gripping() {
             self.cancel();
@@ -756,6 +781,10 @@ impl Session {
             }
             self.cmdline
                 .error("選択中です。オブジェクトをクリックするか Enter で確定してください");
+            return;
+        }
+
+        if self.handle_aim_text(text, doc) {
             return;
         }
 
@@ -1120,7 +1149,18 @@ impl Session {
     ///
     /// ツールが続く手は、渡す前の状態の控えを積む（「1 手戻る」。ADR-0052）。断られた手
     /// （`Reject`）は状態が変わらないので積まない。
-    fn feed_tool(&mut self, input: StepInput, doc: &mut Document) {
+    ///
+    /// 点は、次の 1 点の決め方（[`aim`]）を通してから渡す。クリックも座標もここを通る。
+    fn feed_tool(&mut self, mut input: StepInput, doc: &mut Document) {
+        if let StepInput::Point(p) = &mut input {
+            match self.aim.take_point(*p) {
+                Some(aimed) => *p = aimed,
+                None => {
+                    self.cmdline.dismiss_error();
+                    return;
+                }
+            }
+        }
         let Some(before) = self.checkpoint(doc) else {
             return;
         };
@@ -1140,8 +1180,10 @@ impl Session {
         let outcome = tool.step(input, &self.ctx(doc));
 
         let name = tool.name();
+        // オプションの言葉や、その値（RECTANGLE の角丸の半径など）では、聞かれている点はまだ決まらない。
         if is_point && !matches!(outcome, StepOutcome::Reject(_)) {
             self.cmdline.reset_dimension();
+            self.aim = aim::Aim::default();
         }
         match outcome {
             StepOutcome::Continue => {
@@ -1412,7 +1454,10 @@ impl Session {
             return;
         }
         let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
-        if !self.cmdline.has_input() || !self.tool.as_deref().is_some_and(confirms) {
+        if !self.cmdline.has_input()
+            || self.aim.is_between()
+            || !self.tool.as_deref().is_some_and(confirms)
+        {
             self.feed_tool(StepInput::Point(p), doc);
             return;
         }

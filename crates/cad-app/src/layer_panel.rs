@@ -921,7 +921,7 @@ mod integration_tests {
         let (mut doc, layer) = doc_with_line_on_new_layer("SNAP_TEST");
         let mut snap = SnapState::new();
         assert!(
-            snap.update(&doc, Point2::new(1.0, 0.0), 5.0, 8.0, None)
+            snap.update(&doc, Point2::new(1.0, 0.0), 5.0, 8.0, None, None)
                 .is_some(),
             "前提: 表示中は端点に吸着する"
         );
@@ -929,7 +929,7 @@ mod integration_tests {
         doc.apply(Box::new(SetLayerProperties::new(layer).visible(false)))
             .unwrap();
         assert!(
-            snap.update(&doc, Point2::new(1.0, 0.0), 5.0, 8.0, None)
+            snap.update(&doc, Point2::new(1.0, 0.0), 5.0, 8.0, None, None)
                 .is_none(),
             "非表示レイヤにはスナップしない"
         );

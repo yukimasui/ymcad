@@ -47,6 +47,8 @@ const COMPOSING_BADGE: &str = "[変換中]";
 const COMPOSING_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
 /// エラーの色。
 const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x70, 0x43);
+/// 入力欄のそばに出し続ける知らせの色。スナップの印と同じ。
+const NOTE_COLOR: egui::Color32 = crate::render::ON_COLOR;
 /// カーソル横の `Area` の ID。
 const DYN_AREA_ID: &str = "ymcad_dyn_input";
 /// カーソル横の入力欄の幅 [px]。
@@ -304,6 +306,8 @@ pub struct CommandLine {
     dynamic: DynamicInput,
     /// カーソル横に出す直近のエラー。
     recent_error: Option<RecentError>,
+    /// 入力欄のそばに出し続ける知らせ（[`Self::set_note`]）。
+    note: Option<String>,
     /// 寸法入力（長さ・角度の欄）の状態。
     dim: DimensionInput,
     /// [`Self::begin_frame`] で図面への操作として奪ったキー（[`Self::next_drawing_key`]）。
@@ -352,6 +356,8 @@ pub struct ShownAttached {
     pub suggestions: bool,
     /// エラーの行があるか。
     pub error: bool,
+    /// 出し続ける知らせの行。
+    pub note: Option<String>,
     pub area: ShownArea,
 }
 
@@ -432,6 +438,7 @@ impl CommandLine {
                 frozen: None,
             },
             recent_error: None,
+            note: None,
             dim: DimensionInput::default(),
             drawing_keys: DrawingKeys::default(),
             hint: HintView {
@@ -752,6 +759,9 @@ impl CommandLine {
 
         ui.horizontal(|ui| {
             ui.monospace(prompt);
+            if let Some(note) = &self.note {
+                ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
+            }
             self.show_composing_badge(ui);
             self.show_input(ui, f32::INFINITY, None);
         });
@@ -1028,7 +1038,9 @@ impl CommandLine {
     ) -> Option<Bounds> {
         let suggestions = self.suggestions.is_visible() && !self.composing;
         let error = self.recent_error.as_ref().filter(|_| error_shown);
-        if !floating.visible || self.modal_open || !(suggestions || error.is_some()) {
+        let note = self.note.as_ref();
+        let has_rows = suggestions || error.is_some() || note.is_some();
+        if !floating.visible || self.modal_open || !has_rows {
             return None;
         }
         let shown = ATTACHED_AREA.show(
@@ -1053,6 +1065,9 @@ impl CommandLine {
                             self.suggestion_rows(ui);
                         });
                     }
+                    if let Some(note) = note {
+                        ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
+                    }
                     if let Some(e) = error {
                         ui.colored_label(ERROR_COLOR, egui::RichText::new(&e.text).monospace());
                     }
@@ -1064,6 +1079,7 @@ impl CommandLine {
             self.attached_shown = Some(ShownAttached {
                 suggestions,
                 error: error.is_some(),
+                note: note.cloned(),
                 area: shown,
             });
         }
@@ -1150,6 +1166,11 @@ impl CommandLine {
             enter_confirms: state.enter_values(buffer).is_some(),
             esc,
         })
+    }
+
+    /// 入力欄のそばに出し続ける知らせを決める。描く前に毎フレーム呼ぶ。無ければ `None`。
+    pub fn set_note(&mut self, note: Option<String>) {
+        self.note = note;
     }
 
     /// 実行中のコマンドの段階と作図補助の状態を伝える（「今できること」の材料。Issue #27 段階 2）。

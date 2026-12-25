@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use cad_core::geom::{Aabb, Point2};
+use cad_core::snap::SnapKind;
 use cad_core::Document;
 
 use crate::autosave::{Autosave, Launch, Recovery};
@@ -25,7 +26,8 @@ use crate::selection::WindowMode;
 use crate::session::{ClickTarget, Session, UiAction};
 use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
 use crate::shortcuts;
-use crate::snap::SnapState;
+use crate::snap::{SnapState, SnapStatus, RELEASE_RADIUS_PX};
+use crate::snap_list;
 use crate::storage::Places;
 use crate::text_editor::TextEditor;
 use crate::tools::text::TextEntry;
@@ -379,8 +381,9 @@ impl CadApp {
         self.session.cmdline.error(text);
     }
 
-    fn apply_settings(&mut self, s: &Settings) {
+    pub(crate) fn apply_settings(&mut self, s: &Settings) {
         self.snap.set_enabled(s.osnap);
+        self.snap.set_modes(s.osnap_modes);
         self.drafting.set(drafting::Mode::Ortho, s.ortho);
         self.drafting.set(drafting::Mode::Polar, s.polar);
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
@@ -406,9 +409,10 @@ impl CadApp {
         };
     }
 
-    fn current_settings(&self) -> Settings {
+    pub(crate) fn current_settings(&self) -> Settings {
         Settings {
             osnap: self.snap.is_enabled(),
+            osnap_modes: self.snap.modes(),
             ortho: self.drafting.is_on(drafting::Mode::Ortho),
             polar: self.drafting.is_on(drafting::Mode::Polar),
             dynamic_input: self.session.cmdline.is_dynamic(),
@@ -610,6 +614,7 @@ impl CadApp {
 
     fn command_area(&mut self, ui: &mut egui::Ui) {
         let prompt = self.session.prompt();
+        self.session.cmdline.set_note(self.session.aim_note());
         self.session.cmdline.show_bottom(ui, &prompt);
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
@@ -639,6 +644,7 @@ impl CadApp {
             .hint_stage()
             .map(|stage| (stage, self.hint_assists()));
         self.session.cmdline.set_hint_stage(hint_stage);
+        self.session.cmdline.set_note(self.session.aim_note());
         self.session.cmdline.show_floating(
             ctx,
             &prompt,
@@ -658,14 +664,15 @@ impl CadApp {
     /// ヒントの 2 行目に出す作図補助の状態（Issue #27 段階 2）。**効く段階のものだけ**、
     /// **実際に効いている状態**（Shift の一時反転・直交の優先を反映した後）で返す。
     ///
-    /// スナップは点の入力を待っている段階（図形を指す段階を除く。`canvas` の `snap_wanted` と同じ条件）、
+    /// スナップは点の入力を待っている段階（図形を指す段階を除く。`canvas` の `snap_wanted` と同じ条件）。
+    /// ただし、次の 1 点の種類を絞っている間は F3 に関係なく絞った種類が効くので、出さない。
     /// 直交・極は基準点のある点の指定（`Session::tracking_base`）で効く。
     fn hint_assists(&self) -> crate::cmdline::actions::Assists {
-        let snap_wanted = self.session.wants_snap();
+        let snap_wanted = self.session.wants_snap() && self.session.snap_once().is_none();
         let now = self.drafting_now();
         let ortho = now.is_on(drafting::Mode::Ortho);
         crate::cmdline::actions::Assists {
-            osnap: snap_wanted.then(|| self.snap.is_enabled()),
+            osnap: snap_wanted.then(|| self.snap.status()),
             tracking: self
                 .session
                 .tracking_base()
@@ -881,10 +888,13 @@ impl CadApp {
         // 指した位置がずれ、TRIM がどちら側を切るか決められなくなる（ADR-0042）。
         let snap_wanted = self.session.wants_snap();
         self.snapped = match (raw_cursor, snap_wanted) {
-            (Some(c), true) => {
-                self.snap
-                    .update_px(&self.doc, c, &self.viewport, self.session.last_point())
-            }
+            (Some(c), true) => self.snap.update_px(
+                &self.doc,
+                c,
+                &self.viewport,
+                self.session.last_point(),
+                self.session.snap_once(),
+            ),
             _ => {
                 self.snap.release();
                 None
@@ -944,6 +954,20 @@ impl CadApp {
         );
         let typing = self.session.text_entry();
         self.resolved.hide(typing.and_then(TextEntry::target));
+        // 種類を絞って、指した図形の離れた点へ吸い付いているとき。どの図形の点かを縁取りで見せる。
+        let reaching = self.snapped.zip(response.hover_pos()).filter(|(s, at)| {
+            let marker = self.viewport.model_to_screen(s.point);
+            marker.distance(*at) > RELEASE_RADIUS_PX
+        });
+        if let Some((candidate, _)) = &reaching {
+            render::draw_hover(
+                &painter,
+                &self.doc,
+                &self.viewport,
+                &[candidate.entity],
+                &mut self.resolved,
+            );
+        }
         render::draw_entities(
             &painter,
             &self.doc,
@@ -1006,13 +1030,20 @@ impl CadApp {
         // 値は 1 つだけ出す。打ちかけの角度があると、形は打った角度で、極の角度とは違う。
         let readout = self.session.readout(self.cursor_model, &self.doc);
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
-            // 吸着した点の右上には、スナップの名前が出る。
-            let named = self.snapped.map(|s| self.viewport.model_to_screen(s.point));
+            // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
+            let near = self.snapped.filter(|_| reaching.is_none());
+            let named = near.map(|s| self.viewport.model_to_screen(s.point));
             render::draw_readout(&painter, at, text, named);
         } else if let Some(hit) = &polar {
             render::draw_polar_label(&painter, &self.viewport, hit);
         }
 
+        if let Some(middle) = self.session.middle(self.cursor_model) {
+            render::draw_middle(&painter, &self.viewport, middle);
+        }
+        if let Some((candidate, at)) = &reaching {
+            render::draw_snap_reach(&painter, &self.viewport, *at, candidate);
+        }
         if let Some(candidate) = &self.snapped {
             render::draw_snap_marker(&painter, &self.viewport, candidate, true);
         }
@@ -1168,7 +1199,7 @@ impl CadApp {
             return None;
         }
         if let Some(pos) = self.context_menu.right_click(response, ui) {
-            self.handle_right_click(pos, pick_tolerance);
+            self.handle_right_click(pos, shift, pick_tolerance);
             return None;
         }
 
@@ -1311,7 +1342,9 @@ impl CadApp {
     ///
     /// 確定するもの = 実行中のコマンド（選択待ち・グリップを掴んでいる間を含む）か、入力欄の
     /// 打ちかけの文字。
-    fn handle_right_click(&mut self, pos: egui::Pos2, pick_tolerance: f64) {
+    ///
+    /// 点を聞かれている間の `Shift`+右クリックだけは、次の 1 点の決め方のメニュー（ADR-0055）。
+    fn handle_right_click(&mut self, pos: egui::Pos2, shift: bool, pick_tolerance: f64) {
         // 変換中は確定もメニューも出さない（ADR-0002）。モーダルは作図領域を覆うが、押している間に
         // 出ると、離したときのクリックは押した側（作図領域）に届くので、ここでも見る。
         if self.session.is_composing() || self.files.is_modal() {
@@ -1319,6 +1352,10 @@ impl CadApp {
         }
         if self.session.text_entry().is_some() {
             self.session.finish_typing(&mut self.doc);
+            return;
+        }
+        if shift && self.session.wants_snap() {
+            self.context_menu.open_aim(pos);
             return;
         }
         if self.session.has_active_tool() || self.session.cmdline.has_input() {
@@ -1349,6 +1386,7 @@ impl CadApp {
             can_undo: history.can_undo(),
             can_redo: history.can_redo(),
             has_selection: !self.session.selection.is_empty(),
+            has_base: self.session.last_point().is_some(),
         };
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
@@ -1366,6 +1404,7 @@ impl CadApp {
             }
             Item::ZoomAll => self.apply_view_action(ViewAction::ZoomAll),
             Item::Properties => self.properties_panel.toggle(),
+            Item::Aim(choice) => self.session.aim_from_ui(choice),
         }
         // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
         ctx.request_repaint();
@@ -1408,6 +1447,12 @@ impl CadApp {
     /// スクリーン座標を入力点として `Session` へ渡す。
     fn place_point(&mut self, pos: egui::Pos2, shift: bool, pick_tolerance: f64) {
         self.idle_click = !self.session.has_active_tool();
+        if self.snapped.is_none() {
+            if let Some(refusal) = self.session.unsnapped_refusal() {
+                self.session.cmdline.error(refusal);
+                return;
+            }
+        }
         // 吸着していればその点を使う。クリック位置そのままではなく
         // スナップ点が入力されるのが OSNAP の要点。吸着していなければ直交・極をかける。
         // ラバーバンド（`canvas`）と同じ `track` を通すので、見えている線の先と一致する。
@@ -1441,39 +1486,65 @@ impl CadApp {
     fn status_toggles(&mut self, ui: &mut egui::Ui) -> f32 {
         // `OSNAP` は吸着中に `OSNAP:最近点` のように伸びる。欄の幅をいちばん長い表示で
         // 固定し、後ろの部品の押す位置が吸着のたびに動かないようにする（PR #39）。
-        let osnap_width = cad_core::snap::SnapKind::all()
-            .into_iter()
-            .map(|k| text_width(ui, &format!("OSNAP:{}", k.label())))
-            .fold(text_width(ui, "OSNAP"), f32::max);
-        let osnap_text = if self.snap.is_enabled() {
-            // 吸着中はその種別を出す。マーカーの形と合わせて確認できるように。
-            let label = self.snap.held().map_or_else(
-                || "OSNAP".to_owned(),
-                |c| format!("OSNAP:{}", c.kind.label()),
-            );
-            egui::RichText::new(label)
-                .monospace()
-                .color(render::ON_COLOR)
-        } else {
-            egui::RichText::new("osnap")
-                .monospace()
-                .color(ui.visuals().weak_text_color())
+        let snapped = |kind| match kind {
+            // 3 文字までにする。幅 800px で、レイヤと 3 桁の選択の数を押し出さないため。
+            SnapKind::Quadrant => "OSNAP:四半円".to_owned(),
+            _ => format!("OSNAP:{}", kind.label()),
         };
+        let osnap_width = SnapKind::all()
+            .into_iter()
+            .map(|k| text_width(ui, &snapped(k)))
+            .fold(text_width(ui, "OSNAP"), f32::max);
+        let status = self.snap.status();
+        // 吸着中はその種別を出す。マーカーの形と合わせて確認できるように。種類を絞っていれば、オフの
+        // 間も吸着する。
+        let (label, is_lit) = match (self.snap.held(), status) {
+            (Some(c), _) => (snapped(c.kind), true),
+            (None, SnapStatus::On) => ("OSNAP".to_owned(), true),
+            // 全体はオンでも吸い付かないので、色だけ消す。
+            (None, SnapStatus::NoKinds) => ("OSNAP".to_owned(), false),
+            (None, SnapStatus::Off) => ("osnap".to_owned(), false),
+        };
+        let osnap_text = egui::RichText::new(label).monospace().color(if is_lit {
+            render::ON_COLOR
+        } else {
+            ui.visuals().weak_text_color()
+        });
+        let mut osnap_tip = format!(
+            "オブジェクトスナップの ON/OFF  {}（点を指定するときに効く）\n\
+             右クリックか ▼ で種類を選ぶ\n\
+             点を聞かれている間は、作図領域の Shift + 右クリックで次の 1 点だけ種類を選べる",
+            shortcuts::label(&shortcuts::OSNAP)
+        );
+        if status == SnapStatus::NoKinds {
+            osnap_tip.insert_str(0, "種類がすべてオフなので、吸い付きません\n");
+        }
         // DYN と同じく、クリックで切り替える部品として見せる（選択を切って指のカーソル）。
-        let osnap_label = fixed_width(ui, osnap_width, |ui| {
-            ui.add(
-                egui::Label::new(osnap_text)
-                    .selectable(false)
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!(
-                "オブジェクトスナップの ON/OFF  {}（点を指定するときに効く）",
-                shortcuts::label(&shortcuts::OSNAP)
-            ))
+        // ▼ は間を空けずに続け、`OSNAP` に付いた部品に見せる。
+        let (osnap_label, more) = fixed_width(ui, osnap_width + snap_list::BUTTON_WIDTH, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let label = fixed_width(ui, osnap_width, |ui| {
+                ui.add(
+                    egui::Label::new(osnap_text)
+                        .selectable(false)
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(osnap_tip)
+            });
+            (label, snap_list::button(ui))
         });
         if osnap_label.clicked() {
             self.toggle_osnap();
+        }
+        let toggle = if osnap_label.secondary_clicked() {
+            Some(snap_list::Toggle::Open)
+        } else {
+            more.clicked().then_some(snap_list::Toggle::Flip)
+        };
+        let chosen = snap_list::show(&more, toggle, self.snap.modes(), status);
+        if let Some(modes) = chosen {
+            self.snap.set_modes(modes);
         }
         ui.separator();
         if let Some(mode) = drafting::status_toggles(ui, self.drafting, self.shift_flip_active()) {
@@ -2349,6 +2420,7 @@ impl eframe::App for CadApp {
         self.handle_file_input(&ctx);
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
+        snap_list::close_on_escape(&ctx);
         self.show_title(&ctx);
         self.ribbon_area(ui);
 

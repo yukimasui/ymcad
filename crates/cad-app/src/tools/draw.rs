@@ -377,6 +377,10 @@ impl Tool for RectangleTool {
         self.first.filter(|_| self.asking_radius.is_none())
     }
 
+    fn takes_point(&self) -> bool {
+        self.asking_radius.is_none()
+    }
+
     /// 対角の点は向きではなく位置で決まる。直交にすると面積 0 の矩形になって
     /// 必ず断られるので、直交・極トラッキングから外す（ADR-0038）。
     fn tracking_base(&self) -> Option<Point2> {
@@ -777,6 +781,13 @@ impl Tool for XlineTool {
             XlineState::ThroughSecond { first } => Some(first),
             _ => None,
         }
+    }
+
+    fn takes_point(&self) -> bool {
+        !matches!(
+            self.state,
+            XlineState::AngleValue | XlineState::OffsetDistance
+        )
     }
 
     /// オフセット元の線分を選ぶ段階だけ、クリックを図形の指定として受け取る。
