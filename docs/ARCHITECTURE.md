@@ -64,6 +64,8 @@ src/
 │   ├── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 │   ├── layout.rs     組版（行の分け方・禁則・各行の場所）
 │   └── shape.rs      図形としての文字（`Text`。線・枠・距離・変形）
+├── geom/fill.rs      塗る所を台形に割る（偶奇）。画面・MCP・DXF・面積が使う（ADR-0062）
+├── geom/hatch.rs     塗り（`Hatch`）と、模様の線を作る計算（ADR-0062）
 ├── dimension/        寸法（ADR-0068）。線も矢印も数字も `parts.rs` の `Dimension::parts` だけが作る
 └── document.rs       Document
 ```
