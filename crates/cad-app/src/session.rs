@@ -2318,10 +2318,11 @@ impl Session {
         let revision = doc.revision();
         self.tool = Some(Box::new(EraseTool));
         self.feed_tool(StepInput::SelectionReady, doc);
-        if doc.revision() != revision {
+        // 残した一員があれば、数と合わせて ERASE が言っている。
+        if doc.revision() != revision && kept.is_empty() {
             // 打った ERASE と違って履歴に何も残らないので、消した数を残す（画面の外の図形も消える）。
             self.cmdline
-                .info(format!("{count} 個のオブジェクトを消しました{kept}"));
+                .info(format!("{count} 個のオブジェクトを消しました"));
         }
     }
 

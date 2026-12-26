@@ -551,13 +551,43 @@ fn a_negative_radius_is_opened_as_the_same_shape() {
     }
 }
 
-/// 角度が式で決まる円弧は、角度を回しても式が元に戻すので、触らないこと。
+/// 半径と角度に式の無い中身の円弧は、ほかの値が式でも直すこと。
+#[test]
+fn a_negative_radius_with_a_bound_center_is_repaired() {
+    use cad_core::command::{DefineComponent, SetBinding};
+    use cad_core::component::{Binding, Slot};
+
+    let mut doc = Document::new();
+    let arc = Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0);
+    let contents = vec![Entity::new(Geometry::Arc(arc), LayerId::ZERO)];
+    let define = DefineComponent::new("COMPONENT", "弧", Point2::ORIGIN, contents);
+    doc.apply(Box::new(define)).expect("定義");
+    let def = doc.definitions().by_name("弧").expect("あるはず");
+    let center = Binding::new(
+        0,
+        Slot::ArcCx,
+        cad_core::expr::parse("1 + 2").expect("解析"),
+    );
+    doc.apply(Box::new(SetBinding::new("BIND", def, center)))
+        .expect("束縛");
+    let mut bytes = write::write_to_bytes(&doc);
+    negate_first(&mut bytes, &[8.5]);
+
+    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("1 個を、同じ形のまま"), "{warnings:?}");
+    let (_, def) = loaded.definitions().iter().next().expect("定義");
+    assert!(matches!(&def.entities[0].geom, Geometry::Arc(a) if a.radius > 0.0));
+}
+
+/// 半径か角度が式で決まる円弧は、片方だけを直すと形が変わるので触らず、残した数を知らせること。
 #[test]
 fn a_negative_radius_with_bound_angles_is_left_alone() {
     let mut bytes = write::write_to_bytes(&build_parametric_doc());
     negate_first(&mut bytes, &[1.0, 0.0, 1.0]);
     let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
-    assert_eq!(warnings, Vec::<String>::new());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("1 個は、"), "{warnings:?}");
     let (_, def) = loaded.definitions().iter().next().expect("定義");
     let Geometry::Arc(arc) = &def.entities[1].geom else {
         panic!("円弧のはず");

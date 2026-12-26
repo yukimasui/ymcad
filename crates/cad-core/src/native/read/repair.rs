@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 use super::{DefinitionRecord, EntityRecord, GeomRecord};
+use crate::component::Slot;
 use crate::error::quoted_names;
 use crate::geom::tolerance::wrap_2pi;
 use crate::integrity::{closing_references, Reference};
@@ -124,19 +125,20 @@ fn missing_layers(definitions: &[DefinitionRecord], entities: &[EntityRecord]) -
 
 /// 負の半径を、同じ形になる正の半径に直す（Issue #155）。
 ///
-/// 負の半径の点は中心の反対側に来るので、円弧は角度も半周回す。式で決まる値のある中身の円弧は、
-/// 角度を回しても式が元の角度に戻すので、触らない。
+/// 負の半径の点は中心の反対側に来るので、円弧は角度も半周回す。半径か角度が式で決まる中身の円弧は、
+/// 片方だけを直すと形が変わるので触らず、残したことを知らせる。
 fn negative_radii(
     definitions: &mut [DefinitionRecord],
     entities: &mut [EntityRecord],
-) -> Option<String> {
-    let mut count = 0;
+) -> Vec<String> {
+    let (mut count, mut left) = (0, 0);
     let mut repair = |rec: &mut EntityRecord, is_bound: bool| match &mut rec.geom {
         GeomRecord::Plain(Geometry::Circle(c)) if c.radius < 0.0 => {
             c.radius = -c.radius;
             count += 1;
         }
-        GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 && !is_bound => {
+        GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 && is_bound => left += 1,
+        GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 => {
             a.radius = -a.radius;
             a.start_angle = wrap_2pi(a.start_angle + PI);
             a.end_angle = wrap_2pi(a.end_angle + PI);
@@ -148,14 +150,26 @@ fn negative_radii(
         repair(rec, false);
     }
     for def in definitions {
-        let bound: BTreeSet<usize> = def.bindings.iter().map(|b| b.entity).collect();
+        let shapes = |slot| matches!(slot, Slot::ArcR | Slot::ArcStart | Slot::ArcEnd);
+        let bindings = def.bindings.iter().filter(|b| shapes(b.slot));
+        let bound: BTreeSet<usize> = bindings.map(|b| b.entity).collect();
         for (at, rec) in def.entities.iter_mut().enumerate() {
             repair(rec, bound.contains(&at));
         }
     }
-    (count > 0).then(|| {
-        format!("半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました")
-    })
+    let mut warnings = Vec::new();
+    if count > 0 {
+        warnings.push(format!(
+            "半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました"
+        ));
+    }
+    if left > 0 {
+        warnings.push(format!(
+            "コンポーネントの中の、半径が負の値の円弧 {left} 個は、半径か角度が式で決まるので直していません。\
+             コンポーネントを編集して、形を確かめてください"
+        ));
+    }
+    warnings
 }
 
 /// 同じ名前のグループが 2 つあれば、図形の所属を最初のほうへ寄せる。

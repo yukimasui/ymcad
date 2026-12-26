@@ -15,6 +15,7 @@ use cad_core::{CadError, Command, Document, EntityId, Geometry};
 use crate::cmdline::coord;
 use crate::editing::EditSession;
 use crate::properties::fmt_short;
+use crate::selection;
 
 use super::offset::reason;
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
@@ -43,7 +44,15 @@ impl Tool for EraseTool {
                 if targets.is_empty() {
                     return StepOutcome::Finish;
                 }
-                StepOutcome::Apply(Box::new(DeleteEntities::new("ERASE", targets)))
+                let kept = selection::kept_note(ctx.doc, ctx.selection);
+                let count = targets.len();
+                let delete = Box::new(DeleteEntities::new("ERASE", targets));
+                if kept.is_empty() {
+                    StepOutcome::Apply(delete)
+                } else {
+                    let note = format!("{count} 個のオブジェクトを消しました{kept}");
+                    StepOutcome::ApplyAndTell(delete, note)
+                }
             }
             _ => StepOutcome::Reject("Enter で削除を実行してください".to_owned()),
         }

@@ -845,27 +845,54 @@ fn the_add_and_move_rows_stay_while_the_layer_list_scrolls() {
     }
 }
 
-/// グループの一部だけがロックされていると、消した・切り取った後に、残した数を言う（Issue #155）。
+/// グループの一部だけがロックか非表示だと、消した・切り取った後に、残した数を言う（Issue #155）。
 #[test]
 fn erasing_part_of_a_group_tells_what_was_kept() {
     use crate::cmdline::keys::DrawingKey;
-    for (key, done) in [
-        (DrawingKey::Erase, "消しました"),
-        (DrawingKey::Cut, "切り取りました"),
-    ] {
+    let ways = [
+        (Some(DrawingKey::Erase), "消しました"),
+        (Some(DrawingKey::Cut), "切り取りました"),
+        (None, "消しました"),
+    ];
+    let kept = [
+        (&["壁"][..], &[][..], "ロックしたレイヤの 1 個"),
+        (&[], &["壁"], "隠れているレイヤの 1 個"),
+        (&["壁"], &["0"], "ロックしたレイヤ・隠れているレイヤの 2 個"),
+    ];
+    let all = ways
+        .iter()
+        .flat_map(|way| kept.iter().map(move |k| (way, k)));
+    for ((key, done), (locked, hidden, whose)) in all {
         let mut h = flat();
-        for name in ["壁", "家具"] {
+        for name in ["0", "壁", "家具"]
+            .iter()
+            .filter(|n| hidden.contains(&"0") || **n != "0")
+        {
             click_on(&mut h, name);
         }
         run(&mut h, "G");
         press(&mut h, egui::Key::Enter);
         press(&mut h, egui::Key::Escape);
-        lock(&mut h, "壁");
+        for name in *locked {
+            lock(&mut h, name);
+        }
+        for name in *hidden {
+            set(&mut h, name, |p| p.visible(false));
+        }
         click_on(&mut h, "家具");
-        let app = h.state_mut();
-        app.session.handle_drawing_key(key, &mut app.doc);
-        settle(&mut h);
-        let note = "ロックしたレイヤの 1 個は残しました";
-        assert_eq!(last_line(&h), format!("1 個のオブジェクトを{done}。{note}"));
+        if let Some(key) = key {
+            let app = h.state_mut();
+            app.session.handle_drawing_key(*key, &mut app.doc);
+            settle(&mut h);
+        } else {
+            run(&mut h, "E");
+        }
+        let note = format!("1 個のオブジェクトを{done}。{whose}は残しました");
+        assert_eq!(last_line(&h), note, "{key:?}");
+        let lines = h.state().session.cmdline.history();
+        let told = lines
+            .filter(|l| l.text.contains("個のオブジェクトを"))
+            .count();
+        assert_eq!(told, 1, "2 回は言わない");
     }
 }

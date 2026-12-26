@@ -379,8 +379,8 @@ pub fn whole_groups_of(doc: &Document, selection: &Selection) -> BTreeSet<GroupI
     groups
 }
 
-/// `selection` のグループのうち、ロックしたレイヤにあって選べない一員の数を言う。消した・切り取った知らせに
-/// 続ける（無ければ空）。グループごと消えたと思わせない。
+/// `selection` のグループのうち、ロックか非表示のレイヤにあって選べない一員の数を言う。消した・切り取った
+/// 知らせに続ける（無ければ空）。グループごと消えたと思わせない。
 #[must_use]
 pub fn kept_note(doc: &Document, selection: &Selection) -> String {
     let groups = groups_of(doc, selection);
@@ -388,14 +388,17 @@ pub fn kept_note(doc: &Document, selection: &Selection) -> String {
         return String::new();
     }
     let is_locked = |e: &Entity| doc.layers().get(e.layer).is_some_and(|l| l.locked);
-    let entities = doc.entities().iter();
-    let kept = entities
-        .filter(|(_, e)| e.group.is_some_and(|g| groups.contains(&g)) && is_locked(e))
-        .count();
-    if kept == 0 {
-        return String::new();
-    }
-    format!("。ロックしたレイヤの {kept} 個は残しました")
+    let entities = doc.entities().iter().map(|(_, e)| e);
+    let members = entities.filter(|e| e.group.is_some_and(|g| groups.contains(&g)));
+    let kept = members.filter(|e| !is_selectable(doc, e));
+    let (locked, hidden): (Vec<_>, Vec<_>) = kept.partition(|e| is_locked(e));
+    let whose = match (locked.is_empty(), hidden.is_empty()) {
+        (true, true) => return String::new(),
+        (false, true) => "ロックしたレイヤ",
+        (true, false) => "隠れているレイヤ",
+        (false, false) => "ロックしたレイヤ・隠れているレイヤ",
+    };
+    format!("。{whose}の {} 個は残しました", locked.len() + hidden.len())
 }
 
 /// `groups` の、選べる一員すべて（[`expand_to_group`] と同じ判定）。
