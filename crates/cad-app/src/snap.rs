@@ -27,12 +27,16 @@
 //! 判定の基準がカーソルではなく **吸着点** である点が肝。カーソル基準だと、
 //! 吸着した瞬間に基準が動いてしまい履歴が効かない。
 
+use std::rc::Rc;
+
 use cad_core::geom::Point2;
 use cad_core::snap::{
     detect, detect_best, detect_on_shapes, SnapBase, SnapCandidate, SnapKind, SnapModes, SnapQuery,
     SpatialIndex,
 };
 use cad_core::Document;
+
+use crate::nearby::NearbyIndex;
 
 /// 未吸着から吸着へ移る半径 [px]。
 const ACQUIRE_RADIUS_PX: f32 = 10.0;
@@ -94,11 +98,10 @@ pub enum SnapStatus {
 pub struct SnapState {
     enabled: bool,
     modes: SnapModes,
-    index: SpatialIndex,
-    /// インデックスを作ったときの図面の版番号。
-    index_revision: u64,
-    /// インデックスがまだ一度も作られていないか。
-    index_valid: bool,
+    nearby: NearbyIndex,
+    index: Rc<SpatialIndex>,
+    /// `index` を作ったときの図面の版番号。まだ無ければ `None`。
+    index_revision: Option<u64>,
     /// 現在吸着している候補。
     held: Option<SnapCandidate>,
     /// 直前の [`Self::update`] の基準点。変わったら、掴んでいる垂線・接点は当てにならない。
@@ -118,9 +121,9 @@ impl SnapState {
         Self {
             enabled: true,
             modes: SnapModes::default(),
-            index: SpatialIndex::default(),
-            index_revision: 0,
-            index_valid: false,
+            nearby: NearbyIndex::default(),
+            index: Rc::default(),
+            index_revision: None,
             held: None,
             from: None,
         }
@@ -185,20 +188,25 @@ impl SnapState {
     /// 偶然一致すると、[`Self::refresh_index`] が前の図面の索引を使い回してしまう（Issue #65）。
     /// ON/OFF とスナップ種別の設定は利用者の設定なので残す。
     pub fn document_replaced(&mut self) {
-        self.index = SpatialIndex::default();
-        self.index_revision = 0;
-        self.index_valid = false;
+        self.nearby.clear();
+        self.index = Rc::default();
+        self.index_revision = None;
         self.held = None;
+    }
+
+    /// 使っている索引。`hover` と共有する。
+    #[must_use]
+    pub fn nearby(&self) -> &NearbyIndex {
+        &self.nearby
     }
 
     /// インデックスを必要なら作り直す。
     fn refresh_index(&mut self, doc: &Document) {
-        if self.index_valid && self.index_revision == doc.revision() {
+        if self.index_revision == Some(doc.revision()) {
             return;
         }
-        self.index = SpatialIndex::build(doc);
-        self.index_revision = doc.revision();
-        self.index_valid = true;
+        self.index = self.nearby.of(doc);
+        self.index_revision = Some(doc.revision());
         // 図面が変わったら、掴んでいた点はもう当てにならない。
         self.held = None;
     }
@@ -480,11 +488,10 @@ mod tests {
         let doc = doc_with_line();
         let mut s = SnapState::new();
         s.update(&doc, Point2::new(1.0, 0.0), 5.0, 8.0, None, None);
-        let rev = s.index_revision;
+        assert_eq!(s.index_revision, Some(doc.revision()));
 
         s.update(&doc, Point2::new(2.0, 0.0), 5.0, 8.0, None, None);
-        assert_eq!(s.index_revision, rev, "版が同じなら再構築しない");
-        assert_eq!(rev, doc.revision());
+        assert_eq!(s.nearby.built(), 1, "版が同じなら再構築しない");
     }
 
     /// 図面の入れ替えで索引を捨てること。版番号が同じでも新しい図面の点を引く（Issue #65）。

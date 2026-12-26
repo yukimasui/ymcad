@@ -358,12 +358,14 @@ impl CadApp {
     /// 初期状態のアプリを作る。
     #[must_use]
     pub fn new(font_status: Option<String>) -> Self {
+        let snap = SnapState::new();
+        let hover = Hover::sharing(snap.nearby().clone());
         Self {
             doc: Document::new(),
             viewport: Viewport::default(),
             views: ViewHistory::default(),
             session: Session::new(),
-            snap: SnapState::new(),
+            snap,
             drafting: Drafting::new(),
             grid: Grid {
                 is_shown: true,
@@ -385,7 +387,7 @@ impl CadApp {
             title: String::new(),
             quitting: false,
             snapped: None,
-            hover: Hover::new(),
+            hover,
             rect_drag: None,
             ignore_release: false,
             popup_was_open: false,
@@ -2402,7 +2404,7 @@ impl CadApp {
         // インスタンスの展開結果（版番号が重なると前の図面の定義で描かれる）。
         *resolved = ResolvedInstances::new();
         // ピック用の索引・ホバーの結果・結果プレビューの境界の列（PR #63 のレビュー B1）。
-        *hover = Hover::new();
+        *hover = Hover::sharing(snap.nearby().clone());
         // 改名中・色見本表示中のレイヤ ID。
         layer_panel.document_replaced();
         // 選択の要約と、編集中の値（打ちかけ・ドラッグ中）と理由（#31 段階 2）。編集中の値は版番号に

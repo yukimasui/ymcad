@@ -33,6 +33,7 @@ mod jp_font;
 mod layer_panel;
 mod layer_status;
 mod name_filter;
+mod nearby;
 mod notice;
 mod print;
 mod probe;
