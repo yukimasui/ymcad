@@ -27,7 +27,7 @@ fn draw(h: &mut Harness<'_, CadApp>) {
     h.run_steps(STEPS);
 }
 
-fn right_click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
+pub(super) fn right_click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
     h.hover_at(pos);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {

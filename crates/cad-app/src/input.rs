@@ -7,12 +7,13 @@
 //! （Phase 2 では `Z` → `E` を暫定の状態機械で処理していたが、
 //! Phase 3 でコマンドラインへ統合した）。ここが扱うのはマウスだけ。
 
-use cad_core::geom::Aabb;
+use cad_core::geom::{Aabb, Vec2};
 
 use crate::viewport::Viewport;
 
-/// ホイールの移動量がこの points ぶんで 1 段ズームする。
-const SCROLL_POINTS_PER_ZOOM_STEP: f32 = 50.0;
+/// ホイールの移動量がこの points ぶんで 1 段ズームする。ホイール 1 目盛り（egui の `line_scroll_speed` の
+/// 既定 40）で、ちょうど 1 段になる。トラックパッドは、指を動かした量のとおり。
+const SCROLL_POINTS_PER_ZOOM_STEP: f32 = 40.0;
 /// 1 段あたりのズーム倍率。
 const ZOOM_STEP: f64 = 1.1;
 
@@ -27,6 +28,16 @@ pub enum ViewAction {
     ZoomExtents,
     /// 図面範囲にフィットする（ZOOM ALL）。
     ZoomAll,
+    /// この範囲を画面いっぱいに出す（ZOOM の窓）。
+    ZoomWindow(Aabb),
+    /// この範囲が、まわりに少し余白を残して収まるようにする（ZOOM の `O`）。
+    ZoomTo(Aabb),
+    /// 画面の真ん中を動かさずに、今の何倍かにする（ZOOM の `2X`）。
+    ZoomBy(f64),
+    /// 前の表示に戻す（ZOOM の `P`）。
+    Previous,
+    /// モデル座標でこれだけ、図をずらす（PAN）。
+    PanBy(Vec2),
     /// この範囲が見えるようにする。もう全部見えていれば、視点を動かさない。
     Reveal(Aabb),
 }
@@ -54,6 +65,13 @@ pub fn collect_view_actions(
 
     if !response.contains_pointer() {
         return actions;
+    }
+
+    // ---- 全体表示: 中ボタンのダブルクリック ----
+    //
+    // 6px より大きく動かせば egui がドラッグとみなすので、続けてパンしても全体表示にはならない。
+    if response.double_clicked_by(egui::PointerButton::Middle) && !pan_spent {
+        actions.push(ViewAction::ZoomAll);
     }
 
     // ---- ズーム: ホイール ----
@@ -93,7 +111,7 @@ mod tests {
     use super::*;
     use cad_core::geom::tolerance::eq_len;
 
-    /// ホイール 1 ノッチ（50 points 相当）でちょうど 1 段ズームすること。
+    /// 1 段ぶんの移動量で、ちょうど 1 段ズームすること。
     #[test]
     fn one_wheel_notch_is_one_zoom_step() {
         let steps = f64::from(SCROLL_POINTS_PER_ZOOM_STEP / SCROLL_POINTS_PER_ZOOM_STEP);
@@ -104,8 +122,8 @@ mod tests {
     /// ホイールを奥へ回すと拡大、手前へ回すと縮小になること。
     #[test]
     fn wheel_direction_maps_to_zoom_direction() {
-        let zoom_in = ZOOM_STEP.powf(f64::from(SCROLL_POINTS_PER_ZOOM_STEP) / 50.0);
-        let zoom_out = ZOOM_STEP.powf(f64::from(-SCROLL_POINTS_PER_ZOOM_STEP) / 50.0);
+        let zoom_in = ZOOM_STEP.powf(f64::from(SCROLL_POINTS_PER_ZOOM_STEP) / 40.0);
+        let zoom_out = ZOOM_STEP.powf(f64::from(-SCROLL_POINTS_PER_ZOOM_STEP) / 40.0);
         assert!(zoom_in > 1.0, "奥へ回したら拡大");
         assert!(zoom_out < 1.0, "手前へ回したら縮小");
         // 往復すれば元に戻る。
