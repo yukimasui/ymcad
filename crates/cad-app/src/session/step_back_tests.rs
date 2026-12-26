@@ -407,6 +407,11 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         // 円の中 → 図形を指して、もう 1 つ。
         ("HATCH", vec![C(203.0, -104.0), T("S")]),
         ("HATCH", vec![T("S"), C(210.0, -100.0), T("S")]),
+        ("ARRAY", picked(&[T("0,0"), T("@20,10"), T("3")])),
+        (
+            "ARRAY",
+            picked(&[T("P"), T("0,0"), T("T"), T("A"), T("180"), T("A")]),
+        ),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),

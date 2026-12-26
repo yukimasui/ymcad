@@ -13,6 +13,7 @@
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
 pub mod area;
+pub mod array;
 pub mod component;
 pub mod dimension;
 pub mod draw;
@@ -112,6 +113,8 @@ pub enum StepOutcome {
     ///
     /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// [`Self::ApplyAndTell`] に加えて、適用できたら設定も覚える（ARRAY）。
+    ApplyRememberAndFinish(Box<dyn Command>, ToolSettings, String),
     /// コマンドを適用して終了し、適用できたら 1 行知らせて、増えた図形を選ぶ（貼り付け）。
     ApplyAndSelect(Box<dyn Command>, String),
     /// 選んだ図形を、`base` を基点にしてクリップボードへ置いて終わる（`COPYBASE`）。
@@ -213,6 +216,8 @@ pub struct ToolSettings {
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
+    /// ARRAY の値。
+    pub array: array::ArraySettings,
     /// 図形を動かしたとき、測っている寸法も一緒に動かすか。画面からは切り替えられない。
     pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
@@ -230,6 +235,7 @@ impl Default for ToolSettings {
             rectangle_radius: 0.0,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
+            array: array::ArraySettings::default(),
             dimensions_follow: true,
             text: text::TextSettings::default(),
         }
@@ -909,6 +915,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["O", "OF"],
         summary: "平行な複写（距離・通過点）",
         kind: CommandKind::Tool(|| Box::new(offset::OffsetTool::default())),
+    },
+    CommandSpec {
+        name: "ARRAY",
+        aliases: &["AR"],
+        summary: "等間隔に並べて複写（縦横・円形）",
+        kind: CommandKind::Tool(|| Box::new(array::ArrayTool::default())),
     },
     CommandSpec {
         name: "GROUP",

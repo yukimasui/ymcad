@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 15] = [
+const TOOL_SOURCES: [&str; 16] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -43,6 +43,7 @@ const TOOL_SOURCES: [&str; 15] = [
     include_str!("../tools/grip.rs"),
     include_str!("../tools/hatch.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/array.rs"),
     include_str!("../tools/layer.rs"),
     include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
@@ -568,6 +569,16 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(30.0, 5.0)
         .enter();
     w.esc().text("E").esc();
+    // 値を覚える前と後。
+    for _ in 0..2 {
+        for spacing in ["@0,500", "@500,500"] {
+            w.esc().text("AR").text("ALL").enter().text("R");
+            w.text("0,0").text(spacing).text("2").text("2");
+        }
+        w.esc().text("AR").text("ALL").enter().text("P");
+        w.text("0,0").text("A").text("90").text("2");
+        w.esc().text("AR").text("ALL").enter().text("R").esc();
+    }
     w.esc().text("G").text("ALL").enter().enter();
     w.esc().text("UNG").esc();
     w.esc().text("X").esc();
@@ -702,6 +713,10 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         .into_iter()
         .map(|(name, script)| [&[T(name)], &script[..]].concat());
     let corner = [T("PL"), T("300,0"), T("320,0"), T("320,20"), E];
+    let picked = [T("AR"), C(2.0, 0.0), E];
+    let array = |rest: &[Act]| [&picked[..], rest].concat();
+    let grid = array(&[T("0,0"), T("@20,3"), T("2"), T("2")]);
+    let ring = array(&[T("P"), T("0,0"), T("2")]);
     // コマンドごとの台本に無い段階。
     let more = [
         // グリップ（線を選んで、端点を掴む）。
@@ -728,6 +743,11 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // ポリラインの角をまとめて（`CLICKS` の最後が、その上）。
         [&corner[..], &[T("F"), T("P")]].concat(),
         [&corner[..], &[T("CHA"), T("P")]].concat(),
+        // 並べた後の 2 回目（前の値がある。図形は選んだまま）と、片方の向きだけ。
+        [&grid[..], &[T("AR"), T("0,0"), T("@20,3")]].concat(),
+        [&grid[..], &[T("AR"), T("0,0"), T("@0,3")]].concat(),
+        array(&[T("0,0"), T("@0,3")]),
+        [&ring[..], &[T("AR"), T("0,0")]].concat(),
         // 選んでから始めたとき。
         [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
         [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),

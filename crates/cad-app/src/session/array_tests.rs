@@ -1,0 +1,294 @@
+//! ARRAY（等間隔に並べる）の `Session` での振る舞い（Issue #129、ADR-0088）。
+
+use super::*;
+use cad_core::command::{AddEntities, CreateGroup, DefineComponent, InsertInstance};
+use cad_core::component::Placement;
+use cad_core::geom::{Circle, Line, Polyline, Xline};
+use cad_core::{Entity, LayerId};
+
+const PICK: f64 = 0.5;
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn line(ax: f64, ay: f64, bx: f64, by: f64) -> Geometry {
+    Geometry::Line(Line::new(p(ax, ay), p(bx, by)))
+}
+
+fn feed(s: &mut Session, doc: &mut Document, text: &str) {
+    s.handle_submission(Submission::Text(text.to_owned()), doc);
+}
+
+fn enter(s: &mut Session, doc: &mut Document) {
+    s.handle_submission(Submission::Empty, doc);
+}
+
+fn click(s: &mut Session, doc: &mut Document, at: Point2) {
+    s.set_cursor(Some(at));
+    s.handle_click(at, false, PICK, doc, &mut selection::ScanAll);
+}
+
+/// `geoms` を描いて、全部を選んだところ。
+fn drawing(geoms: impl IntoIterator<Item = Geometry>) -> (Session, Document) {
+    let mut doc = Document::new();
+    let entities = geoms.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
+    doc.apply(Box::new(AddEntities::many("LINE", entities.collect())))
+        .expect("描ける");
+    let mut s = Session::new();
+    s.set_px_len(1.0);
+    s.select_all(&doc);
+    (s, doc)
+}
+
+/// 線分の始点。
+fn starts(doc: &Document) -> Vec<(f64, f64)> {
+    let start = |e: &Entity| match &e.geom {
+        // 丸めの誤差を落とす。
+        Geometry::Line(l) => ((l.a.x * 1e6).round() / 1e6, (l.a.y * 1e6).round() / 1e6),
+        other => panic!("線分ではない: {other:?}"),
+    };
+    // -0 を 0 にそろえる。
+    let plain = |(x, y): (f64, f64)| (x + 0.0, y + 0.0);
+    let all = doc.entities().iter().map(|(_, e)| plain(start(e)));
+    all.collect()
+}
+
+fn last_error(s: &Session) -> Option<&str> {
+    let lines = s.cmdline.history();
+    lines
+        .filter(|l| l.kind == LineKind::Error)
+        .last()
+        .map(|l| l.text.as_str())
+}
+
+/// マウスだけで縦横に並べる。決める前に、できる図形と個数が見え、見えたとおりになる。`Ctrl+Z` 1 回で戻る。
+#[test]
+fn a_grid_is_placed_with_the_mouse_alone() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    feed(&mut s, &mut doc, "AR");
+    click(&mut s, &mut doc, p(0.0, 0.0));
+    assert_eq!(s.preview(Some(p(10.0, 20.0)), &doc).len(), 3, "2 × 2 の隣");
+    click(&mut s, &mut doc, p(10.0, 20.0));
+
+    // 端の位置は、いちばん近い個数になる。反対側へも伸ばせる。
+    let far = p(-32.0, 41.0);
+    s.set_cursor(Some(far));
+    assert_eq!(s.preview(Some(far), &doc).len(), 11);
+    assert_eq!(
+        s.readout(Some(far), &doc).as_deref(),
+        Some("4 列 × 3 行（12 個）")
+    );
+    click(&mut s, &mut doc, far);
+    assert_eq!(s.active_command(), None);
+    let made = starts(&doc);
+    assert_eq!(made.len(), 12);
+    assert!(made.contains(&(-30.0, 40.0)) && made.contains(&(-10.0, 20.0)));
+
+    feed(&mut s, &mut doc, "UNDO");
+    assert_eq!(starts(&doc).len(), 1);
+}
+
+/// 横へまっすぐ動かしたつもりのクリックが少しずれても、1 列に並ぶ。打った座標のわずかな差は、そのまま使う。
+#[test]
+fn a_nearly_straight_click_makes_a_single_row() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    feed(&mut s, &mut doc, "AR");
+    click(&mut s, &mut doc, p(0.0, 0.0));
+    click(&mut s, &mut doc, p(50.0, 2.0));
+    assert!(s.prompt().starts_with("個数か"), "{}", s.prompt());
+    feed(&mut s, &mut doc, "3");
+    let made = starts(&doc);
+    assert_eq!(made.len(), 3);
+    assert!(made.iter().all(|(_, y)| *y == 0.0), "{made:?}");
+
+    // 長さだけを打っても同じ。
+    feed(&mut s, &mut doc, "UNDO");
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "AR");
+    click(&mut s, &mut doc, p(0.0, 0.0));
+    s.set_cursor(Some(p(50.0, 2.0)));
+    feed(&mut s, &mut doc, "20");
+    feed(&mut s, &mut doc, "3");
+    assert_eq!(starts(&doc), [(0.0, 0.0), (20.0, 0.0), (40.0, 0.0)]);
+
+    feed(&mut s, &mut doc, "UNDO");
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "AR");
+    click(&mut s, &mut doc, p(0.0, 0.0));
+    feed(&mut s, &mut doc, "@50,2");
+    assert!(s.prompt().starts_with("列の数か"), "{}", s.prompt());
+}
+
+/// 個数を打ってからクリックすると、打った数で決まる。クリックした所の個数にはならない。
+#[test]
+fn a_typed_count_wins_over_the_place_clicked() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    feed(&mut s, &mut doc, "AR");
+    feed(&mut s, &mut doc, "0,0");
+    feed(&mut s, &mut doc, "@10,10");
+    s.cmdline.fill_input("4".to_owned());
+    let far = p(85.0, 21.0);
+    s.set_cursor(Some(far));
+    assert_eq!(s.preview(Some(far), &doc).len(), 11, "4 列 × 3 行が見える");
+    click(&mut s, &mut doc, far);
+    assert!(s.prompt().contains("4 列"), "{}", s.prompt());
+    s.cmdline.fill_input("2".to_owned());
+    assert_eq!(s.preview(Some(far), &doc).len(), 7);
+    click(&mut s, &mut doc, far);
+    assert_eq!(starts(&doc).len(), 8);
+    assert!(!s.cmdline.has_input(), "次へ漏れない");
+}
+
+/// 円形に並べる。1 周なら最後の 1 個は元に重ならない。角度を決めれば、その端にも置く。
+#[test]
+fn a_ring_is_placed_around_a_center() {
+    let (mut s, mut doc) = drawing([line(9.0, 0.0, 11.0, 0.0)]);
+    for text in ["AR", "P"] {
+        feed(&mut s, &mut doc, text);
+    }
+    click(&mut s, &mut doc, p(0.0, 0.0));
+    // 真ん中が右にあるので、真上は 90°。
+    assert_eq!(s.readout(Some(p(1.0, 12.0)), &doc).as_deref(), Some("4 個"));
+    click(&mut s, &mut doc, p(1.0, 12.0));
+    assert_eq!(
+        starts(&doc),
+        [(9.0, 0.0), (0.0, 9.0), (-9.0, 0.0), (0.0, -9.0)]
+    );
+
+    // 種類は次回も同じ。時計回りに 90° の中へ 3 個、向きは変えない。
+    feed(&mut s, &mut doc, "UNDO");
+    s.select_all(&doc);
+    for text in ["AR", "0,0", "A", "-90", "T", "3"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let made = starts(&doc);
+    assert_eq!(made.len(), 3);
+    assert_eq!(made[2], (-1.0, -10.0), "真ん中が真下に来て、向きはそのまま");
+
+    // 3 回目は、値を打たずに同じものが並ぶ。
+    feed(&mut s, &mut doc, "UNDO");
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "AR");
+    feed(&mut s, &mut doc, "0,0");
+    enter(&mut s, &mut doc);
+    assert_eq!(starts(&doc), made);
+}
+
+/// 縦横の値も次回に使え、`Enter` だけで同じものが並ぶ。
+#[test]
+fn the_last_grid_is_repeated_with_enter() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    for text in ["AR", "0,0", "@10,-20", "3", "2"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let made = starts(&doc);
+    assert_eq!(made.len(), 6);
+    feed(&mut s, &mut doc, "UNDO");
+    s.select_all(&doc);
+    for text in ["AR", "0,0"] {
+        feed(&mut s, &mut doc, text);
+    }
+    enter(&mut s, &mut doc);
+    enter(&mut s, &mut doc);
+    assert_eq!(starts(&doc), made);
+}
+
+/// 多すぎる数は、決める前から理由が出て、作らずに断る。同じ段階のまま打ち直せる。
+#[test]
+fn too_many_copies_are_refused_before_anything_is_made() {
+    let dense = Polyline::new((0..99).map(|i| p(f64::from(i), 0.0)).collect(), false);
+    let (mut s, mut doc) = drawing([Geometry::Polyline(dense)]);
+    for text in ["AR", "0,0", "@0,10"] {
+        feed(&mut s, &mut doc, text);
+    }
+    // 頂点も数えるので、線 1 本でも 100 個ぶん。
+    feed(&mut s, &mut doc, "502");
+    let why = "多すぎます（この図形は 501 個まで並べられます）";
+    assert_eq!(last_error(&s), Some(why));
+    assert_eq!(s.readout(Some(p(0.0, 9e9)), &doc).as_deref(), Some(why));
+    assert!(s.preview(Some(p(0.0, 9e9)), &doc).is_empty());
+    for bad in ["1", "2.5", "-3"] {
+        feed(&mut s, &mut doc, bad);
+        assert_eq!(doc.entities().len(), 1, "{bad}");
+        assert_eq!(s.active_command(), Some("ARRAY"), "{bad}");
+    }
+    feed(&mut s, &mut doc, "501");
+    assert_eq!(doc.entities().len(), 501);
+}
+
+/// 数が多いときの仮の形は、枠だけにして、いつも数えられるほどに抑える。
+#[test]
+fn the_ghost_stays_light_for_many_copies() {
+    let circles = (0..50).map(|i| Geometry::Circle(Circle::new(p(f64::from(i), 0.0), 0.4)));
+    let (mut s, mut doc) = drawing(circles);
+    for text in ["AR", "0,0", "@100,100"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let boxes = s.preview(Some(p(1900.0, 1900.0)), &doc);
+    assert_eq!(boxes.len(), 400, "1 個ずつの枠（最後の 1 つは重ねる）");
+    assert!(boxes.iter().all(|g| matches!(g, Geometry::Polyline(_))));
+    let edges = s.preview(Some(p(2900.0, 2900.0)), &doc);
+    assert_eq!(edges.len(), 900, "900 個もまだ全部");
+    s.handle_submission(Submission::Cancel, &mut doc);
+
+    // 作図線には枠が無いので、線のまま間を引く。
+    let across = Geometry::Xline(Xline::new(p(0.0, 0.0), cad_core::geom::Vec2::Y).unwrap());
+    let (mut s, mut doc) = drawing([across]);
+    for text in ["AR", "0,0", "@1,0"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let lines = s.preview(Some(p(40_000.0, 0.0)), &doc);
+    assert!((500..=1001).contains(&lines.len()), "{}", lines.len());
+}
+
+/// グループと部品は、COPY と同じく元のグループ・元の定義のまま増える。
+#[test]
+fn groups_and_parts_are_copied_like_copy_does() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    let part = vec![Entity::new(line(0.0, 0.0, 1.0, 1.0), LayerId::ZERO)];
+    let define = DefineComponent::new("TEST", "窓", Point2::ORIGIN, part);
+    doc.apply(Box::new(define)).unwrap();
+    let def = doc.definitions().by_name("窓").unwrap();
+    let place = Placement {
+        origin: p(20.0, 0.0),
+        rotation: 0.0,
+        scale: 1.0,
+        flipped: false,
+    };
+    doc.apply(Box::new(InsertInstance::new(
+        "TEST",
+        def,
+        place,
+        LayerId::ZERO,
+    )))
+    .unwrap();
+    let all = doc.entities().ids().collect();
+    doc.apply(Box::new(CreateGroup::new("GROUP", "組", all)))
+        .unwrap();
+    s.select_all(&doc);
+    for text in ["AR", "0,0", "@0,10", "3"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let group = doc.groups().by_name("組");
+    assert_eq!(doc.entities().len(), 6);
+    assert!(doc.entities().iter().all(|(_, e)| e.group == group));
+    let parts = doc.entities().iter();
+    let parts =
+        parts.filter(|(_, e)| matches!(&e.geom, Geometry::Instance(i) if i.definition == def));
+    assert_eq!(parts.count(), 3);
+}
+
+/// 回さずに円形に並べるとき、図形の真ん中が中心にあると、全部が重なるので断る。
+#[test]
+fn copies_that_would_all_overlap_are_refused() {
+    let (mut s, mut doc) = drawing([line(-1.0, 0.0, 1.0, 0.0)]);
+    for text in ["AR", "P", "0,0", "T", "4"] {
+        feed(&mut s, &mut doc, text);
+    }
+    assert_eq!(doc.entities().len(), 1);
+    assert!(last_error(&s).is_some_and(|e| e.contains("回します")));
+    feed(&mut s, &mut doc, "T");
+    feed(&mut s, &mut doc, "4");
+    assert_eq!(doc.entities().len(), 4);
+}

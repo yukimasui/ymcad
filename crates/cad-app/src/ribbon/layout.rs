@@ -140,6 +140,7 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `HELP` … どのタブでも出る「?」を、タブの行の右端に置く（`Ribbon::show`）
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 /// - `LAYISO` など、図形のレイヤの操作 … レイヤの欄の一覧の下（`layer_box.rs`）と、右クリックのメニューにある
+/// - `ARRAY` … リボンの並べ直しでまとめて置く
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
 pub static EXCLUDED: &[&str] = &[
@@ -165,6 +166,7 @@ pub static EXCLUDED: &[&str] = &[
     "LAYMCUR",
     "LAYLCK",
     "LAYULK",
+    "ARRAY",
 ];
 
 /// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセスの順に返す（テスト用）。

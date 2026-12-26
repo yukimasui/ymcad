@@ -1771,6 +1771,11 @@ impl Session {
             StepOutcome::ApplyAndTell(cmd, note) => {
                 self.apply_and_tell(cmd, name, Some(note), doc);
             }
+            StepOutcome::ApplyRememberAndFinish(cmd, settings, note) => {
+                if self.apply_and_tell(cmd, name, Some(note), doc) {
+                    self.settings = settings;
+                }
+            }
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
             }
@@ -2584,6 +2589,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 
 #[cfg(test)]
 mod calc_tests;
+
+#[cfg(test)]
+mod array_tests;
 
 #[cfg(test)]
 mod corner_tests;
