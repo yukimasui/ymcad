@@ -27,7 +27,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Key, Modifiers};
 
 use crate::properties::fmt_compact;
-use crate::properties_edit::{display_deg, parse_number};
+use crate::properties_edit::{display_deg, parse_number, read_value};
 use crate::session::Session;
 use crate::tools::text::{TextEntry, ALIGNS};
 use crate::tools::Immediate;
@@ -669,7 +669,7 @@ fn number(
         shown(*value)
     })
     .custom_formatter(|v, _| fmt_compact(v))
-    .custom_parser(|s| parse_number(s).ok())
+    .custom_parser(|s| read_value(s).ok().map(|(v, _)| v))
 }
 
 /// 揃えの 9 マス。塗ってあるマスが、クリックした位置に来る側。押したマスの揃えを返す。

@@ -26,6 +26,7 @@ use cad_core::expr::{ParamType, Value};
 use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
+use crate::properties_edit::read_value;
 use crate::selection::Selection;
 use crate::tools::component::insert_refusal;
 
@@ -383,7 +384,11 @@ impl ComponentPanel {
 
             match self.draft.ty {
                 DraftType::Number => {
-                    ui.add(egui::DragValue::new(&mut self.draft.number).speed(DRAG_SPEED));
+                    ui.add(
+                        egui::DragValue::new(&mut self.draft.number)
+                            .speed(DRAG_SPEED)
+                            .custom_parser(typed_value),
+                    );
                 }
                 DraftType::Bool => {
                     ui.checkbox(&mut self.draft.boolean, "");
@@ -422,9 +427,15 @@ impl ComponentPanel {
                 let response = match decl.range {
                     // 範囲があるならスライダ。端が見えるので操作しやすい。
                     Some((lo, hi)) => ui.add(
-                        egui::Slider::new(&mut v, lo..=hi).clamping(egui::SliderClamping::Always),
+                        egui::Slider::new(&mut v, lo..=hi)
+                            .clamping(egui::SliderClamping::Always)
+                            .custom_parser(typed_value),
                     ),
-                    None => ui.add(egui::DragValue::new(&mut v).speed(DRAG_SPEED)),
+                    None => ui.add(
+                        egui::DragValue::new(&mut v)
+                            .speed(DRAG_SPEED)
+                            .custom_parser(typed_value),
+                    ),
                 };
                 // `changed()` はドラッグ中も真になる。コマンドは 1 手ずつ積まれるが、
                 // Undo で 1 段ずつ戻るのは「動かした量が戻る」ので自然。
@@ -456,6 +467,11 @@ impl ComponentPanel {
             }
         }
     }
+}
+
+/// 数値の欄に打たれた数値か式の値（ADR-0073）。束縛にはせず、計算した値だけを入れる。
+fn typed_value(text: &str) -> Option<f64> {
+    read_value(text).ok().map(|(v, _)| v)
 }
 
 impl ParamDraft {

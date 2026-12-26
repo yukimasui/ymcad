@@ -51,8 +51,8 @@ use crate::properties::{
 use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_dimension;
 use crate::properties_edit::{
-    display_value, edit_number, edit_toggle, loses_closing_arc, parse_number, same_on_screen,
-    Field, Toggle, CLOSING_ARC_LOST,
+    display_value, edit_number, edit_toggle, loses_closing_arc, put_number, read_value,
+    same_on_screen, Field, Toggle, CLOSING_ARC_LOST,
 };
 use crate::properties_narrow;
 use crate::properties_text::{self, ContentField, MIXED};
@@ -166,12 +166,12 @@ fn field_text(field: Field, value: f64) -> String {
     }
 }
 
-/// 欄に打たれた値。欄に出ている「（混在）」「なし」は、そのまま確定しても元の値になる。
-fn parse_field(field: Field, text: &str) -> Result<f64, &'static str> {
+/// 欄に打たれた値と、式を計算した値か。欄に出ている「（混在）」「なし」は、そのまま確定しても元の値になる。
+fn parse_field(field: Field, text: &str) -> Result<(f64, bool), String> {
     match text.trim() {
-        MIXED => Ok(MIXED_VALUE),
-        NO_WRAP if field == Field::TextWrapWidth => Ok(0.0),
-        text => parse_number(text),
+        MIXED => Ok((MIXED_VALUE, false)),
+        NO_WRAP if field == Field::TextWrapWidth => Ok((0.0, false)),
+        text => read_value(text),
     }
 }
 
@@ -183,6 +183,8 @@ struct Target<'a> {
     geom: &'a Geometry,
     /// 同じ値にするほかの図形（文字か寸法を複数選んだとき）。
     others: &'a [EntityId],
+    /// 画面の表示で同じに見える値も入れるか（式を打ったとき）。
+    exact: bool,
 }
 
 impl Target<'_> {
@@ -201,8 +203,9 @@ impl Target<'_> {
         let others = self.others.iter();
         let others = others.filter_map(|id| entities.get(*id).map(|e| (*id, &e.geom)));
         let all = std::iter::once((self.id, self.geom)).chain(others);
+        let edit = if self.exact { put_number } else { edit_number };
         let edited = all.take(limit).map(|(id, geom)| {
-            let new = edit_number(geom, field, value)?;
+            let new = edit(geom, field, value)?;
             Ok(new.map(|g| (id, g)))
         });
         edited.filter_map(Result::transpose).collect()
@@ -695,6 +698,7 @@ impl PropertiesPanel {
             id,
             geom,
             others: &[],
+            exact: false,
         };
         // ドラッグ中は、表示だけの項目（円の直径・円周、円弧の掃引角・弧長、線分の中点など）も
         // 仮の形から出す。図形は仮の形に変わって見えるのに、数字だけ元のままになるのを防ぐ。
@@ -796,6 +800,7 @@ impl PropertiesPanel {
             id,
             geom: &first.geom,
             others: ids.get(1..).unwrap_or_default(),
+            exact: false,
         };
         let bindings: Vec<EntityBindings> = input.component_edit.map_or_else(Vec::new, |s| {
             let of = |id: &EntityId| EntityBindings::new(s.placement(), s.bindings(doc, *id));
@@ -871,6 +876,7 @@ impl PropertiesPanel {
         let shown = pending.unwrap_or(value);
         let mut v = shown;
         let parse_error = Cell::new(None);
+        let calculated = Cell::new(false);
 
         // ID は並び順ではなく（図形, 項目）で決める。選択が別の図形へ変わったとき、同じ位置の
         // 欄が前の図形の入力中の文字やフォーカスを引き継がない。理由の行が出入りして並びが
@@ -885,9 +891,11 @@ impl PropertiesPanel {
                     .custom_formatter(|n, _| field_text(field, n))
                     // 既定の読み取りは `nan`・`inf` を受け、全角数字を受けない。
                     .custom_parser(|s| {
-                        parse_field(field, s)
+                        let (v, is_sum) = parse_field(field, s)
                             .map_err(|e| parse_error.set(Some(e)))
-                            .ok()
+                            .ok()?;
+                        calculated.set(is_sum);
+                        Some(v)
                     })
                     // 打っている途中の値で図形を変えない。
                     .update_while_editing(false);
@@ -924,7 +932,7 @@ impl PropertiesPanel {
             if self.editing.is_some_and(|e| mine(&e)) {
                 // 数値として読めない・有限でない。値は元のまま。
                 self.end_edit(id, field);
-                self.set_note(id, Key::Number(field), revision, reason.to_owned());
+                self.set_note(id, Key::Number(field), revision, reason);
             }
             return;
         }
@@ -962,8 +970,14 @@ impl PropertiesPanel {
         }
         if v != shown {
             // Enter かフォーカス外れで、入力欄の文字が値になった。欄に出ていた丸めた値と
-            // 同じに見えるなら、打ち直していない（いまの値のまま）とみなす。
-            let entered = if same_on_screen(v, shown) { shown } else { v };
+            // 同じに見えるなら、打ち直していない（いまの値のまま）とみなす。式は打ち直したもの
+            // （`33.3333` を `100/3` に直す）。
+            let is_same = !calculated.get() && same_on_screen(v, shown);
+            let entered = if is_same { shown } else { v };
+            let target = Target {
+                exact: calculated.get(),
+                ..target
+            };
             self.commit(target, field, entered, commands);
         } else if response.lost_focus() {
             match session.and_then(|e| e.pending) {

@@ -477,22 +477,39 @@ fn an_arc_cannot_be_given_a_zero_sweep() {
     assert_eq!(a.end_angle, std::f64::consts::PI, "終了角は元の値のまま");
 }
 
-/// 式（`100+20`）を打ったときの理由は、式が使えないことも伝える（Issue #78 の 2）。
+/// 式を打って Enter で、計算した値が入る（Issue #135）。1 回の取り消しで戻る。
 #[test]
-fn an_expression_is_refused_and_the_reason_says_expressions_are_not_supported() {
+fn an_expression_is_calculated() {
+    let (mut h, id) = one_line();
+    let depth = undo_depth(&h);
+    enter_value(&mut h, "終点 X", "1200-45*2");
+    assert_eq!(line_of(&h, id).b.x.to_bits(), 1110.0_f64.to_bits());
+    assert_eq!(undo_depth(&h), depth + 1);
+    enter_value(&mut h, "終点 X", "（１＋２）＊５０");
+    assert_eq!(line_of(&h, id).b.x.to_bits(), 150.0_f64.to_bits());
+
+    // 桁を落として打った値を、式で打ち直す。欄の表示は変わらないが、値は変わる。
+    enter_value(&mut h, "終点 X", "33.3333");
+    enter_value(&mut h, "終点 X", "100/3");
+    assert_eq!(line_of(&h, id).b.x.to_bits(), (100.0_f64 / 3.0).to_bits());
+}
+
+/// 計算できない式は、理由が出て、値は変わらない。
+#[test]
+fn an_expression_that_cannot_be_calculated_is_refused_with_the_reason() {
     let (mut h, id) = one_line();
     let before = line_of(&h, id);
     let depth = undo_depth(&h);
-
-    enter_value(&mut h, "終点 X", "100+20");
-    assert!(has(&h, NOT_A_NUMBER), "理由が出る");
-    assert!(
-        NOT_A_NUMBER.contains("数値として読めません")
-            && NOT_A_NUMBER.contains("数値だけを入力してください。式は使えません"),
-        "文言: {NOT_A_NUMBER}"
-    );
-    assert_eq!(line_of(&h, id), before, "確定しない");
-    assert_eq!(undo_depth(&h), depth, "履歴も増えない");
+    for (text, why) in [
+        ("1/0", "0 で割れません"),
+        ("(1+2", "式が途中です: 「(1+2」"),
+        ("abc", NOT_A_NUMBER),
+    ] {
+        enter_value(&mut h, "終点 X", text);
+        assert!(has(&h, why), "{text}");
+        assert_eq!(line_of(&h, id), before, "{text}");
+        assert_eq!(undo_depth(&h), depth, "{text}");
+    }
 }
 
 /// `abc` を打って Esc で取り消しても、理由は出ない（Issue #78 の 5）。Esc の次のフレームで
