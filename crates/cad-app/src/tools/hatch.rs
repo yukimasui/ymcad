@@ -5,8 +5,8 @@
 
 use cad_core::command::{AddEntities, Command, MacroCommand, ReplaceGeometries};
 use cad_core::geom::fill;
-use cad_core::geom::tolerance::{eq_len, CURVE_FIT_RATIO, EPS_LEN};
-use cad_core::geom::{Aabb, Hatch, Point2, PolyVertex, Polyline, Vec2};
+use cad_core::geom::tolerance::CURVE_FIT_RATIO;
+use cad_core::geom::{Aabb, Hatch, Point2, PolyVertex, Polyline, Segment, Vec2};
 use cad_core::{Entity, EntityId, Geometry};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
@@ -139,7 +139,7 @@ impl<'a> Place<'a> {
     /// 見えない塗りと、コンポーネントの編集中はその中身でない塗りは、数えない。
     fn of(hatch: &Hatch, ctx: &ToolCtx<'a>) -> Self {
         let bounds = hatch.bbox();
-        let near = bounds.expanded(EPS_LEN);
+        let near = bounds.expanded(slack_of(&bounds));
         let layers = ctx.doc.layers();
         let mut place = Self::Empty;
         for (id, e) in ctx.doc.entities().iter() {
@@ -151,7 +151,7 @@ impl<'a> Place<'a> {
             if !first.is_some_and(|p| near.contains(p))
                 || !layers.is_entity_visible(e)
                 || ctx.editing.is_some_and(|session| !session.contains(id))
-                || !is_same_place(drawn, hatch, bounds)
+                || !is_same_place(&drawn.loops, &hatch.loops)
             {
                 continue;
             }
@@ -169,36 +169,50 @@ impl<'a> Place<'a> {
     }
 }
 
-/// 2 つの塗りが、同じ所か。`bounds` は `b` の範囲。
+/// 2 つの塗りの輪が、同じ所を囲むか。
 ///
-/// 輪は比べない。囲まれた所の輪は、どこから入ったかで、始まりの点・島の順・区間の切れ目が変わる。
-fn is_same_place(a: &Hatch, b: &Hatch, bounds: Aabb) -> bool {
-    let other = a.bbox();
-    let is_near = |p: Point2, q: Point2| eq_len(p.x, q.x) && eq_len(p.y, q.y);
-    if !is_near(other.min, bounds.min)
-        || !is_near(other.max, bounds.max)
-        || !eq_len(a.perimeter(), b.perimeter())
-    {
+/// 輪の並びは比べない。囲まれた所の輪は、どこから入ったかで、始まりの点・島の順・区間の切れ目が変わる。
+/// 範囲や面積だけを比べると、中の柱を動かした部屋を同じ所と間違える。
+fn is_same_place(a: &[Polyline], b: &[Polyline]) -> bool {
+    let sized = |l: &[Polyline]| l.iter().map(|ring| ring.bbox()).collect::<Vec<_>>();
+    if a.len() != b.len() {
         return false;
     }
-    let (Some(x), Some(y)) = (a.area(), b.area()) else {
-        // 複雑すぎて面積の分からない輪。
-        return a == b;
-    };
-    // 円弧が交わると、面積は 100 万分の 1 ほどずれる（`fill::area`）。
-    (x - y).abs() <= CURVE_FIT_RATIO * x.max(y)
-        // 対角線で分けた 2 つの三角形は、範囲も周の長さも面積も同じ。
-        && point_inside(b, bounds).is_none_or(|p| a.is_inside(p))
+    let mut rest: Vec<_> = b.iter().zip(sized(b)).collect();
+    a.iter().zip(sized(a)).all(|ring| {
+        let found = rest.iter().position(|other| is_same_ring(ring, *other));
+        found.map(|i| rest.swap_remove(i)).is_some()
+    })
 }
 
-/// 塗りの中の点。縁から遠いように、いちばん大きい三角形の真ん中を取る。
-fn point_inside(hatch: &Hatch, bounds: Aabb) -> Option<Point2> {
-    let triangles = hatch.triangles(bounds.size().len() * CURVE_FIT_RATIO)?;
-    let size = |[a, b, c]: &[Point2; 3]| (*b - *a).cross(*c - *a).abs();
-    let largest = triangles
-        .into_iter()
-        .max_by(|s, t| size(s).total_cmp(&size(t)));
-    largest.map(|[a, b, c]| a.lerp(b, 0.5).lerp(c, 1.0 / 3.0))
+/// 2 つの輪が、同じ線をたどるか。それぞれの範囲を添えて渡す。
+fn is_same_ring((a, a_bounds): (&Polyline, Aabb), (b, b_bounds): (&Polyline, Aabb)) -> bool {
+    let slack = slack_of(&a_bounds);
+    if a_bounds.min.dist(b_bounds.min) > slack || a_bounds.max.dist(b_bounds.max) > slack {
+        return false;
+    }
+    let (a, b): (Vec<_>, Vec<_>) = (a.segments().collect(), b.segments().collect());
+    // 片方だけでは、くぼみのある輪と無い輪を見分けられない。
+    runs_along(&a, &b, slack) && runs_along(&b, &a, slack)
+}
+
+/// 同じ線とみなす、ずれの幅。囲みを探すとき（`geom::region`）に端どうしがつながる幅より広い。
+fn slack_of(bounds: &Aabb) -> f64 {
+    bounds.size().len() * CURVE_FIT_RATIO
+}
+
+/// `path` の区間の始まりと真ん中が、どれも `ring` の上にあるか。
+fn runs_along(path: &[Segment], ring: &[Segment], slack: f64) -> bool {
+    let count = ring.len();
+    let mut last = 0;
+    let points = path.iter().flat_map(|s| [s.start(), s.midpoint()]);
+    points.into_iter().all(|p| {
+        // 同じ線をたどっているなら、次の点は前の区間のすぐ隣にある。頂点が何千あっても、全部とは比べない。
+        let around = (0..=count / 2).flat_map(|d| [(last + d) % count, (last + count - d) % count]);
+        let found = around.into_iter().find(|i| ring[*i].dist_to(p) <= slack);
+        last = found.unwrap_or(last);
+        found.is_some()
+    })
 }
 
 /// 塗れる閉じた図形なら、その輪。
@@ -222,7 +236,16 @@ fn nested(rings: Vec<Polyline>) -> Vec<Vec<Polyline>> {
     let mut sized: Vec<_> = sized.collect();
     sized.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut groups: Vec<(Aabb, Vec<Polyline>)> = Vec::new();
+    // 二重に描かれた図形は 1 つとみなす。穴に数えると、打ち消し合って塗れない。
+    let mut kept: Vec<(Polyline, Aabb)> = Vec::new();
     for (_, bounds, ring) in sized {
+        if kept
+            .iter()
+            .any(|(l, b)| is_same_ring((l, *b), (&ring, bounds)))
+        {
+            continue;
+        }
+        kept.push((ring.clone(), bounds));
         let is_around = |(outside, group): &&mut (Aabb, Vec<Polyline>)| {
             let mut corners = ring.points();
             outside.contains_aabb(&bounds)

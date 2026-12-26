@@ -2,7 +2,7 @@
 
 use std::f64::consts::FRAC_PI_4;
 
-use cad_core::command::{AddEntities, SetLayerProperties};
+use cad_core::command::{AddEntities, ReplaceGeometries, SetLayerProperties};
 use cad_core::geom::tolerance::{eq_angle, eq_len};
 use cad_core::geom::{Circle, Hatch, HatchFill, Line, Point2, Polyline};
 use cad_core::{Entity, Geometry, LayerId};
@@ -689,4 +689,68 @@ fn a_fill_outside_the_edited_component_is_left_alone() {
     let both = hatches(&h);
     assert_eq!(both.len(), 2);
     assert!(both.contains(&outside[0]), "外の塗りはそのまま");
+}
+
+/// 中の柱を動かした部屋は、範囲も周の長さも面積も前と同じだが、別の所。古い抜けのまま断ったり差し替えたりしない。
+#[test]
+fn a_room_whose_pillar_moved_is_another_place() {
+    for pattern in [HatchPattern::Slant, HatchPattern::Grid] {
+        let mut h = app();
+        hover(&mut h, P1);
+        add(&mut h, walls(&ROOM, true));
+        let pillar = |x, y| Geometry::Circle(Circle::new(p(x, y), 15.0));
+        add(&mut h, vec![pillar(150.0, 100.0)]);
+        let id = h.state().doc.entities().ids().last().expect("柱");
+        run(&mut h, "H");
+        click_model(&mut h, p(200.0, 150.0));
+        press(&mut h, Key::Escape);
+        let old = hatches(&h);
+        let moved = ReplaceGeometries::one("TEST", id, pillar(250.0, 200.0));
+        let app = h.state_mut();
+        app.session.apply_external(Box::new(moved), &mut app.doc);
+        run(&mut h, "H");
+        pick(&mut h, pattern);
+        hover_model(&mut h, p(200.0, 150.0));
+        assert!(shown(&h).is_some_and(|g| !g.is_inside(p(250.0, 200.0))));
+        click_model(&mut h, p(200.0, 150.0));
+        let now = hatches(&h);
+        assert_eq!(now.len(), 2, "{pattern:?}");
+        assert_eq!(now[0], old[0], "前の塗りはそのまま");
+        assert!(now[1].is_inside(p(150.0, 100.0)) && !now[1].is_inside(p(250.0, 200.0)));
+        assert_eq!(errors(&h), Vec::<String>::new());
+    }
+}
+
+/// 壁にくぼみができた部屋も、別の所。範囲は同じで、前の輪の角はどれも新しい輪の上にある。
+#[test]
+fn a_room_with_a_new_notch_is_another_place() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add(&mut h, walls(&ROOM, true));
+    run(&mut h, "H");
+    click_model(&mut h, p(200.0, 150.0));
+    let notch = [(120.0, 50.0), (120.0, 70.0), (140.0, 70.0), (140.0, 50.0)];
+    add(&mut h, walls(&notch, false));
+    click_model(&mut h, p(200.0, 150.0));
+    assert_eq!(hatches(&h).len(), 2);
+}
+
+/// 二重に描かれた矩形を選んで始めても、塗りは 1 つ。
+#[test]
+fn a_shape_drawn_twice_is_filled_once() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let ring = Polyline::rectangle(p(100.0, 50.0), p(300.0, 250.0));
+    let mut turned = ring.clone();
+    turned.vertices.rotate_left(1);
+    turned.vertices.reverse();
+    add(
+        &mut h,
+        vec![Geometry::Polyline(ring), Geometry::Polyline(turned)],
+    );
+    ctrl(&mut h, Key::A);
+    run(&mut h, "H");
+    let made = hatches(&h);
+    assert_eq!(made.len(), 1);
+    assert!(eq_len(area(&made[0]), 40_000.0));
 }
