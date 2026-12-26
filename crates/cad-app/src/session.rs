@@ -230,6 +230,10 @@ pub struct Session {
     cursor: Option<Point2>,
     /// 最後に描いた円弧の、描き始めの点（[`Tool::drawn_from`]）。
     drawn_from: Option<Point2>,
+    /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか（[`Self::is_resting`]）。
+    is_resting: bool,
+    /// リボンのメニューで選んだ始め方の、打つ字。図形を選ぶ段階があれば、選び終えてから効かせる。
+    way: Option<String>,
     /// 画面下の `Enter` のボタンで送った文字。断られたら入力欄へ戻す。
     pressed_text: Option<String>,
     /// カーソルが吸い付いている点の種類。
@@ -326,6 +330,8 @@ impl Session {
             foretold: None,
             drawn_from: None,
             pressed_text: None,
+            is_resting: false,
+            way: None,
             snapped: None,
             unsnapped: None,
             toward: None,
@@ -1636,14 +1642,41 @@ impl Session {
     /// リボンのメニューから、コマンドの始め方（円の「3 点」など）を選んだ。コマンド名を打ち、続けて
     /// `key` を打つ（空なら `Enter`）のと同じ。
     pub fn start_way_from_ui(&mut self, name: &str, key: &str, doc: &mut Document) {
-        if self.try_start_from_ui(name, doc) {
-            let submission = if key.is_empty() {
-                Submission::Empty
-            } else {
-                Submission::Text(key.to_owned())
-            };
-            self.handle_submission(submission, doc);
+        if self.try_start_from_ui(name, doc) && self.tool.is_some() {
+            self.way = Some(key.to_owned());
+            if !self.awaiting_selection {
+                self.choose_way(doc);
+            }
         }
+    }
+
+    /// メニューで選んだ始め方の字を打つ。
+    fn choose_way(&mut self, doc: &mut Document) {
+        let Some(key) = self.way.clone().filter(|_| self.tool.is_some()) else {
+            return;
+        };
+        if key.is_empty() {
+            self.is_resting = true;
+            self.handle_submission(Submission::Empty, doc);
+            return;
+        }
+        // もうその始め方になっていれば（前の値を覚えている ARRAY）、選択肢に無い。
+        let act = options::Act::Key(key.clone());
+        if self.choices().iter().any(|c| c.act == act) {
+            self.handle_submission(Submission::Text(key), doc);
+        }
+    }
+
+    /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか。メニューは図面に重なるので、閉じた所に
+    /// カーソルがあっても、指した所ではない。動いたら [`Self::stir`] を呼ぶこと。
+    #[must_use]
+    pub fn is_resting(&self) -> bool {
+        self.is_resting
+    }
+
+    /// 選択肢を押した後に、マウスが動いた。
+    pub fn stir(&mut self) {
+        self.is_resting = false;
     }
 
     /// プロンプトの選択肢を押した（画面下のボタンと、`Shift`+右クリックのメニュー。ADR-0091）。
@@ -1663,6 +1696,7 @@ impl Session {
             options::Act::Enter => {
                 let typed = self.cmdline.is_half_typed();
                 self.pressed_text = typed.then(|| self.cmdline.input().to_owned());
+                self.is_resting = !typed;
                 self.cmdline.press_enter();
             }
             options::Act::Key(_) if self.cmdline.is_half_typed() => {
@@ -2012,7 +2046,11 @@ impl Session {
         let kept = tool.clone_box();
         self.is_too_large = false;
 
-        let outcome = step(tool.as_mut(), &self.ctx(doc));
+        let mut ctx = self.ctx(doc);
+        if is_enter && self.is_resting {
+            ctx.cursor = None;
+        }
+        let outcome = step(tool.as_mut(), &ctx);
 
         let name = tool.name();
         if settles && !matches!(outcome, StepOutcome::Reject(_)) {
@@ -2307,7 +2345,7 @@ impl Session {
         let is_typing = self.cmdline.has_input()
             || self.is_composing()
             || self.cmdline.dimension_locks().is_some();
-        let is_free = !is_typing && self.aim.first().is_none();
+        let is_free = !is_typing && !self.is_resting && self.aim.first().is_none();
         if let (Some(tool), Some(cursor), true) = (self.tool.as_mut(), unsnapped, is_free) {
             tool.follow(cursor);
         }
@@ -2936,6 +2974,7 @@ impl Session {
             .info(format!("{} 個のオブジェクトを選択", self.selection.len()));
         // 選択待ちは、ツールへ渡す `feed_tool` が終わらせる（1 手戻ると選択待ちに戻る）。
         self.feed_tool(StepInput::SelectionReady, doc);
+        self.choose_way(doc);
     }
 }
 

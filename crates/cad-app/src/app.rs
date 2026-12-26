@@ -338,6 +338,8 @@ pub struct CadApp {
     typed_at: Option<egui::Pos2>,
     /// 直近フレームのカーソル位置（モデル座標）。
     cursor_model: Option<Point2>,
+    /// 選択肢の `Enter` をボタンで押した所（[`Self::notice_stir`]）。
+    rest_at: Option<egui::Pos2>,
     /// 読み込めた日本語フォントの情報。読み込めなかった場合は `None`。
     font_status: Option<String>,
     /// 描画時間の実測。
@@ -402,6 +404,7 @@ impl CadApp {
             idle_click: false,
             typed_at: None,
             cursor_model: None,
+            rest_at: None,
             font_status,
             draw_timer: DrawTimer::new(),
             frame_stats: std::env::var_os(FRAME_STATS).is_some_and(|v| v == "1"),
@@ -780,6 +783,19 @@ impl CadApp {
         }
     }
 
+    /// 選択肢を押した所からマウスが動いたら、`Session` に伝える。手の震えは数えない。
+    fn notice_stir(&mut self, ctx: &egui::Context) {
+        const SLOP: f32 = 6.0;
+        let pos = ctx.input(|i| i.pointer.latest_pos());
+        let Some(pos) = pos.filter(|_| self.session.is_resting()) else {
+            self.rest_at = None;
+            return;
+        };
+        if self.rest_at.get_or_insert(pos).distance(pos) > SLOP {
+            self.session.stir();
+        }
+    }
+
     /// プロンプトの選択肢を押した。
     fn press_choice(&mut self, act: &crate::cmdline::options::Act) {
         self.session.press_choice(act, &mut self.doc);
@@ -1139,6 +1155,7 @@ impl CadApp {
             .hover_pos()
             .map(|p| self.viewport.screen_to_model(p));
 
+        self.notice_stir(ui.ctx());
         self.session.set_unsnapped(raw_cursor);
 
         // スナップは点の入力を待っているときだけ効かせる。
@@ -2428,6 +2445,7 @@ impl CadApp {
             typed_at,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,
+            rest_at: _,
             font_status: _,
             draw_timer: _,
             frame_stats: _,

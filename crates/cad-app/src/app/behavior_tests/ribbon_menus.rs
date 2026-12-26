@@ -70,7 +70,11 @@ fn every_menu_item_is_the_same_as_typing_it() {
         for item in menu.items {
             let (label, typed) = match *item {
                 MenuItem::Command { name, label } => (label, vec![name]),
-                MenuItem::Way { label, key } => (label, vec![menu.button, key]),
+                MenuItem::Way {
+                    command,
+                    label,
+                    key,
+                } => (label, vec![command, key]),
             };
             // 続ける円弧のために、線を 1 本引いておく。
             let start = || {
@@ -79,6 +83,16 @@ fn every_menu_item_is_the_same_as_typing_it() {
                 click(&mut h, P1);
                 click(&mut h, P2);
                 press(&mut h, egui::Key::Enter);
+                // 図形を選ぶ段階が先にあると、字はその後で打つ（`a_way_waits_for_the_selection`）。
+                if matches!(
+                    item,
+                    MenuItem::Way {
+                        command: "ARRAY",
+                        ..
+                    }
+                ) {
+                    run(&mut h, "SELECTALL");
+                }
                 h
             };
             let mut by_menu = start();
@@ -226,15 +240,25 @@ const CONTINUES: [fn(&mut Harness<'_, CadApp>); 2] = [
 /// **時計回りに描いた円弧も、ボタンで続けると、描き終わった端から続く。**
 #[test]
 fn a_clockwise_arc_continues_from_where_it_ended() {
-    let mut unseen = 0;
+    let mut over = 0;
     for start in CONTINUES {
         let mut h = clockwise_arc();
         start(&mut h);
-        // メニューが閉じた所は図面の上なので、そこから近い端になる。画面下のボタンは図面の外。
-        if h.state().cursor_model.is_none() {
+        // メニューが閉じた所は図面の上でも、指した所ではない。わずかに震えても同じ。
+        let rest = h.ctx.input(|i| i.pointer.latest_pos()).expect("ある");
+        over += usize::from(h.state().cursor_model.is_some());
+        for by in [0.0, 3.0] {
+            hover(&mut h, rest + egui::vec2(-by, 0.0));
             let from = h.state().session.last_point().expect("続ける段階");
             assert!(from.dist(Point2::new(200.0, 150.0)) < 0.01, "{from:?}");
-            unseen += 1;
+        }
+        let mut typed = clockwise_arc();
+        start(&mut typed);
+        run(&mut typed, "@40,0");
+        let ends = [last_arc(&typed).start_point(), last_arc(&typed).end_point()];
+        for x in [200.0, 240.0] {
+            let end = Point2::new(x, 150.0);
+            assert!(ends.iter().any(|e| e.dist(end) < 0.01), "{ends:?}");
         }
         let to = at(&h, 260.0, 150.0);
         click(&mut h, to);
@@ -243,7 +267,7 @@ fn a_clockwise_arc_continues_from_where_it_ended() {
         assert!(arc.center.dist(center) < 1.0, "{arc:?}");
         assert!((arc.radius - 30.0).abs() < 1.0, "{arc:?}");
     }
-    assert_eq!(unseen, 1, "画面下のボタン");
+    assert_eq!(over, 1, "前提: メニューは図面に重なる");
 }
 
 /// ボタンで始めた後は、カーソルに近い端へ替わる。値を打っている間と、図面の上の `Enter` では替わらない。
@@ -289,4 +313,34 @@ fn the_tooltip_tells_what_is_in_the_menu() {
     h.run_steps(60);
     assert_eq!(shown(&h, "打つ: TR"), 0, "ボタンの説明は消える");
     assert_eq!(shown(&h, "ボタンの右クリックでも開く"), 1);
+}
+
+/// 「円形に並べる」は、図形を選んでいなければ、選び終えてから円形になる。前の値を覚えていても、円形のまま。
+#[test]
+fn a_way_waits_for_the_selection() {
+    let mut h = clockwise_arc();
+    for _ in 0..2 {
+        open_menu(&mut h, "COPY");
+        pick(&mut h, "円形に並べる");
+        assert_eq!(h.state().session.active_command(), Some("ARRAY"));
+        assert!(!h.state().session.prompt().contains("中心"), "選ぶ段階");
+        run(&mut h, "ALL");
+        press(&mut h, egui::Key::Enter);
+        settle(&mut h);
+        let prompt = h.state().session.prompt();
+        assert!(prompt.contains("中心"), "{prompt}");
+        for text in ["0,0", "2"] {
+            run(&mut h, text);
+        }
+        press(&mut h, egui::Key::Enter);
+        press(&mut h, egui::Key::Escape);
+        press(&mut h, egui::Key::Escape);
+        assert_eq!(h.state().session.active_command(), None);
+    }
+    // 途中でやめた後の、ふつうの ARRAY には残らない。
+    open_menu(&mut h, "CIRCLE");
+    pick(&mut h, "3 点");
+    press(&mut h, egui::Key::Escape);
+    run(&mut h, "CIRCLE");
+    assert!(h.state().session.prompt().contains("中心"));
 }

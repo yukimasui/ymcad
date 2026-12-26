@@ -108,7 +108,7 @@
 | ARC | 中心から / 両端から / 直前の線から続ける |
 | RECTANGLE | 正多角形（POLYGON） |
 | MOVE | 相手の位置と向きに合わせる（ALIGN） |
-| COPY | 等間隔に並べる（ARRAY） |
+| COPY | 等間隔に並べる（ARRAY） / 円形に並べる（ARRAY の `P`。図形は、選んでいなければその後で選びます） |
 | TRIM | 2 点の間を消す（BREAK） |
 | EXTEND | 長さを変える（LENGTHEN） |
 | PROPERTIES | 見た目を写す（MATCHPROP） |

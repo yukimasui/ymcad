@@ -3,8 +3,8 @@
      白一色で描き、表示側で文字色・選択色に着色する。 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
      fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M3 10 11.5 2.5 15 6.5 6.5 14Z" stroke-opacity="0.45"/>
+  <path d="M3 10.5 14 3" stroke-opacity="0.45"/>
+  <path d="M18 4C20.5 6 20.8 8.5 20 11.5M17.6 9.6 20 11.8 22.4 9.6"/>
+  <path d="M4 21V14.5H16V21"/>
   <path d="M2 21H22"/>
-  <rect x="7" y="16" width="12" height="5"/>
-  <path d="M15.5 4.5C19.5 5.5 20.5 8.5 19.5 12M17.3 10.2 19.4 12.4 21.8 10.4"/>
 </svg>

@@ -51,8 +51,9 @@ pub enum MenuItem {
         name: &'static str,
         label: &'static str,
     },
-    /// そのボタンのコマンドを始めて、すぐに選択肢を 1 つ選ぶ。`key` は打つ字で、空なら `Enter`。
+    /// `command` を始めて、すぐに選択肢を 1 つ選ぶ。`key` は打つ字で、空なら `Enter`。
     Way {
+        command: &'static str,
         label: &'static str,
         key: &'static str,
     },
@@ -63,18 +64,18 @@ pub static MENUS: &[MenuSpec] = &[
     MenuSpec {
         button: "CIRCLE",
         items: &[
-            way("2 点（直径の両端）", "2P"),
-            way("3 点", "3P"),
-            way("接点 2 つと半径", "TTR"),
-            way("接点 3 つ", "TTT"),
+            way("CIRCLE", "2 点（直径の両端）", "2P"),
+            way("CIRCLE", "3 点", "3P"),
+            way("CIRCLE", "接点 2 つと半径", "TTR"),
+            way("CIRCLE", "接点 3 つ", "TTT"),
         ],
     },
     MenuSpec {
         button: "ARC",
         items: &[
-            way("中心から", "C"),
-            way("両端から", "E"),
-            way("直前の線から続ける", ""),
+            way("ARC", "中心から", "C"),
+            way("ARC", "両端から", "E"),
+            way("ARC", "直前の線から続ける", ""),
         ],
     },
     MenuSpec {
@@ -87,7 +88,10 @@ pub static MENUS: &[MenuSpec] = &[
     },
     MenuSpec {
         button: "COPY",
-        items: &[command("ARRAY", "等間隔に並べる")],
+        items: &[
+            command("ARRAY", "等間隔に並べる"),
+            way("ARRAY", "円形に並べる", "P"),
+        ],
     },
     MenuSpec {
         button: "TRIM",
@@ -107,8 +111,12 @@ pub static MENUS: &[MenuSpec] = &[
     },
 ];
 
-const fn way(label: &'static str, key: &'static str) -> MenuItem {
-    MenuItem::Way { label, key }
+const fn way(command: &'static str, label: &'static str, key: &'static str) -> MenuItem {
+    MenuItem::Way {
+        command,
+        label,
+        key,
+    }
 }
 
 const fn command(name: &'static str, label: &'static str) -> MenuItem {
