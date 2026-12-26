@@ -1366,7 +1366,8 @@ impl CadApp {
         {
             grid::draw_mark(&painter, &self.viewport, at, ui.visuals());
         }
-        if let Some(candidate) = &self.snapped {
+        let is_used = self.session.uses_snapped(&self.doc);
+        if let Some(candidate) = self.snapped.as_ref().filter(|_| is_used) {
             render::draw_snap_marker(&painter, &self.viewport, candidate, true);
         }
 

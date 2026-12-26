@@ -198,6 +198,8 @@ pub struct ToolCtx<'a> {
     pub hatch: HatchSettings,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
+    /// BREAK の、最後に求めた形。
+    pub breaks: &'a break_at::BreakCache,
     /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
@@ -495,6 +497,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// [`Self::takes_shapes`] の間に、`snapped` に吸い付いているクリックでも、点より図形を先にするか。
     fn prefers_shape(&self, _snapped: SnapKind) -> bool {
         false
+    }
+
+    /// `id` を指しているクリックで、吸い付いた点を使うか。使わないなら、スナップの印を出さない。
+    fn uses_snapped(&self, _id: EntityId, _ctx: &ToolCtx<'_>) -> bool {
+        true
     }
 
     /// いま**生の文字列**を待っているか。

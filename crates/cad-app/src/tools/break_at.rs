@@ -1,11 +1,14 @@
 //! 図形の上の 2 点の間を消す・1 点で 2 つに分ける（BREAK。Issue #129、ADR-0087）。
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cad_core::command::ReplaceWithParts;
 use cad_core::geom::tolerance::len_tolerance;
 use cad_core::geom::trim::split::{
     break_along, break_between, can_break, goes_around, split_at, Broken,
 };
-use cad_core::geom::Point2;
+use cad_core::geom::{Point2, Segment};
 use cad_core::snap::SnapKind;
 use cad_core::{Entity, EntityId, Geometry};
 
@@ -36,17 +39,75 @@ struct First {
     other_side: bool,
 }
 
-/// 指した図形の上の点。吸い付いた点が図形の上にあれば、その点。
+/// 指した図形を切る所を決める点。吸い付いていれば、その点。
 ///
-/// 円の中心のように図形から外れた点に吸い付いているときは、指した所のまま。中心から円の上の点は決まらない。
+/// 図形から外れていてもよい（隣の線の端点など）。切る所は、そこから図形へ下ろした足になる。ただし、その図形
+/// 自身の円や円弧の中心からは、足が決まらない。指した所のままにする。
 pub(super) fn point_on(geom: &Geometry, at: Point2, ctx: &ToolCtx<'_>) -> Point2 {
-    let defs = ctx.doc.definitions();
-    let snapped = ctx.snapped.and(ctx.cursor);
-    // 指した所がちょうど線の上でも、同じく線の上にある吸い付いた点を使う。
-    let is_on = |p: &Point2| geom.dist_to(defs, *p) <= len_tolerance(p.x, p.y);
-    let is_nearer = |p: &Point2| geom.dist_to(defs, *p) <= geom.dist_to(defs, at);
-    snapped.filter(|p| is_on(p) || is_nearer(p)).unwrap_or(at)
+    let snapped = ctx.snapped.zip(ctx.cursor);
+    let usable = snapped.filter(|(kind, p)| *kind != SnapKind::Center || !turns_around(geom, *p));
+    usable.map_or(at, |(_, p)| p)
 }
+
+/// `center` を中心とする円か円弧が、`geom` にあるか。
+fn turns_around(geom: &Geometry, center: Point2) -> bool {
+    match geom {
+        Geometry::Circle(c) => c.center.eq_tol(center),
+        Geometry::Arc(a) => a.center.eq_tol(center),
+        Geometry::Polyline(p) => p.segments().any(|s| match s {
+            Segment::Arc(arc) => arc.center().eq_tol(center),
+            Segment::Line(_) => false,
+        }),
+        _ => false,
+    }
+}
+
+/// 切った後の形。切れなければ、その理由。
+type Plan = Result<Rc<Broken>, String>;
+
+/// 最後に求めた、切った後の形。
+///
+/// 消える部分・残る部分・距離・できない理由を、画面のあちこちが毎フレーム聞く。頂点の多い線では重いので、
+/// 1 回で済ませる。
+#[derive(Debug, Default)]
+pub struct BreakCache {
+    last: RefCell<Option<(PlanKey, Plan)>>,
+    /// 計算した回数。
+    #[cfg(test)]
+    pub(crate) runs: std::cell::Cell<u32>,
+}
+
+/// 形を決めるもの。位置と長さは `to_bits` で比べる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlanKey {
+    revision: u64,
+    id: EntityId,
+    other_side: bool,
+    from: [u64; 2],
+    to: [u64; 2],
+    typed: Option<u64>,
+}
+
+impl BreakCache {
+    /// 図面が入れ替わった。版番号は、別の図面と同じになりうる。
+    pub fn clear(&self) {
+        self.last.take();
+    }
+
+    fn get(&self, key: PlanKey, make: impl FnOnce() -> Result<Broken, String>) -> Plan {
+        let mut last = self.last.borrow_mut();
+        if let Some((_, made)) = last.as_ref().filter(|(k, _)| *k == key) {
+            return made.clone();
+        }
+        #[cfg(test)]
+        self.runs.set(self.runs.get() + 1);
+        let made = make().map(Rc::new);
+        *last = Some((key, made.clone()));
+        made
+    }
+}
+
+const NOT_ON_SHAPE: &str = "図形の上をクリックしてください";
 
 const EXPRESSION_LOST: &str = "式で動く線だったので、切った後の線からは式が外れました";
 
@@ -113,14 +174,25 @@ impl BreakTool {
     }
 
     /// 1 点目から `to` まで（打った長さがあれば、`to` のほうへその長さだけ）消すと、どうなるか。
-    fn plan(&self, to: Point2, typed: Option<f64>, ctx: &ToolCtx<'_>) -> Result<Broken, String> {
+    fn plan(&self, to: Point2, typed: Option<f64>, ctx: &ToolCtx<'_>) -> Plan {
         let first = self.first.ok_or("1 点目がありません")?;
-        let geom = Self::geom(first.id, ctx)?;
-        let broken = match typed {
-            Some(length) => break_along(geom, first.at, to, length, first.other_side),
-            None => break_between(geom, first.at, to, first.other_side),
+        let bits = |p: Point2| [p.x.to_bits(), p.y.to_bits()];
+        let key = PlanKey {
+            revision: ctx.doc.revision(),
+            id: first.id,
+            other_side: first.other_side,
+            from: bits(first.at),
+            to: bits(to),
+            typed: typed.map(f64::to_bits),
         };
-        broken.map_err(|e| reason(&e))
+        ctx.breaks.get(key, || {
+            let geom = Self::geom(first.id, ctx)?;
+            let broken = match typed {
+                Some(length) => break_along(geom, first.at, to, length, first.other_side),
+                None => break_between(geom, first.at, to, first.other_side),
+            };
+            broken.map_err(|e| reason(&e))
+        })
     }
 
     /// 図面へ渡して、次の 1 点目を待つ。
@@ -150,7 +222,7 @@ impl BreakTool {
 
     fn cut(&mut self, to: Point2, typed: Option<f64>, ctx: &ToolCtx<'_>) -> StepOutcome {
         match (self.first, self.plan(to, typed, ctx)) {
-            (Some(first), Ok(broken)) => self.apply(first.id, broken.kept, ctx),
+            (Some(first), Ok(broken)) => self.apply(first.id, broken.kept.clone(), ctx),
             (_, Err(why)) => StepOutcome::Reject(why),
             (None, _) => StepOutcome::Continue,
         }
@@ -188,6 +260,20 @@ impl Tool for BreakTool {
         true
     }
 
+    /// 自分の中心に吸い付いた円は、指した所で切る。
+    fn uses_snapped(&self, id: EntityId, ctx: &ToolCtx<'_>) -> bool {
+        let is_center = ctx.snapped == Some(SnapKind::Center);
+        let geom = Self::geom(id, ctx).ok().zip(ctx.cursor);
+        !geom.is_some_and(|(geom, p)| is_center && turns_around(geom, p))
+    }
+
+    /// 光っている図形が無い所では始めない。グリッドに合わせた点がたまたま線に載っていても、見えていない。
+    /// スナップの種類を絞って点を指したときは、その印が見えている。
+    fn click_refusal(&self, _p: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let is_unseen = self.first.is_none() && ctx.snapped.is_none();
+        is_unseen.then(|| NOT_ON_SHAPE.to_owned())
+    }
+
     fn takes_distance(&self) -> bool {
         self.first.is_some()
     }
@@ -216,7 +302,7 @@ impl Tool for BreakTool {
         };
         let broken = ctx.cursor.map(|to| self.plan(to, ctx.typed, ctx));
         match broken {
-            Some(Ok(broken)) => broken.kept,
+            Some(Ok(broken)) => broken.kept.clone(),
             _ => Self::geom(first.id, ctx)
                 .ok()
                 .cloned()
@@ -251,9 +337,7 @@ impl Tool for BreakTool {
                 }
                 StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
                 StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
-                StepInput::Number(_) => {
-                    StepOutcome::Reject("図形の上をクリックしてください".to_owned())
-                }
+                StepInput::Number(_) => StepOutcome::Reject(NOT_ON_SHAPE.to_owned()),
             };
         };
         match input {
@@ -297,7 +381,7 @@ impl Tool for BreakTool {
     fn outcome(&self, cursor: Option<Point2>, ctx: &ToolCtx<'_>) -> Option<EntityPreview> {
         let broken = self.plan(cursor?, ctx.typed, ctx).ok()?;
         Some(EntityPreview {
-            removed: vec![broken.removed],
+            removed: vec![broken.removed.clone()],
             ..EntityPreview::default()
         })
     }

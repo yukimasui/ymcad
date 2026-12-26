@@ -3,7 +3,7 @@
 //! 角や T 字では、吸い付いた点に集まる線がどれも同じ近さになる。吸い付いた点で選ぶと、描いた順で決まる。
 
 use cad_core::command::AddEntities;
-use cad_core::geom::{Line, Point2};
+use cad_core::geom::{Circle, Line, Point2};
 use cad_core::snap::{SnapKind, SnapModes};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 use egui_kittest::Harness;
@@ -157,4 +157,128 @@ fn the_reason_it_cannot_be_cut_is_shown() {
     type_text(&mut h, "70");
     let why = readout(&h).expect("端までの 50 を超える");
     assert!(why.contains("端までの長さ"), "{why}");
+}
+
+/// 吸い付いた点が掴む線から外れていても、切るのはそこから下ろした足。カーソルの真下にはしない。
+#[test]
+fn a_snapped_point_off_the_line_is_dropped_onto_it() {
+    let stub = line((150.0, 177.0), (150.0, 100.0));
+    let (mut h, _) = drawing(&[wall(), stub]);
+    let only_ends = SnapModes::only(SnapKind::Endpoint);
+    h.state_mut().snap.set_modes(only_ends);
+    run(&mut h, "BR");
+    let at = near(&h, 150.0, 180.0, (6.0, 0.0));
+    hover(&mut h, at);
+    let snapped = h.state().snapped.expect("前提: 隣の線の端に吸い付いている");
+    assert!(snapped.point.eq_tol(Point2::new(150.0, 177.0)));
+    click(&mut h, at);
+    run(&mut h, "S");
+    let doc = &h.state().doc;
+    let left: Vec<&Geometry> = doc.entities().iter().map(|(_, e)| &e.geom).collect();
+    assert!(
+        left.contains(&&line((100.0, 180.0), (150.0, 180.0))),
+        "{left:?}"
+    );
+}
+
+/// 円の中心に吸い付いた点は、その円を切るのには使わない。印も出さない。ほかの線には使う。
+#[test]
+fn the_center_of_a_circle_does_not_cut_it() {
+    let circle = Geometry::Circle(Circle::new(Point2::new(150.0, 150.0), 3.0));
+    for (geom, is_used) in [
+        (circle.clone(), false),
+        (line((100.0, 150.0), (200.0, 150.0)), true),
+    ] {
+        // 線のほうも、円は先に描いて、中心に吸い付かせる。
+        let shapes = if is_used {
+            vec![circle.clone(), geom]
+        } else {
+            vec![geom]
+        };
+        let (mut h, ids) = drawing(&shapes);
+        h.state_mut()
+            .snap
+            .set_modes(SnapModes::only(SnapKind::Center));
+        run(&mut h, "BR");
+        let offset = if is_used { (9.0, 0.0) } else { (4.0, 0.0) };
+        let at = near(&h, 150.0, 150.0, offset);
+        hover(&mut h, at);
+        let kind = h.state().snapped.map(|s| s.kind);
+        assert_eq!(kind, Some(SnapKind::Center), "前提");
+        assert_eq!(
+            h.state().hover.highlighted(),
+            [*ids.last().expect("ある")],
+            "前提"
+        );
+        let app = h.state();
+        assert_eq!(app.session.uses_snapped(&app.doc), is_used);
+    }
+}
+
+/// 切った後の形は、カーソルが動くたびに 1 回だけ求める。止まっていれば求めない。
+#[test]
+fn the_cut_is_worked_out_once_per_move() {
+    let (mut h, _) = drawing(&[wall()]);
+    run(&mut h, "BR");
+    let at = near(&h, 120.0, 180.0, (0.0, 0.0));
+    hover(&mut h, at);
+    click(&mut h, at);
+    for x in [160.0, 170.0, 185.0] {
+        let before = h.state().session.break_runs();
+        let to = near(&h, x, 150.0, (0.0, 0.0));
+        hover(&mut h, to);
+        settle(&mut h);
+        assert_eq!(h.state().session.break_runs(), before + 1);
+    }
+}
+
+/// グリッドに合わせた点が線に載っていても、線が光っていない所のクリックでは始めない。座標を打てば始まる。
+#[test]
+fn an_unlit_line_is_not_cut_through_the_grid() {
+    let (mut h, _) = drawing(&[wall()]);
+    let app = h.state_mut();
+    app.grid.snaps = true;
+    app.snap.set_modes(SnapModes::none());
+    run(&mut h, "BR");
+    let at = near(&h, 160.0, 180.0, (0.0, 7.5));
+    hover(&mut h, at);
+    assert!(
+        h.state().hover.highlighted().is_empty(),
+        "前提: 光っていない"
+    );
+    let on_grid = h.state().cursor_model.expect("作図領域の中");
+    assert!(
+        on_grid.eq_tol(Point2::new(160.0, 180.0)),
+        "前提: {on_grid:?}"
+    );
+    click(&mut h, at);
+    let held = |h: &Harness<'_, CadApp>| h.state().session.held_parts(&h.state().doc).len();
+    assert_eq!(held(&h), 0);
+    assert_eq!(super::redo_ids::errors(&h).len(), 1);
+    run(&mut h, "160,180");
+    assert_ne!(held(&h), 0);
+}
+
+/// 接する相手を指す段階も、指した線を選ぶ。
+#[test]
+fn a_tangent_circle_touches_the_line_that_was_pointed_at() {
+    for wall_first in [true, false] {
+        for (offset, is_wall) in NEAR_THE_JOINT {
+            let mut geoms = [wall(), partition()];
+            if !wall_first {
+                geoms.reverse();
+            }
+            let (mut h, ids) = drawing(&geoms);
+            run(&mut h, "C");
+            run(&mut h, "TTR");
+            let at = near(&h, 150.0, 180.0, offset);
+            hover(&mut h, at);
+            let wanted = ids[usize::from(is_wall != wall_first)];
+            assert_eq!(
+                h.state().hover.highlighted(),
+                [wanted],
+                "{wall_first} {offset:?}"
+            );
+        }
+    }
 }

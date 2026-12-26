@@ -27,6 +27,7 @@ use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
+use crate::tools::break_at::BreakCache;
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
@@ -256,6 +257,8 @@ pub struct Session {
     foretold: Option<String>,
     /// OFFSET の、最後に求めた形。
     offsets: OffsetCache,
+    /// BREAK で最後に求めた形。
+    breaks: BreakCache,
     /// カーソルの所の、囲まれた所。
     enclosed: Enclosed,
     /// HATCH で次に塗る模様。
@@ -318,6 +321,7 @@ impl Session {
             is_on_grid: false,
             pointed: None,
             offsets: OffsetCache::default(),
+            breaks: BreakCache::default(),
             enclosed: Enclosed::default(),
             hatch: HatchSettings::default(),
             shift: false,
@@ -672,6 +676,7 @@ impl Session {
     /// 振り直される）。ADR-0039。
     pub fn document_replaced(&mut self) {
         self.cancel();
+        self.breaks.clear();
         self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
@@ -979,6 +984,7 @@ impl Session {
             snapped: self.snapped,
             pointed: self.pointed,
             offsets: &self.offsets,
+            breaks: &self.breaks,
             enclosed: &self.enclosed,
             hatch: self.hatch,
             shift: self.shift,
@@ -1107,6 +1113,19 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn offset_runs(&self) -> u32 {
         self.offsets.runs.get()
+    }
+
+    /// BREAK の形を計算した回数。
+    #[cfg(test)]
+    pub(crate) fn break_runs(&self) -> u32 {
+        self.breaks.runs.get()
+    }
+
+    /// いまのクリックで、吸い付いた点を使うか（[`Tool::uses_snapped`]）。
+    #[must_use]
+    pub fn uses_snapped(&self, doc: &Document) -> bool {
+        let pointed = self.tool.as_ref().zip(self.pointed);
+        pointed.is_none_or(|(tool, (id, _))| tool.uses_snapped(id, &self.ctx(doc)))
     }
 
     /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
