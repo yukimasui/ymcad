@@ -250,6 +250,14 @@ impl ExplodeEntities {
                 let text = std::iter::once(Geometry::Text(parts.text));
                 pieces_like(entity, lines.chain(arcs).chain(fills).chain(text))
             }
+            // 模様は線になる。塗りつぶしと、細かすぎる模様は分解できない。
+            Geometry::Hatch(h) => pieces_like(
+                entity,
+                h.pattern_lines()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Geometry::Line),
+            ),
             Geometry::Line(_) | Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Xline(_) => {
                 Vec::new()
             }
@@ -301,7 +309,17 @@ impl Command for ExplodeEntities {
         }
 
         if self.removed.is_empty() {
-            return Err(CadError::NotEditable("分解できる要素がありません"));
+            let is_too_fine = |id: &EntityId| {
+                let geom = ctx.entities().get(*id).map(|e| &e.geom);
+                matches!(geom, Some(Geometry::Hatch(h)) if h.pattern_lines().is_none())
+            };
+            return Err(CadError::NotEditable(
+                if self.targets.iter().any(is_too_fine) {
+                    "模様が細かすぎて分解できません"
+                } else {
+                    "分解できる要素がありません"
+                },
+            ));
         }
         Ok(())
     }

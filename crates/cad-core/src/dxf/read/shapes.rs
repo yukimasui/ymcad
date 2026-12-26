@@ -1,12 +1,14 @@
 //! ymcad に同じ種類の無い図形を、今ある図形にする（ADR-0078）。
 
-use super::{curve, leader, mesh, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record};
+use super::{
+    curve, hatch, leader, mesh, CommonAttrs, InsertRecord, Ocs, Pair, RawShape, Reader, Record,
+};
 use crate::dxf::encoding;
 use crate::entity::Geometry;
-use crate::geom::{Line, Point2, Polyline, Vec2, Xline};
+use crate::geom::{Hatch, HatchFill, Line, Point2, Polyline, Vec2, Xline};
 
 /// ここで読む種類。
-pub(super) const KINDS: [&str; 14] = [
+pub(super) const KINDS: [&str; 15] = [
     "SPLINE",
     "ELLIPSE",
     "HELIX",
@@ -19,6 +21,7 @@ pub(super) const KINDS: [&str; 14] = [
     "MLEADER",
     "SOLID",
     "TRACE",
+    "HATCH",
     "3DFACE",
     "XLINE",
 ];
@@ -29,6 +32,7 @@ pub(super) fn group_name(kind: &str) -> Option<&'static str> {
         "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" => Some("寸法"),
         "ACAD_TABLE" => Some("表"),
         "LEADER" | "MULTILEADER" | "MLEADER" => Some("引き出し線"),
+        "HATCH" => Some("ハッチング"),
         _ => None,
     }
 }
@@ -57,7 +61,10 @@ pub(super) fn parse(
     if matches!(record.kind, "SOLID" | "TRACE") {
         // 頂点は、折れ線の順ではなく、向かい合う辺を同じ向きに書く。
         let [a, b, c, d] = corners(record)?;
-        return outline(&[a, b, d, c]).map(RawShape::Geom);
+        return outline(&[a, b, d, c]).map(filled).map(RawShape::Geom);
+    }
+    if record.kind == "HATCH" {
+        return hatch::hatch(hatch_data(record), &mut reader.curves);
     }
     // ほかはどれも、座標はワールド座標。
     common.ocs = Ocs::Identity;
@@ -74,6 +81,25 @@ pub(super) fn parse(
         "LEADER" => RawShape::Lines(leader::leader(reader, record, common)?),
         _ => RawShape::Lines(leader::multileader(reader, record, common)?),
     })
+}
+
+/// `HATCH` だけのデータ。種類の印（100）を書かないソフトもある。
+pub(super) fn hatch_data<'p, 'a>(record: &'p Record<'a>) -> &'p [Pair<'a>] {
+    match part(&record.attrs, "AcDbHatch") {
+        [] => &record.attrs,
+        data => data,
+    }
+}
+
+/// 輪郭の中を塗る。つぶれていて塗る所が無ければ、輪郭のまま。
+fn filled(outline: Geometry) -> Geometry {
+    match outline {
+        Geometry::Polyline(ring) => match Hatch::new(vec![ring.clone()], HatchFill::Solid) {
+            Ok(hatch) => Geometry::Hatch(hatch),
+            Err(_) => Geometry::Polyline(ring),
+        },
+        flat => flat,
+    }
 }
 
 /// 塗りや面の、4 つの角。4 つ目が無ければ（三角形）、3 つ目と同じ点。3 つ目まで無ければ `None`。
@@ -155,7 +181,8 @@ fn picture(reader: &mut Reader<'_>, record: &Record<'_>) -> InsertRecord {
 }
 
 /// 上書きすると、元の種類ではなくなるか。形や見た目の一部を省いて読んだものと、作図線（そのまま読めるが、
-/// 書くときに長い線分になる）。円や円弧ちょうどにできたものは、省いていない。
+/// 書くときに長い線分になる）。`HATCH` も、書くときに線や `SOLID` のブロックになる。円や円弧ちょうどにできたものと、
+/// 塗れた `SOLID` は、省いていない。
 ///
 /// 絵がブロックにあるもの（寸法・表）は、絵を見つけたあとで数える（[`super::build`]）。
 pub(super) fn is_simplified(kind: &str, shape: &RawShape) -> bool {
@@ -163,7 +190,8 @@ pub(super) fn is_simplified(kind: &str, shape: &RawShape) -> bool {
         shape,
         RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_)) | RawShape::Picture(_)
     );
-    KINDS.contains(&kind) && !is_exact
+    let is_solid = kind != "HATCH" && matches!(shape, RawShape::Geom(Geometry::Hatch(_)));
+    KINDS.contains(&kind) && !(is_exact || is_solid)
 }
 
 /// 属性のうち、`100` の印が `name` の部分。無ければ空。

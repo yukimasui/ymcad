@@ -304,6 +304,12 @@ fn collect_point_candidates(out: &mut Found<'_>, id: EntityId, geom: &Geometry) 
                 d.shape.measured_points().into_iter().chain(d.line_ends())
             });
         }
+        // 輪の頂点だけ。模様の線や縁の途中に止まると、下にある線を拾うのに邪魔になる。
+        Geometry::Hatch(h) => {
+            out.push_all(id, SnapKind::Endpoint, |_| {
+                h.loops.iter().flat_map(Polyline::points)
+            });
+        }
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     }
 }
@@ -319,6 +325,8 @@ fn collect_if_pointed(out: &mut Found<'_>, id: EntityId, geom: &Geometry) -> boo
         Geometry::Xline(x) => is_near(x.dist_to(cursor)),
         Geometry::Text(t) => is_near(t.dist_to(cursor)),
         Geometry::Dimension(d) => is_near(d.dist_to(cursor)),
+        // 塗りの中ではなく、縁に載せたとき。
+        Geometry::Hatch(h) => is_near(h.dist_to_edge(cursor)),
         Geometry::Polyline(pl) => {
             let mut is_pointed = false;
             for s in pl.segments().filter(|s| is_near(s.dist_to(cursor))) {
@@ -586,8 +594,8 @@ fn push_curves(
             }
             return;
         }
-        // 字の線と寸法は交点の相手にしない。
-        Geometry::Text(_) | Geometry::Dimension(_) => return,
+        // 字の線・寸法・塗りは交点の相手にしない。
+        Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Hatch(_) => return,
         Geometry::Instance(_) => unreachable!("detect が、見えている中身へ展開してから渡す"),
     };
     if !gt_len(curve.dist_to(cursor), reach) {

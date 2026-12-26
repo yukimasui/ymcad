@@ -240,7 +240,9 @@ fn has_usable_numbers(doc: &Document) -> bool {
         Geometry::Polyline(p) => p.points().all(is_near),
         Geometry::Xline(x) => is_near(x.origin),
         // 読み手が確かめている。大きすぎないかは、下の範囲で見る。
-        Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Instance(_) => true,
+        Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Hatch(_) | Geometry::Instance(_) => {
+            true
+        }
     };
     let bbox = doc.bbox();
     on_drawing.chain(in_parts).all(|e| numbers(&e.geom))

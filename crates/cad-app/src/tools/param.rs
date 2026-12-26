@@ -236,8 +236,8 @@ fn handles(geom: &Geometry) -> Vec<Handle> {
                 label: "倍率",
             },
         ],
-        // 式を結べる値が無い（値は測る点から決まる）。
-        Geometry::Dimension(_) => Vec::new(),
+        // 式を結べる値が無い（寸法の値は測る点から決まる）。
+        Geometry::Dimension(_) | Geometry::Hatch(_) => Vec::new(),
         Geometry::Text(t) => {
             // 位置のつまみから離れた辺の真ん中に置く。
             let [bl, br, tr, tl] = t.frame();

@@ -210,6 +210,7 @@ pub fn can_trim(geom: &Geometry) -> Result<()> {
         Geometry::Xline(_) => Err(CadError::NotEditable("作図線は切れません")),
         Geometry::Text(_) => Err(CadError::NotEditable("文字は切れません")),
         Geometry::Dimension(_) => Err(CadError::NotEditable("寸法は切れません")),
+        Geometry::Hatch(_) => Err(CadError::NotEditable("塗りは切れません")),
         Geometry::Instance(_) => Err(CadError::NotEditable(
             "コンポーネントの配置は切れません（中の図形は、分解するか中身を編集すると切れます）",
         )),
@@ -233,6 +234,7 @@ pub fn can_extend(geom: &Geometry) -> Result<()> {
         Geometry::Dimension(_) => Err(CadError::NotEditable(
             "寸法は、測る点のつまみを動かして伸ばします",
         )),
+        Geometry::Hatch(_) => Err(CadError::NotEditable("塗りは伸ばせません")),
         Geometry::Instance(_) => Err(CadError::NotEditable(
             "コンポーネントの配置は伸ばせません（中の図形は、分解するか中身を編集すると伸ばせます）",
         )),

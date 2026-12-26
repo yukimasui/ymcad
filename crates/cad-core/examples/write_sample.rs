@@ -6,7 +6,7 @@
 //!
 //! ```sh
 //! cargo run -p cad-core --example write_sample -- out.ymc
-//! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1,text=10,dimension=7
+//! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1,text=10,dimension=7,hatch=2
 //! ```
 //!
 //! 拡張子が `.dxf` なら DXF R12、`.pdf` なら A3 横の紙に合わせた PDF として書き出す。
@@ -22,7 +22,9 @@ use cad_core::command::{
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
 use cad_core::expr::{parse, ParamType, Value};
-use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
+use cad_core::geom::{
+    Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, Polyline, Vec2, Xline,
+};
 use cad_core::layer::LineType;
 use cad_core::pdf::{self, Ink, Paper, Pen, Placed, Sheet, Zoom};
 use cad_core::settings::DrawingSettings;
@@ -270,6 +272,9 @@ fn build() -> cad_core::Result<Document> {
     // ---- 寸法（形式 v6 以降） ----
     doc.apply(Box::new(AddEntities::many("DIM", dimensions(walls))))?;
 
+    // ---- 塗り（形式 v7 以降） ----
+    doc.apply(Box::new(AddEntities::many("HATCH", hatches(walls)?)))?;
+
     // ---- 図面の設定（形式 v6 以降） ----
     doc.set_current_layer(walls)?;
     let dim_style = DimStyle {
@@ -284,6 +289,31 @@ fn build() -> cad_core::Result<Document> {
     )))?;
 
     Ok(doc)
+}
+
+/// 丸い穴のある塗りつぶしと、れんが積みの模様（実線の横目地と、1 段ごとにずれる縦目地）。
+fn hatches(layer: LayerId) -> cad_core::Result<Vec<Entity>> {
+    let p = Point2::new;
+    let hole = |x| PolyVertex::new(p(x, -45.0), 1.0);
+    let solid = Hatch::new(
+        vec![
+            Polyline::rectangle(p(0.0, -50.0), p(20.0, -40.0)),
+            Polyline::with_bulges(vec![hole(13.0), hole(7.0)], true),
+        ],
+        HatchFill::Solid,
+    )?;
+    let joints = HatchLine {
+        angle: FRAC_PI_2,
+        base: p(30.0, -50.0),
+        offset: Vec2::new(-2.0, 1.0),
+        dashes: vec![1.0, -1.0],
+    };
+    let bricks = Hatch::new(
+        vec![Polyline::rectangle(p(30.0, -50.0), p(50.0, -40.0))],
+        HatchFill::Lines(vec![HatchLine::parallel(p(30.0, -50.0), 0.0, 1.0), joints]),
+    )?;
+    let geoms = [solid, bricks].map(|h| Entity::new(Geometry::Hatch(h), layer));
+    Ok(geoms.to_vec())
 }
 
 /// 全種類の寸法。狭いもの・縦・斜め・桁区切り・ひな形・動かした文字を混ぜる。

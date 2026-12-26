@@ -3,7 +3,7 @@
 //! # 方針
 //!
 //! - 知らないセクション・知らないエンティティ種別は **エラーにせず読み飛ばす**。
-//!   現実の DXF ファイルには本プロトタイプが扱わない要素（`HATCH`, `IMAGE`, …）が
+//!   現実の DXF ファイルには本プロトタイプが扱わない要素（`IMAGE`, `MLINE`, …）が
 //!   大量に含まれるため。読まなかった種類と件数は警告で返す（[`ReadReport`]）。
 //! - `LINE` / `CIRCLE` / `ARC` / `POLYLINE`+`VERTEX`+`SEQEND` / `LWPOLYLINE` / `INSERT` は理解する。
 //!   ポリラインは 2 形式ともポリラインとして読み込む（自分では `POLYLINE` 形式でしか
@@ -11,7 +11,8 @@
 //!   円弧の区間になる。太さは表示しないので、あれば警告する。同じ `POLYLINE` で書かれるメッシュは、
 //!   上から見た辺の線にする（[`mesh`]）。
 //! - 同じ種類の無い図形も、線として出せるものは今ある図形にする（ADR-0078）。`SPLINE` / `ELLIPSE` は円弧を
-//!   つないだポリライン（[`curve`]）、寸法・表・引き出し線は線と文字のグループ、`SOLID` / `TRACE` は輪郭、
+//!   つないだポリライン（[`curve`]）、寸法・表・引き出し線は線と文字のグループ、`HATCH`・`SOLID`・
+//!   `TRACE` は塗り（[`hatch`]。塗れないものは輪郭）、
 //!   `3DFACE` は辺の線（[`shapes`]・[`leader`]）。そうしたことは警告で返す。
 //! - `TEXT` / `MTEXT` / `ATTRIB` / `ATTDEF` は文字の図形にする（[`text`]・[`mtext`]、ADR-0080）。ブロック参照の
 //!   属性は、参照と 1 つのグループにする。
@@ -37,6 +38,7 @@
 
 mod build;
 mod curve;
+mod hatch;
 mod leader;
 mod linetype;
 mod looks;
@@ -806,6 +808,10 @@ struct Tally {
     multiline: usize,
     /// `simplified` のうち、曲線が多いので、粗く近似したものの件数。
     coarse: usize,
+    /// 塗れないので、輪郭の線にしたハッチングの件数。
+    outlined_hatches: usize,
+    /// 1 色の塗りにしたグラデーションの件数。
+    gradients: usize,
     /// 曲線が多すぎるので読まなかった図形。
     too_many: Kinds,
     /// ふくらみの値が NaN・無限大だった頂点の個数（直線でつなぐ）。
@@ -853,6 +859,8 @@ impl Tally {
         self.simplified.absorb(&other.simplified);
         self.multiline += other.multiline;
         self.coarse += other.coarse;
+        self.outlined_hatches += other.outlined_hatches;
+        self.gradients += other.gradients;
         self.too_many.absorb(&other.too_many);
         self.broken_bulges += other.broken_bulges;
         self.templates += other.templates;
@@ -1229,10 +1237,10 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         _ => match shapes::parse(reader, record, &mut common) {
             Some(shape) => shape,
             None => {
-                // 線も文字も無いマルチ引き出し線・辺を全部隠した面・真上へ伸びる作図線は、壊れていない。
+                // 線も文字も無いマルチ引き出し線・辺を全部隠した面・真上へ伸びる作図線・輪の無い塗りは、壊れていない。
                 let kinds = match kind {
                     _ if reader.curves.is_over => &mut tally.too_many,
-                    "MULTILEADER" | "MLEADER" | "3DFACE" | "XLINE" => &mut tally.unread,
+                    "MULTILEADER" | "MLEADER" | "3DFACE" | "XLINE" | "HATCH" => &mut tally.unread,
                     _ => &mut tally.broken,
                 };
                 kinds.add(kind);
@@ -1271,6 +1279,12 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         tally.meshes += 1;
     } else if matches!(&shape, RawShape::Geom(Geometry::Text(text)) if is_split(text)) {
         tally.multiline += 1;
+    }
+    if kind == "HATCH" {
+        match &shape {
+            RawShape::Lines(_) => tally.outlined_hatches += 1,
+            _ => tally.gradients += usize::from(hatch::is_gradient(shapes::hatch_data(record))),
+        }
     }
     out.entities.push(RawEntity {
         kind,

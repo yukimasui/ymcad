@@ -43,7 +43,7 @@ use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::is_zero_len;
-use crate::geom::{Point2, Vec2};
+use crate::geom::{HatchFill, Point2, Vec2};
 use crate::layer::{AciColor, ColorSpec, LayerId};
 
 /// 読み込みで適用するコマンドの名前（履歴は最後に消すので画面には出ない）。
@@ -333,6 +333,18 @@ impl Log {
             ));
         }
         w.extend(self.tally.simplified.simplified());
+        if self.tally.outlined_hatches > 0 {
+            w.push(format!(
+                "輪が閉じていないなどで塗れないハッチング {} 件は、輪郭だけを読み込みました",
+                self.tally.outlined_hatches
+            ));
+        }
+        if self.tally.gradients > 0 {
+            w.push(format!(
+                "グラデーション {} 件は、1 色の塗りにしました",
+                self.tally.gradients
+            ));
+        }
         if self.tally.coarse > 0 {
             w.push(format!(
                 "曲線が多いため、{} 件は粗く近似しました（ずれは、曲線の大きさの 1000 分の 1 まで）",
@@ -1074,6 +1086,14 @@ fn extra_weight(geom: &Geometry) -> usize {
     match geom {
         Geometry::Polyline(p) => p.vertices.len() / VERTICES_PER_ENTITY,
         Geometry::Text(t) => t.content.len() / BYTES_PER_ENTITY,
+        Geometry::Hatch(h) => {
+            let vertices: usize = h.loops.iter().map(|l| l.vertices.len()).sum();
+            let dashes: usize = match &h.fill {
+                HatchFill::Solid => 0,
+                HatchFill::Lines(lines) => lines.iter().map(|l| 1 + l.dashes.len()).sum(),
+            };
+            (vertices + dashes) / VERTICES_PER_ENTITY
+        }
         _ => 0,
     }
 }
