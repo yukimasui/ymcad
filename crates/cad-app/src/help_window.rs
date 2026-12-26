@@ -760,7 +760,7 @@ mod tests {
             ("おわる", "QUIT"),
             ("やりなおし", "REDO"),
             ("全部選ぶ", "SELECTALL"),
-            ("結合", "GROUP"),
+            ("結合", "JOIN"),
             ("印刷", "PRINT"),
             ("レイヤを隠す", "LAYOFF"),
         ] {

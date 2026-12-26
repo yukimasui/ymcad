@@ -1,6 +1,6 @@
 //! 選択とヒットテスト。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use cad_core::component::{self, DefinitionTable, ShownPart};
@@ -9,13 +9,14 @@ use cad_core::{Dimension, Document, Entity, EntityId, Geometry, GroupId, Text};
 
 /// 選択中のエンティティ。
 ///
-/// `BTreeSet` なので走査順は `EntityId` 昇順（= 作成順）で決定的。
+/// `BTreeMap` なので走査順は `EntityId` 昇順（= 作成順）で決定的。
 ///
 /// `clone` は中身を共有する（`Rc`）ので、1 万図形を選んでいても一瞬で済む。コマンドの途中の
 /// 「1 手戻る」が 1 手ごとに写しを取るため（ADR-0052）。中身を変えるときだけ、共有していれば写す。
 #[derive(Debug, Default, Clone)]
 pub struct Selection {
-    ids: Rc<BTreeSet<EntityId>>,
+    /// 値は、選んだ順（[`Self::in_order`]）。
+    ids: Rc<BTreeMap<EntityId, u64>>,
     /// 中身が変わるたびに増える版番号（[`Self::revision`]）。
     revision: u64,
 }
@@ -42,18 +43,26 @@ impl Selection {
     /// 含まれているか。
     #[must_use]
     pub fn contains(&self, id: EntityId) -> bool {
-        self.ids.contains(&id)
+        self.ids.contains_key(&id)
     }
 
     /// 走査する。
     pub fn iter(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.ids.iter().copied()
+        self.ids.keys().copied()
     }
 
     /// `Vec` として取り出す。コマンドへ渡すときに使う。
     #[must_use]
     pub fn to_vec(&self) -> Vec<EntityId> {
-        self.ids.iter().copied().collect()
+        self.ids.keys().copied().collect()
+    }
+
+    /// 選んだ順。まとめて選んだものは `EntityId` 昇順。
+    #[must_use]
+    pub fn in_order(&self) -> Vec<EntityId> {
+        let mut ids: Vec<(u64, EntityId)> = self.ids.iter().map(|(id, at)| (*at, *id)).collect();
+        ids.sort_unstable();
+        ids.into_iter().map(|(_, id)| id).collect()
     }
 
     /// 中身が実際に変わるたびに増える版番号。
@@ -68,15 +77,16 @@ impl Selection {
 
     /// 追加する。
     pub fn insert(&mut self, id: EntityId) {
-        if !self.ids.contains(&id) {
-            Rc::make_mut(&mut self.ids).insert(id);
+        if !self.ids.contains_key(&id) {
+            // 版番号は足すたびに増えるので、選んだ順になる。
+            Rc::make_mut(&mut self.ids).insert(id, self.revision);
             self.revision += 1;
         }
     }
 
     /// 取り除く。
     pub fn remove(&mut self, id: EntityId) {
-        if self.ids.contains(&id) {
+        if self.ids.contains_key(&id) {
             Rc::make_mut(&mut self.ids).remove(&id);
             self.revision += 1;
         }

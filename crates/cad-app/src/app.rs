@@ -1246,6 +1246,14 @@ impl CadApp {
             self.hover.entity_preview(),
             background,
         );
+        let outcome = self.session.outcome(self.cursor_model, &self.doc);
+        render::draw_entity_preview(
+            &painter,
+            &self.viewport,
+            &self.doc,
+            outcome.as_ref(),
+            background,
+        );
         if let Some(trace) = traced {
             render::draw_trace(&painter, &self.viewport, trace.path());
         }
@@ -1270,7 +1278,7 @@ impl CadApp {
             &preview,
             &mut self.resolved,
         );
-        if let Some(gap) = self.session.region_gap() {
+        for gap in self.session.gaps() {
             render::draw_gap(&painter, &self.viewport, &gap);
         }
         for guide in self.session.guides(self.cursor_model, &self.doc) {

@@ -1457,6 +1457,7 @@ impl Tool for CornerTool {
         Ok(plan.map(|(_, change)| EntityPreview {
             removed: change.removed,
             added: change.added,
+            made: Vec::new(),
         }))
     }
 }

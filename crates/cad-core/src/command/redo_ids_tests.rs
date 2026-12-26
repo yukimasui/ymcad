@@ -200,6 +200,7 @@ const OTHERS: &[(&str, &[&str])] = &[
         &[
             "ExtendEntities",
             "FollowDimensions",
+            "JoinEntities",
             "MirrorEntities",
             "MoveEntities",
             "MoveEntitiesToLayer",

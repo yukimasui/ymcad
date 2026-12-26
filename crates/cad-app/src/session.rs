@@ -901,6 +901,13 @@ impl Session {
         shapes
     }
 
+    /// いま決めたら図面がどう変わるか（[`Tool::outcome`]）。
+    #[must_use]
+    pub fn outcome(&self, cursor: Option<Point2>, doc: &Document) -> Option<EntityPreview> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection)?;
+        tool.outcome(cursor.map(|c| self.aimed(c)), &self.ctx(doc))
+    }
+
     /// ラバーバンドを見せている間、描かない図形（[`Tool::replaced`]）。
     #[must_use]
     pub fn replaced(&self, doc: &Document) -> Option<EntityId> {
@@ -942,6 +949,16 @@ impl Session {
     #[must_use]
     pub fn region_gap(&self) -> Option<Gap> {
         self.enclosed.gap()
+    }
+
+    /// 印を付けて見せる、線の届いていない所。囲まれた所のものと、実行中のコマンドのもの（[`Tool::gaps`]）。
+    #[must_use]
+    pub fn gaps(&self) -> Vec<Gap> {
+        let own = self.tool.as_ref().map_or(&[][..], |t| t.gaps());
+        self.region_gap()
+            .into_iter()
+            .chain(own.iter().copied())
+            .collect()
     }
 
     /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
@@ -2605,6 +2622,9 @@ mod grip_tests;
 
 #[cfg(test)]
 mod hint_tests;
+
+#[cfg(test)]
+mod join_tests;
 
 #[cfg(test)]
 mod layers_tests;

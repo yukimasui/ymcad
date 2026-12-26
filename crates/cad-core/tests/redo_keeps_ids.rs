@@ -16,10 +16,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use cad_core::command::{
     AddEntities, AddLayer, CopyEntities, CornerEntities, CornerKind, CreateGroup, DefineComponent,
     DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit, ExitDefinitionEdit,
-    ExplodeEntities, ExtendEntities, InsertInstance, MacroCommand, MirrorCopyEntities,
-    MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities, RenameLayer,
-    ReplaceGeometries, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
-    SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
+    ExplodeEntities, ExtendEntities, InsertInstance, JoinEntities, MacroCommand,
+    MirrorCopyEntities, MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities,
+    RenameLayer, ReplaceGeometries, RotateCopyEntities, RotateEntities, ScaleCopyEntities,
+    ScaleEntities, SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
     SetLayerProperties, StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
@@ -471,6 +471,11 @@ const KINDS: &[(&str, u32, Make)] = &[
     ("ExtendEntities", 6, |m| {
         let (id, at) = m.point_on_a_line()?;
         Some(Box::new(ExtendEntities::one("EXTEND", id, at)))
+    }),
+    ("JoinEntities", 4, |m| {
+        let lines = m.ids(|g| cad_core::geom::join::can_join(g).is_ok());
+        let ids = m.rng.some_of(&lines)?;
+        Some(Box::new(JoinEntities::new("JOIN", ids, 30.0)))
     }),
     ("MoveEntities", 4, |m| {
         let by = Vec2::new(1.0, -2.0);

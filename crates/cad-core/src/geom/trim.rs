@@ -8,7 +8,7 @@
 //! 切れる。
 
 pub(super) mod meet;
-mod path;
+pub(super) mod path;
 #[cfg(test)]
 mod tests;
 

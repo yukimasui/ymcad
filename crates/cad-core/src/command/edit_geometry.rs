@@ -1,5 +1,6 @@
 //! 図形そのものを切り貼りするコマンド（TRIM / EXTEND / FILLET / CHAMFER）。
 
+use super::rework::{Change, Rework};
 use super::{Command, Created, EditCtx};
 use crate::component::{shown_parts, DefinitionTable};
 use crate::document::Document;
@@ -95,12 +96,7 @@ pub struct TrimEntities {
     picked: Vec<Picked>,
     /// 元の ID を引き継がせない図形（[`Self::with_new_ids`]）。
     renewed: Vec<EntityId>,
-    /// Undo 用に、形を変えた図形の元の形。
-    reshaped: Vec<(EntityId, Geometry)>,
-    /// Undo 用に、取り除いた図形。
-    removed: Vec<(EntityId, Entity)>,
-    /// 新しく作った図形。Undo で消し、Redo では同じ ID で作り直す。
-    created: Created<Entity>,
+    done: Rework,
 }
 
 impl TrimEntities {
@@ -111,9 +107,7 @@ impl TrimEntities {
             name,
             picked,
             renewed: Vec::new(),
-            reshaped: Vec::new(),
-            removed: Vec::new(),
-            created: Created::new(),
+            done: Rework::new(),
         }
     }
 
@@ -135,53 +129,29 @@ impl TrimEntities {
     /// 適用後に作られた要素の ID。適用前は空。
     #[must_use]
     pub fn created(&self) -> &[EntityId] {
-        self.created.ids()
+        self.done.created()
     }
 }
 
 impl Command for TrimEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        self.reshaped.clear();
-        self.removed.clear();
         let plans = plan(ctx, &self.picked, |geom, id, edges, at| {
             trim(geom, edges.except(id), at)
         })?;
-
-        let mut pieces = Vec::new();
-        let mut firsts = Vec::with_capacity(plans.len());
-        for (id, trimmed) in plans {
-            let original = ctx.entities().get(id).ok_or(CadError::EntityNotFound)?;
+        let changes = plans.into_iter().map(|(id, trimmed)| {
             let mut kept = trimmed.kept.into_iter();
-            let first = (!self.renewed.contains(&id)).then(|| kept.next()).flatten();
-            firsts.push((id, first));
-            pieces.extend(kept.map(|geom| Entity {
-                geom,
-                ..original.clone()
-            }));
-        }
-        // 先に作る。作れなければ、まだ何も変えていないうちに失敗する。
-        self.created.add_all(ctx, pieces)?;
-        for (id, first) in firsts {
-            if let Some(geom) = first {
-                let slot = ctx.entity_mut(id)?;
-                self.reshaped
-                    .push((id, std::mem::replace(&mut slot.geom, geom)));
-            } else {
-                self.removed.push((id, ctx.remove_entity(id)?));
+            let keep = (!self.renewed.contains(&id)).then(|| kept.next()).flatten();
+            Change {
+                id,
+                keep,
+                add: kept.collect(),
             }
-        }
-        Ok(())
+        });
+        self.done.apply(ctx, changes.collect())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        self.created.remove_all(ctx)?;
-        for (id, geom) in self.reshaped.drain(..).rev() {
-            ctx.entity_mut(id)?.geom = geom;
-        }
-        for (id, entity) in self.removed.drain(..).rev() {
-            ctx.restore_entity(id, entity)?;
-        }
-        Ok(())
+        self.done.undo(ctx)
     }
 
     fn name(&self) -> &'static str {

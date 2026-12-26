@@ -462,7 +462,7 @@ fn grown(s: &Segment, to: Point2, ahead: f64) -> (Segment, Segment) {
     }
 }
 
-fn reversed(s: &Segment) -> Segment {
+pub(in crate::geom) fn reversed(s: &Segment) -> Segment {
     Segment::new(s.end(), s.start(), -bulge_of(s))
 }
 
@@ -488,7 +488,7 @@ fn part_of(s: &Segment, t0: f64, t1: f64) -> Segment {
 }
 
 /// 続いた区間を、開いたポリラインにする。
-fn open_polyline(parts: &[Segment]) -> Polyline {
+pub(in crate::geom) fn open_polyline(parts: &[Segment]) -> Polyline {
     let last = parts.last().map(|s| PolyVertex::from(s.end()));
     let vertices = parts.iter().map(|s| vertex(s.start(), s)).chain(last);
     Polyline::with_bulges(vertices.collect(), false)

@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 15] = [
+const TOOL_SOURCES: [&str; 16] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -43,6 +43,7 @@ const TOOL_SOURCES: [&str; 15] = [
     include_str!("../tools/grip.rs"),
     include_str!("../tools/hatch.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/join.rs"),
     include_str!("../tools/layer.rs"),
     include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
@@ -568,6 +569,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(30.0, 5.0)
         .enter();
     w.esc().text("E").esc();
+    w.esc().text("J").text("ALL").enter().text("F").esc();
     w.esc().text("G").text("ALL").enter().enter();
     w.esc().text("UNG").esc();
     w.esc().text("X").esc();
@@ -731,6 +733,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // 選んでから始めたとき。
         [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
         [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
+        // すき間を許して、離れた端までつないだ形。
+        vec![T("J"), C(2.0, 0.0), C(33.0, 0.0), E, T("F")],
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。

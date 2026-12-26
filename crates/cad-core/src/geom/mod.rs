@@ -12,6 +12,7 @@ pub mod corner;
 pub mod fill;
 pub mod hatch;
 pub mod intersect;
+pub mod join;
 pub mod line;
 pub mod offset;
 pub mod point;
