@@ -123,6 +123,14 @@ fn zoom_takes_an_expression_and_keeps_its_x_option() {
     assert_eq!(zoomed("2*2"), [ViewAction::ZoomBy(4.0)]);
     assert_eq!(zoomed("1/2"), [ViewAction::ZoomBy(0.5)]);
     assert_eq!(zoomed("2X"), [ViewAction::ZoomBy(2.0)]);
+    for typed in ["4/2X", "４／２ｘ", "(1+1)X", "sqrt(4)x"] {
+        assert_eq!(zoomed(typed), [ViewAction::ZoomBy(2.0)], "{typed}");
+    }
+    for typed in ["4/0X", "4/X", "0.5XP", "-4/2X"] {
+        let (mut s, _) = run(&["ZOOM", typed]);
+        assert_eq!(s.take_view_actions(), [], "{typed}");
+        assert!(s.has_active_tool(), "{typed}: 断って待つ");
+    }
 }
 
 /// 寸法に添える文字は、式に見えても文字のまま。
