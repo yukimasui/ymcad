@@ -28,6 +28,11 @@ fn cancelled() -> (LineKind, String) {
     (LineKind::Info, CANCELLED.to_owned())
 }
 
+/// DIST の答え。測った後は取り消すものが無いので、終えても「取り消し」とは言わず、答えが最後の行に残る。
+fn is_answer((kind, _): &(LineKind, String)) -> bool {
+    *kind == LineKind::Answer
+}
+
 /// `script` を進めた所と、いまのコマンドが始まる前の図面の版。
 fn replay_command(script: &[Act]) -> (Session, Document, u64) {
     let (mut s, mut doc) = replay(&[]);
@@ -56,7 +61,8 @@ fn an_empty_enter_never_drops_anything_silently() {
             let drawn = doc.revision() != started;
 
             empty_enter(&mut s, &mut doc);
-            let told = s.cmdline.history().count() > lines;
+            // 測り終えた DIST は、答えがもう履歴にある。
+            let told = s.cmdline.history().count() > lines || is_answer(&last_line(&s));
             if s.has_active_tool() {
                 let stayed = state(&s, &doc) == before;
                 assert!(!stayed || told, "続いているが何も言わない: {what}");
@@ -99,6 +105,9 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
             assert_eq!(s.active_command(), None, "{what}");
             if name != "POLYLINE" {
                 assert_eq!(shapes(&doc), before, "{what}");
+                if name == "DIST" && is_answer(&last_line(&s)) {
+                    continue;
+                }
                 assert_eq!(last_line(&s), cancelled(), "{what}");
                 continue;
             }

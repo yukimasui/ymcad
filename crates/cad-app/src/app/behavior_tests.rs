@@ -40,6 +40,7 @@ mod insert_ghost;
 mod layer_box;
 mod layer_delete;
 mod leaving_midway;
+mod measure;
 mod offset;
 mod open_file;
 mod osnap;
@@ -2978,7 +2979,14 @@ fn every_home_button_is_visible_at_1280() {
     }
     assert_eq!(
         small,
-        ["LAYER", "PROPERTIES", "GROUP", "UNGROUP", "SELECTALL"]
+        [
+            "LAYER",
+            "PROPERTIES",
+            "DIST",
+            "GROUP",
+            "UNGROUP",
+            "SELECTALL"
+        ]
     );
     // 小さくても押せる。
     press_ribbon(&mut h, "PROPERTIES");

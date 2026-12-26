@@ -254,7 +254,8 @@ impl Session {
         if let Some(note) = self.tool.as_ref().and_then(|tool| tool.note_on_cancel()) {
             self.cmdline.info(note);
         }
-        if self.tool.is_some() || self.awaiting_selection {
+        let answered = self.tool.as_ref().is_some_and(|tool| tool.has_answered());
+        if (self.tool.is_some() || self.awaiting_selection) && !answered {
             self.cmdline.info(CANCELLED);
         }
         self.end_tool();
@@ -274,7 +275,7 @@ impl Session {
         if self.is_midway(before.tool.as_ref()) && !prompt.offers_enter() {
             self.cmdline.error(prompt.request());
             self.tool = Some(before.tool);
-        } else if !self.steps.iter().any(|s| s.applied) {
+        } else if !self.steps.iter().any(|s| s.applied) && !before.tool.has_answered() {
             self.cmdline.info(CANCELLED);
         }
     }

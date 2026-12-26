@@ -32,6 +32,7 @@ mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
+mod measure;
 mod offset;
 mod osnap;
 mod overwrite;

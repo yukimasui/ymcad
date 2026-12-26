@@ -18,6 +18,7 @@ pub mod draw;
 pub mod edit;
 pub mod entity_preview;
 pub mod grip;
+pub mod measure;
 pub mod offset;
 pub mod param;
 pub mod paste;
@@ -69,6 +70,10 @@ pub enum StepOutcome {
     Continue,
     /// まだ入力を待ち、1 行知らせる（灰色）。
     ContinueAndTell(String),
+    /// 聞かれたことに 1 行答えて（ふつうの濃さ）、まだ入力を待つ（DIST）。
+    Answer(String),
+    /// 聞かれたことに 1 行答えて終わる（ID）。
+    AnswerAndFinish(String),
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
     /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
@@ -435,6 +440,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
     fn guides(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
         Vec::new()
+    }
+
+    /// 図面は変えずに、もう答えを出したか（DIST）。真なら、終えても「取り消し」とは言わない。
+    fn has_answered(&self) -> bool {
+        false
     }
 
     /// ラバーバンドの形を決めている、いまの値（`回転角 45°`）。カーソルのそばに出す。
@@ -881,6 +891,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["PS"],
         summary: "配置のパラメータを変える（R でリセット）",
         kind: CommandKind::Tool(|| Box::new(param::ParamSetTool::default())),
+    },
+    CommandSpec {
+        name: "DIST",
+        aliases: &["DI"],
+        summary: "2 点の間を測る（続けて指すと合計も）",
+        kind: CommandKind::Tool(|| Box::new(measure::DistTool::default())),
+    },
+    CommandSpec {
+        name: "ID",
+        aliases: &[],
+        summary: "点の座標を調べる",
+        kind: CommandKind::Tool(|| Box::new(measure::IdTool)),
     },
     CommandSpec {
         name: "ZOOM",
