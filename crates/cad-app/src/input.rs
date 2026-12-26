@@ -40,6 +40,8 @@ pub enum ViewAction {
     PanBy(Vec2),
     /// この範囲が見えるようにする。もう全部見えていれば、視点を動かさない。
     Reveal(Aabb),
+    /// 印刷する範囲を決めた。視点は動かさない。
+    PrintArea(Aabb),
 }
 
 /// このフレームのマウス入力から [`ViewAction`] を集める。

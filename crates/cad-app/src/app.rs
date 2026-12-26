@@ -35,6 +35,7 @@ use crate::status_toggle;
 use crate::storage::Places;
 use crate::text_editor::TextEditor;
 use crate::tools::text::TextEntry;
+use crate::tools::view::PrintAreaTool;
 use crate::trace::Trace;
 use crate::view_history::{View, ViewHistory};
 use crate::viewport::Viewport;
@@ -226,7 +227,7 @@ impl Storage {
     /// 読んだ設定（ウィンドウを作るのに使う）。
     #[must_use]
     pub fn settings(&self) -> Settings {
-        self.settings
+        self.settings.clone()
     }
 }
 
@@ -428,6 +429,7 @@ impl CadApp {
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
         self.autosave.configure(s);
+        self.files.print().set_settings(s.print.clone());
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -469,6 +471,7 @@ impl CadApp {
             tools: self.session.tool_settings(),
             autosave: self.autosave.is_on(),
             autosave_interval: self.autosave.interval(),
+            print: self.files.print_settings(),
         }
     }
 
@@ -550,6 +553,10 @@ impl CadApp {
     }
 
     fn apply_view_action(&mut self, action: ViewAction) {
+        if let ViewAction::PrintArea(area) = action {
+            self.files.print().picked(Some(area));
+            return;
+        }
         // 視点をほかへ動かしたら、前の全体表示には戻さない。
         self.fitting = None;
         let now = View::of(&self.viewport);
@@ -574,6 +581,7 @@ impl CadApp {
                 Some(view) => view.show_in(&mut self.viewport),
                 None => self.session.cmdline.info(NO_PREVIOUS_VIEW),
             },
+            ViewAction::PrintArea(_) => {}
             ViewAction::Reveal(b) => {
                 let seen = self.viewport.visible_model_rect();
                 if seen.contains_aabb(&b) {
@@ -2152,9 +2160,13 @@ impl CadApp {
         }
         let is_saving = !leaves && self.session.text_entry().is_some();
         if is_saving && self.session.is_composing() {
-            self.session
-                .cmdline
-                .error("変換中です。確定するか Esc で取り消してから保存してください");
+            let next = if matches!(request, PendingAction::Run(FileAction::Print)) {
+                "印刷してください"
+            } else {
+                "保存してください"
+            };
+            let why = format!("変換中です。確定するか Esc で取り消してから{next}");
+            self.session.cmdline.error(why);
             return;
         }
         if self.session.refuse_unplaceable() {
@@ -2168,6 +2180,17 @@ impl CadApp {
             self.session.keep_drawn(&mut self.doc);
         }
         let outcome = match request {
+            PendingAction::Run(FileAction::Print) if self.files.print().is_picking() => {
+                // 範囲を選んでいる途中の Ctrl+P は、選ぶのをやめて印刷の窓へ戻る。
+                self.session.cancel();
+                self.files.print().picked(None);
+                return;
+            }
+            PendingAction::Run(FileAction::Print) => {
+                let view = self.viewport.visible_model_rect();
+                let can_pick = !self.session.has_active_tool();
+                self.files.open_print(&self.doc, view, can_pick)
+            }
             PendingAction::Run(action) => {
                 let editing = self.session.editing();
                 self.files.request(action, &mut self.doc, editing)
@@ -2229,6 +2252,10 @@ impl CadApp {
                 self.tell(notice);
             }
             FileOutcome::Failed(msg) => self.session.cmdline.error(msg),
+            FileOutcome::PickPrintArea => {
+                let tool = Box::new(PrintAreaTool::default());
+                self.session.start_tool_directly(tool, &mut self.doc);
+            }
             FileOutcome::Quit => self.quitting = true,
         }
         for path in self.files.take_used() {
@@ -2274,9 +2301,24 @@ impl CadApp {
         self.report_file_outcome(outcome);
         let outcome = self.files.show_recovery(ctx, &mut self.doc);
         self.report_file_outcome(outcome);
+        self.end_print_picking();
+        let outcome = self.files.show_print(ctx, &self.doc);
+        self.report_file_outcome(outcome);
 
         if self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// 印刷する範囲を選ぶのをやめていたら、印刷の窓を戻す。ほかのコマンドを始めていたら、窓も閉じる。
+    fn end_print_picking(&mut self) {
+        if !self.files.print().is_picking() {
+            return;
+        }
+        match self.session.active_command() {
+            Some("PRINT") => {}
+            None => self.files.print().picked(None),
+            Some(_) => self.files.print().close(),
         }
     }
 
@@ -2449,6 +2491,12 @@ impl CadApp {
         self.files = files;
     }
 
+    /// ファイル操作と印刷を直接触る（スナップショットのテストがプリンタを偽物にするため）。
+    #[cfg(test)]
+    pub fn file_ops_mut(&mut self) -> &mut FileOps {
+        &mut self.files
+    }
+
     /// 図面とセッションを直接触る（スナップショットのテストが図形を並べるため。`ui_snapshot` は別モジュール）。
     #[cfg(test)]
     pub fn parts_mut(&mut self) -> (&mut Document, &mut Session) {
@@ -2612,7 +2660,8 @@ impl eframe::App for CadApp {
         let autosave = self
             .autosave
             .finish(&self.doc, baseline, editing, self.quitting);
-        for note in settings.into_iter().chain(autosave) {
+        let printing = self.files.print().wait();
+        for note in settings.into_iter().chain(autosave).chain(printing) {
             eprintln!("ymcad: {note}");
         }
     }

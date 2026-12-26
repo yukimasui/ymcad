@@ -40,6 +40,7 @@ mod overwrite;
 mod panels;
 mod place_part;
 mod polyline_arcs;
+mod print;
 mod properties;
 mod rename;
 mod select_all;

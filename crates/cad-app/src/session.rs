@@ -6002,8 +6002,8 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、コピーと、保存の 2 つと、実行中のコマンドの手を
-    /// 相手にする UNDO / REDO（ADR-0052）だけ。
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、コピーと、保存の 2 つと、印刷と、実行中のコマンドの
+    /// 手を相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
         let keeping: Vec<_> = tools::COMMANDS
@@ -6021,7 +6021,8 @@ mod ui_start_tests {
                 "PROPERTIES",
                 "COPYCLIP",
                 "SAVE",
-                "SAVEAS"
+                "SAVEAS",
+                "PRINT"
             ]
         );
     }

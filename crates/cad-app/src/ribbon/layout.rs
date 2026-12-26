@@ -109,7 +109,7 @@ pub static TABS: &[TabSpec] = &[
             },
             GroupSpec {
                 title: "ファイル",
-                commands: &["NEW", "OPEN", "SAVEAS"],
+                commands: &["NEW", "OPEN", "SAVEAS", "PRINT"],
                 stacks: false,
             },
         ],

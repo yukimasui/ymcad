@@ -602,6 +602,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("COPYBASE").text("ALL").enter().esc();
     act(&mut w.s, &mut w.doc, Act::Paste);
     w.look();
+    w.esc();
+    act(&mut w.s, &mut w.doc, Act::PrintArea);
+    w.look();
+    w.click(0.0, 0.0).esc();
 
     let templates = prompt_templates();
     for seen in &w.seen {
@@ -704,6 +708,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         vec![T("T"), T("台所")],
         // 中身が要るので、名前だけでは始まらない。
         vec![Act::Paste],
+        // 印刷の窓から始まる。
+        vec![Act::PrintArea, C(-31.0, 17.0)],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {
