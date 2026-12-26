@@ -9,8 +9,7 @@ use std::rc::Rc;
 
 use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
-use cad_core::geom::region::Gap;
-use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::geom::{Aabb, Gap, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 

@@ -359,6 +359,7 @@ fn run(seed: u32, count: u32) -> Tally {
                     }
                 }
                 Err(RegionError::OnLine) => tally.on_line += 1,
+                Err(RegionError::TooComplex) => panic!("この図面で多すぎるはずはない"),
             }
         }
     }
@@ -451,7 +452,27 @@ fn large_drawings() -> Vec<(&'static str, Vec<Geometry>)> {
     }
     let mut leaky = short.clone();
     leaky.remove(0);
+    // 枠と格子の間を指すと、1500 × 1500 の交点を全部たどることになる。
+    let mut grid = vec![frame()];
+    for k in 0..1500 {
+        let k = 150.0 + f64::from(k) * 700.0 / 1500.0;
+        grid.push(line(150.0, k, 850.0, k));
+        grid.push(line(k, 150.0, k, 850.0));
+    }
+    // どの部屋も角が開いている。
+    let open_rooms = walls.iter().map(|w| match w {
+        Geometry::Line(l) => {
+            let a = l.a.lerp(l.b, 0.02);
+            line(a.x, a.y, l.b.x, l.b.y)
+        }
+        other => other.clone(),
+    });
+    let open_rooms: Vec<Geometry> = open_rooms.collect();
+    let twice: Vec<Geometry> = open_rooms.iter().chain(&open_rooms).cloned().collect();
     vec![
+        ("枠の中に 1500 × 1500 の格子", grid),
+        ("角が開いた格子", open_rooms),
+        ("角が開いた格子を二重に", twice),
         ("格子", walls),
         ("枠の中に散らばる短い線", lines),
         ("枠の中で交わる線", short),

@@ -32,7 +32,7 @@ pub use line::Line;
 pub use offset::{offset, OffsetCorner, Side};
 pub use point::{Point2, Vec2};
 pub use polyline::{PolyVertex, Polyline};
-pub use region::{RegionError, RegionIndex, RegionShape};
+pub use region::{Gap, RegionError, RegionIndex, RegionShape};
 pub use segment::{ArcSegment, Segment};
 pub use tolerance::{EPS_ANGLE, EPS_LEN, EPS_REL};
 pub use xline::Xline;

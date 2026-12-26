@@ -15,8 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cad_core::component::shown_parts;
-use cad_core::geom::region::Gap;
-use cad_core::geom::{fill, Point2, RegionError, RegionIndex};
+use cad_core::geom::{fill, Gap, Point2, RegionError, RegionIndex};
 use cad_core::Document;
 
 use crate::render::Tint;

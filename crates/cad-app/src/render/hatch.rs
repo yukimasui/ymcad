@@ -11,8 +11,7 @@ use super::{draw_clipped_segment, draw_polyline, PREVIEW_COLOR, REMOVED_COLOR, S
 use crate::enclosed::TintKind;
 use crate::viewport::Viewport;
 use cad_core::geom::fill::{self, Trapezoid};
-use cad_core::geom::region::Gap;
-use cad_core::geom::{Aabb, Hatch, HatchFill, Line, Point2, Polyline};
+use cad_core::geom::{Aabb, Gap, Hatch, HatchFill, Line, Point2, Polyline};
 use cad_core::layer::LineType;
 use cad_core::EntityId;
 
