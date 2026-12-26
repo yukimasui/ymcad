@@ -142,7 +142,8 @@ pub fn tangent_of_fixed_radius(a: &Contact, b: &Contact) -> Option<Circle> {
     let [(radius, max), ..] = tangent_radii(a, b)[..] else {
         return None;
     };
-    if !eq_len(radius, max) || a.is_on_same_curve(b) {
+    // `eq_len` は、無限大（上限なし）とは何でも等しいとみなす。
+    if !max.is_finite() || !eq_len(radius, max) || a.is_on_same_curve(b) {
         return None;
     }
     match (a.carrier, b.carrier) {

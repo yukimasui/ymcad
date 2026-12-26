@@ -159,6 +159,13 @@ fn between_parallels_the_radius_is_given_by_the_gap() {
         "{c:?}"
     );
     assert_eq!(tangent_of_radius(&a, &b, 2.0), None);
+    let up = Geometry::Line(Line::new(p(0.0, 0.0), p(0.0, 9.0)));
+    let up = Contact::of(&up, p(0.0, 5.0)).expect("線分");
+    assert_eq!(
+        tangent_of_fixed_radius(&a, &up),
+        None,
+        "交わる 2 本は選べる"
+    );
 
     let inner = Geometry::Circle(Circle::new(p(0.0, 0.0), 4.0));
     let outer = Geometry::Circle(Circle::new(p(0.0, 0.0), 10.0));
