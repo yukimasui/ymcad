@@ -13,9 +13,10 @@ use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
-use crate::cmdline::dimension::{self, DimKind};
+use crate::cmdline::coord::CoordInput;
+use crate::cmdline::dimension::{self, DimKind, Field};
 use crate::cmdline::keys::DrawingKey;
-use crate::cmdline::{coord, CommandLine, LineKind, Submission};
+use crate::cmdline::{answer_line, calc, coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
 use crate::grips::shown::ShownGrips;
@@ -58,6 +59,17 @@ pub enum PickStage {
     Entity,
     /// 点や値の入力待ち。クリックは点としてツールへ渡る。
     Point,
+}
+
+/// 打たれた文字を式として扱った結果（[`Session::settle_sum`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sum {
+    /// 式ではない。ここでは計算しない。
+    NotOne,
+    /// 計算して、答えを履歴に残した。
+    Told,
+    /// 計算できないので断り、文字を入力欄へ戻した。
+    Refused,
 }
 
 /// キャンバスをクリックしたら何が起きるか（[`Session::click_target`]）。
@@ -835,6 +847,53 @@ impl Session {
         }
     }
 
+    /// 打たれた文字が式なら、答えを履歴に残すか、計算できない理由を出して入力欄へ戻す（ADR-0073）。
+    ///
+    /// `field` … 数値が入る欄。答えの行に名前を添える。
+    fn settle_sum(&mut self, text: &str, field: Option<Field>) -> Sum {
+        match self.sum_of(text) {
+            None => Sum::NotOne,
+            Some(Ok(answer)) => {
+                let field = field.filter(|_| calc::number(text).is_some());
+                let name = field.map(|f| self.dimension_kind().name(f));
+                self.cmdline.info(answer_line(name, text, &answer));
+                Sum::Told
+            }
+            Some(Err(why)) => {
+                self.cmdline.error(why);
+                self.cmdline.fill_input(text.to_owned());
+                Sum::Refused
+            }
+        }
+    }
+
+    /// `text` が式で、いまの段階で計算してよければ、答えか、計算できない理由。
+    fn sum_of(&self, text: &str) -> Option<Result<String, String>> {
+        let tool = self.tool.as_deref()?;
+        if self.awaiting_selection || tool.wants_raw_text() || tool.reads_ratio(text) {
+            return None;
+        }
+        // 文字（TEXT）の位置を聞く段階では、`100/200` はこれから置く文字。座標だけを計算する。
+        if tool.keeps_words_as_typed() && !matches!(calc::read_coord(text), Ok(Some(_))) {
+            return None;
+        }
+        calc::answer(text)
+    }
+
+    /// 打ちかけの式の答え。式でなければ（計算できなくても）`None`。
+    #[must_use]
+    pub fn typed_answer(&self) -> Option<String> {
+        self.sum_of(self.cmdline.typed_text()?)?.ok()
+    }
+
+    /// 打った座標。式も、いまの段階で計算してよければ読む。
+    fn typed_coord(&self, text: &str) -> Option<CoordInput> {
+        match self.sum_of(text) {
+            Some(_) => calc::read_coord(text).ok()?.map(|(c, _)| c),
+            None => coord::parse(text),
+        }
+    }
+
     /// 寸法入力の欄で確定された値を点にしてツールへ送る。
     fn handle_dimension(&mut self, values: dimension::DimValues, doc: &mut Document) {
         if let Some(distance) = values.length.filter(|_| self.takes_distance()) {
@@ -984,6 +1043,10 @@ impl Session {
             {
                 return;
             }
+            let sum = self.settle_sum(text, self.dimension_base().map(|_| Field::Length));
+            if sum == Sum::Refused {
+                return;
+            }
             // 直接距離入力。寸法入力に参加しているツールで数値 1 つだけなら、
             // 基点からカーソル方向へその長さの点にする。動的入力のオン/オフに関係なく効く。
             // 参加していないツール（ROTATE の角度など）では数値の意味を変えない。
@@ -1004,7 +1067,7 @@ impl Session {
             }
             let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
             let as_typed = self.tool.as_deref().is_some_and(as_typed);
-            match Self::interpret(text, self.last_point()) {
+            match Self::interpret(text, self.last_point(), sum == Sum::Told) {
                 Ok(StepInput::Word(_)) if as_typed => {
                     self.feed_tool(StepInput::Word(text.to_owned()), doc);
                 }
@@ -1036,6 +1099,9 @@ impl Session {
     /// - コマンド名 … グリップを取り消して（選択は残して）そのコマンドを始める。リボンと同じ
     /// - それ以外 … 「点を指定するか Esc」
     fn handle_grip_text(&mut self, text: &str, doc: &mut Document) {
+        if self.settle_sum(text, Some(Field::Length)) == Sum::Refused {
+            return;
+        }
         if let (Some(base), dimension::BufferKind::Number(length)) =
             (self.dimension_base(), dimension::classify(text))
         {
@@ -1045,7 +1111,7 @@ impl Session {
             }
             return;
         }
-        if let Some(c) = coord::parse(text) {
+        if let Some(c) = self.typed_coord(text) {
             if let Some(p) = c.resolve(self.last_point()) {
                 self.feed_tool(StepInput::Point(p), doc);
                 return;
@@ -1071,8 +1137,16 @@ impl Session {
     ///
     /// 相対座標なのに基準点が無い場合だけはエラーを返す。
     /// ここでキーワード扱いに落とすと「不明なオプション」という的外れな案内になるため。
-    fn interpret(text: &str, last: Option<Point2>) -> Result<StepInput, String> {
-        if let Some(c) = coord::parse(text) {
+    ///
+    /// `calculates` … 式を計算してよいか（[`Self::settle_sum`]）。
+    fn interpret(text: &str, last: Option<Point2>, calculates: bool) -> Result<StepInput, String> {
+        let (coord, number) = if calculates {
+            let coord = calc::read_coord(text)?.map(|(c, _)| c);
+            (coord, calc::number(text))
+        } else {
+            (coord::parse(text), coord::parse_number(text))
+        };
+        if let Some(c) = coord {
             if let Some(p) = c.resolve(last) {
                 return Ok(StepInput::Point(p));
             }
@@ -1080,7 +1154,7 @@ impl Session {
                 return Err("基準となる直前の点がないため、相対座標は使えません".to_owned());
             }
         }
-        if let Some(n) = coord::parse_number(text) {
+        if let Some(n) = number {
             return Ok(StepInput::Number(n));
         }
         Ok(StepInput::Word(
@@ -1852,6 +1926,9 @@ impl Session {
         let number = self.cmdline.typed_number();
         let text = self.cmdline.take_input();
         self.cmdline.push_line(LineKind::Input, format!("> {text}"));
+        if self.settle_sum(&text, None) == Sum::Refused {
+            return;
+        }
         let input = number.map_or(StepInput::Word(text), StepInput::Number);
         self.feed_tool(input, doc);
     }
@@ -2184,6 +2261,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 }
 
 #[cfg(test)]
+mod calc_tests;
+
+#[cfg(test)]
 mod corner_tests;
 
 #[cfg(test)]
@@ -2221,7 +2301,7 @@ mod tests {
 
     #[test]
     fn interpret_prefers_coordinates() {
-        match Session::interpret("100,50", None).unwrap() {
+        match Session::interpret("100,50", None, false).unwrap() {
             StepInput::Point(p) => assert!(eq_len(p.x, 100.0) && eq_len(p.y, 50.0)),
             other => panic!("点を期待したが {other:?}"),
         }
@@ -2229,7 +2309,7 @@ mod tests {
 
     #[test]
     fn interpret_resolves_relative_against_last_point() {
-        match Session::interpret("@10,10", Some(point(1.0, 2.0))).unwrap() {
+        match Session::interpret("@10,10", Some(point(1.0, 2.0)), false).unwrap() {
             StepInput::Point(p) => assert!(eq_len(p.x, 11.0) && eq_len(p.y, 12.0)),
             other => panic!("点を期待したが {other:?}"),
         }
@@ -2238,11 +2318,11 @@ mod tests {
     #[test]
     fn interpret_falls_back_to_number_then_word() {
         assert_eq!(
-            Session::interpret("42.5", None),
+            Session::interpret("42.5", None, false),
             Ok(StepInput::Number(42.5))
         );
         assert_eq!(
-            Session::interpret("2p", None),
+            Session::interpret("2p", None, false),
             Ok(StepInput::Word("2P".to_owned()))
         );
     }
@@ -2251,7 +2331,7 @@ mod tests {
     #[test]
     fn interpret_normalizes_fullwidth_keywords() {
         assert_eq!(
-            Session::interpret("２Ｐ", None),
+            Session::interpret("２Ｐ", None, false),
             Ok(StepInput::Word("2P".to_owned()))
         );
     }

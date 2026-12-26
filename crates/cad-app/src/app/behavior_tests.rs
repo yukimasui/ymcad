@@ -17,6 +17,7 @@ use crate::cmdline::LineKind;
 
 mod autosave;
 mod basic_keys;
+mod calc;
 mod component_cycles;
 mod component_edit;
 mod component_look;

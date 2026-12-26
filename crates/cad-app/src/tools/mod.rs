@@ -548,6 +548,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// `typed` を、割り算ではなく自分の書き方（寸法の尺度の `1/50`）で読む段階か。計算せずに
+    /// そのまま [`StepInput::Word`] で受け取る。
+    fn reads_ratio(&self, typed: &str) -> bool {
+        let _ = typed;
+        false
+    }
+
     /// 文字を打っている途中なら、その文字。作図領域に入力欄（`text_editor.rs`）が開く。
     fn text_entry(&self) -> Option<&text::TextEntry> {
         None

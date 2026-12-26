@@ -260,12 +260,14 @@ fn take_args(name: &str, args: Vec<Expr>, want: usize) -> Result<Vec<Expr>, Pars
     }
 }
 
+/// 式で使える関数の名前。
+pub fn function_names() -> impl Iterator<Item = &'static str> {
+    let ones = FUNC1_NAMES.iter().map(|(n, _)| *n);
+    ones.chain(FUNC2_NAMES.iter().map(|(n, _)| *n))
+}
+
 fn known_function_names() -> String {
-    let mut names: Vec<&str> = FUNC1_NAMES
-        .iter()
-        .map(|(n, _)| *n)
-        .chain(FUNC2_NAMES.iter().map(|(n, _)| *n))
-        .collect();
+    let mut names: Vec<&str> = function_names().collect();
     names.sort_unstable();
     names.join(" / ")
 }

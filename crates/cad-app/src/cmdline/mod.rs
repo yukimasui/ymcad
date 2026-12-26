@@ -15,6 +15,7 @@
 //! （変換中は winit がキー入力イベントを送らないため、自然にそうなる）。
 
 pub mod actions;
+pub mod calc;
 pub mod command_help;
 pub mod coord;
 pub mod dimension;
@@ -322,6 +323,8 @@ pub struct CommandLine {
     recent_error: Option<RecentError>,
     /// 入力欄のそばに出し続ける知らせ（[`Self::set_note`]）。
     note: Option<String>,
+    /// 入力欄のそばに出す、打ちかけの式の答え（[`Self::set_answer`]）。
+    answer: Option<String>,
     /// 寸法入力（長さ・角度の欄）の状態。
     dim: DimensionInput,
     /// [`Self::begin_frame`] で図面への操作として奪ったキー（[`Self::next_drawing_key`]）。
@@ -372,6 +375,8 @@ pub struct ShownAttached {
     pub error: bool,
     /// 出し続ける知らせの行。
     pub note: Option<String>,
+    /// 打ちかけの式の答えの行。
+    pub answer: Option<String>,
     pub area: ShownArea,
 }
 
@@ -454,6 +459,7 @@ impl CommandLine {
             },
             recent_error: None,
             note: None,
+            answer: None,
             dim: DimensionInput::default(),
             drawing_keys: DrawingKeys::default(),
             hint: HintView {
@@ -510,13 +516,32 @@ impl CommandLine {
         self.warn(text);
     }
 
-    /// 入力欄に打ちかけの数値。数値でなければ `None`。変換中の文字列は、まだ何を打つか決まっていない。
+    /// 入力欄に打ちかけの数値（計算した値も）。数値でなければ `None`。変換中の文字列は、まだ何を打つか決まっていない。
     #[must_use]
     pub fn typed_number(&self) -> Option<f64> {
         if self.composing {
             return None;
         }
-        coord::parse_number(&self.input)
+        calc::number(&self.input)
+    }
+
+    /// 入力欄に打ちかけの文字。変換中は、まだ何を打つか決まっていないので `None`。
+    #[must_use]
+    pub fn typed_text(&self) -> Option<&str> {
+        (!self.composing).then_some(self.input.as_str())
+    }
+
+    /// 入力欄のそばに出す、打ちかけの式の答え（`1110`）を決める。描く前に毎フレーム呼ぶ。
+    pub fn set_answer(&mut self, answer: Option<String>) {
+        self.answer = answer;
+    }
+
+    /// 寸法入力の欄に打った式と答えを、履歴に残す。式でなければ何もしない。
+    fn tell_field_answer(&mut self) {
+        if let Some(Ok(answer)) = calc::answer(&self.input) {
+            let name = self.dim.kind.name(self.dim.state.field);
+            self.info(answer_line(Some(name), &self.input, &answer));
+        }
     }
 
     /// 出した警告を取り下げる（履歴から消す）。
@@ -1091,7 +1116,9 @@ impl CommandLine {
         let suggestions = self.suggestions.is_visible() && !self.composing;
         let error = self.recent_error.as_ref().filter(|_| error_shown);
         let note = self.note.as_ref();
-        let has_rows = suggestions || error.is_some() || note.is_some();
+        // 変換中は、前に打った分の答えになる。
+        let answer = self.answer.as_ref().filter(|_| !self.composing);
+        let has_rows = suggestions || error.is_some() || note.is_some() || answer.is_some();
         if !floating.visible || self.modal_open || !has_rows {
             return None;
         }
@@ -1117,6 +1144,9 @@ impl CommandLine {
                             self.suggestion_rows(ui);
                         });
                     }
+                    if let Some(answer) = answer {
+                        ui.monospace(format!("= {answer}"));
+                    }
                     if let Some(note) = note {
                         ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
                     }
@@ -1132,6 +1162,7 @@ impl CommandLine {
                 suggestions,
                 error: error.is_some(),
                 note: note.cloned(),
+                answer: answer.cloned(),
                 area: shown,
             });
         }
@@ -1402,6 +1433,7 @@ impl CommandLine {
                         .state
                         .enter_values(dimension::classify(&self.input));
                     if let Some(values) = values {
+                        self.tell_field_answer();
                         self.input.clear();
                         self.suggestions.clear();
                         return Submission::Dimension(values);
@@ -1485,14 +1517,19 @@ impl CommandLine {
         // 寸法入力の Tab。候補が出ているときの Tab は上で補完に使われるので、ここには来ない
         // （ツール実行中は候補を出さないので、実際には重ならない）。
         if self.dimension_active() && i.consume_key(NONE, egui::Key::Tab) {
-            match self
-                .dim
-                .state
-                .tab_in(self.dim.kind, dimension::classify(&self.input))
-            {
+            let mut next = self.dim.state;
+            let outcome = next.tab_in(self.dim.kind, dimension::classify(&self.input));
+            if outcome == (TabOutcome::Moved { consumed: true }) {
+                self.tell_field_answer();
+            }
+            self.dim.state = next;
+            match outcome {
                 TabOutcome::Moved { consumed: true } => self.input.clear(),
                 TabOutcome::Moved { consumed: false } | TabOutcome::Ignored => {}
-                TabOutcome::Rejected(e) => self.error(e.message()),
+                TabOutcome::Rejected(e) => match calc::answer(&self.input) {
+                    Some(Err(why)) => self.error(why),
+                    _ => self.error(e.message()),
+                },
             }
             return None;
         }
@@ -1589,6 +1626,14 @@ impl CommandLine {
                 .color(ui.visuals().weak_text_color()),
         );
     }
+}
+
+/// 式を打ったときに履歴へ残す行（`長さ: 1200-45*2 = 1110`）。
+#[must_use]
+pub fn answer_line(name: Option<&str>, typed: &str, answer: &str) -> String {
+    let typed = coord::normalize_ascii(typed);
+    let sum = format!("{} = {answer}", typed.trim());
+    name.map_or_else(|| sum.clone(), |name| format!("{name}: {sum}"))
 }
 
 /// 画面下のプロンプトの行の高さ [px]。入力欄があってもなくても同じにする。

@@ -1,0 +1,115 @@
+//! 数値を打つ所での計算（Issue #135、ADR-0073）を、コマンドごとに確かめる。
+
+use cad_core::Geometry;
+
+use super::step_back_tests::{act, scripts, stage};
+use super::*;
+use crate::cmdline::prompt;
+
+fn run(texts: &[&str]) -> (Session, Document) {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    run_in(&mut s, &mut doc, texts);
+    (s, doc)
+}
+
+fn run_in(s: &mut Session, doc: &mut Document, texts: &[&str]) {
+    for text in texts {
+        s.handle_submission(Submission::Text((*text).to_owned()), doc);
+    }
+}
+
+fn has_line(s: &Session, text: &str) -> bool {
+    s.cmdline.history().any(|l| l.text == text)
+}
+
+/// 半径の問いに式で答えられる。計算できなければ、コマンドは同じ問いのまま待つ。
+#[test]
+fn a_question_takes_an_expression() {
+    let (mut s, mut doc) = run(&["CIRCLE", "0,0", "1/0"]);
+    let asked = s.prompt();
+    assert!(has_line(&s, "0 で割れません"));
+    assert_eq!(s.cmdline.input(), "1/0");
+    run_in(&mut s, &mut doc, &["sqrt(2)*50"]);
+    assert!(asked.contains("半径"), "{asked}");
+    assert!(has_line(&s, "sqrt(2)*50 = 70.7107"));
+    let Some((_, circle)) = doc.entities().iter().next() else {
+        panic!("円が無い");
+    };
+    let expected = 2.0_f64.sqrt() * 50.0;
+    assert!(
+        matches!(&circle.geom, Geometry::Circle(c) if c.radius.to_bits() == expected.to_bits())
+    );
+}
+
+/// どのコマンドのどの段階でも、案内に出ているオプションは式に化けない。
+#[test]
+fn no_option_is_read_as_an_expression() {
+    for (name, script) in scripts() {
+        let (mut s, mut doc) = stage();
+        run_in(&mut s, &mut doc, &[name]);
+        for a in script {
+            for option in prompt::parse(&s.prompt()).options {
+                assert_eq!(s.sum_of(&option.key), None, "{name}: {}", option.key);
+            }
+            act(&mut s, &mut doc, a);
+        }
+    }
+}
+
+/// 名前を打つ段階では計算しない。座標に見える式も名前にできる。
+#[test]
+fn names_are_not_calculated() {
+    for name in ["1/2", "3*2,5", "(1+2"] {
+        let (mut s, mut doc) = run(&["LINE", "0,0", "10,0"]);
+        s.cancel();
+        s.select_all(&doc);
+        run_in(&mut s, &mut doc, &["GROUP", name]);
+        assert!(doc.groups().by_name(name).is_some(), "{name}");
+    }
+}
+
+/// 寸法の尺度の `1/50` は割り算ではなく 1:50。ほかの計算はできる。
+#[test]
+fn a_dimension_scale_keeps_its_own_notation() {
+    for (typed, scale) in [
+        ("1/50", 50.0),
+        ("1:50", 50.0),
+        ("50", 50.0),
+        ("25*4", 100.0),
+    ] {
+        let (_, doc) = run(&["DIM", "S", typed]);
+        let style = doc.settings().dim_style.expect(typed);
+        assert_eq!(style.scale.to_bits(), f64::to_bits(scale), "{typed}");
+    }
+}
+
+/// TEXT の位置を聞く段階の `100/200` は、これから置く文字。
+#[test]
+fn text_typed_ahead_is_not_calculated() {
+    let (s, _) = run(&["TEXT", "100/200"]);
+    assert!(s.prompt().starts_with("打った文字の位置"), "{}", s.prompt());
+    let (s, _) = run(&["TEXT", "H", "10/4"]);
+    assert!(s.prompt().contains("2.5"), "{}", s.prompt());
+}
+
+/// `INSERT` の回転と倍率にも式を使える。
+#[test]
+fn insert_takes_expressions() {
+    let (mut s, mut doc) = run(&["LINE", "0,0", "10,0"]);
+    s.cancel();
+    s.select_all(&doc);
+    run_in(&mut s, &mut doc, &["COMPONENT", "0,0", "部品"]);
+    run_in(
+        &mut s,
+        &mut doc,
+        &["INSERT", "部品", "100/4,0", "360/8", "3/2"],
+    );
+    let placed = doc.entities().iter().filter_map(|(_, e)| match &e.geom {
+        Geometry::Instance(i) => Some(i.placement),
+        _ => None,
+    });
+    let placed = placed.last().expect("置いた部品");
+    assert_eq!(placed.scale.to_bits(), 1.5_f64.to_bits());
+    assert_eq!(placed.rotation.to_bits(), 45.0_f64.to_radians().to_bits());
+    assert_eq!(placed.origin, Point2::new(25.0, 0.0));
+}
