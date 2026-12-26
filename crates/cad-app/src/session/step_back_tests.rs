@@ -425,6 +425,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ),
         ("AREA", vec![T("P"), T("0,-60"), T("40,-50"), T("@0,20"), E]),
         ("ID", vec![]),
+        ("LIST", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("ZOOM", vec![T("0,-60")]),
         ("ZOOM", vec![T("O")]),
         ("PAN", vec![T("0,-60")]),

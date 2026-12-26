@@ -122,7 +122,7 @@ fn at(p: Point2) -> String {
 }
 
 /// 小数 4 桁まで（0.1 マイクロメートル）。PDF は指数の表記を読めない。
-fn num(v: f64) -> String {
+pub(super) fn num(v: f64) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" || s.is_empty() {

@@ -6238,7 +6238,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と、一覧の窓と、
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と書き出しと、一覧の窓と、
     /// 実行中のコマンドの手を相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -6260,6 +6260,7 @@ mod ui_start_tests {
                 "SAVE",
                 "SAVEAS",
                 "PRINT",
+                "EXPORT",
                 "HELP"
             ]
         );

@@ -21,6 +21,7 @@ pub mod entity_preview;
 pub mod grip;
 pub mod hatch;
 pub mod layer;
+pub mod list;
 pub mod measure;
 pub mod offset;
 pub mod param;
@@ -1001,6 +1002,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(measure::IdTool)),
     },
     CommandSpec {
+        name: "LIST",
+        aliases: &["LI"],
+        summary: "選んだ図形の値を一覧で見る（長さ・面積など）",
+        kind: CommandKind::Tool(|| Box::new(list::ListTool)),
+    },
+    CommandSpec {
         name: "ZOOM",
         aliases: &["Z"],
         summary: "拡大する（窓 / 全体 / 前の表示 / 倍率）",
@@ -1145,6 +1152,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::File(FileAction::Print)),
     },
     CommandSpec {
+        name: "EXPORT",
+        aliases: &["EXP"],
+        summary: "SVG・PNG・PDF に書き出す",
+        kind: CommandKind::Immediate(Immediate::File(FileAction::Export)),
+    },
+    CommandSpec {
         name: "HELP",
         aliases: &["?"],
         summary: "コマンドとキーの一覧",
@@ -1283,7 +1296,7 @@ impl Immediate {
     /// （AutoCAD の透過コマンドに当たる。ADR-0037 決定 3）。
     ///
     /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）と、一覧の窓（HELP）
-    /// - 印刷（PRINT）。図形を変えない。窓を閉じれば、続きを描ける
+    /// - 印刷と書き出し（PRINT / EXPORT）。図形を変えない。窓を閉じれば、続きを描ける
     /// - 保存（SAVE / SAVEAS）。図形を変えず、`Ctrl+S` は元から実行中のツールに触れない。
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
@@ -1312,7 +1325,9 @@ impl Immediate {
             | Self::Undo
             | Self::Redo
             | Self::CopyClip
-            | Self::File(FileAction::Save | FileAction::SaveAs | FileAction::Print) => true,
+            | Self::File(
+                FileAction::Save | FileAction::SaveAs | FileAction::Print | FileAction::Export,
+            ) => true,
             Self::SelectAll
             | Self::CutClip
             | Self::PasteClip
@@ -1412,7 +1427,7 @@ mod tests {
     /// 表のデータ化で候補が引けるようになったこと。
     #[test]
     fn suggestions_match_prefix_of_name() {
-        let names: Vec<_> = suggestions("LI").iter().map(|c| c.name).collect();
+        let names: Vec<_> = suggestions("LIN").iter().map(|c| c.name).collect();
         assert_eq!(names, vec!["LINE"]);
 
         let names: Vec<_> = suggestions("RE").iter().map(|c| c.name).collect();
@@ -1439,8 +1454,8 @@ mod tests {
 
     #[test]
     fn suggestions_ignore_case_and_whitespace() {
-        let lower: Vec<_> = suggestions("li").iter().map(|c| c.name).collect();
-        let padded: Vec<_> = suggestions("  LI  ").iter().map(|c| c.name).collect();
+        let lower: Vec<_> = suggestions("lin").iter().map(|c| c.name).collect();
+        let padded: Vec<_> = suggestions("  LIN  ").iter().map(|c| c.name).collect();
         assert_eq!(lower, vec!["LINE"]);
         assert_eq!(padded, vec!["LINE"]);
     }

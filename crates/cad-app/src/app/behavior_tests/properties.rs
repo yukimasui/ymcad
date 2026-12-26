@@ -914,4 +914,7 @@ fn the_summary_is_cached_across_frames() {
         h.state().properties_panel.summary_recomputed() > n,
         "選択が変わった"
     );
+    let n = h.state().properties_panel.items_recomputed();
+    h.run_steps(10);
+    assert_eq!(h.state().properties_panel.items_recomputed(), n);
 }

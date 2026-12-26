@@ -263,6 +263,12 @@ const ITEMS: &[Item] = &[
         write: |s| remember::format_target(&s.print.target),
     },
     item!(
+        "export_to",
+        print.export,
+        remember::parse_kind,
+        remember::format_kind
+    ),
+    item!(
         "print_paper",
         print.paper,
         remember::parse_paper,
@@ -310,6 +316,9 @@ const ITEMS: &[Item] = &[
         remember::parse_ink,
         remember::format_ink
     ),
+    item!("print_dpi", print.dpi, remember::parse_dpi, |v: f64| v
+        .to_string()),
+    item!("print_clear", print.clear, parse_switch, format_switch),
 ];
 
 /// 画面で断る大きさの値は使わない。
@@ -615,7 +624,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::print::{PaperChoice, Range, Target, Turn};
+    use crate::print::{FileKind, PaperChoice, Range, Target, Turn};
     use crate::side_column::PartLayout;
     use crate::test_util::TempDir;
     use crate::tools::text::TextSettings;
@@ -674,6 +683,7 @@ mod tests {
             autosave_interval: 90.5,
             print: PrintSettings {
                 target: Target::Printer("Office_A3".to_owned()),
+                export: FileKind::Svg,
                 paper: PaperChoice::Named(0),
                 turn: Turn::Portrait,
                 range: Range::View,
@@ -682,6 +692,8 @@ mod tests {
                 centered: false,
                 line_width: 0.25,
                 ink: Ink::Gray,
+                dpi: 150.0,
+                clear: true,
             },
         }
     }
