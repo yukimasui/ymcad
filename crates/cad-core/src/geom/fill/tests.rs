@@ -2,7 +2,7 @@ use std::f64::consts::TAU;
 
 use super::*;
 use crate::geom::test_util::{folded, pick, random_polyline, FOLD_DEPTH};
-use crate::geom::tolerance::{eq_len, EPS_LEN};
+use crate::geom::tolerance::{eq_len, is_zero_len, EPS_LEN};
 use crate::geom::PolyVertex;
 use crate::snap::test_util::Lcg;
 
@@ -275,4 +275,60 @@ fn the_short_way_to_the_area_agrees_with_the_sweep() {
     assert!(convex_area(&Polyline::new((0..5).map(star).collect(), true)).is_none());
     let room = rect(p(0.0, 0.0), p(30.0, 20.0));
     assert!(convex_area(&room).is_some_and(|a| eq_len(a, 600.0)));
+}
+
+/// 円弧の区間がある輪でも、短い求め方は、帯に割って求めたものと同じ。
+#[test]
+fn the_short_way_agrees_with_the_sweep_on_curved_rings() {
+    let mut rng = Lcg::new(158);
+    let (mut short, mut long) = (0, 0);
+    let mut check = |ring: &Polyline| {
+        let swept = swept_area(std::slice::from_ref(ring)).unwrap();
+        let size = ring.bbox().size();
+        match convex_area(ring) {
+            Some(area) => {
+                let error = (area - swept).abs() / (size.x * size.y);
+                assert!(is_zero_len(error), "{area} {swept} {ring:?}");
+                short += 1;
+            }
+            None => long += 1,
+        }
+    };
+    let bulges = [0.0, 0.0, 0.5, -0.5, 1.0, (TAU / 16.0).tan()];
+    for _ in 0..6000 {
+        let corners = 2 + pick(&mut rng, 4);
+        let vertices = (0..corners).map(|_| {
+            let mut at = || rng.next_f64(-2.0, 2.0).round() * 10.0;
+            PolyVertex::new(p(at(), at()), 0.0)
+        });
+        let mut vertices: Vec<_> = vertices.collect();
+        for v in &mut vertices {
+            v.bulge = bulges[usize::try_from(pick(&mut rng, 6)).unwrap()];
+        }
+        let size = Polyline::with_bulges(vertices.clone(), true).bbox().size();
+        if size.x * size.y > 0.0 {
+            check(&Polyline::with_bulges(vertices, true));
+        }
+    }
+    assert!(short > 200 && long > 500, "{short} {long}");
+}
+
+/// 角丸の四角は、どこに置いても、どう回しても、短い求め方で求まる。
+#[test]
+fn rounded_rectangles_take_the_short_way() {
+    let mut rng = Lcg::new(159);
+    for _ in 0..2000 {
+        let (w, h) = (rng.next_f64(10.0, 500.0), rng.next_f64(10.0, 500.0));
+        let r = w.min(h) * rng.next_f64(0.01, 0.5);
+        let at = p(rng.next_f64(-1.0e5, 1.0e5), rng.next_f64(-1.0e5, 1.0e5));
+        let ring = Polyline::rounded_rectangle(at, at + Vec2::new(w, h), r).unwrap();
+        let turn = rng.next_f64(0.0, TAU);
+        let ring = ring.map_points(|q| at + (q - at).rotated(turn));
+        let expected = w * h - (4.0 - std::f64::consts::PI) * r * r;
+        let area = convex_area(&ring).unwrap_or_else(|| panic!("{ring:?}"));
+        assert!(
+            is_zero_len((area - expected) / expected),
+            "{area} {expected}"
+        );
+    }
 }

@@ -7,6 +7,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 
 use super::dimension::clip_convex;
+use super::ink::Ink;
 use super::{draw_clipped_segment, draw_polyline, PREVIEW_COLOR, REMOVED_COLOR, SELECTED_COLOR};
 use crate::enclosed::TintKind;
 use crate::hatch_patterns::HatchPattern;
@@ -217,7 +218,7 @@ fn is_fine(hatch: &Hatch, vp: &Viewport) -> bool {
 
 /// 塗り 1 つを描く。`part` は、同じ図形の中の何番目の塗りか。
 pub(super) fn draw_cached(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     shapes: &mut HatchShapes,
     key: (EntityId, usize),
@@ -232,7 +233,7 @@ pub(super) fn draw_cached(
 /// 覚えるのは 1 つだけ。HATCH の仮の塗りのように止まっているものは 1 つで、いくつも動かしている間は、
 /// どれも毎フレーム変わる。
 pub(super) fn draw_loose(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     shapes: &mut HatchShapes,
     hatch: &Hatch,
@@ -371,19 +372,14 @@ pub fn draw_hatch_sample(
 }
 
 /// 塗りの輪だけを描く（縁取り・選択の印）。
-pub(super) fn draw_outline(
-    painter: &egui::Painter,
-    vp: &Viewport,
-    hatch: &Hatch,
-    stroke: egui::Stroke,
-) {
+pub(super) fn draw_outline(painter: &impl Ink, vp: &Viewport, hatch: &Hatch, stroke: egui::Stroke) {
     for l in &hatch.loops {
         draw_polyline(painter, vp, l, stroke, LineType::Continuous);
     }
 }
 
 fn draw_built(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     hatch: &Hatch,
     built: &Built,
@@ -421,7 +417,7 @@ fn draw_built(
 }
 
 fn draw_pieces(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     pieces: &[Trapezoid],
     view: Aabb,

@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use super::{Curve, Lines, MAX_CUTS};
 use crate::geom::point::Point2;
@@ -54,6 +56,8 @@ pub(super) struct Net {
     limit: usize,
     /// `limit` を超えて求めたか。
     is_over: bool,
+    /// 真になったら、上限を超えたのと同じに扱って途中でやめる。
+    pub(super) stop: Option<Arc<AtomicBool>>,
     nodes: Nodes,
     /// 節ごとの、そこから出る辺。
     leaving: Vec<Option<Vec<Step>>>,
@@ -138,6 +142,7 @@ impl Net {
             size: 0,
             limit: MAX_CUTS,
             is_over: false,
+            stop: None,
             nodes: Nodes {
                 join: lines.join,
                 places: Vec::new(),
@@ -187,7 +192,8 @@ impl Net {
     /// 線 `i` の節の並び。まだなら求める。
     pub(super) fn cuts(&mut self, lines: &Lines, i: usize) -> &[Cut] {
         if self.row_slots[i] == 0 {
-            self.is_over |= self.size >= self.limit;
+            let is_stopped = |stop: &Arc<AtomicBool>| stop.load(Ordering::Relaxed);
+            self.is_over |= self.size >= self.limit || self.stop.as_ref().is_some_and(is_stopped);
             let cuts = self.sorted_cuts(lines, i);
             let before = self.size;
             self.size += cuts.len();

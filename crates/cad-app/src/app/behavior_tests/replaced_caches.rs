@@ -8,7 +8,7 @@
 use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
 use cad_core::component::Placement;
 use cad_core::geom::tolerance::eq_len;
-use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::geom::{Line, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 use egui_kittest::Harness;
 
@@ -124,9 +124,7 @@ fn instances_resolve_from_the_new_drawings_definition_after_replacing() {
     let y_of_the_line = |h: &Harness<'_, CadApp>, id| {
         let CadApp { doc, resolved, .. } = h.state();
         let entity = doc.entities().get(id).expect("あるはず");
-        let shown: Vec<_> = resolved
-            .shown_in(&Aabb::UNBOUNDED, id, entity, doc)
-            .collect();
+        let shown: Vec<_> = resolved.shown(id, entity, doc.layers()).collect();
         match shown[..] {
             [(Geometry::Line(l), _)] => l.a.y,
             _ => panic!("線分 1 本に展開されているはず: {shown:?}"),
@@ -150,4 +148,23 @@ fn instances_resolve_from_the_new_drawings_definition_after_replacing() {
     let pos = screen(&h, Point2::new(100.0, 250.0));
     hover(&mut h, pos);
     assert_eq!(h.state().hover.highlighted(), [new_id], "新しい位置を拾う");
+}
+
+/// 拾うのとスナップで、索引を 1 つだけ作ること。図面を入れ替えた後も 1 つを使う（ADR-0089）。
+#[test]
+fn picking_and_snapping_share_one_index() {
+    let mut h = app();
+    for (y, built) in [(0.0, 1), (50.0, 2)] {
+        // どちらも、索引を引く所まで進める。
+        replace_drawing(&mut h, doc_with_line(seg(0.0, y, 100.0, y)));
+        let on_line = screen(&h, Point2::new(30.0, y));
+        hover(&mut h, on_line);
+        assert_eq!(h.state().hover.highlighted().len(), 1, "乗せた線が光る");
+        start_line(&mut h);
+        let end = Point2::new(100.0, y);
+        assert!(snapped_near(&mut h, end).is_some_and(|p| p.eq_tol(end)));
+        press(&mut h, egui::Key::Escape);
+        press(&mut h, egui::Key::Escape);
+        assert_eq!(h.state().snap.nearby().built(), built, "作った回数");
+    }
 }

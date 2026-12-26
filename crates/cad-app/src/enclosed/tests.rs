@@ -2,10 +2,10 @@
 
 use cad_core::command::AddEntities;
 use cad_core::geom::tolerance::eq_len;
-use cad_core::geom::{Point2, Polyline};
+use cad_core::geom::{Line, Point2, Polyline};
 use cad_core::{Document, Entity, Geometry, LayerId};
 
-use super::{fill, Enclosed};
+use super::{fill, Arc, Duration, Enclosed, Ordering, MANY};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -85,4 +85,69 @@ fn a_gap_is_kept_until_the_next_search() {
     enclosed.follow(None, &doc, 0.0);
     assert!(enclosed.gap().is_none());
     assert!(enclosed.find(p(250.0, 25.0), &doc).is_ok());
+}
+
+/// 線の多い図面では、並べ終わるまで待たずに返る。並べている間に図面が変わったら、前の図面では答えない。
+#[test]
+fn a_large_drawing_is_prepared_in_the_background() {
+    // 部屋と、離れた所のたくさんの短い線。
+    let lines = |count: usize| {
+        let far = (0..count).map(|i| {
+            let x = 1000.0 + f64::from(u32::try_from(i).expect("小さい"));
+            let line = Line::new(p(x, 1000.0), p(x, 1005.0));
+            Entity::new(Geometry::Line(line), LayerId::ZERO)
+        });
+        Box::new(AddEntities::many("TEST", far.collect()))
+    };
+    let mut doc = room();
+    doc.apply(lines(MANY)).expect("追加できるはず");
+    let enclosed = Enclosed::default();
+    let at = Some(p(30.0, 50.0));
+    let follow = |doc: &Document| {
+        while let Some(wait) = enclosed.follow(at, doc, 0.0) {
+            assert!(
+                !enclosed.is_open(),
+                "分かるまでは、囲まれていないと言わない"
+            );
+            std::thread::sleep(Duration::from_secs_f64(wait));
+        }
+        shown_area(&enclosed)
+    };
+
+    assert!(enclosed.follow(at, &doc, 0.0).is_some(), "待たせない");
+    assert!(enclosed.under_cursor().is_none());
+    let signal = || {
+        let state = enclosed.0.borrow();
+        Arc::clone(&state.building.as_ref().expect("並べている").stop.0)
+    };
+    let stopped = signal();
+    add(&mut doc, &[p(40.0, 0.0), p(40.0, 100.0)], false);
+    assert!(follow(&doc).is_some_and(|a| eq_len(a, 4000.0)));
+    assert!(stopped.load(Ordering::Relaxed), "前の図面の分はやめさせる");
+
+    // 並べている間のクリックは、並べ終わるのを待って答える。
+    doc.undo().expect("戻せるはず");
+    assert!(enclosed.follow(at, &doc, 0.0).is_some());
+    let found = enclosed.find(p(30.0, 50.0), &doc).expect("囲まれている");
+    assert!(fill::area(found.loops()).is_some_and(|a| eq_len(a, 10_000.0)));
+
+    // 図面を入れ替えると、版番号が同じでも前の図面のものは使わない。
+    let mut other = Document::new();
+    add(
+        &mut other,
+        &[p(0.0, 0.0), p(50.0, 0.0), p(50.0, 100.0), p(0.0, 100.0)],
+        true,
+    );
+    other.apply(lines(MANY)).expect("追加できるはず");
+    let mut same = room();
+    same.apply(lines(MANY)).expect("追加できるはず");
+    assert_eq!(same.revision(), other.revision());
+    enclosed.follow(at, &same, 0.0);
+    let stopped = signal();
+    enclosed.clear();
+    assert!(
+        stopped.load(Ordering::Relaxed),
+        "使わなくなった分はやめさせる"
+    );
+    assert!(follow(&other).is_some_and(|a| eq_len(a, 5000.0)));
 }

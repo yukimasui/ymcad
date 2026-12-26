@@ -436,6 +436,29 @@ fn an_empty_part_is_announced_too() {
     );
 }
 
+/// まとめて 1 つの三角形のかたまりにした、仮の形の線の数。
+fn lines_in_bulk(h: &Harness<'_, CadApp>) -> usize {
+    // 縁をぼかした線 1 本は、三角形 10 個。
+    const CORNERS_OF_LINE: usize = 30;
+    let shapes = h.output().shapes.iter();
+    let corners = shapes.map(|clipped| match &clipped.shape {
+        egui::Shape::Mesh(mesh) => {
+            let colors = mesh.indices.iter().map(|i| {
+                let i = usize::try_from(*i).expect("小さい");
+                mesh.vertices[i].color
+            });
+            let is_ghost = colors.clone().any(|color| color == PREVIEW_COLOR);
+            if is_ghost {
+                colors.count()
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    });
+    corners.sum::<usize>() / CORNERS_OF_LINE
+}
+
 /// 1 万の図形の部品でも、中身を展開するのは部品を選んだときの 1 回だけ。カーソルを動かしても、位置や
 /// 回転角を決めても、展開し直さない。
 #[test]
@@ -449,12 +472,12 @@ fn a_heavy_part_is_expanded_only_once() {
     for i in 0..5_u8 {
         hover(&mut h, P1 + egui::vec2(f32::from(i) * 10.0, 0.0));
     }
-    assert_eq!(ghost(&h).len(), 10_000);
+    assert_eq!(lines_in_bulk(&h), 10_000);
     click(&mut h, P1);
     hover(&mut h, P1 + egui::vec2(50.0, -50.0));
     type_text(&mut h, "15");
     press(&mut h, egui::Key::Enter);
     type_text(&mut h, "3");
-    assert_eq!(ghost(&h).len(), 10_000);
+    assert_eq!(lines_in_bulk(&h), 10_000);
     assert_eq!(h.state().resolved.expanded, 1);
 }

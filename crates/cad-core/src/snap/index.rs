@@ -11,10 +11,13 @@
 //! ノードすべて（そのようにまたいでいる祖先ノードの要素も含む）を辿って集める。
 //! false positive（過剰な候補）は許容するが、false negative（見落とし）は禁止。
 
+use std::ops::Range;
+
 use crate::component::{shown_parts, DefinitionTable};
 use crate::document::Document;
-use crate::entity::{EntityId, Geometry};
+use crate::entity::{Entity, EntityId, Geometry};
 use crate::geom::{Aabb, Point2, Segment};
+use crate::layer::LayerTable;
 
 /// 1 ノードを子へ分割する条件となる要素数の閾値。
 const SPLIT_THRESHOLD: usize = 8;
@@ -22,87 +25,95 @@ const SPLIT_THRESHOLD: usize = 8;
 const MAX_DEPTH: u32 = 8;
 
 /// エンティティの境界ボックスを保持する四分木。
+///
+/// 節も要素も 1 本の列に並べる。節ごとに入れ物を持つと、10 万図形では入れ物を作るだけで時間が掛かる。
 #[derive(Debug)]
 pub struct SpatialIndex {
-    root: Node,
-    len: usize,
+    /// 先頭が根。空の索引には無い。
+    nodes: Vec<Node>,
+    /// 節ごとにまとめて並べた要素。
+    items: Vec<Item>,
 }
+
+type Item = (EntityId, Aabb);
 
 #[derive(Debug)]
 struct Node {
     /// このノードが担当する空間領域。
     bounds: Aabb,
     /// このノードに留まっている要素（子へ入りきらなかったもの、または葉ノードの全要素）。
-    items: Vec<(EntityId, Aabb)>,
-    /// 子ノード（左下・右下・左上・右上の順）。`None` なら葉ノード。
-    children: Option<Box<[Node; 4]>>,
+    items: Range<usize>,
+    /// 子ノード（左下・右下・左上・右上の順）の 1 つ目の番号。`None` なら葉ノード。
+    children: Option<usize>,
 }
 
-impl Node {
-    fn new(bounds: Aabb) -> Self {
-        Self {
-            bounds,
-            items: Vec::new(),
-            children: None,
-        }
-    }
+/// 木を作っている途中。
+struct Builder {
+    nodes: Vec<Node>,
+    items: Vec<Item>,
+    /// 要素を並べ替えるときの下書き。
+    spare: Vec<Item>,
+    /// 並べ替える要素の行き先。0 は留まる、1〜4 は子。
+    places: Vec<usize>,
+}
 
-    fn insert(&mut self, id: EntityId, bbox: Aabb, depth: u32) {
-        if let Some(children) = &mut self.children {
-            if let Some(idx) = child_index_containing(self.bounds, bbox) {
-                children[idx].insert(id, bbox, depth + 1);
-                return;
-            }
+impl Builder {
+    /// 節 `node` の要素が多ければ 4 分割し、子へ入りきる要素を移す。それぞれの中の順は変えない。
+    fn split(&mut self, node: usize, depth: u32) {
+        let Node {
+            bounds, ref items, ..
+        } = self.nodes[node];
+        let range = items.clone();
+        if range.len() <= SPLIT_THRESHOLD || depth >= MAX_DEPTH {
+            return;
+        }
+        let mut counts = [0; 5];
+        self.places.clear();
+        for (_, bbox) in &self.items[range.clone()] {
             // 境界をまたぐ（または bbox が空の）要素はこのノードに留める。
-            self.items.push((id, bbox));
-            return;
+            let place = child_index_containing(bounds, *bbox).map_or(0, |i| i + 1);
+            counts[place] += 1;
+            self.places.push(place);
         }
+        let mut next = range.start;
+        let starts = counts.map(|count| {
+            let start = next;
+            next += count;
+            start
+        });
+        let mut to = starts;
+        for (item, place) in self.items[range.clone()].iter().zip(&self.places) {
+            self.spare[to[*place]] = *item;
+            to[*place] += 1;
+        }
+        self.items[range.clone()].copy_from_slice(&self.spare[range]);
 
-        self.items.push((id, bbox));
-        if self.items.len() > SPLIT_THRESHOLD && depth < MAX_DEPTH {
-            self.split(depth);
+        let first = self.nodes.len();
+        self.nodes[node].items = starts[0]..to[0];
+        self.nodes[node].children = Some(first);
+        for (i, bounds) in quads(bounds).into_iter().enumerate() {
+            self.nodes.push(Node {
+                bounds,
+                items: starts[i + 1]..to[i + 1],
+                children: None,
+            });
+        }
+        for child in first..first + 4 {
+            self.split(child, depth + 1);
         }
     }
+}
 
-    /// 葉ノードを 4 分割し、子へ入りきる要素だけを移す。
-    fn split(&mut self, depth: u32) {
-        let center = self.bounds.center();
-        let min = self.bounds.min;
-        let max = self.bounds.max;
-        let quads = [
-            Aabb::new(min, center),
-            Aabb::new(Point2::new(center.x, min.y), Point2::new(max.x, center.y)),
-            Aabb::new(Point2::new(min.x, center.y), Point2::new(center.x, max.y)),
-            Aabb::new(center, max),
-        ];
-        let mut children = quads.map(Node::new);
-
-        let old_items = std::mem::take(&mut self.items);
-        for (id, bbox) in old_items {
-            if let Some(idx) = child_index_containing(self.bounds, bbox) {
-                children[idx].insert(id, bbox, depth + 1);
-            } else {
-                self.items.push((id, bbox));
-            }
-        }
-        self.children = Some(Box::new(children));
-    }
-
-    fn query(&self, area: Aabb, out: &mut Vec<EntityId>) {
-        if !self.bounds.intersects(&area) {
-            return;
-        }
-        for (id, bbox) in &self.items {
-            if bbox.intersects(&area) {
-                out.push(*id);
-            }
-        }
-        if let Some(children) = &self.children {
-            for c in children.iter() {
-                c.query(area, out);
-            }
-        }
-    }
+/// `bounds` を 4 分割した領域（左下・右下・左上・右上の順）。
+fn quads(bounds: Aabb) -> [Aabb; 4] {
+    let center = bounds.center();
+    let (min, max) = (bounds.min, bounds.max);
+    [
+        Aabb::new(min, center),
+        Aabb::new(Point2::new(center.x, min.y), Point2::new(max.x, center.y)),
+        Aabb::new(Point2::new(min.x, center.y), Point2::new(center.x, max.y)),
+        Aabb::new(center, max),
+    ]
 }
 
 /// 中心を索引の範囲に入れる、いちばん浅い円弧の中心角 [rad]（約 6 度）。
@@ -147,7 +158,7 @@ fn snap_bbox(geom: &Geometry, defs: &DefinitionTable) -> Aabb {
 /// `bbox` が `bounds` を 4 分割したうちのどれか 1 つに完全に収まるなら、その添字を返す。
 /// 境界をまたぐ場合、または `bbox` が空の場合は `None`。
 ///
-/// 子の並びは [`Node::split`] の `quads` と対応させること
+/// 子の並びは [`quads`] と対応させること
 /// （0: 左下, 1: 右下, 2: 左上, 3: 右上）。
 fn child_index_containing(bounds: Aabb, bbox: Aabb) -> Option<usize> {
     if bbox.is_empty() {
@@ -176,45 +187,56 @@ impl SpatialIndex {
     #[must_use]
     pub fn build(doc: &Document) -> Self {
         let (defs, layers) = (doc.definitions(), doc.layers());
-        let items: Vec<(EntityId, Aabb)> = doc
-            .entities()
-            .iter()
-            .filter_map(|(id, e)| {
-                let boxes = shown_parts(e, defs, layers).map(|part| snap_bbox(&part.geom, defs));
-                let bbox = boxes.reduce(Aabb::union)?;
-                Some((
-                    id,
-                    match &e.geom {
-                        Geometry::Instance(inst) => bbox.union_point(inst.placement.origin),
-                        _ => bbox,
-                    },
-                ))
-            })
-            .collect();
+        let entities = doc.entities().iter();
+        let items = entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers)?)));
+        Self::from_reaches(items.collect())
+    }
 
+    /// [`Self::build`] で使う `entity` の範囲。見えていなければ `None`。
+    #[must_use]
+    pub fn reach(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> Option<Aabb> {
+        let boxes = shown_parts(entity, defs, layers).map(|part| snap_bbox(&part.geom, defs));
+        let bbox = boxes.reduce(Aabb::union)?;
+        Some(match &entity.geom {
+            Geometry::Instance(inst) => bbox.union_point(inst.placement.origin),
+            _ => bbox,
+        })
+    }
+
+    /// 図形ごとの [`Self::reach`] を求めてあるときの [`Self::build`]。`items` は `EntityId` の昇順。
+    #[must_use]
+    pub fn from_reaches(items: Vec<(EntityId, Aabb)>) -> Self {
         let bounds = items
             .iter()
             .fold(Aabb::EMPTY, |acc, (_, bbox)| acc.union(*bbox));
-        let len = items.len();
-
-        let mut root = Node::new(bounds);
-        for (id, bbox) in items {
-            root.insert(id, bbox, 0);
+        let root = Node {
+            bounds,
+            items: 0..items.len(),
+            children: None,
+        };
+        let mut builder = Builder {
+            nodes: vec![root],
+            spare: items.clone(),
+            places: Vec::with_capacity(items.len()),
+            items,
+        };
+        builder.split(0, 0);
+        Self {
+            nodes: builder.nodes,
+            items: builder.items,
         }
-
-        Self { root, len }
     }
 
     /// 登録されている要素数。
     #[must_use]
     pub fn len(&self) -> usize {
-        self.len
+        self.items.len()
     }
 
     /// 要素が 1 つも無いか。
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.items.is_empty()
     }
 
     /// 指定範囲と bbox が交差する候補を返す（過剰に返してよい＝false positive 可、
@@ -222,8 +244,25 @@ impl SpatialIndex {
     #[must_use]
     pub fn query(&self, area: Aabb) -> Vec<EntityId> {
         let mut out = Vec::new();
-        self.root.query(area, &mut out);
+        if !self.nodes.is_empty() {
+            self.query_in(0, area, &mut out);
+        }
         out
+    }
+
+    fn query_in(&self, node: usize, area: Aabb, out: &mut Vec<EntityId>) {
+        let node = &self.nodes[node];
+        if !node.bounds.intersects(&area) {
+            return;
+        }
+        let near = self.items[node.items.clone()].iter();
+        let near = near.filter(|(_, bbox)| bbox.intersects(&area));
+        out.extend(near.map(|(id, _)| *id));
+        if let Some(first) = node.children {
+            for child in first..first + 4 {
+                self.query_in(child, area, out);
+            }
+        }
     }
 }
 
@@ -234,8 +273,8 @@ impl Default for SpatialIndex {
     /// 実際のインデックスに差し替える）。
     fn default() -> Self {
         Self {
-            root: Node::new(Aabb::EMPTY),
-            len: 0,
+            nodes: Vec::new(),
+            items: Vec::new(),
         }
     }
 }

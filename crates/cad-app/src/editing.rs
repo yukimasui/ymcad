@@ -60,7 +60,7 @@ pub struct EditSession {
     placement: Placement,
     /// 入ったときに置かれた要素と、その元の定義での添字。
     ///
-    /// **並びは定義の中身の順**。
+    /// **並びは定義の中身の順**。置いた順なので、`EntityId` の昇順でもある。
     entered: Vec<EntityId>,
     /// 入った時点で使われていた最大のスロット番号。
     ///
@@ -215,7 +215,7 @@ impl EditSession {
     /// 描画で「編集外を淡くする」のに使う。
     #[must_use]
     pub fn contains(&self, id: EntityId) -> bool {
-        id.index() > self.watermark || self.entered.contains(&id)
+        id.index() > self.watermark || self.entered.binary_search(&id).is_ok()
     }
 
     /// 入ったときに置かれた要素なら、その元の定義での添字（束縛の `entity` と同じ番号）。

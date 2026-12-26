@@ -21,6 +21,8 @@ pub(super) mod tree;
 mod walk;
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use super::tolerance::{gt_len, len_tolerance};
 use super::trim::meet::{along, blades, Blade, Carrier};
@@ -227,13 +229,42 @@ struct Lines {
     join: f64,
 }
 
+/// 線が 1 本も無いもの。
+impl Default for RegionIndex {
+    fn default() -> Self {
+        Self::new([])
+    }
+}
+
 impl RegionIndex {
     /// 見えている図形から作る。文字・寸法のように線でないものは入れない。
     ///
     /// コンポーネントの配置は、中身に展開してから渡す（定義を引かないので、そのままでは線にならない）。
     #[must_use]
     pub fn new<'a>(geoms: impl IntoIterator<Item = &'a Geometry>) -> Self {
-        let lines = Lines::new(geoms);
+        Self::of(Lines::new(geoms))
+    }
+
+    /// 別のスレッドで作るときの [`Self::new`]。`at` があれば、そこを囲む所を 1 度探しておく（求めた交点が
+    /// 残るので、次に近くを探すのが速い）。`stop` が真になったら、途中でやめて `None` を返す。
+    #[must_use]
+    pub fn new_unless<'a>(
+        stop: &Arc<AtomicBool>,
+        geoms: impl IntoIterator<Item = &'a Geometry>,
+        at: Option<Point2>,
+        gap: f64,
+    ) -> Option<Self> {
+        let is_stopped = || stop.load(Ordering::Relaxed);
+        let mut index = Self::of(Lines::new_unless(&is_stopped, geoms)?);
+        if let Some(at) = at {
+            index.net.stop = Some(Arc::clone(stop));
+            index.preview(at, gap);
+            index.net.stop = None;
+        }
+        (!is_stopped()).then_some(index)
+    }
+
+    fn of(lines: Lines) -> Self {
         Self {
             net: Net::new(&lines),
             faces: Faces::new(0),
@@ -394,8 +425,19 @@ fn enclosing(
 
 impl Lines {
     fn new<'a>(geoms: impl IntoIterator<Item = &'a Geometry>) -> Self {
+        Self::new_unless(&|| false, geoms).expect("やめる合図は出ない")
+    }
+
+    /// `is_stopped` が真になったら、途中でやめて `None` を返す。
+    fn new_unless<'a>(
+        is_stopped: &dyn Fn() -> bool,
+        geoms: impl IntoIterator<Item = &'a Geometry>,
+    ) -> Option<Self> {
         let mut curves = Vec::new();
         for geom in geoms {
+            if is_stopped() {
+                return None;
+            }
             let whole = curves.len();
             let is_round = matches!(geom, Geometry::Arc(_) | Geometry::Circle(_));
             blades(geom, |blade| {
@@ -416,8 +458,11 @@ impl Lines {
             .enumerate()
             .filter_map(|(i, c)| Some((c.leftmost(join)?, i)))
             .collect();
-        by_left.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-        Self {
+        by_left.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.1.cmp(&b.1)));
+        if is_stopped() {
+            return None;
+        }
+        Some(Self {
             tree: Tree::new(boxes(&curves, 0)),
             xlines: (0..drawn).filter(|i| curves[*i].ends().is_none()).collect(),
             curves,
@@ -426,7 +471,7 @@ impl Lines {
             links: Vec::new(),
             link_tree: Tree::new(Vec::new()),
             join,
-        }
+        })
     }
 
     /// 短い順に並んだつなぎを、線に加える。
@@ -533,8 +578,12 @@ pub(super) fn join_width_around(points: impl Iterator<Item = Point2>) -> f64 {
     // 遠い座標では、与えられた点そのものが丸められている。1 つだけ桁違いに遠い図形があっても、ほかの所の
     // 答えが粗くならないように、大きいほうから 1 割は見ない。
     let mut far: Vec<f64> = points.map(|p| p.x.abs().max(p.y.abs())).collect();
-    far.sort_by(f64::total_cmp);
-    let far = far.get(far.len() * 9 / 10).copied().unwrap_or(0.0);
+    let nth = far.len() * 9 / 10;
+    let far = if far.is_empty() {
+        0.0
+    } else {
+        *far.select_nth_unstable_by(nth, f64::total_cmp).1
+    };
     JOIN_SLACK * len_tolerance(0.0, 0.0).max(16.0 * f64::EPSILON * far)
 }
 

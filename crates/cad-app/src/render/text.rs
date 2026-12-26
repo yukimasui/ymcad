@@ -3,6 +3,7 @@
 //! 線種は使わない。字の細かい線を破線にすると読めないため。
 
 use super::curve::SolidLines;
+use super::ink::Ink;
 use crate::viewport::Viewport;
 use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::Text;
@@ -20,12 +21,7 @@ const THIN_STROKE_PX: f32 = 2.5;
 const SHARP_TURN: f32 = -0.2;
 
 /// 文字を描く。
-pub(super) fn draw_text(
-    painter: &egui::Painter,
-    vp: &Viewport,
-    text: &Text,
-    mut stroke: egui::Stroke,
-) {
+pub(super) fn draw_text(painter: &impl Ink, vp: &Viewport, text: &Text, mut stroke: egui::Stroke) {
     let px = vp.px_to_model_len(1.0);
     let height = vp.model_len_to_px(text.height);
     if !text.is_readable_at(px) {
@@ -92,7 +88,7 @@ impl<'a> SmallLines<'a> {
         self.ends.push(self.points.len());
     }
 
-    fn draw(self, painter: &egui::Painter) {
+    fn draw(self, painter: &impl Ink) {
         if self.points.is_empty() {
             return;
         }

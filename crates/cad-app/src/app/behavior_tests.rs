@@ -48,6 +48,7 @@ mod hover;
 mod huge_values;
 mod idle;
 mod insert_ghost;
+mod large_drawings;
 mod layer_box;
 mod layer_delete;
 mod layer_tools;

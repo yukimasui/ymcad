@@ -1,9 +1,29 @@
 //! 範囲の重なりと近さで線を絞り込む木。作った後に足すことはできない（外すことはできる）。
 
+use std::cmp::Ordering;
+
 use crate::geom::{Aabb, Point2};
 
 /// 1 つの節にまとめる数。
 const FAN: usize = 8;
+
+/// 同じ値なら番号の順。
+fn by_key(a: &(f64, usize), b: &(f64, usize)) -> Ordering {
+    a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
+}
+
+/// 小さい順に `size` 個ずつの組に分ける。組の中は並べない（全部を並べるより速い）。
+fn into_chunks(items: &mut [(f64, usize)], size: usize) {
+    let chunks = items.len().div_ceil(size);
+    if chunks < 2 {
+        return;
+    }
+    let middle = chunks / 2 * size;
+    items.select_nth_unstable_by(middle, by_key);
+    let (below, above) = items.split_at_mut(middle);
+    into_chunks(below, size);
+    into_chunks(above, size);
+}
 
 #[derive(Debug)]
 pub(in crate::geom) struct Tree {
@@ -15,13 +35,27 @@ pub(in crate::geom) struct Tree {
 
 impl Tree {
     /// 範囲はどれも有限であること。
-    pub(in crate::geom) fn new(mut items: Vec<(Aabb, usize)>) -> Self {
-        // 縦の帯に分け、帯の中を下から並べる。
-        items.sort_by(|a, b| a.0.center().x.total_cmp(&b.0.center().x));
+    pub(in crate::geom) fn new(items: Vec<(Aabb, usize)>) -> Self {
+        // 縦の帯に分け、帯の中を下から並べる。範囲ごと動かすと遅いので、中心と番号だけを並べ替える。
+        let mut order: Vec<(f64, usize)> = items
+            .iter()
+            .enumerate()
+            .map(|(i, (b, _))| (b.center().x, i))
+            .collect();
         let strip = FAN * items.len().div_ceil(FAN).isqrt().max(1);
-        for strip in items.chunks_mut(strip) {
-            strip.sort_by(|a, b| a.0.center().y.total_cmp(&b.0.center().y));
+        into_chunks(&mut order, strip);
+        for strip in order.chunks_mut(strip) {
+            for (key, i) in strip.iter_mut() {
+                *key = items[*i].0.center().y;
+            }
+            // 横に並んだものは高さが同じになるので、左から。
+            let x = |i: usize| items[i].0.center().x;
+            strip.sort_unstable_by(|a, b| {
+                let level = a.0.total_cmp(&b.0);
+                level.then_with(|| by_key(&(x(a.1), a.1), &(x(b.1), b.1)))
+            });
         }
+        let items: Vec<(Aabb, usize)> = order.iter().map(|(_, i)| items[*i]).collect();
         let wrap = |boxes: &[Aabb]| boxes.iter().fold(Aabb::EMPTY, |all, b| all.union(*b));
         let boxes: Vec<Aabb> = items.iter().map(|(b, _)| *b).collect();
         let mut levels: Vec<Vec<Aabb>> = Vec::new();
@@ -150,4 +184,33 @@ fn to_box(b: &Aabb, p: Point2) -> f64 {
     let x = (b.min.x - p.x).max(p.x - b.max.x).max(0.0);
     let y = (b.min.y - p.y).max(p.y - b.max.y).max(0.0);
     x.hypot(y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snap::test_util::Lcg;
+
+    /// 全部を並べてから帯に切るのと、同じ並びになること。
+    #[test]
+    fn the_order_is_the_same_as_sorting_everything() {
+        let mut rng = Lcg::new(5);
+        for count in [0, 1, 7, 8, 9, 65, 500, 3000] {
+            // 端数の無い座標にして、同じ値をたくさん作る。
+            let mut place = || rng.next_f64(-20.0, 20.0).round();
+            let point = |_| Point2::new(place(), place());
+            let boxes = (0..2 * count).map(point).collect::<Vec<_>>();
+            let boxes = boxes.chunks(2).map(|c| Aabb::new(c[0], c[1]));
+            let items: Vec<_> = boxes.zip(0..).collect();
+            let tree = Tree::new(items.clone());
+
+            let mut sorted = items;
+            sorted.sort_by(|a, b| a.0.center().x.total_cmp(&b.0.center().x));
+            let strip = FAN * sorted.len().div_ceil(FAN).isqrt().max(1);
+            for strip in sorted.chunks_mut(strip) {
+                strip.sort_by(|a, b| a.0.center().y.total_cmp(&b.0.center().y));
+            }
+            assert_eq!(tree.items, sorted, "{count} 個");
+        }
+    }
 }
