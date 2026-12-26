@@ -9,7 +9,7 @@
 //! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1,text=10,dimension=7,hatch=2
 //! ```
 //!
-//! 拡張子が `.dxf` なら DXF R12 として書き出す。
+//! 拡張子が `.dxf` なら DXF R12、`.pdf` なら A3 横の紙に合わせた PDF として書き出す。
 
 use std::f64::consts::FRAC_PI_2;
 use std::path::PathBuf;
@@ -26,6 +26,7 @@ use cad_core::geom::{
     Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, Polyline, Vec2, Xline,
 };
 use cad_core::layer::LineType;
+use cad_core::pdf::{self, Ink, Paper, Pen, Placed, Sheet, Zoom};
 use cad_core::settings::DrawingSettings;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{
@@ -34,7 +35,7 @@ use cad_core::{
 
 fn main() -> ExitCode {
     let Some(arg) = std::env::args().nth(1) else {
-        eprintln!("使い方: write_sample <出力パス（.ymc または .dxf）>");
+        eprintln!("使い方: write_sample <出力パス（.ymc / .dxf / .pdf）>");
         return ExitCode::FAILURE;
     };
     let path = PathBuf::from(arg);
@@ -47,11 +48,14 @@ fn main() -> ExitCode {
         }
     };
 
-    let is_dxf = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
+    let is = |extension: &str| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+    };
 
-    let result = if is_dxf {
+    let result = if is("pdf") {
+        write_pdf(&doc, &path)
+    } else if is("dxf") {
         cad_core::dxf::write::write_to_file(&doc, &path).map(|warnings| {
             for w in warnings {
                 eprintln!("警告: {w}");
@@ -71,6 +75,21 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A3 横に合わせた PDF を書く。
+fn write_pdf(doc: &Document, path: &std::path::Path) -> cad_core::Result<()> {
+    let area = doc.shown_bbox();
+    let paper = Paper::new(420.0, 297.0);
+    let placed = Placed::new(area, paper, 10.0, Zoom::Fit, true)
+        .map_err(|e| cad_core::CadError::Io(e.to_string()))?;
+    let pen = Pen {
+        width: 0.18,
+        ink: Ink::Color,
+    };
+    let sheet = Sheet::new(doc, placed, pen, false);
+    std::fs::write(path, pdf::write(&sheet, "見本"))
+        .map_err(|e| cad_core::CadError::Io(e.to_string()))
 }
 
 /// 全変種・全属性・グループ・日本語名を含む図面。

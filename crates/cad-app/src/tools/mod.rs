@@ -18,6 +18,7 @@ pub mod draw;
 pub mod edit;
 pub mod entity_preview;
 pub mod grip;
+pub mod layer;
 pub mod measure;
 pub mod offset;
 pub mod param;
@@ -25,6 +26,8 @@ pub mod paste;
 pub mod similar;
 pub mod text;
 pub mod view;
+
+use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
 use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
@@ -114,6 +117,16 @@ pub enum StepOutcome {
     Done(String),
     /// 図面は変えずに、図形を選択に足し、案内を 1 行出して終わる（SELECTSIMILAR）。
     Select(Vec<EntityId>, String),
+    /// レイヤの表示かロックを切り替えて 1 行知らせる。`stays` なら、同じツールのまま続ける。
+    SwitchLayers {
+        command: Box<dyn Command>,
+        note: String,
+        stays: bool,
+    },
+    /// このレイヤだけを表示して終わる（`LAYISO`）。絞る前の表示は `Session` が覚える。
+    IsolateLayers(BTreeSet<LayerId>),
+    /// このレイヤを現在レイヤにして終わる（`LAYMCUR`）。
+    MakeCurrentLayer(LayerId),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -211,6 +224,17 @@ impl Default for ToolSettings {
             text: text::TextSettings::default(),
         }
     }
+}
+
+/// ロックしたレイヤの図形を指せるか（[`Tool::locked_shapes`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockedShapes {
+    /// 指せない。
+    Skip,
+    /// 指せる。ふつうの図形と重なっていれば、ふつうの図形を先に拾う。
+    Also,
+    /// ロックしたものだけを指す。
+    Only,
 }
 
 /// ツールの写しを作る。
@@ -384,6 +408,21 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// TRIM / EXTEND / FILLET / CHAMFER のように、対象を選択フェーズではなく
     /// コマンド実行中に指すコマンドで使う。
     fn wants_entity(&self) -> bool {
+        false
+    }
+
+    /// 図形を指す・選ぶ段階で、ふだんは指せない、ロックしたレイヤの図形をどうするか。
+    fn locked_shapes(&self) -> LockedShapes {
+        LockedShapes::Skip
+    }
+
+    /// 選択待ちで `ids` をクリックする前に、カーソルのそばで知らせること。
+    fn selection_note(&self, _ids: &[EntityId], _doc: &Document) -> Option<String> {
+        None
+    }
+
+    /// レイヤを絞っている間に始めたら、選ばせずに、絞る前の表示へ戻すか（LAYISO の 2 回目）。
+    fn undoes_isolation(&self) -> bool {
         false
     }
 
@@ -942,6 +981,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::LayerPanel),
     },
     CommandSpec {
+        name: "LAYISO",
+        aliases: &[],
+        summary: "選んだ図形のレイヤだけ表示（もう一度で戻す）",
+        kind: CommandKind::Tool(|| Box::new(layer::IsolateTool::default())),
+    },
+    CommandSpec {
+        name: "LAYOFF",
+        aliases: &["LO"],
+        summary: "指した図形のレイヤを隠す（続けて何枚でも）",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::hide())),
+    },
+    CommandSpec {
+        name: "LAYON",
+        aliases: &[],
+        summary: "すべてのレイヤを表示",
+        kind: CommandKind::Immediate(Immediate::ShowAllLayers),
+    },
+    CommandSpec {
+        name: "LAYMCUR",
+        aliases: &["LMC"],
+        summary: "指した図形のレイヤを現在レイヤにする",
+        kind: CommandKind::Tool(|| Box::new(layer::MakeCurrentTool)),
+    },
+    CommandSpec {
+        name: "LAYLCK",
+        aliases: &[],
+        summary: "指した図形のレイヤをロックする",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::lock())),
+    },
+    CommandSpec {
+        name: "LAYULK",
+        aliases: &[],
+        summary: "指した図形のレイヤのロックを外す",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::unlock())),
+    },
+    CommandSpec {
         name: "PROPERTIES",
         aliases: &["PR"],
         summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）",
@@ -1012,6 +1087,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "名前を付けて保存",
         kind: CommandKind::Immediate(Immediate::File(FileAction::SaveAs)),
+    },
+    CommandSpec {
+        name: "PRINT",
+        aliases: &["PLOT"],
+        summary: "印刷・PDF に保存",
+        kind: CommandKind::Immediate(Immediate::File(FileAction::Print)),
     },
     CommandSpec {
         name: "QUIT",
@@ -1093,6 +1174,8 @@ pub enum Immediate {
     Redo,
     /// レイヤパネルの開閉。
     LayerPanel,
+    /// すべてのレイヤを表示する。
+    ShowAllLayers,
     /// コンポーネントパネルの開閉。
     ComponentPanel,
     /// プロパティパネルの開閉。
@@ -1121,6 +1204,7 @@ impl Immediate {
             Self::Undo => "UNDO",
             Self::Redo => "REDO",
             Self::LayerPanel => "LAYER",
+            Self::ShowAllLayers => "LAYON",
             Self::ComponentPanel => "COMPONENTS",
             Self::PropertiesPanel => "PROPERTIES",
             Self::SelectAll => "SELECTALL",
@@ -1140,6 +1224,7 @@ impl Immediate {
     /// （AutoCAD の透過コマンドに当たる。ADR-0037 決定 3）。
     ///
     /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）
+    /// - 印刷（PRINT）。図形を変えない。窓を閉じれば、続きを描ける
     /// - 保存（SAVE / SAVEAS）。図形を変えず、`Ctrl+S` は元から実行中のツールに触れない。
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
@@ -1147,6 +1232,8 @@ impl Immediate {
     /// UNDO / REDO は、実行中は**そのコマンドの手**に対する操作になる（UNDO は 1 手戻る、REDO は
     /// 「途中ではやり直せない」と案内するだけ。`Session::run_immediate`、ADR-0052）。中断してから
     /// 図面を取り消すと、ボタンに書いてある `Ctrl+Z` や打った `U` と違う結果になる。
+    ///
+    /// LAYON は、レイヤパネルのチェックと同じで、実行中のツールに触れない。
     ///
     /// COPYCLIP は選択を写すだけで、図面も実行中のツールも変えない。
     ///
@@ -1159,12 +1246,13 @@ impl Immediate {
     pub fn keeps_running_command(self) -> bool {
         match self {
             Self::LayerPanel
+            | Self::ShowAllLayers
             | Self::ComponentPanel
             | Self::PropertiesPanel
             | Self::Undo
             | Self::Redo
             | Self::CopyClip
-            | Self::File(FileAction::Save | FileAction::SaveAs) => true,
+            | Self::File(FileAction::Save | FileAction::SaveAs | FileAction::Print) => true,
             Self::SelectAll
             | Self::CutClip
             | Self::PasteClip
@@ -1275,9 +1363,9 @@ mod tests {
     /// エイリアスにも先頭一致すること。
     #[test]
     fn suggestions_match_prefix_of_alias() {
-        // "PL" は POLYLINE のエイリアス完全一致。
+        // "PL" は POLYLINE のエイリアス完全一致。PRINT のエイリアス PLOT の先頭でもある。
         let names: Vec<_> = suggestions("PL").iter().map(|c| c.name).collect();
-        assert_eq!(names, vec!["POLYLINE"]);
+        assert_eq!(names, vec!["POLYLINE", "PRINT"]);
     }
 
     /// エイリアス完全一致が先頭に来ること。"C" は CIRCLE のエイリアスであり、

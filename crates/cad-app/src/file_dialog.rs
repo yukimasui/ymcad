@@ -34,6 +34,11 @@ pub enum DialogRequest {
         /// 最初に入れておく名前。場所も付いていれば、そこを開いて始める（zenity は場所を使わない）。
         suggested: PathBuf,
     },
+    /// PDF に保存する。
+    SavePdf {
+        /// 最初に入れておく名前。
+        suggested: PathBuf,
+    },
 }
 
 impl DialogRequest {
@@ -43,6 +48,7 @@ impl DialogRequest {
         match self {
             Self::Open => "図面を開く",
             Self::Save { .. } => "名前を付けて保存",
+            Self::SavePdf { .. } => "PDF に保存",
         }
     }
 
@@ -51,7 +57,7 @@ impl DialogRequest {
     pub fn waiting_heading(&self) -> &'static str {
         match self {
             Self::Open => "開く図面を選んでいます…",
-            Self::Save { .. } => "保存先を選んでいます…",
+            Self::Save { .. } | Self::SavePdf { .. } => "保存先を選んでいます…",
         }
     }
 
@@ -60,7 +66,7 @@ impl DialogRequest {
     pub fn waiting_instruction(&self) -> String {
         let what = match self {
             Self::Open => "開く図面を選ぶ",
-            Self::Save { .. } => "保存先と名前を決める",
+            Self::Save { .. } | Self::SavePdf { .. } => "保存先と名前を決める",
         };
         format!(
             "「{}」のダイアログで{what}か、キャンセルしてください。",
@@ -131,11 +137,14 @@ impl DialogBackend for RfdDialogs {
                 request.title()
             );
         }
-        // ネイティブ形式を先に並べて既定にする。
-        let mut dialog = rfd::FileDialog::new()
-            .add_filter("ymcad 図面", &[self.filters.native])
-            .add_filter("DXF 図面（交換用）", &[self.filters.exchange])
-            .set_title(request.title());
+        let dialog = rfd::FileDialog::new().set_title(request.title());
+        let mut dialog = match request {
+            DialogRequest::SavePdf { .. } => dialog.add_filter("PDF", &["pdf"]),
+            // ネイティブ形式を先に並べて既定にする。
+            DialogRequest::Open | DialogRequest::Save { .. } => dialog
+                .add_filter("ymcad 図面", &[self.filters.native])
+                .add_filter("DXF 図面（交換用）", &[self.filters.exchange]),
+        };
         if let Some(frame) = parent {
             // 親の取得に失敗したら付けないだけ（rfd が `ok()` で捨てる）。
             dialog = dialog.set_parent(frame);
@@ -147,7 +156,7 @@ impl DialogBackend for RfdDialogs {
             let _ = take_failure();
             let picked = match request {
                 DialogRequest::Open => dialog.pick_file(),
-                DialogRequest::Save { suggested } => {
+                DialogRequest::Save { suggested } | DialogRequest::SavePdf { suggested } => {
                     // つながらない場所では始めない。ダイアログが出てこないことがある。
                     let is_dir = |dir: &&Path| probe::one(dir, Path::is_dir) == Some(true);
                     if let Some(dir) = suggested.parent().filter(is_dir) {

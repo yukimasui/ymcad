@@ -13,6 +13,7 @@ use super::*;
 use crate::selection::{pick_at, ScanAll};
 use crate::session::Session;
 use crate::test_util::{average_time, Lcg};
+use crate::tools::LockedShapes;
 
 fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Geometry {
     Geometry::Line(Line::new(Point2::new(x0, y0), Point2::new(x1, y1)))
@@ -270,7 +271,11 @@ fn trim_highlights_only_the_entity_under_the_cursor() {
     let (mut doc, ids) = grouped(false);
     let mut s = Session::new();
     s.start_command_from_ui("TRIM", &mut doc);
-    assert_eq!(s.pick_stage(), PickStage::Entity, "前提");
+    assert_eq!(
+        s.pick_stage(),
+        PickStage::Entity(LockedShapes::Skip),
+        "前提"
+    );
     assert_eq!(
         highlighted_at(&s, &doc, Point2::new(5.0, 5.0)),
         vec![ids[1]]

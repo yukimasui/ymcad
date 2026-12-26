@@ -116,6 +116,11 @@ impl Selection {
         self.retain(|id| is_editable(doc, id));
     }
 
+    /// 見えなくなったエンティティだけを選択から外す。ロックしたレイヤの図形も指せる間（`LAYISO`）に使う。
+    pub fn retain_shown(&mut self, doc: &Document) {
+        self.retain(|id| doc.entities().get(id).is_some_and(|e| is_shown(doc, e)));
+    }
+
     /// 条件に合うものだけ残す。外れたものがあれば版番号を進める。
     fn retain(&mut self, mut keep: impl FnMut(EntityId) -> bool) {
         let dropped: Vec<EntityId> = self.iter().filter(|id| !keep(*id)).collect();
@@ -149,6 +154,13 @@ fn is_selectable(doc: &Document, entity: &Entity) -> bool {
 /// `entity` の見えている図形（[`component::shown_parts`]）。拾う・選ぶ判定は、これだけを相手にする。
 fn shown<'a>(doc: &Document, entity: &'a Entity) -> impl Iterator<Item = ShownPart<'a>> {
     component::shown_parts(entity, doc.definitions(), doc.layers())
+}
+
+/// 図形が見えているか。ロックしているかは問わない。
+fn is_shown(doc: &Document, entity: &Entity) -> bool {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let visible = layers.get(entity.layer).is_some_and(|l| l.visible);
+    visible && !component::is_hidden(entity, defs, layers)
 }
 
 /// エンティティがあり、選べるか（表示中でロックされていない）。
@@ -221,12 +233,37 @@ pub fn pick_among(
     tolerance: f64,
     usable: &dyn Fn(&Entity) -> bool,
 ) -> Option<EntityId> {
+    let accepts = |entity: &Entity| is_selectable(doc, entity) && usable(entity);
+    nearest(doc, candidates, pos, tolerance, &accepts)
+}
+
+/// [`pick_among`] の、ロックしたレイヤの図形だけを拾う版（LAYULK）。見えないものは拾わない。
+#[must_use]
+pub fn pick_locked_among(
+    doc: &Document,
+    candidates: impl IntoIterator<Item = EntityId>,
+    pos: Point2,
+    tolerance: f64,
+) -> Option<EntityId> {
+    let is_locked = |entity: &Entity| doc.layers().get(entity.layer).is_some_and(|l| l.locked);
+    let accepts = |entity: &Entity| is_locked(entity) && is_shown(doc, entity);
+    nearest(doc, candidates, pos, tolerance, &accepts)
+}
+
+/// `accepts` な候補のうち、`pos` にいちばん近いもの。
+fn nearest(
+    doc: &Document,
+    candidates: impl IntoIterator<Item = EntityId>,
+    pos: Point2,
+    tolerance: f64,
+    accepts: &dyn Fn(&Entity) -> bool,
+) -> Option<EntityId> {
     let mut best: Option<(EntityId, (bool, f64))> = None;
     for id in candidates {
         let Some(entity) = doc.entities().get(id) else {
             continue;
         };
-        if !is_selectable(doc, entity) || !usable(entity) {
+        if !accepts(entity) {
             continue;
         }
         // 塗りかどうかを先に比べる。塗りの中は距離が 0 なので、距離だけで比べると、
@@ -268,6 +305,9 @@ pub trait Picker {
         tolerance: f64,
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId>;
+
+    /// `pos` で拾われる、ロックしたレイヤの図形（[`pick_locked_among`]）。
+    fn pick_locked(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId>;
 }
 
 /// 図面の全図形を走査して拾う（[`pick_at`]）。テスト用。
@@ -285,6 +325,10 @@ impl Picker for ScanAll {
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
         pick_among(doc, doc.entities().ids(), pos, tolerance, usable)
+    }
+
+    fn pick_locked(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> {
+        pick_locked_among(doc, doc.entities().ids(), pos, tolerance)
     }
 }
 

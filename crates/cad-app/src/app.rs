@@ -18,6 +18,7 @@ use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
+use crate::layer_status;
 use crate::notice::Notice;
 use crate::properties_panel::{PanelInput, PropertiesPanel};
 use crate::recent::RecentFiles;
@@ -25,6 +26,7 @@ use crate::render;
 use crate::resolved::ResolvedInstances;
 use crate::ribbon::{Press, Ribbon};
 use crate::selection::WindowMode;
+use crate::session::layers::hidden_count;
 use crate::session::{ClickTarget, Session, UiAction};
 use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
 use crate::shortcuts;
@@ -35,6 +37,7 @@ use crate::status_toggle;
 use crate::storage::Places;
 use crate::text_editor::TextEditor;
 use crate::tools::text::TextEntry;
+use crate::tools::view::PrintAreaTool;
 use crate::trace::Trace;
 use crate::view_history::{View, ViewHistory};
 use crate::viewport::Viewport;
@@ -226,7 +229,7 @@ impl Storage {
     /// 読んだ設定（ウィンドウを作るのに使う）。
     #[must_use]
     pub fn settings(&self) -> Settings {
-        self.settings
+        self.settings.clone()
     }
 }
 
@@ -428,6 +431,7 @@ impl CadApp {
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
         self.autosave.configure(s);
+        self.files.print().set_settings(s.print.clone());
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -469,6 +473,7 @@ impl CadApp {
             tools: self.session.tool_settings(),
             autosave: self.autosave.is_on(),
             autosave_interval: self.autosave.interval(),
+            print: self.files.print_settings(),
         }
     }
 
@@ -550,6 +555,11 @@ impl CadApp {
     }
 
     fn apply_view_action(&mut self, action: ViewAction) {
+        if let ViewAction::PrintArea(area) = action {
+            let view = self.viewport.visible_model_rect();
+            self.files.print().picked(Some(area), view);
+            return;
+        }
         // 視点をほかへ動かしたら、前の全体表示には戻さない。
         self.fitting = None;
         let now = View::of(&self.viewport);
@@ -574,6 +584,7 @@ impl CadApp {
                 Some(view) => view.show_in(&mut self.viewport),
                 None => self.session.cmdline.info(NO_PREVIOUS_VIEW),
             },
+            ViewAction::PrintArea(_) => {}
             ViewAction::Reveal(b) => {
                 let seen = self.viewport.visible_model_rect();
                 if seen.contains_aabb(&b) {
@@ -618,12 +629,30 @@ impl CadApp {
                 .map_or("?", |l| l.name.as_str());
             // 長いレイヤ名は省略して後ろの項目を押し出さない。全文はツールチップで見せる。
             let short_name = ellipsize(layer_name, STATUS_NAME_MAX_CHARS);
+            let hidden = hidden_count(&self.doc);
+            let layer_texts = layer_status::texts(&short_name, hidden);
+            let hides = hidden > 0;
             let layer_tooltip = (short_name != layer_name).then(|| format!("レイヤ {layer_name}"));
-            let end_edit = self.status_modes(ui, separator_width, &format!("レイヤ {short_name}"));
+            let end_edit = self.status_modes(ui, separator_width, &layer_texts[0]);
+            // 枚数を書いたせいで「選択」が消えないように、入る長さのものにする。選択の数は 3 桁ぶん見ておく。
+            let room = ui.available_width() - text_width(ui, "選択 000") - separator_width;
+            let fits = layer_texts.iter().find(|t| text_width(ui, t) <= room);
+            let layer_text = fits.or(layer_texts.last()).cloned().unwrap_or_default();
+            // 枚数を書く幅も無いときは、せめて色で気づけるようにする。
+            let only_name = hides && layer_texts.last() == Some(&layer_text);
             let mut items = vec![
                 InfoItem {
-                    tooltip: layer_tooltip,
-                    ..InfoItem::new(format!("レイヤ {short_name}"))
+                    tooltip: if hides {
+                        Some(format!(
+                            "現在レイヤ {layer_name}（{hidden} 枚を非表示）\n\
+                             クリックすると、隠れているレイヤを表示できます"
+                        ))
+                    } else {
+                        layer_tooltip
+                    },
+                    is_button: hides,
+                    color: only_name.then_some(MODE_COLOR),
+                    ..InfoItem::new(layer_text)
                 },
                 self.selection_item(),
                 InfoItem::new(format!("要素 {}", self.doc.entities().len())),
@@ -644,7 +673,14 @@ impl CadApp {
                     "描画 平均{avg:>6.2}ms 最大{max:>6.2}ms"
                 )));
             }
-            show_while_fits(ui, items, separator_width);
+            let layer_button = show_while_fits(ui, items, separator_width);
+            let act = layer_button.and_then(|button| {
+                let isolated = self.session.can_restore_layers(&self.doc);
+                layer_status::menu(&button, isolated, &self.doc)
+            });
+            if let Some(act) = act {
+                self.session.layer_act(act, &mut self.doc);
+            }
             if end_edit {
                 self.session
                     .start_command_from_ui(EXIT_COMMAND, &mut self.doc);
@@ -1517,8 +1553,23 @@ impl CadApp {
     fn context_menu_area(&mut self, ctx: &egui::Context) {
         use context_menu::Item;
 
+        if !self.context_menu.is_open() {
+            return;
+        }
+        let targets = self.session.menu_layers(&self.doc);
+        let is_locked = |id| self.doc.layers().get(id).is_some_and(|l| l.locked);
         let history = self.doc.history();
         let now = context_menu::Situation {
+            layer_count: targets.len(),
+            on_locked: targets.iter().any(|id| is_locked(*id)),
+            can_make_current: targets.len() == 1 && !targets.contains(&self.doc.layers().current()),
+            layers: if self.session.can_restore_layers(&self.doc) {
+                context_menu::LayersShown::Isolated
+            } else if hidden_count(&self.doc) > 0 {
+                context_menu::LayersShown::SomeHidden
+            } else {
+                context_menu::LayersShown::All
+            },
             last_command: self.session.cmdline.last_command(),
             can_undo: history.can_undo() || self.session.can_restore_discarded(&self.doc),
             can_redo: history.can_redo(),
@@ -1541,6 +1592,10 @@ impl CadApp {
             }
             Item::ZoomAll => self.apply_view_action(ViewAction::ZoomAll),
             Item::Properties => self.toggle_panel(Part::Properties),
+            Item::Layer(act) => {
+                self.session.menu_layer_act(act, &mut self.doc);
+                self.drain_session_actions();
+            }
             Item::Aim(choice) => self.session.aim_from_ui(choice),
         }
         // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
@@ -1880,9 +1935,11 @@ impl CadApp {
 
 /// ステータスバーの「実行中」「編集中」の文字（琥珀色）。
 fn mode_label(text: &str) -> egui::Label {
-    let amber = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
-    egui::Label::new(egui::RichText::new(text).monospace().color(amber)).selectable(false)
+    egui::Label::new(egui::RichText::new(text).monospace().color(MODE_COLOR)).selectable(false)
 }
+
+/// ステータスバーで、いつもと違う状態に付ける琥珀色。
+const MODE_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
 
 /// このフレームの主ボタンの操作を、起きた順に。位置と、押したか（`false` は離した）。
 fn primary_events(ui: &egui::Ui) -> Vec<(egui::Pos2, bool)> {
@@ -1927,11 +1984,18 @@ fn fixed_width<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)
 /// その項目から後ろを区切り線ごと省く（文字の途中で切らない。後ろの短い項目も出さない）。
 ///
 /// `separator_width` は区切り線 1 本ぶんの幅。先頭の項目の前の区切り線は描き済みとする。
-fn show_while_fits(ui: &mut egui::Ui, items: Vec<InfoItem>, separator_width: f32) {
+///
+/// 押せる項目があれば、その応答を返す。
+fn show_while_fits(
+    ui: &mut egui::Ui,
+    items: Vec<InfoItem>,
+    separator_width: f32,
+) -> Option<egui::Response> {
+    let mut button = None;
     for (i, item) in items.into_iter().enumerate() {
         let separator = if i == 0 { 0.0 } else { separator_width };
         if text_width(ui, &item.text) + separator > ui.available_width() {
-            return;
+            return button;
         }
         if i > 0 {
             ui.separator();
@@ -1942,11 +2006,21 @@ fn show_while_fits(ui: &mut egui::Ui, items: Vec<InfoItem>, separator_width: f32
             None => rich,
         };
         // 文字を選ばせない。乗せても I ビームにならないようにする（Issue #41）。
-        let response = ui.add(egui::Label::new(rich).selectable(false));
+        let label = egui::Label::new(rich).selectable(false);
+        let mut response = if item.is_button {
+            ui.add(label.sense(egui::Sense::CLICK))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            ui.add(label)
+        };
         if let Some(tip) = item.tooltip {
-            response.on_hover_text(tip);
+            response = response.on_hover_text(tip);
+        }
+        if item.is_button {
+            button = Some(response);
         }
     }
+    button
 }
 
 /// ステータスバーの情報表示の 1 項目。
@@ -1955,6 +2029,8 @@ struct InfoItem {
     color: Option<egui::Color32>,
     /// 省略したときの全文など。
     tooltip: Option<String>,
+    /// 押せるか。
+    is_button: bool,
 }
 
 impl InfoItem {
@@ -1963,6 +2039,7 @@ impl InfoItem {
             text,
             color: None,
             tooltip: None,
+            is_button: false,
         }
     }
 }
@@ -2152,9 +2229,13 @@ impl CadApp {
         }
         let is_saving = !leaves && self.session.text_entry().is_some();
         if is_saving && self.session.is_composing() {
-            self.session
-                .cmdline
-                .error("変換中です。確定するか Esc で取り消してから保存してください");
+            let next = if matches!(request, PendingAction::Run(FileAction::Print)) {
+                "印刷してください"
+            } else {
+                "保存してください"
+            };
+            let why = format!("変換中です。確定するか Esc で取り消してから{next}");
+            self.session.cmdline.error(why);
             return;
         }
         if self.session.refuse_unplaceable() {
@@ -2168,6 +2249,18 @@ impl CadApp {
             self.session.keep_drawn(&mut self.doc);
         }
         let outcome = match request {
+            PendingAction::Run(FileAction::Print) if self.files.print().is_picking() => {
+                // 範囲を選んでいる途中の Ctrl+P は、選ぶのをやめて印刷の窓へ戻る。
+                self.session.cancel();
+                let view = self.viewport.visible_model_rect();
+                self.files.print().picked(None, view);
+                return;
+            }
+            PendingAction::Run(FileAction::Print) => {
+                let view = self.viewport.visible_model_rect();
+                let can_pick = !self.session.has_active_tool();
+                self.files.open_print(&self.doc, view, can_pick)
+            }
             PendingAction::Run(action) => {
                 let editing = self.session.editing();
                 self.files.request(action, &mut self.doc, editing)
@@ -2229,6 +2322,10 @@ impl CadApp {
                 self.tell(notice);
             }
             FileOutcome::Failed(msg) => self.session.cmdline.error(msg),
+            FileOutcome::PickPrintArea => {
+                let tool = Box::new(PrintAreaTool::default());
+                self.session.start_tool_directly(tool, &mut self.doc);
+            }
             FileOutcome::Quit => self.quitting = true,
         }
         for path in self.files.take_used() {
@@ -2274,9 +2371,27 @@ impl CadApp {
         self.report_file_outcome(outcome);
         let outcome = self.files.show_recovery(ctx, &mut self.doc);
         self.report_file_outcome(outcome);
+        self.end_print_picking();
+        let outcome = self.files.show_print(ctx, &self.doc);
+        self.report_file_outcome(outcome);
 
         if self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// 印刷する範囲を選ぶのをやめていたら、印刷の窓を戻す。ほかのコマンドを始めていたら、窓も閉じる。
+    fn end_print_picking(&mut self) {
+        if !self.files.print().is_picking() {
+            return;
+        }
+        match self.session.active_command() {
+            Some("PRINT") => {}
+            None => {
+                let view = self.viewport.visible_model_rect();
+                self.files.print().picked(None, view);
+            }
+            Some(_) => self.files.print().close(),
         }
     }
 
@@ -2449,6 +2564,12 @@ impl CadApp {
         self.files = files;
     }
 
+    /// ファイル操作と印刷を直接触る（スナップショットのテストがプリンタを偽物にするため）。
+    #[cfg(test)]
+    pub fn file_ops_mut(&mut self) -> &mut FileOps {
+        &mut self.files
+    }
+
     /// 図面とセッションを直接触る（スナップショットのテストが図形を並べるため。`ui_snapshot` は別モジュール）。
     #[cfg(test)]
     pub fn parts_mut(&mut self) -> (&mut Document, &mut Session) {
@@ -2478,7 +2599,8 @@ impl CadApp {
         egui::Panel::top("ribbon").show(ui, |ui| {
             let active = self.session.active_command();
             let target = self.layer_target();
-            let layers = (&self.doc, target);
+            let isolated = self.session.can_restore_layers(&self.doc);
+            let layers = (&self.doc, target, isolated);
             match self.ribbon.show(ui, active, self.recent.list(), layers) {
                 Some(Press::Command(name)) => {
                     self.session.start_command_from_ui(name, &mut self.doc);
@@ -2517,6 +2639,8 @@ impl eframe::App for CadApp {
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
         snap_list::close_on_escape(&ctx);
+        layer_status::close_on_escape(&ctx);
+        self.layer_panel.close_menu_on_escape(&ctx);
         self.drop_trace_on_escape(&ctx);
         if !self.files.is_modal() && self.session.text_entry().is_none() {
             self.session.cmdline.close_full_history_on_escape(&ctx);
@@ -2612,7 +2736,8 @@ impl eframe::App for CadApp {
         let autosave = self
             .autosave
             .finish(&self.doc, baseline, editing, self.quitting);
-        for note in settings.into_iter().chain(autosave) {
+        let printing = self.files.print().wait();
+        for note in settings.into_iter().chain(autosave).chain(printing) {
             eprintln!("ymcad: {note}");
         }
     }

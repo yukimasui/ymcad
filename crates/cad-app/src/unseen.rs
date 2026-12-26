@@ -266,7 +266,7 @@ pub fn explain_opened(notice: &mut Notice, doc: &Document) {
 }
 
 /// 「「壁」「家具」」。多ければ「ほか 2 枚」でまとめる。
-fn names<'a>(doc: &Document, layers: impl IntoIterator<Item = &'a LayerId>) -> String {
+pub fn names<'a>(doc: &Document, layers: impl IntoIterator<Item = &'a LayerId>) -> String {
     let layers = layers.into_iter().filter_map(|id| doc.layers().get(*id));
     let names: Vec<_> = layers.map(|layer| format!("「{}」", layer.name)).collect();
     let (named, rest) = names.split_at(names.len().min(NAMED_LAYERS));
