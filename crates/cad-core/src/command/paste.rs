@@ -14,11 +14,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Command, Created, EditCtx, SetLayerProperties};
-use crate::component::{would_create_cycle, Definition, DefinitionId, DefinitionTable};
+use crate::component::{would_create_cycle, Definition, DefinitionId, DefinitionTable, ParamDecl};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
-use crate::expr::{Expr, Value};
+use crate::expr::{Expr, ParamType, Value};
 use crate::geom::Vec2;
 use crate::group::{Group, GroupId};
 use crate::layer::{Layer, LayerId, LayerTable};
@@ -45,8 +45,8 @@ pub fn extract(doc: &Document, ids: &[EntityId]) -> Result<Document> {
     Ok(out)
 }
 
-/// コンポーネントを中身まで展開したときの重さ。図形・配置・頂点・文字・束縛の式の項を、1 つずつ数える。
-/// `limit` を超えたら数えるのをやめて `None`。
+/// コンポーネントを中身まで展開したときの重さ。図形・配置・頂点・文字・束縛の式の項・選択肢を、1 つずつ
+/// 数える。`limit` を超えたら数えるのをやめて `None`。
 ///
 /// 図形の数だけでは足りない。頂点の多いポリラインや、束縛の多い定義を並べると、数百 KB のファイルでも、展開に何 GB も
 /// 何十秒もかかる。入れ子は 1 段ごとに掛け算で増えるので、展開せずに、定義ごとの重さを内側から足していく。
@@ -100,10 +100,18 @@ fn evaluation_weight(def: &Definition) -> usize {
     }
     let bindings = def.bindings.iter().map(|b| expr_weight(&b.expr));
     let params = def.params.iter();
-    let params = params.map(|p| name_weight(&p.name) + expr_weight(&p.default));
+    let params = params.map(|p| name_weight(&p.name) + choices_weight(p) + expr_weight(&p.default));
     // 既定値は、参照先が決まるまで後回しにして見直すので、並びしだいで数の 2 乗だけ見る。見るだけなら軽い。
     let passes = def.params.len().saturating_mul(def.params.len()) / 16;
     bindings.chain(params).fold(passes, usize::saturating_add)
+}
+
+/// 値が選択肢にあるかは、配置ごとに先頭から探すので、選択肢の数だけ重い。
+fn choices_weight(param: &ParamDecl) -> usize {
+    match &param.ty {
+        ParamType::Choice(options) => options.len(),
+        ParamType::Number | ParamType::Bool => 0,
+    }
 }
 
 /// 式の項の数。段数は [`Document`] に入る前に限られているので、再帰でたどる。

@@ -486,4 +486,14 @@ fn heavy_contents_weigh_more_than_their_count() {
     run(&mut doc, bind);
     assert_eq!(expanded_weight(&doc, 1_000), Some(3 * (plain + 50 * 3)));
     assert_eq!(expanded_weight(&doc, 3 * (plain + 50 * 3) - 1), None);
+
+    // 選択肢は、配置ごとに先頭から探す。1 つ増やすと、並べた数だけ重くなる。
+    let weight_with = |doc: &mut Document, choices: usize| {
+        let options: Vec<String> = (0..choices).map(|i| format!("{i:04}")).collect();
+        let param = ParamDecl::choice("型", options).unwrap();
+        run(doc, SetDefinitionParams::new("TEST", def, vec![param]));
+        expanded_weight(doc, 10_000).unwrap()
+    };
+    let few = weight_with(&mut doc, 10);
+    assert_eq!(weight_with(&mut doc, 1_010), few + 3 * 1_000);
 }
