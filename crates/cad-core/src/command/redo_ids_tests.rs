@@ -214,6 +214,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "SetInstanceOverride",
             "SetLayerProperties",
             "StretchEntities",
+            "SwitchLayers",
         ],
     ),
     (

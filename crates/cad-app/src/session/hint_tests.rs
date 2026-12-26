@@ -21,7 +21,7 @@ use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
 use crate::cmdline::dimension::Field;
 use crate::cmdline::prompt::{self, Ask};
 use crate::snap::SnapStatus;
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, SetLayerProperties};
 use cad_core::geom::Line;
 use cad_core::{Entity, LayerId};
 
@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 12] = [
+const TOOL_SOURCES: [&str; 13] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -42,6 +42,7 @@ const TOOL_SOURCES: [&str; 12] = [
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/layer.rs"),
     include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
     include_str!("../tools/similar.rs"),
@@ -572,6 +573,17 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("Z").text("O").esc();
     w.esc().text("P").click(30.0, 1.0).esc();
     w.esc().text("SS").esc();
+    // レイヤ
+    w.esc().text("LAYISO").esc();
+    w.esc().text("LO").esc();
+    w.esc().text("LMC").esc();
+    w.esc().text("LAYLCK").esc();
+    // ロックしたレイヤがあるときだけ始まる。
+    for locked in [true, false] {
+        let lock = SetLayerProperties::new(LayerId::ZERO).locked(locked);
+        w.doc.apply(Box::new(lock)).expect("切り替えられる");
+        w.esc().text("LAYULK").esc();
+    }
     // コンポーネント
     w.esc()
         .text("B")
@@ -604,6 +616,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("COPYBASE").text("ALL").enter().esc();
     act(&mut w.s, &mut w.doc, Act::Paste);
     w.look();
+    w.esc();
+    act(&mut w.s, &mut w.doc, Act::PrintArea);
+    w.look();
+    w.click(0.0, 0.0).esc();
 
     let templates = prompt_templates();
     for seen in &w.seen {
@@ -627,7 +643,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
 // ---- 案内のとおりに操作できる ------------------------------------------------------
 
 /// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字・円の上と、何も無い所。
-const CLICKS: [(f64, f64); 10] = [
+const CLICKS: [(f64, f64); 12] = [
     (2.0, 0.0),
     (5.0, 3.0),
     (31.0, 0.0),
@@ -638,6 +654,8 @@ const CLICKS: [(f64, f64); 10] = [
     (-31.0, 17.0),
     (64.0, -209.0),
     (310.0, 0.0),
+    (205.0, 300.0),
+    (205.0, 320.0),
 ];
 /// 名前や式を打つ段階で試す文字（コンポーネント名・新しい名前・パラメータ名・番号・座標の名前）。
 const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
@@ -706,6 +724,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         vec![T("T"), T("台所")],
         // 中身が要るので、名前だけでは始まらない。
         vec![Act::Paste],
+        // 印刷の窓から始まる。
+        vec![Act::PrintArea, C(-31.0, 17.0)],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {

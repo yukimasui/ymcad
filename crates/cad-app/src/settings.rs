@@ -13,6 +13,7 @@ use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
 
 use crate::cmdline::history;
+use crate::print::{remember, PrintSettings};
 use crate::properties_edit::display_deg;
 use crate::side_column::{SideLayout, HEIGHTS, WIDTHS};
 use crate::storage;
@@ -28,7 +29,7 @@ pub const MIN_WINDOW: [f32; 2] = [640.0, 480.0];
 const MAX_WINDOW: f32 = 16384.0;
 
 /// 覚える設定の値。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub osnap: bool,
     /// 吸い付くスナップの種類。
@@ -56,6 +57,8 @@ pub struct Settings {
     pub autosave: bool,
     /// 変更が続いている間、自動保存する間隔 [秒]。
     pub autosave_interval: f64,
+    /// 印刷の窓の設定。
+    pub print: PrintSettings,
 }
 
 impl Default for Settings {
@@ -80,6 +83,7 @@ impl Default for Settings {
             tools: ToolSettings::default(),
             autosave: true,
             autosave_interval: 60.0,
+            print: PrintSettings::default(),
         }
     }
 }
@@ -250,6 +254,62 @@ const ITEMS: &[Item] = &[
     item!("text_align", tools.text.align, align_of, |v| align_name(v)
         .0
         .to_owned()),
+    Item {
+        name: "print_to",
+        read: |s, text| {
+            let target = remember::parse_target(text);
+            target.map(|target| s.print.target = target).is_some()
+        },
+        write: |s| remember::format_target(&s.print.target),
+    },
+    item!(
+        "print_paper",
+        print.paper,
+        remember::parse_paper,
+        remember::format_paper
+    ),
+    item!(
+        "print_turn",
+        print.turn,
+        remember::parse_turn,
+        remember::format_turn
+    ),
+    item!(
+        "print_range",
+        print.range,
+        remember::parse_range,
+        remember::format_range
+    ),
+    item!(
+        "print_scale",
+        print.zoom,
+        remember::parse_zoom,
+        remember::format_zoom
+    ),
+    item!(
+        "print_margin",
+        print.margin,
+        remember::parse_margin,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "print_centered",
+        print.centered,
+        parse_switch,
+        format_switch
+    ),
+    item!(
+        "print_line_width",
+        print.line_width,
+        remember::parse_line_width,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "print_color",
+        print.ink,
+        remember::parse_ink,
+        remember::format_ink
+    ),
 ];
 
 /// 画面で断る大きさの値は使わない。
@@ -493,7 +553,7 @@ impl SettingsStore {
             )
         });
         store.lines = text.lines().map(str::to_owned).collect();
-        store.saved = settings;
+        store.saved = settings.clone();
         store.path = Some(path);
         (store, settings, note)
     }
@@ -509,14 +569,14 @@ impl SettingsStore {
     ///
     /// `now` は秒で数える時計。返すのは、書けなかったときの案内と、次に呼んでほしい秒数。
     pub fn tick(&mut self, current: Settings, now: f64) -> (Option<String>, Option<f64>) {
-        if self.path.is_none() || current == self.saved || Some(current) == self.failed {
+        if self.path.is_none() || current == self.saved || Some(&current) == self.failed.as_ref() {
             self.pending = None;
             return (None, None);
         }
-        let since = match self.pending {
-            Some((value, since)) if value == current => since,
+        let since = match &self.pending {
+            Some((value, since)) if *value == current => *since,
             _ => {
-                self.pending = Some((current, now));
+                self.pending = Some((current.clone(), now));
                 now
             }
         };
@@ -555,9 +615,11 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::print::{PaperChoice, Range, Target, Turn};
     use crate::side_column::PartLayout;
     use crate::test_util::TempDir;
     use crate::tools::text::TextSettings;
+    use cad_core::pdf::{Ink, Ratio, Zoom};
     use cad_core::text::{HAlign, TextAlign, VAlign};
 
     fn changed() -> Settings {
@@ -610,6 +672,17 @@ mod tests {
             },
             autosave: false,
             autosave_interval: 90.5,
+            print: PrintSettings {
+                target: Target::Printer("Office_A3".to_owned()),
+                paper: PaperChoice::Named(0),
+                turn: Turn::Portrait,
+                range: Range::View,
+                zoom: Zoom::Fixed(Ratio::new(1.0, 50.0)),
+                margin: 5.5,
+                centered: false,
+                line_width: 0.25,
+                ink: Ink::Gray,
+            },
         }
     }
 
@@ -721,8 +794,8 @@ mod tests {
         let dir = TempDir::new("settings");
         let path = dir.join("cfg/settings.conf");
         let (mut store, settings, note) = SettingsStore::load(Some(path.clone()));
-        assert_eq!((settings, note), (Settings::default(), None));
-        assert_eq!(store.tick(settings, 0.0), (None, None));
+        assert_eq!((&settings, note), (&Settings::default(), None));
+        assert_eq!(store.tick(settings.clone(), 0.0), (None, None));
         assert_eq!(store.flush(settings), None);
         assert!(!path.exists(), "変わらなければ書かない");
 

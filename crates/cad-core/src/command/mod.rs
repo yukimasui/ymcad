@@ -32,7 +32,10 @@ pub use edit_geometry::{
 };
 pub use follow::{dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
-pub use layer_ops::{AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetLayerProperties};
+pub use layer_ops::{
+    AddLayer, DeleteLayer, LayerSwitch, MoveEntitiesToLayer, RenameLayer, SetLayerProperties,
+    SwitchLayers,
+};
 pub use offset::OffsetEntities;
 pub use paste::PasteEntities;
 pub use replace_geometry::ReplaceGeometries;

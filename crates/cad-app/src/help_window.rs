@@ -16,7 +16,7 @@
 use egui::{Key, KeyboardShortcut, Modifiers};
 
 use crate::cmdline::command_help;
-use crate::cmdline::coord::normalize_ascii;
+use crate::name_filter::fold;
 use crate::shortcuts;
 use crate::text_editor::{keep_focus_on_clicks, take_keys, HeldKey, Ime, Then};
 use crate::tools::{self, CommandSpec};
@@ -106,18 +106,6 @@ struct Listing {
     query: String,
     commands: Vec<&'static CommandSpec>,
     keys: Vec<KeyRow>,
-}
-
-/// 比べるための形。全角と半角、大文字と小文字、カタカナとひらがなを区別しない。
-fn fold(text: &str) -> String {
-    normalize_ascii(text)
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
-            _ => c,
-        })
-        .collect()
 }
 
 /// `word` での合い方。小さいほど先に出す。合わなければ `None`。
@@ -741,7 +729,16 @@ mod tests {
 
     #[test]
     fn other_words_find_the_command() {
-        for query in ["丸", "まる", "マル", "円", "circle", "ＣＩＲＣＬＥ", "c"] {
+        for query in [
+            "丸",
+            "まる",
+            "マル",
+            "ﾏﾙ",
+            "円",
+            "circle",
+            "ＣＩＲＣＬＥ",
+            "c",
+        ] {
             assert_eq!(names(query)[0], "CIRCLE", "{query}");
         }
         for (query, name) in [
@@ -764,6 +761,8 @@ mod tests {
             ("やりなおし", "REDO"),
             ("全部選ぶ", "SELECTALL"),
             ("結合", "GROUP"),
+            ("印刷", "PRINT"),
+            ("レイヤを隠す", "LAYOFF"),
         ] {
             assert_eq!(
                 names(query).first(),

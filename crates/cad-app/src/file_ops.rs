@@ -44,6 +44,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use cad_core::geom::Aabb;
 use cad_core::{dxf, native, CadError, Document};
 
 use overwrite::Overwrite;
@@ -56,6 +57,7 @@ use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
 };
 use crate::notice::Notice;
+use crate::print::{Decision, PrintDesk, PrintSettings};
 use crate::shortcuts;
 use crate::unseen;
 
@@ -68,6 +70,9 @@ const DXF_EXTENSION: &str = "dxf";
 
 /// ネイティブ形式の拡張子。
 const NATIVE_EXTENSION: &str = native::EXTENSION;
+
+/// PDF の拡張子。
+const PDF_EXTENSION: &str = "pdf";
 
 /// いまの場所に保存できなかったときに、次にすること。
 const SAVE_ELSEWHERE: &str = "別の名前で保存してください（Ctrl+Shift+S）";
@@ -137,6 +142,8 @@ pub enum FileAction {
     Save,
     /// 名前を付けて保存。
     SaveAs,
+    /// 印刷の窓を開く。
+    Print,
     /// アプリを終了する。
     Quit,
 }
@@ -156,6 +163,7 @@ impl FileAction {
             Self::Open => "OPEN",
             Self::Save => "SAVE",
             Self::SaveAs => "SAVEAS",
+            Self::Print => "PRINT",
             Self::Quit => "QUIT",
         }
     }
@@ -177,6 +185,7 @@ impl PendingAction {
             Self::Run(FileAction::New) => "新しい図面を作ります",
             Self::Run(FileAction::Open) => "開く図面を選びます",
             Self::Run(FileAction::Save | FileAction::SaveAs) => "保存します",
+            Self::Run(FileAction::Print) => "印刷します",
             Self::Run(FileAction::Quit) => "終了します",
             Self::OpenPath(path) => {
                 return format!("このあと、「{}」を開きます。", name_of(path));
@@ -203,6 +212,8 @@ pub enum FileOutcome {
     Opened(Notice),
     /// 失敗。表示するメッセージ。
     Failed(String),
+    /// 印刷する範囲を、図面の上で囲んでもらう。
+    PickPrintArea,
     /// アプリを終了してよい。
     Quit,
 }
@@ -217,6 +228,8 @@ enum DialogPurpose {
         /// 保存できた後に続ける操作。
         then: Option<PendingAction>,
     },
+    /// 選んだ名前の PDF を書く。
+    SavePdf,
 }
 
 /// 開いているファイルダイアログ。
@@ -245,6 +258,8 @@ enum About {
         overwrite: Overwrite,
         next: Option<PendingAction>,
     },
+    /// もうある `path` を、PDF で置き換えてよいか。
+    Pdf { path: PathBuf },
 }
 
 /// ファイル操作の状態。
@@ -269,6 +284,10 @@ pub struct FileOps {
     reopened: Option<autosave::Inherited>,
     /// 自動保存の置き場所（[`Self::protect`]）。
     autosaves: Option<autosave::Place>,
+    /// 印刷の窓と、裏で動いている印刷（Issue #128）。
+    print: PrintDesk,
+    /// 名前の決まった PDF。次に印刷の窓を描くところで書き始める。
+    pdf_path: Option<PathBuf>,
 }
 
 impl Default for FileOps {
@@ -301,6 +320,8 @@ impl FileOps {
             recovery: None,
             reopened: None,
             autosaves: None,
+            print: PrintDesk::default(),
+            pdf_path: None,
         }
     }
 
@@ -332,13 +353,66 @@ impl FileOps {
         self.dialog.is_some()
     }
 
-    /// モーダル（確認かファイルダイアログ待ちか、保存せずに終わった図面の窓）の最中か。
+    /// 印刷の持ち主（設定・範囲を選ぶ間のやりとり）。
+    pub fn print(&mut self) -> &mut PrintDesk {
+        &mut self.print
+    }
+
+    /// 印刷の設定。
+    #[must_use]
+    pub fn print_settings(&self) -> PrintSettings {
+        self.print.settings()
+    }
+
+    /// 印刷の窓を開く。`view` はいまの作図領域、`can_pick` は、図面の上で範囲を選べるか。
+    pub fn open_print(&mut self, doc: &Document, view: Aabb, can_pick: bool) -> FileOutcome {
+        if self.is_modal() {
+            return FileOutcome::Nothing;
+        }
+        match self.print.open(doc, view, can_pick) {
+            Ok(()) => FileOutcome::Nothing,
+            Err(why) => FileOutcome::Failed(why),
+        }
+    }
+
+    /// 印刷の窓を描き、終わった印刷・PDF の保存を知らせる。
+    ///
+    /// PDF の名前を決めている間は、窓を描かない。やめたら、同じ設定の窓に戻る。
+    pub fn show_print(&mut self, ctx: &egui::Context, doc: &Document) -> FileOutcome {
+        if let Some(done) = self.print.finished() {
+            // 続けて終わったものは、次のフレームで知らせる。
+            ctx.request_repaint();
+            return done.map_or_else(FileOutcome::Failed, FileOutcome::Ok);
+        }
+        if self.is_confirming() || self.is_choosing_file() || self.recovery.is_some() {
+            return FileOutcome::Nothing;
+        }
+        if let Some(path) = self.pdf_path.take() {
+            self.print.save_pdf(ctx, path, doc);
+            return FileOutcome::Nothing;
+        }
+        match self.print.show(ctx, doc) {
+            Some(Decision::PickArea) => FileOutcome::PickPrintArea,
+            Some(Decision::NamePdf) => {
+                let suggested = pdf_name(doc);
+                self.start_dialog(DialogPurpose::SavePdf, DialogRequest::SavePdf { suggested });
+                FileOutcome::Nothing
+            }
+            Some(Decision::Started(notice)) => FileOutcome::Ok(notice),
+            None => FileOutcome::Nothing,
+        }
+    }
+
+    /// モーダル（確認かファイルダイアログ待ちか、保存せずに終わった図面の窓か、印刷の窓）の最中か。
     ///
     /// この間は作図・別のファイル操作・終了を受け付けない。ダイアログを待っている間に
     /// 図面が変わると、開く前に済ませた未保存確認が無意味になる（変更が黙って捨てられる）。
     #[must_use]
     pub fn is_modal(&self) -> bool {
-        self.is_confirming() || self.is_choosing_file() || self.recovery.is_some()
+        self.is_confirming()
+            || self.is_choosing_file()
+            || self.recovery.is_some()
+            || self.print.is_open()
     }
 
     /// 保存せずに終わった図面を開き直す窓を出す（起動したとき）。
@@ -412,6 +486,7 @@ impl FileOps {
         match load(path) {
             Ok((loaded, missing, notice)) => {
                 *doc = loaded;
+                self.print.drawing_replaced();
                 self.baseline = Baseline { modified, missing };
                 self.used.push(path.to_path_buf());
                 FileOutcome::Opened(notice)
@@ -535,6 +610,19 @@ impl FileOps {
         self.question = Some(Question { about, window });
     }
 
+    /// もうある `path` を、PDF で置き換えてよいか聞く。
+    fn ask_to_replace_pdf(&mut self, path: PathBuf) {
+        let window = Confirm {
+            title: format!("「{}」はもうあります", name_of(&path)),
+            lines: vec!["置き換えると、いまの中身は元に戻せません。".to_owned()],
+            warning: None,
+            safe: "別の名前にする",
+            lossy: "置き換える",
+        };
+        let about = About::Pdf { path };
+        self.question = Some(Question { about, window });
+    }
+
     /// 確認の済んだ操作を実行する。
     fn proceed(
         &mut self,
@@ -623,6 +711,16 @@ impl FileOps {
                     .then(|| Overwrite::of(&named, doc.path(), &self.baseline))
                     .flatten();
                 self.save_to(named, agreed, then, doc, editing)
+            }
+            DialogPurpose::SavePdf => {
+                let named = with_pdf_extension(&path);
+                // 選んだ名前のままなら、置き換えてよいかは OS のダイアログがもう聞いている。
+                if named != path && named.try_exists().unwrap_or(false) {
+                    self.ask_to_replace_pdf(named);
+                } else {
+                    self.pdf_path = Some(named);
+                }
+                FileOutcome::Nothing
             }
         }
     }
@@ -727,6 +825,7 @@ impl FileOps {
         match choice {
             autosave::Choice::Opened(reopened) => {
                 *doc = reopened.doc;
+                self.print.drawing_replaced();
                 self.baseline = reopened.baseline;
                 self.reopened = Some(reopened.inherited);
                 let mut notice = reopened.notice;
@@ -793,6 +892,15 @@ impl FileOps {
                 },
                 Answer::Lossy,
             ) => self.save_to(path, Some(overwrite), next, doc, editing),
+            (About::Pdf { path }, Answer::Safe) => {
+                let suggested = path;
+                self.start_dialog(DialogPurpose::SavePdf, DialogRequest::SavePdf { suggested });
+                FileOutcome::Nothing
+            }
+            (About::Pdf { path }, Answer::Lossy) => {
+                self.pdf_path = Some(path);
+                FileOutcome::Nothing
+            }
         }
     }
 
@@ -806,6 +914,7 @@ impl FileOps {
         match action {
             FileAction::New => {
                 *doc = Document::new();
+                self.print.drawing_replaced();
                 self.baseline = Baseline::default();
                 FileOutcome::Replaced("新規図面を作成しました".to_owned())
             }
@@ -818,9 +927,36 @@ impl FileOps {
                 self.choose_name(suggested_name(doc, &self.baseline), None);
                 FileOutcome::Nothing
             }
+            // 作図領域が要るので、[`Self::open_print`] で開く。
+            FileAction::Print => FileOutcome::Nothing,
             FileAction::Quit => FileOutcome::Quit,
         }
     }
+}
+
+/// PDF に保存するダイアログに、最初に入れておく名前。図面と同じ場所の、図面と同じ名前。
+fn pdf_name(doc: &Document) -> PathBuf {
+    let Some(path) = doc.path() else {
+        return PathBuf::from(format!("drawing.{PDF_EXTENSION}"));
+    };
+    let stem = if is_drawing(path) {
+        path.with_extension("")
+    } else {
+        path.to_path_buf()
+    };
+    with_pdf_extension(&stem)
+}
+
+/// `.pdf` で終わらなければ、後ろに足す。「平面図.ymc」と打っても、図面には上書きしない。
+fn with_pdf_extension(path: &Path) -> PathBuf {
+    let is_pdf = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case(PDF_EXTENSION);
+    if path.extension().is_some_and(is_pdf) {
+        return path.to_path_buf();
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".");
+    name.push(PDF_EXTENSION);
+    PathBuf::from(name)
 }
 
 /// 名前を付けて保存のダイアログに、最初に入れておく名前。上書きすると消えるもののある DXF なら、`.ymc` を
@@ -950,16 +1086,17 @@ fn explain_dxf(notice: &mut Notice, missing: &Missing) {
 
 /// このフレームのキー入力からファイル操作を拾う。
 ///
-/// `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+Q`（キーは `shortcuts` の表）。
+/// `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+P` / `Ctrl+Q`（キーは `shortcuts` の表）。
 #[must_use]
 pub fn shortcut(ctx: &egui::Context) -> Option<FileAction> {
     // 名前を付けて保存を先に判定する。`consume_shortcut` は余分な Shift を無視するので、
     // Ctrl+S を先に見ると Ctrl+Shift+S も上書き保存になる。
-    const ACTIONS: [(&str, FileAction); 5] = [
+    const ACTIONS: [(&str, FileAction); 6] = [
         ("SAVEAS", FileAction::SaveAs),
         ("SAVE", FileAction::Save),
         ("OPEN", FileAction::Open),
         ("NEW", FileAction::New),
+        ("PRINT", FileAction::Print),
         ("QUIT", FileAction::Quit),
     ];
     ctx.input_mut(|i| {

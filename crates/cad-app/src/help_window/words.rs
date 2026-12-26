@@ -93,9 +93,7 @@ mod tests {
     use crate::tools;
 
     /// 言い換えを先に書いてある、これから入るコマンド。入ったら、ここから消す。
-    const COMING: &[&str] = &[
-        "HATCH", "AREA", "PRINT", "LAYISO", "LAYOFF", "LAYON", "LAYMCUR", "LAYLCK", "LAYULK",
-    ];
+    const COMING: &[&str] = &["HATCH", "AREA"];
 
     /// どのコマンドにも言い換えがあること。落ちたら、使う人が思いつく言葉を [`WORDS`] に足す。
     #[test]

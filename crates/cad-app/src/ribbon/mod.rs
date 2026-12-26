@@ -183,13 +183,13 @@ impl Ribbon {
     /// `active` … 実行中のコマンド名（`Session::active_command`）。そのボタンを強調する。
     ///
     /// `recent` … 「開く」の横の ▾ に出すファイル（新しい順）。
-    /// `layers` … レイヤの欄に出すもの。
+    /// `layers` … レイヤの欄に出すものと、レイヤを絞っているか。
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         active: Option<&str>,
         recent: &[PathBuf],
-        layers: (&Document, Target),
+        layers: (&Document, Target, bool),
     ) -> Option<Press> {
         #[cfg(test)]
         {
@@ -218,7 +218,7 @@ impl Ribbon {
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(6.0);
-            if let Some(press) = layer_box::show(ui, layers.0, layers.1) {
+            if let Some(press) = layer_box::show(ui, layers.0, layers.1, layers.2) {
                 pressed = Some(Press::Layer(press));
             }
             if show_help_button(ui) {
