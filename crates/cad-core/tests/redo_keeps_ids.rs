@@ -14,13 +14,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad_core::command::{
-    AddEntities, AddLayer, CopyEntities, CornerEntities, CornerKind, CreateGroup, DefineComponent,
-    DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit, ExitDefinitionEdit,
-    ExplodeEntities, ExtendEntities, InsertInstance, JoinEntities, MacroCommand,
-    MirrorCopyEntities, MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities,
-    RenameLayer, ReplaceGeometries, ReplaceWithParts, RotateCopyEntities, RotateEntities,
-    ScaleCopyEntities, ScaleEntities, SetBinding, SetDefinitionContents, SetDefinitionParams,
-    SetInstanceOverride, SetLayerProperties, StretchEntities, TrimEntities, Ungroup,
+    AddEntities, AddLayer, ArrayEntities, CopyEntities, CornerEntities, CornerKind, CreateGroup,
+    DefineComponent, DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit,
+    ExitDefinitionEdit, ExplodeEntities, ExtendEntities, InsertInstance, JoinEntities,
+    MacroCommand, MirrorCopyEntities, MirrorEntities, Motion, MoveEntities, MoveEntitiesToLayer,
+    OffsetEntities, RenameLayer, ReplaceGeometries, ReplaceWithParts, RotateCopyEntities,
+    RotateEntities, ScaleCopyEntities, ScaleEntities, SetBinding, SetDefinitionContents,
+    SetDefinitionParams, SetInstanceOverride, SetLayerProperties, StretchEntities, TrimEntities,
+    Ungroup,
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
 use cad_core::expr::{parse, ParamType, Value};
@@ -422,6 +423,13 @@ const KINDS: &[(&str, u32, Make)] = &[
     ("CopyEntities", 1, |m| {
         let by = Vec2::new(3.0, 1.0);
         Some(Box::new(CopyEntities::new("COPY", m.targets()?, by)))
+    }),
+    ("ArrayEntities", 1, |m| {
+        let places = vec![
+            Motion::shift(Vec2::new(2.0, 1.0)),
+            Motion::turn(m.rng.point(), 0.5),
+        ];
+        Some(Box::new(ArrayEntities::new("ARRAY", m.targets()?, places)))
     }),
     ("RotateCopyEntities", 1, |m| {
         let (ids, center) = (m.targets()?, m.rng.point());

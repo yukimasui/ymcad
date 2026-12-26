@@ -344,6 +344,10 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("COPYBASE", picked(&[])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (
+            "COPY",
+            picked(&[T("0,0"), T("A"), T("F"), T("0,100"), T("F")]),
+        ),
+        (
             "STRETCH",
             vec![
                 X((-1.0, -1.0), (1.0, 1.0)),
@@ -356,6 +360,11 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ),
         ("ROTATE", picked(&[T("0,0"), T("C")])),
         ("SCALE", picked(&[T("0,0"), T("C")])),
+        (
+            "ROTATE",
+            picked(&[T("0,0"), T("C"), T("R"), T("0,0"), T("9,9")]),
+        ),
+        ("SCALE", picked(&[T("0,0"), T("R"), T("0,0"), T("9,9")])),
         ("MIRROR", picked(&[T("0,0"), T("0,10")])),
         ("TRIM", vec![C(8.0, 0.0), C(5.0, 3.0)]),
         // 延長: 離れた線を、縦線まで伸ばす。
@@ -434,6 +443,20 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         // 円の中 → 図形を指して、もう 1 つ。
         ("HATCH", vec![C(203.0, -104.0), T("S")]),
         ("HATCH", vec![T("S"), C(210.0, -100.0), T("S")]),
+        ("ARRAY", picked(&[T("0,0"), T("@20,10"), T("3")])),
+        (
+            "ARRAY",
+            picked(&[T("P"), T("0,0"), T("T"), T("A"), T("180"), T("A")]),
+        ),
+        (
+            "ALIGN",
+            picked(&[T("0,0"), T("0,100"), T("10,0"), T("S"), T("S")]),
+        ),
+        // 壁のレイヤの線から写す。
+        (
+            "MATCHPROP",
+            vec![C(205.0, 300.0), C(2.0, 0.0), C(31.0, 0.0)],
+        ),
         ("JOIN", picked(&[T(JOIN_GAP)])),
         // 2 点の間 → 長さで → 1 点で → 円の反対側。
         (

@@ -30,6 +30,16 @@ pub enum HatchFill {
     Lines(Vec<HatchLine>),
 }
 
+impl HatchFill {
+    /// 模様の数がどれも有限か。
+    pub(crate) fn is_finite(&self) -> bool {
+        match self {
+            Self::Solid => true,
+            Self::Lines(lines) => lines.iter().all(HatchLine::is_finite),
+        }
+    }
+}
+
 /// 模様の、平行線の束 1 つ。座標も長さも図面のもの。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HatchLine {
@@ -66,14 +76,27 @@ impl HatchLine {
         self.offset.dot(Vec2::from_angle(self.angle).perp())
     }
 
+    /// 数がどれも有限か。
+    fn is_finite(&self) -> bool {
+        let period: f64 = self.dashes.iter().map(|d| d.abs()).sum();
+        let Point2 { x, y } = self.base;
+        let numbers = [
+            self.angle,
+            x,
+            y,
+            self.offset.x,
+            self.offset.y,
+            self.step(),
+            period,
+        ];
+        numbers.into_iter().all(f64::is_finite)
+    }
+
     /// 描ける値か。
     pub(crate) fn is_usable(&self) -> bool {
         let period: f64 = self.dashes.iter().map(|d| d.abs()).sum();
-        let Point2 { x, y } = self.base;
-        let step = self.step();
-        let is_finite = [self.angle, x, y, self.offset.x, self.offset.y, step, period];
-        is_finite.into_iter().all(f64::is_finite)
-            && step != 0.0
+        self.is_finite()
+            && self.step() != 0.0
             && (self.dashes.is_empty() || period > 0.0 && self.dashes.iter().any(|d| *d >= 0.0))
     }
 

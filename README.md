@@ -33,7 +33,7 @@ ymcad ではこれを**テキストの式**に置き換えました（[ADR-0031]
 | | |
 |---|---|
 | **作図** | LINE / CIRCLE（3 点・接する円も）/ ARC（中心・両端・直前の線の続きから）/ RECTANGLE（幅と高さ・中心から・傾けて・角丸）/ POLYGON（正多角形）/ POLYLINE（線分と円弧）/ XLINE（無限作図線）/ TEXT（文字。日本語・複数行。その場で打ち、ダブルクリックで直す）/ DIM（寸法。図形か 2 点をクリックするだけで、長さ・直径・半径・角度を見分ける）/ HATCH（囲まれた所をクリックするだけで塗る。模様は絵で選ぶ） |
-| **編集** | ERASE / MOVE / COPY / STRETCH / ROTATE / SCALE / MIRROR / TRIM / EXTEND / FILLET / CHAMFER / OFFSET / JOIN（端のつながる線を 1 本に）/ BREAK（2 点の間を消す）/ LENGTHEN（長さを変える）。`Ctrl+C` / `Ctrl+X` / `Ctrl+V` で別の図面・別のウィンドウへも写せる |
+| **編集** | ERASE / MOVE / COPY / STRETCH / ROTATE / SCALE / MIRROR / TRIM / EXTEND / FILLET / CHAMFER / OFFSET / JOIN（端のつながる線を 1 本に）/ BREAK（2 点の間を消す）/ LENGTHEN（長さを変える）/ ARRAY（縦横・円形に等間隔で並べる）/ ALIGN（相手の位置と向きに合わせる）/ MATCHPROP（見た目を写す）。`Ctrl+C` / `Ctrl+X` / `Ctrl+V` で別の図面・別のウィンドウへも写せる |
 | **計測** | DIST（2 点の長さ・横と縦の差・角度と、続けて指した合計）/ AREA（囲まれた所や図形の面積と周の長さ。合計と引き算も）/ LIST（選んだ図形の値の一覧）/ ID（点の座標） |
 | **選択** | クリック / 窓選択（左→右）/ 交差選択（右→左）/ GROUP |
 | **基本の操作** | `Ctrl+Z` / `Ctrl+Y`（256 段。コマンドの途中では 1 手ずつ戻る）、`Delete`、右クリックで確定（何もしていないときはメニュー） |
