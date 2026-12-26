@@ -554,7 +554,8 @@ impl CadApp {
 
     fn apply_view_action(&mut self, action: ViewAction) {
         if let ViewAction::PrintArea(area) = action {
-            self.files.print().picked(Some(area));
+            let view = self.viewport.visible_model_rect();
+            self.files.print().picked(Some(area), view);
             return;
         }
         // 視点をほかへ動かしたら、前の全体表示には戻さない。
@@ -2183,7 +2184,8 @@ impl CadApp {
             PendingAction::Run(FileAction::Print) if self.files.print().is_picking() => {
                 // 範囲を選んでいる途中の Ctrl+P は、選ぶのをやめて印刷の窓へ戻る。
                 self.session.cancel();
-                self.files.print().picked(None);
+                let view = self.viewport.visible_model_rect();
+                self.files.print().picked(None, view);
                 return;
             }
             PendingAction::Run(FileAction::Print) => {
@@ -2317,7 +2319,10 @@ impl CadApp {
         }
         match self.session.active_command() {
             Some("PRINT") => {}
-            None => self.files.print().picked(None),
+            None => {
+                let view = self.viewport.visible_model_rect();
+                self.files.print().picked(None, view);
+            }
             Some(_) => self.files.print().close(),
         }
     }

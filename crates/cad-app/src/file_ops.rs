@@ -398,7 +398,8 @@ impl FileOps {
                 self.start_dialog(DialogPurpose::SavePdf, DialogRequest::SavePdf { suggested });
                 FileOutcome::Nothing
             }
-            Some(Decision::Started) | None => FileOutcome::Nothing,
+            Some(Decision::Started(notice)) => FileOutcome::Ok(notice),
+            None => FileOutcome::Nothing,
         }
     }
 

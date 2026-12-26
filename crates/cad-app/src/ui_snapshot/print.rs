@@ -116,6 +116,15 @@ fn ui_snapshot_print() {
     shot(&mut h, "print_first_time");
     close(&mut h);
 
+    // 小さい画面で、プリンタが無い。
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.run_steps(STEPS);
+    open(&mut h);
+    shot(&mut h, "print_no_printer_smallest_screen");
+    close(&mut h);
+    h.set_size(super::SCREEN);
+    h.run_steps(STEPS);
+
     // プリンタがあり、尺度を決めて、色のまま。
     let dir = TempDir::new("print_shot");
     h.state_mut().file_ops_mut().print().set_cups(fake(&dir));
@@ -136,6 +145,18 @@ fn ui_snapshot_print() {
     });
     open(&mut h);
     shot(&mut h, "print_too_large");
+    close(&mut h);
+
+    // 紙に入らないままプリンタへ出そうとして、Enter を押した。範囲は 1 度囲んである。
+    set(&mut h, |s| {
+        s.target = Target::Printer("Office_A3".to_owned());
+    });
+    let area = cad_core::geom::Aabb::new(Point2::new(0.0, 0.0), Point2::new(12_000.0, 7_200.0));
+    h.state_mut().file_ops_mut().print().remember_area(area);
+    open(&mut h);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(STEPS);
+    shot(&mut h, "print_refused_by_enter");
     close(&mut h);
 
     // 小さい画面。任意の用紙と、打った尺度で、行がいちばん多い。

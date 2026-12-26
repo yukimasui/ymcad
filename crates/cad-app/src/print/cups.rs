@@ -4,13 +4,17 @@
 //! どちらの命令も、つながらないプリンタサーバがあると返ってこないことがあるので、UI スレッドで呼ばない。
 
 use std::ffi::OsString;
-use std::io::{ErrorKind, Write as _};
+use std::io::{Error, ErrorKind, Read as _, Write as _};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use cad_core::pdf::Paper;
 
 /// `lp` が無いときの、入れ方。
 const HOW_TO_INSTALL: &str = "Ubuntu では sudo apt install cups-client で入ります";
+
+const NOT_FOUND: &str = "プリンタが見つかりません（PDF は使えます）";
 
 /// プリンタへ送る仕組み。命令は差し替えられる（テストでは、渡されたものを書き残すスクリプト）。
 #[derive(Clone, Debug)]
@@ -18,6 +22,8 @@ pub struct Cups {
     /// `lp` の命令と、いつも付ける引数。
     lp: Vec<OsString>,
     lpstat: Vec<OsString>,
+    /// プリンタを探すのを待つ長さ。つながらないサーバがあると、`lpstat` は長く返ってこない。
+    patience: Duration,
 }
 
 /// 見つかったプリンタ。
@@ -26,6 +32,15 @@ pub struct Printers {
     pub names: Vec<String>,
     /// このパソコンの既定のプリンタ。
     pub default: Option<String>,
+}
+
+/// プリンタを使えない理由。どちらも人に見せる文。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unusable {
+    /// 窓に出す短い文。
+    pub what: &'static str,
+    /// 直し方。
+    pub how: String,
 }
 
 /// 送り方。
@@ -51,6 +66,7 @@ impl Default for Cups {
         Self {
             lp: command("lp"),
             lpstat: command("lpstat"),
+            patience: Duration::from_secs(3),
         }
     }
 }
@@ -59,25 +75,40 @@ impl Cups {
     /// 命令を指定して作る。
     #[cfg(test)]
     pub fn with_commands(lp: Vec<OsString>, lpstat: Vec<OsString>) -> Self {
-        Self { lp, lpstat }
+        Self {
+            lp,
+            lpstat,
+            // 混んだマシンのテストで、時間切れにしない。
+            patience: Duration::from_secs(60),
+        }
     }
 
     /// プリンタを探す。
     ///
     /// # Errors
     ///
-    /// 使えるプリンタが無いとき。中身は、人に見せる理由。
-    pub fn printers(&self) -> Result<Printers, String> {
-        let list = match output(command(&self.lpstat).arg("-e")) {
+    /// 使えるプリンタが無いとき。
+    pub fn printers(&self) -> Result<Printers, Unusable> {
+        let deadline = Instant::now() + self.patience;
+        let ask = |what| output_before(command(&self.lpstat).arg(what), deadline);
+        let list = match ask("-e") {
             Ok(list) => list,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                return Err(format!(
-                    "印刷の仕組み（CUPS）が見つからないので、PDF だけ使えます。{HOW_TO_INSTALL}"
-                ))
+            Err(e) => {
+                let (what, how) = match e.kind() {
+                    ErrorKind::TimedOut => (
+                        "プリンタの返事がありません（PDF は使えます）",
+                        "プリンタのつながりを確かめて、印刷の窓を開き直してください".to_owned(),
+                    ),
+                    ErrorKind::NotFound => (
+                        NOT_FOUND,
+                        format!("印刷の仕組み（CUPS）が入っていません。{HOW_TO_INSTALL}"),
+                    ),
+                    _ => ("プリンタを調べられません（PDF は使えます）", e.to_string()),
+                };
+                return Err(Unusable { what, how });
             }
-            Err(e) => return Err(format!("プリンタを調べられないので、PDF だけ使えます: {e}")),
         };
-        let text = String::from_utf8_lossy(&list.stdout);
+        let text = String::from_utf8_lossy(&list);
         let names: Vec<String> = text
             .lines()
             .map(str::trim)
@@ -85,12 +116,15 @@ impl Cups {
             .map(str::to_owned)
             .collect();
         if names.is_empty() {
-            return Err("プリンタが見つからないので、PDF だけ使えます".to_owned());
+            return Err(Unusable {
+                what: NOT_FOUND,
+                how: "パソコンの設定でプリンタを足すと、ここで選べます".to_owned(),
+            });
         }
         // 「system default destination: 名前」。既定が無ければ、別の文が出る。
-        let default = output(command(&self.lpstat).arg("-d")).ok();
+        let default = ask("-d").ok();
         let default = default.and_then(|found| {
-            let text = String::from_utf8_lossy(&found.stdout).into_owned();
+            let text = String::from_utf8_lossy(&found).into_owned();
             let name = text.trim().strip_prefix("system default destination:")?;
             Some(name.trim().to_owned())
         });
@@ -142,8 +176,27 @@ fn command(words: &[OsString]) -> Command {
     command
 }
 
-fn output(command: &mut Command) -> std::io::Result<Output> {
-    command.stdin(Stdio::null()).output()
+/// `command` が書いたもの。`deadline` までに終わらなければ、止めて `TimedOut`。
+fn output_before(command: &mut Command, deadline: Instant) -> std::io::Result<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // 孫のプロセスが握っていると読み終わらないので、読むのは別のスレッドにする。
+    let stdout = child.stdout.take();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout.map_or(Ok(0), |mut from| from.read_to_end(&mut out));
+        let _ = tx.send(read.map(|_| out));
+    });
+    let rest = deadline.saturating_duration_since(Instant::now());
+    let read = rx.recv_timeout(rest);
+    // 読み終わっていれば、もう用は無い。止めてから片付ける（片付けないと、プロセスの跡が残る）。
+    let _ = child.kill();
+    let _ = child.wait();
+    read.unwrap_or_else(|_| Err(Error::from(ErrorKind::TimedOut)))
 }
 
 /// 失敗した命令が言ったこと。
@@ -196,14 +249,22 @@ pub fn script(dir: &crate::test_util::TempDir, name: &str, text: &str) -> Vec<Os
 /// `Office_A3` と `Home`（既定）。
 #[cfg(test)]
 pub fn fake(dir: &crate::test_util::TempDir) -> Cups {
+    fake_after(dir, ":")
+}
+
+/// [`fake`] と同じで、`lpstat` は先に `first` をする。
+#[cfg(test)]
+pub fn fake_after(dir: &crate::test_util::TempDir, first: &str) -> Cups {
     let lp = format!(
         "printf '%s\\n' \"$@\" > '{}'\ncat > '{}'\n",
         dir.join("args").display(),
         dir.join("got").display()
     );
-    let lpstat = "case $1 in -e) echo Office_A3; echo Home;; \
-                  -d) echo 'system default destination: Home';; esac";
-    Cups::with_commands(script(dir, "lp", &lp), script(dir, "lpstat", lpstat))
+    let lpstat = format!(
+        "{first}\ncase $1 in -e) echo Office_A3; echo Home;; \
+         -d) echo 'system default destination: Home';; esac"
+    );
+    Cups::with_commands(script(dir, "lp", &lp), script(dir, "lpstat", &lpstat))
 }
 
 #[cfg(test)]
@@ -279,13 +340,28 @@ mod tests {
             })
         );
         let none = find("echo 'lpstat: No destinations added.' >&2; exit 1");
-        assert!(none.unwrap_err().contains("プリンタが見つからない"));
+        assert!(none.unwrap_err().how.contains("プリンタを足す"));
+    }
+
+    /// `lpstat` が返ってこなくても、待ち続けない。
+    #[test]
+    fn a_silent_lpstat_is_given_up() {
+        let dir = TempDir::new("lpstat_hangs");
+        let mut cups = Cups::with_commands(Vec::new(), script(&dir, "lpstat", "sleep 30"));
+        cups.patience = Duration::from_millis(200);
+        let start = Instant::now();
+        assert!(cups
+            .printers()
+            .unwrap_err()
+            .what
+            .contains("返事がありません"));
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
     fn without_cups_the_way_to_install_it_is_told() {
         let missing = Cups::default();
-        assert!(missing.printers().unwrap_err().contains("cups-client"));
+        assert!(missing.printers().unwrap_err().how.contains("cups-client"));
         let why = missing.print(&ticket(), &[]).unwrap_err();
         assert!(why.contains("cups-client"), "{why}");
     }

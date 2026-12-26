@@ -3,7 +3,9 @@
 //! 確認の窓（[`crate::confirm`]）と違って、Enter は「出す」。前と同じ設定なら Ctrl+P → Enter で済む。
 //! 既定の出し先が PDF なので、読まずに Enter を押しても紙は減らず、名前を決めるところで止まれる。
 //!
-//! Enter は、どの欄を打っている途中でも効く。Tab でほかのボタンや一覧へ移ったときだけは、そのボタンを
+//! ただし、紙に入らないままプリンタへ出すのだけは、クリックでしか始めない。切れた紙は取り返しがつかない。
+//!
+//! Enter は、どの欄を打っている途中でも効く（日本語の変換中は除く）。Tab でほかのボタンや一覧へ移ったときだけは、そのボタンを
 //! 押す（枠と結果を食い違わせない）。Esc は、一覧が開いていれば一覧を、そうでなければ窓を閉じる。
 
 use std::sync::mpsc;
@@ -14,12 +16,14 @@ use cad_core::pdf::{
 };
 use cad_core::Document;
 
-use super::cups::{Cups, Printers};
+use super::cups::{Cups, Printers, Unusable};
 use super::preview::{self, Picture};
 use super::{
     factor_label, paper_label, read_ratio, PaperChoice, PrintSettings, Range, Target, Turn,
 };
 use crate::cmdline::calc;
+use crate::layer_panel::focus_with_all_selected;
+use crate::text_editor::Ime;
 
 /// 設定の列の幅 [px]。
 const SIDE_WIDTH: f32 = 330.0;
@@ -57,8 +61,8 @@ struct Texts {
 #[derive(Debug)]
 enum Search {
     NotYet,
-    Running(mpsc::Receiver<Result<Printers, String>>),
-    Done(Result<Printers, String>),
+    Running(mpsc::Receiver<Result<Printers, Unusable>>),
+    Done(Result<Printers, Unusable>),
 }
 
 /// 紙の上の絵を決めるもの。これが変わらなければ、紙を作り直さない。
@@ -90,7 +94,7 @@ pub struct PrintWindow {
     types_ratio: bool,
     copies: u32,
     texts: Texts,
-    /// 開いたときの作図領域。
+    /// 作図領域。窓を開いたときと、範囲を選んで戻ったときのもの。
     view: Aabb,
     can_pick: bool,
     printers: Search,
@@ -99,6 +103,23 @@ pub struct PrintWindow {
     is_new: bool,
     /// 前のフレームで、「出す」でないボタンや一覧にフォーカスがあったか。
     other_focused: bool,
+    /// 欄で日本語を変換中か。
+    is_composing: bool,
+    /// プリンタを確かめ終えたら出す。そのときの設定から変わったら、やめる。
+    waiting: Option<(PrintSettings, u32)>,
+    /// 紙に入らないので、Enter では出さなかった。そのときの設定の間だけ目立たせる。
+    refused: Option<PrintSettings>,
+}
+
+/// 出せるかどうか。
+#[derive(Clone, Copy, Debug)]
+struct Readiness {
+    /// 紙と設定がそろっている。
+    is_ready: bool,
+    /// プリンタを確かめている途中。
+    is_checking: bool,
+    /// 紙に入らないまま、プリンタへ出すことになる。
+    is_cut: bool,
 }
 
 /// 用紙・尺度・範囲・向き・色を、欄の横に並べる 1 行。
@@ -137,7 +158,15 @@ impl PrintWindow {
             made: None,
             is_new: true,
             other_focused: false,
+            is_composing: false,
+            waiting: None,
+            refused: None,
         }
+    }
+
+    /// いまの作図領域に合わせる。
+    pub fn set_view(&mut self, view: Aabb) {
+        self.view = view;
     }
 
     /// 図面の上で囲んだ範囲を使う。
@@ -181,6 +210,14 @@ impl PrintWindow {
         self.search_printers(ctx, cups);
         // 一覧が開いている間の Enter と Esc は、一覧のもの。
         let list_open = egui::Popup::is_any_open(ctx);
+        let ime = ctx.input(|i| Ime::read(&i.events, self.is_composing));
+        // 変換を決める Enter で紙が出たり、取り消す Esc で窓が閉じたりしないように、その間のキーは捨てる。
+        if ime.has_keys {
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            });
+        }
         let enter = !list_open && !self.other_focused && take_enter(ctx);
         let mut press = None;
         egui::Modal::new(egui::Id::new("print"))
@@ -208,7 +245,9 @@ impl PrintWindow {
                 let used = ui.scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
                     egui::ScrollArea::vertical()
                         .max_height(room.y)
-                        .show(ui, |ui| self.settings_area(ui, &mut problem, &mut press));
+                        .show(ui, |ui| {
+                            self.settings_area(ui, area.is_some(), &mut problem, &mut press)
+                        });
                 });
                 let used = used.response.rect;
                 self.make(doc, area);
@@ -224,6 +263,8 @@ impl PrintWindow {
                 self.buttons(ui, ready, enter, &mut press);
             });
         self.is_new = false;
+        // 変換の途中で欄を離れると、終わりの知らせが来ないことがある。
+        self.is_composing = ime.is_composing && ctx.text_edit_focused();
         if !list_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             press = Some(Press::Cancel);
@@ -247,9 +288,10 @@ impl PrintWindow {
                 let found = match rx.try_recv() {
                     Ok(found) => found,
                     Err(mpsc::TryRecvError::Empty) => return,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        Err("プリンタを調べられないので、PDF だけ使えます".to_owned())
-                    }
+                    Err(mpsc::TryRecvError::Disconnected) => Err(Unusable {
+                        what: "プリンタを調べられません（PDF は使えます）",
+                        how: "印刷の窓を開き直してください".to_owned(),
+                    }),
                 };
                 self.printers = Search::Done(found);
             }
@@ -264,16 +306,24 @@ impl PrintWindow {
         };
         match &self.printers {
             Search::Done(Ok(found)) if found.names.contains(name) => None,
-            Search::Done(_) => Some(format!(
+            Search::Done(Ok(_)) => Some(format!(
                 "プリンタ「{name}」が見つかりません。出力先を選び直してください"
             )),
-            Search::NotYet | Search::Running(_) => Some(format!("「{name}」を確かめています…")),
+            Search::Done(Err(why)) => Some(format!("「{name}」には出せません。{}", why.what)),
+            Search::NotYet | Search::Running(_) => None,
         }
+    }
+
+    /// 出し先のプリンタが使えるかを、確かめている途中か。
+    fn is_checking(&self) -> bool {
+        matches!(self.settings.target, Target::Printer(_))
+            && matches!(self.printers, Search::NotYet | Search::Running(_))
     }
 
     fn settings_area(
         &mut self,
         ui: &mut egui::Ui,
+        has_area: bool,
         problem: &mut Option<String>,
         press: &mut Option<Press>,
     ) {
@@ -290,7 +340,7 @@ impl PrintWindow {
                         let whole = |v: f64| v.fract().abs().to_bits() == 0;
                         number(
                             ui,
-                            "部数",
+                            ("部数", "部"),
                             &mut self.texts.copies,
                             &mut copies,
                             range,
@@ -307,11 +357,18 @@ impl PrintWindow {
                     row(ui, "", |ui| {
                         let (texts, custom) = (&mut self.texts, &mut self.custom);
                         let side = Paper::SIDE;
-                        number(ui, "横", &mut texts.width, &mut custom.width, side, problem);
+                        number(
+                            ui,
+                            ("横", "mm"),
+                            &mut texts.width,
+                            &mut custom.width,
+                            side,
+                            problem,
+                        );
                         ui.label("×");
                         let side = Paper::SIDE;
                         let height = &mut custom.height;
-                        number(ui, "縦", &mut texts.height, height, side, problem);
+                        number(ui, ("縦", "mm"), &mut texts.height, height, side, problem);
                         ui.label("mm");
                         self.settings.paper = PaperChoice::Custom(*custom);
                     });
@@ -329,15 +386,22 @@ impl PrintWindow {
                     let range = &mut self.settings.range;
                     let ranges = [("全体", Range::All), ("今の表示", Range::View)];
                     self.other_focused |= choices(ui, range, ranges);
-                    let picked = self.settings.range == Range::Window;
+                    // 1 度囲んだ所へは、囲み直さずに戻れる。
+                    let label = if has_area {
+                        self.other_focused |= choices(ui, range, [("窓", Range::Window)]);
+                        "選び直す…"
+                    } else {
+                        "窓で選ぶ…"
+                    };
                     let pick = ui
-                        .add_enabled(self.can_pick, egui::Button::selectable(picked, "窓で選ぶ…"))
+                        .add_enabled(self.can_pick, egui::Button::selectable(false, label))
                         .on_hover_text("印刷する所を、図面の上で囲む")
                         .on_disabled_hover_text(
                             "コマンドの途中では選べません（終えてから、もう一度 Ctrl+P）",
                         );
                     self.other_focused |= pick.has_focus();
                     if pick.clicked() {
+                        self.waiting = None;
                         *press = Some(Press::PickArea);
                     }
                 });
@@ -345,7 +409,7 @@ impl PrintWindow {
                 row(ui, "線の太さ", |ui| {
                     let range = PrintSettings::LINE_WIDTHS;
                     let (text, value) = (&mut self.texts.line_width, &mut self.settings.line_width);
-                    number(ui, "線の太さ", text, value, range, problem);
+                    number(ui, ("線の太さ", "mm"), text, value, range, problem);
                     ui.label("mm");
                 });
                 row(ui, "色", |ui| {
@@ -359,7 +423,7 @@ impl PrintWindow {
                 row(ui, "余白", |ui| {
                     let range = PrintSettings::MARGINS;
                     let (text, value) = (&mut self.texts.margin, &mut self.settings.margin);
-                    number(ui, "余白", text, value, range, problem);
+                    number(ui, ("余白", "mm"), text, value, range, problem);
                     ui.label("mm");
                     let center = ui.checkbox(&mut self.settings.centered, "紙の真ん中に置く");
                     self.other_focused |= center.has_focus();
@@ -398,8 +462,16 @@ impl PrintWindow {
     fn printer_note(&self) -> Option<&str> {
         match &self.printers {
             Search::NotYet | Search::Running(_) => Some("プリンタを探しています…"),
-            Search::Done(Err(why)) => Some(why),
+            Search::Done(Err(why)) => Some(why.what),
             Search::Done(Ok(_)) => None,
+        }
+    }
+
+    /// プリンタを使えないときの直し方。
+    fn printer_help(&self) -> Option<&str> {
+        match &self.printers {
+            Search::Done(Err(why)) => Some(&why.how),
+            _ => None,
         }
     }
 
@@ -436,6 +508,7 @@ impl PrintWindow {
             Zoom::Fit => FIT.to_owned(),
             Zoom::Fixed(ratio) => ratio.to_string(),
         };
+        let mut start_typing = false;
         let shown = egui::ComboBox::from_id_salt("print_scale")
             .width(120.0)
             .height(420.0)
@@ -457,12 +530,16 @@ impl PrintWindow {
                     if self.texts.ratio.is_empty() {
                         self.texts.ratio = "1:100".to_owned();
                     }
+                    start_typing = true;
                 }
             });
         self.other_focused |= shown.response.has_focus();
         if self.types_ratio {
             let ratio = read_ratio(&self.texts.ratio);
             field(ui, "尺度", &mut self.texts.ratio, ratio.is_some());
+            if start_typing {
+                focus_with_all_selected(ui, field_id("尺度"), &self.texts.ratio);
+            }
             match read_ratio(&self.texts.ratio) {
                 Some(ratio) => *zoom = Zoom::Fixed(ratio),
                 None => {
@@ -544,16 +621,18 @@ impl PrintWindow {
         }
     }
 
-    /// 紙の大きさと尺度、直したほうがよいこと。出せるなら `true`。
+    /// 紙の大きさと尺度、直したほうがよいこと。
     ///
     /// 行の数を変えない。変わると、ボタンの場所が動く。
-    fn status(&mut self, ui: &mut egui::Ui, problem: Option<String>) -> bool {
+    fn status(&mut self, ui: &mut egui::Ui, problem: Option<String>) -> Readiness {
         let (warn, error) = (ui.visuals().warn_fg_color, ui.visuals().error_fg_color);
         let problem = problem.or_else(|| self.printer_problem());
         let mut advice: Option<(egui::Color32, String)> = None;
         let mut offer = None;
         let mut summary = String::new();
         let mut ready = problem.is_none();
+        let mut is_cut = false;
+        let mut stands_out = false;
         if let Some(made) = &self.made {
             let round = made.fit.and_then(suggest);
             match &made.sheet {
@@ -576,7 +655,14 @@ impl PrintWindow {
                             let next = round.map_or_else(String::new, |round| {
                                 format!("（{label}で {round} なら入ります）")
                             });
-                            advice = Some((error, format!("紙に入りません{next}")));
+                            is_cut = matches!(self.settings.target, Target::Printer(_));
+                            stands_out = self.refused.as_ref() == Some(&self.settings);
+                            let text = if stands_out {
+                                format!("まだ印刷していません。紙に入りません{next}")
+                            } else {
+                                format!("紙に入りません{next}")
+                            };
+                            advice = Some((error, text));
                         }
                         Fitting::OverMargin => {
                             offer = round;
@@ -600,7 +686,13 @@ impl PrintWindow {
         }
         if let Some(problem) = problem {
             advice = Some((error, problem));
+            stands_out = false;
         }
+        let is_checking = self.is_checking();
+        // 直し方は、プリンタのことを言っている間だけ添える。
+        let about_printer = advice.is_none() || self.printer_problem().is_some();
+        let help = self.printer_help().filter(|_| about_printer);
+        let help = help.map(str::to_owned);
         ui.horizontal(|ui| {
             ui.set_min_height(24.0);
             ui.label(summary);
@@ -618,26 +710,81 @@ impl PrintWindow {
         });
         ui.horizontal(|ui| {
             ui.set_min_height(20.0);
-            if let Some((color, text)) = advice {
-                ui.colored_label(color, text);
+            let text = if let Some((color, text)) = advice {
+                let text = egui::RichText::new(text);
+                if stands_out {
+                    text.strong()
+                        .color(egui::Color32::WHITE)
+                        .background_color(egui::Color32::from_rgb(0xa8, 0x1c, 0x1c))
+                } else {
+                    text.color(color)
+                }
+            } else if self.waiting.is_some() {
+                egui::RichText::new("プリンタを確かめています… 済んだら印刷します")
             } else if let Some(note) = self.printer_note() {
-                ui.weak(note);
+                egui::RichText::new(note).weak()
+            } else {
+                return;
+            };
+            // 長い文で窓を広げない。切れた文は、マウスを乗せると全部読める。
+            let label = ui.add(egui::Label::new(text).truncate());
+            if let Some(help) = help {
+                label.on_hover_text(help);
             }
         });
-        ready
+        Readiness {
+            is_ready: ready,
+            is_checking,
+            is_cut,
+        }
     }
 
-    fn buttons(&mut self, ui: &mut egui::Ui, ready: bool, enter: bool, press: &mut Option<Press>) {
+    fn buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        ready: Readiness,
+        enter: bool,
+        press: &mut Option<Press>,
+    ) {
         let go = match self.settings.target {
-            Target::Pdf => "PDF に保存… (Enter)",
-            Target::Printer(_) => "印刷する (Enter)",
+            Target::Pdf => "PDF に保存… (Enter)".to_owned(),
+            Target::Printer(_) => {
+                let print = match self.copies {
+                    1 => "印刷する".to_owned(),
+                    n => format!("{n} 部を印刷する"),
+                };
+                if ready.is_cut {
+                    format!("はみ出したまま{print}")
+                } else {
+                    format!("{print} (Enter)")
+                }
+            }
         };
+        let asked = (self.settings.clone(), self.copies);
+        if self.waiting.as_ref().is_some_and(|w| *w != asked) || !ready.is_ready {
+            self.waiting = None;
+        }
         ui.horizontal(|ui| {
-            let go = ui.add_enabled(ready, egui::Button::new(go));
+            let go = ui.add_enabled(ready.is_ready, egui::Button::new(go));
             if self.is_new {
                 go.request_focus();
             }
-            if go.clicked() || (enter && ready) {
+            // フォーカスのあるボタンは Space でも押せる。はみ出すときは、マウスのクリックだけを数える。
+            let clicked = if ready.is_cut {
+                go.clicked_by(egui::PointerButton::Primary)
+            } else {
+                go.clicked()
+            };
+            if enter && ready.is_ready && ready.is_cut {
+                self.refused = Some(self.settings.clone());
+                ui.ctx().request_repaint();
+            }
+            if clicked || (enter && ready.is_ready && !ready.is_cut) {
+                self.waiting = Some(asked);
+                ui.ctx().request_repaint();
+            }
+            if self.waiting.is_some() && !ready.is_checking {
+                self.waiting = None;
                 *press = Some(Press::Go);
             }
             let cancel = ui.button("閉じる (Esc)");
@@ -681,28 +828,48 @@ fn choices<T: PartialEq + Copy, const N: usize>(
     focused
 }
 
-/// 文字を打つ欄。読めない間は赤くする。
+fn field_id(name: &str) -> egui::Id {
+    egui::Id::new(("print_field", name))
+}
+
+/// 文字を打つ欄。読めない間は赤くする。入ったときは中身を全部選び、打てば置き換わる。
 fn field(ui: &mut egui::Ui, name: &str, text: &mut String, is_ok: bool) {
     let mut edit = egui::TextEdit::singleline(text)
-        .id_salt(("print_field", name))
+        .id(field_id(name))
+        // Esc は窓が見る。変換を取り消す Esc で、欄から出てしまわない。
+        .event_filter(egui::EventFilter {
+            horizontal_arrows: true,
+            escape: true,
+            ..Default::default()
+        })
         .desired_width(56.0);
     if !is_ok {
         edit = edit.text_color(ui.visuals().error_fg_color);
     }
     let response = ui.add(edit);
+    if response.gained_focus() {
+        focus_with_all_selected(ui, field_id(name), text);
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
+}
+
+/// `text` の数。後ろに `unit`（`mm` など）が付いていてもよい。
+fn read_number(text: &str, unit: &str) -> Option<f64> {
+    let text = calc::normalize(text).to_lowercase();
+    let text = text.trim();
+    calc::number(text.strip_suffix(unit).unwrap_or(text))
 }
 
 /// 数を打つ欄。計算（`420/2`）も全角も受ける。使える数の間だけ `value` を変える。
 fn number(
     ui: &mut egui::Ui,
-    name: &str,
+    (name, unit): (&str, &str),
     text: &mut String,
     value: &mut f64,
     range: std::ops::RangeInclusive<f64>,
     problem: &mut Option<String>,
 ) {
-    let read = |text: &str| calc::number(text).filter(|v| range.contains(v));
+    let read = |text: &str| read_number(text, unit).filter(|v| range.contains(v));
     let is_ok = read(text).is_some();
     field(ui, name, text, is_ok);
     match read(text) {
@@ -713,6 +880,22 @@ fn number(
                 range.start(),
                 range.end()
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_unit_may_be_typed_too() {
+        for text in ["0.5", "0.5mm", " 0.5 mm ", "０．５ｍｍ", "0.5MM", "1/2mm"] {
+            assert_eq!(read_number(text, "mm"), Some(0.5), "{text}");
+        }
+        assert_eq!(read_number("2部", "部"), Some(2.0));
+        for text in ["mm", "", "0.5cm", "2部"] {
+            assert_eq!(read_number(text, "mm"), None, "{text}");
         }
     }
 }

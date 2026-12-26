@@ -14,6 +14,7 @@ mod window;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use cad_core::geom::Aabb;
 use cad_core::pdf::{self, Ink, Paper, Pen, Ratio, Sheet, Zoom, PAPERS};
@@ -195,8 +196,8 @@ pub enum Decision {
     PickArea,
     /// PDF の名前を決めてもらう。
     NamePdf,
-    /// プリンタへ送り始めた。
-    Started,
+    /// プリンタへ送り始めた。知らせる文。
+    Started(Notice),
 }
 
 /// 裏で動いている仕事。
@@ -237,6 +238,12 @@ impl PrintDesk {
         self.cups = cups;
     }
 
+    /// 図面の上で囲んだことにする。
+    #[cfg(test)]
+    pub fn remember_area(&mut self, area: Aabb) {
+        self.area = Some(area);
+    }
+
     /// 見本に出ている線と塗りの数。
     #[cfg(test)]
     pub fn shown_marks(&self) -> Option<usize> {
@@ -275,11 +282,15 @@ impl PrintDesk {
         self.picking
     }
 
-    /// 範囲を選び終えた（`None` はやめた）。窓を戻す。
-    pub fn picked(&mut self, area: Option<Aabb>) {
+    /// 範囲を選び終えた（`None` はやめた）。窓を戻す。`view` はいまの作図領域（選ぶ間に動かせる）。
+    pub fn picked(&mut self, area: Option<Aabb>, view: Aabb) {
         self.picking = false;
-        if let (Some(area), Some(window)) = (area, &mut self.window) {
-            self.area = Some(area);
+        let Some(window) = &mut self.window else {
+            return;
+        };
+        window.set_view(view);
+        if area.is_some() {
+            self.area = area;
             window.use_area();
         }
     }
@@ -311,8 +322,9 @@ impl PrintDesk {
             Press::Go => match window.target() {
                 Target::Pdf => Some(Decision::NamePdf),
                 Target::Printer(printer) => {
+                    let notice = Notice::new(format!("プリンタ「{printer}」へ送っています…"));
                     self.print(ctx, printer, doc);
-                    Some(Decision::Started)
+                    Some(Decision::Started(notice))
                 }
             },
         }
@@ -409,9 +421,16 @@ impl PrintDesk {
     /// 途中で切らない。返すのは、失敗した理由。
     pub fn wait(&mut self) -> Vec<String> {
         /// 返事をしないプリンタサーバのために、終わるのを止め続けない。
-        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+        const PATIENCE: Duration = Duration::from_secs(10);
+        self.wait_within(PATIENCE)
+    }
+
+    /// 全部の仕事を合わせて `patience` まで待つ。
+    fn wait_within(&mut self, patience: Duration) -> Vec<String> {
+        let deadline = Instant::now() + patience;
         let results = self.jobs.drain(..).map(|job| {
-            let why = match job.done.recv_timeout(PATIENCE) {
+            let rest = deadline.saturating_duration_since(Instant::now());
+            let why = match job.done.recv_timeout(rest) {
                 Ok(result) => return result.err(),
                 Err(_) => "が終わりませんでした",
             };
@@ -433,6 +452,26 @@ fn title_of(doc: &Document) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 終わらない仕事がいくつあっても、待つのは決めた長さまで。終わった仕事の失敗は、待たずに分かる。
+    #[test]
+    fn leaving_waits_once_for_all_the_jobs() {
+        let mut desk = PrintDesk::default();
+        let mut senders = Vec::new();
+        for _ in 0..5 {
+            let (tx, done) = mpsc::channel();
+            senders.push(tx);
+            desk.jobs.push(Job {
+                done, what: "印刷"
+            });
+        }
+        senders[4].send(Err("紙が無い".to_owned())).expect("届く");
+        let start = Instant::now();
+        let said = desk.wait_within(Duration::from_secs(1));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(said.len(), 5);
+        assert_eq!(said[4], "紙が無い");
+    }
 
     #[test]
     fn ratios_are_read_the_ways_people_write_them() {
