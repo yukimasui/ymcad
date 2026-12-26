@@ -139,6 +139,8 @@ pub(super) enum Act {
     X((f64, f64), (f64, f64)),
     /// 覚えた設定（半径や距離）を、はじめの値に戻す。
     Forget,
+    /// 図面の最初の図形をコピーした文字列を貼る（クリップボードを通さない）。
+    Paste,
 }
 
 pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
@@ -149,6 +151,11 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
         Act::S(x, y) => shift_click(s, doc, x, y),
         Act::X(a, b) => crossing(s, doc, p(a.0, a.1), p(b.0, b.1)),
         Act::Forget => s.set_tool_settings(crate::tools::ToolSettings::default()),
+        Act::Paste => {
+            let first: Vec<_> = doc.entities().ids().take(1).collect();
+            let text = crate::clipboard::encode(doc, &first, None).expect("写せる");
+            s.paste(&text, crate::session::Place::Cursor, doc);
+        }
     }
 }
 
@@ -284,6 +291,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ),
         ("SELECTSIMILAR", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("MOVE", picked(&[T("0,0")])),
+        ("COPYBASE", picked(&[])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (
             "STRETCH",
