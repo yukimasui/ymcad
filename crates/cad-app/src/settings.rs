@@ -14,7 +14,7 @@ use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
 
 use crate::cmdline::history;
-use crate::print::{remember, PrintSettings};
+use crate::print::{remember, PrintSettings, Target};
 use crate::properties_edit::display_deg;
 use crate::side_column::{SideLayout, HEIGHTS, WIDTHS};
 use crate::storage;
@@ -58,8 +58,10 @@ pub struct Settings {
     pub autosave: bool,
     /// 変更が続いている間、自動保存する間隔 [秒]。
     pub autosave_interval: f64,
-    /// 印刷の窓の設定。
+    /// 印刷（`Ctrl+P`）の設定。
     pub print: PrintSettings,
+    /// 書き出し（`EXPORT`）の設定。
+    pub export: PrintSettings,
 }
 
 impl Default for Settings {
@@ -85,6 +87,7 @@ impl Default for Settings {
             autosave: true,
             autosave_interval: 60.0,
             print: PrintSettings::default(),
+            export: PrintSettings::for_export(),
         }
     }
 }
@@ -98,7 +101,7 @@ struct Item {
 }
 
 macro_rules! item {
-    ($name:literal, $($field:ident).+, $parse:expr, $format:expr) => {
+    ($name:expr, $($field:ident).+, $parse:expr, $format:expr) => {
         Item {
             name: $name,
             read: |s, text| match $parse(text) {
@@ -293,64 +296,97 @@ const ITEMS: &[Item] = &[
         },
         write: |s| remember::format_target(&s.print.target),
     },
-    item!(
-        "export_to",
-        print.export,
-        remember::parse_kind,
-        remember::format_kind
-    ),
-    item!(
-        "print_paper",
-        print.paper,
-        remember::parse_paper,
-        remember::format_paper
-    ),
-    item!(
-        "print_turn",
-        print.turn,
-        remember::parse_turn,
-        remember::format_turn
-    ),
-    item!(
-        "print_range",
-        print.range,
-        remember::parse_range,
-        remember::format_range
-    ),
-    item!(
-        "print_scale",
-        print.zoom,
-        remember::parse_zoom,
-        remember::format_zoom
-    ),
-    item!(
-        "print_margin",
-        print.margin,
-        remember::parse_margin,
-        |v: f64| v.to_string()
-    ),
-    item!(
-        "print_centered",
-        print.centered,
-        parse_switch,
-        format_switch
-    ),
-    item!(
-        "print_line_width",
-        print.line_width,
-        remember::parse_line_width,
-        |v: f64| v.to_string()
-    ),
-    item!(
-        "print_color",
-        print.ink,
-        remember::parse_ink,
-        remember::format_ink
-    ),
-    item!("print_dpi", print.dpi, remember::parse_dpi, |v: f64| v
-        .to_string()),
-    item!("print_clear", print.clear, parse_switch, format_switch),
+    Item {
+        name: "export_to",
+        read: |s, text| {
+            let kind = remember::parse_kind(text);
+            let target = kind.map(Target::File);
+            target.map(|target| s.export.target = target).is_some()
+        },
+        write: |s| remember::format_target(&s.export.target),
+    },
 ];
+
+/// 印刷と書き出しの、出力先のほかの項目。名前の頭だけが違う。
+macro_rules! sheet_items {
+    ($name:ident, $head:literal, $of:ident) => {
+        const $name: &[Item] = &[
+            item!(
+                concat!($head, "_paper"),
+                $of.paper,
+                remember::parse_paper,
+                remember::format_paper
+            ),
+            item!(
+                concat!($head, "_long_side"),
+                $of.long_side,
+                remember::parse_side,
+                |v: f64| v.to_string()
+            ),
+            item!(
+                concat!($head, "_turn"),
+                $of.turn,
+                remember::parse_turn,
+                remember::format_turn
+            ),
+            item!(
+                concat!($head, "_range"),
+                $of.range,
+                remember::parse_range,
+                remember::format_range
+            ),
+            item!(
+                concat!($head, "_scale"),
+                $of.zoom,
+                remember::parse_zoom,
+                remember::format_zoom
+            ),
+            item!(
+                concat!($head, "_margin"),
+                $of.margin,
+                remember::parse_margin,
+                |v: f64| v.to_string()
+            ),
+            item!(
+                concat!($head, "_centered"),
+                $of.centered,
+                parse_switch,
+                format_switch
+            ),
+            item!(
+                concat!($head, "_line_width"),
+                $of.line_width,
+                remember::parse_line_width,
+                |v: f64| v.to_string()
+            ),
+            item!(
+                concat!($head, "_color"),
+                $of.ink,
+                remember::parse_ink,
+                remember::format_ink
+            ),
+            item!(
+                concat!($head, "_dpi"),
+                $of.dpi,
+                remember::parse_dpi,
+                |v: f64| v.to_string()
+            ),
+            item!(
+                concat!($head, "_clear"),
+                $of.clear,
+                parse_switch,
+                format_switch
+            ),
+        ];
+    };
+}
+sheet_items!(PRINT_ITEMS, "print", print);
+sheet_items!(EXPORT_ITEMS, "export", export);
+
+/// 全部の項目。書き出す順。
+fn all_items() -> impl Iterator<Item = &'static Item> {
+    ITEMS.iter().chain(PRINT_ITEMS).chain(EXPORT_ITEMS)
+}
 
 /// 画面で断る大きさの値は使わない。
 fn parse_offset_distance(text: &str) -> Option<f64> {
@@ -499,8 +535,7 @@ fn parse(text: &str) -> (Settings, Vec<usize>) {
     let mut bad = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let ok = match split(line) {
-            Some((name, value)) => ITEMS
-                .iter()
+            Some((name, value)) => all_items()
                 .find(|item| item.name == name)
                 .is_some_and(|item| (item.read)(&mut settings, value)),
             None => line.trim().is_empty() || line.trim().starts_with('#'),
@@ -524,17 +559,18 @@ fn render(lines: &[String], settings: &Settings) -> String {
     if lines.is_empty() {
         out.push_str("# ymcad の設定。ymcad が終わるときと、設定を変えたときに書き換える。\n");
     }
-    let mut written = vec![false; ITEMS.len()];
+    let items: Vec<&Item> = all_items().collect();
+    let mut written = vec![false; items.len()];
     for line in lines {
         let known =
-            split(line).and_then(|(name, _)| ITEMS.iter().position(|item| item.name == name));
+            split(line).and_then(|(name, _)| items.iter().position(|item| item.name == name));
         match known {
             Some(i) => {
                 written[i] = true;
                 out.push_str(&format!(
                     "{} = {}\n",
-                    ITEMS[i].name,
-                    (ITEMS[i].write)(settings)
+                    items[i].name,
+                    (items[i].write)(settings)
                 ));
             }
             None => {
@@ -543,7 +579,7 @@ fn render(lines: &[String], settings: &Settings) -> String {
             }
         }
     }
-    for (item, _) in ITEMS.iter().zip(written).filter(|(_, done)| !done) {
+    for (item, _) in items.iter().zip(written).filter(|(_, done)| !done) {
         out.push_str(&format!("{} = {}\n", item.name, (item.write)(settings)));
     }
     out
@@ -659,7 +695,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::print::{FileKind, PaperChoice, Range, Target, Turn};
+    use crate::print::{FileKind, PaperChoice, Range, Turn};
     use crate::side_column::PartLayout;
     use crate::test_util::TempDir;
     use crate::tools::text::TextSettings;
@@ -723,8 +759,8 @@ mod tests {
             autosave_interval: 90.5,
             print: PrintSettings {
                 target: Target::Printer("Office_A3".to_owned()),
-                export: FileKind::Svg,
                 paper: PaperChoice::Named(0),
+                long_side: 170.0,
                 turn: Turn::Portrait,
                 range: Range::View,
                 zoom: Zoom::Fixed(Ratio::new(1.0, 50.0)),
@@ -733,6 +769,20 @@ mod tests {
                 line_width: 0.25,
                 ink: Ink::Gray,
                 dpi: 150.0,
+                clear: true,
+            },
+            export: PrintSettings {
+                target: Target::File(FileKind::Svg),
+                paper: PaperChoice::Named(2),
+                long_side: 80.5,
+                turn: Turn::Landscape,
+                range: Range::View,
+                zoom: Zoom::Fixed(Ratio::new(1.0, 20.0)),
+                margin: 3.5,
+                centered: false,
+                line_width: 0.35,
+                ink: Ink::Color,
+                dpi: 600.0,
                 clear: true,
             },
         }

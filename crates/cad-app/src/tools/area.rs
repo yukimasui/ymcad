@@ -17,7 +17,7 @@ use crate::render::Tint;
 /// これ以上の面積には、㎡ に直した値を添える（図面の 1 は 1mm とみなす）。
 pub const SHOW_SQUARE_METERS_FROM: f64 = 1_000_000.0;
 
-const TOO_COMPLEX: &str = "形が複雑すぎて、面積を計算できません";
+const TOO_COMPLEX: &str = "形が細かすぎて、面積を計算できません";
 const ALREADY_ADDED: &str = "もう測った所です（引くなら S か Shift+クリック）";
 const ALREADY_REMOVED: &str = "もう引いた所です";
 const LEFT_OUT: &str = "ここは始めから抜いてあります";
