@@ -70,6 +70,27 @@ fn a_slanted_line_is_made_level() {
     assert!(is_line(made[1], p(10.0, 0.0), p(60.0, 0.0)), "{made:?}");
 }
 
+/// 元を残す `C` は、`R` の途中のどの段階でも打てる。
+#[test]
+fn the_original_can_be_kept_at_any_stage() {
+    for (command, end) in [("RO", p(60.0, 0.0)), ("SC", p(90.0, 60.0))] {
+        let value = if command == "RO" { "0" } else { "100" };
+        let words = [command, "10,0", "R", "10,0", "50,30", value];
+        for at in 3..words.len() {
+            let (mut s, mut doc) = drawing();
+            feed(&mut s, &mut doc, &words[..at]);
+            assert!(s.prompt().ends_with("[コピー(C)]:"), "{}", s.prompt());
+            feed(&mut s, &mut doc, &["C"]);
+            assert!(s.prompt().ends_with("<コピー>:"), "{}", s.prompt());
+            feed(&mut s, &mut doc, &words[at..]);
+            let made = lines(&doc);
+            assert_eq!(made[0], (p(10.0, 0.0), p(50.0, 30.0)), "元");
+            assert_eq!(made.len(), 2, "{command} {at}");
+            assert!(is_line(made[1], p(10.0, 0.0), end), "{made:?}");
+        }
+    }
+}
+
 /// 新しい向きは、基点から見た点でも決められる。今の角度は数でも打てる。
 #[test]
 fn the_new_direction_is_a_point_seen_from_the_base() {

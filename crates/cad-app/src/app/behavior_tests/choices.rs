@@ -12,6 +12,7 @@ use super::typed_then_click::{error_texts, typed};
 use super::{app_with_dynamic, click, frame, hover, input_lines, input_rect, key, lines};
 use super::{preedit, press, settle, type_text, CadApp, P1, P2};
 use crate::cmdline::options::{Act, Choice};
+use crate::cmdline::Submission;
 use crate::session::hint_tests::{replay, stages};
 use crate::session::step_back_tests::{self, state};
 
@@ -133,6 +134,17 @@ fn every_choice_fits_on_the_screen() {
         let canvas = h.state().viewport.rect();
         for ((name, prompt), places) in &stages {
             put(&mut h, &places[0]);
+            // 寸法の文字の位置は、いちばん長い値で確かめる。
+            let is_short = |h: &Harness<'_, CadApp>| {
+                let all = choices(h);
+                let place = all.iter().find(|c| c.text.contains("文字の位置(L)"));
+                place.is_some_and(|c| !c.text.contains("水平"))
+            };
+            while is_short(&h) {
+                let app = h.state_mut();
+                let turn = Submission::Text("L".to_owned());
+                app.session.handle_submission(turn, &mut app.doc);
+            }
             h.step();
             let what = format!("{name} {prompt:?} {dynamic} {width}");
             // 番号や例の一覧が続くものだけ、行が増える。

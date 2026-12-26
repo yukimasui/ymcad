@@ -765,6 +765,7 @@ impl CadApp {
 
     /// `history_room` … 履歴に使ってよい高さ [px]。
     fn command_area(&mut self, ui: &mut egui::Ui, history_room: f32) {
+        self.session.follow_drawing(&self.doc);
         let prompt = self.session.prompt();
         self.session.cmdline.set_note(self.session.aim_note());
         let more = self.session.more_choices();
@@ -811,6 +812,7 @@ impl CadApp {
             return;
         }
         // キャンバスでのクリックでツールが進んでいるかもしれないので、ここで取り直す。
+        self.session.follow_drawing(&self.doc);
         let prompt = self.session.prompt();
         let tool_active = self.session.has_active_tool();
         // 寸法入力の欄のライブ値。固定をかけた後のカーソル（＝ラバーバンドの先）から測る。

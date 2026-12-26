@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
+use cad_core::dimension::TextPlace;
 use cad_core::geom::tolerance::len_tolerance;
 use cad_core::geom::{Aabb, Gap, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
@@ -207,6 +208,8 @@ pub struct Session {
     menu_path: Option<shape_menu::PointedPath>,
     /// 直前にコマンドを適用したとき、値が大きすぎて断られたか。
     is_too_large: bool,
+    /// これから付ける寸法の、文字の位置（[`Self::follow_drawing`]）。
+    dim_text_place: TextPlace,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -314,6 +317,7 @@ impl Session {
             menu_away: false,
             menu_path: None,
             is_too_large: false,
+            dim_text_place: TextPlace::default(),
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -1204,6 +1208,7 @@ impl Session {
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         let pressed = self.pressed_text.take();
         self.settle_submission(submission, doc);
+        self.follow_drawing(doc);
         // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って
         // `Enter` を押せるように、打った文字を残す。
         let is_stuck = self.cursor.is_none() && self.cmdline.is_refused();

@@ -45,6 +45,7 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
+use cad_core::dimension::TextPlace;
 use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
@@ -250,6 +251,8 @@ pub struct ToolSettings {
     pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
     pub text: text::TextSettings,
+    /// これから付ける寸法の、文字の位置。図面が覚えているものの写しで、プロンプトに出すためだけに使う。
+    pub dim_text_place: TextPlace,
 }
 
 impl Default for ToolSettings {
@@ -271,6 +274,7 @@ impl Default for ToolSettings {
             lengthen_total: 100.0,
             dimensions_follow: true,
             text: text::TextSettings::default(),
+            dim_text_place: TextPlace::default(),
         }
     }
 }
