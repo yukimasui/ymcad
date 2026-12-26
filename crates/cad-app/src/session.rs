@@ -2273,6 +2273,15 @@ impl Session {
         }
     }
 
+    /// `ids` それぞれに [`Self::select_whole`] をするのと同じ。
+    fn select_all_whole(&mut self, mut ids: Vec<EntityId>) {
+        ids.retain(|id| !self.selection.contains(*id));
+        if !self.crossed.is_empty() {
+            ids.iter().for_each(|id| self.crossed.remove(*id));
+        }
+        self.selection.extend(ids);
+    }
+
     /// `model` を右クリックしてメニューを出す前に、選択を合わせる（ADR-0052）。
     ///
     /// 図形の上で、それが選択に入っていなければ、選択をその図形（グループならグループ全体）に
@@ -2428,15 +2437,17 @@ impl Session {
         let before = self.checkpoint(doc);
         let mut selected = 0;
         let mut outside_edit = 0;
+        let mut whole = Vec::new();
         for id in selection::selectable_ids(doc) {
             if self.editing.as_ref().is_none_or(|e| e.contains(id)) {
-                self.select_whole(id);
+                whole.push(id);
                 selected += 1;
             } else {
                 self.selection.remove(id);
                 outside_edit += 1;
             }
         }
+        self.select_all_whole(whole);
         self.record_selecting(before, false, doc);
         let excluded = doc.entities().len().saturating_sub(selected + outside_edit);
         self.cmdline
@@ -2521,17 +2532,16 @@ impl Session {
         let before = self.checkpoint(doc);
         let hits = selection::pick_in_rect(doc, rect, mode);
         let hit_any = !hits.is_empty();
-        for id in hits {
-            for member in selection::expand_to_group(doc, id) {
-                if shift {
-                    self.selection.remove(member);
-                } else if mode == WindowMode::Crossing {
-                    self.selection.insert(member);
-                    self.crossed.insert(member);
-                } else {
-                    self.select_whole(member);
-                }
+        let members = selection::expand_all_to_groups(doc, &hits);
+        if shift {
+            for member in members {
+                self.selection.remove(member);
             }
+        } else if mode == WindowMode::Crossing {
+            self.selection.extend(members.iter().copied());
+            self.crossed.extend(members);
+        } else {
+            self.select_all_whole(members);
         }
 
         // STRETCH が使う範囲。交差選択のときだけ、追加選択の場合だけ覚える。
