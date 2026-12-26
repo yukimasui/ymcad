@@ -66,7 +66,8 @@ impl HatchLine {
         self.offset.dot(Vec2::from_angle(self.angle).perp())
     }
 
-    fn is_usable(&self) -> bool {
+    /// 描ける値か。
+    pub(crate) fn is_usable(&self) -> bool {
         let period: f64 = self.dashes.iter().map(|d| d.abs()).sum();
         let Point2 { x, y } = self.base;
         let step = self.step();

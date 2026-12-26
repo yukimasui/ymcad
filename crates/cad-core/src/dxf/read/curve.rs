@@ -545,7 +545,22 @@ pub(super) fn ellipse(attrs: &[Pair<'_>], budget: &mut Budget) -> Option<Geometr
     let u = Vec2::new(major[0], major[1]);
     let v = Vec2::new(ny * major[2] - nz * major[1], nz * major[0] - nx * major[2]) * short_side;
     let ends = [center, center + u, center + v];
-    if !(ends.iter().all(|p| is_point_sound(*p)) && (to - from).is_finite()) {
+    if !ends.iter().all(|p| is_point_sound(*p)) {
+        return None;
+    }
+    elliptical(center, u, v, (from, to), budget)
+}
+
+/// `center + u cos t + v sin t` の、`t` が始まりから終わりまでの弧。`u` と `v` は直交していなくてもよい（上から見た、
+/// 傾いた面の楕円）。点に潰れているか、角度が壊れていれば `None`。
+pub(super) fn elliptical(
+    center: Point2,
+    u: Vec2,
+    v: Vec2,
+    (from, to): (f64, f64),
+    budget: &mut Budget,
+) -> Option<Geometry> {
+    if !(to - from).is_finite() {
         return None;
     }
 
