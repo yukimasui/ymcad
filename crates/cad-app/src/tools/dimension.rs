@@ -8,7 +8,7 @@ pub mod edit;
 mod measure;
 
 use cad_core::command::{AddEntities, MacroCommand, ReplaceGeometries, SetDrawingSettings};
-use cad_core::dimension::{DimShape, DimStyle, Dimension};
+use cad_core::dimension::{DimShape, DimStyle, Dimension, TextPlace};
 use cad_core::geom::{Line, Point2};
 use cad_core::settings::DrawingSettings;
 use cad_core::snap::SnapKind;
@@ -265,6 +265,22 @@ impl DimTool {
         SetDrawingSettings::new(self.name(), settings)
     }
 
+    /// 文字の位置を、次のもの（線の上 → 線の間 → 線の間に水平）に変える。
+    fn next_text_place(&self, ctx: &ToolCtx<'_>) -> StepOutcome {
+        let style = Self::style(ctx);
+        let text_place = match style.text_place {
+            TextPlace::Above => TextPlace::Between,
+            TextPlace::Between => TextPlace::Level,
+            TextPlace::Level => TextPlace::Above,
+        };
+        let command = self.settle(DimStyle {
+            text_place,
+            ..style
+        });
+        let note = format!("寸法の文字の位置: {}（L で変更）", text_place.label());
+        StepOutcome::ApplyContinueAndTell(Box::new(command), note)
+    }
+
     /// 寸法線の位置を決めた。
     fn place_at(&mut self, at: Point2, typed: Option<f64>, ctx: &ToolCtx<'_>) -> StepOutcome {
         let Stage::Place { target, turn } = self.stage.clone() else {
@@ -506,23 +522,29 @@ impl Tool for DimTool {
         match &self.stage {
             Stage::Start { chain: None } => match self.kind {
                 Kind::Radius => {
-                    "半径を付ける円か円弧をクリック [文字(T)/尺度(S)] <Enter で終了>:".to_owned()
+                    "半径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
                 }
                 Kind::Diameter => {
-                    "直径を付ける円か円弧をクリック [文字(T)/尺度(S)] <Enter で終了>:".to_owned()
+                    "直径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
                 }
                 Kind::Angle => {
-                    "角度の 1 本目の線をクリック [文字(T)/尺度(S)] <Enter で終了>:".to_owned()
+                    "角度の 1 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
                 }
                 _ => format!(
-                    "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)] <Enter で終了>:"
+                    "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:"
                 ),
             },
             Stage::Start { chain: Some(_) } => {
-                format!("続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}] <Enter で最初へ>:")
+                format!(
+                    "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/文字の位置(L)] <Enter で最初へ>:"
+                )
             }
-            Stage::Second { .. } => "寸法の 2 点目を指定 [文字(T)/尺度(S)]:".to_owned(),
-            Stage::SecondLine { .. } => "角度の 2 本目の線をクリック [文字(T)/尺度(S)]:".to_owned(),
+            Stage::Second { .. } => {
+                "寸法の 2 点目を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+            }
+            Stage::SecondLine { .. } => {
+                "角度の 2 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+            }
             Stage::Place { target, turn } => {
                 let way = match turn {
                     None => "向きは自動",
@@ -531,22 +553,30 @@ impl Tool for DimTool {
                     Some(Turn::Aligned) => "平行に固定",
                 };
                 match (target, self.kind) {
-                    (Target::Span { on_line: true, .. }, Kind::Any) => format!(
-                        "別の線か位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)]:"
-                    ),
-                    (Target::Span { .. }, Kind::Any) => format!(
-                        "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)]:"
-                    ),
+                    (Target::Span { on_line: true, .. }, Kind::Any) => {
+                        format!(
+                            "別の線か位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)]:"
+                        )
+                    }
+                    (Target::Span { .. }, Kind::Any) => {
+                        format!(
+                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)]:"
+                        )
+                    }
                     (Target::Span { .. }, Kind::Straight) => {
-                        format!("寸法線の位置を指定（{way}） [水平(H)/垂直(V)/文字(T)/尺度(S)]:")
+                        format!(
+                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/文字(T)/尺度(S)/文字の位置(L)]:"
+                        )
                     }
                     (Target::Round { .. }, Kind::Any) => {
-                        "寸法の文字の位置を指定 [半径(R)/直径(D)/文字(T)/尺度(S)]:".to_owned()
+                        "寸法の文字を置く点を指定 [半径(R)/直径(D)/文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
                     }
                     (Target::Round { .. }, _) => {
-                        "寸法の文字の位置を指定 [文字(T)/尺度(S)]:".to_owned()
+                        "寸法の文字を置く点を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
                     }
-                    _ => "寸法線の位置を指定 [文字(T)/尺度(S)]:".to_owned(),
+                    _ => {
+                        "寸法線の位置を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+                    }
                 }
             }
             Stage::Template { .. } => {
@@ -729,6 +759,7 @@ impl Tool for DimTool {
                 StepOutcome::Reject("先に、聞かれている値を入力してください".to_owned())
             }
 
+            (_, Word(w)) if w == "L" => self.next_text_place(ctx),
             (_, Word(w)) => self.option(&w),
             (Stage::Start { chain: Some(_) }, Enter) => {
                 self.stage = Stage::Start { chain: None };

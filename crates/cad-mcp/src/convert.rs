@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
+use cad_core::dimension::TextPlace;
 use cad_core::expr::{ParamType, Value as ParamValue};
 use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::geom::{Hatch, HatchFill};
@@ -343,6 +344,15 @@ fn hatch_to_json(h: &Hatch) -> Value {
     out
 }
 
+/// 寸法の文字の位置の名前。`add_dimension` が受け取るものと同じ。
+pub fn text_place_name(place: TextPlace) -> &'static str {
+    match place {
+        TextPlace::Above => "above",
+        TextPlace::Between => "between",
+        TextPlace::Level => "level",
+    }
+}
+
 /// 寸法の、測るもの・値・測る点・見た目。
 fn dimension_to_json(d: &Dimension) -> Value {
     let mut out = match d.shape {
@@ -389,6 +399,7 @@ fn dimension_to_json(d: &Dimension) -> Value {
     out["label"] = json!(d.label());
     out["template"] = json!(d.text);
     out["text_at"] = json!(d.text_at.map(point_to_json));
+    out["text_place"] = json!(text_place_name(d.style.text_place));
     out["scale"] = json!(d.style.scale);
     out["measure_factor"] = json!(d.style.measure_factor);
     out["text_height"] = json!(d.style.text_height * d.style.scale);
@@ -1922,6 +1933,7 @@ mod tests {
             ("label", json!("4-100")),
             ("template", json!("4-<>")),
             ("text_height", json!(25.0)),
+            ("text_place", json!("above")),
             ("end", json!({"x": 30.0, "y": 40.0})),
         ] {
             assert_eq!(json[key], want, "{key}");

@@ -326,6 +326,224 @@ fn moving_the_text_of_a_radius_turns_the_arrow() {
     assert!(eq_len(d.parts().text.position.y, 20.0 + 0.6 + 1.25));
 }
 
+/// 線の間に文字を置く `d`。
+fn between(d: Dimension, text_place: TextPlace) -> Dimension {
+    let style = DimStyle {
+        text_place,
+        ..d.style
+    };
+    Dimension { style, ..d }
+}
+
+/// 文字と、そのまわりの離れの中に、線も円弧も通っていないこと。
+fn assert_text_is_clear(d: &Dimension, name: &str) {
+    let parts = d.parts();
+    let text = &parts.text;
+    let layout = text.layout();
+    let gap = 0.99 * d.style.text_gap * d.style.scale;
+    let half = Vec2::new(0.5 * layout.width() + gap, 0.5 * text.height + gap);
+    let is_inside = |p: Point2| {
+        let at = (p - text.position).rotated(-text.rotation);
+        at.x.abs() < half.x && at.y.abs() < half.y
+    };
+    let steps = || (0..=400).map(|i| f64::from(i) / 400.0);
+    for line in &parts.lines {
+        assert!(!steps().any(|t| is_inside(line.point_at(t))), "{name}");
+    }
+    for arc in &parts.arcs {
+        assert!(!steps().any(|t| is_inside(arc.point_at(t))), "{name}");
+    }
+}
+
+/// 線の間の文字は、寸法線の真ん中にあり、線は文字の両側で切れる。水平な文字は、どの向きの線でも水平。
+#[test]
+fn text_between_the_line_cuts_it() {
+    for step in 0..24 {
+        let turn = f64::from(step) * PI / 12.0;
+        let d = linear(p(0.0, 0.0), p(40.0, 0.0), p(0.0, 8.0)).rotated(Point2::ORIGIN, turn);
+        for place in [TextPlace::Between, TextPlace::Level] {
+            let d = between(d.clone(), place);
+            let name = format!("{place:?} {turn}");
+            let parts = d.parts();
+            let [from, to] = d.line_ends();
+            let middle = Line::new(from, to).midpoint();
+            assert!(parts.text.position.eq_tol(middle), "{name}");
+            assert!(parts.text_at.eq_tol(middle), "{name}");
+            if place == TextPlace::Level {
+                assert!(eq_angle(parts.text.rotation, 0.0), "{name}");
+            }
+            assert_text_is_clear(&d, &name);
+            // 補助線 2 本と、切れた寸法線 2 本。両端は、矢印の先に届く。
+            assert_eq!(parts.lines.len(), 4, "{name}");
+            assert!(parts.lines[2].a.eq_tol(from), "{name}");
+            assert!(parts.lines[3].b.eq_tol(to), "{name}");
+        }
+    }
+    // 縦の線の水平な文字は、文字の高さの分だけ切る。
+    let d = linear(p(0.0, 0.0), p(0.0, 40.0), p(-8.0, 0.0));
+    let parts = between(d, TextPlace::Level).parts();
+    let cut = parts.lines[2].b.dist(parts.lines[3].a);
+    assert!(eq_len(cut, 2.5 + 2.0 * 0.6), "{cut}");
+}
+
+/// 長さを少しずつ変えても、文字は線にも補助線にも矢印にも重ならず、値はそのまま。
+#[test]
+fn text_between_a_short_line_never_touches_anything() {
+    let turns = [0.0, 0.1, 0.5, 1.0, FRAC_PI_2, 2.5, -FRAC_PI_2];
+    for (place, turn) in [TextPlace::Between, TextPlace::Level]
+        .into_iter()
+        .flat_map(|place| turns.map(|turn| (place, turn)))
+    {
+        let (mut inside, mut outside) = (0, 0);
+        for step in 1..200 {
+            let width = f64::from(step) * 0.1;
+            let d = linear(p(0.0, 0.0), p(width, 0.0), p(0.0, 10.0));
+            let mut d = between(d.rotated(Point2::ORIGIN, turn), place);
+            d.text = Some("88".to_owned());
+            let name = format!("{place:?} {turn} {width}");
+            assert_text_is_clear(&d, &name);
+            let parts = d.parts();
+            let [from, to] = d.line_ends();
+            let along = (parts.text.position - from).dot((to - from) / width) / width;
+            if eq_len(along, 0.5) {
+                inside += 1;
+            } else {
+                assert!(along > 1.0, "{name}");
+                outside += 1;
+            }
+            // 矢印の 3 点が、文字の四角に入らない。
+            let frame = parts.text.frame();
+            for fill in &parts.fills {
+                let DimFill::Triangle(points) = fill else {
+                    panic!("矢印のはず");
+                };
+                for corner in points {
+                    let d = (*corner - parts.text.position).rotated(-parts.text.rotation);
+                    let half = 0.5 * frame[0].dist(frame[1]);
+                    assert!(d.x.abs() > half || d.y.abs() > 1.25, "{name}");
+                }
+            }
+        }
+        assert!(
+            inside > 20 && outside > 10,
+            "{place:?} {turn}: {inside} / {outside}"
+        );
+    }
+}
+
+/// 縦の寸法の外へ出した水平な文字へは、折れた線がつながる。上の端なら右、下の端なら左へ。
+#[test]
+fn level_text_outside_a_vertical_line_hangs_on_a_hook() {
+    for (end, side) in [(3.0, 1.0), (-3.0, -1.0)] {
+        let d = linear(p(0.0, 0.0), p(0.0, end), p(8.0, 0.0));
+        let d = between(d, TextPlace::Level);
+        let parts = d.parts();
+        let half = 0.5 * parts.text.layout().width();
+        let knee = p(8.0, end + side * 5.0);
+        let text = knee + Vec2::new(side * (2.5 + 0.6 + half), 0.0);
+        assert!(
+            parts.text.position.eq_tol(text),
+            "{:?}",
+            parts.text.position
+        );
+        let hook = Line::new(knee, knee + Vec2::new(side * 2.5, 0.0));
+        let is_hook = |l: &Line| l.a.eq_tol(hook.a) && l.b.eq_tol(hook.b);
+        assert!(parts.lines.iter().any(is_hook), "{:?}", parts.lines);
+        // 狭い寸法の矢印は外から当たり、間には線を引かない。
+        let middle = p(8.0, 0.5 * end);
+        assert!(parts.lines.iter().all(|l| l.dist_to(middle) > 1.0));
+
+        // 動かした文字にも、線が付いてくる。線から離せば、付いてこない。
+        let near = d.with_text_moved(Vec2::new(0.0, side * 4.0)).parts();
+        let knee = knee + Vec2::new(0.0, side * 4.0);
+        assert!(near
+            .lines
+            .iter()
+            .any(|l| l.a.eq_tol(knee) || l.b.eq_tol(knee)));
+        let far = d.with_text_moved(Vec2::new(side * 40.0, 0.0)).parts();
+        assert_eq!(far.lines.len(), 4, "{:?}", far.lines);
+    }
+}
+
+/// 動かした文字が線に重なる所だけが切れる。離せば、切れない。
+#[test]
+fn a_moved_text_cuts_the_line_only_where_it_lies() {
+    let d = linear(p(0.0, 0.0), p(60.0, 0.0), p(0.0, 8.0));
+    let d = between(d, TextPlace::Between);
+    let on_line = d.with_text_moved(Vec2::new(12.0, 0.3));
+    assert!(on_line.parts().text.position.eq_tol(p(42.0, 8.0)));
+    assert_eq!(on_line.parts().lines.len(), 4);
+    assert_text_is_clear(&on_line, "線の上");
+    let off = d.with_text_moved(Vec2::new(0.0, 10.0));
+    assert_eq!(off.parts().lines.len(), 3);
+    let beyond = d.with_text_moved(Vec2::new(50.0, 0.0));
+    assert_text_is_clear(&beyond, "端の先");
+    let reach = beyond.parts().lines.last().expect("寸法線").b.x;
+    assert!(reach > 70.0 && reach < 80.0, "{reach}");
+}
+
+/// 半径・直径・角度・小さい円と狭い角でも、線は文字に当たらない。
+#[test]
+fn text_between_round_and_angular_lines_is_clear() {
+    for place in [TextPlace::Between, TextPlace::Level] {
+        for step in 0..48 {
+            let turn = f64::from(step) * PI / 24.0;
+            for radius in [0.5, 3.0, 8.0, 20.0, 60.0] {
+                let center = Point2::ORIGIN;
+                let on = center + Vec2::polar(turn, radius);
+                for shape in [
+                    DimShape::Radius { center, on },
+                    DimShape::Diameter { center, on },
+                ] {
+                    let d = between(Dimension::new(shape, DimStyle::default()), place);
+                    let name = format!("{place:?} {shape:?}");
+                    assert_text_is_clear(&d, &name);
+                    assert!(d.dist_to(d.parts().text.position) < 1.25, "{name}");
+                }
+                for sweep in [0.05, 0.5, 2.0, 4.0] {
+                    let end = center + Vec2::polar(turn + sweep, 5.0);
+                    let through = center + Vec2::polar(turn + 0.5 * sweep, radius);
+                    let d = angular(center + Vec2::polar(turn, 5.0), end, through);
+                    let d = between(d, place);
+                    let name = format!("{place:?} {turn} {radius} {sweep}");
+                    assert_text_is_clear(&d, &name);
+                    assert!(d.validate().is_ok(), "{name}");
+                    for part in &d.parts().arcs {
+                        assert!(eq_len(part.radius, radius), "{name}");
+                    }
+                }
+            }
+        }
+    }
+    // 広い角では、弧が文字の両側に残る。
+    let d = angular(p(1.0, 0.0), p(0.0, 1.0), p(20.0, 20.0));
+    for place in [TextPlace::Between, TextPlace::Level] {
+        let parts = between(d.clone(), place).parts();
+        assert_eq!(parts.arcs.len(), 2, "{place:?}");
+        assert!(parts.text.position.eq_tol(p(20.0, 20.0)), "{place:?}");
+    }
+}
+
+/// 部品の中で回し・縮め・裏返しても、水平な文字は水平で、線は文字に当たらない。
+#[test]
+fn level_text_stays_level_in_a_turned_component() {
+    let d = between(
+        linear(p(0.0, 0.0), p(40.0, 0.0), p(0.0, 8.0)),
+        TextPlace::Level,
+    );
+    for (turn, scale, flipped) in [(1.0, 1.0, false), (FRAC_PI_2, 3.0, true), (2.0, 0.2, false)] {
+        let placement = Placement::new(p(5.0, 5.0), turn, scale, flipped).expect("配置");
+        let geom = crate::entity::Geometry::Dimension(Box::new(d.clone()));
+        let crate::entity::Geometry::Dimension(out) = place(&geom, Point2::ORIGIN, placement)
+        else {
+            panic!("寸法のはず");
+        };
+        assert!(eq_angle(out.parts().text.rotation, 0.0), "{turn}");
+        assert_text_is_clear(&out, &format!("{turn} {scale}"));
+        assert_eq!(out.style, d.style);
+    }
+}
+
 /// 退化した寸法は、図面へは入れないが、展開しても落ちない。
 #[test]
 fn degenerate_dimensions_are_refused_but_never_panic() {

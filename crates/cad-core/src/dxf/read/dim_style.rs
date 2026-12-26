@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::{curve, Pair, Record};
 
 /// ヘッダの変数の名前と、寸法スタイルの表でのグループコード。
-const HEADER: [(&str, i32); 29] = [
+const HEADER: [(&str, i32); 32] = [
     ("$DIMPOST", 3),
     ("$DIMBLK", 5),
     ("$DIMBLK1", 6),
@@ -18,8 +18,11 @@ const HEADER: [(&str, i32); 29] = [
     ("$DIMRND", 45),
     ("$DIMTOL", 71),
     ("$DIMLIM", 72),
+    ("$DIMTIH", 73),
+    ("$DIMTOH", 74),
     ("$DIMSE1", 75),
     ("$DIMSE2", 76),
+    ("$DIMTAD", 77),
     ("$DIMZIN", 78),
     ("$DIMAZIN", 79),
     ("$DIMTXT", 140),
@@ -43,11 +46,13 @@ const HEADER: [(&str, i32); 29] = [
 ///
 /// CAD は、これと違う値だけを書く。メートルの図面でも、インチの図面の値（文字の高さ 0.18、小数 4 桁）を使う。
 /// 載せていない番号は、0 か空。
-const INITIAL: [(i32, &str); 10] = [
+const INITIAL: [(i32, &str); 12] = [
     (40, "1"),
     (41, "0.18"),
     (42, "0.0625"),
     (44, "0.18"),
+    (73, "1"),
+    (74, "1"),
     (140, "0.18"),
     (144, "1"),
     (147, "0.09"),

@@ -20,7 +20,7 @@ use cad_core::command::{
     SetDefinitionParams, SetDrawingSettings, SetInstanceOverride, SetLayerProperties,
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
-use cad_core::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
+use cad_core::dimension::{ArrowShape, DimShape, DimStyle, Dimension, TextPlace};
 use cad_core::expr::{parse, ParamType, Value};
 use cad_core::geom::{
     Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, Polyline, Vec2, Xline,
@@ -323,7 +323,7 @@ fn hatches(layer: LayerId) -> cad_core::Result<Vec<Entity>> {
     Ok(geoms.to_vec())
 }
 
-/// 全種類の寸法。狭いもの・縦・斜め・桁区切り・ひな形・動かした文字を混ぜる。
+/// 全種類の寸法。狭いもの・縦・斜め・桁区切り・ひな形・動かした文字・線の間の文字を混ぜる。
 fn dimensions(layer: LayerId) -> Vec<Entity> {
     let p = Point2::new;
     let linear = |a, b, angle, line_at| DimShape::Linear {
@@ -355,8 +355,11 @@ fn dimensions(layer: LayerId) -> Vec<Entity> {
         measure_factor: 1000.0,
         thousands: true,
         trim_zeros: false,
+        text_place: TextPlace::Between,
         ..DimStyle::default()
     };
+    // 形式 v8 以降。
+    dims[6].style.text_place = TextPlace::Level;
     dims[5] = dims[5].with_text_at(p(35.0, -5.0));
     dims.map(|d| Entity::new(Geometry::Dimension(Box::new(d)), layer))
         .to_vec()

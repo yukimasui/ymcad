@@ -3,7 +3,7 @@
 //! 項目の名前は、読み取り（`get_entities` の geometry）と同じ。読んだものをそのまま渡して置き直せる。
 
 use cad_core::command::{AddEntities, SetDrawingSettings};
-use cad_core::dimension::{DimShape, DimStyle, Dimension};
+use cad_core::dimension::{DimShape, DimStyle, Dimension, TextPlace};
 use cad_core::settings::DrawingSettings;
 use cad_core::{Command, Entity, Geometry};
 use serde_json::{json, Map, Value};
@@ -13,7 +13,9 @@ use super::mutate::{
     apply, created_since, destination_layer, ensure_capacity, id_strings, max_slot,
 };
 use super::{Args, Tool, ToolResult};
-use crate::convert::{check_extent, deg_to_rad, number_from_json, point_from_json};
+use crate::convert::{
+    check_extent, deg_to_rad, number_from_json, point_from_json, text_place_name,
+};
 use crate::limits::MAX_SHAPES_PER_CALL;
 use crate::server::Server;
 
@@ -21,7 +23,7 @@ const MEASURES: [&str; 4] = ["length", "radius", "diameter", "angle"];
 
 /// 受け取る項目。読み取りだけの `value`・`label`・`text_height` も、読んだものをそのまま渡せるように
 /// 断らない（使わない）。
-const KNOWN: [&str; 18] = [
+const KNOWN: [&str; 19] = [
     "type",
     "measures",
     "start",
@@ -34,6 +36,7 @@ const KNOWN: [&str; 18] = [
     "arc_at",
     "template",
     "text_at",
+    "text_place",
     "scale",
     "measure_factor",
     "value",
@@ -52,6 +55,7 @@ dimensions の各要素は measures と形（get_entities の geometry と同じ
 - radius・diameter: center, on（円周の上の点。矢印の先）\n\
 - angle: vertex（頂点）, start, end（2 本の線の上の点）, arc_at（弧が通る点）。測るのは arc_at のある側の角\n\
 どれも省略できる: template（文字のひな形。<> が測った値になる。例 \"4-<>\"、\"<>H7\"）, text_at（文字の位置。円の外に置くと引き出し線が付く）, \
+text_place（above = 線の上、between = 線を切って間に、level = 線を切って間に水平に。省略時は図面の既定）, \
 measure_factor（測った長さに掛ける倍率。省略時は図面の既定）。\n\
 scale は大きさ（1:100 の図なら 100。紙の上で文字が 2.5mm になる）。図面に決まっていれば省略でき、決まっていなければ必要で、\
 渡した値が図面の既定になる。寸法線どうしの間は 7 × scale が見やすい。\n\
@@ -130,7 +134,17 @@ fn dimension_from_json(item: &Map<String, Value>, style: DimStyle) -> Result<Dim
         return Err(format!("知らない項目です: {unknown}"));
     }
     let number = |key, or: f64| given(item, key).map_or(Ok(or), |v| number_from_json(v, key));
+    let text_place = match given(item, "text_place") {
+        Some(v) => {
+            let named = |place: &TextPlace| v.as_str() == Some(text_place_name(*place));
+            let known = TextPlace::ALL.map(text_place_name).join(" / ");
+            let place = TextPlace::ALL.into_iter().find(named);
+            place.ok_or_else(|| format!("text_place は {known} のどれかで指定してください"))?
+        }
+        None => style.text_place,
+    };
     let style = DimStyle {
+        text_place,
         scale: number("scale", style.scale)?,
         measure_factor: number("measure_factor", style.measure_factor)?,
         ..style
@@ -228,9 +242,9 @@ mod tests {
             { "measures": "length", "start": [0, 0], "end": [300, 400], "line_at": [0, 900],
               "angle": 0, "template": "4-<>" },
             { "measures": "radius", "center": [0, 0], "on": [50, 0], "text_at": [90, 30] },
-            { "measures": "diameter", "center": [0, 0], "on": ["25*2", 0] },
+            { "measures": "diameter", "center": [0, 0], "on": ["25*2", 0], "text_place": "between" },
             { "measures": "angle", "vertex": [0, 0], "start": [100, 0], "end": [0, 100],
-              "arc_at": [80, 80] },
+              "arc_at": [80, 80], "text_place": "level" },
         ])
     }
 
@@ -281,6 +295,7 @@ mod tests {
             json!({ "measures": "radius", "center": [0, 0], "on": [5, 0], "template": 3 }),
             json!({ "measures": "radius", "center": [0, 0], "on": [5, 0], "colour": "red" }),
             json!({ "measures": "radius", "center": [0, 0], "on": [5, 0], "scale": 0 }),
+            json!({ "measures": "radius", "center": [0, 0], "on": [5, 0], "text_place": "below" }),
         ] {
             let args = json!({ "dimensions": [good, bad], "scale": 1 });
             let why = rejected(&mut s, "add_dimension", args);
