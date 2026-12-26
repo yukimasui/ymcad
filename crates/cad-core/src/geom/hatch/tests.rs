@@ -98,6 +98,17 @@ fn dashes_start_at_the_base_and_shift_by_the_offset() {
     assert!(near(made[3].a, p(2.0, 3.0)) && near(made[3].b, p(2.0, 4.0)));
 }
 
+/// 模様の基点を通る線も、ほかの線と同じく引く（輪の片側で番号が -0、もう片側で 0 になる）。
+#[test]
+fn the_line_through_the_base_is_not_skipped() {
+    for turn in 0..8 {
+        let center = p(0.1, -0.2);
+        let hatch = Hatch::new(vec![circle(center, 10.0)], plain(FRAC_PI_4, 3.0)).unwrap();
+        let made = hatch.rotated(center, f64::from(turn) * FRAC_PI_4);
+        assert_eq!(made.pattern_lines().unwrap().len(), 7, "{turn}");
+    }
+}
+
 #[test]
 fn a_zero_dash_is_a_dot() {
     let mut dots = HatchLine::parallel(p(1.0, 1.0), 0.0, 2.0);
