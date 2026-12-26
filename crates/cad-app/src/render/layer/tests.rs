@@ -1,6 +1,6 @@
 //! 控えて手分けして描いたものが、1 つずつ描いたものと同じ絵になること。
 
-use super::super::{draw_entities, draw_entities_directly};
+use super::super::{draw_entities, draw_entities_directly, draw_preview};
 use super::apart;
 use crate::editing::EditSession;
 use crate::parallel::CHUNK;
@@ -17,6 +17,9 @@ const SCREEN: egui::Rect = egui::Rect {
     min: egui::pos2(13.0, 57.0),
     max: egui::pos2(813.0, 557.0),
 };
+
+/// 頂点の位置と色。
+type Triangle = [(egui::Pos2, egui::Color32); 3];
 
 /// 描くときの条件。
 #[derive(Clone)]
@@ -46,13 +49,34 @@ impl Scene {
         }
     }
 
-    /// 面のある三角形の、頂点の位置と色。描く順。
+    /// 図面を描いた三角形。
     fn triangles(
         &self,
         doc: &Document,
         resolved: &mut ResolvedInstances,
         is_direct: bool,
-    ) -> Vec<[(egui::Pos2, egui::Color32); 3]> {
+    ) -> Vec<Triangle> {
+        let draw = if is_direct {
+            draw_entities_directly
+        } else {
+            draw_entities
+        };
+        resolved.hide(self.hidden);
+        self.triangles_of(|painter| {
+            draw(
+                painter,
+                doc,
+                &self.vp,
+                &self.selection,
+                resolved,
+                self.editing.as_ref(),
+                self.background,
+            );
+        })
+    }
+
+    /// `draw` で描いた、面のある三角形。描く順。
+    fn triangles_of(&self, draw: impl FnOnce(&egui::Painter)) -> Vec<Triangle> {
         let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
         let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -61,21 +85,7 @@ impl Scene {
         let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("test"));
         let painter = egui::Painter::new(ctx.clone(), layer, self.clip);
         assert!((painter.pixels_per_point() - self.pixels_per_point).abs() < 0.001);
-        let draw = if is_direct {
-            draw_entities_directly
-        } else {
-            draw_entities
-        };
-        resolved.hide(self.hidden);
-        draw(
-            &painter,
-            doc,
-            &self.vp,
-            &self.selection,
-            resolved,
-            self.editing.as_ref(),
-            self.background,
-        );
+        draw(&painter);
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         let meshes = ctx.tessellate(output.shapes, self.pixels_per_point);
@@ -286,4 +296,34 @@ fn a_line_drawn_after_the_drawing_is_kept_apart() {
     let mut output = ctx.end_pass();
     output.textures_delta.clear();
     assert_eq!(ctx.tessellate(output.shapes, 1.0).len(), 3);
+}
+
+/// 何万個も動かしている間の仮の形が、1 つずつ描いたものと同じ絵になること。塗りとの前後も同じ。
+#[test]
+fn a_large_preview_looks_the_same() {
+    let count = u32::try_from(2 * CHUNK + 100).expect("小さい");
+    for contents in [Contents::Mixed, Contents::Instances] {
+        let doc = drawing(contents, count / 2, 9);
+        let geoms = doc.entities().iter().map(|(_, e)| e.geom.clone());
+        let geoms: Vec<Geometry> = geoms.collect();
+        let half = side(count / 2) * 0.5;
+        let scene = Scene::new(Point2::new(half, half), 300.0 / half);
+        let together = scene.triangles_of(|painter| {
+            draw_preview(
+                painter,
+                &scene.vp,
+                &doc,
+                &geoms,
+                &mut ResolvedInstances::new(),
+            );
+        });
+        let single = scene.triangles_of(|painter| {
+            let resolved = &mut ResolvedInstances::new();
+            for geom in geoms.chunks(1) {
+                draw_preview(painter, &scene.vp, &doc, geom, resolved);
+            }
+        });
+        assert!(single.len() > 1000);
+        assert!(together == single, "{contents:?}");
+    }
 }
