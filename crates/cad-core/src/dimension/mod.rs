@@ -13,7 +13,7 @@ mod style;
 
 pub use parts::{DimFill, DimParts};
 pub use shape::{DimShape, Dimension};
-pub use style::{ArrowShape, DimStyle};
+pub use style::{ArrowShape, DimStyle, TextPlace};
 
 #[cfg(test)]
 mod tests;

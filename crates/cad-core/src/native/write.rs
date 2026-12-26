@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::component::{DefinitionId, ParamDecl, Slot, Value};
-use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
+use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension, TextPlace};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
@@ -23,8 +23,8 @@ use crate::layer::{ColorSpec, Layer, LayerId, LineType};
 use crate::text::{HAlign, TextAlign, VAlign};
 
 use super::{
-    color_tag, dim_flags, dim_shape, expr_tag, hatch_fill, kind, layer_flags, linetype, option_tag,
-    param_type, placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC,
+    color_tag, dim_flags, dim_shape, dim_text_place, expr_tag, hatch_fill, kind, layer_flags,
+    linetype, option_tag, param_type, placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC,
 };
 
 /// 図面をネイティブ形式のバイト列にする。
@@ -553,6 +553,11 @@ fn write_dim_style(w: &mut Writer, s: &DimStyle) {
         flags |= dim_flags::THOUSANDS;
     }
     w.u8(flags);
+    w.u8(match s.text_place {
+        TextPlace::Above => dim_text_place::ABOVE,
+        TextPlace::Between => dim_text_place::BETWEEN,
+        TextPlace::Level => dim_text_place::LEVEL,
+    });
 }
 
 /// 矢印の形の番号。**既存の値は変えない。**

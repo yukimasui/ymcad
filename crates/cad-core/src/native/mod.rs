@@ -106,10 +106,11 @@ pub(crate) const MAGIC: &[u8; 8] = b"YMCAD\x1a\0\0";
 /// | 5 | 文字（図形の種類 [`kind::TEXT`] と、その束縛の [`slot_tag`]） |
 /// | 6 | 寸法（図形の種類 [`kind::DIMENSION`]）と、図面の設定（現在レイヤと、これから置く寸法の見た目） |
 /// | 7 | 塗り（図形の種類 [`kind::HATCH`]） |
+/// | 8 | 寸法の見た目の、文字の位置（[`dim_text_place`]） |
 ///
 /// **古い版は読めるまま保つ。** 追加は常に既存の並びの**後ろ**へ足すか、
 /// 図形の新しい種類（[`kind`]）として足す。
-pub(crate) const FORMAT_VERSION: u32 = 7;
+pub(crate) const FORMAT_VERSION: u32 = 8;
 
 /// コンポーネント定義セクションが入った最初の版。
 pub(crate) const VERSION_WITH_COMPONENTS: u32 = 2;
@@ -130,6 +131,9 @@ pub(crate) const VERSION_WITH_SETTINGS: u32 = 6;
 
 /// 塗りが入った最初の版。
 pub(crate) const VERSION_WITH_HATCHES: u32 = 7;
+
+/// 寸法の文字の位置が入った最初の版。前の版の寸法は、線の上。
+pub(crate) const VERSION_WITH_DIM_TEXT_PLACE: u32 = 8;
 
 /// 標準のファイル拡張子（ドットなし）。
 pub const EXTENSION: &str = "ymc";
@@ -201,6 +205,16 @@ pub(crate) mod dim_flags {
     pub const TRIM_ZEROS: u8 = 1 << 0;
     /// 3 桁ごとに区切る。
     pub const THOUSANDS: u8 = 1 << 1;
+}
+
+/// 寸法の文字の位置を表すタグ（形式 v8 以降）。**既存の値は変えない。**
+pub(crate) mod dim_text_place {
+    /// 線の上。
+    pub const ABOVE: u8 = 0;
+    /// 線の間。
+    pub const BETWEEN: u8 = 1;
+    /// 線の間に、水平に。
+    pub const LEVEL: u8 = 2;
 }
 
 /// インスタンスの配置に付くフラグのビット位置。

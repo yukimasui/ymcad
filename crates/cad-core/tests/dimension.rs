@@ -9,7 +9,7 @@ use cad_core::command::{
     MoveEntities, RotateEntities, ScaleEntities, StretchEntities,
 };
 use cad_core::component::{place, resolve, unplace, Placement};
-use cad_core::dimension::ArrowShape;
+use cad_core::dimension::{ArrowShape, TextPlace};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
 use cad_core::native::{read, write};
@@ -168,6 +168,7 @@ fn full_doc() -> Document {
         ext_offset: 0.0,
         ext_overrun: 1.0 / 7.0,
         text_gap: 0.9,
+        text_place: TextPlace::Between,
         scale: 100.0,
         decimals: 3,
         angle_decimals: 0,
