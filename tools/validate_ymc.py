@@ -35,7 +35,7 @@ from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 6
+MAX_KNOWN_VERSION = 7
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
@@ -48,6 +48,8 @@ VERSION_WITH_TEXT = 5
 VERSION_WITH_DIMENSIONS = 6
 # 図面の設定（現在レイヤと、これから置く寸法の見た目）が入った最初の版。
 VERSION_WITH_SETTINGS = 6
+# 塗り（図形の種類 9）が入った最初の版。
+VERSION_WITH_HATCHES = 7
 
 KIND_NAMES = {
     0: "line",
@@ -59,6 +61,7 @@ KIND_NAMES = {
     6: "polyline_arcs",  # 円弧の区間（ふくらみ）を 1 つでも持つポリライン
     7: "text",
     8: "dimension",
+    9: "hatch",
 }
 # 束縛スロットの最後の番号。
 LAST_SLOT = 20
@@ -74,6 +77,9 @@ MAX_DIM_ARROW = 4
 MAX_DIM_DECIMALS = 8
 # 末尾の 0 を消す | 3 桁ごとに区切る。
 DIM_KNOWN_FLAGS = 0b11
+# 塗り方。
+HATCH_SOLID = 0
+HATCH_LINES = 1
 # 文字の中身の字数の上限。
 MAX_TEXT_CHARS = 100_000
 # 長さを 0 とみなす幅。Rust 側の geom/tolerance.rs の EPS_LEN / EPS_REL と揃える。
@@ -121,7 +127,7 @@ MAX_FUNC2 = 3
 MAX_EXPR_DEPTH = 64
 
 # 図形ごとの固定長ペイロードに含まれる f64 の個数。
-# polyline・polyline_arcs・instance・text・dimension は可変長なので別扱い。
+# polyline・polyline_arcs・instance・text・dimension・hatch は可変長なので別扱い。
 FIXED_F64_COUNT = {0: 4, 1: 3, 2: 5, 3: 4}
 
 
@@ -629,6 +635,66 @@ def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
     return numbers
 
 
+def check_loop_size(flat: list[float], where: str) -> None:
+    """輪の広さと長さが、数で表せる大きさか。座標が 1 つずつ有限でも、掛けたり足したりすると溢れることがある。"""
+    points = list(zip(flat[0::3], flat[1::3]))
+    length = reach = 0.0
+    for (ax, ay), (bx, by), bulge in zip(points, points[1:] + points[:1], flat[2::3]):
+        # ymcad と同じく 2 乗してから足す（`hypot` は溢れない）。
+        chord = math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+        reach = max(reach, abs(bulge) * chord / 2.0)  # 弦から弧の頂点までの高さ。
+        length += chord * (math.atan(bulge) * (bulge + 1.0 / bulge) if bulge else 1.0)
+    width, height = (max(axis) - min(axis) + 2.0 * reach for axis in zip(*points))
+    if not (math.isfinite(width * height) and math.isfinite(length)):
+        raise ValidationError(f"{where} が大きすぎます")
+
+
+def read_hatch(c: Cursor, where: str, version: int) -> list[float]:
+    """塗りの中身を読んで検査し、有限でなければならない数の並びを返す。"""
+    if version < VERSION_WITH_HATCHES:
+        raise ValidationError(
+            f"{where}: 形式 v{version} に塗りはありません（v{VERSION_WITH_HATCHES} から）"
+        )
+    numbers: list[float] = []
+    loop_count = c.u32()
+    if loop_count == 0:
+        raise ValidationError(f"{where}（塗り）: 輪がありません")
+    for i in range(loop_count):
+        n = c.u32()
+        flat = [c.f64() for _ in range(3 * n)]
+        # 円弧の区間があれば 2 つの頂点で囲める（半円 2 つで円）。
+        if n < (2 if any(b != 0.0 for b in flat[2::3]) else 3):
+            raise ValidationError(f"{where}（塗り）: 輪 {i} の頂点が足りません（{n}）")
+        numbers += flat
+        if all(map(math.isfinite, flat)):
+            check_loop_size(flat, f"{where}（塗り）: 輪 {i}")
+    fill = c.u8()
+    if fill == HATCH_SOLID:
+        return numbers
+    if fill != HATCH_LINES:
+        raise ValidationError(f"{where}（塗り）: 未知の塗り方 {fill}")
+    family_count = c.u32()
+    if family_count == 0:
+        raise ValidationError(f"{where}（塗り）: 模様の線がありません")
+    for i in range(family_count):
+        angle, base_x, base_y, dx, dy = (c.f64() for _ in range(5))
+        dashes = [c.f64() for _ in range(c.u32())]
+        numbers += [angle, base_x, base_y, dx, dy, *dashes]
+        if not all(map(math.isfinite, numbers)):
+            continue  # 呼び出し側が断る。
+        # 隣の線への移動のうち、線に直角な成分が線の間隔。
+        spacing = dy * math.cos(angle) - dx * math.sin(angle)
+        if spacing == 0.0 or not math.isfinite(spacing):
+            raise ValidationError(f"{where}（塗り）: 模様 {i} の線の間隔が使えません（{spacing}）")
+        if dashes and not any(dashes):
+            raise ValidationError(f"{where}（塗り）: 模様 {i} の破線の長さが 0 です")
+        if dashes and all(d < 0.0 for d in dashes):
+            raise ValidationError(f"{where}（塗り）: 模様 {i} の破線がすき間だけです")
+        if not math.isfinite(sum(map(abs, dashes))):
+            raise ValidationError(f"{where}（塗り）: 模様 {i} の破線の長さの合計が大きすぎます")
+    return numbers
+
+
 def read_entity(
     c: Cursor,
     where: str,
@@ -712,6 +778,8 @@ def read_entity(
         flat = read_text(c, where, version)
     elif kind == 8:  # dimension
         flat = read_dimension(c, where, version)
+    elif kind == 9:  # hatch
+        flat = read_hatch(c, where, version)
     else:
         flat = [c.f64() for _ in range(FIXED_F64_COUNT[kind])]
 

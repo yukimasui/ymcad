@@ -80,6 +80,7 @@ pub fn can_offset(geom: &Geometry) -> Result<()> {
         )),
         Geometry::Text(_) => Err(CadError::NotEditable("文字は平行にずらせません")),
         Geometry::Dimension(_) => Err(CadError::NotEditable("寸法は平行にずらせません")),
+        Geometry::Hatch(_) => Err(CadError::NotEditable("塗りは平行にずらせません")),
     }
 }
 
@@ -165,7 +166,9 @@ pub fn offset(
             moved.into_iter().map(Geometry::Polyline).collect()
         }
         // `can_offset` が断っている。
-        Geometry::Instance(_) | Geometry::Text(_) | Geometry::Dimension(_) => Vec::new(),
+        Geometry::Instance(_) | Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Hatch(_) => {
+            Vec::new()
+        }
     };
     Ok(moved)
 }
@@ -221,7 +224,10 @@ impl Reach {
                 Self::new(left, left.abs())
             }
             Geometry::Polyline(line) => Self::of_polyline(line, p),
-            Geometry::Instance(_) | Geometry::Text(_) | Geometry::Dimension(_) => None,
+            Geometry::Instance(_)
+            | Geometry::Text(_)
+            | Geometry::Dimension(_)
+            | Geometry::Hatch(_) => None,
         }
     }
 

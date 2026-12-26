@@ -136,9 +136,11 @@ fn snap_bbox(geom: &Geometry, defs: &DefinitionTable) -> Aabb {
             .into_iter()
             .chain(d.line_ends())
             .fold(bbox, Aabb::union_point),
-        Geometry::Line(_) | Geometry::Circle(_) | Geometry::Xline(_) | Geometry::Instance(_) => {
-            bbox
-        }
+        Geometry::Line(_)
+        | Geometry::Circle(_)
+        | Geometry::Xline(_)
+        | Geometry::Hatch(_)
+        | Geometry::Instance(_) => bbox,
     }
 }
 

@@ -2,7 +2,7 @@
 
 use cad_core::dxf::read::{self, ReadReport};
 use cad_core::geom::tolerance::is_zero_len;
-use cad_core::geom::{Point2, Vec2};
+use cad_core::geom::{HatchFill, Point2, Vec2};
 use cad_core::{AciColor, ColorSpec, Entity, Geometry};
 
 /// グループコード 1 組。
@@ -559,14 +559,19 @@ fn outlines(report: &ReadReport) -> Vec<(Vec<(f64, f64)>, bool)> {
     let one = |shape: &Geometry| match shape {
         Geometry::Line(l) => (vec![(l.a.x, l.a.y), (l.b.x, l.b.y)], false),
         Geometry::Polyline(q) => (q.points().map(|q| (q.x, q.y)).collect(), q.closed),
-        _ => panic!("線のはず: {shape:?}"),
+        // 塗りは、いつも閉じている。
+        Geometry::Hatch(h) if h.fill == HatchFill::Solid && h.loops.len() == 1 => {
+            let ring = h.loops[0].points();
+            (ring.map(|q| (q.x, q.y)).collect(), true)
+        }
+        _ => panic!("線か塗りのはず: {shape:?}"),
     };
     shapes(report).iter().map(one).collect()
 }
 
-/// 塗りは、輪郭の閉じたポリライン。角は 1・2・4・3 の順につなぐ。
+/// `SOLID` と `TRACE` は塗り。角は 1・2・4・3 の順につなぐ。つぶれて線になったものだけは、線にする。
 #[test]
-fn filled_shapes_are_drawn_as_outlines() {
+fn filled_shapes_are_filled() {
     let [a, b, c, d] = [(0.0, 0.0), (4.0, 0.0), (0.0, 3.0), (4.0, 3.0)];
     let back = g(210, 0) + &g(220, 0) + &g(230, -1);
     let report = entities(
@@ -584,9 +589,19 @@ fn filled_shapes_are_drawn_as_outlines() {
         (vec![a, b], false),
     ];
     assert_eq!(outlines(&report), expected);
-    let expected = "塗りつぶし 5 件は、輪郭だけを読み込みました";
+    let is_hatch = |g: &&Geometry| matches!(g, Geometry::Hatch(_));
+    assert_eq!(shapes(&report).iter().filter(is_hatch).count(), 4);
+    let expected = "塗りつぶし 1 件は、輪郭だけを読み込みました";
     assert_eq!(report.warnings, [expected]);
-    assert_eq!(lost(&report), [("塗りつぶし", 5)]);
+    assert_eq!(lost(&report), [("塗りつぶし", 1)]);
+    // 書くと、同じ `SOLID` に戻る。
+    let written = cad_core::dxf::write::write_to_string(&report.document);
+    assert_eq!(written.text.matches("\nSOLID\n").count(), 4);
+    assert!(!written.text.contains("*X"));
+    assert_eq!(shapes(&read_ok(&written.text)), {
+        // 塗りは、ほかの図形より先に書く。
+        shapes(&report)
+    });
 
     // 点につぶれたもの・角の足りないもの・値の壊れたもの。
     let report = entities(
@@ -733,7 +748,7 @@ fn lost_shapes_say_whether_their_lines_are_in_the_drawing() {
     let blocks = block("*D1", &line("0", 0, 1.0));
     let read = picture("DIMENSION", "*D1", "");
     let missing = picture("DIMENSION", "*D9", "");
-    let solid = g(0, "SOLID") + &at(10, 0.0, 0.0) + &at(11, 5.0, 0.0) + &at(12, 0.0, 5.0);
+    let flat = g(0, "SOLID") + &at(10, 0.0, 0.0) + &at(11, 5.0, 0.0) + &at(12, 0.0, 0.0);
     let of = |entities: &str| {
         let report = drawing(&blocks, entities);
         let lost = report.lost.iter();
@@ -742,7 +757,7 @@ fn lost_shapes_say_whether_their_lines_are_in_the_drawing() {
     };
     let dimension = |count, is_drawn| ("寸法".to_owned(), count, is_drawn);
     let fill = ("塗りつぶし".to_owned(), 1, true);
-    assert_eq!(of(&(read.repeat(2) + &solid)), [dimension(2, true), fill]);
+    assert_eq!(of(&(read.repeat(2) + &flat)), [dimension(2, true), fill]);
     let apart = [dimension(1, false), dimension(1, true)];
     assert_eq!(of(&(read + &missing)), apart);
 }

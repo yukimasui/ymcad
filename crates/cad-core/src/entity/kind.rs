@@ -2,7 +2,7 @@
 
 use crate::component::{self, DefinitionTable, Instance};
 use crate::dimension::Dimension;
-use crate::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Vec2, Xline};
+use crate::geom::{Aabb, Arc, Circle, Hatch, Line, Point2, Polyline, Vec2, Xline};
 use crate::group::GroupId;
 use crate::layer::{ColorSpec, LayerId};
 use crate::text::Text;
@@ -24,6 +24,8 @@ pub enum Geometry {
     Text(Text),
     /// 寸法。大きいので箱に入れる（数の多い線分の `Entity` まで太らせない）。
     Dimension(Box<Dimension>),
+    /// 塗り（ハッチング）。
+    Hatch(Hatch),
     /// 配置されたコンポーネント（[`crate::component`] を参照）。
     ///
     /// 中身は自分では持たず、定義を ID で参照する。
@@ -54,6 +56,7 @@ impl Geometry {
             Self::Polyline(p) => p.bbox(),
             Self::Text(t) => t.bbox(),
             Self::Dimension(d) => d.bbox(),
+            Self::Hatch(h) => h.bbox(),
             Self::Instance(i) => component::instance_bbox(i, defs),
         }
     }
@@ -71,6 +74,8 @@ impl Geometry {
             Self::Polyline(pl) => pl.dist_to(p),
             Self::Text(t) => t.dist_to(p),
             Self::Dimension(d) => d.dist_to(p),
+            // 塗った所の中では 0。ほかの図形と重なるときにどちらを拾うかは、選ぶ側が決める。
+            Self::Hatch(h) => h.dist_to(p),
             Self::Instance(i) => component::instance_dist_to(i, defs, p),
         }
     }
@@ -100,6 +105,7 @@ impl Geometry {
             Self::Polyline(_) => "LWPOLYLINE",
             Self::Text(_) => "TEXT",
             Self::Dimension(_) => "DIMENSION",
+            Self::Hatch(_) => "HATCH",
             // DXF R12 の INSERT 相当。
             Self::Instance(_) => "INSERT",
         }
@@ -122,6 +128,7 @@ impl Geometry {
     /// | ポリライン | 頂点・ふくらみが非有限、頂点が 2 未満、閉じた形にできない頂点数（[`Polyline::can_close`]。直線だけなら 3 要る）、開いているのに最後の頂点にふくらみがある、全頂点が同一点、円弧の区間が大きすぎて範囲を f64 で表せない |
     /// | 文字 | [`Text::validate`] に通らない（数が非有限、高さ・倍率・折り返しの幅が 0 以下、見える文字が無い、改行のほかの制御文字がある） |
     /// | 寸法 | [`Dimension::validate`] に通らない（数が非有限、測る長さや角度が 0、大きさ・尺度が 0 以下、出す文字が使えない） |
+    /// | 塗り | [`Hatch::validate`] に通らない（数が非有限、開いた輪、面積の無い輪、線の間隔が 0 の模様） |
     /// | インスタンス | 配置が [`crate::component::Placement::new`] の検証に通らない（基点・回転が非有限、倍率が 0 以下） |
     ///
     /// 開始角と終了角がトレランス内で一致する円弧は**拒まない**。[`Arc::sweep`] の約束どおり
@@ -200,6 +207,7 @@ impl Geometry {
             }
             Self::Text(t) => t.validate()?,
             Self::Dimension(d) => d.validate()?,
+            Self::Hatch(h) => h.validate()?,
             Self::Instance(i) => {
                 let pl = i.placement;
                 component::Placement::new(pl.origin, pl.rotation, pl.scale, pl.flipped)?;
@@ -219,6 +227,7 @@ impl Geometry {
             Self::Polyline(p) => Self::Polyline(p.translated(v)),
             Self::Text(t) => Self::Text(t.translated(v)),
             Self::Dimension(d) => Self::Dimension(Box::new(d.translated(v))),
+            Self::Hatch(h) => Self::Hatch(h.translated(v)),
             // 中身は触らず、配置の基点だけを動かす。
             Self::Instance(i) => {
                 let mut p = i.placement;
@@ -278,6 +287,8 @@ impl Geometry {
             }
             // 動くのは範囲内の測る点だけ。値も変わる。
             Self::Dimension(d) => Self::Dimension(Box::new(d.stretched(regions, delta))),
+            // ポリラインと同じ。模様は、全部の頂点が動くときだけ一緒に動く。
+            Self::Hatch(h) => Self::Hatch(h.stretched(inside, delta)),
             // インスタンスは変形できない。AutoCAD と同じく、基点が範囲に入っていれば
             // 全体を平行移動し、そうでなければ動かさない。
             Self::Instance(i) => {
@@ -311,6 +322,7 @@ impl Geometry {
             Self::Polyline(p) => Self::Polyline(p.map_points(rot)),
             Self::Text(t) => Self::Text(t.rotated(center, angle)),
             Self::Dimension(d) => Self::Dimension(Box::new(d.rotated(center, angle))),
+            Self::Hatch(h) => Self::Hatch(h.rotated(center, angle)),
             // 基点を回し、配置の回転角に加える。中身は触らない。
             Self::Instance(i) => {
                 let mut pl = i.placement;
@@ -349,6 +361,8 @@ impl Geometry {
             Self::Text(t) => Self::Text(t.scaled(center, factor)),
             // 値は factor 倍になる。文字と矢印の大きさは変わらない。
             Self::Dimension(d) => Self::Dimension(Box::new(d.scaled(center, factor))),
+            // 模様の間隔も factor 倍になる。
+            Self::Hatch(h) => Self::Hatch(h.scaled(center, factor)),
             // 基点を移し、配置の倍率にかける。
             //
             // `Placement` の不変条件は「倍率は正」なので、負の factor は絶対値へ回す。
@@ -402,6 +416,11 @@ impl Geometry {
             // 字は裏返さない（枠だけが鏡像の位置に来る）。
             Self::Text(t) => Self::Text(t.mirrored(axis)),
             Self::Dimension(d) => Self::Dimension(Box::new(d.mirrored(axis))),
+            Self::Hatch(h) => {
+                // 非退化なので axis.dir() は必ず Some。
+                let axis_angle = axis.dir().expect("非退化な axis のはず").angle();
+                Self::Hatch(h.mirrored(|v| reflect_point(axis, v), axis_angle))
+            }
             // 中身は触らず、配置だけを鏡像にする。
             //
             // インスタンスの変換を複素数で書くと `z → s·e^{iφ}·z + t`（非反転）または

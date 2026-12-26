@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 
 use cad_core::component::DefinitionTable;
-use cad_core::geom::Segment;
+use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, Geometry, LayerId};
 
@@ -55,6 +55,7 @@ pub enum Kind {
     Instance,
     Text,
     Dimension,
+    Hatch,
 }
 
 impl Kind {
@@ -70,6 +71,7 @@ impl Kind {
             Self::Instance => "配置",
             Self::Text => "文字",
             Self::Dimension => "寸法",
+            Self::Hatch => "塗り",
         }
     }
 }
@@ -86,6 +88,7 @@ pub fn kind_of(geom: &Geometry) -> Kind {
         Geometry::Instance(_) => Kind::Instance,
         Geometry::Text(_) => Kind::Text,
         Geometry::Dimension(_) => Kind::Dimension,
+        Geometry::Hatch(_) => Kind::Hatch,
     }
 }
 
@@ -328,6 +331,19 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             rows.extend(fields.map(|(label, field)| num(label, field)));
             rows
         }
+        Geometry::Hatch(h) => {
+            let mut rows = vec![Item::new("模様", hatch_kind(h))];
+            if h.pattern().is_some() {
+                rows.push(num("角度", F::HatchAngle));
+                rows.push(num("間隔", F::HatchSpacing));
+            }
+            let area = h
+                .area()
+                .map_or("形が細かすぎて計算できません".into(), fmt_num);
+            rows.push(Item::new("面積", area));
+            rows.push(Item::new("周の長さ", fmt_num(h.perimeter())));
+            rows
+        }
         // 中身と揃えは `properties_text.rs` が出す。
         Geometry::Text(_) => vec![
             num("位置 X", F::TextX),
@@ -338,6 +354,14 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("行送り", F::TextLineSpacing),
             num("折り返し", F::TextWrapWidth),
         ],
+    }
+}
+
+/// 塗りの模様の説明。模様の名前は図形に無いので、線の向きの数で言う。
+fn hatch_kind(hatch: &Hatch) -> String {
+    match &hatch.fill {
+        HatchFill::Solid => "塗りつぶし".to_owned(),
+        HatchFill::Lines(lines) => format!("線（{} 方向）", lines.len()),
     }
 }
 
@@ -439,7 +463,7 @@ impl Summary {
 /// 選択を要約する。図面に無い ID は数えない。
 #[must_use]
 pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
-    let mut counts = [0usize; 8];
+    let mut counts = [0usize; 9];
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
@@ -465,6 +489,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Kind::Instance,
         Kind::Text,
         Kind::Dimension,
+        Kind::Hatch,
     ]
     .into_iter()
     .zip(counts)

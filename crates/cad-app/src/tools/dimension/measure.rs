@@ -74,7 +74,8 @@ impl Target {
             Geometry::Xline(_)
             | Geometry::Instance(_)
             | Geometry::Text(_)
-            | Geometry::Dimension(_) => None,
+            | Geometry::Dimension(_)
+            | Geometry::Hatch(_) => None,
         }
     }
 

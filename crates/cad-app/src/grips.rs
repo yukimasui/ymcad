@@ -67,6 +67,8 @@ pub enum Handle {
     InstanceOrigin,
     /// 文字の揃えの基準点（図形ごと移動）。
     TextOrigin,
+    /// 塗りの範囲の真ん中（図形ごと移動）。
+    HatchMiddle,
     /// 半径・直径の寸法が測る円の中心（寸法ごと移動）。
     DimensionCenter,
     /// 寸法の測る点（[`cad_core::DimShape::measured_points`] の添字）。値が変わる。
@@ -97,6 +99,7 @@ impl Handle {
             | Self::XlineOrigin
             | Self::InstanceOrigin
             | Self::TextOrigin
+            | Self::HatchMiddle
             | Self::DimensionCenter => "図形ごと移動",
             Self::DimensionPoint(_) => "測る点を動かす",
             Self::DimensionLine(_) => "寸法線を動かす",
@@ -116,6 +119,7 @@ impl Handle {
                 | Self::XlineOrigin
                 | Self::InstanceOrigin
                 | Self::TextOrigin
+                | Self::HatchMiddle
                 | Self::DimensionCenter
                 | Self::Group(_)
         )
@@ -238,6 +242,8 @@ pub fn grips_of(geom: &Geometry) -> Vec<(Handle, Point2)> {
         Geometry::Xline(x) => vec![(Handle::XlineOrigin, x.origin)],
         Geometry::Instance(i) => vec![(Handle::InstanceOrigin, i.placement.origin)],
         Geometry::Text(t) => vec![(Handle::TextOrigin, t.position)],
+        // 輪の頂点には出さない。同じ所に縁の線の頂点があることが多く、どちらを掴んだのか分からない。
+        Geometry::Hatch(h) => vec![(Handle::HatchMiddle, h.bbox().center())],
         Geometry::Dimension(d) => {
             let text = (Handle::DimensionText, d.parts().text.position);
             if let DimShape::Radius { center, on } | DimShape::Diameter { center, on } = d.shape {
