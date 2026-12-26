@@ -60,6 +60,7 @@ mod text_rescue;
 mod trim_preview;
 mod trim_trace;
 mod unseen;
+mod view_moves;
 mod window_select;
 
 /// 画面の大きさ [px]。

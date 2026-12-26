@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 9] = [
+const TOOL_SOURCES: [&str; 10] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -43,6 +43,7 @@ const TOOL_SOURCES: [&str; 9] = [
     include_str!("../tools/grip.rs"),
     include_str!("../tools/offset.rs"),
     include_str!("../tools/text.rs"),
+    include_str!("../tools/view.rs"),
 ];
 
 /// 次の 1 点の決め方の言葉（`END`・`M2P` など）は、コマンドの名前・別名とも、ツールのオプションとも
@@ -554,6 +555,9 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("UNG").esc();
     w.esc().text("X").esc();
     w.esc().text("Z").text("E");
+    w.esc().text("Z").click(30.0, 1.0).esc();
+    w.esc().text("Z").text("O").esc();
+    w.esc().text("P").click(30.0, 1.0).esc();
     // コンポーネント
     w.esc()
         .text("B")
@@ -694,7 +698,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
 }
 
 /// スナップの印と、次の 1 点の決め方（`END`・`Shift`+右クリック）は、クリックで点を受け取る段階だけで
-/// 効く。名前・式・数値を打つ段階と、図形を指す段階、側だけを決める段階（OFFSET）では効かない。
+/// 効く。名前・式・数値を打つ段階と、図形を指す段階、側だけを決める段階（OFFSET）、見る範囲を決める段階
+/// （ZOOM・PAN）では効かない。
 #[test]
 fn snapping_works_exactly_where_a_click_gives_a_point() {
     let mut wrong = Vec::new();
@@ -704,7 +709,8 @@ fn snapping_works_exactly_where_a_click_gives_a_point() {
         let asks_point = built.items.iter().any(|a| a.key == "クリック")
             && s.wants_point()
             && !s.wants_entity()
-            && !s.takes_side();
+            && !s.takes_side()
+            && !matches!(*name, "ZOOM" | "PAN");
         if s.wants_snap() != asks_point {
             wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
         }

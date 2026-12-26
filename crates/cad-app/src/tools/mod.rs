@@ -21,6 +21,7 @@ pub mod grip;
 pub mod offset;
 pub mod param;
 pub mod text;
+pub mod view;
 
 use cad_core::command::Picked;
 use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
@@ -76,7 +77,7 @@ pub enum StepOutcome {
     ApplyAndContinue(Box<dyn Command>),
     /// [`Self::ApplyAndContinue`] に加えて、適用できたら 1 行知らせる（灰色）。
     ApplyContinueAndTell(Box<dyn Command>, String),
-    /// ビュー操作を行って終了する（ZOOM）。
+    /// ビュー操作を行って終了する（ZOOM・PAN）。
     View(ViewAction),
     /// 何も適用せずに終了する。
     ///
@@ -305,6 +306,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// いまの段階が、作図領域の点を受け取るか。受け取らなければ、スナップの印を出さない。
     fn takes_point(&self) -> bool {
         true
+    }
+
+    /// 点を、図形ではなく**見る範囲**を決めるのに使うか（ZOOM・PAN）。
+    ///
+    /// 真ならスナップを効かせない。図形の点に吸い付くと、囲んだつもりの窓からずれる。
+    fn frames_view(&self) -> bool {
+        false
     }
 
     /// `p` のクリックを、点として渡す前に断るなら、その理由。
@@ -852,8 +860,14 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "ZOOM",
         aliases: &["Z"],
-        summary: "表示範囲（全体 / 範囲）",
-        kind: CommandKind::Tool(|| Box::new(edit::ZoomTool)),
+        summary: "拡大する（窓 / 全体 / 前の表示 / 倍率）",
+        kind: CommandKind::Tool(|| Box::new(view::ZoomTool::default())),
+    },
+    CommandSpec {
+        name: "PAN",
+        aliases: &["P"],
+        summary: "表示を動かす（2 点。中ボタンのドラッグでも）",
+        kind: CommandKind::Tool(|| Box::new(view::PanTool::default())),
     },
     CommandSpec {
         name: "UNDO",

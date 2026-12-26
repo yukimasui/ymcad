@@ -104,7 +104,6 @@ impl Viewport {
 
     /// 画面中心のモデル座標。
     #[must_use]
-    #[allow(dead_code, reason = "Phase 3 の作図・描画で使う")]
     pub fn center(&self) -> Point2 {
         self.center
     }
@@ -137,7 +136,6 @@ impl Viewport {
         clippy::cast_possible_truncation,
         reason = "f64→f32 の縮小はこの関数の役目"
     )]
-    #[allow(dead_code, reason = "Phase 3 の作図・描画で使う")]
     pub fn model_to_screen_vec(&self, v: Vec2) -> egui::Vec2 {
         egui::vec2((v.x * self.scale) as f32, (-v.y * self.scale) as f32)
     }
@@ -196,6 +194,12 @@ impl Viewport {
     pub fn pan_px(&mut self, delta: egui::Vec2) {
         let d = self.screen_to_model_vec(delta);
         self.center -= d;
+    }
+
+    /// `center` を画面の真ん中に、`scale` の倍率で見せる。
+    pub fn look_at(&mut self, center: Point2, scale: f64) {
+        self.center = center;
+        self.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
     }
 
     /// `anchor` のスクリーン位置にあるモデル座標を固定したままズームする。

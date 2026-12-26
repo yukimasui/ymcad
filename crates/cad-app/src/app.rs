@@ -32,6 +32,7 @@ use crate::storage::Places;
 use crate::text_editor::TextEditor;
 use crate::tools::text::TextEntry;
 use crate::trace::Trace;
+use crate::view_history::{View, ViewHistory};
 use crate::viewport::Viewport;
 
 /// ZOOM ALL で使う既定の図面範囲（A3 横 420 × 297 mm）。
@@ -74,6 +75,8 @@ const DRAG_THRESHOLD_PX: f32 = 10.0;
 /// 動的入力がオフで効いていない間の、ステータスバーの `HINT` の ON の色の濃さ（Issue #27）。
 const HINT_DORMANT_OPACITY: f32 = 0.45;
 
+/// 前の表示がもう無いときの案内。
+const NO_PREVIOUS_VIEW: &str = "これより前の表示はありません";
 /// 全体表示の後、作図領域の大きさの変化に追わせる時間 [秒]。
 const FIT_SETTLE_SECONDS: f64 = 1.0;
 /// 履歴を広げても、作図領域・プロンプト・ステータスバーに残す高さ [px]。
@@ -250,6 +253,8 @@ pub struct CadApp {
     doc: Document,
     /// モデル空間とスクリーン空間の対応。
     viewport: Viewport,
+    /// 前の表示（ZOOM の `P`）の控え。
+    views: ViewHistory,
     /// コマンドライン・ツール・選択。
     session: Session,
     /// オブジェクトスナップ。
@@ -345,6 +350,7 @@ impl CadApp {
         Self {
             doc: Document::new(),
             viewport: Viewport::default(),
+            views: ViewHistory::default(),
             session: Session::new(),
             snap: SnapState::new(),
             drafting: Drafting::new(),
@@ -545,11 +551,28 @@ impl CadApp {
     fn apply_view_action(&mut self, action: ViewAction) {
         // 視点をほかへ動かしたら、前の全体表示には戻さない。
         self.fitting = None;
+        let now = View::of(&self.viewport);
+        match action {
+            ViewAction::Pan(_) | ViewAction::ZoomAt { .. } => self.views.before_moving(now),
+            ViewAction::Previous => {}
+            _ => self.views.before_jump(now),
+        }
         match action {
             ViewAction::Pan(delta) => self.viewport.pan_px(delta),
             ViewAction::ZoomAt { anchor, factor } => self.viewport.zoom_about(anchor, factor),
             ViewAction::ZoomExtents => self.fit(FitTo::Extents),
             ViewAction::ZoomAll => self.fit(FitTo::All),
+            ViewAction::ZoomWindow(b) => self.viewport.zoom_to_fit(b, 0.0),
+            ViewAction::ZoomTo(b) => self.viewport.zoom_to_fit(b, FIT_MARGIN),
+            ViewAction::ZoomBy(factor) => {
+                let middle = self.viewport.rect().center();
+                self.viewport.zoom_about(middle, factor);
+            }
+            ViewAction::PanBy(v) => self.viewport.pan_px(self.viewport.model_to_screen_vec(v)),
+            ViewAction::Previous => match self.views.back(now) {
+                Some(view) => view.show_in(&mut self.viewport),
+                None => self.session.cmdline.info(NO_PREVIOUS_VIEW),
+            },
             ViewAction::Reveal(b) => {
                 let seen = self.viewport.visible_model_rect();
                 if seen.contains_aabb(&b) {
@@ -894,6 +917,7 @@ impl CadApp {
         self.keep_fitting(ui, response.rect);
 
         let spent = self.press_is_spent(&response, ui);
+        self.views.set_time(ui.input(|i| i.time));
         for action in input::collect_view_actions(&response, ui, &self.viewport, self.pan_spent) {
             self.apply_view_action(action);
         }
@@ -1135,6 +1159,12 @@ impl CadApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.contains_pointer() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+
+        // クリックで決まる見る範囲（ZOOM の窓・PAN）。このフレームは今の視点で描き終えてから動かす。
+        for action in self.session.take_view_actions() {
+            self.apply_view_action(action);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -2002,6 +2032,8 @@ impl CadApp {
             doc: _,
             // 視点はここでは動かさない。開いたときの全体表示は `fitting` で行う。
             viewport: _,
+            // 開いたときに、前の図面で見ていた所を覚えてある。戻れば同じ座標の所を見られる。
+            views: _,
             session,
             snap,
             // 直交・極トラッキングは利用者の設定。
@@ -2191,6 +2223,9 @@ impl CadApp {
             }
             FileOutcome::Opened(notice) => {
                 self.drop_derived_state();
+                if self.initialized {
+                    self.views.before_jump(View::of(&self.viewport));
+                }
                 self.fitting = Some(Fitting::new(FitTo::Shapes));
                 self.tell(notice);
             }

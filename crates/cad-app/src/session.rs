@@ -345,10 +345,12 @@ impl Session {
     /// カーソルを図形の点へ吸い付けるか。次の 1 点の決め方（[`aim`]）を選べるのも、この間だけ。
     ///
     /// 名前・式・数値を打つ段階では偽。印を出すと、クリックで決まるように見える。
-    /// クリックで側だけを決める段階でも偽（[`Self::takes_side`]）。
+    /// クリックで側だけを決める段階（[`Self::takes_side`]）と、見る範囲を決める段階
+    /// （[`Tool::frames_view`]）でも偽。
     #[must_use]
     pub fn wants_snap(&self) -> bool {
-        self.takes_point() && !self.takes_side()
+        let frames_view = self.tool.as_ref().is_some_and(|t| t.frames_view());
+        self.takes_point() && !self.takes_side() && !frames_view
     }
 
     /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
@@ -2124,7 +2126,7 @@ impl Session {
 }
 
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
-fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
+pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     let bounds = |entity: &Entity| {
