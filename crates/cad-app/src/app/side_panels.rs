@@ -18,21 +18,40 @@ impl CadApp {
         // プロパティに打ちかけた値は、いちばん下のそのパネルを描くときに確定する。上のパネルを押して図面が
         // 先に変わると、値が捨てられるので、適用は全部描いた後にする。
         let mut later = Vec::new();
+        let mut insert = None;
+        let had_reason = self.properties_panel.reason().is_some();
         side.show(ui, &open, |part, ui| match part {
             Part::Layers => later.extend(self.layer_body(ui)),
-            Part::Components => self.component_body(ui),
+            Part::Components => {
+                let (commands, request) = self.component_body(ui);
+                later.extend(commands);
+                insert = request;
+            }
             Part::Properties => self.properties_body(ui),
         });
         self.side = side;
-        if !later.is_empty() {
+        let act = self.side.take_act();
+        if !later.is_empty() || insert.is_some() || act.is_some() {
             ui.ctx().request_repaint();
+            // 値を確定できなかった理由は、図面が変わるかパネルが消えると、読む前に消える。
+            let reason = self.properties_panel.reason().filter(|_| !had_reason);
+            if let Some(reason) = reason {
+                let text = format!("打った値は入りませんでした: {reason}");
+                self.session.cmdline.error(text);
+            }
         }
         for command in later {
             self.session.apply_external(command, &mut self.doc);
         }
+        if let Some(PanelRequest::Insert(def)) = insert {
+            // 名前を打たせずに INSERT を始める。
+            self.session.start_tool_directly(
+                Box::new(crate::tools::component::InsertTool::for_definition(def)),
+                &mut self.doc,
+            );
+        }
         // たたむ・閉じるのも、打ちかけの値が確定した後。
-        if let Some((part, act)) = self.side.take_act() {
-            ui.ctx().request_repaint();
+        if let Some((part, act)) = act {
             match act {
                 Act::Fold => self.set_folded(part, !self.side.is_folded(part)),
                 Act::Close => {
@@ -144,23 +163,17 @@ impl CadApp {
         self.session.apply_external(command, &mut self.doc);
     }
 
-    fn component_body(&mut self, ui: &mut egui::Ui) {
-        let (commands, request) = self.component_panel.show(
+    /// コンポーネントパネルの中身。返すコマンドと依頼は、列を全部描いてから効かせる。
+    fn component_body(
+        &mut self,
+        ui: &mut egui::Ui,
+    ) -> (Vec<Box<dyn cad_core::Command>>, Option<PanelRequest>) {
+        self.component_panel.show(
             ui,
             &self.doc,
             &self.session.selection,
             self.session.editing(),
-        );
-        for cmd in commands {
-            self.session.apply_external(cmd, &mut self.doc);
-        }
-        if let Some(PanelRequest::Insert(def)) = request {
-            // 名前を打たせずに INSERT を始める。
-            self.session.start_tool_directly(
-                Box::new(crate::tools::component::InsertTool::for_definition(def)),
-                &mut self.doc,
-            );
-        }
+        )
     }
 
     fn properties_body(&mut self, ui: &mut egui::Ui) {
