@@ -54,9 +54,11 @@ pub struct Stage {
     /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
     /// （`Tool::click_confirms_typed`）。
     pub click_confirms: bool,
-    /// 打ちかけの文字があると、クリックはその位置を使わず（値で決まるか、断られる）、`Esc` は文字だけを
-    /// 消す段階（`Session::settles_typed`）。
+    /// 打ちかけの文字があると、クリックはその位置や図形を使わない段階（値で決まるか、断られる。
+    /// `Session::settles_typed`）。
     pub settles_typed: bool,
+    /// 打ちかけの文字があると、`Esc` は文字だけを消す（`Session::escape_clears_typed`）。
+    pub escape_clears: bool,
     /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
     pub esc: Option<&'static str>,
 }
@@ -165,9 +167,11 @@ pub fn build(
         // 「…の中をクリック」は、図形ではなく線で囲まれた所を指す（HATCH）。
         let is_inside = p.head.contains("の中をクリック");
         let what = ["図形を指す", "線で囲まれた所を指す"][usize::from(is_inside)];
-        items.push(Action::new("クリック", what));
-        let extra = stage.pointer_hints.iter();
-        items.extend(extra.map(|(key, text)| Action::new(*key, *text)));
+        if !(typed && stage.settles_typed) {
+            items.push(Action::new("クリック", what));
+            let extra = stage.pointer_hints.iter();
+            items.extend(extra.map(|(key, text)| Action::new(*key, *text)));
+        }
         if let Some(d) = dim {
             items.extend(dimension_items(d));
         }
@@ -270,7 +274,7 @@ pub fn build(
         esc = Some(Action::new("Esc", what));
         split_escape(&mut enter);
     }
-    if typed && stage.settles_typed {
+    if typed && stage.escape_clears {
         esc = Some(Action::new("Esc", "入力を消す"));
         split_escape(&mut enter);
     }
@@ -402,6 +406,7 @@ mod tests {
         can_step_back: false,
         click_confirms: false,
         settles_typed: true,
+        escape_clears: true,
         esc: None,
     };
 

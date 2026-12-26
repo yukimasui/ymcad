@@ -2911,7 +2911,7 @@ impl eframe::App for CadApp {
         self.session
             .cmdline
             .set_dimension_base(dimension_base, dimension_kind);
-        let escape_clears = self.session.settles_typed();
+        let escape_clears = self.session.escape_clears_typed();
         self.session.cmdline.set_escape_clears(escape_clears);
         // 文字を打っている間も、モーダルが出ているときと同じくコマンドラインを休ませる。
         let resting = self.files.is_modal() || self.session.text_entry().is_some();

@@ -1497,10 +1497,17 @@ impl CommandLine {
         }
     }
 
-    /// 入力欄に打ちかけの文字があるか。
+    /// 入力欄に打ちかけの文字があるか。空白だけなら、打ちかけとは見なさない。
     #[must_use]
     pub fn has_input(&self) -> bool {
-        !self.input.is_empty()
+        !self.input.trim().is_empty()
+    }
+
+    /// 空白だけの入力を消す。変換中は触らない（ADR-0002）。
+    pub fn drop_blank_input(&mut self) {
+        if !self.composing && !self.has_input() {
+            self.input.clear();
+        }
     }
 
     /// `Enter` が押されたのと同じ確定を頼む（作図領域の右クリック。ADR-0052）。
@@ -1596,10 +1603,11 @@ impl CommandLine {
                 self.input.clear();
                 return None;
             }
-            if self.escape_clears && !self.input.is_empty() {
+            if self.escape_clears && self.has_input() {
                 self.input.clear();
                 return None;
             }
+            self.drop_blank_input();
             return Some(Submission::Cancel);
         }
 

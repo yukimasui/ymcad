@@ -260,43 +260,28 @@ fn click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
     settle(h);
 }
 
-/// Esc で閉じた記憶が、コマンドの実行をまたいで残らないこと。
+/// Esc で閉じた記憶が、コマンドの実行をまたいで残らないこと（PR #21 の再レビュー）。
 ///
-/// コマンド実行中は候補を作り直さないので、閉じたときと同じ文字列が入力欄に
-/// 残ったままコマンドが終わると、候補が出ないことがあった（PR #21 の再レビュー）。
+/// 残ると、終わった後に閉じたときと同じ文字を打っても、候補が出ない。
 #[test]
 fn dismissed_suggestions_do_not_outlive_a_command() {
     for on in [false, true] {
         let mut h = app_with_dynamic(on);
         hover(&mut h, P1);
-        type_text(&mut h, "L");
-        press(&mut h, egui::Key::Enter);
-        click(&mut h, P1);
-        click(&mut h, P2);
-        press(&mut h, egui::Key::Enter);
-        type_text(&mut h, "LMC");
+        type_text(&mut h, "C");
         press(&mut h, egui::Key::Escape);
         assert!(
             !h.state().session.cmdline.suggestions_visible(),
             "前提: 閉じた"
         );
-        // 閉じた後の Enter は打った文字のとおり（LMC = LAYMCUR）に実行される。
+        // 閉じた後の Enter は打った文字のとおり（C = CIRCLE）に実行される。
         press(&mut h, egui::Key::Enter);
-        assert!(h.state().session.has_active_tool(), "前提: LAYMCUR 実行中");
+        assert!(h.state().session.has_active_tool(), "前提: CIRCLE 実行中");
+        click(&mut h, P1);
+        click(&mut h, P2);
+        assert_eq!(h.state().doc.entities().len(), 1, "前提: 円ができた");
 
-        // 実行中に同じ文字を打っておき、クリックだけでコマンドを終える。図形を指す段階なので、文字は残る。
-        type_text(&mut h, "LMC");
-        click(&mut h, P1.lerp(P2, 0.3));
-        assert!(
-            !h.state().session.has_active_tool(),
-            "前提: LAYMCUR が終わった"
-        );
-        assert_eq!(
-            h.state().session.cmdline.input(),
-            "LMC",
-            "前提: 入力が残っている"
-        );
-
+        type_text(&mut h, "C");
         assert!(
             h.state().session.cmdline.suggestions_visible(),
             "コマンドが終われば候補が出る（動的入力 {on}）"
@@ -530,8 +515,12 @@ fn arrow_keys_pick_a_suggestion_in_both_modes() {
         hover(&mut h, P1);
         type_text(&mut h, "L");
         assert!(h.state().session.cmdline.suggestions_visible(), "前提");
-        press(&mut h, egui::Key::ArrowDown);
-        press(&mut h, egui::Key::ArrowDown);
+        let offered = crate::tools::suggestions("L");
+        let layer = offered.iter().position(|c| c.name == "LAYER");
+        // 1 回目で先頭を選ぶ。
+        for _ in 0..=layer.expect("候補にある") {
+            press(&mut h, egui::Key::ArrowDown);
+        }
         press(&mut h, egui::Key::Enter);
         assert_eq!(input_lines(&h), vec!["> LAYER"], "動的入力 {on}");
         assert!(h.state().layer_panel.is_open(), "動的入力 {on}");

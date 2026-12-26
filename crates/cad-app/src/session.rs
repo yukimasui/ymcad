@@ -380,8 +380,9 @@ impl Session {
             option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
-            click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
+            click_confirms: self.click_confirms_typed(),
             settles_typed: self.settles_typed(),
+            escape_clears: self.escape_clears_typed(),
             can_step_back: self.can_step_back() || self.aim.is_between(),
             esc: self.aim_escape(),
         })
@@ -820,11 +821,10 @@ impl Session {
     /// ぶん傾くため。
     #[must_use]
     pub fn has_set_length(&self) -> bool {
-        let confirms = |t: &dyn Tool| t.click_confirms_typed();
         let locks = self.cmdline.dimension_locks();
         locks.is_some_and(|l| l.length.is_some())
             || (self.typed_value().is_some()
-                && (self.takes_distance() || self.tool.as_deref().is_some_and(confirms)))
+                && (self.takes_distance() || self.click_confirms_typed()))
     }
 
     /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
@@ -844,18 +844,67 @@ impl Session {
         self.cmdline.dimension_values(self.dimension_kind())
     }
 
-    /// 点か値を待っていて、打ちかけの文字があるときのクリックを、その位置の点にしない段階か。
+    /// 打ちかけの文字があるときのクリックを、その位置の点や指した図形にしない段階か。
     ///
-    /// 位置を使うと、打った文字が次の段階や次のコマンドに残る。値として読めればその値で決め、読めなければ
-    /// 断る（[`Self::point_clicked`]）。`Esc` は、コマンドをやめる前に文字だけを消す。名前や文字そのものを
-    /// 打つ段階は含まない。
+    /// 位置や図形を使うと、打った文字が次の段階や次のコマンドに残る。値として読めればその値で決め、読めなければ
+    /// 断る（[`Self::settle_typed`]）。名前や文字そのものを打つ段階は含まない（図形を指せる段階なら含む）。
     #[must_use]
     pub fn settles_typed(&self) -> bool {
         let Some(tool) = self.tool.as_deref().filter(|_| self.wants_point()) else {
             return false;
         };
         let is_free = tool.wants_raw_text() || tool.keeps_words_as_typed();
-        !self.wants_entity() && (tool.click_confirms_typed() || (tool.takes_point() && !is_free))
+        self.text_entry().is_none()
+            && (tool.click_confirms_typed() || tool.wants_entity() || !is_free)
+    }
+
+    /// 打ちかけの値があるときのクリックを、その値の確定にするか。[`Tool::click_confirms_typed`] の段階と、
+    /// 値か答えだけを聞いていて、クリックにほかの意味が無い段階（FILLET の半径など）。
+    #[must_use]
+    pub fn click_confirms_typed(&self) -> bool {
+        let Some(tool) = self.tool.as_deref().filter(|_| self.wants_point()) else {
+            return false;
+        };
+        let is_free = tool.wants_raw_text() || tool.keeps_words_as_typed();
+        let only_asks = !tool.takes_point() && !tool.wants_entity() && !is_free;
+        !self.aim.is_between() && (tool.click_confirms_typed() || only_asks)
+    }
+
+    /// 打ちかけの文字があるので、図形を指すクリックを受け付けないなら、その理由。
+    fn typed_refusal(&self) -> Option<String> {
+        let is_read = self.cmdline.has_input() && !self.cmdline.is_composing();
+        (is_read && self.settles_typed() && !self.click_confirms_typed())
+            .then(|| self.why_typed_blocks())
+    }
+
+    /// 打ちかけの文字を、クリックでは決められない理由と、次にすること。
+    fn why_typed_blocks(&self) -> String {
+        let text = self.cmdline.input();
+        if let Some(Err(why)) = self.sum_of(text) {
+            return why;
+        }
+        // 図形を指す段階で使う数字は、値だけの欄（OFFSET の距離）のものしかない。
+        let is_unused = self.cmdline.typed_number().is_some()
+            && (self.wants_entity() || self.takes_shapes())
+            && !self.takes_distance()
+            && !self.wants_raw_text();
+        if is_unused {
+            return "打った数字はまだ使いません。Esc で消してから図形をクリックしてください"
+                .to_owned();
+        }
+        format!("「{text}」が打ちかけです。Enter で決めるか、Esc で消してからクリックしてください")
+    }
+
+    /// 打ちかけの文字があるときの `Esc` が、何かをやめる代わりに、文字だけを消すか。
+    ///
+    /// 始めから入れてある文字（寸法の文字のひな形）は、打ったものではないので含まない。
+    #[must_use]
+    pub fn escape_clears_typed(&self) -> bool {
+        let Some(tool) = self.tool.as_deref() else {
+            return false;
+        };
+        let is_given = tool.first_text().as_deref() == Some(self.cmdline.input());
+        self.text_entry().is_none() && !is_given
     }
 
     /// カーソルの位置が基点と同じでも、点が決まるか（長さか、幅と高さの両方が決まっている）。
@@ -1047,6 +1096,7 @@ impl Session {
     pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
         let tool = self.tool.as_ref()?;
         match target {
+            ClickTarget::Entity { .. } if self.typed_refusal().is_some() => None,
             ClickTarget::Entity { id, at } => tool.entity_note(*id, *at, &self.ctx(doc)),
             ClickTarget::Select(ids) if self.awaiting_selection => tool.selection_note(ids, doc),
             _ => None,
@@ -2179,6 +2229,9 @@ impl Session {
         let (ClickTarget::Entity { id, at }, Some(tool)) = (target, &self.tool) else {
             return Ok(None);
         };
+        if let Some(why) = self.typed_refusal() {
+            return Err(why);
+        }
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
         tool.entity_preview(*id, *at, &mut ctx)
     }
@@ -2190,6 +2243,9 @@ impl Session {
         doc: &Document,
         boundaries: &mut Boundaries,
     ) -> Option<EntityPreview> {
+        if self.typed_refusal().is_some() {
+            return None;
+        }
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
         self.tool.as_ref()?.trace_preview(picked, &mut ctx)
     }
@@ -2204,6 +2260,11 @@ impl Session {
     /// なぞり終えた。`picked` は、横切った図形と、それぞれの横切った所。
     pub fn handle_trace(&mut self, picked: Vec<Picked>, shift: bool, doc: &mut Document) {
         self.shift = shift;
+        self.cmdline.drop_blank_input();
+        if let Some(why) = self.typed_refusal() {
+            self.cmdline.error(why);
+            return;
+        }
         self.advance(false, false, |tool, ctx| tool.trace(picked, ctx), doc);
     }
 
@@ -2220,10 +2281,19 @@ impl Session {
     ) {
         self.forget_stale_windows();
         self.shift = shift;
+        self.cmdline.drop_blank_input();
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
             ClickTarget::Point(p) => self.point_clicked(p, doc),
-            ClickTarget::Entity { id, at } => self.feed_tool(StepInput::Entity { id, at }, doc),
+            ClickTarget::Entity { id, at } => {
+                if let Some(why) = self.typed_refusal() {
+                    self.cmdline.error(why);
+                } else if self.cmdline.has_input() && self.click_confirms_typed() {
+                    self.settle_typed(at, doc);
+                } else {
+                    self.feed_tool(StepInput::Entity { id, at }, doc);
+                }
+            }
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
                     self.drop_selection();
@@ -2251,19 +2321,15 @@ impl Session {
             self.clicked_outside_entry(p, doc);
             return;
         }
-        let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
         // 変換中の文字は読まない（ADR-0002）。値で決める段階のほかは、クリックした位置をそのまま使う。
-        let is_read = !self.cmdline.is_composing() || self.tool.as_deref().is_some_and(confirms);
+        let is_read = !self.cmdline.is_composing() || self.click_confirms_typed();
         if self.cmdline.has_input() && is_read && self.settles_typed() {
             self.settle_typed(p, doc);
             return;
         }
         // `Tab` で固定した距離。入力欄は空になっている。
         let locked = self.typed_value().filter(|_| {
-            self.takes_distance()
-                && !self.cmdline.has_input()
-                && !self.aim.is_between()
-                && self.tool.as_deref().is_some_and(confirms)
+            self.takes_distance() && !self.cmdline.has_input() && self.click_confirms_typed()
         });
         if let Some(distance) = locked {
             self.feed_tool(StepInput::Number(distance), doc);
@@ -2284,7 +2350,7 @@ impl Session {
     /// 打ちかけの文字があるときのクリック。`p` は、打ちかけの長さや幅に従わせた後の点（[`Self::constrain`]）。
     ///
     /// - 寸法入力の数値 … `p` に決める（`Enter` と同じ点）
-    /// - 値を聞く段階（[`Tool::click_confirms_typed`]）… その値に決める
+    /// - 値を聞く段階（[`Self::click_confirms_typed`]）… その値に決める
     /// - ほか（座標・途中の式など）… 断る。座標の点は仮の形に見えていないので、クリックでは決めない
     fn settle_typed(&mut self, p: Point2, doc: &mut Document) {
         if self.cmdline.is_composing() {
@@ -2302,15 +2368,8 @@ impl Session {
             self.feed_tool(StepInput::Point(p), doc);
             return;
         }
-        let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
-        let is_value = !self.aim.is_between()
-            && self.tool.as_deref().is_some_and(confirms)
-            && !coord::looks_like_point(&text);
-        if !is_value {
-            let trouble = self.sum_of(&text).and_then(Result::err);
-            self.cmdline.error(trouble.unwrap_or_else(|| {
-                format!("「{text}」が打ちかけです。Enter で決めるか、Esc で消してからクリックしてください")
-            }));
+        if !self.click_confirms_typed() || coord::looks_like_point(&text) {
+            self.cmdline.error(self.why_typed_blocks());
             return;
         }
         let number = self.cmdline.typed_number();
