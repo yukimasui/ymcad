@@ -1,9 +1,10 @@
 //! 図形を選んでいる間の `P`（前回の選択）と `L`（最後に作った図形）（Issue #119、ADR-0083）。
 
-use cad_core::{Document, EntityId};
+use cad_core::{Document, Entity, EntityId};
 
 use super::Session;
 use crate::cmdline::{coord, prompt};
+use crate::properties::{kind_of, Kind};
 use crate::selection;
 
 impl Session {
@@ -96,6 +97,23 @@ impl Session {
             members.len()
         ));
         self.add_recalled(members, doc);
+    }
+
+    /// 選択を、種類が `kind` の図形だけにする（プロパティパネルの「円だけ」）。コマンドの途中では何もしない。
+    pub fn keep_only(&mut self, kind: Kind, doc: &Document) {
+        if self.tool.is_some() {
+            return;
+        }
+        let is_kind = |e: &Entity| kind_of(&e.geom) == kind;
+        for id in self.selection.to_vec() {
+            if !doc.entities().get(id).is_some_and(is_kind) {
+                self.selection.remove(id);
+                self.crossed.remove(id);
+            }
+        }
+        let (name, count) = (kind.label(), self.selection.len());
+        self.cmdline
+            .info(format!("{name}だけを残しました（{count} 個）"));
     }
 
     /// 選べる図形か。コンポーネントの編集中は、全選択と同じく、編集している中身だけ（ADR-0079）。

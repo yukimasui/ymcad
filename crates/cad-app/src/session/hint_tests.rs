@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 10] = [
+const TOOL_SOURCES: [&str; 11] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -43,6 +43,7 @@ const TOOL_SOURCES: [&str; 10] = [
     include_str!("../tools/grip.rs"),
     include_str!("../tools/offset.rs"),
     include_str!("../tools/text.rs"),
+    include_str!("../tools/similar.rs"),
     include_str!("../tools/view.rs"),
 ];
 

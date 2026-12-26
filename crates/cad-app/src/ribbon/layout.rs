@@ -125,6 +125,7 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `TEXTEDIT` … 直したい文字をダブルクリックするほうが早い。ボタンは押してから文字を指すことになる
 /// - `DIMLINEAR` など、種類を決めて始める寸法 … `DIM` が指したもので見分ける。打ち慣れた人のための名前
 /// - `PAN` … 中ボタンのドラッグのほうが早い
+/// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
 pub static EXCLUDED: &[&str] = &[
@@ -136,6 +137,7 @@ pub static EXCLUDED: &[&str] = &[
     "DIMDIAMETER",
     "DIMANGULAR",
     "PAN",
+    "SELECTSIMILAR",
 ];
 
 /// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセスの順に返す（テスト用）。

@@ -20,6 +20,7 @@ pub mod entity_preview;
 pub mod grip;
 pub mod offset;
 pub mod param;
+pub mod similar;
 pub mod text;
 pub mod view;
 
@@ -96,6 +97,8 @@ pub enum StepOutcome {
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
     /// 図面は変えずに、案内を 1 行出して終わる。
     Done(String),
+    /// 図面は変えずに、図形を選択に足し、案内を 1 行出して終わる（SELECTSIMILAR）。
+    Select(Vec<EntityId>, String),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -898,6 +901,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）",
         kind: CommandKind::Immediate(Immediate::SelectAll),
+    },
+    CommandSpec {
+        name: "SELECTSIMILAR",
+        aliases: &["SS"],
+        summary: "同じものを選ぶ（種類・レイヤ・色が同じ図形）",
+        kind: CommandKind::Tool(|| Box::new(similar::SimilarTool)),
     },
     CommandSpec {
         name: "NEW",

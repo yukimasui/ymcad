@@ -1473,6 +1473,12 @@ impl Session {
                 }
             }
             StepOutcome::Done(note) => self.cmdline.info(note),
+            StepOutcome::Select(ids, note) => {
+                for id in ids {
+                    self.select_whole(id);
+                }
+                self.cmdline.info(note);
+            }
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
             }

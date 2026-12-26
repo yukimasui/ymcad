@@ -282,6 +282,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 T("ALL"),
             ],
         ),
+        ("SELECTSIMILAR", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("MOVE", picked(&[T("0,0")])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (

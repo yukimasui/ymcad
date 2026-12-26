@@ -31,6 +31,7 @@ mod properties;
 mod properties_bind;
 mod properties_dimension;
 mod properties_edit;
+mod properties_narrow;
 mod properties_panel;
 mod properties_text;
 mod recent;

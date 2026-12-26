@@ -50,6 +50,7 @@ mod rename;
 mod replaced_caches;
 mod select_all;
 mod shift_ortho;
+mod similar;
 mod steady_view;
 mod step_back;
 mod stretch;
