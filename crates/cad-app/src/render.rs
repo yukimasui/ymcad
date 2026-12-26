@@ -298,6 +298,7 @@ pub fn draw_entities(
         background,
         ink: InkOptions::of(painter),
     };
+    let painter = layer::apart(painter, 1.0);
     if let Some(shapes) = resolved.layer().and_then(|layer| layer.shapes_for(&key)) {
         painter.extend(shapes.iter().cloned());
         return;

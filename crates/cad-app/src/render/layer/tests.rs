@@ -1,7 +1,7 @@
 //! 控えて手分けして描いたものが、1 つずつ描いたものと同じ絵になること。
 
 use super::super::{draw_entities, draw_entities_directly};
-use super::CHUNK;
+use super::{apart, CHUNK};
 use crate::editing::EditSession;
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
@@ -247,4 +247,42 @@ fn editing_a_component_fades_the_rest() {
     scene.editing = None;
     scene.check(&doc, &mut resolved, "編集の表示をやめる");
     assert_ne!(before, scene.triangles(&doc, &mut resolved, false));
+}
+
+/// 図面の後ろに描いた線が、図面と同じかたまりにならず、切り取る画素も変わらないこと。
+#[test]
+fn a_line_drawn_after_the_drawing_is_kept_apart() {
+    let doc = drawing(Contents::Lines, 300, 7);
+    let scene = Scene::new(Point2::new(0.0, 0.0), 1.0);
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput::default());
+    let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("test"));
+    let painter = egui::Painter::new(ctx.clone(), layer, scene.clip);
+    let stroke = egui::Stroke::new(1.0, egui::Color32::RED);
+    let ends = [egui::pos2(100.0, 100.0), egui::pos2(200.0, 300.0)];
+    painter.line_segment(ends, stroke);
+    draw_entities(
+        &painter,
+        &doc,
+        &scene.vp,
+        &scene.selection,
+        &mut ResolvedInstances::new(),
+        None,
+        scene.background,
+    );
+    painter.line_segment(ends, stroke);
+    for pixels_per_point in [1.0, 1.25, 1.5, 2.0] {
+        let clips = [apart(&painter, 1.0), apart(&painter, 2.0)].map(|p| p.clip_rect());
+        for clip in clips {
+            assert_ne!(clip, scene.clip);
+            let pixels = |r: egui::Rect| {
+                let corners = [r.min.x, r.min.y, r.max.x, r.max.y];
+                corners.map(|v| (v * pixels_per_point).round())
+            };
+            assert_eq!(pixels(clip), pixels(scene.clip), "{pixels_per_point}");
+        }
+    }
+    let mut output = ctx.end_pass();
+    output.textures_delta.clear();
+    assert_eq!(ctx.tessellate(output.shapes, 1.0).len(), 3);
 }

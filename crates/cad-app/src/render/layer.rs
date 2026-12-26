@@ -53,6 +53,22 @@ impl Layer {
     }
 }
 
+/// [`apart`] で切り取る範囲を広げる幅 [px]。画素に丸めると、広げないのと同じ範囲になる
+/// （縮めると、画素の半分に掛かった端が 1 画素減る）。
+const APART_PX: f32 = 1.0 / 256.0;
+
+/// ほかの図形と 1 つにまとめられない、同じ所を描く `painter`。`step`（1 から）が違うものどうしも、まとめられない。
+///
+/// egui は、切り取る範囲が同じ図形を 1 つのかたまりにまとめる。何百万もの頂点の後ろに線を 1 本足すだけで、
+/// 入れ物を広げるための写し直しに、描くのと同じくらいの時間が掛かる。
+pub fn apart(painter: &egui::Painter, step: f32) -> egui::Painter {
+    let mut clip = painter.clip_rect();
+    clip.max.x += step * APART_PX;
+    let mut painter = painter.clone();
+    painter.set_clip_rect(clip);
+    painter
+}
+
 /// 続いている三角形のかたまりを、1 つにまとめる。
 ///
 /// egui は毎コマ、かたまりを 1 つずつ書き足して 1 つにする。いくつもあると、足すたびに入れ物を広げて
