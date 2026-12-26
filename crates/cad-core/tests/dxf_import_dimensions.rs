@@ -538,7 +538,7 @@ fn mirrored_components_keep_their_dimensions() {
     }
 }
 
-/// 色とレイヤは、絵のもの。
+/// 色とレイヤは、絵のもの。絵が無ければ、寸法線の色。
 #[test]
 fn the_color_comes_from_the_picture() {
     let red = picture_40(0.0, "40", 0.0).replace("8\n0\n", "8\n0\n62\n1\n");
@@ -550,4 +550,15 @@ fn the_color_comes_from_the_picture() {
     let (_, entity) = report.document.entities().iter().next().unwrap();
     assert!(matches!(entity.geom, Geometry::Dimension(_)));
     assert_eq!(entity.color, ColorSpec::Aci(cad_core::AciColor(1)));
+
+    for (number, color) in [
+        (0, ColorSpec::Aci(cad_core::AciColor(3))),
+        (5, ColorSpec::Aci(cad_core::AciColor(5))),
+        (256, ColorSpec::ByLayer),
+    ] {
+        let dim = dim_40(0.0, "*D1", &g(62, 3));
+        let report = file(&style("S", &g(176, number)), "", &dim);
+        let (_, entity) = report.document.entities().iter().next().unwrap();
+        assert_eq!(entity.color, color, "{number}");
+    }
 }

@@ -14,6 +14,7 @@ use crate::dxf::{encoding, DIM_APP};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_len, is_zero_len};
 use crate::geom::{Point2, Vec2};
+use crate::layer::{AciColor, ColorSpec};
 
 pub(super) use look::Picture;
 
@@ -27,6 +28,8 @@ pub(super) struct Proposal {
     is_moved: bool,
     /// 絵が無くても、値と形が決まる。
     is_plain: bool,
+    /// 寸法線の色（`DIMCLRD`）。`None` は、図形の色に従う。
+    color: Option<ColorSpec>,
 }
 
 /// `DIMENSION` 1 つ。寸法の図形に無い種類（座標寸法など）か、測る点が足りなければ `None`。
@@ -103,6 +106,12 @@ pub(super) fn parse(reader: &Reader<'_>, record: &Record<'_>) -> Option<Proposal
         dim,
         arrows,
         is_moved: flags & 128 != 0,
+        color: look
+            .choice(176)
+            .filter(|number| *number != 0)
+            .map(|number| {
+                u8::try_from(number).map_or(ColorSpec::ByLayer, |n| ColorSpec::Aci(AciColor(n)))
+            }),
         is_plain: has_no_extra && is_straight && matches!(look.choice(277).unwrap_or(2), 2 | 6),
     })
 }
@@ -263,6 +272,11 @@ impl Proposal {
     ) -> Option<Dimension> {
         let scale = common_scale(placements)?;
         look::fit(self, scale, picture, placements)
+    }
+
+    /// 絵が無いときの色。寸法の図形は 1 色なので、線の色にする。
+    pub(super) fn color(&self) -> Option<ColorSpec> {
+        self.color
     }
 
     /// 絵が無くても、寸法として読めるか。

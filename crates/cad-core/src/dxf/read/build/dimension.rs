@@ -116,7 +116,8 @@ impl Converter<'_> {
             }
         }
         let (dim, look) = if picture.is_empty() {
-            (proposal.without_picture(placements)?, own)
+            let color = proposal.color().unwrap_or(own.1);
+            (proposal.without_picture(placements)?, (own.0, color))
         } else {
             // 寸法の図形は、1 つのレイヤと 1 つの色しか持てない。
             let shown = |look: &Look| match look.1 {
