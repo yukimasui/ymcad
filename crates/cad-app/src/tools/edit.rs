@@ -1026,7 +1026,7 @@ impl Tool for CutTool {
                 };
                 let why = why.map_or_else(String::new, |why| format!("。{why}"));
                 let note = format!("{n} つは{done}でした{why}");
-                StepOutcome::ApplyContinueAndTell(cmd, note)
+                StepOutcome::ApplyContinueAndWarn(cmd, note)
             }
             (outcome, _) => outcome,
         }
@@ -1407,7 +1407,7 @@ impl Tool for CornerTool {
                     self.chosen = None;
                     match self.left_out(&change) {
                         None => StepOutcome::ApplyAndContinue(cmd),
-                        Some(note) => StepOutcome::ApplyContinueAndTell(cmd, note),
+                        Some(note) => StepOutcome::ApplyContinueAndWarn(cmd, note),
                     }
                 }
             },
@@ -1426,7 +1426,7 @@ impl Tool for CornerTool {
                         let cmd = Box::new(CornerEntities::at(self.name(), target, self.kind(ctx)));
                         match self.left_out(&change) {
                             None => StepOutcome::Apply(cmd),
-                            Some(note) => StepOutcome::ApplyAndTell(cmd, note),
+                            Some(note) => StepOutcome::ApplyAndWarn(cmd, note),
                         }
                     }
                 },

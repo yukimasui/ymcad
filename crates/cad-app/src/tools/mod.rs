@@ -72,12 +72,14 @@ pub enum StepOutcome {
     Apply(Box<dyn Command>),
     /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
     ApplyAndTell(Box<dyn Command>, String),
+    /// コマンドを適用して終了し、適用できたら、できなかった分を知らせる（警告の色。カーソルのそばにも出す）。
+    ApplyAndWarn(Box<dyn Command>, String),
     /// コマンドを適用して、同じツールのまま入力を続ける。
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。
     ApplyAndContinue(Box<dyn Command>),
-    /// [`Self::ApplyAndContinue`] に加えて、適用できたら 1 行知らせる（灰色）。
-    ApplyContinueAndTell(Box<dyn Command>, String),
+    /// [`Self::ApplyAndContinue`] に加えて、適用できたら、できなかった分を知らせる（[`Self::ApplyAndWarn`] と同じ）。
+    ApplyContinueAndWarn(Box<dyn Command>, String),
     /// ビュー操作を行って終了する（ZOOM・PAN）。
     View(ViewAction),
     /// 何も適用せずに終了する。

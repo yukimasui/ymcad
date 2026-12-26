@@ -383,6 +383,8 @@ pub struct ShownAttached {
 #[derive(Debug)]
 struct RecentError {
     text: String,
+    /// エラーか警告。色が変わる。
+    kind: LineKind,
     /// 最初に表示した時刻（`egui::InputState::time`）。
     ///
     /// [`CommandLine::error`] は時刻を知らない場所からも呼ばれるので、
@@ -543,12 +545,21 @@ impl CommandLine {
     ///
     /// 履歴には必ず残す。動的入力がオンならカーソル横にも数秒出す。
     pub fn error(&mut self, text: impl Into<String>) {
-        let text = text.into();
+        self.tell_near_cursor(LineKind::Error, text.into());
+    }
+
+    /// 警告を、[`Self::error`] と同じようにカーソル横にも出す。
+    pub fn warn_near_cursor(&mut self, text: impl Into<String>) {
+        self.tell_near_cursor(LineKind::Warning, text.into());
+    }
+
+    fn tell_near_cursor(&mut self, kind: LineKind, text: String) {
         self.recent_error = Some(RecentError {
             text: text.clone(),
+            kind,
             shown_at: None,
         });
-        self.push_line(LineKind::Error, text);
+        self.push_line(kind, text);
     }
 
     /// 履歴の最後に同じエラーが 2 行並んでいたら、1 行にする（カーソル横に出ているものはそのまま）。
@@ -1126,7 +1137,11 @@ impl CommandLine {
                         ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
                     }
                     if let Some(e) = error {
-                        ui.colored_label(ERROR_COLOR, egui::RichText::new(&e.text).monospace());
+                        let color = match e.kind {
+                            LineKind::Warning => ui.visuals().warn_fg_color,
+                            _ => ERROR_COLOR,
+                        };
+                        ui.colored_label(color, egui::RichText::new(&e.text).monospace());
                     }
                 });
             },

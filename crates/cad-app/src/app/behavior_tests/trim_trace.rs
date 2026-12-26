@@ -3,10 +3,12 @@
 use cad_core::command::AddEntities;
 use cad_core::geom::{Line, Point2};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::basic_keys::CTRL;
 use super::{app, click, frame, hover, key_with, press, settle, type_text, CadApp};
+use crate::cmdline::LineKind;
 
 fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
@@ -159,6 +161,12 @@ fn a_trace_tells_how_many_it_could_not_cut() {
         frame(&mut h, [egui::Event::PointerMoved(to)]);
         release(&mut h, 250.0, y);
         assert!(errors(&h).contains(note), "{command}: {}", errors(&h));
+        // 画面下の履歴と、カーソルのそばの両方に、警告の色で出る。
+        let last = h.state().session.cmdline.history().last();
+        assert!(last.is_some_and(|l| l.kind == LineKind::Warning));
+        let canvas = h.state().viewport.rect();
+        let mut shown = h.query_all_by_label_contains(note);
+        assert!(shown.any(|n| canvas.contains_rect(n.rect())), "{command}");
     }
 }
 

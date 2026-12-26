@@ -443,3 +443,17 @@ fn f2_shows_the_whole_history_over_the_canvas() {
         "閉じていれば、いつもの Esc"
     );
 }
+
+/// `F2` を開いたままコマンドを始めたら、履歴は閉じて、クリックがそのまま図面に届く。
+#[test]
+fn starting_a_command_closes_the_whole_history() {
+    let mut h = app();
+    for i in 0..60 {
+        h.state_mut().session.cmdline.info(format!("{i} 行目"));
+    }
+    press(&mut h, egui::Key::F2);
+    let full = |h: &Harness<'_, CadApp>| h.state().session.cmdline.full_history_rect();
+    assert!(full(&h).expect("前提").contains(P1));
+    draw(&mut h);
+    assert_eq!(full(&h), None);
+}

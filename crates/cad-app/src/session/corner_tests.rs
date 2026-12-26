@@ -184,7 +184,7 @@ fn corners_that_do_not_fit_are_skipped_and_counted() {
         &["REC", "0,0", "40,10", "F", "R", "6", "P"],
     );
     click(&mut s, &mut doc, 20.0, 0.0);
-    let said = lines_of(&s, LineKind::Info);
+    let said = lines_of(&s, LineKind::Warning);
     let note = "2 か所は、半径が大きすぎて丸められませんでした".to_owned();
     assert!(said.contains(&note), "{said:?}");
     feed(&mut s, &mut doc, &["U", "R", "50"]);

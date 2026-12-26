@@ -33,6 +33,11 @@ impl CommandLine {
         full.opened = full.opened.wrapping_add(u32::from(full.is_open));
     }
 
+    /// 閉じる。
+    pub fn close_full_history(&mut self) {
+        self.full_history.is_open = false;
+    }
+
     /// 開いている間の `Esc` を、閉じるのに使う。実行中のコマンドは中断しない。
     ///
     /// **`begin_frame` より前に呼ぶ。** 変換中の `Esc` は日本語入力のもの（ADR-0002）。
@@ -41,7 +46,7 @@ impl CommandLine {
             && !self.is_composing()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.full_history.is_open = false;
+            self.close_full_history();
         }
     }
 

@@ -1219,6 +1219,8 @@ impl Session {
             return;
         }
         self.cmdline.remember_command(tool.name());
+        // 開いたままだと、作図領域のクリックが履歴に吸われる。
+        self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
         self.steps.clear();
         self.discarded.clear();
@@ -1475,9 +1477,14 @@ impl Session {
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
             }
-            StepOutcome::ApplyContinueAndTell(cmd, note) => {
+            StepOutcome::ApplyAndWarn(cmd, note) => {
+                if self.apply_and_tell(cmd, name, None, doc) {
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
+            StepOutcome::ApplyContinueAndWarn(cmd, note) => {
                 if self.apply_and_continue(cmd, tool, before, doc) {
-                    self.cmdline.info(note);
+                    self.cmdline.warn_near_cursor(note);
                 }
             }
             StepOutcome::ApplyAndRemember(cmd, settings) => {
