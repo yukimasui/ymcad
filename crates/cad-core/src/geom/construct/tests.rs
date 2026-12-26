@@ -191,7 +191,17 @@ fn between_parallels_the_radius_is_given_by_the_gap() {
 /// 3 つに接する円。先に円を決めてから、それに接する 3 つを作るので、答えが必ずある。
 #[test]
 fn a_circle_touching_three_is_always_found() {
-    let mut rng = Lcg::new(1293);
+    three_that_touch_a_hidden_circle(1293, |rng| rng.next_f64(1.0, 40.0));
+}
+
+/// 大きさが 1 万倍まで違う相手が混ざっても見つかる（`settled` で詰めないと、2% ほどが見つからない）。
+#[test]
+fn shapes_of_very_different_sizes_are_touched_too() {
+    three_that_touch_a_hidden_circle(1302, |rng| 10f64.powf(rng.next_f64(0.0, 4.0)));
+}
+
+fn three_that_touch_a_hidden_circle(seed: u32, size: impl Fn(&mut Lcg) -> f64) {
+    let mut rng = Lcg::new(seed);
     for round in 0..ROUNDS {
         let hidden = Circle::new(anywhere(&mut rng), rng.next_f64(2.0, 60.0));
         let start = rng.next_f64(0.0, TAU);
@@ -201,7 +211,7 @@ fn a_circle_touching_three_is_always_found() {
                 let angle = start + 2.0 * f64::from(i) + rng.next_f64(-0.5, 0.5);
                 let touch = hidden.center + Vec2::polar(angle, hidden.radius);
                 let out = Vec2::polar(angle, 1.0);
-                let r = rng.next_f64(1.0, 40.0);
+                let r = size(&mut rng);
                 let geom = match pick(&mut rng, 3) {
                     0 => Geometry::Line(Line::new(touch, touch + out.perp() * r)),
                     1 => Geometry::Circle(Circle::new(touch + out * r, r)),
@@ -457,4 +467,32 @@ fn a_rectangle_on_an_edge_is_square_to_it() {
     }
     assert_eq!(rectangle_on_edge(p(0.0, 0.0), p(0.0, 0.0), 5.0, 0.0), None);
     assert_eq!(rectangle_on_edge(p(0.0, 0.0), p(9.0, 0.0), 0.0, 0.0), None);
+}
+
+/// 指した所からけた違いに遠い端点を持つ線でも、接する円が見つかり、指した所の近くで接している。
+#[test]
+fn far_ends_do_not_cost_precision() {
+    let mut rng = Lcg::new(1301);
+    for round in 0..ROUNDS {
+        let far = 10f64.powf(rng.next_f64(3.0, 9.0));
+        let start = rng.next_f64(0.0, TAU);
+        let contacts = [0.0, 1.9, 4.1].map(|turn| {
+            let (at, dir) = (anywhere(&mut rng), Vec2::polar(start + turn, 1.0));
+            let line = Line::new(at - dir * far, at + dir * far * rng.next_f64(0.0, 2.0));
+            Contact::of(&Geometry::Line(line), at).expect("線分")
+        });
+        let [a, b, c] = &contacts;
+        let what = format!("{round}: {contacts:?}");
+        let radius = rng.next_f64(0.5, 80.0);
+        for (found, touched) in [
+            (tangent_of_radius(a, b, radius), &contacts[..2]),
+            (tangent_through(a, b, c.near), &contacts[..2]),
+            (tangent_to_three(a, b, c), &contacts[..]),
+        ] {
+            let found = found.unwrap_or_else(|| panic!("見つからない: {what}"));
+            for contact in touched {
+                assert_tangent(&found, contact, &what);
+            }
+        }
+    }
 }

@@ -42,7 +42,9 @@ impl Contact {
     /// `at` で指した図形から。ポリラインなら、いちばん近い辺。線か円の一部でなければ `None`。
     #[must_use]
     pub fn of(geom: &Geometry, at: Point2) -> Option<Self> {
-        let line = |a: Point2, dir: Option<Vec2>| dir.map(|d| Carrier::Line(a, d));
+        // 線の通る点は、指した所の足元に置く。遠い端点から測ると、交点で桁が落ちる。
+        let line =
+            |a: Point2, dir: Option<Vec2>| dir.map(|d| Carrier::Line(a + d * (at - a).dot(d), d));
         let circle = |c: Point2, r: f64| (!is_zero_len(r)).then_some(Carrier::Circle(c, r));
         let carrier = match geom {
             Geometry::Line(l) => line(l.a, l.dir()),
