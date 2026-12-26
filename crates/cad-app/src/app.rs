@@ -1278,7 +1278,12 @@ impl CadApp {
             self.hover.entity_preview(),
             background,
         );
-        let outcome = self.session.outcome(self.cursor_model, &self.doc);
+        // 大きすぎて決められないときは、仮の形の代わりに理由を出す。
+        let (outcome, mut too_large) = match self.session.try_outcome(self.cursor_model, &self.doc)
+        {
+            Ok(outcome) => (outcome, None),
+            Err(why) => (None, Some(why)),
+        };
         render::draw_entity_preview(
             &painter,
             &self.viewport,
@@ -1301,7 +1306,11 @@ impl CadApp {
             Vec::new()
         } else {
             let at = self.cursor_model.or(shown_at);
-            self.session.preview(at, &self.doc)
+            let shown = self.session.try_preview(at, &self.doc);
+            shown.unwrap_or_else(|why| {
+                too_large = Some(why);
+                Vec::new()
+            })
         };
         render::draw_preview(
             &painter,
@@ -1360,12 +1369,17 @@ impl CadApp {
             .floating_box(ui.ctx(), self.viewport.rect());
         let readout = about
             .map(str::to_owned)
+            .or(too_large)
             .or_else(|| self.session.readout(self.cursor_model, &self.doc));
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
             let named = near.map(|s| self.viewport.model_to_screen(s.point));
-            render::draw_readout(&painter, at, text, named, input_box);
+            let results = self.hover.entity_preview().into_iter().chain(&outcome);
+            let results = results.flat_map(|r| r.added.iter().chain(&r.made));
+            let ghosts = preview.iter().chain(results);
+            let shapes = render::shape_boxes(&self.viewport, &self.doc, ghosts);
+            render::draw_readout(&painter, at, text, named, input_box, &shapes);
         } else if let Some(hit) = &polar {
             render::draw_polar_label(&painter, &self.viewport, hit, input_box);
         }
@@ -1623,7 +1637,8 @@ impl CadApp {
         //
         // この状態では矩形選択に入らないので、離されたら常に点として拾ってよい。
         // 距離の閾値は設けない（手が動いていても拾えるようにするのが目的）。
-        if self.session.wants_point() {
+        // 囲んだ図形も受け取る段階（MATCHPROP）は、選択と同じ扱い（下）。
+        if self.session.wants_point() && !self.session.wants_window() {
             if self.drag_box(response, ui) || self.drag_trace(response, ui, shift, pick_tolerance) {
                 return None;
             }

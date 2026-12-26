@@ -156,7 +156,7 @@ fn crossing() -> [Geometry; 2] {
 /// 乗せただけでも、同じ理由が出る。`Esc` で消せば、そのまま指せる。
 #[test]
 fn pointing_at_a_shape_waits_for_the_typed_text() {
-    let commands: [&[&str]; 11] = [
+    let commands: [&[&str]; 12] = [
         &["TR"],
         &["EX"],
         &["F"],
@@ -168,6 +168,7 @@ fn pointing_at_a_shape_waits_for_the_typed_text() {
         &["LEN"],
         &["DAN"],
         &["DRA"],
+        &["MA"],
     ];
     for dynamic in [true, false] {
         for command in commands {

@@ -29,6 +29,7 @@ use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
 use crate::tools::break_at::BreakCache;
+use crate::tools::draw::{check_range, TOO_LARGE};
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
@@ -204,6 +205,8 @@ pub struct Session {
     menu_away: bool,
     /// 右クリックのメニューを開いたとき指していたポリライン。
     menu_path: Option<shape_menu::PointedPath>,
+    /// 直前にコマンドを適用したとき、値が大きすぎて断られたか。
+    is_too_large: bool,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -305,6 +308,7 @@ impl Session {
             menu_layer: None,
             menu_away: false,
             menu_path: None,
+            is_too_large: false,
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -1007,13 +1011,20 @@ impl Session {
     }
 
     /// ラバーバンド。カーソル位置に応じた確定前の図形。
-    #[must_use]
-    pub fn preview(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Geometry> {
+    ///
+    /// # Errors
+    ///
+    /// 値が大きすぎて、決めても断られる形になるとき。その理由。
+    pub fn try_preview(
+        &self,
+        cursor: Option<Point2>,
+        doc: &Document,
+    ) -> Result<Vec<Geometry>, String> {
         let (Some(tool), Some(c)) = (self.tool.as_ref(), cursor) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if self.awaiting_selection {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let to = self.aimed(c);
         let mut shapes = tool.preview(to, &self.ctx(doc));
@@ -1023,14 +1034,38 @@ impl Session {
             let followed = dimensions_after(doc, &changed).into_iter();
             shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
         }
-        shapes
+        check_range(&shapes, doc)?;
+        Ok(shapes)
+    }
+
+    /// 画面に出るラバーバンド（[`Self::try_preview`]）。断るときは何も出ない。
+    #[cfg(test)]
+    pub fn preview(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Geometry> {
+        self.try_preview(cursor, doc).unwrap_or_default()
+    }
+
+    /// 画面に出る、決めた後の形（[`Self::try_outcome`]）。断るときは何も出ない。
+    #[cfg(test)]
+    pub fn outcome(&self, cursor: Option<Point2>, doc: &Document) -> Option<EntityPreview> {
+        self.try_outcome(cursor, doc).unwrap_or_default()
     }
 
     /// いま決めたら図面がどう変わるか（[`Tool::outcome`]）。
-    #[must_use]
-    pub fn outcome(&self, cursor: Option<Point2>, doc: &Document) -> Option<EntityPreview> {
-        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection)?;
-        tool.outcome(cursor.map(|c| self.aimed(c)), &self.ctx(doc))
+    ///
+    /// # Errors
+    ///
+    /// [`Self::try_preview`] と同じ。
+    pub fn try_outcome(
+        &self,
+        cursor: Option<Point2>,
+        doc: &Document,
+    ) -> Result<Option<EntityPreview>, String> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        let outcome = tool.and_then(|t| t.outcome(cursor.map(|c| self.aimed(c)), &self.ctx(doc)));
+        if let Some(change) = &outcome {
+            check_range(change.added.iter().chain(&change.made), doc)?;
+        }
+        Ok(outcome)
     }
 
     /// ラバーバンドを見せている間、描かない図形（[`Tool::replaced`]）。
@@ -1968,6 +2003,8 @@ impl Session {
         // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
         let was_selecting = std::mem::take(&mut self.awaiting_selection);
         let was_typing = before.is_typing();
+        let kept = tool.clone_box();
+        self.is_too_large = false;
 
         let outcome = step(tool.as_mut(), &self.ctx(doc));
 
@@ -2022,6 +2059,11 @@ impl Session {
             }
             StepOutcome::ApplyAndTell(cmd, note) => {
                 self.apply_and_tell(cmd, name, Some(note), doc);
+            }
+            StepOutcome::ApplyRememberAndFinish(cmd, settings, note) => {
+                if self.apply_and_tell(cmd, name, Some(note), doc) {
+                    self.settings = settings;
+                }
             }
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
@@ -2108,6 +2150,10 @@ impl Session {
             StepOutcome::Finish if is_enter => self.finish_by_enter(before),
             StepOutcome::Finish => {}
         }
+        if self.is_too_large {
+            // 値を打ち直せるように、決める前の段階へ戻す。
+            self.tool = Some(kept);
+        }
         if self.tool.is_none() {
             self.end_tool();
         }
@@ -2152,7 +2198,7 @@ impl Session {
             self.tell_unseen(shown.note(doc));
         } else if before.is_typing() {
             tool = before.into_tool();
-        } else {
+        } else if !self.is_too_large {
             self.record_refused_step(before, tool.as_ref(), doc);
         }
         self.tool = Some(tool);
@@ -2222,6 +2268,11 @@ impl Session {
             Ok(notes) => {
                 self.tell_dimensions(notes);
                 true
+            }
+            Err(cad_core::CadError::TooLarge) => {
+                self.is_too_large = true;
+                self.cmdline.error(TOO_LARGE);
+                false
             }
             Err(e) => {
                 // 「TRIM: 編集できません: …」と前置きを重ねない。
@@ -2396,7 +2447,11 @@ impl Session {
             return Ok(None);
         };
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
-        tool.entity_preview(*id, *at, &mut ctx)
+        let shown = tool.entity_preview(*id, *at, &mut ctx)?;
+        if let Some(change) = &shown {
+            check_range(change.added.iter().chain(&change.made), doc)?;
+        }
+        Ok(shown)
     }
 
     /// いまなぞり終えたら図面がどう変わるか。`picked` は、横切った図形と、それぞれの横切った所。
@@ -2418,6 +2473,13 @@ impl Session {
     pub fn wants_trace(&self) -> bool {
         matches!(self.pick_stage(), PickStage::Entity(_))
             && self.tool.as_ref().is_some_and(|t| t.wants_trace())
+    }
+
+    /// 実行中のツールが、左ドラッグを、囲んだ図形の指定として受け取るか。
+    #[must_use]
+    pub fn wants_window(&self) -> bool {
+        matches!(self.pick_stage(), PickStage::Entity(_))
+            && self.tool.as_ref().is_some_and(|t| t.wants_window())
     }
 
     /// なぞり終えた。`picked` は、横切った図形と、それぞれの横切った所。
@@ -2806,6 +2868,8 @@ impl Session {
     }
 
     /// キャンバス上で矩形ドラッグによる選択が行われた。
+    ///
+    /// ツールが囲んだ図形を待っていれば（[`Self::wants_window`]）、選択は変えずにツールへ渡す。
     pub fn handle_rect_select(
         &mut self,
         rect: Aabb,
@@ -2813,6 +2877,16 @@ impl Session {
         shift: bool,
         doc: &mut Document,
     ) {
+        if self.wants_window() {
+            self.cmdline.drop_blank_input();
+            if let Some(why) = self.typed_refusal() {
+                self.cmdline.error(why);
+                return;
+            }
+            let hits = selection::pick_in_rect(doc, rect, mode);
+            self.advance(false, false, |tool, ctx| tool.window(&hits, ctx), doc);
+            return;
+        }
         if self.wants_point() {
             return;
         }
@@ -2908,7 +2982,19 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 mod calc_tests;
 
 #[cfg(test)]
+mod align_tests;
+
+#[cfg(test)]
+mod array_tests;
+
+#[cfg(test)]
+mod match_tests;
+
+#[cfg(test)]
 mod corner_tests;
+
+#[cfg(test)]
+mod reference_tests;
 
 #[cfg(test)]
 mod draw_arc_tests;
@@ -2945,6 +3031,9 @@ mod layers_tests;
 
 #[cfg(test)]
 mod select_all_tests;
+
+#[cfg(test)]
+mod huge_tests;
 
 #[cfg(test)]
 pub(crate) mod step_back_tests;

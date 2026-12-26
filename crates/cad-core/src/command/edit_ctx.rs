@@ -20,6 +20,16 @@ use crate::settings::DrawingSettings;
 #[derive(Debug)]
 struct Seal;
 
+/// その場で書き換えた図形の控え。図面の中身ではないので、中身を比べるための表示（`Debug`）には出さない。
+#[derive(Default)]
+struct Rewritten(Vec<EntityId>);
+
+impl std::fmt::Debug for Rewritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Rewritten")
+    }
+}
+
 /// エンティティ・レイヤへの `&mut` を与える唯一の経路。
 ///
 /// # なぜこれが必要か
@@ -54,6 +64,8 @@ pub struct EditCtx<'a> {
     groups: &'a mut GroupTable,
     definitions: &'a mut DefinitionTable,
     settings: &'a mut DrawingSettings,
+    /// その場で書き換えた図形（[`Self::entity_mut`]）。
+    rewritten: Rewritten,
     _seal: Seal,
 }
 
@@ -72,6 +84,7 @@ impl<'a> EditCtx<'a> {
             groups,
             definitions,
             settings,
+            rewritten: Rewritten::default(),
             _seal: Seal,
         }
     }
@@ -139,7 +152,21 @@ impl<'a> EditCtx<'a> {
     ///
     /// 存在しない ID の場合 [`CadError::EntityNotFound`]。
     pub fn entity_mut(&mut self, id: EntityId) -> Result<&mut Entity> {
+        self.rewritten.0.push(id);
         self.entities.get_mut(id).ok_or(CadError::EntityNotFound)
+    }
+
+    /// その場で書き換えた図形のうち、いまの座標が f64 に収まらないもの。[`Document`](crate::Document) が
+    /// コマンドの後に見るので、書き換えるコマンドはそれぞれ確かめなくてよい。
+    pub(crate) fn out_of_range(&self) -> Vec<EntityId> {
+        let ids = self.rewritten.0.iter().copied();
+        ids.filter(|id| !self.is_in_range(*id)).collect()
+    }
+
+    /// `id` の座標が f64 に収まっているか。無い図形は、収まっているとみなす。
+    pub(crate) fn is_in_range(&self, id: EntityId) -> bool {
+        let entity = self.entities.get(id);
+        entity.is_none_or(|e| e.geom.is_in_range(self.definitions))
     }
 
     // ---- レイヤの変更 -----------------------------------------------------

@@ -135,8 +135,15 @@ fn whatever_is_on_the_clipboard_is_refused_with_a_reason() {
     assert_eq!(why(&wrap(&far)), BROKEN, "基点が数でない");
     let edge = drawing(vec![line(p(f64::MAX, 0.0), p(0.0, 0.0))]);
     assert_eq!(why(&encoded(&edge)), BROKEN, "ずらすと無限大になる");
-    let nowhere = drawing(vec![line(p(f64::NAN, 0.0), p(5.0, f64::INFINITY))]);
-    assert_eq!(why(&wrap(&payload(&write_to_bytes(&nowhere)))), BROKEN);
+    // 図面には入れられないので、書いた後の数を置き換える。
+    let mark = 1234.5_f64.to_le_bytes();
+    let bytes = write_to_bytes(&drawing(vec![line(p(1234.5, 0.0), p(5.0, 0.0))]));
+    let at = bytes.windows(8).position(|w| w == mark).expect("書いた数");
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut nowhere = bytes.clone();
+        nowhere[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+        assert_eq!(why(&wrap(&payload(&nowhere))), BROKEN, "{bad}");
+    }
 }
 
 /// 長すぎる文字列と、入れ子で膨れ上がる図面は、展開する前に断る。
