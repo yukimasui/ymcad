@@ -1,6 +1,8 @@
 //! 開いた端から、いちばん近い相手へのつなぎ。
 
-use super::{Curve, Gap, Lines};
+use std::cell::Cell;
+
+use super::{overlaps, Curve, Gap, Lines};
 use crate::geom::trim::meet::{along, is_on, Blade};
 use crate::geom::{Aabb, Point2, Segment};
 
@@ -9,6 +11,9 @@ use crate::geom::{Aabb, Point2, Segment};
 /// はみ出した線の端から、その線が出てきた壁へ戻るつなぎや、角の手前の辺へ近道するつなぎは、
 /// 囲まれた所を欠けさせるだけで何も閉じない。
 const DETOUR: f64 = 2.5;
+
+/// 1 つの端に届いている線を覚える上限。これより多ければ枝分かれと分かれば足りる。
+const FEW: usize = 64;
 
 /// 端から線を伝って戻るときに、たどる本数の上限。
 const CHAIN: usize = 64;
@@ -22,22 +27,27 @@ pub(super) struct Link {
 
 /// 開いた端ごとに 1 本。短い順。
 pub(super) fn find(index: &Lines) -> Vec<Link> {
-    let loose: Vec<[bool; 2]> = index
-        .curves
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            c.ends()
-                .map_or([false; 2], |ends| ends.map(|p| is_loose(index, i, p)))
+    let around: Vec<[Option<Around>; 2]> = (0..index.curves.len())
+        .map(|i| {
+            let ends = index.curves[i].ends();
+            ends.map_or([None, None], |ends| {
+                ends.map(|p| Some(Around::new(index, i, p)))
+            })
         })
+        .collect();
+    let is_loose = |a: &Option<Around>| a.as_ref().is_some_and(Around::is_loose);
+    let loose: Vec<[bool; 2]> = around
+        .iter()
+        .map(|[a, b]| [is_loose(a), is_loose(b)])
         .collect();
     let mut links: Vec<Link> = Vec::new();
     for (i, curve) in index.curves.iter().enumerate() {
         let Blade::Segment(s) = &curve.blade else {
             continue;
         };
-        for side in 0..2 {
-            if loose[i][side] {
+        for (side, around) in around[i].iter().enumerate() {
+            // 重なった線の端は、代表の 1 本だけから探す。
+            if around.as_ref().is_some_and(|a| a.is_loose() && a.leads) {
                 links.extend(nearest(index, &loose, i, s, side));
             }
         }
@@ -46,25 +56,80 @@ pub(super) fn find(index: &Lines) -> Vec<Link> {
     links
 }
 
-/// `i` 番の線の端 `p` に、ほかの線がどれも届いていないか。
-fn is_loose(index: &Lines, i: usize, p: Point2) -> bool {
-    touching(index, i, p, 1).is_empty()
+/// 線の端に届いている、ほかの線。
+///
+/// 同じ線が二重に描かれていると、複製も端に届いている。その端がどこかへ続いているかは、届いている線の
+/// 数ではなく、端から出る向きが 1 通りより多いかで決まる。
+struct Around {
+    /// 届いている線。複製も入る。
+    touching: Vec<usize>,
+    /// 端から自分と違う向きへ出る線。違う向きのものを 2 本まで。同じ所を走るものは、長いほうで代表する。
+    ways: Vec<usize>,
+    /// 自分と同じ所を走る線の中で、代表か（いちばん長いもの。同じ長さなら番号の若いほう）。
+    leads: bool,
 }
 
-/// `p` に届いている、`i` 番でない線。`limit` 本まで。
-fn touching(index: &Lines, i: usize, p: Point2, limit: usize) -> Vec<usize> {
-    let join = index.join;
-    let mut found = Vec::new();
-    index.near(Aabb::new(p, p).expanded(join), false, |j| {
-        if j != i
-            && found.len() < limit
-            && !found.contains(&j)
-            && index.curves[j].blade.dist_to(p) <= join
-        {
-            found.push(j);
-        }
-    });
-    found
+impl Around {
+    /// `i` 番の線の端 `p` のまわり。
+    fn new(index: &Lines, i: usize, p: Point2) -> Self {
+        let mut around = Self {
+            touching: Vec::new(),
+            ways: Vec::new(),
+            leads: true,
+        };
+        let is_longer = |a: usize, b: usize| {
+            let (la, lb) = (index.curves[a].length, index.curves[b].length);
+            la.total_cmp(&lb).then(b.cmp(&a)).is_gt()
+        };
+        let bounds = Aabb::new(p, p).expanded(index.join);
+        // 枝分かれと分かり、覚える分もそろったら、残りは見ない。1 点に何千本も集まる図面がある。
+        let is_done = Cell::new(false);
+        let reaches = |b: &Aabb| !is_done.get() && overlaps(b, &bounds);
+        index.visit(reaches, false, |j| {
+            if is_done.get() || j == i || index.curves[j].blade.dist_to(p) > index.join {
+                return;
+            }
+            if around.touching.len() < FEW && !around.touching.contains(&j) {
+                around.touching.push(j);
+            }
+            if runs_along(index, i, j, p) {
+                around.leads &= is_longer(i, j);
+            } else if let Some(way) = around
+                .ways
+                .iter_mut()
+                .find(|w| **w == j || runs_along(index, **w, j, p))
+            {
+                if is_longer(j, *way) {
+                    *way = j;
+                }
+            } else if around.ways.len() < 2 {
+                around.ways.push(j);
+            }
+            is_done.set(around.ways.len() == 2 && around.touching.len() == FEW);
+        });
+        around
+    }
+
+    /// どこへも続いていない端か。
+    fn is_loose(&self) -> bool {
+        self.ways.is_empty()
+    }
+}
+
+/// `p` に端がある 2 本の線が、`p` から同じ所を走るか。
+fn runs_along(index: &Lines, i: usize, j: usize, p: Point2) -> bool {
+    let (a, b) = (&index.curves[i], &index.curves[j]);
+    let starts_here = |c: &Curve| {
+        let ends = c.ends();
+        ends.is_some_and(|ends| ends.iter().any(|e| e.dist(p) <= index.join))
+    };
+    let (short, long) = if a.length <= b.length { (a, b) } else { (b, a) };
+    let Blade::Segment(s) = &short.blade else {
+        return false;
+    };
+    // 端のほかに 2 か所で重なれば、同じ直線か同じ円の上にある。
+    let on_long = |at: &Point2| long.blade.dist_to(*at) <= index.join;
+    starts_here(a) && starts_here(b) && [s.start(), s.midpoint(), s.end()].iter().all(on_long)
 }
 
 fn nearest(
@@ -85,6 +150,10 @@ fn nearest(
         let other = &index.curves[j];
         let to = other.closest_point(from);
         let length = from.dist(to);
+        if length <= join {
+            // 自分と同じ所を走る線。
+            return None;
+        }
         let is_loose_end = other.ends().is_some_and(|ends| {
             let ends = ends.iter().zip(loose[j]);
             ends.into_iter().any(|(e, l)| l && e.dist(to) <= join)
@@ -122,13 +191,18 @@ fn nearest(
         consider(*j);
     });
     index.tree.nearest(from, consider);
-    best.filter(|b| b.length > join)
+    best
 }
 
 /// 端 `from` から線 `s` を戻り、`other` との交点で乗り換えて `to` へ行く道のり。交わらなければ無限大。
 fn over_crossing(s: &Segment, from: Point2, other: &Curve, to: Point2, join: f64) -> f64 {
     let Some(hits) = other.carrier.hits(&Blade::Segment(*s), join) else {
-        return 0.0;
+        // 同じ直線か円の上にある。離れていれば、`s` を戻っても `to` へは行けない。
+        return if is_on(s, to, join) {
+            (along(s, to) - along(s, from)).abs()
+        } else {
+            f64::INFINITY
+        };
     };
     let on_both = |p: &Point2| match &other.blade {
         Blade::Segment(o) => is_on(o, *p, join) && is_on(s, *p, join),
@@ -152,9 +226,9 @@ fn chain(index: &Lines, own: usize, side: usize) -> Vec<(usize, Point2, f64)> {
         let Some(ends) = curve.ends() else { break };
         let joint = ends[side];
         path += curve.length;
-        let next = touching(index, at, joint, FEW);
-        found.extend(next.iter().map(|j| (*j, joint, path)));
-        let [only] = next[..] else { break };
+        let next = Around::new(index, at, joint);
+        found.extend(next.touching.iter().map(|j| (*j, joint, path)));
+        let [only] = next.ways[..] else { break };
         let Some(entered) = index.curves[only]
             .ends()
             .and_then(|ends| ends.iter().position(|e| e.dist(joint) <= index.join))
@@ -168,6 +242,3 @@ fn chain(index: &Lines, own: usize, side: usize) -> Vec<(usize, Point2, f64)> {
     }
     found
 }
-
-/// 1 か所に集まる線を数える上限。これより多ければ枝分かれと分かれば足りる。
-const FEW: usize = 8;

@@ -97,6 +97,8 @@ pub enum RegionError {
         /// いちばん狭くて済むものを選ぶ。どこをつないでも囲まれないなら `None`。
         gap: Option<Gap>,
     },
+    /// 交わる線が多すぎて、途中でやめた。
+    TooComplex,
 }
 
 impl fmt::Display for RegionError {
@@ -105,6 +107,7 @@ impl fmt::Display for RegionError {
             Self::OnLine => "線の上です。囲まれた所の中を指してください",
             Self::Open { gap: Some(_) } => "囲まれていません。線の間が開いています",
             Self::Open { gap: None } => "囲まれていません",
+            Self::TooComplex => "図形が多すぎて探せません",
         })
     }
 }
@@ -195,9 +198,14 @@ pub struct RegionIndex {
     net: Net,
     /// 直前に使った、許すすき間での輪。
     faces: Faces,
+    /// 覚えた節を全部忘れた回数。
+    #[cfg(test)]
+    forgotten: usize,
 }
 
-/// 覚えておく節の数の上限。超えたら忘れて求め直す（長い線が 1 万本交わる図面では、全部で数千万になる）。
+/// 1 回の探索で求める節の数の上限（長い線が 1 万本交わる図面では、全部で数千万になる）。超えたらあきらめる。
+///
+/// 覚えている節がこれより多ければ、足りない節が出てきたときに、全部忘れてから求め直す。
 const MAX_CUTS: usize = 2_000_000;
 
 /// 並べた線。
@@ -230,6 +238,8 @@ impl RegionIndex {
             net: Net::new(&lines),
             faces: Faces::new(0),
             is_linked: false,
+            #[cfg(test)]
+            forgotten: 0,
             lines,
         }
     }
@@ -240,14 +250,16 @@ impl RegionIndex {
     ///
     /// 点が線の上にあるとき・囲まれていないとき。
     pub fn find(&mut self, at: Point2, gap: f64) -> Result<RegionShape, RegionError> {
-        if let Some(shape) = self.preview(at, gap) {
-            return Ok(shape);
-        }
         if !(at.x.is_finite() && at.y.is_finite()) {
             return Err(RegionError::Open { gap: None });
         }
         if self.lines.is_on_line(at) {
             return Err(RegionError::OnLine);
+        }
+        match self.search(at, gap) {
+            Search::Found(shape) => return Ok(shape),
+            Search::TooComplex => return Err(RegionError::TooComplex),
+            Search::Open => {}
         }
         self.link();
         Err(RegionError::Open {
@@ -260,9 +272,13 @@ impl RegionIndex {
         if !(at.x.is_finite() && at.y.is_finite()) || self.lines.is_on_line(at) {
             return None;
         }
-        if self.net.size() > MAX_CUTS {
-            self.forget();
+        match self.search(at, gap) {
+            Search::Found(shape) => Some(shape),
+            Search::Open | Search::TooComplex => None,
         }
+    }
+
+    fn search(&mut self, at: Point2, gap: f64) -> Search {
         if gap > 0.0 {
             self.link();
         }
@@ -270,16 +286,27 @@ impl RegionIndex {
         if self.faces.links != links {
             self.faces = Faces::new(links);
         }
+        let was_full = self.net.is_full();
         let found = enclosing(&self.lines, &mut self.net, &mut self.faces, at, true);
-        found.map(|found| found.shape)
+        if !(was_full && self.net.is_over()) {
+            return found.into();
+        }
+        self.forget();
+        enclosing(&self.lines, &mut self.net, &mut self.faces, at, true).into()
     }
 
     /// 幅 `gap` までのつなぎの数。
     fn links_within(&self, gap: f64) -> usize {
+        // `NaN` は 0 とみなす。
+        let gap = gap.max(0.0);
         self.lines.links.partition_point(|l| !gt_len(l.length, gap))
     }
 
     fn forget(&mut self) {
+        #[cfg(test)]
+        {
+            self.forgotten += 1;
+        }
         self.net = Net::new(&self.lines);
         self.faces = Faces::new(self.faces.links);
     }
@@ -298,21 +325,52 @@ impl RegionIndex {
 
     /// つなげば囲まれるすき間のうち、いちばん狭くて済むもの。`links` 本では囲まれないと分かっている。
     ///
-    /// ぜんぶつないで囲まれたら、輪が通ったいちばん広いつなぎを外してもう一度、を囲まれなくなるまで繰り返す。
+    /// つなぐほど囲まれやすくなるので、囲まれる最少の本数を二分探索する。途中であきらめたら `None`。
     fn leak(&mut self, at: Point2, links: usize) -> Option<Gap> {
-        let mut widest = None;
-        let mut count = self.lines.links.len();
-        while count > links {
-            let mut faces = Faces::new(count);
-            let found = enclosing(&self.lines, &mut self.net, &mut faces, at, false);
-            let used = found.and_then(|found| found.widest_link);
-            let Some(used) = used.filter(|used| (links..count).contains(used)) else {
-                break;
-            };
-            widest = Some(self.lines.links[used].gap);
-            count = used;
+        if self.net.is_full() {
+            self.forget();
         }
-        widest
+        let (mut open, mut closed) = (links, self.lines.links.len());
+        let mut count = closed;
+        while open < closed {
+            let mut faces = Faces::new(count);
+            match enclosing(&self.lines, &mut self.net, &mut faces, at, false) {
+                walk::Outcome::Found(found) => {
+                    // 輪が通ったつなぎまでで足りる。
+                    let used = found.widest_link.map_or(count, |used| used + 1);
+                    closed = used.clamp(open + 1, count);
+                }
+                walk::Outcome::TooComplex => return None,
+                walk::Outcome::Open | walk::Outcome::Unclear => {
+                    if count == closed {
+                        return None;
+                    }
+                    open = count;
+                }
+            }
+            if closed - open == 1 {
+                return Some(self.lines.links[open].gap);
+            }
+            count = open.midpoint(closed);
+        }
+        None
+    }
+}
+
+/// 探した結果。
+enum Search {
+    Found(RegionShape),
+    Open,
+    TooComplex,
+}
+
+impl From<walk::Outcome> for Search {
+    fn from(outcome: walk::Outcome) -> Self {
+        match outcome {
+            walk::Outcome::Found(found) => Self::Found(found.shape),
+            walk::Outcome::Open | walk::Outcome::Unclear => Self::Open,
+            walk::Outcome::TooComplex => Self::TooComplex,
+        }
     }
 }
 
@@ -323,15 +381,15 @@ fn enclosing(
     faces: &mut Faces,
     at: Point2,
     with_islands: bool,
-) -> Option<walk::Found> {
+) -> walk::Outcome {
+    net.start();
     for (x, y) in RAYS {
-        match Finder::new(lines, net, faces, at).run(Vec2::new(x, y), with_islands) {
-            walk::Outcome::Found(found) => return Some(found),
-            walk::Outcome::Open => return None,
-            walk::Outcome::Unclear => {}
+        let outcome = Finder::new(lines, net, faces, at).run(Vec2::new(x, y), with_islands);
+        if !matches!(outcome, walk::Outcome::Unclear) {
+            return outcome;
         }
     }
-    None
+    walk::Outcome::Unclear
 }
 
 impl Lines {

@@ -6,11 +6,11 @@
 use cad_core::command::{AddEntities, Command, MacroCommand, ReplaceGeometries};
 use cad_core::geom::fill;
 use cad_core::geom::tolerance::CURVE_FIT_RATIO;
-use cad_core::geom::{Aabb, Hatch, Point2, PolyVertex, Polyline, Segment, Vec2};
+use cad_core::geom::{Aabb, Hatch, Point2, Polyline, Segment};
 use cad_core::{Entity, EntityId, Geometry};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
-use crate::enclosed;
+use crate::enclosed::{self, closed_ring};
 
 /// 囲まれた所か閉じた図形を指すたびに、塗りを 1 つ作る。
 #[derive(Debug, Default, Clone)]
@@ -86,7 +86,7 @@ impl HatchTool {
     fn aimed(&self, ctx: &ToolCtx<'_>) -> Option<Hatch> {
         let loops = if self.by_shape {
             let (id, _) = ctx.pointed?;
-            vec![ring_of(&ctx.doc.entities().get(id)?.geom)?]
+            vec![closed_ring(&ctx.doc.entities().get(id)?.geom)?]
         } else {
             ctx.enclosed.under_cursor()?.loops().to_vec()
         };
@@ -102,7 +102,7 @@ impl HatchTool {
 
     fn fill_shape(id: EntityId, ctx: &ToolCtx<'_>) -> StepOutcome {
         let shape = ctx.doc.entities().get(id);
-        let Some(ring) = shape.and_then(|e| ring_of(&e.geom)) else {
+        let Some(ring) = shape.and_then(|e| closed_ring(&e.geom)) else {
             return StepOutcome::Reject(NOT_CLOSED.to_owned());
         };
         Self::fill_loops(vec![ring], ctx)
@@ -112,7 +112,7 @@ impl HatchTool {
     fn fill_selection(ctx: &ToolCtx<'_>) -> StepOutcome {
         let chosen = ctx.selection.iter();
         let shapes = chosen.filter_map(|id| ctx.doc.entities().get(id));
-        let rings: Vec<_> = shapes.filter_map(|e| ring_of(&e.geom)).collect();
+        let rings: Vec<_> = shapes.filter_map(|e| closed_ring(&e.geom)).collect();
         // 面積の無いものは、塗れるものの邪魔をしない。
         let fills = nested(rings).into_iter();
         let fills: Vec<_> = fills.filter_map(|l| Self::filled(l, ctx).ok()).collect();
@@ -213,20 +213,6 @@ fn runs_along(path: &[Segment], ring: &[Segment], slack: f64) -> bool {
         last = found.unwrap_or(last);
         found.is_some()
     })
-}
-
-/// 塗れる閉じた図形なら、その輪。
-fn ring_of(geom: &Geometry) -> Option<Polyline> {
-    match geom {
-        Geometry::Polyline(p) if p.closed && p.can_close() => Some(p.clone()),
-        Geometry::Circle(c) => {
-            let east = Vec2::new(c.radius, 0.0);
-            let half = |p| PolyVertex::new(p, 1.0);
-            let ends = vec![half(c.center + east), half(c.center - east)];
-            Some(Polyline::with_bulges(ends, true))
-        }
-        _ => None,
-    }
 }
 
 /// 輪を、いちばん外側のものごとにまとめる。中の輪は穴になる（偶奇）。

@@ -244,9 +244,10 @@ pub fn pick_locked_among(
     candidates: impl IntoIterator<Item = EntityId>,
     pos: Point2,
     tolerance: f64,
+    usable: &dyn Fn(&Entity) -> bool,
 ) -> Option<EntityId> {
     let is_locked = |entity: &Entity| doc.layers().get(entity.layer).is_some_and(|l| l.locked);
-    let accepts = |entity: &Entity| is_locked(entity) && is_shown(doc, entity);
+    let accepts = |entity: &Entity| is_locked(entity) && is_shown(doc, entity) && usable(entity);
     nearest(doc, candidates, pos, tolerance, &accepts)
 }
 
@@ -307,7 +308,18 @@ pub trait Picker {
     ) -> Option<EntityId>;
 
     /// `pos` で拾われる、ロックしたレイヤの図形（[`pick_locked_among`]）。
-    fn pick_locked(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId>;
+    fn pick_locked(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> {
+        self.pick_usable_locked(doc, pos, tolerance, &|_| true)
+    }
+
+    /// `pos` で拾われる、ロックしたレイヤの、`usable` な図形。
+    fn pick_usable_locked(
+        &mut self,
+        doc: &Document,
+        pos: Point2,
+        tolerance: f64,
+        usable: &dyn Fn(&Entity) -> bool,
+    ) -> Option<EntityId>;
 }
 
 /// 図面の全図形を走査して拾う（[`pick_at`]）。テスト用。
@@ -327,8 +339,14 @@ impl Picker for ScanAll {
         pick_among(doc, doc.entities().ids(), pos, tolerance, usable)
     }
 
-    fn pick_locked(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> {
-        pick_locked_among(doc, doc.entities().ids(), pos, tolerance)
+    fn pick_usable_locked(
+        &mut self,
+        doc: &Document,
+        pos: Point2,
+        tolerance: f64,
+        usable: &dyn Fn(&Entity) -> bool,
+    ) -> Option<EntityId> {
+        pick_locked_among(doc, doc.entities().ids(), pos, tolerance, usable)
     }
 }
 

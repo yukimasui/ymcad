@@ -31,6 +31,8 @@ pub(super) enum Outcome {
     Open,
     /// 光線の向きが悪くて決められない。
     Unclear,
+    /// 節が多すぎて、途中でやめた。
+    TooComplex,
 }
 
 /// 歩き終えた散歩。
@@ -42,6 +44,8 @@ enum Walk {
     Unbounded,
     /// 元の所へ戻らなかった。
     Broken,
+    /// 節が多すぎて、途中でやめた。
+    TooComplex,
 }
 
 /// 1 回の散歩でできた輪。
@@ -112,7 +116,11 @@ impl<'a> Finder<'a> {
             if is_hidden {
                 continue;
             }
-            let Some(start) = self.step_facing(curve, self.at + ray * t, -ray) else {
+            let start = self.step_facing(curve, self.at + ray * t, -ray);
+            if self.net.is_over() {
+                return Outcome::TooComplex;
+            }
+            let Some(start) = start else {
                 return Outcome::Unclear;
             };
             if self.is_visited(start) {
@@ -122,6 +130,7 @@ impl<'a> Finder<'a> {
                 Walk::Closed(rings) => rings,
                 Walk::Unbounded => return Outcome::Open,
                 Walk::Broken => return Outcome::Unclear,
+                Walk::TooComplex => return Outcome::TooComplex,
             };
             holes.extend(rings.holes.iter().cloned());
             if let Some((outer, widest_link)) = &rings.outer {
@@ -130,7 +139,9 @@ impl<'a> Finder<'a> {
                 }
                 if with_islands {
                     // 光線が当たった島も、この輪の中にある。
-                    self.find_islands(outer, &mut holes);
+                    if !self.find_islands(outer, &mut holes) {
+                        return Outcome::TooComplex;
+                    }
                 }
                 let shape = RegionShape {
                     outer: outer.shape.clone(),
@@ -396,23 +407,38 @@ impl<'a> Finder<'a> {
 
     fn new_walk(&mut self, start: Step, own: usize) -> Walk {
         let mut steps = Vec::new();
+        let walk = self.follow(start, own, &mut steps);
+        if matches!(walk, Walk::Broken) {
+            // 途中の辺は、別の所を囲む散歩のものかもしれない。
+            for step in steps {
+                let number = self.net.number(step);
+                self.faces.seen[number] = 0;
+            }
+        }
+        walk
+    }
+
+    /// 辺 `start` から歩き、通った辺を `steps` に入れて `own` の印を付ける。
+    fn follow(&mut self, start: Step, own: usize, steps: &mut Vec<Step>) -> Walk {
         let mut step = start;
         loop {
+            if self.net.is_over() {
+                return Walk::TooComplex;
+            }
             let Some(twin) = self.back(step) else {
                 return Walk::Unbounded;
             };
             if let Some(known) = self.walk_through(step) {
                 if known != own {
-                    // 無限の線の先から始まる散歩に、途中から乗った。
-                    let is_endless = matches!(self.faces.walks[known], Walk::Unbounded);
-                    return if is_endless {
-                        Walk::Unbounded
-                    } else {
-                        Walk::Broken
+                    // 終わりまで歩けなかった散歩に、途中から乗った。
+                    return match &self.faces.walks[known] {
+                        Walk::Unbounded => Walk::Unbounded,
+                        Walk::TooComplex => Walk::TooComplex,
+                        Walk::Closed(_) | Walk::Broken => Walk::Broken,
                     };
                 }
                 return if step == start {
-                    Walk::Closed(Shared::new(self.rings(&steps, own)))
+                    Walk::Closed(Shared::new(self.rings(steps, own)))
                 } else {
                     Walk::Broken
                 };
@@ -515,17 +541,20 @@ impl<'a> Finder<'a> {
 
     // --- 島 ---------------------------------------------------------------
 
-    /// `outer` の中にある、まだ見ていない島を足す。
+    /// `outer` の中にある、まだ見ていない島を足す。節が多すぎて途中でやめたら偽。
     ///
     /// 左端の順に見る。ほかの島の中にある線より、その島のほうが必ず左にあるので、線の左端が見つけた島の
     /// 中になければ、いま探している所に面している。
-    fn find_islands(&mut self, outer: &Ring, holes: &mut Vec<Shared<Ring>>) {
+    fn find_islands(&mut self, outer: &Ring, holes: &mut Vec<Shared<Ring>>) -> bool {
         let lines = self.lines;
         let b = outer.bounds;
         let first = lines.by_left.partition_point(|(p, _)| p.x < b.min.x);
         // 左から見ていくので、右端を過ぎた島はもう見なくてよい。
         let mut open: Vec<Shared<Ring>> = holes.clone();
         for (leftmost, i) in &lines.by_left[first..] {
+            if self.net.is_over() {
+                return false;
+            }
             if leftmost.x > b.max.x {
                 break;
             }
@@ -551,10 +580,16 @@ impl<'a> Finder<'a> {
             if is_known {
                 continue;
             }
-            if let Walk::Closed(rings) = self.walk(start) {
-                holes.extend(rings.holes.iter().cloned());
-                open.extend(rings.holes.iter().cloned());
+            match self.walk(start) {
+                Walk::Closed(rings) => {
+                    holes.extend(rings.holes.iter().cloned());
+                    open.extend(rings.holes.iter().cloned());
+                }
+                // 島を抜かずに答えない。前に断った所なら、節を求め直さずにここで分かる。
+                Walk::TooComplex => return false,
+                Walk::Unbounded | Walk::Broken => {}
             }
         }
+        !self.net.is_over()
     }
 }

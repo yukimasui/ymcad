@@ -92,9 +92,6 @@ mod tests {
     use super::*;
     use crate::tools;
 
-    /// 言い換えを先に書いてある、これから入るコマンド。入ったら、ここから消す。
-    const COMING: &[&str] = &["AREA"];
-
     /// どのコマンドにも言い換えがあること。落ちたら、使う人が思いつく言葉を [`WORDS`] に足す。
     #[test]
     fn every_command_has_other_words() {
@@ -112,7 +109,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for (name, words) in WORDS {
             assert!(
-                COMING.contains(name) || tools::lookup(name).is_some_and(|c| c.name == *name),
+                tools::lookup(name).is_some_and(|c| c.name == *name),
                 "{name} というコマンドは無い"
             );
             assert!(seen.insert(name), "{name} が 2 回ある");

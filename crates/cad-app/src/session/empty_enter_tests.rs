@@ -113,7 +113,7 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
             assert_eq!(s.active_command(), None, "{what}");
             if name != "POLYLINE" {
                 assert_eq!(shapes(&doc), before, "{what}");
-                if name == "DIST" && is_answer(&last_line(&s)) {
+                if matches!(name, "DIST" | "AREA") && is_answer(&last_line(&s)) {
                     continue;
                 }
                 assert_eq!(last_line(&s), cancelled(), "{what}");

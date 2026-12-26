@@ -50,7 +50,7 @@ pub static TABS: &[TabSpec] = &[
                 title: "修正",
                 commands: &[
                     "ERASE", "MOVE", "COPY", "STRETCH", "ROTATE", "SCALE", "MIRROR", "TRIM",
-                    "EXTEND", "FILLET", "CHAMFER", "OFFSET", "EXPLODE",
+                    "EXTEND", "FILLET", "CHAMFER", "OFFSET",
                 ],
                 stacks: false,
             },
@@ -61,15 +61,20 @@ pub static TABS: &[TabSpec] = &[
             },
             // 使う回数が少ないので後ろに置く。注釈から後ろは、幅が足りなければ小さなボタンにして積む。レイヤの
             // 切り替えはタブの行にもある（`layer_box.rs`）。
-            GroupSpec {
-                title: "パネル・計測",
-                commands: &["LAYER", "PROPERTIES", "DIST"],
-                stacks: true,
-            },
             // Ctrl+A を知らなくても見つけられるように、SELECTALL も置く（ADR-0044）。
             GroupSpec {
-                title: "グループ・選択",
-                commands: &["GROUP", "UNGROUP", "SELECTALL"],
+                title: "パネル・選択",
+                commands: &["LAYER", "PROPERTIES", "SELECTALL"],
+                stacks: true,
+            },
+            GroupSpec {
+                title: "計測",
+                commands: &["DIST", "AREA"],
+                stacks: true,
+            },
+            GroupSpec {
+                title: "グループ・分解",
+                commands: &["GROUP", "UNGROUP", "EXPLODE"],
                 stacks: true,
             },
         ],

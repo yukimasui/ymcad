@@ -12,6 +12,7 @@
 //!   「途中の図形をとりあえず図面に入れて後で消す」ことは絶対にしない
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
+pub mod area;
 pub mod component;
 pub mod dimension;
 pub mod draw;
@@ -986,6 +987,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["DI"],
         summary: "2 点の間を測る（続けて指すと合計も）",
         kind: CommandKind::Tool(|| Box::new(measure::DistTool::default())),
+    },
+    CommandSpec {
+        name: "AREA",
+        aliases: &["AA"],
+        summary: "面積と周の長さを測る（続けて指すと合計も）",
+        kind: CommandKind::Tool(|| Box::new(area::AreaTool::default())),
     },
     CommandSpec {
         name: "ID",

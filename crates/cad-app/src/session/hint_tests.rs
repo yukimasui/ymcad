@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 14] = [
+const TOOL_SOURCES: [&str; 15] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -48,6 +48,7 @@ const TOOL_SOURCES: [&str; 14] = [
     include_str!("../tools/text.rs"),
     include_str!("../tools/similar.rs"),
     include_str!("../tools/view.rs"),
+    include_str!("../tools/area.rs"),
 ];
 
 /// 次の 1 点の決め方の言葉（`END`・`M2P` など）は、コマンドの名前・別名とも、ツールのオプションとも
@@ -575,6 +576,15 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("Z").text("O").esc();
     w.esc().text("P").click(30.0, 1.0).esc();
     w.esc().text("SS").esc();
+    w.esc()
+        .text("AA")
+        .text("P")
+        .click(0.0, 0.0)
+        .click(9.0, 0.0)
+        .click(9.0, 9.0)
+        .enter()
+        .text("S")
+        .esc();
     // レイヤ
     w.esc().text("LAYISO").esc();
     w.esc().text("LO").esc();
@@ -756,7 +766,8 @@ fn snapping_works_exactly_where_a_click_gives_a_point() {
             && s.wants_point()
             && !s.wants_entity()
             && !s.takes_side()
-            && !matches!(*name, "ZOOM" | "PAN" | "HATCH");
+            && !s.aims_at_region()
+            && !matches!(*name, "ZOOM" | "PAN");
         if s.wants_snap() != asks_point {
             wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
         }

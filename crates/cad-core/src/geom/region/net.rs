@@ -1,9 +1,9 @@
 //! 線の上の節（端と交点）。通った線の分だけ求めて、覚えておく。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use super::{Curve, Lines};
+use super::{Curve, Lines, MAX_CUTS};
 use crate::geom::point::Point2;
 use crate::geom::trim::meet::{is_on, Blade, Carrier};
 use crate::geom::{Aabb, Segment};
@@ -50,6 +50,10 @@ pub(super) struct Net {
     raws: Vec<Raw>,
     rows: Vec<Row>,
     size: usize,
+    /// 今回の探索では、節がこの数になるまで求める。
+    limit: usize,
+    /// `limit` を超えて求めたか。
+    is_over: bool,
     nodes: Nodes,
     /// 節ごとの、そこから出る辺。
     leaving: Vec<Option<Vec<Step>>>,
@@ -132,6 +136,8 @@ impl Net {
             raws: Vec::new(),
             rows: Vec::new(),
             size: 0,
+            limit: MAX_CUTS,
+            is_over: false,
             nodes: Nodes {
                 join: lines.join,
                 places: Vec::new(),
@@ -145,6 +151,22 @@ impl Net {
     /// 覚えている節の数。
     pub(super) fn size(&self) -> usize {
         self.size
+    }
+
+    /// 1 回の探索を始める。
+    pub(super) fn start(&mut self) {
+        self.is_over = false;
+        self.limit = self.size + if self.is_full() { 0 } else { MAX_CUTS };
+    }
+
+    /// もう新しい節を求めないほど、たくさん覚えているか。
+    pub(super) fn is_full(&self) -> bool {
+        self.size > MAX_CUTS
+    }
+
+    /// 今回の探索で、求める節の上限を超えたか。求めてある節だけで済む間は、超えたことにならない。
+    pub(super) fn is_over(&self) -> bool {
+        self.is_over
     }
 
     pub(super) fn place(&self, node: usize) -> Point2 {
@@ -165,6 +187,7 @@ impl Net {
     /// 線 `i` の節の並び。まだなら求める。
     pub(super) fn cuts(&mut self, lines: &Lines, i: usize) -> &[Cut] {
         if self.row_slots[i] == 0 {
+            self.is_over |= self.size >= self.limit;
             let cuts = self.sorted_cuts(lines, i);
             let before = self.size;
             self.size += cuts.len();
@@ -178,14 +201,14 @@ impl Net {
         let curve = &lines.curves[i];
         let own = self.raw(lines, i);
         let mut cuts = self.raws[own].cuts.clone();
+        let mut nodes: HashSet<usize> = cuts.iter().map(|c| c.node).collect();
         // 重なっている相手だけが持つ節も入れる。同じ所を走る 2 本の節の並びがそろわないと、
         // 重なった辺が同じ辺だと分からない。
         for k in 0..self.raws[own].overlaps.len() {
             let other = self.raw(lines, self.raws[own].overlaps[k]);
             for cut in &self.raws[other].cuts {
                 let p = self.nodes.places[cut.node];
-                if curve.blade.dist_to(p) <= lines.join && !cuts.iter().any(|c| c.node == cut.node)
-                {
+                if curve.blade.dist_to(p) <= lines.join && nodes.insert(cut.node) {
                     cuts.push(Cut {
                         at: curve.along(p),
                         node: cut.node,

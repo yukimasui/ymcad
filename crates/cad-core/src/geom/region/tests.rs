@@ -377,6 +377,102 @@ fn a_gap_between_two_ends_is_reported_and_can_be_allowed() {
     assert!((shape.area() - (60.0 - 0.06)).abs() < CLOSE);
 }
 
+/// 二重に描かれた線の端には複製も届いているが、どこかへ続いているわけではない。
+#[test]
+fn a_gap_is_reported_even_if_the_lines_are_drawn_twice() {
+    let corner = [
+        line(0.0, 0.0, 9.7, 0.0),
+        line(10.0, 0.4, 10.0, 6.0),
+        line(10.0, 6.0, 0.0, 6.0),
+        line(0.0, 6.0, 0.0, 0.0),
+    ];
+    let twice: Vec<Geometry> = corner.iter().chain(&corner).cloned().collect();
+    let gap = assert_open(&twice, (3.0, 3.0)).unwrap();
+    assert!((gap.width() - 0.5).abs() < CLOSE, "{gap:?}");
+    let shape = RegionIndex::new(&twice).find(p(3.0, 3.0), 0.5).unwrap();
+    assert!((shape.area() - (60.0 - 0.06)).abs() < CLOSE);
+
+    // 一直線の上のすき間。片側だけが二重、長さの違う重なり、すき間の端が角、のどれでも。
+    let walls = [
+        line(10.0, 0.0, 10.0, 6.0),
+        line(10.0, 6.0, 0.0, 6.0),
+        line(0.0, 6.0, 0.0, 0.0),
+    ];
+    let bottoms = [
+        vec![
+            line(0.0, 0.0, 4.0, 0.0),
+            line(6.0, 0.0, 10.0, 0.0),
+            line(6.0, 0.0, 10.0, 0.0),
+        ],
+        vec![
+            line(0.0, 0.0, 4.0, 0.0),
+            line(6.0, 0.0, 8.0, 0.0),
+            line(10.0, 0.0, 6.0, 0.0),
+        ],
+        vec![
+            line(0.0, 0.0, 4.0, 0.0),
+            line(4.0, 0.0, 4.0, 3.0),
+            line(6.0, 0.0, 10.0, 0.0),
+        ],
+    ];
+    for bottom in bottoms {
+        let g: Vec<Geometry> = walls.iter().cloned().chain(bottom.clone()).collect();
+        let gap = assert_open(&g, (8.0, 3.0)).unwrap();
+        let mut ends = [gap.from, gap.to];
+        ends.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(ends, [p(4.0, 0.0), p(6.0, 0.0)], "{bottom:?}");
+    }
+
+    // 円弧でも。
+    let g = [
+        arc(0.0, 0.0, 5.0, 10.0, 350.0),
+        arc(0.0, 0.0, 5.0, 10.0, 350.0),
+    ];
+    let gap = assert_open(&g, (1.0, 1.0)).unwrap();
+    assert!((gap.width() - 10.0 * 10.0_f64.to_radians().sin()).abs() < CLOSE);
+}
+
+/// 交わる線が多すぎれば、途中でやめる。同じ所をもう一度探しても、はじめからやり直さない。
+#[test]
+fn a_huge_grid_gives_up_instead_of_freezing() {
+    let count = 1100_u32;
+    let size = f64::from(count);
+    let mut g = Vec::new();
+    for k in 0..count {
+        let k = f64::from(k) + 0.5;
+        g.push(line(k, 0.0, k, size));
+        g.push(line(0.0, k, size, k));
+    }
+    g.push(rect(-10.0, -10.0, size + 10.0, size + 10.0));
+    let mut index = RegionIndex::new(&g);
+    let between = p(-5.0, 300.0);
+    assert_eq!(index.find(between, 0.0), Err(RegionError::TooComplex));
+    let size = index.net.size();
+    assert!(size > super::MAX_CUTS);
+    assert_eq!(
+        index.find(p(-4.0, 301.0), 0.0),
+        Err(RegionError::TooComplex)
+    );
+    assert_eq!(index.net.size(), size);
+    // 枠に面した所からは、格子が島になる。島を抜けないなら答えず、そこでも求め直さない。
+    let beside = p(f64::from(count) + 5.0, 300.0);
+    let mut index = RegionIndex::new(&g);
+    assert_eq!(index.find(beside, 0.0), Err(RegionError::TooComplex));
+    let near = p(beside.x + 1.0, 302.0);
+    assert_eq!(index.find(near, 0.0), Err(RegionError::TooComplex));
+    assert_eq!(index.forgotten, 0);
+    // 升目の中なら、すぐに見つかる。
+    let cell = index.find(p(500.0, 500.0), 0.0).unwrap();
+    assert!((cell.area() - 1.0).abs() < CLOSE);
+}
+
+#[test]
+fn a_gap_width_that_is_not_a_number_allows_no_gap() {
+    let g = sides(&[(0.0, 0.0), (10.0, 0.0), (10.0, 6.0)]);
+    let mut index = RegionIndex::new(&g[..2]);
+    assert!(index.find(p(9.0, 1.0), f64::NAN).is_err());
+}
+
 #[test]
 fn a_gap_between_an_end_and_a_line_is_reported() {
     let g = [

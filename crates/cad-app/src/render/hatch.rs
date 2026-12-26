@@ -3,7 +3,7 @@
 //! 塗る台形と模様の線は、図形と拡大の段階ごとに覚えておく（[`HatchShapes`]）。輪の頂点が何千あっても、
 //! 作り直すのは図面が変わったときと、2 倍以上に拡大・縮小したときだけになる。
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 
 use super::dimension::clip_convex;
@@ -12,8 +12,7 @@ use crate::enclosed::TintKind;
 use crate::hatch_patterns::HatchPattern;
 use crate::viewport::Viewport;
 use cad_core::geom::fill::{self, Trapezoid};
-use cad_core::geom::region::Gap;
-use cad_core::geom::{Aabb, Hatch, HatchFill, Line, Point2, Polyline};
+use cad_core::geom::{Aabb, Gap, Hatch, HatchFill, Line, Point2, Polyline, RegionShape};
 use cad_core::layer::LineType;
 use cad_core::EntityId;
 
@@ -269,6 +268,8 @@ const GAP_STROKE_PX: f32 = 2.0;
 pub struct Tint {
     hatch: Hatch,
     built: RefCell<Option<Built>>,
+    /// 面積。頂点が多いと重いので、1 回だけ求める。
+    area: OnceCell<Option<f64>>,
 }
 
 impl Tint {
@@ -277,11 +278,31 @@ impl Tint {
         Self {
             hatch: Hatch { loops, fill },
             built: RefCell::default(),
+            area: OnceCell::new(),
+        }
+    }
+
+    /// 囲まれた所。面積は `region` のものを使う（輪が互いに触れていると、輪から求め直した値はわずかにずれる）。
+    pub fn of_region(region: RegionShape) -> Self {
+        let area = OnceCell::from(Some(region.area()));
+        Self {
+            area,
+            ..Self::new(region.into_loops())
         }
     }
 
     pub fn loops(&self) -> &[Polyline] {
         &self.hatch.loops
+    }
+
+    /// 面積。輪が複雑すぎれば `None`。
+    pub fn area(&self) -> Option<f64> {
+        *self.area.get_or_init(|| self.hatch.area())
+    }
+
+    /// 輪の長さの合計（穴の縁も入る）。
+    pub fn perimeter(&self) -> f64 {
+        self.hatch.perimeter()
     }
 }
 
@@ -292,7 +313,7 @@ pub fn draw_tint(painter: &egui::Painter, vp: &Viewport, tint: &Tint, kind: Tint
         TintKind::Added => SELECTED_COLOR,
         TintKind::Removed => REMOVED_COLOR,
     };
-    let Tint { hatch, built } = tint;
+    let Tint { hatch, built, .. } = tint;
     let mut built = built.borrow_mut();
     let built = match &mut *built {
         Some(built) if !built.is_stale(hatch, vp) => built,
