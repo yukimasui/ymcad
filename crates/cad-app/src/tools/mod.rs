@@ -70,6 +70,10 @@ pub enum StepOutcome {
     Continue,
     /// まだ入力を待ち、1 行知らせる（灰色）。
     ContinueAndTell(String),
+    /// 聞かれたことに 1 行答えて（ふつうの濃さ）、まだ入力を待つ（DIST）。
+    Answer(String),
+    /// 聞かれたことに 1 行答えて終わる（ID）。
+    AnswerAndFinish(String),
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
     /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。

@@ -119,7 +119,7 @@ fn rows_that_fit(rows: u16, room: f32, pitch: f32) -> u16 {
 
 pub(super) fn line_text(ui: &egui::Ui, line: &HistoryLine, pitch: f32) -> egui::RichText {
     let color = match line.kind {
-        LineKind::Input => ui.visuals().text_color(),
+        LineKind::Input | LineKind::Answer => ui.visuals().text_color(),
         LineKind::Info => ui.visuals().weak_text_color(),
         LineKind::Warning => ui.visuals().warn_fg_color,
         LineKind::Error => ERROR_COLOR,

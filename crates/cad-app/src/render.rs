@@ -980,27 +980,35 @@ pub fn draw_guide(painter: &egui::Painter, vp: &Viewport, line: &Line) {
 }
 
 /// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。
-pub fn draw_polar_label(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) {
+///
+/// `input_box` … 避ける、カーソル横の入力欄の枠。
+pub fn draw_polar_label(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    hit: &PolarHit,
+    input_box: Option<egui::Rect>,
+) {
     let at = vp.model_to_screen(hit.point);
     let font = egui::FontId::monospace(12.0);
-    draw_cursor_label(painter, at, hit.label(), font, POLAR_GUIDE_COLOR);
+    let galley = (hit.label(), font, POLAR_GUIDE_COLOR);
+    draw_cursor_label(painter, at, 0.0, galley, input_box);
 }
 
 /// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
 ///
 /// `named` … スナップの名前を出している点。名前と重ならないように、その 1 行上に描く。
+/// `input_box` … 避ける、カーソル横の入力欄の枠。
 pub fn draw_readout(
     painter: &egui::Painter,
     at: egui::Pos2,
     text: String,
     named: Option<egui::Pos2>,
+    input_box: Option<egui::Rect>,
 ) {
-    let at = named.map_or(at, |point| {
-        egui::pos2(at.x, at.y.min(point.y) - SNAP_NAME_LINE_PX)
-    });
+    let lift = named.map_or(0.0, |point| (at.y - point.y).max(0.0) + SNAP_NAME_LINE_PX);
     // 日本語が入るので、幅のそろった字体にはしない。
     let font = egui::FontId::proportional(13.0);
-    draw_cursor_label(painter, at, text, font, PREVIEW_COLOR);
+    draw_cursor_label(painter, at, lift, (text, font, PREVIEW_COLOR), input_box);
 }
 
 /// カーソルのそばの字と、カーソルの間 [px]。
@@ -1009,7 +1017,17 @@ const CURSOR_LABEL_GAP_PX: f32 = 12.0;
 /// カーソル `at` のそばの字の左上。ふだんは右上で、`area` の右へはみ出すなら左上へ回す。
 ///
 /// どちらにも入らない幅なら、右端にそろえる（[`draw_cursor_label`] が、`area` の幅で折り返す）。
-fn cursor_label_pos(at: egui::Pos2, size: egui::Vec2, area: egui::Rect) -> egui::Pos2 {
+///
+/// 上に置くと、入力欄の枠（`input_box`。下の端では、カーソルの上へ回る）やカーソルに重なるなら、
+/// カーソルの下へ、それも重なるなら反対の横へ逃がす。`lift` … 上に置くとき、余分に空ける高さ
+/// （スナップの名前の分）。
+fn cursor_label_pos(
+    at: egui::Pos2,
+    lift: f32,
+    size: egui::Vec2,
+    area: egui::Rect,
+    input_box: Option<egui::Rect>,
+) -> egui::Pos2 {
     let gap = CURSOR_LABEL_GAP_PX;
     let (right, left) = (at.x + gap, at.x - gap - size.x);
     let x = if right + size.x <= area.right() {
@@ -1019,21 +1037,41 @@ fn cursor_label_pos(at: egui::Pos2, size: egui::Vec2, area: egui::Rect) -> egui:
     } else {
         (area.right() - size.x).max(area.left())
     };
-    egui::pos2(x, (at.y - gap - size.y).max(area.top()))
+    let over = at.y - lift - gap - size.y;
+    let above = over.max(area.top());
+    let below = (at.y + gap).min(area.bottom() - size.y).max(area.top());
+    let is_readable = |pos: &&egui::Pos2| {
+        let label = egui::Rect::from_min_size(**pos, size);
+        let hidden = input_box.is_some_and(|b| b.intersect(label).is_positive());
+        !hidden && !label.contains(at)
+    };
+    // 名前は右上に出る。端で押し戻された字は、その上に重なる。
+    let is_off_name = |pos: &&egui::Pos2| {
+        let on_name = lift > 0.0 && pos.y > over && pos.y < at.y && pos.x > at.x;
+        !on_name
+    };
+    let mut places = vec![egui::pos2(x, above), egui::pos2(x, below)];
+    if left >= area.left() {
+        places.extend([egui::pos2(left, above), egui::pos2(left, below)]);
+    }
+    // 画面の隅で全部は避けられなければ、名前より値を読めるようにする。
+    let readable = || places.iter().filter(is_readable);
+    let best = readable().find(is_off_name).or_else(|| readable().next());
+    *best.unwrap_or(&places[0])
 }
 
 /// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
 fn draw_cursor_label(
     painter: &egui::Painter,
     at: egui::Pos2,
-    text: String,
-    font: egui::FontId,
-    color: egui::Color32,
+    lift: f32,
+    (text, font, color): (String, egui::FontId, egui::Color32),
+    input_box: Option<egui::Rect>,
 ) {
     // 下地が端で切れないだけ、内側に収める。
     let area = painter.clip_rect().shrink(4.0);
     let galley = painter.layout(text, font, color, area.width());
-    let pos = cursor_label_pos(at, galley.size(), area);
+    let pos = cursor_label_pos(at, lift, galley.size(), area, input_box);
     painter.rect_filled(
         egui::Rect::from_min_size(pos, galley.size()).expand(2.0),
         2.0,
@@ -1080,18 +1118,53 @@ mod tests {
     fn a_label_near_the_cursor_stays_inside() {
         let area = egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(1000.0, 700.0));
         let size = egui::vec2(300.0, 16.0);
-        let at = |x: f32, y: f32| cursor_label_pos(egui::pos2(x, y), size, area);
+        let at = |x: f32, y: f32| cursor_label_pos(egui::pos2(x, y), 0.0, size, area, None);
         assert_eq!(at(100.0, 200.0), egui::pos2(112.0, 172.0), "ふだんは右上");
         assert_eq!(at(950.0, 200.0), egui::pos2(638.0, 172.0), "左上へ回す");
         assert_eq!(at(100.0, 40.0).y, 30.0);
         let wide = egui::vec2(1000.0, 32.0);
         assert_eq!(
-            cursor_label_pos(egui::pos2(500.0, 200.0), wide, area).x,
+            cursor_label_pos(egui::pos2(500.0, 200.0), 0.0, wide, area, None).x,
             0.0
         );
         for x in [0.0_f32, 250.0, 500.0, 700.0, 1000.0] {
             let shown = egui::Rect::from_min_size(at(x, 31.0), size);
             assert!(area.contains_rect(shown), "{x}: {shown:?}");
+        }
+    }
+
+    /// どこを指していても、値は、入力欄の枠にもカーソルにも重ならず、作図領域の中に
+    /// 出る。端から離れていれば、いつも右上（スナップの名前があれば、その 1 行上）。
+    #[test]
+    fn a_label_dodges_the_input_box_at_every_edge() {
+        use crate::cmdline::dynamic::{place, Bounds, Point, Size};
+        let canvas = egui::Rect::from_min_max(egui::pos2(0.0, 100.0), egui::pos2(800.0, 500.0));
+        let bounds = Bounds {
+            left: 0.0,
+            top: 100.0,
+            right: 800.0,
+            bottom: 500.0,
+        };
+        let area = canvas.shrink(4.0);
+        let (label, input) = (egui::vec2(370.0, 16.0), egui::vec2(320.0, 52.0));
+        for x in (0_u16..=800).step_by(10) {
+            for y in (100_u16..=500).step_by(5) {
+                for lift in [0.0, SNAP_NAME_LINE_PX] {
+                    let at = egui::pos2(f32::from(x), f32::from(y));
+                    let (cursor, size) = (Point { x: at.x, y: at.y }, Size { w: 320.0, h: 52.0 });
+                    let p = place(cursor, size, bounds);
+                    let input_box = egui::Rect::from_min_size(egui::pos2(p.x, p.y), input);
+                    let pos = cursor_label_pos(at, lift, label, area, Some(input_box));
+                    let shown = egui::Rect::from_min_size(pos, label);
+                    let what = format!("{at:?} {lift} {shown:?} {input_box:?}");
+                    assert!(area.contains_rect(shown), "{what}");
+                    assert!(!shown.contains(at), "{what}");
+                    assert!(!shown.intersect(input_box).is_positive(), "{what}");
+                    if (150..=420).contains(&y) {
+                        assert!((pos.y - (at.y - lift - 28.0)).abs() < 0.01, "{what}");
+                    }
+                }
+            }
         }
     }
 
@@ -1687,7 +1760,7 @@ mod tests {
             angle_deg: 45.0,
         };
         draw_polar_guide(&painter, &vp, &hit);
-        draw_polar_label(&painter, &vp, &hit);
+        draw_polar_label(&painter, &vp, &hit, None);
         assert!(finish_and_count(&ctx) > 10, "点線の点と角度の表示");
     }
 
@@ -1696,7 +1769,7 @@ mod tests {
     fn a_long_readout_stays_inside_the_canvas() {
         let (ctx, painter) = painter_for_test();
         let at = egui::pos2(790.0, 300.0);
-        draw_readout(&painter, at, "0123456789".repeat(4), None);
+        draw_readout(&painter, at, "0123456789".repeat(4), None, None);
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         let boxes = output.shapes.iter().map(|s| s.shape.visual_bounding_rect());

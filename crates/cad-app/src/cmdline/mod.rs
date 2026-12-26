@@ -105,6 +105,8 @@ pub enum LineKind {
     Input,
     /// コマンドからの案内。
     Info,
+    /// 聞かれたことへの答え（DIST・ID の値）。
+    Answer,
     /// 警告。操作は済んだが、そのままにすると困ること。
     Warning,
     /// エラー。
@@ -980,6 +982,39 @@ impl CommandLine {
         self.suggestions.is_visible()
     }
 
+    /// カーソル横の枠の、基準のカーソル位置・置き場所・大きさ。
+    fn floating_place(&self, ctx: &egui::Context, canvas: egui::Rect) -> (Point, Point, Size) {
+        // 大きさは前フレームの実寸を使う。中身で大きさが変わるので、このフレームの
+        // 大きさは描き終わるまで分からない。
+        let size = ctx
+            .memory(|m| m.area_rect(egui::Id::new(DYN_AREA_ID)))
+            .map_or(DYN_SIZE_ESTIMATE, |r| Size {
+                w: r.width(),
+                h: r.height(),
+            });
+        let bounds = Bounds {
+            left: canvas.left(),
+            top: canvas.top(),
+            right: canvas.right(),
+            bottom: canvas.bottom(),
+        };
+        let anchor = self
+            .dynamic
+            .anchor
+            .map_or_else(|| bounds.center(), |p| Point { x: p.x, y: p.y });
+        (anchor, dynamic::place(anchor, size, bounds), size)
+    }
+
+    /// このフレームでカーソル横の枠を出す所。枠はキャンバスより後に描くので、キャンバスに描く字が
+    /// 枠を避けるために、先に求める。カーソル横に出さないなら `None`。
+    pub fn floating_box(&self, ctx: &egui::Context, canvas: egui::Rect) -> Option<egui::Rect> {
+        let (_, computed, size) = self.floating_place(ctx, canvas);
+        let held = self.dynamic.frozen.or(self.dynamic.previous);
+        let at = held.filter(|_| self.composing).unwrap_or(computed);
+        let rect = egui::Rect::from_min_size(egui::pos2(at.x, at.y), egui::vec2(size.w, size.h));
+        self.dynamic.frame_enabled.then_some(rect)
+    }
+
     /// カーソル横に入力欄を描く（動的入力がオンのときだけ）。
     ///
     /// - `canvas` … キャンバス（ビューポート）の矩形。この中に収める
@@ -1027,25 +1062,7 @@ impl CommandLine {
         });
 
         let area_id = egui::Id::new(DYN_AREA_ID);
-        // 大きさは前フレームの実寸を使う。中身で大きさが変わるので、このフレームの
-        // 大きさは描き終わるまで分からない。
-        let size = ctx
-            .memory(|m| m.area_rect(area_id))
-            .map_or(DYN_SIZE_ESTIMATE, |r| Size {
-                w: r.width(),
-                h: r.height(),
-            });
-        let bounds = Bounds {
-            left: canvas.left(),
-            top: canvas.top(),
-            right: canvas.right(),
-            bottom: canvas.bottom(),
-        };
-        let anchor = self
-            .dynamic
-            .anchor
-            .map_or_else(|| bounds.center(), |p| Point { x: p.x, y: p.y });
-        let computed = dynamic::place(anchor, size, bounds);
+        let (anchor, computed, _) = self.floating_place(ctx, canvas);
         let pos = dynamic::resolve_position(
             self.composing,
             &mut self.dynamic.frozen,

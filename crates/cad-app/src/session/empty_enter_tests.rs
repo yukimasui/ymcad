@@ -29,8 +29,8 @@ fn cancelled() -> (LineKind, String) {
 }
 
 /// DIST の答え。測った後は取り消すものが無いので、終えても「取り消し」とは言わず、答えが最後の行に残る。
-fn is_answer((kind, text): &(LineKind, String)) -> bool {
-    *kind == LineKind::Info && text.starts_with("長さ ")
+fn is_answer((kind, _): &(LineKind, String)) -> bool {
+    *kind == LineKind::Answer
 }
 
 /// `script` を進めた所と、いまのコマンドが始まる前の図面の版。

@@ -21,4 +21,11 @@ fn ui_snapshot_measure() {
     // 右の端でも、合計まで読める。
     hover(&mut h, egui::pos2(1200.0, 330.0));
     shot(&mut h, "measure_dist_at_the_edge");
+    // 小さい画面の下の端。入力欄は上へ回る。
+    h.set_size(egui::vec2(800.0, 600.0));
+    h.run_steps(STEPS);
+    for (y, name) in [(450.0, "bottom"), (478.0, "very_bottom"), (112.0, "top")] {
+        hover(&mut h, egui::pos2(380.0, y));
+        shot(&mut h, &format!("measure_dist_small_{name}"));
+    }
 }

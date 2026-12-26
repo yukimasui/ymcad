@@ -35,9 +35,8 @@ fn readout(h: &Harness<'_, CadApp>) -> Option<String> {
 fn answers(h: &Harness<'_, CadApp>) -> Vec<String> {
     let lines = h.state().session.cmdline.history();
     lines
-        .filter(|l| l.kind == LineKind::Info)
+        .filter(|l| l.kind == LineKind::Answer)
         .map(|l| l.text.clone())
-        .filter(|t| t.starts_with("長さ ") || t.starts_with("座標 "))
         .collect()
 }
 

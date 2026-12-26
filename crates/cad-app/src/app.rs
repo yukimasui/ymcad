@@ -1137,6 +1137,10 @@ impl CadApp {
         }
         // 値は 1 つだけ出す。打ちかけの角度があると、形は打った角度で、極の角度とは違う。
         let about = self.hover.refusal().or(self.hover.note());
+        let input_box = self
+            .session
+            .cmdline
+            .floating_box(ui.ctx(), self.viewport.rect());
         let readout = about
             .map(str::to_owned)
             .or_else(|| self.session.readout(self.cursor_model, &self.doc));
@@ -1144,9 +1148,9 @@ impl CadApp {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
             let named = near.map(|s| self.viewport.model_to_screen(s.point));
-            render::draw_readout(&painter, at, text, named);
+            render::draw_readout(&painter, at, text, named, input_box);
         } else if let Some(hit) = &polar {
-            render::draw_polar_label(&painter, &self.viewport, hit);
+            render::draw_polar_label(&painter, &self.viewport, hit, input_box);
         }
 
         if let Some(middle) = self.session.middle(self.cursor_model) {

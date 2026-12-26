@@ -80,7 +80,7 @@ impl Tool for DistTool {
                     return StepOutcome::Reject("同じ点が指定されました".to_owned());
                 }
                 self.points.push(p);
-                answer.map_or(StepOutcome::Continue, StepOutcome::ContinueAndTell)
+                answer.map_or(StepOutcome::Continue, StepOutcome::Answer)
             }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
@@ -125,7 +125,7 @@ impl Tool for IdTool {
 
     fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
         match input {
-            StepInput::Point(p) => StepOutcome::Done(position_text(p)),
+            StepInput::Point(p) => StepOutcome::AnswerAndFinish(position_text(p)),
             StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Number(_) | StepInput::Entity { .. } => {

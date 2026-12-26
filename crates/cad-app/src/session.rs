@@ -1494,6 +1494,12 @@ impl Session {
                 self.tool = Some(tool);
                 self.foretell_unseen(doc);
             }
+            StepOutcome::Answer(text) => {
+                self.cmdline.push_line(LineKind::Answer, text);
+                self.record_step(before, false, doc);
+                self.tool = Some(tool);
+            }
+            StepOutcome::AnswerAndFinish(text) => self.cmdline.push_line(LineKind::Answer, text),
             StepOutcome::ContinueAndTell(note) => {
                 self.cmdline.info(note);
                 self.record_step(before, false, doc);
