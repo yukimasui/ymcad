@@ -27,6 +27,7 @@ mod corners;
 mod curves;
 mod dim_command;
 mod dimension;
+mod draw_ways;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;

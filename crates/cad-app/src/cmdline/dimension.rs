@@ -26,6 +26,10 @@ pub enum Field {
     Length,
     /// 角度 [度]。
     Angle,
+    /// 矩形の幅。
+    Width,
+    /// 矩形の高さ。
+    Height,
 }
 
 impl Field {
@@ -35,6 +39,16 @@ impl Field {
         match self {
             Self::Length => Self::Angle,
             Self::Angle => Self::Length,
+            Self::Width => Self::Height,
+            Self::Height => Self::Width,
+        }
+    }
+
+    /// 同じ 2 欄のうち、はじめに打つほう。
+    fn first(self) -> Self {
+        match self {
+            Self::Length | Self::Angle => Self::Length,
+            Self::Width | Self::Height => Self::Width,
         }
     }
 }
@@ -52,6 +66,12 @@ pub enum DimKind {
     Radius,
     /// 「距離」の 1 欄だけ（OFFSET）。点ではなく値だけを決める（`Tool::takes_distance`）。
     Distance,
+    /// 「高さ」の 1 欄だけ（傾いた矩形）。[`Self::Distance`] と同じく、値だけを決める。
+    Rise,
+    /// 「幅」「高さ」の 2 欄（RECTANGLE の対角）。値は大きさで、伸びる側はカーソルで決まる。
+    WidthHeight,
+    /// 中心からの「幅」「高さ」の 2 欄。値は矩形全体の大きさなので、角までは半分ずつ。
+    CenteredWidthHeight,
 }
 
 impl DimKind {
@@ -60,7 +80,8 @@ impl DimKind {
     pub fn fields(self) -> &'static [Field] {
         match self {
             Self::LengthAngle | Self::ChordAngle => &[Field::Length, Field::Angle],
-            Self::Radius | Self::Distance => &[Field::Length],
+            Self::Radius | Self::Distance | Self::Rise => &[Field::Length],
+            Self::WidthHeight | Self::CenteredWidthHeight => &[Field::Width, Field::Height],
         }
     }
 
@@ -70,7 +91,9 @@ impl DimKind {
         match (self, field) {
             (Self::Radius, Field::Length) => "半径",
             (Self::Distance, Field::Length) => "距離",
+            (Self::Rise, Field::Length) | (_, Field::Height) => "高さ",
             (Self::ChordAngle, Field::Length) => "弦の長さ",
+            (_, Field::Width) => "幅",
             (_, Field::Length) => "長さ",
             (_, Field::Angle) => "角度",
         }
@@ -80,14 +103,102 @@ impl DimKind {
     /// カーソルから決めた欄は書かない。
     #[must_use]
     pub fn describe(self, v: DimValues) -> String {
-        let mut parts = Vec::new();
-        if let Some(l) = v.length {
-            parts.push(format!("{} {}", self.name(Field::Length), format_length(l)));
+        let fields = [Field::Length, Field::Angle, Field::Width, Field::Height].into_iter();
+        let described = fields.filter_map(|f| {
+            let value = v.get(f)?;
+            Some(format!("{} {}", self.name(f), f.format(value)))
+        });
+        described.collect::<Vec<_>>().join(" ")
+    }
+
+    /// 基点から矩形の角までが、幅・高さの何倍か。幅・高さの欄でなければ `None`。
+    fn box_share(self) -> Option<f64> {
+        match self {
+            Self::WidthHeight => Some(1.0),
+            Self::CenteredWidthHeight => Some(0.5),
+            _ => None,
         }
-        if let Some(a) = v.angle_deg {
-            parts.push(format!("{} {}", self.name(Field::Angle), format_angle(a)));
+    }
+
+    /// 欄の値（欠けている欄はカーソルから決める）から点を作る。長さ・角度なら [`resolve`]。
+    ///
+    /// 幅・高さは、カーソルのある側へ伸ばす。カーソルが真上・真横（か、無い）なら右・上。
+    ///
+    /// # Errors
+    ///
+    /// [`DimError`] の各場合。
+    pub fn resolve(
+        self,
+        base: Point2,
+        cursor: Option<Point2>,
+        v: DimValues,
+    ) -> Result<Point2, DimError> {
+        let Some(share) = self.box_share() else {
+            return resolve(base, cursor, v);
+        };
+        let along = |size: Option<f64>, from: f64, at: Option<f64>| match (size, at) {
+            (Some(size), at) => {
+                let size = check_size(size)? * share;
+                Ok(if at.is_some_and(|at| at < from) {
+                    from - size
+                } else {
+                    from + size
+                })
+            }
+            (None, Some(at)) => Ok(at),
+            (None, None) => Err(DimError::NoCorner),
+        };
+        let x = along(v.width, base.x, cursor.map(|c| c.x))?;
+        let y = along(v.height, base.y, cursor.map(|c| c.y))?;
+        if x.is_finite() && y.is_finite() {
+            Ok(Point2::new(x, y))
+        } else {
+            Err(DimError::BadSize)
         }
-        parts.join(" ")
+    }
+
+    /// 固定した値でカーソルを拘束する。クリックで入る点。
+    ///
+    /// # Errors
+    ///
+    /// 決まらないとき（カーソルが基点と同じで向きが無い、角度だけ固定していて
+    /// カーソルがその反対側か真横にある）。**クリックでも点を入れない**
+    /// （`Enter` と同じ扱い）。カーソルの位置をそのまま入れると、固定を無視した点が入る。
+    pub fn constrain(
+        self,
+        base: Point2,
+        cursor: Point2,
+        locks: DimValues,
+    ) -> Result<Point2, DimError> {
+        self.resolve(base, Some(cursor), locks)
+    }
+
+    /// ラバーバンドの先。[`Self::constrain`] と同じ点で、決まらないときは基点に縮める。
+    ///
+    /// カーソルの位置のまま描くと「クリックすればそこに入る」と見えるが、実際には
+    /// クリックは断られる。基点に縮めて線を消し、欄の長さも 0 にして「ここでは決まらない」と見せる。
+    #[must_use]
+    pub fn rubber_band(self, base: Point2, cursor: Point2, locks: DimValues) -> Point2 {
+        self.constrain(base, cursor, locks).unwrap_or(base)
+    }
+
+    /// 欄に出す、いまの値（基点 → カーソル）。
+    #[must_use]
+    pub fn live(self, base: Point2, cursor: Point2) -> DimValues {
+        if let Some(share) = self.box_share() {
+            let size = (cursor - base) / share;
+            return DimValues {
+                width: Some(size.x.abs()),
+                height: Some(size.y.abs()),
+                ..DimValues::default()
+            };
+        }
+        let live = live(base, cursor);
+        DimValues {
+            length: Some(live.length),
+            angle_deg: live.angle_deg,
+            ..DimValues::default()
+        }
     }
 }
 
@@ -161,13 +272,17 @@ pub struct DimValues {
     pub length: Option<f64>,
     /// 角度 [度]。
     pub angle_deg: Option<f64>,
+    /// 矩形の幅。
+    pub width: Option<f64>,
+    /// 矩形の高さ。
+    pub height: Option<f64>,
 }
 
 impl DimValues {
-    /// どちらの欄にも値が無いか。
+    /// どの欄にも値が無いか。
     #[must_use]
     pub fn is_empty(self) -> bool {
-        self.length.is_none() && self.angle_deg.is_none()
+        self == Self::default()
     }
 
     /// 指定の欄の値。
@@ -176,6 +291,8 @@ impl DimValues {
         match field {
             Field::Length => self.length,
             Field::Angle => self.angle_deg,
+            Field::Width => self.width,
+            Field::Height => self.height,
         }
     }
 
@@ -185,6 +302,8 @@ impl DimValues {
         match field {
             Field::Length => self.length = Some(value),
             Field::Angle => self.angle_deg = Some(value),
+            Field::Width => self.width = Some(value),
+            Field::Height => self.height = Some(value),
         }
         self
     }
@@ -201,6 +320,10 @@ pub enum DimError {
     BadAngle,
     /// 角度だけが決まっていて、カーソルがその向きの反対側（または真横）にある。
     BehindAngle,
+    /// 幅か高さが 0 以下、または有限でない。
+    BadSize,
+    /// 幅か高さの片方が無く、カーソルの位置も無い。
+    NoCorner,
 }
 
 impl DimError {
@@ -212,6 +335,10 @@ impl DimError {
                 "向きが決まりません。カーソルを作図領域の上で基点から離してください"
             }
             Self::BadLength => "長さは 0 より大きい有限の数で指定してください",
+            Self::BadSize => "幅と高さは 0 より大きい有限の数で指定してください",
+            Self::NoCorner => {
+                "角が決まりません。幅と高さを両方打つか、カーソルを作図領域の上に置いてください"
+            }
             Self::BadAngle => "角度は有限の数（度）で指定してください",
             Self::BehindAngle => {
                 "カーソルが指定の角度の反対側にあるため長さが決まりません。長さも指定してください"
@@ -227,6 +354,11 @@ fn check_length(length: f64) -> Result<f64, DimError> {
     } else {
         Err(DimError::BadLength)
     }
+}
+
+/// 幅・高さとして使える値か。
+fn check_size(size: f64) -> Result<f64, DimError> {
+    check_length(size).map_err(|_| DimError::BadSize)
 }
 
 /// 角度として使える値か。
@@ -247,6 +379,7 @@ pub fn check_lock(field: Field, value: f64) -> Result<f64, DimError> {
     match field {
         Field::Length => check_length(value),
         Field::Angle => check_angle(value),
+        Field::Width | Field::Height => check_size(value),
     }
 }
 
@@ -347,29 +480,9 @@ pub fn direct_distance(
         cursor,
         DimValues {
             length: Some(length),
-            angle_deg: None,
+            ..DimValues::default()
         },
     )
-}
-
-/// 固定した値でカーソルを拘束する。クリックで入る点。
-///
-/// # Errors
-///
-/// 決まらないとき（カーソルが基点と同じで向きが無い、角度だけ固定していて
-/// カーソルがその反対側か真横にある）。**クリックでも点を入れない**
-/// （`Enter` と同じ扱い）。カーソルの位置をそのまま入れると、固定を無視した点が入る。
-pub fn constrain(base: Point2, cursor: Point2, locks: DimValues) -> Result<Point2, DimError> {
-    resolve(base, Some(cursor), locks)
-}
-
-/// ラバーバンドの先。[`constrain`] と同じ点で、決まらないときは基点に縮める。
-///
-/// カーソルの位置のまま描くと「クリックすればそこに入る」と見えるが、実際には
-/// クリックは断られる。基点に縮めて線を消し、欄の長さも 0 にして「ここでは決まらない」と見せる。
-#[must_use]
-pub fn rubber_band(base: Point2, cursor: Point2, locks: DimValues) -> Point2 {
-    constrain(base, cursor, locks).unwrap_or(base)
 }
 
 /// 欄にライブ表示する値（基点 → カーソル）。
@@ -413,6 +526,17 @@ pub fn format_angle(angle_deg: f64) -> String {
     format!("{text}°")
 }
 
+impl Field {
+    /// この欄の値の表示。
+    #[must_use]
+    pub fn format(self, value: f64) -> String {
+        match self {
+            Self::Angle => format_angle(value),
+            Self::Length | Self::Width | Self::Height => format_length(value),
+        }
+    }
+}
+
 /// 寸法入力の欄の状態（入力中の欄と固定した値）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DimState {
@@ -434,9 +558,20 @@ pub enum TabOutcome {
 }
 
 impl DimState {
-    /// すべての固定を外し、長さの欄へ戻る。
+    /// すべての固定を外し、はじめの欄へ戻る。
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            field: self.field.first(),
+            locks: DimValues::default(),
+        };
+    }
+
+    /// 欄の見せ方が変わった。固定を外し、`kind` のはじめの欄にする。
+    pub fn start(&mut self, kind: DimKind) {
+        *self = Self {
+            field: kind.fields()[0],
+            locks: DimValues::default(),
+        };
     }
 
     /// `Tab`。バッファが数値なら今の欄をその値で固定し、次の欄へ移る。
@@ -474,6 +609,7 @@ impl DimState {
         match self.field {
             Field::Length => DimError::BadLength,
             Field::Angle => DimError::BadAngle,
+            Field::Width | Field::Height => DimError::BadSize,
         }
     }
 
@@ -627,7 +763,19 @@ mod tests {
     // ---- 固定による拘束 -------------------------------------------------------
 
     fn locks(length: Option<f64>, angle_deg: Option<f64>) -> DimValues {
-        DimValues { length, angle_deg }
+        DimValues {
+            length,
+            angle_deg,
+            ..DimValues::default()
+        }
+    }
+
+    fn constrain(base: Point2, cursor: Point2, locks: DimValues) -> Result<Point2, DimError> {
+        DimKind::LengthAngle.constrain(base, cursor, locks)
+    }
+
+    fn rubber_band(base: Point2, cursor: Point2, locks: DimValues) -> Point2 {
+        DimKind::LengthAngle.rubber_band(base, cursor, locks)
     }
 
     #[test]
@@ -926,5 +1074,41 @@ mod tests {
             assert!(!shows_fields(true, false, kind), "動的入力オフ {kind:?}");
         }
         assert!(!shows_fields(true, true, BufferKind::Other), "座標・英字");
+    }
+
+    /// 幅と高さは大きさで、伸びる側はカーソルのある側。中心からなら、半分ずつ。
+    #[test]
+    fn width_and_height_grow_toward_the_cursor() {
+        let size = |width, height| DimValues {
+            width,
+            height,
+            ..DimValues::default()
+        };
+        let (base, both) = (Point2::new(1.0, 2.0), size(Some(8.0), Some(6.0)));
+        for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+            let cursor = Point2::new(1.0 + sx * 40.0, 2.0 + sy * 30.0);
+            for (kind, share) in [
+                (DimKind::WidthHeight, 1.0),
+                (DimKind::CenteredWidthHeight, 0.5),
+            ] {
+                let at = |v| kind.resolve(base, Some(cursor), v).expect("決まる");
+                let far = Point2::new(1.0 + sx * 8.0 * share, 2.0 + sy * 6.0 * share);
+                assert!(at(both).eq_tol(far), "{kind:?} {cursor:?}");
+                let only_width = at(size(Some(8.0), None));
+                assert!(only_width.eq_tol(Point2::new(far.x, cursor.y)), "{kind:?}");
+                assert!(at(DimValues::default()).eq_tol(cursor), "{kind:?}");
+                // 欄に見えている値を打つと、カーソルの所に戻る。
+                assert!(at(kind.live(base, cursor)).eq_tol(cursor), "{kind:?}");
+            }
+        }
+        let kind = DimKind::WidthHeight;
+        assert!(kind.resolve(base, None, both).is_ok(), "両方あれば決まる");
+        let one = kind.resolve(base, None, size(Some(8.0), None));
+        assert_eq!(one, Err(DimError::NoCorner));
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(kind
+                .resolve(base, None, size(Some(bad), Some(1.0)))
+                .is_err());
+        }
     }
 }

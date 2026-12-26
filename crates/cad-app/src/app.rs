@@ -768,15 +768,14 @@ impl CadApp {
         // 寸法入力の欄のライブ値。固定をかけた後のカーソル（＝ラバーバンドの先）から測る。
         let dimension = if self.session.takes_distance() {
             let distance = self.session.distance_now(self.cursor_model, &self.doc);
-            Some(distance.map(|length| crate::cmdline::dimension::Live {
-                length,
-                angle_deg: None,
+            Some(distance.map(|length| crate::cmdline::dimension::DimValues {
+                length: Some(length),
+                ..Default::default()
             }))
         } else {
-            self.session.dimension_base().map(|base| {
-                self.cursor_model
-                    .map(|c| crate::cmdline::dimension::live(base, c))
-            })
+            let kind = self.session.dimension_kind();
+            let base = self.session.dimension_base();
+            base.map(|base| self.cursor_model.map(|c| kind.live(base, c)))
         };
         let hint_stage = self
             .session
@@ -1204,8 +1203,8 @@ impl CadApp {
             self.hover.highlighted(),
             &mut self.resolved,
         );
-        let held = self.session.held_part(&self.doc);
-        render::draw_held(&painter, &self.viewport, &self.doc, held.as_ref());
+        let held = self.session.held_parts(&self.doc);
+        render::draw_held(&painter, &self.viewport, &self.doc, &held);
         let typing = self.session.text_entry();
         let replaced = || self.session.replaced(&self.doc);
         let hidden = typing.and_then(TextEntry::target).or_else(replaced);

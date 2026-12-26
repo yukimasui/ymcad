@@ -417,7 +417,10 @@ fn f_rounds_the_corners_and_is_remembered() {
 fn the_prompt_shows_the_radius_that_will_be_used() {
     let (mut s, mut doc) = (Session::new(), Document::new());
     feed(&mut s, &mut doc, &["REC"]);
-    assert_eq!(s.prompt(), "矩形の 1 つ目の角を指定 [角丸の半径(F)]:");
+    assert_eq!(
+        s.prompt(),
+        "矩形の 1 つ目の角を指定 [中心から(C)/傾ける(R)/角丸の半径(F)]:"
+    );
     feed(&mut s, &mut doc, &["0,0"]);
     assert_eq!(s.prompt(), "矩形のもう一方の角を指定 [角丸の半径(F)]:");
     feed(&mut s, &mut doc, &["F", "2.5"]);
@@ -436,9 +439,15 @@ fn the_prompt_shows_the_radius_that_will_be_used() {
     let mut s = Session::new();
     s.set_tool_settings(settings);
     feed(&mut s, &mut doc, &["REC"]);
-    assert_eq!(s.prompt(), "矩形の 1 つ目の角を指定 [角丸の半径(F)=2.5]:");
+    assert_eq!(
+        s.prompt(),
+        "矩形の 1 つ目の角を指定 [中心から(C)/傾ける(R)/角丸の半径(F)=2.5]:"
+    );
     feed(&mut s, &mut doc, &["F", "0"]);
-    assert_eq!(s.prompt(), "矩形の 1 つ目の角を指定 [角丸の半径(F)]:");
+    assert_eq!(
+        s.prompt(),
+        "矩形の 1 つ目の角を指定 [中心から(C)/傾ける(R)/角丸の半径(F)]:"
+    );
 }
 
 /// 半径が大きすぎるときは、縮めずに断って待つ。その場で `F` を打って変えられる。

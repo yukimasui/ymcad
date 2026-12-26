@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use cad_core::geom::Point2;
 
-use self::dimension::{DimKind, DimState, DimValues, Field, Live, TabOutcome};
+use self::dimension::{DimKind, DimState, DimValues, TabOutcome};
 use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
 use self::history::HistoryView;
@@ -670,7 +670,7 @@ impl CommandLine {
     /// 欄の見せ方 `kind`（「半径」だけ、など）が変わったときも外す。
     pub fn set_dimension_base(&mut self, base: Option<Point2>, kind: DimKind) {
         if self.dim.base != base || self.dim.kind != kind {
-            self.dim.state.reset();
+            self.dim.state.start(kind);
         }
         self.dim.base = base;
         self.dim.kind = kind;
@@ -732,7 +732,7 @@ impl CommandLine {
 
     /// 寸法入力で入力中の欄（テスト用）。
     #[cfg(test)]
-    pub fn dimension_field(&self) -> Field {
+    pub fn dimension_field(&self) -> dimension::Field {
         self.dim.state.field
     }
 
@@ -1058,7 +1058,7 @@ impl CommandLine {
         prompt: &str,
         canvas: egui::Rect,
         tool_active: bool,
-        dimension: Option<Option<Live>>,
+        dimension: Option<Option<DimValues>>,
     ) {
         if !self.dynamic.frame_enabled {
             return;
@@ -1420,26 +1420,20 @@ impl CommandLine {
         self.floating_rect
     }
 
-    /// 寸法入力の「長さ」「角度」の 2 欄（円の四分点のグリップでは「半径」の 1 欄）を描く。
+    /// 寸法入力の欄（「長さ」「角度」の 2 欄、円の四分点のグリップでは「半径」の 1 欄など）を描く。
     ///
     /// **`TextEdit` は 1 つだけ**。入力中の欄の位置に本物の入力欄を置き、もう片方は
     /// 値を描くだけにする。2 つ描くとフォーカスと IME の出力先が 2 つになる（ADR-0034 決定 6）。
     ///
     /// 錠前の幅は固定していなくても常に確保する。固定した瞬間に後ろの欄
     /// （入力欄のことがある）が右へずれないように。
-    fn show_dimension_fields(&mut self, ui: &mut egui::Ui, live: Option<Live>) {
+    fn show_dimension_fields(&mut self, ui: &mut egui::Ui, live: Option<DimValues>) {
         let state = self.dim.state;
         let kind = self.dim.kind;
         for &field in kind.fields() {
             let locked = state.locks.get(field);
-            let live_value = live.and_then(|l| match field {
-                Field::Length => Some(l.length),
-                Field::Angle => l.angle_deg,
-            });
-            let format = |v: f64| match field {
-                Field::Length => dimension::format_length(v),
-                Field::Angle => dimension::format_angle(v),
-            };
+            let live_value = live.and_then(|l| l.get(field));
+            let format = |v: f64| field.format(v);
             // 固定値を優先し、無ければライブ値。どちらも無ければ（カーソルが無い・
             // 基点と同じで向きが無い）横棒。
             let shown = locked.or(live_value).map_or_else(|| "-".to_owned(), format);

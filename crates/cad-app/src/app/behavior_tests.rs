@@ -29,6 +29,7 @@ mod current_layer;
 mod dim_command;
 mod dim_follow;
 mod dimension;
+mod draw_ways;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
@@ -1678,7 +1679,7 @@ mod panel_during_command {
 
 // ---- 寸法入力（Issue #20 段階 B） -------------------------------------------
 
-use crate::cmdline::dimension::{DimValues, Field};
+use crate::cmdline::dimension::{DimKind, DimValues, Field};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2};
 
@@ -1740,7 +1741,7 @@ fn length_tab_angle_enter_draws_the_given_segment() {
         h.state().session.cmdline.dimension_locks(),
         Some(DimValues {
             length: Some(100.0),
-            angle_deg: None
+            ..DimValues::default()
         })
     );
     type_text(&mut h, "90");
@@ -2224,13 +2225,14 @@ fn an_angle_lock_wins_over_ortho() {
     type_text(&mut h, "30");
     press(&mut h, egui::Key::Tab);
     let locks = DimValues {
-        length: None,
         angle_deg: Some(30.0),
+        ..DimValues::default()
     };
     assert_eq!(h.state().session.cmdline.dimension_locks(), Some(locks));
 
     hover(&mut h, P2);
-    let expected = crate::cmdline::dimension::constrain(base, model(&h, P2), locks)
+    let expected = DimKind::LengthAngle
+        .constrain(base, model(&h, P2), locks)
         .expect("P2 は 30° の半直線と同じ側");
     assert_point(cursor(&h), expected, "直交ではなく 30° の半直線へ射影");
     click(&mut h, P2);

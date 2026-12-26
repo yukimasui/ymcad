@@ -830,7 +830,7 @@ impl Session {
 
     /// 寸法入力で固定した値（錠前）で、クリックした点を拘束する。
     ///
-    /// ラバーバンド（[`Self::rubber_band`]）と同じ `dimension::constrain` を通すので、
+    /// ラバーバンド（[`Self::rubber_band`]）と同じ `DimKind::constrain` を通すので、
     /// 見えている線の先とクリックで入る点が一致する。
     /// 参加していない・欄が出ていない・固定が無いときはそのまま返す。
     ///
@@ -840,16 +840,16 @@ impl Session {
     /// 呼び出し側は点を入れずにエラーを出す（`Enter` と同じ扱い）。
     pub fn constrain(&self, p: Point2) -> Result<Point2, dimension::DimError> {
         match (self.dimension_base(), self.cmdline.dimension_locks()) {
-            (Some(base), Some(locks)) => dimension::constrain(base, p, locks),
+            (Some(base), Some(locks)) => self.dimension_kind().constrain(base, p, locks),
             _ => Ok(p),
         }
     }
 
-    /// ラバーバンドの先。点が決まらないときは基点に縮める（[`dimension::rubber_band`]）。
+    /// ラバーバンドの先。点が決まらないときは基点に縮める（[`DimKind::rubber_band`]）。
     #[must_use]
     pub fn rubber_band(&self, p: Point2) -> Point2 {
         match (self.dimension_base(), self.cmdline.dimension_locks()) {
-            (Some(base), Some(locks)) => dimension::rubber_band(base, p, locks),
+            (Some(base), Some(locks)) => self.dimension_kind().rubber_band(base, p, locks),
             _ => p,
         }
     }
@@ -984,10 +984,11 @@ impl Session {
         }
     }
 
-    /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
+    /// 実行中のコマンドが覚えている部分（[`Tool::held_parts`]）。印を付けておく。
     #[must_use]
-    pub fn held_part(&self, doc: &Document) -> Option<Geometry> {
-        self.tool.as_ref()?.held_part(&self.ctx(doc))
+    pub fn held_parts(&self, doc: &Document) -> Vec<Geometry> {
+        let tool = self.tool.as_ref();
+        tool.map_or_else(Vec::new, |t| t.held_parts(&self.ctx(doc)))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -1088,7 +1089,7 @@ impl Session {
         } else {
             self.cursor
         };
-        match dimension::resolve(base, cursor, values) {
+        match self.dimension_kind().resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
             Err(e) => self.cmdline.error(e.message()),
         }
@@ -1232,7 +1233,8 @@ impl Session {
             {
                 return;
             }
-            let sum = self.settle_sum(text, self.dimension_base().map(|_| Field::Length));
+            let field = self.dimension_kind().fields()[0];
+            let sum = self.settle_sum(text, self.dimension_base().map(|_| field));
             if sum == Sum::Refused {
                 return;
             }
@@ -1247,11 +1249,9 @@ impl Session {
                 dimension::BufferKind::Number(n) => Some(n),
                 _ => None,
             };
-            if let (Some(base), Some(length)) = (self.dimension_base(), number) {
-                match dimension::direct_distance(base, self.heading_from(base), length) {
-                    Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-                    Err(e) => self.cmdline.error(e.message()),
-                }
+            if let (Some(_), Some(value)) = (self.dimension_base(), number) {
+                let values = dimension::DimValues::default().with(field, value);
+                self.handle_dimension(values, doc);
                 return;
             }
             let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
@@ -2590,6 +2590,9 @@ mod corner_tests;
 
 #[cfg(test)]
 mod draw_arc_tests;
+
+#[cfg(test)]
+mod draw_ways_tests;
 
 #[cfg(test)]
 mod edit_history_tests;
@@ -5843,7 +5846,7 @@ mod dimension_tests {
             s.cancel();
             feed(&mut s, &mut doc, cmd);
             feed(&mut s, &mut doc, first);
-            let expected = (cmd == "PL").then(|| p(1.0, 1.0));
+            let expected = matches!(cmd, "PL" | "REC").then(|| p(1.0, 1.0));
             assert_eq!(s.dimension_base(), expected, "{cmd}");
         }
     }
@@ -6075,10 +6078,10 @@ mod dimension_tests {
         );
 
         s.cancel();
-        feed(&mut s, &mut doc, "REC");
+        feed(&mut s, &mut doc, "A");
         feed(&mut s, &mut doc, "0,0");
         feed(&mut s, &mut doc, "100");
-        assert!(doc.entities().is_empty(), "RECTANGLE は数値を点にしない");
+        assert!(doc.entities().is_empty(), "ARC の通過点は数値で決まらない");
         assert!(last_error(&s).is_some_and(|e| e.contains("点を指定")));
     }
 }

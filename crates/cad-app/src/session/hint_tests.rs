@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 use super::step_back_tests::{act, scripts, stage, Act};
 use super::*;
 use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
-use crate::cmdline::dimension::Field;
 use crate::cmdline::prompt::{self, Ask};
 use crate::snap::SnapStatus;
 use cad_core::command::{AddEntities, SetLayerProperties};
@@ -33,8 +32,12 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 15] = [
+const TOOL_SOURCES: [&str; 19] = [
     include_str!("../tools/draw.rs"),
+    include_str!("../tools/circle.rs"),
+    include_str!("../tools/arc.rs"),
+    include_str!("../tools/rectangle.rs"),
+    include_str!("../tools/polygon.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
     include_str!("../tools/dimension.rs"),
@@ -304,8 +307,12 @@ fn template_matching() {
 fn guidance(s: &Session) -> Option<actions::Actions> {
     let dim = (s.dimension_base().is_some() || s.takes_distance()).then(|| DimHint {
         kind: s.dimension_kind(),
-        field: Some(Field::Length),
-        tab: (!s.takes_distance()).then_some(DimTab::Move(Field::Angle)),
+        field: Some(s.dimension_kind().fields()[0]),
+        tab: s
+            .dimension_kind()
+            .fields()
+            .get(1)
+            .map(|to| DimTab::Move(*to)),
         enter_confirms: false,
         esc: None,
     });
@@ -429,10 +436,26 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .enter();
     w.text("C").click(0.0, 50.0).text("D").text("5");
     w.text("C").text("2P").click(0.0, 60.0).click(4.0, 60.0);
+    w.text("C").text("3P").click(0.0, 60.0);
+    w.click(4.0, 60.0).click(2.0, 63.0);
+    // 横線と縦線（と離れた線）に接する円。
+    w.text("C").text("TTR").click(2.0, 0.0).click(5.0, 3.0);
+    w.esc().text("C").text("TTT").click(2.0, 0.0);
+    w.click(5.0, 3.0).esc();
     w.text("A")
         .click(0.0, 70.0)
         .click(3.0, 73.0)
         .click(6.0, 70.0);
+    w.text("A").text("C").click(0.0, 70.0).click(3.0, 70.0);
+    w.text("R").text("90");
+    w.text("A").text("E").click(0.0, 70.0).click(6.0, 70.0);
+    w.text("A").text("R").text("5").text("A").enter().esc();
+    for way in ["C", "R"] {
+        w.text("REC").text(way).click(0.0, 70.0);
+        w.click(6.0, 74.0).click(3.0, 76.0).esc();
+    }
+    w.text("POL").text("5").text("E").click(0.0, 70.0).esc();
+    w.text("POL").enter().click(0.0, 70.0).text("C").esc();
     // 角丸の半径を決める前と後（後では、いまの値がプロンプトに入る）。
     w.text("REC").click(-10.0, 80.0).click(-6.0, 84.0);
     w.text("REC")
@@ -440,6 +463,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .text("1")
         .click(0.0, 80.0)
         .click(4.0, 84.0);
+    for way in ["C", "R"] {
+        w.text("REC").text(way).click(0.0, 70.0);
+        w.click(6.0, 74.0).click(3.0, 80.0).esc();
+    }
     w.text("PL")
         .click(0.0, 90.0)
         .click(5.0, 90.0)
@@ -708,6 +735,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         vec![C(2.0, 0.0), C(0.0, 0.0)],
         // 角丸の半径が 0 のとき（`stage` では決めてある）。
         vec![T("REC"), T("F"), T("0"), T("0,70")],
+        vec![T("REC"), T("F"), T("0"), T("C"), T("0,70")],
+        vec![T("REC"), T("F"), T("0"), T("R"), T("0,70"), T("8,76")],
         // コンポーネントの編集中に、動かしたい点をクリックで指す。
         vec![T("BE"), C(105.0, 0.0), T("BIND"), C(100.0, 0.0), T("X")],
         // 選んだ図形しだいで確定を断るコマンド。分解できる図形と、グループ（作って選択を外す）を選ぶ。
@@ -722,6 +751,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
             C(2.0, 0.0),
         ],
         vec![T("XL"), T("V")],
+        // 多角形を円の内側に描くとき（`stage` では外側にしてある）。
+        vec![T("POL"), T("0,500"), T("I")],
         // オフセットの距離をまだ決めていないとき（`stage` では決めてある）と、通過点。
         vec![Act::Forget, T("O"), C(2.0, 0.0), T("M")],
         vec![T("O"), T("T"), C(2.0, 0.0)],
