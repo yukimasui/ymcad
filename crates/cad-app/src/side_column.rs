@@ -132,10 +132,10 @@ fn share(most: &[f32], room: f32) -> Vec<f32> {
     given
 }
 
-/// 開いているパネルの中身の高さを決める。合計は `room` ちょうどになる（いちばん下が残りを埋める）。
+/// 開いているパネルの中身の高さを決める。`fill` なら、いちばん下が残りを埋めて合計が `room` ちょうどになる。
 ///
 /// まずどれにも [`MIN_BODY`] を残し、利用者が決めた高さを先に、残りを中身に合わせるものへ分ける。
-fn body_heights(wants: &[Want], room: f32) -> Vec<f32> {
+fn body_heights(wants: &[Want], room: f32, fill: bool) -> Vec<f32> {
     let wanted = |w: &Want| w.fixed.unwrap_or(w.natural).max(MIN_BODY);
     let mut heights = share(&vec![MIN_BODY; wants.len()], room);
     for is_fixed in [true, false] {
@@ -155,7 +155,7 @@ fn body_heights(wants: &[Want], room: f32) -> Vec<f32> {
         }
     }
     let left = room - heights.iter().sum::<f32>();
-    if let Some(last) = heights.last_mut() {
+    if let Some(last) = heights.last_mut().filter(|_| fill) {
         *last += left.max(0.0);
     }
     heights
@@ -188,6 +188,17 @@ enum Drag {
     },
 }
 
+/// 見出しを押した後、ポインタがそこにある間の、上のパネルの高さ。
+///
+/// たたむと場所が空くので、上のパネルが伸びて、押した見出しが下へ逃げる。続けて押せば開くように、
+/// ポインタが離れるまで動かさない。
+#[derive(Clone, Debug)]
+struct Hold {
+    area: egui::Rect,
+    header: egui::Rect,
+    above: Vec<(Part, f32)>,
+}
+
 /// 列の状態。
 #[derive(Debug, Default)]
 pub struct SideColumn {
@@ -195,7 +206,8 @@ pub struct SideColumn {
     /// 中身が全部見える高さ [px]（[`Part::ALL`] の順）。開いている間に、いちばん高かったもの。
     natural: [f32; 3],
     drag: Option<Drag>,
-    /// 押された見出し。次のフレームの頭で効かせる。押したフレームの間に、打ちかけの値が確定する。
+    hold: Option<Hold>,
+    /// 押された見出し。中身を描き終えてから効かせる。描く間に、打ちかけの値が確定する。
     pending: Option<(Part, Act)>,
     /// 直近に描いた場所（テスト用）。
     #[cfg(test)]
@@ -209,6 +221,19 @@ struct Place {
     header: egui::Rect,
     /// 中身。たたんでいれば `None`。
     body: Option<egui::Rect>,
+}
+
+/// `part` の見出しを押したときの、上で開いているパネルの高さ。
+fn hold_above(places: &[Place], part: Part, area: egui::Rect) -> Option<Hold> {
+    let at = places.iter().position(|p| p.part == part)?;
+    let above = places[..at].iter();
+    Some(Hold {
+        area,
+        header: places[at].header,
+        above: above
+            .filter_map(|p| Some((p.part, p.body?.bottom() - p.header.bottom())))
+            .collect(),
+    })
 }
 
 impl SideColumn {
@@ -236,7 +261,12 @@ impl SideColumn {
         self.natural[part as usize] = 0.0;
     }
 
-    /// 前のフレームで押された見出し。
+    /// `part` を、× を押したときと同じに閉じる。
+    pub fn close_later(&mut self, part: Part) {
+        self.pending = Some((part, Act::Close));
+    }
+
+    /// 押された見出し。
     pub fn take_act(&mut self) -> Option<(Part, Act)> {
         self.pending.take()
     }
@@ -262,6 +292,13 @@ impl SideColumn {
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
                 let area = ui.max_rect();
+                let pointer = ui.input(|i| i.pointer.latest_pos());
+                let stays = |hold: &Hold| {
+                    hold.area == area && pointer.is_some_and(|p| hold.header.contains(p))
+                };
+                if self.hold.as_ref().is_some_and(|hold| !stays(hold)) {
+                    self.hold = None;
+                }
                 let places = self.places(open, area);
                 for place in &places {
                     self.header(ui, *place);
@@ -275,6 +312,9 @@ impl SideColumn {
                         place.body.unwrap_or(egui::Rect::NOTHING),
                     ));
                 }
+                if let Some((part, Act::Fold)) = self.pending {
+                    self.hold = hold_above(&places, part, area);
+                }
                 // 境目は、重なる中身より後に置いて掴ませる。
                 self.edges(ui, &places);
                 self.width_edge(ui, area, room);
@@ -284,10 +324,15 @@ impl SideColumn {
 
     fn places(&self, open: &[Part], area: egui::Rect) -> Vec<Place> {
         let is_shown = |part: &Part| !self.is_folded(*part);
+        let held = |part: Part| {
+            let above = &self.hold.as_ref()?.above;
+            above.iter().find(|(p, _)| *p == part).map(|(_, h)| *h)
+        };
         let wants: Vec<Want> = open
             .iter()
             .copied()
             .filter(is_shown)
+            .filter(|part| held(*part).is_none())
             .map(|part| Want {
                 natural: self.natural[part as usize],
                 fixed: self.layout.part(part).height,
@@ -296,15 +341,21 @@ impl SideColumn {
         let mut fixed_height = 0.0;
         for part in open {
             fixed_height += HEADER_HEIGHT + if is_shown(part) { GAP } else { 1.0 };
+            if is_shown(part) {
+                fixed_height += held(*part).unwrap_or(0.0);
+            }
         }
-        let mut heights = body_heights(&wants, area.height() - fixed_height).into_iter();
+        // いちばん下がたたんであれば、残りは列の下に空ける。見出しを下の端まで押しやらない。
+        let fill = open.last().is_some_and(is_shown);
+        let mut heights = body_heights(&wants, area.height() - fixed_height, fill).into_iter();
         let inside = area.x_range().shrink(MARGIN);
         let mut y = area.top();
         open.iter()
             .map(|&part| {
                 let header = egui::Rect::from_x_y_ranges(area.x_range(), y..=y + HEADER_HEIGHT);
                 y = header.bottom();
-                let height = is_shown(&part).then(|| heights.next().unwrap_or(0.0));
+                let height = is_shown(&part)
+                    .then(|| held(part).unwrap_or_else(|| heights.next().unwrap_or(0.0)));
                 let body = height.map(|h| egui::Rect::from_x_y_ranges(inside, y + 3.0..=y + h));
                 y += height.map_or(1.0, |h| h + GAP);
                 Place { part, header, body }
@@ -579,7 +630,7 @@ mod tests {
     }
 
     fn assert_heights(wants: &[Want], room: f32, expected: &[f32]) {
-        let got = body_heights(wants, room);
+        let got = body_heights(wants, room, true);
         let near = got.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.01);
         assert!(
             near && got.len() == expected.len(),

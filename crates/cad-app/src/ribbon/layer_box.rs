@@ -22,7 +22,7 @@ const CURRENT: &str = "現在レイヤ";
 const CHOSEN: &str = "選んだ図形";
 const MAKE_CURRENT: &str = "現在に";
 /// 2 つ以上のレイヤにまたがるとき。
-const SEVERAL: &str = "（複数）";
+const SEVERAL: &str = crate::properties::MIXED_LAYER;
 
 /// 欄に出しているもの。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,10 +194,14 @@ fn layer_list(
     shown: Option<LayerId>,
 ) -> Option<LayerPress> {
     let mut pressed = None;
-    ui.weak(match target {
-        Target::Current => "これから描くレイヤ".to_owned(),
-        Target::Chosen(_, count) => format!("選んだ {count} 個を移すレイヤ"),
-    });
+    // 欄の左の文字と同じ色にして、替わるのがどちらかを、選ぶ前にもう一度伝える。
+    match target {
+        Target::Current => ui.weak("これから描くレイヤ"),
+        Target::Chosen(_, count) => {
+            let color = ui.visuals().hyperlink_color;
+            ui.colored_label(color, format!("選んだ {count} 個を移すレイヤ"))
+        }
+    };
     ui.separator();
     let room = ui.ctx().content_rect().height() - 160.0;
     let height = LIST_HEIGHT.min(room).max(ROW_HEIGHT * 3.0);

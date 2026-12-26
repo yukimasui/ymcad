@@ -85,7 +85,7 @@ fn has_value(h: &Harness<'_, CadApp>, text: &str) -> bool {
         .any(|n| n.value().as_deref() == Some(text))
 }
 
-/// レイヤのドロップダウンの表示（選んでいるレイヤ名、または「（混在）」）。
+/// レイヤのドロップダウンの表示（選んでいるレイヤ名、または「（複数）」）。
 fn dropdown_text(h: &Harness<'_, CadApp>) -> String {
     h.get_by_role(egui::accesskit::Role::ComboBox)
         .value()
@@ -462,16 +462,17 @@ fn moving_from_the_layer_panel_gives_the_same_note() {
     moving_to_an_uneditable_layer_drops_the_selection_with_a_note(true);
 }
 
-/// 普通のレイヤへ移したときは案内を出さない（選択も残る）。
+/// 普通のレイヤへ移したときは、移したことを履歴の 1 行で言う。選択は残り、選択が外れた案内は出さない。
 #[test]
-fn moving_to_an_ordinary_layer_gives_no_note() {
+fn moving_to_an_ordinary_layer_is_told_in_one_line() {
     let Scene { mut h, ids } = scene();
     open_layer_panel(&mut h);
     select(&mut h, &ids[..2]);
-    let infos = info_lines(&h);
+    let mut infos = info_lines(&h);
     press_move_button(&mut h, "L1");
     assert_eq!(h.state().session.selection.len(), 2, "選択は残る");
-    assert_eq!(info_lines(&h), infos, "案内は増えない");
+    infos.push("2 個を「L1」へ移しました。現在レイヤは「0」のままです".to_owned());
+    assert_eq!(info_lines(&h), infos);
     assert!(h.state().session.drop_note(&h.state().doc).is_none());
 }
 

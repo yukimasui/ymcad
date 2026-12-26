@@ -675,7 +675,7 @@ mod tests {
         }
     }
 
-    /// 履歴は、見えなくなる行数にも、画面を埋める行数にもしない。
+    /// 右の列は、読めない幅や高さにしない。
     #[test]
     fn a_column_too_narrow_to_use_is_ignored() {
         assert_eq!(parse_panel_width("300"), Some(300.0));
@@ -686,6 +686,7 @@ mod tests {
         assert_eq!(parse_panel_height("auto"), Some(None));
     }
 
+    /// 履歴は、見えなくなる行数にも、画面を埋める行数にもしない。
     #[test]
     fn history_rows_stay_in_range() {
         for (text, used) in [("1", 1), ("3", 3), ("30", 30)] {

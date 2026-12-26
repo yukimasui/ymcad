@@ -10,25 +10,37 @@ impl CadApp {
     /// 右の列を描き、パネルから返ってきたコマンドを適用する。Ctrl+1 もここで扱う。
     pub(super) fn side_column_area(&mut self, ui: &mut egui::Ui) {
         self.handle_properties_shortcut(ui.ctx());
-        match self.side.take_act() {
-            Some((part, Act::Fold)) => self.set_folded(part, !self.side.is_folded(part)),
-            Some((part, Act::Close)) => {
-                self.side.set_folded(part, false);
-                self.flip_panel(part);
-            }
-            None => {}
-        }
         let open: Vec<Part> = Part::ALL
             .into_iter()
             .filter(|p| self.is_panel_open(*p))
             .collect();
         let mut side = std::mem::take(&mut self.side);
+        // プロパティに打ちかけた値は、いちばん下のそのパネルを描くときに確定する。上のパネルを押して図面が
+        // 先に変わると、値が捨てられるので、適用は全部描いた後にする。
+        let mut later = Vec::new();
         side.show(ui, &open, |part, ui| match part {
-            Part::Layers => self.layer_body(ui),
+            Part::Layers => later.extend(self.layer_body(ui)),
             Part::Components => self.component_body(ui),
             Part::Properties => self.properties_body(ui),
         });
         self.side = side;
+        if !later.is_empty() {
+            ui.ctx().request_repaint();
+        }
+        for command in later {
+            self.session.apply_external(command, &mut self.doc);
+        }
+        // たたむ・閉じるのも、打ちかけの値が確定した後。
+        if let Some((part, act)) = self.side.take_act() {
+            ui.ctx().request_repaint();
+            match act {
+                Act::Fold => self.set_folded(part, !self.side.is_folded(part)),
+                Act::Close => {
+                    self.side.set_folded(part, false);
+                    self.flip_panel(part);
+                }
+            }
+        }
     }
 
     fn is_panel_open(&self, part: Part) -> bool {
@@ -65,12 +77,16 @@ impl CadApp {
     pub(super) fn toggle_panel(&mut self, part: Part) {
         if self.is_panel_open(part) && self.side.is_folded(part) {
             self.set_folded(part, false);
+        } else if self.is_panel_open(part) {
+            // 打ちかけの値が消えないように、× と同じ道を通る。
+            self.side.close_later(part);
         } else {
             self.flip_panel(part);
         }
     }
 
-    fn layer_body(&mut self, ui: &mut egui::Ui) {
+    /// レイヤパネルの中身。返すコマンドは、列を全部描いてから適用する。
+    fn layer_body(&mut self, ui: &mut egui::Ui) -> Vec<Box<dyn cad_core::Command>> {
         let commands = self.layer_panel.show(
             ui,
             &self.doc,
@@ -79,9 +95,6 @@ impl CadApp {
             self.session.is_gripping(),
             self.session.drop_note(&self.doc),
         );
-        for cmd in commands {
-            self.session.apply_external(cmd, &mut self.doc);
-        }
         if let Some(layer) = self.layer_panel.take_chosen() {
             self.choose_current_layer(layer);
         }
@@ -91,6 +104,7 @@ impl CadApp {
             Some(PanelNotice::Error(text)) => self.session.cmdline.error(text),
             None => {}
         }
+        commands
     }
 
     /// 現在レイヤを切り替える（ADR-0082）。

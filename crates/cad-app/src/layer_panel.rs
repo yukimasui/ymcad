@@ -19,7 +19,7 @@ use cad_core::layer::LineType;
 use cad_core::{AciColor, CadError, Command, Document, LayerId};
 
 use crate::editing::{ENTER_COMMAND, EXIT_COMMAND};
-use crate::properties_panel::{BUSY_COLOR, DROP_NOTE_COLOR};
+use crate::properties_panel::DROP_NOTE_COLOR;
 use crate::selection::Selection;
 
 /// レイヤパネルの色見本で選べる ACI 色。
@@ -575,7 +575,7 @@ impl LayerPanel {
         }
         // 選択が空なら移すものが無い（「先に図形を選択してください」だけで足りる）。
         if let (Some(note), false) = (busy_note, selection.is_empty()) {
-            ui.colored_label(BUSY_COLOR, note);
+            ui.weak(note);
         }
         ui.horizontal_wrapped(|ui| {
             if selection.is_empty() {

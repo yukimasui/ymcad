@@ -59,10 +59,7 @@ use crate::selection::Selection;
 use crate::text_editor;
 use crate::tools::text::align_name;
 
-/// コマンド実行中の案内の色（ステータスバーの「実行中」と同じ琥珀色）。
-pub const BUSY_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
-
-/// 選択から外れた案内の色（コマンド実行中の琥珀色とは別にして、状態の案内と区別する）。
+/// 選択から外れた案内の色（薄い文字の、コマンド実行中の案内と区別する）。
 pub const DROP_NOTE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x80, 0xcb, 0xc4);
 
 /// 確定したときの `ReplaceGeometries` の名前（Undo の表示などに出る）。
@@ -91,7 +88,7 @@ const SCALE_STEP: f64 = 0.01;
 /// 寸法の見た目の数字のドラッグの速さ [/px]。
 const PAPER_STEP: f64 = 0.05;
 
-/// 値がそろっていない数値の欄の値。欄には「（混在）」と出す。打てない値なので、どの値を打っても
+/// 値がそろっていない数値の欄の値。欄には「（複数）」と出す。打てない値なので、どの値を打っても
 /// 「変わった」と分かり、ドラッグしても変わらない。
 const MIXED_VALUE: f64 = f64::MAX;
 /// 仮の形を出す図形の数の上限（たくさん選んでドラッグしても重くならないように）。
@@ -165,7 +162,7 @@ fn field_text(field: Field, value: f64) -> String {
     }
 }
 
-/// 欄に打たれた値。欄に出ている「（混在）」「なし」は、そのまま確定しても元の値になる。
+/// 欄に打たれた値。欄に出ている「（複数）」「なし」は、そのまま確定しても元の値になる。
 fn parse_field(field: Field, text: &str) -> Result<f64, &'static str> {
     match text.trim() {
         MIXED => Ok(MIXED_VALUE),
@@ -368,7 +365,7 @@ impl PropertiesPanel {
             } else {
                 BUSY_NOTE
             };
-            ui.colored_label(BUSY_COLOR, note);
+            ui.weak(note);
             ui.separator();
             // 実行中は編集しない。打ちかけの値も残さない（終わった後に古い値で確定しない）。
             self.discard_edit();

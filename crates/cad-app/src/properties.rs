@@ -40,7 +40,7 @@ pub const GRIP_BUSY_NOTE: &str =
 /// レイヤへの移動（`MoveEntitiesToLayer`）の名前。パネルから返るコマンドを見分けるのに使う。
 pub const MOVE_TO_LAYER_COMMAND: &str = "LAYER_MOVE_ENTITIES";
 /// 選択がまたぐレイヤが 1 つに決まらないときの、ドロップダウンの表示。
-pub const MIXED_LAYER: &str = "（混在）";
+pub const MIXED_LAYER: &str = "（複数）";
 /// 複数選択のとき、個々の値は出さない旨の案内。
 pub const MULTI_NOTE: &str = "複数選択のため、共通の項目（レイヤ）だけ出しています";
 
@@ -389,6 +389,17 @@ pub fn moved_out_note(count: usize, layer: &Layer) -> String {
         "{count} 個を「{}」へ移しました。{why}選択から外れます（U で戻せます）",
         layer.name
     )
+}
+
+/// 図形をほかのレイヤへ移したときの案内。現在レイヤが替わっていないことも言う。
+#[must_use]
+pub fn moved_note(count: usize, dest: &str, current: &str) -> String {
+    let moved = format!("{count} 個を「{dest}」へ移しました");
+    if dest == current {
+        moved
+    } else {
+        format!("{moved}。現在レイヤは「{current}」のままです")
+    }
 }
 
 /// 選択した図形のレイヤ。
@@ -889,7 +900,7 @@ mod tests {
         assert_eq!(layer_label(&l), "壁（非表示）");
     }
 
-    /// 複数選択の要約: 種類ごとの件数と、共通のレイヤ（またがるなら混在）。
+    /// 複数選択の要約: 種類ごとの件数と、共通のレイヤ（またがるなら「（複数）」）。
     #[test]
     fn summary_counts_kinds_and_finds_the_common_layer() {
         let mut doc = Document::new();

@@ -300,3 +300,87 @@ fn the_busy_note_appears_only_when_something_is_chosen() {
     run(&mut h, "MOVE");
     assert!(h.query_by_label_contains("変更できません").is_some());
 }
+
+/// 線を 1 本選び、長さの欄に 123 と打ったところ。
+fn typing_a_length(h: &mut Harness<'_, CadApp>) -> cad_core::EntityId {
+    super::steady_view::draw(h);
+    let id = h.state().doc.entities().ids().next().expect("線");
+    h.state_mut().session.selection.insert(id);
+    settle(h);
+    super::properties::edit::click_field(h, "長さ");
+    type_text(h, "123");
+    id
+}
+
+fn length_is_123(h: &Harness<'_, CadApp>, id: cad_core::EntityId) -> bool {
+    (super::properties::edit::line_of(h, id).length() - 123.0).abs() < 0.01
+}
+
+/// リボンの PROPERTIES で閉じても、打ちかけの値は確定する。
+#[test]
+fn closing_from_the_ribbon_finishes_what_was_being_typed() {
+    let mut h = three_open(1);
+    let id = typing_a_length(&mut h);
+    super::press_ribbon(&mut h, "PROPERTIES");
+    assert!(!h.state().properties_panel.is_open());
+    assert!(length_is_123(&h, id));
+}
+
+/// 打ちかけのままレイヤパネルを押しても、値が確定してから、押したことが効く。
+#[test]
+fn pressing_the_layer_panel_finishes_what_was_being_typed() {
+    let mut h = three_open(1);
+    let id = typing_a_length(&mut h);
+    let layers = h.state().doc.layers();
+    let last = layers.by_name("L0").expect("レイヤ");
+    let body = place(&h, Part::Layers).1;
+    let checks = h.query_all_by_role(egui::accesskit::Role::CheckBox);
+    let checks = checks.map(|n| n.rect().center());
+    let check = checks
+        .filter(|at| body.contains(*at))
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("表示の欄");
+    click(&mut h, check);
+    assert!(length_is_123(&h, id));
+    assert!(!h.state().doc.layers().get(last).expect("L0").visible);
+}
+
+/// たたんだ見出しは、押した所に残る。同じ所をもう一度押すと開く。余りは列の下に空く。
+#[test]
+fn a_folded_header_stays_under_the_pointer() {
+    for layers in [1, 40] {
+        for part in Part::ALL {
+            let mut h = three_open(layers);
+            let before = place(&h, part).0;
+            click(&mut h, before.center());
+            assert!(h.state().side.is_folded(part));
+            assert_eq!(place(&h, part).0, before, "{layers} 枚 {part:?}");
+            click(&mut h, before.center());
+            assert!(!h.state().side.is_folded(part));
+            assert_eq!(place(&h, part).0, before, "{layers} 枚 {part:?}");
+        }
+    }
+    // 中身が少なければ、ポインタが離れても下の端まで飛ばない。
+    let mut h = three_open(1);
+    let before = place(&h, Part::Properties).0;
+    click(&mut h, before.center());
+    hover(&mut h, egui::pos2(200.0, 300.0));
+    settle(&mut h);
+    assert_eq!(place(&h, Part::Properties).0, before);
+}
+
+/// 図面を入れ替えたら、前の図面の中身に合わせた高さは残さない。
+#[test]
+fn a_new_drawing_measures_the_panels_again() {
+    let mut h = three_open(60);
+    let tall = body_height(&h, Part::Layers);
+    super::file_dialog::ctrl(&mut h, egui::Key::N);
+    settle(&mut h);
+    if h.state().doc.layers().len() > 1 {
+        // 未保存の確認が出た。
+        h.get_by_label_contains("保存しない").click();
+        settle(&mut h);
+    }
+    assert_eq!(h.state().doc.layers().len(), 1, "前提: 新しい図面");
+    assert!(body_height(&h, Part::Layers) < tall - 50.0);
+}

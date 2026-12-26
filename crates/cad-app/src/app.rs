@@ -1970,8 +1970,7 @@ impl CadApp {
             // 開閉と新しいパラメータ名の下書きだけで、図面の ID を持たない。
             component_panel: _,
             properties_panel,
-            // 幅と高さで、図面の ID を持たない。
-            side: _,
+            side,
             ribbon: _,
             // 元のファイルの控えは、図面を入れ替えるときに `FileOps` が付け替える。
             files: _,
@@ -2011,6 +2010,10 @@ impl CadApp {
             maximize: _,
             coord_width,
         } = self;
+        // 前の図面の中身に合わせた高さを残さない（利用者が決めた高さは別に覚えている）。
+        for part in Part::ALL {
+            side.forget_content(part);
+        }
         // 実行中のツール・選択・コンポーネントの編集・レイヤ名を出した案内（ADR-0039）。
         session.document_replaced();
         // スナップの索引と掴んでいた点。ON/OFF と種別の設定は残す。

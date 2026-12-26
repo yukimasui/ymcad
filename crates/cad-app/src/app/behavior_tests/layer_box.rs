@@ -121,6 +121,14 @@ fn two_clicks_move_the_chosen_shapes_and_one_undo_brings_them_back() {
     assert!(drawing(&h).iter().all(|(_, e)| e.layer == door));
     assert_eq!(shown(&h), "選んだ図形: 建具");
     assert_eq!(current(&h), "0");
+    // 現在レイヤを替えたつもりの人が気づけるように、移したことを 1 行で言う。
+    let told = |h: &Harness<'_, CadApp>| {
+        let lines = h.state().session.cmdline.history();
+        let lines = lines.filter(|l| l.text.contains("へ移しました"));
+        lines.map(|l| l.text.clone()).collect::<Vec<_>>()
+    };
+    let note = "2 個を「建具」へ移しました。現在レイヤは「0」のままです";
+    assert_eq!(told(&h), [note]);
     assert_eq!(h.state().session.selection.len(), 2);
 
     // いまのレイヤを選び直しても、空の 1 手を積まない。
@@ -128,6 +136,7 @@ fn two_clicks_move_the_chosen_shapes_and_one_undo_brings_them_back() {
     open(&mut h);
     choose(&mut h, "建具");
     assert_eq!(undo_depth(&h), depth);
+    assert_eq!(told(&h), [note], "移していなければ言わない");
 
     ctrl(&mut h, egui::Key::Z);
     let after: Vec<_> = drawing(&h).iter().map(|(_, e)| e.layer).collect();
@@ -241,8 +250,12 @@ fn moving_to_a_locked_layer_says_why_the_selection_is_gone() {
     select(&mut h, 0);
     open(&mut h);
     choose(&mut h, "建具");
-    let mut lines = h.state().session.cmdline.history();
-    assert!(lines.any(|l| l.text.contains("ロック中のレイヤなので選択から外れます")));
+    let lines = h.state().session.cmdline.history();
+    let told: Vec<_> = lines.filter(|l| l.text.contains("へ移しました")).collect();
+    assert_eq!(told.len(), 1, "2 回は言わない");
+    assert!(told[0]
+        .text
+        .contains("ロック中のレイヤなので選択から外れます"));
     assert_eq!(shown(&h), "現在レイヤ: 0");
 }
 
