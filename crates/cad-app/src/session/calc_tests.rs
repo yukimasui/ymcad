@@ -115,3 +115,38 @@ fn insert_takes_expressions() {
     assert_eq!(placed.rotation.to_bits(), 45.0_f64.to_radians().to_bits());
     assert_eq!(placed.origin, Point2::new(25.0, 0.0));
 }
+
+/// `ZOOM` の倍率にも式を使える。`2X` は今までどおりオプション。
+#[test]
+fn zoom_takes_an_expression_and_keeps_its_x_option() {
+    let zoomed = |typed: &str| run(&["ZOOM", typed]).0.take_view_actions();
+    assert_eq!(zoomed("2*2"), [ViewAction::ZoomBy(4.0)]);
+    assert_eq!(zoomed("1/2"), [ViewAction::ZoomBy(0.5)]);
+    assert_eq!(zoomed("2X"), [ViewAction::ZoomBy(2.0)]);
+}
+
+/// 寸法に添える文字は、式に見えても文字のまま。
+#[test]
+fn dimension_text_is_not_calculated() {
+    let (mut s, mut doc) = run(&["DIM", "T"]);
+    assert_eq!(s.sum_of("2*50"), None);
+    run_in(&mut s, &mut doc, &["2*50", "S", "20*5"]);
+    assert!(!has_line(&s, "2*50 = 100"));
+    assert!(has_line(&s, "20*5 = 100"));
+}
+
+/// 貼り付ける位置にも、座標の式を使える。
+#[test]
+fn paste_takes_a_calculated_point() {
+    let (mut s, mut doc) = run(&["LINE", "0,0", "10,0"]);
+    s.cancel();
+    s.select_all(&doc);
+    run_in(&mut s, &mut doc, &["COPYBASE", "0,0"]);
+    let text = s.take_copied().expect("コピーした");
+    s.paste(&text, clipboard::Place::Cursor, &mut doc);
+    run_in(&mut s, &mut doc, &["1/0,5"]);
+    assert_eq!(doc.entities().len(), 1, "計算できなければ貼らない");
+    run_in(&mut s, &mut doc, &["100/4,5*2"]);
+    let pasted = doc.entities().iter().last().expect("貼った線").1;
+    assert!(matches!(&pasted.geom, Geometry::Line(l) if l.a == Point2::new(25.0, 10.0)));
+}

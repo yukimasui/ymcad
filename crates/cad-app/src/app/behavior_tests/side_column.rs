@@ -365,14 +365,34 @@ fn placing_a_component_finishes_what_was_being_typed() {
     assert_eq!(h.state().session.prompt(), "挿入位置を指定:");
 }
 
+/// 式を打ちかけたままたたんでも、計算した値で確定する。
+#[test]
+fn folding_finishes_a_typed_expression() {
+    let mut h = three_open(1);
+    let id = typing_a_length(&mut h);
+    type_text(&mut h, "*4-369");
+    let header = place(&h, Part::Properties).0.center();
+    click(&mut h, header);
+    assert!(length_is_123(&h, id));
+}
+
 /// 読めない値を打ったままレイヤパネルを押す・たたむと、値が入らなかった理由を履歴に 1 行残す。
+/// 計算できない式（Issue #135）も同じ。
 #[test]
 fn an_unreadable_value_leaves_its_reason_in_the_history() {
-    for fold in [false, true] {
+    let typed = [
+        ("abc", "数値として"),
+        ("/0", "0 で割れません"),
+        ("*(1+2", "式が途中です"),
+    ];
+    for (fold, (text, why)) in [false, true]
+        .into_iter()
+        .flat_map(|fold| typed.map(|t| (fold, t)))
+    {
         let mut h = three_open(1);
         let id = typing_a_length(&mut h);
         let before = super::properties::edit::line_of(&h, id).length();
-        type_text(&mut h, "abc");
+        type_text(&mut h, text);
         let at = if fold {
             place(&h, Part::Properties).0.center()
         } else {
@@ -383,8 +403,9 @@ fn an_unreadable_value_leaves_its_reason_in_the_history() {
         };
         click(&mut h, at);
         let lines = h.state().session.cmdline.history();
-        let told = lines.filter(|l| l.text.starts_with("打った値は入りませんでした: 数値として"));
-        assert_eq!(told.count(), 1, "たたむ {fold}");
+        let start = format!("打った値は入りませんでした: {why}");
+        let told = lines.filter(|l| l.text.starts_with(&start));
+        assert_eq!(told.count(), 1, "たたむ {fold} {text}");
         let after = super::properties::edit::line_of(&h, id).length();
         assert!(close_to_length(before, after));
     }
