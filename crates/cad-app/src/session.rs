@@ -217,7 +217,7 @@ pub struct Session {
     cursor: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
-    /// 長さだけを打ったときに進む向きの先（[`Self::set_toward`]）。
+    /// グリッドに合わせる前のカーソル（[`Self::set_toward`]）。
     toward: Option<Point2>,
     /// 指している点が、グリッドに吸い付いた点か（[`Self::set_on_grid`]）。
     is_on_grid: bool,
@@ -773,10 +773,16 @@ impl Session {
         self.toward = cursor;
     }
 
-    /// 長さだけを打ったときに進む向きの先。グリッドに合わせる**前**の点を、[`Self::set_cursor`] の後に伝える。
-    /// 合わせた後の点だと、基準点の近くで基準点そのものになり、向きが無くなる。
+    /// グリッドに合わせる**前**の点を、[`Self::set_cursor`] の後に伝える。合わせた後の点が基準点そのものに
+    /// なったときの、向きの控え（[`Self::heading_from`]）。
     pub fn set_toward(&mut self, toward: Option<Point2>) {
         self.toward = toward;
+    }
+
+    /// 長さだけを決めたときに、`base` から進む向きの先。見えている線の先と同じ点を使う。グリッドに合わせて
+    /// `base` と重なり、向きが無くなったときだけ、合わせる前の点にする。
+    fn heading_from(&self, base: Point2) -> Option<Point2> {
+        self.cursor.filter(|c| !c.eq_tol(base)).or(self.toward)
     }
 
     /// 指している点が、グリッドに吸い付いた点か。吸い付いた先にたまたま図形があっても、点として使う。
@@ -1004,7 +1010,7 @@ impl Session {
         };
         // 角度だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
         let cursor = if values.length.is_some() {
-            self.toward
+            self.heading_from(base)
         } else {
             self.cursor
         };
@@ -1168,7 +1174,7 @@ impl Session {
                 _ => None,
             };
             if let (Some(base), Some(length)) = (self.dimension_base(), number) {
-                match dimension::direct_distance(base, self.toward, length) {
+                match dimension::direct_distance(base, self.heading_from(base), length) {
                     Ok(p) => self.feed_tool(StepInput::Point(p), doc),
                     Err(e) => self.cmdline.error(e.message()),
                 }
@@ -1214,7 +1220,7 @@ impl Session {
         if let (Some(base), dimension::BufferKind::Number(length)) =
             (self.dimension_base(), dimension::classify(text))
         {
-            match dimension::direct_distance(base, self.toward, length) {
+            match dimension::direct_distance(base, self.heading_from(base), length) {
                 Ok(p) => self.feed_tool(StepInput::Point(p), doc),
                 Err(e) => self.cmdline.error(e.message()),
             }

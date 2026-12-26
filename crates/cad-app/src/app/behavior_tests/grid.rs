@@ -222,6 +222,28 @@ fn a_typed_length_keeps_its_direction_near_the_base() {
     assert_eq!(lines(&h), [Line::new(p(0.0, 0.0), p(50.0, 0.0))]);
 }
 
+/// 吸い付いて水平に見えているときに長さを打つと、ぴったり水平に入る。手のずれのぶん傾かない。
+#[test]
+fn a_typed_length_follows_the_line_on_the_screen() {
+    for dynamic in [true, false] {
+        let mut h = app();
+        hover(&mut h, P1);
+        if h.state().session.cmdline.is_dynamic() != dynamic {
+            press(&mut h, egui::Key::F12);
+        }
+        press(&mut h, egui::Key::F9);
+        let step = spacing(&h);
+        enter(&mut h, "L");
+        click_model(&mut h, p(step * 3.0, step * 3.0));
+        let shaky = screen(&h, p(step * 9.2, step * 3.3));
+        hover(&mut h, shaky);
+        enter(&mut h, "50");
+        let line = lines(&h)[0];
+        assert_eq!(line.b.y, line.a.y, "動的入力 {dynamic}: {line:?}");
+        assert!((line.length() - 50.0).abs() < 0.001, "{line:?}");
+    }
+}
+
 /// 長さを固定している間は、向きがカーソルにそのまま付いてくる。
 #[test]
 fn a_locked_length_is_not_pulled_by_the_grid() {

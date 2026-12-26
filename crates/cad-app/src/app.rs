@@ -1129,7 +1129,8 @@ impl CadApp {
         // 直交・極トラッキングとグリッドをかける。クリック（`place_point`）も同じ `track` を通す。
         let tracked = raw_cursor.map(|c| self.track(c));
         let cursor = tracked.map(|t| t.point);
-        // 直接距離入力と寸法入力の向きは、固定もグリッドもかける前の位置から決める。
+        // 直接距離入力と寸法入力の向きは、この位置（固定をかける前）から決める。グリッドで基準点に重なった
+        // ときだけ、合わせる前の位置を使う。
         self.session.set_cursor(cursor);
         self.session
             .set_toward(raw_cursor.map(|c| self.track_heading(c).point));
@@ -1728,6 +1729,11 @@ impl CadApp {
         if self.session.text_entry().is_some() {
             // 文字の欄と重なり、`Esc` がどちらのものか分からなくなる。
             self.help.close(ctx);
+            if opens {
+                self.session.cmdline.info(
+                    "文字を打っている間は一覧を開けません。文字を置くか、Esc でやめてから開いてください",
+                );
+            }
             return;
         }
         if opens {

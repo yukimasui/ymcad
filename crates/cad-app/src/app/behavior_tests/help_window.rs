@@ -354,6 +354,24 @@ fn typing_a_text_closes_the_window() {
     assert_eq!(h.state().doc.entities().len(), 1, "文字は消えない");
 }
 
+/// 置けない形の文字を打っている間は、「?」を押しても欄が閉じない。一覧を開けない理由を言う。
+#[test]
+fn a_refused_window_says_why() {
+    let mut h = app();
+    hover(&mut h, P1);
+    run(&mut h, "TEXT");
+    click(&mut h, P1);
+    type_text(&mut h, "居間");
+    let entry = h.state_mut().session.text_entry_mut();
+    entry.expect("打っている").text.height = f64::MAX;
+    settle(&mut h);
+    let at = h.get_by_label("?").rect().center();
+    click(&mut h, at);
+    assert!(!is_open(&h));
+    let mut told = h.state().session.cmdline.history();
+    assert!(told.any(|l| l.text.contains("一覧を開けません")));
+}
+
 /// 空の `Enter` で繰り返すのは、一覧を開く前のコマンド。`?` でもリボンでも同じ。
 #[test]
 fn the_window_is_not_the_last_command() {
