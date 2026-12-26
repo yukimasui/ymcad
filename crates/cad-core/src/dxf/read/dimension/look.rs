@@ -18,7 +18,7 @@ const MAX_OFFSET: f64 = 0.11;
 /// ぴったり合うとみなすずれ。文字の高さに対する割合。
 const EXACT_OFFSET: f64 = 0.01;
 
-/// 線の間に置いた文字のそばで、線の切れ目の許すずれ。文字の高さに対する割合。
+/// 線の間の文字のために寸法線を切った端の、寸法線に沿って許すずれ。いちばん大きいとき。文字の高さに対する割合。
 ///
 /// 切れ目の広さは、そのソフトの字の幅で決まる。ymcad は自分の字の幅で切り直すので、同じにはならない（ADR-0090）。
 const MAX_CUT_OFFSET: f64 = 0.5;
@@ -83,7 +83,7 @@ impl Picture {
         (strokes.count() <= MAX_PARTS).then_some(Shown {
             strokes,
             label,
-            cut: None,
+            cuts: Vec::new(),
         })
     }
 }
@@ -92,18 +92,25 @@ impl Picture {
 struct Shown {
     strokes: Strokes,
     label: Label,
-    /// 文字の所で線を切る寸法の、文字と線の離れ。
-    cut: Option<f64>,
+    /// 寸法線を文字の所で切った端。ファイルの絵では、空。
+    cuts: Vec<Cut>,
 }
 
 impl Shown {
     fn of(dim: &Dimension) -> Option<Self> {
         let parts = dim.parts();
-        let is_cut = dim.style.text_place != TextPlace::Above;
+        let strokes = Strokes::of(&parts);
+        let label = Label::of(std::slice::from_ref(&parts.text))?;
+        let cuts = match dim.style.text_place {
+            TextPlace::Above => Vec::new(),
+            TextPlace::Between | TextPlace::Level => {
+                strokes.cuts(&label, dim.style.text_gap * dim.style.scale)
+            }
+        };
         Some(Self {
-            cut: is_cut.then_some(dim.style.text_gap * dim.style.scale),
-            strokes: Strokes::of(&parts),
-            label: Label::of(std::slice::from_ref(&parts.text))?,
+            strokes,
+            label,
+            cuts,
         })
     }
 
@@ -111,19 +118,53 @@ impl Shown {
     ///
     /// `offset` は許すずれで、文字の高さに対する割合。
     fn is_like(&self, picture: &Self, offset: f64, is_text_compared: bool) -> bool {
-        let height = picture.label.height;
-        let max = offset * height;
-        let max_at = |p: Point2| match self.cut {
-            Some(gap) if self.label.is_beside(p, gap + MAX_CUT_OFFSET * height) => {
-                MAX_CUT_OFFSET * height
-            }
-            _ => max,
+        let max = offset * picture.label.height;
+        // 寸法線の上だけで緩める。矢印や補助線の違いを見逃さない。
+        let near = |p: Point2| {
+            let cuts = self.cuts.iter().filter(move |cut| cut.is_on_line(p, max));
+            cuts.map(move |cut| (cut, cut.end.dist(p)))
+        };
+        // 絵の線が、文字の側へ長い分。
+        let longer = |p: Point2| {
+            let ends = near(p).filter(|(cut, dist)| *dist <= cut.inward);
+            ends.map(|(cut, _)| cut.inward).fold(max, f64::max)
+        };
+        // 絵の線が、文字から遠くで切れている分。
+        let shorter = |p: Point2| {
+            let left = near(p).map(|(cut, dist)| cut.outward - dist);
+            left.fold(max, f64::max)
         };
         // 塗った矢印と、線だけの矢印を取り違えない。
         self.strokes.fills.is_empty() == picture.strokes.fills.is_empty()
             && (!is_text_compared || self.label.is_like(&picture.label, max))
-            && picture.strokes.is_within(&self.strokes, &max_at)
-            && self.strokes.is_within(&picture.strokes, &max_at)
+            && picture.strokes.is_within(&self.strokes, &longer)
+            && self.strokes.is_within(&picture.strokes, &shorter)
+    }
+}
+
+/// 寸法線を文字の所で切った端と、そこで許すずれ。
+struct Cut {
+    end: Point2,
+    line: CutLine,
+    /// 文字の側へのずれ。両側から延びても、文字を貫くまでにはならない。
+    inward: f64,
+    /// 文字から離れる側へのずれ。残った線の、文字から遠い半分は要る。
+    outward: f64,
+}
+
+enum CutLine {
+    Straight(Line),
+    Round(Arc),
+}
+
+impl Cut {
+    /// 切った寸法線か、その続きの上か。
+    fn is_on_line(&self, p: Point2, max: f64) -> bool {
+        let off = match &self.line {
+            CutLine::Straight(line) => p.dist(line.point_at(line.closest_param(p))),
+            CutLine::Round(arc) => p.dist(arc.center) - arc.radius,
+        };
+        off.abs() <= max
     }
 }
 
@@ -185,11 +226,12 @@ impl Label {
         })
     }
 
-    /// 文字を囲む四角から `margin` 以内か。
-    fn is_beside(&self, p: Point2, margin: f64) -> bool {
+    /// 文字を囲む四角を `gap` だけ広げた、縁の上か。
+    fn is_at_edge(&self, p: Point2, gap: f64) -> bool {
         let at = (p - self.center).rotated(-self.rotation);
-        at.x.abs() <= self.half_width * self.width_factor + margin
-            && at.y.abs() <= self.half_height + margin
+        let x = at.x.abs() - (self.half_width * self.width_factor + gap);
+        let y = at.y.abs() - (self.half_height + gap);
+        x.max(y).abs() <= EXACT_OFFSET * self.height
     }
 
     fn is_like(&self, other: &Self, max: f64) -> bool {
@@ -268,6 +310,28 @@ impl Strokes {
         if !line.a.eq_tol(line.b) {
             self.lines.push(line);
         }
+    }
+
+    /// 文字を囲む四角の縁で切れている端。
+    fn cuts(&self, label: &Label, gap: f64) -> Vec<Cut> {
+        let most = MAX_CUT_OFFSET * label.height;
+        let cut = |end: Point2, line: CutLine, length: f64| {
+            label.is_at_edge(end, gap).then(|| Cut {
+                end,
+                line,
+                inward: most.min(0.5 * end.dist(label.center)),
+                outward: most.min(0.5 * length),
+            })
+        };
+        let lines = self.lines.iter().flat_map(|line| {
+            let ends = [line.a, line.b].into_iter();
+            ends.filter_map(move |end| cut(end, CutLine::Straight(*line), line.length()))
+        });
+        let arcs = self.arcs.iter().flat_map(|arc| {
+            let ends = [arc.start_point(), arc.end_point()].into_iter();
+            ends.filter_map(move |end| cut(end, CutLine::Round(*arc), arc.radius * arc.sweep()))
+        });
+        lines.chain(arcs).collect()
     }
 
     fn count(&self) -> usize {
