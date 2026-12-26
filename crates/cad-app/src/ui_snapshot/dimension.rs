@@ -3,7 +3,7 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use cad_core::command::AddEntities;
-use cad_core::dimension::ArrowShape;
+use cad_core::dimension::{ArrowShape, TextPlace};
 use cad_core::geom::{Circle, Line, Point2, Polyline};
 use cad_core::{AciColor, ColorSpec, DimShape, DimStyle, Dimension, Entity, Geometry, LayerId};
 use egui_kittest::Harness;
@@ -130,12 +130,8 @@ fn ui_snapshot_dimension_plate() {
     shot(&mut h, "dimension_b_turned");
 }
 
-/// 向きを 15 度ずつ変えた寸法、幅を狭めていった寸法、矢印の形、角度の大きさ。
-#[test]
-#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
-fn ui_snapshot_dimension_variations() {
-    let mut h = harness();
-    hover(&mut h, CANVAS_CENTER);
+/// 向きを 30 度ずつ変えた寸法、幅を狭めていった寸法、矢印の形、角度の大きさ、小さい円の半径。
+fn variations() -> Vec<Entity> {
     let mut out = Vec::new();
     let small = |mut d: Dimension| {
         d.style.scale = 2.5;
@@ -194,8 +190,49 @@ fn ui_snapshot_dimension_variations() {
         out.push(part(Geometry::Circle(Circle::new(center, 6.0))));
         out.push(entity(small(dim(DimShape::Radius { center, on }))));
     }
-    add(&mut h, out);
+    out
+}
+
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_dimension_variations() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    add(&mut h, variations());
     shot(&mut h, "dimension_c_variations");
+}
+
+/// 文字を線の間に置いた寸法（ADR-0090）。線に沿わせたものと、水平にしたもの。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_dimension_text_between() {
+    for (place, name) in [(TextPlace::Between, "between"), (TextPlace::Level, "level")] {
+        for (entities, what) in [(plate(), "plate"), (variations(), "variations")] {
+            let placed = |mut e: Entity| {
+                if let Geometry::Dimension(d) = &mut e.geom {
+                    d.style.text_place = place;
+                }
+                e
+            };
+            let mut h = harness();
+            hover(&mut h, CANVAS_CENTER);
+            add(&mut h, entities.into_iter().map(placed).collect());
+            shot(&mut h, &format!("dimension_f_{name}_{what}"));
+        }
+    }
+    // DIM の途中で、`L` で切り替えたところ。ヒントの窓と、位置を決める前の見本。
+    let mut h = harness();
+    add(&mut h, vec![part(line(p(60.0, 60.0), p(200.0, 60.0)))]);
+    for text in ["D", "L"] {
+        super::type_text(&mut h, text);
+        super::press(&mut h, egui::Key::Enter);
+    }
+    let screen = |h: &Harness<'_, CadApp>, x, y| h.state().viewport().model_to_screen(p(x, y));
+    let on = screen(&h, 120.0, 60.0);
+    super::click(&mut h, on);
+    let place = screen(&h, 130.0, 90.0);
+    hover(&mut h, place);
+    shot(&mut h, "dimension_g_command");
 }
 
 /// 選んだ寸法の、つまみとパネル。1 つと、複数。

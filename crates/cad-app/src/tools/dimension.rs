@@ -8,7 +8,7 @@ pub mod edit;
 mod measure;
 
 use cad_core::command::{AddEntities, MacroCommand, ReplaceGeometries, SetDrawingSettings};
-use cad_core::dimension::{DimShape, DimStyle, Dimension};
+use cad_core::dimension::{DimShape, DimStyle, Dimension, TextPlace};
 use cad_core::geom::{Line, Point2};
 use cad_core::settings::DrawingSettings;
 use cad_core::snap::SnapKind;
@@ -263,6 +263,22 @@ impl DimTool {
             dim_style: Some(style),
         };
         SetDrawingSettings::new(self.name(), settings)
+    }
+
+    /// 文字の位置を、次のもの（線の上 → 線の間 → 線の間に水平）に変える。
+    fn next_text_place(&self, ctx: &ToolCtx<'_>) -> StepOutcome {
+        let style = Self::style(ctx);
+        let text_place = match style.text_place {
+            TextPlace::Above => TextPlace::Between,
+            TextPlace::Between => TextPlace::Level,
+            TextPlace::Level => TextPlace::Above,
+        };
+        let command = self.settle(DimStyle {
+            text_place,
+            ..style
+        });
+        let note = format!("寸法の文字の位置: {}（L で変更）", text_place.label());
+        StepOutcome::ApplyContinueAndTell(Box::new(command), note)
     }
 
     /// 寸法線の位置を決めた。
@@ -565,10 +581,16 @@ impl Tool for DimTool {
     }
 
     fn option_hints(&self) -> &'static [(&'static str, &'static str)] {
-        // 続けて並べる間のプロンプトは、これを足すと 1280 幅で 1 行に収まらない。
+        // プロンプトに足すと、1280 幅で 1 行に収まらない。
         match self.stage {
-            Stage::Start { chain: Some(_) } => &[("T", "文字"), ("S", "尺度")],
-            _ => &[],
+            Stage::Start { chain: Some(_) } => {
+                &[("T", "文字"), ("S", "尺度"), ("L", "文字の位置を切り替え")]
+            }
+            Stage::Start { chain: None }
+            | Stage::Second { .. }
+            | Stage::SecondLine { .. }
+            | Stage::Place { .. } => &[("L", "文字の位置を切り替え")],
+            Stage::Template { .. } | Stage::Scale { .. } | Stage::Resize { .. } => &[],
         }
     }
 
@@ -729,6 +751,7 @@ impl Tool for DimTool {
                 StepOutcome::Reject("先に、聞かれている値を入力してください".to_owned())
             }
 
+            (_, Word(w)) if w == "L" => self.next_text_place(ctx),
             (_, Word(w)) => self.option(&w),
             (Stage::Start { chain: Some(_) }, Enter) => {
                 self.stage = Stage::Start { chain: None };

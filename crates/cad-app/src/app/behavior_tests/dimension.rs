@@ -1,7 +1,7 @@
 //! 寸法（Issue #9 段階 1、ADR-0068）の選択・つまみ・パネル・分解。作る操作は段階 2。
 
 use cad_core::command::AddEntities;
-use cad_core::dimension::ArrowShape;
+use cad_core::dimension::{ArrowShape, TextPlace};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::Point2;
 use cad_core::{DimShape, DimStyle, Dimension, Entity, EntityId, Geometry, LayerId};
@@ -194,6 +194,53 @@ fn the_panel_edits_how_a_dimension_looks() {
     settle(&mut h);
     assert_eq!(dims(&h)[0].text_at, None);
     assert!(!shows(&h, "元に戻す"));
+}
+
+/// パネルで、文字を線の間に置ける。線の切れた所には何も無く、文字は押せる。1 回で戻る。
+#[test]
+fn the_panel_puts_the_text_between_the_line() {
+    let before = vec![width(0.0), width(300.0)];
+    let (mut h, ids) = drawing(before.clone());
+    select_all(&mut h);
+    let choose = |h: &mut Harness<'_, CadApp>, name: &str| {
+        // レイヤと矢印の次。
+        let at = {
+            let mut lists = h.query_all_by_role(egui::accesskit::Role::ComboBox);
+            lists.nth(2).expect("文字の位置").rect().center()
+        };
+        click(h, at);
+        settle(h);
+        click_label(h, name);
+        settle(h);
+    };
+    for place in [TextPlace::Between, TextPlace::Level] {
+        choose(&mut h, place.label());
+        assert!(dims(&h).iter().all(|d| d.style.text_place == place));
+    }
+    ctrl(&mut h, Key::Z);
+    ctrl(&mut h, Key::Z);
+    assert_eq!(dims(&h), before);
+    choose(&mut h, "線の間");
+    press(&mut h, Key::Escape);
+
+    let dim = dims(&h).remove(0);
+    let text = dim.parts().text;
+    assert!(text.position.eq_tol(p(100.0, 50.0)));
+    let gap = 0.5 * text.layout().width() + 0.5 * dim.style.text_gap * dim.style.scale;
+    let digit = text.strokes()[0].clone();
+    for (at, is_hit) in [
+        (p(60.0, 50.0), true),
+        (digit[0].lerp(digit[1], 0.5), true),
+        (p(100.0 - gap, 50.0), false),
+    ] {
+        let near = h.state().viewport.px_to_model_len(2.0);
+        assert_eq!(dim.dist_to(at) < near, is_hit, "{at:?}");
+        if is_hit {
+            click_model(&mut h, at);
+            assert_eq!(selected(&h), ids[..1], "{at:?}");
+            press(&mut h, Key::Escape);
+        }
+    }
 }
 
 /// 寸法だけを複数選ぶと、まとめて変えられ、1 回で戻る。中身を消すと、測った値に戻る。

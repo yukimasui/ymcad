@@ -887,3 +887,56 @@ fn the_hint_offers_text_and_scale_between_dimensions() {
         press(&mut h, egui::Key::Enter);
     }
 }
+
+/// `L` で、これから置く寸法の文字の位置を切り替える。図面と一緒に覚え、今ある寸法は変えない。1 回ずつ戻せる。
+#[test]
+fn the_text_of_new_dimensions_can_go_between_the_line() {
+    use cad_core::dimension::TextPlace;
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    click_model(&mut h, p(165.0, 100.0));
+    click_model(&mut h, p(165.0, 60.0));
+    let first = dims(&h).remove(0);
+    assert_eq!(first.style.text_place, TextPlace::Above);
+    press(&mut h, egui::Key::Enter);
+    let place = |h: &Harness<'_, CadApp>| h.state().doc.settings().dim_style.map(|s| s.text_place);
+    for (want, name) in [
+        (TextPlace::Between, "線の間"),
+        (TextPlace::Level, "線の間（水平）"),
+        (TextPlace::Above, "線の上"),
+        (TextPlace::Between, "線の間"),
+    ] {
+        run(&mut h, "L");
+        assert_eq!(place(&h), Some(want));
+        assert!(shows(&h, &format!("寸法の文字の位置: {name}（L で変更）")));
+    }
+    // 位置を決める前の見本にも、すぐ出る。
+    click_model(&mut h, p(165.0, 300.0));
+    hover_model(&mut h, p(165.0, 340.0));
+    assert_eq!(sample(&h).style.text_place, TextPlace::Between);
+    run(&mut h, "L");
+    assert_eq!(sample(&h).style.text_place, TextPlace::Level);
+    click_model(&mut h, p(165.0, 340.0));
+    assert_eq!(dims(&h)[0], first);
+    let level = DimStyle {
+        text_place: TextPlace::Level,
+        ..first.style
+    };
+    assert_eq!(dims(&h)[1].style, level);
+    let shown = super::hint::hint_actions(&h).expect("ヒントが出ている");
+    assert_eq!(shown.items.iter().filter(|a| a.key == "L").count(), 1);
+
+    // 尺度を決める前でも切り替えられる。文字や尺度を聞いている間の L は、その答え。
+    let mut h = with(rooms());
+    for text in ["D", "L", "T", "L"] {
+        run(&mut h, text);
+    }
+    assert_eq!(place(&h), Some(TextPlace::Between));
+    click_model(&mut h, p(165.0, 100.0));
+    click_model(&mut h, p(165.0, 60.0));
+    let dim = dims(&h).remove(0);
+    assert_eq!(
+        (dim.label().as_str(), dim.style.text_place),
+        ("400L", TextPlace::Between)
+    );
+}
