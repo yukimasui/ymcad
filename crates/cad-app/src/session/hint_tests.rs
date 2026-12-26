@@ -560,6 +560,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("Z").click(30.0, 1.0).esc();
     w.esc().text("Z").text("O").esc();
     w.esc().text("P").click(30.0, 1.0).esc();
+    w.esc().text("SS").esc();
     // コンポーネント
     w.esc()
         .text("B")

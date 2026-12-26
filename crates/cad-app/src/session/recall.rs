@@ -7,6 +7,9 @@ use crate::cmdline::{coord, prompt};
 use crate::properties::{kind_of, Kind};
 use crate::selection;
 
+/// コマンドの途中で見る範囲を変える手。
+const ZOOM_MIDWAY: &str = "途中で寄るにはホイール、全体は中ボタンのダブルクリック";
+
 impl Session {
     /// いまの選択を「前回の選択」として覚える。空なら、前のものを残す。
     ///
@@ -52,6 +55,24 @@ impl Session {
         let count = self.selection.len();
         self.cmdline
             .info(format!("もう {count} 個のオブジェクトを選んであります"));
+        true
+    }
+
+    /// コマンドの途中で `Z` / `'Z` / `ZOOM` と打たれたら、途中でも使える寄り方を添えて断り、`true`。
+    ///
+    /// `Z` を自分のオプションに使う段階では、そちらに任せる。
+    pub(super) fn refuse_zoom_midway(&mut self, text: &str) -> bool {
+        let word = coord::normalize_ascii(text).trim().to_uppercase();
+        let is_zoom = matches!(word.trim_start_matches('\''), "Z" | "ZOOM");
+        let is_ours = self
+            .tool
+            .as_ref()
+            .is_some_and(|t| t.frames_view() || t.keeps_words_as_typed());
+        if !is_zoom || is_ours || prompt::parse(&self.prompt()).has_option("Z") {
+            return false;
+        }
+        self.cmdline
+            .error(format!("不明なオプションです: {word}。{ZOOM_MIDWAY}"));
         true
     }
 
@@ -325,6 +346,30 @@ mod tests {
         feed(&mut s, &mut doc, "ERASE");
         feed(&mut s, &mut doc, "P");
         assert!(s.selection.is_empty());
+    }
+
+    /// コマンドの途中の `Z` は、途中でも使える寄り方を知らせる。コマンドは続く。
+    #[test]
+    fn zoom_typed_midway_tells_what_works_there() {
+        for start in ["LINE", "ERASE"] {
+            for word in ["Z", "'Z", "zoom", "Ｚ"] {
+                let (mut s, mut doc) = (Session::new(), Document::new());
+                add_line(&mut doc, LayerId::ZERO, 0.0);
+                feed(&mut s, &mut doc, start);
+                feed(&mut s, &mut doc, word);
+                let last = s.cmdline.history().last().expect("断り");
+                assert!(last.text.contains(ZOOM_MIDWAY), "{word}: {}", last.text);
+                assert_eq!(s.active_command(), Some(start), "{word}");
+            }
+        }
+        // 名前を打つ段階では、名前になる。
+        let (mut s, mut doc) = (Session::new(), Document::new());
+        add_line(&mut doc, LayerId::ZERO, 0.0);
+        click(&mut s, &mut doc, 5.0, 0.0);
+        for text in ["COMPONENT", "0,0", "Z"] {
+            feed(&mut s, &mut doc, text);
+        }
+        assert!(doc.definitions().by_name("Z").is_some());
     }
 
     /// 編集を終えると、編集の間の選択は忘れる。

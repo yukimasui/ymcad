@@ -353,6 +353,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// 選択待ちの間に出すプロンプト。`None` なら、どのコマンドも同じもの。
+    ///
+    /// 選んだ図形そのものを変えるのでないコマンドが、何のために選ぶのかを言うために使う。
+    fn selection_prompt(&self) -> Option<String> {
+        None
+    }
+
     /// クリックを「点」ではなく「図形の指定」として受け取りたいか。
     ///
     /// 真を返すと、キャンバスのクリックは [`StepInput::Entity`] になる。

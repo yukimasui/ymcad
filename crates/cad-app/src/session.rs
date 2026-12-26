@@ -294,7 +294,8 @@ impl Session {
     #[must_use]
     pub fn prompt(&self) -> String {
         if self.awaiting_selection {
-            return SELECT_PROMPT.to_owned();
+            let own = self.tool.as_ref().and_then(|t| t.selection_prompt());
+            return own.unwrap_or_else(|| SELECT_PROMPT.to_owned());
         }
         if let Some(prompt) = self.aim.prompt() {
             return prompt.to_owned();
@@ -950,7 +951,7 @@ impl Session {
                 return;
             }
             // `U` は最後のクリック・矩形 1 回ぶんを戻す（Ctrl+Z と同じ）。
-            if self.handle_step_word(text, doc) {
+            if self.handle_step_word(text, doc) || self.refuse_zoom_midway(text) {
                 return;
             }
             self.cmdline
@@ -977,7 +978,10 @@ impl Session {
             }
             // `U` / `UNDO` はどのツールでも「1 手戻る」（ADR-0052）。ツールへは渡さない。
             // 生の文字列を待っている段階（上）では、名前や式の 1 文字なので奪わない。
-            if self.handle_step_word(text, doc) || self.note_already_selected(text) {
+            if self.handle_step_word(text, doc)
+                || self.note_already_selected(text)
+                || self.refuse_zoom_midway(text)
+            {
                 return;
             }
             // 直接距離入力。寸法入力に参加しているツールで数値 1 つだけなら、

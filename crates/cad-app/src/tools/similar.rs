@@ -30,7 +30,11 @@ impl Tool for SimilarTool {
     }
 
     fn prompt(&self) -> String {
-        "オブジェクトを選択 (Enter で確定):".to_owned()
+        "見本の図形を選択 [前回の選択(P)/最後の図形(L)] (Enter で確定):".to_owned()
+    }
+
+    fn selection_prompt(&self) -> Option<String> {
+        Some(self.prompt())
     }
 
     fn wants_selection(&self) -> bool {
