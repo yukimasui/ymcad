@@ -54,6 +54,7 @@ const COMMANDS: &[(&str, &[KeyboardShortcut])] = &[
     ("OPEN", &[ctrl(Key::O)]),
     ("SAVE", &[ctrl(Key::S)]),
     ("SAVEAS", &[ctrl_shift(Key::S)]),
+    ("PRINT", &[ctrl(Key::P)]),
     ("QUIT", &[ctrl(Key::Q)]),
 ];
 

@@ -33,6 +33,7 @@ pub mod group;
 mod integrity;
 pub mod layer;
 pub mod native;
+pub mod pdf;
 pub mod settings;
 pub mod snap;
 pub mod text;

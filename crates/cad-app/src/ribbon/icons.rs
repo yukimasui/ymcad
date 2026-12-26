@@ -82,6 +82,7 @@ static ICONS: &[(&str, &[u8])] = &[
     icon!("OPEN"),
     icon!("SAVE"),
     icon!("SAVEAS"),
+    icon!("PRINT"),
 ];
 
 /// コマンド名に対応する SVG のバイト列。

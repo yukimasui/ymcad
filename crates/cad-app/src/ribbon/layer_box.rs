@@ -10,6 +10,7 @@ use cad_core::{Document, LayerId};
 use super::{ribbon_triangle, CORNER};
 use crate::layer_panel::paint_swatch;
 use crate::properties::{layer_label, CommonLayer};
+use crate::session::layers::{hidden_count, LayerAct};
 
 /// 名前の欄の幅 [px]。狭い画面では縮める。
 const BOX_WIDTHS: std::ops::RangeInclusive<f32> = 90.0..=200.0;
@@ -44,6 +45,8 @@ pub enum LayerPress {
     Show(LayerId, bool),
     /// ロックを切り替える。
     Lock(LayerId, bool),
+    /// 図形のレイヤの操作（一覧の下のボタン）。
+    Act(LayerAct),
 }
 
 /// 欄の ID。
@@ -51,8 +54,13 @@ fn list_id() -> egui::Id {
     egui::Id::new("ribbon_layers")
 }
 
-/// 欄と一覧とボタンを描く。
-pub fn show(ui: &mut egui::Ui, doc: &Document, target: Target) -> Option<LayerPress> {
+/// 欄と一覧とボタンを描く。`isolated` … レイヤを絞っていて、元の表示に戻せるか。
+pub fn show(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    target: Target,
+    isolated: bool,
+) -> Option<LayerPress> {
     let mut pressed = None;
     let layers = doc.layers();
     let (what, shown) = match target {
@@ -105,6 +113,10 @@ pub fn show(ui: &mut egui::Ui, doc: &Document, target: Target) -> Option<LayerPr
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             pressed = layer_list(ui, doc, target, shown);
+            if let Some(act) = shape_tools(ui, doc, target, isolated) {
+                pressed = Some(LayerPress::Act(act));
+                ui.close();
+            }
         });
     // Esc は一覧を閉じるだけにする（後で処理するコマンドラインが、実行中のコマンドを中断しない）。
     if was_open {
@@ -128,6 +140,81 @@ pub fn show(ui: &mut egui::Ui, doc: &Document, target: Target) -> Option<LayerPr
         Some(why) => button.on_disabled_hover_text(why),
         None => button.on_hover_text("選んだ図形のレイヤを、現在レイヤにします"),
     };
+    pressed
+}
+
+/// 一覧の下の、名前を探さずに図形からレイヤを操作するボタン（ADR-0071）。
+///
+/// 図形を選んでいなければ、押した後に図形を指してもらう。
+fn shape_tools(
+    ui: &mut egui::Ui,
+    doc: &Document,
+    target: Target,
+    isolated: bool,
+) -> Option<LayerAct> {
+    let mut pressed = None;
+    ui.separator();
+    ui.weak(match target {
+        Target::Current => "クリックした図形のレイヤ",
+        Target::Chosen(..) => "選んだ図形のレイヤ",
+    });
+    // 一覧の中の部品は地が透明なので、押せるものと分かるように、ふだんのボタンの地に戻す。
+    let filled = ui.ctx().global_style().visuals.widgets.inactive;
+    let mut row = |ui: &mut egui::Ui, buttons: &[(LayerAct, &str, &str, Option<&str>)]| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.visuals_mut().widgets.inactive = filled;
+            for (act, text, tip, refusal) in buttons {
+                let button = egui::Button::new(*text).sense(egui::Sense::CLICK);
+                let button = ui.add_enabled(refusal.is_none(), button);
+                if button
+                    .on_hover_text(*tip)
+                    .on_disabled_hover_text(refusal.unwrap_or_default())
+                    .clicked()
+                {
+                    pressed = Some(*act);
+                }
+            }
+        });
+    };
+    let isolate_tip = match target {
+        Target::Current => "図形を選んで Enter を押すと、ほかのレイヤを隠します（LAYISO）",
+        Target::Chosen(..) => "ほかのレイヤを隠します（LAYISO）",
+    };
+    let locked = doc.layers().iter().any(|(_, l)| l.locked && l.visible);
+    let no_locked = (!locked).then_some("表示しているレイヤに、ロックしたものはありません");
+    let none_hidden = (hidden_count(doc) == 0).then_some("隠れているレイヤはありません");
+    let not_isolated = (!isolated).then_some("レイヤの表示は絞っていません");
+    let of_shape = [
+        (LayerAct::Isolate, "これだけ表示", isolate_tip, None),
+        (LayerAct::Hide, "隠す", "続けて何枚でも（LAYOFF）", None),
+        (
+            LayerAct::Lock,
+            "ロック",
+            "選べない・変えられないようにします（LAYLCK）",
+            None,
+        ),
+        (
+            LayerAct::Unlock,
+            "ロックを外す",
+            "ロック中の図形をクリックします（LAYULK）",
+            no_locked,
+        ),
+    ];
+    row(ui, &of_shape);
+    let all = (
+        LayerAct::ShowAll,
+        "すべて表示",
+        "隠れているレイヤを全部出します（LAYON）",
+        none_hidden,
+    );
+    let back = (
+        LayerAct::Restore,
+        "絞る前に戻す",
+        "絞る前の表示に戻します（LAYISO）",
+        not_isolated,
+    );
+    row(ui, &[all, back]);
     pressed
 }
 

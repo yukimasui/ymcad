@@ -138,6 +138,70 @@ impl Command for SetLayerProperties {
     }
 }
 
+/// レイヤの、表示かロックの切り替え。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerSwitch {
+    /// 表示する・隠す。
+    Visible(bool),
+    /// ロックする・外す。
+    Locked(bool),
+}
+
+/// いくつものレイヤの表示・ロックを、1 手でまとめて切り替える（ADR-0071）。
+#[derive(Debug)]
+pub struct SwitchLayers {
+    name: &'static str,
+    changes: Vec<(LayerId, LayerSwitch)>,
+    /// Undo で戻す、切り替える前の表示とロック。
+    prev: Vec<(LayerId, bool, bool)>,
+}
+
+impl SwitchLayers {
+    /// 履歴に出す名前と、切り替えるものから作る。
+    #[must_use]
+    pub fn new(name: &'static str, changes: Vec<(LayerId, LayerSwitch)>) -> Self {
+        Self {
+            name,
+            changes,
+            prev: Vec::new(),
+        }
+    }
+}
+
+impl Command for SwitchLayers {
+    fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        // 途中で失敗して一部だけ変わらないように、先に全部あるかを見る。
+        let missing = |(id, _): &(LayerId, _)| ctx.layers().get(*id).is_none();
+        if self.changes.iter().any(missing) {
+            return Err(CadError::LayerNotFound);
+        }
+        self.prev.clear();
+        for (id, switch) in &self.changes {
+            let layer = ctx.layer_mut(*id)?;
+            self.prev.push((*id, layer.visible, layer.locked));
+            match *switch {
+                LayerSwitch::Visible(visible) => layer.visible = visible,
+                LayerSwitch::Locked(locked) => layer.locked = locked,
+            }
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+        // 逆順に戻すので、同じレイヤが 2 回あっても最初の状態に戻る。
+        for (id, visible, locked) in self.prev.drain(..).rev() {
+            let layer = ctx.layer_mut(id)?;
+            layer.visible = visible;
+            layer.locked = locked;
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
 /// レイヤ名を変更する。
 #[derive(Debug)]
 pub struct RenameLayer {
@@ -447,6 +511,45 @@ mod tests {
         assert!(cmd.created().is_none());
         assert_eq!(ctx.layers().len(), 2, "レイヤ 0 と、先にあった WALL だけ");
         assert_eq!(ctx.layers().by_name("WALL"), Some(other));
+    }
+
+    // ---- SwitchLayers --------------------------------------------------
+
+    /// 1 手で全部戻り、やり直せる。無いレイヤが混ざっていたら、何も変えずに断る。
+    #[test]
+    fn switch_layers_changes_them_all_in_one_step() {
+        let mut doc = crate::Document::new();
+        for name in ["壁", "家具"] {
+            doc.apply(Box::new(AddLayer::new(name, AciColor::RED)))
+                .unwrap();
+        }
+        let id = |doc: &crate::Document, name| doc.layers().by_name(name).unwrap();
+        let (wall, desk) = (id(&doc, "壁"), id(&doc, "家具"));
+        let states = |doc: &crate::Document| -> Vec<(bool, bool)> {
+            let layers = doc.layers().iter();
+            layers.map(|(_, l)| (l.visible, l.locked)).collect()
+        };
+        let before = states(&doc);
+        let changes = vec![
+            (wall, LayerSwitch::Visible(false)),
+            (desk, LayerSwitch::Locked(true)),
+            (wall, LayerSwitch::Locked(true)),
+        ];
+        doc.apply(Box::new(SwitchLayers::new("LAYISO", changes.clone())))
+            .unwrap();
+        let after = vec![(true, false), (false, true), (true, true)];
+        assert_eq!(states(&doc), after);
+        assert_eq!(doc.undo().unwrap(), Some("LAYISO"));
+        assert_eq!(states(&doc), before);
+        doc.redo().unwrap();
+        assert_eq!(states(&doc), after);
+
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert!(doc.layers().get(desk).is_none(), "前提: 家具は無い");
+        let refused = doc.apply(Box::new(SwitchLayers::new("LAYISO", changes)));
+        assert!(matches!(refused, Err(CadError::LayerNotFound)));
+        assert_eq!(states(&doc), before[..2]);
     }
 
     // ---- SetLayerProperties --------------------------------------------

@@ -16,6 +16,7 @@ const LABELS: &[(&str, &str)] = &[
     ("LAYER_RENAME", "レイヤ名の変更"),
     ("LAYER_DELETE", "レイヤの削除"),
     ("LAYER_MOVE_ENTITIES", "レイヤの移動"),
+    ("LAYISO_END", "レイヤの表示を戻す"),
     ("PROPERTIES", "プロパティ"),
     ("GRIP", "グリップ編集"),
     ("PSET", "パラメータの値"),

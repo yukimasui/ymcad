@@ -242,7 +242,7 @@ impl Session {
 
         // 控えを取った後に削除・ロック・非表示になった図形は、選択に戻さない。ツールが覚えている
         // 図形がそうなっていたら中断する（ADR-0039）。外れたことは、そのときに案内済み。
-        self.selection.retain_editable(doc);
+        self.retain_choosable(doc);
         self.revalidate(doc, self.selection.len());
         if self.text_entry().is_some() {
             self.entries_opened += 1;
