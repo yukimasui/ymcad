@@ -678,7 +678,19 @@ fn the_menu_on_a_locked_shape_offers_only_the_layer_rows() {
     click_on(&mut h, "家具");
     let at = on(&h, "壁");
     right_click(&mut h, at);
-    assert_eq!(selected(&h), [], "前の選択に効くと思わせない");
+    assert_eq!(
+        selected(&h).len(),
+        1,
+        "選んであるものは、近くの下図で外れない"
+    );
+    choose(&mut h, "このレイヤを隠す");
+    assert_eq!(shown(&h), ["0", "壁"], "効くのは選んだ図形のレイヤ");
+    ctrl_z(&mut h);
+    press(&mut h, egui::Key::Escape);
+
+    // 何も選んでいなければ、ロックした図形のレイヤに効く。
+    right_click(&mut h, at);
+    assert_eq!(selected(&h), []);
     let erase = h.get_by_label("消す Delete");
     assert!(erase.accesskit_node().is_disabled());
     choose(&mut h, "このレイヤを隠す");

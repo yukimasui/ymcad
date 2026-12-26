@@ -324,11 +324,17 @@ impl Session {
     }
 
     /// 絞りを終わらせた手が取り消されていたら、また戻せるようにする。
+    ///
+    /// 履歴が上限に達すると長さが動かず、別の手の取り消しでも `depth` が合う。隠したものが見えたままなら、
+    /// 終わったままにする。
     fn resume_isolation(&mut self, doc: &Document) {
         let depth = doc.history().len();
         if self.isolation.is_none() {
             if let Some(ended) = self.ended.pop_if(|ended| ended.depth == depth) {
                 self.isolation = Some(ended.isolation);
+                if !self.can_restore_layers(doc) {
+                    self.isolation = None;
+                }
             }
         }
     }

@@ -266,3 +266,32 @@ fn showing_everything_by_hand_ends_the_isolation() {
     run(&mut s, &mut doc, "LAYISO");
     assert_eq!(shown(&doc), ["0", "L1", "L2"]);
 }
+
+/// 取り消しの履歴が上限に達していても、手で全部表示して終わった絞りは、別の手の取り消しでは戻らない。
+#[test]
+fn an_ended_isolation_stays_ended_when_the_history_is_full() {
+    let mut doc = drawing(3);
+    let mut s = Session::new();
+    for n in 0..300 {
+        let add = AddLayer::new(format!("N{n}"), AciColor::RED);
+        s.apply_external(Box::new(add), &mut doc);
+    }
+    isolate(&mut s, &mut doc, "L1");
+    let len = doc.history().len();
+    let hidden: Vec<LayerId> = {
+        let layers = doc.layers().iter();
+        layers
+            .filter(|(_, l)| !l.visible)
+            .map(|(id, _)| id)
+            .collect()
+    };
+    for id in hidden {
+        let show = SetLayerProperties::new(id).visible(true);
+        s.apply_external(Box::new(show), &mut doc);
+    }
+    assert_eq!(doc.history().len(), len, "前提: 上限に達している");
+    show(&mut s, &mut doc, "L2", false);
+    run(&mut s, &mut doc, "UNDO");
+    show(&mut s, &mut doc, "0", false);
+    assert!(!s.can_restore_layers(&doc));
+}

@@ -2106,6 +2106,9 @@ impl Session {
     /// 図形の上で、それが選択に入っていなければ、選択をその図形（グループならグループ全体）に
     /// **替える**。メニューの「消す」「移動」が、指した図形だけに効くように。選択に入っている
     /// 図形の上と、何も無い所では選択を変えない。
+    ///
+    /// ロックした図形は選べない。何も選んでいないときだけ、そのレイヤをレイヤの操作の対象にする
+    /// （ADR-0071）。選んであるものは残す。線の多い下図の上では、どこで右クリックしても下図に当たる。
     pub fn select_for_menu(
         &mut self,
         model: Point2,
@@ -2115,10 +2118,10 @@ impl Session {
     ) {
         self.menu_layer = None;
         let Some(id) = picker.pick(doc, model, pick_tolerance) else {
-            // ロックした図形は選べないが、そのレイヤの操作だけは使えるようにする（ADR-0071）。
-            if let Some(id) = picker.pick_locked(doc, model, pick_tolerance) {
-                self.drop_selection();
-                self.menu_layer = doc.entities().get(id).map(|entity| entity.layer);
+            if self.selection.is_empty() {
+                let locked = picker.pick_locked(doc, model, pick_tolerance);
+                let entity = locked.and_then(|id| doc.entities().get(id));
+                self.menu_layer = entity.map(|entity| entity.layer);
             }
             return;
         };
