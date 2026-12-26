@@ -326,4 +326,30 @@ mod tests {
         feed(&mut s, &mut doc, "P");
         assert!(s.selection.is_empty());
     }
+
+    /// 編集を終えると、編集の間の選択は忘れる。
+    #[test]
+    fn leaving_an_edit_forgets_the_previous_selection() {
+        let (mut s, mut doc) = (Session::new(), Document::new());
+        add_line(&mut doc, LayerId::ZERO, 0.0);
+        click(&mut s, &mut doc, 5.0, 0.0);
+        for text in ["B", "0,0", "窓"] {
+            feed(&mut s, &mut doc, text);
+        }
+        esc(&mut s, &mut doc);
+        let outside = add_line(&mut doc, LayerId::ZERO, 20.0);
+        feed(&mut s, &mut doc, "BE");
+        click(&mut s, &mut doc, 5.0, 0.0);
+        click(&mut s, &mut doc, 5.0, 20.0);
+        assert!(s.selection.contains(outside), "前提: 編集の間に選んだ");
+        esc(&mut s, &mut doc);
+        feed(&mut s, &mut doc, "ENDCOMP");
+        assert!(s.editing().is_none(), "前提: 編集を終えた");
+
+        feed(&mut s, &mut doc, "MOVE");
+        feed(&mut s, &mut doc, "P");
+        assert!(s.selection.is_empty());
+        let last = infos(&s).pop();
+        assert_eq!(last.as_deref(), Some("前回の選択はありません"));
+    }
 }

@@ -195,6 +195,11 @@ impl Tool for PanTool {
         self.from
     }
 
+    /// つかんだ点から先は、どの向きへも動かせる。直交や極を入れたままでも、指した所へ来る。
+    fn tracking_base(&self) -> Option<Point2> {
+        None
+    }
+
     fn frames_view(&self) -> bool {
         true
     }

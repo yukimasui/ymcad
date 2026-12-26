@@ -289,6 +289,22 @@ fn pan_moves_the_grabbed_point_to_the_second_point() {
     assert!(!h.state().session.has_active_tool());
 }
 
+/// 直交モード（F8）でも、つかんだ点は指した所へ斜めに動く。
+#[test]
+fn pan_goes_diagonally_even_with_ortho_on() {
+    let mut h = app();
+    press(&mut h, egui::Key::F8);
+    let ortho = crate::drafting::Mode::Ortho;
+    assert!(h.state().drafting.is_on(ortho), "前提: 直交オン");
+    let grabbed = model(&h, P1);
+    run(&mut h, "P");
+    click(&mut h, P1);
+    let to = P1 + egui::vec2(300.0, 150.0);
+    click(&mut h, to);
+    let at = h.state().viewport.model_to_screen(grabbed);
+    assert!(at.distance(to) < 0.5, "{at:?}");
+}
+
 /// 図面を開く前に見ていた所へも戻れる。
 #[test]
 fn opening_a_drawing_is_one_view_too() {
