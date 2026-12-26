@@ -493,6 +493,7 @@ pub fn draw_preview(
 ) {
     // 図面が変わっていたら、取り出す前に捨てる。
     resolved.refresh(doc);
+    let painter = &layer::apart(painter, 2.0);
     let mut shapes = resolved.take_hatch_shapes();
     // まだ描いていないもの。何万個も動かしている間は、まとめて手分けして描く。
     let mut waiting: Vec<Cow<'_, Geometry>> = Vec::new();
@@ -529,13 +530,10 @@ fn draw_loose_lines(painter: &egui::Painter, vp: &Viewport, geoms: &[Cow<'_, Geo
         return;
     }
     let options = InkOptions::of(painter);
-    painter.extend(layer::draw_in_parallel(
-        geoms.len(),
-        options,
-        |range, ink| {
-            draw(ink, vp, &geoms[range]);
-        },
-    ));
+    let shapes = layer::draw_in_parallel(geoms.len(), options, |range, ink| {
+        draw(ink, vp, &geoms[range]);
+    });
+    painter.extend(layer::joined(shapes));
 }
 
 /// 打っている途中の文字の枠の濃さ。

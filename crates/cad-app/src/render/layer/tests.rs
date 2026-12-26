@@ -327,3 +327,34 @@ fn a_large_preview_looks_the_same() {
         assert!(together == single, "{contents:?}");
     }
 }
+
+/// 仮の形が、図面とも、その後に描いたものとも、別のかたまりになること。まとめて描く数でも、1 つのかたまりで渡す。
+#[test]
+fn a_preview_is_kept_apart_in_one_piece() {
+    let count = u32::try_from(3 * CHUNK).expect("小さい");
+    let doc = drawing(Contents::Lines, count, 7);
+    let geoms: Vec<Geometry> = doc.entities().iter().map(|(_, e)| e.geom.clone()).collect();
+    let half = side(count) * 0.5;
+    let scene = Scene::new(Point2::new(half, half), 300.0 / half);
+    let ctx = egui::Context::default();
+    ctx.begin_pass(egui::RawInput::default());
+    let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("test"));
+    let painter = egui::Painter::new(ctx.clone(), layer, scene.clip);
+    let mut resolved = ResolvedInstances::new();
+    draw_entities(
+        &painter,
+        &doc,
+        &scene.vp,
+        &scene.selection,
+        &mut resolved,
+        None,
+        scene.background,
+    );
+    draw_preview(&painter, &scene.vp, &doc, &geoms, &mut resolved);
+    let ends = [egui::pos2(100.0, 100.0), egui::pos2(200.0, 300.0)];
+    painter.line_segment(ends, egui::Stroke::new(1.0, egui::Color32::RED));
+    let mut output = ctx.end_pass();
+    output.textures_delta.clear();
+    assert_eq!(output.shapes.len(), 3, "図面・仮の形・線");
+    assert_eq!(ctx.tessellate(output.shapes, 1.0).len(), 3);
+}
