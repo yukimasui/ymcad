@@ -163,7 +163,8 @@ fn describe(c: CoordInput) -> String {
 }
 
 /// 半角へ畳む。かな入力のまま `/` を打つと出る `・` と、`×` `÷` も演算子にする。
-fn normalize(text: &str) -> String {
+#[must_use]
+pub fn normalize(text: &str) -> String {
     let operator = |c| match c {
         '×' => '*',
         '÷' | '・' => '/',

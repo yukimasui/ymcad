@@ -1682,7 +1682,7 @@ impl CommandLine {
 /// 式を打ったときに履歴へ残す行（`長さ: 1200-45*2 = 1110`）。
 #[must_use]
 pub fn answer_line(name: Option<&str>, typed: &str, answer: &str) -> String {
-    let typed = coord::normalize_ascii(typed);
+    let typed = calc::normalize(typed);
     let sum = format!("{} = {answer}", typed.trim());
     name.map_or_else(|| sum.clone(), |name| format!("{name}: {sum}"))
 }

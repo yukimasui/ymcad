@@ -4,7 +4,7 @@ use cad_core::Geometry;
 
 use super::step_back_tests::{act, scripts, stage};
 use super::*;
-use crate::cmdline::prompt;
+use crate::cmdline::{prompt, LineKind};
 
 fn run(texts: &[&str]) -> (Session, Document) {
     let (mut s, mut doc) = (Session::new(), Document::new());
@@ -149,4 +149,56 @@ fn paste_takes_a_calculated_point() {
     run_in(&mut s, &mut doc, &["100/4,5*2"]);
     let pasted = doc.entities().iter().last().expect("貼った線").1;
     assert!(matches!(&pasted.geom, Geometry::Line(l) if l.a == Point2::new(25.0, 10.0)));
+}
+
+/// 履歴の答えの行は、演算子を直した式で見せる。
+#[test]
+fn the_history_shows_the_operators_that_were_calculated() {
+    let (s, _) = run(&["CIRCLE", "0,0", "１００・４"]);
+    assert!(has_line(&s, "100/4 = 25"));
+}
+
+/// 半径・直径・距離・高さ・倍率に負の値を打つと、断って同じ問いのまま待つ。図面には何も入らない。
+#[test]
+fn a_negative_size_is_refused_everywhere() {
+    let square = ["RECTANGLE", "0,0", "10,10"];
+    let questions: &[&[&str]] = &[
+        &["CIRCLE", "0,0"],
+        &["CIRCLE", "0,0", "D"],
+        &["FILLET", "R"],
+        &["CHAMFER", "D"],
+        &["RECTANGLE", "F"],
+        &["OFFSET"],
+        &["XLINE", "O"],
+        &["TEXT", "H"],
+        &["TEXT", "W"],
+        &["DIM", "S"],
+        &["ZOOM"],
+        &["SCALE", "ALL", "", "0,0"],
+        &["COMPONENT", "0,0", "部品", "INSERT", "部品", "0,0", "0"],
+    ];
+    for question in questions {
+        for typed in ["-5", "5-10"] {
+            let (mut s, mut doc) = run(&square);
+            if question[0] == "COMPONENT" {
+                s.select_all(&doc);
+            }
+            run_in(&mut s, &mut doc, question);
+            let (asked, revision) = (s.prompt(), doc.revision());
+            let errors = |s: &Session| {
+                let lines = s.cmdline.history();
+                lines.filter(|l| l.kind == LineKind::Error).count()
+            };
+            let before = errors(&s);
+            run_in(&mut s, &mut doc, &[typed]);
+            assert_eq!(s.prompt(), asked, "{question:?} {typed}");
+            assert_eq!(errors(&s), before + 1, "{question:?} {typed}");
+            assert_eq!(doc.revision(), revision, "{question:?} {typed}");
+        }
+    }
+    let (mut s, mut doc) = run(&["CIRCLE", "0,0", "5-10"]);
+    assert!(has_line(&s, "半径は 0 より大きい値を指定してください"));
+    run_in(&mut s, &mut doc, &["10-5"]);
+    assert!(matches!(&doc.entities().iter().last().expect("円").1.geom,
+        Geometry::Circle(c) if c.radius == 5.0));
 }
