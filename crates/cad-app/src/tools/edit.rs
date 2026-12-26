@@ -940,7 +940,7 @@ impl CutTool {
 const BOUND_END: &str = "この端は式で決まっているので、伸ばせません";
 
 /// `id` の形を `before` から `after` に変えても、付いている式の指す所の値が変わらないか。
-fn keeps_bindings(
+pub(super) fn keeps_bindings(
     id: EntityId,
     before: &Geometry,
     after: &Geometry,

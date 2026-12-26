@@ -3,7 +3,7 @@
 use cad_core::geom::Point2;
 use egui_kittest::Harness;
 
-use super::{harness, hover, press, shot, type_text, CadApp};
+use super::{click, harness, hover, press, shot, type_text, CadApp};
 
 fn run(h: &mut Harness<'_, CadApp>, text: &str) {
     type_text(h, text);
@@ -45,4 +45,42 @@ fn ui_snapshot_join() {
     shot(&mut h, "join_b_bridged");
     run(&mut h, "");
     shot(&mut h, "join_c_done");
+}
+
+fn pick(h: &mut Harness<'_, CadApp>, x: f64, y: f64) {
+    let pos = at(h, x, y);
+    click(h, pos);
+}
+
+/// 切る: 線の途中を消す・円の反対側・1 点で分ける所・切れない図形。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_break() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    for text in ["L", "20,220", "270,220", "", "C", "90,150", "40"] {
+        run(&mut h, text);
+    }
+    for text in [
+        "PL", "180,110", "260,110", "260,190", "", "XL", "H", "240,70",
+    ] {
+        run(&mut h, text);
+    }
+    press(&mut h, egui::Key::Escape);
+    run(&mut h, "BR");
+    pick(&mut h, 90.0, 220.0);
+    point(&mut h, 170.0, 205.0);
+    shot(&mut h, "break_a_line");
+    pick(&mut h, 170.0, 220.0);
+    pick(&mut h, 130.0, 150.0);
+    point(&mut h, 92.0, 196.0);
+    shot(&mut h, "break_b_circle");
+    run(&mut h, "R");
+    shot(&mut h, "break_c_other_side");
+    pick(&mut h, 90.0, 190.0);
+    run(&mut h, "S");
+    point(&mut h, 260.0, 140.0);
+    shot(&mut h, "break_d_split");
+    point(&mut h, 200.0, 70.0);
+    shot(&mut h, "break_e_refused");
 }

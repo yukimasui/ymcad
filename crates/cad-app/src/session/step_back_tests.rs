@@ -414,6 +414,22 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("HATCH", vec![C(203.0, -104.0), T("S")]),
         ("HATCH", vec![T("S"), C(210.0, -100.0), T("S")]),
         ("JOIN", picked(&[T(JOIN_GAP)])),
+        // 2 点の間 → 長さで → 1 点で → 円の反対側。
+        (
+            "BREAK",
+            vec![
+                C(2.0, 0.0),
+                T("4,0"),
+                C(31.0, 0.0),
+                T("1"),
+                T("S"),
+                C(37.0, 0.0),
+                T("S"),
+                C(210.0, -100.0),
+                T("R"),
+            ],
+        ),
+        ("BREAK", vec![C(2.0, 0.0), T("S")]),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),

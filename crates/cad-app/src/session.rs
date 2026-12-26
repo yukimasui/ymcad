@@ -2627,6 +2627,9 @@ mod hint_tests;
 mod join_tests;
 
 #[cfg(test)]
+mod break_tests;
+
+#[cfg(test)]
 mod layers_tests;
 
 #[cfg(test)]

@@ -18,12 +18,13 @@ use cad_core::command::{
     DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit, ExitDefinitionEdit,
     ExplodeEntities, ExtendEntities, InsertInstance, JoinEntities, MacroCommand,
     MirrorCopyEntities, MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities,
-    RenameLayer, ReplaceGeometries, RotateCopyEntities, RotateEntities, ScaleCopyEntities,
-    ScaleEntities, SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
-    SetLayerProperties, StretchEntities, TrimEntities, Ungroup,
+    RenameLayer, ReplaceGeometries, ReplaceWithParts, RotateCopyEntities, RotateEntities,
+    ScaleCopyEntities, ScaleEntities, SetBinding, SetDefinitionContents, SetDefinitionParams,
+    SetInstanceOverride, SetLayerProperties, StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
 use cad_core::expr::{parse, ParamType, Value};
+use cad_core::geom::trim::split::split_at;
 use cad_core::geom::{Aabb, Circle, Line, OffsetCorner, Point2, Polyline, Side, Vec2, Xline};
 use cad_core::native::read::read_with_warnings;
 use cad_core::native::write::{write_to_bytes, write_to_file};
@@ -456,6 +457,11 @@ const KINDS: &[(&str, u32, Make)] = &[
     ("TrimEntities", 4, |m| {
         let (id, at) = m.point_on_a_line()?;
         Some(Box::new(TrimEntities::one("TRIM", id, at)))
+    }),
+    ("ReplaceWithParts", 3, |m| {
+        let (id, at) = m.point_on_a_line()?;
+        let parts = split_at(&m.doc.entities().get(id)?.geom, at).ok()?;
+        Some(Box::new(ReplaceWithParts::new("BREAK", id, parts.to_vec())))
     }),
     ("CornerEntities", 4, |m| {
         let ((first, at1), (second, at2)) = (m.point_on_a_line()?, m.point_on_a_line()?);

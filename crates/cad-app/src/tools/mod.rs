@@ -13,6 +13,7 @@
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
 pub mod area;
+pub mod break_at;
 pub mod component;
 pub mod dimension;
 pub mod draw;
@@ -930,6 +931,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["J"],
         summary: "端のつながる線を 1 本にまとめる",
         kind: CommandKind::Tool(|| Box::new(join::JoinTool::default())),
+    },
+    CommandSpec {
+        name: "BREAK",
+        aliases: &["BR"],
+        summary: "線の 2 点の間を消す・1 点で分ける",
+        kind: CommandKind::Tool(|| Box::new(break_at::BreakTool::default())),
     },
     CommandSpec {
         name: "GROUP",

@@ -23,6 +23,7 @@ pub mod segment;
 pub(crate) mod test_util;
 pub mod tolerance;
 pub mod trim;
+pub mod vertices;
 pub mod xline;
 
 pub use aabb::Aabb;
