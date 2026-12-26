@@ -9,7 +9,7 @@ use super::dim_style::{self, DimLook};
 use super::range::is_sound;
 use super::{curve, deg_to_rad, mtext, Reader, Record};
 use crate::component::Placement;
-use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
+use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension, TextPlace};
 use crate::dxf::{encoding, DIM_APP};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_angle, eq_len, is_zero_len};
@@ -226,6 +226,12 @@ fn style(look: &DimLook<'_>) -> (DimStyle, Vec<(ArrowShape, f64)>) {
         ext_overrun: look.number(44),
         // 負は、文字を枠で囲む印。枠があれば、絵と合わない。
         text_gap: look.number(147).abs(),
+        // 補助線の外の文字の向き（74）は見ない。外と中で違うものは、絵と合わなければ寸法にしない。
+        text_place: match (look.choice(77), look.choice(73)) {
+            (0, 0) => TextPlace::Between,
+            (0, _) => TextPlace::Level,
+            _ => TextPlace::Above,
+        },
         scale: dim_style::scale(look.text(40)),
         decimals,
         // 負は、長さと同じ桁にする印。

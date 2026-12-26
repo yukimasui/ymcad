@@ -35,7 +35,7 @@ from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 7
+MAX_KNOWN_VERSION = 8
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
@@ -50,6 +50,8 @@ VERSION_WITH_DIMENSIONS = 6
 VERSION_WITH_SETTINGS = 6
 # 塗り（図形の種類 9）が入った最初の版。
 VERSION_WITH_HATCHES = 7
+# 寸法の文字の位置が入った最初の版。
+VERSION_WITH_DIM_TEXT_PLACE = 8
 
 KIND_NAMES = {
     0: "line",
@@ -77,6 +79,8 @@ MAX_DIM_ARROW = 4
 MAX_DIM_DECIMALS = 8
 # 末尾の 0 を消す | 3 桁ごとに区切る。
 DIM_KNOWN_FLAGS = 0b11
+# 寸法の文字の位置（0: 線の上、1: 線の間、2: 線の間に水平に）。
+MAX_DIM_TEXT_PLACE = 2
 # 塗り方。
 HATCH_SOLID = 0
 HATCH_LINES = 1
@@ -342,7 +346,7 @@ def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | 
         if verbose:
             print(f"  現在レイヤ {current_layer!r}")
         if read_option(c, "図面の設定", "見た目"):
-            style, _ = read_dim_style(c, "図面の設定")
+            style, _ = read_dim_style(c, "図面の設定", version)
             if not all(math.isfinite(v) for v in style):
                 raise ValidationError(f"図面の設定（寸法）: 有限でない数があります（{style}）")
             dim_scale = style[2]
@@ -507,7 +511,7 @@ def read_option(c: Cursor, where: str, what: str) -> bool:
     return tag == OPTION_SOME
 
 
-def read_dim_style(c: Cursor, where: str) -> tuple[list[float], tuple[int, int, int]]:
+def read_dim_style(c: Cursor, where: str, version: int) -> tuple[list[float], tuple[int, int, int]]:
     """寸法の見た目を読んで検査する。返すのは、有限でなければならない数の並びと、(桁, 角度の桁, フラグ)。"""
     text, arrow, offset, overrun, gap, scale, factor = (c.f64() for _ in range(7))
     sizes = {"文字の高さ": text, "矢印の大きさ": arrow, "尺度": scale, "倍率": factor}
@@ -524,6 +528,8 @@ def read_dim_style(c: Cursor, where: str) -> tuple[list[float], tuple[int, int, 
         raise ValidationError(f"{where}（寸法）: 小数の桁が多すぎます")
     if flags & ~DIM_KNOWN_FLAGS:
         raise ValidationError(f"{where}: 寸法に未定義のフラグビット {flags:#04x}")
+    if version >= VERSION_WITH_DIM_TEXT_PLACE and (place := c.u8()) > MAX_DIM_TEXT_PLACE:
+        raise ValidationError(f"{where}: 未知の寸法の文字の位置 {place}")
     return [*sizes.values(), offset, overrun, gap], (decimals, angle_decimals, flags)
 
 
@@ -614,7 +620,7 @@ def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
     if read_option(c, where, "文字の場所"):
         flat += [c.f64(), c.f64()]
 
-    style, (decimals, angle_decimals, flags) = read_dim_style(c, where)
+    style, (decimals, angle_decimals, flags) = read_dim_style(c, where, version)
     text, _, scale, factor = style[:4]
     numbers = [*flat, *style]
     if not all(map(math.isfinite, numbers)):

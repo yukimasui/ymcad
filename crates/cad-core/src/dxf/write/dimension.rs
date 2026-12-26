@@ -5,7 +5,7 @@
 
 use super::blocks::Placed;
 use super::{text, write_entity_color, Context, Handles, Writer};
-use crate::dimension::{ArrowShape, DimFill, DimParts, DimShape, DimStyle, Dimension};
+use crate::dimension::{ArrowShape, DimFill, DimParts, DimShape, DimStyle, Dimension, TextPlace};
 use crate::dxf::{rad_to_deg, DIM_APP};
 use crate::entity::{Entity, Geometry};
 use crate::geom::Point2;
@@ -230,12 +230,14 @@ pub(super) fn write_style_table(w: &mut Writer, dimensions: &Dimensions) {
         ] {
             w.pair_f64(code, value);
         }
+        let is_level = i32::from(style.text_place == TextPlace::Level);
+        let is_above = i32::from(style.text_place == TextPlace::Above);
         for (code, value) in [
-            (73, 0),                                    // DIMTIH: 文字は寸法線に沿わせる
-            (74, 0),                                    // DIMTOH
-            (77, 1),                                    // DIMTAD: 文字は寸法線の上
+            (73, is_level),                             // DIMTIH: 補助線の間の文字を水平に
+            (74, is_level),                             // DIMTOH: 補助線の外の文字を水平に
+            (77, is_above),                             // DIMTAD: 文字は寸法線の上
             (78, if style.trim_zeros { 8 } else { 0 }), // DIMZIN
-            (172, 1),                                   // DIMTOFL: 外から指しても寸法線を引く
+            (172, is_above),                            // DIMTOFL: 外から指しても寸法線を引く
         ] {
             w.pair_i32(code, value);
         }
