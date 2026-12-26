@@ -423,18 +423,22 @@ fn draw_strip(
 fn nothing_else_comes_under_the_pointer_after_a_press() {
     let stages = stages();
     let mut seen = UnderThePointer::default();
-    for (dynamic, width) in [
-        (true, 1280.0),
-        (true, 800.0),
-        (false, 1920.0),
-        (false, 800.0),
-        (false, 640.0),
+    for (dynamic, width, has_font) in [
+        (true, 1280.0, true),
+        (true, 800.0, true),
+        (false, 1920.0, true),
+        (false, 800.0, true),
+        (false, 640.0, true),
+        // □ の幅では、OFFSET の値の字が替わるだけで、ボタンの字がキーだけか全部かが替わる。
+        (false, 640.0, false),
     ] {
         let ctx = egui::Context::default();
-        // 日本語のフォントが無ければ □ の幅で見る。
-        let _ = crate::jp_font::install(&ctx);
+        if has_font {
+            // 日本語のフォントが無い所では、□ の幅で見る。
+            let _ = crate::jp_font::install(&ctx);
+        }
         for ((name, prompt), places) in &stages {
-            let what = format!("{name} {prompt:?} {dynamic} {width}");
+            let what = format!("{name} {prompt:?} {dynamic} {width} {has_font}");
             for choice in keys(&replay(&places[0]).0) {
                 let (mut s, mut doc) = replay(&places[0]);
                 s.cmdline.clear_input();
