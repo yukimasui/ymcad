@@ -6,7 +6,7 @@
 use cad_core::command::AddEntities;
 use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::{ArcSegment, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline};
-use cad_core::{Command, Entity, Geometry};
+use cad_core::{Command, Document, Entity, Geometry};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::dimension::DimKind;
@@ -16,8 +16,25 @@ pub(super) const COLLINEAR: &str =
     "3 点が同一直線上にあるため円弧を作れません。線から離れた点を指定してください";
 
 /// 大きな値から作った図形の座標が、f64 に収まらないときの案内。
-pub(super) const TOO_LARGE: &str =
+pub(crate) const TOO_LARGE: &str =
     "大きすぎて図形にできません。小さい値か、近い点を指定してください";
+
+/// `shapes` を図面に入れてよい大きさか。
+///
+/// # Errors
+///
+/// 座標が f64 に収まらない形があるとき。決めても断られる（`CadError::TooLarge`）ので、同じ理由。
+pub(crate) fn check_range<'a>(
+    shapes: impl IntoIterator<Item = &'a Geometry>,
+    doc: &Document,
+) -> Result<(), String> {
+    let defs = doc.definitions();
+    if shapes.into_iter().all(|geom| geom.is_in_range(defs)) {
+        Ok(())
+    } else {
+        Err(TOO_LARGE.to_owned())
+    }
+}
 
 /// 作った形の頂点が f64 に収まっていればそのまま、あふれていれば `why`。見せる形にも使う。
 pub(super) fn within_range(made: Polyline, why: &str) -> Result<Polyline, String> {

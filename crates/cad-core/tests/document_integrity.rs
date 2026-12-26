@@ -424,7 +424,9 @@ fn force_entity(doc: &mut Document, entity: Entity) {
         .unwrap();
     let id = doc.entities().ids().last().unwrap();
     force(doc, move |ctx| {
-        *ctx.entity_mut(id).unwrap() = entity.clone()
+        // その場で書き換えると、座標が収まらないものは断られる。
+        ctx.remove_entity(id).unwrap();
+        ctx.restore_entity(id, entity.clone()).unwrap();
     });
 }
 

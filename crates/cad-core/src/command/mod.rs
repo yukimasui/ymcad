@@ -3,6 +3,8 @@
 //! **エンティティを変更できるのはこのモジュールの [`Command`] だけ。**
 //! 詳しい理由と型による強制のしかたは [`EditCtx`] を参照。
 
+pub mod align;
+pub mod array;
 pub mod basic;
 pub mod component_ops;
 pub mod edit_ctx;
@@ -11,6 +13,7 @@ mod follow;
 pub mod group_ops;
 pub mod join;
 pub mod layer_ops;
+pub mod match_props;
 pub mod offset;
 pub mod paste;
 #[cfg(test)]
@@ -23,6 +26,8 @@ pub mod stack;
 pub mod stretch;
 pub mod transform;
 
+pub use align::AlignEntities;
+pub use array::{ArrayEntities, Motion};
 pub use basic::{AddEntities, DeleteEntities};
 pub use component_ops::{
     DefineComponent, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit, InsertInstance,
@@ -40,6 +45,7 @@ pub use layer_ops::{
     AddLayer, DeleteLayer, LayerSwitch, MoveEntitiesToLayer, RenameLayer, SetLayerProperties,
     SwitchLayers,
 };
+pub use match_props::{matched, MatchProperties};
 pub use offset::OffsetEntities;
 pub use paste::PasteEntities;
 pub use replace_geometry::ReplaceGeometries;

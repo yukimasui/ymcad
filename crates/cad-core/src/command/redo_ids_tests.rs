@@ -41,6 +41,17 @@ const CREATING: &[Case] = &[
         },
     },
     Case {
+        command: "ArrayEntities",
+        build: |ctx| {
+            let sources = two_lines(ctx);
+            let places = vec![
+                Motion::shift(Vec2::new(10.0, 0.0)),
+                Motion::turn(p(5.0, 5.0), 1.0),
+            ];
+            Box::new(ArrayEntities::new("TEST", sources, places))
+        },
+    },
+    Case {
         command: "RotateCopyEntities",
         build: |ctx| {
             let sources = two_lines(ctx);
@@ -206,8 +217,10 @@ const OTHERS: &[(&str, &[&str])] = &[
     (
         "既にある物の中身を変えるだけで、作らない",
         &[
+            "AlignEntities",
             "ExtendEntities",
             "FollowDimensions",
+            "MatchProperties",
             "JoinEntities",
             "MirrorEntities",
             "MoveEntities",

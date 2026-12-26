@@ -252,7 +252,10 @@ fn add_open(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: 
 /// ただし egui は、閉じた線の鋭い角を切り落とさない。角の先へ線が長く伸び出し、折り返しに近いと
 /// 数百 px に、ちょうど折り返すと（画面では点に見える小さな円も）壊れた頂点（NaN）になる。
 /// 開いた線なら切り落とすので、鋭い角があるときは、その角から始めて同じ角で終わる開いた線にする。
+///
+/// 桁のあふれた点は描かない（[`add_open`] と同じ）。egui は、非数の点を比べると止まる。
 fn add_loop(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: egui::Stroke) {
+    points.retain(|p| p.is_finite());
     points.dedup();
     if points.len() > 1 {
         points.pop();
