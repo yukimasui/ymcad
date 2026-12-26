@@ -205,18 +205,80 @@ fn the_same_room_is_never_counted_twice() {
             last.starts_with("引く ") && last.ends_with(" 合計 0"),
             "{last}"
         );
+        // 続けては引けない。引いた後は、今の合計だけを見せる。
         run(&mut h, "S");
+        for at in [first, second] {
+            hover_at(&mut h, at);
+            assert_eq!(readout(&h).as_deref(), Some("合計 0"));
+            click_at(&mut h, at);
+            let error = errors(&h).pop();
+            assert_eq!(error.as_deref(), Some("もう引いた所です"));
+        }
+        run(&mut h, "A");
         click_at(&mut h, first);
         assert!(answers(&h)
             .pop()
-            .is_some_and(|a| a.ends_with("合計 -9842.9204")));
-        click_at(&mut h, second);
-        assert_eq!(
-            errors(&h).last().map(String::as_str),
-            Some("もう引いた所です")
-        );
+            .is_some_and(|a| a.ends_with(" 合計 9842.9204")));
         press(&mut h, egui::Key::Escape);
     }
+}
+
+/// 2 部屋を足して片方を引いたら、続けてもう 1 回は引かない。
+#[test]
+fn a_room_is_not_taken_off_twice_in_a_row() {
+    let square = |x: f64| Geometry::Polyline(Polyline::rectangle(p(x, 100.0), p(x + 100.0, 200.0)));
+    let mut h = with([square(100.0), square(200.0)]);
+    run(&mut h, "AA");
+    click_at(&mut h, p(150.0, 150.0));
+    click_at(&mut h, p(250.0, 150.0));
+    shift_click_at(&mut h, p(250.0, 150.0));
+    shift_click_at(&mut h, p(260.0, 140.0));
+    let error = errors(&h).pop();
+    assert_eq!(error.as_deref(), Some("もう引いた所です"));
+    run(&mut h, "S");
+    hover_at(&mut h, p(240.0, 160.0));
+    assert_eq!(readout(&h).as_deref(), Some("合計 10000"));
+    assert_eq!(tints(&h), 3);
+    assert_eq!(answers(&h).len(), 3);
+}
+
+/// 中庭と、その中の建物の部屋を全部足したら、建物の輪郭でまとめて引ける。
+#[test]
+fn a_building_can_be_taken_off_once_its_rooms_are_added() {
+    let rect = |a, b| Geometry::Polyline(Polyline::rectangle(a, b));
+    let yard = rect(p(100.0, 100.0), p(300.0, 200.0));
+    let house = rect(p(150.0, 130.0), p(250.0, 170.0));
+    let mut h = with([yard, house, wall(200.0, 130.0, 200.0, 170.0)]);
+    run(&mut h, "AA");
+    click_at(&mut h, p(120.0, 120.0));
+    shift_click_at(&mut h, p(150.0, 140.0));
+    let error = errors(&h).pop();
+    assert_eq!(error.as_deref(), Some("ここは始めから抜いてあります"));
+    click_at(&mut h, p(175.0, 150.0));
+    click_at(&mut h, p(225.0, 150.0));
+    shift_click_at(&mut h, p(150.0, 140.0));
+    assert!(answers(&h)
+        .pop()
+        .is_some_and(|a| a.ends_with(" 合計 16000")));
+}
+
+/// 原点から遠くても、中と輪郭で同じ部屋を 2 度足さない。
+#[test]
+fn a_room_far_from_the_origin_is_not_counted_twice() {
+    let far = p(1_000_000.3, 1_000_000.7);
+    let corners = [(0.0, 0.0), (91.7, 13.1), (77.3, 88.9), (-9.1, 70.3)];
+    let corners = corners.map(|(x, y)| p(far.x + x, far.y + y));
+    let mut h = with([Geometry::Polyline(Polyline::new(corners.to_vec(), true))]);
+    run(&mut h, "Z");
+    run(&mut h, &format!("{},{}", far.x - 50.0, far.y - 50.0));
+    run(&mut h, &format!("{},{}", far.x + 150.0, far.y + 150.0));
+    run(&mut h, "AA");
+    click_at(&mut h, p(far.x + 40.0, far.y + 40.0));
+    click_at(&mut h, corners[0].lerp(corners[1], 0.5));
+    assert_eq!(answers(&h).len(), 1);
+    assert!(errors(&h)
+        .pop()
+        .is_some_and(|e| e.starts_with("もう測った所です")));
 }
 
 /// 部屋を測ったときに抜けている柱は、もう 1 回は引かない。柱も入る測り方（輪郭の図形）をしたとき、柱も足して
@@ -248,6 +310,9 @@ fn a_column_left_out_from_the_start_is_not_taken_off_again() {
     click_at(&mut h, p(150.0, 150.0));
     shift_click_at(&mut h, p(160.0, 150.0));
     assert!(last(&h).ends_with("合計 -314.1593"), "{}", last(&h));
+    let count = answers(&h).len();
+    shift_click_at(&mut h, p(150.0, 150.0));
+    assert_eq!(answers(&h).len(), count, "柱は 1 回だけ引ける");
     press(&mut h, egui::Key::Escape);
 
     run(&mut h, "AA");

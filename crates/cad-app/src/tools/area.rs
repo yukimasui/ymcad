@@ -2,7 +2,6 @@
 //!
 //! 囲まれた所の中か、閉じた図形の線をクリックするたびに、面積と周の長さを答えて合計に足す。図面は変えない。
 
-use std::cmp::Ordering;
 use std::rc::Rc;
 
 use cad_core::geom::tolerance::{eq_len, is_zero_len, len_tolerance};
@@ -40,14 +39,14 @@ pub struct AreaTool {
 /// 測った所 1 つ。
 #[derive(Debug, Clone)]
 struct Part {
-    place: Place,
-    tint: Rc<Tint>,
+    target: Target,
     /// 面積。いつも 0 以上。
     area: f64,
     is_removed: bool,
 }
 
 /// クリックで測ることになる所。
+#[derive(Debug, Clone)]
 struct Target {
     /// 何を測るか。同じ部屋でも、囲まれた所（島は抜く）と外側の線の図形では面積が違う。
     what: &'static str,
@@ -74,36 +73,31 @@ impl Target {
         }
     }
 
-    /// `part` と同じ所か。
+    /// `other` と同じ所か。
     ///
     /// 囲まれた所の輪は、探し始めた点によって、始まる頂点や島の順が変わる。並びでは比べない。
-    fn is_same(&self, part: &Part) -> bool {
-        match (self.place, part.place) {
-            (Place::Around(at), Place::Around(_)) => fill::is_inside(part.tint.loops(), at),
-            _ => covers_same(&self.tint, &part.tint),
+    fn is_same(&self, other: &Target) -> bool {
+        match (self.place, other.place) {
+            (Place::Around(at), Place::Around(_)) => fill::is_inside(other.tint.loops(), at),
+            _ => covers_same(&self.tint, &other.tint),
         }
     }
-}
 
-impl Part {
-    /// 測った囲まれた所の島の中に、`target` があるか。始めから面積に入っていない。
-    fn leaves_out(&self, target: &Target) -> bool {
+    /// 囲まれた所の島のうち、`other` が入っているもの。始めから面積に入っていない。
+    fn hole_around(&self, other: &Target) -> Option<&Polyline> {
+        let Place::Around(_) = self.place else {
+            return None;
+        };
         // 囲まれた所の輪は、外側の輪、島の順に並ぶ。
-        let holes = self.tint.loops().get(1..).unwrap_or_default();
-        let is_region = matches!(self.place, Place::Around(_));
-        is_region
-            && holes
-                .iter()
-                .any(|h| target.is_within(std::slice::from_ref(h)))
+        let mut holes = self.tint.loops().iter().skip(1);
+        holes.find(|hole| other.is_within(std::slice::from_ref(hole)))
     }
 
-    /// 測った所に、`target` が入っているか。
-    fn includes(&self, target: &Target) -> bool {
-        !self.leaves_out(target) && target.is_within(self.tint.loops())
+    /// 測った面積に、`other` の分が入っているか。
+    fn includes(&self, other: &Target) -> bool {
+        self.hole_around(other).is_none() && other.is_within(self.tint.loops())
     }
-}
 
-impl Target {
     /// 輪で囲んだ所の中に、すっぽり入っているか。輪に触れているのはよい。
     fn is_within(&self, loops: &[Polyline]) -> bool {
         if let Place::Around(at) = self.place {
@@ -131,7 +125,10 @@ fn covers_same(a: &Tint, b: &Tint) -> bool {
         let mut points = a.loops().iter().flat_map(Polyline::points);
         points.all(|p| is_on(b.loops(), p))
     };
-    eq_len(area, other) && runs_on(a, b) && runs_on(b, a)
+    // 線の位置がずれてよい分だけ、面積もずれてよい。原点から遠いほど大きい。
+    let points = a.loops().iter().flat_map(Polyline::points);
+    let near = points.map(|p| len_tolerance(p.x, p.y)).fold(0.0, f64::max);
+    (area - other).abs() <= near * a.perimeter() && runs_on(a, b) && runs_on(b, a)
 }
 
 impl AreaTool {
@@ -158,21 +155,37 @@ impl AreaTool {
         }
     }
 
-    /// `target` を足せない（引けない）理由。同じ所を 2 度は数えない。足した所を引くのと、引いた所を
-    /// 足し直すのはよい。
+    /// `target` と同じ所を、最後に引いたか。まだ測っていなければ `None`。
+    fn last_removed(&self, target: &Target) -> Option<bool> {
+        let mut parts = self.parts.iter().rev();
+        let last = parts.find(|part| target.is_same(&part.target))?;
+        Some(last.is_removed)
+    }
+
+    /// `target` を足せない（引けない）理由。同じ所を続けて 2 度は足さない（引かない）。足した所を引くのと、
+    /// 引いた所を足し直すのはよい。
     fn refusal(&self, target: &Target, is_removed: bool) -> Option<&'static str> {
-        let same = self.parts.iter().filter(|part| target.is_same(part));
-        let (removed, added): (Vec<_>, Vec<_>) = same.partition(|part| part.is_removed);
-        match added.len().cmp(&removed.len()) {
-            Ordering::Greater => return (!is_removed).then_some(ALREADY_ADDED),
-            Ordering::Less => return is_removed.then_some(ALREADY_REMOVED),
-            Ordering::Equal if !is_removed => return None,
-            Ordering::Equal => {}
+        match (self.last_removed(target), is_removed) {
+            (Some(true), true) => Some(ALREADY_REMOVED),
+            (Some(false), false) => Some(ALREADY_ADDED),
+            (None, true) if self.leaves_out(target) => Some(LEFT_OUT),
+            _ => None,
         }
-        // 柱を抜いて測った部屋から、もう 1 回柱を引かない。柱も入る測り方をした所があれば、そこから引く。
-        let mut added = self.parts.iter().filter(|part| !part.is_removed);
-        let is_left_out = added.clone().any(|part| part.leaves_out(target));
-        (is_left_out && !added.any(|part| part.includes(target))).then_some(LEFT_OUT)
+    }
+
+    /// `target` は測った所の島の中にあり、始めから合計に入っていないか。
+    ///
+    /// 島の中に足した所があるか、島も入る測り方（輪郭の図形）をした所があれば、そこから引ける。
+    fn leaves_out(&self, target: &Target) -> bool {
+        let added = || self.parts.iter().filter(|p| !p.is_removed);
+        let is_in_total = |hole: &Polyline| {
+            let mut kept = added().filter(|p| self.last_removed(&p.target) == Some(false));
+            kept.any(|p| {
+                p.target.is_within(std::slice::from_ref(hole)) || p.target.includes(target)
+            })
+        };
+        let mut holes = added().filter_map(|p| p.target.hole_around(target));
+        holes.any(|hole| !is_in_total(hole))
     }
 
     /// `target` の答え。2 つ目からは、`gap` で区切って合計も。
@@ -202,8 +215,7 @@ impl AreaTool {
             return StepOutcome::Reject(why.to_owned());
         }
         self.parts.push(Part {
-            place: target.place,
-            tint: target.tint,
+            target,
             area,
             is_removed,
         });
@@ -421,7 +433,7 @@ impl Tool for AreaTool {
     /// 測った所は、終わるまで塗っておく。引くことになる所は、足す所と違う色にする。
     fn tints(&self, cursor: Option<Point2>, ctx: &ToolCtx<'_>) -> Vec<Tinted> {
         let done = self.parts.iter().map(|part| Tinted {
-            tint: Rc::clone(&part.tint),
+            tint: Rc::clone(&part.target.tint),
             kind: if part.is_removed {
                 TintKind::Removed
             } else {
