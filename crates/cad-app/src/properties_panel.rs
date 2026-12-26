@@ -54,6 +54,7 @@ use crate::properties_edit::{
     display_value, edit_number, edit_toggle, loses_closing_arc, parse_number, same_on_screen,
     Field, Toggle, CLOSING_ARC_LOST,
 };
+use crate::properties_narrow;
 use crate::properties_text::{self, ContentField, MIXED};
 use crate::selection::Selection;
 use crate::text_editor;
@@ -245,6 +246,8 @@ pub struct PropertiesPanel {
     others: Vec<EntityId>,
     /// このフレームで確定した変更で、画面からは分かりにくく失われたもの。
     lost: Option<&'static str>,
+    /// このフレームで押された「〜だけ」の種類。
+    narrow: Option<Kind>,
 }
 
 impl PropertiesPanel {
@@ -382,6 +385,7 @@ impl PropertiesPanel {
         };
 
         show_header(ui, &summary);
+        self.narrow = properties_narrow::show(ui, &summary.kinds, !input.busy);
         show_layer_row(
             ui,
             input.doc,
@@ -1019,6 +1023,11 @@ impl PropertiesPanel {
     /// 直前の [`Self::show`] で確定した変更で失われたもの（あれば、履歴に出す断り）を取り出す。
     pub fn take_lost(&mut self) -> Option<&'static str> {
         self.lost.take()
+    }
+
+    /// 直前の [`Self::show`] で押された、選択に残す種類を取り出す。
+    pub fn take_narrow(&mut self) -> Option<Kind> {
+        self.narrow.take()
     }
 
     /// ドラッグ中の仮の形を作る。不正な値なら仮の形は出さず、理由を出す。

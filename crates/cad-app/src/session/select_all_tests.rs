@@ -14,15 +14,15 @@ use cad_core::{AciColor, Entity, LayerId};
 /// クリックの拾い半径（モデル空間）。
 const PICK: f64 = 0.5;
 
-fn feed(s: &mut Session, doc: &mut Document, text: &str) {
+pub(super) fn feed(s: &mut Session, doc: &mut Document, text: &str) {
     s.handle_submission(Submission::Text(text.to_owned()), doc);
 }
 
-fn enter(s: &mut Session, doc: &mut Document) {
+pub(super) fn enter(s: &mut Session, doc: &mut Document) {
     s.handle_submission(Submission::Empty, doc);
 }
 
-fn click(s: &mut Session, doc: &mut Document, x: f64, y: f64) {
+pub(super) fn click(s: &mut Session, doc: &mut Document, x: f64, y: f64) {
     s.handle_click(Point2::new(x, y), false, PICK, doc, &mut selection::ScanAll);
 }
 
@@ -31,7 +31,7 @@ fn apply(doc: &mut Document, cmd: Box<dyn cad_core::Command>) {
 }
 
 /// 横の線分（`y` の高さ、x = 0..10）を `layer` に足して ID を返す。
-fn add_line(doc: &mut Document, layer: LayerId, y: f64) -> EntityId {
+pub(super) fn add_line(doc: &mut Document, layer: LayerId, y: f64) -> EntityId {
     let line = Geometry::Line(Line::new(Point2::new(0.0, y), Point2::new(10.0, y)));
     apply(
         doc,
@@ -41,7 +41,7 @@ fn add_line(doc: &mut Document, layer: LayerId, y: f64) -> EntityId {
 }
 
 /// レイヤ `LOCKED`（ロック）と `HIDDEN`（非表示）を足して返す。
-fn locked_and_hidden(doc: &mut Document) -> (LayerId, LayerId) {
+pub(super) fn locked_and_hidden(doc: &mut Document) -> (LayerId, LayerId) {
     apply(doc, Box::new(AddLayer::new("LOCKED", AciColor::WHITE)));
     apply(doc, Box::new(AddLayer::new("HIDDEN", AciColor::WHITE)));
     let locked = doc.layers().by_name("LOCKED").expect("LOCKED");
@@ -58,7 +58,7 @@ fn selected(s: &Session) -> Vec<EntityId> {
     s.selection.to_vec()
 }
 
-fn infos(s: &Session) -> Vec<String> {
+pub(super) fn infos(s: &Session) -> Vec<String> {
     s.cmdline
         .history()
         .filter(|l| l.kind == LineKind::Info)

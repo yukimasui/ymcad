@@ -46,6 +46,7 @@ mod suggestions;
 mod text;
 mod text_entry;
 mod trim_preview;
+mod view_select;
 
 /// 画面の大きさ [px]。
 const SCREEN: egui::Vec2 = egui::vec2(1280.0, 800.0);

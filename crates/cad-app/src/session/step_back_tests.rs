@@ -282,6 +282,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 T("ALL"),
             ],
         ),
+        ("SELECTSIMILAR", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("MOVE", picked(&[T("0,0")])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (
@@ -383,7 +384,9 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("PARAM", vec![T("BOX"), T("高さ")]),
         ("BIND", vec![T("BOX"), T("0"), T("終点X")]),
         ("PSET", vec![C(105.0, 0.0), T("幅")]),
-        ("ZOOM", vec![]),
+        ("ZOOM", vec![T("0,-60")]),
+        ("ZOOM", vec![T("O")]),
+        ("PAN", vec![T("0,-60")]),
     ]
 }
 

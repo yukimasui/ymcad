@@ -70,6 +70,12 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    /// `key` を打って選べるオプションがあるか。
+    #[must_use]
+    pub fn has_option(&self, key: &str) -> bool {
+        self.options.iter().any(|o| o.key == key)
+    }
+
     /// 空の `Enter`（右クリックも同じ）の役目を案内しているか（`<Enter で終了>`・既定の答え `<N>`）。
     #[must_use]
     pub fn offers_enter(&self) -> bool {

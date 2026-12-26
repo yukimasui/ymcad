@@ -127,6 +127,12 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
         ],
         edit,
         vec![
+            row(
+                Item::Command("SELECTSIMILAR"),
+                "同じものを選ぶ",
+                shortcuts::main_label("SELECTSIMILAR"),
+                now.has_selection,
+            ),
             by_key(DrawingKey::SelectAll, "全選択", true),
             row(
                 Item::Deselect,
@@ -439,6 +445,7 @@ mod tests {
                 "拡大縮小|",
                 "鏡像|",
                 "",
+                "同じものを選ぶ|",
                 "全選択|Ctrl+A",
                 "選択を解除|Esc",
                 "",
@@ -474,6 +481,7 @@ mod tests {
                 "-回転|",
                 "-拡大縮小|",
                 "-鏡像|",
+                "-同じものを選ぶ|",
                 "-選択を解除|Esc",
             ]
         );

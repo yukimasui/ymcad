@@ -18,7 +18,6 @@ use crate::properties::fmt_short;
 
 use super::offset::reason;
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
-use crate::input::ViewAction;
 
 /// 選択したオブジェクトを削除する。
 #[derive(Debug, Default, Clone)]
@@ -645,39 +644,6 @@ impl MirrorTool {
             StepOutcome::Apply(Box::new(MirrorEntities::new("MIRROR", targets, axis)))
         } else {
             StepOutcome::Apply(Box::new(MirrorCopyEntities::new("MIRROR", targets, axis)))
-        }
-    }
-}
-
-/// ビューのズーム。
-///
-/// Phase 2 では `Z` → `E` の 2 段キー入力を暫定の状態機械で扱っていたが、
-/// コマンドラインができたのでこちらへ統合した。
-#[derive(Debug, Default, Clone)]
-pub struct ZoomTool;
-
-impl Tool for ZoomTool {
-    fn name(&self) -> &'static str {
-        "ZOOM"
-    }
-
-    fn prompt(&self) -> String {
-        "ZOOM オプションを指定 [全体(A)/範囲(E)]:".to_owned()
-    }
-
-    fn takes_point(&self) -> bool {
-        false
-    }
-
-    fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
-        match input {
-            StepInput::Word(w) => match w.as_str() {
-                "A" | "ALL" => StepOutcome::View(ViewAction::ZoomAll),
-                "E" | "EXTENTS" => StepOutcome::View(ViewAction::ZoomExtents),
-                other => StepOutcome::Reject(format!("不明なオプションです: {other}")),
-            },
-            StepInput::Enter => StepOutcome::Finish,
-            _ => StepOutcome::Reject("A（全体）または E（範囲）を指定してください".to_owned()),
         }
     }
 }

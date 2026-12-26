@@ -182,5 +182,8 @@ impl CadApp {
         if let Some(lost) = self.properties_panel.take_lost() {
             self.session.cmdline.warn(lost);
         }
+        if let Some(kind) = self.properties_panel.take_narrow() {
+            self.session.keep_only(kind, &self.doc);
+        }
     }
 }

@@ -31,6 +31,7 @@ mod properties;
 mod properties_bind;
 mod properties_dimension;
 mod properties_edit;
+mod properties_narrow;
 mod properties_panel;
 mod properties_text;
 mod recent;
@@ -54,6 +55,7 @@ mod trace;
 #[cfg(test)]
 mod ui_snapshot;
 mod unseen;
+mod view_history;
 mod viewport;
 
 /// アプリの ID。`.desktop`・アイコン名・Wayland の app_id・X11 の WM_CLASS を同じ名前にする
