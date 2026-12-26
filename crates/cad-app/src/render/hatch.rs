@@ -43,8 +43,8 @@ enum Built {
         level: i32,
         /// 塗る台形。輪が複雑すぎて割れなければ `None`（輪だけを描く）。
         pieces: Option<Vec<Trapezoid>>,
-        /// 線が多すぎてあきらめた模様か。拡大の段階が変わるまで、作り直してみない。
-        gave_up: bool,
+        /// 線が多すぎてあきらめた模様なら、そのとき見えていた範囲。
+        gave_up: Option<Aabb>,
     },
 }
 
@@ -105,7 +105,7 @@ impl HatchShapes {
             self.built.retain(|_, k| k.seen + 1 >= frame);
             self.lines = self.built.values().map(|k| k.built.line_count()).sum();
             if self.lines + built.line_count() > MAX_KEPT_LINES {
-                built = Built::fill(hatch, vp, true);
+                built = Built::fill(hatch, vp, Some(view_of(vp)));
             }
         }
         self.lines += built.line_count();
@@ -140,7 +140,7 @@ impl Built {
     /// `is_huge` なら、模様の線は、はじめから見えている所の近くだけを作る。
     fn new(hatch: &Hatch, vp: &Viewport, is_huge: bool) -> Self {
         if !shows_lines(hatch, vp) {
-            return Self::fill(hatch, vp, false);
+            return Self::fill(hatch, vp, None);
         }
         let whole = (!is_huge).then(|| hatch.pattern_lines()).flatten();
         if let Some(lines) = whole {
@@ -157,11 +157,11 @@ impl Built {
                 lines,
                 area: Some(area),
             },
-            None => Self::fill(hatch, vp, true),
+            None => Self::fill(hatch, vp, Some(view)),
         }
     }
 
-    fn fill(hatch: &Hatch, vp: &Viewport, gave_up: bool) -> Self {
+    fn fill(hatch: &Hatch, vp: &Viewport, gave_up: Option<Aabb>) -> Self {
         let level = level_of(vp.scale());
         // 段階の中でいちばん拡大したときの細かさ。同じ段階の中では、必要より粗くならない。
         let tolerance = TOLERANCE_PX / 2.0_f64.powi(level);
@@ -182,7 +182,8 @@ impl Built {
                 !shows_lines(hatch, vp) || area.is_some_and(|a| !a.contains_aabb(&view_of(vp)))
             }
             Self::Fill { level, gave_up, .. } => {
-                *level != level_of(vp.scale()) || (!gave_up && shows_lines(hatch, vp))
+                let is_worth_trying = || gave_up.is_none_or(|seen| has_moved_on(seen, view_of(vp)));
+                *level != level_of(vp.scale()) || (shows_lines(hatch, vp) && is_worth_trying())
             }
         }
     }
@@ -197,6 +198,14 @@ impl Built {
             Self::Fill { .. } => 0,
         }
     }
+}
+
+/// あきらめた模様を、もう一度線にしてみるほど、見える範囲が変わったか。
+///
+/// 毎フレーム試すと、あきらめるまでの計算（最大 20 万本）を繰り返す。
+fn has_moved_on(before: Aabb, now: Aabb) -> bool {
+    let zoom = now.width() / before.width();
+    !(1.0 / 1.2..=1.2).contains(&zoom) || before.center().dist(now.center()) > before.width() / 4.0
 }
 
 /// 模様が細かすぎて、線に見えないか。
