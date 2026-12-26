@@ -59,6 +59,7 @@ use crate::properties_edit::{
 use crate::properties_narrow;
 use crate::properties_text::{self, ContentField, MIXED};
 use crate::selection::Selection;
+use crate::selection_totals::Totals;
 use crate::text_editor;
 use crate::tools::text::align_name;
 
@@ -283,6 +284,11 @@ impl PropertiesPanel {
     ) -> Option<(CommonLayer, usize)> {
         let summary = self.summary.get(doc, selection);
         summary.layer.map(|layer| (layer, summary.total))
+    }
+
+    /// 選んでいる図形の長さと面積の合計。
+    pub fn totals(&mut self, doc: &Document, selection: &Selection) -> Totals {
+        self.summary.get(doc, selection).totals
     }
 
     /// 選択の要約を作り直した回数（テスト用）。

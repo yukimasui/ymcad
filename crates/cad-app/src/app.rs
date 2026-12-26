@@ -680,9 +680,12 @@ impl CadApp {
                     ..InfoItem::new(layer_text)
                 },
                 self.selection_item(),
+            ];
+            items.extend(self.total_items());
+            items.extend([
                 InfoItem::new(format!("要素 {}", self.doc.entities().len())),
                 self.width_item(),
-            ];
+            ]);
             if self.font_status.is_none() {
                 // フォントが無いとこの文言自体が □ になるので、英語も併記する。
                 items.push(InfoItem {
@@ -741,6 +744,17 @@ impl CadApp {
         } else {
             InfoItem::new(format!("選択 {n}"))
         }
+    }
+
+    /// 選んだ図形の、長さと面積の合計。
+    fn total_items(&mut self) -> impl Iterator<Item = InfoItem> {
+        let selection = &self.session.selection;
+        let totals = self.properties_panel.totals(&self.doc, selection);
+        let texts = [totals.length_status(), totals.area_status()];
+        texts.into_iter().flatten().map(|(text, tooltip)| InfoItem {
+            tooltip: Some(tooltip),
+            ..InfoItem::new(text)
+        })
     }
 
     /// `history_room` … 履歴に使ってよい高さ [px]。

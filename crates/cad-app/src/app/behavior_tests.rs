@@ -63,6 +63,7 @@ mod remembered_values;
 mod rename;
 mod replaced_caches;
 mod select_all;
+mod selection_totals;
 mod shift_ortho;
 mod side_column;
 mod similar;

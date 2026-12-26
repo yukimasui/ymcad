@@ -50,6 +50,7 @@ mod print;
 mod properties;
 mod rename;
 mod select_all;
+mod selection_totals;
 mod shift_ortho;
 mod steady_view;
 mod suggestions;

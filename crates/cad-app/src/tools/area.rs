@@ -15,7 +15,7 @@ use crate::properties::fmt_short;
 use crate::render::Tint;
 
 /// これ以上の面積には、㎡ に直した値を添える（図面の 1 は 1mm とみなす）。
-const SHOW_SQUARE_METERS_FROM: f64 = 1_000_000.0;
+pub const SHOW_SQUARE_METERS_FROM: f64 = 1_000_000.0;
 
 const TOO_COMPLEX: &str = "形が複雑すぎて、面積を計算できません";
 const ALREADY_ADDED: &str = "もう測った所です（引くなら S か Shift+クリック）";
@@ -270,7 +270,7 @@ impl AreaTool {
 }
 
 /// 面積の表示。大きければ ㎡ も添え、桁を数えやすいように小数は省く。
-pub(super) fn area_text(area: f64) -> String {
+pub fn area_text(area: f64) -> String {
     if area.abs() < SHOW_SQUARE_METERS_FROM {
         return fmt_short(area);
     }

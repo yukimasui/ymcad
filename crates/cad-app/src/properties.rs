@@ -25,6 +25,7 @@ use cad_core::{DimShape, Document, Geometry, LayerId};
 use crate::hatch_patterns::HatchPattern;
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
+use crate::selection_totals::Totals;
 
 /// 何も選んでいないときの案内。
 pub const EMPTY_NOTE: &str = "図形を選ぶと、ここに値が出ます";
@@ -439,7 +440,7 @@ pub enum CommonLayer {
 }
 
 /// 選択の要約。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
     /// 図面に実在する選択の数。
     pub total: usize,
@@ -451,6 +452,8 @@ pub struct Summary {
     pub group: Option<String>,
     /// 塗りだけを選んでいて、どれも同じ模様なら、その模様。
     pub pattern: Option<HatchPattern>,
+    /// 長さと面積の合計（ステータスバーに出す）。
+    pub totals: Totals,
 }
 
 impl Summary {
@@ -472,12 +475,14 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
+    let mut totals = Totals::default();
     for id in selection.iter() {
         let Some(e) = doc.entities().get(id) else {
             continue;
         };
         total += 1;
         groups.insert(e.group);
+        totals.add(&e.geom);
         counts[kind_of(&e.geom) as usize] += 1;
         layer = Some(match layer {
             None => CommonLayer::One(e.layer),
@@ -511,6 +516,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         layer,
         group: group.map(|g| g.name.clone()),
         pattern: is_hatch.then(|| common_pattern(doc, selection)).flatten(),
+        totals,
     }
 }
 
