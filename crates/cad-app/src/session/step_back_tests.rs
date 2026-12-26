@@ -404,6 +404,9 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("DIMRADIUS", vec![T("T"), T("4-<>"), C(210.0, -100.0)]),
         ("DIMDIAMETER", vec![C(210.0, -100.0), T("T")]),
         ("DIMANGULAR", vec![C(2.0, 0.0), C(5.0, 3.0)]),
+        // 円の中 → 図形を指して、もう 1 つ。
+        ("HATCH", vec![C(203.0, -104.0), T("S")]),
+        ("HATCH", vec![T("S"), C(210.0, -100.0), T("S")]),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),

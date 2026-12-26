@@ -56,10 +56,10 @@ pub static TABS: &[TabSpec] = &[
             },
             GroupSpec {
                 title: "注釈",
-                commands: &["TEXT", "DIM"],
-                stacks: false,
+                commands: &["TEXT", "DIM", "HATCH"],
+                stacks: true,
             },
-            // 使う回数が少ないので後ろに置く。幅が足りなければ、小さなボタンにして積む。レイヤの
+            // 使う回数が少ないので後ろに置く。注釈から後ろは、幅が足りなければ小さなボタンにして積む。レイヤの
             // 切り替えはタブの行にもある（`layer_box.rs`）。
             GroupSpec {
                 title: "パネル・計測",

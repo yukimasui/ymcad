@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 13] = [
+const TOOL_SOURCES: [&str; 14] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -41,6 +41,7 @@ const TOOL_SOURCES: [&str; 13] = [
     include_str!("../tools/dimension/edit.rs"),
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
+    include_str!("../tools/hatch.rs"),
     include_str!("../tools/offset.rs"),
     include_str!("../tools/layer.rs"),
     include_str!("../tools/paste.rs"),
@@ -524,6 +525,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("O").click(33.0, 0.0);
     w.text("M").text("T").text("M").text("T").click(33.0, 14.0);
     w.click(33.0, 0.0).text("M");
+    w.esc().text("H").text("S").esc();
     w.esc()
         .text("M")
         .text("ALL")
@@ -642,8 +644,8 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
 
 // ---- 案内のとおりに操作できる ------------------------------------------------------
 
-/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字・円の上と、何も無い所。
-const CLICKS: [(f64, f64); 12] = [
+/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字・円の上と、何も無い所と、円の中。
+const CLICKS: [(f64, f64); 13] = [
     (2.0, 0.0),
     (5.0, 3.0),
     (31.0, 0.0),
@@ -656,6 +658,7 @@ const CLICKS: [(f64, f64); 12] = [
     (310.0, 0.0),
     (205.0, 300.0),
     (205.0, 320.0),
+    (203.0, -104.0),
 ];
 /// 名前や式を打つ段階で試す文字（コンポーネント名・新しい名前・パラメータ名・番号・座標の名前）。
 const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
@@ -753,7 +756,7 @@ fn snapping_works_exactly_where_a_click_gives_a_point() {
             && s.wants_point()
             && !s.wants_entity()
             && !s.takes_side()
-            && !matches!(*name, "ZOOM" | "PAN");
+            && !matches!(*name, "ZOOM" | "PAN" | "HATCH");
         if s.wants_snap() != asks_point {
             wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
         }

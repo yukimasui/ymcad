@@ -159,7 +159,10 @@ pub fn build(
             Action::new("Ctrl+A", "全選択"),
         ]);
     } else if stage.wants_entity || p.ask == Ask::Click {
-        items.push(Action::new("クリック", "図形を指す"));
+        // 「…の中をクリック」は、図形ではなく線で囲まれた所を指す（HATCH）。
+        let is_inside = p.head.contains("の中をクリック");
+        let what = ["図形を指す", "線で囲まれた所を指す"][usize::from(is_inside)];
+        items.push(Action::new("クリック", what));
         let extra = stage.pointer_hints.iter();
         items.extend(extra.map(|(key, text)| Action::new(*key, *text)));
         if let Some(d) = dim {

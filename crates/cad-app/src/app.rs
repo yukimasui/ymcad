@@ -14,8 +14,10 @@ use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
 use crate::editing::EXIT_COMMAND;
+use crate::enclosed::Tinted;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::grid::{self, Grid};
+use crate::hatch_bar::HatchBar;
 use crate::help_window::{Chosen, HelpWindow};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
@@ -323,6 +325,7 @@ pub struct CadApp {
     help: HelpWindow,
     /// このフレームで `HELP` を頼まれたか。
     opens_help: bool,
+    hatch_bar: HatchBar,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
     box_from: Option<Point2>,
     /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
@@ -392,6 +395,7 @@ impl CadApp {
             help: HelpWindow::default(),
             opens_help: false,
             text_editor: TextEditor::default(),
+            hatch_bar: HatchBar::default(),
             box_from: None,
             trace: None,
             idle_click: false,
@@ -1167,6 +1171,15 @@ impl CadApp {
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
         self.session.set_pointed(self.hover.pointed());
+        let now = ui.input(|i| i.time);
+        // 模様の欄を使っている間は、最後に指していた所を塗って見せる。
+        let shown_at = self
+            .hatch_bar
+            .point_for_preview(hover_at, ui.ctx(), &self.session);
+        if let Some(wait) = self.session.follow_region(shown_at, &self.doc, now) {
+            let wait = Duration::from_secs_f64(wait);
+            ui.ctx().request_repaint_after(wait);
+        }
         let traced = traced.map(|trace| {
             self.hover
                 .update_trace(&self.session, &self.doc, trace, shift);
@@ -1179,6 +1192,9 @@ impl CadApp {
             render::draw_grid(&painter, &self.viewport, ui.visuals());
         }
         render::draw_origin_marker(&painter, &self.viewport);
+        for Tinted { tint, kind } in self.session.tints(hover_at, &self.doc) {
+            render::draw_tint(&painter, &self.viewport, &tint, kind);
+        }
         // ホバーの縁取りは図形の下に敷く。上に重ねると線の色（選択色・レイヤ色）が変わり、
         // 「もう選んだか」が乗せている間は見えなくなる（PR #63 の操作レビュー）。
         render::draw_hover(
@@ -1191,7 +1207,9 @@ impl CadApp {
         let held = self.session.held_part(&self.doc);
         render::draw_held(&painter, &self.viewport, &self.doc, held.as_ref());
         let typing = self.session.text_entry();
-        self.resolved.hide(typing.and_then(TextEntry::target));
+        let replaced = || self.session.replaced(&self.doc);
+        let hidden = typing.and_then(TextEntry::target).or_else(replaced);
+        self.resolved.hide(hidden);
         // 種類を絞って、指した図形の離れた点へ吸い付いているとき。どの図形の点かを縁取りで見せる。
         let reaching = self.snapped.zip(response.hover_pos()).filter(|(s, at)| {
             let marker = self.viewport.model_to_screen(s.point);
@@ -1242,7 +1260,8 @@ impl CadApp {
         let preview = if self.typed_at.is_some() {
             Vec::new()
         } else {
-            self.session.preview(self.cursor_model, &self.doc)
+            let at = self.cursor_model.or(shown_at);
+            self.session.preview(at, &self.doc)
         };
         render::draw_preview(
             &painter,
@@ -1251,6 +1270,9 @@ impl CadApp {
             &preview,
             &mut self.resolved,
         );
+        if let Some(gap) = self.session.region_gap() {
+            render::draw_gap(&painter, &self.viewport, &gap);
+        }
         for guide in self.session.guides(self.cursor_model, &self.doc) {
             render::draw_guide(&painter, &self.viewport, &guide);
         }
@@ -2324,6 +2346,7 @@ impl CadApp {
             // コマンドとキーの一覧で、図面の ID を持たない。
             help: _,
             opens_help: _,
+            hatch_bar: _,
             box_from,
             trace,
             idle_click,
@@ -2818,6 +2841,7 @@ impl eframe::App for CadApp {
             self.ribbon.undo_buttons(),
             self.files.is_modal(),
         );
+        self.hatch_bar.begin_frame(&ctx);
         self.properties_panel.begin_frame(&ctx);
         self.handle_file_input(&ctx);
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
@@ -2891,6 +2915,8 @@ impl eframe::App for CadApp {
             self.files.is_modal(),
         );
         self.help_area(&ctx);
+        self.hatch_bar
+            .show(&ctx, &mut self.session, canvas, self.files.is_modal());
         self.context_menu_area(&ctx);
         self.send_to_clipboard(&ctx);
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので

@@ -35,6 +35,7 @@ mod file_dialog;
 mod grid;
 mod grips;
 mod hatch;
+mod hatch_command;
 mod help_window;
 mod hint;
 mod hint_actions;
@@ -2952,7 +2953,7 @@ fn ribbon_layer_keeps_the_running_polyline() {
 }
 
 /// ホームのボタンが、どれも大きいまま全部見える幅 [px]。これより狭いと、後ろのグループを小さくして積む。
-const RIBBON_FITS_WIDTH: f32 = 1460.0;
+const RIBBON_FITS_WIDTH: f32 = 1520.0;
 
 /// [`RIBBON_FITS_WIDTH`] の幅のアプリ。
 fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
@@ -2986,6 +2987,9 @@ fn every_home_button_is_visible_at_1280() {
     assert_eq!(
         small,
         [
+            "TEXT",
+            "DIM",
+            "HATCH",
             "LAYER",
             "PROPERTIES",
             "DIST",

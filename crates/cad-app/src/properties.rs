@@ -22,6 +22,7 @@ use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, Geometry, LayerId};
 
+use crate::hatch_patterns::HatchPattern;
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
 
@@ -357,11 +358,12 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
     }
 }
 
-/// 塗りの模様の説明。模様の名前は図形に無いので、線の向きの数で言う。
+/// 塗りの模様の名前。表に無い模様なら、線の向きの数で言う。
 fn hatch_kind(hatch: &Hatch) -> String {
-    match &hatch.fill {
-        HatchFill::Solid => "塗りつぶし".to_owned(),
-        HatchFill::Lines(lines) => format!("線（{} 方向）", lines.len()),
+    match (HatchPattern::of(hatch), &hatch.fill) {
+        (Some(pattern), _) => pattern.name().to_owned(),
+        (None, HatchFill::Lines(lines)) => format!("線（{} 方向）", lines.len()),
+        (None, HatchFill::Solid) => String::new(),
     }
 }
 
@@ -446,6 +448,8 @@ pub struct Summary {
     pub layer: Option<CommonLayer>,
     /// 2 個以上が、どれも同じグループの一員なら、その名前。
     pub group: Option<String>,
+    /// 塗りだけを選んでいて、どれも同じ模様なら、その模様。
+    pub pattern: Option<HatchPattern>,
 }
 
 impl Summary {
@@ -480,7 +484,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
             Some(_) => CommonLayer::Mixed,
         });
     }
-    let kinds = [
+    let kinds: Vec<_> = [
         Kind::Line,
         Kind::Circle,
         Kind::Arc,
@@ -499,12 +503,25 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Some(Some(id)) if groups.len() == 1 && total > 1 => doc.groups().get(*id),
         _ => None,
     };
+    let is_hatch = matches!(kinds[..], [(Kind::Hatch, _)]);
     Summary {
         total,
         kinds,
         layer,
         group: group.map(|g| g.name.clone()),
+        pattern: is_hatch.then(|| common_pattern(doc, selection)).flatten(),
     }
+}
+
+/// 選んでいる塗りが、どれも同じ模様なら、その模様。
+fn common_pattern(doc: &Document, selection: &Selection) -> Option<HatchPattern> {
+    let shapes = selection.iter().filter_map(|id| doc.entities().get(id));
+    let mut patterns = shapes.map(|e| match &e.geom {
+        Geometry::Hatch(h) => HatchPattern::of(h),
+        _ => None,
+    });
+    let first = patterns.next()??;
+    patterns.all(|p| p == Some(first)).then_some(first)
 }
 
 /// 要約のキャッシュ。図面の版番号と選択の版番号が変わったときだけ作り直す。

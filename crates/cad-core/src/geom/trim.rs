@@ -7,7 +7,7 @@
 //! ここの関数は図面を変えない。画面の仮の表示も、コマンドの実行も同じ関数を呼ぶので、見えていたとおりに
 //! 切れる。
 
-mod meet;
+pub(super) mod meet;
 mod path;
 #[cfg(test)]
 mod tests;

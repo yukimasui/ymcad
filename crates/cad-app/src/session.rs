@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
+use cad_core::geom::region::Gap;
 use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
@@ -19,8 +20,10 @@ use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::{answer_line, calc, coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
+use crate::enclosed::{Enclosed, Tinted};
 use crate::grips::shown::ShownGrips;
 use crate::grips::{self, Grip, GripGroup};
+use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
@@ -248,6 +251,10 @@ pub struct Session {
     foretold: Option<String>,
     /// OFFSET の、最後に求めた形。
     offsets: OffsetCache,
+    /// カーソルの所の、囲まれた所。
+    enclosed: Enclosed,
+    /// HATCH で次に塗る模様。
+    hatch: HatchSettings,
     /// `Shift` を押しているか（[`Self::set_shift`]）。
     shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
@@ -304,6 +311,8 @@ impl Session {
             is_on_grid: false,
             pointed: None,
             offsets: OffsetCache::default(),
+            enclosed: Enclosed::default(),
+            hatch: HatchSettings::default(),
             shift: false,
             exchange: clipboard::Exchange::default(),
         }
@@ -396,11 +405,16 @@ impl Session {
     ///
     /// 名前・式・数値を打つ段階では偽。印を出すと、クリックで決まるように見える。
     /// クリックで側だけを決める段階（[`Self::takes_side`]）と、見る範囲を決める段階
-    /// （[`Tool::frames_view`]）でも偽。
+    /// （[`Tool::frames_view`]）、囲まれた所を指す段階（[`Self::aims_at_region`]）でも偽。
     #[must_use]
     pub fn wants_snap(&self) -> bool {
         let frames_view = self.tool.as_ref().is_some_and(|t| t.frames_view());
-        self.takes_point() && !self.takes_side() && !frames_view
+        self.takes_point() && !self.takes_side() && !frames_view && !self.aims_at_region()
+    }
+
+    /// 囲まれた所を指す段階か（[`Tool::aims_at_region`]）。
+    fn aims_at_region(&self) -> bool {
+        self.takes_point() && self.tool.as_ref().is_some_and(|t| t.aims_at_region())
     }
 
     /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
@@ -644,6 +658,7 @@ impl Session {
     /// 振り直される）。ADR-0039。
     pub fn document_replaced(&mut self) {
         self.cancel();
+        self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
         self.previous.clear();
@@ -856,6 +871,8 @@ impl Session {
             snapped: self.snapped,
             pointed: self.pointed,
             offsets: &self.offsets,
+            enclosed: &self.enclosed,
+            hatch: self.hatch,
             shift: self.shift,
         }
     }
@@ -885,6 +902,13 @@ impl Session {
         shapes
     }
 
+    /// ラバーバンドを見せている間、描かない図形（[`Tool::replaced`]）。
+    #[must_use]
+    pub fn replaced(&self, doc: &Document) -> Option<EntityId> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        tool?.replaced(&self.ctx(doc))
+    }
+
     /// ラバーバンドといっしょに見せる、位置合わせの線（[`Tool::guides`]）。
     #[must_use]
     pub fn guides(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Line> {
@@ -893,6 +917,49 @@ impl Session {
             return Vec::new();
         };
         tool.guides(self.aimed(c), &self.ctx(doc))
+    }
+
+    /// カーソルの所の、囲まれた所を求め直す。[`Self::set_pointed`] の後に毎フレーム呼ぶ。
+    ///
+    /// カーソルが止まるのを待っているなら、あと何秒で求めるかを返す。
+    pub fn follow_region(&self, cursor: Option<Point2>, doc: &Document, now: f64) -> Option<f64> {
+        if !self.aims_at_region() {
+            self.enclosed.clear();
+            return None;
+        }
+        // 図形を指していれば、クリックで決まるのはその図形になる。
+        let cursor = cursor.filter(|_| self.pointed.is_none());
+        self.enclosed.follow(cursor, doc, now)
+    }
+
+    /// 薄く塗って見せる所（[`Tool::tints`]）。
+    #[must_use]
+    pub fn tints(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Tinted> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        tool.map_or_else(Vec::new, |t| t.tints(cursor, &self.ctx(doc)))
+    }
+
+    /// 線が届いていないと分かった所（[`Enclosed::gap`]）。
+    #[must_use]
+    pub fn region_gap(&self) -> Option<Gap> {
+        self.enclosed.gap()
+    }
+
+    /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
+    #[must_use]
+    pub fn uses_hatch_pattern(&self) -> bool {
+        self.tool.as_ref().is_some_and(|t| t.uses_hatch_pattern())
+    }
+
+    /// 塗りの模様。次に塗るまでは、図面の何も変わらない。
+    pub fn hatch_settings_mut(&mut self) -> &mut HatchSettings {
+        &mut self.hatch
+    }
+
+    /// 画面の 1px に当たる図面の長さ。
+    #[must_use]
+    pub fn px_len(&self) -> f64 {
+        self.px_len
     }
 
     /// ラバーバンドの形を決めている、いまの値（[`Tool::readout`]）。
@@ -1434,8 +1501,12 @@ impl Session {
             .as_ref()
             .and_then(|tool| tool.step_from_selection(&self.ctx(doc)))
         {
+            let before = doc.revision();
             self.feed_tool(input, doc);
-            self.steps.clear();
+            // 選んだだけの手には戻らない。図面を変えたなら（HATCH）、そのひとつは取り消せるように残す。
+            if doc.revision() == before {
+                self.steps.clear();
+            }
         }
         self.foretell_unseen(doc);
     }
@@ -1714,6 +1785,11 @@ impl Session {
                     self.cmdline.warn_near_cursor(note);
                 }
             }
+            StepOutcome::ApplyContinueAndTell(cmd, note) => {
+                if self.apply_and_continue(cmd, tool, before, doc) {
+                    self.cmdline.info(note);
+                }
+            }
             StepOutcome::ApplyAndRemember(cmd, settings) => {
                 let typed_height = before.typed_height();
                 if self.apply_and_continue(cmd, tool, before, doc) {
@@ -1805,6 +1881,9 @@ impl Session {
         let applied = self.apply(cmd, tool.name_now(self.shift), doc);
         if applied {
             tool.placed(&shown.created(doc));
+            if tool.uses_hatch_pattern() {
+                self.hatch.keep_spacing(self.px_len);
+            }
             if let Some(new) = scale(doc).filter(|_| scale(doc) != scale_before) {
                 let how = if scale_before.is_none() {
                     "（S で変更）"
@@ -1982,7 +2061,9 @@ impl Session {
         // 次の点の決め方を選んでいる間は、点を指すつもりでいる。
         let aims = self.snap_once().is_some() || self.aim.is_between();
         let of_tool = |t: &dyn Tool| t.takes_shapes(self.typed_value());
-        self.wants_snap() && !aims && self.tool.as_deref().is_some_and(of_tool)
+        (self.wants_snap() || self.aims_at_region())
+            && !aims
+            && self.tool.as_deref().is_some_and(of_tool)
     }
 
     /// 点を待っている段階で、図形として使うクリックなら、その図形。

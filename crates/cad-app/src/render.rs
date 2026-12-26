@@ -23,7 +23,7 @@ mod dimension;
 mod hatch;
 mod text;
 
-pub use hatch::HatchShapes;
+pub use hatch::{draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -396,10 +396,13 @@ pub fn draw_preview(
     resolved: &mut ResolvedInstances,
 ) {
     let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+    // 図面が変わっていたら、取り出す前に捨てる。
+    resolved.refresh(doc);
+    let mut shapes = resolved.take_hatch_shapes();
     // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
-    let draw = |g: &Geometry| {
+    let mut draw = |g: &Geometry| {
         if let Geometry::Hatch(h) = g {
-            hatch::draw_loose(painter, vp, h, stroke.color);
+            hatch::draw_loose(painter, vp, &mut shapes, h, stroke.color);
         }
         draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
     };
@@ -409,6 +412,7 @@ pub fn draw_preview(
             g => draw(g),
         }
     }
+    resolved.put_hatch_shapes(shapes);
 }
 
 /// 打っている途中の文字の枠の濃さ。

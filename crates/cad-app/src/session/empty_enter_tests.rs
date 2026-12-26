@@ -231,6 +231,8 @@ fn with_nothing_in_progress_it_ends() {
         ("COPY", picked(&[T("0,0"), T("0,100")]), true),
         ("TRIM", vec![C(8.0, 0.0)], true),
         ("OFFSET", vec![C(2.0, 0.0), T("2,30")], true),
+        ("HATCH", vec![C(203.0, -104.0)], true),
+        ("HATCH", vec![T("S")], false),
         ("FILLET", vec![C(2.0, 0.0), C(5.0, 3.0)], true),
         (
             "FILLET",

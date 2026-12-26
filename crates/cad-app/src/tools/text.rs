@@ -121,12 +121,17 @@ impl TextSettings {
 #[must_use]
 pub fn first_height(px_len: f64) -> f64 {
     const STEPS: [f64; 9] = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.0, 10.0];
-    let want = px_len * FIRST_HEIGHT_PX;
+    round_near(px_len * FIRST_HEIGHT_PX, &STEPS)
+}
+
+/// `want` にいちばん近い（比で比べる）、`steps` の 10 のべき乗倍。
+#[must_use]
+pub fn round_near(want: f64, steps: &[f64]) -> f64 {
     if !want.is_finite() || want <= 0.0 {
         return 1.0;
     }
     let digits = want.log10().floor();
-    let round = |step: f64| {
+    let round = |step: &f64| {
         // 小さい側は割る。`1.5 * 0.1` は 0.15 からわずかにずれ、画面に出る値が汚くなる。
         if digits < 0.0 {
             step / 10_f64.powf(-digits)
@@ -134,9 +139,9 @@ pub fn first_height(px_len: f64) -> f64 {
             step * 10_f64.powf(digits)
         }
     };
-    let off = |height: f64| (height / want).ln().abs();
-    STEPS
-        .into_iter()
+    let off = |value: f64| (value / want).ln().abs();
+    steps
+        .iter()
         .map(round)
         .min_by(|a, b| off(*a).total_cmp(&off(*b)))
         .unwrap_or(want)

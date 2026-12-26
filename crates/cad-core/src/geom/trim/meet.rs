@@ -11,11 +11,11 @@ use crate::geom::tolerance::{eq_angle, len_tolerance};
 use crate::geom::{Aabb, Point2, Vec2, Xline};
 
 /// 多くても 2 つの交点。
-pub(super) type Hits = [Option<Point2>; 2];
+pub(in crate::geom) type Hits = [Option<Point2>; 2];
 
 /// 切る相手の線。
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Blade {
+pub(in crate::geom) enum Blade {
     /// 線分か円弧。
     Segment(Segment),
     /// どちらにも終わりの無い線。
@@ -23,7 +23,7 @@ pub(super) enum Blade {
 }
 
 impl Blade {
-    pub(super) fn dist_to(&self, p: Point2) -> f64 {
+    pub(in crate::geom) fn dist_to(&self, p: Point2) -> f64 {
         match self {
             Self::Segment(s) => s.dist_to(p),
             Self::Xline(x) => x.dist_to(p),
@@ -32,7 +32,7 @@ impl Blade {
 }
 
 /// 図形を、相手の線に分けて `f` へ渡す。相手にならないものは何も渡さない。
-pub(super) fn blades(geom: &Geometry, mut f: impl FnMut(Blade)) {
+pub(in crate::geom) fn blades(geom: &Geometry, mut f: impl FnMut(Blade)) {
     match geom {
         Geometry::Line(l) => f(Blade::Segment(Segment::Line(*l))),
         Geometry::Xline(x) => f(Blade::Xline(*x)),
@@ -50,7 +50,7 @@ pub(super) fn blades(geom: &Geometry, mut f: impl FnMut(Blade)) {
 }
 
 /// 円を半円 2 つに分けたもの。反時計回りに、右端から始まる。
-pub(super) fn halves_of_circle(center: Point2, radius: f64) -> [Segment; 2] {
+pub(in crate::geom) fn halves_of_circle(center: Point2, radius: f64) -> [Segment; 2] {
     let (right, left) = (
         center + Vec2::new(radius, 0.0),
         center - Vec2::new(radius, 0.0),
@@ -62,7 +62,7 @@ pub(super) fn halves_of_circle(center: Point2, radius: f64) -> [Segment; 2] {
 }
 
 /// 円弧を真ん中で 2 つに分けたもの。1 周に近い円弧は、1 つの区間では表せない（ふくらみが発散する）。
-pub(super) fn halves_of_arc(a: &Arc) -> [Segment; 2] {
+pub(in crate::geom) fn halves_of_arc(a: &Arc) -> [Segment; 2] {
     let bulge = (a.sweep() / 8.0).tan();
     let middle = a.mid_point();
     [
@@ -72,7 +72,7 @@ pub(super) fn halves_of_arc(a: &Arc) -> [Segment; 2] {
 }
 
 /// 区間の始点から `p` までの長さ。区間の先なら長さより大きく、手前なら負になる。
-pub(super) fn along(s: &Segment, p: Point2) -> f64 {
+pub(in crate::geom) fn along(s: &Segment, p: Point2) -> f64 {
     match s {
         Segment::Line(l) => l.dir().map_or(0.0, |dir| (p - l.a).dot(dir)),
         Segment::Arc(a) => a.closest_param(p) * a.length(),
@@ -80,21 +80,21 @@ pub(super) fn along(s: &Segment, p: Point2) -> f64 {
 }
 
 /// 載っている線の上の点 `p` が、区間の範囲に入っているか。
-pub(super) fn is_on(s: &Segment, p: Point2, tol: f64) -> bool {
+pub(in crate::geom) fn is_on(s: &Segment, p: Point2, tol: f64) -> bool {
     let at = along(s, p);
     at >= -tol && at <= s.length() + tol
 }
 
 /// 区間の載っている直線か円。
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Carrier {
+pub(in crate::geom) enum Carrier {
     Line { through: Point2, dir: Vec2 },
     Rim(Rim),
 }
 
 impl Carrier {
     /// 長さ 0 の区間には無い。
-    pub(super) fn of(s: &Segment) -> Option<Self> {
+    pub(in crate::geom) fn of(s: &Segment) -> Option<Self> {
         match s {
             Segment::Line(l) => l.dir().map(|dir| Self::Line { through: l.a, dir }),
             Segment::Arc(a) => Some(Self::Rim(Rim::of_segment(a))),
@@ -102,7 +102,7 @@ impl Carrier {
     }
 
     /// `p` までの、ほぼ符号つきの距離（近いほど正確）。
-    pub(super) fn offset(&self, p: Point2) -> f64 {
+    pub(in crate::geom) fn offset(&self, p: Point2) -> f64 {
         match self {
             Self::Line { through, dir } => dir.cross(p - *through),
             Self::Rim(rim) => rim.offset(p),
@@ -110,7 +110,7 @@ impl Carrier {
     }
 
     /// 範囲を見ない交点。
-    pub(super) fn meet(&self, other: &Self) -> Hits {
+    pub(in crate::geom) fn meet(&self, other: &Self) -> Hits {
         match (self, other) {
             (
                 Self::Line { through, dir },
@@ -135,7 +135,7 @@ impl Carrier {
     }
 
     /// `blade` の範囲の中での交点。重なって走っている（交わる点が決まらない）なら `None`。
-    pub(super) fn hits(&self, blade: &Blade, tol: f64) -> Option<Hits> {
+    pub(in crate::geom) fn hits(&self, blade: &Blade, tol: f64) -> Option<Hits> {
         let s = match blade {
             Blade::Xline(x) => {
                 return Some(self.meet(&Self::Line {
@@ -171,7 +171,7 @@ impl Carrier {
     }
 
     /// `bounds` に届くか。伸ばす先を探すとき、関係の無い図形を先に外す。
-    pub(super) fn may_reach(&self, bounds: &Aabb, around: Option<Aabb>, tol: f64) -> bool {
+    pub(in crate::geom) fn may_reach(&self, bounds: &Aabb, around: Option<Aabb>, tol: f64) -> bool {
         if bounds.is_unbounded() {
             return true;
         }
@@ -188,7 +188,7 @@ impl Carrier {
 }
 
 /// 座標の大きさに見合った、長さの許容誤差。
-pub(super) fn tolerance_around(bounds: &Aabb) -> f64 {
+pub(in crate::geom) fn tolerance_around(bounds: &Aabb) -> f64 {
     let far = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]
         .into_iter()
         .fold(0.0_f64, |far, c| far.max(c.abs()));
@@ -196,7 +196,7 @@ pub(super) fn tolerance_around(bounds: &Aabb) -> f64 {
 }
 
 /// 開いた 2 頂点のポリライン。
-pub(super) fn polyline_of(s: &Segment) -> Geometry {
+pub(in crate::geom) fn polyline_of(s: &Segment) -> Geometry {
     Geometry::Polyline(Polyline::with_bulges(
         vec![
             super::path::vertex(s.start(), s),
