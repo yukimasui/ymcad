@@ -184,6 +184,7 @@ pub(super) fn state(s: &Session, doc: &Document) -> Vec<String> {
         ),
         format!("定義 {:?}", doc.definitions()),
         format!("グループ {:?}", doc.groups()),
+        format!("レイヤ {:?}", doc.layers()),
     ]
 }
 
@@ -219,6 +220,17 @@ pub(super) fn stage() -> (Session, Document) {
     doc.apply(Box::new(AddEntities::one("TEXT", text)))
         .expect("足せる");
     assert_eq!(doc.definitions().iter().count(), 1, "前提: 定義が 1 つ");
+    // 現在レイヤでないレイヤの線と、ロックしたレイヤの線（レイヤを切り替えるコマンド）。
+    for (name, y, locked) in [("壁", 300.0, false), ("下敷き", 320.0, true)] {
+        doc.apply(Box::new(AddLayer::new(name, AciColor::RED)))
+            .expect("足せる");
+        let layer = doc.layers().by_name(name).expect("足した");
+        let line = Geometry::Line(Line::new(p(200.0, y), p(210.0, y)));
+        let line = AddEntities::one("LINE", Entity::new(line, layer));
+        doc.apply(Box::new(line)).expect("足せる");
+        doc.apply(Box::new(SetLayerProperties::new(layer).locked(locked)))
+            .expect("切り替えられる");
+    }
     (s, doc)
 }
 
@@ -296,6 +308,11 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
             ],
         ),
         ("SELECTSIMILAR", vec![C(2.0, 0.0), C(33.0, 0.0)]),
+        ("LAYISO", vec![C(2.0, 0.0), C(205.0, 300.0)]),
+        ("LAYOFF", vec![C(205.0, 300.0)]),
+        ("LAYLCK", vec![C(205.0, 300.0), C(2.0, 0.0)]),
+        ("LAYULK", vec![C(205.0, 320.0)]),
+        ("LAYMCUR", vec![]),
         ("MOVE", picked(&[T("0,0")])),
         ("COPYBASE", picked(&[])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),

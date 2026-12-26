@@ -1,0 +1,65 @@
+//! ステータスバーのレイヤの項目と、隠れているレイヤを出すメニュー（Issue #133、ADR-0071）。
+
+use cad_core::Document;
+
+use crate::session::layers::LayerAct;
+
+fn id() -> egui::Id {
+    egui::Id::new("hidden_layers")
+}
+
+/// 項目の文字。隠したことを忘れて「図形が無い」と思わないように、枚数を添える。
+/// 長い順。幅が足りなければ、後ろのもので代える。
+#[must_use]
+pub fn texts(name: &str, hidden: usize) -> Vec<String> {
+    let plain = format!("レイヤ {name}");
+    if hidden == 0 {
+        return vec![plain];
+    }
+    vec![format!("{plain}（{hidden} 枚を非表示）"), plain]
+}
+
+/// 開いている間の `Esc` を、メニューを閉じるのに使う。
+///
+/// **コマンドラインの `begin_frame` より前に呼ぶ**（実行中のコマンドを中断させない）。
+pub fn close_on_escape(ctx: &egui::Context) {
+    let is_open = egui::Popup::is_id_open(ctx, id());
+    if is_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        egui::Popup::close_id(ctx, id());
+    }
+}
+
+/// メニューに名前を並べる、隠れているレイヤの数。
+const LISTED: usize = 12;
+/// 名前の幅 [px]。長ければ省き、乗せると全体が出る。
+const NAME_WIDTH: f32 = 220.0;
+
+/// `anchor` を押すと出るメニュー。選んだ操作を返す。`isolated` … 絞る前の表示に戻せるか。
+pub fn menu(anchor: &egui::Response, isolated: bool, doc: &Document) -> Option<LayerAct> {
+    let shown = egui::Popup::menu(anchor).id(id()).show(|ui| {
+        let button = |text: &str| egui::Button::new(text.to_owned()).sense(egui::Sense::CLICK);
+        let mut chosen = None;
+        if isolated && ui.add(button("絞る前の表示に戻す")).clicked() {
+            chosen = Some(LayerAct::Restore);
+        }
+        if ui.add(button("レイヤをすべて表示")).clicked() {
+            chosen = Some(LayerAct::ShowAll);
+        }
+        ui.separator();
+        ui.weak("押したレイヤを表示");
+        ui.set_max_width(NAME_WIDTH);
+        let mut hidden = doc.layers().iter().filter(|(_, layer)| !layer.visible);
+        for (layer, of) in hidden.by_ref().take(LISTED) {
+            let row = ui.add(button(&of.name).truncate());
+            if row.on_hover_text(&of.name).clicked() {
+                chosen = Some(LayerAct::Show(layer));
+            }
+        }
+        let rest = hidden.count();
+        if rest > 0 {
+            ui.weak(format!("ほか {rest} 枚"));
+        }
+        chosen
+    });
+    shown.and_then(|shown| shown.inner)
+}

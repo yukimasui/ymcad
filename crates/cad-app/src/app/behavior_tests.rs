@@ -40,6 +40,7 @@ mod idle;
 mod insert_ghost;
 mod layer_box;
 mod layer_delete;
+mod layer_tools;
 mod leaving_midway;
 mod measure;
 mod offset;

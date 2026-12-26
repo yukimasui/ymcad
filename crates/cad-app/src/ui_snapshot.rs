@@ -33,6 +33,7 @@ mod file_dialog;
 mod grips;
 mod hint;
 mod hover;
+mod layer_tools;
 mod measure;
 mod offset;
 mod osnap;
