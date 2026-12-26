@@ -206,7 +206,7 @@ fn typing_selectall_selects_everything() {
 
 /// リボンのボタン（ホームの「選択」）でも同じ。選択待ちの ERASE は中断しない。
 ///
-/// 1280px ではボタンが「›」の先にあるので、ホームが収まる幅で押す。
+/// ボタンが大きいまま並ぶ幅で押す。
 #[test]
 fn the_ribbon_button_selects_everything() {
     let mut h = app();

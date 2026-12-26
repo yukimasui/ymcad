@@ -35,6 +35,7 @@ mod hover;
 mod offset;
 mod osnap;
 mod overwrite;
+mod panels;
 mod place_part;
 mod polyline_arcs;
 mod properties;

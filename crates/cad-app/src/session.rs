@@ -503,12 +503,34 @@ impl Session {
         // `apply` は消えた図形を選択から外すので、外れた数は適用の前から数える。
         let selected_before = self.selection.len();
         let ids_before = self.selection.to_vec();
+        let layers_before = layers_of(&ids_before, doc);
         // `revalidate` はツールを中断することがあるので、実行中だったかは適用の前に見る。
         let was_idle = self.tool.is_none();
         self.apply(cmd, name, doc);
         self.revalidate(doc, selected_before);
-        if was_idle && name == MOVE_TO_LAYER_COMMAND {
-            self.note_moved_out(&ids_before, doc);
+        if was_idle && name == MOVE_TO_LAYER_COMMAND && !self.note_moved_out(&ids_before, doc) {
+            self.note_moved(&ids_before, &layers_before, doc);
+        }
+    }
+
+    /// 図形をほかのレイヤへ移したことを言う。
+    ///
+    /// 図形を選んだままレイヤの欄から選ぶと、現在レイヤでなく図形のほうが替わる（ADR-0059 決定 6）。
+    /// 黙って移すと、現在レイヤを替えたつもりの人が気づけない。
+    fn note_moved(&mut self, ids: &[EntityId], before: &[Option<LayerId>], doc: &Document) {
+        let after = layers_of(ids, doc);
+        let moved = after.iter().zip(before).filter(|(a, b)| a != b).count();
+        let layers = doc.layers();
+        let dest = after.first().copied().flatten();
+        let (Some(dest), Some(current)) = (
+            dest.and_then(|id| layers.get(id)),
+            layers.get(layers.current()),
+        ) else {
+            return;
+        };
+        if moved > 0 {
+            self.cmdline
+                .info(properties::moved_note(moved, &dest.name, &current.name));
         }
     }
 
@@ -542,7 +564,9 @@ impl Session {
     /// 「選んだ図形をそのレイヤへ移す」操作は、移した本人にとって図形が消えたように見える。
     /// 移し先のレイヤは、外れた図形がいま居るレイヤから分かる（`MoveEntitiesToLayer` は
     /// 移し先を公開していない）。
-    fn note_moved_out(&mut self, ids_before: &[EntityId], doc: &Document) {
+    ///
+    /// 案内したら `true`。
+    fn note_moved_out(&mut self, ids_before: &[EntityId], doc: &Document) -> bool {
         let dropped: Vec<&Entity> = ids_before
             .iter()
             .filter(|id| !self.selection.contains(**id))
@@ -553,7 +577,7 @@ impl Session {
             .and_then(|e| doc.layers().get(e.layer))
             .filter(|l| l.locked || !l.visible)
         else {
-            return;
+            return false;
         };
         let text = properties::moved_out_note(dropped.len(), dest);
         self.cmdline.info(text.clone());
@@ -562,6 +586,7 @@ impl Session {
             selection_revision: self.selection.revision(),
             text,
         });
+        true
     }
 
     /// 図面が入れ替わった（NEW / OPEN）。前の図面の ID を覚えている状態をすべて捨てる。
@@ -2177,6 +2202,12 @@ impl Session {
         // 選択待ちは、ツールへ渡す `feed_tool` が終わらせる（1 手戻ると選択待ちに戻る）。
         self.feed_tool(StepInput::SelectionReady, doc);
     }
+}
+
+/// 図形ごとのレイヤ。無くなっていれば `None`。
+fn layers_of(ids: &[EntityId], doc: &Document) -> Vec<Option<LayerId>> {
+    let layer = |id: &EntityId| doc.entities().get(*id).map(|e| e.layer);
+    ids.iter().map(layer).collect()
 }
 
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。

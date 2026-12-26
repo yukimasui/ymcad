@@ -15,15 +15,22 @@
 //! 作るので、Tab 移動でも止まらない（`Sense::click()` は `FOCUSABLE` を含む）。押した後も
 //! キー入力はそのままコマンドラインへ流れる（ADR-0035 の `owns_keys` を壊さない）。
 //!
+//! 幅が足りないときは、まず使う回数の少ないグループ（`GroupSpec::stacks`）を小さなボタンにして
+//! 積む。よく使うボタンの大きさは変えない（Issue #46・#121）。
+//!
 //! 選択中のタブなどの状態はここ（`cad-app` 側）に持ち、`Document` には入れない。
 
 pub mod icons;
+pub mod layer_box;
 pub mod layout;
 
 use std::path::{Path, PathBuf};
 
+use cad_core::Document;
+
 use crate::shortcuts;
 use crate::tools::{self, CommandSpec};
+use layer_box::{LayerPress, Target};
 use layout::{GroupSpec, QUICK_ACCESS, TABS};
 
 /// アイコンの一辺 [px]。Issue #46 で 22 から倍にした（クイックアクセスは変えない）。
@@ -32,8 +39,14 @@ const ICON_PX: f32 = 44.0;
 const QUICK_ICON_PX: f32 = 16.0;
 /// ボタンの内側の余白 [px]。
 const BUTTON_PAD: f32 = 2.0;
-/// ボタンの最小幅 [px]。
-const BUTTON_MIN_WIDTH: f32 = 49.0;
+/// ボタンの最小幅 [px]。アイコンと余白でちょうど。1px でも足すと、幅 1280px でホームが収まらなくなる。
+const BUTTON_MIN_WIDTH: f32 = ICON_PX + BUTTON_PAD * 2.0;
+/// ボタンどうし・グループどうしのすき間 [px]。
+const BUTTON_GAP: f32 = 1.0;
+const GROUP_GAP: f32 = 4.0;
+/// 小さなボタンを積む数と、アイコンと名前のすき間 [px]。
+const STACK: usize = 3;
+const STACK_LABEL_GAP: f32 = 3.0;
 /// ボタンの下に出すコマンド名の文字の大きさ [pt]。
 const LABEL_SIZE: f32 = 10.5;
 /// グループ名の文字の大きさ [pt]。
@@ -70,6 +83,8 @@ pub enum Press {
     Command(&'static str),
     /// 最近使ったファイルの 1 件。
     Open(PathBuf),
+    /// レイヤの切り替え。
+    Layer(LayerPress),
 }
 
 /// リボンの UI 状態。
@@ -152,11 +167,13 @@ impl Ribbon {
     /// `active` … 実行中のコマンド名（`Session::active_command`）。そのボタンを強調する。
     ///
     /// `recent` … 「開く」の横の ▾ に出すファイル（新しい順）。
+    /// `layers` … レイヤの欄に出すもの。
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         active: Option<&str>,
         recent: &[PathBuf],
+        layers: (&Document, Target),
     ) -> Option<Press> {
         #[cfg(test)]
         {
@@ -182,9 +199,17 @@ impl Ribbon {
                     pressed = Some(Press::Command(name));
                 }
             }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+            if let Some(press) = layer_box::show(ui, layers.0, layers.1) {
+                pressed = Some(Press::Layer(press));
+            }
         });
 
         let groups = TABS[self.tab].groups;
+        // 並びが収まらなければ、小さくしてよいグループを積んで詰める。
+        let stacked = groups_width(ui, groups, false) > ui.available_width();
         // 横スクロールしかない領域なので、普通のホイール（縦回転）でも横に動かす。
         // egui の既定では Shift を押しながらでないと横に動かず、横ホイールの無いマウスで
         // 右端のボタンに届かない。このパネルの `Ui` だけに効く。
@@ -205,9 +230,9 @@ impl Ribbon {
                     ui.add_space(FADE_WIDTH);
                 }
                 let row = ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = GROUP_GAP;
                     for group in groups {
-                        if let Some(press) = self.show_group(ui, group, active, recent) {
+                        if let Some(press) = self.show_group(ui, group, stacked, active, recent) {
                             pressed = Some(press);
                         }
                     }
@@ -315,44 +340,101 @@ impl Ribbon {
         &mut self,
         ui: &mut egui::Ui,
         group: &GroupSpec,
+        stacked: bool,
         active: Option<&str>,
         recent: &[PathBuf],
     ) -> Option<Press> {
         let mut pressed = None;
-        egui::Frame::new()
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .corner_radius(CORNER)
-            .inner_margin(egui::Margin::symmetric(3, 1))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(1.0, 0.0);
-                ui.vertical(|ui| {
-                    let row = ui.horizontal(|ui| {
-                        for &name in group.commands {
-                            if self.show_button(ui, name, active == Some(name)) {
-                                pressed = Some(Press::Command(name));
-                            }
-                            if name == "OPEN" {
-                                if let Some(path) = show_recent_button(ui, recent) {
-                                    pressed = Some(Press::Open(path));
-                                }
+        group_frame(ui).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(BUTTON_GAP, 0.0);
+            ui.vertical(|ui| {
+                let row = ui.horizontal(|ui| {
+                    if stacked && group.stacks {
+                        pressed = self.show_stacks(ui, group, active);
+                        return;
+                    }
+                    for &name in group.commands {
+                        if self.show_button(ui, name, active == Some(name)) {
+                            pressed = Some(Press::Command(name));
+                        }
+                        if name == "OPEN" {
+                            if let Some(path) = show_recent_button(ui, recent) {
+                                pressed = Some(Press::Open(path));
                             }
                         }
-                    });
-                    group_title(ui, group.title, row.response.rect.width());
+                    }
                 });
+                group_title(ui, group.title, row.response.rect.width());
             });
+        });
         pressed
+    }
+
+    /// 小さなボタンを、上から [`STACK`] 個ずつ積む。押されたものを返す。
+    fn show_stacks(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &GroupSpec,
+        active: Option<&str>,
+    ) -> Option<Press> {
+        let mut pressed = None;
+        for names in group.commands.chunks(STACK) {
+            let width = stack_width(ui, names);
+            ui.vertical(|ui| {
+                ui.set_min_height(button_height(ui));
+                for &name in names {
+                    if self.show_small_button(ui, name, width, active == Some(name)) {
+                        pressed = Some(Press::Command(name));
+                    }
+                }
+            });
+        }
+        pressed
+    }
+
+    /// 積んで並べる小さなボタン 1 つ（アイコンの右に名前）。押されたら `true`。
+    fn show_small_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &'static str,
+        width: f32,
+        highlighted: bool,
+    ) -> bool {
+        // 小数の高さを積んだ誤差で、グループの高さが変わらないようにする。
+        let height = (button_height(ui) / 3.0).floor();
+        let (rect, response) = allocate_button(ui, name, egui::vec2(width, height));
+        if ui.is_rect_visible(rect) {
+            let color = paint_button_background(ui, rect, &response, highlighted);
+            let icon = egui::Rect::from_center_size(
+                egui::pos2(
+                    rect.left() + BUTTON_PAD + QUICK_ICON_PX / 2.0,
+                    rect.center().y,
+                ),
+                egui::Vec2::splat(QUICK_ICON_PX),
+            );
+            icons::paint(ui, name, icon, color);
+            let galley = label_galley(ui, name);
+            let at = egui::pos2(
+                icon.right() + STACK_LABEL_GAP,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            ui.painter().galley(at, galley, color);
+        }
+        #[cfg(test)]
+        self.probe.buttons.push(DrawnButton {
+            name,
+            rect,
+            highlighted,
+            quick: false,
+        });
+        with_tooltip(response, name).clicked()
     }
 
     /// ボタン 1 つ（アイコンと名前）。押されたら `true`。
     fn show_button(&mut self, ui: &mut egui::Ui, name: &'static str, highlighted: bool) -> bool {
-        let label_font = egui::FontId::proportional(LABEL_SIZE);
-        let galley =
-            ui.painter()
-                .layout_no_wrap(name.to_owned(), label_font, egui::Color32::PLACEHOLDER);
-        let width = (galley.size().x + BUTTON_PAD * 2.0).max(BUTTON_MIN_WIDTH);
-        let height = BUTTON_PAD + ICON_PX + galley.size().y + BUTTON_PAD;
-        let (rect, response) = allocate_button(ui, name, egui::vec2(width, height));
+        let galley = label_galley(ui, name);
+        let size = egui::vec2(button_width(ui, name), button_height(ui));
+        let (rect, response) = allocate_button(ui, name, size);
 
         if ui.is_rect_visible(rect) {
             let color = paint_button_background(ui, rect, &response, highlighted);
@@ -406,6 +488,76 @@ impl Ribbon {
     }
 }
 
+/// グループの枠。
+fn group_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::new()
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(CORNER)
+        .inner_margin(egui::Margin::symmetric(3, 1))
+}
+
+/// ボタンの名前。
+fn label_galley(ui: &egui::Ui, name: &str) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(LABEL_SIZE);
+    ui.painter()
+        .layout_no_wrap(name.to_owned(), font, egui::Color32::PLACEHOLDER)
+}
+
+/// ふつうのボタンの大きさ [px]。
+fn button_width(ui: &egui::Ui, name: &str) -> f32 {
+    (label_galley(ui, name).size().x + BUTTON_PAD * 2.0).max(BUTTON_MIN_WIDTH)
+}
+
+fn button_height(ui: &egui::Ui) -> f32 {
+    BUTTON_PAD + ICON_PX + label_galley(ui, "X").size().y + BUTTON_PAD
+}
+
+/// 小さなボタンを積んだ 1 列の幅 [px]。
+fn stack_width(ui: &egui::Ui, names: &[&str]) -> f32 {
+    let widest = names
+        .iter()
+        .map(|name| label_galley(ui, name).size().x)
+        .fold(0.0, f32::max);
+    BUTTON_PAD * 2.0 + QUICK_ICON_PX + STACK_LABEL_GAP + widest
+}
+
+/// グループの並び全体の幅 [px]。`stacked` … 積んでよいグループを積むか。
+fn groups_width(ui: &egui::Ui, groups: &[GroupSpec], stacked: bool) -> f32 {
+    let row = |widths: Vec<f32>, gap: f32| {
+        let gaps = widths.iter().skip(1).map(|_| gap).sum::<f32>();
+        widths.iter().sum::<f32>() + gaps
+    };
+    let frame = group_frame(ui).total_margin().sum().x;
+    let widths = groups.iter().map(|group| {
+        let buttons = if stacked && group.stacks {
+            let stacks = group.commands.chunks(STACK);
+            stacks.map(|names| stack_width(ui, names)).collect()
+        } else {
+            let mut widths: Vec<f32> = group
+                .commands
+                .iter()
+                .map(|name| button_width(ui, name))
+                .collect();
+            if group.commands.contains(&"OPEN") {
+                widths.push(RECENT_BUTTON_WIDTH);
+            }
+            widths
+        };
+        row(buttons, BUTTON_GAP).max(title_galley(ui, group.title).size().x) + frame
+    });
+    row(widths.collect(), GROUP_GAP)
+}
+
+/// 下向きの三角。▾ はフォントに無いことがあるので描く。
+fn ribbon_triangle(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let points = [(-5.0, -2.5), (5.0, -2.5), (0.0, 3.5)];
+    painter.add(egui::Shape::convex_polygon(
+        points.map(|(x, y)| center + egui::vec2(x, y)).to_vec(),
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
 /// 「開く」の横の ▾。押すと最近使ったファイルの一覧が出る。選ばれたパスを返す。
 fn show_recent_button(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> {
     let size = egui::vec2(RECENT_BUTTON_WIDTH, BUTTON_PAD * 2.0 + ICON_PX + LABEL_SIZE);
@@ -414,17 +566,7 @@ fn show_recent_button(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<PathBuf> 
     let was_open = egui::Popup::is_id_open(ui.ctx(), popup);
     if ui.is_rect_visible(rect) {
         let color = paint_button_background(ui, rect, &response, was_open);
-        // ▾ はフォントに無いことがあるので描く。
-        let c = rect.center();
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                c + egui::vec2(-5.0, -2.5),
-                c + egui::vec2(5.0, -2.5),
-                c + egui::vec2(0.0, 3.5),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+        ribbon_triangle(ui.painter(), rect.center(), color);
     }
     let response = if was_open {
         response
@@ -564,16 +706,21 @@ fn with_tooltip(response: egui::Response, name: &str) -> egui::Response {
     })
 }
 
+/// グループ名。
+fn title_galley(ui: &egui::Ui, title: &str) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(GROUP_TITLE_SIZE),
+        ui.visuals().text_color(),
+    )
+}
+
 /// グループ名をボタンの並びの下に中央寄せで描く。幅は並びと文字の広いほう。
 ///
 /// 色はボタン下の名前と同じ文字色。弱い文字色ではコントラストが低く読みにくかった
 /// （PR #32 の操作レビュー。9.5pt でコントラスト比 約 2.7:1）。
 fn group_title(ui: &mut egui::Ui, title: &str, row_width: f32) {
-    let galley = ui.painter().layout_no_wrap(
-        title.to_owned(),
-        egui::FontId::proportional(GROUP_TITLE_SIZE),
-        ui.visuals().text_color(),
-    );
+    let galley = title_galley(ui, title);
     let size = egui::vec2(row_width.max(galley.size().x), galley.size().y);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let pos = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top());
