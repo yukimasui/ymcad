@@ -20,12 +20,12 @@ use std::collections::BTreeSet;
 use cad_core::component::DefinitionTable;
 use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
-use cad_core::{DimShape, Document, Geometry, LayerId};
+use cad_core::{DimShape, Document, EntityId, Geometry, LayerId};
 
 use crate::hatch_patterns::HatchPattern;
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
-use crate::selection_totals::Totals;
+use crate::selection_totals::{area_of, Totals};
 
 /// 何も選んでいないときの案内。
 pub const EMPTY_NOTE: &str = "図形を選ぶと、ここに値が出ます";
@@ -201,6 +201,9 @@ pub fn fmt_deg(deg: f64) -> String {
     format!("{}°", fmt_num(deg))
 }
 
+/// 面積を計算できない図形の、面積の欄に出す文字。
+pub const TOO_COMPLEX: &str = "形が細かすぎて計算できません";
+
 /// 折り返さない文字の、折り返しの幅の欄に出す文字。
 pub const NO_WRAP: &str = "なし";
 
@@ -262,14 +265,17 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::new("中点 Y", fmt_num(mid.y)),
             ]
         }
-        Geometry::Circle(c) => vec![
-            num("中心 X", F::CenterX),
-            num("中心 Y", F::CenterY),
-            num("半径", F::Radius),
-            Item::new("直径", fmt_num(c.radius * 2.0)),
-            Item::new("円周", fmt_num(std::f64::consts::TAU * c.radius)),
-            Item::new("面積", fmt_num(std::f64::consts::PI * c.radius * c.radius)),
-        ],
+        Geometry::Circle(c) => {
+            let mut rows = vec![
+                num("中心 X", F::CenterX),
+                num("中心 Y", F::CenterY),
+                num("半径", F::Radius),
+                Item::new("直径", fmt_num(c.radius * 2.0)),
+                Item::new("円周", fmt_num(std::f64::consts::TAU * c.radius)),
+            ];
+            rows.extend(area_item(geom));
+            rows
+        }
         Geometry::Arc(a) => vec![
             num("中心 X", F::CenterX),
             num("中心 Y", F::CenterY),
@@ -297,10 +303,7 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 Item::new("閉じ", yes_no(p.closed))
             });
             v.push(Item::new("長さ", fmt_num(p.length())));
-            // 開いた線は面を囲んでいない。向き（時計回りか）は形に関係しないので符号は落とす。
-            if p.closed {
-                v.push(Item::new("面積", fmt_num(p.area().abs())));
-            }
+            v.extend(area_item(geom));
             v
         }
         Geometry::Xline(_) => vec![
@@ -340,10 +343,7 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 rows.push(num("角度", F::HatchAngle));
                 rows.push(num("間隔", F::HatchSpacing));
             }
-            let area = h
-                .area()
-                .map_or("形が細かすぎて計算できません".into(), fmt_num);
-            rows.push(Item::new("面積", area));
+            rows.extend(area_item(geom));
             rows.push(Item::new("周の長さ", fmt_num(h.perimeter())));
             rows
         }
@@ -358,6 +358,13 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("折り返し", F::TextWrapWidth),
         ],
     }
+}
+
+/// 面積の行。閉じていない図形には無い。
+fn area_item(geom: &Geometry) -> Option<Item> {
+    let area = area_of(geom)?;
+    let value = area.map_or_else(|_| TOO_COMPLEX.to_owned(), fmt_num);
+    Some(Item::new("面積", value))
 }
 
 /// 塗りの模様の名前。表に無い模様なら、線の向きの数で言う。
@@ -563,6 +570,44 @@ impl SummaryCache {
     }
 
     /// 次の `get` で必ず作り直す。図面が丸ごと入れ替わったとき（版番号が重なりうる）に呼ぶ。
+    pub fn invalidate(&mut self) {
+        self.key = None;
+    }
+}
+
+/// 1 つ選んだ図形の表示項目のキャッシュ。頂点の多い輪は面積の計算が重いので、図面か図形が変わったときだけ
+/// 作り直す。
+#[derive(Debug, Default)]
+pub struct ItemsCache {
+    key: Option<(u64, EntityId)>,
+    items: Vec<Item>,
+    /// 作り直した回数。
+    #[cfg(test)]
+    recomputed: usize,
+}
+
+impl ItemsCache {
+    /// `id` の図形 `geom` の [`items`]。
+    pub fn get(&mut self, doc: &Document, id: EntityId, geom: &Geometry) -> &[Item] {
+        let key = (doc.revision(), id);
+        if self.key != Some(key) {
+            self.items = items(geom, doc.definitions());
+            self.key = Some(key);
+            #[cfg(test)]
+            {
+                self.recomputed += 1;
+            }
+        }
+        &self.items
+    }
+
+    /// これまでに作り直した回数（テスト用）。
+    #[cfg(test)]
+    pub fn recomputed(&self) -> usize {
+        self.recomputed
+    }
+
+    /// 次の `get` で必ず作り直す（[`SummaryCache::invalidate`]）。
     pub fn invalidate(&mut self) {
         self.key = None;
     }

@@ -1,8 +1,9 @@
 //! 選んだ図形の値を履歴に出す（LIST。Issue #126）。図面は変えない。
 
 use cad_core::component::DefinitionTable;
+use cad_core::expr::Value;
 use cad_core::layer::ColorSpec;
-use cad_core::{Document, Entity};
+use cad_core::{Document, Entity, Geometry};
 
 use super::area::area_text;
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
@@ -53,7 +54,7 @@ impl Tool for ListTool {
     }
 }
 
-/// 図形 1 つ。1 行目に種類・レイヤ・色・線種、2 行目に値。
+/// 図形 1 つ。1 行目に種類・レイヤ・色・線種、2 行目に値、コンポーネントの配置なら 3 行目にパラメータ。
 fn one(doc: &Document, entity: &Entity) -> String {
     let layers = doc.layers();
     let layer = layers.get(entity.layer).map_or("?", |l| l.name.as_str());
@@ -67,10 +68,35 @@ fn one(doc: &Document, entity: &Entity) -> String {
     let group = group.map_or(String::new(), |g| format!("・グループ「{}」", g.name));
     let kind = properties::kind_of(&entity.geom).label();
     let values = values(entity, doc.definitions());
-    format!("{kind}: レイヤ「{layer}」・色 {color} 番{whose}・線種 {linetype}{group}\n  {values}")
+    let parameters = parameters(entity, doc.definitions())
+        .map_or(String::new(), |p| format!("\n  パラメータ: {p}"));
+    format!(
+        "{kind}: レイヤ「{layer}」・色 {color} 番{whose}・線種 {linetype}{group}\n  {values}{parameters}"
+    )
 }
 
-/// プロパティパネルと同じ値を 1 行に並べる。X と Y は、そのまま打てる `x,y` の形にまとめる。
+/// コンポーネントの配置の、パラメータの今の値。パラメータが無ければ `None`。
+fn parameters(entity: &Entity, defs: &DefinitionTable) -> Option<String> {
+    let Geometry::Instance(instance) = &entity.geom else {
+        return None;
+    };
+    let definition = defs.get(instance.definition)?;
+    let env = definition.param_env(&instance.overrides);
+    let each = definition.params.iter().map(|p| {
+        let value = match env.get(&p.name) {
+            Some(Value::Number(n)) => fmt_short(*n),
+            Some(Value::Choice(choice)) => choice.clone(),
+            Some(value @ Value::Bool(_)) => value.to_string(),
+            None => "（値を決められません）".to_owned(),
+        };
+        format!("{} {value}", p.name)
+    });
+    Some(each.collect::<Vec<_>>().join("  ")).filter(|text| !text.is_empty())
+}
+
+/// プロパティパネルの値を 1 行に並べる。X と Y は、そのまま打てる `x,y` の形にまとめる。
+///
+/// 見た目の設定（文字の揃え、寸法の矢印と値の書き方）は出さない。
 fn values(entity: &Entity, defs: &DefinitionTable) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(content) = properties_text::content(&entity.geom).filter(|c| !c.is_empty()) {
@@ -124,8 +150,27 @@ fn totals_text(totals: &Totals) -> String {
     let length = totals
         .length()
         .map(|l| format!("  長さの合計 {}", fmt_short(l)));
-    let area = totals
-        .area()
-        .map(|a| format!("  面積の合計 {}", area_text(a)));
+    let area = totals.area().map(|area| match area {
+        Ok(area) => format!("  面積の合計 {}", area_text(area)),
+        Err(_) => format!("  面積 計算できない図形が {} 個", totals.unmeasured),
+    });
     [length, area].into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 計算できない図形があれば、合計の代わりにその数を言う。
+    #[test]
+    fn unmeasured_shapes_are_told_instead_of_a_partial_total() {
+        let mut totals = Totals {
+            closed: 2,
+            area: 300.0,
+            ..Totals::default()
+        };
+        assert_eq!(totals_text(&totals), "  面積の合計 300");
+        totals.unmeasured = 1;
+        assert_eq!(totals_text(&totals), "  面積 計算できない図形が 1 個");
+    }
 }

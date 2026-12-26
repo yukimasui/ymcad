@@ -289,7 +289,8 @@ fn why_open(why: &RegionError) -> String {
 /// 点を順に結んだ所。面積が無ければ `None`。
 fn polygon(corners: Vec<Point2>) -> Option<Target> {
     let shape = Polyline::new(corners, true);
-    if !shape.can_close() || eq_len(shape.area().abs() / shape.length(), 0.0) {
+    let area = fill::area(std::slice::from_ref(&shape));
+    if !shape.can_close() || area.is_some_and(|a| eq_len(a / shape.length(), 0.0)) {
         return None;
     }
     Some(Target {

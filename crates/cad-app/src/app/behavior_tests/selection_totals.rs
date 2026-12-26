@@ -7,7 +7,8 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 
 use super::redo_ids::run;
-use super::{app_with_width, hover, settle, CadApp, P1};
+use super::{app_with_width, click, hover, settle, CadApp, LineKind, P1};
+use crate::properties;
 
 fn rect(w: f64, h: f64) -> Polyline {
     Polyline::rectangle(Point2::ORIGIN, Point2::new(w, h))
@@ -107,4 +108,47 @@ fn totals_give_way_in_a_narrow_window() {
             }
         }
     }
+}
+
+/// 自分と交わる形の面積は、ポリラインでも塗りでも、プロパティ・合計・LIST・AREA で同じ。囲んだ所を足し、
+/// 回る向きが逆の所を打ち消さない。
+#[test]
+fn a_bow_tie_has_one_area_everywhere() {
+    let corners = [
+        (100.0, 100.0),
+        (140.0, 140.0),
+        (140.0, 100.0),
+        (100.0, 140.0),
+    ];
+    let bow = Polyline::new(corners.map(|(x, y)| Point2::new(x, y)).to_vec(), true);
+    let hatch = Hatch::new(vec![bow.clone()], HatchFill::Solid).expect("塗れる");
+    for geom in [Geometry::Polyline(bow), Geometry::Hatch(hatch)] {
+        let mut h = app_with_width(1920.0);
+        hover(&mut h, P1);
+        select(&mut h, vec![geom.clone()]);
+        assert_eq!(item(&h, "面積"), Some("面積 800".to_owned()));
+
+        let items = properties::items(&geom, h.state().doc.definitions());
+        let area = items.iter().find(|i| i.label == "面積").expect("ある");
+        assert_eq!(area.value, "800.0000");
+
+        run(&mut h, "LIST");
+        assert!(last_answer(&h).contains("面積 800.0000"), "{geom:?}");
+
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+        run(&mut h, "AREA");
+        let edge = Point2::new(110.0, 110.0);
+        let edge = h.state().viewport.model_to_screen(edge);
+        click(&mut h, edge);
+        settle(&mut h);
+        let answer = last_answer(&h);
+        assert!(answer.contains("面積 800 "), "{answer}");
+    }
+}
+
+fn last_answer(h: &Harness<'_, CadApp>) -> String {
+    let lines = h.state().session.cmdline.history();
+    let last = lines.filter(|l| l.kind == LineKind::Answer).last();
+    last.expect("答えがある").text.clone()
 }

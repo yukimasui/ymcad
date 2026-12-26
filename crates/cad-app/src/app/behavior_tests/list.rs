@@ -1,6 +1,11 @@
 //! 図形の値を履歴に出す（LIST。Issue #126）。
 
-use cad_core::command::{AddEntities, AddLayer};
+use cad_core::command::{
+    AddEntities, AddLayer, DefineComponent, InsertInstance, SetDefinitionParams,
+    SetInstanceOverride,
+};
+use cad_core::component::{ParamDecl, Placement};
+use cad_core::expr::{parse, Value};
 use cad_core::geom::{Circle, Line, Point2, Polyline};
 use cad_core::layer::ColorSpec;
 use cad_core::{AciColor, Entity, Geometry, LayerId};
@@ -94,5 +99,53 @@ fn many_shapes_are_summed_up_by_kind() {
          円 1 個  長さの合計 62.8319  面積の合計 314.1593\n  \
          ポリライン 1 個  長さの合計 6000  面積の合計 2000000（2.00 ㎡）\n\
          （5 個までなら、1 つずつの値が出ます）"
+    );
+}
+
+/// コンポーネントの配置では、パラメータの今の値も出す。配置ごとに決めた値があればそれを、決められなければ
+/// そのことを言う。
+#[test]
+fn a_component_tells_its_parameters() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let doc = &mut h.state_mut().doc;
+    let parts = vec![line(0.0)];
+    doc.apply(Box::new(DefineComponent::new(
+        "TEST",
+        "窓",
+        Point2::ORIGIN,
+        parts,
+    )))
+    .expect("定義できる");
+    let def = doc.definitions().by_name("窓").expect("定義した");
+    let mut height = ParamDecl::number("高さ", 0.0);
+    // 幅を 1200.5 にすると、0 で割ることになる。
+    height.default = parse("1 / (幅 - 1200.5)").expect("読める");
+    let params = vec![
+        ParamDecl::number("幅", 900.0),
+        ParamDecl::boolean("両開き", false),
+        height,
+    ];
+    doc.apply(Box::new(SetDefinitionParams::new("TEST", def, params)))
+        .expect("宣言できる");
+    let place = Placement::at(Point2::new(100.0, 100.0));
+    doc.apply(Box::new(InsertInstance::new(
+        "TEST",
+        def,
+        place,
+        LayerId::ZERO,
+    )))
+    .expect("置ける");
+    let id = doc.entities().ids().next().expect("置いた");
+    let wider = SetInstanceOverride::set("TEST", id, "幅", Value::Number(1200.5));
+    doc.apply(Box::new(wider)).expect("決められる");
+
+    run(&mut h, "SELECTALL");
+    run(&mut h, "LIST");
+    let answer = answers(&h).pop().expect("答え");
+    assert_eq!(
+        answer.lines().last(),
+        Some("  パラメータ: 幅 1200.5  両開き 偽  高さ （値を決められません）"),
+        "{answer}"
     );
 }
