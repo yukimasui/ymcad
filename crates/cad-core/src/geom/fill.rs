@@ -137,8 +137,7 @@ pub fn trapezoids(rings: &[Vec<Point2>]) -> Vec<Trapezoid> {
     sweep(&edges, |from, to, order| {
         turn += 1;
         next_lefts.clear();
-        for pair in order.chunks_exact(2) {
-            let (left, right) = (pair[0], pair[1]);
+        for &[left, right] in order.as_chunks().0 {
             next_lefts.push(left);
             open[left] = match open[left] {
                 Some((r, start, _)) if r == right => Some((r, start, turn)),
@@ -336,7 +335,7 @@ impl Rows {
         limit: usize,
     ) -> Option<Vec<Crossing>> {
         /// ここまでの整数は、f64 で 1 つずつ数えられる。
-        const COUNTABLE: f64 = (1u64 << 52) as f64;
+        const COUNTABLE: f64 = 1.0 / f64::EPSILON;
         let mut out = Vec::new();
         for s in loops.iter().flat_map(Polyline::segments) {
             for piece in Monotone::of(&s, self) {

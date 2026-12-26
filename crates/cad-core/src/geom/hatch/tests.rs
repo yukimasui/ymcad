@@ -105,6 +105,34 @@ fn a_zero_dash_is_a_dot() {
     assert!(made.iter().all(|l| l.a == l.b && hatch.is_inside(l.a)));
 }
 
+/// 破線の切れ目や線が、ちょうど輪の縁・角に来ても、長さの無いかけら（点に見える）は残さない。
+#[test]
+fn nothing_is_left_where_a_dash_ends_on_the_edge() {
+    let corner = p(30.0, -50.0);
+    let joints = HatchLine {
+        angle: FRAC_PI_2,
+        base: corner,
+        offset: Vec2::new(-2.0, 1.0),
+        dashes: vec![1.0, -1.0],
+    };
+    let ring = Polyline::rectangle(corner, p(50.0, -40.0));
+    for fill in [
+        lines(vec![joints]),
+        plain(0.0, 1.0),
+        plain(FRAC_PI_4, 1.0),
+        plain(-0.3, 0.7),
+    ] {
+        let hatch = Hatch::new(vec![ring.clone()], fill).unwrap();
+        for turn in 0..12 {
+            let turned = hatch.rotated(p(1.0, 2.0), f64::from(turn) * PI / 6.0);
+            let lines = turned.pattern_lines().unwrap();
+            assert!(!lines.is_empty());
+            let shortest = lines.iter().map(Line::length).fold(f64::INFINITY, f64::min);
+            assert!(shortest > EPS_LEN, "{shortest} {turn}");
+        }
+    }
+}
+
 #[test]
 fn too_fine_a_pattern_is_not_built() {
     let fine = |spacing| Hatch::new(vec![square(100.0)], plain(0.0, spacing)).unwrap();

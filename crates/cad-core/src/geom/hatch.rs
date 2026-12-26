@@ -7,6 +7,8 @@ use crate::error::{CadError, Result};
 
 /// 模様の線をこれより多くは作らない。画面では薄い塗りにし、分解や書き出しでは断る。
 pub const MAX_PATTERN_LINES: usize = 200_000;
+/// 破線の模様で数える、繰り返しの数の上限。1 回りに線は 1 本以上ある。
+const MAX_TURNS: f64 = 200_000.0;
 
 /// 塗り。
 #[derive(Clone, Debug, PartialEq)]
@@ -243,13 +245,20 @@ impl Hatch {
         Some(out)
     }
 
-    /// 模様の、いちばん狭い線の間隔。塗りつぶしなら `None`。
+    /// 模様の、いちばん狭い繰り返し（線の間隔か、破線の 1 回り）。塗りつぶしなら `None`。
+    ///
+    /// 画面でこれが数 px より細かいと、線に見えない。
     #[must_use]
     pub fn min_spacing(&self) -> Option<f64> {
         let HatchFill::Lines(lines) = &self.fill else {
             return None;
         };
-        lines.iter().map(HatchLine::spacing).reduce(f64::min)
+        let period = |l: &HatchLine| {
+            let length = l.dashes.iter().map(|d| d.abs()).sum();
+            (!l.dashes.is_empty()).then_some(length)
+        };
+        let repeats = lines.iter().flat_map(|l| [Some(l.spacing()), period(l)]);
+        repeats.flatten().reduce(f64::min)
     }
 
     /// 模様の角度と間隔（先頭の線の束のもの）。塗りつぶしなら `None`。
@@ -397,10 +406,11 @@ impl HatchLine {
         let shift = self.offset.dot(along);
         let period: f64 = self.dashes.iter().map(|d| d.abs()).sum();
         let mut turns = 0.0;
-        for pair in crossings.chunks_exact(2) {
-            let row = pair[0].row;
-            let (from, to) = (pair[0].at.max(seen.0), pair[1].at.min(seen.1));
-            if from >= to {
+        for [enter, leave] in crossings.as_chunks().0 {
+            let row = enter.row;
+            let (from, to) = (enter.at.max(seen.0), leave.at.min(seen.1));
+            // 輪の縁や角で誤差だけ残ったかけらは、点に見える。
+            if from >= to || is_zero_len(to - from) {
                 continue;
             }
             let origin = self.base + up * (row * rows.step);
@@ -417,7 +427,7 @@ impl HatchLine {
             let mut turn = ((from - phase) / period).floor();
             // すき間だけの所も数える。数えられないほど細かい破線は、足しても進まない。
             turns += (to - from) / period + 1.0;
-            if turns > MAX_PATTERN_LINES as f64 || turn + 1.0 <= turn {
+            if turns > MAX_TURNS || turn + 1.0 <= turn {
                 return None;
             }
             loop {
@@ -431,8 +441,11 @@ impl HatchLine {
                         if at >= from && at <= to {
                             push(at, at)?;
                         }
-                    } else if *dash > 0.0 && end > from && at < to {
-                        push(at.max(from), end.min(to))?;
+                    } else if *dash > 0.0 {
+                        let (a, b) = (at.max(from), end.min(to));
+                        if a < b && !is_zero_len(b - a) {
+                            push(a, b)?;
+                        }
                     }
                     at = end;
                 }
