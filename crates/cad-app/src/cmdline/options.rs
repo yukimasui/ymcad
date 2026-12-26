@@ -187,13 +187,15 @@ impl CommandLine {
         prompt_text: &str,
         is_alone: bool,
     ) -> Option<Act> {
+        #[cfg(test)]
+        self.drawn_choices.clear();
         let read = prompt::parse(prompt_text);
         let mut choices = from_prompt(&read, self.more_choices);
         // 押しても断られる `Enter` は、書いておくだけにする。
         let enter = choices.iter().position(|c| c.act == Act::Enter);
         let note = enter.filter(|_| self.enter_on_canvas).map(|i| {
             let does = choices.remove(i).text;
-            format!("図面の上で {does}")
+            format!("図面の上の {does}")
         });
         if choices.is_empty() {
             self.pressed_choice = None;
@@ -307,6 +309,8 @@ impl CommandLine {
                 Act::Enter => format!("{}（Enter・右クリックと同じ）", c.name),
             };
             let button = button.on_hover_text(same);
+            #[cfg(test)]
+            self.drawn_choices.push((c.clone(), button.rect));
             if button.clicked() {
                 // `Enter` は、段階ごとに意味が違う。場所を取っておくほど続けて押すものでもない。
                 let stays = c.act != Act::Enter && !c.is_undo();

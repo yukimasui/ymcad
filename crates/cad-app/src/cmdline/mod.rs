@@ -352,6 +352,9 @@ pub struct CommandLine {
     enter_on_canvas: bool,
     /// 最後に押した選択肢。段階が替わっても、同じ所に別のものが来ないように並べる。
     pressed_choice: Option<options::Pressed>,
+    /// 直近に描いた選択肢のボタンと、その場所。並べ方のテストに使う。
+    #[cfg(test)]
+    pub(crate) drawn_choices: Vec<(options::Choice, egui::Rect)>,
     /// 次に入力欄を描くとき、文字の取り消しで戻れる先を捨てる（[`Self::offer_text`]）。
     forget_typing: bool,
     /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
@@ -501,6 +504,8 @@ impl CommandLine {
             choices_pressable: true,
             enter_on_canvas: false,
             pressed_choice: None,
+            #[cfg(test)]
+            drawn_choices: Vec::new(),
             forget_typing: false,
             #[cfg(test)]
             input_rect: None,
