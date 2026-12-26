@@ -3,7 +3,7 @@
 //! 塗る台形と模様の線は、図形と拡大の段階ごとに覚えておく（[`HatchShapes`]）。輪の頂点が何千あっても、
 //! 作り直すのは図面が変わったときと、2 倍以上に拡大・縮小したときだけになる。
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 
 use super::dimension::clip_convex;
@@ -244,6 +244,8 @@ const GAP_STROKE_PX: f32 = 2.0;
 pub struct Tint {
     hatch: Hatch,
     built: RefCell<Option<Built>>,
+    /// 面積。頂点が多いと重いので、1 回だけ求める。
+    area: OnceCell<Option<f64>>,
 }
 
 impl Tint {
@@ -252,11 +254,22 @@ impl Tint {
         Self {
             hatch: Hatch { loops, fill },
             built: RefCell::default(),
+            area: OnceCell::new(),
         }
     }
 
     pub fn loops(&self) -> &[Polyline] {
         &self.hatch.loops
+    }
+
+    /// 面積。輪が複雑すぎれば `None`。
+    pub fn area(&self) -> Option<f64> {
+        *self.area.get_or_init(|| self.hatch.area())
+    }
+
+    /// 輪の長さの合計（穴の縁も入る）。
+    pub fn perimeter(&self) -> f64 {
+        self.hatch.perimeter()
     }
 }
 
@@ -267,7 +280,7 @@ pub fn draw_tint(painter: &egui::Painter, vp: &Viewport, tint: &Tint, kind: Tint
         TintKind::Added => SELECTED_COLOR,
         TintKind::Removed => REMOVED_COLOR,
     };
-    let Tint { hatch, built } = tint;
+    let Tint { hatch, built, .. } = tint;
     let mut built = built.borrow_mut();
     let built = match &mut *built {
         Some(built) if !built.is_stale(hatch, vp) => built,

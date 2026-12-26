@@ -44,6 +44,7 @@ mod layer_delete;
 mod layer_tools;
 mod leaving_midway;
 mod measure;
+mod measure_area;
 mod offset;
 mod open_file;
 mod osnap;
@@ -2950,7 +2951,7 @@ fn ribbon_layer_keeps_the_running_polyline() {
 }
 
 /// ホームのボタンが、どれも大きいまま全部見える幅 [px]。これより狭いと、後ろのグループを小さくして積む。
-const RIBBON_FITS_WIDTH: f32 = 1460.0;
+const RIBBON_FITS_WIDTH: f32 = 1540.0;
 
 /// [`RIBBON_FITS_WIDTH`] の幅のアプリ。
 fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
@@ -2984,9 +2985,12 @@ fn every_home_button_is_visible_at_1280() {
     assert_eq!(
         small,
         [
+            "TEXT",
+            "DIM",
             "LAYER",
             "PROPERTIES",
             "DIST",
+            "AREA",
             "GROUP",
             "UNGROUP",
             "SELECTALL"

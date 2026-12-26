@@ -15,8 +15,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cad_core::component::shown_parts;
-use cad_core::geom::{fill, Gap, Point2, RegionError, RegionIndex};
-use cad_core::Document;
+use cad_core::geom::{fill, Gap, Point2, PolyVertex, Polyline, RegionError, RegionIndex, Vec2};
+use cad_core::{Document, EntityId, Geometry};
 
 use crate::render::Tint;
 
@@ -45,6 +45,20 @@ pub enum TintKind {
     Removed,
 }
 
+/// 閉じた図形（ポリライン・円）なら、その輪。
+pub fn closed_ring(geom: &Geometry) -> Option<Polyline> {
+    match geom {
+        Geometry::Polyline(p) if p.closed && p.can_close() => Some(p.clone()),
+        Geometry::Circle(c) => {
+            let east = Vec2::new(c.radius, 0.0);
+            let half = |p| PolyVertex::new(p, 1.0);
+            let ends = vec![half(c.center + east), half(c.center - east)];
+            Some(Polyline::with_bulges(ends, true))
+        }
+        _ => None,
+    }
+}
+
 /// カーソルの所の、囲まれた所。
 #[derive(Debug, Default)]
 pub struct Enclosed(RefCell<State>);
@@ -63,6 +77,8 @@ struct State {
     shown: Option<Rc<Tint>>,
     /// 最後のクリックで見つかった、線が届いていない所。
     gap: Option<Gap>,
+    /// 最後に指した図形と、そのときの図面の版番号。
+    figure: Option<(u64, EntityId, Rc<Tint>)>,
     /// 前に探したとき、長くかかったか。
     is_heavy: bool,
     /// 探した回数。
@@ -163,6 +179,32 @@ impl Enclosed {
             _ => None,
         };
         found.map(|shape| Rc::new(Tint::new(shape.into_loops())))
+    }
+
+    /// カーソルの所が囲まれていないと分かったか。まだ探していなければ偽。
+    pub fn is_open(&self) -> bool {
+        let state = self.0.borrow();
+        state.is_settled && state.shown.is_none()
+    }
+
+    /// 図形 `id` の輪 `loops` を塗る形。同じ図形を指している間は使い回す。
+    pub fn tint_of(&self, id: EntityId, doc: &Document, loops: Vec<Polyline>) -> Rc<Tint> {
+        let state = &mut *self.0.borrow_mut();
+        match &state.figure {
+            Some((revision, of, tint)) if (*revision, *of) == (doc.revision(), id) => {
+                Rc::clone(tint)
+            }
+            _ => {
+                let tint = Rc::new(Tint::new(loops));
+                state.figure = Some((doc.revision(), id, Rc::clone(&tint)));
+                tint
+            }
+        }
+    }
+
+    /// すき間の印を消す。
+    pub fn forget_gap(&self) {
+        self.0.borrow_mut().gap = None;
     }
 
     /// 印を付けておく、線が届いていない所。

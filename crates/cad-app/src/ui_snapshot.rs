@@ -36,6 +36,7 @@ mod hint;
 mod hover;
 mod layer_tools;
 mod measure;
+mod measure_area;
 mod offset;
 mod osnap;
 mod overwrite;

@@ -416,6 +416,11 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("BIND", vec![T("BOX"), T("0"), T("終点X")]),
         ("PSET", vec![C(105.0, 0.0), T("幅")]),
         ("DIST", vec![T("0,-60"), T("40,-50"), T("@0,20")]),
+        (
+            "AREA",
+            vec![C(203.0, -104.0), T("S"), C(210.0, -100.0), T("A"), T("P")],
+        ),
+        ("AREA", vec![T("P"), T("0,-60"), T("40,-50"), T("@0,20"), E]),
         ("ID", vec![]),
         ("ZOOM", vec![T("0,-60")]),
         ("ZOOM", vec![T("O")]),

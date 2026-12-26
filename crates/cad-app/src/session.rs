@@ -397,7 +397,7 @@ impl Session {
     }
 
     /// 囲まれた所を指す段階か（[`Tool::aims_at_region`]）。
-    fn aims_at_region(&self) -> bool {
+    pub fn aims_at_region(&self) -> bool {
         self.takes_point() && self.tool.as_ref().is_some_and(|t| t.aims_at_region())
     }
 
@@ -1975,7 +1975,12 @@ impl Session {
         }
         let ctx = self.ctx(doc);
         let usable = |entity: &Entity| tool.takes_shape(entity, model, &ctx);
-        picker.pick_usable(doc, model, pick_tolerance, &usable)
+        let free = picker.pick_usable(doc, model, pick_tolerance, &usable);
+        free.or_else(|| {
+            let is_wanted = tool.locked_shapes() == LockedShapes::Also;
+            let locked = is_wanted.then(|| picker.pick_locked(doc, model, pick_tolerance))?;
+            locked.filter(|id| doc.entities().get(*id).is_some_and(usable))
+        })
     }
 
     /// `target`（[`Self::click_target`] の結果）をクリックしたら図面がどう変わるか
