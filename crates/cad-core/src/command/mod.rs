@@ -30,7 +30,7 @@ pub use edit_ctx::EditCtx;
 pub use edit_geometry::{
     CornerEntities, CornerKind, CornerTarget, CutEdges, ExtendEntities, Picked, TrimEntities,
 };
-pub use follow::{dimensions_on, FollowDimensions};
+pub use follow::{dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use layer_ops::{AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetLayerProperties};
 pub use offset::OffsetEntities;
@@ -92,6 +92,12 @@ pub trait Command: std::fmt::Debug {
     fn turns(&self) -> Vec<crate::entity::EntityId> {
         Vec::new()
     }
+
+    /// **中身や既定の値を変える定義**。その定義の配置は全部形が変わるので、[`FollowDimensions`] が
+    /// [`Self::reshapes`] と同じように扱う。
+    fn redefines(&self) -> Vec<Redefined> {
+        Vec::new()
+    }
 }
 
 /// 複数のコマンドを 1 つの Undo 単位にまとめる。
@@ -143,5 +149,9 @@ impl Command for MacroCommand {
 
     fn turns(&self) -> Vec<crate::entity::EntityId> {
         self.commands.iter().flat_map(|c| c.turns()).collect()
+    }
+
+    fn redefines(&self) -> Vec<Redefined> {
+        self.commands.iter().flat_map(|c| c.redefines()).collect()
     }
 }

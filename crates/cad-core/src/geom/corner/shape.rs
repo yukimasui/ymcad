@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use super::{solve, Choice, Corner, CornerKind, Cut, Edge, Join, Keep};
+use super::{beside, solve, Beside, Choice, Corner, CornerKind, Cut, Edge, Join, Keep};
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::{eq_len, gt_len, is_zero_len};
@@ -10,7 +10,10 @@ use crate::geom::{Arc, Line, Point2, PolyVertex, Polyline, Segment};
 
 pub(super) const NO_ROUND: &str = "この角は丸められません";
 pub(super) const NO_CHAMFER: &str = "この角は面取りできません";
-pub(super) const PARALLEL_ROUND: &str = "平行な線は丸められません";
+pub(super) const PARALLEL_ROUND: &str = "平行な辺は丸められません";
+pub(super) const IN_LINE: &str = "一直線に並んだ線は丸められません";
+pub(super) const APART: &str =
+    "横に重なる所が無い平行な線は、半円でつなげません。端がそろうように延ばしてから指してください";
 pub(super) const PARALLEL_CHAMFER: &str = "平行な線は面取りできません";
 pub(super) const TOO_LARGE: &str = "半径が大きすぎます。R で小さくしてください";
 pub(super) const TOO_SMALL: &str = "半径が小さすぎます。R で大きくしてください";
@@ -50,6 +53,8 @@ pub struct CornerChange {
     pub changed: usize,
     /// 収まらずに飛ばした角の数（[`all_corners`]）。
     pub skipped: usize,
+    /// 平行な 2 本を半円でつなぐなら、その半径。指定した半径とは違う。
+    pub half_circle: Option<f64>,
 }
 
 /// 角の相手として指した部分。ポリラインなら、`at` にいちばん近い辺だけ。
@@ -88,7 +93,8 @@ pub fn can_corner(geom: &Geometry, at: Point2, kind: CornerKind) -> Result<()> {
 
 /// 別々の図形 2 つの角。`pick1`・`pick2` … それぞれの指した所。指した側が残る。
 ///
-/// 線分・円弧と、開いたポリラインの端の辺は、切り詰めるか延ばす。円は切らない。
+/// 線分・円弧と、開いたポリラインの端の辺は、切り詰めるか延ばす。円は切らない。平行な 2 本の線の丸めは、
+/// 半径によらず半円でつなぐ（2 本目を 1 本目の端にそろえる）。
 ///
 /// # Errors
 ///
@@ -145,6 +151,7 @@ pub fn between(
         removed: Vec::new(),
         changed: 1,
         skipped: 0,
+        half_circle: half_circle(&a.edge, &b.edge, corner.join),
     };
     change.show_cut(&a.edge, corner.first);
     change.show_cut(&b.edge, corner.second);
@@ -155,7 +162,7 @@ pub fn between(
 ///
 /// - 隣り合う 2 辺 … その角
 /// - 間に 1 辺だけある 2 辺 … 間の辺を取りはずして、作り直す（丸めた角の半径を変える・角に戻す）
-/// - 開いたポリラインの両端の辺 … つないで、閉じたポリラインにする
+/// - 開いたポリラインの両端の辺 … つないで、閉じたポリラインにする（平行なら、丸めは半円）
 ///
 /// # Errors
 ///
@@ -230,8 +237,8 @@ pub fn within(
                 let fits = |k| pieces.fits(a, b, k, choice);
                 scaled(kind, 0.25).any(&fits) || scaled(kind, 4.0).any(&fits)
             };
-            tried = tried.filter(blocked).or(Some((a, b, kind, Choice::Across)));
-            made = pieces.join(a, b, kind, Choice::Across);
+            tried = tried.filter(blocked).or(Some((a, b, kind, Choice::Close)));
+            made = pieces.join(a, b, kind, Choice::Close);
             pieces.closed = made.is_some();
         }
         if made.is_none() && !meets && (across.is_some() || closing.is_none()) {
@@ -275,6 +282,7 @@ pub fn all_corners(p: &Polyline, kind: CornerKind) -> Result<CornerChange> {
         added: Vec::new(),
         changed: 0,
         skipped: 0,
+        half_circle: None,
     };
     let mut same = false;
     for a in 0..count {
@@ -348,10 +356,14 @@ fn scaled(kind: CornerKind, by: f64) -> impl Iterator<Item = CornerKind> {
 fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bool) -> CadError {
     let fillet = matches!(kind, CornerKind::Fillet { .. });
     let pick = |round, cut| if fillet { round } else { cut };
-    let parallel = a.is_straight() && b.is_straight() && a.carrier.meet(&b.carrier).is_empty();
-    CadError::NotEditable(if kind.is_sharp() {
+    let beside = beside(a, b);
+    CadError::NotEditable(if fillet && beside == Beside::Apart {
+        APART
+    } else if kind.is_sharp() {
         NO_CROSSING
-    } else if parallel {
+    } else if beside == Beside::InLine {
+        pick(IN_LINE, PARALLEL_CHAMFER)
+    } else if beside != Beside::Neither {
         pick(PARALLEL_ROUND, PARALLEL_CHAMFER)
     } else if scaled(kind, 0.25).any(fits) {
         pick(TOO_LARGE, TOO_FAR)
@@ -362,6 +374,14 @@ fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bo
     } else {
         pick(NO_ROUND, NO_CHAMFER)
     })
+}
+
+/// 平行な 2 本を半円でつなぐなら、その半径。
+fn half_circle(a: &Edge, b: &Edge, join: Join) -> Option<f64> {
+    match join {
+        Join::Round { radius, .. } if beside(a, b) != Beside::Neither => Some(radius),
+        _ => None,
+    }
 }
 
 /// 切り口が、もとの端のままか。円は切らないので、いつでも真。
@@ -589,6 +609,7 @@ impl Pieces {
             added: Vec::new(),
             changed: 1,
             skipped: 0,
+            half_circle: half_circle(&self.edges[a], &self.edges[b], join),
         };
         if !matches!(join, Join::Sharp) {
             let start = PolyVertex::new(first.at, join.bulge());

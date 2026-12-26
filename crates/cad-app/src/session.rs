@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cad_core::command::{FollowDimensions, Picked};
+use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
 use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
@@ -142,7 +142,8 @@ const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えま�
 
 mod aim;
 mod clipboard;
-mod dimension_notes;
+pub(crate) mod dimension_notes;
+mod follow_limit;
 mod recall;
 mod steps;
 mod typing;
@@ -327,6 +328,7 @@ impl Session {
                 .tool
                 .as_ref()
                 .map_or(&[], |t| t.pointer_hints(self.shift)),
+            option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
             click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
@@ -399,14 +401,19 @@ impl Session {
         // 終えた図面はファイルと同じ。
         let saved = !doc.is_dirty();
         let untouched = session.leave_untouched(doc);
+        let mut notes = dimension_notes::Notes::default();
         if untouched {
             self.edit_history.undo();
-        } else if let Err(reason) = session.finish(doc) {
-            self.refuse_to_end(&session, &reason, doc);
-            // 編集は続けられるよう、セッションを戻す。
-            self.editing = Some(session);
-            return;
         } else {
+            match session.finish(doc) {
+                Ok(dims) => notes = dims,
+                Err(reason) => {
+                    self.refuse_to_end(&session, &reason, doc);
+                    // 編集は続けられるよう、セッションを戻す。
+                    self.editing = Some(session);
+                    return;
+                }
+            }
             self.edit_history.push(Some(session.clone()), None);
         }
         if saved {
@@ -417,6 +424,7 @@ impl Session {
         } else {
             EDIT_ENDED
         });
+        self.tell_dimensions(notes);
         if let Some(note) = session.moved_to_another_layer(doc) {
             self.cmdline.warn(note);
         }
@@ -794,8 +802,14 @@ impl Session {
         if self.awaiting_selection {
             return Vec::new();
         }
-        let mut shapes = tool.preview(self.aimed(c), &self.ctx(doc));
+        let to = self.aimed(c);
+        let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
+        if self.settings.dimensions_follow && tool.grip().is_some() && follow_limit::is_small(doc) {
+            let changed = tool.grip().map(|g| g.reshaped(to)).unwrap_or_default();
+            let followed = dimensions_after(doc, &changed).into_iter();
+            shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
+        }
         shapes
     }
 
@@ -1236,6 +1250,8 @@ impl Session {
             return;
         }
         self.cmdline.remember_command(tool.name());
+        // 開いたままだと、作図領域のクリックが履歴に吸われる。
+        self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
         self.steps.clear();
         self.discarded.clear();
@@ -1508,9 +1524,14 @@ impl Session {
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
             }
-            StepOutcome::ApplyContinueAndTell(cmd, note) => {
+            StepOutcome::ApplyAndWarn(cmd, note) => {
+                if self.apply_and_tell(cmd, name, None, doc) {
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
+            StepOutcome::ApplyContinueAndWarn(cmd, note) => {
                 if self.apply_and_continue(cmd, tool, before, doc) {
-                    self.cmdline.info(note);
+                    self.cmdline.warn_near_cursor(note);
                 }
             }
             StepOutcome::ApplyAndRemember(cmd, settings) => {
@@ -1544,7 +1565,8 @@ impl Session {
             StepOutcome::EditComponent(instance) => {
                 let shown = unseen::Before::new(doc, [instance]);
                 match EditSession::enter(doc, instance) {
-                    Ok(session) => {
+                    Ok(mut session) => {
+                        session.follows = self.settings.dimensions_follow;
                         self.leave_selection();
                         let before = self.editing.replace(session.clone());
                         self.edit_history.push(before, Some(session));
@@ -1647,6 +1669,16 @@ impl Session {
         }
     }
 
+    /// 図形に付いてきた・こなかった寸法のことを言う。
+    fn tell_dimensions(&mut self, notes: dimension_notes::Notes) {
+        if let Some(text) = notes.changed {
+            self.cmdline.info(text);
+        }
+        if let Some(text) = notes.left {
+            self.cmdline.warn_moving_down(text);
+        }
+    }
+
     /// 図面へ適用し、できたかを返す。できなければエラーを出す。
     fn apply(
         &mut self,
@@ -1655,24 +1687,9 @@ impl Session {
         doc: &mut Document,
     ) -> bool {
         let follows = self.settings.dimensions_follow;
-        let mut dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
-        let cmd = if follows {
-            let cmd = FollowDimensions::new(cmd);
-            if let Some(dims) = &mut dims {
-                dims.watch(&cmd);
-            }
-            Box::new(cmd)
-        } else {
-            cmd
-        };
-        let applied = match doc.apply(cmd) {
-            Ok(()) => {
-                if let Some(text) = dims.as_ref().and_then(|d| d.changed(doc)) {
-                    self.cmdline.info(text);
-                }
-                if let Some(text) = dims.as_ref().and_then(|d| d.left_behind()) {
-                    self.cmdline.warn_moving_down(text);
-                }
+        let applied = match dimension_notes::apply(doc, cmd, follows) {
+            Ok(notes) => {
+                self.tell_dimensions(notes);
                 true
             }
             Err(e) => {
@@ -3728,13 +3745,14 @@ mod flow_tests {
 
     /// 交わらない 2 本を指定したらエラーになり、図面は変わらないこと。
     #[test]
-    fn fillet_on_parallel_lines_reports_an_error() {
+    fn chamfer_on_parallel_lines_reports_an_error() {
         let (mut s, mut doc) = setup();
         draw_line(&mut s, &mut doc, "0,0", "10,0");
         draw_line(&mut s, &mut doc, "0,5", "10,5");
 
-        feed(&mut s, &mut doc, "F");
-        feed(&mut s, &mut doc, "R");
+        feed(&mut s, &mut doc, "CHA");
+        feed(&mut s, &mut doc, "D");
+        feed(&mut s, &mut doc, "1");
         feed(&mut s, &mut doc, "1");
         click(&mut s, &mut doc, 5.0, 0.0);
         click(&mut s, &mut doc, 5.0, 5.0);

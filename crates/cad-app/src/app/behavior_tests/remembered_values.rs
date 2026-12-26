@@ -94,10 +94,7 @@ fn corner_commands_show_their_values_from_the_start() {
         "1 本目の線をクリック [半径(R)=5/ポリライン全体(P)] <Enter で終了>:"
     ));
     click_model(&mut h, on_across);
-    assert!(shows(
-        &h,
-        "2 本目の線をクリック [半径(R)=5] <Shift を押している間は角をつなぐ>:"
-    ));
+    assert!(shows(&h, "2 本目の線をクリック [半径(R)=5]:"));
     click_model(&mut h, on_up);
     run(&mut h, "");
     run(&mut h, "FILLET");
@@ -129,10 +126,7 @@ fn corner_commands_show_their_values_from_the_start() {
         "1 本目の線をクリック [距離(D)=3, 1.25/ポリライン全体(P)] <Enter で終了>:"
     ));
     click_model(&mut h, on_across);
-    assert!(shows(
-        &h,
-        "2 本目の線をクリック [距離(D)=3, 1.25] <Shift を押している間は角をつなぐ>:"
-    ));
+    assert!(shows(&h, "2 本目の線をクリック [距離(D)=3, 1.25]:"));
     run(&mut h, "D");
     assert!(shows(
         &h,
@@ -140,10 +134,7 @@ fn corner_commands_show_their_values_from_the_start() {
     ));
     run(&mut h, "");
     assert!(
-        shows(
-            &h,
-            "2 本目の線をクリック [距離(D)=3, 1.25] <Shift を押している間は角をつなぐ>:"
-        ),
+        shows(&h, "2 本目の線をクリック [距離(D)=3, 1.25]:"),
         "書いてあるとおり、両方そのまま"
     );
     assert_eq!(errors(&h), Vec::<String>::new());
