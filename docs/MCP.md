@@ -141,7 +141,8 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `radius` / `diameter` | `center`, `on`（円周の上の点） |
 | `angle` | `vertex`, `start`, `end`, `arc_at`（弧が通る点。この点のある側の角を測る） |
 
-どれにも `template`（文字のひな形。`<>` が測った値になる）・`text_at`（文字の位置）・`scale`（その寸法だけの大きさ）・
+どれにも `template`（文字のひな形。`<>` が測った値になる）・`text_at`（文字の位置）・
+`text_place`（`above` = 線の上 / `between` = 線を切って間に / `level` = 線を切って間に水平に。省くと図面の既定）・`scale`（その寸法だけの大きさ）・
 `measure_factor`（測った長さに掛ける倍率）を付けられます。
 付けた後の寸法は、動かすこと・消すことはできますが、`modify_entities` では変えられません。
 

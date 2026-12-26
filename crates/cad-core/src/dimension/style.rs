@@ -20,6 +20,8 @@ pub struct DimStyle {
     pub ext_overrun: f64,
     /// 文字と寸法線の離れ。0 以上。
     pub text_gap: f64,
+    /// 文字の位置。
+    pub text_place: TextPlace,
     /// 尺度。紙の 1mm が図面でいくつか（1:100 なら 100）。正。
     pub scale: f64,
     /// 長さの小数の桁。[`Self::MAX_DECIMALS`] まで。
@@ -78,6 +80,35 @@ impl ArrowShape {
     }
 }
 
+/// 寸法線に対する、文字の位置（ADR-0090）。
+///
+/// 半径・直径を円の外から指すときの文字は、どれでも水平にする。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextPlace {
+    /// 線の上に、線に沿わせて置く。
+    #[default]
+    Above,
+    /// 線の間に、線に沿わせて置く。線は、文字の所で切る。
+    Between,
+    /// 線の間に、いつも水平に置く。線は、文字の所で切る。
+    Level,
+}
+
+impl TextPlace {
+    /// 全部の位置。
+    pub const ALL: [Self; 3] = [Self::Above, Self::Between, Self::Level];
+
+    /// 画面に出す名前。
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Above => "線の上",
+            Self::Between => "線の間",
+            Self::Level => "線の間（水平）",
+        }
+    }
+}
+
 impl Default for DimStyle {
     fn default() -> Self {
         Self {
@@ -87,6 +118,7 @@ impl Default for DimStyle {
             ext_offset: 1.0,
             ext_overrun: 1.5,
             text_gap: 0.6,
+            text_place: TextPlace::Above,
             scale: 1.0,
             decimals: 2,
             angle_decimals: 1,

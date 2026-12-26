@@ -28,7 +28,7 @@ use crate::command::{
     SetDefinitionParams, SetDrawingSettings, SetLayerProperties,
 };
 use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Slot, Value};
-use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
+use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension, TextPlace};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
@@ -42,10 +42,11 @@ use crate::settings::DrawingSettings;
 use crate::text::{HAlign, Text, TextAlign, VAlign};
 
 use super::{
-    color_tag, dim_flags, dim_shape, expr_tag, hatch_fill, kind, layer_flags, linetype, option_tag,
-    param_type, placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES,
-    VERSION_WITH_COMPONENTS, VERSION_WITH_DIMENSIONS, VERSION_WITH_HATCHES, VERSION_WITH_PARAMS,
-    VERSION_WITH_SETTINGS, VERSION_WITH_TEXT,
+    color_tag, dim_flags, dim_shape, dim_text_place, expr_tag, hatch_fill, kind, layer_flags,
+    linetype, option_tag, param_type, placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC,
+    VERSION_WITH_BULGES, VERSION_WITH_COMPONENTS, VERSION_WITH_DIMENSIONS,
+    VERSION_WITH_DIM_TEXT_PLACE, VERSION_WITH_HATCHES, VERSION_WITH_PARAMS, VERSION_WITH_SETTINGS,
+    VERSION_WITH_TEXT,
 };
 
 /// 読み取ったレイヤ 1 件。
@@ -200,7 +201,7 @@ pub fn read_with_warnings(bytes: &[u8]) -> Result<(Document, Vec<String>)> {
     }
 
     let settings = if version >= VERSION_WITH_SETTINGS {
-        read_settings(&mut r, layers.len())?
+        read_settings(&mut r, version, layers.len())?
     } else {
         SettingsRecord::default()
     };
@@ -275,11 +276,11 @@ pub fn read_file_with_warnings(path: &Path) -> Result<(Document, Vec<String>)> {
 }
 
 /// 図面の設定を読む。
-fn read_settings(r: &mut Reader<'_>, layer_count: usize) -> Result<SettingsRecord> {
+fn read_settings(r: &mut Reader<'_>, version: u32, layer_count: usize) -> Result<SettingsRecord> {
     let current_layer = Some(r.count()?).filter(|index| *index < layer_count);
     let dim_style = match r.u8()? {
         option_tag::NONE => None,
-        option_tag::SOME => Some(read_dim_style(r)?),
+        option_tag::SOME => Some(read_dim_style(r, version)?),
         other => return Err(r.error(format!("寸法の見た目の有無が不正です: {other}"))),
     };
     Ok(SettingsRecord {
@@ -434,7 +435,7 @@ fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
             Ok(GeomRecord::Plain(Geometry::Text(text)))
         }
         kind::DIMENSION if version >= VERSION_WITH_DIMENSIONS => {
-            let dimension = read_dimension(r)?;
+            let dimension = read_dimension(r, version)?;
             dimension
                 .validate_values()
                 .map_err(|e| r.error(format!("寸法が妥当ではありません: {e}")))?;
@@ -528,7 +529,7 @@ fn read_hatch(r: &mut Reader<'_>) -> Result<Hatch> {
     Ok(Hatch { loops, fill })
 }
 
-fn read_dimension(r: &mut Reader<'_>) -> Result<Dimension> {
+fn read_dimension(r: &mut Reader<'_>, version: u32) -> Result<Dimension> {
     let shape = match r.u8()? {
         dim_shape::LINEAR => DimShape::Linear {
             a: r.point()?,
@@ -556,11 +557,11 @@ fn read_dimension(r: &mut Reader<'_>) -> Result<Dimension> {
         shape,
         text: r.option(Reader::string)?,
         text_at: r.option(Reader::point)?,
-        style: read_dim_style(r)?,
+        style: read_dim_style(r, version)?,
     })
 }
 
-fn read_dim_style(r: &mut Reader<'_>) -> Result<DimStyle> {
+fn read_dim_style(r: &mut Reader<'_>, version: u32) -> Result<DimStyle> {
     let text_height = r.f64()?;
     let arrow_size = r.f64()?;
     let ext_offset = r.f64()?;
@@ -585,6 +586,16 @@ fn read_dim_style(r: &mut Reader<'_>) -> Result<DimStyle> {
             "寸法に未定義のフラグビットがあります: {unknown:#04x}"
         )));
     }
+    let text_place = if version >= VERSION_WITH_DIM_TEXT_PLACE {
+        match r.u8()? {
+            dim_text_place::ABOVE => TextPlace::Above,
+            dim_text_place::BETWEEN => TextPlace::Between,
+            dim_text_place::LEVEL => TextPlace::Level,
+            other => return Err(r.error(format!("未知の寸法の文字の位置です: {other}"))),
+        }
+    } else {
+        TextPlace::Above
+    };
     Ok(DimStyle {
         text_height,
         arrow_size,
@@ -592,6 +603,7 @@ fn read_dim_style(r: &mut Reader<'_>) -> Result<DimStyle> {
         ext_offset,
         ext_overrun,
         text_gap,
+        text_place,
         scale,
         decimals,
         angle_decimals,

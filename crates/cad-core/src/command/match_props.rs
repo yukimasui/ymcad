@@ -83,6 +83,7 @@ impl Command for MatchProperties {
 mod tests {
     use super::*;
     use crate::command::{AddEntities, AddLayer};
+    use crate::dimension::{DimShape, DimStyle, Dimension, TextPlace};
     use crate::geom::{Line, Point2};
     use crate::text::Text;
     use crate::{AciColor, ColorSpec, Document, LayerId};
@@ -122,6 +123,37 @@ mod tests {
         doc.undo().unwrap();
         let back: Vec<Entity> = doc.entities().iter().map(|(_, e)| e.clone()).collect();
         assert_eq!(back, before);
+    }
+
+    /// 寸法の文字の位置（線の上・線の間）も写る。値と、手で動かした文字の場所は変わらない。
+    #[test]
+    fn the_text_place_of_a_dimension_is_copied() {
+        let dimension = |length: f64, text_place: TextPlace| {
+            let shape = DimShape::Linear {
+                a: Point2::ORIGIN,
+                b: Point2::new(length, 0.0),
+                angle: None,
+                line_at: Point2::new(0.0, 10.0),
+            };
+            let style = DimStyle {
+                text_place,
+                ..DimStyle::default()
+            };
+            Dimension::new(shape, style)
+        };
+        let entity = |dim: &Dimension| {
+            let geom = Geometry::Dimension(Box::new(dim.clone()));
+            Entity::new(geom, LayerId::ZERO)
+        };
+        for place in TextPlace::ALL {
+            let source = entity(&dimension(100.0, place));
+            for other in TextPlace::ALL {
+                let moved = dimension(40.0, other).with_text_at(Point2::new(5.0, 30.0));
+                let mut expected = moved.clone();
+                expected.style.text_place = place;
+                assert_eq!(matched(&source, &entity(&moved)), entity(&expected));
+            }
+        }
     }
 
     /// 1 つでも写せなければ、どれも変えない。
