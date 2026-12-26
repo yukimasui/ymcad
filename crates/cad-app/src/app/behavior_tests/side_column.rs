@@ -345,6 +345,55 @@ fn pressing_the_layer_panel_finishes_what_was_being_typed() {
     assert!(!h.state().doc.layers().get(last).expect("L0").visible);
 }
 
+/// 打ちかけのままコンポーネントの「配置」を押しても、値が確定してから INSERT が始まる。
+#[test]
+fn placing_a_component_finishes_what_was_being_typed() {
+    use cad_core::command::DefineComponent;
+    use cad_core::geom::{Line, Point2};
+    use cad_core::{Entity, Geometry, LayerId};
+
+    let mut h = three_open(1);
+    let line = Line::new(Point2::ORIGIN, Point2::new(20.0, 0.0));
+    let leaf = Entity::new(Geometry::Line(line), LayerId::ZERO);
+    let define = DefineComponent::new("COMPONENT", "扉", Point2::ORIGIN, vec![leaf]);
+    h.state_mut().doc.apply(Box::new(define)).expect("定義");
+    let id = typing_a_length(&mut h);
+    let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "配置");
+    let at = button.rect().center();
+    click(&mut h, at);
+    assert!(length_is_123(&h, id));
+    assert_eq!(h.state().session.prompt(), "挿入位置を指定:");
+}
+
+/// 読めない値を打ったままレイヤパネルを押す・たたむと、値が入らなかった理由を履歴に 1 行残す。
+#[test]
+fn an_unreadable_value_leaves_its_reason_in_the_history() {
+    for fold in [false, true] {
+        let mut h = three_open(1);
+        let id = typing_a_length(&mut h);
+        let before = super::properties::edit::line_of(&h, id).length();
+        type_text(&mut h, "abc");
+        let at = if fold {
+            place(&h, Part::Properties).0.center()
+        } else {
+            let body = place(&h, Part::Layers).1;
+            let checks = h.query_all_by_role(egui::accesskit::Role::CheckBox);
+            let mut checks = checks.map(|n| n.rect().center());
+            checks.find(|at| body.contains(*at)).expect("表示の欄")
+        };
+        click(&mut h, at);
+        let lines = h.state().session.cmdline.history();
+        let told = lines.filter(|l| l.text.starts_with("打った値は入りませんでした: 数値として"));
+        assert_eq!(told.count(), 1, "たたむ {fold}");
+        let after = super::properties::edit::line_of(&h, id).length();
+        assert!(close_to_length(before, after));
+    }
+}
+
+fn close_to_length(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.01
+}
+
 /// たたんだ見出しは、押した所に残る。同じ所をもう一度押すと開く。余りは列の下に空く。
 #[test]
 fn a_folded_header_stays_under_the_pointer() {
