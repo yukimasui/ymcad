@@ -20,6 +20,8 @@
 //! パネルは [`Command`] を返すだけで、適用は呼び出し側が行う
 //! （`docs/DECISIONS.md` の ADR-0012。レイヤパネルと同じ）。
 
+use std::cell::Cell;
+
 use cad_core::command::{SetDefinitionParams, SetInstanceOverride};
 use cad_core::component::{DefinitionId, ParamDecl};
 use cad_core::expr::{ParamType, Value};
@@ -82,6 +84,18 @@ pub struct ComponentPanel {
     open: bool,
     /// 新しいパラメータの下書き。
     draft: ParamDraft,
+    /// パラメータの値の欄に打って、入らなかった理由。
+    note: Option<ValueNote>,
+}
+
+/// 値の欄に打った文字が入らなかった理由。
+#[derive(Debug)]
+struct ValueNote {
+    instance: EntityId,
+    param: String,
+    text: String,
+    /// 欄を離れたときの図面の版。打っている途中は `None` で、まだ出さない。
+    shown_at: Option<u64>,
 }
 
 impl ComponentPanel {
@@ -119,7 +133,7 @@ impl ComponentPanel {
 
         Self::show_definitions(ui, doc, editing, &mut request);
         ui.separator();
-        Self::show_parameters(ui, doc, selection, &mut commands);
+        self.show_parameters(ui, doc, selection, &mut commands);
 
         // 宣言は「いま対象になっている定義」に対して行う。
         // パネル専用の選択状態を増やさずに済む。
@@ -168,6 +182,7 @@ impl ComponentPanel {
 
     /// 選択中のインスタンスのパラメータ。
     fn show_parameters(
+        &mut self,
         ui: &mut egui::Ui,
         doc: &Document,
         selection: &Selection,
@@ -176,6 +191,11 @@ impl ComponentPanel {
         ui.label("パラメータ");
 
         let targets = selected_instances(doc, selection);
+        // 別のものを選んだ、値が変わった（Undo など）なら、前の理由は古い。
+        let revision = doc.revision();
+        self.note.take_if(|n| {
+            targets.first() != Some(&n.instance) || n.shown_at.is_some_and(|at| at != revision)
+        });
         if targets.is_empty() {
             ui.weak("（図面に置いたものを選ぶと、ここに出ます）");
             return;
@@ -216,17 +236,24 @@ impl ComponentPanel {
         for decl in &def.params {
             let overridden = inst.overrides.contains_key(&decl.name);
             let current = env.get(&decl.name).cloned();
-            Self::show_param_row(ui, &targets, decl, current, overridden, commands);
+            self.show_param_row(ui, &targets, decl, current, overridden, revision, commands);
+            let note = self.note.as_ref();
+            if let Some(note) = note.filter(|n| n.param == decl.name && n.shown_at.is_some()) {
+                ui.colored_label(ui.visuals().error_fg_color, &note.text);
+            }
         }
     }
 
     /// パラメータ 1 行。
+    #[allow(clippy::too_many_arguments)]
     fn show_param_row(
+        &mut self,
         ui: &mut egui::Ui,
         targets: &[EntityId],
         decl: &ParamDecl,
         current: Option<Value>,
         overridden: bool,
+        revision: u64,
         commands: &mut Vec<Box<dyn Command>>,
     ) {
         // 狭いパネル（3 枚を開いたとき）でも中身が切れないよう、収まらなければ折り返す。
@@ -243,7 +270,7 @@ impl ComponentPanel {
                 return;
             };
 
-            if let Some(new_value) = Self::value_widget(ui, decl, &value) {
+            if let Some(new_value) = self.value_widget(ui, targets[0], decl, &value, revision) {
                 // 選択中のすべてへ流す。1 つだけならこれまでと同じ。
                 for target in targets {
                     commands.push(Box::new(SetInstanceOverride::set(
@@ -399,10 +426,24 @@ impl ComponentPanel {
     /// 型に応じた入力欄。値が変わったら新しい値を返す。
     ///
     /// **文字を打たせない。** 数値はドラッグ、真偽はチェック、選択は一覧。
-    fn value_widget(ui: &mut egui::Ui, decl: &ParamDecl, value: &Value) -> Option<Value> {
+    fn value_widget(
+        &mut self,
+        ui: &mut egui::Ui,
+        instance: EntityId,
+        decl: &ParamDecl,
+        value: &Value,
+        revision: u64,
+    ) -> Option<Value> {
         match (&decl.ty, value) {
             (ParamType::Number, Value::Number(n)) => {
                 let mut v = *n;
+                // このフレームで打った文字を読んだ結果。読めなければ理由。
+                let read = Cell::new(None);
+                let typed_value = |text: &str| {
+                    let value = read_typed(text);
+                    read.set(Some(value.as_ref().err().cloned()));
+                    value.ok()
+                };
                 let response = match decl.range {
                     // 範囲があるならスライダ。端が見えるので操作しやすい。
                     Some((lo, hi)) => ui.add(
@@ -416,6 +457,7 @@ impl ComponentPanel {
                             .custom_parser(typed_value),
                     ),
                 };
+                self.note_unread_value(ui, &response, instance, decl, read.take(), revision);
                 // `changed()` はドラッグ中も真になる。コマンドは 1 手ずつ積まれるが、
                 // Undo で 1 段ずつ戻るのは「動かした量が戻る」ので自然。
                 (response.changed() && v != *n).then_some(Value::Number(v))
@@ -448,9 +490,59 @@ impl ComponentPanel {
     }
 }
 
+impl ComponentPanel {
+    /// 値の欄に打った文字が読めなかった理由を覚え、欄を離れたら出す。
+    ///
+    /// `read` はこのフレームで読んだ結果（読んでいなければ `None`、読めたら `Some(None)`）。
+    /// フォーカスが外れた後にも `DragValue` が打ちかけの文字を読み直すので、打っている間だけ覚える。
+    fn note_unread_value(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        instance: EntityId,
+        decl: &ParamDecl,
+        read: Option<Option<String>>,
+        revision: u64,
+    ) {
+        if response.gained_focus() || response.dragged() {
+            self.note = None;
+        }
+        if response.has_focus() || response.lost_focus() {
+            match read {
+                Some(Some(text)) if response.has_focus() => {
+                    self.note = Some(ValueNote {
+                        instance,
+                        param: decl.name.clone(),
+                        text,
+                        shown_at: None,
+                    });
+                }
+                Some(None) => self.note = None,
+                _ => {}
+            }
+        }
+        if response.lost_focus() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.note = None;
+            } else if let Some(note) = self.note.as_mut().filter(|n| n.param == decl.name) {
+                note.shown_at = Some(revision);
+            }
+        }
+    }
+}
+
 /// 数値の欄に打たれた数値か式の値（ADR-0073）。束縛にはせず、計算した値だけを入れる。
 fn typed_value(text: &str) -> Option<f64> {
-    read_value(text).ok().map(|(v, _)| v)
+    read_typed(text).ok()
+}
+
+/// [`typed_value`] と同じ。読めなければ理由。桁を空白で区切った `1 000` は、空白を除いて読む。
+fn read_typed(text: &str) -> Result<f64, String> {
+    let read = read_value(text).or_else(|why| {
+        let joined: String = text.split_whitespace().collect();
+        read_value(&joined).map_err(|_| why)
+    });
+    read.map(|(v, _)| v)
 }
 
 impl ParamDraft {

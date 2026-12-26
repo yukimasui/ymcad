@@ -175,9 +175,8 @@ fn a_click_confirms_the_calculated_distance() {
     assert!(eq_len(drawn[1].a.y, 12.5), "{:?}", drawn[1]);
 }
 
-/// コンポーネントのパネルの、パラメータの値の欄にも式を使える。束縛にはならず、答えの値が入る。
-#[test]
-fn a_parameter_value_can_be_an_expression() {
+/// パラメータ `幅`（900）を持つ配置を 1 つ選び、コンポーネントのパネルを開く。返すのは `幅` の欄。
+fn with_a_parameter() -> (Harness<'static, CadApp>, egui::Rect) {
     let mut h = app_with_dynamic(true);
     hover(&mut h, P1);
     for text in ["L", "0,0", "100,0"] {
@@ -201,13 +200,54 @@ fn a_parameter_value_can_be_an_expression() {
         .find(|n| n.value().is_some_and(|v| v.starts_with("900")))
         .expect("幅の欄")
         .rect();
-    click(&mut h, field.center());
-    type_text(&mut h, "100/3");
-    press(&mut h, Key::Enter);
+    (h, field)
+}
+
+fn width(h: &Harness<'_, CadApp>) -> Option<Value> {
     let (_, placed) = h.state().doc.entities().iter().last().expect("配置");
     let Geometry::Instance(placed) = &placed.geom else {
         panic!("配置ではない");
     };
-    let expected = Value::Number(100.0 / 3.0);
-    assert_eq!(placed.overrides.get("幅"), Some(&expected));
+    placed.overrides.get("幅").cloned()
+}
+
+/// コンポーネントのパネルの、パラメータの値の欄にも式を使える。束縛にはならず、答えの値が入る。
+#[test]
+fn a_parameter_value_can_be_an_expression() {
+    let (mut h, field) = with_a_parameter();
+    click(&mut h, field.center());
+    type_text(&mut h, "100/3");
+    press(&mut h, Key::Enter);
+    assert_eq!(width(&h), Some(Value::Number(100.0 / 3.0)));
+    // 桁を空白で区切った数値も、今までどおり読む。
+    click(&mut h, field.center());
+    type_text(&mut h, "1 000");
+    press(&mut h, Key::Enter);
+    assert_eq!(width(&h), Some(Value::Number(1000.0)));
+}
+
+/// パラメータの値の欄に読めないものを打って確定すると、行の下に理由が出る。Esc では出ず、
+/// 次に打ち始めると消える。
+#[test]
+fn an_unreadable_parameter_value_tells_why() {
+    let (mut h, field) = with_a_parameter();
+    for (text, why) in [
+        ("1/0", "0 で割れません"),
+        ("(1+2", "式が途中です"),
+        ("abc", "数値として読めません"),
+    ] {
+        let told = |h: &Harness<'_, CadApp>| h.query_by_label_contains(why).is_some();
+        click(&mut h, field.center());
+        type_text(&mut h, text);
+        assert!(!told(&h), "{text}: 打っている途中");
+        press(&mut h, Key::Enter);
+        settle(&mut h);
+        assert!(told(&h), "{text}");
+        click(&mut h, field.center());
+        assert!(!told(&h), "{text}: 打ち直し");
+        type_text(&mut h, text);
+        press(&mut h, Key::Escape);
+        settle(&mut h);
+        assert!(!told(&h), "{text}: 取り消し");
+    }
 }
