@@ -304,6 +304,8 @@ pub fn draw_entities(
         painter.extend(shapes.iter().cloned());
         return;
     }
+    // 三角形は何十 MB にもなる。作る間、前のものを持ち続けない。
+    resolved.drop_layer();
     let sheet = Sheet::new(doc, vp, selection, editing, background);
     let ink = MeshInk::new(key.ink);
     sheet.draw_fills(&ink, doc, resolved);

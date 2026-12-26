@@ -154,6 +154,11 @@ impl ResolvedInstances {
         self.layer = Some(layer);
     }
 
+    /// 描いた結果の控えを捨てる。
+    pub fn drop_layer(&mut self) {
+        self.layer = None;
+    }
+
     /// 塗りを描くための形を取り出す。描き終えたら [`Self::put_hatch_shapes`] で返す
     /// （描く間は、中身を借りたまま形を作る）。
     pub fn take_hatch_shapes(&mut self) -> HatchShapes {

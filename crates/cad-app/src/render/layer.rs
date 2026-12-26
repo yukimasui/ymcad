@@ -85,8 +85,9 @@ pub fn joined(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
             let mut all = egui::Mesh::with_texture(run[0].texture_id);
             all.reserve_vertices(run.iter().map(|m| m.vertices.len()).sum());
             all.reserve_triangles(run.iter().map(|m| m.indices.len() / 3).sum());
-            run.iter().for_each(|m| all.append_ref(m));
-            run = vec![all.into()];
+            // 写したものから捨てる。
+            run.drain(..).for_each(|m| all.append_ref(&m));
+            run.push(all.into());
         }
         joined.extend(run.into_iter().map(egui::Shape::Mesh));
     }
