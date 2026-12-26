@@ -10,6 +10,7 @@ use super::print::{click_label, is_open, save_as, wait_for};
 use super::{press, settle, type_text, CadApp};
 use crate::cmdline::LineKind;
 use crate::file_dialog::{DialogReply, DialogRequest, FakeDialogs};
+use crate::notice::Notice;
 use crate::print::{FileKind, PaperChoice, Target};
 use crate::test_util::TempDir;
 
@@ -202,4 +203,42 @@ fn an_empty_drawing_has_nothing_to_export() {
     assert!(errors
         .iter()
         .any(|l| l.contains("書き出す図形がありません")));
+}
+
+/// 前の PNG を作っている間は、次の PNG を始めない。理由を出し、終われば保存できる。
+#[test]
+fn images_are_made_one_at_a_time() {
+    let (mut h, dialogs) = opened();
+    let reason = "前の PNG を作っています";
+    assert!(!shows(&h, reason));
+    let done = h.state_mut().files.print().pretend_to_make_an_image();
+    settle(&mut h);
+    assert!(shows(&h, reason));
+    press(&mut h, egui::Key::Enter);
+    assert!(is_open(&h) && dialogs.opened().is_empty());
+
+    done.send(Ok(Notice::new("前の PNG"))).expect("届く");
+    settle(&mut h);
+    assert!(!shows(&h, reason));
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(dialogs.opened().len(), 1);
+}
+
+/// SVG を選んで `.png` と名前を付けても、2 枚は同時に作らない。窓に戻って理由を出す。
+#[test]
+fn a_png_name_does_not_start_a_second_image() {
+    let dir = TempDir::new("export_second");
+    let (mut h, dialogs) = app_with_fake_dialogs();
+    draw_a_line(&mut h);
+    let desk = h.state_mut().files.print();
+    let mut settings = desk.settings();
+    settings.export = FileKind::Svg;
+    desk.set_settings(settings);
+    let _done = desk.pretend_to_make_an_image();
+    export(&mut h);
+    assert!(!shows(&h, "前の PNG を作っています"), "SVG は書ける");
+    let path = dir.join("図.png");
+    save_as(&mut h, &dialogs, &path);
+    assert!(is_open(&h) && shows(&h, "前の PNG を作っています"));
+    assert!(!path.exists());
 }

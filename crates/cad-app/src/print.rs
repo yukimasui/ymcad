@@ -319,6 +319,15 @@ impl PrintDesk {
         self.area = Some(area);
     }
 
+    /// PNG を作り始めたことにする。返したものへ結果を送ると終わる。
+    #[cfg(test)]
+    pub fn pretend_to_make_an_image(&mut self) -> mpsc::Sender<Result<Notice, String>> {
+        let (tx, done) = mpsc::channel();
+        let what = FileKind::Png.saving();
+        self.jobs.push(Job { done, what });
+        tx
+    }
+
     /// 見本に出ている線と塗りの数。
     #[cfg(test)]
     pub fn shown_marks(&self) -> Option<usize> {
@@ -400,7 +409,8 @@ impl PrintDesk {
     /// 窓を描く。決まったら返す。ファイルの名前を決めている間も、窓は残っている（やめたら戻る）。
     pub fn show(&mut self, ctx: &egui::Context, doc: &Document) -> Option<Decision> {
         let window = self.window.as_mut().filter(|_| !self.picking)?;
-        match window.show(ctx, doc, self.area, &self.cups)? {
+        let is_busy = is_making_image(&self.jobs);
+        match window.show(ctx, doc, self.area, &self.cups, is_busy)? {
             Press::Cancel => {
                 self.close();
                 None
@@ -467,8 +477,17 @@ impl PrintDesk {
 
     /// 窓で決めたとおりのファイルを `path` に書き始める。何を書くかは、拡張子で決まる。
     /// 時間のかかるものは、始めたことを知らせる文を返す。
+    ///
+    /// 前の PNG を作っている間に、別の形を選んで `.png` と名前を付けたときは、始めずに窓へ戻る。窓に理由が出る。
     pub fn save(&mut self, ctx: &egui::Context, path: PathBuf, doc: &Document) -> Option<Notice> {
         let kind = FileKind::of(&path).unwrap_or(FileKind::Pdf);
+        if kind == FileKind::Png && is_making_image(&self.jobs) {
+            if let Some(window) = &mut self.window {
+                window.choose(Target::File(kind));
+            }
+            ctx.request_repaint();
+            return None;
+        }
         let (sheet, label, settings, _) = self.take_sheet(Target::File(kind))?;
         let title = title_of(doc);
         let started = (kind == FileKind::Png).then(|| Notice::new("PNG を作っています…"));
@@ -554,6 +573,11 @@ impl PrintDesk {
         });
         results.flatten().collect()
     }
+}
+
+/// PNG を作っている途中か。大きな画像では 1 枚に 1 GB を超えるメモリが要るので、2 枚を同時に作らない。
+fn is_making_image(jobs: &[Job]) -> bool {
+    jobs.iter().any(|job| job.what == FileKind::Png.saving())
 }
 
 /// PDF の題と、印刷の待ち行列に出る名前。

@@ -200,6 +200,11 @@ impl PrintWindow {
         self.settings.target.clone()
     }
 
+    /// 出し先を替える。
+    pub fn choose(&mut self, target: Target) {
+        self.settings.target = target;
+    }
+
     #[cfg(test)]
     pub fn shown_marks(&self) -> Option<usize> {
         let sheet = self.made.as_ref()?.sheet.as_ref();
@@ -211,13 +216,14 @@ impl PrintWindow {
         self.made?.sheet.ok()
     }
 
-    /// 窓を描く。押されたら返す。`area` は、図面の上で囲んだ範囲。
+    /// 窓を描く。押されたら返す。`area` は、図面の上で囲んだ範囲。`is_making_image` は、前の PNG を作っている途中か。
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         doc: &Document,
         area: Option<Aabb>,
         cups: &Cups,
+        is_making_image: bool,
     ) -> Option<Press> {
         if self.purpose == Purpose::Print {
             self.search_printers(ctx, cups);
@@ -283,7 +289,7 @@ impl PrintWindow {
                     egui::pos2(left.left(), bottom),
                 ));
                 ui.add_space(8.0);
-                let ready = self.status(ui, problem);
+                let ready = self.status(ui, problem, is_making_image);
                 ui.add_space(8.0);
                 self.buttons(ui, ready, enter, &mut press);
             });
@@ -695,7 +701,12 @@ impl PrintWindow {
     /// 紙の大きさと尺度、直したほうがよいこと。
     ///
     /// 行の数を変えない。変わると、ボタンの場所が動く。
-    fn status(&mut self, ui: &mut egui::Ui, problem: Option<String>) -> Readiness {
+    fn status(
+        &mut self,
+        ui: &mut egui::Ui,
+        problem: Option<String>,
+        is_making_image: bool,
+    ) -> Readiness {
         let (warn, error) = (ui.visuals().warn_fg_color, ui.visuals().error_fg_color);
         let problem = problem.or_else(|| self.printer_problem());
         let mut advice: Option<(egui::Color32, String)> = None;
@@ -764,6 +775,11 @@ impl PrintWindow {
                     }
                 }
             }
+        }
+        if ready && is_making_image && self.settings.target == Target::File(FileKind::Png) {
+            ready = false;
+            let text = "前の PNG を作っています。終わると保存できます";
+            advice = Some((warn, text.to_owned()));
         }
         if let Some(problem) = problem {
             advice = Some((error, problem));
