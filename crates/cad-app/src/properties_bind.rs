@@ -163,6 +163,8 @@ pub fn source(kind: Kind, key: Key) -> Option<Source> {
             N(F::DimTextHeight | F::DimArrowSize | F::DimScale | F::DimDecimals | F::DimFactor),
         ) => Source::Unbindable,
 
+        (Kind::Hatch, N(F::HatchAngle | F::HatchSpacing)) => Source::Unbindable,
+
         _ => return None,
     })
 }
@@ -518,6 +520,8 @@ mod tests {
             F::DimScale,
             F::DimDecimals,
             F::DimFactor,
+            F::HatchAngle,
+            F::HatchSpacing,
         ];
         // 列挙の漏れを型で検出する（変種を足すとここで網羅されずに落ちる）。
         for f in fields {
@@ -551,7 +555,9 @@ mod tests {
                 | F::DimArrowSize
                 | F::DimScale
                 | F::DimDecimals
-                | F::DimFactor => {}
+                | F::DimFactor
+                | F::HatchAngle
+                | F::HatchSpacing => {}
             }
         }
         let toggles = [Toggle::Closed, Toggle::Flipped];

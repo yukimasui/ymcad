@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use cad_core::component::{self, DefinitionTable, ShownPart};
-use cad_core::geom::{intersect, Aabb, Line, Point2};
+use cad_core::geom::{intersect, Aabb, Hatch, Line, Point2, Polyline};
 use cad_core::{Dimension, Document, Entity, EntityId, Geometry, GroupId, Text};
 
 /// 選択中のエンティティ。
@@ -220,6 +220,7 @@ pub fn pick_at(doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> 
 ///
 /// - 非表示・ロックされたレイヤの要素、存在しない ID、`usable` でない図形は対象外
 /// - 拾い半径 `tolerance` の内側で **最も近いもの**。インスタンスは、見えている中身までの距離
+/// - **塗りは、ほかの図形が 1 つも拾えないときだけ**（ADR-0062）
 /// - 距離が同じなら **`EntityId` の大きいもの**（後から作られた = 手前に描かれるもの）
 ///
 /// 同じ距離の決め方を候補の並び順に頼らないので、空間インデックスが返す順序
@@ -257,7 +258,7 @@ fn nearest(
     tolerance: f64,
     accepts: &dyn Fn(&Entity) -> bool,
 ) -> Option<EntityId> {
-    let mut best: Option<(EntityId, f64)> = None;
+    let mut best: Option<(EntityId, (bool, f64))> = None;
     for id in candidates {
         let Some(entity) = doc.entities().get(id) else {
             continue;
@@ -265,19 +266,20 @@ fn nearest(
         if !accepts(entity) {
             continue;
         }
-        let distances = shown(doc, entity).map(|part| part.geom.dist_to(doc.definitions(), pos));
-        let Some(d) = distances.reduce(f64::min) else {
+        // 塗りかどうかを先に比べる。塗りの中は距離が 0 なので、距離だけで比べると、
+        // 塗りの上の線がどこを指しても選べない。
+        let hits = shown(doc, entity).filter_map(|part| {
+            let d = part.geom.dist_to(doc.definitions(), pos);
+            (d <= tolerance).then_some((matches!(*part.geom, Geometry::Hatch(_)), d))
+        });
+        let order = |a: &(bool, f64), b: &(bool, f64)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1));
+        let Some(hit) = hits.min_by(order) else {
             continue;
         };
-        if d.is_nan() || d > tolerance {
-            continue;
-        }
-        let better = match best {
-            None => true,
-            Some((bid, bd)) => d < bd || (d == bd && id > bid),
-        };
+        let better =
+            best.is_none_or(|(other, theirs)| order(&hit, &theirs).then(other.cmp(&id)).is_lt());
         if better {
-            best = Some((id, d));
+            best = Some((id, hit));
         }
     }
     best.map(|(id, _)| id)
@@ -434,6 +436,7 @@ fn crosses_rect(geom: &Geometry, rect: Aabb, defs: &DefinitionTable) -> bool {
     match geom {
         Geometry::Text(t) => return touches_text(t, rect),
         Geometry::Dimension(d) => return touches_dimension(d, rect),
+        Geometry::Hatch(h) => return touches_hatch(h, rect),
         _ => {}
     }
     rect_edges(rect)
@@ -478,6 +481,18 @@ fn touches_dimension(dim: &Dimension, rect: Aabb) -> bool {
         || touches_text(&parts.text, rect)
 }
 
+/// 矩形に、塗った所が入っているか。穴の中だけを囲んだ矩形では選ばない。
+fn touches_hatch(hatch: &Hatch, rect: Aabb) -> bool {
+    let edges = rect_edges(rect);
+    let crosses = |l: &Polyline| {
+        l.points().any(|p| rect.contains(p))
+            || edges
+                .iter()
+                .any(|edge| !intersect::line_polyline(edge, l).is_empty())
+    };
+    hatch.loops.iter().any(crosses) || hatch.is_inside(rect.min)
+}
+
 /// 矩形の 4 辺。
 fn rect_edges(rect: Aabb) -> [Line; 4] {
     let (min, max) = (rect.min, rect.max);
@@ -501,8 +516,8 @@ fn intersections(edge: &Line, geom: &Geometry) -> Vec<Point2> {
         Geometry::Arc(a) => intersect::line_arc(edge, a),
         Geometry::Xline(x) => intersect::xline_line(x, edge),
         Geometry::Polyline(p) => intersect::line_polyline(edge, p),
-        Geometry::Text(_) | Geometry::Dimension(_) => {
-            unreachable!("crosses_rect が、線と文字に分けて調べる")
+        Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Hatch(_) => {
+            unreachable!("crosses_rect が、先に調べる")
         }
         Geometry::Instance(_) => unreachable!("pick_in_rect が、見えている中身へ展開してから渡す"),
     }
@@ -517,7 +532,7 @@ mod tests {
         DefinitionTable::new()
     }
     use cad_core::command::AddEntities;
-    use cad_core::geom::{Circle, PolyVertex, Polyline};
+    use cad_core::geom::{Circle, HatchFill, PolyVertex};
     use cad_core::{Entity, LayerId};
 
     fn doc_with(geoms: Vec<Geometry>) -> Document {
@@ -810,6 +825,56 @@ mod tests {
         // 弧だけに掛かる矩形と、弦（線は無い）だけに掛かる矩形。
         assert_eq!(crossing(rect(4.0, -6.0, 6.0, -4.0)), 1);
         assert_eq!(crossing(rect(4.0, -1.0, 6.0, 1.0)), 0);
+    }
+
+    /// 塗りは、中のどこを押しても選べる。塗りの上や縁の線は、塗りより遠くても、あとで塗っても先に選べる。
+    #[test]
+    fn a_fill_is_picked_only_where_nothing_else_is() {
+        let ring = |a: f64, b: f64| Polyline::rectangle(Point2::new(a, a), Point2::new(b, b));
+        let fill = Hatch::new(vec![ring(0.0, 20.0), ring(12.0, 18.0)], HatchFill::Solid);
+        let fill = Geometry::Hatch(fill.expect("塗りになる"));
+        let edge = Geometry::Polyline(ring(0.0, 20.0));
+        let d = doc_with(vec![line(-5.0, 5.0, 25.0, 5.0), edge, fill]);
+        let ids: Vec<_> = d.entities().ids().collect();
+        let at = |x, y| pick_at(&d, Point2::new(x, y), 0.5);
+        assert_eq!(at(5.0, 9.0), Some(ids[2]), "中");
+        assert_eq!(at(5.0, 5.4), Some(ids[0]), "上の線の近く");
+        assert_eq!(at(0.3, 9.0), Some(ids[1]), "縁の線の近く");
+        assert_eq!(at(15.0, 15.0), None, "穴の中");
+        assert_eq!(at(11.0, 15.0), Some(ids[2]), "穴の外");
+
+        let only = |r, mode| pick_in_rect(&d, r, mode).contains(&ids[2]);
+        let (window, crossing) = (WindowMode::Window, WindowMode::Crossing);
+        assert!(only(rect(-1.0, -1.0, 21.0, 21.0), window));
+        assert!(!only(rect(-1.0, -1.0, 19.0, 21.0), window));
+        assert!(only(rect(7.0, 7.0, 8.0, 8.0), crossing), "塗った所の中だけ");
+        assert!(only(rect(11.0, 13.0, 13.0, 14.0), crossing), "穴の縁");
+        assert!(!only(rect(13.0, 13.0, 14.0, 14.0), crossing), "穴の中だけ");
+        assert!(!only(rect(21.0, 21.0, 30.0, 30.0), crossing), "外");
+    }
+
+    /// 塗りと線の入った部品は、塗りの所では後ろに回り、線の所では線として選ばれる。
+    #[test]
+    fn a_fill_inside_a_component_gives_way_too() {
+        use cad_core::command::{DefineComponent, InsertInstance};
+        use cad_core::component::Placement;
+
+        let ring = Polyline::rectangle(Point2::ORIGIN, Point2::new(20.0, 20.0));
+        let fill = Hatch::new(vec![ring], HatchFill::Solid).expect("塗りになる");
+        let contents = [Geometry::Hatch(fill), line(0.0, 10.0, 20.0, 10.0)];
+        let mut d = doc_with(vec![line(0.0, 5.0, 20.0, 5.0)]);
+        let contents = contents.map(|g| Entity::new(g, LayerId::ZERO)).to_vec();
+        let define = DefineComponent::new("COMPONENT", "柱", Point2::ORIGIN, contents);
+        d.apply(Box::new(define)).unwrap();
+        let def = d.definitions().by_name("柱").unwrap();
+        let place =
+            InsertInstance::new("INSERT", def, Placement::at(Point2::ORIGIN), LayerId::ZERO);
+        d.apply(Box::new(place)).unwrap();
+        let ids: Vec<_> = d.entities().ids().collect();
+        let at = |y| pick_at(&d, Point2::new(7.0, y), 1.0);
+        assert_eq!(at(2.0), Some(ids[1]), "部品の塗り");
+        assert_eq!(at(5.4), Some(ids[0]), "部品の塗りの上の線");
+        assert_eq!(at(10.4), Some(ids[1]), "部品の線");
     }
 
     /// インスタンスは、見えている中身だけで選ばれる。隠したレイヤの中身の所では拾わず、窓と交差の

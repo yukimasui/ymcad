@@ -45,7 +45,7 @@ pub(super) fn draw_parts(
 }
 
 /// 凸な多角形の、`rect` に入っている所。
-fn clip_convex(mut points: Vec<Point2>, rect: Aabb) -> Vec<Point2> {
+pub(super) fn clip_convex(mut points: Vec<Point2>, rect: Aabb) -> Vec<Point2> {
     if points.iter().all(|p| rect.contains(*p)) {
         return points;
     }

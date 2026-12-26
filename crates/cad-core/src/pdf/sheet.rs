@@ -213,6 +213,8 @@ impl Walk {
             Geometry::Dimension(d) => self.dimension(d, rgb),
             // `shown_parts` が、見えている中身へ展開してある。
             Geometry::Instance(_) => {}
+            // 塗りは、次のコミットで紙に出す。
+            Geometry::Hatch(_) => {}
         }
     }
 

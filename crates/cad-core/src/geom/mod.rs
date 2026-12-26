@@ -9,6 +9,8 @@
 pub mod aabb;
 pub mod arc;
 pub mod corner;
+pub mod fill;
+pub mod hatch;
 pub mod intersect;
 pub mod line;
 pub mod offset;
@@ -25,6 +27,7 @@ pub mod xline;
 pub use aabb::Aabb;
 pub use arc::{Arc, Circle};
 pub use corner::{CornerChange, CornerKind};
+pub use hatch::{Hatch, HatchFill, HatchLine};
 pub use line::Line;
 pub use offset::{offset, OffsetCorner, Side};
 pub use point::{Point2, Vec2};

@@ -1,0 +1,371 @@
+//! 塗りの描画（ADR-0062）。
+//!
+//! 塗る台形と模様の線は、図形と拡大の段階ごとに覚えておく（[`HatchShapes`]）。輪の頂点が何千あっても、
+//! 作り直すのは図面が変わったときと、2 倍以上に拡大・縮小したときだけになる。
+
+use std::collections::HashMap;
+
+use super::dimension::clip_convex;
+use super::{draw_clipped_segment, draw_polyline};
+use crate::viewport::Viewport;
+use cad_core::geom::fill::{self, Trapezoid};
+use cad_core::geom::{Aabb, Hatch, HatchFill, Line, Point2};
+use cad_core::layer::LineType;
+use cad_core::EntityId;
+
+/// 塗りつぶしの濃さ。下の線や、同じ色の線が見えるように透かす。
+const SOLID_ALPHA: f32 = 0.5;
+/// 線にすると潰れる模様の代わりに敷く、塗りの濃さ。
+const FINE_ALPHA: f32 = 0.25;
+/// 模様の繰り返しがこれより細かく見えるときは、線にしない [px]。
+const MIN_PATTERN_PX: f32 = 3.0;
+/// 模様の線の幅 [px]。図形の線より細くして、縁の線を目立たせる。
+const PATTERN_STROKE_PX: f32 = 1.0;
+/// 模様の点の半径 [px]。
+const DOT_RADIUS_PX: f32 = 1.0;
+/// 覚えておく模様の線の数の合計の上限（およそ 64 MB）。
+const MAX_KEPT_LINES: usize = 2_000_000;
+/// 塗るために輪を簡単にするときの、もとの形からのずれ [px]。
+const TOLERANCE_PX: f64 = 0.25;
+
+/// 塗りを描くための形。
+#[derive(Debug)]
+enum Built {
+    /// 模様の線。
+    Lines {
+        lines: Vec<Line>,
+        /// 線を作った範囲。塗りの全体なら `None`。
+        area: Option<Aabb>,
+    },
+    /// 塗りつぶしと、線にしない模様の下地。
+    Fill {
+        /// 台形を作った拡大の段階。
+        level: i32,
+        /// 塗る台形。輪が複雑すぎて割れなければ `None`（輪だけを描く）。
+        pieces: Option<Vec<Trapezoid>>,
+        /// 線が多すぎてあきらめた模様か。拡大の段階が変わるまで、作り直してみない。
+        gave_up: bool,
+    },
+}
+
+/// 塗りを描くための形の控え。図面が変わったら捨てる。
+#[derive(Debug, Default)]
+pub struct HatchShapes {
+    /// 図形と、その中の何番目の塗りか（コンポーネントの配置には、いくつも入る）。
+    built: HashMap<(EntityId, usize), Kept>,
+    /// 覚えている模様の線の数の合計。
+    lines: usize,
+    /// 何回目の描画か。
+    frame: u64,
+    /// 作った回数（テスト用）。
+    #[cfg(test)]
+    pub(crate) made: usize,
+}
+
+#[derive(Debug)]
+struct Kept {
+    built: Built,
+    /// 最後に描いた回。
+    seen: u64,
+}
+
+impl HatchShapes {
+    pub fn clear(&mut self) {
+        self.built.clear();
+        self.lines = 0;
+    }
+
+    /// 次の 1 回の描画を始める。
+    pub(super) fn begin_frame(&mut self) {
+        self.frame += 1;
+    }
+
+    fn get(&mut self, key: (EntityId, usize), hatch: &Hatch, vp: &Viewport) -> &Built {
+        let kept = self.built.get(&key);
+        if kept.is_none_or(|k| k.built.is_stale(hatch, vp)) {
+            // 前に全体を作れなかったなら、見えている所だけを作る。
+            let is_huge = kept.is_some_and(|k| k.built.is_partial());
+            self.keep(key, Built::new(hatch, vp, is_huge), hatch, vp);
+        }
+        let kept = self.built.get_mut(&key).expect("いま入れた");
+        kept.seen = self.frame;
+        &kept.built
+    }
+
+    fn keep(&mut self, key: (EntityId, usize), mut built: Built, hatch: &Hatch, vp: &Viewport) {
+        #[cfg(test)]
+        {
+            self.made += 1;
+        }
+        let gone = self.built.remove(&key);
+        self.lines -= gone.map_or(0, |k| k.built.line_count());
+        if self.lines + built.line_count() > MAX_KEPT_LINES {
+            // いま描いていないものから捨てる。それでも多ければ、この模様は線にしない。
+            let frame = self.frame;
+            self.built.retain(|_, k| k.seen + 1 >= frame);
+            self.lines = self.built.values().map(|k| k.built.line_count()).sum();
+            if self.lines + built.line_count() > MAX_KEPT_LINES {
+                built = Built::fill(hatch, vp, true);
+            }
+        }
+        self.lines += built.line_count();
+        let seen = self.frame;
+        self.built.insert(key, Kept { built, seen });
+    }
+}
+
+/// 模様を線で描くか。
+fn shows_lines(hatch: &Hatch, vp: &Viewport) -> bool {
+    hatch.fill != HatchFill::Solid && !is_fine(hatch, vp)
+}
+
+/// 描く範囲。画面の縁の線が欠けないように、少し広げる。
+fn view_of(vp: &Viewport) -> Aabb {
+    vp.visible_model_rect().expanded(vp.px_to_model_len(2.0))
+}
+
+/// 倍率を 2 のべき乗へ切り上げたときの、べき指数。
+fn level_of(scale: f64) -> i32 {
+    let mut level = 0;
+    while 2.0_f64.powi(level) < scale {
+        level += 1;
+    }
+    while 2.0_f64.powi(level - 1) >= scale && level > i32::from(i8::MIN) {
+        level -= 1;
+    }
+    level
+}
+
+impl Built {
+    /// `is_huge` なら、模様の線は、はじめから見えている所の近くだけを作る。
+    fn new(hatch: &Hatch, vp: &Viewport, is_huge: bool) -> Self {
+        if !shows_lines(hatch, vp) {
+            return Self::fill(hatch, vp, false);
+        }
+        let whole = (!is_huge).then(|| hatch.pattern_lines()).flatten();
+        if let Some(lines) = whole {
+            return Self::Lines { lines, area: None };
+        }
+        // 少し動かすだけで作り直さないように、上下左右に画面の半分ずつ広く作る。
+        let view = view_of(vp);
+        let wide = view.expanded(view.width().max(view.height()) / 2.0);
+        let made = [wide, view]
+            .into_iter()
+            .find_map(|area| Some((hatch.pattern_lines_in(area)?, area)));
+        match made {
+            Some((lines, area)) => Self::Lines {
+                lines,
+                area: Some(area),
+            },
+            None => Self::fill(hatch, vp, true),
+        }
+    }
+
+    fn fill(hatch: &Hatch, vp: &Viewport, gave_up: bool) -> Self {
+        let level = level_of(vp.scale());
+        // 段階の中でいちばん拡大したときの細かさ。同じ段階の中では、必要より粗くならない。
+        let tolerance = TOLERANCE_PX / 2.0_f64.powi(level);
+        let rings = hatch.loops.iter().map(|l| {
+            let points = l.tessellate(tolerance);
+            simplified(&points, tolerance)
+        });
+        Self::Fill {
+            level,
+            pieces: fill::trapezoids(&rings.collect::<Vec<_>>()),
+            gave_up,
+        }
+    }
+
+    fn is_stale(&self, hatch: &Hatch, vp: &Viewport) -> bool {
+        match self {
+            Self::Lines { area, .. } => {
+                !shows_lines(hatch, vp) || area.is_some_and(|a| !a.contains_aabb(&view_of(vp)))
+            }
+            Self::Fill { level, gave_up, .. } => {
+                *level != level_of(vp.scale()) || (!gave_up && shows_lines(hatch, vp))
+            }
+        }
+    }
+
+    fn is_partial(&self) -> bool {
+        matches!(self, Self::Lines { area: Some(_), .. })
+    }
+
+    fn line_count(&self) -> usize {
+        match self {
+            Self::Lines { lines, .. } => lines.len(),
+            Self::Fill { .. } => 0,
+        }
+    }
+}
+
+/// 模様が細かすぎて、線に見えないか。
+fn is_fine(hatch: &Hatch, vp: &Viewport) -> bool {
+    let limit = vp.px_to_model_len(MIN_PATTERN_PX);
+    hatch.min_spacing().is_some_and(|repeat| repeat < limit)
+}
+
+/// 塗り 1 つを描く。`part` は、同じ図形の中の何番目の塗りか。
+pub(super) fn draw_cached(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    shapes: &mut HatchShapes,
+    key: (EntityId, usize),
+    hatch: &Hatch,
+    color: egui::Color32,
+) {
+    draw_built(painter, vp, hatch, shapes.get(key, hatch, vp), color);
+}
+
+/// 図面にまだ無い塗り（仮の形）を描く。
+pub(super) fn draw_loose(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    hatch: &Hatch,
+    color: egui::Color32,
+) {
+    let built = Built::new(hatch, vp, false);
+    draw_built(painter, vp, hatch, &built, color);
+}
+
+/// 塗りの輪だけを描く（縁取り・選択の印）。
+pub(super) fn draw_outline(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    hatch: &Hatch,
+    stroke: egui::Stroke,
+) {
+    for l in &hatch.loops {
+        draw_polyline(painter, vp, l, stroke, LineType::Continuous);
+    }
+}
+
+fn draw_built(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    hatch: &Hatch,
+    built: &Built,
+    color: egui::Color32,
+) {
+    let view = view_of(vp);
+    let lines = match built {
+        Built::Lines { lines, .. } => lines,
+        Built::Fill { pieces, .. } => {
+            let alpha = if hatch.fill == HatchFill::Solid {
+                SOLID_ALPHA
+            } else {
+                FINE_ALPHA
+            };
+            let color = color.gamma_multiply(alpha);
+            match pieces {
+                Some(pieces) => draw_pieces(painter, vp, pieces, view, color),
+                None => draw_outline(
+                    painter,
+                    vp,
+                    hatch,
+                    egui::Stroke::new(PATTERN_STROKE_PX, color),
+                ),
+            }
+            return;
+        }
+    };
+    let stroke = egui::Stroke::new(PATTERN_STROKE_PX, color);
+    for l in lines {
+        if l.a == l.b {
+            if view.contains(l.a) {
+                painter.circle_filled(vp.model_to_screen(l.a), DOT_RADIUS_PX, color);
+            }
+        } else {
+            draw_clipped_segment(painter, vp, l, stroke, LineType::Continuous);
+        }
+    }
+}
+
+fn draw_pieces(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    pieces: &[Trapezoid],
+    view: Aabb,
+    color: egui::Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(4 * pieces.len());
+    mesh.reserve_triangles(2 * pieces.len());
+    for piece in pieces {
+        let [a, b, c, d] = *piece;
+        let is_away = a.y > view.max.y
+            || d.y < view.min.y
+            || a.x.min(d.x) > view.max.x
+            || b.x.max(c.x) < view.min.x;
+        if is_away {
+            continue;
+        }
+        if piece.iter().all(|p| view.contains(*p)) {
+            push_convex(&mut mesh, vp, piece, color);
+        } else {
+            // 拡大すると画面のはるか外まで出る。その座標を egui に渡すと、形が崩れる。
+            push_convex(&mut mesh, vp, &clip_convex(piece.to_vec(), view), color);
+        }
+    }
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+fn push_convex(mesh: &mut egui::Mesh, vp: &Viewport, points: &[Point2], color: egui::Color32) {
+    let Ok(first) = u32::try_from(mesh.vertices.len()) else {
+        return;
+    };
+    let mut count = 0;
+    for p in points {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: vp.model_to_screen(*p),
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+        count += 1;
+    }
+    for i in 2..count {
+        mesh.add_triangle(first, first + i - 1, first + i);
+    }
+}
+
+/// 閉じた輪の点を、もとの線から `tolerance` より離れない範囲で減らす（Douglas–Peucker）。
+fn simplified(points: &[Point2], tolerance: f64) -> Vec<Point2> {
+    if points.len() < 4 {
+        return points.to_vec();
+    }
+    // いちばん遠い点で 2 つの折れ線に分ける。
+    let far = |from: Point2| {
+        let distances = points.iter().map(|p| p.dist_sq(from)).enumerate();
+        distances
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(0, |d| d.0)
+    };
+    let half = far(points[0]);
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[half] = true;
+    let at = |i: usize| points[i % points.len()];
+    let mut stack = vec![(0, half), (half, points.len())];
+    while let Some((from, to)) = stack.pop() {
+        if to <= from + 1 {
+            continue;
+        }
+        let chord = Line::new(at(from), at(to));
+        let distances = (from + 1..to).map(|i| (i, chord.dist_to(at(i))));
+        let Some((i, d)) = distances.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            continue;
+        };
+        if d > tolerance {
+            keep[i] = true;
+            stack.push((from, i));
+            stack.push((i, to));
+        }
+    }
+    let kept = points.iter().zip(keep).filter(|(_, k)| *k);
+    kept.map(|(p, _)| *p).collect()
+}
+
+#[cfg(test)]
+mod tests;

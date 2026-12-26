@@ -44,7 +44,8 @@ pub(in crate::geom) fn blades(geom: &Geometry, mut f: impl FnMut(Blade)) {
             .for_each(|s| f(Blade::Segment(s))),
         Geometry::Polyline(p) => p.segments().for_each(|s| f(Blade::Segment(s))),
         // 配置は、渡す前に中身へ展開しておく約束（[`super::Edge`]）。
-        Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Instance(_) => {}
+        Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Hatch(_) | Geometry::Instance(_) => {
+        }
     }
 }
 

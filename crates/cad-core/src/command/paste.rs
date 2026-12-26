@@ -19,7 +19,7 @@ use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::expr::{Expr, ParamType, Value};
-use crate::geom::Vec2;
+use crate::geom::{HatchFill, Vec2};
 use crate::group::{Group, GroupId};
 use crate::layer::{Layer, LayerId, LayerTable};
 
@@ -79,6 +79,14 @@ fn weight_with<'a>(
             Geometry::Polyline(polyline) => polyline.vertices.len(),
             Geometry::Text(text) => text.content.chars().count(),
             Geometry::Dimension(d) => d.text.as_ref().map_or(0, |t| t.chars().count()),
+            Geometry::Hatch(h) => {
+                let corners: usize = h.loops.iter().map(|l| l.vertices.len()).sum();
+                let dashes: usize = match &h.fill {
+                    HatchFill::Solid => 0,
+                    HatchFill::Lines(lines) => lines.iter().map(|l| 1 + l.dashes.len()).sum(),
+                };
+                corners + dashes
+            }
             Geometry::Instance(i) => {
                 let values = i
                     .overrides

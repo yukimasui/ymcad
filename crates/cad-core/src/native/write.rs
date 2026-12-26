@@ -17,14 +17,14 @@ use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
 use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp};
-use crate::geom::Point2;
+use crate::geom::{Hatch, HatchFill, Point2};
 use crate::group::GroupId;
 use crate::layer::{ColorSpec, Layer, LayerId, LineType};
 use crate::text::{HAlign, TextAlign, VAlign};
 
 use super::{
-    color_tag, dim_flags, dim_shape, expr_tag, kind, layer_flags, linetype, option_tag, param_type,
-    placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC,
+    color_tag, dim_flags, dim_shape, expr_tag, hatch_fill, kind, layer_flags, linetype, option_tag,
+    param_type, placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC,
 };
 
 /// 図面をネイティブ形式のバイト列にする。
@@ -437,6 +437,10 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices) {
             w.u8(kind::DIMENSION);
             write_dimension(w, d);
         }
+        Geometry::Hatch(h) => {
+            w.u8(kind::HATCH);
+            write_hatch(w, h);
+        }
         Geometry::Instance(i) => {
             w.u8(kind::INSTANCE);
             w.count(idx.definitions.get(&i.definition).copied().unwrap_or(0));
@@ -454,6 +458,33 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices) {
                 w.string(name);
                 write_value(w, value);
             }
+        }
+    }
+}
+
+fn write_hatch(w: &mut Writer, h: &Hatch) {
+    w.count(h.loops.len());
+    for l in &h.loops {
+        w.count(l.vertices.len());
+        for v in &l.vertices {
+            w.point(v.point);
+            w.f64(v.bulge);
+        }
+    }
+    let lines = match &h.fill {
+        HatchFill::Solid => return w.u8(hatch_fill::SOLID),
+        HatchFill::Lines(lines) => lines,
+    };
+    w.u8(hatch_fill::LINES);
+    w.count(lines.len());
+    for l in lines {
+        w.f64(l.angle);
+        w.point(l.base);
+        w.f64(l.offset.x);
+        w.f64(l.offset.y);
+        w.count(l.dashes.len());
+        for dash in &l.dashes {
+            w.f64(*dash);
         }
     }
 }
