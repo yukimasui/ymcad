@@ -449,7 +449,6 @@ fn losses(doc: &Document, names: &Names, handles: &Handles) -> Vec<String> {
         ));
     }
     warnings.extend(text::losses(doc, names));
-    warnings.extend(dimension::losses(doc));
     warnings.extend(hatch::losses(handles));
     let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {

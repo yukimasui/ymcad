@@ -70,7 +70,7 @@ fn reach(geom: &Geometry, from: Point2) -> f64 {
             corners.map(to).fold(to(t.position), farther)
         }
         Geometry::Xline(x) => to(x.origin),
-        // `DIMENSION` は線と文字で読むので、ここには来ない。
+        // 文字は、測る点から離れた所に置けるが、置く所を決めるのは絵で、絵の範囲は別に見ている。
         Geometry::Dimension(d) => d
             .shape
             .measured_points()
@@ -105,7 +105,7 @@ impl Reaches {
                     let lines = lines.iter().map(|line| reach(line, block.base));
                     lines.reduce(farther)
                 }
-                RawShape::Insert(rec) | RawShape::Picture(rec) => {
+                RawShape::Insert(rec) | RawShape::Picture(rec, _) => {
                     let inner = reaches.of(rec.key)?;
                     is_insert_sound(rec, inner).then(|| rec.reach(inner, block.base))
                 }

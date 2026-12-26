@@ -6,6 +6,7 @@ use egui_kittest::Harness;
 
 use super::autosave::push;
 use super::context_menu::drag;
+use super::dim_command::labels;
 use super::file_dialog::{ctrl, lines_of, shows};
 use super::open_file::open;
 use super::redo_ids::{click_model, enter_edit, run};
@@ -554,4 +555,39 @@ fn exploding_a_dimension_tells_what_is_hidden() {
     let group = doc.entities().get(shown[0]).expect("ある").group;
     let members = doc.entities().iter().filter(|(_, e)| e.group == group);
     assert_eq!(members.count(), shown.len() + 1);
+}
+
+/// DXF から読んだ寸法は、測っている線を伸ばすと値が変わる。上書きしても、何も聞かれず、寸法のまま残る
+/// （Issue #9、ADR-0085）。
+#[test]
+fn a_dimension_from_a_dxf_measures_again() {
+    let dir = TempDir::new("dxf_shapes_measures");
+    let path = dir.join("寸法.dxf");
+    let line = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n300\n21\n0\n";
+    let points = "10\n300\n20\n40\n13\n0\n23\n0\n14\n300\n24\n0\n";
+    let dimension = format!("0\nDIMENSION\n8\n0\n2\n*D1\n3\nS\n70\n0\n{points}");
+    let style = "0\nDIMSTYLE\n2\nS\n40\n5\n41\n2.5\n42\n1\n44\n1.5\n140\n2.5\n147\n0.6\n78\n8\n";
+    let table = format!("0\nTABLE\n2\nDIMSTYLE\n{style}0\nENDTAB\n");
+    let section = |name, body: &str| format!("0\nSECTION\n2\n{name}\n{body}0\nENDSEC\n");
+    let shapes = section("ENTITIES", &format!("{line}{dimension}"));
+    std::fs::write(&path, section("TABLES", &table) + &shapes + "0\nEOF\n").expect("書ける");
+    let mut h = app();
+    open_and_read(&mut h, &path);
+    assert_eq!(labels(&h), ["300"]);
+
+    click_model(&mut h, Point2::new(60.0, 40.0));
+    assert_eq!(selected(&h).len(), 1, "1 つの図形");
+    press(&mut h, egui::Key::Escape);
+    click_model(&mut h, Point2::new(60.0, 0.0));
+    click_model(&mut h, Point2::new(300.0, 0.0));
+    run(&mut h, "@100,0");
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(labels(&h), ["400"]);
+
+    ctrl(&mut h, egui::Key::S);
+    h.run_steps(8);
+    assert!(!h.state().doc.is_dirty(), "聞かれずに保存できる");
+    let mut again = app();
+    open_and_read(&mut again, &path);
+    assert_eq!(labels(&again), ["400"]);
 }
