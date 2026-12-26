@@ -24,6 +24,9 @@ fn ui_snapshot_history_rows() {
     type_text(&mut h, "NANIKA");
     press(&mut h, egui::Key::Enter);
     shot(&mut h, "history_b_many_lines_1280");
+    press(&mut h, egui::Key::F2);
+    shot(&mut h, "history_f_whole_1280");
+    press(&mut h, egui::Key::F2);
     let (rect, _) = h.state_mut().parts_mut().1.cmdline.history_drawn();
     hover(&mut h, rect.center_top() - egui::vec2(0.0, 2.0));
     shot(&mut h, "history_c_edge_hovered_1280");

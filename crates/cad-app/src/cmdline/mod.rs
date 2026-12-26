@@ -21,6 +21,7 @@ pub mod dimension;
 pub mod dynamic;
 pub mod hint;
 pub mod history;
+pub mod history_all;
 pub mod keys;
 pub mod prompt;
 
@@ -33,6 +34,7 @@ use self::dimension::{DimKind, DimState, DimValues, Field, Live, TabOutcome};
 use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
 use self::history::HistoryView;
+use self::history_all::FullHistory;
 use self::keys::{DrawingKey, DrawingKeys};
 
 use crate::session::AimChoice;
@@ -292,6 +294,8 @@ pub struct CommandLine {
     history: VecDeque<HistoryLine>,
     /// 履歴の見せ方。
     view: HistoryView,
+    /// `F2` で全部見る窓。
+    full_history: FullHistory,
     /// 直前に実行したコマンド名（空 Enter による再実行用）。
     last_command: Option<String>,
     /// IME で変換中か。
@@ -437,6 +441,7 @@ impl CommandLine {
             input: String::new(),
             history: VecDeque::new(),
             view: HistoryView::default(),
+            full_history: FullHistory::default(),
             last_command: None,
             composing: false,
             caret_to_end: false,

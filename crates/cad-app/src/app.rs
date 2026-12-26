@@ -910,6 +910,10 @@ impl CadApp {
         if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::DYNAMIC_INPUT)) {
             self.toggle_dynamic_input();
         }
+        // F2 で履歴を全部見る。F3 と同じく TextEdit は消費しない。
+        if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::FULL_HISTORY)) {
+            self.session.cmdline.toggle_full_history();
+        }
         // F8 で直交、F10 で極トラッキング（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
         // モーダルが出ている間は F3 / F12 と同じく扱わない。
         if !modal {
@@ -2645,6 +2649,9 @@ impl eframe::App for CadApp {
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
         snap_list::close_on_escape(&ctx);
         self.drop_trace_on_escape(&ctx);
+        if !self.files.is_modal() && self.session.text_entry().is_none() {
+            self.session.cmdline.close_full_history_on_escape(&ctx);
+        }
         self.show_title(&ctx);
         self.ribbon_area(ui);
 
@@ -2686,9 +2693,10 @@ impl eframe::App for CadApp {
         self.component_area(ui);
         self.properties_area(ui);
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
-        self.session
-            .cmdline
-            .show_long_notice(&ctx, self.viewport.rect());
+        let canvas = self.viewport.rect();
+        if !self.session.cmdline.show_full_history(&ctx, canvas) {
+            self.session.cmdline.show_long_notice(&ctx, canvas);
+        }
         self.dynamic_input_area(&ctx);
         self.text_editor.show(
             &ctx,

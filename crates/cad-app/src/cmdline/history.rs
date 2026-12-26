@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 use egui::emath::GuiRounding as _;
 
 use super::{CommandLine, HistoryLine, LineKind, ERROR_COLOR};
+use crate::shortcuts;
 
 /// 履歴の行数の既定。
 pub const DEFAULT_ROWS: u16 = 3;
@@ -15,17 +16,17 @@ pub const DEFAULT_ROWS: u16 = 3;
 pub const ROWS: RangeInclusive<u16> = 1..=30;
 
 /// 行と行のすき間 [px]。
-const LINE_GAP: f32 = 3.0;
+pub(super) const LINE_GAP: f32 = 3.0;
 /// 境目のつまみの高さ [px]。
 const HANDLE_HEIGHT: f32 = 4.0;
 /// つまみの上下で、掴める余白 [px]。
 const HANDLE_MARGIN: f32 = 3.0;
 /// 札と作図領域の端のすき間 [px]。
-const NOTICE_MARGIN: f32 = 8.0;
+pub(super) const NOTICE_MARGIN: f32 = 8.0;
 /// 札に使ってよい、作図領域の高さの割合。
 const NOTICE_MAX_PART: f32 = 0.5;
-/// 上に続きがあるときの印（「↑ あと N 行」）のために、右に空ける幅 [px]。
-const MORE_WIDTH: f32 = 84.0;
+/// 上に続きがあるときの印（「↑ あと N 行 F2」）のために、右に空ける幅 [px]。
+const MORE_WIDTH: f32 = 116.0;
 const NOTICE_ID: &str = "ymcad_long_notice";
 /// 札の下に添える、閉じ方。
 pub const NOTICE_HOW_TO_CLOSE: &str =
@@ -96,7 +97,7 @@ impl HistoryView {
 }
 
 /// 行の間隔 [px]。画面の画素にそろえて、何行並べても端数を出さない。
-fn line_pitch(ui: &egui::Ui) -> f32 {
+pub(super) fn line_pitch(ui: &egui::Ui) -> f32 {
     let height = ui.text_style_height(&egui::TextStyle::Monospace) + LINE_GAP;
     height.round_to_pixels(ui.pixels_per_point())
 }
@@ -116,7 +117,7 @@ fn rows_that_fit(rows: u16, room: f32, pitch: f32) -> u16 {
         .unwrap_or(1)
 }
 
-fn line_text(ui: &egui::Ui, line: &HistoryLine, pitch: f32) -> egui::RichText {
+pub(super) fn line_text(ui: &egui::Ui, line: &HistoryLine, pitch: f32) -> egui::RichText {
     let color = match line.kind {
         LineKind::Input => ui.visuals().text_color(),
         LineKind::Info => ui.visuals().weak_text_color(),
@@ -250,7 +251,9 @@ impl CommandLine {
                 area.right_top() - egui::vec2(MORE_WIDTH, 0.0),
                 area.right_top() + egui::vec2(0.0, pitch),
             );
-            let more = egui::RichText::new(format!("↑ あと {:.0} 行", above.round())).small();
+            let key = shortcuts::label(&shortcuts::FULL_HISTORY);
+            let more = format!("↑ あと {:.0} 行  {key}", above.round());
+            let more = egui::RichText::new(more).small();
             ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(row)
