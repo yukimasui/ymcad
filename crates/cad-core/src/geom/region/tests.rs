@@ -454,3 +454,46 @@ fn a_far_away_figure_does_not_make_the_answer_coarse() {
     let shape = find(&g, (0.005, 0.005)).unwrap();
     assert!((shape.area() - 0.000_1).abs() < CLOSE / 100.0);
 }
+
+#[test]
+fn a_circle_that_misses_the_walls_by_a_rounding_error_still_touches_them() {
+    // 小数第 6 位で丸めた図面で起きるずれ。壁と、隣の円の両方で試す。
+    let r = 5.0 - 0.000_000_4;
+    let g = [rect(0.0, 0.0, 40.0, 30.0), circle(5.0, 5.0, r)];
+    let corner = 25.0 - 25.0 * PI / 4.0;
+    for at in [(0.5, 0.5), (30.0, 20.0)] {
+        let area = find(&g, at).unwrap().area();
+        let wanted = if at.0 < 1.0 {
+            corner
+        } else {
+            1200.0 - 25.0 * PI - corner
+        };
+        assert!((area - wanted).abs() < 0.000_1, "{area} ≠ {wanted}");
+    }
+    let g = [
+        circle(0.0, 0.0, r),
+        circle(10.0, 0.0, r),
+        circle(5.0, 75.0_f64.sqrt(), r),
+    ];
+    let area = find(&g, (5.0, 3.0)).unwrap().area();
+    assert!((area - (25.0 * 3.0_f64.sqrt() - 12.5 * PI)).abs() < 0.000_1);
+}
+
+#[test]
+fn walls_drawn_twice_a_rounding_error_apart_and_crossed_at_a_slant() {
+    // 2 本の壁との交点は、線に沿って壁の間隔の 20 倍ずれる。
+    for off in [0.000_000_6, -0.000_000_6] {
+        let g = [
+            line(0.0, 0.0, 10.0, 0.0),
+            line(0.0, off, 10.0, off),
+            line(10.0, 0.0, 10.0, 5.0),
+            line(10.0, 5.0, 0.0, 5.0),
+            line(0.0, 5.0, 0.0, 0.0),
+            line(1.0, -0.2, 9.0, 0.2),
+            line(9.0, 0.2, 9.0, -1.0),
+        ];
+        let area = |at| find(&g, at).unwrap().area();
+        assert!((area((3.0, 2.0)) - 49.6).abs() < 0.000_1);
+        assert!((area((8.0, 0.05)) - 0.4).abs() < 0.000_1);
+    }
+}

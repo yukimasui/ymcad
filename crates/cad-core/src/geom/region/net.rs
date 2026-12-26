@@ -6,7 +6,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use super::{Curve, Lines};
 use crate::geom::point::Point2;
 use crate::geom::trim::meet::{is_on, Blade, Carrier};
-use crate::geom::Aabb;
+use crate::geom::{Aabb, Segment};
 
 /// 線の上の節。
 #[derive(Clone, Copy, Debug)]
@@ -326,7 +326,31 @@ fn meet(lines: &Lines, i: usize, j: usize) -> ([Option<Point2>; 6], bool) {
     for (k, hit) in hits.into_iter().enumerate() {
         points[4 + k] = hit.filter(|p| is_within(a, *p) && is_within(b, *p));
     }
+    if points == [None; 6] {
+        points[4] = nearly_tangent(a, b, join).or_else(|| nearly_tangent(b, a, join));
+    }
     (points, touches >= 2)
+}
+
+/// 円弧 `a` が `b` に接するつもりで、`join` までの幅だけ離れている所。座標を丸めた図面で起きる。
+fn nearly_tangent(a: &Curve, b: &Curve, join: f64) -> Option<Point2> {
+    let Blade::Segment(Segment::Arc(arc)) = &a.blade else {
+        return None;
+    };
+    let (center, radius) = (arc.center(), arc.radius());
+    // 接する点は、`a` の中心から `b` の直線へ下ろした足か、2 つの中心を通る線の上にある。
+    let away = match &b.carrier {
+        Carrier::Line { through, dir } => dir.perp() * dir.cross(center - *through),
+        Carrier::Rim(_) => match &b.blade {
+            Blade::Segment(Segment::Arc(other)) => center - other.center(),
+            _ => return None,
+        },
+    };
+    let away = away.normalized()? * radius;
+    [center - away, center + away].into_iter().find(|p| {
+        let is_near = |c: &Curve| c.blade.dist_to(*p) <= join;
+        is_near(a) && is_near(b)
+    })
 }
 
 /// 線分 `b` が、`a` の載っている直線の片側だけにあるか。触れていれば偽。
