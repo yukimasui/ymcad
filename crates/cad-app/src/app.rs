@@ -2880,6 +2880,10 @@ impl CadApp {
                     self.session.start_command_from_ui(name, &mut self.doc);
                     self.drain_session_actions();
                 }
+                Some(Press::Way { command, key }) => {
+                    self.session.start_way_from_ui(command, key, &mut self.doc);
+                    self.drain_session_actions();
+                }
                 Some(Press::Open(path)) => self.open_recent(&path),
                 Some(Press::Layer(press)) => self.layer_pressed(press),
                 None => {}

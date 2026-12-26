@@ -52,6 +52,7 @@ mod polyline_arcs;
 mod print;
 mod properties;
 mod rename;
+mod ribbon_menus;
 mod select_all;
 mod selection_totals;
 mod shift_ortho;

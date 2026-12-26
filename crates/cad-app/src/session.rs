@@ -1536,17 +1536,22 @@ impl Session {
     /// - パネルの「配置」 … [`Self::start_tool_directly`]（名前では作れない、対象の定義が
     ///   決まったツールを渡す）。こちらは何も実行していなくても `interrupt` する
     pub fn start_command_from_ui(&mut self, name: &str, doc: &mut Document) {
+        self.try_start_from_ui(name, doc);
+    }
+
+    /// [`Self::start_command_from_ui`] の中身。断って何もしなかったときは `false`。
+    fn try_start_from_ui(&mut self, name: &str, doc: &mut Document) -> bool {
         if self.is_composing() {
             self.cmdline
                 .error("変換中です。確定するか Esc で取り消してから押してください");
-            return;
+            return false;
         }
         let immediate = tools::immediate(name);
         if let Some(cmd @ (Immediate::Undo | Immediate::Redo)) = immediate {
             if self.text_entry().is_some() {
                 // 図面は変わらないので、履歴に行を残さない。
                 self.run_immediate(cmd, doc);
-                return;
+                return true;
             }
         }
         let busy = self.tool.is_some() || self.awaiting_selection;
@@ -1559,10 +1564,10 @@ impl Session {
         {
             self.cmdline.push_line(LineKind::Input, format!("> {name}"));
             self.run_immediate(cmd, doc);
-            return;
+            return true;
         }
         if self.refuse_unplaceable() {
-            return;
+            return false;
         }
         if busy {
             self.interrupt(doc);
@@ -1571,6 +1576,20 @@ impl Session {
         }
         self.cmdline.push_line(LineKind::Input, format!("> {name}"));
         self.start(name, doc);
+        true
+    }
+
+    /// リボンのメニューから、コマンドの始め方（円の「3 点」など）を選んだ。コマンド名を打ち、続けて
+    /// `key` を打つ（空なら `Enter`）のと同じ。
+    pub fn start_way_from_ui(&mut self, name: &str, key: &str, doc: &mut Document) {
+        if self.try_start_from_ui(name, doc) {
+            let submission = if key.is_empty() {
+                Submission::Empty
+            } else {
+                Submission::Text(key.to_owned())
+            };
+            self.handle_submission(submission, doc);
+        }
     }
 
     /// プロンプトの選択肢を押した（画面下のボタンと、`Shift`+右クリックのメニュー。ADR-0091）。

@@ -8,6 +8,8 @@
 //! - 幅が足りないときは横スクロール（マウスホイールの縦回転でも横に動く）。送れる側の端を
 //!   背景色へ消すぼかしと「›」で示し、その帯を押すと表示幅の 3/4 だけ送る。はみ出している間は
 //!   左右両方に帯を置き（送れない側は薄い山形で、押しても何もしない）、並びの両端に余白を足す
+//! - 似たコマンドと、コマンドの始め方の種類は、ボタンの右下の ▾（ボタンの右クリックでも）のメニューに
+//!   入れる（`layout::MENUS`、ADR-0091）
 //! - 実行中のコマンドのボタンは選択色で強調する。そのコマンドが別のタブにあれば、
 //!   そのタブの名前の下に選択色の下線を引く
 //!
@@ -32,7 +34,7 @@ use crate::shortcuts;
 use crate::status_toggle;
 use crate::tools::{self, CommandSpec};
 use layer_box::{LayerPress, Target};
-use layout::{GroupSpec, QUICK_ACCESS, TABS};
+use layout::{GroupSpec, MenuItem, MenuSpec, QUICK_ACCESS, TABS};
 
 /// アイコンの一辺 [px]。Issue #46 で 22 から倍にした（クイックアクセスは変えない）。
 const ICON_PX: f32 = 44.0;
@@ -52,6 +54,13 @@ const STACK_LABEL_GAP: f32 = 3.0;
 const LABEL_SIZE: f32 = 10.5;
 /// グループ名の文字の大きさ [pt]。
 const GROUP_TITLE_SIZE: f32 = 11.0;
+/// メニューを開く ▾ の、名前の右に取る幅と、押せる大きさ [px]。
+///
+/// 押せる所はアイコンの右下の角まで広げる。名前の行だけでは低くて、押し損なう。
+const MENU_MARK_WIDTH: f32 = 10.0;
+const MENU_BUTTON_SIZE: egui::Vec2 = egui::vec2(16.0, 20.0);
+/// メニューの行の大きさ [px]。
+const MENU_ROW: egui::Vec2 = egui::vec2(190.0, 26.0);
 /// ボタンの角の丸み [px]。
 const CORNER: u8 = 3;
 /// 実行中のコマンドがあるタブに引く下線の太さ [px] と、見出しの左右から詰める幅 [px]。
@@ -82,6 +91,11 @@ pub const RECENT_LABEL: &str = "最近使ったファイル";
 pub enum Press {
     /// コマンドのボタン。
     Command(&'static str),
+    /// メニューの、コマンドの始め方。`key` は続けて打つ字で、空なら `Enter`。
+    Way {
+        command: &'static str,
+        key: &'static str,
+    },
     /// 最近使ったファイルの 1 件。
     Open(PathBuf),
     /// レイヤの切り替え。
@@ -115,6 +129,8 @@ pub struct Probe {
     pub tabs: Vec<(&'static str, egui::Rect, bool)>,
     /// 描いたボタン（コマンド名・矩形・強調したか・クイックアクセスか）。
     pub buttons: Vec<DrawnButton>,
+    /// ▾ の付いたボタンの名前と、▾ の押せる範囲。
+    pub menus: Vec<(&'static str, egui::Rect)>,
     /// ボタンの並びが見えている範囲（スクロール領域の表示範囲）。
     pub viewport: Option<egui::Rect>,
     /// 左・右へ送れることを示したか。
@@ -382,9 +398,8 @@ impl Ribbon {
                         return;
                     }
                     for &name in group.commands {
-                        if self.show_button(ui, name, active == Some(name)) {
-                            pressed = Some(Press::Command(name));
-                        }
+                        let press = self.show_button(ui, name, active);
+                        pressed = press.or(pressed.take());
                         if name == "OPEN" {
                             if let Some(path) = show_recent_button(ui, recent) {
                                 pressed = Some(Press::Open(path));
@@ -411,23 +426,23 @@ impl Ribbon {
             ui.vertical(|ui| {
                 ui.set_min_height(button_height(ui));
                 for &name in names {
-                    if self.show_small_button(ui, name, width, active == Some(name)) {
-                        pressed = Some(Press::Command(name));
-                    }
+                    let press = self.show_small_button(ui, name, width, active);
+                    pressed = press.or(pressed.take());
                 }
             });
         }
         pressed
     }
 
-    /// 積んで並べる小さなボタン 1 つ（アイコンの右に名前）。押されたら `true`。
+    /// 積んで並べる小さなボタン 1 つ（アイコンの右に名前）。押されたものを返す。
     fn show_small_button(
         &mut self,
         ui: &mut egui::Ui,
         name: &'static str,
         width: f32,
-        highlighted: bool,
-    ) -> bool {
+        active: Option<&str>,
+    ) -> Option<Press> {
+        let highlighted = active == Some(name);
         // 小数の高さを積んだ誤差で、グループの高さが変わらないようにする。
         let height = (button_height(ui) / 3.0).floor();
         let (rect, response) = allocate_button(ui, name, egui::vec2(width, height));
@@ -455,11 +470,17 @@ impl Ribbon {
             highlighted,
             quick: false,
         });
-        with_tooltip(response, name).clicked()
+        self.finish_button(ui, name, response, active)
     }
 
-    /// ボタン 1 つ（アイコンと名前）。押されたら `true`。
-    fn show_button(&mut self, ui: &mut egui::Ui, name: &'static str, highlighted: bool) -> bool {
+    /// ボタン 1 つ（アイコンと名前）。押されたものを返す。
+    fn show_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &'static str,
+        active: Option<&str>,
+    ) -> Option<Press> {
+        let highlighted = active == Some(name);
         let galley = label_galley(ui, name);
         let size = egui::vec2(button_width(ui, name), button_height(ui));
         let (rect, response) = allocate_button(ui, name, size);
@@ -471,7 +492,8 @@ impl Ribbon {
                 egui::vec2(ICON_PX, ICON_PX),
             );
             icons::paint(ui, name, icon_rect, color);
-            let text_pos = egui::pos2(rect.center().x - galley.size().x / 2.0, icon_rect.bottom());
+            let text_width = galley.size().x + mark_width(name);
+            let text_pos = egui::pos2(rect.center().x - text_width / 2.0, icon_rect.bottom());
             ui.painter().galley(text_pos, galley, color);
         }
 
@@ -482,7 +504,67 @@ impl Ribbon {
             highlighted,
             quick: false,
         });
-        with_tooltip(response, name).clicked()
+        self.finish_button(ui, name, response, active)
+    }
+
+    /// 描いたボタンに説明とメニューを付け、押されたものを返す。
+    fn finish_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &'static str,
+        response: egui::Response,
+        active: Option<&str>,
+    ) -> Option<Press> {
+        let Some(menu) = layout::menu_of(name) else {
+            return with_tooltip(response, name)
+                .clicked()
+                .then_some(Press::Command(name));
+        };
+        // ボタンの後に登録するので、▾ の上のクリックはこちらが取る。
+        let corner = response.rect.right_bottom();
+        let rect = egui::Rect::from_min_max(corner - MENU_BUTTON_SIZE, corner);
+        let arrow = ui.interact(rect, response.id.with("menu"), egui::Sense::CLICK);
+        arrow.widget_info(|| {
+            let label = menu_label(name);
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+        });
+        let popup = egui::Popup::default_response_id(&arrow);
+        let was_open = egui::Popup::is_id_open(ui.ctx(), popup);
+        if ui.is_rect_visible(rect) {
+            // メニューの中のコマンドを実行している間は、▾ に色を付ける。
+            let runs_inside = active.is_some_and(|a| menu.commands().any(|c| c == a));
+            let is_lit = runs_inside || was_open || arrow.hovered();
+            let color = if is_lit {
+                // 名前の字に掛からないように、▾ の幅だけを塗る。
+                let mark = rect.with_min_x(rect.right() - MENU_MARK_WIDTH - BUTTON_PAD);
+                paint_button_background(ui, mark, &arrow, runs_inside || was_open)
+            } else if active == Some(name) {
+                ui.visuals().selection.stroke.color
+            } else {
+                ui.visuals().text_color()
+            };
+            let height = label_galley(ui, name).size().y;
+            let at = corner - egui::vec2(BUTTON_PAD + MENU_MARK_WIDTH / 2.0, height / 2.0 + 1.0);
+            menu_triangle(ui.painter(), at, color);
+        }
+        #[cfg(test)]
+        self.probe.menus.push((name, rect));
+        if response.secondary_clicked() {
+            egui::Popup::open_id(ui.ctx(), popup);
+        }
+        // 開いている間は、説明をメニューに重ねない。
+        let (response, arrow) = if was_open {
+            (response, arrow)
+        } else {
+            let arrow = arrow.on_hover_text(MENU_TOOLTIP);
+            (with_tooltip(response, name), arrow)
+        };
+        let picked = show_menu(&arrow, menu);
+        // Esc はメニューを閉じるだけにする（後で処理するコマンドラインが、実行中のコマンドを中断しない）。
+        if was_open {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        picked.or_else(|| response.clicked().then_some(Press::Command(name)))
     }
 
     /// クイックアクセスのボタン（アイコンだけ。名前はツールチップ）。押されたら `true`。
@@ -533,7 +615,73 @@ fn label_galley(ui: &egui::Ui, name: &str) -> std::sync::Arc<egui::Galley> {
 
 /// ふつうのボタンの大きさ [px]。
 fn button_width(ui: &egui::Ui, name: &str) -> f32 {
-    (label_galley(ui, name).size().x + BUTTON_PAD * 2.0).max(BUTTON_MIN_WIDTH)
+    let label = label_galley(ui, name).size().x + mark_width(name);
+    (label + BUTTON_PAD * 2.0).max(BUTTON_MIN_WIDTH)
+}
+
+/// 名前の右の ▾ の幅 [px]。メニューが無ければ 0。
+fn mark_width(name: &str) -> f32 {
+    layout::menu_of(name).map_or(0.0, |_| MENU_MARK_WIDTH)
+}
+
+/// ▾ の説明。
+const MENU_TOOLTIP: &str = "ほかの種類・似たコマンド（ボタンの右クリックでも）";
+
+/// ▾ の名前（読み上げとテスト）。
+#[must_use]
+pub fn menu_label(name: &str) -> String {
+    format!("{name} のメニュー")
+}
+
+/// 開いているメニューを描き、選ばれたものを返す。
+fn show_menu(arrow: &egui::Response, menu: &'static MenuSpec) -> Option<Press> {
+    let mut picked = None;
+    egui::Popup::menu(arrow).show(|ui| {
+        for item in menu.items {
+            let (label, typed, icon, press) = match *item {
+                MenuItem::Command { name, label } => {
+                    (label, name, Some(name), Press::Command(name))
+                }
+                MenuItem::Way { label, key } => {
+                    let command = menu.button;
+                    let typed = if key.is_empty() { "Enter" } else { key };
+                    (label, typed, None, Press::Way { command, key })
+                }
+            };
+            let row = show_menu_row(ui, icon, label, typed);
+            let row = match &press {
+                Press::Command(name) => with_tooltip(row, name),
+                _ => row.on_hover_text(format!("打つ: {} → {typed}", menu.button)),
+            };
+            if row.clicked() {
+                picked = Some(press);
+            }
+        }
+    });
+    picked
+}
+
+/// メニューの 1 行。左にアイコン（コマンドの行だけ）と名前、右に打つ字。
+fn show_menu_row(
+    ui: &mut egui::Ui,
+    icon: Option<&str>,
+    label: &str,
+    typed: &str,
+) -> egui::Response {
+    let icon_id = egui::Id::new("ribbon_menu_icon");
+    let atoms = (
+        egui::Atom::custom(icon_id, egui::Vec2::splat(QUICK_ICON_PX)),
+        label,
+    );
+    let button = egui::Button::new(atoms)
+        .shortcut_text(typed)
+        .sense(egui::Sense::CLICK)
+        .min_size(MENU_ROW);
+    let row = button.atom_ui(ui);
+    if let Some((name, rect)) = icon.zip(row.rect(icon_id)) {
+        icons::paint(ui, name, rect, ui.visuals().text_color());
+    }
+    row.response
 }
 
 fn button_height(ui: &egui::Ui) -> f32 {
@@ -544,7 +692,7 @@ fn button_height(ui: &egui::Ui) -> f32 {
 fn stack_width(ui: &egui::Ui, names: &[&str]) -> f32 {
     let widest = names
         .iter()
-        .map(|name| label_galley(ui, name).size().x)
+        .map(|name| label_galley(ui, name).size().x + mark_width(name))
         .fold(0.0, f32::max);
     BUTTON_PAD * 2.0 + QUICK_ICON_PX + STACK_LABEL_GAP + widest
 }
@@ -574,6 +722,16 @@ fn groups_width(ui: &egui::Ui, groups: &[GroupSpec], stacked: bool) -> f32 {
         row(buttons, BUTTON_GAP).max(title_galley(ui, group.title).size().x) + frame
     });
     row(widths.collect(), GROUP_GAP)
+}
+
+/// ボタンの名前の右に描く、小さな下向きの三角。
+fn menu_triangle(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let points = [(-3.5, -1.5), (3.5, -1.5), (0.0, 2.5)];
+    painter.add(egui::Shape::convex_polygon(
+        points.map(|(x, y)| center + egui::vec2(x, y)).to_vec(),
+        color,
+        egui::Stroke::NONE,
+    ));
 }
 
 /// 下向きの三角。▾ はフォントに無いことがあるので描く。

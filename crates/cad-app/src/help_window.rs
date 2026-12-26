@@ -17,6 +17,7 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 
 use crate::cmdline::command_help;
 use crate::name_filter::fold;
+use crate::ribbon::layout::place_of;
 use crate::shortcuts;
 use crate::text_editor::{keep_focus_on_clicks, take_keys, HeldKey, Ime, Then};
 use crate::tools::{self, CommandSpec};
@@ -550,6 +551,10 @@ impl HelpWindow {
         for (i, spec) in listing.commands.iter().enumerate() {
             let is_selected = self.selected == Some(i);
             let row = command_row(ui, spec, is_selected, true);
+            let row = match place_of(spec.name) {
+                Some(place) => row.on_hover_text(format!("リボン: {place}")),
+                None => row,
+            };
             if is_selected && reveal {
                 row.scroll_to_me(None);
             }
