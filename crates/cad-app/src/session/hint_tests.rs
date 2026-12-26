@@ -775,6 +775,16 @@ fn snapping_works_exactly_where_a_click_gives_a_point() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// 囲まれた所を指す始めの段階では、スナップしない。壁ぎわで壁の点に吸い付くと、線の上を指したことになる。
+#[test]
+fn pointing_at_an_enclosed_place_never_snaps() {
+    for command in ["HATCH", "AREA"] {
+        let (s, _) = replay(&[Act::T(command)]);
+        assert!(s.wants_point(), "{command}");
+        assert!(!s.wants_snap(), "{command}");
+    }
+}
+
 /// **案内にある操作は受け付けられ、案内に無いクリックと数字は受け付けられない。** 全部のコマンドの
 /// 全部のプロンプトで、本物の `Session` に渡して確かめる（Issue #140）。
 ///
