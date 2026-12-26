@@ -279,6 +279,12 @@ pub struct DimValues {
 }
 
 impl DimValues {
+    /// 大きさ（長さか、幅と高さの両方）が決まっていて、カーソルは向きか側だけを決めるか。
+    #[must_use]
+    pub fn has_size(self) -> bool {
+        self.length.or(self.width.and(self.height)).is_some()
+    }
+
     /// どの欄にも値が無いか。
     #[must_use]
     pub fn is_empty(self) -> bool {

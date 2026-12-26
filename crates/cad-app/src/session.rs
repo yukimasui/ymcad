@@ -857,7 +857,7 @@ impl Session {
     #[must_use]
     pub fn has_set_size(&self) -> bool {
         self.dimension_values()
-            .is_some_and(|v| v.length.or(v.width.and(v.height)).is_some())
+            .is_some_and(dimension::DimValues::has_size)
     }
 
     /// 長さの決まった線の向きを決める点。グリッドに合わせて `base` と重なったときは、合わせる前の点
@@ -1130,8 +1130,8 @@ impl Session {
             self.cmdline.error("いまは長さ・角度で点を指定できません");
             return;
         };
-        // 角度だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
-        let cursor = if values.length.is_some() {
+        // 角度だけ・幅だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
+        let cursor = if values.has_size() {
             self.heading_from(base)
         } else {
             self.cursor

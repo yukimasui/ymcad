@@ -395,3 +395,30 @@ fn a_typed_length_and_a_click_near_the_base_keep_the_direction() {
     assert_eq!(made[0].len(), 1);
     assert_eq!(made[0], made[1]);
 }
+
+/// グリッドの同じ目の中で幅と高さを打ったとき、`Enter` もクリックも、見えている側にできる。
+#[test]
+fn a_typed_box_near_the_base_goes_to_the_side_on_the_screen() {
+    for by_click in [false, true] {
+        let mut h = app_with_dynamic(true);
+        hover(&mut h, P1);
+        press(&mut h, Key::F9);
+        start(&mut h, "REC");
+        // 左下へ少しずれた所で角を決めて、動かさない。
+        let origin = h.state().viewport.model_to_screen(Point2::ORIGIN);
+        let near = origin + egui::vec2(-2.0, 2.0);
+        click(&mut h, near);
+        type_text(&mut h, "60");
+        press(&mut h, Key::Tab);
+        type_text(&mut h, "25");
+        let expected = shown(&h);
+        if by_click {
+            click(&mut h, near);
+        } else {
+            press(&mut h, Key::Enter);
+        }
+        assert_eq!(shapes(&h), expected, "見えていた形（クリック {by_click}）");
+        let far = polyline(&h).vertices[2].point;
+        assert!(far.eq_tol(Point2::new(-60.0, -25.0)), "{far:?}");
+    }
+}
