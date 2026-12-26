@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 16] = [
+const TOOL_SOURCES: [&str; 19] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -43,6 +43,9 @@ const TOOL_SOURCES: [&str; 16] = [
     include_str!("../tools/grip.rs"),
     include_str!("../tools/hatch.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/join.rs"),
+    include_str!("../tools/break_at.rs"),
+    include_str!("../tools/lengthen.rs"),
     include_str!("../tools/layer.rs"),
     include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
@@ -569,6 +572,12 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(30.0, 5.0)
         .enter();
     w.esc().text("E").esc();
+    w.esc().text("J").text("ALL").enter().text("F").esc();
+    w.esc().text("L").text("400,0").text("420,0").enter();
+    w.esc().text("BR").text("S").text("S").click(410.0, 0.0);
+    w.esc().text("BR").click(0.0, 55.0).esc();
+    w.esc().text("LEN").text("D").text("3").text("T").text("30");
+    w.text("C").click(418.0, 0.0).esc();
     w.esc().text("G").text("ALL").enter().enter();
     w.esc().text("UNG").esc();
     w.esc().text("X").esc();
@@ -704,6 +713,11 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         .into_iter()
         .map(|(name, script)| [&[T(name)], &script[..]].concat());
     let corner = [T("PL"), T("300,0"), T("320,0"), T("320,20"), E];
+    let dashes = [
+        [T("L"), T("500,0"), T("600,0"), E],
+        [T("L"), T("607,0"), T("700,0"), E],
+    ]
+    .concat();
     // コマンドごとの台本に無い段階。
     let more = [
         // グリップ（線を選んで、端点を掴む）。
@@ -733,6 +747,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // 選んでから始めたとき。
         [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
         [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
+        // わずかに離れた端（`stage` で決めたすき間より広い）と、それを許してつないだ形。
+        [&dashes[..], &[C(550.0, 0.0), C(650.0, 0.0), T("J"), T("F")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。

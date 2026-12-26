@@ -13,6 +13,7 @@
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
 pub mod area;
+pub mod break_at;
 pub mod component;
 pub mod dimension;
 pub mod draw;
@@ -20,7 +21,9 @@ pub mod edit;
 pub mod entity_preview;
 pub mod grip;
 pub mod hatch;
+pub mod join;
 pub mod layer;
+pub mod lengthen;
 pub mod list;
 pub mod measure;
 pub mod offset;
@@ -33,7 +36,7 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
-use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
+use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
@@ -214,6 +217,12 @@ pub struct ToolSettings {
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
+    /// JOIN で、離れていてもつなぐ幅。
+    pub join_gap: f64,
+    /// LENGTHEN で足す長さ。負なら縮める。
+    pub lengthen_by: f64,
+    /// LENGTHEN でそろえる、全体の長さ。
+    pub lengthen_total: f64,
     /// 図形を動かしたとき、測っている寸法も一緒に動かすか。画面からは切り替えられない。
     pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
@@ -231,6 +240,9 @@ impl Default for ToolSettings {
             rectangle_radius: 0.0,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
+            join_gap: 0.0,
+            lengthen_by: 10.0,
+            lengthen_total: 100.0,
             dimensions_follow: true,
             text: text::TextSettings::default(),
         }
@@ -508,6 +520,17 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。
     fn replaced(&self, _ctx: &ToolCtx<'_>) -> Option<EntityId> {
         None
+    }
+
+    /// いま決めたら図面がどう変わるか。図形を指す段階の外での、[`Self::entity_preview`] に当たるもの
+    /// （JOIN でつないだ形・BREAK で消える部分）。
+    fn outcome(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Option<EntityPreview> {
+        None
+    }
+
+    /// 線の端が離れている所。印を付けて見せる。
+    fn gaps(&self) -> &[Gap] {
+        &[]
     }
 
     /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
@@ -910,6 +933,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["O", "OF"],
         summary: "平行な複写（距離・通過点）",
         kind: CommandKind::Tool(|| Box::new(offset::OffsetTool::default())),
+    },
+    CommandSpec {
+        name: "JOIN",
+        aliases: &["J"],
+        summary: "端のつながる線を 1 本にまとめる",
+        kind: CommandKind::Tool(|| Box::new(join::JoinTool::default())),
+    },
+    CommandSpec {
+        name: "BREAK",
+        aliases: &["BR"],
+        summary: "線の 2 点の間を消す・1 点で分ける",
+        kind: CommandKind::Tool(|| Box::new(break_at::BreakTool::default())),
+    },
+    CommandSpec {
+        name: "LENGTHEN",
+        aliases: &["LEN"],
+        summary: "線の端を動かして長さを変える",
+        kind: CommandKind::Tool(|| Box::new(lengthen::LengthenTool::default())),
     },
     CommandSpec {
         name: "GROUP",

@@ -141,6 +141,7 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 /// - `LAYISO` など、図形のレイヤの操作 … レイヤの欄の一覧の下（`layer_box.rs`）と、右クリックのメニューにある
 /// - `EXPORT`・`LIST` … リボンの並べ直しでまとめて置く
+/// - `JOIN`・`BREAK`・`LENGTHEN` … リボンの並べ直しでまとめて置く
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
 pub static EXCLUDED: &[&str] = &[
@@ -168,6 +169,9 @@ pub static EXCLUDED: &[&str] = &[
     "LAYULK",
     "EXPORT",
     "LIST",
+    "JOIN",
+    "BREAK",
+    "LENGTHEN",
 ];
 
 /// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセスの順に返す（テスト用）。

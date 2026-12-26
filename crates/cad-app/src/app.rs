@@ -1261,6 +1261,14 @@ impl CadApp {
             self.hover.entity_preview(),
             background,
         );
+        let outcome = self.session.outcome(self.cursor_model, &self.doc);
+        render::draw_entity_preview(
+            &painter,
+            &self.viewport,
+            &self.doc,
+            outcome.as_ref(),
+            background,
+        );
         if let Some(trace) = traced {
             render::draw_trace(&painter, &self.viewport, trace.path());
         }
@@ -1285,7 +1293,7 @@ impl CadApp {
             &preview,
             &mut self.resolved,
         );
-        if let Some(gap) = self.session.region_gap() {
+        for gap in self.session.gaps() {
             render::draw_gap(&painter, &self.viewport, &gap);
         }
         for guide in self.session.guides(self.cursor_model, &self.doc) {
@@ -1734,6 +1742,7 @@ impl CadApp {
             can_redo: history.can_redo(),
             has_selection: !self.session.selection.is_empty(),
             has_base: self.session.last_point().is_some(),
+            path: self.session.path_menu(&self.doc),
         };
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
@@ -1756,6 +1765,10 @@ impl CadApp {
                 self.drain_session_actions();
             }
             Item::Aim(choice) => self.session.aim_from_ui(choice),
+            Item::Shape(act) => {
+                self.session.menu_shape_act(act, &mut self.doc);
+                self.drain_session_actions();
+            }
         }
         // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
         ctx.request_repaint();

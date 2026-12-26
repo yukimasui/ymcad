@@ -9,12 +9,15 @@ pub mod edit_ctx;
 pub mod edit_geometry;
 mod follow;
 pub mod group_ops;
+pub mod join;
 pub mod layer_ops;
 pub mod offset;
 pub mod paste;
 #[cfg(test)]
 mod redo_ids_tests;
 pub mod replace_geometry;
+pub mod replace_with_parts;
+mod rework;
 mod settings_ops;
 pub mod stack;
 pub mod stretch;
@@ -32,6 +35,7 @@ pub use edit_geometry::{
 };
 pub use follow::{dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
+pub use join::JoinEntities;
 pub use layer_ops::{
     AddLayer, DeleteLayer, LayerSwitch, MoveEntitiesToLayer, RenameLayer, SetLayerProperties,
     SwitchLayers,
@@ -39,6 +43,7 @@ pub use layer_ops::{
 pub use offset::OffsetEntities;
 pub use paste::PasteEntities;
 pub use replace_geometry::ReplaceGeometries;
+pub use replace_with_parts::ReplaceWithParts;
 pub use settings_ops::SetDrawingSettings;
 pub(crate) use stack::Applied;
 pub use stack::UndoStack;

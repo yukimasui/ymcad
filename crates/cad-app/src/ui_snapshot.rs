@@ -36,6 +36,7 @@ mod hatch;
 mod help_window;
 mod hint;
 mod hover;
+mod join_and_break;
 mod layer_tools;
 mod list;
 mod measure;

@@ -17,7 +17,7 @@ mod net;
 mod ring;
 #[cfg(test)]
 mod tests;
-mod tree;
+pub(super) mod tree;
 mod walk;
 
 use std::fmt;
@@ -524,13 +524,15 @@ fn thinness(b: &Aabb) -> f64 {
 
 /// 線がつながっているとみなす幅。
 fn join_width(curves: &[Curve]) -> f64 {
+    let starts = curves.iter().filter_map(Curve::ends).map(|[a, _]| a);
+    join_width_around(starts)
+}
+
+/// `points` のあたりで、線の端がつながっているとみなす幅。
+pub(super) fn join_width_around(points: impl Iterator<Item = Point2>) -> f64 {
     // 遠い座標では、与えられた点そのものが丸められている。1 つだけ桁違いに遠い図形があっても、ほかの所の
     // 答えが粗くならないように、大きいほうから 1 割は見ない。
-    let mut far: Vec<f64> = curves
-        .iter()
-        .filter_map(Curve::ends)
-        .map(|[a, _]| a.x.abs().max(a.y.abs()))
-        .collect();
+    let mut far: Vec<f64> = points.map(|p| p.x.abs().max(p.y.abs())).collect();
     far.sort_by(f64::total_cmp);
     let far = far.get(far.len() * 9 / 10).copied().unwrap_or(0.0);
     JOIN_SLACK * len_tolerance(0.0, 0.0).max(16.0 * f64::EPSILON * far)

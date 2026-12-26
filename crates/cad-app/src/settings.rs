@@ -238,6 +238,24 @@ const ITEMS: &[Item] = &[
         parse_corner,
         format_corner
     ),
+    item!(
+        "join_gap",
+        tools.join_gap,
+        parse_length_or_zero,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "lengthen_by",
+        tools.lengthen_by,
+        |t: &str| t.parse().ok().filter(|v: &f64| v.is_finite() && *v != 0.0),
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "lengthen_total",
+        tools.lengthen_total,
+        parse_length,
+        |v: f64| v.to_string()
+    ),
     // 図面に合わせて決める（まだ決めていない）高さは `auto`、折り返さないのは 0。
     item!(
         "text_height",
@@ -671,6 +689,9 @@ mod tests {
                 dimensions_follow: false,
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
+                join_gap: 0.02,
+                lengthen_by: -12.5,
+                lengthen_total: 910.0,
                 text: TextSettings {
                     height: Some(2.5),
                     rotation: std::f64::consts::FRAC_PI_2,

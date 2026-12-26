@@ -1,4 +1,4 @@
-//! 範囲の重なりと近さで線を絞り込む木。作った後は変えない。
+//! 範囲の重なりと近さで線を絞り込む木。作った後に足すことはできない（外すことはできる）。
 
 use crate::geom::{Aabb, Point2};
 
@@ -6,7 +6,7 @@ use crate::geom::{Aabb, Point2};
 const FAN: usize = 8;
 
 #[derive(Debug)]
-pub(super) struct Tree {
+pub(in crate::geom) struct Tree {
     /// 近いものどうしが隣り合うように並べた、範囲と番号。
     items: Vec<(Aabb, usize)>,
     /// `levels[0]` は `items` を [`FAN`] 個ずつ、その先は 1 つ前の段を [`FAN`] 個ずつ包む範囲。最後の段は 1 つ。
@@ -15,7 +15,7 @@ pub(super) struct Tree {
 
 impl Tree {
     /// 範囲はどれも有限であること。
-    pub(super) fn new(mut items: Vec<(Aabb, usize)>) -> Self {
+    pub(in crate::geom) fn new(mut items: Vec<(Aabb, usize)>) -> Self {
         // 縦の帯に分け、帯の中を下から並べる。
         items.sort_by(|a, b| a.0.center().x.total_cmp(&b.0.center().x));
         let strip = FAN * items.len().div_ceil(FAN).isqrt().max(1);
@@ -38,7 +38,7 @@ impl Tree {
     }
 
     /// `reaches` に当てはまる範囲の番号を `f` へ渡す。
-    pub(super) fn visit(&self, reaches: impl Fn(&Aabb) -> bool, mut f: impl FnMut(usize)) {
+    pub(in crate::geom) fn visit(&self, reaches: impl Fn(&Aabb) -> bool, mut f: impl FnMut(usize)) {
         let Some(top) = self.levels.len().checked_sub(1) else {
             return;
         };
@@ -59,8 +59,54 @@ impl Tree {
         }
     }
 
+    /// `reaches` に当てはまる範囲の番号を `wants` へ渡し、真が返ったものを木から外す。
+    ///
+    /// 同じ所に集まっていても、外したものは二度と見ない。空の範囲は `reaches` に当てはまらないこと。
+    pub(in crate::geom) fn take(
+        &mut self,
+        reaches: impl Fn(&Aabb) -> bool,
+        mut wants: impl FnMut(usize) -> bool,
+    ) {
+        if let Some(top) = self.levels.len().checked_sub(1) {
+            self.take_in(top, 0, &reaches, &mut wants);
+        }
+    }
+
+    fn take_in(
+        &mut self,
+        level: usize,
+        node: usize,
+        reaches: &impl Fn(&Aabb) -> bool,
+        wants: &mut impl FnMut(usize) -> bool,
+    ) {
+        if !reaches(&self.levels[level][node]) {
+            return;
+        }
+        let first = node * FAN;
+        let mut rest = Aabb::EMPTY;
+        if let Some(below) = level.checked_sub(1) {
+            for i in first..(first + FAN).min(self.levels[below].len()) {
+                self.take_in(below, i, reaches, wants);
+                rest = rest.union(self.levels[below][i]);
+            }
+        } else {
+            let last = (first + FAN).min(self.items.len());
+            for (b, i) in &mut self.items[first..last] {
+                if reaches(b) && wants(*i) {
+                    *b = Aabb::EMPTY;
+                }
+                rest = rest.union(*b);
+            }
+        }
+        self.levels[level][node] = rest;
+    }
+
     /// 近い範囲から順に `distance` へ渡し、いちばん小さい答えを残す。`None` は相手にしない。
-    pub(super) fn nearest(&self, p: Point2, mut distance: impl FnMut(usize) -> Option<f64>) {
+    pub(in crate::geom) fn nearest(
+        &self,
+        p: Point2,
+        mut distance: impl FnMut(usize) -> Option<f64>,
+    ) {
         let Some(top) = self.levels.len().checked_sub(1) else {
             return;
         };

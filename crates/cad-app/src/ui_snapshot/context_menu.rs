@@ -97,3 +97,26 @@ fn ui_snapshot_step_back_hints() {
     type_text(&mut h, "E");
     shot(&mut h, "step_back_c_suggestions_with_keys");
 }
+
+/// 選んだポリラインの、頂点の上と辺の上で右クリックしたところ。いちばん下に、頂点の増減と開閉が足される。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_menu_on_a_polyline() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    for text in ["PL", "40,60", "180,60", "180,180", "40,180", "C"] {
+        type_text(&mut h, text);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(STEPS);
+    }
+    for (x, y, name) in [
+        (180.0, 60.0, "menu_f_on_a_vertex"),
+        (100.0, 180.0, "menu_g_on_an_edge"),
+    ] {
+        let on = h.state().viewport().model_to_screen(Point2::new(x, y));
+        right_click(&mut h, on);
+        shot(&mut h, name);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(STEPS);
+    }
+}
