@@ -141,6 +141,8 @@ pub(super) enum Act {
     Forget,
     /// 図面の最初の図形をコピーした文字列を貼る（クリップボードを通さない）。
     Paste,
+    /// 印刷の窓の「窓で選ぶ」。
+    PrintArea,
 }
 
 pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
@@ -155,6 +157,10 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
             let first: Vec<_> = doc.entities().ids().take(1).collect();
             let text = crate::clipboard::encode(doc, &first, None).expect("写せる");
             s.paste(&text, crate::session::Place::Cursor, doc);
+        }
+        Act::PrintArea => {
+            let tool = crate::tools::view::PrintAreaTool::default();
+            s.start_tool_directly(Box::new(tool), doc);
         }
     }
 }

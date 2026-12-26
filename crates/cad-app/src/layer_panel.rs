@@ -610,7 +610,7 @@ impl LayerPanel {
 /// フォーカスを渡さないと、キー入力はコマンドラインのものになる（コマンドラインは
 /// 誰もフォーカスを持っていなければ自分で取り直す）。打った名前がコマンドラインへ入り、
 /// Enter でコマンドとして実行されていた（Issue #68）。
-fn focus_with_all_selected(ui: &egui::Ui, id: egui::Id, text: &str) {
+pub fn focus_with_all_selected(ui: &egui::Ui, id: egui::Id, text: &str) {
     ui.memory_mut(|m| m.request_focus(id));
     let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
     state

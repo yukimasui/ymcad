@@ -48,6 +48,7 @@ mod osnap;
 mod overwrite;
 mod polyline_arcs;
 mod press_and_modal;
+mod print;
 mod properties;
 mod redo_ids;
 mod remembered_values;

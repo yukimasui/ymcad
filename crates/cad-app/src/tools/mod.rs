@@ -1014,6 +1014,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::File(FileAction::SaveAs)),
     },
     CommandSpec {
+        name: "PRINT",
+        aliases: &["PLOT"],
+        summary: "印刷・PDF に保存",
+        kind: CommandKind::Immediate(Immediate::File(FileAction::Print)),
+    },
+    CommandSpec {
         name: "QUIT",
         aliases: &["EXIT"],
         summary: "終了",
@@ -1140,6 +1146,7 @@ impl Immediate {
     /// （AutoCAD の透過コマンドに当たる。ADR-0037 決定 3）。
     ///
     /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）
+    /// - 印刷（PRINT）。図形を変えない。窓を閉じれば、続きを描ける
     /// - 保存（SAVE / SAVEAS）。図形を変えず、`Ctrl+S` は元から実行中のツールに触れない。
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
@@ -1164,7 +1171,7 @@ impl Immediate {
             | Self::Undo
             | Self::Redo
             | Self::CopyClip
-            | Self::File(FileAction::Save | FileAction::SaveAs) => true,
+            | Self::File(FileAction::Save | FileAction::SaveAs | FileAction::Print) => true,
             Self::SelectAll
             | Self::CutClip
             | Self::PasteClip
@@ -1275,9 +1282,9 @@ mod tests {
     /// エイリアスにも先頭一致すること。
     #[test]
     fn suggestions_match_prefix_of_alias() {
-        // "PL" は POLYLINE のエイリアス完全一致。
+        // "PL" は POLYLINE のエイリアス完全一致。PRINT のエイリアス PLOT の先頭でもある。
         let names: Vec<_> = suggestions("PL").iter().map(|c| c.name).collect();
-        assert_eq!(names, vec!["POLYLINE"]);
+        assert_eq!(names, vec!["POLYLINE", "PRINT"]);
     }
 
     /// エイリアス完全一致が先頭に来ること。"C" は CIRCLE のエイリアスであり、

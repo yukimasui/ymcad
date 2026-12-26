@@ -230,6 +230,10 @@ static HELP: &[(&str, &str)] = &[
         "SAVEAS",
         "名前を付けて保存する（拡張子で .ymc / .dxf を選ぶ）\nすぐ実行 · Ctrl+Shift+S でも",
     ),
+    (
+        "PRINT",
+        "紙に印刷するか、PDF に保存する（紙の見本を見ながら）\nすぐ実行 · Ctrl+P でも",
+    ),
     ("QUIT", "ymcad を終了する（未保存なら確かめる）\nすぐ実行 · Ctrl+Q でも"),
 ];
 

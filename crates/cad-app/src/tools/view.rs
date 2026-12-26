@@ -154,21 +154,85 @@ impl Tool for ZoomTool {
         let ZoomStage::Corner(from) = self.stage else {
             return Vec::new();
         };
-        let corners = [
-            from,
-            Point2::new(cursor.x, from.y),
-            cursor,
-            Point2::new(from.x, cursor.y),
-        ];
-        (0..4)
-            .map(|i| Line::new(corners[i], corners[(i + 1) % 4]))
-            .collect()
+        frame(from, cursor)
     }
+}
+
+/// `a` と `b` を対角とする枠の 4 辺。
+fn frame(a: Point2, b: Point2) -> Vec<Line> {
+    let corners = [a, Point2::new(b.x, a.y), b, Point2::new(a.x, b.y)];
+    (0..4)
+        .map(|i| Line::new(corners[i], corners[(i + 1) % 4]))
+        .collect()
 }
 
 /// `a` と `b` を対角とする枠の、長いほうの辺。
 fn longer_side(a: Point2, b: Point2) -> f64 {
     (a.x - b.x).abs().max((a.y - b.y).abs())
+}
+
+/// 印刷する範囲を、図面の上で囲む（印刷の窓の「窓で選ぶ」）。名前を打って始めるコマンドではない。
+#[derive(Debug, Default, Clone)]
+pub struct PrintAreaTool {
+    from: Option<Point2>,
+}
+
+impl Tool for PrintAreaTool {
+    fn name(&self) -> &'static str {
+        "PRINT"
+    }
+
+    fn prompt(&self) -> String {
+        match self.from {
+            None => "印刷する範囲の 1 つ目の角を指定:".to_owned(),
+            Some(_) => "もう一方の角を指定:".to_owned(),
+        }
+    }
+
+    fn last_point(&self) -> Option<Point2> {
+        self.from
+    }
+
+    /// 対角は、直交や極で水平・垂直にすると、窓にならない。
+    fn tracking_base(&self) -> Option<Point2> {
+        None
+    }
+
+    fn click_refusal(&self, p: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let from = self.from?;
+        (longer_side(from, p) < MIN_WINDOW_PX * ctx.px_len).then(|| {
+            "範囲が小さすぎます。印刷する所を囲むように、もう一方の角を指してください".to_owned()
+        })
+    }
+
+    fn box_width(&self, from: Point2, to: Point2, _ctx: &ToolCtx<'_>) -> Option<f64> {
+        self.from.is_none().then(|| longer_side(from, to))
+    }
+
+    fn start_box(&mut self, from: Point2) {
+        self.from = Some(from);
+    }
+
+    fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
+        match (self.from, input) {
+            (_, StepInput::Enter) => StepOutcome::Finish,
+            (None, StepInput::Point(p)) => {
+                self.from = Some(p);
+                StepOutcome::Continue
+            }
+            (Some(from), StepInput::Point(p)) => {
+                if is_zero_len(longer_side(from, p)) {
+                    return StepOutcome::Reject("1 点目と違う点を指定してください".to_owned());
+                }
+                StepOutcome::View(ViewAction::PrintArea(Aabb::from_points([from, p])))
+            }
+            _ => StepOutcome::Reject("点を指定してください".to_owned()),
+        }
+    }
+
+    fn guides(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
+        self.from.map_or_else(Vec::new, |from| frame(from, cursor))
+    }
 }
 
 /// PAN。つかむ点と、そこを持っていく先の 2 点で動かす。
