@@ -15,7 +15,11 @@ use crate::session::Session;
 use crate::text_editor::{self, Ime};
 
 /// 見本 1 つの大きさ [px]。
-const SAMPLE: egui::Vec2 = egui::vec2(42.0, 32.0);
+pub const SAMPLE: egui::Vec2 = egui::vec2(42.0, 32.0);
+/// 狭い画面での、見本のいちばん小さい幅。
+const MIN_SAMPLE_WIDTH: f32 = 21.0;
+/// 模様の名前と、角度・間隔の欄の幅。
+const VALUES_WIDTH: f32 = 270.0;
 /// 見本の間 [px]。
 const SAMPLE_GAP: f32 = 4.0;
 /// 作図領域の端との間 [px]。
@@ -122,16 +126,18 @@ impl HatchBar {
         let shown = area().show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 let padding = egui::Frame::popup(ui.style()).total_margin().sum().x;
-                ui.set_max_width(canvas.width() - 2.0 * MARGIN - padding);
+                let width = canvas.width() - 2.0 * MARGIN - padding;
+                ui.set_max_width(width);
+                let size = sample_size(width);
                 ui.add_enabled_ui(!modal, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::splat(SAMPLE_GAP);
-                        let picked = samples(ui, Some(hatch.pattern));
+                        let picked = samples(ui, Some(hatch.pattern), size);
                         if let Some(pattern) = picked {
                             hatch.pick(pattern);
                         }
                         ui.add_space(SAMPLE_GAP);
-                        in_values = values(ui, hatch, px_len);
+                        in_values = values(ui, hatch, px_len, size.y);
                     });
                 });
             });
@@ -163,15 +169,23 @@ impl HatchBar {
     }
 }
 
+/// 欄の幅が `width` のときの、見本の大きさ。狭い画面では縮めて、1 行に収める（2 行になると図面が隠れる）。
+fn sample_size(width: f32) -> egui::Vec2 {
+    let count = f32::from(u8::try_from(HatchPattern::ALL.len()).unwrap_or(u8::MAX));
+    let each = (width - VALUES_WIDTH - 3.0 * SAMPLE_GAP) / count - SAMPLE_GAP;
+    let fitting = each.floor().clamp(MIN_SAMPLE_WIDTH, SAMPLE.x);
+    SAMPLE * (fitting / SAMPLE.x)
+}
+
 /// 模様の名前と、角度・間隔の欄。使っている途中かを返す。
-fn values(ui: &mut egui::Ui, hatch: &mut HatchSettings, px_len: f64) -> bool {
+fn values(ui: &mut egui::Ui, hatch: &mut HatchSettings, px_len: f64, height: f32) -> bool {
     let mut in_use = false;
     // 折り返すときは、ひとまとまりで次の行へ送る。
     ui.allocate_ui_with_layout(
-        egui::vec2(270.0, SAMPLE.y),
+        egui::vec2(VALUES_WIDTH, height),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.set_min_height(SAMPLE.y);
+            ui.set_min_height(height);
             ui.spacing_mut().interact_size.x = FIELD_WIDTH;
             ui.add_sized(
                 [72.0, 18.0],
@@ -215,10 +229,14 @@ fn values(ui: &mut egui::Ui, hatch: &mut HatchSettings, px_len: f64) -> bool {
 }
 
 /// 模様の見本を並べる。押した模様を返す。`current` … いまの模様（表に無い・いくつも混ざっていれば `None`）。
-pub fn samples(ui: &mut egui::Ui, current: Option<HatchPattern>) -> Option<HatchPattern> {
+pub fn samples(
+    ui: &mut egui::Ui,
+    current: Option<HatchPattern>,
+    size: egui::Vec2,
+) -> Option<HatchPattern> {
     let mut picked = None;
     for pattern in HatchPattern::ALL {
-        let (rect, response) = ui.allocate_exact_size(SAMPLE, egui::Sense::click());
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
         let response = response.on_hover_text(pattern.name());
         let is_chosen = current == Some(pattern);
         response.widget_info(|| {

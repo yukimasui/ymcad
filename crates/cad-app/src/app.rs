@@ -1097,7 +1097,9 @@ impl CadApp {
         let held = self.session.held_part(&self.doc);
         render::draw_held(&painter, &self.viewport, &self.doc, held.as_ref());
         let typing = self.session.text_entry();
-        self.resolved.hide(typing.and_then(TextEntry::target));
+        let replaced = || self.session.replaced(&self.doc);
+        let hidden = typing.and_then(TextEntry::target).or_else(replaced);
+        self.resolved.hide(hidden);
         // 種類を絞って、指した図形の離れた点へ吸い付いているとき。どの図形の点かを縁取りで見せる。
         let reaching = self.snapped.zip(response.hover_pos()).filter(|(s, at)| {
             let marker = self.viewport.model_to_screen(s.point);

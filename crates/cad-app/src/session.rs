@@ -862,6 +862,13 @@ impl Session {
         shapes
     }
 
+    /// ラバーバンドを見せている間、描かない図形（[`Tool::replaced`]）。
+    #[must_use]
+    pub fn replaced(&self, doc: &Document) -> Option<EntityId> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        tool?.replaced(&self.ctx(doc))
+    }
+
     /// ラバーバンドといっしょに見せる、位置合わせの線（[`Tool::guides`]）。
     #[must_use]
     pub fn guides(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Line> {
@@ -1713,6 +1720,11 @@ impl Session {
             StepOutcome::ApplyContinueAndWarn(cmd, note) => {
                 if self.apply_and_continue(cmd, tool, before, doc) {
                     self.cmdline.warn_near_cursor(note);
+                }
+            }
+            StepOutcome::ApplyContinueAndTell(cmd, note) => {
+                if self.apply_and_continue(cmd, tool, before, doc) {
+                    self.cmdline.info(note);
                 }
             }
             StepOutcome::ApplyAndRemember(cmd, settings) => {

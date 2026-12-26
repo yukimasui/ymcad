@@ -3,13 +3,14 @@
 //! 囲まれた所の中をクリックするか、閉じた図形をクリックするたびに、塗りを 1 つ作る。模様・角度・間隔は
 //! [`ToolCtx::hatch`] で受け取る（`Session` が覚え、作図領域の欄 `hatch_bar.rs` が書き換える）。
 
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, Command, MacroCommand, ReplaceGeometries};
 use cad_core::geom::fill;
 use cad_core::geom::tolerance::{eq_len, CURVE_FIT_RATIO, EPS_LEN};
 use cad_core::geom::{Aabb, Hatch, Point2, PolyVertex, Polyline, Vec2};
 use cad_core::{Entity, EntityId, Geometry};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
+use crate::enclosed;
 
 /// 囲まれた所か閉じた図形を指すたびに、塗りを 1 つ作る。
 #[derive(Debug, Default, Clone)]
@@ -23,6 +24,8 @@ const NOT_CLOSED: &str =
 const NO_CLOSED_IN_SELECTION: &str =
     "選んだ図形に閉じたものはありません。塗る所の中をクリックしてください";
 const ALREADY: &str = "同じ模様で塗ってあります";
+const LOCKED: &str = "ロックしたレイヤの塗りなので、模様を差し替えられません";
+const SWAPPED: &str = "塗りの模様を差し替えました";
 const NOT_A_POINT: &str =
     "塗る所の中をクリックしてください（角度と間隔は、作図領域の上の欄で変えられます）";
 
@@ -33,17 +36,43 @@ impl HatchTool {
         Hatch::new(loops, fill).map_err(|e| super::offset::reason(&e))
     }
 
-    /// 塗りを図面へ入れて、続ける。
+    /// 塗りを図面へ入れて、続ける。もう塗ってある所は、その塗りの模様を差し替える。
     fn place(fills: Vec<Hatch>, ctx: &ToolCtx<'_>) -> StepOutcome {
-        // ダブルクリックの 2 回目で、見分けのつかない塗りを重ねない。
-        let fills = fills.into_iter().filter(|h| !is_drawn(h, ctx));
-        let entities: Vec<_> = fills
-            .map(|h| Entity::new(Geometry::Hatch(h), ctx.layer))
-            .collect();
-        if entities.is_empty() {
-            return StepOutcome::Reject(ALREADY.to_owned());
+        let mut added = Vec::new();
+        let mut swapped: Vec<(EntityId, Geometry)> = Vec::new();
+        let mut why_not = ALREADY;
+        for hatch in fills {
+            match Place::of(&hatch, ctx) {
+                Place::Empty => added.push(Entity::new(Geometry::Hatch(hatch), ctx.layer)),
+                Place::Filled(id, old) => {
+                    let loops = old.loops.clone();
+                    let fill = hatch.fill;
+                    if swapped.iter().all(|(known, _)| *known != id) {
+                        swapped.push((id, Geometry::Hatch(Hatch { loops, fill })));
+                    }
+                }
+                // ダブルクリックの 2 回目で、見分けのつかない塗りを重ねない。
+                Place::Same => {}
+                Place::Locked => why_not = LOCKED,
+            }
         }
-        StepOutcome::ApplyAndContinue(Box::new(AddEntities::many("HATCH", entities)))
+        let count = swapped.len();
+        let mut commands: Vec<Box<dyn Command>> = Vec::new();
+        if !swapped.is_empty() {
+            commands.push(Box::new(ReplaceGeometries::new("HATCH", swapped)));
+        }
+        if !added.is_empty() {
+            commands.push(Box::new(AddEntities::many("HATCH", added)));
+        }
+        if commands.is_empty() {
+            return StepOutcome::Reject(why_not.to_owned());
+        }
+        let command = Box::new(MacroCommand::new("HATCH", commands));
+        match count {
+            0 => StepOutcome::ApplyAndContinue(command),
+            1 => StepOutcome::ApplyContinueAndTell(command, SWAPPED.to_owned()),
+            n => StepOutcome::ApplyContinueAndTell(command, format!("{n} 個の{SWAPPED}")),
+        }
     }
 
     fn fill_loops(loops: Vec<Polyline>, ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -53,10 +82,21 @@ impl HatchTool {
         }
     }
 
+    /// いまクリックしたらできる塗り。
+    fn aimed(&self, ctx: &ToolCtx<'_>) -> Option<Hatch> {
+        let loops = if self.by_shape {
+            let (id, _) = ctx.pointed?;
+            vec![ring_of(&ctx.doc.entities().get(id)?.geom)?]
+        } else {
+            ctx.enclosed.under_cursor()?.loops().to_vec()
+        };
+        Self::filled(loops, ctx).ok()
+    }
+
     fn fill_region(at: Point2, ctx: &ToolCtx<'_>) -> StepOutcome {
         match ctx.enclosed.find(at, ctx.doc) {
             Ok(region) => Self::fill_loops(region.loops().to_vec(), ctx),
-            Err(why) => StepOutcome::Reject(why.to_string()),
+            Err(why) => StepOutcome::Reject(enclosed::refusal(&why)),
         }
     }
 
@@ -83,22 +123,50 @@ impl HatchTool {
     }
 }
 
-/// 同じ所が、もう同じ模様で塗ってあるか。見えない塗りは数えない。
-fn is_drawn(hatch: &Hatch, ctx: &ToolCtx<'_>) -> bool {
-    let bounds = hatch.bbox();
-    let near = bounds.expanded(EPS_LEN);
-    let mut drawn = ctx.doc.entities().iter();
-    drawn.any(|(_, e)| {
-        let Geometry::Hatch(h) = &e.geom else {
-            return false;
-        };
-        // 塗りが何千あっても軽いように、頂点 1 つで分かるものを先に外す。
-        let first = h.loops.first().and_then(|l| l.points().next());
-        first.is_some_and(|p| near.contains(p))
-            && h.fill == hatch.fill
-            && ctx.doc.layers().get(e.layer).is_some_and(|l| l.visible)
-            && is_same_place(h, hatch, bounds)
-    })
+/// 塗ろうとしている所の、いまの様子。
+enum Place<'a> {
+    /// まだ塗っていない。
+    Empty,
+    /// 別の模様で塗ってある。
+    Filled(EntityId, &'a Hatch),
+    /// もう同じ模様で塗ってある。
+    Same,
+    /// 別の模様で塗ってあるが、ロックしたレイヤにある。
+    Locked,
+}
+
+impl<'a> Place<'a> {
+    /// 見えない塗りと、コンポーネントの編集中はその中身でない塗りは、数えない。
+    fn of(hatch: &Hatch, ctx: &ToolCtx<'a>) -> Self {
+        let bounds = hatch.bbox();
+        let near = bounds.expanded(EPS_LEN);
+        let layers = ctx.doc.layers();
+        let mut place = Self::Empty;
+        for (id, e) in ctx.doc.entities().iter() {
+            let Geometry::Hatch(drawn) = &e.geom else {
+                continue;
+            };
+            // 塗りが何千あっても軽いように、頂点 1 つで分かるものを先に外す。
+            let first = drawn.loops.first().and_then(|l| l.points().next());
+            if !first.is_some_and(|p| near.contains(p))
+                || !layers.is_entity_visible(e)
+                || ctx.editing.is_some_and(|session| !session.contains(id))
+                || !is_same_place(drawn, hatch, bounds)
+            {
+                continue;
+            }
+            if drawn.fill == hatch.fill {
+                return Self::Same;
+            }
+            // 重なっていたら、上に見えているもの。
+            place = if layers.is_entity_editable(e) {
+                Self::Filled(id, drawn)
+            } else {
+                Self::Locked
+            };
+        }
+        place
+    }
 }
 
 /// 2 つの塗りが、同じ所か。`bounds` は `b` の範囲。
@@ -218,17 +286,17 @@ impl Tool for HatchTool {
         }
     }
 
-    /// カーソルの所を、クリックした後の形で見せる。もう塗ってある所には出さない（塗れたことが分かるように）。
+    /// カーソルの所を、クリックした後の形で見せる。変わらない所には出さない（塗れたことが分かるように）。
     fn preview(&self, _cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        let loops = if self.by_shape {
-            let pointed = ctx.pointed.and_then(|(id, _)| ctx.doc.entities().get(id));
-            pointed.and_then(|e| ring_of(&e.geom)).map(|l| vec![l])
-        } else {
-            let region = ctx.enclosed.under_cursor();
-            region.map(|region| region.loops().to_vec())
-        };
-        let hatch = loops.and_then(|loops| Self::filled(loops, ctx).ok());
-        let hatch = hatch.filter(|h| !is_drawn(h, ctx));
+        let hatch = self.aimed(ctx);
+        let hatch = hatch.filter(|h| matches!(Place::of(h, ctx), Place::Empty | Place::Filled(..)));
         hatch.map(Geometry::Hatch).into_iter().collect()
+    }
+
+    fn replaced(&self, ctx: &ToolCtx<'_>) -> Option<EntityId> {
+        match Place::of(&self.aimed(ctx)?, ctx) {
+            Place::Filled(id, _) => Some(id),
+            _ => None,
+        }
     }
 }

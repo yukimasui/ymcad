@@ -182,4 +182,16 @@ fn ui_snapshot_hatch_command() {
     click(&mut h, at);
     run(&mut h, "PR");
     shot(&mut h, "hatch_h_panel");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(STEPS);
+    run(&mut h, "PR");
+    h.set_size(egui::vec2(640.0, 480.0));
+    run(&mut h, "H");
+    let label = format!("模様 {}", crate::hatch_patterns::HatchPattern::Wood.name());
+    let sample = h.get_by_label(&label).rect().center();
+    click(&mut h, sample);
+    // 塗りつぶした所。差し替わった後が見える。
+    let at = screen(&h, p(12.0, 172.0));
+    hover(&mut h, at);
+    shot(&mut h, "hatch_i_replace_at_640");
 }

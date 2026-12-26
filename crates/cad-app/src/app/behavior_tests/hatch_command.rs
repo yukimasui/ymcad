@@ -146,7 +146,8 @@ fn an_open_place_is_refused_and_the_gap_is_marked() {
     click_model(&mut h, p(200.0, 150.0));
     assert_eq!(hatches(&h), []);
     let told = errors(&h);
-    assert!(told.iter().any(|t| t.contains("開いています")), "{told:?}");
+    let is_told = |t: &String| t.contains("開いています（幅 3）");
+    assert!(told.iter().any(is_told), "{told:?}");
     let gap = h.state().session.region_gap().expect("印が出る");
     assert!(eq_len(gap.width(), 3.0), "{gap:?}");
     assert!(h.state().session.has_active_tool(), "続けられる");
@@ -549,4 +550,143 @@ fn a_hidden_fill_does_not_block_a_new_one() {
     click_model(&mut h, p(130.0, 80.0));
     assert_eq!(hatches(&h).len(), 2);
     assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 塗ってある所を別の模様でクリックすると、重ねずに差し替える。レイヤと色はそのまま、`U` も `Ctrl+Z` も 1 手。
+/// 見せている間は、元の塗りを描かない。
+#[test]
+fn another_pattern_on_a_filled_place_replaces_it() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add(&mut h, walls(&ROOM, true));
+    hover_model(&mut h, p(101.0, 60.0));
+    run(&mut h, "H");
+    click_model(&mut h, p(101.0, 60.0));
+    let old = h.state().doc.entities().iter().last().expect("塗り").0;
+    let app = h.state_mut();
+    let red = cad_core::layer::AciColor::RED;
+    let layer = Box::new(cad_core::command::AddLayer::new("別", red));
+    app.session.apply_external(layer, &mut app.doc);
+    let other = app.doc.layers().by_name("別").expect("足した");
+    app.session.set_current_layer(other, &mut app.doc);
+
+    pick(&mut h, HatchPattern::Wood);
+    // 前とは違う隅から指す。
+    hover_model(&mut h, p(200.0, 230.0));
+    let ghost = shown(&h).expect("差し替わった後が見える");
+    assert_eq!(HatchPattern::of(&ghost), Some(HatchPattern::Wood));
+    let app = h.state();
+    assert_eq!(app.session.replaced(&app.doc), Some(old), "元の塗りは隠す");
+    let before = hatches(&h);
+    click_model(&mut h, p(200.0, 230.0));
+    let after = hatches(&h);
+    assert_eq!(after.len(), 1, "重ねない");
+    assert_eq!(after[0].fill, ghost.fill);
+    assert_eq!(after[0].loops, before[0].loops);
+    let kept = h.state().doc.entities().get(old).expect("同じ図形のまま");
+    assert_eq!(kept.layer, LayerId::ZERO);
+    assert!(h
+        .state()
+        .session
+        .cmdline
+        .history()
+        .any(|l| l.text.contains("差し替えました")));
+    settle(&mut h);
+    assert_eq!(shown(&h), None);
+    let app = h.state();
+    assert_eq!(app.session.replaced(&app.doc), None);
+
+    run(&mut h, "U");
+    assert_eq!(hatches(&h), before, "U で 1 手");
+    assert!(h.state().session.has_active_tool());
+    click_model(&mut h, p(200.0, 230.0));
+    assert_eq!(hatches(&h), after);
+    press(&mut h, Key::Escape);
+    ctrl(&mut h, Key::Z);
+    assert_eq!(hatches(&h), before, "Ctrl+Z で 1 手");
+    assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 選んだ図形をまとめて塗るときも、塗ってある所は差し替え、ほかは足す。あわせて 1 手。
+#[test]
+fn chosen_shapes_replace_the_fills_they_already_have() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let circle = |x| Geometry::Circle(Circle::new(p(x, 150.0), 40.0));
+    add(&mut h, vec![circle(150.0), circle(300.0)]);
+    run(&mut h, "H");
+    click_model(&mut h, p(150.0, 150.0));
+    pick(&mut h, HatchPattern::Solid);
+    press(&mut h, Key::Escape);
+    let before = hatches(&h);
+    click_model(&mut h, p(190.0, 150.0));
+    click_model(&mut h, p(340.0, 150.0));
+    assert_eq!(h.state().session.selection.to_vec().len(), 2, "前提");
+    run(&mut h, "H");
+    let after = hatches(&h);
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(|h| h.fill == HatchFill::Solid));
+    run(&mut h, "U");
+    assert_eq!(hatches(&h), before);
+}
+
+/// ロックしたレイヤの塗りは差し替えない。
+#[test]
+fn a_locked_fill_is_not_replaced() {
+    let mut h = room();
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let before = hatches(&h);
+    let app = h.state_mut();
+    let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
+    app.session.apply_external(Box::new(lock), &mut app.doc);
+    pick(&mut h, HatchPattern::Grid);
+    hover_model(&mut h, p(135.0, 200.0));
+    assert_eq!(shown(&h), None);
+    click_model(&mut h, p(135.0, 200.0));
+    assert_eq!(hatches(&h), before);
+    let told = errors(&h);
+    assert!(told.iter().any(|t| t.contains("ロック")), "{told:?}");
+}
+
+/// 狭い画面でも、見本と欄は 1 行に収まる。2 行になると、図面が大きく隠れる。
+#[test]
+fn the_bar_stays_on_one_line_in_a_narrow_window() {
+    let mut h = room();
+    run(&mut h, "H");
+    let mut widths = Vec::new();
+    for width in [1280.0, 800.0, 640.0] {
+        h.set_size(egui::vec2(width, 600.0));
+        settle(&mut h);
+        settle(&mut h);
+        let sample = h.get_by_label("模様 砂利").rect();
+        let label = h.get_by_label("間隔").rect();
+        assert!(sample.y_range().contains(label.center().y), "{width}");
+        assert!(label.right() < width, "{width}");
+        widths.push(sample.width());
+    }
+    assert!(widths[0] > widths[1] && widths[1] > widths[2], "{widths:?}");
+}
+
+/// コンポーネントの編集中は、外にある塗りを差し替えず、中身として新しく塗る。
+#[test]
+fn a_fill_outside_the_edited_component_is_left_alone() {
+    let mut h = room();
+    ctrl(&mut h, Key::A);
+    for text in ["B", "100,50", "部屋"] {
+        run(&mut h, text);
+    }
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let outside = hatches(&h);
+    assert_eq!(outside.len(), 1, "前提");
+    pick(&mut h, HatchPattern::Grid);
+    press(&mut h, Key::Escape);
+    run(&mut h, "BE");
+    click_model(&mut h, p(100.0, 70.0));
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let both = hatches(&h);
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&outside[0]), "外の塗りはそのまま");
 }

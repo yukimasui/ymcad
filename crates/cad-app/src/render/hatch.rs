@@ -316,7 +316,12 @@ pub fn draw_gap(painter: &egui::Painter, vp: &Viewport, gap: &Gap) {
     painter.circle_stroke(a.lerp(b, 0.5), radius, stroke);
 }
 
+/// 模様の間隔を決めたときの、見本の幅 [px]。
+const SAMPLE_WIDTH: f64 = 40.0;
+
 /// 模様の見本を、`rect` いっぱいに描く。図面の塗りと同じ計算で描くので、絵と結果がずれない。
+///
+/// 小さい見本は、同じ絵を縮めたもの。
 pub fn draw_hatch_sample(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -325,7 +330,7 @@ pub fn draw_hatch_sample(
 ) {
     let mut vp = Viewport::default();
     vp.set_rect(rect);
-    vp.look_at(Point2::ORIGIN, 1.0);
+    vp.look_at(Point2::ORIGIN, f64::from(rect.width()) / SAMPLE_WIDTH);
     let area = vp.visible_model_rect();
     let sample = Hatch {
         loops: vec![Polyline::rectangle(area.min, area.max)],

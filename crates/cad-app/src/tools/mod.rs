@@ -92,6 +92,8 @@ pub enum StepOutcome {
     ApplyAndContinue(Box<dyn Command>),
     /// [`Self::ApplyAndContinue`] に加えて、適用できたら、できなかった分を知らせる（[`Self::ApplyAndWarn`] と同じ）。
     ApplyContinueAndWarn(Box<dyn Command>, String),
+    /// [`Self::ApplyAndContinue`] に加えて、適用できたら 1 行知らせる（灰色）。
+    ApplyContinueAndTell(Box<dyn Command>, String),
     /// ビュー操作を行って終了する（ZOOM・PAN）。
     View(ViewAction),
     /// 何も適用せずに終了する。
@@ -499,6 +501,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         Vec::new()
+    }
+
+    /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。
+    fn replaced(&self, _ctx: &ToolCtx<'_>) -> Option<EntityId> {
+        None
     }
 
     /// ラバーバンドといっしょに点線で見せる、位置合わせの線。

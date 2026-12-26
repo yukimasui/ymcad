@@ -19,6 +19,7 @@ use cad_core::geom::region::Gap;
 use cad_core::geom::{fill, Point2, RegionError, RegionIndex};
 use cad_core::Document;
 
+use crate::properties::fmt_short;
 use crate::render::Tint;
 
 /// つながっているとみなす、すき間の幅。
@@ -46,6 +47,14 @@ pub enum TintKind {
     Added,
     /// 引いた所。
     Removed,
+}
+
+/// 囲まれた所が見つからない理由。開いている所には、印の丸だけでは大きさが分からないので、幅を添える。
+pub fn refusal(why: &RegionError) -> String {
+    match why {
+        RegionError::Open { gap: Some(gap) } => format!("{why}（幅 {}）", fmt_short(gap.width())),
+        _ => why.to_string(),
+    }
 }
 
 /// カーソルの所の、囲まれた所。

@@ -498,7 +498,7 @@ fn show_pattern_row(
     let samples = |ui: &mut egui::Ui| {
         let row = ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(4.0);
-            hatch_bar::samples(ui, current)
+            hatch_bar::samples(ui, current, hatch_bar::SAMPLE)
         });
         row.inner
     };
