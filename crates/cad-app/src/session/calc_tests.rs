@@ -63,7 +63,9 @@ fn names_are_not_calculated() {
         let (mut s, mut doc) = run(&["LINE", "0,0", "10,0"]);
         s.cancel();
         s.select_all(&doc);
-        run_in(&mut s, &mut doc, &["GROUP", name]);
+        run_in(&mut s, &mut doc, &["GROUP"]);
+        assert_eq!(s.sum_of(name), None, "打っている間の答えも出さない: {name}");
+        run_in(&mut s, &mut doc, &[name]);
         assert!(doc.groups().by_name(name).is_some(), "{name}");
     }
 }
