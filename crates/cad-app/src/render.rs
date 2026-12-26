@@ -1142,18 +1142,30 @@ fn cursor_label_pos(
     *best.unwrap_or(&places[0])
 }
 
-/// 仮の形の、画面での枠。限りなく伸びるものは入れない。
+/// 字を避けさせる仮の形の数の上限。毎フレーム枠を求めるので、文字が何千個もあると重い。
+const MAX_DODGED: usize = 300;
+
+/// 仮の形の、画面での枠。限りなく伸びるものと、画面の座標に収まらないものは入れない。
+///
+/// 数が [`MAX_DODGED`] を超えたら 1 つずつは見ず、どこにでもあるものとみなす（字は動かさず、下地を濃くする）。
 pub fn shape_boxes<'a>(
     vp: &Viewport,
     doc: &Document,
     shapes: impl IntoIterator<Item = &'a Geometry>,
 ) -> Vec<egui::Rect> {
     let defs = doc.definitions();
-    let boxes = shapes.into_iter().map(|geom| geom.bbox(defs));
+    let mut boxes = Vec::new();
+    for (i, geom) in shapes.into_iter().enumerate() {
+        if i == MAX_DODGED {
+            return vec![egui::Rect::EVERYTHING];
+        }
+        let b = geom.bbox(defs);
+        let (min, max) = (vp.model_to_screen(b.min), vp.model_to_screen(b.max));
+        if !b.is_empty() && !b.is_unbounded() && min.is_finite() && max.is_finite() {
+            boxes.push(egui::Rect::from_two_pos(min, max));
+        }
+    }
     boxes
-        .filter(|b| !b.is_empty() && !b.is_unbounded())
-        .map(|b| egui::Rect::from_two_pos(vp.model_to_screen(b.min), vp.model_to_screen(b.max)))
-        .collect()
 }
 
 /// カーソルのそばの字を、仮の形を避けて上げる高さの上限 [px]。これより離れると、カーソルの値に見えない。
@@ -1173,15 +1185,17 @@ fn lifted_label(
         return None;
     }
     let mut lifted = label;
-    // 1 回ごとに必ず上がるので、上限で終わる。
-    while let Some(hit) = shapes
-        .iter()
-        .map(|b| b.expand(2.0))
-        .find(|b| b.intersect(lifted).is_positive())
-    {
+    // 1 回で 1 つの枠の上へ出て、その枠には戻らない。枠の数だけ試せば足りる。
+    for _ in shapes {
+        let mut boxes = shapes.iter().map(|b| b.expand(2.0));
+        let Some(hit) = boxes.find(|b| b.intersect(lifted).is_positive()) else {
+            break;
+        };
         let up = lifted.bottom() - hit.top() + 1.0;
         lifted = lifted.translate(egui::vec2(0.0, -up));
-        if label.top() - lifted.top() > CURSOR_LABEL_LIFT_PX {
+        // 比べられない値（非数）でも、ここで終わる。
+        let is_close = label.top() - lifted.top() <= CURSOR_LABEL_LIFT_PX;
+        if !is_close {
             return None;
         }
     }
@@ -1328,6 +1342,32 @@ mod tests {
             egui::vec2(300.0, 40.0),
         ));
         assert_eq!(lifted_label(label, at, area, input, &two), None, "入力欄");
+    }
+
+    /// 枠の端が非数や無限大でも、字を上げる処理は必ず終わる。数が多ければ、1 つずつは避けない。
+    #[test]
+    fn a_label_never_climbs_forever() {
+        use cad_core::geom::{Line, Point2};
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
+        let at = egui::pos2(100.0, 300.0);
+        let label = egui::Rect::from_min_size(egui::pos2(112.0, 272.0), egui::vec2(120.0, 16.0));
+        for bad in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+            for (top, bottom) in [(bad, 310.0), (265.0, bad), (bad, bad)] {
+                let ghost =
+                    egui::Rect::from_min_max(egui::pos2(90.0, top), egui::pos2(140.0, bottom));
+                let _ = lifted_label(label, at, area, None, &[ghost, ghost]);
+            }
+        }
+
+        let (vp, doc) = (Viewport::default(), Document::new());
+        let line = |far: f64| Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(10.0, far)));
+        let shown = shape_boxes(&vp, &doc, &[line(10.0), line(1e307), line(f64::INFINITY)]);
+        assert_eq!(shown.len(), 1, "画面の座標に収まるものだけ");
+        let many = vec![line(10.0); MAX_DODGED + 1];
+        assert_eq!(shape_boxes(&vp, &doc, &many[1..]).len(), MAX_DODGED);
+        let boxes = shape_boxes(&vp, &doc, &many);
+        assert_eq!(boxes, [egui::Rect::EVERYTHING]);
+        assert_eq!(lifted_label(label, at, area, None, &boxes), None);
     }
 
     #[test]

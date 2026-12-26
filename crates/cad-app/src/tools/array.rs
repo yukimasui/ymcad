@@ -9,6 +9,8 @@ use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
 use cad_core::geom::{Aabb, Line, Point2, Polyline, Vec2};
 use cad_core::Geometry;
 
+use super::draw::check_range;
+use super::edit::transformed_selection;
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::properties::{fmt_compact, fmt_short};
 
@@ -549,6 +551,12 @@ impl ArrayTool {
                 return match typed_count(n) {
                     Ok(columns) => {
                         if let Some(why) = refusal(u64::from(columns), ctx) {
+                            return StepOutcome::Reject(why);
+                        }
+                        // 端の列が置けないなら、行の数を聞く前に言う。
+                        let end = Motion::shift(Vec2::new(step.x * f64::from(columns - 1), 0.0));
+                        let last = transformed_selection(ctx, |g| end.apply(g));
+                        if let Err(why) = check_range(&last, ctx.doc) {
                             return StepOutcome::Reject(why);
                         }
                         self.stage = Stage::Rows {

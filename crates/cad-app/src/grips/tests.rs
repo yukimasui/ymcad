@@ -1370,3 +1370,31 @@ fn only_an_edge_beside_an_arc_bends_a_neighbor() {
     let closed = Geometry::Polyline(arcs(&second, true));
     assert!(!bends_a_neighbor(&closed, Handle::Vertex(1)), "頂点");
 }
+
+/// 座標が非数や無限大のグリップがあっても落ちず、近くのふつうのグリップを掴む。
+#[test]
+fn a_grip_out_of_range_is_never_hit() {
+    let mut doc = Document::new();
+    let ids = [0.0, 1.0].map(|y| {
+        let line = Line::new(Point2::new(0.0, y), Point2::new(10.0, y));
+        let id = AddEntities::one("LINE", Entity::new(Geometry::Line(line), LayerId::ZERO));
+        doc.apply(Box::new(id)).unwrap();
+        doc.entities().iter().last().unwrap().0
+    });
+    let grip = |id, x: f64| Grip {
+        id,
+        handle: Handle::LineStart,
+        at: Point2::new(x, 0.0),
+    };
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for at in [Point2::ORIGIN, Point2::new(bad, 0.0)] {
+            for tolerance in [1.0, f64::INFINITY] {
+                let _ = hit(&[grip(ids[0], bad)], at, tolerance);
+            }
+        }
+        assert!(hit(&[grip(ids[0], bad)], Point2::ORIGIN, 1.0).is_none());
+        let both = [grip(ids[0], bad), grip(ids[1], 0.0)];
+        let found = hit(&both, Point2::ORIGIN, 1.0).expect("ふつうのほう");
+        assert_eq!(found.representative().id, ids[1]);
+    }
+}

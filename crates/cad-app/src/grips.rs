@@ -629,7 +629,9 @@ pub fn hit(grips: &[Grip], at: Point2, tolerance: f64) -> Option<GripGroup> {
     let mut best: Option<(Grip, f64)> = None;
     for g in grips {
         let d = g.at - at;
-        if d.x.abs() > tolerance || d.y.abs() > tolerance {
+        // 座標があふれた図形（前の版で作った図面にありうる）のグリップは、比べられないので掴ませない。
+        let is_near = d.x.abs() <= tolerance && d.y.abs() <= tolerance;
+        if !is_near {
             continue;
         }
         let dist = d.len();
@@ -652,6 +654,9 @@ pub fn hit(grips: &[Grip], at: Point2, tolerance: f64) -> Option<GripGroup> {
         })
         .copied()
         .collect();
+    if group.is_empty() {
+        return None;
+    }
     // 代表を先頭に（EntityId の大きい順、同じ図形なら並びの順）。
     group.sort_by(|a, b| b.id.cmp(&a.id).then(a.handle.cmp(&b.handle)));
     Some(GripGroup {

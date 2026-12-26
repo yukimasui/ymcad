@@ -18,6 +18,7 @@ use crate::properties::{fmt_compact, fmt_short};
 use crate::selection;
 
 use super::array::{all_outer, ghosts};
+use super::draw::check_range;
 use super::offset::reason;
 use super::reference::{Measure, Reference, Referred};
 use super::row::{Row, RowPlan};
@@ -813,6 +814,10 @@ impl Tool for MirrorTool {
                 let axis = Line::new(first, p);
                 if axis.is_degenerate() {
                     return StepOutcome::Reject("同じ点が指定されました".to_owned());
+                }
+                // 置けないなら、元を消すか聞く前に言う。
+                if let Err(why) = check_range(&self.preview(p, ctx), ctx.doc) {
+                    return StepOutcome::Reject(why);
                 }
                 self.axis = Some(axis);
                 StepOutcome::Continue
