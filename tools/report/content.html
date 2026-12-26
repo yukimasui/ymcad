@@ -6,7 +6,7 @@
 <h2>いまの状況</h2>
 <p class="stamp">2026-12-26 夕方・印刷と PDF、塗り、面積、レイヤの操作、コマンドの一覧</p>
 <ul>
-<li><b>12 月 26 日の夕方（16:25 から）に作ったもの</b>（まだ <code>develop</code> には入れていない）:
+<li><b>12 月 26 日の夕方（16:25 から）に作ったもの</b>（<a href="https://github.com/yukimasui/ymcad/pull/157">PR #157</a> で <code>develop</code> に入れた）:
 <ul>
 <li><b>印刷と PDF</b>（<a href="https://github.com/yukimasui/ymcad/issues/128">#128</a>）: <code>Ctrl+P</code> で、紙に収まった見本を見ながら、用紙・向き・縮尺・範囲・枚数を決めて出す。PDF では、100mm の線が紙の上で 100.000mm になる（ファイルの中の数値で確認。<b>本物のプリンタでは、まだ測っていない</b>）</li>
 <li><b>塗り（ハッチング）</b>（<a href="https://github.com/yukimasui/ymcad/issues/127">#127</a>）: DXF の塗りが出るようになった。塗りのある図面 138 本のうち、元の絵とほぼ同じになるのが 17 → <b>107 本</b>。前から開けていた 862 本は、今も全部開ける。<code>HATCH</code> で、囲まれた所の中をクリックするだけで塗れる。模様は 12 種類から絵で選ぶ。別の模様でもう一度クリックすると、差し替わる</li>
@@ -15,7 +15,7 @@
 <li><b>コマンドとキーの一覧</b>（<a href="https://github.com/yukimasui/ymcad/issues/134">#134</a>）: <code>F1</code> で開いて、「塗る」「平行」のように、やりたいことの言葉でも探せる。<code>F9</code> でグリッドに吸い付き、<code>F7</code> でグリッドを隠す</li>
 <li><b>小さい直し</b>（<a href="https://github.com/yukimasui/ymcad/issues/155">#155</a>）: 前の版で負の半径のまま保存された円や円弧を、開くときに正しい形に直す。レイヤを移したときの知らせ、ロックで残った図形の知らせ ほか</li>
 </ul></li>
-<li><b>12 月 26 日の昼（12:10 から）に作ったもの</b>（まだ <code>develop</code> には入れていない）:
+<li><b>12 月 26 日の昼（12:10 から）に作ったもの</b>（<a href="https://github.com/yukimasui/ymcad/pull/157">PR #157</a> で <code>develop</code> に入れた）:
 <ul>
 <li><b>コピーと貼り付け</b>（<a href="https://github.com/yukimasui/ymcad/issues/125">#125</a>）: <code>Ctrl+C</code> / <code>Ctrl+X</code> / <code>Ctrl+V</code> で、同じ図面にも、別の図面や別のウィンドウの ymcad にも写せる。部品・レイヤ・グループも一緒に付いていく。<code>PASTEORIG</code> で元と同じ座標へ</li>
 <li><b>見る・選ぶ</b>（<a href="https://github.com/yukimasui/ymcad/issues/119">#119</a>）: <code>Z</code> で囲んだ所へ寄る・前の表示へ戻る。中ボタンのダブルクリックで全体。同じものをまとめて選ぶ（<code>SS</code> か右クリック）、前に選んだものをもう一度（<code>P</code>）</li>
@@ -69,7 +69,7 @@
 <tr><td><code>.deb</code> の連絡先（Maintainer）</td><td>配布用のパッケージに必ず要る項目。いまは仮の値（<code>ymcad developers &lt;ymcad@localhost&gt;</code>）。公開されるので、名前とメールアドレスをどうするか（<a href="https://github.com/yukimasui/ymcad/issues/130">#130</a>）</td></tr>
 <tr><td>ライセンスの書き方</td><td>文字のフォントのデータだけが SIL OFL 1.1（本体は MIT のまま）。配布物にはライセンスの文を入れてある。<code>Cargo.toml</code> とアプリの情報の「MIT」を、正確に <code>MIT AND OFL-1.1</code> と書き直してよいか（公開リポジトリなので確認したい）</td></tr>
 <tr><td><code>CLAUDE.md</code> の「非スコープ」</td><td>OFFSET・ハッチング・寸法・文字・印刷・自動保存は承認をもらったが、<code>CLAUDE.md</code> の「着手しない」の一覧にはまだ載っている。外してよいか</td></tr>
-<tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）・10/13 の分（#97・#99・#100・#101・#103・#104・#107）・12/24 からの分（<a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a>）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
+<tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）・10/13 の分（#97・#99・#100・#101・#103・#104・#107）・12/24〜26 の分（<a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a>・<a href="https://github.com/yukimasui/ymcad/pull/150">PR #150</a>・<a href="https://github.com/yukimasui/ymcad/pull/152">PR #152</a>・<a href="https://github.com/yukimasui/ymcad/pull/154">PR #154</a>・<a href="https://github.com/yukimasui/ymcad/pull/157">PR #157</a>）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
 </table></div>
 
 <h3>実機で確かめてほしいこと</h3>
