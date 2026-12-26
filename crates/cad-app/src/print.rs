@@ -28,6 +28,7 @@ use window::{Press, PrintWindow};
 
 use crate::cmdline::calc;
 use crate::notice::Notice;
+use crate::properties::fmt_short;
 use crate::storage;
 
 /// 用紙。
@@ -37,15 +38,18 @@ pub enum PaperChoice {
     Named(usize),
     /// 大きさを打ったもの。
     Custom(Paper),
+    /// 図面の範囲と余白だけの大きさ。貼る絵のためのもので、プリンタには出せない。
+    Fitted,
 }
 
 impl PaperChoice {
-    /// 大きさ。
+    /// 大きさ。図面で決まるなら `None`。
     #[must_use]
-    pub fn size(self) -> Paper {
+    pub fn size(self) -> Option<Paper> {
         match self {
-            Self::Named(i) => PAPERS[i].1,
-            Self::Custom(paper) => paper,
+            Self::Named(i) => Some(PAPERS[i].1),
+            Self::Custom(paper) => Some(paper),
+            Self::Fitted => None,
         }
     }
 
@@ -55,6 +59,7 @@ impl PaperChoice {
         match self {
             Self::Named(i) => PAPERS[i].0,
             Self::Custom(_) => "任意の大きさ",
+            Self::Fitted => "図に合わせる",
         }
     }
 }
@@ -136,7 +141,7 @@ pub enum Target {
     Printer(String),
 }
 
-/// 何のために窓を開いたか。違うのは出力先だけで、ほかの設定は同じものを使う。
+/// 何のために窓を開いたか。設定は、目的ごとに別に覚える。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     /// `Ctrl+P`。プリンタかファイルへ。
@@ -148,11 +153,11 @@ pub enum Purpose {
 /// 覚える設定。部数は入れない（覚えると、次に 1 枚だけ欲しいときも同じ数が出る）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintSettings {
-    /// `Ctrl+P` の出力先。
+    /// 出力先。`EXPORT` ではファイルだけ。
     pub target: Target,
-    /// `EXPORT` の出力先。別に覚えて、画像を書き出した後の `Ctrl+P` → Enter で、前のプリンタへ出せるようにする。
-    pub export: FileKind,
     pub paper: PaperChoice,
+    /// 「図に合わせる」紙の、長いほうの辺 \[mm\]。尺度を決めたときは使わない。
+    pub long_side: f64,
     pub turn: Turn,
     pub range: Range,
     pub zoom: Zoom,
@@ -174,9 +179,9 @@ impl Default for PrintSettings {
         Self {
             // 試しに Enter を押しても、紙が減らないほう。
             target: Target::File(FileKind::Pdf),
-            // PDF は `Ctrl+P` で足りる。`EXPORT` は、資料に貼る画像が欲しいとき。
-            export: FileKind::Png,
             paper: PaperChoice::Named(1),
+            // A4 の文書の、余白を除いた幅。
+            long_side: 160.0,
             turn: Turn::Auto,
             range: Range::All,
             zoom: Zoom::Fit,
@@ -191,6 +196,19 @@ impl Default for PrintSettings {
 }
 
 impl PrintSettings {
+    /// `EXPORT` の初めの値。資料に貼る画像のためのもの（紙に出すなら `Ctrl+P` で足りる）。
+    #[must_use]
+    pub fn for_export() -> Self {
+        Self {
+            target: Target::File(FileKind::Png),
+            paper: PaperChoice::Fitted,
+            margin: 2.0,
+            // 画面で縮めて見ても消えない太さ。300 dpi で 3 画素。
+            line_width: 0.25,
+            ..Self::default()
+        }
+    }
+
     /// 使える余白 \[mm\]。
     pub const MARGINS: std::ops::RangeInclusive<f64> = 0.0..=1000.0;
     /// 使える線の太さ \[mm\]。
@@ -227,6 +245,10 @@ fn paper_label(choice: PaperChoice, paper: Paper) -> String {
     match choice {
         PaperChoice::Named(_) => format!("{} {turn}", choice.name()),
         PaperChoice::Custom(_) => format!("{}×{}mm", paper.width, paper.height),
+        PaperChoice::Fitted => {
+            let short = |v: f64| fmt_short((v * 10.0).round() / 10.0);
+            format!("{}×{}mm", short(paper.width), short(paper.height))
+        }
     }
 }
 
@@ -284,9 +306,12 @@ struct Job {
 }
 
 /// 印刷の持ち主。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PrintDesk {
-    settings: PrintSettings,
+    /// `Ctrl+P` の設定。
+    print: PrintSettings,
+    /// `EXPORT` の設定。
+    export: PrintSettings,
     window: Option<PrintWindow>,
     /// 図面の上で囲んだ範囲。
     area: Option<Aabb>,
@@ -296,15 +321,35 @@ pub struct PrintDesk {
     jobs: Vec<Job>,
 }
 
+impl Default for PrintDesk {
+    fn default() -> Self {
+        Self {
+            print: PrintSettings::default(),
+            export: PrintSettings::for_export(),
+            window: None,
+            area: None,
+            picking: false,
+            cups: Cups::default(),
+            jobs: Vec::new(),
+        }
+    }
+}
+
 impl PrintDesk {
-    /// 覚えている設定。
+    /// `purpose` の、覚えている設定。
     #[must_use]
-    pub fn settings(&self) -> PrintSettings {
-        self.settings.clone()
+    pub fn settings(&self, purpose: Purpose) -> PrintSettings {
+        match purpose {
+            Purpose::Print => self.print.clone(),
+            Purpose::Export => self.export.clone(),
+        }
     }
 
-    pub fn set_settings(&mut self, settings: PrintSettings) {
-        self.settings = settings;
+    pub fn set_settings(&mut self, purpose: Purpose, settings: PrintSettings) {
+        match purpose {
+            Purpose::Print => self.print = settings,
+            Purpose::Export => self.export = settings,
+        }
     }
 
     /// プリンタへ送る仕組みを差し替える。
@@ -357,14 +402,11 @@ impl PrintDesk {
             };
             return Err(why.to_owned());
         }
-        let mut settings = self.settings.clone();
+        let mut settings = self.settings(purpose);
         if settings.range == Range::Window && self.area.is_none() {
             settings.range = Range::All;
         }
         self.picking = false;
-        if purpose == Purpose::Export {
-            settings.target = Target::File(settings.export);
-        }
         self.window = Some(PrintWindow::new(purpose, settings, view, can_pick));
         Ok(())
     }
@@ -441,14 +483,8 @@ impl PrintDesk {
             paper_label(settings.paper, sheet.placed.paper),
             factor_label(sheet.placed.factor)
         );
-        settings.target = match (purpose, target) {
-            (Purpose::Export, Target::File(kind)) => {
-                settings.export = kind;
-                self.settings.target.clone()
-            }
-            (_, target) => target,
-        };
-        self.settings = settings.clone();
+        settings.target = target;
+        self.set_settings(purpose, settings.clone());
         Some((sheet, label, settings, copies))
     }
 

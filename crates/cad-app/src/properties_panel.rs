@@ -161,7 +161,7 @@ fn step_of(field: Field, input: &PanelInput<'_>) -> f64 {
 fn field_text(field: Field, value: f64) -> String {
     match field {
         _ if value == MIXED_VALUE => MIXED.to_owned(),
-        Field::TextWrapWidth => fmt_wrap(value),
+        Field::TextWrapWidth => fmt_wrap(value, fmt_num),
         Field::DimDecimals => format!("{value:.0}"),
         _ => fmt_num(value),
     }

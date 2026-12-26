@@ -120,6 +120,62 @@ fn fitting_fills_the_paper_inside_the_margin() {
     assert_eq!(fit(800.0, 10.0).fitting, Fitting::Inside);
 }
 
+/// 図に合わせた紙は、長いほうの辺が決めた長さで、縁の線も切れない。
+#[test]
+fn a_paper_around_the_drawing_has_only_the_margin() {
+    let around = |w: f64, h: f64, zoom| {
+        let area = Aabb::new(p(3.0, 4.0), p(3.0 + w, 4.0 + h));
+        Placed::around(area, zoom, 160.0, 2.0, 1.0)
+    };
+    // 余白 2mm ずつと、線の太さの半分ずつ。
+    for (w, h) in [(310.0, 100.0), (100.0, 310.0), (310.0, 310.0)] {
+        let placed = around(w, h, Zoom::Fit).unwrap();
+        let paper = placed.paper;
+        assert!(eq_len(placed.factor, 0.5), "{placed:?}");
+        assert!(eq_len(paper.width, w / 2.0 + 5.0) && eq_len(paper.height, h / 2.0 + 5.0));
+        assert_near(placed.origin, p(2.5, 2.5));
+        assert_eq!(placed.fitting, Fitting::Inside);
+    }
+    // 尺度を決めれば、紙の大きさが変わる。
+    let scaled = around(310.0, 100.0, FULL_SIZE).unwrap();
+    assert!(eq_len(scaled.paper.width, 315.0) && eq_len(scaled.paper.height, 105.0));
+    // 1 本線でも紙になり、線は真ん中を通る。
+    let thin = around(310.0, 0.0, Zoom::Fit).unwrap();
+    assert!(eq_len(thin.paper.height, 10.0) && eq_len(thin.origin.y, 5.0));
+    assert_eq!(thin.fitting, Fitting::Inside);
+
+    // 細長い図も、短いほうの辺が紙に使える大きさを割らない。
+    for ratio in [200.0, 1.0e6] {
+        for (w, h) in [(310.0, 310.0 / ratio), (310.0 / ratio, 310.0)] {
+            let placed = around(w, h, Zoom::Fit).unwrap();
+            let sides = [placed.paper.width, placed.paper.height];
+            assert!(sides.iter().all(|side| Paper::SIDE.contains(side)));
+            assert!(eq_len(sides[0].max(sides[1]), 160.0) && eq_len(placed.factor, 0.5));
+            assert_eq!(placed.fitting, Fitting::Inside);
+            assert!(placed
+                .paper
+                .rect()
+                .contains(placed.area_on_paper().center()));
+        }
+    }
+
+    // 点 1 つは、尺度を決めれば置ける。
+    assert_eq!(around(0.0, 0.0, Zoom::Fit), Err(PlaceError::NoSize));
+    let dot = around(0.0, 0.0, FULL_SIZE).unwrap();
+    assert_eq!(
+        (dot.paper, dot.origin),
+        (Paper::new(10.0, 10.0), p(5.0, 5.0))
+    );
+    let empty = Placed::around(Aabb::EMPTY, Zoom::Fit, 160.0, 2.0, 0.25);
+    assert_eq!(empty, Err(PlaceError::Empty));
+    let endless = around(f64::MAX, f64::MAX, FULL_SIZE);
+    assert!(endless.is_err());
+    assert_eq!(around(6000.0, 10.0, FULL_SIZE), Err(PlaceError::Paper));
+    let area = Aabb::new(p(0.0, 0.0), p(10.0, 10.0));
+    let tight = Placed::around(area, Zoom::Fit, 160.0, 80.0, 0.25);
+    assert_eq!(tight, Err(PlaceError::Margin));
+}
+
 #[test]
 fn without_centering_the_drawing_sits_at_the_margin_corner() {
     let at = |size: f64| {

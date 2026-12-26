@@ -454,7 +454,9 @@ impl CadApp {
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
         self.autosave.configure(s);
-        self.files.print().set_settings(s.print.clone());
+        let desk = self.files.print();
+        desk.set_settings(Purpose::Print, s.print.clone());
+        desk.set_settings(Purpose::Export, s.export.clone());
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -498,7 +500,8 @@ impl CadApp {
             tools: self.session.tool_settings(),
             autosave: self.autosave.is_on(),
             autosave_interval: self.autosave.interval(),
-            print: self.files.print_settings(),
+            print: self.files.print_settings(Purpose::Print),
+            export: self.files.print_settings(Purpose::Export),
         }
     }
 
@@ -1123,6 +1126,8 @@ impl CadApp {
             .hover_pos()
             .map(|p| self.viewport.screen_to_model(p));
 
+        self.session.set_unsnapped(raw_cursor);
+
         // スナップは点の入力を待っているときだけ効かせる。
         // 選択操作中にマーカーが出ると邪魔になるため。
         // 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など）でも効かせない。交点へ吸い付くと
@@ -1295,6 +1300,14 @@ impl CadApp {
         for gap in self.session.gaps() {
             render::draw_gap(&painter, &self.viewport, &gap);
         }
+        if let Some(context_menu::Item::Shape(act)) = self.context_menu.hovered() {
+            if let Some(doomed) = self.session.doomed(act, &self.doc) {
+                render::draw_doomed(&painter, &self.viewport, &self.doc, doomed, background);
+            }
+        }
+        for gap in self.session.bridged_gaps() {
+            render::draw_bridged_gap(&painter, &self.viewport, gap);
+        }
         for guide in self.session.guides(self.cursor_model, &self.doc) {
             render::draw_guide(&painter, &self.viewport, &guide);
         }
@@ -1359,7 +1372,8 @@ impl CadApp {
         {
             grid::draw_mark(&painter, &self.viewport, at, ui.visuals());
         }
-        if let Some(candidate) = &self.snapped {
+        let is_used = self.session.uses_snapped(&self.doc);
+        if let Some(candidate) = self.snapped.as_ref().filter(|_| is_used) {
             render::draw_snap_marker(&painter, &self.viewport, candidate, true);
         }
 
@@ -1746,6 +1760,7 @@ impl CadApp {
             has_selection: !self.session.selection.is_empty(),
             has_base: self.session.last_point().is_some(),
             path: self.session.path_menu(&self.doc),
+            can_join: self.session.can_join_selection(&self.doc),
         };
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
@@ -1960,6 +1975,7 @@ impl CadApp {
         // スナップ点が入力されるのが OSNAP の要点。吸着していなければ直交・極をかける。
         // ラバーバンド（`canvas`）と同じ `track` を通すので、見えている線の先と一致する。
         let raw = self.viewport.screen_to_model(pos);
+        self.session.set_unsnapped(Some(raw));
         let model = self.track(raw).point;
         let step = self.grid_step(raw);
         // 寸法入力で固定した値（錠前）をかける。ラバーバンド（`canvas`）と同じ計算を通すので、

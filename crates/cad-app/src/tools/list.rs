@@ -7,7 +7,7 @@ use cad_core::{Document, Entity, Geometry};
 
 use super::area::area_text;
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
-use crate::properties::{self, fmt_short, Kind};
+use crate::properties::{self, fmt_short, fmt_trimmed, Kind};
 use crate::properties_text;
 use crate::selection_totals::Totals;
 
@@ -106,13 +106,16 @@ fn values(entity: &Entity, defs: &DefinitionTable) -> String {
             crate::app::ellipsize(&line, MOST_CONTENT_CHARS)
         ));
     }
-    let mut items = properties::items(&entity.geom, defs).into_iter().peekable();
+    let items = properties::items_with(&entity.geom, defs, fmt_trimmed);
+    let mut items = items.into_iter().peekable();
     while let Some(item) = items.next() {
         let point = item.label.strip_suffix(" X");
         let y = point
             .and_then(|name| items.next_if(|next| next.label.strip_suffix(" Y") == Some(name)));
         parts.push(match (point, y) {
             (Some(name), Some(y)) => format!("{name} {},{}", item.value, y.value),
+            // 「尺度 1:100」。
+            _ if item.label.ends_with(':') => format!("{}{}", item.label, item.value),
             _ => format!("{} {}", item.label, item.value),
         });
     }

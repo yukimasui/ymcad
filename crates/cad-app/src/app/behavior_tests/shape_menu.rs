@@ -13,6 +13,7 @@ use egui_kittest::Harness;
 use super::basic_keys::ctrl_z;
 use super::context_menu::{choose, right_click};
 use super::{app, hover, settle, CadApp, P1};
+use crate::session::shape_menu::Doomed;
 
 const ADD: &str = "ここに頂点を足す";
 const REMOVE: &str = "この頂点を消す";
@@ -145,4 +146,109 @@ fn a_path_driven_by_an_expression_keeps_its_vertices() {
     assert_eq!(shapes(&h)[0].1, start);
     let mut told = h.state().session.cmdline.history();
     assert!(told.any(|l| l.text.contains("式で動くポリライン")));
+}
+
+/// 乗せている項目で無くなる辺・頂点が分かる。無くならない項目と、使えない項目では何も出さない。
+#[test]
+fn what_would_be_lost_is_shown_while_hovering() {
+    let start = [(100.0, 100.0), (200.0, 100.0), (200.0, 180.0)];
+    let mut h = drawing([path(&start, true)]);
+    let doomed = |h: &mut Harness<'_, CadApp>, label: &str| {
+        let (rect, _) = super::context_menu::item(h, label);
+        hover(h, rect.center());
+        let app = h.state();
+        match app.context_menu.hovered() {
+            Some(crate::context_menu::Item::Shape(act)) => app.session.doomed(act, &app.doc),
+            _ => None,
+        }
+    };
+    right_click_at(&mut h, 130.0, 100.0);
+    let edge = Geometry::Line(Line::new(p(100.0, 100.0), p(200.0, 100.0)));
+    assert_eq!(doomed(&mut h, OPEN), Some(Doomed::Edge(edge)));
+    assert_eq!(doomed(&mut h, ADD), None);
+    assert_eq!(doomed(&mut h, "全体表示"), None);
+    super::press(&mut h, egui::Key::Escape);
+
+    super::press(&mut h, egui::Key::Escape);
+    let four = [
+        (250.0, 100.0),
+        (300.0, 100.0),
+        (300.0, 150.0),
+        (250.0, 150.0),
+    ];
+    let mut h = drawing([path(&four, true)]);
+    right_click_at(&mut h, 300.0, 100.0);
+    let corner = Doomed::Vertex(p(300.0, 100.0));
+    assert_eq!(doomed(&mut h, REMOVE), Some(corner));
+    super::press(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().context_menu.hovered(), None);
+}
+
+/// 取り消しの行は、利用者向けの名前で出る。
+#[test]
+fn undoing_a_menu_edit_is_told_in_plain_words() {
+    let start = [(100.0, 100.0), (200.0, 100.0), (200.0, 180.0)];
+    let mut h = drawing([path(&start, false)]);
+    right_click_at(&mut h, 130.0, 100.0);
+    choose(&mut h, CLOSE);
+    right_click_at(&mut h, 130.0, 100.0);
+    choose(&mut h, OPEN);
+    ctrl_z(&mut h);
+    ctrl_z(&mut h);
+    let history = h.state().session.cmdline.history();
+    let told: Vec<_> = history.map(|l| l.text.clone()).collect();
+    for line in ["UNDO: ポリラインを開く", "UNDO: ポリラインを閉じる"] {
+        assert!(told.iter().any(|t| t == line), "{told:?}");
+    }
+}
+
+/// つなげる図形を 2 つ以上選んでいれば、メニューから 1 本につなげる。1 つだけなら出さない。
+#[test]
+fn chosen_lines_are_joined_from_the_menu() {
+    const JOIN: &str = "1 本につなぐ";
+    let lines = [
+        Geometry::Line(Line::new(p(100.0, 100.0), p(200.0, 100.0))),
+        Geometry::Line(Line::new(p(200.0, 100.0), p(200.0, 180.0))),
+    ];
+    let mut h = drawing(lines);
+    right_click_at(&mut h, 130.0, 100.0);
+    assert!(h.query_by_label(JOIN).is_none(), "1 つだけ");
+    super::press(&mut h, egui::Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    right_click_at(&mut h, 130.0, 100.0);
+    choose(&mut h, JOIN);
+    assert_eq!(shapes(&h).len(), 1);
+    assert_eq!(only(&h).vertices.len(), 3);
+}
+
+/// 低い画面でも、いちばん下の項目まで送って押せる。
+#[test]
+fn the_menu_scrolls_on_a_low_screen() {
+    let start = [(100.0, 100.0), (200.0, 100.0), (200.0, 180.0)];
+    let mut h = drawing([path(&start, false)]);
+    h.set_size(egui::vec2(1280.0, 560.0));
+    settle(&mut h);
+    right_click_at(&mut h, 200.0, 150.0);
+    let screen = h.ctx.content_rect();
+    let (top, _) = super::context_menu::item(&h, "元に戻す Ctrl+Z");
+    assert!(screen.contains_rect(top), "{top:?}");
+    let before = h.state().viewport.scale();
+    hover(&mut h, top.center());
+    for _ in 0..12 {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -80.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        super::frame(&mut h, [wheel]);
+    }
+    settle(&mut h);
+    let (last, _) = super::context_menu::item(&h, CLOSE);
+    assert!(screen.contains_rect(last), "{last:?} / {screen:?}");
+    choose(&mut h, CLOSE);
+    assert_eq!(shapes(&h)[0].1, path(&start, true));
+    let after = h.state().viewport.scale();
+    assert!(after.to_bits() == before.to_bits(), "図面は拡大縮小しない");
 }

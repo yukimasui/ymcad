@@ -9,6 +9,7 @@ use crate::editing::EditSession;
 use crate::grips::{Grip, GripGroup};
 use crate::resolved::ResolvedInstances;
 use crate::selection::{Selection, WindowMode};
+use crate::session::shape_menu::Doomed;
 use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
@@ -23,7 +24,7 @@ mod dimension;
 mod hatch;
 mod text;
 
-pub use hatch::{draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
+pub use hatch::{draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -480,6 +481,33 @@ pub fn draw_entity_preview(
     let added = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, PREVIEW_COLOR);
     for g in &preview.added {
         draw_geometry(painter, vp, doc, g, added, LineType::Dashed);
+    }
+}
+
+/// 消す頂点を囲む丸の半径と線幅 [px]。グリップの四角より大きくする。
+const DOOMED_VERTEX_RADIUS_PX: f32 = 9.0;
+const DOOMED_VERTEX_STROKE_PX: f32 = 2.5;
+
+/// 右クリックのメニューで乗せている項目を押したら、無くなる辺か頂点。
+pub fn draw_doomed(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    doc: &Document,
+    doomed: Doomed,
+    background: egui::Color32,
+) {
+    match doomed {
+        Doomed::Edge(geom) => {
+            let preview = EntityPreview {
+                removed: vec![geom],
+                ..EntityPreview::default()
+            };
+            draw_entity_preview(painter, vp, doc, Some(&preview), background);
+        }
+        Doomed::Vertex(at) => {
+            let stroke = egui::Stroke::new(DOOMED_VERTEX_STROKE_PX, REMOVED_COLOR);
+            painter.circle_stroke(vp.model_to_screen(at), DOOMED_VERTEX_RADIUS_PX, stroke);
+        }
     }
 }
 

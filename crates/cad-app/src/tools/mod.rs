@@ -197,6 +197,8 @@ pub struct ToolCtx<'a> {
     pub cursor: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     pub snapped: Option<SnapKind>,
+    /// 指しているのが、2 点の中点（`M2P`）か。
+    pub is_midpoint: bool,
     /// クリックしたら指すことになる図形と、その位置。
     ///
     /// ラバーバンドを、クリックした後の形で見せるのに使う（DIM）。
@@ -205,6 +207,8 @@ pub struct ToolCtx<'a> {
     pub hatch: HatchSettings,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
+    /// BREAK の、最後に求めた形。
+    pub breaks: &'a break_at::BreakCache,
     /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
@@ -497,6 +501,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// [`Self::takes_shapes`] の間に、点だけでは決まらず、どの図形かも要るか（BREAK）。スナップの種類を絞っても、
+    /// 図形を指したことにする。
+    fn needs_shape(&self) -> bool {
+        false
+    }
+
     /// [`Self::takes_shapes`] の間に、`at` で指した `entity` を図形として受け取るか。
     fn takes_shape(&self, _entity: &Entity, _at: Point2, _ctx: &ToolCtx<'_>) -> bool {
         false
@@ -505,6 +515,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// [`Self::takes_shapes`] の間に、`snapped` に吸い付いているクリックでも、点より図形を先にするか。
     fn prefers_shape(&self, _snapped: SnapKind) -> bool {
         false
+    }
+
+    /// `id` を指しているクリックで、吸い付いた点を使うか。使わないなら、スナップの印を出さない。
+    fn uses_snapped(&self, _id: EntityId, _ctx: &ToolCtx<'_>) -> bool {
+        true
     }
 
     /// いま**生の文字列**を待っているか。
@@ -551,6 +566,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// 線の端が離れている所。印を付けて見せる。
     fn gaps(&self) -> &[Gap] {
+        &[]
+    }
+
+    /// 離れていた端のうち、いま決めたら埋まる所。[`Self::gaps`] と色を変えて見せる。
+    fn bridged_gaps(&self) -> &[Gap] {
         &[]
     }
 

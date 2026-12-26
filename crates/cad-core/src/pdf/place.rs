@@ -292,6 +292,53 @@ impl Placed {
         })
     }
 
+    /// 図面の範囲 `area` と余白だけの大きさの紙を作って置く。`margin` は紙の縁からの余白、`line_width` は線の
+    /// 太さ \[mm\]（範囲の縁に乗った線が、紙の縁で半分に切れないように、その分も足す）。
+    ///
+    /// 大きさを決めるのは、`zoom` が [`Zoom::Fit`] なら紙の長いほうの辺 `long_side` \[mm\]、そうでなければ尺度。
+    ///
+    /// # Errors
+    ///
+    /// 置けないとき。尺度のせいで紙が大きくなりすぎるときは [`PlaceError::Paper`]。
+    pub fn around(
+        area: Aabb,
+        zoom: Zoom,
+        long_side: f64,
+        margin: f64,
+        line_width: f64,
+    ) -> Result<Self, PlaceError> {
+        if area.is_empty() {
+            return Err(PlaceError::Empty);
+        }
+        let size = area.size();
+        let drawing = size.x.max(size.y);
+        if !drawing.is_finite() {
+            return Err(PlaceError::TooLarge);
+        }
+        let border = 2.0 * margin + line_width;
+        let (ratio, longest) = match zoom {
+            Zoom::Fixed(ratio) => (ratio, f64::INFINITY),
+            Zoom::Fit => {
+                if is_zero_len(drawing) {
+                    return Err(PlaceError::NoSize);
+                }
+                if long_side <= border {
+                    return Err(PlaceError::Margin);
+                }
+                (Ratio::new(long_side - border, drawing), long_side)
+            }
+        };
+        // 横か縦の 1 本線でも、紙に使える大きさを残す。
+        let shortest = *Paper::SIDE.start();
+        let side = |length: f64| {
+            (length * ratio.factor() + border)
+                .max(shortest)
+                .min(longest)
+        };
+        let paper = Paper::new(side(size.x), side(size.y));
+        Self::new(area, paper, margin, Zoom::Fixed(ratio), true)
+    }
+
     /// 図面の点の、紙の上の場所。
     #[must_use]
     pub fn to_paper(&self, p: Point2) -> Point2 {
