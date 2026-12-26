@@ -5,12 +5,40 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use cad_core::command::{dimensions_on, FollowDimensions};
+use cad_core::command::{dimensions_on, reshaped_by, FollowDimensions};
 use cad_core::{Command, Document, EntityId, Geometry};
+
+/// 図形を変えた後の、寸法についての知らせ。
+#[derive(Debug, Default)]
+pub struct Notes {
+    /// 値の変わった寸法の数。
+    pub changed: Option<String>,
+    /// 付いてこなかった寸法の数（警告）。
+    pub left: Option<String>,
+}
+
+/// `cmd` を図面へ適用する。`follows` なら、寸法も同じ 1 手で付いてくる。
+///
+/// # Errors
+///
+/// `cmd` が断られたとき。図面は変わらない。
+pub fn apply(doc: &mut Document, cmd: Box<dyn Command>, follows: bool) -> cad_core::Result<Notes> {
+    if !follows {
+        return doc.apply(cmd).map(|()| Notes::default());
+    }
+    let mut before = Before::new(doc, cmd.as_ref());
+    let cmd = FollowDimensions::new(cmd);
+    before.lost = cmd.left();
+    doc.apply(Box::new(cmd))?;
+    Ok(Notes {
+        changed: before.changed(doc),
+        left: before.left_behind(),
+    })
+}
 
 /// 図形を変える前の控え。
 #[derive(Debug)]
-pub struct Before {
+struct Before {
     /// 寸法と、書いてある文字。形を変えないコマンドでは空。
     labels: Vec<(EntityId, String)>,
     /// 回転などで置いていかれる寸法の数。
@@ -27,8 +55,8 @@ fn label(doc: &Document, id: EntityId) -> Option<String> {
 }
 
 impl Before {
-    pub fn new(doc: &Document, cmd: &dyn Command) -> Self {
-        let targets = cmd.reshapes();
+    fn new(doc: &Document, cmd: &dyn Command) -> Self {
+        let targets = reshaped_by(doc, cmd);
         // 寸法だけを直したときは、値が変わるのを見ながら直している。
         let has_shapes = targets.iter().any(|id| label(doc, *id).is_none());
         let ids = has_shapes.then(|| doc.entities().iter().map(|(id, _)| id));
@@ -42,13 +70,8 @@ impl Before {
         }
     }
 
-    /// `cmd` が動かせなかった寸法も数える。
-    pub fn watch(&mut self, cmd: &FollowDimensions) {
-        self.lost = cmd.left();
-    }
-
     /// 値の変わった寸法があれば、その数。
-    pub fn changed(&self, doc: &Document) -> Option<String> {
+    fn changed(&self, doc: &Document) -> Option<String> {
         let is_changed =
             |(id, old): &&(EntityId, String)| label(doc, *id).is_some_and(|new| new != *old);
         let n = self.labels.iter().filter(is_changed).count();
@@ -56,7 +79,7 @@ impl Before {
     }
 
     /// 図形に付いてこなかった寸法があれば、その数。
-    pub fn left_behind(&self) -> Option<String> {
+    fn left_behind(&self) -> Option<String> {
         let lost = self.lost.load(Ordering::Relaxed);
         let how = if lost == 0 {
             "（一緒に選ぶと動きます）"

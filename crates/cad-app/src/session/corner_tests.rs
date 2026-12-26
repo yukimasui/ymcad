@@ -184,7 +184,7 @@ fn corners_that_do_not_fit_are_skipped_and_counted() {
         &["REC", "0,0", "40,10", "F", "R", "6", "P"],
     );
     click(&mut s, &mut doc, 20.0, 0.0);
-    let said = lines_of(&s, LineKind::Info);
+    let said = lines_of(&s, LineKind::Warning);
     let note = "2 か所は、半径が大きすぎて丸められませんでした".to_owned();
     assert!(said.contains(&note), "{said:?}");
     feed(&mut s, &mut doc, &["U", "R", "50"]);
@@ -369,4 +369,119 @@ fn what_is_shown_is_what_a_click_does() {
         }
     }
     assert!(made > 1_000 && refused > 1_000, "{made} {refused}");
+}
+
+/// 受け入れ基準: 平行な 2 本を、両側で 1 回ずつつなぐと長穴になる。設定の半径は変わらず、クリックの前に見える。
+#[test]
+fn two_parallel_lines_become_a_slot() {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    for (a, b) in [(p(0.0, 0.0), p(40.0, 0.0)), (p(5.0, 20.0), p(30.0, 20.0))] {
+        let line = Entity::new(Geometry::Line(Line::new(a, b)), LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("LINE", line))).unwrap();
+    }
+    feed(&mut s, &mut doc, &["F", "R", "3"]);
+    for (x, notes) in [(38.0, "平行なので、半円でつなぎます（半径 10）"), (2.0, "")]
+    {
+        click(&mut s, &mut doc, x, 0.0);
+        let x = x.clamp(6.0, 29.0);
+        let target = s.click_target(p(x, 20.0), PICK, false, &doc, &mut selection::ScanAll);
+        let shown = s.entity_preview(&target, &doc, &mut Boundaries::default());
+        assert!(!shown.unwrap().unwrap().added.is_empty());
+        let note = s.entity_note(&target, &doc);
+        assert!(note.is_some_and(|n| n.contains(notes)));
+        click(&mut s, &mut doc, x, 20.0);
+    }
+    assert_eq!(errors(&s), Vec::<String>::new());
+    assert!(eq_len(s.settings.fillet_radius, 3.0));
+    let arcs: Vec<Arc> = shapes(&doc)
+        .into_iter()
+        .filter_map(|(_, g)| match g {
+            Geometry::Arc(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arcs.len(), 2);
+    assert!(arcs.iter().all(|a| eq_len(a.radius, 10.0)));
+    let round: Vec<Point2> = arcs
+        .iter()
+        .flat_map(|a| [a.start_point(), a.end_point()])
+        .collect();
+    let is_met = |e: &Point2| round.iter().any(|q| q.eq_tol(*e));
+    assert!(ends(&doc).iter().all(is_met), "{:?}", ends(&doc));
+}
+
+/// 矩形を 1 つ選んでから始めると、全部の角が処理された形が見え、`Enter` だけで決まる。
+#[test]
+fn a_chosen_rectangle_needs_only_enter() {
+    for (command, value, count) in [("F", ["R", "2"], 8), ("CHA", ["D", "2"], 8)] {
+        let (mut s, mut doc) = (Session::new(), Document::new());
+        let rect = Polyline::rectangle(p(0.0, 0.0), p(40.0, 20.0));
+        let rect = Entity::new(Geometry::Polyline(rect), LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("REC", rect))).unwrap();
+        let id = doc.entities().ids().next().unwrap();
+        s.selection.insert(id);
+        feed(&mut s, &mut doc, &[command]);
+        assert!(
+            s.prompt().contains("<Enter で選んだ図形>"),
+            "{}",
+            s.prompt()
+        );
+        let far = Some(p(90.0, 90.0));
+        assert_eq!(s.preview(far, &doc).len(), 1, "カーソルがどこでも見える");
+
+        // 大きすぎる値では、理由が出て、値を直せる。
+        feed(&mut s, &mut doc, &[value[0], "50"]);
+        if command == "CHA" {
+            enter(&mut s, &mut doc);
+        }
+        assert!(s.preview(far, &doc).is_empty());
+        assert!(s
+            .readout(far, &doc)
+            .is_some_and(|t| t.contains("大きすぎます")));
+        enter(&mut s, &mut doc);
+        assert_eq!(errors(&s).len(), 1);
+        assert!(s.active_command().is_some());
+
+        feed(&mut s, &mut doc, &value);
+        if command == "CHA" {
+            feed(&mut s, &mut doc, &["2"]);
+        }
+        let shown = s.preview(far, &doc);
+        enter(&mut s, &mut doc);
+        assert_eq!(s.active_command(), None, "1 回で終わる");
+        let made = polylines(&doc);
+        assert_eq!(made[0].vertex_count(), count);
+        assert_eq!(shown, [Geometry::Polyline(made[0].clone())]);
+
+        // `P` で、1 か所ずつに切り替えられる。
+        doc.undo().unwrap();
+        feed(&mut s, &mut doc, &[command, "P"]);
+        assert!(s.prompt().starts_with("1 本目の線"), "{}", s.prompt());
+        assert!(s.preview(far, &doc).is_empty());
+        click(&mut s, &mut doc, 30.0, 0.0);
+        click(&mut s, &mut doc, 40.0, 10.0);
+        assert_eq!(polylines(&doc)[0].vertex_count(), 5);
+    }
+}
+
+/// 角の無いもの・2 つ以上選んだときは、今までどおり 1 本目を聞く。
+#[test]
+fn other_selections_start_as_before() {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    let rect = Geometry::Polyline(Polyline::rectangle(p(0.0, 0.0), p(40.0, 20.0)));
+    let line = Geometry::Line(Line::new(p(50.0, 0.0), p(60.0, 0.0)));
+    let entities = [rect, line].map(|g| Entity::new(g, LayerId::ZERO));
+    let add = AddEntities::many("TEST", entities.to_vec());
+    doc.apply(Box::new(add)).unwrap();
+    let ids: Vec<EntityId> = doc.entities().ids().collect();
+    for chosen in [&ids[1..], &ids[..]] {
+        s.selection.clear();
+        for id in chosen {
+            s.selection.insert(*id);
+        }
+        feed(&mut s, &mut doc, &["F"]);
+        assert!(s.prompt().starts_with("1 本目の線"), "{}", s.prompt());
+        enter(&mut s, &mut doc);
+        assert_eq!(s.active_command(), None);
+    }
 }

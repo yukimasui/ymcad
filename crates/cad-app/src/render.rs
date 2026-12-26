@@ -1003,6 +1003,25 @@ pub fn draw_readout(
     draw_cursor_label(painter, at, text, font, PREVIEW_COLOR);
 }
 
+/// カーソルのそばの字と、カーソルの間 [px]。
+const CURSOR_LABEL_GAP_PX: f32 = 12.0;
+
+/// カーソル `at` のそばの字の左上。ふだんは右上で、`area` の右へはみ出すなら左上へ回す。
+///
+/// どちらにも入らない幅なら、右端にそろえる（[`draw_cursor_label`] が、`area` の幅で折り返す）。
+fn cursor_label_pos(at: egui::Pos2, size: egui::Vec2, area: egui::Rect) -> egui::Pos2 {
+    let gap = CURSOR_LABEL_GAP_PX;
+    let (right, left) = (at.x + gap, at.x - gap - size.x);
+    let x = if right + size.x <= area.right() {
+        right
+    } else if left >= area.left() {
+        left
+    } else {
+        (area.right() - size.x).max(area.left())
+    };
+    egui::pos2(x, (at.y - gap - size.y).max(area.top()))
+}
+
 /// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
 fn draw_cursor_label(
     painter: &egui::Painter,
@@ -1011,12 +1030,10 @@ fn draw_cursor_label(
     font: egui::FontId,
     color: egui::Color32,
 ) {
-    let galley = painter.layout_no_wrap(text, font, color);
-    let mut pos = at + egui::vec2(12.0, -12.0 - galley.size().y);
-    // 長い値（DIST）は、右の端で切れないように左へ寄せる。カーソルより上なので、指す所は隠れない。
-    let clip = painter.clip_rect();
-    pos.x = pos.x.min(clip.right() - galley.size().x - 4.0);
-    pos.x = pos.x.max(clip.left() + 4.0);
+    // 下地が端で切れないだけ、内側に収める。
+    let area = painter.clip_rect().shrink(4.0);
+    let galley = painter.layout(text, font, color, area.width());
+    let pos = cursor_label_pos(at, galley.size(), area);
     painter.rect_filled(
         egui::Rect::from_min_size(pos, galley.size()).expand(2.0),
         2.0,
@@ -1057,6 +1074,26 @@ fn clip_ray(
 mod tests {
     use super::*;
     use cad_core::geom::tolerance::{eq_len, is_zero_len};
+
+    /// カーソルのそばの字は、右の端では左へ、上の端では下げて、いつも `area` の中に入る。
+    #[test]
+    fn a_label_near_the_cursor_stays_inside() {
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(1000.0, 700.0));
+        let size = egui::vec2(300.0, 16.0);
+        let at = |x: f32, y: f32| cursor_label_pos(egui::pos2(x, y), size, area);
+        assert_eq!(at(100.0, 200.0), egui::pos2(112.0, 172.0), "ふだんは右上");
+        assert_eq!(at(950.0, 200.0), egui::pos2(638.0, 172.0), "左上へ回す");
+        assert_eq!(at(100.0, 40.0).y, 30.0);
+        let wide = egui::vec2(1000.0, 32.0);
+        assert_eq!(
+            cursor_label_pos(egui::pos2(500.0, 200.0), wide, area).x,
+            0.0
+        );
+        for x in [0.0_f32, 250.0, 500.0, 700.0, 1000.0] {
+            let shown = egui::Rect::from_min_size(at(x, 31.0), size);
+            assert!(area.contains_rect(shown), "{x}: {shown:?}");
+        }
+    }
 
     #[test]
     fn nice_step_returns_1_2_5_series() {

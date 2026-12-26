@@ -157,7 +157,7 @@ fn the_history_tells_how_many_rows_are_above() {
     }
     settle(&mut h);
     // 起動の案内と合わせて 10 行。
-    let mark = h.get_by_label("↑ あと 7 行").rect();
+    let mark = h.get_by_label("↑ あと 7 行  F2").rect();
     let (rect, pitch) = h.state().session.cmdline.history_drawn();
     assert!(rect.contains_rect(mark), "{mark:?} / {rect:?}");
     assert!(mark.height() <= pitch);
@@ -393,4 +393,67 @@ fn the_first_view_is_centered_when_the_window_grows_late() {
         .model_to_screen(limits.center())
         .distance(view.rect().center());
     assert!(off < 1.0, "{off}px ずれた");
+}
+
+/// `F2` で履歴を全部見る。もう一度 `F2` か `Esc` で戻り、図も、決めた行数も、実行中のコマンドも変わらない。
+#[test]
+fn f2_shows_the_whole_history_over_the_canvas() {
+    let mut h = app();
+    draw(&mut h);
+    for i in 0..60 {
+        h.state_mut().session.cmdline.info(format!("{i} 行目"));
+    }
+    run(&mut h, "LINE");
+    let (before, area) = (spots(&h), canvas(&h));
+    let rows = h.state().session.cmdline.history_rows();
+    let prompt = h.state().session.prompt();
+    let full = |h: &Harness<'_, CadApp>| h.state().session.cmdline.full_history_rect();
+    for close in [egui::Key::F2, egui::Key::Escape] {
+        press(&mut h, egui::Key::F2);
+        let rect = full(&h).expect("全部見える");
+        assert!(area.contains_rect(rect), "{rect:?}");
+        assert!(h.state().session.cmdline.notice_rect().is_none());
+        assert!(h.query_all_by_label("> LINE").count() >= 1);
+
+        // 上のクリックもホイールも、図面には届かない。
+        let scale = h.state().viewport.scale();
+        click(&mut h, rect.center());
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 3.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut h, [wheel]);
+        settle(&mut h);
+        assert!(h.state().viewport.scale() == scale, "拡大されない");
+        assert_eq!(h.state().session.prompt(), prompt, "点は置かれない");
+
+        press(&mut h, close);
+        assert_eq!(full(&h), None, "{close:?} で閉じる");
+        assert_eq!(h.state().session.active_command(), Some("LINE"));
+        assert_still(&h, before, "閉じた");
+        assert_eq!(canvas(&h), area);
+        assert_eq!(h.state().session.cmdline.history_rows(), rows);
+    }
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(
+        h.state().session.active_command(),
+        None,
+        "閉じていれば、いつもの Esc"
+    );
+}
+
+/// `F2` を開いたままコマンドを始めたら、履歴は閉じて、クリックがそのまま図面に届く。
+#[test]
+fn starting_a_command_closes_the_whole_history() {
+    let mut h = app();
+    for i in 0..60 {
+        h.state_mut().session.cmdline.info(format!("{i} 行目"));
+    }
+    press(&mut h, egui::Key::F2);
+    let full = |h: &Harness<'_, CadApp>| h.state().session.cmdline.full_history_rect();
+    assert!(full(&h).expect("前提").contains(P1));
+    draw(&mut h);
+    assert_eq!(full(&h), None);
 }

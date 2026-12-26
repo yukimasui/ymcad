@@ -831,10 +831,7 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 2);
-    assert_eq!(
-        s.prompt(),
-        "2 本目の線をクリック [半径(R)=3] <Shift を押している間は角をつなぐ>:"
-    );
+    assert_eq!(s.prompt(), "2 本目の線をクリック [半径(R)=3]:");
     click(&mut s, &mut doc, 0.0, 8.0);
     assert_eq!(doc.entities().len(), 3, "2 本目から打ち直せる");
     u(&mut s, &mut doc);
@@ -859,12 +856,12 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 fn a_refused_corner_can_be_retried_from_the_second_pick() {
     let (mut s, mut doc) = (Session::new(), Document::new());
     add_line(&mut doc, p(0.0, 0.0), p(10.0, 0.0));
-    add_line(&mut doc, p(0.0, 5.0), p(10.0, 5.0)); // 平行
+    add_line(&mut doc, p(20.0, 0.0), p(30.0, 0.0)); // 一直線
     add_line(&mut doc, p(0.0, 0.0), p(0.0, 40.0));
     feed_all(&mut s, &mut doc, &["F", "R", "1"]);
     click(&mut s, &mut doc, 8.0, 0.0);
-    click(&mut s, &mut doc, 8.0, 5.0);
-    assert_eq!(errors(&s).len(), 1, "前提: 平行で断られた");
+    click(&mut s, &mut doc, 28.0, 0.0);
+    assert_eq!(errors(&s).len(), 1, "前提: 一直線で断られた");
     assert_eq!(doc.entities().len(), 3);
     assert!(s.prompt().starts_with("2 本目の線"), "{}", s.prompt());
 

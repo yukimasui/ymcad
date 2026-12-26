@@ -27,6 +27,31 @@ const LINE_UP_PX: f64 = 8.0;
 /// 選んだ線に近すぎて、置く所を指したとはみなさない範囲 [px]。
 const MIN_REACH_PX: f64 = 5.0;
 
+/// そろえた相手の端 `from` から、`dim` の近いほうの端までの補助線。
+fn guide_from(from: Point2, dim: &Dimension) -> Line {
+    let ends = dim.line_ends();
+    let near = if ends[0].dist(from) <= ends[1].dist(from) {
+        ends[0]
+    } else {
+        ends[1]
+    };
+    Line::new(from, near)
+}
+
+/// つまみで動かしている寸法 `dim`（寸法線は動かした先）を、付けるときと同じ決まりで近くの寸法線へそろえる。
+///
+/// 寸法線の新しい位置と、そろえた相手までの補助線。`held` は一緒に動かしている寸法。
+pub(super) fn line_up_held(
+    dim: &Dimension,
+    held: &[EntityId],
+    ctx: &ToolCtx<'_>,
+) -> Option<(Point2, Option<Line>)> {
+    let reach = LINE_UP_PX * ctx.px_len;
+    let (to, from) = line_up(ctx.doc, held, &dim.shape, &dim.style, reach)?;
+    let guide = from.map(|from| guide_from(from, &dim.with_line_at(to)));
+    Some((to, guide))
+}
+
 const TOO_CLOSE: &str = "測る線に近すぎます。寸法線を置く側へカーソルを動かしてください";
 const BAD_SCALE: &str = "尺度は 1:100 なら 100、2:1 なら 2:1 のように指定してください";
 
@@ -188,7 +213,7 @@ impl DimTool {
         let is_free = ctx.cursor.is_some_and(|c| c.eq_tol(at)) && ctx.snapped.is_none();
         if typed.is_none() && is_free {
             let reach = LINE_UP_PX * ctx.px_len;
-            if let Some((to, from)) = line_up(ctx.doc, &shape, &style, reach) {
+            if let Some((to, from)) = line_up(ctx.doc, &[], &shape, &style, reach) {
                 if let DimShape::Linear { line_at, .. } = &mut shape {
                     *line_at = to;
                 }
@@ -197,15 +222,7 @@ impl DimTool {
         }
         let mut dim = self.dimension(shape, style);
         dim.text_at = target.text_at(at);
-        let guide = guide.map(|from| {
-            let ends = dim.line_ends();
-            let near = if ends[0].dist(from) <= ends[1].dist(from) {
-                ends[0]
-            } else {
-                ends[1]
-            };
-            Line::new(from, near)
-        });
+        let guide = guide.map(|from| guide_from(from, &dim));
         Some((dim, guide))
     }
 
@@ -544,6 +561,14 @@ impl Tool for DimTool {
                     "今ある寸法と文字も {scale} の大きさに合わせますか? [はい(Y)/いいえ(N)] <Y>:"
                 )
             }
+        }
+    }
+
+    fn option_hints(&self) -> &'static [(&'static str, &'static str)] {
+        // 続けて並べる間のプロンプトは、これを足すと 1280 幅で 1 行に収まらない。
+        match self.stage {
+            Stage::Start { chain: Some(_) } => &[("T", "文字"), ("S", "尺度")],
+            _ => &[],
         }
     }
 

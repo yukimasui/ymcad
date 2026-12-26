@@ -16,7 +16,7 @@
 //! （その定義を指す [`InsertInstance`]、そのインスタンスを指す [`SetInstanceOverride`] など）の
 //! 参照が壊れる。
 
-use super::{Command, Created, EditCtx};
+use super::{Command, Created, EditCtx, Redefined};
 use std::collections::BTreeMap;
 
 use crate::component::{self, Binding, Definition, DefinitionId, Instance, ParamDecl, Placement};
@@ -158,6 +158,13 @@ impl Command for SetDefinitionContents {
 
     fn name(&self) -> &'static str {
         self.name
+    }
+
+    fn redefines(&self) -> Vec<Redefined> {
+        vec![Redefined {
+            definition: self.target,
+            keeps_parts: false,
+        }]
     }
 }
 
@@ -375,6 +382,13 @@ impl Command for SetDefinitionParams {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn redefines(&self) -> Vec<Redefined> {
+        vec![Redefined {
+            definition: self.target,
+            keeps_parts: true,
+        }]
+    }
 }
 
 /// 宣言そのものの妥当性を見る。
@@ -517,6 +531,13 @@ impl Command for SetBinding {
     fn name(&self) -> &'static str {
         self.name
     }
+
+    fn redefines(&self) -> Vec<Redefined> {
+        vec![Redefined {
+            definition: self.target,
+            keeps_parts: true,
+        }]
+    }
 }
 
 /// インスタンスのパラメータ上書きを設定する。
@@ -632,6 +653,10 @@ impl Command for SetInstanceOverride {
 
     fn name(&self) -> &'static str {
         self.name
+    }
+
+    fn reshapes(&self) -> Vec<EntityId> {
+        vec![self.target]
     }
 }
 
@@ -913,6 +938,17 @@ impl Command for ExitDefinitionEdit {
 
     fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// 入口の配置は、まだ図面に無いので数えない。測っている寸法は、編集中に中身の図形へ付いていっている。
+    fn redefines(&self) -> Vec<Redefined> {
+        let same = |(i, origin): (usize, &Option<usize>)| *origin == Some(i);
+        let keeps_parts = self.origins.iter().enumerate().all(same);
+        let change = |(definition, _)| Redefined {
+            definition,
+            keeps_parts,
+        };
+        self.edited().map(change).into_iter().collect()
     }
 }
 

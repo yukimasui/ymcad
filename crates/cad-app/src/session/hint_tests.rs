@@ -508,6 +508,14 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .text("P")
         .esc();
+    // ポリラインを 1 つ選んでから始めたとき。
+    w.text("PL")
+        .text("300,0")
+        .text("320,0")
+        .text("320,20")
+        .enter();
+    w.click(310.0, 0.0).text("F").esc();
+    w.esc().click(310.0, 0.0).text("CHA").esc();
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
     // まだ距離を決めていないうちと、決めた後。
     w.esc().text("O").click(33.0, 0.0);
@@ -687,6 +695,9 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // ポリラインの角をまとめて（`CLICKS` の最後が、その上）。
         [&corner[..], &[T("F"), T("P")]].concat(),
         [&corner[..], &[T("CHA"), T("P")]].concat(),
+        // 選んでから始めたとき。
+        [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
+        [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。
