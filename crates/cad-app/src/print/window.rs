@@ -107,6 +107,8 @@ pub struct PrintWindow {
     is_composing: bool,
     /// プリンタを確かめ終えたら出す。そのときの設定から変わったら、やめる。
     waiting: Option<(PrintSettings, u32)>,
+    /// 最後に描いたフレーム。
+    shown_at: u64,
     /// 紙に入らないので、Enter では出さなかった。そのときの設定の間だけ目立たせる。
     refused: Option<PrintSettings>,
 }
@@ -160,6 +162,7 @@ impl PrintWindow {
             other_focused: false,
             is_composing: false,
             waiting: None,
+            shown_at: 0,
             refused: None,
         }
     }
@@ -210,6 +213,14 @@ impl PrintWindow {
         self.search_printers(ctx, cups);
         // 一覧が開いている間の Enter と Esc は、一覧のもの。
         let list_open = egui::Popup::is_any_open(ctx);
+        // 押したあとに窓を触った、終わりの確認などで間が空いた、なら出すつもりが変わったとみなす。
+        let frame = ctx.cumulative_frame_nr();
+        // 終わった印刷を知らせるフレームでは描かないので、1 フレームの抜けは数えない。
+        let was_hidden = frame > self.shown_at + 2;
+        if list_open || was_hidden || ctx.input(|i| i.pointer.any_pressed()) {
+            self.waiting = None;
+        }
+        self.shown_at = frame;
         let ime = ctx.input(|i| Ime::read(&i.events, self.is_composing));
         // 変換を決める Enter で紙が出たり、取り消す Esc で窓が閉じたりしないように、その間のキーは捨てる。
         if ime.has_keys {

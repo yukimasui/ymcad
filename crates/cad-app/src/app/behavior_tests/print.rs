@@ -462,6 +462,35 @@ fn changing_a_setting_takes_back_the_early_enter() {
     assert!(is_open(&h) && nothing_was_sent(&h, &dir));
 }
 
+/// 待っている間に窓を押したら（値はまだ変えていなくても）、出すのをやめる。
+#[test]
+fn touching_the_window_takes_back_the_early_enter() {
+    let dir = TempDir::new("print_early_touch");
+    let (mut h, _) = opened_for_printer(slow_cups(&dir), |_| {});
+    press(&mut h, egui::Key::Enter);
+    assert!(shows(&h, "済んだら印刷します"));
+    click_label(&mut h, "印刷");
+    assert!(!shows(&h, "済んだら印刷します"));
+    std::fs::write(dir.join("go"), "").expect("書ける");
+    wait_for_printer(&mut h);
+    assert!(is_open(&h) && nothing_was_sent(&h, &dir));
+}
+
+/// 待っている間に終わりの確認が出たら、戻っても出さない。
+#[test]
+fn asking_to_quit_takes_back_the_early_enter() {
+    let dir = TempDir::new("print_early_quit");
+    let (mut h, _) = opened_for_printer(slow_cups(&dir), |_| {});
+    press(&mut h, egui::Key::Enter);
+    super::file_dialog::request_close(&mut h);
+    settle(&mut h);
+    assert!(h.state().files.is_confirming());
+    std::fs::write(dir.join("go"), "").expect("書ける");
+    press(&mut h, egui::Key::Escape);
+    wait_for_printer(&mut h);
+    assert!(is_open(&h) && nothing_was_sent(&h, &dir));
+}
+
 /// 待っている間に Esc で閉じたら、確かめ終えても出さない。
 #[test]
 fn escape_takes_back_the_early_enter() {
