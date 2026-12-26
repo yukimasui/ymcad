@@ -2,7 +2,7 @@
 //!
 //! 図面は変えない。答えは、動かしている間はカーソルのそばに、点を指したら履歴に出す。
 
-use cad_core::geom::tolerance::is_zero_len;
+use cad_core::geom::tolerance::{eq_len, is_zero_len};
 use cad_core::geom::{Line, Point2};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
@@ -24,24 +24,30 @@ impl DistTool {
     fn describe(&self, to: Point2) -> Option<String> {
         let from = *self.points.last()?;
         let live = dimension::live(from, to);
-        let angle = live.angle_deg.filter(|_| !is_zero_len(live.length))?;
+        // 遠い座標ほど、計算の丸めのずれは大きい。差の大きさではなく、座標どうしを比べる。
+        let gap = |a: f64, b: f64| if eq_len(a, b) { 0.0 } else { (b - a).abs() };
+        let (wide, high) = (gap(from.x, to.x), gap(from.y, to.y));
+        if is_zero_len(wide.max(high)) {
+            return None;
+        }
+        let angle = live.angle_deg?;
         let mut text = format!(
             "長さ {} 横 {} 縦 {} 角度 {}",
-            length_text(live.length),
-            length_text((to.x - from.x).abs()),
-            length_text((to.y - from.y).abs()),
+            fmt_short(live.length),
+            fmt_short(wide),
+            fmt_short(high),
             dimension::format_angle(angle)
         );
         if self.points.len() > 1 {
             let before: f64 = self.points.windows(2).map(|w| w[0].dist(w[1])).sum();
-            text += &format!(" 合計 {}", length_text(before + live.length));
+            text += &format!(" 合計 {}", fmt_short(before + live.length));
         }
         Some(text)
     }
 }
 
-/// 長さの表示。交点などから測ると、まっすぐな線でも計算の丸めの分だけずれるので、それは 0 と書く。
-fn length_text(v: f64) -> String {
+/// 座標の値の表示。計算の丸めの分だけ 0 からずれた値は、0 と書く。
+fn value_text(v: f64) -> String {
     fmt_short(if is_zero_len(v) { 0.0 } else { v })
 }
 
@@ -105,7 +111,7 @@ pub struct IdTool;
 
 /// 座標。入力欄へそのまま写せる形にする。
 fn position_text(p: Point2) -> String {
-    format!("座標 {},{}", length_text(p.x), length_text(p.y))
+    format!("座標 {},{}", value_text(p.x), value_text(p.y))
 }
 
 impl Tool for IdTool {

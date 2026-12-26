@@ -402,10 +402,12 @@ pub fn format_length(length: f64) -> String {
     format!("{length:.4}")
 }
 
-/// 角度の表示（小数 2 桁）。
+/// 角度の表示（小数 2 桁）。ごくわずかに下がる右向きの線は、丸めると 360 になる。それは 0 と書く。
 #[must_use]
 pub fn format_angle(angle_deg: f64) -> String {
-    format!("{angle_deg:.2}°")
+    let text = format!("{angle_deg:.2}");
+    let text = if text == "360.00" { "0.00" } else { &text };
+    format!("{text}°")
 }
 
 /// 寸法入力の欄の状態（入力中の欄と固定した値）。
@@ -739,6 +741,8 @@ mod tests {
     fn formats_follow_the_status_bar() {
         assert_eq!(format_length(100.0), "100.0000");
         assert_eq!(format_angle(90.0), "90.00°");
+        assert_eq!(format_angle(359.999), "0.00°");
+        assert_eq!(format_angle(359.99), "359.99°");
         assert_eq!(
             DimKind::LengthAngle.describe(locks(Some(100.0), Some(90.0))),
             "長さ 100.0000 角度 90.00°"

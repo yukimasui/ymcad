@@ -131,6 +131,29 @@ fn it_refuses_what_it_cannot_measure() {
     assert_eq!(answers(&h), ["長さ 20 横 0 縦 20 角度 90.00°"]);
 }
 
+/// 右向きの線がごくわずかに下がっていても、角度は 360 ではなく 0 と出る。
+#[test]
+fn a_line_that_barely_drops_is_at_zero_degrees() {
+    let mut h = app();
+    for text in ["DIST", "0,0", "300,-0.001"] {
+        run(&mut h, text);
+    }
+    assert_eq!(answers(&h), ["長さ 300 横 300 縦 0.001 角度 0.00°"]);
+}
+
+/// 原点から遠い座標では計算の丸めのずれも大きい。水平な線の縦の差に、そのずれを出さない。
+#[test]
+fn rounding_far_from_the_origin_is_not_a_difference() {
+    let mut h = app();
+    let y = 1_000_000_000.0_f64;
+    let off = y.next_up();
+    assert!(off - y > 0.0, "前提: ずれている");
+    run(&mut h, "DIST");
+    run(&mut h, &format!("1000000000,{y}"));
+    run(&mut h, &format!("1000000300,{off}"));
+    assert_eq!(answers(&h), ["長さ 300 横 300 縦 0 角度 0.00°"]);
+}
+
 /// 直交（F8）は LINE と同じに効く。
 #[test]
 fn ortho_works_as_it_does_for_a_line() {
