@@ -1727,6 +1727,7 @@ impl CadApp {
             can_redo: history.can_redo(),
             has_selection: !self.session.selection.is_empty(),
             has_base: self.session.last_point().is_some(),
+            path: self.session.path_menu(&self.doc),
         };
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
@@ -1749,6 +1750,10 @@ impl CadApp {
                 self.drain_session_actions();
             }
             Item::Aim(choice) => self.session.aim_from_ui(choice),
+            Item::Shape(act) => {
+                self.session.menu_shape_act(act, &mut self.doc);
+                self.drain_session_actions();
+            }
         }
         // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
         ctx.request_repaint();

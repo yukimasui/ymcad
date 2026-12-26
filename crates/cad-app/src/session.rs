@@ -163,6 +163,7 @@ pub(crate) mod dimension_notes;
 mod follow_limit;
 pub mod layers;
 mod recall;
+pub mod shape_menu;
 mod steps;
 mod typing;
 
@@ -198,6 +199,8 @@ pub struct Session {
     menu_layer: Option<LayerId>,
     /// 右クリックのメニューを、選んである図形の上でない所で開いたか。
     menu_away: bool,
+    /// 右クリックのメニューを開いたとき指していたポリライン。
+    menu_path: Option<shape_menu::PointedPath>,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -290,6 +293,7 @@ impl Session {
             ended: Vec::new(),
             menu_layer: None,
             menu_away: false,
+            menu_path: None,
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -668,6 +672,7 @@ impl Session {
         self.isolations = EditHistory::default();
         self.ended.clear();
         self.menu_layer = None;
+        self.menu_path = None;
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
         self.shown_grips.clear();
@@ -2285,6 +2290,7 @@ impl Session {
     ) {
         self.menu_layer = None;
         self.menu_away = false;
+        self.menu_path = shape_menu::PointedPath::find(self, model, pick_tolerance, doc, picker);
         let Some(id) = picker.pick(doc, model, pick_tolerance) else {
             self.menu_away = !self.selection.is_empty();
             if self.selection.is_empty() {
