@@ -151,6 +151,7 @@ pub fn build(
     assists: Assists,
 ) -> Actions {
     let p = prompt::parse(prompt_text);
+    let mut notes = p.notes.clone();
     let mut items = Vec::new();
     let mut enter: Option<Action> = None;
     let mut esc = Some(Action::new("Esc", "中断"));
@@ -201,7 +202,10 @@ pub fn build(
     } else {
         match &p.ask {
             Ask::Value(name) => {
-                items.push(Action::new("数字", name.clone()));
+                // いまの値は、押せるものの並びに混ぜずに、値の名前に添える。
+                let now = notes.iter().position(|n| n.starts_with("いま "));
+                let now = now.map(|i| format!("（{}）", notes.remove(i)));
+                items.push(Action::new("数字", name.clone() + &now.unwrap_or_default()));
                 if stage.has_base {
                     pointing = true;
                     // 打った値で決まる間は、下の「入力を確定」にまとめる。
@@ -242,7 +246,7 @@ pub fn build(
     if let Some(d) = &p.default {
         enter = Some(Action::new("Enter", format!("{d}（既定）")));
     }
-    items.extend(p.notes.iter().map(|n| Action::new("", n.clone())));
+    items.extend(notes.into_iter().map(|n| Action::new("", n)));
     // 1 手戻る（`Ctrl+Z`）。戻る手があればどのコマンドでも出すので、プロンプトの `[…]` には点を続けて
     // 打つコマンドだけが `元に戻す(U)` を書く。書いてあれば同じ操作なので 1 つにまとめる。
     if stage.can_step_back {
@@ -435,6 +439,24 @@ mod tests {
         enter_confirms: false,
         esc: None,
     };
+
+    /// いまの値は、キーの並びに混ぜずに、値の名前に添える。
+    #[test]
+    fn the_present_value_goes_with_the_name_of_the_value() {
+        let a = build(
+            "許すすき間を指定（いま 5） [離れた 1 か所もつなぐ(F)=20] <Enter で終了>:",
+            Stage {
+                has_base: false,
+                ..POINT
+            },
+            None,
+            false,
+            BOTH_ON,
+        );
+        assert_eq!(find(&a, "数字"), Some("許すすき間（いま 5）"));
+        assert_eq!(find(&a, "F"), Some("離れた 1 か所もつなぐ=20"));
+        assert_eq!(keys(&a), ["数字", "F", "Enter", "Esc"]);
+    }
 
     /// LINE の 3 本目: クリック・寸法入力・座標・C 閉じる・U 元に戻す・Enter 終了・Esc 中断の順。
     #[test]
