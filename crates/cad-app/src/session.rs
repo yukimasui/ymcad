@@ -44,6 +44,8 @@ pub enum UiAction {
     ToggleComponentPanel,
     /// プロパティパネルの開閉。
     TogglePropertiesPanel,
+    /// コマンドとキーの一覧を開く。
+    OpenHelp,
     /// ファイル操作。
     File(crate::file_ops::FileAction),
 }
@@ -1041,6 +1043,12 @@ impl Session {
 
     /// 文字列が確定された場合。
     fn handle_text(&mut self, text: &str, doc: &mut Document) {
+        // コマンドの途中でも、中断せずに一覧を出す（名前や文字を打つ段階では、打った文字のまま）。
+        let is_help = || tools::immediate(&coord::normalize_ascii(text)) == Some(Immediate::Help);
+        if !self.wants_raw_text() && is_help() {
+            self.run_immediate(Immediate::Help, doc);
+            return;
+        }
         if self.awaiting_selection {
             // 全選択だけは選択待ちのまま受け付ける（Ctrl+A と同じ。ERASE → SELECTALL → Enter で
             // 全部を消せる）。ほかの文字入力は受け付けない（誤操作を防ぐ）。
@@ -1365,6 +1373,10 @@ impl Session {
             }
             Immediate::PropertiesPanel => {
                 self.ui_actions.push(UiAction::TogglePropertiesPanel);
+                return;
+            }
+            Immediate::Help => {
+                self.ui_actions.push(UiAction::OpenHelp);
                 return;
             }
             Immediate::SelectAll => {
@@ -6002,7 +6014,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、コピーと、保存の 2 つと、実行中のコマンドの手を
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、コピーと、保存の 2 つと、一覧の窓と、実行中のコマンドの手を
     /// 相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -6021,7 +6033,8 @@ mod ui_start_tests {
                 "PROPERTIES",
                 "COPYCLIP",
                 "SAVE",
-                "SAVEAS"
+                "SAVEAS",
+                "HELP"
             ]
         );
     }

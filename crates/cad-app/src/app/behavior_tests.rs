@@ -34,6 +34,7 @@ mod editing_mark;
 mod file_dialog;
 mod grid;
 mod grips;
+mod help_window;
 mod hint;
 mod hint_actions;
 mod hover;

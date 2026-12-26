@@ -182,6 +182,8 @@ fn the_status_bar_shows_the_spacing_and_switches() {
         assert!(h.state().grid.snaps);
         let label = format!("SNAP {}", spacing(&h));
         assert!(h.query_by_label(&label).is_some(), "幅 {width}: {label}");
+        let has_counts = h.query_by_label("選択 0").is_some();
+        assert_eq!(has_counts, width >= 800.0, "幅 {width}: 選択の数が残る");
 
         press(&mut h, egui::Key::F7);
         // 狭い窓では `GRID` を省き、レイヤと選択を残す（F7 は効く）。

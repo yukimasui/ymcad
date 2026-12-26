@@ -137,6 +137,22 @@ pub struct DrawnButton {
     pub quick: bool,
 }
 
+/// タブの行の右端の「?」。フォーカスは取らない。
+fn show_help_button(ui: &mut egui::Ui) -> bool {
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.with_layout(layout, |ui| {
+        let key = shortcuts::label(&shortcuts::HELP);
+        let button = egui::Button::new(egui::RichText::new("?").strong())
+            .min_size(egui::vec2(24.0, 0.0))
+            .sense(egui::Sense::CLICK);
+        ui.add(button)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("コマンドとキーの一覧  {key}"))
+            .clicked()
+    })
+    .inner
+}
+
 impl Ribbon {
     #[must_use]
     pub fn new() -> Self {
@@ -204,6 +220,9 @@ impl Ribbon {
             ui.add_space(6.0);
             if let Some(press) = layer_box::show(ui, layers.0, layers.1) {
                 pressed = Some(Press::Layer(press));
+            }
+            if show_help_button(ui) {
+                pressed = Some(Press::Command("HELP"));
             }
         });
 

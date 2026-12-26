@@ -1014,6 +1014,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::File(FileAction::SaveAs)),
     },
     CommandSpec {
+        name: "HELP",
+        aliases: &["?"],
+        summary: "コマンドとキーの一覧",
+        kind: CommandKind::Immediate(Immediate::Help),
+    },
+    CommandSpec {
         name: "QUIT",
         aliases: &["EXIT"],
         summary: "終了",
@@ -1097,6 +1103,8 @@ pub enum Immediate {
     ComponentPanel,
     /// プロパティパネルの開閉。
     PropertiesPanel,
+    /// コマンドとキーの一覧を開く。
+    Help,
     /// 選べる図形をすべて選ぶ（`Session::select_all`。Ctrl+A と同じ）。
     SelectAll,
     /// 選んだ図形をコピーする（Ctrl+C と同じ）。
@@ -1123,6 +1131,7 @@ impl Immediate {
             Self::LayerPanel => "LAYER",
             Self::ComponentPanel => "COMPONENTS",
             Self::PropertiesPanel => "PROPERTIES",
+            Self::Help => "HELP",
             Self::SelectAll => "SELECTALL",
             Self::CopyClip => "COPYCLIP",
             Self::CutClip => "CUTCLIP",
@@ -1139,7 +1148,7 @@ impl Immediate {
     /// POLYLINE を打っている途中でレイヤパネルを開いても、確定前の図形が消えないように
     /// （AutoCAD の透過コマンドに当たる。ADR-0037 決定 3）。
     ///
-    /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）
+    /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）と、一覧の窓（HELP）
     /// - 保存（SAVE / SAVEAS）。図形を変えず、`Ctrl+S` は元から実行中のツールに触れない。
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
@@ -1161,6 +1170,7 @@ impl Immediate {
             Self::LayerPanel
             | Self::ComponentPanel
             | Self::PropertiesPanel
+            | Self::Help
             | Self::Undo
             | Self::Redo
             | Self::CopyClip

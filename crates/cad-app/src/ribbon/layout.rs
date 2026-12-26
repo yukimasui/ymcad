@@ -132,6 +132,7 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `DIMLINEAR` など、種類を決めて始める寸法 … `DIM` が指したもので見分ける。打ち慣れた人のための名前
 /// - `PAN` … 中ボタンのドラッグのほうが早い
 /// - `ID` … ステータスバーにも座標が出ている
+/// - `HELP` … どのタブでも出る「?」を、タブの行の右端に置く（`Ribbon::show`）
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
@@ -145,6 +146,7 @@ pub static EXCLUDED: &[&str] = &[
     "DIMANGULAR",
     "PAN",
     "ID",
+    "HELP",
     "SELECTSIMILAR",
     "COPYCLIP",
     "COPYBASE",

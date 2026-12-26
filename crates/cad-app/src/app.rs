@@ -16,6 +16,7 @@ use crate::drafting::{self, Drafting};
 use crate::editing::EXIT_COMMAND;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::grid::{self, Grid};
+use crate::help_window::HelpWindow;
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
@@ -315,6 +316,10 @@ pub struct CadApp {
     incoming: clipboard::Incoming,
     /// 文字の入力欄（Issue #10、ADR-0058）。
     text_editor: TextEditor,
+    /// コマンドとキーの一覧の窓（Issue #134）。
+    help: HelpWindow,
+    /// このフレームで `HELP` を頼まれたか。
+    opens_help: bool,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
     box_from: Option<Point2>,
     /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
@@ -381,6 +386,8 @@ impl CadApp {
             pan_spent: false,
             context_menu: ContextMenu::default(),
             incoming: clipboard::Incoming::default(),
+            help: HelpWindow::default(),
+            opens_help: false,
             text_editor: TextEditor::default(),
             box_from: None,
             trace: None,
@@ -954,6 +961,7 @@ impl CadApp {
                 UiAction::ToggleLayerPanel => self.toggle_panel(Part::Layers),
                 UiAction::ToggleComponentPanel => self.toggle_panel(Part::Components),
                 UiAction::TogglePropertiesPanel => self.toggle_panel(Part::Properties),
+                UiAction::OpenHelp => self.opens_help = true,
                 UiAction::File(a) => self.request_file(PendingAction::Run(a)),
             }
         }
@@ -1002,9 +1010,13 @@ impl CadApp {
         if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::FULL_HISTORY)) {
             self.session.cmdline.toggle_full_history();
         }
+        let is_composing = drafting::is_composing_anywhere(ui);
+        // F1 でコマンドとキーの一覧。もう一度押すと閉じる。
+        if !modal && !is_composing && ui.input_mut(|i| i.consume_shortcut(&shortcuts::HELP)) {
+            self.help.toggle(ui.ctx());
+        }
         // F8 で直交、F10 で極トラッキング（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
         // F7 / F9 はグリッド。モーダルが出ている間は F3 / F12 と同じく扱わない。
-        let is_composing = drafting::is_composing_anywhere(ui);
         if !modal && !is_composing {
             for mode in drafting::take_key_toggles(ui) {
                 self.toggle_drafting(mode);
@@ -1616,6 +1628,20 @@ impl CadApp {
         ctx.request_repaint();
     }
 
+    /// コマンドとキーの一覧を描き、選ばれたコマンドを始める（リボンのボタンと同じ扱い）。
+    fn help_area(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.opens_help) {
+            self.help.open(ctx);
+        }
+        let rests = self.files.is_modal() || self.session.text_entry().is_some();
+        let active = self.session.active_command();
+        let canvas = self.viewport.rect();
+        if let Some(name) = self.help.show(ctx, canvas, active, rests) {
+            self.session.start_command_from_ui(name, &mut self.doc);
+            self.drain_session_actions();
+        }
+    }
+
     /// `pressed`（押した位置）がグリップの上なら掴んで `true`。クリックと同じ `Session::click_target` で
     /// 決める。
     fn grab_grip(&mut self, pressed: egui::Pos2, shift: bool, pick_tolerance: f64) -> bool {
@@ -1807,6 +1833,10 @@ impl CadApp {
     ///
     /// 戻り値は区切り線 1 本ぶんの幅（線と前後の間隔）。後ろの情報表示が入り切るかの判定に使う。
     fn status_toggles(&mut self, ui: &mut egui::Ui) -> f32 {
+        let usual_gap = ui.spacing().item_spacing.x;
+        if status_toggle::is_narrow(ui) {
+            ui.spacing_mut().item_spacing.x = status_toggle::NARROW_GAP;
+        }
         // `OSNAP` は吸着中に `OSNAP:最近点` のように伸びる。欄の幅をいちばん長い表示で
         // 固定し、後ろの部品の押す位置が吸着のたびに動かないようにする（PR #39）。
         let snapped = |kind| match kind {
@@ -1889,6 +1919,7 @@ impl CadApp {
         if let Some(switch) = grid::status_toggles(ui, self.grid, &self.viewport) {
             self.toggle_grid(switch);
         }
+        ui.spacing_mut().item_spacing.x = usual_gap;
         // 区切り線の幅はスタイルで決まるので、実際に描いた前後の位置から測る。
         let before = ui.cursor().min.x;
         ui.separator();
@@ -2136,6 +2167,9 @@ impl CadApp {
             incoming: _,
             // 打っている文字は `session` が持つ。入力欄は、それが無くなれば次のフレームで閉じる。
             text_editor: _,
+            // コマンドとキーの一覧で、図面の ID を持たない。
+            help: _,
+            opens_help: _,
             box_from,
             trace,
             idle_click,
@@ -2591,6 +2625,12 @@ impl eframe::App for CadApp {
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
         snap_list::close_on_escape(&ctx);
         self.drop_trace_on_escape(&ctx);
+        let cmdline = &self.session.cmdline;
+        self.help.begin_frame(
+            &ctx,
+            self.files.is_modal() || self.session.text_entry().is_some(),
+            cmdline.owns_keys() && !cmdline.is_composing(),
+        );
         if !self.files.is_modal() && self.session.text_entry().is_none() {
             self.session.cmdline.close_full_history_on_escape(&ctx);
         }
@@ -2649,6 +2689,7 @@ impl eframe::App for CadApp {
             &self.viewport,
             self.files.is_modal(),
         );
+        self.help_area(&ctx);
         self.context_menu_area(&ctx);
         self.send_to_clipboard(&ctx);
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので

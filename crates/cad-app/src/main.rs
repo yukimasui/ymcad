@@ -23,6 +23,7 @@ mod file_dialog;
 mod file_ops;
 mod grid;
 mod grips;
+mod help_window;
 mod hover;
 mod input;
 mod jp_font;

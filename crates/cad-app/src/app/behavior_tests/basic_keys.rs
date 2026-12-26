@@ -19,7 +19,7 @@ use super::{
 
 /// Ctrl。egui-winit は Linux で `ctrl` と `command` の両方を立てるので、実機と同じにする。
 pub(super) const CTRL: egui::Modifiers = egui::Modifiers::CTRL.plus(egui::Modifiers::COMMAND);
-const CTRL_SHIFT: egui::Modifiers = CTRL.plus(egui::Modifiers::SHIFT);
+pub(super) const CTRL_SHIFT: egui::Modifiers = CTRL.plus(egui::Modifiers::SHIFT);
 const PLAIN: egui::Modifiers = egui::Modifiers::NONE;
 
 pub(super) fn press_with(h: &mut Harness<'_, CadApp>, k: egui::Key, m: egui::Modifiers) {
