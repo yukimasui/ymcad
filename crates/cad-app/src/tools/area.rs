@@ -363,8 +363,13 @@ impl Tool for AreaTool {
         self.has_told
     }
 
-    fn aims_at_region(&self) -> bool {
-        self.corners.is_none()
+    fn region_asked(&self) -> Option<&'static str> {
+        let name = match (self.parts.is_empty(), self.is_removing) {
+            (true, _) => "測る所",
+            (false, true) => "引く所",
+            (false, false) => "足す所",
+        };
+        self.corners.is_none().then_some(name)
     }
 
     fn takes_shapes(&self, _typed: Option<f64>) -> bool {

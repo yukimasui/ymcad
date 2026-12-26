@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use cad_core::geom::Point2;
 
-use self::dimension::{DimKind, DimState, DimValues, Field, Live, TabOutcome};
+use self::dimension::{DimKind, DimState, DimValues, TabOutcome};
 use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
 use self::history::HistoryView;
@@ -316,6 +316,10 @@ pub struct CommandLine {
     focused_last_frame: Option<egui::Id>,
     /// このフレームでモーダルが出ているか。[`Self::begin_frame`] で写す。
     modal_open: bool,
+    /// 打ちかけの文字があるときの `Esc` が、文字だけを消すか（[`Self::set_escape_clears`]）。
+    escape_clears: bool,
+    /// いまの段階で、始めから入れてある文字（[`Self::offer_text`]）。無ければ空。
+    given: String,
     /// このフレームのキーの持ち主がコマンドラインか（[`Self::owns_keys`]）。[`Self::begin_frame`] で決める。
     keys_owned: bool,
     /// コマンド候補。
@@ -474,6 +478,8 @@ impl CommandLine {
             dim: DimensionInput::default(),
             drawing_keys: DrawingKeys::default(),
             refused_copy: None,
+            escape_clears: false,
+            given: String::new(),
             hint: HintView {
                 enabled: true,
                 stage: None,
@@ -649,18 +655,34 @@ impl CommandLine {
 
     /// 打ちかけの文字を取り出し、入力欄を空にする。変換中に呼んではいけない（ADR-0002）。
     pub fn take_input(&mut self) -> String {
+        self.given.clear();
         std::mem::take(&mut self.input)
     }
 
-    /// 入力欄に、直してもらう文字を入れる。続けて打つと、その後ろに足される。
-    pub fn fill_input(&mut self, text: String) {
+    /// 段階の始めに、直してもらう文字を入れる。続けて打つと、その後ろに足される。
+    ///
+    /// 打った文字ではないので、変えていなければ `Esc` はそのままやめ、変えてあればこの文字に戻す。
+    /// 空にすると、続く `Enter` が「文字を消す」になってしまう。
+    pub fn offer_text(&mut self, text: String) {
+        self.given.clone_from(&text);
+        self.put_back(text);
+    }
+
+    /// 断った入力を、打ち直せるように戻す。
+    pub fn put_back(&mut self, text: String) {
         self.input = text;
         self.caret_to_end = true;
     }
 
-    /// 入力欄を空にする。
+    /// 入力欄を空にする。始めから入れてある文字も忘れる。
     pub fn clear_input(&mut self) {
         self.input.clear();
+        self.given.clear();
+    }
+
+    /// 始めから入れてある文字を変えてあるか。
+    fn has_changed_given(&self) -> bool {
+        !self.given.is_empty() && self.input != self.given
     }
 
     /// 寸法入力に参加しているツールの基点を伝える。[`Self::begin_frame`] の前に毎フレーム呼ぶ。
@@ -670,7 +692,7 @@ impl CommandLine {
     /// 欄の見せ方 `kind`（「半径」だけ、など）が変わったときも外す。
     pub fn set_dimension_base(&mut self, base: Option<Point2>, kind: DimKind) {
         if self.dim.base != base || self.dim.kind != kind {
-            self.dim.state.reset();
+            self.dim.state.start(kind);
         }
         self.dim.base = base;
         self.dim.kind = kind;
@@ -730,9 +752,44 @@ impl CommandLine {
         (self.fields_visible(self.dim.base.is_some()) && !locks.is_empty()).then_some(locks)
     }
 
+    /// ラバーバンドとクリックに効かせる値。固定した値に、打ちかけの数値を重ねる（`Tab` で固定したのと
+    /// 同じに扱う）。`Enter` で決まる値と同じなので、見えている形・クリック・`Enter` がそろう。
+    ///
+    /// 欄が出ていなければ（動的入力がオフ）、打ちかけの数値は `kind` のはじめの欄の値とみなす
+    /// （直接距離入力と同じ）。変換中の文字は読まない（ADR-0002）。
+    #[must_use]
+    pub fn dimension_values(&self, kind: DimKind) -> Option<DimValues> {
+        if self.composing {
+            return self.dimension_locks();
+        }
+        let buffer = dimension::classify(&self.input);
+        if self.fields_visible(self.dim.base.is_some()) {
+            let typed = self.dim.state.enter_values(buffer);
+            return typed.or_else(|| self.dimension_locks());
+        }
+        match buffer {
+            dimension::BufferKind::Number(v) => {
+                Some(DimValues::default().with(kind.fields()[0], v))
+            }
+            _ => None,
+        }
+    }
+
+    /// 寸法入力の打ちかけの数値を、クリックで使った。式なら答えを履歴に残し、入力欄を空にする。
+    pub fn use_dimension_input(&mut self) {
+        self.tell_field_answer();
+        self.clear_input();
+    }
+
+    /// 打ちかけの文字があるときの `Esc` が、コマンドをやめる代わりに、文字だけを消す
+    /// （始めから入れてある文字があれば、それに戻す）か。[`Self::begin_frame`] の前に毎フレーム伝える。
+    pub fn set_escape_clears(&mut self, clears: bool) {
+        self.escape_clears = clears;
+    }
+
     /// 寸法入力で入力中の欄（テスト用）。
     #[cfg(test)]
-    pub fn dimension_field(&self) -> Field {
+    pub fn dimension_field(&self) -> dimension::Field {
         self.dim.state.field
     }
 
@@ -970,8 +1027,9 @@ impl CommandLine {
         self.input_rect
     }
 
-    /// 入力欄の中身（テスト用）。
-    #[cfg(test)]
+    /// 入力欄の中身。変換中は未確定の文字を含むので、解釈する前に [`Self::is_composing`] を見ること
+    /// （ADR-0002）。
+    #[must_use]
     pub fn input(&self) -> &str {
         &self.input
     }
@@ -1058,7 +1116,7 @@ impl CommandLine {
         prompt: &str,
         canvas: egui::Rect,
         tool_active: bool,
-        dimension: Option<Option<Live>>,
+        dimension: Option<Option<DimValues>>,
     ) {
         if !self.dynamic.frame_enabled {
             return;
@@ -1258,6 +1316,10 @@ impl CommandLine {
         // 入力欄に文字があれば、Ctrl+Z は入力欄のもの（1 手戻らない。`consume_keys`）。
         let stage = actions::Stage {
             can_step_back: stage.can_step_back && self.input.is_empty(),
+            // 座標は `Enter` でだけ決まる。
+            click_confirms: stage.click_confirms && !coord::looks_like_point(&self.input),
+            escape_clears: stage.escape_clears && self.given.is_empty(),
+            escape_restores: stage.escape_clears && self.has_changed_given(),
             ..stage
         };
         let buffer = dimension::classify(&self.input);
@@ -1272,7 +1334,9 @@ impl CommandLine {
         // 寸法入力の段階で数値を打ちかけているときの Enter は、空の Enter の意味（`<Enter で終了>` など）にも
         // ならず「不明なオプション」で断られる。Tab と同じく出さない（PR #104 の操作レビュー）。
         if incomplete_number {
-            built.items.retain(|a| a.key != "Enter");
+            built
+                .items
+                .retain(|a| !matches!(a.key.as_str(), "Enter" | "クリック"));
         }
         (!built.items.is_empty()).then_some(Hint::Actions(built))
     }
@@ -1420,26 +1484,20 @@ impl CommandLine {
         self.floating_rect
     }
 
-    /// 寸法入力の「長さ」「角度」の 2 欄（円の四分点のグリップでは「半径」の 1 欄）を描く。
+    /// 寸法入力の欄（「長さ」「角度」の 2 欄、円の四分点のグリップでは「半径」の 1 欄など）を描く。
     ///
     /// **`TextEdit` は 1 つだけ**。入力中の欄の位置に本物の入力欄を置き、もう片方は
     /// 値を描くだけにする。2 つ描くとフォーカスと IME の出力先が 2 つになる（ADR-0034 決定 6）。
     ///
     /// 錠前の幅は固定していなくても常に確保する。固定した瞬間に後ろの欄
     /// （入力欄のことがある）が右へずれないように。
-    fn show_dimension_fields(&mut self, ui: &mut egui::Ui, live: Option<Live>) {
+    fn show_dimension_fields(&mut self, ui: &mut egui::Ui, live: Option<DimValues>) {
         let state = self.dim.state;
         let kind = self.dim.kind;
         for &field in kind.fields() {
             let locked = state.locks.get(field);
-            let live_value = live.and_then(|l| match field {
-                Field::Length => Some(l.length),
-                Field::Angle => l.angle_deg,
-            });
-            let format = |v: f64| match field {
-                Field::Length => dimension::format_length(v),
-                Field::Angle => dimension::format_angle(v),
-            };
+            let live_value = live.and_then(|l| l.get(field));
+            let format = |v: f64| field.format(v);
             // 固定値を優先し、無ければライブ値。どちらも無ければ（カーソルが無い・
             // 基点と同じで向きが無い）横棒。
             let shown = locked.or(live_value).map_or_else(|| "-".to_owned(), format);
@@ -1460,10 +1518,17 @@ impl CommandLine {
         }
     }
 
-    /// 入力欄に打ちかけの文字があるか。
+    /// 入力欄に打ちかけの文字があるか。空白だけなら、打ちかけとは見なさない。
     #[must_use]
     pub fn has_input(&self) -> bool {
-        !self.input.is_empty()
+        !self.input.trim().is_empty()
+    }
+
+    /// 空白だけの入力を消す。変換中は触らない（ADR-0002）。
+    pub fn drop_blank_input(&mut self) {
+        if !self.composing && !self.has_input() {
+            self.input.clear();
+        }
     }
 
     /// `Enter` が押されたのと同じ確定を頼む（作図領域の右クリック。ADR-0052）。
@@ -1488,7 +1553,7 @@ impl CommandLine {
     fn resolve_pending(&mut self) -> Submission {
         match self.pending.take() {
             Some(Submission::Cancel) => {
-                self.input.clear();
+                self.clear_input();
                 self.suggestions.clear();
                 Submission::Cancel
             }
@@ -1502,7 +1567,7 @@ impl CommandLine {
                         .enter_values(dimension::classify(&self.input));
                     if let Some(values) = values {
                         self.tell_field_answer();
-                        self.input.clear();
+                        self.clear_input();
                         self.suggestions.clear();
                         return Submission::Dimension(values);
                     }
@@ -1513,7 +1578,7 @@ impl CommandLine {
                     .suggestions
                     .effective_name(&self.input)
                     .unwrap_or_else(|| self.input.trim().to_owned());
-                self.input.clear();
+                self.clear_input();
                 self.suggestions.clear();
                 if text.is_empty() {
                     Submission::Empty
@@ -1556,9 +1621,18 @@ impl CommandLine {
             // 寸法入力では、固定か入力があればまずそれを全部解除する。
             // 何も無ければ従来どおり中断する。
             if self.dimension_active() && self.dim.state.escape(dimension::classify(&self.input)) {
-                self.input.clear();
+                self.clear_input();
                 return None;
             }
+            if self.escape_clears && self.has_changed_given() {
+                self.put_back(self.given.clone());
+                return None;
+            }
+            if self.escape_clears && self.given.is_empty() && self.has_input() {
+                self.clear_input();
+                return None;
+            }
+            self.drop_blank_input();
             return Some(Submission::Cancel);
         }
 

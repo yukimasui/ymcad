@@ -60,9 +60,9 @@ impl CornerKind {
     }
 }
 
-/// 端の無い線か円。
+/// 端の無い線か円。接する円の作図（[`super::construct`]）も使う。
 #[derive(Clone, Copy, Debug)]
-enum Carrier {
+pub(super) enum Carrier {
     /// 通る点と、向き（単位ベクトル）。
     Line(Point2, Vec2),
     /// 中心と半径。
@@ -71,7 +71,7 @@ enum Carrier {
 
 impl Carrier {
     /// 2 つの交点。平行・離れている・同じ中心なら空。
-    fn meet(&self, other: &Self) -> Vec<Point2> {
+    pub(super) fn meet(&self, other: &Self) -> Vec<Point2> {
         match (*self, *other) {
             (Self::Line(p, d), Self::Line(q, e)) => {
                 let denom = d.cross(e);
@@ -119,7 +119,7 @@ impl Carrier {
     }
 
     /// `r` だけ離れた点の集まり。両側にあるので 2 つ（円の半径がちょうど `r` なら外側だけ）。
-    fn parallels(&self, r: f64) -> Vec<Self> {
+    pub(super) fn parallels(&self, r: f64) -> Vec<Self> {
         match *self {
             Self::Line(p, d) => vec![
                 Self::Line(p + d.perp() * r, d),
@@ -134,7 +134,7 @@ impl Carrier {
     }
 
     /// `p` にいちばん近い点。円の中心なら `None`。
-    fn foot(&self, p: Point2) -> Option<Point2> {
+    pub(super) fn foot(&self, p: Point2) -> Option<Point2> {
         match *self {
             Self::Line(q, d) => Some(q + d * (p - q).dot(d)),
             Self::Circle(c, r) => Some(c + (p - c).normalized()? * r),
@@ -173,7 +173,7 @@ fn both(h: f64, f: impl Fn(f64) -> Point2) -> Vec<Point2> {
 /// 2 つの集まりの交点を、離れ具合のずれが無くなるように 2 回直す。
 ///
 /// 円の交点は平方根を通るので、触れるすれすれでは桁が半分落ちる。
-fn polished(mut p: Point2, a: &Carrier, b: &Carrier) -> Point2 {
+pub(super) fn polished(mut p: Point2, a: &Carrier, b: &Carrier) -> Point2 {
     for _ in 0..2 {
         let (Some((ea, na)), Some((eb, nb))) = (a.reach(p), b.reach(p)) else {
             break;

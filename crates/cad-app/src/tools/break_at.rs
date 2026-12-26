@@ -48,10 +48,6 @@ pub(super) fn point_on(geom: &Geometry, at: Point2, ctx: &ToolCtx<'_>) -> Point2
     snapped.filter(|p| is_on(p) || is_nearer(p)).unwrap_or(at)
 }
 
-/// 残した数字は、1 点目を指した後の「距離」として、知らないうちに使われてしまう。
-const TYPED_TOO_EARLY: &str =
-    "打った数字はまだ使いません。Backspace で消して、図形の上をクリックしてください";
-
 const EXPRESSION_LOST: &str = "式で動く線だったので、切った後の線からは式が外れました";
 
 impl BreakTool {
@@ -214,7 +210,7 @@ impl Tool for BreakTool {
 
     /// 掴んだ線。2 点目は線から離れた所も指せるので、どの線を切るのかを見せておく。消える部分には敷かない。
     /// 赤い破線が埋もれる。
-    fn held_part(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+    fn held_parts(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         let Some(first) = self.first else {
             return Vec::new();
         };
@@ -241,9 +237,6 @@ impl Tool for BreakTool {
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         let Some(first) = &mut self.first else {
             return match input {
-                StepInput::Entity { .. } | StepInput::Point(_) if ctx.typed.is_some() => {
-                    StepOutcome::Reject(TYPED_TOO_EARLY.to_owned())
-                }
                 StepInput::Entity { id, at } => match Self::geom(id, ctx) {
                     Ok(geom) => self.start(id, point_on(geom, at, ctx), ctx),
                     Err(why) => StepOutcome::Reject(why),
@@ -289,9 +282,6 @@ impl Tool for BreakTool {
         at: Point2,
         ctx: &mut PreviewCtx<'_>,
     ) -> Result<Option<EntityPreview>, String> {
-        if ctx.tool.typed.is_some() {
-            return Err(TYPED_TOO_EARLY.to_owned());
-        }
         let geom = Self::geom(id, &ctx.tool)?;
         can_break(geom).map_err(|e| reason(&e))?;
         if !self.splits {

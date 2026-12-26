@@ -347,13 +347,7 @@ impl Session {
             return None;
         };
         // 打ちかけの数値を確定するクリックは、位置を使わない。
-        let confirms = self.cmdline.has_input()
-            && !self.aim.is_between()
-            && self
-                .tool
-                .as_deref()
-                .is_some_and(|t| t.click_confirms_typed());
-        if confirms {
+        if self.cmdline.has_input() && self.click_confirms_typed() {
             return None;
         }
         if kind == SnapKind::Tangent && self.lacks_tangent() {

@@ -100,7 +100,9 @@ fn dimension_fields_change_the_meaning_of_tab_enter_and_escape() {
         text_of(&typed, "Tab").as_deref(),
         Some("長さを固定して角度へ")
     );
-    assert_eq!(text_of(&typed, "Enter").as_deref(), Some("この値で確定"));
+    let same = text_of(&typed, "クリック・Enter");
+    assert_eq!(same.as_deref(), Some("この値で確定"));
+    assert_eq!(text_of(&typed, "クリック"), None, "2 つは書かない");
     assert_eq!(
         text_of(&typed, "Esc").as_deref(),
         Some("入力を消す"),

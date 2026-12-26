@@ -73,7 +73,7 @@ fn break_cuts_the_line_that_was_pointed_at() {
             assert!(h.state().snapped.is_some(), "前提: 吸い付いている。{what}");
             assert_eq!(h.state().hover.highlighted(), [wanted], "{what}");
             click(&mut h, at);
-            let held = h.state().session.held_part(&h.state().doc);
+            let held = h.state().session.held_parts(&h.state().doc);
             assert_eq!(held, [[partition(), wall()][usize::from(is_wall)].clone()]);
 
             // 2 点目は、線から離れた所でもよい。

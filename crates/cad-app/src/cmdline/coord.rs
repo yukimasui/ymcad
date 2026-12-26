@@ -71,6 +71,12 @@ pub fn normalize_ascii(s: &str) -> String {
         .collect()
 }
 
+/// 座標か、その打ちかけか（`100,` や `@50` も）。変換中の文字列に使わないこと（ADR-0002）。
+#[must_use]
+pub fn looks_like_point(text: &str) -> bool {
+    normalize_ascii(text).contains([',', '@', '<'])
+}
+
 /// 座標入力を解釈する。解釈できなければ `None`。
 ///
 /// 前後の空白は無視する。全角文字は自動で正規化する。

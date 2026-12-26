@@ -12,8 +12,10 @@
 //!   「途中の図形をとりあえず図面に入れて後で消す」ことは絶対にしない
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
+pub mod arc;
 pub mod area;
 pub mod break_at;
+pub mod circle;
 pub mod component;
 pub mod dimension;
 pub mod draw;
@@ -29,6 +31,8 @@ pub mod measure;
 pub mod offset;
 pub mod param;
 pub mod paste;
+pub mod polygon;
+pub mod rectangle;
 pub mod similar;
 pub mod text;
 pub mod view;
@@ -194,7 +198,7 @@ pub struct ToolCtx<'a> {
     pub hatch: HatchSettings,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
-    /// カーソルの所の、囲まれた所（[`Tool::aims_at_region`]）。
+    /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
     pub shift: bool,
@@ -213,6 +217,10 @@ pub struct ToolSettings {
     pub chamfer_d2: f64,
     /// RECTANGLE の角丸の半径。0 なら角を丸めない。
     pub rectangle_radius: f64,
+    /// POLYGON の辺の数。
+    pub polygon_sides: u32,
+    /// POLYGON を、円の外側に接する形にするか。
+    pub polygon_circumscribed: bool,
     /// OFFSET の距離。0 なら、まだ決めていない。
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
@@ -238,6 +246,8 @@ impl Default for ToolSettings {
             chamfer_d1: 10.0,
             chamfer_d2: 10.0,
             rectangle_radius: 0.0,
+            polygon_sides: 6,
+            polygon_circumscribed: false,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
             join_gap: 0.0,
@@ -380,12 +390,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
-    /// 点を、線で囲まれた所を指すのに使うか（HATCH・AREA）。
+    /// 点を、線で囲まれた所を指すのに使うなら、その所の呼び名（HATCH の「塗る所」、AREA の「測る所」）。
     ///
-    /// 真ならスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
+    /// 名前があればスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
     /// カーソルを追うのも、この間だけ。図形も指せるようにするなら [`Self::takes_shapes`] も真にする。
-    fn aims_at_region(&self) -> bool {
-        false
+    fn region_asked(&self) -> Option<&'static str> {
+        None
     }
 
     /// 塗りの模様（[`ToolCtx::hatch`]）を使うか。真の間、模様を選ぶ欄（`hatch_bar.rs`）が出る。
@@ -415,8 +425,9 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// 打ちかけの数値があるときのクリックを、その数値の確定にするか。
     ///
-    /// 打ちかけの数値を仮の形に映す段階だけ真にする。クリックした点を使うと、見えていた形と違うものに
-    /// なり、打った数値は次の段階の入力に回ってしまう。
+    /// 打ちかけの数値を仮の形に映す段階で真にする。クリックした点を使うと、見えていた形と違うものに
+    /// なり、打った数値は次の段階の入力に回ってしまう。値だけを聞く段階（[`Self::takes_point`] も
+    /// [`Self::wants_entity`] も偽）では、偽のままでも値に決まる（`Session::click_confirms_typed`）。
     fn click_confirms_typed(&self) -> bool {
         false
     }
@@ -631,7 +642,7 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 次の手のために覚えている図形の、指した部分（FILLET の 1 本目の辺）。画面で印を付けておく。
     ///
     /// 断られても 1 本目を覚えたままなので、印が無いと、次の組を始めたつもりのクリックが 2 本目になる。
-    fn held_part(&self, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+    fn held_parts(&self, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         Vec::new()
     }
 
@@ -786,26 +797,32 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "CIRCLE",
         aliases: &["C"],
-        summary: "円（中心+半径 / 直径 / 2点）",
-        kind: CommandKind::Tool(|| Box::new(draw::CircleTool::default())),
+        summary: "円（中心+半径 / 直径 / 2点 / 3点 / 接する円）",
+        kind: CommandKind::Tool(|| Box::new(circle::CircleTool::default())),
     },
     CommandSpec {
         name: "ARC",
         aliases: &["A"],
-        summary: "円弧（3点指定）",
-        kind: CommandKind::Tool(|| Box::new(draw::ArcTool::default())),
+        summary: "円弧（3点 / 中心から / 両端から / 続き）",
+        kind: CommandKind::Tool(|| Box::new(arc::ArcTool::default())),
     },
     CommandSpec {
         name: "RECTANGLE",
         aliases: &["RECTANG", "REC"],
-        summary: "矩形（対角2点・角丸）",
-        kind: CommandKind::Tool(|| Box::new(draw::RectangleTool::default())),
+        summary: "矩形（対角2点 / 中心から / 傾けて・角丸）",
+        kind: CommandKind::Tool(|| Box::new(rectangle::RectangleTool::default())),
     },
     CommandSpec {
         name: "POLYLINE",
         aliases: &["PLINE", "PL"],
         summary: "連結ポリライン（線分と円弧）",
         kind: CommandKind::Tool(|| Box::new(draw::PolylineTool::default())),
+    },
+    CommandSpec {
+        name: "POLYGON",
+        aliases: &["POL"],
+        summary: "正多角形（中心+半径 / 辺から）",
+        kind: CommandKind::Tool(|| Box::new(polygon::PolygonTool::default())),
     },
     CommandSpec {
         name: "XLINE",

@@ -255,7 +255,7 @@ fn a_typed_point_that_decides_nothing_is_refused() {
         feed(&mut s, &mut doc, typed);
         let last = s.cmdline.history().last().expect("言う").text.clone();
         assert!(last.contains(why), "{typed}: {last}");
-        assert_eq!(s.held_part(&doc), [], "{typed}");
+        assert_eq!(s.held_parts(&doc), [], "{typed}");
         assert_eq!(s.active_command(), Some("BREAK"));
     }
 }

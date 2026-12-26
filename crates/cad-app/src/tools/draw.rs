@@ -1,36 +1,68 @@
-//! 作図コマンド。
+//! 作図コマンド（LINE・POLYLINE・XLINE）と、作図コマンドで共通の部品。
 //!
 //! いずれも確定するまで [`Document`](cad_core::Document) を変更しない。
 //! 確定前の図形は [`Tool::preview`] が返すラバーバンドとして描くだけ。
 
 use cad_core::command::AddEntities;
 use cad_core::geom::tolerance::is_zero_len;
-use cad_core::geom::{
-    Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline,
-};
-use cad_core::snap::{SnapBase, TangentBy};
+use cad_core::geom::{ArcSegment, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline};
 use cad_core::{Command, Entity, Geometry};
 
-use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
+use super::{StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::dimension::DimKind;
-use crate::properties::fmt_short;
 
 /// 3 点を通る円弧が無いときの案内（ARC と POLYLINE）。
-const COLLINEAR: &str = "3 点が同一直線上にあるため円弧を作れません";
+pub(super) const COLLINEAR: &str =
+    "3 点が同一直線上にあるため円弧を作れません。線から離れた点を指定してください";
+
+/// 大きな値から作った図形の座標が、f64 に収まらないときの案内。
+pub(super) const TOO_LARGE: &str =
+    "大きすぎて図形にできません。小さい値か、近い点を指定してください";
+
+/// 作った形の頂点が f64 に収まっていればそのまま、あふれていれば `why`。見せる形にも使う。
+pub(super) fn within_range(made: Polyline, why: &str) -> Result<Polyline, String> {
+    if made.points().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        Ok(made)
+    } else {
+        Err(why.to_owned())
+    }
+}
 
 /// 図形 1 つを現在レイヤへ追加するコマンドを組み立てる。
-fn adding(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> Box<dyn Command> {
-    Box::new(AddEntities::one(name, Entity::new(geom, ctx.layer)))
+///
+/// # Errors
+///
+/// 使えない図形なら断る理由。打った値が有限でも、足し引きした座標は無限大になりうる。入れてしまうと、
+/// 見えず選べない図形が図面に残る。
+pub(super) fn adding(
+    name: &'static str,
+    geom: Geometry,
+    ctx: &ToolCtx<'_>,
+) -> Result<Box<dyn Command>, String> {
+    geom.validate().map_err(|_| TOO_LARGE.to_owned())?;
+    Ok(Box::new(AddEntities::one(
+        name,
+        Entity::new(geom, ctx.layer),
+    )))
 }
 
 /// 図形 1 つを追加して、入力を続ける。
 fn add_one(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> StepOutcome {
-    StepOutcome::ApplyAndContinue(adding(name, geom, ctx))
+    adding(name, geom, ctx).map_or_else(StepOutcome::Reject, StepOutcome::ApplyAndContinue)
+}
+
+/// 円の半径・直径に使える値か。負の半径でも円の構造体は作れてしまい、画面では形が崩れる。
+pub(super) fn is_size(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && !is_zero_len(value)
 }
 
 /// 図形 1 つを追加してコマンドを終える。
-fn add_one_and_finish(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> StepOutcome {
-    StepOutcome::Apply(adding(name, geom, ctx))
+pub(super) fn add_one_and_finish(
+    name: &'static str,
+    geom: Geometry,
+    ctx: &ToolCtx<'_>,
+) -> StepOutcome {
+    adding(name, geom, ctx).map_or_else(StepOutcome::Reject, StepOutcome::Apply)
 }
 
 // ---------------------------------------------------------------------------
@@ -125,352 +157,6 @@ impl LineTool {
             return StepOutcome::Finish;
         }
         add_one_and_finish("LINE", Geometry::Line(line), ctx)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// CIRCLE
-// ---------------------------------------------------------------------------
-
-/// 円。中心 + 半径が既定。`D` で直径指定、`2P` で 2 点指定。
-#[derive(Debug, Default, Clone)]
-pub struct CircleTool {
-    state: CircleState,
-}
-
-#[derive(Debug, Default, Clone, PartialEq)]
-enum CircleState {
-    /// 中心（または `2P`）待ち。
-    #[default]
-    Center,
-    /// 半径待ち。
-    Radius { center: Point2 },
-    /// 直径待ち。
-    Diameter { center: Point2 },
-    /// 2 点指定の 1 点目待ち。
-    TwoPointsFirst,
-    /// 2 点指定の 2 点目待ち。
-    TwoPointsSecond { first: Point2 },
-}
-
-impl Tool for CircleTool {
-    fn name(&self) -> &'static str {
-        "CIRCLE"
-    }
-
-    fn prompt(&self) -> String {
-        match self.state {
-            CircleState::Center => "円の中心点を指定 [2点(2P)]:".to_owned(),
-            CircleState::Radius { .. } => "円の半径を指定 [直径(D)]:".to_owned(),
-            CircleState::Diameter { .. } => "円の直径を指定:".to_owned(),
-            CircleState::TwoPointsFirst => "円の直径の 1 点目を指定:".to_owned(),
-            CircleState::TwoPointsSecond { .. } => "円の直径の 2 点目を指定:".to_owned(),
-        }
-    }
-
-    fn last_point(&self) -> Option<Point2> {
-        match self.state {
-            CircleState::Radius { center } | CircleState::Diameter { center } => Some(center),
-            CircleState::TwoPointsSecond { first } => Some(first),
-            _ => None,
-        }
-    }
-
-    /// 直径の段階では、円は指した点ではなく真ん中を通る。指した所で相手に触れないので、接点を出さない。
-    fn snap_base(&self) -> Option<SnapBase> {
-        let is_diameter = matches!(self.state, CircleState::Diameter { .. });
-        self.last_point().map(|point| SnapBase {
-            point,
-            tangent: (!is_diameter).then_some(TangentBy::Circle),
-        })
-    }
-
-    fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
-        match (&self.state, input) {
-            (CircleState::Center, StepInput::Point(p)) => {
-                self.state = CircleState::Radius { center: p };
-                StepOutcome::Continue
-            }
-            (CircleState::Center, StepInput::Word(w)) if w == "2P" => {
-                self.state = CircleState::TwoPointsFirst;
-                StepOutcome::Continue
-            }
-
-            (CircleState::Radius { center }, StepInput::Word(w)) if w == "D" => {
-                self.state = CircleState::Diameter { center: *center };
-                StepOutcome::Continue
-            }
-            (CircleState::Radius { .. }, StepInput::Number(r)) if !is_size(r) => {
-                StepOutcome::Reject("半径は 0 より大きい値を指定してください".to_owned())
-            }
-            (CircleState::Radius { center }, StepInput::Number(r)) => Self::finish(*center, r, ctx),
-            (CircleState::Radius { center }, StepInput::Point(p)) => {
-                Self::finish(*center, center.dist(p), ctx)
-            }
-
-            (CircleState::Diameter { .. }, StepInput::Number(d)) if !is_size(d) => {
-                StepOutcome::Reject("直径は 0 より大きい値を指定してください".to_owned())
-            }
-            (CircleState::Diameter { center }, StepInput::Number(d)) => {
-                Self::finish(*center, d / 2.0, ctx)
-            }
-            (CircleState::Diameter { center }, StepInput::Point(p)) => {
-                Self::finish(*center, center.dist(p) / 2.0, ctx)
-            }
-
-            (CircleState::TwoPointsFirst, StepInput::Point(p)) => {
-                self.state = CircleState::TwoPointsSecond { first: p };
-                StepOutcome::Continue
-            }
-            (CircleState::TwoPointsSecond { first }, StepInput::Point(p)) => {
-                let center = first.lerp(p, 0.5);
-                Self::finish(center, first.dist(p) / 2.0, ctx)
-            }
-
-            (_, StepInput::Enter | StepInput::SelectionReady) => StepOutcome::Finish,
-            (_, StepInput::Word(w)) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
-            (_, StepInput::Number(_)) => StepOutcome::Reject("点を指定してください".to_owned()),
-            (_, StepInput::Entity { .. }) => {
-                StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
-            }
-        }
-    }
-
-    fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        match self.state {
-            CircleState::Radius { center } => {
-                vec![Geometry::Circle(Circle::new(center, center.dist(cursor)))]
-            }
-            CircleState::Diameter { center } => vec![Geometry::Circle(Circle::new(
-                center,
-                center.dist(cursor) / 2.0,
-            ))],
-            CircleState::TwoPointsSecond { first } => {
-                let center = first.lerp(cursor, 0.5);
-                vec![Geometry::Circle(Circle::new(
-                    center,
-                    first.dist(cursor) / 2.0,
-                ))]
-            }
-            _ => Vec::new(),
-        }
-    }
-}
-
-/// 円の半径・直径に使える値か。負の半径でも円の構造体は作れてしまい、画面では形が崩れる。
-fn is_size(value: f64) -> bool {
-    value.is_finite() && value > 0.0 && !is_zero_len(value)
-}
-
-impl CircleTool {
-    fn finish(center: Point2, radius: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
-        let circle = Circle::new(center, radius);
-        if circle.is_degenerate() {
-            return StepOutcome::Reject("半径が 0 です".to_owned());
-        }
-        add_one_and_finish("CIRCLE", Geometry::Circle(circle), ctx)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ARC
-// ---------------------------------------------------------------------------
-
-/// 円弧。3 点（始点・通過点・終点）で指定する。
-#[derive(Debug, Default, Clone)]
-pub struct ArcTool {
-    points: Vec<Point2>,
-}
-
-impl Tool for ArcTool {
-    fn name(&self) -> &'static str {
-        "ARC"
-    }
-
-    fn prompt(&self) -> String {
-        match self.points.len() {
-            0 => "円弧の始点を指定:".to_owned(),
-            1 => "円弧の通過点を指定 [元に戻す(U)]:".to_owned(),
-            _ => "円弧の終点を指定 [元に戻す(U)]:".to_owned(),
-        }
-    }
-
-    fn last_point(&self) -> Option<Point2> {
-        self.points.last().copied()
-    }
-
-    fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
-        match input {
-            StepInput::Point(p) => {
-                self.points.push(p);
-                if self.points.len() < 3 {
-                    return StepOutcome::Continue;
-                }
-                let (a, b, c) = (self.points[0], self.points[1], self.points[2]);
-                match Arc::from_3_points(a, b, c) {
-                    Some(arc) => add_one_and_finish("ARC", Geometry::Arc(arc), ctx),
-                    None => {
-                        // 3 点目をやり直させる。
-                        self.points.pop();
-                        StepOutcome::Reject(COLLINEAR.to_owned())
-                    }
-                }
-            }
-            StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
-            StepInput::Number(_) => StepOutcome::Reject("点を指定してください".to_owned()),
-            StepInput::Entity { .. } => {
-                StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
-            }
-            StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
-        }
-    }
-
-    fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        match self.points.len() {
-            1 => vec![Geometry::Line(Line::new(self.points[0], cursor))],
-            2 => Arc::from_3_points(self.points[0], self.points[1], cursor)
-                .map(|a| vec![Geometry::Arc(a)])
-                // 同一直線上のときは弧にならないので、代わりに補助線を出す。
-                .unwrap_or_else(|| vec![Geometry::Line(Line::new(self.points[1], cursor))]),
-            _ => Vec::new(),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// RECTANGLE
-// ---------------------------------------------------------------------------
-
-/// 矩形。対角 2 点で指定し、閉じたポリラインとして作る。`F` で角丸の半径を決める。
-///
-/// `F` は 2 つ目の角を待つ間も受け付ける。前に決めた半径が大きすぎて断られたとき、
-/// 1 つ目の角を指し直さずに変えられるように。
-#[derive(Debug, Default, Clone)]
-pub struct RectangleTool {
-    first: Option<Point2>,
-    /// 角丸の半径の入力待ちなら、`F` を打ったときの半径（空の `Enter` で使う値）。
-    asking_radius: Option<f64>,
-}
-
-/// 対角 2 点と角丸の半径から矩形を作る。作れないときは理由。
-fn rectangle(a: Point2, b: Point2, radius: f64) -> Result<Polyline, String> {
-    let short_side = (b.x - a.x).abs().min((b.y - a.y).abs());
-    if is_zero_len(short_side) {
-        return Err("面積が 0 の矩形です".to_owned());
-    }
-    // 黙って半径を縮めない。同じ半径でそろえるつもりの角が、1 つだけ違う大きさになる。
-    Polyline::rounded_rectangle(a, b, radius).ok_or_else(|| {
-        format!(
-            "角丸の半径 {} が大きすぎます。短い辺が {} 以上になる角を指定するか、\
-             F で半径を変えてください",
-            fmt_short(radius),
-            fmt_short(2.0 * radius)
-        )
-    })
-}
-
-impl Tool for RectangleTool {
-    fn name(&self) -> &'static str {
-        "RECTANGLE"
-    }
-
-    fn prompt(&self) -> String {
-        self.prompt_with(&ToolSettings::default())
-    }
-
-    /// 決めてある半径は、始めたときから出す。次の起動まで残るので、忘れていると、2 つ目の角へ
-    /// 動かしたラバーバンドで初めて気づくことになる。
-    fn prompt_with(&self, settings: &ToolSettings) -> String {
-        if let Some(now) = self.asking_radius.map(fmt_short) {
-            return format!("角丸の半径を指定 (0 で角丸なし) <Enter で {now} のまま>:");
-        }
-        let sharp = is_zero_len(settings.rectangle_radius);
-        let radius = fmt_short(settings.rectangle_radius);
-        match (self.first.is_none(), sharp) {
-            (true, true) => "矩形の 1 つ目の角を指定 [角丸の半径(F)]:".to_owned(),
-            (true, false) => format!("矩形の 1 つ目の角を指定 [角丸の半径(F)={radius}]:"),
-            (false, true) => "矩形のもう一方の角を指定 [角丸の半径(F)]:".to_owned(),
-            (false, false) => format!("矩形のもう一方の角を指定 [角丸の半径(F)={radius}]:"),
-        }
-    }
-
-    fn last_point(&self) -> Option<Point2> {
-        self.first.filter(|_| self.asking_radius.is_none())
-    }
-
-    fn takes_point(&self) -> bool {
-        self.asking_radius.is_none()
-    }
-
-    /// 対角の点は向きではなく位置で決まる。直交にすると面積 0 の矩形になって
-    /// 必ず断られるので、直交・極トラッキングから外す（ADR-0038）。
-    fn tracking_base(&self) -> Option<Point2> {
-        None
-    }
-
-    fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
-        if let Some(now) = self.asking_radius {
-            let radius = match input {
-                StepInput::Number(v) => v,
-                StepInput::Enter => now,
-                _ => return StepOutcome::Reject("数値を指定してください".to_owned()),
-            };
-            if !radius.is_finite() || radius < 0.0 {
-                return StepOutcome::Reject("0 以上の値を指定してください".to_owned());
-            }
-            self.asking_radius = None;
-            return StepOutcome::Setting(ToolSettings {
-                rectangle_radius: radius,
-                ..ctx.settings
-            });
-        }
-        match input {
-            StepInput::Point(p) => {
-                let Some(a) = self.first else {
-                    self.first = Some(p);
-                    return StepOutcome::Continue;
-                };
-                let radius = ctx.settings.rectangle_radius;
-                let geom = match rectangle(a, p, radius) {
-                    Ok(poly) => Geometry::Polyline(poly),
-                    Err(why) => return StepOutcome::Reject(why),
-                };
-                if is_zero_len(radius) {
-                    return add_one_and_finish(self.name(), geom, ctx);
-                }
-                // 前に決めた半径が残っていることに、描いた後でも気づけるように言う。プロンプトの
-                // 値は見落としやすく、小さな角丸は画面でも分かりにくい（Issue #140）。
-                StepOutcome::ApplyAndTell(
-                    adding(self.name(), geom, ctx),
-                    format!(
-                        "角丸の半径 {} で描きました（RECTANGLE の F で変更、0 で角丸なし）",
-                        fmt_short(radius)
-                    ),
-                )
-            }
-            StepInput::Word(w) if w == "F" => {
-                self.asking_radius = Some(ctx.settings.rectangle_radius);
-                StepOutcome::Continue
-            }
-            StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
-            StepInput::Number(_) => StepOutcome::Reject("点を指定してください".to_owned()),
-            StepInput::Entity { .. } => {
-                StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
-            }
-            StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
-        }
-    }
-
-    /// 角を丸めきれない大きさの間は、丸めない矩形を出す（縮めた角丸を見せて断ることはしない）。
-    fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        self.last_point()
-            .map(|a| {
-                rectangle(a, cursor, ctx.settings.rectangle_radius)
-                    .unwrap_or_else(|_| Polyline::rectangle(a, cursor))
-            })
-            .map(Geometry::Polyline)
-            .into_iter()
-            .collect()
     }
 }
 
@@ -595,7 +281,8 @@ impl Tool for PolylineTool {
             "ここまでの {} 区間を残しました（Ctrl+Z で消せます）",
             poly.segment_count()
         );
-        Some((adding("POLYLINE", Geometry::Polyline(poly), ctx), note))
+        let kept = adding("POLYLINE", Geometry::Polyline(poly), ctx).ok()?;
+        Some((kept, note))
     }
 
     fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {

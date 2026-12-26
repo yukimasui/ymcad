@@ -1363,7 +1363,7 @@ impl Tool for CornerTool {
         change.map(|c| c.first).into_iter().collect()
     }
 
-    fn held_part(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+    fn held_parts(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         let part = |(id, at)| picked_part(&ctx.doc.entities().get(id)?.geom, at);
         self.first.and_then(part).into_iter().collect()
     }

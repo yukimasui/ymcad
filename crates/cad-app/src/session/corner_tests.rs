@@ -212,13 +212,14 @@ fn a_refusal_keeps_the_first_pick() {
         ]
     );
     // 覚えているあいだは、指した辺だけに印が付く。終われば消える。
-    let held = s.held_part(&doc).pop().expect("1 本目の印");
-    assert!(eq_len(length(&held), 40.0), "{held:?}");
+    let held = s.held_parts(&doc);
+    assert_eq!(held.len(), 1, "1 本目の印");
+    assert!(eq_len(length(&held[0]), 40.0), "{held:?}");
     feed(&mut s, &mut doc, &["R", "3"]);
-    assert!(!s.held_part(&doc).is_empty());
+    assert_eq!(s.held_parts(&doc).len(), 1);
     click(&mut s, &mut doc, 40.0, 10.0);
     assert_eq!(polylines(&doc)[0].vertex_count(), 5);
-    assert_eq!(s.held_part(&doc), []);
+    assert_eq!(s.held_parts(&doc), []);
 }
 
 /// 面取りの片方だけを 0 にはできない。1 本目を 0 にすれば、2 本目は聞かない。
