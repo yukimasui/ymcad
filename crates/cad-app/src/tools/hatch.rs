@@ -5,7 +5,8 @@
 
 use cad_core::command::AddEntities;
 use cad_core::geom::fill;
-use cad_core::geom::{Hatch, Point2, PolyVertex, Polyline, Vec2};
+use cad_core::geom::tolerance::{eq_len, CURVE_FIT_RATIO, EPS_LEN};
+use cad_core::geom::{Aabb, Hatch, Point2, PolyVertex, Polyline, Vec2};
 use cad_core::{Entity, EntityId, Geometry};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
@@ -82,10 +83,54 @@ impl HatchTool {
     }
 }
 
-/// 同じ所が、もう同じ模様で塗ってあるか。
+/// 同じ所が、もう同じ模様で塗ってあるか。見えない塗りは数えない。
 fn is_drawn(hatch: &Hatch, ctx: &ToolCtx<'_>) -> bool {
+    let bounds = hatch.bbox();
+    let near = bounds.expanded(EPS_LEN);
     let mut drawn = ctx.doc.entities().iter();
-    drawn.any(|(_, e)| matches!(&e.geom, Geometry::Hatch(h) if h == hatch))
+    drawn.any(|(_, e)| {
+        let Geometry::Hatch(h) = &e.geom else {
+            return false;
+        };
+        // 塗りが何千あっても軽いように、頂点 1 つで分かるものを先に外す。
+        let first = h.loops.first().and_then(|l| l.points().next());
+        first.is_some_and(|p| near.contains(p))
+            && h.fill == hatch.fill
+            && ctx.doc.layers().get(e.layer).is_some_and(|l| l.visible)
+            && is_same_place(h, hatch, bounds)
+    })
+}
+
+/// 2 つの塗りが、同じ所か。`bounds` は `b` の範囲。
+///
+/// 輪は比べない。囲まれた所の輪は、どこから入ったかで、始まりの点・島の順・区間の切れ目が変わる。
+fn is_same_place(a: &Hatch, b: &Hatch, bounds: Aabb) -> bool {
+    let other = a.bbox();
+    let is_near = |p: Point2, q: Point2| eq_len(p.x, q.x) && eq_len(p.y, q.y);
+    if !is_near(other.min, bounds.min)
+        || !is_near(other.max, bounds.max)
+        || !eq_len(a.perimeter(), b.perimeter())
+    {
+        return false;
+    }
+    let (Some(x), Some(y)) = (a.area(), b.area()) else {
+        // 複雑すぎて面積の分からない輪。
+        return a == b;
+    };
+    // 円弧が交わると、面積は 100 万分の 1 ほどずれる（`fill::area`）。
+    (x - y).abs() <= CURVE_FIT_RATIO * x.max(y)
+        // 対角線で分けた 2 つの三角形は、範囲も周の長さも面積も同じ。
+        && point_inside(b, bounds).is_none_or(|p| a.is_inside(p))
+}
+
+/// 塗りの中の点。縁から遠いように、いちばん大きい三角形の真ん中を取る。
+fn point_inside(hatch: &Hatch, bounds: Aabb) -> Option<Point2> {
+    let triangles = hatch.triangles(bounds.size().len() * CURVE_FIT_RATIO)?;
+    let size = |[a, b, c]: &[Point2; 3]| (*b - *a).cross(*c - *a).abs();
+    let largest = triangles
+        .into_iter()
+        .max_by(|s, t| size(s).total_cmp(&size(t)));
+    largest.map(|[a, b, c]| a.lerp(b, 0.5).lerp(c, 1.0 / 3.0))
 }
 
 /// 塗れる閉じた図形なら、その輪。
@@ -103,23 +148,24 @@ fn ring_of(geom: &Geometry) -> Option<Polyline> {
 }
 
 /// 輪を、いちばん外側のものごとにまとめる。中の輪は穴になる（偶奇）。
-fn nested(mut rings: Vec<Polyline>) -> Vec<Vec<Polyline>> {
-    let size = |l: &Polyline| l.area().abs();
-    rings.sort_by(|a, b| size(b).total_cmp(&size(a)));
-    let mut groups: Vec<Vec<Polyline>> = Vec::new();
-    for ring in rings {
-        let is_around = |group: &&mut Vec<Polyline>| {
-            let outer = &group[0];
+fn nested(rings: Vec<Polyline>) -> Vec<Vec<Polyline>> {
+    // 比べるたびに計算すると、離れた図形を何千個も選んだときに止まって見える。
+    let sized = rings.into_iter().map(|l| (l.area().abs(), l.bbox(), l));
+    let mut sized: Vec<_> = sized.collect();
+    sized.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut groups: Vec<(Aabb, Vec<Polyline>)> = Vec::new();
+    for (_, bounds, ring) in sized {
+        let is_around = |(outside, group): &&mut (Aabb, Vec<Polyline>)| {
             let mut corners = ring.points();
-            outer.bbox().contains_aabb(&ring.bbox())
-                && corners.all(|p| fill::is_inside(std::slice::from_ref(outer), p))
+            outside.contains_aabb(&bounds)
+                && corners.all(|p| fill::is_inside(std::slice::from_ref(&group[0]), p))
         };
         match groups.iter_mut().find(is_around) {
-            Some(group) => group.push(ring),
-            None => groups.push(vec![ring]),
+            Some((_, group)) => group.push(ring),
+            None => groups.push((bounds, vec![ring])),
         }
     }
-    groups
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 impl Tool for HatchTool {

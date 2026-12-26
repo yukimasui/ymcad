@@ -132,6 +132,18 @@ impl HatchPattern {
         }
     }
 
+    /// 線の束の数。
+    fn line_count(self) -> usize {
+        match self {
+            Self::Solid => 0,
+            Self::Slant | Self::Rows | Self::Dashes | Self::Dots => 1,
+            Self::Diamond | Self::Grid | Self::Bricks => 2,
+            Self::Triple | Self::Insulation => 3,
+            Self::Wood => 4,
+            Self::Gravel => STONES.iter().map(|stone| stone.len()).sum(),
+        }
+    }
+
     /// 線の束。`angle` は先頭の束の角度、`spacing` はその間隔。
     #[must_use]
     pub fn fill(self, angle: f64, spacing: f64) -> HatchFill {
@@ -163,13 +175,20 @@ impl HatchPattern {
         };
         let (angle, spacing) = hatch.pattern()?;
         let is_same = |pattern: &Self| {
+            // 束を作るのは、数の合うものだけにする。
+            if pattern.line_count() != lines.len() {
+                return false;
+            }
             let HatchFill::Lines(known) = pattern.fill(angle, spacing) else {
                 return false;
             };
-            known.len() == lines.len() && known.iter().zip(lines).all(|(a, b)| is_alike(a, b))
+            known.iter().zip(lines).all(|(a, b)| is_alike(a, b))
         };
-        // 斜線と横線、斜め格子と格子は、向きだけが違う。
-        let is_upright = |pattern: &Self| is_parallel(pattern.first_angle(), angle);
+        // 斜線と横線、斜め格子と格子は、向きだけが違う。絵のとおりか、直角に回したものを選ぶ。
+        let is_upright = |pattern: &Self| {
+            let first = pattern.first_angle();
+            is_parallel(first, angle) || is_parallel(first + FRAC_PI_2, angle)
+        };
         let mut same = Self::ALL.into_iter().filter(is_same);
         let first = same.next()?;
         Some(

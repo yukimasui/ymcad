@@ -428,3 +428,125 @@ fn the_bar_does_not_let_clicks_through() {
     let angle = HatchPattern::Slant.first_angle();
     assert!(eq_angle(angle, FRAC_PI_4));
 }
+
+/// `first` をクリックして塗った後、同じ所のどこを指しても（`again`）、仮の塗りは出ず、重ねて塗れない。
+fn assert_filled_once(h: &mut Harness<'_, CadApp>, first: Point2, again: &[Point2]) {
+    click_model(h, first);
+    let made = hatches(h);
+    assert_eq!(made.len(), 1);
+    for (i, at) in again.iter().enumerate() {
+        hover_model(h, *at);
+        assert_eq!(shown(h), None, "{at:?}: もう塗ってある");
+        click_model(h, *at);
+        assert_eq!(hatches(h), made, "{at:?}: 重ねない");
+        assert_eq!(errors(h).len(), i + 1);
+    }
+}
+
+/// 輪の始まりは、最初に入った点で決まる。どこから入って塗っても、同じ所と分かる。
+#[test]
+fn a_room_filled_from_one_corner_is_not_filled_again_from_another() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add(&mut h, walls(&ROOM, true));
+    hover_model(&mut h, p(101.0, 60.0));
+    run(&mut h, "H");
+    let again = [p(200.0, 230.0), p(299.0, 240.0), p(150.0, 51.0)];
+    assert_filled_once(&mut h, p(200.0, 230.0), &again);
+}
+
+/// 島の並ぶ順も、入った点で決まる。
+#[test]
+fn islands_in_another_order_are_still_the_same_place() {
+    let mut h = room();
+    let circle = |x, y| Geometry::Circle(Circle::new(p(x, y), 15.0));
+    add(&mut h, vec![circle(130.0, 80.0), circle(270.0, 220.0)]);
+    hover_model(&mut h, p(105.0, 60.0));
+    run(&mut h, "H");
+    let again = [p(290.0, 100.0), p(200.0, 240.0), p(105.0, 150.0)];
+    assert_filled_once(&mut h, p(105.0, 60.0), &again);
+}
+
+/// 図形を指して塗った所を、囲まれた所として指しても同じ。逆も。
+#[test]
+fn a_shape_filled_by_pointing_at_it_is_not_filled_again_from_inside() {
+    for is_shape_first in [true, false] {
+        let mut h = app();
+        hover(&mut h, P1);
+        let circle = Geometry::Circle(Circle::new(p(200.0, 150.0), 40.0));
+        // 円に触れる線があると、囲まれた所の輪は、そこで区間が切れる。
+        let line = Geometry::Line(Line::new(p(200.0, 190.0), p(200.0, 260.0)));
+        add(&mut h, vec![circle, line]);
+        run(&mut h, "H");
+        let (edge, inside) = (p(240.0, 150.0), p(190.0, 140.0));
+        if is_shape_first {
+            run(&mut h, "S");
+            click_model(&mut h, edge);
+            run(&mut h, "S");
+            hover_model(&mut h, inside);
+        } else {
+            click_model(&mut h, inside);
+            run(&mut h, "S");
+            hover_model(&mut h, edge);
+        }
+        assert_eq!(hatches(&h).len(), 1);
+        assert_eq!(shown(&h), None);
+        click_model(&mut h, if is_shape_first { inside } else { edge });
+        assert_eq!(hatches(&h).len(), 1, "{is_shape_first}");
+    }
+}
+
+/// 対角線で分けた 2 つの三角形は、範囲も面積も周の長さも同じだが、別の所。
+#[test]
+fn another_place_of_the_same_size_can_be_filled() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut geoms = walls(&ROOM, true);
+    geoms.push(Geometry::Line(Line::new(p(100.0, 50.0), p(300.0, 250.0))));
+    add(&mut h, geoms);
+    run(&mut h, "H");
+    click_model(&mut h, p(250.0, 100.0));
+    click_model(&mut h, p(150.0, 200.0));
+    assert_eq!(hatches(&h).len(), 2);
+    assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 離れた円を何千個も選んで始めても、固まらない。
+#[test]
+fn filling_thousands_of_chosen_circles_does_not_stall() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let circle = |i: i32| {
+        let at = p(f64::from(i % 60) * 10.0, f64::from(i / 60) * 10.0);
+        Geometry::Circle(Circle::new(at, 4.0))
+    };
+    add(&mut h, (0..3000).map(circle).collect());
+    ctrl(&mut h, Key::A);
+    type_text(&mut h, "H");
+    let time = crate::test_util::average_time(1, || press(&mut h, Key::Enter));
+    assert_eq!(hatches(&h).len(), 3000);
+    assert!(time.as_millis() < 3000, "{time:?}");
+}
+
+/// 隠してある塗りは数えない。見えないのに「塗ってあります」と断ると、理由が分からない。
+#[test]
+fn a_hidden_fill_does_not_block_a_new_one() {
+    let mut h = room();
+    let app = h.state_mut();
+    let red = cad_core::layer::AciColor::RED;
+    let layer = Box::new(cad_core::command::AddLayer::new("塗り", red));
+    app.session.apply_external(layer, &mut app.doc);
+    let id = app.doc.layers().by_name("塗り").expect("足した");
+    app.session.set_current_layer(id, &mut app.doc);
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    press(&mut h, Key::Escape);
+    let app = h.state_mut();
+    app.session.set_current_layer(LayerId::ZERO, &mut app.doc);
+    let hide = SetLayerProperties::new(id).visible(false);
+    app.session.apply_external(Box::new(hide), &mut app.doc);
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    assert_eq!(hatches(&h).len(), 2);
+    assert_eq!(errors(&h), Vec::<String>::new());
+}

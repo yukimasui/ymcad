@@ -367,3 +367,36 @@ fn many_large_fills_are_quick_to_redraw() {
     let limit = if cfg!(debug_assertions) { 160 } else { 16 };
     assert!(later < Duration::from_millis(limit), "{later:?}");
 }
+
+/// 仮の塗りは、同じものを描いている間は作り直さない。広すぎて見える所だけを作った模様も、少しずらす間は同じ。
+#[test]
+fn a_loose_fill_is_built_once_while_it_stays_the_same() {
+    let doc = Document::new();
+    let mut resolved = ResolvedInstances::new();
+    let mut frame = |hatch: &Hatch, vp: &Viewport| {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let shown = [Geometry::Hatch(hatch.clone())];
+        crate::render::draw_preview(&painter, vp, &doc, &shown, &mut resolved);
+        ctx.end_pass().textures_delta.clear();
+        let shapes = resolved.take_hatch_shapes();
+        let made = shapes.made;
+        resolved.put_hatch_shapes(shapes);
+        made
+    };
+    // 100 m 四方に、間隔 10 の線と点。
+    let dots = HatchPattern::Dots.fill(0.0, 10.0);
+    let dots = hatch(vec![square(0.0, 0.0, 100_000.0)], dots);
+    assert_eq!(dots.pattern_lines(), None, "前提: 全体は作れない");
+    let mut vp = viewport(2.0);
+    for _ in 0..5 {
+        assert_eq!(frame(&dots, &vp), 1);
+        vp.pan_px(egui::vec2(-3.0, 2.0));
+    }
+    let wider = hatch(vec![square(0.0, 0.0, 100_000.0)], slanted(50.0));
+    assert_eq!(frame(&wider, &vp), 2, "模様が変われば作り直す");
+    let small = hatch(vec![square(0.0, 0.0, 100.0)], slanted(50.0));
+    assert_eq!(frame(&small, &vp), 3, "輪が変われば作り直す");
+    assert_eq!(frame(&small, &vp), 3);
+}

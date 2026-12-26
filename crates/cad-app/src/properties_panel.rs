@@ -416,7 +416,7 @@ impl PropertiesPanel {
             }
         }
         if let [(Kind::Hatch, _)] = summary.kinds[..] {
-            show_pattern_row(ui, input, &mut commands);
+            show_pattern_row(ui, input, summary.pattern, &mut commands);
         }
         if summary.total == 1 {
             self.show_items(ui, input, last_preview.first(), &mut commands);
@@ -486,17 +486,15 @@ fn show_align_row(
 }
 
 /// 模様の見本。押したら、選んでいる塗りを全部その模様にする（1 回の押下 = Undo 1 回）。
+///
+/// `current` は、どれも同じならその模様（[`Summary::pattern`]）。
 fn show_pattern_row(
     ui: &mut egui::Ui,
     input: &PanelInput<'_>,
+    current: Option<HatchPattern>,
     commands: &mut Vec<Box<dyn Command>>,
 ) {
     let ids = input.selection.to_vec();
-    let current = properties_text::common(input.doc, &ids, |g| match g {
-        Geometry::Hatch(h) => Some(HatchPattern::of(h)),
-        _ => None,
-    });
-    let current = current.flatten();
     let samples = |ui: &mut egui::Ui| {
         let row = ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(4.0);

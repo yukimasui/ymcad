@@ -1,6 +1,7 @@
 use cad_core::geom::{Line, Polyline};
 
 use super::*;
+use cad_core::Geometry;
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -39,13 +40,26 @@ fn a_pattern_is_recognised_after_moving_and_turning() {
         assert_eq!(HatchPattern::of(&moved), Some(pattern), "動かした");
         let turned = moved.rotated(p(1.0, 2.0), 0.4);
         let is_kept = |found| match pattern {
-            // 向きだけが違う模様どうし。
+            // 向きだけが違う模様どうし。中途半端な向きなら、表の先のもの。
             HatchPattern::Rows => found == HatchPattern::Slant,
             HatchPattern::Grid => found == HatchPattern::Diamond,
             _ => found == pattern,
         };
         let found = HatchPattern::of(&turned).expect("分かる");
         assert!(is_kept(found), "{pattern:?} → {found:?}");
+        let quarter = moved.rotated(p(1.0, 2.0), FRAC_PI_2);
+        assert_eq!(HatchPattern::of(&quarter), Some(pattern), "直角に回した");
+        assert_eq!(pattern.line_count(), pattern.unit_lines().len());
+        let axis = Line::new(p(0.0, 0.0), p(0.0, 1.0));
+        let Geometry::Hatch(mirrored) = Geometry::Hatch(moved).mirrored(&axis) else {
+            panic!("塗りのまま");
+        };
+        let is_lost = matches!(pattern, HatchPattern::Insulation | HatchPattern::Gravel);
+        assert_eq!(
+            HatchPattern::of(&mirrored).is_none(),
+            is_lost,
+            "{pattern:?}"
+        );
     }
     let odd = HatchFill::Lines(vec![HatchLine {
         dashes: vec![0.3, -5.0],

@@ -55,6 +55,8 @@ pub struct HatchShapes {
     built: HashMap<(EntityId, usize), Kept>,
     /// 覚えている模様の線の数の合計。
     lines: usize,
+    /// 図面にまだ無い塗りの、最後に描いたもの。
+    loose: Option<(Hatch, Built)>,
     /// 何回目の描画か。
     frame: u64,
     /// 作った回数（テスト用）。
@@ -226,19 +228,35 @@ pub(super) fn draw_cached(
     draw_built(painter, vp, hatch, shapes.get(key, hatch, vp), color);
 }
 
-/// 図面にまだ無い塗り（仮の形）を描く。
+/// 図面にまだ無い塗り（仮の形）を描く。同じものを続けて描く間は、作った形を使い回す。
+///
+/// 覚えるのは 1 つだけ。HATCH の仮の塗りのように止まっているものは 1 つで、いくつも動かしている間は、
+/// どれも毎フレーム変わる。
 pub(super) fn draw_loose(
     painter: &egui::Painter,
     vp: &Viewport,
+    shapes: &mut HatchShapes,
     hatch: &Hatch,
     color: egui::Color32,
 ) {
-    let built = Built::new(hatch, vp, false);
-    draw_built(painter, vp, hatch, &built, color);
+    let kept = shapes.loose.take().filter(|(h, _)| h == hatch);
+    let is_huge = kept.as_ref().is_some_and(|(_, b)| b.is_partial());
+    let kept = kept.filter(|(h, b)| !b.is_stale(h, vp)).unwrap_or_else(|| {
+        #[cfg(test)]
+        {
+            shapes.made += 1;
+        }
+        (hatch.clone(), Built::new(hatch, vp, is_huge))
+    });
+    draw_built(painter, vp, hatch, &kept.1, color);
+    shapes.loose = Some(kept);
 }
 
 /// 囲まれた所を薄く塗る濃さ。図形の線の色が分かるように、塗りの図形より薄くする。
 const TINT_ALPHA: f32 = 0.2;
+
+/// 塗りつぶしの濃さ（[`Hatch::face_percent`] の 50%）。薄く塗るときは、このぶんを割り戻す。
+const SOLID_ALPHA: f32 = 0.5;
 /// すき間の印と、すき間の端の間 [px]。
 const GAP_MARGIN_PX: f32 = 8.0;
 /// すき間の印の線の幅 [px]。
@@ -313,7 +331,8 @@ pub fn draw_hatch_sample(
         loops: vec![Polyline::rectangle(area.min, area.max)],
         fill: pattern.fill(pattern.first_angle(), pattern.spacing_px()),
     };
-    draw_loose(&painter.with_clip_rect(rect), &vp, &sample, color);
+    let built = Built::new(&sample, &vp, false);
+    draw_built(&painter.with_clip_rect(rect), &vp, &sample, &built, color);
 }
 
 /// 塗りの輪だけを描く（縁取り・選択の印）。
