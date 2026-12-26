@@ -15,6 +15,8 @@ use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
 use crate::editing::EXIT_COMMAND;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
+use crate::grid::{self, Grid};
+use crate::help_window::{Chosen, HelpWindow};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
@@ -254,6 +256,8 @@ pub struct CadApp {
     snap: SnapState,
     /// 直交モード（F8）と極トラッキング（F10）。UI の状態なので保存しない（ADR-0038）。
     drafting: Drafting,
+    /// グリッドの表示と、グリッドへの吸い付き（Issue #134）。
+    grid: Grid,
     /// このフレームで Shift による直交の一時反転を受け付けるか（Issue #36、ADR-0049）。
     ///
     /// フレームの頭（[`Self::shift_flip_for_frame`]）で 1 回だけ決める。実際に反転するのは、
@@ -315,6 +319,10 @@ pub struct CadApp {
     incoming: clipboard::Incoming,
     /// 文字の入力欄（Issue #10、ADR-0058）。
     text_editor: TextEditor,
+    /// コマンドとキーの一覧の窓（Issue #134）。
+    help: HelpWindow,
+    /// このフレームで `HELP` を頼まれたか。
+    opens_help: bool,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
     box_from: Option<Point2>,
     /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
@@ -353,6 +361,10 @@ impl CadApp {
             session: Session::new(),
             snap: SnapState::new(),
             drafting: Drafting::new(),
+            grid: Grid {
+                is_shown: true,
+                snaps: false,
+            },
             shift_flip: false,
             resolved: ResolvedInstances::new(),
             layer_panel: LayerPanel::new(),
@@ -377,6 +389,8 @@ impl CadApp {
             pan_spent: false,
             context_menu: ContextMenu::default(),
             incoming: clipboard::Incoming::default(),
+            help: HelpWindow::default(),
+            opens_help: false,
             text_editor: TextEditor::default(),
             box_from: None,
             trace: None,
@@ -428,6 +442,10 @@ impl CadApp {
         self.snap.set_modes(s.osnap_modes);
         self.drafting.set(drafting::Mode::Ortho, s.ortho);
         self.drafting.set(drafting::Mode::Polar, s.polar);
+        self.grid = Grid {
+            is_shown: s.grid,
+            snaps: s.grid_snap,
+        };
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
         self.autosave.configure(s);
@@ -460,6 +478,8 @@ impl CadApp {
             osnap_modes: self.snap.modes(),
             ortho: self.drafting.is_on(drafting::Mode::Ortho),
             polar: self.drafting.is_on(drafting::Mode::Polar),
+            grid: self.grid.is_shown,
+            grid_snap: self.grid.snaps,
             dynamic_input: self.session.cmdline.is_dynamic(),
             hint: self.session.cmdline.is_hint_enabled(),
             layer_panel: self.layer_panel.is_open(),
@@ -785,10 +805,12 @@ impl CadApp {
     /// 直交・極は基準点のある点の指定（`Session::tracking_base`）で効く。
     fn hint_assists(&self) -> crate::cmdline::actions::Assists {
         let snap_wanted = self.session.wants_snap() && self.session.snap_once().is_none();
+        let grid = self.grid_applies();
         let now = self.drafting_now();
         let ortho = now.is_on(drafting::Mode::Ortho);
         crate::cmdline::actions::Assists {
             osnap: snap_wanted.then(|| self.snap.status()),
+            grid,
             tracking: self
                 .session
                 .tracking_base()
@@ -813,6 +835,55 @@ impl CadApp {
     fn toggle_drafting(&mut self, mode: drafting::Mode) {
         let msg = self.drafting.toggle(mode);
         self.session.cmdline.info(msg);
+    }
+
+    /// グリッドの表示か、グリッドへの吸い付きを切り替え、履歴に残す。
+    fn toggle_grid(&mut self, switch: grid::Switch) {
+        let spacing = render::grid_spacing(&self.viewport);
+        self.session.cmdline.info(self.grid.toggle(switch, spacing));
+    }
+
+    /// 一覧の窓で押した、切り替えのキーの行。キーを押したのと同じことをする。
+    fn press_switch(&mut self, key: egui::KeyboardShortcut) {
+        let drafting = drafting::Mode::ALL.into_iter().find(|m| m.key() == key);
+        let grid = grid::Switch::ALL.into_iter().find(|s| s.key() == key);
+        if let Some(mode) = drafting {
+            self.toggle_drafting(mode);
+        } else if let Some(switch) = grid {
+            self.toggle_grid(switch);
+        } else if key == shortcuts::OSNAP {
+            self.toggle_osnap();
+        } else if key == shortcuts::DYNAMIC_INPUT {
+            self.toggle_dynamic_input();
+        } else if key == shortcuts::FULL_HISTORY {
+            self.session.cmdline.toggle_full_history();
+        }
+    }
+
+    /// 点を指すとき、グリッドに吸い付く設定で、いまの段階でも効くか。
+    fn grid_applies(&self) -> bool {
+        use crate::snap::SnapOnce;
+        let is_aimed = matches!(self.session.snap_once(), Some(SnapOnce::Only(_)));
+        self.grid.snaps && self.session.wants_snap() && !is_aimed && !self.session.has_set_length()
+    }
+
+    /// `raw`（スナップ前のカーソル）で点を指すとき、吸い付くグリッドの間隔。吸い付かないなら `None`。
+    fn grid_step(&mut self, raw: Point2) -> Option<f64> {
+        // 図形の上かは、吸い付く前の位置で決める。
+        self.session.set_on_grid(false);
+        if self.snapped.is_some() || !self.grid_applies() {
+            return None;
+        }
+        // 図形を指してもよい段階（DIM など）で図形の上にいるなら、指した図形から離さない。
+        let tolerance = self.viewport.px_to_model_len(PICK_RADIUS_PX);
+        let on_shape = self.session.takes_shapes()
+            && matches!(
+                self.session
+                    .click_target(raw, tolerance, false, &self.doc, self.hover.picker()),
+                ClickTarget::Entity { .. }
+            );
+        self.session.set_on_grid(!on_shape);
+        (!on_shape).then(|| render::grid_spacing(&self.viewport))
     }
 
     /// Shift の一時反転を受け付けるかを、フレームの頭で決める（Issue #36、ADR-0049）。
@@ -843,10 +914,33 @@ impl CadApp {
     }
 
     /// スナップ前のカーソル（モデル座標）から、ラバーバンドとクリックに使う点を決める。
-    /// スナップの吸着 → 直交 → 極の順（ADR-0038）。寸法入力の固定はこの後に `Session` がかける。
+    /// スナップの吸着 → 直交 → 極 → グリッドの順（ADR-0038・0072）。寸法入力の固定はこの後に `Session` がかける。
     /// Shift の一時反転（Issue #36）もここで効かせるので、ラバーバンド・クリック・直接距離入力・
     /// 寸法入力の欄の向きがそろう。
-    fn track(&self, raw: Point2) -> drafting::Tracked {
+    fn track(&mut self, raw: Point2) -> drafting::Tracked {
+        let step = self.grid_step(raw);
+        let now = self.drafting_now();
+        let tracked = self.track_heading(raw);
+        let Some(step) = step else {
+            return tracked;
+        };
+        let locks = self.session.cmdline.dimension_locks();
+        let fixed = self
+            .session
+            .dimension_base()
+            .zip(locks.and_then(|l| l.angle_deg));
+        let heading = match (fixed, self.session.tracking_base()) {
+            (Some((base, angle_deg)), _) => grid::Heading::Fixed { base, angle_deg },
+            (None, Some(base)) if now.is_on(drafting::Mode::Ortho) => {
+                grid::Heading::Tracked { base }
+            }
+            _ => grid::Heading::Free,
+        };
+        grid::snap(tracked, heading, step)
+    }
+
+    /// [`Self::track`] のうち、グリッドに合わせる前まで。
+    fn track_heading(&self, raw: Point2) -> drafting::Tracked {
         drafting::track_cursor(
             self.drafting_now(),
             &self.session,
@@ -935,6 +1029,7 @@ impl CadApp {
                 UiAction::ToggleLayerPanel => self.toggle_panel(Part::Layers),
                 UiAction::ToggleComponentPanel => self.toggle_panel(Part::Components),
                 UiAction::TogglePropertiesPanel => self.toggle_panel(Part::Properties),
+                UiAction::OpenHelp => self.opens_help = true,
                 UiAction::File(a) => self.request_file(PendingAction::Run(a)),
             }
         }
@@ -983,11 +1078,21 @@ impl CadApp {
         if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::FULL_HISTORY)) {
             self.session.cmdline.toggle_full_history();
         }
+        let is_composing = drafting::is_composing_anywhere(ui);
+        // F1 でコマンドとキーの一覧。もう一度押すと閉じる。
+        if !modal && !is_composing && pressed_once(ui, &shortcuts::HELP) {
+            self.help.toggle(ui.ctx());
+        }
         // F8 で直交、F10 で極トラッキング（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
-        // モーダルが出ている間は F3 / F12 と同じく扱わない。
-        if !modal {
+        // F7 / F9 はグリッド。モーダルが出ている間は F3 / F12 と同じく扱わない。
+        if !modal && !is_composing {
             for mode in drafting::take_key_toggles(ui) {
                 self.toggle_drafting(mode);
+            }
+            for switch in grid::Switch::ALL {
+                if pressed_once(ui, &switch.key()) {
+                    self.toggle_grid(switch);
+                }
             }
         }
 
@@ -1019,13 +1124,16 @@ impl CadApp {
             }
         };
 
+        self.session.set_snapped(self.snapped.map(|s| s.kind));
         // 吸着していればそれを実際のカーソル位置として扱う。吸着していなければ
-        // 直交・極トラッキングをかける。クリック（`place_point`）も同じ `track` を通す。
+        // 直交・極トラッキングとグリッドをかける。クリック（`place_point`）も同じ `track` を通す。
         let tracked = raw_cursor.map(|c| self.track(c));
         let cursor = tracked.map(|t| t.point);
-        // 直接距離入力と寸法入力の向きはこの位置（固定をかける前）から決める。
+        // 直接距離入力と寸法入力の向きは、この位置（固定をかける前）から決める。グリッドで基準点に重なった
+        // ときだけ、合わせる前の位置を使う。
         self.session.set_cursor(cursor);
-        self.session.set_snapped(self.snapped.map(|s| s.kind));
+        self.session
+            .set_toward(raw_cursor.map(|c| self.track_heading(c).point));
         // 寸法入力で固定した値（錠前）をかける。ラバーバンドはこの位置で描き、
         // クリックも同じ計算（`Session::constrain`）を通す（`place_point`）。
         self.cursor_model = cursor.map(|c| self.session.rubber_band(c));
@@ -1067,7 +1175,9 @@ impl CadApp {
 
         let background = ui.visuals().extreme_bg_color;
         painter.rect_filled(response.rect, 0.0, background);
-        render::draw_grid(&painter, &self.viewport, ui.visuals());
+        if self.grid.is_shown {
+            render::draw_grid(&painter, &self.viewport, ui.visuals());
+        }
         render::draw_origin_marker(&painter, &self.viewport);
         // ホバーの縁取りは図形の下に敷く。上に重ねると線の色（選択色・レイヤ色）が変わり、
         // 「もう選んだか」が乗せている間は見えなくなる（PR #63 の操作レビュー）。
@@ -1196,6 +1306,12 @@ impl CadApp {
         if let Some((candidate, at)) = &reaching {
             render::draw_snap_reach(&painter, &self.viewport, *at, candidate);
         }
+        if let Some(at) = raw_cursor
+            .and_then(|raw| self.grid_step(raw))
+            .and(self.cursor_model)
+        {
+            grid::draw_mark(&painter, &self.viewport, at, ui.visuals());
+        }
         if let Some(candidate) = &self.snapped {
             render::draw_snap_marker(&painter, &self.viewport, candidate, true);
         }
@@ -1273,6 +1389,8 @@ impl CadApp {
     ///   ファイルダイアログ待ち。Issue #139）。egui は離した知らせを押した側へ届けるので、そのままだと、
     ///   窓の裏で点が置かれる。モーダルが閉じてから離したときも同じ
     ///
+    /// - **一覧の窓（`F1`）の行を、ダブルクリックした。** 1 回目で窓が閉じ、2 回目は図面の上になる
+    ///
     /// 毎フレーム 1 回、作図領域のマウスの操作を見る前に呼ぶ。
     fn press_is_spent(&mut self, response: &egui::Response, ui: &egui::Ui) -> bool {
         use egui::PointerButton::{Middle, Primary, Secondary};
@@ -1305,6 +1423,9 @@ impl CadApp {
             self.press_spent = true;
             // ドラッグでは egui の一覧が閉じないので、ここで閉じる。
             egui::Popup::close_all(ui.ctx());
+        }
+        if primary && self.help.takes_press(ui.ctx()) {
+            self.press_spent = true;
         }
         let spent = self.press_spent;
         if spent {
@@ -1602,6 +1723,35 @@ impl CadApp {
         ctx.request_repaint();
     }
 
+    /// コマンドとキーの一覧を描き、選ばれたコマンドを始める（リボンのボタンと同じ扱い）。
+    fn help_area(&mut self, ctx: &egui::Context) {
+        let opens = std::mem::take(&mut self.opens_help);
+        if self.session.text_entry().is_some() {
+            // 文字の欄と重なり、`Esc` がどちらのものか分からなくなる。
+            self.help.close(ctx);
+            if opens {
+                self.session.cmdline.info(
+                    "文字を打っている間は一覧を開けません。文字を置くか、Esc でやめてから開いてください",
+                );
+            }
+            return;
+        }
+        if opens {
+            self.help.open(ctx);
+        }
+        let active = self.session.active_command();
+        let canvas = self.viewport.rect();
+        match self.help.show(ctx, canvas, active, self.files.is_modal()) {
+            None => return,
+            Some(Chosen::Command(name)) => {
+                self.session.start_command_from_ui(name, &mut self.doc);
+                self.drain_session_actions();
+            }
+            Some(Chosen::Switch(key)) => self.press_switch(key),
+        }
+        ctx.request_repaint();
+    }
+
     /// `pressed`（押した位置）がグリップの上なら掴んで `true`。クリックと同じ `Session::click_target` で
     /// 決める。
     fn grab_grip(&mut self, pressed: egui::Pos2, shift: bool, pick_tolerance: f64) -> bool {
@@ -1755,10 +1905,20 @@ impl CadApp {
         // 吸着していればその点を使う。クリック位置そのままではなく
         // スナップ点が入力されるのが OSNAP の要点。吸着していなければ直交・極をかける。
         // ラバーバンド（`canvas`）と同じ `track` を通すので、見えている線の先と一致する。
-        let model = self.track(self.viewport.screen_to_model(pos)).point;
+        let raw = self.viewport.screen_to_model(pos);
+        let model = self.track(raw).point;
+        let step = self.grid_step(raw);
         // 寸法入力で固定した値（錠前）をかける。ラバーバンド（`canvas`）と同じ計算を通すので、
         // 見えている線の先とクリックで入る点が一致する。固定値から点が決まらない位置
         // （角度だけ固定してその反対側など）では、`Enter` と同じく点を入れずにエラーにする。
+        let is_same = |p: Point2| self.session.dimension_base().is_some_and(|b| b.eq_tol(p));
+        if step.is_some() && !self.session.is_gripping() && is_same(model) {
+            // 目より小さく動かしただけで、同じ点になる。長さ 0 と断られても、理由が分からない。
+            self.session.cmdline.error(
+                "グリッドの同じ目です。もっと離すか、拡大してください（F9 で吸い付きを切れます）",
+            );
+            return;
+        }
         match self.session.constrain(model) {
             // ホバーの強調と同じ索引で拾う（`Session::click_target` を通る）。
             Ok(model) => self.session.handle_click(
@@ -1772,6 +1932,17 @@ impl CadApp {
         }
         self.snap.release();
     }
+}
+
+/// `shortcut` を押したか。押し続けたときの繰り返しは捨てる（開いて閉じてを繰り返して、点滅する）。
+fn pressed_once(ui: &egui::Ui, shortcut: &egui::KeyboardShortcut) -> bool {
+    ui.input_mut(|i| {
+        let is_first = i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. }
+                if *key == shortcut.logical_key)
+        });
+        i.consume_shortcut(shortcut) && is_first
+    })
 }
 
 /// このフレームに、キーか文字が打たれたか。
@@ -1793,6 +1964,10 @@ impl CadApp {
     ///
     /// 戻り値は区切り線 1 本ぶんの幅（線と前後の間隔）。後ろの情報表示が入り切るかの判定に使う。
     fn status_toggles(&mut self, ui: &mut egui::Ui) -> f32 {
+        let usual_gap = ui.spacing().item_spacing.x;
+        if status_toggle::is_narrow(ui) {
+            ui.spacing_mut().item_spacing.x = status_toggle::NARROW_GAP;
+        }
         // `OSNAP` は吸着中に `OSNAP:最近点` のように伸びる。欄の幅をいちばん長い表示で
         // 固定し、後ろの部品の押す位置が吸着のたびに動かないようにする（PR #39）。
         let snapped = |kind| match kind {
@@ -1848,7 +2023,7 @@ impl CadApp {
         if let Some(modes) = chosen {
             self.snap.set_modes(modes);
         }
-        ui.separator();
+        status_toggle::separator(ui);
         if let Some(mode) = drafting::status_toggles(ui, self.drafting, self.shift_flip_active()) {
             self.toggle_drafting(mode);
         }
@@ -1872,6 +2047,10 @@ impl CadApp {
         // HINT は動的入力のそばに出るもので、DYN がオンのときだけ効く。DYN の続きとして
         // 区切り線を挟まずに並べる（幅を節約し、DYN に付いた切り替えに見えるように）。
         self.hint_toggle(ui);
+        if let Some(switch) = grid::status_toggles(ui, self.grid, &self.viewport) {
+            self.toggle_grid(switch);
+        }
+        ui.spacing_mut().item_spacing.x = usual_gap;
         // 区切り線の幅はスタイルで決まるので、実際に描いた前後の位置から測る。
         let before = ui.cursor().min.x;
         ui.separator();
@@ -1956,7 +2135,7 @@ fn primary_events(ui: &egui::Ui) -> Vec<(egui::Pos2, bool)> {
 }
 
 /// 等幅の文字列の幅 [px]。
-fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+pub(crate) fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter()
         .layout_no_wrap(
             text.to_owned(),
@@ -2104,8 +2283,9 @@ impl CadApp {
             views: _,
             session,
             snap,
-            // 直交・極トラッキングは利用者の設定。
+            // 直交・極トラッキングとグリッドは利用者の設定。
             drafting: _,
+            grid: _,
             // 毎フレームの頭で決め直す。
             shift_flip: _,
             resolved,
@@ -2140,6 +2320,9 @@ impl CadApp {
             incoming: _,
             // 打っている文字は `session` が持つ。入力欄は、それが無くなれば次のフレームで閉じる。
             text_editor: _,
+            // コマンドとキーの一覧で、図面の ID を持たない。
+            help: _,
+            opens_help: _,
             box_from,
             trace,
             idle_click,
@@ -2642,6 +2825,12 @@ impl eframe::App for CadApp {
         layer_status::close_on_escape(&ctx);
         self.layer_panel.close_menu_on_escape(&ctx);
         self.drop_trace_on_escape(&ctx);
+        let cmdline = &self.session.cmdline;
+        self.help.begin_frame(
+            &ctx,
+            self.files.is_modal() || self.session.text_entry().is_some(),
+            cmdline.owns_keys() && !cmdline.is_composing(),
+        );
         if !self.files.is_modal() && self.session.text_entry().is_none() {
             self.session.cmdline.close_full_history_on_escape(&ctx);
         }
@@ -2700,6 +2889,7 @@ impl eframe::App for CadApp {
             &self.viewport,
             self.files.is_modal(),
         );
+        self.help_area(&ctx);
         self.context_menu_area(&ctx);
         self.send_to_clipboard(&ctx);
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので

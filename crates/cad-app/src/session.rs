@@ -45,6 +45,8 @@ pub enum UiAction {
     ToggleComponentPanel,
     /// プロパティパネルの開閉。
     TogglePropertiesPanel,
+    /// コマンドとキーの一覧を開く。
+    OpenHelp,
     /// ファイル操作。
     File(crate::file_ops::FileAction),
 }
@@ -215,6 +217,10 @@ pub struct Session {
     cursor: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
+    /// グリッドに合わせる前のカーソル（[`Self::set_toward`]）。
+    toward: Option<Point2>,
+    /// 指している点が、グリッドに吸い付いた点か（[`Self::set_on_grid`]）。
+    is_on_grid: bool,
     /// クリックしたら指すことになる図形と、その位置。
     pointed: Option<(EntityId, Point2)>,
     /// 画面の 1px に当たる図面の長さ。文字の最初の高さを、いまの表示から決めるのに使う。
@@ -291,6 +297,8 @@ impl Session {
             shown_grips: ShownGrips::default(),
             foretold: None,
             snapped: None,
+            toward: None,
+            is_on_grid: false,
             pointed: None,
             offsets: OffsetCache::default(),
             shift: false,
@@ -762,6 +770,34 @@ impl Session {
     /// 作図領域の外なら `None`。毎フレーム呼ぶ。
     pub fn set_cursor(&mut self, cursor: Option<Point2>) {
         self.cursor = cursor;
+        self.toward = cursor;
+    }
+
+    /// グリッドに合わせる**前**の点を、[`Self::set_cursor`] の後に伝える。合わせた後の点が基準点そのものに
+    /// なったときの、向きの控え（[`Self::heading_from`]）。
+    pub fn set_toward(&mut self, toward: Option<Point2>) {
+        self.toward = toward;
+    }
+
+    /// 長さだけを決めたときに、`base` から進む向きの先。見えている線の先と同じ点を使う。グリッドに合わせて
+    /// `base` と重なり、向きが無くなったときだけ、合わせる前の点にする。
+    fn heading_from(&self, base: Point2) -> Option<Point2> {
+        self.cursor.filter(|c| !c.eq_tol(base)).or(self.toward)
+    }
+
+    /// 指している点が、グリッドに吸い付いた点か。吸い付いた先にたまたま図形があっても、点として使う。
+    pub fn set_on_grid(&mut self, is_on_grid: bool) {
+        self.is_on_grid = is_on_grid;
+    }
+
+    /// 長さが、打った値か固定した値で決まっているか（カーソルの位置は、向きか側だけに使う）。
+    #[must_use]
+    pub fn has_set_length(&self) -> bool {
+        let locks = self.cmdline.dimension_locks();
+        let confirms = |t: &dyn Tool| t.click_confirms_typed();
+        locks.is_some_and(|l| l.length.is_some())
+            || (self.typed_value().is_some()
+                && (self.takes_distance() || self.tool.as_deref().is_some_and(confirms)))
     }
 
     /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
@@ -972,7 +1008,13 @@ impl Session {
             self.cmdline.error("いまは長さ・角度で点を指定できません");
             return;
         };
-        match dimension::resolve(base, self.cursor, values) {
+        // 角度だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
+        let cursor = if values.length.is_some() {
+            self.heading_from(base)
+        } else {
+            self.cursor
+        };
+        match dimension::resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
             Err(e) => self.cmdline.error(e.message()),
         }
@@ -1063,6 +1105,12 @@ impl Session {
 
     /// 文字列が確定された場合。
     fn handle_text(&mut self, text: &str, doc: &mut Document) {
+        // コマンドの途中でも、中断せずに一覧を出す（名前や文字を打つ段階では、打った文字のまま）。
+        let is_help = || tools::immediate(&coord::normalize_ascii(text)) == Some(Immediate::Help);
+        if !self.wants_raw_text() && is_help() {
+            self.run_immediate(Immediate::Help, doc);
+            return;
+        }
         if self.awaiting_selection {
             // 全選択だけは選択待ちのまま受け付ける（Ctrl+A と同じ。ERASE → SELECTALL → Enter で
             // 全部を消せる）。ほかの文字入力は受け付けない（誤操作を防ぐ）。
@@ -1126,7 +1174,7 @@ impl Session {
                 _ => None,
             };
             if let (Some(base), Some(length)) = (self.dimension_base(), number) {
-                match dimension::direct_distance(base, self.cursor, length) {
+                match dimension::direct_distance(base, self.heading_from(base), length) {
                     Ok(p) => self.feed_tool(StepInput::Point(p), doc),
                     Err(e) => self.cmdline.error(e.message()),
                 }
@@ -1172,7 +1220,7 @@ impl Session {
         if let (Some(base), dimension::BufferKind::Number(length)) =
             (self.dimension_base(), dimension::classify(text))
         {
-            match dimension::direct_distance(base, self.cursor, length) {
+            match dimension::direct_distance(base, self.heading_from(base), length) {
                 Ok(p) => self.feed_tool(StepInput::Point(p), doc),
                 Err(e) => self.cmdline.error(e.message()),
             }
@@ -1324,7 +1372,10 @@ impl Session {
     fn start(&mut self, name: &str, doc: &mut Document) {
         if let Some(cmd) = tools::immediate(name) {
             self.run_immediate(cmd, doc);
-            self.cmdline.remember_command(cmd.name());
+            // 一覧は、途中で見るだけのもの。空の `Enter` で繰り返すのは、その前のコマンド。
+            if cmd != Immediate::Help {
+                self.cmdline.remember_command(cmd.name());
+            }
             return;
         }
 
@@ -1398,6 +1449,10 @@ impl Session {
             }
             Immediate::PropertiesPanel => {
                 self.ui_actions.push(UiAction::TogglePropertiesPanel);
+                return;
+            }
+            Immediate::Help => {
+                self.ui_actions.push(UiAction::OpenHelp);
                 return;
             }
             Immediate::SelectAll => {
@@ -1930,6 +1985,9 @@ impl Session {
         doc: &Document,
         picker: &mut dyn Picker,
     ) -> Option<EntityId> {
+        if self.is_on_grid {
+            return None;
+        }
         let tool = self.tool.as_deref().filter(|_| self.takes_shapes())?;
         if self.snapped.is_some_and(|kind| !tool.prefers_shape(kind)) {
             return None;
@@ -6084,7 +6142,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と、
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と、一覧の窓と、
     /// 実行中のコマンドの手を相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -6105,7 +6163,8 @@ mod ui_start_tests {
                 "COPYCLIP",
                 "SAVE",
                 "SAVEAS",
-                "PRINT"
+                "PRINT",
+                "HELP"
             ]
         );
     }

@@ -1,11 +1,11 @@
-//! 名前の一部で一覧を絞る（レイヤパネル、ADR-0071）。
+//! 名前の一部で一覧を絞る（レイヤパネル、ADR-0071）。言葉の比べ方は、コマンドの一覧（ADR-0072）も使う。
 
 /// 半角カタカナ `ｦ`（U+FF66）から `ﾝ` までに当たる、ひらがな。
 const HALF_KANA: &str =
     "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん";
 
 /// 全角・半角、大文字・小文字、ひらがな・カタカナの違いを落とした形。
-fn fold(text: &str) -> String {
+pub fn fold(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let mark = match c {

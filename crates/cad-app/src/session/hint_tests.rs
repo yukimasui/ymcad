@@ -212,6 +212,7 @@ fn matches_template(template: &str, actual: &str) -> bool {
 /// 点の段階らしい、どこにでもある作図補助。
 const ASSISTS: Assists = Assists {
     osnap: Some(SnapStatus::On),
+    grid: false,
     tracking: Some(Tracking {
         ortho: false,
         polar: false,
@@ -308,6 +309,7 @@ fn guidance(s: &Session) -> Option<actions::Actions> {
     });
     let assists = Assists {
         osnap: Some(SnapStatus::On),
+        grid: false,
         tracking: s.tracking_base().map(|_| Tracking::default()),
     };
     Some(actions::build(

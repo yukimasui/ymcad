@@ -102,6 +102,8 @@ pub struct EscClears {
 pub struct Assists {
     /// オブジェクトスナップ（F3）が効く段階なら、その状態。
     pub osnap: Option<SnapStatus>,
+    /// グリッドへの吸い付き（F9）が入っていて、効く段階か。切のときは出さない（ふだんは使わない）。
+    pub grid: bool,
     /// 直交（F8）・極（F10）が効く段階（基準点のある点の指定）なら、その状態。
     pub tracking: Option<Tracking>,
 }
@@ -321,17 +323,20 @@ fn text_to_type(name: &str) -> String {
     }
 }
 
-/// 作図補助の状態（F3 / F8 / F10）。効く段階のものだけ。
+/// 作図補助の状態（F3 / F9 / F8 / F10）。効く段階のものだけ。
 fn status_items(a: Assists) -> Vec<Action> {
     let on_off = |on: bool| if on { "オン" } else { "オフ" };
     let mut status = Vec::new();
     if let Some(snap) = a.osnap {
         let state = match snap {
-            SnapStatus::On => "スナップ オン",
-            SnapStatus::Off => "スナップ オフ",
-            SnapStatus::NoKinds => "スナップ 種類がすべてオフ",
+            SnapStatus::On => "図形スナップ オン",
+            SnapStatus::Off => "図形スナップ オフ",
+            SnapStatus::NoKinds => "図形スナップ 種類がすべてオフ",
         };
         status.push(Action::new("F3", state));
+    }
+    if a.grid {
+        status.push(Action::new("F9", "グリッド オン"));
     }
     if let Some(t) = a.tracking {
         let shift = if t.shift { "（Shift の間）" } else { "" };
@@ -379,6 +384,7 @@ mod tests {
 
     const BOTH_ON: Assists = Assists {
         osnap: Some(SnapStatus::On),
+        grid: false,
         tracking: Some(Tracking {
             ortho: false,
             polar: true,
@@ -433,7 +439,7 @@ mod tests {
         assert_eq!(
             a.status,
             vec![
-                Action::new("F3", "スナップ オン"),
+                Action::new("F3", "図形スナップ オン"),
                 Action::new("F8", "直交 オフ"),
                 Action::new("F10", "極 オン"),
             ]
@@ -711,6 +717,7 @@ mod tests {
     fn assists_reflect_what_is_in_effect() {
         let shift = Assists {
             osnap: Some(SnapStatus::Off),
+            grid: true,
             tracking: Some(Tracking {
                 ortho: true,
                 polar: true,
@@ -721,7 +728,8 @@ mod tests {
         assert_eq!(
             a.status,
             vec![
-                Action::new("F3", "スナップ オフ"),
+                Action::new("F3", "図形スナップ オフ"),
+                Action::new("F9", "グリッド オン"),
                 Action::new("F8", "直交 オン（Shift の間）"),
                 Action::new("F10", "極 オン（直交が優先）"),
             ]
@@ -735,19 +743,21 @@ mod tests {
             false,
             Assists {
                 osnap: Some(SnapStatus::On),
+                grid: false,
                 tracking: None,
             },
         );
-        assert_eq!(first.status, vec![Action::new("F3", "スナップ オン")]);
+        assert_eq!(first.status, vec![Action::new("F3", "図形スナップ オン")]);
 
         let no_kinds = Assists {
             osnap: Some(SnapStatus::NoKinds),
+            grid: false,
             tracking: None,
         };
         let a = build("基点を指定:", POINT, None, false, no_kinds);
         assert_eq!(
             a.status,
-            vec![Action::new("F3", "スナップ 種類がすべてオフ")]
+            vec![Action::new("F3", "図形スナップ 種類がすべてオフ")]
         );
     }
 

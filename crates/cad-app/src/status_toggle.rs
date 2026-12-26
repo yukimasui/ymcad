@@ -23,3 +23,20 @@ pub fn show(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+/// これより狭いウィンドウでは、切り替え部品を詰めて並べる [px]。レイヤと選択の数を押し出さない。
+const NARROW: f32 = 1040.0;
+/// そのときの、部品の間の幅 [px]。
+pub const NARROW_GAP: f32 = 5.0;
+
+/// 切り替え部品を詰めて並べる幅か。
+pub fn is_narrow(ui: &egui::Ui) -> bool {
+    ui.ctx().content_rect().width() < NARROW
+}
+
+/// 切り替え部品の間の区切り線。狭ければ引かない。
+pub fn separator(ui: &mut egui::Ui) {
+    if !is_narrow(ui) {
+        ui.separator();
+    }
+}

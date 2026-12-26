@@ -415,6 +415,7 @@ fn the_status_bar_counts_hidden_layers_and_brings_them_back() {
 fn the_hidden_count_never_pushes_the_selection_out() {
     for (width, label) in [
         (1280.0, "レイヤ 0（1 枚を非表示）"),
+        (1040.0, "レイヤ 0（1 枚を非表示）"),
         (900.0, "レイヤ 0（1 枚を非表示）"),
         (800.0, "レイヤ 0"),
     ] {

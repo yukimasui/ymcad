@@ -288,6 +288,27 @@ fn keys_do_not_reach_the_drawing_behind_the_window() {
     assert!(is_open(&h));
 }
 
+/// 印刷の窓が出ている間は、一覧の窓もグリッドのキーも効かない（Issue #134）。先に出していた一覧は、
+/// 印刷の窓を閉じた後に残る。
+#[test]
+fn the_help_and_grid_keys_wait_for_the_window() {
+    let (mut h, _dialogs) = opened();
+    let before = h.state().grid;
+    for k in [egui::Key::F1, egui::Key::F7, egui::Key::F9] {
+        press(&mut h, k);
+    }
+    assert!(h.state().help.rect().is_none());
+    assert_eq!(h.state().grid, before);
+    press(&mut h, egui::Key::Escape);
+    assert!(!is_open(&h));
+
+    press(&mut h, egui::Key::F1);
+    ctrl(&mut h, egui::Key::P);
+    assert!(is_open(&h));
+    press(&mut h, egui::Key::Escape);
+    assert!(!is_open(&h) && h.state().help.rect().is_some());
+}
+
 /// 範囲を選ぶ途中で、ほかのコマンドを始めたら、印刷の窓は戻らない。
 #[test]
 fn another_command_ends_the_picking() {
