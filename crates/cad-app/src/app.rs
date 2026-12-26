@@ -1682,6 +1682,7 @@ impl CadApp {
         let history = self.doc.history();
         let now = context_menu::Situation {
             layer_count: targets.len(),
+            is_away: self.session.menu_is_away(),
             on_locked: targets.iter().any(|id| is_locked(*id)),
             can_make_current: targets.len() == 1 && !targets.contains(&self.doc.layers().current()),
             layers: if self.session.can_restore_layers(&self.doc) {

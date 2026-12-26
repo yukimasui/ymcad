@@ -129,6 +129,11 @@ impl Session {
         locked.unwrap_or_else(|| layers_of(&self.selection, doc))
     }
 
+    /// 右クリックのメニューを、選んである図形の上でない所で開いたか。
+    pub fn menu_is_away(&self) -> bool {
+        self.menu_away
+    }
+
     /// 右クリックのメニューからのレイヤの操作。
     pub fn menu_layer_act(&mut self, act: LayerAct, doc: &mut Document) {
         let Some(layer) = self.menu_layer.take() else {

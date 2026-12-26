@@ -116,3 +116,33 @@ fn ui_snapshot_layer_tools_panel() {
     right_click(&mut h, at);
     shot(&mut h, "layer_tools_row_menu");
 }
+
+/// レイヤの多い図面。パネルの上下の行は動かず、下の端まで送っても見えている。隠れているレイヤの一覧も送れる。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_layer_tools_many_layers() {
+    let mut h = plan();
+    let (doc, _) = h.state_mut().parts_mut();
+    for n in 1..60 {
+        let add = AddLayer::new(format!("設備-{n:02}"), AciColor(3));
+        doc.apply(Box::new(add)).expect("レイヤ");
+    }
+    let at = on(&h, 4);
+    click(&mut h, at);
+    run(&mut h, "LA");
+    shot(&mut h, "layer_tools_many_panel");
+    let row = h.get_by_label("絞り込み:").rect();
+    h.hover_at(row.center_bottom() + egui::vec2(0.0, 40.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    shot(&mut h, "layer_tools_many_panel_end");
+    run(&mut h, "LAYISO");
+    let at = h.get_by_label_contains("枚を非表示）").rect().center();
+    click(&mut h, at);
+    shot(&mut h, "layer_tools_many_status_menu");
+}

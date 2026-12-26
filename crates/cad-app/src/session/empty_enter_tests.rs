@@ -80,7 +80,7 @@ fn an_empty_enter_never_drops_anything_silently() {
     }
 }
 
-/// `Esc` は、どのコマンドのどの段階でも図面を変えずに終える。**POLYLINE だけは、引いた区間を `Enter` で
+/// `Esc` は、どのコマンドのどの段階でも図面を変えずに終える（オプションの値を聞いている間は、先に 1 段ずつ戻る）。**POLYLINE だけは、引いた区間を `Enter` で
 /// 終えたときと同じ形で残す**（LINE は引くたびに図面に入っているので、もともと残る）。
 #[test]
 fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
@@ -100,6 +100,14 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
                 assert_eq!(shapes(&doc), before, "{what}");
                 assert!(s.text_entry().is_none(), "{what}");
                 continue;
+            }
+            // オプションの値を聞いている間（DIM の `T`・`S`）は、1 段ずつ戻る（Issue #153）。
+            while s.tool.as_deref().is_some_and(|t| t.asks_option()) {
+                let asked = s.prompt();
+                s.handle_submission(Submission::Cancel, &mut doc);
+                assert_ne!(s.prompt(), asked, "{what}");
+                assert!(s.has_active_tool(), "{what}");
+                assert_eq!(shapes(&doc), before, "{what}");
             }
             s.handle_submission(Submission::Cancel, &mut doc);
             assert_eq!(s.active_command(), None, "{what}");

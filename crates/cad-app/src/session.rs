@@ -194,6 +194,8 @@ pub struct Session {
     ended: Vec<layers::Ended>,
     /// 右クリックのメニューを、ロックした図形の上で開いたときの、そのレイヤ。
     menu_layer: Option<LayerId>,
+    /// 右クリックのメニューを、選んである図形の上でない所で開いたか。
+    menu_away: bool,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -281,6 +283,7 @@ impl Session {
             isolations: EditHistory::default(),
             ended: Vec::new(),
             menu_layer: None,
+            menu_away: false,
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -573,8 +576,9 @@ impl Session {
             return;
         };
         if moved > 0 {
-            self.cmdline
-                .info(properties::moved_note(moved, &dest.name, &current.name));
+            // 薄い字だと見落とす。押した一覧は、作図領域ではなくリボンにある（Issue #155）。
+            let note = properties::moved_note(moved, &dest.name, &current.name);
+            self.cmdline.push_line(LineKind::Answer, note);
         }
     }
 
@@ -927,7 +931,11 @@ impl Session {
         match submission {
             Submission::None => {}
             Submission::Cancel => {
-                if !self.drop_aim() {
+                if self.drop_aim() {
+                    // 次の 1 点の決め方だけをやめた。
+                } else if self.tool.as_deref().is_some_and(|t| t.asks_option()) {
+                    self.step_back(doc);
+                } else {
                     self.interrupt(doc);
                 }
             }
@@ -2175,7 +2183,9 @@ impl Session {
         picker: &mut dyn Picker,
     ) {
         self.menu_layer = None;
+        self.menu_away = false;
         let Some(id) = picker.pick(doc, model, pick_tolerance) else {
+            self.menu_away = !self.selection.is_empty();
             if self.selection.is_empty() {
                 let locked = picker.pick_locked(doc, model, pick_tolerance);
                 let entity = locked.and_then(|id| doc.entities().get(id));
@@ -2362,10 +2372,12 @@ impl Session {
             return;
         }
         let count = self.selection.len();
+        let kept = selection::kept_note(doc, &self.selection);
         let revision = doc.revision();
         self.tool = Some(Box::new(EraseTool));
         self.feed_tool(StepInput::SelectionReady, doc);
-        if doc.revision() != revision {
+        // 残した一員があれば、数と合わせて ERASE が言っている。
+        if doc.revision() != revision && kept.is_empty() {
             // 打った ERASE と違って履歴に何も残らないので、消した数を残す（画面の外の図形も消える）。
             self.cmdline
                 .info(format!("{count} 個のオブジェクトを消しました"));

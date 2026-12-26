@@ -129,6 +129,12 @@ pub struct LayerPanel {
     row_menu: Option<egui::Id>,
     /// レイヤを絞っていて、元の表示に戻せるか（描く前に渡す）。
     pub isolated: bool,
+    /// 直前に描いた、一覧の下（区切り線から）の高さ [px]。一覧に使える高さを決める。
+    below: f32,
+    /// 「移動」の行に使ってよい高さ [px]。
+    move_rows: f32,
+    /// 一覧と「移動」の行の中で隠れている高さ [px]（[`LayerPanel::hidden_height`]）。
+    hidden: f32,
 }
 
 /// 行の右クリックのメニューで選ばれたこと。
@@ -144,6 +150,13 @@ pub enum RowAct {
 
 /// これより多くのレイヤがあるときだけ、絞り込みの欄を出す。少なければ、見渡すほうが早い。
 const FILTER_FROM: usize = 8;
+
+/// 一覧に、これだけの高さ [px] も残らない低いパネルでは、上下の行も一緒に送る。
+const MIN_LIST: f32 = 44.0;
+/// 「移動」の行に、いつでも使える高さ [px]。レイヤの名前が 3 段ほど並ぶ。
+const MOVE_ROWS: f32 = 72.0;
+/// 高いパネルで、「移動」の行が使ってよい割合。
+const MOVE_PART: f32 = 0.4;
 
 /// パネルからコマンドラインへ出す案内。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -322,6 +335,11 @@ impl LayerPanel {
         NameFilter::new(&self.filter)
     }
 
+    /// 中でスクロールして隠れている高さ。パネルを、全部入る高さに広げるのに使う。
+    pub fn hidden_height(&self) -> f32 {
+        self.hidden
+    }
+
     /// 開閉を切り替える。
     pub fn toggle(&mut self) {
         self.open = !self.open;
@@ -385,6 +403,8 @@ impl LayerPanel {
             self.rename_focus_pending = false;
         }
 
+        let height = ui.available_height();
+        let bottom = ui.cursor().top() + height;
         self.show_add_row(ui, doc, &mut commands);
         ui.separator();
 
@@ -396,13 +416,31 @@ impl LayerPanel {
             .filter(|(_, layer)| filter.matches(&layer.name))
             .map(|(id, _)| id)
             .collect();
-        if ids.is_empty() {
-            ui.weak("当てはまるレイヤはありません");
-        }
-        for id in ids {
-            self.show_layer_row(ui, doc, id, current, &users, &mut commands);
+        // 「新規」と「移動」の行は、レイヤが多くても届くように動かさない（Issue #155）。
+        let room = bottom - ui.cursor().top() - self.below - 1.0;
+        self.hidden = 0.0;
+        self.move_rows = (height * MOVE_PART).max(MOVE_ROWS);
+        let list = |ui: &mut egui::Ui| {
+            if ids.is_empty() {
+                ui.weak("当てはまるレイヤはありません");
+            }
+            for id in ids {
+                self.show_layer_row(ui, doc, id, current, &users, &mut commands);
+            }
+        };
+        if room >= MIN_LIST {
+            let shown = egui::ScrollArea::vertical()
+                .id_salt("layers")
+                .auto_shrink([false, true])
+                .min_scrolled_height(0.0)
+                .max_height(room)
+                .show(ui, list);
+            self.hidden = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+        } else {
+            list(ui);
         }
 
+        let below = ui.cursor().top();
         ui.separator();
         let busy_note = busy.then_some(if gripping {
             MOVE_GRIP_NOTE
@@ -410,6 +448,11 @@ impl LayerPanel {
             MOVE_BUSY_NOTE
         });
         self.show_move_row(ui, doc, selection, busy_note, drop_note, &mut commands);
+        let below = ui.cursor().top() - below;
+        if (below - self.below).abs() > 0.5 {
+            self.below = below;
+            ui.ctx().request_repaint();
+        }
 
         commands
     }
@@ -669,7 +712,7 @@ impl LayerPanel {
 
     /// 選択中の図形を別レイヤへ移す行。
     fn show_move_row(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         doc: &Document,
         selection: &Selection,
@@ -685,7 +728,7 @@ impl LayerPanel {
         if let (Some(note), false) = (busy_note, selection.is_empty()) {
             ui.weak(note);
         }
-        ui.horizontal_wrapped(|ui| {
+        let row = |ui: &mut egui::Ui| {
             if selection.is_empty() {
                 ui.weak("選択中の図形を別のレイヤへ移すには、先に図形を選択してください");
                 return;
@@ -708,7 +751,14 @@ impl LayerPanel {
                     .on_hover_text(&layer.name)
                     .on_disabled_hover_text(&layer.name);
             }
-        });
+        };
+        let shown = egui::ScrollArea::vertical()
+            .id_salt("move")
+            .auto_shrink([false, true])
+            .min_scrolled_height(self.move_rows)
+            .max_height(self.move_rows)
+            .show(ui, |ui| ui.horizontal_wrapped(row));
+        self.hidden += (shown.content_size.y - shown.inner_rect.height()).max(0.0);
     }
 }
 

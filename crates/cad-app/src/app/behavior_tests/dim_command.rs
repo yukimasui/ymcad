@@ -357,6 +357,35 @@ fn the_scale_is_decided_once_and_can_be_changed_for_all() {
     }
 }
 
+/// 文字・尺度を聞いている間の `Esc` は、1 段だけ戻す。指した所も、付けた寸法も残る（Issue #153）。
+#[test]
+fn escape_leaves_only_the_question_of_an_option() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    click_model(&mut h, p(165.0, 100.0));
+    for option in ["T", "S"] {
+        run(&mut h, option);
+        type_text(&mut h, "5");
+        press(&mut h, egui::Key::Escape);
+        assert!(shows(&h, "別の線か位置を指定"), "{option}");
+    }
+    click_model(&mut h, p(165.0, 60.0));
+    assert_eq!(labels(&h), vec!["400"]);
+
+    // 合わせるかを聞く所からは、尺度の問いへ。
+    let before = dims(&h);
+    run(&mut h, "S");
+    run(&mut h, "1:20");
+    assert!(shows(&h, "大きさに合わせますか"));
+    press(&mut h, egui::Key::Escape);
+    assert!(shows(&h, "寸法の尺度を指定"));
+    press(&mut h, egui::Key::Escape);
+    assert!(h.state().session.has_active_tool());
+    assert_eq!(dims(&h), before);
+    press(&mut h, egui::Key::Escape);
+    assert!(!h.state().session.has_active_tool());
+}
+
 /// ひな形 `T` は次の 1 つだけ。置いた後は、ダブルクリックで直せる。
 #[test]
 fn the_words_of_a_dimension() {

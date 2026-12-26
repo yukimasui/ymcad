@@ -6,6 +6,8 @@ use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::{Aabb, Line, Point2};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
+use crate::cmdline::calc::{self, Typed};
+use crate::cmdline::coord;
 use crate::input::ViewAction;
 use crate::{selection, session};
 
@@ -63,9 +65,10 @@ impl ZoomTool {
             "O" | "OBJECT" => zoom_to(&ctx.selection.to_vec(), ctx),
             // もう窓の 1 点目を聞いている。打つ習慣のある人を断らない。
             "W" | "WINDOW" => StepOutcome::Continue,
-            // `2X`・`.5X`。
-            _ => match word.strip_suffix('X').map(str::parse) {
-                Some(Ok(factor)) => zoom_by(factor),
+            // `2X`・`.5X`・`4/2X`。
+            _ => match word.strip_suffix('X').map(calc::read) {
+                Some(Typed::Number(factor) | Typed::Calculated(factor)) => zoom_by(factor),
+                Some(Typed::Unfinished(why) | Typed::Broken(why)) => StepOutcome::Reject(why),
                 _ => StepOutcome::Reject(format!("不明なオプションです: {word}")),
             },
         }
@@ -101,6 +104,13 @@ impl Tool for ZoomTool {
 
     fn frames_view(&self) -> bool {
         true
+    }
+
+    /// `4/2X`。`X` まで式として読むと「使えない名前」になるので、`X` の前だけを計算する。
+    fn reads_ratio(&self, typed: &str) -> bool {
+        let typed = coord::normalize_ascii(typed);
+        let times = typed.trim().strip_suffix(['X', 'x']);
+        self.stage == ZoomStage::Start && times.is_some_and(|t| calc::read(t) != Typed::Other)
     }
 
     fn wants_entity(&self) -> bool {

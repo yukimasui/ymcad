@@ -468,11 +468,21 @@ fn moving_to_an_ordinary_layer_is_told_in_one_line() {
     let Scene { mut h, ids } = scene();
     open_layer_panel(&mut h);
     select(&mut h, &ids[..2]);
-    let mut infos = info_lines(&h);
+    let infos = info_lines(&h);
     press_move_button(&mut h, "L1");
     assert_eq!(h.state().session.selection.len(), 2, "選択は残る");
-    infos.push("2 個を「L1」へ移しました。現在レイヤは「0」のままです".to_owned());
     assert_eq!(info_lines(&h), infos);
+    let last = h.state().session.cmdline.history().last().cloned();
+    let last = last.expect("知らせがある");
+    assert_eq!(
+        last.text,
+        "2 個を「L1」へ移しました。現在レイヤは「0」のままです"
+    );
+    assert_eq!(
+        last.kind,
+        LineKind::Answer,
+        "薄い字だと見落とす（Issue #155）"
+    );
     assert!(h.state().session.drop_note(&h.state().doc).is_none());
 }
 

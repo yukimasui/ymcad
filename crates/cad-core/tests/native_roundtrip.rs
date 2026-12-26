@@ -8,6 +8,7 @@
 use cad_core::command::SetDrawingSettings;
 use cad_core::command::{AddEntities, AddLayer, CreateGroup, DeleteLayer, SetLayerProperties};
 use cad_core::dimension::DimStyle;
+use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
 use cad_core::native::{read, write};
@@ -508,6 +509,90 @@ fn an_out_of_range_layer_reference_falls_back_to_layer_zero() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("レイヤ 0"), "{warnings:?}");
     assert!(warnings[0].contains("1 個"), "{warnings:?}");
+}
+
+/// `bytes` の中で 1 か所だけの、`values` が並んだ所の 1 つ目の符号を変える。
+fn negate_first(bytes: &mut [u8], values: &[f64]) {
+    let wanted: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut found = (0..=bytes.len() - wanted.len()).filter(|at| bytes[*at..].starts_with(&wanted));
+    let at = found.next().expect("書かれているはず");
+    assert_eq!(found.next(), None, "1 か所だけのはず");
+    bytes[at..at + 8].copy_from_slice(&(-values[0]).to_le_bytes());
+}
+
+/// 負の半径の円・円弧は、同じ形になる正の半径に直して開き、知らせること（Issue #155）。
+#[test]
+fn a_negative_radius_is_opened_as_the_same_shape() {
+    let circle = Circle::new(p(1.0, 2.0), 7.25);
+    let arc = Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0);
+    let mut doc = Document::new();
+    let shapes = [Geometry::Circle(circle), Geometry::Arc(arc)];
+    add(
+        &mut doc,
+        shapes.map(|g| Entity::new(g, LayerId::ZERO)).to_vec(),
+    );
+    let mut bytes = write::write_to_bytes(&doc);
+    negate_first(&mut bytes, &[7.25]);
+    negate_first(&mut bytes, &[8.5]);
+
+    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("2 個"), "{warnings:?}");
+    let shapes: Vec<_> = loaded.entities().iter().map(|(_, e)| &e.geom).collect();
+    assert_eq!(shapes[0], &Geometry::Circle(circle));
+    let Geometry::Arc(repaired) = shapes[1] else {
+        panic!("円弧のはず");
+    };
+    assert_eq!(repaired.radius.to_bits(), 8.5_f64.to_bits());
+    let broken = Arc::new(arc.center, -arc.radius, arc.start_angle, arc.end_angle);
+    for t in [0.0, 0.3, 1.0] {
+        let (now, was) = (repaired.point_at(t), broken.point_at(t));
+        assert!(eq_len(now.dist(was), 0.0), "{t}: {now:?} {was:?}");
+    }
+}
+
+/// 半径と角度に式の無い中身の円弧は、ほかの値が式でも直すこと。
+#[test]
+fn a_negative_radius_with_a_bound_center_is_repaired() {
+    use cad_core::command::{DefineComponent, SetBinding};
+    use cad_core::component::{Binding, Slot};
+
+    let mut doc = Document::new();
+    let arc = Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0);
+    let contents = vec![Entity::new(Geometry::Arc(arc), LayerId::ZERO)];
+    let define = DefineComponent::new("COMPONENT", "弧", Point2::ORIGIN, contents);
+    doc.apply(Box::new(define)).expect("定義");
+    let def = doc.definitions().by_name("弧").expect("あるはず");
+    let center = Binding::new(
+        0,
+        Slot::ArcCx,
+        cad_core::expr::parse("1 + 2").expect("解析"),
+    );
+    doc.apply(Box::new(SetBinding::new("BIND", def, center)))
+        .expect("束縛");
+    let mut bytes = write::write_to_bytes(&doc);
+    negate_first(&mut bytes, &[8.5]);
+
+    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("1 個を、同じ形のまま"), "{warnings:?}");
+    let (_, def) = loaded.definitions().iter().next().expect("定義");
+    assert!(matches!(&def.entities[0].geom, Geometry::Arc(a) if a.radius > 0.0));
+}
+
+/// 半径か角度が式で決まる円弧は、片方だけを直すと形が変わるので触らず、残した数を知らせること。
+#[test]
+fn a_negative_radius_with_bound_angles_is_left_alone() {
+    let mut bytes = write::write_to_bytes(&build_parametric_doc());
+    negate_first(&mut bytes, &[1.0, 0.0, 1.0]);
+    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("1 個は、"), "{warnings:?}");
+    let (_, def) = loaded.definitions().iter().next().expect("定義");
+    let Geometry::Arc(arc) = &def.entities[1].geom else {
+        panic!("円弧のはず");
+    };
+    assert!(arc.radius < 0.0);
 }
 
 /// 同じ名前のレイヤ・グループが 2 つあるファイルは、1 つにまとめて開くこと。
