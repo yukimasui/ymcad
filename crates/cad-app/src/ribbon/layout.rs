@@ -62,8 +62,8 @@ pub static TABS: &[TabSpec] = &[
             // 使う回数が少ないので後ろに置く。幅が足りなければ、小さなボタンにして積む。レイヤの
             // 切り替えはタブの行にもある（`layer_box.rs`）。
             GroupSpec {
-                title: "パネル",
-                commands: &["LAYER", "PROPERTIES"],
+                title: "パネル・計測",
+                commands: &["LAYER", "PROPERTIES", "DIST"],
                 stacks: true,
             },
             // Ctrl+A を知らなくても見つけられるように、SELECTALL も置く（ADR-0044）。
@@ -131,6 +131,7 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `COPYCLIP` など、クリップボードのもの … どのアプリでも同じキーと、右クリックのメニューで足りる
 /// - `DIMLINEAR` など、種類を決めて始める寸法 … `DIM` が指したもので見分ける。打ち慣れた人のための名前
 /// - `PAN` … 中ボタンのドラッグのほうが早い
+/// - `ID` … ステータスバーにも座標が出ている
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
@@ -143,6 +144,7 @@ pub static EXCLUDED: &[&str] = &[
     "DIMDIAMETER",
     "DIMANGULAR",
     "PAN",
+    "ID",
     "SELECTSIMILAR",
     "COPYCLIP",
     "COPYBASE",

@@ -70,7 +70,7 @@ fn said(h: &Harness<'_, CadApp>, text: &str) -> bool {
     lines.any(|l| l.text.contains(text))
 }
 
-fn draw_line(h: &mut Harness<'_, CadApp>, ends: [&str; 2]) {
+pub(super) fn draw_line(h: &mut Harness<'_, CadApp>, ends: [&str; 2]) {
     run(h, "LINE");
     run(h, ends[0]);
     run(h, ends[1]);

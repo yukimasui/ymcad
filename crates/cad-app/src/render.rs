@@ -1012,7 +1012,11 @@ fn draw_cursor_label(
     color: egui::Color32,
 ) {
     let galley = painter.layout_no_wrap(text, font, color);
-    let pos = at + egui::vec2(12.0, -12.0 - galley.size().y);
+    let mut pos = at + egui::vec2(12.0, -12.0 - galley.size().y);
+    // 長い値（DIST）は、右の端で切れないように左へ寄せる。カーソルより上なので、指す所は隠れない。
+    let clip = painter.clip_rect();
+    pos.x = pos.x.min(clip.right() - galley.size().x - 4.0);
+    pos.x = pos.x.max(clip.left() + 4.0);
     painter.rect_filled(
         egui::Rect::from_min_size(pos, galley.size()).expand(2.0),
         2.0,
@@ -1648,5 +1652,20 @@ mod tests {
         draw_polar_guide(&painter, &vp, &hit);
         draw_polar_label(&painter, &vp, &hit);
         assert!(finish_and_count(&ctx) > 10, "点線の点と角度の表示");
+    }
+
+    /// カーソルが右の端にあっても、値は画面の中に出る。カーソルの上にあり、指す所は隠さない。
+    #[test]
+    fn a_long_readout_stays_inside_the_canvas() {
+        let (ctx, painter) = painter_for_test();
+        let at = egui::pos2(790.0, 300.0);
+        draw_readout(&painter, at, "0123456789".repeat(4), None);
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+        let boxes = output.shapes.iter().map(|s| s.shape.visual_bounding_rect());
+        let drawn = boxes.reduce(egui::Rect::union).expect("描いた");
+        assert!(drawn.width() > 100.0, "前提: 長い");
+        assert!(painter.clip_rect().contains_rect(drawn), "{drawn:?}");
+        assert!(drawn.bottom() < at.y, "{drawn:?}");
     }
 }

@@ -73,6 +73,7 @@ static ICONS: &[(&str, &[u8])] = &[
     icon!("BIND"),
     icon!("PSET"),
     icon!("COMPONENTS"),
+    icon!("DIST"),
     icon!("ZOOM"),
     icon!("LAYER"),
     icon!("PROPERTIES"),

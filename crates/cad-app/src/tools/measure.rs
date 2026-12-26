@@ -1,0 +1,134 @@
+//! 測るコマンド（DIST・ID。Issue #126 の段階 1）。
+//!
+//! 図面は変えない。答えは、動かしている間はカーソルのそばに、点を指したら履歴に出す。
+
+use cad_core::geom::tolerance::is_zero_len;
+use cad_core::geom::{Line, Point2};
+
+use super::{StepInput, StepOutcome, Tool, ToolCtx};
+use crate::cmdline::dimension;
+use crate::properties::fmt_short;
+
+/// DIST。2 点の間を測る。続けて指すと、折れ線の合計も出る。
+///
+/// 長さは聞かれる値ではなく答えなので、寸法入力には参加しない（`Tool::dimension_base`）。欄を出すと、
+/// カーソルのそばに同じ長さと角度が 2 つ並ぶ。直交・極・垂線は、直前の点から LINE と同じに効く。
+#[derive(Debug, Default, Clone)]
+pub struct DistTool {
+    /// 指した点。
+    points: Vec<Point2>,
+}
+
+impl DistTool {
+    /// 直前の点から `to` までの値。区間が 2 つ以上になるなら、合計も。同じ点なら `None`。
+    fn describe(&self, to: Point2) -> Option<String> {
+        let from = *self.points.last()?;
+        let live = dimension::live(from, to);
+        let angle = live.angle_deg.filter(|_| !is_zero_len(live.length))?;
+        let mut text = format!(
+            "長さ {} 横 {} 縦 {} 角度 {}",
+            length_text(live.length),
+            length_text((to.x - from.x).abs()),
+            length_text((to.y - from.y).abs()),
+            dimension::format_angle(angle)
+        );
+        if self.points.len() > 1 {
+            let before: f64 = self.points.windows(2).map(|w| w[0].dist(w[1])).sum();
+            text += &format!(" 合計 {}", length_text(before + live.length));
+        }
+        Some(text)
+    }
+}
+
+/// 長さの表示。交点などから測ると、まっすぐな線でも計算の丸めの分だけずれるので、それは 0 と書く。
+fn length_text(v: f64) -> String {
+    fmt_short(if is_zero_len(v) { 0.0 } else { v })
+}
+
+impl Tool for DistTool {
+    fn name(&self) -> &'static str {
+        "DIST"
+    }
+
+    fn prompt(&self) -> String {
+        if self.points.is_empty() {
+            "測る 1 点目を指定:".to_owned()
+        } else {
+            "測る次の点を指定 [元に戻す(U)] <Enter で終了>:".to_owned()
+        }
+    }
+
+    fn last_point(&self) -> Option<Point2> {
+        self.points.last().copied()
+    }
+
+    fn has_answered(&self) -> bool {
+        self.points.len() > 1
+    }
+
+    fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
+        match input {
+            StepInput::Point(p) => {
+                let answer = self.describe(p);
+                if answer.is_none() && !self.points.is_empty() {
+                    return StepOutcome::Reject("同じ点が指定されました".to_owned());
+                }
+                self.points.push(p);
+                answer.map_or(StepOutcome::Continue, StepOutcome::ContinueAndTell)
+            }
+            StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
+            StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
+            StepInput::Number(_) | StepInput::Entity { .. } => {
+                StepOutcome::Reject("測る点を指定してください".to_owned())
+            }
+        }
+    }
+
+    /// 測っている線。点線で見せる。実線にすると、これから描く線に見える。
+    fn guides(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
+        let ends = self.points.iter().skip(1).copied().chain([cursor]);
+        self.points
+            .iter()
+            .zip(ends)
+            .map(|(&from, to)| Line::new(from, to))
+            .collect()
+    }
+
+    fn readout(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        self.describe(cursor)
+    }
+}
+
+/// ID。指した点の座標を出して終わる。
+#[derive(Debug, Default, Clone)]
+pub struct IdTool;
+
+/// 座標。入力欄へそのまま写せる形にする。
+fn position_text(p: Point2) -> String {
+    format!("座標 {},{}", length_text(p.x), length_text(p.y))
+}
+
+impl Tool for IdTool {
+    fn name(&self) -> &'static str {
+        "ID"
+    }
+
+    fn prompt(&self) -> String {
+        "座標を調べる点を指定:".to_owned()
+    }
+
+    fn step(&mut self, input: StepInput, _ctx: &ToolCtx<'_>) -> StepOutcome {
+        match input {
+            StepInput::Point(p) => StepOutcome::Done(position_text(p)),
+            StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
+            StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
+            StepInput::Number(_) | StepInput::Entity { .. } => {
+                StepOutcome::Reject("座標を調べる点を指定してください".to_owned())
+            }
+        }
+    }
+
+    fn readout(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        Some(position_text(cursor))
+    }
+}
