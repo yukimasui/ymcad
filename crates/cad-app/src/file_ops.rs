@@ -359,10 +359,10 @@ impl FileOps {
         &mut self.print
     }
 
-    /// 印刷の設定。
+    /// `purpose` の設定。
     #[must_use]
-    pub fn print_settings(&self) -> PrintSettings {
-        self.print.settings()
+    pub fn print_settings(&self, purpose: Purpose) -> PrintSettings {
+        self.print.settings(purpose)
     }
 
     /// 印刷の窓を `purpose` のために開く。`view` はいまの作図領域、`can_pick` は、図面の上で範囲を選べるか。

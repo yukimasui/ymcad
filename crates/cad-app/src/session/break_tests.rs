@@ -2,7 +2,8 @@
 
 use super::*;
 use cad_core::command::{
-    AddEntities, CreateGroup, DefineComponent, InsertInstance, SetBinding, SetDefinitionParams,
+    AddEntities, CreateGroup, DefineComponent, InsertInstance, ReplaceGeometries, SetBinding,
+    SetDefinitionParams,
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::geom::tolerance::eq_len;
@@ -210,4 +211,89 @@ fn cutting_a_line_driven_by_an_expression_stays_cut() {
     let parts = &doc.definitions().get(def).expect("ある").entities;
     let shapes: Vec<&Geometry> = parts.iter().map(|e| &e.geom).collect();
     assert_eq!(shapes, [&line(0.0, 0.0, 4.0, 0.0)]);
+}
+
+/// 線の上の座標を打って始められる。画面で読んだ 4 桁の値でもよい。カーソルの吸い付いた点には引かれない。
+#[test]
+fn a_typed_point_on_a_line_starts_the_cut() {
+    let slope = line(0.0, 0.0, 90.0, 30.0);
+    let (mut s, mut doc) = drawing([line(0.0, 50.0, 100.0, 50.0), slope]);
+    feed(&mut s, &mut doc, "BR");
+    s.set_cursor(Some(p(50.0, 50.0)));
+    s.set_snapped(Some(SnapKind::Midpoint));
+    feed(&mut s, &mut doc, "20,50");
+    s.set_snapped(None);
+    s.set_cursor(Some(p(90.0, 40.0)));
+    feed(&mut s, &mut doc, "15");
+    assert_eq!(shapes(&doc)[0], line(0.0, 50.0, 20.0, 50.0));
+    assert_eq!(shapes(&doc)[2], line(35.0, 50.0, 100.0, 50.0));
+
+    feed(&mut s, &mut doc, "10,3.3333");
+    let gone = removed(&s, &doc, p(90.0, 30.0));
+    let Geometry::Line(gone) = &gone[0] else {
+        panic!("線分: {gone:?}")
+    };
+    assert!((gone.a.x - 10.0).abs() < crate::properties::SHOWN_STEP);
+    assert!(eq_len(gone.b.y, 30.0));
+}
+
+/// 打った座標に線が無い・いくつもある・切れない線だけのときは、それぞれの理由を言って待つ。
+#[test]
+fn a_typed_point_that_decides_nothing_is_refused() {
+    let endless = Geometry::Xline(Xline::at_angle(p(0.0, 80.0), 0.0));
+    let shapes = [
+        line(0.0, 0.0, 100.0, 0.0),
+        line(50.0, 0.0, 50.0, 40.0),
+        endless,
+    ];
+    for (typed, why) in [
+        ("30,1", "図形がありません"),
+        ("50,0", "いくつも通る"),
+        ("10,80", "片側だけ"),
+    ] {
+        let (mut s, mut doc) = drawing(shapes.clone());
+        feed(&mut s, &mut doc, "BR");
+        feed(&mut s, &mut doc, typed);
+        let last = s.cmdline.history().last().expect("言う").text.clone();
+        assert!(last.contains(why), "{typed}: {last}");
+        assert_eq!(s.held_parts(&doc), [], "{typed}");
+        assert_eq!(s.active_command(), Some("BREAK"));
+    }
+}
+
+/// 2 点の中点から始められる。2 つ目の点に吸い付いていなくてもよい。中点に線が無ければ断る。
+#[test]
+fn the_middle_of_two_points_starts_the_cut() {
+    for (y, is_on_line) in [(10.0, true), (12.0, false)] {
+        let (mut s, mut doc) = drawing([line(0.0, 0.0, 100.0, 0.0)]);
+        feed(&mut s, &mut doc, "BR");
+        feed(&mut s, &mut doc, "M2P");
+        click(&mut s, &mut doc, p(20.0, -10.0));
+        click(&mut s, &mut doc, p(40.0, y));
+        assert_eq!(!s.held_parts(&doc).is_empty(), is_on_line, "{y}");
+        if !is_on_line {
+            let last = s.cmdline.history().last().expect("言う").text.clone();
+            assert!(last.contains("そこに図形がありません"), "{last}");
+            continue;
+        }
+        click(&mut s, &mut doc, p(50.0, 0.0));
+        assert_eq!(shapes(&doc)[0], line(0.0, 0.0, 30.0, 0.0));
+        assert_eq!(shapes(&doc)[1], line(50.0, 0.0, 100.0, 0.0));
+    }
+}
+
+/// 1 点目を指した後に、パネルなどで同じ線の形が変わったら、見える形も変わる。前の形を使い回さない。
+#[test]
+fn a_line_changed_midway_is_worked_out_again() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 100.0, 0.0)]);
+    let id = doc.entities().ids().next().expect("ある");
+    feed(&mut s, &mut doc, "BR");
+    click(&mut s, &mut doc, p(20.0, 0.0));
+    let to = p(200.0, 0.0);
+    assert_eq!(removed(&s, &doc, to), [line(20.0, 0.0, 100.0, 0.0)]);
+    let longer = line(0.0, 0.0, 150.0, 0.0);
+    let change = ReplaceGeometries::one("PROPERTIES", id, longer);
+    s.apply_external(Box::new(change), &mut doc);
+    assert_eq!(s.active_command(), Some("BREAK"), "前提: 続いている");
+    assert_eq!(removed(&s, &doc, to), [line(20.0, 0.0, 150.0, 0.0)]);
 }

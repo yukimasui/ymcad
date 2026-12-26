@@ -456,7 +456,9 @@ impl CadApp {
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
         self.autosave.configure(s);
-        self.files.print().set_settings(s.print.clone());
+        let desk = self.files.print();
+        desk.set_settings(Purpose::Print, s.print.clone());
+        desk.set_settings(Purpose::Export, s.export.clone());
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -500,7 +502,8 @@ impl CadApp {
             tools: self.session.tool_settings(),
             autosave: self.autosave.is_on(),
             autosave_interval: self.autosave.interval(),
-            print: self.files.print_settings(),
+            print: self.files.print_settings(Purpose::Print),
+            export: self.files.print_settings(Purpose::Export),
         }
     }
 
@@ -785,15 +788,14 @@ impl CadApp {
         // 寸法入力の欄のライブ値。固定をかけた後のカーソル（＝ラバーバンドの先）から測る。
         let dimension = if self.session.takes_distance() {
             let distance = self.session.distance_now(self.cursor_model, &self.doc);
-            Some(distance.map(|length| crate::cmdline::dimension::Live {
-                length,
-                angle_deg: None,
+            Some(distance.map(|length| crate::cmdline::dimension::DimValues {
+                length: Some(length),
+                ..Default::default()
             }))
         } else {
-            self.session.dimension_base().map(|base| {
-                self.cursor_model
-                    .map(|c| crate::cmdline::dimension::live(base, c))
-            })
+            let kind = self.session.dimension_kind();
+            let base = self.session.dimension_base();
+            base.map(|base| self.cursor_model.map(|c| kind.live(base, c)))
         };
         let hint_stage = self
             .session
@@ -945,11 +947,11 @@ impl CadApp {
         let Some(step) = step else {
             return tracked;
         };
-        let locks = self.session.cmdline.dimension_locks();
+        let values = self.session.dimension_values();
         let fixed = self
             .session
             .dimension_base()
-            .zip(locks.and_then(|l| l.angle_deg));
+            .zip(values.and_then(|v| v.angle_deg));
         let heading = match (fixed, self.session.tracking_base()) {
             (Some((base, angle_deg)), _) => grid::Heading::Fixed { base, angle_deg },
             (None, Some(base)) if now.is_on(drafting::Mode::Ortho) => {
@@ -1126,6 +1128,8 @@ impl CadApp {
             .hover_pos()
             .map(|p| self.viewport.screen_to_model(p));
 
+        self.session.set_unsnapped(raw_cursor);
+
         // スナップは点の入力を待っているときだけ効かせる。
         // 選択操作中にマーカーが出ると邪魔になるため。
         // 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など）でも効かせない。交点へ吸い付くと
@@ -1221,8 +1225,8 @@ impl CadApp {
             self.hover.highlighted(),
             &mut self.resolved,
         );
-        let held = self.session.held_part(&self.doc);
-        render::draw_held(&painter, &self.viewport, &self.doc, held.as_ref());
+        let held = self.session.held_parts(&self.doc);
+        render::draw_held(&painter, &self.viewport, &self.doc, &held);
         let typing = self.session.text_entry();
         let replaced = || self.session.replaced(&self.doc);
         let hidden = typing.and_then(TextEntry::target).or_else(replaced);
@@ -1298,6 +1302,14 @@ impl CadApp {
         for gap in self.session.gaps() {
             render::draw_gap(&painter, &self.viewport, &gap);
         }
+        if let Some(context_menu::Item::Shape(act)) = self.context_menu.hovered() {
+            if let Some(doomed) = self.session.doomed(act, &self.doc) {
+                render::draw_doomed(&painter, &self.viewport, &self.doc, doomed, background);
+            }
+        }
+        for gap in self.session.bridged_gaps() {
+            render::draw_bridged_gap(&painter, &self.viewport, gap);
+        }
         for guide in self.session.guides(self.cursor_model, &self.doc) {
             render::draw_guide(&painter, &self.viewport, &guide);
         }
@@ -1359,7 +1371,8 @@ impl CadApp {
         {
             grid::draw_mark(&painter, &self.viewport, at, ui.visuals());
         }
-        if let Some(candidate) = &self.snapped {
+        let is_used = self.session.uses_snapped(&self.doc);
+        if let Some(candidate) = self.snapped.as_ref().filter(|_| is_used) {
             render::draw_snap_marker(&painter, &self.viewport, candidate, true);
         }
 
@@ -1745,6 +1758,7 @@ impl CadApp {
             has_selection: !self.session.selection.is_empty(),
             has_base: self.session.last_point().is_some(),
             path: self.session.path_menu(&self.doc),
+            can_join: self.session.can_join_selection(&self.doc),
         };
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
@@ -1959,13 +1973,15 @@ impl CadApp {
         // スナップ点が入力されるのが OSNAP の要点。吸着していなければ直交・極をかける。
         // ラバーバンド（`canvas`）と同じ `track` を通すので、見えている線の先と一致する。
         let raw = self.viewport.screen_to_model(pos);
+        self.session.set_unsnapped(Some(raw));
         let model = self.track(raw).point;
         let step = self.grid_step(raw);
         // 寸法入力で固定した値（錠前）をかける。ラバーバンド（`canvas`）と同じ計算を通すので、
         // 見えている線の先とクリックで入る点が一致する。固定値から点が決まらない位置
         // （角度だけ固定してその反対側など）では、`Enter` と同じく点を入れずにエラーにする。
         let is_same = |p: Point2| self.session.dimension_base().is_some_and(|b| b.eq_tol(p));
-        if step.is_some() && !self.session.is_gripping() && is_same(model) {
+        let is_flat = is_same(model) && !self.session.has_set_size();
+        if step.is_some() && !self.session.is_gripping() && is_flat {
             // 目より小さく動かしただけで、同じ点になる。長さ 0 と断られても、理由が分からない。
             self.session.cmdline.error(
                 "グリッドの同じ目です。もっと離すか、拡大してください（F9 で吸い付きを切れます）",
@@ -2913,6 +2929,8 @@ impl eframe::App for CadApp {
         self.session
             .cmdline
             .set_dimension_base(dimension_base, dimension_kind);
+        let escape_clears = self.session.escape_clears_typed();
+        self.session.cmdline.set_escape_clears(escape_clears);
         // 文字を打っている間も、モーダルが出ているときと同じくコマンドラインを休ませる。
         let resting = self.files.is_modal() || self.session.text_entry().is_some();
         let raw_text = self.session.wants_raw_text();

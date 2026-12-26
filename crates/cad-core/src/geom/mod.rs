@@ -8,6 +8,7 @@
 
 pub mod aabb;
 pub mod arc;
+pub mod construct;
 pub mod corner;
 pub mod fill;
 pub mod hatch;

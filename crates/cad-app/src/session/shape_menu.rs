@@ -1,8 +1,9 @@
 //! 右クリックのメニューからの、ポリラインの頂点の増減と開閉（Issue #129、ADR-0087）。
 
 use cad_core::command::ReplaceWithParts;
+use cad_core::geom::join::can_join;
 use cad_core::geom::vertices::{add_vertex, close, edge_at, open_at, remove_vertex};
-use cad_core::geom::{Point2, Polyline};
+use cad_core::geom::{Point2, Polyline, Segment};
 use cad_core::{CadError, Document, EntityId, Geometry};
 
 use super::Session;
@@ -100,6 +101,15 @@ impl PointedPath {
     }
 }
 
+/// 項目を押したら無くなるもの。乗せている間、赤で見せる。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Doomed {
+    /// 辺。
+    Edge(Geometry),
+    /// 頂点。
+    Vertex(Point2),
+}
+
 fn polyline(id: EntityId, doc: &Document) -> Option<&Polyline> {
     match &doc.entities().get(id)?.geom {
         Geometry::Polyline(p) => Some(p),
@@ -126,6 +136,39 @@ impl Session {
         })
     }
 
+    /// `act` を押したら無くなる辺か頂点。何も無くならないか、押せないなら `None`。
+    #[must_use]
+    pub fn doomed(&self, act: ShapeAct, doc: &Document) -> Option<Doomed> {
+        let pointed = self.menu_path?;
+        let path = polyline(pointed.id, doc)?;
+        pointed.after(act, path).ok()?;
+        match act {
+            ShapeAct::Open => {
+                let edge = path.segments().nth(edge_at(path, pointed.at)?)?;
+                let geom = match edge {
+                    Segment::Line(line) => Geometry::Line(line),
+                    Segment::Arc(arc) => Geometry::Arc(arc.to_arc()?),
+                };
+                Some(Doomed::Edge(geom))
+            }
+            ShapeAct::RemoveVertex => {
+                let vertex = path.vertices.get(pointed.vertex?)?;
+                Some(Doomed::Vertex(vertex.point))
+            }
+            ShapeAct::AddVertex | ShapeAct::Close => None,
+        }
+    }
+
+    /// 「1 本につなぐ」を出すか。つなげる図形を 2 つ以上選んでいるとき。
+    #[must_use]
+    pub fn can_join_selection(&self, doc: &Document) -> bool {
+        let geoms = self
+            .selection
+            .iter()
+            .filter_map(|id| doc.entities().get(id));
+        geoms.filter(|e| can_join(&e.geom).is_ok()).nth(1).is_some()
+    }
+
     /// メニューからの、ポリラインの操作。
     pub fn menu_shape_act(&mut self, act: ShapeAct, doc: &mut Document) {
         let Some(pointed) = self.menu_path.take() else {
@@ -145,8 +188,9 @@ impl Session {
         let (name, done) = match act {
             ShapeAct::AddVertex => ("ADDVERTEX", "頂点を足しました"),
             ShapeAct::RemoveVertex => ("REMOVEVERTEX", "頂点を消しました"),
-            ShapeAct::Close => ("CLOSE", "ポリラインを閉じました"),
-            ShapeAct::Open => ("OPEN", "辺を消して、ポリラインを開きました"),
+            ShapeAct::Close => ("CLOSEPATH", "ポリラインを閉じました"),
+            // `OPEN` は、図面を開くコマンド。
+            ShapeAct::Open => ("OPENPATH", "辺を消して、ポリラインを開きました"),
         };
         let before = doc.revision();
         let cmd = ReplaceWithParts::new(name, pointed.id, vec![Geometry::Polyline(made)]);

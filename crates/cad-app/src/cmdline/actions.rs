@@ -54,6 +54,13 @@ pub struct Stage {
     /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
     /// （`Tool::click_confirms_typed`）。
     pub click_confirms: bool,
+    /// 打ちかけの文字があると、クリックはその位置や図形を使わない段階（値で決まるか、断られる。
+    /// `Session::settles_typed`）。
+    pub settles_typed: bool,
+    /// 打ちかけの文字があると、`Esc` は文字だけを消す（`Session::escape_clears_typed`）。
+    pub escape_clears: bool,
+    /// 始めから入れてある文字を変えてあり、`Esc` はその文字に戻す（`CommandLine::offer_text`）。
+    pub escape_restores: bool,
     /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
     pub esc: Option<&'static str>,
 }
@@ -144,6 +151,7 @@ pub fn build(
     assists: Assists,
 ) -> Actions {
     let p = prompt::parse(prompt_text);
+    let mut notes = p.notes.clone();
     let mut items = Vec::new();
     let mut enter: Option<Action> = None;
     let mut esc = Some(Action::new("Esc", "中断"));
@@ -162,9 +170,11 @@ pub fn build(
         // 「…の中をクリック」は、図形ではなく線で囲まれた所を指す（HATCH）。
         let is_inside = p.head.contains("の中をクリック");
         let what = ["図形を指す", "線で囲まれた所を指す"][usize::from(is_inside)];
-        items.push(Action::new("クリック", what));
-        let extra = stage.pointer_hints.iter();
-        items.extend(extra.map(|(key, text)| Action::new(*key, *text)));
+        if !(typed && stage.settles_typed) {
+            items.push(Action::new("クリック", what));
+            let extra = stage.pointer_hints.iter();
+            items.extend(extra.map(|(key, text)| Action::new(*key, *text)));
+        }
         if let Some(d) = dim {
             items.extend(dimension_items(d));
         }
@@ -178,7 +188,9 @@ pub fn build(
         if let Some(value) = &p.or_value {
             items.push(Action::new("数字", value.clone()));
         }
-        items.push(Action::new("クリック", what));
+        if !(typed && stage.settles_typed) || stage.takes_side {
+            items.push(Action::new("クリック", what));
+        }
         if let Some(d) = dim {
             items.extend(dimension_items(d));
         }
@@ -190,11 +202,14 @@ pub fn build(
     } else {
         match &p.ask {
             Ask::Value(name) => {
-                items.push(Action::new("数字", name.clone()));
+                // いまの値は、押せるものの並びに混ぜずに、値の名前に添える。
+                let now = notes.iter().position(|n| n.starts_with("いま "));
+                let now = now.map(|i| format!("（{}）", notes.remove(i)));
+                items.push(Action::new("数字", name.clone() + &now.unwrap_or_default()));
                 if stage.has_base {
                     pointing = true;
                     // 打った値で決まる間は、下の「入力を確定」にまとめる。
-                    if !(typed && stage.click_confirms) {
+                    if !(typed && (stage.click_confirms || stage.settles_typed)) {
                         items.push(Action::new("クリック", "指して決める"));
                     }
                 }
@@ -231,7 +246,7 @@ pub fn build(
     if let Some(d) = &p.default {
         enter = Some(Action::new("Enter", format!("{d}（既定）")));
     }
-    items.extend(p.notes.iter().map(|n| Action::new("", n.clone())));
+    items.extend(notes.into_iter().map(|n| Action::new("", n)));
     // 1 手戻る（`Ctrl+Z`）。戻る手があればどのコマンドでも出すので、プロンプトの `[…]` には点を続けて
     // 打つコマンドだけが `元に戻す(U)` を書く。書いてあれば同じ操作なので 1 つにまとめる。
     if stage.can_step_back {
@@ -265,10 +280,28 @@ pub fn build(
         esc = Some(Action::new("Esc", what));
         split_escape(&mut enter);
     }
+    if typed && stage.escape_clears {
+        esc = Some(Action::new("Esc", "入力を消す"));
+        split_escape(&mut enter);
+    }
+    if stage.escape_restores {
+        esc = Some(Action::new("Esc", "元の文字に戻す"));
+        split_escape(&mut enter);
+    }
     // 寸法入力: 実際のキー処理の結果どおりに、Enter・Esc の意味を変える。
     if let Some(d) = dim {
         if d.enter_confirms {
-            enter = Some(Action::new("Enter", "この値で確定"));
+            // クリックも、固定した値と打った値に従う（側だけを使う段階は、クリックの意味を別に書く）。
+            let is_same = pointing && !stage.takes_side;
+            let key = if is_same {
+                "クリック・Enter"
+            } else {
+                "Enter"
+            };
+            if is_same {
+                items.retain(|a| a.key != "クリック");
+            }
+            enter = Some(Action::new(key, "この値で確定"));
         }
         if let Some(e) = d.esc {
             let what = match (e.locks, e.input) {
@@ -382,6 +415,9 @@ mod tests {
         has_base: true,
         can_step_back: false,
         click_confirms: false,
+        settles_typed: true,
+        escape_clears: true,
+        escape_restores: false,
         esc: None,
     };
 
@@ -403,6 +439,24 @@ mod tests {
         enter_confirms: false,
         esc: None,
     };
+
+    /// いまの値は、キーの並びに混ぜずに、値の名前に添える。
+    #[test]
+    fn the_present_value_goes_with_the_name_of_the_value() {
+        let a = build(
+            "許すすき間を指定（いま 5） [離れた 1 か所もつなぐ(F)=20] <Enter で終了>:",
+            Stage {
+                has_base: false,
+                ..POINT
+            },
+            None,
+            false,
+            BOTH_ON,
+        );
+        assert_eq!(find(&a, "数字"), Some("許すすき間（いま 5）"));
+        assert_eq!(find(&a, "F"), Some("離れた 1 か所もつなぐ=20"));
+        assert_eq!(keys(&a), ["数字", "F", "Enter", "Esc"]);
+    }
 
     /// LINE の 3 本目: クリック・寸法入力・座標・C 閉じる・U 元に戻す・Enter 終了・Esc 中断の順。
     #[test]
@@ -472,7 +526,8 @@ mod tests {
             BOTH_ON,
         );
         assert_eq!(find(&typed, "Tab"), Some("長さを固定して角度へ"));
-        assert_eq!(find(&typed, "Enter"), Some("この値で確定"));
+        assert_eq!(find(&typed, "クリック・Enter"), Some("この値で確定"));
+        assert_eq!(find(&typed, "クリック"), None, "位置は使わない");
         assert_eq!(find(&typed, "Esc"), Some("入力を消す"));
 
         let angle = build(
@@ -553,8 +608,8 @@ mod tests {
         assert_eq!(find(&locking, "Enter"), Some("入力を確定"));
         assert_eq!(
             find(&locking, "Esc"),
-            Some("取り消し"),
-            "打っている間も Esc の意味は残る"
+            Some("入力を消す"),
+            "打っている間は、先に文字だけを消す"
         );
     }
 

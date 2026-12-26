@@ -29,6 +29,7 @@ mod current_layer;
 mod dim_command;
 mod dim_follow;
 mod dimension;
+mod draw_ways;
 mod dxf_shapes;
 mod editing_mark;
 mod export;
@@ -66,6 +67,7 @@ mod replaced_caches;
 mod select_all;
 mod selection_totals;
 mod shape_menu;
+mod shape_near_snap;
 mod shift_ortho;
 mod side_column;
 mod similar;
@@ -260,10 +262,9 @@ fn click(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
     settle(h);
 }
 
-/// Esc で閉じた記憶が、コマンドの実行をまたいで残らないこと。
+/// Esc で閉じた記憶が、コマンドの実行をまたいで残らないこと（PR #21 の再レビュー）。
 ///
-/// コマンド実行中は候補を作り直さないので、閉じたときと同じ文字列が入力欄に
-/// 残ったままコマンドが終わると、候補が出ないことがあった（PR #21 の再レビュー）。
+/// 残ると、終わった後に閉じたときと同じ文字を打っても、候補が出ない。
 #[test]
 fn dismissed_suggestions_do_not_outlive_a_command() {
     for on in [false, true] {
@@ -278,22 +279,11 @@ fn dismissed_suggestions_do_not_outlive_a_command() {
         // 閉じた後の Enter は打った文字のとおり（C = CIRCLE）に実行される。
         press(&mut h, egui::Key::Enter);
         assert!(h.state().session.has_active_tool(), "前提: CIRCLE 実行中");
-
-        // 実行中に同じ文字を打っておき、クリックだけでコマンドを終える。
-        type_text(&mut h, "C");
         click(&mut h, P1);
         click(&mut h, P2);
-        assert!(
-            !h.state().session.has_active_tool(),
-            "前提: CIRCLE が終わった"
-        );
         assert_eq!(h.state().doc.entities().len(), 1, "前提: 円ができた");
-        assert_eq!(
-            h.state().session.cmdline.input(),
-            "C",
-            "前提: 入力が残っている"
-        );
 
+        type_text(&mut h, "C");
         assert!(
             h.state().session.cmdline.suggestions_visible(),
             "コマンドが終われば候補が出る（動的入力 {on}）"
@@ -527,8 +517,12 @@ fn arrow_keys_pick_a_suggestion_in_both_modes() {
         hover(&mut h, P1);
         type_text(&mut h, "L");
         assert!(h.state().session.cmdline.suggestions_visible(), "前提");
-        press(&mut h, egui::Key::ArrowDown);
-        press(&mut h, egui::Key::ArrowDown);
+        let offered = crate::tools::suggestions("L");
+        let layer = offered.iter().position(|c| c.name == "LAYER");
+        // 1 回目で先頭を選ぶ。
+        for _ in 0..=layer.expect("候補にある") {
+            press(&mut h, egui::Key::ArrowDown);
+        }
         press(&mut h, egui::Key::Enter);
         assert_eq!(input_lines(&h), vec!["> LAYER"], "動的入力 {on}");
         assert!(h.state().layer_panel.is_open(), "動的入力 {on}");
@@ -1684,7 +1678,7 @@ mod panel_during_command {
 
 // ---- 寸法入力（Issue #20 段階 B） -------------------------------------------
 
-use crate::cmdline::dimension::{DimValues, Field};
+use crate::cmdline::dimension::{DimKind, DimValues, Field};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2};
 
@@ -1746,7 +1740,7 @@ fn length_tab_angle_enter_draws_the_given_segment() {
         h.state().session.cmdline.dimension_locks(),
         Some(DimValues {
             length: Some(100.0),
-            angle_deg: None
+            ..DimValues::default()
         })
     );
     type_text(&mut h, "90");
@@ -2230,13 +2224,14 @@ fn an_angle_lock_wins_over_ortho() {
     type_text(&mut h, "30");
     press(&mut h, egui::Key::Tab);
     let locks = DimValues {
-        length: None,
         angle_deg: Some(30.0),
+        ..DimValues::default()
     };
     assert_eq!(h.state().session.cmdline.dimension_locks(), Some(locks));
 
     hover(&mut h, P2);
-    let expected = crate::cmdline::dimension::constrain(base, model(&h, P2), locks)
+    let expected = DimKind::LengthAngle
+        .constrain(base, model(&h, P2), locks)
         .expect("P2 は 30° の半直線と同じ側");
     assert_point(cursor(&h), expected, "直交ではなく 30° の半直線へ射影");
     click(&mut h, P2);

@@ -133,7 +133,10 @@ fn a_bow_tie_has_one_area_everywhere() {
         assert_eq!(area.value, "800.0000");
 
         run(&mut h, "LIST");
-        assert!(last_answer(&h).contains("面積 800.0000"), "{geom:?}");
+        assert!(
+            last_answer(&h).ends_with("面積 800") || last_answer(&h).contains("面積 800  "),
+            "{geom:?}"
+        );
 
         h.key_press(egui::Key::Escape);
         settle(&mut h);

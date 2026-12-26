@@ -43,7 +43,10 @@ fn a_rounded_rectangle_says_the_radius_it_used() {
 
     // 次の矩形は F を打たなくても丸くなる。始めたときにも、描いた後にも分かる。
     run(&mut h, "REC");
-    assert!(shows(&h, "矩形の 1 つ目の角を指定 [角丸の半径(F)=2.5]:"));
+    assert!(shows(
+        &h,
+        "矩形の 1 つ目の角を指定 [中心から(C)/傾ける(R)/角丸の半径(F)=2.5]:"
+    ));
     click(&mut h, P1);
     click(&mut h, P1 + egui::vec2(100.0, 0.0));
     assert_eq!(errors(&h).len(), 1, "前提: 面積 0 で断られた");

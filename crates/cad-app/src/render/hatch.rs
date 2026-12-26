@@ -327,12 +327,21 @@ pub fn draw_tint(painter: &egui::Painter, vp: &Viewport, tint: &Tint, kind: Tint
 
 /// 線が届いていない所に印を付ける。狭いすき間も見つけられるように、すき間より大きな丸で囲む。
 pub fn draw_gap(painter: &egui::Painter, vp: &Viewport, gap: &Gap) {
+    draw_gap_in(painter, vp, gap, REMOVED_COLOR);
+}
+
+/// 離れていた端のうち、決めたら埋まる所の印。できあがる線と同じ琥珀色。
+pub fn draw_bridged_gap(painter: &egui::Painter, vp: &Viewport, gap: &Gap) {
+    draw_gap_in(painter, vp, gap, PREVIEW_COLOR);
+}
+
+fn draw_gap_in(painter: &egui::Painter, vp: &Viewport, gap: &Gap, color: egui::Color32) {
     // 画面のはるか外の座標を egui に渡さない。
     let Some(shown) = Line::new(gap.from, gap.to).clip_to(view_of(vp)) else {
         return;
     };
     let (a, b) = (vp.model_to_screen(shown.a), vp.model_to_screen(shown.b));
-    let stroke = egui::Stroke::new(GAP_STROKE_PX, REMOVED_COLOR);
+    let stroke = egui::Stroke::new(GAP_STROKE_PX, color);
     painter.line_segment([a, b], stroke);
     let radius = a.distance(b) / 2.0 + GAP_MARGIN_PX;
     painter.circle_stroke(a.lerp(b, 0.5), radius, stroke);
