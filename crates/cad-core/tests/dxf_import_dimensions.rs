@@ -325,8 +325,8 @@ fn only_dimensions_that_match_their_picture_become_dimensions() {
             whole.clone()
                 + &g(0, "SOLID")
                 + &at(10, 0.0, 10.0)
-                + &at(11, 2.0, 10.3)
-                + &at(12, 2.0, 9.7),
+                + &at(11, 2.0, 10.2)
+                + &at(12, 2.0, 9.8),
         ),
         ("色", whole + &g(62, 3)),
     ] {
@@ -437,6 +437,14 @@ fn dimensions_in_blocks_show_what_the_file_shows() {
     let stretched = shown(&open(&insert(0.0, 1.0, 2.0)));
     assert_eq!(stretched.len(), 1);
     assert!(!stretched[0].2);
+    // 絵が無くても同じ。いろいろな倍率で置いたものは、どの値を出すかが決まらない。
+    let bare = part.clone() + &dim_40(0.0, "*D1", "") + &g(0, "ENDBLK");
+    let large = file(&style("S", ""), &bare, &insert(0.0, 3.0, 3.0));
+    assert_eq!(shown(&large), [("40.0".to_owned(), 7.5, true)]);
+    let two = insert(0.0, 1.0, 1.0) + &insert(500.0, 2.0, 2.0);
+    let both = file(&style("S", ""), &bare, &two);
+    assert_eq!(shown(&both), []);
+    assert_eq!(both.unread["DIMENSION"], 1);
     // 置いていないブロックは、そのままの大きさ。
     let unused = open("");
     let definition = unused.document.definitions().iter().next().unwrap().1;
