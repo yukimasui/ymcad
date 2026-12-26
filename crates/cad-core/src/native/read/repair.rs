@@ -8,6 +8,7 @@
 //! |---|---|
 //! | コンポーネントが自分を（直接・間接に）含む | 輪を閉じている配置だけを外す |
 //! | 図形のレイヤの番号が範囲外 | レイヤ 0 に付け直す |
+//! | 塗りの値が使えない（輪が潰れている、数が有限でない） | その塗りだけを外す |
 //!
 //! それ以外（途中で切れている、未知のタグ、定義の番号が範囲外、など）は今までどおり断る。
 //! 何が書いてあったのか分からないので、違う図面を黙って見せることになる。
@@ -17,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{DefinitionRecord, EntityRecord, GeomRecord};
+use crate::entity::Geometry;
 use crate::error::quoted_names;
 use crate::integrity::{closing_references, Reference};
 
@@ -24,12 +26,13 @@ use crate::integrity::{closing_references, Reference};
 pub(super) fn repair(
     groups: &[String],
     definitions: &mut [DefinitionRecord],
-    entities: &mut [EntityRecord],
+    entities: &mut Vec<EntityRecord>,
 ) -> Vec<String> {
     merge_same_named_groups(groups, entities);
     let cycles = break_cycles(definitions);
     let layers = missing_layers(definitions, entities);
-    cycles.into_iter().chain(layers).collect()
+    let hatches = drop_broken_hatches(definitions, entities);
+    cycles.into_iter().chain(layers).chain(hatches).collect()
 }
 
 /// 図形がインスタンスなら、参照している定義の番号。
@@ -103,6 +106,41 @@ fn remove_contents(def: &mut DefinitionRecord, gone: &BTreeSet<usize>) {
         // もともと指す先が無い束縛。直さずに残し、組み立てるときに断らせる。
         None => true,
     });
+}
+
+/// 使えない値の塗りを外す。塗りは絵の下地なので、1 つのために図面全体を開けなくするほうが困る。
+fn drop_broken_hatches(
+    definitions: &mut [DefinitionRecord],
+    entities: &mut Vec<EntityRecord>,
+) -> Option<String> {
+    let reason = |rec: &EntityRecord| match &rec.geom {
+        GeomRecord::Plain(Geometry::Hatch(h)) => h.validate_values().err(),
+        _ => None,
+    };
+    let mut reasons = Vec::new();
+    for def in definitions {
+        let mut gone = BTreeSet::new();
+        for (at, rec) in def.entities.iter().enumerate() {
+            if let Some(why) = reason(rec) {
+                gone.insert(at);
+                reasons.push(why);
+            }
+        }
+        if !gone.is_empty() {
+            remove_contents(def, &gone);
+        }
+    }
+    entities.retain(|rec| {
+        let why = reason(rec);
+        let is_ok = why.is_none();
+        reasons.extend(why);
+        is_ok
+    });
+    let first = reasons.first()?;
+    Some(format!(
+        "壊れた塗り {} 個を外しました（{first}）",
+        reasons.len()
+    ))
 }
 
 /// レイヤの番号が範囲外の図形を数える。レイヤ 0 に付け直すのは組み立てるとき。

@@ -77,6 +77,12 @@ fn reach(geom: &Geometry, from: Point2) -> f64 {
             .into_iter()
             .map(to)
             .fold(0.0, farther),
+        Geometry::Hatch(h) => {
+            let Aabb { min, max } = h.bbox();
+            let others = [Point2::new(min.x, max.y), Point2::new(max.x, min.y)];
+            let corners = [min, max].into_iter().chain(others);
+            corners.map(to).fold(0.0, farther)
+        }
         Geometry::Instance(i) => to(i.placement.origin),
     }
 }

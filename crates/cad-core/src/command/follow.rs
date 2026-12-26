@@ -352,7 +352,10 @@ impl Marks {
                 }
                 self.parts = parts;
             }
-            Geometry::Xline(_) | Geometry::Text(_) | Geometry::Dimension(_) => {}
+            Geometry::Xline(_)
+            | Geometry::Text(_)
+            | Geometry::Dimension(_)
+            | Geometry::Hatch(_) => {}
         }
     }
 

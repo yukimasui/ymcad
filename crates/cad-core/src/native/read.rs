@@ -34,16 +34,18 @@ use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::expr::{BinOp, Expr, Func1, Func2, ParamType, UnOp, MAX_LEVELS};
 use crate::geom::tolerance::eq_len;
-use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
+use crate::geom::{
+    Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, Polyline, Vec2, Xline,
+};
 use crate::layer::{AciColor, ColorSpec, LayerId, LineType};
 use crate::settings::DrawingSettings;
 use crate::text::{HAlign, Text, TextAlign, VAlign};
 
 use super::{
-    color_tag, dim_flags, dim_shape, expr_tag, kind, layer_flags, linetype, option_tag, param_type,
-    placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES,
-    VERSION_WITH_COMPONENTS, VERSION_WITH_DIMENSIONS, VERSION_WITH_PARAMS, VERSION_WITH_SETTINGS,
-    VERSION_WITH_TEXT,
+    color_tag, dim_flags, dim_shape, expr_tag, hatch_fill, kind, layer_flags, linetype, option_tag,
+    param_type, placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC, VERSION_WITH_BULGES,
+    VERSION_WITH_COMPONENTS, VERSION_WITH_DIMENSIONS, VERSION_WITH_HATCHES, VERSION_WITH_PARAMS,
+    VERSION_WITH_SETTINGS, VERSION_WITH_TEXT,
 };
 
 /// 読み取ったレイヤ 1 件。
@@ -438,6 +440,10 @@ fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
                 .map_err(|e| r.error(format!("寸法が妥当ではありません: {e}")))?;
             Ok(GeomRecord::Plain(Geometry::Dimension(Box::new(dimension))))
         }
+        // 使えない値の塗りは、`repair` がそれだけを外す。
+        kind::HATCH if version >= VERSION_WITH_HATCHES => {
+            Ok(GeomRecord::Plain(Geometry::Hatch(read_hatch(r)?)))
+        }
         kind::INSTANCE => {
             let definition_index = r.count()?;
             let origin = r.point()?;
@@ -481,6 +487,45 @@ fn read_geometry(r: &mut Reader<'_>, version: u32) -> Result<GeomRecord> {
         }
         other => Err(r.error(format!("未知の図形種別です: {other}"))),
     }
+}
+
+fn read_hatch(r: &mut Reader<'_>) -> Result<Hatch> {
+    let loop_count = r.count()?;
+    let mut loops = Vec::with_capacity(loop_count.min(r.remaining()));
+    for _ in 0..loop_count {
+        let count = r.count()?;
+        let mut vertices = Vec::with_capacity(count.min(r.remaining()));
+        for _ in 0..count {
+            vertices.push(PolyVertex::new(r.point()?, r.f64()?));
+        }
+        loops.push(Polyline::with_bulges(vertices, true));
+    }
+    let fill = match r.u8()? {
+        hatch_fill::SOLID => HatchFill::Solid,
+        hatch_fill::LINES => {
+            let count = r.count()?;
+            let mut lines = Vec::with_capacity(count.min(r.remaining()));
+            for _ in 0..count {
+                let angle = r.f64()?;
+                let base = r.point()?;
+                let offset = Vec2::new(r.f64()?, r.f64()?);
+                let dash_count = r.count()?;
+                let mut dashes = Vec::with_capacity(dash_count.min(r.remaining()));
+                for _ in 0..dash_count {
+                    dashes.push(r.f64()?);
+                }
+                lines.push(HatchLine {
+                    angle,
+                    base,
+                    offset,
+                    dashes,
+                });
+            }
+            HatchFill::Lines(lines)
+        }
+        other => return Err(r.error(format!("未知の塗り方です: {other}"))),
+    };
+    Ok(Hatch { loops, fill })
 }
 
 fn read_dimension(r: &mut Reader<'_>) -> Result<Dimension> {

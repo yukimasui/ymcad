@@ -32,7 +32,7 @@ pub(super) fn is_dimension(entity: &Entity) -> bool {
     matches!(entity.geom, Geometry::Dimension(_))
 }
 
-fn point(w: &mut Writer, code: i32, p: Point2) {
+pub(super) fn point(w: &mut Writer, code: i32, p: Point2) {
     w.pair_f64(code, p.x);
     w.pair_f64(code + 10, p.y);
 }

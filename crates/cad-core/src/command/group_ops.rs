@@ -250,6 +250,14 @@ impl ExplodeEntities {
                 let text = std::iter::once(Geometry::Text(parts.text));
                 pieces_like(entity, lines.chain(arcs).chain(fills).chain(text))
             }
+            // 模様は線になる。塗りつぶしと、細かすぎる模様は分解できない。
+            Geometry::Hatch(h) => pieces_like(
+                entity,
+                h.pattern_lines()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Geometry::Line),
+            ),
             Geometry::Line(_) | Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Xline(_) => {
                 Vec::new()
             }
