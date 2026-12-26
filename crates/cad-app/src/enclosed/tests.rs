@@ -5,7 +5,7 @@ use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, Polyline};
 use cad_core::{Document, Entity, Geometry, LayerId};
 
-use super::{fill, Duration, Enclosed, MANY};
+use super::{fill, Arc, Duration, Enclosed, Ordering, MANY};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -116,8 +116,14 @@ fn a_large_drawing_is_prepared_in_the_background() {
 
     assert!(enclosed.follow(at, &doc, 0.0).is_some(), "待たせない");
     assert!(enclosed.under_cursor().is_none());
+    let signal = || {
+        let state = enclosed.0.borrow();
+        Arc::clone(&state.building.as_ref().expect("並べている").stop.0)
+    };
+    let stopped = signal();
     add(&mut doc, &[p(40.0, 0.0), p(40.0, 100.0)], false);
     assert!(follow(&doc).is_some_and(|a| eq_len(a, 4000.0)));
+    assert!(stopped.load(Ordering::Relaxed), "前の図面の分はやめさせる");
 
     // 並べている間のクリックは、並べ終わるのを待って答える。
     doc.undo().expect("戻せるはず");
@@ -137,6 +143,11 @@ fn a_large_drawing_is_prepared_in_the_background() {
     same.apply(lines(MANY)).expect("追加できるはず");
     assert_eq!(same.revision(), other.revision());
     enclosed.follow(at, &same, 0.0);
+    let stopped = signal();
     enclosed.clear();
+    assert!(
+        stopped.load(Ordering::Relaxed),
+        "使わなくなった分はやめさせる"
+    );
     assert!(follow(&other).is_some_and(|a| eq_len(a, 5000.0)));
 }

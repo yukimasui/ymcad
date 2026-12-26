@@ -14,6 +14,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::panic::resume_unwind;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -79,6 +81,23 @@ pub fn closed_ring(geom: &Geometry) -> Option<Polyline> {
 #[derive(Debug, Default)]
 pub struct Enclosed(RefCell<State>);
 
+/// 別のスレッドで並べている途中。捨てると、やめさせる。
+#[derive(Debug)]
+struct Building {
+    thread: JoinHandle<Option<RegionIndex>>,
+    stop: StopOnDrop,
+}
+
+/// やめる合図。捨てると出る。
+#[derive(Debug, Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     /// `walls` の図面の版番号。まだ無ければ `None`。
@@ -86,7 +105,7 @@ struct State {
     /// 見えている線を、探せるように並べたもの。
     walls: RegionIndex,
     /// 別のスレッドで並べている、`walls` に入れるもの。
-    building: Option<JoinHandle<RegionIndex>>,
+    building: Option<Building>,
     /// 最後に見たカーソルの位置。
     cursor: Option<Point2>,
     /// カーソルが最後に動いた時刻 [秒]。
@@ -110,7 +129,7 @@ impl State {
     /// `doc` の線を並べる。図面が変わっていなければ何もしない。変わっていれば、前の図面の結果を捨てる。
     ///
     /// 線が多ければ、線の写しを別のスレッドへ渡して並べる。`cursor` があれば、そこを探すところまで
-    /// 任せる。並べている間に図面が変わったら、受け取らずに捨てる。
+    /// 任せる。並べている間に図面が変わったら、やめさせて捨てる。
     fn prepare(&mut self, cursor: Option<Point2>, doc: &Document) {
         if self.revision == Some(doc.revision()) {
             return;
@@ -128,19 +147,18 @@ impl State {
             return;
         }
         let shapes: Vec<_> = shapes.into_iter().map(Cow::into_owned).collect();
-        self.building = Some(std::thread::spawn(move || {
-            let mut walls = RegionIndex::new(&shapes);
-            if let Some(at) = cursor {
-                // 答えは使わない。求めた交点が残るので、次に近くを探すのが速くなる。
-                walls.preview(at, ALLOWED_GAP);
-            }
-            walls
-        }));
+        let stop = StopOnDrop::default();
+        let signal = Arc::clone(&stop.0);
+        let thread = std::thread::spawn(move || {
+            RegionIndex::new_unless(&signal, &shapes, cursor, ALLOWED_GAP)
+        });
+        self.building = Some(Building { thread, stop });
     }
 
     /// 線を並べ終えているか。
     fn is_ready(&mut self) -> bool {
-        if self.building.as_ref().is_some_and(JoinHandle::is_finished) {
+        let is_finished = |building: &Building| building.thread.is_finished();
+        if self.building.as_ref().is_some_and(is_finished) {
             self.wait();
         }
         self.building.is_none()
@@ -148,8 +166,10 @@ impl State {
 
     /// 線を並べ終えるまで待つ。
     fn wait(&mut self) {
-        if let Some(building) = self.building.take() {
-            self.walls = building.join().unwrap_or_else(|why| resume_unwind(why));
+        if let Some(Building { thread, stop }) = self.building.take() {
+            let built = thread.join().unwrap_or_else(|why| resume_unwind(why));
+            self.walls = built.expect("まだ、やめさせていない");
+            drop(stop);
         }
     }
 

@@ -1,4 +1,5 @@
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{RegionError, RegionIndex, RegionShape};
 use crate::entity::Geometry;
@@ -464,6 +465,38 @@ fn a_huge_grid_gives_up_instead_of_freezing() {
     // 升目の中なら、すぐに見つかる。
     let cell = index.find(p(500.0, 500.0), 0.0).unwrap();
     assert!((cell.area() - 1.0).abs() < CLOSE);
+}
+
+/// 合図が出たら、並べている間でも、探している間でもやめる。出なければ、ふつうに作ったものと同じ。
+#[test]
+fn preparing_stops_when_told_to() {
+    let g: Vec<Geometry> = (0..60)
+        .flat_map(|k| {
+            let k = f64::from(k);
+            [line(k, -1.0, k, 60.0), line(-1.0, k, 60.0, k)]
+        })
+        .collect();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let at = p(30.5, 20.5);
+    let mut index = RegionIndex::new_unless(&stop, &g, Some(at), 0.0).unwrap();
+    let known = index.net.size();
+    assert!(known > 0, "もう探してある");
+    assert!((index.find(at, 0.0).unwrap().area() - 1.0).abs() < CLOSE);
+    assert_eq!(index.net.size(), known, "求め直さない");
+
+    // 途中まで並べた所で合図が出る。
+    let mut taken = 0;
+    let shapes = g.iter().inspect(|_| {
+        taken += 1;
+        stop.store(taken == 10, Ordering::Relaxed);
+    });
+    assert!(RegionIndex::new_unless(&stop, shapes, Some(at), 0.0).is_none());
+    assert_eq!(taken, 10, "残りは並べない");
+
+    let mut index = RegionIndex::new(&g);
+    index.net.stop = Some(std::sync::Arc::clone(&stop));
+    assert!(index.preview(at, 0.0).is_none(), "探している間");
+    assert!(index.net.size() < known);
 }
 
 #[test]

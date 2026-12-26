@@ -21,6 +21,8 @@ pub(super) mod tree;
 mod walk;
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use super::tolerance::{gt_len, len_tolerance};
 use super::trim::meet::{along, blades, Blade, Carrier};
@@ -240,7 +242,29 @@ impl RegionIndex {
     /// コンポーネントの配置は、中身に展開してから渡す（定義を引かないので、そのままでは線にならない）。
     #[must_use]
     pub fn new<'a>(geoms: impl IntoIterator<Item = &'a Geometry>) -> Self {
-        let lines = Lines::new(geoms);
+        Self::of(Lines::new(geoms))
+    }
+
+    /// 別のスレッドで作るときの [`Self::new`]。`at` があれば、そこを囲む所を 1 度探しておく（求めた交点が
+    /// 残るので、次に近くを探すのが速い）。`stop` が真になったら、途中でやめて `None` を返す。
+    #[must_use]
+    pub fn new_unless<'a>(
+        stop: &Arc<AtomicBool>,
+        geoms: impl IntoIterator<Item = &'a Geometry>,
+        at: Option<Point2>,
+        gap: f64,
+    ) -> Option<Self> {
+        let is_stopped = || stop.load(Ordering::Relaxed);
+        let mut index = Self::of(Lines::new_unless(&is_stopped, geoms)?);
+        if let Some(at) = at {
+            index.net.stop = Some(Arc::clone(stop));
+            index.preview(at, gap);
+            index.net.stop = None;
+        }
+        (!is_stopped()).then_some(index)
+    }
+
+    fn of(lines: Lines) -> Self {
         Self {
             net: Net::new(&lines),
             faces: Faces::new(0),
@@ -401,8 +425,19 @@ fn enclosing(
 
 impl Lines {
     fn new<'a>(geoms: impl IntoIterator<Item = &'a Geometry>) -> Self {
+        Self::new_unless(&|| false, geoms).expect("やめる合図は出ない")
+    }
+
+    /// `is_stopped` が真になったら、途中でやめて `None` を返す。
+    fn new_unless<'a>(
+        is_stopped: &dyn Fn() -> bool,
+        geoms: impl IntoIterator<Item = &'a Geometry>,
+    ) -> Option<Self> {
         let mut curves = Vec::new();
         for geom in geoms {
+            if is_stopped() {
+                return None;
+            }
             let whole = curves.len();
             let is_round = matches!(geom, Geometry::Arc(_) | Geometry::Circle(_));
             blades(geom, |blade| {
@@ -424,7 +459,10 @@ impl Lines {
             .filter_map(|(i, c)| Some((c.leftmost(join)?, i)))
             .collect();
         by_left.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.1.cmp(&b.1)));
-        Self {
+        if is_stopped() {
+            return None;
+        }
+        Some(Self {
             tree: Tree::new(boxes(&curves, 0)),
             xlines: (0..drawn).filter(|i| curves[*i].ends().is_none()).collect(),
             curves,
@@ -433,7 +471,7 @@ impl Lines {
             links: Vec::new(),
             link_tree: Tree::new(Vec::new()),
             join,
-        }
+        })
     }
 
     /// 短い順に並んだつなぎを、線に加える。
