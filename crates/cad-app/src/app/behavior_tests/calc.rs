@@ -1,8 +1,11 @@
 //! 数値を打つ所での計算（Issue #135、ADR-0073）。
 
+use cad_core::expr::Value;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::Point2;
+use cad_core::Geometry;
 use egui::Key;
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::{
@@ -170,4 +173,41 @@ fn a_click_confirms_the_calculated_distance() {
     let drawn = lines(&h);
     assert_eq!(drawn.len(), 2, "{:?}", history(&h));
     assert!(eq_len(drawn[1].a.y, 12.5), "{:?}", drawn[1]);
+}
+
+/// コンポーネントのパネルの、パラメータの値の欄にも式を使える。束縛にはならず、答えの値が入る。
+#[test]
+fn a_parameter_value_can_be_an_expression() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    for text in ["L", "0,0", "100,0"] {
+        type_text(&mut h, text);
+        press(&mut h, Key::Enter);
+    }
+    press(&mut h, Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    for text in ["COMPONENT", "0,0", "部品", "PARAM", "部品", "幅", "900"] {
+        type_text(&mut h, text);
+        press(&mut h, Key::Enter);
+    }
+    press(&mut h, Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    app.component_panel.toggle();
+    settle(&mut h);
+    let field = h
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|n| n.value().is_some_and(|v| v.starts_with("900")))
+        .expect("幅の欄")
+        .rect();
+    click(&mut h, field.center());
+    type_text(&mut h, "100/3");
+    press(&mut h, Key::Enter);
+    let (_, placed) = h.state().doc.entities().iter().last().expect("配置");
+    let Geometry::Instance(placed) = &placed.geom else {
+        panic!("配置ではない");
+    };
+    let expected = Value::Number(100.0 / 3.0);
+    assert_eq!(placed.overrides.get("幅"), Some(&expected));
 }
