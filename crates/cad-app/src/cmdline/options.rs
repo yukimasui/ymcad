@@ -42,6 +42,8 @@ pub(super) struct Pressed {
     prompt: String,
     /// 押して替わった先のプロンプト。
     next: Option<String>,
+    /// ボタンの字をキーだけにしていたら、そのときの行の幅。
+    short_in: Option<f32>,
 }
 
 /// 押した所に来るもの。
@@ -187,13 +189,15 @@ impl CommandLine {
         prompt_text: &str,
         is_alone: bool,
     ) -> Option<Act> {
+        #[cfg(test)]
+        self.drawn_choices.clear();
         let read = prompt::parse(prompt_text);
         let mut choices = from_prompt(&read, self.more_choices);
         // 押しても断られる `Enter` は、書いておくだけにする。
         let enter = choices.iter().position(|c| c.act == Act::Enter);
         let note = enter.filter(|_| self.enter_on_canvas).map(|i| {
             let does = choices.remove(i).text;
-            format!("図面の上で {does}")
+            format!("図面の上の {does}")
         });
         if choices.is_empty() {
             self.pressed_choice = None;
@@ -232,7 +236,16 @@ impl CommandLine {
         } else {
             text_width(ui, "元に戻す(U)") + 2.0 * PAD + GAP
         };
-        if total(&texts) + min_head > room {
+        let placed = self.pressed_choice.take().and_then(|mut pressed| {
+            let place = pressed.place(&choices, prompt_text)?;
+            Some((place, pressed))
+        });
+        // 押して値の字が短くなっても、キーだけのボタンを元の字に戻さない。戻すと、並びが全部動く。
+        let was_short = placed.as_ref().and_then(|(_, pressed)| pressed.short_in);
+        let is_short =
+            total(&texts) + min_head > room || was_short.is_some_and(|before| room <= before);
+        let short_in = is_short.then_some(room);
+        if is_short {
             for (c, text) in choices.iter().zip(&mut texts) {
                 let key = match &c.act {
                     Act::Key(key) => key,
@@ -247,13 +260,12 @@ impl CommandLine {
         room -= note.as_ref().map_or(0.0, |(width, _)| *width);
         let left = ui.cursor().left();
         // 押した所に置くための、指示の文の幅。
-        let kept_head = self.pressed_choice.take().and_then(|mut pressed| {
-            let place = pressed.place(&choices, prompt_text)?;
+        let kept_head = placed.map(|(place, pressed)| {
             let rect = pressed.rect;
             self.pressed_choice = Some(pressed);
             let first = usize::from(has_undo);
             let head_left = left + total(&texts[..first]);
-            Some(match place {
+            match place {
                 Place::Same(i) => {
                     texts[i].1 = texts[i].1.max(rect.width());
                     rect.left() - head_left - total(&texts[first..i])
@@ -264,7 +276,7 @@ impl CommandLine {
                     let fits_after = after + total(&texts) <= room;
                     [before, after][usize::from(fits_after || before < min_head)]
                 }
-            })
+            }
         });
         // 2 行目からは、打ち方の例。1 行目だけを縮める。
         let rest = prompt_text.split_once('\n').map_or("", |(_, rest)| rest);
@@ -307,6 +319,8 @@ impl CommandLine {
                 Act::Enter => format!("{}（Enter・右クリックと同じ）", c.name),
             };
             let button = button.on_hover_text(same);
+            #[cfg(test)]
+            self.drawn_choices.push((c.clone(), button.rect));
             if button.clicked() {
                 // `Enter` は、段階ごとに意味が違う。場所を取っておくほど続けて押すものでもない。
                 let stays = c.act != Act::Enter && !c.is_undo();
@@ -316,6 +330,7 @@ impl CommandLine {
                     rect: button.rect,
                     prompt: prompt_text.to_owned(),
                     next: None,
+                    short_in,
                 });
                 pressed = Some(c.act);
             }
