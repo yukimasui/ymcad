@@ -282,6 +282,12 @@ const ITEMS: &[Item] = &[
         parse_switch,
         format_switch
     ),
+    item!(
+        "copy_in_a_row",
+        tools.array.in_a_row,
+        parse_count,
+        format_count
+    ),
     // 図面に合わせて決める（まだ決めていない）高さは `auto`、折り返さないのは 0。
     item!(
         "text_height",
@@ -730,6 +736,7 @@ mod tests {
                     around: 12,
                     sweep_deg: -90.0,
                     turns: false,
+                    in_a_row: 7,
                 },
                 text: TextSettings {
                     height: Some(2.5),

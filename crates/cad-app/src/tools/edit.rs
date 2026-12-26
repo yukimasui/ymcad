@@ -1,10 +1,10 @@
 //! 編集コマンドとビュー操作コマンド。
 
 use cad_core::command::{
-    CopyEntities, CornerEntities, CornerKind, CornerTarget, CreateGroup, CutEdges, DeleteEntities,
-    ExplodeEntities, ExtendEntities, MacroCommand, MirrorCopyEntities, MirrorEntities,
-    MoveEntities, Picked, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
-    StretchEntities, TrimEntities, Ungroup,
+    ArrayEntities, CopyEntities, CornerEntities, CornerKind, CornerTarget, CreateGroup, CutEdges,
+    DeleteEntities, ExplodeEntities, ExtendEntities, MacroCommand, MirrorCopyEntities,
+    MirrorEntities, MoveEntities, Picked, RotateCopyEntities, RotateEntities, ScaleCopyEntities,
+    ScaleEntities, StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::geom::corner::{can_corner, picked_part, CornerChange};
 use cad_core::geom::tolerance::is_zero_len;
@@ -17,7 +17,9 @@ use crate::editing::EditSession;
 use crate::properties::fmt_short;
 use crate::selection;
 
+use super::array::{all_outer, ghosts};
 use super::offset::reason;
+use super::row::{Row, RowPlan};
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 
 /// 選択したオブジェクトを削除する。
@@ -124,6 +126,64 @@ impl Tool for MoveTool {
 pub struct CopyTool {
     base: Option<Point2>,
     copies: usize,
+    /// 等間隔に並べる途中（`A`）。
+    row: Option<Row>,
+}
+
+impl CopyTool {
+    /// 等間隔に並べて、続ける。
+    fn put_row(&mut self, plan: &RowPlan, ctx: &ToolCtx<'_>) -> StepOutcome {
+        let sources = ctx.selection.to_vec();
+        if sources.is_empty() {
+            return StepOutcome::Finish;
+        }
+        if let Some(why) = plan.refusal(ctx) {
+            return StepOutcome::Reject(why);
+        }
+        let mut settings = ctx.settings;
+        settings.array.in_a_row = plan.count;
+        let places = plan.places();
+        self.copies += places.len();
+        self.row = None;
+        let cmd = ArrayEntities::new("COPY", sources, places);
+        StepOutcome::ApplyAndRemember(Box::new(cmd), settings)
+    }
+
+    /// 等間隔に並べる途中の入力。
+    fn step_row(
+        &mut self,
+        mut row: Row,
+        base: Point2,
+        input: StepInput,
+        ctx: &ToolCtx<'_>,
+    ) -> StepOutcome {
+        let plan = match input {
+            StepInput::Word(w) if w == "F" => {
+                row.turn_over();
+                self.row = Some(row);
+                return StepOutcome::Continue;
+            }
+            StepInput::Word(w) => return StepOutcome::Reject(format!("不明なオプションです: {w}")),
+            StepInput::Point(p) if !row.is_counting() => {
+                if let Err(why) = row.place(p - base) {
+                    return StepOutcome::Reject(why);
+                }
+                self.row = Some(row);
+                return StepOutcome::Continue;
+            }
+            StepInput::Point(p) => row.plan(None, base, Some(p)),
+            StepInput::Number(n) if row.is_counting() => row.plan(Some(n), base, None),
+            StepInput::Enter => Ok(row.again(&ctx.settings)),
+            StepInput::Number(_) | StepInput::Entity { .. } | StepInput::SelectionReady => {
+                return StepOutcome::Reject("点を指定してください".to_owned());
+            }
+        };
+        match plan {
+            Ok(Some(plan)) => self.put_row(&plan, ctx),
+            Ok(None) => StepOutcome::Finish,
+            Err(why) => StepOutcome::Reject(why),
+        }
+    }
 }
 
 impl Tool for CopyTool {
@@ -136,9 +196,17 @@ impl Tool for CopyTool {
             "基点を指定:".to_owned()
         } else if self.copies == 0 {
             // まだ 1 つも置いていないので、`Enter` で終えると何もしないのと同じになる。
-            "目的点を指定:".to_owned()
+            "目的点を指定 [等間隔に並べる(A)]:".to_owned()
         } else {
-            format!("目的点を指定 <Enter で終了> (複写 {} 個):", self.copies)
+            let n = self.copies;
+            format!("目的点を指定 [等間隔に並べる(A)] <Enter で終了> (複写 {n} 個):")
+        }
+    }
+
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
+        match &self.row {
+            Some(row) => row.prompt_with(settings),
+            None => self.prompt(),
         }
     }
 
@@ -153,9 +221,21 @@ impl Tool for CopyTool {
     /// 基点を指定した後の目的点は、基点からの長さ・角度で指定できる。
     fn dimension_base(&self) -> Option<Point2> {
         self.base
+            .filter(|_| !self.row.is_some_and(|row| row.is_counting()))
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        self.row.is_some_and(|row| row.is_counting())
+    }
+
+    fn asks_option(&self) -> bool {
+        self.row.is_some()
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if let (Some(row), Some(base)) = (self.row, self.base) {
+            return self.step_row(row, base, input, ctx);
+        }
         match input {
             StepInput::SelectionReady => StepOutcome::Continue,
             StepInput::Point(p) => {
@@ -176,6 +256,10 @@ impl Tool for CopyTool {
                 )))
             }
             StepInput::Enter => StepOutcome::Finish,
+            StepInput::Word(w) if w == "A" && self.base.is_some() => {
+                self.row = Some(Row::default());
+                StepOutcome::Continue
+            }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Number(_) => StepOutcome::Reject("点を指定してください".to_owned()),
             StepInput::Entity { .. } => {
@@ -185,7 +269,16 @@ impl Tool for CopyTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        if let (Some(row), Some(base)) = (self.row.filter(Row::is_counting), self.base) {
+            let plan = row.plan(ctx.typed, base, Some(cursor)).ok().flatten();
+            let plan = plan.filter(|plan| plan.refusal(ctx).is_none());
+            return plan.map_or_else(Vec::new, |plan| ghosts(&all_outer(plan.places()), ctx));
+        }
         translated_selection(self.base, cursor, ctx)
+    }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        self.row?.readout(self.base?, cursor, ctx)
     }
 }
 

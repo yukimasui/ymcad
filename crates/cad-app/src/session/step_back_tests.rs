@@ -317,6 +317,10 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("COPYBASE", picked(&[])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (
+            "COPY",
+            picked(&[T("0,0"), T("A"), T("F"), T("0,100"), T("F")]),
+        ),
+        (
             "STRETCH",
             vec![
                 X((-1.0, -1.0), (1.0, 1.0)),

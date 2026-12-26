@@ -68,3 +68,20 @@ fn ui_snapshot_array_ring() {
     type_text(&mut h, "5");
     shot(&mut h, "array_g_typed_upright");
 }
+
+/// COPY の等間隔: 次の 1 個の位置から・最後の 1 個の位置までを等分。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_copy_row() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    all(&mut h, &["REC", "20,60", "40,75"]);
+    all(&mut h, &["CO", "ALL", "", "20,60"]);
+    shot(&mut h, "copy_a_target");
+    all(&mut h, &["A", "@35,0"]);
+    point(&mut h, 200.0, 70.0);
+    shot(&mut h, "copy_b_next");
+    all(&mut h, &["F"]);
+    type_text(&mut h, "4");
+    shot(&mut h, "copy_c_last_typed");
+}

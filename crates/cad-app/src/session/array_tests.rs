@@ -292,3 +292,70 @@ fn copies_that_would_all_overlap_are_refused() {
     feed(&mut s, &mut doc, "4");
     assert_eq!(doc.entities().len(), 4);
 }
+
+// ---- COPY の等間隔 -------------------------------------------------------------
+
+/// `次の 1 個` は指した間隔で、`最後の 1 個` は指した所までを等分して並ぶ。個数を決める段階で切り替えても、
+/// 仮の形と結果が同じになる。
+#[test]
+fn copy_puts_a_row_by_the_next_or_the_last_position() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    for text in ["CO", "0,0", "A", "30,0"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let far = p(89.0, 3.0);
+    s.set_cursor(Some(far));
+    assert_eq!(s.preview(Some(far), &doc).len(), 3);
+    assert_eq!(
+        s.readout(Some(far), &doc).as_deref(),
+        Some("4 個（間隔 30）")
+    );
+    click(&mut s, &mut doc, far);
+    let row = [(0.0, 0.0), (30.0, 0.0), (60.0, 0.0), (90.0, 0.0)];
+    assert_eq!(starts(&doc), row);
+    assert_eq!(s.active_command(), Some("COPY"), "続けて置ける");
+    assert!(s.prompt().contains("複写 3 個"), "{}", s.prompt());
+
+    // 途中の Ctrl+Z は、並べた分をまとめて戻す。
+    feed(&mut s, &mut doc, "UNDO");
+    assert_eq!(starts(&doc).len(), 1);
+    s.cancel();
+
+    s.select_all(&doc);
+    for text in ["CO", "0,0", "A", "30,0", "F"] {
+        feed(&mut s, &mut doc, text);
+    }
+    // 10 の所に次の 1 個が来る → 30 までを 3 等分。
+    s.set_cursor(Some(p(11.0, 0.0)));
+    assert_eq!(
+        s.readout(Some(p(11.0, 0.0)), &doc).as_deref(),
+        Some("4 個（間隔 10）")
+    );
+    enter(&mut s, &mut doc);
+    let split = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0)];
+    assert_eq!(starts(&doc), split, "前の 4 個");
+}
+
+/// 打った個数は、クリックで決めても使われる。並べられない数は、そのまま待つ。
+#[test]
+fn copy_uses_the_typed_count_and_refuses_what_cannot_be_placed() {
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    for text in ["CO", "0,0", "A"] {
+        feed(&mut s, &mut doc, text);
+    }
+    feed(&mut s, &mut doc, "0,0");
+    assert_eq!(last_error(&s), Some("基点と同じ点です"));
+    feed(&mut s, &mut doc, "10,0");
+    for (text, why) in [
+        ("1", "並べる個数は 2 以上を指定してください"),
+        ("2.5", "個数は 1 以上の整数を指定してください"),
+        ("60000", "多すぎます（この図形は 50001 個まで並べられます）"),
+    ] {
+        feed(&mut s, &mut doc, text);
+        assert_eq!(last_error(&s), Some(why));
+        assert_eq!(doc.entities().len(), 1);
+    }
+    s.cmdline.fill_input("5".to_owned());
+    click(&mut s, &mut doc, p(200.0, 0.0));
+    assert_eq!(doc.entities().len(), 5);
+}

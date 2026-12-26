@@ -12,7 +12,7 @@ use cad_core::Geometry;
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::properties::{fmt_compact, fmt_short};
 
-/// ARRAY で覚えておく値。間隔と個数の 0 は、まだ決めていない。
+/// ARRAY と、COPY の等間隔で覚えておく値。間隔と個数の 0 は、まだ決めていない。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArraySettings {
     /// 円形に並べるか。
@@ -31,6 +31,8 @@ pub struct ArraySettings {
     pub sweep_deg: f64,
     /// 円形に並べるとき、図形も回すか。
     pub turns: bool,
+    /// COPY の等間隔の個数。
+    pub in_a_row: u32,
 }
 
 impl Default for ArraySettings {
@@ -44,6 +46,7 @@ impl Default for ArraySettings {
             around: 0,
             sweep_deg: FULL_TURN,
             turns: true,
+            in_a_row: 0,
         }
     }
 }
@@ -63,7 +66,7 @@ const MAX_BOXES: usize = 1_000;
 /// 片方の向きだけに並べるとみなす、カーソルのずれ [px]。
 const STRAIGHT_PX: f64 = 4.0;
 
-const TOO_FEW: &str = "並べる個数は 2 以上を指定してください";
+pub(super) const TOO_FEW: &str = "並べる個数は 2 以上を指定してください";
 
 const NOT_WHOLE: &str = "個数は 1 以上の整数を指定してください";
 
@@ -88,7 +91,7 @@ pub(super) fn typed_count(v: f64) -> Result<u32, String> {
     clippy::cast_sign_loss,
     reason = "範囲の外は端の値になる"
 )]
-fn to_count(v: f64) -> u32 {
+pub(super) fn to_count(v: f64) -> u32 {
     v.round() as u32
 }
 
@@ -140,7 +143,7 @@ impl Grid {
 }
 
 /// `from` から `to` まで、間隔 `step` で何個ぶんか。並べる向きは `to` の側にする。間隔が 0 なら 1 個。
-fn along(from: f64, to: f64, step: f64) -> (f64, u32) {
+pub(super) fn along(from: f64, to: f64, step: f64) -> (f64, u32) {
     if is_zero_len(step) {
         return (0.0, 1);
     }
