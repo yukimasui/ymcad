@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+pub mod drawings;
+
 /// テスト用の一時ディレクトリ。`Drop` で中身ごと消す。
 ///
 /// 最後に `remove_dir_all` を書く形だと、途中の `assert!` で落ちたときに残る（PR #42 のレビュー）。
