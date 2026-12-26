@@ -24,6 +24,7 @@ pub mod hint;
 pub mod history;
 pub mod history_all;
 pub mod keys;
+pub mod options;
 pub mod prompt;
 
 use std::collections::VecDeque;
@@ -343,6 +344,16 @@ pub struct CommandLine {
     refused_copy: Option<DrawingKey>,
     /// 動的入力のそばのヒント（Issue #27）。
     hint: HintView,
+    /// プロンプトに書ききれない選択肢（[`Self::set_choices`]）。
+    more_choices: &'static [(&'static str, &'static str)],
+    /// 画面下の選択肢を押せるか（[`Self::set_choices`]）。
+    choices_pressable: bool,
+    /// `Enter` は図面の上でだけ効くか（[`Self::set_choices`]）。
+    enter_on_canvas: bool,
+    /// 最後に押した選択肢。段階が替わっても、同じ所に別のものが来ないように並べる。
+    pressed_choice: Option<options::Pressed>,
+    /// 次に入力欄を描くとき、文字の取り消しで戻れる先を捨てる（[`Self::offer_text`]）。
+    forget_typing: bool,
     /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
     #[cfg(test)]
     input_rect: Option<egui::Rect>,
@@ -486,6 +497,11 @@ impl CommandLine {
                 #[cfg(test)]
                 shown: None,
             },
+            more_choices: &[],
+            choices_pressable: true,
+            enter_on_canvas: false,
+            pressed_choice: None,
+            forget_typing: false,
             #[cfg(test)]
             input_rect: None,
             #[cfg(test)]
@@ -615,6 +631,13 @@ impl CommandLine {
         self.recent_error = None;
     }
 
+    /// いまの操作を断ったか（[`Self::dismiss_error`] の後に、エラーを出したか）。
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        let last = self.recent_error.as_ref();
+        last.is_some_and(|e| e.kind == LineKind::Error)
+    }
+
     /// 動的入力（カーソル横の入力欄）がオンか。
     #[must_use]
     pub fn is_dynamic(&self) -> bool {
@@ -666,6 +689,7 @@ impl CommandLine {
     pub fn offer_text(&mut self, text: String) {
         self.given.clone_from(&text);
         self.put_back(text);
+        self.forget_typing = true;
     }
 
     /// 断った入力を、打ち直せるように戻す。
@@ -683,6 +707,12 @@ impl CommandLine {
     /// 始めから入れてある文字を変えてあるか。
     fn has_changed_given(&self) -> bool {
         !self.given.is_empty() && self.input != self.given
+    }
+
+    /// 打ちかけの文字があるか。始めから入れてある文字のままなら、打っていない。
+    #[must_use]
+    pub fn is_half_typed(&self) -> bool {
+        self.has_input() && (self.given.is_empty() || self.has_changed_given())
     }
 
     /// 寸法入力に参加しているツールの基点を伝える。[`Self::begin_frame`] の前に毎フレーム呼ぶ。
@@ -925,28 +955,49 @@ impl CommandLine {
     ///
     /// `prompt` … 実行中コマンドの案内（例: `線分の始点を指定:`）。
     /// `room` … 履歴に使ってよい高さ [px]
-    pub fn show_bottom(&mut self, ui: &mut egui::Ui, prompt: &str, room: f32) {
+    ///
+    /// プロンプトの選択肢が押されたら返す（[`options`]）。
+    pub fn show_bottom(
+        &mut self,
+        ui: &mut egui::Ui,
+        prompt: &str,
+        room: f32,
+    ) -> Option<options::Act> {
         self.show_history(ui, room);
         if self.dynamic.frame_enabled {
             // プロンプトは下にも残す。カーソル横を見落としても、履歴の続きとして読める。
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 ui.set_min_height(input_row_height(ui));
-                ui.monospace(prompt);
-                ui.weak(egui::RichText::new("（入力はカーソル横  F12 で切替）").small());
+                let pressed = self.show_prompt(ui, prompt, true);
+                let note = egui::RichText::new("（入力はカーソル横  F12 で切替）").small();
+                let note = egui::Label::new(note.weak()).truncate();
+                ui.add(note);
+                pressed
             });
-            return;
+            return row.inner;
         }
         self.show_suggestions(ui);
 
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.set_min_height(input_row_height(ui));
-            ui.monospace(prompt);
+            let pressed = self.show_prompt(ui, prompt, false);
             if let Some(note) = &self.note {
                 ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
             }
             self.show_composing_badge(ui);
             self.show_input(ui, f32::INFINITY, None);
+            pressed
         });
+        row.inner
+    }
+
+    /// `Enter` が、空の `Enter` の意味（`<Enter で終了>`）でなく、打った文字か固定した値で決めるか。
+    fn enter_confirms(&self) -> bool {
+        let values = || {
+            let buffer = dimension::classify(&self.input);
+            self.dimension_active() && self.dim.state.enter_values(buffer).is_some()
+        };
+        !self.composing && (self.has_input() || values())
     }
 
     /// 変換中は確定処理を止めているので、その旨をユーザーに見せる。
@@ -970,7 +1021,9 @@ impl CommandLine {
         // 空の欄からは、文字の取り消しで前に戻れないようにする。`TextEdit` は確定して空にした後も
         // 前の文字を覚えていて、打ちかけの文字を Ctrl+Z で消そうとすると、確定済みの `0,0` や
         // `LINE` が順に出てくる。空の欄の Ctrl+Z は図面の取り消しなので、戻る先は要らない（ADR-0052）。
-        if self.input.is_empty() {
+        //
+        // 始めから入れてある文字も、その前（空の欄や、前のコマンドで打った文字）へは戻さない。
+        if std::mem::take(&mut self.forget_typing) || self.input.is_empty() {
             if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
                 state.clear_undoer();
                 state.store(ui.ctx(), id);
@@ -1175,7 +1228,15 @@ impl CommandLine {
                 // 広げないと長いプロンプトが前フレームの幅で折り返される。
                 ui.set_max_width(DYN_MAX_WIDTH.min(canvas.width()));
                 floating_frame(ui).show(ui, |ui| {
-                    ui.label(egui::RichText::new(prompt).color(ui.visuals().strong_text_color()));
+                    let shown = prompt::fold(prompt, ui.available_width(), |text| {
+                        let (text, font) =
+                            (text.to_owned(), egui::TextStyle::Body.resolve(ui.style()));
+                        let galley = ui
+                            .painter()
+                            .layout_no_wrap(text, font, egui::Color32::WHITE);
+                        galley.size().x
+                    });
+                    ui.label(egui::RichText::new(shown).color(ui.visuals().strong_text_color()));
                     ui.horizontal(|ui| {
                         if fields {
                             self.show_dimension_fields(ui, live);

@@ -338,6 +338,8 @@ pub struct CadApp {
     typed_at: Option<egui::Pos2>,
     /// 直近フレームのカーソル位置（モデル座標）。
     cursor_model: Option<Point2>,
+    /// 選択肢の `Enter` をボタンで押した所（[`Self::notice_stir`]）。
+    rest_at: Option<egui::Pos2>,
     /// 読み込めた日本語フォントの情報。読み込めなかった場合は `None`。
     font_status: Option<String>,
     /// 描画時間の実測。
@@ -402,6 +404,7 @@ impl CadApp {
             idle_click: false,
             typed_at: None,
             cursor_model: None,
+            rest_at: None,
             font_status,
             draw_timer: DrawTimer::new(),
             frame_stats: std::env::var_os(FRAME_STATS).is_some_and(|v| v == "1"),
@@ -762,15 +765,43 @@ impl CadApp {
 
     /// `history_room` … 履歴に使ってよい高さ [px]。
     fn command_area(&mut self, ui: &mut egui::Ui, history_room: f32) {
+        self.session.follow_drawing(&self.doc);
         let prompt = self.session.prompt();
         self.session.cmdline.set_note(self.session.aim_note());
-        self.session.cmdline.show_bottom(ui, &prompt, history_room);
+        let more = self.session.more_choices();
+        let pressable = self.session.text_entry().is_none() && !self.files.is_modal();
+        let on_canvas = self.session.enter_needs_cursor();
+        self.session.cmdline.set_choices(more, pressable, on_canvas);
+        let pressed = self.session.cmdline.show_bottom(ui, &prompt, history_room);
+        if let Some(act) = pressed {
+            self.press_choice(&act);
+            ui.ctx().request_repaint();
+        }
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
         if !self.session.cmdline.frame_is_dynamic() {
             let submission = self.session.cmdline.finish_frame();
             self.apply_submission(submission);
         }
+    }
+
+    /// 選択肢を押した所からマウスが動いたら、`Session` に伝える。手の震えは数えない。
+    fn notice_stir(&mut self, ctx: &egui::Context) {
+        const SLOP: f32 = 6.0;
+        let pos = ctx.input(|i| i.pointer.latest_pos());
+        let Some(pos) = pos.filter(|_| self.session.is_resting()) else {
+            self.rest_at = None;
+            return;
+        };
+        if self.rest_at.get_or_insert(pos).distance(pos) > SLOP {
+            self.session.stir();
+        }
+    }
+
+    /// プロンプトの選択肢を押した。
+    fn press_choice(&mut self, act: &crate::cmdline::options::Act) {
+        self.session.press_choice(act, &mut self.doc);
+        self.drain_session_actions();
     }
 
     /// カーソル横の入力欄を描き、確定操作を実行する（動的入力がオンのときだけ）。
@@ -781,6 +812,7 @@ impl CadApp {
             return;
         }
         // キャンバスでのクリックでツールが進んでいるかもしれないので、ここで取り直す。
+        self.session.follow_drawing(&self.doc);
         let prompt = self.session.prompt();
         let tool_active = self.session.has_active_tool();
         // 寸法入力の欄のライブ値。固定をかけた後のカーソル（＝ラバーバンドの先）から測る。
@@ -1126,6 +1158,7 @@ impl CadApp {
             .hover_pos()
             .map(|p| self.viewport.screen_to_model(p));
 
+        self.notice_stir(ui.ctx());
         self.session.set_unsnapped(raw_cursor);
 
         // スナップは点の入力を待っているときだけ効かせる。
@@ -1718,7 +1751,7 @@ impl CadApp {
             return;
         }
         if shift && self.session.wants_snap() {
-            self.context_menu.open_aim(pos);
+            self.context_menu.open_aim(pos, &self.session.choices());
             return;
         }
         // ふつうの右クリック（`Enter`）にすると、コマンドが終わる。
@@ -1753,7 +1786,9 @@ impl CadApp {
         let targets = self.session.menu_layers(&self.doc);
         let is_locked = |id| self.doc.layers().get(id).is_some_and(|l| l.locked);
         let history = self.doc.history();
+        let choices = self.session.choices();
         let now = context_menu::Situation {
+            choices: &choices,
             layer_count: targets.len(),
             is_away: self.session.menu_is_away(),
             on_locked: targets.iter().any(|id| is_locked(*id)),
@@ -1794,6 +1829,7 @@ impl CadApp {
                 self.drain_session_actions();
             }
             Item::Aim(choice) => self.session.aim_from_ui(choice),
+            Item::Choice(i) => self.press_choice(&choices[i].act),
             Item::Shape(act) => {
                 self.session.menu_shape_act(act, &mut self.doc);
                 self.drain_session_actions();
@@ -2412,6 +2448,7 @@ impl CadApp {
             typed_at,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,
+            rest_at: _,
             font_status: _,
             draw_timer: _,
             frame_stats: _,
@@ -2877,6 +2914,10 @@ impl CadApp {
             match self.ribbon.show(ui, active, self.recent.list(), layers) {
                 Some(Press::Command(name)) => {
                     self.session.start_command_from_ui(name, &mut self.doc);
+                    self.drain_session_actions();
+                }
+                Some(Press::Way { command, key }) => {
+                    self.session.start_way_from_ui(command, key, &mut self.doc);
                     self.drain_session_actions();
                 }
                 Some(Press::Open(path)) => self.open_recent(&path),

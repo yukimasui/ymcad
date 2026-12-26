@@ -45,6 +45,7 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
+use cad_core::dimension::TextPlace;
 use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
@@ -195,6 +196,8 @@ pub struct ToolCtx<'a> {
     ///
     /// 数値や空の `Enter` で、向きや側をカーソルから決めるのに使う。
     pub cursor: Option<Point2>,
+    /// 描いた円弧と、その描き始めの点。
+    pub drawn_from: &'a [(EntityId, Point2)],
     /// カーソルが吸い付いている点の種類。
     pub snapped: Option<SnapKind>,
     /// 指しているのが、2 点の中点（`M2P`）か。
@@ -248,6 +251,8 @@ pub struct ToolSettings {
     pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
     pub text: text::TextSettings,
+    /// これから付ける寸法の、文字の位置。図面が覚えているものの写しで、プロンプトに出すためだけに使う。
+    pub dim_text_place: TextPlace,
 }
 
 impl Default for ToolSettings {
@@ -269,6 +274,7 @@ impl Default for ToolSettings {
             lengthen_total: 100.0,
             dimensions_follow: true,
             text: text::TextSettings::default(),
+            dim_text_place: TextPlace::default(),
         }
     }
 }
@@ -320,6 +326,21 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     fn prompt_with(&self, _settings: &ToolSettings) -> String {
         self.prompt()
     }
+
+    /// 描き始めの点。円弧の図形は描いた向きを持たないので、描き終えたときに `Session` が控える
+    /// （[`ToolCtx::drawn_from`]）。
+    fn drawn_from(&self) -> Option<Point2> {
+        None
+    }
+
+    /// 空の `Enter` が、カーソルで向きや側を決めるか。画面下のボタンの上ではカーソルが無く、押しても必ず
+    /// 断られるので、ボタンにしない。
+    fn enter_needs_cursor(&self) -> bool {
+        false
+    }
+
+    /// 図面の上のカーソル（吸い付く前）が動いた。打ちかけの文字や固定した値がある間は呼ばれない。
+    fn follow(&mut self, _cursor: Point2) {}
 
     /// 相対座標入力（`@100,50`）の基準となる直前の点。
     fn last_point(&self) -> Option<Point2> {

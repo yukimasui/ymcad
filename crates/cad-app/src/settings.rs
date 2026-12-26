@@ -18,7 +18,6 @@ use crate::print::{remember, PrintSettings, Target};
 use crate::properties_edit::display_deg;
 use crate::side_column::{SideLayout, HEIGHTS, WIDTHS};
 use crate::storage;
-use crate::tools::array::FULL_TURN;
 use crate::tools::text::{align_name, align_of};
 use crate::tools::ToolSettings;
 use cad_core::geom::tolerance::wrap_signed;
@@ -256,12 +255,6 @@ const ITEMS: &[Item] = &[
         format_corner
     ),
     item!(
-        "array_polar",
-        tools.array.polar,
-        parse_switch,
-        format_switch
-    ),
-    item!(
         "array_spacing_x",
         tools.array.spacing_x,
         parse_distance,
@@ -285,18 +278,6 @@ const ITEMS: &[Item] = &[
         tools.array.around,
         parse_count,
         format_count
-    ),
-    item!(
-        "array_sweep",
-        tools.array.sweep_deg,
-        |t| parse_distance(t).filter(|v| *v != 0.0 && v.abs() <= FULL_TURN),
-        |v: f64| v.to_string()
-    ),
-    item!(
-        "array_turns",
-        tools.array.turns,
-        parse_switch,
-        format_switch
     ),
     item!(
         "copy_in_a_row",
@@ -764,6 +745,7 @@ mod tests {
     use crate::test_util::TempDir;
     use crate::tools::array::ArraySettings;
     use crate::tools::text::TextSettings;
+    use cad_core::dimension::TextPlace;
     use cad_core::pdf::{Ink, Ratio, Zoom};
     use cad_core::text::{HAlign, TextAlign, VAlign};
 
@@ -810,19 +792,18 @@ mod tests {
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
                 array: ArraySettings {
-                    polar: true,
                     spacing_x: -900.5,
                     spacing_y: 450.0,
                     columns: 5,
                     rows: 3,
                     around: 12,
-                    sweep_deg: -90.0,
-                    turns: false,
                     in_a_row: 7,
                 },
                 join_gap: 0.02,
                 lengthen_by: -12.5,
                 lengthen_total: 910.0,
+                // 図面が覚えているので、ここには書かない。
+                dim_text_place: TextPlace::default(),
                 text: TextSettings {
                     height: Some(2.5),
                     rotation: std::f64::consts::FRAC_PI_2,

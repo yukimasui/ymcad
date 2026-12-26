@@ -6,7 +6,7 @@
 //! ここで 1 か所で読む。**どんな文字列でも失敗しない（全域関数）**。読めない部分は捨てずに
 //! 「添え書き」として残す。
 //!
-//! 段階 C（オプションをクリックで選ぶ、#20）でも、オプションの一覧の土台として使える。
+//! 画面下のプロンプトの、押せる選択肢（`cmdline/options.rs`）も、ここで読んだものから作る。
 //!
 //! **egui に依存しない純粋関数だけを置く。** 全ツールの全段階のプロンプトを読めることは
 //! テスト（ソースの走査と、実際にツールを動かすもの）で確かめる。
@@ -39,6 +39,19 @@ pub struct PromptOption {
     pub key: String,
     /// 名前（`閉じる`）。`[X / Y]` のように名前の無いものは空。
     pub label: String,
+}
+
+impl PromptOption {
+    /// プロンプトに書いてあるとおりの字（`閉じる(C)`・`角丸の半径(F)=10`・`X`）。
+    #[must_use]
+    pub fn as_written(&self) -> String {
+        if self.label.is_empty() {
+            return self.key.clone();
+        }
+        let at = self.label.find('=').unwrap_or(self.label.len());
+        let (name, value) = self.label.split_at(at);
+        format!("{name}({}){value}", self.key)
+    }
 }
 
 /// `A で B` の形の添え書き（`<Enter で終了>` → キー `Enter`・意味 `終了`）。
@@ -147,6 +160,54 @@ pub fn parse(prompt: &str) -> Prompt {
         default,
         notes,
     }
+}
+
+/// 1 行目を、`room` に入るように折る。折るのは、空白と、選択肢の `/` の後だけ。
+///
+/// 任せると漢字の間でも折れて、「文/字の位置(L)」のように、選択肢が途中で分かれる。1 つで `room` を
+/// 超えるもの（長い指示の文）は、折らずに残す。`width` … 字の幅。
+#[must_use]
+pub fn fold(prompt: &str, room: f32, width: impl Fn(&str) -> f32) -> String {
+    let (first, rest) = prompt.split_at(prompt.find('\n').unwrap_or(prompt.len()));
+    let (mut done, mut line) = (String::new(), String::new());
+    for piece in pieces(first) {
+        if !line.is_empty() && width(format!("{line}{piece}").trim_end()) > room {
+            done.push_str(line.trim_end());
+            done.push('\n');
+            line.clear();
+        }
+        line.push_str(piece);
+    }
+    done + &line + rest
+}
+
+/// 折ってよい所で分ける。`<Enter で 10 のまま>` の中では折らない。
+fn pieces(line: &str) -> Vec<&str> {
+    let (mut out, mut start) = (Vec::new(), 0);
+    let (mut in_options, mut in_key) = (false, false);
+    for (i, c) in line.char_indices() {
+        match c {
+            '[' => in_options = true,
+            ']' => in_options = false,
+            '<' => in_key = true,
+            '>' => in_key = false,
+            _ => {}
+        }
+        let end = i + c.len_utf8();
+        let is_before_space = line[end..].starts_with(' ');
+        // `[X / Y]` は `/` の後の空白で折る。
+        let can_fold = match c {
+            '/' => in_options && !is_before_space,
+            ' ' => !in_key && (!in_options || line[..i].ends_with('/')),
+            _ => false,
+        };
+        if can_fold {
+            out.push(&line[start..end]);
+            start = end;
+        }
+    }
+    out.push(&line[start..]);
+    out
 }
 
 /// 次の括弧のまとまり（`[...]`・`<...>`・`(...)`・`（...）`）を探し、
@@ -478,5 +539,24 @@ mod tests {
         }
         assert_eq!(parse("点を指定 [閉じる(C)").head, "点を指定 [閉じる(C)");
         assert_eq!(parse("何か").ask, Ask::Unknown);
+    }
+
+    /// 選択肢と `<Enter で…>` の途中では折らない。入るなら 1 行のまま。
+    #[test]
+    fn a_prompt_folds_only_between_options() {
+        let width = |s: &str| {
+            s.chars()
+                .map(|c| if c.is_ascii() { 1.0 } else { 2.0 })
+                .sum()
+        };
+        let text = "位置を指定（水平） [水平(H)/文字の位置(L)] <Enter で 10 のまま>:\n例: 1/2 と 3";
+        assert_eq!(fold(text, 100.0, width), text);
+        assert_eq!(
+            fold(text, 30.0, width),
+            "位置を指定（水平） [水平(H)/\n文字の位置(L)]\n<Enter で 10 のまま>:\n例: 1/2 と 3"
+        );
+        assert_eq!(fold("向き [X / Y]:", 9.0, width), "向き [X /\nY]:");
+        let long = "とても長い指示の文 [閉じる(C)]:";
+        assert_eq!(fold(long, 12.0, width), "とても長い指示の文\n[閉じる(C)]:");
     }
 }

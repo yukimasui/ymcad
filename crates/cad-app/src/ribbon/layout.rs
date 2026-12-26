@@ -32,6 +32,113 @@ pub struct GroupSpec {
     pub stacks: bool,
 }
 
+/// ボタンの ▾（と右クリック）で開くメニュー。似たコマンドと、コマンドの始め方の種類を入れる（ADR-0091）。
+///
+/// ホームは幅 1280px でもう一杯で、ボタンを足すと横に送らないと届かないものが出る。使う回数の少ない
+/// ものは、したいことの近いボタンの中に置く。
+#[derive(Debug)]
+pub struct MenuSpec {
+    /// メニューの付くボタン。
+    pub button: &'static str,
+    pub items: &'static [MenuItem],
+}
+
+/// メニューの 1 行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    /// 別のコマンド。
+    Command {
+        name: &'static str,
+        label: &'static str,
+    },
+    /// `command` を始めて、すぐに選択肢を 1 つ選ぶ。`key` は打つ字で、空なら `Enter`。
+    Way {
+        command: &'static str,
+        label: &'static str,
+        key: &'static str,
+    },
+}
+
+/// 全部のメニュー。
+pub static MENUS: &[MenuSpec] = &[
+    MenuSpec {
+        button: "CIRCLE",
+        items: &[
+            way("CIRCLE", "2 点（直径の両端）", "2P"),
+            way("CIRCLE", "3 点", "3P"),
+            way("CIRCLE", "接点 2 つと半径", "TTR"),
+            way("CIRCLE", "接点 3 つ", "TTT"),
+        ],
+    },
+    MenuSpec {
+        button: "ARC",
+        items: &[
+            way("ARC", "中心から", "C"),
+            way("ARC", "両端から", "E"),
+            way("ARC", "直前の線から続ける", ""),
+        ],
+    },
+    MenuSpec {
+        button: "RECTANGLE",
+        items: &[command("POLYGON", "正多角形")],
+    },
+    MenuSpec {
+        button: "MOVE",
+        items: &[command("ALIGN", "相手の位置と向きに合わせる")],
+    },
+    MenuSpec {
+        button: "COPY",
+        items: &[
+            command("ARRAY", "等間隔に並べる"),
+            way("ARRAY", "円形に並べる", "P"),
+        ],
+    },
+    MenuSpec {
+        button: "TRIM",
+        items: &[command("BREAK", "2 点の間を消す")],
+    },
+    MenuSpec {
+        button: "EXTEND",
+        items: &[command("LENGTHEN", "長さを変える")],
+    },
+    MenuSpec {
+        button: "PROPERTIES",
+        items: &[command("MATCHPROP", "見た目を写す")],
+    },
+    MenuSpec {
+        button: "EXPLODE",
+        items: &[command("JOIN", "1 本につなぐ")],
+    },
+];
+
+const fn way(command: &'static str, label: &'static str, key: &'static str) -> MenuItem {
+    MenuItem::Way {
+        command,
+        label,
+        key,
+    }
+}
+
+const fn command(name: &'static str, label: &'static str) -> MenuItem {
+    MenuItem::Command { name, label }
+}
+
+impl MenuSpec {
+    /// メニューに入っているコマンド。
+    pub fn commands(&self) -> impl Iterator<Item = &'static str> {
+        self.items.iter().filter_map(|item| match item {
+            MenuItem::Command { name, .. } => Some(*name),
+            MenuItem::Way { .. } => None,
+        })
+    }
+}
+
+/// そのボタンのメニュー。
+#[must_use]
+pub fn menu_of(button: &str) -> Option<&'static MenuSpec> {
+    MENUS.iter().find(|m| m.button == button)
+}
+
 /// リボンの全タブ。起動時は先頭（ホーム）を開く。
 ///
 /// 日常の作図・修正・グループ・レイヤは全部「ホーム」に置く。線を引いてすぐトリムするような
@@ -69,7 +176,7 @@ pub static TABS: &[TabSpec] = &[
             },
             GroupSpec {
                 title: "計測",
-                commands: &["DIST", "AREA"],
+                commands: &["DIST", "AREA", "LIST"],
                 stacks: true,
             },
             GroupSpec {
@@ -114,7 +221,7 @@ pub static TABS: &[TabSpec] = &[
             },
             GroupSpec {
                 title: "ファイル",
-                commands: &["NEW", "OPEN", "SAVEAS", "PRINT"],
+                commands: &["NEW", "OPEN", "SAVEAS", "PRINT", "EXPORT"],
                 stacks: false,
             },
         ],
@@ -140,10 +247,6 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `HELP` … どのタブでも出る「?」を、タブの行の右端に置く（`Ribbon::show`）
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 /// - `LAYISO` など、図形のレイヤの操作 … レイヤの欄の一覧の下（`layer_box.rs`）と、右クリックのメニューにある
-/// - `ARRAY`・`ALIGN`・`MATCHPROP` … リボンの並べ直しでまとめて置く
-/// - `POLYGON` … リボンの並べ直しでまとめて置く
-/// - `EXPORT`・`LIST` … リボンの並べ直しでまとめて置く
-/// - `JOIN`・`BREAK`・`LENGTHEN` … リボンの並べ直しでまとめて置く
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
 pub static EXCLUDED: &[&str] = &[
@@ -169,31 +272,42 @@ pub static EXCLUDED: &[&str] = &[
     "LAYMCUR",
     "LAYLCK",
     "LAYULK",
-    "ARRAY",
-    "ALIGN",
-    "MATCHPROP",
-    "POLYGON",
-    "EXPORT",
-    "LIST",
-    "JOIN",
-    "BREAK",
-    "LENGTHEN",
 ];
 
-/// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセスの順に返す（テスト用）。
+/// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセス → メニューの順に返す（テスト用）。
 #[cfg(test)]
 pub fn placed_commands() -> impl Iterator<Item = &'static str> {
     TABS.iter()
         .flat_map(|t| t.groups.iter())
         .flat_map(|g| g.commands.iter().copied())
         .chain(QUICK_ACCESS.iter().copied())
+        .chain(MENUS.iter().flat_map(MenuSpec::commands))
 }
 
-/// そのコマンドが置かれているタブの添字。クイックアクセスや除外のものは `None`。
+/// そのコマンドが置かれているタブの添字。メニューの中のものは、メニューの付くボタンのタブ。クイックアクセスや
+/// 除外のものは `None`。
 #[must_use]
 pub fn tab_of(name: &str) -> Option<usize> {
+    let menu = MENUS.iter().find(|m| m.commands().any(|c| c == name));
+    let button = menu.map_or(name, |m| m.button);
     TABS.iter()
-        .position(|t| t.groups.iter().any(|g| g.commands.contains(&name)))
+        .position(|t| t.groups.iter().any(|g| g.commands.contains(&button)))
+}
+
+/// リボンのどこにあるか（`ホーム → 修正 → TRIM（右下の三角）`）。置いていなければ `None`。
+#[must_use]
+pub fn place_of(name: &str) -> Option<String> {
+    if QUICK_ACCESS.contains(&name) {
+        return Some("タブの右隣".to_owned());
+    }
+    let menu = MENUS.iter().find(|m| m.commands().any(|c| c == name));
+    let button = menu.map_or(name, |m| m.button);
+    let mut groups = TABS
+        .iter()
+        .flat_map(|t| t.groups.iter().map(move |g| (t, g)));
+    let (tab, group) = groups.find(|(_, g)| g.commands.contains(&button))?;
+    let mark = menu.map_or("", |_| "（右下の三角）");
+    Some(format!("{} → {} → {button}{mark}", tab.title, group.title))
 }
 
 #[cfg(test)]
@@ -283,6 +397,23 @@ mod tests {
         }
         assert_eq!(tab_of("LINE"), Some(0));
         assert_eq!(tab_of("INSERT"), Some(1));
+        assert_eq!(tab_of("POLYGON"), Some(0), "メニューの中");
         assert_eq!(tab_of("QUIT"), None);
+        let place = |name| place_of(name).unwrap_or_default();
+        assert_eq!(place("MOVE"), "ホーム → 修正 → MOVE");
+        assert_eq!(place("BREAK"), "ホーム → 修正 → TRIM（右下の三角）");
+        assert_eq!(place("UNDO"), "タブの右隣");
+        assert_eq!(place("QUIT"), "");
+    }
+
+    /// メニューは、タブにあるボタンに 1 つずつ付き、空でないこと。
+    #[test]
+    fn menus_belong_to_a_button_on_a_tab() {
+        let mut seen = std::collections::BTreeSet::new();
+        for menu in MENUS {
+            assert!(tab_of(menu.button).is_some(), "{}", menu.button);
+            assert!(menu_of(menu.button).is_some_and(|m| !m.items.is_empty()));
+            assert!(seen.insert(menu.button), "{} が 2 つある", menu.button);
+        }
     }
 }

@@ -156,23 +156,91 @@ fn a_ring_is_placed_around_a_center() {
         [(9.0, 0.0), (0.0, 9.0), (-9.0, 0.0), (0.0, -9.0)]
     );
 
-    // 種類は次回も同じ。時計回りに 90° の中へ 3 個、向きは変えない。
+    // 時計回りに 90° の中へ 3 個、向きは変えない。
     feed(&mut s, &mut doc, "UNDO");
     s.select_all(&doc);
-    for text in ["AR", "0,0", "A", "-90", "T", "3"] {
+    for text in ["AR", "P", "0,0", "A", "-90", "T", "3"] {
         feed(&mut s, &mut doc, text);
     }
     let made = starts(&doc);
     assert_eq!(made.len(), 3);
     assert_eq!(made[2], (-1.0, -10.0), "真ん中が真下に来て、向きはそのまま");
 
-    // 3 回目は、値を打たずに同じものが並ぶ。
+    // 次に始めるときは、縦横・1 周・図形も回すに戻る。覚えているのは個数だけ。
     feed(&mut s, &mut doc, "UNDO");
     s.select_all(&doc);
     feed(&mut s, &mut doc, "AR");
-    feed(&mut s, &mut doc, "0,0");
+    assert_eq!(s.prompt(), "基点を指定 [円形(P)]:");
+    for text in ["P", "0,0"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let prompt = s.prompt();
+    assert!(
+        prompt.contains("[全体の角度(A)=360/図形も回す(T)=オン] <Enter で 3 個>"),
+        "{prompt}"
+    );
     enter(&mut s, &mut doc);
-    assert_eq!(starts(&doc), made);
+    assert_eq!(starts(&doc).len(), 3);
+}
+
+/// 指した点のわずかなずれは捨てるだけで、間隔は伸びない。COPY の `A` も同じで、列が傾かない。
+#[test]
+fn a_nearly_straight_click_does_not_stretch_the_spacing() {
+    let along = |points: Vec<(f64, f64)>| points.last().copied();
+    for (at, end) in [
+        (p(50.0, 2.0), (200.0, 0.0)),
+        (p(-50.0, -3.0), (-200.0, 0.0)),
+        (p(1.0, 70.0), (0.0, 280.0)),
+    ] {
+        for words in [&["AR", "0,0"][..], &["CO", "0,0", "A"]] {
+            let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+            for text in words {
+                feed(&mut s, &mut doc, text);
+            }
+            // 見えているとおりになる。
+            s.set_cursor(Some(at));
+            let shown = s.preview(Some(at), &doc);
+            let by = Point2::new(end.0 / 4.0, end.1 / 4.0) - Point2::ORIGIN;
+            assert_eq!(shown, [line(0.0, 0.0, 5.0, 0.0).translated(by)]);
+            click(&mut s, &mut doc, at);
+            feed(&mut s, &mut doc, "5");
+            assert_eq!(along(starts(&doc)), Some(end), "{words:?} {at:?}");
+        }
+    }
+    // 覚える間隔も。
+    let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+    for _ in 0..2 {
+        s.select_all(&doc);
+        feed(&mut s, &mut doc, "AR");
+        feed(&mut s, &mut doc, "0,0");
+        if doc.entities().len() == 1 {
+            click(&mut s, &mut doc, p(50.0, 2.0));
+            feed(&mut s, &mut doc, "2");
+        }
+    }
+    assert!(s.prompt().contains("間隔 50,0>"), "{}", s.prompt());
+
+    // 最後の位置で決めるときも。長さだけを打てば、その長さの列になる。打った座標は、そのまま使う。
+    for (texts, end) in [
+        (&["F", "#"][..], (90.0, 0.0)),
+        (&["30"], (60.0, 0.0)),
+        (&["@30,1"], (60.0, 2.0)),
+    ] {
+        let (mut s, mut doc) = drawing([line(0.0, 0.0, 5.0, 0.0)]);
+        for text in ["CO", "0,0", "A"] {
+            feed(&mut s, &mut doc, text);
+        }
+        s.set_cursor(Some(p(90.0, -4.0)));
+        for text in texts {
+            if *text == "#" {
+                click(&mut s, &mut doc, p(90.0, -4.0));
+            } else {
+                feed(&mut s, &mut doc, text);
+            }
+        }
+        feed(&mut s, &mut doc, "3");
+        assert_eq!(along(starts(&doc)), Some(end), "{texts:?}");
+    }
 }
 
 /// 縦横の値も次回に使え、`Enter` だけで同じものが並ぶ。
@@ -308,7 +376,7 @@ fn copy_puts_a_row_by_the_next_or_the_last_position() {
     assert_eq!(s.preview(Some(far), &doc).len(), 3);
     assert_eq!(
         s.readout(Some(far), &doc).as_deref(),
-        Some("4 個（間隔 30）")
+        Some("元も入れて 4 個（間隔 30）")
     );
     click(&mut s, &mut doc, far);
     let row = [(0.0, 0.0), (30.0, 0.0), (60.0, 0.0), (90.0, 0.0)];
@@ -329,7 +397,7 @@ fn copy_puts_a_row_by_the_next_or_the_last_position() {
     s.set_cursor(Some(p(11.0, 0.0)));
     assert_eq!(
         s.readout(Some(p(11.0, 0.0)), &doc).as_deref(),
-        Some("4 個（間隔 10）")
+        Some("元も入れて 4 個（間隔 10）")
     );
     enter(&mut s, &mut doc);
     let split = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0)];

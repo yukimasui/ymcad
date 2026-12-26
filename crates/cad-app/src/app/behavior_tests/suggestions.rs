@@ -314,9 +314,14 @@ fn nothing_beside_the_cursor_hides_under_a_panel() {
             run(&mut h, text);
         }
         let prompt = h.state().session.prompt();
+        let bare = |text: &str| text.split_whitespace().collect::<String>();
         let right = canvas(&h).right();
         let beside = h
-            .query_all_by_label(&prompt)
+            .query_all_by(|n| {
+                // 選択肢の後で折ってある。
+                let label = n.value().or_else(|| n.label());
+                label.is_some_and(|l| bare(&l) == bare(&prompt))
+            })
             .map(|n| n.rect())
             .find(|r| r.top() < canvas(&h).bottom())
             .expect("カーソルの横に出ている");

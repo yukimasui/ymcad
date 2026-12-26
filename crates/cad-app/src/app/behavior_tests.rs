@@ -20,6 +20,7 @@ mod array;
 mod autosave;
 mod basic_keys;
 mod calc;
+mod choices;
 mod clipboard;
 mod component_cycles;
 mod component_edit;
@@ -67,6 +68,7 @@ mod redo_ids;
 mod remembered_values;
 mod rename;
 mod replaced_caches;
+mod ribbon_menus;
 mod select_all;
 mod selection_totals;
 mod shape_menu;
@@ -2958,7 +2960,7 @@ fn ribbon_layer_keeps_the_running_polyline() {
 }
 
 /// ホームのボタンが、どれも大きいまま全部見える幅 [px]。これより狭いと、後ろのグループを小さくして積む。
-const RIBBON_FITS_WIDTH: f32 = 1580.0;
+const RIBBON_FITS_WIDTH: f32 = 1640.0;
 
 /// [`RIBBON_FITS_WIDTH`] の幅のアプリ。
 fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
@@ -3000,6 +3002,7 @@ fn every_home_button_is_visible_at_1280() {
             "SELECTALL",
             "DIST",
             "AREA",
+            "LIST",
             "GROUP",
             "UNGROUP",
             "EXPLODE"

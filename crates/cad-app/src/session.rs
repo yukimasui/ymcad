@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
+use cad_core::dimension::TextPlace;
 use cad_core::geom::tolerance::len_tolerance;
 use cad_core::geom::{Aabb, Gap, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
@@ -17,6 +18,7 @@ use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 use crate::cmdline::coord::CoordInput;
 use crate::cmdline::dimension::{self, DimKind, Field};
 use crate::cmdline::keys::DrawingKey;
+use crate::cmdline::options;
 use crate::cmdline::{answer_line, calc, coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
@@ -206,6 +208,8 @@ pub struct Session {
     menu_path: Option<shape_menu::PointedPath>,
     /// 直前にコマンドを適用したとき、値が大きすぎて断られたか。
     is_too_large: bool,
+    /// これから付ける寸法の、文字の位置（[`Self::follow_drawing`]）。
+    dim_text_place: TextPlace,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -227,6 +231,15 @@ pub struct Session {
     /// 直接距離入力と寸法入力の `Enter` で、向きや欠けた値をカーソルから決めるのに使う。
     /// カーソルが作図領域の外にあるときは `None`。
     cursor: Option<Point2>,
+    /// 描いた円弧と、その描き始めの点（[`Tool::drawn_from`]）。取り消した円弧のものも残る（やり直すと
+    /// 同じ ID で戻る）。
+    drawn_from: Vec<(EntityId, Point2)>,
+    /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか（[`Self::is_resting`]）。
+    is_resting: bool,
+    /// リボンのメニューで選んだ始め方の、打つ字。図形を選ぶ段階があれば、選び終えてから効かせる。
+    way: Option<String>,
+    /// 画面下の `Enter` のボタンで送った文字。断られたら入力欄へ戻す。
+    pressed_text: Option<String>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
     /// 吸い付く前のカーソル位置（[`Self::set_unsnapped`]）。
@@ -304,6 +317,7 @@ impl Session {
             menu_away: false,
             menu_path: None,
             is_too_large: false,
+            dim_text_place: TextPlace::default(),
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -319,6 +333,10 @@ impl Session {
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
+            drawn_from: Vec::new(),
+            pressed_text: None,
+            is_resting: false,
+            way: None,
             snapped: None,
             unsnapped: None,
             toward: None,
@@ -697,6 +715,7 @@ impl Session {
         self.drop_note = None;
         self.shown_grips.clear();
         self.foretold = None;
+        self.drawn_from.clear();
         self.auto_text_height = None;
         self.settings.text.wrap_width = None;
         self.discarded.clear();
@@ -985,6 +1004,7 @@ impl Session {
             editing: self.editing.as_ref(),
             typed: self.typed_value(),
             cursor: self.cursor,
+            drawn_from: &self.drawn_from,
             snapped: self.snapped,
             is_midpoint: self.aim.is_between(),
             pointed: self.pointed,
@@ -1186,6 +1206,18 @@ impl Session {
 
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
+        let pressed = self.pressed_text.take();
+        self.settle_submission(submission, doc);
+        self.follow_drawing(doc);
+        // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って
+        // `Enter` を押せるように、打った文字を残す。
+        let is_stuck = self.cursor.is_none() && self.cmdline.is_refused();
+        if let Some(text) = pressed.filter(|_| is_stuck && !self.cmdline.has_input()) {
+            self.cmdline.put_back(text);
+        }
+    }
+
+    fn settle_submission(&mut self, submission: Submission, doc: &mut Document) {
         match submission {
             Submission::None => {}
             Submission::Cancel => {
@@ -1570,17 +1602,22 @@ impl Session {
     /// - パネルの「配置」 … [`Self::start_tool_directly`]（名前では作れない、対象の定義が
     ///   決まったツールを渡す）。こちらは何も実行していなくても `interrupt` する
     pub fn start_command_from_ui(&mut self, name: &str, doc: &mut Document) {
+        self.try_start_from_ui(name, doc);
+    }
+
+    /// [`Self::start_command_from_ui`] の中身。断って何もしなかったときは `false`。
+    fn try_start_from_ui(&mut self, name: &str, doc: &mut Document) -> bool {
         if self.is_composing() {
             self.cmdline
                 .error("変換中です。確定するか Esc で取り消してから押してください");
-            return;
+            return false;
         }
         let immediate = tools::immediate(name);
         if let Some(cmd @ (Immediate::Undo | Immediate::Redo)) = immediate {
             if self.text_entry().is_some() {
                 // 図面は変わらないので、履歴に行を残さない。
                 self.run_immediate(cmd, doc);
-                return;
+                return true;
             }
         }
         let busy = self.tool.is_some() || self.awaiting_selection;
@@ -1593,10 +1630,10 @@ impl Session {
         {
             self.cmdline.push_line(LineKind::Input, format!("> {name}"));
             self.run_immediate(cmd, doc);
-            return;
+            return true;
         }
         if self.refuse_unplaceable() {
-            return;
+            return false;
         }
         if busy {
             self.interrupt(doc);
@@ -1605,6 +1642,110 @@ impl Session {
         }
         self.cmdline.push_line(LineKind::Input, format!("> {name}"));
         self.start(name, doc);
+        true
+    }
+
+    /// リボンのメニューから、コマンドの始め方（円の「3 点」など）を選んだ。コマンド名を打ち、続けて
+    /// `key` を打つ（空なら `Enter`）のと同じ。
+    pub fn start_way_from_ui(&mut self, name: &str, key: &str, doc: &mut Document) {
+        if self.try_start_from_ui(name, doc) && self.tool.is_some() {
+            self.way = Some(key.to_owned());
+            if !self.awaiting_selection {
+                self.choose_way(doc);
+            }
+        }
+    }
+
+    /// メニューで選んだ始め方の字を打つ。
+    fn choose_way(&mut self, doc: &mut Document) {
+        let Some(key) = self.way.take().filter(|_| self.tool.is_some()) else {
+            return;
+        };
+        if key.is_empty() {
+            self.is_resting = true;
+            self.handle_submission(Submission::Empty, doc);
+            return;
+        }
+        self.handle_submission(Submission::Text(key), doc);
+    }
+
+    /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか。メニューは図面に重なるので、閉じた所に
+    /// カーソルがあっても、指した所ではない。動いたら [`Self::stir`] を呼ぶこと。
+    #[must_use]
+    pub fn is_resting(&self) -> bool {
+        self.is_resting
+    }
+
+    /// 選択肢を押した後に、マウスが動いた。
+    pub fn stir(&mut self) {
+        self.is_resting = false;
+    }
+
+    /// プロンプトの選択肢を押した（画面下のボタンと、`Shift`+右クリックのメニュー。ADR-0091）。
+    /// **その字を打って `Enter` を押すのと同じ扱い**。
+    ///
+    /// 打ちかけの文字があれば、断って残す。選択肢を選んだ先の段階で使うつもりか、いまの段階の値の
+    /// つもりかは分からないので、捨てることも、決めることもしない（ADR-0086 の決定 6）。変換中の文字も
+    /// 読まない（ADR-0002）。
+    pub fn press_choice(&mut self, act: &options::Act, doc: &mut Document) {
+        if self.is_composing() {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してから押してください");
+            return;
+        }
+        match act {
+            // 打ちかけの文字があれば、右クリックと同じく、その文字で決まる。
+            options::Act::Enter => {
+                let typed = self.cmdline.is_half_typed();
+                self.pressed_text = typed.then(|| self.cmdline.input().to_owned());
+                self.is_resting = !typed;
+                self.cmdline.press_enter();
+            }
+            options::Act::Key(_) if self.cmdline.is_half_typed() => {
+                let text = self.cmdline.input();
+                self.cmdline.error(format!(
+                    "「{text}」が打ちかけです。Enter で決めるか、Esc で消してから選んでください"
+                ));
+            }
+            options::Act::Key(key) => {
+                self.cmdline.clear_input();
+                self.cmdline.dismiss_error();
+                self.handle_submission(Submission::Text(key.clone()), doc);
+            }
+        }
+    }
+
+    /// いまの段階の選択肢。何も実行していないか、文字を打っている間は空。
+    #[must_use]
+    pub fn choices(&self) -> Vec<options::Choice> {
+        if self.tool.is_none() || self.text_entry().is_some() {
+            return Vec::new();
+        }
+        let mut choices = options::choices(&self.prompt(), self.more_choices());
+        if self.enter_needs_cursor() {
+            choices.retain(|c| c.act != options::Act::Enter);
+        }
+        choices
+    }
+
+    /// 空の `Enter` が、図面の上のカーソルを要るか（[`Tool::enter_needs_cursor`]）。
+    #[must_use]
+    pub fn enter_needs_cursor(&self) -> bool {
+        let tool = self
+            .tool
+            .as_deref()
+            .filter(|_| !self.awaiting_selection && !self.aim.is_between());
+        tool.is_some_and(|t| t.enter_needs_cursor())
+    }
+
+    /// プロンプトに書ききれない選択肢（`Tool::option_hints`）。
+    #[must_use]
+    pub fn more_choices(&self) -> &'static [(&'static str, &'static str)] {
+        let tool = self.tool.as_deref().filter(|_| {
+            // ツールの段階のプロンプトを出していない間。
+            !self.awaiting_selection && !self.aim.is_between()
+        });
+        tool.map_or(&[], |t| t.option_hints())
     }
 
     /// 実行中のコマンドの名前（選択待ちを含む）。何も実行していなければ `None`。
@@ -1883,8 +2024,14 @@ impl Session {
             self.remember_selection();
         }
         let is_enter = matches!(input, StepInput::Enter);
+        let is_picked = matches!(input, StepInput::SelectionReady)
+            && self.tool.as_ref().is_some_and(|t| t.wants_selection());
         let was_raw = self.wants_raw_text();
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+        if is_picked && self.is_too_large {
+            // 選んだだけで決まるコマンド（EXPLODE など）。打ち直す値が無いので、続けても同じ理由で断られる。
+            self.end_tool();
+        }
         let first = self.tool.as_ref().and_then(|t| t.first_text());
         if let Some(text) = first.filter(|_| !was_raw) {
             self.cmdline.offer_text(text);
@@ -1915,7 +2062,11 @@ impl Session {
         let kept = tool.clone_box();
         self.is_too_large = false;
 
-        let outcome = step(tool.as_mut(), &self.ctx(doc));
+        let mut ctx = self.ctx(doc);
+        if is_enter && self.is_resting {
+            ctx.cursor = None;
+        }
+        let outcome = step(tool.as_mut(), &ctx);
 
         let name = tool.name();
         if settles && !matches!(outcome, StepOutcome::Reject(_)) {
@@ -1957,6 +2108,10 @@ impl Session {
                 let groups = selection::groups_of(doc, &self.selection);
                 let crossed = selection::groups_of(doc, &self.crossed);
                 let applied = self.apply_and_tell(cmd, name, None, doc);
+                if applied {
+                    let drawn = doc.entities().iter().last().map(|(id, _)| id);
+                    self.drawn_from.extend(drawn.zip(tool.drawn_from()));
+                }
                 let note = tool.note_for_groups().filter(|_| applied);
                 if let Some(note) = note.filter(|_| !groups.is_empty()) {
                     self.select_members(&groups, &crossed, doc);
@@ -2203,6 +2358,14 @@ impl Session {
     /// 決まってしまう。
     pub fn set_unsnapped(&mut self, unsnapped: Option<Point2>) {
         self.unsnapped = unsnapped;
+        // 値を打っている間に基点が替わると、打った値が捨てられる。
+        let is_typing = self.cmdline.has_input()
+            || self.is_composing()
+            || self.cmdline.dimension_locks().is_some();
+        let is_free = !is_typing && !self.is_resting && self.aim.first().is_none();
+        if let (Some(tool), Some(cursor), true) = (self.tool.as_mut(), unsnapped, is_free) {
+            tool.follow(cursor);
+        }
     }
 
     /// いまキャンバスをクリックしたら何として扱われるか。
@@ -2828,6 +2991,7 @@ impl Session {
             .info(format!("{} 個のオブジェクトを選択", self.selection.len()));
         // 選択待ちは、ツールへ渡す `feed_tool` が終わらせる（1 手戻ると選択待ちに戻る）。
         self.feed_tool(StepInput::SelectionReady, doc);
+        self.choose_way(doc);
     }
 }
 
@@ -2913,7 +3077,7 @@ mod empty_enter_tests;
 mod grip_tests;
 
 #[cfg(test)]
-mod hint_tests;
+pub(crate) mod hint_tests;
 
 #[cfg(test)]
 mod join_tests;
@@ -2934,7 +3098,7 @@ mod select_all_tests;
 mod huge_tests;
 
 #[cfg(test)]
-mod step_back_tests;
+pub(crate) mod step_back_tests;
 
 #[cfg(test)]
 mod tests {

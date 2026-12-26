@@ -18,6 +18,8 @@ pub(super) enum Measure {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Reference {
     measure: Measure,
+    /// 元の図形を残すか（`C`）。プロンプトに出す。
+    copies: bool,
     stage: Stage,
 }
 
@@ -45,26 +47,47 @@ pub(super) enum Referred {
 }
 
 impl Reference {
-    pub(super) fn new(measure: Measure) -> Self {
+    pub(super) fn new(measure: Measure, copies: bool) -> Self {
         Self {
             measure,
+            copies,
             stage: Stage::Now,
         }
     }
 
+    /// 途中で、元の図形を残すと決めた。
+    pub(super) fn keep_original(&mut self) {
+        self.copies = true;
+    }
+
     pub(super) fn prompt(&self) -> String {
-        match (self.stage, self.measure) {
-            (Stage::Now, Measure::Angle) => "今の角度か、今の向きの 1 点目を指定:".to_owned(),
-            (Stage::Now, Measure::Length) => "今の長さか、長さを測る 1 点目を指定:".to_owned(),
-            (Stage::To { .. }, Measure::Angle) => "今の向きの 2 点目を指定:".to_owned(),
-            (Stage::To { .. }, Measure::Length) => "長さを測る 2 点目を指定:".to_owned(),
-            (Stage::New { .. }, Measure::Angle) => {
-                "新しい角度か、基点から見て向ける先の点を指定:".to_owned()
-            }
-            (Stage::New { .. }, Measure::Length) => {
-                "新しい長さか、基点からその長さの点を指定:".to_owned()
-            }
-        }
+        let (ask, copying) = match (self.stage, self.measure) {
+            (Stage::Now, Measure::Angle) => (
+                "今の角度か、今の向きの 1 点目を指定 [コピー(C)]:",
+                "今の角度か、今の向きの 1 点目を指定 <コピー>:",
+            ),
+            (Stage::Now, Measure::Length) => (
+                "今の長さか、長さを測る 1 点目を指定 [コピー(C)]:",
+                "今の長さか、長さを測る 1 点目を指定 <コピー>:",
+            ),
+            (Stage::To { .. }, Measure::Angle) => (
+                "今の向きの 2 点目を指定 [コピー(C)]:",
+                "今の向きの 2 点目を指定 <コピー>:",
+            ),
+            (Stage::To { .. }, Measure::Length) => (
+                "長さを測る 2 点目を指定 [コピー(C)]:",
+                "長さを測る 2 点目を指定 <コピー>:",
+            ),
+            (Stage::New { .. }, Measure::Angle) => (
+                "新しい角度か、基点から見て向ける先の点を指定（水平・垂直は Shift か F8） [コピー(C)]:",
+                "新しい角度か、基点から見て向ける先の点を指定（水平・垂直は Shift か F8） <コピー>:",
+            ),
+            (Stage::New { .. }, Measure::Length) => (
+                "新しい長さか、基点からその長さの点を指定 [コピー(C)]:",
+                "新しい長さか、基点からその長さの点を指定 <コピー>:",
+            ),
+        };
+        if self.copies { copying } else { ask }.to_owned()
     }
 
     /// 相対座標と直交・極の基準になる点。

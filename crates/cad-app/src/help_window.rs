@@ -17,6 +17,7 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 
 use crate::cmdline::command_help;
 use crate::name_filter::fold;
+use crate::ribbon::layout::place_of;
 use crate::shortcuts;
 use crate::text_editor::{keep_focus_on_clicks, take_keys, HeldKey, Ime, Then};
 use crate::tools::{self, CommandSpec};
@@ -550,6 +551,10 @@ impl HelpWindow {
         for (i, spec) in listing.commands.iter().enumerate() {
             let is_selected = self.selected == Some(i);
             let row = command_row(ui, spec, is_selected, true);
+            let row = match place_of(spec.name) {
+                Some(place) => row.on_hover_text(format!("リボン: {place}")),
+                None => row,
+            };
             if is_selected && reveal {
                 row.scroll_to_me(None);
             }
@@ -771,6 +776,59 @@ mod tests {
                 names(query)
             );
         }
+        // やりたいことの言葉。似たコマンドが先でもよいが、上の 3 つに入る。
+        for (name, queries) in [
+            (
+                "ROTATE",
+                ["傾き", "まっすぐ", "まっすぐにする", "水平にする", "傾ける"],
+            ),
+            (
+                "ALIGN",
+                [
+                    "沿わせる",
+                    "傾き",
+                    "壁に沿わせる",
+                    "そろえる",
+                    "向きを合わせる",
+                ],
+            ),
+            ("ARRAY", ["等間隔", "並べる", "円形", "繰り返す", "縦横"]),
+            ("COPY", ["等間隔", "増やす", "複写", "コピー", "複製"]),
+            (
+                "MATCHPROP",
+                ["見た目", "同じ色", "色を合わせる", "書式", "揃える"],
+            ),
+            (
+                "JOIN",
+                [
+                    "つなげる",
+                    "くっつける",
+                    "すき間",
+                    "一本にする",
+                    "線をつなぐ",
+                ],
+            ),
+            ("BREAK", ["穴", "途中を消す", "切れ目", "分割", "線を切る"]),
+            (
+                "LENGTHEN",
+                ["長くする", "短くする", "縮める", "長さを変える", "ちぢめる"],
+            ),
+            (
+                "POLYGON",
+                ["六角形", "三角形", "多角形", "正六角形", "ナット"],
+            ),
+            ("EXPORT", ["画像", "書き出す", "png", "svg", "画像で保存"]),
+            ("LIST", ["調べる", "情報", "合計", "長さを調べる", "面積"]),
+        ] {
+            for query in queries {
+                let found = names(query);
+                assert!(
+                    found.iter().take(3).any(|n| *n == name),
+                    "{query}: {found:?}"
+                );
+            }
+        }
+        assert_eq!(names("等間隔")[..2], ["ARRAY", "COPY"]);
         assert!(names("まったく無い言葉").is_empty());
         let keys = search("直交").keys;
         assert!(keys.iter().any(|row| row.keys == "F8"));

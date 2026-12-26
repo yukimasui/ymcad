@@ -1,7 +1,8 @@
 //! とても大きな値を打っても画面が止まらないことと、カーソルのそばの字が仮の形を避けること（Issue #129、
 //! ADR-0088）。値の断り方は `session/huge_tests.rs`。
 
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
+use cad_core::component::Placement;
 use cad_core::geom::{Arc, Circle, Line, Point2, Polyline};
 use cad_core::{Entity, Geometry, LayerId, Text};
 use egui_kittest::Harness;
@@ -105,4 +106,49 @@ fn a_label_avoids_what_a_held_shape_becomes() {
     });
     let label = label.expect("字が描かれている");
     assert!(label.bottom() < on_line.y, "{label:?} {on_line:?}");
+}
+
+/// 中身のほうが大きい配置は置けるが、描画とグリップは止まらない。分解は断って、**打ち直す値が無いので終える**。
+/// 選んでから打っても、打ってから選んでも。
+#[test]
+fn exploding_what_does_not_fit_is_refused_and_ends() {
+    for selects_first in [true, false] {
+        let mut h = app();
+        hover(&mut h, P1);
+        let state = h.state_mut();
+        let line = |b| Entity::new(Geometry::Line(Line::new(p(0.0, 0.0), b)), LayerId::ZERO);
+        let parts = vec![line(p(100.0, 0.0)), line(p(0.0, 1e300))];
+        let define = DefineComponent::new("COMPONENT", "BIG", Point2::ORIGIN, parts);
+        state
+            .session
+            .apply_external(Box::new(define), &mut state.doc);
+        let def = state.doc.definitions().by_name("BIG").expect("ある");
+        let place = Placement {
+            scale: 1e50,
+            ..Placement::at(Point2::ORIGIN)
+        };
+        let insert = InsertInstance::new("INSERT", def, place, LayerId::ZERO);
+        state
+            .session
+            .apply_external(Box::new(insert), &mut state.doc);
+        settle(&mut h);
+        assert_eq!(h.state().doc.entities().len(), 1, "前提: 置ける");
+        let words: &[&str] = if selects_first {
+            &["SELECTALL", "X"]
+        } else {
+            &["X", "SELECTALL"]
+        };
+        for word in words {
+            run(&mut h, word);
+        }
+        if !selects_first {
+            press(&mut h, egui::Key::Enter);
+        }
+        let state = h.state();
+        let errors = super::typed_then_click::error_texts(&h);
+        assert_eq!(errors.last().map(String::as_str), Some(TOO_LARGE));
+        assert_eq!(state.session.active_command(), None, "{selects_first}");
+        assert_eq!(state.doc.entities().len(), 1);
+        survives(&mut h, "L");
+    }
 }

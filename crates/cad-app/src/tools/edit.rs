@@ -17,7 +17,7 @@ use crate::editing::EditSession;
 use crate::properties::{fmt_compact, fmt_short};
 use crate::selection;
 
-use super::array::{all_outer, ghosts};
+use super::array::{all_outer, ghosts, spacing};
 use super::draw::check_range;
 use super::offset::reason;
 use super::reference::{Measure, Reference, Referred};
@@ -167,7 +167,7 @@ impl CopyTool {
             }
             StepInput::Word(w) => return StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Point(p) if !row.is_counting() => {
-                if let Err(why) = row.place(p - base) {
+                if let Err(why) = row.place(spacing(base, p, ctx)) {
                     return StepOutcome::Reject(why);
                 }
                 self.row = Some(row);
@@ -281,6 +281,10 @@ impl Tool for CopyTool {
             let plan = plan.filter(|plan| plan.refusal(ctx).is_none());
             return plan.map_or_else(Vec::new, |plan| ghosts(&all_outer(plan.places()), ctx));
         }
+        let cursor = match (self.row, self.base) {
+            (Some(_), Some(base)) => base + spacing(base, cursor, ctx),
+            _ => cursor,
+        };
         translated_selection(self.base, cursor, ctx)
     }
 
@@ -500,6 +504,11 @@ impl Tool for RotateTool {
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         if let (Some(base), Some(reference)) = (self.base, self.reference.as_mut()) {
+            if matches!(&input, StepInput::Word(w) if w == "C") {
+                self.copy = true;
+                reference.keep_original();
+                return StepOutcome::Continue;
+            }
             return match reference.step(&input, base) {
                 Referred::Asking => StepOutcome::Continue,
                 Referred::Done(angle) => self.commit(base, angle, ctx),
@@ -537,7 +546,7 @@ impl Tool for RotateTool {
                 StepOutcome::Continue
             }
             StepInput::Word(w) if w == "R" && self.base.is_some() => {
-                self.reference = Some(Reference::new(Measure::Angle));
+                self.reference = Some(Reference::new(Measure::Angle, self.copy));
                 StepOutcome::Continue
             }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
@@ -648,6 +657,11 @@ impl Tool for ScaleTool {
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         if let (Some(base), Some(reference)) = (self.base, self.reference.as_mut()) {
+            if matches!(&input, StepInput::Word(w) if w == "C") {
+                self.copy = true;
+                reference.keep_original();
+                return StepOutcome::Continue;
+            }
             return match reference.step(&input, base) {
                 Referred::Asking => StepOutcome::Continue,
                 Referred::Done(factor) => self.commit(base, factor, ctx),
@@ -680,7 +694,7 @@ impl Tool for ScaleTool {
                 StepOutcome::Continue
             }
             StepInput::Word(w) if w == "R" && self.base.is_some() => {
-                self.reference = Some(Reference::new(Measure::Length));
+                self.reference = Some(Reference::new(Measure::Length, self.copy));
                 StepOutcome::Continue
             }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),

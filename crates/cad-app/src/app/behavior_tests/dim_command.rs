@@ -900,6 +900,8 @@ fn the_text_of_new_dimensions_can_go_between_the_line() {
     assert_eq!(first.style.text_place, TextPlace::Above);
     press(&mut h, egui::Key::Enter);
     let place = |h: &Harness<'_, CadApp>| h.state().doc.settings().dim_style.map(|s| s.text_place);
+    let prompt = |h: &Harness<'_, CadApp>| h.state().session.prompt();
+    assert!(prompt(&h).contains("文字の位置(L)=線の上]"));
     for (want, name) in [
         (TextPlace::Between, "線の間"),
         (TextPlace::Level, "線の間（水平）"),
@@ -908,6 +910,9 @@ fn the_text_of_new_dimensions_can_go_between_the_line() {
     ] {
         run(&mut h, "L");
         assert_eq!(place(&h), Some(want));
+        let now = format!("文字の位置(L)={name}]");
+        assert!(prompt(&h).contains(&now), "{}", prompt(&h));
+        assert!(shows(&h, &format!("文字の位置(L)={name}")), "{name}");
         assert!(shows(&h, &format!("寸法の文字の位置: {name}（L で変更）")));
     }
     // 位置を決める前の見本にも、すぐ出る。

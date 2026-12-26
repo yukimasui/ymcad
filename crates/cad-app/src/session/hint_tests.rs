@@ -625,16 +625,24 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     // 値を覚える前と後。
     for _ in 0..2 {
         for spacing in ["@0,500", "@500,500"] {
-            w.esc().text("AR").text("ALL").enter().text("R");
+            w.esc().text("AR").text("ALL").enter();
             w.text("0,0").text(spacing).text("2").text("2");
         }
         w.esc().text("AR").text("ALL").enter().text("P");
         w.text("0,0").text("A").text("90").text("2");
-        w.esc().text("AR").text("ALL").enter().text("R").esc();
+        w.esc()
+            .text("AR")
+            .text("ALL")
+            .enter()
+            .text("P")
+            .text("R")
+            .esc();
     }
     for name in ["RO", "SC"] {
         w.esc().text(name).text("ALL").enter().text("0,0");
         w.text("R").text("0,0").text("9,0").esc();
+        w.esc().text(name).text("ALL").enter().text("0,0");
+        w.text("R").text("C").text("0,0").text("9,0").esc().esc();
     }
     w.esc()
         .text("AL")
@@ -751,7 +759,7 @@ const CLICKS: [(f64, f64); 13] = [
 const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
 
 /// `script` を進めた所。カーソルは、どの図形からも離れた所に置く（数値 1 つで長さを決めるのに要る）。
-pub(super) fn replay(script: &[Act]) -> (Session, Document) {
+pub(crate) fn replay(script: &[Act]) -> (Session, Document) {
     let (mut s, mut doc) = stage();
     s.set_cursor(Some(Point2::new(70.0, -90.0)));
     for a in script {
@@ -773,7 +781,7 @@ fn accepts(script: &[Act], probe: impl FnOnce(&mut Session, &mut Document)) -> b
 }
 
 /// 全部の段階。コマンドとプロンプト（1 行目）ごとに、そこまでの手順を集める。
-pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
+pub(crate) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
     use Act::{C, E, S, T};
     let scripted = scripts()
         .into_iter()
@@ -785,6 +793,10 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
     let copies = |rest: &[Act]| [&copied[..], rest].concat();
     let grid = array(&[T("0,0"), T("@20,3"), T("2"), T("2")]);
     let ring = array(&[T("P"), T("0,0"), T("2")]);
+    let measured = |name: &'static str, keep: &[Act]| {
+        let begun = [T(name), C(2.0, 0.0), E, T("0,0"), T("R")];
+        [&begun[..], keep, &[T("0,0"), T("9,9")]].concat()
+    };
     let dashes = [
         [T("L"), T("500,0"), T("600,0"), E],
         [T("L"), T("607,0"), T("700,0"), E],
@@ -833,7 +845,10 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         copies(&[T("F"), T("@20,3")]),
         copies(&[T("@20,3"), T("3"), T("A"), T("F"), T("@20,3")]),
         copies(&[T("@20,3"), T("3"), T("A"), T("@20,3")]),
-        [&ring[..], &[T("AR"), T("0,0")]].concat(),
+        [&ring[..], &[T("AR"), T("P"), T("0,0")]].concat(),
+        // 今の向き・長さから決める途中で、元を残す前と後（`scripts` には、片方だけある）。
+        measured("RO", &[]),
+        measured("SC", &[T("C")]),
         // 選んでから始めたとき。
         [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
         [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
