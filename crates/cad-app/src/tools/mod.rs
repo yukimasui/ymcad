@@ -20,7 +20,9 @@ pub mod entity_preview;
 pub mod grip;
 pub mod offset;
 pub mod param;
+pub mod similar;
 pub mod text;
+pub mod view;
 
 use cad_core::command::Picked;
 use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
@@ -76,7 +78,7 @@ pub enum StepOutcome {
     ApplyAndContinue(Box<dyn Command>),
     /// [`Self::ApplyAndContinue`] に加えて、適用できたら 1 行知らせる（灰色）。
     ApplyContinueAndTell(Box<dyn Command>, String),
-    /// ビュー操作を行って終了する（ZOOM）。
+    /// ビュー操作を行って終了する（ZOOM・PAN）。
     View(ViewAction),
     /// 何も適用せずに終了する。
     ///
@@ -95,6 +97,8 @@ pub enum StepOutcome {
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
     /// 図面は変えずに、案内を 1 行出して終わる。
     Done(String),
+    /// 図面は変えずに、図形を選択に足し、案内を 1 行出して終わる（SELECTSIMILAR）。
+    Select(Vec<EntityId>, String),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -307,6 +311,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         true
     }
 
+    /// 点を、図形ではなく**見る範囲**を決めるのに使うか（ZOOM・PAN）。
+    ///
+    /// 真ならスナップを効かせない。図形の点に吸い付くと、囲んだつもりの窓からずれる。
+    fn frames_view(&self) -> bool {
+        false
+    }
+
     /// `p` のクリックを、点として渡す前に断るなら、その理由。
     ///
     /// 打った座標には使わない。画面で近すぎて指し間違いと区別できないクリックだけを断る。
@@ -340,6 +351,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 開始時に選択を必要とするか（ERASE / MOVE / COPY）。
     fn wants_selection(&self) -> bool {
         false
+    }
+
+    /// 選択待ちの間に出すプロンプト。`None` なら、どのコマンドも同じもの。
+    ///
+    /// 選んだ図形そのものを変えるのでないコマンドが、何のために選ぶのかを言うために使う。
+    fn selection_prompt(&self) -> Option<String> {
+        None
     }
 
     /// クリックを「点」ではなく「図形の指定」として受け取りたいか。
@@ -857,8 +875,14 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "ZOOM",
         aliases: &["Z"],
-        summary: "表示範囲（全体 / 範囲）",
-        kind: CommandKind::Tool(|| Box::new(edit::ZoomTool)),
+        summary: "拡大する（窓 / 全体 / 前の表示 / 倍率）",
+        kind: CommandKind::Tool(|| Box::new(view::ZoomTool::default())),
+    },
+    CommandSpec {
+        name: "PAN",
+        aliases: &["P"],
+        summary: "表示を動かす（2 点。中ボタンのドラッグでも）",
+        kind: CommandKind::Tool(|| Box::new(view::PanTool::default())),
     },
     CommandSpec {
         name: "UNDO",
@@ -889,6 +913,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）",
         kind: CommandKind::Immediate(Immediate::SelectAll),
+    },
+    CommandSpec {
+        name: "SELECTSIMILAR",
+        aliases: &["SS"],
+        summary: "同じものを選ぶ（種類・レイヤ・色が同じ図形）",
+        kind: CommandKind::Tool(|| Box::new(similar::SimilarTool)),
     },
     CommandSpec {
         name: "NEW",

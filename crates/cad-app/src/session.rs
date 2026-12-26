@@ -112,7 +112,7 @@ struct DropNote {
 /// 実行中コマンドが無いときのプロンプト。
 const IDLE_PROMPT: &str = "コマンド:";
 /// 選択待ちのプロンプト。
-const SELECT_PROMPT: &str = "オブジェクトを選択 (Enter で確定):";
+const SELECT_PROMPT: &str = "オブジェクトを選択 [前回の選択(P)/最後の図形(L)] (Enter で確定):";
 
 /// 全選択が効かない段階（点や値の入力中・図形を指す段階）で Ctrl+A を押したときの案内（Issue #74 の 1）。
 ///
@@ -142,6 +142,7 @@ const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えま�
 mod aim;
 pub(crate) mod dimension_notes;
 mod follow_limit;
+mod recall;
 mod steps;
 mod typing;
 
@@ -153,6 +154,8 @@ pub struct Session {
     pub cmdline: CommandLine,
     /// 現在の選択。
     pub selection: Selection,
+    /// 前回の選択（`P`）。コマンドで使ったか、利用者が外したもの。
+    previous: Selection,
     /// 実行中のツール。
     tool: Option<Box<dyn Tool>>,
     /// ツール開始前の選択待ち段階か。
@@ -235,6 +238,7 @@ impl Session {
         Self {
             cmdline,
             selection: Selection::new(),
+            previous: Selection::new(),
             tool: None,
             awaiting_selection: false,
             steps: Vec::new(),
@@ -291,7 +295,8 @@ impl Session {
     #[must_use]
     pub fn prompt(&self) -> String {
         if self.awaiting_selection {
-            return SELECT_PROMPT.to_owned();
+            let own = self.tool.as_ref().and_then(|t| t.selection_prompt());
+            return own.unwrap_or_else(|| SELECT_PROMPT.to_owned());
         }
         if let Some(prompt) = self.aim.prompt() {
             return prompt.to_owned();
@@ -347,10 +352,12 @@ impl Session {
     /// カーソルを図形の点へ吸い付けるか。次の 1 点の決め方（[`aim`]）を選べるのも、この間だけ。
     ///
     /// 名前・式・数値を打つ段階では偽。印を出すと、クリックで決まるように見える。
-    /// クリックで側だけを決める段階でも偽（[`Self::takes_side`]）。
+    /// クリックで側だけを決める段階（[`Self::takes_side`]）と、見る範囲を決める段階
+    /// （[`Tool::frames_view`]）でも偽。
     #[must_use]
     pub fn wants_snap(&self) -> bool {
-        self.takes_point() && !self.takes_side()
+        let frames_view = self.tool.as_ref().is_some_and(|t| t.frames_view());
+        self.takes_point() && !self.takes_side() && !frames_view
     }
 
     /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
@@ -425,6 +432,7 @@ impl Session {
     /// 外で選んであった図形が残ると、中身を消すつもりの Delete で、薄く出ている外の図面が消える（ADR-0079）。
     fn leave_selection(&mut self) {
         self.selection.clear();
+        self.previous.clear();
         self.forget_windows();
     }
 
@@ -567,6 +575,7 @@ impl Session {
         self.cancel();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
+        self.previous.clear();
         self.forget_windows();
         self.editing = None;
         self.edit_history = EditHistory::default();
@@ -907,8 +916,7 @@ impl Session {
         let gripping = self.is_gripping();
         self.stop_tool();
         if !gripping {
-            self.selection.clear();
-            self.forget_windows();
+            self.drop_selection();
         }
     }
 
@@ -953,8 +961,11 @@ impl Session {
                 self.select_all(doc);
                 return;
             }
+            if self.handle_recall_word(text, doc) {
+                return;
+            }
             // `U` は最後のクリック・矩形 1 回ぶんを戻す（Ctrl+Z と同じ）。
-            if self.handle_step_word(text, doc) {
+            if self.handle_step_word(text, doc) || self.refuse_zoom_midway(text) {
                 return;
             }
             self.cmdline
@@ -981,7 +992,10 @@ impl Session {
             }
             // `U` / `UNDO` はどのツールでも「1 手戻る」（ADR-0052）。ツールへは渡さない。
             // 生の文字列を待っている段階（上）では、名前や式の 1 文字なので奪わない。
-            if self.handle_step_word(text, doc) {
+            if self.handle_step_word(text, doc)
+                || self.note_already_selected(text)
+                || self.refuse_zoom_midway(text)
+            {
                 return;
             }
             // 直接距離入力。寸法入力に参加しているツールで数値 1 つだけなら、
@@ -1379,6 +1393,9 @@ impl Session {
             StepInput::Number(_) => self.tool.as_ref().is_some_and(|t| t.takes_distance()),
             _ => false,
         };
+        if matches!(input, StepInput::SelectionReady) {
+            self.remember_selection();
+        }
         let is_enter = matches!(input, StepInput::Enter);
         let was_raw = self.wants_raw_text();
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
@@ -1474,6 +1491,12 @@ impl Session {
                 }
             }
             StepOutcome::Done(note) => self.cmdline.info(note),
+            StepOutcome::Select(ids, note) => {
+                for id in ids {
+                    self.select_whole(id);
+                }
+                self.cmdline.info(note);
+            }
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
             }
@@ -1778,8 +1801,7 @@ impl Session {
             ClickTarget::Entity { id, at } => self.feed_tool(StepInput::Entity { id, at }, doc),
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
-                    self.selection.clear();
-                    self.forget_stale_windows();
+                    self.drop_selection();
                 }
             }
             ClickTarget::Select(members) => {
@@ -1888,8 +1910,7 @@ impl Session {
         if self.selection.contains(id) {
             return;
         }
-        self.selection.clear();
-        self.forget_windows();
+        self.drop_selection();
         for member in selection::expand_to_group(doc, id) {
             self.selection.insert(member);
         }
@@ -2134,7 +2155,7 @@ impl Session {
 }
 
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
-fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
+pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     let bounds = |entity: &Entity| {

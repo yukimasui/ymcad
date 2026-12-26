@@ -11,7 +11,7 @@ use cad_core::{AciColor, Document, Entity, Geometry, LayerId};
 use super::{harness, hover, line_second_point, ribbon_button_rect, shot, CANVAS_CENTER, STEPS};
 
 /// レイヤ 0 に線分・円・ポリライン、レイヤ `ロック済み`（ロック）に線分と円を並べる。
-fn draw(doc: &mut Document) {
+pub(super) fn draw(doc: &mut Document) {
     doc.apply(Box::new(AddLayer::new("ロック済み", AciColor(2))))
         .expect("レイヤ");
     let locked = doc.layers().by_name("ロック済み").expect("ロック済み");
