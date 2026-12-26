@@ -724,6 +724,7 @@ impl CadApp {
             .map(|stage| (stage, self.hint_assists()));
         self.session.cmdline.set_hint_stage(hint_stage);
         self.session.cmdline.set_note(self.session.aim_note());
+        self.session.cmdline.set_answer(self.session.typed_answer());
         self.session.cmdline.show_floating(
             ctx,
             &prompt,

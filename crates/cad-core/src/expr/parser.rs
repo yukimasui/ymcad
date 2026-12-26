@@ -191,7 +191,16 @@ impl Parser {
                 Ok(e)
             }
             Token::Ident(name) => self.ident_or_call(name),
-            other => Err(error(format!("式の先頭に置けません: {other}"))),
+            other => Err(error(self.misplaced(&other))),
+        }
+    }
+
+    /// 値が来る所にあった、読み進めたばかりの記号の説明。どこを直すか分かるように、前の記号も言う。
+    fn misplaced(&self, found: &Token) -> String {
+        match self.pos.checked_sub(2).and_then(|i| self.tokens.get(i)) {
+            Some(before) if before == found => format!("「{found}」が続いています"),
+            Some(before) => format!("「{before}」のすぐ後に「{found}」は置けません"),
+            None => format!("「{found}」の前に値がありません"),
         }
     }
 
@@ -260,12 +269,14 @@ fn take_args(name: &str, args: Vec<Expr>, want: usize) -> Result<Vec<Expr>, Pars
     }
 }
 
+/// 式で使える関数の名前。
+pub fn function_names() -> impl Iterator<Item = &'static str> {
+    let ones = FUNC1_NAMES.iter().map(|(n, _)| *n);
+    ones.chain(FUNC2_NAMES.iter().map(|(n, _)| *n))
+}
+
 fn known_function_names() -> String {
-    let mut names: Vec<&str> = FUNC1_NAMES
-        .iter()
-        .map(|(n, _)| *n)
-        .chain(FUNC2_NAMES.iter().map(|(n, _)| *n))
-        .collect();
+    let mut names: Vec<&str> = function_names().collect();
     names.sort_unstable();
     names.join(" / ")
 }
@@ -349,6 +360,20 @@ mod tests {
     #[test]
     fn parses_a_number() {
         assert_eq!(p("42"), Expr::number(42.0));
+    }
+
+    /// 値の来る所に記号があるとき、どこを直すか分かる言い方で断る。
+    #[test]
+    fn a_misplaced_symbol_is_named_with_the_one_before_it() {
+        for (text, message) in [
+            ("100//3", "「/」が続いています"),
+            ("100*/3", "「*」のすぐ後に「/」は置けません"),
+            ("(100-)", "「-」のすぐ後に「)」は置けません"),
+            ("/3", "「/」の前に値がありません"),
+        ] {
+            let told = parse(text).expect_err(text).to_string();
+            assert!(told.contains(message), "{text}: {told}");
+        }
     }
 
     #[test]

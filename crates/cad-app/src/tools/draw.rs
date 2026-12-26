@@ -200,11 +200,17 @@ impl Tool for CircleTool {
                 self.state = CircleState::Diameter { center: *center };
                 StepOutcome::Continue
             }
+            (CircleState::Radius { .. }, StepInput::Number(r)) if !is_size(r) => {
+                StepOutcome::Reject("半径は 0 より大きい値を指定してください".to_owned())
+            }
             (CircleState::Radius { center }, StepInput::Number(r)) => Self::finish(*center, r, ctx),
             (CircleState::Radius { center }, StepInput::Point(p)) => {
                 Self::finish(*center, center.dist(p), ctx)
             }
 
+            (CircleState::Diameter { .. }, StepInput::Number(d)) if !is_size(d) => {
+                StepOutcome::Reject("直径は 0 より大きい値を指定してください".to_owned())
+            }
             (CircleState::Diameter { center }, StepInput::Number(d)) => {
                 Self::finish(*center, d / 2.0, ctx)
             }
@@ -249,6 +255,11 @@ impl Tool for CircleTool {
             _ => Vec::new(),
         }
     }
+}
+
+/// 円の半径・直径に使える値か。負の半径でも円の構造体は作れてしまい、画面では形が崩れる。
+fn is_size(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && !is_zero_len(value)
 }
 
 impl CircleTool {

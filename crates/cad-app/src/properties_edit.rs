@@ -19,6 +19,7 @@ use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
 use cad_core::geom::{Segment, Vec2};
 use cad_core::{CadError, DimShape, DimStyle, Geometry};
 
+use crate::cmdline::calc::{self, Typed};
 use crate::cmdline::coord::normalize_ascii;
 use crate::properties::fmt_num;
 
@@ -113,7 +114,8 @@ pub enum Toggle {
 }
 
 /// 入力が数値として読めないときの理由。
-pub const NOT_A_NUMBER: &str = "数値として読めません（数値だけを入力してください。式は使えません）";
+pub const NOT_A_NUMBER: &str =
+    "数値として読めません（数値か、1200-45*2 のような式を入力してください）";
 /// 非有限（`nan`・`inf`・桁あふれ）の値の理由。
 pub const NOT_FINITE: &str = "有限の数値を入力してください";
 /// 0 以下の長さの理由。
@@ -195,7 +197,24 @@ pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
     })
 }
 
-/// 入力欄の文字列を数値にする。
+/// 入力欄に打たれた数値か式を読む（`1200-45*2`。ADR-0073）。2 つ目は、式を計算した値か。
+///
+/// # Errors
+///
+/// 読めない・計算できないなら、画面に出す理由。
+pub fn read_value(text: &str) -> Result<(f64, bool), String> {
+    let trimmed = text.trim();
+    match calc::read(trimmed.strip_suffix('°').unwrap_or(trimmed)) {
+        Typed::Calculated(v) => Ok((v, true)),
+        Typed::Unfinished(why) | Typed::Broken(why) => Err(why),
+        Typed::Number(_) | Typed::Other => {
+            let plain = parse_number(text).map(|v| (v, false));
+            plain.map_err(str::to_owned)
+        }
+    }
+}
+
+/// 入力欄の文字列を数値にする。式は読まない（[`read_value`]）。
 ///
 /// 全角数字・全角の記号・`−`（U+2212）などは半角へ畳む（`coord::normalize_ascii`、
 /// ADR-0002 と同じ約束）。前後の空白と、末尾の `°` は無視する。Rust の `f64` の読み取りは
@@ -408,6 +427,16 @@ pub fn edit_number(geom: &Geometry, field: Field, value: f64) -> Result<Option<G
     if same_on_screen(compared, current) {
         return Ok(None);
     }
+    put_number(geom, field, value)
+}
+
+/// [`edit_number`] と同じだが、画面の表示で同じに見える値も入れる。式を打ったとき用
+/// （`33.3333` を `100/3` に直す）。
+///
+/// # Errors
+///
+/// 値が不正なら、画面に出す理由の文。
+pub fn put_number(geom: &Geometry, field: Field, value: f64) -> Result<Option<Geometry>, String> {
     let new = with_number(geom, field, value)?;
     Ok((new != *geom).then_some(new))
 }

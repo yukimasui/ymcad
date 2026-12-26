@@ -645,6 +645,11 @@ impl Tool for DimTool {
         self.wants_raw_text().then(text)
     }
 
+    fn reads_ratio(&self, typed: &str) -> bool {
+        matches!(self.stage, Stage::Scale { .. })
+            && parse_scale(&coord::normalize_ascii(typed)).is_some()
+    }
+
     fn takes_distance(&self) -> bool {
         matches!(
             self.stage,
