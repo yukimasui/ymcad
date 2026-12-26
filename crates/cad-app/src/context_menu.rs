@@ -14,6 +14,7 @@
 //! - メニューの外のクリックは、閉じるのと同時に下の作図領域にも届き、選択や点の指定になる
 
 use crate::cmdline::keys::DrawingKey;
+use crate::cmdline::options::{Act, Choice};
 use crate::render;
 use crate::session::layers::LayerAct;
 use crate::session::shape_menu::{PathMenu, ShapeAct};
@@ -31,6 +32,8 @@ const ITEM_MIN_SIZE: egui::Vec2 = egui::vec2(180.0, 24.0);
 const MARK_SPACE: egui::Vec2 = egui::vec2(16.0, 16.0);
 /// メニューと、窓の上下の端とのあいだ [px]。メニューの枠も入る。
 const EDGE_SPACE: f32 = 12.0;
+/// 区切り線の高さ [px]（egui の既定）。
+const SEPARATOR: f32 = 6.0;
 /// 項目の左右の余白 [px]。
 const ITEM_PAD: f32 = 6.0;
 
@@ -55,6 +58,8 @@ pub enum Item {
     Aim(AimChoice),
     /// 指したポリラインの頂点を増減する・開閉する。
     Shape(ShapeAct),
+    /// プロンプトの選択肢を選ぶ（[`Situation::choices`] の番号）。その字を打つのと同じ。
+    Choice(usize),
 }
 
 /// 項目の中身と有効・無効を決める、いまの状態。
@@ -84,6 +89,8 @@ pub struct Situation<'a> {
     pub path: Option<PathMenu>,
     /// つなげる図形を 2 つ以上選んでいるか。
     pub can_join: bool,
+    /// いまの段階の選択肢。
+    pub choices: &'a [Choice],
 }
 
 /// 隠れているレイヤがあるか。
@@ -263,7 +270,7 @@ fn layer_rows(now: &Situation<'_>) -> Vec<Row> {
     .into()
 }
 
-/// 点を聞かれている間の `Shift`+右クリックで出す、次の 1 点の決め方。
+/// 点を聞かれている間の `Shift`+右クリックで出す、いまの段階の選択肢と、次の 1 点の決め方。
 fn aim_rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
     let row = |choice: &AimChoice| Row {
         item: Item::Aim(*choice),
@@ -271,10 +278,24 @@ fn aim_rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
         key: Some(choice.word().to_owned()),
         enabled: now.has_base || !choice.needs_base(),
     };
-    AimChoice::GROUPS
-        .iter()
-        .map(|group| group.iter().map(row).collect())
-        .collect()
+    let mut groups = vec![choice_rows(now.choices)];
+    groups.retain(|group| !group.is_empty());
+    groups.extend(AimChoice::GROUPS.map(|group| group.iter().map(row).collect()));
+    groups
+}
+
+/// プロンプトの選択肢。`Enter` はただの右クリックなので、並べない。
+fn choice_rows(choices: &[Choice]) -> Vec<Row> {
+    let row = |(i, choice): (usize, &Choice)| match &choice.act {
+        Act::Key(key) => Some(Row {
+            item: Item::Choice(i),
+            label: choice.name.clone(),
+            key: Some(key.clone()),
+            enabled: true,
+        }),
+        Act::Enter => None,
+    };
+    choices.iter().enumerate().filter_map(row).collect()
 }
 
 /// 開いているメニュー。
@@ -317,9 +338,15 @@ impl ContextMenu {
         self.open_with(rows, at);
     }
 
-    /// 次の 1 点の決め方のメニューを開く。
-    pub fn open_aim(&mut self, at: egui::Pos2) {
-        self.open_with(aim_rows, at);
+    /// いまの段階の選択肢と、次の 1 点の決め方のメニューを開く。
+    ///
+    /// 選択肢の数は段階で変わるので、カーソルより上へ並べる。次の 1 点の決め方は、いつもカーソルの
+    /// 右下の同じ所に出て、場所で覚えられる。
+    pub fn open_aim(&mut self, at: egui::Pos2, choices: &[Choice]) {
+        let rows = choice_rows(choices);
+        let line = if rows.is_empty() { 0.0 } else { SEPARATOR };
+        let above = line + rows.iter().map(|_| ITEM_MIN_SIZE.y).sum::<f32>();
+        self.open_with(aim_rows, at - egui::vec2(0.0, above));
     }
 
     fn open_with(&mut self, rows: fn(&Situation<'_>) -> Vec<Vec<Row>>, at: egui::Pos2) {
@@ -479,7 +506,8 @@ fn show_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
     let label = egui::Atom::from(row.label.as_str());
     let mark_id = egui::Id::new("menu_mark");
     let atoms = match row.item {
-        Item::Aim(_) => vec![egui::Atom::custom(mark_id, MARK_SPACE), label],
+        // 選択肢も、下に続く次の 1 点の決め方と、字の頭をそろえる。
+        Item::Aim(_) | Item::Choice(_) => vec![egui::Atom::custom(mark_id, MARK_SPACE), label],
         _ => vec![label],
     };
     let mut button = egui::Button::new(egui::Atoms::from(atoms))
@@ -551,6 +579,7 @@ mod tests {
         layers: LayersShown::Isolated,
         path: None,
         can_join: false,
+        choices: &[],
     };
 
     /// 並びを「名前|キー」の行で書き出す。使えない項目は頭に `-`、区切りは空の行。
@@ -672,6 +701,7 @@ mod tests {
             layers: LayersShown::All,
             path: None,
             can_join: false,
+            choices: &[],
         };
         let off: Vec<String> = listing(&nothing)
             .into_iter()

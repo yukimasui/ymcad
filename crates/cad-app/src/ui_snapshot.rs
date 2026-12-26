@@ -20,6 +20,7 @@ use crate::app::CadApp;
 
 mod autosave;
 mod calc;
+mod choices;
 mod clipboard;
 mod component_look;
 mod context_menu;

@@ -46,7 +46,7 @@ fn shapes(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
     entities.map(|(_, e)| e.geom.clone()).collect()
 }
 
-fn typed(h: &Harness<'_, CadApp>) -> String {
+pub(super) fn typed(h: &Harness<'_, CadApp>) -> String {
     h.state().session.cmdline.input().to_owned()
 }
 
@@ -134,7 +134,7 @@ fn a_number_typed_too_early_does_not_leak_into_the_next_stage() {
     }
 }
 
-fn error_texts(h: &Harness<'_, CadApp>) -> Vec<String> {
+pub(super) fn error_texts(h: &Harness<'_, CadApp>) -> Vec<String> {
     let lines = h.state().session.cmdline.history();
     let errors = lines.filter(|l| l.kind == LineKind::Error);
     errors.map(|l| l.text.clone()).collect()
@@ -487,4 +487,25 @@ fn blanks_are_not_typed_text() {
     press(&mut h, egui::Key::Escape);
     assert!(!h.state().session.has_active_tool(), "1 回でやめる");
     assert_eq!(typed(&h), "");
+}
+
+/// 始めから入れてある文字は、文字の取り消し（`Ctrl+Z`）でも消えない。打ち足した分だけが戻る。
+/// 消えると、続く `Enter` が「文字を消す」になる。
+#[test]
+fn undoing_what_was_typed_stops_at_the_given_text() {
+    for (i, start) in FILLED_STAGES.iter().enumerate() {
+        for dynamic in [true, false] {
+            let what = format!("{i} {dynamic}");
+            let mut h = with_dimension(dynamic);
+            start(&mut h);
+            command(&mut h, egui::Key::Z);
+            assert_eq!(typed(&h), GIVEN, "{what}: 入った直後");
+            type_text(&mut h, "x");
+            assert_eq!(typed(&h), format!("{GIVEN}x"), "{what}");
+            for _ in 0..3 {
+                command(&mut h, egui::Key::Z);
+            }
+            assert_eq!(typed(&h), GIVEN, "{what}: 打ち足した分だけ戻る");
+        }
+    }
 }

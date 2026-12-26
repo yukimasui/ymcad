@@ -17,6 +17,7 @@ use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 use crate::cmdline::coord::CoordInput;
 use crate::cmdline::dimension::{self, DimKind, Field};
 use crate::cmdline::keys::DrawingKey;
+use crate::cmdline::options;
 use crate::cmdline::{answer_line, calc, coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
@@ -1572,6 +1573,54 @@ impl Session {
         self.start(name, doc);
     }
 
+    /// プロンプトの選択肢を押した（画面下のボタンと、`Shift`+右クリックのメニュー。ADR-0091）。
+    /// **その字を打って `Enter` を押すのと同じ扱い**。
+    ///
+    /// 打ちかけの文字があれば、断って残す。選択肢を選んだ先の段階で使うつもりか、いまの段階の値の
+    /// つもりかは分からないので、捨てることも、決めることもしない（ADR-0086 の決定 6）。変換中の文字も
+    /// 読まない（ADR-0002）。
+    pub fn press_choice(&mut self, act: &options::Act, doc: &mut Document) {
+        if self.is_composing() {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してから押してください");
+            return;
+        }
+        match act {
+            // 打ちかけの文字があれば、右クリックと同じく、その文字で決まる。
+            options::Act::Enter => self.cmdline.press_enter(),
+            options::Act::Key(_) if self.cmdline.is_half_typed() => {
+                let text = self.cmdline.input();
+                self.cmdline.error(format!(
+                    "「{text}」が打ちかけです。Enter で決めるか、Esc で消してから選んでください"
+                ));
+            }
+            options::Act::Key(key) => {
+                self.cmdline.clear_input();
+                self.cmdline.dismiss_error();
+                self.handle_submission(Submission::Text(key.clone()), doc);
+            }
+        }
+    }
+
+    /// いまの段階の選択肢。何も実行していないか、文字を打っている間は空。
+    #[must_use]
+    pub fn choices(&self) -> Vec<options::Choice> {
+        if self.tool.is_none() || self.text_entry().is_some() {
+            return Vec::new();
+        }
+        options::choices(&self.prompt(), self.more_choices())
+    }
+
+    /// プロンプトに書ききれない選択肢（`Tool::option_hints`）。
+    #[must_use]
+    pub fn more_choices(&self) -> &'static [(&'static str, &'static str)] {
+        let tool = self.tool.as_deref().filter(|_| {
+            // ツールの段階のプロンプトを出していない間。
+            !self.awaiting_selection && !self.aim.is_between()
+        });
+        tool.map_or(&[], |t| t.option_hints())
+    }
+
     /// 実行中のコマンドの名前（選択待ちを含む）。何も実行していなければ `None`。
     ///
     /// リボンが実行中のボタンを強調するのに使う。ツールの [`Tool::name`] はコマンド表の
@@ -2827,7 +2876,7 @@ mod empty_enter_tests;
 mod grip_tests;
 
 #[cfg(test)]
-mod hint_tests;
+pub(crate) mod hint_tests;
 
 #[cfg(test)]
 mod join_tests;
@@ -2845,7 +2894,7 @@ mod layers_tests;
 mod select_all_tests;
 
 #[cfg(test)]
-mod step_back_tests;
+pub(crate) mod step_back_tests;
 
 #[cfg(test)]
 mod tests {

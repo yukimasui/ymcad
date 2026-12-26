@@ -132,7 +132,7 @@ fn layer_color(doc: &Document) -> AciColor {
 
 /// 台本の 1 手。
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Act {
+pub(crate) enum Act {
     /// 打って Enter。
     T(&'static str),
     /// 空の Enter。
@@ -172,7 +172,7 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
 }
 
 /// 比べる状態のすべて。ツールの中身は `Debug` で丸ごと比べる。
-pub(super) fn state(s: &Session, doc: &Document) -> Vec<String> {
+pub(crate) fn state(s: &Session, doc: &Document) -> Vec<String> {
     vec![
         format!("プロンプト {}", s.prompt()),
         format!("ツール {:?}", s.tool),

@@ -764,13 +764,26 @@ impl CadApp {
     fn command_area(&mut self, ui: &mut egui::Ui, history_room: f32) {
         let prompt = self.session.prompt();
         self.session.cmdline.set_note(self.session.aim_note());
-        self.session.cmdline.show_bottom(ui, &prompt, history_room);
+        let more = self.session.more_choices();
+        let pressable = self.session.text_entry().is_none() && !self.files.is_modal();
+        self.session.cmdline.set_choices(more, pressable);
+        let pressed = self.session.cmdline.show_bottom(ui, &prompt, history_room);
+        if let Some(act) = pressed {
+            self.press_choice(&act);
+            ui.ctx().request_repaint();
+        }
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
         if !self.session.cmdline.frame_is_dynamic() {
             let submission = self.session.cmdline.finish_frame();
             self.apply_submission(submission);
         }
+    }
+
+    /// プロンプトの選択肢を押した。
+    fn press_choice(&mut self, act: &crate::cmdline::options::Act) {
+        self.session.press_choice(act, &mut self.doc);
+        self.drain_session_actions();
     }
 
     /// カーソル横の入力欄を描き、確定操作を実行する（動的入力がオンのときだけ）。
@@ -1703,7 +1716,7 @@ impl CadApp {
             return;
         }
         if shift && self.session.wants_snap() {
-            self.context_menu.open_aim(pos);
+            self.context_menu.open_aim(pos, &self.session.choices());
             return;
         }
         // ふつうの右クリック（`Enter`）にすると、コマンドが終わる。
@@ -1738,7 +1751,9 @@ impl CadApp {
         let targets = self.session.menu_layers(&self.doc);
         let is_locked = |id| self.doc.layers().get(id).is_some_and(|l| l.locked);
         let history = self.doc.history();
+        let choices = self.session.choices();
         let now = context_menu::Situation {
+            choices: &choices,
             layer_count: targets.len(),
             is_away: self.session.menu_is_away(),
             on_locked: targets.iter().any(|id| is_locked(*id)),
@@ -1779,6 +1794,7 @@ impl CadApp {
                 self.drain_session_actions();
             }
             Item::Aim(choice) => self.session.aim_from_ui(choice),
+            Item::Choice(i) => self.press_choice(&choices[i].act),
             Item::Shape(act) => {
                 self.session.menu_shape_act(act, &mut self.doc);
                 self.drain_session_actions();

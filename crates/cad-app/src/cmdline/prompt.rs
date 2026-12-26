@@ -6,7 +6,7 @@
 //! ここで 1 か所で読む。**どんな文字列でも失敗しない（全域関数）**。読めない部分は捨てずに
 //! 「添え書き」として残す。
 //!
-//! 段階 C（オプションをクリックで選ぶ、#20）でも、オプションの一覧の土台として使える。
+//! 画面下のプロンプトの、押せる選択肢（`cmdline/options.rs`）も、ここで読んだものから作る。
 //!
 //! **egui に依存しない純粋関数だけを置く。** 全ツールの全段階のプロンプトを読めることは
 //! テスト（ソースの走査と、実際にツールを動かすもの）で確かめる。
@@ -39,6 +39,19 @@ pub struct PromptOption {
     pub key: String,
     /// 名前（`閉じる`）。`[X / Y]` のように名前の無いものは空。
     pub label: String,
+}
+
+impl PromptOption {
+    /// プロンプトに書いてあるとおりの字（`閉じる(C)`・`角丸の半径(F)=10`・`X`）。
+    #[must_use]
+    pub fn as_written(&self) -> String {
+        if self.label.is_empty() {
+            return self.key.clone();
+        }
+        let at = self.label.find('=').unwrap_or(self.label.len());
+        let (name, value) = self.label.split_at(at);
+        format!("{name}({}){value}", self.key)
+    }
 }
 
 /// `A で B` の形の添え書き（`<Enter で終了>` → キー `Enter`・意味 `終了`）。
