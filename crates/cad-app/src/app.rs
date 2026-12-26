@@ -1594,6 +1594,19 @@ impl CadApp {
         self.trace.as_ref().is_some_and(|t| t.is_moving)
     }
 
+    /// なぞっている途中の `Esc` は、なぞりだけをやめる。コマンドは続くので、すぐ引き直せる。
+    fn drop_trace_on_escape(&mut self, ctx: &egui::Context) {
+        let is_tracing = self.trace.as_ref().is_some_and(|t| t.is_moving);
+        if is_tracing
+            && !self.session.is_composing()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.trace = None;
+            // ボタンはまだ押している。離しても、クリックにしない。
+            self.ignore_release = true;
+        }
+    }
+
     /// `pos` を押したら、なぞり始めるか。
     fn may_trace(&self, pos: egui::Pos2) -> bool {
         self.session.wants_trace() && self.viewport.rect().contains(pos)
@@ -2631,6 +2644,7 @@ impl eframe::App for CadApp {
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
         snap_list::close_on_escape(&ctx);
+        self.drop_trace_on_escape(&ctx);
         self.show_title(&ctx);
         self.ribbon_area(ui);
 

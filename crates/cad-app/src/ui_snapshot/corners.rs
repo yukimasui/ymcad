@@ -70,3 +70,39 @@ fn ui_snapshot_corners() {
     point(&mut h, 90.0, 130.0);
     shot(&mut h, "corners_g_chamfer_all");
 }
+
+/// 平行な 2 本の半円・選んでから始めた矩形・右の端に出る理由（Issue #153）。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_corners_without_clicks() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    for text in ["L", "60,60", "200,60", "", "L", "90,110", "170,110", ""] {
+        run(&mut h, text);
+    }
+    for text in ["REC", "60,150", "200,240", "F"] {
+        run(&mut h, text);
+    }
+    pick(&mut h, 180.0, 60.0);
+    point(&mut h, 160.0, 110.0);
+    shot(&mut h, "corners_h_half_circle");
+    press(&mut h, egui::Key::Escape);
+
+    pick(&mut h, 130.0, 240.0);
+    for text in ["F", "R", "30"] {
+        run(&mut h, text);
+    }
+    shot(&mut h, "corners_i_chosen");
+    press(&mut h, egui::Key::Escape);
+
+    let edge = h
+        .state()
+        .viewport()
+        .screen_to_model(egui::pos2(960.0, 300.0));
+    let x = format!("{},{}", edge.x, edge.y);
+    for text in ["C", &x, "5", "TR"] {
+        run(&mut h, text);
+    }
+    point(&mut h, edge.x + 5.0, edge.y);
+    shot(&mut h, "corners_j_reason_at_the_right");
+}

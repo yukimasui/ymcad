@@ -355,6 +355,8 @@ enum Choice {
     Joint,
     /// ポリラインの離れた 2 区間。残す側は [`Self::Joint`] と同じで、延長してよい。
     Across,
+    /// 開いたポリラインの両端の辺。[`Self::Across`] に加えて、平行なら半円でつなぐ。
+    Close,
 }
 
 /// 2 本の角。成り立つものが無ければ `None`。
@@ -374,11 +376,16 @@ fn solve(
     let away = a.start.to_vec();
     let (a, b) = (a.moved(-away), b.moved(-away));
     let crossings = a.carrier.meet(&b.carrier);
-    let found = candidates(&a, &b, kind, &crossings);
+    let mut found = candidates(&a, &b, kind, &crossings);
+    // 平行な 2 本。ポリラインの途中の丸い所まで作り直さないように、端どうしをつなぐときだけ。
+    let joins_ends = matches!(choice, Choice::Picks(..) | Choice::Close);
+    if joins_ends && matches!(kind, CornerKind::Fillet { .. }) && crossings.is_empty() {
+        found.extend(half_circles(&a, &b));
+    }
 
     let cost = |c: &Corner| match choice {
         Choice::Picks(p, q) => c.first.at.dist(p - away) + c.second.at.dist(q - away),
-        Choice::Joint | Choice::Across => c.first.at.dist(a.end) + c.second.at.dist(b.start),
+        _ => c.first.at.dist(a.end) + c.second.at.dist(b.start),
     };
     let fits = |c: &Corner| {
         let (first, second) = (
@@ -400,13 +407,13 @@ fn solve(
                     && gt_len(second, 0.0)
                     && (corners.is_empty() || corners.iter().any(sides))
             }
-            Choice::Joint | Choice::Across => {
+            _ => {
                 let ordered = c.first.keep == Keep::Start && c.second.keep == Keep::End;
                 let within = !gt_len(first, a.length()) && !gt_len(second, b.length());
                 ordered
                     && !gt_len(0.0, first)
                     && !gt_len(0.0, second)
-                    && (within || matches!(choice, Choice::Across))
+                    && (within || !matches!(choice, Choice::Joint))
             }
         }
     };
@@ -516,6 +523,48 @@ fn candidates(a: &Edge, b: &Edge, kind: CornerKind, crossings: &[Point2]) -> Vec
         (CornerKind::Fillet { .. }, _) if straight => Vec::new(),
         (CornerKind::Fillet { radius }, _) => tangent_arcs(a, b, radius),
     }
+}
+
+/// 平行な 2 本の線の端をつなぐ半円。半径は間隔の半分（ADR-0081 決定 5）。
+///
+/// 1 本目は切らず、2 本目を 1 本目の端にそろえる。線でないときと、一直線に並んでいるときは空。
+fn half_circles(a: &Edge, b: &Edge) -> Vec<Corner> {
+    if !a.is_straight() || !b.is_straight() {
+        return Vec::new();
+    }
+    // ほぼ一直線の 2 本は、向きの誤差だけで少し離れて見える。長さに比べて離れているときだけ。
+    let reach = a.length() + b.length();
+    let at_end = |keep| {
+        let (at, out) = match keep {
+            Keep::Start => (a.end, a.heading(a.end)),
+            Keep::End => (a.start, -a.heading(a.start)),
+        };
+        let across = b.carrier.foot(at)?;
+        let center = at.lerp(across, 0.5);
+        let radius = at.dist(across) / 2.0;
+        let half = Corner {
+            first: Cut { keep, at },
+            second: Cut {
+                keep: if b.heading(across).dot(out) > 0.0 {
+                    Keep::Start
+                } else {
+                    Keep::End
+                },
+                at: across,
+            },
+            join: Join::Round {
+                center,
+                radius,
+                // ちょうど半周。外へふくらむ回り方。
+                bulge: 1.0_f64.copysign((at - center).perp().dot(out)),
+            },
+        };
+        (!is_zero_len(radius / reach)).then_some(half)
+    };
+    [Keep::Start, Keep::End]
+        .into_iter()
+        .filter_map(at_end)
+        .collect()
 }
 
 /// 2 本に触れる半径 `r` の弧ぜんぶ。どれも半周以下。

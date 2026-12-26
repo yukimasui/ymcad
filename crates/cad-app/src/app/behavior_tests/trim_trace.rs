@@ -104,7 +104,65 @@ fn tracing_cuts_ten_lines_and_one_undo_brings_them_back() {
     assert_eq!(shapes(&h), before);
 }
 
-/// 途中で `Esc` でやめても `Enter` で終えても、離したときに切れたり選ばれたりしない。
+/// なぞっている途中の `Esc` は、1 回目はなぞりだけやめる。離しても切れず、そのまま引き直せる。
+#[test]
+fn the_first_escape_drops_only_the_trace() {
+    let mut h = ten_lines("TR");
+    let before = shapes(&h);
+    drag_from_empty(&mut h, 150.0, 200.0);
+    assert!(removed(&h) > 0, "前提");
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().session.active_command(), Some("TRIM"));
+    // 押したまま動かしても、なぞりには戻らない。
+    let at = screen(&h, 250.0, 200.0);
+    frame(&mut h, [egui::Event::PointerMoved(at)]);
+    release(&mut h, 250.0, 200.0);
+    assert_eq!(shapes(&h), before);
+    drag_from_empty(&mut h, 250.0, 200.0);
+    release(&mut h, 250.0, 200.0);
+    assert_ne!(shapes(&h), before, "続けて切れる");
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().session.active_command(), None);
+}
+
+/// 切れない図形が混ざったなぞりは、切れるものを切って、残りの数と理由を言う。
+#[test]
+fn a_trace_tells_how_many_it_could_not_cut() {
+    for (command, note) in [
+        ("TR", "2 つは切れませんでした。交わる図形がありません"),
+        (
+            "EX",
+            "9 つは伸ばせませんでした。この向きに、伸ばす先の図形がありません",
+        ),
+    ] {
+        let mut h = ten_lines(command);
+        let entity = |g| Entity::new(g, LayerId::ZERO);
+        let extra = if command == "TR" {
+            // 何とも交わらない、短い線。
+            vec![
+                entity(line(70.0, 190.0, 70.0, 210.0)),
+                entity(line(90.0, 190.0, 90.0, 210.0)),
+            ]
+        } else {
+            // 1 本目の縦線の先にだけ、届く線がある。
+            vec![entity(line(50.0, 40.0, 70.0, 40.0))]
+        };
+        let add = AddEntities::many("TEST", extra);
+        let app = h.state_mut();
+        app.session.apply_external(Box::new(add), &mut app.doc);
+        settle(&mut h);
+        let y = if command == "TR" { 200.0 } else { 60.0 };
+        let (from, to) = (screen(&h, 50.0, y), screen(&h, 250.0, y));
+        frame(&mut h, [egui::Event::PointerMoved(from)]);
+        frame(&mut h, [button(from, true)]);
+        frame(&mut h, [egui::Event::PointerMoved(from.lerp(to, 0.5))]);
+        frame(&mut h, [egui::Event::PointerMoved(to)]);
+        release(&mut h, 250.0, y);
+        assert!(errors(&h).contains(note), "{command}: {}", errors(&h));
+    }
+}
+
+/// 途中で `Enter` で終えても、`Esc` を 2 回押しても、離したときに切れたり選ばれたりしない。
 #[test]
 fn leaving_the_command_drops_the_trace() {
     for key in [egui::Key::Escape, egui::Key::Enter] {
@@ -113,6 +171,9 @@ fn leaving_the_command_drops_the_trace() {
         drag_from_empty(&mut h, 150.0, 200.0);
         assert!(removed(&h) > 0, "前提");
         press(&mut h, key);
+        if key == egui::Key::Escape {
+            press(&mut h, key);
+        }
         assert_eq!(removed(&h), 0, "{key:?}");
         let at = screen(&h, 60.0, 200.0);
         frame(&mut h, [egui::Event::PointerMoved(at)]);

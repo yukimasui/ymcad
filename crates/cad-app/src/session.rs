@@ -3653,13 +3653,14 @@ mod flow_tests {
 
     /// 交わらない 2 本を指定したらエラーになり、図面は変わらないこと。
     #[test]
-    fn fillet_on_parallel_lines_reports_an_error() {
+    fn chamfer_on_parallel_lines_reports_an_error() {
         let (mut s, mut doc) = setup();
         draw_line(&mut s, &mut doc, "0,0", "10,0");
         draw_line(&mut s, &mut doc, "0,5", "10,5");
 
-        feed(&mut s, &mut doc, "F");
-        feed(&mut s, &mut doc, "R");
+        feed(&mut s, &mut doc, "CHA");
+        feed(&mut s, &mut doc, "D");
+        feed(&mut s, &mut doc, "1");
         feed(&mut s, &mut doc, "1");
         click(&mut s, &mut doc, 5.0, 0.0);
         click(&mut s, &mut doc, 5.0, 5.0);
