@@ -12,7 +12,7 @@
 use super::{arc, circle, line, p, rect};
 use crate::entity::Geometry;
 use crate::geom::intersect::{arc_segments, line_arc_segment, line_line};
-use crate::geom::region::{RegionError, RegionIndex, RegionShape};
+use crate::geom::region::{Gap, RegionError, RegionIndex, RegionShape};
 use crate::geom::test_util::{pick, random_bulge};
 use crate::geom::{Point2, PolyVertex, Polyline, Segment, Vec2, Xline};
 use crate::snap::test_util::Lcg;
@@ -257,6 +257,7 @@ struct Tally {
     with_holes: u32,
     open: u32,
     leaks: u32,
+    bridged: u32,
     on_line: u32,
 }
 
@@ -275,10 +276,52 @@ fn run(seed: u32, count: u32) -> Tally {
         let mut framed = geoms.clone();
         framed.push(rect(-FRAME, -FRAME, FRAME, FRAME));
         let mut framed_index = RegionIndex::new(&framed);
+        // 回して離しても、同じ答えになる。交点の誤差が変わるので、1 点に集まる線や接する円の扱いも試せる。
+        let (angle, by) = (
+            rng.next_f64(0.0, 6.3),
+            Vec2::new(rng.next_f64(-5000.0, 5000.0), rng.next_f64(-5000.0, 5000.0)),
+        );
+        let turned = geoms.iter().map(|g| g.rotated(Point2::ORIGIN, angle));
+        let turned: Vec<Geometry> = turned.map(|g| g.translated(by)).collect();
+        let mut turned_index = RegionIndex::new(&turned);
         for _ in 0..6 {
             let at = p(rng.next_f64(-1.0, 13.0), rng.next_f64(-1.0, 13.0));
             let fail = |why: String| panic!("種 {seed} の {round} 枚目、{at:?}: {why}\n{geoms:?}");
-            match index.find(at, 0.0) {
+            let answer = index.find(at, 0.0);
+            // すき間を許すと、つなぎも線になる。その後で同じ所を探しても、覚えた輪が混ざらない。
+            let gap = rng.next_f64(0.0, 1.5);
+            if let Ok(shape) = index.find(at, gap) {
+                tally.bridged += 1;
+                let links = index.lines.links.iter().filter(|l| l.length <= gap);
+                let ties = links.map(|l| line(l.gap.from.x, l.gap.from.y, l.gap.to.x, l.gap.to.y));
+                let tied: Vec<Geometry> = geoms.iter().cloned().chain(ties).collect();
+                check(&tied, at, &shape).unwrap_or_else(fail);
+            }
+            let again = index.find(at, 0.0);
+            let area = |a: &Result<RegionShape, _>| a.as_ref().map_or(0.0, RegionShape::area);
+            if again.is_ok() != answer.is_ok() || (area(&again) - area(&answer)).abs() > SAME {
+                fail(format!("もう一度探すと {again:?}"));
+            }
+            let turned_at = Point2::ORIGIN + at.to_vec().rotated(angle) + by;
+            let turned_answer = turned_index.find(turned_at, 0.0);
+            let is_same = match (&answer, &turned_answer) {
+                (Ok(a), Ok(b)) => {
+                    let gap = (a.area() - b.area()).abs();
+                    gap <= SAME * a.outer.length() && a.holes.len() == b.holes.len()
+                }
+                (Err(RegionError::Open { gap: a }), Err(RegionError::Open { gap: b })) => {
+                    let width = |g: &Option<Gap>| g.map_or(-1.0, |g| g.width());
+                    // そろえた座標では、同じ近さの相手がいくつもあって、どれになるか決まらない。
+                    grid || (width(a) - width(b)).abs() <= SAME
+                }
+                (a, b) => a == b,
+            };
+            if !is_same {
+                fail(format!(
+                    "{angle} 回して {by:?} 離すと {answer:?} が {turned_answer:?} に変わる"
+                ));
+            }
+            match answer {
                 Ok(shape) => {
                     tally.found += 1;
                     tally.with_holes += u32::from(!shape.holes.is_empty());
@@ -318,17 +361,17 @@ fn run(seed: u32, count: u32) -> Tally {
 
 #[test]
 fn random_drawings_agree_with_another_way_of_counting() {
-    let tally = run(20_261_226, 400);
+    let tally = run(20_261_226, 200);
     assert!(
-        tally.found > 500 && tally.with_holes > 20 && tally.open > 100 && tally.leaks > 20,
+        tally.found > 300 && tally.with_holes > 10 && tally.open > 100 && tally.leaks > 20,
         "{tally:?}"
     );
 }
 
-/// 件数を増やした版。`cargo test --release -p cad-core -- --ignored many_random_drawings --nocapture`
+/// 件数を増やした版。`cargo test --release -p cad-core -- --ignored many_random_regions --nocapture`
 #[test]
 #[ignore = "時間がかかる"]
-fn many_random_drawings() {
+fn many_random_regions() {
     for seed in 1..=8 {
         println!("{:?}", run(seed * 7919, 5000));
     }

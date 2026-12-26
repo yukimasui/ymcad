@@ -90,12 +90,23 @@ fn nearest(
             ends.into_iter().any(|(e, l)| l && e.dist(to) <= join)
         });
         if !is_loose_end {
-            let by_chain = chain
-                .iter()
-                .filter(|(k, _, _)| *k == j)
-                .map(|(_, entry, path)| path + entry.dist(to))
+            // 円と円弧は 2 つに割ってある。片方だけを見ると、割る所の向きで答えが変わる。
+            let parts = (j.saturating_sub(1)..index.drawn.min(j + 2))
+                .filter(|k| index.curves[*k].whole == other.whole);
+            let is_nearer = |k: usize| index.curves[k].closest_point(from).dist(from) < length;
+            if parts.clone().any(is_nearer) {
+                return None;
+            }
+            let detour = parts
+                .map(|k| {
+                    let by_chain = chain
+                        .iter()
+                        .filter(|(c, _, _)| *c == k)
+                        .map(|(_, entry, path)| path + entry.dist(to));
+                    by_chain.fold(over_crossing(s, from, &index.curves[k], to, join), f64::min)
+                })
                 .fold(f64::INFINITY, f64::min);
-            if by_chain.min(over_crossing(s, from, other, to, join)) < DETOUR * length {
+            if detour < DETOUR * length {
                 return None;
             }
         }

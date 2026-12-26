@@ -424,3 +424,33 @@ fn an_overshooting_end_is_not_tied_back_to_the_wall_it_crossed() {
     let shape = RegionIndex::new(&g).find(p(5.0, 5.0), 2.0).unwrap();
     assert!((shape.area() - 100.0).abs() < CLOSE);
 }
+
+#[test]
+fn a_ray_that_hits_the_other_of_two_overlapping_lines_first() {
+    // ほとんど平らな円弧と弦が重なっている。どちらに先に当たっても、同じ所をたどる。
+    let g = [
+        Geometry::Polyline(Polyline::with_bulges(
+            vec![
+                p(4.0, 10.0).into(),
+                p(0.0, 10.0).into(),
+                PolyVertex::new(p(3.0, 7.0), 1.0),
+                PolyVertex::new(p(0.0, 10.0), 0.000_000_01),
+            ],
+            true,
+        )),
+        rect(-50.0, -50.0, 50.0, 50.0),
+    ];
+    // 半円のうち、水平な線より下。
+    let area = 2.25 * PI - (1.125 * PI - 2.25);
+    let shape = find(&g, (0.8, 9.3)).unwrap();
+    assert!((shape.area() - area).abs() < 0.000_1, "{shape:?} {area}");
+}
+
+#[test]
+fn a_far_away_figure_does_not_make_the_answer_coarse() {
+    let mut g = sides(&[(0.0, 0.0), (0.01, 0.0), (0.01, 0.01), (0.0, 0.01)]);
+    g.extend((0..20).map(|k| circle(f64::from(k), 5.0, 0.4)));
+    g.push(circle(1.0e11, 0.0, 1.0));
+    let shape = find(&g, (0.005, 0.005)).unwrap();
+    assert!((shape.area() - 0.000_1).abs() < CLOSE / 100.0);
+}
