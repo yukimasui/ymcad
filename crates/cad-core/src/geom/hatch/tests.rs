@@ -98,6 +98,17 @@ fn dashes_start_at_the_base_and_shift_by_the_offset() {
     assert!(near(made[3].a, p(2.0, 3.0)) && near(made[3].b, p(2.0, 4.0)));
 }
 
+/// 模様の基点を通る線も、ほかの線と同じく引く（輪の片側で番号が -0、もう片側で 0 になる）。
+#[test]
+fn the_line_through_the_base_is_not_skipped() {
+    for turn in 0..8 {
+        let center = p(0.1, -0.2);
+        let hatch = Hatch::new(vec![circle(center, 10.0)], plain(FRAC_PI_4, 3.0)).unwrap();
+        let made = hatch.rotated(center, f64::from(turn) * FRAC_PI_4);
+        assert_eq!(made.pattern_lines().unwrap().len(), 7, "{turn}");
+    }
+}
+
 #[test]
 fn a_zero_dash_is_a_dot() {
     let mut dots = HatchLine::parallel(p(1.0, 1.0), 0.0, 2.0);
@@ -302,4 +313,26 @@ fn distance_is_zero_only_inside() {
     assert!(hatch.dist_to(p(1.0, 1.0)) == 0.0);
     assert!((hatch.dist_to(p(5.0, 5.0)) - 3.0).abs() < EPS_LEN);
     assert!((hatch.dist_to(p(-2.0, 5.0)) - 2.0).abs() < EPS_LEN);
+}
+
+/// 面で塗る濃さは、線で描いたときに線が占める割合。薄すぎず、塗りつぶしより濃くならない。
+#[test]
+fn the_face_is_as_dense_as_the_lines() {
+    let percent = |fill| {
+        Hatch::new(vec![square(10.0)], fill)
+            .unwrap()
+            .face_percent(1.0)
+    };
+    assert_eq!(percent(HatchFill::Solid), 50);
+    for (spacing, expected) in [(100.0, 25), (3.0, 33), (2.5, 40), (0.5, 50)] {
+        assert_eq!(percent(plain(0.0, spacing)), expected, "{spacing}");
+    }
+    // 破線は、描く分だけ。束を重ねれば、足し合わせる。
+    let dashed = HatchLine {
+        dashes: vec![3.0, -1.0],
+        ..HatchLine::parallel(Point2::ORIGIN, 0.0, 2.5)
+    };
+    assert_eq!(percent(HatchFill::Lines(vec![dashed.clone()])), 30);
+    let cross = HatchLine::parallel(Point2::ORIGIN, FRAC_PI_2, 10.0);
+    assert_eq!(percent(HatchFill::Lines(vec![dashed, cross])), 40);
 }

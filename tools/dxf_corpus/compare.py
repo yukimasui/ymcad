@@ -70,7 +70,7 @@ from pathlib import Path
 
 # ymcad の DXF 読み込みが図形として扱う種類（INSERT は中身の種類で数えるので入れない）。
 DEFAULT_SUPPORTED = (
-    "LINE,CIRCLE,ARC,POLYLINE,LWPOLYLINE,SPLINE,ELLIPSE,HELIX,XLINE,3DFACE,SOLID,TRACE,"
+    "LINE,CIRCLE,ARC,POLYLINE,LWPOLYLINE,SPLINE,ELLIPSE,HELIX,XLINE,3DFACE,SOLID,TRACE,HATCH,"
     "DIMENSION,ARC_DIMENSION,LARGE_RADIAL_DIMENSION,ACAD_TABLE,LEADER,MULTILEADER"
 )
 
@@ -79,9 +79,6 @@ LINES_ONLY_KINDS = {"DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION", "ACA
 
 # 文字の種類。字の形はフォントで違うので、どちらの絵でも点数に入れない（`compare_text.py` で比べる）。
 TEXT_KINDS = {"TEXT", "MTEXT", "ATTRIB", "ATTDEF"}
-
-# ymcad が輪郭だけを出す種類。塗りの内側は「対応する種類」の絵に数えない。
-OUTLINE_KINDS = {"SOLID", "TRACE"}
 
 # 画像の大きさ。縦横とも 8 で割れること（render が断られたときに 3 回まで 4 分割するため）。
 WIDTH, HEIGHT = 1200, 896
@@ -708,10 +705,6 @@ class Raster:
         self.rgb.paste(rgb, at, mask)
         for m in self._masks(kind):
             if m is self.sup and kind in LINES_ONLY_KINDS:
-                continue
-            if m is self.sup and kind in OUTLINE_KINDS:
-                for r in rings:
-                    self._draw(m).line([tuple(p) for p in [*r.tolist(), r[0].tolist()]], fill=255, width=2)
                 continue
             m.paste(255, at, mask)
 

@@ -9,7 +9,7 @@ Rust のテストは「書いた数字」しか見ないので、単位の取り
     cargo run -p cad-core --example write_pdf -- ruler.pdf 50
     python3 tools/validate_pdf.py ruler.pdf --paper 420x297 --ruler
 
-`--ruler` は write_pdf の図（100mm の正方形と半径 40mm の円）だと決めて測る。
+`--ruler` は write_pdf の図（100mm の正方形と半径 40mm の円、その中の塗り）だと決めて測る。
 `--need-image` を付けると、`pdftoppm` が無いときに失敗にする（CI で、黙って飛ばさないため）。
 """
 
@@ -167,6 +167,27 @@ def check_ruler(path: Path) -> list[str]:
     print(f"  半径 40mm の円: {min(radii):.2f} 〜 {max(radii):.2f} 画素")
     if min(radii) < 399 or max(radii) > 401:
         errors.append(f"円の半径が {min(radii):.2f} 〜 {max(radii):.2f} 画素（400 のはず）")
+    return errors + check_hatches(image)
+
+
+def check_hatches(image: Image) -> list[str]:
+    """塗りの濃さと、模様の線の場所。座標は、正方形の左下からの mm。"""
+    errors = []
+    for name, x, y, want in (
+        ("塗りつぶし（濃さ 50%）", 32.5, 50, 128),
+        ("塗りつぶしの穴", 40, 50, 0),
+        ("塗りの間", 52.5, 50, 0),
+        ("模様の線の間", 65, 50, 0),
+        ("潰れる模様（濃さ 25%）", 82, 50, 64),
+    ):
+        ink = image.ink(int(1600 + PX_PER_MM * x), int(1985 - PX_PER_MM * y))
+        print(f"  {name}: {ink}")
+        if abs(ink - want) > 3:
+            errors.append(f"{name}の濃さが {ink}（{want} のはず）")
+    for y in (42.5, 47.5, 52.5, 57.5):
+        off = image.center(2250, 1985 - PX_PER_MM * y, 0, 1)
+        if abs(off) > 1:
+            errors.append(f"模様の線が、高さ {y}mm から {off / PX_PER_MM:.2f}mm ずれている")
     return errors
 
 

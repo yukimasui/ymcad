@@ -280,7 +280,6 @@ fn simplified_shapes_are_told_when_opening_and_overwriting() {
         "読み込めない種類の図形は飛ばしました: ハッチング 1 件",
         "楕円 1 件、自由曲線 1 件は、円弧をつないだポリラインで近似しました",
         "寸法 1 件、引き出し線 1 件、表 1 件は、線と文字のまとまりにしました",
-        "塗りつぶし 1 件は、輪郭だけを読み込みました",
     ] {
         assert!(warnings.contains(said), "{said}\n{warnings}");
     }
@@ -294,8 +293,8 @@ fn simplified_shapes_are_told_when_opening_and_overwriting() {
     assert!(shows(&h, "消えるもの: ハッチング 1"));
     assert!(shows(
         &h,
-        "ただの線や文字になるもの: 塗りつぶし 1・寸法 1・引き出し線 1・楕円 1・自由曲線 1・表 1\
-         （形は残りますが、塗りつぶしや寸法としては直せなくなります）"
+        "ただの線や文字になるもの: 寸法 1・引き出し線 1・楕円 1・自由曲線 1・表 1\
+         （形は残りますが、寸法や引き出し線としては直せなくなります）"
     ));
 }
 
@@ -307,6 +306,7 @@ fn corners(h: &Harness<'_, CadApp>) -> Vec<Point2> {
         .flat_map(|id| match &doc.entities().get(id).expect("ある").geom {
             Geometry::Line(l) => vec![l.a, l.b],
             Geometry::Polyline(p) => p.points().collect(),
+            Geometry::Hatch(h) => h.loops[0].points().collect(),
             Geometry::Text(t) => vec![t.position],
             other => panic!("寸法に無い形: {other:?}"),
         })

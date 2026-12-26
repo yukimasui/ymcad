@@ -28,7 +28,7 @@ use super::{rad_to_deg, ACAD_VERSION};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
-use crate::geom::{Aabb, Point2, Polyline};
+use crate::geom::{Aabb, HatchFill, Point2, Polyline};
 use crate::layer::{ColorSpec, LineType};
 use blocks::{Blocks, Placed};
 use dimension::Dimensions;
@@ -251,14 +251,19 @@ struct Handles {
     outlined_hatches: usize,
 }
 
-/// 塗りを先にした、書く順。後に書いた図形ほど上に描かれるので、画面と同じく線の下にする。
+/// 塗りを先にした、書く順。後に書いた図形ほど上に描かれるので、画面と同じく線の下にする。塗りの中では、
+/// 塗りつぶしを模様の線より先にする（透けないので、後に書くと模様が隠れる）。
 fn hatches_first<T>(
     entities: impl Iterator<Item = T>,
     entity: impl Fn(&T) -> &Entity,
 ) -> impl Iterator<Item = T> {
-    let is_hatch = |e: &T| matches!(entity(e).geom, Geometry::Hatch(_));
-    let (hatches, others): (Vec<T>, Vec<T>) = entities.partition(is_hatch);
-    hatches.into_iter().chain(others)
+    let mut all: Vec<T> = entities.collect();
+    all.sort_by_key(|e| match &entity(e).geom {
+        Geometry::Hatch(h) if h.fill == HatchFill::Solid => 0,
+        Geometry::Hatch(_) => 1,
+        _ => 2,
+    });
+    all.into_iter()
 }
 
 impl Handles {

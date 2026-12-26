@@ -146,7 +146,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 付けた後の寸法は、動かすこと・消すことはできますが、`modify_entities` では変えられません。
 
 塗り（`hatch`）は、読むこと・動かすこと・消すことだけができます。`get_entities` の `geometry` は、`fill`（`solid` = 塗りつぶし /
-`pattern` = 模様）・`area`（穴を除いた面積）・`perimeter`・`loops`（輪ごとの頂点。輪の重なりは、奇数回重なった所だけが塗られる）と、
+`pattern` = 模様）・`area`（穴を除いた面積。輪が複雑すぎて計算できないときは `null`）・`perimeter`・`loops`（輪ごとの頂点。輪の重なりは、奇数回重なった所だけが塗られる）と、
 模様なら `pattern_angle`（度）・`pattern_spacing` です。
 
 インスタンス（`instance`）は `add_entities` では置けません（`insert_component` で置く）。

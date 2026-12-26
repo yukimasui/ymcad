@@ -220,8 +220,9 @@ fn a_hatch_stretched_flat_can_still_be_saved() {
 fn dxf_gets_a_block_of_lines_or_solids_under_the_other_shapes() {
     let mut red = Entity::new(Geometry::Hatch(striped()), LayerId::ZERO);
     red.color = ColorSpec::Aci(cad_core::AciColor(1));
-    let mut doc = doc_with(vec![line(1.0), Geometry::Hatch(solid())]);
-    doc.apply(Box::new(AddEntities::many("TEST", vec![red])))
+    let mut doc = doc_with(vec![line(1.0)]);
+    let filled = Entity::new(Geometry::Hatch(solid()), LayerId::ZERO);
+    doc.apply(Box::new(AddEntities::many("TEST", vec![red, filled])))
         .unwrap();
     let report = cad_core::dxf::write::write_to_string(&doc);
     let text = &report.text;
@@ -234,6 +235,10 @@ fn dxf_gets_a_block_of_lines_or_solids_under_the_other_shapes() {
     let insert = text[entities..].find("\nINSERT\n").unwrap();
     let line = text[entities..].find("\nLINE\n").unwrap();
     assert!(insert < line);
+    // 塗りつぶしは、先に描いた模様（赤）よりも下。
+    let red = text[entities..].find("\n62\n1\n").unwrap();
+    let second = insert + 1 + text[entities + insert + 1..].find("\nINSERT\n").unwrap();
+    assert!(second < red && red < line);
     assert!(report.warnings.iter().any(|w| w.starts_with("塗り 2 個は")));
 }
 

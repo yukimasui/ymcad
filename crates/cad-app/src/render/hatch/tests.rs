@@ -220,8 +220,18 @@ fn a_pattern_with_too_many_lines_on_screen_becomes_a_tint() {
     assert!(is_mesh(&far[0]));
     let area = area_of(&triangles(&far, &viewport(1.0)));
     assert!(area >= 800.0 * 600.0, "{area}");
-    // 拡大すれば点に戻る。
-    assert!(count_dots(&draw(&doc, &viewport(4.0), &mut resolved)) > 1_000);
+    // 拡大の段階が変わらないうちでも、線にできる大きさになれば点に戻る。少しの拡大では、試し直さない。
+    let mut dots_at = |scale: f64| {
+        let dots = count_dots(&draw(&doc, &viewport(scale), &mut resolved));
+        let shapes = resolved.take_hatch_shapes();
+        let made = shapes.made;
+        resolved.put_hatch_shapes(shapes);
+        (dots, made)
+    };
+    assert_eq!(dots_at(1.05), (0, 2), "拡大の段階が 1 つ上がる");
+    assert_eq!(dots_at(1.2), (0, 2));
+    let (dots, made) = dots_at(1.9);
+    assert!(dots > 1_000 && made == 3, "{dots} {made}");
 }
 
 /// 全体では多すぎる模様も、見えている所の近くだけを作って覚え、少し動かしただけでは作り直さない。

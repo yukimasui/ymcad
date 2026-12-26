@@ -367,7 +367,9 @@ impl Rows {
         for s in loops.iter().flat_map(Polyline::segments) {
             for piece in Monotone::of(&s, self) {
                 let (first, end) = piece.rows();
-                let (mut row, end) = (first.max(rows.0.ceil()), end.min(rows.1.floor() + 1.0));
+                let (row, end) = (first.max(rows.0.ceil()), end.min(rows.1.floor() + 1.0));
+                // -0 と 0 は同じ直線。下の並べ替えでは別のものになるので、そろえる。
+                let mut row = row + 0.0;
                 if row >= end {
                     continue;
                 }

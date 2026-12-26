@@ -7,6 +7,7 @@ use super::dimension::point;
 use super::{write_entity_color, Context, Handles, Writer};
 use crate::entity::Entity;
 use crate::geom::fill::{self, Trapezoid};
+use crate::geom::tolerance::is_zero_len;
 use crate::geom::{Hatch, HatchFill, Line, Point2};
 
 /// 塗りつぶしの円弧を割る細かさ（塗りの差し渡しに対する、弧からのずれ）。1 周がおよそ 160 個の `SOLID` になる。
@@ -21,6 +22,14 @@ pub(super) fn write_hatch(
     hatch: &Hatch,
     cx: &Context<'_>,
 ) {
+    if let Some(corners) = solid_corners(hatch) {
+        w.pair(0, "SOLID");
+        w.pair(5, handle);
+        w.pair(8, cx.names.layer(entity.layer));
+        write_entity_color(w, entity.color);
+        write_corners(w, corners);
+        return;
+    }
     handles.hatches += 1;
     let block = format!("*X{}", handles.hatches);
 
@@ -47,6 +56,37 @@ pub(super) fn write_hatch(
     handles.hatch_blocks = blocks;
 }
 
+/// 1 つの `SOLID` で書ける塗りなら、その角（書く順）。三角形か、へこみの無い四角形の塗りつぶしだけ。
+///
+/// `SOLID` を読んで書いたときに、元と同じものに戻る。
+fn solid_corners(hatch: &Hatch) -> Option<[Point2; 4]> {
+    let [ring] = &hatch.loops[..] else {
+        return None;
+    };
+    if hatch.fill != HatchFill::Solid || ring.has_bulge() {
+        return None;
+    }
+    let points: Vec<Point2> = ring.points().collect();
+    let turns = (0..points.len()).map(|i| {
+        let at = |k: usize| points[(i + k) % points.len()];
+        (at(1) - at(0)).cross(at(2) - at(1))
+    });
+    let turns: Vec<f64> = turns.collect();
+    let is_convex = turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0);
+    match points[..] {
+        [a, b, c] => Some([a, b, c, c]),
+        // 3 つ目と 4 つ目は、ひと回りの順ではなく、左右を入れ替えて書く決まり。
+        [a, b, c, d] if is_convex => Some([a, b, d, c]),
+        _ => None,
+    }
+}
+
+fn write_corners(w: &mut Writer, corners: [Point2; 4]) {
+    for (code, p) in (10..).zip(corners) {
+        point(w, code, p);
+    }
+}
+
 /// 塗りつぶしの四角と、模様の線。細かすぎて、どちらにもできなければ `None`。
 fn content_of(hatch: &Hatch) -> Option<(Vec<Trapezoid>, Vec<Line>)> {
     if hatch.fill != HatchFill::Solid {
@@ -54,7 +94,10 @@ fn content_of(hatch: &Hatch) -> Option<(Vec<Trapezoid>, Vec<Line>)> {
     }
     let sagitta = hatch.bbox().size().len() * SAGITTA_RATIO;
     let rings: Vec<_> = hatch.loops.iter().map(|l| l.tessellate(sagitta)).collect();
-    Some((fill::trapezoids(&rings)?, Vec::new()))
+    let mut pieces = fill::trapezoids(&rings)?;
+    // 高さが丸めの誤差しか違わない頂点のあいだにも、帯ができる。書いても線にしか見えない。
+    pieces.retain(|[a, _, _, d]| !is_zero_len(d.y - a.y));
+    Some((pieces, Vec::new()))
 }
 
 /// レイヤと色は塗りと同じで、線は画面と同じくいつも実線。
@@ -84,12 +127,10 @@ fn write_contents(
         return;
     };
     for [a, b, c, d] in pieces {
-        // 3 つ目と 4 つ目は、ひと回りの順ではなく、左右を入れ替えて書く決まり。三角形は同じ点にする。
+        // 三角形では、3 つ目と 4 つ目を同じ点にする。
         let corners = if a == b { [d, c, a, a] } else { [a, b, d, c] };
         start(w, "SOLID");
-        for (code, p) in (10..).zip(corners) {
-            point(w, code, p);
-        }
+        write_corners(w, corners);
     }
     for line in lines {
         if line.is_degenerate() {

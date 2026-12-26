@@ -407,10 +407,11 @@ fn wait_for_printer(h: &mut Harness<'_, CadApp>) {
     }
 }
 
-/// `go` のファイルができるまで、`lpstat` が返ってこない。
+/// `go` のファイルができるまで、`lpstat` が返ってこない。テストが先に終わって場所ごと消えたら、やめる。
 fn slow_cups(dir: &TempDir) -> Cups {
     let go = dir.join("go");
-    let wait = format!("while [ ! -e '{}' ]; do sleep 0.02; done", go.display());
+    let (dir_path, go) = (dir.path().display(), go.display());
+    let wait = format!("while [ -d '{dir_path}' ] && [ ! -e '{go}' ]; do sleep 0.02; done");
     fake_after(dir, &wait)
 }
 

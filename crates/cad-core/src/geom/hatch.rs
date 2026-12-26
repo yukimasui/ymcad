@@ -66,7 +66,8 @@ impl HatchLine {
         self.offset.dot(Vec2::from_angle(self.angle).perp())
     }
 
-    fn is_usable(&self) -> bool {
+    /// 描ける値か。
+    pub(crate) fn is_usable(&self) -> bool {
         let period: f64 = self.dashes.iter().map(|d| d.abs()).sum();
         let Point2 { x, y } = self.base;
         let step = self.step();
@@ -246,6 +247,34 @@ impl Hatch {
             family.lines_in(&self.loops, area, &mut out, &mut steps_left)?;
         }
         Some(out)
+    }
+
+    /// 面で塗るときの濃さ \[%\]。`line_width` は、模様の線の太さを図面の長さにしたもの。
+    ///
+    /// 塗りつぶしは 50。模様は、線で描いたときに線が占める割合に合わせて 25〜50。線から面に切り替わる所で、
+    /// 濃さが急に変わらない。
+    #[must_use]
+    pub fn face_percent(&self, line_width: f64) -> u8 {
+        const PALEST: u8 = 25;
+        const SOLID: u8 = 50;
+        let HatchFill::Lines(lines) = &self.fill else {
+            return SOLID;
+        };
+        let share = |l: &HatchLine| {
+            let period: f64 = l.dashes.iter().map(|d| d.abs()).sum();
+            // 点も、線の太さの分だけは見える。
+            let marks = l.dashes.iter().filter(|d| **d >= 0.0);
+            let drawn: f64 = marks.map(|d| d.max(line_width)).sum();
+            let along = if l.dashes.is_empty() {
+                1.0
+            } else {
+                (drawn / period).min(1.0)
+            };
+            line_width / l.spacing() * along
+        };
+        let covered = 100.0 * lines.iter().map(share).sum::<f64>();
+        let fitting = (PALEST..=SOLID).rev().find(|p| f64::from(*p) <= covered);
+        fitting.unwrap_or(PALEST)
     }
 
     /// 模様の、いちばん狭い繰り返し（線の間隔か、破線の 1 回り）。塗りつぶしなら `None`。

@@ -14,7 +14,7 @@ use crate::dimension::{DimFill, Dimension};
 use crate::entity::Geometry;
 use crate::geom::intersect::line_arc_segment;
 use crate::geom::tolerance::{eq_angle, wrap_2pi};
-use crate::geom::{Aabb, Arc, ArcSegment, Line, Point2, Segment};
+use crate::geom::{Aabb, Arc, ArcSegment, Hatch, HatchFill, Line, Point2, Segment};
 use crate::layer::AciColor;
 use crate::{Document, Text};
 
@@ -114,6 +114,15 @@ const CLIP_PAD: f64 = 1.0;
 /// これより細かい所は、紙の上で見分けられない \[mm\]（約 1200 dpi の 1 点）。
 const FINEST: f64 = 0.02;
 
+/// 塗りつぶしの濃さ \[%\]。画面と同じ。重なる線と文字が読める。
+const SOLID_PERCENT: u16 = 50;
+
+/// 線にすると潰れる模様の代わりに塗る濃さ \[%\]。
+const FINE_PERCENT: u16 = 25;
+
+/// 模様の線の間隔が、紙の上でこれより細かければ、線にしない \[mm\]。
+const FINEST_PATTERN: f64 = 0.1;
+
 /// ベジエ 1 本で描く角度の上限（45 度）。円からのずれは半径の 40 万分の 1 で、A0 いっぱいの円でも
 /// 0.002mm。
 const MAX_TURN: f64 = FRAC_PI_4;
@@ -144,11 +153,20 @@ impl Sheet {
             marks: Vec::new(),
         };
         let (defs, layers) = (doc.definitions(), doc.layers());
-        for (_, entity) in doc.entities().iter() {
-            for part in component::shown_parts(entity, defs, layers) {
-                if walk.rect.intersects(&part.geom.bbox(defs)) {
-                    walk.geometry(&part.geom, part.look, pen.ink);
+        // 塗りは、部品の中のものも、ほかの全部の下（画面と同じ）。
+        for is_hatch in [true, false] {
+            for (_, entity) in doc.entities().iter() {
+                for part in component::shown_parts(entity, defs, layers) {
+                    if matches!(*part.geom, Geometry::Hatch(_)) == is_hatch
+                        && walk.rect.intersects(&part.geom.bbox(defs))
+                    {
+                        walk.geometry(&part.geom, part.look, pen);
+                    }
                 }
+            }
+            if is_hatch {
+                // 面は透けないので、模様の線より下。並びの順のままだと、後に描いた面が模様を隠す。
+                walk.marks.sort_by_key(|mark| mark.kind != MarkKind::Fill);
             }
         }
         Self {
@@ -173,8 +191,8 @@ struct Walk {
 }
 
 impl Walk {
-    fn geometry(&mut self, geom: &Geometry, look: Look, ink: Ink) {
-        let rgb = ink.rgb(look.color);
+    fn geometry(&mut self, geom: &Geometry, look: Look, pen: Pen) {
+        let rgb = pen.ink.rgb(look.color);
         let dashes = MarkKind::Line(look.linetype.dash_pattern_mm());
         match geom {
             Geometry::Line(l) => {
@@ -211,6 +229,7 @@ impl Walk {
             // 字の細かい線と寸法線は、破線のレイヤでも実線（画面と同じ）。
             Geometry::Text(t) => self.text(t, rgb),
             Geometry::Dimension(d) => self.dimension(d, rgb),
+            Geometry::Hatch(h) => self.hatch(h, rgb, pen.width),
             // `shown_parts` が、見えている中身へ展開してある。
             Geometry::Instance(_) => {}
             // 塗りは、次のコミットで紙に出す。
@@ -241,6 +260,31 @@ impl Walk {
             self.dimension_fill(fill, rgb);
         }
         self.text(&parts.text, rgb);
+    }
+
+    /// 塗り。模様の線は、破線のレイヤでも実線（画面と同じ）。
+    fn hatch(&mut self, h: &Hatch, rgb: (u8, u8, u8), pen_width: f64) {
+        // 線の太さの 2 倍より詰まった線は、塗りつぶしより濃くなって、重なる文字が読めない。
+        let finest = FINEST_PATTERN.max(2.0 * pen_width) / self.placed.factor;
+        let lines = match h.min_spacing() {
+            Some(spacing) if spacing >= finest => h.pattern_lines_in(self.rect),
+            _ => None,
+        };
+        if let Some(lines) = lines {
+            for l in &lines {
+                self.at = None;
+                self.line(l);
+            }
+            self.finish(MarkKind::Line(&[]), rgb);
+            return;
+        }
+        let percent = match h.fill {
+            HatchFill::Solid => SOLID_PERCENT,
+            HatchFill::Lines(_) => FINE_PERCENT,
+        };
+        let sagitta = FINEST / 4.0 / self.placed.factor;
+        let loops: Vec<_> = h.loops.iter().map(|l| l.tessellate(sagitta)).collect();
+        self.fill(&loops, tint(rgb, percent));
     }
 
     fn dimension_fill(&mut self, fill: &DimFill, rgb: (u8, u8, u8)) {
@@ -352,6 +396,17 @@ impl Walk {
             self.at = (to >= 1.0).then(|| point_at(1.0));
         }
     }
+}
+
+/// `rgb` を、濃さ `percent` で白い紙に塗った色。
+///
+/// 透かす命令は使わない。扱えないプリンタでは、ページの全部が画像になって線が荒れる。
+fn tint((r, g, b): (u8, u8, u8), percent: u16) -> (u8, u8, u8) {
+    let mix = |v: u8| {
+        let mixed = u16::from(v) * percent + u16::from(u8::MAX) * (100 - percent);
+        u8::try_from(mixed / 100).unwrap_or(u8::MAX)
+    };
+    (mix(r), mix(g), mix(b))
 }
 
 /// `start` から `end` へ、`sweep` だけ回る弧のベジエ。
