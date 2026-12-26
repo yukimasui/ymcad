@@ -284,6 +284,17 @@ impl LineType {
             Self::Hidden => &[3.0, 3.0],
         }
     }
+
+    /// 紙に出すときの破線パターン \[mm\]。並びは [`Self::dash_pattern_px`] と同じで、尺度では変わらない。
+    #[must_use]
+    pub fn dash_pattern_mm(self) -> &'static [f64] {
+        match self {
+            Self::Continuous => &[],
+            Self::Dashed => &[3.0, 2.0],
+            Self::Center => &[6.0, 1.5, 1.5, 1.5],
+            Self::Hidden => &[1.5, 1.5],
+        }
+    }
 }
 
 /// レイヤ 1 つぶんの属性。
