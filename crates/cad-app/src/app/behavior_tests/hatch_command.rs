@@ -1,0 +1,430 @@
+//! 塗る（HATCH。Issue #127 段階 2、ADR-0062）。
+
+use std::f64::consts::FRAC_PI_4;
+
+use cad_core::command::{AddEntities, SetLayerProperties};
+use cad_core::geom::tolerance::{eq_angle, eq_len};
+use cad_core::geom::{Circle, Hatch, HatchFill, Line, Point2, Polyline};
+use cad_core::{Entity, Geometry, LayerId};
+use egui::{Event, Key};
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::Harness;
+
+use super::file_dialog::{ctrl, shows};
+use super::redo_ids::{click_model, errors, run};
+use super::{app, click, frame, hover, preedit, press, settle, type_text, CadApp, P1};
+use crate::hatch_patterns::HatchPattern;
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn add(h: &mut Harness<'_, CadApp>, geoms: Vec<Geometry>) {
+    let entities = geoms.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
+    let command = Box::new(AddEntities::many("TEST", entities.collect()));
+    let app = h.state_mut();
+    app.session.apply_external(command, &mut app.doc);
+    settle(h);
+}
+
+/// `corners` を順に結ぶ線。`closes` なら、最後と最初も結ぶ。
+fn walls(corners: &[(f64, f64)], closes: bool) -> Vec<Geometry> {
+    let ends = corners.iter().zip(corners.iter().cycle().skip(1));
+    let count = corners.len() - usize::from(!closes);
+    let line = |(a, b): (&(f64, f64), &(f64, f64))| Line::new(p(a.0, a.1), p(b.0, b.1));
+    ends.take(count).map(|e| Geometry::Line(line(e))).collect()
+}
+
+const ROOM: [(f64, f64); 4] = [(100.0, 50.0), (300.0, 50.0), (300.0, 250.0), (100.0, 250.0)];
+
+/// 線 4 本の部屋（200 × 200）と、その中の円（半径 40、中心 (200, 150)）。
+fn room() -> Harness<'static, CadApp> {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut geoms = walls(&ROOM, true);
+    geoms.push(Geometry::Circle(Circle::new(p(200.0, 150.0), 40.0)));
+    add(&mut h, geoms);
+    h
+}
+
+fn hover_model(h: &mut Harness<'_, CadApp>, at: Point2) {
+    let pos = h.state().viewport.model_to_screen(at);
+    hover(h, pos);
+    settle(h);
+}
+
+fn hatches(h: &Harness<'_, CadApp>) -> Vec<Hatch> {
+    let entities = h.state().doc.entities().iter();
+    let hatch = |g: &Geometry| match g {
+        Geometry::Hatch(h) => Some(h.clone()),
+        _ => None,
+    };
+    entities.filter_map(|(_, e)| hatch(&e.geom)).collect()
+}
+
+/// 図面に入れる前に見せている塗り。
+fn shown(h: &Harness<'_, CadApp>) -> Option<Hatch> {
+    let app = h.state();
+    let shapes = app.session.preview(app.cursor_model, &app.doc);
+    match &shapes[..] {
+        [] => None,
+        [Geometry::Hatch(h)] => Some(h.clone()),
+        other => panic!("塗り 1 つのはず: {other:?}"),
+    }
+}
+
+fn pick(h: &mut Harness<'_, CadApp>, pattern: HatchPattern) {
+    let label = format!("模様 {}", pattern.name());
+    let at = h.get_by_label(&label).rect().center();
+    click(h, at);
+    settle(h);
+}
+
+fn area(h: &Hatch) -> f64 {
+    h.area().expect("計算できる")
+}
+
+/// 始めた瞬間に、カーソルの所が、選んである模様のまま塗られて見える。クリック 1 回で、見えていたとおりに
+/// 塗られ、中の島は抜ける。取り消しも 1 回。
+#[test]
+fn one_click_fills_what_was_shown_and_one_undo_removes_it() {
+    let mut h = room();
+    hover_model(&mut h, p(130.0, 80.0));
+    run(&mut h, "H");
+    settle(&mut h);
+    let ghost = shown(&h).expect("始めたらすぐ見える");
+    assert_eq!(hatches(&h), [], "まだ図面には無い");
+    assert_eq!(HatchPattern::of(&ghost), Some(HatchPattern::Slant));
+    let hole = std::f64::consts::PI * 40.0 * 40.0;
+    assert!(eq_len(area(&ghost), 200.0 * 200.0 - hole));
+
+    click_model(&mut h, p(130.0, 80.0));
+    assert_eq!(hatches(&h), [ghost]);
+    settle(&mut h);
+    assert_eq!(shown(&h), None, "塗った所には、もう仮の塗りを重ねない");
+    press(&mut h, Key::Enter);
+    assert!(!h.state().session.has_active_tool());
+    assert_eq!(errors(&h), Vec::<String>::new());
+    ctrl(&mut h, Key::Z);
+    assert_eq!(hatches(&h), []);
+    assert_eq!(h.state().doc.entities().len(), 5);
+}
+
+/// 続けて何か所でも。`U` で 1 つ戻って、続けられる。同じ所をもう一度押しても重ならない。
+#[test]
+fn it_goes_on_and_steps_back_one_fill_at_a_time() {
+    let mut h = room();
+    run(&mut h, "HATCH");
+    click_model(&mut h, p(130.0, 80.0));
+    click_model(&mut h, p(200.0, 150.0));
+    let both = hatches(&h);
+    assert_eq!(both.len(), 2, "外側と、島の中");
+    assert!(both[0].pattern() == both[1].pattern());
+    click_model(&mut h, p(205.0, 150.0));
+    assert_eq!(hatches(&h).len(), 2, "同じ所に同じ模様は重ねない");
+    assert_eq!(errors(&h).len(), 1);
+    run(&mut h, "U");
+    assert_eq!(hatches(&h), both[..1]);
+    assert!(h.state().session.has_active_tool());
+    press(&mut h, Key::Escape);
+    assert_eq!(hatches(&h), both[..1], "塗ったものは残る");
+}
+
+/// 開いた所は塗らず、理由を言って、開いている所に印を付ける。次に塗れたら印は消える。
+#[test]
+fn an_open_place_is_refused_and_the_gap_is_marked() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut open = ROOM.to_vec();
+    open.push((100.0, 53.0));
+    add(&mut h, walls(&open, false));
+    add(
+        &mut h,
+        vec![Geometry::Circle(Circle::new(p(400.0, 150.0), 40.0))],
+    );
+    run(&mut h, "H");
+    click_model(&mut h, p(200.0, 150.0));
+    assert_eq!(hatches(&h), []);
+    let told = errors(&h);
+    assert!(told.iter().any(|t| t.contains("開いています")), "{told:?}");
+    let gap = h.state().session.region_gap().expect("印が出る");
+    assert!(eq_len(gap.width(), 3.0), "{gap:?}");
+    assert!(h.state().session.has_active_tool(), "続けられる");
+    click_model(&mut h, p(400.0, 150.0));
+    assert_eq!(hatches(&h).len(), 1);
+    assert_eq!(h.state().session.region_gap(), None);
+}
+
+/// 選んでから始めれば、選んだ円がすぐ塗られる。`U` で戻る。中に入った図形は穴になる。
+#[test]
+fn chosen_shapes_are_filled_at_once() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let ring = Polyline::rectangle(p(100.0, 50.0), p(300.0, 250.0));
+    let circle = |x, r| Geometry::Circle(Circle::new(p(x, 150.0), r));
+    add(
+        &mut h,
+        vec![
+            Geometry::Polyline(ring),
+            circle(200.0, 40.0),
+            circle(400.0, 30.0),
+        ],
+    );
+    click_model(&mut h, p(430.0, 150.0));
+    run(&mut h, "H");
+    let one = hatches(&h);
+    assert_eq!(one.len(), 1);
+    assert!(eq_len(area(&one[0]), std::f64::consts::PI * 900.0));
+    run(&mut h, "U");
+    assert_eq!(hatches(&h), []);
+    press(&mut h, Key::Escape);
+
+    ctrl(&mut h, Key::A);
+    run(&mut h, "H");
+    let areas: Vec<_> = hatches(&h).iter().map(area).collect();
+    let hole = std::f64::consts::PI * 1600.0;
+    assert_eq!(areas.len(), 2, "離れたものは別の塗り");
+    assert!(eq_len(areas[0], 200.0 * 200.0 - hole));
+}
+
+/// 選んだ中に閉じた図形が無ければ、そう言って、囲まれた所を指す段階から始まる。
+#[test]
+fn an_open_selection_falls_back_to_pointing() {
+    let mut h = room();
+    click_model(&mut h, p(100.0, 70.0));
+    run(&mut h, "H");
+    assert_eq!(hatches(&h), []);
+    assert!(shows(&h, "閉じたものはありません") || h.state().session.has_active_tool());
+    click_model(&mut h, p(130.0, 80.0));
+    assert_eq!(hatches(&h).len(), 1);
+}
+
+/// `S` で、囲まれた所ではなく図形を指す。乗せると、その図形だけが塗られて見える。ロックしてあっても塗れる。
+#[test]
+fn a_shape_can_be_pointed_at_instead() {
+    let mut h = room();
+    let app = h.state_mut();
+    let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
+    app.session.apply_external(Box::new(lock), &mut app.doc);
+    run(&mut h, "H");
+    run(&mut h, "S");
+    hover_model(&mut h, p(240.0, 150.0));
+    let ghost = shown(&h).expect("見える");
+    assert!(eq_len(area(&ghost), std::f64::consts::PI * 1600.0));
+    click_model(&mut h, p(100.0, 70.0));
+    assert_eq!(hatches(&h), [], "線は閉じていない");
+    assert_eq!(errors(&h).len(), 1);
+    click_model(&mut h, p(240.0, 150.0));
+    assert_eq!(hatches(&h), [ghost]);
+}
+
+/// 欄に打つ。`label` の右の数値の欄を押すと全部が選ばれるので、打った値に置き換わる。
+fn set_value(h: &mut Harness<'_, CadApp>, label: &str, value: &str) {
+    let at = h.get_by_label(label).rect();
+    click(h, egui::pos2(at.right() + 25.0, at.center().y));
+    frame(h, [Event::Text(value.to_owned())]);
+}
+
+/// 模様を絵で選び、角度と間隔を変えてから塗る。欄を使っている間も、最後に指していた所の仮の塗りが、
+/// 変えたとおりに変わる。次に始めても覚えている。
+#[test]
+fn the_pattern_is_chosen_from_pictures() {
+    let mut h = room();
+    hover_model(&mut h, p(130.0, 80.0));
+    run(&mut h, "H");
+    settle(&mut h);
+    pick(&mut h, HatchPattern::Bricks);
+    set_value(&mut h, "角度", "30");
+    press(&mut h, Key::Enter);
+    set_value(&mut h, "間隔", "12.5");
+    assert!(
+        h.state().session.has_active_tool(),
+        "欄の Enter では終わらない"
+    );
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    let app = h.state_mut();
+    assert_eq!(app.cursor_model, None, "前提: カーソルは欄の上");
+    let drawn = app.session.preview(Some(p(130.0, 80.0)), &app.doc);
+    assert_eq!(drawn.len(), 1, "欄を使っている間も見えている");
+
+    click_model(&mut h, p(130.0, 80.0));
+    let made = hatches(&h);
+    assert_eq!(made.len(), 1);
+    assert_eq!([Geometry::Hatch(made[0].clone())], drawn[..]);
+    assert_eq!(HatchPattern::of(&made[0]), Some(HatchPattern::Bricks));
+    let (angle, spacing) = made[0].pattern().expect("模様がある");
+    assert!(eq_angle(angle, 30.0_f64.to_radians()) && eq_len(spacing, 12.5));
+    press(&mut h, Key::Escape);
+    assert!(!shows(&h, "模様 れんが"), "終われば欄も消える");
+
+    hover_model(&mut h, p(200.0, 150.0));
+    run(&mut h, "H");
+    settle(&mut h);
+    let next = shown(&h).expect("見える");
+    assert_eq!(next.fill, made[0].fill, "覚えている");
+    pick(&mut h, HatchPattern::Solid);
+    assert!(!shows(&h, "間隔"), "塗りつぶしに角度と間隔は無い");
+    click_model(&mut h, p(200.0, 150.0));
+    assert_eq!(hatches(&h)[1].fill, HatchFill::Solid);
+}
+
+/// 欄の `Esc` は、打つ前の値に戻すだけ。変換中の `Enter`・`Esc` は、欄も塗るのも終わらせない。
+#[test]
+fn keys_in_the_fields_do_not_end_the_command() {
+    let mut h = room();
+    run(&mut h, "H");
+    settle(&mut h);
+    let before = *h.state_mut().session.hatch_settings_mut();
+    set_value(&mut h, "角度", "80");
+    press(&mut h, Key::Escape);
+    settle(&mut h);
+    assert_eq!(*h.state_mut().session.hatch_settings_mut(), before);
+    assert!(h.state().session.has_active_tool());
+
+    set_value(&mut h, "角度", "");
+    let field = h.ctx.memory(|m| m.focused());
+    assert!(field.is_some());
+    for key in [Key::Enter, Key::Escape] {
+        frame(&mut h, [preedit("６０")]);
+        press(&mut h, key);
+        assert_eq!(h.ctx.memory(|m| m.focused()), field, "{key:?}: まだ欄の中");
+    }
+    frame(
+        &mut h,
+        [Event::Ime(egui::ImeEvent::Commit("６０".to_owned()))],
+    );
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    let angle = h.state_mut().session.hatch_settings_mut().angle_now();
+    assert!(eq_angle(angle, 60.0_f64.to_radians()), "{angle}");
+    assert!(h.state().session.has_active_tool());
+}
+
+/// 選んだ塗りの模様を、パネルの絵で差し替える。輪はそのままで、`Ctrl+Z` 1 回で戻る。
+#[test]
+fn the_panel_swaps_the_pattern() {
+    let mut h = room();
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    click_model(&mut h, p(200.0, 150.0));
+    press(&mut h, Key::Escape);
+    let before = hatches(&h);
+    click_model(&mut h, p(130.0, 80.0));
+    run(&mut h, "PR");
+    settle(&mut h);
+    assert!(shows(&h, "斜線"));
+    pick(&mut h, HatchPattern::Gravel);
+    let after = hatches(&h);
+    assert_eq!(HatchPattern::of(&after[0]), Some(HatchPattern::Gravel));
+    assert_eq!(after[0].loops, before[0].loops);
+    assert_eq!(after[1], before[1]);
+    assert!(shows(&h, "砂利"));
+    ctrl(&mut h, Key::Z);
+    assert_eq!(hatches(&h), before);
+
+    // いくつ選んでいても、まとめて。
+    press(&mut h, Key::Escape);
+    click_model(&mut h, p(130.0, 80.0));
+    click_model(&mut h, p(200.0, 170.0));
+    assert_eq!(h.state().session.selection.to_vec().len(), 2);
+    pick(&mut h, HatchPattern::Solid);
+    assert!(hatches(&h).iter().all(|h| h.fill == HatchFill::Solid));
+    ctrl(&mut h, Key::Z);
+    assert_eq!(hatches(&h), before);
+}
+
+/// 塗りは今のレイヤに入る。隠したレイヤの線は壁にならず、ロックしたレイヤの線は壁になる。
+#[test]
+fn the_fill_goes_to_the_current_layer_and_hidden_walls_do_not_count() {
+    let mut h = room();
+    let current = {
+        let app = h.state_mut();
+        let red = cad_core::layer::AciColor::RED;
+        let layer = Box::new(cad_core::command::AddLayer::new("塗り", red));
+        app.session.apply_external(layer, &mut app.doc);
+        let id = app.doc.layers().by_name("塗り").expect("足した");
+        app.session.set_current_layer(id, &mut app.doc);
+        let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
+        app.session.apply_external(Box::new(lock), &mut app.doc);
+        id
+    };
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let entities = h.state().doc.entities();
+    let on_layer = entities.iter().filter(|(_, e)| e.layer == current);
+    let on_layer: Vec<_> = on_layer.map(|(_, e)| &e.geom).collect();
+    assert!(matches!(on_layer[..], [Geometry::Hatch(_)]), "{on_layer:?}");
+
+    let app = h.state_mut();
+    let hide = SetLayerProperties::new(LayerId::ZERO).visible(false);
+    app.session.apply_external(Box::new(hide), &mut app.doc);
+    click_model(&mut h, p(200.0, 150.0));
+    assert_eq!(hatches(&h).len(), 1, "見えない線では囲まれない");
+}
+
+/// コンポーネントの編集中に塗ったものは、中身になる。
+#[test]
+fn a_fill_drawn_while_editing_joins_the_component() {
+    let mut h = room();
+    ctrl(&mut h, Key::A);
+    for text in ["B", "100,50", "部屋"] {
+        run(&mut h, text);
+    }
+    run(&mut h, "BE");
+    click_model(&mut h, p(100.0, 70.0));
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    press(&mut h, Key::Escape);
+    assert_eq!(hatches(&h).len(), 1);
+    run(&mut h, "ENDCOMP");
+    let doc = &h.state().doc;
+    let def = doc.definitions().by_name("部屋").expect("ある");
+    let def = doc.definitions().get(def).expect("ある");
+    assert_eq!(def.entities.len(), 6);
+    assert_eq!(hatches(&h), []);
+
+    // 配置の線も壁になる。
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    assert_eq!(hatches(&h).len(), 1);
+}
+
+/// 線が 1 万本ある図面でも、動かしている間に固まらない。
+#[test]
+fn moving_over_ten_thousand_lines_does_not_stall() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut geoms = Vec::new();
+    for i in 0..5000 {
+        let at = f64::from(i) * 0.1;
+        geoms.push(Geometry::Line(Line::new(p(at, 0.0), p(at, 500.0))));
+        geoms.push(Geometry::Line(Line::new(p(0.0, at), p(500.0, at))));
+    }
+    add(&mut h, geoms);
+    run(&mut h, "H");
+    let mut x = 100.03;
+    let time = crate::test_util::average_time(20, || {
+        x += 1.1;
+        hover_model(&mut h, p(x, 100.04));
+    });
+    assert!(shown(&h).is_some(), "前提: 囲まれた所が見えている");
+    assert!(time.as_millis() < 400, "{time:?}");
+}
+
+/// 見本を押しても、下の図面には何も起きない。打ちかけの文字があっても、欄は使える。
+#[test]
+fn the_bar_does_not_let_clicks_through() {
+    let mut h = room();
+    run(&mut h, "H");
+    settle(&mut h);
+    type_text(&mut h, "S");
+    for pattern in HatchPattern::ALL {
+        pick(&mut h, pattern);
+        assert_eq!(h.state_mut().session.hatch_settings_mut().pattern, pattern);
+    }
+    assert_eq!(hatches(&h), []);
+    assert_eq!(errors(&h), Vec::<String>::new());
+    let angle = HatchPattern::Slant.first_angle();
+    assert!(eq_angle(angle, FRAC_PI_4));
+}

@@ -22,6 +22,7 @@ use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, Geometry, LayerId};
 
+use crate::hatch_patterns::HatchPattern;
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
 
@@ -357,11 +358,15 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
     }
 }
 
-/// 塗りの模様の説明。模様の名前は図形に無いので、線の向きの数で言う。
+/// 塗りの模様の名前。表に無い模様なら、線の向きの数で言う。
 fn hatch_kind(hatch: &Hatch) -> String {
     match &hatch.fill {
-        HatchFill::Solid => "塗りつぶし".to_owned(),
-        HatchFill::Lines(lines) => format!("線（{} 方向）", lines.len()),
+        HatchFill::Lines(lines) if HatchPattern::of(hatch).is_none() => {
+            format!("線（{} 方向）", lines.len())
+        }
+        _ => HatchPattern::of(hatch)
+            .map_or("", HatchPattern::name)
+            .to_owned(),
     }
 }
 

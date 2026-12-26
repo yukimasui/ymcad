@@ -106,3 +106,80 @@ fn ui_snapshot_hatch_patterns() {
     h.run_steps(STEPS);
     shot(&mut h, "hatch_c_selected");
 }
+
+fn run(h: &mut Harness<'_, CadApp>, text: &str) {
+    type_text(h, text);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(STEPS);
+}
+
+fn screen(h: &Harness<'_, CadApp>, at: Point2) -> egui::Pos2 {
+    h.state().viewport().model_to_screen(at)
+}
+
+/// 線で仕切った部屋 12 個と、1 つ目の中の円。右下に、開いた囲み。
+fn rooms() -> Vec<Entity> {
+    let line = |a, b| part(Geometry::Line(Line::new(a, b)), 7);
+    let mut out = Vec::new();
+    for i in 0..5 {
+        let x = 90.0 * f64::from(i);
+        out.push(line(p(x, 0.0), p(x, 240.0)));
+    }
+    for i in 0..4 {
+        let y = 80.0 * f64::from(i);
+        out.push(line(p(0.0, y), p(360.0, y)));
+    }
+    out.push(part(Geometry::Circle(Circle::new(p(45.0, 200.0), 20.0)), 3));
+    let open = [
+        (260.0, -20.0),
+        (260.0, -70.0),
+        (360.0, -70.0),
+        (360.0, -20.0),
+    ];
+    for ends in open.windows(2) {
+        out.push(line(p(ends[0].0, ends[0].1), p(ends[1].0, ends[1].1)));
+    }
+    out.push(line(p(360.0, -20.0), p(266.0, -20.0)));
+    out
+}
+
+/// 塗るコマンド: 始めた直後の仮の塗りと模様の欄、全部の模様、すき間の印、小さい画面。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_hatch_command() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = show(rooms());
+    run(&mut h, "Z");
+    run(&mut h, "A");
+    let at = screen(&h, p(15.0, 172.0));
+    hover(&mut h, at);
+    run(&mut h, "H");
+    shot(&mut h, "hatch_d_started");
+    let patterns = crate::hatch_patterns::HatchPattern::ALL.into_iter();
+    for (i, pattern) in patterns.enumerate() {
+        let i = u8::try_from(i).expect("12 個");
+        let label = format!("模様 {}", pattern.name());
+        let sample = h.get_by_label(&label).rect().center();
+        click(&mut h, sample);
+        let (x, y) = (f64::from(i % 4) * 90.0, f64::from(2 - i / 4) * 80.0);
+        let at = screen(&h, p(x + 8.0, y + 12.0));
+        click(&mut h, at);
+    }
+    let at = screen(&h, p(-30.0, -30.0));
+    hover(&mut h, at);
+    shot(&mut h, "hatch_e_all_patterns");
+    let at = screen(&h, p(310.0, -45.0));
+    click(&mut h, at);
+    shot(&mut h, "hatch_f_gap");
+    h.set_size(egui::vec2(800.0, 600.0));
+    h.run_steps(STEPS);
+    let at = screen(&h, p(200.0, 100.0));
+    hover(&mut h, at);
+    shot(&mut h, "hatch_g_small");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(STEPS);
+    let at = screen(&h, p(100.0, 100.0));
+    click(&mut h, at);
+    run(&mut h, "PR");
+    shot(&mut h, "hatch_h_panel");
+}

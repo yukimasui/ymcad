@@ -16,6 +16,7 @@ use crate::drafting::{self, Drafting};
 use crate::editing::EXIT_COMMAND;
 use crate::enclosed::Tinted;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
+use crate::hatch_bar::HatchBar;
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
@@ -316,6 +317,7 @@ pub struct CadApp {
     incoming: clipboard::Incoming,
     /// 文字の入力欄（Issue #10、ADR-0058）。
     text_editor: TextEditor,
+    hatch_bar: HatchBar,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
     box_from: Option<Point2>,
     /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
@@ -379,6 +381,7 @@ impl CadApp {
             context_menu: ContextMenu::default(),
             incoming: clipboard::Incoming::default(),
             text_editor: TextEditor::default(),
+            hatch_bar: HatchBar::default(),
             box_from: None,
             trace: None,
             idle_click: false,
@@ -1061,7 +1064,11 @@ impl CadApp {
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
         self.session.set_pointed(self.hover.pointed());
         let now = ui.input(|i| i.time);
-        if let Some(wait) = self.session.follow_region(hover_at, &self.doc, now) {
+        // 模様の欄を使っている間は、最後に指していた所を塗って見せる。
+        let shown_at = self
+            .hatch_bar
+            .point_for_preview(hover_at, ui.ctx(), &self.session);
+        if let Some(wait) = self.session.follow_region(shown_at, &self.doc, now) {
             let wait = Duration::from_secs_f64(wait);
             ui.ctx().request_repaint_after(wait);
         }
@@ -1141,7 +1148,8 @@ impl CadApp {
         let preview = if self.typed_at.is_some() {
             Vec::new()
         } else {
-            self.session.preview(self.cursor_model, &self.doc)
+            let at = self.cursor_model.or(shown_at);
+            self.session.preview(at, &self.doc)
         };
         render::draw_preview(
             &painter,
@@ -2152,6 +2160,7 @@ impl CadApp {
             incoming: _,
             // 打っている文字は `session` が持つ。入力欄は、それが無くなれば次のフレームで閉じる。
             text_editor: _,
+            hatch_bar: _,
             box_from,
             trace,
             idle_click,
@@ -2646,6 +2655,7 @@ impl eframe::App for CadApp {
             self.ribbon.undo_buttons(),
             self.files.is_modal(),
         );
+        self.hatch_bar.begin_frame(&ctx);
         self.properties_panel.begin_frame(&ctx);
         self.handle_file_input(&ctx);
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
@@ -2712,6 +2722,8 @@ impl eframe::App for CadApp {
             &self.viewport,
             self.files.is_modal(),
         );
+        self.hatch_bar
+            .show(&ctx, &mut self.session, canvas, self.files.is_modal());
         self.context_menu_area(&ctx);
         self.send_to_clipboard(&ctx);
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので

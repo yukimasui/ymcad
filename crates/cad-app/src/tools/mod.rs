@@ -18,6 +18,7 @@ pub mod draw;
 pub mod edit;
 pub mod entity_preview;
 pub mod grip;
+pub mod hatch;
 pub mod layer;
 pub mod measure;
 pub mod offset;
@@ -37,6 +38,7 @@ use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, Laye
 use crate::cmdline::dimension::DimKind;
 use crate::enclosed::{Enclosed, Tinted};
 use crate::file_ops::FileAction;
+use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::selection::Selection;
 use crate::shortcuts;
@@ -181,6 +183,8 @@ pub struct ToolCtx<'a> {
     ///
     /// ラバーバンドを、クリックした後の形で見せるのに使う（DIM）。
     pub pointed: Option<(EntityId, Point2)>,
+    /// HATCH で次に塗る模様。
+    pub hatch: HatchSettings,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
     /// カーソルの所の、囲まれた所（[`Tool::aims_at_region`]）。
@@ -365,6 +369,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 真ならスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
     /// カーソルを追うのも、この間だけ。図形も指せるようにするなら [`Self::takes_shapes`] も真にする。
     fn aims_at_region(&self) -> bool {
+        false
+    }
+
+    /// 塗りの模様（[`ToolCtx::hatch`]）を使うか。真の間、模様を選ぶ欄（`hatch_bar.rs`）が出る。
+    fn uses_hatch_pattern(&self) -> bool {
         false
     }
 
@@ -809,6 +818,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["DAN"],
         summary: "角度の寸法",
         kind: CommandKind::Tool(|| Box::new(dimension::DimTool::angular())),
+    },
+    CommandSpec {
+        name: "HATCH",
+        aliases: &["H", "BH"],
+        summary: "塗る（囲まれた所をクリック。模様は絵で選ぶ）",
+        kind: CommandKind::Tool(|| Box::new(hatch::HatchTool::default())),
     },
     CommandSpec {
         name: "ERASE",

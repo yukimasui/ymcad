@@ -23,6 +23,8 @@ mod enclosed;
 mod file_dialog;
 mod file_ops;
 mod grips;
+mod hatch_bar;
+mod hatch_patterns;
 mod hover;
 mod input;
 mod jp_font;

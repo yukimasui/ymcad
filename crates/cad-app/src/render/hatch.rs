@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use super::dimension::clip_convex;
 use super::{draw_clipped_segment, draw_polyline, PREVIEW_COLOR, REMOVED_COLOR, SELECTED_COLOR};
 use crate::enclosed::TintKind;
+use crate::hatch_patterns::HatchPattern;
 use crate::viewport::Viewport;
 use cad_core::geom::fill::{self, Trapezoid};
 use cad_core::geom::region::Gap;
@@ -290,6 +291,24 @@ pub fn draw_gap(painter: &egui::Painter, vp: &Viewport, gap: &Gap) {
     painter.line_segment([a, b], stroke);
     let radius = a.distance(b) / 2.0 + GAP_MARGIN_PX;
     painter.circle_stroke(a.lerp(b, 0.5), radius, stroke);
+}
+
+/// 模様の見本を、`rect` いっぱいに描く。図面の塗りと同じ計算で描くので、絵と結果がずれない。
+pub fn draw_hatch_sample(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    pattern: HatchPattern,
+    color: egui::Color32,
+) {
+    let mut vp = Viewport::default();
+    vp.set_rect(rect);
+    vp.look_at(Point2::ORIGIN, 1.0);
+    let area = vp.visible_model_rect();
+    let sample = Hatch {
+        loops: vec![Polyline::rectangle(area.min, area.max)],
+        fill: pattern.fill(pattern.first_angle(), pattern.spacing_px()),
+    };
+    draw_loose(&painter.with_clip_rect(rect), &vp, &sample, color);
 }
 
 /// 塗りの輪だけを描く（縁取り・選択の印）。

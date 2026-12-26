@@ -36,6 +36,8 @@ pub struct Tinted {
 }
 
 /// 薄く塗る意味。色で見分ける。
+// HATCH は模様そのものを見せるので使わない。使うのは AREA（Issue #126）。それが入ったら `allow` を外す。
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TintKind {
     /// クリックすると決まる所。

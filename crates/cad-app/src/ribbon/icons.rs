@@ -47,6 +47,7 @@ static ICONS: &[(&str, &[u8])] = &[
     icon!("XLINE"),
     icon!("TEXT"),
     icon!("DIM"),
+    icon!("HATCH"),
     icon!("ERASE"),
     icon!("MOVE"),
     icon!("COPY"),

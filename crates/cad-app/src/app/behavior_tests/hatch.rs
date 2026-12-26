@@ -79,7 +79,7 @@ fn the_panel_shows_a_fill_and_changes_its_pattern() {
     click_model(&mut h, p(60.0, 20.0));
     run(&mut h, "PR");
     settle(&mut h);
-    for text in ["塗り", "線（1 方向）", "20000.0000", "600.0000"] {
+    for text in ["塗り", "斜線", "20000.0000", "600.0000"] {
         assert!(shows(&h, text), "{text}");
     }
     let before = hatch(&h);

@@ -44,6 +44,8 @@ use cad_core::command::{MoveEntitiesToLayer, ReplaceGeometries};
 use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
+use crate::hatch_bar;
+use crate::hatch_patterns::HatchPattern;
 use crate::properties::{
     self, fmt_num, fmt_wrap, kind_of, CommonLayer, Editor, Kind, Summary, SummaryCache, BUSY_NOTE,
     EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE, NO_WRAP,
@@ -413,6 +415,9 @@ impl PropertiesPanel {
                 show_align_row(ui, input, ids, &mut commands);
             }
         }
+        if let [(Kind::Hatch, _)] = summary.kinds[..] {
+            show_pattern_row(ui, input, &mut commands);
+        }
         if summary.total == 1 {
             self.show_items(ui, input, last_preview.first(), &mut commands);
         } else if let Some(ids) = &texts {
@@ -478,6 +483,38 @@ fn show_align_row(
             });
             ui.end_row();
         });
+}
+
+/// 模様の見本。押したら、選んでいる塗りを全部その模様にする（1 回の押下 = Undo 1 回）。
+fn show_pattern_row(
+    ui: &mut egui::Ui,
+    input: &PanelInput<'_>,
+    commands: &mut Vec<Box<dyn Command>>,
+) {
+    let ids = input.selection.to_vec();
+    let current = properties_text::common(input.doc, &ids, |g| match g {
+        Geometry::Hatch(h) => Some(HatchPattern::of(h)),
+        _ => None,
+    });
+    let current = current.flatten();
+    let samples = |ui: &mut egui::Ui| {
+        let row = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(4.0);
+            hatch_bar::samples(ui, current)
+        });
+        row.inner
+    };
+    let picked = ui.add_enabled_ui(!input.busy, samples).inner;
+    if let Some(pattern) = picked.filter(|p| Some(*p) != current) {
+        // 模様を変えても、塗りは成り立たなくならない。
+        let command = properties_text::change_all(input.doc, &ids, |g| {
+            if let Geometry::Hatch(h) = g {
+                *h = pattern.replacing(h, input.length_step);
+            }
+        });
+        commands.extend(command.ok().flatten());
+    }
+    ui.separator();
 }
 
 /// グループを選んでいるときの、中の図形の直し方。

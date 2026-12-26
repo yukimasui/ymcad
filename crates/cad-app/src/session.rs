@@ -23,6 +23,7 @@ use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
 use crate::enclosed::{Enclosed, Tinted};
 use crate::grips::shown::ShownGrips;
 use crate::grips::{self, Grip, GripGroup};
+use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
@@ -244,6 +245,8 @@ pub struct Session {
     offsets: OffsetCache,
     /// カーソルの所の、囲まれた所。
     enclosed: Enclosed,
+    /// HATCH で次に塗る模様。
+    hatch: HatchSettings,
     /// `Shift` を押しているか（[`Self::set_shift`]）。
     shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
@@ -298,6 +301,7 @@ impl Session {
             pointed: None,
             offsets: OffsetCache::default(),
             enclosed: Enclosed::default(),
+            hatch: HatchSettings::default(),
             shift: false,
             exchange: clipboard::Exchange::default(),
         }
@@ -828,6 +832,7 @@ impl Session {
             pointed: self.pointed,
             offsets: &self.offsets,
             enclosed: &self.enclosed,
+            hatch: self.hatch,
             shift: self.shift,
         }
     }
@@ -891,6 +896,23 @@ impl Session {
     #[must_use]
     pub fn region_gap(&self) -> Option<Gap> {
         self.enclosed.gap()
+    }
+
+    /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
+    #[must_use]
+    pub fn uses_hatch_pattern(&self) -> bool {
+        self.tool.as_ref().is_some_and(|t| t.uses_hatch_pattern())
+    }
+
+    /// 塗りの模様。次に塗るまでは、図面の何も変わらない。
+    pub fn hatch_settings_mut(&mut self) -> &mut HatchSettings {
+        &mut self.hatch
+    }
+
+    /// 画面の 1px に当たる図面の長さ。
+    #[must_use]
+    pub fn px_len(&self) -> f64 {
+        self.px_len
     }
 
     /// ラバーバンドの形を決めている、いまの値（[`Tool::readout`]）。
@@ -1413,8 +1435,12 @@ impl Session {
             .as_ref()
             .and_then(|tool| tool.step_from_selection(&self.ctx(doc)))
         {
+            let before = doc.revision();
             self.feed_tool(input, doc);
-            self.steps.clear();
+            // 選んだだけの手には戻らない。図面を変えたなら（HATCH）、そのひとつは取り消せるように残す。
+            if doc.revision() == before {
+                self.steps.clear();
+            }
         }
         self.foretell_unseen(doc);
     }
@@ -1780,6 +1806,9 @@ impl Session {
         let applied = self.apply(cmd, tool.name_now(self.shift), doc);
         if applied {
             tool.placed(&shown.created(doc));
+            if tool.uses_hatch_pattern() {
+                self.hatch.keep_spacing(self.px_len);
+            }
             if let Some(new) = scale(doc).filter(|_| scale(doc) != scale_before) {
                 let how = if scale_before.is_none() {
                     "（S で変更）"
