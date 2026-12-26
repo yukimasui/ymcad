@@ -416,7 +416,7 @@ impl Lines {
             .enumerate()
             .filter_map(|(i, c)| Some((c.leftmost(join)?, i)))
             .collect();
-        by_left.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        by_left.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.1.cmp(&b.1)));
         Self {
             tree: Tree::new(boxes(&curves, 0)),
             xlines: (0..drawn).filter(|i| curves[*i].ends().is_none()).collect(),
@@ -533,8 +533,12 @@ pub(super) fn join_width_around(points: impl Iterator<Item = Point2>) -> f64 {
     // 遠い座標では、与えられた点そのものが丸められている。1 つだけ桁違いに遠い図形があっても、ほかの所の
     // 答えが粗くならないように、大きいほうから 1 割は見ない。
     let mut far: Vec<f64> = points.map(|p| p.x.abs().max(p.y.abs())).collect();
-    far.sort_by(f64::total_cmp);
-    let far = far.get(far.len() * 9 / 10).copied().unwrap_or(0.0);
+    let nth = far.len() * 9 / 10;
+    let far = if far.is_empty() {
+        0.0
+    } else {
+        *far.select_nth_unstable_by(nth, f64::total_cmp).1
+    };
     JOIN_SLACK * len_tolerance(0.0, 0.0).max(16.0 * f64::EPSILON * far)
 }
 
