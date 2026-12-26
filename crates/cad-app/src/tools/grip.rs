@@ -12,10 +12,11 @@
 //! 名前で始めるコマンドではない（コマンド表に無く、空の Enter で再実行されない）。
 
 use cad_core::command::{MoveEntities, ReplaceGeometries};
-use cad_core::geom::{Point2, Vec2};
+use cad_core::geom::{Line, Point2, Vec2};
 use cad_core::snap::{SnapBase, TangentBy};
 use cad_core::{Document, EntityId, Geometry};
 
+use super::dimension;
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::dimension::DimKind;
 use crate::grips::{self, Grip, GripError, GripGroup, Handle};
@@ -126,6 +127,26 @@ impl GripTool {
     /// `to` で離したら変わる図形と、その形。成り立たない位置では空。
     pub fn reshaped(&self, to: Point2) -> Vec<(EntityId, Geometry)> {
         self.moved(to).unwrap_or_default()
+    }
+
+    /// 寸法線を上げ下げしていて、近くの寸法線へそろうなら、その位置と補助線（付けるときと同じ決まり）。
+    ///
+    /// 打った値と座標、吸い付いた点は、そのまま使う。
+    fn lined_up(&self, to: Point2, ctx: &ToolCtx<'_>) -> Option<(Point2, Option<Line>)> {
+        let is_free = ctx.cursor.is_some_and(|c| c.eq_tol(to)) && ctx.snapped.is_none();
+        let mut handles = self.targets.iter().flat_map(|t| &t.handles);
+        if !is_free || !handles.all(|h| matches!(h, Handle::DimensionLine(_))) {
+            return None;
+        }
+        let Geometry::Dimension(dim) = &self.first().original else {
+            return None;
+        };
+        dimension::line_up_held(&dim.with_line_at(to), &self.held_entities(), ctx)
+    }
+
+    /// クリックで入る位置。
+    fn settled(&self, to: Point2, ctx: &ToolCtx<'_>) -> Point2 {
+        self.lined_up(to, ctx).map_or(to, |(to, _)| to)
     }
 
     /// `to` へ動かした形の列。どれか 1 つでも成り立たなければ、どの図形のどの理由かを書いた
@@ -247,7 +268,7 @@ impl Tool for GripTool {
                 "掴んだ後に図形が変わったため確定できません。グリップを取り消しました".to_owned(),
             );
         }
-        let moved = match self.moved(to) {
+        let moved = match self.moved(self.settled(to, ctx)) {
             Ok(m) => m,
             Err(why) => return StepOutcome::Reject(why),
         };
@@ -271,10 +292,15 @@ impl Tool for GripTool {
     }
 
     /// 琥珀色の仮の形。成り立たない位置では何も出さない（クリックしても断られる）。
-    fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        self.moved(cursor)
+    fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        self.moved(self.settled(cursor, ctx))
             .map(|m| m.into_iter().map(|(_, g)| g).collect())
             .unwrap_or_default()
+    }
+
+    fn guides(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Line> {
+        let guide = self.lined_up(cursor, ctx).and_then(|(_, guide)| guide);
+        guide.into_iter().collect()
     }
 
     fn grip(&self) -> Option<&GripTool> {

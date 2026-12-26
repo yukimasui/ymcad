@@ -320,6 +320,7 @@ impl Session {
                 .tool
                 .as_ref()
                 .map_or(&[], |t| t.pointer_hints(self.shift)),
+            option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
             click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),

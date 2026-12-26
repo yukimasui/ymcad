@@ -449,6 +449,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         &[]
     }
 
+    /// 使えるが、プロンプトの `[…]` には長くて書ききれないオプション（キー・何か）。ヒントにだけ並べる。
+    fn option_hints(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// 図形を指す段階で、`id` を `at` でクリックしたら図面がどう変わるか（結果プレビュー）。
     ///
     /// `Session` が、クリックで拾われる図形（`Session::click_target` の `ClickTarget::Entity`。ホバーの
