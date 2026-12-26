@@ -9,6 +9,7 @@ use crate::editing::EditSession;
 use crate::grips::{Grip, GripGroup};
 use crate::resolved::ResolvedInstances;
 use crate::selection::{Selection, WindowMode};
+use crate::session::shape_menu::Doomed;
 use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
@@ -23,7 +24,7 @@ mod dimension;
 mod hatch;
 mod text;
 
-pub use hatch::{draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
+pub use hatch::{draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -377,8 +378,8 @@ const HELD_COLOR: egui::Color32 = SELECTED_COLOR;
 /// 実行中のコマンドが覚えている部分（FILLET の 1 本目に指した辺）に、縁取りを敷く。
 ///
 /// [`draw_hover`] の**後**、[`draw_entities`] の**前**に呼ぶ。同じ図形に乗せていても隠れず、線の色は変わらない。
-pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: Option<&Geometry>) {
-    if let Some(geom) = held {
+pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: &[Geometry]) {
+    for geom in held {
         let stroke = egui::Stroke::new(HOVER_STROKE_PX, HELD_COLOR);
         draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
     }
@@ -480,6 +481,33 @@ pub fn draw_entity_preview(
     let added = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, PREVIEW_COLOR);
     for g in &preview.added {
         draw_geometry(painter, vp, doc, g, added, LineType::Dashed);
+    }
+}
+
+/// 消す頂点を囲む丸の半径と線幅 [px]。グリップの四角より大きくする。
+const DOOMED_VERTEX_RADIUS_PX: f32 = 9.0;
+const DOOMED_VERTEX_STROKE_PX: f32 = 2.5;
+
+/// 右クリックのメニューで乗せている項目を押したら、無くなる辺か頂点。
+pub fn draw_doomed(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    doc: &Document,
+    doomed: Doomed,
+    background: egui::Color32,
+) {
+    match doomed {
+        Doomed::Edge(geom) => {
+            let preview = EntityPreview {
+                removed: vec![geom],
+                ..EntityPreview::default()
+            };
+            draw_entity_preview(painter, vp, doc, Some(&preview), background);
+        }
+        Doomed::Vertex(at) => {
+            let stroke = egui::Stroke::new(DOOMED_VERTEX_STROKE_PX, REMOVED_COLOR);
+            painter.circle_stroke(vp.model_to_screen(at), DOOMED_VERTEX_RADIUS_PX, stroke);
+        }
     }
 }
 

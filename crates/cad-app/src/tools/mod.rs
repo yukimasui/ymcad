@@ -533,6 +533,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         &[]
     }
 
+    /// 離れていた端のうち、いま決めたら埋まる所。[`Self::gaps`] と色を変えて見せる。
+    fn bridged_gaps(&self) -> &[Gap] {
+        &[]
+    }
+
     /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
     fn guides(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
         Vec::new()
@@ -626,8 +631,8 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 次の手のために覚えている図形の、指した部分（FILLET の 1 本目の辺）。画面で印を付けておく。
     ///
     /// 断られても 1 本目を覚えたままなので、印が無いと、次の組を始めたつもりのクリックが 2 本目になる。
-    fn held_part(&self, _ctx: &ToolCtx<'_>) -> Option<Geometry> {
-        None
+    fn held_part(&self, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        Vec::new()
     }
 
     /// 途中でやめる（`Esc`）ときに図面へ残す分と、残したことの案内。既定は `None`（残すものが無い）。

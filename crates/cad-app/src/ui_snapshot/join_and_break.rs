@@ -45,6 +45,10 @@ fn ui_snapshot_join() {
     shot(&mut h, "join_b_bridged");
     run(&mut h, "");
     shot(&mut h, "join_c_done");
+    for text in ["U", "SELECTALL", "J"] {
+        run(&mut h, text);
+    }
+    shot(&mut h, "join_d_remembered");
 }
 
 fn pick(h: &mut Harness<'_, CadApp>, x: f64, y: f64) {
@@ -83,6 +87,27 @@ fn ui_snapshot_break() {
     shot(&mut h, "break_d_split");
     point(&mut h, 200.0, 70.0);
     shot(&mut h, "break_e_refused");
+}
+
+/// T 字のそばを指す: 吸い付いていても、指した壁が光って切れる。切れないときは理由が出る。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_break_at_a_joint() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    for text in [
+        "L", "40,180", "240,180", "", "L", "140,180", "140,60", "", "BR",
+    ] {
+        run(&mut h, text);
+    }
+    let beside = at(&h, 140.0, 180.0) + egui::vec2(8.0, 0.0);
+    hover(&mut h, beside);
+    shot(&mut h, "break_f_joint");
+    click(&mut h, beside);
+    point(&mut h, 200.0, 140.0);
+    shot(&mut h, "break_g_held");
+    type_text(&mut h, "900");
+    shot(&mut h, "break_h_too_long");
 }
 
 /// 長さを変える: カーソルで伸ばす・手前の辺まで縮める・足す長さを決めて指す・寸法が付いてくる。

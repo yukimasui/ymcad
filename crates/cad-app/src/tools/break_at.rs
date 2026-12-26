@@ -1,6 +1,7 @@
 //! 図形の上の 2 点の間を消す・1 点で 2 つに分ける（BREAK。Issue #129、ADR-0087）。
 
 use cad_core::command::ReplaceWithParts;
+use cad_core::geom::tolerance::len_tolerance;
 use cad_core::geom::trim::split::{
     break_along, break_between, can_break, goes_around, split_at, Broken,
 };
@@ -11,7 +12,10 @@ use cad_core::{Entity, EntityId, Geometry};
 use super::edit::keeps_bindings;
 use super::offset::reason;
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
+use crate::app::PICK_RADIUS_PX;
 use crate::cmdline::dimension::DimKind;
+use crate::properties::SHOWN_STEP;
+use crate::selection::is_editable;
 
 /// 切り始める所 → 切り終わる所。続けて何か所でもでき、`Enter` で終わる。
 #[derive(Debug, Default, Clone)]
@@ -38,13 +42,15 @@ struct First {
 pub(super) fn point_on(geom: &Geometry, at: Point2, ctx: &ToolCtx<'_>) -> Point2 {
     let defs = ctx.doc.definitions();
     let snapped = ctx.snapped.and(ctx.cursor);
+    // 指した所がちょうど線の上でも、同じく線の上にある吸い付いた点を使う。
+    let is_on = |p: &Point2| geom.dist_to(defs, *p) <= len_tolerance(p.x, p.y);
     let is_nearer = |p: &Point2| geom.dist_to(defs, *p) <= geom.dist_to(defs, at);
-    snapped.filter(is_nearer).unwrap_or(at)
+    snapped.filter(|p| is_on(p) || is_nearer(p)).unwrap_or(at)
 }
 
 /// 残した数字は、1 点目を指した後の「距離」として、知らないうちに使われてしまう。
 const TYPED_TOO_EARLY: &str =
-    "打った数字はまだ使いません。消してから図形の上をクリックしてください";
+    "打った数字はまだ使いません。Backspace で消して、図形の上をクリックしてください";
 
 const EXPRESSION_LOST: &str = "式で動く線だったので、切った後の線からは式が外れました";
 
@@ -54,6 +60,60 @@ impl BreakTool {
         entity
             .map(|e| &e.geom)
             .ok_or_else(|| "図形が見つかりません".to_owned())
+    }
+
+    /// 打った座標 `at` が載っている図形。
+    ///
+    /// # Errors
+    ///
+    /// 載っている図形が無いか、いくつもあって決まらないとき。切れない図形だけなら、その理由。
+    fn through(at: Point2, ctx: &ToolCtx<'_>) -> Result<EntityId, String> {
+        let defs = ctx.doc.definitions();
+        let reach = SHOWN_STEP + len_tolerance(at.x, at.y);
+        let on_it = ctx
+            .doc
+            .entities()
+            .iter()
+            .filter(|(id, e)| is_editable(ctx.doc, *id) && e.geom.dist_to(defs, at) <= reach);
+        let (mut found, mut why) = (None, None);
+        for (id, entity) in on_it {
+            match can_break(&entity.geom) {
+                Ok(()) if found.is_some() => {
+                    return Err(
+                        "そこは線がいくつも通る所です。切る線をクリックしてください".to_owned()
+                    )
+                }
+                Ok(()) => found = Some(id),
+                Err(e) => why = Some(reason(&e)),
+            }
+        }
+        found.ok_or_else(|| {
+            why.unwrap_or_else(|| {
+                "そこに図形がありません。図形の上をクリックするか、図形の上の座標を打ってください"
+                    .to_owned()
+            })
+        })
+    }
+
+    /// `at` から切り始めるか、そこで分ける。
+    fn start(&mut self, id: EntityId, at: Point2, ctx: &ToolCtx<'_>) -> StepOutcome {
+        let geom = match Self::geom(id, ctx) {
+            Ok(geom) => geom,
+            Err(why) => return StepOutcome::Reject(why),
+        };
+        if self.splits {
+            return self.split(id, at, ctx);
+        }
+        if let Err(e) = can_break(geom) {
+            return StepOutcome::Reject(reason(&e));
+        }
+        self.first = Some(First {
+            id,
+            at,
+            is_closed: goes_around(geom),
+            other_side: false,
+        });
+        StepOutcome::Continue
     }
 
     /// 1 点目から `to` まで（打った長さがあれば、`to` のほうへその長さだけ）消すと、どうなるか。
@@ -152,39 +212,53 @@ impl Tool for BreakTool {
         self.first.iter().map(|f| f.id).collect()
     }
 
+    /// 掴んだ線。2 点目は線から離れた所も指せるので、どの線を切るのかを見せておく。消える部分には敷かない。
+    /// 赤い破線が埋もれる。
+    fn held_part(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        let Some(first) = self.first else {
+            return Vec::new();
+        };
+        let broken = ctx.cursor.map(|to| self.plan(to, ctx.typed, ctx));
+        match broken {
+            Some(Ok(broken)) => broken.kept,
+            _ => Self::geom(first.id, ctx)
+                .ok()
+                .cloned()
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// いま決めても切れないなら、その理由。1 点目を指した直後の、まだ動いていない間は言わない。
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let still = f64::from(PICK_RADIUS_PX) * ctx.px_len;
+        if ctx.typed.is_none() && self.first?.at.dist(cursor) <= still {
+            return None;
+        }
+        self.plan(cursor, ctx.typed, ctx).err()
+    }
+
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         let Some(first) = &mut self.first else {
             return match input {
-                StepInput::Entity { .. } if ctx.typed.is_some() => {
+                StepInput::Entity { .. } | StepInput::Point(_) if ctx.typed.is_some() => {
                     StepOutcome::Reject(TYPED_TOO_EARLY.to_owned())
                 }
-                StepInput::Entity { id, at } => {
-                    let geom = match Self::geom(id, ctx) {
-                        Ok(geom) => geom,
-                        Err(why) => return StepOutcome::Reject(why),
-                    };
-                    let at = point_on(geom, at, ctx);
-                    if self.splits {
-                        return self.split(id, at, ctx);
-                    }
-                    if let Err(e) = can_break(geom) {
-                        return StepOutcome::Reject(reason(&e));
-                    }
-                    self.first = Some(First {
-                        id,
-                        at,
-                        is_closed: goes_around(geom),
-                        other_side: false,
-                    });
-                    StepOutcome::Continue
-                }
+                StepInput::Entity { id, at } => match Self::geom(id, ctx) {
+                    Ok(geom) => self.start(id, point_on(geom, at, ctx), ctx),
+                    Err(why) => StepOutcome::Reject(why),
+                },
+                StepInput::Point(at) => match Self::through(at, ctx) {
+                    Ok(id) => self.start(id, at, ctx),
+                    Err(why) => StepOutcome::Reject(why),
+                },
                 StepInput::Word(w) if w == "S" => {
                     self.splits = !self.splits;
                     StepOutcome::Continue
                 }
                 StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
                 StepInput::Enter | StepInput::SelectionReady => StepOutcome::Finish,
-                StepInput::Point(_) | StepInput::Number(_) => {
+                StepInput::Number(_) => {
                     StepOutcome::Reject("図形の上をクリックしてください".to_owned())
                 }
             };

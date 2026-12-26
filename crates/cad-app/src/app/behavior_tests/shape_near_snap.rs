@@ -1,0 +1,160 @@
+//! スナップが効いている所で図形を指したとき、指した図形が選ばれるか（Issue #129、ADR-0087）。
+//!
+//! 角や T 字では、吸い付いた点に集まる線がどれも同じ近さになる。吸い付いた点で選ぶと、描いた順で決まる。
+
+use cad_core::command::AddEntities;
+use cad_core::geom::{Line, Point2};
+use cad_core::snap::{SnapKind, SnapModes};
+use cad_core::{Entity, EntityId, Geometry, LayerId};
+use egui_kittest::Harness;
+
+use super::{app, click, hover, press, settle, type_text, CadApp, P1};
+
+fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
+    Geometry::Line(Line::new(Point2::new(a.0, a.1), Point2::new(b.0, b.1)))
+}
+
+/// 壁の真ん中に、仕切りが下から当たる。
+fn wall() -> Geometry {
+    line((100.0, 180.0), (200.0, 180.0))
+}
+
+fn partition() -> Geometry {
+    line((150.0, 180.0), (150.0, 100.0))
+}
+
+fn drawing(geoms: &[Geometry]) -> (Harness<'static, CadApp>, Vec<EntityId>) {
+    let mut h = app();
+    hover(&mut h, P1);
+    let entities = geoms.iter().map(|g| Entity::new(g.clone(), LayerId::ZERO));
+    let app = h.state_mut();
+    let add = AddEntities::many("LINE", entities.collect());
+    app.session.apply_external(Box::new(add), &mut app.doc);
+    settle(&mut h);
+    let ids = h.state().doc.entities().ids().collect();
+    (h, ids)
+}
+
+fn run(h: &mut Harness<'_, CadApp>, text: &str) {
+    type_text(h, text);
+    press(h, egui::Key::Enter);
+}
+
+/// 図面の点から、画面で `(dx, dy)` ずれた所。
+fn near(h: &Harness<'_, CadApp>, x: f64, y: f64, (dx, dy): (f32, f32)) -> egui::Pos2 {
+    h.state().viewport.model_to_screen(Point2::new(x, y)) + egui::vec2(dx, dy)
+}
+
+/// 指す所。T 字からの画面でのずれと、選ばれるはずなのは壁か。
+const NEAR_THE_JOINT: [((f32, f32), bool); 6] = [
+    ((4.0, 0.0), true),
+    ((8.0, 0.0), true),
+    ((-8.0, 1.0), true),
+    ((0.0, 4.0), false),
+    ((0.0, 8.0), false),
+    ((1.0, 9.0), false),
+];
+
+/// 指した線が光り、切れる。切り始めは、吸い付いた T 字の点。描いた順では変わらない。
+#[test]
+fn break_cuts_the_line_that_was_pointed_at() {
+    for wall_first in [true, false] {
+        for (offset, is_wall) in NEAR_THE_JOINT {
+            let mut geoms = [wall(), partition()];
+            if !wall_first {
+                geoms.reverse();
+            }
+            let (mut h, ids) = drawing(&geoms);
+            let wanted = ids[usize::from(is_wall != wall_first)];
+            let what = format!("壁が先: {wall_first}、ずれ: {offset:?}");
+            run(&mut h, "BR");
+            let at = near(&h, 150.0, 180.0, offset);
+            hover(&mut h, at);
+            assert!(h.state().snapped.is_some(), "前提: 吸い付いている。{what}");
+            assert_eq!(h.state().hover.highlighted(), [wanted], "{what}");
+            click(&mut h, at);
+            let held = h.state().session.held_part(&h.state().doc);
+            assert_eq!(held, [[partition(), wall()][usize::from(is_wall)].clone()]);
+
+            // 2 点目は、線から離れた所でもよい。
+            let to = near(&h, 185.0, 130.0, (0.0, 0.0));
+            hover(&mut h, to);
+            run(&mut h, "30");
+            let doc = &h.state().doc;
+            let left: Vec<&Geometry> = doc.entities().iter().map(|(_, e)| &e.geom).collect();
+            if is_wall {
+                assert!(left.contains(&&partition()), "{what}: {left:?}");
+                assert!(
+                    left.contains(&&line((100.0, 180.0), (150.0, 180.0))),
+                    "{what}: {left:?}"
+                );
+                assert!(
+                    left.contains(&&line((180.0, 180.0), (200.0, 180.0))),
+                    "{what}: {left:?}"
+                );
+            } else {
+                assert!(left.contains(&&wall()), "{what}: {left:?}");
+                assert!(
+                    left.contains(&&line((150.0, 150.0), (150.0, 100.0))),
+                    "{what}: {left:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `DIM` も同じ。壁の中点に吸い付いていても、仕切りを指せば仕切りを測る。
+#[test]
+fn dim_measures_the_line_that_was_pointed_at() {
+    for wall_first in [true, false] {
+        for (offset, is_wall) in NEAR_THE_JOINT {
+            let mut geoms = [wall(), partition()];
+            if !wall_first {
+                geoms.reverse();
+            }
+            let (mut h, ids) = drawing(&geoms);
+            // 仕切りの端に吸い付くと、線ではなく点を測り始める。
+            let only_midpoint = SnapModes::only(SnapKind::Midpoint);
+            h.state_mut().snap.set_modes(only_midpoint);
+            run(&mut h, "DIM");
+            let at = near(&h, 150.0, 180.0, offset);
+            hover(&mut h, at);
+            assert!(h.state().snapped.is_some(), "前提: 吸い付いている");
+            let wanted = ids[usize::from(is_wall != wall_first)];
+            let shown = h.state().hover.highlighted();
+            assert_eq!(shown, [wanted], "壁が先: {wall_first}、ずれ: {offset:?}");
+        }
+    }
+}
+
+/// 掴む距離より遠くても、吸い付いているあいだは、その点を通る図形を指せる。
+#[test]
+fn a_snapped_shape_is_reached_from_afar() {
+    let (mut h, ids) = drawing(&[wall()]);
+    run(&mut h, "BR");
+    let at = near(&h, 200.0, 180.0, (9.0, 0.0));
+    hover(&mut h, at);
+    assert!(h.state().snapped.is_some(), "前提: 吸い付いている");
+    assert_eq!(h.state().hover.highlighted(), ids);
+}
+
+/// 決めても切れないあいだは、理由がカーソルのそばに出る。指した直後は言わない。
+#[test]
+fn the_reason_it_cannot_be_cut_is_shown() {
+    let (mut h, _) = drawing(&[wall()]);
+    run(&mut h, "BR");
+    let at = near(&h, 150.0, 180.0, (0.0, 0.0));
+    hover(&mut h, at);
+    click(&mut h, at);
+    let readout = |h: &Harness<'_, CadApp>| {
+        let app = h.state();
+        app.session.readout(app.cursor_model, &app.doc)
+    };
+    assert_eq!(readout(&h), None);
+    let right = near(&h, 190.0, 160.0, (0.0, 0.0));
+    hover(&mut h, right);
+    assert_eq!(readout(&h), None, "切れる");
+    type_text(&mut h, "70");
+    let why = readout(&h).expect("端までの 50 を超える");
+    assert!(why.contains("端までの長さ"), "{why}");
+}

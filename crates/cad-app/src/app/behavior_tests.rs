@@ -65,6 +65,7 @@ mod replaced_caches;
 mod select_all;
 mod selection_totals;
 mod shape_menu;
+mod shape_near_snap;
 mod shift_ortho;
 mod side_column;
 mod similar;
@@ -526,8 +527,10 @@ fn arrow_keys_pick_a_suggestion_in_both_modes() {
         hover(&mut h, P1);
         type_text(&mut h, "L");
         assert!(h.state().session.cmdline.suggestions_visible(), "前提");
-        press(&mut h, egui::Key::ArrowDown);
-        press(&mut h, egui::Key::ArrowDown);
+        // LINE・LENGTHEN・LIST の次。
+        for _ in 0..4 {
+            press(&mut h, egui::Key::ArrowDown);
+        }
         press(&mut h, egui::Key::Enter);
         assert_eq!(input_lines(&h), vec!["> LAYER"], "動的入力 {on}");
         assert!(h.state().layer_panel.is_open(), "動的入力 {on}");

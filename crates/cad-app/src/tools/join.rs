@@ -37,6 +37,9 @@ const NOTHING_MEETS: &str = "つながる端がありません";
 
 const FORKS_ONLY: &str = "端が 3 つ以上集まっているか重なっていて、つなぐ相手が決まりません";
 
+/// 右クリックのメニューの項目（`context_menu.rs`）で閉じる。
+const HOW_TO_CLOSE: &str = "閉じるなら、線を右クリック →「閉じる」";
+
 const BOUND: &str = "式で動く線は、つなげません（つなぐと式が外れます）";
 
 impl Ready {
@@ -129,11 +132,32 @@ impl Ready {
         })
     }
 
-    /// つないで終わる。できなかったことがあれば、それも知らせる。
-    fn finish(&self, ctx: &ToolCtx<'_>) -> StepOutcome {
+    /// 埋めるすき間の案内。
+    fn bridges(&self) -> Option<String> {
+        let widths = self.joined.bridged.iter().map(Gap::width);
+        let widest = fmt_short(widths.max_by(f64::total_cmp)?);
+        Some(match self.joined.bridged.len() {
+            1 => format!("1 か所のすき間（{widest}）を埋めます"),
+            n => format!("{n} か所のすき間（いちばん広い所 {widest}）を埋めます"),
+        })
+    }
+
+    /// 選んだ線がもう 1 本の開いた形で、相手がいないか。
+    fn is_one_open_path(&self, ctx: &ToolCtx<'_>) -> bool {
+        let geom = |id: &EntityId| Some(&ctx.doc.entities().get(*id)?.geom);
+        matches!(&self.ids[..], [id] if geom(id).and_then(open_width).is_some())
+    }
+
+    /// つないで終わる。できなかったことがあれば、それも知らせる。`has_asked` … 許すすき間を聞いた後か。
+    fn finish(&self, has_asked: bool, ctx: &ToolCtx<'_>) -> StepOutcome {
         let chains = &self.joined.chains;
         if chains.is_empty() {
-            return StepOutcome::Abort(self.nothing().to_owned());
+            let nothing = self.nothing();
+            return StepOutcome::Abort(if self.is_one_open_path(ctx) {
+                format!("{nothing}。{HOW_TO_CLOSE}")
+            } else {
+                nothing.to_owned()
+            });
         }
         let members: usize = chains.iter().map(|c| c.members.len()).sum();
         let closed = chains.iter().filter(|c| is_closed(&c.geom)).count();
@@ -149,6 +173,19 @@ impl Ready {
             n if n == made => note += "（閉じた形）",
             n => note += &format!("（うち {n} 本は閉じた形）"),
         }
+        let left = self.joined.left.len();
+        // もともと離れている端は、離れているとは言わずに終わる。つなぎたいのかもしれない。
+        let may_reach = !has_asked && self.joined.forks.is_empty() && made - closed + left > 1;
+        let mut next =
+            may_reach.then_some("離れた端もつなぐなら、もう一度 J で許すすき間を打ちます");
+        if let [only] = &chains[..] {
+            if let Some(width) = open_width(&only.geom) {
+                note += &format!("（開いた形。端の間 {}）", fmt_short(width));
+                if left == 0 {
+                    next = Some(HOW_TO_CLOSE);
+                }
+            }
+        }
 
         let mut lacks = Vec::new();
         if let Some(apart) = self.apart() {
@@ -160,7 +197,6 @@ impl Ready {
                 "端が 3 つ以上集まるか重なっている {forks} か所は、つなぐ相手が決まりません"
             ));
         }
-        let left = self.joined.left.len();
         if left > 0 {
             lacks.push(format!("つながらない線が {left} 本残りました"));
         }
@@ -171,10 +207,14 @@ impl Ready {
             lacks.push("レイヤか色が違うものは、先に選んだ線に合わせました".to_owned());
         }
         let command = Box::new(JoinEntities::new("JOIN", self.ids.clone(), self.gap));
-        if lacks.is_empty() {
-            StepOutcome::ApplyAndTell(command, note)
+        let is_plain = lacks.is_empty();
+        lacks.extend(next.map(str::to_owned));
+        lacks.insert(0, note);
+        let told = lacks.join("。");
+        if is_plain {
+            StepOutcome::ApplyAndTell(command, told)
         } else {
-            StepOutcome::ApplyAndWarn(command, format!("{note}。{}", lacks.join("。")))
+            StepOutcome::ApplyAndWarn(command, told)
         }
     }
 
@@ -189,6 +229,17 @@ impl Ready {
             members.iter().any(|i| Some(look(i)) != first)
         };
         self.joined.chains.iter().any(|c| differs(&c.members))
+    }
+}
+
+/// 開いたポリラインの、端と端の間。ほかの図形は `None`。
+fn open_width(geom: &Geometry) -> Option<f64> {
+    match geom {
+        Geometry::Polyline(p) if !p.closed => {
+            let (first, last) = (p.vertices.first()?, p.vertices.last()?);
+            Some(first.point.dist(last.point))
+        }
+        _ => None,
     }
 }
 
@@ -221,19 +272,24 @@ impl Tool for JoinTool {
         let Some(ready) = &self.ready else {
             return "つなぐ線を選択 (Enter で確定):".to_owned();
         };
-        let gap = fmt_short(ready.gap.width());
         let enter = if ready.joined.chains.is_empty() {
             "終了"
         } else {
             "つなぐ"
         };
+        let gap = ready.gap.width();
         match ready.joined.widest() {
+            // いまの幅まで書くと、カーソル横の 1 行に収まらない。
             Some(widest) => {
                 let n = ready.joined.apart.len();
                 let widest = fmt_short(widest.width());
-                format!("許すすき間を指定（いま {gap}） [離れた {n} か所も(F)={widest}] <Enter で{enter}>:")
+                format!("許すすき間を指定 [離れた {n} か所もつなぐ(F)={widest}] <Enter で{enter}>:")
             }
-            None => format!("許すすき間を指定（いま {gap}） <Enter で{enter}>:"),
+            None if gap > 0.0 => {
+                let gap = fmt_short(gap);
+                format!("許すすき間を指定（いま {gap}） <Enter で{enter}>:")
+            }
+            None => format!("許すすき間を指定 <Enter で{enter}>:"),
         }
     }
 
@@ -266,7 +322,7 @@ impl Tool for JoinTool {
                 Err(why) => return StepOutcome::Abort(why),
             };
             if ready.is_settled() {
-                return ready.finish(ctx);
+                return ready.finish(false, ctx);
             }
             let nothing = || {
                 let is_empty = ready.joined.chains.is_empty();
@@ -277,7 +333,12 @@ impl Tool for JoinTool {
                     )
                 })
             };
-            let note = ready.apart().or_else(nothing);
+            let told: Vec<String> = ready.bridges().into_iter().chain(ready.apart()).collect();
+            let note = if told.is_empty() {
+                nothing()
+            } else {
+                Some(told.join("。"))
+            };
             self.ready = Some(Rc::new(ready));
             return note.map_or(StepOutcome::Continue, StepOutcome::ContinueAndTell);
         };
@@ -295,9 +356,9 @@ impl Tool for JoinTool {
             },
             StepInput::Enter if ready.joined.chains.is_empty() => StepOutcome::Finish,
             StepInput::Enter if ready.revision != ctx.doc.revision() => {
-                ready.with_gap(ready.gap, ctx).finish(ctx)
+                ready.with_gap(ready.gap, ctx).finish(true, ctx)
             }
-            StepInput::Enter => ready.finish(ctx),
+            StepInput::Enter => ready.finish(true, ctx),
             _ => StepOutcome::Reject("許すすき間を打つか、Enter でつないでください".to_owned()),
         }
     }
@@ -312,5 +373,9 @@ impl Tool for JoinTool {
 
     fn gaps(&self) -> &[Gap] {
         self.ready.as_ref().map_or(&[], |r| &r.joined.apart)
+    }
+
+    fn bridged_gaps(&self) -> &[Gap] {
+        self.ready.as_ref().map_or(&[], |r| &r.joined.bridged)
     }
 }

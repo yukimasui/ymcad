@@ -29,6 +29,8 @@ const RIGHT_CLICK_SLOP_PX: f32 = 12.0;
 const ITEM_MIN_SIZE: egui::Vec2 = egui::vec2(180.0, 24.0);
 /// 項目の頭に印を描く場所の大きさ [px]。
 const MARK_SPACE: egui::Vec2 = egui::vec2(16.0, 16.0);
+/// メニューと、窓の上下の端とのあいだ [px]。メニューの枠も入る。
+const EDGE_SPACE: f32 = 12.0;
 /// 項目の左右の余白 [px]。
 const ITEM_PAD: f32 = 6.0;
 
@@ -80,6 +82,8 @@ pub struct Situation<'a> {
     pub layers: LayersShown,
     /// 指したポリラインの項目。ポリラインを指していなければ `None`。
     pub path: Option<PathMenu>,
+    /// つなげる図形を 2 つ以上選んでいるか。
+    pub can_join: bool,
 }
 
 /// 隠れているレイヤがあるか。
@@ -115,7 +119,8 @@ const EDIT_COMMANDS: &[(&str, &str)] = &[
 /// 上から順の項目。区切り線でまとまりに分ける。
 ///
 /// 使えない項目も消さずに薄く出す（状態で並びが変わると、押す場所を覚えられない）。ポリラインの項目だけは、
-/// ポリラインを指したときに出す。いちばん下に足すので、ほかの項目の場所は変わらない。
+/// ポリラインを指したときに、「1 本につなぐ」は、つなげる図形を 2 つ以上選んだときに出す（両方は出さない）。
+/// いちばん下に足すので、ほかの項目の場所は変わらない。
 fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
     let row = |item, label: &str, key: Option<String>, enabled| Row {
         item,
@@ -188,7 +193,14 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
             ),
         ],
     ];
-    groups.extend(now.path.map(path_rows));
+    let join = || {
+        let key = shortcuts::main_label("JOIN");
+        vec![row(Item::Command("JOIN"), "1 本につなぐ", key, true)]
+    };
+    groups.extend(match now.path {
+        Some(path) => Some(path_rows(path)),
+        None => now.can_join.then(join),
+    });
     groups
 }
 
@@ -283,6 +295,8 @@ pub struct ContextMenu {
     open: Option<Open>,
     /// メニューの外を押して閉じ、そのボタンをまだ離していない。
     dismissing: bool,
+    /// 乗せている、使える項目（前のフレーム）。
+    hovered: Option<Item>,
 }
 
 impl ContextMenu {
@@ -290,6 +304,12 @@ impl ContextMenu {
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// 乗せている項目。押す前に、図面のどこに効くかを見せる。
+    #[must_use]
+    pub fn hovered(&self) -> Option<Item> {
+        self.hovered.filter(|_| self.is_open())
     }
 
     /// `at` を左上にして開く。
@@ -308,6 +328,7 @@ impl ContextMenu {
             at,
             rect: egui::Rect::NOTHING,
         });
+        self.hovered = None;
     }
 
     /// 閉じて、右ボタンの状態も捨てる（図面を入れ替えたとき）。
@@ -402,40 +423,59 @@ impl ContextMenu {
         // 閉じるのは `begin_frame` と、項目を選んだとき。
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
 
+        let room = ctx.content_rect().height() - 2.0 * EDGE_SPACE;
         let shown = popup.show(|ui| {
             ui.spacing_mut().button_padding.x = ITEM_PAD;
             // 行のあいだに、押しても何も起きない隙間を作らない。
             ui.spacing_mut().item_spacing.y = 0.0;
-            let mut chosen = None;
-            for (i, group) in (open.rows)(now).iter().enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
-                for row in group {
-                    if show_row(ui, row) {
-                        chosen = Some(row.item);
+            let (mut chosen, mut hovered) = (None, None);
+            let mut list = |ui: &mut egui::Ui| {
+                for (i, group) in (open.rows)(now).iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    for row in group {
+                        let shown = show_row(ui, row);
+                        if shown.clicked() {
+                            chosen = Some(row.item);
+                        }
+                        if row.enabled && shown.hovered() {
+                            hovered = Some(row.item);
+                        }
                     }
                 }
-            }
-            chosen
+            };
+            // 低い画面では、下の項目に届かなくなる。
+            egui::ScrollArea::vertical()
+                .max_height(room)
+                // 指定しないと、下の端のそばで開いたときに、上へずれずに低くなる。
+                .min_scrolled_height(room)
+                .show(ui, |ui| list(ui));
+            (chosen, hovered)
         })?;
         open.rect = shown.response.rect;
         // カーソル横の入力欄やヒントと重なっても、メニューを上に出す。
         ctx.move_to_top(shown.response.layer_id);
-        if shown.inner.is_some() {
+        let (chosen, hovered) = shown.inner;
+        if hovered != self.hovered {
+            // 図面はもう描き終えているので、印は次のフレームに出る。
+            self.hovered = hovered;
+            ctx.request_repaint();
+        }
+        if chosen.is_some() {
             self.open = None;
         }
-        shown.inner
+        chosen
     }
 }
 
-/// 1 行を描き、押されたら真。
+/// 1 行を描く。
 ///
 /// 次の 1 点の決め方には、作図領域と `OSNAP` の一覧に出るのと同じ印を付ける。
 ///
 /// `Sense::click()` は `FOCUSABLE` を含むので、`Sense::CLICK` にする。キーボードのフォーカスは
 /// いつもコマンドラインに置いておく（リボンのボタンと同じ。ADR-0037）。
-fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
+fn show_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
     let label = egui::Atom::from(row.label.as_str());
     let mark_id = egui::Id::new("menu_mark");
     let atoms = match row.item {
@@ -462,7 +502,7 @@ fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
             };
             render::draw_snap_symbol(ui.painter(), rect.center(), kind, color);
         }
-        shown.response.clicked()
+        shown.response
     })
     .inner
 }
@@ -510,6 +550,7 @@ mod tests {
         can_make_current: true,
         layers: LayersShown::Isolated,
         path: None,
+        can_join: false,
     };
 
     /// 並びを「名前|キー」の行で書き出す。使えない項目は頭に `-`、区切りは空の行。
@@ -595,6 +636,26 @@ mod tests {
         );
     }
 
+    /// 「1 本につなぐ」もいちばん下。ポリラインの項目が出るときは、そちらだけ。
+    #[test]
+    fn joining_is_offered_below_everything_else() {
+        let can_join = Situation {
+            can_join: true,
+            ..EVERYTHING
+        };
+        let mut wanted = listing(&EVERYTHING);
+        wanted.extend([String::new(), "1 本につなぐ|".to_owned()]);
+        assert_eq!(listing(&can_join), wanted);
+        let path = Some(PathMenu {
+            is_closed: false,
+            can_add: true,
+            can_remove: true,
+            can_toggle: true,
+        });
+        let shown = listing(&Situation { path, ..can_join });
+        assert!(!shown.iter().any(|r| r.contains("つなぐ")), "{shown:?}");
+    }
+
     /// 使えない項目は、消さずに同じ場所で薄くする。
     #[test]
     fn unavailable_rows_stay_in_place() {
@@ -610,6 +671,7 @@ mod tests {
             can_make_current: false,
             layers: LayersShown::All,
             path: None,
+            can_join: false,
         };
         let off: Vec<String> = listing(&nothing)
             .into_iter()

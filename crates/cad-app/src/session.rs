@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
+use cad_core::geom::tolerance::len_tolerance;
 use cad_core::geom::{Aabb, Gap, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
@@ -224,6 +225,8 @@ pub struct Session {
     cursor: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
+    /// 吸い付く前のカーソル位置（[`Self::set_unsnapped`]）。
+    unsnapped: Option<Point2>,
     /// グリッドに合わせる前のカーソル（[`Self::set_toward`]）。
     toward: Option<Point2>,
     /// 指している点が、グリッドに吸い付いた点か（[`Self::set_on_grid`]）。
@@ -310,6 +313,7 @@ impl Session {
             shown_grips: ShownGrips::default(),
             foretold: None,
             snapped: None,
+            unsnapped: None,
             toward: None,
             is_on_grid: false,
             pointed: None,
@@ -966,6 +970,12 @@ impl Session {
             .collect()
     }
 
+    /// 印を付けて見せる、いま決めたら埋まる所（[`Tool::bridged_gaps`]）。
+    #[must_use]
+    pub fn bridged_gaps(&self) -> &[Gap] {
+        self.tool.as_ref().map_or(&[], |t| t.bridged_gaps())
+    }
+
     /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
     #[must_use]
     pub fn uses_hatch_pattern(&self) -> bool {
@@ -1008,8 +1018,9 @@ impl Session {
 
     /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
     #[must_use]
-    pub fn held_part(&self, doc: &Document) -> Option<Geometry> {
-        self.tool.as_ref()?.held_part(&self.ctx(doc))
+    pub fn held_part(&self, doc: &Document) -> Vec<Geometry> {
+        let tool = self.tool.as_deref();
+        tool.map_or_else(Vec::new, |t| t.held_part(&self.ctx(doc)))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -2009,6 +2020,15 @@ impl Session {
 
     // ---- キャンバスからの入力 ---------------------------------------------
 
+    /// 吸い付く前のカーソル位置を伝える。作図領域の外なら `None`。毎フレームとクリックのたびに、
+    /// [`Self::click_target`] より先に呼ぶ。
+    ///
+    /// 図形はこの位置で選ぶ。角や T 字に吸い付いた点では、集まる線がどれも同じ近さになり、描いた順で
+    /// 決まってしまう。
+    pub fn set_unsnapped(&mut self, unsnapped: Option<Point2>) {
+        self.unsnapped = unsnapped;
+    }
+
     /// いまキャンバスをクリックしたら何として扱われるか。
     #[must_use]
     pub fn pick_stage(&self) -> PickStage {
@@ -2062,7 +2082,7 @@ impl Session {
                 None => ClickTarget::Point(model),
             },
             PickStage::Point => match self.shape_under(model, pick_tolerance, doc, picker) {
-                Some(id) => ClickTarget::Entity { id, at: model },
+                Some((id, at)) => ClickTarget::Entity { id, at },
                 None => ClickTarget::Point(model),
             },
             // グループの一員を選んだらグループ全体を対象にする（AutoCAD の既定）。
@@ -2087,14 +2107,14 @@ impl Session {
             && self.tool.as_deref().is_some_and(of_tool)
     }
 
-    /// 点を待っている段階で、図形として使うクリックなら、その図形。
+    /// 点を待っている段階で、図形として使うクリックなら、その図形と、指した位置（吸い付く前）。
     fn shape_under(
         &self,
         model: Point2,
         pick_tolerance: f64,
         doc: &Document,
         picker: &mut dyn Picker,
-    ) -> Option<EntityId> {
+    ) -> Option<(EntityId, Point2)> {
         if self.is_on_grid {
             return None;
         }
@@ -2102,13 +2122,21 @@ impl Session {
         if self.snapped.is_some_and(|kind| !tool.prefers_shape(kind)) {
             return None;
         }
+        let at = self.unsnapped.unwrap_or(model);
+        // 吸い付く距離は拾う距離より長い。吸い付いた図形には届かせる。
+        let reach = if self.snapped.is_some() {
+            pick_tolerance.max(at.dist(model) + len_tolerance(at.x, at.y))
+        } else {
+            pick_tolerance
+        };
         let ctx = self.ctx(doc);
-        let usable = |entity: &Entity| tool.takes_shape(entity, model, &ctx);
-        let free = picker.pick_usable(doc, model, pick_tolerance, &usable);
-        free.or_else(|| {
+        let usable = |entity: &Entity| tool.takes_shape(entity, at, &ctx);
+        let free = picker.pick_usable(doc, at, reach, &usable);
+        let picked = free.or_else(|| {
             let is_wanted = tool.locked_shapes() == LockedShapes::Also;
-            is_wanted.then(|| picker.pick_usable_locked(doc, model, pick_tolerance, &usable))?
-        })
+            is_wanted.then(|| picker.pick_usable_locked(doc, at, reach, &usable))?
+        });
+        picked.map(|id| (id, at))
     }
 
     /// `target`（[`Self::click_target`] の結果）をクリックしたら図面がどう変わるか
