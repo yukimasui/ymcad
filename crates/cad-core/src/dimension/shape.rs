@@ -395,6 +395,19 @@ impl Dimension {
         Ok(())
     }
 
+    /// 持っている点の全部（測る点・寸法線の位置・動かした文字の位置）。
+    pub(crate) fn points(&self) -> Vec<Point2> {
+        let line_at = match self.shape {
+            DimShape::Linear { line_at, .. } => Some(line_at),
+            DimShape::Angular { arc_at, .. } => Some(arc_at),
+            DimShape::Radius { .. } | DimShape::Diameter { .. } => None,
+        };
+        let mut points = self.shape.measured_points();
+        points.extend(line_at);
+        points.extend(self.text_at);
+        points
+    }
+
     /// 数と文字が使えるものか。測る点が重なっているものは通す（図形を伸ばして長さが 0 になっても、
     /// 線分と同じく図面には残り、値は 0 と出る）。
     ///
@@ -405,15 +418,7 @@ impl Dimension {
     pub fn validate_values(&self) -> Result<()> {
         use CadError::DegenerateGeometry;
         let finite = |p: Point2| p.x.is_finite() && p.y.is_finite();
-        let line_at = match self.shape {
-            DimShape::Linear { line_at, .. } => Some(line_at),
-            DimShape::Angular { arc_at, .. } => Some(arc_at),
-            DimShape::Radius { .. } | DimShape::Diameter { .. } => None,
-        };
-        let mut points = self.shape.measured_points();
-        points.extend(line_at);
-        points.extend(self.text_at);
-        if !points.into_iter().all(finite) {
+        if !self.points().into_iter().all(finite) {
             return Err(DegenerateGeometry("寸法の点が有限ではありません"));
         }
         if let DimShape::Linear { angle: Some(v), .. } = self.shape {

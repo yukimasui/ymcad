@@ -39,7 +39,21 @@ pub(crate) fn check_entity(entity: &Entity, ctx: &EditCtx<'_>) -> Result<()> {
     if entity.group.is_some_and(|g| ctx.groups().get(g).is_none()) {
         return Err(CadError::GroupNotFound);
     }
-    check_geometry(&entity.geom, ctx.definitions())
+    check_new_geometry(&entity.geom, ctx.definitions())
+}
+
+/// 新しくできる形を、図面に入れてよいか。[`check_geometry`] に加えて、座標が f64 に収まることを見る。
+///
+/// 収まることは、ファイルに書く前（[`check_document`]）には見ない。前の版で作った図面を保存できなくなる。
+///
+/// # Errors
+///
+/// 座標が有限でない場合 [`CadError::TooLarge`]。ほかは [`check_geometry`] と同じ。
+pub(crate) fn check_new_geometry(geom: &Geometry, defs: &DefinitionTable) -> Result<()> {
+    if !geom.is_in_range(defs) {
+        return Err(CadError::TooLarge);
+    }
+    check_geometry(geom, defs)
 }
 
 /// 図形の参照先と値。**ここで通るものは、`.ymc` の読み手も断らない。**

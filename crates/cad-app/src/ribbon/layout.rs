@@ -140,6 +140,7 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `HELP` … どのタブでも出る「?」を、タブの行の右端に置く（`Ribbon::show`）
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 /// - `LAYISO` など、図形のレイヤの操作 … レイヤの欄の一覧の下（`layer_box.rs`）と、右クリックのメニューにある
+/// - `ARRAY`・`ALIGN`・`MATCHPROP` … リボンの並べ直しでまとめて置く
 /// - `POLYGON` … リボンの並べ直しでまとめて置く
 /// - `EXPORT`・`LIST` … リボンの並べ直しでまとめて置く
 /// - `JOIN`・`BREAK`・`LENGTHEN` … リボンの並べ直しでまとめて置く
@@ -168,6 +169,9 @@ pub static EXCLUDED: &[&str] = &[
     "LAYMCUR",
     "LAYLCK",
     "LAYULK",
+    "ARRAY",
+    "ALIGN",
+    "MATCHPROP",
     "POLYGON",
     "EXPORT",
     "LIST",

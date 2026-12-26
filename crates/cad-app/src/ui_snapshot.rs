@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use crate::app::CadApp;
 
+mod arrange;
 mod autosave;
 mod calc;
 mod clipboard;

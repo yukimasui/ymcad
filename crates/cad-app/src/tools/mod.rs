@@ -12,8 +12,10 @@
 //!   「途中の図形をとりあえず図面に入れて後で消す」ことは絶対にしない
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
+pub mod align;
 pub mod arc;
 pub mod area;
+pub mod array;
 pub mod break_at;
 pub mod circle;
 pub mod component;
@@ -27,12 +29,15 @@ pub mod join;
 pub mod layer;
 pub mod lengthen;
 pub mod list;
+pub mod match_props;
 pub mod measure;
 pub mod offset;
 pub mod param;
 pub mod paste;
 pub mod polygon;
 pub mod rectangle;
+mod reference;
+mod row;
 pub mod similar;
 pub mod text;
 pub mod view;
@@ -120,6 +125,8 @@ pub enum StepOutcome {
     ///
     /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// [`Self::ApplyAndTell`] に加えて、適用できたら設定も覚える（ARRAY）。
+    ApplyRememberAndFinish(Box<dyn Command>, ToolSettings, String),
     /// コマンドを適用して終了し、適用できたら 1 行知らせて、増えた図形を選ぶ（貼り付け）。
     ApplyAndSelect(Box<dyn Command>, String),
     /// 選んだ図形を、`base` を基点にしてクリップボードへ置いて終わる（`COPYBASE`）。
@@ -229,6 +236,8 @@ pub struct ToolSettings {
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
+    /// ARRAY の値。
+    pub array: array::ArraySettings,
     /// JOIN で、離れていてもつなぐ幅。
     pub join_gap: f64,
     /// LENGTHEN で足す長さ。負なら縮める。
@@ -254,6 +263,7 @@ impl Default for ToolSettings {
             polygon_circumscribed: false,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
+            array: array::ArraySettings::default(),
             join_gap: 0.0,
             lengthen_by: 10.0,
             lengthen_total: 100.0,
@@ -591,6 +601,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// [`Self::wants_entity`] の段階だけで効く。
     fn wants_trace(&self) -> bool {
         false
+    }
+
+    /// 左ドラッグを、囲んだ図形の指定（[`Self::window`]）として受け取るか（MATCHPROP）。
+    ///
+    /// [`Self::wants_entity`] の段階だけで効く。
+    fn wants_window(&self) -> bool {
+        false
+    }
+
+    /// 図形が囲まれた。[`Self::step`] と同じ 1 手。左から右なら入りきったもの、右から左なら掛かったものが
+    /// 来る。何も入っていなければ空。[`Self::wants_window`] が真のときだけ呼ばれる。
+    fn window(&mut self, _ids: &[EntityId], _ctx: &ToolCtx<'_>) -> StepOutcome {
+        StepOutcome::Continue
     }
 
     /// 図形を横切ってなぞられた。[`Self::step`] と同じ 1 手。横切った図形と、それぞれの横切った所が来る。
@@ -970,6 +993,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["O", "OF"],
         summary: "平行な複写（距離・通過点）",
         kind: CommandKind::Tool(|| Box::new(offset::OffsetTool::default())),
+    },
+    CommandSpec {
+        name: "ARRAY",
+        aliases: &["AR"],
+        summary: "等間隔に並べて複写（縦横・円形）",
+        kind: CommandKind::Tool(|| Box::new(array::ArrayTool::default())),
+    },
+    CommandSpec {
+        name: "ALIGN",
+        aliases: &["AL"],
+        summary: "相手の位置と向きに合わせる（大きさも）",
+        kind: CommandKind::Tool(|| Box::new(align::AlignTool::default())),
+    },
+    CommandSpec {
+        name: "MATCHPROP",
+        aliases: &["MA"],
+        summary: "見た目を別の図形に写す（レイヤ・色）",
+        kind: CommandKind::Tool(|| Box::new(match_props::MatchTool::default())),
     },
     CommandSpec {
         name: "JOIN",

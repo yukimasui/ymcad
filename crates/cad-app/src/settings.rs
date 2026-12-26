@@ -18,6 +18,7 @@ use crate::print::{remember, PrintSettings, Target};
 use crate::properties_edit::display_deg;
 use crate::side_column::{SideLayout, HEIGHTS, WIDTHS};
 use crate::storage;
+use crate::tools::array::FULL_TURN;
 use crate::tools::text::{align_name, align_of};
 use crate::tools::ToolSettings;
 use cad_core::geom::tolerance::wrap_signed;
@@ -253,6 +254,55 @@ const ITEMS: &[Item] = &[
         tools.offset_corner,
         parse_corner,
         format_corner
+    ),
+    item!(
+        "array_polar",
+        tools.array.polar,
+        parse_switch,
+        format_switch
+    ),
+    item!(
+        "array_spacing_x",
+        tools.array.spacing_x,
+        parse_distance,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "array_spacing_y",
+        tools.array.spacing_y,
+        parse_distance,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "array_columns",
+        tools.array.columns,
+        parse_count,
+        format_count
+    ),
+    item!("array_rows", tools.array.rows, parse_count, format_count),
+    item!(
+        "array_around",
+        tools.array.around,
+        parse_count,
+        format_count
+    ),
+    item!(
+        "array_sweep",
+        tools.array.sweep_deg,
+        |t| parse_distance(t).filter(|v| *v != 0.0 && v.abs() <= FULL_TURN),
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "array_turns",
+        tools.array.turns,
+        parse_switch,
+        format_switch
+    ),
+    item!(
+        "copy_in_a_row",
+        tools.array.in_a_row,
+        parse_count,
+        format_count
     ),
     item!(
         "join_gap",
@@ -505,6 +555,20 @@ fn parse_length_or_zero(text: &str) -> Option<f64> {
         .filter(|v: &f64| v.is_finite() && *v >= 0.0)
 }
 
+/// 向きのある長さ。
+fn parse_distance(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+/// 個数。0 は「まだ決めていない」。
+fn parse_count(text: &str) -> Option<u32> {
+    text.parse().ok()
+}
+
+fn format_count(count: u32) -> String {
+    count.to_string()
+}
+
 /// 度で読み、ラジアンにする。
 fn parse_angle(text: &str) -> Option<f64> {
     text.parse()
@@ -698,6 +762,7 @@ mod tests {
     use crate::print::{FileKind, PaperChoice, Range, Turn};
     use crate::side_column::PartLayout;
     use crate::test_util::TempDir;
+    use crate::tools::array::ArraySettings;
     use crate::tools::text::TextSettings;
     use cad_core::pdf::{Ink, Ratio, Zoom};
     use cad_core::text::{HAlign, TextAlign, VAlign};
@@ -744,6 +809,17 @@ mod tests {
                 dimensions_follow: false,
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
+                array: ArraySettings {
+                    polar: true,
+                    spacing_x: -900.5,
+                    spacing_y: 450.0,
+                    columns: 5,
+                    rows: 3,
+                    around: 12,
+                    sweep_deg: -90.0,
+                    turns: false,
+                    in_a_row: 7,
+                },
                 join_gap: 0.02,
                 lengthen_by: -12.5,
                 lengthen_total: 910.0,

@@ -189,16 +189,8 @@ impl Geometry {
                         "開いたポリラインの最後の頂点にふくらみがあります",
                     ));
                 }
-                // 頂点もふくらみも有限なのに、弧の大きさ（弦長 × ふくらみ）が f64 に収まらない
-                // ことがある。[`crate::geom::Segment::new`] はそれを直線として扱うので、
-                // ここで断らないと黙って別の形になる。
-                let count = p.vertices.len();
-                let arcs_fit = p.vertices.iter().enumerate().all(|(i, v)| {
-                    let next = p.vertices[(i + 1) % count];
-                    v.bulge == 0.0 || (v.point.dist(next.point) * v.bulge).is_finite()
-                });
                 let b = p.bbox();
-                if !arcs_fit || !is_finite_point(b.min) || !is_finite_point(b.max) {
+                if !are_arcs_finite(p) || !is_finite_point(b.min) || !is_finite_point(b.max) {
                     return Err(DegenerateGeometry("ポリラインの円弧の区間が大きすぎます"));
                 }
                 if p.is_degenerate() {
@@ -214,6 +206,50 @@ impl Geometry {
             }
         }
         Ok(())
+    }
+
+    /// 座標がどれも有限か。**大きな値から作った形は、図面に入れる前に確かめる。**
+    ///
+    /// 打った値が有限でも、足し引きや掛け算をした座標は無限大や非数になりうる。形として成り立つか
+    /// （[`Self::validate`]）は見ない。長さ 0 の線分は通す。
+    #[must_use]
+    pub fn is_in_range(&self, defs: &DefinitionTable) -> bool {
+        // 円や円弧の範囲の端。
+        let round = |c: Point2, r: f64| {
+            let r = Vec2::new(r, r);
+            is_finite_point(c - r) && is_finite_point(c + r)
+        };
+        match self {
+            Self::Line(l) => is_finite_point(l.a) && is_finite_point(l.b),
+            Self::Circle(c) => round(c.center, c.radius),
+            Self::Arc(a) => {
+                round(a.center, a.radius) && a.start_angle.is_finite() && a.end_angle.is_finite()
+            }
+            Self::Xline(x) => {
+                is_finite_point(x.origin) && x.direction.x.is_finite() && x.direction.y.is_finite()
+            }
+            Self::Polyline(p) => is_finite_outline(p),
+            Self::Text(t) => round(t.position, t.height) && t.rotation.is_finite(),
+            Self::Dimension(d) => {
+                d.points().into_iter().all(is_finite_point) && d.style.scale.is_finite()
+            }
+            Self::Hatch(h) => {
+                let area = |l: &Polyline| {
+                    let size = l.bbox().max - l.bbox().min;
+                    size.x * size.y
+                };
+                let is_sound = |l: &Polyline| is_finite_outline(l) && area(l).is_finite();
+                h.loops.iter().all(is_sound) && h.fill.is_finite()
+            }
+            Self::Instance(i) => {
+                let place = i.placement;
+                let size = place.scale.abs();
+                is_finite_point(place.origin) && place.rotation.is_finite() && size.is_finite()
+                    // 中身を求めるのは重いので、あふれるおそれのある大きさのときだけ。
+                    && (size.max(place.origin.x.abs()).max(place.origin.y.abs()) < 1e100
+                        || component::resolve(i, defs).iter().all(|g| g.is_in_range(defs)))
+            }
+        }
     }
 
     /// 平行移動した複製を作る。
@@ -460,6 +496,23 @@ impl Geometry {
 /// 座標が両方とも有限か。
 fn is_finite_point(p: Point2) -> bool {
     p.x.is_finite() && p.y.is_finite()
+}
+
+/// 頂点とふくらみが有限で、円弧の区間も弧として扱えるか。
+fn is_finite_outline(p: &Polyline) -> bool {
+    p.points().all(is_finite_point)
+        && p.vertices.iter().all(|v| v.bulge.is_finite())
+        && are_arcs_finite(p)
+}
+
+/// 円弧の区間の大きさ（弦長 × ふくらみ）が f64 に収まるか。頂点もふくらみも有限でも、収まらないことがある。
+/// [`crate::geom::Segment::new`] はそれを直線として扱うので、断らないと黙って別の形になる。
+fn are_arcs_finite(p: &Polyline) -> bool {
+    let count = p.vertices.len();
+    p.vertices.iter().enumerate().all(|(i, v)| {
+        let next = p.vertices[(i + 1) % count];
+        v.bulge == 0.0 || (v.point.dist(next.point) * v.bulge).is_finite()
+    })
 }
 
 /// 円・円弧に共通する「中心と半径」の検証。

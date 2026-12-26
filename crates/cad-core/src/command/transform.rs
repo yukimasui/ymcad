@@ -63,7 +63,7 @@ impl Reshaped {
     ) -> Result<()> {
         let before = &ctx.entities().get(id).ok_or(CadError::EntityNotFound)?.geom;
         let after = make(before);
-        integrity::check_geometry(&after, ctx.definitions())?;
+        integrity::check_new_geometry(&after, ctx.definitions())?;
         let before = std::mem::replace(&mut ctx.entity_mut(id)?.geom, after);
         self.0.push((id, before));
         Ok(())
