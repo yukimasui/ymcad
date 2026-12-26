@@ -1,5 +1,7 @@
 //! アプリケーション本体。
 
+mod clipboard;
+
 use std::time::{Duration, Instant};
 
 use cad_core::geom::{Aabb, Point2};
@@ -26,14 +28,18 @@ use crate::selection::WindowMode;
 use crate::session::{ClickTarget, Session, UiAction};
 use crate::settings::{Settings, SettingsStore, MIN_WINDOW};
 use crate::shortcuts;
+use crate::side_column::{Part, SideColumn};
 use crate::snap::{SnapState, SnapStatus, RELEASE_RADIUS_PX};
 use crate::snap_list;
+use crate::status_toggle;
 use crate::storage::Places;
 use crate::text_editor::TextEditor;
 use crate::tools::text::TextEntry;
 use crate::trace::Trace;
 use crate::view_history::{View, ViewHistory};
 use crate::viewport::Viewport;
+
+mod side_panels;
 
 /// ZOOM ALL で使う既定の図面範囲（A3 横 420 × 297 mm）。
 ///
@@ -46,25 +52,6 @@ fn default_drawing_limits() -> Aabb {
 
 /// ZOOM 時に取る余白の割合。
 const FIT_MARGIN: f64 = 0.05;
-/// プロパティパネルの既定の幅 [px]。レイヤ・コンポーネントより狭い（値が主で、長い表は無い）。
-const PROPERTIES_PANEL_WIDTH: f32 = 300.0;
-/// レイヤ・コンポーネントパネルの既定の幅 [px]。レイヤの 1 行（約 310px）が収まる幅。
-const SIDE_PANEL_WIDTH: f32 = 370.0;
-/// 右側のパネルを何枚開いても作図領域に残す幅の最小 [px]。
-///
-/// 外側のパネルから順に、残りの幅からこれを引いた分までしか広がれない。ユーザーがドラッグで
-/// 広げた後や狭い画面でも毎フレーム効く（保存された幅も範囲に収められる）。
-/// ただし画面が狭く、開いているパネルの最小幅の合計を引くとこれを下回るときは、パネルの
-/// 最小幅を優先して作図領域を狭める（[`CadApp::canvas_min_width`]。パネルが幅 0 で見えなく
-/// なったり、隣のパネルを覆ったりしない）。
-const MIN_CANVAS_WIDTH: f32 = 400.0;
-/// 各パネルの最小幅 [px]。中身（レイヤの 1 行、プロパティの表）が読める幅。
-///
-/// 内側のパネルの分を外側のパネルが空けておく（[`right_panel`]）。中身がこれより広くても、
-/// 各パネルは自分の幅の中で横スクロールするので、隣のパネルへはみ出さない（[`own_width`]）。
-const LAYER_PANEL_MIN_WIDTH: f32 = 330.0;
-const COMPONENT_PANEL_MIN_WIDTH: f32 = 240.0;
-const PROPERTIES_PANEL_MIN_WIDTH: f32 = 200.0;
 /// クリック選択の拾い半径 [px]。画面上で一定になるようモデル空間へ換算して使う。
 pub(crate) const PICK_RADIUS_PX: f32 = 6.0;
 /// 押した位置から縦か横にこの距離 [px] を超えて動いたら、クリックではなく矩形選択とみなす。
@@ -137,6 +124,9 @@ enum Maximize {
 /// ファイルを掴んでいる間の案内。
 const DROP_HINT: &str = "ここに落とすと開きます";
 const DROP_REFUSED_HINT: &str = ".ymc か .dxf を落としてください";
+
+/// `1` にして起動すると、ステータスバーに描画時間を出す環境変数。
+const FRAME_STATS: &str = "YMCAD_FRAME_STATS";
 
 /// 直近の描画時間を保持して平均と最大を出す。
 ///
@@ -278,6 +268,8 @@ pub struct CadApp {
     component_panel: ComponentPanel,
     /// プロパティパネル（選んだ図形の値とレイヤ）。
     properties_panel: PropertiesPanel,
+    /// 右に積むパネルの幅と高さ。
+    side: SideColumn,
     /// リボン（画面上端のタブつきアイコンバー）。
     ribbon: Ribbon,
     /// ファイル操作と未保存確認。
@@ -316,6 +308,8 @@ pub struct CadApp {
     ignore_release: bool,
     /// 作図領域の右ボタンと、右クリックのメニュー（Issue #116、ADR-0052）。
     context_menu: ContextMenu,
+    /// 届いた貼り付けと、待っている貼り付け。
+    incoming: clipboard::Incoming,
     /// 文字の入力欄（Issue #10、ADR-0058）。
     text_editor: TextEditor,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
@@ -323,7 +317,7 @@ pub struct CadApp {
     /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
     trace: Option<Trace>,
     /// 前のクリックのとき、コマンドを実行していなかったか。コマンドの最後のクリックに続けて押したのを、
-    /// ダブルクリックにしない。
+    /// ダブルクリックにも、置いた図形を選ぶ・掴むクリックにもしない。
     idle_click: bool,
     /// 文字を打ち終えたときのマウスの位置。動かすか、次に何か打つまで。
     typed_at: Option<egui::Pos2>,
@@ -333,6 +327,8 @@ pub struct CadApp {
     font_status: Option<String>,
     /// 描画時間の実測。
     draw_timer: DrawTimer,
+    /// 描画時間をステータスバーに出すか（[`FRAME_STATS`]）。
+    frame_stats: bool,
     /// 起動直後に一度だけ図面範囲へフィットさせるためのフラグ。
     initialized: bool,
     /// 全体表示にしている最中（Issue #113・#121）。
@@ -359,6 +355,7 @@ impl CadApp {
             layer_panel: LayerPanel::new(),
             component_panel: ComponentPanel::new(),
             properties_panel: PropertiesPanel::new(),
+            side: SideColumn::default(),
             ribbon: Ribbon::new(),
             files: FileOps::new(),
             recent: RecentFiles::default(),
@@ -376,6 +373,7 @@ impl CadApp {
             press_spent: false,
             pan_spent: false,
             context_menu: ContextMenu::default(),
+            incoming: clipboard::Incoming::default(),
             text_editor: TextEditor::default(),
             box_from: None,
             trace: None,
@@ -384,6 +382,7 @@ impl CadApp {
             cursor_model: None,
             font_status,
             draw_timer: DrawTimer::new(),
+            frame_stats: std::env::var_os(FRAME_STATS).is_some_and(|v| v == "1"),
             initialized: false,
             fitting: None,
             maximize: Maximize::Done,
@@ -438,6 +437,7 @@ impl CadApp {
         if self.component_panel.is_open() != s.component_panel {
             self.component_panel.toggle();
         }
+        self.side.set_layout(s.side);
         self.session.cmdline.set_history_rows(s.history_rows);
         self.window = WindowState {
             size: egui::vec2(s.window_width, s.window_height),
@@ -461,6 +461,7 @@ impl CadApp {
             layer_panel: self.layer_panel.is_open(),
             properties_panel: self.properties_panel.is_open(),
             component_panel: self.component_panel.is_open(),
+            side: self.side.layout(),
             history_rows: self.session.cmdline.history_rows(),
             window_width: self.window.size.x,
             window_height: self.window.size.y,
@@ -626,7 +627,7 @@ impl CadApp {
                 },
                 self.selection_item(),
                 InfoItem::new(format!("要素 {}", self.doc.entities().len())),
-                InfoItem::new(format!("倍率 {:.6}", self.viewport.scale())),
+                self.width_item(),
             ];
             if self.font_status.is_none() {
                 // フォントが無いとこの文言自体が □ になるので、英語も併記する。
@@ -635,13 +636,14 @@ impl CadApp {
                     ..InfoItem::new("日本語フォント未検出 (Japanese font not found)".to_owned())
                 });
             }
-            // 60fps の予算は 16.6ms。実測がそれを大きく下回っていることを見せる。
-            // 開発者向けの情報なので最後に置く。数値は固定幅にして、境目の幅で
-            // フレームごとに出たり消えたりしないようにする。
-            let (avg, max) = self.draw_timer.stats_ms();
-            items.push(InfoItem::new(format!(
-                "描画 平均{avg:>6.2}ms 最大{max:>6.2}ms"
-            )));
+            // 開発者向けの情報。数値は固定幅にして、境目の幅でフレームごとに出たり消えたりしない
+            // ようにする。
+            if self.frame_stats {
+                let (avg, max) = self.draw_timer.stats_ms();
+                items.push(InfoItem::new(format!(
+                    "描画 平均{avg:>6.2}ms 最大{max:>6.2}ms"
+                )));
+            }
             show_while_fits(ui, items, separator_width);
             if end_edit {
                 self.session
@@ -649,6 +651,18 @@ impl CadApp {
                 self.drain_session_actions();
             }
         });
+    }
+
+    /// 作図領域の左端から右端までの、図面の長さ。拡大の具合を、図形の寸法と比べられる数で伝える。
+    fn width_item(&self) -> InfoItem {
+        let width = self.viewport.visible_model_rect().width();
+        InfoItem {
+            tooltip: Some(
+                "作図領域の左端から右端までの長さ（図面の単位）。拡大すると小さくなります"
+                    .to_owned(),
+            ),
+            ..InfoItem::new(format!("画面の幅 {}", rounded(width)))
+        }
     }
 
     /// ステータスバーの「選択」の項目。選択数が多くてグリップを出していないときは、そう添える
@@ -845,13 +859,7 @@ impl CadApp {
                 .monospace()
                 .color(ui.visuals().weak_text_color())
         };
-        let clicked = ui
-            .add(
-                egui::Label::new(text)
-                    .selectable(false)
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let clicked = status_toggle::show(ui, text)
             .on_hover_text(if dynamic {
                 "ヒント（カーソル横の入力欄のそばに出るコマンドの説明）の ON/OFF\n\
                  動的入力（DYN）がオンのときだけ出ます"
@@ -888,9 +896,9 @@ impl CadApp {
         }
         for action in self.session.take_ui_actions() {
             match action {
-                UiAction::ToggleLayerPanel => self.layer_panel.toggle(),
-                UiAction::ToggleComponentPanel => self.component_panel.toggle(),
-                UiAction::TogglePropertiesPanel => self.properties_panel.toggle(),
+                UiAction::ToggleLayerPanel => self.toggle_panel(Part::Layers),
+                UiAction::ToggleComponentPanel => self.toggle_panel(Part::Components),
+                UiAction::TogglePropertiesPanel => self.toggle_panel(Part::Properties),
                 UiAction::File(a) => self.request_file(PendingAction::Run(a)),
             }
         }
@@ -934,6 +942,10 @@ impl CadApp {
         // F12 で動的入力を切り替える（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
         if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::DYNAMIC_INPUT)) {
             self.toggle_dynamic_input();
+        }
+        // F2 で履歴を全部見る。F3 と同じく TextEdit は消費しない。
+        if !modal && ui.input_mut(|i| i.consume_shortcut(&shortcuts::FULL_HISTORY)) {
+            self.session.cmdline.toggle_full_history();
         }
         // F8 で直交、F10 で極トラッキング（AutoCAD と同じキー）。F3 と同じく TextEdit は消費しない。
         // モーダルが出ている間は F3 / F12 と同じく扱わない。
@@ -1352,7 +1364,14 @@ impl CadApp {
         }
 
         // ---- ダブルクリック（文字の打ち直し・コンポーネントの中身の編集） ----
-        if self.idle_click && !shift && response.double_clicked_by(egui::PointerButton::Primary) {
+        let is_double = response.double_clicked_by(egui::PointerButton::Primary);
+        if is_double && !self.idle_click && !self.session.has_active_tool() {
+            // コマンドの最後のクリックに続けて押した。置いたばかりの図形のグリップを掴むと、次のクリックで
+            // 形が変わる。
+            self.rect_drag = None;
+            return None;
+        }
+        if self.idle_click && !shift && is_double {
             self.idle_click = false;
             if let Some(pos) = released_pos {
                 let at = self.viewport.screen_to_model(pos);
@@ -1517,7 +1536,7 @@ impl CadApp {
                 self.drain_session_actions();
             }
             Item::ZoomAll => self.apply_view_action(ViewAction::ZoomAll),
-            Item::Properties => self.properties_panel.toggle(),
+            Item::Properties => self.toggle_panel(Part::Properties),
             Item::Aim(choice) => self.session.aim_from_ui(choice),
         }
         // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
@@ -1623,6 +1642,19 @@ impl CadApp {
             self.trace = None;
         }
         self.trace.as_ref().is_some_and(|t| t.is_moving)
+    }
+
+    /// なぞっている途中の `Esc` は、なぞりだけをやめる。コマンドは続くので、すぐ引き直せる。
+    fn drop_trace_on_escape(&mut self, ctx: &egui::Context) {
+        let is_tracing = self.trace.as_ref().is_some_and(|t| t.is_moving);
+        if is_tracing
+            && !self.session.is_composing()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.trace = None;
+            // ボタンはまだ押している。離しても、クリックにしない。
+            self.ignore_release = true;
+        }
     }
 
     /// `pos` を押したら、なぞり始めるか。
@@ -1737,18 +1769,11 @@ impl CadApp {
         if status == SnapStatus::NoKinds {
             osnap_tip.insert_str(0, "種類がすべてオフなので、吸い付きません\n");
         }
-        // DYN と同じく、クリックで切り替える部品として見せる（選択を切って指のカーソル）。
         // ▼ は間を空けずに続け、`OSNAP` に付いた部品に見せる。
         let (osnap_label, more) = fixed_width(ui, osnap_width + snap_list::BUTTON_WIDTH, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let label = fixed_width(ui, osnap_width, |ui| {
-                ui.add(
-                    egui::Label::new(osnap_text)
-                        .selectable(false)
-                        .sense(egui::Sense::click()),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(osnap_tip)
+                status_toggle::show(ui, osnap_text).on_hover_text(osnap_tip)
             });
             (label, snap_list::button(ui))
         });
@@ -1778,19 +1803,10 @@ impl CadApp {
                 .monospace()
                 .color(ui.visuals().weak_text_color())
         };
-        // ラベルは既定で文字を選べるので、そのままだとホバーで I ビームになる。
-        // クリックで切り替える部品なので、選択を切って指のカーソルにする。
-        let dyn_label = ui
-            .add(
-                egui::Label::new(dyn_text)
-                    .selectable(false)
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!(
-                "動的入力（カーソル横の入力欄）の ON/OFF  {}",
-                shortcuts::label(&shortcuts::DYNAMIC_INPUT)
-            ));
+        let dyn_label = status_toggle::show(ui, dyn_text).on_hover_text(format!(
+            "動的入力（カーソル横の入力欄）の ON/OFF  {}",
+            shortcuts::label(&shortcuts::DYNAMIC_INPUT)
+        ));
         if dyn_label.clicked() {
             self.toggle_dynamic_input();
         }
@@ -1947,6 +1963,17 @@ impl InfoItem {
     }
 }
 
+/// 有効数字がおよそ 3 桁の数。100 以上は整数で出す。
+fn rounded(value: f64) -> String {
+    let digits = match value {
+        v if v >= 100.0 => 0,
+        v if v >= 10.0 => 1,
+        v if v >= 1.0 => 2,
+        _ => 4,
+    };
+    format!("{value:.digits$}")
+}
+
 /// 座標の欄の最小の文字数（`-999999.9999` が入る）。
 const COORD_MIN_WIDTH: usize = 12;
 
@@ -1972,47 +1999,6 @@ fn ellipsize(text: &str, max_chars: usize) -> String {
     let mut short: String = text.chars().take(max_chars.saturating_sub(1)).collect();
     short.push('…');
     short
-}
-
-/// 右側のパネル。幅は、残りの幅から作図領域の最小幅を引いた分までに毎フレーム収める。
-///
-/// `reserved` … このパネルより内側（あとで置く）の、開いているパネルの最小幅の合計。
-/// これを空けておかないと、3 枚開いたとき内側のパネルが最小幅より狭くなる。
-/// `canvas_min` … 作図領域に残す最小幅（[`CadApp::canvas_min_width`]）。
-fn right_panel(
-    id: &'static str,
-    default_width: f32,
-    min_width: f32,
-    reserved: f32,
-    canvas_min: f32,
-    ui: &egui::Ui,
-) -> egui::Panel {
-    let room = (ui.available_width() - canvas_min).max(0.0);
-    let max = if room - reserved >= min_width {
-        room - reserved
-    } else {
-        room
-    };
-    egui::Panel::right(id)
-        .default_size(default_width)
-        .min_size(min_width)
-        .max_size(max)
-}
-
-/// パネルの中身を、パネル自身の幅で切る（収まらない分は横スクロールで届く）。
-///
-/// egui の `Panel` は、中身がパネルの幅より広いと中身を隣のパネルの上へはみ出して描く。
-/// 後から描くパネルがその上を塗るので、先に描いたパネルの左側（見出しやボタン）が隠れる。
-fn own_width<R>(
-    ui: &mut egui::Ui,
-    id: &'static str,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    egui::ScrollArea::horizontal()
-        .id_salt(id)
-        .auto_shrink([false, true])
-        .show(ui, add_contents)
-        .inner
 }
 
 impl CadApp {
@@ -2046,6 +2032,7 @@ impl CadApp {
             // 開閉と新しいパラメータ名の下書きだけで、図面の ID を持たない。
             component_panel: _,
             properties_panel,
+            side,
             ribbon: _,
             // 元のファイルの控えは、図面を入れ替えるときに `FileOps` が付け替える。
             files: _,
@@ -2068,6 +2055,8 @@ impl CadApp {
             press_spent: _,
             pan_spent: _,
             context_menu,
+            // クリップボードの中身で、図面の ID を持たない。
+            incoming: _,
             // 打っている文字は `session` が持つ。入力欄は、それが無くなれば次のフレームで閉じる。
             text_editor: _,
             box_from,
@@ -2078,12 +2067,17 @@ impl CadApp {
             cursor_model: _,
             font_status: _,
             draw_timer: _,
+            frame_stats: _,
             initialized: _,
             fitting,
             // ウィンドウの状態で、図面の ID を持たない。
             maximize: _,
             coord_width,
         } = self;
+        // 前の図面の中身に合わせた高さを残さない（利用者が決めた高さは別に覚えている）。
+        for part in Part::ALL {
+            side.forget_content(part);
+        }
         // 実行中のツール・選択・コンポーネントの編集・レイヤ名を出した案内（ADR-0039）。
         session.document_replaced();
         // スナップの索引と掴んでいた点。ON/OFF と種別の設定は残す。
@@ -2418,164 +2412,9 @@ impl CadApp {
         let dirty = if self.doc.is_dirty() { "*" } else { "" };
         format!("{dirty}{name} — ymcad")
     }
-
-    /// 内側に置くパネルのうち開いているものの最小幅の合計（[`right_panel`] の `reserved`）。
-    /// `with_components` … コンポーネントパネルも内側にあるか（レイヤパネルのとき）。
-    fn reserved_width(&self, with_components: bool) -> f32 {
-        let components = if with_components && self.component_panel.is_open() {
-            COMPONENT_PANEL_MIN_WIDTH
-        } else {
-            0.0
-        };
-        let properties = if self.properties_panel.is_open() {
-            PROPERTIES_PANEL_MIN_WIDTH
-        } else {
-            0.0
-        };
-        components + properties
-    }
-
-    /// 作図領域に残す最小幅。`MIN_CANVAS_WIDTH` と、画面幅から開いているパネルの最小幅の
-    /// 合計を引いた残りの、小さいほう（狭い画面ではパネルの最小幅を先に確保する）。
-    fn canvas_min_width(&self, total_width: f32) -> f32 {
-        let mut panels = 0.0;
-        if self.layer_panel.is_open() {
-            panels += LAYER_PANEL_MIN_WIDTH;
-        }
-        panels += self.reserved_width(true);
-        MIN_CANVAS_WIDTH.min((total_width - panels).max(0.0))
-    }
-
-    /// レイヤパネルを描画し、返ってきたコマンドを適用する。
-    fn layer_area(&mut self, ui: &mut egui::Ui) {
-        if !self.layer_panel.is_open() {
-            return;
-        }
-        let busy = self.session.active_command().is_some();
-        let gripping = self.session.is_gripping();
-        let reserved = self.reserved_width(true);
-        let canvas_min = self.canvas_min_width(ui.max_rect().width());
-        right_panel(
-            "layers",
-            SIDE_PANEL_WIDTH,
-            LAYER_PANEL_MIN_WIDTH,
-            reserved,
-            canvas_min,
-            ui,
-        )
-        .show(ui, |ui| {
-            own_width(ui, "layers_scroll", |ui| {
-                let commands = self.layer_panel.show(
-                    ui,
-                    &self.doc,
-                    &self.session.selection,
-                    busy,
-                    gripping,
-                    self.session.drop_note(&self.doc),
-                );
-                for cmd in commands {
-                    self.session.apply_external(cmd, &mut self.doc);
-                }
-                if let Some(layer) = self.layer_panel.take_chosen() {
-                    let before = self.doc.revision();
-                    self.session.set_current_layer(layer, &mut self.doc);
-                    // 打ちかけの値は、このあとプロパティパネルが確定する。
-                    self.properties_panel
-                        .follow_revision(before, self.doc.revision());
-                }
-                match self.layer_panel.take_notice() {
-                    Some(PanelNotice::Info(text)) => self.session.cmdline.info(text),
-                    Some(PanelNotice::Warning(text)) => self.session.cmdline.warn(text),
-                    Some(PanelNotice::Error(text)) => self.session.cmdline.error(text),
-                    None => {}
-                }
-            });
-        });
-    }
 }
 
 impl CadApp {
-    /// コンポーネントパネルを描画し、返ってきたコマンドと依頼を処理する。
-    fn component_area(&mut self, ui: &mut egui::Ui) {
-        if !self.component_panel.is_open() {
-            return;
-        }
-        let reserved = self.reserved_width(false);
-        let canvas_min = self.canvas_min_width(ui.max_rect().width());
-        right_panel(
-            "components",
-            SIDE_PANEL_WIDTH,
-            COMPONENT_PANEL_MIN_WIDTH,
-            reserved,
-            canvas_min,
-            ui,
-        )
-        .show(ui, |ui| {
-            own_width(ui, "components_scroll", |ui| {
-                let (commands, request) = self.component_panel.show(
-                    ui,
-                    &self.doc,
-                    &self.session.selection,
-                    self.session.editing(),
-                );
-                for cmd in commands {
-                    self.session.apply_external(cmd, &mut self.doc);
-                }
-                if let Some(PanelRequest::Insert(def)) = request {
-                    // 名前を打たせずに INSERT を始める。
-                    self.session.start_tool_directly(
-                        Box::new(crate::tools::component::InsertTool::for_definition(def)),
-                        &mut self.doc,
-                    );
-                }
-            });
-        });
-    }
-}
-
-impl CadApp {
-    /// プロパティパネルを描画し、返ってきたコマンドを適用する。Ctrl+1 もここで扱う。
-    fn properties_area(&mut self, ui: &mut egui::Ui) {
-        self.handle_properties_shortcut(ui.ctx());
-        if !self.properties_panel.is_open() {
-            return;
-        }
-        let canvas_min = self.canvas_min_width(ui.max_rect().width());
-        right_panel(
-            "properties",
-            PROPERTIES_PANEL_WIDTH,
-            PROPERTIES_PANEL_MIN_WIDTH,
-            0.0,
-            canvas_min,
-            ui,
-        )
-        .show(ui, |ui| {
-            own_width(ui, "properties_scroll", |ui| {
-                let input = PanelInput {
-                    doc: &self.doc,
-                    selection: &self.session.selection,
-                    // 選択待ちを含め、コマンドを実行している間は表示だけにする。
-                    busy: self.session.active_command().is_some(),
-                    gripping: self.session.is_gripping(),
-                    drop_note: self.session.drop_note(&self.doc),
-                    component_edit: self.session.editing(),
-                    length_step: self.viewport.px_to_model_len(1.0),
-                };
-                let commands = self.properties_panel.show(ui, &input);
-                // 選択から外れたときの案内は `Session::apply_external` が出す（レイヤパネルと共通）。
-                for cmd in commands {
-                    self.session.apply_external(cmd, &mut self.doc);
-                }
-                if let Some(lost) = self.properties_panel.take_lost() {
-                    self.session.cmdline.warn(lost);
-                }
-                if let Some(kind) = self.properties_panel.take_narrow() {
-                    self.session.keep_only(kind, &self.doc);
-                }
-            });
-        });
-    }
-
     /// プロパティパネルで打ちかけている文字の中身を、図面に入れる。
     fn finish_panel_content(&mut self) {
         if let Some(command) = self.properties_panel.finish_content(&self.doc) {
@@ -2596,7 +2435,7 @@ impl CadApp {
         }
         let keys = shortcuts::of("PROPERTIES");
         if ctx.input_mut(|i| keys.iter().any(|k| i.consume_shortcut(k))) {
-            self.properties_panel.toggle();
+            self.toggle_panel(Part::Properties);
         }
     }
 
@@ -2634,12 +2473,15 @@ impl CadApp {
     fn ribbon_area(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("ribbon").show(ui, |ui| {
             let active = self.session.active_command();
-            match self.ribbon.show(ui, active, self.recent.list()) {
+            let target = self.layer_target();
+            let layers = (&self.doc, target);
+            match self.ribbon.show(ui, active, self.recent.list(), layers) {
                 Some(Press::Command(name)) => {
                     self.session.start_command_from_ui(name, &mut self.doc);
                     self.drain_session_actions();
                 }
                 Some(Press::Open(path)) => self.open_recent(&path),
+                Some(Press::Layer(press)) => self.layer_pressed(press),
                 None => {}
             }
         });
@@ -2651,6 +2493,7 @@ impl eframe::App for CadApp {
         let ctx = ui.ctx().clone();
         // どの操作の処理よりも先。このフレームの操作で出た知らせを、前の知らせと分ける。
         self.session.cmdline.note_user_action(&ctx);
+        self.take_pasted_shapes(&ctx);
         // 順序に依存する: `handle_file_input` が先でなければ、このフレームで開いた
         // モーダルを `begin_frame` が知らず、1 フレーム分キーを奪ってしまう（Issue #24）。
         // 一覧はこのフレームの中で閉じうるので、描く前の状態を覚える。
@@ -2670,6 +2513,10 @@ impl eframe::App for CadApp {
         // これも `begin_frame` より先。開いているメニューの `Esc` を、選択の解除に使わせない。
         self.context_menu.begin_frame(&ctx, self.files.is_modal());
         snap_list::close_on_escape(&ctx);
+        self.drop_trace_on_escape(&ctx);
+        if !self.files.is_modal() && self.session.text_entry().is_none() {
+            self.session.cmdline.close_full_history_on_escape(&ctx);
+        }
         self.show_title(&ctx);
         self.ribbon_area(ui);
 
@@ -2698,22 +2545,25 @@ impl eframe::App for CadApp {
         self.shift_flip = self.shift_flip_for_frame(&ctx);
         // プロンプトとヒントを描く前に伝える。
         self.session.set_shift(ctx.input(|i| i.modifiers.shift));
-        // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete）。効く段階かは `Session` が決める。
+        // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete・Ctrl+C など）。効く段階かは `Session` が決める。
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }
+        if let Some(key) = self.session.cmdline.take_refused_copy() {
+            self.session.explain_half_typed(key);
+        }
+        self.paste_arrived(&ctx);
         let history_room = ui.available_height() - HISTORY_LEAVES;
         egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui, history_room));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        self.layer_area(ui);
-        self.component_area(ui);
-        self.properties_area(ui);
+        self.side_column_area(ui);
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
-        self.session
-            .cmdline
-            .show_long_notice(&ctx, self.viewport.rect());
+        let canvas = self.viewport.rect();
+        if !self.session.cmdline.show_full_history(&ctx, canvas) {
+            self.session.cmdline.show_long_notice(&ctx, canvas);
+        }
         self.dynamic_input_area(&ctx);
         self.text_editor.show(
             &ctx,
@@ -2723,6 +2573,7 @@ impl eframe::App for CadApp {
             self.files.is_modal(),
         );
         self.context_menu_area(&ctx);
+        self.send_to_clipboard(&ctx);
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので
         // ここで開く（ブロックしない。結果は次以降のフレームの `handle_file_input` が受け取る）。
         self.files.launch(Some(frame), &ctx);

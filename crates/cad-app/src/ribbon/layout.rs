@@ -28,6 +28,8 @@ pub struct GroupSpec {
     pub title: &'static str,
     /// 左から順のコマンド名。`tools::COMMANDS` の正式名で書く（エイリアスは不可）。
     pub commands: &'static [&'static str],
+    /// 幅が足りないとき、小さなボタンにして積んでよいか。
+    pub stacks: bool,
 }
 
 /// リボンの全タブ。起動時は先頭（ホーム）を開く。
@@ -42,6 +44,7 @@ pub static TABS: &[TabSpec] = &[
             GroupSpec {
                 title: "作図",
                 commands: &["LINE", "POLYLINE", "CIRCLE", "ARC", "RECTANGLE", "XLINE"],
+                stacks: false,
             },
             GroupSpec {
                 title: "修正",
@@ -49,29 +52,25 @@ pub static TABS: &[TabSpec] = &[
                     "ERASE", "MOVE", "COPY", "STRETCH", "ROTATE", "SCALE", "MIRROR", "TRIM",
                     "EXTEND", "FILLET", "CHAMFER", "OFFSET", "EXPLODE",
                 ],
+                stacks: false,
             },
             GroupSpec {
                 title: "注釈",
                 commands: &["TEXT", "DIM"],
+                stacks: false,
             },
-            // 日常使うレイヤを、幅 1280px でも見える所に置く（後ろほど「›」の先になる）。
+            // 使う回数が少ないので後ろに置く。幅が足りなければ、小さなボタンにして積む。レイヤの
+            // 切り替えはタブの行にもある（`layer_box.rs`）。
             GroupSpec {
-                title: "レイヤ",
-                commands: &["LAYER"],
+                title: "パネル",
+                commands: &["LAYER", "PROPERTIES"],
+                stacks: true,
             },
+            // Ctrl+A を知らなくても見つけられるように、SELECTALL も置く（ADR-0044）。
             GroupSpec {
-                title: "グループ",
-                commands: &["GROUP", "UNGROUP"],
-            },
-            GroupSpec {
-                title: "プロパティ",
-                commands: &["PROPERTIES"],
-            },
-            // 末尾に足した（AutoCAD もホームの右寄りの「ユーティリティ」に置く）。既存のボタンの
-            // 位置を動かさないため。Ctrl+A を知らなくても見つけられるように置く（ADR-0044）。
-            GroupSpec {
-                title: "選択",
-                commands: &["SELECTALL"],
+                title: "グループ・選択",
+                commands: &["GROUP", "UNGROUP", "SELECTALL"],
+                stacks: true,
             },
         ],
     },
@@ -81,18 +80,22 @@ pub static TABS: &[TabSpec] = &[
             GroupSpec {
                 title: "定義・編集",
                 commands: &["COMPONENT", "REDEFINE", "EDITCOMP", "ENDCOMP"],
+                stacks: false,
             },
             GroupSpec {
                 title: "配置",
                 commands: &["INSERT"],
+                stacks: false,
             },
             GroupSpec {
                 title: "パラメータ",
                 commands: &["PARAM", "BIND", "PSET"],
+                stacks: false,
             },
             GroupSpec {
                 title: "一覧",
                 commands: &["COMPONENTS"],
+                stacks: false,
             },
         ],
     },
@@ -102,10 +105,12 @@ pub static TABS: &[TabSpec] = &[
             GroupSpec {
                 title: "表示",
                 commands: &["ZOOM"],
+                stacks: false,
             },
             GroupSpec {
                 title: "ファイル",
                 commands: &["NEW", "OPEN", "SAVEAS"],
+                stacks: false,
             },
         ],
     },
@@ -123,6 +128,7 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `QUIT` … 押し間違えるとアプリが閉じかける（未保存なら確認が出るが、保存済みなら
 ///   そのまま閉じる）。ウィンドウの ✕ と、打って使う `QUIT` で足りる
 /// - `TEXTEDIT` … 直したい文字をダブルクリックするほうが早い。ボタンは押してから文字を指すことになる
+/// - `COPYCLIP` など、クリップボードのもの … どのアプリでも同じキーと、右クリックのメニューで足りる
 /// - `DIMLINEAR` など、種類を決めて始める寸法 … `DIM` が指したもので見分ける。打ち慣れた人のための名前
 /// - `PAN` … 中ボタンのドラッグのほうが早い
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
@@ -138,6 +144,11 @@ pub static EXCLUDED: &[&str] = &[
     "DIMANGULAR",
     "PAN",
     "SELECTSIMILAR",
+    "COPYCLIP",
+    "COPYBASE",
+    "CUTCLIP",
+    "PASTECLIP",
+    "PASTEORIG",
 ];
 
 /// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセスの順に返す（テスト用）。

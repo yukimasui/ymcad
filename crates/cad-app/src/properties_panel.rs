@@ -60,10 +60,7 @@ use crate::selection::Selection;
 use crate::text_editor;
 use crate::tools::text::align_name;
 
-/// コマンド実行中の案内の色（ステータスバーの「実行中」と同じ琥珀色）。
-pub const BUSY_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
-
-/// 選択から外れた案内の色（コマンド実行中の琥珀色とは別にして、状態の案内と区別する）。
+/// 選択から外れた案内の色（薄い文字の、コマンド実行中の案内と区別する）。
 pub const DROP_NOTE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x80, 0xcb, 0xc4);
 
 /// 確定したときの `ReplaceGeometries` の名前（Undo の表示などに出る）。
@@ -92,7 +89,7 @@ const SCALE_STEP: f64 = 0.01;
 /// 寸法の見た目の数字のドラッグの速さ [/px]。
 const PAPER_STEP: f64 = 0.05;
 
-/// 値がそろっていない数値の欄の値。欄には「（混在）」と出す。打てない値なので、どの値を打っても
+/// 値がそろっていない数値の欄の値。欄には「（複数）」と出す。打てない値なので、どの値を打っても
 /// 「変わった」と分かり、ドラッグしても変わらない。
 const MIXED_VALUE: f64 = f64::MAX;
 /// 仮の形を出す図形の数の上限（たくさん選んでドラッグしても重くならないように）。
@@ -166,7 +163,7 @@ fn field_text(field: Field, value: f64) -> String {
     }
 }
 
-/// 欄に打たれた値と、式を計算した値か。欄に出ている「（混在）」「なし」は、そのまま確定しても元の値になる。
+/// 欄に打たれた値と、式を計算した値か。欄に出ている「（複数）」「なし」は、そのまま確定しても元の値になる。
 fn parse_field(field: Field, text: &str) -> Result<(f64, bool), String> {
     match text.trim() {
         MIXED => Ok((MIXED_VALUE, false)),
@@ -275,6 +272,16 @@ impl PropertiesPanel {
         self.discard_edit();
     }
 
+    /// 選んでいる図形のレイヤと数。何も選んでいなければ `None`。
+    pub fn chosen_layer(
+        &mut self,
+        doc: &Document,
+        selection: &Selection,
+    ) -> Option<(CommonLayer, usize)> {
+        let summary = self.summary.get(doc, selection);
+        summary.layer.map(|layer| (layer, summary.total))
+    }
+
     /// 選択の要約を作り直した回数（テスト用）。
     #[cfg(test)]
     pub fn summary_recomputed(&self) -> usize {
@@ -330,6 +337,11 @@ impl PropertiesPanel {
         &self.preview
     }
 
+    /// たたむ。閉じたときと同じに、編集中の値を捨てる。
+    pub fn put_away(&mut self) {
+        self.discard_edit();
+    }
+
     fn discard_edit(&mut self) {
         self.editing = None;
         self.note = None;
@@ -352,15 +364,14 @@ impl PropertiesPanel {
             return commands;
         }
 
-        ui.heading("プロパティ");
-        ui.separator();
-        if input.busy {
+        // 選んだものが無ければ、変えられないと言うまでもない。
+        if input.busy && summary.total > 0 {
             let note = if input.gripping {
                 properties::GRIP_BUSY_NOTE
             } else {
                 BUSY_NOTE
             };
-            ui.colored_label(BUSY_COLOR, note);
+            ui.weak(note);
             ui.separator();
             // 実行中は編集しない。打ちかけの値も残さない（終わった後に古い値で確定しない）。
             self.discard_edit();
@@ -376,49 +387,46 @@ impl PropertiesPanel {
             return commands;
         };
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                show_header(ui, &summary);
-                self.narrow = properties_narrow::show(ui, &summary.kinds, !input.busy);
-                show_layer_row(
-                    ui,
-                    input.doc,
-                    input.selection,
-                    &summary,
-                    layer,
-                    input.busy,
-                    &mut commands,
-                );
-                ui.separator();
-                let others = texts.as_deref().and_then(|ids| ids.get(1..));
-                let others = others.unwrap_or_default();
-                if self.others != others {
-                    self.others = others.to_vec();
-                    self.discard_edit();
-                }
-                if let Some(ids) = &texts {
-                    let command = self.content.show(ui, input.doc, ids, !input.busy);
-                    commands.extend(command);
-                    if !is_dimension {
-                        show_align_row(ui, input, ids, &mut commands);
-                    }
-                }
-                if summary.total == 1 {
-                    self.show_items(ui, input, last_preview.first(), &mut commands);
-                } else if let Some(ids) = &texts {
-                    let (kind, fields) = if is_dimension {
-                        (Kind::Dimension, COMMON_DIMENSION_FIELDS)
-                    } else {
-                        (Kind::Text, COMMON_TEXT_FIELDS)
-                    };
-                    self.show_common_items(ui, input, ids, kind, &fields, &mut commands);
-                } else {
-                    // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
-                    self.discard_edit();
-                    ui.weak(MULTI_NOTE);
-                }
-            });
+        show_header(ui, &summary);
+        self.narrow = properties_narrow::show(ui, &summary.kinds, !input.busy);
+        show_layer_row(
+            ui,
+            input.doc,
+            input.selection,
+            &summary,
+            layer,
+            input.busy,
+            &mut commands,
+        );
+        ui.separator();
+        let others = texts.as_deref().and_then(|ids| ids.get(1..));
+        let others = others.unwrap_or_default();
+        if self.others != others {
+            self.others = others.to_vec();
+            self.discard_edit();
+        }
+        if let Some(ids) = &texts {
+            let command = self.content.show(ui, input.doc, ids, !input.busy);
+            commands.extend(command);
+            if !is_dimension {
+                show_align_row(ui, input, ids, &mut commands);
+            }
+        }
+        if summary.total == 1 {
+            self.show_items(ui, input, last_preview.first(), &mut commands);
+        } else if let Some(ids) = &texts {
+            let (kind, fields) = if is_dimension {
+                (Kind::Dimension, COMMON_DIMENSION_FIELDS)
+            } else {
+                (Kind::Text, COMMON_TEXT_FIELDS)
+            };
+            self.show_common_items(ui, input, ids, kind, &fields, &mut commands);
+        } else {
+            // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
+            self.discard_edit();
+            ui.weak(MULTI_NOTE);
+        }
+
         commands
     }
 
@@ -1029,6 +1037,12 @@ impl PropertiesPanel {
     /// 直前の [`Self::show`] で確定した変更で失われたもの（あれば、履歴に出す断り）を取り出す。
     pub fn take_lost(&mut self) -> Option<&'static str> {
         self.lost.take()
+    }
+
+    /// 値を確定できなかった理由（項目の下に出しているもの）。
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        self.note.as_ref().map(|n| n.text.as_str())
     }
 
     /// 直前の [`Self::show`] で押された、選択に残す種類を取り出す。

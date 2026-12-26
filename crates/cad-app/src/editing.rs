@@ -38,6 +38,8 @@ use cad_core::command::{EnterDefinitionEdit, ExitDefinitionEdit};
 use cad_core::component::{would_create_cycle, Binding, DefinitionId, Placement};
 use cad_core::{CadError, Document, Entity, EntityId, Geometry};
 
+use crate::session::dimension_notes::{self, Notes};
+
 mod to_save;
 
 pub use to_save::{Edited, ToSave};
@@ -65,6 +67,8 @@ pub struct EditSession {
     /// これより大きい番号の要素は「あとから作られた」と判定できる
     /// （スロット番号は再利用されない）。
     watermark: u32,
+    /// 終えて形の変わった配置に、測っている寸法が付いてくるか（`settings.conf` の `dimensions_follow`）。
+    pub follows: bool,
 }
 
 impl EditSession {
@@ -92,6 +96,7 @@ impl EditSession {
             placement,
             watermark: entered.last().map_or(newest, |id| id.index()),
             entered,
+            follows: true,
         })
     }
 
@@ -102,14 +107,14 @@ impl EditSession {
     /// # Errors
     ///
     /// 終えられない理由。図面は変わらないので、編集を続けられる。
-    pub fn finish(&self, doc: &mut Document) -> Result<(), Unfinished> {
+    pub fn finish(&self, doc: &mut Document) -> Result<Notes, Unfinished> {
         let (members, origins) = self.members(doc);
         if members.is_empty() {
             return Err(Unfinished::Empty);
         }
         let entrance = self.entrance.clone();
         let exit = ExitDefinitionEdit::new(EXIT_COMMAND, entrance, members, origins);
-        doc.apply(Box::new(exit)).map_err(Unfinished::Refused)
+        dimension_notes::apply(doc, Box::new(exit), self.follows).map_err(Unfinished::Refused)
     }
 
     /// 編集に入ってから図面が何も変わっていなければ、入る前に戻して `true`（ADR-0079）。

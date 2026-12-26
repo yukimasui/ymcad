@@ -43,6 +43,8 @@ pub struct Stage {
     pub wants_entity: bool,
     /// 図形を指す段階で、クリックのほかにマウスでできること（`Tool::pointer_hints`）。
     pub pointer_hints: &'static [(&'static str, &'static str)],
+    /// プロンプトには書ききれないオプション（`Tool::option_hints`）。
+    pub option_hints: &'static [(&'static str, &'static str)],
     /// クリックを、点の位置ではなく側だけに使う段階（`Tool::takes_side`）。
     pub takes_side: bool,
     /// 相対座標・値をクリックで指すときの基準点がある（`Tool::last_point`）。
@@ -208,6 +210,8 @@ pub fn build(
             .filter(|o| !o.key.is_empty())
             .map(|o| Action::new(o.key.clone(), o.label.clone())),
     );
+    let more = stage.option_hints.iter();
+    items.extend(more.map(|(key, text)| Action::new(*key, *text)));
     // `<Enter で終了>`・`<R でリセット>`・`(空の Enter・Esc で取り消し)`。
     for k in &p.keys {
         if k.key.contains("Enter") || k.key.contains("Esc") {
@@ -365,6 +369,7 @@ mod tests {
         gripping: false,
         wants_entity: false,
         pointer_hints: &[],
+        option_hints: &[],
         takes_side: false,
         has_base: true,
         can_step_back: false,

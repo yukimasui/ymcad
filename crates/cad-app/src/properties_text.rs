@@ -17,7 +17,7 @@ use crate::properties_panel::{EDIT_COMMAND, STALE_NOTE};
 use crate::text_editor::{self, HeldKey, Ime, Then};
 
 /// 値がそろっていないときに、欄に出す文字。
-pub const MIXED: &str = "（混在）";
+pub const MIXED: &str = "（複数）";
 
 /// 寸法の中身の欄の下に出す、値の入れ方。
 const VALUE_NOTE: &str = "<> の所に測った値が入る（例: 4-<>）。空なら値だけ";

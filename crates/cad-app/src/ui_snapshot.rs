@@ -20,6 +20,7 @@ use crate::app::CadApp;
 
 mod autosave;
 mod calc;
+mod clipboard;
 mod component_look;
 mod context_menu;
 mod corners;
@@ -35,6 +36,7 @@ mod hover;
 mod offset;
 mod osnap;
 mod overwrite;
+mod panels;
 mod place_part;
 mod polyline_arcs;
 mod properties;

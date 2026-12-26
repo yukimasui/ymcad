@@ -55,7 +55,7 @@ fn field_value(h: &Harness<'_, CadApp>, label: &str) -> String {
 }
 
 /// 項目の欄をクリックして入力を始める（全体が選ばれた状態になる）。
-fn click_field(h: &mut Harness<'_, CadApp>, label: &str) {
+pub(in crate::app::behavior_tests) fn click_field(h: &mut Harness<'_, CadApp>, label: &str) {
     let pos = field_rect(h, label).center();
     click(h, pos);
 }
@@ -93,7 +93,7 @@ fn release(h: &mut Harness<'_, CadApp>, at: egui::Pos2) {
     settle(h);
 }
 
-fn line_of(h: &Harness<'_, CadApp>, id: EntityId) -> Line {
+pub(in crate::app::behavior_tests) fn line_of(h: &Harness<'_, CadApp>, id: EntityId) -> Line {
     match &h.state().doc.entities().get(id).expect("図形がある").geom {
         Geometry::Line(l) => *l,
         other => panic!("線分ではない: {other:?}"),
@@ -211,16 +211,11 @@ fn touching_or_pressing_enter_does_not_add_history() {
     // クリックして Enter（丸めた `1.2346` が入力欄に入っている）。
     click_field(&mut h, "始点 X");
     press(&mut h, egui::Key::Enter);
-    // クリックして、何もせず別の場所（パネルの見出し）をクリックしてフォーカスを外す。
+    // クリックして、何もせず別の場所（パネルの項目名）をクリックしてフォーカスを外す。
     // （作図領域を空振りでクリックすると選択が外れるので、パネルの中で外す。）
     click_field(&mut h, "長さ");
-    // リボンにも「プロパティ」があるので、いちばん下（パネルの見出し）を取る。
-    let heading = h
-        .query_all_by_label("プロパティ")
-        .map(|n| n.rect())
-        .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
-        .expect("見出し");
-    click(&mut h, heading.center());
+    let label = h.get_by_label("始点 X").rect();
+    click(&mut h, label.center());
     assert!(
         h.state().session.selection.contains(id),
         "前提: 選択はそのまま"

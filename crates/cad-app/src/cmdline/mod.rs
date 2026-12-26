@@ -22,6 +22,7 @@ pub mod dimension;
 pub mod dynamic;
 pub mod hint;
 pub mod history;
+pub mod history_all;
 pub mod keys;
 pub mod prompt;
 
@@ -34,6 +35,7 @@ use self::dimension::{DimKind, DimState, DimValues, Field, Live, TabOutcome};
 use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
 use self::history::HistoryView;
+use self::history_all::FullHistory;
 use self::keys::{DrawingKey, DrawingKeys};
 
 use crate::session::AimChoice;
@@ -293,6 +295,8 @@ pub struct CommandLine {
     history: VecDeque<HistoryLine>,
     /// 履歴の見せ方。
     view: HistoryView,
+    /// `F2` で全部見る窓。
+    full_history: FullHistory,
     /// 直前に実行したコマンド名（空 Enter による再実行用）。
     last_command: Option<String>,
     /// IME で変換中か。
@@ -329,6 +333,8 @@ pub struct CommandLine {
     dim: DimensionInput,
     /// [`Self::begin_frame`] で図面への操作として奪ったキー（[`Self::next_drawing_key`]）。
     drawing_keys: DrawingKeys,
+    /// 打ちかけの文字があって、図形に効かせなかったコピー・切り取り（[`Self::take_refused_copy`]）。
+    refused_copy: Option<DrawingKey>,
     /// 動的入力のそばのヒント（Issue #27）。
     hint: HintView,
     /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
@@ -384,6 +390,8 @@ pub struct ShownAttached {
 #[derive(Debug)]
 struct RecentError {
     text: String,
+    /// エラーか警告。色が変わる。
+    kind: LineKind,
     /// 最初に表示した時刻（`egui::InputState::time`）。
     ///
     /// [`CommandLine::error`] は時刻を知らない場所からも呼ばれるので、
@@ -442,6 +450,7 @@ impl CommandLine {
             input: String::new(),
             history: VecDeque::new(),
             view: HistoryView::default(),
+            full_history: FullHistory::default(),
             last_command: None,
             composing: false,
             caret_to_end: false,
@@ -462,6 +471,7 @@ impl CommandLine {
             answer: None,
             dim: DimensionInput::default(),
             drawing_keys: DrawingKeys::default(),
+            refused_copy: None,
             hint: HintView {
                 enabled: true,
                 stage: None,
@@ -563,12 +573,21 @@ impl CommandLine {
     ///
     /// 履歴には必ず残す。動的入力がオンならカーソル横にも数秒出す。
     pub fn error(&mut self, text: impl Into<String>) {
-        let text = text.into();
+        self.tell_near_cursor(LineKind::Error, text.into());
+    }
+
+    /// 警告を、[`Self::error`] と同じようにカーソル横にも出す。
+    pub fn warn_near_cursor(&mut self, text: impl Into<String>) {
+        self.tell_near_cursor(LineKind::Warning, text.into());
+    }
+
+    fn tell_near_cursor(&mut self, kind: LineKind, text: String) {
         self.recent_error = Some(RecentError {
             text: text.clone(),
+            kind,
             shown_at: None,
         });
-        self.push_line(LineKind::Error, text);
+        self.push_line(kind, text);
     }
 
     /// 履歴の最後に同じエラーが 2 行並んでいたら、1 行にする（カーソル横に出ているものはそのまま）。
@@ -660,6 +679,16 @@ impl CommandLine {
     /// 確定（[`Self::finish_frame`]）より前に、無くなるまで呼ぶこと。
     pub fn next_drawing_key(&mut self) -> Option<DrawingKey> {
         self.drawing_keys.next()
+    }
+
+    /// 最後に取り出した図面への操作のキーが、押し続けの繰り返しか。
+    pub fn is_key_repeat(&self) -> bool {
+        self.drawing_keys.is_repeat()
+    }
+
+    /// このフレームで、打ちかけの文字があるために何もしなかったコピー・切り取り。
+    pub fn take_refused_copy(&mut self) -> Option<DrawingKey> {
+        self.refused_copy.take()
     }
 
     /// 押し続けているキーの繰り返しを止める。離して押し直すまで図面へは渡さない。
@@ -785,7 +814,25 @@ impl CommandLine {
         // 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）。奪う規則は `keys` の説明。
         // 確定（下の Enter）とは別に積むので、同じフレームの Enter を取りこぼさない。
         let accept = owns_keys && !self.composing && self.input.is_empty();
-        ctx.input_mut(|i| self.drawing_keys.collect(i, accept));
+        let text_selected = crate::clipboard::is_text_selected(ctx);
+        ctx.input_mut(|i| self.drawing_keys.collect(i, accept, text_selected));
+        // 欄の文字を選んでいなければ、欄のコピーにもならず、何も起きない。
+        let has_range = || {
+            let id = egui::Id::new(INPUT_ID);
+            let state = egui::text_edit::TextEditState::load(ctx, id);
+            let range = state.and_then(|state| state.cursor.char_range());
+            range.is_some_and(|range| !range.is_empty())
+        };
+        let is_half_typed = owns_keys && !self.composing && !self.input.is_empty();
+        self.refused_copy = ctx
+            .input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::Copy => Some(DrawingKey::Copy),
+                    egui::Event::Cut => Some(DrawingKey::Cut),
+                    _ => None,
+                })
+            })
+            .filter(|_| is_half_typed && !text_selected && !has_range());
 
         // 変換中はキーを一切奪わない。IME に確定させるのが先。
         // 候補の操作キーもこのブロックの中にあるので、変換中は自動的に無効になる。
@@ -1151,7 +1198,11 @@ impl CommandLine {
                         ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
                     }
                     if let Some(e) = error {
-                        ui.colored_label(ERROR_COLOR, egui::RichText::new(&e.text).monospace());
+                        let color = match e.kind {
+                            LineKind::Warning => ui.visuals().warn_fg_color,
+                            _ => ERROR_COLOR,
+                        };
+                        ui.colored_label(color, egui::RichText::new(&e.text).monospace());
                     }
                 });
             },

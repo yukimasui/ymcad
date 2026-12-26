@@ -34,6 +34,9 @@ pub const POLAR: KeyboardShortcut = plain(Key::F10);
 /// 動的入力（カーソル横の入力欄）の切り替え。
 pub const DYNAMIC_INPUT: KeyboardShortcut = plain(Key::F12);
 
+/// 履歴を全部見る窓の開け閉め（AutoCAD と同じキー）。
+pub const FULL_HISTORY: KeyboardShortcut = plain(Key::F2);
+
 /// コマンドと同じことをするキー。（`tools::COMMANDS` の正式名、キー）。
 ///
 /// キーが 2 つ以上あるものは、先頭を主なキーとしてメニューに出す。
@@ -42,6 +45,10 @@ const COMMANDS: &[(&str, &[KeyboardShortcut])] = &[
     ("REDO", &[ctrl(Key::Y), ctrl_shift(Key::Z)]),
     ("ERASE", &[plain(Key::Delete)]),
     ("SELECTALL", &[ctrl(Key::A)]),
+    ("COPYCLIP", &[ctrl(Key::C)]),
+    ("COPYBASE", &[ctrl_shift(Key::C)]),
+    ("CUTCLIP", &[ctrl(Key::X)]),
+    ("PASTECLIP", &[ctrl(Key::V)]),
     ("PROPERTIES", &[ctrl(Key::Num1)]),
     ("NEW", &[ctrl(Key::N)]),
     ("OPEN", &[ctrl(Key::O)]),
@@ -86,7 +93,7 @@ mod tests {
 
     /// 表の全キー（切り替えとコマンド）。
     fn all() -> Vec<KeyboardShortcut> {
-        [OSNAP, ORTHO, POLAR, DYNAMIC_INPUT]
+        [OSNAP, ORTHO, POLAR, DYNAMIC_INPUT, FULL_HISTORY]
             .into_iter()
             .chain(COMMANDS.iter().flat_map(|(_, keys)| keys.iter().copied()))
             .collect()

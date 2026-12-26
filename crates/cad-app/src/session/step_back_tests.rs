@@ -139,6 +139,8 @@ pub(super) enum Act {
     X((f64, f64), (f64, f64)),
     /// 覚えた設定（半径や距離）を、はじめの値に戻す。
     Forget,
+    /// 図面の最初の図形をコピーした文字列を貼る（クリップボードを通さない）。
+    Paste,
 }
 
 pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
@@ -149,6 +151,11 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
         Act::S(x, y) => shift_click(s, doc, x, y),
         Act::X(a, b) => crossing(s, doc, p(a.0, a.1), p(b.0, b.1)),
         Act::Forget => s.set_tool_settings(crate::tools::ToolSettings::default()),
+        Act::Paste => {
+            let first: Vec<_> = doc.entities().ids().take(1).collect();
+            let text = crate::clipboard::encode(doc, &first, None).expect("写せる");
+            s.paste(&text, crate::session::Place::Cursor, doc);
+        }
     }
 }
 
@@ -284,6 +291,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ),
         ("SELECTSIMILAR", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("MOVE", picked(&[T("0,0")])),
+        ("COPYBASE", picked(&[])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (
             "STRETCH",
@@ -821,10 +829,7 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 2);
-    assert_eq!(
-        s.prompt(),
-        "2 本目の線をクリック [半径(R)=3] <Shift を押している間は角をつなぐ>:"
-    );
+    assert_eq!(s.prompt(), "2 本目の線をクリック [半径(R)=3]:");
     click(&mut s, &mut doc, 0.0, 8.0);
     assert_eq!(doc.entities().len(), 3, "2 本目から打ち直せる");
     u(&mut s, &mut doc);
@@ -849,12 +854,12 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 fn a_refused_corner_can_be_retried_from_the_second_pick() {
     let (mut s, mut doc) = (Session::new(), Document::new());
     add_line(&mut doc, p(0.0, 0.0), p(10.0, 0.0));
-    add_line(&mut doc, p(0.0, 5.0), p(10.0, 5.0)); // 平行
+    add_line(&mut doc, p(20.0, 0.0), p(30.0, 0.0)); // 一直線
     add_line(&mut doc, p(0.0, 0.0), p(0.0, 40.0));
     feed_all(&mut s, &mut doc, &["F", "R", "1"]);
     click(&mut s, &mut doc, 8.0, 0.0);
-    click(&mut s, &mut doc, 8.0, 5.0);
-    assert_eq!(errors(&s).len(), 1, "前提: 平行で断られた");
+    click(&mut s, &mut doc, 28.0, 0.0);
+    assert_eq!(errors(&s).len(), 1, "前提: 一直線で断られた");
     assert_eq!(doc.entities().len(), 3);
     assert!(s.prompt().starts_with("2 本目の線"), "{}", s.prompt());
 

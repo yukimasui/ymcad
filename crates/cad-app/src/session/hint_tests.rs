@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 11] = [
+const TOOL_SOURCES: [&str; 12] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -42,6 +42,7 @@ const TOOL_SOURCES: [&str; 11] = [
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
     include_str!("../tools/similar.rs"),
     include_str!("../tools/view.rs"),
@@ -507,6 +508,14 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .text("P")
         .esc();
+    // ポリラインを 1 つ選んでから始めたとき。
+    w.text("PL")
+        .text("300,0")
+        .text("320,0")
+        .text("320,20")
+        .enter();
+    w.click(310.0, 0.0).text("F").esc();
+    w.esc().click(310.0, 0.0).text("CHA").esc();
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
     // まだ距離を決めていないうちと、決めた後。
     w.esc().text("O").click(33.0, 0.0);
@@ -589,6 +598,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .text("終点X")
         .esc();
     w.esc().text("PS").click(505.0, 2.0).text("幅").esc();
+
+    w.esc().text("COPYBASE").text("ALL").enter().esc();
+    act(&mut w.s, &mut w.doc, Act::Paste);
+    w.look();
 
     let templates = prompt_templates();
     for seen in &w.seen {
@@ -682,10 +695,15 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // ポリラインの角をまとめて（`CLICKS` の最後が、その上）。
         [&corner[..], &[T("F"), T("P")]].concat(),
         [&corner[..], &[T("CHA"), T("P")]].concat(),
+        // 選んでから始めたとき。
+        [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
+        [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。
         vec![T("T"), T("台所")],
+        // 中身が要るので、名前だけでは始まらない。
+        vec![Act::Paste],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {

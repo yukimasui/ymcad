@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cad_core::command::{FollowDimensions, Picked};
+use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
 use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
@@ -28,6 +28,7 @@ use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
 use crate::tools::offset::OffsetCache;
+use crate::tools::paste::CopyBaseTool;
 use crate::tools::text::TextEntry;
 use crate::tools::{
     self, EntityPreview, Immediate, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings,
@@ -152,12 +153,15 @@ const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod aim;
-mod dimension_notes;
+mod clipboard;
+pub(crate) mod dimension_notes;
+mod follow_limit;
 mod recall;
 mod steps;
 mod typing;
 
 pub use aim::AimChoice;
+pub use clipboard::Place;
 
 /// コマンドラインとツールの実行状態。
 pub struct Session {
@@ -230,6 +234,8 @@ pub struct Session {
     shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
     aim: aim::Aim,
+    /// クリップボードへ渡す分。
+    exchange: clipboard::Exchange,
 }
 
 impl Default for Session {
@@ -274,6 +280,7 @@ impl Session {
             pointed: None,
             offsets: OffsetCache::default(),
             shift: false,
+            exchange: clipboard::Exchange::default(),
         }
     }
 
@@ -333,6 +340,7 @@ impl Session {
                 .tool
                 .as_ref()
                 .map_or(&[], |t| t.pointer_hints(self.shift)),
+            option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
             click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
@@ -405,14 +413,19 @@ impl Session {
         // 終えた図面はファイルと同じ。
         let saved = !doc.is_dirty();
         let untouched = session.leave_untouched(doc);
+        let mut notes = dimension_notes::Notes::default();
         if untouched {
             self.edit_history.undo();
-        } else if let Err(reason) = session.finish(doc) {
-            self.refuse_to_end(&session, &reason, doc);
-            // 編集は続けられるよう、セッションを戻す。
-            self.editing = Some(session);
-            return;
         } else {
+            match session.finish(doc) {
+                Ok(dims) => notes = dims,
+                Err(reason) => {
+                    self.refuse_to_end(&session, &reason, doc);
+                    // 編集は続けられるよう、セッションを戻す。
+                    self.editing = Some(session);
+                    return;
+                }
+            }
             self.edit_history.push(Some(session.clone()), None);
         }
         if saved {
@@ -423,6 +436,7 @@ impl Session {
         } else {
             EDIT_ENDED
         });
+        self.tell_dimensions(notes);
         if let Some(note) = session.moved_to_another_layer(doc) {
             self.cmdline.warn(note);
         }
@@ -509,12 +523,34 @@ impl Session {
         // `apply` は消えた図形を選択から外すので、外れた数は適用の前から数える。
         let selected_before = self.selection.len();
         let ids_before = self.selection.to_vec();
+        let layers_before = layers_of(&ids_before, doc);
         // `revalidate` はツールを中断することがあるので、実行中だったかは適用の前に見る。
         let was_idle = self.tool.is_none();
         self.apply(cmd, name, doc);
         self.revalidate(doc, selected_before);
-        if was_idle && name == MOVE_TO_LAYER_COMMAND {
-            self.note_moved_out(&ids_before, doc);
+        if was_idle && name == MOVE_TO_LAYER_COMMAND && !self.note_moved_out(&ids_before, doc) {
+            self.note_moved(&ids_before, &layers_before, doc);
+        }
+    }
+
+    /// 図形をほかのレイヤへ移したことを言う。
+    ///
+    /// 図形を選んだままレイヤの欄から選ぶと、現在レイヤでなく図形のほうが替わる（ADR-0059 決定 6）。
+    /// 黙って移すと、現在レイヤを替えたつもりの人が気づけない。
+    fn note_moved(&mut self, ids: &[EntityId], before: &[Option<LayerId>], doc: &Document) {
+        let after = layers_of(ids, doc);
+        let moved = after.iter().zip(before).filter(|(a, b)| a != b).count();
+        let layers = doc.layers();
+        let dest = after.first().copied().flatten();
+        let (Some(dest), Some(current)) = (
+            dest.and_then(|id| layers.get(id)),
+            layers.get(layers.current()),
+        ) else {
+            return;
+        };
+        if moved > 0 {
+            self.cmdline
+                .info(properties::moved_note(moved, &dest.name, &current.name));
         }
     }
 
@@ -548,7 +584,9 @@ impl Session {
     /// 「選んだ図形をそのレイヤへ移す」操作は、移した本人にとって図形が消えたように見える。
     /// 移し先のレイヤは、外れた図形がいま居るレイヤから分かる（`MoveEntitiesToLayer` は
     /// 移し先を公開していない）。
-    fn note_moved_out(&mut self, ids_before: &[EntityId], doc: &Document) {
+    ///
+    /// 案内したら `true`。
+    fn note_moved_out(&mut self, ids_before: &[EntityId], doc: &Document) -> bool {
         let dropped: Vec<&Entity> = ids_before
             .iter()
             .filter(|id| !self.selection.contains(**id))
@@ -559,7 +597,7 @@ impl Session {
             .and_then(|e| doc.layers().get(e.layer))
             .filter(|l| l.locked || !l.visible)
         else {
-            return;
+            return false;
         };
         let text = properties::moved_out_note(dropped.len(), dest);
         self.cmdline.info(text.clone());
@@ -568,6 +606,7 @@ impl Session {
             selection_revision: self.selection.revision(),
             text,
         });
+        true
     }
 
     /// 図面が入れ替わった（NEW / OPEN）。前の図面の ID を覚えている状態をすべて捨てる。
@@ -775,8 +814,14 @@ impl Session {
         if self.awaiting_selection {
             return Vec::new();
         }
-        let mut shapes = tool.preview(self.aimed(c), &self.ctx(doc));
+        let to = self.aimed(c);
+        let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
+        if self.settings.dimensions_follow && tool.grip().is_some() && follow_limit::is_small(doc) {
+            let changed = tool.grip().map(|g| g.reshaped(to)).unwrap_or_default();
+            let followed = dimensions_after(doc, &changed).into_iter();
+            shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
+        }
         shapes
     }
 
@@ -1279,6 +1324,8 @@ impl Session {
             return;
         }
         self.cmdline.remember_command(tool.name());
+        // 開いたままだと、作図領域のクリックが履歴に吸われる。
+        self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
         self.steps.clear();
         self.discarded.clear();
@@ -1322,6 +1369,22 @@ impl Session {
             }
             Immediate::SelectAll => {
                 self.select_all(doc);
+                return;
+            }
+            Immediate::CopyClip => {
+                self.copy_selection(None, doc);
+                return;
+            }
+            Immediate::CutClip => {
+                self.cut_selection(doc);
+                return;
+            }
+            Immediate::PasteClip => {
+                self.request_paste(Place::Cursor);
+                return;
+            }
+            Immediate::PasteOriginal => {
+                self.request_paste(Place::Original);
                 return;
             }
             Immediate::EndComponentEdit => {
@@ -1535,9 +1598,14 @@ impl Session {
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
             }
-            StepOutcome::ApplyContinueAndTell(cmd, note) => {
+            StepOutcome::ApplyAndWarn(cmd, note) => {
+                if self.apply_and_tell(cmd, name, None, doc) {
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
+            StepOutcome::ApplyContinueAndWarn(cmd, note) => {
                 if self.apply_and_continue(cmd, tool, before, doc) {
-                    self.cmdline.info(note);
+                    self.cmdline.warn_near_cursor(note);
                 }
             }
             StepOutcome::ApplyAndRemember(cmd, settings) => {
@@ -1550,6 +1618,8 @@ impl Session {
                     }
                 }
             }
+            StepOutcome::ApplyAndSelect(cmd, note) => self.apply_and_select(cmd, name, note, doc),
+            StepOutcome::Copy { base } => self.copy_selection(Some(base), doc),
             StepOutcome::Done(note) => self.cmdline.info(note),
             StepOutcome::Select(ids, note) => {
                 for id in ids {
@@ -1569,7 +1639,8 @@ impl Session {
             StepOutcome::EditComponent(instance) => {
                 let shown = unseen::Before::new(doc, [instance]);
                 match EditSession::enter(doc, instance) {
-                    Ok(session) => {
+                    Ok(mut session) => {
+                        session.follows = self.settings.dimensions_follow;
                         self.leave_selection();
                         let before = self.editing.replace(session.clone());
                         self.edit_history.push(before, Some(session));
@@ -1672,6 +1743,16 @@ impl Session {
         }
     }
 
+    /// 図形に付いてきた・こなかった寸法のことを言う。
+    fn tell_dimensions(&mut self, notes: dimension_notes::Notes) {
+        if let Some(text) = notes.changed {
+            self.cmdline.info(text);
+        }
+        if let Some(text) = notes.left {
+            self.cmdline.warn_moving_down(text);
+        }
+    }
+
     /// 図面へ適用し、できたかを返す。できなければエラーを出す。
     fn apply(
         &mut self,
@@ -1680,24 +1761,9 @@ impl Session {
         doc: &mut Document,
     ) -> bool {
         let follows = self.settings.dimensions_follow;
-        let mut dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
-        let cmd = if follows {
-            let cmd = FollowDimensions::new(cmd);
-            if let Some(dims) = &mut dims {
-                dims.watch(&cmd);
-            }
-            Box::new(cmd)
-        } else {
-            cmd
-        };
-        let applied = match doc.apply(cmd) {
-            Ok(()) => {
-                if let Some(text) = dims.as_ref().and_then(|d| d.changed(doc)) {
-                    self.cmdline.info(text);
-                }
-                if let Some(text) = dims.as_ref().and_then(|d| d.left_behind()) {
-                    self.cmdline.warn_moving_down(text);
-                }
+        let applied = match dimension_notes::apply(doc, cmd, follows) {
+            Ok(notes) => {
+                self.tell_dimensions(notes);
                 true
             }
             Err(e) => {
@@ -2118,7 +2184,7 @@ impl Session {
         true
     }
 
-    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）を実行する。キーを奪う規則は
+    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete / Ctrl+C など）を実行する。キーを奪う規則は
     /// `cmdline::keys`（持ち主・変換中・モーダル・入力欄が空か）、**効く段階かはここから先**で決める。
     ///
     /// ボタンや打った名前と違い、履歴に入力の行（`> UNDO`）は残さず、空の Enter での再実行の
@@ -2131,6 +2197,17 @@ impl Session {
             DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
             DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
             DrawingKey::Erase => self.erase_selection(doc),
+            DrawingKey::Copy => self.copy_selection(None, doc),
+            DrawingKey::CopyBase => {
+                if self.tool.is_some() {
+                    self.interrupt(doc);
+                }
+                self.begin_tool(Box::new(CopyBaseTool), doc);
+            }
+            // 押し続けると、切り取った直後に「選んでください」と言うことになる。
+            DrawingKey::Cut if self.selection.is_empty() && self.cmdline.is_key_repeat() => {}
+            DrawingKey::Cut => self.cut_selection(doc),
+            DrawingKey::Paste => self.request_paste(Place::Cursor),
         }
     }
 
@@ -2219,6 +2296,12 @@ impl Session {
         // 選択待ちは、ツールへ渡す `feed_tool` が終わらせる（1 手戻ると選択待ちに戻る）。
         self.feed_tool(StepInput::SelectionReady, doc);
     }
+}
+
+/// 図形ごとのレイヤ。無くなっていれば `None`。
+fn layers_of(ids: &[EntityId], doc: &Document) -> Vec<Option<LayerId>> {
+    let layer = |id: &EntityId| doc.entities().get(*id).map(|e| e.layer);
+    ids.iter().map(layer).collect()
 }
 
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
@@ -3742,13 +3825,14 @@ mod flow_tests {
 
     /// 交わらない 2 本を指定したらエラーになり、図面は変わらないこと。
     #[test]
-    fn fillet_on_parallel_lines_reports_an_error() {
+    fn chamfer_on_parallel_lines_reports_an_error() {
         let (mut s, mut doc) = setup();
         draw_line(&mut s, &mut doc, "0,0", "10,0");
         draw_line(&mut s, &mut doc, "0,5", "10,5");
 
-        feed(&mut s, &mut doc, "F");
-        feed(&mut s, &mut doc, "R");
+        feed(&mut s, &mut doc, "CHA");
+        feed(&mut s, &mut doc, "D");
+        feed(&mut s, &mut doc, "1");
         feed(&mut s, &mut doc, "1");
         click(&mut s, &mut doc, 5.0, 0.0);
         click(&mut s, &mut doc, 5.0, 5.0);
@@ -5912,7 +5996,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、保存の 2 つと、実行中のコマンドの手を
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、コピーと、保存の 2 つと、実行中のコマンドの手を
     /// 相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -5929,6 +6013,7 @@ mod ui_start_tests {
                 "REDO",
                 "LAYER",
                 "PROPERTIES",
+                "COPYCLIP",
                 "SAVE",
                 "SAVEAS"
             ]
