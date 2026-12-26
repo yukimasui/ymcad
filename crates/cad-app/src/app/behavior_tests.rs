@@ -66,6 +66,7 @@ mod replaced_caches;
 mod select_all;
 mod selection_totals;
 mod shape_menu;
+mod shape_near_snap;
 mod shift_ortho;
 mod side_column;
 mod similar;

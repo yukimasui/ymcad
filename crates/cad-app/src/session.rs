@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
+use cad_core::geom::tolerance::len_tolerance;
 use cad_core::geom::{Aabb, Gap, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
@@ -26,6 +27,7 @@ use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
+use crate::tools::break_at::BreakCache;
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
@@ -224,6 +226,8 @@ pub struct Session {
     cursor: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
+    /// 吸い付く前のカーソル位置（[`Self::set_unsnapped`]）。
+    unsnapped: Option<Point2>,
     /// グリッドに合わせる前のカーソル（[`Self::set_toward`]）。
     toward: Option<Point2>,
     /// 指している点が、グリッドに吸い付いた点か（[`Self::set_on_grid`]）。
@@ -253,6 +257,8 @@ pub struct Session {
     foretold: Option<String>,
     /// OFFSET の、最後に求めた形。
     offsets: OffsetCache,
+    /// BREAK で最後に求めた形。
+    breaks: BreakCache,
     /// カーソルの所の、囲まれた所。
     enclosed: Enclosed,
     /// HATCH で次に塗る模様。
@@ -310,10 +316,12 @@ impl Session {
             shown_grips: ShownGrips::default(),
             foretold: None,
             snapped: None,
+            unsnapped: None,
             toward: None,
             is_on_grid: false,
             pointed: None,
             offsets: OffsetCache::default(),
+            breaks: BreakCache::default(),
             enclosed: Enclosed::default(),
             hatch: HatchSettings::default(),
             shift: false,
@@ -668,6 +676,7 @@ impl Session {
     /// 振り直される）。ADR-0039。
     pub fn document_replaced(&mut self) {
         self.cancel();
+        self.breaks.clear();
         self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
@@ -973,8 +982,10 @@ impl Session {
             typed: self.typed_value(),
             cursor: self.cursor,
             snapped: self.snapped,
+            is_midpoint: self.aim.is_between(),
             pointed: self.pointed,
             offsets: &self.offsets,
+            breaks: &self.breaks,
             enclosed: &self.enclosed,
             hatch: self.hatch,
             shift: self.shift,
@@ -1069,6 +1080,12 @@ impl Session {
             .collect()
     }
 
+    /// 印を付けて見せる、いま決めたら埋まる所（[`Tool::bridged_gaps`]）。
+    #[must_use]
+    pub fn bridged_gaps(&self) -> &[Gap] {
+        self.tool.as_ref().map_or(&[], |t| t.bridged_gaps())
+    }
+
     /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
     #[must_use]
     pub fn uses_hatch_pattern(&self) -> bool {
@@ -1097,6 +1114,19 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn offset_runs(&self) -> u32 {
         self.offsets.runs.get()
+    }
+
+    /// BREAK の形を計算した回数。
+    #[cfg(test)]
+    pub(crate) fn break_runs(&self) -> u32 {
+        self.breaks.runs.get()
+    }
+
+    /// いまのクリックで、吸い付いた点を使うか（[`Tool::uses_snapped`]）。
+    #[must_use]
+    pub fn uses_snapped(&self, doc: &Document) -> bool {
+        let pointed = self.tool.as_ref().zip(self.pointed);
+        pointed.is_none_or(|(tool, (id, _))| tool.uses_snapped(id, &self.ctx(doc)))
     }
 
     /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
@@ -1810,6 +1840,8 @@ impl Session {
         let settles = match input {
             StepInput::Point(_) => true,
             StepInput::Number(_) => self.tool.as_ref().is_some_and(|t| t.takes_distance()),
+            // 絞ったスナップの点で、図形の上の所を決めた（BREAK）。
+            StepInput::Entity { .. } => self.snap_once().is_some(),
             _ => false,
         };
         if matches!(input, StepInput::SelectionReady) {
@@ -2113,6 +2145,15 @@ impl Session {
 
     // ---- キャンバスからの入力 ---------------------------------------------
 
+    /// 吸い付く前のカーソル位置を伝える。作図領域の外なら `None`。毎フレームとクリックのたびに、
+    /// [`Self::click_target`] より先に呼ぶ。
+    ///
+    /// 図形はこの位置で選ぶ。角や T 字に吸い付いた点では、集まる線がどれも同じ近さになり、描いた順で
+    /// 決まってしまう。
+    pub fn set_unsnapped(&mut self, unsnapped: Option<Point2>) {
+        self.unsnapped = unsnapped;
+    }
+
     /// いまキャンバスをクリックしたら何として扱われるか。
     #[must_use]
     pub fn pick_stage(&self) -> PickStage {
@@ -2166,7 +2207,7 @@ impl Session {
                 None => ClickTarget::Point(model),
             },
             PickStage::Point => match self.shape_under(model, pick_tolerance, doc, picker) {
-                Some(id) => ClickTarget::Entity { id, at: model },
+                Some((id, at)) => ClickTarget::Entity { id, at },
                 None => ClickTarget::Point(model),
             },
             // グループの一員を選んだらグループ全体を対象にする（AutoCAD の既定）。
@@ -2183,22 +2224,24 @@ impl Session {
     /// 点か図形のどちらでもよい段階（[`Tool::takes_shapes`]）か。
     #[must_use]
     pub fn takes_shapes(&self) -> bool {
-        // 次の点の決め方を選んでいる間は、点を指すつもりでいる。
-        let aims = self.snap_once().is_some() || self.aim.is_between();
+        // 次の点の決め方を選んでいる間は、点を指すつもりでいる。ただし、どの図形かも要る段階なら、
+        // スナップの種類を絞っただけでは、図形を指すのをやめない。
+        let needs_shape = self.tool.as_deref().is_some_and(Tool::needs_shape);
+        let aims = self.aim.is_between() || (self.snap_once().is_some() && !needs_shape);
         let of_tool = |t: &dyn Tool| t.takes_shapes(self.typed_value());
         (self.wants_snap() || self.aims_at_region())
             && !aims
             && self.tool.as_deref().is_some_and(of_tool)
     }
 
-    /// 点を待っている段階で、図形として使うクリックなら、その図形。
+    /// 点を待っている段階で、図形として使うクリックなら、その図形と、指した位置（吸い付く前）。
     fn shape_under(
         &self,
         model: Point2,
         pick_tolerance: f64,
         doc: &Document,
         picker: &mut dyn Picker,
-    ) -> Option<EntityId> {
+    ) -> Option<(EntityId, Point2)> {
         if self.is_on_grid {
             return None;
         }
@@ -2206,13 +2249,21 @@ impl Session {
         if self.snapped.is_some_and(|kind| !tool.prefers_shape(kind)) {
             return None;
         }
+        let at = self.unsnapped.unwrap_or(model);
+        // 吸い付く距離は拾う距離より長い。吸い付いた図形には届かせる。
+        let reach = if self.snapped.is_some() {
+            pick_tolerance.max(at.dist(model) + len_tolerance(at.x, at.y))
+        } else {
+            pick_tolerance
+        };
         let ctx = self.ctx(doc);
-        let usable = |entity: &Entity| tool.takes_shape(entity, model, &ctx);
-        let free = picker.pick_usable(doc, model, pick_tolerance, &usable);
-        free.or_else(|| {
+        let usable = |entity: &Entity| tool.takes_shape(entity, at, &ctx);
+        let free = picker.pick_usable(doc, at, reach, &usable);
+        let picked = free.or_else(|| {
             let is_wanted = tool.locked_shapes() == LockedShapes::Also;
-            is_wanted.then(|| picker.pick_usable_locked(doc, model, pick_tolerance, &usable))?
-        })
+            is_wanted.then(|| picker.pick_usable_locked(doc, at, reach, &usable))?
+        });
+        picked.map(|id| (id, at))
     }
 
     /// `target`（[`Self::click_target`] の結果）をクリックしたら図面がどう変わるか

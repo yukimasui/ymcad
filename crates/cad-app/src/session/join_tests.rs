@@ -126,6 +126,10 @@ fn a_gap_is_told_and_one_key_bridges_it() {
     feed(&mut s, &mut doc, "J");
     assert_eq!(s.active_command(), Some("JOIN"), "見せてから");
     assert!(s.gaps().is_empty(), "前のすき間でつながっている");
+    assert_eq!(s.bridged_gaps().len(), 1, "埋める所の印");
+    let told = of_kind(&s, LineKind::Info);
+    let filled = "1 か所のすき間（0.02）を埋めます".to_owned();
+    assert!(told.contains(&filled), "{told:?}");
     enter(&mut s, &mut doc);
     assert!(only_polyline(&doc).closed);
 }
@@ -299,4 +303,53 @@ fn a_line_moved_by_an_expression_is_not_joined() {
     assert_eq!(doc.entities().len(), 2, "式の付いた線は残る");
     let warned = of_kind(&s, LineKind::Warning);
     assert!(warned.iter().any(|t| t.contains("式で動く")), "{warned:?}");
+}
+
+/// 開いたまま終わったら、そう言って、端の間と閉じ方を添える。もう 1 本しか無ければ、次の `J` でも言う。
+#[test]
+fn a_path_left_open_says_how_to_close_it() {
+    let (mut s, mut doc, _) = drawing(vec![
+        line((0.0, 0.0), (100.0, 0.0)),
+        line((100.0, 0.0), (100.0, 50.0)),
+        line((100.0, 50.0), (0.0, 50.0)),
+    ]);
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "J");
+    let told = of_kind(&s, LineKind::Info);
+    let wanted =
+        "3 本を 1 本につなぎました（開いた形。端の間 50）。閉じるなら、線を右クリック →「閉じる」";
+    assert!(told.iter().any(|t| t == wanted), "{told:?}");
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "J");
+    let errors = of_kind(&s, LineKind::Error);
+    assert!(errors[0].contains("「閉じる」"), "{errors:?}");
+}
+
+/// もともと離れている端があると、聞かずに終わる。つなぐ方法を添え、言うとおりにすればつながる。
+#[test]
+fn ends_left_apart_say_how_to_join_them() {
+    let (mut s, mut doc, _) = drawing(vec![
+        line((0.0, 0.0), (100.0, 0.0)),
+        line((100.0, 0.0), (100.0, 50.0)),
+        line((60.0, 50.0), (0.0, 50.0)),
+    ]);
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "J");
+    assert_eq!(s.active_command(), None);
+    let warned = of_kind(&s, LineKind::Warning);
+    for part in [
+        "2 本を 1 本につなぎました（開いた形。端の間",
+        "1 本残りました。離れた端もつなぐなら、もう一度 J で",
+    ] {
+        assert!(warned.iter().any(|t| t.contains(part)), "{warned:?}");
+    }
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "J");
+    assert_eq!(s.active_command(), Some("JOIN"));
+    feed(&mut s, &mut doc, "40");
+    enter(&mut s, &mut doc);
+    assert_eq!(only_polyline(&doc).vertices.len(), 4);
+    let told = [of_kind(&s, LineKind::Info), of_kind(&s, LineKind::Warning)].concat();
+    let again = told.iter().filter(|t| t.contains("もう一度 J")).count();
+    assert_eq!(again, 1, "聞いた後は言わない");
 }

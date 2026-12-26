@@ -603,6 +603,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("E").esc();
     w.esc().text("J").text("ALL").enter().text("F").esc();
     w.esc().text("L").text("400,0").text("420,0").enter();
+    // もともと離れている 2 本。許す幅を 0 にする。
+    w.esc().text("L").text("470,0").text("490,0").enter();
+    w.text("J").click(415.0, 0.0).click(480.0, 0.0).enter();
+    w.text("0").esc();
     w.esc().text("BR").text("S").text("S").click(410.0, 0.0);
     w.esc().text("BR").click(0.0, 55.0).esc();
     w.esc().text("LEN").text("D").text("3").text("T").text("30");
@@ -747,6 +751,11 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         [T("L"), T("607,0"), T("700,0"), E],
     ]
     .concat();
+    let far = [
+        [T("L"), T("500,0"), T("600,0"), E],
+        [T("L"), T("700,0"), T("800,0"), E],
+    ]
+    .concat();
     // コマンドごとの台本に無い段階。
     let more = [
         // グリップ（線を選んで、端点を掴む）。
@@ -782,6 +791,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
         // わずかに離れた端（`stage` で決めたすき間より広い）と、それを許してつないだ形。
         [&dashes[..], &[C(550.0, 0.0), C(650.0, 0.0), T("J"), T("F")]].concat(),
+        // もともと離れている 2 本で、許す幅を 0 にしたところ。
+        [&far[..], &[C(550.0, 0.0), C(750.0, 0.0), T("J"), T("0")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。
