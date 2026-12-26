@@ -46,7 +46,7 @@ fn button(h: &mut Harness<'_, CadApp>, pos: egui::Pos2, pressed: bool) {
     h.run_steps(super::STEPS);
 }
 
-/// 縦横に並べる: 隣の位置・端の位置・多いときの枠。
+/// 縦横に並べる: 次の 1 個の位置・端の位置・多いときの枠。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_array_grid() {

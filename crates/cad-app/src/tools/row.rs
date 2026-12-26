@@ -40,9 +40,14 @@ impl RowPlan {
         refusal(u64::from(self.count), ctx)
     }
 
-    /// カーソルのそばに出す個数と間隔。
+    /// カーソルのそばに出す個数と間隔。並べた後のプロンプトの「複写 n 個」は元を入れない数なので、
+    /// 数え方も言う。
     fn label(&self) -> String {
-        format!("{} 個（間隔 {}）", self.count, fmt_compact(self.step.len()))
+        format!(
+            "元も入れて {} 個（間隔 {}）",
+            self.count,
+            fmt_compact(self.step.len())
+        )
     }
 }
 
@@ -56,13 +61,13 @@ impl Row {
                 "個数か、端の位置を指定 [最後の位置で決める(F)=オフ]:".to_owned()
             }
             (Some(_), false, _) => {
-                format!("個数か、端の位置を指定 [最後の位置で決める(F)=オフ] <Enter で {n} 個>:")
+                format!("個数か、端の位置を指定 [最後の位置で決める(F)=オフ] <Enter で元も入れて {n} 個>:")
             }
             (Some(_), true, 0) => {
                 "個数か、次の 1 個の位置を指定 [最後の位置で決める(F)=オン]:".to_owned()
             }
             (Some(_), true, _) => format!(
-                "個数か、次の 1 個の位置を指定 [最後の位置で決める(F)=オン] <Enter で {n} 個>:"
+                "個数か、次の 1 個の位置を指定 [最後の位置で決める(F)=オン] <Enter で元も入れて {n} 個>:"
             ),
         }
     }

@@ -5,7 +5,7 @@
 use std::f64::consts::TAU;
 
 use cad_core::command::{paste::weight_of, ArrayEntities, Motion};
-use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
+use cad_core::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_2pi};
 use cad_core::geom::{Aabb, Line, Point2, Polyline, Vec2};
 use cad_core::Geometry;
 
@@ -14,11 +14,11 @@ use super::edit::transformed_selection;
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::properties::{fmt_compact, fmt_short};
 
-/// ARRAY と、COPY の等間隔で覚えておく値。間隔と個数の 0 は、まだ決めていない。
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// ARRAY と、COPY の等間隔で覚えておく値。0 は、まだ決めていない。
+///
+/// 円形か・全体の角度・図形も回すかは覚えない。円形のまま始まると、基点のつもりのクリックが円の中心になる。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ArraySettings {
-    /// 円形に並べるか。
-    pub polar: bool,
     /// 横の間隔。左へ並べるなら負。
     pub spacing_x: f64,
     /// 縦の間隔。下へ並べるなら負。
@@ -29,32 +29,12 @@ pub struct ArraySettings {
     pub rows: u32,
     /// 円形の個数。
     pub around: u32,
-    /// 円形に並べる全体の角度 [度]。時計回りなら負。
-    pub sweep_deg: f64,
-    /// 円形に並べるとき、図形も回すか。
-    pub turns: bool,
     /// COPY の等間隔の個数。
     pub in_a_row: u32,
 }
 
-impl Default for ArraySettings {
-    fn default() -> Self {
-        Self {
-            polar: false,
-            spacing_x: 0.0,
-            spacing_y: 0.0,
-            columns: 0,
-            rows: 0,
-            around: 0,
-            sweep_deg: FULL_TURN,
-            turns: true,
-            in_a_row: 0,
-        }
-    }
-}
-
 /// 全体の角度の上限 [度]。
-pub const FULL_TURN: f64 = 360.0;
+const FULL_TURN: f64 = 360.0;
 
 /// 1 回で作れる図形の重さ（[`weight_of`]。頂点や、部品の中身も数える）。
 const MAX_WEIGHT: usize = 50_000;
@@ -240,11 +220,11 @@ pub(super) fn all_outer(places: Vec<Motion>) -> Vec<(Motion, bool)> {
     places.into_iter().map(|place| (place, true)).collect()
 }
 
-/// 基点から隣の位置まで。横か縦へまっすぐ動かしたつもりの、わずかなずれは 0 にする。
+/// 基点から、指した位置まで。横か縦へまっすぐ動かしたつもりの、わずかなずれは 0 にする。
 ///
-/// 1 列に並べるつもりのクリックが 1px ずれただけで、ごく狭い間隔の縦横になるのを防ぐ。打った座標と、
-/// 図形の点に吸い付いた点は、そのまま使う。
-fn spacing(base: Point2, p: Point2, ctx: &ToolCtx<'_>) -> Vec2 {
+/// 1 列に並べるつもりのクリックが 1px ずれただけで、ごく狭い間隔の縦横や、傾いた列になるのを防ぐ。
+/// 打った座標と、図形の点に吸い付いた点は、そのまま使う。
+pub(super) fn spacing(base: Point2, p: Point2, ctx: &ToolCtx<'_>) -> Vec2 {
     let v = p - base;
     let Some(toward) = ctx.cursor.filter(|_| ctx.snapped.is_none()) else {
         return v;
@@ -254,11 +234,21 @@ fn spacing(base: Point2, p: Point2, ctx: &ToolCtx<'_>) -> Vec2 {
     if !is_zero_len(v.normalized().map_or(0.0, |d| d.cross(toward))) {
         return v;
     }
+    // 指した点は、ずれた向きの分を捨てるだけにする（斜めの長さを使うと、間隔が少し伸びる）。打った長さは、
+    // そのまま横か縦の間隔にする。
+    let is_pointed = eq_len(v.len(), toward.len());
+    let straight = |part: f64| {
+        if is_pointed {
+            part
+        } else {
+            v.len().copysign(part)
+        }
+    };
     let near = STRAIGHT_PX * ctx.px_len;
     if toward.y.abs() <= near && toward.x.abs() > near {
-        Vec2::new(v.len().copysign(v.x), 0.0)
+        Vec2::new(straight(v.x), 0.0)
     } else if toward.x.abs() <= near && toward.y.abs() > near {
-        Vec2::new(0.0, v.len().copysign(v.y))
+        Vec2::new(0.0, straight(v.y))
     } else {
         v
     }
@@ -267,23 +257,33 @@ fn spacing(base: Point2, p: Point2, ctx: &ToolCtx<'_>) -> Vec2 {
 // ---- ARRAY --------------------------------------------------------------------
 
 /// 選んだ図形を、縦横か円形に並べる。
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ArrayTool {
-    /// 円形か。`None` なら、前の回と同じ。
-    polar: Option<bool>,
-    /// 円形で、図形も回すか。`None` なら、前の回と同じ。
-    turns: Option<bool>,
-    /// 円形の全体の角度 [度]。`None` なら、前の回と同じ。
-    sweep_deg: Option<f64>,
+    /// 円形か。
+    polar: bool,
+    /// 円形で、図形も回すか。
+    turns: bool,
+    /// 円形の全体の角度 [度]。時計回りなら負。
+    sweep_deg: f64,
     stage: Stage,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+impl Default for ArrayTool {
+    fn default() -> Self {
+        Self {
+            polar: false,
+            turns: true,
+            sweep_deg: FULL_TURN,
+            stage: Stage::Anchor,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 enum Stage {
     /// 基点か中心を待っている。
-    #[default]
     Anchor,
-    /// 隣の位置を待っている。
+    /// 次の 1 個の位置を待っている。
     Spacing { base: Point2 },
     /// 列の数（片方の向きだけなら個数）を待っている。
     Columns { base: Point2, step: Vec2 },
@@ -390,24 +390,12 @@ fn remembered(step: Vec2, s: &ArraySettings) -> Option<Grid> {
 }
 
 impl ArrayTool {
-    fn is_polar(&self, s: &ToolSettings) -> bool {
-        self.polar.unwrap_or(s.array.polar)
-    }
-
-    fn turns(&self, s: &ToolSettings) -> bool {
-        self.turns.unwrap_or(s.array.turns)
-    }
-
-    fn sweep_deg(&self, s: &ToolSettings) -> f64 {
-        self.sweep_deg.unwrap_or(s.array.sweep_deg)
-    }
-
     fn ring(&self, center: Point2, count: u32, ctx: &ToolCtx<'_>) -> Ring {
         Ring {
             center,
             count,
-            sweep: self.sweep_deg(&ctx.settings).to_radians(),
-            turns: self.turns(&ctx.settings),
+            sweep: self.sweep_deg.to_radians(),
+            turns: self.turns,
             pivot: extent(ctx).map_or(center, |b| b.center()),
         }
     }
@@ -504,7 +492,6 @@ impl ArrayTool {
         let kept = &mut settings.array;
         let note = match plan {
             Plan::Grid(grid) => {
-                kept.polar = false;
                 kept.spacing_x = grid.step.x;
                 kept.spacing_y = grid.step.y;
                 // 片方の向きだけに並べたときは、もう片方の数はそのまま。
@@ -517,10 +504,7 @@ impl ArrayTool {
                 format!("{}に並べました", grid.label())
             }
             Plan::Ring(ring) => {
-                kept.polar = true;
                 kept.around = ring.count;
-                kept.sweep_deg = self.sweep_deg(&ctx.settings);
-                kept.turns = ring.turns;
                 format!("{} 個を円形に並べました", ring.count)
             }
         };
@@ -532,7 +516,7 @@ impl ArrayTool {
     fn take_spacing(&mut self, base: Point2, step: Vec2) -> StepOutcome {
         if step.is_zero() {
             return StepOutcome::Reject(
-                "基点と同じ点です。隣の 1 個の位置を指定してください".to_owned(),
+                "基点と同じ点です。次の 1 個の位置を指定してください".to_owned(),
             );
         }
         self.stage = Stage::Columns { base, step };
@@ -608,7 +592,7 @@ impl ArrayTool {
     fn take_sweep(&mut self, center: Point2, deg: Result<f64, String>) -> StepOutcome {
         match deg {
             Ok(deg) => {
-                self.sweep_deg = Some(deg);
+                self.sweep_deg = deg;
                 self.stage = Stage::Around { center };
                 StepOutcome::Continue
             }
@@ -645,17 +629,16 @@ impl ArrayTool {
             Stage::Around { center } => {
                 self.finish(&Plan::Ring(self.ring(center, kept.around, ctx)), ctx)
             }
-            Stage::Sweep { center } => self.take_sweep(center, Ok(self.sweep_deg(&ctx.settings))),
+            Stage::Sweep { center } => self.take_sweep(center, Ok(self.sweep_deg)),
         }
     }
 
-    fn option(&mut self, word: &str, ctx: &ToolCtx<'_>) -> StepOutcome {
-        let is_polar = self.is_polar(&ctx.settings);
+    fn option(&mut self, word: &str) -> StepOutcome {
         match (word, self.stage) {
-            ("P", Stage::Anchor) if !is_polar => self.polar = Some(true),
-            ("R", Stage::Anchor) if is_polar => self.polar = Some(false),
+            ("P", Stage::Anchor) if !self.polar => self.polar = true,
+            ("R", Stage::Anchor) if self.polar => self.polar = false,
             ("A", Stage::Around { center }) => self.stage = Stage::Sweep { center },
-            ("T", Stage::Around { .. }) => self.turns = Some(!self.turns(&ctx.settings)),
+            ("T", Stage::Around { .. }) => self.turns = !self.turns,
             _ => return StepOutcome::Reject(format!("不明なオプションです: {word}")),
         }
         StepOutcome::Continue
@@ -674,16 +657,14 @@ impl Tool for ArrayTool {
     fn prompt_with(&self, settings: &ToolSettings) -> String {
         let kept = settings.array;
         match self.stage {
-            Stage::Anchor if self.is_polar(settings) => {
-                "並べる円の中心点を指定 [縦横(R)]:".to_owned()
-            }
+            Stage::Anchor if self.polar => "並べる円の中心点を指定 [縦横(R)]:".to_owned(),
             Stage::Anchor => "基点を指定 [円形(P)]:".to_owned(),
             Stage::Spacing { .. } => {
                 let (x, y) = (fmt_compact(kept.spacing_x), fmt_compact(kept.spacing_y));
                 if Vec2::new(kept.spacing_x, kept.spacing_y).is_zero() {
-                    "隣の 1 個の位置を指定:".to_owned()
+                    "次の 1 個の位置を指定:".to_owned()
                 } else {
-                    format!("隣の 1 個の位置を指定 <Enter で 間隔 {x},{y}>:")
+                    format!("次の 1 個の位置を指定 <Enter で 間隔 {x},{y}>:")
                 }
             }
             Stage::Columns { step, .. } => {
@@ -700,12 +681,8 @@ impl Tool for ArrayTool {
                 format!("行の数か、端の位置を指定（{columns} 列） <Enter で {rows} 行>:")
             }
             Stage::Around { .. } => {
-                let a = fmt_short(self.sweep_deg(settings));
-                let t = if self.turns(settings) {
-                    "オン"
-                } else {
-                    "オフ"
-                };
+                let a = fmt_short(self.sweep_deg);
+                let t = if self.turns { "オン" } else { "オフ" };
                 if kept.around < 2 {
                     format!("個数か、次の 1 個の位置を指定 [全体の角度(A)={a}/図形も回す(T)={t}]:")
                 } else {
@@ -714,7 +691,7 @@ impl Tool for ArrayTool {
                 }
             }
             Stage::Sweep { .. } => {
-                let a = fmt_short(self.sweep_deg(settings));
+                let a = fmt_short(self.sweep_deg);
                 format!("全体の角度か、最後の 1 個の位置を指定 <Enter で {a} のまま>:")
             }
         }
@@ -763,7 +740,7 @@ impl Tool for ArrayTool {
         match (input, self.stage) {
             (StepInput::SelectionReady, _) => StepOutcome::Continue,
             (StepInput::Enter, _) => self.enter(ctx),
-            (StepInput::Word(w), _) => self.option(&w, ctx),
+            (StepInput::Word(w), _) => self.option(&w),
             (StepInput::Entity { .. }, _) => {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
@@ -771,7 +748,7 @@ impl Tool for ArrayTool {
                 StepOutcome::Reject("点を指定してください".to_owned())
             }
             (StepInput::Point(p), Stage::Anchor) => {
-                self.stage = if self.is_polar(&ctx.settings) {
+                self.stage = if self.polar {
                     Stage::Around { center: p }
                 } else {
                     Stage::Spacing { base: p }

@@ -14,7 +14,7 @@ use cad_core::settings::DrawingSettings;
 use cad_core::snap::SnapKind;
 use cad_core::{CadError, Command, Entity, EntityId, Geometry};
 
-use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
+use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::coord;
 use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
@@ -517,33 +517,38 @@ impl Tool for DimTool {
     }
 
     fn prompt(&self) -> String {
+        self.prompt_with(&ToolSettings::default())
+    }
+
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
+        let l = settings.dim_text_place.label();
         let on = |on: bool| if on { "オン" } else { "オフ" };
         let (p, b) = (on(self.points_only), on(self.stacks));
         match &self.stage {
             Stage::Start { chain: None } => match self.kind {
                 Kind::Radius => {
-                    "半径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
+                    format!("半径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)={l}] <Enter で終了>:")
                 }
                 Kind::Diameter => {
-                    "直径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
+                    format!("直径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)={l}] <Enter で終了>:")
                 }
                 Kind::Angle => {
-                    "角度の 1 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
+                    format!("角度の 1 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)={l}] <Enter で終了>:")
                 }
                 _ => format!(
-                    "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:"
+                    "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)/文字の位置(L)={l}] <Enter で終了>:"
                 ),
             },
             Stage::Start { chain: Some(_) } => {
                 format!(
-                    "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/文字の位置(L)] <Enter で最初へ>:"
+                    "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/文字の位置(L)={l}] <Enter で最初へ>:"
                 )
             }
             Stage::Second { .. } => {
-                "寸法の 2 点目を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+                format!("寸法の 2 点目を指定 [文字(T)/尺度(S)/文字の位置(L)={l}]:")
             }
             Stage::SecondLine { .. } => {
-                "角度の 2 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+                format!("角度の 2 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)={l}]:")
             }
             Stage::Place { target, turn } => {
                 let way = match turn {
@@ -555,27 +560,27 @@ impl Tool for DimTool {
                 match (target, self.kind) {
                     (Target::Span { on_line: true, .. }, Kind::Any) => {
                         format!(
-                            "別の線か位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)]:"
+                            "別の線か位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)={l}]:"
                         )
                     }
                     (Target::Span { .. }, Kind::Any) => {
                         format!(
-                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)]:"
+                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)={l}]:"
                         )
                     }
                     (Target::Span { .. }, Kind::Straight) => {
                         format!(
-                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/文字(T)/尺度(S)/文字の位置(L)]:"
+                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/文字(T)/尺度(S)/文字の位置(L)={l}]:"
                         )
                     }
                     (Target::Round { .. }, Kind::Any) => {
-                        "寸法の文字を置く点を指定 [半径(R)/直径(D)/文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+                        format!("寸法の文字を置く点を指定 [半径(R)/直径(D)/文字(T)/尺度(S)/文字の位置(L)={l}]:")
                     }
                     (Target::Round { .. }, _) => {
-                        "寸法の文字を置く点を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+                        format!("寸法の文字を置く点を指定 [文字(T)/尺度(S)/文字の位置(L)={l}]:")
                     }
                     _ => {
-                        "寸法線の位置を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+                        format!("寸法線の位置を指定 [文字(T)/尺度(S)/文字の位置(L)={l}]:")
                     }
                 }
             }
