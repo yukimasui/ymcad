@@ -93,7 +93,7 @@ fn ui_snapshot_select_all_unavailable() {
 }
 
 /// リボンのホームの末尾の「選択」グループ。ホームが収まる幅（1400px）で撮り、
-/// SELECTALL に乗せたツールチップも撮る（1280px では「›」の先になる。`ribbon_a_home_1280`）。
+/// SELECTALL に乗せたツールチップも撮る（1280px では小さなボタンになる。`ribbon_a_home_1280`）。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_ribbon_select_group() {

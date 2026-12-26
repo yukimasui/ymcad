@@ -47,9 +47,14 @@ pub const MOVE_GRIP_NOTE: &str =
 /// 欄の外のクリックなどで改名をやめたとき、名前を変えていれば出す案内。
 pub const RENAME_DROPPED_NOTE: &str = "レイヤ名の変更をやめました（確定は Enter）";
 
-/// 行の右端に必ず残す幅 [px]（線種のドロップダウン 90px と削除ボタン）。名前はこれを除いた
+/// 線種のドロップダウンの幅と、行の中の部品の間隔 [px]。幅 300px の列に 1 行が収まるように詰める。
+const LINETYPE_WIDTH: f32 = 70.0;
+const ROW_SPACING: f32 = 4.0;
+/// 線種の名前の文字の大きさ [pt]。
+const LINETYPE_SIZE: f32 = 11.0;
+/// 行の右端に必ず残す幅 [px]（線種のドロップダウンと削除ボタン）。名前はこれを除いた
 /// 残りの幅までしか使わず、長ければ省略する。色・線種・削除は名前より先に幅を確保する。
-const ROW_RIGHT_WIDTH: f32 = 90.0 + 30.0;
+const ROW_RIGHT_WIDTH: f32 = LINETYPE_WIDTH + 26.0;
 /// 名前に最低限残す幅 [px]。
 const NAME_MIN_WIDTH: f32 = 40.0;
 
@@ -66,12 +71,21 @@ fn swatch(ui: &mut egui::Ui, color: AciColor) -> egui::Response {
         .min_size(egui::vec2(SWATCH_PX, SWATCH_PX));
     let response = ui.add(button);
     if !response.hovered() {
-        let corners = ui.visuals().widgets.inactive.corner_radius;
-        let frame = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
-        let painter = ui.painter();
-        painter.rect_stroke(response.rect, corners, frame, egui::StrokeKind::Inside);
+        paint_swatch(ui, response.rect, color);
     }
     response
+}
+
+/// 押せない色見本。
+pub fn paint_swatch(ui: &egui::Ui, rect: egui::Rect, color: AciColor) {
+    let (r, g, b) = color.rgb();
+    ui.painter().rect(
+        rect,
+        ui.visuals().widgets.inactive.corner_radius,
+        egui::Color32::from_rgb(r, g, b),
+        egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// 色見本の案内。`what` に続けて、作図領域では違う明るさで描く色なら、そのことを言う。
@@ -254,6 +268,11 @@ impl LayerPanel {
         self.clear_transient();
     }
 
+    /// たたむ。閉じたときと同じに、編集中の状態を捨てる。
+    pub fn put_away(&mut self) {
+        self.clear_transient();
+    }
+
     /// 改名中・色見本表示中の状態を捨てる。
     fn clear_transient(&mut self) {
         self.rename_target = None;
@@ -294,23 +313,15 @@ impl LayerPanel {
             self.rename_focus_pending = false;
         }
 
-        ui.heading("レイヤ");
-        ui.separator();
-
         self.show_add_row(ui, doc, &mut commands);
         ui.separator();
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .max_height(320.0)
-            .show(ui, |ui| {
-                let current = doc.layers().current();
-                let users = doc.definitions().layer_users();
-                let ids: Vec<LayerId> = doc.layers().iter().map(|(id, _)| id).collect();
-                for id in ids {
-                    self.show_layer_row(ui, doc, id, current, &users, &mut commands);
-                }
-            });
+        let current = doc.layers().current();
+        let users = doc.definitions().layer_users();
+        let ids: Vec<LayerId> = doc.layers().iter().map(|(id, _)| id).collect();
+        for id in ids {
+            self.show_layer_row(ui, doc, id, current, &users, &mut commands);
+        }
 
         ui.separator();
         let busy_note = busy.then_some(if gripping {
@@ -369,6 +380,7 @@ impl LayerPanel {
         let is_current = id == current;
 
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ROW_SPACING;
             // 現在レイヤの切り替え。
             if ui
                 .add(egui::RadioButton::new(is_current, ""))
@@ -423,7 +435,7 @@ impl LayerPanel {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.rename_buffer)
                         .id(edit_id)
-                        .desired_width(name_width.min(120.0))
+                        .desired_width(name_width - ui.spacing().button_padding.x * 2.0)
                         // Tab は欄の中で何もしない（1 行の欄なのでタブ文字も入らない）。egui の既定では
                         // 隣の部品（線種のドロップダウン）へフォーカスが移り、その後に打った文字は
                         // どこにも入らず、コマンドラインも取り直さなかった（PR #71 のレビュー）。
@@ -464,10 +476,20 @@ impl LayerPanel {
                     }
                 }
             } else {
+                // どの行も同じ幅にして、右の線種と削除を縦にそろえる。
                 let label = ui
                     .scope(|ui| {
                         ui.set_max_width(name_width);
-                        ui.add(egui::Button::selectable(is_current, &layer.name).truncate())
+                        ui.add(
+                            // 後ろに伸びる空きを足すと、名前が左に寄る（`right_text("")` だと
+                            // 読み上げの名前に空白が付く）。
+                            egui::Button::selectable(
+                                is_current,
+                                (layer.name.as_str(), egui::Atom::grow()),
+                            )
+                            .truncate()
+                            .min_size(egui::vec2(name_width, 0.0)),
+                        )
                     })
                     .inner;
                 if label.double_clicked() && !is_zero {
@@ -487,8 +509,8 @@ impl LayerPanel {
             // 線種。
             let mut linetype = layer.linetype;
             egui::ComboBox::from_id_salt(("linetype", id.index()))
-                .selected_text(linetype.label())
-                .width(90.0)
+                .selected_text(egui::RichText::new(linetype.label()).size(LINETYPE_SIZE))
+                .width(LINETYPE_WIDTH)
                 .show_ui(ui, |ui| {
                     for t in LineType::all() {
                         ui.selectable_value(&mut linetype, t, t.label());

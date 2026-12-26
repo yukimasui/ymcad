@@ -14,6 +14,7 @@ use cad_core::snap::{SnapKind, SnapModes};
 
 use crate::cmdline::history;
 use crate::properties_edit::display_deg;
+use crate::side_column::{SideLayout, HEIGHTS, WIDTHS};
 use crate::storage;
 use crate::tools::text::{align_name, align_of};
 use crate::tools::ToolSettings;
@@ -39,6 +40,8 @@ pub struct Settings {
     pub layer_panel: bool,
     pub properties_panel: bool,
     pub component_panel: bool,
+    /// 右に積むパネルの幅・高さ・たたんでいるか。
+    pub side: SideLayout,
     /// 画面下の履歴の行数。
     pub history_rows: u16,
     /// 最大化していないときのウィンドウの幅と高さ [px]。
@@ -65,6 +68,7 @@ impl Default for Settings {
             layer_panel: false,
             properties_panel: false,
             component_panel: false,
+            side: SideLayout::default(),
             history_rows: history::DEFAULT_ROWS,
             window_width: 1280.0,
             window_height: 800.0,
@@ -122,6 +126,44 @@ const ITEMS: &[Item] = &[
     switch!("layer_panel", layer_panel),
     switch!("properties_panel", properties_panel),
     switch!("component_panel", component_panel),
+    item!("panel_width", side.width, parse_panel_width, |v: f32| v
+        .to_string()),
+    item!(
+        "layer_panel_folded",
+        side.layers.folded,
+        parse_switch,
+        format_switch
+    ),
+    item!(
+        "layer_panel_height",
+        side.layers.height,
+        parse_panel_height,
+        format_panel_height
+    ),
+    item!(
+        "component_panel_folded",
+        side.components.folded,
+        parse_switch,
+        format_switch
+    ),
+    item!(
+        "component_panel_height",
+        side.components.height,
+        parse_panel_height,
+        format_panel_height
+    ),
+    item!(
+        "properties_panel_folded",
+        side.properties.folded,
+        parse_switch,
+        format_switch
+    ),
+    item!(
+        "properties_panel_height",
+        side.properties.height,
+        parse_panel_height,
+        format_panel_height
+    ),
     item!("history_rows", history_rows, parse_rows, |v: u16| v
         .to_string()),
     switch!("autosave", autosave),
@@ -287,6 +329,22 @@ fn parse_size(text: &str, min: f32) -> Option<f32> {
 
 fn parse_rows(text: &str) -> Option<u16> {
     text.parse().ok().filter(|v| history::ROWS.contains(v))
+}
+
+fn parse_panel_width(text: &str) -> Option<f32> {
+    text.parse().ok().filter(|v| WIDTHS.contains(v))
+}
+
+/// 中身に合わせる（決めていない）高さは `auto`。
+fn parse_panel_height(text: &str) -> Option<Option<f32>> {
+    if text == "auto" {
+        return Some(None);
+    }
+    text.parse().ok().filter(|v| HEIGHTS.contains(v)).map(Some)
+}
+
+fn format_panel_height(height: Option<f32>) -> String {
+    height.map_or("auto".to_owned(), |v| v.to_string())
 }
 
 /// 0 より大きい値だけ。
@@ -491,6 +549,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::side_column::PartLayout;
     use crate::test_util::TempDir;
     use crate::tools::text::TextSettings;
     use cad_core::text::{HAlign, TextAlign, VAlign};
@@ -506,6 +565,21 @@ mod tests {
             layer_panel: true,
             properties_panel: true,
             component_panel: true,
+            side: SideLayout {
+                width: 412.0,
+                layers: PartLayout {
+                    folded: true,
+                    height: Some(140.0),
+                },
+                components: PartLayout {
+                    folded: false,
+                    height: Some(99.0),
+                },
+                properties: PartLayout {
+                    folded: true,
+                    height: None,
+                },
+            },
             history_rows: 7,
             window_width: 1024.0,
             window_height: 700.5,
@@ -602,6 +676,16 @@ mod tests {
     }
 
     /// 履歴は、見えなくなる行数にも、画面を埋める行数にもしない。
+    #[test]
+    fn a_column_too_narrow_to_use_is_ignored() {
+        assert_eq!(parse_panel_width("300"), Some(300.0));
+        for bad in ["0", "-300", "1e9", "NaN", "inf", "広い"] {
+            assert_eq!(parse_panel_width(bad), None, "{bad}");
+            assert_eq!(parse_panel_height(bad), None, "{bad}");
+        }
+        assert_eq!(parse_panel_height("auto"), Some(None));
+    }
+
     #[test]
     fn history_rows_stay_in_range() {
         for (text, used) in [("1", 1), ("3", 3), ("30", 30)] {

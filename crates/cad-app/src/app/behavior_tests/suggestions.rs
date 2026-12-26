@@ -276,6 +276,14 @@ fn nothing_beside_the_cursor_hides_under_a_panel() {
         let mut h = app_with_width(width);
         h.set_size(egui::vec2(width, 600.0));
         run(&mut h, "COMPONENTS");
+        // 右のパネルを、いちばん広げておく。
+        h.state_mut()
+            .side
+            .set_layout(crate::side_column::SideLayout {
+                width: *crate::side_column::WIDTHS.end(),
+                ..Default::default()
+            });
+        settle(&mut h);
         let area = canvas(&h);
         assert!(
             area.width() < 480.0,

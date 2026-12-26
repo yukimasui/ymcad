@@ -33,7 +33,7 @@ fn canvas(h: &Harness<'_, CadApp>) -> egui::Rect {
 }
 
 /// P1 から P2 への線分を引く。
-fn draw(h: &mut Harness<'_, CadApp>) {
+pub(super) fn draw(h: &mut Harness<'_, CadApp>) {
     run(h, "LINE");
     click(h, P1);
     click(h, P2);

@@ -116,9 +116,6 @@ impl ComponentPanel {
             return (commands, request);
         }
 
-        ui.heading("コンポーネント");
-        ui.separator();
-
         Self::show_definitions(ui, doc, editing, &mut request);
         ui.separator();
         Self::show_parameters(ui, doc, selection, &mut commands);
@@ -148,30 +145,24 @@ impl ComponentPanel {
             return;
         }
 
-        egui::ScrollArea::vertical()
-            .id_salt("component_definitions")
-            .auto_shrink([false, true])
-            .max_height(160.0)
-            .show(ui, |ui| {
-                for (id, def) in doc.definitions().iter() {
-                    ui.horizontal(|ui| {
-                        let refusal = insert_refusal(doc.definitions(), editing, id);
-                        let place = ui.add_enabled(refusal.is_none(), egui::Button::new("配置"));
-                        if place.clicked() {
-                            *request = Some(PanelRequest::Insert(id));
-                        }
-                        if let Some(reason) = refusal {
-                            place.on_disabled_hover_text(reason);
-                        }
-                        ui.label(&def.name);
-                        ui.weak(format!(
-                            "（要素 {} / パラメータ {}）",
-                            def.entities.len(),
-                            def.params.len()
-                        ));
-                    });
+        for (id, def) in doc.definitions().iter() {
+            ui.horizontal(|ui| {
+                let refusal = insert_refusal(doc.definitions(), editing, id);
+                let place = ui.add_enabled(refusal.is_none(), egui::Button::new("配置"));
+                if place.clicked() {
+                    *request = Some(PanelRequest::Insert(id));
                 }
+                if let Some(reason) = refusal {
+                    place.on_disabled_hover_text(reason);
+                }
+                ui.label(&def.name);
+                ui.weak(format!(
+                    "（要素 {} / パラメータ {}）",
+                    def.entities.len(),
+                    def.params.len()
+                ));
             });
+        }
     }
 
     /// 選択中のインスタンスのパラメータ。
@@ -221,17 +212,11 @@ impl ComponentPanel {
         }
 
         let env = def.param_env(&inst.overrides);
-        egui::ScrollArea::vertical()
-            .id_salt("component_parameters")
-            .auto_shrink([false, true])
-            .max_height(280.0)
-            .show(ui, |ui| {
-                for decl in &def.params {
-                    let overridden = inst.overrides.contains_key(&decl.name);
-                    let current = env.get(&decl.name).cloned();
-                    Self::show_param_row(ui, &targets, decl, current, overridden, commands);
-                }
-            });
+        for decl in &def.params {
+            let overridden = inst.overrides.contains_key(&decl.name);
+            let current = env.get(&decl.name).cloned();
+            Self::show_param_row(ui, &targets, decl, current, overridden, commands);
+        }
     }
 
     /// パラメータ 1 行。
@@ -303,39 +288,33 @@ impl ComponentPanel {
         ui.label(format!("「{}」の宣言", definition.name));
 
         // ---- いまの宣言 ----
-        egui::ScrollArea::vertical()
-            .id_salt("component_declarations")
-            .auto_shrink([false, true])
-            .max_height(200.0)
-            .show(ui, |ui| {
-                for decl in &definition.params {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(&decl.name);
-                        ui.weak(decl.ty.name());
-                        // 既定値は式なので、読める形にして見せる。
-                        ui.weak(format!("= {}", decl.default));
-                        if let Some((lo, hi)) = decl.range {
-                            ui.weak(format!("[{lo} 〜 {hi}]"));
-                        }
-                        if ui
-                            .button("削除")
-                            .on_hover_text("この宣言を消す（束縛で使っていると断られます）")
-                            .clicked()
-                        {
-                            let rest: Vec<ParamDecl> = definition
-                                .params
-                                .iter()
-                                .filter(|p| p.name != decl.name)
-                                .cloned()
-                                .collect();
-                            commands.push(Box::new(SetDefinitionParams::new("PARAM", def, rest)));
-                        }
-                    });
+        for decl in &definition.params {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&decl.name);
+                ui.weak(decl.ty.name());
+                // 既定値は式なので、読める形にして見せる。
+                ui.weak(format!("= {}", decl.default));
+                if let Some((lo, hi)) = decl.range {
+                    ui.weak(format!("[{lo} 〜 {hi}]"));
                 }
-                if definition.params.is_empty() {
-                    ui.weak("（まだありません）");
+                if ui
+                    .button("削除")
+                    .on_hover_text("この宣言を消す（束縛で使っていると断られます）")
+                    .clicked()
+                {
+                    let rest: Vec<ParamDecl> = definition
+                        .params
+                        .iter()
+                        .filter(|p| p.name != decl.name)
+                        .cloned()
+                        .collect();
+                    commands.push(Box::new(SetDefinitionParams::new("PARAM", def, rest)));
                 }
             });
+        }
+        if definition.params.is_empty() {
+            ui.weak("（まだありません）");
+        }
 
         // ---- 束縛の一覧（読み取り専用）----
         //

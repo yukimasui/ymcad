@@ -41,8 +41,10 @@ mod selection;
 mod session;
 mod settings;
 mod shortcuts;
+mod side_column;
 mod snap;
 mod snap_list;
+mod status_toggle;
 mod storage;
 #[cfg(test)]
 mod test_util;

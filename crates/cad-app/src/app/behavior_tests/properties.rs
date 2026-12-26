@@ -18,7 +18,7 @@ use cad_core::expr::parse;
 use cad_core::geom::Line;
 use cad_core::{AciColor, Entity, EntityId, Geometry, LayerId};
 
-mod edit;
+pub(super) mod edit;
 mod text;
 
 fn open(h: &Harness<'_, CadApp>) -> bool {
@@ -357,11 +357,17 @@ fn open_layer_panel(h: &mut Harness<'_, CadApp>) {
 
 /// レイヤパネルのいちばん下の行の、現在レイヤの丸を押す。
 fn press_last_layer_radio(h: &mut Harness<'_, CadApp>) {
+    // 文字の揃えのボタンも同じ役割なので、レイヤパネルの中だけを見る。
+    let (_, panel) = h
+        .state()
+        .side
+        .drawn(crate::side_column::Part::Layers)
+        .expect("レイヤパネル");
     let radio = h
         .query_all_by_role(egui::accesskit::Role::RadioButton)
         .map(|n| n.rect().center())
-        // 文字の揃えのボタンも同じ役割。レイヤパネルはいちばん右にある。
-        .max_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)))
+        .filter(|at| panel.contains(*at))
+        .max_by(|a, b| a.y.total_cmp(&b.y))
         .expect("レイヤの行");
     click(h, radio);
 }
@@ -580,41 +586,6 @@ fn the_layer_panels_move_row_is_disabled_while_a_command_runs() {
     assert_eq!(layers_of(&h, &ids[..2]), vec![l1; 2], "終われば移せる");
 }
 
-/// 右側のパネルを 3 枚開いても、作図領域は最小幅を保ち、どのパネルも中身が隣へはみ出さない。
-/// 修正前は 1280px で作図領域が約 60px になった（レイヤ・コンポーネント各 460px ＋ プロパティ 300px）。
-#[test]
-fn three_side_panels_leave_the_canvas_its_minimum_width() {
-    let Scene { mut h, ids } = scene();
-    let wide = h.state().viewport.rect().width();
-    open_layer_panel(&mut h);
-    let with_layers = h.state().viewport.rect().width();
-    assert!(with_layers < wide, "前提: パネルを開くと作図領域は狭まる");
-
-    h.state_mut().component_panel.toggle();
-    select(&mut h, &ids[..1]);
-    assert!(open(&h), "前提: 3 枚目まで開いた");
-    assert!(h.state().layer_panel.is_open() && h.state().component_panel.is_open());
-    let canvas = h.state().viewport.rect();
-    assert!(
-        canvas.width() >= crate::app::MIN_CANVAS_WIDTH - 1.0,
-        "作図領域が最小幅を保つ: {}px",
-        canvas.width()
-    );
-    assert!(
-        canvas.width() < 800.0,
-        "前提: 3 枚開いたので、確かに狭まっている: {}px",
-        canvas.width()
-    );
-
-    // 内側のパネル（プロパティ）が、最小幅も取れずに隣へはみ出していない。
-    // 項目名の欄はパネルの左端に置かれるので、作図領域の右端より右にあるはず。
-    let label = h.get_by_label("長さ").rect();
-    assert!(
-        label.left() >= canvas.right(),
-        "プロパティの中身が作図領域に食い込んでいる: 項目名 {label:?} / 作図領域 {canvas:?}"
-    );
-}
-
 /// パラメータを持つインスタンス（コンポーネントパネルの中身が最大になる）を選び、長い名前の
 /// レイヤを足して、3 枚とも開いた状態。インスタンスは図面レイヤ 0 にある。
 fn crowded(width: f32) -> Harness<'static, CadApp> {
@@ -671,68 +642,46 @@ fn crowded(width: f32) -> Harness<'static, CadApp> {
     h
 }
 
-/// 3 枚のパネルが互いに重ならず、作図領域にも食い込まない。内側のパネルほど画面の左にある
-/// （作図領域 | プロパティ | コンポーネント | レイヤ）。
+/// 3 枚開いても 1 列に積まれ、作図領域は 1280px で 900px 以上残る。中身が最大になる状態で、どのパネルの中身も
+/// 列の幅に収まる（作図領域にも、列の外にも出ない）。
 ///
-/// 中身が最大になる状態で見る。修正前（1280px）は、コンポーネントパネルの中身が割り当てより
-/// 広く、左側（見出し・「配置」ボタン・パラメータ名）がプロパティパネルの下に隠れた。
-fn assert_three_panels_do_not_overlap(h: &Harness<'_, CadApp>, width: f32) {
-    let canvas = h.state().viewport.rect();
-    let expected_min = crate::app::MIN_CANVAS_WIDTH.min(width - 770.0);
-    assert!(
-        canvas.width() >= expected_min - 1.0,
-        "{width}px: 作図領域は最小幅 {expected_min}px を保つ: {}px",
-        canvas.width()
-    );
-    // プロパティパネルの右端は、インスタンスのレイヤのドロップダウン（値は「0」）の右端。
-    let props_combo = h
-        .query_all_by_role(egui::accesskit::Role::ComboBox)
-        .find(|n| n.value().as_deref() == Some("0"))
-        .expect("プロパティのレイヤのドロップダウン")
-        .rect();
-    let props_label = h.get_by_label("倍率").rect();
-    assert!(
-        props_label.left() >= canvas.right(),
-        "{width}px: プロパティの中身が作図領域に食い込んでいる: {props_label:?} / {canvas:?}"
-    );
-    // コンポーネントパネルの左側（「配置」ボタン）が、プロパティパネルの右に出ている。
-    let place = h
-        .query_all_by_role_and_label(egui::accesskit::Role::Button, "配置")
-        .next()
-        .expect("「配置」ボタン")
-        .rect();
-    assert!(
-        place.left() >= props_combo.right(),
-        "{width}px: コンポーネントパネルの左側がプロパティパネルの下に隠れている: \
-         配置 {place:?} / プロパティ {props_combo:?}"
-    );
-}
-
-/// 1280px で 3 枚、パラメータを持つインスタンスを選び、長いレイヤ名があっても重ならない。
+/// 横に並べていたときは、1280px で作図領域が 400px しか残らなかった（Issue #121）。
 #[test]
-fn crowded_three_panels_do_not_overlap_at_1280() {
-    let h = crowded(1280.0);
-    assert_three_panels_do_not_overlap(&h, 1280.0);
-}
-
-/// 狭い画面（1024px・800px）では、作図領域の最小幅よりパネルの最小幅を優先する。
-/// プロパティの幅が 0 になったり、隣のパネルを覆ったりしない。
-#[test]
-fn crowded_three_panels_keep_their_minimum_widths_on_narrow_screens() {
-    for width in [1024.0, 800.0] {
+fn three_crowded_panels_leave_the_canvas_900px_at_1280() {
+    for (width, least) in [(1280.0, 900.0), (1024.0, 700.0), (800.0, 500.0)] {
         let h = crowded(width);
-        assert_three_panels_do_not_overlap(&h, width);
+        let canvas = h.state().viewport.rect();
+        assert!(canvas.width() >= least, "{width}px: {canvas:?}");
+        let inside = canvas.right()..=width;
+        let deletes = h.query_all_by_role_and_label(egui::accesskit::Role::Button, "🗑");
+        let places = h.query_all_by_role_and_label(egui::accesskit::Role::Button, "配置");
+        let lists = h.query_all_by_role(egui::accesskit::Role::ComboBox);
+        for node in deletes.chain(places).chain(lists) {
+            let rect = node.rect();
+            assert!(
+                inside.contains(&rect.left()) && inside.contains(&rect.right()),
+                "{width}px: 列からはみ出している: {rect:?}"
+            );
+        }
+        // 上から、レイヤ・コンポーネント・プロパティ。
+        let tops = ["🗑", "配置", "倍率"].map(|label| {
+            let mut found = h.query_all_by_label(label);
+            found.next().expect("中身").rect().top()
+        });
+        assert!(
+            tops[0] < tops[1] && tops[1] < tops[2],
+            "{width}px: {tops:?}"
+        );
     }
 }
 
 /// レイヤパネル 1 枚だけでも、長いレイヤ名で行の右端（線種・削除）や「移動」の行のボタンが
-/// パネルの外へ押し出されない。名前が省略される。既定の幅（1280px）と最小幅（330px）で見る。
+/// パネルの外へ押し出されない。名前が省略される。既定の幅（1280px）と最小の幅（640px）で見る。
 /// 修正前は名前の分だけ行が広がり、削除ボタンが見えなかった（横スクロールの外）。
 #[test]
 fn long_layer_names_do_not_push_the_row_out_of_the_layer_panel() {
     use egui::accesskit::Role;
-    // 730px だと、作図領域の最小幅（400px）を除いた残りがレイヤパネルの最小幅 330px になる。
-    for width in [1280.0, 730.0] {
+    for width in [1280.0, 640.0] {
         let mut h = app_with_width(width);
         // 3 つめは、「移動」の行 1 行より長い名前。
         let names = [
@@ -792,7 +741,7 @@ const MOVE_BUTTON_MIN_WIDTH: f32 = 70.0;
 /// （短い名前を先に足して、残り幅をいろいろに変えている。`end_row()` を手で呼ぶ必要は無かった。）
 #[test]
 fn long_layer_names_show_their_full_name_in_a_tooltip() {
-    for width in [1280.0, 730.0] {
+    for width in [1280.0, 640.0] {
         let mut h = app_with_width(width);
         let names = [
             "外壁_RC造_耐火被覆あり_2F",
@@ -833,7 +782,7 @@ fn long_layer_names_show_their_full_name_in_a_tooltip() {
                     count(&h) > before,
                     "{width}px: {which}の {name} にホバーしても全体の名前が出ない"
                 );
-                // ホバーを外してツールチップを消す（730px だと P1 はパネルの上なので、作図領域の左端へ）。
+                // ホバーを外してツールチップを消す（640px だと P1 はパネルの上なので、作図領域の左端へ）。
                 hover(&mut h, egui::pos2(20.0, 300.0));
             }
         }

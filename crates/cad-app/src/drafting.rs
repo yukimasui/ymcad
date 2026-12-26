@@ -25,6 +25,7 @@ use crate::cmdline::dimension;
 use crate::render::ON_COLOR;
 use crate::session::Session;
 use crate::shortcuts;
+use crate::status_toggle;
 use crate::viewport::Viewport;
 
 /// 極トラッキングの角度の刻み [度]。AutoCAD の既定の 1 つ。今回は設定で変えない（ADR-0038）。
@@ -473,15 +474,7 @@ pub fn status_toggles(ui: &mut egui::Ui, setting: Drafting, temporary: bool) -> 
         }
         // 帯は文字の下に敷く。文字を描いた後に塗ると文字に重なるので、先に場所だけ取っておく。
         let band = ui.painter().add(egui::Shape::Noop);
-        // クリックで切り替える部品なので、選択を切って指のカーソルにする。
-        let response = ui
-            .add(
-                egui::Label::new(text)
-                    .selectable(false)
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tooltip);
+        let response = status_toggle::show(ui, text).on_hover_text(tooltip);
         if banded {
             ui.painter().set(
                 band,

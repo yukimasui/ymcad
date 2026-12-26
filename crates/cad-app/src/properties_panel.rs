@@ -269,6 +269,16 @@ impl PropertiesPanel {
         self.discard_edit();
     }
 
+    /// 選んでいる図形のレイヤと数。何も選んでいなければ `None`。
+    pub fn chosen_layer(
+        &mut self,
+        doc: &Document,
+        selection: &Selection,
+    ) -> Option<(CommonLayer, usize)> {
+        let summary = self.summary.get(doc, selection);
+        summary.layer.map(|layer| (layer, summary.total))
+    }
+
     /// 選択の要約を作り直した回数（テスト用）。
     #[cfg(test)]
     pub fn summary_recomputed(&self) -> usize {
@@ -324,6 +334,11 @@ impl PropertiesPanel {
         &self.preview
     }
 
+    /// たたむ。閉じたときと同じに、編集中の値を捨てる。
+    pub fn put_away(&mut self) {
+        self.discard_edit();
+    }
+
     fn discard_edit(&mut self) {
         self.editing = None;
         self.note = None;
@@ -346,9 +361,8 @@ impl PropertiesPanel {
             return commands;
         }
 
-        ui.heading("プロパティ");
-        ui.separator();
-        if input.busy {
+        // 選んだものが無ければ、変えられないと言うまでもない。
+        if input.busy && summary.total > 0 {
             let note = if input.gripping {
                 properties::GRIP_BUSY_NOTE
             } else {
@@ -370,48 +384,45 @@ impl PropertiesPanel {
             return commands;
         };
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                show_header(ui, &summary);
-                show_layer_row(
-                    ui,
-                    input.doc,
-                    input.selection,
-                    &summary,
-                    layer,
-                    input.busy,
-                    &mut commands,
-                );
-                ui.separator();
-                let others = texts.as_deref().and_then(|ids| ids.get(1..));
-                let others = others.unwrap_or_default();
-                if self.others != others {
-                    self.others = others.to_vec();
-                    self.discard_edit();
-                }
-                if let Some(ids) = &texts {
-                    let command = self.content.show(ui, input.doc, ids, !input.busy);
-                    commands.extend(command);
-                    if !is_dimension {
-                        show_align_row(ui, input, ids, &mut commands);
-                    }
-                }
-                if summary.total == 1 {
-                    self.show_items(ui, input, last_preview.first(), &mut commands);
-                } else if let Some(ids) = &texts {
-                    let (kind, fields) = if is_dimension {
-                        (Kind::Dimension, COMMON_DIMENSION_FIELDS)
-                    } else {
-                        (Kind::Text, COMMON_TEXT_FIELDS)
-                    };
-                    self.show_common_items(ui, input, ids, kind, &fields, &mut commands);
-                } else {
-                    // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
-                    self.discard_edit();
-                    ui.weak(MULTI_NOTE);
-                }
-            });
+        show_header(ui, &summary);
+        show_layer_row(
+            ui,
+            input.doc,
+            input.selection,
+            &summary,
+            layer,
+            input.busy,
+            &mut commands,
+        );
+        ui.separator();
+        let others = texts.as_deref().and_then(|ids| ids.get(1..));
+        let others = others.unwrap_or_default();
+        if self.others != others {
+            self.others = others.to_vec();
+            self.discard_edit();
+        }
+        if let Some(ids) = &texts {
+            let command = self.content.show(ui, input.doc, ids, !input.busy);
+            commands.extend(command);
+            if !is_dimension {
+                show_align_row(ui, input, ids, &mut commands);
+            }
+        }
+        if summary.total == 1 {
+            self.show_items(ui, input, last_preview.first(), &mut commands);
+        } else if let Some(ids) = &texts {
+            let (kind, fields) = if is_dimension {
+                (Kind::Dimension, COMMON_DIMENSION_FIELDS)
+            } else {
+                (Kind::Text, COMMON_TEXT_FIELDS)
+            };
+            self.show_common_items(ui, input, ids, kind, &fields, &mut commands);
+        } else {
+            // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
+            self.discard_edit();
+            ui.weak(MULTI_NOTE);
+        }
+
         commands
     }
 
