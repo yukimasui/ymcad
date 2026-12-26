@@ -243,18 +243,13 @@ impl Strokes {
         self.lines.len() + self.arcs.len() + self.fills.len()
     }
 
-    /// どれかの線か塗りまでの距離。
-    fn dist_to(&self, p: Point2) -> f64 {
-        let lines = self.lines.iter().map(|l| l.dist_to(p));
-        let arcs = self.arcs.iter().map(|a| a.dist_to(p));
-        let fills = self.fills.iter().map(|ring| {
-            if fill::is_inside(std::slice::from_ref(ring), p) {
-                0.0
-            } else {
-                ring.dist_to(p)
-            }
-        });
-        lines.chain(arcs).chain(fills).fold(f64::INFINITY, f64::min)
+    /// どれかの線か塗りが、`p` から `max` 以内にあるか。1 つ見つかれば終わる（絵の線は、たいてい線どうしで合う）。
+    fn reaches(&self, p: Point2, max: f64) -> bool {
+        let is_filled = |ring: &Polyline| fill::is_inside(std::slice::from_ref(ring), p);
+        self.lines.iter().any(|l| l.dist_to(p) <= max)
+            || self.arcs.iter().any(|a| a.dist_to(p) <= max)
+            || self.fills.iter().any(|ring| ring.dist_to(p) <= max)
+            || self.fills.iter().any(is_filled)
     }
 
     fn ends(&self) -> Vec<Point2> {
@@ -275,7 +270,7 @@ impl Strokes {
             let middles: Vec<f64> = at.windows(2).map(|w| f64::midpoint(w[0], w[1])).collect();
             at.into_iter()
                 .chain(middles)
-                .all(|t| other.dist_to(point(t)) <= max)
+                .all(|t| other.reaches(point(t), max))
         };
         let edges = self.fills.iter().flat_map(Polyline::segments);
         let edges = edges.map(|edge| Line::new(edge.start(), edge.end()));
