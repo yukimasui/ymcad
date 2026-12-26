@@ -52,8 +52,7 @@ fn it_answers_the_same_before_or_after_selecting() {
     press(&mut h, egui::Key::Enter);
     settle(&mut h);
     let expected = "線分: レイヤ「壁」・色 3 番（レイヤの色）・線種 実線\n  \
-        始点 100.0000,100.0000  終点 130.0000,140.0000  長さ 50.0000  角度 53.1301°  \
-        中点 115.0000,120.0000";
+        始点 100,100  終点 130,140  長さ 50  角度 53.1301°  中点 115,120";
     assert_eq!(answers(&h), [expected]);
     assert_eq!(h.state().session.active_command(), None);
 
@@ -148,4 +147,34 @@ fn a_component_tells_its_parameters() {
         Some("  パラメータ: 幅 1200.5  両開き 偽  高さ （値を決められません）"),
         "{answer}"
     );
+}
+
+/// 寸法の尺度は、読む形で出す。回して 0 からわずかにずれた座標は 0 と出す。
+#[test]
+fn numbers_have_no_trailing_zeros() {
+    use cad_core::{DimShape, DimStyle, Dimension};
+
+    let mut h = app();
+    hover(&mut h, P1);
+    let shape = DimShape::Linear {
+        a: Point2::new(0.0, 0.0),
+        b: Point2::new(4000.0, 0.0),
+        angle: None,
+        line_at: Point2::new(0.0, 500.0),
+    };
+    let style = DimStyle {
+        scale: 100.0,
+        ..DimStyle::default()
+    };
+    let dimension = Geometry::Dimension(Box::new(Dimension::new(shape, style)));
+    let end = Point2::new(1.0 / 3.0e12, 4000.0);
+    let almost = Geometry::Line(Line::new(Point2::ORIGIN, end));
+    let shapes = [dimension, almost].map(|g| Entity::new(g, LayerId::ZERO));
+    add(&mut h, shapes.to_vec());
+    run(&mut h, "SELECTALL");
+    run(&mut h, "LIST");
+    let answer = answers(&h).pop().expect("答え");
+    assert!(answer.contains("  尺度 1:100  "), "{answer}");
+    assert!(answer.contains("  終点 0,4000  長さ 4000  "), "{answer}");
+    assert!(!answer.contains(".0"), "{answer}");
 }

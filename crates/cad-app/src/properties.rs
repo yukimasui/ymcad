@@ -125,16 +125,21 @@ impl Item {
     }
 
     /// 数値で編集できる項目。表示は [`display_value`]（角度は度に `°` を付ける）。
-    fn number(label: &'static str, geom: &Geometry, field: Field) -> Self {
+    fn number(
+        label: &'static str,
+        geom: &Geometry,
+        field: Field,
+        write: fn(f64) -> String,
+    ) -> Self {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
         let value = if field == Field::TextWrapWidth {
-            fmt_wrap(v)
+            fmt_wrap(v, write)
         } else if field == Field::DimDecimals {
             format!("{v:.0}")
         } else if field.is_angle() {
-            fmt_deg(v)
+            fmt_deg(v, write)
         } else {
-            fmt_num(v)
+            write(v)
         };
         Self {
             label,
@@ -176,6 +181,14 @@ pub fn fmt_short(v: f64) -> String {
     }
 }
 
+/// [`fmt_num`] の末尾の 0 を落とす。[`fmt_short`] と違い、0 と見分けられない値は 0 と書く。計算の丸めで
+/// 0 からわずかにずれた座標に使う（回した図形の座標が `0.00000000000001` になると読めない）。
+#[must_use]
+pub fn fmt_trimmed(v: f64) -> String {
+    let s = fmt_num(v);
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// [`fmt_short`] で長くなりすぎる値は、指数で表す。幅の決まった欄とプロンプトに使う（`1` の後に 0 が
 /// 300 個並ぶと、画面の外まで広がる）。
 #[must_use]
@@ -195,10 +208,9 @@ pub fn fmt_compact(v: f64) -> String {
     }
 }
 
-/// 度の値を `45.0000°` の形で表示する（正規化はしない）。
-#[must_use]
-pub fn fmt_deg(deg: f64) -> String {
-    format!("{}°", fmt_num(deg))
+/// 度の値を `45.0000°` の形で表示する（正規化はしない）。数の書き方は `write`。
+fn fmt_deg(deg: f64, write: fn(f64) -> String) -> String {
+    format!("{}°", write(deg))
 }
 
 /// 面積を計算できない図形の、面積の欄に出す文字。
@@ -209,9 +221,9 @@ pub const NO_WRAP: &str = "なし";
 
 /// 折り返しの幅。0 は「折り返さない」。
 #[must_use]
-pub fn fmt_wrap(v: f64) -> String {
+pub fn fmt_wrap(v: f64, write: fn(f64) -> String) -> String {
     if v > 0.0 {
-        fmt_num(v)
+        write(v)
     } else {
         NO_WRAP.to_owned()
     }
@@ -249,8 +261,14 @@ fn yes_no(b: bool) -> String {
 /// 計画の表の「編集」列の項目には [`Editor`] が付く。角度は表示も編集も度。
 #[must_use]
 pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
+    items_with(geom, defs, fmt_num)
+}
+
+/// [`items`] の、数の書き方を `write` にしたもの。
+#[must_use]
+pub fn items_with(geom: &Geometry, defs: &DefinitionTable, write: fn(f64) -> String) -> Vec<Item> {
     use Field as F;
-    let num = |label, field| Item::number(label, geom, field);
+    let num = |label, field| Item::number(label, geom, field, write);
     match geom {
         Geometry::Line(l) => {
             let mid = l.midpoint();
@@ -261,8 +279,8 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 num("終点 Y", F::LineEndY),
                 num("長さ", F::LineLength),
                 num("角度", F::LineAngle),
-                Item::new("中点 X", fmt_num(mid.x)),
-                Item::new("中点 Y", fmt_num(mid.y)),
+                Item::new("中点 X", write(mid.x)),
+                Item::new("中点 Y", write(mid.y)),
             ]
         }
         Geometry::Circle(c) => {
@@ -270,10 +288,10 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 num("中心 X", F::CenterX),
                 num("中心 Y", F::CenterY),
                 num("半径", F::Radius),
-                Item::new("直径", fmt_num(c.radius * 2.0)),
-                Item::new("円周", fmt_num(std::f64::consts::TAU * c.radius)),
+                Item::new("直径", write(c.radius * 2.0)),
+                Item::new("円周", write(std::f64::consts::TAU * c.radius)),
             ];
-            rows.extend(area_item(geom));
+            rows.extend(area_item(geom, write));
             rows
         }
         Geometry::Arc(a) => vec![
@@ -282,8 +300,8 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("半径", F::Radius),
             num("開始角", F::ArcStart),
             num("終了角", F::ArcEnd),
-            Item::new("掃引角", fmt_deg(a.sweep().to_degrees())),
-            Item::new("弧長", fmt_num(a.length())),
+            Item::new("掃引角", fmt_deg(a.sweep().to_degrees(), write)),
+            Item::new("弧長", write(a.length())),
         ],
         Geometry::Polyline(p) => {
             // 頂点数は表示だけ（ADR-0040。束縛が頂点を添字で指すため、数は変えない）。
@@ -302,8 +320,8 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             } else {
                 Item::new("閉じ", yes_no(p.closed))
             });
-            v.push(Item::new("長さ", fmt_num(p.length())));
-            v.extend(area_item(geom));
+            v.push(Item::new("長さ", write(p.length())));
+            v.extend(area_item(geom, write));
             v
         }
         Geometry::Xline(_) => vec![
@@ -343,8 +361,8 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 rows.push(num("角度", F::HatchAngle));
                 rows.push(num("間隔", F::HatchSpacing));
             }
-            rows.extend(area_item(geom));
-            rows.push(Item::new("周の長さ", fmt_num(h.perimeter())));
+            rows.extend(area_item(geom, write));
+            rows.push(Item::new("周の長さ", write(h.perimeter())));
             rows
         }
         // 中身と揃えは `properties_text.rs` が出す。
@@ -361,9 +379,9 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
 }
 
 /// 面積の行。閉じていない図形には無い。
-fn area_item(geom: &Geometry) -> Option<Item> {
+fn area_item(geom: &Geometry, write: fn(f64) -> String) -> Option<Item> {
     let area = area_of(geom)?;
-    let value = area.map_or_else(|_| TOO_COMPLEX.to_owned(), fmt_num);
+    let value = area.map_or_else(|_| TOO_COMPLEX.to_owned(), write);
     Some(Item::new("面積", value))
 }
 
@@ -692,7 +710,7 @@ mod tests {
     /// 丸めると 360 や -0 になる値を、`360.0000°` や `-0.0000` で見せない。
     #[test]
     fn rounding_never_shows_360_or_negative_zero() {
-        let fmt_angle = |rad: f64| fmt_deg(crate::properties_edit::display_deg(rad));
+        let fmt_angle = |rad: f64| fmt_deg(crate::properties_edit::display_deg(rad), fmt_num);
         // 360° のすぐ手前（丸めると 360.0000 になる）と、0 のすぐ手前の負の値。
         assert_eq!(fmt_angle(-f64::MIN_POSITIVE), "0.0000°");
         assert_eq!(fmt_angle(std::f64::consts::TAU), "0.0000°");
@@ -703,6 +721,15 @@ mod tests {
         assert_eq!(fmt_num(-f64::MIN_POSITIVE), "0.0000");
         assert_eq!(fmt_num(-0.0), "0.0000");
         assert_eq!(fmt_num(-2.5), "-2.5000");
+        let trimmed = [
+            (100.0, "100"),
+            (-2.5, "-2.5"),
+            (0.0, "0"),
+            (1.0 / 3.0e9, "0"),
+        ];
+        for (v, text) in trimmed {
+            assert_eq!(fmt_trimmed(v), text);
+        }
     }
 
     #[test]
