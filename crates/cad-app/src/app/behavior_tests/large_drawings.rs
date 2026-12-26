@@ -5,10 +5,13 @@
 //! ```
 //!
 //! 図形の数は `YMCAD_COUNTS`（例: `10000,100000`）、中身は `YMCAD_CONTENTS`（例: `Lines,Mixed`）で絞れる。
-//! どれも CPU を使った時間で、何回か測ったうちの小さいほう。「1 コマ」は、画面の部品と図形を並べるまでと、
-//! egui が三角形にするまでの合計。GPU へ送って描く時間は入らない。
+//! 何回か測ったうちの小さいほうで、「1 コマ」は、画面の部品と図形を並べるまでと、egui が三角形にするまでの
+//! 合計。GPU へ送って描く時間は入らない。
+//!
+//! 前後を比べるのは、画面のスレッドが CPU を使った時間（ほかのプログラムが動いていてもぶれにくい）。
+//! 手分けしたほかのスレッドの時間は入らないので、待たされる長さは「経過」で見る。こちらは空いたマシンで測る。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cad_core::geom::Point2;
 use cad_core::{dxf, native, Document};
@@ -32,6 +35,15 @@ struct Row {
     ui: f64,
     /// egui が三角形にするまで。
     triangles: f64,
+    /// 両方の、経過した時間。
+    elapsed: f64,
+}
+
+/// `f` を `times` 回呼び、1 回あたりの、CPU を使った時間と経過した時間 [ms]。
+fn timed(times: u32, f: impl FnMut()) -> (f64, f64) {
+    let from = Instant::now();
+    let cpu = average_time(times, f);
+    (ms(cpu), ms(from.elapsed() / times))
 }
 
 struct Table(Vec<Row>);
@@ -41,24 +53,30 @@ fn ms(time: Duration) -> f64 {
 }
 
 impl Table {
-    fn add(&mut self, what: &str, (ui, triangles): (f64, f64)) {
-        let what = what.to_owned();
+    /// `runs` は、部品を並べるまでと、三角形にするまで。いちばん小さいものを採る。
+    fn add(&mut self, what: &str, runs: &[[(f64, f64); 2]]) {
+        let least = |of: fn(&[(f64, f64); 2]) -> f64| {
+            let by_time = |a: &&_, b: &&_| of(a).total_cmp(&of(b));
+            runs.iter().min_by(by_time).expect("1 回は測った")
+        };
+        let [ui, triangles] = least(|[ui, triangles]| ui.0 + triangles.0);
+        let elapsed = |[ui, triangles]: &[(f64, f64); 2]| ui.1 + triangles.1;
         self.0.push(Row {
-            what,
-            ui,
-            triangles,
+            what: what.to_owned(),
+            ui: ui.0,
+            triangles: triangles.0,
+            elapsed: elapsed(least(elapsed)),
         });
     }
 
     /// コマでない処理。
     fn once<R>(&mut self, what: &str, mut f: impl FnMut() -> R) {
-        let times = (0..REPEATS).map(|_| {
+        let runs = (0..REPEATS).map(|_| {
             let mut made = Vec::new();
             // 捨てる時間は入れない。
-            average_time(3, || made.push(f()))
+            [timed(3, || made.push(f())), (0.0, 0.0)]
         });
-        let best = times.min().expect("3 回");
-        self.add(what, (ms(best), 0.0));
+        self.add(what, &runs.collect::<Vec<_>>());
     }
 
     /// 続けて何度も起こせる 1 コマ。`act` には何回目かを渡す。
@@ -69,15 +87,14 @@ impl Table {
         mut act: impl FnMut(&mut Harness<'_, CadApp>, u32),
     ) {
         let mut i = 0;
-        let batches = (0..REPEATS).map(|_| {
-            let ui = average_time(BATCH, || {
+        let runs = (0..REPEATS).map(|_| {
+            let ui = timed(BATCH, || {
                 i += 1;
                 act(h, i);
             });
-            (ms(ui), tessellate(h))
+            [ui, tessellate(h)]
         });
-        let best = batches.min_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
-        self.add(what, best.expect("3 回"));
+        self.add(what, &runs.collect::<Vec<_>>());
     }
 
     /// 1 回だけ起こせる 1 コマ。
@@ -88,18 +105,17 @@ impl Table {
         act: impl FnOnce(&mut Harness<'_, CadApp>),
     ) {
         let mut act = Some(act);
-        let ui = average_time(1, || (act.take().expect("1 回だけ"))(h));
-        self.add(what, (ms(ui), tessellate(h)));
+        let ui = timed(1, || (act.take().expect("1 回だけ"))(h));
+        self.add(what, &[[ui, tessellate(h)]]);
     }
 }
 
-fn tessellate(h: &Harness<'_, CadApp>) -> f64 {
+fn tessellate(h: &Harness<'_, CadApp>) -> (f64, f64) {
     let mut copies: Vec<_> = (0..3).map(|_| h.output().shapes.clone()).collect();
-    let time = average_time(3, || {
+    timed(3, || {
         let shapes = copies.pop().expect("3 回ぶん");
         assert!(!h.ctx.tessellate(shapes, 1.0).is_empty());
-    });
-    ms(time)
+    })
 }
 
 fn replace(h: &mut Harness<'_, CadApp>, next: Document) {
@@ -395,9 +411,12 @@ fn table() {
                     what,
                     ui,
                     triangles,
+                    elapsed,
                 } = row;
                 let total = ui + triangles;
-                println!("{total:>9.1} ms （{ui:>8.1} + {triangles:>6.1}） {what}");
+                println!(
+                    "{total:>9.1} ms （{ui:>8.1} + {triangles:>6.1}） {what}、経過 {elapsed:.1}"
+                );
             }
         }
     }
