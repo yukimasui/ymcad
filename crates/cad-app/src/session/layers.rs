@@ -47,6 +47,24 @@ pub struct Isolation {
     to: LayerId,
 }
 
+/// 絞る前の控えと現在レイヤの、ある 1 手の前か後の姿。取り消し・やり直しで戻す。
+#[derive(Clone, Debug)]
+pub(super) struct View {
+    isolation: Option<Isolation>,
+    /// 実際に現在レイヤだったもの。
+    current: LayerId,
+    /// その手の反対の側の現在レイヤ。今もこれなら `current` に戻し、替わっていたら本人の選んだものを残す。
+    opposite: LayerId,
+}
+
+/// 手で全部を表示して終わった絞り。その表示を取り消したら、また戻せるようにする。
+#[derive(Clone, Debug)]
+pub(super) struct Ended {
+    /// 終わらせた手の前の、取り消しの履歴の長さ。
+    depth: usize,
+    isolation: Isolation,
+}
+
 /// 隠れているレイヤの枚数。
 #[must_use]
 pub fn hidden_count(doc: &Document) -> usize {
@@ -133,12 +151,11 @@ impl Session {
 
         let on = shows.iter().map(|id| (*id, LayerSwitch::Visible(true)));
         let off = hides.iter().map(|id| (*id, LayerSwitch::Visible(false)));
-        if !self.switch(ISOLATE, on.chain(off).collect(), Some(next), doc) {
+        if !self.switch(ISOLATE, on.chain(off).collect(), Some(next), to, doc) {
             return;
         }
         let mut note = format!("レイヤ{}だけを表示しています", unseen::names(doc, keep));
         if to != current {
-            self.put_current(to, doc);
             note += &format!("。現在レイヤは{}にしました", name_of(to, doc));
         }
         self.cmdline.info(note + "（もう一度 LAYISO で元に戻す）");
@@ -155,7 +172,10 @@ impl Session {
             return;
         };
         let current = doc.layers().current();
-        let back = old.visible.contains(&old.from) || is_visible(old.from, doc);
+        // 絞っている間に消されたレイヤへは戻せない。
+        let exists = |id: LayerId| doc.layers().get(id).is_some();
+        let back =
+            exists(old.from) && (old.visible.contains(&old.from) || is_visible(old.from, doc));
         let current = if current == old.to && back {
             old.from
         } else {
@@ -165,10 +185,8 @@ impl Session {
         let shows = shows.map(|id| (*id, LayerSwitch::Visible(true)));
         let hides = old.shown.iter().filter(|id| **id != current);
         let hides = hides.map(|id| (*id, LayerSwitch::Visible(false)));
-        let exists = |(id, _): &(LayerId, _)| doc.layers().get(*id).is_some();
-        let changes = shows.chain(hides).filter(exists).collect();
-        if self.switch(RESTORE, changes, None, doc) {
-            self.put_current(current, doc);
+        let changes = shows.chain(hides).filter(|(id, _)| exists(*id));
+        if self.switch(RESTORE, changes.collect(), None, current, doc) {
             self.cmdline.info("レイヤの表示を、絞る前に戻しました");
         }
     }
@@ -181,28 +199,70 @@ impl Session {
         let count = shows.len();
         if count == 0 {
             self.cmdline.info("隠れているレイヤはありません");
-        } else if self.switch(SHOW_ALL, shows, None, doc) {
+        } else if self.switch(SHOW_ALL, shows, None, doc.layers().current(), doc) {
             self.cmdline
                 .info(format!("隠れていたレイヤ {count} 枚を表示しました"));
         }
     }
 
-    /// まとめて切り替えて、絞る前の控えを `next` にする。できたかを返す。
+    /// まとめて切り替えて、絞る前の控えを `next`、現在レイヤを `to` にする。できたかを返す。
     fn switch(
         &mut self,
         name: &'static str,
         changes: Vec<(LayerId, LayerSwitch)>,
         next: Option<Isolation>,
+        to: LayerId,
         doc: &mut Document,
     ) -> bool {
         let before = doc.revision();
+        let from = doc.layers().current();
+        // 適用した後の「絞りは終わったか」の判定に、前の控えを使わせない。
+        let old = self.isolation.take();
         self.apply_external(Box::new(SwitchLayers::new(name, changes)), doc);
         let applied = doc.revision() != before;
-        if applied {
-            let old = std::mem::replace(&mut self.isolation, next.clone());
-            self.isolations.push(old, next);
+        if !applied {
+            self.isolation = old;
+            return false;
         }
-        applied
+        self.isolation.clone_from(&next);
+        self.put_current(to, doc);
+        let to = doc.layers().current();
+        let view = |isolation, current, opposite| {
+            Some(View {
+                isolation,
+                current,
+                opposite,
+            })
+        };
+        self.isolations
+            .push(view(old, from, to), view(next, to, from));
+        true
+    }
+
+    /// 隠したものが手で全部表示されていたら、絞りを終える（直前の手を適用した後に呼ぶ）。
+    ///
+    /// 控えを残すと、後で別のレイヤを隠したときに、`LAYISO` が「絞る」でなく「戻す」になる。
+    pub(super) fn end_isolation_if_shown(&mut self, doc: &Document) {
+        if self.can_restore_layers(doc) {
+            return;
+        }
+        let Some(isolation) = self.isolation.take() else {
+            return;
+        };
+        let depth = doc.history().len().saturating_sub(1);
+        // やり直せなくなった手の分は、もう使わない。
+        self.ended.retain(|ended| ended.depth < depth);
+        self.ended.push(Ended { depth, isolation });
+    }
+
+    /// 絞りを終わらせた手が取り消されていたら、また戻せるようにする。
+    fn resume_isolation(&mut self, doc: &Document) {
+        let depth = doc.history().len();
+        if self.isolation.is_none() {
+            if let Some(ended) = self.ended.pop_if(|ended| ended.depth == depth) {
+                self.isolation = Some(ended.isolation);
+            }
+        }
     }
 
     /// 現在レイヤを替えて、そう知らせる（LAYMCUR）。
@@ -237,27 +297,25 @@ impl Session {
         doc: &mut Document,
     ) {
         if [ISOLATE, RESTORE, SHOW_ALL].contains(&name) {
-            let now = match cmd {
+            let view = match cmd {
                 Immediate::Undo => self.isolations.undo(),
                 _ => self.isolations.redo(),
             };
-            let was = std::mem::replace(&mut self.isolation, now.clone());
-            // 絞っている間は `to`、外では、相手の `from`。
-            let place = |own: &Option<Isolation>, other: &Option<Isolation>| {
-                let inside = own.as_ref().map(|i| i.to);
-                inside.or(other.as_ref().map(|i| i.from))
-            };
-            let current = doc.layers().current();
-            if let (Some(old), Some(new)) = (place(&was, &now), place(&now, &was)) {
-                if current == old && is_visible(new, doc) {
-                    self.put_current(new, doc);
+            if let Some(view) = view {
+                self.isolation = view.isolation;
+                if doc.layers().current() == view.opposite && is_visible(view.current, doc) {
+                    self.put_current(view.current, doc);
                 }
             }
         }
-        let current = doc.layers().current();
-        if shown != Some(current) || is_visible(current, doc) {
-            return;
+        match cmd {
+            Immediate::Undo => self.resume_isolation(doc),
+            _ => self.end_isolation_if_shown(doc),
         }
+        // 現在レイヤごと消えると、レイヤ 0 が代わりになる。それも隠れていることがある。
+        let Some(shown) = shown.filter(|_| !is_visible(doc.layers().current(), doc)) else {
+            return;
+        };
         let next = {
             let layers = doc.layers();
             let usable = Some(layers.current_on_open(None)).filter(|id| is_visible(*id, doc));
@@ -266,10 +324,12 @@ impl Session {
         };
         if let Some(id) = next {
             self.put_current(id, doc);
-            self.cmdline.info(format!(
-                "現在レイヤが隠れたので、{}に替えました",
-                name_of(id, doc)
-            ));
+            let why = match doc.layers().get(shown) {
+                Some(_) => "現在レイヤが隠れたので",
+                None => "現在レイヤが無くなり、レイヤ 0 も隠れているので",
+            };
+            self.cmdline
+                .info(format!("{why}、{}に替えました", name_of(id, doc)));
         }
     }
 
@@ -304,9 +364,9 @@ impl Session {
             self.select_whole(*id);
         }
         self.record_selecting(before, false, doc);
-        self.cmdline.info(format!(
-            "レイヤ{name}の図形 {} 個を選びました",
-            on_layer.len()
-        ));
+        // グループの一員なら、ほかのレイヤの図形も一緒に選ばれる。
+        let count = self.selection.len();
+        self.cmdline
+            .info(format!("レイヤ{name}の図形を選びました（選択 {count} 個）"));
     }
 }

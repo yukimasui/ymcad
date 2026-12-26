@@ -188,7 +188,9 @@ pub struct Session {
     /// レイヤを絞る前の表示。絞っている間だけ `Some`。
     isolation: Option<layers::Isolation>,
     /// 絞った・戻した記録。取り消したときに `isolation` も戻す。
-    isolations: EditHistory<layers::Isolation>,
+    isolations: EditHistory<layers::View>,
+    /// 手で全部を表示して終わった絞り。
+    ended: Vec<layers::Ended>,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -270,6 +272,7 @@ impl Session {
             edit_history: EditHistory::default(),
             isolation: None,
             isolations: EditHistory::default(),
+            ended: Vec::new(),
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -535,7 +538,9 @@ impl Session {
         let layers_before = layers_of(&ids_before, doc);
         // `revalidate` はツールを中断することがあるので、実行中だったかは適用の前に見る。
         let was_idle = self.tool.is_none();
-        self.apply(cmd, name, doc);
+        if self.apply(cmd, name, doc) {
+            self.end_isolation_if_shown(doc);
+        }
         self.revalidate(doc, selected_before);
         if was_idle && name == MOVE_TO_LAYER_COMMAND && !self.note_moved_out(&ids_before, doc) {
             self.note_moved(&ids_before, &layers_before, doc);
@@ -633,6 +638,7 @@ impl Session {
         self.edit_history = EditHistory::default();
         self.isolation = None;
         self.isolations = EditHistory::default();
+        self.ended.clear();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
         self.shown_grips.clear();
