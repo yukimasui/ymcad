@@ -74,6 +74,7 @@ mod text_entry;
 mod text_rescue;
 mod trim_preview;
 mod trim_trace;
+mod typed_then_click;
 mod unseen;
 mod view_moves;
 mod window_select;

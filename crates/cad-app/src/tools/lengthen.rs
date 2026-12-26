@@ -36,6 +36,10 @@ enum Way {
     Total,
 }
 
+/// 残した数字は、端を指した後の「足す長さ」として、知らないうちに使われてしまう。
+const TYPED_TOO_EARLY: &str =
+    "打った数字はまだ使いません。消して端の側をクリックするか、D か T で長さを決めてください";
+
 const BOUND_END: &str = "この端は式で決まっているので、動かせません";
 
 impl LengthenTool {
@@ -120,6 +124,9 @@ impl LengthenTool {
         at: Point2,
         ctx: &ToolCtx<'_>,
     ) -> Result<StepOutcome, String> {
+        if ctx.typed.is_some() {
+            return Err(TYPED_TOO_EARLY.to_owned());
+        }
         if let Some(reach) = self.fixed(&ctx.settings) {
             return Self::apply(id, Self::plan(id, at, reach, ctx), ctx);
         }
@@ -213,7 +220,7 @@ impl Tool for LengthenTool {
     }
 
     fn click_confirms_typed(&self) -> bool {
-        self.held.is_some()
+        self.held.is_some() || self.asks.is_some()
     }
 
     fn distance_now(&self, cursor: Option<Point2>, ctx: &ToolCtx<'_>) -> Option<f64> {
@@ -314,6 +321,9 @@ impl Tool for LengthenTool {
         ctx: &mut PreviewCtx<'_>,
     ) -> Result<Option<EntityPreview>, String> {
         let ctx = &ctx.tool;
+        if ctx.typed.is_some() {
+            return Err(TYPED_TOO_EARLY.to_owned());
+        }
         let Some(reach) = self.fixed(&ctx.settings) else {
             return self.usable(id, ctx).map(|()| None);
         };
