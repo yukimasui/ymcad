@@ -38,6 +38,8 @@
 
 mod build;
 mod curve;
+mod dim_style;
+mod dimension;
 mod hatch;
 mod leader;
 mod linetype;
@@ -54,7 +56,7 @@ mod xform;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use leader::DimStyles;
+use dim_style::DimStyles;
 use linetype::Linetypes;
 use looks::OwnLooks;
 use lost::Kinds;
@@ -566,6 +568,7 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
             "LAYER" => out.layers.extend(build_layer_record(&record.attrs)?),
             "LTYPE" => out.linetypes.add(&record.attrs),
             "DIMSTYLE" => reader.dim_styles.add(&record),
+            "BLOCK_RECORD" => reader.dim_styles.add_block(&record),
             "STYLE" => reader.text_styles.add(&record),
             _ => {}
         }
@@ -695,7 +698,7 @@ enum RawShape {
     /// ブロック参照。
     Insert(InsertRecord),
     /// 絵をブロックに描いてある図形（寸法・表）。置いた所の図形として、ばらの線と文字で出す。
-    Picture(InsertRecord),
+    Picture(InsertRecord, Option<Box<dimension::Proposal>>),
 }
 
 impl RawShape {
@@ -704,7 +707,7 @@ impl RawShape {
     /// 参照をたどる所は、ここを通す。`Insert` だけを見ると、自分を指す寸法のような循環を見落とす。
     fn reference(&self) -> Option<&InsertRecord> {
         match self {
-            Self::Insert(rec) | Self::Picture(rec) => Some(rec),
+            Self::Insert(rec) | Self::Picture(rec, _) => Some(rec),
             Self::Geom(_) | Self::Lines(_) => None,
         }
     }
@@ -720,7 +723,7 @@ impl RawShape {
                 Self::Lines(lines.iter().map(|geom| geom.mirrored(&Y_AXIS)).collect())
             }
             Self::Insert(rec) => Self::Insert(rec.mirrored()),
-            Self::Picture(rec) => Self::Picture(rec.mirrored()),
+            Self::Picture(rec, _) => Self::Picture(rec.mirrored(), None),
         }
     }
 }
@@ -1024,7 +1027,7 @@ fn parse_polyline(
     for &p in &record.attrs {
         // 頂点に太さが無いときの既定の太さ（始点側・終点側）。
         if matches!(p.code, 40 | 41) {
-            common.looks.is_wide |= parse_f64_pair(p)? > 0.0;
+            common.looks.width = common.looks.width.max(parse_f64_pair(p)?);
         }
     }
 
@@ -1038,7 +1041,7 @@ fn parse_polyline(
             match p.code {
                 10 => x = parse_f64_pair(p)?,
                 20 => y = parse_f64_pair(p)?,
-                40 | 41 => common.looks.is_wide |= parse_f64_pair(p)? > 0.0,
+                40 | 41 => common.looks.width = common.looks.width.max(parse_f64_pair(p)?),
                 42 => bulge = parse_bulge(p, tally)?,
                 70 => vertex_flags = parse_i32_pair(p)?,
                 _ => {}
@@ -1112,7 +1115,7 @@ fn parse_lwpolyline(
                 }
             }
             // 頂点ごとの太さ（始点側・終点側）と、全体で一定の太さ。
-            40 | 41 | 43 => common.looks.is_wide |= parse_f64_pair(p)? > 0.0,
+            40 | 41 | 43 => common.looks.width = common.looks.width.max(parse_f64_pair(p)?),
             _ => {}
         }
     }
@@ -1266,7 +1269,7 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         // 頂点や面の数が壊れていると、線が 1 本も引けない。
         RawShape::Lines(lines) => !lines.is_empty() && lines.iter().all(range::is_sound),
         // 参照先の大きさが分かってから調べる。
-        RawShape::Insert(_) | RawShape::Picture(_) => true,
+        RawShape::Insert(_) | RawShape::Picture(..) => true,
     };
     if !is_sound {
         tally.broken.add(kind);

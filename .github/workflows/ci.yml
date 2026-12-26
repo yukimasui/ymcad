@@ -138,6 +138,7 @@ jobs:
               ("刻みの数が合わない", "\n73\n4\n", "\n73\n3\n"),
               ("刻みの合計が合わない", "\n40\n50.8", "\n40\n50.9"),
               ("定義の無い書体", "\nSTYLE\n2\nYMCAD\n", "\nSTYLE\n2\nOTHER\n"),
+              ("拡張データの名前 YMCAD が APPID の表に無い", "\nAPPID\n2\nYMCAD\n", "\nAPPID\n2\nOTHER\n"),
               ("TEXT の ['11', '21'] が無い", "\n11\n15.000000000000\n21\n40.000000000000\n", "\n999\n注釈\n999\n注釈\n"),
               ("LTYPE の表が LAYER の表より後ろ", "\n0\nTABLE\n2\nLTYPE\n", "\n0\nTABLE\n2\nLAYER\n0\nENDTAB\n0\nTABLE\n2\nLTYPE\n"),
           ]

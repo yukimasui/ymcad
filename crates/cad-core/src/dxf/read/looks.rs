@@ -69,8 +69,8 @@ pub(super) struct OwnLooks {
     is_transparent: bool,
     /// 線種の尺度（48）が、図面全体の尺度のままでない。
     is_scaled: bool,
-    /// 太さのあるポリライン。
-    pub is_wide: bool,
+    /// ポリラインの太さの、いちばん太い所。
+    pub width: f64,
     /// 色の指定（420）を、近い番号の色にした。
     pub is_recolored: bool,
     /// 色が BYBLOCK。
@@ -216,7 +216,7 @@ impl Looks {
         }
         self.thick += usize::from(own.is_thick);
         self.transparent += usize::from(own.is_transparent);
-        self.wide += usize::from(own.is_wide);
+        self.wide += usize::from(own.width > 0.0);
         self.recolored += usize::from(own.is_recolored);
         self.byblock += usize::from(own.is_byblock && !is_byblock_shown);
         if own.text != 0 {

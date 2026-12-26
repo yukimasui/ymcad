@@ -1,0 +1,545 @@
+//! DXF の寸法を、寸法の図形として読むこと（Issue #9、ADR-0085）。
+
+use cad_core::command::{AddEntities, DefineComponent, MoveEntities, SetDrawingSettings};
+use cad_core::dimension::ArrowShape;
+use cad_core::dxf::read::{self, ReadReport};
+use cad_core::dxf::write;
+use cad_core::geom::tolerance::{eq_angle, eq_len};
+use cad_core::geom::{Point2, Vec2};
+use cad_core::settings::DrawingSettings;
+use cad_core::{
+    ColorSpec, DimShape, DimStyle, Dimension, Document, Entity, Geometry, Instance, LayerId,
+    Placement,
+};
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+// ---- ymcad が書いたファイル ----------------------------------------------------
+
+fn boxed(dim: &Dimension) -> Entity {
+    Entity::new(Geometry::Dimension(Box::new(dim.clone())), LayerId::ZERO)
+}
+
+fn drawing(dims: &[Dimension]) -> Document {
+    let mut doc = Document::new();
+    let entities = dims.iter().map(boxed).collect();
+    doc.apply(Box::new(AddEntities::many("DIM", entities)))
+        .unwrap();
+    doc
+}
+
+fn dimensions(doc: &Document) -> Vec<Dimension> {
+    let geoms = doc.entities().iter().map(|(_, e)| &e.geom);
+    let dims = geoms.filter_map(|g| match g {
+        Geometry::Dimension(d) => Some((**d).clone()),
+        _ => None,
+    });
+    dims.collect()
+}
+
+fn reopened(doc: &Document) -> ReadReport {
+    let report = write::write_to_string(doc);
+    read::read_from_bytes(&report.bytes()).expect("読める").0
+}
+
+/// 画面に出るもの（線・矢印・文字）が、同じ所にあるか。
+fn looks_the_same(a: &Dimension, b: &Dimension) -> bool {
+    let points = |d: &Dimension| -> Vec<Point2> {
+        let parts = d.parts();
+        let lines = parts.lines.iter().flat_map(|l| [l.a, l.b]);
+        let fills = parts.fills.iter().flat_map(|f| f.outline(0.1));
+        let arcs = parts.arcs.iter();
+        let arcs = arcs.flat_map(|a| [a.start_point(), a.point_at(0.5), a.end_point()]);
+        lines.chain(fills).chain(arcs).collect()
+    };
+    let (x, y) = (points(a), points(b));
+    let [s, t] = [a, b].map(|d| d.parts().text);
+    // 角度の寸法は、測る点の順が入れ替わることがある。
+    let is_inside = |x: &[Point2], y: &[Point2]| x.iter().all(|p| y.iter().any(|q| p.eq_tol(*q)));
+    s.content == t.content
+        && s.position.eq_tol(t.position)
+        && eq_len(s.height, t.height)
+        && eq_angle(s.rotation, t.rotation)
+        && x.len() == y.len()
+        && is_inside(&x, &y)
+        && is_inside(&y, &x)
+}
+
+fn width(x: f64, length: f64) -> DimShape {
+    DimShape::Linear {
+        a: p(x, 0.0),
+        b: p(x + length, 3.0),
+        angle: Some(0.0),
+        line_at: p(x, 10.0),
+    }
+}
+
+/// 全部の種類。
+fn kinds() -> [DimShape; 6] {
+    let center = p(1.0, 2.0);
+    let angular = |arc_at| DimShape::Angular {
+        vertex: p(0.0, 0.0),
+        a: p(20.0, 0.0),
+        b: p(3.0, 20.0),
+        arc_at,
+    };
+    [
+        width(0.0, 1234.5),
+        DimShape::Linear {
+            a: p(0.0, 0.0),
+            b: p(30.0, 40.0),
+            angle: None,
+            line_at: p(-8.0, 6.0),
+        },
+        DimShape::Radius {
+            center,
+            on: p(31.0, 22.0),
+        },
+        DimShape::Diameter {
+            center,
+            on: p(31.0, 22.0),
+        },
+        angular(p(15.0, 15.0)),
+        angular(p(-15.0, -15.0)),
+    ]
+}
+
+/// ymcad が書いた寸法は、開き直しても寸法のまま。値も位置も見た目も、絵には出ない設定も変わらない。
+#[test]
+fn our_own_dimensions_come_back_as_they_were() {
+    let mut dims = Vec::new();
+    for shape in kinds() {
+        for (n, arrow) in (0u8..).zip(ArrowShape::ALL) {
+            let mut dim = Dimension::new(shape, DimStyle::default());
+            dim.style.arrow = arrow;
+            dims.push(dim.clone());
+            dim.style = DimStyle {
+                text_height: 3.0,
+                arrow_size: 1.7,
+                ext_offset: 0.0,
+                scale: 0.3,
+                decimals: n,
+                angle_decimals: n + 1,
+                trim_zeros: n % 2 == 0,
+                thousands: true,
+                measure_factor: 2.0,
+                ..dim.style
+            };
+            dim.text = Some("4-<> {穴}\nあけ".to_owned());
+            dims.push(dim.clone());
+            dim.text_at = Some(p(17.0, 31.0));
+            dims.push(dim);
+        }
+    }
+    // 測る点の間が狭く、矢印が外を向くもの。
+    dims.push(Dimension::new(width(0.0, 4.0), DimStyle::default()));
+    let doc = drawing(&dims);
+    let report = reopened(&doc);
+    assert_eq!(report.warnings, Vec::<String>::new());
+    assert_eq!(report.lost, []);
+    let after = dimensions(&report.document);
+    assert_eq!(after.len(), dims.len());
+    for (before, after) in dims.iter().zip(&after) {
+        assert!(looks_the_same(before, after), "{before:?}\n{after:?}");
+        assert_eq!(before.style, after.style);
+        assert_eq!(before.text_at.is_some(), after.text_at.is_some());
+    }
+    // もう 1 回書いても、寸法のまま。
+    assert_eq!(
+        dimensions(&reopened(&report.document).document).len(),
+        dims.len()
+    );
+}
+
+/// 絵に出ない設定を書いていない、前の版の ymcad のファイルも、見た目の同じ寸法で開く。
+#[test]
+fn files_from_older_versions_keep_their_look() {
+    let dims: Vec<Dimension> = kinds()
+        .into_iter()
+        .zip(
+            [ArrowShape::Oblique, ArrowShape::Dot, ArrowShape::Open]
+                .into_iter()
+                .cycle(),
+        )
+        .map(|(shape, arrow)| {
+            let style = DimStyle {
+                arrow,
+                decimals: 3,
+                thousands: true,
+                ..DimStyle::default()
+            };
+            Dimension::new(shape, style)
+        })
+        .collect();
+    let text = write::write_to_string(&drawing(&dims)).text;
+    let rows: Vec<&str> = text.lines().collect();
+    let old = rows
+        .chunks(2)
+        .filter(|pair| !matches!(pair[0].trim(), "1001" | "1070"));
+    let old: String = old
+        .map(|pair| format!("{}\n{}\n", pair[0], pair[1]))
+        .collect();
+    assert_ne!(old.len(), text.len());
+    let after = dimensions(&read_ok(&old).document);
+    assert_eq!(after.len(), dims.len());
+    for (before, after) in dims.iter().zip(&after) {
+        assert!(looks_the_same(before, after), "{before:?}\n{after:?}");
+    }
+}
+
+/// 開いた図面でこれから置く寸法も、その図面の寸法と同じ見た目になる。寸法が無ければ決めない。
+#[test]
+fn new_dimensions_follow_the_ones_in_the_file() {
+    let scaled = |scale| DimStyle {
+        scale,
+        ..DimStyle::default()
+    };
+    let dims = [50.0, 100.0, 100.0].map(|scale| Dimension::new(width(0.0, 9000.0), scaled(scale)));
+    let mut doc = drawing(&dims);
+    // 図面の設定は、DXF に書く所が無い。
+    let settings = DrawingSettings {
+        dim_style: Some(scaled(7.0)),
+    };
+    doc.apply(Box::new(SetDrawingSettings::new("DIM", settings)))
+        .unwrap();
+    let mut opened = reopened(&doc).document;
+    assert_eq!(opened.settings().dim_style, Some(scaled(100.0)));
+    assert!(!opened.is_dirty());
+    assert_eq!(
+        opened.undo().unwrap(),
+        None,
+        "開いただけなら、取り消すものは無い"
+    );
+    assert_eq!(
+        reopened(&Document::new()).document.settings().dim_style,
+        None
+    );
+}
+
+// ---- ほかの CAD のファイル -----------------------------------------------------
+
+/// グループコード 1 組。
+fn g(code: i32, v: impl std::fmt::Display) -> String {
+    format!("{code}\n{v}\n")
+}
+
+/// 点 1 つ。`code` は x のグループコード。
+fn at(code: i32, x: f64, y: f64) -> String {
+    g(code, x) + &g(code + 10, y)
+}
+
+fn section(name: &str, body: &str) -> String {
+    g(0, "SECTION") + &g(2, name) + body + &g(0, "ENDSEC")
+}
+
+fn read_ok(text: &str) -> ReadReport {
+    read::read_from_str(text).expect("読めるはず")
+}
+
+/// `styles` の表と `blocks` のある図面。
+fn file(styles: &str, blocks: &str, entities: &str) -> ReadReport {
+    let table = g(0, "TABLE") + &g(2, "DIMSTYLE") + styles + &g(0, "ENDTAB");
+    read_ok(
+        &(section("TABLES", &table)
+            + &section("BLOCKS", blocks)
+            + &section("ENTITIES", entities)
+            + &g(0, "EOF")),
+    )
+}
+
+fn block(name: &str, body: &str) -> String {
+    g(0, "BLOCK") + &g(2, name) + &g(70, 1) + &at(10, 0.0, 0.0) + body + &g(0, "ENDBLK")
+}
+
+fn line(from: (f64, f64), to: (f64, f64)) -> String {
+    g(0, "LINE") + &g(8, "0") + &at(10, from.0, from.1) + &at(11, to.0, to.1)
+}
+
+/// 文字の高さ 2.5、斜線の矢印（長さ 2）、桁は 1 つ。
+fn style(name: &str, extra: &str) -> String {
+    let sizes = [
+        (41, 2.0),
+        (42, 1.0),
+        (44, 1.5),
+        (140, 2.5),
+        (142, 1.0),
+        (147, 0.5),
+    ];
+    let sizes: String = sizes.map(|(code, v)| g(code, v)).concat();
+    g(0, "DIMSTYLE") + &g(2, name) + &sizes + &g(77, 1) + &g(271, 1) + extra
+}
+
+/// (`x`, 0) から幅 40 の寸法。
+fn dim_40(x: f64, block: &str, extra: &str) -> String {
+    let points = at(10, x + 40.0, 10.0) + &at(13, x, 0.0) + &at(14, x + 40.0, 0.0);
+    g(0, "DIMENSION") + &g(8, "0") + &g(2, block) + &g(3, "S") + &g(70, 0) + &points + extra
+}
+
+/// `dim_40` の絵。`value` は文字、`lift` は文字を上げる量。
+fn picture_40(x: f64, value: &str, lift: f64) -> String {
+    let tick = |x: f64| line((x - 1.0, 9.0), (x + 1.0, 11.0));
+    let text = g(0, "MTEXT") + &at(10, x + 20.0, 11.75 + lift) + &g(40, 2.5) + &g(71, 5);
+    line((x, 1.0), (x, 11.5))
+        + &line((x + 40.0, 1.0), (x + 40.0, 11.5))
+        + &line((x, 10.0), (x + 40.0, 10.0))
+        + &tick(x)
+        + &tick(x + 40.0)
+        + &text
+        + &g(8, "0")
+        + &g(1, value)
+}
+
+fn count(report: &ReadReport) -> usize {
+    dimensions(&report.document).len()
+}
+
+/// 絵と同じに見える寸法だけを、寸法にする。値・文字の場所・線・色のどれかが違えば、絵のまま。
+#[test]
+fn only_dimensions_that_match_their_picture_become_dimensions() {
+    let one = |picture: &str, extra: &str| {
+        file(
+            &style("S", ""),
+            &block("*D1", picture),
+            &dim_40(0.0, "*D1", extra),
+        )
+    };
+    let same = one(&picture_40(0.0, "40", 0.0), "");
+    assert_eq!(count(&same), 1);
+    assert_eq!(same.warnings, Vec::<String>::new());
+    assert_eq!(same.lost, []);
+    assert!(same.document.groups().is_empty());
+
+    let whole = picture_40(0.0, "40", 0.0);
+    let without_a_line = whole.replacen(&line((0.0, 1.0), (0.0, 11.5)), "", 1);
+    assert_ne!(whole, without_a_line);
+    for (why, picture) in [
+        ("値", picture_40(0.0, "41", 0.0)),
+        ("小数点", picture_40(0.0, "40,0", 0.0)),
+        ("分数", picture_40(0.0, "3'-4\"", 0.0)),
+        ("線が無い", without_a_line),
+        ("線が多い", whole.clone() + &line((50.0, 0.0), (60.0, 0.0))),
+        (
+            "塗った矢印",
+            whole.clone()
+                + &g(0, "SOLID")
+                + &at(10, 0.0, 10.0)
+                + &at(11, 2.0, 10.3)
+                + &at(12, 2.0, 9.7),
+        ),
+        ("色", whole + &g(62, 3)),
+    ] {
+        let report = one(&picture, "");
+        assert_eq!(count(&report), 0, "{why}");
+        assert_eq!(report.document.groups().iter().count(), 1, "{why}");
+        assert_eq!(
+            report.warnings,
+            ["寸法 1 件は、線と文字のまとまりにしました"]
+        );
+    }
+    // 動かした文字は、動かした所にある。
+    let moved = one(&picture_40(0.0, "40", 9.0), "");
+    let moved = &dimensions(&moved.document)[0];
+    assert!(moved.parts().text.position.dist(p(20.0, 20.75)) < 0.25);
+}
+
+/// 上書きと、文字の前後に付ける字。寸法ごとに違う見た目を、そのまま持つ。
+#[test]
+fn each_dimension_keeps_its_own_style() {
+    let own =
+        |body: &str| g(1001, "ACAD") + &g(1000, "DSTYLE") + &g(1002, "{") + body + &g(1002, "}");
+    // 測った長さの 25 倍。
+    let factor = own(&(g(1070, 144) + &g(1040, 25.0)));
+    let blocks = block("*D1", &picture_40(0.0, "40", 0.0))
+        + &block("*D2", &picture_40(100.0, "1000", 0.0))
+        + &block("*D3", &picture_40(200.0, "4-40 穴", 0.0));
+    let dims = dim_40(0.0, "*D1", "")
+        + &dim_40(100.0, "*D2", &factor)
+        + &dim_40(200.0, "*D3", &g(1, "4-<> 穴"));
+    let report = file(&style("S", ""), &blocks, &dims);
+    let dims = dimensions(&report.document);
+    let labels: Vec<String> = dims.iter().map(Dimension::label).collect();
+    assert_eq!(labels, ["40", "1000", "4-40 穴"]);
+    assert!(eq_len(dims[1].style.measure_factor, 25.0));
+    assert_eq!(dims[2].text.as_deref(), Some("4-<> 穴"));
+}
+
+/// 一部だけが寸法になったら、両方の数を知らせる。上書きで失うのは、線と文字になったものだけ。
+#[test]
+fn the_notice_tells_how_many_became_dimensions() {
+    let blocks = block("*D1", &picture_40(0.0, "40", 0.0))
+        + &block("*D2", &picture_40(100.0, "1'-4\"", 0.0));
+    let dims = dim_40(0.0, "*D1", "") + &dim_40(100.0, "*D2", "");
+    let report = file(&style("S", ""), &blocks, &dims);
+    assert_eq!(
+        report.warnings,
+        ["寸法 1 件は、線と文字のまとまりにしました（ほかの寸法 1 件は、寸法として読み込みました）"]
+    );
+    let lost: Vec<(&str, usize)> = report.lost.iter().map(|l| (&*l.name, l.count)).collect();
+    assert_eq!(lost, [("寸法", 1)]);
+}
+
+/// 絵の無いファイルの寸法も出る。値の書き方が分からないもの（フィートなど）は、読めない種類のまま。
+#[test]
+fn dimensions_without_a_picture_are_drawn() {
+    let plain = file(&style("S", ""), "", &dim_40(0.0, "*D1", ""));
+    assert_eq!(count(&plain), 1);
+    assert_eq!(dimensions(&plain.document)[0].label(), "40.0");
+    assert_eq!(plain.warnings, Vec::<String>::new());
+    let feet = file(&style("S", &g(277, 4)), "", &dim_40(0.0, "*D1", ""));
+    assert!(feet.document.entities().is_empty());
+    assert_eq!(feet.unread["DIMENSION"], 1);
+
+    // 2 本の線の間の角度。弧の点（16）のある側を測る。
+    let lines = at(13, 0.0, 0.0) + &at(14, 20.0, 0.0) + &at(15, 0.0, 5.0) + &at(10, 0.0, 20.0);
+    let angle = |x, y| {
+        let dim = g(0, "DIMENSION") + &g(3, "S") + &g(70, 2) + &lines + &at(16, x, y);
+        dimensions(&file(&style("S", ""), "", &dim).document)[0].clone()
+    };
+    assert_eq!(angle(10.0, 10.0).label(), "90.0°");
+    let other_side = angle(-10.0, 10.0);
+    assert!(other_side.bbox().min.x < -9.0 && other_side.bbox().max.x < 9.0);
+}
+
+/// ブロックの中の寸法。1 つの倍率で置いたものは、置いた絵と同じ値と大きさの寸法になる。いろいろな倍率で
+/// 置いたもの・縦横の倍率が違うものは、どれも同じ値の絵なので、線と文字のまま。
+#[test]
+fn dimensions_in_blocks_show_what_the_file_shows() {
+    let insert = |x: f64, sx: f64, sy: f64| {
+        g(0, "INSERT") + &g(2, "PART") + &at(10, x, 0.0) + &g(41, sx) + &g(42, sy)
+    };
+    let blocks = block("*D1", &picture_40(0.0, "40", 0.0));
+    let part = g(0, "BLOCK") + &g(2, "PART") + &at(10, 0.0, 0.0);
+    let blocks = blocks + &part + &dim_40(0.0, "*D1", "") + &g(0, "ENDBLK");
+    let open = |inserts: &str| file(&style("S", ""), &blocks, inserts);
+    // 画面に出る文字の、中身・高さ・種類。
+    let shown = |report: &ReadReport| -> Vec<(String, f64, bool)> {
+        let doc = &report.document;
+        let geoms = doc.entities().iter().flat_map(|(_, e)| match &e.geom {
+            Geometry::Instance(i) => cad_core::component::resolve(i, doc.definitions()),
+            other => vec![other.clone()],
+        });
+        let texts = geoms.filter_map(|g| match g {
+            Geometry::Dimension(d) => Some((d.label(), d.parts().text.height, true)),
+            Geometry::Text(t) => Some((t.content, t.height, false)),
+            _ => None,
+        });
+        texts.collect()
+    };
+    let large = open(&(insert(0.0, 3.0, 3.0) + &insert(500.0, 3.0, 3.0)));
+    assert_eq!(shown(&large), vec![("40".to_owned(), 7.5, true); 2]);
+    let both = shown(&open(&(insert(0.0, 1.0, 1.0) + &insert(500.0, 2.0, 2.0))));
+    assert_eq!(
+        both,
+        [("40".to_owned(), 2.5, false), ("40".to_owned(), 5.0, false)]
+    );
+    let stretched = shown(&open(&insert(0.0, 1.0, 2.0)));
+    assert_eq!(stretched.len(), 1);
+    assert!(!stretched[0].2);
+    // 置いていないブロックは、そのままの大きさ。
+    let unused = open("");
+    let definition = unused.document.definitions().iter().next().unwrap().1;
+    assert!(matches!(
+        definition.entities[..],
+        [Entity {
+            geom: Geometry::Dimension(_),
+            ..
+        }]
+    ));
+}
+
+/// 壊れた値・自分を指す絵・深い入れ子でも落ちず、図面を壊さない。
+#[test]
+fn broken_dimensions_do_not_break_the_drawing() {
+    let good = picture_40(0.0, "40", 0.0);
+    let to_self = block("*D1", &dim_40(0.0, "*D1", ""));
+    let insert = |name: &str| g(0, "INSERT") + &g(2, name) + &at(10, 0.0, 0.0);
+    let loops = block("*D1", &(good.clone() + &insert("A")))
+        + &block("A", &insert("B").repeat(100))
+        + &block("B", &insert("A").repeat(100));
+    let dim = dim_40(0.0, "*D1", "");
+    for (blocks, dim) in [
+        (to_self, dim.clone()),
+        (loops, dim.clone()),
+        (block("*D1", &good.repeat(500)), dim.clone()),
+        (block("*D1", &good), dim.replace("40\n", "nan\n")),
+        (String::new(), dim.replace("40\n", "nan\n")),
+        (String::new(), dim.replace("40\n", "1e300\n")),
+        (String::new(), dim.replace("40\n", "0\n") + &g(1, " ")),
+    ] {
+        let report = file(&style("S", ""), &blocks, &dim);
+        assert_eq!(count(&report), 0, "{:?}", report.warnings);
+        let bbox = report.document.bbox();
+        assert!(bbox.is_empty() || bbox.max.x.is_finite() && bbox.max.x < 1000.0);
+    }
+    // 見た目の値が壊れていても、大きさ 0 の文字や矢印は作らない。
+    for code in [40, 41, 140, 144] {
+        for value in ["nan", "-1", "0", "1e300"] {
+            let broken = style("S", "") + &g(code, value);
+            file(&broken, "", &dim_40(0.0, "*D1", ""));
+        }
+    }
+}
+
+/// 開いた寸法は、ふつうの寸法として動く。ブロック参照の中でない寸法の値は、動かしても変わらない。
+#[test]
+fn a_dimension_from_a_file_can_be_edited() {
+    let blocks = block("*D1", &picture_40(0.0, "40", 0.0));
+    let mut doc = file(&style("S", ""), &blocks, &dim_40(0.0, "*D1", "")).document;
+    let ids: Vec<_> = doc.entities().ids().collect();
+    let step = Vec2::new(5.0, 0.0);
+    doc.apply(Box::new(MoveEntities::new("MOVE", ids, step)))
+        .unwrap();
+    let moved = &dimensions(&doc)[0];
+    assert_eq!(moved.label(), "40");
+    assert!(moved.parts().text.position.dist(p(25.0, 11.75)) < 0.25);
+}
+
+/// 反転して置いたコンポーネントの中の寸法も、寸法のまま。
+#[test]
+fn mirrored_components_keep_their_dimensions() {
+    let mut doc = Document::new();
+    let dim = Dimension::new(width(0.0, 50.0), DimStyle::default());
+    let define = DefineComponent::new("C", "PART", Point2::ORIGIN, vec![boxed(&dim)]);
+    doc.apply(Box::new(define)).unwrap();
+    let id = doc.definitions().by_name("PART").unwrap();
+    for (x, turn, scale) in [(0.0, 0.0, 1.0), (300.0, 0.4, 2.0)] {
+        let place = Placement::new(p(x, 0.0), turn, scale, true).unwrap();
+        let geom = Geometry::Instance(Instance::new(id, place));
+        let entity = Entity::new(geom, LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+            .unwrap();
+    }
+    let shown = |doc: &Document| -> Vec<Dimension> {
+        let entities = doc.entities().iter();
+        let parts = entities.flat_map(|(_, e)| match &e.geom {
+            Geometry::Instance(i) => cad_core::component::resolve(i, doc.definitions()),
+            _ => Vec::new(),
+        });
+        let dims = parts.filter_map(|g| match g {
+            Geometry::Dimension(d) => Some(*d),
+            _ => None,
+        });
+        dims.collect()
+    };
+    let (before, after) = (shown(&doc), shown(&reopened(&doc).document));
+    assert_eq!(after.len(), 2);
+    for (before, after) in before.iter().zip(&after) {
+        assert!(looks_the_same(before, after), "{before:?}\n{after:?}");
+    }
+}
+
+/// 色とレイヤは、絵のもの。
+#[test]
+fn the_color_comes_from_the_picture() {
+    let red = picture_40(0.0, "40", 0.0).replace("8\n0\n", "8\n0\n62\n1\n");
+    let report = file(
+        &style("S", ""),
+        &block("*D1", &red),
+        &dim_40(0.0, "*D1", ""),
+    );
+    let (_, entity) = report.document.entities().iter().next().unwrap();
+    assert!(matches!(entity.geom, Geometry::Dimension(_)));
+    assert_eq!(entity.color, ColorSpec::Aci(cad_core::AciColor(1)));
+}
