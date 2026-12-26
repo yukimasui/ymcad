@@ -188,6 +188,8 @@ pub struct ToolCtx<'a> {
     ///
     /// 数値や空の `Enter` で、向きや側をカーソルから決めるのに使う。
     pub cursor: Option<Point2>,
+    /// 最後に描いた円弧の、描き始めの点。
+    pub drawn_from: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     pub snapped: Option<SnapKind>,
     /// 指しているのが、2 点の中点（`M2P`）か。
@@ -310,6 +312,15 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     fn prompt_with(&self, _settings: &ToolSettings) -> String {
         self.prompt()
     }
+
+    /// 描き始めの点。円弧の図形は描いた向きを持たないので、描き終えたときに `Session` が控える
+    /// （[`ToolCtx::drawn_from`]）。
+    fn drawn_from(&self) -> Option<Point2> {
+        None
+    }
+
+    /// 図面の上のカーソル（吸い付く前）が動いた。打ちかけの文字や固定した値がある間は呼ばれない。
+    fn follow(&mut self, _cursor: Point2) {}
 
     /// 相対座標入力（`@100,50`）の基準となる直前の点。
     fn last_point(&self) -> Option<Point2> {

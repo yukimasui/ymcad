@@ -274,7 +274,7 @@ pub fn tab_of(name: &str) -> Option<usize> {
         .position(|t| t.groups.iter().any(|g| g.commands.contains(&button)))
 }
 
-/// リボンのどこにあるか（`ホーム → 修正 → TRIM の ▾`）。置いていなければ `None`。
+/// リボンのどこにあるか（`ホーム → 修正 → TRIM（右下の三角）`）。置いていなければ `None`。
 #[must_use]
 pub fn place_of(name: &str) -> Option<String> {
     if QUICK_ACCESS.contains(&name) {
@@ -286,7 +286,7 @@ pub fn place_of(name: &str) -> Option<String> {
         .iter()
         .flat_map(|t| t.groups.iter().map(move |g| (t, g)));
     let (tab, group) = groups.find(|(_, g)| g.commands.contains(&button))?;
-    let mark = menu.map_or("", |_| " の ▾");
+    let mark = menu.map_or("", |_| "（右下の三角）");
     Some(format!("{} → {} → {button}{mark}", tab.title, group.title))
 }
 
@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(tab_of("QUIT"), None);
         let place = |name| place_of(name).unwrap_or_default();
         assert_eq!(place("MOVE"), "ホーム → 修正 → MOVE");
-        assert_eq!(place("BREAK"), "ホーム → 修正 → TRIM の ▾");
+        assert_eq!(place("BREAK"), "ホーム → 修正 → TRIM（右下の三角）");
         assert_eq!(place("UNDO"), "タブの右隣");
         assert_eq!(place("QUIT"), "");
     }

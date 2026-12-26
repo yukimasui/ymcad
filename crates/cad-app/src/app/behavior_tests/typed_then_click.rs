@@ -417,8 +417,9 @@ fn every_stage_that_starts_with_text_is_checked() {
     }
     found.sort_unstable();
     let expected = [
-        // `Tool::first_text` を入れる所と、計算できない式を戻す所。
+        // `Tool::first_text` を入れる所と、計算できない式を戻す所・画面下のボタンで決まらなかった値を戻す所。
         ("session.rs", "cmdline.offer_text("),
+        ("session.rs", "cmdline.put_back("),
         ("session.rs", "cmdline.put_back("),
         // 置いた寸法のダブルクリック。
         ("session/typing.rs", "cmdline.offer_text("),

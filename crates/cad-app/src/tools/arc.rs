@@ -41,7 +41,14 @@ enum ArcState {
     /// 3 点指定の終点待ち。
     Until { start: Point2, through: Point2 },
     /// 直前の線から続ける。`dir` の向きに出て、着く点を待っている。
-    Continuing { start: Point2, dir: Vec2 },
+    ///
+    /// `other` … カーソルが図面の外にあるうちに始めた（ボタンを押した）ときの、円弧の反対の端。カーソルが
+    /// そちらに近づいたら入れ替える（[`Tool::follow`]）。
+    Continuing {
+        start: Point2,
+        dir: Vec2,
+        other: Option<(Point2, Vec2)>,
+    },
     /// 中心待ち。
     Center,
     /// 中心が決まり、始点待ち。
@@ -64,19 +71,43 @@ enum ArcState {
     },
 }
 
-/// `Enter` で続ける相手の終わりと、その向き。
+/// `Enter` で続ける相手の終わりから、続ける段階。
 ///
 /// いちばん後に描いた線分・円弧・開いたポリライン。円弧の図形は描いた向きを持たないので、`cursor` に近い
-/// ほうの端にする（どちらから続くかは、クリックの前にラバーバンドで見える）。
-fn loose_end(ctx: &ToolCtx<'_>) -> Option<(Point2, Vec2)> {
+/// ほうの端にする（どちらから続くかは、クリックの前にラバーバンドで見える）。カーソルが図面の外なら
+/// （リボンや画面下のボタンを押した）、描き終わった端にして、カーソルが来たら近いほうへ替える。
+fn loose_end(ctx: &ToolCtx<'_>) -> Option<ArcState> {
+    let from = |(start, dir)| ArcState::Continuing {
+        start,
+        dir,
+        other: None,
+    };
     let of = |geom: &Geometry| match geom {
-        Geometry::Line(l) => Some((l.b, l.dir()?)),
-        Geometry::Polyline(p) if !p.closed => Some((p.vertices.last()?.point, p.end_direction()?)),
+        Geometry::Line(l) => Some(from((l.b, l.dir()?))),
+        Geometry::Polyline(p) if !p.closed => {
+            Some(from((p.vertices.last()?.point, p.end_direction()?)))
+        }
         Geometry::Arc(a) => {
-            let (first, last) = (a.start_point(), a.end_point());
-            let is_first = ctx.cursor.is_some_and(|c| c.dist(first) < c.dist(last));
-            let (end, turn) = if is_first { (first, -1.0) } else { (last, 1.0) };
-            Some((end, (end - a.center).normalized()?.perp() * turn))
+            let leaving = |end: Point2, turn: f64| {
+                let dir = (end - a.center).normalized()?.perp() * turn;
+                Some((end, dir))
+            };
+            let first = leaving(a.start_point(), -1.0)?;
+            let last = leaving(a.end_point(), 1.0)?;
+            let is_first = match ctx.cursor {
+                Some(c) => c.dist(first.0) < c.dist(last.0),
+                None => ctx.drawn_from.is_some_and(|from| from.eq_tol(last.0)),
+            };
+            let ((start, dir), other) = if is_first {
+                (first, last)
+            } else {
+                (last, first)
+            };
+            Some(ArcState::Continuing {
+                start,
+                dir,
+                other: ctx.cursor.is_none().then_some(other),
+            })
         }
         _ => None,
     };
@@ -186,6 +217,29 @@ impl Tool for ArcTool {
         }
     }
 
+    fn drawn_from(&self) -> Option<Point2> {
+        match self.state {
+            ArcState::Until { start, .. }
+            | ArcState::Continuing { start, .. }
+            | ArcState::Sweeping { start, .. }
+            | ArcState::Bulging { start, .. } => Some(start),
+            _ => None,
+        }
+    }
+
+    fn follow(&mut self, cursor: Point2) {
+        if let ArcState::Continuing {
+            start,
+            dir,
+            other: Some(other),
+        } = &mut self.state
+        {
+            if cursor.dist(other.0) < cursor.dist(*start) {
+                (*start, *dir, *other) = (other.0, other.1, (*start, *dir));
+            }
+        }
+    }
+
     /// 中心のまわりを回るときと、ふくらみを決めるときは、指した点に向かう線を引いていない。
     fn snap_base(&self) -> Option<SnapBase> {
         match self.state {
@@ -267,8 +321,8 @@ impl Tool for ArcTool {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
             StepInput::Enter if self.state == ArcState::Start => match loose_end(ctx) {
-                Some((start, dir)) => {
-                    self.state = ArcState::Continuing { start, dir };
+                Some(state) => {
+                    self.state = state;
                     StepOutcome::Continue
                 }
                 None => StepOutcome::Reject(NOTHING_TO_CONTINUE.to_owned()),
@@ -338,7 +392,7 @@ impl ArcTool {
             (ArcState::Until { start, through }, Some(to)) => {
                 Arc::from_3_points(start, through, to).ok_or(COLLINEAR)
             }
-            (ArcState::Continuing { start, dir }, Some(to)) => {
+            (ArcState::Continuing { start, dir, .. }, Some(to)) => {
                 ArcSegment::bulge_tangent(start, dir, to)
                     .and_then(|bulge| arc_of_bulge(start, to, bulge))
                     .ok_or(STRAIGHT)

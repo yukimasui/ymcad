@@ -189,8 +189,8 @@ fn a_half_typed_value_is_neither_lost_nor_carried_over() {
         run(&mut h, "R");
         let was = button(&h, "Enter で 10 のまま");
         type_text(&mut h, "7");
-        assert_eq!(button(&h, "Enter で入力を確定"), was, "場所は同じ");
-        choose(&mut h, "Enter で入力を確定");
+        assert_eq!(button(&h, "Enter で確定"), was, "場所は同じ");
+        choose(&mut h, "Enter で確定");
         assert!(
             h.state().session.prompt().contains("半径(R)=7"),
             "{}",
@@ -270,4 +270,22 @@ fn choices_open_beside_the_cursor_with_shift_and_the_right_button() {
     right_click(&mut h, P2);
     assert!(!h.state().context_menu.is_open());
     assert!(!h.state().session.has_active_tool(), "Enter で終わった");
+}
+
+/// 長さだけを打って「Enter で確定」を押すと、カーソルが図面の外で向きが決まらない。断って、文字は残す。
+#[test]
+fn a_length_that_needs_the_cursor_is_kept_when_the_button_is_pressed() {
+    for dynamic in [true, false] {
+        let mut h = app_with_dynamic(dynamic);
+        run(&mut h, "LINE");
+        click(&mut h, P1);
+        hover(&mut h, P2);
+        type_text(&mut h, "50");
+        choose(&mut h, "Enter で確定");
+        assert_eq!(typed(&h), "50", "{dynamic}");
+        assert_eq!(error_texts(&h).len(), 1, "{dynamic}");
+        hover(&mut h, P2);
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(lines(&h).len(), 1, "{dynamic}: 図面の上なら決まる");
+    }
 }

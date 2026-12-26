@@ -625,6 +625,13 @@ impl CommandLine {
         self.recent_error = None;
     }
 
+    /// いまの操作を断ったか（[`Self::dismiss_error`] の後に、エラーを出したか）。
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        let last = self.recent_error.as_ref();
+        last.is_some_and(|e| e.kind == LineKind::Error)
+    }
+
     /// 動的入力（カーソル横の入力欄）がオンか。
     #[must_use]
     pub fn is_dynamic(&self) -> bool {

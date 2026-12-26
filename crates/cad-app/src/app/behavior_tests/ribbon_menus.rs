@@ -185,3 +185,108 @@ fn a_command_from_a_menu_marks_its_tab() {
     press_tab(&mut h, TABS[1].title);
     assert_eq!(marked_tabs(&h), [TABS[0].title]);
 }
+
+/// 100,150 → 150,200 → 200,150 と、時計回りに描いた円弧。
+fn clockwise_arc() -> Harness<'static, CadApp> {
+    let mut h = wide();
+    for text in ["ARC", "100,150", "150,200", "200,150"] {
+        run(&mut h, text);
+    }
+    h
+}
+
+fn at(h: &Harness<'_, CadApp>, x: f64, y: f64) -> egui::Pos2 {
+    h.state().viewport.model_to_screen(Point2::new(x, y))
+}
+
+fn last_arc(h: &Harness<'_, CadApp>) -> cad_core::geom::Arc {
+    let shapes = h.state().doc.entities().iter();
+    let arcs = shapes.filter_map(|(_, e)| match &e.geom {
+        cad_core::Geometry::Arc(a) => Some(*a),
+        _ => None,
+    });
+    arcs.last().expect("円弧")
+}
+
+/// ▾ と画面下のボタンの、両方の続け方。
+const CONTINUES: [fn(&mut Harness<'_, CadApp>); 2] = [
+    |h| {
+        open_menu(h, "ARC");
+        pick(h, "直前の線から続ける");
+    },
+    |h| {
+        run(h, "ARC");
+        let button =
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Enter で直前の線から続ける");
+        let at = button.rect().center();
+        click(h, at);
+    },
+];
+
+/// **時計回りに描いた円弧も、ボタンで続けると、描き終わった端から続く。**
+#[test]
+fn a_clockwise_arc_continues_from_where_it_ended() {
+    let mut unseen = 0;
+    for start in CONTINUES {
+        let mut h = clockwise_arc();
+        start(&mut h);
+        // メニューが閉じた所は図面の上なので、そこから近い端になる。画面下のボタンは図面の外。
+        if h.state().cursor_model.is_none() {
+            let from = h.state().session.last_point().expect("続ける段階");
+            assert!(from.dist(Point2::new(200.0, 150.0)) < 0.01, "{from:?}");
+            unseen += 1;
+        }
+        let to = at(&h, 260.0, 150.0);
+        click(&mut h, to);
+        let arc = last_arc(&h);
+        let center = Point2::new(230.0, 150.0);
+        assert!(arc.center.dist(center) < 1.0, "{arc:?}");
+        assert!((arc.radius - 30.0).abs() < 1.0, "{arc:?}");
+    }
+    assert_eq!(unseen, 1, "画面下のボタン");
+}
+
+/// ボタンで始めた後は、カーソルに近い端へ替わる。値を打っている間と、図面の上の `Enter` では替わらない。
+#[test]
+fn the_end_to_continue_from_follows_the_cursor() {
+    let from = |h: &Harness<'_, CadApp>| h.state().session.last_point().expect("続ける段階").x;
+    for start in CONTINUES {
+        let mut h = clockwise_arc();
+        start(&mut h);
+        let (left, right) = (at(&h, 60.0, 150.0), at(&h, 260.0, 150.0));
+        hover(&mut h, left);
+        assert!((from(&h) - 100.0).abs() < 0.01);
+        hover(&mut h, right);
+        assert!((from(&h) - 200.0).abs() < 0.01);
+        type_text(&mut h, "50");
+        hover(&mut h, left);
+        assert!((from(&h) - 200.0).abs() < 0.01, "打った値を捨てない");
+        assert_eq!(h.state().session.cmdline.input(), "50");
+    }
+    let mut h = clockwise_arc();
+    let (left, right) = (at(&h, 60.0, 150.0), at(&h, 260.0, 150.0));
+    run(&mut h, "ARC");
+    hover(&mut h, left);
+    press(&mut h, egui::Key::Enter);
+    hover(&mut h, right);
+    assert!((from(&h) - 100.0).abs() < 0.01, "選んだ端のまま");
+}
+
+/// ボタンの説明にメニューの中身が出て、▾ へ移ると、▾ の説明に替わる。
+#[test]
+fn the_tooltip_tells_what_is_in_the_menu() {
+    let mut h = wide();
+    let shown = |h: &Harness<'_, CadApp>, text: &str| h.query_all_by_label_contains(text).count();
+    let center = button_center(&h, "TRIM");
+    hover(&mut h, center);
+    h.run_steps(60);
+    assert_eq!(shown(&h, "打つ: TR"), 1);
+    assert_eq!(shown(&h, "右クリック: 2 点の間を消す（BREAK）"), 1);
+    let menus = &h.state().ribbon.probe().menus;
+    let arrow = menus.iter().find(|(name, _)| *name == "TRIM");
+    let arrow = arrow.expect("▾").1.center();
+    hover(&mut h, arrow);
+    h.run_steps(60);
+    assert_eq!(shown(&h, "打つ: TR"), 0, "ボタンの説明は消える");
+    assert_eq!(shown(&h, "ボタンの右クリックでも開く"), 1);
+}

@@ -553,10 +553,14 @@ impl Ribbon {
             egui::Popup::open_id(ui.ctx(), popup);
         }
         // 開いている間は、説明をメニューに重ねない。
+        //
+        // egui の説明は、一度出ると、ボタンの範囲を出るまで残る。▾ はボタンの中にあるので、▾ の上では
+        // ボタンの説明のほうを止める。
         let (response, arrow) = if was_open {
             (response, arrow)
+        } else if arrow.contains_pointer() {
+            (response, arrow.on_hover_text(menu_tooltip(menu)))
         } else {
-            let arrow = arrow.on_hover_text(MENU_TOOLTIP);
             (with_tooltip(response, name), arrow)
         };
         let picked = show_menu(&arrow, menu);
@@ -624,8 +628,19 @@ fn mark_width(name: &str) -> f32 {
     layout::menu_of(name).map_or(0.0, |_| MENU_MARK_WIDTH)
 }
 
+/// メニューの中身を 1 行にしたもの。
+fn menu_contents(menu: &MenuSpec) -> String {
+    let items = menu.items.iter().map(|item| match item {
+        MenuItem::Command { name, label } => format!("{label}（{name}）"),
+        MenuItem::Way { label, .. } => (*label).to_owned(),
+    });
+    items.collect::<Vec<_>>().join(" / ")
+}
+
 /// ▾ の説明。
-const MENU_TOOLTIP: &str = "ほかの種類・似たコマンド（ボタンの右クリックでも）";
+fn menu_tooltip(menu: &MenuSpec) -> String {
+    format!("{}\nボタンの右クリックでも開く", menu_contents(menu))
+}
 
 /// ▾ の名前（読み上げとテスト）。
 #[must_use]
@@ -880,7 +895,7 @@ fn paint_button_background(
     }
 }
 
-/// ツールチップを付ける（2 行。[`tooltip_lines`]）。
+/// ツールチップを付ける（2 行。[`tooltip_lines`]）。メニューのあるボタンは、その中身も 1 行で。
 fn with_tooltip(response: egui::Response, name: &str) -> egui::Response {
     let Some(spec) = tools::lookup(name) else {
         return response;
@@ -889,6 +904,9 @@ fn with_tooltip(response: egui::Response, name: &str) -> egui::Response {
     response.on_hover_ui(|ui| {
         ui.label(what);
         ui.label(egui::RichText::new(typed).weak());
+        if let Some(menu) = layout::menu_of(name) {
+            ui.label(format!("右下の三角か右クリック: {}", menu_contents(menu)));
+        }
     })
 }
 

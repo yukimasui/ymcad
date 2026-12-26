@@ -18,7 +18,7 @@ const MIN_HEAD: f32 = 60.0;
 /// 動的入力がオフのとき、入力欄に残す幅 [px]。
 const MIN_INPUT: f32 = 130.0;
 /// 文字を打っているか、値を固定しているときの、`Enter` の意味。
-const CONFIRM: &str = "Enter で入力を確定";
+const CONFIRM: &str = "Enter で確定";
 
 /// 押したときにすること。
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -63,3 +63,19 @@ fn ui_snapshot_ribbon_menu_command_running() {
     h.run_steps(STEPS);
     shot(&mut h, "ribbon_menu_view_file");
 }
+
+/// ボタンの説明に、メニューの中身が出る。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_ribbon_menu_tooltip() {
+    let mut h = harness();
+    for name in ["CIRCLE", "TRIM"] {
+        let at = super::ribbon_button_rect(&h, name).center();
+        hover(&mut h, at);
+        h.run_steps(60);
+        shot(
+            &mut h,
+            &format!("ribbon_menu_tooltip_{}", name.to_lowercase()),
+        );
+    }
+}

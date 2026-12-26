@@ -225,6 +225,10 @@ pub struct Session {
     /// 直接距離入力と寸法入力の `Enter` で、向きや欠けた値をカーソルから決めるのに使う。
     /// カーソルが作図領域の外にあるときは `None`。
     cursor: Option<Point2>,
+    /// 最後に描いた円弧の、描き始めの点（[`Tool::drawn_from`]）。
+    drawn_from: Option<Point2>,
+    /// 画面下の `Enter` のボタンで送った文字。断られたら入力欄へ戻す。
+    pressed_text: Option<String>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
     /// 吸い付く前のカーソル位置（[`Self::set_unsnapped`]）。
@@ -316,6 +320,8 @@ impl Session {
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
+            drawn_from: None,
+            pressed_text: None,
             snapped: None,
             unsnapped: None,
             toward: None,
@@ -694,6 +700,7 @@ impl Session {
         self.drop_note = None;
         self.shown_grips.clear();
         self.foretold = None;
+        self.drawn_from = None;
         self.auto_text_height = None;
         self.settings.text.wrap_width = None;
         self.discarded.clear();
@@ -982,6 +989,7 @@ impl Session {
             editing: self.editing.as_ref(),
             typed: self.typed_value(),
             cursor: self.cursor,
+            drawn_from: self.drawn_from,
             snapped: self.snapped,
             is_midpoint: self.aim.is_between(),
             pointed: self.pointed,
@@ -1152,6 +1160,17 @@ impl Session {
 
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
+        let pressed = self.pressed_text.take();
+        self.settle_submission(submission, doc);
+        // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って
+        // `Enter` を押せるように、打った文字を残す。
+        let is_stuck = self.cursor.is_none() && self.cmdline.is_refused();
+        if let Some(text) = pressed.filter(|_| is_stuck && !self.cmdline.has_input()) {
+            self.cmdline.put_back(text);
+        }
+    }
+
+    fn settle_submission(&mut self, submission: Submission, doc: &mut Document) {
         match submission {
             Submission::None => {}
             Submission::Cancel => {
@@ -1606,7 +1625,11 @@ impl Session {
         }
         match act {
             // 打ちかけの文字があれば、右クリックと同じく、その文字で決まる。
-            options::Act::Enter => self.cmdline.press_enter(),
+            options::Act::Enter => {
+                let typed = self.cmdline.is_half_typed();
+                self.pressed_text = typed.then(|| self.cmdline.input().to_owned());
+                self.cmdline.press_enter();
+            }
             options::Act::Key(_) if self.cmdline.is_half_typed() => {
                 let text = self.cmdline.input();
                 self.cmdline.error(format!(
@@ -1988,6 +2011,9 @@ impl Session {
                 let groups = selection::groups_of(doc, &self.selection);
                 let crossed = selection::groups_of(doc, &self.crossed);
                 let applied = self.apply_and_tell(cmd, name, None, doc);
+                if applied {
+                    self.drawn_from = tool.drawn_from().or(self.drawn_from);
+                }
                 let note = tool.note_for_groups().filter(|_| applied);
                 if let Some(note) = note.filter(|_| !groups.is_empty()) {
                     self.select_members(&groups, &crossed, doc);
@@ -2220,6 +2246,14 @@ impl Session {
     /// 決まってしまう。
     pub fn set_unsnapped(&mut self, unsnapped: Option<Point2>) {
         self.unsnapped = unsnapped;
+        // 値を打っている間に基点が替わると、打った値が捨てられる。
+        let is_typing = self.cmdline.has_input()
+            || self.is_composing()
+            || self.cmdline.dimension_locks().is_some();
+        let is_free = !is_typing && self.aim.first().is_none();
+        if let (Some(tool), Some(cursor), true) = (self.tool.as_mut(), unsnapped, is_free) {
+            tool.follow(cursor);
+        }
     }
 
     /// いまキャンバスをクリックしたら何として扱われるか。
