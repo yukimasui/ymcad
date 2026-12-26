@@ -659,7 +659,7 @@ mod tests {
         let mut rng = crate::test_util::Lcg::new(3);
         let (mut bulk, mut single) = (Selection::new(), Selection::new());
         for round in 0..6 {
-            let some: Vec<EntityId> = (0..8)
+            let some: Vec<EntityId> = (0..20)
                 .map(|_| all[usize::try_from(rng.below(40)).expect("40 未満")])
                 .collect();
             let before = bulk.revision();
