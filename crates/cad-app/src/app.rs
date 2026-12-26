@@ -322,7 +322,7 @@ pub struct CadApp {
     /// なぞって指している途中の跡（TRIM / EXTEND）。押したときから、離すまで。
     trace: Option<Trace>,
     /// 前のクリックのとき、コマンドを実行していなかったか。コマンドの最後のクリックに続けて押したのを、
-    /// ダブルクリックにしない。
+    /// ダブルクリックにも、置いた図形を選ぶ・掴むクリックにもしない。
     idle_click: bool,
     /// 文字を打ち終えたときのマウスの位置。動かすか、次に何か打つまで。
     typed_at: Option<egui::Pos2>,
@@ -1326,7 +1326,14 @@ impl CadApp {
         }
 
         // ---- ダブルクリック（文字の打ち直し・コンポーネントの中身の編集） ----
-        if self.idle_click && !shift && response.double_clicked_by(egui::PointerButton::Primary) {
+        let is_double = response.double_clicked_by(egui::PointerButton::Primary);
+        if is_double && !self.idle_click && !self.session.has_active_tool() {
+            // コマンドの最後のクリックに続けて押した。置いたばかりの図形のグリップを掴むと、次のクリックで
+            // 形が変わる。
+            self.rect_drag = None;
+            return None;
+        }
+        if self.idle_click && !shift && is_double {
             self.idle_click = false;
             if let Some(pos) = released_pos {
                 let at = self.viewport.screen_to_model(pos);
@@ -2672,6 +2679,9 @@ impl eframe::App for CadApp {
         while let Some(key) = self.session.cmdline.next_drawing_key() {
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
+        }
+        if let Some(key) = self.session.cmdline.take_refused_copy() {
+            self.session.explain_half_typed(key);
         }
         self.paste_arrived(&ctx);
         let history_room = ui.available_height() - HISTORY_LEAVES;

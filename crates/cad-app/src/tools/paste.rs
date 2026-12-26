@@ -61,6 +61,9 @@ pub fn put(clip: &Clip, name: &'static str, delta: Vec2, ctx: &ToolCtx<'_>) -> S
         Err(why) => return StepOutcome::Abort(why),
     };
     let mut note = format!("{} 個のオブジェクトを貼り付けました", clip.len());
+    if name == "PASTECLIP" {
+        note.push_str("（Enter でもう一度）");
+    }
     let renames = cmd.renames(ctx.doc).unwrap_or_default();
     if let [(_, first), rest @ ..] = &renames[..] {
         let others = match rest.len() {
@@ -69,6 +72,28 @@ pub fn put(clip: &Clip, name: &'static str, delta: Vec2, ctx: &ToolCtx<'_>) -> S
         };
         note.push_str(&format!(
             "\n同じ名前で中身の違うコンポーネントがあるので、「{first}」{others}として入れました"
+        ));
+    }
+    let changes = cmd.layer_changes(ctx.doc);
+    if let [(first, _), rest @ ..] = &changes[..] {
+        let others = match rest.len() {
+            0 => String::new(),
+            n => format!("など {} 枚", n + 1),
+        };
+        let color = changes
+            .iter()
+            .any(|(ours, theirs)| ours.color != theirs.color);
+        let linetype = changes
+            .iter()
+            .any(|(ours, theirs)| ours.linetype != theirs.linetype);
+        let what = match (color, linetype) {
+            (true, true) => "色と線種",
+            (true, false) => "色",
+            _ => "線種",
+        };
+        note.push_str(&format!(
+            "\nレイヤ「{}」{others}は、この図面の{what}になります",
+            first.name
         ));
     }
     StepOutcome::ApplyAndSelect(Box::new(cmd), note)

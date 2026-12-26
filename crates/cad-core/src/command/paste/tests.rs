@@ -207,6 +207,35 @@ fn only_what_is_needed_is_taken() {
     assert!(clip.history().is_empty() && !clip.is_dirty());
 }
 
+/// 同じ名前で、色か線種の違うレイヤだけを知らせる。はじめからあるレイヤ 0 も、元の色で比べる。
+#[test]
+fn layers_that_look_different_are_reported() {
+    let mut source = Document::new();
+    let red = add_layer(&mut source, "赤", AciColor::RED);
+    let new = add_layer(&mut source, "新", AciColor::RED);
+    let blue = || SetLayerProperties::new(LayerId::ZERO).color(AciColor(5));
+    run(&mut source, blue());
+    let on_layer = |layer| Entity { layer, ..line(0.0) };
+    let entities = vec![on_layer(LayerId::ZERO), on_layer(red), on_layer(new)];
+    run(&mut source, AddEntities::many("TEST", entities));
+    let clip = extract(&source, &all(&source)).unwrap();
+    let paste = PasteEntities::new("PASTE", &clip, &all(&clip), Vec2::ZERO).unwrap();
+
+    let changed = |doc: &Document| -> Vec<String> {
+        let changes = paste.layer_changes(doc);
+        changes.iter().map(|(l, _)| l.name.clone()).collect()
+    };
+
+    let mut target = Document::new();
+    let theirs = add_layer(&mut target, "赤", AciColor::RED);
+    assert_eq!(changed(&target), ["0"], "無いレイヤは元の色で作る");
+    run(&mut target, blue());
+    assert!(changed(&target).is_empty());
+    let dashed = SetLayerProperties::new(theirs).linetype(LineType::Dashed);
+    run(&mut target, dashed);
+    assert_eq!(changed(&target), ["赤"]);
+}
+
 /// 同じ名前のレイヤは貼り先のものを使う。
 #[test]
 fn a_layer_of_the_same_name_keeps_the_look_of_the_target() {
@@ -427,10 +456,34 @@ fn nest(leaf: Vec<Entity>, two_levels: usize) {
         inner = define(&mut doc, &depth.to_string(), ten);
         if depth == 2 {
             insert(&mut doc, inner, p(0.0, 0.0));
-            assert_eq!(expanded_count(&doc, two_levels), Some(two_levels));
-            assert_eq!(expanded_count(&doc, two_levels - 1), None);
+            assert_eq!(expanded_weight(&doc, two_levels), Some(two_levels));
+            assert_eq!(expanded_weight(&doc, two_levels - 1), None);
         }
     }
     insert(&mut doc, inner, p(0.0, 0.0));
-    assert_eq!(expanded_count(&doc, 1_000_000), None);
+    assert_eq!(expanded_weight(&doc, 1_000_000), None);
+}
+
+/// 頂点・文字・束縛の多い定義は、図形が 1 つでも、並べた数だけ重い。
+#[test]
+fn heavy_contents_weigh_more_than_their_count() {
+    let mut doc = Document::new();
+    let points = (0..100).map(|i| p(f64::from(i), 0.0));
+    let polyline = Geometry::Polyline(Polyline::new(points.collect(), false));
+    let text = Geometry::Text(Text::new(p(0.0, 0.0), 2.5, "あいう"));
+    let contents = vec![on(LayerId::ZERO, polyline), on(LayerId::ZERO, text)];
+    let def = define(&mut doc, "重い", contents.clone());
+    for i in 0..3 {
+        insert(&mut doc, def, p(f64::from(i), 0.0));
+    }
+    let plain = 1 + (1 + 100) + (1 + 3);
+    assert_eq!(expanded_weight(&doc, 1_000), Some(3 * plain));
+
+    let binding = Binding::new(0, Slot::PolylineVx(0), crate::expr::parse("1 + 2").unwrap());
+    let bindings = vec![binding; 50];
+    let bind =
+        SetDefinitionContents::with_bindings("TEST", def, Point2::ORIGIN, contents, bindings);
+    run(&mut doc, bind);
+    assert_eq!(expanded_weight(&doc, 1_000), Some(3 * (plain + 50 * 3)));
+    assert_eq!(expanded_weight(&doc, 3 * (plain + 50 * 3) - 1), None);
 }

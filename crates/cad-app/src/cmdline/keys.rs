@@ -87,6 +87,10 @@ pub(super) struct DrawingKeys {
     queue: VecDeque<(DrawingKey, bool)>,
     /// 押し始めを図面への操作として受け取り、まだ離していないキー。
     held: Option<egui::Key>,
+    /// 切り取りのキーを押したままか。切り取りは `Event::Cut` で届き、押し続けの繰り返しかは分からない。
+    cut_held: bool,
+    /// [`Self::next`] で最後に渡したのが、押し続けの繰り返しか。
+    is_repeat: bool,
 }
 
 impl DrawingKeys {
@@ -110,8 +114,14 @@ impl DrawingKeys {
             egui::Event::Copy | egui::Event::Cut if accept && !text_selected => {
                 let is_cut = matches!(event, egui::Event::Cut);
                 let key = if is_cut { DrawingKey::Cut } else { copy };
-                self.queue.push_back((key, false));
+                self.queue.push_back((key, is_cut && self.cut_held));
+                self.cut_held |= is_cut;
                 false
+            }
+            egui::Event::WindowFocused(false) => {
+                // 離したことが届かない。
+                self.cut_held = false;
+                true
             }
             egui::Event::Key {
                 key,
@@ -120,6 +130,9 @@ impl DrawingKeys {
             } => {
                 if self.held == Some(*key) {
                     self.held = None;
+                }
+                if matches!(key, egui::Key::X | egui::Key::Cut | egui::Key::Delete) {
+                    self.cut_held = false;
                 }
                 true
             }
@@ -147,11 +160,17 @@ impl DrawingKeys {
     /// 次に実行するキー。
     pub(super) fn next(&mut self) -> Option<DrawingKey> {
         while let Some((key, repeat)) = self.queue.pop_front() {
-            if !repeat || self.held.is_some() {
+            if !repeat || self.held.is_some() || key == DrawingKey::Cut {
+                self.is_repeat = repeat;
                 return Some(key);
             }
         }
         None
+    }
+
+    /// 最後に渡したキーが、押し続けの繰り返しか。
+    pub(super) fn is_repeat(&self) -> bool {
+        self.is_repeat
     }
 
     /// 押し続けの残りを捨てる。押し直すまで繰り返さない。

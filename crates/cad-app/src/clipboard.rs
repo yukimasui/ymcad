@@ -11,7 +11,7 @@
 //! **クリップボードの中身は、外から来る信用できない入力。** 大きさ・base64・`.ymc`・図形の数の順に確かめ、
 //! 1 つでもおかしければ理由を返す。図面には触れない。
 
-use cad_core::command::paste::{expanded_count, extract};
+use cad_core::command::paste::{expanded_weight, extract};
 use cad_core::command::PasteEntities;
 use cad_core::component::shown_parts;
 use cad_core::geom::{Point2, Polyline, Vec2};
@@ -27,10 +27,11 @@ const VERSION: u8 = 1;
 const HEADER: usize = 1 + 2 * size_of::<f64>();
 /// 文字列の長さの上限 [バイト]。
 const MAX_TEXT: usize = 32 * 1024 * 1024;
-/// コンポーネントを展開したときの、図形の数の上限。小さな文字列でも、入れ子で何億個にもなりうる。
-const MAX_SHAPES: usize = 1_000_000;
-/// 仮の形として 1 つずつ描く図形の数の上限。超えたら、全体の枠だけにする。
-const MAX_GHOST: usize = 5_000;
+/// コンポーネントを展開したときの重さ（[`expanded_weight`]）の上限。小さな文字列でも、入れ子や、頂点の多い定義の
+/// 並びで、何億にもなりうる。コンポーネントの無い図面は、[`MAX_TEXT`] に収まれば、文字ばかりでない限り届かない。
+const MAX_WEIGHT: usize = 2_000_000;
+/// 仮の形として 1 つずつ描く重さの上限。超えたら、全体の枠だけにする。
+const MAX_GHOST: usize = 20_000;
 
 const NOTHING: &str =
     "貼り付けられる図形がありません。先に図形を選んで Ctrl+C でコピーしてください";
@@ -61,7 +62,7 @@ pub fn is_clip(text: &str) -> bool {
 /// 写せない場合、その理由（人に見せる文）。
 pub fn encode(doc: &Document, ids: &[EntityId], base: Option<Point2>) -> Result<String, String> {
     let clip = extract(doc, ids).map_err(|e| e.to_string())?;
-    if expanded_count(&clip, MAX_SHAPES).is_none() {
+    if expanded_weight(&clip, MAX_WEIGHT).is_none() {
         return Err(TOO_BIG.to_owned());
     }
     let base = base.unwrap_or_else(|| lower_left(&clip));
@@ -111,7 +112,7 @@ pub fn decode(text: &str) -> Result<Clip, String> {
         _ => broken(),
     })?;
     // 範囲を求めるのも中身を開くので、数を先に確かめる。
-    let shapes = expanded_count(&doc, MAX_SHAPES).ok_or_else(|| TOO_BIG.to_owned())?;
+    let weight = expanded_weight(&doc, MAX_WEIGHT).ok_or_else(|| TOO_BIG.to_owned())?;
     if !is_near(Point2::new(x, y)) || !warnings.is_empty() || !has_usable_numbers(&doc) {
         return Err(broken());
     }
@@ -121,7 +122,7 @@ pub fn decode(text: &str) -> Result<Clip, String> {
     Ok(Clip {
         ids: doc.entities().ids().collect(),
         base: Point2::new(x, y),
-        ghost: ghost(&doc, shapes),
+        ghost: ghost(&doc, weight),
         doc,
     })
 }
@@ -203,9 +204,9 @@ fn lower_left(doc: &Document) -> Point2 {
         .unwrap_or(Point2::ORIGIN)
 }
 
-/// 仮の形。`shapes` は、コンポーネントを中身に開いたときの図形の数。
-fn ghost(doc: &Document, shapes: usize) -> Vec<Geometry> {
-    if shapes > MAX_GHOST {
+/// 仮の形。`weight` は、コンポーネントを中身に開いたときの重さ（[`expanded_weight`]）。
+fn ghost(doc: &Document, weight: usize) -> Vec<Geometry> {
+    if weight > MAX_GHOST {
         let b = doc.shown_bbox();
         if !b.is_empty() {
             return vec![Geometry::Polyline(Polyline::rectangle(b.min, b.max))];

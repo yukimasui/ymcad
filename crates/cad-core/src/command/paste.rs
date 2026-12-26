@@ -13,11 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Command, Created, EditCtx};
+use super::{Command, Created, EditCtx, SetLayerProperties};
 use crate::component::{would_create_cycle, Definition, DefinitionId, DefinitionTable};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
+use crate::expr::{Expr, Value};
 use crate::geom::Vec2;
 use crate::group::{Group, GroupId};
 use crate::layer::{Layer, LayerId, LayerTable};
@@ -33,42 +34,104 @@ pub fn extract(doc: &Document, ids: &[EntityId]) -> Result<Document> {
     let mut out = Document::new();
     let paste = PasteEntities::new("COPYCLIP", doc, ids, Vec2::ZERO)?;
     out.apply(Box::new(paste))?;
+    // はじめからあるので、写しても元の色にはならない。貼り先と色を比べるのに要る（`layer_changes`）。
+    if let Some(zero) = doc.layers().get(LayerId::ZERO) {
+        let set = SetLayerProperties::new(LayerId::ZERO);
+        let set = set.color(zero.color).linetype(zero.linetype);
+        out.apply(Box::new(set))?;
+    }
     out.clear_history();
     out.mark_saved(None);
     Ok(out)
 }
 
-/// コンポーネントを中身まで展開したときに、たどる図形の数（配置そのものも 1 つと数える）。`limit` を超えたら
-/// 数えるのをやめて `None`。
+/// コンポーネントを中身まで展開したときの重さ。図形・配置・頂点・文字・束縛の式の項を、1 つずつ数える。
+/// `limit` を超えたら数えるのをやめて `None`。
 ///
-/// 入れ子は 1 段ごとに掛け算で増えるので、数 KB のファイルが何億個にもなりうる。展開せずに、定義ごとの
-/// 数を内側から足していく。中身が空の定義も、並べた数だけたどることになるので数える。
+/// 図形の数だけでは足りない。頂点の多いポリラインや、束縛の多い定義を並べると、数百 KB のファイルでも、展開に何 GB も
+/// 何十秒もかかる。入れ子は 1 段ごとに掛け算で増えるので、展開せずに、定義ごとの重さを内側から足していく。
+/// 中身が空の定義も、並べた数だけたどることになるので数える。
 #[must_use]
-pub fn expanded_count(doc: &Document, limit: usize) -> Option<usize> {
+pub fn expanded_weight(doc: &Document, limit: usize) -> Option<usize> {
     let defs = doc.definitions();
-    let mut counts: BTreeMap<DefinitionId, usize> = BTreeMap::new();
-    let on_drawing = || doc.entities().iter().map(|(_, e)| e);
-    for id in needed_definitions(on_drawing(), defs) {
-        let contents = defs.get(id).map_or(&[][..], |d| &d.entities);
-        let n = count_with(contents, &counts, limit)?;
-        counts.insert(id, n);
+    let mut weights: BTreeMap<DefinitionId, usize> = BTreeMap::new();
+    for id in needed_definitions(doc.entities().iter().map(|(_, e)| e), defs) {
+        let Some(def) = defs.get(id) else { continue };
+        let own = evaluation_weight(def);
+        let weight = weight_with(own, &def.entities, &weights, limit);
+        // 重くても、配置が無ければ展開しない。使うところで `limit` を超える。
+        weights.insert(id, weight.unwrap_or(usize::MAX));
     }
-    count_with(on_drawing(), &counts, limit)
+    let on_drawing = doc.entities().iter().map(|(_, e)| e);
+    weight_with(0, on_drawing, &weights, limit)
 }
 
-/// 定義ごとの数 `counts` で、`entities` を展開したときの数。`limit` を超えたら `None`。
-fn count_with<'a>(
+/// `start` に、定義ごとの重さ `weights` で `entities` を展開したときの重さを足す。`limit` を超えたら `None`。
+fn weight_with<'a>(
+    start: usize,
     entities: impl IntoIterator<Item = &'a Entity>,
-    counts: &BTreeMap<DefinitionId, usize>,
+    weights: &BTreeMap<DefinitionId, usize>,
     limit: usize,
 ) -> Option<usize> {
-    let mut sum = 0usize;
-    for e in entities {
-        let contents = definition_of(e).and_then(|id| counts.get(&id));
-        let n = contents.map_or(1, |n| n.saturating_add(1));
-        sum = sum.checked_add(n).filter(|sum| *sum <= limit)?;
+    let within = |sum: usize| (sum <= limit).then_some(sum);
+    entities.into_iter().try_fold(within(start)?, |sum, e| {
+        let more = match &e.geom {
+            Geometry::Polyline(polyline) => polyline.vertices.len(),
+            Geometry::Text(text) => text.content.chars().count(),
+            Geometry::Dimension(d) => d.text.as_ref().map_or(0, |t| t.chars().count()),
+            Geometry::Instance(i) => {
+                let values = i
+                    .overrides
+                    .iter()
+                    .map(|(k, v)| name_weight(k) + value_weight(v));
+                let contents = weights.get(&i.definition).copied().unwrap_or(0);
+                contents.saturating_add(values.sum())
+            }
+            Geometry::Line(_) | Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Xline(_) => 0,
+        };
+        within(sum.saturating_add(more).saturating_add(1))
+    })
+}
+
+/// 配置 1 つごとに、`def` の式を求める重さ。束縛が無ければ、式は求めない。
+fn evaluation_weight(def: &Definition) -> usize {
+    if def.bindings.is_empty() {
+        return 0;
     }
-    Some(sum)
+    let bindings = def.bindings.iter().map(|b| expr_weight(&b.expr));
+    let params = def.params.iter();
+    let params = params.map(|p| name_weight(&p.name) + expr_weight(&p.default));
+    // 既定値は、参照先が決まるまで後回しにして見直すので、並びしだいで数の 2 乗だけ見る。見るだけなら軽い。
+    let passes = def.params.len().saturating_mul(def.params.len()) / 16;
+    bindings.chain(params).fold(passes, usize::saturating_add)
+}
+
+/// 式の項の数。段数は [`Document`] に入る前に限られているので、再帰でたどる。
+fn expr_weight(expr: &Expr) -> usize {
+    let inner = match expr {
+        Expr::Literal(value) => return value_weight(value),
+        Expr::Var(name) => return name_weight(name),
+        Expr::Unary(_, a) | Expr::Call1(_, a) => expr_weight(a),
+        Expr::Binary(_, a, b) | Expr::Call2(_, a, b) => expr_weight(a) + expr_weight(b),
+        Expr::If {
+            cond,
+            then,
+            otherwise,
+        } => expr_weight(cond) + expr_weight(then) + expr_weight(otherwise),
+    };
+    inner + 1
+}
+
+fn value_weight(value: &Value) -> usize {
+    match value {
+        Value::Choice(name) => name_weight(name),
+        Value::Number(_) | Value::Bool(_) => 1,
+    }
+}
+
+/// 式を求めるたびに写す名前。ふつうの長さなら 1。
+fn name_weight(name: &str) -> usize {
+    1 + name.len() / 64
 }
 
 /// 別の図面の図形を写す。
@@ -196,6 +259,20 @@ impl PasteEntities {
             (*name != def.name).then(|| (def.name.clone(), name.clone()))
         });
         Ok(renamed.collect())
+    }
+
+    /// 同じ名前で色か線種の違うレイヤが `doc` にあるものを、`(写すレイヤ, doc のレイヤ)` で返す。写した図形は
+    /// `doc` のほうの見た目になる。
+    #[must_use]
+    pub fn layer_changes<'a>(&'a self, doc: &'a Document) -> Vec<(&'a Layer, &'a Layer)> {
+        let layers = doc.layers();
+        let pairs = self.layers.iter().filter_map(|(_, ours)| {
+            let theirs = layers.by_name(&ours.name).and_then(|id| layers.get(id));
+            theirs.map(|theirs| (ours, theirs))
+        });
+        pairs
+            .filter(|(a, b)| (a.color, a.linetype) != (b.color, b.linetype))
+            .collect()
     }
 
     /// 定義ごとの行き先。

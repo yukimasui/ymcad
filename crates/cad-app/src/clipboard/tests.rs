@@ -1,6 +1,7 @@
 use super::*;
-use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
-use cad_core::component::Placement;
+use cad_core::command::{AddEntities, DefineComponent, InsertInstance, SetDefinitionContents};
+use cad_core::component::{Binding, Placement, Slot};
+use cad_core::expr::parse;
 use cad_core::geom::{Line, Xline};
 use cad_core::{Entity, Instance, LayerId};
 
@@ -162,6 +163,53 @@ fn too_much_is_refused_before_expanding() {
     assert_eq!(encode(&doc, &all(&doc), None), Err(TOO_BIG.to_owned()));
     let text = wrap(&payload(&write_to_bytes(&doc)));
     assert_eq!(decode(&text).expect_err("断る"), TOO_BIG);
+}
+
+/// 図形が少なくても、頂点や束縛の多い定義を並べたものは、開く前に断る。
+#[test]
+fn heavy_components_are_refused_before_expanding() {
+    let polyline = |n: u32| {
+        let points = (0..n).map(|i| p(f64::from(i), f64::from(i % 7)));
+        Geometry::Polyline(Polyline::new(points.collect(), false))
+    };
+    let placed = |contents: Geometry, bindings: usize, count: usize| {
+        let mut doc = Document::new();
+        let contents = vec![Entity::new(contents, LayerId::ZERO)];
+        let define = DefineComponent::new("TEST", "重い", Point2::ORIGIN, contents.clone());
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("重い").expect("ある");
+        let expr = parse("1 + 2").expect("式");
+        let bindings = vec![Binding::new(0, Slot::PolylineVx(0), expr); bindings];
+        let origin = Point2::ORIGIN;
+        let bind = SetDefinitionContents::with_bindings("TEST", def, origin, contents, bindings);
+        doc.apply(Box::new(bind)).expect("束縛");
+        let part = Geometry::Instance(Instance::new(def, Placement::at(origin)));
+        let parts = vec![Entity::new(part, LayerId::ZERO); count];
+        let add = AddEntities::many("TEST", parts);
+        doc.apply(Box::new(add)).expect("配置");
+        doc
+    };
+    for doc in [
+        placed(polyline(10_000), 0, 2_400),
+        placed(polyline(2), 10_000, 1_000),
+    ] {
+        let started = std::time::Instant::now();
+        assert_eq!(encode(&doc, &all(&doc), None), Err(TOO_BIG.to_owned()));
+        let text = wrap(&payload(&write_to_bytes(&doc)));
+        assert_eq!(decode(&text).expect_err("断る"), TOO_BIG);
+        // 開いてしまうと、最適化なしのビルドでは何十秒もかかる。
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    // 頂点の多い 1 本や、数の多いふつうの図面は写せる。
+    let long = drawing(vec![polyline(200_000)]);
+    let many = drawing(vec![line(p(1.0, 2.0), p(5.0, 7.0)); 100_000]);
+    let doors = placed(polyline(20), 0, 5_000);
+    for doc in [long, many, doors] {
+        let clip = decode(&encoded(&doc)).expect("写せる");
+        assert_eq!(clip.len(), doc.entities().len());
+        assert_eq!(clip.ghost(Vec2::ZERO).len(), 1, "動かす間は枠だけ");
+    }
 }
 
 /// 多すぎる図形の仮の形は、全体の枠だけにする。

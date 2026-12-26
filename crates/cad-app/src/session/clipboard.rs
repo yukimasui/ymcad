@@ -4,11 +4,12 @@
 //! 届いた文字列を受け取るだけ。
 
 use cad_core::command::DeleteEntities;
-use cad_core::geom::{Point2, Vec2};
+use cad_core::geom::{Aabb, Point2, Vec2};
 use cad_core::{Document, EntityId};
 
-use super::Session;
+use super::{bounds_of, Session};
 use crate::clipboard::{self, Clip};
+use crate::cmdline::keys::DrawingKey;
 use crate::selection;
 use crate::tools::paste::{put, PasteTool};
 use crate::tools::StepOutcome;
@@ -17,6 +18,8 @@ use crate::unseen;
 const NOTHING_TO_COPY: &str = "コピーする図形を選んでください";
 const NOTHING_TO_CUT: &str = "切り取る図形を選んでください";
 const CUT_UNAVAILABLE: &str = "切り取り: コマンドの途中では使えません（Enter か Esc で終えてから）";
+
+const OFF_SCREEN: &str = "貼り付けた図形は、画面の外にあります（Z → O で見えます）";
 
 /// 貼る場所。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +83,28 @@ impl Session {
         let note = format!("{} 個のオブジェクトを切り取りました", targets.len());
         let delete = DeleteEntities::new("CUTCLIP", targets);
         self.apply_and_tell(Box::new(delete), "CUTCLIP", Some(note), doc);
+    }
+
+    /// 打ちかけの文字があって、`key`（コピーか切り取り）が図形に効かなかったことを言う。黙っていると、次の
+    /// 貼り付けで前にコピーした図形が出る。
+    pub fn explain_half_typed(&mut self, key: DrawingKey) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let what = if key == DrawingKey::Cut {
+            "切り取って"
+        } else {
+            "コピーして"
+        };
+        self.info_once(&format!("打ちかけの文字があるので、図形は{what}いません"));
+    }
+
+    /// 選んだ図形（いま貼ったもの）がぜんぶ `visible` の外なら、見る方法を言う。
+    pub fn tell_if_off_screen(&mut self, visible: Aabb, doc: &Document) {
+        let bounds = bounds_of(doc, &self.selection.to_vec());
+        if !bounds.is_empty() && !visible.intersects(&bounds) {
+            self.cmdline.info(OFF_SCREEN);
+        }
     }
 
     fn put_on_clipboard(&mut self, base: Option<Point2>, doc: &Document) -> bool {

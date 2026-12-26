@@ -13,6 +13,9 @@ const WAIT_FRAMES: u8 = 3;
 const NOT_IN_A_FIELD: &str =
     "図形は文字の欄には貼り付けられません。図面をクリックしてから Ctrl+V で貼り付けてください";
 
+const TYPING_TEXT: &str =
+    "文字の入力中は、図形を貼り付けられません。Enter で文字を確定してから Ctrl+V で貼り付けてください";
+
 /// 貼り付けの、届いた文字列と、待っている分。
 #[derive(Default)]
 pub(super) struct Incoming {
@@ -58,11 +61,23 @@ impl CadApp {
         }
         let cmdline = &self.session.cmdline;
         if waiting.is_none() && (!cmdline.owns_keys() || cmdline.is_composing()) {
-            self.session.cmdline.info(NOT_IN_A_FIELD);
+            // 文字の入力中に図面をクリックすると、次の文字の入力が始まる。
+            let is_typing = self.session.text_entry().is_some();
+            let why = if is_typing {
+                TYPING_TEXT
+            } else {
+                NOT_IN_A_FIELD
+            };
+            self.session.cmdline.info(why);
             return;
         }
         let place = waiting.map_or(Place::Cursor, |(place, _)| place);
+        let revision = self.doc.revision();
         self.session.paste(&text, place, &mut self.doc);
+        if place == Place::Original && self.doc.revision() != revision {
+            let visible = self.viewport.visible_model_rect();
+            self.session.tell_if_off_screen(visible, &self.doc);
+        }
         self.drain_session_actions();
     }
 

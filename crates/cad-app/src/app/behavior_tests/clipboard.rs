@@ -16,9 +16,11 @@ use super::basic_keys::{ctrl_z, press_with, CTRL};
 use super::context_menu::{choose, right_click};
 use super::file_dialog::lines_of;
 use super::redo_ids::{click_model, enter_edit, errors, run, with_bound_component};
+use super::text_entry::double_click;
 use super::{
-    app, app_with_dynamic, app_with_unsaved_modal, assert_point, focus_layer_name_field, hover,
-    input_lines, layer_name_field_value, model, preedit, press, settle, type_text, CadApp, P1, P2,
+    app, app_with_dynamic, app_with_unsaved_modal, assert_point, click, focus_layer_name_field,
+    hover, input_lines, layer_name_field_value, model, preedit, press, settle, type_text, CadApp,
+    P1, P2,
 };
 use crate::clipboard::is_clip;
 use crate::cmdline::LineKind;
@@ -184,7 +186,10 @@ fn copy_and_paste_with_the_keys() {
         assert_point(Point2::ORIGIN + apart, p(5.0, 30.0), "2 本の間は変わらない");
         let new: Vec<_> = h.state().doc.entities().ids().skip(2).collect();
         assert_eq!(selected(&h), new, "置いた図形が選ばれる");
-        assert_eq!(last_info(&h), "2 個のオブジェクトを貼り付けました");
+        assert_eq!(
+            last_info(&h),
+            "2 個のオブジェクトを貼り付けました（Enter でもう一度）"
+        );
 
         ctrl_z(&mut h);
         assert_eq!(count(&h), 2, "Ctrl+Z 1 回で戻る");
@@ -331,7 +336,26 @@ fn fields_keep_the_text_clipboard() {
         None,
         "打ちかけの文字がある"
     );
+    assert_eq!(infos(&h).len(), lines + 1);
+    assert_eq!(
+        last_info(&h),
+        "打ちかけの文字があるので、図形はコピーしていません"
+    );
+    assert_eq!(send(&mut h, Event::Cut, CTRL), None);
+    assert_eq!(
+        last_info(&h),
+        "打ちかけの文字があるので、図形は切り取っていません"
+    );
+    let lines = infos(&h).len();
+    press_with(&mut h, egui::Key::A, CTRL);
+    let field = send(&mut h, Event::Copy, CTRL);
+    assert_eq!(
+        field.as_deref(),
+        Some("LI"),
+        "欄の文字を選んでいれば、その文字"
+    );
     assert_eq!(infos(&h).len(), lines, "何も言わない");
+    press(&mut h, egui::Key::End);
     send(&mut h, Event::Paste("NE".to_owned()), CTRL);
     assert_eq!(
         h.state().session.cmdline.input(),
@@ -375,6 +399,11 @@ fn typing_text_on_the_drawing_is_not_interrupted() {
         .map(|e| e.text.content.clone());
     assert_eq!(typed.as_deref(), Some("玄関"));
     assert_eq!(count(&h), 2);
+    assert!(last_info(&h).contains("Enter で文字を確定してから Ctrl+V"));
+    press(&mut h, egui::Key::Enter);
+    paste(&mut h, &text);
+    assert_eq!(active(&h), Some("PASTECLIP"), "案内のとおりにすると貼れる");
+    assert_eq!(count(&h), 3, "打った文字も残る");
 }
 
 /// 変換中と、確認の窓が出ている間は、何もしない。
@@ -564,4 +593,121 @@ fn hidden_and_locked_layers_are_explained() {
         said.extend(lines_of(&h, LineKind::Warning));
         assert!(said.iter().any(|l| l.contains(seen)), "{seen}: {said:?}");
     }
+}
+
+/// 元の座標が画面の外なら、見る方法を言う。画面の中なら言わない。
+#[test]
+fn pasting_out_of_sight_is_explained() {
+    for (x, is_told) in [(1.0e7, true), (10.0, false)] {
+        let mut h = app();
+        add(&mut h, vec![line(x, 20.0, LayerId::ZERO)]);
+        hover(&mut h, P1);
+        press_with(&mut h, egui::Key::A, CTRL);
+        let text = copy(&mut h);
+        type_text(&mut h, "PASTEORIG");
+        super::frame(&mut h, super::key(egui::Key::Enter));
+        answer_request(&mut h, Some(&text));
+        assert_eq!(count(&h), 2);
+        let told = last_info(&h).contains("画面の外にあります（Z → O で見えます）");
+        assert_eq!(told, is_told, "{x}: {}", last_info(&h));
+    }
+}
+
+/// 同じ名前で色の違うレイヤへ貼ったときだけ、色が変わることを言う。
+#[test]
+fn a_layer_with_another_color_is_explained() {
+    let with_layer = |color| {
+        let mut h = app();
+        let add_layer = AddLayer::new("建具", color);
+        h.state_mut()
+            .doc
+            .apply(Box::new(add_layer))
+            .expect("レイヤ");
+        let layer = h.state().doc.layers().by_name("建具").expect("ある");
+        add(&mut h, vec![line(0.0, 0.0, layer)]);
+        hover(&mut h, P1);
+        h
+    };
+    let mut from = with_layer(AciColor::RED);
+    press_with(&mut from, egui::Key::A, CTRL);
+    let text = copy(&mut from);
+    for (color, is_told) in [(AciColor::RED, false), (AciColor(5), true)] {
+        let mut h = with_layer(color);
+        paste(&mut h, &text);
+        run(&mut h, "50,50");
+        let told = last_info(&h).contains("レイヤ「建具」は、この図面の色になります");
+        assert_eq!(told, is_told, "{}", last_info(&h));
+    }
+}
+
+/// 置くクリックがダブルクリックになっても、置いた図形のグリップを掴まず、選択も変えない。
+/// 間をあければ掴める。
+#[test]
+fn a_double_click_does_not_grab_what_was_just_placed() {
+    let mut pasting = two_lines(true);
+    let text = copy(&mut pasting);
+    paste(&mut pasting, &text);
+    let mut moving = two_lines(true);
+    run(&mut moving, "M");
+    run(&mut moving, "10,20");
+    for mut h in [pasting, moving] {
+        double_click(&mut h, P2);
+        assert_eq!((active(&h), selected(&h).len()), (None, 2));
+        let before = entities(&h);
+        click(&mut h, P1);
+        assert_eq!(entities(&h), before, "次のクリックで形が変わらない");
+    }
+
+    let mut h = two_lines(true);
+    paste(&mut h, &text);
+    click(&mut h, P2);
+    h.run_steps(8);
+    click(&mut h, P2);
+    assert!(h.state().session.is_gripping(), "間をあければ掴める");
+}
+
+/// 履歴の文字を選んでいるときの `Ctrl+C` は、図形ではなくその文字のコピー。
+#[test]
+fn selected_history_text_is_copied_as_text() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut h = two_lines(true);
+    h.state_mut().session.cmdline.info("履歴の文字");
+    settle(&mut h);
+    let line = h.get_by_label("履歴の文字").rect();
+    let (from, to) = (line.left_center(), line.right_center());
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    super::frame(&mut h, [Event::PointerMoved(from), button(from, true)]);
+    super::frame(&mut h, [Event::PointerMoved(to)]);
+    super::frame(&mut h, [button(to, false)]);
+    settle(&mut h);
+    assert_eq!(selected(&h).len(), 2, "前提: 図形も選んである");
+    let text = send(&mut h, Event::Copy, CTRL);
+    assert_eq!(text.as_deref(), Some("履歴の文字"));
+}
+
+/// `Ctrl+X` を押し続けても、切り取った後に「選んでください」と言わない。離して押し直せば言う。
+#[test]
+fn holding_the_cut_key_does_not_complain() {
+    let mut h = two_lines(true);
+    for _ in 0..3 {
+        super::frame(&mut h, [Event::ModifiersChanged(CTRL), Event::Cut]);
+    }
+    assert_eq!(count(&h), 0);
+    assert_eq!(last_info(&h), "2 個のオブジェクトを切り取りました");
+    let release = Event::Key {
+        key: egui::Key::X,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: CTRL,
+    };
+    super::frame(&mut h, [release]);
+    send(&mut h, Event::Cut, CTRL);
+    assert_eq!(last_info(&h), "切り取る図形を選んでください");
 }

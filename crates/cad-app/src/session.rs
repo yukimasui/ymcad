@@ -2064,6 +2064,8 @@ impl Session {
                 }
                 self.begin_tool(Box::new(CopyBaseTool), doc);
             }
+            // 押し続けると、切り取った直後に「選んでください」と言うことになる。
+            DrawingKey::Cut if self.selection.is_empty() && self.cmdline.is_key_repeat() => {}
             DrawingKey::Cut => self.cut_selection(doc),
             DrawingKey::Paste => self.request_paste(Place::Cursor),
         }
