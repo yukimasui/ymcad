@@ -58,6 +58,9 @@ impl MatchTool {
 
     /// 1 つを指したとき、変わらない理由。変わるなら `None`。
     fn refusal(&self, id: EntityId, ctx: &ToolCtx<'_>) -> Option<&'static str> {
+        if self.is_source_lost(ctx) {
+            return Some(LOST);
+        }
         if self.source == Some(id) {
             return Some("写す元の図形です。写す相手をクリックしてください");
         }

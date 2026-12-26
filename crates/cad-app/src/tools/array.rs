@@ -5,7 +5,7 @@
 use std::f64::consts::TAU;
 
 use cad_core::command::{paste::weight_of, ArrayEntities, Motion};
-use cad_core::geom::tolerance::{is_zero_len, wrap_2pi};
+use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
 use cad_core::geom::{Aabb, Line, Point2, Polyline, Vec2};
 use cad_core::Geometry;
 
@@ -97,8 +97,14 @@ pub(super) fn to_count(v: f64) -> u32 {
 
 /// 作る図形が多すぎるなら、その理由。`total` … 元も入れた個数。
 pub(super) fn refusal(total: u64, ctx: &ToolCtx<'_>) -> Option<String> {
-    let Some(weight) = weight_of(ctx.doc, &ctx.selection.to_vec(), MAX_WEIGHT) else {
-        return Some("選んだ図形が多すぎて並べられません。分けて選んでください".to_owned());
+    let ids = ctx.selection.to_vec();
+    let Some(weight) = weight_of(ctx.doc, &ids, MAX_WEIGHT) else {
+        let why = if ids.len() == 1 {
+            "この図形は、中身が多すぎて並べられません"
+        } else {
+            "選んだ図形が多すぎて並べられません。分けて選んでください"
+        };
+        return Some(why.to_owned());
     };
     let most = 1 + MAX_WEIGHT / weight.max(1);
     let is_too_many = usize::try_from(total).map_or(true, |total| total > most);
@@ -333,6 +339,29 @@ impl Plan {
     }
 }
 
+const SAME_DIRECTION: &str = "元の図形と同じ向きです。離れた向きを指定してください";
+
+/// 打った、円形に並べる全体の角度 [度]。
+///
+/// # Errors
+///
+/// 使えない角度のとき。
+fn whole_angle(deg: f64) -> Result<f64, String> {
+    if !deg.is_finite() || deg.abs() > FULL_TURN {
+        return Err(
+            "全体の角度は 360 までを指定してください（時計回りは -90 のように負）".to_owned(),
+        );
+    }
+    if !eq_angle(deg.to_radians(), 0.0) {
+        return Ok(deg);
+    }
+    if deg.abs() < FULL_TURN / 2.0 {
+        return Err(SAME_DIRECTION.to_owned());
+    }
+    // わずかに足りない 1 周は、最後の 1 個が元に重なる。
+    Ok(FULL_TURN.copysign(deg))
+}
+
 const ON_ITS_CENTER: &str =
     "図形の真ん中が中心と重なるので、回さずには並べられません（T で回します）";
 
@@ -540,15 +569,43 @@ impl ArrayTool {
         }
     }
 
-    fn take_sweep(&mut self, center: Point2, deg: f64) -> StepOutcome {
-        if !deg.is_finite() || deg == 0.0 || deg.abs() > FULL_TURN {
-            return StepOutcome::Reject(
-                "全体の角度は 360 までを指定してください（時計回りは -90 のように負）".to_owned(),
-            );
+    /// 点で指した、円形の全体の角度 [度]。中心と同じ点なら `None`。
+    ///
+    /// # Errors
+    ///
+    /// 元の図形と同じ向きのとき。画面で 1px も離れていなければ、同じ向きを指したとみなす。そのまま通すと、
+    /// ごくわずかな角度か、1 周にわずかに足りない角度になり、複写が元に重なる。
+    fn pointed_sweep(
+        center: Point2,
+        cursor: Point2,
+        ctx: &ToolCtx<'_>,
+    ) -> Option<Result<f64, String>> {
+        let angle = Self::angle_to(center, cursor, ctx)?;
+        let (off, ahead) = angle.sin_cos();
+        let is_same = ahead > 0.0 && off.abs() * center.dist(cursor) <= ctx.px_len;
+        if is_same || eq_angle(angle, 0.0) {
+            return Some(Err(SAME_DIRECTION.to_owned()));
         }
-        self.sweep_deg = Some(deg);
-        self.stage = Stage::Around { center };
-        StepOutcome::Continue
+        Some(Ok(angle.to_degrees()))
+    }
+
+    /// いま決めたらなる、円形の全体の角度 [度]。
+    fn sweep_now(center: Point2, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<Result<f64, String>> {
+        match ctx.typed {
+            Some(deg) => Some(whole_angle(deg)),
+            None => Self::pointed_sweep(center, cursor, ctx),
+        }
+    }
+
+    fn take_sweep(&mut self, center: Point2, deg: Result<f64, String>) -> StepOutcome {
+        match deg {
+            Ok(deg) => {
+                self.sweep_deg = Some(deg);
+                self.stage = Stage::Around { center };
+                StepOutcome::Continue
+            }
+            Err(why) => StepOutcome::Reject(why),
+        }
     }
 
     /// 空の `Enter`。前の回の値があれば、それで進む。
@@ -580,7 +637,7 @@ impl ArrayTool {
             Stage::Around { center } => {
                 self.finish(&Plan::Ring(self.ring(center, kept.around, ctx)), ctx)
             }
-            Stage::Sweep { center } => self.take_sweep(center, self.sweep_deg(&ctx.settings)),
+            Stage::Sweep { center } => self.take_sweep(center, Ok(self.sweep_deg(&ctx.settings))),
         }
     }
 
@@ -717,12 +774,14 @@ impl Tool for ArrayTool {
                 self.take_spacing(base, spacing(base, p, ctx))
             }
             (StepInput::Point(p), Stage::Sweep { center }) => {
-                match Self::angle_to(center, p, ctx) {
-                    Some(angle) => self.take_sweep(center, angle.to_degrees()),
+                match Self::pointed_sweep(center, p, ctx) {
+                    Some(deg) => self.take_sweep(center, deg),
                     None => StepOutcome::Reject("中心と同じ点です".to_owned()),
                 }
             }
-            (StepInput::Number(deg), Stage::Sweep { center }) => self.take_sweep(center, deg),
+            (StepInput::Number(deg), Stage::Sweep { center }) => {
+                self.take_sweep(center, whole_angle(deg))
+            }
             (StepInput::Point(p), _) => self.take_count(None, Some(p), ctx),
             (StepInput::Number(n), _) => self.take_count(Some(n), ctx.cursor, ctx),
         }
@@ -741,11 +800,8 @@ impl Tool for ArrayTool {
                 }))
             }
             Stage::Sweep { center } => {
-                let deg = ctx.typed.or_else(|| {
-                    let angle = Self::angle_to(center, cursor, ctx)?;
-                    Some(angle.to_degrees())
-                });
-                deg.filter(|d| *d != 0.0 && d.abs() <= FULL_TURN).map(|d| {
+                let deg = Self::sweep_now(center, cursor, ctx).and_then(Result::ok);
+                deg.map(|d| {
                     let count = ctx.settings.array.around.max(2);
                     let ring = self.ring(center, count, ctx);
                     Plan::Ring(Ring {
@@ -782,13 +838,10 @@ impl Tool for ArrayTool {
                 let (x, y) = (fmt_compact(step.x), fmt_compact(step.y));
                 Some(format!("間隔 {x}, {y}"))
             }
-            Stage::Sweep { center } => {
-                let deg = match ctx.typed {
-                    Some(deg) => deg,
-                    None => Self::angle_to(center, cursor, ctx)?.to_degrees(),
-                };
-                Some(format!("全体の角度 {}°", fmt_compact(deg)))
-            }
+            Stage::Sweep { center } => Some(match Self::sweep_now(center, cursor, ctx)? {
+                Ok(deg) => format!("全体の角度 {}°", fmt_compact(deg)),
+                Err(why) => why,
+            }),
             _ => {
                 let plan = match self.plan(ctx.typed, Some(cursor), ctx) {
                     Ok(plan) => plan?,

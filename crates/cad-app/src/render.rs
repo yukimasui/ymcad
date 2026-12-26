@@ -1029,24 +1029,32 @@ pub fn draw_polar_label(
     let at = vp.model_to_screen(hit.point);
     let font = egui::FontId::monospace(12.0);
     let galley = (hit.label(), font, POLAR_GUIDE_COLOR);
-    draw_cursor_label(painter, at, 0.0, galley, input_box);
+    draw_cursor_label(painter, at, 0.0, galley, input_box, &[]);
 }
 
 /// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
 ///
 /// `named` … スナップの名前を出している点。名前と重ならないように、その 1 行上に描く。
-/// `input_box` … 避ける、カーソル横の入力欄の枠。
+/// `input_box` … 避ける、カーソル横の入力欄の枠。`shapes` … 避ける、仮の形の枠（[`shape_boxes`]）。
 pub fn draw_readout(
     painter: &egui::Painter,
     at: egui::Pos2,
     text: String,
     named: Option<egui::Pos2>,
     input_box: Option<egui::Rect>,
+    shapes: &[egui::Rect],
 ) {
     let lift = named.map_or(0.0, |point| (at.y - point.y).max(0.0) + SNAP_NAME_LINE_PX);
     // 日本語が入るので、幅のそろった字体にはしない。
     let font = egui::FontId::proportional(13.0);
-    draw_cursor_label(painter, at, lift, (text, font, PREVIEW_COLOR), input_box);
+    draw_cursor_label(
+        painter,
+        at,
+        lift,
+        (text, font, PREVIEW_COLOR),
+        input_box,
+        shapes,
+    );
 }
 
 /// カーソルのそばの字と、カーソルの間 [px]。
@@ -1098,6 +1106,53 @@ fn cursor_label_pos(
     *best.unwrap_or(&places[0])
 }
 
+/// 仮の形の、画面での枠。限りなく伸びるものは入れない。
+pub fn shape_boxes<'a>(
+    vp: &Viewport,
+    doc: &Document,
+    shapes: impl IntoIterator<Item = &'a Geometry>,
+) -> Vec<egui::Rect> {
+    let defs = doc.definitions();
+    let boxes = shapes.into_iter().map(|geom| geom.bbox(defs));
+    boxes
+        .filter(|b| !b.is_empty() && !b.is_unbounded())
+        .map(|b| egui::Rect::from_two_pos(vp.model_to_screen(b.min), vp.model_to_screen(b.max)))
+        .collect()
+}
+
+/// カーソルのそばの字を、仮の形を避けて上げる高さの上限 [px]。これより離れると、カーソルの値に見えない。
+const CURSOR_LABEL_LIFT_PX: f32 = 80.0;
+
+/// `label` を、`shapes` に重ならない所まで上げたもの。
+///
+/// カーソルより下に置いた字と、上限までに空いた所が無いとき（大きな仮の形の中など）は `None`。
+fn lifted_label(
+    label: egui::Rect,
+    at: egui::Pos2,
+    area: egui::Rect,
+    input_box: Option<egui::Rect>,
+    shapes: &[egui::Rect],
+) -> Option<egui::Rect> {
+    if label.bottom() > at.y {
+        return None;
+    }
+    let mut lifted = label;
+    // 1 回ごとに必ず上がるので、上限で終わる。
+    while let Some(hit) = shapes
+        .iter()
+        .map(|b| b.expand(2.0))
+        .find(|b| b.intersect(lifted).is_positive())
+    {
+        let up = lifted.bottom() - hit.top() + 1.0;
+        lifted = lifted.translate(egui::vec2(0.0, -up));
+        if label.top() - lifted.top() > CURSOR_LABEL_LIFT_PX {
+            return None;
+        }
+    }
+    let is_clear = !input_box.is_some_and(|b| b.intersect(lifted).is_positive());
+    (is_clear && lifted.top() >= area.top()).then_some(lifted)
+}
+
 /// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
 fn draw_cursor_label(
     painter: &egui::Painter,
@@ -1105,17 +1160,24 @@ fn draw_cursor_label(
     lift: f32,
     (text, font, color): (String, egui::FontId, egui::Color32),
     input_box: Option<egui::Rect>,
+    shapes: &[egui::Rect],
 ) {
     // 下地が端で切れないだけ、内側に収める。
     let area = painter.clip_rect().shrink(4.0);
     let galley = painter.layout(text, font, color, area.width());
     let pos = cursor_label_pos(at, lift, galley.size(), area, input_box);
+    let usual = egui::Rect::from_min_size(pos, galley.size());
+    let lifted = lifted_label(usual, at, area, input_box, shapes);
+    let label = lifted.unwrap_or(usual);
+    // 避けきれなければ、下の仮の形（同じ色）が透けて字と混ざらないように、下地を濃くする。
+    let is_over = shapes.iter().any(|b| b.intersect(label).is_positive());
+    let alpha = if is_over { 0xf0 } else { 0xb0 };
     painter.rect_filled(
-        egui::Rect::from_min_size(pos, galley.size()).expand(2.0),
+        label.expand(2.0),
         2.0,
-        egui::Color32::from_black_alpha(0xb0),
+        egui::Color32::from_black_alpha(alpha),
     );
-    painter.galley(pos, galley, color);
+    painter.galley(label.min, galley, color);
 }
 
 /// 半直線 `from + dir·t`（t ≥ 0）のうち `rect` の中にある部分。無ければ `None`。
@@ -1204,6 +1266,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// カーソルのそばの字は、仮の形の上へ上がる。遠くなりすぎるとき・画面の外へ出るときは、いつもの所。
+    #[test]
+    fn a_label_rises_above_the_ghosts() {
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
+        let at = egui::pos2(100.0, 300.0);
+        let label = egui::Rect::from_min_size(egui::pos2(112.0, 272.0), egui::vec2(120.0, 16.0));
+        let ghost = |top: f32, bottom: f32| {
+            egui::Rect::from_min_max(egui::pos2(90.0, top), egui::pos2(140.0, bottom))
+        };
+        let rise = |shapes: &[egui::Rect]| lifted_label(label, at, area, None, shapes);
+        assert_eq!(rise(&[]), Some(label));
+        assert_eq!(rise(&[ghost(400.0, 450.0)]), Some(label), "離れている");
+        // すぐ上の形を避けた先にも形があれば、それも避ける。
+        let two = [ghost(265.0, 310.0), ghost(240.0, 255.0)];
+        let up = rise(&two).expect("上がる");
+        assert!(up.bottom() < 240.0 && up.left() == label.left(), "{up:?}");
+        assert_eq!(rise(&[ghost(100.0, 310.0)]), None, "遠くなりすぎる");
+        let low = egui::Rect::from_min_max(egui::pos2(0.0, 260.0), area.max);
+        assert_eq!(lifted_label(label, at, low, None, &two), None, "画面の外");
+        let input = Some(egui::Rect::from_min_size(
+            egui::pos2(100.0, 200.0),
+            egui::vec2(300.0, 40.0),
+        ));
+        assert_eq!(lifted_label(label, at, area, input, &two), None, "入力欄");
     }
 
     #[test]
@@ -1807,7 +1895,7 @@ mod tests {
     fn a_long_readout_stays_inside_the_canvas() {
         let (ctx, painter) = painter_for_test();
         let at = egui::pos2(790.0, 300.0);
-        draw_readout(&painter, at, "0123456789".repeat(4), None, None);
+        draw_readout(&painter, at, "0123456789".repeat(4), None, None, &[]);
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         let boxes = output.shapes.iter().map(|s| s.shape.visual_bounding_rect());

@@ -2,8 +2,8 @@
 
 use super::*;
 use cad_core::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, InsertInstance, SetBinding,
-    SetDefinitionParams, SetLayerProperties,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteEntities, InsertInstance,
+    SetBinding, SetDefinitionParams, SetLayerProperties,
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::dimension::{DimShape, DimStyle, Dimension};
@@ -94,6 +94,22 @@ fn the_look_is_copied_one_after_another() {
     feed(&mut s, &mut doc, "UNDO");
     assert_eq!(looks(&doc), [(wall, green), (wall, green), plain]);
     assert_eq!(s.active_command(), Some("MATCHPROP"), "続けられる");
+}
+
+/// 元が無くなった後は、乗せたときも、そのことを言う。
+#[test]
+fn a_lost_source_is_named_as_the_reason() {
+    let (mut s, mut doc, ids, _) = drawing(vec![line(0.0), line(5.0)]);
+    feed(&mut s, &mut doc, "MA");
+    click(&mut s, &mut doc, 5.0, 0.0);
+    apply(&mut doc, DeleteEntities::new("ERASE", vec![ids[0]]));
+    let why = "写す元の図形が無くなりました";
+    let to = s.click_target(p(5.0, 5.0), PICK, false, &doc, &mut selection::ScanAll);
+    let shown = s.entity_preview(&to, &doc, &mut Boundaries::default());
+    assert_eq!(shown, Err(why.to_owned()));
+    click(&mut s, &mut doc, 5.0, 5.0);
+    assert_eq!(s.active_command(), None);
+    assert!(last(&s, LineKind::Error).is_some_and(|l| l.contains(why)));
 }
 
 /// 囲むとまとめて写り、1 回で戻る。グループの仲間でも、囲まなかったものは変えない。

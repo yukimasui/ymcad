@@ -15,6 +15,7 @@ use egui_kittest::Harness;
 use super::CadApp;
 use crate::cmdline::LineKind;
 
+mod array;
 mod autosave;
 mod basic_keys;
 mod calc;

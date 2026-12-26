@@ -1317,7 +1317,10 @@ impl CadApp {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
             let named = near.map(|s| self.viewport.model_to_screen(s.point));
-            render::draw_readout(&painter, at, text, named, input_box);
+            let result = self.hover.entity_preview().map(|r| &r.added[..]);
+            let ghosts = preview.iter().chain(result.unwrap_or_default());
+            let shapes = render::shape_boxes(&self.viewport, &self.doc, ghosts);
+            render::draw_readout(&painter, at, text, named, input_box, &shapes);
         } else if let Some(hit) = &polar {
             render::draw_polar_label(&painter, &self.viewport, hit, input_box);
         }

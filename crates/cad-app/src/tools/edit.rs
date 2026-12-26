@@ -225,6 +225,11 @@ impl Tool for CopyTool {
             .filter(|_| !self.row.is_some_and(|row| row.is_counting()))
     }
 
+    /// 個数を決める段階のカーソルは、いちばん近い個数を選ぶだけなので、水平・垂直に寄せない（ARRAY と同じ）。
+    fn tracking_base(&self) -> Option<Point2> {
+        self.dimension_base()
+    }
+
     fn click_confirms_typed(&self) -> bool {
         self.row.is_some_and(|row| row.is_counting())
     }

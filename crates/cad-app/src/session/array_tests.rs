@@ -359,3 +359,51 @@ fn copy_uses_the_typed_count_and_refuses_what_cannot_be_placed() {
     click(&mut s, &mut doc, p(200.0, 0.0));
     assert_eq!(doc.entities().len(), 5);
 }
+
+/// 円形の全体の角度に、元の図形と同じ向きは使えない。ごくわずかにずれていても、最後の 1 個が元に重なる。
+/// 打った 360 は 1 周。
+#[test]
+fn the_whole_angle_cannot_point_at_the_original() {
+    let (mut s, mut doc) = drawing([line(9.0, 0.0, 11.0, 0.0)]);
+    for text in ["AR", "P", "0,0", "A"] {
+        feed(&mut s, &mut doc, text);
+    }
+    let why = "元の図形と同じ向きです。離れた向きを指定してください";
+    // 画面で 1px（ここでは 1）未満。
+    let hair = 1.0 / 10_000_000.0;
+    for y in [0.0, hair, -hair, 0.9, -0.9] {
+        let at = p(20.0, y);
+        assert_eq!(s.readout(Some(at), &doc).as_deref(), Some(why), "{y}");
+        assert!(s.preview(Some(at), &doc).is_empty(), "{y}");
+        click(&mut s, &mut doc, at);
+        assert_eq!(last_error(&s), Some(why), "{y}");
+        assert!(s.prompt().starts_with("全体の角度か"), "{y}");
+    }
+    feed(&mut s, &mut doc, "0");
+    assert_eq!(last_error(&s), Some(why));
+    feed(&mut s, &mut doc, "360");
+    feed(&mut s, &mut doc, "4");
+    assert_eq!(starts(&doc).len(), 4);
+}
+
+/// 1 つだけでも重すぎる図形には、「分けて選んで」とは言わない。
+#[test]
+fn a_single_heavy_shape_is_not_told_to_be_split() {
+    let dense = |y: f64| {
+        let points = (0..50_100).map(|i| p(f64::from(i), y));
+        Geometry::Polyline(Polyline::new(points.collect(), false))
+    };
+    for (shapes, why) in [
+        (vec![dense(0.0)], "この図形は、中身が多すぎて並べられません"),
+        (
+            vec![dense(0.0), dense(5.0)],
+            "選んだ図形が多すぎて並べられません。分けて選んでください",
+        ),
+    ] {
+        let (mut s, mut doc) = drawing(shapes);
+        for text in ["AR", "0,0", "0,10", "3"] {
+            feed(&mut s, &mut doc, text);
+        }
+        assert_eq!(last_error(&s), Some(why));
+    }
+}
