@@ -26,6 +26,8 @@ mod hover;
 mod input;
 mod jp_font;
 mod layer_panel;
+mod layer_status;
+mod name_filter;
 mod notice;
 mod probe;
 mod properties;

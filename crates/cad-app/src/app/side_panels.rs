@@ -3,6 +3,7 @@
 use cad_core::command::{MoveEntitiesToLayer, SetLayerProperties};
 
 use super::*;
+use crate::layer_panel::RowAct;
 use crate::ribbon::layer_box::{LayerPress, Target};
 use crate::side_column::{Act, Part};
 
@@ -31,7 +32,8 @@ impl CadApp {
         });
         self.side = side;
         let act = self.side.take_act();
-        if !later.is_empty() || insert.is_some() || act.is_some() {
+        let row_act = self.layer_panel.take_row_act();
+        if !later.is_empty() || row_act.is_some() || insert.is_some() || act.is_some() {
             ui.ctx().request_repaint();
             // 値を確定できなかった理由は、図面が変わるかパネルが消えると、読む前に消える。
             let reason = self.properties_panel.reason().filter(|_| !had_reason);
@@ -42,6 +44,14 @@ impl CadApp {
         }
         for command in later {
             self.session.apply_external(command, &mut self.doc);
+        }
+        match row_act {
+            Some(RowAct::Isolate(layer)) => {
+                let keep = std::collections::BTreeSet::from([layer]);
+                self.session.isolate_layers(&keep, &mut self.doc);
+            }
+            Some(RowAct::SelectShapes(layer)) => self.session.select_layer(layer, &self.doc),
+            None => {}
         }
         if let Some(PanelRequest::Insert(def)) = insert {
             // 名前を打たせずに INSERT を始める。
@@ -157,6 +167,10 @@ impl CadApp {
                 self.session.selection.to_vec(),
                 id,
             )),
+            LayerPress::Act(act) => {
+                self.session.layer_act(act, &mut self.doc);
+                return self.drain_session_actions();
+            }
             LayerPress::Show(id, visible) => Box::new(SetLayerProperties::new(id).visible(visible)),
             LayerPress::Lock(id, locked) => Box::new(SetLayerProperties::new(id).locked(locked)),
         };

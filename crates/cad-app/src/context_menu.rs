@@ -15,6 +15,7 @@
 
 use crate::cmdline::keys::DrawingKey;
 use crate::render;
+use crate::session::layers::LayerAct;
 use crate::session::AimChoice;
 use crate::shortcuts;
 
@@ -45,6 +46,8 @@ pub enum Item {
     ZoomAll,
     /// プロパティパネルを開閉する。`Ctrl+1` と同じ。
     Properties,
+    /// 選んだ図形のレイヤを操作する。
+    Layer(LayerAct),
     /// 次の 1 点の決め方を選ぶ。`END` などを打つのと同じ。
     Aim(AimChoice),
 }
@@ -62,6 +65,21 @@ pub struct Situation<'a> {
     pub has_selection: bool,
     /// 直前に確定した点があるか。
     pub has_base: bool,
+    /// 選んだ図形のレイヤを、現在レイヤにできるか（1 枚に決まり、まだ現在レイヤでない）。
+    pub can_make_current: bool,
+    /// レイヤの表示を戻せるか。
+    pub layers: LayersShown,
+}
+
+/// 隠れているレイヤがあるか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayersShown {
+    /// 全部見えている。
+    All,
+    /// 隠れているものがある。
+    SomeHidden,
+    /// 絞っていて、その前の表示に戻せる。
+    Isolated,
 }
 
 /// メニューの 1 行。
@@ -132,6 +150,7 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
         ],
         clipboard,
         edit,
+        layer_rows(now),
         vec![
             row(
                 Item::Command("SELECTSIMILAR"),
@@ -157,6 +176,33 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
             ),
         ],
     ]
+}
+
+/// 選んだ図形のレイヤの操作（ADR-0071）。最後の行は、絞っていれば元の表示へ、隠しただけなら全部を出す。
+fn layer_rows(now: &Situation<'_>) -> Vec<Row> {
+    let (back, label) = match now.layers {
+        LayersShown::Isolated => (LayerAct::Restore, "レイヤの表示を戻す"),
+        _ => (LayerAct::ShowAll, "レイヤをすべて表示"),
+    };
+    let chosen = now.has_selection;
+    [
+        (LayerAct::Isolate, "このレイヤだけ表示", chosen),
+        (LayerAct::Hide, "このレイヤを隠す", chosen),
+        (LayerAct::Lock, "このレイヤをロック", chosen),
+        (
+            LayerAct::MakeCurrent,
+            "現在レイヤにする",
+            chosen && now.can_make_current,
+        ),
+        (back, label, now.layers != LayersShown::All),
+    ]
+    .map(|(act, label, enabled)| Row {
+        item: Item::Layer(act),
+        label: label.to_owned(),
+        key: None,
+        enabled,
+    })
+    .into()
 }
 
 /// 点を聞かれている間の `Shift`+右クリックで出す、次の 1 点の決め方。
@@ -412,6 +458,8 @@ mod tests {
         can_redo: true,
         has_selection: true,
         has_base: true,
+        can_make_current: true,
+        layers: LayersShown::Isolated,
     };
 
     /// 並びを「名前|キー」の行で書き出す。使えない項目は頭に `-`、区切りは空の行。
@@ -455,6 +503,12 @@ mod tests {
                 "拡大縮小|",
                 "鏡像|",
                 "",
+                "このレイヤだけ表示|",
+                "このレイヤを隠す|",
+                "このレイヤをロック|",
+                "現在レイヤにする|",
+                "レイヤの表示を戻す|",
+                "",
                 "同じものを選ぶ|",
                 "全選択|Ctrl+A",
                 "選択を解除|Esc",
@@ -474,6 +528,8 @@ mod tests {
             can_redo: false,
             has_selection: false,
             has_base: false,
+            can_make_current: false,
+            layers: LayersShown::All,
         };
         let off: Vec<String> = listing(&nothing)
             .into_iter()
@@ -493,6 +549,11 @@ mod tests {
                 "-回転|",
                 "-拡大縮小|",
                 "-鏡像|",
+                "-このレイヤだけ表示|",
+                "-このレイヤを隠す|",
+                "-このレイヤをロック|",
+                "-現在レイヤにする|",
+                "-レイヤをすべて表示|",
                 "-同じものを選ぶ|",
                 "-選択を解除|Esc",
             ]

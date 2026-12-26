@@ -58,6 +58,8 @@ pub enum PickStage {
     Select,
     /// 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など。`Tool::wants_entity`）。
     Entity,
+    /// ロックしたレイヤの図形だけを指す段階（LAYULK）。
+    Locked,
     /// 点や値の入力待ち。クリックは点としてツールへ渡る。
     Point,
 }
@@ -156,6 +158,7 @@ mod aim;
 mod clipboard;
 pub(crate) mod dimension_notes;
 mod follow_limit;
+pub mod layers;
 mod recall;
 mod steps;
 mod typing;
@@ -182,6 +185,10 @@ pub struct Session {
     editing: Option<EditSession>,
     /// 編集に入った・出たの記録。出入りを取り消したときに `editing` も戻す。
     edit_history: EditHistory,
+    /// レイヤを絞る前の表示。絞っている間だけ `Some`。
+    isolation: Option<layers::Isolation>,
+    /// 絞った・戻した記録。取り消したときに `isolation` も戻す。
+    isolations: EditHistory<layers::Isolation>,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -261,6 +268,8 @@ impl Session {
             steps: Vec::new(),
             editing: None,
             edit_history: EditHistory::default(),
+            isolation: None,
+            isolations: EditHistory::default(),
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -622,6 +631,8 @@ impl Session {
         self.forget_windows();
         self.editing = None;
         self.edit_history = EditHistory::default();
+        self.isolation = None;
+        self.isolations = EditHistory::default();
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
         self.shown_grips.clear();
@@ -1319,6 +1330,11 @@ impl Session {
     /// ツールを実際に走らせる。`start` とパネルからの起動が共有する。
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
         self.cmdline.dismiss_error();
+        if tool.undoes_isolation() && self.can_restore_layers(doc) {
+            self.cmdline.remember_command(tool.name());
+            self.restore_layers(doc);
+            return;
+        }
         if let Some(reason) = tool.refusal(&self.ctx(doc)) {
             self.cmdline.error(reason);
             return;
@@ -1357,6 +1373,10 @@ impl Session {
         match cmd {
             Immediate::LayerPanel => {
                 self.ui_actions.push(UiAction::ToggleLayerPanel);
+                return;
+            }
+            Immediate::ShowAllLayers => {
+                self.show_all_layers(doc);
                 return;
             }
             Immediate::ComponentPanel => {
@@ -1425,6 +1445,9 @@ impl Session {
         let groups = selection::whole_groups_of(doc, &self.selection);
         let crossed = selection::groups_of(doc, &self.crossed);
         let mut is_across_edit = false;
+        let layers = doc.layers();
+        let current = layers.get(layers.current()).filter(|l| l.visible);
+        let shown = current.map(|_| layers.current());
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -1438,6 +1461,7 @@ impl Session {
                 if is_across_edit {
                     self.follow_edit_history(cmd);
                 }
+                self.follow_layers(cmd, name, shown, doc);
             }
             // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
             Ok(None) => self.info_once(match cmd {
@@ -1642,6 +1666,23 @@ impl Session {
                 self.record_step(before, false, doc);
                 self.tool = Some(tool);
             }
+            StepOutcome::SwitchLayers {
+                command,
+                note,
+                stays,
+            } => {
+                let applied = if stays {
+                    self.apply_and_continue(command, tool, before, doc)
+                } else {
+                    self.apply(command, name, doc)
+                };
+                if applied {
+                    self.selection.retain_editable(doc);
+                    self.cmdline.info(note);
+                }
+            }
+            StepOutcome::IsolateLayers(layers) => self.isolate_layers(&layers, doc),
+            StepOutcome::MakeCurrentLayer(layer) => self.make_current(layer, doc),
             StepOutcome::EditComponent(instance) => {
                 let shown = unseen::Before::new(doc, [instance]);
                 match EditSession::enter(doc, instance) {
@@ -1794,6 +1835,9 @@ impl Session {
         if !self.wants_point() {
             PickStage::Select
         } else if self.wants_entity() {
+            if self.tool.as_ref().is_some_and(|t| t.points_at_locked()) {
+                return PickStage::Locked;
+            }
             PickStage::Entity
         } else {
             PickStage::Point
@@ -1827,6 +1871,10 @@ impl Session {
         match self.pick_stage() {
             // 拾えなかったクリックは点のまま渡し、ツール側で案内させる（ADR-0024）。
             PickStage::Entity => match picker.pick(doc, model, pick_tolerance) {
+                Some(id) => ClickTarget::Entity { id, at: model },
+                None => ClickTarget::Point(model),
+            },
+            PickStage::Locked => match picker.pick_locked(doc, model, pick_tolerance) {
                 Some(id) => ClickTarget::Entity { id, at: model },
                 None => ClickTarget::Point(model),
             },
@@ -2372,6 +2420,9 @@ mod grip_tests;
 
 #[cfg(test)]
 mod hint_tests;
+
+#[cfg(test)]
+mod layers_tests;
 
 #[cfg(test)]
 mod select_all_tests;
@@ -6002,7 +6053,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、コピーと、保存の 2 つと、実行中のコマンドの手を
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、実行中のコマンドの手を
     /// 相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -6018,6 +6069,7 @@ mod ui_start_tests {
                 "UNDO",
                 "REDO",
                 "LAYER",
+                "LAYON",
                 "PROPERTIES",
                 "COPYCLIP",
                 "SAVE",

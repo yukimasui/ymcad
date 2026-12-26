@@ -18,6 +18,7 @@ pub mod draw;
 pub mod edit;
 pub mod entity_preview;
 pub mod grip;
+pub mod layer;
 pub mod measure;
 pub mod offset;
 pub mod param;
@@ -25,6 +26,8 @@ pub mod paste;
 pub mod similar;
 pub mod text;
 pub mod view;
+
+use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
 use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
@@ -114,6 +117,16 @@ pub enum StepOutcome {
     Done(String),
     /// 図面は変えずに、図形を選択に足し、案内を 1 行出して終わる（SELECTSIMILAR）。
     Select(Vec<EntityId>, String),
+    /// レイヤの表示かロックを切り替えて 1 行知らせる。`stays` なら、同じツールのまま続ける。
+    SwitchLayers {
+        command: Box<dyn Command>,
+        note: String,
+        stays: bool,
+    },
+    /// このレイヤだけを表示して終わる（`LAYISO`）。絞る前の表示は `Session` が覚える。
+    IsolateLayers(BTreeSet<LayerId>),
+    /// このレイヤを現在レイヤにして終わる（`LAYMCUR`）。
+    MakeCurrentLayer(LayerId),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -384,6 +397,16 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// TRIM / EXTEND / FILLET / CHAMFER のように、対象を選択フェーズではなく
     /// コマンド実行中に指すコマンドで使う。
     fn wants_entity(&self) -> bool {
+        false
+    }
+
+    /// [`Self::wants_entity`] の段階で、ふだんは指せない、ロックしたレイヤの図形だけを指すか（LAYULK）。
+    fn points_at_locked(&self) -> bool {
+        false
+    }
+
+    /// レイヤを絞っている間に始めたら、選ばせずに、絞る前の表示へ戻すか（LAYISO の 2 回目）。
+    fn undoes_isolation(&self) -> bool {
         false
     }
 
@@ -942,6 +965,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::LayerPanel),
     },
     CommandSpec {
+        name: "LAYISO",
+        aliases: &["LI"],
+        summary: "選んだ図形のレイヤだけ表示（もう一度で戻す）",
+        kind: CommandKind::Tool(|| Box::new(layer::IsolateTool::default())),
+    },
+    CommandSpec {
+        name: "LAYOFF",
+        aliases: &["LO"],
+        summary: "指した図形のレイヤを隠す（続けて何枚でも）",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::hide())),
+    },
+    CommandSpec {
+        name: "LAYON",
+        aliases: &[],
+        summary: "すべてのレイヤを表示",
+        kind: CommandKind::Immediate(Immediate::ShowAllLayers),
+    },
+    CommandSpec {
+        name: "LAYMCUR",
+        aliases: &["LMC"],
+        summary: "指した図形のレイヤを現在レイヤにする",
+        kind: CommandKind::Tool(|| Box::new(layer::MakeCurrentTool)),
+    },
+    CommandSpec {
+        name: "LAYLCK",
+        aliases: &[],
+        summary: "指した図形のレイヤをロックする",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::lock())),
+    },
+    CommandSpec {
+        name: "LAYULK",
+        aliases: &[],
+        summary: "指した図形のレイヤのロックを外す",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::unlock())),
+    },
+    CommandSpec {
         name: "PROPERTIES",
         aliases: &["PR"],
         summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）",
@@ -1093,6 +1152,8 @@ pub enum Immediate {
     Redo,
     /// レイヤパネルの開閉。
     LayerPanel,
+    /// すべてのレイヤを表示する。
+    ShowAllLayers,
     /// コンポーネントパネルの開閉。
     ComponentPanel,
     /// プロパティパネルの開閉。
@@ -1121,6 +1182,7 @@ impl Immediate {
             Self::Undo => "UNDO",
             Self::Redo => "REDO",
             Self::LayerPanel => "LAYER",
+            Self::ShowAllLayers => "LAYON",
             Self::ComponentPanel => "COMPONENTS",
             Self::PropertiesPanel => "PROPERTIES",
             Self::SelectAll => "SELECTALL",
@@ -1148,6 +1210,8 @@ impl Immediate {
     /// 「途中ではやり直せない」と案内するだけ。`Session::run_immediate`、ADR-0052）。中断してから
     /// 図面を取り消すと、ボタンに書いてある `Ctrl+Z` や打った `U` と違う結果になる。
     ///
+    /// LAYON は、レイヤパネルのチェックと同じで、実行中のツールに触れない。
+    ///
     /// COPYCLIP は選択を写すだけで、図面も実行中のツールも変えない。
     ///
     /// ENDCOMP は編集を終え、NEW / OPEN / 終了は図面を入れ替える（捨てる）ので中断する。
@@ -1159,6 +1223,7 @@ impl Immediate {
     pub fn keeps_running_command(self) -> bool {
         match self {
             Self::LayerPanel
+            | Self::ShowAllLayers
             | Self::ComponentPanel
             | Self::PropertiesPanel
             | Self::Undo
@@ -1265,7 +1330,7 @@ mod tests {
     #[test]
     fn suggestions_match_prefix_of_name() {
         let names: Vec<_> = suggestions("LI").iter().map(|c| c.name).collect();
-        assert_eq!(names, vec!["LINE"]);
+        assert_eq!(names, vec!["LAYISO", "LINE"], "LI は LAYISO の別名");
 
         let names: Vec<_> = suggestions("RE").iter().map(|c| c.name).collect();
         assert!(names.contains(&"RECTANGLE"));
@@ -1293,8 +1358,8 @@ mod tests {
     fn suggestions_ignore_case_and_whitespace() {
         let lower: Vec<_> = suggestions("li").iter().map(|c| c.name).collect();
         let padded: Vec<_> = suggestions("  LI  ").iter().map(|c| c.name).collect();
-        assert_eq!(lower, vec!["LINE"]);
-        assert_eq!(padded, vec!["LINE"]);
+        assert_eq!(lower, vec!["LAYISO", "LINE"]);
+        assert_eq!(padded, lower);
     }
 
     #[test]
