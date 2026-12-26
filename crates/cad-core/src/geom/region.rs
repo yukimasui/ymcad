@@ -240,11 +240,25 @@ impl RegionIndex {
     ///
     /// 点が線の上にあるとき・囲まれていないとき。
     pub fn find(&mut self, at: Point2, gap: f64) -> Result<RegionShape, RegionError> {
+        if let Some(shape) = self.preview(at, gap) {
+            return Ok(shape);
+        }
         if !(at.x.is_finite() && at.y.is_finite()) {
             return Err(RegionError::Open { gap: None });
         }
         if self.lines.is_on_line(at) {
             return Err(RegionError::OnLine);
+        }
+        self.link();
+        Err(RegionError::Open {
+            gap: self.leak(at, self.links_within(gap)),
+        })
+    }
+
+    /// [`Self::find`] と同じ所。囲まれていないときに理由（すき間）を探さないので、カーソルを動かす間に向く。
+    pub fn preview(&mut self, at: Point2, gap: f64) -> Option<RegionShape> {
+        if !(at.x.is_finite() && at.y.is_finite()) || self.lines.is_on_line(at) {
+            return None;
         }
         if self.net.size() > MAX_CUTS {
             self.forget();
@@ -252,17 +266,17 @@ impl RegionIndex {
         if gap > 0.0 {
             self.link();
         }
-        let links = self.lines.links.partition_point(|l| !gt_len(l.length, gap));
+        let links = self.links_within(gap);
         if self.faces.links != links {
             self.faces = Faces::new(links);
         }
-        if let Some(found) = enclosing(&self.lines, &mut self.net, &mut self.faces, at, true) {
-            return Ok(found.shape);
-        }
-        self.link();
-        Err(RegionError::Open {
-            gap: self.leak(at, links),
-        })
+        let found = enclosing(&self.lines, &mut self.net, &mut self.faces, at, true);
+        found.map(|found| found.shape)
+    }
+
+    /// 幅 `gap` までのつなぎの数。
+    fn links_within(&self, gap: f64) -> usize {
+        self.lines.links.partition_point(|l| !gt_len(l.length, gap))
     }
 
     fn forget(&mut self) {

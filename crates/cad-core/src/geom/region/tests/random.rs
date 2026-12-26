@@ -393,20 +393,27 @@ fn time_to_find() {
         let built = start.elapsed();
         let mut rng = Lcg::new(7);
         let mut times = Vec::new();
+        let mut reason = std::time::Duration::ZERO;
         let (mut found, mut holes) = (0, 0);
         for _ in 0..200 {
             let at = p(rng.next_f64(0.0, 1000.0), rng.next_f64(0.0, 1000.0));
             let start = std::time::Instant::now();
-            let answer = index.find(at, 0.0);
+            let answer = index.preview(at, 0.0);
             times.push(start.elapsed());
-            if let Ok(shape) = answer {
+            if let Some(shape) = answer {
                 found += 1;
                 holes = holes.max(shape.holes.len());
+            } else {
+                let start = std::time::Instant::now();
+                let _ = index.find(at, 0.0);
+                reason = reason.max(start.elapsed());
             }
         }
+        let frame = std::time::Duration::from_millis(16);
+        let slow: Vec<usize> = (0..200).filter(|k| times[*k] > frame).collect();
         times.sort();
         println!(
-            "{name}: 線 {} 本・つなぎ {}・下ごしらえ {built:?}・中央 {:?}・最大 {:?}・囲まれた {found}/200・島は最大 {holes}",
+            "{name}: 線 {} 本・つなぎ {}・下ごしらえ {built:?}・中央 {:?}・最大 {:?}・囲まれた {found}/200・島は最大 {holes}・16ms を超えた回 {slow:?}・理由を探すと最大 {reason:?}",
             index.lines.drawn,
             index.lines.links.len(),
             times[100],
