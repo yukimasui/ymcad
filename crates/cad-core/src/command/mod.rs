@@ -11,6 +11,7 @@ pub mod edit_geometry;
 mod follow;
 pub mod group_ops;
 pub mod layer_ops;
+pub mod match_props;
 pub mod offset;
 pub mod paste;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub use layer_ops::{
     AddLayer, DeleteLayer, LayerSwitch, MoveEntitiesToLayer, RenameLayer, SetLayerProperties,
     SwitchLayers,
 };
+pub use match_props::{matched, MatchProperties};
 pub use offset::OffsetEntities;
 pub use paste::PasteEntities;
 pub use replace_geometry::ReplaceGeometries;

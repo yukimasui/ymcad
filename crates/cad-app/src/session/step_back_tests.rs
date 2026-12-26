@@ -416,6 +416,11 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
             "ARRAY",
             picked(&[T("P"), T("0,0"), T("T"), T("A"), T("180"), T("A")]),
         ),
+        // 壁のレイヤの線から写す。
+        (
+            "MATCHPROP",
+            vec![C(205.0, 300.0), C(2.0, 0.0), C(31.0, 0.0)],
+        ),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),

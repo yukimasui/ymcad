@@ -1574,7 +1574,8 @@ impl CadApp {
         //
         // この状態では矩形選択に入らないので、離されたら常に点として拾ってよい。
         // 距離の閾値は設けない（手が動いていても拾えるようにするのが目的）。
-        if self.session.wants_point() {
+        // 囲んだ図形も受け取る段階（MATCHPROP）は、選択と同じ扱い（下）。
+        if self.session.wants_point() && !self.session.wants_window() {
             if self.drag_box(response, ui) || self.drag_trace(response, ui, shift, pick_tolerance) {
                 return None;
             }

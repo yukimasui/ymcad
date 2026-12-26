@@ -211,6 +211,7 @@ const OTHERS: &[(&str, &[&str])] = &[
         &[
             "ExtendEntities",
             "FollowDimensions",
+            "MatchProperties",
             "MirrorEntities",
             "MoveEntities",
             "MoveEntitiesToLayer",

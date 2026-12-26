@@ -1,6 +1,9 @@
 //! 並べる・合わせるコマンドの見た目（Issue #129、ADR-0088）。
 
-use cad_core::geom::Point2;
+use cad_core::command::{AddEntities, AddLayer};
+use cad_core::geom::{Line, Point2};
+use cad_core::text::Text;
+use cad_core::{AciColor, Entity, Geometry, LayerId};
 use egui_kittest::Harness;
 
 use super::{click, harness, hover, press, shot, type_text, CadApp};
@@ -29,6 +32,18 @@ fn point(h: &mut Harness<'_, CadApp>, x: f64, y: f64) {
 fn pick(h: &mut Harness<'_, CadApp>, x: f64, y: f64) {
     let pos = at(h, x, y);
     click(h, pos);
+}
+
+/// 主ボタンを押すか、離す。
+fn button(h: &mut Harness<'_, CadApp>, pos: egui::Pos2, pressed: bool) {
+    hover(h, pos);
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(super::STEPS);
 }
 
 /// 縦横に並べる: 隣の位置・端の位置・多いときの枠。
@@ -84,4 +99,36 @@ fn ui_snapshot_copy_row() {
     all(&mut h, &["F"]);
     type_text(&mut h, "4");
     shot(&mut h, "copy_c_last_typed");
+}
+
+/// 見た目を写す: 元を指す・相手に乗せる・囲む・写した後。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_matchprop() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    let (doc, _) = h.state_mut().parts_mut();
+    let add = AddLayer::new("A-壁", AciColor::RED);
+    doc.apply(Box::new(add)).expect("レイヤ");
+    let wall = doc.layers().by_name("A-壁").expect("ある");
+    let line = |y: f64| Geometry::Line(Line::new(Point2::new(40.0, y), Point2::new(160.0, y)));
+    let text =
+        |y: f64, height| Geometry::Text(Text::new(Point2::new(200.0, y), height, "居間 12 帖"));
+    let mut entities = vec![Entity::new(text(180.0, 16.0), wall)];
+    entities.extend([50.0, 75.0, 100.0].map(|y| Entity::new(line(y), LayerId::ZERO)));
+    entities.push(Entity::new(text(90.0, 6.0), LayerId::ZERO));
+    doc.apply(Box::new(AddEntities::many("TEST", entities)))
+        .expect("図形");
+    all(&mut h, &["MA"]);
+    point(&mut h, 205.0, 182.0);
+    shot(&mut h, "match_a_source");
+    pick(&mut h, 205.0, 182.0);
+    point(&mut h, 202.0, 93.0);
+    shot(&mut h, "match_b_target");
+    let (from, to) = (at(&h, 110.0, 110.0), at(&h, 60.0, 65.0));
+    button(&mut h, from, true);
+    hover(&mut h, to);
+    shot(&mut h, "match_c_window");
+    button(&mut h, to, false);
+    shot(&mut h, "match_d_done");
 }

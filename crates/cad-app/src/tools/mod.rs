@@ -22,6 +22,7 @@ pub mod entity_preview;
 pub mod grip;
 pub mod hatch;
 pub mod layer;
+pub mod match_props;
 pub mod measure;
 pub mod offset;
 pub mod param;
@@ -545,6 +546,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// 左ドラッグを、囲んだ図形の指定（[`Self::window`]）として受け取るか（MATCHPROP）。
+    ///
+    /// [`Self::wants_entity`] の段階だけで効く。
+    fn wants_window(&self) -> bool {
+        false
+    }
+
+    /// 図形が囲まれた。[`Self::step`] と同じ 1 手。左から右なら入りきったもの、右から左なら掛かったものが
+    /// 来る。何も入っていなければ空。[`Self::wants_window`] が真のときだけ呼ばれる。
+    fn window(&mut self, _ids: &[EntityId], _ctx: &ToolCtx<'_>) -> StepOutcome {
+        StepOutcome::Continue
+    }
+
     /// 図形を横切ってなぞられた。[`Self::step`] と同じ 1 手。横切った図形と、それぞれの横切った所が来る。
     /// 何も横切らなければ空。[`Self::wants_trace`] が真のときだけ呼ばれる。
     fn trace(&mut self, _picked: Vec<Picked>, _ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -922,6 +936,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["AR"],
         summary: "等間隔に並べて複写（縦横・円形）",
         kind: CommandKind::Tool(|| Box::new(array::ArrayTool::default())),
+    },
+    CommandSpec {
+        name: "MATCHPROP",
+        aliases: &["MA"],
+        summary: "見た目を別の図形に写す（レイヤ・色）",
+        kind: CommandKind::Tool(|| Box::new(match_props::MatchTool::default())),
     },
     CommandSpec {
         name: "GROUP",

@@ -2137,6 +2137,13 @@ impl Session {
             && self.tool.as_ref().is_some_and(|t| t.wants_trace())
     }
 
+    /// 実行中のツールが、左ドラッグを、囲んだ図形の指定として受け取るか。
+    #[must_use]
+    pub fn wants_window(&self) -> bool {
+        matches!(self.pick_stage(), PickStage::Entity(_))
+            && self.tool.as_ref().is_some_and(|t| t.wants_window())
+    }
+
     /// なぞり終えた。`picked` は、横切った図形と、それぞれの横切った所。
     pub fn handle_trace(&mut self, picked: Vec<Picked>, shift: bool, doc: &mut Document) {
         self.shift = shift;
@@ -2489,6 +2496,8 @@ impl Session {
     }
 
     /// キャンバス上で矩形ドラッグによる選択が行われた。
+    ///
+    /// ツールが囲んだ図形を待っていれば（[`Self::wants_window`]）、選択は変えずにツールへ渡す。
     pub fn handle_rect_select(
         &mut self,
         rect: Aabb,
@@ -2496,6 +2505,11 @@ impl Session {
         shift: bool,
         doc: &mut Document,
     ) {
+        if self.wants_window() {
+            let hits = selection::pick_in_rect(doc, rect, mode);
+            self.advance(false, false, |tool, ctx| tool.window(&hits, ctx), doc);
+            return;
+        }
         if self.wants_point() {
             return;
         }
@@ -2592,6 +2606,9 @@ mod calc_tests;
 
 #[cfg(test)]
 mod array_tests;
+
+#[cfg(test)]
+mod match_tests;
 
 #[cfg(test)]
 mod corner_tests;
