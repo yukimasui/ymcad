@@ -11,6 +11,7 @@ use crate::test_util::Lcg;
 use crate::viewport::Viewport;
 use cad_core::command::{AddEntities, SetLayerProperties};
 use cad_core::geom::{Line, Point2};
+use cad_core::layer::LineType;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 const SCREEN: egui::Rect = egui::Rect {
@@ -157,7 +158,7 @@ fn line(from: (f64, f64), to: (f64, f64)) -> Entity {
     Entity::new(Geometry::Line(Line::new(a, b)), LayerId::ZERO)
 }
 
-/// 縦と横の線は、画素に寄せる。短くて 1 点になるものも、egui に任せたときと同じ。
+/// 縦と横の線は、画素に寄せる。短くて 1 点になるものも、1 つずつ描いたときと同じ。
 #[test]
 fn upright_and_tiny_lines_look_the_same() {
     let mut rng = Lcg::new(5);
@@ -185,6 +186,39 @@ fn upright_and_tiny_lines_look_the_same() {
             .insert(doc.entities().ids().next().expect("ある"));
         let what = format!("画素の細かさ {pixels_per_point}");
         scene.check(&doc, &mut ResolvedInstances::new(), &what);
+    }
+}
+
+/// 縮小して 1 画素より短くなった線が、向きによらず、その場所の画素に残ること。
+#[test]
+fn a_line_shorter_than_a_pixel_leaves_a_dot() {
+    for scale in [0.1, 0.001] {
+        for pixels_per_point in [1.0, 1.25, 1.5, 2.0] {
+            for (dx, dy) in [(4.0, 0.0), (0.0, 4.0), (-4.0, 0.0), (0.0, -4.0), (3.0, 3.0)] {
+                for linetype in [LineType::Continuous, LineType::Dashed] {
+                    let entity = line((7.0, 9.0), (7.0 + dx, 9.0 + dy));
+                    let mut doc = Document::new();
+                    doc.apply(Box::new(AddEntities::one("TEST", entity)))
+                        .expect("追加できる");
+                    doc.apply(Box::new(
+                        SetLayerProperties::new(LayerId::ZERO).linetype(linetype),
+                    ))
+                    .expect("変えられる");
+                    let mut scene = Scene::new(Point2::ORIGIN, scale);
+                    scene.pixels_per_point = pixels_per_point;
+                    let what = format!("{dx},{dy} 倍率 {scale} 細かさ {pixels_per_point}");
+                    let mut resolved = ResolvedInstances::new();
+                    assert!(scene.check(&doc, &mut resolved, &what) > 0, "{what}");
+                    let at = scene
+                        .vp
+                        .model_to_screen(Point2::new(7.0 + dx / 2.0, 9.0 + dy / 2.0));
+                    for corner in scene.triangles(&doc, &mut resolved, false).concat() {
+                        let far = corner.0.distance(at) * pixels_per_point;
+                        assert!(far < 3.0, "{what}: {far} 画素はなれた");
+                    }
+                }
+            }
+        }
     }
 }
 

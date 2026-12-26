@@ -38,6 +38,21 @@ impl Ink for egui::Painter {
     fn extend(&self, shapes: Vec<egui::Shape>) {
         self.extend(shapes);
     }
+
+    fn line_segment(&self, ends: [egui::Pos2; 2], stroke: egui::Stroke) {
+        // 画素に寄せて点になりうるのは、2 画素より短い縦か横の線だけ。
+        let [a, b] = ends;
+        let is_short = a.distance(b) * self.pixels_per_point() < 2.0;
+        if is_short && (a.x == b.x || a.y == b.y) && !stroke.is_empty() {
+            let options = InkOptions::of(self);
+            let [from, to] = options.snapped(ends, stroke);
+            if from == to {
+                self.add(egui::Shape::mesh(options.speck(ends, from, stroke)));
+                return;
+            }
+        }
+        self.line_segment(ends, stroke);
+    }
 }
 
 /// egui が線を三角形にするときの決まり。これが変わったら、[`MeshInk`] で作ったものは使えない。
@@ -58,11 +73,107 @@ impl InkOptions {
             tessellation: painter.ctx().tessellation_options(|options| *options),
         }
     }
+
+    /// egui が画素に合わせた後の、線の両端。
+    ///
+    /// ちょうど縦か横の線だけは、にじまないように画素へ寄せられる。
+    fn snapped(&self, [mut a, mut b]: [egui::Pos2; 2], stroke: egui::Stroke) -> [egui::Pos2; 2] {
+        if !self.tessellation.round_line_segments_to_pixels {
+            return [a, b];
+        }
+        let per_point = self.pixels_per_point;
+        let quarter = 0.25 * self.feathering();
+        let ends = |from: &mut f32, to: &mut f32| {
+            let inward = if *from < *to { quarter } else { -quarter };
+            *from = (*from + inward).round_to_pixel_center(per_point);
+            *to = (*to - inward).round_to_pixel_center(per_point);
+        };
+        if a.x == b.x {
+            stroke.round_center_to_pixel(per_point, &mut a.x);
+            b.x = a.x;
+            ends(&mut a.y, &mut b.y);
+        }
+        if a.y == b.y {
+            stroke.round_center_to_pixel(per_point, &mut a.y);
+            b.y = a.y;
+            ends(&mut a.x, &mut b.x);
+        }
+        [a, b]
+    }
+
+    /// 線の縁のぼかしの幅。
+    fn feathering(&self) -> f32 {
+        if self.tessellation.feathering {
+            self.tessellation.feathering_size_in_pixels * (1.0 / self.pixels_per_point)
+        } else {
+            0.0
+        }
+    }
+
+    /// 画素に寄せて（[`Self::snapped`]）点 `at` になった線 `ends` の代わりに描く、1 画素の点。
+    ///
+    /// egui に任せると、三角形も点に潰れて何も描かれない。斜めの線は、どれだけ短くても 1 画素に残るので、
+    /// 縮小した図面から縦と横の短い線だけが消えて見える。
+    fn speck(&self, ends: [egui::Pos2; 2], at: egui::Pos2, stroke: egui::Stroke) -> egui::Mesh {
+        let mut mesh = egui::Mesh::default();
+        let along = if ends[0].x == ends[1].x {
+            egui::Vec2::Y
+        } else {
+            egui::Vec2::X
+        };
+        add_line(&mut mesh, [at, at], along, stroke, self.feathering());
+        mesh
+    }
+}
+
+/// `along` の向きの線 1 本の三角形を `mesh` に足す。egui と同じく、縁を幅 `feathering` でぼかす。
+fn add_line(
+    mesh: &mut egui::Mesh,
+    [a, b]: [egui::Pos2; 2],
+    along: egui::Vec2,
+    stroke: egui::Stroke,
+    feathering: f32,
+) {
+    let Ok(first) = u32::try_from(mesh.vertices.len()) else {
+        return;
+    };
+    let (inner, outer, color) = if stroke.width > feathering {
+        let (inner, outer) = (stroke.width - feathering, stroke.width + feathering);
+        (0.5 * inner, 0.5 * outer, stroke.color)
+    } else {
+        // ぼかす幅より細い線は、薄くする。
+        let color = stroke.color.gamma_multiply(stroke.width / feathering);
+        (0.0, feathering, color)
+    };
+    let side = along.rot90();
+    let out = side.rot90() * feathering;
+    let clear = egui::Color32::TRANSPARENT;
+    let vertex = |pos, color| Vertex {
+        pos,
+        uv: WHITE_UV,
+        color,
+    };
+    mesh.vertices.extend_from_slice(&[
+        vertex(a + side * outer + out, clear),
+        vertex(a + side * inner, color),
+        vertex(a - side * inner, color),
+        vertex(a - side * outer + out, clear),
+        vertex(b + side * outer - out, clear),
+        vertex(b + side * inner, color),
+        vertex(b - side * inner, color),
+        vertex(b - side * outer - out, clear),
+    ]);
+    // 手前の端・線の 3 本の帯・先の端。
+    const TRIANGLES: [u32; 30] = [
+        0, 1, 2, 0, 2, 3, 0, 1, 4, 1, 4, 5, 1, 2, 5, 2, 5, 6, 2, 3, 6, 3, 6, 7, 4, 5, 6, 4, 6, 7,
+    ];
+    mesh.indices
+        .extend_from_slice(&TRIANGLES.map(|i| first + i));
 }
 
 /// 描いた図形を、その場で三角形にしてためる。同じものを何度も描くときは、ためたものを渡せば速い。
 ///
-/// 三角形は、[`egui::Painter`] に描いて egui に任せたときと**同じ**になる。
+/// 三角形は、[`Ink`] として [`egui::Painter`] に描いたときと**同じ**になる。
 pub struct MeshInk {
     options: InkOptions,
     made: RefCell<Made>,
@@ -101,44 +212,6 @@ impl MeshInk {
         made.close();
         made.done
     }
-
-    /// egui が画素に合わせた後の、線の両端。
-    ///
-    /// ちょうど縦か横の線だけは、にじまないように画素へ寄せられる。
-    fn snapped(&self, [mut a, mut b]: [egui::Pos2; 2], stroke: egui::Stroke) -> [egui::Pos2; 2] {
-        let options = &self.options;
-        if !options.tessellation.round_line_segments_to_pixels {
-            return [a, b];
-        }
-        let per_point = options.pixels_per_point;
-        let quarter = 0.25 * self.feathering();
-        let ends = |from: &mut f32, to: &mut f32| {
-            let inward = if *from < *to { quarter } else { -quarter };
-            *from = (*from + inward).round_to_pixel_center(per_point);
-            *to = (*to - inward).round_to_pixel_center(per_point);
-        };
-        if a.x == b.x {
-            stroke.round_center_to_pixel(per_point, &mut a.x);
-            b.x = a.x;
-            ends(&mut a.y, &mut b.y);
-        }
-        if a.y == b.y {
-            stroke.round_center_to_pixel(per_point, &mut a.y);
-            b.y = a.y;
-            ends(&mut a.x, &mut b.x);
-        }
-        [a, b]
-    }
-
-    /// 線の縁のぼかしの幅。
-    fn feathering(&self) -> f32 {
-        let options = &self.options.tessellation;
-        if options.feathering {
-            options.feathering_size_in_pixels * (1.0 / self.options.pixels_per_point)
-        } else {
-            0.0
-        }
-    }
 }
 
 impl Made {
@@ -172,51 +245,23 @@ impl Ink for MeshInk {
 
     /// 線分は 10 万本あることがあるので、egui を通さずに同じ三角形を作る。
     fn line_segment(&self, ends: [egui::Pos2; 2], stroke: egui::Stroke) {
-        let feathering = self.feathering();
-        if feathering <= 0.0 || stroke.width <= feathering || stroke.is_empty() {
+        let options = &self.options;
+        let touched = egui::Rect::from_two_pos(ends[0], ends[1]).expand(stroke.width);
+        if stroke.is_empty() || !options.clip_rect.intersects(touched) {
+            return;
+        }
+        let [a, b] = options.snapped(ends, stroke);
+        if a == b {
+            self.add(egui::Shape::mesh(options.speck(ends, a, stroke)));
+            return;
+        }
+        let feathering = options.feathering();
+        if feathering <= 0.0 || stroke.width <= feathering {
             self.add(egui::Shape::line_segment(ends, stroke));
             return;
         }
-        let touched = egui::Rect::from_two_pos(ends[0], ends[1]).expand(stroke.width);
-        if !self.options.clip_rect.intersects(touched) {
-            return;
-        }
-        let [a, b] = self.snapped(ends, stroke);
-        if a == b {
-            // 画素に寄せると点になる線。三角形も点に潰れて、どの画素にも掛からない。
-            return;
-        }
-        let made = &mut *self.made.borrow_mut();
-        let Ok(first) = u32::try_from(made.open.vertices.len()) else {
-            return;
-        };
-        let side = (b - a).normalized().rot90();
-        let inner = 0.5 * (stroke.width - feathering);
-        let outer = 0.5 * (stroke.width + feathering);
-        let out = side.rot90() * feathering;
-        let clear = egui::Color32::TRANSPARENT;
-        let vertex = |pos, color| Vertex {
-            pos,
-            uv: WHITE_UV,
-            color,
-        };
-        made.open.vertices.extend_from_slice(&[
-            vertex(a + side * outer + out, clear),
-            vertex(a + side * inner, stroke.color),
-            vertex(a - side * inner, stroke.color),
-            vertex(a - side * outer + out, clear),
-            vertex(b + side * outer - out, clear),
-            vertex(b + side * inner, stroke.color),
-            vertex(b - side * inner, stroke.color),
-            vertex(b - side * outer - out, clear),
-        ]);
-        // 手前の端・線の 3 本の帯・先の端。
-        const TRIANGLES: [u32; 30] = [
-            0, 1, 2, 0, 2, 3, 0, 1, 4, 1, 4, 5, 1, 2, 5, 2, 5, 6, 2, 3, 6, 3, 6, 7, 4, 5, 6, 4, 6,
-            7,
-        ];
-        made.open
-            .indices
-            .extend_from_slice(&TRIANGLES.map(|i| first + i));
+        let along = (b - a).normalized();
+        let open = &mut self.made.borrow_mut().open;
+        add_line(open, [a, b], along, stroke, feathering);
     }
 }

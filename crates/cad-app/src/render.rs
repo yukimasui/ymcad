@@ -746,15 +746,13 @@ fn draw_patterned_segment(
     stroke: egui::Stroke,
     pattern: &[f64],
 ) {
-    if pattern.is_empty() {
+    // 縮小して点になった線には、模様が無い。
+    if pattern.is_empty() || a == b {
         painter.line_segment([a, b], stroke);
         return;
     }
 
     let total = (b - a).length();
-    if total <= 0.0 {
-        return;
-    }
     let dir = (b - a) / total;
 
     let mut pos = 0.0_f32;
@@ -1798,15 +1796,21 @@ mod tests {
         output.textures_delta.clear();
         let mut lines: Vec<(f64, egui::Color32, usize)> = Vec::new();
         for clipped in output.shapes {
-            let egui::Shape::LineSegment { points, stroke } = clipped.shape else {
-                panic!("線分のはず: {:?}", clipped.shape);
+            let (at, color) = match clipped.shape {
+                egui::Shape::LineSegment { points, stroke } => (points[0], stroke.color),
+                // 破線の終わりの、1 画素より短い残り。点になる。太さにより、画素の中心か境目へ寄る。
+                egui::Shape::Mesh(dot) => {
+                    let near = dot.calc_bounds().center() - egui::Vec2::splat(0.25);
+                    (near, dot.vertices[1].color)
+                }
+                other => panic!("線分か点のはず: {other:?}"),
             };
-            let y = vp.screen_to_model(points[0]).y.round();
+            let y = vp.screen_to_model(at).y.round();
             match lines.last_mut() {
-                Some((last, color, count)) if eq_len(*last, y) && *color == stroke.color => {
+                Some((last, before, count)) if eq_len(*last, y) && *before == color => {
                     *count += 1;
                 }
-                _ => lines.push((y, stroke.color, 1)),
+                _ => lines.push((y, color, 1)),
             }
         }
         lines
