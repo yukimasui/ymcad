@@ -163,6 +163,7 @@ pub(crate) mod dimension_notes;
 mod follow_limit;
 pub mod layers;
 mod recall;
+pub mod shape_menu;
 mod steps;
 mod typing;
 
@@ -198,6 +199,8 @@ pub struct Session {
     menu_layer: Option<LayerId>,
     /// 右クリックのメニューを、選んである図形の上でない所で開いたか。
     menu_away: bool,
+    /// 右クリックのメニューを開いたとき指していたポリライン。
+    menu_path: Option<shape_menu::PointedPath>,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -290,6 +293,7 @@ impl Session {
             ended: Vec::new(),
             menu_layer: None,
             menu_away: false,
+            menu_path: None,
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -669,6 +673,7 @@ impl Session {
         self.isolations = EditHistory::default();
         self.ended.clear();
         self.menu_layer = None;
+        self.menu_path = None;
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
         self.shown_grips.clear();
@@ -948,6 +953,13 @@ impl Session {
         shapes
     }
 
+    /// いま決めたら図面がどう変わるか（[`Tool::outcome`]）。
+    #[must_use]
+    pub fn outcome(&self, cursor: Option<Point2>, doc: &Document) -> Option<EntityPreview> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection)?;
+        tool.outcome(cursor.map(|c| self.aimed(c)), &self.ctx(doc))
+    }
+
     /// ラバーバンドを見せている間、描かない図形（[`Tool::replaced`]）。
     #[must_use]
     pub fn replaced(&self, doc: &Document) -> Option<EntityId> {
@@ -989,6 +1001,16 @@ impl Session {
     #[must_use]
     pub fn region_gap(&self) -> Option<Gap> {
         self.enclosed.gap()
+    }
+
+    /// 印を付けて見せる、線の届いていない所。囲まれた所のものと、実行中のコマンドのもの（[`Tool::gaps`]）。
+    #[must_use]
+    pub fn gaps(&self) -> Vec<Gap> {
+        let own = self.tool.as_ref().map_or(&[][..], |t| t.gaps());
+        self.region_gap()
+            .into_iter()
+            .chain(own.iter().copied())
+            .collect()
     }
 
     /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
@@ -2345,6 +2367,7 @@ impl Session {
     ) {
         self.menu_layer = None;
         self.menu_away = false;
+        self.menu_path = shape_menu::PointedPath::find(self, model, pick_tolerance, doc, picker);
         let Some(id) = picker.pick(doc, model, pick_tolerance) else {
             self.menu_away = !self.selection.is_empty();
             if self.selection.is_empty() {
@@ -2685,6 +2708,15 @@ mod grip_tests;
 
 #[cfg(test)]
 mod hint_tests;
+
+#[cfg(test)]
+mod join_tests;
+
+#[cfg(test)]
+mod break_tests;
+
+#[cfg(test)]
+mod lengthen_tests;
 
 #[cfg(test)]
 mod layers_tests;
@@ -6318,7 +6350,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と、一覧の窓と、
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と書き出しと、一覧の窓と、
     /// 実行中のコマンドの手を相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -6340,6 +6372,7 @@ mod ui_start_tests {
                 "SAVE",
                 "SAVEAS",
                 "PRINT",
+                "EXPORT",
                 "HELP"
             ]
         );

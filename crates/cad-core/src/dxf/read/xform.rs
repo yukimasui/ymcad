@@ -106,6 +106,25 @@ impl Affine {
         Self::scale(-1.0, 1.0)
     }
 
+    /// 平行移動を除いた変換。
+    pub(super) fn linear(self) -> Self {
+        Self {
+            tx: 0.0,
+            ty: 0.0,
+            ..self
+        }
+    }
+
+    /// 向きと大きさの変え方が、同じか。
+    pub(super) fn is_like(self, other: Self) -> bool {
+        let size = self.a.hypot(self.b).max(self.c.hypot(self.d));
+        let is_same = |a: f64, b: f64| is_zero_len((a - b) / size);
+        is_same(self.a, other.a)
+            && is_same(self.b, other.b)
+            && is_same(self.c, other.c)
+            && is_same(self.d, other.d)
+    }
+
     /// 点を写す。
     pub(super) fn apply(self, p: Point2) -> Point2 {
         Point2::new(
@@ -288,7 +307,7 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
             Xline::new(m.apply(x.origin), m.apply_vec(x.direction)).map(Geometry::Xline)
         }
         Geometry::Text(t) => stretched_text(t, m).map(Geometry::Text),
-        // DXF から読んだ生の図形に、インスタンス（INSERT は別に扱う）と寸法（線と文字で読む）は無い。
+        // DXF から読んだ生の図形に、インスタンス（INSERT は別に扱う）と寸法（絵のまま写す）は無い。
         Geometry::Instance(_) | Geometry::Dimension(_) => None,
     }
 }

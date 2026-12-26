@@ -251,6 +251,24 @@ const ITEMS: &[Item] = &[
         parse_corner,
         format_corner
     ),
+    item!(
+        "join_gap",
+        tools.join_gap,
+        parse_length_or_zero,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "lengthen_by",
+        tools.lengthen_by,
+        |t: &str| t.parse().ok().filter(|v: &f64| v.is_finite() && *v != 0.0),
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "lengthen_total",
+        tools.lengthen_total,
+        parse_length,
+        |v: f64| v.to_string()
+    ),
     // 図面に合わせて決める（まだ決めていない）高さは `auto`、折り返さないのは 0。
     item!(
         "text_height",
@@ -275,6 +293,12 @@ const ITEMS: &[Item] = &[
         },
         write: |s| remember::format_target(&s.print.target),
     },
+    item!(
+        "export_to",
+        print.export,
+        remember::parse_kind,
+        remember::format_kind
+    ),
     item!(
         "print_paper",
         print.paper,
@@ -323,6 +347,9 @@ const ITEMS: &[Item] = &[
         remember::parse_ink,
         remember::format_ink
     ),
+    item!("print_dpi", print.dpi, remember::parse_dpi, |v: f64| v
+        .to_string()),
+    item!("print_clear", print.clear, parse_switch, format_switch),
 ];
 
 /// 画面で断る大きさの値は使わない。
@@ -632,7 +659,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::print::{PaperChoice, Range, Target, Turn};
+    use crate::print::{FileKind, PaperChoice, Range, Target, Turn};
     use crate::side_column::PartLayout;
     use crate::test_util::TempDir;
     use crate::tools::text::TextSettings;
@@ -681,6 +708,9 @@ mod tests {
                 dimensions_follow: false,
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
+                join_gap: 0.02,
+                lengthen_by: -12.5,
+                lengthen_total: 910.0,
                 text: TextSettings {
                     height: Some(2.5),
                     rotation: std::f64::consts::FRAC_PI_2,
@@ -693,6 +723,7 @@ mod tests {
             autosave_interval: 90.5,
             print: PrintSettings {
                 target: Target::Printer("Office_A3".to_owned()),
+                export: FileKind::Svg,
                 paper: PaperChoice::Named(0),
                 turn: Turn::Portrait,
                 range: Range::View,
@@ -701,6 +732,8 @@ mod tests {
                 centered: false,
                 line_width: 0.25,
                 ink: Ink::Gray,
+                dpi: 150.0,
+                clear: true,
             },
         }
     }

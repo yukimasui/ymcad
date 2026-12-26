@@ -17,16 +17,20 @@
 //! - `INSERT` の変換が相似（反転を含む）ならインスタンス、縦横の倍率が違えば
 //!   その `INSERT` だけ中身を行列で写した通常の図形へ展開する（[`super::xform`]）。
 //! - 属性のあるブロック参照は、参照と属性の文字を 1 つのグループにする（ADR-0080）。
-//! - 寸法（`*D…`）と表（`*T…`）の絵のブロックは、定義にせず、いつも展開して 1 つのグループにする
-//!   （ADR-0078）。ブロックの中の寸法は、その定義の中身の図形になる（定義の中にグループは無い）。
+//! - 寸法（`*D…`）と表（`*T…`）の絵のブロックは、定義にしない。寸法は、作った寸法が絵と同じに見えれば
+//!   寸法の図形にする（ADR-0085）。ほかの寸法と表は、展開して 1 つのグループにする（ADR-0078）。定義の中に
+//!   グループは無いので、ブロックの中では、ばらの線と文字になる。
 //! - 展開すると、置いた側に従っていた中身（レイヤ 0・BYBLOCK）には、従う相手が無くなる。置いた側の
 //!   レイヤと色を持たせる（[`Owner`]。見た目が変わらないように。ADR-0077・0078）。
 //!
 //! 組み立ては**コマンド経由だけ**で行い、最後に Undo 履歴を消して未保存の印も外す
 //! （`Document` の変更経路は `Command` しかない。`cad-core` 全体の不変条件）。
 
+mod dimension;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use self::dimension::Placements;
 use super::looks::Looks;
 use super::lost::{listed, Kinds, Lost, SHAPE};
 use super::objects::Handle;
@@ -36,7 +40,8 @@ use super::{
     shapes, BlockRecord, InsertRecord, LayerRecord, Parsed, RawEntity, RawShape, ReadReport, Tally,
 };
 use crate::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents, SetLayerProperties,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents, SetDrawingSettings,
+    SetLayerProperties,
 };
 use crate::component::{DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
 use crate::document::Document;
@@ -45,6 +50,7 @@ use crate::error::{CadError, Result};
 use crate::geom::tolerance::is_zero_len;
 use crate::geom::{HatchFill, Point2, Vec2};
 use crate::layer::{AciColor, ColorSpec, LayerId};
+use crate::settings::DrawingSettings;
 
 /// 読み込みで適用するコマンドの名前（履歴は最後に消すので画面には出ない）。
 const COMMAND_NAME: &str = "DXF_IMPORT";
@@ -220,6 +226,10 @@ struct Log {
     expanded_entities: usize,
     /// 展開の中で起きたこと。外側の `INSERT` 1 件ごとに 1 回だけ数えるための通し番号。
     hits: ExpansionHits,
+    /// 寸法の図形として読めた寸法。
+    dimensions: HashSet<*const RawEntity>,
+    /// 縦横の倍率が違うブロック参照の中にあって、寸法の図形にしなかった寸法と、線か文字が出たか。
+    stretched: HashMap<*const RawEntity, bool>,
     /// 絵の中の線の一部が読めなかった、寸法と表。
     incomplete: Kinds,
     /// 循環する参照になるので読まなかった `INSERT`。
@@ -249,6 +259,22 @@ struct Log {
 }
 
 impl Log {
+    /// 縦横の倍率が違うブロック参照の中で、寸法の図形にしなかった寸法を、ファイル上の 1 件として数える。
+    ///
+    /// 定義の中でも寸法にならなかったものは、そこで数えてある。
+    fn count_stretched(&mut self) {
+        for (raw, is_drawn) in std::mem::take(&mut self.stretched) {
+            if self.dimensions.remove(&raw) {
+                let kinds = if is_drawn {
+                    &mut self.tally.simplified
+                } else {
+                    &mut self.tally.unread
+                };
+                kinds.add("DIMENSION");
+            }
+        }
+    }
+
     /// `before` より後に展開の中で起きたことを、ファイル上の `INSERT` 1 件として数える。
     fn count_expansion(&mut self, before: ExpansionHits) {
         let hits = self.hits;
@@ -332,7 +358,7 @@ impl Log {
                 self.tally.unread.list()
             ));
         }
-        w.extend(self.tally.simplified.simplified());
+        w.extend(self.tally.simplified.simplified(self.dimensions.len()));
         if self.tally.outlined_hatches > 0 {
             w.push(format!(
                 "輪が閉じていないなどで塗れないハッチング {} 件は、輪郭だけを読み込みました",
@@ -548,7 +574,15 @@ impl<'a> BlockTable<'a> {
     ///
     /// 空のブロックの参照は、図形として数えても、画面には何も出ない。
     fn has_shape(&self, entities: &[RawEntity]) -> bool {
-        let is_visible = |e: &RawEntity| e.shape.reference().is_none();
+        let is_visible = |e: &RawEntity| match &e.shape {
+            RawShape::Geom(_) | RawShape::Lines(_) => true,
+            RawShape::Insert(_) | RawShape::Picture(_, None) => false,
+            // 絵が無くても、寸法として読める。
+            RawShape::Picture(rec, Some(proposal)) => {
+                let picture = self.blocks.get(&rec.key);
+                picture.is_none_or(|b| b.contents.entities.is_empty()) && proposal.is_plain()
+            }
+        };
         let mut seen: HashSet<usize> = HashSet::new();
         let mut work = vec![entities];
         while let Some(entities) = work.pop() {
@@ -750,6 +784,7 @@ struct Converter<'a> {
     def_ids: &'a HashMap<usize, DefinitionId>,
     back_edges: &'a BackEdges,
     reaches: &'a Reaches,
+    placements: &'a Placements,
     /// 図形のレイヤと、その色（[`Parsed::layer_names`] の順）。
     layers: &'a [(LayerId, AciColor)],
     /// 展開しているいちばん内側の参照。展開の外では `None`。
@@ -774,18 +809,36 @@ impl Converter<'_> {
         let mut rest = raws;
         while let [raw, others @ ..] = rest {
             rest = others;
+            if let RawShape::Picture(rec, Some(proposal)) = &raw.shape {
+                // 展開の中は、絵を引き伸ばしたとおりの線と文字にする。
+                if !in_expansion {
+                    if let Some(entity) = self.dimension(rec, proposal, raw, stack) {
+                        self.log.dimensions.insert(raw);
+                        out.push(entity);
+                        continue;
+                    }
+                }
+            }
             let geoms = match &raw.shape {
                 RawShape::Geom(geom) => std::slice::from_ref(geom),
                 RawShape::Lines(lines) => lines,
-                RawShape::Insert(rec) | RawShape::Picture(rec) => {
+                RawShape::Insert(rec) | RawShape::Picture(rec, _) => {
                     let before = out.len();
                     let hits_before = self.log.hits;
                     let mut place = |this: &mut Self| {
                         this.convert_insert(rec, raw, m, stack, in_expansion, out);
                     };
-                    if !in_expansion {
+                    let has_room = if in_expansion {
+                        self.count_at_least_one(place)
+                    } else {
                         place(self);
-                    } else if !self.count_at_least_one(place) {
+                        true
+                    };
+                    if in_expansion && matches!(raw.shape, RawShape::Picture(_, Some(_))) {
+                        let is_drawn = out.len() > before;
+                        *self.log.stretched.entry(raw).or_default() |= is_drawn;
+                    }
+                    if !has_room {
                         return;
                     }
                     // 属性は、ブロックの中身と同じに、置いた側のレイヤと色に従う。
@@ -932,7 +985,7 @@ impl Converter<'_> {
         // 読むときに 1 回だけ数える。展開の中で同じ INSERT に出会っても数えない（[`Log`]）。
         // ただし、寸法や表の絵のブロックは定義にならないので、絵を読むたびに、欠けたことだけを数える。
         let count = !in_expansion;
-        let is_picture = matches!(raw.shape, RawShape::Picture(_));
+        let is_picture = matches!(raw.shape, RawShape::Picture(..));
         let is_in_picture = in_expansion && self.owner.is_some_and(|owner| owner.is_picture);
         let missing_before = self.log.hits.missing;
         self.log.hits.missing += usize::from(is_in_picture);
@@ -1213,7 +1266,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         // [`crate::component::shown_parts`]）。
         let is_byblock_shown = attributes > 0 || is_in_block && layer == "0";
         attributes = match &raw.shape {
-            RawShape::Insert(_) | RawShape::Picture(_) => raw.followers,
+            RawShape::Insert(_) | RawShape::Picture(..) => raw.followers,
             _ => attributes.saturating_sub(1),
         };
         log.looks.count(&raw.looks, layer, is_byblock_shown);
@@ -1262,6 +1315,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         }
     }
     let reaches = Reaches::new(&order);
+    let placements = dimension::placements(&table, &entity_records, &order);
 
     // 2. 図面の図形を先に変換する。展開の上限（`Limits::max_expanded`）を図面全体で分け合うので、
     //    **目に見える図面の図形に先に回す**（定義の中身を先にすると、入れ子の深いファイルで
@@ -1272,6 +1326,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         def_ids: &def_ids,
         back_edges: &back_edges,
         reaches: &reaches,
+        placements: &placements,
         layers: &layer_ids,
         owner: None,
         limits,
@@ -1316,6 +1371,15 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
             contents,
         )))?;
         order_ids.push(id);
+    }
+
+    log.count_stretched();
+
+    // これから置く寸法も、開いた図面の寸法と同じ見た目にする。
+    if let Some(style) = dimension::most_used_style(&entities) {
+        let dim_style = Some(style);
+        let settings = SetDrawingSettings::new(COMMAND_NAME, DrawingSettings { dim_style });
+        doc.apply(Box::new(settings))?;
     }
 
     // 4. 図面の図形を入れる（定義の中身が揃った後）。

@@ -349,8 +349,8 @@ impl Tool for CircleTool {
     ) -> Result<Option<EntityPreview>, String> {
         let made = self.plan(Touch { id, at }, &ctx.tool)?;
         Ok(made.map(|c| EntityPreview {
-            removed: Vec::new(),
             added: vec![Geometry::Circle(c)],
+            ..EntityPreview::default()
         }))
     }
 }

@@ -50,7 +50,7 @@ impl Lost {
 const NAMES: [(&str, &[&str]); 19] = [
     ("文字", &["TEXT", "MTEXT", "ARCALIGNEDTEXT", "RTEXT"]),
     (
-        "寸法",
+        DIMENSION,
         &["DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION"],
     ),
     ("引き出し線", &["LEADER", "MULTILEADER", "MLEADER"]),
@@ -98,13 +98,16 @@ const SIMPLIFIED: [(&[&str], &str); 5] = [
         "円弧をつないだポリラインで近似しました",
     ),
     (
-        &["寸法", "表", "引き出し線"],
+        &[DIMENSION, "表", "引き出し線"],
         "線と文字のまとまりにしました",
     ),
     (&["属性"], "文字として読み込みました"),
     (&["塗りつぶし"], "輪郭だけを読み込みました"),
     (&["立体や面"], "上から見た辺の線にしました"),
 ];
+
+/// 寸法の、人に見せる名前。
+const DIMENSION: &str = "寸法";
 
 /// 名前の表に無い種類（線や円）を、まとめて呼ぶ名前。
 pub(super) const SHAPE: &str = "図形";
@@ -170,12 +173,20 @@ impl Kinds {
     }
 
     /// 今ある図形にした図形の知らせ。扱いが同じものを 1 行にまとめる。
-    pub(super) fn simplified(&self) -> Vec<String> {
+    ///
+    /// `dimensions` は、寸法として読めた数。線と文字になった寸法があるときだけ、合わせて知らせる。
+    pub(super) fn simplified(&self, dimensions: usize) -> Vec<String> {
         let all = self.by_name();
         let line = |(names, how): (&[&str], &str)| {
             let some = all.iter().filter(|l| names.contains(&&*l.name));
             let some: Vec<Lost> = some.cloned().collect();
-            (!some.is_empty()).then(|| format!("{}は、{how}", listed(&some)))
+            let is_dimension = |l: &Lost| l.name == DIMENSION;
+            let rest = if dimensions > 0 && some.iter().any(is_dimension) {
+                format!("（ほかの寸法 {dimensions} 件は、寸法として読み込みました）")
+            } else {
+                String::new()
+            };
+            (!some.is_empty()).then(|| format!("{}は、{how}{rest}", listed(&some)))
         };
         SIMPLIFIED.into_iter().filter_map(line).collect()
     }

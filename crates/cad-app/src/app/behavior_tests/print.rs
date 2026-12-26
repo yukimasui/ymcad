@@ -22,7 +22,7 @@ use crate::cmdline::LineKind;
 use crate::drafting::Mode;
 use crate::file_dialog::{DialogReply, DialogRequest, FakeDialogs};
 use crate::print::cups::{fake, fake_after, Cups};
-use crate::print::{PaperChoice, PrintSettings, Range, Target};
+use crate::print::{FileKind, PaperChoice, PrintSettings, Range, Target};
 use crate::test_util::TempDir;
 
 /// 線が 1 本ある図面で、印刷の窓を開いたところ。
@@ -34,17 +34,17 @@ fn opened() -> (Harness<'static, CadApp>, FakeDialogs) {
     (h, dialogs)
 }
 
-fn is_open(h: &Harness<'_, CadApp>) -> bool {
+pub(super) fn is_open(h: &Harness<'_, CadApp>) -> bool {
     shows(h, "閉じる (Esc)")
 }
 
-fn click_label(h: &mut Harness<'_, CadApp>, label: &str) {
+pub(super) fn click_label(h: &mut Harness<'_, CadApp>, label: &str) {
     let pos = h.get_by_label(label).rect().center();
     click(h, pos);
 }
 
 /// 裏の仕事が終わって、`text` を含む行が出るのを待つ。
-fn wait_for(h: &mut Harness<'_, CadApp>, kind: LineKind, text: &str) -> String {
+pub(super) fn wait_for(h: &mut Harness<'_, CadApp>, kind: LineKind, text: &str) -> String {
     let start = Instant::now();
     loop {
         settle(h);
@@ -61,7 +61,7 @@ fn wait_for(h: &mut Harness<'_, CadApp>, kind: LineKind, text: &str) -> String {
 }
 
 /// Enter で名前を決めるところへ進み、`path` を選ぶ。
-fn save_as(h: &mut Harness<'_, CadApp>, dialogs: &FakeDialogs, path: &Path) {
+pub(super) fn save_as(h: &mut Harness<'_, CadApp>, dialogs: &FakeDialogs, path: &Path) {
     press(h, egui::Key::Enter);
     assert!(dialogs.reply(DialogReply::Picked(path.to_path_buf())));
     settle(h);
@@ -80,8 +80,11 @@ fn enter_saves_a_pdf_and_the_settings_are_kept() {
     click_label(&mut h, "縦");
     let path = dir.join("図面.pdf");
     save_as(&mut h, &dialogs, &path);
-    let suggested = PathBuf::from("drawing.pdf");
-    assert_eq!(dialogs.opened(), vec![DialogRequest::SavePdf { suggested }]);
+    let (kind, suggested) = (FileKind::Pdf, PathBuf::from("drawing.pdf"));
+    assert_eq!(
+        dialogs.opened(),
+        vec![DialogRequest::Export { kind, suggested }]
+    );
     let said = wait_for(&mut h, LineKind::Info, "PDF に保存しました");
     assert!(
         said.contains("図面.pdf") && said.contains("A3 縦"),

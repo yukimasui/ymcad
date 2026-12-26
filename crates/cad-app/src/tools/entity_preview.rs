@@ -24,6 +24,8 @@ pub struct EntityPreview {
     pub removed: Vec<Geometry>,
     /// 増える部分（EXTEND の伸びる部分）。ラバーバンドと同じ琥珀色の破線で描く。
     pub added: Vec<Geometry>,
+    /// 今の線に代わって残る形（JOIN でつないだ線）。下の線を消して、琥珀色の実線で描く。
+    pub made: Vec<Geometry>,
 }
 
 /// [`Tool::entity_preview`](super::Tool::entity_preview) に渡す文脈。

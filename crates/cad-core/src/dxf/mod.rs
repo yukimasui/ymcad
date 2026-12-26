@@ -16,6 +16,9 @@ pub mod write;
 /// 本プロトタイプが書き出す DXF のバージョン文字列（`$ACADVER` の値）。
 pub const ACAD_VERSION: &str = "AC1009";
 
+/// 寸法に付ける拡張データの、アプリケーションの名前（ADR-0085）。
+const DIM_APP: &str = "YMCAD";
+
 /// 中身が DWG（AutoCAD のバイナリの図面）か。先頭に版の番号 `AC10xx` がある。
 ///
 /// 読めないことに変わりは無いが、拡張子だけ `.dxf` にしたものを渡されることがあるので、

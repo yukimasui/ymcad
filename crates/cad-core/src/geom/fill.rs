@@ -59,6 +59,51 @@ pub fn perimeter(loops: &[Polyline]) -> f64 {
 /// 輪が複雑すぎれば `None`（[`trapezoids`]）。
 #[must_use]
 pub fn area(loops: &[Polyline]) -> Option<f64> {
+    if let [ring] = loops {
+        if let Some(area) = convex_area(ring) {
+            return Some(area);
+        }
+    }
+    swept_area(loops)
+}
+
+/// 直線だけの、へこみの無い輪の面積。そうでなければ `None`。
+///
+/// 自分と交わらないので、頂点を 1 度たどるだけで求まる。図面の輪は四角がほとんどなので、たくさん選んだときに効く。
+fn convex_area(ring: &Polyline) -> Option<f64> {
+    if !ring.closed || ring.vertices.iter().any(|v| v.bulge != 0.0) {
+        return None;
+    }
+    let sides = || {
+        let sides = ring.segments().map(|s| s.end() - s.start());
+        sides.filter(|side| side.x != 0.0 || side.y != 0.0)
+    };
+    let mut before = sides().next_back()?;
+    let mut goes_right = sides().rfind(|side| side.x != 0.0)?.x > 0.0;
+    let mut turns_left = None;
+    // 左右の向きが変わった回数。同じ側へ曲がり続けて 1 周する輪では 2 回で、星形のように 2 周すると 4 回になる。
+    let mut switches = 0;
+    for side in sides() {
+        let bend = before.cross(side);
+        let is_bent = bend != 0.0;
+        if !is_bent && before.dot(side) < 0.0 {
+            return None;
+        }
+        if is_bent && *turns_left.get_or_insert(bend > 0.0) != (bend > 0.0) {
+            return None;
+        }
+        if side.x != 0.0 && (side.x > 0.0) != goes_right {
+            goes_right = !goes_right;
+            switches += 1;
+        }
+        before = side;
+    }
+    let area = ring.area().abs();
+    (switches <= 2 && area.is_finite()).then_some(area)
+}
+
+/// [`area`] の、どんな輪でも求まる版。
+fn swept_area(loops: &[Polyline]) -> Option<f64> {
     let bounds = bounds_of(loops);
     let origin = bounds.center();
     let max_sagitta = bounds.size().len() * CURVE_FIT_RATIO;

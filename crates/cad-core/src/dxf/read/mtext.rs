@@ -116,6 +116,18 @@ pub(super) struct Source {
     pub lift: Lift,
 }
 
+/// 書式を外した中身。寸法の文字のように、見た目は別に決まるものに使う。
+pub(super) fn plain(raw: &str) -> String {
+    let base = Format {
+        height: 1.0,
+        width: 1.0,
+        slant: 0.0,
+        paint: None,
+        align: None,
+    };
+    Plain::parse(raw, base).content
+}
+
 /// `MTEXT`。`embedded` には、段組みと、元の CAD で組んだときの大きさがある。
 pub(super) fn parse(
     styles: &Styles,

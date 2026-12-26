@@ -14,6 +14,7 @@
 
 pub mod arc;
 pub mod area;
+pub mod break_at;
 pub mod circle;
 pub mod component;
 pub mod dimension;
@@ -22,7 +23,10 @@ pub mod edit;
 pub mod entity_preview;
 pub mod grip;
 pub mod hatch;
+pub mod join;
 pub mod layer;
+pub mod lengthen;
+pub mod list;
 pub mod measure;
 pub mod offset;
 pub mod param;
@@ -36,7 +40,7 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
-use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
+use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
@@ -221,6 +225,12 @@ pub struct ToolSettings {
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
+    /// JOIN で、離れていてもつなぐ幅。
+    pub join_gap: f64,
+    /// LENGTHEN で足す長さ。負なら縮める。
+    pub lengthen_by: f64,
+    /// LENGTHEN でそろえる、全体の長さ。
+    pub lengthen_total: f64,
     /// 図形を動かしたとき、測っている寸法も一緒に動かすか。画面からは切り替えられない。
     pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
@@ -240,6 +250,9 @@ impl Default for ToolSettings {
             polygon_circumscribed: false,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
+            join_gap: 0.0,
+            lengthen_by: 10.0,
+            lengthen_total: 100.0,
             dimensions_follow: true,
             text: text::TextSettings::default(),
         }
@@ -517,6 +530,17 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。
     fn replaced(&self, _ctx: &ToolCtx<'_>) -> Option<EntityId> {
         None
+    }
+
+    /// いま決めたら図面がどう変わるか。図形を指す段階の外での、[`Self::entity_preview`] に当たるもの
+    /// （JOIN でつないだ形・BREAK で消える部分）。
+    fn outcome(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Option<EntityPreview> {
+        None
+    }
+
+    /// 線の端が離れている所。印を付けて見せる。
+    fn gaps(&self) -> &[Gap] {
+        &[]
     }
 
     /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
@@ -927,6 +951,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(offset::OffsetTool::default())),
     },
     CommandSpec {
+        name: "JOIN",
+        aliases: &["J"],
+        summary: "端のつながる線を 1 本にまとめる",
+        kind: CommandKind::Tool(|| Box::new(join::JoinTool::default())),
+    },
+    CommandSpec {
+        name: "BREAK",
+        aliases: &["BR"],
+        summary: "線の 2 点の間を消す・1 点で分ける",
+        kind: CommandKind::Tool(|| Box::new(break_at::BreakTool::default())),
+    },
+    CommandSpec {
+        name: "LENGTHEN",
+        aliases: &["LEN"],
+        summary: "線の端を動かして長さを変える",
+        kind: CommandKind::Tool(|| Box::new(lengthen::LengthenTool::default())),
+    },
+    CommandSpec {
         name: "GROUP",
         aliases: &["G"],
         summary: "選択をグループ化",
@@ -1015,6 +1057,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "点の座標を調べる",
         kind: CommandKind::Tool(|| Box::new(measure::IdTool)),
+    },
+    CommandSpec {
+        name: "LIST",
+        aliases: &["LI"],
+        summary: "選んだ図形の値を一覧で見る（長さ・面積など）",
+        kind: CommandKind::Tool(|| Box::new(list::ListTool)),
     },
     CommandSpec {
         name: "ZOOM",
@@ -1161,6 +1209,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::File(FileAction::Print)),
     },
     CommandSpec {
+        name: "EXPORT",
+        aliases: &["EXP"],
+        summary: "SVG・PNG・PDF に書き出す",
+        kind: CommandKind::Immediate(Immediate::File(FileAction::Export)),
+    },
+    CommandSpec {
         name: "HELP",
         aliases: &["?"],
         summary: "コマンドとキーの一覧",
@@ -1299,7 +1353,7 @@ impl Immediate {
     /// （AutoCAD の透過コマンドに当たる。ADR-0037 決定 3）。
     ///
     /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）と、一覧の窓（HELP）
-    /// - 印刷（PRINT）。図形を変えない。窓を閉じれば、続きを描ける
+    /// - 印刷と書き出し（PRINT / EXPORT）。図形を変えない。窓を閉じれば、続きを描ける
     /// - 保存（SAVE / SAVEAS）。図形を変えず、`Ctrl+S` は元から実行中のツールに触れない。
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
@@ -1328,7 +1382,9 @@ impl Immediate {
             | Self::Undo
             | Self::Redo
             | Self::CopyClip
-            | Self::File(FileAction::Save | FileAction::SaveAs | FileAction::Print) => true,
+            | Self::File(
+                FileAction::Save | FileAction::SaveAs | FileAction::Print | FileAction::Export,
+            ) => true,
             Self::SelectAll
             | Self::CutClip
             | Self::PasteClip
@@ -1428,7 +1484,7 @@ mod tests {
     /// 表のデータ化で候補が引けるようになったこと。
     #[test]
     fn suggestions_match_prefix_of_name() {
-        let names: Vec<_> = suggestions("LI").iter().map(|c| c.name).collect();
+        let names: Vec<_> = suggestions("LIN").iter().map(|c| c.name).collect();
         assert_eq!(names, vec!["LINE"]);
 
         let names: Vec<_> = suggestions("RE").iter().map(|c| c.name).collect();
@@ -1455,8 +1511,8 @@ mod tests {
 
     #[test]
     fn suggestions_ignore_case_and_whitespace() {
-        let lower: Vec<_> = suggestions("li").iter().map(|c| c.name).collect();
-        let padded: Vec<_> = suggestions("  LI  ").iter().map(|c| c.name).collect();
+        let lower: Vec<_> = suggestions("lin").iter().map(|c| c.name).collect();
+        let padded: Vec<_> = suggestions("  LIN  ").iter().map(|c| c.name).collect();
         assert_eq!(lower, vec!["LINE"]);
         assert_eq!(padded, vec!["LINE"]);
     }

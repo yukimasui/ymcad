@@ -180,7 +180,7 @@ impl Path {
     }
 
     /// 区間の境目と同じ所とみなせる長さなら、その境目の長さ。閉じた形の終わりは 0。
-    fn snapped(&self, at: f64) -> f64 {
+    pub(super) fn snapped(&self, at: f64) -> f64 {
         if at <= self.least || (self.closed && at >= self.length() - self.least) {
             return 0.0;
         }
@@ -339,28 +339,16 @@ impl Path {
         end: End,
         edges: impl IntoIterator<Item = Edge<'a>>,
     ) -> Option<(Geometry, Geometry)> {
-        let own = match end {
-            End::First => 0,
-            End::Last => self.pieces.len() - 1,
-        };
-        // 伸びる向きを、いつも区間の終わりの側にそろえる。
-        let tip = match end {
-            End::First => reversed(&self.pieces[own]),
-            End::Last => self.pieces[own],
-        };
+        let (own, tip) = self.tip(end);
         let carrier = Carrier::of(&tip)?;
-        let (limit, circle) = match &tip {
-            Segment::Line(_) => (f64::INFINITY, None),
+        let limit = self.room_ahead(&tip);
+        let circle = match &tip {
+            Segment::Line(_) => None,
             Segment::Arc(a) => {
                 let radius = a.radius();
-                let drawn = match self.source {
-                    Source::Arc(_) => self.length(),
-                    _ => a.length(),
-                };
                 let reach = radius + len_tolerance(radius, radius);
                 let half = Vec2::new(reach, reach);
-                let circle = Aabb::new(a.center() - half, a.center() + half);
-                (TAU * radius - drawn, Some(circle))
+                Some(Aabb::new(a.center() - half, a.center() + half))
             }
         };
 
@@ -393,7 +381,51 @@ impl Path {
             }
         }
         let (ahead, to) = best?;
+        self.grown_to(end, to, ahead)
+    }
 
+    /// `end` の側の区間の番号と、伸びる向きを区間の終わりの側にそろえたその区間。
+    pub(super) fn tip(&self, end: End) -> (usize, Segment) {
+        match end {
+            End::First => (0, reversed(&self.pieces[0])),
+            End::Last => {
+                let last = self.pieces.len() - 1;
+                (last, self.pieces[last])
+            }
+        }
+    }
+
+    /// 端の区間 `tip` を、もう片方の端に重なるまでに伸ばせる長さ。直線なら限りが無い。
+    pub(super) fn room_ahead(&self, tip: &Segment) -> f64 {
+        match tip {
+            Segment::Line(_) => f64::INFINITY,
+            Segment::Arc(a) => {
+                let drawn = match self.source {
+                    Source::Arc(_) => self.length(),
+                    _ => a.length(),
+                };
+                TAU * a.radius() - drawn
+            }
+        }
+    }
+
+    /// 端の区間のほかの区間で、`p` にいちばん近い所。始点からの長さと、`p` からの距離。
+    pub(super) fn locate_beside(&self, own: usize, p: Point2) -> Option<(f64, f64)> {
+        (0..self.pieces.len())
+            .filter(|i| *i != own && !matches!(self.source, Source::Arc(_)))
+            .map(|i| (i, self.pieces[i].dist_to(p)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, dist)| (self.place(i, p), dist))
+    }
+
+    /// `end` の側を、載っている線の上の `to` まで `ahead` だけ伸ばした図形と、増えた部分。
+    pub(super) fn grown_to(
+        &self,
+        end: End,
+        to: Point2,
+        ahead: f64,
+    ) -> Option<(Geometry, Geometry)> {
+        let (own, tip) = self.tip(end);
         Some(match self.source {
             Source::Circle(_) => return None,
             Source::Line => {
@@ -434,7 +466,7 @@ impl Path {
 }
 
 /// 区間の終わりから先へ、載っている線の上を `p` まで進む長さ。後ろにあるなら、直線では負、円では回り込む長さ。
-fn ahead_of(s: &Segment, p: Point2) -> f64 {
+pub(super) fn ahead_of(s: &Segment, p: Point2) -> f64 {
     match s {
         Segment::Line(l) => l.dir().map_or(0.0, |dir| (p - l.b).dot(dir)),
         Segment::Arc(a) => {
@@ -462,7 +494,7 @@ fn grown(s: &Segment, to: Point2, ahead: f64) -> (Segment, Segment) {
     }
 }
 
-fn reversed(s: &Segment) -> Segment {
+pub(in crate::geom) fn reversed(s: &Segment) -> Segment {
     Segment::new(s.end(), s.start(), -bulge_of(s))
 }
 
@@ -488,7 +520,7 @@ fn part_of(s: &Segment, t0: f64, t1: f64) -> Segment {
 }
 
 /// 続いた区間を、開いたポリラインにする。
-fn open_polyline(parts: &[Segment]) -> Polyline {
+pub(in crate::geom) fn open_polyline(parts: &[Segment]) -> Polyline {
     let last = parts.last().map(|s| PolyVertex::from(s.end()));
     let vertices = parts.iter().map(|s| vertex(s.start(), s)).chain(last);
     Polyline::with_bulges(vertices.collect(), false)

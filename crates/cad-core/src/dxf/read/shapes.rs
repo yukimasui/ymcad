@@ -56,7 +56,8 @@ pub(super) fn parse(
     common: &mut CommonAttrs,
 ) -> Option<RawShape> {
     if matches!(group_name(record.kind), Some("寸法" | "表")) {
-        return Some(RawShape::Picture(picture(reader, record)));
+        let dim = super::dimension::parse(reader, record).map(Box::new);
+        return Some(RawShape::Picture(picture(reader, record), dim));
     }
     if matches!(record.kind, "SOLID" | "TRACE") {
         // 頂点は、折れ線の順ではなく、向かい合う辺を同じ向きに書く。
@@ -188,7 +189,7 @@ fn picture(reader: &mut Reader<'_>, record: &Record<'_>) -> InsertRecord {
 pub(super) fn is_simplified(kind: &str, shape: &RawShape) -> bool {
     let is_exact = matches!(
         shape,
-        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_)) | RawShape::Picture(_)
+        RawShape::Geom(Geometry::Circle(_) | Geometry::Arc(_)) | RawShape::Picture(..)
     );
     let is_solid = kind != "HATCH" && matches!(shape, RawShape::Geom(Geometry::Hatch(_)));
     KINDS.contains(&kind) && !(is_exact || is_solid)
