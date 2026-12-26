@@ -12,6 +12,12 @@ use std::f64::consts::PI;
 use super::tolerance::CURVE_FIT_RATIO;
 use super::{Aabb, ArcSegment, Point2, Polyline, Segment, Vec2};
 
+/// 帯で割る計算の手間（帯ごとの、辺の数の合計）の上限。
+///
+/// 自分と何百万回も交わる輪では、手間が頂点の数の 3 乗近くまで増える。まともな図面の輪は、頂点が 10 万あっても
+/// 届かない。
+const MAX_SWEEP_STEPS: usize = 50_000_000;
+
 /// 塗りを割った三角形。どれも反時計回り。
 pub type Triangle = [Point2; 3];
 
@@ -49,13 +55,15 @@ pub fn perimeter(loops: &[Polyline]) -> f64 {
 ///
 /// 円弧の区間は、割った弦の面積に弓形を足すので、交わりが無ければ丸めの誤差しか出ない。
 /// 円弧が別の線と交わる所だけは、弦との差の分（全体の 100 万分の 1 ほど）ずれる。
+///
+/// 輪が複雑すぎれば `None`（[`trapezoids`]）。
 #[must_use]
-pub fn area(loops: &[Polyline]) -> f64 {
+pub fn area(loops: &[Polyline]) -> Option<f64> {
     let bounds = bounds_of(loops);
     let origin = bounds.center();
     let max_sagitta = bounds.size().len() * CURVE_FIT_RATIO;
     if !max_sagitta.is_finite() {
-        return 0.0;
+        return Some(0.0);
     }
     let mut edges = Vec::new();
     for s in loops.iter().flat_map(Polyline::segments) {
@@ -91,34 +99,38 @@ pub fn area(loops: &[Polyline]) -> f64 {
             // 左の縁は引き、右の縁は足す。
             total += if i % 2 == 0 { -part } else { part };
         }
-    });
-    total.max(0.0)
+    })?;
+    Some(total.max(0.0))
 }
 
 /// 輪で囲んだ所を三角形に割る（偶奇）。円弧の区間は、弧から `max_sagitta` より離れない折れ線にする。
 ///
 /// 三角形は重ならない。隣り合う三角形が共有する縁は、同じ 2 点か、同じ高さの水平線なので、
 /// 画面に描いても継ぎ目に隙間が出ない。
+///
+/// 輪が複雑すぎれば `None`（[`trapezoids`]）。
 #[must_use]
-pub fn triangles(loops: &[Polyline], max_sagitta: f64) -> Vec<Triangle> {
+pub fn triangles(loops: &[Polyline], max_sagitta: f64) -> Option<Vec<Triangle>> {
     let rings: Vec<Vec<Point2>> = loops.iter().map(|l| l.tessellate(max_sagitta)).collect();
     triangles_of_rings(&rings)
 }
 
 /// [`triangles`] の、直線だけの輪の版。輪の最後の点と先頭の点はつながっているとみなす。
 #[must_use]
-pub fn triangles_of_rings(rings: &[Vec<Point2>]) -> Vec<Triangle> {
+pub fn triangles_of_rings(rings: &[Vec<Point2>]) -> Option<Vec<Triangle>> {
     let halves = |[a, b, c, d]: Trapezoid| {
         let lower = (b.x > a.x).then_some([a, b, c]);
         let upper = (c.x > d.x).then_some([a, c, d]);
         lower.into_iter().chain(upper)
     };
-    trapezoids(rings).into_iter().flat_map(halves).collect()
+    Some(trapezoids(rings)?.into_iter().flat_map(halves).collect())
 }
 
 /// 直線だけの輪で囲んだ所を、台形に割る（[`triangles_of_rings`] の、三角形に割る前の形）。
+///
+/// 自分や互いとの交わりが多すぎて、割るのに時間がかかりすぎる輪は `None`。
 #[must_use]
-pub fn trapezoids(rings: &[Vec<Point2>]) -> Vec<Trapezoid> {
+pub fn trapezoids(rings: &[Vec<Point2>]) -> Option<Vec<Trapezoid>> {
     let edges: Vec<Edge> = rings
         .iter()
         .flat_map(|ring| {
@@ -159,13 +171,13 @@ pub fn trapezoids(rings: &[Vec<Point2>]) -> Vec<Trapezoid> {
         }
         std::mem::swap(&mut lefts, &mut next_lefts);
         top = to;
-    });
+    })?;
     for left in lefts {
         if let Some((r, start, _)) = open[left] {
             push_trapezoid(&mut out, &edges[left], &edges[r], start, top);
         }
     }
-    out
+    Some(out)
 }
 
 /// 輪を全部包む範囲。
@@ -227,7 +239,10 @@ impl Edge {
 }
 
 /// 下から上へ、帯（下の高さ・上の高さ・左から並べた辺の番号）を順に渡す。帯の中で辺は交わらない。
-fn sweep(edges: &[Edge], mut visit: impl FnMut(f64, f64, &[usize])) {
+///
+/// 手間が [`MAX_SWEEP_STEPS`] を超えたら、途中でやめて `None`。
+fn sweep(edges: &[Edge], mut visit: impl FnMut(f64, f64, &[usize])) -> Option<()> {
+    let mut steps_left = MAX_SWEEP_STEPS;
     let mut heights: Vec<f64> = edges.iter().flat_map(|e| [e.low.y, e.high.y]).collect();
     heights.sort_by(f64::total_cmp);
     heights.dedup();
@@ -245,6 +260,7 @@ fn sweep(edges: &[Edge], mut visit: impl FnMut(f64, f64, &[usize])) {
         while let Some(e) = waiting.next_if(|e| edges[*e].low.y <= from) {
             active.push((0.0, 0.0, e));
         }
+        steps_left = steps_left.checked_sub(active.len())?;
         for (x0, x1, e) in &mut active {
             (*x0, *x1) = (edges[*e].x_at(from), edges[*e].x_at(to));
         }
@@ -261,7 +277,8 @@ fn sweep(edges: &[Edge], mut visit: impl FnMut(f64, f64, &[usize])) {
         }
         // 端のすぐそばで交わって切る高さが残らないときも、下での並びは使えないので並べ直す。
         cuts.clear();
-        find_crossings(&active, from, to, &mut cuts);
+        find_crossings(&active, from, to, steps_left / active.len(), &mut cuts)?;
+        steps_left -= cuts.len() * active.len();
         cuts.push(to);
         cuts.sort_by(f64::total_cmp);
         let mut start = from;
@@ -281,16 +298,25 @@ fn sweep(edges: &[Edge], mut visit: impl FnMut(f64, f64, &[usize])) {
             start = *end;
         }
     }
+    Some(())
 }
 
-/// 下での並びが上で入れ替わる辺の組について、交わる高さを集める。
-fn find_crossings(active: &[(f64, f64, usize)], from: f64, to: f64, cuts: &mut Vec<f64>) {
+/// 下での並びが上で入れ替わる辺の組について、交わる高さを集める。組が `limit` を超えたら `None`。
+fn find_crossings(
+    active: &[(f64, f64, usize)],
+    from: f64,
+    to: f64,
+    limit: usize,
+    cuts: &mut Vec<f64>,
+) -> Option<()> {
+    let mut left = limit;
     // 上での並びへ 1 つずつ挿し込む。追い越した相手とだけ交わる。
     let mut above: Vec<(f64, f64)> = Vec::with_capacity(active.len());
     for (x0, x1, _) in active {
         let mut at = above.len();
         while at > 0 && above[at - 1].1 > *x1 {
             at -= 1;
+            left = left.checked_sub(1)?;
             let (gap0, gap1) = (x0 - above[at].0, above[at].1 - x1);
             let y = from + (to - from) * (gap0 / (gap0 + gap1));
             if y > from && y < to {
@@ -299,6 +325,7 @@ fn find_crossings(active: &[(f64, f64, usize)], from: f64, to: f64, cuts: &mut V
         }
         above.insert(at, (*x0, *x1));
     }
+    Some(())
 }
 
 /// 等しい間隔で並んだ平行な直線の束。`k` 番目の直線は `base` から法線の向きへ `k × step` 離れている。

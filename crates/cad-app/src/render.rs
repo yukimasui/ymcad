@@ -300,6 +300,7 @@ pub fn draw_entities(
 
     // 塗りは、いつもほかの図形の下に敷く。
     let mut shapes = resolved.take_hatch_shapes();
+    shapes.begin_frame();
     for &id in resolved.hatched() {
         let Some(entity) = doc.entities().get(id) else {
             continue;

@@ -7,8 +7,10 @@ use crate::error::{CadError, Result};
 
 /// 模様の線をこれより多くは作らない。画面では薄い塗りにし、分解や書き出しでは断る。
 pub const MAX_PATTERN_LINES: usize = 200_000;
-/// 破線の模様で数える、繰り返しの数の上限。1 回りに線は 1 本以上ある。
-const MAX_TURNS: f64 = 200_000.0;
+/// 模様の線を作るときに見る、輪の区間・またぐ所・破線の要素の数の上限（どの束のものも合わせて）。
+///
+/// 線にならないすき間や、輪にかからない束は、線の数の上限では止まらない。
+const MAX_PATTERN_STEPS: usize = 5_000_000;
 
 /// 塗り。
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +73,7 @@ impl HatchLine {
         let is_finite = [self.angle, x, y, self.offset.x, self.offset.y, step, period];
         is_finite.into_iter().all(f64::is_finite)
             && step != 0.0
-            && (self.dashes.is_empty() || period > 0.0)
+            && (self.dashes.is_empty() || period > 0.0 && self.dashes.iter().any(|d| *d >= 0.0))
     }
 
     /// 点・向き・長さの倍率をまとめて写す。
@@ -204,9 +206,9 @@ impl Hatch {
         self.bbox().contains(p) && fill::is_inside(&self.loops, p)
     }
 
-    /// 塗った所の面積。
+    /// 塗った所の面積。輪が複雑すぎて計算できなければ `None`（[`fill::trapezoids`]）。
     #[must_use]
-    pub fn area(&self) -> f64 {
+    pub fn area(&self) -> Option<f64> {
         fill::area(&self.loops)
     }
 
@@ -218,13 +220,13 @@ impl Hatch {
 
     /// 塗る所の三角形（[`fill::triangles`]）。
     #[must_use]
-    pub fn triangles(&self, max_sagitta: f64) -> Vec<Triangle> {
+    pub fn triangles(&self, max_sagitta: f64) -> Option<Vec<Triangle>> {
         fill::triangles(&self.loops, max_sagitta)
     }
 
     /// 模様の線。塗りつぶしなら空。点は長さ 0 の線になる。
     ///
-    /// [`MAX_PATTERN_LINES`] 本を超えるほど細かいときは `None`。
+    /// [`MAX_PATTERN_LINES`] 本を超えるほど細かいときと、作るのに手間がかかりすぎるときは `None`。
     #[must_use]
     pub fn pattern_lines(&self) -> Option<Vec<Line>> {
         self.pattern_lines_in(self.bbox())
@@ -239,8 +241,9 @@ impl Hatch {
             return Some(Vec::new());
         };
         let mut out = Vec::new();
+        let mut steps_left = MAX_PATTERN_STEPS;
         for family in families {
-            family.lines_in(&self.loops, area, &mut out)?;
+            family.lines_in(&self.loops, area, &mut out, &mut steps_left)?;
         }
         Some(out)
     }
@@ -373,12 +376,24 @@ fn is_flat(l: &Polyline) -> bool {
     // 面積を、同じ長さの帯の幅に直して比べる（[`Polyline::centroid`] と同じ）。
     let is_nothing = |area: f64| is_zero_len(extent) || eq_len(extent + area / extent, extent);
     // 8 の字は、向きつきの面積が打ち消し合っても塗る所がある。
-    is_nothing(l.area().abs()) && is_nothing(fill::area(std::slice::from_ref(l)))
+    is_nothing(l.area().abs()) && fill::area(std::slice::from_ref(l)).is_some_and(is_nothing)
 }
 
 impl HatchLine {
-    /// 輪の中の、`area` にかかる線を `out` へ足す。全部で [`MAX_PATTERN_LINES`] を超えたら `None`。
-    fn lines_in(&self, loops: &[Polyline], area: Aabb, out: &mut Vec<Line>) -> Option<()> {
+    /// 輪の中の、`area` にかかる線を `out` へ足す。全部で [`MAX_PATTERN_LINES`] を超えるか、
+    /// `steps_left`（[`MAX_PATTERN_STEPS`]）を使い切ったら `None`。
+    fn lines_in(
+        &self,
+        loops: &[Polyline],
+        area: Aabb,
+        out: &mut Vec<Line>,
+        steps_left: &mut usize,
+    ) -> Option<()> {
+        let mut spend = |steps: usize| {
+            *steps_left = steps_left.checked_sub(steps)?;
+            Some(())
+        };
+        spend(1 + loops.iter().map(|l| l.vertices.len()).sum::<usize>())?;
         let along = Vec2::from_angle(self.angle);
         let rows = Rows {
             base: self.base,
@@ -402,10 +417,10 @@ impl HatchLine {
         let seen = range(&|p| (p - self.base).dot(along));
         // 1 本の直線の上に、線は 1 本ではないことがある。交点の数の半分が、実線のときの本数。
         let crossings = rows.crossings(loops, seen_rows, 2 * MAX_PATTERN_LINES)?;
+        spend(crossings.len())?;
         let up = along.perp();
         let shift = self.offset.dot(along);
         let period: f64 = self.dashes.iter().map(|d| d.abs()).sum();
-        let mut turns = 0.0;
         for [enter, leave] in crossings.as_chunks().0 {
             let row = enter.row;
             let (from, to) = (enter.at.max(seen.0), leave.at.min(seen.1));
@@ -425,12 +440,12 @@ impl HatchLine {
             // この線の破線の始まり。隣の線へ移るごとに `shift` ずれる。
             let phase = row * shift;
             let mut turn = ((from - phase) / period).floor();
-            // すき間だけの所も数える。数えられないほど細かい破線は、足しても進まない。
-            turns += (to - from) / period + 1.0;
-            if turns > MAX_TURNS || turn + 1.0 <= turn {
+            // 数えられないほど細かい破線は、足しても進まない。
+            if turn + 1.0 <= turn {
                 return None;
             }
             loop {
+                spend(self.dashes.len())?;
                 let mut at = phase + turn * period;
                 if at > to {
                     break;

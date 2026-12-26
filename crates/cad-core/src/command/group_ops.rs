@@ -309,7 +309,17 @@ impl Command for ExplodeEntities {
         }
 
         if self.removed.is_empty() {
-            return Err(CadError::NotEditable("分解できる要素がありません"));
+            let is_too_fine = |id: &EntityId| {
+                let geom = ctx.entities().get(*id).map(|e| &e.geom);
+                matches!(geom, Some(Geometry::Hatch(h)) if h.pattern_lines().is_none())
+            };
+            return Err(CadError::NotEditable(
+                if self.targets.iter().any(is_too_fine) {
+                    "模様が細かすぎて分解できません"
+                } else {
+                    "分解できる要素がありません"
+                },
+            ));
         }
         Ok(())
     }

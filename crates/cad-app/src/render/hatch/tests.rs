@@ -191,6 +191,94 @@ fn shapes_are_kept_until_the_drawing_or_the_zoom_changes() {
     assert_eq!(made_after(&doc, 4.1), 3);
 }
 
+/// 対角線の向きに点が並ぶ模様。間隔も `spacing`。
+fn dotted(spacing: f64) -> HatchFill {
+    let mut dots = HatchLine::parallel(Point2::ORIGIN, FRAC_PI_4, spacing);
+    dots.dashes = vec![0.0, -spacing];
+    HatchFill::Lines(vec![dots])
+}
+
+fn count_dots(shapes: &[egui::Shape]) -> usize {
+    let is_dot = |s: &&egui::Shape| matches!(s, egui::Shape::Circle(_));
+    shapes.iter().filter(is_dot).count()
+}
+
+/// 線にできるほど大きく見えていても、画面の中だけで多すぎる模様は、消さずに薄い塗りにする。
+#[test]
+fn a_pattern_with_too_many_lines_on_screen_becomes_a_tint() {
+    // 1 本 2 点の破線にして、1 つの繰り返し（3.2px）に、点を 8 つ入れる。
+    let mut dots = HatchLine::parallel(Point2::ORIGIN, FRAC_PI_4, 3.2);
+    dots.dashes = [0.0, -0.4].repeat(8);
+    let fill = HatchFill::Lines(vec![dots]);
+    let doc = doc_with(vec![Geometry::Hatch(hatch(
+        vec![square(0.0, 0.0, 5_000.0)],
+        fill,
+    ))]);
+    let mut resolved = ResolvedInstances::new();
+    let far = draw(&doc, &viewport(1.0), &mut resolved);
+    assert_eq!(far.len(), 1, "{far:?}");
+    assert!(is_mesh(&far[0]));
+    let area = area_of(&triangles(&far, &viewport(1.0)));
+    assert!(area >= 800.0 * 600.0, "{area}");
+    // 拡大すれば点に戻る。
+    assert!(count_dots(&draw(&doc, &viewport(4.0), &mut resolved)) > 1_000);
+}
+
+/// 全体では多すぎる模様も、見えている所の近くだけを作って覚え、少し動かしただけでは作り直さない。
+#[test]
+fn a_huge_pattern_is_built_around_the_view_and_kept() {
+    let doc = doc_with(vec![Geometry::Hatch(hatch(
+        vec![square(0.0, 0.0, 10_000.0)],
+        dotted(10.0),
+    ))]);
+    let mut resolved = ResolvedInstances::new();
+    let mut made_at = |x: f64, y: f64| {
+        let mut vp = viewport(1.0);
+        vp.look_at(p(x, y), 1.0);
+        let dots = count_dots(&draw(&doc, &vp, &mut resolved));
+        assert!((4_700..=5_000).contains(&dots), "{dots}");
+        let shapes = resolved.take_hatch_shapes();
+        let made = shapes.made;
+        resolved.put_hatch_shapes(shapes);
+        made
+    };
+    assert_eq!(made_at(5_000.0, 5_000.0), 1);
+    assert_eq!(made_at(5_300.0, 4_700.0), 1);
+    assert_eq!(made_at(5_500.0, 5_000.0), 2, "作った範囲をはみ出した");
+}
+
+/// 模様がいくつあっても、覚える線の数には上限がある。
+#[test]
+fn the_lines_kept_in_memory_are_limited() {
+    let huge = || hatch(vec![square(0.0, 0.0, 1_000.0)], dotted(3.1));
+    let doc = doc_with((0..25).map(|_| Geometry::Hatch(huge())).collect());
+    let mut resolved = ResolvedInstances::new();
+    let shapes = draw(&doc, &viewport(1.0), &mut resolved);
+    let kept = resolved.take_hatch_shapes();
+    assert!(kept.lines <= MAX_KEPT_LINES && kept.lines > MAX_KEPT_LINES / 2);
+    let sum: usize = kept.built.values().map(|k| k.built.line_count()).sum();
+    assert_eq!(kept.lines, sum);
+    assert_eq!(kept.built.len(), 25);
+    assert!(shapes.iter().any(is_mesh), "入りきらない分は薄い塗り");
+}
+
+/// 割れないほど複雑な輪は、輪だけを描く。
+#[test]
+fn a_ring_too_tangled_to_fill_is_outlined() {
+    // となりの頂点が、いつも反対側にある星形。どの辺も、ほかの辺のほとんどと交わる。
+    let star = (0..4_001).map(|i| {
+        let turn = f64::from(i) * std::f64::consts::TAU * 2_000.0 / 4_001.0;
+        p(400.0, 300.0) + Vec2::polar(turn, 200.0)
+    });
+    let star = Hatch {
+        loops: vec![Polyline::new(star.collect(), true)],
+        fill: HatchFill::Solid,
+    };
+    let doc = doc_with(vec![Geometry::Hatch(star)]);
+    let shapes = draw(&doc, &viewport(1.0), &mut ResolvedInstances::new());
+    assert!(!shapes.is_empty() && !shapes.iter().any(is_mesh));
+}
+
 /// うんと拡大しても、egui に渡すのは画面の近くの座標だけ。
 #[test]
 fn zooming_far_in_hands_over_only_what_is_near_the_screen() {

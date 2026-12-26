@@ -156,7 +156,7 @@ fn a_hatch_inside_a_component_follows_the_placement() {
     let Geometry::Hatch(placed) = &parts[0] else {
         panic!("塗りがあるはず");
     };
-    assert!((placed.area() - 4.0 * striped().area()).abs() < EPS_LEN * 1000.0);
+    assert!((placed.area().unwrap() - 4.0 * striped().area().unwrap()).abs() < EPS_LEN * 1000.0);
     assert!(
         (placed.min_spacing().unwrap() - 2.0 * striped().min_spacing().unwrap()).abs() < EPS_LEN
     );
@@ -183,6 +183,20 @@ fn exploding_a_pattern_leaves_lines_and_keeps_solids() {
     assert_eq!(after.len(), visible + 1);
     doc.undo().unwrap();
     assert_eq!(doc.entities().len(), 2);
+}
+
+/// 細かすぎる模様は、塗りつぶしと違って「分解できない種類」ではないので、訳を言う。
+#[test]
+fn a_pattern_too_fine_to_explode_says_so() {
+    let fine = HatchFill::Lines(vec![HatchLine::parallel(p(0.0, 0.0), 0.0, 0.000_01)]);
+    let fine = Hatch::new(ring(), fine).unwrap();
+    for (hatch, reason) in [(fine, "細かすぎて"), (solid(), "要素がありません")] {
+        let mut doc = doc_with(vec![Geometry::Hatch(hatch)]);
+        let ids: Vec<_> = doc.entities().ids().collect();
+        let explode = ExplodeEntities::new("EXPLODE", ids);
+        let error = doc.apply(Box::new(explode)).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 /// つぶれるまで伸ばしても、保存して開ける。
@@ -221,6 +235,19 @@ fn dxf_gets_a_block_of_lines_or_solids_under_the_other_shapes() {
     let line = text[entities..].find("\nLINE\n").unwrap();
     assert!(insert < line);
     assert!(report.warnings.iter().any(|w| w.starts_with("塗り 2 個は")));
+}
+
+/// 部品の中でも、塗りは線より先に書く。
+#[test]
+fn dxf_puts_the_hatch_first_inside_a_block_too() {
+    let mut doc = doc_with(vec![]);
+    let contents = [line(1.0), Geometry::Hatch(solid())].map(|g| Entity::new(g, LayerId::ZERO));
+    let define = DefineComponent::new("COMPONENT", "PART", Point2::ORIGIN, contents.to_vec());
+    doc.apply(Box::new(define)).unwrap();
+    let text = cad_core::dxf::write::write_to_string(&doc).text;
+    let part = &text[text.find("\n2\nPART\n").unwrap()..];
+    let [insert, line] = ["\nINSERT\n", "\nLINE\n"].map(|kind| part.find(kind).unwrap());
+    assert!(insert < line);
 }
 
 #[test]

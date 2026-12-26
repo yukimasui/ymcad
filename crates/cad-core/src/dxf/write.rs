@@ -247,6 +247,18 @@ struct Handles {
     /// 塗りの中身のブロックと、その数。
     hatch_blocks: Writer,
     hatches: usize,
+    /// そのうち、輪だけを書いたものの数。
+    outlined_hatches: usize,
+}
+
+/// 塗りを先にした、書く順。後に書いた図形ほど上に描かれるので、画面と同じく線の下にする。
+fn hatches_first<T>(
+    entities: impl Iterator<Item = T>,
+    entity: impl Fn(&T) -> &Entity,
+) -> impl Iterator<Item = T> {
+    let is_hatch = |e: &T| matches!(entity(e).geom, Geometry::Hatch(_));
+    let (hatches, others): (Vec<T>, Vec<T>) = entities.partition(is_hatch);
+    hatches.into_iter().chain(others)
 }
 
 impl Handles {
@@ -395,7 +407,7 @@ fn write_blocks(w: &mut Writer, handles: &mut Handles, cx: &Context<'_>) {
         w.pair_f64(30, 0.0);
         w.pair(3, name);
 
-        for entity in block.entities.iter() {
+        for entity in hatches_first(block.entities.iter(), |e| e) {
             let handle = handles.next();
             write_entity(w, handles, &handle, entity, cx, block.placed);
         }
@@ -409,21 +421,15 @@ fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Co
     w.pair(0, "SECTION");
     w.pair(2, "ENTITIES");
 
-    // 後に書いた図形ほど上に描かれる。塗りは、画面と同じく線の下にする。
-    let is_hatch = |e: &Entity| matches!(e.geom, Geometry::Hatch(_));
-    for hatches in [true, false] {
-        for (id, entity) in doc.entities().iter() {
-            if is_hatch(entity) == hatches {
-                write_entity(w, handles, &id.to_dxf_handle(), entity, cx, Placed::PLAIN);
-            }
-        }
+    for (id, entity) in hatches_first(doc.entities().iter(), |(_, e)| e) {
+        write_entity(w, handles, &id.to_dxf_handle(), entity, cx, Placed::PLAIN);
     }
 
     w.pair(0, "ENDSEC");
 }
 
 /// DXF R12 で表せずに、変わるもの・失われるもの。いくつあっても、種類ごとに 1 行。
-fn losses(doc: &Document, names: &Names) -> Vec<String> {
+fn losses(doc: &Document, names: &Names, handles: &Handles) -> Vec<String> {
     let entities = || doc.entities().iter().map(|(_, e)| e);
     let definitions = || doc.definitions().iter().map(|(_, d)| d);
     let mut warnings = Vec::new();
@@ -439,7 +445,7 @@ fn losses(doc: &Document, names: &Names) -> Vec<String> {
     }
     warnings.extend(text::losses(doc, names));
     warnings.extend(dimension::losses(doc));
-    warnings.extend(hatch::losses(doc));
+    warnings.extend(hatch::losses(handles));
     let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {
         warnings.push(format!(
@@ -479,6 +485,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
         dimensions: Dimensions::default(),
         hatch_blocks: Writer::new(),
         hatches: 0,
+        outlined_hatches: 0,
     };
 
     // ヘッダに空いている番号を書くので、図形を先に書いておく。
@@ -486,6 +493,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     write_blocks(&mut blocks, &mut handles, &cx);
     write_entities(&mut entities, &mut handles, doc, &cx);
 
+    let warnings = losses(doc, &cx.names, &handles);
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
     let header = Header {
@@ -515,7 +523,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
 
     WriteReport {
         text: w.finish(),
-        warnings: losses(doc, &cx.names),
+        warnings,
         code_page,
     }
 }

@@ -337,7 +337,10 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 rows.push(num("角度", F::HatchAngle));
                 rows.push(num("間隔", F::HatchSpacing));
             }
-            rows.push(Item::new("面積", fmt_num(h.area())));
+            let area = h
+                .area()
+                .map_or("形が細かすぎて計算できません".into(), fmt_num);
+            rows.push(Item::new("面積", area));
             rows.push(Item::new("周の長さ", fmt_num(h.perimeter())));
             rows
         }

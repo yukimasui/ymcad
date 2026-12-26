@@ -635,6 +635,20 @@ def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
     return numbers
 
 
+def check_loop_size(flat: list[float], where: str) -> None:
+    """輪の広さと長さが、数で表せる大きさか。座標が 1 つずつ有限でも、掛けたり足したりすると溢れることがある。"""
+    points = list(zip(flat[0::3], flat[1::3]))
+    length = reach = 0.0
+    for (ax, ay), (bx, by), bulge in zip(points, points[1:] + points[:1], flat[2::3]):
+        # ymcad と同じく 2 乗してから足す（`hypot` は溢れない）。
+        chord = math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+        reach = max(reach, abs(bulge) * chord / 2.0)  # 弦から弧の頂点までの高さ。
+        length += chord * (math.atan(bulge) * (bulge + 1.0 / bulge) if bulge else 1.0)
+    width, height = (max(axis) - min(axis) + 2.0 * reach for axis in zip(*points))
+    if not (math.isfinite(width * height) and math.isfinite(length)):
+        raise ValidationError(f"{where} が大きすぎます")
+
+
 def read_hatch(c: Cursor, where: str, version: int) -> list[float]:
     """塗りの中身を読んで検査し、有限でなければならない数の並びを返す。"""
     if version < VERSION_WITH_HATCHES:
@@ -652,6 +666,8 @@ def read_hatch(c: Cursor, where: str, version: int) -> list[float]:
         if n < (2 if any(b != 0.0 for b in flat[2::3]) else 3):
             raise ValidationError(f"{where}（塗り）: 輪 {i} の頂点が足りません（{n}）")
         numbers += flat
+        if all(map(math.isfinite, flat)):
+            check_loop_size(flat, f"{where}（塗り）: 輪 {i}")
     fill = c.u8()
     if fill == HATCH_SOLID:
         return numbers
@@ -667,10 +683,15 @@ def read_hatch(c: Cursor, where: str, version: int) -> list[float]:
         if not all(map(math.isfinite, numbers)):
             continue  # 呼び出し側が断る。
         # 隣の線への移動のうち、線に直角な成分が線の間隔。
-        if dy * math.cos(angle) - dx * math.sin(angle) == 0.0:
-            raise ValidationError(f"{where}（塗り）: 模様 {i} の線の間隔が 0 です")
+        spacing = dy * math.cos(angle) - dx * math.sin(angle)
+        if spacing == 0.0 or not math.isfinite(spacing):
+            raise ValidationError(f"{where}（塗り）: 模様 {i} の線の間隔が使えません（{spacing}）")
         if dashes and not any(dashes):
             raise ValidationError(f"{where}（塗り）: 模様 {i} の破線の長さが 0 です")
+        if dashes and all(d < 0.0 for d in dashes):
+            raise ValidationError(f"{where}（塗り）: 模様 {i} の破線がすき間だけです")
+        if not math.isfinite(sum(map(abs, dashes))):
+            raise ValidationError(f"{where}（塗り）: 模様 {i} の破線の長さの合計が大きすぎます")
     return numbers
 
 

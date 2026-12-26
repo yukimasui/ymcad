@@ -23,53 +23,105 @@ const MIN_PATTERN_PX: f32 = 3.0;
 const PATTERN_STROKE_PX: f32 = 1.0;
 /// 模様の点の半径 [px]。
 const DOT_RADIUS_PX: f32 = 1.0;
+/// 覚えておく模様の線の数の合計の上限（およそ 64 MB）。
+const MAX_KEPT_LINES: usize = 2_000_000;
 /// 塗るために輪を簡単にするときの、もとの形からのずれ [px]。
 const TOLERANCE_PX: f64 = 0.25;
 
 /// 塗りを描くための形。
 #[derive(Debug)]
-struct Built {
-    /// 塗る台形を作った拡大の段階。模様を線で描くなら `None`（線は、どの拡大でも同じ）。
-    level: Option<i32>,
-    /// 塗りつぶしか、細かすぎる模様のときの台形。
-    pieces: Vec<Trapezoid>,
-    /// 模様の線。塗りつぶしなら空。全体では多すぎるときは `None`。
-    lines: Option<Vec<Line>>,
+enum Built {
+    /// 模様の線。
+    Lines {
+        lines: Vec<Line>,
+        /// 線を作った範囲。塗りの全体なら `None`。
+        area: Option<Aabb>,
+    },
+    /// 塗りつぶしと、線にしない模様の下地。
+    Fill {
+        /// 台形を作った拡大の段階。
+        level: i32,
+        /// 塗る台形。輪が複雑すぎて割れなければ `None`（輪だけを描く）。
+        pieces: Option<Vec<Trapezoid>>,
+        /// 線が多すぎてあきらめた模様か。拡大の段階が変わるまで、作り直してみない。
+        gave_up: bool,
+    },
 }
 
 /// 塗りを描くための形の控え。図面が変わったら捨てる。
 #[derive(Debug, Default)]
 pub struct HatchShapes {
     /// 図形と、その中の何番目の塗りか（コンポーネントの配置には、いくつも入る）。
-    built: HashMap<(EntityId, usize), Built>,
+    built: HashMap<(EntityId, usize), Kept>,
+    /// 覚えている模様の線の数の合計。
+    lines: usize,
+    /// 何回目の描画か。
+    frame: u64,
     /// 作った回数（テスト用）。
     #[cfg(test)]
     pub(crate) made: usize,
 }
 
+#[derive(Debug)]
+struct Kept {
+    built: Built,
+    /// 最後に描いた回。
+    seen: u64,
+}
+
 impl HatchShapes {
     pub fn clear(&mut self) {
         self.built.clear();
+        self.lines = 0;
+    }
+
+    /// 次の 1 回の描画を始める。
+    pub(super) fn begin_frame(&mut self) {
+        self.frame += 1;
     }
 
     fn get(&mut self, key: (EntityId, usize), hatch: &Hatch, vp: &Viewport) -> &Built {
-        let level = level_for(hatch, vp);
-        let is_stale = self.built.get(&key).is_none_or(|b| b.level != level);
-        if is_stale {
-            #[cfg(test)]
-            {
-                self.made += 1;
-            }
-            self.built.insert(key, Built::new(hatch, level));
+        let kept = self.built.get(&key);
+        if kept.is_none_or(|k| k.built.is_stale(hatch, vp)) {
+            // 前に全体を作れなかったなら、見えている所だけを作る。
+            let is_huge = kept.is_some_and(|k| k.built.is_partial());
+            self.keep(key, Built::new(hatch, vp, is_huge), hatch, vp);
         }
-        &self.built[&key]
+        let kept = self.built.get_mut(&key).expect("いま入れた");
+        kept.seen = self.frame;
+        &kept.built
+    }
+
+    fn keep(&mut self, key: (EntityId, usize), mut built: Built, hatch: &Hatch, vp: &Viewport) {
+        #[cfg(test)]
+        {
+            self.made += 1;
+        }
+        let gone = self.built.remove(&key);
+        self.lines -= gone.map_or(0, |k| k.built.line_count());
+        if self.lines + built.line_count() > MAX_KEPT_LINES {
+            // いま描いていないものから捨てる。それでも多ければ、この模様は線にしない。
+            let frame = self.frame;
+            self.built.retain(|_, k| k.seen + 1 >= frame);
+            self.lines = self.built.values().map(|k| k.built.line_count()).sum();
+            if self.lines + built.line_count() > MAX_KEPT_LINES {
+                built = Built::fill(hatch, vp, true);
+            }
+        }
+        self.lines += built.line_count();
+        let seen = self.frame;
+        self.built.insert(key, Kept { built, seen });
     }
 }
 
-/// 塗る台形を作るときの拡大の段階。模様を線で描けるなら `None`。
-fn level_for(hatch: &Hatch, vp: &Viewport) -> Option<i32> {
-    let shows_lines = hatch.fill != HatchFill::Solid && !is_fine(hatch, vp);
-    (!shows_lines).then(|| level_of(vp.scale()))
+/// 模様を線で描くか。
+fn shows_lines(hatch: &Hatch, vp: &Viewport) -> bool {
+    hatch.fill != HatchFill::Solid && !is_fine(hatch, vp)
+}
+
+/// 描く範囲。画面の縁の線が欠けないように、少し広げる。
+fn view_of(vp: &Viewport) -> Aabb {
+    vp.visible_model_rect().expanded(vp.px_to_model_len(2.0))
 }
 
 /// 倍率を 2 のべき乗へ切り上げたときの、べき指数。
@@ -85,24 +137,64 @@ fn level_of(scale: f64) -> i32 {
 }
 
 impl Built {
-    fn new(hatch: &Hatch, level: Option<i32>) -> Self {
-        let Some(at) = level else {
-            return Self {
-                level,
-                pieces: Vec::new(),
-                lines: hatch.pattern_lines(),
-            };
-        };
+    /// `is_huge` なら、模様の線は、はじめから見えている所の近くだけを作る。
+    fn new(hatch: &Hatch, vp: &Viewport, is_huge: bool) -> Self {
+        if !shows_lines(hatch, vp) {
+            return Self::fill(hatch, vp, false);
+        }
+        let whole = (!is_huge).then(|| hatch.pattern_lines()).flatten();
+        if let Some(lines) = whole {
+            return Self::Lines { lines, area: None };
+        }
+        // 少し動かすだけで作り直さないように、上下左右に画面の半分ずつ広く作る。
+        let view = view_of(vp);
+        let wide = view.expanded(view.width().max(view.height()) / 2.0);
+        let made = [wide, view]
+            .into_iter()
+            .find_map(|area| Some((hatch.pattern_lines_in(area)?, area)));
+        match made {
+            Some((lines, area)) => Self::Lines {
+                lines,
+                area: Some(area),
+            },
+            None => Self::fill(hatch, vp, true),
+        }
+    }
+
+    fn fill(hatch: &Hatch, vp: &Viewport, gave_up: bool) -> Self {
+        let level = level_of(vp.scale());
         // 段階の中でいちばん拡大したときの細かさ。同じ段階の中では、必要より粗くならない。
-        let tolerance = TOLERANCE_PX / 2.0_f64.powi(at);
+        let tolerance = TOLERANCE_PX / 2.0_f64.powi(level);
         let rings = hatch.loops.iter().map(|l| {
             let points = l.tessellate(tolerance);
             simplified(&points, tolerance)
         });
-        Self {
+        Self::Fill {
             level,
             pieces: fill::trapezoids(&rings.collect::<Vec<_>>()),
-            lines: Some(Vec::new()),
+            gave_up,
+        }
+    }
+
+    fn is_stale(&self, hatch: &Hatch, vp: &Viewport) -> bool {
+        match self {
+            Self::Lines { area, .. } => {
+                !shows_lines(hatch, vp) || area.is_some_and(|a| !a.contains_aabb(&view_of(vp)))
+            }
+            Self::Fill { level, gave_up, .. } => {
+                *level != level_of(vp.scale()) || (!gave_up && shows_lines(hatch, vp))
+            }
+        }
+    }
+
+    fn is_partial(&self) -> bool {
+        matches!(self, Self::Lines { area: Some(_), .. })
+    }
+
+    fn line_count(&self) -> usize {
+        match self {
+            Self::Lines { lines, .. } => lines.len(),
+            Self::Fill { .. } => 0,
         }
     }
 }
@@ -132,7 +224,7 @@ pub(super) fn draw_loose(
     hatch: &Hatch,
     color: egui::Color32,
 ) {
-    let built = Built::new(hatch, level_for(hatch, vp));
+    let built = Built::new(hatch, vp, false);
     draw_built(painter, vp, hatch, &built, color);
 }
 
@@ -155,28 +247,26 @@ fn draw_built(
     built: &Built,
     color: egui::Color32,
 ) {
-    let view = vp.visible_model_rect().expanded(vp.px_to_model_len(2.0));
-    if !built.pieces.is_empty() {
-        let alpha = if hatch.fill == HatchFill::Solid {
-            SOLID_ALPHA
-        } else {
-            FINE_ALPHA
-        };
-        draw_pieces(
-            painter,
-            vp,
-            &built.pieces,
-            view,
-            color.gamma_multiply(alpha),
-        );
-    }
-    let seen;
-    let lines = match &built.lines {
-        Some(lines) => lines,
-        // 拡大して、見えているのが一部だけのとき。
-        None => {
-            seen = hatch.pattern_lines_in(view).unwrap_or_default();
-            &seen
+    let view = view_of(vp);
+    let lines = match built {
+        Built::Lines { lines, .. } => lines,
+        Built::Fill { pieces, .. } => {
+            let alpha = if hatch.fill == HatchFill::Solid {
+                SOLID_ALPHA
+            } else {
+                FINE_ALPHA
+            };
+            let color = color.gamma_multiply(alpha);
+            match pieces {
+                Some(pieces) => draw_pieces(painter, vp, pieces, view, color),
+                None => draw_outline(
+                    painter,
+                    vp,
+                    hatch,
+                    egui::Stroke::new(PATTERN_STROKE_PX, color),
+                ),
+            }
+            return;
         }
     };
     let stroke = egui::Stroke::new(PATTERN_STROKE_PX, color);

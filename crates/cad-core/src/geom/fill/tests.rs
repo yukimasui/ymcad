@@ -4,6 +4,19 @@ use crate::geom::tolerance::{eq_len, EPS_LEN};
 use crate::geom::PolyVertex;
 use crate::snap::test_util::Lcg;
 
+/// この中の輪は、どれも計算できる細かさ。
+fn area(loops: &[Polyline]) -> f64 {
+    super::area(loops).unwrap()
+}
+
+fn triangles_of_rings(rings: &[Vec<Point2>]) -> Vec<Triangle> {
+    super::triangles_of_rings(rings).unwrap()
+}
+
+fn triangles(loops: &[Polyline], max_sagitta: f64) -> Vec<Triangle> {
+    super::triangles(loops, max_sagitta).unwrap()
+}
+
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
@@ -211,4 +224,24 @@ fn the_number_of_triangles_grows_with_the_corners() {
     // 帯ごとに分けたままだと、星形では数万個になる。
     let made = triangles_of_rings(&[ring]);
     assert!(made.len() < 4000, "{}", made.len());
+}
+
+/// 頂点が多いだけの輪は割れる。自分と何百万回も交わる輪は、いつまでも計算せずにあきらめる。
+#[test]
+fn a_ring_that_crosses_itself_millions_of_times_is_given_up() {
+    let star = |i: i32| {
+        let turn = f64::from(i) * std::f64::consts::TAU / 100_000.0;
+        Point2::ORIGIN + Vec2::polar(turn, 100.0 + (turn * 300.0).sin())
+    };
+    let star: Vec<Point2> = (0..100_000).map(star).collect();
+    assert!(trapezoids(&[star]).is_some());
+    let mut rng = Lcg::new(5);
+    let mut tangle = |count: usize| -> Vec<Point2> {
+        let one = |_| p(rng.next_f64(0.0, 100.0), rng.next_f64(0.0, 100.0));
+        (0..count).map(one).collect()
+    };
+    assert!(trapezoids(&[tangle(100)]).is_some());
+    let ring = tangle(5_000);
+    assert!(trapezoids(std::slice::from_ref(&ring)).is_none());
+    assert!(super::area(&[Polyline::new(ring, true)]).is_none());
 }

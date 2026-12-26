@@ -46,6 +46,9 @@ fn unusable_loops_and_patterns_are_refused() {
     assert!(Hatch::new(vec![ok.clone()], plain(f64::INFINITY, 1.0)).is_err());
     let mut dots = HatchLine::parallel(Point2::ORIGIN, 0.0, 1.0);
     dots.dashes = vec![0.0, 0.0];
+    assert!(Hatch::new(vec![ok.clone()], lines(vec![dots.clone()])).is_err());
+    // すき間だけの破線は、何も描けない。
+    dots.dashes = vec![-1.0, -2.0];
     assert!(Hatch::new(vec![ok.clone()], lines(vec![dots])).is_err());
     // 2 頂点の円と、8 の字は塗れる。
     assert!(Hatch::new(vec![circle(p(0.0, 0.0), 1.0)], HatchFill::Solid).is_ok());
@@ -142,11 +145,24 @@ fn too_fine_a_pattern_is_not_built() {
     let view = Aabb::new(p(50.0, 50.0), p(50.1, 50.1));
     let seen = fine(0.000_1).pattern_lines_in(view).unwrap();
     assert!((999..=1002).contains(&seen.len()), "{}", seen.len());
-    // すき間だけの破線も、いつまでも数えない。
-    let mut gaps = HatchLine::parallel(Point2::ORIGIN, 0.0, 0.01);
-    gaps.dashes = vec![-0.000_1];
-    let hatch = Hatch::new(vec![square(100.0)], lines(vec![gaps])).unwrap();
-    assert!(hatch.pattern_lines().is_none());
+}
+
+/// 線にならないすき間や、輪にかからない束がいくら多くても、いつまでも数えない。
+#[test]
+fn patterns_that_draw_little_do_not_run_forever() {
+    // 線は 1 本ごとに 1 つだけ。残りはすき間。
+    let mut gaps = HatchLine::parallel(p(-0.5, 0.0), 0.0, 1.0);
+    gaps.dashes = vec![-0.001; 50_000];
+    gaps.dashes.push(0.0);
+    let build = |families: Vec<HatchLine>| {
+        let hatch = Hatch::new(vec![square(10.0)], lines(families)).unwrap();
+        hatch.pattern_lines().map(|made| made.len())
+    };
+    assert_eq!(build(vec![gaps.clone()]), Some(0));
+    assert_eq!(build(vec![gaps.clone(); 2_000]), None);
+    let away = HatchLine::parallel(p(0.0, 1000.0), 0.0, 5000.0);
+    assert_eq!(build(vec![away.clone(); 1_000]), Some(0));
+    assert_eq!(build(vec![away; 2_000_000]), None);
 }
 
 /// 実線の束の長さの合計 × 間隔は、間隔を詰めると面積に近づく。どの線も塗る所の中にある。
@@ -172,7 +188,10 @@ fn random_patterns_stay_inside_and_cover_the_area() {
         let made = hatch.pattern_lines().unwrap();
         let covered = total(&made) * 0.5;
         let extent = hatch.bbox().size().len();
-        assert!((covered - hatch.area()).abs() < 4.0 * extent, "{covered}");
+        assert!(
+            (covered - hatch.area().unwrap()).abs() < 4.0 * extent,
+            "{covered}"
+        );
         for l in &made {
             let middle = l.a.lerp(l.b, 0.5);
             // 端は輪の線の上、真ん中は中。
@@ -254,7 +273,7 @@ fn stretching_keeps_the_pattern_until_everything_moves() {
     let delta = Vec2::new(5.0, 0.0);
     let right = hatch.stretched(|q| q.x > 5.0, delta);
     assert_eq!(right.fill, hatch.fill);
-    assert!((right.area() - 150.0).abs() < EPS_LEN);
+    assert!((right.area().unwrap() - 150.0).abs() < EPS_LEN);
     assert_eq!(hatch.stretched(|_| true, delta), hatch.translated(delta));
     // 潰しても残せるが、新しくは作れない。
     let flat = hatch.stretched(|q| q.x > 5.0, Vec2::new(-10.0, 0.0));
