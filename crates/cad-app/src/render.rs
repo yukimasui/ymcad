@@ -23,7 +23,7 @@ mod dimension;
 mod hatch;
 mod text;
 
-pub use hatch::HatchShapes;
+pub use hatch::{draw_gap, draw_tint, HatchShapes, Tint};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;

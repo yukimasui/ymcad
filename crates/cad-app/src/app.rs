@@ -14,6 +14,7 @@ use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
 use crate::drafting::{self, Drafting};
 use crate::editing::EXIT_COMMAND;
+use crate::enclosed::Tinted;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::hover::Hover;
 use crate::input::{self, ViewAction};
@@ -1059,6 +1060,11 @@ impl CadApp {
         self.hover
             .update(&self.session, &self.doc, hover_at, pick_tolerance, shift);
         self.session.set_pointed(self.hover.pointed());
+        let now = ui.input(|i| i.time);
+        if let Some(wait) = self.session.follow_region(hover_at, &self.doc, now) {
+            let wait = Duration::from_secs_f64(wait);
+            ui.ctx().request_repaint_after(wait);
+        }
         let traced = traced.map(|trace| {
             self.hover
                 .update_trace(&self.session, &self.doc, trace, shift);
@@ -1069,6 +1075,9 @@ impl CadApp {
         painter.rect_filled(response.rect, 0.0, background);
         render::draw_grid(&painter, &self.viewport, ui.visuals());
         render::draw_origin_marker(&painter, &self.viewport);
+        for Tinted { tint, kind } in self.session.tints(hover_at, &self.doc) {
+            render::draw_tint(&painter, &self.viewport, &tint, kind);
+        }
         // ホバーの縁取りは図形の下に敷く。上に重ねると線の色（選択色・レイヤ色）が変わり、
         // 「もう選んだか」が乗せている間は見えなくなる（PR #63 の操作レビュー）。
         render::draw_hover(
@@ -1141,6 +1150,9 @@ impl CadApp {
             &preview,
             &mut self.resolved,
         );
+        if let Some(gap) = self.session.region_gap() {
+            render::draw_gap(&painter, &self.viewport, &gap);
+        }
         for guide in self.session.guides(self.cursor_model, &self.doc) {
             render::draw_guide(&painter, &self.viewport, &guide);
         }

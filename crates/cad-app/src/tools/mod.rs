@@ -35,6 +35,7 @@ use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
+use crate::enclosed::{Enclosed, Tinted};
 use crate::file_ops::FileAction;
 use crate::input::ViewAction;
 use crate::selection::Selection;
@@ -182,6 +183,8 @@ pub struct ToolCtx<'a> {
     pub pointed: Option<(EntityId, Point2)>,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
+    /// カーソルの所の、囲まれた所（[`Tool::aims_at_region`]）。
+    pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
     pub shift: bool,
 }
@@ -355,6 +358,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 真ならスナップを効かせない。図形の点に吸い付くと、囲んだつもりの窓からずれる。
     fn frames_view(&self) -> bool {
         false
+    }
+
+    /// 点を、線で囲まれた所を指すのに使うか（HATCH・AREA）。
+    ///
+    /// 真ならスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
+    /// カーソルを追うのも、この間だけ。図形も指せるようにするなら [`Self::takes_shapes`] も真にする。
+    fn aims_at_region(&self) -> bool {
+        false
+    }
+
+    /// 薄く塗って見せる所。図形の下に描く。
+    fn tints(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Vec<Tinted> {
+        Vec::new()
     }
 
     /// `p` のクリックを、点として渡す前に断るなら、その理由。

@@ -19,6 +19,7 @@ mod confirm;
 mod context_menu;
 mod drafting;
 mod editing;
+mod enclosed;
 mod file_dialog;
 mod file_ops;
 mod grips;
