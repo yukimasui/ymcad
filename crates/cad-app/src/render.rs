@@ -17,6 +17,7 @@ use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
 use cad_core::layer::{AciColor, LayerTable, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 mod curve;
@@ -314,8 +315,9 @@ pub fn draw_entities(
             sheet.draw_lines(ink, contents, &seen[range]);
         },
     ));
-    painter.extend(shapes.iter().cloned());
-    resolved.keep_layer(Layer::new(key, shapes));
+    let layer = Layer::new(key, shapes);
+    painter.extend(layer.shapes().iter().cloned());
+    resolved.keep_layer(layer);
 }
 
 /// 控えも手分けもせずに、[`draw_entities`] と同じものを 1 つずつ `painter` に描く。描いたものを調べる
@@ -487,24 +489,51 @@ pub fn draw_preview(
     geoms: &[Geometry],
     resolved: &mut ResolvedInstances,
 ) {
-    let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
     // 図面が変わっていたら、取り出す前に捨てる。
     resolved.refresh(doc);
     let mut shapes = resolved.take_hatch_shapes();
-    // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
-    let mut draw = |g: &Geometry| {
-        if let Geometry::Hatch(h) = g {
-            hatch::draw_loose(painter, vp, &mut shapes, h, stroke.color);
-        }
-        draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
-    };
+    // まだ描いていないもの。何万個も動かしている間は、まとめて手分けして描く。
+    let mut waiting: Vec<Cow<'_, Geometry>> = Vec::new();
     for g in geoms {
-        match g {
-            Geometry::Instance(inst) => resolved.placed(inst, doc).for_each(|g| draw(&g)),
-            g => draw(g),
+        let parts: Vec<_> = match g {
+            Geometry::Instance(inst) => resolved.placed(inst, doc).map(Cow::Owned).collect(),
+            g => vec![Cow::Borrowed(g)],
+        };
+        for part in parts {
+            if let Geometry::Hatch(h) = &*part {
+                draw_loose_lines(painter, vp, &waiting);
+                waiting.clear();
+                hatch::draw_loose(painter, vp, &mut shapes, h, PREVIEW_COLOR);
+            }
+            waiting.push(part);
         }
     }
+    draw_loose_lines(painter, vp, &waiting);
     resolved.put_hatch_shapes(shapes);
+}
+
+/// 仮の形の線を描く。
+///
+/// ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
+fn draw_loose_lines(painter: &egui::Painter, vp: &Viewport, geoms: &[Cow<'_, Geometry>]) {
+    fn draw(ink: &impl Ink, vp: &Viewport, geoms: &[Cow<'_, Geometry>]) {
+        let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+        for g in geoms {
+            draw_plain(ink, vp, g, stroke, LineType::Continuous);
+        }
+    }
+    if geoms.len() < layer::CHUNK {
+        draw(painter, vp, geoms);
+        return;
+    }
+    let options = InkOptions::of(painter);
+    painter.extend(layer::draw_in_parallel(
+        geoms.len(),
+        options,
+        |range, ink| {
+            draw(ink, vp, &geoms[range]);
+        },
+    ));
 }
 
 /// 打っている途中の文字の枠の濃さ。

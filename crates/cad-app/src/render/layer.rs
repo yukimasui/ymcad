@@ -12,7 +12,7 @@ use crate::viewport::Viewport;
 use cad_core::EntityId;
 
 /// 1 つのスレッドがまとめて受け持つ図形の数。これより少なければ、スレッドを分けない。
-const CHUNK: usize = 2000;
+pub const CHUNK: usize = 2000;
 /// 使うスレッドの上限。描く速さは、渡す先のメモリで頭打ちになる。
 const MAX_THREADS: usize = 8;
 
@@ -39,13 +39,48 @@ pub struct Layer {
 
 impl Layer {
     pub fn new(key: LayerKey, shapes: Vec<egui::Shape>) -> Self {
+        let shapes = joined(shapes);
         Self { key, shapes }
+    }
+
+    pub fn shapes(&self) -> &[egui::Shape] {
+        &self.shapes
     }
 
     /// `key` で描いたものなら、それを返す。
     pub fn shapes_for(&self, key: &LayerKey) -> Option<&[egui::Shape]> {
         (self.key == *key).then_some(&self.shapes)
     }
+}
+
+/// 続いている三角形のかたまりを、1 つにまとめる。
+///
+/// egui は毎コマ、かたまりを 1 つずつ書き足して 1 つにする。いくつもあると、足すたびに入れ物を広げて
+/// 写し直すので、倍より長く掛かる。
+pub fn joined(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    let mut joined = Vec::with_capacity(shapes.len());
+    let mut shapes = shapes.into_iter().peekable();
+    while let Some(shape) = shapes.next() {
+        let egui::Shape::Mesh(first) = shape else {
+            joined.push(shape);
+            continue;
+        };
+        let mut run = vec![first];
+        while let Some(egui::Shape::Mesh(next)) = shapes
+            .next_if(|s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == run[0].texture_id))
+        {
+            run.push(next);
+        }
+        if run.len() > 1 {
+            let mut all = egui::Mesh::with_texture(run[0].texture_id);
+            all.reserve_vertices(run.iter().map(|m| m.vertices.len()).sum());
+            all.reserve_triangles(run.iter().map(|m| m.indices.len() / 3).sum());
+            run.iter().for_each(|m| all.append_ref(m));
+            run = vec![all.into()];
+        }
+        joined.extend(run.into_iter().map(egui::Shape::Mesh));
+    }
+    joined
 }
 
 /// `count` 個の図形を `draw` で描いた結果。並びは、1 つずつ順に描いたときと同じ。
