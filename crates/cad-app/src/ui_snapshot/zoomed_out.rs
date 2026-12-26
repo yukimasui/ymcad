@@ -6,7 +6,7 @@ use cad_core::command::AddEntities;
 use cad_core::geom::{Line, Point2};
 use cad_core::{Document, Entity, Geometry, LayerId};
 
-use super::{harness, shot, STEPS};
+use super::{harness, hover, shot, type_text, CANVAS_CENTER, STEPS};
 
 /// 左に、縦と横の線でできた階段を、右に、同じ長さの斜めの線を並べる。線の長さは 100。
 fn draw(doc: &mut Document) {
@@ -33,11 +33,14 @@ fn draw(doc: &mut Document) {
 fn ui_snapshot_zoomed_out() {
     let mut h = harness();
     draw(h.state_mut().parts_mut().0);
-    // 線 1 本が、1 画素より短い・1 画素と少し・4 画素。
-    for (name, scale) in [("below", 0.006), ("about", 0.013), ("above", 0.04)] {
-        let (_, vp) = h.state_mut().parts_mut();
-        vp.look_at(Point2::new(11_000.0, 14_000.0), scale);
-        h.run_steps(STEPS);
+    hover(&mut h, CANVAS_CENTER);
+    // 線 1 本が、2 画素弱・0.5 画素・1 画素。
+    for (name, zoom) in [("all", "E"), ("small", "0.25"), ("middle", "2")] {
+        for text in ["ZOOM", zoom] {
+            type_text(&mut h, text);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(STEPS);
+        }
         shot(&mut h, &format!("zoomed_out_{name}"));
     }
 }
