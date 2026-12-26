@@ -21,6 +21,7 @@ mod drafting;
 mod editing;
 mod file_dialog;
 mod file_ops;
+mod grid;
 mod grips;
 mod hover;
 mod input;

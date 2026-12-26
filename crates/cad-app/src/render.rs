@@ -57,6 +57,12 @@ pub fn nice_step(raw: f64) -> f64 {
     mult * base
 }
 
+/// 細いグリッドの線の間隔。描くのも、吸い付く（`grid.rs`）のも、この間隔。
+#[must_use]
+pub fn grid_spacing(vp: &Viewport) -> f64 {
+    nice_step(vp.px_to_model_len(MINOR_GRID_TARGET_PX))
+}
+
 /// グリッドと座標軸を描く。
 pub fn draw_grid(painter: &egui::Painter, vp: &Viewport, visuals: &egui::Visuals) {
     let rect = vp.rect();
@@ -65,7 +71,7 @@ pub fn draw_grid(painter: &egui::Painter, vp: &Viewport, visuals: &egui::Visuals
         return;
     }
 
-    let minor = nice_step(vp.px_to_model_len(MINOR_GRID_TARGET_PX));
+    let minor = grid_spacing(vp);
     let major = minor * MAJOR_GRID_RATIO;
 
     let bg = visuals.extreme_bg_color;

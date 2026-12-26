@@ -358,7 +358,7 @@ pub fn composing_after(composing: bool, ev: &egui::ImeEvent) -> bool {
     }
 }
 
-/// どの入力欄でも、IME の変換中かを追う（[`take_key_toggles`] が使う）。
+/// どの入力欄でも、IME の変換中かを追う（[`is_composing_anywhere`] が使う）。
 ///
 /// コマンドラインの変換中フラグはコマンドラインがキーの持ち主のときしか立たない（ADR-0035）。
 /// パネルの欄（レイヤ名など）での変換も見たいので、フォーカスの持ち主を問わずに追う。
@@ -369,15 +369,13 @@ struct ImeWatch {
     focus: Option<egui::Id>,
 }
 
-/// このフレームで押された切り替えキー（F8 / F10）を取る。
+/// どれかの入力欄が、このフレームに日本語の変換中か。**1 フレームに 1 回だけ呼ぶ。**
 ///
-/// F3 / F12 と同じく `TextEdit` はファンクションキーを消費しないので、キャンバスで拾ってよい。
-///
-/// **いずれかの入力欄が IME で変換中のフレームでは何も取らない。** 日本語 IME では
-/// F8 が半角カナ、F10 が半角英数への変換キーで、名前を打つとき（ADR-0032）によく使う。
+/// 変換中は F7〜F10 で切り替えない。日本語 IME では F7 が全角カナ、F8 が半角カナ、F9 が全角英数、
+/// F10 が半角英数への変換キーで、名前を打つとき（ADR-0032）によく使う。
 /// 変換のつもりで押したキーで作図補助が切り替わると、気づかないまま作図が変わる（ADR-0002）。
 /// 状態はアプリに持たせず egui の一時データに置く（このモジュールに閉じるため）。
-pub fn take_key_toggles(ui: &egui::Ui) -> Vec<Mode> {
+pub fn is_composing_anywhere(ui: &egui::Ui) -> bool {
     let ctx = ui.ctx();
     let id = egui::Id::new("drafting::ime_watch");
     let focus = ctx.memory(|m| m.focused());
@@ -399,9 +397,14 @@ pub fn take_key_toggles(ui: &egui::Ui) -> Vec<Mode> {
         }
     });
     ctx.data_mut(|d| d.insert_temp(id, watch));
-    if composed {
-        return Vec::new();
-    }
+    composed
+}
+
+/// このフレームで押された切り替えキー（F8 / F10）を取る。
+///
+/// F3 / F12 と同じく `TextEdit` はファンクションキーを消費しないので、キャンバスで拾ってよい。
+/// [`is_composing_anywhere`] の間は呼ばない。
+pub fn take_key_toggles(ui: &egui::Ui) -> Vec<Mode> {
     Mode::ALL
         .into_iter()
         .filter(|m| ui.input_mut(|i| i.consume_shortcut(&m.key())))
@@ -484,7 +487,7 @@ pub fn status_toggles(ui: &mut egui::Ui, setting: Drafting, temporary: bool) -> 
         if response.clicked() {
             clicked = Some(mode);
         }
-        ui.separator();
+        status_toggle::separator(ui);
     }
     clicked
 }

@@ -32,6 +32,7 @@ mod dimension;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
+mod grid;
 mod grips;
 mod hint;
 mod hint_actions;

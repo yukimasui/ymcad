@@ -29,6 +29,10 @@ const fn ctrl_shift(key: Key) -> KeyboardShortcut {
 pub const OSNAP: KeyboardShortcut = plain(Key::F3);
 /// 直交モードの切り替え。
 pub const ORTHO: KeyboardShortcut = plain(Key::F8);
+/// グリッドの表示の切り替え。
+pub const GRID: KeyboardShortcut = plain(Key::F7);
+/// グリッドへの吸い付きの切り替え。
+pub const GRID_SNAP: KeyboardShortcut = plain(Key::F9);
 /// 極トラッキングの切り替え。
 pub const POLAR: KeyboardShortcut = plain(Key::F10);
 /// 動的入力（カーソル横の入力欄）の切り替え。
@@ -36,6 +40,18 @@ pub const DYNAMIC_INPUT: KeyboardShortcut = plain(Key::F12);
 
 /// 履歴を全部見る窓の開け閉め（AutoCAD と同じキー）。
 pub const FULL_HISTORY: KeyboardShortcut = plain(Key::F2);
+
+/// 切り替えのキーと、すること。上の定数を足したら、ここにも足す。
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SWITCHES: &[(KeyboardShortcut, &str)] = &[
+    (FULL_HISTORY, "画面下の履歴を全部見る・閉じる"),
+    (OSNAP, "オブジェクトスナップ（端点などに吸い付く）"),
+    (GRID, "グリッドの表示"),
+    (ORTHO, "直交モード（水平・垂直にそろえる）"),
+    (GRID_SNAP, "グリッドに吸い付く"),
+    (POLAR, "極トラッキング（15° 刻みに吸い付く）"),
+    (DYNAMIC_INPUT, "動的入力（カーソル横の入力欄）"),
+];
 
 /// コマンドと同じことをするキー。（`tools::COMMANDS` の正式名、キー）。
 ///
@@ -93,8 +109,9 @@ mod tests {
 
     /// 表の全キー（切り替えとコマンド）。
     fn all() -> Vec<KeyboardShortcut> {
-        [OSNAP, ORTHO, POLAR, DYNAMIC_INPUT, FULL_HISTORY]
-            .into_iter()
+        SWITCHES
+            .iter()
+            .map(|(key, _)| *key)
             .chain(COMMANDS.iter().flat_map(|(_, keys)| keys.iter().copied()))
             .collect()
     }
@@ -110,6 +127,17 @@ mod tests {
         assert_eq!(command_label("ERASE").as_deref(), Some("Delete"));
         assert_eq!(command_label("PROPERTIES").as_deref(), Some("Ctrl+1"));
         assert_eq!(command_label("LINE"), None);
+    }
+
+    /// 切り替えのキーの定数が、全部 [`SWITCHES`] に入っていること（MANUAL との照合から漏れない）。
+    #[test]
+    fn every_switch_is_in_the_table() {
+        let source = include_str!("shortcuts.rs");
+        let defined = source
+            .lines()
+            .filter(|l| l.starts_with("pub const ") && l.contains(": KeyboardShortcut ="))
+            .count();
+        assert_eq!(defined, SWITCHES.len());
     }
 
     /// 同じキーを 2 つの操作に割り当てない。

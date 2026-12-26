@@ -1,0 +1,205 @@
+//! グリッドの表示（F7）と、グリッドへの吸い付き（F9）。Issue #134、ADR-0072。
+
+use cad_core::command::AddEntities;
+use cad_core::geom::{Line, Point2, Vec2};
+use cad_core::{Entity, Geometry, LayerId};
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::Harness;
+
+use super::{
+    app, app_with_width, click, frame, hover, key, lines, preedit, press, settle, type_text,
+    CadApp, P1, P2,
+};
+use crate::render::grid_spacing;
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn enter(h: &mut Harness<'_, CadApp>, text: &str) {
+    type_text(h, text);
+    press(h, egui::Key::Enter);
+}
+
+fn spacing(h: &Harness<'_, CadApp>) -> f64 {
+    grid_spacing(&h.state().viewport)
+}
+
+/// 描いているグリッドの線の上に、ぴったりあるか。
+fn on_grid(v: f64, step: f64) -> bool {
+    (v / step).round() * step == v
+}
+
+fn screen(h: &Harness<'_, CadApp>, at: Point2) -> egui::Pos2 {
+    h.state().viewport.model_to_screen(at)
+}
+
+fn click_model(h: &mut Harness<'_, CadApp>, at: Point2) {
+    let pos = screen(h, at);
+    hover(h, pos);
+    click(h, pos);
+}
+
+fn add_line(h: &mut Harness<'_, CadApp>, a: Point2, b: Point2) {
+    let entity = Entity::new(Geometry::Line(Line::new(a, b)), LayerId::ZERO);
+    let app = h.state_mut();
+    let command = AddEntities::many("TEST", vec![entity]);
+    app.session.apply_external(Box::new(command), &mut app.doc);
+    settle(h);
+}
+
+/// `F9` を入れると、点は見えている目の上だけに入る。拡大すると目が細かくなる。切れば元のまま。
+#[test]
+fn points_land_on_the_visible_grid_and_get_finer_when_zoomed() {
+    let mut h = app();
+    hover(&mut h, P1);
+    assert!(!h.state().grid.snaps, "初めは切");
+    press(&mut h, egui::Key::F9);
+    let coarse = spacing(&h);
+
+    enter(&mut h, "L");
+    let nudge = egui::vec2(3.0, -4.0);
+    click(&mut h, P1 + nudge);
+    click(&mut h, P2 + nudge);
+    let [line] = lines(&h)[..] else {
+        panic!("線は 1 本")
+    };
+    for v in [line.a.x, line.a.y, line.b.x, line.b.y] {
+        assert!(on_grid(v, coarse), "{v} は {coarse} の目の上");
+    }
+
+    h.state_mut().viewport.zoom_about(P1, 10.0);
+    settle(&mut h);
+    let fine = spacing(&h);
+    assert!(fine < coarse);
+    click(&mut h, P1 + egui::vec2(16.0, 40.0));
+    let end = lines(&h)[1].b;
+    assert!(on_grid(end.x, fine) && on_grid(end.y, fine));
+    assert!(
+        !on_grid(end.x, coarse) || !on_grid(end.y, coarse),
+        "{end:?}"
+    );
+
+    press(&mut h, egui::Key::F9);
+    let at = P1 + egui::vec2(77.0, 51.0);
+    click(&mut h, at);
+    let want = h.state().viewport.screen_to_model(at);
+    assert_eq!(lines(&h)[2].b, want, "切れば指した所");
+}
+
+/// 端点の近くでは、グリッドでなく端点に吸い付く。
+#[test]
+fn an_object_snap_wins_over_the_grid() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let end = p(103.3, 101.7);
+    add_line(&mut h, end, p(200.0, 150.0));
+    press(&mut h, egui::Key::F9);
+    enter(&mut h, "L");
+    let near = screen(&h, end) + egui::vec2(3.0, 2.0);
+    hover(&mut h, near);
+    click(&mut h, near);
+    assert_eq!(h.state().session.last_point(), Some(end));
+}
+
+/// 直交のときは、目から外れた点からでも、水平のまま長さが間隔の倍数になる。長さを打てばその値。
+#[test]
+fn ortho_keeps_the_direction_and_rounds_the_length() {
+    let mut h = app();
+    hover(&mut h, P1);
+    press(&mut h, egui::Key::F9);
+    press(&mut h, egui::Key::F8);
+    let step = spacing(&h);
+    enter(&mut h, "L");
+    enter(&mut h, "33.3,44.4");
+    let start = p(33.3, 44.4);
+    click_model(&mut h, start + Vec2::new(step * 7.3, step * 1.2));
+    let line = lines(&h)[0];
+    assert_eq!(line.b.y, start.y);
+    assert!(
+        ((line.b.x - start.x) / step - 7.0).abs() < 0.001,
+        "{line:?}"
+    );
+
+    let ahead = screen(&h, line.b + Vec2::new(step * 5.4, 0.0));
+    hover(&mut h, ahead);
+    enter(&mut h, "12.34");
+    let typed = lines(&h)[1];
+    assert!((typed.length() - 12.34).abs() < 0.001);
+}
+
+/// 選択のクリックと、図形も指せる DIM で図形を指すときは、グリッドに引かれない。
+#[test]
+fn picking_shapes_ignores_the_grid() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let step = spacing(&h);
+    // 目と目のちょうど間を通る線。
+    let y = step * 10.5;
+    add_line(&mut h, p(step * 5.0, y), p(step * 25.0, y));
+    press(&mut h, egui::Key::F9);
+    let on_line = p(step * 11.3, y);
+    click_model(&mut h, on_line);
+    assert_eq!(h.state().session.selection.len(), 1);
+    press(&mut h, egui::Key::Escape);
+
+    enter(&mut h, "DIM");
+    click_model(&mut h, on_line);
+    let base = h.state().session.last_point();
+    assert_eq!(base, None, "点ではなく、線を指した");
+    assert!(h.state().session.has_active_tool());
+}
+
+/// グリップで動かすときも吸い付く。
+#[test]
+fn a_dragged_grip_lands_on_the_grid() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let end = p(103.3, 101.7);
+    add_line(&mut h, p(50.0, 50.0), end);
+    press(&mut h, egui::Key::F9);
+    click_model(&mut h, p(76.65, 75.85) + Vec2::new(5.33, 5.17));
+    click_model(&mut h, end);
+    assert!(h.state().session.is_gripping(), "前提");
+    click_model(&mut h, p(161.3, 121.9));
+    let step = spacing(&h);
+    let moved = lines(&h)[0].b;
+    assert_ne!(moved, end);
+    assert!(
+        on_grid(moved.x, step) && on_grid(moved.y, step),
+        "{moved:?}"
+    );
+}
+
+/// ステータスバーから切り替えられ、間隔が出る。狭い窓でも押せる。F7 は表示だけを切る。
+#[test]
+fn the_status_bar_shows_the_spacing_and_switches() {
+    for width in [1280.0, 800.0, 640.0] {
+        let mut h = app_with_width(width);
+        let off = h.get_by_label("snap").rect();
+        assert!(off.max.x <= width, "幅 {width}: {off:?}");
+        click(&mut h, off.center());
+        assert!(h.state().grid.snaps);
+        let label = format!("SNAP {}", spacing(&h));
+        assert!(h.query_by_label(&label).is_some(), "幅 {width}: {label}");
+
+        press(&mut h, egui::Key::F7);
+        // 狭い窓では `GRID` を省き、レイヤと選択を残す（F7 は効く）。
+        assert_eq!(h.query_by_label("grid").is_some(), width > 1000.0);
+        let grid = h.state().grid;
+        assert!(!grid.is_shown && grid.snaps, "表示を切っても吸い付く");
+    }
+}
+
+/// 日本語の変換中の F7・F9 は、日本語入力のもの（全角カナ・全角英数への変換）。
+#[test]
+fn the_grid_keys_belong_to_the_ime_while_composing() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let before = h.state().grid;
+    frame(&mut h, [preedit("せん")]);
+    for k in [egui::Key::F7, egui::Key::F9] {
+        frame(&mut h, key(k));
+    }
+    assert_eq!(h.state().grid, before);
+}
