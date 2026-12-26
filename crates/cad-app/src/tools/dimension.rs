@@ -580,7 +580,11 @@ impl Tool for DimTool {
     }
 
     fn takes_point(&self) -> bool {
-        !matches!(
+        !self.asks_option()
+    }
+
+    fn asks_option(&self) -> bool {
+        matches!(
             self.stage,
             Stage::Template { .. } | Stage::Scale { .. } | Stage::Resize { .. }
         )

@@ -271,12 +271,13 @@ impl SideColumn {
         self.pending.take()
     }
 
-    /// `open` のパネルを積んだ列を出す。`add_body` が 1 枚ごとの中身を描く。
+    /// `open` のパネルを積んだ列を出す。`add_body` が 1 枚ごとの中身を描き、
+    /// 中で自分でスクロールして隠した高さを返す。
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         open: &[Part],
-        mut add_body: impl FnMut(Part, &mut egui::Ui),
+        mut add_body: impl FnMut(Part, &mut egui::Ui) -> f32,
     ) {
         #[cfg(test)]
         self.drawn.clear();
@@ -369,7 +370,7 @@ impl SideColumn {
         ui: &mut egui::Ui,
         part: Part,
         rect: egui::Rect,
-        add_body: &mut impl FnMut(Part, &mut egui::Ui),
+        add_body: &mut impl FnMut(Part, &mut egui::Ui) -> f32,
     ) {
         // ID を並び順から切り離す。上のパネルが開いたり閉じたりしても、入力中の欄が変わらない。
         let id = egui::Id::new(("side_body", part as usize));
@@ -387,7 +388,7 @@ impl SideColumn {
             })
             .inner;
         // 見出しとの間の余白を足す。
-        let height = output.content_size.y.ceil() + 3.0;
+        let height = (output.content_size.y + output.inner).ceil() + 3.0;
         let natural = &mut self.natural[part as usize];
         // 縮めない。図形を選び直すたびに、下のパネルが上下に動かないように。
         if height > *natural {

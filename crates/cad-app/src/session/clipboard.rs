@@ -80,7 +80,8 @@ impl Session {
             return;
         }
         let targets = self.selection.to_vec();
-        let note = format!("{} 個のオブジェクトを切り取りました", targets.len());
+        let kept = selection::kept_note(doc, &self.selection);
+        let note = format!("{} 個のオブジェクトを切り取りました{kept}", targets.len());
         let delete = DeleteEntities::new("CUTCLIP", targets);
         self.apply_and_tell(Box::new(delete), "CUTCLIP", Some(note), doc);
     }

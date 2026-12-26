@@ -67,6 +67,8 @@ pub struct Situation<'a> {
     pub has_base: bool,
     /// レイヤの操作の対象の枚数。選んだ図形か、指したロック中の図形のレイヤ。
     pub layer_count: usize,
+    /// 図形を選んだまま、その図形でない所で開いたか。指した所のレイヤに効くと思わせない。
+    pub is_away: bool,
     /// ロックした図形の上で開いたか。
     pub on_locked: bool,
     /// そのレイヤを、現在レイヤにできるか（1 枚に決まり、まだ現在レイヤでない）。
@@ -191,6 +193,7 @@ fn layer_rows(now: &Situation<'_>) -> Vec<Row> {
     let chosen = now.layer_count > 0;
     // グループを選ぶと、何枚ものレイヤに一度に効くことがある。
     let of = match now.layer_count {
+        1 if now.is_away => "選んだ図形のレイヤ".to_owned(),
         0 | 1 => "このレイヤ".to_owned(),
         n => format!("選んだ図形のレイヤ（{n} 枚）"),
     };
@@ -473,6 +476,7 @@ mod tests {
         has_selection: true,
         has_base: true,
         layer_count: 1,
+        is_away: false,
         on_locked: false,
         can_make_current: true,
         layers: LayersShown::Isolated,
@@ -545,6 +549,7 @@ mod tests {
             has_selection: false,
             has_base: false,
             layer_count: 0,
+            is_away: false,
             on_locked: false,
             can_make_current: false,
             layers: LayersShown::All,

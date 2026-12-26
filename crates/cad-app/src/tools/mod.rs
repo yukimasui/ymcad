@@ -606,6 +606,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         let _ = from;
     }
 
+    /// オプションの値を聞いている段階か。`Esc` は、コマンドを終えずに 1 手だけ戻る。
+    fn asks_option(&self) -> bool {
+        false
+    }
+
     /// 打った言葉を、大文字や半角に直さずに受け取るか。[`Self::wants_raw_text`] と違い、座標と数値は
     /// 読み取った値で受け取る。
     fn keeps_words_as_typed(&self) -> bool {

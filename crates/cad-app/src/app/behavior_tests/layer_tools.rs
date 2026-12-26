@@ -683,9 +683,22 @@ fn the_menu_on_a_locked_shape_offers_only_the_layer_rows() {
         1,
         "選んであるものは、近くの下図で外れない"
     );
-    choose(&mut h, "このレイヤを隠す");
+    // 指した下図のほうが消えると思わせない（Issue #155）。
+    assert!(h.query_by_label("このレイヤを隠す").is_none());
+    choose(&mut h, "選んだ図形のレイヤを隠す");
     assert_eq!(shown(&h), ["0", "壁"], "効くのは選んだ図形のレイヤ");
     ctrl_z(&mut h);
+    press(&mut h, egui::Key::Escape);
+    click_on(&mut h, "家具");
+    let chosen = on(&h, "家具");
+    for (at, label) in [
+        (chosen, "このレイヤをロック"),
+        (P1, "選んだ図形のレイヤをロック"),
+    ] {
+        right_click(&mut h, at);
+        assert!(h.query_by_label(label).is_some(), "{label}");
+        press(&mut h, egui::Key::Escape);
+    }
     press(&mut h, egui::Key::Escape);
 
     // 何も選んでいなければ、ロックした図形のレイヤに効く。
@@ -767,12 +780,92 @@ fn one_hidden_layer_can_be_shown_from_the_status_bar() {
     run(&mut h, "LAYISO");
     let at = h.get_by_label("レイヤ 0（19 枚を非表示）").rect().center();
     click(&mut h, at);
-    assert!(h.query_by_label("L012").is_some());
-    assert!(h.query_by_label("L013").is_none());
-    assert!(h.query_by_label("ほか 7 枚").is_some());
     let row = h.get_by_label("L003").rect();
     assert!(row.bottom() <= SCREEN.y, "{row:?}");
     click(&mut h, row.center());
     assert_eq!(shown(&h), ["0", "L003"]);
     assert_eq!(last_line(&h), "レイヤ「L003」を表示しました");
+
+    // 一覧に収まらないレイヤも、スクロールして押せる（Issue #155）。
+    let at = h.get_by_label("レイヤ 0（18 枚を非表示）").rect().center();
+    click(&mut h, at);
+    let at = h.get_by_label("L002").rect().center();
+    scroll_down(&mut h, at);
+    let row = h.get_by_label("L019").rect();
+    assert!(row.bottom() <= SCREEN.y, "{row:?}");
+    click(&mut h, row.center());
+    assert_eq!(shown(&h), ["0", "L003", "L019"]);
+}
+
+/// `at` の上で、下の端までホイールを回す。
+fn scroll_down(h: &mut Harness<'_, CadApp>, at: egui::Pos2) {
+    hover(h, at);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(h, [wheel]);
+    h.run_steps(20);
+}
+
+/// レイヤが多くても、パネルの「新規」と「移動」の行はいつも見えている。一覧だけが動く（Issue #155）。
+#[test]
+fn the_add_and_move_rows_stay_while_the_layer_list_scrolls() {
+    let mut h = app();
+    let names: Vec<String> = (1..80).map(|n| format!("L{n:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    plan(&mut h, &names);
+    click_on(&mut h, "0");
+    for others in [&[][..], &["COMPONENTS", "PROPERTIES"][..]] {
+        for name in ["LAYER"].iter().filter(|_| others.is_empty()).chain(others) {
+            run(&mut h, name);
+        }
+        settle(&mut h);
+        let (_, body) = (h.state().side)
+            .drawn(crate::side_column::Part::Layers)
+            .expect("開いている");
+        let rows = |h: &Harness<'_, CadApp>| {
+            ["新規:", "絞り込み:", "選択中の 1 個を移動:"].map(|label| h.get_by_label(label).rect())
+        };
+        let before = rows(&h);
+        for row in before {
+            assert!(body.contains_rect(row), "{body:?} {row:?}");
+        }
+        let in_list = |h: &Harness<'_, CadApp>, name: &str| {
+            let mut found = h.query_all_by_label(name).map(|n| n.rect());
+            found.next().expect("行がある")
+        };
+        assert!(in_list(&h, "L079").top() > before[2].bottom());
+        scroll_down(&mut h, before[1].center_bottom() + egui::vec2(0.0, 20.0));
+        assert_eq!(rows(&h), before, "上下の行は動かない");
+        let last = in_list(&h, "L079");
+        assert!(last.bottom() <= before[2].top(), "{last:?} {before:?}");
+    }
+}
+
+/// グループの一部だけがロックされていると、消した・切り取った後に、残した数を言う（Issue #155）。
+#[test]
+fn erasing_part_of_a_group_tells_what_was_kept() {
+    use crate::cmdline::keys::DrawingKey;
+    for (key, done) in [
+        (DrawingKey::Erase, "消しました"),
+        (DrawingKey::Cut, "切り取りました"),
+    ] {
+        let mut h = flat();
+        for name in ["壁", "家具"] {
+            click_on(&mut h, name);
+        }
+        run(&mut h, "G");
+        press(&mut h, egui::Key::Enter);
+        press(&mut h, egui::Key::Escape);
+        lock(&mut h, "壁");
+        click_on(&mut h, "家具");
+        let app = h.state_mut();
+        app.session.handle_drawing_key(key, &mut app.doc);
+        settle(&mut h);
+        let note = "ロックしたレイヤの 1 個は残しました";
+        assert_eq!(last_line(&h), format!("1 個のオブジェクトを{done}。{note}"));
+    }
 }

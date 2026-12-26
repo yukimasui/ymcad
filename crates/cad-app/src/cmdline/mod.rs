@@ -106,7 +106,7 @@ pub enum LineKind {
     Input,
     /// コマンドからの案内。
     Info,
-    /// 聞かれたことへの答え（DIST・ID の値）。
+    /// 聞かれたことへの答え（DIST・ID の値）と、見落とすと困る案内。
     Answer,
     /// 警告。操作は済んだが、そのままにすると困ること。
     Warning,

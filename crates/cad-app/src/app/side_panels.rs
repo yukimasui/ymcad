@@ -22,13 +22,20 @@ impl CadApp {
         let mut insert = None;
         let had_reason = self.properties_panel.reason().is_some();
         side.show(ui, &open, |part, ui| match part {
-            Part::Layers => later.extend(self.layer_body(ui)),
+            Part::Layers => {
+                later.extend(self.layer_body(ui));
+                self.layer_panel.hidden_height()
+            }
             Part::Components => {
                 let (commands, request) = self.component_body(ui);
                 later.extend(commands);
                 insert = request;
+                0.0
             }
-            Part::Properties => self.properties_body(ui),
+            Part::Properties => {
+                self.properties_body(ui);
+                0.0
+            }
         });
         self.side = side;
         let act = self.side.take_act();

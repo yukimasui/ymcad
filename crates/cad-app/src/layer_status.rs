@@ -29,8 +29,8 @@ pub fn close_on_escape(ctx: &egui::Context) {
     }
 }
 
-/// メニューに名前を並べる、隠れているレイヤの数。
-const LISTED: usize = 12;
+/// 名前の一覧の高さ [px]。12 枚ほど。収まらない分はスクロールする。
+const LIST_HEIGHT: f32 = 280.0;
 /// 名前の幅 [px]。長ければ省き、乗せると全体が出る。
 const NAME_WIDTH: f32 = 220.0;
 
@@ -48,17 +48,23 @@ pub fn menu(anchor: &egui::Response, isolated: bool, doc: &Document) -> Option<L
         ui.separator();
         ui.weak("押したレイヤを表示");
         ui.set_max_width(NAME_WIDTH);
-        let mut hidden = doc.layers().iter().filter(|(_, layer)| !layer.visible);
-        for (layer, of) in hidden.by_ref().take(LISTED) {
-            let row = ui.add(button(&of.name).truncate());
-            if row.on_hover_text(&of.name).clicked() {
-                chosen = Some(LayerAct::Show(layer));
+        // 低い窓でも、上の 2 行と見出しが画面に残るように。
+        let room = ui.ctx().content_rect().height() - 160.0;
+        let height = LIST_HEIGHT
+            .min(room)
+            .max(ui.spacing().interact_size.y * 3.0);
+        // メニューの窓は、中身より低く作られることがあるので、下限も同じにする。
+        let list = egui::ScrollArea::vertical()
+            .max_height(height)
+            .min_scrolled_height(height);
+        list.show(ui, |ui| {
+            for (layer, of) in doc.layers().iter().filter(|(_, layer)| !layer.visible) {
+                let row = ui.add(button(&of.name).truncate());
+                if row.on_hover_text(&of.name).clicked() {
+                    chosen = Some(LayerAct::Show(layer));
+                }
             }
-        }
-        let rest = hidden.count();
-        if rest > 0 {
-            ui.weak(format!("ほか {rest} 枚"));
-        }
+        });
         chosen
     });
     shown.and_then(|shown| shown.inner)
