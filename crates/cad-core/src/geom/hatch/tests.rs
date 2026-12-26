@@ -314,3 +314,25 @@ fn distance_is_zero_only_inside() {
     assert!((hatch.dist_to(p(5.0, 5.0)) - 3.0).abs() < EPS_LEN);
     assert!((hatch.dist_to(p(-2.0, 5.0)) - 2.0).abs() < EPS_LEN);
 }
+
+/// 面で塗る濃さは、線で描いたときに線が占める割合。薄すぎず、塗りつぶしより濃くならない。
+#[test]
+fn the_face_is_as_dense_as_the_lines() {
+    let percent = |fill| {
+        Hatch::new(vec![square(10.0)], fill)
+            .unwrap()
+            .face_percent(1.0)
+    };
+    assert_eq!(percent(HatchFill::Solid), 50);
+    for (spacing, expected) in [(100.0, 25), (3.0, 33), (2.5, 40), (0.5, 50)] {
+        assert_eq!(percent(plain(0.0, spacing)), expected, "{spacing}");
+    }
+    // 破線は、描く分だけ。束を重ねれば、足し合わせる。
+    let dashed = HatchLine {
+        dashes: vec![3.0, -1.0],
+        ..HatchLine::parallel(Point2::ORIGIN, 0.0, 2.5)
+    };
+    assert_eq!(percent(HatchFill::Lines(vec![dashed.clone()])), 30);
+    let cross = HatchLine::parallel(Point2::ORIGIN, FRAC_PI_2, 10.0);
+    assert_eq!(percent(HatchFill::Lines(vec![dashed, cross])), 40);
+}

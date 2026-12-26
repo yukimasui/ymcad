@@ -13,10 +13,6 @@ use cad_core::geom::{Aabb, Hatch, HatchFill, Line, Point2};
 use cad_core::layer::LineType;
 use cad_core::EntityId;
 
-/// 塗りつぶしの濃さ。下の線や、同じ色の線が見えるように透かす。
-const SOLID_ALPHA: f32 = 0.5;
-/// 線にすると潰れる模様の代わりに敷く、塗りの濃さ。
-const FINE_ALPHA: f32 = 0.25;
 /// 模様の繰り返しがこれより細かく見えるときは、線にしない [px]。
 const MIN_PATTERN_PX: f32 = 3.0;
 /// 模様の線の幅 [px]。図形の線より細くして、縁の線を目立たせる。
@@ -260,12 +256,9 @@ fn draw_built(
     let lines = match built {
         Built::Lines { lines, .. } => lines,
         Built::Fill { pieces, .. } => {
-            let alpha = if hatch.fill == HatchFill::Solid {
-                SOLID_ALPHA
-            } else {
-                FINE_ALPHA
-            };
-            let color = color.gamma_multiply(alpha);
+            // 下の線や、同じ色の線が見えるように透かす。
+            let percent = hatch.face_percent(vp.px_to_model_len(PATTERN_STROKE_PX));
+            let color = color.gamma_multiply(f32::from(percent) / 100.0);
             match pieces {
                 Some(pieces) => draw_pieces(painter, vp, pieces, view, color),
                 None => draw_outline(

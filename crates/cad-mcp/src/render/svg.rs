@@ -44,10 +44,6 @@ const STROKE_PX: f64 = 1.5;
 /// 折れ線で近似するときの許容誤差 [px]（アプリの描画と同じ）。
 const TESSELLATION_SAGITTA_PX: f64 = 0.1;
 
-/// 塗りつぶしの濃さ。
-const SOLID_OPACITY: f64 = 0.5;
-/// 線にすると潰れる模様の代わりに敷く、塗りの濃さ。
-const FINE_OPACITY: f64 = 0.25;
 /// 模様の繰り返しがこれより細かいときは、線にしない [px]。
 const MIN_PATTERN_PX: f64 = 3.0;
 /// 模様の線の幅 [px]。
@@ -332,8 +328,10 @@ impl Ctx<'_> {
 
     /// 塗り。塗りつぶしと細かすぎる模様は面、それ以外の模様は線と点。
     fn hatch(&mut self, h: &Hatch) {
+        let percent = h.face_percent(self.fit.px_to_len(PATTERN_STROKE_PX));
+        let opacity = f64::from(percent) / 100.0;
         if h.fill == HatchFill::Solid {
-            return self.region(h, SOLID_OPACITY);
+            return self.region(h, opacity);
         }
         let limit = self.fit.px_to_len(MIN_PATTERN_PX);
         let is_fine = h.min_spacing().is_some_and(|repeat| repeat < limit);
@@ -343,7 +341,7 @@ impl Ctx<'_> {
             h.pattern_lines_in(self.cull)
         };
         let Some(lines) = lines else {
-            return self.region(h, FINE_OPACITY);
+            return self.region(h, opacity);
         };
         let start = self.begin_path();
         for l in lines.iter().filter(|l| l.a != l.b) {
@@ -1053,10 +1051,13 @@ mod tests {
             assert_eq!(lit, expected, "{x} {y}");
         }
 
-        let fine = HatchFill::Lines(vec![HatchLine::parallel(Point2::ORIGIN, 0.7, 0.2)]);
-        let (svg, _) = svg_of(&with(fine), &fit, Background::Dark);
-        let faint = shade(&svg, 3.0, 7.0);
-        assert!((50..90).contains(&faint), "{faint}");
+        // 線にすると潰れる模様は、詰まっているほど濃い面になる。
+        for (spacing, expected) in [(0.28, 85..115), (0.2, 115..150)] {
+            let fine = HatchFill::Lines(vec![HatchLine::parallel(Point2::ORIGIN, 0.7, spacing)]);
+            let (svg, _) = svg_of(&with(fine), &fit, Background::Dark);
+            let faint = shade(&svg, 3.0, 7.0);
+            assert!(expected.contains(&faint), "{spacing}: {faint}");
+        }
     }
 
     /// 拡大して輪が画面の外へ出ても、塗った所と穴は変わらず、巨大な座標は書かない。
