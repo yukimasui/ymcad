@@ -735,13 +735,13 @@ fn three_open_sides_close_when_the_middle_cannot_be_dropped() {
 #[test]
 fn parallel_lines_are_joined_by_a_half_circle() {
     let first = line(0.0, 0.0, 40.0, 0.0);
-    // 2 本目の向き・長さ・位置（延ばす・切る・全体が先にある）。
+    // 2 本目の向き・長さ・位置（延ばす・切る・少しだけ重なる）。
     for (from, to) in [
         (0.0, 40.0),
         (40.0, 0.0),
         (10.0, 25.0),
         (-9.0, 70.0),
-        (50.0, 60.0),
+        (39.0, 60.0),
     ] {
         for (y, radius) in [(20.0, 2.0), (-20.0, 0.0), (20.0, 500.0)] {
             let second = line(from, y, to, y);
@@ -756,16 +756,10 @@ fn parallel_lines_are_joined_by_a_half_circle() {
                 eq_len(arc.radius, 10.0) && eq_len(arc.sweep(), PI),
                 "{arc:?}"
             );
-            // 全体が先にあるときは、手前の端でつなぐ。
-            let (x, far) = if from > 40.0 {
-                (0.0, to.max(from))
-            } else {
-                (40.0, to.min(from))
-            };
+            let (x, far) = (40.0, to.min(from));
             assert!(arc.center.eq_tol(p(x, y / 2.0)), "{arc:?}");
-            let out = if x > 0.0 { 50.0 } else { -10.0 };
             assert!(
-                arc.mid_point().eq_tol(p(out, y / 2.0)),
+                arc.mid_point().eq_tol(p(50.0, y / 2.0)),
                 "外へふくらむ {arc:?}"
             );
             let kept = as_line(made.second.as_ref().unwrap());
@@ -779,7 +773,31 @@ fn parallel_lines_are_joined_by_a_half_circle() {
     }
     let same = line(50.0, 0.0, 60.0, 0.0);
     let made = between(&first, &same, p(39.0, 0.0), p(51.0, 0.0), fillet(2.0));
-    assert_eq!(why(made), shape::PARALLEL_ROUND);
+    assert_eq!(why(made), shape::IN_LINE);
+}
+
+/// 横に重なる所が無い平行な 2 本は、どの端を指しても、半径が 0 でも断る。端が 1 点でそろうだけでも同じ。
+#[test]
+fn parallel_lines_side_by_side_are_not_joined() {
+    let first = line(0.0, 0.0, 100.0, 0.0);
+    for (from, to) in [
+        (200.0, 300.0),
+        (300.0, 200.0),
+        (100.0, 180.0),
+        (-50.0, -10.0),
+    ] {
+        for radius in [0.0, 5.0] {
+            for (at, near) in [(1.0, from), (99.0, from), (99.0, to)] {
+                let second = line(from, 20.0, to, 20.0);
+                let made = between(&first, &second, p(at, 0.0), p(near, 20.0), fillet(radius));
+                assert_eq!(why(made), shape::APART, "{from}..{to}");
+            }
+        }
+    }
+    // 閉じた形の向かい合う辺は、理由が違う。
+    let rect = Polyline::rectangle(p(0.0, 0.0), p(40.0, 20.0));
+    let made = within(&rect, p(20.0, 0.0), p(20.0, 20.0), fillet(2.0));
+    assert_eq!(why(made), shape::NOT_NEIGHBORS);
 }
 
 /// できない理由は、場合ごとに次にすることを言う。

@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use super::{solve, Choice, Corner, CornerKind, Cut, Edge, Join, Keep};
+use super::{beside, solve, Beside, Choice, Corner, CornerKind, Cut, Edge, Join, Keep};
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::{eq_len, gt_len, is_zero_len};
@@ -10,7 +10,10 @@ use crate::geom::{Arc, Line, Point2, PolyVertex, Polyline, Segment};
 
 pub(super) const NO_ROUND: &str = "この角は丸められません";
 pub(super) const NO_CHAMFER: &str = "この角は面取りできません";
-pub(super) const PARALLEL_ROUND: &str = "一直線に並んだ線は丸められません";
+pub(super) const PARALLEL_ROUND: &str = "平行な辺は丸められません";
+pub(super) const IN_LINE: &str = "一直線に並んだ線は丸められません";
+pub(super) const APART: &str =
+    "横に重なる所が無い平行な線は、半円でつなげません。端がそろうように延ばしてから指してください";
 pub(super) const PARALLEL_CHAMFER: &str = "平行な線は面取りできません";
 pub(super) const TOO_LARGE: &str = "半径が大きすぎます。R で小さくしてください";
 pub(super) const TOO_SMALL: &str = "半径が小さすぎます。R で大きくしてください";
@@ -353,10 +356,14 @@ fn scaled(kind: CornerKind, by: f64) -> impl Iterator<Item = CornerKind> {
 fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bool) -> CadError {
     let fillet = matches!(kind, CornerKind::Fillet { .. });
     let pick = |round, cut| if fillet { round } else { cut };
-    let parallel = is_parallel(a, b);
-    CadError::NotEditable(if kind.is_sharp() {
+    let beside = beside(a, b);
+    CadError::NotEditable(if fillet && beside == Beside::Apart {
+        APART
+    } else if kind.is_sharp() {
         NO_CROSSING
-    } else if parallel {
+    } else if beside == Beside::InLine {
+        pick(IN_LINE, PARALLEL_CHAMFER)
+    } else if beside != Beside::Neither {
         pick(PARALLEL_ROUND, PARALLEL_CHAMFER)
     } else if scaled(kind, 0.25).any(fits) {
         pick(TOO_LARGE, TOO_FAR)
@@ -369,14 +376,10 @@ fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bo
     })
 }
 
-fn is_parallel(a: &Edge, b: &Edge) -> bool {
-    a.is_straight() && b.is_straight() && a.carrier.meet(&b.carrier).is_empty()
-}
-
 /// 平行な 2 本を半円でつなぐなら、その半径。
 fn half_circle(a: &Edge, b: &Edge, join: Join) -> Option<f64> {
     match join {
-        Join::Round { radius, .. } if is_parallel(a, b) => Some(radius),
+        Join::Round { radius, .. } if beside(a, b) != Beside::Neither => Some(radius),
         _ => None,
     }
 }

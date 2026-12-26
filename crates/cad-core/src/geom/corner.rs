@@ -525,15 +525,44 @@ fn candidates(a: &Edge, b: &Edge, kind: CornerKind, crossings: &[Point2]) -> Vec
     }
 }
 
-/// 平行な 2 本の線の端をつなぐ半円。半径は間隔の半分（ADR-0081 決定 5）。
-///
-/// 1 本目は切らず、2 本目を 1 本目の端にそろえる。線でないときと、一直線に並んでいるときは空。
-fn half_circles(a: &Edge, b: &Edge) -> Vec<Corner> {
-    if !a.is_straight() || !b.is_straight() {
-        return Vec::new();
+/// 平行な 2 本の線の並び方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// 平行な線ではない。
+    Neither,
+    /// 一直線に並んでいる。
+    InLine,
+    /// 離れていて、横から見て重なる所が無い。
+    Apart,
+    /// 離れていて、重なる所がある。
+    Overlapping,
+}
+
+fn beside(a: &Edge, b: &Edge) -> Beside {
+    if !a.is_straight() || !b.is_straight() || !a.carrier.meet(&b.carrier).is_empty() {
+        return Beside::Neither;
     }
     // ほぼ一直線の 2 本は、向きの誤差だけで少し離れて見える。長さに比べて離れているときだけ。
-    let reach = a.length() + b.length();
+    let gap = a.carrier.foot(b.start).map_or(0.0, |p| p.dist(b.start));
+    if is_zero_len(gap / (a.length() + b.length())) {
+        return Beside::InLine;
+    }
+    let (from, to) = (a.along(b.start), a.along(b.end));
+    let shared = from.max(to).min(a.length()) - from.min(to).max(0.0);
+    if shared > 0.0 && !is_zero_len(shared) {
+        Beside::Overlapping
+    } else {
+        Beside::Apart
+    }
+}
+
+/// 平行な 2 本の線の端をつなぐ半円。半径は間隔の半分（ADR-0081 決定 5）。
+///
+/// 1 本目は切らず、2 本目を 1 本目の端にそろえる。横に並んでいる 2 本（[`beside`]）でなければ空。
+fn half_circles(a: &Edge, b: &Edge) -> Vec<Corner> {
+    if beside(a, b) != Beside::Overlapping {
+        return Vec::new();
+    }
     let at_end = |keep| {
         let (at, out) = match keep {
             Keep::Start => (a.end, a.heading(a.end)),
@@ -559,7 +588,7 @@ fn half_circles(a: &Edge, b: &Edge) -> Vec<Corner> {
                 bulge: 1.0_f64.copysign((at - center).perp().dot(out)),
             },
         };
-        (!is_zero_len(radius / reach)).then_some(half)
+        Some(half)
     };
     [Keep::Start, Keep::End]
         .into_iter()

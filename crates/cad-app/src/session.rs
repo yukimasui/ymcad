@@ -133,10 +133,6 @@ const SELECT_ALL_WORD: &str = "ALL";
 /// 上限で打ち切る。AutoCAD の `GRIPOBJLIMIT` の既定と同じ 100。
 pub const MAX_GRIP_SELECTION: usize = 100;
 
-/// つまみを引いている間、付いてくる寸法も見せる図面の大きさ（図形の数）。毎フレーム全部の図形を見るので、
-/// これより多い図面では、離したときにだけ付いてくる。
-const FOLLOW_PREVIEW_LIMIT: usize = 10_000;
-
 /// コンポーネントの編集に入ったときの案内。
 const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP で確定）";
 /// コンポーネントの編集を終えたときの案内。
@@ -145,6 +141,7 @@ const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えま�
 
 mod aim;
 pub(crate) mod dimension_notes;
+mod follow_limit;
 mod steps;
 mod typing;
 
@@ -768,7 +765,7 @@ impl Session {
         let to = self.aimed(c);
         let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
-        if self.settings.dimensions_follow && doc.entities().len() <= FOLLOW_PREVIEW_LIMIT {
+        if self.settings.dimensions_follow && tool.grip().is_some() && follow_limit::is_small(doc) {
             let changed = tool.grip().map(|g| g.reshaped(to)).unwrap_or_default();
             let followed = dimensions_after(doc, &changed).into_iter();
             shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
