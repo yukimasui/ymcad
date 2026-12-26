@@ -262,23 +262,48 @@ fn a_building_can_be_taken_off_once_its_rooms_are_added() {
         .is_some_and(|a| a.ends_with(" 合計 16000")));
 }
 
-/// 原点から遠くても、中と輪郭で同じ部屋を 2 度足さない。
+/// 原点から遠くても、中と輪郭で同じ部屋を 2 度足さない。壁が突き当たる所の丸めで、面積がわずかにずれる。
 #[test]
 fn a_room_far_from_the_origin_is_not_counted_twice() {
-    let far = p(1_000_000.3, 1_000_000.7);
-    let corners = [(0.0, 0.0), (91.7, 13.1), (77.3, 88.9), (-9.1, 70.3)];
-    let corners = corners.map(|(x, y)| p(far.x + x, far.y + y));
-    let mut h = with([Geometry::Polyline(Polyline::new(corners.to_vec(), true))]);
+    let far = p(8_000_000.3, 8_000_000.7);
+    let at = |x: f64, y: f64| p(far.x + x, far.y + y);
+    let corners = [
+        (0.0, 0.0),
+        (91.7, 13.1),
+        (77.3, 88.9),
+        (31.9, 97.7),
+        (-9.1, 70.3),
+    ];
+    let corners = corners.map(|(x, y)| at(x, y)).to_vec();
+    let edge = corners[0].lerp(corners[1], 0.5);
+    // 外から、辺の途中に突き当たる壁。
+    let center = at(40.0, 50.0);
+    let sides = corners.iter().zip(corners.iter().cycle().skip(1));
+    let walls = sides.map(|(a, b)| {
+        let end = a.lerp(*b, 0.3);
+        Geometry::Line(Line::new(end, center.lerp(end, 1.5)))
+    });
+    let mut geoms: Vec<_> = walls.collect();
+    geoms.push(Geometry::Polyline(Polyline::new(corners, true)));
+    let mut h = with(geoms);
     run(&mut h, "Z");
-    run(&mut h, &format!("{},{}", far.x - 50.0, far.y - 50.0));
-    run(&mut h, &format!("{},{}", far.x + 150.0, far.y + 150.0));
-    run(&mut h, "AA");
-    click_at(&mut h, p(far.x + 40.0, far.y + 40.0));
-    click_at(&mut h, corners[0].lerp(corners[1], 0.5));
-    assert_eq!(answers(&h).len(), 1);
-    assert!(errors(&h)
-        .pop()
-        .is_some_and(|e| e.starts_with("もう測った所です")));
+    for corner in [at(-50.0, -50.0), at(150.0, 150.0)] {
+        run(&mut h, &format!("{},{}", corner.x, corner.y));
+    }
+    for inside in [
+        at(40.0, 20.0),
+        at(70.0, 50.0),
+        at(50.0, 80.0),
+        at(10.0, 70.0),
+        at(10.0, 30.0),
+    ] {
+        run(&mut h, "AA");
+        click_at(&mut h, inside);
+        let count = answers(&h).len();
+        click_at(&mut h, edge);
+        assert_eq!(answers(&h).len(), count, "{inside:?}");
+        press(&mut h, egui::Key::Escape);
+    }
 }
 
 /// 部屋を測ったときに抜けている柱は、もう 1 回は引かない。柱も入る測り方（輪郭の図形）をしたとき、柱も足して
