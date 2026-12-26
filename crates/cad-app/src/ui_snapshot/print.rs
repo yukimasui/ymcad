@@ -1,7 +1,9 @@
 //! 印刷の窓（Issue #128）の見た目。
 
+use std::f64::consts::FRAC_PI_4;
+
 use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
-use cad_core::geom::{Circle, Line, Point2, Polyline};
+use cad_core::geom::{Circle, Hatch, HatchFill, HatchLine, Line, Point2, Polyline};
 use cad_core::layer::LineType;
 use cad_core::pdf::{Ink, Ratio, Zoom};
 use cad_core::{
@@ -40,6 +42,22 @@ fn draw(doc: &mut Document) {
             Geometry::Circle(Circle::new(p(3_000.0, 2_000.0), 600.0)),
         ),
     ];
+    // 壁の中の塗りつぶしと、台所の床の模様。
+    let loops: Vec<Polyline> = shapes[..4]
+        .iter()
+        .filter_map(|e| match &e.geom {
+            Geometry::Polyline(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    let floor = [HatchLine::parallel(p(0.0, 0.0), FRAC_PI_4, 300.0)];
+    for (loops, fill) in [
+        (loops.clone(), HatchFill::Solid),
+        (vec![loops[2].clone()], HatchFill::Lines(floor.to_vec())),
+    ] {
+        let hatch = Hatch::new(loops, fill).expect("塗れる");
+        shapes.push(on(LayerId::ZERO, Geometry::Hatch(hatch)));
+    }
     for x in [0.0, 6_000.0, 12_000.0] {
         shapes.push(on(axis, line(p(x, -900.0), p(x, 8_100.0))));
     }

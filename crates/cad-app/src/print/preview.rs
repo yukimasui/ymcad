@@ -1,5 +1,6 @@
 //! 紙の見本。PDF と同じ線と塗りの列（[`Sheet`]）から描く。
 
+use cad_core::geom::fill::triangles_of_rings;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::pdf::{Mark, MarkKind, Paper, Sheet, Step};
 use egui::epaint::{Mesh, TessellationOptions, Tessellator};
@@ -138,6 +139,16 @@ fn mesh(sheet: &Sheet, view: &Viewport, pixels_per_point: f32) -> Mesh {
 /// 線 1 本。破線は、紙の mm を画面の長さに直す。
 fn line(points: Vec<Pos2>, stroke: Stroke, dashes: &[f64], view: &Viewport) -> Vec<Shape> {
     let is_visible = |d: &f64| d * view.scale() >= SHORTEST_DASH_PX;
+    // 模様の点。長さが無くても、丸いペン先の跡が紙に残る。
+    if let [first, rest @ ..] = &points[..] {
+        if rest.iter().all(|p| p == first) {
+            return vec![Shape::circle_filled(
+                *first,
+                stroke.width / 2.0,
+                stroke.color,
+            )];
+        }
+    }
     if dashes.is_empty() || !dashes.iter().all(is_visible) {
         return vec![Shape::line(points, stroke)];
     }
@@ -183,43 +194,16 @@ fn subpaths(mark: &Mark, view: &Viewport) -> Vec<Vec<Point2>> {
     out
 }
 
-/// 輪の中を塗る（偶奇）。頂点の高さで横に切り、帯ごとに、辺と辺の間を台形にする。
+/// 輪の中を塗る（偶奇）。へこんだ形や穴でも正しく塗れる（egui が塗れるのは、へこみの無い多角形だけ）。
 ///
-/// へこんだ形や穴でも正しく塗れる（egui が塗れるのは、へこみの無い多角形だけ）。
+/// 輪が複雑すぎて割れないものは、塗らない（画面と同じ）。
 fn fill(loops: &[Vec<Point2>], color: Color32, view: &Viewport, out: &mut Mesh) {
-    let mut heights: Vec<f64> = loops.iter().flatten().map(|p| p.y).collect();
-    heights.sort_by(f64::total_cmp);
-    heights.dedup();
-    for band in heights.windows(2) {
-        let (low, high) = (band[0], band[1]);
-        // 帯の下・上の縁での、辺の横の位置。
-        let mut sides: Vec<(f64, f64)> = Vec::new();
-        for edge in loops.iter().flat_map(|points| points.windows(2)) {
-            let (a, b) = if edge[0].y <= edge[1].y {
-                (edge[0], edge[1])
-            } else {
-                (edge[1], edge[0])
-            };
-            if a.y <= low && high <= b.y {
-                let x = |y: f64| a.lerp(b, (y - a.y) / (b.y - a.y)).x;
-                sides.push((x(low), x(high)));
-            }
+    for corners in triangles_of_rings(loops).unwrap_or_default() {
+        let first = u32::try_from(out.vertices.len()).unwrap_or(u32::MAX);
+        for p in corners {
+            out.colored_vertex(view.model_to_screen(p), color);
         }
-        sides.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
-        for pair in sides.as_chunks::<2>().0 {
-            let corners = [
-                Point2::new(pair[0].0, low),
-                Point2::new(pair[1].0, low),
-                Point2::new(pair[1].1, high),
-                Point2::new(pair[0].1, high),
-            ];
-            let first = u32::try_from(out.vertices.len()).unwrap_or(u32::MAX);
-            for p in corners {
-                out.colored_vertex(view.model_to_screen(p), color);
-            }
-            out.add_triangle(first, first + 1, first + 2);
-            out.add_triangle(first, first + 2, first + 3);
-        }
+        out.add_triangle(first, first + 1, first + 2);
     }
 }
 

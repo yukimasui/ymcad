@@ -7,7 +7,9 @@ use crate::command::{AddEntities, AddLayer, DefineComponent, InsertInstance, Set
 use crate::component::Placement;
 use crate::dimension::{DimShape, DimStyle, Dimension};
 use crate::geom::tolerance::eq_len;
-use crate::geom::{Aabb, Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
+use crate::geom::{
+    Aabb, Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, Polyline, Vec2, Xline,
+};
 use crate::layer::LineType;
 use crate::{AciColor, ColorSpec, Document, Entity, Geometry, LayerId, Text};
 
@@ -364,6 +366,83 @@ fn a_fill_is_cut_at_the_edge_of_the_paper() {
     assert_eq!(fills.len(), 1);
     let near = sheet.clip.expanded(5.0);
     assert!(stops(fills[0]).iter().all(|q| near.contains(*q)));
+}
+
+fn hatch(loops: Vec<Polyline>, fill: HatchFill) -> Geometry {
+    Geometry::Hatch(Hatch::new(loops, fill).unwrap())
+}
+
+fn stripes(spacing: f64) -> HatchFill {
+    HatchFill::Lines(vec![HatchLine::parallel(
+        p(0.0, spacing / 2.0),
+        0.0,
+        spacing,
+    )])
+}
+
+/// 塗りつぶしは、穴を 1 つの道のりに入れて、白と混ぜた色で塗る。あとから描いた塗りも、線の下になる。
+#[test]
+fn a_hatch_is_a_pale_fill_under_the_lines() {
+    let square = Polyline::rectangle(p(0.0, 0.0), p(40.0, 40.0));
+    let hole = Polyline::rectangle(p(10.0, 10.0), p(30.0, 30.0));
+    let mut doc = doc_of([
+        line(0.0, 0.0, 40.0, 40.0),
+        hatch(vec![square, hole], HatchFill::Solid),
+    ]);
+    let red = add_layer(&mut doc, "赤", 1);
+    let small = Polyline::rectangle(p(0.0, 0.0), p(5.0, 5.0));
+    let part = Entity::new(hatch(vec![small], HatchFill::Solid), LayerId::ZERO);
+    let define = DefineComponent::new("DEF", "部品", p(0.0, 0.0), vec![part]);
+    doc.apply(Box::new(define)).unwrap();
+    let definition = doc.definitions().by_name("部品").unwrap();
+    let place_at = Placement::at(p(30.0, 0.0));
+    let insert = InsertInstance::new("INSERT", definition, place_at, red);
+    doc.apply(Box::new(insert)).unwrap();
+
+    let marks = |ink| Sheet::new(&doc, place(&doc, FULL_SIZE), Pen { ink, ..PEN }, false).marks;
+    let black = marks(Ink::Black);
+    let kinds: Vec<_> = black.iter().map(|m| (m.kind, m.rgb)).collect();
+    let pale = (MarkKind::Fill, (127, 127, 127));
+    let ink = (MarkKind::Line(&[]), (0, 0, 0));
+    assert_eq!(kinds, [pale, pale, ink]);
+    let closed = |m: &Mark| m.path.iter().filter(|s| **s == Step::Close).count();
+    assert_eq!((closed(&black[0]), closed(&black[1])), (2, 1));
+    assert_eq!(marks(Ink::Color)[1].rgb, (255, 127, 127));
+}
+
+/// 模様は、線の数だけの線。紙の上で潰れる細かさなら、薄い塗りになる。
+#[test]
+fn a_pattern_is_drawn_unless_it_would_clog() {
+    let square = || vec![Polyline::rectangle(p(0.0, 0.0), p(40.0, 40.0))];
+    let doc = doc_of([hatch(square(), stripes(4.0))]);
+    let at_ratio = |ratio: f64| {
+        let mut marks = sheet(&doc, Zoom::Fixed(Ratio::new(1.0, ratio))).marks;
+        assert_eq!(marks.len(), 1);
+        marks.remove(0)
+    };
+    let full = at_ratio(1.0);
+    assert_eq!(full.kind, MarkKind::Line(&[]));
+    assert_eq!(stops(&full).len(), 20);
+    // 間隔 0.4mm は線、0.2mm は（0.18mm のペンでは）塗り。
+    assert_eq!(at_ratio(10.0).kind, MarkKind::Line(&[]));
+    let fine = at_ratio(20.0);
+    assert_eq!((fine.kind, fine.rgb), (MarkKind::Fill, (191, 191, 191)));
+}
+
+/// 大きな塗りの一部だけを出すときは、紙の外の線を作らない。全部を作ると多すぎて、薄い塗りになる。
+#[test]
+fn only_the_lines_on_the_paper_are_made() {
+    let huge = Polyline::rectangle(p(0.0, 0.0), p(1.0e6, 1.0e6));
+    let doc = doc_of([hatch(vec![huge], stripes(1.0))]);
+    let area = Aabb::new(p(5.0e5, 5.0e5), p(5.0e5 + 100.0, 5.0e5 + 100.0));
+    let placed = Placed::new(area, A3, 10.0, FULL_SIZE, true).unwrap();
+    let sheet = Sheet::new(&doc, placed, PEN, true);
+    assert_eq!(sheet.marks.len(), 1);
+    assert_eq!(sheet.marks[0].kind, MarkKind::Line(&[]));
+    let near = sheet.clip.expanded(5.0);
+    let ends = stops(&sheet.marks[0]);
+    assert!((200..=210).contains(&ends.len()), "{}", ends.len());
+    assert!(ends.iter().all(|q| near.contains(*q)));
 }
 
 /// 見える・見えない、コンポーネントの中身の色は、画面と同じ（ADR-0077）。
