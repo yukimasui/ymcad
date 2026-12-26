@@ -333,6 +333,11 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ),
         ("ROTATE", picked(&[T("0,0"), T("C")])),
         ("SCALE", picked(&[T("0,0"), T("C")])),
+        (
+            "ROTATE",
+            picked(&[T("0,0"), T("C"), T("R"), T("0,0"), T("9,9")]),
+        ),
+        ("SCALE", picked(&[T("0,0"), T("R"), T("0,0"), T("9,9")])),
         ("MIRROR", picked(&[T("0,0"), T("0,10")])),
         ("TRIM", vec![C(8.0, 0.0), C(5.0, 3.0)]),
         // 延長: 離れた線を、縦線まで伸ばす。

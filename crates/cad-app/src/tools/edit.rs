@@ -7,18 +7,19 @@ use cad_core::command::{
     ScaleEntities, StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::geom::corner::{can_corner, picked_part, CornerChange};
-use cad_core::geom::tolerance::is_zero_len;
+use cad_core::geom::tolerance::{is_zero_len, wrap_signed};
 use cad_core::geom::trim::{extend, trim};
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
 use cad_core::{CadError, Command, Document, EntityId, Geometry};
 
 use crate::cmdline::coord;
 use crate::editing::EditSession;
-use crate::properties::fmt_short;
+use crate::properties::{fmt_compact, fmt_short};
 use crate::selection;
 
 use super::array::{all_outer, ghosts};
 use super::offset::reason;
+use super::reference::{Measure, Reference, Referred};
 use super::row::{Row, RowPlan};
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 
@@ -444,6 +445,8 @@ pub struct RotateTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
     copy: bool,
+    /// 今の向きと比べて決める途中（`R`）。
+    reference: Option<Reference>,
 }
 
 impl Tool for RotateTool {
@@ -452,10 +455,13 @@ impl Tool for RotateTool {
     }
 
     fn prompt(&self) -> String {
+        if let Some(reference) = self.reference {
+            return reference.prompt();
+        }
         match (self.base, self.copy) {
             (None, _) => "基点を指定:".to_owned(),
-            (Some(_), false) => "回転角度を指定 [コピー(C)]:".to_owned(),
-            (Some(_), true) => "回転角度を指定 <コピー>:".to_owned(),
+            (Some(_), false) => "回転角度を指定 [今の向きから(R)/コピー(C)]:".to_owned(),
+            (Some(_), true) => "回転角度を指定 [今の向きから(R)] <コピー>:".to_owned(),
         }
     }
 
@@ -464,10 +470,37 @@ impl Tool for RotateTool {
     }
 
     fn last_point(&self) -> Option<Point2> {
-        self.base
+        let base = self.base?;
+        Some(self.reference.map_or(base, |r| r.last_point(base)))
+    }
+
+    fn tracking_base(&self) -> Option<Point2> {
+        self.last_point()
+            .filter(|_| self.reference.is_none_or(|r| r.tracks()))
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        self.base.is_some() && self.reference.is_none_or(|r| r.takes_number())
+    }
+
+    fn asks_option(&self) -> bool {
+        self.reference.is_some()
+    }
+
+    fn guides(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
+        let line = self.reference.and_then(|r| r.guide(cursor));
+        line.into_iter().collect()
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if let (Some(base), Some(reference)) = (self.base, self.reference.as_mut()) {
+            return match reference.step(&input, base) {
+                Referred::Asking => StepOutcome::Continue,
+                Referred::Done(angle) => self.commit(base, angle, ctx),
+                Referred::Refused(why) => StepOutcome::Reject(why),
+                Referred::Finish => StepOutcome::Finish,
+            };
+        }
         match input {
             StepInput::SelectionReady => StepOutcome::Continue,
 
@@ -497,6 +530,10 @@ impl Tool for RotateTool {
                 self.copy = true;
                 StepOutcome::Continue
             }
+            StepInput::Word(w) if w == "R" && self.base.is_some() => {
+                self.reference = Some(Reference::new(Measure::Angle));
+                StepOutcome::Continue
+            }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Enter => StepOutcome::Finish,
             StepInput::Entity { .. } => {
@@ -506,17 +543,30 @@ impl Tool for RotateTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        let Some(base) = self.base else {
-            return Vec::new();
-        };
-        let Some(angle) = angle_from(base, cursor) else {
+        let (Some(base), Some(angle)) = (self.base, self.angle_now(cursor, ctx)) else {
             return Vec::new();
         };
         transformed_selection(ctx, |g| g.rotated(base, angle))
     }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let angle = self.angle_now(cursor, ctx)?;
+        let degrees = fmt_compact(wrap_signed(angle).to_degrees());
+        Some(format!("回転角 {degrees}°"))
+    }
 }
 
 impl RotateTool {
+    /// いま決めたら回る角度 [rad]。
+    fn angle_now(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<f64> {
+        let base = self.base?;
+        match (self.reference, ctx.typed) {
+            (Some(reference), typed) => reference.result(typed, base, cursor),
+            (None, Some(degrees)) => Some(degrees.to_radians()),
+            (None, None) => angle_from(base, cursor),
+        }
+    }
+
     fn commit(&self, base: Point2, angle: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
         let targets = ctx.selection.to_vec();
         if targets.is_empty() {
@@ -543,6 +593,8 @@ pub struct ScaleTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
     copy: bool,
+    /// 今の長さと比べて決める途中（`R`）。
+    reference: Option<Reference>,
 }
 
 impl Tool for ScaleTool {
@@ -551,10 +603,13 @@ impl Tool for ScaleTool {
     }
 
     fn prompt(&self) -> String {
+        if let Some(reference) = self.reference {
+            return reference.prompt();
+        }
         match (self.base, self.copy) {
             (None, _) => "基点を指定:".to_owned(),
-            (Some(_), false) => "尺度を指定 [コピー(C)]:".to_owned(),
-            (Some(_), true) => "尺度を指定 <コピー>:".to_owned(),
+            (Some(_), false) => "尺度を指定 [今の長さから(R)/コピー(C)]:".to_owned(),
+            (Some(_), true) => "尺度を指定 [今の長さから(R)] <コピー>:".to_owned(),
         }
     }
 
@@ -563,10 +618,37 @@ impl Tool for ScaleTool {
     }
 
     fn last_point(&self) -> Option<Point2> {
-        self.base
+        let base = self.base?;
+        Some(self.reference.map_or(base, |r| r.last_point(base)))
+    }
+
+    fn tracking_base(&self) -> Option<Point2> {
+        self.last_point()
+            .filter(|_| self.reference.is_none_or(|r| r.tracks()))
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        self.base.is_some() && self.reference.is_none_or(|r| r.takes_number())
+    }
+
+    fn asks_option(&self) -> bool {
+        self.reference.is_some()
+    }
+
+    fn guides(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
+        let line = self.reference.and_then(|r| r.guide(cursor));
+        line.into_iter().collect()
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if let (Some(base), Some(reference)) = (self.base, self.reference.as_mut()) {
+            return match reference.step(&input, base) {
+                Referred::Asking => StepOutcome::Continue,
+                Referred::Done(factor) => self.commit(base, factor, ctx),
+                Referred::Refused(why) => StepOutcome::Reject(why),
+                Referred::Finish => StepOutcome::Finish,
+            };
+        }
         match input {
             StepInput::SelectionReady => StepOutcome::Continue,
 
@@ -591,6 +673,10 @@ impl Tool for ScaleTool {
                 self.copy = true;
                 StepOutcome::Continue
             }
+            StepInput::Word(w) if w == "R" && self.base.is_some() => {
+                self.reference = Some(Reference::new(Measure::Length));
+                StepOutcome::Continue
+            }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Enter => StepOutcome::Finish,
             StepInput::Entity { .. } => {
@@ -600,14 +686,18 @@ impl Tool for ScaleTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        let Some(base) = self.base else {
+        let (Some(base), Some(factor)) = (self.base, self.factor_now(cursor, ctx)) else {
             return Vec::new();
         };
-        let factor = base.dist(cursor);
         if !is_valid_factor(factor) {
             return Vec::new();
         }
         transformed_selection(ctx, |g| g.scaled(base, factor))
+    }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let factor = self.factor_now(cursor, ctx)?;
+        Some(format!("尺度 {}", fmt_compact(factor)))
     }
 }
 
@@ -620,6 +710,15 @@ pub(super) fn is_valid_factor(factor: f64) -> bool {
 }
 
 impl ScaleTool {
+    /// いま決めたら掛かる倍率。
+    fn factor_now(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<f64> {
+        let base = self.base?;
+        match (self.reference, ctx.typed) {
+            (Some(reference), typed) => reference.result(typed, base, cursor),
+            (None, typed) => Some(typed.unwrap_or_else(|| base.dist(cursor))),
+        }
+    }
+
     fn commit(&self, base: Point2, factor: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
         if !is_valid_factor(factor) {
             return StepOutcome::Reject(

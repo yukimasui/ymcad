@@ -2617,6 +2617,9 @@ mod match_tests;
 mod corner_tests;
 
 #[cfg(test)]
+mod reference_tests;
+
+#[cfg(test)]
 mod draw_arc_tests;
 
 #[cfg(test)]

@@ -152,3 +152,24 @@ fn ui_snapshot_align() {
     all(&mut h, &["S"]);
     shot(&mut h, "align_c_size");
 }
+
+/// 今の向き・長さから決める: 2 点目・新しい角度・新しい長さ。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_reference() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    all(&mut h, &["PL", "60,60", "160,110", "145,140", "45,90", "C"]);
+    all(&mut h, &["RO", "ALL", "", "60,60"]);
+    shot(&mut h, "reference_a_rotate");
+    all(&mut h, &["R", "60,60"]);
+    point(&mut h, 160.0, 110.0);
+    shot(&mut h, "reference_b_second_point");
+    pick(&mut h, 160.0, 110.0);
+    type_text(&mut h, "0");
+    shot(&mut h, "reference_c_new_angle");
+    press(&mut h, egui::Key::Enter);
+    all(&mut h, &["SC", "60,60", "R", "60,60", "160,60"]);
+    point(&mut h, 230.0, 60.0);
+    shot(&mut h, "reference_d_new_length");
+}
