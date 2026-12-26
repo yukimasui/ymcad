@@ -20,6 +20,8 @@ use crate::viewport::Viewport;
 
 /// 吸い付いた点の印の、腕の長さ [px]。
 const MARK_PX: f32 = 7.0;
+/// 明るい画面での印の色。
+const MARK_ON_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x2e, 0x7d, 0x32);
 /// `SNAP` の欄に見込んでおく間隔。これより短い間隔に変わっても、後ろの表示が動かない。
 const USUAL_SPACING: &str = "100";
 
@@ -148,9 +150,15 @@ fn along(base: Point2, angle_deg: f64, p: Point2, spacing: f64) -> Point2 {
 }
 
 /// 吸い付いた点の印（小さな十字）。1 点目のように、線の先がまだ無いときも、どこに入るかが分かる。
-pub fn draw_mark(painter: &egui::Painter, vp: &Viewport, at: Point2) {
+pub fn draw_mark(painter: &egui::Painter, vp: &Viewport, at: Point2, visuals: &egui::Visuals) {
     let c = vp.model_to_screen(at);
-    let stroke = egui::Stroke::new(1.5, ON_COLOR);
+    // 白い地に黄緑の細い線は見えない。
+    let color = if visuals.dark_mode {
+        ON_COLOR
+    } else {
+        MARK_ON_LIGHT
+    };
+    let stroke = egui::Stroke::new(1.5, color);
     painter.hline((c.x - MARK_PX)..=(c.x + MARK_PX), c.y, stroke);
     painter.vline(c.x, (c.y - MARK_PX)..=(c.y + MARK_PX), stroke);
 }

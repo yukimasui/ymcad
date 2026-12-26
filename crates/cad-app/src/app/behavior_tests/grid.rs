@@ -205,3 +205,102 @@ fn the_grid_keys_belong_to_the_ime_while_composing() {
     }
     assert_eq!(h.state().grid, before);
 }
+
+/// 直交で、カーソルが基準点から間隔の半分以内でも、長さを打てばその向きに引ける。
+#[test]
+fn a_typed_length_keeps_its_direction_near_the_base() {
+    let mut h = app();
+    hover(&mut h, P1);
+    press(&mut h, egui::Key::F9);
+    press(&mut h, egui::Key::F8);
+    let step = spacing(&h);
+    enter(&mut h, "L");
+    enter(&mut h, "0,0");
+    let near = screen(&h, p(step * 0.4, step * 0.1));
+    hover(&mut h, near);
+    enter(&mut h, "50");
+    assert_eq!(lines(&h), [Line::new(p(0.0, 0.0), p(50.0, 0.0))]);
+}
+
+/// 長さを固定している間は、向きがカーソルにそのまま付いてくる。
+#[test]
+fn a_locked_length_is_not_pulled_by_the_grid() {
+    let mut h = app();
+    hover(&mut h, P1);
+    press(&mut h, egui::Key::F9);
+    let step = spacing(&h);
+    enter(&mut h, "L");
+    enter(&mut h, "0,0");
+    let to = p(step * 6.4, step * 3.3);
+    let pos = screen(&h, to);
+    hover(&mut h, pos);
+    type_text(&mut h, "50");
+    press(&mut h, egui::Key::Tab);
+    click(&mut h, pos);
+    let line = lines(&h)[0];
+    assert!((line.length() - 50.0).abs() < 0.001);
+    let raw = h.state().viewport.screen_to_model(pos);
+    let (got, want) = (line.b.y / line.b.x, raw.y / raw.x);
+    assert!((got - want).abs() < 0.001, "{got} {want}");
+}
+
+/// `DIM` で、図形から離れた所を指して、吸い付いた先が線の上だったら、点を指したことになる。
+#[test]
+fn a_grid_point_on_a_line_is_still_a_point() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let step = spacing(&h);
+    add_line(
+        &mut h,
+        p(step * 5.0, step * 10.0),
+        p(step * 25.0, step * 10.0),
+    );
+    press(&mut h, egui::Key::F9);
+    // OSNAP の近接点などに引かれないように。
+    press(&mut h, egui::Key::F3);
+    enter(&mut h, "DIM");
+    let radius = h
+        .state()
+        .viewport
+        .px_to_model_len(super::super::PICK_RADIUS_PX);
+    assert!(radius < step * 0.45, "前提: {radius} {step}");
+    click_model(&mut h, p(step * 11.0, step * 10.0 + step * 0.46));
+    assert_eq!(
+        h.state().session.last_point(),
+        Some(p(step * 11.0, step * 10.0))
+    );
+}
+
+/// 同じ目を 2 回押したら、理由を言う。コマンドは続く。
+#[test]
+fn clicking_the_same_crossing_says_why() {
+    let mut h = app();
+    hover(&mut h, P1);
+    press(&mut h, egui::Key::F9);
+    let step = spacing(&h);
+    enter(&mut h, "L");
+    click_model(&mut h, p(step * 3.0, step * 3.0));
+    click_model(&mut h, p(step * 3.2, step * 2.9));
+    let told = h
+        .state()
+        .session
+        .cmdline
+        .history()
+        .any(|l| l.text.contains("グリッドの同じ目"));
+    assert!(told);
+    assert!(lines(&h).is_empty());
+    click_model(&mut h, p(step * 5.0, step * 3.0));
+    assert_eq!(lines(&h).len(), 1);
+}
+
+/// 押し続けても、切り替わるのは 1 回だけ。
+#[test]
+fn holding_the_key_switches_once() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let [down, _] = key(egui::Key::F9);
+    for _ in 0..4 {
+        frame(&mut h, [down.clone()]);
+    }
+    assert!(h.state().grid.snaps);
+}

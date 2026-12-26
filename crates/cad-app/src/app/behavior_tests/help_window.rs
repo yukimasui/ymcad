@@ -240,3 +240,204 @@ fn the_window_fits_and_opens_from_the_ribbon() {
         assert!(window.contains_rect(row), "{size:?}: {row:?}");
     }
 }
+
+fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// 変換中のまま行を押しても、押した行のコマンドが始まる。変換が打ち切られて欄が空になっても、行は動かない。
+/// 残りの知らせは、コマンドラインに入らない。
+#[test]
+fn a_row_pressed_while_composing_starts_that_command() {
+    for ends_after in 0..4 {
+        let mut h = app();
+        hover(&mut h, P1);
+        // 途中なら、言葉が空のときだけ「いま使っているコマンド」が上に増える。
+        run(&mut h, "L");
+        press(&mut h, egui::Key::F1);
+        frame(&mut h, [preedit("まる")]);
+        settle(&mut h);
+        let at = h.get_by_label_contains("CIRCLE: ").rect().center();
+        // 押したのと同じフレーム・次のフレーム・離した後・決めた知らせで届く。
+        let ends = |now| (ends_after == now).then(|| preedit(""));
+        let press = [egui::Event::PointerMoved(at), button(at, true)];
+        frame(&mut h, press.into_iter().chain(ends(0)));
+        frame(&mut h, ends(1));
+        frame(&mut h, [button(at, false)]);
+        frame(&mut h, ends(2));
+        if ends_after == 3 {
+            frame(&mut h, [preedit(""), commit("まる")]);
+        }
+        settle(&mut h);
+        assert!(!is_open(&h), "{ends_after}");
+        assert_eq!(active(&h), Some("CIRCLE"), "{ends_after}");
+        assert_eq!(h.state().session.cmdline.input(), "", "{ends_after}");
+        // コマンドラインの日本語入力は、いつもどおり。
+        frame(&mut h, [preedit("さ")]);
+        frame(&mut h, [preedit(""), commit("3")]);
+        settle(&mut h);
+        assert_eq!(h.state().session.cmdline.input(), "3", "{ends_after}");
+    }
+}
+
+/// 変換中のまま図面を押したときも、残りの知らせはコマンドラインに入らない。
+#[test]
+fn composing_ends_when_the_drawing_is_pressed() {
+    let mut h = app();
+    hover(&mut h, P1);
+    run(&mut h, "L");
+    press(&mut h, egui::Key::F1);
+    frame(&mut h, [preedit("まる")]);
+    let window = h.state().help.rect().expect("出ている");
+    let at = egui::pos2(window.left() - 60.0, window.center().y);
+    frame(&mut h, [egui::Event::PointerMoved(at), button(at, true)]);
+    frame(&mut h, [preedit(""), commit("まる")]);
+    frame(&mut h, [button(at, false)]);
+    settle(&mut h);
+    assert!(is_open(&h));
+    assert_eq!(h.state().session.cmdline.input(), "");
+    assert!(h.state().session.last_point().is_some(), "点は入る");
+    run(&mut h, "@50,0");
+    assert_eq!(lines(&h).len(), 1);
+}
+
+/// 行のダブルクリックの 2 回目で、図面に点が入らない。その後のクリックは、ふつうに効く。
+#[test]
+fn a_double_click_on_a_row_does_not_reach_the_drawing() {
+    let mut h = app();
+    hover(&mut h, P1);
+    open_and_type(&mut h, "丸");
+    let at = h.get_by_label_contains("CIRCLE: ").rect().center();
+    frame(&mut h, [egui::Event::PointerMoved(at), button(at, true)]);
+    frame(&mut h, [button(at, false)]);
+    for _ in 0..2 {
+        frame(&mut h, [button(at, true), button(at, false)]);
+    }
+    settle(&mut h);
+    assert_eq!(active(&h), Some("CIRCLE"));
+    assert_eq!(h.state().session.last_point(), None, "中心は入らない");
+    click(&mut h, at);
+    assert!(h.state().session.last_point().is_some());
+}
+
+/// 文字の欄が開いたら、窓は閉じる。打っている間は `F1` で開かない。リボンの「?」は、ほかのボタンと同じく、
+/// 打った文字を置いてから開く。
+#[test]
+fn typing_a_text_closes_the_window() {
+    let mut h = app();
+    hover(&mut h, P1);
+    run(&mut h, "TEXT");
+    press(&mut h, egui::Key::F1);
+    let window = h.state().help.rect().expect("出ている");
+    let outside = egui::pos2(window.left() - 60.0, window.center().y);
+    click(&mut h, outside);
+    assert!(h.state().session.text_entry().is_some(), "前提");
+    assert!(!is_open(&h));
+    type_text(&mut h, "abc");
+    press(&mut h, egui::Key::F1);
+    assert!(!is_open(&h));
+    let entry = h.state().session.text_entry().expect("打ちかけが残る");
+    assert_eq!(entry.text.content, "abc");
+    let at = h.get_by_label("?").rect().center();
+    click(&mut h, at);
+    assert!(is_open(&h));
+    assert_eq!(h.state().doc.entities().len(), 1, "文字は消えない");
+}
+
+/// 空の `Enter` で繰り返すのは、一覧を開く前のコマンド。`?` でもリボンでも同じ。
+#[test]
+fn the_window_is_not_the_last_command() {
+    for by_button in [false, true] {
+        let mut h = app();
+        hover(&mut h, P1);
+        run(&mut h, "L");
+        press(&mut h, egui::Key::Escape);
+        if by_button {
+            let at = h.get_by_label("?").rect().center();
+            click(&mut h, at);
+        } else {
+            run(&mut h, "?");
+        }
+        assert!(is_open(&h));
+        press(&mut h, egui::Key::Escape);
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(active(&h), Some("LINE"), "ボタン: {by_button}");
+    }
+}
+
+/// `F1` を押し続けても、開いたまま（点滅しない）。
+#[test]
+fn holding_f1_opens_it_once() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let [down, up] = key(egui::Key::F1);
+    for _ in 0..5 {
+        frame(&mut h, [down.clone()]);
+        assert!(is_open(&h));
+    }
+    frame(&mut h, [up]);
+    press(&mut h, egui::Key::F1);
+    assert!(!is_open(&h));
+}
+
+/// 切り替えのキーの行を押すと、キーを押したのと同じになる。
+#[test]
+fn pressing_a_switch_row_does_what_the_key_does() {
+    let state = |h: &Harness<'_, CadApp>| {
+        let app = h.state();
+        let cmdline = &app.session.cmdline;
+        let drafting = app.drafting;
+        format!(
+            "{:?} {:?} {} {} {}",
+            app.grid,
+            drafting,
+            app.snap.is_enabled(),
+            cmdline.is_dynamic(),
+            cmdline.full_history_rect().is_some()
+        )
+    };
+    for (shortcut, what) in shortcuts::SWITCHES {
+        if *shortcut == shortcuts::HELP {
+            continue;
+        }
+        let label = shortcuts::label(shortcut);
+        let mut by_key = app();
+        hover(&mut by_key, P1);
+        let before = state(&by_key);
+        press(&mut by_key, shortcut.logical_key);
+        let mut h = app();
+        hover(&mut h, P1);
+        open_and_type(&mut h, &label);
+        click_row(&mut h, &format!("{label}: {what}"));
+        assert!(!is_open(&h), "{label}");
+        assert_eq!(state(&h), state(&by_key), "{label}");
+        assert_ne!(state(&h), before, "{label}");
+    }
+}
+
+/// 高さは中身に合わせ、右に寄せる。描いている図面を隠しにくい。
+#[test]
+fn the_window_is_as_tall_as_its_rows() {
+    let mut h = app();
+    hover(&mut h, P1);
+    press(&mut h, egui::Key::F1);
+    settle(&mut h);
+    let all = h.state().help.rect().expect("出ている");
+    type_text(&mut h, "丸");
+    let few = h.state().help.rect().expect("出ている");
+    assert!(few.height() < all.height() * 0.6, "{few:?} {all:?}");
+    let canvas = h.state().viewport.rect();
+    assert!((canvas.right() - few.right()).abs() < 20.0, "{few:?}");
+    press_with(&mut h, egui::Key::A, CTRL);
+    press(&mut h, egui::Key::Delete);
+    let again = h.state().help.rect().expect("出ている");
+    assert!(
+        (again.height() - all.height()).abs() < 1.0,
+        "元の高さに戻る"
+    );
+}

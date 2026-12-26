@@ -10,27 +10,30 @@
 //!
 //! `Enter`・`Esc`・`↑`・`↓` は [`HelpWindow::begin_frame`] で先に取り、**効かせるのは欄を描いた後**（同じ
 //! フレームに届いた文字を取りこぼさない）。日本語の変換中と、変換を決めたフレームのキーは使わない
-//! （[`Ime`]、ADR-0002）。
+//! （[`Ime`]、ADR-0002）。変換中に窓の行や図面を押すと、変換が打ち切られ、残りの知らせはコマンドラインの番に
+//! 届く。コマンドラインに未確定の字が入らないよう、ここで捨てる（[`HelpWindow::drop_leftover_ime`]）。
 
-use egui::{Key, Modifiers};
+use egui::{Key, KeyboardShortcut, Modifiers};
 
 use crate::cmdline::command_help;
 use crate::cmdline::coord::normalize_ascii;
 use crate::shortcuts;
-use crate::text_editor::{take_keys, HeldKey, Ime, Then};
+use crate::text_editor::{keep_focus_on_clicks, take_keys, HeldKey, Ime, Then};
 use crate::tools::{self, CommandSpec};
 
 mod words;
 
 const ID: &str = "help_window";
 /// 窓の大きさの上限と、作図領域の端から空ける幅 [px]。
-const MAX_SIZE: egui::Vec2 = egui::vec2(760.0, 560.0);
+const MAX_SIZE: egui::Vec2 = egui::vec2(660.0, 560.0);
 const MARGIN: f32 = 8.0;
 /// 名前の列の幅と、列の間 [px]。
 const NAME_WIDTH: f32 = 130.0;
 const COLUMN_GAP: f32 = 12.0;
 /// 行の上下の余白 [px]。
 const ROW_PAD: f32 = 4.0;
+/// 変換中に欄を離れた後、残りの知らせを捨て続ける時間 [秒]。
+const LEFTOVER_IME_SECONDS: f64 = 0.5;
 
 /// 開いている間の状態。
 #[derive(Debug, Default)]
@@ -55,6 +58,29 @@ pub struct HelpWindow {
     /// 送る先のまとまり。
     jump: Option<Section>,
     rect: Option<egui::Rect>,
+    /// いま出している一覧。ボタンを押している間は、打った文字が変わっても作り直さない（押した行が動いて、
+    /// 離したときに別のコマンドが始まる）。
+    listing: Option<Listing>,
+    /// 行かボタンを押して閉じた時刻と場所。
+    closed_by_click: Option<(f64, egui::Pos2)>,
+    /// 変換中に欄を離れた。
+    leftover_ime: Option<LeftoverIme>,
+}
+
+/// 変換中に欄を離れた後に届く、残りの知らせの捨て方。
+#[derive(Clone, Copy, Debug)]
+struct LeftoverIme {
+    until: f64,
+    /// 変換を終える知らせが届いたか。その後に始まった変換は、コマンドラインのもの。
+    has_ended: bool,
+}
+
+/// 窓で選んだもの。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Command(&'static str),
+    /// 切り替えのキー（`shortcuts::SWITCHES`）。
+    Switch(KeyboardShortcut),
 }
 
 /// 窓の中のまとまり。
@@ -69,13 +95,15 @@ enum Section {
 struct KeyRow {
     keys: String,
     what: &'static str,
-    /// 押したら始めるコマンド。
-    command: Option<&'static str>,
+    /// 押したらすること。
+    starts: Option<Chosen>,
 }
 
 /// 窓に出すもの。
 #[derive(Debug, Default)]
 struct Listing {
+    /// 探した言葉。
+    query: String,
     commands: Vec<&'static CommandSpec>,
     keys: Vec<KeyRow>,
 }
@@ -99,7 +127,7 @@ fn rank(spec: &CommandSpec, word: &str) -> Option<u8> {
     let name = fold(spec.name);
     let aliases: Vec<String> = spec.aliases.iter().map(|a| fold(a)).collect();
     let others = fold(words::of(spec.name));
-    let mut others = others.split_whitespace();
+    let others: Vec<&str> = others.split_whitespace().collect();
     if name == word || aliases.iter().any(|a| a == word) {
         return Some(0);
     }
@@ -109,11 +137,18 @@ fn rank(spec: &CommandSpec, word: &str) -> Option<u8> {
     if name.contains(word) || aliases.iter().any(|a| a.contains(word)) {
         return Some(2);
     }
-    if others.clone().any(|o| o == word) {
+    if others.contains(&word) {
         return Some(3);
     }
-    if others.any(|o| o.contains(word)) {
+    if others.iter().any(|o| o.contains(word)) {
         return Some(4);
+    }
+    // 「四角形」から「四角」、「角を丸める」から「丸める」。1 文字では、関係の無いものまで合う。
+    if others
+        .iter()
+        .any(|o| o.chars().nth(1).is_some() && word.contains(o))
+    {
+        return Some(5);
     }
     let texts = [
         Some(spec.summary.to_owned()),
@@ -121,12 +156,12 @@ fn rank(spec: &CommandSpec, word: &str) -> Option<u8> {
         shortcuts::command_label(spec.name),
     ];
     let found = texts.into_iter().flatten().any(|t| fold(&t).contains(word));
-    found.then_some(5)
+    found.then_some(6)
 }
 
 /// `query` に合うもの。空なら全部。空白で区切った言葉は、全部に合うものだけ。
-fn search(query: &str) -> Listing {
-    let query = fold(query);
+fn search(typed: &str) -> Listing {
+    let query = fold(typed);
     let query: Vec<&str> = query.split_whitespace().collect();
     let mut hits: Vec<(u8, &'static CommandSpec)> = tools::COMMANDS
         .iter()
@@ -141,12 +176,12 @@ fn search(query: &str) -> Listing {
     let basics = shortcuts::BASICS.iter().map(|(keys, what)| KeyRow {
         keys: (*keys).to_owned(),
         what,
-        command: None,
+        starts: None,
     });
     let switches = shortcuts::SWITCHES.iter().map(|(key, what)| KeyRow {
         keys: shortcuts::label(key),
         what,
-        command: None,
+        starts: Some(Chosen::Switch(*key)),
     });
     let mut keys: Vec<KeyRow> = basics.chain(switches).collect();
     if query.is_empty() {
@@ -154,7 +189,7 @@ fn search(query: &str) -> Listing {
             Some(KeyRow {
                 keys: shortcuts::command_label(spec.name)?,
                 what: spec.summary,
-                command: Some(spec.name),
+                starts: Some(Chosen::Command(spec.name)),
             })
         }));
     } else {
@@ -165,6 +200,7 @@ fn search(query: &str) -> Listing {
         });
     }
     Listing {
+        query: typed.to_owned(),
         commands: hits.into_iter().map(|(_, spec)| spec).collect(),
         keys,
     }
@@ -178,6 +214,7 @@ impl HelpWindow {
             opened: self.opened.wrapping_add(1),
             wants_focus: true,
             held: self.held,
+            leftover_ime: self.leftover_ime,
             ..Self::default()
         };
         // このフレームに続けて届いた文字を、コマンドラインに渡さない。
@@ -191,17 +228,78 @@ impl HelpWindow {
     /// `F1`。
     pub fn toggle(&mut self, ctx: &egui::Context) {
         if self.is_open {
-            self.close();
+            self.close(ctx);
         } else {
             self.open(ctx);
         }
     }
 
-    fn close(&mut self) {
+    /// 閉じる。閉じていれば何もしない。
+    pub fn close(&mut self, ctx: &egui::Context) {
+        if !self.is_open {
+            return;
+        }
+        self.leave_field(ctx);
         self.is_open = false;
+        self.rect = None;
+        self.listing = None;
+    }
+
+    /// 欄を離れる。変換中なら、残りの知らせを捨て始める。
+    fn leave_field(&mut self, ctx: &egui::Context) {
+        if self.is_composing {
+            self.leftover_ime = Some(LeftoverIme {
+                until: ctx.input(|i| i.time) + LEFTOVER_IME_SECONDS,
+                has_ended: false,
+            });
+        }
         self.is_typing = false;
         self.is_composing = false;
-        self.rect = None;
+        ctx.memory_mut(|m| m.surrender_focus(self.field_id()));
+    }
+
+    /// 変換中に欄を離れた後、打ち切られた変換の残りを、コマンドラインに渡さない。
+    fn drop_leftover_ime(&mut self, ctx: &egui::Context) {
+        let Some(mut leftover) = self.leftover_ime.take() else {
+            return;
+        };
+        let is_over = ctx.input_mut(|i| {
+            if i.time > leftover.until {
+                return true;
+            }
+            let mut is_over = false;
+            i.events.retain(|e| {
+                let egui::Event::Ime(ime) = e else {
+                    return true;
+                };
+                let goes_on =
+                    matches!(ime, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
+                is_over |= goes_on && leftover.has_ended;
+                leftover.has_ended |= !goes_on;
+                is_over
+            });
+            is_over
+        });
+        if !is_over {
+            self.leftover_ime = Some(leftover);
+        }
+    }
+
+    /// いま押したボタンが、行を押して閉じたクリックの続き（ダブルクリックの 2 回目）か。
+    /// 真なら、下の図面の操作に使わない。
+    pub fn takes_press(&mut self, ctx: &egui::Context) -> bool {
+        let Some((closed_at, closed_pos)) = self.closed_by_click.take() else {
+            return false;
+        };
+        let (delay, dist) = ctx.options(|o| {
+            let input = &o.input_options;
+            (input.max_double_click_delay, input.max_click_dist)
+        });
+        let (now, pos) = ctx.input(|i| (i.time, i.pointer.interact_pos()));
+        let pos = pos.filter(|p| p.distance(closed_pos) <= dist && now - closed_at <= delay);
+        // 3 回続けて押しても、図面に落とさない。
+        self.closed_by_click = pos.map(|p| (now, p));
+        pos.is_some()
     }
 
     /// いま描いている窓の矩形（テスト用）。
@@ -228,6 +326,7 @@ impl HelpWindow {
         self.then = Then::KeepTyping;
         self.steps = 0;
         self.held.ignore_repeats(ctx);
+        self.drop_leftover_ime(ctx);
         if !self.is_open || rests {
             return;
         }
@@ -235,6 +334,10 @@ impl HelpWindow {
             ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_pressed()));
         if let Some(at) = pressed_at {
             self.wants_focus = self.rect.is_some_and(|r| r.contains(at));
+            if self.is_typing && !self.wants_focus {
+                self.leave_field(ctx);
+                self.drop_leftover_ime(ctx);
+            }
         }
         if !self.is_typing {
             self.is_composing = false;
@@ -245,6 +348,8 @@ impl HelpWindow {
             }
             return;
         }
+        // 行やボタンを押しても、変換が途切れない。
+        keep_focus_on_clicks(ctx, true);
         let ime = ctx.input(|i| Ime::read(&i.events, self.is_composing));
         self.is_composing = ime.is_composing;
         if !ime.has_keys {
@@ -269,7 +374,7 @@ impl HelpWindow {
         });
     }
 
-    /// 開いていれば、`canvas` に重ねて描く。始めるコマンドを選んだら、窓を閉じて名前を返す。
+    /// 開いていれば、`canvas` に重ねて描く。行を選んだら、窓を閉じて、選んだものを返す。
     ///
     /// `active` … 実行中のコマンド。`rests` … [`Self::begin_frame`] と同じ。
     pub fn show(
@@ -278,19 +383,20 @@ impl HelpWindow {
         canvas: egui::Rect,
         active: Option<&str>,
         rests: bool,
-    ) -> Option<&'static str> {
+    ) -> Option<Chosen> {
         if !self.is_open {
             return None;
         }
         let then = std::mem::take(&mut self.then);
         if then == Then::Discard {
             self.held.hold(then);
-            self.close();
+            self.close(ctx);
             ctx.request_repaint();
             return None;
         }
         let size = MAX_SIZE.min(canvas.size() - egui::Vec2::splat(MARGIN * 2.0));
-        let place = egui::pos2(canvas.center().x - size.x / 2.0, canvas.top() + MARGIN);
+        // 描いている図面を隠しにくいよう、右に寄せ、高さは中身に合わせる。
+        let place = egui::pos2(canvas.right() - MARGIN - size.x, canvas.top() + MARGIN);
         let mut chosen = None;
         let area = egui::Area::new(egui::Id::new(ID))
             .order(egui::Order::Foreground)
@@ -303,7 +409,7 @@ impl HelpWindow {
                 let inner = size - frame.total_margin().sum();
                 frame.show(ui, |ui| {
                     ui.set_width(inner.x);
-                    ui.set_height(inner.y);
+                    ui.set_max_height(inner.y);
                     ui.add_enabled_ui(!rests, |ui| {
                         chosen = self.contents(ui, active, then == Then::Confirm);
                     });
@@ -312,10 +418,18 @@ impl HelpWindow {
         self.rect = Some(area.response.rect);
         if chosen.is_some() {
             self.held.hold(then);
-            self.close();
+            if then != Then::Confirm {
+                self.note_click(ctx);
+            }
+            self.close(ctx);
             ctx.request_repaint();
         }
         chosen
+    }
+
+    /// 行かボタンを押して閉じることを覚える。
+    fn note_click(&mut self, ctx: &egui::Context) {
+        self.closed_by_click = ctx.input(|i| Some((i.time, i.pointer.interact_pos()?)));
     }
 
     /// 窓の中身。`confirmed` … `Enter` を押したか。
@@ -324,7 +438,7 @@ impl HelpWindow {
         ui: &mut egui::Ui,
         active: Option<&str>,
         confirmed: bool,
-    ) -> Option<&'static str> {
+    ) -> Option<Chosen> {
         let mut closes = false;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -339,7 +453,12 @@ impl HelpWindow {
                 self.field(ui);
             });
         });
-        let listing = search(&self.query);
+        let is_pressing = ui.input(|i| {
+            i.pointer.primary_down() || i.pointer.button_released(egui::PointerButton::Primary)
+        });
+        let shown = self.listing.take();
+        let shown = shown.filter(|shown| is_pressing || shown.query == self.query);
+        let listing = shown.unwrap_or_else(|| search(&self.query));
         let count = listing.commands.len();
         if self.steps != 0 && count > 0 {
             let last = i32::try_from(count - 1).unwrap_or(i32::MAX);
@@ -354,29 +473,33 @@ impl HelpWindow {
         let mut clicked = None;
         egui::ScrollArea::vertical()
             .id_salt(self.opened)
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .max_height((ui.available_height() - footer).max(0.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                clicked = self.rows(ui, &listing, active);
+                clicked = self.rows(ui, &listing, active, is_pressing);
             });
         ui.add(
             egui::Label::new(
-                egui::RichText::new("↑ ↓ で選んで Enter か、行を押すと始まります · Esc で閉じる")
-                    .color(ui.visuals().weak_text_color()),
+                egui::RichText::new(
+                    "↑ ↓ と Enter か、行を押すと始まる · Esc で閉じる · 窓の外は図面の操作",
+                )
+                .color(ui.visuals().weak_text_color()),
             )
             .selectable(false)
             .truncate(),
         );
         if closes {
-            self.close();
+            self.note_click(ui.ctx());
+            self.close(ui.ctx());
             ui.ctx().request_repaint();
             return None;
         }
         let entered = self.selected.filter(|_| confirmed);
         let entered = entered
             .and_then(|i| listing.commands.get(i))
-            .map(|c| c.name);
+            .map(|c| Chosen::Command(c.name));
+        self.listing = Some(listing);
         entered.or(clicked)
     }
 
@@ -414,12 +537,14 @@ impl HelpWindow {
         ui: &mut egui::Ui,
         listing: &Listing,
         active: Option<&str>,
-    ) -> Option<&'static str> {
+        is_pressing: bool,
+    ) -> Option<Chosen> {
         let jump = self.jump.take();
-        let reveal = std::mem::take(&mut self.reveal);
+        // 押している間は送らない。押した行が、離す前に動く。
+        let reveal = !is_pressing && std::mem::take(&mut self.reveal);
         let mut clicked = None;
         let active = active.and_then(tools::lookup);
-        if let Some(spec) = active.filter(|_| self.query.trim().is_empty()) {
+        if let Some(spec) = active.filter(|_| listing.query.trim().is_empty()) {
             heading(ui, "いま使っているコマンド");
             command_row(ui, spec, false, false);
         }
@@ -441,7 +566,7 @@ impl HelpWindow {
                 row.scroll_to_me(None);
             }
             if row.clicked() {
-                clicked = Some(spec.name);
+                clicked = Some(Chosen::Command(spec.name));
             }
         }
         if !listing.keys.is_empty() {
@@ -452,7 +577,7 @@ impl HelpWindow {
         }
         for row in &listing.keys {
             if key_row(ui, row).clicked() {
-                clicked = row.command;
+                clicked = row.starts;
             }
         }
         clicked
@@ -573,7 +698,7 @@ fn command_row(
 fn key_row(ui: &mut egui::Ui, row: &KeyRow) -> egui::Response {
     let line = ui.text_style_height(&egui::TextStyle::Body);
     let label = format!("{}: {}", row.keys, row.what);
-    let (rect, response) = row_space(ui, line, false, row.command.is_some(), &label);
+    let (rect, response) = row_space(ui, line, false, row.starts.is_some(), &label);
     if ui.is_rect_visible(rect) {
         let strong = ui.visuals().strong_text_color();
         let keys = egui::RichText::new(&row.keys).monospace();
@@ -627,6 +752,25 @@ mod tests {
             ("ctrl+z", "UNDO"),
         ] {
             assert!(names(query).contains(&name), "{query}: {:?}", names(query));
+        }
+        // 言い換えより長い言葉でも合う。
+        for (query, name) in [
+            ("線を引く", "LINE"),
+            ("四角形", "RECTANGLE"),
+            ("角を丸める", "FILLET"),
+            ("平行線", "OFFSET"),
+            ("もどる", "UNDO"),
+            ("おわる", "QUIT"),
+            ("やりなおし", "REDO"),
+            ("全部選ぶ", "SELECTALL"),
+            ("結合", "GROUP"),
+        ] {
+            assert_eq!(
+                names(query).first(),
+                Some(&name),
+                "{query}: {:?}",
+                names(query)
+            );
         }
         assert!(names("まったく無い言葉").is_empty());
         let keys = search("直交").keys;

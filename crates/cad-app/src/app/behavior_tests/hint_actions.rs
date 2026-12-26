@@ -54,7 +54,7 @@ fn actions_follow_the_stages_of_line() {
     assert_eq!(text_of(&first, "Esc").as_deref(), Some("中断"));
     assert_eq!(
         status(&first),
-        vec![("F3".to_owned(), "スナップ オン".to_owned())],
+        vec![("F3".to_owned(), "図形スナップ オン".to_owned())],
         "始点には基準点が無いので直交・極は出さない"
     );
 
@@ -68,7 +68,7 @@ fn actions_follow_the_stages_of_line() {
     assert_eq!(
         status(&second),
         vec![
-            ("F3".to_owned(), "スナップ オン".to_owned()),
+            ("F3".to_owned(), "図形スナップ オン".to_owned()),
             ("F8".to_owned(), "直交 オフ".to_owned()),
             ("F10".to_owned(), "極 オフ".to_owned()),
         ]
@@ -565,4 +565,15 @@ fn grip_with_an_incomplete_number_splits_enter_and_escape() {
     press(&mut h, egui::Key::Escape);
     assert_eq!(h.state().session.cmdline.input(), "");
     assert!(h.state().session.is_gripping(), "取り消していない");
+}
+
+/// グリッドへの吸い付きは、入れている間だけ出す。図形スナップ（F3）と取り違えないように。
+#[test]
+fn the_grid_is_listed_only_while_it_is_on() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "L");
+    assert!(status(&actions(&h)).iter().all(|(key, _)| key != "F9"));
+    press(&mut h, egui::Key::F9);
+    let on = ("F9".to_owned(), "グリッド オン".to_owned());
+    assert!(status(&actions(&h)).contains(&on));
 }

@@ -1,18 +1,19 @@
 //! 一覧で探すときの言い換え。名前にも説明にも無い、使う人が思いつく言葉を書く。
 //!
-//! 無いコマンドがあってもよい（名前と説明では探せる）。読みは、変換しなくても探せるように書く。
-//! カタカナとひらがなは区別しないので、どちらかだけでよい。
+//! コマンドを足したら、ここにも足す（テストが、無いものを知らせる）。読みは、変換しなくても探せるように書く。
+//! カタカナとひらがなは区別しないので、どちらかだけでよい。2 文字以上の言葉は、打った言葉の中にあっても合う
+//! （「四角」は「四角形」でも出る）。
 
 /// （`tools::COMMANDS` の正式名、空白で区切った言い換え）。
 const WORDS: &[(&str, &str)] = &[
-    ("LINE", "線 直線 せん ちょくせん"),
+    ("LINE", "線 直線 せん ちょくせん 線を引く せんをひく"),
     ("CIRCLE", "丸 円 まる えん サークル"),
     ("ARC", "弧 円弧 アーク えんこ カーブ 曲線"),
     (
         "RECTANGLE",
         "四角 長方形 矩形 しかく くけい ちょうほうけい 正方形",
     ),
-    ("POLYLINE", "折れ線 連続線 おれせん ポリライン"),
+    ("POLYLINE", "折れ線 連続線 おれせん ポリライン つながった線"),
     ("XLINE", "補助線 作図線 構築線 ほじょせん 無限"),
     ("TEXT", "文字 注記 もじ テキスト 文章"),
     ("TEXTEDIT", "文字 直す 編集 もじ 書き換え"),
@@ -31,10 +32,10 @@ const WORDS: &[(&str, &str)] = &[
     ("MIRROR", "鏡像 反転 対称 ミラー きょうぞう はんてん"),
     ("TRIM", "切る 切り取り トリム きる はみ出し"),
     ("EXTEND", "伸ばす 延長 のばす えんちょう"),
-    ("FILLET", "角丸 丸める フィレット かどまる アール"),
+    ("FILLET", "角丸 丸める フィレット かどまる まるめる アール"),
     ("CHAMFER", "面取り 角 めんとり 斜め"),
-    ("OFFSET", "平行 二重線 オフセット へいこう 等間隔"),
-    ("GROUP", "まとめる グループ"),
+    ("OFFSET", "平行 平行線 二重線 オフセット へいこう 等間隔"),
+    ("GROUP", "まとめる グループ 結合 けつごう"),
     ("UNGROUP", "グループ解除 ばらす 解く"),
     ("EXPLODE", "分解 ばらす ぶんかい"),
     ("COMPONENT", "部品 ブロック ぶひん 登録"),
@@ -50,11 +51,19 @@ const WORDS: &[(&str, &str)] = &[
     ("ID", "座標 位置 ざひょう"),
     ("ZOOM", "拡大 縮小 全体 ズーム 虫めがね"),
     ("PAN", "画面 スクロール ずらす 手のひら"),
-    ("UNDO", "元に戻す 取り消し もどす"),
-    ("REDO", "やり直し やりなおす"),
+    ("UNDO", "元に戻す 取り消し もどす もどる 戻る 戻す"),
+    ("REDO", "やり直し やり直す やりなおす やりなおし"),
     ("LAYER", "レイヤー 画層 がそう 層"),
+    ("LAYISO", "レイヤー 画層 だけ 単独 分離"),
+    ("LAYOFF", "レイヤー 画層 隠す 非表示 かくす 消す"),
+    ("LAYON", "レイヤー 画層 全部 表示 ぜんぶ"),
+    ("LAYMCUR", "レイヤー 画層 現在 切り替え"),
+    ("LAYLCK", "レイヤー 画層 ロック 固定 鍵"),
+    ("LAYULK", "レイヤー 画層 ロック 解除 鍵"),
+    ("HATCH", "塗り ハッチ 斜線 塗りつぶし 模様 ぬりつぶし"),
+    ("AREA", "面積 広さ はかる 測る めんせき ひろさ"),
     ("PROPERTIES", "性質 属性 色 変更 ぞくせい"),
-    ("SELECTALL", "全選択 全部 ぜんぶ"),
+    ("SELECTALL", "全選択 全部 ぜんぶ 全部選ぶ"),
     ("SELECTSIMILAR", "類似 似た 同じ"),
     ("COPYCLIP", "コピー 写す"),
     ("COPYBASE", "コピー 写す 基準点"),
@@ -65,7 +74,8 @@ const WORDS: &[(&str, &str)] = &[
     ("OPEN", "ファイル 読み込み ひらく"),
     ("SAVE", "ファイル セーブ ほぞん"),
     ("SAVEAS", "ファイル 別名 書き出し DXF ほぞん"),
-    ("QUIT", "閉じる 終わる しゅうりょう"),
+    ("PRINT", "印刷 プリンタ いんさつ 紙 PDF 刷る"),
+    ("QUIT", "閉じる 終わる おわる しゅうりょう"),
     ("HELP", "ヘルプ 使い方 助け 説明 へるぷ"),
 ];
 
@@ -82,13 +92,29 @@ mod tests {
     use super::*;
     use crate::tools;
 
+    /// 言い換えを先に書いてある、これから入るコマンド。入ったら、ここから消す。
+    const COMING: &[&str] = &[
+        "HATCH", "AREA", "PRINT", "LAYISO", "LAYOFF", "LAYON", "LAYMCUR", "LAYLCK", "LAYULK",
+    ];
+
+    /// どのコマンドにも言い換えがあること。落ちたら、使う人が思いつく言葉を [`WORDS`] に足す。
+    #[test]
+    fn every_command_has_other_words() {
+        let missing: Vec<&str> = tools::COMMANDS
+            .iter()
+            .map(|c| c.name)
+            .filter(|name| of(name).is_empty())
+            .collect();
+        assert!(missing.is_empty(), "言い換えが無い: {missing:?}");
+    }
+
     /// 名前が実在し、重なっていないこと（打ち間違えると黙って使われない）。
     #[test]
     fn the_names_exist_and_are_unique() {
         let mut seen = std::collections::BTreeSet::new();
         for (name, words) in WORDS {
             assert!(
-                tools::lookup(name).is_some_and(|c| c.name == *name),
+                COMING.contains(name) || tools::lookup(name).is_some_and(|c| c.name == *name),
                 "{name} というコマンドは無い"
             );
             assert!(seen.insert(name), "{name} が 2 回ある");

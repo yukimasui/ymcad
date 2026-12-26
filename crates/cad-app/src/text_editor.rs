@@ -457,7 +457,7 @@ impl TextEditor {
 
 /// 打つ欄を開いている間だけ、クリックでフォーカスが外れないようにする（パン・道具のボタンの後も
 /// 続けて打てる。変換が途切れない）。
-fn keep_focus_on_clicks(ctx: &egui::Context, typing: bool) {
+pub fn keep_focus_on_clicks(ctx: &egui::Context, typing: bool) {
     use egui::SurrenderFocusOn;
     let want = if typing {
         SurrenderFocusOn::Never
