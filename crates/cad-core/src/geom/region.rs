@@ -227,6 +227,13 @@ struct Lines {
     join: f64,
 }
 
+/// 線が 1 本も無いもの。
+impl Default for RegionIndex {
+    fn default() -> Self {
+        Self::new([])
+    }
+}
+
 impl RegionIndex {
     /// 見えている図形から作る。文字・寸法のように線でないものは入れない。
     ///
