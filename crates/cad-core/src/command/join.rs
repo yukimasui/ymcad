@@ -4,7 +4,7 @@ use super::rework::{Change, Rework};
 use super::{Command, EditCtx};
 use crate::entity::{EntityId, Geometry};
 use crate::error::{CadError, Result};
-use crate::geom::join::{can_join, join};
+use crate::geom::join::{can_join, join, Allowance};
 
 /// 端のつながった線を 1 本にまとめる。
 ///
@@ -14,14 +14,14 @@ use crate::geom::join::{can_join, join};
 pub struct JoinEntities {
     name: &'static str,
     targets: Vec<EntityId>,
-    gap: f64,
+    gap: Allowance,
     done: Rework,
 }
 
 impl JoinEntities {
     /// 対象と、離れていてもつなぐ幅を指定して作る。
     #[must_use]
-    pub fn new(name: &'static str, targets: Vec<EntityId>, gap: f64) -> Self {
+    pub fn new(name: &'static str, targets: Vec<EntityId>, gap: Allowance) -> Self {
         Self {
             name,
             targets,
@@ -108,8 +108,12 @@ mod tests {
             .map(|(id, e)| (id, e.clone()))
             .collect();
         let order = vec![ids[1], ids[0], ids[2]];
-        doc.apply(Box::new(JoinEntities::new("JOIN", order, 0.0)))
-            .expect("つながる");
+        doc.apply(Box::new(JoinEntities::new(
+            "JOIN",
+            order,
+            Allowance::default(),
+        )))
+        .expect("つながる");
         assert_eq!(doc.entities().len(), 2);
         assert!(doc.entities().get(ids[0]).is_none());
         let made = doc.entities().get(ids[1]).expect("残る");
@@ -130,7 +134,11 @@ mod tests {
     fn nothing_changes_when_nothing_meets() {
         let (mut doc, ids) = doc_with(&[[0.0, 0.0, 10.0, 0.0], [20.0, 5.0, 30.0, 0.0]]);
         let revision = doc.revision();
-        let refused = doc.apply(Box::new(JoinEntities::new("JOIN", ids, 0.0)));
+        let refused = doc.apply(Box::new(JoinEntities::new(
+            "JOIN",
+            ids,
+            Allowance::default(),
+        )));
         assert!(refused.is_err());
         assert_eq!(doc.revision(), revision);
     }

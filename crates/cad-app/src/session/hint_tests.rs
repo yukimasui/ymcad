@@ -711,6 +711,11 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         .into_iter()
         .map(|(name, script)| [&[T(name)], &script[..]].concat());
     let corner = [T("PL"), T("300,0"), T("320,0"), T("320,20"), E];
+    let dashes = [
+        [T("L"), T("500,0"), T("600,0"), E],
+        [T("L"), T("607,0"), T("700,0"), E],
+    ]
+    .concat();
     // コマンドごとの台本に無い段階。
     let more = [
         // グリップ（線を選んで、端点を掴む）。
@@ -740,8 +745,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // 選んでから始めたとき。
         [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
         [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
-        // すき間を許して、離れた端までつないだ形。
-        vec![T("J"), C(2.0, 0.0), C(33.0, 0.0), E, T("F")],
+        // わずかに離れた端（`stage` で決めたすき間より広い）と、それを許してつないだ形。
+        [&dashes[..], &[C(550.0, 0.0), C(650.0, 0.0), T("J"), T("F")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。

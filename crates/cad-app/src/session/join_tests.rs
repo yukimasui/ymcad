@@ -130,6 +130,37 @@ fn a_gap_is_told_and_one_key_bridges_it() {
     assert!(only_polyline(&doc).closed);
 }
 
+/// もともと離れている線は、離れているとは言わない。つなぐなら幅を打つ。打った幅も、次に黙って使わない。
+#[test]
+fn ends_far_apart_are_joined_only_by_a_typed_gap() {
+    let apart = || {
+        vec![
+            line((0.0, 0.0), (10.0, 0.0)),
+            line((14.0, 0.0), (20.0, 0.0)),
+        ]
+    };
+    let (mut s, mut doc, _) = drawing(apart());
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "J");
+    assert_eq!(s.active_command(), Some("JOIN"), "幅を打てる");
+    assert!(s.gaps().is_empty());
+    let told = of_kind(&s, LineKind::Info);
+    assert!(told.iter().any(|t| t.contains("離れた端は")), "{told:?}");
+    feed(&mut s, &mut doc, "F");
+    assert_eq!(of_kind(&s, LineKind::Error).len(), 1, "候補は無い");
+    feed(&mut s, &mut doc, "5");
+    enter(&mut s, &mut doc);
+    assert_eq!(doc.entities().len(), 1);
+
+    feed(&mut s, &mut doc, "U");
+    s.select_all(&doc);
+    feed(&mut s, &mut doc, "J");
+    let shown = s.outcome(None, &doc).expect("見せる").made;
+    assert_eq!(shown, [], "覚えた 5 では結ばない");
+    enter(&mut s, &mut doc);
+    assert_eq!(doc.entities().len(), 2);
+}
+
 /// 許すすき間の途中の 1 手も戻せる。
 #[test]
 fn a_typed_gap_can_be_taken_back() {
@@ -195,8 +226,7 @@ fn what_could_not_be_joined_is_told() {
     ]);
     s.select_all(&doc);
     feed(&mut s, &mut doc, "J");
-    enter(&mut s, &mut doc);
-    assert_eq!(s.active_command(), None);
+    assert_eq!(s.active_command(), None, "つながったので、聞かずに終わる");
     let warned = of_kind(&s, LineKind::Warning);
     for part in [
         "2 本を 1 本に",

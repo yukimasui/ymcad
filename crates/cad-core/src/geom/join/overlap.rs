@@ -3,7 +3,7 @@
 //! 端で接しているだけのものは、端をつなぐところ（[`super::reach`]）で 1 つになる。そこにほかの線の端も
 //! 集まっていれば、どれとつなぐかをまとめて決めるため。
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 use super::{around, is_full, Strand, Tree};
 use crate::entity::Geometry;
@@ -25,24 +25,30 @@ pub(super) fn strands(geoms: &[&Geometry], near: f64) -> (Vec<Strand>, Vec<usize
     }
 
     let mut out = Vec::new();
-    let line_box = |(_, l): &(usize, Line)| Aabb::new(l.a, l.b);
-    for group in groups(&lines, line_box, near, |a, b| overlaps(&a.1, &b.1, near)) {
+    for group in overlapping_lines(&lines, near) {
         let all: Vec<Line> = group.iter().map(|k| lines[*k].1).collect();
         out.push(Strand::new(
             Geometry::Line(whole_line(&all)),
             group.iter().map(|k| lines[*k].0).collect(),
         ));
     }
-    let arc_box = |(_, a): &(usize, Arc)| a.bbox();
-    for group in groups(&arcs, arc_box, near, |a, b| shares_circle(&a.1, &b.1, near)) {
+    let boxes = arcs.iter().map(|(_, a)| a.bbox().expanded(near)).collect();
+    let same = |i: usize, j: usize| shares_circle(&arcs[i].1, &arcs[j].1, near);
+    for group in groups(boxes, Aabb::intersects, same) {
         let all: Vec<Arc> = group.iter().map(|k| arcs[*k].1).collect();
         out.push(Strand::new(
             whole_arc(&all, near),
             group.iter().map(|k| arcs[*k].0).collect(),
         ));
     }
-    let bounds = |(_, p): &(usize, &Polyline)| p.bbox();
-    for group in groups(&polylines, bounds, near, |a, b| is_copy(a.1, b.1, near)) {
+    // 同じ形なら、範囲の隅も同じ所にある。
+    let corner = |(_, p): &(usize, &Polyline)| around(p.bbox().min, 4.0 * near);
+    let same = |i: usize, j: usize| is_copy(polylines[i].1, polylines[j].1, near);
+    for group in groups(
+        polylines.iter().map(corner).collect(),
+        Aabb::intersects,
+        same,
+    ) {
         out.push(Strand::new(
             Geometry::Polyline(polylines[group[0]].1.clone()),
             group.iter().map(|k| polylines[*k].0).collect(),
@@ -52,18 +58,81 @@ pub(super) fn strands(geoms: &[&Geometry], near: f64) -> (Vec<Strand>, Vec<usize
     (out, short)
 }
 
+/// 重なる線分の組。
+///
+/// 範囲だけで絞ると、1 点に集まる線や斜めの平行線は、同じ線でないのに総当たりになる。先に、載っている直線で分ける。
+fn overlapping_lines(lines: &[(usize, Line)], near: f64) -> Vec<Vec<usize>> {
+    let bounds = Aabb::from_points(lines.iter().flat_map(|(_, l)| [l.a, l.b]));
+    let (center, reach) = (bounds.center(), 0.5 * bounds.width().hypot(bounds.height()));
+    let carriers = lines
+        .iter()
+        .map(|(_, l)| carrier_box(l, center, reach, near))
+        .collect();
+    let mut found = Vec::new();
+    for on_line in groups(carriers, meets_either_way, |_, _| true) {
+        let boxes = on_line
+            .iter()
+            .map(|k| Aabb::new(lines[*k].1.a, lines[*k].1.b).expanded(near))
+            .collect();
+        let same = |i: usize, j: usize| overlaps(&lines[on_line[i]].1, &lines[on_line[j]].1, near);
+        let parts = groups(boxes, Aabb::intersects, same);
+        found.extend(
+            parts
+                .into_iter()
+                .map(|part| part.into_iter().map(|k| on_line[k]).collect()),
+        );
+    }
+    found
+}
+
+/// 載っている直線を、向き（x、半周のどこか）と `center` からの離れ（y）で表した範囲。
+///
+/// `near` のずれで同じ直線とみなす 2 本なら、必ず重なる。短い線分ほど、向きが決まらないので広い。
+fn carrier_box(l: &Line, center: Point2, reach: f64, near: f64) -> Aabb {
+    let Some(dir) = l.dir() else {
+        return Aabb::EMPTY;
+    };
+    let dir = if dir.y < 0.0 || (dir.y == 0.0 && dir.x < 0.0) {
+        -dir
+    } else {
+        dir
+    };
+    let turn = 4.0 * near / l.length();
+    let shift = 2.0 * near + turn * reach;
+    let at = Point2::new(dir.y.atan2(dir.x), dir.cross(l.a - center));
+    Aabb::new(
+        Point2::new(at.x - turn, at.y - shift),
+        Point2::new(at.x + turn, at.y + shift),
+    )
+}
+
+/// [`carrier_box`] が重なるか。向きは半周で元へ戻り、離れの符号が替わる。
+fn meets_either_way(a: &Aabb, b: &Aabb) -> bool {
+    let turned = |by: f64| {
+        Aabb::new(
+            Point2::new(b.min.x + by, -b.max.y),
+            Point2::new(b.max.x + by, -b.min.y),
+        )
+    };
+    a.intersects(b) || a.intersects(&turned(PI)) || a.intersects(&turned(-PI))
+}
+
 /// `same` が当てはまるものどうしをたどって分けた組。組の中も、組の先頭も、番号の順。
-fn groups<T>(
-    items: &[T],
-    bounds: impl Fn(&T) -> Aabb,
-    near: f64,
-    same: impl Fn(&T, &T) -> bool,
+///
+/// `same` を確かめるのは、範囲が `meets` に当てはまるものだけ。組に入ったものは木から外すので、同じ所に
+/// 重なっていても総当たりにならない。
+fn groups(
+    boxes: Vec<Aabb>,
+    meets: impl Fn(&Aabb, &Aabb) -> bool,
+    same: impl Fn(usize, usize) -> bool,
 ) -> Vec<Vec<usize>> {
-    let boxes: Vec<Aabb> = items.iter().map(|t| bounds(t).expanded(near)).collect();
-    let tree = Tree::new(boxes.iter().copied().zip(0..).collect());
-    let mut taken = vec![false; items.len()];
+    if boxes.len() == 1 {
+        return vec![vec![0]];
+    }
+    let mut tree = Tree::new(boxes.iter().copied().zip(0..).collect());
+    let mut taken = vec![false; boxes.len()];
     let mut groups = Vec::new();
-    for first in 0..items.len() {
+    for first in 0..boxes.len() {
         if std::mem::replace(&mut taken[first], true) {
             continue;
         }
@@ -71,13 +140,20 @@ fn groups<T>(
         let mut next = 0;
         while let Some(&i) = group.get(next) {
             next += 1;
-            let touching = |b: &Aabb| b.intersects(&boxes[i]);
-            tree.visit(touching, |j| {
-                if !taken[j] && same(&items[i], &items[j]) {
-                    taken[j] = true;
-                    group.push(j);
-                }
-            });
+            tree.take(
+                |b| meets(b, &boxes[i]),
+                |j| {
+                    if j == first {
+                        return true;
+                    }
+                    let is_same = same(i, j);
+                    if is_same {
+                        taken[j] = true;
+                        group.push(j);
+                    }
+                    is_same
+                },
+            );
         }
         group.sort_unstable();
         groups.push(group);

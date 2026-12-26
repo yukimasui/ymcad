@@ -24,6 +24,7 @@ use cad_core::command::{
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
 use cad_core::expr::{parse, ParamType, Value};
+use cad_core::geom::join::{can_join, Allowance};
 use cad_core::geom::trim::split::split_at;
 use cad_core::geom::{Aabb, Circle, Line, OffsetCorner, Point2, Polyline, Side, Vec2, Xline};
 use cad_core::native::read::read_with_warnings;
@@ -479,9 +480,13 @@ const KINDS: &[(&str, u32, Make)] = &[
         Some(Box::new(ExtendEntities::one("EXTEND", id, at)))
     }),
     ("JoinEntities", 4, |m| {
-        let lines = m.ids(|g| cad_core::geom::join::can_join(g).is_ok());
+        let lines = m.ids(|g| can_join(g).is_ok());
         let ids = m.rng.some_of(&lines)?;
-        Some(Box::new(JoinEntities::new("JOIN", ids, 30.0)))
+        Some(Box::new(JoinEntities::new(
+            "JOIN",
+            ids,
+            Allowance::any(30.0),
+        )))
     }),
     ("MoveEntities", 4, |m| {
         let by = Vec2::new(1.0, -2.0);

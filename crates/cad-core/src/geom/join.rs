@@ -2,9 +2,12 @@
 //!
 //! 1. 同じ直線の上で重なる線分は 1 本の線分に、同じ円の上で重なる円弧は 1 つに（[`overlap`]）
 //! 2. 端がちょうど 2 つ集まる所をつなぐ。3 つ以上集まる所は、どれとつなぐか決まらないので、輪が閉じる所と
-//!    まっすぐ続く線だけをつなぐ
-//! 3. 残った端を、許すすき間まで、近いものどうしからつなぐ（[`reach`]）
+//!    まっすぐ続く線だけをつなぐ（[`forks`]）
+//! 3. 残った端を、許すすき間（[`Allowance`]）まで、近いものどうしからつなぐ（[`reach`]）
+//!
+//! どれとどれがつながるかは、図形の並び順によらない。並び順で決まるのは、まとめた線の向きと、もとの図形の番号だけ。
 
+mod forks;
 mod overlap;
 mod reach;
 #[cfg(test)]
@@ -16,7 +19,7 @@ use super::region::{join_width_around, tree::Tree};
 use super::tolerance::{eq_angle, len_tolerance};
 use super::trim::meet::{along, halves_of_arc, Carrier};
 use super::trim::path::{open_polyline, reversed};
-use super::{Aabb, Arc, Circle, Gap, Line, Point2, Segment};
+use super::{Aabb, Arc, Circle, Gap, Line, Point2, Polyline, Segment};
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
 
@@ -24,6 +27,47 @@ use reach::Ends;
 
 /// 1 つの区間で表す円弧の、いちばん大きい中心角。1 周に近いと、ふくらみが発散する。
 const MAX_SWEEP: f64 = 1.5 * PI;
+
+/// 離れていてもつなぐ幅。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Allowance {
+    /// この幅まで、どこでもつなぐ。
+    any: f64,
+    /// この幅まで、線の長さに比べてわずかな所だけつなぐ。`any` 以上。
+    slight: f64,
+}
+
+impl Allowance {
+    /// `gap` まで、どこでもつなぐ。
+    #[must_use]
+    pub fn any(gap: f64) -> Self {
+        Self {
+            any: gap,
+            slight: gap,
+        }
+    }
+
+    /// `gap` まで。もともと離れている端はつながない。
+    #[must_use]
+    pub fn slight(gap: f64) -> Self {
+        Self::default().and_slight(gap)
+    }
+
+    /// これに加えて、わずかに離れた所は `gap` までつなぐ。
+    #[must_use]
+    pub fn and_slight(self, gap: f64) -> Self {
+        Self {
+            any: self.any,
+            slight: self.slight.max(gap),
+        }
+    }
+
+    /// つなぐ幅の上限。
+    #[must_use]
+    pub fn width(self) -> f64 {
+        self.slight
+    }
+}
 
 /// 1 本にまとまった線。
 #[derive(Clone, Debug, PartialEq)]
@@ -43,7 +87,7 @@ pub struct Joined {
     pub left: Vec<usize>,
     /// すき間をつないだ所。
     pub bridged: Vec<Gap>,
-    /// まだ離れている所。許すすき間を、この中のいちばん広い幅にすれば、全部つながって空になる。
+    /// まだ、わずかに離れている所。この中のいちばん広い幅を [`Allowance::and_slight`] で許せば、全部つながって空になる。
     pub apart: Vec<Gap>,
     /// 端が 3 つ以上集まっていて、どれとつなぐか決まらない所。
     pub forks: Vec<Point2>,
@@ -86,11 +130,11 @@ pub fn can_join(geom: &Geometry) -> Result<()> {
     }
 }
 
-/// `geoms` を、つながる所でまとめる。`gap` は、離れていてもつなぐ幅。
+/// `geoms` を、つながる所でまとめる。
 ///
 /// どれも [`can_join`] であること。長さの無いものは [`Joined::left`] へ回る。
 #[must_use]
-pub fn join(geoms: &[&Geometry], gap: f64) -> Joined {
+pub fn join(geoms: &[&Geometry], gap: Allowance) -> Joined {
     let ends = geoms.iter().filter_map(|g| ends_of(g)).flatten();
     let near = join_width_around(ends);
 
@@ -124,11 +168,12 @@ pub fn join(geoms: &[&Geometry], gap: f64) -> Joined {
             .flat_map(|(i, _)| strands[*i].members.iter().copied())
             .collect();
         members.sort_unstable();
-        if members.len() == 1 && !closed {
+        let geom = shape(&strands, &run, closed, near);
+        // 端が合っていても、行って戻る線のように、閉じた形にならないものがある。
+        if members.len() == 1 && geom == strands[first].whole {
             out.left.extend(members);
             continue;
         }
-        let geom = shape(&strands, &run, closed, near);
         out.chains.push(Chain { geom, members });
     }
     out.left.sort_unstable();
@@ -257,30 +302,44 @@ fn shape(strands: &[Strand], run: &[(usize, bool)], closed: bool, near: f64) -> 
         }
         pieces.extend(next);
     }
-    if closed && pieces.len() > 1 {
-        let (last, first) = (pieces.remove(pieces.len() - 1), pieces.remove(0));
+    if closed {
+        if let Some(made) = close_up(pieces.clone(), near) {
+            return Geometry::Polyline(made);
+        }
+        if let [(only, _)] = run {
+            return strands[*only].whole.clone();
+        }
+    }
+    if let [Segment::Line(l)] = &pieces[..] {
+        return Geometry::Line(*l);
+    }
+    Geometry::Polyline(open_polyline(&pieces))
+}
+
+/// 端と端を結んだ、閉じた形。中身のある形にならなければ `None`。
+fn close_up(mut pieces: Vec<Segment>, near: f64) -> Option<Polyline> {
+    if let [only] = pieces[..] {
+        // 載っている線を延ばして閉じると 1 周してしまう。まっすぐ結ぶ。
+        if only.end().dist(only.start()) <= near {
+            return None;
+        }
+        pieces.push(Segment::new(only.end(), only.start(), 0.0));
+    } else {
+        let (last, first) = (pieces.pop()?, pieces.remove(0));
         if pieces.is_empty() {
             pieces = close_pair(last, first, near);
         } else {
             let joint = connect(last, first, near);
             // 先頭の辺を始めの位置に残す。
-            let (first, before) = joint.split_last().expect("1 つ以上ある");
+            let (first, before) = joint.split_last()?;
             pieces.insert(0, *first);
             pieces.extend_from_slice(before);
         }
     }
-    if let ([Segment::Line(l)], false) = (&pieces[..], closed) {
-        return Geometry::Line(*l);
-    }
-    let mut polyline = open_polyline(&pieces);
-    if closed {
-        polyline.vertices.pop();
-        polyline.closed = true;
-        if !polyline.can_close() {
-            return Geometry::Polyline(open_polyline(&pieces));
-        }
-    }
-    Geometry::Polyline(polyline)
+    let mut made = open_polyline(&pieces);
+    made.vertices.pop();
+    made.closed = true;
+    made.can_close().then_some(made)
 }
 
 /// 2 つの区間だけで閉じる形。つなぎ目は両端にある。

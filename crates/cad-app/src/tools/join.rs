@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use cad_core::command::JoinEntities;
-use cad_core::geom::join::{can_join, join, Joined};
+use cad_core::geom::join::{can_join, join, Allowance, Joined};
 use cad_core::geom::{Gap, Point2};
 use cad_core::{Entity, EntityId, Geometry};
 
@@ -27,7 +27,7 @@ struct Ready {
     ids: Vec<EntityId>,
     /// つなげない図形の数と、その理由（はじめの 1 つ）。
     refused: Option<(usize, String)>,
-    gap: f64,
+    gap: Allowance,
     joined: Joined,
     /// 形を求めたときの図面。
     revision: u64,
@@ -72,7 +72,8 @@ impl Ready {
             why => Ok(Self::at(
                 ids,
                 why.map(|why| (refused, why)),
-                ctx.settings.join_gap,
+                // 覚えた幅は、わずかに離れた所にだけ使う。別の図面で、離れた壁どうしを結ばない。
+                Allowance::slight(ctx.settings.join_gap),
                 ctx,
             )),
         }
@@ -81,7 +82,7 @@ impl Ready {
     fn at(
         ids: Vec<EntityId>,
         refused: Option<(usize, String)>,
-        gap: f64,
+        gap: Allowance,
         ctx: &ToolCtx<'_>,
     ) -> Self {
         let geoms: Vec<&Geometry> = ids
@@ -98,13 +99,25 @@ impl Ready {
     }
 
     /// 許すすき間を変えて求め直す。
-    fn with_gap(&self, gap: f64, ctx: &ToolCtx<'_>) -> Self {
+    fn with_gap(&self, gap: Allowance, ctx: &ToolCtx<'_>) -> Self {
         Self::at(self.ids.clone(), self.refused.clone(), gap, ctx)
     }
 
-    /// すき間を埋めも残しもしていないか。
-    fn is_plain(&self) -> bool {
-        self.joined.apart.is_empty() && self.joined.bridged.is_empty()
+    /// 聞くことが無いか。すき間を埋めも残しもせずにつながったか、線が 1 本しか無い。
+    ///
+    /// 何もつながらなかったときは、離れた端をつなぎたいのかもしれないので、許すすき間を聞く。
+    fn is_settled(&self) -> bool {
+        let is_plain = self.joined.apart.is_empty() && self.joined.bridged.is_empty();
+        is_plain && (!self.joined.chains.is_empty() || self.ids.len() == 1)
+    }
+
+    /// つながる所が無かったことの案内。
+    fn nothing(&self) -> &'static str {
+        if self.joined.forks.is_empty() {
+            NOTHING_MEETS
+        } else {
+            FORKS_ONLY
+        }
     }
 
     /// 離れている所の案内。
@@ -120,12 +133,7 @@ impl Ready {
     fn finish(&self, ctx: &ToolCtx<'_>) -> StepOutcome {
         let chains = &self.joined.chains;
         if chains.is_empty() {
-            let why = if self.joined.forks.is_empty() {
-                NOTHING_MEETS
-            } else {
-                FORKS_ONLY
-            };
-            return StepOutcome::Abort(why.to_owned());
+            return StepOutcome::Abort(self.nothing().to_owned());
         }
         let members: usize = chains.iter().map(|c| c.members.len()).sum();
         let closed = chains.iter().filter(|c| is_closed(&c.geom)).count();
@@ -193,13 +201,13 @@ fn is_closed(geom: &Geometry) -> bool {
 }
 
 impl JoinTool {
-    fn set_gap(&mut self, gap: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
+    fn set_gap(&mut self, gap: Allowance, ctx: &ToolCtx<'_>) -> StepOutcome {
         let Some(ready) = &self.ready else {
             return StepOutcome::Continue;
         };
         self.ready = Some(Rc::new(ready.with_gap(gap, ctx)));
         let mut settings = ctx.settings;
-        settings.join_gap = gap;
+        settings.join_gap = gap.width();
         StepOutcome::Setting(settings)
     }
 }
@@ -213,7 +221,7 @@ impl Tool for JoinTool {
         let Some(ready) = &self.ready else {
             return "つなぐ線を選択 (Enter で確定):".to_owned();
         };
-        let gap = fmt_short(ready.gap);
+        let gap = fmt_short(ready.gap.width());
         let enter = if ready.joined.chains.is_empty() {
             "終了"
         } else {
@@ -241,6 +249,11 @@ impl Tool for JoinTool {
         false
     }
 
+    /// 許すすき間を打ってクリックしたら、その幅の形を見せる。
+    fn click_confirms_typed(&self) -> bool {
+        self.ready.is_some()
+    }
+
     fn held_entities(&self) -> Vec<EntityId> {
         self.ready.as_ref().map_or_else(Vec::new, |r| r.ids.clone())
     }
@@ -252,10 +265,19 @@ impl Tool for JoinTool {
                 Ok(ready) => ready,
                 Err(why) => return StepOutcome::Abort(why),
             };
-            if ready.is_plain() {
+            if ready.is_settled() {
                 return ready.finish(ctx);
             }
-            let note = ready.apart();
+            let nothing = || {
+                let is_empty = ready.joined.chains.is_empty();
+                is_empty.then(|| {
+                    format!(
+                        "{}。離れた端は、許すすき間を打てばつなぎます",
+                        ready.nothing()
+                    )
+                })
+            };
+            let note = ready.apart().or_else(nothing);
             self.ready = Some(Rc::new(ready));
             return note.map_or(StepOutcome::Continue, StepOutcome::ContinueAndTell);
         };
@@ -263,9 +285,12 @@ impl Tool for JoinTool {
             StepInput::Number(gap) if !gap.is_finite() || gap < 0.0 => {
                 StepOutcome::Reject("0 以上の値を指定してください".to_owned())
             }
-            StepInput::Number(gap) => self.set_gap(gap, ctx),
+            StepInput::Number(gap) => self.set_gap(Allowance::any(gap), ctx),
             StepInput::Word(word) => match (word.as_str(), ready.joined.widest()) {
-                ("F", Some(widest)) => self.set_gap(widest.width(), ctx),
+                ("F", Some(widest)) => {
+                    let gap = ready.gap.and_slight(widest.width());
+                    self.set_gap(gap, ctx)
+                }
                 _ => StepOutcome::Reject(format!("不明なオプションです: {word}")),
             },
             StepInput::Enter if ready.joined.chains.is_empty() => StepOutcome::Finish,
