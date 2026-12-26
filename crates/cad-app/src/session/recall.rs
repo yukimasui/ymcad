@@ -316,5 +316,14 @@ mod tests {
         feed(&mut s, &mut doc, "L");
         assert_eq!(s.selection.len(), 1);
         assert!(!s.selection.contains(outside));
+        esc(&mut s, &mut doc);
+
+        // 編集の間に外の図形を選んで外しても、`P` では選ばれない。
+        click(&mut s, &mut doc, 5.0, 20.0);
+        assert!(s.selection.contains(outside), "前提: クリックなら選べる");
+        esc(&mut s, &mut doc);
+        feed(&mut s, &mut doc, "ERASE");
+        feed(&mut s, &mut doc, "P");
+        assert!(s.selection.is_empty());
     }
 }
