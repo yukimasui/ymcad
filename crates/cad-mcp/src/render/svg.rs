@@ -12,6 +12,8 @@
 //!   （巨大な座標をラスタライザへ渡さないため。アプリの描画と同じ）
 //! - インスタンスは、見えている中身に展開し、**中身ごとの色・線種**で描く。どれが見えて何色かは
 //!   `component::shown_parts` が決める（アプリの描画と同じ。ADR-0077）
+//! - 塗りは、図面のどこにあってもほかの図形より先に書く（下に敷く）。濃さと、模様の線を薄い塗りに
+//!   変える細かさも、アプリの描画と同じ（ADR-0062）
 //! - 円・円弧とポリラインの円弧の区間は `<circle>` / `A` コマンドで書く。ただし半径が
 //!   [`MAX_NATIVE_ARC_RADIUS_PX`] を超えるとき（拡大して大きな円の一部だけを見るときと、ほとんど
 //!   平らな円弧の区間）は折れ線にして切る。半径が桁違いに大きい円弧をラスタライザの精度に任せると、
@@ -28,7 +30,9 @@ use cad_core::component::{self, Look};
 use cad_core::dimension::{DimFill, Dimension};
 use cad_core::geom::intersect::line_arc_segment;
 use cad_core::geom::tolerance::{eq_angle, wrap_2pi, wrap_signed};
-use cad_core::geom::{Aabb, Arc, ArcSegment, Circle, Line, Point2, Segment};
+use cad_core::geom::{
+    Aabb, Arc, ArcSegment, Circle, Hatch, HatchFill, Line, Point2, Segment, Vec2,
+};
 use cad_core::{AciColor, Document, Geometry, Text};
 
 use super::fit::Fit;
@@ -39,6 +43,17 @@ const STROKE_PX: f64 = 1.5;
 
 /// 折れ線で近似するときの許容誤差 [px]（アプリの描画と同じ）。
 const TESSELLATION_SAGITTA_PX: f64 = 0.1;
+
+/// 塗りつぶしの濃さ。
+const SOLID_OPACITY: f64 = 0.5;
+/// 線にすると潰れる模様の代わりに敷く、塗りの濃さ。
+const FINE_OPACITY: f64 = 0.25;
+/// 模様の繰り返しがこれより細かいときは、線にしない [px]。
+const MIN_PATTERN_PX: f64 = 3.0;
+/// 模様の線の幅 [px]。
+const PATTERN_STROKE_PX: f64 = 1.0;
+/// 模様の点の直径 [px]。
+const DOT_PX: f64 = 2.0;
 
 /// これより半径が大きい円・円弧は、`<circle>` / `A` ではなく折れ線にする [px]。
 pub const MAX_NATIVE_ARC_RADIUS_PX: f64 = 1.0e5;
@@ -159,19 +174,26 @@ fn write_svg(
     // 線幅ぶんだけ広げて切る・省く（境界上の図形が消えないように）。
     let cull = fit.view().expanded(fit.px_to_len(STROKE_PX));
     let mut stats = Stats::default();
+    let mut fills = String::new();
+    let fills_at = out.len();
     for (id, entity) in doc.entities().iter() {
-        let before = out.len();
+        let before = out.len() + fills.len();
         for part in component::shown_parts(entity, defs, layers) {
             if !cull.intersects(&part.geom.bbox(defs)) {
                 continue;
             }
+            let (to, others) = if matches!(*part.geom, Geometry::Hatch(_)) {
+                (&mut fills, out.len())
+            } else {
+                (&mut *out, fills.len())
+            };
             let mut ctx = Ctx {
-                out: &mut *out,
+                out: to,
                 fit,
                 cull,
                 style: &Style::of(&part.geom, part.look, background),
                 data_id: format_id(tag, id),
-                max_bytes,
+                max_bytes: max_bytes.saturating_sub(others),
             };
             ctx.geometry(&part.geom);
             if ctx.is_full() {
@@ -179,7 +201,7 @@ fn write_svg(
             }
         }
         // 作図線やポリラインは、範囲の中に何も書かないことがある。書いたものだけを「描いた」と数える。
-        if out.len() > before {
+        if out.len() + fills.len() > before {
             stats.drawn += 1;
         } else if component::is_hidden(entity, defs, layers) {
             stats.hidden += 1;
@@ -187,6 +209,7 @@ fn write_svg(
             stats.outside_view += 1;
         }
     }
+    out.insert_str(fills_at, &fills);
     out.push_str("</g>\n</svg>\n");
     // 終わりのタグを足したぶんも含めて、上限を守る（ちょうど上限の大きさは通す）。
     if out.len() > max_bytes {
@@ -214,8 +237,8 @@ impl Style {
     fn of(geom: &Geometry, look: Look, background: Background) -> Self {
         // 字の細かい線を破線にすると読めないので、文字はいつも実線。
         let dashes = match geom {
-            // 寸法線も実線で描くもの（画面と同じ）。
-            Geometry::Text(_) | Geometry::Dimension(_) => &[],
+            // 寸法線も実線で描くもの（画面と同じ）。塗りの模様は、自分の破線を持つ。
+            Geometry::Text(_) | Geometry::Dimension(_) | Geometry::Hatch(_) => &[],
             _ => look.linetype.dash_pattern_px(),
         };
         Self {
@@ -268,6 +291,7 @@ impl Ctx<'_> {
             Geometry::Polyline(p) => self.path(p.segments(), p.closed),
             Geometry::Text(t) => self.text(t),
             Geometry::Dimension(d) => self.dimension(d),
+            Geometry::Hatch(h) => self.hatch(h),
             Geometry::Instance(_) => {
                 unreachable!("write_svg が、見えている中身へ展開してから渡す")
             }
@@ -304,6 +328,68 @@ impl Ctx<'_> {
             self.fill(fill);
         }
         self.text(&parts.text);
+    }
+
+    /// 塗り。塗りつぶしと細かすぎる模様は面、それ以外の模様は線と点。
+    fn hatch(&mut self, h: &Hatch) {
+        if h.fill == HatchFill::Solid {
+            return self.region(h, SOLID_OPACITY);
+        }
+        let limit = self.fit.px_to_len(MIN_PATTERN_PX);
+        let is_fine = h.min_spacing().is_some_and(|repeat| repeat < limit);
+        let lines = if is_fine {
+            None
+        } else {
+            h.pattern_lines_in(self.cull)
+        };
+        let Some(lines) = lines else {
+            return self.region(h, FINE_OPACITY);
+        };
+        let start = self.begin_path();
+        for l in lines.iter().filter(|l| l.a != l.b) {
+            if self.is_full() {
+                return;
+            }
+            self.line_to(l, &mut None);
+        }
+        self.end_path_with(start, &format!(" stroke-width=\"{PATTERN_STROKE_PX}\""));
+        let start = self.begin_path();
+        let cull = self.cull;
+        for l in lines.iter().filter(|l| l.a == l.b && cull.contains(l.a)) {
+            if self.is_full() {
+                return;
+            }
+            self.move_to(l.a, None);
+            // 長さ 0 の線は描かれないことがある。
+            self.out.push_str("h.01");
+        }
+        let dots = format!(" stroke-width=\"{DOT_PX}\" stroke-linecap=\"round\"");
+        self.end_path_with(start, &dots);
+    }
+
+    /// 塗る所を、1 つの面にする。輪は表示範囲で切る（重なりの偶奇は変わらない）。
+    fn region(&mut self, h: &Hatch, opacity: f64) {
+        let start = self.begin_path();
+        for l in &h.loops {
+            let ring = l.tessellate(self.fit.px_to_len(TESSELLATION_SAGITTA_PX));
+            for (i, p) in clip_ring(ring, self.cull).into_iter().enumerate() {
+                if self.is_full() {
+                    return;
+                }
+                let p = self.fit.to_px(p);
+                let command = if i == 0 { 'M' } else { 'L' };
+                let _ = write!(self.out, "{command}{} {}", num(p.x), num(p.y));
+            }
+        }
+        if self.out.len() == start + PATH_START.len() {
+            self.out.truncate(start);
+            return;
+        }
+        let _ = writeln!(
+            self.out,
+            "\" fill=\"{}\" fill-opacity=\"{opacity}\" fill-rule=\"evenodd\" stroke=\"none\" data-id=\"{}\"/>",
+            self.style.color, self.data_id
+        );
     }
 
     /// 塗りつぶした矢印と黒丸。
@@ -458,14 +544,19 @@ impl Ctx<'_> {
 
     /// 書きかけの `<path>` を終える。範囲の中に何も書いていなければ、`<path>` ごと消す。
     fn end_path(&mut self, start: usize, closed: bool) {
+        if closed && self.out.len() > start + PATH_START.len() {
+            self.out.push('Z');
+        }
+        self.end_path_with(start, "");
+    }
+
+    /// [`Self::end_path`] と同じ。`extra` は足す属性（先頭に空白つき）。
+    fn end_path_with(&mut self, start: usize, extra: &str) {
         if self.out.len() == start + PATH_START.len() {
             self.out.truncate(start);
             return;
         }
-        if closed {
-            self.out.push('Z');
-        }
-        let _ = writeln!(self.out, "\"{}/>", self.style.attrs(&self.data_id));
+        let _ = writeln!(self.out, "\"{}{extra}/>", self.style.attrs(&self.data_id));
     }
 
     /// 書きかけの `<path>` のペンを `at` へ動かす。もうそこにあれば何も書かない。
@@ -636,6 +727,37 @@ fn angular_window(center: Point2, rect: Aabb) -> Option<(f64, f64)> {
     Some((reference + lo - pad, span + 2.0 * pad))
 }
 
+/// 閉じた輪を矩形で切る。切った所は矩形の辺に沿ってつながる。
+fn clip_ring(mut ring: Vec<Point2>, area: Aabb) -> Vec<Point2> {
+    if ring.iter().all(|p| area.contains(*p)) {
+        return ring;
+    }
+    // 辺から内側へ向かう向きと、その向きで測った辺の位置。
+    let sides = [
+        (Vec2::new(1.0, 0.0), area.min.x),
+        (Vec2::new(-1.0, 0.0), -area.max.x),
+        (Vec2::new(0.0, 1.0), area.min.y),
+        (Vec2::new(0.0, -1.0), -area.max.y),
+    ];
+    for (inward, edge) in sides {
+        // 正なら中。
+        let depth = |p: Point2| (p - Point2::ORIGIN).dot(inward) - edge;
+        let mut kept = Vec::with_capacity(ring.len());
+        for (i, &to) in ring.iter().enumerate() {
+            let from = ring[(i + ring.len() - 1) % ring.len()];
+            let (d0, d1) = (depth(from), depth(to));
+            if (d0 < 0.0) != (d1 < 0.0) {
+                kept.push(from.lerp(to, d0 / (d0 - d1)));
+            }
+            if d1 >= 0.0 {
+                kept.push(to);
+            }
+        }
+        ring = kept;
+    }
+    ring
+}
+
 /// 数値を SVG に書く形にする（小数 3 桁まで、末尾の 0 は落とす）。
 fn num(v: f64) -> String {
     let s = format!("{v:.3}");
@@ -653,7 +775,7 @@ mod tests {
         AddEntities, AddLayer, DefineComponent, InsertInstance, SetLayerProperties,
     };
     use cad_core::component::{DefinitionTable, Placement};
-    use cad_core::geom::{PolyVertex, Polyline, Xline};
+    use cad_core::geom::{HatchLine, PolyVertex, Polyline, Xline};
     use cad_core::layer::LineType;
     use cad_core::{ColorSpec, Entity, LayerId};
 
@@ -882,6 +1004,81 @@ mod tests {
             let is_inked = inked(&pm, to_px_index(at.x), to_px_index(at.y), DARK_BG);
             assert!(is_inked, "{p:?}");
         }
+    }
+
+    /// 塗りは穴を残し、あとから足しても線の下に、模様は線と点で、細かすぎれば薄い面で書く。
+    #[test]
+    fn a_fill_is_drawn_under_the_lines_with_its_holes() {
+        let ring = |a: f64, b: f64| Polyline::rectangle(Point2::new(a, a), Point2::new(b, b));
+        let hatch = |fill| Hatch::new(vec![ring(1.0, 9.0), ring(4.0, 6.0)], fill).unwrap();
+        let with = |fill| {
+            let geoms = [line(0.0, 2.0, 10.0, 2.0), Geometry::Hatch(hatch(fill))];
+            doc_with(geoms.map(on_zero).to_vec())
+        };
+        let fit = fit10();
+        let shade = |svg: &str, x: f64, y: f64| {
+            let at = fit.to_px(Point2::new(x, y));
+            let pm = raster::svg_to_pixmap(svg);
+            let (x, y) = (to_px_index(at.x), to_px_index(at.y));
+            pm.pixel(x.try_into().unwrap(), y.try_into().unwrap())
+                .unwrap()
+                .red()
+        };
+        let (svg, stats) = svg_of(&with(HatchFill::Solid), &fit, Background::Dark);
+        assert_eq!(stats.drawn, 2);
+        assert!(svg.find("<path").unwrap() < svg.find("<line").unwrap());
+        let half = shade(&svg, 3.0, 7.0);
+        assert!((110..150).contains(&half), "{half}");
+        assert_eq!(shade(&svg, 5.0, 5.0), DARK_BG.0, "穴");
+        assert_eq!(shade(&svg, 0.5, 5.0), DARK_BG.0, "外");
+
+        // 横線 1 本おき（y = 0, 1, 2, …）と、2 ごとの点。
+        let mut dots = HatchLine::parallel(Point2::new(0.0, 0.5), 0.0, 1.0);
+        dots.dashes = vec![0.0, -2.0];
+        let rows = HatchLine::parallel(Point2::ORIGIN, 0.0, 1.0);
+        let (svg, _) = svg_of(
+            &with(HatchFill::Lines(vec![rows, dots])),
+            &fit,
+            Background::Dark,
+        );
+        assert_eq!(svg.matches("<path").count(), 2);
+        assert!(!svg.contains("fill-opacity"));
+        for (x, y, expected) in [
+            (3.0, 7.0, true),
+            (2.0, 7.5, true),
+            (3.0, 7.5, false),
+            (5.0, 5.0, false),
+        ] {
+            let lit = shade(&svg, x, y) > 60;
+            assert_eq!(lit, expected, "{x} {y}");
+        }
+
+        let fine = HatchFill::Lines(vec![HatchLine::parallel(Point2::ORIGIN, 0.7, 0.2)]);
+        let (svg, _) = svg_of(&with(fine), &fit, Background::Dark);
+        let faint = shade(&svg, 3.0, 7.0);
+        assert!((50..90).contains(&faint), "{faint}");
+    }
+
+    /// 拡大して輪が画面の外へ出ても、塗った所と穴は変わらず、巨大な座標は書かない。
+    #[test]
+    fn a_clipped_fill_keeps_its_holes() {
+        let ring = |a: f64, b: f64| Polyline::rectangle(Point2::new(a, a), Point2::new(b, b));
+        let loops = vec![ring(-1.0e6, 1.0e6), ring(5.0, 1.0e5), ring(8.0, 9.0)];
+        let fill = Hatch::new(loops, HatchFill::Solid).unwrap();
+        let fit = fit10();
+        let doc = doc_with(vec![on_zero(Geometry::Hatch(fill))]);
+        let (svg, _) = svg_of(&doc, &fit, Background::Dark);
+        let pm = raster::svg_to_pixmap(&svg);
+        for (x, y, filled) in [(2.0, 2.0, true), (7.0, 7.0, false), (8.5, 8.5, true)] {
+            let at = fit.to_px(Point2::new(x, y));
+            let lit = inked(&pm, to_px_index(at.x), to_px_index(at.y), DARK_BG);
+            assert_eq!(lit, filled, "{x} {y}");
+        }
+        assert!(svg.len() < 1_000, "{svg}");
+        // 画面の外の塗りは、描いた数に入れない。
+        let away = Hatch::new(vec![ring(20.0, 30.0)], HatchFill::Solid).unwrap();
+        let doc = doc_with(vec![on_zero(Geometry::Hatch(away))]);
+        assert_eq!(svg_of(&doc, &fit, Background::Dark).1.outside_view, 1);
     }
 
     /// 注記 1 万個の図面全体を、既定の大きさの PNG にできる（途中の SVG が上限に収まる）。

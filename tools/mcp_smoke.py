@@ -55,7 +55,7 @@ HERE = Path(__file__).resolve().parent
 VALIDATE_YMC = HERE / "validate_ymc.py"
 
 # write_sample の中身（CI の validate_ymc.py --expect と同じ）。
-SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7"
+SAMPLE_EXPECT = "arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7,hatch=2"
 SAMPLE_CURRENT_LAYER = "壁 outer"
 
 # write_sample の円弧の区間つきのポリラインのふくらみ（中心角の 1/4 の tan）。頂点の順。
@@ -625,9 +625,14 @@ def check_render(c: "Client", info: dict, entities: list[dict]) -> None:
     is_dimension = lambda e: e.get("data-id") in dimensions
     check_dimensions(dimensions, {tag: [e for e in found if is_dimension(e)] for tag, found in el.items()})
     el = {tag: [e for e in found if not is_dimension(e)] for tag, found in el.items()}
+    # 塗りも別に数える。
+    hatches = {e["id"]: e["geometry"] for e in entities if e["geometry"]["type"] == "hatch"}
+    is_hatch = lambda e: e.get("data-id") in hatches
+    check_hatches(hatches, [e for e in el.get("path", []) if is_hatch(e)], svg_res["pixels_per_unit"])
+    el = {tag: [e for e in found if not is_hatch(e)] for tag, found in el.items()}
     root = el["svg"][0]
     check((root.get("width"), root.get("height"), root.get("viewBox")) == ("640", "480", "0 0 640 480"), "svg の大きさ")
-    check(svg_res["entities_drawn"] == 19 + len(dimensions) and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
+    check(svg_res["entities_drawn"] == 19 + len(dimensions) + len(hatches) and svg_res["entities_on_hidden_layers"] == 1, f"描いた数: {svg_res}")
     # 表示中の図形は 線 1・円 1・円弧 1・ポリライン 2（1 本は円弧の区間つき）・インスタンス 4・文字 10（と寸法 7）。インスタンスの
     # 3 つは中身が線 1 と円 1、残りの 1 つはそれを 2 つ入れ子にしたもの。
     # 展開すると 線分 6・円 6・path 13（円弧とポリラインと文字）になる。作図線は非表示のレイヤなので描かない。
@@ -730,6 +735,21 @@ def check_dimensions(dimensions: dict[str, dict], el: dict) -> None:
     check(bool(el.get("polygon")), "塗りつぶした矢印が 1 つも無い")
 
 
+def check_hatches(hatches: dict[str, dict], paths: list, ppu: float) -> None:
+    """write_sample の塗り。丸い穴（半径 3）のある 20 × 10 の塗りつぶしと、同じ大きさのれんが積み。"""
+    by_fill = {g["fill"]: (id_, g) for id_, g in hatches.items()}
+    check(len(hatches) == 2 and set(by_fill) == {"solid", "pattern"}, f"塗り: {hatches}")
+    for fill, area, perimeter in [("solid", 200 - 9 * math.pi, 60 + 6 * math.pi), ("pattern", 200, 60)]:
+        id_, g = by_fill[fill]
+        check(math.isclose(g["area"], area) and math.isclose(g["perimeter"], perimeter), f"{fill} の面積と周: {g}")
+        mine = [p for p in paths if p.get("data-id") == id_]
+        check(len(mine) == 1, f"{fill} の path: {len(mine)}")
+        # 模様の間隔が 3px より細かければ、面で塗る。
+        is_area = fill == "solid" or g["pattern_spacing"] * ppu < 3
+        check((mine[0].get("fill-rule") == "evenodd") == is_area, f"{fill} の描き方: {mine[0].attrib}")
+    check(by_fill["pattern"][1]["pattern_angle"] == 0 and by_fill["pattern"][1]["pattern_spacing"] == 1, "模様")
+
+
 def check_sample_bulges(c: "Client") -> None:
     """write_sample のポリラインのふくらみが、開いた図面から（DXF からも）読めること。"""
     listed = c.ok("list_entities", {"limit": 1000, "type": "polyline"})["entities"]
@@ -806,7 +826,7 @@ def run(binary: Path, root: Path) -> list[Path]:
     types = sorted(e["geometry"]["type"] for e in got["entities"])
     # 図面に直接置かれた図形だけ（定義の中の図形は数えない。validate_ymc.py の --expect とは違う）。
     check(
-        set(types) == {"arc", "circle", "dimension", "instance", "line", "polyline", "text", "xline"},
+        set(types) == {"arc", "circle", "dimension", "hatch", "instance", "line", "polyline", "text", "xline"},
         f"write_sample の図形の種類と違う: {types}",
     )
     # 角度は度で出ること。write_sample の円弧は 0.25 → 2.75 ラジアン。
