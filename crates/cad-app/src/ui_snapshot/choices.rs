@@ -46,7 +46,8 @@ fn ui_snapshot_choices_in_the_prompt() {
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_choices_when_there_are_many() {
-    let stages: [(&str, &[&str]); 4] = [
+    let stages: [(&str, &[&str]); 5] = [
+        ("dim", &["D", "0,0", "90,0"]),
         ("circle", &["C"]),
         ("text", &["T"]),
         ("justify", &["T", "J"]),

@@ -98,6 +98,25 @@ fn pressing_a_choice_is_the_same_as_typing_it() {
     assert!(pressed > 200, "前提: 数え上げている（{pressed}）");
 }
 
+/// 途中で折れて、2 行に分かれた選択肢（カーソルのそばの窓も、画面下のボタンも）。
+fn broken(h: &Harness<'_, CadApp>) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut whole = String::new();
+    for shape in &h.output().shapes {
+        if let egui::Shape::Text(text) = &shape.shape {
+            rows.extend(text.galley.rows.iter().map(|row| row.text()));
+            let folded = text.galley.rows.iter().map(|row| row.text());
+            whole.push_str(&folded.collect::<String>());
+            whole.push('\n');
+        }
+    }
+    let texts = choices(h).into_iter().map(|c| c.text);
+    let seen = |rows: &[String], text: &str| rows.iter().filter(|r| r.contains(text)).count();
+    texts
+        .filter(|t| whole.matches(t.as_str()).count() > seen(&rows, t))
+        .collect()
+}
+
 /// どの段階の選択肢も、狭い画面でも、動的入力がオフでも、全部が画面の中に見えて押せる。行の高さは変わらない。
 #[test]
 fn every_choice_fits_on_the_screen() {
@@ -133,6 +152,7 @@ fn every_choice_fits_on_the_screen() {
                 let mut others = row[..i].iter();
                 assert!(!others.any(|o| o.intersects(*rect)), "{what}: 重ならない");
             }
+            assert_eq!(broken(&h), [""; 0], "{what}: 途中で折れている");
             if !dynamic && !is_typing {
                 let input = input_rect(&h);
                 assert!(input.right() <= width, "{what}: 入力欄 {input:?}");

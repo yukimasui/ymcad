@@ -1222,7 +1222,15 @@ impl CommandLine {
                 // 広げないと長いプロンプトが前フレームの幅で折り返される。
                 ui.set_max_width(DYN_MAX_WIDTH.min(canvas.width()));
                 floating_frame(ui).show(ui, |ui| {
-                    ui.label(egui::RichText::new(prompt).color(ui.visuals().strong_text_color()));
+                    let shown = prompt::fold(prompt, ui.available_width(), |text| {
+                        let (text, font) =
+                            (text.to_owned(), egui::TextStyle::Body.resolve(ui.style()));
+                        let galley = ui
+                            .painter()
+                            .layout_no_wrap(text, font, egui::Color32::WHITE);
+                        galley.size().x
+                    });
+                    ui.label(egui::RichText::new(shown).color(ui.visuals().strong_text_color()));
                     ui.horizontal(|ui| {
                         if fields {
                             self.show_dimension_fields(ui, live);

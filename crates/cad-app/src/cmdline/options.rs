@@ -177,6 +177,7 @@ impl CommandLine {
             let size = egui::vec2(width, ui.max_rect().height());
             // フォーカスは、いつもコマンドラインに置いておく（リボンのボタンと同じ。ADR-0037）。
             let button = egui::Button::new(text)
+                .wrap_mode(egui::TextWrapMode::Extend)
                 .sense(egui::Sense::CLICK)
                 .min_size(size);
             let button = ui.add_enabled(self.choices_pressable, button);
