@@ -9,7 +9,7 @@ use cad_core::Geometry;
 use super::draw::{add_one_and_finish, is_size, COLLINEAR};
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::dimension::DimKind;
-use crate::properties::fmt_short;
+use crate::properties::{fmt_compact, fmt_limit, Limit};
 use crate::selection;
 
 /// 中心角に使えない値を打ったときの案内。
@@ -18,6 +18,10 @@ const BAD_ANGLE: &str = "中心角は 0 より大きく 360 より小さい値�
 const NOTHING_TO_CONTINUE: &str =
     "続ける線分・円弧・ポリラインがまだありません。円弧の始点を指定してください";
 /// 続けた円弧がまっすぐになるときの案内。
+const FLAT_RADIUS: &str = "半径が大きすぎて、まっすぐな線になります。小さい値を指定してください";
+/// 打った中心角の弧が、線か、けた違いに大きな円になるときの案内。
+const FLAT_ANGLE: &str = "この中心角では円弧になりません。0 と 360 から離れた値を指定してください";
+/// 続ける円弧が作れないときの案内。
 const STRAIGHT: &str = "まっすぐ先と真後ろへは、円弧をつなげません。横へずらしてください";
 
 /// 円弧。3 点（始点・通過点・終点）が既定。`C` で中心から、`E` で両端から決める。
@@ -101,15 +105,22 @@ fn bulging(
         (Some(r), false) => bulge_of_radius(start, end, r, cursor).ok_or_else(|| {
             format!(
                 "半径 {} では両端に届きません。{} 以上にしてください",
-                fmt_short(r),
-                fmt_short(start.dist(end) / 2.0)
+                fmt_compact(r),
+                fmt_limit(start.dist(end) / 2.0, Limit::Least)
             )
         })?,
         (None, _) => cursor
             .and_then(|c| ArcSegment::bulge_through(start, c, end))
             .ok_or_else(|| COLLINEAR.to_owned())?,
     };
-    arc_of_bulge(start, end, bulge).ok_or_else(|| COLLINEAR.to_owned())
+    arc_of_bulge(start, end, bulge).ok_or_else(|| {
+        match (value, by_angle) {
+            (Some(_), true) => FLAT_ANGLE,
+            (Some(_), false) => FLAT_RADIUS,
+            (None, _) => COLLINEAR,
+        }
+        .to_owned()
+    })
 }
 
 /// `center` のまわりを `start` から回る円弧。`degrees` が無ければ、`cursor` の向きまで。
@@ -304,7 +315,7 @@ impl Tool for ArcTool {
         Some(match self.shaped(ctx.typed, Some(cursor)) {
             Ok(arc) => format!(
                 "半径 {} 中心角 {:.2}°",
-                fmt_short(arc.radius),
+                fmt_compact(arc.radius),
                 arc.sweep().to_degrees()
             ),
             Err(why) => why,

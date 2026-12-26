@@ -7,9 +7,13 @@ use cad_core::geom::{Point2, Polyline};
 use cad_core::snap::SnapBase;
 use cad_core::Geometry;
 
-use super::draw::{add_one_and_finish, is_size};
+use super::draw::{add_one_and_finish, is_size, within_range, TOO_LARGE};
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
-use crate::properties::fmt_short;
+use crate::properties::fmt_compact;
+
+const BAD_RADIUS: &str = "半径は 0 より大きい値を指定してください";
+const RADIUS_TOO_LARGE: &str = "半径が大きすぎます。小さい値を指定してください";
+const SAME_POINT: &str = "同じ点が指定されました";
 
 /// 正多角形。辺の数 → 中心 → 半径。`E` で 1 つの辺から描く。
 ///
@@ -140,9 +144,6 @@ impl Tool for PolygonTool {
                 self.state = PolygonState::EdgeEnd { start: p };
                 StepOutcome::Continue
             }
-            (PolygonState::Radius { .. }, StepInput::Number(r)) if !is_size(r) => {
-                StepOutcome::Reject("半径は 0 より大きい値を指定してください".to_owned())
-            }
             (PolygonState::Radius { .. }, StepInput::Number(r)) => {
                 self.finish(Some(r), Point2::ORIGIN, ctx)
             }
@@ -160,53 +161,66 @@ impl Tool for PolygonTool {
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         let made = self.shape(ctx.typed, cursor, &ctx.settings);
-        made.map(Geometry::Polyline).into_iter().collect()
+        made.map(|poly| vec![Geometry::Polyline(poly)])
+            .unwrap_or_default()
     }
 
-    /// 半径は、欄にもプロンプトにも出ない。
+    /// 半径は、欄にもプロンプトにも出ない。打った半径で形ができないときは理由。
     fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
         let PolygonState::Radius { center } = self.state else {
             return None;
         };
+        if ctx.typed.is_some() {
+            if let Err(why) = self.shape(ctx.typed, cursor, &ctx.settings) {
+                return Some(why);
+            }
+        }
         let radius = ctx.typed.unwrap_or_else(|| center.dist(cursor));
-        Some(format!("半径 {}", fmt_short(radius)))
+        Some(format!("半径 {}", fmt_compact(radius)))
     }
 }
 
 impl PolygonTool {
-    /// 打った半径 `typed` か、無ければ `to` で決まる形。大きさが無ければ `None`。
+    /// 打った半径 `typed` か、無ければ `to` で決まる形。作れないときは理由。
     ///
     /// 半径だけを打ったときは、下の辺を水平にする。向きも決めたいときは、点を指すか `@10<30` と打つ。
-    fn shape(&self, typed: Option<f64>, to: Point2, settings: &ToolSettings) -> Option<Polyline> {
+    fn shape(
+        &self,
+        typed: Option<f64>,
+        to: Point2,
+        settings: &ToolSettings,
+    ) -> Result<Polyline, String> {
         let (sides, outside) = (settings.polygon_sides, settings.polygon_circumscribed);
-        let made = match self.state {
+        let (made, too_large) = match self.state {
             PolygonState::Radius { center } => {
                 let to = match typed {
-                    Some(radius) if !is_size(radius) => return None,
+                    Some(radius) if !is_size(radius) => return Err(BAD_RADIUS.to_owned()),
                     Some(radius) => center + upright_arm(radius, sides, outside),
                     None => to,
                 };
                 if center.eq_tol(to) {
-                    return None;
+                    return Err(SAME_POINT.to_owned());
                 }
-                if outside {
+                let made = if outside {
                     polygon_circumscribed(center, to, sides)
                 } else {
                     polygon_inscribed(center, to, sides)
-                }
+                };
+                (made, RADIUS_TOO_LARGE)
             }
             PolygonState::EdgeEnd { start } if !start.eq_tol(to) => {
-                polygon_on_edge(start, to, sides)
+                (polygon_on_edge(start, to, sides), TOO_LARGE)
             }
-            _ => return None,
+            _ => return Err(SAME_POINT.to_owned()),
         };
-        Some(made)
+        // 外側に接する形の角や、長い辺の向かいは、指した点よりずっと遠くにできる。
+        within_range(made, too_large)
     }
 
     fn finish(&self, typed: Option<f64>, to: Point2, ctx: &ToolCtx<'_>) -> StepOutcome {
         match self.shape(typed, to, &ctx.settings) {
-            Some(made) => add_one_and_finish(self.name(), Geometry::Polyline(made), ctx),
-            None => StepOutcome::Reject("同じ点が指定されました".to_owned()),
+            Ok(made) => add_one_and_finish(self.name(), Geometry::Polyline(made), ctx),
+            Err(why) => StepOutcome::Reject(why),
         }
     }
 }

@@ -14,14 +14,40 @@ use crate::cmdline::dimension::DimKind;
 /// 3 点を通る円弧が無いときの案内（ARC と POLYLINE）。
 pub(super) const COLLINEAR: &str = "3 点が同一直線上にあるため円弧を作れません";
 
+/// 大きな値から作った図形の座標が、f64 に収まらないときの案内。
+pub(super) const TOO_LARGE: &str =
+    "大きすぎて図形にできません。小さい値か、近い点を指定してください";
+
+/// 作った形の頂点が f64 に収まっていればそのまま、あふれていれば `why`。見せる形にも使う。
+pub(super) fn within_range(made: Polyline, why: &str) -> Result<Polyline, String> {
+    if made.points().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        Ok(made)
+    } else {
+        Err(why.to_owned())
+    }
+}
+
 /// 図形 1 つを現在レイヤへ追加するコマンドを組み立てる。
-pub(super) fn adding(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> Box<dyn Command> {
-    Box::new(AddEntities::one(name, Entity::new(geom, ctx.layer)))
+///
+/// # Errors
+///
+/// 使えない図形なら断る理由。打った値が有限でも、足し引きした座標は無限大になりうる。入れてしまうと、
+/// 見えず選べない図形が図面に残る。
+pub(super) fn adding(
+    name: &'static str,
+    geom: Geometry,
+    ctx: &ToolCtx<'_>,
+) -> Result<Box<dyn Command>, String> {
+    geom.validate().map_err(|_| TOO_LARGE.to_owned())?;
+    Ok(Box::new(AddEntities::one(
+        name,
+        Entity::new(geom, ctx.layer),
+    )))
 }
 
 /// 図形 1 つを追加して、入力を続ける。
 fn add_one(name: &'static str, geom: Geometry, ctx: &ToolCtx<'_>) -> StepOutcome {
-    StepOutcome::ApplyAndContinue(adding(name, geom, ctx))
+    adding(name, geom, ctx).map_or_else(StepOutcome::Reject, StepOutcome::ApplyAndContinue)
 }
 
 /// 円の半径・直径に使える値か。負の半径でも円の構造体は作れてしまい、画面では形が崩れる。
@@ -35,7 +61,7 @@ pub(super) fn add_one_and_finish(
     geom: Geometry,
     ctx: &ToolCtx<'_>,
 ) -> StepOutcome {
-    StepOutcome::Apply(adding(name, geom, ctx))
+    adding(name, geom, ctx).map_or_else(StepOutcome::Reject, StepOutcome::Apply)
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +280,8 @@ impl Tool for PolylineTool {
             "ここまでの {} 区間を残しました（Ctrl+Z で消せます）",
             poly.segment_count()
         );
-        Some((adding("POLYLINE", Geometry::Polyline(poly), ctx), note))
+        let kept = adding("POLYLINE", Geometry::Polyline(poly), ctx).ok()?;
+        Some((kept, note))
     }
 
     fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {

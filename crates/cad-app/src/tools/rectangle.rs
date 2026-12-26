@@ -5,7 +5,7 @@ use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::{Line, Point2, Polyline};
 use cad_core::Geometry;
 
-use super::draw::{add_one_and_finish, adding};
+use super::draw::{add_one_and_finish, adding, within_range, TOO_LARGE};
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
@@ -253,13 +253,14 @@ impl RectangleTool {
         let first = self.first.ok_or_else(missing)?;
         if let Some(second) = self.second {
             let height = self.height(typed, to).ok_or_else(missing)?;
-            return tilted(first, second, height, radius);
+            return within_range(tilted(first, second, height, radius)?, TOO_LARGE);
         }
         let to = to.ok_or_else(missing)?;
-        match self.way {
+        let made = match self.way {
             Way::Center => rectangle(first + (first - to), to, radius),
             _ => rectangle(first, to, radius),
-        }
+        };
+        within_range(made?, TOO_LARGE)
     }
 
     fn finish(&self, typed: Option<f64>, to: Option<Point2>, ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -273,12 +274,13 @@ impl RectangleTool {
         }
         // 前に決めた半径が残っていることに、描いた後でも気づけるように言う。プロンプトの
         // 値は見落としやすく、小さな角丸は画面でも分かりにくい（Issue #140）。
-        StepOutcome::ApplyAndTell(
-            adding(self.name(), geom, ctx),
-            format!(
-                "角丸の半径 {} で描きました（RECTANGLE の F で変更、0 で角丸なし）",
-                fmt_short(radius)
-            ),
-        )
+        let note = format!(
+            "角丸の半径 {} で描きました（RECTANGLE の F で変更、0 で角丸なし）",
+            fmt_short(radius)
+        );
+        match adding(self.name(), geom, ctx) {
+            Ok(cmd) => StepOutcome::ApplyAndTell(cmd, note),
+            Err(why) => StepOutcome::Reject(why),
+        }
     }
 }

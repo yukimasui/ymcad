@@ -538,3 +538,107 @@ fn pol_is_the_polygon_and_po_is_still_the_polyline() {
     assert_eq!(first("POLY"), Some("POLYLINE"));
     assert_eq!(first("PL"), Some("POLYLINE"));
 }
+
+// ---- 言われたとおりにすると描ける・大きすぎる値 ----------------------------------
+
+/// 断る知らせに出てきた下限を、そのまま打つと描ける。
+#[test]
+fn the_told_least_radius_draws_the_arc() {
+    for (x, y) in [
+        (20.0, 20.0),
+        (10.0, 0.0),
+        (1.0, 3.0),
+        (0.001, 0.002),
+        (7.7, 1234.5),
+    ] {
+        let (mut s, mut doc) = (Session::new(), Document::new());
+        feed(
+            &mut s,
+            &mut doc,
+            &["A", "E", "0,0", &format!("{x},{y}"), "0.0001"],
+        );
+        let why = last_error(&s);
+        let least = why
+            .split_once("届きません。")
+            .and_then(|(_, rest)| rest.split_once(" 以上"));
+        let least = least
+            .unwrap_or_else(|| panic!("下限を言う: {why}"))
+            .0
+            .to_owned();
+        feed(&mut s, &mut doc, &[&least]);
+        assert_eq!(doc.entities().len(), 1, "{least}: {}", last_error(&s));
+    }
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    feed(&mut s, &mut doc, &["A", "E", "0,0", "20,20", "14"]);
+    assert!(
+        last_error(&s).contains("14.1422 以上"),
+        "{}",
+        last_error(&s)
+    );
+}
+
+/// 打った値が大きすぎる・小さすぎるときは、その値のせいだと言う。
+#[test]
+fn a_value_that_makes_a_straight_arc_is_blamed() {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    feed(&mut s, &mut doc, &["A", "E", "0,0", "10,0", "1e200"]);
+    assert!(
+        last_error(&s).contains("半径が大きすぎて"),
+        "{}",
+        last_error(&s)
+    );
+    feed(&mut s, &mut doc, &["A", "0.0000000001"]);
+    assert!(
+        last_error(&s).contains("この中心角では"),
+        "{}",
+        last_error(&s)
+    );
+    assert!(s.has_active_tool() && doc.entities().is_empty());
+}
+
+/// 打った値は有限でも、できる座標が無限大になる形は、図面に入れない。
+#[test]
+fn shapes_too_large_for_the_drawing_are_refused() {
+    for (steps, why) in [
+        (&["POL", "3", "0,0", "C", "1e308"][..], "半径が大きすぎます"),
+        (
+            &["POL", "4", "0,0", "C", "@1e308,1e308"],
+            "半径が大きすぎます",
+        ),
+        (&["POL", "3", "E", "-1e308,0", "1e308,0"], "大きすぎて"),
+        (&["REC", "C", "-1e308,0", "1e308,5"], "大きすぎて"),
+    ] {
+        let (mut s, mut doc) = (Session::new(), Document::new());
+        feed(&mut s, &mut doc, steps);
+        assert!(doc.entities().is_empty(), "{steps:?}");
+        assert!(s.has_active_tool(), "{steps:?}: 打ち直せる");
+        assert!(
+            last_error(&s).contains(why),
+            "{steps:?}: {}",
+            last_error(&s)
+        );
+        assert!(s
+            .preview(Some(p(1.0, 1.0)), &doc)
+            .iter()
+            .all(|g| g.validate().is_ok()));
+    }
+}
+
+/// ロックしたレイヤの線にも接する円を描ける。線は変わらない。
+#[test]
+fn locked_shapes_can_be_touched() {
+    use cad_core::command::SetLayerProperties;
+    let lock = || Box::new(SetLayerProperties::new(cad_core::LayerId::ZERO).locked(true));
+    let (mut s, mut doc) = corner();
+    s.apply_external(lock(), &mut doc);
+    feed(&mut s, &mut doc, &["C", "TTR"]);
+    click(&mut s, &mut doc, 30.0, 0.0);
+    click(&mut s, &mut doc, 0.0, 30.0);
+    feed(&mut s, &mut doc, &["12"]);
+    assert_circle(circle(&doc), 12.0, 12.0, 12.0);
+    feed(&mut s, &mut doc, &["C", "TTT"]);
+    click(&mut s, &mut doc, 30.0, 0.0);
+    click(&mut s, &mut doc, 0.0, 30.0);
+    click(&mut s, &mut doc, 43.0, 43.0);
+    assert_eq!(doc.entities().len(), 5, "{}", last_error(&s));
+}

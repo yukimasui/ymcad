@@ -175,6 +175,37 @@ pub fn fmt_short(v: f64) -> String {
     }
 }
 
+/// 「〜以上（以下）にしてください」と言うときの、正の値。言われた値をそのまま打っても通るように、下限なら
+/// 切り上げ、上限なら切り下げる（四捨五入だと、範囲の外の値を案内してしまう）。
+#[must_use]
+pub fn fmt_limit(v: f64, limit: Limit) -> String {
+    /// [`fmt_num`] で書ける、いちばん細かい差。
+    const STEP: f64 = 0.0001;
+    let is_allowed = |text: &str| {
+        text.parse::<f64>().is_ok_and(|told| match limit {
+            Limit::Least => told >= v,
+            Limit::Most => told <= v && told > 0.0,
+        })
+    };
+    let step = match limit {
+        Limit::Least => STEP,
+        Limit::Most => -STEP,
+    };
+    let told = [fmt_short(v), fmt_short(v + step)];
+    // どちらも外れるのは、4 桁では書けない小さな値か、足しても変わらない大きな値。丸めずに書く。
+    let told = told.into_iter().find(|text| is_allowed(text));
+    told.unwrap_or_else(|| v.to_string())
+}
+
+/// 範囲のどちらの端か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// 下限。
+    Least,
+    /// 上限。
+    Most,
+}
+
 /// [`fmt_short`] で長くなりすぎる値は、指数で表す。幅の決まった欄とプロンプトに使う（`1` の後に 0 が
 /// 300 個並ぶと、画面の外まで広がる）。
 #[must_use]

@@ -10,8 +10,8 @@ use cad_core::snap::{SnapBase, TangentBy};
 use cad_core::{EntityId, Geometry};
 
 use super::draw::{add_one_and_finish, adding, is_size};
-use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
-use crate::properties::fmt_short;
+use super::{EntityPreview, LockedShapes, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
+use crate::properties::{fmt_compact, fmt_limit, Limit};
 
 /// 半径に使えない値を打ったときの案内。
 const BAD_RADIUS: &str = "半径は 0 より大きい値を指定してください";
@@ -78,19 +78,38 @@ fn of_radius(a: &Contact, b: &Contact, radius: f64) -> Result<Circle, String> {
         return Err(BAD_RADIUS.to_owned());
     }
     tangent_of_radius(a, b, radius).ok_or_else(|| {
-        let ranges = tangent_radii(a, b).into_iter().map(|(least, most)| {
-            if most.is_finite() {
-                format!("{} 〜 {}", fmt_short(least), fmt_short(most))
-            } else {
-                format!("{} 以上", fmt_short(least))
-            }
-        });
-        let ranges = ranges.collect::<Vec<_>>().join("か、");
+        let ranges = tangent_radii(a, b);
+        if ranges
+            .iter()
+            .any(|(least, most)| (*least..=*most).contains(&radius))
+        {
+            // 円はあるのに求められないのは、図形に比べて桁違いの値だけ。
+            return "この半径では計算できません。図形に合った大きさの値を指定してください"
+                .to_owned();
+        }
+        let ranges: Vec<String> = ranges.into_iter().map(told_range).collect();
         format!(
-            "半径 {} では、両方に接する円がありません。{ranges}にしてください",
-            fmt_short(radius)
+            "半径 {} では、両方に接する円がありません。{}にしてください",
+            fmt_compact(radius),
+            ranges.join("か、")
         )
     })
+}
+
+/// 使える半径の範囲を言う。端の値をそのまま打っても描ける。
+fn told_range((least, most): (f64, f64)) -> String {
+    let from = fmt_limit(least, Limit::Least);
+    if !most.is_finite() {
+        return format!("{from} 以上");
+    }
+    let to = fmt_limit(most, Limit::Most);
+    let is_empty = matches!((from.parse::<f64>(), to.parse::<f64>()), (Ok(a), Ok(b)) if a > b);
+    if is_empty {
+        // 4 桁の間に収まる狭い範囲。
+        format!("{least} 〜 {most}")
+    } else {
+        format!("{from} 〜 {to}")
+    }
 }
 
 /// 2 つに接し、`through` を通る円。
@@ -158,6 +177,11 @@ impl Tool for CircleTool {
 
     fn takes_point(&self) -> bool {
         !self.wants_entity()
+    }
+
+    /// 接する相手は見るだけなので、ロックしてあっても指せる（下図に接する円を描ける）。
+    fn locked_shapes(&self) -> LockedShapes {
+        LockedShapes::Also
     }
 
     /// 打った半径の円が見えているので、クリックはその円に決める。
@@ -304,7 +328,7 @@ impl Tool for CircleTool {
     fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
         matches!(self.state, CircleState::TouchingRadius { .. }).then(|| {
             match self.touching(cursor, ctx) {
-                Ok(c) => format!("半径 {}", fmt_short(c.radius)),
+                Ok(c) => format!("半径 {}", fmt_compact(c.radius)),
                 Err(why) => why,
             }
         })
@@ -401,13 +425,16 @@ impl CircleTool {
             return StepOutcome::Continue;
         };
         match (made, *by_radius, &picked[..]) {
-            (Some(c), true, _) => StepOutcome::ApplyAndTell(
-                adding("CIRCLE", Geometry::Circle(c), ctx),
-                format!(
+            (Some(c), true, _) => {
+                let note = format!(
                     "この 2 つに接する円の半径は {} に決まるので、そのまま描きました",
-                    fmt_short(c.radius)
-                ),
-            ),
+                    fmt_compact(c.radius)
+                );
+                match adding("CIRCLE", Geometry::Circle(c), ctx) {
+                    Ok(cmd) => StepOutcome::ApplyAndTell(cmd, note),
+                    Err(why) => StepOutcome::Reject(why),
+                }
+            }
             (Some(c), false, _) => Self::finish(c.center, c.radius, ctx),
             (None, true, [first]) => {
                 self.state = CircleState::TouchingRadius {
@@ -421,5 +448,66 @@ impl CircleTool {
                 StepOutcome::Continue
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::Lcg;
+
+    /// 断る知らせに出てくる「〜以上」「〜 〜 〜」の数。
+    fn told(message: &str) -> Vec<f64> {
+        let (_, advice) = message.split_once("がありません。").expect("範囲を言う");
+        let words = advice.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        words.filter_map(|w| w.parse().ok()).collect()
+    }
+
+    /// 断ったときに言う範囲の端は、そのまま打つと描ける。
+    #[test]
+    fn the_told_radii_really_work() {
+        let mut rng = Lcg::new(1303);
+        let mut count = 0;
+        for round in 0..4000 {
+            let mut point = || Point2::new(rng.next_f64(-50.0, 50.0), rng.next_f64(-50.0, 50.0));
+            let (p, q, r) = (point(), point(), point());
+            // 離れた円どうし・中に収まる円・線と円。
+            let inner = Circle::new(p, rng.next_f64(0.01, 8.0));
+            let other = match round % 3 {
+                0 => Geometry::Circle(Circle::new(q, rng.next_f64(0.01, 8.0))),
+                1 => {
+                    let center = p.lerp(q, 0.05);
+                    let slack = rng.next_f64(0.001, 9.0);
+                    let radius = center.dist(p) + inner.radius + slack;
+                    Geometry::Circle(Circle::new(center, radius))
+                }
+                _ => Geometry::Line(Line::new(q, r)),
+            };
+            let (Some(a), Some(b)) = (
+                Contact::of(&Geometry::Circle(inner), p),
+                Contact::of(&other, q),
+            ) else {
+                continue;
+            };
+            for bad in [0.0005, 200.0] {
+                let Err(why) = of_radius(&a, &b, bad) else {
+                    continue;
+                };
+                for radius in told(&why) {
+                    count += 1;
+                    let made = of_radius(&a, &b, radius);
+                    assert!(made.is_ok(), "{round}: {why} → {radius} → {made:?}");
+                }
+            }
+        }
+        assert!(count > 4000, "{count}");
+    }
+
+    /// 4 桁では書けない狭い範囲は、丸めずに言う。
+    #[test]
+    fn a_narrow_range_is_told_without_rounding() {
+        assert_eq!(told_range((1.234_51, 5.678_99)), "1.2346 〜 5.6789");
+        assert_eq!(told_range((1.000_01, 1.000_02)), "1.00001 〜 1.00002");
+        assert_eq!(told_range((20.0, f64::INFINITY)), "20 以上");
     }
 }
