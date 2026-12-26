@@ -14,6 +14,8 @@ const THINNEST_PX: f32 = 0.9;
 const SHORTEST_DASH_PX: f64 = 1.5;
 /// 紙からはみ出した範囲を、紙の辺のこの割合まで見せる。
 const BEYOND_PAPER: f64 = 0.35;
+/// 透明な紙の市松模様の、1 マス [px]。
+const CHECK_PX: f32 = 8.0;
 /// はみ出しの枠の色。
 const OVER: Color32 = Color32::from_rgb(0xff, 0x45, 0x3a);
 
@@ -55,12 +57,34 @@ fn to_screen(view: &Viewport, rect: Aabb) -> egui::Rect {
     )
 }
 
-/// 白い紙と、余白の線。
-pub fn paint_paper(painter: &egui::Painter, view: &Viewport, paper: Paper, margin: f64) {
+/// 白い紙と、余白の線。背景が透明なら、紙を市松模様にする。
+pub fn paint_paper(
+    painter: &egui::Painter,
+    view: &Viewport,
+    paper: Paper,
+    margin: f64,
+    is_clear: bool,
+) {
     let rect = to_screen(view, paper.rect());
     let shadow = Color32::from_black_alpha(90);
     painter.rect_filled(rect.translate(egui::vec2(3.0, 3.0)), 0.0, shadow);
     painter.rect_filled(rect, 0.0, Color32::WHITE);
+    if is_clear {
+        let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        let mut top = rect.top();
+        let mut starts_dark = false;
+        while top < rect.bottom() {
+            let mut left = rect.left() + if starts_dark { 0.0 } else { CHECK_PX };
+            while left < rect.right() {
+                let at = egui::pos2(left, top);
+                let square = egui::Rect::from_min_size(at, egui::Vec2::splat(CHECK_PX));
+                inside.rect_filled(square, 0.0, Color32::from_gray(0xe6));
+                left += 2.0 * CHECK_PX;
+            }
+            top += CHECK_PX;
+            starts_dark = !starts_dark;
+        }
+    }
     if margin > 0.0 && 2.0 * margin < paper.width.min(paper.height) {
         let inside = to_screen(view, paper.rect().expanded(-margin));
         let line = Stroke::new(1.0, Color32::from_gray(0xdc));

@@ -31,6 +31,7 @@ mod dim_follow;
 mod dimension;
 mod dxf_shapes;
 mod editing_mark;
+mod export;
 mod file_dialog;
 mod grid;
 mod grips;

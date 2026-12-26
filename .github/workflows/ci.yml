@@ -72,6 +72,29 @@ jobs:
             exit 1
           fi
 
+      # SVG は PDF と同じ列から書く。大きさ（100mm の辺が 100mm）・紙からのはみ出し・PDF と同じ線と塗りが
+      # 同じ順に入っていることを、別ロジックで見る。壊した SVG は不合格になること。
+      - name: 書き出した SVG を別ロジックで検査
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          for scale in 1 50; do
+            cargo run -q -p cad-core --example write_pdf -- "$out/ruler.svg" "$scale"
+            python3 tools/validate_svg.py "$out/ruler.svg" --paper 420x297 --ruler
+          done
+          cargo run -q -p cad-core --example write_sample -- "$out/sample.svg"
+          cargo run -q -p cad-core --example write_sample -- "$out/sample.pdf"
+          python3 tools/validate_svg.py "$out/sample.svg" --paper 420x297 --same-as "$out/sample.pdf"
+
+          sed 's/L260 /L261 /' "$out/ruler.svg" > "$out/broken.svg"
+          sed 's/420mm/420/; s/297mm/297/' "$out/ruler.svg" > "$out/unitless.svg"
+          for broken in broken unitless; do
+            if python3 tools/validate_svg.py "$out/$broken.svg" --ruler > /dev/null; then
+              echo "::error::validate_svg.py が、壊した SVG（$broken）を合格させました（fail-open）"
+              exit 1
+            fi
+          done
+
       # DXF の文字コードの変換表は生成物。表だけ・作り方だけが直されたことに気づくため、
       # Python の標準のコーデックと、全部の符号位置で比べる（ADR-0070）。
       - name: 文字コードの変換表がコーデックと同じであること

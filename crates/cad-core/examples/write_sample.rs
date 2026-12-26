@@ -9,7 +9,7 @@
 //! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1,text=10,dimension=7,hatch=2
 //! ```
 //!
-//! 拡張子が `.dxf` なら DXF R12、`.pdf` なら A3 横の紙に合わせた PDF として書き出す。
+//! 拡張子が `.dxf` なら DXF R12、`.pdf` / `.svg` なら A3 横の紙に合わせた PDF / SVG として書き出す。
 
 use std::f64::consts::FRAC_PI_2;
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ use cad_core::geom::{
     Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, Polyline, Vec2, Xline,
 };
 use cad_core::layer::LineType;
-use cad_core::pdf::{self, Ink, Paper, Pen, Placed, Sheet, Zoom};
+use cad_core::pdf::{self, Ink, Paper, Pen, Placed, Sheet, SvgSize, Zoom};
 use cad_core::settings::DrawingSettings;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{
@@ -35,7 +35,7 @@ use cad_core::{
 
 fn main() -> ExitCode {
     let Some(arg) = std::env::args().nth(1) else {
-        eprintln!("使い方: write_sample <出力パス（.ymc / .dxf / .pdf）>");
+        eprintln!("使い方: write_sample <出力パス（.ymc / .dxf / .pdf / .svg）>");
         return ExitCode::FAILURE;
     };
     let path = PathBuf::from(arg);
@@ -54,7 +54,11 @@ fn main() -> ExitCode {
     };
 
     let result = if is("pdf") {
-        write_pdf(&doc, &path)
+        on_paper(&doc, &path, |sheet| pdf::write(sheet, "見本"))
+    } else if is("svg") {
+        on_paper(&doc, &path, |sheet| {
+            pdf::write_svg(sheet, "見本", SvgSize::Paper, true).into_bytes()
+        })
     } else if is("dxf") {
         cad_core::dxf::write::write_to_file(&doc, &path).map(|warnings| {
             for w in warnings {
@@ -77,8 +81,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// A3 横に合わせた PDF を書く。
-fn write_pdf(doc: &Document, path: &std::path::Path) -> cad_core::Result<()> {
+/// A3 横の紙に合わせて、`write` の形で書く。
+fn on_paper(
+    doc: &Document,
+    path: &std::path::Path,
+    write: impl Fn(&Sheet) -> Vec<u8>,
+) -> cad_core::Result<()> {
     let area = doc.shown_bbox();
     let paper = Paper::new(420.0, 297.0);
     let placed = Placed::new(area, paper, 10.0, Zoom::Fit, true)
@@ -88,8 +96,7 @@ fn write_pdf(doc: &Document, path: &std::path::Path) -> cad_core::Result<()> {
         ink: Ink::Color,
     };
     let sheet = Sheet::new(doc, placed, pen, false);
-    std::fs::write(path, pdf::write(&sheet, "見本"))
-        .map_err(|e| cad_core::CadError::Io(e.to_string()))
+    std::fs::write(path, write(&sheet)).map_err(|e| cad_core::CadError::Io(e.to_string()))
 }
 
 /// 全変種・全属性・グループ・日本語名を含む図面。

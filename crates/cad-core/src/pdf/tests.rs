@@ -610,3 +610,59 @@ fn right_and_up_stay_right_and_up() {
     assert!(moved.eq_tol(Vec2::new(1.0, 2.0) * placed.factor));
     assert_near(placed.to_model(placed.to_paper(p(3.0, 7.0))), p(3.0, 7.0));
 }
+
+fn svg_text(sheet: &Sheet) -> String {
+    write_svg(sheet, "図 <1> & \u{1}2", SvgSize::Paper, false)
+}
+
+/// 大きさは紙の mm で、上下を裏返して書く。題の記号で壊れない。
+#[test]
+fn the_svg_is_in_millimeters_and_the_right_way_up() {
+    let doc = doc_of([line(0.0, 0.0, 100.0, 50.0)]);
+    let sheet = sheet(&doc, FULL_SIZE);
+    let text = svg_text(&sheet);
+    assert!(text.contains(r#"width="420mm" height="297mm" viewBox="0 0 420 297""#));
+    assert!(text.contains(r#"d="M160 173.5L260 123.5""#), "{text}");
+    assert!(text.contains("<title>図 &lt;1&gt; &amp; 2</title>"));
+    assert!(!text.contains("#ffffff"), "塗らなければ透明");
+    assert!(!text.contains("clip"), "はみ出さなければ切り抜かない");
+
+    let pixels = write_svg(&sheet, "", SvgSize::Pixels(1654, 1169), true);
+    assert!(pixels.contains(r#"width="1654" height="1169" viewBox="0 0 420 297""#));
+    assert!(pixels.contains(r##"<rect width="420" height="297" fill="#ffffff"/>"##));
+}
+
+/// 破線だけ端が平ら。塗りは偶奇。
+#[test]
+fn the_svg_draws_dashes_and_fills_like_the_pdf() {
+    let mut doc = doc_of([hatch(
+        vec![Polyline::rectangle(p(0.0, 0.0), p(40.0, 40.0))],
+        HatchFill::Solid,
+    )]);
+    doc.apply(Box::new(
+        SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Dashed),
+    ))
+    .unwrap();
+    doc.apply(Box::new(AddEntities::many(
+        "ADD",
+        vec![Entity::new(line(0.0, 0.0, 40.0, 40.0), LayerId::ZERO)],
+    )))
+    .unwrap();
+    let text = svg_text(&sheet(&doc, FULL_SIZE));
+    let paths: Vec<&str> = text.lines().filter(|l| l.starts_with("<path")).collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths[0].contains(r#"fill-rule="evenodd""#) && !paths[0].contains("stroke"));
+    let is_dashed = |l: &str| l.contains("stroke-dasharray") && l.contains(r#"linecap="butt""#);
+    assert!(is_dashed(paths[1]), "{}", paths[1]);
+}
+
+/// 選んだ範囲の外へ出る線は、SVG でも切り抜く。
+#[test]
+fn a_chosen_area_is_cut_out_of_the_svg_too() {
+    let doc = doc_of([line(-500.0, 5.0, 500.0, 5.0)]);
+    let area = Aabb::new(p(0.0, 0.0), p(100.0, 10.0));
+    let placed = Placed::new(area, A3, 10.0, FULL_SIZE, true).unwrap();
+    let text = svg_text(&Sheet::new(&doc, placed, PEN, true));
+    assert!(text.contains(r#"<rect x="159.91" y="143.41" width="100.18" height="10.18"/>"#));
+    assert!(text.contains(r#"clip-path="url(#paper)""#), "{text}");
+}

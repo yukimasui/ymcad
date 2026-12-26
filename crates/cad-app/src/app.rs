@@ -24,6 +24,7 @@ use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
 use crate::layer_status;
 use crate::notice::Notice;
+use crate::print::Purpose;
 use crate::properties_panel::{PanelInput, PropertiesPanel};
 use crate::recent::RecentFiles;
 use crate::render;
@@ -2436,10 +2437,10 @@ impl CadApp {
         }
         let is_saving = !leaves && self.session.text_entry().is_some();
         if is_saving && self.session.is_composing() {
-            let next = if matches!(request, PendingAction::Run(FileAction::Print)) {
-                "印刷してください"
-            } else {
-                "保存してください"
+            let next = match request {
+                PendingAction::Run(FileAction::Print) => "印刷してください",
+                PendingAction::Run(FileAction::Export) => "書き出してください",
+                _ => "保存してください",
             };
             let why = format!("変換中です。確定するか Esc で取り消してから{next}");
             self.session.cmdline.error(why);
@@ -2456,17 +2457,24 @@ impl CadApp {
             self.session.keep_drawn(&mut self.doc);
         }
         let outcome = match request {
-            PendingAction::Run(FileAction::Print) if self.files.print().is_picking() => {
+            PendingAction::Run(FileAction::Print | FileAction::Export)
+                if self.files.print().is_picking() =>
+            {
                 // 範囲を選んでいる途中の Ctrl+P は、選ぶのをやめて印刷の窓へ戻る。
                 self.session.cancel();
                 let view = self.viewport.visible_model_rect();
                 self.files.print().picked(None, view);
                 return;
             }
-            PendingAction::Run(FileAction::Print) => {
+            PendingAction::Run(action @ (FileAction::Print | FileAction::Export)) => {
+                let purpose = if action == FileAction::Export {
+                    Purpose::Export
+                } else {
+                    Purpose::Print
+                };
                 let view = self.viewport.visible_model_rect();
                 let can_pick = !self.session.has_active_tool();
-                self.files.open_print(&self.doc, view, can_pick)
+                self.files.open_print(purpose, &self.doc, view, can_pick)
             }
             PendingAction::Run(action) => {
                 let editing = self.session.editing();

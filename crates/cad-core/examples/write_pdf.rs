@@ -1,8 +1,11 @@
 //! 検証用の PDF を書き出す。`tools/validate_pdf.py` に食わせて、紙の上の大きさを画像で測る。
+//! 拡張子が `.svg` なら、同じ図を SVG で書く（`tools/validate_svg.py`）。
 //!
 //! ```sh
 //! cargo run -p cad-core --example write_pdf -- ruler.pdf 50
 //! python3 tools/validate_pdf.py ruler.pdf --paper 420x297 --ruler
+//! cargo run -p cad-core --example write_pdf -- ruler.svg 50
+//! python3 tools/validate_svg.py ruler.svg --paper 420x297 --ruler
 //! ```
 //!
 //! 図は、紙の上で 100mm の正方形と、その真ん中の半径 40mm の円（A3 横の真ん中）。円の中に、穴のある塗りつぶし・
@@ -13,7 +16,7 @@ use std::process::ExitCode;
 
 use cad_core::command::AddEntities;
 use cad_core::geom::{Circle, Hatch, HatchFill, HatchLine, Point2, Polyline};
-use cad_core::pdf::{self, Ink, Paper, Pen, Placed, Ratio, Sheet, Zoom};
+use cad_core::pdf::{self, Ink, Paper, Pen, Placed, Ratio, Sheet, SvgSize, Zoom};
 use cad_core::{Document, Entity, Geometry, LayerId};
 
 fn main() -> ExitCode {
@@ -25,8 +28,15 @@ fn main() -> ExitCode {
         eprintln!("使い方: write_pdf <出力パス> [尺度の分母]");
         return ExitCode::FAILURE;
     };
-    let result = ruler(scale)
-        .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| format!("書けません: {e}")));
+    let bytes = ruler(scale).map(|sheet| {
+        if path.ends_with(".svg") {
+            pdf::write_svg(&sheet, "定規", SvgSize::Paper, true).into_bytes()
+        } else {
+            pdf::write(&sheet, "定規")
+        }
+    });
+    let result =
+        bytes.and_then(|bytes| std::fs::write(path, bytes).map_err(|e| format!("書けません: {e}")));
     if let Err(why) = result {
         eprintln!("{why}");
         return ExitCode::FAILURE;
@@ -35,7 +45,7 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn ruler(scale: f64) -> Result<Vec<u8>, String> {
+fn ruler(scale: f64) -> Result<Sheet, String> {
     let at = |x: f64, y: f64| Point2::new(x * scale, y * scale);
     let square = |x: f64, y: f64, side: f64| Polyline::rectangle(at(x, y), at(x + side, y + side));
     let stripes = |base: f64, spacing: f64| {
@@ -74,5 +84,5 @@ fn ruler(scale: f64) -> Result<Vec<u8>, String> {
         width: 0.18,
         ink: Ink::Black,
     };
-    Ok(pdf::write(&Sheet::new(&doc, placed, pen, false), "定規"))
+    Ok(Sheet::new(&doc, placed, pen, false))
 }
