@@ -1,8 +1,9 @@
 //! 控えて手分けして描いたものが、1 つずつ描いたものと同じ絵になること。
 
 use super::super::{draw_entities, draw_entities_directly};
-use super::{apart, CHUNK};
+use super::apart;
 use crate::editing::EditSession;
+use crate::parallel::CHUNK;
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::drawings::{drawing, side, Contents};

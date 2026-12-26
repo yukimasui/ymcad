@@ -35,6 +35,7 @@ mod layer_status;
 mod name_filter;
 mod nearby;
 mod notice;
+mod parallel;
 mod print;
 mod probe;
 mod properties;

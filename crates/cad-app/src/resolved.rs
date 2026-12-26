@@ -24,8 +24,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::parallel;
 use crate::render::{HatchShapes, Layer};
-use cad_core::component::{self, DefinitionId, Instance, Look, Placement, ShownPart};
+use cad_core::component::{
+    self, DefinitionId, DefinitionTable, Instance, Look, Placement, ShownPart,
+};
 use cad_core::expr::Value;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::layer::{LayerTable, LineType};
@@ -176,31 +179,18 @@ impl ResolvedInstances {
         self.layer = None;
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
-        for (id, entity) in doc.entities().iter() {
-            let Some(outer) = Look::of(entity, layers) else {
-                continue;
-            };
-            let inst = match &entity.geom {
-                Geometry::Instance(inst) => inst,
-                Geometry::Hatch(h) => {
-                    self.hatched.push((id, h.bbox()));
-                    continue;
-                }
-                geom => {
-                    self.lines.push((id, geom.bbox(defs)));
-                    continue;
-                }
-            };
-            let parts = component::shown_contents(inst, outer, defs, layers);
-            let boxes = parts.iter().map(|part| part.geom.bbox(defs));
-            let Some(bounds) = boxes.reduce(Aabb::union) else {
-                continue;
-            };
-            if parts.iter().any(|p| matches!(*p.geom, Geometry::Hatch(_))) {
-                self.hatched.push((id, bounds));
+        let entities: Vec<_> = doc.entities().iter().collect();
+        let found = parallel::in_chunks(entities.len(), |range| {
+            let mut found = Found::default();
+            for (id, entity) in &entities[range] {
+                found.add(*id, entity, defs, layers);
             }
-            self.lines.push((id, bounds));
-            self.map.insert(id, parts);
+            found
+        });
+        for found in found {
+            self.lines.extend(found.lines);
+            self.hatched.extend(found.hatched);
+            self.map.extend(found.contents);
         }
         self.revision = doc.revision();
         self.valid = true;
@@ -247,6 +237,43 @@ impl ResolvedInstances {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.map.len()
+    }
+}
+
+/// 図面の一部から求めたもの。それぞれ [`ResolvedInstances`] の `lines`・`hatched`・`map` に入る。
+#[derive(Default)]
+struct Found {
+    lines: Vec<(EntityId, Aabb)>,
+    hatched: Vec<(EntityId, Aabb)>,
+    contents: Vec<(EntityId, Vec<ShownPart<'static>>)>,
+}
+
+impl Found {
+    fn add(&mut self, id: EntityId, entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) {
+        let Some(outer) = Look::of(entity, layers) else {
+            return;
+        };
+        let inst = match &entity.geom {
+            Geometry::Instance(inst) => inst,
+            Geometry::Hatch(h) => {
+                self.hatched.push((id, h.bbox()));
+                return;
+            }
+            geom => {
+                self.lines.push((id, geom.bbox(defs)));
+                return;
+            }
+        };
+        let parts = component::shown_contents(inst, outer, defs, layers);
+        let boxes = parts.iter().map(|part| part.geom.bbox(defs));
+        let Some(bounds) = boxes.reduce(Aabb::union) else {
+            return;
+        };
+        if parts.iter().any(|p| matches!(*p.geom, Geometry::Hatch(_))) {
+            self.hatched.push((id, bounds));
+        }
+        self.lines.push((id, bounds));
+        self.contents.push((id, parts));
     }
 }
 

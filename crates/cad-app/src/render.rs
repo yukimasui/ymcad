@@ -523,7 +523,7 @@ fn draw_loose_lines(painter: &egui::Painter, vp: &Viewport, geoms: &[Cow<'_, Geo
             draw_plain(ink, vp, g, stroke, LineType::Continuous);
         }
     }
-    if geoms.len() < layer::CHUNK {
+    if geoms.len() < crate::parallel::CHUNK {
         draw(painter, vp, geoms);
         return;
     }

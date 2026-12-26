@@ -15,8 +15,9 @@ use std::ops::Range;
 
 use crate::component::{shown_parts, DefinitionTable};
 use crate::document::Document;
-use crate::entity::{EntityId, Geometry};
+use crate::entity::{Entity, EntityId, Geometry};
 use crate::geom::{Aabb, Point2, Segment};
+use crate::layer::LayerTable;
 
 /// 1 ノードを子へ分割する条件となる要素数の閾値。
 const SPLIT_THRESHOLD: usize = 8;
@@ -186,22 +187,25 @@ impl SpatialIndex {
     #[must_use]
     pub fn build(doc: &Document) -> Self {
         let (defs, layers) = (doc.definitions(), doc.layers());
-        let items: Vec<(EntityId, Aabb)> = doc
-            .entities()
-            .iter()
-            .filter_map(|(id, e)| {
-                let boxes = shown_parts(e, defs, layers).map(|part| snap_bbox(&part.geom, defs));
-                let bbox = boxes.reduce(Aabb::union)?;
-                Some((
-                    id,
-                    match &e.geom {
-                        Geometry::Instance(inst) => bbox.union_point(inst.placement.origin),
-                        _ => bbox,
-                    },
-                ))
-            })
-            .collect();
+        let entities = doc.entities().iter();
+        let items = entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers)?)));
+        Self::from_reaches(items.collect())
+    }
 
+    /// [`Self::build`] で使う `entity` の範囲。見えていなければ `None`。
+    #[must_use]
+    pub fn reach(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> Option<Aabb> {
+        let boxes = shown_parts(entity, defs, layers).map(|part| snap_bbox(&part.geom, defs));
+        let bbox = boxes.reduce(Aabb::union)?;
+        Some(match &entity.geom {
+            Geometry::Instance(inst) => bbox.union_point(inst.placement.origin),
+            _ => bbox,
+        })
+    }
+
+    /// 図形ごとの [`Self::reach`] を求めてあるときの [`Self::build`]。`items` は `EntityId` の昇順。
+    #[must_use]
+    pub fn from_reaches(items: Vec<(EntityId, Aabb)>) -> Self {
         let bounds = items
             .iter()
             .fold(Aabb::EMPTY, |acc, (_, bbox)| acc.union(*bbox));
