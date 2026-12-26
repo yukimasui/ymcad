@@ -58,7 +58,7 @@ pub fn write(sheet: &Sheet, title: &str) -> Vec<u8> {
 fn content(sheet: &Sheet) -> String {
     let mut out = String::new();
     let clip = sheet.clip;
-    // 文字列への書き込みは失敗しない。線の端と角は丸い（ペンで引いたのと同じ）。
+    // 文字列への書き込みは失敗しない。角と、実線の端は丸い（ペンで引いたのと同じ）。
     let _ = writeln!(
         out,
         "{POINTS_PER_MM:.10} 0 0 {POINTS_PER_MM:.10} 0 0 cm\n{} {} {} {} re W n\n1 J 1 j {} w",
@@ -80,7 +80,9 @@ fn content(sheet: &Sheet) -> String {
                 if dashes != wanted {
                     dashes = wanted;
                     let list: Vec<String> = dashes.iter().map(|d| num(*d)).collect();
-                    let _ = writeln!(out, "[{}] 0 d", list.join(" "));
+                    // 破線の端は平ら。丸い端は太さの半分ずつ隙間へ出て、太い線では実線に見える。
+                    let cap = u8::from(dashes.is_empty());
+                    let _ = writeln!(out, "{cap} J [{}] 0 d", list.join(" "));
                 }
                 "S"
             }

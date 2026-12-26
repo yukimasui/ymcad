@@ -461,6 +461,19 @@ fn colors_and_dashes_are_written_only_when_they_change() {
     assert_eq!(text.matches(" 0 d\n").count(), 0);
 }
 
+/// 破線の端は平ら、実線の端は丸い。丸い端の破線は、太い線では隙間が埋まる。
+#[test]
+fn dashes_have_flat_ends() {
+    // 文字は、破線のレイヤでも実線。
+    let text = Geometry::Text(Text::new(p(0.0, 5.0), 5.0, "字"));
+    let mut doc = doc_of([line(0.0, 0.0, 9.0, 0.0), text]);
+    let dashed = SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Dashed);
+    doc.apply(Box::new(dashed)).unwrap();
+    let text = pdf_text(&Sheet::new(&doc, place(&doc, FULL_SIZE), PEN, false));
+    let caps: Vec<&str> = text.lines().filter(|l| l.contains(" J")).collect();
+    assert_eq!(caps, ["1 J 1 j 0.18 w", "0 J [3 2] 0 d", "1 J [] 0 d"]);
+}
+
 /// 目次（xref）の位置は、`tools/validate_pdf.py` が別の実装で調べる。ここでは、書くものが無くても
 /// 紙 1 枚になることだけ。
 #[test]
