@@ -580,14 +580,14 @@ fn a_negative_radius_with_a_bound_center_is_repaired() {
     assert!(matches!(&def.entities[0].geom, Geometry::Arc(a) if a.radius > 0.0));
 }
 
-/// 半径か角度が式で決まる円弧は、片方だけを直すと形が変わるので触らず、残した数を知らせること。
+/// 半径か角度が式で決まる円弧は、片方だけを直すと形が変わるので触らないこと。
+/// 警告もしない（コピーした部品が、貼り付けられなくなる）。
 #[test]
 fn a_negative_radius_with_bound_angles_is_left_alone() {
     let mut bytes = write::write_to_bytes(&build_parametric_doc());
     negate_first(&mut bytes, &[1.0, 0.0, 1.0]);
     let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("1 個は、"), "{warnings:?}");
+    assert_eq!(warnings, Vec::<String>::new());
     let (_, def) = loaded.definitions().iter().next().expect("定義");
     let Geometry::Arc(arc) = &def.entities[1].geom else {
         panic!("円弧のはず");

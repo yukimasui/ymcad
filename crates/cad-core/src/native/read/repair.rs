@@ -164,19 +164,19 @@ fn missing_layers(definitions: &[DefinitionRecord], entities: &[EntityRecord]) -
 /// 負の半径を、同じ形になる正の半径に直す（Issue #155）。
 ///
 /// 負の半径の点は中心の反対側に来るので、円弧は角度も半周回す。半径か角度が式で決まる中身の円弧は、
-/// 片方だけを直すと形が変わるので触らず、残したことを知らせる。
+/// 片方だけを直すと形が変わるので触らない。
+/// 警告もしない（警告のあるものは、貼り付けのとき壊れていると断る）。
 fn negative_radii(
     definitions: &mut [DefinitionRecord],
     entities: &mut [EntityRecord],
-) -> Vec<String> {
-    let (mut count, mut left) = (0, 0);
+) -> Option<String> {
+    let mut count = 0;
     let mut repair = |rec: &mut EntityRecord, is_bound: bool| match &mut rec.geom {
         GeomRecord::Plain(Geometry::Circle(c)) if c.radius < 0.0 => {
             c.radius = -c.radius;
             count += 1;
         }
-        GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 && is_bound => left += 1,
-        GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 => {
+        GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 && !is_bound => {
             a.radius = -a.radius;
             a.start_angle = wrap_2pi(a.start_angle + PI);
             a.end_angle = wrap_2pi(a.end_angle + PI);
@@ -195,19 +195,9 @@ fn negative_radii(
             repair(rec, bound.contains(&at));
         }
     }
-    let mut warnings = Vec::new();
-    if count > 0 {
-        warnings.push(format!(
-            "半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました"
-        ));
-    }
-    if left > 0 {
-        warnings.push(format!(
-            "コンポーネントの中の、半径が負の値の円弧 {left} 個は、半径か角度が式で決まるので直していません。\
-             コンポーネントを編集して、形を確かめてください"
-        ));
-    }
-    warnings
+    (count > 0).then(|| {
+        format!("半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました")
+    })
 }
 
 /// 同じ名前のグループが 2 つあれば、図形の所属を最初のほうへ寄せる。
