@@ -25,6 +25,7 @@ mod context_menu;
 mod corners;
 mod current_layer;
 mod dim_command;
+mod dim_follow;
 mod dimension;
 mod dxf_shapes;
 mod editing_mark;

@@ -19,11 +19,11 @@ use super::redo_ids::{click_model, drawing, enter_edit, errors, run};
 use super::text_entry::{command, commit, double_click};
 use super::{app, frame, hover, key, preedit, press, settle, type_text, CadApp, P1};
 
-fn p(x: f64, y: f64) -> Point2 {
+pub(super) fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
-fn add(h: &mut Harness<'_, CadApp>, shapes: Vec<Geometry>) {
+pub(super) fn add(h: &mut Harness<'_, CadApp>, shapes: Vec<Geometry>) {
     let entities = shapes.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
     let cmd: Box<dyn Command> = Box::new(AddEntities::many("TEST", entities.collect()));
     let app = h.state_mut();
@@ -31,7 +31,7 @@ fn add(h: &mut Harness<'_, CadApp>, shapes: Vec<Geometry>) {
     settle(h);
 }
 
-fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
+pub(super) fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
     let mut h = app();
     h.set_size(egui::vec2(2000.0, 1300.0));
     settle(&mut h);
@@ -49,17 +49,17 @@ fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
     h
 }
 
-fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
+pub(super) fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
     Geometry::Line(Line::new(p(a.0, a.1), p(b.0, b.1)))
 }
 
-fn hover_model(h: &mut Harness<'_, CadApp>, at: Point2) {
+pub(super) fn hover_model(h: &mut Harness<'_, CadApp>, at: Point2) {
     let pos = h.state().viewport.model_to_screen(at);
     hover(h, pos);
 }
 
 /// 図面にある寸法（置いた順）。
-fn dims(h: &Harness<'_, CadApp>) -> Vec<Dimension> {
+pub(super) fn dims(h: &Harness<'_, CadApp>) -> Vec<Dimension> {
     let shapes = drawing(h).into_iter().map(|(_, e)| e.geom);
     shapes
         .filter_map(|g| match g {
@@ -69,11 +69,11 @@ fn dims(h: &Harness<'_, CadApp>) -> Vec<Dimension> {
         .collect()
 }
 
-fn labels(h: &Harness<'_, CadApp>) -> Vec<String> {
+pub(super) fn labels(h: &Harness<'_, CadApp>) -> Vec<String> {
     dims(h).iter().map(Dimension::label).collect()
 }
 
-fn preview(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
+pub(super) fn preview(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
     let app = h.state();
     app.session.preview(app.cursor_model, &app.doc)
 }
@@ -89,7 +89,7 @@ fn sample(h: &Harness<'_, CadApp>) -> Dimension {
     }
 }
 
-fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
+pub(super) fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 

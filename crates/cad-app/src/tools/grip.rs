@@ -123,6 +123,11 @@ impl GripTool {
         &self.targets[0]
     }
 
+    /// `to` で離したら変わる図形と、その形。成り立たない位置では空。
+    pub fn reshaped(&self, to: Point2) -> Vec<(EntityId, Geometry)> {
+        self.moved(to).unwrap_or_default()
+    }
+
     /// `to` へ動かした形の列。どれか 1 つでも成り立たなければ、どの図形のどの理由かを書いた
     /// 文言で `Err`（全部か無しか）。
     fn moved(&self, to: Point2) -> Result<Vec<(EntityId, Geometry)>, String> {

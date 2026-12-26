@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cad_core::command::{FollowDimensions, Picked};
+use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
 use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
@@ -133,6 +133,10 @@ const SELECT_ALL_WORD: &str = "ALL";
 /// 上限で打ち切る。AutoCAD の `GRIPOBJLIMIT` の既定と同じ 100。
 pub const MAX_GRIP_SELECTION: usize = 100;
 
+/// つまみを引いている間、付いてくる寸法も見せる図面の大きさ（図形の数）。毎フレーム全部の図形を見るので、
+/// これより多い図面では、離したときにだけ付いてくる。
+const FOLLOW_PREVIEW_LIMIT: usize = 10_000;
+
 /// コンポーネントの編集に入ったときの案内。
 const EDITING_NOTE: &str = "コンポーネントを編集中です（ENDCOMP で確定）";
 /// コンポーネントの編集を終えたときの案内。
@@ -140,7 +144,7 @@ const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod aim;
-mod dimension_notes;
+pub(crate) mod dimension_notes;
 mod steps;
 mod typing;
 
@@ -386,14 +390,19 @@ impl Session {
         // 終えた図面はファイルと同じ。
         let saved = !doc.is_dirty();
         let untouched = session.leave_untouched(doc);
+        let mut notes = dimension_notes::Notes::default();
         if untouched {
             self.edit_history.undo();
-        } else if let Err(reason) = session.finish(doc) {
-            self.refuse_to_end(&session, &reason, doc);
-            // 編集は続けられるよう、セッションを戻す。
-            self.editing = Some(session);
-            return;
         } else {
+            match session.finish(doc) {
+                Ok(dims) => notes = dims,
+                Err(reason) => {
+                    self.refuse_to_end(&session, &reason, doc);
+                    // 編集は続けられるよう、セッションを戻す。
+                    self.editing = Some(session);
+                    return;
+                }
+            }
             self.edit_history.push(Some(session.clone()), None);
         }
         if saved {
@@ -404,6 +413,7 @@ impl Session {
         } else {
             EDIT_ENDED
         });
+        self.tell_dimensions(notes);
         if let Some(note) = session.moved_to_another_layer(doc) {
             self.cmdline.warn(note);
         }
@@ -754,8 +764,14 @@ impl Session {
         if self.awaiting_selection {
             return Vec::new();
         }
-        let mut shapes = tool.preview(self.aimed(c), &self.ctx(doc));
+        let to = self.aimed(c);
+        let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
+        if self.settings.dimensions_follow && doc.entities().len() <= FOLLOW_PREVIEW_LIMIT {
+            let changed = tool.grip().map(|g| g.reshaped(to)).unwrap_or_default();
+            let followed = dimensions_after(doc, &changed).into_iter();
+            shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
+        }
         shapes
     }
 
@@ -1472,7 +1488,8 @@ impl Session {
             StepOutcome::EditComponent(instance) => {
                 let shown = unseen::Before::new(doc, [instance]);
                 match EditSession::enter(doc, instance) {
-                    Ok(session) => {
+                    Ok(mut session) => {
+                        session.follows = self.settings.dimensions_follow;
                         self.leave_selection();
                         let before = self.editing.replace(session.clone());
                         self.edit_history.push(before, Some(session));
@@ -1575,6 +1592,16 @@ impl Session {
         }
     }
 
+    /// 図形に付いてきた・こなかった寸法のことを言う。
+    fn tell_dimensions(&mut self, notes: dimension_notes::Notes) {
+        if let Some(text) = notes.changed {
+            self.cmdline.info(text);
+        }
+        if let Some(text) = notes.left {
+            self.cmdline.warn_moving_down(text);
+        }
+    }
+
     /// 図面へ適用し、できたかを返す。できなければエラーを出す。
     fn apply(
         &mut self,
@@ -1583,24 +1610,9 @@ impl Session {
         doc: &mut Document,
     ) -> bool {
         let follows = self.settings.dimensions_follow;
-        let mut dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
-        let cmd = if follows {
-            let cmd = FollowDimensions::new(cmd);
-            if let Some(dims) = &mut dims {
-                dims.watch(&cmd);
-            }
-            Box::new(cmd)
-        } else {
-            cmd
-        };
-        let applied = match doc.apply(cmd) {
-            Ok(()) => {
-                if let Some(text) = dims.as_ref().and_then(|d| d.changed(doc)) {
-                    self.cmdline.info(text);
-                }
-                if let Some(text) = dims.as_ref().and_then(|d| d.left_behind()) {
-                    self.cmdline.warn_moving_down(text);
-                }
+        let applied = match dimension_notes::apply(doc, cmd, follows) {
+            Ok(notes) => {
+                self.tell_dimensions(notes);
                 true
             }
             Err(e) => {
