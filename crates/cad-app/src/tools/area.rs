@@ -2,15 +2,16 @@
 //!
 //! 囲まれた所の中か、閉じた図形の線をクリックするたびに、面積と周の長さを答えて合計に足す。図面は変えない。
 
+use std::cmp::Ordering;
 use std::rc::Rc;
 
-use cad_core::geom::tolerance::{eq_len, is_zero_len};
-use cad_core::geom::{Line, Point2, Polyline, RegionError};
+use cad_core::geom::tolerance::{eq_len, is_zero_len, len_tolerance};
+use cad_core::geom::{fill, Line, Point2, Polyline, RegionError};
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::app::PICK_RADIUS_PX;
-use crate::enclosed::{closed_ring, TintKind, Tinted};
+use crate::enclosed::{closed_ring, refusal_text, TintKind, Tinted};
 use crate::properties::fmt_short;
 use crate::render::Tint;
 
@@ -20,6 +21,7 @@ const SHOW_SQUARE_METERS_FROM: f64 = 1_000_000.0;
 const TOO_COMPLEX: &str = "形が複雑すぎて、面積を計算できません";
 const ALREADY_ADDED: &str = "もう測った所です（引くなら S か Shift+クリック）";
 const ALREADY_REMOVED: &str = "もう引いた所です";
+const LEFT_OUT: &str = "ここは始めから抜いてあります";
 const NOT_A_POINT: &str = "測る所の中をクリックしてください";
 
 /// AREA。
@@ -38,6 +40,7 @@ pub struct AreaTool {
 /// 測った所 1 つ。
 #[derive(Debug, Clone)]
 struct Part {
+    place: Place,
     tint: Rc<Tint>,
     /// 面積。いつも 0 以上。
     area: f64,
@@ -48,7 +51,87 @@ struct Part {
 struct Target {
     /// 何を測るか。同じ部屋でも、囲まれた所（島は抜く）と外側の線の図形では面積が違う。
     what: &'static str,
+    place: Place,
     tint: Rc<Tint>,
+}
+
+/// 測る所の決め方。同じ所をもう測ったかを見分けるのに使う。
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    /// この点を囲む所。
+    Around(Point2),
+    /// 図形か、点で囲んだ所。
+    Shape,
+}
+
+impl Target {
+    /// `at` を囲む所。
+    fn around(at: Point2, tint: Rc<Tint>) -> Self {
+        Self {
+            what: "囲まれた所",
+            place: Place::Around(at),
+            tint,
+        }
+    }
+
+    /// `part` と同じ所か。
+    ///
+    /// 囲まれた所の輪は、探し始めた点によって、始まる頂点や島の順が変わる。並びでは比べない。
+    fn is_same(&self, part: &Part) -> bool {
+        match (self.place, part.place) {
+            (Place::Around(at), Place::Around(_)) => fill::is_inside(part.tint.loops(), at),
+            _ => covers_same(&self.tint, &part.tint),
+        }
+    }
+}
+
+impl Part {
+    /// 測った囲まれた所の島の中に、`target` があるか。始めから面積に入っていない。
+    fn leaves_out(&self, target: &Target) -> bool {
+        // 囲まれた所の輪は、外側の輪、島の順に並ぶ。
+        let holes = self.tint.loops().get(1..).unwrap_or_default();
+        let is_region = matches!(self.place, Place::Around(_));
+        is_region
+            && holes
+                .iter()
+                .any(|h| target.is_within(std::slice::from_ref(h)))
+    }
+
+    /// 測った所に、`target` が入っているか。
+    fn includes(&self, target: &Target) -> bool {
+        !self.leaves_out(target) && target.is_within(self.tint.loops())
+    }
+}
+
+impl Target {
+    /// 輪で囲んだ所の中に、すっぽり入っているか。輪に触れているのはよい。
+    fn is_within(&self, loops: &[Polyline]) -> bool {
+        if let Place::Around(at) = self.place {
+            return fill::is_inside(loops, at);
+        }
+        // 頂点だけでは、円の 2 点のように、はみ出しを見落とす。
+        let sides = self.tint.loops().iter().flat_map(Polyline::segments);
+        let mut points = sides.flat_map(|s| [s.start(), s.midpoint()]);
+        points.all(|p| is_on(loops, p) || fill::is_inside(loops, p))
+    }
+}
+
+/// `p` が、どれかの輪の線の上にあるか。
+fn is_on(loops: &[Polyline], p: Point2) -> bool {
+    let near = len_tolerance(p.x, p.y);
+    loops.iter().any(|l| l.dist_to(p) <= near)
+}
+
+/// 同じ形か。頂点の並びと、途中に余分な頂点があるかは問わない。
+fn covers_same(a: &Tint, b: &Tint) -> bool {
+    let (Some(area), Some(other)) = (a.area(), b.area()) else {
+        return false;
+    };
+    let runs_on = |a: &Tint, b: &Tint| {
+        let mut points = a.loops().iter().flat_map(Polyline::points);
+        points.all(|p| is_on(b.loops(), p))
+    };
+    eq_len(area, other) && runs_on(a, b) && runs_on(b, a)
 }
 
 impl AreaTool {
@@ -60,11 +143,11 @@ impl AreaTool {
         !self.parts.is_empty() && (self.is_removing || by_shift)
     }
 
-    /// 測った所と `area` の合計。
-    fn total(&self, area: f64, is_removed: bool) -> f64 {
+    /// 測った所の合計。`next` … これから測る所の面積と、引くか。
+    fn total(&self, next: Option<(f64, bool)>) -> f64 {
         let parts = self.parts.iter().map(|p| (p.area, p.is_removed));
         let (mut added, mut removed) = (0.0, 0.0);
-        for (area, is_removed) in parts.chain([(area, is_removed)]) {
+        for (area, is_removed) in parts.chain(next) {
             *(if is_removed { &mut removed } else { &mut added }) += area;
         }
         // 同じ所を足して引いたときに、丸めの誤差を値として出さない。
@@ -75,8 +158,25 @@ impl AreaTool {
         }
     }
 
-    /// `target` の答え。2 つ目からは合計も。
-    fn describe(&self, target: &Target, is_removed: bool) -> Option<String> {
+    /// `target` を足せない（引けない）理由。同じ所を 2 度は数えない。足した所を引くのと、引いた所を
+    /// 足し直すのはよい。
+    fn refusal(&self, target: &Target, is_removed: bool) -> Option<&'static str> {
+        let same = self.parts.iter().filter(|part| target.is_same(part));
+        let (removed, added): (Vec<_>, Vec<_>) = same.partition(|part| part.is_removed);
+        match added.len().cmp(&removed.len()) {
+            Ordering::Greater => return (!is_removed).then_some(ALREADY_ADDED),
+            Ordering::Less => return is_removed.then_some(ALREADY_REMOVED),
+            Ordering::Equal if !is_removed => return None,
+            Ordering::Equal => {}
+        }
+        // 柱を抜いて測った部屋から、もう 1 回柱を引かない。柱も入る測り方をした所があれば、そこから引く。
+        let mut added = self.parts.iter().filter(|part| !part.is_removed);
+        let is_left_out = added.clone().any(|part| part.leaves_out(target));
+        (is_left_out && !added.any(|part| part.includes(target))).then_some(LEFT_OUT)
+    }
+
+    /// `target` の答え。2 つ目からは、`gap` で区切って合計も。
+    fn describe(&self, target: &Target, is_removed: bool, gap: &str) -> Option<String> {
         let area = target.tint.area()?;
         let sign = if is_removed { "引く " } else { "" };
         let mut text = format!(
@@ -86,31 +186,23 @@ impl AreaTool {
             fmt_short(target.tint.perimeter())
         );
         if !self.parts.is_empty() {
-            text += &format!(" 合計 {}", area_text(self.total(area, is_removed)));
+            let total = self.total(Some((area, is_removed)));
+            text += &format!("{gap}合計 {}", area_text(total));
         }
         Some(text)
     }
 
     /// `target` を測った所に加えて答える。
     fn measure(&mut self, target: Target, is_removed: bool) -> StepOutcome {
-        let (Some(area), Some(answer)) = (target.tint.area(), self.describe(&target, is_removed))
-        else {
+        let answer = self.describe(&target, is_removed, " ");
+        let (Some(area), Some(answer)) = (target.tint.area(), answer) else {
             return StepOutcome::Reject(TOO_COMPLEX.to_owned());
         };
-        // ダブルクリックや 2 回目のクリックで、同じ所を 2 度数えない。
-        let same = self.parts.iter();
-        let same = same.filter(|p| p.tint.loops() == target.tint.loops());
-        let count = |removed| same.clone().filter(|p| p.is_removed == removed).count();
-        match (is_removed, count(false).cmp(&count(true))) {
-            (false, std::cmp::Ordering::Greater) => {
-                return StepOutcome::Reject(ALREADY_ADDED.to_owned())
-            }
-            (true, std::cmp::Ordering::Less) => {
-                return StepOutcome::Reject(ALREADY_REMOVED.to_owned())
-            }
-            _ => {}
+        if let Some(why) = self.refusal(&target, is_removed) {
+            return StepOutcome::Reject(why.to_owned());
         }
         self.parts.push(Part {
+            place: target.place,
             tint: target.tint,
             area,
             is_removed,
@@ -158,31 +250,27 @@ impl AreaTool {
             return figure(id, ctx);
         }
         if let Some(tint) = ctx.enclosed.under_cursor() {
-            return Some(Target {
-                what: "囲まれた所",
-                tint,
-            });
+            return Some(Target::around(cursor, tint));
         }
         let is_open = ctx.enclosed.is_open();
         is_open.then(|| hatch_around(cursor, ctx)).flatten()
     }
 }
 
-/// 面積の表示。大きければ ㎡ も。
+/// 面積の表示。大きければ ㎡ も添え、桁を数えやすいように小数は省く。
 fn area_text(area: f64) -> String {
-    let text = fmt_short(area);
     if area.abs() < SHOW_SQUARE_METERS_FROM {
-        return text;
+        return fmt_short(area);
     }
-    format!("{text}（{:.2} ㎡）", area / SHOW_SQUARE_METERS_FROM)
+    format!("{area:.0}（{:.2} ㎡）", area / SHOW_SQUARE_METERS_FROM)
 }
 
 /// 測れない理由と、次にすること。
-fn refusal(why: &RegionError) -> String {
+fn why_open(why: &RegionError) -> String {
+    let text = refusal_text(why);
     match why {
-        RegionError::Open { gap: Some(gap) } => format!("{why}（幅 {}）", fmt_short(gap.width())),
-        RegionError::Open { gap: None } => format!("{why}（P で、点を順に指して測れます）"),
-        _ => why.to_string(),
+        RegionError::Open { gap: None } => format!("{text}（P で、点を順に指して測れます）"),
+        _ => text,
     }
 }
 
@@ -194,6 +282,7 @@ fn polygon(corners: Vec<Point2>) -> Option<Target> {
     }
     Some(Target {
         what: "点で囲んだ所",
+        place: Place::Shape,
         tint: Rc::new(Tint::new(vec![shape])),
     })
 }
@@ -206,7 +295,8 @@ fn figure(id: EntityId, ctx: &ToolCtx<'_>) -> Option<Target> {
         geom => ("閉じた図形", vec![closed_ring(geom)?]),
     };
     let tint = ctx.enclosed.tint_of(id, ctx.doc, loops);
-    Some(Target { what, tint })
+    let place = Place::Shape;
+    Some(Target { what, place, tint })
 }
 
 /// 線で囲まれていない所にある塗り。重なっていれば、いちばん上に見えているもの。
@@ -288,16 +378,13 @@ impl Tool for AreaTool {
         let is_removed = self.removes(ctx);
         match input {
             StepInput::Point(at) => match ctx.enclosed.find(at, ctx.doc) {
-                Ok(tint) => {
-                    let what = "囲まれた所";
-                    self.measure(Target { what, tint }, is_removed)
-                }
+                Ok(tint) => self.measure(Target::around(at, tint), is_removed),
                 Err(why) => match hatch_around(at, ctx) {
                     Some(target) => {
                         ctx.enclosed.forget_gap();
                         self.measure(target, is_removed)
                     }
-                    None => StepOutcome::Reject(refusal(&why)),
+                    None => StepOutcome::Reject(why_open(&why)),
                 },
             },
             StepInput::Entity { id, .. } => match figure(id, ctx) {
@@ -341,10 +428,13 @@ impl Tool for AreaTool {
                 TintKind::Added
             },
         });
+        let is_removed = self.removes(ctx);
         let target = cursor.and_then(|c| self.target_under(c, ctx));
+        // クリックしても足されない（引かれない）所は塗らない。
+        let target = target.filter(|t| self.refusal(t, is_removed).is_none());
         let target = target.map(|t| Tinted {
             tint: t.tint,
-            kind: if self.removes(ctx) {
+            kind: if is_removed {
                 TintKind::Removed
             } else {
                 TintKind::Pointed
@@ -366,6 +456,15 @@ impl Tool for AreaTool {
 
     fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
         let target = self.target_under(cursor, ctx)?;
-        self.describe(&target, self.removes(ctx))
+        let is_removed = self.removes(ctx);
+        let Some(why) = self.refusal(&target, is_removed) else {
+            return self.describe(&target, is_removed, "\n");
+        };
+        let total = format!("合計 {}", area_text(self.total(None)));
+        Some(if why == LEFT_OUT {
+            format!("{why}\n{total}")
+        } else {
+            total
+        })
     }
 }

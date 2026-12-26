@@ -198,6 +198,9 @@ pub struct RegionIndex {
     net: Net,
     /// 直前に使った、許すすき間での輪。
     faces: Faces,
+    /// 覚えた節を全部忘れた回数。
+    #[cfg(test)]
+    forgotten: usize,
 }
 
 /// 1 回の探索で求める節の数の上限（長い線が 1 万本交わる図面では、全部で数千万になる）。超えたらあきらめる。
@@ -235,6 +238,8 @@ impl RegionIndex {
             net: Net::new(&lines),
             faces: Faces::new(0),
             is_linked: false,
+            #[cfg(test)]
+            forgotten: 0,
             lines,
         }
     }
@@ -298,6 +303,10 @@ impl RegionIndex {
     }
 
     fn forget(&mut self) {
+        #[cfg(test)]
+        {
+            self.forgotten += 1;
+        }
         self.net = Net::new(&self.lines);
         self.faces = Faces::new(self.faces.links);
     }

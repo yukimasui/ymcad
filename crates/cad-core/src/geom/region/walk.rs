@@ -139,8 +139,7 @@ impl<'a> Finder<'a> {
                 }
                 if with_islands {
                     // 光線が当たった島も、この輪の中にある。
-                    self.find_islands(outer, &mut holes);
-                    if self.net.is_over() {
+                    if !self.find_islands(outer, &mut holes) {
                         return Outcome::TooComplex;
                     }
                 }
@@ -542,18 +541,21 @@ impl<'a> Finder<'a> {
 
     // --- 島 ---------------------------------------------------------------
 
-    /// `outer` の中にある、まだ見ていない島を足す。
+    /// `outer` の中にある、まだ見ていない島を足す。節が多すぎて途中でやめたら偽。
     ///
     /// 左端の順に見る。ほかの島の中にある線より、その島のほうが必ず左にあるので、線の左端が見つけた島の
     /// 中になければ、いま探している所に面している。
-    fn find_islands(&mut self, outer: &Ring, holes: &mut Vec<Shared<Ring>>) {
+    fn find_islands(&mut self, outer: &Ring, holes: &mut Vec<Shared<Ring>>) -> bool {
         let lines = self.lines;
         let b = outer.bounds;
         let first = lines.by_left.partition_point(|(p, _)| p.x < b.min.x);
         // 左から見ていくので、右端を過ぎた島はもう見なくてよい。
         let mut open: Vec<Shared<Ring>> = holes.clone();
         for (leftmost, i) in &lines.by_left[first..] {
-            if leftmost.x > b.max.x || self.net.is_over() {
+            if self.net.is_over() {
+                return false;
+            }
+            if leftmost.x > b.max.x {
                 break;
             }
             let bounds = &lines.curves[*i].bounds;
@@ -578,10 +580,16 @@ impl<'a> Finder<'a> {
             if is_known {
                 continue;
             }
-            if let Walk::Closed(rings) = self.walk(start) {
-                holes.extend(rings.holes.iter().cloned());
-                open.extend(rings.holes.iter().cloned());
+            match self.walk(start) {
+                Walk::Closed(rings) => {
+                    holes.extend(rings.holes.iter().cloned());
+                    open.extend(rings.holes.iter().cloned());
+                }
+                // 島を抜かずに答えない。前に断った所なら、節を求め直さずにここで分かる。
+                Walk::TooComplex => return false,
+                Walk::Unbounded | Walk::Broken => {}
             }
         }
+        !self.net.is_over()
     }
 }

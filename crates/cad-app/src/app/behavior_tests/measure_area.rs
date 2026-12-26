@@ -120,7 +120,8 @@ fn clicking_rooms_adds_them_up() {
     hover_at(&mut h, p(300.0, 150.0));
     assert_eq!(tints(&h), 2);
     let total = format!("{RIGHT} 合計 29685.8407");
-    assert_eq!(readout(&h).as_deref(), Some(total.as_str()));
+    let beside = total.replace(" 合計", "\n合計");
+    assert_eq!(readout(&h), Some(beside));
     click_at(&mut h, p(300.0, 150.0));
     assert_eq!(answers(&h), [LEFT, &total]);
 
@@ -157,6 +158,130 @@ fn rooms_can_be_taken_off_and_steps_undone() {
     assert!(last.ends_with("合計 20000"), "{last}");
 }
 
+/// 同じ部屋は、どこをクリックしても 2 度数えない。囲まれた所の輪は、探し始めた点で並びが変わる。クリックした
+/// 後も同じ部屋にいる間は、今の合計だけを見せて、足す色で塗らない。
+#[test]
+fn the_same_room_is_never_counted_twice() {
+    let columns = [30.0, 70.0].map(|x| Geometry::Circle(Circle::new(p(x, 50.0), 5.0)));
+    let room = Geometry::Polyline(Polyline::rectangle(p(0.0, 0.0), p(100.0, 100.0)));
+    let mut h = with([room].into_iter().chain(columns));
+    let (first, second) = (p(50.0, 42.0), p(10.0, 42.0));
+    let area = "9842.9204";
+    let refused = "もう測った所です（引くなら S か Shift+クリック）";
+    // すぐ次に・囲まれていない所をクリックした後に・`P` から戻った後に。
+    let detours: [&[&str]; 3] = [
+        &[],
+        &["150,50"],
+        &["P", "120,0", "140,0", "140,20", "", "U", "U", "U", "U", "U"],
+    ];
+    for detour in detours {
+        run(&mut h, "AA");
+        click_at(&mut h, first);
+        let before = answers(&h).len();
+        assert_eq!(readout(&h), Some(format!("合計 {area}")), "{detour:?}");
+        assert_eq!(tints(&h), 1);
+        for text in detour {
+            run(&mut h, text);
+        }
+        let after = answers(&h).len();
+        assert_eq!(after - before, usize::from(detour.len() > 1), "{detour:?}");
+        for at in [second, first, second] {
+            hover_at(&mut h, at);
+            assert_eq!(
+                readout(&h),
+                Some(format!("合計 {area}")),
+                "{detour:?} {at:?}"
+            );
+            assert_eq!(tints(&h), 1);
+            click_at(&mut h, at);
+            assert_eq!(errors(&h).last().map(String::as_str), Some(refused));
+        }
+        assert_eq!(answers(&h).len(), after);
+
+        // 足した所は、別の点からでも引ける。引いたら、また足せる。
+        shift_click_at(&mut h, second);
+        let last = answers(&h).pop().expect("答え");
+        assert!(
+            last.starts_with("引く ") && last.ends_with(" 合計 0"),
+            "{last}"
+        );
+        run(&mut h, "S");
+        click_at(&mut h, first);
+        assert!(answers(&h)
+            .pop()
+            .is_some_and(|a| a.ends_with("合計 -9842.9204")));
+        click_at(&mut h, second);
+        assert_eq!(
+            errors(&h).last().map(String::as_str),
+            Some("もう引いた所です")
+        );
+        press(&mut h, egui::Key::Escape);
+    }
+}
+
+/// 部屋を測ったときに抜けている柱は、もう 1 回は引かない。柱も入る測り方（輪郭の図形）をしたとき、柱も足して
+/// あるとき、隣の部屋は引ける。
+#[test]
+fn a_column_left_out_from_the_start_is_not_taken_off_again() {
+    let square = |x: f64| Geometry::Polyline(Polyline::rectangle(p(x, 100.0), p(x + 100.0, 200.0)));
+    let column = Geometry::Circle(Circle::new(p(150.0, 150.0), 10.0));
+    let mut h = with([square(100.0), column, square(200.0)]);
+    let last = |h: &Harness<'_, CadApp>| answers(h).pop().expect("答え");
+    run(&mut h, "AA");
+    click_at(&mut h, p(120.0, 120.0));
+    run(&mut h, "S");
+    // 柱の中と、柱の線の上。
+    for at in [p(150.0, 150.0), p(160.0, 150.0)] {
+        hover_at(&mut h, at);
+        let expected = "ここは始めから抜いてあります\n合計 9685.8407";
+        assert_eq!(readout(&h).as_deref(), Some(expected));
+        assert_eq!(tints(&h), 1);
+        click_at(&mut h, at);
+        let error = errors(&h).pop();
+        assert_eq!(error.as_deref(), Some("ここは始めから抜いてあります"));
+    }
+    assert_eq!(answers(&h).len(), 1);
+    click_at(&mut h, p(250.0, 150.0));
+    assert!(last(&h).ends_with("合計 -314.1593"), "{}", last(&h));
+    // 柱も足せば、それは引ける。
+    run(&mut h, "A");
+    click_at(&mut h, p(150.0, 150.0));
+    shift_click_at(&mut h, p(160.0, 150.0));
+    assert!(last(&h).ends_with("合計 -314.1593"), "{}", last(&h));
+    press(&mut h, egui::Key::Escape);
+
+    run(&mut h, "AA");
+    click_at(&mut h, p(100.0, 130.0));
+    assert!(last(&h).starts_with("閉じた図形 面積 10000 "));
+    shift_click_at(&mut h, p(150.0, 150.0));
+    assert!(last(&h).ends_with("合計 9685.8407"), "{}", last(&h));
+}
+
+/// 島の無い部屋は、中を指しても、輪郭の図形を指しても同じ所。
+#[test]
+fn a_room_and_its_outline_are_the_same_place() {
+    let room = Polyline::rectangle(p(100.0, 100.0), p(200.0, 200.0));
+    let mut h = with([Geometry::Polyline(room)]);
+    run(&mut h, "AA");
+    click_at(&mut h, p(150.0, 150.0));
+    click_at(&mut h, p(100.0, 130.0));
+    assert_eq!(answers(&h), ["囲まれた所 面積 10000 周の長さ 400"]);
+    assert_eq!(errors(&h).len(), 1);
+}
+
+/// 丸い部屋の壁に柱が内から触れていても、面積は正確。輪から求め直すと、弦で近似する分がずれる。
+#[test]
+fn a_column_touching_a_round_wall_does_not_blur_the_area() {
+    // 中心どうしの距離は 400。
+    let circles = [(500.0, 500.0, 500.0), (740.0, 820.0, 100.0)];
+    let circles = circles.map(|(x, y, r)| Geometry::Circle(Circle::new(p(x, y), r)));
+    let mut h = with(circles);
+    run(&mut h, "AA");
+    run(&mut h, "300,300");
+    let answer = answers(&h).pop().expect("答え");
+    assert!(answer.contains("面積 753982.2369 "), "{answer}");
+}
+
 /// 線の上なら、その図形。中の島は抜かない。塗りは縁を指したときだけで、中では囲まれた所。線の無い所に
 /// ある塗りは、中でも測れる。
 #[test]
@@ -188,7 +313,9 @@ fn a_figure_is_measured_by_its_line() {
         assert_eq!(answers(&h).last().map(String::as_str), Some(expected));
         run(&mut h, "U");
     }
-    // ロックしたレイヤの図形も測れる。
+    // ロックしたレイヤの図形も測れる。ふつうの線が重なっていても。
+    let over = wall(100.0, 100.0, 100.0, 200.0);
+    add(&mut h.state_mut().doc, vec![over]);
     let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
     let app = h.state_mut();
     app.doc.apply(Box::new(lock)).expect("ロックできる");
@@ -253,13 +380,13 @@ fn an_open_place_is_measured_point_by_point() {
 fn a_large_area_is_also_told_in_square_meters() {
     let mut h = with([Geometry::Polyline(Polyline::rectangle(
         p(0.0, 0.0),
-        p(3640.0, 2730.0),
+        p(3640.0, 2730.1),
     ))]);
     run(&mut h, "AA");
     run(&mut h, "1000,1000");
     assert_eq!(
         answers(&h),
-        ["囲まれた所 面積 9937200（9.94 ㎡） 周の長さ 12740"]
+        ["囲まれた所 面積 9937564（9.94 ㎡） 周の長さ 12740.2"]
     );
 }
 

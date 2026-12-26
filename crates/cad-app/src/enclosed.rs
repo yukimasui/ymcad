@@ -18,6 +18,7 @@ use cad_core::component::shown_parts;
 use cad_core::geom::{fill, Gap, Point2, PolyVertex, Polyline, RegionError, RegionIndex, Vec2};
 use cad_core::{Document, EntityId, Geometry};
 
+use crate::properties::fmt_short;
 use crate::render::Tint;
 
 /// つながっているとみなす、すき間の幅。
@@ -43,6 +44,14 @@ pub enum TintKind {
     Added,
     /// 引いた所。
     Removed,
+}
+
+/// 囲まれた所が見つからない理由。すき間が見つかっていれば、その幅も。
+pub fn refusal_text(why: &RegionError) -> String {
+    match why {
+        RegionError::Open { gap: Some(gap) } => format!("{why}（幅 {}）", fmt_short(gap.width())),
+        _ => why.to_string(),
+    }
 }
 
 /// 閉じた図形（ポリライン・円）なら、その輪。
@@ -152,7 +161,7 @@ impl Enclosed {
         let started = Instant::now();
         let found = state.walls(doc).preview(at, ALLOWED_GAP);
         state.is_heavy = started.elapsed() > HEAVY;
-        state.shown = found.map(|shape| Rc::new(Tint::new(shape.into_loops())));
+        state.shown = found.map(|shape| Rc::new(Tint::of_region(shape)));
         state.is_settled = true;
         #[cfg(test)]
         {
@@ -178,7 +187,7 @@ impl Enclosed {
             Err(RegionError::Open { gap }) => *gap,
             _ => None,
         };
-        found.map(|shape| Rc::new(Tint::new(shape.into_loops())))
+        found.map(|shape| Rc::new(Tint::of_region(shape)))
     }
 
     /// カーソルの所が囲まれていないと分かったか。まだ探していなければ偽。

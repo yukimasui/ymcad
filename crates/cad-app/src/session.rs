@@ -1978,8 +1978,7 @@ impl Session {
         let free = picker.pick_usable(doc, model, pick_tolerance, &usable);
         free.or_else(|| {
             let is_wanted = tool.locked_shapes() == LockedShapes::Also;
-            let locked = is_wanted.then(|| picker.pick_locked(doc, model, pick_tolerance))?;
-            locked.filter(|id| doc.entities().get(*id).is_some_and(usable))
+            is_wanted.then(|| picker.pick_usable_locked(doc, model, pick_tolerance, &usable))?
         })
     }
 

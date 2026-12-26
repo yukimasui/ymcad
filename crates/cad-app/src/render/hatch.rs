@@ -11,7 +11,7 @@ use super::{draw_clipped_segment, draw_polyline, PREVIEW_COLOR, REMOVED_COLOR, S
 use crate::enclosed::TintKind;
 use crate::viewport::Viewport;
 use cad_core::geom::fill::{self, Trapezoid};
-use cad_core::geom::{Aabb, Gap, Hatch, HatchFill, Line, Point2, Polyline};
+use cad_core::geom::{Aabb, Gap, Hatch, HatchFill, Line, Point2, Polyline, RegionShape};
 use cad_core::layer::LineType;
 use cad_core::EntityId;
 
@@ -255,6 +255,15 @@ impl Tint {
             hatch: Hatch { loops, fill },
             built: RefCell::default(),
             area: OnceCell::new(),
+        }
+    }
+
+    /// 囲まれた所。面積は `region` のものを使う（輪が互いに触れていると、輪から求め直した値はわずかにずれる）。
+    pub fn of_region(region: RegionShape) -> Self {
+        let area = OnceCell::from(Some(region.area()));
+        Self {
+            area,
+            ..Self::new(region.into_loops())
         }
     }
 

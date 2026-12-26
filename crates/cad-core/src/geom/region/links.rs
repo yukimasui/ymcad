@@ -1,6 +1,8 @@
 //! 開いた端から、いちばん近い相手へのつなぎ。
 
-use super::{Curve, Gap, Lines};
+use std::cell::Cell;
+
+use super::{overlaps, Curve, Gap, Lines};
 use crate::geom::trim::meet::{along, is_on, Blade};
 use crate::geom::{Aabb, Point2, Segment};
 
@@ -79,8 +81,12 @@ impl Around {
             let (la, lb) = (index.curves[a].length, index.curves[b].length);
             la.total_cmp(&lb).then(b.cmp(&a)).is_gt()
         };
-        index.near(Aabb::new(p, p).expanded(index.join), false, |j| {
-            if j == i || index.curves[j].blade.dist_to(p) > index.join {
+        let bounds = Aabb::new(p, p).expanded(index.join);
+        // 枝分かれと分かり、覚える分もそろったら、残りは見ない。1 点に何千本も集まる図面がある。
+        let is_done = Cell::new(false);
+        let reaches = |b: &Aabb| !is_done.get() && overlaps(b, &bounds);
+        index.visit(reaches, false, |j| {
+            if is_done.get() || j == i || index.curves[j].blade.dist_to(p) > index.join {
                 return;
             }
             if around.touching.len() < FEW && !around.touching.contains(&j) {
@@ -99,6 +105,7 @@ impl Around {
             } else if around.ways.len() < 2 {
                 around.ways.push(j);
             }
+            is_done.set(around.ways.len() == 2 && around.touching.len() == FEW);
         });
         around
     }

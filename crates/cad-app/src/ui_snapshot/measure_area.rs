@@ -54,6 +54,9 @@ fn ui_snapshot_measure_area() {
     type_text(&mut h, "S");
     h.key_press(egui::Key::Enter);
     h.run_steps(STEPS);
+    // 始めから抜けている柱は、引けない。
+    hover(&mut h, column);
+    shot(&mut h, "area_left_out");
     let right = at(&h, 4700.0, 900.0);
     click(&mut h, right);
     let open = at(&h, 8000.0, 1500.0);

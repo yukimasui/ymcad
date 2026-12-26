@@ -454,6 +454,13 @@ fn a_huge_grid_gives_up_instead_of_freezing() {
         Err(RegionError::TooComplex)
     );
     assert_eq!(index.net.size(), size);
+    // 枠に面した所からは、格子が島になる。島を抜けないなら答えず、そこでも求め直さない。
+    let beside = p(f64::from(count) + 5.0, 300.0);
+    let mut index = RegionIndex::new(&g);
+    assert_eq!(index.find(beside, 0.0), Err(RegionError::TooComplex));
+    let near = p(beside.x + 1.0, 302.0);
+    assert_eq!(index.find(near, 0.0), Err(RegionError::TooComplex));
+    assert_eq!(index.forgotten, 0);
     // 升目の中なら、すぐに見つかる。
     let cell = index.find(p(500.0, 500.0), 0.0).unwrap();
     assert!((cell.area() - 1.0).abs() < CLOSE);
