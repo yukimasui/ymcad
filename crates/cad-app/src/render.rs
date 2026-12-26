@@ -14,14 +14,21 @@ use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, Look};
 use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
-use cad_core::layer::{AciColor, LineType};
+use cad_core::layer::{AciColor, LayerTable, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
-use cad_core::{Document, EntityId, Geometry};
+use cad_core::{Document, Entity, EntityId, Geometry};
+use std::collections::BTreeMap;
 
 mod curve;
 mod dimension;
 mod hatch;
+mod ink;
+mod layer;
 mod text;
+
+use ink::{Ink, InkOptions, MeshInk};
+pub use layer::Layer;
+use layer::LayerKey;
 
 pub use hatch::{draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
 
@@ -264,6 +271,8 @@ impl Palette {
 ///
 /// 見えていない図形と、画面外の図形は描かない。
 ///
+/// 描いた結果は `resolved` に控える。図面・見ている所・選択が前と同じなら、控えを渡すだけになる。
+///
 /// `resolved` はコンポーネントインスタンスの、見えている中身のキャッシュ。
 /// インスタンスは中身を持たないので、これを通さないと描けない。
 /// `background` はキャンバスの背景色。沈む色を読める明るさへ寄せる（[`AciColor::rgb_on`]）。
@@ -276,58 +285,141 @@ pub fn draw_entities(
     editing: Option<&EditSession>,
     background: egui::Color32,
 ) {
-    let view = vp.visible_model_rect();
-    if view.is_empty() {
+    if vp.visible_model_rect().is_empty() {
         return;
     }
-    // 線幅ぶんだけ広げてカリングする。境界上の要素が消えないように。
-    let cull = view.expanded(vp.px_to_model_len(SELECTED_STROKE_PX));
-    let mut palette = Palette::on(background);
-
-    // 展開結果はループの前に 1 回だけ用意する。ループの中で `&mut` を取ると
-    // `Document` の借用と衝突し、毎フレーム複製する羽目になる。
     resolved.refresh(doc);
+    let key = LayerKey {
+        viewport: *vp,
+        selection: selection.revision(),
+        is_editing: editing.is_some(),
+        hidden: resolved.hidden(),
+        background,
+        ink: InkOptions::of(painter),
+    };
+    if let Some(shapes) = resolved.layer().and_then(|layer| layer.shapes_for(&key)) {
+        painter.extend(shapes.iter().cloned());
+        return;
+    }
+    let sheet = Sheet::new(doc, vp, selection, editing, background);
+    let ink = MeshInk::new(key.ink);
+    sheet.draw_fills(&ink, doc, resolved);
+    let mut shapes = ink.finish();
+    let seen: Vec<_> = resolved.lines_in(&sheet.cull, doc).collect();
+    let contents = &*resolved;
+    shapes.extend(layer::draw_in_parallel(
+        seen.len(),
+        key.ink,
+        |range, ink| {
+            sheet.draw_lines(ink, contents, &seen[range]);
+        },
+    ));
+    painter.extend(shapes.iter().cloned());
+    resolved.keep_layer(Layer::new(key, shapes));
+}
 
-    let mut stroke_of = |id: EntityId, look: Look| {
-        if selection.contains(id) {
+/// 控えも手分けもせずに、[`draw_entities`] と同じものを 1 つずつ `painter` に描く。描いたものを調べる
+/// テストと、控えを確かめるテストに使う。
+#[cfg(test)]
+pub fn draw_entities_directly(
+    painter: &egui::Painter,
+    doc: &Document,
+    vp: &Viewport,
+    selection: &Selection,
+    resolved: &mut ResolvedInstances,
+    editing: Option<&EditSession>,
+    background: egui::Color32,
+) {
+    resolved.refresh(doc);
+    let sheet = Sheet::new(doc, vp, selection, editing, background);
+    sheet.draw_fills(painter, doc, resolved);
+    let seen: Vec<_> = resolved.lines_in(&sheet.cull, doc).collect();
+    sheet.draw_lines(painter, resolved, &seen);
+}
+
+/// 図面のエンティティを描くときの決まり。
+///
+/// `Document` は、やり直しの履歴があって別のスレッドに渡せないので、要るものだけを持つ。
+struct Sheet<'a> {
+    vp: &'a Viewport,
+    /// 描く範囲。境界上の要素が消えないように、線幅ぶんだけ広げてある。
+    cull: Aabb,
+    layers: &'a LayerTable,
+    selected: &'a BTreeMap<EntityId, u64>,
+    editing: Option<&'a EditSession>,
+    background: egui::Color32,
+}
+
+impl<'a> Sheet<'a> {
+    fn new(
+        doc: &'a Document,
+        vp: &'a Viewport,
+        selection: &'a Selection,
+        editing: Option<&'a EditSession>,
+        background: egui::Color32,
+    ) -> Self {
+        Self {
+            vp,
+            cull: vp
+                .visible_model_rect()
+                .expanded(vp.px_to_model_len(SELECTED_STROKE_PX)),
+            layers: doc.layers(),
+            selected: selection.ids(),
+            editing,
+            background,
+        }
+    }
+
+    fn stroke_of(&self, palette: &mut Palette, id: EntityId, look: Look) -> egui::Stroke {
+        if self.selected.contains_key(&id) {
             return egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR);
         }
         let base = palette.color(look.color);
         // コンポーネントを編集している間は、**編集の対象外を淡くする**。
         // モーダルにせずに「いまどこを触っているか」を示すための唯一の手がかり。
-        let dimmed = editing.is_some_and(|s| !s.contains(id));
+        let dimmed = self.editing.is_some_and(|s| !s.contains(id));
         let color = if dimmed {
             base.gamma_multiply(DIMMED_ALPHA)
         } else {
             base
         };
         egui::Stroke::new(ENTITY_STROKE_PX, color)
-    };
+    }
 
-    // 塗りは、いつもほかの図形の下に敷く。
-    let mut shapes = resolved.take_hatch_shapes();
-    shapes.begin_frame();
-    for &id in resolved.hatched() {
-        let Some(entity) = doc.entities().get(id) else {
-            continue;
-        };
-        let parts = resolved.shown_in(&cull, id, entity, doc);
-        for (part, (geom, look)) in parts.enumerate() {
-            if let Geometry::Hatch(h) = geom {
-                let stroke = stroke_of(id, look);
-                hatch::draw_cached(painter, vp, &mut shapes, (id, part), h, stroke.color);
-                if selection.contains(id) {
-                    hatch::draw_outline(painter, vp, h, stroke);
+    /// 塗り。いつもほかの図形の下に敷くので、[`Self::draw_lines`] より先に描く。
+    fn draw_fills(&self, ink: &impl Ink, doc: &Document, resolved: &mut ResolvedInstances) {
+        let mut palette = Palette::on(self.background);
+        let mut shapes = resolved.take_hatch_shapes();
+        shapes.begin_frame();
+        for (id, entity) in resolved.hatched_in(&self.cull, doc) {
+            let parts = resolved.shown(id, entity, self.layers);
+            for (part, (geom, look)) in parts.enumerate() {
+                if let Geometry::Hatch(h) = geom {
+                    let stroke = self.stroke_of(&mut palette, id, look);
+                    hatch::draw_cached(ink, self.vp, &mut shapes, (id, part), h, stroke.color);
+                    if self.selected.contains_key(&id) {
+                        hatch::draw_outline(ink, self.vp, h, stroke);
+                    }
                 }
             }
         }
+        resolved.put_hatch_shapes(shapes);
     }
-    resolved.put_hatch_shapes(shapes);
 
-    for (id, entity) in doc.entities().iter() {
-        for (geom, look) in resolved.shown_in(&cull, id, entity, doc) {
-            if !matches!(geom, Geometry::Hatch(_)) {
-                draw_geometry(painter, vp, doc, geom, stroke_of(id, look), look.linetype);
+    /// `seen` の、塗りのほかの全部。
+    fn draw_lines(
+        &self,
+        ink: &impl Ink,
+        resolved: &ResolvedInstances,
+        seen: &[(EntityId, &Entity)],
+    ) {
+        let mut palette = Palette::on(self.background);
+        for &(id, entity) in seen {
+            for (geom, look) in resolved.shown(id, entity, self.layers) {
+                if !matches!(geom, Geometry::Hatch(_)) {
+                    let stroke = self.stroke_of(&mut palette, id, look);
+                    draw_plain(ink, self.vp, geom, stroke, look.linetype);
+                }
             }
         }
     }
@@ -365,7 +457,7 @@ pub fn draw_hover(
         let Some(entity) = doc.entities().get(id) else {
             continue;
         };
-        for (geom, _) in resolved.shown_in(&Aabb::UNBOUNDED, id, entity, doc) {
+        for (geom, _) in resolved.shown(id, entity, doc.layers()) {
             draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
         }
     }
@@ -495,33 +587,45 @@ pub fn draw_trace(painter: &egui::Painter, vp: &Viewport, path: &[Point2]) {
 
 /// 図形 1 つを、`stroke` と `linetype` で描く。インスタンスは、見えている中身を全部その 1 色で描く。
 pub fn draw_geometry(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     doc: &Document,
     geom: &Geometry,
     stroke: egui::Stroke,
     linetype: LineType,
 ) {
+    // インスタンスは中身を持たないので、定義を引いて展開する。
+    //
+    // **ここを省くと「何も描かれない」形で静かに壊れる。**
+    // 2026-08-13 に実際に踏んだ: 「`draw_entities` が展開してから渡すので
+    // ここには来ない」と思い込んで空にしたが、`draw_preview` も同じ関数を
+    // 通るため、インスタンスの `MOVE` でラバーバンドが消えていた。
+    // `Aabb::EMPTY` で逃げてはいけないのと同じ話（ADR-0030）。
+    let Geometry::Instance(i) = geom else {
+        draw_plain(painter, vp, geom, stroke, linetype);
+        return;
+    };
+    // 形だけを受け取るので、どのレイヤに置いたかは分からない。見えているものとして扱う。
+    let outer = Look {
+        color: AciColor::WHITE,
+        linetype,
+    };
+    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers()) {
+        draw_plain(painter, vp, &part.geom, stroke, linetype);
+    }
+}
+
+/// [`draw_geometry`] のうち、図面を見なくても描けるもの。インスタンスは、展開してから渡す。
+fn draw_plain(
+    painter: &impl Ink,
+    vp: &Viewport,
+    geom: &Geometry,
+    stroke: egui::Stroke,
+    linetype: LineType,
+) {
     match geom {
         Geometry::Line(l) => draw_clipped_segment(painter, vp, l, stroke, linetype),
-        // インスタンスは中身を持たないので、定義を引いて展開する。
-        //
-        // **ここを空実装にすると「何も描かれない」形で静かに壊れる。**
-        // 2026-08-13 に実際に踏んだ: 「`draw_entities` が展開してから渡すので
-        // ここには来ない」と思い込んで空にしたが、`draw_preview` も同じ関数を
-        // 通るため、インスタンスの `MOVE` でラバーバンドが消えていた。
-        // `Aabb::EMPTY` で逃げてはいけないのと同じ話（ADR-0030）。
-        Geometry::Instance(i) => {
-            // 形だけを受け取るので、どのレイヤに置いたかは分からない。見えているものとして扱う。
-            let outer = Look {
-                color: AciColor::WHITE,
-                linetype,
-            };
-            let (defs, layers) = (doc.definitions(), doc.layers());
-            for part in component::shown_contents(i, outer, defs, layers) {
-                draw_geometry(painter, vp, doc, &part.geom, stroke, linetype);
-            }
-        }
+        Geometry::Instance(_) => debug_assert!(false, "展開してから渡す"),
         // 作図線は無限に伸びるので、表示範囲へクリップした線分として描く。
         // 長さは表示範囲から導かれるので、どれだけズームしても巨大座標にならない。
         Geometry::Xline(x) => {
@@ -552,7 +656,7 @@ pub fn draw_geometry(
 /// 描くと、水平・垂直な直線だけを egui が画素へ寄せるので、弧とのつなぎ目に段差ができる
 /// （[`curve`]）。直線だけのときは、画素に寄せたはっきりした線のまま 1 区間ずつ描く。
 fn draw_polyline(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     polyline: &Polyline,
     stroke: egui::Stroke,
@@ -578,7 +682,7 @@ fn draw_polyline(
 /// パターンは **画面上の px** で与えられるので、ズームしても破線のピッチが
 /// 一定に見える（図面単位で与えると拡大したとき破線が伸びてしまう）。
 fn draw_patterned_segment(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     a: egui::Pos2,
     b: egui::Pos2,
     stroke: egui::Stroke,
@@ -621,7 +725,7 @@ fn draw_patterned_segment(
 /// クリップしないと、極端にズームしたときに画面外の遠い端点が
 /// 巨大なスクリーン座標になり、tessellator が破綻する。
 fn draw_clipped_segment(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     line: &Line,
     stroke: egui::Stroke,
@@ -1589,7 +1693,7 @@ mod tests {
         let vp = test_viewport();
         let mut resolved = crate::resolved::ResolvedInstances::new();
 
-        draw_entities(
+        draw_entities_directly(
             &painter,
             &doc,
             &vp,
@@ -1610,7 +1714,7 @@ mod tests {
         let vp = test_viewport();
         let mut resolved = crate::resolved::ResolvedInstances::new();
 
-        draw_entities(
+        draw_entities_directly(
             &painter,
             &doc,
             &vp,
@@ -1690,7 +1794,7 @@ mod tests {
     fn draw_all(doc: &Document, selection: &Selection) -> Vec<(f64, egui::Color32, usize)> {
         drawn_lines(|painter, vp| {
             let mut resolved = ResolvedInstances::new();
-            draw_entities(painter, doc, vp, selection, &mut resolved, None, BACKGROUND);
+            draw_entities_directly(painter, doc, vp, selection, &mut resolved, None, BACKGROUND);
         })
     }
 

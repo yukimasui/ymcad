@@ -24,20 +24,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::render::HatchShapes;
+use crate::render::{HatchShapes, Layer};
 use cad_core::component::{self, DefinitionId, Instance, Look, Placement, ShownPart};
 use cad_core::expr::Value;
 use cad_core::geom::{Aabb, Point2};
-use cad_core::layer::LineType;
+use cad_core::layer::{LayerTable, LineType};
 use cad_core::{AciColor, Document, Entity, EntityId, Geometry};
-
-/// インスタンス 1 つの、見えている中身。
-#[derive(Debug)]
-struct Contents {
-    parts: Vec<ShownPart<'static>>,
-    /// `parts` 全部の範囲。
-    bounds: Aabb,
-}
 
 /// まだ図面に無いインスタンスの、見えている中身。基点を原点に、等倍・回転なしで置いたときの座標。
 #[derive(Debug)]
@@ -54,11 +46,17 @@ pub struct ResolvedInstances {
     ///
     /// インスタンス以外のエンティティは入れない（そのまま使えるので不要）。
     /// 何も見えていないインスタンスも入れない。
-    map: HashMap<EntityId, Contents>,
-    /// 文字・寸法・塗りの `EntityId` → 範囲。字の線や輪の頂点を全部たどって求めるので、描くたびに求めると重い。
-    texts: HashMap<EntityId, Aabb>,
+    map: HashMap<EntityId, Vec<ShownPart<'static>>>,
+    /// 見えている図形（塗りだけのものを除く）と、その範囲。字の線や弧をたどって求めるので、描くたびに
+    /// 求めると重い。
+    lines: Vec<(EntityId, Aabb)>,
     /// 塗りと、塗りの入ったインスタンス。ほかの図形より先に描く。
-    hatched: Vec<EntityId>,
+    hatched: Vec<(EntityId, Aabb)>,
+    /// 図面の図形を描いた結果。
+    layer: Option<Layer>,
+    /// `layer` を作った回数（テスト用）。
+    #[cfg(test)]
+    pub(crate) drawn: usize,
     /// 塗りを描くための形。
     hatch_shapes: HatchShapes,
     /// 仮の形にする定義 → 見えている中身。
@@ -86,30 +84,32 @@ impl ResolvedInstances {
         self.hidden = id;
     }
 
-    /// `entity`（図面の `id`）の見えている図形と見た目。`area` に掛からなければ空。
+    /// 見えていないことにしている図形。
+    pub fn hidden(&self) -> Option<EntityId> {
+        self.hidden
+    }
+
+    /// `entity`（図面の `id`）の見えている図形と見た目。
     ///
     /// 中身は [`component::shown_parts`] と同じ。インスタンスは、キャッシュから返す。
     ///
     /// **[`Self::refresh`] を先に呼ぶこと。** ここでは版を確認しない。
     /// 描画ループの中で `&mut self` を取ると、`Document` の借用と衝突して
     /// 毎フレーム複製する羽目になる。更新と読み取りを分けてある。
-    pub fn shown_in<'a>(
+    pub fn shown<'a>(
         &'a self,
-        area: &Aabb,
         id: EntityId,
         entity: &'a Entity,
-        doc: &Document,
+        layers: &LayerTable,
     ) -> impl Iterator<Item = (&'a Geometry, Look)> {
         let (itself, contents) = match &entity.geom {
             Geometry::Instance(_) => {
-                let contents = self.map.get(&id).filter(|c| area.intersects(&c.bounds));
-                (None, contents.map_or(&[][..], |c| &c.parts))
+                let contents = self.map.get(&id);
+                (None, contents.map_or(&[][..], |parts| parts))
             }
             geom => {
-                let bbox = self.texts.get(&id).copied();
-                let bbox = bbox.unwrap_or_else(|| geom.bbox(doc.definitions()));
-                let in_area = self.hidden != Some(id) && area.intersects(&bbox);
-                let look = in_area.then(|| Look::of(entity, doc.layers())).flatten();
+                let is_shown = self.hidden != Some(id);
+                let look = is_shown.then(|| Look::of(entity, layers)).flatten();
                 (look.map(|look| (geom, look)), &[][..])
             }
         };
@@ -117,9 +117,38 @@ impl ResolvedInstances {
         itself.into_iter().chain(contents)
     }
 
-    /// 塗りと、塗りの入ったインスタンス（描く順）。
-    pub fn hatched(&self) -> &[EntityId] {
-        &self.hatched
+    /// 見えている図形のうち、`area` に掛かるもの（作成順）。塗りだけの図形は入らない。
+    ///
+    /// [`Self::shown`] と同じく、[`Self::refresh`] の後に呼ぶ。
+    pub fn lines_in<'a>(
+        &'a self,
+        area: &Aabb,
+        doc: &'a Document,
+    ) -> impl Iterator<Item = (EntityId, &'a Entity)> {
+        within(&self.lines, area, doc)
+    }
+
+    /// `area` に掛かる、塗りと、塗りの入ったインスタンス（描く順）。
+    pub fn hatched_in<'a>(
+        &'a self,
+        area: &Aabb,
+        doc: &'a Document,
+    ) -> impl Iterator<Item = (EntityId, &'a Entity)> {
+        within(&self.hatched, area, doc)
+    }
+
+    /// 図面の図形を描いた結果の控え。
+    pub fn layer(&self) -> Option<&Layer> {
+        self.layer.as_ref()
+    }
+
+    /// 図面の図形を描いた結果を控える。図面が変わったら捨てる。
+    pub fn keep_layer(&mut self, layer: Layer) {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
+        self.layer = Some(layer);
     }
 
     /// 塗りを描くための形を取り出す。描き終えたら [`Self::put_hatch_shapes`] で返す
@@ -141,40 +170,37 @@ impl ResolvedInstances {
             return;
         }
         self.map.clear();
-        self.texts.clear();
+        self.lines.clear();
         self.hatched.clear();
         self.hatch_shapes.clear();
+        self.layer = None;
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         for (id, entity) in doc.entities().iter() {
-            let inst = match &entity.geom {
-                Geometry::Instance(inst) => inst,
-                Geometry::Text(text) => {
-                    self.texts.insert(id, text.bbox());
-                    continue;
-                }
-                Geometry::Dimension(d) => {
-                    self.texts.insert(id, d.bbox());
-                    continue;
-                }
-                Geometry::Hatch(h) => {
-                    self.texts.insert(id, h.bbox());
-                    self.hatched.push(id);
-                    continue;
-                }
-                _ => continue,
-            };
             let Some(outer) = Look::of(entity, layers) else {
                 continue;
             };
+            let inst = match &entity.geom {
+                Geometry::Instance(inst) => inst,
+                Geometry::Hatch(h) => {
+                    self.hatched.push((id, h.bbox()));
+                    continue;
+                }
+                geom => {
+                    self.lines.push((id, geom.bbox(defs)));
+                    continue;
+                }
+            };
             let parts = component::shown_contents(inst, outer, defs, layers);
-            if parts.iter().any(|p| matches!(*p.geom, Geometry::Hatch(_))) {
-                self.hatched.push(id);
-            }
             let boxes = parts.iter().map(|part| part.geom.bbox(defs));
-            if let Some(bounds) = boxes.reduce(Aabb::union) {
-                self.map.insert(id, Contents { parts, bounds });
+            let Some(bounds) = boxes.reduce(Aabb::union) else {
+                continue;
+            };
+            if parts.iter().any(|p| matches!(*p.geom, Geometry::Hatch(_))) {
+                self.hatched.push((id, bounds));
             }
+            self.lines.push((id, bounds));
+            self.map.insert(id, parts);
         }
         self.revision = doc.revision();
         self.valid = true;
@@ -224,6 +250,19 @@ impl ResolvedInstances {
     }
 }
 
+/// `list` のうち、`area` に掛かるもの。
+fn within<'a>(
+    list: &'a [(EntityId, Aabb)],
+    area: &Aabb,
+    doc: &'a Document,
+) -> impl Iterator<Item = (EntityId, &'a Entity)> {
+    let area = *area;
+    let seen = list
+        .iter()
+        .filter(move |(_, bounds)| area.intersects(bounds));
+    seen.filter_map(|(id, _)| Some((*id, doc.entities().get(*id)?)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,8 +308,9 @@ mod tests {
         area: Aabb,
     ) -> Vec<(&'a Geometry, Look)> {
         cache.refresh(doc);
-        let entity = doc.entities().get(id).expect("あるはず");
-        cache.shown_in(&area, id, entity, doc).collect()
+        let mut seen = cache.lines_in(&area, doc);
+        let entity = seen.find(|(seen, _)| *seen == id).map(|(_, e)| e);
+        entity.map_or(Vec::new(), |e| cache.shown(id, e, doc.layers()).collect())
     }
 
     /// 見えている中身が、置いた先の座標と見た目で、キャッシュから返る。範囲に掛からなければ返らない。

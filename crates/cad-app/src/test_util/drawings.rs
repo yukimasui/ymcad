@@ -170,7 +170,7 @@ fn curve_or_line(side: f64, rng: &mut Lcg) -> Geometry {
         _ => {
             let mut corner = at;
             let vertices = (0..6).map(|i| {
-                corner = corner + Vec2::new(rng.next_f64(-30.0, 40.0), rng.next_f64(-30.0, 40.0));
+                corner += Vec2::new(rng.next_f64(-30.0, 40.0), rng.next_f64(-30.0, 40.0));
                 let bulge = if i % 2 == 0 {
                     rng.next_f64(-0.8, 0.8)
                 } else {

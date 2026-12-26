@@ -8,7 +8,7 @@
 use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
 use cad_core::component::Placement;
 use cad_core::geom::tolerance::eq_len;
-use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::geom::{Line, Point2};
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 use egui_kittest::Harness;
 
@@ -124,9 +124,7 @@ fn instances_resolve_from_the_new_drawings_definition_after_replacing() {
     let y_of_the_line = |h: &Harness<'_, CadApp>, id| {
         let CadApp { doc, resolved, .. } = h.state();
         let entity = doc.entities().get(id).expect("あるはず");
-        let shown: Vec<_> = resolved
-            .shown_in(&Aabb::UNBOUNDED, id, entity, doc)
-            .collect();
+        let shown: Vec<_> = resolved.shown(id, entity, doc.layers()).collect();
         match shown[..] {
             [(Geometry::Line(l), _)] => l.a.y,
             _ => panic!("線分 1 本に展開されているはず: {shown:?}"),

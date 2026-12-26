@@ -40,6 +40,12 @@ impl Selection {
         self.ids.is_empty()
     }
 
+    /// 選択中の図形（値は、選んだ順）。`Selection` は別のスレッドに渡せないので、手分けして描くときに使う。
+    #[must_use]
+    pub fn ids(&self) -> &BTreeMap<EntityId, u64> {
+        &self.ids
+    }
+
     /// 含まれているか。
     #[must_use]
     pub fn contains(&self, id: EntityId) -> bool {
