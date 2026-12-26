@@ -318,6 +318,8 @@ pub struct CommandLine {
     modal_open: bool,
     /// 打ちかけの文字があるときの `Esc` が、文字だけを消すか（[`Self::set_escape_clears`]）。
     escape_clears: bool,
+    /// いまの段階で、始めから入れてある文字（[`Self::offer_text`]）。無ければ空。
+    given: String,
     /// このフレームのキーの持ち主がコマンドラインか（[`Self::owns_keys`]）。[`Self::begin_frame`] で決める。
     keys_owned: bool,
     /// コマンド候補。
@@ -477,6 +479,7 @@ impl CommandLine {
             drawing_keys: DrawingKeys::default(),
             refused_copy: None,
             escape_clears: false,
+            given: String::new(),
             hint: HintView {
                 enabled: true,
                 stage: None,
@@ -652,18 +655,34 @@ impl CommandLine {
 
     /// 打ちかけの文字を取り出し、入力欄を空にする。変換中に呼んではいけない（ADR-0002）。
     pub fn take_input(&mut self) -> String {
+        self.given.clear();
         std::mem::take(&mut self.input)
     }
 
-    /// 入力欄に、直してもらう文字を入れる。続けて打つと、その後ろに足される。
-    pub fn fill_input(&mut self, text: String) {
+    /// 段階の始めに、直してもらう文字を入れる。続けて打つと、その後ろに足される。
+    ///
+    /// 打った文字ではないので、変えていなければ `Esc` はそのままやめ、変えてあればこの文字に戻す。
+    /// 空にすると、続く `Enter` が「文字を消す」になってしまう。
+    pub fn offer_text(&mut self, text: String) {
+        self.given.clone_from(&text);
+        self.put_back(text);
+    }
+
+    /// 断った入力を、打ち直せるように戻す。
+    pub fn put_back(&mut self, text: String) {
         self.input = text;
         self.caret_to_end = true;
     }
 
-    /// 入力欄を空にする。
+    /// 入力欄を空にする。始めから入れてある文字も忘れる。
     pub fn clear_input(&mut self) {
         self.input.clear();
+        self.given.clear();
+    }
+
+    /// 始めから入れてある文字を変えてあるか。
+    fn has_changed_given(&self) -> bool {
+        !self.given.is_empty() && self.input != self.given
     }
 
     /// 寸法入力に参加しているツールの基点を伝える。[`Self::begin_frame`] の前に毎フレーム呼ぶ。
@@ -759,11 +778,11 @@ impl CommandLine {
     /// 寸法入力の打ちかけの数値を、クリックで使った。式なら答えを履歴に残し、入力欄を空にする。
     pub fn use_dimension_input(&mut self) {
         self.tell_field_answer();
-        self.input.clear();
+        self.clear_input();
     }
 
-    /// 打ちかけの文字があるときの `Esc` が、コマンドをやめる代わりに、文字だけを消すか。
-    /// [`Self::begin_frame`] の前に毎フレーム伝える。
+    /// 打ちかけの文字があるときの `Esc` が、コマンドをやめる代わりに、文字だけを消す
+    /// （始めから入れてある文字があれば、それに戻す）か。[`Self::begin_frame`] の前に毎フレーム伝える。
     pub fn set_escape_clears(&mut self, clears: bool) {
         self.escape_clears = clears;
     }
@@ -1299,6 +1318,8 @@ impl CommandLine {
             can_step_back: stage.can_step_back && self.input.is_empty(),
             // 座標は `Enter` でだけ決まる。
             click_confirms: stage.click_confirms && !coord::looks_like_point(&self.input),
+            escape_clears: stage.escape_clears && self.given.is_empty(),
+            escape_restores: stage.escape_clears && self.has_changed_given(),
             ..stage
         };
         let buffer = dimension::classify(&self.input);
@@ -1532,7 +1553,7 @@ impl CommandLine {
     fn resolve_pending(&mut self) -> Submission {
         match self.pending.take() {
             Some(Submission::Cancel) => {
-                self.input.clear();
+                self.clear_input();
                 self.suggestions.clear();
                 Submission::Cancel
             }
@@ -1546,7 +1567,7 @@ impl CommandLine {
                         .enter_values(dimension::classify(&self.input));
                     if let Some(values) = values {
                         self.tell_field_answer();
-                        self.input.clear();
+                        self.clear_input();
                         self.suggestions.clear();
                         return Submission::Dimension(values);
                     }
@@ -1557,7 +1578,7 @@ impl CommandLine {
                     .suggestions
                     .effective_name(&self.input)
                     .unwrap_or_else(|| self.input.trim().to_owned());
-                self.input.clear();
+                self.clear_input();
                 self.suggestions.clear();
                 if text.is_empty() {
                     Submission::Empty
@@ -1600,11 +1621,15 @@ impl CommandLine {
             // 寸法入力では、固定か入力があればまずそれを全部解除する。
             // 何も無ければ従来どおり中断する。
             if self.dimension_active() && self.dim.state.escape(dimension::classify(&self.input)) {
-                self.input.clear();
+                self.clear_input();
                 return None;
             }
-            if self.escape_clears && self.has_input() {
-                self.input.clear();
+            if self.escape_clears && self.has_changed_given() {
+                self.put_back(self.given.clone());
+                return None;
+            }
+            if self.escape_clears && self.given.is_empty() && self.has_input() {
+                self.clear_input();
                 return None;
             }
             self.drop_blank_input();

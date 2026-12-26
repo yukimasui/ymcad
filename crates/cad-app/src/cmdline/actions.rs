@@ -59,6 +59,8 @@ pub struct Stage {
     pub settles_typed: bool,
     /// 打ちかけの文字があると、`Esc` は文字だけを消す（`Session::escape_clears_typed`）。
     pub escape_clears: bool,
+    /// 始めから入れてある文字を変えてあり、`Esc` はその文字に戻す（`CommandLine::offer_text`）。
+    pub escape_restores: bool,
     /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
     pub esc: Option<&'static str>,
 }
@@ -278,6 +280,10 @@ pub fn build(
         esc = Some(Action::new("Esc", "入力を消す"));
         split_escape(&mut enter);
     }
+    if stage.escape_restores {
+        esc = Some(Action::new("Esc", "元の文字に戻す"));
+        split_escape(&mut enter);
+    }
     // 寸法入力: 実際のキー処理の結果どおりに、Enter・Esc の意味を変える。
     if let Some(d) = dim {
         if d.enter_confirms {
@@ -407,6 +413,7 @@ mod tests {
         click_confirms: false,
         settles_typed: true,
         escape_clears: true,
+        escape_restores: false,
         esc: None,
     };
 

@@ -204,7 +204,7 @@ impl Session {
         self.tool = Some(tool);
         self.feed_tool(StepInput::Entity { id, at }, doc);
         self.steps.clear();
-        self.cmdline.fill_input(first);
+        self.cmdline.offer_text(first);
         true
     }
 }

@@ -198,7 +198,7 @@ pub struct ToolCtx<'a> {
     pub hatch: HatchSettings,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
-    /// カーソルの所の、囲まれた所（[`Tool::aims_at_region`]）。
+    /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
     pub shift: bool,
@@ -390,12 +390,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
-    /// 点を、線で囲まれた所を指すのに使うか（HATCH・AREA）。
+    /// 点を、線で囲まれた所を指すのに使うなら、その所の呼び名（HATCH の「塗る所」、AREA の「測る所」）。
     ///
-    /// 真ならスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
+    /// 名前があればスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
     /// カーソルを追うのも、この間だけ。図形も指せるようにするなら [`Self::takes_shapes`] も真にする。
-    fn aims_at_region(&self) -> bool {
-        false
+    fn region_asked(&self) -> Option<&'static str> {
+        None
     }
 
     /// 塗りの模様（[`ToolCtx::hatch`]）を使うか。真の間、模様を選ぶ欄（`hatch_bar.rs`）が出る。

@@ -383,6 +383,7 @@ impl Session {
             click_confirms: self.click_confirms_typed(),
             settles_typed: self.settles_typed(),
             escape_clears: self.escape_clears_typed(),
+            escape_restores: false,
             can_step_back: self.can_step_back() || self.aim.is_between(),
             esc: self.aim_escape(),
         })
@@ -417,9 +418,13 @@ impl Session {
         self.takes_point() && !self.takes_side() && !frames_view && !self.aims_at_region()
     }
 
-    /// 囲まれた所を指す段階か（[`Tool::aims_at_region`]）。
+    /// 囲まれた所を指す段階か（[`Tool::region_asked`]）。
     pub fn aims_at_region(&self) -> bool {
-        self.takes_point() && self.tool.as_ref().is_some_and(|t| t.aims_at_region())
+        self.takes_point()
+            && self
+                .tool
+                .as_ref()
+                .is_some_and(|t| t.region_asked().is_some())
     }
 
     /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
@@ -883,28 +888,27 @@ impl Session {
         if let Some(Err(why)) = self.sum_of(text) {
             return why;
         }
-        // 図形を指す段階で使う数字は、値だけの欄（OFFSET の距離）のものしかない。
+        // 図形や囲まれた所を指す段階で使う数字は、値だけの欄（OFFSET の距離）のものしかない。
+        let region = self.tool.as_deref().and_then(Tool::region_asked);
         let is_unused = self.cmdline.typed_number().is_some()
-            && (self.wants_entity() || self.takes_shapes())
+            && (self.wants_entity() || self.takes_shapes() || region.is_some())
             && !self.takes_distance()
             && !self.wants_raw_text();
         if is_unused {
-            return "打った数字はまだ使いません。Esc で消してから図形をクリックしてください"
-                .to_owned();
+            let target = region.map_or("図形".to_owned(), |name| format!("{name}の中"));
+            return format!(
+                "打った数字はまだ使いません。Esc で消してから{target}をクリックしてください"
+            );
         }
         format!("「{text}」が打ちかけです。Enter で決めるか、Esc で消してからクリックしてください")
     }
 
     /// 打ちかけの文字があるときの `Esc` が、何かをやめる代わりに、文字だけを消すか。
     ///
-    /// 始めから入れてある文字（寸法の文字のひな形）は、打ったものではないので含まない。
+    /// 始めから入れてある文字は、消さずに元へ戻す（`CommandLine::offer_text`）。
     #[must_use]
     pub fn escape_clears_typed(&self) -> bool {
-        let Some(tool) = self.tool.as_deref() else {
-            return false;
-        };
-        let is_given = tool.first_text().as_deref() == Some(self.cmdline.input());
-        self.text_entry().is_none() && !is_given
+        self.tool.is_some() && self.text_entry().is_none()
     }
 
     /// カーソルの位置が基点と同じでも、点が決まるか（長さか、幅と高さの両方が決まっている）。
@@ -1034,8 +1038,9 @@ impl Session {
             self.enclosed.clear();
             return None;
         }
-        // 図形を指していれば、クリックで決まるのはその図形になる。
-        let cursor = cursor.filter(|_| self.pointed.is_none());
+        // 図形を指していれば、クリックで決まるのはその図形になる。打ちかけの文字があれば、クリックは断られる。
+        let is_aimed = self.pointed.is_none() && self.typed_refusal().is_none();
+        let cursor = cursor.filter(|_| is_aimed);
         self.enclosed.follow(cursor, doc, now)
     }
 
@@ -1043,6 +1048,8 @@ impl Session {
     #[must_use]
     pub fn tints(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Tinted> {
         let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        // クリックが断られるなら、そこを指したことにはならない。
+        let cursor = cursor.filter(|_| self.typed_refusal().is_none());
         tool.map_or_else(Vec::new, |t| t.tints(cursor, &self.ctx(doc)))
     }
 
@@ -1158,7 +1165,7 @@ impl Session {
             }
             Some(Err(why)) => {
                 self.cmdline.error(why);
-                self.cmdline.fill_input(text.to_owned());
+                self.cmdline.put_back(text.to_owned());
                 Sum::Refused
             }
         }
@@ -1813,7 +1820,7 @@ impl Session {
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
         let first = self.tool.as_ref().and_then(|t| t.first_text());
         if let Some(text) = first.filter(|_| !was_raw) {
-            self.cmdline.fill_input(text);
+            self.cmdline.offer_text(text);
         }
     }
 
@@ -2226,12 +2233,15 @@ impl Session {
         doc: &Document,
         boundaries: &mut Boundaries,
     ) -> Result<Option<EntityPreview>, String> {
+        let is_region = matches!(target, ClickTarget::Point(_)) && self.aims_at_region();
+        if is_region || matches!(target, ClickTarget::Entity { .. }) {
+            if let Some(why) = self.typed_refusal() {
+                return Err(why);
+            }
+        }
         let (ClickTarget::Entity { id, at }, Some(tool)) = (target, &self.tool) else {
             return Ok(None);
         };
-        if let Some(why) = self.typed_refusal() {
-            return Err(why);
-        }
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
         tool.entity_preview(*id, *at, &mut ctx)
     }

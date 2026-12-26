@@ -10,6 +10,8 @@ use egui_kittest::Harness;
 use crate::cmdline::LineKind;
 
 use super::context_menu::drag;
+use super::dim_command::{dims, labels, preview, shows};
+use super::text_entry::{command, double_click};
 use super::{app_with_dynamic, click, hover, press, settle, type_text, CadApp, P1, P2};
 
 fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
@@ -276,16 +278,198 @@ fn escape_clears_the_text_first_at_every_stage() {
     }
 }
 
-/// 寸法の文字のひな形は、打ったものではない。`Esc` 1 回で、前の段階へ戻る。
+/// 文字が `4-φ<>H7` の寸法を 1 つ置いて、選択を外した所。
+fn with_dimension(dynamic: bool) -> Harness<'static, CadApp> {
+    let mut h = drawing(dynamic, &[wall()]);
+    run(&mut h, "D");
+    run(&mut h, "T");
+    command(&mut h, egui::Key::A);
+    run(&mut h, GIVEN);
+    click_at(&mut h, 150.0, 100.0);
+    click_at(&mut h, 150.0, 60.0);
+    while h.state().session.has_active_tool() {
+        press(&mut h, egui::Key::Escape);
+    }
+    assert_eq!(labels(&h), [LABEL]);
+    h
+}
+
+const GIVEN: &str = "4-φ<>H7";
+const LABEL: &str = "4-φ100H7";
+
+/// 始めから文字が入る段階を始める手順。`DIM` の `T` と、置いた寸法のダブルクリック。
+const FILLED_STAGES: [fn(&mut Harness<'_, CadApp>); 2] = [
+    |h| {
+        run(h, "D");
+        run(h, "T");
+        command(h, egui::Key::A);
+        run(h, GIVEN);
+        run(h, "T");
+    },
+    |h| {
+        let ends = dims(h)[0].line_ends();
+        let at = Line::new(ends[0], ends[1]).point_at(0.25);
+        let pos = h.state().viewport.model_to_screen(at);
+        double_click(h, pos);
+        assert_eq!(h.state().session.active_command(), Some("DIMTEXT"));
+    },
+];
+
+/// 始めから入れてある文字は、打ったものではない。何も変えていなければ、`Esc` 1 回でその段階を終える。
+/// 消してしまうと、続く `Enter` が「文字を消す」になる。
 #[test]
 fn escape_does_not_stop_at_text_that_was_given() {
-    let mut h = drawing(true, &crossing());
-    run(&mut h, "D");
-    let prompt = h.state().session.prompt();
-    run(&mut h, "T");
-    assert!(!typed(&h).is_empty(), "前提: ひな形が入っている");
+    for (i, start) in FILLED_STAGES.iter().enumerate() {
+        for dynamic in [true, false] {
+            let mut h = with_dimension(dynamic);
+            start(&mut h);
+            assert_eq!(typed(&h), GIVEN, "{i} {dynamic}");
+            assert!(!dynamic || shows(&h, "中断"), "{i}: Esc の案内");
+            let prompt = h.state().session.prompt();
+            press(&mut h, egui::Key::Escape);
+            assert_ne!(h.state().session.prompt(), prompt, "{i} {dynamic}: 終わる");
+            assert_eq!(typed(&h), "", "{i} {dynamic}");
+            press(&mut h, egui::Key::Enter);
+            assert_eq!(labels(&h), [LABEL], "{i} {dynamic}: 元のまま");
+        }
+    }
+}
+
+/// 足しても、消しても、`Esc` は始めの文字に戻す。そこからは、何も変えていないのと同じ。
+#[test]
+fn escape_brings_back_the_text_that_was_given() {
+    for (i, start) in FILLED_STAGES.iter().enumerate() {
+        for (dynamic, erases) in [(true, false), (false, true)] {
+            let what = format!("{i} {dynamic} {erases}");
+            let mut h = with_dimension(dynamic);
+            start(&mut h);
+            let prompt = h.state().session.prompt();
+            if erases {
+                command(&mut h, egui::Key::A);
+                press(&mut h, egui::Key::Backspace);
+                assert_eq!(typed(&h), "", "{what}");
+            } else {
+                type_text(&mut h, "x");
+                assert_eq!(typed(&h), format!("{GIVEN}x"), "{what}");
+            }
+            assert!(!dynamic || shows(&h, "元の文字に戻す"), "{what}: 案内");
+            press(&mut h, egui::Key::Escape);
+            assert_eq!(typed(&h), GIVEN, "{what}");
+            assert_eq!(h.state().session.prompt(), prompt, "{what}: 続いている");
+
+            // 戻した後に打つと、また後ろに足される。
+            type_text(&mut h, "y");
+            assert_eq!(typed(&h), format!("{GIVEN}y"), "{what}");
+            press(&mut h, egui::Key::Escape);
+            press(&mut h, egui::Key::Escape);
+            assert_ne!(h.state().session.prompt(), prompt, "{what}: 終わる");
+            assert_eq!(
+                (typed(&h).as_str(), labels(&h)),
+                ("", vec![LABEL.to_owned()])
+            );
+        }
+
+        let mut h = with_dimension(true);
+        start(&mut h);
+        type_text(&mut h, "x");
+        press(&mut h, egui::Key::Escape);
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(labels(&h), [LABEL], "{i}: Enter でも元のまま");
+    }
+}
+
+/// 始めの文字は、その段階だけのもの。次のコマンドの `Esc` で出てこない。
+#[test]
+fn the_given_text_is_forgotten_with_its_stage() {
+    let mut h = with_dimension(true);
+    FILLED_STAGES[1](&mut h);
+    type_text(&mut h, "x");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(labels(&h), [format!("{LABEL}x")]);
+    run(&mut h, "L");
+    type_text(&mut h, "5,");
     press(&mut h, egui::Key::Escape);
-    assert_eq!(h.state().session.prompt(), prompt);
+    assert_eq!(typed(&h), "");
+}
+
+/// 入力欄へ文字を入れる所を数え上げる。増えたら、始めから入れる文字（`offer_text`）か、断って戻す文字
+/// （`put_back`）かを決め、始めから入れるなら `FILLED_STAGES` にも足す。
+#[test]
+fn every_stage_that_starts_with_text_is_checked() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    let mut dirs = vec![src.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).expect("読める") {
+            let path = entry.expect("読める").path();
+            let name = path.strip_prefix(&src).expect("src の下").to_string_lossy();
+            let name = name.replace('\\', "/");
+            if path.is_dir() {
+                dirs.push(path);
+            } else if name.ends_with(".rs") && !name.contains("_tests") {
+                let text = std::fs::read_to_string(&path).expect("読める");
+                for call in ["cmdline.offer_text(", "cmdline.put_back(", "fn first_text("] {
+                    let count = text.matches(call).count();
+                    found.extend(vec![(name.clone(), call); count]);
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    let expected = [
+        // `Tool::first_text` を入れる所と、計算できない式を戻す所。
+        ("session.rs", "cmdline.offer_text("),
+        ("session.rs", "cmdline.put_back("),
+        // 置いた寸法のダブルクリック。
+        ("session/typing.rs", "cmdline.offer_text("),
+        // `DIM` の `T` と、何も入れない既定。
+        ("tools/dimension.rs", "fn first_text("),
+        ("tools/mod.rs", "fn first_text("),
+    ];
+    let expected = expected.map(|(name, call)| (name.to_owned(), call));
+    assert_eq!(found, expected);
+}
+
+/// 囲まれた所を指す段階（HATCH・AREA）でも、打ちかけの文字があれば、乗せただけで断る理由が出る。塗っても見せない。
+#[test]
+fn pointing_at_a_region_waits_for_the_typed_text() {
+    let room = [
+        line((60.0, 60.0), (200.0, 60.0)),
+        line((200.0, 60.0), (200.0, 160.0)),
+        line((200.0, 160.0), (60.0, 160.0)),
+        line((60.0, 160.0), (60.0, 60.0)),
+    ];
+    // HATCH は仮の塗り、AREA は薄い塗りで見せる。
+    let shown = |h: &Harness<'_, CadApp>| {
+        let app = h.state();
+        app.session.tints(app.cursor_model, &app.doc).len() + preview(h).len()
+    };
+    for (command, region) in [("H", "塗る所"), ("AREA", "測る所")] {
+        for text in ["5", "X"] {
+            let mut h = drawing(true, &room);
+            run(&mut h, command);
+            type_text(&mut h, text);
+            let inside = screen(&h, 130.0, 110.0);
+            hover(&mut h, inside);
+            settle(&mut h);
+            let why = h.state().hover.refusal().map(str::to_owned);
+            let why = why.unwrap_or_else(|| panic!("{command} {text}: 理由が出る"));
+            assert!(why.contains("Esc"), "{why}");
+            if text == "5" {
+                assert!(why.contains(&format!("{region}の中をクリック")), "{why}");
+            }
+            assert_eq!(shown(&h), 0, "{command} {text}");
+            click(&mut h, inside);
+            assert_eq!(error_texts(&h), [why], "{command}: 乗せたときと同じ");
+            assert_eq!(typed(&h), text);
+
+            press(&mut h, egui::Key::Escape);
+            hover(&mut h, inside);
+            settle(&mut h);
+            assert_eq!(h.state().hover.refusal(), None, "{command}");
+            assert_eq!(shown(&h), 1, "{command} {text}: 消せば見える");
+        }
+    }
 }
 
 /// 空白だけなら、打ちかけとは見なさない。全角でも。

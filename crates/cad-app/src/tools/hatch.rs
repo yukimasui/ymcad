@@ -267,8 +267,8 @@ impl Tool for HatchTool {
         LockedShapes::Also
     }
 
-    fn aims_at_region(&self) -> bool {
-        !self.by_shape
+    fn region_asked(&self) -> Option<&'static str> {
+        (!self.by_shape).then_some("塗る所")
     }
 
     fn uses_hatch_pattern(&self) -> bool {
