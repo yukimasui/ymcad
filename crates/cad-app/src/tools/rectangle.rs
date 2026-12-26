@@ -11,7 +11,8 @@ use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
 
 /// 辺の長さか高さが 0 の矩形になるときの案内。
-const FLAT: &str = "面積が 0 の矩形です";
+const FLAT: &str = "面積が 0 の矩形です。縦にも横にも離れた点を指定してください";
+const NO_HEIGHT: &str = "面積が 0 の矩形です。辺から離れた点を指定してください";
 
 /// 矩形。対角 2 点で指定し、閉じたポリラインとして作る。`C` で中心から、`R` で傾けて描く。
 /// `F` で角丸の半径を決める。
@@ -64,7 +65,7 @@ fn rectangle(a: Point2, b: Point2, radius: f64) -> Result<Polyline, String> {
 /// 辺 `a` → `b` と高さから矩形を作る。作れないときは理由。
 fn tilted(a: Point2, b: Point2, height: f64, radius: f64) -> Result<Polyline, String> {
     if is_zero_len(height) {
-        return Err(FLAT.to_owned());
+        return Err(NO_HEIGHT.to_owned());
     }
     rectangle_on_edge(a, b, height, radius).ok_or_else(|| too_round(radius))
 }
@@ -138,6 +139,11 @@ impl Tool for RectangleTool {
     /// 傾けて描くときの高さ。どちら側へ伸ばすかは、カーソルで決まる。
     fn takes_distance(&self) -> bool {
         self.second.is_some() && self.asking_radius.is_none()
+    }
+
+    /// 打った高さの形が見えているので、クリックはその高さに決める。
+    fn click_confirms_typed(&self) -> bool {
+        self.takes_distance()
     }
 
     fn distance_now(&self, cursor: Option<Point2>, ctx: &ToolCtx<'_>) -> Option<f64> {

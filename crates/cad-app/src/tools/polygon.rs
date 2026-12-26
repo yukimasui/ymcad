@@ -60,7 +60,9 @@ impl Tool for PolygonTool {
             (PolygonState::Sides, _) => {
                 format!("辺の数か、多角形の中心点を指定 [辺から(E)] <Enter で {sides} 角形のまま>:")
             }
-            (PolygonState::Center, _) => format!("{sides} 角形の中心点を指定 [辺から(E)]:"),
+            (PolygonState::Center, _) => {
+                format!("辺の数か、{sides} 角形の中心点を指定 [辺から(E)]:")
+            }
             (PolygonState::Radius { .. }, false) => {
                 format!("半径か、{sides} 角形の角の位置を指定 [円の外側に(C)]:")
             }
@@ -101,27 +103,30 @@ impl Tool for PolygonTool {
     fn click_confirms_typed(&self) -> bool {
         matches!(
             self.state,
-            PolygonState::Sides | PolygonState::Radius { .. }
+            PolygonState::Sides | PolygonState::Center | PolygonState::Radius { .. }
         )
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         let is_choosing = matches!(self.state, PolygonState::Sides | PolygonState::Center);
         match (self.state, input) {
-            (PolygonState::Sides, StepInput::Number(value)) => match sides_from(value) {
-                Some(polygon_sides) => {
-                    self.state = PolygonState::Center;
-                    StepOutcome::Setting(ToolSettings {
-                        polygon_sides,
-                        ..ctx.settings
-                    })
+            // 中心を聞いている間も、数を打ち直せば辺の数を変える（ほかの意味が無い）。
+            (PolygonState::Sides | PolygonState::Center, StepInput::Number(value)) => {
+                match sides_from(value) {
+                    Some(polygon_sides) => {
+                        self.state = PolygonState::Center;
+                        StepOutcome::Setting(ToolSettings {
+                            polygon_sides,
+                            ..ctx.settings
+                        })
+                    }
+                    None => StepOutcome::Reject(format!(
+                        "辺の数は {} 〜 {} の整数で指定してください",
+                        POLYGON_SIDES.start(),
+                        POLYGON_SIDES.end()
+                    )),
                 }
-                None => StepOutcome::Reject(format!(
-                    "辺の数は {} 〜 {} の整数で指定してください",
-                    POLYGON_SIDES.start(),
-                    POLYGON_SIDES.end()
-                )),
-            },
+            }
             (PolygonState::Sides, StepInput::Enter) => {
                 self.state = PolygonState::Center;
                 StepOutcome::Continue

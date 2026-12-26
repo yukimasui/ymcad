@@ -182,3 +182,216 @@ fn a_click_confirms_the_typed_radius() {
     assert_eq!(made.vertex_count(), 8);
     assert!(made.points().all(|q| eq_len(q.dist(center), 40.0)));
 }
+
+// ---- 打ちかけの値とクリック --------------------------------------------------------
+
+fn input<'a>(h: &'a Harness<'_, CadApp>) -> &'a str {
+    h.state().session.cmdline.input()
+}
+
+fn errors(h: &Harness<'_, CadApp>) -> Vec<String> {
+    let lines = h.state().session.cmdline.history();
+    let errors = lines.filter(|l| l.kind == crate::cmdline::LineKind::Error);
+    errors.map(|l| l.text.clone()).collect()
+}
+
+/// いま見えている仮の形。
+fn shown(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
+    let app = h.state();
+    app.session.preview(app.cursor_model, &app.doc)
+}
+
+/// 途中まで進めて値を打ち、`Enter` の代わりに P2 をクリックする。見えていた形になり、打った数字が次の
+/// 段階や次のコマンドに残らないこと。できた形と、クリックの前に見えていた形を返す。
+fn typed_then_clicked(on: bool, commands: &[&str], clicks: &[egui::Pos2], value: &str) -> Geometry {
+    let mut h = app_with_dynamic(on);
+    hover(&mut h, P1);
+    for command in commands {
+        type_text(&mut h, command);
+        press(&mut h, Key::Enter);
+    }
+    for at in clicks {
+        click(&mut h, *at);
+    }
+    hover(&mut h, P2);
+    type_text(&mut h, value);
+    let expected = shown(&h);
+    click(&mut h, P2);
+    assert_eq!(errors(&h), Vec::<String>::new(), "{commands:?} {value}");
+    assert_eq!(input(&h), "", "{commands:?} {value}: 残らない");
+    let made = shapes(&h);
+    assert_eq!(expected, made, "{commands:?} {value}: 見えていた形");
+    made[0].clone()
+}
+
+/// 打ちかけの値は、`Tab` で固定したのと同じに、仮の形にもクリックにも効く。動的入力がオフでも、
+/// 直接距離入力と同じ値になる。
+#[test]
+fn a_click_uses_the_value_being_typed() {
+    for on in [true, false] {
+        let line = typed_then_clicked(on, &["L"], &[P1], "100");
+        assert!(matches!(line, Geometry::Line(l) if eq_len(l.length(), 100.0)));
+        let line = typed_then_clicked(on, &["L"], &[P1], "300/4");
+        assert!(matches!(line, Geometry::Line(l) if eq_len(l.length(), 75.0)));
+        let circle = typed_then_clicked(on, &["C"], &[P1], "100");
+        assert!(matches!(circle, Geometry::Circle(c) if eq_len(c.radius, 100.0)));
+
+        let Geometry::Polyline(boxed) = typed_then_clicked(on, &["REC"], &[P1], "100") else {
+            panic!("矩形のはず");
+        };
+        let sides = boxed.vertices[2].point - boxed.vertices[0].point;
+        assert!(eq_len(sides.x.abs(), 100.0), "幅 {sides:?}");
+
+        let edge = [P1, P1 + egui::vec2(100.0, 0.0)];
+        let Geometry::Polyline(tilted) = typed_then_clicked(on, &["REC", "R"], &edge, "40") else {
+            panic!("矩形のはず");
+        };
+        let height = tilted.vertices[1].point.dist(tilted.vertices[2].point);
+        assert!(eq_len(height, 40.0), "高さ {height}");
+    }
+}
+
+/// 円の直径も。
+#[test]
+fn a_click_uses_the_diameter_being_typed() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "C");
+    click(&mut h, P1);
+    type_text(&mut h, "D");
+    press(&mut h, Key::Enter);
+    type_text(&mut h, "100");
+    let expected = shown(&h);
+    click(&mut h, P2);
+    assert_eq!(expected, shapes(&h));
+    assert!(matches!(shapes(&h)[0], Geometry::Circle(c) if eq_len(c.radius, 50.0)));
+    assert_eq!(input(&h), "");
+}
+
+/// 続きのある段階では、打った値が次の値に回らない。
+#[test]
+fn a_typed_value_does_not_leak_into_the_next_stage() {
+    // 中心から始点までの 50 が、中心角にならない。両端の間の 100 が、半径にならない。辺の長さが、高さに
+    // ならない。
+    for (command, option, value) in [("A", "C", 50.0), ("A", "E", 100.0), ("REC", "R", 60.0)] {
+        let mut h = app_with_dynamic(true);
+        start(&mut h, command);
+        type_text(&mut h, option);
+        press(&mut h, Key::Enter);
+        click(&mut h, P1);
+        type_text(&mut h, &value.to_string());
+        click(&mut h, P2);
+        assert_eq!(input(&h), "", "{command} {option}");
+        assert_eq!(errors(&h), Vec::<String>::new(), "{command} {option}");
+        assert!(h.state().session.has_active_tool(), "{command} {option}");
+        let last = h.state().session.last_point().expect("点が決まった");
+        let far = last.dist(model(&h, P1));
+        assert!(eq_len(far, value), "{command} {option}: {far}");
+    }
+}
+
+/// 固定した欄と、打ちかけの欄は重なる。幅を固定して高さを打ち、クリックで決める。
+#[test]
+fn a_click_uses_the_locked_and_the_typed_value() {
+    let (mut h, base) = rectangle_from_p1();
+    type_text(&mut h, "60");
+    press(&mut h, Key::Tab);
+    type_text(&mut h, "25");
+    assert_eq!(shown(&h).len(), 1);
+    click(&mut h, P2);
+    assert_box(&polyline(&h), base, 60.0, 25.0);
+    assert_eq!(input(&h), "");
+}
+
+/// 値として読めない文字では、クリックを断って理由を言う。文字は残り、`Esc` 1 回で消える。
+#[test]
+fn a_click_with_unreadable_text_is_refused() {
+    for on in [true, false] {
+        for text in ["100/", "-", "100,50", "@30,40", "100,", "0", "-100", "X"] {
+            let mut h = app_with_dynamic(on);
+            start(&mut h, "L");
+            click(&mut h, P1);
+            type_text(&mut h, text);
+            click(&mut h, P2);
+            assert_eq!(errors(&h).len(), 1, "{on} {text}: {:?}", errors(&h));
+            assert!(shapes(&h).is_empty(), "{on} {text}");
+            assert_eq!(input(&h), text, "残す");
+            press(&mut h, Key::Escape);
+            assert_eq!(input(&h), "", "{on} {text}");
+            assert!(
+                h.state().session.has_active_tool(),
+                "{on} {text}: 続いている"
+            );
+            click(&mut h, P2);
+            assert_eq!(shapes(&h).len(), 1, "{on} {text}: 消せばクリックで決まる");
+        }
+    }
+}
+
+/// 1 点目を待つ間に打った数字も、クリックで長さの欄へ漏れない。
+#[test]
+fn a_number_typed_before_the_first_point_does_not_leak() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "L");
+    type_text(&mut h, "100");
+    click(&mut h, P1);
+    assert_eq!(h.state().session.last_point(), None);
+    assert!(errors(&h)[0].contains("打ちかけ"), "{:?}", errors(&h));
+}
+
+/// 変換中の文字は、値として読まない（ADR-0002）。
+#[test]
+fn a_click_while_composing_does_not_read_the_length() {
+    let mut h = app_with_dynamic(true);
+    start(&mut h, "L");
+    click(&mut h, P1);
+    frame(&mut h, [preedit("５")]);
+    settle(&mut h);
+    let before = input(&h).to_owned();
+    hover(&mut h, P2);
+    let to = h.state().cursor_model.expect("カーソル");
+    assert!(to.eq_tol(model(&h, P2)), "仮の形にも効かない");
+    click(&mut h, P2);
+    assert!(matches!(shapes(&h)[0], Geometry::Line(l) if l.b.eq_tol(to)));
+    assert_eq!(input(&h), before);
+}
+
+/// 半径を打ちかけて `Esc`: 1 回目は入力だけを消し、2 回目でやめる。
+#[test]
+fn escape_clears_the_typed_radius_first() {
+    for command in ["C", "POL"] {
+        let mut h = app_with_dynamic(true);
+        start(&mut h, command);
+        click(&mut h, P1);
+        type_text(&mut h, "40");
+        press(&mut h, Key::Escape);
+        assert_eq!(input(&h), "");
+        assert!(h.state().session.has_active_tool(), "{command}");
+        press(&mut h, Key::Escape);
+        assert!(!h.state().session.has_active_tool(), "{command}");
+    }
+}
+
+/// グリッドの同じ目の中でも、長さを打っていれば、クリックは `Enter` と同じ向きに決める。
+#[test]
+fn a_typed_length_and_a_click_near_the_base_keep_the_direction() {
+    let mut made = Vec::new();
+    for by_click in [false, true] {
+        let mut h = app_with_dynamic(true);
+        hover(&mut h, P1);
+        press(&mut h, Key::F9);
+        start(&mut h, "L");
+        click(&mut h, P1);
+        let near = P1 + egui::vec2(2.0, 0.0);
+        hover(&mut h, near);
+        type_text(&mut h, "50");
+        if by_click {
+            click(&mut h, near);
+        } else {
+            press(&mut h, Key::Enter);
+        }
+        assert_eq!(errors(&h), Vec::<String>::new(), "クリック {by_click}");
+        made.push(shapes(&h));
+    }
+    assert_eq!(made[0].len(), 1);
+    assert_eq!(made[0], made[1]);
+}

@@ -21,7 +21,8 @@ const NOT_ROUND_OR_STRAIGHT: &str =
 /// 同じ相手をもう一度指したときの案内。
 const SAME_CURVE: &str = "もう指した線（円）と重なっています。別の線か円をクリックしてください";
 /// 3 点を通る円が無いときの案内。
-const IN_A_ROW: &str = "3 点が一直線に並んでいるため、円を作れません";
+const IN_A_ROW: &str =
+    "3 点が一直線に並んでいるため、円を作れません。線から離れた点を指定してください";
 /// 3 つに接する円が無いときの案内。
 const NONE_FOR_THREE: &str =
     "3 つすべてに接する円がありません。平行でない線か、別の円をクリックしてください";
@@ -184,9 +185,14 @@ impl Tool for CircleTool {
         LockedShapes::Also
     }
 
-    /// 打った半径の円が見えているので、クリックはその円に決める。
+    /// 打った半径（直径）の円が見えているので、クリックはその円に決める。
     fn click_confirms_typed(&self) -> bool {
-        matches!(self.state, CircleState::TouchingRadius { .. })
+        matches!(
+            self.state,
+            CircleState::Radius { .. }
+                | CircleState::Diameter { .. }
+                | CircleState::TouchingRadius { .. }
+        )
     }
 
     fn held_entities(&self) -> Vec<EntityId> {
@@ -208,9 +214,9 @@ impl Tool for CircleTool {
                 self.state = match w.as_str() {
                     "2P" => CircleState::TwoPointsFirst,
                     "3P" => CircleState::ThreePoints { points: Vec::new() },
-                    "TTR" | "TTT" => CircleState::Touching {
+                    "TTR" | "T" | "TTT" => CircleState::Touching {
                         picked: Vec::new(),
-                        by_radius: w == "TTR",
+                        by_radius: w != "TTT",
                     },
                     _ => return StepOutcome::Reject(format!("不明なオプションです: {w}")),
                 };
@@ -290,11 +296,17 @@ impl Tool for CircleTool {
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         let circle = |c: Circle| vec![Geometry::Circle(c)];
-        match &self.state {
-            CircleState::Radius { center } => circle(Circle::new(*center, center.dist(cursor))),
-            CircleState::Diameter { center } => {
-                circle(Circle::new(*center, center.dist(cursor) / 2.0))
+        // 打った値（使えない数なら何も出さない）か、カーソルまでの長さ。
+        let around = |center: Point2, share: f64| {
+            let size = ctx.typed.unwrap_or_else(|| center.dist(cursor));
+            if ctx.typed.is_some() && !is_size(size) {
+                return Vec::new();
             }
+            circle(Circle::new(center, size * share))
+        };
+        match &self.state {
+            CircleState::Radius { center } => around(*center, 1.0),
+            CircleState::Diameter { center } => around(*center, 0.5),
             CircleState::TwoPointsSecond { first } => circle(Circle::new(
                 first.lerp(cursor, 0.5),
                 first.dist(cursor) / 2.0,
@@ -308,19 +320,14 @@ impl Tool for CircleTool {
                         .map_or_else(|| vec![Geometry::Line(Line::new(last, cursor))], circle)
                 }
             },
-            // 3 つ目を指す前から、2 つに接してカーソルを通る円を見せる。
-            CircleState::Touching { picked, .. } => match picked[..] {
-                [first, second] if ctx.pointed.is_none() => {
-                    let made =
-                        Self::between(first, second, ctx, |a, b| through_point(a, b, cursor));
-                    made.map(circle).unwrap_or_default()
-                }
-                _ => Vec::new(),
-            },
             CircleState::TouchingRadius { .. } => {
                 self.touching(cursor, ctx).map(circle).unwrap_or_default()
             }
-            CircleState::Center | CircleState::TwoPointsFirst => Vec::new(),
+            // 接する相手は、指したものごとに `entity_preview` で見せる。何も指していない所はクリックしても
+            // 断るので、描けるように見せない。
+            CircleState::Center | CircleState::TwoPointsFirst | CircleState::Touching { .. } => {
+                Vec::new()
+            }
         }
     }
 

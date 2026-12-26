@@ -927,11 +927,11 @@ impl CadApp {
         let Some(step) = step else {
             return tracked;
         };
-        let locks = self.session.cmdline.dimension_locks();
+        let values = self.session.dimension_values();
         let fixed = self
             .session
             .dimension_base()
-            .zip(locks.and_then(|l| l.angle_deg));
+            .zip(values.and_then(|v| v.angle_deg));
         let heading = match (fixed, self.session.tracking_base()) {
             (Some((base, angle_deg)), _) => grid::Heading::Fixed { base, angle_deg },
             (None, Some(base)) if now.is_on(drafting::Mode::Ortho) => {
@@ -1934,7 +1934,8 @@ impl CadApp {
         // 見えている線の先とクリックで入る点が一致する。固定値から点が決まらない位置
         // （角度だけ固定してその反対側など）では、`Enter` と同じく点を入れずにエラーにする。
         let is_same = |p: Point2| self.session.dimension_base().is_some_and(|b| b.eq_tol(p));
-        if step.is_some() && !self.session.is_gripping() && is_same(model) {
+        let is_flat = is_same(model) && !self.session.has_set_size();
+        if step.is_some() && !self.session.is_gripping() && is_flat {
             // 目より小さく動かしただけで、同じ点になる。長さ 0 と断られても、理由が分からない。
             self.session.cmdline.error(
                 "グリッドの同じ目です。もっと離すか、拡大してください（F9 で吸い付きを切れます）",
@@ -2875,6 +2876,8 @@ impl eframe::App for CadApp {
         self.session
             .cmdline
             .set_dimension_base(dimension_base, dimension_kind);
+        let escape_clears = self.session.settles_typed();
+        self.session.cmdline.set_escape_clears(escape_clears);
         // 文字を打っている間も、モーダルが出ているときと同じくコマンドラインを休ませる。
         let resting = self.files.is_modal() || self.session.text_entry().is_some();
         let raw_text = self.session.wants_raw_text();

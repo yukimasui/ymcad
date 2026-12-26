@@ -264,28 +264,31 @@ fn dismissed_suggestions_do_not_outlive_a_command() {
     for on in [false, true] {
         let mut h = app_with_dynamic(on);
         hover(&mut h, P1);
-        type_text(&mut h, "C");
+        type_text(&mut h, "L");
+        press(&mut h, egui::Key::Enter);
+        click(&mut h, P1);
+        click(&mut h, P2);
+        press(&mut h, egui::Key::Enter);
+        type_text(&mut h, "LMC");
         press(&mut h, egui::Key::Escape);
         assert!(
             !h.state().session.cmdline.suggestions_visible(),
             "前提: 閉じた"
         );
-        // 閉じた後の Enter は打った文字のとおり（C = CIRCLE）に実行される。
+        // 閉じた後の Enter は打った文字のとおり（LMC = LAYMCUR）に実行される。
         press(&mut h, egui::Key::Enter);
-        assert!(h.state().session.has_active_tool(), "前提: CIRCLE 実行中");
+        assert!(h.state().session.has_active_tool(), "前提: LAYMCUR 実行中");
 
-        // 実行中に同じ文字を打っておき、クリックだけでコマンドを終える。
-        type_text(&mut h, "C");
-        click(&mut h, P1);
-        click(&mut h, P2);
+        // 実行中に同じ文字を打っておき、クリックだけでコマンドを終える。図形を指す段階なので、文字は残る。
+        type_text(&mut h, "LMC");
+        click(&mut h, P1.lerp(P2, 0.3));
         assert!(
             !h.state().session.has_active_tool(),
-            "前提: CIRCLE が終わった"
+            "前提: LAYMCUR が終わった"
         );
-        assert_eq!(h.state().doc.entities().len(), 1, "前提: 円ができた");
         assert_eq!(
             h.state().session.cmdline.input(),
-            "C",
+            "LMC",
             "前提: 入力が残っている"
         );
 

@@ -111,6 +111,7 @@ fn ui_snapshot_draw_ways_rectangle() {
     enter(&mut h, "60,80");
     shot_at(&mut h, 160.0, 160.0, "draw_ways_rec_fields");
     type_text(&mut h, "120");
+    shot(&mut h, "draw_ways_rec_width_typed");
     press(&mut h, egui::Key::Tab);
     shot(&mut h, "draw_ways_rec_width_locked");
     press(&mut h, egui::Key::Escape);

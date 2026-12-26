@@ -28,7 +28,9 @@ fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
+/// 段階の始めに入っている文字（寸法の文字のひな形）があれば、打ち直す。
 fn feed(s: &mut Session, doc: &mut Document, text: &str) {
+    s.cmdline.clear_input();
     s.handle_submission(Submission::Text(text.to_owned()), doc);
 }
 

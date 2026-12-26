@@ -380,7 +380,9 @@ impl Walk {
         }
     }
 
+    /// 段階の始めに入っている文字（寸法の文字のひな形）があれば、打ち直す。
     fn text(&mut self, t: &str) -> &mut Self {
+        self.s.cmdline.clear_input();
         self.s
             .handle_submission(Submission::Text(t.to_owned()), &mut self.doc);
         self.look();

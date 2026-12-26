@@ -520,11 +520,8 @@ fn a_flat_rectangle_is_refused() {
         for corner in ["10,0", "0,10", "0,0"] {
             let (mut s, mut doc) = (Session::new(), Document::new());
             feed(&mut s, &mut doc, &["REC", "F", radius, "0,0", corner]);
-            assert_eq!(
-                last_error(&s),
-                "面積が 0 の矩形です",
-                "半径 {radius}、{corner}"
-            );
+            let told = last_error(&s);
+            assert!(told.starts_with("面積が 0 の矩形です"), "{told}");
             assert!(doc.entities().is_empty() && s.has_active_tool());
         }
     }

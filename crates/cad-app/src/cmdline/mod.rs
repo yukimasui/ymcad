@@ -316,6 +316,8 @@ pub struct CommandLine {
     focused_last_frame: Option<egui::Id>,
     /// このフレームでモーダルが出ているか。[`Self::begin_frame`] で写す。
     modal_open: bool,
+    /// 打ちかけの文字があるときの `Esc` が、文字だけを消すか（[`Self::set_escape_clears`]）。
+    escape_clears: bool,
     /// このフレームのキーの持ち主がコマンドラインか（[`Self::owns_keys`]）。[`Self::begin_frame`] で決める。
     keys_owned: bool,
     /// コマンド候補。
@@ -474,6 +476,7 @@ impl CommandLine {
             dim: DimensionInput::default(),
             drawing_keys: DrawingKeys::default(),
             refused_copy: None,
+            escape_clears: false,
             hint: HintView {
                 enabled: true,
                 stage: None,
@@ -730,6 +733,41 @@ impl CommandLine {
         (self.fields_visible(self.dim.base.is_some()) && !locks.is_empty()).then_some(locks)
     }
 
+    /// ラバーバンドとクリックに効かせる値。固定した値に、打ちかけの数値を重ねる（`Tab` で固定したのと
+    /// 同じに扱う）。`Enter` で決まる値と同じなので、見えている形・クリック・`Enter` がそろう。
+    ///
+    /// 欄が出ていなければ（動的入力がオフ）、打ちかけの数値は `kind` のはじめの欄の値とみなす
+    /// （直接距離入力と同じ）。変換中の文字は読まない（ADR-0002）。
+    #[must_use]
+    pub fn dimension_values(&self, kind: DimKind) -> Option<DimValues> {
+        if self.composing {
+            return self.dimension_locks();
+        }
+        let buffer = dimension::classify(&self.input);
+        if self.fields_visible(self.dim.base.is_some()) {
+            let typed = self.dim.state.enter_values(buffer);
+            return typed.or_else(|| self.dimension_locks());
+        }
+        match buffer {
+            dimension::BufferKind::Number(v) => {
+                Some(DimValues::default().with(kind.fields()[0], v))
+            }
+            _ => None,
+        }
+    }
+
+    /// 寸法入力の打ちかけの数値を、クリックで使った。式なら答えを履歴に残し、入力欄を空にする。
+    pub fn use_dimension_input(&mut self) {
+        self.tell_field_answer();
+        self.input.clear();
+    }
+
+    /// 打ちかけの文字があるときの `Esc` が、コマンドをやめる代わりに、文字だけを消すか。
+    /// [`Self::begin_frame`] の前に毎フレーム伝える。
+    pub fn set_escape_clears(&mut self, clears: bool) {
+        self.escape_clears = clears;
+    }
+
     /// 寸法入力で入力中の欄（テスト用）。
     #[cfg(test)]
     pub fn dimension_field(&self) -> dimension::Field {
@@ -970,8 +1008,9 @@ impl CommandLine {
         self.input_rect
     }
 
-    /// 入力欄の中身（テスト用）。
-    #[cfg(test)]
+    /// 入力欄の中身。変換中は未確定の文字を含むので、解釈する前に [`Self::is_composing`] を見ること
+    /// （ADR-0002）。
+    #[must_use]
     pub fn input(&self) -> &str {
         &self.input
     }
@@ -1258,6 +1297,8 @@ impl CommandLine {
         // 入力欄に文字があれば、Ctrl+Z は入力欄のもの（1 手戻らない。`consume_keys`）。
         let stage = actions::Stage {
             can_step_back: stage.can_step_back && self.input.is_empty(),
+            // 座標は `Enter` でだけ決まる。
+            click_confirms: stage.click_confirms && !coord::looks_like_point(&self.input),
             ..stage
         };
         let buffer = dimension::classify(&self.input);
@@ -1272,7 +1313,9 @@ impl CommandLine {
         // 寸法入力の段階で数値を打ちかけているときの Enter は、空の Enter の意味（`<Enter で終了>` など）にも
         // ならず「不明なオプション」で断られる。Tab と同じく出さない（PR #104 の操作レビュー）。
         if incomplete_number {
-            built.items.retain(|a| a.key != "Enter");
+            built
+                .items
+                .retain(|a| !matches!(a.key.as_str(), "Enter" | "クリック"));
         }
         (!built.items.is_empty()).then_some(Hint::Actions(built))
     }
@@ -1550,6 +1593,10 @@ impl CommandLine {
             // 寸法入力では、固定か入力があればまずそれを全部解除する。
             // 何も無ければ従来どおり中断する。
             if self.dimension_active() && self.dim.state.escape(dimension::classify(&self.input)) {
+                self.input.clear();
+                return None;
+            }
+            if self.escape_clears && !self.input.is_empty() {
                 self.input.clear();
                 return None;
             }

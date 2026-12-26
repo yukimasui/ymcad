@@ -177,11 +177,8 @@ fn a_circle_touching_three_shapes() {
     feed(&mut s, &mut doc, &["C", "TTT"]);
     click(&mut s, &mut doc, 30.0, 0.0);
     click(&mut s, &mut doc, 0.0, 30.0);
-    assert_eq!(
-        s.preview(Some(p(20.0, 20.0)), &doc).len(),
-        1,
-        "指す前から見える"
-    );
+    // 何も指していない所のクリックは断るので、描けるように見せない。
+    assert_eq!(s.preview(Some(p(20.0, 20.0)), &doc), []);
     let at = p(43.0, 43.0);
     let id = doc.entities().iter().last().expect("円").0;
     let target = ClickTarget::Entity { id, at };
@@ -430,7 +427,7 @@ fn a_tilted_rectangle() {
     assert_eq!(last_error(&s), "同じ点が指定されました");
     feed(&mut s, &mut doc, &["4,3"]);
     feed(&mut s, &mut doc, &["8,6"]);
-    assert_eq!(last_error(&s), "面積が 0 の矩形です");
+    assert!(last_error(&s).starts_with("面積が 0 の矩形です"));
     feed(&mut s, &mut doc, &["-2"]);
     assert!(
         last_error(&s).contains("側はカーソル"),
@@ -641,4 +638,46 @@ fn locked_shapes_can_be_touched() {
     click(&mut s, &mut doc, 0.0, 30.0);
     click(&mut s, &mut doc, 43.0, 43.0);
     assert_eq!(doc.entities().len(), 5, "{}", last_error(&s));
+}
+
+/// `T` でも `TTR` を始められる。
+#[test]
+fn t_starts_the_circle_by_two_touches_and_a_radius() {
+    let (mut s, mut doc) = corner();
+    feed(&mut s, &mut doc, &["C", "t"]);
+    click(&mut s, &mut doc, 30.0, 0.0);
+    click(&mut s, &mut doc, 0.0, 30.0);
+    feed(&mut s, &mut doc, &["10"]);
+    assert_circle(circle(&doc), 10.0, 10.0, 10.0);
+}
+
+/// 辺の数は、中心を指すまで打ち直せる。
+#[test]
+fn the_number_of_sides_can_be_retyped() {
+    let (mut s, mut doc) = (Session::new(), Document::new());
+    feed(&mut s, &mut doc, &["POL", "8", "5", "2"]);
+    assert!(last_error(&s).contains("整数"), "{}", last_error(&s));
+    assert!(s.prompt().contains("5 角形の中心点"), "{}", s.prompt());
+    feed(&mut s, &mut doc, &["0,0", "10"]);
+    let made = doc.entities().iter().last().expect("描けた").1;
+    assert!(matches!(&made.geom, Geometry::Polyline(p) if p.vertex_count() == 5));
+}
+
+/// 断るときは、次にどうすればよいかも言う。
+#[test]
+fn refusals_tell_what_to_do_next() {
+    for (input, hint) in [
+        (&["REC", "0,0", "10,0"][..], "離れた点"),
+        (&["REC", "R", "0,0", "10,0", "5,0"], "辺から離れた点"),
+        (&["C", "3P", "0,0", "10,0", "5,0"], "線から離れた点"),
+        (&["A", "0,0", "10,0", "5,0"], "線から離れた点"),
+    ] {
+        let (mut s, mut doc) = (Session::new(), Document::new());
+        feed(&mut s, &mut doc, input);
+        assert!(
+            last_error(&s).contains(hint),
+            "{input:?}: {}",
+            last_error(&s)
+        );
+    }
 }

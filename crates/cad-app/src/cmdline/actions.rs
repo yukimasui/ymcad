@@ -54,6 +54,9 @@ pub struct Stage {
     /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
     /// （`Tool::click_confirms_typed`）。
     pub click_confirms: bool,
+    /// 打ちかけの文字があると、クリックはその位置を使わず（値で決まるか、断られる）、`Esc` は文字だけを
+    /// 消す段階（`Session::settles_typed`）。
+    pub settles_typed: bool,
     /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
     pub esc: Option<&'static str>,
 }
@@ -178,7 +181,9 @@ pub fn build(
         if let Some(value) = &p.or_value {
             items.push(Action::new("数字", value.clone()));
         }
-        items.push(Action::new("クリック", what));
+        if !(typed && stage.settles_typed) || stage.takes_side {
+            items.push(Action::new("クリック", what));
+        }
         if let Some(d) = dim {
             items.extend(dimension_items(d));
         }
@@ -194,7 +199,7 @@ pub fn build(
                 if stage.has_base {
                     pointing = true;
                     // 打った値で決まる間は、下の「入力を確定」にまとめる。
-                    if !(typed && stage.click_confirms) {
+                    if !(typed && (stage.click_confirms || stage.settles_typed)) {
                         items.push(Action::new("クリック", "指して決める"));
                     }
                 }
@@ -265,10 +270,24 @@ pub fn build(
         esc = Some(Action::new("Esc", what));
         split_escape(&mut enter);
     }
+    if typed && stage.settles_typed {
+        esc = Some(Action::new("Esc", "入力を消す"));
+        split_escape(&mut enter);
+    }
     // 寸法入力: 実際のキー処理の結果どおりに、Enter・Esc の意味を変える。
     if let Some(d) = dim {
         if d.enter_confirms {
-            enter = Some(Action::new("Enter", "この値で確定"));
+            // クリックも、固定した値と打った値に従う（側だけを使う段階は、クリックの意味を別に書く）。
+            let is_same = pointing && !stage.takes_side;
+            let key = if is_same {
+                "クリック・Enter"
+            } else {
+                "Enter"
+            };
+            if is_same {
+                items.retain(|a| a.key != "クリック");
+            }
+            enter = Some(Action::new(key, "この値で確定"));
         }
         if let Some(e) = d.esc {
             let what = match (e.locks, e.input) {
@@ -382,6 +401,7 @@ mod tests {
         has_base: true,
         can_step_back: false,
         click_confirms: false,
+        settles_typed: true,
         esc: None,
     };
 
@@ -472,7 +492,8 @@ mod tests {
             BOTH_ON,
         );
         assert_eq!(find(&typed, "Tab"), Some("長さを固定して角度へ"));
-        assert_eq!(find(&typed, "Enter"), Some("この値で確定"));
+        assert_eq!(find(&typed, "クリック・Enter"), Some("この値で確定"));
+        assert_eq!(find(&typed, "クリック"), None, "位置は使わない");
         assert_eq!(find(&typed, "Esc"), Some("入力を消す"));
 
         let angle = build(
@@ -553,8 +574,8 @@ mod tests {
         assert_eq!(find(&locking, "Enter"), Some("入力を確定"));
         assert_eq!(
             find(&locking, "Esc"),
-            Some("取り消し"),
-            "打っている間も Esc の意味は残る"
+            Some("入力を消す"),
+            "打っている間は、先に文字だけを消す"
         );
     }
 

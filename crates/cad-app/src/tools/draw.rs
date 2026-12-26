@@ -12,7 +12,8 @@ use super::{StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::dimension::DimKind;
 
 /// 3 点を通る円弧が無いときの案内（ARC と POLYLINE）。
-pub(super) const COLLINEAR: &str = "3 点が同一直線上にあるため円弧を作れません";
+pub(super) const COLLINEAR: &str =
+    "3 点が同一直線上にあるため円弧を作れません。線から離れた点を指定してください";
 
 /// 大きな値から作った図形の座標が、f64 に収まらないときの案内。
 pub(super) const TOO_LARGE: &str =
