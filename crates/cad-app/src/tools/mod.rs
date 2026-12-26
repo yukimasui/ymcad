@@ -966,7 +966,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "LAYISO",
-        aliases: &["LI"],
+        aliases: &[],
         summary: "選んだ図形のレイヤだけ表示（もう一度で戻す）",
         kind: CommandKind::Tool(|| Box::new(layer::IsolateTool::default())),
     },
@@ -1330,7 +1330,7 @@ mod tests {
     #[test]
     fn suggestions_match_prefix_of_name() {
         let names: Vec<_> = suggestions("LI").iter().map(|c| c.name).collect();
-        assert_eq!(names, vec!["LAYISO", "LINE"], "LI は LAYISO の別名");
+        assert_eq!(names, vec!["LINE"]);
 
         let names: Vec<_> = suggestions("RE").iter().map(|c| c.name).collect();
         assert!(names.contains(&"RECTANGLE"));
@@ -1358,8 +1358,8 @@ mod tests {
     fn suggestions_ignore_case_and_whitespace() {
         let lower: Vec<_> = suggestions("li").iter().map(|c| c.name).collect();
         let padded: Vec<_> = suggestions("  LI  ").iter().map(|c| c.name).collect();
-        assert_eq!(lower, vec!["LAYISO", "LINE"]);
-        assert_eq!(padded, lower);
+        assert_eq!(lower, vec!["LINE"]);
+        assert_eq!(padded, vec!["LINE"]);
     }
 
     #[test]

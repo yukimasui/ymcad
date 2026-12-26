@@ -572,7 +572,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("P").click(30.0, 1.0).esc();
     w.esc().text("SS").esc();
     // レイヤ
-    w.esc().text("LI").esc();
+    w.esc().text("LAYISO").esc();
     w.esc().text("LO").esc();
     w.esc().text("LMC").esc();
     w.esc().text("LAYLCK").esc();

@@ -122,7 +122,7 @@ fn two_clicks_isolate_a_layer_and_two_more_bring_the_rest_back() {
 #[test]
 fn typing_layiso_again_restores_and_undo_follows() {
     let mut h = flat();
-    run(&mut h, "LI");
+    run(&mut h, "LAYISO");
     click_on(&mut h, "壁");
     click_on(&mut h, "家具");
     press(&mut h, egui::Key::Enter);
@@ -141,13 +141,13 @@ fn typing_layiso_again_restores_and_undo_follows() {
     // 絞っていないので、次の LAYISO は、また絞る。
     press(&mut h, egui::Key::Escape);
     click_on(&mut h, "家具");
-    run(&mut h, "LI");
+    run(&mut h, "LAYISO");
     assert_eq!(shown(&h), ["家具"]);
     ctrl_z(&mut h);
     assert_eq!(shown(&h), ["0", "壁", "家具"]);
     ctrl(&mut h, egui::Key::Y);
     assert_eq!((shown(&h).len(), current(&h).as_str()), (1, "家具"));
-    run(&mut h, "LI");
+    run(&mut h, "LAYISO");
     assert_eq!(shown(&h), ["0", "壁", "家具"]);
 }
 
@@ -158,14 +158,14 @@ fn narrowing_twice_still_returns_to_the_first_view() {
     for name in ["壁", "家具"] {
         click_on(&mut h, name);
     }
-    run(&mut h, "LI");
+    run(&mut h, "LAYISO");
     press(&mut h, egui::Key::Escape);
     let at = on(&h, "家具");
     right_click(&mut h, at);
     choose(&mut h, "このレイヤだけ表示");
     assert_eq!(shown(&h), ["家具"]);
     set(&mut h, "下書き", |p| p.visible(true));
-    run(&mut h, "LI");
+    run(&mut h, "LAYISO");
     assert_eq!(shown(&h), ["0", "壁", "家具", "下書き"]);
     assert_eq!(current(&h), "0");
 }
@@ -396,7 +396,7 @@ fn the_status_bar_counts_hidden_layers_and_brings_them_back() {
     assert!(h.query_by_label("レイヤをすべて表示").is_none(), "閉じた");
     assert_eq!(selected(&h).len(), 1, "選択は残る");
 
-    run(&mut h, "LI");
+    run(&mut h, "LAYISO");
     let at = h.get_by_label("レイヤ 壁（3 枚を非表示）").rect().center();
     click(&mut h, at);
     let at = h.get_by_label("絞る前の表示に戻す").rect().center();
@@ -559,7 +559,7 @@ fn the_row_menu_isolates_a_layer_and_selects_its_shapes() {
     assert_eq!(shown(&h), ["下書き"]);
     assert_eq!(current(&h), "下書き");
     assert_eq!(selected(&h), [], "隠れた図形は選択から外れる");
-    run(&mut h, "LI");
+    run(&mut h, "LAYISO");
     assert_eq!(shown(&h), ["0", "壁", "家具"]);
     assert_eq!(current(&h), "0");
 }
