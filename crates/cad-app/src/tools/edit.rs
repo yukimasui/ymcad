@@ -1560,9 +1560,9 @@ impl Tool for CornerTool {
         change.map(|c| c.first).into_iter().collect()
     }
 
-    fn held_part(&self, ctx: &ToolCtx<'_>) -> Option<Geometry> {
-        let (id, at) = self.first?;
-        picked_part(&ctx.doc.entities().get(id)?.geom, at)
+    fn held_parts(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        let part = |(id, at)| picked_part(&ctx.doc.entities().get(id)?.geom, at);
+        self.first.and_then(part).into_iter().collect()
     }
 
     /// 収まらない角があるとき、クリックする前に数を言う。
@@ -1654,6 +1654,7 @@ impl Tool for CornerTool {
         Ok(plan.map(|(_, change)| EntityPreview {
             removed: change.removed,
             added: change.added,
+            made: Vec::new(),
         }))
     }
 }

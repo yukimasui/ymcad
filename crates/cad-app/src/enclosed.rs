@@ -3,12 +3,12 @@
 //! 探すのは `cad_core::geom::RegionIndex`。ここは、図面が同じ間それを使い回し、カーソルを動かす間の
 //! 結果を覚える。図面に入らない派生データなので `Session` が持つ（`tools::offset::OffsetCache` と同じ）。
 //!
-//! ツールは [`Tool::aims_at_region`] を真にして、`ToolCtx::enclosed` から読む。
+//! ツールは [`Tool::region_asked`] で所の呼び名を返し、`ToolCtx::enclosed` から読む。
 //!
 //! - 動かしている間 … [`Enclosed::under_cursor`]（アプリが毎フレーム [`Enclosed::follow`] で求めておく）
 //! - クリックしたとき … [`Enclosed::find`]（囲まれていない理由も分かる。すき間には印が付く）
 //!
-//! [`Tool::aims_at_region`]: crate::tools::Tool::aims_at_region
+//! [`Tool::region_asked`]: crate::tools::Tool::region_asked
 
 use std::cell::RefCell;
 use std::rc::Rc;

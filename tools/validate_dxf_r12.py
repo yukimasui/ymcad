@@ -159,6 +159,7 @@ def check_dimensions(records: list) -> list[str]:
     """寸法が、測る点・絵のブロック・見た目を持ち、絵の数字が、測る点から計算した値と合うこと。"""
     errors = []
     styles = {dict(body).get("2", ""): dict(body) for kind, body in records if kind == "DIMSTYLE"}
+    apps = {dict(body).get("2", "") for kind, body in records if kind == "APPID"}
     pictures: dict[str, list[str]] = {}
     block = ""
     for kind, body in records:
@@ -179,6 +180,16 @@ def check_dimensions(records: list) -> list[str]:
         style = styles.get(attrs.get("3", ""))
         if style is None:
             errors.append(f"定義の無い見た目を使う寸法がある: {attrs.get('3')!r}")
+            continue
+        # 拡張データ: 矢印の形・長さの桁・角度の桁・桁区切り。
+        own = [(c, v) for c, v in body if int(c) >= 1000]
+        limits = (4, 8, 8, 1)
+        is_known = own[:1] == [("1001", "YMCAD")] and [c for c, _ in own[1:]] == ["1070"] * len(limits)
+        if not is_known or not all(v.isdigit() and int(v) <= m for (_, v), m in zip(own[1:], limits)):
+            errors.append(f"寸法 {name} の拡張データが、決めた並びでない: {own}")
+            continue
+        if "YMCAD" not in apps:
+            errors.append("拡張データの名前 YMCAD が APPID の表に無い")
             continue
         shape = int(attrs.get("70", "-1")) & 7
         points = {0: (10, 13, 14), 1: (10, 13, 14), 3: (10, 15), 4: (10, 15), 5: (10, 13, 14, 15)}
@@ -204,9 +215,8 @@ def check_dimensions(records: list) -> list[str]:
             continue
         shown = " ".join(pictures[name]).replace(",", "")
         numbers = re.findall(r"[0-9]+(?:\.[0-9]+)?(?:e[0-9]+)?", shown)
-        # 桁の設定は表に無いので、出ている桁の半分までの差を許す。
-        slack = [0.5 * 10.0 ** -len(n.partition(".")[2]) + 1e-6 for n in numbers]
-        if not any(math.isclose(float(n), value, rel_tol=1e-9, abs_tol=s) for n, s in zip(numbers, slack)):
+        slack = 0.5 * 10.0 ** -int(own[3 if shape == 5 else 2][1]) + 1e-6
+        if not any(math.isclose(float(n), value, rel_tol=1e-9, abs_tol=slack) for n in numbers):
             errors.append(f"寸法 {name} の絵の数字 {shown!r} が、測った値 {value} と合わない")
     return errors
 

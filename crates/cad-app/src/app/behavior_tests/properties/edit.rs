@@ -667,6 +667,8 @@ fn fields_are_display_only_while_a_command_runs() {
     assert_eq!(undo_depth(&h), depth);
     assert!(h.state().session.has_active_tool(), "LINE は続いている");
 
+    // 1 回目は、打ちかけの文字だけを消す。
+    press(&mut h, egui::Key::Escape);
     press(&mut h, egui::Key::Escape);
     select(&mut h, &[id]);
     assert!(editable(&h, "始点 X"), "終われば編集できる（対照）");

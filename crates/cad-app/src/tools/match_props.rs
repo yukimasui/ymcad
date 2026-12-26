@@ -147,8 +147,12 @@ impl Tool for MatchTool {
         (ctx.selection.len() == 1).then_some(StepInput::SelectionReady)
     }
 
-    fn held_part(&self, ctx: &ToolCtx<'_>) -> Option<Geometry> {
-        Some(ctx.doc.entities().get(self.source?)?.geom.clone())
+    fn held_parts(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        let source = self.source.and_then(|id| ctx.doc.entities().get(id));
+        source
+            .map(|entity| entity.geom.clone())
+            .into_iter()
+            .collect()
     }
 
     fn pointer_hints(&self, _shift: bool) -> &'static [(&'static str, &'static str)] {
@@ -208,6 +212,7 @@ impl Tool for MatchTool {
         Ok(added.map(|geom| EntityPreview {
             removed: Vec::new(),
             added: vec![geom],
+            made: Vec::new(),
         }))
     }
 

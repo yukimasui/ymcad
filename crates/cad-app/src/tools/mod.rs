@@ -13,8 +13,11 @@
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
 pub mod align;
+pub mod arc;
 pub mod area;
 pub mod array;
+pub mod break_at;
+pub mod circle;
 pub mod component;
 pub mod dimension;
 pub mod draw;
@@ -22,12 +25,17 @@ pub mod edit;
 pub mod entity_preview;
 pub mod grip;
 pub mod hatch;
+pub mod join;
 pub mod layer;
+pub mod lengthen;
+pub mod list;
 pub mod match_props;
 pub mod measure;
 pub mod offset;
 pub mod param;
 pub mod paste;
+pub mod polygon;
+pub mod rectangle;
 mod reference;
 mod row;
 pub mod similar;
@@ -37,7 +45,7 @@ pub mod view;
 use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
-use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
+use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
@@ -197,7 +205,7 @@ pub struct ToolCtx<'a> {
     pub hatch: HatchSettings,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
-    /// カーソルの所の、囲まれた所（[`Tool::aims_at_region`]）。
+    /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
     pub shift: bool,
@@ -216,12 +224,22 @@ pub struct ToolSettings {
     pub chamfer_d2: f64,
     /// RECTANGLE の角丸の半径。0 なら角を丸めない。
     pub rectangle_radius: f64,
+    /// POLYGON の辺の数。
+    pub polygon_sides: u32,
+    /// POLYGON を、円の外側に接する形にするか。
+    pub polygon_circumscribed: bool,
     /// OFFSET の距離。0 なら、まだ決めていない。
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
     /// ARRAY の値。
     pub array: array::ArraySettings,
+    /// JOIN で、離れていてもつなぐ幅。
+    pub join_gap: f64,
+    /// LENGTHEN で足す長さ。負なら縮める。
+    pub lengthen_by: f64,
+    /// LENGTHEN でそろえる、全体の長さ。
+    pub lengthen_total: f64,
     /// 図形を動かしたとき、測っている寸法も一緒に動かすか。画面からは切り替えられない。
     pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
@@ -237,9 +255,14 @@ impl Default for ToolSettings {
             chamfer_d1: 10.0,
             chamfer_d2: 10.0,
             rectangle_radius: 0.0,
+            polygon_sides: 6,
+            polygon_circumscribed: false,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
             array: array::ArraySettings::default(),
+            join_gap: 0.0,
+            lengthen_by: 10.0,
+            lengthen_total: 100.0,
             dimensions_follow: true,
             text: text::TextSettings::default(),
         }
@@ -377,12 +400,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
-    /// 点を、線で囲まれた所を指すのに使うか（HATCH・AREA）。
+    /// 点を、線で囲まれた所を指すのに使うなら、その所の呼び名（HATCH の「塗る所」、AREA の「測る所」）。
     ///
-    /// 真ならスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
+    /// 名前があればスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
     /// カーソルを追うのも、この間だけ。図形も指せるようにするなら [`Self::takes_shapes`] も真にする。
-    fn aims_at_region(&self) -> bool {
-        false
+    fn region_asked(&self) -> Option<&'static str> {
+        None
     }
 
     /// 塗りの模様（[`ToolCtx::hatch`]）を使うか。真の間、模様を選ぶ欄（`hatch_bar.rs`）が出る。
@@ -412,8 +435,9 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// 打ちかけの数値があるときのクリックを、その数値の確定にするか。
     ///
-    /// 打ちかけの数値を仮の形に映す段階だけ真にする。クリックした点を使うと、見えていた形と違うものに
-    /// なり、打った数値は次の段階の入力に回ってしまう。
+    /// 打ちかけの数値を仮の形に映す段階で真にする。クリックした点を使うと、見えていた形と違うものに
+    /// なり、打った数値は次の段階の入力に回ってしまう。値だけを聞く段階（[`Self::takes_point`] も
+    /// [`Self::wants_entity`] も偽）では、偽のままでも値に決まる（`Session::click_confirms_typed`）。
     fn click_confirms_typed(&self) -> bool {
         false
     }
@@ -517,6 +541,17 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。
     fn replaced(&self, _ctx: &ToolCtx<'_>) -> Option<EntityId> {
         None
+    }
+
+    /// いま決めたら図面がどう変わるか。図形を指す段階の外での、[`Self::entity_preview`] に当たるもの
+    /// （JOIN でつないだ形・BREAK で消える部分）。
+    fn outcome(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Option<EntityPreview> {
+        None
+    }
+
+    /// 線の端が離れている所。印を付けて見せる。
+    fn gaps(&self) -> &[Gap] {
+        &[]
     }
 
     /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
@@ -625,8 +660,8 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// 次の手のために覚えている図形の、指した部分（FILLET の 1 本目の辺）。画面で印を付けておく。
     ///
     /// 断られても 1 本目を覚えたままなので、印が無いと、次の組を始めたつもりのクリックが 2 本目になる。
-    fn held_part(&self, _ctx: &ToolCtx<'_>) -> Option<Geometry> {
-        None
+    fn held_parts(&self, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        Vec::new()
     }
 
     /// 途中でやめる（`Esc`）ときに図面へ残す分と、残したことの案内。既定は `None`（残すものが無い）。
@@ -780,26 +815,32 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "CIRCLE",
         aliases: &["C"],
-        summary: "円（中心+半径 / 直径 / 2点）",
-        kind: CommandKind::Tool(|| Box::new(draw::CircleTool::default())),
+        summary: "円（中心+半径 / 直径 / 2点 / 3点 / 接する円）",
+        kind: CommandKind::Tool(|| Box::new(circle::CircleTool::default())),
     },
     CommandSpec {
         name: "ARC",
         aliases: &["A"],
-        summary: "円弧（3点指定）",
-        kind: CommandKind::Tool(|| Box::new(draw::ArcTool::default())),
+        summary: "円弧（3点 / 中心から / 両端から / 続き）",
+        kind: CommandKind::Tool(|| Box::new(arc::ArcTool::default())),
     },
     CommandSpec {
         name: "RECTANGLE",
         aliases: &["RECTANG", "REC"],
-        summary: "矩形（対角2点・角丸）",
-        kind: CommandKind::Tool(|| Box::new(draw::RectangleTool::default())),
+        summary: "矩形（対角2点 / 中心から / 傾けて・角丸）",
+        kind: CommandKind::Tool(|| Box::new(rectangle::RectangleTool::default())),
     },
     CommandSpec {
         name: "POLYLINE",
         aliases: &["PLINE", "PL"],
         summary: "連結ポリライン（線分と円弧）",
         kind: CommandKind::Tool(|| Box::new(draw::PolylineTool::default())),
+    },
+    CommandSpec {
+        name: "POLYGON",
+        aliases: &["POL"],
+        summary: "正多角形（中心+半径 / 辺から）",
+        kind: CommandKind::Tool(|| Box::new(polygon::PolygonTool::default())),
     },
     CommandSpec {
         name: "XLINE",
@@ -952,6 +993,24 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(match_props::MatchTool::default())),
     },
     CommandSpec {
+        name: "JOIN",
+        aliases: &["J"],
+        summary: "端のつながる線を 1 本にまとめる",
+        kind: CommandKind::Tool(|| Box::new(join::JoinTool::default())),
+    },
+    CommandSpec {
+        name: "BREAK",
+        aliases: &["BR"],
+        summary: "線の 2 点の間を消す・1 点で分ける",
+        kind: CommandKind::Tool(|| Box::new(break_at::BreakTool::default())),
+    },
+    CommandSpec {
+        name: "LENGTHEN",
+        aliases: &["LEN"],
+        summary: "線の端を動かして長さを変える",
+        kind: CommandKind::Tool(|| Box::new(lengthen::LengthenTool::default())),
+    },
+    CommandSpec {
         name: "GROUP",
         aliases: &["G"],
         summary: "選択をグループ化",
@@ -1040,6 +1099,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "点の座標を調べる",
         kind: CommandKind::Tool(|| Box::new(measure::IdTool)),
+    },
+    CommandSpec {
+        name: "LIST",
+        aliases: &["LI"],
+        summary: "選んだ図形の値を一覧で見る（長さ・面積など）",
+        kind: CommandKind::Tool(|| Box::new(list::ListTool)),
     },
     CommandSpec {
         name: "ZOOM",
@@ -1186,6 +1251,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::File(FileAction::Print)),
     },
     CommandSpec {
+        name: "EXPORT",
+        aliases: &["EXP"],
+        summary: "SVG・PNG・PDF に書き出す",
+        kind: CommandKind::Immediate(Immediate::File(FileAction::Export)),
+    },
+    CommandSpec {
         name: "HELP",
         aliases: &["?"],
         summary: "コマンドとキーの一覧",
@@ -1324,7 +1395,7 @@ impl Immediate {
     /// （AutoCAD の透過コマンドに当たる。ADR-0037 決定 3）。
     ///
     /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）と、一覧の窓（HELP）
-    /// - 印刷（PRINT）。図形を変えない。窓を閉じれば、続きを描ける
+    /// - 印刷と書き出し（PRINT / EXPORT）。図形を変えない。窓を閉じれば、続きを描ける
     /// - 保存（SAVE / SAVEAS）。図形を変えず、`Ctrl+S` は元から実行中のツールに触れない。
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
@@ -1353,7 +1424,9 @@ impl Immediate {
             | Self::Undo
             | Self::Redo
             | Self::CopyClip
-            | Self::File(FileAction::Save | FileAction::SaveAs | FileAction::Print) => true,
+            | Self::File(
+                FileAction::Save | FileAction::SaveAs | FileAction::Print | FileAction::Export,
+            ) => true,
             Self::SelectAll
             | Self::CutClip
             | Self::PasteClip
@@ -1453,7 +1526,7 @@ mod tests {
     /// 表のデータ化で候補が引けるようになったこと。
     #[test]
     fn suggestions_match_prefix_of_name() {
-        let names: Vec<_> = suggestions("LI").iter().map(|c| c.name).collect();
+        let names: Vec<_> = suggestions("LIN").iter().map(|c| c.name).collect();
         assert_eq!(names, vec!["LINE"]);
 
         let names: Vec<_> = suggestions("RE").iter().map(|c| c.name).collect();
@@ -1480,8 +1553,8 @@ mod tests {
 
     #[test]
     fn suggestions_ignore_case_and_whitespace() {
-        let lower: Vec<_> = suggestions("li").iter().map(|c| c.name).collect();
-        let padded: Vec<_> = suggestions("  LI  ").iter().map(|c| c.name).collect();
+        let lower: Vec<_> = suggestions("lin").iter().map(|c| c.name).collect();
+        let padded: Vec<_> = suggestions("  LIN  ").iter().map(|c| c.name).collect();
         assert_eq!(lower, vec!["LINE"]);
         assert_eq!(padded, vec!["LINE"]);
     }

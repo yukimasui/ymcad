@@ -22,6 +22,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use crate::print::FileKind;
 use crate::probe;
 
 /// ダイアログで何をするか。
@@ -34,8 +35,10 @@ pub enum DialogRequest {
         /// 最初に入れておく名前。場所も付いていれば、そこを開いて始める（zenity は場所を使わない）。
         suggested: PathBuf,
     },
-    /// PDF に保存する。
-    SavePdf {
+    /// PDF・SVG・PNG に書き出す。
+    Export {
+        /// 選んである形。
+        kind: FileKind,
         /// 最初に入れておく名前。
         suggested: PathBuf,
     },
@@ -48,7 +51,11 @@ impl DialogRequest {
         match self {
             Self::Open => "図面を開く",
             Self::Save { .. } => "名前を付けて保存",
-            Self::SavePdf { .. } => "PDF に保存",
+            Self::Export { kind, .. } => match kind {
+                FileKind::Pdf => "PDF に保存",
+                FileKind::Svg => "SVG に保存",
+                FileKind::Png => "PNG に保存",
+            },
         }
     }
 
@@ -57,7 +64,7 @@ impl DialogRequest {
     pub fn waiting_heading(&self) -> &'static str {
         match self {
             Self::Open => "開く図面を選んでいます…",
-            Self::Save { .. } | Self::SavePdf { .. } => "保存先を選んでいます…",
+            Self::Save { .. } | Self::Export { .. } => "保存先を選んでいます…",
         }
     }
 
@@ -66,7 +73,7 @@ impl DialogRequest {
     pub fn waiting_instruction(&self) -> String {
         let what = match self {
             Self::Open => "開く図面を選ぶ",
-            Self::Save { .. } | Self::SavePdf { .. } => "保存先と名前を決める",
+            Self::Save { .. } | Self::Export { .. } => "保存先と名前を決める",
         };
         format!(
             "「{}」のダイアログで{what}か、キャンセルしてください。",
@@ -139,7 +146,9 @@ impl DialogBackend for RfdDialogs {
         }
         let dialog = rfd::FileDialog::new().set_title(request.title());
         let mut dialog = match request {
-            DialogRequest::SavePdf { .. } => dialog.add_filter("PDF", &["pdf"]),
+            DialogRequest::Export { kind, .. } => {
+                dialog.add_filter(kind.name(), &[kind.extension()])
+            }
             // ネイティブ形式を先に並べて既定にする。
             DialogRequest::Open | DialogRequest::Save { .. } => dialog
                 .add_filter("ymcad 図面", &[self.filters.native])
@@ -156,7 +165,7 @@ impl DialogBackend for RfdDialogs {
             let _ = take_failure();
             let picked = match request {
                 DialogRequest::Open => dialog.pick_file(),
-                DialogRequest::Save { suggested } | DialogRequest::SavePdf { suggested } => {
+                DialogRequest::Save { suggested } | DialogRequest::Export { suggested, .. } => {
                     // つながらない場所では始めない。ダイアログが出てこないことがある。
                     let is_dir = |dir: &&Path| probe::one(dir, Path::is_dir) == Some(true);
                     if let Some(dir) = suggested.parent().filter(is_dir) {

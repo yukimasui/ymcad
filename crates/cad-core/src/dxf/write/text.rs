@@ -160,7 +160,11 @@ pub(super) fn escaped(row: &str) -> String {
 /// 文字のうち、ほかの CAD で違って見えるものの警告。
 pub(super) fn losses(doc: &Document, names: &Names) -> Vec<String> {
     let mut warnings = Vec::new();
-    let split = texts(doc).filter(|text| is_split(text)).count();
+    // 寸法の文字は、絵の中だけで分かれる。寸法そのものには、何行のままで書いてある。
+    let placed = doc.entities().iter().map(|(_, entity)| entity);
+    let inside = doc.definitions().iter().flat_map(|(_, def)| &def.entities);
+    let is_split = |e: &&Entity| matches!(&e.geom, Geometry::Text(text) if is_split(text));
+    let split = placed.chain(inside).filter(is_split).count();
     if split > 0 {
         warnings.push(format!(
             "何行もある文字 {split} 個は、DXF R12 では 1 行ずつしか書けないため、行ごとの文字に分けました"

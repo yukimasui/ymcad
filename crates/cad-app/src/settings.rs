@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use cad_core::geom::construct::POLYGON_SIDES;
 use cad_core::geom::offset::MAX_DISTANCE;
 use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
@@ -228,6 +229,18 @@ const ITEMS: &[Item] = &[
         |v: f64| v.to_string()
     ),
     item!(
+        "polygon_sides",
+        tools.polygon_sides,
+        parse_sides,
+        |v: u32| v.to_string()
+    ),
+    item!(
+        "polygon_circumscribed",
+        tools.polygon_circumscribed,
+        parse_switch,
+        format_switch
+    ),
+    item!(
         "offset_distance",
         tools.offset_distance,
         parse_offset_distance,
@@ -288,6 +301,24 @@ const ITEMS: &[Item] = &[
         parse_count,
         format_count
     ),
+    item!(
+        "join_gap",
+        tools.join_gap,
+        parse_length_or_zero,
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "lengthen_by",
+        tools.lengthen_by,
+        |t: &str| t.parse().ok().filter(|v: &f64| v.is_finite() && *v != 0.0),
+        |v: f64| v.to_string()
+    ),
+    item!(
+        "lengthen_total",
+        tools.lengthen_total,
+        parse_length,
+        |v: f64| v.to_string()
+    ),
     // 図面に合わせて決める（まだ決めていない）高さは `auto`、折り返さないのは 0。
     item!(
         "text_height",
@@ -312,6 +343,12 @@ const ITEMS: &[Item] = &[
         },
         write: |s| remember::format_target(&s.print.target),
     },
+    item!(
+        "export_to",
+        print.export,
+        remember::parse_kind,
+        remember::format_kind
+    ),
     item!(
         "print_paper",
         print.paper,
@@ -360,11 +397,18 @@ const ITEMS: &[Item] = &[
         remember::parse_ink,
         remember::format_ink
     ),
+    item!("print_dpi", print.dpi, remember::parse_dpi, |v: f64| v
+        .to_string()),
+    item!("print_clear", print.clear, parse_switch, format_switch),
 ];
 
 /// 画面で断る大きさの値は使わない。
 fn parse_offset_distance(text: &str) -> Option<f64> {
     parse_length_or_zero(text).filter(|v| *v <= MAX_DISTANCE)
+}
+
+fn parse_sides(text: &str) -> Option<u32> {
+    text.parse().ok().filter(|v| POLYGON_SIDES.contains(v))
 }
 
 fn parse_corner(text: &str) -> Option<OffsetCorner> {
@@ -679,7 +723,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::print::{PaperChoice, Range, Target, Turn};
+    use crate::print::{FileKind, PaperChoice, Range, Target, Turn};
     use crate::side_column::PartLayout;
     use crate::test_util::TempDir;
     use crate::tools::array::ArraySettings;
@@ -724,6 +768,8 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
+                polygon_sides: 12,
+                polygon_circumscribed: true,
                 dimensions_follow: false,
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
@@ -738,6 +784,9 @@ mod tests {
                     turns: false,
                     in_a_row: 7,
                 },
+                join_gap: 0.02,
+                lengthen_by: -12.5,
+                lengthen_total: 910.0,
                 text: TextSettings {
                     height: Some(2.5),
                     rotation: std::f64::consts::FRAC_PI_2,
@@ -750,6 +799,7 @@ mod tests {
             autosave_interval: 90.5,
             print: PrintSettings {
                 target: Target::Printer("Office_A3".to_owned()),
+                export: FileKind::Svg,
                 paper: PaperChoice::Named(0),
                 turn: Turn::Portrait,
                 range: Range::View,
@@ -758,6 +808,8 @@ mod tests {
                 centered: false,
                 line_width: 0.25,
                 ink: Ink::Gray,
+                dpi: 150.0,
+                clear: true,
             },
         }
     }
@@ -773,9 +825,9 @@ mod tests {
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
                     fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = -0.1\n\
-                    rectangle_radius = -0.5\noffset_distance = -1\noffset_corner = 丸\n";
+                    rectangle_radius = -0.5\noffset_distance = -1\noffset_corner = 丸\npolygon_sides = 2\n";
         let (s, bad) = parse(text);
-        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11, 12, 13]);
+        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11, 12, 13, 14]);
         assert_eq!(
             s,
             Settings {

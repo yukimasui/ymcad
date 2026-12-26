@@ -783,6 +783,15 @@ fn labels(doc: &Document) -> Vec<(String, String)> {
     out
 }
 
+/// 書いて開き直した図面。コンポーネントの中の寸法は、どれも線と文字にならずに寸法のまま。
+fn reopened_with_dimensions(doc: &Document) -> Document {
+    let report = write::write_to_string(doc);
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    let mut geoms = shapes(&loaded).into_iter().flatten();
+    assert!(!geoms.any(|g| matches!(g, Geometry::Text(_))), "寸法のまま");
+    loaded
+}
+
 /// (`x`, 0) から幅 50 の、水平な寸法。
 fn width_50(x: f64) -> Dimension {
     dimension(DimShape::Linear {
@@ -888,12 +897,7 @@ fn dimensions_are_written_with_their_points_and_style() {
     let table = records(&report.text, "DIMSTYLE");
     let scales = table.iter().map(|s| s[&40].parse::<f64>().unwrap());
     assert_eq!(scales.collect::<Vec<_>>(), [1.0, 100.0]);
-    assert!(report.warnings.iter().any(|w| w.contains("寸法 6 個")));
-
-    // 絵のブロックには、画面と同じ線が入っている。
-    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
-    let (before, after) = (doc.bbox(), loaded.bbox());
-    assert!(eq_len(before.min.x, after.min.x) && eq_len(before.max.y, after.max.y));
+    assert_eq!(report.warnings, Vec::<String>::new(), "変わるものは無い");
 }
 
 /// 倍率つきで置いたコンポーネント（入れ子も）の中の寸法が、画面と同じ数字と文字の大きさになる。
@@ -921,9 +925,7 @@ fn dimensions_in_scaled_components_look_the_same() {
     let before = labels(&doc);
     let values: Vec<&str> = before.iter().map(|(v, _)| v.as_str()).collect();
     assert_eq!(values, ["150", "25", "300", "50", "50", "300"]);
-    let report = write::write_to_string(&doc);
-    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
-    let after = labels(&loaded);
+    let after = labels(&reopened_with_dimensions(&doc));
     let content = |list: &[(String, String)]| -> Vec<String> {
         list.iter().map(|(v, _)| v.clone()).collect()
     };
@@ -971,9 +973,7 @@ fn dimensions_in_turned_components_read_the_same_way() {
         names.filter(|n| n.starts_with("FLAT")).collect::<Vec<_>>()
     };
     let is_same_when_opened = |doc: &Document| {
-        let report = write::write_to_string(doc);
-        let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
-        assert_eq!(labels(doc), labels(&loaded));
+        assert_eq!(labels(doc), labels(&reopened_with_dimensions(doc)));
     };
     is_same_when_opened(&doc);
     assert_eq!(blocks(&doc), ["FLAT", "FLAT_R180"]);
@@ -1028,6 +1028,5 @@ fn turned_components_with_the_same_picture_share_a_block() {
         let count = blocks.filter(|b| b[&2].starts_with(name)).count();
         assert_eq!(count, 4, "{name}");
     }
-    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
-    assert_eq!(labels(&doc), labels(&loaded));
+    assert_eq!(labels(&doc), labels(&reopened_with_dimensions(&doc)));
 }

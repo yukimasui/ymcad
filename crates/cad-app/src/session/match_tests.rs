@@ -66,7 +66,7 @@ fn the_look_is_copied_one_after_another() {
     let plain = (LayerId::ZERO, ColorSpec::ByLayer);
     feed(&mut s, &mut doc, "MA");
     click(&mut s, &mut doc, 5.0, 0.0);
-    assert!(s.held_part(&doc).is_some(), "元に印");
+    assert_eq!(s.held_parts(&doc).len(), 1, "元に印");
 
     let target = |s: &Session, doc: &Document, y| {
         s.click_target(p(5.0, y), PICK, false, doc, &mut selection::ScanAll)

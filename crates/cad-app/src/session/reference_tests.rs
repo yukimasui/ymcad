@@ -52,7 +52,7 @@ fn a_slanted_line_is_made_level() {
     feed(&mut s, &mut doc, &["RO", "10,0", "C", "R"]);
     click(&mut s, &mut doc, p(10.0, 0.0));
     click(&mut s, &mut doc, p(50.0, 30.0));
-    s.cmdline.fill_input("0".to_owned());
+    s.cmdline.set_input_for_test("0");
     let far = p(0.0, 90.0);
     s.set_cursor(Some(far));
     let shown = s.preview(Some(far), &doc);
@@ -106,7 +106,7 @@ fn a_typed_number_wins_over_the_click() {
     for (command, number, end) in [("RO", "90", p(-20.0, 40.0)), ("SC", "2", p(90.0, 60.0))] {
         let (mut s, mut doc) = drawing();
         feed(&mut s, &mut doc, &[command, "10,0"]);
-        s.cmdline.fill_input(number.to_owned());
+        s.cmdline.set_input_for_test(number);
         let far = p(500.0, 7.0);
         s.set_cursor(Some(far));
         let shown = s.preview(Some(far), &doc);

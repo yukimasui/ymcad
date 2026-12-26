@@ -500,3 +500,21 @@ fn measuring_an_area_leaves_the_drawing_alone() {
     run(&mut h, "REDO");
     assert_eq!(h.state().doc.entities().len(), 7, "やり直しが残っている");
 }
+
+/// 点で囲んだ形が自分と交わっても、囲んだ所を測る。向きが逆の所を打ち消して「面積が無い」と断らない。
+#[test]
+fn a_bow_tie_drawn_by_points_is_measured() {
+    let mut h = two_rooms();
+    run(&mut h, "AA");
+    run(&mut h, "P");
+    for text in ["100,100", "140,140", "140,100", "100,140"] {
+        run(&mut h, text);
+    }
+    press(&mut h, egui::Key::Enter);
+    let answers = answers(&h);
+    assert!(
+        answers.len() == 1 && answers[0].starts_with("点で囲んだ所 面積 800 "),
+        "{answers:?} {:?}",
+        errors(&h)
+    );
+}

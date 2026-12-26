@@ -1,3 +1,5 @@
+use std::f64::consts::TAU;
+
 use super::*;
 use crate::geom::test_util::{folded, pick, random_polyline, FOLD_DEPTH};
 use crate::geom::tolerance::{eq_len, EPS_LEN};
@@ -244,4 +246,33 @@ fn a_ring_that_crosses_itself_millions_of_times_is_given_up() {
     let ring = tangle(5_000);
     assert!(trapezoids(std::slice::from_ref(&ring)).is_none());
     assert!(super::area(&[Polyline::new(ring, true)]).is_none());
+}
+
+/// へこみの無い輪を 1 度たどって求めた面積は、帯に割って求めたものと同じ。交わる輪・へこんだ輪には使わない。
+#[test]
+fn the_short_way_to_the_area_agrees_with_the_sweep() {
+    let mut rng = Lcg::new(126);
+    let (mut short, mut long) = (0, 0);
+    for _ in 0..4000 {
+        let corners = 3 + pick(&mut rng, 4);
+        // 粗い格子に乗せて、重なる頂点・一直線に並ぶ頂点・行って戻る辺をたくさん作る。
+        let mut at = || rng.next_f64(-2.0, 2.0).round() * 10.0;
+        let corners = (0..corners).map(|_| p(at(), at())).collect();
+        let ring = Polyline::new(corners, true);
+        let swept = swept_area(std::slice::from_ref(&ring)).unwrap();
+        match convex_area(&ring) {
+            Some(area) => {
+                assert!(eq_len(area, swept), "{area} {swept} {ring:?}");
+                short += 1;
+            }
+            None => long += 1,
+        }
+    }
+    assert!(short > 500 && long > 500, "{short} {long}");
+
+    // 同じ側へ曲がり続けて 2 周する星形。
+    let star = |i: i32| Point2::ORIGIN + Vec2::polar(f64::from(i * 2) * TAU / 5.0, 10.0);
+    assert!(convex_area(&Polyline::new((0..5).map(star).collect(), true)).is_none());
+    let room = rect(p(0.0, 0.0), p(30.0, 20.0));
+    assert!(convex_area(&room).is_some_and(|a| eq_len(a, 600.0)));
 }

@@ -194,7 +194,7 @@ impl Tool for PrintAreaTool {
 
     fn prompt(&self) -> String {
         match self.from {
-            None => "印刷する範囲の 1 つ目の角を指定:".to_owned(),
+            None => "紙に出す範囲の 1 つ目の角を指定:".to_owned(),
             Some(_) => "もう一方の角を指定:".to_owned(),
         }
     }

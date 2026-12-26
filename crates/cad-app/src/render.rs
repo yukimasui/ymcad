@@ -377,8 +377,8 @@ const HELD_COLOR: egui::Color32 = SELECTED_COLOR;
 /// 実行中のコマンドが覚えている部分（FILLET の 1 本目に指した辺）に、縁取りを敷く。
 ///
 /// [`draw_hover`] の**後**、[`draw_entities`] の**前**に呼ぶ。同じ図形に乗せていても隠れず、線の色は変わらない。
-pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: Option<&Geometry>) {
-    if let Some(geom) = held {
+pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: &[Geometry]) {
+    for geom in held {
         let stroke = egui::Stroke::new(HOVER_STROKE_PX, HELD_COLOR);
         draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
     }
@@ -451,6 +451,7 @@ const REMOVED_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x52, 0x52);
 /// - 消える部分（TRIM）… 下の実線を背景色で消してから、赤の破線を重ねる。
 ///   消さずに重ねると、破線の隙間に元の実線が見えて「消える」ように見えない
 /// - 増える部分（EXTEND）… ラバーバンドと同じ琥珀色の破線
+/// - 今の線に代わって残る形（JOIN）… 下の実線を消してから、琥珀色の実線
 ///
 /// [`draw_entities`] の**後**に呼ぶ（下の線を消すため）。`background` はキャンバスの背景色。
 pub fn draw_entity_preview(
@@ -465,6 +466,13 @@ pub fn draw_entity_preview(
     };
     let erase = egui::Stroke::new(RESULT_ERASE_STROKE_PX, background);
     let removed = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, REMOVED_COLOR);
+    for g in &preview.made {
+        draw_geometry(painter, vp, doc, g, erase, LineType::Continuous);
+    }
+    let made = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, PREVIEW_COLOR);
+    for g in &preview.made {
+        draw_geometry(painter, vp, doc, g, made, LineType::Continuous);
+    }
     for g in &preview.removed {
         draw_geometry(painter, vp, doc, g, erase, LineType::Continuous);
         draw_geometry(painter, vp, doc, g, removed, LineType::Dashed);

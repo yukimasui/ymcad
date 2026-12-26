@@ -127,13 +127,13 @@ fn a_typed_count_wins_over_the_place_clicked() {
     feed(&mut s, &mut doc, "AR");
     feed(&mut s, &mut doc, "0,0");
     feed(&mut s, &mut doc, "@10,10");
-    s.cmdline.fill_input("4".to_owned());
+    s.cmdline.set_input_for_test("4");
     let far = p(85.0, 21.0);
     s.set_cursor(Some(far));
     assert_eq!(s.preview(Some(far), &doc).len(), 11, "4 列 × 3 行が見える");
     click(&mut s, &mut doc, far);
     assert!(s.prompt().contains("4 列"), "{}", s.prompt());
-    s.cmdline.fill_input("2".to_owned());
+    s.cmdline.set_input_for_test("2");
     assert_eq!(s.preview(Some(far), &doc).len(), 7);
     click(&mut s, &mut doc, far);
     assert_eq!(starts(&doc).len(), 8);
@@ -355,7 +355,7 @@ fn copy_uses_the_typed_count_and_refuses_what_cannot_be_placed() {
         assert_eq!(last_error(&s), Some(why));
         assert_eq!(doc.entities().len(), 1);
     }
-    s.cmdline.fill_input("5".to_owned());
+    s.cmdline.set_input_for_test("5");
     click(&mut s, &mut doc, p(200.0, 0.0));
     assert_eq!(doc.entities().len(), 5);
 }

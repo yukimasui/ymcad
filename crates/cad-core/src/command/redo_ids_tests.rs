@@ -118,6 +118,14 @@ const CREATING: &[Case] = &[
         },
     },
     Case {
+        command: "ReplaceWithParts",
+        build: |ctx| Box::new(halved(ctx)),
+    },
+    Case {
+        command: "ReplaceWithParts",
+        build: |ctx| Box::new(halved(ctx).with_new_ids()),
+    },
+    Case {
         command: "CornerEntities",
         build: |ctx| corner(ctx, CornerKind::Fillet { radius: 2.0 }),
     },
@@ -213,6 +221,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "ExtendEntities",
             "FollowDimensions",
             "MatchProperties",
+            "JoinEntities",
             "MirrorEntities",
             "MoveEntities",
             "MoveEntitiesToLayer",
@@ -265,6 +274,13 @@ fn segment(a: Point2, b: Point2) -> Entity {
 
 fn line(x: f64) -> Entity {
     segment(p(x, 0.0), p(x, 1.0))
+}
+
+/// 線を 2 つに分けるコマンド。
+fn halved(ctx: &mut EditCtx<'_>) -> ReplaceWithParts {
+    let target = ctx.add_entity(segment(p(0.0, 0.0), p(10.0, 0.0)));
+    let parts = [(0.0, 4.0), (4.0, 10.0)].map(|(a, b)| segment(p(a, 0.0), p(b, 0.0)).geom);
+    ReplaceWithParts::new("TEST", target, parts.to_vec())
 }
 
 fn two_lines(ctx: &mut EditCtx<'_>) -> Vec<EntityId> {

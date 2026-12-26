@@ -16,6 +16,7 @@
 use crate::cmdline::keys::DrawingKey;
 use crate::render;
 use crate::session::layers::LayerAct;
+use crate::session::shape_menu::{PathMenu, ShapeAct};
 use crate::session::AimChoice;
 use crate::shortcuts;
 
@@ -50,6 +51,8 @@ pub enum Item {
     Layer(LayerAct),
     /// 次の 1 点の決め方を選ぶ。`END` などを打つのと同じ。
     Aim(AimChoice),
+    /// 指したポリラインの頂点を増減する・開閉する。
+    Shape(ShapeAct),
 }
 
 /// 項目の中身と有効・無効を決める、いまの状態。
@@ -75,6 +78,8 @@ pub struct Situation<'a> {
     pub can_make_current: bool,
     /// レイヤの表示を戻せるか。
     pub layers: LayersShown,
+    /// 指したポリラインの項目。ポリラインを指していなければ `None`。
+    pub path: Option<PathMenu>,
 }
 
 /// 隠れているレイヤがあるか。
@@ -109,7 +114,8 @@ const EDIT_COMMANDS: &[(&str, &str)] = &[
 
 /// 上から順の項目。区切り線でまとまりに分ける。
 ///
-/// 使えない項目も消さずに薄く出す（状態で並びが変わると、押す場所を覚えられない）。
+/// 使えない項目も消さずに薄く出す（状態で並びが変わると、押す場所を覚えられない）。ポリラインの項目だけは、
+/// ポリラインを指したときに出す。いちばん下に足すので、ほかの項目の場所は変わらない。
 fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
     let row = |item, label: &str, key: Option<String>, enabled| Row {
         item,
@@ -143,7 +149,7 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
             now.has_selection,
         )
     }));
-    vec![
+    let mut groups = vec![
         vec![
             row(
                 Item::Repeat,
@@ -181,7 +187,30 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
                 true,
             ),
         ],
+    ];
+    groups.extend(now.path.map(path_rows));
+    groups
+}
+
+/// 指したポリラインの項目。
+fn path_rows(path: PathMenu) -> Vec<Row> {
+    let toggle = if path.is_closed {
+        (ShapeAct::Open, "この辺を消して開く", path.can_toggle)
+    } else {
+        (ShapeAct::Close, "閉じる", path.can_toggle)
+    };
+    [
+        (ShapeAct::AddVertex, "ここに頂点を足す", path.can_add),
+        (ShapeAct::RemoveVertex, "この頂点を消す", path.can_remove),
+        toggle,
     ]
+    .map(|(act, label, enabled)| Row {
+        item: Item::Shape(act),
+        label: label.to_owned(),
+        key: None,
+        enabled,
+    })
+    .into()
 }
 
 /// 選んだ図形のレイヤの操作（ADR-0071）。最後の行は、絞っていれば元の表示へ、隠しただけなら全部を出す。
@@ -480,6 +509,7 @@ mod tests {
         on_locked: false,
         can_make_current: true,
         layers: LayersShown::Isolated,
+        path: None,
     };
 
     /// 並びを「名前|キー」の行で書き出す。使えない項目は頭に `-`、区切りは空の行。
@@ -539,6 +569,32 @@ mod tests {
         );
     }
 
+    /// ポリラインの項目は、いちばん下に足す。ほかの項目の場所は変わらない。
+    #[test]
+    fn polyline_rows_are_added_at_the_bottom() {
+        let path = PathMenu {
+            is_closed: true,
+            can_add: false,
+            can_remove: true,
+            can_toggle: false,
+        };
+        let on_path = listing(&Situation {
+            path: Some(path),
+            ..EVERYTHING
+        });
+        let usual = listing(&EVERYTHING);
+        assert_eq!(on_path[..usual.len()], usual[..]);
+        assert_eq!(
+            on_path[usual.len()..],
+            [
+                "",
+                "-ここに頂点を足す|",
+                "この頂点を消す|",
+                "-この辺を消して開く|"
+            ]
+        );
+    }
+
     /// 使えない項目は、消さずに同じ場所で薄くする。
     #[test]
     fn unavailable_rows_stay_in_place() {
@@ -553,6 +609,7 @@ mod tests {
             on_locked: false,
             can_make_current: false,
             layers: LayersShown::All,
+            path: None,
         };
         let off: Vec<String> = listing(&nothing)
             .into_iter()
