@@ -394,8 +394,10 @@ fn composing_and_dialogs_block_the_clipboard() {
     let (mut h, _dir) = app_with_unsaved_modal(true, "clipboard_modal");
     let before = (count(&h), active(&h));
     assert_ne!(before.1, Some("PASTECLIP"), "前提");
+    let said = infos(&h);
     paste(&mut h, &text);
     assert_eq!((count(&h), active(&h)), before, "確認の窓");
+    assert_eq!(infos(&h), said, "窓に隠れた図面のことは言わない");
 }
 
 /// Ctrl+Shift+C は基点を聞く。貼るときは、その点がカーソルに付く。
