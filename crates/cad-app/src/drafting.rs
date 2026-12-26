@@ -331,8 +331,7 @@ pub fn track_cursor(
 ) -> Tracked {
     let angle_locked = session.dimension_base().is_some()
         && session
-            .cmdline
-            .dimension_locks()
+            .dimension_values()
             .is_some_and(|l| l.angle_deg.is_some());
     drafting.track(TrackInput {
         base: session.tracking_base(),

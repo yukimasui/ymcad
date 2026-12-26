@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use cad_core::geom::construct::POLYGON_SIDES;
 use cad_core::geom::offset::MAX_DISTANCE;
 use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
@@ -227,6 +228,18 @@ const ITEMS: &[Item] = &[
         |v: f64| v.to_string()
     ),
     item!(
+        "polygon_sides",
+        tools.polygon_sides,
+        parse_sides,
+        |v: u32| v.to_string()
+    ),
+    item!(
+        "polygon_circumscribed",
+        tools.polygon_circumscribed,
+        parse_switch,
+        format_switch
+    ),
+    item!(
         "offset_distance",
         tools.offset_distance,
         parse_offset_distance,
@@ -342,6 +355,10 @@ const ITEMS: &[Item] = &[
 /// 画面で断る大きさの値は使わない。
 fn parse_offset_distance(text: &str) -> Option<f64> {
     parse_length_or_zero(text).filter(|v| *v <= MAX_DISTANCE)
+}
+
+fn parse_sides(text: &str) -> Option<u32> {
+    text.parse().ok().filter(|v| POLYGON_SIDES.contains(v))
 }
 
 fn parse_corner(text: &str) -> Option<OffsetCorner> {
@@ -686,6 +703,8 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
+                polygon_sides: 12,
+                polygon_circumscribed: true,
                 dimensions_follow: false,
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
@@ -730,9 +749,9 @@ mod tests {
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
                     fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = -0.1\n\
-                    rectangle_radius = -0.5\noffset_distance = -1\noffset_corner = 丸\n";
+                    rectangle_radius = -0.5\noffset_distance = -1\noffset_corner = 丸\npolygon_sides = 2\n";
         let (s, bad) = parse(text);
-        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11, 12, 13]);
+        assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11, 12, 13, 14]);
         assert_eq!(
             s,
             Settings {

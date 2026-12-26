@@ -42,10 +42,6 @@ pub(super) fn point_on(geom: &Geometry, at: Point2, ctx: &ToolCtx<'_>) -> Point2
     snapped.filter(is_nearer).unwrap_or(at)
 }
 
-/// 残した数字は、1 点目を指した後の「距離」として、知らないうちに使われてしまう。
-const TYPED_TOO_EARLY: &str =
-    "打った数字はまだ使いません。消してから図形の上をクリックしてください";
-
 const EXPRESSION_LOST: &str = "式で動く線だったので、切った後の線からは式が外れました";
 
 impl BreakTool {
@@ -155,9 +151,6 @@ impl Tool for BreakTool {
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         let Some(first) = &mut self.first else {
             return match input {
-                StepInput::Entity { .. } if ctx.typed.is_some() => {
-                    StepOutcome::Reject(TYPED_TOO_EARLY.to_owned())
-                }
                 StepInput::Entity { id, at } => {
                     let geom = match Self::geom(id, ctx) {
                         Ok(geom) => geom,
@@ -215,9 +208,6 @@ impl Tool for BreakTool {
         at: Point2,
         ctx: &mut PreviewCtx<'_>,
     ) -> Result<Option<EntityPreview>, String> {
-        if ctx.tool.typed.is_some() {
-            return Err(TYPED_TOO_EARLY.to_owned());
-        }
         let geom = Self::geom(id, &ctx.tool)?;
         can_break(geom).map_err(|e| reason(&e))?;
         if !self.splits {

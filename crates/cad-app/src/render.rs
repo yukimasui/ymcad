@@ -377,8 +377,8 @@ const HELD_COLOR: egui::Color32 = SELECTED_COLOR;
 /// 実行中のコマンドが覚えている部分（FILLET の 1 本目に指した辺）に、縁取りを敷く。
 ///
 /// [`draw_hover`] の**後**、[`draw_entities`] の**前**に呼ぶ。同じ図形に乗せていても隠れず、線の色は変わらない。
-pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: Option<&Geometry>) {
-    if let Some(geom) = held {
+pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: &[Geometry]) {
+    for geom in held {
         let stroke = egui::Stroke::new(HOVER_STROKE_PX, HELD_COLOR);
         draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
     }

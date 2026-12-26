@@ -366,6 +366,9 @@ fn escape_leaves_only_the_question_of_an_option() {
     for option in ["T", "S"] {
         run(&mut h, option);
         type_text(&mut h, "5");
+        // 1 回目は、打ちかけの文字だけを消す。
+        press(&mut h, egui::Key::Escape);
+        assert!(!shows(&h, "別の線か位置を指定"), "{option}");
         press(&mut h, egui::Key::Escape);
         assert!(shows(&h, "別の線か位置を指定"), "{option}");
     }

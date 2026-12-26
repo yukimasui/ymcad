@@ -380,7 +380,10 @@ impl Session {
             option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
-            click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
+            click_confirms: self.click_confirms_typed(),
+            settles_typed: self.settles_typed(),
+            escape_clears: self.escape_clears_typed(),
+            escape_restores: false,
             can_step_back: self.can_step_back() || self.aim.is_between(),
             esc: self.aim_escape(),
         })
@@ -415,9 +418,13 @@ impl Session {
         self.takes_point() && !self.takes_side() && !frames_view && !self.aims_at_region()
     }
 
-    /// 囲まれた所を指す段階か（[`Tool::aims_at_region`]）。
+    /// 囲まれた所を指す段階か（[`Tool::region_asked`]）。
     pub fn aims_at_region(&self) -> bool {
-        self.takes_point() && self.tool.as_ref().is_some_and(|t| t.aims_at_region())
+        self.takes_point()
+            && self
+                .tool
+                .as_ref()
+                .is_some_and(|t| t.region_asked().is_some())
     }
 
     /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
@@ -813,14 +820,16 @@ impl Session {
         self.is_on_grid = is_on_grid;
     }
 
-    /// 長さが、打った値か固定した値で決まっているか（カーソルの位置は、向きか側だけに使う）。
+    /// 長さが、打った値か固定した値で決まっていて、グリッドに合わせないか。
+    ///
+    /// 打ちかけの長さでは、合わせたままにする。吸い付いて水平に見えていた線が、打ち始めた途端に手のずれの
+    /// ぶん傾くため。
     #[must_use]
     pub fn has_set_length(&self) -> bool {
         let locks = self.cmdline.dimension_locks();
-        let confirms = |t: &dyn Tool| t.click_confirms_typed();
         locks.is_some_and(|l| l.length.is_some())
             || (self.typed_value().is_some()
-                && (self.takes_distance() || self.tool.as_deref().is_some_and(confirms)))
+                && (self.takes_distance() || self.click_confirms_typed()))
     }
 
     /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
@@ -833,9 +842,94 @@ impl Session {
         self.pointed = pointed;
     }
 
-    /// 寸法入力で固定した値（錠前）で、クリックした点を拘束する。
+    /// 寸法入力の、固定した値と打ちかけの値。効かない段階では `None`。
+    #[must_use]
+    pub fn dimension_values(&self) -> Option<dimension::DimValues> {
+        self.dimension_base()?;
+        self.cmdline.dimension_values(self.dimension_kind())
+    }
+
+    /// 打ちかけの文字があるときのクリックを、その位置の点や指した図形にしない段階か。
     ///
-    /// ラバーバンド（[`Self::rubber_band`]）と同じ `dimension::constrain` を通すので、
+    /// 位置や図形を使うと、打った文字が次の段階や次のコマンドに残る。値として読めればその値で決め、読めなければ
+    /// 断る（[`Self::settle_typed`]）。名前や文字そのものを打つ段階は含まない（図形を指せる段階なら含む）。
+    #[must_use]
+    pub fn settles_typed(&self) -> bool {
+        let Some(tool) = self.tool.as_deref().filter(|_| self.wants_point()) else {
+            return false;
+        };
+        let is_free = tool.wants_raw_text() || tool.keeps_words_as_typed();
+        self.text_entry().is_none()
+            && (tool.click_confirms_typed() || tool.wants_entity() || !is_free)
+    }
+
+    /// 打ちかけの値があるときのクリックを、その値の確定にするか。[`Tool::click_confirms_typed`] の段階と、
+    /// 値か答えだけを聞いていて、クリックにほかの意味が無い段階（FILLET の半径など）。
+    #[must_use]
+    pub fn click_confirms_typed(&self) -> bool {
+        let Some(tool) = self.tool.as_deref().filter(|_| self.wants_point()) else {
+            return false;
+        };
+        let is_free = tool.wants_raw_text() || tool.keeps_words_as_typed();
+        let only_asks = !tool.takes_point() && !tool.wants_entity() && !is_free;
+        !self.aim.is_between() && (tool.click_confirms_typed() || only_asks)
+    }
+
+    /// 打ちかけの文字があるので、図形を指すクリックを受け付けないなら、その理由。
+    fn typed_refusal(&self) -> Option<String> {
+        let is_read = self.cmdline.has_input() && !self.cmdline.is_composing();
+        (is_read && self.settles_typed() && !self.click_confirms_typed())
+            .then(|| self.why_typed_blocks())
+    }
+
+    /// 打ちかけの文字を、クリックでは決められない理由と、次にすること。
+    fn why_typed_blocks(&self) -> String {
+        let text = self.cmdline.input();
+        if let Some(Err(why)) = self.sum_of(text) {
+            return why;
+        }
+        // 図形や囲まれた所を指す段階で使う数字は、値だけの欄（OFFSET の距離）のものしかない。
+        let region = self.tool.as_deref().and_then(Tool::region_asked);
+        let is_unused = self.cmdline.typed_number().is_some()
+            && (self.wants_entity() || self.takes_shapes() || region.is_some())
+            && !self.takes_distance()
+            && !self.wants_raw_text();
+        if is_unused {
+            let target = region.map_or("図形".to_owned(), |name| format!("{name}の中"));
+            return format!(
+                "打った数字はまだ使いません。Esc で消してから{target}をクリックしてください"
+            );
+        }
+        format!("「{text}」が打ちかけです。Enter で決めるか、Esc で消してからクリックしてください")
+    }
+
+    /// 打ちかけの文字があるときの `Esc` が、何かをやめる代わりに、文字だけを消すか。
+    ///
+    /// 始めから入れてある文字は、消さずに元へ戻す（`CommandLine::offer_text`）。
+    #[must_use]
+    pub fn escape_clears_typed(&self) -> bool {
+        self.tool.is_some() && self.text_entry().is_none()
+    }
+
+    /// カーソルの位置が基点と同じでも、点が決まるか（長さか、幅と高さの両方が決まっている）。
+    #[must_use]
+    pub fn has_set_size(&self) -> bool {
+        self.dimension_values()
+            .is_some_and(dimension::DimValues::has_size)
+    }
+
+    /// 長さの決まった線の向きを決める点。グリッドに合わせて `base` と重なったときは、合わせる前の点
+    /// （`Enter` で決めるときの [`Self::heading_from`] と同じ）。
+    fn direction_of(&self, p: Point2, base: Point2) -> Point2 {
+        let raw = self
+            .toward
+            .filter(|_| p.eq_tol(base) && self.has_set_size());
+        raw.unwrap_or(p)
+    }
+
+    /// 寸法入力で固定した値（錠前）と打ちかけの値で、クリックした点を拘束する。
+    ///
+    /// ラバーバンド（[`Self::rubber_band`]）と同じ `DimKind::constrain` を通すので、
     /// 見えている線の先とクリックで入る点が一致する。
     /// 参加していない・欄が出ていない・固定が無いときはそのまま返す。
     ///
@@ -844,17 +938,23 @@ impl Session {
     /// 固定値からは点が決まらないとき（角度だけ固定してカーソルが反対側にある等）。
     /// 呼び出し側は点を入れずにエラーを出す（`Enter` と同じ扱い）。
     pub fn constrain(&self, p: Point2) -> Result<Point2, dimension::DimError> {
-        match (self.dimension_base(), self.cmdline.dimension_locks()) {
-            (Some(base), Some(locks)) => dimension::constrain(base, p, locks),
+        match (self.dimension_base(), self.dimension_values()) {
+            (Some(base), Some(values)) => {
+                let p = self.direction_of(p, base);
+                self.dimension_kind().constrain(base, p, values)
+            }
             _ => Ok(p),
         }
     }
 
-    /// ラバーバンドの先。点が決まらないときは基点に縮める（[`dimension::rubber_band`]）。
+    /// ラバーバンドの先。点が決まらないときは基点に縮める（[`DimKind::rubber_band`]）。
     #[must_use]
     pub fn rubber_band(&self, p: Point2) -> Point2 {
-        match (self.dimension_base(), self.cmdline.dimension_locks()) {
-            (Some(base), Some(locks)) => dimension::rubber_band(base, p, locks),
+        match (self.dimension_base(), self.dimension_values()) {
+            (Some(base), Some(values)) => {
+                let p = self.direction_of(p, base);
+                self.dimension_kind().rubber_band(base, p, values)
+            }
             _ => p,
         }
     }
@@ -938,8 +1038,9 @@ impl Session {
             self.enclosed.clear();
             return None;
         }
-        // 図形を指していれば、クリックで決まるのはその図形になる。
-        let cursor = cursor.filter(|_| self.pointed.is_none());
+        // 図形を指していれば、クリックで決まるのはその図形になる。打ちかけの文字があれば、クリックは断られる。
+        let is_aimed = self.pointed.is_none() && self.typed_refusal().is_none();
+        let cursor = cursor.filter(|_| is_aimed);
         self.enclosed.follow(cursor, doc, now)
     }
 
@@ -947,6 +1048,8 @@ impl Session {
     #[must_use]
     pub fn tints(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Tinted> {
         let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        // クリックが断られるなら、そこを指したことにはならない。
+        let cursor = cursor.filter(|_| self.typed_refusal().is_none());
         tool.map_or_else(Vec::new, |t| t.tints(cursor, &self.ctx(doc)))
     }
 
@@ -1000,16 +1103,18 @@ impl Session {
     pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
         let tool = self.tool.as_ref()?;
         match target {
+            ClickTarget::Entity { .. } if self.typed_refusal().is_some() => None,
             ClickTarget::Entity { id, at } => tool.entity_note(*id, *at, &self.ctx(doc)),
             ClickTarget::Select(ids) if self.awaiting_selection => tool.selection_note(ids, doc),
             _ => None,
         }
     }
 
-    /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
+    /// 実行中のコマンドが覚えている部分（[`Tool::held_parts`]）。印を付けておく。
     #[must_use]
-    pub fn held_part(&self, doc: &Document) -> Option<Geometry> {
-        self.tool.as_ref()?.held_part(&self.ctx(doc))
+    pub fn held_parts(&self, doc: &Document) -> Vec<Geometry> {
+        let tool = self.tool.as_ref();
+        tool.map_or_else(Vec::new, |t| t.held_parts(&self.ctx(doc)))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
@@ -1060,7 +1165,7 @@ impl Session {
             }
             Some(Err(why)) => {
                 self.cmdline.error(why);
-                self.cmdline.fill_input(text.to_owned());
+                self.cmdline.put_back(text.to_owned());
                 Sum::Refused
             }
         }
@@ -1104,13 +1209,13 @@ impl Session {
             self.cmdline.error("いまは長さ・角度で点を指定できません");
             return;
         };
-        // 角度だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
-        let cursor = if values.length.is_some() {
+        // 角度だけ・幅だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
+        let cursor = if values.has_size() {
             self.heading_from(base)
         } else {
             self.cursor
         };
-        match dimension::resolve(base, cursor, values) {
+        match self.dimension_kind().resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
             Err(e) => self.cmdline.error(e.message()),
         }
@@ -1254,7 +1359,8 @@ impl Session {
             {
                 return;
             }
-            let sum = self.settle_sum(text, self.dimension_base().map(|_| Field::Length));
+            let field = self.dimension_kind().fields()[0];
+            let sum = self.settle_sum(text, self.dimension_base().map(|_| field));
             if sum == Sum::Refused {
                 return;
             }
@@ -1269,11 +1375,9 @@ impl Session {
                 dimension::BufferKind::Number(n) => Some(n),
                 _ => None,
             };
-            if let (Some(base), Some(length)) = (self.dimension_base(), number) {
-                match dimension::direct_distance(base, self.heading_from(base), length) {
-                    Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-                    Err(e) => self.cmdline.error(e.message()),
-                }
+            if let (Some(_), Some(value)) = (self.dimension_base(), number) {
+                let values = dimension::DimValues::default().with(field, value);
+                self.handle_dimension(values, doc);
                 return;
             }
             let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
@@ -1716,7 +1820,7 @@ impl Session {
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
         let first = self.tool.as_ref().and_then(|t| t.first_text());
         if let Some(text) = first.filter(|_| !was_raw) {
-            self.cmdline.fill_input(text);
+            self.cmdline.offer_text(text);
         }
     }
 
@@ -2129,6 +2233,12 @@ impl Session {
         doc: &Document,
         boundaries: &mut Boundaries,
     ) -> Result<Option<EntityPreview>, String> {
+        let is_region = matches!(target, ClickTarget::Point(_)) && self.aims_at_region();
+        if is_region || matches!(target, ClickTarget::Entity { .. }) {
+            if let Some(why) = self.typed_refusal() {
+                return Err(why);
+            }
+        }
         let (ClickTarget::Entity { id, at }, Some(tool)) = (target, &self.tool) else {
             return Ok(None);
         };
@@ -2143,6 +2253,9 @@ impl Session {
         doc: &Document,
         boundaries: &mut Boundaries,
     ) -> Option<EntityPreview> {
+        if self.typed_refusal().is_some() {
+            return None;
+        }
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
         self.tool.as_ref()?.trace_preview(picked, &mut ctx)
     }
@@ -2157,6 +2270,11 @@ impl Session {
     /// なぞり終えた。`picked` は、横切った図形と、それぞれの横切った所。
     pub fn handle_trace(&mut self, picked: Vec<Picked>, shift: bool, doc: &mut Document) {
         self.shift = shift;
+        self.cmdline.drop_blank_input();
+        if let Some(why) = self.typed_refusal() {
+            self.cmdline.error(why);
+            return;
+        }
         self.advance(false, false, |tool, ctx| tool.trace(picked, ctx), doc);
     }
 
@@ -2173,10 +2291,19 @@ impl Session {
     ) {
         self.forget_stale_windows();
         self.shift = shift;
+        self.cmdline.drop_blank_input();
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
             ClickTarget::Point(p) => self.point_clicked(p, doc),
-            ClickTarget::Entity { id, at } => self.feed_tool(StepInput::Entity { id, at }, doc),
+            ClickTarget::Entity { id, at } => {
+                if let Some(why) = self.typed_refusal() {
+                    self.cmdline.error(why);
+                } else if self.cmdline.has_input() && self.click_confirms_typed() {
+                    self.settle_typed(at, doc);
+                } else {
+                    self.feed_tool(StepInput::Entity { id, at }, doc);
+                }
+            }
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
                     self.drop_selection();
@@ -2197,54 +2324,73 @@ impl Session {
         }
     }
 
-    /// 点を待っている段階のクリック。数値を打ちかけていれば、見えている仮の形のとおり、その数値で
-    /// 確定する（[`Tool::click_confirms_typed`]）。読めない文字なら、`Enter` と同じように断る。
+    /// 点を待っている段階のクリック。打ちかけの文字があれば、見えている仮の形のとおり、その値で確定する
+    /// （[`Self::settle_typed`]）。
     fn point_clicked(&mut self, p: Point2, doc: &mut Document) {
         if self.text_entry().is_some() {
             self.clicked_outside_entry(p, doc);
             return;
         }
-        let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
+        // 変換中の文字は読まない（ADR-0002）。値で決める段階のほかは、クリックした位置をそのまま使う。
+        let is_read = !self.cmdline.is_composing() || self.click_confirms_typed();
+        if self.cmdline.has_input() && is_read && self.settles_typed() {
+            self.settle_typed(p, doc);
+            return;
+        }
         // `Tab` で固定した距離。入力欄は空になっている。
         let locked = self.typed_value().filter(|_| {
-            self.takes_distance()
-                && !self.cmdline.has_input()
-                && !self.aim.is_between()
-                && self.tool.as_deref().is_some_and(confirms)
+            self.takes_distance() && !self.cmdline.has_input() && self.click_confirms_typed()
         });
         if let Some(distance) = locked {
             self.feed_tool(StepInput::Number(distance), doc);
             return;
         }
-        if !self.cmdline.has_input()
-            || self.aim.is_between()
-            || !self.tool.as_deref().is_some_and(confirms)
-        {
-            // 2 点の中点の 1 つ目は、まだツールへ渡る点ではない。
-            let refusal = self.tool.as_ref().and_then(|t| {
-                let is_first = self.aim.is_between() && self.aim.first().is_none();
-                (!is_first).then(|| t.click_refusal(self.aimed(p), &self.ctx(doc)))?
-            });
-            if let Some(why) = refusal {
-                self.cmdline.error(why);
-                return;
-            }
-            self.feed_tool(StepInput::Point(p), doc);
+        // 2 点の中点の 1 つ目は、まだツールへ渡る点ではない。
+        let refusal = self.tool.as_ref().and_then(|t| {
+            let is_first = self.aim.is_between() && self.aim.first().is_none();
+            (!is_first).then(|| t.click_refusal(self.aimed(p), &self.ctx(doc)))?
+        });
+        if let Some(why) = refusal {
+            self.cmdline.error(why);
             return;
         }
+        self.feed_tool(StepInput::Point(p), doc);
+    }
+
+    /// 打ちかけの文字があるときのクリック。`p` は、打ちかけの長さや幅に従わせた後の点（[`Self::constrain`]）。
+    ///
+    /// - 寸法入力の数値 … `p` に決める（`Enter` と同じ点）
+    /// - 値を聞く段階（[`Self::click_confirms_typed`]）… その値に決める
+    /// - ほか（座標・途中の式など）… 断る。座標の点は仮の形に見えていないので、クリックでは決めない
+    fn settle_typed(&mut self, p: Point2, doc: &mut Document) {
         if self.cmdline.is_composing() {
             self.cmdline
                 .error("変換中です。確定するか Esc で取り消してからクリックしてください");
             return;
         }
+        let text = self.cmdline.input().to_owned();
+        let is_number = matches!(dimension::classify(&text), dimension::BufferKind::Number(_));
+        if let Some(values) = self.dimension_values().filter(|_| is_number) {
+            let described = self.dimension_kind().describe(values);
+            self.cmdline
+                .push_line(LineKind::Input, format!("> {described}"));
+            self.cmdline.use_dimension_input();
+            self.feed_tool(StepInput::Point(p), doc);
+            return;
+        }
+        if !self.click_confirms_typed() || coord::looks_like_point(&text) {
+            self.cmdline.error(self.why_typed_blocks());
+            return;
+        }
         let number = self.cmdline.typed_number();
         let text = self.cmdline.take_input();
         self.cmdline.push_line(LineKind::Input, format!("> {text}"));
-        if self.settle_sum(&text, None) == Sum::Refused {
+        let Some(number) = number else {
+            self.handle_text(&text, doc);
             return;
-        }
-        let input = number.map_or(StepInput::Word(text), StepInput::Number);
-        self.feed_tool(input, doc);
+        };
+        self.settle_sum(&text, None);
+        self.feed_tool(StepInput::Number(number), doc);
     }
 
     /// 選択が空なら、交差窓の記録も捨てる（Issue #139）。
@@ -2613,6 +2759,9 @@ mod corner_tests;
 
 #[cfg(test)]
 mod draw_arc_tests;
+
+#[cfg(test)]
+mod draw_ways_tests;
 
 #[cfg(test)]
 mod edit_history_tests;
@@ -5875,7 +6024,7 @@ mod dimension_tests {
             s.cancel();
             feed(&mut s, &mut doc, cmd);
             feed(&mut s, &mut doc, first);
-            let expected = (cmd == "PL").then(|| p(1.0, 1.0));
+            let expected = matches!(cmd, "PL" | "REC").then(|| p(1.0, 1.0));
             assert_eq!(s.dimension_base(), expected, "{cmd}");
         }
     }
@@ -6107,10 +6256,10 @@ mod dimension_tests {
         );
 
         s.cancel();
-        feed(&mut s, &mut doc, "REC");
+        feed(&mut s, &mut doc, "A");
         feed(&mut s, &mut doc, "0,0");
         feed(&mut s, &mut doc, "100");
-        assert!(doc.entities().is_empty(), "RECTANGLE は数値を点にしない");
+        assert!(doc.entities().is_empty(), "ARC の通過点は数値で決まらない");
         assert!(last_error(&s).is_some_and(|e| e.contains("点を指定")));
     }
 }
