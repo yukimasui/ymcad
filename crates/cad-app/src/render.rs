@@ -20,7 +20,10 @@ use cad_core::{Document, EntityId, Geometry};
 
 mod curve;
 mod dimension;
+mod hatch;
 mod text;
+
+pub use hatch::HatchShapes;
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -279,29 +282,46 @@ pub fn draw_entities(
     // `Document` の借用と衝突し、毎フレーム複製する羽目になる。
     resolved.refresh(doc);
 
-    for (id, entity) in doc.entities().iter() {
-        let mut parts = resolved.shown_in(&cull, id, entity, doc).peekable();
-        if parts.peek().is_none() {
-            continue;
+    let mut stroke_of = |id: EntityId, look: Look| {
+        if selection.contains(id) {
+            return egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR);
         }
-
-        let selected = selection.contains(id);
+        let base = palette.color(look.color);
         // コンポーネントを編集している間は、**編集の対象外を淡くする**。
         // モーダルにせずに「いまどこを触っているか」を示すための唯一の手がかり。
         let dimmed = editing.is_some_and(|s| !s.contains(id));
-        for (geom, look) in parts {
-            let stroke = if selected {
-                egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR)
-            } else {
-                let base = palette.color(look.color);
-                let color = if dimmed {
-                    base.gamma_multiply(DIMMED_ALPHA)
-                } else {
-                    base
-                };
-                egui::Stroke::new(ENTITY_STROKE_PX, color)
-            };
-            draw_geometry(painter, vp, doc, geom, stroke, look.linetype);
+        let color = if dimmed {
+            base.gamma_multiply(DIMMED_ALPHA)
+        } else {
+            base
+        };
+        egui::Stroke::new(ENTITY_STROKE_PX, color)
+    };
+
+    // 塗りは、いつもほかの図形の下に敷く。
+    let mut shapes = resolved.take_hatch_shapes();
+    for &id in resolved.hatched() {
+        let Some(entity) = doc.entities().get(id) else {
+            continue;
+        };
+        let parts = resolved.shown_in(&cull, id, entity, doc);
+        for (part, (geom, look)) in parts.enumerate() {
+            if let Geometry::Hatch(h) = geom {
+                let stroke = stroke_of(id, look);
+                hatch::draw_cached(painter, vp, &mut shapes, (id, part), h, stroke.color);
+                if selection.contains(id) {
+                    hatch::draw_outline(painter, vp, h, stroke);
+                }
+            }
+        }
+    }
+    resolved.put_hatch_shapes(shapes);
+
+    for (id, entity) in doc.entities().iter() {
+        for (geom, look) in resolved.shown_in(&cull, id, entity, doc) {
+            if !matches!(geom, Geometry::Hatch(_)) {
+                draw_geometry(painter, vp, doc, geom, stroke_of(id, look), look.linetype);
+            }
         }
     }
 }
@@ -370,7 +390,12 @@ pub fn draw_preview(
 ) {
     let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
     // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
-    let draw = |g: &Geometry| draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
+    let draw = |g: &Geometry| {
+        if let Geometry::Hatch(h) = g {
+            hatch::draw_loose(painter, vp, h, stroke.color);
+        }
+        draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
+    };
     for g in geoms {
         match g {
             Geometry::Instance(inst) => resolved.placed(inst, doc).for_each(|g| draw(&g)),
@@ -497,6 +522,8 @@ pub fn draw_geometry(
         Geometry::Arc(a) => curve::draw_arc(painter, vp, a, stroke, linetype),
         Geometry::Text(t) => text::draw_text(painter, vp, t, stroke),
         Geometry::Dimension(d) => dimension::draw_parts(painter, vp, &d.parts(), stroke),
+        // 縁取りや仮の形の線。中は [`draw_entities`] と [`draw_preview`] が塗る。
+        Geometry::Hatch(h) => hatch::draw_outline(painter, vp, h, stroke),
     }
 }
 

@@ -33,6 +33,7 @@ mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
 mod grips;
+mod hatch;
 mod hint;
 mod hint_actions;
 mod hover;

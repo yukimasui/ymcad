@@ -86,6 +86,10 @@ pub enum Field {
     DimDecimals,
     /// 寸法の値に掛ける数。
     DimFactor,
+    /// 塗りの模様の角度 [度]。
+    HatchAngle,
+    /// 塗りの模様の線の間隔。
+    HatchSpacing,
 }
 
 impl Field {
@@ -100,6 +104,7 @@ impl Field {
                 | Self::XlineAngle
                 | Self::Rotation
                 | Self::TextAngle
+                | Self::HatchAngle
         )
     }
 }
@@ -130,6 +135,8 @@ pub const HEIGHT_NOT_POSITIVE: &str = "高さは 0 より大きい値にして�
 pub const WRAP_NEGATIVE: &str = "折り返しの幅は 0（なし）以上にしてください";
 /// 0 以下の大きさの理由。
 pub const SIZE_NOT_POSITIVE: &str = "大きさは 0 より大きい値にしてください";
+/// 0 以下の模様の間隔の理由。
+pub const SPACING_NOT_POSITIVE: &str = "間隔は 0 より大きい値にしてください";
 /// 0 以下の尺度の理由。
 pub const DRAWING_SCALE_NOT_POSITIVE: &str = "尺度は 0 より大きい値にしてください";
 /// 小数の桁が範囲の外のときの理由。
@@ -193,6 +200,8 @@ pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
             _ => d.style.decimals,
         }),
         (Geometry::Dimension(d), Field::DimFactor) => d.style.measure_factor,
+        (Geometry::Hatch(h), Field::HatchAngle) => display_deg(h.pattern()?.0),
+        (Geometry::Hatch(h), Field::HatchSpacing) => h.pattern()?.1,
         _ => return None,
     })
 }
@@ -392,6 +401,13 @@ pub fn with_number(geom: &Geometry, field: Field, value: f64) -> Result<Geometry
         (Geometry::Dimension(d), Field::DimFactor) => {
             positive(value, SCALE_NOT_POSITIVE)?;
             d.style.measure_factor = value;
+        }
+        (Geometry::Hatch(h), Field::HatchAngle) => {
+            *h = h.with_pattern_angle(value.to_radians());
+        }
+        (Geometry::Hatch(h), Field::HatchSpacing) => {
+            positive(value, SPACING_NOT_POSITIVE)?;
+            *h = h.with_pattern_spacing(value);
         }
         _ => return Err(NO_SUCH_FIELD.to_owned()),
     }

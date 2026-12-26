@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::render::HatchShapes;
 use cad_core::component::{self, DefinitionId, Instance, Look, Placement, ShownPart};
 use cad_core::expr::Value;
 use cad_core::geom::{Aabb, Point2};
@@ -54,8 +55,12 @@ pub struct ResolvedInstances {
     /// インスタンス以外のエンティティは入れない（そのまま使えるので不要）。
     /// 何も見えていないインスタンスも入れない。
     map: HashMap<EntityId, Contents>,
-    /// 文字と寸法の `EntityId` → 範囲。字の線を全部たどって求めるので、描くたびに求めると重い。
+    /// 文字・寸法・塗りの `EntityId` → 範囲。字の線や輪の頂点を全部たどって求めるので、描くたびに求めると重い。
     texts: HashMap<EntityId, Aabb>,
+    /// 塗りと、塗りの入ったインスタンス。ほかの図形より先に描く。
+    hatched: Vec<EntityId>,
+    /// 塗りを描くための形。
+    hatch_shapes: HatchShapes,
     /// 仮の形にする定義 → 見えている中身。
     loose: HashMap<DefinitionId, Loose>,
     /// `loose` の中身を展開した回数（テスト用）。
@@ -112,6 +117,22 @@ impl ResolvedInstances {
         itself.into_iter().chain(contents)
     }
 
+    /// 塗りと、塗りの入ったインスタンス（描く順）。
+    pub fn hatched(&self) -> &[EntityId] {
+        &self.hatched
+    }
+
+    /// 塗りを描くための形を取り出す。描き終えたら [`Self::put_hatch_shapes`] で返す
+    /// （描く間は、中身を借りたまま形を作る）。
+    pub fn take_hatch_shapes(&mut self) -> HatchShapes {
+        std::mem::take(&mut self.hatch_shapes)
+    }
+
+    /// [`Self::take_hatch_shapes`] で取り出したものを返す。
+    pub fn put_hatch_shapes(&mut self, shapes: HatchShapes) {
+        self.hatch_shapes = shapes;
+    }
+
     /// 版が変わっていれば作り直す。
     ///
     /// 描画の前に 1 回呼ぶ。何度呼んでも安い（版の比較だけ）。
@@ -121,6 +142,8 @@ impl ResolvedInstances {
         }
         self.map.clear();
         self.texts.clear();
+        self.hatched.clear();
+        self.hatch_shapes.clear();
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         for (id, entity) in doc.entities().iter() {
@@ -134,12 +157,20 @@ impl ResolvedInstances {
                     self.texts.insert(id, d.bbox());
                     continue;
                 }
+                Geometry::Hatch(h) => {
+                    self.texts.insert(id, h.bbox());
+                    self.hatched.push(id);
+                    continue;
+                }
                 _ => continue,
             };
             let Some(outer) = Look::of(entity, layers) else {
                 continue;
             };
             let parts = component::shown_contents(inst, outer, defs, layers);
+            if parts.iter().any(|p| matches!(*p.geom, Geometry::Hatch(_))) {
+                self.hatched.push(id);
+            }
             let boxes = parts.iter().map(|part| part.geom.bbox(defs));
             if let Some(bounds) = boxes.reduce(Aabb::union) {
                 self.map.insert(id, Contents { parts, bounds });
