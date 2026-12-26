@@ -1,7 +1,7 @@
 //! DXF の寸法を、寸法の図形として読むこと（Issue #9、ADR-0085）。
 
 use cad_core::command::{AddEntities, DefineComponent, MoveEntities, SetDrawingSettings};
-use cad_core::dimension::ArrowShape;
+use cad_core::dimension::{ArrowShape, TextPlace};
 use cad_core::dxf::read::{self, ReadReport};
 use cad_core::dxf::write;
 use cad_core::geom::tolerance::{eq_angle, eq_len};
@@ -135,6 +135,21 @@ fn our_own_dimensions_come_back_as_they_were() {
     }
     // 測る点の間が狭く、矢印が外を向くもの。
     dims.push(Dimension::new(width(0.0, 4.0), DimStyle::default()));
+    // 線の間の文字も。動かしたもの・狭いものを混ぜる。
+    for text_place in [TextPlace::Between, TextPlace::Level] {
+        for scale in [0.3, 1.0, 4.0, 20.0] {
+            for shape in kinds() {
+                let style = DimStyle {
+                    text_place,
+                    scale,
+                    ..DimStyle::default()
+                };
+                let dim = Dimension::new(shape, style);
+                dims.push(dim.clone());
+                dims.push(dim.with_text_moved(Vec2::new(3.0, 2.0)));
+            }
+        }
+    }
     let doc = drawing(&dims);
     let report = reopened(&doc);
     assert_eq!(report.warnings, Vec::<String>::new());
@@ -361,6 +376,86 @@ fn only_dimensions_that_match_their_picture_become_dimensions() {
     let moved = one(&picture_40(0.0, "40", 9.0), "");
     let moved = &dimensions(&moved.document)[0];
     assert!(moved.parts().text.position.dist(p(20.0, 20.75)) < 0.25);
+}
+
+/// 線の間に文字を置いた `dim_40` の絵。`half` は、文字の真ん中から線の切れ目まで。
+fn split_picture_40(half: f64) -> String {
+    let whole = picture_40(0.0, "40", -1.75);
+    let ends = [(0.0, 20.0 - half), (20.0 + half, 40.0)];
+    let split = ends.map(|(from, to)| line((from, 10.0), (to, 10.0)));
+    let out = whole.replacen(&line((0.0, 10.0), (40.0, 10.0)), &split.concat(), 1);
+    assert_ne!(out, whole);
+    out
+}
+
+/// 線の間の文字も、寸法として読む。水平に置くかは、スタイルから決まる（水平な線では、絵は同じ）。
+#[test]
+fn text_between_the_line_is_read_as_such() {
+    let open = |styles: &str, picture: &str| {
+        // 先に書いてある方を読む。
+        let style = style("S", "").replacen("77\n1\n", styles, 1);
+        let report = file(&style, &block("*D1", picture), &dim_40(0.0, "*D1", ""));
+        let dims = dimensions(&report.document);
+        dims.first().map(|d| (d.style.text_place, d.text_at))
+    };
+    let text = Dimension::new(width(0.0, 40.0), DimStyle::default()).parts();
+    let half = 0.5 * text.text.layout().width() + 0.5;
+    let between = g(77, 0) + &g(73, 0);
+    let level = g(77, 0);
+    let split = split_picture_40(half);
+    assert_eq!(open(&between, &split), Some((TextPlace::Between, None)));
+    assert_eq!(open(&level, &split), Some((TextPlace::Level, None)));
+    // スタイルと違っても、絵のとおりにする。
+    let above = open(&between, &picture_40(0.0, "40", 0.0));
+    assert_eq!(above, Some((TextPlace::Above, None)));
+    let by_picture = open(&g(77, 1), &split);
+    assert_eq!(by_picture, Some((TextPlace::Between, None)));
+    // 切れ目の広さは、字の幅の違いの分だけ違ってよい。
+    for more in [-0.4, 1.2] {
+        let split = split_picture_40(half + more);
+        assert_eq!(open(&level, &split), Some((TextPlace::Level, None)));
+    }
+    // 切れずに文字を貫く線は、線の上の文字を動かしたもの。大きく切れているものは、絵のまま。
+    let crossed = open(&level, &picture_40(0.0, "40", -1.75));
+    assert_eq!(crossed.map(|(place, _)| place), Some(TextPlace::Above));
+    assert_eq!(open(&level, &split_picture_40(half + 2.0)), None);
+
+    // 絵が無ければ、スタイルのとおり。どれも書いていなければ、CAD の初期値で、線の間に水平。
+    for (styles, place) in [
+        (g(77, 1), TextPlace::Above),
+        (between, TextPlace::Between),
+        (level, TextPlace::Level),
+        (String::new(), TextPlace::Level),
+        (g(77, 0) + &g(73, 1), TextPlace::Level),
+        (g(77, 1) + &g(73, 1), TextPlace::Above),
+    ] {
+        let style = style("S", "").replacen("77\n1\n", &styles, 1);
+        let dims = dimensions(&file(&style, "", &dim_40(0.0, "*D1", "")).document);
+        assert_eq!(dims[0].style.text_place, place, "{styles}");
+    }
+}
+
+/// CAD の開いた矢印は、6 分の 1 の傾き。ymcad のものより細くても、寸法として読む。
+#[test]
+fn the_slender_open_arrow_of_cad_is_accepted() {
+    let head = |x: f64, back: f64, slope: f64| {
+        let side = 2.5 * slope;
+        line((x, 10.0), (x + back, 10.0 + side)) + &line((x, 10.0), (x + back, 10.0 - side))
+    };
+    let open = |slope: f64| {
+        let whole = picture_40(0.0, "40", 0.0);
+        let heads = [(0.0, 2.5), (40.0, -2.5)];
+        let picture = heads.iter().fold(whole, |picture, (x, back)| {
+            let tick = line((x - 1.0, 9.0), (x + 1.0, 11.0));
+            picture.replacen(&tick, &head(*x, *back, slope), 1)
+        });
+        // 矢印は、文字と同じ大きさ。
+        let style = style("S", "").replacen("41\n2\n", "41\n2.5\n", 1);
+        let report = file(&style, &block("*D1", &picture), &dim_40(0.0, "*D1", ""));
+        dimensions(&report.document).first().map(|d| d.style.arrow)
+    };
+    assert_eq!(open(1.0 / 6.0), Some(ArrowShape::Open));
+    assert_eq!(open(1.0 / 8.0), None);
 }
 
 /// 上書きと、文字の前後に付ける字。寸法ごとに違う見た目を、そのまま持つ。

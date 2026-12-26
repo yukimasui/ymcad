@@ -2,7 +2,7 @@
 
 use super::{enlarge, is_drawable, tidy, Proposal};
 use crate::component::{place, unplace, Placement};
-use crate::dimension::{DimFill, DimParts, DimStyle, Dimension};
+use crate::dimension::{ArrowShape, DimFill, DimParts, DimStyle, Dimension, TextPlace};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_len, wrap_2pi, wrap_signed};
 use crate::geom::{fill, Arc, HatchFill, Line, Point2, Polyline, Segment, Vec2};
@@ -11,11 +11,17 @@ use std::f64::consts::TAU;
 
 /// 線・矢印・文字の中心の、許すずれ。文字の高さに対する割合。
 ///
-/// 高さ 2.5 mm の文字で 0.25 mm。印刷した線 1 本の太さで、見分けがつかない（ADR-0085）。
-const MAX_OFFSET: f64 = 0.1;
+/// 高さ 2.5 mm の文字で 0.28 mm。印刷した線 1 本の太さで、見分けがつかない（ADR-0085）。CAD の開いた矢印は
+/// ymcad より細く、文字と同じ大きさの矢印で、先の広がりが 0.105 倍ずれる（ADR-0090）。
+const MAX_OFFSET: f64 = 0.11;
 
 /// ぴったり合うとみなすずれ。文字の高さに対する割合。
 const EXACT_OFFSET: f64 = 0.01;
+
+/// 線の間に置いた文字のそばで、線の切れ目の許すずれ。文字の高さに対する割合。
+///
+/// 切れ目の広さは、そのソフトの字の幅で決まる。ymcad は自分の字の幅で切り直すので、同じにはならない（ADR-0090）。
+const MAX_CUT_OFFSET: f64 = 0.5;
 
 /// 文字の向きの、許すずれ \[rad\]。
 const MAX_TURN: f64 = 0.01;
@@ -74,7 +80,11 @@ impl Picture {
             }
         }
         let label = Label::of(&texts)?;
-        (strokes.count() <= MAX_PARTS).then_some(Shown { strokes, label })
+        (strokes.count() <= MAX_PARTS).then_some(Shown {
+            strokes,
+            label,
+            cut: None,
+        })
     }
 }
 
@@ -82,12 +92,16 @@ impl Picture {
 struct Shown {
     strokes: Strokes,
     label: Label,
+    /// 文字の所で線を切る寸法の、文字と線の離れ。
+    cut: Option<f64>,
 }
 
 impl Shown {
     fn of(dim: &Dimension) -> Option<Self> {
         let parts = dim.parts();
+        let is_cut = dim.style.text_place != TextPlace::Above;
         Some(Self {
+            cut: is_cut.then_some(dim.style.text_gap * dim.style.scale),
             strokes: Strokes::of(&parts),
             label: Label::of(std::slice::from_ref(&parts.text))?,
         })
@@ -97,12 +111,19 @@ impl Shown {
     ///
     /// `offset` は許すずれで、文字の高さに対する割合。
     fn is_like(&self, picture: &Self, offset: f64, is_text_compared: bool) -> bool {
-        let max = offset * picture.label.height;
+        let height = picture.label.height;
+        let max = offset * height;
+        let max_at = |p: Point2| match self.cut {
+            Some(gap) if self.label.is_beside(p, gap + MAX_CUT_OFFSET * height) => {
+                MAX_CUT_OFFSET * height
+            }
+            _ => max,
+        };
         // 塗った矢印と、線だけの矢印を取り違えない。
         self.strokes.fills.is_empty() == picture.strokes.fills.is_empty()
             && (!is_text_compared || self.label.is_like(&picture.label, max))
-            && picture.strokes.is_within(&self.strokes, max)
-            && self.strokes.is_within(&picture.strokes, max)
+            && picture.strokes.is_within(&self.strokes, &max_at)
+            && self.strokes.is_within(&picture.strokes, &max_at)
     }
 }
 
@@ -115,6 +136,8 @@ struct Label {
     width_factor: f64,
     /// 倍率を掛けない字の並びの幅の半分。
     half_width: f64,
+    /// 最初の行の上端から、最後の行のベースラインまでの半分。
+    half_height: f64,
     /// 字の真ん中。最初の行の上端から、最後の行のベースラインまで。
     center: Point2,
 }
@@ -157,8 +180,16 @@ impl Label {
             rotation: first.rotation,
             width_factor: first.width_factor,
             half_width: 0.5 * (max.x - min.x) / first.width_factor,
+            half_height: 0.5 * (max.y - min.y),
             center: first.position + along * middle.x + up * middle.y,
         })
+    }
+
+    /// 文字を囲む四角から `margin` 以内か。
+    fn is_beside(&self, p: Point2, margin: f64) -> bool {
+        let at = (p - self.center).rotated(-self.rotation);
+        at.x.abs() <= self.half_width * self.width_factor + margin
+            && at.y.abs() <= self.half_height + margin
     }
 
     fn is_like(&self, other: &Self, max: f64) -> bool {
@@ -265,17 +296,18 @@ impl Strokes {
         lines.chain(arcs).chain(fills).collect()
     }
 
-    /// この線のどこからも、`max` 以内に `other` の線があるか。
+    /// この線のどこからも、そこでの `max_at` 以内に `other` の線があるか。
     ///
     /// 線の途中が欠けていても気づくように、`other` の端のそばと、その間の真ん中で比べる。
-    fn is_within(&self, other: &Self, max: f64) -> bool {
+    fn is_within(&self, other: &Self, max_at: &dyn Fn(Point2) -> f64) -> bool {
         let ends = other.ends();
         let is_near = |mut at: Vec<f64>, point: &dyn Fn(f64) -> Point2| {
             at.sort_by(f64::total_cmp);
             let middles: Vec<f64> = at.windows(2).map(|w| f64::midpoint(w[0], w[1])).collect();
             at.into_iter()
                 .chain(middles)
-                .all(|t| other.dist_to(point(t)) <= max)
+                .map(point)
+                .all(|p| other.dist_to(p) <= max_at(p))
         };
         let edges = self.fills.iter().flat_map(Polyline::segments);
         let edges = edges.map(|edge| Line::new(edge.start(), edge.end()));
@@ -333,21 +365,47 @@ pub(super) fn fit(
 
     let first = (dim.style.arrow, dim.style.arrow_size);
     let sizes = sizes(&dim, shown.label.height);
+    // 文字の位置は、スタイルに書いてあるものを先に試す。
+    let mut places = TextPlace::ALL;
+    places.sort_by_key(|place| *place != dim.style.text_place);
+    let with_place = |text_place| {
+        let sizes = sizes.iter();
+        sizes.map(move |style| DimStyle {
+            text_place,
+            ..*style
+        })
+    };
+    let styles: Vec<DimStyle> = places.into_iter().flat_map(with_place).collect();
+    // 塗りの有る無しが絵と違う矢印は、作って比べるまでもない。
+    let is_filled = |arrow| matches!(arrow, ArrowShape::Filled | ArrowShape::Dot);
+    let arrows: Vec<(ArrowShape, f64)> = std::iter::once(first)
+        .chain(proposal.arrows.iter().copied())
+        .filter(|(arrow, _)| is_filled(*arrow) != shown.strokes.fills.is_empty())
+        .collect();
     // ぴったり合うものがあれば、それにする。似た大きさの矢印のうち、先に試したものにならないように。
     for offset in [EXACT_OFFSET, MAX_OFFSET] {
-        let arrows = std::iter::once(first).chain(proposal.arrows.iter().copied());
-        for (arrow, arrow_size) in arrows {
-            for style in &sizes {
+        // 決まりどおりの場所で合うなら、文字を動かしたことにしない。
+        for is_moved in [false, true] {
+            if proposal.is_moved && !is_moved {
+                continue;
+            }
+            let candidates = arrows
+                .iter()
+                .flat_map(|arrow| styles.iter().map(move |style| (*arrow, style)));
+            for ((arrow, arrow_size), style) in candidates {
                 dim.style = DimStyle {
                     arrow,
                     arrow_size,
                     ..*style
                 };
                 dim.text_at = None;
-                let by_rule = (!proposal.is_moved).then(|| accept(&dim, offset));
-                let moved = || accept(&moved_to(&dim, shown.label.center)?, offset);
-                if let Some(found) = by_rule.flatten().or_else(moved) {
-                    return Some(found);
+                let found = if is_moved {
+                    moved_to(&dim, shown.label.center).and_then(|dim| accept(&dim, offset))
+                } else {
+                    accept(&dim, offset)
+                };
+                if found.is_some() {
+                    return found;
                 }
             }
         }
