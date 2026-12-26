@@ -2,17 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use cad_core::command::{LayerSwitch, SwitchLayers};
+use cad_core::command::{LayerSwitch, SetLayerProperties, SwitchLayers};
 use cad_core::{Document, LayerId};
 
 use super::Session;
 use crate::cmdline::LineKind;
-use crate::tools::layer::{layers_of, IsolateTool};
-use crate::tools::Immediate;
+use crate::tools::layer::{layers_of, IsolateTool, SwitchTool};
+use crate::tools::{Immediate, LockedShapes, Tool};
 use crate::{selection, unseen};
 
 /// 絞り込みの履歴を動かすコマンドの名前（図面の取り消しの履歴に載る）。
-const ISOLATE: &str = "LAYISO";
+pub(super) const ISOLATE: &str = "LAYISO";
 const RESTORE: &str = "LAYISO_END";
 const SHOW_ALL: &str = "LAYON";
 
@@ -33,6 +33,8 @@ pub enum LayerAct {
     ShowAll,
     /// 絞る前の表示に戻す。
     Restore,
+    /// このレイヤを表示する。
+    Show(LayerId),
 }
 
 /// レイヤを絞る前の控え。図面には入れない。
@@ -75,6 +77,16 @@ fn is_visible(id: LayerId, doc: &Document) -> bool {
     doc.layers().get(id).is_some_and(|layer| layer.visible)
 }
 
+/// 現在レイヤにしたレイヤがロックしていることの知らせ。描いた図形をすぐに選べない。
+fn locked_note(id: LayerId, doc: &Document) -> &'static str {
+    let locked = doc.layers().get(id).is_some_and(|layer| layer.locked);
+    if locked {
+        "。ロックしているので、描いた図形は選べません"
+    } else {
+        ""
+    }
+}
+
 fn name_of(id: LayerId, doc: &Document) -> String {
     unseen::names(doc, &BTreeSet::from([id]))
 }
@@ -86,6 +98,15 @@ impl Session {
             // 描きかけを中断しない（レイヤパネルのチェックと同じ）。
             LayerAct::ShowAll => self.show_all_layers(doc),
             LayerAct::Restore => self.restore_layers(doc),
+            LayerAct::Show(layer) => {
+                let before = doc.revision();
+                let show = SetLayerProperties::new(layer).visible(true);
+                self.apply_external(Box::new(show), doc);
+                if doc.revision() != before {
+                    let name = name_of(layer, doc);
+                    self.cmdline.info(format!("レイヤ{name}を表示しました"));
+                }
+            }
             LayerAct::Isolate if self.selection.is_empty() || self.tool.is_some() => {
                 self.start_tool_directly(Box::new(IsolateTool { narrows: true }), doc);
             }
@@ -99,6 +120,52 @@ impl Session {
             LayerAct::Lock => self.start_command_from_ui("LAYLCK", doc),
             LayerAct::Unlock => self.start_command_from_ui("LAYULK", doc),
             LayerAct::MakeCurrent => self.start_command_from_ui("LAYMCUR", doc),
+        }
+    }
+
+    /// 右クリックのメニューのレイヤの操作の対象。選んだ図形のレイヤか、指したロック中の図形のレイヤ。
+    pub fn menu_layers(&self, doc: &Document) -> BTreeSet<LayerId> {
+        let locked = self.menu_layer.map(|id| BTreeSet::from([id]));
+        locked.unwrap_or_else(|| layers_of(&self.selection, doc))
+    }
+
+    /// 右クリックのメニューからのレイヤの操作。
+    pub fn menu_layer_act(&mut self, act: LayerAct, doc: &mut Document) {
+        let Some(layer) = self.menu_layer.take() else {
+            return self.layer_act(act, doc);
+        };
+        // ロックした図形は選べないので、指したレイヤにじかに効かせる。
+        let only = BTreeSet::from([layer]);
+        let tool = match act {
+            LayerAct::Hide => SwitchTool::hide(),
+            LayerAct::Lock => SwitchTool::lock(),
+            LayerAct::Unlock => SwitchTool::unlock(),
+            LayerAct::Isolate => return self.isolate_layers(&only, doc),
+            LayerAct::MakeCurrent => return self.make_current(layer, doc),
+            LayerAct::ShowAll | LayerAct::Restore | LayerAct::Show(_) => {
+                return self.layer_act(act, doc);
+            }
+        };
+        let switched = tool.command(only, &self.ctx(doc));
+        match switched {
+            Ok((command, note)) => {
+                let before = doc.revision();
+                self.apply_external(Box::new(command), doc);
+                if doc.revision() != before {
+                    self.cmdline.info(note);
+                }
+            }
+            Err(why) => self.cmdline.error(why),
+        }
+    }
+
+    /// 選べなくなった図形を選択から外す。ロックした図形も指せる `LAYISO` の選択待ちでは、それは残す。
+    pub(super) fn retain_choosable(&mut self, doc: &Document) {
+        let picks_locked = |t: &dyn Tool| t.locked_shapes() != LockedShapes::Skip;
+        if self.awaiting_selection && self.tool.as_deref().is_some_and(picks_locked) {
+            self.selection.retain_shown(doc);
+        } else {
+            self.selection.retain_editable(doc);
         }
     }
 
@@ -156,7 +223,8 @@ impl Session {
         }
         let mut note = format!("レイヤ{}だけを表示しています", unseen::names(doc, keep));
         if to != current {
-            note += &format!("。現在レイヤは{}にしました", name_of(to, doc));
+            let locked = locked_note(to, doc);
+            note += &format!("。現在レイヤは{}にしました{locked}", name_of(to, doc));
         }
         self.cmdline.info(note + "（もう一度 LAYISO で元に戻す）");
     }
@@ -274,7 +342,9 @@ impl Session {
         }
         self.set_current_layer(id, doc);
         if doc.layers().current() == id {
-            self.cmdline.info(format!("現在レイヤを{name}にしました"));
+            let locked = locked_note(id, doc);
+            self.cmdline
+                .info(format!("現在レイヤを{name}にしました{locked}"));
         }
     }
 

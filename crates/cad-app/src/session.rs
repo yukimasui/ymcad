@@ -31,7 +31,8 @@ use crate::tools::offset::OffsetCache;
 use crate::tools::paste::CopyBaseTool;
 use crate::tools::text::TextEntry;
 use crate::tools::{
-    self, EntityPreview, Immediate, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings,
+    self, EntityPreview, Immediate, LockedShapes, PreviewCtx, StepInput, StepOutcome, Tool,
+    ToolCtx, ToolSettings,
 };
 use crate::unseen;
 
@@ -55,11 +56,9 @@ pub enum UiAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickStage {
     /// 待機中、または選択待ち（「オブジェクトを選択」）。拾った図形を選択に足す・外す。
-    Select,
+    Select(LockedShapes),
     /// 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など。`Tool::wants_entity`）。
-    Entity,
-    /// ロックしたレイヤの図形だけを指す段階（LAYULK）。
-    Locked,
+    Entity(LockedShapes),
     /// 点や値の入力待ち。クリックは点としてツールへ渡る。
     Point,
 }
@@ -191,6 +190,8 @@ pub struct Session {
     isolations: EditHistory<layers::View>,
     /// 手で全部を表示して終わった絞り。
     ended: Vec<layers::Ended>,
+    /// 右クリックのメニューを、ロックした図形の上で開いたときの、そのレイヤ。
+    menu_layer: Option<LayerId>,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -273,6 +274,7 @@ impl Session {
             isolation: None,
             isolations: EditHistory::default(),
             ended: Vec::new(),
+            menu_layer: None,
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -639,6 +641,7 @@ impl Session {
         self.isolation = None;
         self.isolations = EditHistory::default();
         self.ended.clear();
+        self.menu_layer = None;
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
         self.shown_grips.clear();
@@ -657,7 +660,7 @@ impl Session {
     /// - 選択を対象にするツール（MOVE など）の対象がすべて外れたら中断する。
     ///   一部だけ外れたら、残りで続けて外れた数を案内する
     fn revalidate(&mut self, doc: &Document, selected_before: usize) {
-        self.selection.retain_editable(doc);
+        self.retain_choosable(doc);
         let dropped = selected_before.saturating_sub(self.selection.len());
         let Some(tool) = &self.tool else {
             return;
@@ -867,10 +870,12 @@ impl Session {
 
     /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
     pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
-        let ClickTarget::Entity { id, at } = *target else {
-            return None;
-        };
-        self.tool.as_ref()?.entity_note(id, at, &self.ctx(doc))
+        let tool = self.tool.as_ref()?;
+        match target {
+            ClickTarget::Entity { id, at } => tool.entity_note(*id, *at, &self.ctx(doc)),
+            ClickTarget::Select(ids) if self.awaiting_selection => tool.selection_note(ids, doc),
+            _ => None,
+        }
     }
 
     /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
@@ -1337,7 +1342,6 @@ impl Session {
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
         self.cmdline.dismiss_error();
         if tool.undoes_isolation() && self.can_restore_layers(doc) {
-            self.cmdline.remember_command(tool.name());
             self.restore_layers(doc);
             return;
         }
@@ -1345,7 +1349,10 @@ impl Session {
             self.cmdline.error(reason);
             return;
         }
-        self.cmdline.remember_command(tool.name());
+        // LAYISO は、繰り返すと元に戻る。絞った直後の空の Enter で、絞りが解けないように。
+        if tool.name() != layers::ISOLATE {
+            self.cmdline.remember_command(tool.name());
+        }
         // 開いたままだと、作図領域のクリックが履歴に吸われる。
         self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
@@ -1687,7 +1694,11 @@ impl Session {
                     self.cmdline.info(note);
                 }
             }
-            StepOutcome::IsolateLayers(layers) => self.isolate_layers(&layers, doc),
+            StepOutcome::IsolateLayers(layers) => {
+                self.isolate_layers(&layers, doc);
+                // 指したロック中の図形を、選んだままにしない。
+                self.selection.retain_editable(doc);
+            }
             StepOutcome::MakeCurrentLayer(layer) => self.make_current(layer, doc),
             StepOutcome::EditComponent(instance) => {
                 let shown = unseen::Before::new(doc, [instance]);
@@ -1838,13 +1849,12 @@ impl Session {
     /// いまキャンバスをクリックしたら何として扱われるか。
     #[must_use]
     pub fn pick_stage(&self) -> PickStage {
+        let tool = self.tool.as_deref();
+        let locked = tool.map_or(LockedShapes::Skip, |t| t.locked_shapes());
         if !self.wants_point() {
-            PickStage::Select
+            PickStage::Select(locked)
         } else if self.wants_entity() {
-            if self.tool.as_ref().is_some_and(|t| t.points_at_locked()) {
-                return PickStage::Locked;
-            }
-            PickStage::Entity
+            PickStage::Entity(locked)
         } else {
             PickStage::Point
         }
@@ -1874,13 +1884,17 @@ impl Session {
                 return ClickTarget::Grip(g.named(name));
             }
         }
+        let mut pick = |locked| match locked {
+            LockedShapes::Skip => picker.pick(doc, model, pick_tolerance),
+            LockedShapes::Only => picker.pick_locked(doc, model, pick_tolerance),
+            LockedShapes::Also => {
+                let free = picker.pick(doc, model, pick_tolerance);
+                free.or_else(|| picker.pick_locked(doc, model, pick_tolerance))
+            }
+        };
         match self.pick_stage() {
             // 拾えなかったクリックは点のまま渡し、ツール側で案内させる（ADR-0024）。
-            PickStage::Entity => match picker.pick(doc, model, pick_tolerance) {
-                Some(id) => ClickTarget::Entity { id, at: model },
-                None => ClickTarget::Point(model),
-            },
-            PickStage::Locked => match picker.pick_locked(doc, model, pick_tolerance) {
+            PickStage::Entity(locked) => match pick(locked) {
                 Some(id) => ClickTarget::Entity { id, at: model },
                 None => ClickTarget::Point(model),
             },
@@ -1890,7 +1904,9 @@ impl Session {
             },
             // グループの一員を選んだらグループ全体を対象にする（AutoCAD の既定）。
             // ロック・非表示のレイヤにある一員は入らない（Issue #51）。
-            PickStage::Select => match picker.pick(doc, model, pick_tolerance) {
+            PickStage::Select(locked) => match pick(locked) {
+                // ロックした図形は、グループにかかわらず、それだけ。
+                Some(id) if !selection::is_editable(doc, id) => ClickTarget::Select(vec![id]),
                 Some(id) => ClickTarget::Select(selection::expand_to_group(doc, id)),
                 None => ClickTarget::Nothing,
             },
@@ -1962,7 +1978,7 @@ impl Session {
     /// 左ドラッグを、なぞって指す操作として受け取るか（[`Tool::wants_trace`]）。
     #[must_use]
     pub fn wants_trace(&self) -> bool {
-        self.pick_stage() == PickStage::Entity
+        matches!(self.pick_stage(), PickStage::Entity(_))
             && self.tool.as_ref().is_some_and(|t| t.wants_trace())
     }
 
@@ -2097,7 +2113,13 @@ impl Session {
         doc: &Document,
         picker: &mut dyn Picker,
     ) {
+        self.menu_layer = None;
         let Some(id) = picker.pick(doc, model, pick_tolerance) else {
+            // ロックした図形は選べないが、そのレイヤの操作だけは使えるようにする（ADR-0071）。
+            if let Some(id) = picker.pick_locked(doc, model, pick_tolerance) {
+                self.drop_selection();
+                self.menu_layer = doc.entities().get(id).map(|entity| entity.layer);
+            }
             return;
         };
         if self.selection.contains(id) {
@@ -2203,7 +2225,7 @@ impl Session {
     /// クリックが選択として扱われる段階（[`PickStage::Select`]）と同じ。
     #[must_use]
     pub fn can_select_all(&self) -> bool {
-        self.pick_stage() == PickStage::Select
+        matches!(self.pick_stage(), PickStage::Select(_))
     }
 
     /// 選べる図形をすべて選択に足し、選んだ数を案内する（Ctrl+A / SELECTALL の唯一の入口）。

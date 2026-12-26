@@ -127,6 +127,8 @@ pub struct LayerPanel {
     row_act: Option<RowAct>,
     /// 開いている、行の右クリックのメニュー。
     row_menu: Option<egui::Id>,
+    /// レイヤを絞っていて、元の表示に戻せるか（描く前に渡す）。
+    pub isolated: bool,
 }
 
 /// 行の右クリックのメニューで選ばれたこと。
@@ -136,6 +138,8 @@ pub enum RowAct {
     Isolate(LayerId),
     /// このレイヤの図形をすべて選ぶ。
     SelectShapes(LayerId),
+    /// レイヤを絞る前の表示に戻す。
+    Restore,
 }
 
 /// これより多くのレイヤがあるときだけ、絞り込みの欄を出す。少なければ、見渡すほうが早い。
@@ -641,7 +645,9 @@ impl LayerPanel {
     /// 名前の右クリックで出すメニュー。
     fn show_row_menu(&mut self, label: &egui::Response, layer: LayerId) {
         let id = egui::Id::new(("layer_row_menu", layer.index()));
-        let shown = egui::Popup::context_menu(label).id(id).show(|ui| {
+        // 押したレイヤの名前が隠れないように、行の下に出す。
+        let menu = egui::Popup::context_menu(label).anchor(label).id(id);
+        let shown = menu.show(|ui| {
             let row = |ui: &mut egui::Ui, text: &str| {
                 let button = egui::Button::new(text).sense(egui::Sense::CLICK);
                 ui.add(button).clicked()
@@ -651,6 +657,9 @@ impl LayerPanel {
             }
             if row(ui, "このレイヤの図形をすべて選ぶ") {
                 self.row_act = Some(RowAct::SelectShapes(layer));
+            }
+            if self.isolated && row(ui, "レイヤの表示を戻す") {
+                self.row_act = Some(RowAct::Restore);
             }
         });
         if shown.is_some() {

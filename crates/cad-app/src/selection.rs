@@ -116,6 +116,11 @@ impl Selection {
         self.retain(|id| is_editable(doc, id));
     }
 
+    /// 見えなくなったエンティティだけを選択から外す。ロックしたレイヤの図形も指せる間（`LAYISO`）に使う。
+    pub fn retain_shown(&mut self, doc: &Document) {
+        self.retain(|id| doc.entities().get(id).is_some_and(|e| is_shown(doc, e)));
+    }
+
     /// 条件に合うものだけ残す。外れたものがあれば版番号を進める。
     fn retain(&mut self, mut keep: impl FnMut(EntityId) -> bool) {
         let dropped: Vec<EntityId> = self.iter().filter(|id| !keep(*id)).collect();
@@ -149,6 +154,13 @@ fn is_selectable(doc: &Document, entity: &Entity) -> bool {
 /// `entity` の見えている図形（[`component::shown_parts`]）。拾う・選ぶ判定は、これだけを相手にする。
 fn shown<'a>(doc: &Document, entity: &'a Entity) -> impl Iterator<Item = ShownPart<'a>> {
     component::shown_parts(entity, doc.definitions(), doc.layers())
+}
+
+/// 図形が見えているか。ロックしているかは問わない。
+fn is_shown(doc: &Document, entity: &Entity) -> bool {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let visible = layers.get(entity.layer).is_some_and(|l| l.visible);
+    visible && !component::is_hidden(entity, defs, layers)
 }
 
 /// エンティティがあり、選べるか（表示中でロックされていない）。
@@ -232,11 +244,8 @@ pub fn pick_locked_among(
     pos: Point2,
     tolerance: f64,
 ) -> Option<EntityId> {
-    let (defs, layers) = (doc.definitions(), doc.layers());
-    let accepts = |entity: &Entity| {
-        let layer = layers.get(entity.layer);
-        layer.is_some_and(|l| l.visible && l.locked) && !component::is_hidden(entity, defs, layers)
-    };
+    let is_locked = |entity: &Entity| doc.layers().get(entity.layer).is_some_and(|l| l.locked);
+    let accepts = |entity: &Entity| is_locked(entity) && is_shown(doc, entity);
     nearest(doc, candidates, pos, tolerance, &accepts)
 }
 

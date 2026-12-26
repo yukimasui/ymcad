@@ -1,5 +1,7 @@
 //! ステータスバーのレイヤの項目と、隠れているレイヤを出すメニュー（Issue #133、ADR-0071）。
 
+use cad_core::Document;
+
 use crate::session::layers::LayerAct;
 
 fn id() -> egui::Id {
@@ -27,17 +29,37 @@ pub fn close_on_escape(ctx: &egui::Context) {
     }
 }
 
+/// メニューに名前を並べる、隠れているレイヤの数。
+const LISTED: usize = 12;
+/// 名前の幅 [px]。長ければ省き、乗せると全体が出る。
+const NAME_WIDTH: f32 = 220.0;
+
 /// `anchor` を押すと出るメニュー。選んだ操作を返す。`isolated` … 絞る前の表示に戻せるか。
-pub fn menu(anchor: &egui::Response, isolated: bool) -> Option<LayerAct> {
+pub fn menu(anchor: &egui::Response, isolated: bool, doc: &Document) -> Option<LayerAct> {
     let shown = egui::Popup::menu(anchor).id(id()).show(|ui| {
-        let row = |ui: &mut egui::Ui, text: &str| {
-            let button = egui::Button::new(text).sense(egui::Sense::CLICK);
-            ui.add(button).clicked()
-        };
-        if isolated && row(ui, "絞る前の表示に戻す") {
-            return Some(LayerAct::Restore);
+        let button = |text: &str| egui::Button::new(text.to_owned()).sense(egui::Sense::CLICK);
+        let mut chosen = None;
+        if isolated && ui.add(button("絞る前の表示に戻す")).clicked() {
+            chosen = Some(LayerAct::Restore);
         }
-        row(ui, "レイヤをすべて表示").then_some(LayerAct::ShowAll)
+        if ui.add(button("レイヤをすべて表示")).clicked() {
+            chosen = Some(LayerAct::ShowAll);
+        }
+        ui.separator();
+        ui.weak("押したレイヤを表示");
+        ui.set_max_width(NAME_WIDTH);
+        let mut hidden = doc.layers().iter().filter(|(_, layer)| !layer.visible);
+        for (layer, of) in hidden.by_ref().take(LISTED) {
+            let row = ui.add(button(&of.name).truncate());
+            if row.on_hover_text(&of.name).clicked() {
+                chosen = Some(LayerAct::Show(layer));
+            }
+        }
+        let rest = hidden.count();
+        if rest > 0 {
+            ui.weak(format!("ほか {rest} 枚"));
+        }
+        chosen
     });
     shown.and_then(|shown| shown.inner)
 }

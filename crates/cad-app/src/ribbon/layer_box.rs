@@ -177,17 +177,16 @@ fn shape_tools(
             }
         });
     };
+    let isolate_tip = match target {
+        Target::Current => "図形を選んで Enter を押すと、ほかのレイヤを隠します（LAYISO）",
+        Target::Chosen(..) => "ほかのレイヤを隠します（LAYISO）",
+    };
     let locked = doc.layers().iter().any(|(_, l)| l.locked && l.visible);
     let no_locked = (!locked).then_some("表示しているレイヤに、ロックしたものはありません");
     let none_hidden = (hidden_count(doc) == 0).then_some("隠れているレイヤはありません");
     let not_isolated = (!isolated).then_some("レイヤの表示は絞っていません");
     let of_shape = [
-        (
-            LayerAct::Isolate,
-            "だけ表示",
-            "ほかのレイヤを隠します（LAYISO）",
-            None,
-        ),
+        (LayerAct::Isolate, "これだけ表示", isolate_tip, None),
         (LayerAct::Hide, "隠す", "続けて何枚でも（LAYOFF）", None),
         (
             LayerAct::Lock,

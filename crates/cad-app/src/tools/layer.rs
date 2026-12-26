@@ -9,7 +9,7 @@ use cad_core::command::{LayerSwitch, SwitchLayers};
 use cad_core::geom::Point2;
 use cad_core::{Document, EntityId, LayerId};
 
-use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
+use super::{EntityPreview, LockedShapes, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::selection::Selection;
 use crate::unseen;
 
@@ -65,6 +65,15 @@ impl Tool for IsolateTool {
         !self.narrows
     }
 
+    fn locked_shapes(&self) -> LockedShapes {
+        LockedShapes::Also
+    }
+
+    fn selection_note(&self, ids: &[EntityId], doc: &Document) -> Option<String> {
+        let layers: BTreeSet<_> = ids.iter().filter_map(|id| layer_at(*id, doc)).collect();
+        Some(format!("レイヤ{}", unseen::names(doc, &layers)))
+    }
+
     fn step(&mut self, _input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
         StepOutcome::IsolateLayers(layers_of(ctx.selection, ctx.doc))
     }
@@ -114,7 +123,7 @@ impl SwitchTool {
     /// # Errors
     ///
     /// 現在レイヤしか無いのに隠そうとした。隠すと、描いた線が出なくなる。
-    fn command(
+    pub fn command(
         &self,
         mut targets: BTreeSet<LayerId>,
         ctx: &ToolCtx<'_>,
@@ -179,8 +188,12 @@ impl Tool for SwitchTool {
         true
     }
 
-    fn points_at_locked(&self) -> bool {
-        self.action == Action::Unlock
+    fn locked_shapes(&self) -> LockedShapes {
+        match self.action {
+            Action::Hide => LockedShapes::Also,
+            Action::Lock => LockedShapes::Skip,
+            Action::Unlock => LockedShapes::Only,
+        }
     }
 
     fn step_from_selection(&self, ctx: &ToolCtx<'_>) -> Option<StepInput> {
@@ -237,6 +250,10 @@ impl Tool for MakeCurrentTool {
 
     fn wants_entity(&self) -> bool {
         true
+    }
+
+    fn locked_shapes(&self) -> LockedShapes {
+        LockedShapes::Also
     }
 
     fn step_from_selection(&self, ctx: &ToolCtx<'_>) -> Option<StepInput> {

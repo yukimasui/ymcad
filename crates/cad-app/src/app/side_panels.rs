@@ -50,6 +50,7 @@ impl CadApp {
                 let keep = std::collections::BTreeSet::from([layer]);
                 self.session.isolate_layers(&keep, &mut self.doc);
             }
+            Some(RowAct::Restore) => self.session.restore_layers(&mut self.doc),
             Some(RowAct::SelectShapes(layer)) => self.session.select_layer(layer, &self.doc),
             None => {}
         }
@@ -116,6 +117,7 @@ impl CadApp {
 
     /// レイヤパネルの中身。返すコマンドは、列を全部描いてから適用する。
     fn layer_body(&mut self, ui: &mut egui::Ui) -> Vec<Box<dyn cad_core::Command>> {
+        self.layer_panel.isolated = self.session.can_restore_layers(&self.doc);
         let commands = self.layer_panel.show(
             ui,
             &self.doc,

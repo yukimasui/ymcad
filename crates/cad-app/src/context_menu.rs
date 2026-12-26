@@ -65,7 +65,11 @@ pub struct Situation<'a> {
     pub has_selection: bool,
     /// 直前に確定した点があるか。
     pub has_base: bool,
-    /// 選んだ図形のレイヤを、現在レイヤにできるか（1 枚に決まり、まだ現在レイヤでない）。
+    /// レイヤの操作の対象の枚数。選んだ図形か、指したロック中の図形のレイヤ。
+    pub layer_count: usize,
+    /// ロックした図形の上で開いたか。
+    pub on_locked: bool,
+    /// そのレイヤを、現在レイヤにできるか（1 枚に決まり、まだ現在レイヤでない）。
     pub can_make_current: bool,
     /// レイヤの表示を戻せるか。
     pub layers: LayersShown,
@@ -184,21 +188,31 @@ fn layer_rows(now: &Situation<'_>) -> Vec<Row> {
         LayersShown::Isolated => (LayerAct::Restore, "レイヤの表示を戻す"),
         _ => (LayerAct::ShowAll, "レイヤをすべて表示"),
     };
-    let chosen = now.has_selection;
+    let chosen = now.layer_count > 0;
+    // グループを選ぶと、何枚ものレイヤに一度に効くことがある。
+    let of = match now.layer_count {
+        0 | 1 => "このレイヤ".to_owned(),
+        n => format!("選んだ図形のレイヤ（{n} 枚）"),
+    };
+    let (lock, lock_label) = if now.on_locked {
+        (LayerAct::Unlock, "のロックを外す")
+    } else {
+        (LayerAct::Lock, "をロック")
+    };
     [
-        (LayerAct::Isolate, "このレイヤだけ表示", chosen),
-        (LayerAct::Hide, "このレイヤを隠す", chosen),
-        (LayerAct::Lock, "このレイヤをロック", chosen),
+        (LayerAct::Isolate, format!("{of}だけ表示"), chosen),
+        (LayerAct::Hide, format!("{of}を隠す"), chosen),
+        (lock, format!("{of}{lock_label}"), chosen),
         (
             LayerAct::MakeCurrent,
-            "現在レイヤにする",
-            chosen && now.can_make_current,
+            "現在レイヤにする".to_owned(),
+            now.can_make_current,
         ),
-        (back, label, now.layers != LayersShown::All),
+        (back, label.to_owned(), now.layers != LayersShown::All),
     ]
     .map(|(act, label, enabled)| Row {
         item: Item::Layer(act),
-        label: label.to_owned(),
+        label,
         key: None,
         enabled,
     })
@@ -458,6 +472,8 @@ mod tests {
         can_redo: true,
         has_selection: true,
         has_base: true,
+        layer_count: 1,
+        on_locked: false,
         can_make_current: true,
         layers: LayersShown::Isolated,
     };
@@ -528,6 +544,8 @@ mod tests {
             can_redo: false,
             has_selection: false,
             has_base: false,
+            layer_count: 0,
+            on_locked: false,
             can_make_current: false,
             layers: LayersShown::All,
         };

@@ -20,12 +20,10 @@ use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
 use crate::layer_status;
 use crate::notice::Notice;
-use crate::properties::CommonLayer;
 use crate::properties_panel::{PanelInput, PropertiesPanel};
 use crate::recent::RecentFiles;
 use crate::render;
 use crate::resolved::ResolvedInstances;
-use crate::ribbon::layer_box::Target;
 use crate::ribbon::{Press, Ribbon};
 use crate::selection::WindowMode;
 use crate::session::layers::hidden_count;
@@ -669,7 +667,7 @@ impl CadApp {
             let layer_button = show_while_fits(ui, items, separator_width);
             let act = layer_button.and_then(|button| {
                 let isolated = self.session.can_restore_layers(&self.doc);
-                layer_status::menu(&button, isolated)
+                layer_status::menu(&button, isolated, &self.doc)
             });
             if let Some(act) = act {
                 self.session.layer_act(act, &mut self.doc);
@@ -1549,13 +1547,13 @@ impl CadApp {
         if !self.context_menu.is_open() {
             return;
         }
-        let can_make_current = match self.layer_target() {
-            Target::Chosen(CommonLayer::One(id), _) => id != self.doc.layers().current(),
-            _ => false,
-        };
+        let targets = self.session.menu_layers(&self.doc);
+        let is_locked = |id| self.doc.layers().get(id).is_some_and(|l| l.locked);
         let history = self.doc.history();
         let now = context_menu::Situation {
-            can_make_current,
+            layer_count: targets.len(),
+            on_locked: targets.iter().any(|id| is_locked(*id)),
+            can_make_current: targets.len() == 1 && !targets.contains(&self.doc.layers().current()),
             layers: if self.session.can_restore_layers(&self.doc) {
                 context_menu::LayersShown::Isolated
             } else if hidden_count(&self.doc) > 0 {
@@ -1586,7 +1584,7 @@ impl CadApp {
             Item::ZoomAll => self.apply_view_action(ViewAction::ZoomAll),
             Item::Properties => self.toggle_panel(Part::Properties),
             Item::Layer(act) => {
-                self.session.layer_act(act, &mut self.doc);
+                self.session.menu_layer_act(act, &mut self.doc);
                 self.drain_session_actions();
             }
             Item::Aim(choice) => self.session.aim_from_ui(choice),

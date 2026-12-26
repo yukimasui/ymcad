@@ -343,7 +343,7 @@ fn the_buttons_under_the_layer_list_work_on_shapes() {
     click_on(&mut h, "壁");
     let at = h.get_by_label("選んだ図形: 壁").rect().center();
     click(&mut h, at);
-    let at = h.get_by_label("だけ表示").rect().center();
+    let at = h.get_by_label("これだけ表示").rect().center();
     click(&mut h, at);
     assert_eq!(shown(&h), ["壁"]);
     press(&mut h, egui::Key::Escape);
@@ -373,7 +373,7 @@ fn the_buttons_stay_on_screen_with_a_hundred_layers() {
     settle(&mut h);
     let at = h.get_by_label("現在レイヤ: 0").rect().center();
     click(&mut h, at);
-    for label in ["だけ表示", "ロックを外す", "絞る前に戻す"] {
+    for label in ["これだけ表示", "ロックを外す", "絞る前に戻す"] {
         let rect = h.get_by_label(label).rect();
         assert!(
             rect.bottom() <= 600.0 && rect.right() <= 800.0,
@@ -559,9 +559,19 @@ fn the_row_menu_isolates_a_layer_and_selects_its_shapes() {
     assert_eq!(shown(&h), ["下書き"]);
     assert_eq!(current(&h), "下書き");
     assert_eq!(selected(&h), [], "隠れた図形は選択から外れる");
-    run(&mut h, "LAYISO");
+    // 行のメニューからも戻せる。メニューは、押した名前に重ならない。
+    let named = h.query_all_by_label("下書き").map(|n| n.rect());
+    let name = named
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("ある");
+    open(&mut h, "下書き");
+    let row = h.get_by_label("このレイヤだけ表示").rect();
+    assert!(!row.intersects(name), "{row:?} / {name:?}");
+    pick(&mut h, "レイヤの表示を戻す");
     assert_eq!(shown(&h), ["0", "壁", "家具"]);
     assert_eq!(current(&h), "0");
+    open(&mut h, "下書き");
+    assert!(h.query_by_label("レイヤの表示を戻す").is_none());
 }
 
 /// メニューは、いちばん長い状態でも、低い画面に収まる。
@@ -599,4 +609,158 @@ fn a_hundred_layers_are_listed_quickly() {
     let limit = std::time::Duration::from_millis(if cfg!(debug_assertions) { 80 } else { 8 });
     assert!(filter < limit / 8, "{filter:?}");
     assert!(open.saturating_sub(closed) < limit, "{closed:?} → {open:?}");
+}
+
+fn lock(h: &mut Harness<'_, CadApp>, name: &str) {
+    set(h, name, |p| p.locked(true));
+}
+
+fn note(h: &Harness<'_, CadApp>) -> Option<String> {
+    h.state().hover.note().map(str::to_owned)
+}
+
+/// ロックしたレイヤの図形も、隠す・現在レイヤにする・絞るときは指せる。選んだままにはならない。
+#[test]
+fn a_locked_layer_can_be_hidden_isolated_and_made_current_by_pointing() {
+    let mut h = flat();
+    lock(&mut h, "壁");
+    run(&mut h, "LO");
+    click_on(&mut h, "壁");
+    assert_eq!(shown(&h), ["0", "家具"]);
+    press(&mut h, egui::Key::Enter);
+    ctrl_z(&mut h);
+
+    run(&mut h, "LMC");
+    click_on(&mut h, "壁");
+    assert_eq!(current(&h), "壁");
+    let warned = "現在レイヤを「壁」にしました。ロックしているので、描いた図形は選べません";
+    assert_eq!(last_line(&h), warned);
+
+    run(&mut h, "LAYISO");
+    let at = on(&h, "壁");
+    hover(&mut h, at);
+    assert_eq!(note(&h).as_deref(), Some("レイヤ「壁」"));
+    click(&mut h, at);
+    click_on(&mut h, "家具");
+    // 1 手戻っても、残りの手で選んだロック中の図形は残る。
+    run(&mut h, "U");
+    assert_eq!(selected(&h).len(), 1);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(shown(&h), ["壁"]);
+    assert_eq!(selected(&h), []);
+    // ほかのコマンドの選択待ちでは、今までどおり選べない。
+    run(&mut h, "E");
+    click_on(&mut h, "壁");
+    assert_eq!(selected(&h), []);
+}
+
+/// ロックした図形に、ふつうの図形が重なっていれば、ふつうの図形を指す。
+#[test]
+fn an_unlocked_shape_wins_over_a_locked_one_under_it() {
+    let mut h = flat();
+    let under = id(&h, "壁");
+    let line = Line::new(Point2::new(100.0, 90.0), Point2::new(200.0, 90.0));
+    let line = Entity::new(Geometry::Line(line), under);
+    let doc = &mut h.state_mut().doc;
+    doc.apply(Box::new(AddEntities::one("LINE", line)))
+        .expect("線");
+    lock(&mut h, "壁");
+    run(&mut h, "LO");
+    click_on(&mut h, "家具");
+    assert_eq!(shown(&h), ["0", "壁"]);
+}
+
+/// ロックした図形の上の右クリックでは、レイヤの行だけが、そのレイヤに効く。
+#[test]
+fn the_menu_on_a_locked_shape_offers_only_the_layer_rows() {
+    let mut h = flat();
+    lock(&mut h, "壁");
+    click_on(&mut h, "家具");
+    let at = on(&h, "壁");
+    right_click(&mut h, at);
+    assert_eq!(selected(&h), [], "前の選択に効くと思わせない");
+    let erase = h.get_by_label("消す Delete");
+    assert!(erase.accesskit_node().is_disabled());
+    choose(&mut h, "このレイヤを隠す");
+    assert_eq!(shown(&h), ["0", "家具"]);
+    assert_eq!(last_line(&h), "レイヤ「壁」を隠しました");
+    ctrl_z(&mut h);
+
+    for (label, expected) in [
+        ("このレイヤだけ表示", vec!["壁"]),
+        ("レイヤの表示を戻す", vec!["0", "壁", "家具"]),
+    ] {
+        right_click(&mut h, at);
+        choose(&mut h, label);
+        assert_eq!(shown(&h), expected);
+    }
+    right_click(&mut h, at);
+    choose(&mut h, "現在レイヤにする");
+    assert_eq!(current(&h), "壁");
+    right_click(&mut h, at);
+    choose(&mut h, "このレイヤのロックを外す");
+    assert_eq!(locked(&h), [""; 0]);
+    // 次に何も無い所で開いたメニューには、残っていない。
+    right_click(&mut h, P1);
+    let hide = h.get_by_label("このレイヤを隠す");
+    assert!(hide.accesskit_node().is_disabled());
+}
+
+/// 何枚ものレイヤに効くときは、押す前に枚数が分かる。
+#[test]
+fn the_menu_says_how_many_layers_it_will_change() {
+    let mut h = flat();
+    for name in ["壁", "家具"] {
+        click_on(&mut h, name);
+    }
+    run(&mut h, "G");
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Escape);
+    let at = on(&h, "壁");
+    right_click(&mut h, at);
+    choose(&mut h, "選んだ図形のレイヤ（2 枚）を隠す");
+    assert_eq!(shown(&h), ["0"]);
+}
+
+/// 絞った直後に空の `Enter` を押しても、絞りは解けない。
+#[test]
+fn an_empty_enter_does_not_undo_the_isolation() {
+    let mut h = flat();
+    run(&mut h, "LAYON");
+    set(&mut h, "下書き", |p| p.visible(false));
+    click_on(&mut h, "壁");
+    run(&mut h, "LAYISO");
+    press(&mut h, egui::Key::Escape);
+    let last = h.state().session.cmdline.last_command().map(str::to_owned);
+    assert_eq!(last.as_deref(), Some("LAYON"), "その前のコマンドのまま");
+
+    let mut h = flat();
+    click_on(&mut h, "壁");
+    run(&mut h, "LAYISO");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(shown(&h), ["壁"]);
+    run(&mut h, "LAYISO");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(shown(&h), ["0", "壁", "家具"]);
+}
+
+/// ステータスバーのメニューから、隠れているレイヤを 1 枚だけ出せる。多ければ 12 枚まで並べる。
+#[test]
+fn one_hidden_layer_can_be_shown_from_the_status_bar() {
+    let mut h = app();
+    let names: Vec<String> = (1..20).map(|n| format!("L{n:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    plan(&mut h, &names);
+    click_on(&mut h, "0");
+    run(&mut h, "LAYISO");
+    let at = h.get_by_label("レイヤ 0（19 枚を非表示）").rect().center();
+    click(&mut h, at);
+    assert!(h.query_by_label("L012").is_some());
+    assert!(h.query_by_label("L013").is_none());
+    assert!(h.query_by_label("ほか 7 枚").is_some());
+    let row = h.get_by_label("L003").rect();
+    assert!(row.bottom() <= SCREEN.y, "{row:?}");
+    click(&mut h, row.center());
+    assert_eq!(shown(&h), ["0", "L003"]);
+    assert_eq!(last_line(&h), "レイヤ「L003」を表示しました");
 }

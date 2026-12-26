@@ -226,6 +226,17 @@ impl Default for ToolSettings {
     }
 }
 
+/// ロックしたレイヤの図形を指せるか（[`Tool::locked_shapes`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockedShapes {
+    /// 指せない。
+    Skip,
+    /// 指せる。ふつうの図形と重なっていれば、ふつうの図形を先に拾う。
+    Also,
+    /// ロックしたものだけを指す。
+    Only,
+}
+
 /// ツールの写しを作る。
 ///
 /// `Session` が 1 手ごとの控えを取るのに使う（コマンドの途中の「1 手戻る」。ADR-0052）。
@@ -400,9 +411,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
-    /// [`Self::wants_entity`] の段階で、ふだんは指せない、ロックしたレイヤの図形だけを指すか（LAYULK）。
-    fn points_at_locked(&self) -> bool {
-        false
+    /// 図形を指す・選ぶ段階で、ふだんは指せない、ロックしたレイヤの図形をどうするか。
+    fn locked_shapes(&self) -> LockedShapes {
+        LockedShapes::Skip
+    }
+
+    /// 選択待ちで `ids` をクリックする前に、カーソルのそばで知らせること。
+    fn selection_note(&self, _ids: &[EntityId], _doc: &Document) -> Option<String> {
+        None
     }
 
     /// レイヤを絞っている間に始めたら、選ばせずに、絞る前の表示へ戻すか（LAYISO の 2 回目）。
