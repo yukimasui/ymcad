@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::{curve, Pair, Record};
 
 /// ヘッダの変数の名前と、寸法スタイルの表でのグループコード。
-const HEADER: [(&str, i32); 27] = [
+const HEADER: [(&str, i32); 29] = [
     ("$DIMPOST", 3),
     ("$DIMBLK", 5),
     ("$DIMBLK1", 6),
@@ -15,6 +15,7 @@ const HEADER: [(&str, i32); 27] = [
     ("$DIMASZ", 41),
     ("$DIMEXO", 42),
     ("$DIMEXE", 44),
+    ("$DIMRND", 45),
     ("$DIMTOL", 71),
     ("$DIMLIM", 72),
     ("$DIMSE1", 75),
@@ -29,12 +30,30 @@ const HEADER: [(&str, i32); 27] = [
     ("$DIMSAH", 173),
     ("$DIMCLRD", 176),
     ("$DIMADEC", 179),
+    ("$DIMUNIT", 270),
     ("$DIMDEC", 271),
     ("$DIMAUNIT", 275),
     ("$DIMLUNIT", 277),
     ("$DIMDSEP", 278),
     ("$DIMSD1", 281),
     ("$DIMSD2", 282),
+];
+
+/// CAD の初期値。スタイルに書いていない値は、CAD ではこれになる（ADR-0085）。
+///
+/// CAD は、これと違う値だけを書く。メートルの図面でも、インチの図面の値（文字の高さ 0.18、小数 4 桁）を使う。
+/// 載せていない番号は、0 か空。
+const INITIAL: [(i32, &str); 10] = [
+    (40, "1"),
+    (41, "0.18"),
+    (42, "0.0625"),
+    (44, "0.18"),
+    (140, "0.18"),
+    (144, "1"),
+    (147, "0.09"),
+    (271, "4"),
+    (277, "2"),
+    (278, "46"),
 ];
 
 /// グループコード → 値。
@@ -125,19 +144,21 @@ impl<'a> DimLook<'a> {
         own.or_else(|| Some(self.style?.get(&code)?.as_str()))
     }
 
-    /// 引き出し線の値。上書き、スタイル、ヘッダの順に探す。
+    /// 引き出し線の値。上書き、スタイル、ヘッダ、CAD の初期値の順に探す。
     pub(super) fn find(&self, code: i32) -> Option<&'a str> {
-        self.own_or_style(code).or_else(|| self.header(code))
+        let written = self.own_or_style(code).or_else(|| self.header(code));
+        written.or_else(|| initial(code))
     }
 
-    /// 寸法の値。スタイルがあれば、書いていない値は CAD の初期値なので、ヘッダ（これから描く寸法のもの）は
-    /// 見ない。
+    /// 寸法の値のうち、ファイルに書いてあるもの。スタイルがあれば、ヘッダ（これから描く寸法のもの）は見ない。
+    pub(super) fn written(&self, code: i32) -> Option<&'a str> {
+        let header = || self.header(code).filter(|_| !self.has_style());
+        self.own_or_style(code).or_else(header)
+    }
+
+    /// 寸法の値。書いていなければ、CAD の初期値。
     pub(super) fn text(&self, code: i32) -> Option<&'a str> {
-        if self.has_style() {
-            self.own_or_style(code)
-        } else {
-            self.find(code)
-        }
+        self.written(code).or_else(|| initial(code))
     }
 
     fn header(&self, code: i32) -> Option<&'a str> {
@@ -145,13 +166,15 @@ impl<'a> DimLook<'a> {
     }
 
     /// 寸法の値のうち、数。読めない値は NaN。
-    pub(super) fn number(&self, code: i32) -> Option<f64> {
-        self.text(code).map(number)
+    pub(super) fn number(&self, code: i32) -> f64 {
+        self.text(code).map_or(0.0, number)
     }
 
     /// 寸法の値のうち、整数。読めなければ、書いていないのと同じ。
-    pub(super) fn choice(&self, code: i32) -> Option<i32> {
-        self.text(code)?.trim().parse().ok()
+    pub(super) fn choice(&self, code: i32) -> i32 {
+        let values = [self.written(code), initial(code)].into_iter().flatten();
+        let mut values = values.filter_map(|value| value.trim().parse().ok());
+        values.next().unwrap_or(0)
     }
 
     /// 寸法の値のうち、ハンドルで指したブロックの名前。
@@ -159,6 +182,11 @@ impl<'a> DimLook<'a> {
         let handle = self.text(code)?.to_uppercase();
         self.styles.blocks.get(&handle).map(String::as_str)
     }
+}
+
+fn initial(code: i32) -> Option<&'static str> {
+    let value = INITIAL.iter().find(|(known, _)| *known == code);
+    value.map(|(_, value)| *value)
 }
 
 /// 数。読めない値は NaN。

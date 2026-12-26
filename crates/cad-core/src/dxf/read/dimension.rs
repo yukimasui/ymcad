@@ -12,7 +12,7 @@ use crate::component::Placement;
 use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
 use crate::dxf::{encoding, DIM_APP};
 use crate::entity::Geometry;
-use crate::geom::tolerance::{eq_len, is_zero_len};
+use crate::geom::tolerance::{eq_angle, eq_len, is_zero_len};
 use crate::geom::{Point2, Vec2};
 use crate::layer::{AciColor, ColorSpec};
 
@@ -26,6 +26,8 @@ pub(super) struct Proposal {
     arrows: Vec<(ArrowShape, f64)>,
     /// 文字を、決まりと違う場所へ動かしてある。
     is_moved: bool,
+    /// 文字の真ん中。
+    text_center: Option<Point2>,
     /// 絵が無くても、値と形が決まる。
     is_plain: bool,
     /// 寸法線の色（`DIMCLRD`）。`None` は、図形の色に従う。
@@ -78,7 +80,7 @@ pub(super) fn parse(reader: &Reader<'_>, record: &Record<'_>) -> Option<Proposal
     if let Some((arrow, own)) = own {
         style = own;
         // 自分で書いた大きさは、読み替えない。
-        arrows.insert(0, (arrow, look.number(41).unwrap_or(style.arrow_size)));
+        arrows.insert(0, (arrow, look.number(41)));
     }
     let (arrow, arrow_size) = arrows.remove(0);
     let mut dim = Dimension::new(
@@ -97,23 +99,68 @@ pub(super) fn parse(reader: &Reader<'_>, record: &Record<'_>) -> Option<Proposal
         template(&raw, look.text(3).unwrap_or(""))?
     };
 
-    // 公差・許容限界・隠した線・併記・度でない角度。
-    let extras = [71, 72, 75, 76, 170, 275, 281, 282];
-    let has_no_extra = extras.iter().all(|c| look.choice(*c).unwrap_or(0) == 0);
-    // 斜めの補助線（52）と、回した文字（53）。
-    let is_straight = [52, 53].iter().all(|code| record.number(*code) == 0);
+    let is_moved = flags & 128 != 0;
+    let text_center = point(11);
     Some(Proposal {
+        is_plain: is_drawable(&dim)
+            && is_plain(record, &look, &dim)
+            && (!is_moved || text_center.is_some()),
         dim,
         arrows,
-        is_moved: flags & 128 != 0,
-        color: look
-            .choice(176)
-            .filter(|number| *number != 0)
-            .map(|number| {
-                u8::try_from(number).map_or(ColorSpec::ByLayer, |n| ColorSpec::Aci(AciColor(n)))
-            }),
-        is_plain: has_no_extra && is_straight && matches!(look.choice(277).unwrap_or(2), 2 | 6),
+        is_moved,
+        text_center,
+        color: match u8::try_from(look.choice(176)) {
+            Ok(0) => None,
+            Ok(number) => Some(ColorSpec::Aci(AciColor(number))),
+            Err(_) => Some(ColorSpec::ByLayer),
+        },
     })
+}
+
+/// 絵が無くても、値の書き方と形が決まる寸法か。寸法の図形で表せない指定があれば `false`。
+fn is_plain(record: &Record<'_>, look: &DimLook<'_>, dim: &Dimension) -> bool {
+    /// 形を縛るための寸法（寸法拘束）を置くレイヤ。CAD が隠しているもので、図面には出ない。
+    const CONSTRAINTS: &str = "ADSK_CONSTRAINTS";
+    let layer = record.find(8).map_or("", |p| p.value.trim());
+    if layer.trim_start_matches('*').to_uppercase() == CONSTRAINTS {
+        return false;
+    }
+    // 指しているスタイルがファイルに無ければ、値の書き方も大きさも分からない。`STANDARD` は、どの CAD にもある。
+    let name = record.find(3).map_or("", |p| p.value.trim());
+    if !look.has_style() && !name.is_empty() && !name.eq_ignore_ascii_case("STANDARD") {
+        return false;
+    }
+    // 公差・許容限界・隠した線・併記・度でない角度。
+    let extras = [71, 72, 75, 76, 170, 275, 281, 282];
+    let has_no_extra = extras.iter().all(|code| look.choice(*code) == 0);
+    // 斜めの補助線（52）と、回した文字（53）。どちらも度で、小数で書く。
+    let is_straight = [52, 53].iter().all(|code| {
+        let turn = record.find(*code).map_or(0.0, curve::number);
+        eq_angle(deg_to_rad(turn), 0.0)
+    });
+    // 小数で書く。古い版は、単位を別の番号（270）で持つ。
+    let is_decimal = if look.written(277).is_none() && look.written(270).is_some() {
+        look.choice(270) == 2
+    } else {
+        matches!(look.choice(277), 2 | 6)
+    };
+    // 45 は、値を丸める幅。
+    let is_exact = is_zero_len(look.number(45));
+    has_no_extra && is_straight && is_decimal && is_exact && is_written_alike(look, dim)
+}
+
+/// 測った値の、小数点の字と先頭の 0 が、ymcad の書き方と同じになるか。
+fn is_written_alike(look: &DimLook<'_>, dim: &Dimension) -> bool {
+    if dim.text.as_ref().is_some_and(|text| !text.contains("<>")) {
+        return true;
+    }
+    let value = Dimension::new(dim.shape, dim.style).label();
+    // 0 は、書いていないのと同じ。
+    let has_other_point = !matches!(look.choice(278), 0 | 46);
+    // 4 は、0.5 を .5 と書く印。
+    let drops_zero = look.choice(78) & 4 != 0;
+    let digits = value.trim_start_matches(|c: char| !c.is_ascii_digit());
+    !(has_other_point && value.contains('.') || drops_zero && digits.starts_with("0."))
 }
 
 /// 2 本の線の間の角度。`arc_at` は、弧が通る点。平行なら `None`。
@@ -164,35 +211,34 @@ fn template(raw: &str, post: &str) -> Option<Option<String>> {
 
 /// 見た目と、ありうる矢印の形と大きさ（確からしい順）。
 fn style(look: &DimLook<'_>) -> (DimStyle, Vec<(ArrowShape, f64)>) {
-    // どこにも書いていない値は、CAD の初期値。
-    let size = |code, otherwise: f64| look.number(code).unwrap_or(otherwise);
-    let base = DimStyle::default();
     let digits = |code: i32| {
-        let digits = u8::try_from(look.choice(code)?).ok()?;
-        (digits <= DimStyle::MAX_DECIMALS).then_some(digits)
+        let digits = u8::try_from(look.choice(code)).ok()?;
+        Some(digits.min(DimStyle::MAX_DECIMALS))
     };
-    let [arrow, tick] = [size(41, 0.18), size(142, 0.0)];
-    let factor = size(144, 1.0);
+    let decimals = digits(271).unwrap_or(0);
+    let [arrow, tick] = [41, 142].map(|code| look.number(code));
+    let factor = look.number(144);
     let style = DimStyle {
-        text_height: size(140, 0.18),
+        text_height: look.number(140),
         arrow_size: arrow,
         arrow: ArrowShape::Filled,
-        ext_offset: size(42, 0.0625),
-        ext_overrun: size(44, 0.18),
+        ext_offset: look.number(42),
+        ext_overrun: look.number(44),
         // 負は、文字を枠で囲む印。枠があれば、絵と合わない。
-        text_gap: size(147, 0.09).abs(),
+        text_gap: look.number(147).abs(),
         scale: dim_style::scale(look.text(40)),
-        decimals: digits(271).unwrap_or(base.decimals),
-        angle_decimals: digits(179).or(digits(271)).unwrap_or(base.angle_decimals),
+        decimals,
+        // 負は、長さと同じ桁にする印。
+        angle_decimals: digits(179).unwrap_or(decimals),
         // 8 は、小数の末尾の 0 を消す印。
-        trim_zeros: look.choice(78).unwrap_or(0) & 8 != 0,
+        trim_zeros: look.choice(78) & 8 != 0,
         thousands: false,
         // 負の倍率は、用紙に置いた寸法だけに掛ける。
         measure_factor: if factor > 0.0 { factor } else { 1.0 },
     };
 
     // 両端で違う形（173）なら、1 つ目。版によって、ハンドルか名前で指す。
-    let [by_handle, by_name] = if look.choice(173) == Some(1) {
+    let [by_handle, by_name] = if look.choice(173) == 1 {
         [343, 6]
     } else {
         [342, 5]
@@ -258,10 +304,16 @@ fn tidy(value: f64) -> f64 {
 impl Proposal {
     /// 絵が無いファイルの寸法。`placements` は、図面での置かれ方（1 つ以上）。
     pub(super) fn without_picture(&self, placements: &[Placement]) -> Option<Dimension> {
+        if !self.is_plain {
+            return None;
+        }
         let scale = common_scale(placements)?;
         let mut dim = self.dim.clone();
         enlarge(&mut dim.style, scale);
-        (self.is_plain && is_drawable(&dim)).then_some(dim)
+        if let Some(center) = self.text_center.filter(|_| self.is_moved) {
+            dim = look::with_center(dim, center, look::main_placement(placements, scale))?;
+        }
+        is_drawable(&dim).then_some(dim)
     }
 
     /// 絵と同じに見える寸法。
@@ -281,7 +333,7 @@ impl Proposal {
 
     /// 絵が無くても、寸法として読めるか。
     pub(super) fn is_plain(&self) -> bool {
-        self.is_plain && is_drawable(&self.dim)
+        self.is_plain
     }
 }
 

@@ -204,6 +204,16 @@ fn new_dimensions_follow_the_ones_in_the_file() {
     };
     doc.apply(Box::new(SetDrawingSettings::new("DIM", settings)))
         .unwrap();
+    // 値の倍率は、詳細図の寸法のもの。次の寸法には掛けない。
+    let detail = DimStyle {
+        measure_factor: 0.2,
+        ..scaled(5.0)
+    };
+    let details = [1000.0, 2000.0].map(|x| Dimension::new(width(x, 900.0), detail));
+    let detailed = reopened(&drawing(&details)).document;
+    assert_eq!(detailed.settings().dim_style, Some(scaled(5.0)));
+    assert_eq!(dimensions(&detailed)[0].label(), "180");
+
     let mut opened = reopened(&doc).document;
     assert_eq!(opened.settings().dim_style, Some(scaled(100.0)));
     assert!(!opened.is_dirty());
@@ -338,6 +348,15 @@ fn only_dimensions_that_match_their_picture_become_dimensions() {
             ["寸法 1 件は、線と文字のまとまりにしました"]
         );
     }
+    // 幅を縮めた字は、寸法の図形では表せない。
+    let narrow = |factor: f64| {
+        let text = g(0, "TEXT") + &g(8, "0") + &at(10, 0.0, 0.0) + &at(11, 20.0, 11.75);
+        let text = text + &g(40, 2.5) + &g(41, factor) + &g(72, 1) + &g(73, 2) + &g(1, "40");
+        let whole = picture_40(0.0, "40", 0.0);
+        let lines = &whole[..whole.find("0\nMTEXT").unwrap()];
+        count(&one(&(lines.to_owned() + &text), ""))
+    };
+    assert_eq!([narrow(1.0), narrow(0.6)], [1, 0]);
     // 動かした文字は、動かした所にある。
     let moved = one(&picture_40(0.0, "40", 9.0), "");
     let moved = &dimensions(&moved.document)[0];
@@ -397,9 +416,161 @@ fn dimensions_without_a_picture_are_drawn() {
         let dim = g(0, "DIMENSION") + &g(3, "S") + &g(70, 2) + &lines + &at(16, x, y);
         dimensions(&file(&style("S", ""), "", &dim).document)[0].clone()
     };
-    assert_eq!(angle(10.0, 10.0).label(), "90.0°");
+    assert_eq!(angle(10.0, 10.0).label(), "90°");
     let other_side = angle(-10.0, 10.0);
     assert!(other_side.bbox().min.x < -9.0 && other_side.bbox().max.x < 9.0);
+}
+
+/// 絵が無いとき、寸法の図形で表せない指定のあるものは、値や形を黙って変えずに、読めない種類として数える。
+#[test]
+fn dimensions_that_would_change_are_not_read_without_a_picture() {
+    // 測る長さは 40.25。
+    let dim = |extra: &str| dim_40(0.0, "*D1", extra).replace("14\n40\n", "14\n40.25\n");
+    let open = |styles: &str, extra: &str| file(&style("S", styles), "", &dim(extra));
+    for (why, styles, extra) in [
+        ("斜めの補助線", String::new(), g(52, "30.0")),
+        ("回した文字", String::new(), g(53, "45.5")),
+        ("値の丸め", g(45, "0.5"), String::new()),
+        ("古い版の単位", g(270, 4), String::new()),
+        ("新しい版の単位", g(270, 2) + &g(277, 4), String::new()),
+        ("小数点", g(278, 44), String::new()),
+        ("先頭の 0", g(78, 4) + &g(144, 0.01), String::new()),
+        ("動かした場所が無い", String::new(), g(70, 128)),
+        ("寸法拘束", String::new(), g(8, "*ADSK_CONSTRAINTS")),
+        ("寸法拘束", String::new(), g(8, "ADSK_CONSTRAINTS")),
+    ] {
+        // 先に書いてある方を読むので、上書きする組は前に置く。
+        let extra_first = dim("").replacen("DIMENSION\n", &format!("DIMENSION\n{extra}"), 1);
+        let report = file(&style("S", &styles), "", &extra_first);
+        assert!(report.document.entities().is_empty(), "{why}");
+        assert_eq!(report.unread["DIMENSION"], 1, "{why}");
+        assert_eq!(report.document.settings().dim_style, None, "{why}");
+    }
+    for (styles, extra, label) in [
+        ("", g(52, "0.0") + &g(53, "0.0"), "40.3"),
+        (
+            &*(g(45, "0.0") + &g(270, 4) + &g(277, 2)),
+            String::new(),
+            "40.3",
+        ),
+        (&*g(270, 2), String::new(), "40.3"),
+        // 測った値を出さないなら、小数点の字は関わらない。
+        (&*g(278, 44), g(1, "2.5 穴"), "2.5 穴"),
+    ] {
+        let dims = dimensions(&open(styles, &extra).document);
+        assert_eq!(dims.len(), 1, "{styles}{extra}");
+        assert_eq!(dims[0].label(), label);
+    }
+    // 小数点の出ない値なら、小数点の字は関わらない。
+    let whole = file(
+        &style("S", &(g(278, 44) + &g(78, 8))),
+        "",
+        &dim_40(0.0, "*D1", ""),
+    );
+    assert_eq!(dimensions(&whole.document)[0].label(), "40");
+}
+
+/// スタイルに書いていない値は、CAD の初期値。長さは 4 桁、角度は 0 桁、文字の高さは 0.18。ヘッダの値は、スタイルの
+/// 無い寸法だけに使う。
+#[test]
+fn values_the_file_leaves_out_are_the_ones_cad_starts_with() {
+    let header = section(
+        "HEADER",
+        &(g(9, "$DIMDEC") + &g(70, 1) + &g(9, "$DIMRND") + &g(40, "0.0")),
+    );
+    let open = |styles: &str, header: &str, name: &str| {
+        let table = g(0, "TABLE") + &g(2, "DIMSTYLE") + styles + &g(0, "ENDTAB");
+        let report = read_ok(
+            &(header.to_owned()
+                + &section("TABLES", &table)
+                + &section("ENTITIES", &dim_40(0.0, "*D1", "").replace("3\nS\n", name))
+                + &g(0, "EOF")),
+        );
+        dimensions(&report.document).pop()
+    };
+    let bare = g(0, "DIMSTYLE") + &g(2, "S");
+    let dim = open(&bare, &header, "3\nS\n").unwrap();
+    assert_eq!(dim.label(), "40.0000");
+    assert_eq!(dim.style.angle_decimals, 0);
+    assert!(eq_len(dim.style.text_height, 0.18));
+    for name in ["", "3\nStandard\n"] {
+        assert_eq!(open("", &header, name).unwrap().label(), "40.0");
+        assert!(open("", &header.replace("0.0", "0.5"), name).is_none());
+    }
+    // 名前で指したスタイルが無ければ、値の書き方が分からない。
+    assert!(open("", &header, "3\nS\n").is_none());
+}
+
+/// 絵が無くても、動かした文字は、動かした所（11）が真ん中になる。
+#[test]
+fn text_moved_in_the_file_stays_there_without_a_picture() {
+    let moved = at(11, 90.0, 30.0);
+    let dim = dim_40(0.0, "*D1", &moved).replace("70\n0\n", "70\n128\n");
+    let middle = |dim: &Dimension| {
+        let text = dim.parts().text;
+        let line = &text.layout().lines[0];
+        text.to_model(line.origin + Vec2::new(line.width, text.height) * 0.5)
+    };
+    let report = file(&style("S", ""), "", &dim);
+    assert!(middle(&dimensions(&report.document)[0]).dist(p(90.0, 30.0)) < 0.01);
+
+    // 3 倍で置いたブロックの中なら、3 倍の所。
+    let part = g(0, "BLOCK") + &g(2, "PART") + &at(10, 0.0, 0.0) + &dim + &g(0, "ENDBLK");
+    let insert = g(0, "INSERT") + &g(2, "PART") + &at(10, 0.0, 0.0) + &g(41, 3) + &g(42, 3);
+    let doc = file(&style("S", ""), &part, &(insert + &g(50, 90))).document;
+    let (_, entity) = doc.entities().iter().next().unwrap();
+    let Geometry::Instance(instance) = &entity.geom else {
+        panic!("インスタンスのはず");
+    };
+    let shown = cad_core::component::resolve(instance, doc.definitions());
+    let [Geometry::Dimension(dim)] = &shown[..] else {
+        panic!("寸法 1 つのはず");
+    };
+    assert!(middle(dim).dist(p(-90.0, 270.0)) < 0.01);
+}
+
+/// 縦横の倍率が違うブロック参照の中で寸法にならなかったものは、ファイルにある数だけ知らせる。
+#[test]
+fn dimensions_lost_in_a_stretched_block_are_counted_once() {
+    let insert =
+        |x: f64, sy: f64| g(0, "INSERT") + &g(2, "PART") + &at(10, x, 0.0) + &g(41, 1) + &g(42, sy);
+    let part =
+        |dims: &str| g(0, "BLOCK") + &g(2, "PART") + &at(10, 0.0, 0.0) + dims + &g(0, "ENDBLK");
+    let picture = block("*D1", &picture_40(0.0, "40", 0.0));
+    let drawn = part(&dim_40(0.0, "*D1", ""));
+    let bare = part(&dim_40(0.0, "*D9", ""));
+    let lost = |report: &ReadReport| -> Vec<(String, usize, bool)> {
+        let dims = report.lost.iter().filter(|l| l.name == "寸法");
+        dims.map(|l| (l.name.clone(), l.count, l.is_drawn))
+            .collect()
+    };
+    for inserts in [
+        insert(0.0, 2.0),
+        insert(0.0, 2.0) + &insert(100.0, 3.0),
+        insert(0.0, 2.0) + &insert(100.0, 1.0),
+    ] {
+        let report = file(&style("S", ""), &(picture.clone() + &drawn), &inserts);
+        assert_eq!(lost(&report), [("寸法".to_owned(), 1, true)]);
+        let notice = "寸法 1 件は、線と文字のまとまりにしました";
+        assert!(
+            report.warnings.iter().any(|w| w == notice),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(report.unread.get("DIMENSION"), None);
+
+        let report = file(&style("S", ""), &bare, &inserts);
+        assert_eq!(lost(&report), [("寸法".to_owned(), 1, false)]);
+        assert_eq!(report.unread["DIMENSION"], 1);
+        let notice = "読み込めない種類の図形は飛ばしました: 寸法 1 件";
+        assert!(
+            report.warnings.iter().any(|w| w == notice),
+            "{:?}",
+            report.warnings
+        );
+    }
+    let same = file(&style("S", ""), &bare, &insert(0.0, 1.0));
+    assert_eq!(lost(&same), []);
 }
 
 /// ブロックの中の寸法。1 つの倍率で置いたものは、置いた絵と同じ値と大きさの寸法になる。いろいろな倍率で

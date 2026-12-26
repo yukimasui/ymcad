@@ -23,7 +23,7 @@ pub(super) fn leader(
 ) -> Option<Vec<Geometry>> {
     let style = reader.dim_styles.of(record);
     // 矢印の長さ。どこにも書いていなければ、CAD の初期値。
-    let arrow = style.find(41).map_or(0.18, dim_style::number) * dim_style::scale(style.find(40));
+    let arrow = style.find(41).map_or(0.0, dim_style::number) * dim_style::scale(style.find(40));
     // 線の色（`DIMCLRD`）。0 は、引き出し線の色に従う。スタイルに書いていなければ 0 で、ヘッダの色
     // （これから描く寸法のもの）は使わない。
     let color = if style.has_style() {

@@ -111,6 +111,10 @@ struct Label {
     content: String,
     height: f64,
     rotation: f64,
+    /// 字の幅の倍率。
+    width_factor: f64,
+    /// 倍率を掛けない字の並びの幅の半分。
+    half_width: f64,
     /// 字の真ん中。最初の行の上端から、最後の行のベースラインまで。
     center: Point2,
 }
@@ -124,7 +128,9 @@ impl Label {
         let [mut min, mut max] = [f64::INFINITY, f64::NEG_INFINITY].map(|v| Vec2::new(v, v));
         let mut rows = Vec::new();
         for text in texts {
-            let is_same = (text.height / first.height - 1.0).abs() <= SAME_HEIGHT
+            let is_like = |a: f64, b: f64| (a / b - 1.0).abs() <= SAME_HEIGHT;
+            let is_same = is_like(text.height, first.height)
+                && is_like(text.width_factor, first.width_factor)
                 && is_same_turn(text.rotation, first.rotation);
             if !is_same {
                 return None;
@@ -149,12 +155,18 @@ impl Label {
             content: rows.join("\n"),
             height: first.height,
             rotation: first.rotation,
+            width_factor: first.width_factor,
+            half_width: 0.5 * (max.x - min.x) / first.width_factor,
             center: first.position + along * middle.x + up * middle.y,
         })
     }
 
     fn is_like(&self, other: &Self, max: f64) -> bool {
-        self.center.dist(other.center) <= max && is_same_turn(self.rotation, other.rotation)
+        // 記号の字の幅はソフトによって違うので、幅そのものではなく、倍率の違いで動く量を見る。
+        let widened = other.half_width * (self.width_factor - other.width_factor).abs();
+        self.center.dist(other.center) <= max
+            && widened <= max
+            && is_same_turn(self.rotation, other.rotation)
     }
 }
 
@@ -291,12 +303,7 @@ pub(super) fn fit(
     picture: &Picture,
     placements: &[Placement],
 ) -> Option<Dimension> {
-    // 反転して置いた字は、ほかの CAD では裏返しになり、比べられない。反転していない置かれ方で決める。
-    let upright = placements.iter().find(|p| !p.flipped).copied();
-    let main = upright.unwrap_or(Placement {
-        scale,
-        ..Placement::at(Point2::ORIGIN)
-    });
+    let main = main_placement(placements, scale);
     let shown = picture.placed(main)?;
     let mut dim = proposal.dim.clone();
     enlarge(&mut dim.style, scale);
@@ -316,14 +323,7 @@ pub(super) fn fit(
         }
         let mut found = proposal.dim.clone();
         found.style = candidate.style;
-        found.text_at = match unplace(
-            &Geometry::Dimension(Box::new(candidate.clone())),
-            Point2::ORIGIN,
-            main,
-        ) {
-            Geometry::Dimension(back) => back.text_at,
-            _ => None,
-        };
+        found.text_at = text_at_before(candidate, main);
         let is_like = |(p, shown): &(Placement, Shown)| {
             let here = placed(&found, *p).and_then(|dim| Shown::of(&dim));
             here.is_some_and(|here| here.is_like(shown, offset, !p.flipped))
@@ -353,6 +353,39 @@ pub(super) fn fit(
         }
     }
     None
+}
+
+/// 文字の場所を決める置かれ方。`scale` は、置かれ方に共通の倍率。
+///
+/// 反転して置いた字は、ほかの CAD では裏返しになり、比べられない。反転していない置かれ方で決める。
+pub(super) fn main_placement(placements: &[Placement], scale: f64) -> Placement {
+    let upright = placements.iter().find(|p| !p.flipped).copied();
+    upright.unwrap_or(Placement {
+        scale,
+        ..Placement::at(Point2::ORIGIN)
+    })
+}
+
+/// `main` で置いたとき、文字の真ん中が `center`（置く前の座標）の所に来る寸法。
+pub(super) fn with_center(
+    mut dim: Dimension,
+    center: Point2,
+    main: Placement,
+) -> Option<Dimension> {
+    // 文字の大きさは置いても変わらないので、真ん中は、置いた所で合わせる。
+    dim.text_at = Some(center);
+    let here = placed(&dim, main)?;
+    dim.text_at = text_at_before(&moved_to(&here, here.text_at?)?, main);
+    Some(dim)
+}
+
+/// `main` で置いた寸法 `dim` の `text_at` の、置く前の座標。
+fn text_at_before(dim: &Dimension, main: Placement) -> Option<Point2> {
+    let dim = Geometry::Dimension(Box::new(dim.clone()));
+    match unplace(&dim, Point2::ORIGIN, main) {
+        Geometry::Dimension(back) => back.text_at,
+        _ => None,
+    }
 }
 
 /// 文字の高さが絵と同じ見た目。違えば、文字だけを変えたものと、全体の尺度を変えたもの。

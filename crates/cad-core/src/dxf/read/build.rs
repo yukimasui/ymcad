@@ -226,8 +226,10 @@ struct Log {
     expanded_entities: usize,
     /// 展開の中で起きたこと。外側の `INSERT` 1 件ごとに 1 回だけ数えるための通し番号。
     hits: ExpansionHits,
-    /// 寸法の図形として読めた寸法の数。
-    dimensions: usize,
+    /// 寸法の図形として読めた寸法。
+    dimensions: HashSet<*const RawEntity>,
+    /// 縦横の倍率が違うブロック参照の中にあって、寸法の図形にしなかった寸法と、線か文字が出たか。
+    stretched: HashMap<*const RawEntity, bool>,
     /// 絵の中の線の一部が読めなかった、寸法と表。
     incomplete: Kinds,
     /// 循環する参照になるので読まなかった `INSERT`。
@@ -257,6 +259,22 @@ struct Log {
 }
 
 impl Log {
+    /// 縦横の倍率が違うブロック参照の中で、寸法の図形にしなかった寸法を、ファイル上の 1 件として数える。
+    ///
+    /// 定義の中でも寸法にならなかったものは、そこで数えてある。
+    fn count_stretched(&mut self) {
+        for (raw, is_drawn) in std::mem::take(&mut self.stretched) {
+            if self.dimensions.remove(&raw) {
+                let kinds = if is_drawn {
+                    &mut self.tally.simplified
+                } else {
+                    &mut self.tally.unread
+                };
+                kinds.add("DIMENSION");
+            }
+        }
+    }
+
     /// `before` より後に展開の中で起きたことを、ファイル上の `INSERT` 1 件として数える。
     fn count_expansion(&mut self, before: ExpansionHits) {
         let hits = self.hits;
@@ -340,7 +358,7 @@ impl Log {
                 self.tally.unread.list()
             ));
         }
-        w.extend(self.tally.simplified.simplified(self.dimensions));
+        w.extend(self.tally.simplified.simplified(self.dimensions.len()));
         if self.tally.outlined_hatches > 0 {
             w.push(format!(
                 "輪が閉じていないなどで塗れないハッチング {} 件は、輪郭だけを読み込みました",
@@ -561,7 +579,8 @@ impl<'a> BlockTable<'a> {
             RawShape::Insert(_) | RawShape::Picture(_, None) => false,
             // 絵が無くても、寸法として読める。
             RawShape::Picture(rec, Some(proposal)) => {
-                !self.blocks.contains_key(&rec.key) && proposal.is_plain()
+                let picture = self.blocks.get(&rec.key);
+                picture.is_none_or(|b| b.contents.entities.is_empty()) && proposal.is_plain()
             }
         };
         let mut seen: HashSet<usize> = HashSet::new();
@@ -794,7 +813,7 @@ impl Converter<'_> {
                 // 展開の中は、絵を引き伸ばしたとおりの線と文字にする。
                 if !in_expansion {
                     if let Some(entity) = self.dimension(rec, proposal, raw, stack) {
-                        self.log.dimensions += 1;
+                        self.log.dimensions.insert(raw);
                         out.push(entity);
                         continue;
                     }
@@ -809,9 +828,17 @@ impl Converter<'_> {
                     let mut place = |this: &mut Self| {
                         this.convert_insert(rec, raw, m, stack, in_expansion, out);
                     };
-                    if !in_expansion {
+                    let has_room = if in_expansion {
+                        self.count_at_least_one(place)
+                    } else {
                         place(self);
-                    } else if !self.count_at_least_one(place) {
+                        true
+                    };
+                    if in_expansion && matches!(raw.shape, RawShape::Picture(_, Some(_))) {
+                        let is_drawn = out.len() > before;
+                        *self.log.stretched.entry(raw).or_default() |= is_drawn;
+                    }
+                    if !has_room {
                         return;
                     }
                     // 属性は、ブロックの中身と同じに、置いた側のレイヤと色に従う。
@@ -1345,6 +1372,8 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         )))?;
         order_ids.push(id);
     }
+
+    log.count_stretched();
 
     // これから置く寸法も、開いた図面の寸法と同じ見た目にする。
     if let Some(style) = dimension::most_used_style(&entities) {

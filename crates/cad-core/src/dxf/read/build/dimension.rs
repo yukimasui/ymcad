@@ -227,6 +227,8 @@ fn drawn(geom: &Geometry, width: f64) -> Option<Geometry> {
 }
 
 /// いちばん多い見た目。同じ数なら、先にあるもの。
+///
+/// 値の倍率は 1 に戻す。詳細図の寸法のためのもので、次に置く寸法に掛けると、値が何倍にもなる。
 pub(super) fn most_used_style(entities: &[Entity]) -> Option<DimStyle> {
     /// 数える見た目の種類の上限。寸法ごとに見た目の違うファイルで、比べる手間が膨らまないように。
     const MAX_STYLES: usize = 256;
@@ -235,10 +237,14 @@ pub(super) fn most_used_style(entities: &[Entity]) -> Option<DimStyle> {
         let Geometry::Dimension(dim) = &entity.geom else {
             continue;
         };
-        if let Some((_, count)) = counts.iter_mut().find(|(style, _)| *style == dim.style) {
+        let shown = DimStyle {
+            measure_factor: 1.0,
+            ..dim.style
+        };
+        if let Some((_, count)) = counts.iter_mut().find(|(style, _)| *style == shown) {
             *count += 1;
         } else if counts.len() < MAX_STYLES {
-            counts.push((dim.style, 1));
+            counts.push((shown, 1));
         }
     }
     let most = counts.iter().map(|(_, count)| *count).max()?;
