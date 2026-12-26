@@ -9,7 +9,8 @@ const LIMIT: usize = 10_000;
 
 /// 付いてくる寸法を、毎フレーム求めてよい大きさの図面か。
 pub(super) fn is_small(doc: &Document) -> bool {
-    expanded_weight(doc, LIMIT).is_some()
+    // どの図形も重さは 1 以上なので、数だけで断れるときは、中身をたどらない。
+    doc.entities().len() <= LIMIT && expanded_weight(doc, LIMIT).is_some()
 }
 
 #[cfg(test)]
