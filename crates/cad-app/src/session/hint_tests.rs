@@ -232,8 +232,9 @@ fn assert_buildable(prompt_text: &str, built: &actions::Actions) {
 
 /// 動かしても届かないプロンプト。ツールが自分で持つ選択のプロンプトで、選択待ちの間は `Session` の
 /// [`SELECT_PROMPT`] が出るので、画面には出ない（走査では読めることを確かめている）。
-const UNREACHED: [&str; 4] = [
+const UNREACHED: [&str; 5] = [
     "オブジェクトを選択 (Enter で削除):",
+    "オブジェクトを選択 (Enter で確定):",
     "分解するオブジェクトを選択 (Enter で確定):",
     "新しい中身を選択 (Enter で確定):",
     "解除するグループの要素を選択 (Enter で確定):",
