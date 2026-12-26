@@ -195,8 +195,8 @@ pub struct ToolCtx<'a> {
     ///
     /// 数値や空の `Enter` で、向きや側をカーソルから決めるのに使う。
     pub cursor: Option<Point2>,
-    /// 最後に描いた円弧の、描き始めの点。
-    pub drawn_from: Option<Point2>,
+    /// 描いた円弧と、その描き始めの点。
+    pub drawn_from: &'a [(EntityId, Point2)],
     /// カーソルが吸い付いている点の種類。
     pub snapped: Option<SnapKind>,
     /// 指しているのが、2 点の中点（`M2P`）か。
@@ -327,6 +327,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// （[`ToolCtx::drawn_from`]）。
     fn drawn_from(&self) -> Option<Point2> {
         None
+    }
+
+    /// 空の `Enter` が、カーソルで向きや側を決めるか。画面下のボタンの上ではカーソルが無く、押しても必ず
+    /// 断られるので、ボタンにしない。
+    fn enter_needs_cursor(&self) -> bool {
+        false
     }
 
     /// 図面の上のカーソル（吸い付く前）が動いた。打ちかけの文字や固定した値がある間は呼ばれない。

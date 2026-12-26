@@ -344,3 +344,18 @@ fn a_way_waits_for_the_selection() {
     run(&mut h, "CIRCLE");
     assert!(h.state().session.prompt().contains("中心"));
 }
+
+/// 続けた円弧を取り消すと、前の円弧の描き終わった端から続く。
+#[test]
+fn an_undone_arc_does_not_decide_where_to_continue() {
+    for start in CONTINUES {
+        let mut h = clockwise_arc();
+        start(&mut h);
+        run(&mut h, "260,150");
+        run(&mut h, "U");
+        assert_eq!(h.state().doc.entities().len(), 1);
+        start(&mut h);
+        let from = h.state().session.last_point().expect("続ける段階");
+        assert!(from.dist(Point2::new(200.0, 150.0)) < 0.01, "{from:?}");
+    }
+}

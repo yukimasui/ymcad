@@ -228,8 +228,9 @@ pub struct Session {
     /// 直接距離入力と寸法入力の `Enter` で、向きや欠けた値をカーソルから決めるのに使う。
     /// カーソルが作図領域の外にあるときは `None`。
     cursor: Option<Point2>,
-    /// 最後に描いた円弧の、描き始めの点（[`Tool::drawn_from`]）。
-    drawn_from: Option<Point2>,
+    /// 描いた円弧と、その描き始めの点（[`Tool::drawn_from`]）。取り消した円弧のものも残る（やり直すと
+    /// 同じ ID で戻る）。
+    drawn_from: Vec<(EntityId, Point2)>,
     /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか（[`Self::is_resting`]）。
     is_resting: bool,
     /// リボンのメニューで選んだ始め方の、打つ字。図形を選ぶ段階があれば、選び終えてから効かせる。
@@ -328,7 +329,7 @@ impl Session {
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
-            drawn_from: None,
+            drawn_from: Vec::new(),
             pressed_text: None,
             is_resting: false,
             way: None,
@@ -710,7 +711,7 @@ impl Session {
         self.drop_note = None;
         self.shown_grips.clear();
         self.foretold = None;
-        self.drawn_from = None;
+        self.drawn_from.clear();
         self.auto_text_height = None;
         self.settings.text.wrap_width = None;
         self.discarded.clear();
@@ -999,7 +1000,7 @@ impl Session {
             editing: self.editing.as_ref(),
             typed: self.typed_value(),
             cursor: self.cursor,
-            drawn_from: self.drawn_from,
+            drawn_from: &self.drawn_from,
             snapped: self.snapped,
             is_midpoint: self.aim.is_between(),
             pointed: self.pointed,
@@ -1719,7 +1720,21 @@ impl Session {
         if self.tool.is_none() || self.text_entry().is_some() {
             return Vec::new();
         }
-        options::choices(&self.prompt(), self.more_choices())
+        let mut choices = options::choices(&self.prompt(), self.more_choices());
+        if self.enter_needs_cursor() {
+            choices.retain(|c| c.act != options::Act::Enter);
+        }
+        choices
+    }
+
+    /// 空の `Enter` が、図面の上のカーソルを要るか（[`Tool::enter_needs_cursor`]）。
+    #[must_use]
+    pub fn enter_needs_cursor(&self) -> bool {
+        let tool = self
+            .tool
+            .as_deref()
+            .filter(|_| !self.awaiting_selection && !self.aim.is_between());
+        tool.is_some_and(|t| t.enter_needs_cursor())
     }
 
     /// プロンプトに書ききれない選択肢（`Tool::option_hints`）。
@@ -2093,7 +2108,8 @@ impl Session {
                 let crossed = selection::groups_of(doc, &self.crossed);
                 let applied = self.apply_and_tell(cmd, name, None, doc);
                 if applied {
-                    self.drawn_from = tool.drawn_from().or(self.drawn_from);
+                    let drawn = doc.entities().iter().last().map(|(id, _)| id);
+                    self.drawn_from.extend(drawn.zip(tool.drawn_from()));
                 }
                 let note = tool.note_for_groups().filter(|_| applied);
                 if let Some(note) = note.filter(|_| !groups.is_empty()) {

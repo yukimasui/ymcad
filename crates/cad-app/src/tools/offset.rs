@@ -313,6 +313,10 @@ impl Tool for OffsetTool {
         "OFFSET"
     }
 
+    fn enter_needs_cursor(&self) -> bool {
+        self.repeat && !self.is_picking()
+    }
+
     fn prompt(&self) -> String {
         self.prompt_with(&ToolSettings::default())
     }

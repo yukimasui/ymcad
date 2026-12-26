@@ -82,7 +82,8 @@ fn loose_end(ctx: &ToolCtx<'_>) -> Option<ArcState> {
         dir,
         other: None,
     };
-    let of = |geom: &Geometry| match geom {
+    let drawn_from = |id| ctx.drawn_from.iter().rfind(|(arc, _)| *arc == id);
+    let of = |id, geom: &Geometry| match geom {
         Geometry::Line(l) => Some(from((l.b, l.dir()?))),
         Geometry::Polyline(p) if !p.closed => {
             Some(from((p.vertices.last()?.point, p.end_direction()?)))
@@ -96,7 +97,7 @@ fn loose_end(ctx: &ToolCtx<'_>) -> Option<ArcState> {
             let last = leaving(a.end_point(), 1.0)?;
             let is_first = match ctx.cursor {
                 Some(c) => c.dist(first.0) < c.dist(last.0),
-                None => ctx.drawn_from.is_some_and(|from| from.eq_tol(last.0)),
+                None => drawn_from(id).is_some_and(|(_, from)| from.eq_tol(last.0)),
             };
             let ((start, dir), other) = if is_first {
                 (first, last)
@@ -113,7 +114,7 @@ fn loose_end(ctx: &ToolCtx<'_>) -> Option<ArcState> {
     };
     let ends = selection::selectable_ids(ctx.doc).filter_map(|id| {
         let geom = &ctx.doc.entities().get(id)?.geom;
-        of(geom)
+        of(id, geom)
     });
     ends.last()
 }

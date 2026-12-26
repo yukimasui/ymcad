@@ -3,7 +3,7 @@
 //! 段階と選択肢は、案内のテスト（`session/hint_tests.rs`）がツールのソースと突き合わせて数え上げた
 //! ものを使う。ここで選んで書き並べない。
 
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
 
 use super::context_menu::right_click;
@@ -308,4 +308,122 @@ fn a_length_that_needs_the_cursor_is_kept_when_the_button_is_pressed() {
         press(&mut h, egui::Key::Enter);
         assert_eq!(lines(&h).len(), 1, "{dynamic}: 図面の上なら決まる");
     }
+}
+
+/// 画面下のボタン（字と場所）。
+fn row(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Rect)> {
+    let below = h.state().viewport.rect().bottom() + 40.0;
+    let shown = h.get_all_by_role(egui::accesskit::Role::Button);
+    shown
+        .filter(|b| b.rect().top() > below)
+        .map(|b| (b.accesskit_node().label().unwrap_or_default(), b.rect()))
+        .collect()
+}
+
+/// 選択肢のキー（`続けて(M)=オン` → `M`）。`Enter` は空。
+fn key_of(h: &Harness<'_, CadApp>, text: &str) -> String {
+    let choice = choices(h).into_iter().find(|c| match &c.act {
+        Act::Key(key) => c.text == text || key == text,
+        Act::Enter => text.starts_with("Enter"),
+    });
+    match choice.expect("ある").act {
+        Act::Key(key) => key,
+        Act::Enter => String::new(),
+    }
+}
+
+/// **続けて押しても、同じ所に別の選択肢が来ない。** 「元に戻す」は無くなった後も、ほかのボタンが来ない。
+/// 切り替えなど、押した後も残るものは、押したボタンの全体が同じボタンのまま。残らないものの所にも、描きかけを
+/// 終わらせるもの（`Enter`・「閉じる」）は来ない。
+#[test]
+fn nothing_else_comes_under_the_pointer_after_a_press() {
+    let ends = |text: &str| text.starts_with("Enter") || text.contains("閉じる") || text == "C";
+    let stages = stages();
+    let (mut undone, mut kept, mut wrong) = (0, 0, Vec::new());
+    for (dynamic, width) in [
+        (true, 1280.0),
+        (true, 800.0),
+        (false, 800.0),
+        (false, 1920.0),
+    ] {
+        let mut h = app_with_dynamic(dynamic);
+        h.set_size(egui::vec2(width, 600.0));
+        settle(&mut h);
+        for ((name, prompt), places) in &stages {
+            put(&mut h, &places[0]);
+            h.step();
+            if h.state().session.text_entry().is_some() {
+                continue;
+            }
+            for (text, _) in row(&h) {
+                put(&mut h, &places[0]);
+                h.step();
+                let key = key_of(&h, &text);
+                let Some((_, at)) = row(&h).into_iter().find(|(t, _)| *t == text) else {
+                    continue;
+                };
+                // 「元に戻す」は、無くなるまで押す。
+                for _ in 0..20 {
+                    click(&mut h, at.center());
+                    h.step();
+                    if h.state().session.text_entry().is_some() || key.is_empty() {
+                        break;
+                    }
+                    let now = row(&h);
+                    let is_left = choices(&h).iter().any(|c| c.act == Act::Key(key.clone()));
+                    let under: Vec<_> = now.iter().filter(|(_, r)| r.intersects(at)).collect();
+                    let others = under.iter().filter(|(t, _)| key_of(&h, t) != key).count();
+                    let what = format!("{name} {prompt:?} {dynamic} {width} {text} → {under:?}");
+                    if key == "U" {
+                        undone += 1;
+                        if others > 0 || (is_left && under.is_empty()) {
+                            wrong.push(what);
+                        }
+                        if !is_left {
+                            break;
+                        }
+                        continue;
+                    }
+                    if is_left {
+                        kept += 1;
+                        if others > 0 || !under.iter().any(|(_, r)| r.expand(0.5).contains_rect(at))
+                        {
+                            wrong.push(what);
+                        }
+                    } else if under.iter().any(|(t, _)| ends(t)) {
+                        wrong.push(what);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(
+        undone > 40 && kept > 40,
+        "前提: 数え上げている {undone} {kept}"
+    );
+}
+
+/// 押しても必ず断られる `Enter`（OFFSET の続けて置く段階）は、ボタンにしない。図面の上の `Enter` では置ける。
+#[test]
+fn an_enter_that_needs_the_cursor_is_only_written() {
+    let mut h = app_with_dynamic(true);
+    h.set_size(egui::vec2(1280.0, 600.0));
+    run(&mut h, "LINE");
+    click(&mut h, P1);
+    click(&mut h, P2);
+    press(&mut h, egui::Key::Enter);
+    run(&mut h, "OFFSET");
+    choose(&mut h, "続けて(M)=オフ");
+    let middle = P1.lerp(P2, 0.5);
+    click(&mut h, middle);
+    hover(&mut h, middle + egui::vec2(0.0, 60.0));
+    assert!(row(&h).iter().all(|(text, _)| !text.starts_with("Enter")));
+    h.get_by_label_contains("図面の上で Enter で 1 本置く");
+    run(&mut h, "10");
+    let before = lines(&h).len();
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(error_texts(&h), Vec::<String>::new());
+    assert!(lines(&h).len() > before);
 }

@@ -769,7 +769,8 @@ impl CadApp {
         self.session.cmdline.set_note(self.session.aim_note());
         let more = self.session.more_choices();
         let pressable = self.session.text_entry().is_none() && !self.files.is_modal();
-        self.session.cmdline.set_choices(more, pressable);
+        let on_canvas = self.session.enter_needs_cursor();
+        self.session.cmdline.set_choices(more, pressable, on_canvas);
         let pressed = self.session.cmdline.show_bottom(ui, &prompt, history_room);
         if let Some(act) = pressed {
             self.press_choice(&act);

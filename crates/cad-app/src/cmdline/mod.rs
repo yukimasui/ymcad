@@ -348,6 +348,10 @@ pub struct CommandLine {
     more_choices: &'static [(&'static str, &'static str)],
     /// 画面下の選択肢を押せるか（[`Self::set_choices`]）。
     choices_pressable: bool,
+    /// `Enter` は図面の上でだけ効くか（[`Self::set_choices`]）。
+    enter_on_canvas: bool,
+    /// 最後に押した選択肢。段階が替わっても、同じ所に別のものが来ないように並べる。
+    pressed_choice: Option<options::Pressed>,
     /// 次に入力欄を描くとき、文字の取り消しで戻れる先を捨てる（[`Self::offer_text`]）。
     forget_typing: bool,
     /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
@@ -495,6 +499,8 @@ impl CommandLine {
             },
             more_choices: &[],
             choices_pressable: true,
+            enter_on_canvas: false,
+            pressed_choice: None,
             forget_typing: false,
             #[cfg(test)]
             input_rect: None,
