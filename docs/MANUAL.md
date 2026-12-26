@@ -107,8 +107,11 @@
 | CIRCLE | 2 点（直径の両端） / 3 点 / 接点 2 つと半径 / 接点 3 つ |
 | ARC | 中心から / 両端から / 直前の線から続ける |
 | RECTANGLE | 正多角形（POLYGON） |
+| MOVE | 相手の位置と向きに合わせる（ALIGN） |
+| COPY | 等間隔に並べる（ARRAY） |
 | TRIM | 2 点の間を消す（BREAK） |
 | EXTEND | 長さを変える（LENGTHEN） |
+| PROPERTIES | 見た目を写す（MATCHPROP） |
 | EXPLODE | 1 本につなぐ（JOIN） |
 
 ボタンのまん中を押せば、いつもボタンの名前のコマンドが始まります。メニューから選んでも、ボタンは入れ替わりません。

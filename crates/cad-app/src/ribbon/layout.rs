@@ -82,12 +82,24 @@ pub static MENUS: &[MenuSpec] = &[
         items: &[command("POLYGON", "正多角形")],
     },
     MenuSpec {
+        button: "MOVE",
+        items: &[command("ALIGN", "相手の位置と向きに合わせる")],
+    },
+    MenuSpec {
+        button: "COPY",
+        items: &[command("ARRAY", "等間隔に並べる")],
+    },
+    MenuSpec {
         button: "TRIM",
         items: &[command("BREAK", "2 点の間を消す")],
     },
     MenuSpec {
         button: "EXTEND",
         items: &[command("LENGTHEN", "長さを変える")],
+    },
+    MenuSpec {
+        button: "PROPERTIES",
+        items: &[command("MATCHPROP", "見た目を写す")],
     },
     MenuSpec {
         button: "EXPLODE",
@@ -227,7 +239,6 @@ pub static QUICK_ACCESS: &[&str] = &["UNDO", "REDO", "SAVE"];
 /// - `HELP` … どのタブでも出る「?」を、タブの行の右端に置く（`Ribbon::show`）
 /// - `SELECTSIMILAR` … 見本の図形の右クリックのメニューにある
 /// - `LAYISO` など、図形のレイヤの操作 … レイヤの欄の一覧の下（`layer_box.rs`）と、右クリックのメニューにある
-/// - `ARRAY`・`ALIGN`・`MATCHPROP` … リボンの並べ直しでまとめて置く
 // 本体からは参照しない。網羅のテストが「わざと出さない」ことを確かめるための表。
 #[cfg_attr(not(test), allow(dead_code))]
 pub static EXCLUDED: &[&str] = &[
@@ -253,9 +264,6 @@ pub static EXCLUDED: &[&str] = &[
     "LAYMCUR",
     "LAYLCK",
     "LAYULK",
-    "ARRAY",
-    "ALIGN",
-    "MATCHPROP",
 ];
 
 /// リボンに置いた全コマンド名を、タブ → グループ → ボタン → クイックアクセス → メニューの順に返す（テスト用）。

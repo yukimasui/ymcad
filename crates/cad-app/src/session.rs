@@ -1974,8 +1974,14 @@ impl Session {
             self.remember_selection();
         }
         let is_enter = matches!(input, StepInput::Enter);
+        let is_picked = matches!(input, StepInput::SelectionReady)
+            && self.tool.as_ref().is_some_and(|t| t.wants_selection());
         let was_raw = self.wants_raw_text();
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+        if is_picked && self.is_too_large {
+            // 選んだだけで決まるコマンド（EXPLODE など）。打ち直す値が無いので、続けても同じ理由で断られる。
+            self.end_tool();
+        }
         let first = self.tool.as_ref().and_then(|t| t.first_text());
         if let Some(text) = first.filter(|_| !was_raw) {
             self.cmdline.offer_text(text);
