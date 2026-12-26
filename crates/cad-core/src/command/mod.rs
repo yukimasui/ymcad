@@ -3,6 +3,7 @@
 //! **エンティティを変更できるのはこのモジュールの [`Command`] だけ。**
 //! 詳しい理由と型による強制のしかたは [`EditCtx`] を参照。
 
+pub mod align;
 pub mod array;
 pub mod basic;
 pub mod component_ops;
@@ -22,6 +23,7 @@ pub mod stack;
 pub mod stretch;
 pub mod transform;
 
+pub use align::AlignEntities;
 pub use array::{ArrayEntities, Motion};
 pub use basic::{AddEntities, DeleteEntities};
 pub use component_ops::{

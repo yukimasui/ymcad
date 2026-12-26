@@ -419,7 +419,7 @@ impl Tool for StretchTool {
 /// 選択中の図形を変換したラバーバンドを返す。
 ///
 /// `base` が未指定なら何も返さない（変換の基準が決まっていないため）。
-fn transformed_selection(
+pub(super) fn transformed_selection(
     ctx: &ToolCtx<'_>,
     transform: impl Fn(&Geometry) -> Geometry,
 ) -> Vec<Geometry> {
@@ -604,24 +604,24 @@ impl Tool for ScaleTool {
             return Vec::new();
         };
         let factor = base.dist(cursor);
-        if !Self::is_valid_factor(factor) {
+        if !is_valid_factor(factor) {
             return Vec::new();
         }
         transformed_selection(ctx, |g| g.scaled(base, factor))
     }
 }
 
-impl ScaleTool {
-    /// 使える倍率か。
-    ///
-    /// 0 は図形が点に潰れ、負値は鏡像になってしまう。どちらも SCALE の意図ではないので拒否する
-    /// （鏡像が欲しいなら MIRROR を使う）。
-    fn is_valid_factor(factor: f64) -> bool {
-        factor.is_finite() && !is_zero_len(factor) && factor > 0.0
-    }
+/// 使える倍率か。
+///
+/// 0 は図形が点に潰れ、負値は鏡像になってしまう。どちらも SCALE の意図ではないので拒否する
+/// （鏡像が欲しいなら MIRROR を使う）。
+pub(super) fn is_valid_factor(factor: f64) -> bool {
+    factor.is_finite() && !is_zero_len(factor) && factor > 0.0
+}
 
+impl ScaleTool {
     fn commit(&self, base: Point2, factor: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
-        if !Self::is_valid_factor(factor) {
+        if !is_valid_factor(factor) {
             return StepOutcome::Reject(
                 "尺度は 0 より大きい値を指定してください（反転は MIRROR を使います）".to_owned(),
             );

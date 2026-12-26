@@ -12,6 +12,7 @@
 //!   「途中の図形をとりあえず図面に入れて後で消す」ことは絶対にしない
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
+pub mod align;
 pub mod area;
 pub mod array;
 pub mod component;
@@ -936,6 +937,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["AR"],
         summary: "等間隔に並べて複写（縦横・円形）",
         kind: CommandKind::Tool(|| Box::new(array::ArrayTool::default())),
+    },
+    CommandSpec {
+        name: "ALIGN",
+        aliases: &["AL"],
+        summary: "相手の位置と向きに合わせる（大きさも）",
+        kind: CommandKind::Tool(|| Box::new(align::AlignTool::default())),
     },
     CommandSpec {
         name: "MATCHPROP",

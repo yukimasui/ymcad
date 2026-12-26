@@ -2605,6 +2605,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 mod calc_tests;
 
 #[cfg(test)]
+mod align_tests;
+
+#[cfg(test)]
 mod array_tests;
 
 #[cfg(test)]

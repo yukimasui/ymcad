@@ -132,3 +132,23 @@ fn ui_snapshot_matchprop() {
     button(&mut h, to, false);
     shot(&mut h, "match_d_done");
 }
+
+/// 相手に合わせる: 1 組目・2 組目・大きさも。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_align() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    all(&mut h, &["L", "150,60", "260,170", ""]);
+    all(&mut h, &["REC", "30,60", "90,90"]);
+    pick(&mut h, 60.0, 90.0);
+    all(&mut h, &["AL", "30,60"]);
+    point(&mut h, 170.0, 80.0);
+    shot(&mut h, "align_a_first");
+    pick(&mut h, 170.0, 80.0);
+    all(&mut h, &["90,60"]);
+    point(&mut h, 250.0, 160.0);
+    shot(&mut h, "align_b_second");
+    all(&mut h, &["S"]);
+    shot(&mut h, "align_c_size");
+}
