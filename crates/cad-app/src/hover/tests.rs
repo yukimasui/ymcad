@@ -183,7 +183,7 @@ fn ties_go_to_the_later_entity_whatever_the_candidate_order() {
         vec![ids[1], ids[2], ids[0], ids[2]],
     ] {
         assert_eq!(
-            selection::pick_among(&doc, order.clone(), at, 1.0),
+            selection::pick_among(&doc, order.clone(), at, 1.0, &|_| true),
             Some(ids[2]),
             "{order:?}"
         );
@@ -471,9 +471,9 @@ fn switching_tools_in_place_updates_the_preview() {
     assert_eq!(preview.added, vec![line(6.0, 0.0, 10.0, 0.0)]);
 }
 
-/// 同じ線分の上で動かしても境界の列は作り直さない。別の線分・図面の変更で作り直す。
+/// 別の線分に乗せても相手の一覧は作り直さない。図面が変わったら作り直す。
 #[test]
-fn boundaries_are_built_once_per_target_and_revision() {
+fn boundaries_are_built_once_per_revision() {
     let (mut doc, ids, _) = cross();
     let mut s = Session::new();
     s.start_command_from_ui("TRIM", &mut doc);
@@ -482,19 +482,18 @@ fn boundaries_are_built_once_per_target_and_revision() {
         h.update(&s, &doc, Some(Point2::new(x, 0.0)), 1.0, false);
         assert!(h.entity_preview().is_some(), "x = {x}");
     }
-    assert_eq!(h.boundaries().built, 1, "同じ線分の上では使い回す");
     h.update(&s, &doc, Some(Point2::new(10.0, 3.0)), 1.0, false);
     assert_eq!(h.highlighted(), [ids[1]], "前提: 縦の線分");
-    assert_eq!(h.boundaries().built, 2, "対象が変われば作り直す");
+    assert_eq!(h.boundaries().built, 1, "対象が変わっても使い回す");
 
     // 横の線分の右側を切る（版番号が進む）。
     s.handle_click(Point2::new(15.0, 0.0), false, 1.0, &mut doc, &mut ScanAll);
     h.update(&s, &doc, Some(Point2::new(10.0, 3.0)), 1.0, false);
-    assert_eq!(h.boundaries().built, 3, "図面が変われば作り直す");
+    assert_eq!(h.boundaries().built, 2, "図面が変われば作り直す");
 }
 
 /// 性能確認: 1 万図形で、TRIM の強調と結果プレビュー（同じ線分の上を動かす）が
-/// 平均 16ms 未満。境界の列の複製は対象が替わったときだけで、動かすたびの計算は交点だけ。
+/// release で平均 4ms 未満。相手の一覧の複製は図面が変わったときだけで、動かすたびの計算は交点だけ。
 #[test]
 fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     let mut doc = ten_thousand(false);
@@ -517,8 +516,76 @@ fn trim_preview_meets_the_frame_budget_with_ten_thousand_entities() {
     });
     println!("trim preview update average: {avg:?} (shown {shown})");
     assert!(shown > 150, "長い線分のプレビューを出している: {shown}");
+    let budget = if cfg!(debug_assertions) { 16 } else { 4 };
     assert!(
-        avg.as_millis() < 16,
-        "average trim preview update took {avg:?}, expected < 16ms"
+        avg.as_millis() < budget,
+        "average trim preview update took {avg:?}, expected < {budget}ms"
+    );
+}
+
+/// 性能確認: 1 万図形と、その端から端までの横線 1,000 本を囲む外枠に乗せても、release で平均 4ms 未満。
+/// 相手どうしの範囲がたくさん重なる図面で、相手どうしを比べない。
+#[test]
+fn a_frame_around_everything_is_previewed_within_the_frame_budget() {
+    let mut doc = ten_thousand(false);
+    let across = |i: u32| {
+        let y = 200.0 * f64::from(i) - 1e5;
+        (line(-1.2e5, y, 1.2e5, y), LayerId::ZERO)
+    };
+    add(&mut doc, (0..1000).map(across).collect());
+    let e = 1.1e5;
+    let corners = [(-e, -e), (e, -e), (e, e), (-e, e)].map(|(x, y)| Point2::new(x, y));
+    let around = Geometry::Polyline(Polyline::new(corners.into(), true));
+    let around = add(&mut doc, vec![(around, LayerId::ZERO)])[0];
+    let mut s = Session::new();
+    s.start_command_from_ui("TRIM", &mut doc);
+    let mut h = Hover::new();
+    let mut x = -1e5;
+    h.update(&s, &doc, Some(Point2::new(x, -e)), 5.0, false);
+    let mut shown = 0;
+    let avg = average_time(200, || {
+        x += 500.0;
+        h.update(&s, &doc, Some(Point2::new(x, -e)), 5.0, false);
+        shown += usize::from(h.highlighted() == [around] && h.entity_preview().is_some());
+    });
+    println!("frame preview update average: {avg:?} (shown {shown})");
+    assert!(shown > 150, "外枠のプレビューを出している: {shown}");
+    let budget = if cfg!(debug_assertions) { 40 } else { 4 };
+    assert!(
+        avg.as_millis() < budget,
+        "average frame preview update took {avg:?}, expected < {budget}ms"
+    );
+}
+
+/// 性能確認: 1 万図形で、長い線 100 本を横切ってなぞっている間の結果プレビューも、release で平均 4ms 未満。
+#[test]
+fn trace_preview_meets_the_frame_budget_with_ten_thousand_entities() {
+    let mut doc = ten_thousand(false);
+    let long = |i: u32| {
+        let x = 1500.0 * f64::from(i) - 75_000.0;
+        (line(x, -1e5, x, 1e5), LayerId::ZERO)
+    };
+    add(&mut doc, (0..100).map(long).collect());
+    add(&mut doc, vec![(line(-1e5, 0.0, 1e5, 0.0), LayerId::ZERO)]);
+    let mut s = Session::new();
+    s.start_command_from_ui("TRIM", &mut doc);
+    let mut h = Hover::new();
+    let mut trace = Trace::new(&doc, Point2::new(-1e5, 100.0), None);
+    h.update_trace(&s, &doc, &mut trace, false);
+    let mut x = -1e5;
+    let avg = average_time(200, || {
+        x += 1000.0;
+        trace.move_to(&doc, Point2::new(x, 100.0), |a, b| {
+            h.picker().along(&doc, a, b)
+        });
+        h.update_trace(&s, &doc, &mut trace, false);
+    });
+    println!("trace preview update average: {avg:?}");
+    let shown = h.entity_preview().map_or(0, |p| p.removed.len());
+    assert!(shown >= 100, "消える部分を出している: {shown}");
+    let budget = if cfg!(debug_assertions) { 16 } else { 4 };
+    assert!(
+        avg.as_millis() < budget,
+        "average trace preview update took {avg:?}, expected < {budget}ms"
     );
 }

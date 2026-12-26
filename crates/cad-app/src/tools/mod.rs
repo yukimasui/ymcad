@@ -13,6 +13,7 @@
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
 pub mod component;
+pub mod dimension;
 pub mod draw;
 pub mod edit;
 pub mod entity_preview;
@@ -21,9 +22,10 @@ pub mod offset;
 pub mod param;
 pub mod text;
 
-use cad_core::geom::{Aabb, OffsetCorner, Point2};
-use cad_core::snap::SnapBase;
-use cad_core::{Command, DefinitionId, Document, EntityId, Geometry, LayerId};
+use cad_core::command::Picked;
+use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
+use cad_core::snap::{SnapBase, SnapKind};
+use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
 use crate::file_ops::FileAction;
@@ -72,6 +74,8 @@ pub enum StepOutcome {
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。
     ApplyAndContinue(Box<dyn Command>),
+    /// [`Self::ApplyAndContinue`] に加えて、適用できたら 1 行知らせる（灰色）。
+    ApplyContinueAndTell(Box<dyn Command>, String),
     /// ビュー操作を行って終了する（ZOOM）。
     View(ViewAction),
     /// 何も適用せずに終了する。
@@ -138,8 +142,16 @@ pub struct ToolCtx<'a> {
     ///
     /// 数値や空の `Enter` で、向きや側をカーソルから決めるのに使う。
     pub cursor: Option<Point2>,
+    /// カーソルが吸い付いている点の種類。
+    pub snapped: Option<SnapKind>,
+    /// クリックしたら指すことになる図形と、その位置。
+    ///
+    /// ラバーバンドを、クリックした後の形で見せるのに使う（DIM）。
+    pub pointed: Option<(EntityId, Point2)>,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
+    /// `Shift` を押しているか。
+    pub shift: bool,
 }
 
 /// コマンド間で保持する設定。
@@ -159,6 +171,8 @@ pub struct ToolSettings {
     pub offset_distance: f64,
     /// OFFSET の角のつなぎ方。
     pub offset_corner: OffsetCorner,
+    /// 図形を動かしたとき、測っている寸法も一緒に動かすか。画面からは切り替えられない。
+    pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
     pub text: text::TextSettings,
 }
@@ -174,6 +188,7 @@ impl Default for ToolSettings {
             rectangle_radius: 0.0,
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
+            dimensions_follow: true,
             text: text::TextSettings::default(),
         }
     }
@@ -339,6 +354,25 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// 点を待っている段階で、図形の途中のクリックを [`StepInput::Entity`] として受け取りたいか。
+    ///
+    /// 点と図形のどちらから始めてもよいツール（DIM）で使う。指した図形ごとに
+    /// [`Self::takes_shape`] で決め、使わない図形なら [`StepInput::Point`] のまま届く。
+    /// `typed` … 打ちかけか、`Tab` で固定した値。
+    fn takes_shapes(&self, _typed: Option<f64>) -> bool {
+        false
+    }
+
+    /// [`Self::takes_shapes`] の間に、`at` で指した `entity` を図形として受け取るか。
+    fn takes_shape(&self, _entity: &Entity, _at: Point2, _ctx: &ToolCtx<'_>) -> bool {
+        false
+    }
+
+    /// [`Self::takes_shapes`] の間に、`snapped` に吸い付いているクリックでも、点より図形を先にするか。
+    fn prefers_shape(&self, _snapped: SnapKind) -> bool {
+        false
+    }
+
     /// いま**生の文字列**を待っているか。
     ///
     /// 通常の入力は `Session::interpret` が座標・数値として解釈し、
@@ -354,6 +388,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// 生の文字列を待つ段階に入ったとき、入力欄にはじめから入れておく文字。
+    fn first_text(&self) -> Option<String> {
+        None
+    }
+
     /// 1 手ぶんの入力を処理する。
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome;
 
@@ -362,6 +401,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        Vec::new()
+    }
+
+    /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
+    fn guides(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
         Vec::new()
     }
 
@@ -377,24 +421,73 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 左ドラッグを、押した図形と横切った図形の指定（[`Self::trace`]）として受け取るか。
+    ///
+    /// [`Self::wants_entity`] の段階だけで効く。
+    fn wants_trace(&self) -> bool {
+        false
+    }
+
+    /// 図形を横切ってなぞられた。[`Self::step`] と同じ 1 手。横切った図形と、それぞれの横切った所が来る。
+    /// 何も横切らなければ空。[`Self::wants_trace`] が真のときだけ呼ばれる。
+    fn trace(&mut self, _picked: Vec<Picked>, _ctx: &ToolCtx<'_>) -> StepOutcome {
+        StepOutcome::Continue
+    }
+
+    /// いましていることの名前。`Shift` で働きが入れ替わるコマンドだけ、[`Self::name`] と違う。
+    fn name_now(&self, _shift: bool) -> &'static str {
+        self.name()
+    }
+
+    /// `Shift` を押している間だけ働きが変わるコマンドの、押している間のプロンプト。
+    fn prompt_while_shift(&self) -> Option<String> {
+        None
+    }
+
+    /// 図形を指す段階で、クリックのほかにマウスでできること（キー・何が起きるか）。ヒントに並べる。
+    fn pointer_hints(&self, _shift: bool) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// 図形を指す段階で、`id` を `at` でクリックしたら図面がどう変わるか（結果プレビュー）。
     ///
-    /// `Session` が、クリックで拾われる図形（`Session::click_target` の
-    /// `ClickTarget::Entity`。ホバーの強調と同じもの）を渡す。**[`Self::step`] に
-    /// `StepInput::Entity { id, at }` が来たときと同じ結果**を、図面を変えずに返すこと。
-    /// 結果を計算できない（対象外の種類・交点が無い等）ときは `None`（強調だけが出る）。
-    /// 既定は `None`（TRIM / EXTEND だけが実装する。ADR-0043）。
+    /// `Session` が、クリックで拾われる図形（`Session::click_target` の `ClickTarget::Entity`。ホバーの
+    /// 強調と同じもの）を渡す。**[`Self::step`] に `StepInput::Entity { id, at }` が来たときと同じ
+    /// 結果**を、図面を変えずに返すこと。
+    /// まだ何も変わらない（1 本目を指す段階など）なら `Ok(None)` で、強調だけが出る。
+    /// 既定は `Ok(None)`（TRIM / EXTEND と、FILLET / CHAMFER の 2 本目が実装する。ADR-0043・0081）。
+    ///
+    /// # Errors
+    ///
+    /// クリックしても断られる理由。乗せたときに、カーソルのそばに出す。
     fn entity_preview(
         &self,
         _id: EntityId,
         _at: Point2,
         _ctx: &mut PreviewCtx<'_>,
+    ) -> Result<Option<EntityPreview>, String> {
+        Ok(None)
+    }
+
+    /// なぞり終えたら図面がどう変わるか。[`Self::entity_preview`] の、なぞったとき（[`Self::trace`]）の版。
+    fn trace_preview(
+        &self,
+        _picked: &[Picked],
+        _ctx: &mut PreviewCtx<'_>,
     ) -> Option<EntityPreview> {
         None
     }
 
-    /// 図形を指す段階で、`id` を対象にできない理由。乗せたときに、カーソルのそばに出す。
-    fn entity_refusal(&self, _id: EntityId, _ctx: &ToolCtx<'_>) -> Option<String> {
+    /// 図形を指す段階で、`id` の `at` をクリックする前に知らせること。できるが、思ったとおりとは限らないとき
+    /// （収まらない角がある FILLET の `P`）。カーソルのそばに出す。
+    fn entity_note(&self, _id: EntityId, _at: Point2, _ctx: &ToolCtx<'_>) -> Option<String> {
+        None
+    }
+
+    /// 次の手のために覚えている図形の、指した部分（FILLET の 1 本目の辺）。画面で印を付けておく。
+    ///
+    /// 断られても 1 本目を覚えたままなので、印が無いと、次の組を始めたつもりのクリックが 2 本目になる。
+    fn held_part(&self, _ctx: &ToolCtx<'_>) -> Option<Geometry> {
         None
     }
 
@@ -577,6 +670,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(text::TextEditTool::default())),
     },
     CommandSpec {
+        name: "DIM",
+        aliases: &["D"],
+        summary: "寸法（図形か 2 点を指すだけ）",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::default())),
+    },
+    CommandSpec {
+        name: "DIMLINEAR",
+        aliases: &["DLI"],
+        summary: "水平・垂直の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::linear())),
+    },
+    CommandSpec {
+        name: "DIMALIGNED",
+        aliases: &["DAL"],
+        summary: "斜めの線に平行な寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::aligned())),
+    },
+    CommandSpec {
+        name: "DIMRADIUS",
+        aliases: &["DRA"],
+        summary: "半径の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::radius())),
+    },
+    CommandSpec {
+        name: "DIMDIAMETER",
+        aliases: &["DDI"],
+        summary: "直径の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::diameter())),
+    },
+    CommandSpec {
+        name: "DIMANGULAR",
+        aliases: &["DAN"],
+        summary: "角度の寸法",
+        kind: CommandKind::Tool(|| Box::new(dimension::DimTool::angular())),
+    },
+    CommandSpec {
         name: "ERASE",
         aliases: &["E", "DEL"],
         summary: "選択オブジェクトの削除",
@@ -621,25 +750,25 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "TRIM",
         aliases: &["TR"],
-        summary: "線分を切り取る（他の全図形が境界）",
-        kind: CommandKind::Tool(|| Box::new(edit::TrimTool)),
+        summary: "切り取る（他の全図形が境界）",
+        kind: CommandKind::Tool(|| Box::new(edit::CutTool::trim())),
     },
     CommandSpec {
         name: "EXTEND",
         aliases: &["EX"],
-        summary: "線分を伸ばす（他の全図形が境界）",
-        kind: CommandKind::Tool(|| Box::new(edit::ExtendTool)),
+        summary: "端を伸ばす（他の全図形が境界）",
+        kind: CommandKind::Tool(|| Box::new(edit::CutTool::extend())),
     },
     CommandSpec {
         name: "FILLET",
         aliases: &["F"],
-        summary: "角丸め（線分同士）",
+        summary: "角丸め（半径 0 で角をつなぐ）",
         kind: CommandKind::Tool(|| Box::new(edit::CornerTool::fillet())),
     },
     CommandSpec {
         name: "CHAMFER",
         aliases: &["CHA"],
-        summary: "面取り（線分同士）",
+        summary: "面取り（距離 0 で角をつなぐ）",
         kind: CommandKind::Tool(|| Box::new(edit::CornerTool::chamfer())),
     },
     CommandSpec {

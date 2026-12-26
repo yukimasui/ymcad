@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ymcad リボンのアイコン（DIM）。作法は同じフォルダの README.md を参照。
+     白一色で描き、表示側で文字色・選択色に着色する。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
+     fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M3 4 L3 17" stroke-opacity="0.45"/>
+  <path d="M21 4 L21 17" stroke-opacity="0.45"/>
+  <path d="M3 9 L21 9"/>
+  <path d="M6 6.5 L3 9 L6 11.5"/>
+  <path d="M18 6.5 L21 9 L18 11.5"/>
+  <path d="M3 20.5 L21 20.5"/>
+</svg>

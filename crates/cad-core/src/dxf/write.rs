@@ -10,6 +10,7 @@
 //! 可変桁数のフォーマットで「桁数が足りない場合がある」ことを心配する必要もない。
 
 mod blocks;
+mod dimension;
 mod linetypes;
 mod names;
 mod text;
@@ -28,7 +29,8 @@ use crate::entity::{Entity, Geometry};
 use crate::error::Result;
 use crate::geom::{Aabb, Point2};
 use crate::layer::{ColorSpec, LineType};
-use blocks::Blocks;
+use blocks::{Blocks, Placed};
+use dimension::Dimensions;
 use names::Names;
 
 /// 書き出しの結果。
@@ -66,13 +68,14 @@ const COORD_DECIMALS: usize = 12;
 const BULGE_DECIMALS: usize = 17;
 
 /// グループコード行・値行のペアを積み上げていく単純なバッファ。
+#[derive(Default)]
 struct Writer {
     buf: String,
 }
 
 impl Writer {
     fn new() -> Self {
-        Self { buf: String::new() }
+        Self::default()
     }
 
     /// グループコードと文字列値の 1 ペアを書く。
@@ -103,7 +106,9 @@ fn write_entity_color(w: &mut Writer, color: ColorSpec) {
 }
 
 /// ヘッダに書くもの。
-struct Header {
+struct Header<'a> {
+    /// 現在レイヤの名前。
+    current_layer: &'a str,
     /// 図面の範囲。
     bbox: Aabb,
     /// 名前も文字の中身も ASCII だけなら `None`（名乗らない）。
@@ -114,7 +119,7 @@ struct Header {
     free_handle: u64,
 }
 
-fn write_header(w: &mut Writer, header: &Header) {
+fn write_header(w: &mut Writer, header: &Header<'_>) {
     w.pair(0, "SECTION");
     w.pair(2, "HEADER");
 
@@ -147,6 +152,9 @@ fn write_header(w: &mut Writer, header: &Header) {
     w.pair_f64(20, max.y);
     w.pair_f64(30, 0.0);
 
+    w.pair(9, "$CLAYER");
+    w.pair(8, header.current_layer);
+
     if let Some(scale) = header.linetype_scale {
         w.pair(9, "$LTSCALE");
         w.pair_f64(40, scale);
@@ -160,7 +168,13 @@ fn write_header(w: &mut Writer, header: &Header) {
     w.pair(0, "ENDSEC");
 }
 
-fn write_tables(w: &mut Writer, doc: &Document, names: &Names, linetypes: &[LineType]) {
+fn write_tables(
+    w: &mut Writer,
+    doc: &Document,
+    names: &Names,
+    linetypes: &[LineType],
+    dimensions: &Dimensions,
+) {
     w.pair(0, "SECTION");
     w.pair(2, "TABLES");
 
@@ -189,6 +203,7 @@ fn write_tables(w: &mut Writer, doc: &Document, names: &Names, linetypes: &[Line
     if text::texts(doc).next().is_some() {
         text::write_style_table(w);
     }
+    dimension::write_style_table(w, dimensions);
     w.pair(0, "ENDSEC");
 }
 
@@ -224,9 +239,10 @@ struct Context<'a> {
     xline_span: f64,
 }
 
-/// 図面の図形の ID から作った番号に続く、まだ使っていない番号。
+/// 図面の図形の ID から作った番号に続く、まだ使っていない番号と、図形を書くあいだに増える寸法の絵。
 struct Handles {
     free: u64,
+    dimensions: Dimensions,
 }
 
 impl Handles {
@@ -239,13 +255,15 @@ impl Handles {
 }
 
 /// エンティティ 1 件を書く。`handle` はファイルの中で重ならない番号（16 進）。2 つ以上の図形に分けて
-/// 書くものは、2 つ目からの番号を `handles` から取る。
+/// 書くものは、2 つ目からの番号を `handles` から取る。`outer` は、図形が入っているブロックの置かれ方
+/// （[`blocks::Block::placed`]）。
 fn write_entity(
     w: &mut Writer,
     handles: &mut Handles,
     handle: &str,
     entity: &Entity,
     cx: &Context<'_>,
+    outer: Placed,
 ) {
     let layer_name = cx.names.layer(entity.layer);
     match &entity.geom {
@@ -314,10 +332,13 @@ fn write_entity(
             w.pair(0, "SEQEND");
         }
         Geometry::Text(t) => text::write_text(w, handles, handle, entity, t, cx),
+        Geometry::Dimension(d) => {
+            dimension::write_dimension(w, handles, handle, entity, d, cx, outer);
+        }
         // R12 には BLOCK / INSERT があるので、そのまま対応づけられる。
         // パラメータの置き場所は無いので、値を当てはめた形の BLOCK を指す（`Blocks`）。
         Geometry::Instance(i) => {
-            let Some(block) = cx.blocks.index_of(i) else {
+            let Some(block) = cx.blocks.index_of(i, outer) else {
                 // 定義が見つからないインスタンスは書けない。
                 // `Document` の不変条件では起こらないが、黙って壊れた DXF を
                 // 吐くより何も書かないほうがよい。
@@ -346,15 +367,12 @@ fn write_entity(
     }
 }
 
-/// `BLOCKS` セクション。`ENTITIES` より**前**に置かなければならない。
+/// `BLOCKS` セクションの、コンポーネントの分。`ENTITIES` より**前**に置かなければならない。
 ///
 /// R12 のリーダは順に読むので、`INSERT` が参照するブロックが後ろにあると解決できない。
 ///
-/// 中身の番号は `handles` から順に振る。
+/// 中身の番号は `handles` から順に振る。寸法の絵のブロックは、`handles` に溜まる。
 fn write_blocks(w: &mut Writer, handles: &mut Handles, cx: &Context<'_>) {
-    w.pair(0, "SECTION");
-    w.pair(2, "BLOCKS");
-
     for (index, block) in cx.blocks.iter().enumerate() {
         let name = cx.names.block(index);
         w.pair(0, "BLOCK");
@@ -369,14 +387,12 @@ fn write_blocks(w: &mut Writer, handles: &mut Handles, cx: &Context<'_>) {
 
         for entity in block.entities.iter() {
             let handle = handles.next();
-            write_entity(w, handles, &handle, entity, cx);
+            write_entity(w, handles, &handle, entity, cx, block.placed);
         }
 
         w.pair(0, "ENDBLK");
         w.pair(8, "0");
     }
-
-    w.pair(0, "ENDSEC");
 }
 
 fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Context<'_>) {
@@ -384,7 +400,7 @@ fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Co
     w.pair(2, "ENTITIES");
 
     for (id, entity) in doc.entities().iter() {
-        write_entity(w, handles, &id.to_dxf_handle(), entity, cx);
+        write_entity(w, handles, &id.to_dxf_handle(), entity, cx, Placed::PLAIN);
     }
 
     w.pair(0, "ENDSEC");
@@ -406,6 +422,7 @@ fn losses(doc: &Document, names: &Names) -> Vec<String> {
         ));
     }
     warnings.extend(text::losses(doc, names));
+    warnings.extend(dimension::losses(doc));
     let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {
         warnings.push(format!(
@@ -442,18 +459,18 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     let last = doc.entities().ids().map(|id| u64::from(id.index())).max();
     let mut handles = Handles {
         free: last.map_or(1, |index| index + 2),
+        dimensions: Dimensions::default(),
     };
 
     // ヘッダに空いている番号を書くので、図形を先に書いておく。
-    let mut body = Writer::new();
-    // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
-    // INSERT が参照するブロックが後ろにあると解決できない。
-    write_blocks(&mut body, &mut handles, &cx);
-    write_entities(&mut body, &mut handles, doc, &cx);
+    let (mut blocks, mut entities) = (Writer::new(), Writer::new());
+    write_blocks(&mut blocks, &mut handles, &cx);
+    write_entities(&mut entities, &mut handles, doc, &cx);
 
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
     let header = Header {
+        current_layer: cx.names.layer(doc.layers().current()),
         bbox,
         code_page,
         linetype_scale: (!linetypes.is_empty()).then(|| linetypes::scale(bbox)),
@@ -465,8 +482,15 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
         w.pair(999, note);
     }
     write_header(&mut w, &header);
-    write_tables(&mut w, doc, &cx.names, &linetypes);
-    w.buf.push_str(&body.finish());
+    write_tables(&mut w, doc, &cx.names, &linetypes, &handles.dimensions);
+    // BLOCKS は ENTITIES より前。R12 のリーダは順に読むので、
+    // INSERT が参照するブロックが後ろにあると解決できない。寸法の絵も、指すものより前に置く。
+    w.pair(0, "SECTION");
+    w.pair(2, "BLOCKS");
+    w.buf.push_str(&handles.dimensions.blocks.finish());
+    w.buf.push_str(&blocks.finish());
+    w.pair(0, "ENDSEC");
+    w.buf.push_str(&entities.finish());
     w.pair(0, "EOF");
 
     WriteReport {

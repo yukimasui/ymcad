@@ -1,118 +1,130 @@
 //! 図形そのものを切り貼りするコマンド（TRIM / EXTEND / FILLET / CHAMFER）。
 
 use super::{Command, Created, EditCtx};
-use crate::entity::{Entity, EntityId, Geometry};
+use crate::component::{shown_parts, DefinitionTable};
+use crate::document::Document;
+use crate::entity::{Entity, EntityId, EntityStore, Geometry};
 use crate::error::{CadError, Result};
-use crate::geom::corner::{chamfer, fillet, CornerResult};
-use crate::geom::intersect::{line_params_against, line_params_extended};
-use crate::geom::tolerance::{eq_len, is_zero_len};
-use crate::geom::{Line, Point2};
+use crate::geom::corner;
+pub use crate::geom::corner::CornerKind;
+use crate::geom::trim::{extend, trim, Edge};
+use crate::geom::{Aabb, Point2};
+use crate::layer::LayerTable;
 
-/// 線分を切る位置を求める。
+/// 切る・伸ばす相手になる線の一覧。**見えている図形ぜんぶ**で、コンポーネントの配置は、見えている中身に
+/// 展開してある（Issue #60）。
 ///
-/// `at` を含む区間を、両隣の交点で切り落とした結果を返す。
-///
-/// 返り値は「残る線分」の列。0 本（全部消える）、1 本（端を落とした）、
-/// 2 本（真ん中を抜いて分断された）のいずれか。
-#[must_use]
-pub fn trim_line(target: &Line, cutters: &[Geometry], at: Point2) -> Option<Vec<Line>> {
-    // 対象自身は切断エッジに含めない。
-    let mut cuts: Vec<f64> = Vec::new();
-    for cutter in cutters {
-        cuts.extend(line_params_against(target, cutter));
-    }
-    if cuts.is_empty() {
-        return None;
-    }
-    cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    cuts.dedup_by(|a, b| eq_len(*a, *b));
-
-    // クリック位置のパラメータ。
-    let t = target.closest_param(at);
-
-    // t を挟む区間 [lo, hi] を求める。両端は線分の端（0 / 1）で閉じる。
-    let lo = cuts.iter().copied().filter(|c| *c <= t).fold(0.0, f64::max);
-    let hi = cuts.iter().copied().filter(|c| *c >= t).fold(1.0, f64::min);
-
-    // 交点がクリック位置の片側にしか無い場合、その区間は端まで伸びる。
-    if eq_len(lo, hi) {
-        return None;
-    }
-
-    let mut keep = Vec::new();
-    if !is_zero_len(lo) {
-        keep.push(Line::new(target.a, target.point_at(lo)));
-    }
-    if !eq_len(hi, 1.0) {
-        keep.push(Line::new(target.point_at(hi), target.b));
-    }
-    Some(keep)
+/// 図面だけで決まるので、画面で乗せている間は使い回せる。実行（[`TrimEntities`] / [`ExtendEntities`]）も
+/// これを作って使うので、仮の表示と結果の相手は必ず同じになる。
+#[derive(Clone, Debug, Default)]
+pub struct CutEdges {
+    parts: Vec<(EntityId, Aabb, Geometry)>,
 }
 
-/// 線分を伸ばした結果を求める。
-///
-/// `at` に近いほうの端を、最も近い交点まで伸ばす。伸ばせなければ `None`。
-#[must_use]
-pub fn extend_line(target: &Line, cutters: &[Geometry], at: Point2) -> Option<Line> {
-    let mut params: Vec<f64> = Vec::new();
-    for cutter in cutters {
-        params.extend(line_params_extended(target, cutter));
-    }
-    if params.is_empty() {
-        return None;
+impl CutEdges {
+    /// 図面の、見えている図形から作る。
+    #[must_use]
+    pub fn of(doc: &Document) -> Self {
+        Self::collect(doc.entities(), doc.layers(), doc.definitions())
     }
 
-    // クリック位置がどちらの端に近いかで、伸ばす向きを決める。
-    let t = target.closest_param(at);
-    let extend_forward = t > 0.5;
+    fn collect(entities: &EntityStore, layers: &LayerTable, defs: &DefinitionTable) -> Self {
+        let mut parts = Vec::with_capacity(entities.len());
+        for (id, entity) in entities.iter() {
+            for part in shown_parts(entity, defs, layers) {
+                // 文字と寸法を境目にしない。字の線や寸法補助線で切れると、何で切れたのか分からない。
+                if matches!(*part.geom, Geometry::Text(_) | Geometry::Dimension(_)) {
+                    continue;
+                }
+                parts.push((id, part.geom.bbox(defs), part.geom.into_owned()));
+            }
+        }
+        Self { parts }
+    }
 
-    if extend_forward {
-        // 終点側（t > 1）で最も近い交点。
-        let best = params
-            .iter()
-            .copied()
-            .filter(|p| *p > 1.0 && !eq_len(*p, 1.0))
-            .fold(f64::INFINITY, f64::min);
-        best.is_finite()
-            .then(|| Line::new(target.a, target.point_at(best)))
-    } else {
-        // 始点側（t < 0）で最も近い交点。
-        let best = params
-            .iter()
-            .copied()
-            .filter(|p| *p < 0.0 && !is_zero_len(*p))
-            .fold(f64::NEG_INFINITY, f64::max);
-        best.is_finite()
-            .then(|| Line::new(target.point_at(best), target.b))
+    /// `target` のほかの線。
+    pub fn except(&self, target: EntityId) -> impl Iterator<Item = Edge<'_>> + Clone {
+        let others = self.parts.iter().filter(move |(id, ..)| *id != target);
+        others.map(|(_, bounds, geom)| Edge {
+            geom,
+            bounds: *bounds,
+        })
     }
 }
 
-/// 線分を切り取る（TRIM）。
+/// 図形と、その上で指した所。なぞったときは、横切った所が 1 つの図形に 2 つ以上あることもある。
+pub type Picked = (EntityId, Vec<Point2>);
+
+/// 指した図形ごとに `f` を呼び、断られなかったものだけを集める。相手は、変える前の図面から決める。
 ///
-/// 切断エッジは指定せず、**図面上の他のすべての図形**を暗黙のエッジとして使う
-/// （近年の AutoCAD のクイックモード相当）。
+/// 何本もなぞったときに、切れないものが混ざっていても残りは切る。1 つも切れなければ、はじめの理由。
+fn plan<T>(
+    ctx: &EditCtx<'_>,
+    picked: &[Picked],
+    f: impl Fn(&Geometry, EntityId, &CutEdges, &[Point2]) -> Result<T>,
+) -> Result<Vec<(EntityId, T)>> {
+    let edges = CutEdges::collect(ctx.entities(), ctx.layers(), ctx.definitions());
+    let mut plans = Vec::with_capacity(picked.len());
+    let mut refused = None;
+    for (id, at) in picked {
+        let entity = ctx.entities().get(*id).ok_or(CadError::EntityNotFound)?;
+        match f(&entity.geom, *id, &edges, at) {
+            Ok(plan) => plans.push((*id, plan)),
+            Err(e) => {
+                refused.get_or_insert(e);
+            }
+        }
+    }
+    match refused {
+        Some(e) if plans.is_empty() => Err(e),
+        _ => Ok(plans),
+    }
+}
+
+/// 図形を切り取る（TRIM）。
+///
+/// 相手は選ばず、**見えている図形ぜんぶ**（[`CutEdges`]）で切る。残った先頭の 1 つは元の ID を引き継ぎ、
+/// 2 つ目からは新しい図形になる。
 #[derive(Debug)]
-pub struct TrimEntity {
+pub struct TrimEntities {
     name: &'static str,
-    target: EntityId,
-    /// 切る位置（クリックされた点）。
-    at: Point2,
-    /// Undo 用に、取り除いた元の要素を控える。
-    removed: Option<(EntityId, Entity)>,
-    /// 残った部分として作った要素。Undo で消し、Redo では同じ ID で作り直す。
+    picked: Vec<Picked>,
+    /// 元の ID を引き継がせない図形（[`Self::with_new_ids`]）。
+    renewed: Vec<EntityId>,
+    /// Undo 用に、形を変えた図形の元の形。
+    reshaped: Vec<(EntityId, Geometry)>,
+    /// Undo 用に、取り除いた図形。
+    removed: Vec<(EntityId, Entity)>,
+    /// 新しく作った図形。Undo で消し、Redo では同じ ID で作り直す。
     created: Created<Entity>,
 }
 
-impl TrimEntity {
-    /// 対象と切る位置を指定して作る。
+impl TrimEntities {
+    /// 対象と、それぞれの切る所を指定して作る。同じ図形を 2 度入れない。
     #[must_use]
-    pub fn new(name: &'static str, target: EntityId, at: Point2) -> Self {
+    pub fn new(name: &'static str, picked: Vec<Picked>) -> Self {
         Self {
             name,
-            target,
-            at,
-            removed: None,
+            picked,
+            renewed: Vec::new(),
+            reshaped: Vec::new(),
+            removed: Vec::new(),
             created: Created::new(),
+        }
+    }
+
+    /// 1 か所だけ切る。
+    #[must_use]
+    pub fn one(name: &'static str, target: EntityId, at: Point2) -> Self {
+        Self::new(name, vec![(target, vec![at])])
+    }
+
+    /// `ids` の残りは、全部新しい図形にする。元の図形を指している式を、切った後の形に当てはめないため。
+    #[must_use]
+    pub fn with_new_ids(self, ids: Vec<EntityId>) -> Self {
+        Self {
+            renewed: ids,
+            ..self
         }
     }
 
@@ -123,51 +135,46 @@ impl TrimEntity {
     }
 }
 
-/// 対象以外の図形を切断エッジとして集める。
-fn cutters_except(ctx: &EditCtx<'_>, exclude: EntityId) -> Vec<Geometry> {
-    ctx.entities()
-        .iter()
-        .filter(|(id, e)| *id != exclude && ctx.layers().is_entity_visible(e))
-        .map(|(_, e)| e.geom.clone())
-        .collect()
-}
-
-impl Command for TrimEntity {
+impl Command for TrimEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        self.removed = None;
+        self.reshaped.clear();
+        self.removed.clear();
+        let plans = plan(ctx, &self.picked, |geom, id, edges, at| {
+            trim(geom, edges.except(id), at)
+        })?;
 
-        let entity = ctx
-            .entities()
-            .get(self.target)
-            .ok_or(CadError::EntityNotFound)?
-            .clone();
-        let Geometry::Line(line) = entity.geom else {
-            return Err(CadError::NotEditable("TRIM は線分にのみ対応しています"));
-        };
-
-        let cutters = cutters_except(ctx, self.target);
-        let keep = trim_line(&line, &cutters, self.at)
-            .ok_or(CadError::NotEditable("切断する交点が見つかりません"))?;
-
+        let mut pieces = Vec::new();
+        let mut firsts = Vec::with_capacity(plans.len());
+        for (id, trimmed) in plans {
+            let original = ctx.entities().get(id).ok_or(CadError::EntityNotFound)?;
+            let mut kept = trimmed.kept.into_iter();
+            let first = (!self.renewed.contains(&id)).then(|| kept.next()).flatten();
+            firsts.push((id, first));
+            pieces.extend(kept.map(|geom| Entity {
+                geom,
+                ..original.clone()
+            }));
+        }
         // 先に作る。作れなければ、まだ何も変えていないうちに失敗する。
-        let pieces = keep
-            .into_iter()
-            .filter(|seg| !seg.is_degenerate())
-            .map(|seg| {
-                let mut piece = entity.clone();
-                piece.geom = Geometry::Line(seg);
-                piece
-            });
         self.created.add_all(ctx, pieces)?;
-
-        let removed = ctx.remove_entity(self.target)?;
-        self.removed = Some((self.target, removed));
+        for (id, first) in firsts {
+            if let Some(geom) = first {
+                let slot = ctx.entity_mut(id)?;
+                self.reshaped
+                    .push((id, std::mem::replace(&mut slot.geom, geom)));
+            } else {
+                self.removed.push((id, ctx.remove_entity(id)?));
+            }
+        }
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.created.remove_all(ctx)?;
-        if let Some((id, entity)) = self.removed.take() {
+        for (id, geom) in self.reshaped.drain(..).rev() {
+            ctx.entity_mut(id)?.geom = geom;
+        }
+        for (id, entity) in self.removed.drain(..).rev() {
             ctx.restore_entity(id, entity)?;
         }
         Ok(())
@@ -178,54 +185,50 @@ impl Command for TrimEntity {
     }
 }
 
-/// 線分を伸ばす（EXTEND）。
+/// 図形の端を、次に交わる所まで伸ばす（EXTEND）。相手は TRIM と同じ。
 #[derive(Debug)]
-pub struct ExtendEntity {
+pub struct ExtendEntities {
     name: &'static str,
-    target: EntityId,
-    /// 伸ばす向きを示す位置（クリックされた点）。
-    at: Point2,
-    /// Undo 用に、実行前の図形を控える。
-    original: Option<Geometry>,
+    picked: Vec<Picked>,
+    /// Undo 用に、実行前の形を控える。
+    originals: Vec<(EntityId, Geometry)>,
 }
 
-impl ExtendEntity {
-    /// 対象と、伸ばす端を示す位置を指定して作る。
+impl ExtendEntities {
+    /// 対象と、伸ばす端の側を示す所を指定して作る。同じ図形を 2 度入れない。
     #[must_use]
-    pub fn new(name: &'static str, target: EntityId, at: Point2) -> Self {
+    pub fn new(name: &'static str, picked: Vec<Picked>) -> Self {
         Self {
             name,
-            target,
-            at,
-            original: None,
+            picked,
+            originals: Vec::new(),
         }
+    }
+
+    /// 1 か所だけ伸ばす。
+    #[must_use]
+    pub fn one(name: &'static str, target: EntityId, at: Point2) -> Self {
+        Self::new(name, vec![(target, vec![at])])
     }
 }
 
-impl Command for ExtendEntity {
+impl Command for ExtendEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let entity = ctx
-            .entities()
-            .get(self.target)
-            .ok_or(CadError::EntityNotFound)?
-            .clone();
-        let Geometry::Line(line) = entity.geom else {
-            return Err(CadError::NotEditable("EXTEND は線分にのみ対応しています"));
-        };
-
-        let cutters = cutters_except(ctx, self.target);
-        let extended = extend_line(&line, &cutters, self.at)
-            .ok_or(CadError::NotEditable("伸ばす先の交点が見つかりません"))?;
-
-        let slot = ctx.entity_mut(self.target)?;
-        self.original = Some(slot.geom.clone());
-        slot.geom = Geometry::Line(extended);
+        self.originals.clear();
+        let plans = plan(ctx, &self.picked, |geom, id, edges, at| {
+            extend(geom, edges.except(id), at)
+        })?;
+        for (id, extended) in plans {
+            let slot = ctx.entity_mut(id)?;
+            self.originals
+                .push((id, std::mem::replace(&mut slot.geom, extended.geom)));
+        }
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        if let Some(geom) = self.original.take() {
-            ctx.entity_mut(self.target)?.geom = geom;
+        for (id, geom) in self.originals.drain(..).rev() {
+            ctx.entity_mut(id)?.geom = geom;
         }
         Ok(())
     }
@@ -237,32 +240,65 @@ impl Command for ExtendEntity {
 
 /// 角を処理する（FILLET / CHAMFER 共通）。
 ///
-/// 2 本の線分を切り詰め、間に図形を 1 つ挟む。
+/// 別々の図形なら、2 本を切り詰めるか延ばして、間に図形を 1 つ挟む（角でつなぐときは挟まない）。
+/// 1 本のポリラインの中の角なら、1 本のまま形を変える。どちらも、元の図形の ID と属性は変わらない。
 #[derive(Debug)]
 pub struct CornerEntities {
     name: &'static str,
-    first: EntityId,
-    second: EntityId,
-    pick1: Point2,
-    pick2: Point2,
+    target: CornerTarget,
     kind: CornerKind,
-    /// Undo 用に、実行前の 2 線分を控える。
+    /// Undo 用に、実行前の形を控える。
     originals: Vec<(EntityId, Geometry)>,
     /// 挟んだ図形。Undo で消し、Redo では同じ ID で作り直す。
     created: Created<Entity>,
 }
 
-/// 角の処理の種類。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CornerKind {
-    /// 半径を指定して丸める。
-    Fillet { radius: f64 },
-    /// 2 つの距離を指定して面取りする。
-    Chamfer { d1: f64, d2: f64 },
+/// どの角を処理するか。
+#[derive(Clone, Copy, Debug)]
+pub enum CornerTarget {
+    /// 指した 2 本の角。同じ図形を 2 回指したら、そのポリラインの中の角。
+    Picked([(EntityId, Point2); 2]),
+    /// ポリラインの角ぜんぶ。
+    Whole(EntityId),
+}
+
+impl CornerTarget {
+    /// どう変わるか。図面は変えない。クリックする前に見せる形も、ここから求める。
+    ///
+    /// # Errors
+    ///
+    /// 図形が無いとき・相手にできないとき・指定した値で成り立つ形が無いとき。
+    pub fn change(&self, entities: &EntityStore, kind: CornerKind) -> Result<corner::CornerChange> {
+        let geom = |id: EntityId| {
+            let e = entities.get(id).ok_or(CadError::EntityNotFound)?;
+            Ok(&e.geom)
+        };
+        match *self {
+            Self::Picked([(a, pick1), (b, pick2)]) if a == b => match geom(a)? {
+                Geometry::Polyline(p) => corner::within(p, pick1, pick2, kind),
+                _ => Err(CadError::NotEditable("同じ図形が 2 回指定されました")),
+            },
+            Self::Picked([(a, pick1), (b, pick2)]) => {
+                corner::between(geom(a)?, geom(b)?, pick1, pick2, kind)
+            }
+            Self::Whole(id) => match geom(id)? {
+                Geometry::Polyline(p) => corner::all_corners(p, kind),
+                _ => Err(CadError::NotEditable("ポリラインを指してください")),
+            },
+        }
+    }
+
+    /// 変える図形。`change` の `first`・`second` の順。
+    fn ids(&self) -> Vec<EntityId> {
+        match *self {
+            Self::Picked([(a, _), (b, _)]) if a != b => vec![a, b],
+            Self::Picked([(id, _), _]) | Self::Whole(id) => vec![id],
+        }
+    }
 }
 
 impl CornerEntities {
-    /// 2 本の線分と、それぞれのクリック位置、処理の種類を指定して作る。
+    /// 2 本と、それぞれのクリック位置、処理の種類を指定して作る。
     #[must_use]
     pub fn new(
         name: &'static str,
@@ -272,76 +308,55 @@ impl CornerEntities {
         pick2: Point2,
         kind: CornerKind,
     ) -> Self {
+        let target = CornerTarget::Picked([(first, pick1), (second, pick2)]);
+        Self::at(name, target, kind)
+    }
+
+    /// どの角かを指定して作る。
+    #[must_use]
+    pub fn at(name: &'static str, target: CornerTarget, kind: CornerKind) -> Self {
         Self {
             name,
-            first,
-            second,
-            pick1,
-            pick2,
+            target,
             kind,
             originals: Vec::new(),
             created: Created::new(),
         }
     }
 
-    /// 適用後に挟まれた図形の ID。適用前は `None`。
+    /// 適用後に挟まれた図形の ID。適用前と、何も挟まなかったときは `None`。
     #[must_use]
     pub fn created(&self) -> Option<EntityId> {
         self.created.first()
-    }
-
-    fn line_of(ctx: &EditCtx<'_>, id: EntityId) -> Result<(Entity, Line)> {
-        let entity = ctx
-            .entities()
-            .get(id)
-            .ok_or(CadError::EntityNotFound)?
-            .clone();
-        match entity.geom {
-            Geometry::Line(l) => Ok((entity, l)),
-            _ => Err(CadError::NotEditable(
-                "FILLET / CHAMFER は線分同士にのみ対応しています",
-            )),
-        }
     }
 }
 
 impl Command for CornerEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         self.originals.clear();
-
-        if self.first == self.second {
-            return Err(CadError::NotEditable("同じ線分が 2 回指定されました"));
+        let change = self.target.change(ctx.entities(), self.kind)?;
+        let ids = self.target.ids();
+        let shapes: Vec<Geometry> = [Some(change.first), change.second]
+            .into_iter()
+            .flatten()
+            .collect();
+        for shape in &shapes {
+            shape.validate()?;
         }
-
-        let (entity1, l1) = Self::line_of(ctx, self.first)?;
-        let (_, l2) = Self::line_of(ctx, self.second)?;
-
-        let (result, bridge): (CornerResult, Geometry) = match self.kind {
-            CornerKind::Fillet { radius } => {
-                let (r, arc) = fillet(&l1, &l2, self.pick1, self.pick2, radius).ok_or(
-                    CadError::NotEditable("この角は指定した半径で丸められません"),
-                )?;
-                (r, Geometry::Arc(arc))
-            }
-            CornerKind::Chamfer { d1, d2 } => {
-                let (r, seg) = chamfer(&l1, &l2, self.pick1, self.pick2, d1, d2).ok_or(
-                    CadError::NotEditable("この角は指定した距離で面取りできません"),
-                )?;
-                (r, Geometry::Line(seg))
-            }
-        };
 
         // 間に挟む図形は 1 本目の属性を引き継ぐ。
         // 先に作る。作れなければ、まだ何も変えていないうちに失敗する。
-        let mut piece = entity1;
-        piece.geom = bridge;
-        self.created.add(ctx, piece)?;
+        let first = ids.first().and_then(|id| ctx.entities().get(*id));
+        let mut piece = first.ok_or(CadError::EntityNotFound)?.clone();
+        if let Some(bridge) = change.bridge {
+            piece.geom = bridge;
+            self.created.add(ctx, piece)?;
+        }
 
-        // 2 線分を切り詰める。
-        for (id, line) in [(self.first, result.first), (self.second, result.second)] {
+        for (id, shape) in ids.into_iter().zip(shapes) {
             let slot = ctx.entity_mut(id)?;
-            self.originals.push((id, slot.geom.clone()));
-            slot.geom = Geometry::Line(line);
+            self.originals
+                .push((id, std::mem::replace(&mut slot.geom, shape)));
         }
         Ok(())
     }
@@ -362,11 +377,10 @@ impl Command for CornerEntities {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::DefinitionTable;
-    use crate::entity::EntityStore;
     use crate::geom::tolerance::eq_len;
+    use crate::geom::Line;
     use crate::group::GroupTable;
-    use crate::layer::{LayerId, LayerTable};
+    use crate::layer::LayerId;
 
     fn new_parts() -> (EntityStore, LayerTable, GroupTable, DefinitionTable) {
         (
@@ -392,103 +406,7 @@ mod tests {
         }
     }
 
-    // ---- trim_line ----
-
-    /// 両側に交点がある部分を切ると、2 本に分断されること。
-    #[test]
-    fn trim_line_between_two_cutters_splits_into_two() {
-        let target = line(0.0, 0.0, 10.0, 0.0);
-        let cutters = vec![
-            Geometry::Line(line(3.0, -1.0, 3.0, 1.0)),
-            Geometry::Line(line(7.0, -1.0, 7.0, 1.0)),
-        ];
-        // 真ん中をクリック。
-        let keep = trim_line(&target, &cutters, Point2::new(5.0, 0.0)).unwrap();
-        assert_eq!(keep.len(), 2, "{keep:?}");
-        assert!(eq_len(keep[0].b.x, 3.0), "{:?}", keep[0]);
-        assert!(eq_len(keep[1].a.x, 7.0), "{:?}", keep[1]);
-    }
-
-    /// 端の側を切ると 1 本だけ残ること。
-    #[test]
-    fn trim_line_at_an_end_keeps_one_piece() {
-        let target = line(0.0, 0.0, 10.0, 0.0);
-        let cutters = vec![Geometry::Line(line(4.0, -1.0, 4.0, 1.0))];
-
-        // 始点側をクリック → 始点から交点までが消える。
-        let keep = trim_line(&target, &cutters, Point2::new(1.0, 0.0)).unwrap();
-        assert_eq!(keep.len(), 1, "{keep:?}");
-        assert!(
-            eq_len(keep[0].a.x, 4.0) && eq_len(keep[0].b.x, 10.0),
-            "{:?}",
-            keep[0]
-        );
-
-        // 終点側をクリック → 交点から終点までが消える。
-        let keep = trim_line(&target, &cutters, Point2::new(9.0, 0.0)).unwrap();
-        assert_eq!(keep.len(), 1, "{keep:?}");
-        assert!(
-            eq_len(keep[0].a.x, 0.0) && eq_len(keep[0].b.x, 4.0),
-            "{:?}",
-            keep[0]
-        );
-    }
-
-    #[test]
-    fn trim_line_without_cutters_is_none() {
-        let target = line(0.0, 0.0, 10.0, 0.0);
-        assert!(trim_line(&target, &[], Point2::new(5.0, 0.0)).is_none());
-        // 交差しないエッジしか無い場合も同じ。
-        let far = vec![Geometry::Line(line(0.0, 5.0, 10.0, 5.0))];
-        assert!(trim_line(&target, &far, Point2::new(5.0, 0.0)).is_none());
-    }
-
-    /// 円を切断エッジにできること。
-    #[test]
-    fn trim_line_works_with_a_circle_cutter() {
-        use crate::geom::Circle;
-        let target = line(-10.0, 0.0, 10.0, 0.0);
-        let cutters = vec![Geometry::Circle(Circle::new(Point2::ORIGIN, 5.0))];
-        let keep = trim_line(&target, &cutters, Point2::ORIGIN).unwrap();
-        assert_eq!(keep.len(), 2, "円の内側を抜くと 2 本: {keep:?}");
-    }
-
-    // ---- extend_line ----
-
-    #[test]
-    fn extend_line_reaches_the_nearest_intersection() {
-        let target = line(0.0, 0.0, 5.0, 0.0);
-        let cutters = vec![
-            Geometry::Line(line(8.0, -1.0, 8.0, 1.0)),
-            Geometry::Line(line(12.0, -1.0, 12.0, 1.0)),
-        ];
-        // 終点側をクリック → 最も近い x=8 まで伸びる。
-        let extended = extend_line(&target, &cutters, Point2::new(4.0, 0.0)).unwrap();
-        assert!(eq_len(extended.b.x, 8.0), "{extended:?}");
-        assert!(eq_len(extended.a.x, 0.0), "始点は動かない");
-    }
-
-    #[test]
-    fn extend_line_can_grow_backwards() {
-        let target = line(5.0, 0.0, 10.0, 0.0);
-        let cutters = vec![Geometry::Line(line(2.0, -1.0, 2.0, 1.0))];
-        // 始点側をクリック。
-        let extended = extend_line(&target, &cutters, Point2::new(6.0, 0.0)).unwrap();
-        assert!(eq_len(extended.a.x, 2.0), "{extended:?}");
-        assert!(eq_len(extended.b.x, 10.0), "終点は動かない");
-    }
-
-    #[test]
-    fn extend_line_without_a_target_is_none() {
-        let target = line(0.0, 0.0, 5.0, 0.0);
-        // 伸ばす先に何も無い。
-        assert!(extend_line(&target, &[], Point2::new(4.0, 0.0)).is_none());
-        // 交点はあるが線分の内側なので伸ばせない。
-        let inside = vec![Geometry::Line(line(2.0, -1.0, 2.0, 1.0))];
-        assert!(extend_line(&target, &inside, Point2::new(4.0, 0.0)).is_none());
-    }
-
-    // ---- TrimEntity ----
+    // ---- TrimEntities ----
 
     #[test]
     fn trim_execute_replaces_the_target_with_the_remaining_pieces() {
@@ -501,12 +419,13 @@ mod tests {
             t
         };
 
-        let mut cmd = TrimEntity::new("TRIM", target, Point2::new(5.0, 0.0));
+        let mut cmd = TrimEntities::one("TRIM", target, Point2::new(5.0, 0.0));
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         cmd.execute(&mut ctx).unwrap();
 
-        assert!(ctx.entities().get(target).is_none(), "元の線分は消える");
-        assert_eq!(cmd.created().len(), 2, "2 本に分断される");
+        let first = geom_line(&ctx.entities().get(target).expect("元の ID が残る").geom);
+        assert_eq!(first, line(0.0, 0.0, 3.0, 0.0));
+        assert_eq!(cmd.created().len(), 1, "2 本目だけが新しい");
         assert_eq!(ctx.entities().len(), 4, "エッジ 2 本 + 破片 2 本");
     }
 
@@ -521,7 +440,7 @@ mod tests {
         };
         let original = e.get(target).unwrap().clone();
 
-        let mut cmd = TrimEntity::new("TRIM", target, Point2::new(1.0, 0.0));
+        let mut cmd = TrimEntities::one("TRIM", target, Point2::new(1.0, 0.0));
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         cmd.execute(&mut ctx).unwrap();
         cmd.undo(&mut ctx).unwrap();
@@ -542,13 +461,14 @@ mod tests {
             ctx.add_entity(line_entity(line(4.0, -1.0, 4.0, 1.0)));
             t
         };
-        let mut cmd = TrimEntity::new("TRIM", target, Point2::new(1.0, 0.0));
+        let mut cmd = TrimEntities::one("TRIM", target, Point2::new(1.0, 0.0));
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
 
         cmd.execute(&mut ctx).unwrap();
         cmd.undo(&mut ctx).unwrap();
         cmd.execute(&mut ctx).unwrap();
-        assert!(ctx.entities().get(target).is_none());
+        let left = geom_line(&ctx.entities().get(target).expect("残る").geom);
+        assert_eq!(left, line(4.0, 0.0, 10.0, 0.0));
     }
 
     #[test]
@@ -560,32 +480,12 @@ mod tests {
             ctx.remove_entity(d).unwrap();
             d
         };
-        let mut cmd = TrimEntity::new("TRIM", dead, Point2::ORIGIN);
+        let mut cmd = TrimEntities::one("TRIM", dead, Point2::ORIGIN);
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         assert_eq!(cmd.execute(&mut ctx), Err(CadError::EntityNotFound));
     }
 
-    /// 線分以外は対象外であることを、はっきりエラーで伝えること。
-    #[test]
-    fn trim_rejects_non_line_geometry() {
-        use crate::geom::Circle;
-        let (mut e, mut l, mut g, mut d) = new_parts();
-        let id = {
-            let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-            ctx.add_entity(Entity::new(
-                Geometry::Circle(Circle::new(Point2::ORIGIN, 5.0)),
-                LayerId::ZERO,
-            ))
-        };
-        let mut cmd = TrimEntity::new("TRIM", id, Point2::new(5.0, 0.0));
-        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
-        assert!(matches!(
-            cmd.execute(&mut ctx),
-            Err(CadError::NotEditable(_))
-        ));
-    }
-
-    // ---- ExtendEntity ----
+    // ---- ExtendEntities ----
 
     #[test]
     fn extend_execute_grows_the_line_and_keeps_its_id() {
@@ -597,7 +497,7 @@ mod tests {
             t
         };
 
-        let mut cmd = ExtendEntity::new("EXTEND", target, Point2::new(4.0, 0.0));
+        let mut cmd = ExtendEntities::one("EXTEND", target, Point2::new(4.0, 0.0));
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         cmd.execute(&mut ctx).unwrap();
 
@@ -617,7 +517,7 @@ mod tests {
         };
         let original = e.get(target).unwrap().geom.clone();
 
-        let mut cmd = ExtendEntity::new("EXTEND", target, Point2::new(4.0, 0.0));
+        let mut cmd = ExtendEntities::one("EXTEND", target, Point2::new(4.0, 0.0));
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         cmd.execute(&mut ctx).unwrap();
         cmd.undo(&mut ctx).unwrap();
@@ -632,7 +532,7 @@ mod tests {
             let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
             ctx.add_entity(line_entity(line(0.0, 0.0, 5.0, 0.0)))
         };
-        let mut cmd = ExtendEntity::new("EXTEND", target, Point2::new(4.0, 0.0));
+        let mut cmd = ExtendEntities::one("EXTEND", target, Point2::new(4.0, 0.0));
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         assert!(matches!(
             cmd.execute(&mut ctx),
@@ -832,5 +732,49 @@ mod tests {
         let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
         cmd.execute(&mut ctx).unwrap();
         assert_eq!(ctx.entities().len(), 3);
+    }
+
+    /// ポリラインの角は、1 本のまま変わる。ID・色はそのままで、図形は増えない。Undo / Redo で行き来できる。
+    /// 角でつなぐときも、線分 2 本のまま何も増えない。
+    #[test]
+    fn a_polyline_corner_keeps_the_entity_and_a_sharp_corner_adds_nothing() {
+        use crate::geom::Polyline;
+        use crate::layer::{AciColor, ColorSpec};
+        let (mut e, mut l, mut g, mut d) = new_parts();
+        let mut ctx = EditCtx::new(&mut e, &mut l, &mut g, &mut d);
+        let rect = Polyline::rectangle(Point2::ORIGIN, Point2::new(40.0, 20.0));
+        let mut entity = Entity::new(Geometry::Polyline(rect), LayerId::ZERO);
+        entity.color = ColorSpec::Aci(AciColor(3));
+        let id = ctx.add_entity(entity.clone());
+        let a = ctx.add_entity(line_entity(line(60.0, 0.0, 70.0, 0.0)));
+        let b = ctx.add_entity(line_entity(line(50.0, 10.0, 50.0, 20.0)));
+        let fillet = CornerKind::Fillet { radius: 4.0 };
+        let sharp = CornerKind::Fillet { radius: 0.0 };
+        let on_sides = [(id, Point2::new(20.0, 0.0)), (id, Point2::new(40.0, 10.0))];
+        let on_lines = [(a, Point2::new(65.0, 0.0)), (b, Point2::new(50.0, 15.0))];
+        for (target, kind, moved, vertices) in [
+            (CornerTarget::Picked(on_sides), fillet, id, Some(5)),
+            (CornerTarget::Whole(id), fillet, id, Some(8)),
+            (CornerTarget::Picked(on_lines), sharp, a, None),
+        ] {
+            let before: Vec<_> = ctx.entities().iter().map(|(i, e)| (i, e.clone())).collect();
+            let mut cmd = CornerEntities::at("T", target, kind);
+            cmd.execute(&mut ctx).unwrap();
+            let after: Vec<_> = ctx.entities().iter().map(|(i, e)| (i, e.clone())).collect();
+            assert_eq!(after.len(), 3, "増えない");
+            assert_ne!(after, before);
+            let changed = ctx.entities().get(moved).unwrap();
+            if let (Some(n), Geometry::Polyline(p)) = (vertices, &changed.geom) {
+                assert_eq!((p.vertex_count(), changed.color), (n, entity.color));
+            }
+            cmd.undo(&mut ctx).unwrap();
+            assert!(ctx
+                .entities()
+                .iter()
+                .eq(before.iter().map(|(i, e)| (*i, e))));
+            cmd.execute(&mut ctx).unwrap();
+            assert!(ctx.entities().iter().eq(after.iter().map(|(i, e)| (*i, e))));
+            cmd.undo(&mut ctx).unwrap();
+        }
     }
 }

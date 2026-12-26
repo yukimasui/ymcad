@@ -13,6 +13,7 @@ LibreCAD / QCAD で開けるかの最終確認の代わりにはならないが�
     python3 tools/validate_dxf_r12.py path/to/drawing.dxf
 """
 
+import cmath
 import math
 import re
 import sys
@@ -154,6 +155,62 @@ def check_texts(records: list) -> list[str]:
     return errors
 
 
+def check_dimensions(records: list) -> list[str]:
+    """寸法が、測る点・絵のブロック・見た目を持ち、絵の数字が、測る点から計算した値と合うこと。"""
+    errors = []
+    styles = {dict(body).get("2", ""): dict(body) for kind, body in records if kind == "DIMSTYLE"}
+    pictures: dict[str, list[str]] = {}
+    block = ""
+    for kind, body in records:
+        attrs = dict(body)
+        if kind == "BLOCK":
+            block = attrs.get("2", "")
+            pictures[block] = []
+        elif kind == "ENDBLK":
+            block = ""
+        elif kind == "TEXT" and block:
+            pictures[block].append(attrs.get("1", ""))
+        if kind != "DIMENSION":
+            continue
+        name = attrs.get("2", "")
+        if not re.fullmatch(r"\*D[0-9]+", name) or name not in pictures or name == block:
+            errors.append(f"寸法の絵のブロックが、寸法より前に無い: {name!r}")
+            continue
+        style = styles.get(attrs.get("3", ""))
+        if style is None:
+            errors.append(f"定義の無い見た目を使う寸法がある: {attrs.get('3')!r}")
+            continue
+        shape = int(attrs.get("70", "-1")) & 7
+        points = {0: (10, 13, 14), 1: (10, 13, 14), 3: (10, 15), 4: (10, 15), 5: (10, 13, 14, 15)}
+        if shape not in points:
+            errors.append(f"寸法の種類 {attrs.get('70')} を ymcad は書かない")
+            continue
+        codes = [str(c + d) for c in (11, *points[shape]) for d in (0, 10)] + ["50"] * (shape == 0)
+        if not all(is_finite_number(attrs.get(c, "")) for c in codes):
+            errors.append(f"寸法 {name} の点か角度が無いか、有限の数値でない: {attrs}")
+            continue
+        at = {c: complex(float(attrs[str(c)]), float(attrs[str(c + 10)])) for c in points[shape]}
+        if shape == 5:
+            start, end, through = (cmath.phase(at[c] - at[15]) for c in (13, 14, 10))
+            sweep = (end - start) % math.tau
+            is_inside = (through - start) % math.tau <= sweep
+            value = math.degrees(sweep if is_inside else math.tau - sweep)
+        else:
+            across = at[14] - at[13] if shape < 2 else at[15] - at[10]
+            if shape == 0:
+                across = (across * cmath.rect(1.0, -math.radians(float(attrs["50"])))).real
+            value = abs(across) * float(style["144"])
+        if "<>" not in attrs.get("1", "<>"):
+            continue
+        shown = " ".join(pictures[name]).replace(",", "")
+        numbers = re.findall(r"[0-9]+(?:\.[0-9]+)?(?:e[0-9]+)?", shown)
+        # 桁の設定は表に無いので、出ている桁の半分までの差を許す。
+        slack = [0.5 * 10.0 ** -len(n.partition(".")[2]) + 1e-6 for n in numbers]
+        if not any(math.isclose(float(n), value, rel_tol=1e-9, abs_tol=s) for n, s in zip(numbers, slack)):
+            errors.append(f"寸法 {name} の絵の数字 {shown!r} が、測った値 {value} と合わない")
+    return errors
+
+
 def check_linetypes(records: list, scale: str | None) -> tuple[list[str], list[str]]:
     """レイヤの線種が定義されていて、定義の刻みの数と合計が合うこと。"""
     errors = []
@@ -238,6 +295,15 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
         if var not in header:
             warnings.append(f"ヘッダ変数 {var} が無い。拒否する読み手がある")
 
+    # 現在レイヤ（$CLAYER）は、レイヤの表にあること。
+    layer_names = [
+        pairs[i + 1][1]
+        for i, pair in enumerate(pairs[:-1])
+        if pair == ("0", "LAYER") and pairs[i + 1][0] == "2"
+    ]
+    if header.get("$CLAYER") not in layer_names:
+        errors.append(f"$CLAYER {header.get('$CLAYER')!r} がレイヤの表に無い")
+
     # 5. R12 に無いエンティティ
     entities = [v for c, v in pairs if c == "0"]
     banned = NOT_IN_R12 & set(entities)
@@ -308,6 +374,7 @@ def validate(path: Path) -> tuple[list[str], list[str], dict]:
     name_errors, blocks = check_names(records)
     linetype_errors, linetypes = check_linetypes(records, header.get("$LTSCALE"))
     errors += name_errors + linetype_errors + check_texts(records)
+    errors += check_dimensions(records)
 
     summary = {
         "lines": len(lines),

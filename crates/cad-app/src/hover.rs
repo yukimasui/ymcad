@@ -14,7 +14,7 @@
 //! # 結果プレビュー（段階 2、ADR-0043）
 //!
 //! 図形を指す段階では、強調する図形をクリックしたら図面がどう変わるか（TRIM で消える部分、
-//! EXTEND で伸びる部分）も求める（`Session::entity_preview`）。境界の列のキャッシュ
+//! EXTEND で伸びる部分）も求める（`Session::entity_preview`）。相手の一覧のキャッシュ
 //! （[`Boundaries`]）もここに持つので、図面を入れ替えたとき（`Hover::new()` で作り直す）に
 //! 索引と一緒に捨てられる。
 //!
@@ -28,13 +28,14 @@
 
 use cad_core::geom::{Aabb, Point2};
 use cad_core::snap::SpatialIndex;
-use cad_core::{Document, EntityId};
+use cad_core::{Document, Entity, EntityId};
 
 use crate::grips::GripGroup;
 use crate::selection::{self, Picker};
 use crate::session::{ClickTarget, PickStage, Session};
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::EntityPreview;
+use crate::trace::Trace;
 
 /// 空間インデックスで候補を絞って拾う。
 ///
@@ -68,12 +69,24 @@ impl PickIndex {
         let area = Aabb::new(pos, pos).expanded(tolerance * 2.0);
         self.index.query(area)
     }
+
+    /// 線分 `a`–`b` と交わりうる候補（なぞって指すとき）。
+    pub fn along(&mut self, doc: &Document, a: Point2, b: Point2) -> Vec<EntityId> {
+        self.refresh(doc);
+        self.index.query(Aabb::new(a, b))
+    }
 }
 
 impl Picker for PickIndex {
-    fn pick(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> {
+    fn pick_usable(
+        &mut self,
+        doc: &Document,
+        pos: Point2,
+        tolerance: f64,
+        usable: &dyn Fn(&Entity) -> bool,
+    ) -> Option<EntityId> {
         let candidates = self.candidates(doc, pos, tolerance);
-        selection::pick_among(doc, candidates, pos, tolerance)
+        selection::pick_among(doc, candidates, pos, tolerance, usable)
     }
 }
 
@@ -102,12 +115,14 @@ pub struct Hover {
     last: Option<(Key, ClickTarget)>,
     /// このフレームで強調するか（カーソルがキャンバスの外・矩形選択中などは偽）。
     shown: bool,
-    /// 結果プレビュー（TRIM / EXTEND）の境界の列のキャッシュ。
+    /// 結果プレビュー（TRIM / EXTEND）の相手の一覧のキャッシュ。
     boundaries: Boundaries,
     /// このフレームの結果プレビュー。
     preview: Option<EntityPreview>,
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。
     refusal: Option<String>,
+    /// クリックする前に知らせること。
+    note: Option<String>,
     /// 計算し直した回数（使い回しのテスト用）。
     #[cfg(test)]
     computed: usize,
@@ -146,6 +161,7 @@ impl Hover {
             self.shown = false;
             self.preview = None;
             self.refusal = None;
+            self.note = None;
             return;
         };
         self.shown = true;
@@ -159,7 +175,9 @@ impl Hover {
             grips: session.grips_enabled(),
             shift,
         };
-        if !self.last.as_ref().is_some_and(|(k, _)| *k == key) {
+        // 点か図形かは、吸い付いている点と実行中のツールの状態でも決まる。
+        let is_fresh = self.last.as_ref().is_some_and(|(k, _)| *k == key);
+        if !is_fresh || session.takes_shapes() {
             let target = session.click_target(pos, tolerance, shift, doc, &mut self.picker);
             self.last = Some((key, target));
             #[cfg(test)]
@@ -168,16 +186,37 @@ impl Hover {
             }
         }
         // 結果プレビューは毎回ツールに聞く。強調する図形が同じでも、実行中のツールが
-        // 替わる（TRIM → EXTEND）と結果が変わるので、上の鍵では使い回せない。
-        // 重いのは境界の列の複製で、そちらは `Boundaries` が（版番号, 対象）で使い回す。
-        self.preview = self
+        // 替わる（TRIM → EXTEND。`Shift` でも）と結果が変わるので、上の鍵では使い回せない。
+        // 重いのは相手の一覧の複製で、そちらは `Boundaries` が版番号で使い回す。
+        let shown = match &self.last {
+            Some((_, target)) => session.entity_preview(target, doc, &mut self.boundaries),
+            None => Ok(None),
+        };
+        (self.preview, self.refusal) = match shown {
+            Ok(preview) => (preview, None),
+            Err(why) => (None, Some(why)),
+        };
+        self.note = self
             .last
             .as_ref()
-            .and_then(|(_, target)| session.entity_preview(target, doc, &mut self.boundaries));
-        self.refusal = self
-            .last
-            .as_ref()
-            .and_then(|(_, target)| session.entity_refusal(target, doc));
+            .and_then(|(_, target)| session.entity_note(target, doc));
+    }
+
+    /// なぞっている間の結果プレビューを決める。強調や理由は出さない（[`Self::update`] に `None` を渡した後に呼ぶ）。
+    pub fn update_trace(
+        &mut self,
+        session: &Session,
+        doc: &Document,
+        trace: &mut Trace,
+        shift: bool,
+    ) {
+        self.preview = trace.preview(session, doc, shift, &mut self.boundaries);
+    }
+
+    /// 乗せている図形をクリックする前に知らせること（一部の角だけが丸まる、など）。
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     /// 乗せている図形を、実行中のコマンドが受け付けない理由。
@@ -186,16 +225,16 @@ impl Hover {
         self.refusal.as_deref()
     }
 
-    /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分）。
+    /// クリックしたら図面がどう変わるか（TRIM で消える部分・EXTEND で伸びる部分・FILLET の弧）。
     ///
-    /// 強調している図形（[`Self::highlighted`]）をクリックした結果。計算できない
-    /// （線分以外・交点が無い等）・強調しない場面では `None`。
+    /// 強調している図形（[`Self::highlighted`]）をクリックした結果か、いまなぞり終えた結果。計算できない
+    /// （使えない図形・交点が無い等）・強調しない場面では `None`。
     #[must_use]
     pub fn entity_preview(&self) -> Option<&EntityPreview> {
-        self.preview.as_ref().filter(|_| self.shown)
+        self.preview.as_ref()
     }
 
-    /// 境界の列のキャッシュ（テスト用）。
+    /// 相手の一覧のキャッシュ（テスト用）。
     #[cfg(test)]
     pub(crate) fn boundaries(&self) -> &Boundaries {
         &self.boundaries
@@ -207,6 +246,15 @@ impl Hover {
     pub fn hovered_grip(&self) -> Option<&GripGroup> {
         match (&self.last, self.shown) {
             (Some((_, ClickTarget::Grip(g))), true) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// クリックしたら指すことになる図形と、その位置。
+    #[must_use]
+    pub fn pointed(&self) -> Option<(EntityId, Point2)> {
+        match (&self.last, self.shown) {
+            (Some((_, ClickTarget::Entity { id, at })), true) => Some((*id, *at)),
             _ => None,
         }
     }

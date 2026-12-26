@@ -7,12 +7,14 @@ pub mod basic;
 pub mod component_ops;
 pub mod edit_ctx;
 pub mod edit_geometry;
+mod follow;
 pub mod group_ops;
 pub mod layer_ops;
 pub mod offset;
 #[cfg(test)]
 mod redo_ids_tests;
 pub mod replace_geometry;
+mod settings_ops;
 pub mod stack;
 pub mod stretch;
 pub mod transform;
@@ -24,13 +26,15 @@ pub use component_ops::{
 };
 pub(crate) use edit_ctx::Created;
 pub use edit_ctx::EditCtx;
-pub use edit_geometry::{CornerEntities, CornerKind, ExtendEntity, TrimEntity};
-pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
-pub use layer_ops::{
-    AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetCurrentLayer, SetLayerProperties,
+pub use edit_geometry::{
+    CornerEntities, CornerKind, CornerTarget, CutEdges, ExtendEntities, Picked, TrimEntities,
 };
+pub use follow::{dimensions_on, FollowDimensions};
+pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
+pub use layer_ops::{AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetLayerProperties};
 pub use offset::OffsetEntities;
 pub use replace_geometry::ReplaceGeometries;
+pub use settings_ops::SetDrawingSettings;
 pub(crate) use stack::Applied;
 pub use stack::UndoStack;
 pub use stretch::StretchEntities;
@@ -74,6 +78,18 @@ pub trait Command: std::fmt::Debug {
 
     /// コマンドラインや Undo 表示に出す名前（`"LINE"`, `"ERASE"` など）。
     fn name(&self) -> &'static str;
+
+    /// **その場で形を変える**図形（作る・消すだけのものは入れない）。[`FollowDimensions`] が、測っている
+    /// 寸法を探すのに使う。既定は空で、寸法は付いてこない。
+    fn reshapes(&self) -> Vec<crate::entity::EntityId> {
+        Vec::new()
+    }
+
+    /// **その場で回す・大きさを変える・裏返す**図形。測っている寸法は付いてこないので、置いていかれる寸法を
+    /// 知らせるのに使う（[`dimensions_on`]）。
+    fn turns(&self) -> Vec<crate::entity::EntityId> {
+        Vec::new()
+    }
 }
 
 /// 複数のコマンドを 1 つの Undo 単位にまとめる。
@@ -117,5 +133,13 @@ impl Command for MacroCommand {
 
     fn name(&self) -> &'static str {
         self.name
+    }
+
+    fn reshapes(&self) -> Vec<crate::entity::EntityId> {
+        self.commands.iter().flat_map(|c| c.reshapes()).collect()
+    }
+
+    fn turns(&self) -> Vec<crate::entity::EntityId> {
+        self.commands.iter().flat_map(|c| c.turns()).collect()
     }
 }

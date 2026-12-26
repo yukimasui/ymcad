@@ -16,8 +16,7 @@ use super::*;
 use crate::editing::ToSave;
 use crate::tools::component::{insert_refusal, InsertTool};
 use cad_core::command::{
-    AddLayer, DeleteLayer, MoveEntitiesToLayer, SetCurrentLayer, SetDefinitionParams,
-    SetInstanceOverride,
+    AddLayer, DeleteLayer, MoveEntitiesToLayer, SetDefinitionParams, SetInstanceOverride,
 };
 use cad_core::component::{resolve_entities, Definition, DefinitionId, ParamDecl, Placement};
 use cad_core::expr::Value;
@@ -178,7 +177,9 @@ const OPS: &[Op] = &[
     ("現在レイヤ", 4, |w| {
         let all: Vec<LayerId> = w.doc.layers().iter().map(|(id, _)| id).collect();
         let layer = w.rng.pick(&all).expect("レイヤ 0 がある");
-        w.panel(Box::new(SetCurrentLayer::new(layer)));
+        w.session.set_current_layer(layer, &mut w.doc);
+        // 1 手にならないので、ここで数える。
+        w.count("現在レイヤ");
     }),
     ("レイヤへ移す", 2, |w| {
         let layer = w.layer();

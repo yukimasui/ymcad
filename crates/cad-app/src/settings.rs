@@ -12,6 +12,7 @@ use cad_core::geom::offset::MAX_DISTANCE;
 use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
 
+use crate::cmdline::history;
 use crate::properties_edit::display_deg;
 use crate::storage;
 use crate::tools::text::{align_name, align_of};
@@ -38,6 +39,8 @@ pub struct Settings {
     pub layer_panel: bool,
     pub properties_panel: bool,
     pub component_panel: bool,
+    /// 画面下の履歴の行数。
+    pub history_rows: u16,
     /// 最大化していないときのウィンドウの幅と高さ [px]。
     pub window_width: f32,
     pub window_height: f32,
@@ -62,6 +65,7 @@ impl Default for Settings {
             layer_panel: false,
             properties_panel: false,
             component_panel: false,
+            history_rows: history::DEFAULT_ROWS,
             window_width: 1280.0,
             window_height: 800.0,
             maximized: false,
@@ -118,7 +122,15 @@ const ITEMS: &[Item] = &[
     switch!("layer_panel", layer_panel),
     switch!("properties_panel", properties_panel),
     switch!("component_panel", component_panel),
+    item!("history_rows", history_rows, parse_rows, |v: u16| v
+        .to_string()),
     switch!("autosave", autosave),
+    item!(
+        "dimensions_follow",
+        tools.dimensions_follow,
+        parse_switch,
+        format_switch
+    ),
     item!(
         "autosave_interval",
         autosave_interval,
@@ -141,19 +153,19 @@ const ITEMS: &[Item] = &[
     item!(
         "fillet_radius",
         tools.fillet_radius,
-        parse_length,
+        parse_length_or_zero,
         |v: f64| v.to_string()
     ),
     item!(
         "chamfer_distance1",
         tools.chamfer_d1,
-        parse_length,
+        parse_length_or_zero,
         |v: f64| v.to_string()
     ),
     item!(
         "chamfer_distance2",
         tools.chamfer_d2,
-        parse_length,
+        parse_length_or_zero,
         |v: f64| v.to_string()
     ),
     item!(
@@ -273,12 +285,16 @@ fn parse_size(text: &str, min: f32) -> Option<f32> {
     text.parse().ok().filter(|v| (min..=MAX_WINDOW).contains(v))
 }
 
-/// 画面（FILLET の `R`・CHAMFER の `D`）と同じく、0 より大きい値だけ。
+fn parse_rows(text: &str) -> Option<u16> {
+    text.parse().ok().filter(|v| history::ROWS.contains(v))
+}
+
+/// 0 より大きい値だけ。
 fn parse_length(text: &str) -> Option<f64> {
     parse_length_or_zero(text).filter(|v| *v > 0.0)
 }
 
-/// 0 以上の値。RECTANGLE の角丸は 0 も使える。OFFSET の距離の 0 は「まだ決めていない」。
+/// 0 以上の値。RECTANGLE の角丸は 0 も使える。FILLET と CHAMFER の 0 は「角をつなぐ」。OFFSET の距離の 0 は「まだ決めていない」。
 fn parse_length_or_zero(text: &str) -> Option<f64> {
     text.parse()
         .ok()
@@ -324,6 +340,12 @@ fn parse(text: &str) -> (Settings, Vec<usize>) {
         if !ok {
             bad.push(i + 1);
         }
+    }
+    // 片方だけ 0 の面取りは無い（画面でも決められない）。手で書いたものは、既定に戻す。
+    let tools = &mut settings.tools;
+    if (tools.chamfer_d1 > 0.0) != (tools.chamfer_d2 > 0.0) {
+        let usual = ToolSettings::default();
+        (tools.chamfer_d1, tools.chamfer_d2) = (usual.chamfer_d1, usual.chamfer_d2);
     }
     (settings, bad)
 }
@@ -484,6 +506,7 @@ mod tests {
             layer_panel: true,
             properties_panel: true,
             component_panel: true,
+            history_rows: 7,
             window_width: 1024.0,
             window_height: 700.5,
             maximized: true,
@@ -492,6 +515,7 @@ mod tests {
                 chamfer_d1: 2.5,
                 chamfer_d2: 1234.0,
                 rectangle_radius: 7.25,
+                dimensions_follow: false,
                 offset_distance: 120.5,
                 offset_corner: OffsetCorner::Round,
                 text: TextSettings {
@@ -517,7 +541,7 @@ mod tests {
     #[test]
     fn broken_lines_fall_back_item_by_item() {
         let text = "ortho = on\nosnap = maybe\nこわれた行\nwindow_width = 1\n\
-                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = 0\n\
+                    fillet_radius = NaN\nchamfer_distance1 = -1\n# 注釈\n\npolar=on\nchamfer_distance2 = -0.1\n\
                     rectangle_radius = -0.5\noffset_distance = -1\noffset_corner = 丸\n";
         let (s, bad) = parse(text);
         assert_eq!(bad, [2, 3, 4, 5, 6, 10, 11, 12, 13]);
@@ -529,6 +553,23 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    /// 半径・距離の 0（角をつなぐ）は覚える。面取りの片方だけの 0 は使えないので、既定に戻す。
+    #[test]
+    fn zero_corner_values_are_kept_unless_only_one_distance_is_zero() {
+        let corners = |text: &str| {
+            let (s, bad) = parse(text);
+            assert!(bad.is_empty(), "{bad:?}");
+            [
+                s.tools.fillet_radius,
+                s.tools.chamfer_d1,
+                s.tools.chamfer_d2,
+            ]
+        };
+        let zeros = "fillet_radius = 0\nchamfer_distance1 = 0\nchamfer_distance2 = 0\n";
+        assert_eq!(corners(zeros), [0.0; 3]);
+        assert_eq!(corners("chamfer_distance2 = 0\n"), [10.0; 3]);
     }
 
     /// スナップの種類は名前で書く。空・知らない名前・書きかけは使わず、1 つも選んでいないのとは区別する。
@@ -557,6 +598,17 @@ mod tests {
         }
         for text in ["4.9", "3601", "0", "-60", "NaN", "inf", "1 分", ""] {
             assert_eq!(parse_interval(text), None, "{text}");
+        }
+    }
+
+    /// 履歴は、見えなくなる行数にも、画面を埋める行数にもしない。
+    #[test]
+    fn history_rows_stay_in_range() {
+        for (text, used) in [("1", 1), ("3", 3), ("30", 30)] {
+            assert_eq!(parse_rows(text), Some(used));
+        }
+        for text in ["0", "31", "-1", "2.5", "三", ""] {
+            assert_eq!(parse_rows(text), None, "{text}");
         }
     }
 

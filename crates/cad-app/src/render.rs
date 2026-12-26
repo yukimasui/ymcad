@@ -19,6 +19,7 @@ use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, EntityId, Geometry};
 
 mod curve;
+mod dimension;
 mod text;
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
@@ -343,6 +344,19 @@ pub fn draw_hover(
     }
 }
 
+/// 1 本目に指した所の印の色。選択色と同じ水色にして、「もう選んだ」と「乗せているだけ」（紫）を分ける。
+const HELD_COLOR: egui::Color32 = SELECTED_COLOR;
+
+/// 実行中のコマンドが覚えている部分（FILLET の 1 本目に指した辺）に、縁取りを敷く。
+///
+/// [`draw_hover`] の**後**、[`draw_entities`] の**前**に呼ぶ。同じ図形に乗せていても隠れず、線の色は変わらない。
+pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: Option<&Geometry>) {
+    if let Some(geom) = held {
+        let stroke = egui::Stroke::new(HOVER_STROKE_PX, HELD_COLOR);
+        draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
+    }
+}
+
 /// 確定前のラバーバンドを描く。
 ///
 /// `doc` が必要なのは、**ラバーバンドにコンポーネントのインスタンスが
@@ -425,6 +439,16 @@ pub fn draw_entity_preview(
     }
 }
 
+/// なぞった跡の線幅 [px]。
+const TRACE_STROKE_PX: f32 = 1.0;
+
+/// なぞって指している間に、通った跡を描く。仮の線なので、ラバーバンドと同じ色。
+pub fn draw_trace(painter: &egui::Painter, vp: &Viewport, path: &[Point2]) {
+    let points = path.iter().map(|p| vp.model_to_screen(*p)).collect();
+    let stroke = egui::Stroke::new(TRACE_STROKE_PX, PREVIEW_COLOR);
+    painter.add(egui::Shape::line(points, stroke));
+}
+
 /// 図形 1 つを、`stroke` と `linetype` で描く。インスタンスは、見えている中身を全部その 1 色で描く。
 pub fn draw_geometry(
     painter: &egui::Painter,
@@ -472,6 +496,7 @@ pub fn draw_geometry(
         Geometry::Circle(c) => curve::draw_circle(painter, vp, c, stroke, linetype),
         Geometry::Arc(a) => curve::draw_arc(painter, vp, a, stroke, linetype),
         Geometry::Text(t) => text::draw_text(painter, vp, t, stroke),
+        Geometry::Dimension(d) => dimension::draw_parts(painter, vp, &d.parts(), stroke),
     }
 }
 
@@ -943,6 +968,15 @@ pub fn draw_polar_guide(painter: &egui::Painter, vp: &Viewport, hit: &PolarHit) 
             1.0,
         ));
     }
+}
+
+/// ほかの図形にそろえていることを示す点線を描く。
+pub fn draw_guide(painter: &egui::Painter, vp: &Viewport, line: &Line) {
+    let Some(shown) = line.clip_to(vp.visible_model_rect()) else {
+        return;
+    };
+    let ends = [vp.model_to_screen(shown.a), vp.model_to_screen(shown.b)];
+    painter.extend(egui::Shape::dotted_line(&ends, POLAR_GUIDE_COLOR, 5.0, 1.0));
 }
 
 /// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。

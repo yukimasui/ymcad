@@ -14,13 +14,13 @@ const LABELS: &[(&str, &str)] = &[
     ("LAYER_ADD", "レイヤの追加"),
     ("LAYER_PROPS", "レイヤの属性の変更"),
     ("LAYER_RENAME", "レイヤ名の変更"),
-    ("LAYER_CURRENT", "現在レイヤの切り替え"),
     ("LAYER_DELETE", "レイヤの削除"),
     ("LAYER_MOVE_ENTITIES", "レイヤの移動"),
     ("PROPERTIES", "プロパティ"),
     ("GRIP", "グリップ編集"),
     ("PSET", "パラメータの値"),
     ("PARAM", "パラメータの宣言"),
+    ("DIMTEXT", "寸法の文字"),
 ];
 
 /// 案内の頭に出す名前。表に無い名前（打って使うコマンド）はそのまま返す。
@@ -39,7 +39,7 @@ mod tests {
     use crate::session::Session;
     use cad_core::command::{
         AddEntities, AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, ReplaceGeometries,
-        SetCurrentLayer, SetLayerProperties,
+        SetLayerProperties,
     };
     use cad_core::geom::{Line, Point2};
     use cad_core::{AciColor, Command, Document, Entity, EntityId, Geometry, LayerId};
@@ -91,7 +91,6 @@ mod tests {
             Box::new(AddLayer::new("A", AciColor::WHITE)),
             Box::new(SetLayerProperties::new(LayerId::ZERO)),
             Box::new(RenameLayer::new(LayerId::ZERO, "A")),
-            Box::new(SetCurrentLayer::new(LayerId::ZERO)),
             Box::new(DeleteLayer::new(LayerId::ZERO)),
             Box::new(MoveEntitiesToLayer::new(Vec::new(), LayerId::ZERO)),
         ];
@@ -172,7 +171,6 @@ mod tests {
                 "レイヤの属性の変更",
             ),
             (Box::new(RenameLayer::new(l1, "壁")), "レイヤ名の変更"),
-            (Box::new(SetCurrentLayer::new(l1)), "現在レイヤの切り替え"),
             (
                 Box::new(MoveEntitiesToLayer::new(vec![id], l1)),
                 "レイヤの移動",

@@ -5,6 +5,7 @@
 //! トレランスのマジックナンバー禁止規約はこのファイルにも適用される。
 
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::FRAC_PI_2;
 
 use cad_core::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, DeleteEntities, InsertInstance,
@@ -18,8 +19,8 @@ use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xlin
 use cad_core::layer::LineType;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{
-    AciColor, ColorSpec, DefinitionId, Document, Entity, EntityId, Geometry, Instance, LayerId,
-    Placement, Text,
+    AciColor, ColorSpec, DefinitionId, DimShape, DimStyle, Dimension, Document, Entity, EntityId,
+    Geometry, Instance, LayerId, Placement, Text,
 };
 
 // ---- 図面を組み立てるヘルパー -------------------------------------------------
@@ -128,18 +129,19 @@ fn pairs(text: &str) -> Vec<(i32, &str)> {
 
 // ---- 前の書き方と同じであること -------------------------------------------------
 
-/// 変える理由の無い図面は、足した `$HANDSEED` のほかは、ADR-0076 より前の書き手とバイト単位で同じ。
+/// 変える理由の無い図面は、足した `$CLAYER`・`$HANDSEED` のほかは、ADR-0076 より前の書き手とバイト単位で同じ。
 #[test]
 fn a_plain_drawing_is_written_as_before() {
     let before = include_str!("data/plain_before_adr0076.dxf");
     let after = write::write_to_string(&plain()).bytes().into_owned();
     let after = String::from_utf8(after).unwrap();
     // 図形は 6 個で、番号は 1 から 6 まで。
-    let (head, tail) = after.split_once("9\n$HANDSEED\n5\n7\n").unwrap();
+    let added = "9\n$CLAYER\n8\n0\n9\n$HANDSEED\n5\n7\n";
+    let (head, tail) = after.split_once(added).unwrap();
     assert_eq!(format!("{head}{tail}"), before);
 }
 
-/// 値を変えていないコンポーネントは、番号（グループコード 5 と `$HANDSEED`）のほかは前と同じ。
+/// 値を変えていないコンポーネントは、番号（グループコード 5 と `$HANDSEED`）と `$CLAYER` のほかは前と同じ。
 #[test]
 fn components_are_written_as_before_except_for_handles() {
     let before = include_str!("data/components_before_adr0076.dxf");
@@ -147,9 +149,35 @@ fn components_are_written_as_before_except_for_handles() {
     let without_handles = |text| {
         let mut pairs = pairs(text);
         pairs.retain(|(code, v)| *code != 5 && *v != "$HANDSEED");
+        if let Some(at) = pairs.iter().position(|(_, v)| *v == "$CLAYER") {
+            assert_eq!(pairs.remove(at + 1), (8, "0"));
+            pairs.remove(at);
+        }
         pairs
     };
     assert_eq!(without_handles(&after), without_handles(before));
+}
+
+/// 現在レイヤは `$CLAYER` に、レイヤの表と同じ書き方の名前で書く。読むと、そのレイヤが現在レイヤになる。
+#[test]
+fn the_current_layer_is_written_as_clayer() {
+    // DXF では、名前の書き方が変わるものも。
+    for name in ["WALL", "壁 outer", "a|é"] {
+        let mut doc = plain();
+        let layer = add_layer(&mut doc, name, 1);
+        doc.set_current_layer(layer).unwrap();
+        let text = write::write_to_string(&doc).text;
+        let pairs = pairs(&text);
+        let at = pairs.iter().position(|(_, v)| *v == "$CLAYER").unwrap();
+        let (code, written) = pairs[at + 1];
+        assert_eq!(code, 8);
+        let listed = pairs.windows(2).any(|w| w == [(0, "LAYER"), (2, written)]);
+        assert!(listed, "{name}: {written}");
+
+        let opened = read::read_from_str(&text).unwrap().document;
+        let current = opened.layers().get(opened.layers().current()).unwrap();
+        assert_eq!(current.color, AciColor(1), "{name}: {}", current.name);
+    }
 }
 
 // ---- 番号（グループコード 5） ---------------------------------------------------
@@ -729,4 +757,277 @@ fn rows_over_the_limit_are_reported() {
         let reported = warnings.iter().any(|w| w.contains("長い行 1 本"));
         assert_eq!(reported, is_long, "{content} {warnings:?}");
     }
+}
+
+// ---- 寸法（ADR-0068） ----------------------------------------------------------
+
+fn dimension(shape: DimShape) -> Dimension {
+    Dimension::new(shape, DimStyle::default())
+}
+
+/// 画面に出る寸法の数字と、その場所・高さ・向き。
+fn labels(doc: &Document) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for geom in shapes(doc).into_iter().flatten() {
+        let text = match geom {
+            Geometry::Dimension(d) => d.parts().text,
+            Geometry::Text(text) => text,
+            _ => continue,
+        };
+        let (at, up) = (text.position, Vec2::from_angle(text.rotation));
+        let numbers = [at.x, at.y, text.height, up.x, up.y];
+        // `-0.000` と `0.000` を分けない。
+        let numbers = numbers.map(|v| format!("{:.5}", v + 0.0).replace("-0.00000", "0.00000"));
+        out.push((text.content, numbers.join(" ")));
+    }
+    out
+}
+
+/// (`x`, 0) から幅 50 の、水平な寸法。
+fn width_50(x: f64) -> Dimension {
+    dimension(DimShape::Linear {
+        a: p(x, 0.0),
+        b: p(x + 50.0, 0.0),
+        angle: Some(0.0),
+        line_at: p(x, 10.0),
+    })
+}
+
+fn boxed(d: Dimension) -> Geometry {
+    Geometry::Dimension(Box::new(d))
+}
+
+/// 書き出したファイルの `kind` ごとのグループコードと値。
+fn records(file: &str, kind: &str) -> Vec<HashMap<i32, String>> {
+    let mut found: Vec<HashMap<i32, String>> = Vec::new();
+    let mut is_in = false;
+    for (code, value) in pairs(file) {
+        if code == 0 {
+            is_in = value == kind;
+            if is_in {
+                found.push(HashMap::new());
+            }
+        } else if is_in {
+            found.last_mut().unwrap().insert(code, value.to_owned());
+        }
+    }
+    found
+}
+
+/// 測る点と種類を書くので、ほかの CAD でも寸法として読める。同じ見た目は 1 つの `DIMSTYLE` を使う。
+#[test]
+fn dimensions_are_written_with_their_points_and_style() {
+    let (vertex, a, b) = (p(0.0, 0.0), p(20.0, 0.0), p(0.0, 20.0));
+    let mut noted = width_50(0.0);
+    noted.text = Some("4-<> 穴\nあけ".to_owned());
+    noted.text_at = Some(p(10.0, 10.0));
+    let mut large = dimension(DimShape::Radius {
+        center: p(1.0, 2.0),
+        on: p(11.0, 2.0),
+    });
+    large.style.scale = 100.0;
+    let angular = |arc_at| {
+        dimension(DimShape::Angular {
+            vertex,
+            a,
+            b,
+            arc_at,
+        })
+    };
+    let dims = [
+        noted,
+        dimension(DimShape::Linear {
+            a: p(0.0, 0.0),
+            b: p(30.0, 40.0),
+            angle: None,
+            line_at: p(-8.0, 6.0),
+        }),
+        large,
+        dimension(DimShape::Diameter {
+            center: p(1.0, 2.0),
+            on: p(11.0, 2.0),
+        }),
+        angular(p(10.0, 10.0)),
+        angular(p(-10.0, -10.0)),
+    ];
+    let mut doc = Document::new();
+    let entities = dims.map(|d| Entity::new(boxed(d), LayerId::ZERO));
+    doc.apply(Box::new(AddEntities::many("TEST", entities.to_vec())))
+        .unwrap();
+    let report = write::write_to_string(&doc);
+    let found = records(&report.text, "DIMENSION");
+    let kinds: Vec<&str> = found.iter().map(|d| d[&70].as_str()).collect();
+    assert_eq!(kinds, ["128", "1", "4", "3", "5", "5"]);
+    let blocks: Vec<&str> = found.iter().map(|d| d[&2].as_str()).collect();
+    assert_eq!(blocks, ["*D1", "*D2", "*D3", "*D4", "*D5", "*D6"]);
+    let styles: Vec<&str> = found.iter().map(|d| d[&3].as_str()).collect();
+    assert_eq!(
+        styles,
+        ["YMCAD", "YMCAD", "YMCAD_2", "YMCAD", "YMCAD", "YMCAD"]
+    );
+    assert_eq!(found[0][&1], "4-<> 穴\\Pあけ");
+    assert!(!found[1].contains_key(&1), "値は測らせる");
+    for (at, code, want) in [
+        (0, 10, p(50.0, 10.0)),
+        (0, 14, p(50.0, 0.0)),
+        (1, 10, p(22.0, 46.0)),
+        (1, 13, p(0.0, 0.0)),
+        (2, 10, p(1.0, 2.0)),
+        (2, 15, p(11.0, 2.0)),
+        (3, 10, p(-9.0, 2.0)),
+        (3, 15, p(11.0, 2.0)),
+        // 角度は、弧の始まりの側から反時計回りに書く。
+        (4, 13, a),
+        (4, 14, b),
+        (5, 13, b),
+        (5, 14, a),
+    ] {
+        let got = point(&found[at], code);
+        assert!(got.eq_tol(want), "{at} の {code}: {got:?}");
+    }
+    let table = records(&report.text, "DIMSTYLE");
+    let scales = table.iter().map(|s| s[&40].parse::<f64>().unwrap());
+    assert_eq!(scales.collect::<Vec<_>>(), [1.0, 100.0]);
+    assert!(report.warnings.iter().any(|w| w.contains("寸法 6 個")));
+
+    // 絵のブロックには、画面と同じ線が入っている。
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    let (before, after) = (doc.bbox(), loaded.bbox());
+    assert!(eq_len(before.min.x, after.min.x) && eq_len(before.max.y, after.max.y));
+}
+
+/// 倍率つきで置いたコンポーネント（入れ子も）の中の寸法が、画面と同じ数字と文字の大きさになる。
+#[test]
+fn dimensions_in_scaled_components_look_the_same() {
+    let mut doc = Document::new();
+    let inner = define(&mut doc, "in", vec![boxed(width_50(0.0))], vec![], &[]);
+    let at = |x, scale| Placement::new(p(x, 0.0), 0.3, scale, false).unwrap();
+    let nested = vec![
+        instance(inner, at(0.0, 3.0), &[]),
+        instance(inner, at(200.0, 0.5), &[]),
+        line(p(0.0, 0.0), p(1.0, 0.0)),
+    ];
+    let outer = define(&mut doc, "out", nested, vec![], &[]);
+    for placed in [
+        instance(outer, at(0.0, 1.0), &[]),
+        instance(outer, at(500.0, 2.0), &[]),
+        instance(inner, at(900.0, 1.0), &[]),
+        instance(inner, at(900.0, 6.0), &[]),
+    ] {
+        let entity = Entity::new(placed, LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+            .unwrap();
+    }
+    let before = labels(&doc);
+    let values: Vec<&str> = before.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(values, ["150", "25", "300", "50", "50", "300"]);
+    let report = write::write_to_string(&doc);
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    let after = labels(&loaded);
+    let content = |list: &[(String, String)]| -> Vec<String> {
+        list.iter().map(|(v, _)| v.clone()).collect()
+    };
+    assert_eq!(content(&before), content(&after));
+    assert_eq!(before, after);
+}
+
+/// 回して置いたコンポーネントの中の数字も、開き直すと画面と同じ場所・同じ向きになる（逆さまの 66 は 99 に
+/// 読める）。絵の変わらない向きでは、ブロックを増やさない。
+#[test]
+fn dimensions_in_turned_components_read_the_same_way() {
+    let mut doc = Document::new();
+    let mut radius = dimension(DimShape::Radius {
+        center: p(0.0, 0.0),
+        on: p(4.0, 0.0),
+    });
+    radius.text_at = Some(p(9.0, 5.0));
+    let flat = define(&mut doc, "flat", vec![boxed(width_50(0.0))], vec![], &[]);
+    let leader = define(&mut doc, "leader", vec![boxed(radius)], vec![], &[]);
+    let at = |x, turn: f64, scale, flipped| {
+        Placement::new(p(x, 0.0), turn.to_radians(), scale, flipped).unwrap()
+    };
+    let nested = vec![
+        instance(flat, at(0.0, 170.0, 1.0, false), &[]),
+        instance(leader, at(60.0, 0.0, 1.0, false), &[]),
+    ];
+    let outer = define(&mut doc, "outer", nested, vec![], &[]);
+    let turns = [
+        0.0, 20.0, 89.0, 90.0, 91.0, 170.0, 180.0, 269.0, 270.0, 271.0,
+    ];
+    let mut x = 0.0;
+    let mut place = |doc: &mut Document, definition, turn, scale, flipped| {
+        x += 500.0;
+        let geom = instance(definition, at(x, turn, scale, flipped), &[]);
+        let entity = Entity::new(geom, LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+            .unwrap();
+    };
+    for turn in turns {
+        place(&mut doc, flat, turn, 1.0, false);
+    }
+    let blocks = |doc: &Document| {
+        let file = write::write_to_string(doc).text;
+        let names = records(&file, "BLOCK").into_iter().map(|b| b[&2].clone());
+        names.filter(|n| n.starts_with("FLAT")).collect::<Vec<_>>()
+    };
+    let is_same_when_opened = |doc: &Document| {
+        let report = write::write_to_string(doc);
+        let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+        assert_eq!(labels(doc), labels(&loaded));
+    };
+    is_same_when_opened(&doc);
+    assert_eq!(blocks(&doc), ["FLAT", "FLAT_R180"]);
+    for turn in turns {
+        place(&mut doc, leader, turn, 1.0, false);
+        place(&mut doc, outer, turn, 2.0, false);
+    }
+    is_same_when_opened(&doc);
+
+    // 反転したものは、ほかの CAD では字が裏返るので向きを直さない。数字は残らず書く。
+    for turn in turns {
+        place(&mut doc, outer, turn, 2.0, true);
+    }
+    let report = write::write_to_string(&doc);
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    let numbers = |doc: &Document| labels(doc).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(numbers(&doc), numbers(&loaded));
+}
+
+/// 横と縦の寸法がある部品を 10 度ずつ回して並べても、ブロックは違う絵の数（4 つ）だけ。
+#[test]
+fn turned_components_with_the_same_picture_share_a_block() {
+    let mut doc = Document::new();
+    let upright = dimension(DimShape::Linear {
+        a: p(0.0, 0.0),
+        b: p(0.0, 30.0),
+        angle: Some(FRAC_PI_2),
+        line_at: p(-10.0, 0.0),
+    });
+    let both = vec![boxed(width_50(0.0)), boxed(upright)];
+    let part = define(&mut doc, "part", both, vec![], &[]);
+    let inside = Placement::new(p(5.0, 5.0), 0.0, 1.0, false).unwrap();
+    let nested = define(
+        &mut doc,
+        "nest",
+        vec![instance(part, inside, &[])],
+        vec![],
+        &[],
+    );
+    for step in 0..36 {
+        let turn = (10.0 * f64::from(step)).to_radians();
+        for (y, definition) in [(0.0, part), (500.0, nested)] {
+            let at = Placement::new(p(200.0 * f64::from(step), y), turn, 1.0, false).unwrap();
+            let entity = Entity::new(instance(definition, at, &[]), LayerId::ZERO);
+            doc.apply(Box::new(AddEntities::one("INSERT", entity)))
+                .unwrap();
+        }
+    }
+    let report = write::write_to_string(&doc);
+    for name in ["PART", "NEST"] {
+        let blocks = records(&report.text, "BLOCK").into_iter();
+        let count = blocks.filter(|b| b[&2].starts_with(name)).count();
+        assert_eq!(count, 4, "{name}");
+    }
+    let loaded = read::read_from_bytes(&report.bytes()).unwrap().0.document;
+    assert_eq!(labels(&doc), labels(&loaded));
 }

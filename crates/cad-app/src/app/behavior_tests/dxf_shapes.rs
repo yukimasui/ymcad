@@ -20,13 +20,19 @@ const ON_ELLIPSE: Point2 = Point2 { x: 100.0, y: 50.0 };
 /// 寸法の、補助線 2 本・寸法線・矢印 2 つ・数字。
 const PARTS: usize = 6;
 
+/// 開いて、作図領域に重なった長い知らせ（ADR-0059）を閉じる。
+fn open_and_read(h: &mut Harness<'_, CadApp>, path: &std::path::Path) {
+    open(h, path);
+    h.run_steps(8);
+    press(h, egui::Key::Escape);
+}
+
 /// [`write_dxf_with_shapes`] の図面を開く。
 fn opened(dir: &TempDir) -> Harness<'static, CadApp> {
     let path = dir.join("板.dxf");
     write_dxf_with_shapes(&path);
     let mut h = app();
-    open(&mut h, &path);
-    h.run_steps(8);
+    open_and_read(&mut h, &path);
     h
 }
 
@@ -119,8 +125,7 @@ fn an_attribute_moves_with_its_part() {
     let shapes = section("ENTITIES", &format!("{insert}{attrib}"));
     std::fs::write(&path, section("BLOCKS", &block) + &shapes + "0\nEOF\n").expect("書ける");
     let mut h = app();
-    open(&mut h, &path);
-    h.run_steps(8);
+    open_and_read(&mut h, &path);
 
     click_model(&mut h, Point2::new(20.0, 0.0));
     assert_eq!(selected(&h).len(), 2, "部品と文字");
@@ -259,8 +264,7 @@ fn a_dimension_stays_whole_in_ymc() {
     let path = dir.join("板.ymc");
     cad_core::native::write::write_to_file(&h.state().doc, &path).expect("書ける");
     let mut h = app();
-    open(&mut h, &path);
-    h.run_steps(8);
+    open_and_read(&mut h, &path);
     click_model(&mut h, ON_DIMENSION);
     assert_eq!(selected(&h).len(), PARTS);
     assert_eq!(lines_of(&h, LineKind::Warning), Vec::<String>::new());
@@ -388,8 +392,7 @@ fn opened_with_a_part(dir: &TempDir) -> (Harness<'static, CadApp>, Point2) {
     let insert = "2\nENTITIES\n0\nINSERT\n8\n0\n2\nPART\n10\n0\n20\n-60\n";
     std::fs::write(&path, text.replacen("2\nENTITIES\n", insert, 1)).expect("書ける");
     let mut h = app();
-    open(&mut h, &path);
-    h.run_steps(8);
+    open_and_read(&mut h, &path);
     (h, Point2::new(ON_DIMENSION.x, ON_DIMENSION.y - 60.0))
 }
 
@@ -462,8 +465,7 @@ fn a_construction_line_is_told_before_overwriting() {
     let text = format!("0\nSECTION\n2\nENTITIES\n{xline}0\nENDSEC\n0\nEOF\n");
     std::fs::write(&path, &text).expect("書ける");
     let mut h = app();
-    open(&mut h, &path);
-    h.run_steps(8);
+    open_and_read(&mut h, &path);
     let shapes: Vec<_> = h.state().doc.entities().iter().collect();
     assert!(matches!(shapes[..], [(_, e)] if matches!(e.geom, Geometry::Xline(_))));
     // 開いた時点では何も変わっていないので、警告はしない。上書きしたときのことだけ言う。
@@ -537,8 +539,7 @@ fn exploding_a_dimension_tells_what_is_hidden() {
     }
     std::fs::write(&path, text).expect("書ける");
     let mut h = app();
-    open(&mut h, &path);
-    h.run_steps(8);
+    open_and_read(&mut h, &path);
     click_model(&mut h, ON_DIMENSION);
     assert_eq!(selected(&h).len(), PARTS + 1, "前提: 印の部品もある");
     run(&mut h, "X");

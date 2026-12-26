@@ -86,13 +86,24 @@ const CREATING: &[Case] = &[
         },
     },
     Case {
-        command: "TrimEntity",
+        command: "TrimEntities",
         build: |ctx| {
             let target = ctx.add_entity(segment(p(0.0, 0.0), p(10.0, 0.0)));
             ctx.add_entity(segment(p(3.0, -1.0), p(3.0, 1.0)));
             ctx.add_entity(segment(p(7.0, -1.0), p(7.0, 1.0)));
             // 真ん中を抜くので 2 本になる。
-            Box::new(TrimEntity::new("TEST", target, p(5.0, 0.0)))
+            Box::new(TrimEntities::one("TEST", target, p(5.0, 0.0)))
+        },
+    },
+    // 残りを全部新しい図形にして、元の図形は取り除く。
+    Case {
+        command: "TrimEntities",
+        build: |ctx| {
+            let target = ctx.add_entity(segment(p(0.0, 0.0), p(10.0, 0.0)));
+            ctx.add_entity(segment(p(3.0, -1.0), p(3.0, 1.0)));
+            ctx.add_entity(segment(p(7.0, -1.0), p(7.0, 1.0)));
+            let cut = TrimEntities::one("TEST", target, p(5.0, 0.0));
+            Box::new(cut.with_new_ids(vec![target]))
         },
     },
     Case {
@@ -179,7 +190,8 @@ const OTHERS: &[(&str, &[&str])] = &[
     (
         "既にある物の中身を変えるだけで、作らない",
         &[
-            "ExtendEntity",
+            "ExtendEntities",
+            "FollowDimensions",
             "MirrorEntities",
             "MoveEntities",
             "MoveEntitiesToLayer",
@@ -188,9 +200,9 @@ const OTHERS: &[(&str, &[&str])] = &[
             "RotateEntities",
             "ScaleEntities",
             "SetBinding",
-            "SetCurrentLayer",
             "SetDefinitionContents",
             "SetDefinitionParams",
+            "SetDrawingSettings",
             "SetInstanceOverride",
             "SetLayerProperties",
             "StretchEntities",
@@ -323,13 +335,7 @@ fn later_command(id: Id) -> Box<dyn Command> {
         Id::Layer(id) => {
             let mut on_the_layer = line(3.0);
             on_the_layer.layer = id;
-            Box::new(MacroCommand::new(
-                "LATER",
-                vec![
-                    Box::new(SetCurrentLayer::new(id)),
-                    Box::new(AddEntities::one("LATER", on_the_layer)),
-                ],
-            ))
+            Box::new(AddEntities::one("LATER", on_the_layer))
         }
         Id::Group(id) => Box::new(Ungroup::new("LATER", id)),
         Id::Definition(id) => Box::new(InsertInstance::new("LATER", id, PLACED, LayerId::ZERO)),

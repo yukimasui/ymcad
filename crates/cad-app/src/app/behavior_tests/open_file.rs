@@ -641,47 +641,27 @@ fn maximize_is_requested_after_the_first_frame_and_not_overwritten_before_it_wor
     assert!(text.contains("window_maximized = on"), "{text}");
 }
 
-/// 開いた案内（警告が何行も出る）で作図領域が縮んでも、縦長の図面が全部見える。
+/// 開いた直後にウィンドウの大きさが変わっても（後から効く最大化など）、図面が真ん中に全部見える。
 #[test]
-fn a_tall_drawing_stays_fitted_when_the_history_grows() {
+fn a_tall_drawing_stays_fitted_when_the_window_changes_late() {
     let dir = TempDir::new("fit_tall");
     let path = dir.join("tall.dxf");
     let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
     text.push_str("0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n5000\n");
-    for kind in [
-        "TEXT",
-        "MTEXT",
-        "DIMENSION",
-        "HATCH",
-        "ELLIPSE",
-        "SPLINE",
-        "POINT",
-        "SOLID",
-        "TRACE",
-        "3DFACE",
-        "ATTDEF",
-        "LEADER",
-        "MLINE",
-        "RAY",
-        "VIEWPORT",
-    ] {
-        text.push_str(&format!("0\n{kind}\n8\n0\n"));
-    }
     text.push_str("0\nENDSEC\n0\nEOF\n");
     std::fs::write(&path, text).expect("書ける");
-    let mut h = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(640.0, 480.0))
-        .build_eframe(|_cc| CadApp::new(None));
-    h.run_steps(super::SETTLE);
-    let before = h.state().viewport.rect().height();
-    open(&mut h, &path);
-    h.run_steps(8);
-    assert!(
-        h.state().viewport.rect().height() < before,
-        "前提: 作図領域が縮んだ"
-    );
-    assert_fitted(&h, h.state().doc.bbox());
-    assert!(h.state().fit_after_open.is_none(), "1 秒ほどで終わる");
+    for late in [egui::vec2(1600.0, 1000.0), egui::vec2(640.0, 480.0)] {
+        let mut h = app();
+        h.state_mut().open_path(&path);
+        h.run_steps(2);
+        h.set_size(late);
+        h.run_steps(8);
+        assert_fitted(&h, h.state().doc.bbox());
+        let view = &h.state().viewport;
+        let middle = view.model_to_screen(h.state().doc.bbox().center());
+        assert!(middle.distance(view.rect().center()) < 1.0, "{middle:?}");
+        assert!(h.state().fitting.is_none(), "1 秒ほどで終わる");
+    }
 }
 
 /// 全体表示の最中に利用者が操作したら、合わせ直さない。
@@ -693,9 +673,9 @@ fn user_input_ends_the_fitting() {
     let mut h = app();
     h.state_mut().open_path(&path);
     h.step();
-    assert!(h.state().fit_after_open.is_some(), "前提");
+    assert!(h.state().fitting.is_some(), "前提");
     super::frame(&mut h, super::key(egui::Key::F8));
-    assert!(h.state().fit_after_open.is_none());
+    assert!(h.state().fitting.is_none());
 }
 
 /// 未保存確認の「保存する」の結果（DXF の警告を含む）は、続きの操作の後も履歴に残る。

@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use super::{Command, Created, EditCtx};
 use crate::component::{self, DefinitionTable};
+use crate::dimension::DimFill;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::{Polyline, Segment};
@@ -161,7 +162,8 @@ impl Command for Ungroup {
     }
 }
 
-/// ポリラインを線分と円弧の集合へ、インスタンスを定義の中身へ、文字を字の線（ポリライン）へ分解する。
+/// ポリラインを線分と円弧の集合へ、インスタンスを定義の中身へ、文字を字の線（ポリライン）へ、寸法を
+/// 線・円弧・矢印の輪郭・文字へ分解する。
 ///
 /// 分解できない要素（線分・円・円弧・作図線と、全部の頂点が重なったポリライン）は素通しする。
 /// レイヤ・色・グループ所属は元の要素から引き継ぐ。
@@ -227,21 +229,42 @@ impl ExplodeEntities {
                 contents
             }
             // 属性は、ポリラインと同じく元の要素から引き継ぐ。
-            Geometry::Text(t) => t
-                .strokes()
-                .into_iter()
-                .map(|points| Entity {
-                    geom: Geometry::Polyline(Polyline::new(points, false)),
-                    ..*entity
-                })
-                // ごく小さな文字の、長さが 0 とみなされる線は図面に入れない。
-                .filter(|e| e.geom.validate().is_ok())
-                .collect(),
+            Geometry::Text(t) => pieces_like(
+                entity,
+                t.strokes()
+                    .into_iter()
+                    .map(|points| Geometry::Polyline(Polyline::new(points, false))),
+            ),
+            // 文字は文字のまま残す。もう 1 回分解すれば線になる。
+            Geometry::Dimension(d) => {
+                let parts = d.parts();
+                let lines = parts.lines.into_iter().map(Geometry::Line);
+                let arcs = parts.arcs.into_iter().map(Geometry::Arc);
+                // 塗る図形はまだ無いので、輪郭にする。
+                let fills = parts.fills.into_iter().map(|fill| match fill {
+                    DimFill::Triangle(points) => {
+                        Geometry::Polyline(Polyline::new(points.to_vec(), true))
+                    }
+                    DimFill::Disc(circle) => Geometry::Circle(circle),
+                });
+                let text = std::iter::once(Geometry::Text(parts.text));
+                pieces_like(entity, lines.chain(arcs).chain(fills).chain(text))
+            }
             Geometry::Line(_) | Geometry::Circle(_) | Geometry::Arc(_) | Geometry::Xline(_) => {
                 Vec::new()
             }
         }
     }
+}
+
+/// `geoms` を、`entity` と同じレイヤ・色・グループの図形にする。
+///
+/// ごく小さな文字の線など、長さが 0 とみなされるものは図面に入れない。
+fn pieces_like(entity: &Entity, geoms: impl Iterator<Item = Geometry>) -> Vec<Entity> {
+    geoms
+        .filter(|geom| geom.validate().is_ok())
+        .map(|geom| Entity { geom, ..*entity })
+        .collect()
 }
 
 impl Command for ExplodeEntities {

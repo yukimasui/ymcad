@@ -26,14 +26,16 @@
 from __future__ import annotations
 
 import argparse
+import math
 import struct
 import sys
 import unicodedata
+from decimal import Decimal
 from pathlib import Path
 
 # crates/cad-core/src/native/mod.rs と一致していること。
 MAGIC = b"YMCAD\x1a\0\0"
-MAX_KNOWN_VERSION = 5
+MAX_KNOWN_VERSION = 6
 # コンポーネント定義セクションが入った最初の版。
 VERSION_WITH_COMPONENTS = 2
 # パラメータと束縛が入った最初の版。
@@ -42,6 +44,10 @@ VERSION_WITH_PARAMS = 3
 VERSION_WITH_BULGES = 4
 # 文字（図形の種類 7 と、束縛スロット 21〜24）が入った最初の版。
 VERSION_WITH_TEXT = 5
+# 寸法（図形の種類 8）が入った最初の版。
+VERSION_WITH_DIMENSIONS = 6
+# 図面の設定（現在レイヤと、これから置く寸法の見た目）が入った最初の版。
+VERSION_WITH_SETTINGS = 6
 
 KIND_NAMES = {
     0: "line",
@@ -52,12 +58,27 @@ KIND_NAMES = {
     5: "instance",
     6: "polyline_arcs",  # 円弧の区間（ふくらみ）を 1 つでも持つポリライン
     7: "text",
+    8: "dimension",
 }
 # 束縛スロットの最後の番号。
 LAST_SLOT = 20
 LAST_SLOT_WITH_TEXT = 24
+# 寸法の種類ごとの、点の数（長さは a・b・寸法線、半径と直径は中心・円の上、角度は頂点・a・b・円弧）。
+DIM_POINT_COUNT = {0: 3, 1: 2, 2: 2, 3: 4}
+DIM_LINEAR = 0
+# 値の前と後に付く記号。
+DIM_SYMBOLS = {0: ("", ""), 1: ("R", ""), 2: ("φ", ""), 3: ("", "°")}
+# これ以上の数は指数で書く。Rust 側の DimStyle::format の TOO_LARGE と揃える。
+DIM_TOO_LARGE = 1e15
+MAX_DIM_ARROW = 4
+MAX_DIM_DECIMALS = 8
+# 末尾の 0 を消す | 3 桁ごとに区切る。
+DIM_KNOWN_FLAGS = 0b11
 # 文字の中身の字数の上限。
 MAX_TEXT_CHARS = 100_000
+# 長さを 0 とみなす幅。Rust 側の geom/tolerance.rs の EPS_LEN / EPS_REL と揃える。
+EPS_LEN = 1e-9
+EPS_REL = 1e-12
 LINETYPE_NAMES = {0: "continuous", 1: "dashed", 2: "center", 3: "hidden"}
 
 COLOR_BY_LAYER = 0
@@ -100,7 +121,7 @@ MAX_FUNC2 = 3
 MAX_EXPR_DEPTH = 64
 
 # 図形ごとの固定長ペイロードに含まれる f64 の個数。
-# polyline・polyline_arcs・instance・text は可変長なので別扱い。
+# polyline・polyline_arcs・instance・text・dimension は可変長なので別扱い。
 FIXED_F64_COUNT = {0: 4, 1: 3, 2: 5, 3: 4}
 
 
@@ -151,8 +172,8 @@ class Cursor:
         return len(self.data) - self.pos
 
 
-def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
-    """形式を検査し、図形種別ごとの件数を返す。"""
+def validate(data: bytes, verbose: bool = False) -> tuple[dict[str, int], str | None, float | None]:
+    """形式を検査し、図形種別ごとの件数と、現在レイヤの名前（v5 までは None）を返す。"""
     c = Cursor(data)
 
     magic = c.take(len(MAGIC))
@@ -302,6 +323,26 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
             )
     check_acyclic(definition_names, references)
 
+    # ---- 形式 v6 以降: 図面の設定 ----
+    current_layer = None
+    dim_scale = None
+    if version >= VERSION_WITH_SETTINGS:
+        index = c.u32()
+        if index >= layer_count:
+            raise ValidationError(
+                f"現在レイヤの参照が範囲外 {index}（レイヤ数 {layer_count}）"
+            )
+        current_layer = layer_names[index]
+        if verbose:
+            print(f"  現在レイヤ {current_layer!r}")
+        if read_option(c, "図面の設定", "見た目"):
+            style, _ = read_dim_style(c, "図面の設定")
+            if not all(math.isfinite(v) for v in style):
+                raise ValidationError(f"図面の設定（寸法）: 有限でない数があります（{style}）")
+            dim_scale = style[2]
+            if verbose:
+                print(f"  寸法の尺度 {dim_scale}")
+
     # ---- 最も効く検査: 末尾でぴったり尽きること ----
     if c.remaining() != 0:
         raise ValidationError(
@@ -319,7 +360,7 @@ def validate(data: bytes, verbose: bool = False) -> dict[str, int]:
 
     if verbose:
         print(f"エンティティ {entity_count} 件（定義の中身を含む内訳）: {counts}")
-    return counts
+    return counts, current_layer, dim_scale
 
 
 def check_acyclic(names: list[str], references: list[set[int]]) -> None:
@@ -452,6 +493,142 @@ def read_text(c: Cursor, where: str, version: int) -> list[float]:
     return [x, y, rotation, *sizes.values()]
 
 
+def read_option(c: Cursor, where: str, what: str) -> bool:
+    """値の有無のタグ。"""
+    tag = c.u8()
+    if tag not in (OPTION_NONE, OPTION_SOME):
+        raise ValidationError(f"{where}（寸法）: {what}の有無が 0/1 ではありません（{tag}）")
+    return tag == OPTION_SOME
+
+
+def read_dim_style(c: Cursor, where: str) -> tuple[list[float], tuple[int, int, int]]:
+    """寸法の見た目を読んで検査する。返すのは、有限でなければならない数の並びと、(桁, 角度の桁, フラグ)。"""
+    text, arrow, offset, overrun, gap, scale, factor = (c.f64() for _ in range(7))
+    sizes = {"文字の高さ": text, "矢印の大きさ": arrow, "尺度": scale, "倍率": factor}
+    for name, value in sizes.items():
+        if not value > 0.0:
+            raise ValidationError(f"{where}（寸法）: {name}が正ではありません（{value}）")
+    for name, value in {"離れ": offset, "出": overrun, "文字の離れ": gap}.items():
+        if not value >= 0.0:
+            raise ValidationError(f"{where}（寸法）: {name}が負です（{value}）")
+    arrow_shape, decimals, angle_decimals, flags = (c.u8() for _ in range(4))
+    if arrow_shape > MAX_DIM_ARROW:
+        raise ValidationError(f"{where}: 未知の寸法の矢印 {arrow_shape}")
+    if max(decimals, angle_decimals) > MAX_DIM_DECIMALS:
+        raise ValidationError(f"{where}（寸法）: 小数の桁が多すぎます")
+    if flags & ~DIM_KNOWN_FLAGS:
+        raise ValidationError(f"{where}: 寸法に未定義のフラグビット {flags:#04x}")
+    return [*sizes.values(), offset, overrun, gap], (decimals, angle_decimals, flags)
+
+
+def is_on_ray(vertex: complex, to: complex, p: complex) -> bool:
+    """`p` が、`vertex` から `to` への半直線の上にあるとみなせるか（Rust 側の is_on_ray と同じ決まり）。"""
+    side, v = to - vertex, p - vertex
+    if side == 0:
+        return False
+    along = v * (side / abs(side)).conjugate()
+    largest = max(abs(c) for q in (vertex, to, p) for c in (q.real, q.imag))
+    reach = max(abs(v) / abs(side), 1.0)
+    return along.real > 0 and abs(along.imag) <= max(EPS_LEN, EPS_REL * largest) * reach
+
+
+def dim_measured(shape: int, flat: list[float]) -> float:
+    """測った値。長さは図面の単位、角度は度。`flat` は測る点と、長さの寸法の向き。"""
+    points = [complex(x, y) for x, y in zip(flat[::2], flat[1::2])]
+    if shape == DIM_LINEAR:
+        across = points[1] - points[0]
+        if len(flat) % 2:
+            return abs(across.real * math.cos(flat[-1]) + across.imag * math.sin(flat[-1]))
+        return math.hypot(across.real, across.imag)
+    if shape in (1, 2):
+        return shape * math.dist(flat[:2], flat[2:4])
+    vertex, a, b, arc_at = points
+    start, end, through = (math.atan2((p - vertex).imag, (p - vertex).real) for p in (a, b, arc_at))
+    sweep = (end - start) % math.tau
+    is_inside = (through - start) % math.tau <= sweep
+    # 円弧が辺の上を通るなら、180 度以下の側。
+    if is_on_ray(vertex, a, arc_at) or is_on_ray(vertex, b, arc_at):
+        is_inside = sweep <= math.pi
+    return math.degrees(sweep if is_inside else math.tau - sweep)
+
+
+def dim_digits(value: float, decimals: int, trims: bool, commas: bool) -> str:
+    """値を、寸法に出す字にしたもの（Rust 側の DimStyle::format と同じ決まり。値は負にならない）。"""
+    if math.isinf(value):
+        return "inf"
+    if value >= DIM_TOO_LARGE:
+        exact = Decimal(repr(value))
+        digits = "".join(map(str, exact.as_tuple().digits)).rstrip("0")
+        fraction = f".{digits[1:]}" if digits[1:] else ""
+        return f"{digits[0]}{fraction}e{exact.adjusted()}"
+    nudge = min(max(EPS_LEN, EPS_REL * value), 0.01 * 10.0**-decimals)
+    whole, _, fraction = f"{value + nudge:.{decimals}f}".partition(".")
+    if trims:
+        fraction = fraction.rstrip("0")
+    if commas:
+        whole = f"{int(whole):,}"
+    return f"{whole}.{fraction}" if fraction else whole
+
+
+def dim_label(shape: int, digits: str, template: str | None) -> str:
+    """寸法に出る字。ひな形の `<>` に、記号を付けた値を入れる（ひな形が付けた記号は二重にしない）。"""
+    before, after = DIM_SYMBOLS[shape]
+    head, *rest = (template if template is not None else "<>").split("<>")
+    out = [head]
+    for i, part in enumerate(rest):
+        last = "".join(out[-2:])[-1:]
+        has_symbol = last in tuple("φΦøØ⌀∅") if before == "φ" else last == before or not before
+        # 続けて書いた `<><>` では、次の `<>` の前に記号は無い。
+        has_after = bool(after) and part.startswith(after)
+        out.append(("" if has_symbol else before) + digits + ("" if has_after else after))
+        out.append(part)
+    return "".join(out)
+
+
+def read_dimension(c: Cursor, where: str, version: int) -> list[float]:
+    """寸法の中身を読んで検査し、有限でなければならない数の並びを返す。"""
+    if version < VERSION_WITH_DIMENSIONS:
+        raise ValidationError(
+            f"{where}: 形式 v{version} に寸法はありません（v{VERSION_WITH_DIMENSIONS} から）"
+        )
+    shape = c.u8()
+    if shape not in DIM_POINT_COUNT:
+        raise ValidationError(f"{where}: 未知の寸法の種類 {shape}")
+    flat = [c.f64() for _ in range(2 * DIM_POINT_COUNT[shape])]
+    if shape == DIM_LINEAR and read_option(c, where, "向き"):
+        flat.append(c.f64())
+    measured_by = list(flat)
+    template = None
+    if read_option(c, where, "ひな形"):
+        template = c.string()
+        if not template.strip():
+            raise ValidationError(f"{where}（寸法）: ひな形が空です")
+        if any(unicodedata.category(ch) == "Cc" and ch != "\n" for ch in template):
+            raise ValidationError(f"{where}（寸法）: ひな形に制御文字があります（{template!r}）")
+    if read_option(c, where, "文字の場所"):
+        flat += [c.f64(), c.f64()]
+
+    style, (decimals, angle_decimals, flags) = read_dim_style(c, where)
+    text, _, scale, factor = style[:4]
+    numbers = [*flat, *style]
+    if not all(map(math.isfinite, numbers)):
+        return numbers  # 呼び出し側が断る。
+    if text * scale <= EPS_LEN:
+        raise ValidationError(f"{where}（寸法）: 文字の高さ × 尺度が小さすぎます（{text * scale}）")
+    is_angle = shape == 3
+    try:
+        value = dim_measured(shape, measured_by) * (1.0 if is_angle else factor)
+    except OverflowError:
+        value = math.nan
+    if math.isnan(value):
+        raise ValidationError(f"{where}（寸法）: 座標が大きすぎて測れません")
+    digits = dim_digits(value, angle_decimals if is_angle else decimals, bool(flags & 1), bool(flags & 2))
+    label = dim_label(shape, digits, template)
+    if len(label) > MAX_TEXT_CHARS:
+        raise ValidationError(f"{where}（寸法）: 値を入れた文字が長すぎます（{len(label)} 字）")
+    return numbers
+
+
 def read_entity(
     c: Cursor,
     where: str,
@@ -533,6 +710,8 @@ def read_entity(
                 raise ValidationError(f"{where}: 未知のパラメータ値の種別 {tag}")
     elif kind == 7:  # text
         flat = read_text(c, where, version)
+    elif kind == 8:  # dimension
+        flat = read_dimension(c, where, version)
     else:
         flat = [c.f64() for _ in range(FIXED_F64_COUNT[kind])]
 
@@ -606,6 +785,8 @@ def main() -> int:
         "--expect",
         help="期待する図形の内訳（例: line=3,arc=1）。指定した種別だけ照合する",
     )
+    parser.add_argument("--expect-current-layer", help="期待する現在レイヤの名前")
+    parser.add_argument("--expect-dim-scale", type=float, help="期待する、これから置く寸法の尺度")
     parser.add_argument("--verbose", action="store_true", help="中身を表示する")
     args = parser.parse_args()
 
@@ -616,7 +797,7 @@ def main() -> int:
         return 1
 
     try:
-        counts = validate(data, verbose=args.verbose)
+        counts, current_layer, dim_scale = validate(data, verbose=args.verbose)
         if args.expect:
             want = parse_expect(args.expect)
             for name, n in want.items():
@@ -624,6 +805,14 @@ def main() -> int:
                     raise ValidationError(
                         f"{name} の件数が合いません: 期待 {n}、実際 {counts[name]}"
                     )
+        if args.expect_current_layer not in (None, current_layer):
+            raise ValidationError(
+                f"現在レイヤが違います: 期待 {args.expect_current_layer!r}、実際 {current_layer!r}"
+            )
+        if args.expect_dim_scale not in (None, dim_scale):
+            raise ValidationError(
+                f"寸法の尺度が違います: 期待 {args.expect_dim_scale}、実際 {dim_scale}"
+            )
     except ValidationError as e:
         print(f"NG: {e}", file=sys.stderr)
         return 1

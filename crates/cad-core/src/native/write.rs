@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::component::{DefinitionId, ParamDecl, Slot, Value};
+use crate::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
@@ -22,8 +23,8 @@ use crate::layer::{ColorSpec, Layer, LayerId, LineType};
 use crate::text::{HAlign, TextAlign, VAlign};
 
 use super::{
-    color_tag, expr_tag, kind, layer_flags, linetype, option_tag, param_type, placement_flags,
-    slot_tag, value_tag, FORMAT_VERSION, MAGIC,
+    color_tag, dim_flags, dim_shape, expr_tag, kind, layer_flags, linetype, option_tag, param_type,
+    placement_flags, slot_tag, value_tag, FORMAT_VERSION, MAGIC,
 };
 
 /// 図面をネイティブ形式のバイト列にする。
@@ -92,7 +93,23 @@ pub fn write_to_bytes(doc: &Document) -> Vec<u8> {
         }
     }
 
+    // ---- 形式 v6 以降 ----
+    write_settings(&mut w, doc, &index_of);
+
     w.finish()
+}
+
+/// 図面の設定を書く。図形でも定義でもない、図面に 1 つだけのもの。
+fn write_settings(w: &mut Writer, doc: &Document, index_of: &Indices) {
+    let current = doc.layers().current();
+    w.count(index_of.layers.get(&current).copied().unwrap_or(0));
+    match &doc.settings().dim_style {
+        Some(style) => {
+            w.u8(option_tag::SOME);
+            write_dim_style(w, style);
+        }
+        None => w.u8(option_tag::NONE),
+    }
 }
 
 /// パラメータの宣言を書く。
@@ -416,6 +433,10 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices) {
             }
             w.string(&t.content);
         }
+        Geometry::Dimension(d) => {
+            w.u8(kind::DIMENSION);
+            write_dimension(w, d);
+        }
         Geometry::Instance(i) => {
             w.u8(kind::INSTANCE);
             w.count(idx.definitions.get(&i.definition).copied().unwrap_or(0));
@@ -434,6 +455,83 @@ fn write_geometry(w: &mut Writer, geom: &Geometry, idx: &Indices) {
                 write_value(w, value);
             }
         }
+    }
+}
+
+fn write_dimension(w: &mut Writer, d: &Dimension) {
+    match d.shape {
+        DimShape::Linear {
+            a,
+            b,
+            angle,
+            line_at,
+        } => {
+            w.u8(dim_shape::LINEAR);
+            w.point(a);
+            w.point(b);
+            w.point(line_at);
+            w.option(angle, Writer::f64);
+        }
+        DimShape::Radius { center, on } => {
+            w.u8(dim_shape::RADIUS);
+            w.point(center);
+            w.point(on);
+        }
+        DimShape::Diameter { center, on } => {
+            w.u8(dim_shape::DIAMETER);
+            w.point(center);
+            w.point(on);
+        }
+        DimShape::Angular {
+            vertex,
+            a,
+            b,
+            arc_at,
+        } => {
+            w.u8(dim_shape::ANGULAR);
+            for p in [vertex, a, b, arc_at] {
+                w.point(p);
+            }
+        }
+    }
+    w.option(d.text.as_deref(), Writer::string);
+    w.option(d.text_at, Writer::point);
+    write_dim_style(w, &d.style);
+}
+
+fn write_dim_style(w: &mut Writer, s: &DimStyle) {
+    for v in [
+        s.text_height,
+        s.arrow_size,
+        s.ext_offset,
+        s.ext_overrun,
+        s.text_gap,
+        s.scale,
+        s.measure_factor,
+    ] {
+        w.f64(v);
+    }
+    w.u8(arrow_code(s.arrow));
+    w.u8(s.decimals);
+    w.u8(s.angle_decimals);
+    let mut flags = 0;
+    if s.trim_zeros {
+        flags |= dim_flags::TRIM_ZEROS;
+    }
+    if s.thousands {
+        flags |= dim_flags::THOUSANDS;
+    }
+    w.u8(flags);
+}
+
+/// 矢印の形の番号。**既存の値は変えない。**
+fn arrow_code(arrow: ArrowShape) -> u8 {
+    match arrow {
+        ArrowShape::Filled => 0,
+        ArrowShape::Open => 1,
+        ArrowShape::Dot => 2,
+        ArrowShape::Oblique => 3,
+        ArrowShape::None => 4,
     }
 }
 
@@ -501,6 +599,17 @@ impl Writer {
     fn string(&mut self, s: &str) {
         self.count(s.len());
         self.raw(s.as_bytes());
+    }
+
+    /// 値の有無のタグと、あれば中身。
+    fn option<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
+        match value {
+            Some(v) => {
+                self.u8(option_tag::SOME);
+                write(self, v);
+            }
+            None => self.u8(option_tag::NONE),
+        }
     }
 
     fn finish(self) -> Vec<u8> {

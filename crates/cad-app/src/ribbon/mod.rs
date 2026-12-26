@@ -33,7 +33,7 @@ const QUICK_ICON_PX: f32 = 16.0;
 /// ボタンの内側の余白 [px]。
 const BUTTON_PAD: f32 = 2.0;
 /// ボタンの最小幅 [px]。
-const BUTTON_MIN_WIDTH: f32 = 52.0;
+const BUTTON_MIN_WIDTH: f32 = 49.0;
 /// ボタンの下に出すコマンド名の文字の大きさ [pt]。
 const LABEL_SIZE: f32 = 10.5;
 /// グループ名の文字の大きさ [pt]。
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(
             lines("TRIM"),
             (
-                "TRIM — 線分を切り取る（他の全図形が境界）".to_owned(),
+                "TRIM — 切り取る（他の全図形が境界）".to_owned(),
                 "打つ: TR / TRIM".to_owned()
             )
         );

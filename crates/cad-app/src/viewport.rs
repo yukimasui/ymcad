@@ -53,6 +53,9 @@ pub fn px_to_f32(len_px: f64) -> f32 {
     len_px as f32
 }
 
+/// まだ一度も置いていない。リボンが上にあるので、本物の作図領域とは重ならない。
+const NOT_PLACED: egui::Rect = egui::Rect::ZERO;
+
 /// モデル空間とスクリーン空間の対応づけ。
 #[derive(Clone, Copy, Debug)]
 pub struct Viewport {
@@ -69,14 +72,21 @@ impl Default for Viewport {
         Self {
             center: Point2::ORIGIN,
             scale: 1.0,
-            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)),
+            rect: NOT_PLACED,
         }
     }
 }
 
 impl Viewport {
     /// 描画対象の矩形を更新する。毎フレーム `ui.max_rect()` などで呼ぶ。
+    ///
+    /// **画面の上の図の位置は動かさない**（ADR-0059）。矩形の中心が動いたぶん、中心に出すモデル座標を
+    /// 取り直す。見える範囲が増えるか減るかするだけで、狙っている点はカーソルの下に残る。
+    /// 最初の 1 回だけは、[`Self::center`] を矩形の中心に置く。
     pub fn set_rect(&mut self, rect: egui::Rect) {
+        if self.rect != NOT_PLACED && rect != self.rect {
+            self.center = self.screen_to_model(rect.center());
+        }
         self.rect = rect;
     }
 
@@ -261,6 +271,41 @@ mod tests {
             egui::vec2(800.0, 600.0),
         ));
         v
+    }
+
+    /// 矩形がどう変わっても、画面の上の図は動かない。何度変えても、ずれは積もらない。
+    #[test]
+    fn the_picture_stays_put_when_the_rect_changes() {
+        let rects = [
+            egui::Rect::from_min_max(egui::pos2(0.0, 110.0), egui::pos2(1280.0, 720.0)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 110.0), egui::pos2(1280.0, 711.25)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 84.0), egui::pos2(980.0, 720.0)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 110.0), egui::pos2(333.0, 110.0)),
+            egui::Rect::from_min_max(egui::pos2(0.0, 110.0), egui::pos2(1920.0, 1000.0)),
+        ];
+        for scale in [1.0 / 1000.0, 1.0, 1000.0] {
+            for center in [Point2::ORIGIN, Point2::new(1e6, -1e6)] {
+                let mut v = vp(center, scale);
+                let points = [(0.0, 0.0), (321.5, -77.25), (-400.0, 300.0)]
+                    .map(|(x, y)| Point2::new(center.x + x / scale, center.y + y / scale));
+                let before = points.map(|p| v.model_to_screen(p));
+                for rect in rects.iter().cycle().take(1000) {
+                    v.set_rect(*rect);
+                    for (p, before) in points.iter().zip(before) {
+                        let moved = v.model_to_screen(*p).distance(before);
+                        assert!(moved < 0.001, "{moved}px 動いた: {rect:?} 倍率 {scale}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 最初に置くときは、中心のモデル座標が矩形の中心に来る。
+    #[test]
+    fn the_first_rect_puts_the_center_in_the_middle() {
+        let v = vp(Point2::new(12.0, 34.0), 2.0);
+        let middle = v.screen_to_model(v.rect().center());
+        assert!(middle.eq_tol(Point2::new(12.0, 34.0)));
     }
 
     /// ズーム倍率とオフセットを振っても、変換 → 逆変換で 1px 以内に戻ること。

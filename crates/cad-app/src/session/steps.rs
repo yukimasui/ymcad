@@ -17,6 +17,9 @@
 //! `undo` も版番号を進めるので、戻したら 1 つ前の控えの「後」を新しい版番号に付け替える。
 //! 付け替えるのは**1 つ前の手とこの手の間に何も挟まっていなかったときだけ**。いつも付け替えると、
 //! 「線 A → パネルの変更 → 線 B」から 2 手戻ったときに、線 A の代わりにパネルの変更を取り消してしまう。
+//!
+//! 現在レイヤの切り替えは版番号だけを進め、Undo の履歴には残らない。間に挟まった変更ではないので、同じく
+//! 付け替える（[`Session::follow_revision`]）。
 
 use cad_core::geom::Aabb;
 use cad_core::Document;
@@ -106,6 +109,16 @@ impl Session {
         })
     }
 
+    /// Undo の履歴に残らない操作で、版番号だけが `before` から進んだ。直前の手（`Esc` で捨てた文字も）の
+    /// 後の図面のままなら、そのことが分かるようにする。
+    pub(super) fn follow_revision(&mut self, before: u64, doc: &Document) {
+        for steps in [&mut self.steps, &mut self.discarded] {
+            if let Some(last) = steps.last_mut().filter(|s| s.after == before) {
+                last.after = doc.revision();
+            }
+        }
+    }
+
     /// 直前の手を、枠のドラッグの始まりにする。
     pub(super) fn mark_box_start(&mut self) {
         if let Some(step) = self.steps.last_mut() {
@@ -144,7 +157,7 @@ impl Session {
     /// 図面へ適用しようとして断られた手の控え。**ツールの段階が進んだときだけ**積む。
     ///
     /// 交点の無い線をクリックした TRIM のように何も変わらなかった手を数えると、「1 つ戻しました」と
-    /// 出るのに何も戻らない。FILLET は断られると 1 本目からやり直しになるので、数えて 2 本目待ちへ戻れるようにする。
+    /// 出るのに何も戻らない。断られて前の段階へ戻るツールなら、数えて、指し直せるようにする。
     pub(super) fn record_refused_step(&mut self, step: Step, now: &dyn Tool, doc: &Document) {
         if step.is_followed_by(now) {
             self.record_step(step, false, doc);

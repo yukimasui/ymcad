@@ -72,7 +72,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | ファイル形式 | **拡張子だけで決まります。** `.ymc` が保存形式（無損失）、`.dxf` は交換用（R12・非可逆。保存すると警告が返ります）。拡張子が無ければ `.ymc` を付けます |
 | 失敗 | 道具の失敗は `isError: true` と日本語の説明。LLM が読んで引数を直せるように書いてあります |
 | 結果 | 成功は `structuredContent`（オブジェクト）と、同じ JSON の text の両方で返します |
-| 図面の変更 | 図面を変える道具は、**1 回の呼び出しで Undo 1 回ぶん**（`undo` の 1 回 = 呼び出し 1 回）。**1 つでも不正な値があれば何も変えません**（一部だけ処理しない） |
+| 図面の変更 | 図面を変える道具は、**1 回の呼び出しで Undo 1 回ぶん**（`undo` の 1 回 = 呼び出し 1 回。現在レイヤの切り替えだけは数えません）。**1 つでも不正な値があれば何も変えません**（一部だけ処理しない） |
 | 編集できない図形 | **非表示・ロック中のレイヤの図形**を対象にすると、呼び出しごと拒みます（アプリでも選べない図形なので）。中身が全部、非表示のレイヤにあるインスタンスも、置く・移す先のレイヤも同じ。`update_layer` で表示する・ロックを外してから |
 | 新しい図形の ID | `add_entities` は `ids`、複製（`copy` / `keep_original`）は `created` に、入力と同じ順で返します。インスタンスは `insert_component` の `id` と `define_component` の `instance` です |
 | `undo` / `redo` と ID | **`undo` で戻した図形も、`redo` で作り直した図形も、前と同じ ID です。** 下の「undo / redo と ID」も読んでください |
@@ -111,6 +111,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 |---|---|
 | `add_entities{entities, layer?}` | 図形をまとめて描く。`layer` を省くと現在レイヤ。種類と形は下の表。返り値 `ids` |
 | `modify_entities{changes: [{id, set}]}` | `set` に書いた項目だけ変える（ID・レイヤ・色はそのまま）。`get_entities` の `geometry` をそのまま渡してもよい。ポリラインの `vertices` で `bulge` を書かなかった頂点は、**今のふくらみのまま**（直線に戻すなら `0` と書く） |
+| `add_dimension{dimensions, scale?, layer?}` | 寸法をまとめて付ける。形は下の表。`scale` は大きさ（1:100 の図なら `100`）で、図面に決まっていなければ必要。図形を動かしても付いてこないので、`move_entities` などには寸法の `ids` も一緒に渡す。返り値 `ids`・`labels` |
 | `delete_entities{ids}` | 消す（`undo` で同じ ID のまま戻る） |
 | `move_entities{ids, delta, copy?}` | 平行移動。`copy: true` で複製（`created`） |
 | `rotate_entities{ids, center, angle_deg, copy?}` | 回転（度、反時計回りが正） |
@@ -119,7 +120,7 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `offset_entities{ids, distance, toward, corner?}` | 平行にずらした複写を作る（元は残る。`created`）。`toward` はずらす側にある点（囲みの内側の点なら内側）。`corner` は凸の角で、`sharp`（既定）は尖らせ、`round` は丸める。くびれた形は 2 つ以上に分かれることがある。形が残らない図形とインスタンスは拒む |
 | `set_entity_layer{ids, layer}` | 別のレイヤへ移す |
 | `add_layer{name, color, linetype?}` | レイヤを作る。`color` は ACI 1〜255、`linetype` は `continuous` / `dashed` / `center` / `hidden`。同名は拒む |
-| `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回）。レイヤ 0 の名前は変えられない |
+| `update_layer{name, rename_to?, color?, visible?, locked?, linetype?, make_current?}` | 指定した項目だけ変える（全部で Undo 1 回。現在レイヤの切り替え `make_current` だけは Undo に数えず、`undo` しても戻らない。図面と一緒に保存される）。レイヤ 0 の名前は変えられない |
 | `delete_layer{name}` | 図形ごと消す（`deleted_entities` に数）。レイヤ 0・現在レイヤ・コンポーネントの中身が使っているレイヤは消せない（中身のレイヤを変える道具は無いので、ymcad の画面で `EDITCOMP` → 別のレイヤへ移す → `ENDCOMP`）。ロック中のレイヤに図形があれば拒む |
 
 `add_entities` で描ける形（`modify_entities` の `set` も同じ項目名）:
@@ -131,6 +132,18 @@ Claude Code 2.1.294 から `--mcp-config` でつなぎ、`sample.ymc`（`write_s
 | `arc` | `center`, `radius`, `start_angle`, `end_angle`（度。開始から終了へ反時計回り）か、3 点 `start`, `through`, `end` |
 | `xline`（無限の作図線） | `origin` と、`angle`（度）・`direction`・`through`（もう 1 つの通過点）のどれか |
 | `polyline` | `vertices`（点の配列。円弧の区間は `{"x": 1.0, "y": 2.0, "bulge": 0.5}` か `[1.0, 2.0, 0.5]`）, `closed`（省略時 `false`。閉じるなら頂点 3 個以上、円弧の区間があれば 2 個以上） |
+
+`add_dimension` で付ける寸法（`get_entities` の `geometry` と同じ項目名。読んだものをそのまま渡して付け直せます）:
+
+| `measures` | 項目 |
+|---|---|
+| `length` | `start`, `end`, `line_at`（寸法線が通る点）, `angle`（測る向き。度。`0` は水平、`90` は垂直。省くと 2 点に平行） |
+| `radius` / `diameter` | `center`, `on`（円周の上の点） |
+| `angle` | `vertex`, `start`, `end`, `arc_at`（弧が通る点。この点のある側の角を測る） |
+
+どれにも `template`（文字のひな形。`<>` が測った値になる）・`text_at`（文字の位置）・`scale`（その寸法だけの大きさ）・
+`measure_factor`（測った長さに掛ける倍率）を付けられます。
+付けた後の寸法は、動かすこと・消すことはできますが、`modify_entities` では変えられません。
 
 インスタンス（`instance`）は `add_entities` では置けません（`insert_component` で置く）。
 `modify_entities` では配置（`origin`・`rotation`・`scale`・`flipped`）を変えられます。

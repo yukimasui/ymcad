@@ -29,6 +29,7 @@ mod notice;
 mod probe;
 mod properties;
 mod properties_bind;
+mod properties_dimension;
 mod properties_edit;
 mod properties_panel;
 mod properties_text;
@@ -47,6 +48,7 @@ mod storage;
 mod test_util;
 mod text_editor;
 mod tools;
+mod trace;
 #[cfg(test)]
 mod ui_snapshot;
 mod unseen;

@@ -58,7 +58,7 @@ fn redo(h: &mut Harness<'_, CadApp>, steps: usize) {
     }
 }
 
-/// モデル座標の点をクリックする。履歴が伸びると作図領域が縮むので、画面座標は直前に取る。
+/// モデル座標の点をクリックする。視点が変わると動くので、画面座標は直前に取る。
 pub(super) fn click_model(h: &mut Harness<'_, CadApp>, at: Point2) {
     let pos = h.state().viewport.model_to_screen(at);
     click(h, pos);
@@ -114,7 +114,7 @@ fn redo_moves_the_redrawn_line_again() {
     }
 }
 
-/// (B) レイヤを足して現在レイヤにし、円を描く。3 手取り消して 3 手やり直すと、円はそのレイヤに戻り、
+/// (B) レイヤを足して現在レイヤにし、円を描く（2 手。切り替えは数えない）。全部取り消してやり直すと、円はそのレイヤに戻り、
 /// クリックで選べる（存在しないレイヤに付いた図形は、描かれず選べもしない）。
 #[test]
 fn redo_puts_the_circle_back_on_the_recreated_layer() {
@@ -146,12 +146,12 @@ fn redo_puts_the_circle_back_on_the_recreated_layer() {
         assert_eq!(drawn.len(), 1, "前提: 円が 1 つ");
         assert_eq!(drawn[0].1.layer, wall, "前提: 足したレイヤに描いた");
 
-        undo(&mut h, 3);
+        undo(&mut h, 2);
         assert!(
             h.state().doc.layers().by_name("壁").is_none(),
-            "前提: 3 手とも取り消した"
+            "前提: 2 手とも取り消した"
         );
-        redo(&mut h, 3);
+        redo(&mut h, 2);
 
         assert_eq!(drawing(&h), drawn, "動的入力 {on}");
         assert_eq!(

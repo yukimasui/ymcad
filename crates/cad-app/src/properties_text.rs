@@ -1,4 +1,4 @@
-//! プロパティパネルの、文字だけの項目（中身と揃え。Issue #10、ADR-0058）。
+//! プロパティパネルの、文字の中身の欄と揃え（Issue #10、ADR-0058）。中身の欄は、寸法に出す文字にも使う。
 //!
 //! 数値の項目は、ほかの図形と同じく `properties_panel.rs` が出す。
 //!
@@ -10,7 +10,7 @@
 //! 黙って消えないようにする。確定できないときは値を戻し、理由を欄の下に出す。
 
 use cad_core::command::ReplaceGeometries;
-use cad_core::{Command, Document, EntityId, Geometry, Text};
+use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::properties_edit::reason;
 use crate::properties_panel::{EDIT_COMMAND, STALE_NOTE};
@@ -19,46 +19,58 @@ use crate::text_editor::{self, HeldKey, Ime, Then};
 /// 値がそろっていないときに、欄に出す文字。
 pub const MIXED: &str = "（混在）";
 
-/// `ids` の文字。
-pub fn texts<'a>(
-    doc: &'a Document,
-    ids: &'a [EntityId],
-) -> impl Iterator<Item = (EntityId, &'a Text)> {
-    ids.iter()
-        .filter_map(|id| match &doc.entities().get(*id)?.geom {
-            Geometry::Text(text) => Some((*id, text)),
-            _ => None,
-        })
+/// 寸法の中身の欄の下に出す、値の入れ方。
+const VALUE_NOTE: &str = "<> の所に測った値が入る（例: 4-<>）。空なら値だけ";
+
+/// 欄に出す中身。中身の無い図形なら `None`。寸法で空なのは、測った値をそのまま出すもの。
+fn content(geom: &Geometry) -> Option<&str> {
+    match geom {
+        Geometry::Text(t) => Some(&t.content),
+        Geometry::Dimension(d) => Some(d.text.as_deref().unwrap_or_default()),
+        _ => None,
+    }
 }
 
-/// 全部の文字で同じなら、その値。
+fn set_content(geom: &mut Geometry, content: &str) {
+    match geom {
+        Geometry::Text(t) => content.clone_into(&mut t.content),
+        Geometry::Dimension(d) => d.text = Some(content.to_owned()).filter(|t| !t.is_empty()),
+        _ => {}
+    }
+}
+
+/// `ids` のうち `value` のある図形の全部で同じなら、その値。
 pub fn common<'a, T: PartialEq>(
     doc: &'a Document,
     ids: &'a [EntityId],
-    value: impl Fn(&'a Text) -> T,
+    value: impl Fn(&'a Geometry) -> Option<T>,
 ) -> Option<T> {
-    let mut values = texts(doc, ids).map(|(_, text)| value(text));
+    let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
+    let mut values = entities.filter_map(|e| value(&e.geom));
     let first = values.next()?;
     values.all(|v| v == first).then_some(first)
 }
 
-/// `ids` の文字を `change` で変えるコマンド。変わるものが無ければ `None`。
+/// `ids` の図形を `change` で変えるコマンド。変わるものが無ければ `None`。
 ///
 /// # Errors
 ///
-/// どれか 1 つでも文字として成り立たなければ、画面に出す理由。どれも変えない。
+/// どれか 1 つでも図形として成り立たなければ、画面に出す理由。どれも変えない。
 pub fn change_all(
     doc: &Document,
     ids: &[EntityId],
-    change: impl Fn(&mut Text),
+    change: impl Fn(&mut Geometry),
 ) -> Result<Option<Box<dyn Command>>, String> {
     let mut replacements = Vec::new();
-    for (id, old) in texts(doc, ids) {
-        let mut text = old.clone();
-        change(&mut text);
-        if text != *old {
-            text.validate().map_err(|e| reason(&e))?;
-            replacements.push((id, Geometry::Text(text)));
+    for id in ids {
+        let Some(entity) = doc.entities().get(*id) else {
+            continue;
+        };
+        let mut geom = entity.geom.clone();
+        change(&mut geom);
+        if geom != entity.geom {
+            geom.validate().map_err(|e| reason(&e))?;
+            replacements.push((*id, geom));
         }
     }
     if replacements.is_empty() {
@@ -99,6 +111,13 @@ impl ContentField {
         self.held.ignore_repeats(ctx);
     }
 
+    /// 図形は変わらず、版番号だけが進んだ（`PropertiesPanel::follow_revision`）。
+    pub fn follow_revision(&mut self, before: u64, now: u64) {
+        if let Some(d) = self.draft.as_mut().filter(|d| d.revision == before) {
+            d.revision = now;
+        }
+    }
+
     /// 変換中か。
     #[must_use]
     pub fn is_composing(&self) -> bool {
@@ -115,7 +134,7 @@ impl ContentField {
         let result = if draft.revision == doc.revision() {
             // 打つ画面と同じく、見えない末尾の空白と改行は落とす。
             let content = draft.text.trim_end();
-            change_all(doc, &draft.ids, |t| content.clone_into(&mut t.content))
+            change_all(doc, &draft.ids, |g| set_content(g, content))
         } else {
             Err(STALE_NOTE.to_owned())
         };
@@ -150,7 +169,7 @@ impl ContentField {
     ) -> Option<Box<dyn Command>> {
         let ctx = ui.ctx().clone();
         let id = egui::Id::new(("properties_content", ids));
-        let shared = common(doc, ids, |t| t.content.as_str());
+        let shared = common(doc, ids, content);
         let mut then = Then::KeepTyping;
         if let Some(draft) = &mut self.draft {
             let ime = ctx.input_mut(|i| {
@@ -167,8 +186,18 @@ impl ContentField {
         let original = shared.unwrap_or_default();
         let draft = self.draft.as_ref();
         let mut text = draft.map_or_else(|| original.to_owned(), |d| d.text.clone());
+        let first = ids.first().and_then(|id| doc.entities().get(*id));
+        let measured = first.and_then(|e| match &e.geom {
+            Geometry::Dimension(d) => Some(d.value_text()),
+            _ => None,
+        });
         ui.add(egui::Label::new("中身").selectable(false));
-        let hint = if shared.is_some() { "" } else { MIXED };
+        let hint = match &measured {
+            _ if shared.is_none() => MIXED.to_owned(),
+            Some(value) if ids.len() == 1 => format!("{value}（測った値）"),
+            Some(_) => "測った値".to_owned(),
+            None => String::new(),
+        };
         let field = text_editor::multiline(&mut text, id)
             .hint_text(hint)
             .interactive(editable);
@@ -179,6 +208,9 @@ impl ContentField {
             .inner;
         if editable {
             ui.weak(egui::RichText::new(text_editor::KEYS).small());
+            if measured.is_some() {
+                ui.weak(egui::RichText::new(VALUE_NOTE).small());
+            }
         }
 
         if has_focus && self.draft.is_none() {

@@ -52,6 +52,10 @@
 //!                 --- 以下は形式 v3 以降 ---
 //!                 | param_count u32   → 宣言（名前・型・範囲・既定値の式）
 //!                 | binding_count u32 → 束縛（添字・スロット・式）
+//!
+//! --- 以下は形式 v6 以降: 図面の設定 ---
+//! current_layer  u32      現在レイヤ（layer_index）
+//! dim_style      option   これから置く寸法の見た目（u8 有無 + 図形の寸法と同じ並び）
 //! ```
 //!
 //! **式は木のまま前置記法で書く。** 文字列で持つと読み込みのたびに
@@ -100,10 +104,11 @@ pub(crate) const MAGIC: &[u8; 8] = b"YMCAD\x1a\0\0";
 /// | 3 | パラメータの宣言と式の束縛 |
 /// | 4 | ポリラインの円弧の区間（図形の種類 [`kind::POLYLINE_WITH_BULGES`]） |
 /// | 5 | 文字（図形の種類 [`kind::TEXT`] と、その束縛の [`slot_tag`]） |
+/// | 6 | 寸法（図形の種類 [`kind::DIMENSION`]）と、図面の設定（現在レイヤと、これから置く寸法の見た目） |
 ///
 /// **古い版は読めるまま保つ。** 追加は常に既存の並びの**後ろ**へ足すか、
 /// 図形の新しい種類（[`kind`]）として足す。
-pub(crate) const FORMAT_VERSION: u32 = 5;
+pub(crate) const FORMAT_VERSION: u32 = 6;
 
 /// コンポーネント定義セクションが入った最初の版。
 pub(crate) const VERSION_WITH_COMPONENTS: u32 = 2;
@@ -116,6 +121,11 @@ pub(crate) const VERSION_WITH_BULGES: u32 = 4;
 
 /// 文字が入った最初の版。
 pub(crate) const VERSION_WITH_TEXT: u32 = 5;
+
+/// 寸法が入った最初の版。
+pub(crate) const VERSION_WITH_DIMENSIONS: u32 = 6;
+/// 図面の設定の区画が入った最初の版。
+pub(crate) const VERSION_WITH_SETTINGS: u32 = 6;
 
 /// 標準のファイル拡張子（ドットなし）。
 pub const EXTENSION: &str = "ymc";
@@ -148,6 +158,32 @@ pub(crate) mod kind {
     ///
     /// `align` は横 + 3 × 縦。横は 0=左 1=中央 2=右、縦は 0=上 1=中央 2=ベースライン。
     pub const TEXT: u8 = 7;
+    /// [`crate::Geometry::Dimension`]（形式 v6 以降）。
+    /// `形 u8 | 点 | ひな形 option + 文字列 | 文字の足もと option + 2×f64 | 見た目`。
+    ///
+    /// 形は [`super::dim_shape`]。見た目は `text_height, arrow_size, ext_offset, ext_overrun,
+    /// text_gap, scale, measure_factor（7×f64）| 矢印 u8 | 長さの桁 u8 | 角度の桁 u8 | フラグ u8`。
+    pub const DIMENSION: u8 = 8;
+}
+
+/// 寸法の種類を表すタグ（形式 v6 以降）。点は、どれも [`crate::DimShape`] の宣言の順。
+pub(crate) mod dim_shape {
+    /// 長さ。`a | b | 寸法線の点 | 向き option + f64`。
+    pub const LINEAR: u8 = 0;
+    /// 半径。`中心 | 円の上の点`。
+    pub const RADIUS: u8 = 1;
+    /// 直径。`中心 | 円の上の点`。
+    pub const DIAMETER: u8 = 2;
+    /// 角度。`頂点 | a | b | 円弧の点`。
+    pub const ANGULAR: u8 = 3;
+}
+
+/// 寸法の見た目のフラグのビット位置（形式 v6 以降）。
+pub(crate) mod dim_flags {
+    /// 小数の末尾の 0 を消す。
+    pub const TRIM_ZEROS: u8 = 1 << 0;
+    /// 3 桁ごとに区切る。
+    pub const THOUSANDS: u8 = 1 << 1;
 }
 
 /// インスタンスの配置に付くフラグのビット位置。

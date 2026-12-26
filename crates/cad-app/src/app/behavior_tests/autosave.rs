@@ -137,7 +137,7 @@ pub(super) fn draw_line(h: &mut Harness<'_, CadApp>, dy: f32) {
 ///
 /// 2 回待つのは、前の書き込みがまだ終わっていないことがあるため。その間の変更は、書き終えてから
 /// 5 秒を数え始める。
-fn wait(h: &mut Harness<'_, CadApp>) {
+pub(super) fn wait(h: &mut Harness<'_, CadApp>) {
     for _ in 0..2 {
         h.run_steps(24);
         finish_writing(h);

@@ -6,22 +6,25 @@
 //!
 //! ```sh
 //! cargo run -p cad-core --example write_sample -- out.ymc
-//! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1,text=10
+//! python3 tools/validate_ymc.py out.ymc --expect arc=1,xline=1,polyline=1,polyline_arcs=1,text=10,dimension=7
 //! ```
 //!
 //! 拡張子が `.dxf` なら DXF R12 として書き出す。
 
+use std::f64::consts::FRAC_PI_2;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cad_core::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, InsertInstance, SetBinding,
-    SetDefinitionParams, SetInstanceOverride, SetLayerProperties,
+    SetDefinitionParams, SetDrawingSettings, SetInstanceOverride, SetLayerProperties,
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
+use cad_core::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
 use cad_core::expr::{parse, ParamType, Value};
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
+use cad_core::settings::DrawingSettings;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{
     AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId, Text,
@@ -245,7 +248,62 @@ fn build() -> cad_core::Result<Document> {
     // ---- 文字（形式 v5 以降） ----
     doc.apply(Box::new(AddEntities::many("TEXT", texts(walls))))?;
 
+    // ---- 寸法（形式 v6 以降） ----
+    doc.apply(Box::new(AddEntities::many("DIM", dimensions(walls))))?;
+
+    // ---- 図面の設定（形式 v6 以降） ----
+    doc.set_current_layer(walls)?;
+    let dim_style = DimStyle {
+        scale: 50.0,
+        ..DimStyle::default()
+    };
+    doc.apply(Box::new(SetDrawingSettings::new(
+        "DIM",
+        DrawingSettings {
+            dim_style: Some(dim_style),
+        },
+    )))?;
+
     Ok(doc)
+}
+
+/// 全種類の寸法。狭いもの・縦・斜め・桁区切り・ひな形・動かした文字を混ぜる。
+fn dimensions(layer: LayerId) -> Vec<Entity> {
+    let p = Point2::new;
+    let linear = |a, b, angle, line_at| DimShape::Linear {
+        a,
+        b,
+        angle,
+        line_at,
+    };
+    let (center, on) = (p(20.0, -20.0), p(26.0, -12.0));
+    let shapes = [
+        linear(p(0.0, 0.0), p(12.5, 0.0), None, p(0.0, -8.0)),
+        linear(p(12.5, 0.0), p(14.0, 0.0), Some(0.0), p(0.0, -8.0)),
+        linear(p(0.0, 0.0), p(3.0, 25.0), Some(FRAC_PI_2), p(-8.0, 0.0)),
+        linear(p(30.0, 0.0), p(50.0, 10.0), None, p(30.0, -8.0)),
+        DimShape::Radius { center, on },
+        DimShape::Diameter { center, on },
+        DimShape::Angular {
+            vertex: p(40.0, -30.0),
+            a: p(60.0, -30.0),
+            b: p(55.0, -15.0),
+            arc_at: p(65.0, -28.0),
+        },
+    ];
+    let mut dims = shapes.map(|shape| Dimension::new(shape, DimStyle::default()));
+    dims[0].text = Some("4-<> 穴あけ".to_owned());
+    dims[2].text_at = Some(p(-8.0, 30.0));
+    dims[3].style = DimStyle {
+        arrow: ArrowShape::Dot,
+        measure_factor: 1000.0,
+        thousands: true,
+        trim_zeros: false,
+        ..DimStyle::default()
+    };
+    dims[5] = dims[5].with_text_at(p(35.0, -5.0));
+    dims.map(|d| Entity::new(Geometry::Dimension(Box::new(d)), layer))
+        .to_vec()
 }
 
 /// 9 通りの揃えと、何行もあって回した文字。DXF で書き方の変わる記号も混ぜる。

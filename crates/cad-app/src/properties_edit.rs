@@ -17,7 +17,7 @@
 
 use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
 use cad_core::geom::{Segment, Vec2};
-use cad_core::{CadError, Geometry};
+use cad_core::{CadError, DimShape, DimStyle, Geometry};
 
 use crate::cmdline::coord::normalize_ascii;
 use crate::properties::fmt_num;
@@ -75,6 +75,16 @@ pub enum Field {
     TextLineSpacing,
     /// 文字の折り返しの幅。0 なら折り返さない。
     TextWrapWidth,
+    /// 寸法の文字の高さ（紙の mm）。
+    DimTextHeight,
+    /// 寸法の矢印の大きさ（紙の mm）。
+    DimArrowSize,
+    /// 寸法の尺度の分母（1:100 なら 100）。
+    DimScale,
+    /// 寸法の値の小数の桁。角度の寸法では、角度の桁。
+    DimDecimals,
+    /// 寸法の値に掛ける数。
+    DimFactor,
 }
 
 impl Field {
@@ -116,6 +126,12 @@ pub const SCALE_NOT_POSITIVE: &str = "倍率は 0 より大きい値にしてく
 pub const HEIGHT_NOT_POSITIVE: &str = "高さは 0 より大きい値にしてください";
 /// 負の折り返しの幅の理由。
 pub const WRAP_NEGATIVE: &str = "折り返しの幅は 0（なし）以上にしてください";
+/// 0 以下の大きさの理由。
+pub const SIZE_NOT_POSITIVE: &str = "大きさは 0 より大きい値にしてください";
+/// 0 以下の尺度の理由。
+pub const DRAWING_SCALE_NOT_POSITIVE: &str = "尺度は 0 より大きい値にしてください";
+/// 小数の桁が範囲の外のときの理由。
+pub const BAD_DECIMALS: &str = "小数の桁は 0 から 8 までの整数にしてください";
 /// 円弧の開始角と終了角を同じにしようとしたときの理由（Issue #31 のユーザー判断 7）。
 pub const ZERO_SWEEP: &str = "掃引が 0° になります（開始角と終了角が同じです）";
 /// 頂点の足りないポリラインを閉じようとしたときの理由。
@@ -167,6 +183,14 @@ pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
         (Geometry::Text(t), Field::TextWidthFactor) => t.width_factor,
         (Geometry::Text(t), Field::TextLineSpacing) => t.line_spacing,
         (Geometry::Text(t), Field::TextWrapWidth) => t.wrap_width.unwrap_or(0.0),
+        (Geometry::Dimension(d), Field::DimTextHeight) => d.style.text_height,
+        (Geometry::Dimension(d), Field::DimArrowSize) => d.style.arrow_size,
+        (Geometry::Dimension(d), Field::DimScale) => d.style.scale,
+        (Geometry::Dimension(d), Field::DimDecimals) => f64::from(match d.shape {
+            DimShape::Angular { .. } => d.style.angle_decimals,
+            _ => d.style.decimals,
+        }),
+        (Geometry::Dimension(d), Field::DimFactor) => d.style.measure_factor,
         _ => return None,
     })
 }
@@ -323,6 +347,32 @@ pub fn with_number(geom: &Geometry, field: Field, value: f64) -> Result<Geometry
                 return Err(WRAP_NEGATIVE.to_owned());
             }
             t.wrap_width = Some(value).filter(|w| !is_zero_len(*w));
+        }
+        (Geometry::Dimension(d), Field::DimTextHeight) => {
+            positive(value, HEIGHT_NOT_POSITIVE)?;
+            d.style.text_height = value;
+        }
+        (Geometry::Dimension(d), Field::DimArrowSize) => {
+            positive(value, SIZE_NOT_POSITIVE)?;
+            d.style.arrow_size = value;
+        }
+        (Geometry::Dimension(d), Field::DimScale) => {
+            positive(value, DRAWING_SCALE_NOT_POSITIVE)?;
+            d.style.scale = value;
+        }
+        (Geometry::Dimension(d), Field::DimDecimals) => {
+            // ドラッグの途中の端数は、近い桁にする。
+            let mut places = 0..=DimStyle::MAX_DECIMALS;
+            let places = places.find(|n| f64::from(*n) == value.round());
+            let places = places.ok_or(BAD_DECIMALS)?;
+            match d.shape {
+                DimShape::Angular { .. } => d.style.angle_decimals = places,
+                _ => d.style.decimals = places,
+            }
+        }
+        (Geometry::Dimension(d), Field::DimFactor) => {
+            positive(value, SCALE_NOT_POSITIVE)?;
+            d.style.measure_factor = value;
         }
         _ => return Err(NO_SUCH_FIELD.to_owned()),
     }

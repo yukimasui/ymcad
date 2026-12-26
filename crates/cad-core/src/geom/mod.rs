@@ -18,11 +18,12 @@ pub mod segment;
 #[cfg(test)]
 pub(crate) mod test_util;
 pub mod tolerance;
+pub mod trim;
 pub mod xline;
 
 pub use aabb::Aabb;
 pub use arc::{Arc, Circle};
-pub use corner::{chamfer, fillet, CornerResult};
+pub use corner::{CornerChange, CornerKind};
 pub use line::Line;
 pub use offset::{offset, OffsetCorner, Side};
 pub use point::{Point2, Vec2};
