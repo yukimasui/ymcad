@@ -412,16 +412,23 @@ fn shapes_are_moved_and_keep_their_order() {
 /// 入れ子で膨れ上がる図面は、展開せずに見つける。
 #[test]
 fn nested_components_are_counted_without_expanding() {
+    nest(vec![line(0.0), line(1.0)], 10 * (10 * (2 + 1) + 1) + 1);
+    // 図形が 1 つも無くても、たどる手間は同じ。
+    nest(Vec::new(), 10 * (10 + 1) + 1);
+}
+
+/// `leaf` を 10 個ずつ入れ子にする。2 段で `two_levels` 個、12 段では数えきれない。
+fn nest(leaf: Vec<Entity>, two_levels: usize) {
     let mut doc = Document::new();
-    let mut inner = define(&mut doc, "0", vec![line(0.0), line(1.0)]);
+    let mut inner = define(&mut doc, "0", leaf);
     for depth in 1..12 {
         let instance = crate::Instance::new(inner, Placement::at(p(0.0, 0.0)));
         let ten = vec![on(LayerId::ZERO, Geometry::Instance(instance)); 10];
         inner = define(&mut doc, &depth.to_string(), ten);
         if depth == 2 {
             insert(&mut doc, inner, p(0.0, 0.0));
-            assert_eq!(expanded_count(&doc, 1000), Some(200));
-            assert_eq!(expanded_count(&doc, 199), None);
+            assert_eq!(expanded_count(&doc, two_levels), Some(two_levels));
+            assert_eq!(expanded_count(&doc, two_levels - 1), None);
         }
     }
     insert(&mut doc, inner, p(0.0, 0.0));

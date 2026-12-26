@@ -38,10 +38,11 @@ pub fn extract(doc: &Document, ids: &[EntityId]) -> Result<Document> {
     Ok(out)
 }
 
-/// コンポーネントを中身まで展開したときの図形の数。`limit` を超えたら数えるのをやめて `None`。
+/// コンポーネントを中身まで展開したときに、たどる図形の数（配置そのものも 1 つと数える）。`limit` を超えたら
+/// 数えるのをやめて `None`。
 ///
 /// 入れ子は 1 段ごとに掛け算で増えるので、数 KB のファイルが何億個にもなりうる。展開せずに、定義ごとの
-/// 数を内側から足していく。
+/// 数を内側から足していく。中身が空の定義も、並べた数だけたどることになるので数える。
 #[must_use]
 pub fn expanded_count(doc: &Document, limit: usize) -> Option<usize> {
     let defs = doc.definitions();
@@ -63,7 +64,8 @@ fn count_with<'a>(
 ) -> Option<usize> {
     let mut sum = 0usize;
     for e in entities {
-        let n = definition_of(e).map_or(1, |id| counts.get(&id).copied().unwrap_or(0));
+        let contents = definition_of(e).and_then(|id| counts.get(&id));
+        let n = contents.map_or(1, |n| n.saturating_add(1));
         sum = sum.checked_add(n).filter(|sum| *sum <= limit)?;
     }
     Some(sum)
