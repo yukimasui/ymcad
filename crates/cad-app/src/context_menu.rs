@@ -105,6 +105,11 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
         || "直前のコマンドを繰り返す".to_owned(),
         |name| format!("{name} を繰り返す"),
     );
+    let clipboard = vec![
+        by_key(DrawingKey::Cut, "切り取り", now.has_selection),
+        by_key(DrawingKey::Copy, "コピー", now.has_selection),
+        by_key(DrawingKey::Paste, "貼り付け", true),
+    ];
     let mut edit = vec![by_key(DrawingKey::Erase, "消す", now.has_selection)];
     edit.extend(EDIT_COMMANDS.iter().map(|(name, label)| {
         row(
@@ -125,6 +130,7 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
             by_key(DrawingKey::Undo, "元に戻す", now.can_undo),
             by_key(DrawingKey::Redo, "やり直す", now.can_redo),
         ],
+        clipboard,
         edit,
         vec![
             by_key(DrawingKey::SelectAll, "全選択", true),
@@ -432,6 +438,10 @@ mod tests {
                 "元に戻す|Ctrl+Z",
                 "やり直す|Ctrl+Y",
                 "",
+                "切り取り|Ctrl+X",
+                "コピー|Ctrl+C",
+                "貼り付け|Ctrl+V",
+                "",
                 "消す|Delete",
                 "移動|",
                 "複写|",
@@ -468,6 +478,8 @@ mod tests {
                 "-直前のコマンドを繰り返す|Enter",
                 "-元に戻す|Ctrl+Z",
                 "-やり直す|Ctrl+Y",
+                "-切り取り|Ctrl+X",
+                "-コピー|Ctrl+C",
                 "-消す|Delete",
                 "-移動|",
                 "-複写|",

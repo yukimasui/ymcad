@@ -760,7 +760,8 @@ impl CommandLine {
         // 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）。奪う規則は `keys` の説明。
         // 確定（下の Enter）とは別に積むので、同じフレームの Enter を取りこぼさない。
         let accept = owns_keys && !self.composing && self.input.is_empty();
-        ctx.input_mut(|i| self.drawing_keys.collect(i, accept));
+        let text_selected = crate::clipboard::is_text_selected(ctx);
+        ctx.input_mut(|i| self.drawing_keys.collect(i, accept, text_selected));
 
         // 変換中はキーを一切奪わない。IME に確定させるのが先。
         // 候補の操作キーもこのブロックの中にあるので、変換中は自動的に無効になる。

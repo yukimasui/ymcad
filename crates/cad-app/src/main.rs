@@ -10,6 +10,7 @@ mod app;
 mod autosave;
 mod baseline;
 mod cli;
+mod clipboard;
 mod clock;
 mod cmdline;
 mod command_label;

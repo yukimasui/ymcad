@@ -27,6 +27,7 @@ use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
 use crate::tools::offset::OffsetCache;
+use crate::tools::paste::CopyBaseTool;
 use crate::tools::text::TextEntry;
 use crate::tools::{
     self, EntityPreview, Immediate, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings,
@@ -140,11 +141,13 @@ const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod aim;
+mod clipboard;
 mod dimension_notes;
 mod steps;
 mod typing;
 
 pub use aim::AimChoice;
+pub use clipboard::Place;
 
 /// コマンドラインとツールの実行状態。
 pub struct Session {
@@ -215,6 +218,8 @@ pub struct Session {
     shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
     aim: aim::Aim,
+    /// クリップボードへ渡す分。
+    exchange: clipboard::Exchange,
 }
 
 impl Default for Session {
@@ -258,6 +263,7 @@ impl Session {
             pointed: None,
             offsets: OffsetCache::default(),
             shift: false,
+            exchange: clipboard::Exchange::default(),
         }
     }
 
@@ -1236,6 +1242,22 @@ impl Session {
                 self.select_all(doc);
                 return;
             }
+            Immediate::CopyClip => {
+                self.copy_selection(None, doc);
+                return;
+            }
+            Immediate::CutClip => {
+                self.cut_selection(doc);
+                return;
+            }
+            Immediate::PasteClip => {
+                self.request_paste(Place::Cursor);
+                return;
+            }
+            Immediate::PasteOriginal => {
+                self.request_paste(Place::Original);
+                return;
+            }
             Immediate::EndComponentEdit => {
                 self.end_component_edit(doc);
                 return;
@@ -1459,6 +1481,8 @@ impl Session {
                     }
                 }
             }
+            StepOutcome::ApplyAndSelect(cmd, note) => self.apply_and_select(cmd, name, note, doc),
+            StepOutcome::Copy { base } => self.copy_selection(Some(base), doc),
             StepOutcome::Done(note) => self.cmdline.info(note),
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
@@ -2020,7 +2044,7 @@ impl Session {
         true
     }
 
-    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）を実行する。キーを奪う規則は
+    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete / Ctrl+C など）を実行する。キーを奪う規則は
     /// `cmdline::keys`（持ち主・変換中・モーダル・入力欄が空か）、**効く段階かはここから先**で決める。
     ///
     /// ボタンや打った名前と違い、履歴に入力の行（`> UNDO`）は残さず、空の Enter での再実行の
@@ -2033,6 +2057,15 @@ impl Session {
             DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
             DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
             DrawingKey::Erase => self.erase_selection(doc),
+            DrawingKey::Copy => self.copy_selection(None, doc),
+            DrawingKey::CopyBase => {
+                if self.tool.is_some() {
+                    self.interrupt(doc);
+                }
+                self.begin_tool(Box::new(CopyBaseTool), doc);
+            }
+            DrawingKey::Cut => self.cut_selection(doc),
+            DrawingKey::Paste => self.request_paste(Place::Cursor),
         }
     }
 
@@ -5811,7 +5844,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、保存の 2 つと、実行中のコマンドの手を
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、コピーと、保存の 2 つと、実行中のコマンドの手を
     /// 相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -5828,6 +5861,7 @@ mod ui_start_tests {
                 "REDO",
                 "LAYER",
                 "PROPERTIES",
+                "COPYCLIP",
                 "SAVE",
                 "SAVEAS"
             ]

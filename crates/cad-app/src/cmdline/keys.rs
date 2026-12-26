@@ -1,4 +1,5 @@
-//! 図面への操作として奪うキー（`Ctrl+A` 全選択・`Ctrl+Z` 元に戻す・`Ctrl+Y` やり直す・`Delete` 消す）。
+//! 図面への操作として奪うキー（`Ctrl+A` 全選択・`Ctrl+Z` 元に戻す・`Ctrl+Y` やり直す・`Delete` 消す・
+//! `Ctrl+C` コピー・`Ctrl+X` 切り取り）。
 //!
 //! どのキーも同じ規則で奪う（ADR-0035 / ADR-0044 / ADR-0052）。
 //!
@@ -34,9 +35,19 @@ pub enum DrawingKey {
     Redo,
     /// 選んだ図形を消す（`Delete`）。
     Erase,
+    /// 選んだ図形をコピーする（`Ctrl+C`）。
+    Copy,
+    /// 基点を指してコピーする（`Ctrl+Shift+C`）。
+    CopyBase,
+    /// 選んだ図形を切り取る（`Ctrl+X`）。
+    Cut,
+    /// クリップボードの図形を貼る。`Ctrl+V` は文字列ごと届くので、ここではなく `app/clipboard.rs` が
+    /// 受け取る。これはメニューの項目のため。
+    Paste,
 }
 
 impl DrawingKey {
+    /// 押したキーから決めるもの。コピーと切り取りは、egui がキーの代わりに専用のイベントで知らせる。
     const ALL: [Self; 4] = [Self::SelectAll, Self::Undo, Self::Redo, Self::Erase];
 
     /// 同じことをするコマンド。キーはこの名前で `shortcuts` の表から引く。
@@ -47,6 +58,10 @@ impl DrawingKey {
             Self::Undo => "UNDO",
             Self::Redo => "REDO",
             Self::Erase => "ERASE",
+            Self::Copy => "COPYCLIP",
+            Self::CopyBase => "COPYBASE",
+            Self::Cut => "CUTCLIP",
+            Self::Paste => "PASTECLIP",
         }
     }
 
@@ -78,13 +93,25 @@ impl DrawingKeys {
     /// このフレームのキーを調べ、奪うものを `i.events` から取り除いて積む。毎フレーム呼ぶ。
     ///
     /// `accept` … 奪ってよいか（モジュールの説明の規則）。偽でも、押し始めと離したことは追う。
-    pub(super) fn collect(&mut self, i: &mut egui::InputState, accept: bool) {
+    /// `text_selected` … 画面の文字を選んでいるか。選んでいれば、コピーはその文字のもの。
+    pub(super) fn collect(&mut self, i: &mut egui::InputState, accept: bool, text_selected: bool) {
         self.queue.clear();
+        let copy = if i.modifiers.shift {
+            DrawingKey::CopyBase
+        } else {
+            DrawingKey::Copy
+        };
         let mut accept = accept;
         i.events.retain(|event| match event {
             e if brings_text(e) => {
                 accept = false;
                 true
+            }
+            egui::Event::Copy | egui::Event::Cut if accept && !text_selected => {
+                let is_cut = matches!(event, egui::Event::Cut);
+                let key = if is_cut { DrawingKey::Cut } else { copy };
+                self.queue.push_back((key, false));
+                false
             }
             egui::Event::Key {
                 key,
@@ -196,7 +223,7 @@ mod tests {
     /// 1 フレームぶんを渡し、受け取ったキーと、残ったイベントの数を返す。
     fn feed(k: &mut DrawingKeys, accept: bool, events: Vec<Event>) -> (Vec<DrawingKey>, usize) {
         let mut i = input(events);
-        k.collect(&mut i, accept);
+        k.collect(&mut i, accept, false);
         let taken = std::iter::from_fn(|| k.next()).collect();
         (taken, i.events.len())
     }
@@ -332,7 +359,7 @@ mod tests {
             repeat(Key::Z, CTRL),
             repeat(Key::Z, CTRL),
         ]);
-        k.collect(&mut i, true);
+        k.collect(&mut i, true, false);
         assert_eq!(k.next(), Some(DrawingKey::Undo));
         k.stop_repeat();
         assert_eq!(k.next(), None);

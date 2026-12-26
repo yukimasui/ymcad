@@ -20,6 +20,7 @@ pub mod entity_preview;
 pub mod grip;
 pub mod offset;
 pub mod param;
+pub mod paste;
 pub mod text;
 
 use cad_core::command::Picked;
@@ -93,6 +94,13 @@ pub enum StepOutcome {
     ///
     /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// コマンドを適用して終了し、適用できたら 1 行知らせて、増えた図形を選ぶ（貼り付け）。
+    ApplyAndSelect(Box<dyn Command>, String),
+    /// 選んだ図形を、`base` を基点にしてクリップボードへ置いて終わる（`COPYBASE`）。
+    Copy {
+        /// 貼るときにカーソルに付く点。
+        base: Point2,
+    },
     /// 図面は変えずに、案内を 1 行出して終わる。
     Done(String),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
@@ -886,6 +894,36 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::SelectAll),
     },
     CommandSpec {
+        name: "COPYCLIP",
+        aliases: &[],
+        summary: "コピー（選んだ図形をクリップボードへ）",
+        kind: CommandKind::Immediate(Immediate::CopyClip),
+    },
+    CommandSpec {
+        name: "COPYBASE",
+        aliases: &[],
+        summary: "基点を指定してコピー",
+        kind: CommandKind::Tool(|| Box::new(paste::CopyBaseTool)),
+    },
+    CommandSpec {
+        name: "CUTCLIP",
+        aliases: &[],
+        summary: "切り取り（コピーして消す）",
+        kind: CommandKind::Immediate(Immediate::CutClip),
+    },
+    CommandSpec {
+        name: "PASTECLIP",
+        aliases: &[],
+        summary: "貼り付け（位置を指定）",
+        kind: CommandKind::Immediate(Immediate::PasteClip),
+    },
+    CommandSpec {
+        name: "PASTEORIG",
+        aliases: &[],
+        summary: "元の座標に貼り付け",
+        kind: CommandKind::Immediate(Immediate::PasteOriginal),
+    },
+    CommandSpec {
         name: "NEW",
         aliases: &[],
         summary: "新規図面",
@@ -995,6 +1033,14 @@ pub enum Immediate {
     PropertiesPanel,
     /// 選べる図形をすべて選ぶ（`Session::select_all`。Ctrl+A と同じ）。
     SelectAll,
+    /// 選んだ図形をコピーする（Ctrl+C と同じ）。
+    CopyClip,
+    /// 選んだ図形を切り取る（Ctrl+X と同じ）。
+    CutClip,
+    /// クリップボードの図形を、位置を聞いて貼る（Ctrl+V と同じ）。
+    PasteClip,
+    /// クリップボードの図形を、元の座標に貼る。
+    PasteOriginal,
     /// コンポーネントの編集を終える。
     EndComponentEdit,
     /// ファイル操作。
@@ -1012,6 +1058,10 @@ impl Immediate {
             Self::ComponentPanel => "COMPONENTS",
             Self::PropertiesPanel => "PROPERTIES",
             Self::SelectAll => "SELECTALL",
+            Self::CopyClip => "COPYCLIP",
+            Self::CutClip => "CUTCLIP",
+            Self::PasteClip => "PASTECLIP",
+            Self::PasteOriginal => "PASTEORIG",
             Self::EndComponentEdit => "ENDCOMP",
             Self::File(a) => a.command_name(),
         }
@@ -1032,6 +1082,8 @@ impl Immediate {
     /// 「途中ではやり直せない」と案内するだけ。`Session::run_immediate`、ADR-0052）。中断してから
     /// 図面を取り消すと、ボタンに書いてある `Ctrl+Z` や打った `U` と違う結果になる。
     ///
+    /// COPYCLIP は選択を写すだけで、図面も実行中のツールも変えない。
+    ///
     /// ENDCOMP は編集を終え、NEW / OPEN / 終了は図面を入れ替える（捨てる）ので中断する。
     /// SELECTALL は選択を変える（実行中のツールが前提にしている選択を
     /// 横から変えない）ので中断する。ただし選択待ちの間だけは中断せずに選び足す
@@ -1045,8 +1097,12 @@ impl Immediate {
             | Self::PropertiesPanel
             | Self::Undo
             | Self::Redo
+            | Self::CopyClip
             | Self::File(FileAction::Save | FileAction::SaveAs) => true,
             Self::SelectAll
+            | Self::CutClip
+            | Self::PasteClip
+            | Self::PasteOriginal
             | Self::EndComponentEdit
             | Self::File(FileAction::New | FileAction::Open | FileAction::Quit) => false,
         }

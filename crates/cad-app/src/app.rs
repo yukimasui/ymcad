@@ -1,5 +1,7 @@
 //! アプリケーション本体。
 
+mod clipboard;
+
 use std::time::{Duration, Instant};
 
 use cad_core::geom::{Aabb, Point2};
@@ -311,6 +313,8 @@ pub struct CadApp {
     ignore_release: bool,
     /// 作図領域の右ボタンと、右クリックのメニュー（Issue #116、ADR-0052）。
     context_menu: ContextMenu,
+    /// 届いた貼り付けと、待っている貼り付け。
+    incoming: clipboard::Incoming,
     /// 文字の入力欄（Issue #10、ADR-0058）。
     text_editor: TextEditor,
     /// 枠のドラッグ（文字の折り返しの幅）で、押した所。
@@ -370,6 +374,7 @@ impl CadApp {
             press_spent: false,
             pan_spent: false,
             context_menu: ContextMenu::default(),
+            incoming: clipboard::Incoming::default(),
             text_editor: TextEditor::default(),
             box_from: None,
             trace: None,
@@ -2035,6 +2040,8 @@ impl CadApp {
             press_spent: _,
             pan_spent: _,
             context_menu,
+            // クリップボードの中身で、図面の ID を持たない。
+            incoming: _,
             // 打っている文字は `session` が持つ。入力欄は、それが無くなれば次のフレームで閉じる。
             text_editor: _,
             box_from,
@@ -2612,6 +2619,7 @@ impl eframe::App for CadApp {
         let ctx = ui.ctx().clone();
         // どの操作の処理よりも先。このフレームの操作で出た知らせを、前の知らせと分ける。
         self.session.cmdline.note_user_action(&ctx);
+        self.take_pasted_shapes(&ctx);
         // 順序に依存する: `handle_file_input` が先でなければ、このフレームで開いた
         // モーダルを `begin_frame` が知らず、1 フレーム分キーを奪ってしまう（Issue #24）。
         // 一覧はこのフレームの中で閉じうるので、描く前の状態を覚える。
@@ -2659,12 +2667,13 @@ impl eframe::App for CadApp {
         self.shift_flip = self.shift_flip_for_frame(&ctx);
         // プロンプトとヒントを描く前に伝える。
         self.session.set_shift(ctx.input(|i| i.modifiers.shift));
-        // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete）。効く段階かは `Session` が決める。
+        // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete・Ctrl+C など）。効く段階かは `Session` が決める。
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }
+        self.paste_arrived(&ctx);
         let history_room = ui.available_height() - HISTORY_LEAVES;
         egui::Panel::bottom("cmdline").show(ui, |ui| self.command_area(ui, history_room));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -2684,6 +2693,7 @@ impl eframe::App for CadApp {
             self.files.is_modal(),
         );
         self.context_menu_area(&ctx);
+        self.send_to_clipboard(&ctx);
         // このフレームで頼まれたファイルダイアログを開く。親ウィンドウに `frame` が要るので
         // ここで開く（ブロックしない。結果は次以降のフレームの `handle_file_input` が受け取る）。
         self.files.launch(Some(frame), &ctx);

@@ -33,7 +33,7 @@ ymcad ではこれを**テキストの式**に置き換えました（[ADR-0031]
 | | |
 |---|---|
 | **作図** | LINE / CIRCLE / ARC / RECTANGLE（角丸も）/ POLYLINE（線分と円弧）/ XLINE（無限作図線）/ TEXT（文字。日本語・複数行。その場で打ち、ダブルクリックで直す）/ DIM（寸法。図形か 2 点をクリックするだけで、長さ・直径・半径・角度を見分ける） |
-| **編集** | ERASE / MOVE / COPY / STRETCH / ROTATE / SCALE / MIRROR / TRIM / EXTEND / FILLET / CHAMFER / OFFSET |
+| **編集** | ERASE / MOVE / COPY / STRETCH / ROTATE / SCALE / MIRROR / TRIM / EXTEND / FILLET / CHAMFER / OFFSET。`Ctrl+C` / `Ctrl+X` / `Ctrl+V` で別の図面・別のウィンドウへも写せる |
 | **選択** | クリック / 窓選択（左→右）/ 交差選択（右→左）/ GROUP |
 | **基本の操作** | `Ctrl+Z` / `Ctrl+Y`（256 段。コマンドの途中では 1 手ずつ戻る）、`Delete`、右クリックで確定（何もしていないときはメニュー） |
 | **スナップ** | 端点・中点・中心・図心・四半円点・交点・挿入点・垂線・接点・最近点（近い点に吸い付き、暴れない）。種類ごとの ON/OFF、次の 1 点だけの指定、2 点の中点 |

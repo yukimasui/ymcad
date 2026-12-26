@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use crate::app::CadApp;
 
 mod autosave;
+mod clipboard;
 mod component_look;
 mod context_menu;
 mod corners;
