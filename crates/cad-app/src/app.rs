@@ -454,7 +454,9 @@ impl CadApp {
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
         self.autosave.configure(s);
-        self.files.print().set_settings(s.print.clone());
+        let desk = self.files.print();
+        desk.set_settings(Purpose::Print, s.print.clone());
+        desk.set_settings(Purpose::Export, s.export.clone());
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -498,7 +500,8 @@ impl CadApp {
             tools: self.session.tool_settings(),
             autosave: self.autosave.is_on(),
             autosave_interval: self.autosave.interval(),
-            print: self.files.print_settings(),
+            print: self.files.print_settings(Purpose::Print),
+            export: self.files.print_settings(Purpose::Export),
         }
     }
 
