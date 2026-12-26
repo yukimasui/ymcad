@@ -21,6 +21,8 @@ const CHAMFER_DISTANCES: [&str; 2] = ["1", "2"];
 const OFFSET_DISTANCE: &str = "3";
 const TEXT_HEIGHT: &str = "3";
 const JOIN_GAP: &str = "5";
+/// LENGTHEN で足す長さと、全体の長さ。
+const LENGTHS: [&str; 2] = ["3", "7"];
 /// 戻したときに履歴へ残る行。
 const STEPPED: &str = "1 つ戻しました";
 
@@ -212,6 +214,9 @@ pub(super) fn stage() -> (Session, Document) {
         feed_all(&mut s, &mut doc, values);
         esc(&mut s, &mut doc);
     }
+    let [by, total] = LENGTHS;
+    feed_all(&mut s, &mut doc, &["LENGTHEN", "D", by, "T", total]);
+    esc(&mut s, &mut doc);
     feed_all(&mut s, &mut doc, &["JOIN", "ALL"]);
     enter(&mut s, &mut doc);
     feed(&mut s, &mut doc, JOIN_GAP);
@@ -430,6 +435,24 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
             ],
         ),
         ("BREAK", vec![C(2.0, 0.0), T("S")]),
+        // カーソルで → 長さで → 足す長さ → 全体の長さ → カーソルに戻す。
+        (
+            "LENGTHEN",
+            vec![
+                C(2.0, 0.0),
+                T("-3,0"),
+                C(2.0, 0.0),
+                T("5"),
+                T("D"),
+                T(LENGTHS[0]),
+                C(2.0, 0.0),
+                T("T"),
+                T(LENGTHS[1]),
+                C(33.0, 0.0),
+                T("C"),
+                C(38.0, 0.0),
+            ],
+        ),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),

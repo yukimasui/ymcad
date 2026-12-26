@@ -23,6 +23,7 @@ pub mod grip;
 pub mod hatch;
 pub mod join;
 pub mod layer;
+pub mod lengthen;
 pub mod measure;
 pub mod offset;
 pub mod param;
@@ -217,6 +218,10 @@ pub struct ToolSettings {
     pub offset_corner: OffsetCorner,
     /// JOIN で、離れていてもつなぐ幅。
     pub join_gap: f64,
+    /// LENGTHEN で足す長さ。負なら縮める。
+    pub lengthen_by: f64,
+    /// LENGTHEN でそろえる、全体の長さ。
+    pub lengthen_total: f64,
     /// 図形を動かしたとき、測っている寸法も一緒に動かすか。画面からは切り替えられない。
     pub dimensions_follow: bool,
     /// TEXT で次に置く文字の高さなど。
@@ -235,6 +240,8 @@ impl Default for ToolSettings {
             offset_distance: 0.0,
             offset_corner: OffsetCorner::default(),
             join_gap: 0.0,
+            lengthen_by: 10.0,
+            lengthen_total: 100.0,
             dimensions_follow: true,
             text: text::TextSettings::default(),
         }
@@ -937,6 +944,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &["BR"],
         summary: "線の 2 点の間を消す・1 点で分ける",
         kind: CommandKind::Tool(|| Box::new(break_at::BreakTool::default())),
+    },
+    CommandSpec {
+        name: "LENGTHEN",
+        aliases: &["LEN"],
+        summary: "線の端を動かして長さを変える",
+        kind: CommandKind::Tool(|| Box::new(lengthen::LengthenTool::default())),
     },
     CommandSpec {
         name: "GROUP",

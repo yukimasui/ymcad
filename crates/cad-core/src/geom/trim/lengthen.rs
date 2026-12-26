@@ -105,7 +105,7 @@ pub fn lengthen(geom: &Geometry, pick: Point2, reach: Reach) -> Result<Lengthene
         if by >= room {
             return Err(FULL_TURN);
         }
-        let exact = tip.point_at((tip.length() + by) / tip.length());
+        let exact = ahead_by(&tip, by);
         // 吸い付いた点へ伸ばすときは、計算し直した点でなく、その点そのものにする。
         let to = match reach {
             Reach::To { point, .. } if point.dist(exact) <= path.tol => point,
@@ -144,6 +144,15 @@ fn circle_of(s: &Segment) -> f64 {
     }
 }
 
+/// 区間の終わりから `by` だけ先の点。
+fn ahead_by(tip: &Segment, by: f64) -> Point2 {
+    match tip {
+        // 割合に直すと、水平な線をちょうどの長さだけ伸ばしても端数が出る。
+        Segment::Line(l) => l.dir().map_or(l.b, |dir| l.b + dir * by),
+        Segment::Arc(_) => tip.point_at((tip.length() + by) / tip.length()),
+    }
+}
+
 /// 端を `p` へ動かすと増える長さ。
 fn reached(path: &Path, end: End, own: usize, tip: &Segment, p: Point2, near: f64) -> f64 {
     let ahead = ahead_of(tip, p);
@@ -153,7 +162,7 @@ fn reached(path: &Path, end: End, own: usize, tip: &Segment, p: Point2, near: f6
     } else {
         ahead
     };
-    let shown = tip.point_at((tip.length() + by) / tip.length());
+    let shown = ahead_by(tip, by);
     let beside = path.locate_beside(own, p);
     match beside {
         Some((at, dist)) if dist <= near && dist < shown.dist(p) => match end {

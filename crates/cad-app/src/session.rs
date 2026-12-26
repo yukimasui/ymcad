@@ -2630,6 +2630,9 @@ mod join_tests;
 mod break_tests;
 
 #[cfg(test)]
+mod lengthen_tests;
+
+#[cfg(test)]
 mod layers_tests;
 
 #[cfg(test)]

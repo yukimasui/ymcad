@@ -84,3 +84,33 @@ fn ui_snapshot_break() {
     point(&mut h, 200.0, 70.0);
     shot(&mut h, "break_e_refused");
 }
+
+/// 長さを変える: カーソルで伸ばす・手前の辺まで縮める・足す長さを決めて指す・寸法が付いてくる。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_lengthen() {
+    let mut h = harness();
+    hover(&mut h, super::CANVAS_CENTER);
+    for text in [
+        "L", "20,220", "160,220", "", "DIM", "20,220", "160,220", "90,240",
+    ] {
+        run(&mut h, text);
+    }
+    press(&mut h, egui::Key::Escape);
+    for text in ["PL", "20,100", "140,100", "140,160", "", "LEN"] {
+        run(&mut h, text);
+    }
+    pick(&mut h, 150.0, 220.0);
+    point(&mut h, 200.0, 205.0);
+    shot(&mut h, "lengthen_a_grow");
+    pick(&mut h, 200.0, 205.0);
+    pick(&mut h, 140.0, 150.0);
+    point(&mut h, 90.0, 102.0);
+    shot(&mut h, "lengthen_b_back_along");
+    press(&mut h, egui::Key::Escape);
+    for text in ["LEN", "D", "-30"] {
+        run(&mut h, text);
+    }
+    point(&mut h, 40.0, 100.0);
+    shot(&mut h, "lengthen_c_by_value");
+}
