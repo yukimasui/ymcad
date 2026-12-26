@@ -982,6 +982,7 @@ impl Session {
             typed: self.typed_value(),
             cursor: self.cursor,
             snapped: self.snapped,
+            is_midpoint: self.aim.is_between(),
             pointed: self.pointed,
             offsets: &self.offsets,
             breaks: &self.breaks,
@@ -1839,6 +1840,8 @@ impl Session {
         let settles = match input {
             StepInput::Point(_) => true,
             StepInput::Number(_) => self.tool.as_ref().is_some_and(|t| t.takes_distance()),
+            // 絞ったスナップの点で、図形の上の所を決めた（BREAK）。
+            StepInput::Entity { .. } => self.snap_once().is_some(),
             _ => false,
         };
         if matches!(input, StepInput::SelectionReady) {
@@ -2221,8 +2224,10 @@ impl Session {
     /// 点か図形のどちらでもよい段階（[`Tool::takes_shapes`]）か。
     #[must_use]
     pub fn takes_shapes(&self) -> bool {
-        // 次の点の決め方を選んでいる間は、点を指すつもりでいる。
-        let aims = self.snap_once().is_some() || self.aim.is_between();
+        // 次の点の決め方を選んでいる間は、点を指すつもりでいる。ただし、どの図形かも要る段階なら、
+        // スナップの種類を絞っただけでは、図形を指すのをやめない。
+        let needs_shape = self.tool.as_deref().is_some_and(Tool::needs_shape);
+        let aims = self.aim.is_between() || (self.snap_once().is_some() && !needs_shape);
         let of_tool = |t: &dyn Tool| t.takes_shapes(self.typed_value());
         (self.wants_snap() || self.aims_at_region())
             && !aims

@@ -282,3 +282,31 @@ fn a_tangent_circle_touches_the_line_that_was_pointed_at() {
         }
     }
 }
+
+/// `INT` で交点に絞っても、切るのは指した線。絞り込みは 1 点目で終わる。
+#[test]
+fn a_crossing_asked_for_by_name_cuts_the_pointed_line() {
+    let across = line((150.0, 210.0), (150.0, 100.0));
+    for (offset, is_wall) in NEAR_THE_JOINT {
+        let (mut h, ids) = drawing(&[wall(), across.clone()]);
+        run(&mut h, "BR");
+        run(&mut h, "INT");
+        let at = near(&h, 150.0, 180.0, offset);
+        hover(&mut h, at);
+        let kind = h.state().snapped.map(|s| s.kind);
+        assert_eq!(kind, Some(SnapKind::Intersection), "前提");
+        let wanted = ids[usize::from(!is_wall)];
+        assert_eq!(h.state().hover.highlighted(), [wanted], "{offset:?}");
+        click(&mut h, at);
+        assert!(h.state().session.snap_once().is_none(), "1 点で終わる");
+        run(&mut h, "S");
+        let doc = &h.state().doc;
+        let left: Vec<&Geometry> = doc.entities().iter().map(|(_, e)| &e.geom).collect();
+        let half = if is_wall {
+            line((100.0, 180.0), (150.0, 180.0))
+        } else {
+            line((150.0, 210.0), (150.0, 180.0))
+        };
+        assert!(left.contains(&&half), "{offset:?}: {left:?}");
+    }
+}

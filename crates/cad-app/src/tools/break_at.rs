@@ -251,6 +251,11 @@ impl Tool for BreakTool {
         self.first.is_none()
     }
 
+    /// 交点では、点だけだとどの線を切るのかが決まらない。
+    fn needs_shape(&self) -> bool {
+        self.first.is_none()
+    }
+
     /// 切れない図形も受け取り、理由を言う。
     fn takes_shape(&self, _entity: &Entity, _at: Point2, _ctx: &ToolCtx<'_>) -> bool {
         true
@@ -268,9 +273,9 @@ impl Tool for BreakTool {
     }
 
     /// 光っている図形が無い所では始めない。グリッドに合わせた点がたまたま線に載っていても、見えていない。
-    /// スナップの種類を絞って点を指したときは、その印が見えている。
+    /// 吸い付いた点と、2 点の中点は、印が見えている。
     fn click_refusal(&self, _p: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
-        let is_unseen = self.first.is_none() && ctx.snapped.is_none();
+        let is_unseen = self.first.is_none() && ctx.snapped.is_none() && !ctx.is_midpoint;
         is_unseen.then(|| NOT_ON_SHAPE.to_owned())
     }
 

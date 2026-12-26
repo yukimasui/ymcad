@@ -190,6 +190,8 @@ pub struct ToolCtx<'a> {
     pub cursor: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     pub snapped: Option<SnapKind>,
+    /// 指しているのが、2 点の中点（`M2P`）か。
+    pub is_midpoint: bool,
     /// クリックしたら指すことになる図形と、その位置。
     ///
     /// ラバーバンドを、クリックした後の形で見せるのに使う（DIM）。
@@ -486,6 +488,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// [`Self::takes_shape`] で決め、使わない図形なら [`StepInput::Point`] のまま届く。
     /// `typed` … 打ちかけか、`Tab` で固定した値。
     fn takes_shapes(&self, _typed: Option<f64>) -> bool {
+        false
+    }
+
+    /// [`Self::takes_shapes`] の間に、点だけでは決まらず、どの図形かも要るか（BREAK）。スナップの種類を絞っても、
+    /// 図形を指したことにする。
+    fn needs_shape(&self) -> bool {
         false
     }
 
