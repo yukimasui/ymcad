@@ -205,6 +205,8 @@ impl SnapState {
         if self.index_revision == Some(doc.revision()) {
             return;
         }
+        // 作っている間、前の索引を持ち続けない。
+        self.index = Rc::default();
         self.index = self.nearby.of(doc);
         self.index_revision = Some(doc.revision());
         // 図面が変わったら、掴んでいた点はもう当てにならない。
