@@ -21,6 +21,7 @@ pub mod entity_preview;
 pub mod grip;
 pub mod hatch;
 pub mod layer;
+pub mod list;
 pub mod measure;
 pub mod offset;
 pub mod param;
@@ -1001,6 +1002,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(measure::IdTool)),
     },
     CommandSpec {
+        name: "LIST",
+        aliases: &["LI"],
+        summary: "選んだ図形の値を一覧で見る（長さ・面積など）",
+        kind: CommandKind::Tool(|| Box::new(list::ListTool)),
+    },
+    CommandSpec {
         name: "ZOOM",
         aliases: &["Z"],
         summary: "拡大する（窓 / 全体 / 前の表示 / 倍率）",
@@ -1420,7 +1427,7 @@ mod tests {
     /// 表のデータ化で候補が引けるようになったこと。
     #[test]
     fn suggestions_match_prefix_of_name() {
-        let names: Vec<_> = suggestions("LI").iter().map(|c| c.name).collect();
+        let names: Vec<_> = suggestions("LIN").iter().map(|c| c.name).collect();
         assert_eq!(names, vec!["LINE"]);
 
         let names: Vec<_> = suggestions("RE").iter().map(|c| c.name).collect();
@@ -1447,8 +1454,8 @@ mod tests {
 
     #[test]
     fn suggestions_ignore_case_and_whitespace() {
-        let lower: Vec<_> = suggestions("li").iter().map(|c| c.name).collect();
-        let padded: Vec<_> = suggestions("  LI  ").iter().map(|c| c.name).collect();
+        let lower: Vec<_> = suggestions("lin").iter().map(|c| c.name).collect();
+        let padded: Vec<_> = suggestions("  LIN  ").iter().map(|c| c.name).collect();
         assert_eq!(lower, vec!["LINE"]);
         assert_eq!(padded, vec!["LINE"]);
     }

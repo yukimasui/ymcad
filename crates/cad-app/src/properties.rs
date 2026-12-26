@@ -267,6 +267,7 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("半径", F::Radius),
             Item::new("直径", fmt_num(c.radius * 2.0)),
             Item::new("円周", fmt_num(std::f64::consts::TAU * c.radius)),
+            Item::new("面積", fmt_num(std::f64::consts::PI * c.radius * c.radius)),
         ],
         Geometry::Arc(a) => vec![
             num("中心 X", F::CenterX),
@@ -666,6 +667,7 @@ mod tests {
                 ("半径", "2.0000"),
                 ("直径", "4.0000"),
                 ("円周", "12.5664"),
+                ("面積", "12.5664"),
             ]
         );
     }

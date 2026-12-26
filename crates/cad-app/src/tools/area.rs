@@ -270,7 +270,7 @@ impl AreaTool {
 }
 
 /// 面積の表示。大きければ ㎡ も添え、桁を数えやすいように小数は省く。
-fn area_text(area: f64) -> String {
+pub(super) fn area_text(area: f64) -> String {
     if area.abs() < SHOW_SQUARE_METERS_FROM {
         return fmt_short(area);
     }

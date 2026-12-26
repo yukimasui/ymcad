@@ -2276,7 +2276,7 @@ fn coord_width_for(prev: usize, cursor: Option<Point2>) -> usize {
 const STATUS_NAME_MAX_CHARS: usize = 16;
 
 /// `max_chars` 文字を超えたら、末尾を「…」にして `max_chars` 文字に収める。
-fn ellipsize(text: &str, max_chars: usize) -> String {
+pub(crate) fn ellipsize(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }

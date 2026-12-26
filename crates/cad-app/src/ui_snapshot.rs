@@ -37,6 +37,7 @@ mod help_window;
 mod hint;
 mod hover;
 mod layer_tools;
+mod list;
 mod measure;
 mod measure_area;
 mod offset;

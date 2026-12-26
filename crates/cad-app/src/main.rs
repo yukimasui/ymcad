@@ -48,6 +48,7 @@ mod render;
 mod resolved;
 mod ribbon;
 mod selection;
+mod selection_totals;
 mod session;
 mod settings;
 mod shortcuts;

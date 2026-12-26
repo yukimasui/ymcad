@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 15] = [
+const TOOL_SOURCES: [&str; 16] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -47,6 +47,7 @@ const TOOL_SOURCES: [&str; 15] = [
     include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
     include_str!("../tools/similar.rs"),
+    include_str!("../tools/list.rs"),
     include_str!("../tools/view.rs"),
     include_str!("../tools/area.rs"),
 ];
@@ -576,6 +577,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("Z").text("O").esc();
     w.esc().text("P").click(30.0, 1.0).esc();
     w.esc().text("SS").esc();
+    w.esc().text("LI").esc();
     w.esc()
         .text("AA")
         .text("P")
