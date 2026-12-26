@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 11] = [
+const TOOL_SOURCES: [&str; 12] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -42,6 +42,7 @@ const TOOL_SOURCES: [&str; 11] = [
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
     include_str!("../tools/similar.rs"),
     include_str!("../tools/view.rs"),
@@ -598,6 +599,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .esc();
     w.esc().text("PS").click(505.0, 2.0).text("幅").esc();
 
+    w.esc().text("COPYBASE").text("ALL").enter().esc();
+    act(&mut w.s, &mut w.doc, Act::Paste);
+    w.look();
+
     let templates = prompt_templates();
     for seen in &w.seen {
         assert!(
@@ -697,6 +702,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。
         vec![T("T"), T("台所")],
+        // 中身が要るので、名前だけでは始まらない。
+        vec![Act::Paste],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {

@@ -330,6 +330,8 @@ pub struct CommandLine {
     dim: DimensionInput,
     /// [`Self::begin_frame`] で図面への操作として奪ったキー（[`Self::next_drawing_key`]）。
     drawing_keys: DrawingKeys,
+    /// 打ちかけの文字があって、図形に効かせなかったコピー・切り取り（[`Self::take_refused_copy`]）。
+    refused_copy: Option<DrawingKey>,
     /// 動的入力のそばのヒント（Issue #27）。
     hint: HintView,
     /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
@@ -463,6 +465,7 @@ impl CommandLine {
             note: None,
             dim: DimensionInput::default(),
             drawing_keys: DrawingKeys::default(),
+            refused_copy: None,
             hint: HintView {
                 enabled: true,
                 stage: None,
@@ -653,6 +656,16 @@ impl CommandLine {
         self.drawing_keys.next()
     }
 
+    /// 最後に取り出した図面への操作のキーが、押し続けの繰り返しか。
+    pub fn is_key_repeat(&self) -> bool {
+        self.drawing_keys.is_repeat()
+    }
+
+    /// このフレームで、打ちかけの文字があるために何もしなかったコピー・切り取り。
+    pub fn take_refused_copy(&mut self) -> Option<DrawingKey> {
+        self.refused_copy.take()
+    }
+
     /// 押し続けているキーの繰り返しを止める。離して押し直すまで図面へは渡さない。
     pub fn stop_key_repeat(&mut self) {
         self.drawing_keys.stop_repeat();
@@ -776,7 +789,25 @@ impl CommandLine {
         // 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）。奪う規則は `keys` の説明。
         // 確定（下の Enter）とは別に積むので、同じフレームの Enter を取りこぼさない。
         let accept = owns_keys && !self.composing && self.input.is_empty();
-        ctx.input_mut(|i| self.drawing_keys.collect(i, accept));
+        let text_selected = crate::clipboard::is_text_selected(ctx);
+        ctx.input_mut(|i| self.drawing_keys.collect(i, accept, text_selected));
+        // 欄の文字を選んでいなければ、欄のコピーにもならず、何も起きない。
+        let has_range = || {
+            let id = egui::Id::new(INPUT_ID);
+            let state = egui::text_edit::TextEditState::load(ctx, id);
+            let range = state.and_then(|state| state.cursor.char_range());
+            range.is_some_and(|range| !range.is_empty())
+        };
+        let is_half_typed = owns_keys && !self.composing && !self.input.is_empty();
+        self.refused_copy = ctx
+            .input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::Copy => Some(DrawingKey::Copy),
+                    egui::Event::Cut => Some(DrawingKey::Cut),
+                    _ => None,
+                })
+            })
+            .filter(|_| is_half_typed && !text_selected && !has_range());
 
         // 変換中はキーを一切奪わない。IME に確定させるのが先。
         // 候補の操作キーもこのブロックの中にあるので、変換中は自動的に無効になる。

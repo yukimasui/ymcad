@@ -11,6 +11,7 @@ mod follow;
 pub mod group_ops;
 pub mod layer_ops;
 pub mod offset;
+pub mod paste;
 #[cfg(test)]
 mod redo_ids_tests;
 pub mod replace_geometry;
@@ -33,6 +34,7 @@ pub use follow::{dimensions_after, dimensions_on, reshaped_by, FollowDimensions,
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use layer_ops::{AddLayer, DeleteLayer, MoveEntitiesToLayer, RenameLayer, SetLayerProperties};
 pub use offset::OffsetEntities;
+pub use paste::PasteEntities;
 pub use replace_geometry::ReplaceGeometries;
 pub use settings_ops::SetDrawingSettings;
 pub(crate) use stack::Applied;
