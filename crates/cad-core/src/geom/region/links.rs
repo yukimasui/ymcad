@@ -1,6 +1,6 @@
 //! 開いた端から、いちばん近い相手へのつなぎ。
 
-use super::{join_width, Curve, Gap, RegionIndex};
+use super::{Curve, Gap, Lines};
 use crate::geom::trim::meet::{along, is_on, Blade};
 use crate::geom::{Aabb, Point2, Segment};
 
@@ -21,7 +21,7 @@ pub(super) struct Link {
 }
 
 /// 開いた端ごとに 1 本。短い順。
-pub(super) fn find(index: &RegionIndex) -> Vec<Link> {
+pub(super) fn find(index: &Lines) -> Vec<Link> {
     let loose: Vec<[bool; 2]> = index
         .curves
         .iter()
@@ -47,16 +47,20 @@ pub(super) fn find(index: &RegionIndex) -> Vec<Link> {
 }
 
 /// `i` 番の線の端 `p` に、ほかの線がどれも届いていないか。
-fn is_loose(index: &RegionIndex, i: usize, p: Point2) -> bool {
+fn is_loose(index: &Lines, i: usize, p: Point2) -> bool {
     touching(index, i, p, 1).is_empty()
 }
 
 /// `p` に届いている、`i` 番でない線。`limit` 本まで。
-fn touching(index: &RegionIndex, i: usize, p: Point2, limit: usize) -> Vec<usize> {
-    let join = join_width(p);
+fn touching(index: &Lines, i: usize, p: Point2, limit: usize) -> Vec<usize> {
+    let join = index.join;
     let mut found = Vec::new();
-    index.near(Aabb::new(p, p).expanded(join), 0, |j| {
-        if j != i && found.len() < limit && index.curves[j].blade.dist_to(p) <= join {
+    index.near(Aabb::new(p, p).expanded(join), false, |j| {
+        if j != i
+            && found.len() < limit
+            && !found.contains(&j)
+            && index.curves[j].blade.dist_to(p) <= join
+        {
             found.push(j);
         }
     });
@@ -64,14 +68,14 @@ fn touching(index: &RegionIndex, i: usize, p: Point2, limit: usize) -> Vec<usize
 }
 
 fn nearest(
-    index: &RegionIndex,
+    index: &Lines,
     loose: &[[bool; 2]],
     own: usize,
     s: &Segment,
     side: usize,
 ) -> Option<Link> {
     let from = [s.start(), s.end()][side];
-    let join = join_width(from);
+    let join = index.join;
     let chain = chain(index, own, 1 - side);
     let mut best: Option<Link> = None;
     let mut consider = |j: usize| {
@@ -128,7 +132,7 @@ fn over_crossing(s: &Segment, from: Point2, other: &Curve, to: Point2, join: f64
 
 /// `own` 番の線の `side` 側（0 = 始点）の端から、端どうしで 1 本ずつつながっている線をたどったもの。
 /// 線の番号・入った所・そこまでの道のり。枝分かれで終わる（枝分かれした先の線は入れる）。
-fn chain(index: &RegionIndex, own: usize, side: usize) -> Vec<(usize, Point2, f64)> {
+fn chain(index: &Lines, own: usize, side: usize) -> Vec<(usize, Point2, f64)> {
     let mut found = Vec::new();
     let (mut at, mut side) = (own, side);
     let mut path = 0.0;
@@ -140,10 +144,9 @@ fn chain(index: &RegionIndex, own: usize, side: usize) -> Vec<(usize, Point2, f6
         let next = touching(index, at, joint, FEW);
         found.extend(next.iter().map(|j| (*j, joint, path)));
         let [only] = next[..] else { break };
-        let join = join_width(joint);
         let Some(entered) = index.curves[only]
             .ends()
-            .and_then(|ends| ends.iter().position(|e| e.dist(joint) <= join))
+            .and_then(|ends| ends.iter().position(|e| e.dist(joint) <= index.join))
         else {
             break;
         };

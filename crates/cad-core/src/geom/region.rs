@@ -13,6 +13,7 @@
 //! 許す幅までのものだけを線として扱う。囲まれていない理由（どのすき間か）も、同じつなぎで探す。
 
 mod links;
+mod net;
 mod ring;
 #[cfg(test)]
 mod tests;
@@ -22,13 +23,14 @@ mod walk;
 use std::fmt;
 
 use super::tolerance::{gt_len, len_tolerance};
-use super::trim::meet::{blades, Blade, Carrier};
-use super::{Aabb, Point2, Polyline, Segment};
+use super::trim::meet::{along, blades, Blade, Carrier};
+use super::{Aabb, Point2, Polyline, Segment, Vec2};
 use crate::entity::Geometry;
 
 use links::Link;
+use net::Net;
 use tree::Tree;
-use walk::Finder;
+use walk::{Faces, Finder};
 
 /// 線がつながっているとみなす幅（座標の誤差の何倍か）。
 ///
@@ -152,6 +154,27 @@ impl Curve {
         }
     }
 
+    /// いちばん左の点。無限の線には無い。
+    fn leftmost(&self, join: f64) -> Option<Point2> {
+        let [a, b] = self.ends()?;
+        let end = if a.x <= b.x { a } else { b };
+        Some(match &self.blade {
+            // 円弧の途中が、左へいちばん張り出している。
+            Blade::Segment(Segment::Arc(arc)) if self.bounds.min.x < end.x - join => {
+                arc.closest_point(arc.center() - Vec2::new(2.0 * arc.radius(), 0.0))
+            }
+            _ => end,
+        })
+    }
+
+    /// 始点から `p` にいちばん近い所までの長さ。
+    fn along(&self, p: Point2) -> f64 {
+        match &self.blade {
+            Blade::Segment(s) => along(s, p).clamp(0.0, self.length),
+            Blade::Xline(x) => x.param_at(p),
+        }
+    }
+
     fn closest_point(&self, p: Point2) -> Point2 {
         match &self.blade {
             Blade::Segment(s) => s.closest_point(p),
@@ -162,9 +185,24 @@ impl Curve {
 
 /// 囲まれた所を探すための下ごしらえ。図面が変わったときだけ作り直す。
 ///
-/// 画面の側で `Document::revision()` をキーに持つ（`Document` には入れない）。
+/// 画面の側で `Document::revision()` をキーに持つ（`Document` には入れない）。求めた交点と輪は覚えておくので、
+/// 同じ図面で続けて探すと速くなる。
 #[derive(Debug)]
 pub struct RegionIndex {
+    lines: Lines,
+    /// 開いた端のつなぎを求めたか。要るまで求めない。
+    is_linked: bool,
+    net: Net,
+    /// 直前に使った、許すすき間での輪。
+    faces: Faces,
+}
+
+/// 覚えておく節の数の上限。超えたら忘れて求め直す（長い線が 1 万本交わる図面では、全部で数千万になる）。
+const MAX_CUTS: usize = 2_000_000;
+
+/// 並べた線。
+#[derive(Debug)]
+struct Lines {
     /// 図形の線、続けて短い順のつなぎ。
     curves: Vec<Curve>,
     /// `curves` のうち、図形の線の数。
@@ -172,11 +210,13 @@ pub struct RegionIndex {
     tree: Tree,
     /// 無限の線の番号。範囲で絞れないので、いつも調べる。
     xlines: Vec<usize>,
-    /// 左端の順に並べた、端のある線。
-    by_left: Vec<(f64, usize)>,
+    /// 端のある線の、いちばん左の点と番号。左から順。
+    by_left: Vec<(Point2, usize)>,
     /// `curves[drawn..]` に対応するつなぎ。
     links: Vec<Link>,
     link_tree: Tree,
+    /// 線がつながっているとみなす幅。
+    join: f64,
 }
 
 impl RegionIndex {
@@ -185,6 +225,103 @@ impl RegionIndex {
     /// コンポーネントの配置は、中身に展開してから渡す（定義を引かないので、そのままでは線にならない）。
     #[must_use]
     pub fn new<'a>(geoms: impl IntoIterator<Item = &'a Geometry>) -> Self {
+        let lines = Lines::new(geoms);
+        Self {
+            net: Net::new(&lines),
+            faces: Faces::new(0),
+            is_linked: false,
+            lines,
+        }
+    }
+
+    /// `at` を囲む、いちばん小さい所。幅 `gap` までのすき間は、直線でつないだものとして扱う。
+    ///
+    /// # Errors
+    ///
+    /// 点が線の上にあるとき・囲まれていないとき。
+    pub fn find(&mut self, at: Point2, gap: f64) -> Result<RegionShape, RegionError> {
+        if !(at.x.is_finite() && at.y.is_finite()) {
+            return Err(RegionError::Open { gap: None });
+        }
+        if self.lines.is_on_line(at) {
+            return Err(RegionError::OnLine);
+        }
+        if self.net.size() > MAX_CUTS {
+            self.forget();
+        }
+        if gap > 0.0 {
+            self.link();
+        }
+        let links = self.lines.links.partition_point(|l| !gt_len(l.length, gap));
+        if self.faces.links != links {
+            self.faces = Faces::new(links);
+        }
+        if let Some(found) = enclosing(&self.lines, &mut self.net, &mut self.faces, at, true) {
+            return Ok(found.shape);
+        }
+        self.link();
+        Err(RegionError::Open {
+            gap: self.leak(at, links),
+        })
+    }
+
+    fn forget(&mut self) {
+        self.net = Net::new(&self.lines);
+        self.faces = Faces::new(self.faces.links);
+    }
+
+    /// 開いた端のつなぎを、まだなら求める。
+    fn link(&mut self) {
+        if !self.is_linked {
+            self.is_linked = true;
+            let links = links::find(&self.lines);
+            if !links.is_empty() {
+                self.lines.add_links(links);
+                self.forget();
+            }
+        }
+    }
+
+    /// つなげば囲まれるすき間のうち、いちばん狭くて済むもの。`links` 本では囲まれないと分かっている。
+    ///
+    /// ぜんぶつないで囲まれたら、輪が通ったいちばん広いつなぎを外してもう一度、を囲まれなくなるまで繰り返す。
+    fn leak(&mut self, at: Point2, links: usize) -> Option<Gap> {
+        let mut widest = None;
+        let mut count = self.lines.links.len();
+        while count > links {
+            let mut faces = Faces::new(count);
+            let found = enclosing(&self.lines, &mut self.net, &mut faces, at, false);
+            let used = found.and_then(|found| found.widest_link);
+            let Some(used) = used.filter(|used| (links..count).contains(used)) else {
+                break;
+            };
+            widest = Some(self.lines.links[used].gap);
+            count = used;
+        }
+        widest
+    }
+}
+
+/// `at` を囲む所。`faces` の許すすき間で探す。
+fn enclosing(
+    lines: &Lines,
+    net: &mut Net,
+    faces: &mut Faces,
+    at: Point2,
+    with_islands: bool,
+) -> Option<walk::Found> {
+    for (x, y) in RAYS {
+        match Finder::new(lines, net, faces, at).run(Vec2::new(x, y), with_islands) {
+            walk::Outcome::Found(found) => return Some(found),
+            walk::Outcome::Open => return None,
+            walk::Outcome::Unclear => {}
+        }
+    }
+    None
+}
+
+impl Lines {
+    fn new<'a>(geoms: impl IntoIterator<Item = &'a Geometry>) -> Self {
         let mut curves = Vec::new();
         for geom in geoms {
             let whole = curves.len();
@@ -197,132 +334,134 @@ impl RegionIndex {
                 }
             });
         }
+        let join = join_width(&curves);
         // 点に潰れた線は、どことも交わらない。
-        curves.retain(|c| c.ends().is_none_or(|[a, _]| c.length > join_width(a)));
+        curves.retain(|c| c.length > join);
 
         let drawn = curves.len();
-        let is_bounded = |c: &Curve| c.length.is_finite();
-        let boxes = |curves: &[Curve], first: usize| -> Vec<(Aabb, usize)> {
-            let numbered = curves.iter().enumerate();
-            numbered
-                .filter(|(_, c)| is_bounded(c))
-                .map(|(i, c)| (c.bounds, first + i))
-                .collect()
-        };
-        let tree = Tree::new(boxes(&curves, 0));
-        let xlines = (0..drawn).filter(|i| !is_bounded(&curves[*i])).collect();
-        let mut by_left: Vec<(f64, usize)> = boxes(&curves, 0)
-            .into_iter()
-            .map(|(b, i)| (b.min.x, i))
+        let mut by_left: Vec<(Point2, usize)> = curves
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| Some((c.leftmost(join)?, i)))
             .collect();
-        by_left.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-        let mut index = Self {
+        by_left.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        Self {
+            tree: Tree::new(boxes(&curves, 0)),
+            xlines: (0..drawn).filter(|i| curves[*i].ends().is_none()).collect(),
             curves,
             drawn,
-            tree,
-            xlines,
             by_left,
             links: Vec::new(),
             link_tree: Tree::new(Vec::new()),
-        };
-        index.links = links::find(&index);
-        let first = index.curves.len();
-        let lines = index.links.iter().map(|l| {
-            let s = Segment::new(l.gap.from, l.gap.to, 0.0);
-            Curve::new(Blade::Segment(s), usize::MAX)
-        });
-        let lines: Vec<Curve> = lines.flatten().collect();
-        index.link_tree = Tree::new(boxes(&lines, first));
-        index.curves.extend(lines);
-        index
+            join,
+        }
     }
 
-    /// `at` を囲む、いちばん小さい所。幅 `gap` までのすき間は、直線でつないだものとして扱う。
-    ///
-    /// # Errors
-    ///
-    /// 点が線の上にあるとき・囲まれていないとき。
-    pub fn find(&self, at: Point2, gap: f64) -> Result<RegionShape, RegionError> {
-        if !(at.x.is_finite() && at.y.is_finite()) {
-            return Err(RegionError::Open { gap: None });
-        }
-        let links = self.links.partition_point(|l| !gt_len(l.length, gap));
-        if self.is_on_line(at) {
-            return Err(RegionError::OnLine);
-        }
-        match self.enclosing(at, links, true) {
-            Some(found) => Ok(found.shape),
-            None => Err(RegionError::Open {
-                gap: self.leak(at, links),
-            }),
-        }
+    /// 短い順に並んだつなぎを、線に加える。
+    fn add_links(&mut self, links: Vec<Link>) {
+        let line = |l: &Link| {
+            let s = Segment::new(l.gap.from, l.gap.to, 0.0);
+            Curve::new(Blade::Segment(s), usize::MAX).map(|c| (*l, c))
+        };
+        let (links, added): (Vec<Link>, Vec<Curve>) = links.iter().filter_map(line).unzip();
+        self.links = links;
+        self.link_tree = Tree::new(boxes(&added, self.drawn));
+        self.curves.extend(added);
     }
 
     fn is_on_line(&self, p: Point2) -> bool {
-        let join = join_width(p);
         let mut is_on = false;
-        self.near(Aabb::new(p, p).expanded(join), 0, |i| {
-            is_on = is_on || self.curves[i].blade.dist_to(p) <= join;
+        self.near(Aabb::new(p, p).expanded(self.join), false, |i| {
+            is_on = is_on || self.curves[i].blade.dist_to(p) <= self.join;
         });
         is_on
     }
 
-    /// 短いほうから `links` 本のつなぎを線として扱ったときの、`at` を囲む所。
-    fn enclosing(&self, at: Point2, links: usize, with_islands: bool) -> Option<walk::Found> {
-        for (x, y) in RAYS {
-            match Finder::new(self, at, links).run(super::Vec2::new(x, y), with_islands) {
-                walk::Outcome::Found(found) => return Some(found),
-                walk::Outcome::Open => return None,
-                walk::Outcome::Unclear => {}
-            }
-        }
-        None
+    /// `bounds` に重なる線の番号を `f` へ渡す。同じ番号を何度も渡すことがある。
+    fn near(&self, bounds: Aabb, with_links: bool, f: impl FnMut(usize)) {
+        self.visit(|b| overlaps(b, &bounds), with_links, f);
     }
 
-    /// つなげば囲まれるすき間のうち、いちばん狭くて済むもの。`links` 本では囲まれないと分かっている。
-    ///
-    /// ぜんぶつないで囲まれたら、輪が通ったいちばん広いつなぎを外してもう一度、を囲まれなくなるまで繰り返す。
-    fn leak(&self, at: Point2, links: usize) -> Option<Gap> {
-        let mut widest = None;
-        let mut count = self.links.len();
-        while count > links {
-            let Some(used) = self
-                .enclosing(at, count, false)
-                .and_then(|found| found.widest_link)
-            else {
-                break;
-            };
-            if used < links || used >= count {
-                break;
-            }
-            widest = Some(self.links[used].gap);
-            count = used;
-        }
-        widest
+    /// 線 `curve` に触れているかもしれない線の番号。自分も入る。
+    fn near_curve(&self, curve: &Curve) -> Vec<usize> {
+        let bounds = curve.bounds.expanded(self.join);
+        let reaches =
+            |b: &Aabb| overlaps(b, &bounds) && curve.carrier.may_reach(b, None, self.join);
+        let mut found = Vec::new();
+        self.visit(reaches, true, |i| found.push(i));
+        found.sort_unstable();
+        found.dedup();
+        found
     }
 
-    /// `bounds` に重なる線の番号を `f` へ渡す。つなぎは短いほうから `links` 本だけ。
-    fn near(&self, bounds: Aabb, links: usize, mut f: impl FnMut(usize)) {
-        let is_near = |b: &Aabb| overlaps(b, &bounds);
+    fn visit(&self, reaches: impl Fn(&Aabb) -> bool, with_links: bool, mut f: impl FnMut(usize)) {
         self.xlines.iter().for_each(|i| f(*i));
-        self.tree.visit(is_near, &mut f);
-        if links > 0 {
-            let limit = self.drawn + links;
-            self.link_tree.visit(is_near, |i| {
-                if i < limit {
-                    f(i);
-                }
-            });
+        self.tree.visit(&reaches, &mut f);
+        if with_links {
+            self.link_tree.visit(&reaches, &mut f);
         }
     }
 }
 
-/// 点の近くで、線がつながっているとみなす幅。
-fn join_width(p: Point2) -> f64 {
-    // 遠い座標では、与えられた点そのものが丸められている。
-    let rounding = 16.0 * f64::EPSILON * p.x.abs().max(p.y.abs());
-    JOIN_SLACK * len_tolerance(0.0, 0.0).max(rounding)
+/// 線を包む範囲と番号（`first` から）。無限の線には無い。
+///
+/// 斜めの長い線は、いくつかに分けて包む。1 つの範囲で包むと、図面のほとんどに重なって絞り込めない。
+fn boxes(curves: &[Curve], first: usize) -> Vec<(Aabb, usize)> {
+    let mut all = Aabb::EMPTY;
+    let mut spare = 0.0;
+    let mut count = 0.0;
+    for c in curves.iter().filter(|c| c.ends().is_some()) {
+        all = all.union(c.bounds);
+        spare += thinness(&c.bounds);
+        count += 1.0;
+    }
+    // 線が同じ間隔で散らばっているとしたときの間隔の 4 倍。ただし、分けた数が線の数の 8 倍ほどに収まるように。
+    let spacing = (all.width().max(0.0) * all.height().max(0.0) / count).sqrt();
+    let size = (4.0 * spacing).max(spare / (8.0 * count));
+    let mut found = Vec::with_capacity(curves.len());
+    for (i, c) in curves.iter().enumerate() {
+        let Blade::Segment(s) = &c.blade else {
+            continue;
+        };
+        let mut parts = 1_u32;
+        while size > 0.0 && f64::from(parts) * size < thinness(&c.bounds) && parts < MAX_PARTS {
+            parts *= 2;
+        }
+        if parts == 1 {
+            found.push((c.bounds, first + i));
+            continue;
+        }
+        let at = |k: u32| s.point_at(f64::from(k) / f64::from(parts));
+        let bulge = match s {
+            Segment::Line(_) => 0.0,
+            Segment::Arc(a) => (a.bulge().atan() / f64::from(parts)).tan(),
+        };
+        let part = |k: u32| Segment::new(at(k), at(k + 1), bulge).bbox();
+        found.extend((0..parts).map(|k| (part(k), first + i)));
+    }
+    found
+}
+
+/// 1 本の線を分けて包む数の上限。
+const MAX_PARTS: u32 = 256;
+
+/// 範囲の短いほうの辺。横か縦の線では 0。
+fn thinness(b: &Aabb) -> f64 {
+    b.width().min(b.height())
+}
+
+/// 線がつながっているとみなす幅。
+fn join_width(curves: &[Curve]) -> f64 {
+    // 遠い座標では、与えられた点そのものが丸められている。1 つだけ桁違いに遠い図形があっても、ほかの所の
+    // 答えが粗くならないように、大きいほうから 1 割は見ない。
+    let mut far: Vec<f64> = curves
+        .iter()
+        .filter_map(Curve::ends)
+        .map(|[a, _]| a.x.abs().max(a.y.abs()))
+        .collect();
+    far.sort_by(f64::total_cmp);
+    let far = far.get(far.len() * 9 / 10).copied().unwrap_or(0.0);
+    JOIN_SLACK * len_tolerance(0.0, 0.0).max(16.0 * f64::EPSILON * far)
 }
 
 /// 半周より長い円弧は 2 つに割る。交点で切った断片の両端が、いつも離れているようにする。

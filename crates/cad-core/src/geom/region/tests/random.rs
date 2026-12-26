@@ -271,10 +271,10 @@ fn run(seed: u32, count: u32) -> Tally {
             .map(|_| random_geometry(&mut rng, grid))
             .collect();
         geoms.retain(|g| g.validate().is_ok());
-        let index = RegionIndex::new(&geoms);
+        let mut index = RegionIndex::new(&geoms);
         let mut framed = geoms.clone();
         framed.push(rect(-FRAME, -FRAME, FRAME, FRAME));
-        let framed_index = RegionIndex::new(&framed);
+        let mut framed_index = RegionIndex::new(&framed);
         for _ in 0..6 {
             let at = p(rng.next_f64(-1.0, 13.0), rng.next_f64(-1.0, 13.0));
             let fail = |why: String| panic!("種 {seed} の {round} 枚目、{at:?}: {why}\n{geoms:?}");
@@ -340,7 +340,7 @@ fn many_random_drawings() {
 fn time_to_find() {
     for (name, geoms) in large_drawings() {
         let start = std::time::Instant::now();
-        let index = RegionIndex::new(&geoms);
+        let mut index = RegionIndex::new(&geoms);
         let built = start.elapsed();
         let mut rng = Lcg::new(7);
         let mut times = Vec::new();
@@ -358,8 +358,8 @@ fn time_to_find() {
         times.sort();
         println!(
             "{name}: 線 {} 本・つなぎ {}・下ごしらえ {built:?}・中央 {:?}・最大 {:?}・囲まれた {found}/200・島は最大 {holes}",
-            index.drawn,
-            index.links.len(),
+            index.lines.drawn,
+            index.lines.links.len(),
             times[100],
             times[199]
         );

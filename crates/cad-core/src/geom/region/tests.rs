@@ -342,7 +342,7 @@ fn a_shape_with_an_arc_that_barely_leaves_the_line() {
 fn text_is_not_a_wall_and_an_empty_drawing_is_open() {
     assert_eq!(assert_open(&[], (0.0, 0.0)), None);
     assert_eq!(assert_open(&[circle(0.0, 0.0, 1.0)], (5.0, 0.0)), None);
-    let index = RegionIndex::new(&[circle(0.0, 0.0, 1.0)]);
+    let mut index = RegionIndex::new(&[circle(0.0, 0.0, 1.0)]);
     assert_eq!(
         index.find(p(f64::NAN, 0.0), 0.0),
         Err(RegionError::Open { gap: None })
@@ -371,7 +371,7 @@ fn a_gap_between_two_ends_is_reported_and_can_be_allowed() {
     ends.sort_by(|a, b| a.x.total_cmp(&b.x));
     assert_eq!(ends, [p(9.7, 0.0), p(10.0, 0.4)]);
 
-    let index = RegionIndex::new(&g);
+    let mut index = RegionIndex::new(&g);
     assert!(index.find(p(3.0, 3.0), 0.49).is_err());
     let shape = index.find(p(3.0, 3.0), 0.5).unwrap();
     assert!((shape.area() - (60.0 - 0.06)).abs() < CLOSE);
