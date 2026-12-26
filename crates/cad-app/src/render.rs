@@ -301,7 +301,7 @@ pub fn draw_entities(
     };
     let painter = layer::apart(painter, 1.0);
     if let Some(shapes) = resolved.layer().and_then(|layer| layer.shapes_for(&key)) {
-        painter.extend(shapes.iter().cloned());
+        layer::extend_apart(&painter, shapes.iter().cloned());
         return;
     }
     // 三角形は何十 MB にもなる。作る間、前のものを持ち続けない。
@@ -320,7 +320,7 @@ pub fn draw_entities(
         },
     ));
     let layer = Layer::new(key, shapes);
-    painter.extend(layer.shapes().iter().cloned());
+    layer::extend_apart(&painter, layer.shapes().iter().cloned());
     resolved.keep_layer(layer);
 }
 
@@ -495,7 +495,8 @@ pub fn draw_preview(
 ) {
     // 図面が変わっていたら、取り出す前に捨てる。
     resolved.refresh(doc);
-    let painter = &layer::apart(painter, 2.0);
+    // 図面は、1 つめと 2 つめの範囲を使う。
+    let painter = &layer::apart(painter, 3.0);
     let mut shapes = resolved.take_hatch_shapes();
     // まだ描いていないもの。何万個も動かしている間は、まとめて手分けして描く。
     let mut waiting: Vec<Cow<'_, Geometry>> = Vec::new();
@@ -535,7 +536,7 @@ fn draw_loose_lines(painter: &egui::Painter, vp: &Viewport, geoms: &[Cow<'_, Geo
     let shapes = layer::draw_in_parallel(geoms.len(), options, |range, ink| {
         draw(ink, vp, &geoms[range]);
     });
-    painter.extend(layer::joined(shapes));
+    layer::extend_apart(painter, shapes);
 }
 
 /// 打っている途中の文字の枠の濃さ。
@@ -1929,7 +1930,7 @@ mod tests {
                 // 破線の終わりの、1 画素より短い残り。点になる。太さにより、画素の中心か境目へ寄る。
                 egui::Shape::Mesh(dot) => {
                     let near = dot.calc_bounds().center() - egui::Vec2::splat(0.25);
-                    (near, dot.vertices[1].color)
+                    (near, dot.vertices[0].color)
                 }
                 other => panic!("線分か点のはず: {other:?}"),
             };

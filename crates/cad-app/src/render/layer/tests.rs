@@ -1,7 +1,7 @@
 //! 控えて手分けして描いたものが、1 つずつ描いたものと同じ絵になること。
 
 use super::super::{draw_entities, draw_entities_directly, draw_preview};
-use super::apart;
+use super::{apart, joined, MOST};
 use crate::editing::EditSession;
 use crate::parallel::CHUNK;
 use crate::resolved::ResolvedInstances;
@@ -317,7 +317,8 @@ fn a_line_drawn_after_the_drawing_is_kept_apart() {
     );
     painter.line_segment(ends, stroke);
     for pixels_per_point in [1.0, 1.25, 1.5, 2.0] {
-        let clips = [apart(&painter, 1.0), apart(&painter, 2.0)].map(|p| p.clip_rect());
+        // 図面が 1 と 2、仮の形が 3 と 4 を使う。
+        let clips = [1.0, 2.0, 3.0, 4.0].map(|step| apart(&painter, step).clip_rect());
         for clip in clips {
             assert_ne!(clip, scene.clip);
             let pixels = |r: egui::Rect| {
@@ -362,9 +363,37 @@ fn a_large_preview_looks_the_same() {
     }
 }
 
-/// 仮の形が、図面とも、その後に描いたものとも、別のかたまりになること。まとめて描く数でも、1 つのかたまりで渡す。
+/// 控えは、上限までずつまとめる。中身と並びは変わらない。
 #[test]
-fn a_preview_is_kept_apart_in_one_piece() {
+fn kept_pieces_are_joined_up_to_the_limit() {
+    let piece = |at: f32| {
+        let mut mesh = egui::Mesh::default();
+        let corner = egui::pos2(at, 0.0);
+        let rect = egui::Rect::from_min_size(corner, egui::Vec2::splat(1.0));
+        for _ in 0..MOST / 10 {
+            mesh.add_colored_rect(rect, egui::Color32::RED);
+        }
+        egui::Shape::mesh(mesh)
+    };
+    let given = [0.0, 1.0, 2.0, 3.0, 4.0].map(piece).to_vec();
+    let joined = joined(given.clone());
+    let of = |shapes: Vec<egui::Shape>| -> Vec<Vec<egui::Pos2>> {
+        let mesh = |shape| match shape {
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().map(|v| v.pos).collect(),
+            other => panic!("三角形のはず: {other:?}"),
+        };
+        shapes.into_iter().map(mesh).collect()
+    };
+    let (given, joined) = (of(given), of(joined));
+    assert_eq!(joined.len(), 3, "1 つが上限の 4 割");
+    assert!(joined.iter().all(|piece| piece.len() <= MOST));
+    assert!(given.concat() == joined.concat());
+}
+
+/// 仮の形が、図面とも、その後に描いたものとも、別のかたまりになること。手分けして描いたものどうしも、
+/// まとめられない（まとめると、毎コマ全部の頂点を写す）。
+#[test]
+fn a_large_preview_is_not_copied() {
     let count = u32::try_from(3 * CHUNK).expect("小さい");
     let doc = drawing(Contents::Lines, count, 7);
     let geoms: Vec<Geometry> = doc.entities().iter().map(|(_, e)| e.geom.clone()).collect();
@@ -389,6 +418,7 @@ fn a_preview_is_kept_apart_in_one_piece() {
     painter.line_segment(ends, egui::Stroke::new(1.0, egui::Color32::RED));
     let mut output = ctx.end_pass();
     output.textures_delta.clear();
-    assert_eq!(output.shapes.len(), 3, "図面・仮の形・線");
-    assert_eq!(ctx.tessellate(output.shapes, 1.0).len(), 3);
+    let given = output.shapes.len();
+    assert!(given > 3, "図面・仮の形がいくつか・線: {given}");
+    assert_eq!(ctx.tessellate(output.shapes, 1.0).len(), given);
 }

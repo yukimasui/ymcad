@@ -63,11 +63,29 @@ pub fn apart(painter: &egui::Painter, step: f32) -> egui::Painter {
     painter
 }
 
-/// 続いている三角形のかたまりを、1 つにまとめる。
+/// `shapes` を描く。大きなかたまりは、隣どうしがまとめられないように、切り取る範囲を交互に変える。
 ///
-/// egui は毎コマ、かたまりを 1 つずつ書き足して 1 つにする。いくつもあると、足すたびに入れ物を広げて
-/// 写し直すので、倍より長く掛かる。
-pub fn joined(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+/// egui は、別のかたまりの 1 つめなら、写さずにそのまま受け取る。
+pub fn extend_apart(painter: &egui::Painter, shapes: impl IntoIterator<Item = egui::Shape>) {
+    let painters = [painter.clone(), apart(painter, 1.0)];
+    let mut turn = 0;
+    for shape in shapes {
+        if matches!(&shape, egui::Shape::Mesh(mesh) if mesh.vertices.len() >= LARGE) {
+            turn = 1 - turn;
+        }
+        painters[turn].add(shape);
+    }
+}
+
+/// 描く回数が増えても、写すのを省くほうが得になる頂点の数。
+const LARGE: usize = 4_000;
+/// 1 つにまとめる頂点の数の上限（20MB）。32MB を超える入れ物は、毎コマ OS から取り直すことになり、写すのが倍遅い。
+const MOST: usize = 1_000_000;
+
+/// 続いている三角形のかたまりを、[`MOST`] までずつまとめる。
+///
+/// 控えたものは、毎コマ、かたまりごとに写される。何十個もあると、描く回数が増える。
+fn joined(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
     let mut joined = Vec::with_capacity(shapes.len());
     let mut shapes = shapes.into_iter().peekable();
     while let Some(shape) = shapes.next() {
@@ -75,10 +93,15 @@ pub fn joined(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
             joined.push(shape);
             continue;
         };
+        let mut count = first.vertices.len();
+        let fits = |next: &egui::Mesh, first: &egui::Mesh, count: usize| {
+            next.texture_id == first.texture_id && count + next.vertices.len() <= MOST
+        };
         let mut run = vec![first];
-        while let Some(egui::Shape::Mesh(next)) = shapes
-            .next_if(|s| matches!(s, egui::Shape::Mesh(m) if m.texture_id == run[0].texture_id))
+        while let Some(egui::Shape::Mesh(next)) =
+            shapes.next_if(|s| matches!(s, egui::Shape::Mesh(m) if fits(m, &run[0], count)))
         {
+            count += next.vertices.len();
             run.push(next);
         }
         if run.len() > 1 {
