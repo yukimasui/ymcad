@@ -55,11 +55,13 @@ fn list_id() -> egui::Id {
 }
 
 /// 欄と一覧とボタンを描く。`isolated` … レイヤを絞っていて、元の表示に戻せるか。
+/// `reserved` … 右に続けて置くボタンの幅。
 pub fn show(
     ui: &mut egui::Ui,
     doc: &Document,
     target: Target,
     isolated: bool,
+    reserved: f32,
 ) -> Option<LayerPress> {
     let mut pressed = None;
     let layers = doc.layers();
@@ -88,7 +90,7 @@ pub fn show(
     let size = egui::vec2(word_width, ui.spacing().interact_size.y);
     ui.add_sized(size, egui::Label::new(word).selectable(false));
 
-    let left = ui.available_width() - button_width - ui.spacing().item_spacing.x * 2.0;
+    let left = ui.available_width() - button_width - reserved - ui.spacing().item_spacing.x * 3.0;
     let width = left.clamp(*BOX_WIDTHS.start(), *BOX_WIDTHS.end());
     let response = layer_box(ui, doc, shown, width, what);
     let was_open = egui::Popup::is_id_open(ui.ctx(), list_id());

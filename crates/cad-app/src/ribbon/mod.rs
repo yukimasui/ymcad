@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use cad_core::Document;
 
 use crate::shortcuts;
+use crate::status_toggle;
 use crate::tools::{self, CommandSpec};
 use layer_box::{LayerPress, Target};
 use layout::{GroupSpec, QUICK_ACCESS, TABS};
@@ -137,13 +138,16 @@ pub struct DrawnButton {
     pub quick: bool,
 }
 
+/// 「?」の幅 [px]。
+const HELP_WIDTH: f32 = 24.0;
+
 /// タブの行の右端の「?」。フォーカスは取らない。
 fn show_help_button(ui: &mut egui::Ui) -> bool {
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.with_layout(layout, |ui| {
         let key = shortcuts::label(&shortcuts::HELP);
         let button = egui::Button::new(egui::RichText::new("?").strong())
-            .min_size(egui::vec2(24.0, 0.0))
+            .min_size(egui::vec2(HELP_WIDTH, 0.0))
             .sense(egui::Sense::CLICK);
         ui.add(button)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -215,10 +219,15 @@ impl Ribbon {
                     pressed = Some(Press::Command(name));
                 }
             }
-            ui.add_space(6.0);
+            let gap = if status_toggle::is_narrow(ui) {
+                0.0
+            } else {
+                6.0
+            };
+            ui.add_space(gap);
             ui.separator();
-            ui.add_space(6.0);
-            if let Some(press) = layer_box::show(ui, layers.0, layers.1, layers.2) {
+            ui.add_space(gap);
+            if let Some(press) = layer_box::show(ui, layers.0, layers.1, layers.2, HELP_WIDTH) {
                 pressed = Some(Press::Layer(press));
             }
             if show_help_button(ui) {

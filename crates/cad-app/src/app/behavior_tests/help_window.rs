@@ -230,6 +230,11 @@ fn the_window_fits_and_opens_from_the_ribbon() {
         settle(&mut h);
         let button = h.get_by_label("?").rect();
         assert!(button.max.x <= size.0, "{size:?}: {button:?}");
+        let beside = h.get_by_label("現在に").rect();
+        assert!(
+            beside.max.x < button.min.x,
+            "{size:?}: {beside:?} {button:?}"
+        );
         click(&mut h, button.center());
         let window = h.state().help.rect().expect("出ている");
         let canvas = h.state().viewport.rect();
