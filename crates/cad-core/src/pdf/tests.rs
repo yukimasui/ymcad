@@ -429,6 +429,22 @@ fn a_pattern_is_drawn_unless_it_would_clog() {
     assert_eq!((fine.kind, fine.rgb), (MarkKind::Fill, (191, 191, 191)));
 }
 
+/// 面は透けないので、後に描いた塗りつぶしも、模様の線の下にする。
+#[test]
+fn a_later_solid_does_not_hide_a_pattern() {
+    let square = || vec![Polyline::rectangle(p(0.0, 0.0), p(40.0, 40.0))];
+    let doc = doc_of([
+        line(0.0, 0.0, 40.0, 40.0),
+        hatch(square(), stripes(4.0)),
+        hatch(square(), HatchFill::Solid),
+    ]);
+    let marks = sheet(&doc, FULL_SIZE).marks;
+    let steps: Vec<_> = marks.iter().map(|m| (m.kind, m.path.len())).collect();
+    let solid = (MarkKind::Fill, 5);
+    let (pattern, diagonal) = ((MarkKind::Line(&[]), 20), (MarkKind::Line(&[]), 2));
+    assert_eq!(steps, [solid, pattern, diagonal]);
+}
+
 /// 大きな塗りの一部だけを出すときは、紙の外の線を作らない。全部を作ると多すぎて、薄い塗りになる。
 #[test]
 fn only_the_lines_on_the_paper_are_made() {

@@ -233,3 +233,65 @@ fn hatches_without_a_loop_or_with_broken_values_are_not_filled() {
     );
     assert_eq!(outlined(&broken), 1);
 }
+
+/// 数でない値の楕円や円弧が並んでいても、すぐに読み終わる。
+#[test]
+fn broken_curved_edges_do_not_take_forever() {
+    let start = std::time::Instant::now();
+    for bad in [
+        "72 3 10 abc 20 0 11 4 21 0 40 0.5 50 0 51 90 73 1 ",
+        "72 3 10 0 20 0 11 4 21 abc 40 0.5 50 0 51 90 73 1 ",
+        "72 3 10 0 20 0 11 4 21 0 40 abc 50 0 51 90 73 1 ",
+        "72 3 10 0 20 0 11 1e300 21 0 40 0.5 50 0 51 90 73 1 ",
+        "72 2 10 0 20 abc 40 2 50 0 51 90 73 1 ",
+        "72 2 10 0 20 0 40 abc 50 0 51 90 73 1 ",
+    ] {
+        let all = bad.repeat(10_000);
+        assert!(
+            read(&solid(0, &format!("92 1 93 10000 {all} 97 0"))).is_none(),
+            "{bad}"
+        );
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// 1 本目が、逆向きに書いた円弧やスプラインでも、並びの順につながる。離れた相手は、探す範囲に入らない。
+#[test]
+fn a_reversed_curve_can_come_first() {
+    // 右から左へ進む上の半円と、右の端から下を回って左へ戻る折れ線（多くの線）。
+    let arc = "72 2 10 0 20 0 40 2 50 0 51 180 73 1 ";
+    let spline =
+        "72 4 94 1 73 0 74 0 95 5 96 3 40 0 40 0 40 1 40 2 40 2 10 2 20 0 10 0 20 2 10 -2 20 0 ";
+    let below: String = (0..200)
+        .map(|i| {
+            let x = |i: i32| 2.0 - f64::from(i) / 50.0;
+            let y = |i: i32| if i == 0 || i == 200 { 0.0 } else { -1.0 };
+            let (a, b) = (i, i + 1);
+            format!("72 1 10 {} 20 {} 11 {} 21 {} ", x(a), y(a), x(b), y(b))
+        })
+        .collect();
+    for first in [arc, spline] {
+        let hatch = filled(&solid(0, &format!("92 1 93 201 {first}{below} 97 0")));
+        assert_eq!(hatch.loops.len(), 1, "{first}");
+        assert!(hatch.is_inside(Point2::new(0.0, 1.0)) && hatch.is_inside(Point2::new(0.0, -0.5)));
+    }
+}
+
+/// 頂点が多すぎて入れ子を調べないときは、印に従う。
+#[test]
+fn heavy_loops_follow_their_flags() {
+    let dense = |flags: i32, size: f64| {
+        let points: String = (0..12_000)
+            .map(|i| {
+                let (y, x) = (std::f64::consts::TAU * f64::from(i) / 12_000.0).sin_cos();
+                format!("10 {} 20 {} ", x * size, y * size)
+            })
+            .collect();
+        format!("92 {flags} 72 0 73 1 93 12000 {points} 97 0 ")
+    };
+    let loops = dense(3, 20.0) + &dense(18, 10.0) + &dense(2, 5.0);
+    for (style, expected) in [(0, 325.0), (1, 300.0), (2, 400.0)] {
+        let hatch = filled(&solid(style, &loops));
+        assert!((area(&hatch) - expected * PI).abs() < 0.01, "{style}");
+    }
+}

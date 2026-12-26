@@ -130,7 +130,17 @@ fn mesh(sheet: &Sheet, view: &Viewport, pixels_per_point: f32) -> Mesh {
                     }
                 }
             }
-            MarkKind::Fill => fill(&subpaths(mark, view), color, view, &mut out),
+            MarkKind::Fill => {
+                let loops = subpaths(mark, view);
+                if fill(&loops, color, view, &mut out) {
+                    continue;
+                }
+                for points in loops {
+                    let points = points.iter().map(|p| view.model_to_screen(*p)).collect();
+                    let outline = Shape::line(points, Stroke::new(width, color));
+                    tessellator.tessellate_shape(outline, &mut out);
+                }
+            }
         }
     }
     out
@@ -196,15 +206,20 @@ fn subpaths(mark: &Mark, view: &Viewport) -> Vec<Vec<Point2>> {
 
 /// 輪の中を塗る（偶奇）。へこんだ形や穴でも正しく塗れる（egui が塗れるのは、へこみの無い多角形だけ）。
 ///
-/// 輪が複雑すぎて割れないものは、塗らない（画面と同じ）。
-fn fill(loops: &[Vec<Point2>], color: Color32, view: &Viewport, out: &mut Mesh) {
-    for corners in triangles_of_rings(loops).unwrap_or_default() {
+/// 輪が複雑すぎて割れなければ、何もせず偽（呼ぶ側が、画面と同じく輪の線だけを描く）。
+#[must_use]
+fn fill(loops: &[Vec<Point2>], color: Color32, view: &Viewport, out: &mut Mesh) -> bool {
+    let Some(triangles) = triangles_of_rings(loops) else {
+        return false;
+    };
+    for corners in triangles {
         let first = u32::try_from(out.vertices.len()).unwrap_or(u32::MAX);
         for p in corners {
             out.colored_vertex(view.model_to_screen(p), color);
         }
         out.add_triangle(first, first + 1, first + 2);
     }
+    true
 }
 
 #[cfg(test)]
@@ -251,7 +266,7 @@ mod tests {
     fn a_fill_leaves_holes_and_dents() {
         let filled = |loops: &[Vec<Point2>]| {
             let mut mesh = Mesh::default();
-            fill(loops, Color32::BLACK, &one_to_one(), &mut mesh);
+            assert!(fill(loops, Color32::BLACK, &one_to_one(), &mut mesh));
             area(&mesh)
         };
         assert!((filled(&[square(0.0, 0.0, 10.0)]) - 100.0).abs() < 0.01);

@@ -18,6 +18,8 @@ use crate::geom::{Aabb, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, P
 const SEARCH: usize = 100;
 /// 輪の入れ子を、図形から調べる輪の数の上限。超えたら、書いてある印だけで決める。
 const MAX_NESTED: usize = 300;
+/// 輪の入れ子を、図形から調べる頂点の数の上限（輪を全部合わせて）。頂点の数 × 輪の数だけ手間がかかる。
+const MAX_NESTED_VERTICES: usize = 20_000;
 
 /// 輪が、いちばん外側のものだという印（92）。
 const IS_EXTERNAL: i32 = 1;
@@ -272,13 +274,13 @@ fn chained(edges: Vec<Polyline>) -> Vec<Polyline> {
     let (mut out, open): (Vec<_>, Vec<_>) = edges.into_iter().partition(|e| e.closed);
     let mut rest: VecDeque<Polyline> = open.into();
     while let Some(mut path) = rest.pop_front() {
+        // 1 本目の辺は、どちらの端から先へ進むか決まっていない。
+        let mut is_first = true;
         loop {
             let [start, end] = ends(&path);
             if path.vertices.len() > 2 && start.eq_tol(end) {
                 break;
             }
-            // 1 本目の辺は、どちらの端から先へ進むか決まっていない。
-            let is_first = path.vertices.len() == 2;
             let joins = |next: &Polyline| {
                 let [a, b] = ends(next);
                 let near = |p: Point2, q: Point2| p.dist(q) <= gap;
@@ -298,6 +300,7 @@ fn chained(edges: Vec<Polyline>) -> Vec<Polyline> {
             }
             path.vertices.pop();
             path.vertices.append(&mut next.vertices);
+            is_first = false;
         }
         let [start, end] = ends(&path);
         if start.dist(end) <= gap {
@@ -342,12 +345,14 @@ fn shown(boundaries: &[Boundary], style: &str) -> Vec<Polyline> {
         "2" => 0,
         _ => usize::MAX,
     };
+    let vertices: usize = all.iter().map(|(_, l)| l.vertices.len()).sum();
+    let is_heavy = all.len() > MAX_NESTED || vertices > MAX_NESTED_VERTICES;
     let is_shown = |i: usize| {
         let is_text_box = all[i].0 & IS_TEXT_BOX != 0;
         if deepest == usize::MAX && !is_text_box {
             return true;
         }
-        if all.len() > MAX_NESTED {
+        if is_heavy {
             let shown = match deepest {
                 0 => IS_EXTERNAL,
                 1 => IS_EXTERNAL | IS_OUTERMOST,

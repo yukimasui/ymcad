@@ -544,10 +544,6 @@ pub(super) fn ellipse(attrs: &[Pair<'_>], budget: &mut Budget) -> Option<Geometr
     let [nx, ny, nz] = unit(normal);
     let u = Vec2::new(major[0], major[1]);
     let v = Vec2::new(ny * major[2] - nz * major[1], nz * major[0] - nx * major[2]) * short_side;
-    let ends = [center, center + u, center + v];
-    if !ends.iter().all(|p| is_point_sound(*p)) {
-        return None;
-    }
     elliptical(center, u, v, (from, to), budget)
 }
 
@@ -560,7 +556,9 @@ pub(super) fn elliptical(
     (from, to): (f64, f64),
     budget: &mut Budget,
 ) -> Option<Geometry> {
-    if !(to - from).is_finite() {
+    // 数でない値は、いくら割っても曲線に合わず、頂点も増えない（頂点の数の上限でも止まらない）。
+    let ends = [center, center + u, center + v];
+    if !(to - from).is_finite() || !ends.iter().all(|p| is_point_sound(*p)) {
         return None;
     }
 

@@ -117,7 +117,7 @@ const FINEST: f64 = 0.02;
 /// 塗りつぶしの濃さ \[%\]。画面と同じ。重なる線と文字が読める。
 const SOLID_PERCENT: u16 = 50;
 
-/// 線にすると潰れる模様の代わりに塗る濃さ \[%\]。画面と同じ。
+/// 線にすると潰れる模様の代わりに塗る濃さ \[%\]。
 const FINE_PERCENT: u16 = 25;
 
 /// 模様の線の間隔が、紙の上でこれより細かければ、線にしない \[mm\]。
@@ -163,6 +163,10 @@ impl Sheet {
                         walk.geometry(&part.geom, part.look, pen);
                     }
                 }
+            }
+            if is_hatch {
+                // 面は透けないので、模様の線より下。並びの順のままだと、後に描いた面が模様を隠す。
+                walk.marks.sort_by_key(|mark| mark.kind != MarkKind::Fill);
             }
         }
         Self {
