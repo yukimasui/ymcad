@@ -315,7 +315,7 @@ fn the_tooltip_tells_what_is_in_the_menu() {
     assert_eq!(shown(&h, "ボタンの右クリックでも開く"), 1);
 }
 
-/// 「円形に並べる」は、図形を選んでいなければ、選び終えてから円形になる。前の値を覚えていても、円形のまま。
+/// 「円形に並べる」は、図形を選んでいなければ、選び終えてから円形になる。ふつうの ARRAY は縦横のまま。
 #[test]
 fn a_way_waits_for_the_selection() {
     let mut h = clockwise_arc();
@@ -337,7 +337,12 @@ fn a_way_waits_for_the_selection() {
         press(&mut h, egui::Key::Escape);
         assert_eq!(h.state().session.active_command(), None);
     }
-    // 途中でやめた後の、ふつうの ARRAY には残らない。
+    run(&mut h, "ARRAY");
+    run(&mut h, "ALL");
+    press(&mut h, egui::Key::Enter);
+    assert!(!h.state().session.prompt().contains("中心"), "縦横から");
+    press(&mut h, egui::Key::Escape);
+    // 途中でやめた始め方は、ふつうに始めたときには残らない。
     open_menu(&mut h, "CIRCLE");
     pick(&mut h, "3 点");
     press(&mut h, egui::Key::Escape);

@@ -1658,7 +1658,7 @@ impl Session {
 
     /// メニューで選んだ始め方の字を打つ。
     fn choose_way(&mut self, doc: &mut Document) {
-        let Some(key) = self.way.clone().filter(|_| self.tool.is_some()) else {
+        let Some(key) = self.way.take().filter(|_| self.tool.is_some()) else {
             return;
         };
         if key.is_empty() {
@@ -1666,11 +1666,7 @@ impl Session {
             self.handle_submission(Submission::Empty, doc);
             return;
         }
-        // もうその始め方になっていれば（前の値を覚えている ARRAY）、選択肢に無い。
-        let act = options::Act::Key(key.clone());
-        if self.choices().iter().any(|c| c.act == act) {
-            self.handle_submission(Submission::Text(key), doc);
-        }
+        self.handle_submission(Submission::Text(key), doc);
     }
 
     /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか。メニューは図面に重なるので、閉じた所に
