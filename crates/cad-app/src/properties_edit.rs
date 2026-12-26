@@ -19,6 +19,7 @@ use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
 use cad_core::geom::{Segment, Vec2};
 use cad_core::{CadError, DimShape, DimStyle, Geometry};
 
+use crate::cmdline::calc::{self, Typed};
 use crate::cmdline::coord::normalize_ascii;
 use crate::properties::fmt_num;
 
@@ -85,6 +86,10 @@ pub enum Field {
     DimDecimals,
     /// 寸法の値に掛ける数。
     DimFactor,
+    /// 塗りの模様の角度 [度]。
+    HatchAngle,
+    /// 塗りの模様の線の間隔。
+    HatchSpacing,
 }
 
 impl Field {
@@ -99,6 +104,7 @@ impl Field {
                 | Self::XlineAngle
                 | Self::Rotation
                 | Self::TextAngle
+                | Self::HatchAngle
         )
     }
 }
@@ -113,7 +119,8 @@ pub enum Toggle {
 }
 
 /// 入力が数値として読めないときの理由。
-pub const NOT_A_NUMBER: &str = "数値として読めません（数値だけを入力してください。式は使えません）";
+pub const NOT_A_NUMBER: &str =
+    "数値として読めません（数値か、1200-45*2 のような式を入力してください）";
 /// 非有限（`nan`・`inf`・桁あふれ）の値の理由。
 pub const NOT_FINITE: &str = "有限の数値を入力してください";
 /// 0 以下の長さの理由。
@@ -128,6 +135,8 @@ pub const HEIGHT_NOT_POSITIVE: &str = "高さは 0 より大きい値にして�
 pub const WRAP_NEGATIVE: &str = "折り返しの幅は 0（なし）以上にしてください";
 /// 0 以下の大きさの理由。
 pub const SIZE_NOT_POSITIVE: &str = "大きさは 0 より大きい値にしてください";
+/// 0 以下の模様の間隔の理由。
+pub const SPACING_NOT_POSITIVE: &str = "間隔は 0 より大きい値にしてください";
 /// 0 以下の尺度の理由。
 pub const DRAWING_SCALE_NOT_POSITIVE: &str = "尺度は 0 より大きい値にしてください";
 /// 小数の桁が範囲の外のときの理由。
@@ -191,11 +200,30 @@ pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
             _ => d.style.decimals,
         }),
         (Geometry::Dimension(d), Field::DimFactor) => d.style.measure_factor,
+        (Geometry::Hatch(h), Field::HatchAngle) => display_deg(h.pattern()?.0),
+        (Geometry::Hatch(h), Field::HatchSpacing) => h.pattern()?.1,
         _ => return None,
     })
 }
 
-/// 入力欄の文字列を数値にする。
+/// 入力欄に打たれた数値か式を読む（`1200-45*2`。ADR-0073）。2 つ目は、式を計算した値か。
+///
+/// # Errors
+///
+/// 読めない・計算できないなら、画面に出す理由。
+pub fn read_value(text: &str) -> Result<(f64, bool), String> {
+    let trimmed = text.trim();
+    match calc::read(trimmed.strip_suffix('°').unwrap_or(trimmed)) {
+        Typed::Calculated(v) => Ok((v, true)),
+        Typed::Unfinished(why) | Typed::Broken(why) => Err(why),
+        Typed::Number(_) | Typed::Other => {
+            let plain = parse_number(text).map(|v| (v, false));
+            plain.map_err(str::to_owned)
+        }
+    }
+}
+
+/// 入力欄の文字列を数値にする。式は読まない（[`read_value`]）。
 ///
 /// 全角数字・全角の記号・`−`（U+2212）などは半角へ畳む（`coord::normalize_ascii`、
 /// ADR-0002 と同じ約束）。前後の空白と、末尾の `°` は無視する。Rust の `f64` の読み取りは
@@ -374,6 +402,13 @@ pub fn with_number(geom: &Geometry, field: Field, value: f64) -> Result<Geometry
             positive(value, SCALE_NOT_POSITIVE)?;
             d.style.measure_factor = value;
         }
+        (Geometry::Hatch(h), Field::HatchAngle) => {
+            *h = h.with_pattern_angle(value.to_radians());
+        }
+        (Geometry::Hatch(h), Field::HatchSpacing) => {
+            positive(value, SPACING_NOT_POSITIVE)?;
+            *h = h.with_pattern_spacing(value);
+        }
         _ => return Err(NO_SUCH_FIELD.to_owned()),
     }
     // 最後の砦。上で拾い切れない形（端点を重ねた線分、桁あふれの座標など）を止める。
@@ -408,6 +443,16 @@ pub fn edit_number(geom: &Geometry, field: Field, value: f64) -> Result<Option<G
     if same_on_screen(compared, current) {
         return Ok(None);
     }
+    put_number(geom, field, value)
+}
+
+/// [`edit_number`] と同じだが、画面の表示で同じに見える値も入れる。式を打ったとき用
+/// （`33.3333` を `100/3` に直す）。
+///
+/// # Errors
+///
+/// 値が不正なら、画面に出す理由の文。
+pub fn put_number(geom: &Geometry, field: Field, value: f64) -> Result<Option<Geometry>, String> {
     let new = with_number(geom, field, value)?;
     Ok((new != *geom).then_some(new))
 }

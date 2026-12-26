@@ -11,6 +11,7 @@
 
 mod blocks;
 mod dimension;
+mod hatch;
 mod linetypes;
 mod names;
 mod text;
@@ -27,7 +28,7 @@ use super::{rad_to_deg, ACAD_VERSION};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
-use crate::geom::{Aabb, Point2};
+use crate::geom::{Aabb, HatchFill, Point2, Polyline};
 use crate::layer::{ColorSpec, LineType};
 use blocks::{Blocks, Placed};
 use dimension::Dimensions;
@@ -243,6 +244,26 @@ struct Context<'a> {
 struct Handles {
     free: u64,
     dimensions: Dimensions,
+    /// 塗りの中身のブロックと、その数。
+    hatch_blocks: Writer,
+    hatches: usize,
+    /// そのうち、輪だけを書いたものの数。
+    outlined_hatches: usize,
+}
+
+/// 塗りを先にした、書く順。後に書いた図形ほど上に描かれるので、画面と同じく線の下にする。塗りの中では、
+/// 塗りつぶしを模様の線より先にする（透けないので、後に書くと模様が隠れる）。
+fn hatches_first<T>(
+    entities: impl Iterator<Item = T>,
+    entity: impl Fn(&T) -> &Entity,
+) -> impl Iterator<Item = T> {
+    let mut all: Vec<T> = entities.collect();
+    all.sort_by_key(|e| match &entity(e).geom {
+        Geometry::Hatch(h) if h.fill == HatchFill::Solid => 0,
+        Geometry::Hatch(_) => 1,
+        _ => 2,
+    });
+    all.into_iter()
 }
 
 impl Handles {
@@ -317,24 +338,13 @@ fn write_entity(
             w.pair(5, handle);
             w.pair(8, layer_name);
             write_entity_color(w, entity.color);
-            w.pair(66, "1"); // 後続に VERTEX が続くことを示すフラグ。
-            w.pair_i32(70, if p.closed { 1 } else { 0 });
-            for v in &p.vertices {
-                w.pair(0, "VERTEX");
-                w.pair(8, layer_name);
-                w.pair_f64(10, v.point.x);
-                w.pair_f64(20, v.point.y);
-                // 省略時の既定が 0（直線）なので、円弧の区間だけに書く。
-                if v.bulge != 0.0 {
-                    w.pair(42, format_args!("{:.BULGE_DECIMALS$}", v.bulge));
-                }
-            }
-            w.pair(0, "SEQEND");
+            write_vertices(w, layer_name, p);
         }
         Geometry::Text(t) => text::write_text(w, handles, handle, entity, t, cx),
         Geometry::Dimension(d) => {
             dimension::write_dimension(w, handles, handle, entity, d, cx, outer);
         }
+        Geometry::Hatch(h) => hatch::write_hatch(w, handles, handle, entity, h, cx),
         // R12 には BLOCK / INSERT があるので、そのまま対応づけられる。
         // パラメータの置き場所は無いので、値を当てはめた形の BLOCK を指す（`Blocks`）。
         Geometry::Instance(i) => {
@@ -367,6 +377,23 @@ fn write_entity(
     }
 }
 
+/// `POLYLINE` の、共通の項目より後ろ。
+fn write_vertices(w: &mut Writer, layer_name: &str, p: &Polyline) {
+    w.pair(66, "1"); // 後続に VERTEX が続くことを示すフラグ。
+    w.pair_i32(70, if p.closed { 1 } else { 0 });
+    for v in &p.vertices {
+        w.pair(0, "VERTEX");
+        w.pair(8, layer_name);
+        w.pair_f64(10, v.point.x);
+        w.pair_f64(20, v.point.y);
+        // 省略時の既定が 0（直線）なので、円弧の区間だけに書く。
+        if v.bulge != 0.0 {
+            w.pair(42, format_args!("{:.BULGE_DECIMALS$}", v.bulge));
+        }
+    }
+    w.pair(0, "SEQEND");
+}
+
 /// `BLOCKS` セクションの、コンポーネントの分。`ENTITIES` より**前**に置かなければならない。
 ///
 /// R12 のリーダは順に読むので、`INSERT` が参照するブロックが後ろにあると解決できない。
@@ -385,7 +412,7 @@ fn write_blocks(w: &mut Writer, handles: &mut Handles, cx: &Context<'_>) {
         w.pair_f64(30, 0.0);
         w.pair(3, name);
 
-        for entity in block.entities.iter() {
+        for entity in hatches_first(block.entities.iter(), |e| e) {
             let handle = handles.next();
             write_entity(w, handles, &handle, entity, cx, block.placed);
         }
@@ -399,7 +426,7 @@ fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Co
     w.pair(0, "SECTION");
     w.pair(2, "ENTITIES");
 
-    for (id, entity) in doc.entities().iter() {
+    for (id, entity) in hatches_first(doc.entities().iter(), |(_, e)| e) {
         write_entity(w, handles, &id.to_dxf_handle(), entity, cx, Placed::PLAIN);
     }
 
@@ -407,7 +434,7 @@ fn write_entities(w: &mut Writer, handles: &mut Handles, doc: &Document, cx: &Co
 }
 
 /// DXF R12 で表せずに、変わるもの・失われるもの。いくつあっても、種類ごとに 1 行。
-fn losses(doc: &Document, names: &Names) -> Vec<String> {
+fn losses(doc: &Document, names: &Names, handles: &Handles) -> Vec<String> {
     let entities = || doc.entities().iter().map(|(_, e)| e);
     let definitions = || doc.definitions().iter().map(|(_, d)| d);
     let mut warnings = Vec::new();
@@ -423,6 +450,7 @@ fn losses(doc: &Document, names: &Names) -> Vec<String> {
     }
     warnings.extend(text::losses(doc, names));
     warnings.extend(dimension::losses(doc));
+    warnings.extend(hatch::losses(handles));
     let groups: HashSet<_> = entities().filter_map(|e| e.group).collect();
     if !groups.is_empty() {
         warnings.push(format!(
@@ -460,6 +488,9 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     let mut handles = Handles {
         free: last.map_or(1, |index| index + 2),
         dimensions: Dimensions::default(),
+        hatch_blocks: Writer::new(),
+        hatches: 0,
+        outlined_hatches: 0,
     };
 
     // ヘッダに空いている番号を書くので、図形を先に書いておく。
@@ -467,6 +498,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     write_blocks(&mut blocks, &mut handles, &cx);
     write_entities(&mut entities, &mut handles, doc, &cx);
 
+    let warnings = losses(doc, &cx.names, &handles);
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
     let header = Header {
@@ -488,6 +520,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     w.pair(0, "SECTION");
     w.pair(2, "BLOCKS");
     w.buf.push_str(&handles.dimensions.blocks.finish());
+    w.buf.push_str(&handles.hatch_blocks.finish());
     w.buf.push_str(&blocks.finish());
     w.pair(0, "ENDSEC");
     w.buf.push_str(&entities.finish());
@@ -495,7 +528,7 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
 
     WriteReport {
         text: w.finish(),
-        warnings: losses(doc, &cx.names),
+        warnings,
         code_page,
     }
 }

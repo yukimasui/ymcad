@@ -28,6 +28,11 @@ fn cancelled() -> (LineKind, String) {
     (LineKind::Info, CANCELLED.to_owned())
 }
 
+/// DIST の答え。測った後は取り消すものが無いので、終えても「取り消し」とは言わず、答えが最後の行に残る。
+fn is_answer((kind, _): &(LineKind, String)) -> bool {
+    *kind == LineKind::Answer
+}
+
 /// `script` を進めた所と、いまのコマンドが始まる前の図面の版。
 fn replay_command(script: &[Act]) -> (Session, Document, u64) {
     let (mut s, mut doc) = replay(&[]);
@@ -56,7 +61,8 @@ fn an_empty_enter_never_drops_anything_silently() {
             let drawn = doc.revision() != started;
 
             empty_enter(&mut s, &mut doc);
-            let told = s.cmdline.history().count() > lines;
+            // 測り終えた DIST は、答えがもう履歴にある。
+            let told = s.cmdline.history().count() > lines || is_answer(&last_line(&s));
             if s.has_active_tool() {
                 let stayed = state(&s, &doc) == before;
                 assert!(!stayed || told, "続いているが何も言わない: {what}");
@@ -74,7 +80,7 @@ fn an_empty_enter_never_drops_anything_silently() {
     }
 }
 
-/// `Esc` は、どのコマンドのどの段階でも図面を変えずに終える。**POLYLINE だけは、引いた区間を `Enter` で
+/// `Esc` は、どのコマンドのどの段階でも図面を変えずに終える（オプションの値を聞いている間は、先に 1 段ずつ戻る）。**POLYLINE だけは、引いた区間を `Enter` で
 /// 終えたときと同じ形で残す**（LINE は引くたびに図面に入っているので、もともと残る）。
 #[test]
 fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
@@ -95,10 +101,21 @@ fn esc_changes_nothing_but_keeps_the_segments_of_a_polyline() {
                 assert!(s.text_entry().is_none(), "{what}");
                 continue;
             }
+            // オプションの値を聞いている間（DIM の `T`・`S`）は、1 段ずつ戻る（Issue #153）。
+            while s.tool.as_deref().is_some_and(|t| t.asks_option()) {
+                let asked = s.prompt();
+                s.handle_submission(Submission::Cancel, &mut doc);
+                assert_ne!(s.prompt(), asked, "{what}");
+                assert!(s.has_active_tool(), "{what}");
+                assert_eq!(shapes(&doc), before, "{what}");
+            }
             s.handle_submission(Submission::Cancel, &mut doc);
             assert_eq!(s.active_command(), None, "{what}");
             if name != "POLYLINE" {
                 assert_eq!(shapes(&doc), before, "{what}");
+                if matches!(name, "DIST" | "AREA") && is_answer(&last_line(&s)) {
+                    continue;
+                }
                 assert_eq!(last_line(&s), cancelled(), "{what}");
                 continue;
             }
@@ -214,6 +231,8 @@ fn with_nothing_in_progress_it_ends() {
         ("COPY", picked(&[T("0,0"), T("0,100")]), true),
         ("TRIM", vec![C(8.0, 0.0)], true),
         ("OFFSET", vec![C(2.0, 0.0), T("2,30")], true),
+        ("HATCH", vec![C(203.0, -104.0)], true),
+        ("HATCH", vec![T("S")], false),
         ("FILLET", vec![C(2.0, 0.0), C(5.0, 3.0)], true),
         (
             "FILLET",

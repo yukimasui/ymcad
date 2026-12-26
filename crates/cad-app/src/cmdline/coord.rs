@@ -76,6 +76,16 @@ pub fn normalize_ascii(s: &str) -> String {
 /// 前後の空白は無視する。全角文字は自動で正規化する。
 #[must_use]
 pub fn parse(input: &str) -> Option<CoordInput> {
+    parse_with(input, &mut parse_number)
+}
+
+/// [`parse`] と同じ書式で、2 つの値を `number` で読む（[`super::calc::read_coord`]）。
+///
+/// 区切りの `,` と `<` は、括弧の外の最初の 1 つ（`max(1,2),5`）。
+pub(super) fn parse_with(
+    input: &str,
+    number: &mut dyn FnMut(&str) -> Option<f64>,
+) -> Option<CoordInput> {
     let normalized = normalize_ascii(input);
     let s = normalized.trim();
     if s.is_empty() {
@@ -84,15 +94,15 @@ pub fn parse(input: &str) -> Option<CoordInput> {
 
     if let Some(rest) = s.strip_prefix('@') {
         let rest = rest.trim();
-        if let Some((len_s, ang_s)) = rest.split_once('<') {
-            let length = parse_number(len_s)?;
-            let angle_deg = parse_number(ang_s)?;
+        if let Some((len_s, ang_s)) = split_outside(rest, '<') {
+            let length = number(len_s)?;
+            let angle_deg = number(ang_s)?;
             return Some(CoordInput::RelativePolar {
                 length,
                 angle: angle_deg.to_radians(),
             });
         }
-        let (x, y) = split_pair(rest)?;
+        let (x, y) = split_pair(rest, number)?;
         return Some(CoordInput::Relative(Vec2::new(x, y)));
     }
 
@@ -102,19 +112,33 @@ pub fn parse(input: &str) -> Option<CoordInput> {
         return None;
     }
 
-    let (x, y) = split_pair(s)?;
+    let (x, y) = split_pair(s, number)?;
     Some(CoordInput::Absolute(Point2::new(x, y)))
 }
 
 /// `x,y` 形式を数値の組に分解する。
-fn split_pair(s: &str) -> Option<(f64, f64)> {
-    let (x_s, y_s) = s.split_once(',')?;
-    Some((parse_number(x_s)?, parse_number(y_s)?))
+fn split_pair(s: &str, number: &mut dyn FnMut(&str) -> Option<f64>) -> Option<(f64, f64)> {
+    let (x_s, y_s) = split_outside(s, ',')?;
+    Some((number(x_s)?, number(y_s)?))
+}
+
+/// 括弧の外にある最初の `separator` で 2 つに分ける。
+fn split_outside(s: &str, separator: char) -> Option<(&str, &str)> {
+    let mut depth = 0_usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if c == separator && depth == 0 => return Some((&s[..i], &s[i + c.len_utf8()..])),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// 数値 1 つを解釈する。前後の空白は無視し、有限値のみ受け付ける。
 ///
-/// 半径や距離の入力にも使う。
+/// 式は読まない。計算も受け付ける所では [`super::calc::read`] を使う。
 #[must_use]
 pub fn parse_number(s: &str) -> Option<f64> {
     let normalized = normalize_ascii(s);

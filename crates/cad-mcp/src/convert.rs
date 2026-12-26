@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::expr::{ParamType, Value as ParamValue};
 use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
+use cad_core::geom::{Hatch, HatchFill};
 use cad_core::layer::LineType;
 use cad_core::text::{HAlign, TextAlign, VAlign};
 use cad_core::{AciColor, ColorSpec, Definition, DimShape, Dimension, Layer};
@@ -34,7 +35,7 @@ use serde_json::{json, Map, Value};
 use crate::ids::DrawingTag;
 
 /// 図形の種類の名前（JSON の `type`）。並びは `list_entities` の説明にも使う。
-pub const ENTITY_TYPES: [&str; 8] = [
+pub const ENTITY_TYPES: [&str; 9] = [
     "line",
     "circle",
     "arc",
@@ -43,6 +44,7 @@ pub const ENTITY_TYPES: [&str; 8] = [
     "instance",
     "text",
     "dimension",
+    "hatch",
 ];
 
 /// [`geometry_from_json`] で作れる図形の種類。文字を作る道具はまだ無い（変えることはできる）。
@@ -250,6 +252,7 @@ pub fn geometry_type(g: &Geometry) -> &'static str {
         Geometry::Instance(_) => "instance",
         Geometry::Text(_) => "text",
         Geometry::Dimension(_) => "dimension",
+        Geometry::Hatch(_) => "hatch",
     }
 }
 
@@ -311,6 +314,7 @@ pub fn geometry_to_json(g: &Geometry, defs: &DefinitionTable) -> Value {
             "wrap_width": t.wrap_width,
         }),
         Geometry::Dimension(d) => dimension_to_json(d),
+        Geometry::Hatch(h) => hatch_to_json(h),
     };
     let mut out = Map::new();
     out.insert("type".into(), json!(geometry_type(g)));
@@ -318,6 +322,25 @@ pub fn geometry_to_json(g: &Geometry, defs: &DefinitionTable) -> Value {
         out.extend(m);
     }
     Value::Object(out)
+}
+
+/// 塗りの、輪・面積・模様。模様の線の束は、先頭のものの角度と間隔だけを出す。
+fn hatch_to_json(h: &Hatch) -> Value {
+    let ring = |l: &Polyline| l.vertices.iter().map(vertex_to_json).collect::<Vec<_>>();
+    let mut out = json!({
+        "fill": match h.fill {
+            HatchFill::Solid => "solid",
+            HatchFill::Lines(_) => "pattern",
+        },
+        "area": h.area(),
+        "perimeter": h.perimeter(),
+        "loops": h.loops.iter().map(ring).collect::<Vec<_>>(),
+    });
+    if let Some((angle, spacing)) = h.pattern() {
+        out["pattern_angle"] = json!(rad_to_deg(angle));
+        out["pattern_spacing"] = json!(spacing);
+    }
+    out
 }
 
 /// 寸法の、測るもの・値・測る点・見た目。
@@ -647,6 +670,7 @@ pub fn apply_fields(
             "wrap_width",
         ],
         Geometry::Dimension(_) => return Err(DIMENSION_IS_READ_ONLY.to_owned()),
+        Geometry::Hatch(_) => return Err(HATCH_IS_READ_ONLY.to_owned()),
     };
     if let Some(extra) = set.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(format!(
@@ -772,6 +796,7 @@ pub fn apply_fields(
             Geometry::Instance(i.with_placement(placement))
         }
         Geometry::Dimension(_) => return Err(DIMENSION_IS_READ_ONLY.to_owned()),
+        Geometry::Hatch(_) => return Err(HATCH_IS_READ_ONLY.to_owned()),
         Geometry::Text(t) => Geometry::Text(Text {
             position: point("position", t.position)?,
             height: number("height", t.height)?,
@@ -805,6 +830,9 @@ pub fn apply_fields(
 
 const DIMENSION_IS_READ_ONLY: &str =
     "寸法（dimension）は、ここからは変えられません（読むこと・動かすこと・消すことはできます）";
+
+const HATCH_IS_READ_ONLY: &str =
+    "塗り（hatch）は、ここからは変えられません（読むこと・動かすこと・消すことはできます）";
 
 /// 文字の中身を読む。長さに上限（[`crate::limits::MAX_TEXT_CHARS`]）。いまの中身 `current` のままなら
 /// 長くてもよい（読んだ JSON をそのまま渡し返せるように）。
@@ -1227,6 +1255,7 @@ pub fn slot_fields_hint(g: &Geometry) -> String {
         Geometry::Instance(_) => "origin.x, origin.y, rotation, scale".to_owned(),
         Geometry::Text(_) => "position.x, position.y, height, rotation".to_owned(),
         Geometry::Dimension(_) => "（寸法には束縛できる項目がありません）".to_owned(),
+        Geometry::Hatch(_) => "（塗りには束縛できる項目がありません）".to_owned(),
     }
 }
 
@@ -1830,6 +1859,43 @@ mod tests {
         ] {
             let bad = bad.as_object().unwrap();
             assert!(apply_fields(&now, bad, &d).is_err(), "{bad:?} を拒むこと");
+        }
+    }
+
+    /// 塗りは、輪・面積・周の長さ・模様を読める。値は変えられず、JSON から作れもしない。
+    #[test]
+    fn hatches_can_be_read_but_not_changed() {
+        let d = DefinitionTable::new();
+        let ring = |a: f64, b: f64| Polyline::rectangle(Point2::new(a, a), Point2::new(b, b));
+        let loops = vec![ring(0.0, 10.0), ring(2.0, 4.0)];
+        let lines = cad_core::geom::HatchLine::parallel(Point2::ORIGIN, 30.0_f64.to_radians(), 3.0);
+        let solid = Hatch::new(loops.clone(), HatchFill::Solid).unwrap();
+        let pattern = Hatch::new(loops, HatchFill::Lines(vec![lines])).unwrap();
+        for (hatch, fill) in [(solid, "solid"), (pattern, "pattern")] {
+            let now = Geometry::Hatch(hatch);
+            let json = geometry_to_json(&now, &d);
+            assert_eq!(json["type"], json!("hatch"));
+            assert_eq!(json["fill"], json!(fill));
+            assert_eq!(json["loops"][1][2], json!({"x": 4.0, "y": 4.0}));
+            let is_pattern = fill == "pattern";
+            assert_eq!(json.get("pattern_angle").is_some(), is_pattern);
+            for (key, want) in [
+                ("area", Some(96.0)),
+                ("perimeter", Some(48.0)),
+                ("pattern_angle", is_pattern.then_some(30.0)),
+                ("pattern_spacing", is_pattern.then_some(3.0)),
+            ] {
+                let got = json.get(key).and_then(Value::as_f64);
+                let is_same = match (got, want) {
+                    (Some(got), Some(want)) => eq_len(got, want),
+                    (got, want) => got == want,
+                };
+                assert!(is_same, "{key}: {got:?}");
+            }
+            let set = json!({"area": 5});
+            let refused = apply_fields(&now, set.as_object().unwrap(), &d);
+            assert_eq!(refused, Err(HATCH_IS_READ_ONLY.to_owned()));
+            assert!(geometry_from_json(&json, &d).is_err());
         }
     }
 

@@ -41,7 +41,7 @@ pub mod parser;
 
 pub use eval::{eval, Env, EvalError};
 pub use lexer::{lex, LexError, Token};
-pub use parser::{parse, ParseError};
+pub use parser::{function_names, parse, ParseError};
 
 use std::fmt;
 

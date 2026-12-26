@@ -64,6 +64,7 @@ impl Path {
             Geometry::Xline(_)
             | Geometry::Text(_)
             | Geometry::Dimension(_)
+            | Geometry::Hatch(_)
             | Geometry::Instance(_) => return None,
         };
         let pieces: Vec<Segment> = pieces.into_iter().filter(|s| !s.is_degenerate()).collect();

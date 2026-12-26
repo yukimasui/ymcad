@@ -18,10 +18,11 @@
 use std::collections::BTreeSet;
 
 use cad_core::component::DefinitionTable;
-use cad_core::geom::Segment;
+use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, Geometry, LayerId};
 
+use crate::hatch_patterns::HatchPattern;
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
 
@@ -40,7 +41,7 @@ pub const GRIP_BUSY_NOTE: &str =
 /// レイヤへの移動（`MoveEntitiesToLayer`）の名前。パネルから返るコマンドを見分けるのに使う。
 pub const MOVE_TO_LAYER_COMMAND: &str = "LAYER_MOVE_ENTITIES";
 /// 選択がまたぐレイヤが 1 つに決まらないときの、ドロップダウンの表示。
-pub const MIXED_LAYER: &str = "（混在）";
+pub const MIXED_LAYER: &str = "（複数）";
 /// 複数選択のとき、個々の値は出さない旨の案内。
 pub const MULTI_NOTE: &str = "複数選択のため、共通の項目（レイヤ）だけ出しています";
 
@@ -55,6 +56,7 @@ pub enum Kind {
     Instance,
     Text,
     Dimension,
+    Hatch,
 }
 
 impl Kind {
@@ -70,6 +72,7 @@ impl Kind {
             Self::Instance => "配置",
             Self::Text => "文字",
             Self::Dimension => "寸法",
+            Self::Hatch => "塗り",
         }
     }
 }
@@ -86,6 +89,7 @@ pub fn kind_of(geom: &Geometry) -> Kind {
         Geometry::Instance(_) => Kind::Instance,
         Geometry::Text(_) => Kind::Text,
         Geometry::Dimension(_) => Kind::Dimension,
+        Geometry::Hatch(_) => Kind::Hatch,
     }
 }
 
@@ -328,6 +332,19 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             rows.extend(fields.map(|(label, field)| num(label, field)));
             rows
         }
+        Geometry::Hatch(h) => {
+            let mut rows = vec![Item::new("模様", hatch_kind(h))];
+            if h.pattern().is_some() {
+                rows.push(num("角度", F::HatchAngle));
+                rows.push(num("間隔", F::HatchSpacing));
+            }
+            let area = h
+                .area()
+                .map_or("形が細かすぎて計算できません".into(), fmt_num);
+            rows.push(Item::new("面積", area));
+            rows.push(Item::new("周の長さ", fmt_num(h.perimeter())));
+            rows
+        }
         // 中身と揃えは `properties_text.rs` が出す。
         Geometry::Text(_) => vec![
             num("位置 X", F::TextX),
@@ -338,6 +355,15 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("行送り", F::TextLineSpacing),
             num("折り返し", F::TextWrapWidth),
         ],
+    }
+}
+
+/// 塗りの模様の名前。表に無い模様なら、線の向きの数で言う。
+fn hatch_kind(hatch: &Hatch) -> String {
+    match (HatchPattern::of(hatch), &hatch.fill) {
+        (Some(pattern), _) => pattern.name().to_owned(),
+        (None, HatchFill::Lines(lines)) => format!("線（{} 方向）", lines.len()),
+        (None, HatchFill::Solid) => String::new(),
     }
 }
 
@@ -391,6 +417,17 @@ pub fn moved_out_note(count: usize, layer: &Layer) -> String {
     )
 }
 
+/// 図形をほかのレイヤへ移したときの案内。現在レイヤが替わっていないことも言う。
+#[must_use]
+pub fn moved_note(count: usize, dest: &str, current: &str) -> String {
+    let moved = format!("{count} 個を「{dest}」へ移しました");
+    if dest == current {
+        moved
+    } else {
+        format!("{moved}。現在レイヤは「{current}」のままです")
+    }
+}
+
 /// 選択した図形のレイヤ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommonLayer {
@@ -411,6 +448,8 @@ pub struct Summary {
     pub layer: Option<CommonLayer>,
     /// 2 個以上が、どれも同じグループの一員なら、その名前。
     pub group: Option<String>,
+    /// 塗りだけを選んでいて、どれも同じ模様なら、その模様。
+    pub pattern: Option<HatchPattern>,
 }
 
 impl Summary {
@@ -428,7 +467,7 @@ impl Summary {
 /// 選択を要約する。図面に無い ID は数えない。
 #[must_use]
 pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
-    let mut counts = [0usize; 8];
+    let mut counts = [0usize; 9];
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
@@ -445,7 +484,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
             Some(_) => CommonLayer::Mixed,
         });
     }
-    let kinds = [
+    let kinds: Vec<_> = [
         Kind::Line,
         Kind::Circle,
         Kind::Arc,
@@ -454,6 +493,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Kind::Instance,
         Kind::Text,
         Kind::Dimension,
+        Kind::Hatch,
     ]
     .into_iter()
     .zip(counts)
@@ -463,12 +503,25 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         Some(Some(id)) if groups.len() == 1 && total > 1 => doc.groups().get(*id),
         _ => None,
     };
+    let is_hatch = matches!(kinds[..], [(Kind::Hatch, _)]);
     Summary {
         total,
         kinds,
         layer,
         group: group.map(|g| g.name.clone()),
+        pattern: is_hatch.then(|| common_pattern(doc, selection)).flatten(),
     }
+}
+
+/// 選んでいる塗りが、どれも同じ模様なら、その模様。
+fn common_pattern(doc: &Document, selection: &Selection) -> Option<HatchPattern> {
+    let shapes = selection.iter().filter_map(|id| doc.entities().get(id));
+    let mut patterns = shapes.map(|e| match &e.geom {
+        Geometry::Hatch(h) => HatchPattern::of(h),
+        _ => None,
+    });
+    let first = patterns.next()??;
+    patterns.all(|p| p == Some(first)).then_some(first)
 }
 
 /// 要約のキャッシュ。図面の版番号と選択の版番号が変わったときだけ作り直す。
@@ -889,7 +942,7 @@ mod tests {
         assert_eq!(layer_label(&l), "壁（非表示）");
     }
 
-    /// 複数選択の要約: 種類ごとの件数と、共通のレイヤ（またがるなら混在）。
+    /// 複数選択の要約: 種類ごとの件数と、共通のレイヤ（またがるなら「（複数）」）。
     #[test]
     fn summary_counts_kinds_and_finds_the_common_layer() {
         let mut doc = Document::new();

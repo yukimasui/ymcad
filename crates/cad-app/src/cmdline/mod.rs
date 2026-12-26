@@ -15,12 +15,14 @@
 //! （変換中は winit がキー入力イベントを送らないため、自然にそうなる）。
 
 pub mod actions;
+pub mod calc;
 pub mod command_help;
 pub mod coord;
 pub mod dimension;
 pub mod dynamic;
 pub mod hint;
 pub mod history;
+pub mod history_all;
 pub mod keys;
 pub mod prompt;
 
@@ -33,6 +35,7 @@ use self::dimension::{DimKind, DimState, DimValues, Field, Live, TabOutcome};
 use self::dynamic::{Activity, Bounds, Point, Size};
 use self::hint::Hint;
 use self::history::HistoryView;
+use self::history_all::FullHistory;
 use self::keys::{DrawingKey, DrawingKeys};
 
 use crate::session::AimChoice;
@@ -103,6 +106,8 @@ pub enum LineKind {
     Input,
     /// コマンドからの案内。
     Info,
+    /// 聞かれたことへの答え（DIST・ID の値）と、見落とすと困る案内。
+    Answer,
     /// 警告。操作は済んだが、そのままにすると困ること。
     Warning,
     /// エラー。
@@ -292,6 +297,8 @@ pub struct CommandLine {
     history: VecDeque<HistoryLine>,
     /// 履歴の見せ方。
     view: HistoryView,
+    /// `F2` で全部見る窓。
+    full_history: FullHistory,
     /// 直前に実行したコマンド名（空 Enter による再実行用）。
     last_command: Option<String>,
     /// IME で変換中か。
@@ -322,10 +329,14 @@ pub struct CommandLine {
     recent_error: Option<RecentError>,
     /// 入力欄のそばに出し続ける知らせ（[`Self::set_note`]）。
     note: Option<String>,
+    /// 入力欄のそばに出す、打ちかけの式の答え（[`Self::set_answer`]）。
+    answer: Option<String>,
     /// 寸法入力（長さ・角度の欄）の状態。
     dim: DimensionInput,
     /// [`Self::begin_frame`] で図面への操作として奪ったキー（[`Self::next_drawing_key`]）。
     drawing_keys: DrawingKeys,
+    /// 打ちかけの文字があって、図形に効かせなかったコピー・切り取り（[`Self::take_refused_copy`]）。
+    refused_copy: Option<DrawingKey>,
     /// 動的入力のそばのヒント（Issue #27）。
     hint: HintView,
     /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
@@ -372,6 +383,8 @@ pub struct ShownAttached {
     pub error: bool,
     /// 出し続ける知らせの行。
     pub note: Option<String>,
+    /// 打ちかけの式の答えの行。
+    pub answer: Option<String>,
     pub area: ShownArea,
 }
 
@@ -379,6 +392,8 @@ pub struct ShownAttached {
 #[derive(Debug)]
 struct RecentError {
     text: String,
+    /// エラーか警告。色が変わる。
+    kind: LineKind,
     /// 最初に表示した時刻（`egui::InputState::time`）。
     ///
     /// [`CommandLine::error`] は時刻を知らない場所からも呼ばれるので、
@@ -437,6 +452,7 @@ impl CommandLine {
             input: String::new(),
             history: VecDeque::new(),
             view: HistoryView::default(),
+            full_history: FullHistory::default(),
             last_command: None,
             composing: false,
             caret_to_end: false,
@@ -454,8 +470,10 @@ impl CommandLine {
             },
             recent_error: None,
             note: None,
+            answer: None,
             dim: DimensionInput::default(),
             drawing_keys: DrawingKeys::default(),
+            refused_copy: None,
             hint: HintView {
                 enabled: true,
                 stage: None,
@@ -510,13 +528,32 @@ impl CommandLine {
         self.warn(text);
     }
 
-    /// 入力欄に打ちかけの数値。数値でなければ `None`。変換中の文字列は、まだ何を打つか決まっていない。
+    /// 入力欄に打ちかけの数値（計算した値も）。数値でなければ `None`。変換中の文字列は、まだ何を打つか決まっていない。
     #[must_use]
     pub fn typed_number(&self) -> Option<f64> {
         if self.composing {
             return None;
         }
-        coord::parse_number(&self.input)
+        calc::number(&self.input)
+    }
+
+    /// 入力欄に打ちかけの文字。変換中は、まだ何を打つか決まっていないので `None`。
+    #[must_use]
+    pub fn typed_text(&self) -> Option<&str> {
+        (!self.composing).then_some(self.input.as_str())
+    }
+
+    /// 入力欄のそばに出す、打ちかけの式の答え（`1110`）を決める。描く前に毎フレーム呼ぶ。
+    pub fn set_answer(&mut self, answer: Option<String>) {
+        self.answer = answer;
+    }
+
+    /// 寸法入力の欄に打った式と答えを、履歴に残す。式でなければ何もしない。
+    fn tell_field_answer(&mut self) {
+        if let Some(Ok(answer)) = calc::answer(&self.input) {
+            let name = self.dim.kind.name(self.dim.state.field);
+            self.info(answer_line(Some(name), &self.input, &answer));
+        }
     }
 
     /// 出した警告を取り下げる（履歴から消す）。
@@ -538,12 +575,21 @@ impl CommandLine {
     ///
     /// 履歴には必ず残す。動的入力がオンならカーソル横にも数秒出す。
     pub fn error(&mut self, text: impl Into<String>) {
-        let text = text.into();
+        self.tell_near_cursor(LineKind::Error, text.into());
+    }
+
+    /// 警告を、[`Self::error`] と同じようにカーソル横にも出す。
+    pub fn warn_near_cursor(&mut self, text: impl Into<String>) {
+        self.tell_near_cursor(LineKind::Warning, text.into());
+    }
+
+    fn tell_near_cursor(&mut self, kind: LineKind, text: String) {
         self.recent_error = Some(RecentError {
             text: text.clone(),
+            kind,
             shown_at: None,
         });
-        self.push_line(LineKind::Error, text);
+        self.push_line(kind, text);
     }
 
     /// 履歴の最後に同じエラーが 2 行並んでいたら、1 行にする（カーソル横に出ているものはそのまま）。
@@ -635,6 +681,16 @@ impl CommandLine {
     /// 確定（[`Self::finish_frame`]）より前に、無くなるまで呼ぶこと。
     pub fn next_drawing_key(&mut self) -> Option<DrawingKey> {
         self.drawing_keys.next()
+    }
+
+    /// 最後に取り出した図面への操作のキーが、押し続けの繰り返しか。
+    pub fn is_key_repeat(&self) -> bool {
+        self.drawing_keys.is_repeat()
+    }
+
+    /// このフレームで、打ちかけの文字があるために何もしなかったコピー・切り取り。
+    pub fn take_refused_copy(&mut self) -> Option<DrawingKey> {
+        self.refused_copy.take()
     }
 
     /// 押し続けているキーの繰り返しを止める。離して押し直すまで図面へは渡さない。
@@ -760,7 +816,25 @@ impl CommandLine {
         // 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）。奪う規則は `keys` の説明。
         // 確定（下の Enter）とは別に積むので、同じフレームの Enter を取りこぼさない。
         let accept = owns_keys && !self.composing && self.input.is_empty();
-        ctx.input_mut(|i| self.drawing_keys.collect(i, accept));
+        let text_selected = crate::clipboard::is_text_selected(ctx);
+        ctx.input_mut(|i| self.drawing_keys.collect(i, accept, text_selected));
+        // 欄の文字を選んでいなければ、欄のコピーにもならず、何も起きない。
+        let has_range = || {
+            let id = egui::Id::new(INPUT_ID);
+            let state = egui::text_edit::TextEditState::load(ctx, id);
+            let range = state.and_then(|state| state.cursor.char_range());
+            range.is_some_and(|range| !range.is_empty())
+        };
+        let is_half_typed = owns_keys && !self.composing && !self.input.is_empty();
+        self.refused_copy = ctx
+            .input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::Copy => Some(DrawingKey::Copy),
+                    egui::Event::Cut => Some(DrawingKey::Cut),
+                    _ => None,
+                })
+            })
+            .filter(|_| is_half_typed && !text_selected && !has_range());
 
         // 変換中はキーを一切奪わない。IME に確定させるのが先。
         // 候補の操作キーもこのブロックの中にあるので、変換中は自動的に無効になる。
@@ -933,6 +1007,39 @@ impl CommandLine {
         self.suggestions.is_visible()
     }
 
+    /// カーソル横の枠の、基準のカーソル位置・置き場所・大きさ。
+    fn floating_place(&self, ctx: &egui::Context, canvas: egui::Rect) -> (Point, Point, Size) {
+        // 大きさは前フレームの実寸を使う。中身で大きさが変わるので、このフレームの
+        // 大きさは描き終わるまで分からない。
+        let size = ctx
+            .memory(|m| m.area_rect(egui::Id::new(DYN_AREA_ID)))
+            .map_or(DYN_SIZE_ESTIMATE, |r| Size {
+                w: r.width(),
+                h: r.height(),
+            });
+        let bounds = Bounds {
+            left: canvas.left(),
+            top: canvas.top(),
+            right: canvas.right(),
+            bottom: canvas.bottom(),
+        };
+        let anchor = self
+            .dynamic
+            .anchor
+            .map_or_else(|| bounds.center(), |p| Point { x: p.x, y: p.y });
+        (anchor, dynamic::place(anchor, size, bounds), size)
+    }
+
+    /// このフレームでカーソル横の枠を出す所。枠はキャンバスより後に描くので、キャンバスに描く字が
+    /// 枠を避けるために、先に求める。カーソル横に出さないなら `None`。
+    pub fn floating_box(&self, ctx: &egui::Context, canvas: egui::Rect) -> Option<egui::Rect> {
+        let (_, computed, size) = self.floating_place(ctx, canvas);
+        let held = self.dynamic.frozen.or(self.dynamic.previous);
+        let at = held.filter(|_| self.composing).unwrap_or(computed);
+        let rect = egui::Rect::from_min_size(egui::pos2(at.x, at.y), egui::vec2(size.w, size.h));
+        self.dynamic.frame_enabled.then_some(rect)
+    }
+
     /// カーソル横に入力欄を描く（動的入力がオンのときだけ）。
     ///
     /// - `canvas` … キャンバス（ビューポート）の矩形。この中に収める
@@ -980,25 +1087,7 @@ impl CommandLine {
         });
 
         let area_id = egui::Id::new(DYN_AREA_ID);
-        // 大きさは前フレームの実寸を使う。中身で大きさが変わるので、このフレームの
-        // 大きさは描き終わるまで分からない。
-        let size = ctx
-            .memory(|m| m.area_rect(area_id))
-            .map_or(DYN_SIZE_ESTIMATE, |r| Size {
-                w: r.width(),
-                h: r.height(),
-            });
-        let bounds = Bounds {
-            left: canvas.left(),
-            top: canvas.top(),
-            right: canvas.right(),
-            bottom: canvas.bottom(),
-        };
-        let anchor = self
-            .dynamic
-            .anchor
-            .map_or_else(|| bounds.center(), |p| Point { x: p.x, y: p.y });
-        let computed = dynamic::place(anchor, size, bounds);
+        let (anchor, computed, _) = self.floating_place(ctx, canvas);
         let pos = dynamic::resolve_position(
             self.composing,
             &mut self.dynamic.frozen,
@@ -1091,7 +1180,9 @@ impl CommandLine {
         let suggestions = self.suggestions.is_visible() && !self.composing;
         let error = self.recent_error.as_ref().filter(|_| error_shown);
         let note = self.note.as_ref();
-        let has_rows = suggestions || error.is_some() || note.is_some();
+        // 変換中は、前に打った分の答えになる。
+        let answer = self.answer.as_ref().filter(|_| !self.composing);
+        let has_rows = suggestions || error.is_some() || note.is_some() || answer.is_some();
         if !floating.visible || self.modal_open || !has_rows {
             return None;
         }
@@ -1117,11 +1208,18 @@ impl CommandLine {
                             self.suggestion_rows(ui);
                         });
                     }
+                    if let Some(answer) = answer {
+                        ui.monospace(format!("= {answer}"));
+                    }
                     if let Some(note) = note {
                         ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
                     }
                     if let Some(e) = error {
-                        ui.colored_label(ERROR_COLOR, egui::RichText::new(&e.text).monospace());
+                        let color = match e.kind {
+                            LineKind::Warning => ui.visuals().warn_fg_color,
+                            _ => ERROR_COLOR,
+                        };
+                        ui.colored_label(color, egui::RichText::new(&e.text).monospace());
                     }
                 });
             },
@@ -1132,6 +1230,7 @@ impl CommandLine {
                 suggestions,
                 error: error.is_some(),
                 note: note.cloned(),
+                answer: answer.cloned(),
                 area: shown,
             });
         }
@@ -1402,6 +1501,7 @@ impl CommandLine {
                         .state
                         .enter_values(dimension::classify(&self.input));
                     if let Some(values) = values {
+                        self.tell_field_answer();
                         self.input.clear();
                         self.suggestions.clear();
                         return Submission::Dimension(values);
@@ -1485,14 +1585,19 @@ impl CommandLine {
         // 寸法入力の Tab。候補が出ているときの Tab は上で補完に使われるので、ここには来ない
         // （ツール実行中は候補を出さないので、実際には重ならない）。
         if self.dimension_active() && i.consume_key(NONE, egui::Key::Tab) {
-            match self
-                .dim
-                .state
-                .tab_in(self.dim.kind, dimension::classify(&self.input))
-            {
+            let mut next = self.dim.state;
+            let outcome = next.tab_in(self.dim.kind, dimension::classify(&self.input));
+            if outcome == (TabOutcome::Moved { consumed: true }) {
+                self.tell_field_answer();
+            }
+            self.dim.state = next;
+            match outcome {
                 TabOutcome::Moved { consumed: true } => self.input.clear(),
                 TabOutcome::Moved { consumed: false } | TabOutcome::Ignored => {}
-                TabOutcome::Rejected(e) => self.error(e.message()),
+                TabOutcome::Rejected(e) => match calc::answer(&self.input) {
+                    Some(Err(why)) => self.error(why),
+                    _ => self.error(e.message()),
+                },
             }
             return None;
         }
@@ -1589,6 +1694,14 @@ impl CommandLine {
                 .color(ui.visuals().weak_text_color()),
         );
     }
+}
+
+/// 式を打ったときに履歴へ残す行（`長さ: 1200-45*2 = 1110`）。
+#[must_use]
+pub fn answer_line(name: Option<&str>, typed: &str, answer: &str) -> String {
+    let typed = calc::normalize(typed);
+    let sum = format!("{} = {answer}", typed.trim());
+    name.map_or_else(|| sum.clone(), |name| format!("{name}: {sum}"))
 }
 
 /// 画面下のプロンプトの行の高さ [px]。入力欄があってもなくても同じにする。

@@ -105,10 +105,11 @@ pub(crate) const MAGIC: &[u8; 8] = b"YMCAD\x1a\0\0";
 /// | 4 | ポリラインの円弧の区間（図形の種類 [`kind::POLYLINE_WITH_BULGES`]） |
 /// | 5 | 文字（図形の種類 [`kind::TEXT`] と、その束縛の [`slot_tag`]） |
 /// | 6 | 寸法（図形の種類 [`kind::DIMENSION`]）と、図面の設定（現在レイヤと、これから置く寸法の見た目） |
+/// | 7 | 塗り（図形の種類 [`kind::HATCH`]） |
 ///
 /// **古い版は読めるまま保つ。** 追加は常に既存の並びの**後ろ**へ足すか、
 /// 図形の新しい種類（[`kind`]）として足す。
-pub(crate) const FORMAT_VERSION: u32 = 6;
+pub(crate) const FORMAT_VERSION: u32 = 7;
 
 /// コンポーネント定義セクションが入った最初の版。
 pub(crate) const VERSION_WITH_COMPONENTS: u32 = 2;
@@ -126,6 +127,9 @@ pub(crate) const VERSION_WITH_TEXT: u32 = 5;
 pub(crate) const VERSION_WITH_DIMENSIONS: u32 = 6;
 /// 図面の設定の区画が入った最初の版。
 pub(crate) const VERSION_WITH_SETTINGS: u32 = 6;
+
+/// 塗りが入った最初の版。
+pub(crate) const VERSION_WITH_HATCHES: u32 = 7;
 
 /// 標準のファイル拡張子（ドットなし）。
 pub const EXTENSION: &str = "ymc";
@@ -164,6 +168,19 @@ pub(crate) mod kind {
     /// 形は [`super::dim_shape`]。見た目は `text_height, arrow_size, ext_offset, ext_overrun,
     /// text_gap, scale, measure_factor（7×f64）| 矢印 u8 | 長さの桁 u8 | 角度の桁 u8 | フラグ u8`。
     pub const DIMENSION: u8 = 8;
+    /// [`crate::Geometry::Hatch`]（形式 v7 以降）。
+    /// `輪の数 u32 | 輪 × (n u32 | n × (x f64, y f64, bulge f64)) | 塗り方 u8`。
+    ///
+    /// 輪はいつも閉じている。塗り方は [`super::hatch_fill`]。
+    pub const HATCH: u8 = 9;
+}
+
+/// 塗り方を表すタグ（形式 v7 以降）。
+pub(crate) mod hatch_fill {
+    /// 1 色。
+    pub const SOLID: u8 = 0;
+    /// 線の模様。`束の数 u32 | 束 × (angle f64 | base 2×f64 | offset 2×f64 | 破線の数 u32 | f64 ...)`。
+    pub const LINES: u8 = 1;
 }
 
 /// 寸法の種類を表すタグ（形式 v6 以降）。点は、どれも [`crate::DimShape`] の宣言の順。

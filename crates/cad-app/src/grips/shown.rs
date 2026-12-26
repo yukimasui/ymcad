@@ -41,6 +41,7 @@ fn rank(geom: &Geometry, handle: Handle) -> Rank {
         | Handle::XlineOrigin
         | Handle::InstanceOrigin
         | Handle::TextOrigin
+        | Handle::HatchMiddle
         | Handle::DimensionCenter
         | Handle::DimensionPoint(_)
         | Handle::Group(_) => Rank::Always,

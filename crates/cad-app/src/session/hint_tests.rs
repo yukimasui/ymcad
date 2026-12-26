@@ -21,7 +21,7 @@ use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
 use crate::cmdline::dimension::Field;
 use crate::cmdline::prompt::{self, Ask};
 use crate::snap::SnapStatus;
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, SetLayerProperties};
 use cad_core::geom::Line;
 use cad_core::{Entity, LayerId};
 
@@ -33,7 +33,7 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 9] = [
+const TOOL_SOURCES: [&str; 15] = [
     include_str!("../tools/draw.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
@@ -41,8 +41,14 @@ const TOOL_SOURCES: [&str; 9] = [
     include_str!("../tools/dimension/edit.rs"),
     include_str!("../tools/param.rs"),
     include_str!("../tools/grip.rs"),
+    include_str!("../tools/hatch.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/layer.rs"),
+    include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
+    include_str!("../tools/similar.rs"),
+    include_str!("../tools/view.rs"),
+    include_str!("../tools/area.rs"),
 ];
 
 /// 次の 1 点の決め方の言葉（`END`・`M2P` など）は、コマンドの名前・別名とも、ツールのオプションとも
@@ -208,6 +214,7 @@ fn matches_template(template: &str, actual: &str) -> bool {
 /// 点の段階らしい、どこにでもある作図補助。
 const ASSISTS: Assists = Assists {
     osnap: Some(SnapStatus::On),
+    grid: false,
     tracking: Some(Tracking {
         ortho: false,
         polar: false,
@@ -231,8 +238,9 @@ fn assert_buildable(prompt_text: &str, built: &actions::Actions) {
 
 /// 動かしても届かないプロンプト。ツールが自分で持つ選択のプロンプトで、選択待ちの間は `Session` の
 /// [`SELECT_PROMPT`] が出るので、画面には出ない（走査では読めることを確かめている）。
-const UNREACHED: [&str; 4] = [
+const UNREACHED: [&str; 5] = [
     "オブジェクトを選択 (Enter で削除):",
+    "オブジェクトを選択 (Enter で確定):",
     "分解するオブジェクトを選択 (Enter で確定):",
     "新しい中身を選択 (Enter で確定):",
     "解除するグループの要素を選択 (Enter で確定):",
@@ -303,6 +311,7 @@ fn guidance(s: &Session) -> Option<actions::Actions> {
     });
     let assists = Assists {
         osnap: Some(SnapStatus::On),
+        grid: false,
         tracking: s.tracking_base().map(|_| Tracking::default()),
     };
     Some(actions::build(
@@ -504,11 +513,20 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(2.0, 0.0)
         .text("P")
         .esc();
+    // ポリラインを 1 つ選んでから始めたとき。
+    w.text("PL")
+        .text("300,0")
+        .text("320,0")
+        .text("320,20")
+        .enter();
+    w.click(310.0, 0.0).text("F").esc();
+    w.esc().click(310.0, 0.0).text("CHA").esc();
     // 修正（選択 → Enter → …）。選択は `ALL`（選択待ちで打つと全選択）。各コマンドの前に選択を外す
     // まだ距離を決めていないうちと、決めた後。
     w.esc().text("O").click(33.0, 0.0);
     w.text("M").text("T").text("M").text("T").click(33.0, 14.0);
     w.click(33.0, 0.0).text("M");
+    w.esc().text("H").text("S").esc();
     w.esc()
         .text("M")
         .text("ALL")
@@ -554,6 +572,30 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("UNG").esc();
     w.esc().text("X").esc();
     w.esc().text("Z").text("E");
+    w.esc().text("Z").click(30.0, 1.0).esc();
+    w.esc().text("Z").text("O").esc();
+    w.esc().text("P").click(30.0, 1.0).esc();
+    w.esc().text("SS").esc();
+    w.esc()
+        .text("AA")
+        .text("P")
+        .click(0.0, 0.0)
+        .click(9.0, 0.0)
+        .click(9.0, 9.0)
+        .enter()
+        .text("S")
+        .esc();
+    // レイヤ
+    w.esc().text("LAYISO").esc();
+    w.esc().text("LO").esc();
+    w.esc().text("LMC").esc();
+    w.esc().text("LAYLCK").esc();
+    // ロックしたレイヤがあるときだけ始まる。
+    for locked in [true, false] {
+        let lock = SetLayerProperties::new(LayerId::ZERO).locked(locked);
+        w.doc.apply(Box::new(lock)).expect("切り替えられる");
+        w.esc().text("LAYULK").esc();
+    }
     // コンポーネント
     w.esc()
         .text("B")
@@ -583,6 +625,14 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .esc();
     w.esc().text("PS").click(505.0, 2.0).text("幅").esc();
 
+    w.esc().text("COPYBASE").text("ALL").enter().esc();
+    act(&mut w.s, &mut w.doc, Act::Paste);
+    w.look();
+    w.esc();
+    act(&mut w.s, &mut w.doc, Act::PrintArea);
+    w.look();
+    w.click(0.0, 0.0).esc();
+
     let templates = prompt_templates();
     for seen in &w.seen {
         assert!(
@@ -604,8 +654,8 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
 
 // ---- 案内のとおりに操作できる ------------------------------------------------------
 
-/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字・円の上と、何も無い所。
-const CLICKS: [(f64, f64); 10] = [
+/// 試しにクリックする所。横線・縦線・離れた線・コンポーネント・文字・円の上と、何も無い所と、円の中。
+const CLICKS: [(f64, f64); 13] = [
     (2.0, 0.0),
     (5.0, 3.0),
     (31.0, 0.0),
@@ -616,6 +666,9 @@ const CLICKS: [(f64, f64); 10] = [
     (-31.0, 17.0),
     (64.0, -209.0),
     (310.0, 0.0),
+    (205.0, 300.0),
+    (205.0, 320.0),
+    (203.0, -104.0),
 ];
 /// 名前や式を打つ段階で試す文字（コンポーネント名・新しい名前・パラメータ名・番号・座標の名前）。
 const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
@@ -675,10 +728,17 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
         // ポリラインの角をまとめて（`CLICKS` の最後が、その上）。
         [&corner[..], &[T("F"), T("P")]].concat(),
         [&corner[..], &[T("CHA"), T("P")]].concat(),
+        // 選んでから始めたとき。
+        [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
+        [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。
         vec![T("T"), T("台所")],
+        // 中身が要るので、名前だけでは始まらない。
+        vec![Act::Paste],
+        // 印刷の窓から始まる。
+        vec![Act::PrintArea, C(-31.0, 17.0)],
     ];
     let mut out: BTreeMap<_, Vec<Vec<Act>>> = BTreeMap::new();
     for script in scripted.chain(more) {
@@ -694,7 +754,8 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
 }
 
 /// スナップの印と、次の 1 点の決め方（`END`・`Shift`+右クリック）は、クリックで点を受け取る段階だけで
-/// 効く。名前・式・数値を打つ段階と、図形を指す段階、側だけを決める段階（OFFSET）では効かない。
+/// 効く。名前・式・数値を打つ段階と、図形を指す段階、側だけを決める段階（OFFSET）、見る範囲を決める段階
+/// （ZOOM・PAN）では効かない。
 #[test]
 fn snapping_works_exactly_where_a_click_gives_a_point() {
     let mut wrong = Vec::new();
@@ -704,12 +765,24 @@ fn snapping_works_exactly_where_a_click_gives_a_point() {
         let asks_point = built.items.iter().any(|a| a.key == "クリック")
             && s.wants_point()
             && !s.wants_entity()
-            && !s.takes_side();
+            && !s.takes_side()
+            && !s.aims_at_region()
+            && !matches!(*name, "ZOOM" | "PAN");
         if s.wants_snap() != asks_point {
             wrong.push(format!("{name} {prompt_text:?}: {}", s.wants_snap()));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// 囲まれた所を指す始めの段階では、スナップしない。壁ぎわで壁の点に吸い付くと、線の上を指したことになる。
+#[test]
+fn pointing_at_an_enclosed_place_never_snaps() {
+    for command in ["HATCH", "AREA"] {
+        let (s, _) = replay(&[Act::T(command)]);
+        assert!(s.wants_point(), "{command}");
+        assert!(!s.wants_snap(), "{command}");
+    }
 }
 
 /// **案内にある操作は受け付けられ、案内に無いクリックと数字は受け付けられない。** 全部のコマンドの

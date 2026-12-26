@@ -27,7 +27,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Key, Modifiers};
 
 use crate::properties::fmt_compact;
-use crate::properties_edit::{display_deg, parse_number};
+use crate::properties_edit::{display_deg, parse_number, read_value};
 use crate::session::Session;
 use crate::tools::text::{TextEntry, ALIGNS};
 use crate::tools::Immediate;
@@ -457,7 +457,7 @@ impl TextEditor {
 
 /// 打つ欄を開いている間だけ、クリックでフォーカスが外れないようにする（パン・道具のボタンの後も
 /// 続けて打てる。変換が途切れない）。
-fn keep_focus_on_clicks(ctx: &egui::Context, typing: bool) {
+pub fn keep_focus_on_clicks(ctx: &egui::Context, typing: bool) {
     use egui::SurrenderFocusOn;
     let want = if typing {
         SurrenderFocusOn::Never
@@ -653,7 +653,7 @@ fn values(ui: &mut egui::Ui, text: &mut Text) -> bool {
 /// `DragValue` は、変えずに離れても表示の文字列を読み直す。表示は丸めてあるので、読み直しただけの値は
 /// 入れない。断る・直すのもここで行う。外で行うと、欄は値が他所で変わったとみなして打ちかけの文字を
 /// 捨てる（`0.05` の `0` や `-30` の `-3` で捨てると、続きが別の値の後ろに付く）。
-fn number(
+pub fn number(
     value: &mut f64,
     shown: fn(f64) -> f64,
     accept: fn(f64) -> Option<f64>,
@@ -669,7 +669,7 @@ fn number(
         shown(*value)
     })
     .custom_formatter(|v, _| fmt_compact(v))
-    .custom_parser(|s| parse_number(s).ok())
+    .custom_parser(|s| read_value(s).ok().map(|(v, _)| v))
 }
 
 /// 揃えの 9 マス。塗ってあるマスが、クリックした位置に来る側。押したマスの揃えを返す。

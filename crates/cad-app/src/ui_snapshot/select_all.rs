@@ -11,7 +11,7 @@ use cad_core::{AciColor, Document, Entity, Geometry, LayerId};
 use super::{harness, hover, line_second_point, ribbon_button_rect, shot, CANVAS_CENTER, STEPS};
 
 /// レイヤ 0 に線分・円・ポリライン、レイヤ `ロック済み`（ロック）に線分と円を並べる。
-fn draw(doc: &mut Document) {
+pub(super) fn draw(doc: &mut Document) {
     doc.apply(Box::new(AddLayer::new("ロック済み", AciColor(2))))
         .expect("レイヤ");
     let locked = doc.layers().by_name("ロック済み").expect("ロック済み");
@@ -92,8 +92,7 @@ fn ui_snapshot_select_all_unavailable() {
     shot(&mut h, "select_all_b_unavailable_while_line");
 }
 
-/// リボンのホームの末尾の「選択」グループ。ホームが収まる幅（1400px）で撮り、
-/// SELECTALL に乗せたツールチップも撮る（1280px では「›」の先になる。`ribbon_a_home_1280`）。
+/// リボンのホームの SELECTALL と、乗せたツールチップ（1400px では小さなボタンに積まれる）。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_ribbon_select_group() {

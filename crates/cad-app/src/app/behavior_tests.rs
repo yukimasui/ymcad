@@ -17,6 +17,8 @@ use crate::cmdline::LineKind;
 
 mod autosave;
 mod basic_keys;
+mod calc;
+mod clipboard;
 mod component_cycles;
 mod component_edit;
 mod component_look;
@@ -25,24 +27,34 @@ mod context_menu;
 mod corners;
 mod current_layer;
 mod dim_command;
+mod dim_follow;
 mod dimension;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
+mod grid;
 mod grips;
+mod hatch;
+mod hatch_command;
+mod help_window;
 mod hint;
 mod hint_actions;
 mod hover;
 mod idle;
 mod insert_ghost;
+mod layer_box;
 mod layer_delete;
+mod layer_tools;
 mod leaving_midway;
+mod measure;
+mod measure_area;
 mod offset;
 mod open_file;
 mod osnap;
 mod overwrite;
 mod polyline_arcs;
 mod press_and_modal;
+mod print;
 mod properties;
 mod redo_ids;
 mod remembered_values;
@@ -50,6 +62,8 @@ mod rename;
 mod replaced_caches;
 mod select_all;
 mod shift_ortho;
+mod side_column;
+mod similar;
 mod steady_view;
 mod step_back;
 mod stretch;
@@ -60,6 +74,7 @@ mod text_rescue;
 mod trim_preview;
 mod trim_trace;
 mod unseen;
+mod view_moves;
 mod window_select;
 
 /// 画面の大きさ [px]。
@@ -757,7 +772,7 @@ type ToggleState = fn(&CadApp) -> bool;
 /// 読み込まないと漢字が代替の □ になってステータスバーの幅が実機と変わり、境目の幅で結果が違う
 /// （元の並びの不具合は、640px ならフォント無しでも再現するが、800px ではフォント無しだと
 /// DYN が画面内に収まって再現しなかった）。さらにフォントが無いと「日本語フォント未検出」が
-/// 並びに入り、1280px でも描画時間が省かれる。
+/// 並びに入り、後ろの項目が省かれることがある。
 ///
 /// **フォントが見つからなければ理由つきで落とす**（fail-closed）。黙ってフォント無しで進めると、
 /// 検出力の落ちたテストが通ってしまう。CI では `fonts-noto-cjk` を入れている。
@@ -817,18 +832,11 @@ fn status_toggles_fit_and_click_in_a_narrow_window() {
                 "幅 {width}: {label} → {after}"
             );
         }
-        // 描画時間は入り切らなければ省く。出すなら途中で切らない。
-        if let Some(node) = h.query_by_label_contains("描画 平均") {
-            assert!(
-                node.rect().max.x <= width,
-                "幅 {width}: 描画時間が途中で切れない"
-            );
-        }
     }
 }
 
 /// 情報表示の項目（この順に並ぶ）。ラベルに含まれる文字列。
-const INFO_ITEMS: [&str; 5] = ["レイヤ 0", "選択 0", "要素 0", "倍率 ", "描画 平均"];
+const INFO_ITEMS: [&str; 4] = ["レイヤ 0", "選択 0", "要素 0", "画面の幅 "];
 
 /// 画面に出ている情報表示の項目の (頭の文字列, 矩形)。
 fn shown_info_items(h: &Harness<'_, CadApp>) -> Vec<(&'static str, egui::Rect)> {
@@ -1206,14 +1214,13 @@ fn replacing_the_drawing_clears_the_selection_and_the_coordinate_field() {
     );
 }
 
-/// ステータスバーの情報表示（座標・レイヤ・選択・要素・倍率・描画時間）に乗せても I ビームにならない。
+/// ステータスバーの情報表示（座標・レイヤ・選択・要素・画面の幅）に乗せても I ビームにならない。
 #[test]
 fn status_info_labels_do_not_show_a_text_cursor() {
     use egui_kittest::kittest::Queryable as _;
 
-    // 描画時間まで出る幅とフォントで（フォントが無いと「日本語フォント未検出」で描画時間が押し出される）。
     let mut h = app_with_width(SCREEN.x);
-    for text in ["  Y ", "レイヤ 0", "選択 0", "要素 0", "倍率 ", "描画 平均"] {
+    for text in ["  Y ", "レイヤ 0", "選択 0", "要素 0", "画面の幅 "] {
         let target = h
             .query_by_label_contains(text)
             .unwrap_or_else(|| panic!("{text} が出ている"))
@@ -2946,12 +2953,8 @@ fn ribbon_layer_keeps_the_running_polyline() {
     );
 }
 
-/// ホームのボタンが全部見える幅 [px]。
-///
-/// SELECTALL（Issue #34）・TEXT・OFFSET を足して、ホームの並びが約 1430px になった。
-/// 1280px では収まらない（[`only_rarely_used_buttons_are_past_the_edge_at_1280`]）。
-/// 収まる幅での振る舞いはこの幅で確かめる。
-const RIBBON_FITS_WIDTH: f32 = 1460.0;
+/// ホームのボタンが、どれも大きいまま全部見える幅 [px]。これより狭いと、後ろのグループを小さくして積む。
+const RIBBON_FITS_WIDTH: f32 = 1580.0;
 
 /// [`RIBBON_FITS_WIDTH`] の幅のアプリ。
 fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
@@ -2961,34 +2964,46 @@ fn app_where_the_ribbon_fits() -> Harness<'static, CadApp> {
     h
 }
 
-/// 1280px では、ホームの末尾の GROUP・UNGROUP・PROPERTIES・SELECTALL だけが「›」の帯の下か
-/// 表示範囲の外にあり、ほかのボタンはすべて帯にかからずに見えている。
-///
-/// PROPERTIES と SELECTALL はキー（Ctrl+1 / Ctrl+A）でも使える（ADR-0044）。GROUP と UNGROUP には
-/// 無いが、ホームでは使う回数が少ない。ホームにボタンを足して、もっと使うボタンまで隠れるように
-/// なったら、ここで気づける。
+/// 1280px では、後ろのグループを小さくして、ホームのボタンが全部見える（Issue #121）。よく使うボタンの
+/// 大きさは変えない。ホームにボタンを足して、はみ出すようになったらここで気づける。
 #[test]
-fn only_rarely_used_buttons_are_past_the_edge_at_1280() {
-    let mut h = app();
+fn every_home_button_is_visible_at_1280() {
+    let mut h = app_where_the_ribbon_fits();
+    let wide = ribbon_buttons(&h);
     h.set_size(egui::vec2(1280.0, SCREEN.y));
     settle(&mut h);
     let probe = h.state().ribbon.probe().clone();
-    assert_eq!(probe.overflow, (false, true), "右へ送れる");
+    assert_eq!(probe.overflow, (false, false), "送らなくてよい");
+    assert_eq!(probe.hints, [None, None]);
     let viewport = probe.viewport.expect("リボン");
-    let hidden: Vec<&str> = ribbon_buttons(&h)
-        .iter()
-        .filter(|b| !b.quick)
-        .filter(|b| {
-            !viewport.contains_rect(b.rect)
-                || probe
-                    .hints
-                    .iter()
-                    .flatten()
-                    .any(|band| band.intersects(b.rect))
-        })
-        .map(|b| b.name)
-        .collect();
-    assert_eq!(hidden, vec!["GROUP", "UNGROUP", "PROPERTIES", "SELECTALL"]);
+    let buttons = ribbon_buttons(&h);
+    assert_eq!(buttons.len(), wide.len());
+    let mut small = Vec::new();
+    for (was, now) in wide.iter().zip(&buttons).filter(|(_, b)| !b.quick) {
+        assert!(viewport.contains_rect(now.rect), "{}", now.name);
+        if now.rect.height() < was.rect.height() {
+            small.push(now.name);
+        }
+    }
+    assert_eq!(
+        small,
+        [
+            "TEXT",
+            "DIM",
+            "HATCH",
+            "LAYER",
+            "PROPERTIES",
+            "SELECTALL",
+            "DIST",
+            "AREA",
+            "GROUP",
+            "UNGROUP",
+            "EXPLODE"
+        ]
+    );
+    // 小さくても押せる。
+    press_ribbon(&mut h, "PROPERTIES");
+    assert!(h.state().properties_panel.is_open());
 }
 
 /// 幅が足りないときだけ、送れる側の端に印が出る。

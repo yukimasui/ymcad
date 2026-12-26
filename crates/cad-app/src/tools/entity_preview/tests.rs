@@ -76,6 +76,16 @@ impl Picker for Always {
     ) -> Option<EntityId> {
         Some(self.0)
     }
+
+    fn pick_usable_locked(
+        &mut self,
+        _: &Document,
+        _: Point2,
+        _: f64,
+        _: &dyn Fn(&Entity) -> bool,
+    ) -> Option<EntityId> {
+        Some(self.0)
+    }
 }
 
 /// `command` を始めて、クリックする（なぞる）。図面が変わったか。

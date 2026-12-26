@@ -74,7 +74,8 @@ impl Target {
             Geometry::Xline(_)
             | Geometry::Instance(_)
             | Geometry::Text(_)
-            | Geometry::Dimension(_) => None,
+            | Geometry::Dimension(_)
+            | Geometry::Hatch(_) => None,
         }
     }
 
@@ -389,9 +390,10 @@ fn corner_shape(
 /// 近くの寸法線にそろえた位置と、そろえた相手の寸法線の端。
 ///
 /// 相手は、同じ向きの長さの寸法。寸法線の高さが同じになる所と、そこから 1 段（[`ROW_GAP`]）離れた所に
-/// 吸い付く。`reach` は吸い付く範囲。
+/// 吸い付く。`reach` は吸い付く範囲。`held`（いま動かしている寸法）は相手にしない。
 pub(super) fn line_up(
     doc: &Document,
+    held: &[EntityId],
     shape: &DimShape,
     style: &DimStyle,
     reach: f64,
@@ -410,10 +412,13 @@ pub(super) fn line_up(
     let level = line_at.to_vec().dot(n);
     let gap = ROW_GAP * style.scale;
     let mut best: Option<(f64, Option<[Point2; 2]>)> = None;
-    for (_, e) in doc.entities().iter() {
+    for (id, e) in doc.entities().iter() {
         let Geometry::Dimension(d) = &e.geom else {
             continue;
         };
+        if held.contains(&id) {
+            continue;
+        }
         let DimShape::Linear {
             a: p, b: q, angle, ..
         } = d.shape

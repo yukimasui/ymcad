@@ -64,6 +64,8 @@ src/
 │   ├── font.rs       内蔵の線フォント（文字 → 折れ線）。データは assets/strokefont/
 │   ├── layout.rs     組版（行の分け方・禁則・各行の場所）
 │   └── shape.rs      図形としての文字（`Text`。線・枠・距離・変形）
+├── geom/fill.rs      塗る所を台形に割る（偶奇）。画面・MCP・DXF・面積が使う（ADR-0062）
+├── geom/hatch.rs     塗り（`Hatch`）と、模様の線を作る計算（ADR-0062）
 ├── dimension/        寸法（ADR-0068）。線も矢印も数字も `parts.rs` の `Dimension::parts` だけが作る
 └── document.rs       Document
 ```
@@ -90,6 +92,7 @@ src/
 | v4 | ポリラインの円弧の区間（図形の種類 6。直線だけのポリラインは今までの種類 4 のまま。ADR-0056） |
 | v5 | 文字（図形の種類 7 と、束縛の項目 21〜24。ADR-0074） |
 | v6 | 寸法（図形の種類 8。ADR-0068）と、図面の設定（現在レイヤ。ADR-0082 / これから置く寸法の見た目。ADR-0069） |
+| v7 | 塗り（図形の種類 9。ADR-0062） |
 
 ## `cad-app`
 
@@ -106,6 +109,7 @@ src/
 ├── selection.rs, hover.rs, snap.rs, snap_list.rs, grips.rs, drafting.rs   選択・強調・スナップ・グリップ・直交と極
 ├── editing.rs, editing/ コンポーネントの編集。図面をファイルへ書くものは `ToSave` を通す（ADR-0067）
 ├── unseen.rs            結果が見えないことの知らせの文（ADR-0077 の決定 5）
+├── layer_status.rs, name_filter.rs   隠れているレイヤの枚数と戻すメニュー・名前の絞り込み（ADR-0071）
 ├── text_editor.rs, session/typing.rs   文字をその場で打つ入力欄と、確定・取り消し（ADR-0058）
 ├── ribbon/, context_menu.rs, *_panel.rs, properties*.rs   リボン・右クリックのメニュー・右のパネル
 │

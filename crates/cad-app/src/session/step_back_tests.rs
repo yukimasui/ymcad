@@ -139,6 +139,10 @@ pub(super) enum Act {
     X((f64, f64), (f64, f64)),
     /// 覚えた設定（半径や距離）を、はじめの値に戻す。
     Forget,
+    /// 図面の最初の図形をコピーした文字列を貼る（クリップボードを通さない）。
+    Paste,
+    /// 印刷の窓の「窓で選ぶ」。
+    PrintArea,
 }
 
 pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
@@ -149,6 +153,15 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
         Act::S(x, y) => shift_click(s, doc, x, y),
         Act::X(a, b) => crossing(s, doc, p(a.0, a.1), p(b.0, b.1)),
         Act::Forget => s.set_tool_settings(crate::tools::ToolSettings::default()),
+        Act::Paste => {
+            let first: Vec<_> = doc.entities().ids().take(1).collect();
+            let text = crate::clipboard::encode(doc, &first, None).expect("写せる");
+            s.paste(&text, crate::session::Place::Cursor, doc);
+        }
+        Act::PrintArea => {
+            let tool = crate::tools::view::PrintAreaTool::default();
+            s.start_tool_directly(Box::new(tool), doc);
+        }
     }
 }
 
@@ -171,6 +184,7 @@ pub(super) fn state(s: &Session, doc: &Document) -> Vec<String> {
         ),
         format!("定義 {:?}", doc.definitions()),
         format!("グループ {:?}", doc.groups()),
+        format!("レイヤ {:?}", doc.layers()),
     ]
 }
 
@@ -206,6 +220,17 @@ pub(super) fn stage() -> (Session, Document) {
     doc.apply(Box::new(AddEntities::one("TEXT", text)))
         .expect("足せる");
     assert_eq!(doc.definitions().iter().count(), 1, "前提: 定義が 1 つ");
+    // 現在レイヤでないレイヤの線と、ロックしたレイヤの線（レイヤを切り替えるコマンド）。
+    for (name, y, locked) in [("壁", 300.0, false), ("下敷き", 320.0, true)] {
+        doc.apply(Box::new(AddLayer::new(name, AciColor::RED)))
+            .expect("足せる");
+        let layer = doc.layers().by_name(name).expect("足した");
+        let line = Geometry::Line(Line::new(p(200.0, y), p(210.0, y)));
+        let line = AddEntities::one("LINE", Entity::new(line, layer));
+        doc.apply(Box::new(line)).expect("足せる");
+        doc.apply(Box::new(SetLayerProperties::new(layer).locked(locked)))
+            .expect("切り替えられる");
+    }
     (s, doc)
 }
 
@@ -282,7 +307,14 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
                 T("ALL"),
             ],
         ),
+        ("SELECTSIMILAR", vec![C(2.0, 0.0), C(33.0, 0.0)]),
+        ("LAYISO", vec![C(2.0, 0.0), C(205.0, 300.0)]),
+        ("LAYOFF", vec![C(205.0, 300.0)]),
+        ("LAYLCK", vec![C(205.0, 300.0), C(2.0, 0.0)]),
+        ("LAYULK", vec![C(205.0, 320.0)]),
+        ("LAYMCUR", vec![]),
         ("MOVE", picked(&[T("0,0")])),
+        ("COPYBASE", picked(&[])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (
             "STRETCH",
@@ -372,6 +404,9 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("DIMRADIUS", vec![T("T"), T("4-<>"), C(210.0, -100.0)]),
         ("DIMDIAMETER", vec![C(210.0, -100.0), T("T")]),
         ("DIMANGULAR", vec![C(2.0, 0.0), C(5.0, 3.0)]),
+        // 円の中 → 図形を指して、もう 1 つ。
+        ("HATCH", vec![C(203.0, -104.0), T("S")]),
+        ("HATCH", vec![T("S"), C(210.0, -100.0), T("S")]),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),
@@ -383,7 +418,16 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("PARAM", vec![T("BOX"), T("高さ")]),
         ("BIND", vec![T("BOX"), T("0"), T("終点X")]),
         ("PSET", vec![C(105.0, 0.0), T("幅")]),
-        ("ZOOM", vec![]),
+        ("DIST", vec![T("0,-60"), T("40,-50"), T("@0,20")]),
+        (
+            "AREA",
+            vec![C(203.0, -104.0), T("S"), C(210.0, -100.0), T("A"), T("P")],
+        ),
+        ("AREA", vec![T("P"), T("0,-60"), T("40,-50"), T("@0,20"), E]),
+        ("ID", vec![]),
+        ("ZOOM", vec![T("0,-60")]),
+        ("ZOOM", vec![T("O")]),
+        ("PAN", vec![T("0,-60")]),
     ]
 }
 
@@ -818,10 +862,7 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 
     u(&mut s, &mut doc);
     assert_eq!(doc.entities().len(), 2);
-    assert_eq!(
-        s.prompt(),
-        "2 本目の線をクリック [半径(R)=3] <Shift を押している間は角をつなぐ>:"
-    );
+    assert_eq!(s.prompt(), "2 本目の線をクリック [半径(R)=3]:");
     click(&mut s, &mut doc, 0.0, 8.0);
     assert_eq!(doc.entities().len(), 3, "2 本目から打ち直せる");
     u(&mut s, &mut doc);
@@ -846,12 +887,12 @@ fn fillet_goes_back_to_the_second_pick_and_keeps_the_radius() {
 fn a_refused_corner_can_be_retried_from_the_second_pick() {
     let (mut s, mut doc) = (Session::new(), Document::new());
     add_line(&mut doc, p(0.0, 0.0), p(10.0, 0.0));
-    add_line(&mut doc, p(0.0, 5.0), p(10.0, 5.0)); // 平行
+    add_line(&mut doc, p(20.0, 0.0), p(30.0, 0.0)); // 一直線
     add_line(&mut doc, p(0.0, 0.0), p(0.0, 40.0));
     feed_all(&mut s, &mut doc, &["F", "R", "1"]);
     click(&mut s, &mut doc, 8.0, 0.0);
-    click(&mut s, &mut doc, 8.0, 5.0);
-    assert_eq!(errors(&s).len(), 1, "前提: 平行で断られた");
+    click(&mut s, &mut doc, 28.0, 0.0);
+    assert_eq!(errors(&s).len(), 1, "前提: 一直線で断られた");
     assert_eq!(doc.entities().len(), 3);
     assert!(s.prompt().starts_with("2 本目の線"), "{}", s.prompt());
 

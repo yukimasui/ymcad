@@ -7,7 +7,7 @@
 //! このモジュールのテストが読んで照合する。
 //!
 //! `Enter`・`Space`・`Esc`・`Tab`・矢印は入れない。入力の段階で意味が変わるキーで、1 つの操作に
-//! 対応しない（`cmdline` が直接扱う）。
+//! 対応しない（`cmdline` が直接扱う）。一覧の窓に出すぶんは [`BASICS`] に書く。
 
 use egui::{Key, KeyboardShortcut, ModifierNames, Modifiers};
 
@@ -29,10 +29,46 @@ const fn ctrl_shift(key: Key) -> KeyboardShortcut {
 pub const OSNAP: KeyboardShortcut = plain(Key::F3);
 /// 直交モードの切り替え。
 pub const ORTHO: KeyboardShortcut = plain(Key::F8);
+/// グリッドの表示の切り替え。
+pub const GRID: KeyboardShortcut = plain(Key::F7);
+/// グリッドへの吸い付きの切り替え。
+pub const GRID_SNAP: KeyboardShortcut = plain(Key::F9);
 /// 極トラッキングの切り替え。
 pub const POLAR: KeyboardShortcut = plain(Key::F10);
 /// 動的入力（カーソル横の入力欄）の切り替え。
 pub const DYNAMIC_INPUT: KeyboardShortcut = plain(Key::F12);
+
+/// コマンドとキーの一覧（`HELP` と同じ窓）。
+pub const HELP: KeyboardShortcut = plain(Key::F1);
+/// 履歴を全部見る窓の開け閉め（AutoCAD と同じキー）。
+pub const FULL_HISTORY: KeyboardShortcut = plain(Key::F2);
+
+/// 切り替えのキーと、すること。上の定数を足したら、ここにも足す（一覧の窓に出る）。
+pub const SWITCHES: &[(KeyboardShortcut, &str)] = &[
+    (HELP, "コマンドとキーの一覧"),
+    (FULL_HISTORY, "画面下の履歴を全部見る・閉じる"),
+    (OSNAP, "オブジェクトスナップ（端点などに吸い付く）"),
+    (GRID, "グリッドの表示"),
+    (ORTHO, "直交モード（水平・垂直にそろえる）"),
+    (GRID_SNAP, "グリッドに吸い付く"),
+    (POLAR, "極トラッキング（15° 刻みに吸い付く）"),
+    (DYNAMIC_INPUT, "動的入力（カーソル横の入力欄）"),
+];
+
+/// 入力の段階で意味が変わり、上の表に入れないキーと、すること。2 つ以上は ` / ` でつなぐ。
+pub const BASICS: &[(&str, &str)] = &[
+    (
+        "Enter / Space",
+        "決める・終える。何もしていなければ、直前のコマンドをもう一度",
+    ),
+    ("Esc", "やめる・選択を外す"),
+    ("↑ / ↓", "打ちかけの名前に合うコマンドを選ぶ"),
+    (
+        "Tab",
+        "名前の残りを入れる。長さ・角度の欄では、値を固定して次の欄へ",
+    ),
+    ("Shift", "押している間だけ、直交モードを反転する"),
+];
 
 /// コマンドと同じことをするキー。（`tools::COMMANDS` の正式名、キー）。
 ///
@@ -42,11 +78,16 @@ const COMMANDS: &[(&str, &[KeyboardShortcut])] = &[
     ("REDO", &[ctrl(Key::Y), ctrl_shift(Key::Z)]),
     ("ERASE", &[plain(Key::Delete)]),
     ("SELECTALL", &[ctrl(Key::A)]),
+    ("COPYCLIP", &[ctrl(Key::C)]),
+    ("COPYBASE", &[ctrl_shift(Key::C)]),
+    ("CUTCLIP", &[ctrl(Key::X)]),
+    ("PASTECLIP", &[ctrl(Key::V)]),
     ("PROPERTIES", &[ctrl(Key::Num1)]),
     ("NEW", &[ctrl(Key::N)]),
     ("OPEN", &[ctrl(Key::O)]),
     ("SAVE", &[ctrl(Key::S)]),
     ("SAVEAS", &[ctrl_shift(Key::S)]),
+    ("PRINT", &[ctrl(Key::P)]),
     ("QUIT", &[ctrl(Key::Q)]),
 ];
 
@@ -78,19 +119,21 @@ pub fn command_label(command: &str) -> Option<String> {
     (!labels.is_empty()).then(|| labels.join(" / "))
 }
 
+/// 表の全キー（切り替えとコマンド）。
+#[cfg(test)]
+pub fn all() -> Vec<KeyboardShortcut> {
+    SWITCHES
+        .iter()
+        .map(|(key, _)| *key)
+        .chain(COMMANDS.iter().flat_map(|(_, keys)| keys.iter().copied()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cmdline::command_help;
     use crate::tools;
-
-    /// 表の全キー（切り替えとコマンド）。
-    fn all() -> Vec<KeyboardShortcut> {
-        [OSNAP, ORTHO, POLAR, DYNAMIC_INPUT]
-            .into_iter()
-            .chain(COMMANDS.iter().flat_map(|(_, keys)| keys.iter().copied()))
-            .collect()
-    }
 
     #[test]
     fn labels_are_written_the_usual_way() {
@@ -103,6 +146,17 @@ mod tests {
         assert_eq!(command_label("ERASE").as_deref(), Some("Delete"));
         assert_eq!(command_label("PROPERTIES").as_deref(), Some("Ctrl+1"));
         assert_eq!(command_label("LINE"), None);
+    }
+
+    /// 切り替えのキーの定数が、全部 [`SWITCHES`] に入っていること（入れ忘れると一覧の窓に出ない）。
+    #[test]
+    fn every_switch_is_in_the_table() {
+        let source = include_str!("shortcuts.rs");
+        let defined = source
+            .lines()
+            .filter(|l| l.starts_with("pub const ") && l.contains(": KeyboardShortcut ="))
+            .count();
+        assert_eq!(defined, SWITCHES.len());
     }
 
     /// 同じキーを 2 つの操作に割り当てない。
@@ -129,22 +183,23 @@ mod tests {
     /// `docs/MANUAL.md` の「キーの一覧」に、表のキーがちょうど全部載っていること。
     #[test]
     fn the_manual_lists_the_same_keys() {
-        /// 表に入れないキー（モジュールの説明）と、押している間だけ効くキー。
-        const NOT_IN_TABLE: &[&str] = &["Enter", "Space", "Esc", "Tab", "↑", "↓", "Shift"];
-
         let manual = include_str!("../../../docs/MANUAL.md");
         let section = manual
             .split("\n### キーの一覧\n")
             .nth(1)
             .and_then(|rest| rest.split("\n#").next())
             .expect("「キーの一覧」の節がある");
+        let basics: Vec<&str> = BASICS.iter().flat_map(|(k, _)| k.split(" / ")).collect();
+        for key in &basics {
+            assert!(section.contains(&format!("`{key}`")), "{key}");
+        }
         // 1 列目の `…` がキー。
         let mut written: Vec<&str> = section
             .lines()
             .filter(|line| line.starts_with('|'))
             .filter_map(|row| row.split('|').nth(1))
             .flat_map(|cell| cell.split('`').skip(1).step_by(2))
-            .filter(|key| !NOT_IN_TABLE.contains(key))
+            .filter(|key| !basics.contains(key))
             .collect();
         let mut expected: Vec<String> = all().iter().map(label).collect();
         written.sort_unstable();

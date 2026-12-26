@@ -19,7 +19,8 @@ use cad_core::layer::LineType;
 use cad_core::{AciColor, CadError, Command, Document, LayerId};
 
 use crate::editing::{ENTER_COMMAND, EXIT_COMMAND};
-use crate::properties_panel::{BUSY_COLOR, DROP_NOTE_COLOR};
+use crate::name_filter::NameFilter;
+use crate::properties_panel::DROP_NOTE_COLOR;
 use crate::selection::Selection;
 
 /// レイヤパネルの色見本で選べる ACI 色。
@@ -47,9 +48,14 @@ pub const MOVE_GRIP_NOTE: &str =
 /// 欄の外のクリックなどで改名をやめたとき、名前を変えていれば出す案内。
 pub const RENAME_DROPPED_NOTE: &str = "レイヤ名の変更をやめました（確定は Enter）";
 
-/// 行の右端に必ず残す幅 [px]（線種のドロップダウン 90px と削除ボタン）。名前はこれを除いた
+/// 線種のドロップダウンの幅と、行の中の部品の間隔 [px]。幅 300px の列に 1 行が収まるように詰める。
+const LINETYPE_WIDTH: f32 = 70.0;
+const ROW_SPACING: f32 = 4.0;
+/// 線種の名前の文字の大きさ [pt]。
+const LINETYPE_SIZE: f32 = 11.0;
+/// 行の右端に必ず残す幅 [px]（線種のドロップダウンと削除ボタン）。名前はこれを除いた
 /// 残りの幅までしか使わず、長ければ省略する。色・線種・削除は名前より先に幅を確保する。
-const ROW_RIGHT_WIDTH: f32 = 90.0 + 30.0;
+const ROW_RIGHT_WIDTH: f32 = LINETYPE_WIDTH + 26.0;
 /// 名前に最低限残す幅 [px]。
 const NAME_MIN_WIDTH: f32 = 40.0;
 
@@ -66,12 +72,21 @@ fn swatch(ui: &mut egui::Ui, color: AciColor) -> egui::Response {
         .min_size(egui::vec2(SWATCH_PX, SWATCH_PX));
     let response = ui.add(button);
     if !response.hovered() {
-        let corners = ui.visuals().widgets.inactive.corner_radius;
-        let frame = egui::Stroke::new(1.0, ui.visuals().weak_text_color());
-        let painter = ui.painter();
-        painter.rect_stroke(response.rect, corners, frame, egui::StrokeKind::Inside);
+        paint_swatch(ui, response.rect, color);
     }
     response
+}
+
+/// 押せない色見本。
+pub fn paint_swatch(ui: &egui::Ui, rect: egui::Rect, color: AciColor) {
+    let (r, g, b) = color.rgb();
+    ui.painter().rect(
+        rect,
+        ui.visuals().widgets.inactive.corner_radius,
+        egui::Color32::from_rgb(r, g, b),
+        egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// 色見本の案内。`what` に続けて、作図領域では違う明るさで描く色なら、そのことを言う。
@@ -106,7 +121,42 @@ pub struct LayerPanel {
     notice: Option<PanelNotice>,
     /// 現在レイヤに選ばれたレイヤ（[`LayerPanel::take_chosen`] で取り出す）。
     chosen: Option<LayerId>,
+    /// 名前の絞り込みの欄に打った文字。
+    filter: String,
+    /// 行の右クリックのメニューで選ばれたこと（[`LayerPanel::take_row_act`] で取り出す）。
+    row_act: Option<RowAct>,
+    /// 開いている、行の右クリックのメニュー。
+    row_menu: Option<egui::Id>,
+    /// レイヤを絞っていて、元の表示に戻せるか（描く前に渡す）。
+    pub isolated: bool,
+    /// 直前に描いた、一覧の下（区切り線から）の高さ [px]。一覧に使える高さを決める。
+    below: f32,
+    /// 「移動」の行に使ってよい高さ [px]。
+    move_rows: f32,
+    /// 一覧と「移動」の行の中で隠れている高さ [px]（[`LayerPanel::hidden_height`]）。
+    hidden: f32,
 }
+
+/// 行の右クリックのメニューで選ばれたこと。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAct {
+    /// このレイヤだけを表示する。
+    Isolate(LayerId),
+    /// このレイヤの図形をすべて選ぶ。
+    SelectShapes(LayerId),
+    /// レイヤを絞る前の表示に戻す。
+    Restore,
+}
+
+/// これより多くのレイヤがあるときだけ、絞り込みの欄を出す。少なければ、見渡すほうが早い。
+const FILTER_FROM: usize = 8;
+
+/// 一覧に、これだけの高さ [px] も残らない低いパネルでは、上下の行も一緒に送る。
+const MIN_LIST: f32 = 44.0;
+/// 「移動」の行に、いつでも使える高さ [px]。レイヤの名前が 3 段ほど並ぶ。
+const MOVE_ROWS: f32 = 72.0;
+/// 高いパネルで、「移動」の行が使ってよい割合。
+const MOVE_PART: f32 = 0.4;
 
 /// パネルからコマンドラインへ出す案内。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -238,6 +288,58 @@ impl LayerPanel {
         self.chosen.take()
     }
 
+    /// 行のメニューで選ばれたことを取り出す（列を全部描いた後に呼ぶ）。
+    pub fn take_row_act(&mut self) -> Option<RowAct> {
+        self.row_act.take()
+    }
+
+    /// 開いている間の `Esc` を、行のメニューを閉じるのに使う。
+    ///
+    /// **コマンドラインの `begin_frame` より前に呼ぶ**（実行中のコマンドを中断させない）。
+    pub fn close_menu_on_escape(&mut self, ctx: &egui::Context) {
+        let open = self.row_menu.filter(|id| egui::Popup::is_id_open(ctx, *id));
+        self.row_menu = open;
+        if let Some(id) = open {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                egui::Popup::close_id(ctx, id);
+            }
+        }
+    }
+
+    /// 名前の絞り込みの欄。レイヤが少なければ出さない。返すのは、いまの絞り込み。
+    fn show_filter(&mut self, ui: &mut egui::Ui, doc: &Document) -> NameFilter {
+        let all = doc.layers().len();
+        if all <= FILTER_FROM {
+            self.filter.clear();
+            return NameFilter::default();
+        }
+        ui.horizontal(|ui| {
+            ui.label("絞り込み:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .id(egui::Id::new("layer_filter"))
+                    .desired_width(110.0)
+                    .hint_text("名前の一部"),
+            );
+            let filter = NameFilter::new(&self.filter);
+            if !filter.is_empty() {
+                let clear = egui::Button::new("×").sense(egui::Sense::CLICK);
+                if ui.add(clear).on_hover_text("絞り込みをやめる").clicked() {
+                    self.filter.clear();
+                }
+                let layers = doc.layers().iter();
+                let found = layers.filter(|(_, l)| filter.matches(&l.name)).count();
+                ui.weak(format!("{found} / {all} 枚"));
+            }
+        });
+        NameFilter::new(&self.filter)
+    }
+
+    /// 中でスクロールして隠れている高さ。パネルを、全部入る高さに広げるのに使う。
+    pub fn hidden_height(&self) -> f32 {
+        self.hidden
+    }
+
     /// 開閉を切り替える。
     pub fn toggle(&mut self) {
         self.open = !self.open;
@@ -252,6 +354,12 @@ impl LayerPanel {
     /// （改名の確定が別のレイヤに掛かる）。開閉と、新規レイヤ名の下書きは残す。
     pub fn document_replaced(&mut self) {
         self.clear_transient();
+        self.filter.clear();
+    }
+
+    /// たたむ。閉じたときと同じに、編集中の状態を捨てる。
+    pub fn put_away(&mut self) {
+        self.clear_transient();
     }
 
     /// 改名中・色見本表示中の状態を捨てる。
@@ -259,6 +367,7 @@ impl LayerPanel {
         self.rename_target = None;
         self.rename_focus_pending = false;
         self.color_picker_for = None;
+        self.row_act = None;
     }
 
     /// パネルを描画し、実行すべきコマンドを返す。
@@ -294,24 +403,44 @@ impl LayerPanel {
             self.rename_focus_pending = false;
         }
 
-        ui.heading("レイヤ");
-        ui.separator();
-
+        let height = ui.available_height();
+        let bottom = ui.cursor().top() + height;
         self.show_add_row(ui, doc, &mut commands);
         ui.separator();
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .max_height(320.0)
-            .show(ui, |ui| {
-                let current = doc.layers().current();
-                let users = doc.definitions().layer_users();
-                let ids: Vec<LayerId> = doc.layers().iter().map(|(id, _)| id).collect();
-                for id in ids {
-                    self.show_layer_row(ui, doc, id, current, &users, &mut commands);
-                }
-            });
+        let current = doc.layers().current();
+        let users = doc.definitions().layer_users();
+        let filter = self.show_filter(ui, doc);
+        let layers = doc.layers().iter();
+        let ids: Vec<LayerId> = layers
+            .filter(|(_, layer)| filter.matches(&layer.name))
+            .map(|(id, _)| id)
+            .collect();
+        // 「新規」と「移動」の行は、レイヤが多くても届くように動かさない（Issue #155）。
+        let room = bottom - ui.cursor().top() - self.below - 1.0;
+        self.hidden = 0.0;
+        self.move_rows = (height * MOVE_PART).max(MOVE_ROWS);
+        let list = |ui: &mut egui::Ui| {
+            if ids.is_empty() {
+                ui.weak("当てはまるレイヤはありません");
+            }
+            for id in ids {
+                self.show_layer_row(ui, doc, id, current, &users, &mut commands);
+            }
+        };
+        if room >= MIN_LIST {
+            let shown = egui::ScrollArea::vertical()
+                .id_salt("layers")
+                .auto_shrink([false, true])
+                .min_scrolled_height(0.0)
+                .max_height(room)
+                .show(ui, list);
+            self.hidden = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+        } else {
+            list(ui);
+        }
 
+        let below = ui.cursor().top();
         ui.separator();
         let busy_note = busy.then_some(if gripping {
             MOVE_GRIP_NOTE
@@ -319,6 +448,11 @@ impl LayerPanel {
             MOVE_BUSY_NOTE
         });
         self.show_move_row(ui, doc, selection, busy_note, drop_note, &mut commands);
+        let below = ui.cursor().top() - below;
+        if (below - self.below).abs() > 0.5 {
+            self.below = below;
+            ui.ctx().request_repaint();
+        }
 
         commands
     }
@@ -345,6 +479,8 @@ impl LayerPanel {
             if ui.add_enabled(can_add, egui::Button::new("追加")).clicked() {
                 commands.push(Box::new(AddLayer::new(name, AciColor::WHITE)));
                 self.new_layer_name.clear();
+                // 足したレイヤが、絞り込みで隠れないように。
+                self.filter.clear();
             }
             if taken {
                 ui.colored_label(egui::Color32::from_rgb(0xff, 0x70, 0x43), "同名あり");
@@ -369,6 +505,7 @@ impl LayerPanel {
         let is_current = id == current;
 
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ROW_SPACING;
             // 現在レイヤの切り替え。
             if ui
                 .add(egui::RadioButton::new(is_current, ""))
@@ -423,7 +560,7 @@ impl LayerPanel {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.rename_buffer)
                         .id(edit_id)
-                        .desired_width(name_width.min(120.0))
+                        .desired_width(name_width - ui.spacing().button_padding.x * 2.0)
                         // Tab は欄の中で何もしない（1 行の欄なのでタブ文字も入らない）。egui の既定では
                         // 隣の部品（線種のドロップダウン）へフォーカスが移り、その後に打った文字は
                         // どこにも入らず、コマンドラインも取り直さなかった（PR #71 のレビュー）。
@@ -464,10 +601,20 @@ impl LayerPanel {
                     }
                 }
             } else {
+                // どの行も同じ幅にして、右の線種と削除を縦にそろえる。
                 let label = ui
                     .scope(|ui| {
                         ui.set_max_width(name_width);
-                        ui.add(egui::Button::selectable(is_current, &layer.name).truncate())
+                        ui.add(
+                            // 後ろに伸びる空きを足すと、名前が左に寄る（`right_text("")` だと
+                            // 読み上げの名前に空白が付く）。
+                            egui::Button::selectable(
+                                is_current,
+                                (layer.name.as_str(), egui::Atom::grow()),
+                            )
+                            .truncate()
+                            .min_size(egui::vec2(name_width, 0.0)),
+                        )
                     })
                     .inner;
                 if label.double_clicked() && !is_zero {
@@ -475,6 +622,7 @@ impl LayerPanel {
                     self.rename_buffer = layer.name.clone();
                     self.rename_focus_pending = true;
                 }
+                self.show_row_menu(&label, id);
                 // ツールチップには常に全体の名前を出す。省略されたかどうかを幅で判定すると、
                 // 全角文字では文字の切れ目の余りで外れ、省略されているのに出ないことがあった。
                 if is_zero {
@@ -487,8 +635,8 @@ impl LayerPanel {
             // 線種。
             let mut linetype = layer.linetype;
             egui::ComboBox::from_id_salt(("linetype", id.index()))
-                .selected_text(linetype.label())
-                .width(90.0)
+                .selected_text(egui::RichText::new(linetype.label()).size(LINETYPE_SIZE))
+                .width(LINETYPE_WIDTH)
                 .show_ui(ui, |ui| {
                     for t in LineType::all() {
                         ui.selectable_value(&mut linetype, t, t.label());
@@ -537,9 +685,34 @@ impl LayerPanel {
         }
     }
 
+    /// 名前の右クリックで出すメニュー。
+    fn show_row_menu(&mut self, label: &egui::Response, layer: LayerId) {
+        let id = egui::Id::new(("layer_row_menu", layer.index()));
+        // 押したレイヤの名前が隠れないように、行の下に出す。
+        let menu = egui::Popup::context_menu(label).anchor(label).id(id);
+        let shown = menu.show(|ui| {
+            let row = |ui: &mut egui::Ui, text: &str| {
+                let button = egui::Button::new(text).sense(egui::Sense::CLICK);
+                ui.add(button).clicked()
+            };
+            if row(ui, "このレイヤだけ表示") {
+                self.row_act = Some(RowAct::Isolate(layer));
+            }
+            if row(ui, "このレイヤの図形をすべて選ぶ") {
+                self.row_act = Some(RowAct::SelectShapes(layer));
+            }
+            if self.isolated && row(ui, "レイヤの表示を戻す") {
+                self.row_act = Some(RowAct::Restore);
+            }
+        });
+        if shown.is_some() {
+            self.row_menu = Some(id);
+        }
+    }
+
     /// 選択中の図形を別レイヤへ移す行。
     fn show_move_row(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         doc: &Document,
         selection: &Selection,
@@ -553,9 +726,9 @@ impl LayerPanel {
         }
         // 選択が空なら移すものが無い（「先に図形を選択してください」だけで足りる）。
         if let (Some(note), false) = (busy_note, selection.is_empty()) {
-            ui.colored_label(BUSY_COLOR, note);
+            ui.weak(note);
         }
-        ui.horizontal_wrapped(|ui| {
+        let row = |ui: &mut egui::Ui| {
             if selection.is_empty() {
                 ui.weak("選択中の図形を別のレイヤへ移すには、先に図形を選択してください");
                 return;
@@ -564,7 +737,9 @@ impl LayerPanel {
             if busy {
                 ui.disable();
             }
-            for (id, layer) in doc.layers().iter() {
+            let filter = NameFilter::new(&self.filter);
+            let layers = doc.layers().iter();
+            for (id, layer) in layers.filter(|(_, l)| filter.matches(&l.name)) {
                 // 長い名前は、この行の残りの幅までで省略する（行を押し広げない。全体はホバーで出る）。
                 let button = ui.add(egui::Button::new(&layer.name).truncate());
                 if button.clicked() {
@@ -576,7 +751,14 @@ impl LayerPanel {
                     .on_hover_text(&layer.name)
                     .on_disabled_hover_text(&layer.name);
             }
-        });
+        };
+        let shown = egui::ScrollArea::vertical()
+            .id_salt("move")
+            .auto_shrink([false, true])
+            .min_scrolled_height(self.move_rows)
+            .max_height(self.move_rows)
+            .show(ui, |ui| ui.horizontal_wrapped(row));
+        self.hidden += (shown.content_size.y - shown.inner_rect.height()).max(0.0);
     }
 }
 
@@ -588,7 +770,7 @@ impl LayerPanel {
 /// フォーカスを渡さないと、キー入力はコマンドラインのものになる（コマンドラインは
 /// 誰もフォーカスを持っていなければ自分で取り直す）。打った名前がコマンドラインへ入り、
 /// Enter でコマンドとして実行されていた（Issue #68）。
-fn focus_with_all_selected(ui: &egui::Ui, id: egui::Id, text: &str) {
+pub fn focus_with_all_selected(ui: &egui::Ui, id: egui::Id, text: &str) {
     ui.memory_mut(|m| m.request_focus(id));
     let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
     state

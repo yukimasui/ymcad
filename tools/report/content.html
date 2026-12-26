@@ -4,9 +4,28 @@
 
 <section class="card now" id="now">
 <h2>いまの状況</h2>
-<p class="stamp">2026-12-26 朝・寸法を入れられるようになった。円や角丸も切れて、矩形の角も丸められる</p>
+<p class="stamp">2026-12-26 夕方・印刷と PDF、塗り、面積、レイヤの操作、コマンドの一覧</p>
 <ul>
-<li><b>12 月 26 日の朝（7:10 から）に入れたもの</b>（作業用のブランチにある。<code>develop</code> にはまだ入れていない）:
+<li><b>12 月 26 日の夕方（16:25 から）に作ったもの</b>（まだ <code>develop</code> には入れていない）:
+<ul>
+<li><b>印刷と PDF</b>（<a href="https://github.com/yukimasui/ymcad/issues/128">#128</a>）: <code>Ctrl+P</code> で、紙に収まった見本を見ながら、用紙・向き・縮尺・範囲・枚数を決めて出す。PDF では、100mm の線が紙の上で 100.000mm になる（ファイルの中の数値で確認。<b>本物のプリンタでは、まだ測っていない</b>）</li>
+<li><b>塗り（ハッチング）</b>（<a href="https://github.com/yukimasui/ymcad/issues/127">#127</a>）: DXF の塗りが出るようになった。塗りのある図面 138 本のうち、元の絵とほぼ同じになるのが 17 → <b>107 本</b>。前から開けていた 862 本は、今も全部開ける。<code>HATCH</code> で、囲まれた所の中をクリックするだけで塗れる。模様は 12 種類から絵で選ぶ。別の模様でもう一度クリックすると、差し替わる</li>
+<li><b>面積を測る</b>（<a href="https://github.com/yukimasui/ymcad/issues/126">#126</a>）: <code>AREA</code> で部屋の中にカーソルを置くと、面積と周の長さが出る。クリックすると足され、柱は <code>Shift</code> を押しながらで引ける</li>
+<li><b>レイヤを図形から操作</b>（<a href="https://github.com/yukimasui/ymcad/issues/133">#133</a>）: 図形を右クリックして「このレイヤだけ表示」「隠す」「現在レイヤにする」。何枚隠しているかがいつも下に出ていて、そこから元に戻せる</li>
+<li><b>コマンドとキーの一覧</b>（<a href="https://github.com/yukimasui/ymcad/issues/134">#134</a>）: <code>F1</code> で開いて、「塗る」「平行」のように、やりたいことの言葉でも探せる。<code>F9</code> でグリッドに吸い付き、<code>F7</code> でグリッドを隠す</li>
+<li><b>小さい直し</b>（<a href="https://github.com/yukimasui/ymcad/issues/155">#155</a>）: 前の版で負の半径のまま保存された円や円弧を、開くときに正しい形に直す。レイヤを移したときの知らせ、ロックで残った図形の知らせ ほか</li>
+</ul></li>
+<li><b>12 月 26 日の昼（12:10 から）に作ったもの</b>（まだ <code>develop</code> には入れていない）:
+<ul>
+<li><b>コピーと貼り付け</b>（<a href="https://github.com/yukimasui/ymcad/issues/125">#125</a>）: <code>Ctrl+C</code> / <code>Ctrl+X</code> / <code>Ctrl+V</code> で、同じ図面にも、別の図面や別のウィンドウの ymcad にも写せる。部品・レイヤ・グループも一緒に付いていく。<code>PASTEORIG</code> で元と同じ座標へ</li>
+<li><b>見る・選ぶ</b>（<a href="https://github.com/yukimasui/ymcad/issues/119">#119</a>）: <code>Z</code> で囲んだ所へ寄る・前の表示へ戻る。中ボタンのダブルクリックで全体。同じものをまとめて選ぶ（<code>SS</code> か右クリック）、前に選んだものをもう一度（<code>P</code>）</li>
+<li><b>右のパネルを 1 列に</b>（<a href="https://github.com/yukimasui/ymcad/issues/121">#121</a>）: 3 枚開いても、1280px の画面で作図する場所が約 980px 残る。<b>レイヤの切り替えはリボンの上の欄から</b>。図形を選んでいるときは、その図形のレイヤを替える欄になる</li>
+<li><b>寸法・切る・角の追いかけ</b>（<a href="https://github.com/yukimasui/ymcad/issues/153">#153</a>）: 角を丸めた矩形や、値を変えた部品にも、寸法が付いてくる。平行な 2 本を半円でつないで長穴が描ける。<code>F2</code> で履歴を全部見る</li>
+<li><b>数値の欄で計算</b>（<a href="https://github.com/yukimasui/ymcad/issues/135">#135</a>）: <code>100/3</code> や <code>1200-45*2</code> を、そのまま打てる</li>
+<li><b>距離を測る</b>（<a href="https://github.com/yukimasui/ymcad/issues/126">#126</a> の一部）: <code>DIST</code> で 2 か所をクリックすると、長さ・横と縦の差・角度が出る。続けて指すと合計も。図面は変わらない。<code>ID</code> で点の座標</li>
+<li><b>前からあった不具合を直した</b>: 円の半径に負の数を打つと、形の崩れた円ができて、そのまま保存されていた。いまは断る</li>
+</ul></li>
+<li><b>12 月 26 日の朝（7:10 から）に入れたもの</b>（<a href="https://github.com/yukimasui/ymcad/pull/154">PR #154</a> で <code>develop</code> に入れた）:
 <ul>
 <li><b>寸法</b>（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a>）: <code>DIM</code> で、図形をクリックするか 2 点を指して測る。長さ・半径・直径・角度。カーソルを置く場所で水平・垂直・平行が決まり、そのまま隣へ続けて並べられる。<b>図形を動かすと、寸法も付いてくる</b>。DXF にも寸法として書き出す</li>
 <li><b>TRIM / EXTEND</b>（<a href="https://github.com/yukimasui/ymcad/issues/123">#123</a>・<a href="https://github.com/yukimasui/ymcad/issues/60">#60</a>・<a href="https://github.com/yukimasui/ymcad/issues/69">#69</a>）: 円・円弧・ポリラインも切れる・伸ばせる。押したままなぞると、まとめて切れる。<code>Shift</code> で切ると伸ばすが入れ替わる。部品の中の線でも切れる</li>
@@ -21,8 +40,8 @@
 <li><b>スナップ</b>（<a href="https://github.com/yukimasui/ymcad/issues/117">#117</a>）: いちばん近い点に吸い付く。種類ごとに切り替えられ、次の 1 点だけ「中心」などに絞れる</li>
 <li><b>OFFSET</b>（<a href="https://github.com/yukimasui/ymcad/issues/122">#122</a>）: 線をクリック → 置く側をクリック、で平行な線。ポリラインや角丸もそのまま</li>
 </ul></li>
-<li><b>検査は全部通った</b>: テスト 3,100 件・release のビルド・画面の写真 122 枚で、失敗 0</li>
-<li><b><code>.ymc</code> の版が 6 に上がった</b>（寸法と、今のレイヤが入ったため）。古い図面は今までどおり開けるが、この版で保存した図面は、前の ymcad では開けない</li>
+<li><b>検査は全部通った</b>: テスト 3,578 件・release のビルド・画面の写真 143 枚で、失敗 0。PDF は、別に書いた検査でも寸法を確かめた</li>
+<li><b><code>.ymc</code> の版が 7 に上がった</b>（塗りが入ったため。6 は寸法と今のレイヤ）。古い図面は今までどおり開けるが、この版で保存した図面は、前の ymcad では開けない</li>
 <li>12 月 24 日からの作業を <a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a> と <a href="https://github.com/yukimasui/ymcad/pull/150">PR #150</a> で <code>develop</code> に入れた。<code>main</code> には、まだ入れていない。PR の自動検査は全部通った</li>
 <li>入れた直後に <code>develop</code> の検査が 1 件落ちた件は直した（<a href="https://github.com/yukimasui/ymcad/pull/145">PR #145</a>、マージ済み）。アプリの不具合ではなく、自動保存が同じ 1 秒の中で 2 つ書かれたときの並び順を、テストが決めつけていた</li>
 <li><b>できたこと</b>: いつものキーと右クリック（#116）、Linux への組み込み（#130）、開けない DXF を開けるように（#110）、ポリラインの円弧と角丸の矩形（#120）、コンポーネントの編集で図面が壊れる不具合（#131）、図面の文字に使う線のフォント（#10 の土台）、自動保存（#124）、<b>触って確かめて見つけたところの直し（#140）</b></li>
@@ -33,8 +52,8 @@
 <li><b>実行ファイルの名前が <code>cad-app</code> から <code>ymcad</code> に変わった</b>（<code>cargo run</code> は今までどおり）</li>
 <li><b>部品（コンポーネント）の色</b>: 部品の中の図形が、自分のレイヤの色・線種・表示で出るようになった（<a href="https://github.com/yukimasui/ymcad/issues/147">#147</a>）。前は、部品 1 つが丸ごと 1 色だった。隠したレイヤの中身は消えて、選べず、スナップもしない。操作の結果が見えないときは、理由と出し方を言う。暗い画面に沈む色は、読める明るさにして描く（色の番号は変わらない）</li>
 <li><b>部品を置く・編集する</b>（<a href="https://github.com/yukimasui/ymcad/issues/142">#142</a>・<a href="https://github.com/yukimasui/ymcad/issues/139">#139</a>）: 置く前に、部品の形が向きつきで見える。角度や倍率は、打ってクリックでも決まる。確認の窓やファイルを選ぶ窓が出ている間に押したボタンで、点が打たれなくなった。<b>元に戻して保存したときと同じ図面になったら「*」が消え、閉じるときに聞かれない</b></li>
-<li><b>DXF の曲線・寸法線</b>（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a>）: 自由曲線・楕円・寸法線・引き出し線・表の線・塗りの輪郭が出るようになった。集めた実際の図面 158 本のうち、元の絵とほぼ同じになるのが 50 → <b>73 本</b>、半分も出ないのが 18 → <b>7 本</b>（どちらも、調べたときの見込みどおり）。<b>ハッチングは、まだ出ない</b>（<a href="https://github.com/yukimasui/ymcad/issues/127">#127</a>）</li>
-<li><b>次の候補</b>: 見る・選ぶ（<a href="https://github.com/yukimasui/ymcad/issues/119">#119</a>）、画面の使い方の残り（<a href="https://github.com/yukimasui/ymcad/issues/121">#121</a>: 右のパネルを 1 列に・リボンに今のレイヤ）、コピーと貼り付け（<a href="https://github.com/yukimasui/ymcad/issues/125">#125</a>）、ハッチング（<a href="https://github.com/yukimasui/ymcad/issues/127">#127</a>）、印刷（<a href="https://github.com/yukimasui/ymcad/issues/128">#128</a>）、DXF の寸法を寸法として読む（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a> の段階 3）。今回のレビューで出た小さな残りは <a href="https://github.com/yukimasui/ymcad/issues/153">#153</a> にまとめた</li>
+<li><b>DXF の曲線・寸法線</b>（<a href="https://github.com/yukimasui/ymcad/issues/132">#132</a>）: 自由曲線・楕円・寸法線・引き出し線・表の線・塗りの輪郭が出るようになった。集めた実際の図面 158 本のうち、元の絵とほぼ同じになるのが 50 → <b>73 本</b>、半分も出ないのが 18 → <b>7 本</b>（どちらも、調べたときの見込みどおり）。ハッチングは、12 月 26 日の夕方の分で出るようになった（<a href="https://github.com/yukimasui/ymcad/issues/127">#127</a>）</li>
+<li><b>次にやること</b>: DXF の寸法を寸法として読む（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a> の段階 3）、図形の情報の一覧（<a href="https://github.com/yukimasui/ymcad/issues/126">#126</a> の残り）、SVG・PNG で書き出す、小さい改善の残り（<a href="https://github.com/yukimasui/ymcad/issues/156">#156</a>・<a href="https://github.com/yukimasui/ymcad/issues/155">#155</a>・<a href="https://github.com/yukimasui/ymcad/issues/153">#153</a>・<a href="https://github.com/yukimasui/ymcad/issues/151">#151</a>）</li>
 </ul>
 </section>
 
@@ -56,6 +75,13 @@
 <h3>実機で確かめてほしいこと</h3>
 <p class="lead">自動のテストでは確かめられない手触り・見え方。確かめたら PROGRESS か Issue に一言。</p>
 <div class="checkgrid">
+<div class="checkgroup"><h3>印刷と PDF（#128）</h3><ul class="checks"><li><b>本物のプリンタ</b>で 100mm の線を 1:1 で刷って、定規で測る（プリンタ側で縮められないか）</li><li>印刷の窓が開いているときに、日本語入力の変換を Enter で決めても、印刷が始まらないか</li></ul></div>
+<div class="checkgroup"><h3>レイヤを図形から操作（#133）</h3><ul class="checks"><li>右クリックのメニューの言葉で、何が起きるか分かるか</li><li>レイヤの絞り込みの欄に、日本語で打てるか</li></ul></div>
+<div class="checkgroup"><h3>塗り（#127）</h3><ul class="checks"><li>線の多い図面で、カーソルの所の塗りの見本が出るまでの間が、気にならないか</li><li>塗りの濃さ（塗りつぶしは半分透ける）が、画面と紙でちょうどよいか</li></ul></div>
+<div class="checkgroup"><h3>グリッドと F1 の一覧（#134）</h3><ul class="checks"><li><code>F1</code>・<code>F7</code>・<code>F9</code> を、デスクトップの側に取られないか</li><li>一覧の検索に日本語で打つとき、変換候補の窓が一覧に隠れないか。変換を決める Enter で、コマンドが始まらないか</li></ul></div>
+<div class="checkgroup"><h3>コピーと貼り付け（#125）</h3><ul class="checks"><li><b>ymcad を 2 つ開いて</b>、片方で Ctrl+C、もう片方で Ctrl+V。とくに Wayland（こちらで動かして確かめたのは X11 だけ）</li><li>コピーした側の窓を閉じた後に貼れなくなることがある。困るかどうか</li></ul></div>
+<div class="checkgroup"><h3>見る・選ぶ（#119）</h3><ul class="checks"><li>ホイールとトラックパッドの拡大の速さ（1 段で 1.1 倍に少し速くした）</li><li>中ボタンのダブルクリックで全体を見る手触り。動かすつもりで、全体表示になってしまわないか</li></ul></div>
+<div class="checkgroup"><h3>右のパネルとレイヤの欄（#121）</h3><ul class="checks"><li>図形を選んだままレイヤの欄を変えたとき、<b>図形のほうが移る</b>ことに気づけるか</li><li>右端の小さく積んだボタン（高さ 20px）の押しやすさ</li><li>パネルの左端と境目のつまみやすさ</li></ul></div>
 <div class="checkgroup"><h3>寸法（#9）</h3><ul class="checks"><li><code>DIM</code> で、図形をクリック → 置く、を続ける手触り。水平・垂直・平行の決まり方が思ったとおりか</li><li>図形を動かしたとき、寸法の付いてき方が思ったとおりか</li><li>字と矢印の大きさ・矢印の形が、図面として見やすいか</li><li>書き出した DXF を、<b>渡す相手の CAD</b> で開いて、寸法が同じに見えるか</li></ul></div>
 <div class="checkgroup"><h3>切る・伸ばす・角を丸める（#123）</h3><ul class="checks"><li>押したままなぞって、まとめて切る手触り。ふつうのクリックのつもりが、なぞりになってしまわないか</li><li><code>Shift</code> で切ると伸ばすを入れ替えるとき、日本語入力の切り替えとぶつからないか</li><li>FILLET で断られたあと、水色の印の付いた 1 本目を覚えているのが分かるか</li></ul></div>
 <div class="checkgroup"><h3>図がずれない（#121）</h3><ul class="checks"><li>続けて操作しても、図が動かないか</li><li>長い知らせが図面の上に重なるのが、邪魔にならないか</li><li>下の履歴の境目をつまんで、高さを変える手触り</li></ul></div>
@@ -106,19 +132,20 @@
 <tr><td>文字（打つ・直す・DXF の文字を読む）</td><td><a href="https://github.com/yukimasui/ymcad/issues/10">#10</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">線だけの字（24,474 字）なので、どの PC でも同じ形。複数行・折り返し・回転・揃え・記号のボタン。小さい文字が 1 画面に 2,000 個あると 1 フレーム 19〜26ms で、<b>目標の 16ms には届いていない</b>（1,250 個くらいまでは収まる）</td></tr>
 <tr><td>寸法（長さ・半径・直径・角度、続けて並べる、図形に付いてくる）</td><td><a href="https://github.com/yukimasui/ymcad/issues/9">#9</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">DXF には寸法として書き出す。読むほうは、まだ線と文字のまとまりになる（段階 3）</td></tr>
 <tr><td>今のレイヤを図面に保存</td><td><a href="https://github.com/yukimasui/ymcad/issues/138">#138</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">切り替えは <code>Ctrl+Z</code> の対象にしない</td></tr>
-<tr><td>画面の使い方（図がずれない・右のパネルを 1 列に・レイヤの切り替えをリボンに）</td><td><a href="https://github.com/yukimasui/ymcad/issues/121">#121</a></td><td><span class="pill wait">一部</span></td><td></td><td class="note">図がずれない・履歴の高さを一定に、は入れた。パネルとリボンは次</td></tr>
-<tr><td>レイヤを図形から操作（このレイヤだけ表示・隠す・今のレイヤにする）</td><td><a href="https://github.com/yukimasui/ymcad/issues/133">#133</a></td><td><span class="pill wait">#121 のあと</span></td><td></td><td class="note"></td></tr>
-<tr><td>グリッドに吸い付く F9・グリッドの表示 F7・コマンドとキーの一覧 F1</td><td><a href="https://github.com/yukimasui/ymcad/issues/134">#134</a></td><td><span class="pill wait">#116・#117 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>画面の使い方（図がずれない・右のパネルを 1 列に・レイヤの切り替えをリボンに）</td><td><a href="https://github.com/yukimasui/ymcad/issues/121">#121</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">1280px で 3 枚開いても、作図領域は約 980px。レイヤの欄はリボンのタブの行に</td></tr>
+<tr><td>レイヤを図形から操作（このレイヤだけ表示・隠す・今のレイヤにする）</td><td><a href="https://github.com/yukimasui/ymcad/issues/133">#133</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">右クリック・レイヤの欄・ステータスバーから。レイヤが 9 枚以上あると、パネルに絞り込みの欄が出る</td></tr>
+<tr><td>グリッドに吸い付く F9・グリッドの表示 F7・コマンドとキーの一覧 F1</td><td><a href="https://github.com/yukimasui/ymcad/issues/134">#134</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">グリッドの吸い付きは最初はオフ。一覧は F1 か、右上の「?」</td></tr>
 <tr><td>OSNAP（近い点を選ぶ・種類の追加と ON / OFF・次の 1 点だけ絞る）</td><td><a href="https://github.com/yukimasui/ymcad/issues/117">#117</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">図心・四半円点・挿入点・接点を追加。<code>CEN</code> などを打つか <code>Shift</code>+右クリックで、次の 1 点だけ絞れる（図形を指すだけで取れる）。2 点の中点 <code>M2P</code></td></tr>
-<tr><td>見る・選ぶ（ZOOM 窓・前の表示・同じものを選ぶ）</td><td><a href="https://github.com/yukimasui/ymcad/issues/119">#119</a></td><td><span class="pill wait">次</span></td><td></td><td class="note"></td></tr>
+<tr><td>見る・選ぶ（ZOOM 窓・前の表示・同じものを選ぶ）</td><td><a href="https://github.com/yukimasui/ymcad/issues/119">#119</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">ZOOM の窓・前の表示・倍率、PAN、中ボタンのダブルクリック、SELECTSIMILAR、前回の選択</td></tr>
 <tr><td>TRIM / EXTEND / FILLET / CHAMFER を円・円弧・ポリラインへ</td><td><a href="https://github.com/yukimasui/ymcad/issues/123">#123</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">なぞってまとめて切る・矩形の角を分解せずに丸める・半径 0 で角をつなぐ</td></tr>
 <tr><td>OFFSET</td><td><a href="https://github.com/yukimasui/ymcad/issues/122">#122</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">くびれた所で分かれ、自分と交わる所は切り落とす。乱数で作った 4 万個の形で、近すぎる点・遠すぎる点 0。文字と部品の配置には使えない</td></tr>
-<tr><td>コピー・貼り付け（別のウィンドウへも）</td><td><a href="https://github.com/yukimasui/ymcad/issues/125">#125</a></td><td><span class="pill wait">#116 のあと</span></td><td></td><td class="note"></td></tr>
-<tr><td>計測（距離・面積・図形の情報）</td><td><a href="https://github.com/yukimasui/ymcad/issues/126">#126</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>コピー・貼り付け（別のウィンドウへも）</td><td><a href="https://github.com/yukimasui/ymcad/issues/125">#125</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">部品・レイヤ・グループも一緒に写る。同じ名前は、中身が同じなら使い回す</td></tr>
+<tr><td>計測（距離・面積・図形の情報）</td><td><a href="https://github.com/yukimasui/ymcad/issues/126">#126</a></td><td><span class="pill wait">一部</span></td><td></td><td class="note">距離（DIST）・座標（ID）・面積（AREA）はできた。図形の情報の一覧は次</td></tr>
+<tr><td>数値の欄で計算</td><td><a href="https://github.com/yukimasui/ymcad/issues/135">#135</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">座標・長さ・角度・半径・プロパティの欄。式を打ったときは、答えを履歴に出す</td></tr>
 <tr><td>自動保存と、落ちたあとの復帰</td><td><a href="https://github.com/yukimasui/ymcad/issues/124">#124</a></td><td><span class="pill done">取り込み済み</span></td><td></td><td class="note">手を止めて 5 秒、描き続けていても 60 秒に 1 回、別の場所に控えを書く。落ちても、次に起動したときに開き直せる。<b>元のファイルは、保存するまで変わらない</b>。最小化したウィンドウを閉じると確認なしで終わっていた不具合と、何もしていなくても描き続けて CPU を使っていたのも直した（ADR-0063）</td></tr>
-<tr><td>ハッチング（DXF の塗りの表示も）</td><td><a href="https://github.com/yukimasui/ymcad/issues/127">#127</a></td><td><span class="pill wait">#120 のあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>ハッチング（DXF の塗りの表示も）</td><td><a href="https://github.com/yukimasui/ymcad/issues/127">#127</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">DXF の塗りの表示・囲まれた所を塗る・模様 12 種類。塗りは、線を動かしても付いてこない（残り）</td></tr>
 <tr><td>作図・編集コマンドの追加（円・円弧の作り方、配列、つなぐ・切る ほか）</td><td><a href="https://github.com/yukimasui/ymcad/issues/129">#129</a></td><td><span class="pill wait">順に</span></td><td></td><td class="note"></td></tr>
-<tr><td>印刷・PDF</td><td><a href="https://github.com/yukimasui/ymcad/issues/128">#128</a></td><td><span class="pill wait">文字とハッチングのあと</span></td><td></td><td class="note"></td></tr>
+<tr><td>印刷・PDF</td><td><a href="https://github.com/yukimasui/ymcad/issues/128">#128</a></td><td><span class="pill done">できた</span></td><td></td><td class="note">用紙・縮尺・範囲を見本で確かめて、PDF かプリンタへ。残りは SVG・PNG の書き出しと、レイヤごとの線の太さ</td></tr>
 <tr><td>動的入力（カーソル横の入力・寸法入力）</td><td><a href="https://github.com/yukimasui/ymcad/issues/20">#20</a></td><td><span class="pill done">完了</span></td><td><a href="https://github.com/yukimasui/ymcad/pull/21">#21</a> <a href="https://github.com/yukimasui/ymcad/pull/23">#23</a> <a href="https://github.com/yukimasui/ymcad/pull/25">#25</a> <a href="https://github.com/yukimasui/ymcad/pull/28">#28</a></td><td class="note">段階 C（オプションのクリック選択）は未着手</td></tr>
 <tr><td>リボン（タブ・SVG アイコン 44px）</td><td><a href="https://github.com/yukimasui/ymcad/issues/26">#26</a> <a href="https://github.com/yukimasui/ymcad/issues/46">#46</a></td><td><span class="pill done">完了</span></td><td><a href="https://github.com/yukimasui/ymcad/pull/32">#32</a> <a href="https://github.com/yukimasui/ymcad/pull/40">#40</a> <a href="https://github.com/yukimasui/ymcad/pull/50">#50</a></td><td class="note">1280px ではホームの右端 2 つが「›」の先（受け入れ済み）</td></tr>
 <tr><td>直交 F8・極トラッキング F10</td><td><a href="https://github.com/yukimasui/ymcad/issues/29">#29</a></td><td><span class="pill done">完了</span></td><td><a href="https://github.com/yukimasui/ymcad/pull/35">#35</a></td><td class="note"></td></tr>
@@ -277,17 +304,47 @@
 <tr><td class="num">134</td><td><span class="area">寸法</span><br><span class="sub">#9</span></td><td>狭い所の数字は、2 点目の側の外へ出す</td><td>引き出し線を付けて上へ出す</td></tr>
 <tr><td class="num">135</td><td><span class="area">FILLET / CHAMFER</span><br><span class="sub">#123</span></td><td>断られても 1 本目を覚えたままにして、水色の印を残す</td><td>断られたら 1 本目から選び直す</td></tr>
 <tr><td class="num">136</td><td><span class="area">FILLET / CHAMFER</span><br><span class="sub">#123</span></td><td><code>P</code>（全部の角）は、もう丸い角も新しい半径に変える。入らない角は飛ばして、数を知らせる</td><td>丸い角はそのまま残す／1 つでも入らなければ全部やめる</td></tr>
-<tr><td class="num">137</td><td><span class="area">FILLET / CHAMFER</span><br><span class="sub">#123</span></td><td>平行な 2 本は断る</td><td>AutoCAD のように、半円でつなぐ（長穴を描くとき使う）</td></tr>
+<tr><td class="num">137</td><td><span class="area">FILLET</span><br><span class="sub">#123・#153</span></td><td>平行な 2 本は、半円でつなぐ（長穴）。横に重ならない 2 本は断る</td><td>平行な 2 本は、いつも断る（12 月 26 日の朝まではこちら）</td></tr>
 <tr><td class="num">138</td><td><span class="area">TRIM</span><br><span class="sub">#123</span></td><td>押したまま 10px 動かしたらなぞりにする。図形の上から始めてもよく、押した図形は必ず切る</td><td>何も無い所から始めたときだけ、なぞりにする</td></tr>
 <tr><td class="num">139</td><td><span class="area">TRIM</span><br><span class="sub">#123</span></td><td>なぞった図形は、切る前の形で決めてまとめて切る</td><td>1 本切るたびに、残った形で次を決める</td></tr>
 <tr><td class="num">140</td><td><span class="area">今のレイヤ</span><br><span class="sub">#138</span></td><td>今のレイヤを切り替えただけなら「変更あり」にしない。閉じるときに聞かず、保存もしない</td><td>切り替えただけでも、保存するか聞く</td></tr>
 <tr><td class="num">141</td><td><span class="area">画面</span><br><span class="sub">#121</span></td><td>長い知らせは、図面の上に重ねて全部出し、キーかクリックで閉じる</td><td>履歴の欄を広げて出す（図が動く）</td></tr>
+<tr><td class="num">142</td><td><span class="area">見る・選ぶ</span><br><span class="sub">#119</span></td><td>中ボタンのダブルクリックは、図面の全体を表示する</td><td>レイヤの範囲まで含めた全体、または何もしない</td></tr>
+<tr><td class="num">143</td><td><span class="area">見る・選ぶ</span><br><span class="sub">#119</span></td><td>「同じもの」は、種類・レイヤ・色で比べる。円の半径は比べない。グループには広げない</td><td>半径や長さも同じものだけにする</td></tr>
+<tr><td class="num">144</td><td><span class="area">見る・選ぶ</span><br><span class="sub">#119</span></td><td>ホイール 1 段で 1.1 倍（前は 1.08 倍）</td><td>前のまま</td></tr>
+<tr><td class="num">145</td><td><span class="area">貼り付け</span><br><span class="sub">#125</span></td><td>続けて貼るときは、毎回 Ctrl+V か Enter</td><td>クリックするたびに置き続ける</td></tr>
+<tr><td class="num">146</td><td><span class="area">貼り付け</span><br><span class="sub">#125</span></td><td>同じ名前のレイヤが貼り先にあるときは、貼り先の色と線種になる。違うときだけ知らせる</td><td>コピーした側の色を保つために、別のレイヤを作る</td></tr>
+<tr><td class="num">147</td><td><span class="area">レイヤの欄</span><br><span class="sub">#121</span></td><td>リボンのタブの行に置く。図形を選んでいるときは「選んだ図形」のレイヤになり、選び直すとその図形が移る（AutoCAD と同じ）。移すたびに知らせる</td><td>いつも「現在レイヤ」だけを変える</td></tr>
+<tr><td class="num">148</td><td><span class="area">右のパネル</span><br><span class="sub">#121</span></td><td>上から レイヤ → コンポーネント → プロパティ の順</td><td>プロパティを上に</td></tr>
+<tr><td class="num">149</td><td><span class="area">ステータスバー</span><br><span class="sub">#121</span></td><td>倍率の代わりに「画面の幅 552」（作図領域の左右の長さ）を出す</td><td>倍率を出す／何も出さない</td></tr>
+<tr><td class="num">150</td><td><span class="area">FILLET</span><br><span class="sub">#153</span></td><td>矩形を選んでから <code>F</code> を始めたら、1 回のクリックで 4 つの角を全部丸める。先に見本と「1 か所ずつ(P)」が出る</td><td>選んでいても、1 か所ずつ</td></tr>
+<tr><td class="num">151</td><td><span class="area">距離を測る</span><br><span class="sub">#126</span></td><td>横と縦の差は、いつも正の数で出す（向きは角度で分かる）</td><td>左や下へ測ったときは負の数</td></tr>
+<tr><td class="num">152</td><td><span class="area">計算</span><br><span class="sub">#135</span></td><td>式を打ったときだけ、履歴に「長さ: 1200-45*2 = 1110」と答えを残す</td><td>いつも残す／残さない</td></tr>
+<tr><td class="num">153</td><td><span class="area">印刷</span><br><span class="sub">#128</span></td><td>初めて出すときの行き先は PDF。枚数は毎回 1 に戻る。用紙や縮尺は、実際に出したときだけ覚える</td><td>プリンタを先に／いつも前のまま</td></tr>
+<tr><td class="num">154</td><td><span class="area">印刷</span><br><span class="sub">#128</span></td><td>図が紙からはみ出すとき、PDF はそのまま出せる。プリンタへは「はみ出したまま印刷する」を<b>クリックしたとき</b>だけ（Enter では刷らない）</td><td>どちらも止める／どちらも出す</td></tr>
+<tr><td class="num">155</td><td><span class="area">印刷</span><br><span class="sub">#128</span></td><td>白黒で刷っても、塗りつぶしは灰色のまま</td><td>塗りも真っ黒にする</td></tr>
+<tr><td class="num">156</td><td><span class="area">レイヤの操作</span><br><span class="sub">#133</span></td><td>「このレイヤだけ表示」の後、もう一度 <code>LAYISO</code> で元に戻る。右クリックからは、さらに絞り込める</td><td>いつも絞り込む／いつも戻す</td></tr>
+<tr><td class="num">157</td><td><span class="area">レイヤの操作</span><br><span class="sub">#133</span></td><td>今のレイヤは、図形からは隠せない（描いたものが見えなくなるため）</td><td>隠してよいか聞く</td></tr>
+<tr><td class="num">158</td><td><span class="area">塗り</span><br><span class="sub">#127</span></td><td>塗りつぶしは半分透ける。細かすぎて線が見分けられない模様は、薄い面で塗る</td><td>真っ黒に近く塗る／線のまま描く</td></tr>
+<tr><td class="num">159</td><td><span class="area">塗り</span><br><span class="sub">#127</span></td><td>塗りは、線や字の下に描く</td><td>描いた順のまま</td></tr>
+<tr><td class="num">160</td><td><span class="area">DXF</span><br><span class="sub">#127</span></td><td>寸法や表の部品の中にある塗り（表の見出しの色など）も出す</td><td>出さない（前はこちら）</td></tr>
+<tr><td class="num">161</td><td><span class="area">HATCH</span><br><span class="sub">#127</span></td><td>間隔は、最初は画面で見やすい細かさに自動で決まる。塗った後は同じ間隔が続く</td><td>いつも決まった間隔から始める</td></tr>
+<tr><td class="num">162</td><td><span class="area">HATCH</span><br><span class="sub">#127</span></td><td>「図形を選んで塗る」では、中の島を抜かない。中をクリックすると抜く</td><td>どちらも抜く</td></tr>
+<tr><td class="num">163</td><td><span class="area">HATCH</span><br><span class="sub">#127</span></td><td>塗った所を別の模様でクリックすると、重ねずに差し替える（レイヤと色はそのまま。<code>Ctrl+Z</code> 1 回で戻る）</td><td>上に重ねる（地の色と斜線を重ねたい人向け）</td></tr>
+<tr><td class="num">164</td><td><span class="area">リボン</span><br><span class="sub">#127</span></td><td>1280px の画面では、文字・寸法・塗りは小さいボタンになる。分解（EXPLODE）は「グループ・分解」へ、全選択は「パネル・選択」へ移した</td><td>大きいままにして、横に送る</td></tr>
+<tr><td class="num">165</td><td><span class="area">面積</span><br><span class="sub">#126</span></td><td>周の長さには、柱など、中の島の縁も入れる</td><td>外側の線だけ</td></tr>
+<tr><td class="num">166</td><td><span class="area">面積</span><br><span class="sub">#126</span></td><td>同じ所をもう一度クリックしても足さず、理由を言う</td><td>クリックした回数だけ足す</td></tr>
+<tr><td class="num">167</td><td><span class="area">グリッド</span><br><span class="sub">#134</span></td><td>最初は、グリッドは見えていて、吸い付きはオフ</td><td>最初から吸い付く</td></tr>
+<tr><td class="num">168</td><td><span class="area">グリッド</span><br><span class="sub">#134</span></td><td><code>F7</code> では、原点の軸の線も一緒に消える</td><td>軸は残す</td></tr>
+<tr><td class="num">169</td><td><span class="area">F1 の一覧</span><br><span class="sub">#134</span></td><td>一覧の外をクリックすると、一覧が閉じて、そのクリックは図面に効く</td><td>閉じるだけ</td></tr>
 </table></div>
 
 <h2 id="backlog">起票した課題（未着手）</h2>
 <div class="tablewrap"><table>
 <tr><th>Issue</th><th>種類</th><th>内容</th><th>必要なこと</th></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/151">#151</a></td><td><span class="pill idea">候補</span></td><td>文字・スナップ・OFFSET の追いかけ（小さい文字の速さ、いくつも選んだ OFFSET で置けるものだけ置く ほか）</td><td class="note">開いた角をつなぐのは入れた</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/155">#155</a></td><td><span class="pill idea">候補</span></td><td>見る・選ぶ・貼り付け・パネル・計算・距離の追いかけ。昼のレビューで出た小さい改善 15 件</td></tr>
+<tr><td><a href="https://github.com/yukimasui/ymcad/issues/153">#153</a></td><td><span class="pill idea">候補</span></td><td>寸法・切る・角の追いかけ（14 件は済み。残りは、丸めた角の弧の端のつまみだけを引いたときの寸法、狭い所に並んだ数字の重なり など 13 件）</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/149">#149</a></td><td><span class="pill idea">候補</span></td><td>DXF の曲線・寸法線と、部品を置く操作の追いかけ（打ってからクリックしたときの動きをそろえる、線の多い寸法にもつかむ四角を出す、長い知らせ ほか）</td><td class="note">レビューから。急がない</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/143">#143</a></td><td><span class="pill idea">候補</span></td><td>描く・選ぶときの引っかかり（2 回のクリックで囲む、角丸の辺を引くと形が崩れる、角丸の半径を後から変える、描きかけのポリラインも守る ほか）</td><td class="note">操作レビューから</td></tr>
 <tr><td><a href="https://github.com/yukimasui/ymcad/issues/148">#148</a></td><td><span class="pill idea">候補</span></td><td>DXF の「切り抜いて表示するブロック」（XCLIP）が、切り抜かずに全部出る</td><td class="note">集めた 872 本のうち 17 本。実際の図面 158 本には無い</td></tr>
@@ -305,6 +362,18 @@
 
 <h2 id="shots">画面</h2>
 <div class="grid">
+<figure style="grid-column:1/-1"><img src="img/print1226.png" alt="左に紙に収まった図面の見本、右に用紙や縮尺の設定が並ぶ印刷の窓"><figcaption>印刷と PDF（#128）: 紙に出る形をそのまま見て決められる</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/hatch1226_started.png" alt="上に模様の一覧が並び、カーソルのある区画だけが斜線で塗られて見えている画面"><figcaption>塗り（#127）: カーソルを置いた所が、クリックの前から模様つきで見える。模様は上の絵から選ぶ</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/hatch1226_patterns.png" alt="12 種類の模様で塗った区画が並ぶ画面"><figcaption>塗り（#127）: 模様は 12 種類</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/hatch1226_dxf.png" alt="同じ DXF を、前の版・今の版・元の絵で並べたもの"><figcaption>DXF の塗り（#127）: 前と今と、元の絵の比較</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/area1226.png" alt="カーソルのある部屋が薄く塗られ、そばに面積と周の長さが出ている画面"><figcaption>面積を測る（#126）: カーソルを置くだけで、面積と周の長さが出る</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/layer1226_menu.png" alt="図形の右クリックのメニューに、レイヤの操作が並んでいる画面"><figcaption>レイヤを図形から操作（#133）: 右クリックから、このレイヤだけ表示・隠す・現在レイヤにする</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/help1226.png" alt="コマンドの一覧の窓。検索の欄に言葉を打って、当たるコマンドが並んでいる"><figcaption>F1 の一覧（#134）: やりたいことの言葉でも探せる</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/panels1226_three.png" alt="右側にレイヤ・コンポーネント・プロパティの 3 枚が縦に並び、左に広い作図領域がある画面"><figcaption>右のパネル（#121）: 1280px の画面で 3 枚開いたところ。上の「選んだ図形 壁」の欄から、レイヤを替えられる</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/paste1226_ghost.png" alt="コピーした図形がカーソルに付いてきている画面"><figcaption>貼り付け（#125）: 置く前に、形がカーソルに付いてくる</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/dist1226.png" alt="3 か所を続けて指して、点線と、長さ・横・縦・角度・合計が出ている画面"><figcaption>距離を測る（#126）: 続けて指すと合計も出る。線は図面に残らない</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/calc1226.png" alt="長さの欄に 1200-45*2 と打って、すぐ下に = 1110 と出ている画面"><figcaption>数値の欄で計算（#135）: 打っている間から、答えがすぐ下に出る</figcaption></figure>
+<figure style="grid-column:1/-1"><img src="img/view1226_menu.png" alt="右クリックのメニューに、同じものを選ぶ などが並んでいる画面"><figcaption>見る・選ぶ（#119）: 右クリックから、同じものをまとめて選べる</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dim1226_plan.png" alt="間取り図に、柱の間ごとの寸法と全体の寸法が並んでいる画面"><figcaption>寸法（#9）: <code>DIM</code> で続けて並べ、その外に全体の寸法を足したところ。角度と直径も同じコマンドで入る</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/dim1226_plate.png" alt="穴のある板に、長さ・斜め・直径・半径・角度の寸法が入った画面"><figcaption>寸法（#9）: 部品図。<code>4-φ14</code> のように、測った値の前に字を足せる。狭い所の「8」は外へ出る</figcaption></figure>
 <figure style="grid-column:1/-1"><img src="img/trim1226_trace.png" alt="8 本の線を斜めになぞっていて、消える部分が赤い点線になっている画面"><figcaption>TRIM（#123）: 押したままなぞると、横切った線をまとめて切る。<b>離す前に、消える所が赤で見える</b></figcaption></figure>

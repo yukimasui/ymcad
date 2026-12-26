@@ -168,8 +168,8 @@ impl Slot {
                 self,
                 Self::TextX | Self::TextY | Self::TextHeight | Self::TextRotation
             ),
-            // 値は測る点から決まる。式を結ぶ所は、まだ用意していない。
-            Geometry::Dimension(_) => false,
+            // 寸法の値は測る点から決まる。塗りとともに、式を結ぶ所はまだ用意していない。
+            Geometry::Dimension(_) | Geometry::Hatch(_) => false,
             Geometry::Instance(_) => matches!(
                 self,
                 Self::InstanceX | Self::InstanceY | Self::InstanceRotation | Self::InstanceScale

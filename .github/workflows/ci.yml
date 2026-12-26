@@ -26,7 +26,7 @@ jobs:
       - name: Ubuntu の GUI ビルド依存を導入
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-3-dev libxkbcommon-dev \
+          sudo apt-get install -y poppler-utils pkg-config libgtk-3-dev libxkbcommon-dev \
             libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
             fonts-noto-cjk
 
@@ -46,12 +46,31 @@ jobs:
 
           cargo run -q -p cad-core --example write_sample -- "$out/sample.ymc"
           python3 tools/validate_ymc.py "$out/sample.ymc" \
-            --expect arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7 \
+            --expect arc=1,xline=1,polyline=1,polyline_arcs=1,instance=6,circle=2,text=10,dimension=7,hatch=2 \
             --expect-current-layer "壁 outer" \
             --expect-dim-scale 50
 
           cargo run -q -p cad-core --example write_sample -- "$out/sample.dxf"
           python3 tools/validate_dxf_r12.py "$out/sample.dxf"
+
+      # PDF は、構造を別ロジックで読んだうえで、画像にして紙の上の大きさを測る（ADR-0066）。
+      # 1:1 と 1:50 のどちらでも、100mm の辺が 100mm になること。壊した PDF は不合格になること。
+      - name: 書き出した PDF を別ロジックで検査
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          for scale in 1 50; do
+            cargo run -q -p cad-core --example write_pdf -- "$out/ruler.pdf" "$scale"
+            python3 tools/validate_pdf.py "$out/ruler.pdf" --paper 420x297 --ruler --need-image
+          done
+          cargo run -q -p cad-core --example write_sample -- "$out/sample.pdf"
+          python3 tools/validate_pdf.py "$out/sample.pdf" --paper 420x297
+
+          sed 's/^260 /261 /' "$out/ruler.pdf" > "$out/broken.pdf"
+          if python3 tools/validate_pdf.py "$out/broken.pdf" --ruler --need-image > /dev/null; then
+            echo "::error::validate_pdf.py が、1mm ずれた PDF を合格させました（fail-open）"
+            exit 1
+          fi
 
       # DXF の文字コードの変換表は生成物。表だけ・作り方だけが直されたことに気づくため、
       # Python の標準のコーデックと、全部の符号位置で比べる（ADR-0070）。

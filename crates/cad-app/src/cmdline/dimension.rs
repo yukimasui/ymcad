@@ -15,6 +15,7 @@
 use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::{Point2, Vec2};
 
+use super::calc::{self, Typed};
 use super::coord;
 
 /// 寸法入力の欄。
@@ -95,9 +96,9 @@ impl DimKind {
 pub enum BufferKind {
     /// 空（空白だけを含む）。
     Empty,
-    /// 数値 1 つとして読める。
+    /// 数値 1 つとして読める（計算した値も。`1200-45*2`）。
     Number(f64),
-    /// 数値を打っている途中（`-` や `.` だけ）。欄の表示は続けるが、値としては使わない。
+    /// 数値を打っている途中（`-` や `.` だけ・`1200-`）か、計算できない式（`1/0`）。欄の表示は続けるが、値としては使わない。
     ///
     /// これを「それ以外」に入れると、`-45` や `.5` を打ち始めた瞬間に欄が消えて
     /// 通常の入力欄に戻り、次の 1 文字でまた欄が出る。入力欄がそのたびに跳ねる。
@@ -138,15 +139,17 @@ pub fn classify(buffer: &str) -> BufferKind {
     if t.is_empty() {
         return BufferKind::Empty;
     }
-    // 数値に使う文字だけでできているかを先に見る。`1e3` のような指数表記は
-    // 英字を含むので「それ以外」に回す（オプションの英字と見分けられないため）。
-    if !t
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
-    {
-        return BufferKind::Other;
+    let is_plain = |c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-');
+    match calc::read(t) {
+        Typed::Calculated(n) => BufferKind::Number(n),
+        // 直せば通るので、欄は出したままにする。理由は確定したときに出す。
+        Typed::Unfinished(_) | Typed::Broken(_) => BufferKind::Incomplete,
+        // `1e3` のような指数表記は英字を含むので「それ以外」に回す（オプションの英字と
+        // 見分けられないため）。
+        Typed::Number(_) | Typed::Other if !t.chars().all(is_plain) => BufferKind::Other,
+        Typed::Number(n) => BufferKind::Number(n),
+        Typed::Other => BufferKind::Incomplete,
     }
-    coord::parse_number(t).map_or(BufferKind::Incomplete, BufferKind::Number)
 }
 
 /// 長さと角度の値。固定した値（錠前）にも、`Enter` で確定する値にも使う。
@@ -402,10 +405,12 @@ pub fn format_length(length: f64) -> String {
     format!("{length:.4}")
 }
 
-/// 角度の表示（小数 2 桁）。
+/// 角度の表示（小数 2 桁）。ごくわずかに下がる右向きの線は、丸めると 360 になる。それは 0 と書く。
 #[must_use]
 pub fn format_angle(angle_deg: f64) -> String {
-    format!("{angle_deg:.2}°")
+    let text = format!("{angle_deg:.2}");
+    let text = if text == "360.00" { "0.00" } else { &text };
+    format!("{text}°")
 }
 
 /// 寸法入力の欄の状態（入力中の欄と固定した値）。
@@ -739,6 +744,8 @@ mod tests {
     fn formats_follow_the_status_bar() {
         assert_eq!(format_length(100.0), "100.0000");
         assert_eq!(format_angle(90.0), "90.00°");
+        assert_eq!(format_angle(359.999), "0.00°");
+        assert_eq!(format_angle(359.99), "359.99°");
         assert_eq!(
             DimKind::LengthAngle.describe(locks(Some(100.0), Some(90.0))),
             "長さ 100.0000 角度 90.00°"
@@ -773,6 +780,13 @@ mod tests {
         assert_eq!(classify("1e3"), BufferKind::Other, "指数表記は英字扱い");
         assert_eq!(classify("nan"), BufferKind::Other);
         assert_eq!(classify("inf"), BufferKind::Other);
+        assert_eq!(classify("1200-45*2"), BufferKind::Number(1110.0), "計算");
+        for text in ["1200-", "100/", "(1+2", "1/0", "50*sq"] {
+            assert_eq!(classify(text), BufferKind::Incomplete, "{text}");
+        }
+        for text in ["2P", "sqrt", "100/3,5", "@50<360/7"] {
+            assert_eq!(classify(text), BufferKind::Other, "{text}");
+        }
     }
 
     // ---- 欄の巡回・固定・解除 -----------------------------------------------------

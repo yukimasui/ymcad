@@ -38,6 +38,8 @@ use cad_core::command::{EnterDefinitionEdit, ExitDefinitionEdit};
 use cad_core::component::{would_create_cycle, Binding, DefinitionId, Placement};
 use cad_core::{CadError, Document, Entity, EntityId, Geometry};
 
+use crate::session::dimension_notes::{self, Notes};
+
 mod to_save;
 
 pub use to_save::{Edited, ToSave};
@@ -65,6 +67,8 @@ pub struct EditSession {
     /// これより大きい番号の要素は「あとから作られた」と判定できる
     /// （スロット番号は再利用されない）。
     watermark: u32,
+    /// 終えて形の変わった配置に、測っている寸法が付いてくるか（`settings.conf` の `dimensions_follow`）。
+    pub follows: bool,
 }
 
 impl EditSession {
@@ -92,6 +96,7 @@ impl EditSession {
             placement,
             watermark: entered.last().map_or(newest, |id| id.index()),
             entered,
+            follows: true,
         })
     }
 
@@ -102,14 +107,14 @@ impl EditSession {
     /// # Errors
     ///
     /// 終えられない理由。図面は変わらないので、編集を続けられる。
-    pub fn finish(&self, doc: &mut Document) -> Result<(), Unfinished> {
+    pub fn finish(&self, doc: &mut Document) -> Result<Notes, Unfinished> {
         let (members, origins) = self.members(doc);
         if members.is_empty() {
             return Err(Unfinished::Empty);
         }
         let entrance = self.entrance.clone();
         let exit = ExitDefinitionEdit::new(EXIT_COMMAND, entrance, members, origins);
-        doc.apply(Box::new(exit)).map_err(Unfinished::Refused)
+        dimension_notes::apply(doc, Box::new(exit), self.follows).map_err(Unfinished::Refused)
     }
 
     /// 編集に入ってから図面が何も変わっていなければ、入る前に戻して `true`（ADR-0079）。
@@ -298,28 +303,39 @@ impl fmt::Display for Unfinished {
 ///
 /// 図面の履歴と同じ順に積み、取り消し・やり直しのたびに反対側へ移す。図面の履歴が捨てた古い
 /// ぶんや、やり直せなくなったぶんは底に残るが、取り出すのは新しいほうからなので食い違わない。
-#[derive(Debug, Default)]
-pub struct EditHistory {
-    undo: Vec<Change>,
-    redo: Vec<Change>,
+///
+/// レイヤを絞る前の控え（`session/layers.rs`）も、同じ理由で同じ形に持つ。
+#[derive(Debug)]
+pub struct EditHistory<T = EditSession> {
+    undo: Vec<Change<T>>,
+    redo: Vec<Change<T>>,
 }
 
 /// 出入り 1 回ぶん。
 #[derive(Debug)]
-struct Change {
-    before: Option<EditSession>,
-    after: Option<EditSession>,
+struct Change<T> {
+    before: Option<T>,
+    after: Option<T>,
 }
 
-impl EditHistory {
+impl<T> Default for EditHistory<T> {
+    fn default() -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+}
+
+impl<T: Clone> EditHistory<T> {
     /// 出入りのコマンドを適用した。
-    pub fn push(&mut self, before: Option<EditSession>, after: Option<EditSession>) {
+    pub fn push(&mut self, before: Option<T>, after: Option<T>) {
         self.undo.push(Change { before, after });
         self.redo.clear();
     }
 
     /// 出入りのコマンドを 1 つ取り消した。その前の状態を返す（編集中でなければ `None`）。
-    pub fn undo(&mut self) -> Option<EditSession> {
+    pub fn undo(&mut self) -> Option<T> {
         let change = self.undo.pop()?;
         let before = change.before.clone();
         self.redo.push(change);
@@ -327,7 +343,7 @@ impl EditHistory {
     }
 
     /// 出入りのコマンドを 1 つやり直した。その後の状態を返す（編集中でなければ `None`）。
-    pub fn redo(&mut self) -> Option<EditSession> {
+    pub fn redo(&mut self) -> Option<T> {
         let change = self.redo.pop()?;
         let after = change.after.clone();
         self.undo.push(change);

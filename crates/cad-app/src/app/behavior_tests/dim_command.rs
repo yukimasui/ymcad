@@ -19,11 +19,11 @@ use super::redo_ids::{click_model, drawing, enter_edit, errors, run};
 use super::text_entry::{command, commit, double_click};
 use super::{app, frame, hover, key, preedit, press, settle, type_text, CadApp, P1};
 
-fn p(x: f64, y: f64) -> Point2 {
+pub(super) fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
-fn add(h: &mut Harness<'_, CadApp>, shapes: Vec<Geometry>) {
+pub(super) fn add(h: &mut Harness<'_, CadApp>, shapes: Vec<Geometry>) {
     let entities = shapes.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
     let cmd: Box<dyn Command> = Box::new(AddEntities::many("TEST", entities.collect()));
     let app = h.state_mut();
@@ -31,7 +31,7 @@ fn add(h: &mut Harness<'_, CadApp>, shapes: Vec<Geometry>) {
     settle(h);
 }
 
-fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
+pub(super) fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
     let mut h = app();
     h.set_size(egui::vec2(2000.0, 1300.0));
     settle(&mut h);
@@ -49,17 +49,17 @@ fn with(shapes: Vec<Geometry>) -> Harness<'static, CadApp> {
     h
 }
 
-fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
+pub(super) fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
     Geometry::Line(Line::new(p(a.0, a.1), p(b.0, b.1)))
 }
 
-fn hover_model(h: &mut Harness<'_, CadApp>, at: Point2) {
+pub(super) fn hover_model(h: &mut Harness<'_, CadApp>, at: Point2) {
     let pos = h.state().viewport.model_to_screen(at);
     hover(h, pos);
 }
 
 /// 図面にある寸法（置いた順）。
-fn dims(h: &Harness<'_, CadApp>) -> Vec<Dimension> {
+pub(super) fn dims(h: &Harness<'_, CadApp>) -> Vec<Dimension> {
     let shapes = drawing(h).into_iter().map(|(_, e)| e.geom);
     shapes
         .filter_map(|g| match g {
@@ -69,11 +69,11 @@ fn dims(h: &Harness<'_, CadApp>) -> Vec<Dimension> {
         .collect()
 }
 
-fn labels(h: &Harness<'_, CadApp>) -> Vec<String> {
+pub(super) fn labels(h: &Harness<'_, CadApp>) -> Vec<String> {
     dims(h).iter().map(Dimension::label).collect()
 }
 
-fn preview(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
+pub(super) fn preview(h: &Harness<'_, CadApp>) -> Vec<Geometry> {
     let app = h.state();
     app.session.preview(app.cursor_model, &app.doc)
 }
@@ -89,7 +89,7 @@ fn sample(h: &Harness<'_, CadApp>) -> Dimension {
     }
 }
 
-fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
+pub(super) fn shows(h: &Harness<'_, CadApp>, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 
@@ -355,6 +355,35 @@ fn the_scale_is_decided_once_and_can_be_changed_for_all() {
         );
         press(&mut h, egui::Key::Enter);
     }
+}
+
+/// 文字・尺度を聞いている間の `Esc` は、1 段だけ戻す。指した所も、付けた寸法も残る（Issue #153）。
+#[test]
+fn escape_leaves_only_the_question_of_an_option() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    click_model(&mut h, p(165.0, 100.0));
+    for option in ["T", "S"] {
+        run(&mut h, option);
+        type_text(&mut h, "5");
+        press(&mut h, egui::Key::Escape);
+        assert!(shows(&h, "別の線か位置を指定"), "{option}");
+    }
+    click_model(&mut h, p(165.0, 60.0));
+    assert_eq!(labels(&h), vec!["400"]);
+
+    // 合わせるかを聞く所からは、尺度の問いへ。
+    let before = dims(&h);
+    run(&mut h, "S");
+    run(&mut h, "1:20");
+    assert!(shows(&h, "大きさに合わせますか"));
+    press(&mut h, egui::Key::Escape);
+    assert!(shows(&h, "寸法の尺度を指定"));
+    press(&mut h, egui::Key::Escape);
+    assert!(h.state().session.has_active_tool());
+    assert_eq!(dims(&h), before);
+    press(&mut h, egui::Key::Escape);
+    assert!(!h.state().session.has_active_tool());
 }
 
 /// ひな形 `T` は次の 1 つだけ。置いた後は、ダブルクリックで直せる。
@@ -783,5 +812,75 @@ fn what_happened_to_the_dimensions_is_told() {
         for text in [changed, left] {
             assert_eq!(shows(&h, text), told == Some(text), "{command}: {text}");
         }
+    }
+}
+
+/// 続けて並べた寸法の 1 つを、つまみで上げ下げすると、付けるときと同じように隣の高さへそろう。打った値はそのまま。
+#[test]
+fn a_dimension_line_grip_lines_up_with_its_neighbor() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    for x in [100.0, 230.0] {
+        click_model(&mut h, p(x, 300.0));
+    }
+    click_model(&mut h, p(165.0, 320.0));
+    click_model(&mut h, p(380.0, 300.0));
+    press(&mut h, egui::Key::Enter);
+    press(&mut h, egui::Key::Enter);
+    let row = level(&dims(&h)[0]);
+    let (id, _) = drawing(&h).pop().unwrap();
+    let guides = |h: &Harness<'_, CadApp>| {
+        let app = h.state();
+        app.session.guides(app.cursor_model, &app.doc).len()
+    };
+    let grab = |h: &mut Harness<'_, CadApp>, y: f64| {
+        press(h, egui::Key::Escape);
+        h.state_mut().session.selection.insert(id);
+        settle(h);
+        click_model(h, p(380.0, y));
+        assert!(h.state().session.is_gripping());
+    };
+
+    grab(&mut h, row);
+    hover_model(&mut h, p(385.0, row + 40.0));
+    assert_eq!(guides(&h), 0, "離れていれば、そろえない");
+    click_model(&mut h, p(385.0, row + 40.0));
+    let raised = level(&dims(&h)[1]);
+    assert!((raised - row - 40.0).abs() < 1.0, "{raised}");
+
+    grab(&mut h, raised);
+    hover_model(&mut h, p(385.0, row + 3.0));
+    assert_eq!(guides(&h), 1, "相手まで点線が出る");
+    let shown = preview(&h);
+    click_model(&mut h, p(385.0, row + 3.0));
+    assert!(eq_len(level(&dims(&h)[1]), row), "隣と同じ高さ");
+    assert_eq!(shown, [Geometry::Dimension(Box::new(dims(&h)[1].clone()))]);
+    assert!(eq_len(level(&dims(&h)[0]), row), "隣は動かない");
+
+    // 打った座標は、近くてもそのまま入る。
+    grab(&mut h, row);
+    run(&mut h, "@0,3");
+    assert!(eq_len(level(&dims(&h)[1]), row + 3.0));
+}
+
+/// 続けて並べる間も、`T` と `S` が使えることがヒントに出る。プロンプトは長くしない。
+#[test]
+fn the_hint_offers_text_and_scale_between_dimensions() {
+    let mut h = with(rooms());
+    run(&mut h, "D");
+    for x in [100.0, 230.0] {
+        click_model(&mut h, p(x, 300.0));
+    }
+    click_model(&mut h, p(165.0, 320.0));
+    let shown = super::hint::hint_actions(&h).expect("ヒントが出ている");
+    for key in ["T", "S", "B", "P"] {
+        let count = shown.items.iter().filter(|a| a.key == key).count();
+        assert_eq!(count, 1, "{key}: {shown:?}");
+    }
+    assert!(!h.state().session.prompt().contains("文字(T)"));
+    for (key, asks) in [("T", "寸法の文字"), ("S", "寸法の尺度")] {
+        run(&mut h, key);
+        assert!(h.state().session.prompt().starts_with(asks));
+        press(&mut h, egui::Key::Enter);
     }
 }

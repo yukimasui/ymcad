@@ -47,6 +47,7 @@ static ICONS: &[(&str, &[u8])] = &[
     icon!("XLINE"),
     icon!("TEXT"),
     icon!("DIM"),
+    icon!("HATCH"),
     icon!("ERASE"),
     icon!("MOVE"),
     icon!("COPY"),
@@ -73,6 +74,8 @@ static ICONS: &[(&str, &[u8])] = &[
     icon!("BIND"),
     icon!("PSET"),
     icon!("COMPONENTS"),
+    icon!("DIST"),
+    icon!("AREA"),
     icon!("ZOOM"),
     icon!("LAYER"),
     icon!("PROPERTIES"),
@@ -81,6 +84,7 @@ static ICONS: &[(&str, &[u8])] = &[
     icon!("OPEN"),
     icon!("SAVE"),
     icon!("SAVEAS"),
+    icon!("PRINT"),
 ];
 
 /// コマンド名に対応する SVG のバイト列。

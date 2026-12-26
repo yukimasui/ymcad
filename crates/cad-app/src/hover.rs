@@ -88,6 +88,17 @@ impl Picker for PickIndex {
         let candidates = self.candidates(doc, pos, tolerance);
         selection::pick_among(doc, candidates, pos, tolerance, usable)
     }
+
+    fn pick_usable_locked(
+        &mut self,
+        doc: &Document,
+        pos: Point2,
+        tolerance: f64,
+        usable: &dyn Fn(&Entity) -> bool,
+    ) -> Option<EntityId> {
+        let candidates = self.candidates(doc, pos, tolerance);
+        selection::pick_locked_among(doc, candidates, pos, tolerance, usable)
+    }
 }
 
 /// 前フレームの結果を使い回すための鍵。

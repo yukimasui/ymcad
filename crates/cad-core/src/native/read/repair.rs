@@ -8,6 +8,8 @@
 //! |---|---|
 //! | コンポーネントが自分を（直接・間接に）含む | 輪を閉じている配置だけを外す |
 //! | 図形のレイヤの番号が範囲外 | レイヤ 0 に付け直す |
+//! | 塗りの値が使えない（輪の頂点が足りない、数が有限でない、模様の線の間隔が 0 など） | その塗りだけを外す |
+//! | 円・円弧の半径が負 | 同じ形になる、正の半径に直す |
 //!
 //! それ以外（途中で切れている、未知のタグ、定義の番号が範囲外、など）は今までどおり断る。
 //! 何が書いてあったのか分からないので、違う図面を黙って見せることになる。
@@ -15,21 +17,28 @@
 //! 組み立てる前の記録（ファイル内の番号のまま）を直すので、図面に入るのは初めから成り立つものだけ。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::PI;
 
 use super::{DefinitionRecord, EntityRecord, GeomRecord};
+use crate::component::Slot;
 use crate::error::quoted_names;
+use crate::geom::tolerance::wrap_2pi;
 use crate::integrity::{closing_references, Reference};
+use crate::Geometry;
 
 /// 直せるところを直し、利用者に見せる警告を返す。
 pub(super) fn repair(
     groups: &[String],
     definitions: &mut [DefinitionRecord],
-    entities: &mut [EntityRecord],
+    entities: &mut Vec<EntityRecord>,
 ) -> Vec<String> {
     merge_same_named_groups(groups, entities);
     let cycles = break_cycles(definitions);
     let layers = missing_layers(definitions, entities);
-    cycles.into_iter().chain(layers).collect()
+    let radii = negative_radii(definitions, entities);
+    let hatches = drop_broken_hatches(definitions, entities);
+    let found = cycles.into_iter().chain(layers).chain(radii);
+    found.chain(hatches).collect()
 }
 
 /// 図形がインスタンスなら、参照している定義の番号。
@@ -105,6 +114,41 @@ fn remove_contents(def: &mut DefinitionRecord, gone: &BTreeSet<usize>) {
     });
 }
 
+/// 使えない値の塗りを外す。塗りは絵の下地なので、1 つのために図面全体を開けなくするほうが困る。
+fn drop_broken_hatches(
+    definitions: &mut [DefinitionRecord],
+    entities: &mut Vec<EntityRecord>,
+) -> Option<String> {
+    let reason = |rec: &EntityRecord| match &rec.geom {
+        GeomRecord::Plain(Geometry::Hatch(h)) => h.validate_values().err(),
+        _ => None,
+    };
+    let mut reasons = Vec::new();
+    for def in definitions {
+        let mut gone = BTreeSet::new();
+        for (at, rec) in def.entities.iter().enumerate() {
+            if let Some(why) = reason(rec) {
+                gone.insert(at);
+                reasons.push(why);
+            }
+        }
+        if !gone.is_empty() {
+            remove_contents(def, &gone);
+        }
+    }
+    entities.retain(|rec| {
+        let why = reason(rec);
+        let is_ok = why.is_none();
+        reasons.extend(why);
+        is_ok
+    });
+    let first = reasons.first()?;
+    Some(format!(
+        "壊れた塗り {} 個を外しました（{first}）",
+        reasons.len()
+    ))
+}
+
 /// レイヤの番号が範囲外の図形を数える。レイヤ 0 に付け直すのは組み立てるとき。
 fn missing_layers(definitions: &[DefinitionRecord], entities: &[EntityRecord]) -> Option<String> {
     let contents = definitions.iter().flat_map(|d| &d.entities);
@@ -115,6 +159,45 @@ fn missing_layers(definitions: &[DefinitionRecord], entities: &[EntityRecord]) -
         .count();
     (count > 0)
         .then(|| format!("無いレイヤに付いていた図形 {count} 個を、レイヤ 0 に付け直しました"))
+}
+
+/// 負の半径を、同じ形になる正の半径に直す（Issue #155）。
+///
+/// 負の半径の点は中心の反対側に来るので、円弧は角度も半周回す。半径か角度が式で決まる中身の円弧は、
+/// 片方だけを直すと形が変わるので触らない。
+/// 警告もしない（警告のあるものは、貼り付けのとき壊れていると断る）。
+fn negative_radii(
+    definitions: &mut [DefinitionRecord],
+    entities: &mut [EntityRecord],
+) -> Option<String> {
+    let mut count = 0;
+    let mut repair = |rec: &mut EntityRecord, is_bound: bool| match &mut rec.geom {
+        GeomRecord::Plain(Geometry::Circle(c)) if c.radius < 0.0 => {
+            c.radius = -c.radius;
+            count += 1;
+        }
+        GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 && !is_bound => {
+            a.radius = -a.radius;
+            a.start_angle = wrap_2pi(a.start_angle + PI);
+            a.end_angle = wrap_2pi(a.end_angle + PI);
+            count += 1;
+        }
+        _ => {}
+    };
+    for rec in entities {
+        repair(rec, false);
+    }
+    for def in definitions {
+        let shapes = |slot| matches!(slot, Slot::ArcR | Slot::ArcStart | Slot::ArcEnd);
+        let bindings = def.bindings.iter().filter(|b| shapes(b.slot));
+        let bound: BTreeSet<usize> = bindings.map(|b| b.entity).collect();
+        for (at, rec) in def.entities.iter_mut().enumerate() {
+            repair(rec, bound.contains(&at));
+        }
+    }
+    (count > 0).then(|| {
+        format!("半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました")
+    })
 }
 
 /// 同じ名前のグループが 2 つあれば、図形の所属を最初のほうへ寄せる。

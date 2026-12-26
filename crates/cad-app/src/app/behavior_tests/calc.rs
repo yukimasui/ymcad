@@ -1,0 +1,253 @@
+//! 数値を打つ所での計算（Issue #135、ADR-0073）。
+
+use cad_core::expr::Value;
+use cad_core::geom::tolerance::eq_len;
+use cad_core::geom::Point2;
+use cad_core::Geometry;
+use egui::Key;
+use egui_kittest::kittest::Queryable as _;
+use egui_kittest::Harness;
+
+use super::{
+    app_with_dynamic, assert_point, click, frame, hover, input_rect, line_with_first_point, lines,
+    preedit, press, settle, type_text, CadApp, P1,
+};
+use crate::cmdline::LineKind;
+
+fn history(h: &Harness<'_, CadApp>) -> Vec<String> {
+    let lines = h.state().session.cmdline.history();
+    lines.map(|l| l.text.clone()).collect()
+}
+
+fn last_error(h: &Harness<'_, CadApp>) -> String {
+    let lines = h.state().session.cmdline.history();
+    let errors = lines.filter(|l| l.kind == LineKind::Error);
+    errors.last().map(|l| l.text.clone()).unwrap_or_default()
+}
+
+/// 入力欄のそばに出ている答え。
+fn answer(h: &Harness<'_, CadApp>) -> Option<String> {
+    let shown = h.state().session.cmdline.attached_shown()?;
+    shown.answer.clone()
+}
+
+fn input(h: &Harness<'_, CadApp>) -> String {
+    h.state().session.cmdline.input().to_owned()
+}
+
+/// 長さの欄に式を打つと、欄は動かずに答えが出て、`Enter` でその長さの線になる。
+#[test]
+fn a_length_can_be_an_expression() {
+    let (mut h, _) = line_with_first_point(true);
+    let before = input_rect(&h);
+    for (typed, expected) in [
+        ("1200", None),
+        ("-", None),
+        ("45", Some("1155")),
+        ("*", None),
+        ("2", Some("1110")),
+    ] {
+        type_text(&mut h, typed);
+        assert_eq!(answer(&h).as_deref(), expected, "{}", input(&h));
+        assert_eq!(input_rect(&h), before, "{}", input(&h));
+    }
+    press(&mut h, Key::Enter);
+    let drawn = lines(&h);
+    assert_eq!(drawn.len(), 1);
+    assert!(eq_len(drawn[0].length(), 1110.0));
+    assert!(history(&h).contains(&"長さ: 1200-45*2 = 1110".to_owned()));
+    assert_eq!(answer(&h), None, "打ち終えたら消える");
+}
+
+/// 動的入力がオフでも、全角でも、同じ長さになる。
+#[test]
+fn a_full_width_expression_works_without_dynamic_input() {
+    let (mut h, _) = line_with_first_point(false);
+    type_text(&mut h, "１２００－４５＊２");
+    press(&mut h, Key::Enter);
+    assert!(eq_len(lines(&h)[0].length(), 1110.0));
+    assert!(history(&h).contains(&"長さ: 1200-45*2 = 1110".to_owned()));
+}
+
+/// `Tab` で固定する値も式でよい。計算できなければ、固定せずに理由を出す。
+#[test]
+fn tab_locks_the_calculated_value() {
+    let (mut h, base) = line_with_first_point(true);
+    type_text(&mut h, "100/");
+    press(&mut h, Key::Tab);
+    assert_eq!(last_error(&h), "式が途中です: 「100/」");
+    assert_eq!(input(&h), "100/", "続きを打てる");
+    type_text(&mut h, "4");
+    press(&mut h, Key::Tab);
+    type_text(&mut h, "360/4");
+    press(&mut h, Key::Enter);
+    let end = Point2::new(base.x, base.y + 25.0);
+    assert_point(lines(&h)[0].b, end, "真上に 25");
+    let history = history(&h);
+    for line in ["長さ: 100/4 = 25", "角度: 360/4 = 90"] {
+        assert!(history.contains(&line.to_owned()), "{line}: {history:?}");
+    }
+}
+
+/// 座標の 2 つの値に式を使える。同じ式なら、ぴったり同じ点になる。
+#[test]
+fn coordinates_can_be_expressions() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    for text in ["L", "0,0", "100/3,0", "@50<360/8", "100/3,0"] {
+        type_text(&mut h, text);
+        press(&mut h, Key::Enter);
+    }
+    let drawn = lines(&h);
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(drawn[0].b.x.to_bits(), (100.0_f64 / 3.0).to_bits());
+    assert_eq!(drawn[0].b, drawn[2].b, "ぴったり同じ");
+    assert!(eq_len(drawn[1].length(), 50.0));
+    let history = history(&h);
+    for line in ["100/3,0 = 33.3333,0", "@50<360/8 = @50<45"] {
+        assert!(history.contains(&line.to_owned()), "{line}: {history:?}");
+    }
+}
+
+/// 計算できない式では点を置かず、理由を出して、打った文字を残す。直せばそのまま続けられる。
+#[test]
+fn a_broken_expression_is_kept_for_correction() {
+    for dynamic in [true, false] {
+        let (mut h, _) = line_with_first_point(dynamic);
+        for (text, why) in [
+            ("1/0", "0 で割れません"),
+            ("(1+2", "式が途中です: 「(1+2」"),
+            ("100*foo", "「foo」は使えません"),
+            ("1/0,5", "0 で割れません"),
+        ] {
+            type_text(&mut h, text);
+            press(&mut h, Key::Enter);
+            assert!(last_error(&h).contains(why), "{text}: {}", last_error(&h));
+            assert_eq!(input(&h), text, "入力は残る");
+            assert!(lines(&h).is_empty(), "{text}");
+            while !input(&h).is_empty() {
+                press(&mut h, Key::Backspace);
+            }
+        }
+        type_text(&mut h, "1/0");
+        press(&mut h, Key::Enter);
+        type_text(&mut h, ".5");
+        press(&mut h, Key::Enter);
+        assert!(eq_len(lines(&h)[0].length(), 2.0), "1/0.5");
+    }
+}
+
+/// 変換中の文字は計算しない（ADR-0002）。
+#[test]
+fn nothing_is_calculated_while_composing() {
+    let (mut h, _) = line_with_first_point(true);
+    type_text(&mut h, "1+2");
+    assert_eq!(answer(&h).as_deref(), Some("3"));
+    let before = input_rect(&h);
+    frame(&mut h, [preedit("＊２")]);
+    settle(&mut h);
+    assert_eq!(answer(&h), None);
+    assert_eq!(input_rect(&h), before);
+    press(&mut h, Key::Enter);
+    assert!(lines(&h).is_empty(), "変換中の Enter では確定しない");
+}
+
+/// 計算した値も、クリックで確定できる（OFFSET の距離）。
+#[test]
+fn a_click_confirms_the_calculated_distance() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    for text in ["L", "-500,0", "500,0"] {
+        type_text(&mut h, text);
+        press(&mut h, Key::Enter);
+    }
+    press(&mut h, Key::Escape);
+    type_text(&mut h, "OFFSET");
+    press(&mut h, Key::Enter);
+    let on_line = h.state().viewport.model_to_screen(Point2::new(20.0, 0.0));
+    click(&mut h, on_line);
+    let above = on_line - egui::vec2(0.0, 60.0);
+    hover(&mut h, above);
+    type_text(&mut h, "100/8");
+    click(&mut h, above);
+    let drawn = lines(&h);
+    assert_eq!(drawn.len(), 2, "{:?}", history(&h));
+    assert!(eq_len(drawn[1].a.y, 12.5), "{:?}", drawn[1]);
+}
+
+/// パラメータ `幅`（900）を持つ配置を 1 つ選び、コンポーネントのパネルを開く。返すのは `幅` の欄。
+fn with_a_parameter() -> (Harness<'static, CadApp>, egui::Rect) {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    for text in ["L", "0,0", "100,0"] {
+        type_text(&mut h, text);
+        press(&mut h, Key::Enter);
+    }
+    press(&mut h, Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    for text in ["COMPONENT", "0,0", "部品", "PARAM", "部品", "幅", "900"] {
+        type_text(&mut h, text);
+        press(&mut h, Key::Enter);
+    }
+    press(&mut h, Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    app.component_panel.toggle();
+    settle(&mut h);
+    let field = h
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|n| n.value().is_some_and(|v| v.starts_with("900")))
+        .expect("幅の欄")
+        .rect();
+    (h, field)
+}
+
+fn width(h: &Harness<'_, CadApp>) -> Option<Value> {
+    let (_, placed) = h.state().doc.entities().iter().last().expect("配置");
+    let Geometry::Instance(placed) = &placed.geom else {
+        panic!("配置ではない");
+    };
+    placed.overrides.get("幅").cloned()
+}
+
+/// コンポーネントのパネルの、パラメータの値の欄にも式を使える。束縛にはならず、答えの値が入る。
+#[test]
+fn a_parameter_value_can_be_an_expression() {
+    let (mut h, field) = with_a_parameter();
+    click(&mut h, field.center());
+    type_text(&mut h, "100/3");
+    press(&mut h, Key::Enter);
+    assert_eq!(width(&h), Some(Value::Number(100.0 / 3.0)));
+    // 桁を空白で区切った数値も、今までどおり読む。
+    click(&mut h, field.center());
+    type_text(&mut h, "1 000");
+    press(&mut h, Key::Enter);
+    assert_eq!(width(&h), Some(Value::Number(1000.0)));
+}
+
+/// パラメータの値の欄に読めないものを打って確定すると、行の下に理由が出る。Esc では出ず、
+/// 次に打ち始めると消える。
+#[test]
+fn an_unreadable_parameter_value_tells_why() {
+    let (mut h, field) = with_a_parameter();
+    for (text, why) in [
+        ("1/0", "0 で割れません"),
+        ("(1+2", "式が途中です"),
+        ("abc", "数値として読めません"),
+    ] {
+        let told = |h: &Harness<'_, CadApp>| h.query_by_label_contains(why).is_some();
+        click(&mut h, field.center());
+        type_text(&mut h, text);
+        assert!(!told(&h), "{text}: 打っている途中");
+        press(&mut h, Key::Enter);
+        settle(&mut h);
+        assert!(told(&h), "{text}");
+        click(&mut h, field.center());
+        assert!(!told(&h), "{text}: 打ち直し");
+        type_text(&mut h, text);
+        press(&mut h, Key::Escape);
+        settle(&mut h);
+        assert!(!told(&h), "{text}: 取り消し");
+    }
+}

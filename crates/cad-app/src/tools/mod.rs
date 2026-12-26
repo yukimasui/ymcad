@@ -12,15 +12,24 @@
 //!   「途中の図形をとりあえず図面に入れて後で消す」ことは絶対にしない
 //!   （Undo 履歴が汚れ、`EditCtx` を唯一の変更経路にした意味が失われる）。
 
+pub mod area;
 pub mod component;
 pub mod dimension;
 pub mod draw;
 pub mod edit;
 pub mod entity_preview;
 pub mod grip;
+pub mod hatch;
+pub mod layer;
+pub mod measure;
 pub mod offset;
 pub mod param;
+pub mod paste;
+pub mod similar;
 pub mod text;
+pub mod view;
+
+use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
 use cad_core::geom::{Aabb, Line, OffsetCorner, Point2};
@@ -28,7 +37,9 @@ use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
 use crate::cmdline::dimension::DimKind;
+use crate::enclosed::{Enclosed, Tinted};
 use crate::file_ops::FileAction;
+use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::selection::Selection;
 use crate::shortcuts;
@@ -66,17 +77,25 @@ pub enum StepOutcome {
     Continue,
     /// まだ入力を待ち、1 行知らせる（灰色）。
     ContinueAndTell(String),
+    /// 聞かれたことに 1 行答えて（ふつうの濃さ）、まだ入力を待つ（DIST）。
+    Answer(String),
+    /// 聞かれたことに 1 行答えて終わる（ID）。
+    AnswerAndFinish(String),
     /// コマンドを適用して終了する。
     Apply(Box<dyn Command>),
     /// コマンドを適用して終了し、適用できたら 1 行知らせる（灰色）。
     ApplyAndTell(Box<dyn Command>, String),
+    /// コマンドを適用して終了し、適用できたら、できなかった分を知らせる（警告の色。カーソルのそばにも出す）。
+    ApplyAndWarn(Box<dyn Command>, String),
     /// コマンドを適用して、同じツールのまま入力を続ける。
     ///
     /// LINE の各セグメントや COPY の複数回コピーで使う。
     ApplyAndContinue(Box<dyn Command>),
+    /// [`Self::ApplyAndContinue`] に加えて、適用できたら、できなかった分を知らせる（[`Self::ApplyAndWarn`] と同じ）。
+    ApplyContinueAndWarn(Box<dyn Command>, String),
     /// [`Self::ApplyAndContinue`] に加えて、適用できたら 1 行知らせる（灰色）。
     ApplyContinueAndTell(Box<dyn Command>, String),
-    /// ビュー操作を行って終了する（ZOOM）。
+    /// ビュー操作を行って終了する（ZOOM・PAN）。
     View(ViewAction),
     /// 何も適用せずに終了する。
     ///
@@ -93,8 +112,27 @@ pub enum StepOutcome {
     ///
     /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// コマンドを適用して終了し、適用できたら 1 行知らせて、増えた図形を選ぶ（貼り付け）。
+    ApplyAndSelect(Box<dyn Command>, String),
+    /// 選んだ図形を、`base` を基点にしてクリップボードへ置いて終わる（`COPYBASE`）。
+    Copy {
+        /// 貼るときにカーソルに付く点。
+        base: Point2,
+    },
     /// 図面は変えずに、案内を 1 行出して終わる。
     Done(String),
+    /// 図面は変えずに、図形を選択に足し、案内を 1 行出して終わる（SELECTSIMILAR）。
+    Select(Vec<EntityId>, String),
+    /// レイヤの表示かロックを切り替えて 1 行知らせる。`stays` なら、同じツールのまま続ける。
+    SwitchLayers {
+        command: Box<dyn Command>,
+        note: String,
+        stays: bool,
+    },
+    /// このレイヤだけを表示して終わる（`LAYISO`）。絞る前の表示は `Session` が覚える。
+    IsolateLayers(BTreeSet<LayerId>),
+    /// このレイヤを現在レイヤにして終わる（`LAYMCUR`）。
+    MakeCurrentLayer(LayerId),
     /// このインスタンスの、コンポーネントの編集を始める（`EDITCOMP` 専用）。
     ///
     /// 図面への適用と編集セッションの組み立ては `EditSession::enter` が 1 か所で行う。
@@ -148,8 +186,12 @@ pub struct ToolCtx<'a> {
     ///
     /// ラバーバンドを、クリックした後の形で見せるのに使う（DIM）。
     pub pointed: Option<(EntityId, Point2)>,
+    /// HATCH で次に塗る模様。
+    pub hatch: HatchSettings,
     /// OFFSET の、最後に求めた形。
     pub offsets: &'a offset::OffsetCache,
+    /// カーソルの所の、囲まれた所（[`Tool::aims_at_region`]）。
+    pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
     pub shift: bool,
 }
@@ -192,6 +234,17 @@ impl Default for ToolSettings {
             text: text::TextSettings::default(),
         }
     }
+}
+
+/// ロックしたレイヤの図形を指せるか（[`Tool::locked_shapes`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockedShapes {
+    /// 指せない。
+    Skip,
+    /// 指せる。ふつうの図形と重なっていれば、ふつうの図形を先に拾う。
+    Also,
+    /// ロックしたものだけを指す。
+    Only,
 }
 
 /// ツールの写しを作る。
@@ -307,6 +360,31 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         true
     }
 
+    /// 点を、図形ではなく**見る範囲**を決めるのに使うか（ZOOM・PAN）。
+    ///
+    /// 真ならスナップを効かせない。図形の点に吸い付くと、囲んだつもりの窓からずれる。
+    fn frames_view(&self) -> bool {
+        false
+    }
+
+    /// 点を、線で囲まれた所を指すのに使うか（HATCH・AREA）。
+    ///
+    /// 真ならスナップを効かせない（線に吸い付くと、どちら側か決まらない）。[`ToolCtx::enclosed`] が
+    /// カーソルを追うのも、この間だけ。図形も指せるようにするなら [`Self::takes_shapes`] も真にする。
+    fn aims_at_region(&self) -> bool {
+        false
+    }
+
+    /// 塗りの模様（[`ToolCtx::hatch`]）を使うか。真の間、模様を選ぶ欄（`hatch_bar.rs`）が出る。
+    fn uses_hatch_pattern(&self) -> bool {
+        false
+    }
+
+    /// 薄く塗って見せる所。図形の下に描く。
+    fn tints(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Vec<Tinted> {
+        Vec::new()
+    }
+
     /// `p` のクリックを、点として渡す前に断るなら、その理由。
     ///
     /// 打った座標には使わない。画面で近すぎて指し間違いと区別できないクリックだけを断る。
@@ -342,6 +420,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         false
     }
 
+    /// 選択待ちの間に出すプロンプト。`None` なら、どのコマンドも同じもの。
+    ///
+    /// 選んだ図形そのものを変えるのでないコマンドが、何のために選ぶのかを言うために使う。
+    fn selection_prompt(&self) -> Option<String> {
+        None
+    }
+
     /// クリックを「点」ではなく「図形の指定」として受け取りたいか。
     ///
     /// 真を返すと、キャンバスのクリックは [`StepInput::Entity`] になる。
@@ -351,6 +436,21 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// TRIM / EXTEND / FILLET / CHAMFER のように、対象を選択フェーズではなく
     /// コマンド実行中に指すコマンドで使う。
     fn wants_entity(&self) -> bool {
+        false
+    }
+
+    /// 図形を指す・選ぶ段階で、ふだんは指せない、ロックしたレイヤの図形をどうするか。
+    fn locked_shapes(&self) -> LockedShapes {
+        LockedShapes::Skip
+    }
+
+    /// 選択待ちで `ids` をクリックする前に、カーソルのそばで知らせること。
+    fn selection_note(&self, _ids: &[EntityId], _doc: &Document) -> Option<String> {
+        None
+    }
+
+    /// レイヤを絞っている間に始めたら、選ばせずに、絞る前の表示へ戻すか（LAYISO の 2 回目）。
+    fn undoes_isolation(&self) -> bool {
         false
     }
 
@@ -404,9 +504,19 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         Vec::new()
     }
 
+    /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。
+    fn replaced(&self, _ctx: &ToolCtx<'_>) -> Option<EntityId> {
+        None
+    }
+
     /// ラバーバンドといっしょに点線で見せる、位置合わせの線。
     fn guides(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
         Vec::new()
+    }
+
+    /// 図面は変えずに、もう答えを出したか（DIST）。真なら、終えても「取り消し」とは言わない。
+    fn has_answered(&self) -> bool {
+        false
     }
 
     /// ラバーバンドの形を決めている、いまの値（`回転角 45°`）。カーソルのそばに出す。
@@ -446,6 +556,11 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// 図形を指す段階で、クリックのほかにマウスでできること（キー・何が起きるか）。ヒントに並べる。
     fn pointer_hints(&self, _shift: bool) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// 使えるが、プロンプトの `[…]` には長くて書ききれないオプション（キー・何か）。ヒントにだけ並べる。
+    fn option_hints(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
 
@@ -524,9 +639,21 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         let _ = from;
     }
 
+    /// オプションの値を聞いている段階か。`Esc` は、コマンドを終えずに 1 手だけ戻る。
+    fn asks_option(&self) -> bool {
+        false
+    }
+
     /// 打った言葉を、大文字や半角に直さずに受け取るか。[`Self::wants_raw_text`] と違い、座標と数値は
     /// 読み取った値で受け取る。
     fn keeps_words_as_typed(&self) -> bool {
+        false
+    }
+
+    /// `typed` を、割り算ではなく自分の書き方（寸法の尺度の `1/50`）で読む段階か。計算せずに
+    /// そのまま [`StepInput::Word`] で受け取る。
+    fn reads_ratio(&self, typed: &str) -> bool {
+        let _ = typed;
         false
     }
 
@@ -706,6 +833,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(dimension::DimTool::angular())),
     },
     CommandSpec {
+        name: "HATCH",
+        aliases: &["H", "BH"],
+        summary: "塗る（囲まれた所をクリック。模様は絵で選ぶ）",
+        kind: CommandKind::Tool(|| Box::new(hatch::HatchTool::default())),
+    },
+    CommandSpec {
         name: "ERASE",
         aliases: &["E", "DEL"],
         summary: "選択オブジェクトの削除",
@@ -850,10 +983,34 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Tool(|| Box::new(param::ParamSetTool::default())),
     },
     CommandSpec {
+        name: "DIST",
+        aliases: &["DI"],
+        summary: "2 点の間を測る（続けて指すと合計も）",
+        kind: CommandKind::Tool(|| Box::new(measure::DistTool::default())),
+    },
+    CommandSpec {
+        name: "AREA",
+        aliases: &["AA"],
+        summary: "面積と周の長さを測る（続けて指すと合計も）",
+        kind: CommandKind::Tool(|| Box::new(area::AreaTool::default())),
+    },
+    CommandSpec {
+        name: "ID",
+        aliases: &[],
+        summary: "点の座標を調べる",
+        kind: CommandKind::Tool(|| Box::new(measure::IdTool)),
+    },
+    CommandSpec {
         name: "ZOOM",
         aliases: &["Z"],
-        summary: "表示範囲（全体 / 範囲）",
-        kind: CommandKind::Tool(|| Box::new(edit::ZoomTool)),
+        summary: "拡大する（窓 / 全体 / 前の表示 / 倍率）",
+        kind: CommandKind::Tool(|| Box::new(view::ZoomTool::default())),
+    },
+    CommandSpec {
+        name: "PAN",
+        aliases: &["P"],
+        summary: "表示を動かす（2 点。中ボタンのドラッグでも）",
+        kind: CommandKind::Tool(|| Box::new(view::PanTool::default())),
     },
     CommandSpec {
         name: "UNDO",
@@ -874,6 +1031,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         kind: CommandKind::Immediate(Immediate::LayerPanel),
     },
     CommandSpec {
+        name: "LAYISO",
+        aliases: &[],
+        summary: "選んだ図形のレイヤだけ表示（もう一度で戻す）",
+        kind: CommandKind::Tool(|| Box::new(layer::IsolateTool::default())),
+    },
+    CommandSpec {
+        name: "LAYOFF",
+        aliases: &["LO"],
+        summary: "指した図形のレイヤを隠す（続けて何枚でも）",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::hide())),
+    },
+    CommandSpec {
+        name: "LAYON",
+        aliases: &[],
+        summary: "すべてのレイヤを表示",
+        kind: CommandKind::Immediate(Immediate::ShowAllLayers),
+    },
+    CommandSpec {
+        name: "LAYMCUR",
+        aliases: &["LMC"],
+        summary: "指した図形のレイヤを現在レイヤにする",
+        kind: CommandKind::Tool(|| Box::new(layer::MakeCurrentTool)),
+    },
+    CommandSpec {
+        name: "LAYLCK",
+        aliases: &[],
+        summary: "指した図形のレイヤをロックする",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::lock())),
+    },
+    CommandSpec {
+        name: "LAYULK",
+        aliases: &[],
+        summary: "指した図形のレイヤのロックを外す",
+        kind: CommandKind::Tool(|| Box::new(layer::SwitchTool::unlock())),
+    },
+    CommandSpec {
         name: "PROPERTIES",
         aliases: &["PR"],
         summary: "プロパティパネルの開閉（選んだ図形の値とレイヤ）",
@@ -884,6 +1077,42 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "選べる図形をすべて選ぶ（非表示・ロック中のレイヤは除く）",
         kind: CommandKind::Immediate(Immediate::SelectAll),
+    },
+    CommandSpec {
+        name: "SELECTSIMILAR",
+        aliases: &["SS"],
+        summary: "同じものを選ぶ（種類・レイヤ・色が同じ図形）",
+        kind: CommandKind::Tool(|| Box::new(similar::SimilarTool)),
+    },
+    CommandSpec {
+        name: "COPYCLIP",
+        aliases: &[],
+        summary: "コピー（選んだ図形をクリップボードへ）",
+        kind: CommandKind::Immediate(Immediate::CopyClip),
+    },
+    CommandSpec {
+        name: "COPYBASE",
+        aliases: &[],
+        summary: "基点を指定してコピー",
+        kind: CommandKind::Tool(|| Box::new(paste::CopyBaseTool)),
+    },
+    CommandSpec {
+        name: "CUTCLIP",
+        aliases: &[],
+        summary: "切り取り（コピーして消す）",
+        kind: CommandKind::Immediate(Immediate::CutClip),
+    },
+    CommandSpec {
+        name: "PASTECLIP",
+        aliases: &[],
+        summary: "貼り付け（位置を指定）",
+        kind: CommandKind::Immediate(Immediate::PasteClip),
+    },
+    CommandSpec {
+        name: "PASTEORIG",
+        aliases: &[],
+        summary: "元の座標に貼り付け",
+        kind: CommandKind::Immediate(Immediate::PasteOriginal),
     },
     CommandSpec {
         name: "NEW",
@@ -908,6 +1137,18 @@ pub static COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "名前を付けて保存",
         kind: CommandKind::Immediate(Immediate::File(FileAction::SaveAs)),
+    },
+    CommandSpec {
+        name: "PRINT",
+        aliases: &["PLOT"],
+        summary: "印刷・PDF に保存",
+        kind: CommandKind::Immediate(Immediate::File(FileAction::Print)),
+    },
+    CommandSpec {
+        name: "HELP",
+        aliases: &["?"],
+        summary: "コマンドとキーの一覧",
+        kind: CommandKind::Immediate(Immediate::Help),
     },
     CommandSpec {
         name: "QUIT",
@@ -989,12 +1230,24 @@ pub enum Immediate {
     Redo,
     /// レイヤパネルの開閉。
     LayerPanel,
+    /// すべてのレイヤを表示する。
+    ShowAllLayers,
     /// コンポーネントパネルの開閉。
     ComponentPanel,
     /// プロパティパネルの開閉。
     PropertiesPanel,
+    /// コマンドとキーの一覧を開く。
+    Help,
     /// 選べる図形をすべて選ぶ（`Session::select_all`。Ctrl+A と同じ）。
     SelectAll,
+    /// 選んだ図形をコピーする（Ctrl+C と同じ）。
+    CopyClip,
+    /// 選んだ図形を切り取る（Ctrl+X と同じ）。
+    CutClip,
+    /// クリップボードの図形を、位置を聞いて貼る（Ctrl+V と同じ）。
+    PasteClip,
+    /// クリップボードの図形を、元の座標に貼る。
+    PasteOriginal,
     /// コンポーネントの編集を終える。
     EndComponentEdit,
     /// ファイル操作。
@@ -1009,9 +1262,15 @@ impl Immediate {
             Self::Undo => "UNDO",
             Self::Redo => "REDO",
             Self::LayerPanel => "LAYER",
+            Self::ShowAllLayers => "LAYON",
             Self::ComponentPanel => "COMPONENTS",
             Self::PropertiesPanel => "PROPERTIES",
+            Self::Help => "HELP",
             Self::SelectAll => "SELECTALL",
+            Self::CopyClip => "COPYCLIP",
+            Self::CutClip => "CUTCLIP",
+            Self::PasteClip => "PASTECLIP",
+            Self::PasteOriginal => "PASTEORIG",
             Self::EndComponentEdit => "ENDCOMP",
             Self::File(a) => a.command_name(),
         }
@@ -1023,7 +1282,8 @@ impl Immediate {
     /// POLYLINE を打っている途中でレイヤパネルを開いても、確定前の図形が消えないように
     /// （AutoCAD の透過コマンドに当たる。ADR-0037 決定 3）。
     ///
-    /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）
+    /// - パネルを開閉するだけのもの（LAYER / COMPONENTS / PROPERTIES）と、一覧の窓（HELP）
+    /// - 印刷（PRINT）。図形を変えない。窓を閉じれば、続きを描ける
     /// - 保存（SAVE / SAVEAS）。図形を変えず、`Ctrl+S` は元から実行中のツールに触れない。
     ///   ボタンだけが中断して選択も外していた（PR #42 の操作レビュー）。確定前の図形
     ///   （打っている途中のポリラインなど）は図面に入っていないので、保存されないのは `Ctrl+S` と同じ
@@ -1031,6 +1291,10 @@ impl Immediate {
     /// UNDO / REDO は、実行中は**そのコマンドの手**に対する操作になる（UNDO は 1 手戻る、REDO は
     /// 「途中ではやり直せない」と案内するだけ。`Session::run_immediate`、ADR-0052）。中断してから
     /// 図面を取り消すと、ボタンに書いてある `Ctrl+Z` や打った `U` と違う結果になる。
+    ///
+    /// LAYON は、レイヤパネルのチェックと同じで、実行中のツールに触れない。
+    ///
+    /// COPYCLIP は選択を写すだけで、図面も実行中のツールも変えない。
     ///
     /// ENDCOMP は編集を終え、NEW / OPEN / 終了は図面を入れ替える（捨てる）ので中断する。
     /// SELECTALL は選択を変える（実行中のツールが前提にしている選択を
@@ -1041,12 +1305,18 @@ impl Immediate {
     pub fn keeps_running_command(self) -> bool {
         match self {
             Self::LayerPanel
+            | Self::ShowAllLayers
             | Self::ComponentPanel
             | Self::PropertiesPanel
+            | Self::Help
             | Self::Undo
             | Self::Redo
-            | Self::File(FileAction::Save | FileAction::SaveAs) => true,
+            | Self::CopyClip
+            | Self::File(FileAction::Save | FileAction::SaveAs | FileAction::Print) => true,
             Self::SelectAll
+            | Self::CutClip
+            | Self::PasteClip
+            | Self::PasteOriginal
             | Self::EndComponentEdit
             | Self::File(FileAction::New | FileAction::Open | FileAction::Quit) => false,
         }
@@ -1153,9 +1423,9 @@ mod tests {
     /// エイリアスにも先頭一致すること。
     #[test]
     fn suggestions_match_prefix_of_alias() {
-        // "PL" は POLYLINE のエイリアス完全一致。
+        // "PL" は POLYLINE のエイリアス完全一致。PRINT のエイリアス PLOT の先頭でもある。
         let names: Vec<_> = suggestions("PL").iter().map(|c| c.name).collect();
-        assert_eq!(names, vec!["POLYLINE"]);
+        assert_eq!(names, vec!["POLYLINE", "PRINT"]);
     }
 
     /// エイリアス完全一致が先頭に来ること。"C" は CIRCLE のエイリアスであり、

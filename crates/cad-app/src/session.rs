@@ -7,19 +7,22 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use cad_core::command::{FollowDimensions, Picked};
+use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
-use cad_core::geom::{Aabb, Line, Point2};
+use cad_core::geom::{Aabb, Gap, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
-use crate::cmdline::dimension::{self, DimKind};
+use crate::cmdline::coord::CoordInput;
+use crate::cmdline::dimension::{self, DimKind, Field};
 use crate::cmdline::keys::DrawingKey;
-use crate::cmdline::{coord, CommandLine, LineKind, Submission};
+use crate::cmdline::{answer_line, calc, coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
+use crate::enclosed::{Enclosed, Tinted};
 use crate::grips::shown::ShownGrips;
 use crate::grips::{self, Grip, GripGroup};
+use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
@@ -27,9 +30,11 @@ use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
 use crate::tools::offset::OffsetCache;
+use crate::tools::paste::CopyBaseTool;
 use crate::tools::text::TextEntry;
 use crate::tools::{
-    self, EntityPreview, Immediate, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings,
+    self, EntityPreview, Immediate, LockedShapes, PreviewCtx, StepInput, StepOutcome, Tool,
+    ToolCtx, ToolSettings,
 };
 use crate::unseen;
 
@@ -42,6 +47,8 @@ pub enum UiAction {
     ToggleComponentPanel,
     /// プロパティパネルの開閉。
     TogglePropertiesPanel,
+    /// コマンドとキーの一覧を開く。
+    OpenHelp,
     /// ファイル操作。
     File(crate::file_ops::FileAction),
 }
@@ -53,11 +60,22 @@ pub enum UiAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickStage {
     /// 待機中、または選択待ち（「オブジェクトを選択」）。拾った図形を選択に足す・外す。
-    Select,
+    Select(LockedShapes),
     /// 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など。`Tool::wants_entity`）。
-    Entity,
+    Entity(LockedShapes),
     /// 点や値の入力待ち。クリックは点としてツールへ渡る。
     Point,
+}
+
+/// 打たれた文字を式として扱った結果（[`Session::settle_sum`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sum {
+    /// 式ではない。ここでは計算しない。
+    NotOne,
+    /// 計算して、答えを履歴に残した。
+    Told,
+    /// 計算できないので断り、文字を入力欄へ戻した。
+    Refused,
 }
 
 /// キャンバスをクリックしたら何が起きるか（[`Session::click_target`]）。
@@ -112,7 +130,7 @@ struct DropNote {
 /// 実行中コマンドが無いときのプロンプト。
 const IDLE_PROMPT: &str = "コマンド:";
 /// 選択待ちのプロンプト。
-const SELECT_PROMPT: &str = "オブジェクトを選択 (Enter で確定):";
+const SELECT_PROMPT: &str = "オブジェクトを選択 [前回の選択(P)/最後の図形(L)] (Enter で確定):";
 
 /// 全選択が効かない段階（点や値の入力中・図形を指す段階）で Ctrl+A を押したときの案内（Issue #74 の 1）。
 ///
@@ -140,11 +158,16 @@ const EDIT_ENDED: &str = "コンポーネントの編集を終えました";
 const EDIT_ENDED_UNTOUCHED: &str = "コンポーネントの編集を終えました（変更はありません）";
 
 mod aim;
-mod dimension_notes;
+mod clipboard;
+pub(crate) mod dimension_notes;
+mod follow_limit;
+pub mod layers;
+mod recall;
 mod steps;
 mod typing;
 
 pub use aim::AimChoice;
+pub use clipboard::Place;
 
 /// コマンドラインとツールの実行状態。
 pub struct Session {
@@ -152,6 +175,8 @@ pub struct Session {
     pub cmdline: CommandLine,
     /// 現在の選択。
     pub selection: Selection,
+    /// 前回の選択（`P`）。コマンドで使ったか、利用者が外したもの。
+    previous: Selection,
     /// 実行中のツール。
     tool: Option<Box<dyn Tool>>,
     /// ツール開始前の選択待ち段階か。
@@ -163,6 +188,16 @@ pub struct Session {
     editing: Option<EditSession>,
     /// 編集に入った・出たの記録。出入りを取り消したときに `editing` も戻す。
     edit_history: EditHistory,
+    /// レイヤを絞る前の表示。絞っている間だけ `Some`。
+    isolation: Option<layers::Isolation>,
+    /// 絞った・戻した記録。取り消したときに `isolation` も戻す。
+    isolations: EditHistory<layers::View>,
+    /// 手で全部を表示して終わった絞り。
+    ended: Vec<layers::Ended>,
+    /// 右クリックのメニューを、ロックした図形の上で開いたときの、そのレイヤ。
+    menu_layer: Option<LayerId>,
+    /// 右クリックのメニューを、選んである図形の上でない所で開いたか。
+    menu_away: bool,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -186,6 +221,10 @@ pub struct Session {
     cursor: Option<Point2>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
+    /// グリッドに合わせる前のカーソル（[`Self::set_toward`]）。
+    toward: Option<Point2>,
+    /// 指している点が、グリッドに吸い付いた点か（[`Self::set_on_grid`]）。
+    is_on_grid: bool,
     /// クリックしたら指すことになる図形と、その位置。
     pointed: Option<(EntityId, Point2)>,
     /// 画面の 1px に当たる図面の長さ。文字の最初の高さを、いまの表示から決めるのに使う。
@@ -211,10 +250,16 @@ pub struct Session {
     foretold: Option<String>,
     /// OFFSET の、最後に求めた形。
     offsets: OffsetCache,
+    /// カーソルの所の、囲まれた所。
+    enclosed: Enclosed,
+    /// HATCH で次に塗る模様。
+    hatch: HatchSettings,
     /// `Shift` を押しているか（[`Self::set_shift`]）。
     shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
     aim: aim::Aim,
+    /// クリップボードへ渡す分。
+    exchange: clipboard::Exchange,
 }
 
 impl Default for Session {
@@ -234,11 +279,17 @@ impl Session {
         Self {
             cmdline,
             selection: Selection::new(),
+            previous: Selection::new(),
             tool: None,
             awaiting_selection: false,
             steps: Vec::new(),
             editing: None,
             edit_history: EditHistory::default(),
+            isolation: None,
+            isolations: EditHistory::default(),
+            ended: Vec::new(),
+            menu_layer: None,
+            menu_away: false,
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -255,9 +306,14 @@ impl Session {
             shown_grips: ShownGrips::default(),
             foretold: None,
             snapped: None,
+            toward: None,
+            is_on_grid: false,
             pointed: None,
             offsets: OffsetCache::default(),
+            enclosed: Enclosed::default(),
+            hatch: HatchSettings::default(),
             shift: false,
+            exchange: clipboard::Exchange::default(),
         }
     }
 
@@ -290,7 +346,8 @@ impl Session {
     #[must_use]
     pub fn prompt(&self) -> String {
         if self.awaiting_selection {
-            return SELECT_PROMPT.to_owned();
+            let own = self.tool.as_ref().and_then(|t| t.selection_prompt());
+            return own.unwrap_or_else(|| SELECT_PROMPT.to_owned());
         }
         if let Some(prompt) = self.aim.prompt() {
             return prompt.to_owned();
@@ -316,6 +373,7 @@ impl Session {
                 .tool
                 .as_ref()
                 .map_or(&[], |t| t.pointer_hints(self.shift)),
+            option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
             click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
@@ -345,10 +403,17 @@ impl Session {
     /// カーソルを図形の点へ吸い付けるか。次の 1 点の決め方（[`aim`]）を選べるのも、この間だけ。
     ///
     /// 名前・式・数値を打つ段階では偽。印を出すと、クリックで決まるように見える。
-    /// クリックで側だけを決める段階でも偽（[`Self::takes_side`]）。
+    /// クリックで側だけを決める段階（[`Self::takes_side`]）と、見る範囲を決める段階
+    /// （[`Tool::frames_view`]）、囲まれた所を指す段階（[`Self::aims_at_region`]）でも偽。
     #[must_use]
     pub fn wants_snap(&self) -> bool {
-        self.takes_point() && !self.takes_side()
+        let frames_view = self.tool.as_ref().is_some_and(|t| t.frames_view());
+        self.takes_point() && !self.takes_side() && !frames_view && !self.aims_at_region()
+    }
+
+    /// 囲まれた所を指す段階か（[`Tool::aims_at_region`]）。
+    pub fn aims_at_region(&self) -> bool {
+        self.takes_point() && self.tool.as_ref().is_some_and(|t| t.aims_at_region())
     }
 
     /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
@@ -386,14 +451,19 @@ impl Session {
         // 終えた図面はファイルと同じ。
         let saved = !doc.is_dirty();
         let untouched = session.leave_untouched(doc);
+        let mut notes = dimension_notes::Notes::default();
         if untouched {
             self.edit_history.undo();
-        } else if let Err(reason) = session.finish(doc) {
-            self.refuse_to_end(&session, &reason, doc);
-            // 編集は続けられるよう、セッションを戻す。
-            self.editing = Some(session);
-            return;
         } else {
+            match session.finish(doc) {
+                Ok(dims) => notes = dims,
+                Err(reason) => {
+                    self.refuse_to_end(&session, &reason, doc);
+                    // 編集は続けられるよう、セッションを戻す。
+                    self.editing = Some(session);
+                    return;
+                }
+            }
             self.edit_history.push(Some(session.clone()), None);
         }
         if saved {
@@ -404,6 +474,7 @@ impl Session {
         } else {
             EDIT_ENDED
         });
+        self.tell_dimensions(notes);
         if let Some(note) = session.moved_to_another_layer(doc) {
             self.cmdline.warn(note);
         }
@@ -417,6 +488,7 @@ impl Session {
     /// 外で選んであった図形が残ると、中身を消すつもりの Delete で、薄く出ている外の図面が消える（ADR-0079）。
     fn leave_selection(&mut self) {
         self.selection.clear();
+        self.previous.clear();
         self.forget_windows();
     }
 
@@ -489,12 +561,37 @@ impl Session {
         // `apply` は消えた図形を選択から外すので、外れた数は適用の前から数える。
         let selected_before = self.selection.len();
         let ids_before = self.selection.to_vec();
+        let layers_before = layers_of(&ids_before, doc);
         // `revalidate` はツールを中断することがあるので、実行中だったかは適用の前に見る。
         let was_idle = self.tool.is_none();
-        self.apply(cmd, name, doc);
+        if self.apply(cmd, name, doc) {
+            self.end_isolation_if_shown(doc);
+        }
         self.revalidate(doc, selected_before);
-        if was_idle && name == MOVE_TO_LAYER_COMMAND {
-            self.note_moved_out(&ids_before, doc);
+        if was_idle && name == MOVE_TO_LAYER_COMMAND && !self.note_moved_out(&ids_before, doc) {
+            self.note_moved(&ids_before, &layers_before, doc);
+        }
+    }
+
+    /// 図形をほかのレイヤへ移したことを言う。
+    ///
+    /// 図形を選んだままレイヤの欄から選ぶと、現在レイヤでなく図形のほうが替わる（ADR-0059 決定 6）。
+    /// 黙って移すと、現在レイヤを替えたつもりの人が気づけない。
+    fn note_moved(&mut self, ids: &[EntityId], before: &[Option<LayerId>], doc: &Document) {
+        let after = layers_of(ids, doc);
+        let moved = after.iter().zip(before).filter(|(a, b)| a != b).count();
+        let layers = doc.layers();
+        let dest = after.first().copied().flatten();
+        let (Some(dest), Some(current)) = (
+            dest.and_then(|id| layers.get(id)),
+            layers.get(layers.current()),
+        ) else {
+            return;
+        };
+        if moved > 0 {
+            // 薄い字だと見落とす。押した一覧は、作図領域ではなくリボンにある（Issue #155）。
+            let note = properties::moved_note(moved, &dest.name, &current.name);
+            self.cmdline.push_line(LineKind::Answer, note);
         }
     }
 
@@ -528,7 +625,9 @@ impl Session {
     /// 「選んだ図形をそのレイヤへ移す」操作は、移した本人にとって図形が消えたように見える。
     /// 移し先のレイヤは、外れた図形がいま居るレイヤから分かる（`MoveEntitiesToLayer` は
     /// 移し先を公開していない）。
-    fn note_moved_out(&mut self, ids_before: &[EntityId], doc: &Document) {
+    ///
+    /// 案内したら `true`。
+    fn note_moved_out(&mut self, ids_before: &[EntityId], doc: &Document) -> bool {
         let dropped: Vec<&Entity> = ids_before
             .iter()
             .filter(|id| !self.selection.contains(**id))
@@ -539,7 +638,7 @@ impl Session {
             .and_then(|e| doc.layers().get(e.layer))
             .filter(|l| l.locked || !l.visible)
         else {
-            return;
+            return false;
         };
         let text = properties::moved_out_note(dropped.len(), dest);
         self.cmdline.info(text.clone());
@@ -548,6 +647,7 @@ impl Session {
             selection_revision: self.selection.revision(),
             text,
         });
+        true
     }
 
     /// 図面が入れ替わった（NEW / OPEN）。前の図面の ID を覚えている状態をすべて捨てる。
@@ -557,11 +657,17 @@ impl Session {
     /// 振り直される）。ADR-0039。
     pub fn document_replaced(&mut self) {
         self.cancel();
+        self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
+        self.previous.clear();
         self.forget_windows();
         self.editing = None;
         self.edit_history = EditHistory::default();
+        self.isolation = None;
+        self.isolations = EditHistory::default();
+        self.ended.clear();
+        self.menu_layer = None;
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
         self.shown_grips.clear();
@@ -580,7 +686,7 @@ impl Session {
     /// - 選択を対象にするツール（MOVE など）の対象がすべて外れたら中断する。
     ///   一部だけ外れたら、残りで続けて外れた数を案内する
     fn revalidate(&mut self, doc: &Document, selected_before: usize) {
-        self.selection.retain_editable(doc);
+        self.retain_choosable(doc);
         let dropped = selected_before.saturating_sub(self.selection.len());
         let Some(tool) = &self.tool else {
             return;
@@ -682,6 +788,34 @@ impl Session {
     /// 作図領域の外なら `None`。毎フレーム呼ぶ。
     pub fn set_cursor(&mut self, cursor: Option<Point2>) {
         self.cursor = cursor;
+        self.toward = cursor;
+    }
+
+    /// グリッドに合わせる**前**の点を、[`Self::set_cursor`] の後に伝える。合わせた後の点が基準点そのものに
+    /// なったときの、向きの控え（[`Self::heading_from`]）。
+    pub fn set_toward(&mut self, toward: Option<Point2>) {
+        self.toward = toward;
+    }
+
+    /// 長さだけを決めたときに、`base` から進む向きの先。見えている線の先と同じ点を使う。グリッドに合わせて
+    /// `base` と重なり、向きが無くなったときだけ、合わせる前の点にする。
+    fn heading_from(&self, base: Point2) -> Option<Point2> {
+        self.cursor.filter(|c| !c.eq_tol(base)).or(self.toward)
+    }
+
+    /// 指している点が、グリッドに吸い付いた点か。吸い付いた先にたまたま図形があっても、点として使う。
+    pub fn set_on_grid(&mut self, is_on_grid: bool) {
+        self.is_on_grid = is_on_grid;
+    }
+
+    /// 長さが、打った値か固定した値で決まっているか（カーソルの位置は、向きか側だけに使う）。
+    #[must_use]
+    pub fn has_set_length(&self) -> bool {
+        let locks = self.cmdline.dimension_locks();
+        let confirms = |t: &dyn Tool| t.click_confirms_typed();
+        locks.is_some_and(|l| l.length.is_some())
+            || (self.typed_value().is_some()
+                && (self.takes_distance() || self.tool.as_deref().is_some_and(confirms)))
     }
 
     /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
@@ -736,6 +870,8 @@ impl Session {
             snapped: self.snapped,
             pointed: self.pointed,
             offsets: &self.offsets,
+            enclosed: &self.enclosed,
+            hatch: self.hatch,
             shift: self.shift,
         }
     }
@@ -754,9 +890,22 @@ impl Session {
         if self.awaiting_selection {
             return Vec::new();
         }
-        let mut shapes = tool.preview(self.aimed(c), &self.ctx(doc));
+        let to = self.aimed(c);
+        let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
+        if self.settings.dimensions_follow && tool.grip().is_some() && follow_limit::is_small(doc) {
+            let changed = tool.grip().map(|g| g.reshaped(to)).unwrap_or_default();
+            let followed = dimensions_after(doc, &changed).into_iter();
+            shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
+        }
         shapes
+    }
+
+    /// ラバーバンドを見せている間、描かない図形（[`Tool::replaced`]）。
+    #[must_use]
+    pub fn replaced(&self, doc: &Document) -> Option<EntityId> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        tool?.replaced(&self.ctx(doc))
     }
 
     /// ラバーバンドといっしょに見せる、位置合わせの線（[`Tool::guides`]）。
@@ -767,6 +916,49 @@ impl Session {
             return Vec::new();
         };
         tool.guides(self.aimed(c), &self.ctx(doc))
+    }
+
+    /// カーソルの所の、囲まれた所を求め直す。[`Self::set_pointed`] の後に毎フレーム呼ぶ。
+    ///
+    /// カーソルが止まるのを待っているなら、あと何秒で求めるかを返す。
+    pub fn follow_region(&self, cursor: Option<Point2>, doc: &Document, now: f64) -> Option<f64> {
+        if !self.aims_at_region() {
+            self.enclosed.clear();
+            return None;
+        }
+        // 図形を指していれば、クリックで決まるのはその図形になる。
+        let cursor = cursor.filter(|_| self.pointed.is_none());
+        self.enclosed.follow(cursor, doc, now)
+    }
+
+    /// 薄く塗って見せる所（[`Tool::tints`]）。
+    #[must_use]
+    pub fn tints(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Tinted> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        tool.map_or_else(Vec::new, |t| t.tints(cursor, &self.ctx(doc)))
+    }
+
+    /// 線が届いていないと分かった所（[`Enclosed::gap`]）。
+    #[must_use]
+    pub fn region_gap(&self) -> Option<Gap> {
+        self.enclosed.gap()
+    }
+
+    /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
+    #[must_use]
+    pub fn uses_hatch_pattern(&self) -> bool {
+        self.tool.as_ref().is_some_and(|t| t.uses_hatch_pattern())
+    }
+
+    /// 塗りの模様。次に塗るまでは、図面の何も変わらない。
+    pub fn hatch_settings_mut(&mut self) -> &mut HatchSettings {
+        &mut self.hatch
+    }
+
+    /// 画面の 1px に当たる図面の長さ。
+    #[must_use]
+    pub fn px_len(&self) -> f64 {
+        self.px_len
     }
 
     /// ラバーバンドの形を決めている、いまの値（[`Tool::readout`]）。
@@ -784,10 +976,12 @@ impl Session {
 
     /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
     pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
-        let ClickTarget::Entity { id, at } = *target else {
-            return None;
-        };
-        self.tool.as_ref()?.entity_note(id, at, &self.ctx(doc))
+        let tool = self.tool.as_ref()?;
+        match target {
+            ClickTarget::Entity { id, at } => tool.entity_note(*id, *at, &self.ctx(doc)),
+            ClickTarget::Select(ids) if self.awaiting_selection => tool.selection_note(ids, doc),
+            _ => None,
+        }
     }
 
     /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
@@ -803,7 +997,11 @@ impl Session {
         match submission {
             Submission::None => {}
             Submission::Cancel => {
-                if !self.drop_aim() {
+                if self.drop_aim() {
+                    // 次の 1 点の決め方だけをやめた。
+                } else if self.tool.as_deref().is_some_and(|t| t.asks_option()) {
+                    self.step_back(doc);
+                } else {
                     self.interrupt(doc);
                 }
             }
@@ -826,6 +1024,53 @@ impl Session {
         }
     }
 
+    /// 打たれた文字が式なら、答えを履歴に残すか、計算できない理由を出して入力欄へ戻す（ADR-0073）。
+    ///
+    /// `field` … 数値が入る欄。答えの行に名前を添える。
+    fn settle_sum(&mut self, text: &str, field: Option<Field>) -> Sum {
+        match self.sum_of(text) {
+            None => Sum::NotOne,
+            Some(Ok(answer)) => {
+                let field = field.filter(|_| calc::number(text).is_some());
+                let name = field.map(|f| self.dimension_kind().name(f));
+                self.cmdline.info(answer_line(name, text, &answer));
+                Sum::Told
+            }
+            Some(Err(why)) => {
+                self.cmdline.error(why);
+                self.cmdline.fill_input(text.to_owned());
+                Sum::Refused
+            }
+        }
+    }
+
+    /// `text` が式で、いまの段階で計算してよければ、答えか、計算できない理由。
+    fn sum_of(&self, text: &str) -> Option<Result<String, String>> {
+        let tool = self.tool.as_deref()?;
+        if self.awaiting_selection || tool.wants_raw_text() || tool.reads_ratio(text) {
+            return None;
+        }
+        // 文字（TEXT）の位置を聞く段階では、`100/200` はこれから置く文字。座標だけを計算する。
+        if tool.keeps_words_as_typed() && !matches!(calc::read_coord(text), Ok(Some(_))) {
+            return None;
+        }
+        calc::answer(text)
+    }
+
+    /// 打ちかけの式の答え。式でなければ（計算できなくても）`None`。
+    #[must_use]
+    pub fn typed_answer(&self) -> Option<String> {
+        self.sum_of(self.cmdline.typed_text()?)?.ok()
+    }
+
+    /// 打った座標。式も、いまの段階で計算してよければ読む。
+    fn typed_coord(&self, text: &str) -> Option<CoordInput> {
+        match self.sum_of(text) {
+            Some(_) => calc::read_coord(text).ok()?.map(|(c, _)| c),
+            None => coord::parse(text),
+        }
+    }
+
     /// 寸法入力の欄で確定された値を点にしてツールへ送る。
     fn handle_dimension(&mut self, values: dimension::DimValues, doc: &mut Document) {
         if let Some(distance) = values.length.filter(|_| self.takes_distance()) {
@@ -837,7 +1082,13 @@ impl Session {
             self.cmdline.error("いまは長さ・角度で点を指定できません");
             return;
         };
-        match dimension::resolve(base, self.cursor, values) {
+        // 角度だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
+        let cursor = if values.length.is_some() {
+            self.heading_from(base)
+        } else {
+            self.cursor
+        };
+        match dimension::resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
             Err(e) => self.cmdline.error(e.message()),
         }
@@ -893,8 +1144,7 @@ impl Session {
         let gripping = self.is_gripping();
         self.stop_tool();
         if !gripping {
-            self.selection.clear();
-            self.forget_windows();
+            self.drop_selection();
         }
     }
 
@@ -929,6 +1179,12 @@ impl Session {
 
     /// 文字列が確定された場合。
     fn handle_text(&mut self, text: &str, doc: &mut Document) {
+        // コマンドの途中でも、中断せずに一覧を出す（名前や文字を打つ段階では、打った文字のまま）。
+        let is_help = || tools::immediate(&coord::normalize_ascii(text)) == Some(Immediate::Help);
+        if !self.wants_raw_text() && is_help() {
+            self.run_immediate(Immediate::Help, doc);
+            return;
+        }
         if self.awaiting_selection {
             // 全選択だけは選択待ちのまま受け付ける（Ctrl+A と同じ。ERASE → SELECTALL → Enter で
             // 全部を消せる）。ほかの文字入力は受け付けない（誤操作を防ぐ）。
@@ -939,8 +1195,11 @@ impl Session {
                 self.select_all(doc);
                 return;
             }
+            if self.handle_recall_word(text, doc) {
+                return;
+            }
             // `U` は最後のクリック・矩形 1 回ぶんを戻す（Ctrl+Z と同じ）。
-            if self.handle_step_word(text, doc) {
+            if self.handle_step_word(text, doc) || self.refuse_zoom_midway(text) {
                 return;
             }
             self.cmdline
@@ -967,7 +1226,14 @@ impl Session {
             }
             // `U` / `UNDO` はどのツールでも「1 手戻る」（ADR-0052）。ツールへは渡さない。
             // 生の文字列を待っている段階（上）では、名前や式の 1 文字なので奪わない。
-            if self.handle_step_word(text, doc) {
+            if self.handle_step_word(text, doc)
+                || self.note_already_selected(text)
+                || self.refuse_zoom_midway(text)
+            {
+                return;
+            }
+            let sum = self.settle_sum(text, self.dimension_base().map(|_| Field::Length));
+            if sum == Sum::Refused {
                 return;
             }
             // 直接距離入力。寸法入力に参加しているツールで数値 1 つだけなら、
@@ -982,7 +1248,7 @@ impl Session {
                 _ => None,
             };
             if let (Some(base), Some(length)) = (self.dimension_base(), number) {
-                match dimension::direct_distance(base, self.cursor, length) {
+                match dimension::direct_distance(base, self.heading_from(base), length) {
                     Ok(p) => self.feed_tool(StepInput::Point(p), doc),
                     Err(e) => self.cmdline.error(e.message()),
                 }
@@ -990,7 +1256,7 @@ impl Session {
             }
             let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
             let as_typed = self.tool.as_deref().is_some_and(as_typed);
-            match Self::interpret(text, self.last_point()) {
+            match Self::interpret(text, self.last_point(), sum == Sum::Told) {
                 Ok(StepInput::Word(_)) if as_typed => {
                     self.feed_tool(StepInput::Word(text.to_owned()), doc);
                 }
@@ -1022,16 +1288,19 @@ impl Session {
     /// - コマンド名 … グリップを取り消して（選択は残して）そのコマンドを始める。リボンと同じ
     /// - それ以外 … 「点を指定するか Esc」
     fn handle_grip_text(&mut self, text: &str, doc: &mut Document) {
+        if self.settle_sum(text, Some(Field::Length)) == Sum::Refused {
+            return;
+        }
         if let (Some(base), dimension::BufferKind::Number(length)) =
             (self.dimension_base(), dimension::classify(text))
         {
-            match dimension::direct_distance(base, self.cursor, length) {
+            match dimension::direct_distance(base, self.heading_from(base), length) {
                 Ok(p) => self.feed_tool(StepInput::Point(p), doc),
                 Err(e) => self.cmdline.error(e.message()),
             }
             return;
         }
-        if let Some(c) = coord::parse(text) {
+        if let Some(c) = self.typed_coord(text) {
             if let Some(p) = c.resolve(self.last_point()) {
                 self.feed_tool(StepInput::Point(p), doc);
                 return;
@@ -1057,8 +1326,16 @@ impl Session {
     ///
     /// 相対座標なのに基準点が無い場合だけはエラーを返す。
     /// ここでキーワード扱いに落とすと「不明なオプション」という的外れな案内になるため。
-    fn interpret(text: &str, last: Option<Point2>) -> Result<StepInput, String> {
-        if let Some(c) = coord::parse(text) {
+    ///
+    /// `calculates` … 式を計算してよいか（[`Self::settle_sum`]）。
+    fn interpret(text: &str, last: Option<Point2>, calculates: bool) -> Result<StepInput, String> {
+        let (coord, number) = if calculates {
+            let coord = calc::read_coord(text)?.map(|(c, _)| c);
+            (coord, calc::number(text))
+        } else {
+            (coord::parse(text), coord::parse_number(text))
+        };
+        if let Some(c) = coord {
             if let Some(p) = c.resolve(last) {
                 return Ok(StepInput::Point(p));
             }
@@ -1066,7 +1343,7 @@ impl Session {
                 return Err("基準となる直前の点がないため、相対座標は使えません".to_owned());
             }
         }
-        if let Some(n) = coord::parse_number(text) {
+        if let Some(n) = number {
             return Ok(StepInput::Number(n));
         }
         Ok(StepInput::Word(
@@ -1169,7 +1446,10 @@ impl Session {
     fn start(&mut self, name: &str, doc: &mut Document) {
         if let Some(cmd) = tools::immediate(name) {
             self.run_immediate(cmd, doc);
-            self.cmdline.remember_command(cmd.name());
+            // 一覧は、途中で見るだけのもの。空の `Enter` で繰り返すのは、その前のコマンド。
+            if cmd != Immediate::Help {
+                self.cmdline.remember_command(cmd.name());
+            }
             return;
         }
 
@@ -1186,11 +1466,20 @@ impl Session {
     /// ツールを実際に走らせる。`start` とパネルからの起動が共有する。
     fn begin_tool(&mut self, tool: Box<dyn Tool>, doc: &mut Document) {
         self.cmdline.dismiss_error();
+        if tool.undoes_isolation() && self.can_restore_layers(doc) {
+            self.restore_layers(doc);
+            return;
+        }
         if let Some(reason) = tool.refusal(&self.ctx(doc)) {
             self.cmdline.error(reason);
             return;
         }
-        self.cmdline.remember_command(tool.name());
+        // LAYISO は、繰り返すと元に戻る。絞った直後の空の Enter で、絞りが解けないように。
+        if tool.name() != layers::ISOLATE {
+            self.cmdline.remember_command(tool.name());
+        }
+        // 開いたままだと、作図領域のクリックが履歴に吸われる。
+        self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
         self.steps.clear();
         self.discarded.clear();
@@ -1211,8 +1500,12 @@ impl Session {
             .as_ref()
             .and_then(|tool| tool.step_from_selection(&self.ctx(doc)))
         {
+            let before = doc.revision();
             self.feed_tool(input, doc);
-            self.steps.clear();
+            // 選んだだけの手には戻らない。図面を変えたなら（HATCH）、そのひとつは取り消せるように残す。
+            if doc.revision() == before {
+                self.steps.clear();
+            }
         }
         self.foretell_unseen(doc);
     }
@@ -1224,6 +1517,10 @@ impl Session {
                 self.ui_actions.push(UiAction::ToggleLayerPanel);
                 return;
             }
+            Immediate::ShowAllLayers => {
+                self.show_all_layers(doc);
+                return;
+            }
             Immediate::ComponentPanel => {
                 self.ui_actions.push(UiAction::ToggleComponentPanel);
                 return;
@@ -1232,8 +1529,28 @@ impl Session {
                 self.ui_actions.push(UiAction::TogglePropertiesPanel);
                 return;
             }
+            Immediate::Help => {
+                self.ui_actions.push(UiAction::OpenHelp);
+                return;
+            }
             Immediate::SelectAll => {
                 self.select_all(doc);
+                return;
+            }
+            Immediate::CopyClip => {
+                self.copy_selection(None, doc);
+                return;
+            }
+            Immediate::CutClip => {
+                self.cut_selection(doc);
+                return;
+            }
+            Immediate::PasteClip => {
+                self.request_paste(Place::Cursor);
+                return;
+            }
+            Immediate::PasteOriginal => {
+                self.request_paste(Place::Original);
                 return;
             }
             Immediate::EndComponentEdit => {
@@ -1274,6 +1591,9 @@ impl Session {
         let groups = selection::whole_groups_of(doc, &self.selection);
         let crossed = selection::groups_of(doc, &self.crossed);
         let mut is_across_edit = false;
+        let layers = doc.layers();
+        let current = layers.get(layers.current()).filter(|l| l.visible);
+        let shown = current.map(|_| layers.current());
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -1287,6 +1607,7 @@ impl Session {
                 if is_across_edit {
                     self.follow_edit_history(cmd);
                 }
+                self.follow_layers(cmd, name, shown, doc);
             }
             // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
             Ok(None) => self.info_once(match cmd {
@@ -1365,6 +1686,9 @@ impl Session {
             StepInput::Number(_) => self.tool.as_ref().is_some_and(|t| t.takes_distance()),
             _ => false,
         };
+        if matches!(input, StepInput::SelectionReady) {
+            self.remember_selection();
+        }
         let is_enter = matches!(input, StepInput::Enter);
         let was_raw = self.wants_raw_text();
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
@@ -1414,6 +1738,12 @@ impl Session {
                 self.tool = Some(tool);
                 self.foretell_unseen(doc);
             }
+            StepOutcome::Answer(text) => {
+                self.cmdline.push_line(LineKind::Answer, text);
+                self.record_step(before, false, doc);
+                self.tool = Some(tool);
+            }
+            StepOutcome::AnswerAndFinish(text) => self.cmdline.push_line(LineKind::Answer, text),
             StepOutcome::ContinueAndTell(note) => {
                 self.cmdline.info(note);
                 self.record_step(before, false, doc);
@@ -1444,6 +1774,16 @@ impl Session {
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
             }
+            StepOutcome::ApplyAndWarn(cmd, note) => {
+                if self.apply_and_tell(cmd, name, None, doc) {
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
+            StepOutcome::ApplyContinueAndWarn(cmd, note) => {
+                if self.apply_and_continue(cmd, tool, before, doc) {
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
             StepOutcome::ApplyContinueAndTell(cmd, note) => {
                 if self.apply_and_continue(cmd, tool, before, doc) {
                     self.cmdline.info(note);
@@ -1459,7 +1799,15 @@ impl Session {
                     }
                 }
             }
+            StepOutcome::ApplyAndSelect(cmd, note) => self.apply_and_select(cmd, name, note, doc),
+            StepOutcome::Copy { base } => self.copy_selection(Some(base), doc),
             StepOutcome::Done(note) => self.cmdline.info(note),
+            StepOutcome::Select(ids, note) => {
+                for id in ids {
+                    self.select_whole(id);
+                }
+                self.cmdline.info(note);
+            }
             StepOutcome::View(action) => {
                 self.view_actions.push(action);
             }
@@ -1469,10 +1817,32 @@ impl Session {
                 self.record_step(before, false, doc);
                 self.tool = Some(tool);
             }
+            StepOutcome::SwitchLayers {
+                command,
+                note,
+                stays,
+            } => {
+                let applied = if stays {
+                    self.apply_and_continue(command, tool, before, doc)
+                } else {
+                    self.apply(command, name, doc)
+                };
+                if applied {
+                    self.selection.retain_editable(doc);
+                    self.cmdline.info(note);
+                }
+            }
+            StepOutcome::IsolateLayers(layers) => {
+                self.isolate_layers(&layers, doc);
+                // 指したロック中の図形を、選んだままにしない。
+                self.selection.retain_editable(doc);
+            }
+            StepOutcome::MakeCurrentLayer(layer) => self.make_current(layer, doc),
             StepOutcome::EditComponent(instance) => {
                 let shown = unseen::Before::new(doc, [instance]);
                 match EditSession::enter(doc, instance) {
-                    Ok(session) => {
+                    Ok(mut session) => {
+                        session.follows = self.settings.dimensions_follow;
                         self.leave_selection();
                         let before = self.editing.replace(session.clone());
                         self.edit_history.push(before, Some(session));
@@ -1510,6 +1880,9 @@ impl Session {
         let applied = self.apply(cmd, tool.name_now(self.shift), doc);
         if applied {
             tool.placed(&shown.created(doc));
+            if tool.uses_hatch_pattern() {
+                self.hatch.keep_spacing(self.px_len);
+            }
             if let Some(new) = scale(doc).filter(|_| scale(doc) != scale_before) {
                 let how = if scale_before.is_none() {
                     "（S で変更）"
@@ -1575,6 +1948,16 @@ impl Session {
         }
     }
 
+    /// 図形に付いてきた・こなかった寸法のことを言う。
+    fn tell_dimensions(&mut self, notes: dimension_notes::Notes) {
+        if let Some(text) = notes.changed {
+            self.cmdline.info(text);
+        }
+        if let Some(text) = notes.left {
+            self.cmdline.warn_moving_down(text);
+        }
+    }
+
     /// 図面へ適用し、できたかを返す。できなければエラーを出す。
     fn apply(
         &mut self,
@@ -1583,24 +1966,9 @@ impl Session {
         doc: &mut Document,
     ) -> bool {
         let follows = self.settings.dimensions_follow;
-        let mut dims = follows.then(|| dimension_notes::Before::new(doc, cmd.as_ref()));
-        let cmd = if follows {
-            let cmd = FollowDimensions::new(cmd);
-            if let Some(dims) = &mut dims {
-                dims.watch(&cmd);
-            }
-            Box::new(cmd)
-        } else {
-            cmd
-        };
-        let applied = match doc.apply(cmd) {
-            Ok(()) => {
-                if let Some(text) = dims.as_ref().and_then(|d| d.changed(doc)) {
-                    self.cmdline.info(text);
-                }
-                if let Some(text) = dims.as_ref().and_then(|d| d.left_behind()) {
-                    self.cmdline.warn_moving_down(text);
-                }
+        let applied = match dimension_notes::apply(doc, cmd, follows) {
+            Ok(notes) => {
+                self.tell_dimensions(notes);
                 true
             }
             Err(e) => {
@@ -1622,10 +1990,12 @@ impl Session {
     /// いまキャンバスをクリックしたら何として扱われるか。
     #[must_use]
     pub fn pick_stage(&self) -> PickStage {
+        let tool = self.tool.as_deref();
+        let locked = tool.map_or(LockedShapes::Skip, |t| t.locked_shapes());
         if !self.wants_point() {
-            PickStage::Select
+            PickStage::Select(locked)
         } else if self.wants_entity() {
-            PickStage::Entity
+            PickStage::Entity(locked)
         } else {
             PickStage::Point
         }
@@ -1655,9 +2025,17 @@ impl Session {
                 return ClickTarget::Grip(g.named(name));
             }
         }
+        let mut pick = |locked| match locked {
+            LockedShapes::Skip => picker.pick(doc, model, pick_tolerance),
+            LockedShapes::Only => picker.pick_locked(doc, model, pick_tolerance),
+            LockedShapes::Also => {
+                let free = picker.pick(doc, model, pick_tolerance);
+                free.or_else(|| picker.pick_locked(doc, model, pick_tolerance))
+            }
+        };
         match self.pick_stage() {
             // 拾えなかったクリックは点のまま渡し、ツール側で案内させる（ADR-0024）。
-            PickStage::Entity => match picker.pick(doc, model, pick_tolerance) {
+            PickStage::Entity(locked) => match pick(locked) {
                 Some(id) => ClickTarget::Entity { id, at: model },
                 None => ClickTarget::Point(model),
             },
@@ -1667,7 +2045,9 @@ impl Session {
             },
             // グループの一員を選んだらグループ全体を対象にする（AutoCAD の既定）。
             // ロック・非表示のレイヤにある一員は入らない（Issue #51）。
-            PickStage::Select => match picker.pick(doc, model, pick_tolerance) {
+            PickStage::Select(locked) => match pick(locked) {
+                // ロックした図形は、グループにかかわらず、それだけ。
+                Some(id) if !selection::is_editable(doc, id) => ClickTarget::Select(vec![id]),
                 Some(id) => ClickTarget::Select(selection::expand_to_group(doc, id)),
                 None => ClickTarget::Nothing,
             },
@@ -1680,7 +2060,9 @@ impl Session {
         // 次の点の決め方を選んでいる間は、点を指すつもりでいる。
         let aims = self.snap_once().is_some() || self.aim.is_between();
         let of_tool = |t: &dyn Tool| t.takes_shapes(self.typed_value());
-        self.wants_snap() && !aims && self.tool.as_deref().is_some_and(of_tool)
+        (self.wants_snap() || self.aims_at_region())
+            && !aims
+            && self.tool.as_deref().is_some_and(of_tool)
     }
 
     /// 点を待っている段階で、図形として使うクリックなら、その図形。
@@ -1691,13 +2073,20 @@ impl Session {
         doc: &Document,
         picker: &mut dyn Picker,
     ) -> Option<EntityId> {
+        if self.is_on_grid {
+            return None;
+        }
         let tool = self.tool.as_deref().filter(|_| self.takes_shapes())?;
         if self.snapped.is_some_and(|kind| !tool.prefers_shape(kind)) {
             return None;
         }
         let ctx = self.ctx(doc);
         let usable = |entity: &Entity| tool.takes_shape(entity, model, &ctx);
-        picker.pick_usable(doc, model, pick_tolerance, &usable)
+        let free = picker.pick_usable(doc, model, pick_tolerance, &usable);
+        free.or_else(|| {
+            let is_wanted = tool.locked_shapes() == LockedShapes::Also;
+            is_wanted.then(|| picker.pick_usable_locked(doc, model, pick_tolerance, &usable))?
+        })
     }
 
     /// `target`（[`Self::click_target`] の結果）をクリックしたら図面がどう変わるか
@@ -1739,7 +2128,7 @@ impl Session {
     /// 左ドラッグを、なぞって指す操作として受け取るか（[`Tool::wants_trace`]）。
     #[must_use]
     pub fn wants_trace(&self) -> bool {
-        self.pick_stage() == PickStage::Entity
+        matches!(self.pick_stage(), PickStage::Entity(_))
             && self.tool.as_ref().is_some_and(|t| t.wants_trace())
     }
 
@@ -1768,8 +2157,7 @@ impl Session {
             ClickTarget::Entity { id, at } => self.feed_tool(StepInput::Entity { id, at }, doc),
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
-                    self.selection.clear();
-                    self.forget_stale_windows();
+                    self.drop_selection();
                 }
             }
             ClickTarget::Select(members) => {
@@ -1830,6 +2218,9 @@ impl Session {
         let number = self.cmdline.typed_number();
         let text = self.cmdline.take_input();
         self.cmdline.push_line(LineKind::Input, format!("> {text}"));
+        if self.settle_sum(&text, None) == Sum::Refused {
+            return;
+        }
         let input = number.map_or(StepInput::Word(text), StepInput::Number);
         self.feed_tool(input, doc);
     }
@@ -1865,6 +2256,9 @@ impl Session {
     /// 図形の上で、それが選択に入っていなければ、選択をその図形（グループならグループ全体）に
     /// **替える**。メニューの「消す」「移動」が、指した図形だけに効くように。選択に入っている
     /// 図形の上と、何も無い所では選択を変えない。
+    ///
+    /// ロックした図形は選べない。何も選んでいないときだけ、そのレイヤをレイヤの操作の対象にする
+    /// （ADR-0071）。選んであるものは残す。線の多い下図の上では、どこで右クリックしても下図に当たる。
     pub fn select_for_menu(
         &mut self,
         model: Point2,
@@ -1872,14 +2266,21 @@ impl Session {
         doc: &Document,
         picker: &mut dyn Picker,
     ) {
+        self.menu_layer = None;
+        self.menu_away = false;
         let Some(id) = picker.pick(doc, model, pick_tolerance) else {
+            self.menu_away = !self.selection.is_empty();
+            if self.selection.is_empty() {
+                let locked = picker.pick_locked(doc, model, pick_tolerance);
+                let entity = locked.and_then(|id| doc.entities().get(id));
+                self.menu_layer = entity.map(|entity| entity.layer);
+            }
             return;
         };
         if self.selection.contains(id) {
             return;
         }
-        self.selection.clear();
-        self.forget_windows();
+        self.drop_selection();
         for member in selection::expand_to_group(doc, id) {
             self.selection.insert(member);
         }
@@ -1979,7 +2380,7 @@ impl Session {
     /// クリックが選択として扱われる段階（[`PickStage::Select`]）と同じ。
     #[must_use]
     pub fn can_select_all(&self) -> bool {
-        self.pick_stage() == PickStage::Select
+        matches!(self.pick_stage(), PickStage::Select(_))
     }
 
     /// 選べる図形をすべて選択に足し、選んだ数を案内する（Ctrl+A / SELECTALL の唯一の入口）。
@@ -2020,7 +2421,7 @@ impl Session {
         true
     }
 
-    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete）を実行する。キーを奪う規則は
+    /// 図面への操作のキー（Ctrl+A / Ctrl+Z / Ctrl+Y / Delete / Ctrl+C など）を実行する。キーを奪う規則は
     /// `cmdline::keys`（持ち主・変換中・モーダル・入力欄が空か）、**効く段階かはここから先**で決める。
     ///
     /// ボタンや打った名前と違い、履歴に入力の行（`> UNDO`）は残さず、空の Enter での再実行の
@@ -2033,6 +2434,17 @@ impl Session {
             DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
             DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
             DrawingKey::Erase => self.erase_selection(doc),
+            DrawingKey::Copy => self.copy_selection(None, doc),
+            DrawingKey::CopyBase => {
+                if self.tool.is_some() {
+                    self.interrupt(doc);
+                }
+                self.begin_tool(Box::new(CopyBaseTool), doc);
+            }
+            // 押し続けると、切り取った直後に「選んでください」と言うことになる。
+            DrawingKey::Cut if self.selection.is_empty() && self.cmdline.is_key_repeat() => {}
+            DrawingKey::Cut => self.cut_selection(doc),
+            DrawingKey::Paste => self.request_paste(Place::Cursor),
         }
     }
 
@@ -2044,10 +2456,12 @@ impl Session {
             return;
         }
         let count = self.selection.len();
+        let kept = selection::kept_note(doc, &self.selection);
         let revision = doc.revision();
         self.tool = Some(Box::new(EraseTool));
         self.feed_tool(StepInput::SelectionReady, doc);
-        if doc.revision() != revision {
+        // 残した一員があれば、数と合わせて ERASE が言っている。
+        if doc.revision() != revision && kept.is_empty() {
             // 打った ERASE と違って履歴に何も残らないので、消した数を残す（画面の外の図形も消える）。
             self.cmdline
                 .info(format!("{count} 個のオブジェクトを消しました"));
@@ -2123,8 +2537,14 @@ impl Session {
     }
 }
 
+/// 図形ごとのレイヤ。無くなっていれば `None`。
+fn layers_of(ids: &[EntityId], doc: &Document) -> Vec<Option<LayerId>> {
+    let layer = |id: &EntityId| doc.entities().get(*id).map(|e| e.layer);
+    ids.iter().map(layer).collect()
+}
+
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
-fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
+pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     let bounds = |entity: &Entity| {
@@ -2163,6 +2583,9 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 }
 
 #[cfg(test)]
+mod calc_tests;
+
+#[cfg(test)]
 mod corner_tests;
 
 #[cfg(test)]
@@ -2184,6 +2607,9 @@ mod grip_tests;
 mod hint_tests;
 
 #[cfg(test)]
+mod layers_tests;
+
+#[cfg(test)]
 mod select_all_tests;
 
 #[cfg(test)]
@@ -2200,7 +2626,7 @@ mod tests {
 
     #[test]
     fn interpret_prefers_coordinates() {
-        match Session::interpret("100,50", None).unwrap() {
+        match Session::interpret("100,50", None, false).unwrap() {
             StepInput::Point(p) => assert!(eq_len(p.x, 100.0) && eq_len(p.y, 50.0)),
             other => panic!("点を期待したが {other:?}"),
         }
@@ -2208,7 +2634,7 @@ mod tests {
 
     #[test]
     fn interpret_resolves_relative_against_last_point() {
-        match Session::interpret("@10,10", Some(point(1.0, 2.0))).unwrap() {
+        match Session::interpret("@10,10", Some(point(1.0, 2.0)), false).unwrap() {
             StepInput::Point(p) => assert!(eq_len(p.x, 11.0) && eq_len(p.y, 12.0)),
             other => panic!("点を期待したが {other:?}"),
         }
@@ -2217,11 +2643,11 @@ mod tests {
     #[test]
     fn interpret_falls_back_to_number_then_word() {
         assert_eq!(
-            Session::interpret("42.5", None),
+            Session::interpret("42.5", None, false),
             Ok(StepInput::Number(42.5))
         );
         assert_eq!(
-            Session::interpret("2p", None),
+            Session::interpret("2p", None, false),
             Ok(StepInput::Word("2P".to_owned()))
         );
     }
@@ -2230,7 +2656,7 @@ mod tests {
     #[test]
     fn interpret_normalizes_fullwidth_keywords() {
         assert_eq!(
-            Session::interpret("２Ｐ", None),
+            Session::interpret("２Ｐ", None, false),
             Ok(StepInput::Word("2P".to_owned()))
         );
     }
@@ -3641,13 +4067,14 @@ mod flow_tests {
 
     /// 交わらない 2 本を指定したらエラーになり、図面は変わらないこと。
     #[test]
-    fn fillet_on_parallel_lines_reports_an_error() {
+    fn chamfer_on_parallel_lines_reports_an_error() {
         let (mut s, mut doc) = setup();
         draw_line(&mut s, &mut doc, "0,0", "10,0");
         draw_line(&mut s, &mut doc, "0,5", "10,5");
 
-        feed(&mut s, &mut doc, "F");
-        feed(&mut s, &mut doc, "R");
+        feed(&mut s, &mut doc, "CHA");
+        feed(&mut s, &mut doc, "D");
+        feed(&mut s, &mut doc, "1");
         feed(&mut s, &mut doc, "1");
         click(&mut s, &mut doc, 5.0, 0.0);
         click(&mut s, &mut doc, 5.0, 5.0);
@@ -5811,8 +6238,8 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、保存の 2 つと、実行中のコマンドの手を
-    /// 相手にする UNDO / REDO（ADR-0052）だけ。
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と、一覧の窓と、
+    /// 実行中のコマンドの手を相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
         let keeping: Vec<_> = tools::COMMANDS
@@ -5827,9 +6254,13 @@ mod ui_start_tests {
                 "UNDO",
                 "REDO",
                 "LAYER",
+                "LAYON",
                 "PROPERTIES",
+                "COPYCLIP",
                 "SAVE",
-                "SAVEAS"
+                "SAVEAS",
+                "PRINT",
+                "HELP"
             ]
         );
     }

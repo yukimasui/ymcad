@@ -44,6 +44,8 @@ use cad_core::command::{MoveEntitiesToLayer, ReplaceGeometries};
 use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
+use crate::hatch_bar;
+use crate::hatch_patterns::HatchPattern;
 use crate::properties::{
     self, fmt_num, fmt_wrap, kind_of, CommonLayer, Editor, Kind, Summary, SummaryCache, BUSY_NOTE,
     EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE, NO_WRAP,
@@ -51,24 +53,23 @@ use crate::properties::{
 use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_dimension;
 use crate::properties_edit::{
-    display_value, edit_number, edit_toggle, loses_closing_arc, parse_number, same_on_screen,
-    Field, Toggle, CLOSING_ARC_LOST,
+    display_value, edit_number, edit_toggle, loses_closing_arc, put_number, read_value,
+    same_on_screen, Field, Toggle, CLOSING_ARC_LOST,
 };
+use crate::properties_narrow;
 use crate::properties_text::{self, ContentField, MIXED};
 use crate::selection::Selection;
 use crate::text_editor;
 use crate::tools::text::align_name;
 
-/// コマンド実行中の案内の色（ステータスバーの「実行中」と同じ琥珀色）。
-pub const BUSY_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc1, 0x07);
-
-/// 選択から外れた案内の色（コマンド実行中の琥珀色とは別にして、状態の案内と区別する）。
+/// 選択から外れた案内の色（薄い文字の、コマンド実行中の案内と区別する）。
 pub const DROP_NOTE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x80, 0xcb, 0xc4);
 
 /// 確定したときの `ReplaceGeometries` の名前（Undo の表示などに出る）。
 pub const EDIT_COMMAND: &str = "PROPERTIES";
 /// 編集できるときに、項目の表の下に出す操作の案内。
-pub const EDIT_HINT: &str = "値はドラッグで増減、クリックで入力（Enter で確定・Esc で取り消し）";
+pub const EDIT_HINT: &str =
+    "値はドラッグで増減、クリックで入力。計算も可（900/2）。Enter で確定・Esc で取り消し";
 /// コンポーネントの編集中、束縛（式）で決まる項目があるときの案内。
 pub const BOUND_NOTE: &str =
     "「←」の付いた値はコンポーネントの式で決まるため表示だけです（ほかの値は変えられます）";
@@ -91,7 +92,7 @@ const SCALE_STEP: f64 = 0.01;
 /// 寸法の見た目の数字のドラッグの速さ [/px]。
 const PAPER_STEP: f64 = 0.05;
 
-/// 値がそろっていない数値の欄の値。欄には「（混在）」と出す。打てない値なので、どの値を打っても
+/// 値がそろっていない数値の欄の値。欄には「（複数）」と出す。打てない値なので、どの値を打っても
 /// 「変わった」と分かり、ドラッグしても変わらない。
 const MIXED_VALUE: f64 = f64::MAX;
 /// 仮の形を出す図形の数の上限（たくさん選んでドラッグしても重くならないように）。
@@ -165,12 +166,12 @@ fn field_text(field: Field, value: f64) -> String {
     }
 }
 
-/// 欄に打たれた値。欄に出ている「（混在）」「なし」は、そのまま確定しても元の値になる。
-fn parse_field(field: Field, text: &str) -> Result<f64, &'static str> {
+/// 欄に打たれた値と、式を計算した値か。欄に出ている「（複数）」「なし」は、そのまま確定しても元の値になる。
+fn parse_field(field: Field, text: &str) -> Result<(f64, bool), String> {
     match text.trim() {
-        MIXED => Ok(MIXED_VALUE),
-        NO_WRAP if field == Field::TextWrapWidth => Ok(0.0),
-        text => parse_number(text),
+        MIXED => Ok((MIXED_VALUE, false)),
+        NO_WRAP if field == Field::TextWrapWidth => Ok((0.0, false)),
+        text => read_value(text),
     }
 }
 
@@ -182,6 +183,8 @@ struct Target<'a> {
     geom: &'a Geometry,
     /// 同じ値にするほかの図形（文字か寸法を複数選んだとき）。
     others: &'a [EntityId],
+    /// 画面の表示で同じに見える値も入れるか（式を打ったとき）。
+    exact: bool,
 }
 
 impl Target<'_> {
@@ -200,8 +203,9 @@ impl Target<'_> {
         let others = self.others.iter();
         let others = others.filter_map(|id| entities.get(*id).map(|e| (*id, &e.geom)));
         let all = std::iter::once((self.id, self.geom)).chain(others);
+        let edit = if self.exact { put_number } else { edit_number };
         let edited = all.take(limit).map(|(id, geom)| {
-            let new = edit_number(geom, field, value)?;
+            let new = edit(geom, field, value)?;
             Ok(new.map(|g| (id, g)))
         });
         edited.filter_map(Result::transpose).collect()
@@ -248,6 +252,8 @@ pub struct PropertiesPanel {
     others: Vec<EntityId>,
     /// このフレームで確定した変更で、画面からは分かりにくく失われたもの。
     lost: Option<&'static str>,
+    /// このフレームで押された「〜だけ」の種類。
+    narrow: Option<Kind>,
 }
 
 impl PropertiesPanel {
@@ -267,6 +273,16 @@ impl PropertiesPanel {
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.discard_edit();
+    }
+
+    /// 選んでいる図形のレイヤと数。何も選んでいなければ `None`。
+    pub fn chosen_layer(
+        &mut self,
+        doc: &Document,
+        selection: &Selection,
+    ) -> Option<(CommonLayer, usize)> {
+        let summary = self.summary.get(doc, selection);
+        summary.layer.map(|layer| (layer, summary.total))
     }
 
     /// 選択の要約を作り直した回数（テスト用）。
@@ -324,6 +340,11 @@ impl PropertiesPanel {
         &self.preview
     }
 
+    /// たたむ。閉じたときと同じに、編集中の値を捨てる。
+    pub fn put_away(&mut self) {
+        self.discard_edit();
+    }
+
     fn discard_edit(&mut self) {
         self.editing = None;
         self.note = None;
@@ -346,15 +367,14 @@ impl PropertiesPanel {
             return commands;
         }
 
-        ui.heading("プロパティ");
-        ui.separator();
-        if input.busy {
+        // 選んだものが無ければ、変えられないと言うまでもない。
+        if input.busy && summary.total > 0 {
             let note = if input.gripping {
                 properties::GRIP_BUSY_NOTE
             } else {
                 BUSY_NOTE
             };
-            ui.colored_label(BUSY_COLOR, note);
+            ui.weak(note);
             ui.separator();
             // 実行中は編集しない。打ちかけの値も残さない（終わった後に古い値で確定しない）。
             self.discard_edit();
@@ -370,48 +390,49 @@ impl PropertiesPanel {
             return commands;
         };
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                show_header(ui, &summary);
-                show_layer_row(
-                    ui,
-                    input.doc,
-                    input.selection,
-                    &summary,
-                    layer,
-                    input.busy,
-                    &mut commands,
-                );
-                ui.separator();
-                let others = texts.as_deref().and_then(|ids| ids.get(1..));
-                let others = others.unwrap_or_default();
-                if self.others != others {
-                    self.others = others.to_vec();
-                    self.discard_edit();
-                }
-                if let Some(ids) = &texts {
-                    let command = self.content.show(ui, input.doc, ids, !input.busy);
-                    commands.extend(command);
-                    if !is_dimension {
-                        show_align_row(ui, input, ids, &mut commands);
-                    }
-                }
-                if summary.total == 1 {
-                    self.show_items(ui, input, last_preview.first(), &mut commands);
-                } else if let Some(ids) = &texts {
-                    let (kind, fields) = if is_dimension {
-                        (Kind::Dimension, COMMON_DIMENSION_FIELDS)
-                    } else {
-                        (Kind::Text, COMMON_TEXT_FIELDS)
-                    };
-                    self.show_common_items(ui, input, ids, kind, &fields, &mut commands);
-                } else {
-                    // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
-                    self.discard_edit();
-                    ui.weak(MULTI_NOTE);
-                }
-            });
+        show_header(ui, &summary);
+        self.narrow = properties_narrow::show(ui, &summary.kinds, !input.busy);
+        show_layer_row(
+            ui,
+            input.doc,
+            input.selection,
+            &summary,
+            layer,
+            input.busy,
+            &mut commands,
+        );
+        ui.separator();
+        let others = texts.as_deref().and_then(|ids| ids.get(1..));
+        let others = others.unwrap_or_default();
+        if self.others != others {
+            self.others = others.to_vec();
+            self.discard_edit();
+        }
+        if let Some(ids) = &texts {
+            let command = self.content.show(ui, input.doc, ids, !input.busy);
+            commands.extend(command);
+            if !is_dimension {
+                show_align_row(ui, input, ids, &mut commands);
+            }
+        }
+        if let [(Kind::Hatch, _)] = summary.kinds[..] {
+            show_pattern_row(ui, input, summary.pattern, &mut commands);
+        }
+        if summary.total == 1 {
+            self.show_items(ui, input, last_preview.first(), &mut commands);
+        } else if let Some(ids) = &texts {
+            let (kind, fields) = if is_dimension {
+                (Kind::Dimension, COMMON_DIMENSION_FIELDS)
+            } else {
+                (Kind::Text, COMMON_TEXT_FIELDS)
+            };
+            self.show_common_items(ui, input, ids, kind, &fields, &mut commands);
+        } else {
+            // 複数選択はレイヤだけ（判断 4）。1 つのときの編集途中の値は持ち越さない。
+            self.discard_edit();
+            ui.weak(MULTI_NOTE);
+        }
+
         commands
     }
 
@@ -462,6 +483,36 @@ fn show_align_row(
             });
             ui.end_row();
         });
+}
+
+/// 模様の見本。押したら、選んでいる塗りを全部その模様にする（1 回の押下 = Undo 1 回）。
+///
+/// `current` は、どれも同じならその模様（[`Summary::pattern`]）。
+fn show_pattern_row(
+    ui: &mut egui::Ui,
+    input: &PanelInput<'_>,
+    current: Option<HatchPattern>,
+    commands: &mut Vec<Box<dyn Command>>,
+) {
+    let ids = input.selection.to_vec();
+    let samples = |ui: &mut egui::Ui| {
+        let row = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(4.0);
+            hatch_bar::samples(ui, current, hatch_bar::SAMPLE)
+        });
+        row.inner
+    };
+    let picked = ui.add_enabled_ui(!input.busy, samples).inner;
+    if let Some(pattern) = picked.filter(|p| Some(*p) != current) {
+        // 模様を変えても、塗りは成り立たなくならない。
+        let command = properties_text::change_all(input.doc, &ids, |g| {
+            if let Geometry::Hatch(h) = g {
+                *h = pattern.replacing(h, input.length_step);
+            }
+        });
+        commands.extend(command.ok().flatten());
+    }
+    ui.separator();
 }
 
 /// グループを選んでいるときの、中の図形の直し方。
@@ -691,6 +742,7 @@ impl PropertiesPanel {
             id,
             geom,
             others: &[],
+            exact: false,
         };
         // ドラッグ中は、表示だけの項目（円の直径・円周、円弧の掃引角・弧長、線分の中点など）も
         // 仮の形から出す。図形は仮の形に変わって見えるのに、数字だけ元のままになるのを防ぐ。
@@ -792,6 +844,7 @@ impl PropertiesPanel {
             id,
             geom: &first.geom,
             others: ids.get(1..).unwrap_or_default(),
+            exact: false,
         };
         let bindings: Vec<EntityBindings> = input.component_edit.map_or_else(Vec::new, |s| {
             let of = |id: &EntityId| EntityBindings::new(s.placement(), s.bindings(doc, *id));
@@ -867,6 +920,7 @@ impl PropertiesPanel {
         let shown = pending.unwrap_or(value);
         let mut v = shown;
         let parse_error = Cell::new(None);
+        let calculated = Cell::new(false);
 
         // ID は並び順ではなく（図形, 項目）で決める。選択が別の図形へ変わったとき、同じ位置の
         // 欄が前の図形の入力中の文字やフォーカスを引き継がない。理由の行が出入りして並びが
@@ -881,9 +935,11 @@ impl PropertiesPanel {
                     .custom_formatter(|n, _| field_text(field, n))
                     // 既定の読み取りは `nan`・`inf` を受け、全角数字を受けない。
                     .custom_parser(|s| {
-                        parse_field(field, s)
+                        let (v, is_sum) = parse_field(field, s)
                             .map_err(|e| parse_error.set(Some(e)))
-                            .ok()
+                            .ok()?;
+                        calculated.set(is_sum);
+                        Some(v)
                     })
                     // 打っている途中の値で図形を変えない。
                     .update_while_editing(false);
@@ -920,7 +976,7 @@ impl PropertiesPanel {
             if self.editing.is_some_and(|e| mine(&e)) {
                 // 数値として読めない・有限でない。値は元のまま。
                 self.end_edit(id, field);
-                self.set_note(id, Key::Number(field), revision, reason.to_owned());
+                self.set_note(id, Key::Number(field), revision, reason);
             }
             return;
         }
@@ -958,8 +1014,14 @@ impl PropertiesPanel {
         }
         if v != shown {
             // Enter かフォーカス外れで、入力欄の文字が値になった。欄に出ていた丸めた値と
-            // 同じに見えるなら、打ち直していない（いまの値のまま）とみなす。
-            let entered = if same_on_screen(v, shown) { shown } else { v };
+            // 同じに見えるなら、打ち直していない（いまの値のまま）とみなす。式は打ち直したもの
+            // （`33.3333` を `100/3` に直す）。
+            let is_same = !calculated.get() && same_on_screen(v, shown);
+            let entered = if is_same { shown } else { v };
+            let target = Target {
+                exact: calculated.get(),
+                ..target
+            };
             self.commit(target, field, entered, commands);
         } else if response.lost_focus() {
             match session.and_then(|e| e.pending) {
@@ -1011,6 +1073,17 @@ impl PropertiesPanel {
     /// 直前の [`Self::show`] で確定した変更で失われたもの（あれば、履歴に出す断り）を取り出す。
     pub fn take_lost(&mut self) -> Option<&'static str> {
         self.lost.take()
+    }
+
+    /// 値を確定できなかった理由（項目の下に出しているもの）。
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        self.note.as_ref().map(|n| n.text.as_str())
+    }
+
+    /// 直前の [`Self::show`] で押された、選択に残す種類を取り出す。
+    pub fn take_narrow(&mut self) -> Option<Kind> {
+        self.narrow.take()
     }
 
     /// ドラッグ中の仮の形を作る。不正な値なら仮の形は出さず、理由を出す。

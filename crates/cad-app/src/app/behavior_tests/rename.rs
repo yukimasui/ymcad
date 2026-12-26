@@ -288,7 +288,7 @@ fn clicking_away_after_typing_tells_that_the_rename_was_dropped() {
             press(&mut h, egui::Key::Escape);
         } else {
             // パネルの見出しをクリックする（作図領域だと窓選択が始まり、案内が混ざる）。
-            let pos = h.get_by_label("レイヤ").rect().center();
+            let pos = h.get_by_label("レイヤパネル").rect().center();
             let button = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,

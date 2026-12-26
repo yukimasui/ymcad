@@ -7,7 +7,7 @@ use cad_core::geom::{Line, Point2};
 use cad_core::snap::SnapKind;
 use cad_core::{Document, Geometry};
 
-use super::{LineKind, Session, StepInput};
+use super::{LineKind, Session, StepInput, Sum};
 use crate::cmdline::coord;
 use crate::snap::SnapOnce;
 use crate::tools;
@@ -309,7 +309,12 @@ impl Session {
             self.step_back(doc);
         } else if self.handle_step_word(text, doc) {
             // `UNDO` と `REDO`。
-        } else if let Some(p) = coord::parse(text).and_then(|c| c.resolve(self.last_point())) {
+        } else if self.settle_sum(text, None) == Sum::Refused {
+            // 理由は出した。
+        } else if let Some(p) = self
+            .typed_coord(text)
+            .and_then(|c| c.resolve(self.last_point()))
+        {
             self.feed_tool(StepInput::Point(p), doc);
         } else {
             self.cmdline.error(NEEDS_POINT);

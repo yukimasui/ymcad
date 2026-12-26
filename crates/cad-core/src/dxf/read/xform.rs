@@ -16,7 +16,7 @@
 use crate::component::{place, Placement};
 use crate::entity::Geometry;
 use crate::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_2pi};
-use crate::geom::{ArcSegment, Point2, Polyline, Vec2, Xline};
+use crate::geom::{ArcSegment, Hatch, HatchFill, HatchLine, Point2, Polyline, Vec2, Xline};
 use crate::text::Text;
 
 /// 円・円弧を楕円へ写すときのポリライン近似の細かさ（半径に対するサジッタの比）。
@@ -274,14 +274,8 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
             m.apply(l.a),
             m.apply(l.b),
         ))),
-        Geometry::Polyline(p) => {
-            // 平らな弧の半径は、弧そのものよりずっと大きい。半径だけを目安にすると弧の高さより
-            // 粗くなってふくらみが消えるので、差し渡しの半分（弧の長さの半分で代える）を上限にする。
-            // 円の半径も差し渡しの半分なので、どの弧も画面いっぱいに見たときの粗さがそろう。
-            let half_size = |a: &ArcSegment| a.radius().min(a.length() / 2.0);
-            let points = p.tessellate_by(|a| half_size(a) * ELLIPSE_SAGITTA_RATIO);
-            Some(Geometry::Polyline(Polyline::new(map(&points), p.closed)))
-        }
+        Geometry::Polyline(p) => Some(Geometry::Polyline(stretched_polyline(p, m))),
+        Geometry::Hatch(h) => stretched_hatch(h, m).map(Geometry::Hatch),
         Geometry::Circle(c) => {
             let pts = c.tessellate(c.radius * ELLIPSE_SAGITTA_RATIO);
             (pts.len() >= 3).then(|| Geometry::Polyline(Polyline::new(map(&pts), true)))
@@ -297,6 +291,35 @@ fn affine_approx(geom: &Geometry, m: Affine) -> Option<Geometry> {
         // DXF から読んだ生の図形に、インスタンス（INSERT は別に扱う）と寸法（線と文字で読む）は無い。
         Geometry::Instance(_) | Geometry::Dimension(_) => None,
     }
+}
+
+fn stretched_polyline(p: &Polyline, m: Affine) -> Polyline {
+    // 平らな弧の半径は、弧そのものよりずっと大きい。半径だけを目安にすると弧の高さより
+    // 粗くなってふくらみが消えるので、差し渡しの半分（弧の長さの半分で代える）を上限にする。
+    // 円の半径も差し渡しの半分なので、どの弧も画面いっぱいに見たときの粗さがそろう。
+    let half_size = |a: &ArcSegment| a.radius().min(a.length() / 2.0);
+    let points = p.tessellate_by(|a| half_size(a) * ELLIPSE_SAGITTA_RATIO);
+    let moved = points.into_iter().map(|q| m.apply(q)).collect();
+    Polyline::new(moved, p.closed)
+}
+
+/// 塗りを、相似でない行列で写す。模様の線は直線のままなので、どれも正確に写せる。
+fn stretched_hatch(hatch: &Hatch, m: Affine) -> Option<Hatch> {
+    let loops = hatch.loops.iter().map(|l| stretched_polyline(l, m));
+    let line = |l: &HatchLine| {
+        let along = m.apply_vec(Vec2::from_angle(l.angle));
+        HatchLine {
+            angle: along.angle(),
+            base: m.apply(l.base),
+            offset: m.apply_vec(l.offset),
+            dashes: l.dashes.iter().map(|d| d * along.len()).collect(),
+        }
+    };
+    let fill = match &hatch.fill {
+        HatchFill::Solid => HatchFill::Solid,
+        HatchFill::Lines(lines) => HatchFill::Lines(lines.iter().map(line).collect()),
+    };
+    Hatch::new(loops.collect(), fill).ok()
 }
 
 /// 文字を、相似でない行列で写す。字を斜めには歪められないので、行の向き・行の長さ・字の高さだけを合わせる。

@@ -163,6 +163,14 @@ const CREATING: &[Case] = &[
         command: "AddLayer",
         build: |_| Box::new(AddLayer::new("壁", AciColor::RED)),
     },
+    // 別の図面から。レイヤ・グループ・定義・図形を 1 つずつ以上作る。
+    Case {
+        command: "PasteEntities",
+        build: |_| {
+            let (source, ids) = drawing_with_everything();
+            Box::new(PasteEntities::new("TEST", &source, &ids, Vec2::new(10.0, 0.0)).unwrap())
+        },
+    },
     // 子が作った物の巻き戻しと、子の順番。アプリの COMPONENT と同じ形。
     Case {
         command: "MacroCommand",
@@ -206,6 +214,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "SetInstanceOverride",
             "SetLayerProperties",
             "StretchEntities",
+            "SwitchLayers",
         ],
     ),
     (
@@ -247,6 +256,29 @@ fn line(x: f64) -> Entity {
 
 fn two_lines(ctx: &mut EditCtx<'_>) -> Vec<EntityId> {
     vec![ctx.add_entity(line(0.0)), ctx.add_entity(line(1.0))]
+}
+
+/// レイヤ・グループ・コンポーネントのある図面と、その図形。
+fn drawing_with_everything() -> (crate::Document, Vec<EntityId>) {
+    let mut doc = crate::Document::new();
+    let mut run = |command: Box<dyn Command>| doc.apply(command).unwrap();
+    run(Box::new(AddLayer::new("壁", AciColor::RED)));
+    let lines = vec![line(0.0), line(1.0)];
+    run(Box::new(DefineComponent::new(
+        "TEST",
+        "扉",
+        Point2::ORIGIN,
+        lines.clone(),
+    )));
+    run(Box::new(AddEntities::many("TEST", lines)));
+    let def = doc.definitions().by_name("扉").unwrap();
+    let wall = doc.layers().by_name("壁").unwrap();
+    doc.apply(Box::new(InsertInstance::new("TEST", def, PLACED, wall)))
+        .unwrap();
+    let ids: Vec<EntityId> = doc.entities().ids().collect();
+    doc.apply(Box::new(CreateGroup::new("TEST", "組", ids.clone())))
+        .unwrap();
+    (doc, ids)
 }
 
 /// 中身が線 2 本のコンポーネントを作り、[`PLACED`] に 1 つ置く。
