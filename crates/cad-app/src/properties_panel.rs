@@ -67,7 +67,7 @@ pub const DROP_NOTE_COLOR: egui::Color32 = egui::Color32::from_rgb(0x80, 0xcb, 0
 pub const EDIT_COMMAND: &str = "PROPERTIES";
 /// 編集できるときに、項目の表の下に出す操作の案内。
 pub const EDIT_HINT: &str =
-    "値はドラッグで増減、クリックで入力。計算も打てます（900/2）。Enter で確定・Esc で取り消し";
+    "値はドラッグで増減、クリックで入力。計算も可（900/2）。Enter で確定・Esc で取り消し";
 /// コンポーネントの編集中、束縛（式）で決まる項目があるときの案内。
 pub const BOUND_NOTE: &str =
     "「←」の付いた値はコンポーネントの式で決まるため表示だけです（ほかの値は変えられます）";
