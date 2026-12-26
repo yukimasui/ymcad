@@ -522,23 +522,29 @@ impl Tool for DimTool {
         match &self.stage {
             Stage::Start { chain: None } => match self.kind {
                 Kind::Radius => {
-                    "半径を付ける円か円弧をクリック [文字(T)/尺度(S)] <Enter で終了>:".to_owned()
+                    "半径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
                 }
                 Kind::Diameter => {
-                    "直径を付ける円か円弧をクリック [文字(T)/尺度(S)] <Enter で終了>:".to_owned()
+                    "直径を付ける円か円弧をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
                 }
                 Kind::Angle => {
-                    "角度の 1 本目の線をクリック [文字(T)/尺度(S)] <Enter で終了>:".to_owned()
+                    "角度の 1 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:".to_owned()
                 }
                 _ => format!(
-                    "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)] <Enter で終了>:"
+                    "測る図形か 1 点目を指定 [点だけ(P)={p}/文字(T)/尺度(S)/文字の位置(L)] <Enter で終了>:"
                 ),
             },
             Stage::Start { chain: Some(_) } => {
-                format!("続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}] <Enter で最初へ>:")
+                format!(
+                    "続く点か図形を指定 [段を重ねる(B)={b}/点だけ(P)={p}/文字の位置(L)] <Enter で最初へ>:"
+                )
             }
-            Stage::Second { .. } => "寸法の 2 点目を指定 [文字(T)/尺度(S)]:".to_owned(),
-            Stage::SecondLine { .. } => "角度の 2 本目の線をクリック [文字(T)/尺度(S)]:".to_owned(),
+            Stage::Second { .. } => {
+                "寸法の 2 点目を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+            }
+            Stage::SecondLine { .. } => {
+                "角度の 2 本目の線をクリック [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+            }
             Stage::Place { target, turn } => {
                 let way = match turn {
                     None => "向きは自動",
@@ -547,22 +553,30 @@ impl Tool for DimTool {
                     Some(Turn::Aligned) => "平行に固定",
                 };
                 match (target, self.kind) {
-                    (Target::Span { on_line: true, .. }, Kind::Any) => format!(
-                        "別の線か位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)]:"
-                    ),
-                    (Target::Span { .. }, Kind::Any) => format!(
-                        "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)]:"
-                    ),
+                    (Target::Span { on_line: true, .. }, Kind::Any) => {
+                        format!(
+                            "別の線か位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)]:"
+                        )
+                    }
+                    (Target::Span { .. }, Kind::Any) => {
+                        format!(
+                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/平行(A)/文字(T)/尺度(S)/文字の位置(L)]:"
+                        )
+                    }
                     (Target::Span { .. }, Kind::Straight) => {
-                        format!("寸法線の位置を指定（{way}） [水平(H)/垂直(V)/文字(T)/尺度(S)]:")
+                        format!(
+                            "寸法線の位置を指定（{way}） [水平(H)/垂直(V)/文字(T)/尺度(S)/文字の位置(L)]:"
+                        )
                     }
                     (Target::Round { .. }, Kind::Any) => {
-                        "寸法の文字の位置を指定 [半径(R)/直径(D)/文字(T)/尺度(S)]:".to_owned()
+                        "寸法の文字を置く点を指定 [半径(R)/直径(D)/文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
                     }
                     (Target::Round { .. }, _) => {
-                        "寸法の文字の位置を指定 [文字(T)/尺度(S)]:".to_owned()
+                        "寸法の文字を置く点を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
                     }
-                    _ => "寸法線の位置を指定 [文字(T)/尺度(S)]:".to_owned(),
+                    _ => {
+                        "寸法線の位置を指定 [文字(T)/尺度(S)/文字の位置(L)]:".to_owned()
+                    }
                 }
             }
             Stage::Template { .. } => {
@@ -581,16 +595,10 @@ impl Tool for DimTool {
     }
 
     fn option_hints(&self) -> &'static [(&'static str, &'static str)] {
-        // プロンプトに足すと、1280 幅で 1 行に収まらない。
+        // 続けて並べる間のプロンプトは、これを足すと 1280 幅で 1 行に収まらない。
         match self.stage {
-            Stage::Start { chain: Some(_) } => {
-                &[("T", "文字"), ("S", "尺度"), ("L", "文字の位置を切り替え")]
-            }
-            Stage::Start { chain: None }
-            | Stage::Second { .. }
-            | Stage::SecondLine { .. }
-            | Stage::Place { .. } => &[("L", "文字の位置を切り替え")],
-            Stage::Template { .. } | Stage::Scale { .. } | Stage::Resize { .. } => &[],
+            Stage::Start { chain: Some(_) } => &[("T", "文字"), ("S", "尺度")],
+            _ => &[],
         }
     }
 
