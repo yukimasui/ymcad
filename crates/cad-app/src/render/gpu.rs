@@ -67,8 +67,11 @@ const MOST_AHEAD: f64 = 1.3;
 const HURRY: u32 = 3;
 /// バッファ 1 つの大きさの上限。GPU の上限（ふつう 256MB）より小さくして、1 度に確保しやすくする。
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
-/// シェーダに渡す値の、`f32` の数。`lines.wgsl` の `View`。
+/// シェーダに渡す値の、`f32` の数と、その後に続く整数の数。`lines.wgsl` の `View`。
 const VIEW_FLOATS: usize = 32;
+const VIEW_TURNS: usize = 16;
+/// 破線の、曲線の始点からの長さの目盛り。1 画素の 2 の何乗分の 1 か。
+const DASH_PX_BITS: i32 = 6;
 
 /// 図面の線を描くための、GPU の側の用意。起動したときに 1 回作る。
 #[derive(Debug)]
@@ -151,9 +154,14 @@ impl Gpu {
                 entry_point: Some("vs_main"),
                 buffers: &[
                     slot(&wgpu::vertex_attr_array![0 => Float32x2]),
-                    slot(
-                        &wgpu::vertex_attr_array![1 => Float32x2, 2 => Unorm8x4, 3 => Uint32, 4 => Float32],
-                    ),
+                    slot(&[
+                        attribute(wgpu::VertexFormat::Float32x2, 0, 1),
+                        attribute(wgpu::VertexFormat::Unorm8x4, 8, 2),
+                        attribute(wgpu::VertexFormat::Uint32, 12, 3),
+                        // 値は、小数としても整数としても読む。
+                        attribute(wgpu::VertexFormat::Float32, 16, 4),
+                        attribute(wgpu::VertexFormat::Uint32, 16, 8),
+                    ]),
                     slot(&[
                         attribute(wgpu::VertexFormat::Float32x2, 0, 5),
                         attribute(wgpu::VertexFormat::Uint32, 12, 6),
@@ -212,7 +220,7 @@ impl Gpu {
     fn slot(&self) -> Slot {
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ymcad view"),
-            size: byte_len(4 * VIEW_FLOATS),
+            size: byte_len(4 * (VIEW_FLOATS + VIEW_TURNS)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -419,6 +427,17 @@ impl Cover {
         (self.scale / ZOOM_LIMIT, self.scale * ZOOM_LIMIT)
     }
 
+    /// 破線の、曲線の始点からの長さを数える目盛り。図面の長さ 1 の、2 の何乗分の 1 か。
+    ///
+    /// どの倍率で描いても、目盛り 1 つは 1 画素の 64 分の 1 より小さい。48 桁で数えるので、始点から 4 兆画素まで
+    /// 正しい。
+    pub fn dash_bits(&self) -> i32 {
+        let (_, most) = self.shown_scales();
+        // `most` は 2 の `exponent` + 1 乗より小さい。
+        let exponent = i32::try_from((most.to_bits() >> 52) & 0x7ff).unwrap_or(0) - 1023;
+        exponent + 1 + DASH_PX_BITS
+    }
+
     /// `vp` で見えている所を、欠けずに描けるか。
     fn can_show(&self, vp: &Viewport) -> bool {
         let (least, most) = self.shown_scales();
@@ -487,6 +506,7 @@ impl GpuLayer {
             ranges: stored.iter().map(|s| s.seen_in(&seen)).collect(),
             stored,
             view: view_floats(vp, self.cover.anchor, ink.pixels_per_point, feathering),
+            turns: turns(vp, self.cover.dash_bits()),
         };
         egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(vp.rect(), lines))
     }
@@ -534,6 +554,24 @@ fn view_floats(
     floats
 }
 
+/// 目盛り 1 つが模様の何周期にあたるかを、線種ごとに。小数点より下 64 桁の、上と下の 32 桁。
+///
+/// 長さ（整数）に掛けると、あふれた桁が何周目か、残りが 1 周の中のどこかになる。
+fn turns(vp: &Viewport, dash_bits: i32) -> [u32; VIEW_TURNS] {
+    let mut turns = [0; VIEW_TURNS];
+    for linetype in points::LINETYPES {
+        let pattern = linetype.dash_pattern_px();
+        let repeats = if pattern.len() == 2 { 2.0 } else { 1.0 };
+        let period = repeats * pattern.iter().sum::<f64>();
+        if period > 0.0 {
+            let turn = points::fixed(vp.scale() / period, 64 - dash_bits);
+            let first = 4 * points::linetype_index(linetype);
+            turns[first..first + 2].copy_from_slice(&points::halves(turn));
+        }
+    }
+    turns
+}
+
 /// egui の描く順の中に差し込む、図面の線。
 struct Lines {
     gpu: Arc<Gpu>,
@@ -542,6 +580,7 @@ struct Lines {
     /// `stored` ごとの、描く組。
     ranges: Vec<Vec<Range<u32>>>,
     view: [f32; VIEW_FLOATS],
+    turns: [u32; VIEW_TURNS],
 }
 
 impl egui_wgpu::CallbackTrait for Lines {
@@ -557,8 +596,9 @@ impl egui_wgpu::CallbackTrait for Lines {
         for (to, pixels) in view.iter_mut().zip(screen.size_in_pixels) {
             *to = px_to_f32(f64::from(pixels)) / screen.pixels_per_point;
         }
-        let bytes = view.map(f32::to_ne_bytes);
-        queue.write_buffer(&self.slot.buffer, 0, bytes.as_flattened());
+        let mut bytes = view.map(f32::to_ne_bytes).as_flattened().to_vec();
+        bytes.extend_from_slice(self.turns.map(u32::to_ne_bytes).as_flattened());
+        queue.write_buffer(&self.slot.buffer, 0, &bytes);
         Vec::new()
     }
 

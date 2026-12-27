@@ -16,9 +16,10 @@ use cad_core::Text;
 use std::f64::consts::TAU;
 use std::ops::Range;
 
-/// 点 1 つの大きさ。位置（`f32` 2 つ）・色・印・値（`f32`）。
+/// 点 1 つの大きさ。位置（`f32` 2 つ）・色・印・値（4 バイト）。
 ///
-/// 値は、破線なら曲線の始点からの長さ、ほかは [`When`] で比べる大きさか黒丸の半径（どれも図面の長さ）。
+/// 値は、[`When`] で比べる大きさか黒丸の半径（図面の長さ。`f32`）。破線なら、曲線の始点からの長さを
+/// [`Cover::dash_bits`] の目盛りで数えた整数の、下の 32 桁。
 pub const BYTES: usize = 20;
 
 /// この点から次の点までは描かない。
@@ -50,6 +51,8 @@ const WHEN_SHIFT: u32 = 12;
 /// 台形の濃さ（[`Shade`]）。7 ビットずつ。
 const SHADE_SHIFT: u32 = 16;
 const SHADE_POWER_SHIFT: u32 = 23;
+/// 破線の、曲線の始点からの長さの、上の 16 桁。台形の濃さと同じ場所を使う。
+const DASH_SHIFT: u32 = 16;
 /// [`Shade::power`] の刻み。
 const SHADE_POWER_STEPS: f64 = 32.0;
 
@@ -120,6 +123,7 @@ pub fn styles() -> String {
         ("SMALL", When::Small.code()),
         ("SHADE_SHIFT", SHADE_SHIFT),
         ("SHADE_POWER_SHIFT", SHADE_POWER_SHIFT),
+        ("DASH_SHIFT", DASH_SHIFT),
     ];
     let mut text = String::new();
     for (name, value) in flags {
@@ -139,6 +143,9 @@ pub fn styles() -> String {
     text += &format!("const MIN_PATTERN_PX = {MIN_PATTERN_PX:?};\n");
     text + &format!("const SHADE_POWER_STEPS = {SHADE_POWER_STEPS:?};\n")
 }
+
+/// 使わない値。
+const NOTHING: [u8; 4] = [0; 4];
 
 /// バッファの頭と終わりに置く、何も描かない点。
 pub const LEAD: [u8; BYTES] = nothing();
@@ -246,15 +253,32 @@ impl Pen {
             | (self.width.code() << WIDTH_SHIFT)
             | (self.when.code() << WHEN_SHIFT)
     }
+}
 
-    /// 点に入れる値。
-    fn value(self, travelled: f32) -> f32 {
-        if self.linetype == LineType::Continuous {
-            self.size
-        } else {
-            travelled
-        }
+/// `v` × 2^`power` の、小数点より下を捨てて、下の 64 桁だけを残した整数。`v` は 0 以上。
+///
+/// 値を小数で渡すと、とても長い破線では、模様の 1 周期より細かい桁が `f32` に残らない。整数の掛け算なら、
+/// あふれた桁（模様の周期の整数倍）が捨てられるだけで、残りの桁は正しい。
+pub fn fixed(v: f64, power: i32) -> u64 {
+    let bits = v.to_bits();
+    let exponent = i32::try_from((bits >> 52) & 0x7ff).unwrap_or(0);
+    if exponent == 0 || exponent == 0x7ff {
+        return 0;
     }
+    let digits = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let up = exponent - 1075 + power;
+    let by = up.unsigned_abs();
+    if up >= 0 {
+        digits.checked_shl(by).unwrap_or(0)
+    } else {
+        digits.checked_shr(by).unwrap_or(0)
+    }
+}
+
+/// 上の 32 桁と、下の 32 桁。
+pub fn halves(v: u64) -> [u32; 2] {
+    let [a, b, c, d, e, f, g, h] = v.to_be_bytes();
+    [[a, b, c, d], [e, f, g, h]].map(u32::from_be_bytes)
 }
 
 /// 台形の濃さ。模様を面で塗るときは、縮小するほど濃くなる（[`cad_core::geom::Hatch::face_percent`]）。
@@ -310,9 +334,10 @@ pub struct Points {
     sagitta: f64,
     /// 描く倍率の範囲。
     scales: (f64, f64),
+    dash_bits: i32,
     piece: Piece,
     /// いま集めている曲線の点と、曲線の始点からの長さ。
-    trace: Vec<(egui::Pos2, f32)>,
+    trace: Vec<(egui::Pos2, f64)>,
     /// `trace` の中の、ひと続きの部分。最後のものは、まだ続くことがある。
     runs: Vec<Range<usize>>,
     travelled: f64,
@@ -326,6 +351,7 @@ impl Points {
             area: cover.area,
             sagitta: cover.sagitta,
             scales: cover.shown_scales(),
+            dash_bits: cover.dash_bits(),
             piece: Piece::default(),
             trace: Vec::new(),
             runs: Vec::new(),
@@ -379,7 +405,7 @@ impl Points {
         let Some(line) = line.clip_to(self.area) else {
             return;
         };
-        let (style, value) = (pen.style(), pen.value(0.0));
+        let (style, value) = self.along(pen, 0.0);
         self.push(line.a, pen.color, style | SEGMENT, value);
         self.push(line.b, pen.color, style | STOP, value);
     }
@@ -460,7 +486,8 @@ impl Points {
                 DimFill::Triangle(corners) => self.triangle(*corners, pen.color),
                 DimFill::Disc(c) => {
                     let radius = px_to_f32(c.radius);
-                    self.push(c.center, pen.color, DISC << SHAPE_SHIFT, radius);
+                    let style = DISC << SHAPE_SHIFT;
+                    self.push(c.center, pen.color, style, radius.to_ne_bytes());
                 }
             }
         }
@@ -473,7 +500,7 @@ impl Points {
             self.segment(line, pen);
         } else if self.area.contains(line.a) {
             let style = pen.style() | (DOT << SHAPE_SHIFT);
-            self.push(line.a, pen.color, style, pen.size);
+            self.push(line.a, pen.color, style, pen.size.to_ne_bytes());
         }
     }
 
@@ -494,10 +521,10 @@ impl Points {
         let style = (TRIANGLE << SHAPE_SHIFT) | (When::Visible.code() << WHEN_SHIFT);
         let size = px_to_f32(bounds.size().len());
         let [a, b, c] = corners;
-        self.push(a, color, STOP, 0.0);
-        self.push(b, color, style, size);
-        self.push(c, color, STOP, 0.0);
-        self.push(c, color, STOP, 0.0);
+        self.push(a, color, STOP, NOTHING);
+        self.push(b, color, style, size.to_ne_bytes());
+        self.push(c, color, STOP, NOTHING);
+        self.push(c, color, STOP, NOTHING);
     }
 
     /// 凸な多角形を塗る。`size` が `when` の間に入るときだけ見える。
@@ -521,7 +548,7 @@ impl Points {
             let four = [seen[0], seen[i], seen[i + 1], seen[(i + 2).min(last)]];
             for (at, corner) in four.into_iter().enumerate() {
                 let style = if at == 1 { style } else { STOP };
-                self.push(corner, color, style, px_to_f32(size));
+                self.push(corner, color, style, px_to_f32(size).to_ne_bytes());
             }
         }
     }
@@ -573,7 +600,7 @@ impl Points {
         }
         let run = self.runs.last_mut().expect("始めてある");
         if run.start == run.end || self.trace[run.end - 1].0 != at {
-            self.trace.push((at, px_to_f32(travelled)));
+            self.trace.push((at, travelled));
             run.end += 1;
         }
     }
@@ -604,7 +631,7 @@ impl Points {
     }
 
     /// 一周して始点へ戻る線。`points` の最後は、最初と同じ点。
-    fn closed(&mut self, points: &mut Vec<(egui::Pos2, f32)>, pen: Pen) {
+    fn closed(&mut self, points: &mut Vec<(egui::Pos2, f64)>, pen: Pen) {
         points.pop();
         let n = points.len();
         if n < 2 {
@@ -619,17 +646,27 @@ impl Points {
             self.open(points, pen);
             return;
         }
-        let (style, color) = (pen.style() | LOOP, pen.color);
-        self.push_at(points[n - 1].0, color, STOP, 0.0);
+        let color = pen.color;
+        self.push_at(points[n - 1].0, color, STOP, NOTHING);
         for (at, travelled) in points.iter() {
-            self.push_at(*at, color, style, pen.value(*travelled));
+            let (style, value) = self.along(pen, *travelled);
+            self.push_at(*at, color, style | LOOP, value);
         }
-        self.push_at(points[0].0, color, STOP, 0.0);
-        self.push_at(points[1].0, color, STOP, 0.0);
+        self.push_at(points[0].0, color, STOP, NOTHING);
+        self.push_at(points[1].0, color, STOP, NOTHING);
+    }
+
+    /// 始点から `travelled` の所の点の、印と値。
+    fn along(&self, pen: Pen, travelled: f64) -> (u32, [u8; 4]) {
+        if pen.linetype == LineType::Continuous {
+            return (pen.style(), pen.size.to_ne_bytes());
+        }
+        let [high, low] = halves(fixed(travelled, self.dash_bits));
+        (pen.style() | (high << DASH_SHIFT), low.to_ne_bytes())
     }
 
     /// 端のある線。来た道をちょうど折り返す点では、2 本に分ける（`curve::add_open` と同じ）。
-    fn open(&mut self, points: &[(egui::Pos2, f32)], pen: Pen) {
+    fn open(&mut self, points: &[(egui::Pos2, f64)], pen: Pen) {
         let mut from = 0;
         for i in 1..points.len().saturating_sub(1) {
             let [a, b, c] = [i - 1, i, i + 1].map(|i| points[i].0);
@@ -641,18 +678,19 @@ impl Points {
         self.strip(&points[from..], pen);
     }
 
-    fn strip(&mut self, points: &[(egui::Pos2, f32)], pen: Pen) {
+    fn strip(&mut self, points: &[(egui::Pos2, f64)], pen: Pen) {
         let Some(last) = points.len().checked_sub(1).filter(|last| *last > 0) else {
             return;
         };
-        let (style, color) = (pen.style(), pen.color);
+        let color = pen.color;
         for (i, (at, travelled)) in points.iter().enumerate() {
             let end = match i {
                 0 => CAP,
                 i if i == last => CAP | STOP,
                 _ => 0,
             };
-            self.push_at(*at, color, style | end, pen.value(*travelled));
+            let (style, value) = self.along(pen, *travelled);
+            self.push_at(*at, color, style | end, value);
         }
         // 直角より鋭い角は、シェーダが切り落とす。その間を埋める。シェーダの丸めで分かれないように、直角を
         // 少し超えるものまで入れる（切り落とさない角なら、間は無い）。
@@ -661,25 +699,26 @@ impl Points {
             let (before, after) = (b - a, c - b);
             let dot = before.dot(after);
             if dot <= 0.0 || dot < 0.001 * before.length() * after.length() {
-                self.push_at(a, color, STOP, 0.0);
-                self.push_at(b, color, style | WEDGE, pen.value(around[1].1));
-                self.push_at(b, color, STOP, 0.0);
-                self.push_at(c, color, STOP, 0.0);
+                let (style, value) = self.along(pen, around[1].1);
+                self.push_at(a, color, STOP, NOTHING);
+                self.push_at(b, color, style | WEDGE, value);
+                self.push_at(b, color, STOP, NOTHING);
+                self.push_at(c, color, STOP, NOTHING);
             }
         }
     }
 
-    fn push(&mut self, at: Point2, color: egui::Color32, style: u32, value: f32) {
+    fn push(&mut self, at: Point2, color: egui::Color32, style: u32, value: [u8; 4]) {
         self.push_at(self.anchor.offset(at), color, style, value);
     }
 
-    fn push_at(&mut self, at: egui::Pos2, color: egui::Color32, style: u32, value: f32) {
+    fn push_at(&mut self, at: egui::Pos2, color: egui::Color32, style: u32, value: [u8; 4]) {
         let mut point = [0; BYTES];
         point[..4].copy_from_slice(&at.x.to_ne_bytes());
         point[4..8].copy_from_slice(&at.y.to_ne_bytes());
         point[8..12].copy_from_slice(&color.to_array());
         point[12..16].copy_from_slice(&style.to_ne_bytes());
-        point[16..].copy_from_slice(&value.to_ne_bytes());
+        point[16..].copy_from_slice(&value);
         self.piece.bytes.extend_from_slice(&point);
     }
 }
@@ -687,6 +726,25 @@ impl Points {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 小さな値では、ふつうの計算と同じ。あふれた桁だけが捨てられる。
+    #[test]
+    fn fixed_points_keep_the_lower_digits() {
+        assert_eq!(fixed(0.0, 9), 0);
+        assert_eq!(fixed(5.75, 0), 5);
+        assert_eq!(fixed(5.75, 2), 23);
+        assert_eq!(fixed(1024.0, -3), 128);
+        assert_eq!(fixed(0.5, 64), 1 << 63);
+        assert_eq!(
+            fixed(3.5, 63),
+            3 << 62 | 1 << 63,
+            "3.5 の、1 の桁から下の半分"
+        );
+        assert_eq!(fixed(1.0, 64), 0);
+        assert_eq!(fixed(1.0, -900), 0);
+        assert_eq!(fixed(f64::INFINITY, 0), 0);
+        assert_eq!(halves(0x0123_4567_89ab_cdef), [0x0123_4567, 0x89ab_cdef]);
+    }
 
     #[test]
     fn letters_change_at_the_same_height_as_in_the_core() {

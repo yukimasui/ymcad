@@ -24,6 +24,8 @@ struct View {
     feather: f32,
     // 線種ごとの、線・隙間・線・隙間の長さ。実線は全部 0。
     patterns: array<vec4f, 4>,
+    // 線種ごとの、破線の長さの目盛り 1 つが模様の何周期か（`gpu.rs` の `turns`）。
+    turns: array<vec4u, 4>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -32,11 +34,13 @@ struct Points {
     @location(1) from_: vec2f,
     @location(2) color: vec4f,
     @location(3) style: u32,
-    // 破線なら、曲線の始点から `from_` までの長さ。ほかは `LIMITS` で比べる大きさか、黒丸の半径（図面の長さ）。
+    // `LIMITS` で比べる大きさか、黒丸の半径（図面の長さ）。破線なら使わない。
     @location(4) value: f32,
     @location(5) to: vec2f,
     @location(6) to_style: u32,
     @location(7) after: vec2f,
+    // `value` と同じ 4 バイト。破線なら、曲線の始点から `from_` までの長さの、下の 32 桁。
+    @location(8) travelled: u32,
 }
 
 struct Shaded {
@@ -48,7 +52,7 @@ struct Shaded {
     @location(2) @interpolate(flat) color: vec4f,
     // 消える所までの幅、線の長さ、手前と先の端が線の端か（1 か 0）。
     @location(3) @interpolate(flat) line: vec4f,
-    // `along` が 0 の所の、模様の始まりからの長さ、画面の座標、進む向き（画素に寄せないなら 0）。
+    // `along` が 0 の所の、模様の始まりからの長さ（1 周期より短い）、画面の座標、進む向き（画素に寄せないなら 0）。
     @location(4) @interpolate(flat) dash: vec3f,
     // 線・隙間・線・隙間の長さ。
     @location(5) @interpolate(flat) pattern: vec4f,
@@ -154,6 +158,26 @@ fn shade_of(style: u32, value: f32) -> f32 {
     }
     let grown = percent * pow(MIN_PATTERN_PX / (value * view.scale), power);
     return clamp(floor(grown), 25.0, 50.0) / 100.0;
+}
+
+// 掛けた答えの、上の 32 桁。
+fn high_half(a: u32, b: u32) -> u32 {
+    let low = (a & 0xffffu) * (b & 0xffffu);
+    let one = (a >> 16u) * (b & 0xffffu) + (low >> 16u);
+    let other = (a & 0xffffu) * (b >> 16u) + (one & 0xffffu);
+    return (a >> 16u) * (b >> 16u) + (one >> 16u) + (other >> 16u);
+}
+
+// 破線の `from_` が、模様の始まりからどれだけ進んだ所か。1 周期より短い。
+//
+// 始点からの長さは何億画素にもなり、`f32` で掛けると、模様より細かい桁が残らない。整数で掛けて、何周目かの桁は
+// あふれさせて捨てる。
+fn dash_start(points: Points) -> f32 {
+    let linetype = (points.style >> LINETYPE_SHIFT) & 3u;
+    let turn = view.turns[linetype];
+    let part = points.travelled * turn.x + high_half(points.travelled, turn.y)
+        + (points.style >> DASH_SHIFT) * turn.y;
+    return f32(part) / 4294967296.0 * dot(view.patterns[linetype], vec4f(1.0));
 }
 
 // 線のほかの形。
@@ -271,7 +295,7 @@ fn vs_main(@builtin(vertex_index) corner: u32, points: Points) -> Shaded {
         out.position = on_screen(view.at + start + tip * outside * out.across);
         out.line = vec4f(outer, 0.0, 0.0, 0.0);
         out.pattern = view.patterns[(points.style >> LINETYPE_SHIFT) & 3u];
-        out.dash.x = points.value * view.scale;
+        out.dash.x = dash_start(points);
         return out;
     }
     let a = start + step * part.x;
@@ -368,7 +392,7 @@ fn vs_main(@builtin(vertex_index) corner: u32, points: Points) -> Shaded {
     out.along = dot(p - view.at - a, own);
     let caps = vec2f(f32(starts_here && !is_thin), f32(ends_here && !is_thin));
     out.line = vec4f(outer, distance(a, b), caps);
-    out.dash.x = points.value * view.scale + part.x * length(step);
+    out.dash.x = dash_start(points) + part.x * length(step);
     return out;
 }
 

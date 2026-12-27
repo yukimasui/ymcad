@@ -317,6 +317,16 @@ fn save(before: &Picture, after: &Picture, name: &str) {
     writer.write_image_data(&bytes).expect("書ける");
 }
 
+fn add_layer(doc: &mut Document, row: u8, linetype: LineType) -> LayerId {
+    let color = AciColor(row + 1);
+    doc.apply(Box::new(AddLayer::new(format!("L{row}"), color)))
+        .expect("足せる");
+    let layer = doc.layers().iter().last().expect("足した").0;
+    doc.apply(Box::new(SetLayerProperties::new(layer).linetype(linetype)))
+        .expect("変えられる");
+    layer
+}
+
 /// 線種の違う 4 枚のレイヤに、いろいろな長さと向きの線と曲線を置いた図面。
 fn all_linetypes(offset: Vec2, size: f64) -> Document {
     let mut doc = Document::new();
@@ -329,12 +339,7 @@ fn all_linetypes(offset: Vec2, size: f64) -> Document {
         LineType::Hidden,
     ];
     for (row, linetype) in (0_u8..).zip(kinds) {
-        let color = AciColor(row + 1);
-        doc.apply(Box::new(AddLayer::new(format!("L{row}"), color)))
-            .expect("足せる");
-        let layer = doc.layers().iter().last().expect("足した").0;
-        doc.apply(Box::new(SetLayerProperties::new(layer).linetype(linetype)))
-            .expect("変えられる");
+        let layer = add_layer(&mut doc, row, linetype);
         for geom in shapes(f64::from(row), &mut rng) {
             entities.push(Entity::new(moved(geom, offset, size), layer));
         }
@@ -439,6 +444,54 @@ fn lines_and_curves_on_the_gpu_look_the_same() {
             }
             let name = format!("kinds_{pixels_per_point}_{zoom}_{}", center.y);
             both.compare(scene, &name);
+        }
+    }
+}
+
+/// 始点からとても長い破線の曲線を、大きく拡大しても、模様が欠けない。パンの途中で点を作り直しても、模様が飛ばない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn dashes_far_along_a_curve_on_the_gpu_stay_in_place() {
+    for (radius, zoom) in [(1e4, 1.0), (1e6, 1.0), (1e6, 100.0), (1e8, 10.0)] {
+        // 真ん中の少し上を、線種ごとに 1 本ずつ通る。
+        let mut doc = Document::new();
+        for (row, linetype) in (0_u8..).zip([LineType::Dashed, LineType::Center, LineType::Hidden])
+        {
+            let layer = add_layer(&mut doc, row, linetype);
+            let center = Point2::new(0.0, f64::from(row) * 40.0 / zoom - radius);
+            // いちばん上は、始点から 4 分の 3 周した所。
+            let arc = Arc::new(center, radius, TAU / 2.0, TAU * 0.4);
+            doc.apply(Box::new(AddEntities::many(
+                "TEST",
+                vec![Entity::new(Geometry::Arc(arc), layer)],
+            )))
+            .expect("足せる");
+        }
+        let mut both = Both::new(doc, 1.0);
+        let mut scene = Scene::new(Point2::new(0.0, 40.0 / zoom), zoom);
+        let background = scene.background;
+        both.shared.borrow_mut().scene = scene.clone();
+        let name = format!("long_dashes_{radius}_{zoom}");
+        let before = both.picture(Way::Before);
+        let real = both.picture(Way::Real);
+        save(&before, &real, &name);
+        let found = difference(&before, &real, background);
+        assert!(found.share < 0.01, "{name}: {found:?}");
+        // 作り直さずに済む分ずつ動かし、そこで作り直したものと比べる。
+        for step in 1..4 {
+            scene.vp.look_at(
+                Point2::new(f64::from(step) * 380.3 / zoom, 40.0 / zoom),
+                zoom,
+            );
+            both.shared.borrow_mut().scene = scene.clone();
+            let count = |both: &Both| both.shared.borrow().kept.on_gpu().made;
+            let made = count(&both);
+            let kept = both.picture(Way::Real);
+            assert_eq!(count(&both), made, "作り直してしまった");
+            both.picture(Way::Before);
+            let fresh = both.picture(Way::Real);
+            let found = difference(&kept, &fresh, background);
+            assert!(found.share < 0.01, "{name}、{step} 回目: {found:?}");
         }
     }
 }
