@@ -174,6 +174,17 @@ impl DimKind {
         self.resolve(base, Some(cursor), locks)
     }
 
+    /// 点を決められなかった理由の文。辺から測る「距離」では、辺に沿って動かしても向きは決まらない。
+    #[must_use]
+    pub fn explain(self, why: DimError) -> &'static str {
+        match (self, why) {
+            (Self::Distance, DimError::NoDirection) => {
+                "向きが決まりません。カーソルを作図領域の上で辺から離してください"
+            }
+            _ => why.message(),
+        }
+    }
+
     /// ラバーバンドの先。[`Self::constrain`] と同じ点で、決まらないときは基点に縮める。
     ///
     /// カーソルの位置のまま描くと「クリックすればそこに入る」と見えるが、実際には

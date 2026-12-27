@@ -1423,7 +1423,7 @@ impl Session {
         };
         match self.dimension_kind().resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-            Err(e) => self.cmdline.error(e.message()),
+            Err(e) => self.cmdline.error(self.dimension_kind().explain(e)),
         }
     }
 
@@ -1644,7 +1644,7 @@ impl Session {
         {
             match dimension::direct_distance(base, self.heading_from(base), length) {
                 Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-                Err(e) => self.cmdline.error(e.message()),
+                Err(e) => self.cmdline.error(self.dimension_kind().explain(e)),
             }
             return;
         }

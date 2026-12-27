@@ -2161,7 +2161,10 @@ impl CadApp {
                 &mut self.doc,
                 self.hover.picker(),
             ),
-            Err(e) => self.session.cmdline.error(e.message()),
+            Err(e) => {
+                let why = self.session.dimension_kind().explain(e);
+                self.session.cmdline.error(why);
+            }
         }
         self.snap.release();
     }
