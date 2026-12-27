@@ -17,7 +17,9 @@ use egui_kittest::Harness;
 use super::basic_keys::{ctrl_z, hold, CTRL};
 use super::context_menu::button;
 use super::redo_ids::run;
-use super::{app_with_dynamic, click, frame, hover, press, settle, type_text, CadApp, P1};
+use super::{
+    app_with_dynamic, click, frame, hover, key_with, press, settle, type_text, CadApp, P1,
+};
 use crate::properties_panel::STALE_NOTE;
 use crate::render::PREVIEW_COLOR;
 
@@ -419,12 +421,64 @@ fn undo_while_pulling_only_drops_the_pull() {
             assert_eq!(h.state().doc.entities().len(), 1, "{what}: 1 手戻る");
         }
     }
-    // 押しただけで、まだ引いていなければ、見えているものが無いので、いつもどおり戻す。
-    let (mut h, _) = placed(true);
-    let from = field(&h, false);
-    pull(&mut h, from, 0);
-    ctrl_z(&mut h);
-    assert_eq!(h.state().doc.entities().len(), 1);
+    // 押しただけで、まだ値が変わっていなければ、見えているものが無いので、いつもどおり戻す。
+    for slides in [false, true] {
+        let (mut h, ids) = placed(true);
+        let from = field(&h, slides);
+        if slides {
+            // つまみを、押す所まで持ってくる。
+            click(&mut h, from);
+            settle(&mut h);
+        }
+        let (start, before) = (drawn(&h, &ids), depth(&h));
+        pull(&mut h, from, 0);
+        settle(&mut h);
+        assert_eq!(drawn(&h, &ids), start, "前提: {slides}");
+        ctrl_z(&mut h);
+        assert_eq!(depth(&h), before - 1, "{slides}");
+    }
+}
+
+/// `Ctrl+Z` とボタンを離すのが同じフレームに届いても、どちらが先でも、前の作業は残る。
+#[test]
+fn undo_in_the_frame_of_the_release_only_drops_the_pull() {
+    for slides in [false, true] {
+        for undo_first in [false, true] {
+            let what = format!("{slides} {undo_first}");
+            let (mut h, ids) = placed(true);
+            let start = drawn(&h, &ids);
+            let revision = h.state().doc.revision();
+            let from = field(&h, slides);
+            let at = pull(&mut h, from, 5);
+            assert_ne!(drawn(&h, &ids), start, "前提: {what}");
+            let mut events = Vec::from(key_with(egui::Key::Z, CTRL));
+            let up = button(at, PRIMARY, false);
+            events.insert(if undo_first { 2 } else { 0 }, up);
+            frame(&mut h, events);
+            settle(&mut h);
+            assert_eq!(h.state().doc.revision(), revision, "{what}");
+            assert_eq!(drawn(&h, &ids), start, "{what}");
+            assert!(h.query_by_label(STALE_NOTE).is_none(), "{what}");
+        }
+    }
+}
+
+/// 値を引いたままでも、名前を打つ段階の `U` は名前。
+#[test]
+fn a_part_can_be_named_u_while_pulling() {
+    for dynamic in [true, false] {
+        let (mut h, ids) = placed(dynamic);
+        let start = drawn(&h, &ids);
+        run(&mut h, "B");
+        run(&mut h, "0,0");
+        assert!(h.state().session.wants_raw_text(), "前提: 名前待ち");
+        let from = field(&h, false);
+        pull(&mut h, from, 5);
+        assert_ne!(drawn(&h, &ids), start, "前提");
+        run(&mut h, "U");
+        let made = h.state().doc.definitions().by_name("U");
+        assert!(made.is_some(), "動的入力 {dynamic}");
+    }
 }
 
 /// 引いている間に図面が変わったら、値を入れずに理由を出す。引いていた図形が消えたら、残りにも入れない。図面が

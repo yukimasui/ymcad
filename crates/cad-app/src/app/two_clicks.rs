@@ -90,11 +90,11 @@ impl CadApp {
 
     /// パネルの値を引いている途中の「元に戻す」は、`Esc` と同じく引くのだけをやめる。やめたら `true`。
     ///
-    /// 押しただけで、まだ引いていなければ、いつもどおり図面を戻す。
+    /// 押しただけで、まだ値が変わっていなければ、いつもどおり図面を戻す。ボタンをいま押しているかでは見ない。
+    /// 離した知らせが同じフレームに届いても、値を入れるのはこの後。
     pub(super) fn drop_pulled_value(&mut self, ctx: &egui::Context) -> bool {
         let is_pulling = self.is_value_held
-            && ctx.dragged_id().is_some()
-            && ctx.input(|i| i.pointer.primary_down());
+            && (self.component_panel.has_pulled() || self.properties_panel.has_pulled());
         if is_pulling {
             // 打った `U` は、パネルを描いた後に来ることがある。egui の知らせを待たせず、ここで捨てる。
             ctx.stop_dragging();

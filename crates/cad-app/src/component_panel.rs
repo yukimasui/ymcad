@@ -681,6 +681,14 @@ impl ComponentPanel {
         std::mem::take(&mut self.is_held)
     }
 
+    /// 引いて変えた、まだ入れていない値があるか。スライダーは、押しただけで引き始めになるので、値で見る。
+    #[must_use]
+    pub fn has_pulled(&self) -> bool {
+        let draft = &self.draft;
+        self.pulling.as_ref().is_some_and(|p| p.value.is_some())
+            || draft.pulled_from.is_some_and(|from| from != draft.number)
+    }
+
     /// 引いている値を捨てる（途中の「元に戻す」、たたむ・閉じる）。離しても入らない。
     pub fn drop_pull(&mut self) {
         self.pulling = None;

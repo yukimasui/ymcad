@@ -393,6 +393,12 @@ impl PropertiesPanel {
         self.discard_edit();
     }
 
+    /// 値の欄を引いて（か、矢印キーで）変えた、まだ入れていない値があるか。
+    #[must_use]
+    pub fn has_pulled(&self) -> bool {
+        self.editing.is_some_and(|e| e.pending.is_some())
+    }
+
     /// 引いている値を捨てる（途中の「元に戻す」）。離しても入らない。
     pub fn drop_pull(&mut self) {
         self.discard_edit();
