@@ -232,6 +232,15 @@ fn a_pattern_of_lines_drawn_apart_is_not_told() {
         let told = vec![10.0; 2 * usize::from(few)];
         assert_widths(&joints(few, 10.0), (3990.0, 5.0), &told);
     }
+    // 片方の端だけが離れた目地。離れた端が 12 までなら出す。
+    let one_end = |count: u8| {
+        let pitch = 4000.0 / f64::from(count + 1);
+        let at = |i| pitch * f64::from(i);
+        let joint = |i| line(at(i), 0.0, at(i), 2990.0);
+        [vec![room()], (1..=count).map(joint).collect()].concat()
+    };
+    assert_widths(&one_end(12), (3990.0, 5.0), &[10.0; 12]);
+    assert_widths(&one_end(13), (3990.0, 5.0), &[]);
     // 線の間隔が、すき間より狭い。
     let comb = (1..1000).map(|i| line(4.0 * f64::from(i), 0.0, 4.0 * f64::from(i), 2990.0));
     let comb = [vec![room()], comb.collect()].concat();
