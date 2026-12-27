@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use joint::{Joint, Spots};
+use joint::{Corner, Joint, Spots};
 
 use super::{Command, EditCtx};
 use crate::component::{referenced_definitions, resolve, DefinitionId, DefinitionTable};
@@ -303,8 +303,8 @@ struct Marks {
     points: Vec<(Point2, bool)>,
     /// 円（円弧も）の中心と半径。
     circles: Vec<Option<(Point2, f64)>>,
-    /// ポリラインの区間ごとの、両隣の辺を延ばした交点と、その区間が丸め・面取りか（[`joint`]）。
-    corners: Vec<Option<(Point2, bool)>>,
+    /// ポリラインの区間ごとの、両隣の辺が作る角。
+    corners: Vec<Option<Corner>>,
     /// 配置の中身。ばらばらの線でできた角を探すのに使う。
     parts: Vec<Geometry>,
 }
@@ -362,7 +362,8 @@ impl Marks {
     /// 測れる点。元の角も入る。
     fn still_points(&self) -> impl Iterator<Item = Point2> + '_ {
         let points = self.points.iter().filter(|p| p.1).map(|p| p.0);
-        let corners = self.corners.iter().flatten().filter(|c| c.1).map(|c| c.0);
+        let corners = self.corners.iter().flatten();
+        let corners = corners.filter(|c| c.is_cut).map(|c| c.at);
         let joints = Joint::among(self.parts.iter().enumerate());
         points
             .chain(corners)
@@ -410,12 +411,13 @@ impl Change {
                 .circles
                 .extend(circles.filter_map(|(old, new)| Some(((*old)?, *new))));
             for (old, new) in old.corners.iter().zip(&new.corners) {
-                if let Some((at, true)) = old {
-                    change.add_corner(*at, new.map(|(p, _)| p));
+                if let Some(old) = old.filter(|c| c.is_cut) {
+                    change.add_corner(old.at, old.now(new.as_ref()));
                 }
             }
             for joint in Joint::among(old.parts.iter().enumerate()) {
-                change.add_corner(joint.at, joint.now(|i| new.parts.get(i)));
+                let lines = joint.lines(&|i| old.parts.get(i));
+                change.add_corner(joint.at, joint.now(&|i| new.parts.get(i), lines));
             }
         } else {
             let has = |p: Point2| new.points.iter().any(|(q, is_on)| *is_on && q.eq_tol(p));

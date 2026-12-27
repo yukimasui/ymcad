@@ -30,8 +30,41 @@ fn is_tangent((p, u): Ray, center: Point2) -> bool {
     eq_len(u.dot(p - center), 0.0)
 }
 
-/// ポリラインの区間ごとの、両隣の辺を延ばした交点と、その区間が丸め・面取りか。
-pub(super) fn corners(p: &Polyline) -> Vec<Option<(Point2, bool)>> {
+/// 角を作る辺の、角へ向かう向きと長さ。
+type Side = (Vec2, f64);
+
+/// `new` が、`old` と同じ向きの辺か。長さは見ない。
+fn is_parallel((old, _): Side, (new, len): Side) -> bool {
+    eq_len(old.cross(new) * len, 0.0)
+}
+
+/// ポリラインの区間 1 つの両隣の辺が作る、元の角。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Corner {
+    /// 両隣の辺を延ばした交点。
+    pub at: Point2,
+    /// 間の区間が、丸めか面取りか。
+    pub is_cut: bool,
+    /// 間の区間が弧なら、両隣になめらかにつながっているか。
+    is_smooth: bool,
+    sides: [Side; 2],
+}
+
+impl Corner {
+    /// 形を変えた後の角 `new` の場所。元の角とみなせなくなったら `None`。
+    ///
+    /// 弧の端だけを引くと、辺が傾いて弧と折れてつながる。延ばした交点は、触っていない辺の寸法まで変える所へ動く。
+    /// 辺が向きを変えずにずれただけなら、弧が折れていても、測りたい外形は決まる。
+    pub(super) fn now(&self, new: Option<&Self>) -> Option<Point2> {
+        let new = new?;
+        let mut sides = self.sides.iter().zip(&new.sides);
+        let is_corner = new.is_smooth || sides.all(|(old, new)| is_parallel(*old, *new));
+        (is_corner || new.at.eq_tol(self.at)).then_some(new.at)
+    }
+}
+
+/// ポリラインの区間ごとの、両隣の辺が作る角。
+pub(super) fn corners(p: &Polyline) -> Vec<Option<Corner>> {
     let segments: Vec<Segment> = p.segments().collect();
     let n = segments.len();
     let corner = |i: usize| {
@@ -45,13 +78,18 @@ pub(super) fn corners(p: &Polyline) -> Vec<Option<(Point2, bool)>> {
             (after.start(), after.start_direction()? * -1.0),
         ];
         let (at, is_ahead) = crossing(rays[0], rays[1])?;
-        let is_joined = match &segments[i] {
+        let is_arc = |s: &Segment| matches!(s, Segment::Arc(_));
+        let is_smooth = match &segments[i] {
             Segment::Arc(a) => rays.iter().all(|r| is_tangent(*r, a.center())),
-            Segment::Line(_) => [before, after]
-                .iter()
-                .all(|s| matches!(s, Segment::Line(_))),
+            Segment::Line(_) => true,
         };
-        Some((at, is_ahead && is_joined))
+        let is_chamfer = !is_arc(before) && !is_arc(after);
+        Some(Corner {
+            at,
+            is_cut: is_ahead && is_smooth && (is_arc(&segments[i]) || is_chamfer),
+            is_smooth,
+            sides: [(rays[0].1, before.length()), (rays[1].1, after.length())],
+        })
     };
     (0..n).map(corner).collect()
 }
@@ -190,16 +228,39 @@ impl<K: Copy + Ord> Joint<K> {
         joints
     }
 
-    /// 形が変わった後の、2 本の辺を延ばした交点。つながりが切れたか、平行になったら `None`。
-    pub(super) fn now<'a>(&self, get: impl Fn(K) -> Option<&'a Geometry>) -> Option<Point2> {
+    /// 形が変わった後の、2 本の辺を延ばした交点。`old` は変える前の 2 本。
+    ///
+    /// つながりが切れたか、平行になったら `None`。弧と折れてつながったときは、[`Corner::now`] と同じ。
+    pub(super) fn now<'a>(
+        &self,
+        get: &impl Fn(K) -> Option<&'a Geometry>,
+        old: [Option<Line>; 2],
+    ) -> Option<Point2> {
         let [a, b] = self.sides;
-        let ray = |(key, is_end): (K, bool)| ray(as_line(get(key)?)?, is_end);
-        let (one, other) = (ray(a)?, ray(b)?);
-        let [start, end] = ends(get(self.via)?)?;
-        if !one.0.eq_tol(start) || !other.0.eq_tol(end) {
+        let of = |(key, is_end): (K, bool)| ray(as_line(get(key)?)?, is_end);
+        let rays = [of(a)?, of(b)?];
+        let via = get(self.via)?;
+        let [start, end] = ends(via)?;
+        if !rays[0].0.eq_tol(start) || !rays[1].0.eq_tol(end) {
             return None;
         }
-        crossing(one, other).map(|(at, _)| at)
+        let (at, _) = crossing(rays[0], rays[1])?;
+        let is_smooth = match via {
+            Geometry::Arc(arc) => rays.iter().all(|r| is_tangent(*r, arc.center)),
+            _ => true,
+        };
+        let is_kept = |i: usize| {
+            let old = old[i].and_then(|l| l.dir());
+            let len = as_line(get(self.sides[i].0)?)?.length();
+            old.map(|dir| is_parallel((dir, len), (rays[i].1, len)))
+        };
+        let is_corner = is_smooth || (is_kept(0)? && is_kept(1)?);
+        (is_corner || at.eq_tol(self.at)).then_some(at)
+    }
+
+    /// 2 本の辺。
+    pub(super) fn lines<'a>(&self, get: &impl Fn(K) -> Option<&'a Geometry>) -> [Option<Line>; 2] {
+        self.sides.map(|(key, _)| as_line(get(key)?).copied())
     }
 
     /// この角の 2 本の辺。
@@ -227,15 +288,7 @@ impl Joint<EntityId> {
         if self.lines(get) == old {
             return Some(self.at);
         }
-        self.now(get)
-    }
-
-    /// 2 本の辺。
-    pub(super) fn lines<'a>(
-        &self,
-        get: &impl Fn(EntityId) -> Option<&'a Geometry>,
-    ) -> [Option<Line>; 2] {
-        self.sides.map(|(id, _)| as_line(get(id)?).copied())
+        self.now(get, old)
     }
 
     /// `targets` だけが `by` 動いたときの角。
