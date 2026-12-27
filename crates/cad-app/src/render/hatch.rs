@@ -26,7 +26,7 @@ pub(super) const MIN_PATTERN_PX: f32 = 3.0;
 /// 模様の線の幅 [px]。図形の線より細くして、縁の線を目立たせる。
 pub(super) const PATTERN_STROKE_PX: f32 = 1.0;
 /// 模様の点の半径 [px]。
-const DOT_RADIUS_PX: f32 = 1.0;
+pub(super) const DOT_RADIUS_PX: f32 = 1.0;
 /// 覚えておく模様の線の数の合計の上限（およそ 64 MB）。
 const MAX_KEPT_LINES: usize = 2_000_000;
 /// 塗るために輪を簡単にするときの、もとの形からのずれ [px]。

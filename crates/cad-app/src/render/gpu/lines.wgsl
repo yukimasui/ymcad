@@ -64,15 +64,6 @@ struct Shaded {
     @location(8) edges: vec3f,
 }
 
-// 小さい字の、前後の線の帯を切り離す角（`text.rs` の `SHARP_TURN`）。
-const SHARP_TURN = -0.2;
-// 小さい字をこれより薄くする高さ（`text.rs` の `FADED_PX`）。
-const FADED_PX = 8.0;
-// 読めない字の代わりの線の濃さ（`text.rs` の `LINE_INSTEAD_OPACITY`）。
-const LINE_INSTEAD_OPACITY = 0.5;
-// 模様の点の半径（`hatch.rs` の `DOT_RADIUS_PX`）。
-const DOT_RADIUS_PX = 1.0;
-
 // これより差が小さければ、ちょうど縦か横の線とみなす [点]。`f32` の丸めで分かれないように。
 const UPRIGHT = 1.0 / 2048.0;
 

@@ -9,16 +9,16 @@ use cad_core::geom::{Aabb, Line, Point2};
 use cad_core::Text;
 
 /// 読めないほど小さい字の代わりに引く線の濃さ。字の線の隙間が無い分、そのままの色では濃く見える。
-const LINE_INSTEAD_OPACITY: f32 = 0.5;
+pub(super) const LINE_INSTEAD_OPACITY: f32 = 0.5;
 /// 大文字の高さがこれより小さい字は、[`SmallLines`] で描く [px]。
 const SMALL_LETTER_PX: f32 = 12.0;
 /// 大文字の高さがこれより小さい字は、薄くする [px]。線の間が画素より狭く、そのままの色ではつぶれて見える。
-const FADED_PX: f32 = 8.0;
+pub(super) const FADED_PX: f32 = 8.0;
 /// [`SmallLines`] で描く線の、いちばん太いもの [px]。乗せたときの太い帯は、角が欠けて見えるので入れない。
 const THIN_STROKE_PX: f32 = 2.5;
 
 /// 前後の線の向きの余弦がこれより小さい角は、[`SmallLines`] の帯を切り離す（100 度ほどより急に曲がる角）。
-const SHARP_TURN: f32 = -0.2;
+pub(super) const SHARP_TURN: f32 = -0.2;
 
 /// 文字を描く。
 pub(super) fn draw_text(painter: &impl Ink, vp: &Viewport, text: &Text, mut stroke: egui::Stroke) {

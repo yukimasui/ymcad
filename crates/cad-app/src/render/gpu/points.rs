@@ -5,7 +5,8 @@
 
 use super::super::curve::{is_sharp, turns_back};
 use super::super::dimension::{clip_convex, MIN_FILL_PX};
-use super::super::hatch::MIN_PATTERN_PX;
+use super::super::hatch::{DOT_RADIUS_PX, MIN_PATTERN_PX};
+use super::super::text::{FADED_PX, LINE_INSTEAD_OPACITY, SHARP_TURN};
 use super::Cover;
 use crate::viewport::{px_to_f32, Anchor};
 use cad_core::dimension::{DimFill, DimParts};
@@ -139,8 +140,18 @@ pub fn styles() -> String {
         limits.len(),
         limits.join(", ")
     );
-    text += &format!("const MIN_FILL_PX = {MIN_FILL_PX:?};\n");
-    text += &format!("const MIN_PATTERN_PX = {MIN_PATTERN_PX:?};\n");
+    // 今までの描き方と同じ値。シェーダに写すと、片方だけ変えたときに絵がずれる。
+    let shared = [
+        ("MIN_FILL_PX", MIN_FILL_PX),
+        ("MIN_PATTERN_PX", MIN_PATTERN_PX),
+        ("DOT_RADIUS_PX", DOT_RADIUS_PX),
+        ("SHARP_TURN", SHARP_TURN),
+        ("FADED_PX", FADED_PX),
+        ("LINE_INSTEAD_OPACITY", LINE_INSTEAD_OPACITY),
+    ];
+    for (name, value) in shared {
+        text += &format!("const {name} = {value:?};\n");
+    }
     text + &format!("const SHADE_POWER_STEPS = {SHADE_POWER_STEPS:?};\n")
 }
 
