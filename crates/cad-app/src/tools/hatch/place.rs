@@ -4,6 +4,7 @@
 //! 残らないよう、ほとんど重なる塗りがあれば、足さずにそれを差し替える。
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 
 use cad_core::geom::region::join_width_around;
 use cad_core::geom::tolerance::{eq_angle, CURVE_FIT_RATIO};
@@ -19,21 +20,29 @@ use crate::hatch_patterns::HatchPattern;
 const REFILL_SHARE: f64 = 0.8;
 
 /// 塗ろうとしている所の、いまの様子。
+#[derive(Clone, Debug)]
 pub(super) enum Place {
     /// まだ塗っていない。
     Empty,
-    /// 塗りつぶしと模様を重ねる。前の塗りは別のレイヤにある。
-    Over,
+    /// 前の塗りを残して重ねる。
+    Over(Under),
     /// 前の塗りと、差し替えた後の形。
     Filled(EntityId, Hatch, Swap),
-    /// もう同じ模様で塗ってある。
-    Same,
-    /// 差し替える塗りが、ロックしたレイヤにある。
+    /// もうこの塗りが、同じ模様で塗っている。
+    Same(EntityId),
+}
+
+/// 前の塗りを差し替えずに残す理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Under {
+    /// 別のレイヤにある。
+    OtherLayer,
+    /// ロックしたレイヤにある。
     Locked,
 }
 
 /// 前の塗りの、何が変わるか。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Swap {
     /// 模様・角度・間隔。
     Pattern,
@@ -51,6 +60,9 @@ struct Old<'a> {
     layer: LayerId,
     is_editable: bool,
 }
+
+/// 差し替える相手の候補。
+type Found<'a, 'd> = Option<(&'a Old<'d>, Overlap)>;
 
 /// 図面にある塗り。見えない塗りと、コンポーネントの編集中はその中身でない塗りは、数えない。
 pub(super) struct Drawn<'a>(Vec<Old<'a>>);
@@ -75,35 +87,51 @@ impl<'a> Drawn<'a> {
         Self(hatches.collect())
     }
 
-    /// `hatch` で塗ろうとしている所の様子。
-    pub(super) fn place_of(&self, hatch: &Hatch, ctx: &ToolCtx<'_>) -> Place {
+    /// `hatch` で塗ろうとしている所の様子。`taken` … 同じ 1 手の中で、もうほかの所のものにした塗り。
+    ///
+    /// まったく同じ所の、同じ種類の塗りは、レイヤが違っても差し替える。それ以外（ほとんど重なる・種類が違う）は、
+    /// 現在レイヤの塗りだけ。レイヤを分けて塗る壁の外側と内側や、地の色と模様は、どちらも残す。
+    pub(super) fn place_of(
+        &self,
+        hatch: &Hatch,
+        ctx: &ToolCtx<'_>,
+        taken: &HashSet<EntityId>,
+    ) -> Place {
         let new = Shape::of(&hatch.loops);
         let is_solid = |h: &Hatch| h.fill == HatchFill::Solid;
-        // 塗りつぶしと模様が重ねてあれば、差し替えるのは同じ種類のほう。どちらも、上に見えているもの。
-        let (mut alike, mut other) = (None, None);
+        // 塗りつぶしと模様が重ねてあれば、差し替えるのは同じ種類のほう。どちらも、同じ所のものが先、次に
+        // 上に見えているもの。
+        let (mut alike, mut other): (Found, Found) = (None, None);
+        let mut under = None;
         for old in &self.0 {
             let Some(overlap) = new.overlap(&old.hatch.loops, old.bounds) else {
                 continue;
             };
-            if is_solid(old.hatch) != is_solid(hatch) {
-                other = Some((old, overlap));
+            if taken.contains(&old.id) {
                 continue;
             }
-            if overlap == Overlap::Same && has_same_look(old.hatch, hatch, ctx) {
-                return Place::Same;
+            let is_alike = is_solid(old.hatch) == is_solid(hatch);
+            let is_same_place = overlap == Overlap::Same;
+            if is_alike && is_same_place && has_same_look(old.hatch, hatch, ctx) {
+                return Place::Same(old.id);
             }
-            alike = Some((old, overlap));
+            if old.layer != ctx.layer && !(is_alike && is_same_place) {
+                under = Some(Under::OtherLayer);
+                continue;
+            }
+            if !old.is_editable {
+                under = Some(Under::Locked);
+                continue;
+            }
+            let found = if is_alike { &mut alike } else { &mut other };
+            if is_same_place || found.is_none_or(|(_, o)| o != Overlap::Same) {
+                *found = Some((old, overlap));
+            }
         }
-        let Some((old, overlap)) = alike.or(other) else {
-            return Place::Empty;
-        };
         let changes_kind = alike.is_none();
-        if changes_kind && old.layer != ctx.layer {
-            return Place::Over;
-        }
-        if !old.is_editable {
-            return Place::Locked;
-        }
+        let Some((old, overlap)) = alike.or(other) else {
+            return under.map_or(Place::Empty, Place::Over);
+        };
         let loops = match overlap {
             Overlap::Same => old.hatch.loops.clone(),
             Overlap::Most => hatch.loops.clone(),

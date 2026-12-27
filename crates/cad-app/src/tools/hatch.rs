@@ -3,6 +3,8 @@
 //! 囲まれた所の中をクリックするか、閉じた図形をクリックするたびに、塗りを 1 つ作る。模様・角度・間隔は
 //! [`ToolCtx::hatch`] で受け取る（`Session` が覚え、作図領域の欄 `hatch_bar.rs` が書き換える）。
 
+use std::collections::HashSet;
+
 use cad_core::command::{AddEntities, Command, MacroCommand, ReplaceGeometries};
 use cad_core::geom::fill;
 use cad_core::geom::{Aabb, Hatch, Point2, Polyline};
@@ -13,7 +15,7 @@ use crate::enclosed::{self, closed_ring};
 
 mod place;
 
-use place::{is_same_ring, Drawn, Place, Swap};
+use place::{is_same_ring, Drawn, Place, Swap, Under};
 
 /// 囲まれた所か閉じた図形を指すたびに、塗りを 1 つ作る。
 #[derive(Debug, Default, Clone)]
@@ -22,17 +24,48 @@ pub struct HatchTool {
     by_shape: bool,
 }
 
+/// まとめて塗ったときの、それぞれの数。
+#[derive(Default)]
+struct Counts {
+    fresh: usize,
+    swapped: usize,
+    over: usize,
+    same: usize,
+}
+
+impl Counts {
+    /// 1 つの文で全部言う。どれもまだ塗っていない所なら、見れば分かるので `None`。
+    fn told(&self) -> Option<String> {
+        if self.swapped + self.over + self.same == 0 {
+            return None;
+        }
+        let done = [
+            (self.fresh, "塗り"),
+            (self.swapped, "差し替え"),
+            (self.over, "前の塗りに重ね"),
+        ];
+        let done = done.iter().filter(|(count, _)| *count > 0);
+        let done: Vec<_> = done.map(|(n, what)| format!("{n} 個を{what}")).collect();
+        let mut text = format!("{}ました", done.join("、"));
+        if self.same > 0 {
+            text += &format!("。{} 個は{ALREADY}", self.same);
+        }
+        Some(text)
+    }
+}
+
 const NOT_CLOSED: &str =
     "閉じた図形（ポリライン・円）だけ塗れます。線で囲んだ所は、S で戻って中をクリックしてください";
 const NO_CLOSED_IN_SELECTION: &str =
     "選んだ図形に閉じたものはありません。塗る所の中をクリックしてください";
 const ALREADY: &str = "同じ模様で塗ってあります";
-const LOCKED: &str = "ロックしたレイヤの塗りなので、差し替えられません";
 const SWAPPED: &str = "塗りの模様を差し替えました";
 const SWAPPED_KIND: &str =
     "塗りの模様を差し替えました（塗りつぶしと模様を重ねるなら、別のレイヤで塗ってください）";
 const RESHAPED: &str = "前の塗りを、いまの形に合わせて差し替えました";
 const LAID_OVER: &str = "別のレイヤの塗りに重ねました";
+const LAID_OVER_LOCKED: &str =
+    "ロックしたレイヤの塗りに重ねました（差し替えるなら、ロックを外してください）";
 const NOT_A_POINT: &str =
     "塗る所の中をクリックしてください（角度と間隔は、作図領域の上の欄で変えられます）";
 
@@ -46,33 +79,44 @@ impl HatchTool {
     /// 塗りを図面へ入れて、続ける。もう塗ってある所は、その塗りを差し替える。
     fn place(fills: Vec<Hatch>, ctx: &ToolCtx<'_>) -> StepOutcome {
         let drawn = Drawn::new(ctx);
+        let is_one = fills.len() == 1;
         let mut added = Vec::new();
         let mut swapped: Vec<(EntityId, Geometry)> = Vec::new();
-        let mut why_not = ALREADY;
+        // 前の塗り 1 つを、2 つの所の差し替えに使わない。2 つ目が黙って塗られずに終わる。
+        let mut taken = HashSet::new();
+        let mut counts = Counts::default();
         let mut note = None;
         for hatch in fills {
-            match drawn.place_of(&hatch, ctx) {
-                Place::Empty => added.push(Entity::new(Geometry::Hatch(hatch), ctx.layer)),
-                Place::Over => {
-                    note = Some(LAID_OVER);
+            match drawn.place_of(&hatch, ctx, &taken) {
+                Place::Empty => {
+                    counts.fresh += 1;
+                    added.push(Entity::new(Geometry::Hatch(hatch), ctx.layer));
+                }
+                Place::Over(under) => {
+                    counts.over += 1;
+                    note = Some(match under {
+                        Under::OtherLayer => LAID_OVER,
+                        Under::Locked => LAID_OVER_LOCKED,
+                    });
                     added.push(Entity::new(Geometry::Hatch(hatch), ctx.layer));
                 }
                 Place::Filled(id, after, swap) => {
-                    if swapped.iter().all(|(known, _)| *known != id) {
-                        note = Some(match swap {
-                            Swap::Pattern => SWAPPED,
-                            Swap::Kind => SWAPPED_KIND,
-                            Swap::Shape => RESHAPED,
-                        });
-                        swapped.push((id, Geometry::Hatch(after)));
-                    }
+                    counts.swapped += 1;
+                    note = Some(match swap {
+                        Swap::Pattern => SWAPPED,
+                        Swap::Kind => SWAPPED_KIND,
+                        Swap::Shape => RESHAPED,
+                    });
+                    taken.insert(id);
+                    swapped.push((id, Geometry::Hatch(after)));
                 }
                 // ダブルクリックの 2 回目で、見分けのつかない塗りを重ねない。
-                Place::Same => {}
-                Place::Locked => why_not = LOCKED,
+                Place::Same(id) => {
+                    counts.same += 1;
+                    taken.insert(id);
+                }
             }
         }
-        let count = swapped.len();
         let mut commands: Vec<Box<dyn Command>> = Vec::new();
         if !swapped.is_empty() {
             commands.push(Box::new(ReplaceGeometries::new("HATCH", swapped)));
@@ -81,16 +125,17 @@ impl HatchTool {
             commands.push(Box::new(AddEntities::many("HATCH", added)));
         }
         if commands.is_empty() {
-            return StepOutcome::Reject(why_not.to_owned());
+            return StepOutcome::Reject(ALREADY.to_owned());
         }
         let command = Box::new(MacroCommand::new("HATCH", commands));
+        let note = if is_one {
+            note.map(str::to_owned)
+        } else {
+            counts.told()
+        };
         match note {
             None => StepOutcome::ApplyAndContinue(command),
-            Some(note) if count < 2 => StepOutcome::ApplyContinueAndTell(command, note.to_owned()),
-            Some(_) => {
-                let note = format!("{count} 個の塗りを差し替えました");
-                StepOutcome::ApplyContinueAndTell(command, note)
-            }
+            Some(note) => StepOutcome::ApplyContinueAndTell(command, note),
         }
     }
 
@@ -225,18 +270,18 @@ impl Tool for HatchTool {
     /// カーソルの所を、クリックした後の形で見せる。変わらない所には出さない（塗れたことが分かるように）。
     fn preview(&self, _cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         let hatch = self.aimed(ctx).and_then(|hatch| {
-            let place = Drawn::new(ctx).place_of(&hatch, ctx);
+            let place = Drawn::new(ctx).place_of(&hatch, ctx, &HashSet::new());
             match place {
-                Place::Empty | Place::Over => Some(hatch),
+                Place::Empty | Place::Over(_) => Some(hatch),
                 Place::Filled(_, after, _) => Some(after),
-                Place::Same | Place::Locked => None,
+                Place::Same(_) => None,
             }
         });
         hatch.map(Geometry::Hatch).into_iter().collect()
     }
 
     fn replaced(&self, ctx: &ToolCtx<'_>) -> Option<EntityId> {
-        match Drawn::new(ctx).place_of(&self.aimed(ctx)?, ctx) {
+        match Drawn::new(ctx).place_of(&self.aimed(ctx)?, ctx, &HashSet::new()) {
             Place::Filled(id, ..) => Some(id),
             _ => None,
         }
