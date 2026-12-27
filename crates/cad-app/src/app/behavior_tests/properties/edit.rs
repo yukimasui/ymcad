@@ -231,6 +231,30 @@ fn escape_while_dragging_changes_nothing() {
     }
 }
 
+/// 欄を押したままパネルを閉じても、たたんでも、その後の `Esc` は効く。
+#[test]
+fn escape_works_after_the_panel_is_put_away_while_pulling() {
+    use crate::side_column::Part;
+    let away: [fn(&mut CadApp); 2] = [
+        |app| app.toggle_panel(Part::Properties),
+        |app| app.set_folded(Part::Properties, true),
+    ];
+    for put in away {
+        let (mut h, id) = one_line();
+        let before = line_of(&h, id);
+        let at = drag_field(&mut h, "長さ", 10.0, 3);
+        put(h.state_mut());
+        settle(&mut h);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before);
+        press(&mut h, egui::Key::Escape);
+        assert!(h.state().session.selection.is_empty(), "選択を外す");
+        super::super::redo_ids::run(&mut h, "LINE");
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.state().session.has_active_tool(), "コマンドをやめる");
+    }
+}
+
 /// 表示を触っただけ・Enter を押しただけでは確定しない（表示は丸めた値なので、そのまま
 /// 確定すると丸めの分だけ図形が動き、履歴も増える）。
 #[test]

@@ -83,7 +83,8 @@ impl CadApp {
             self.help.is_open() || cmdline.is_full_history_open() || cmdline.has_input();
         let has_start = self.session.window_start().is_some() && !is_covered;
         // 値を元に戻すのは、それぞれのパネル。ここでは、選択を外すのに `Esc` を使わせないだけ。
-        let is_pulling = self.component_panel.is_pulling() || self.properties_panel.is_pulling();
+        let is_held = self.component_panel.take_held() | self.properties_panel.take_held();
+        let is_pulling = is_held && ctx.input(|i| i.pointer.primary_down());
         if (is_tracing || is_dragging || has_start || is_pulling)
             && !self.session.is_composing()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

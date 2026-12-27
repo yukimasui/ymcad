@@ -437,5 +437,11 @@ fn putting_the_panel_away_drops_the_pull() {
         release(&mut h, at);
         assert_eq!(drawn(&h, &ids), start);
         assert_eq!(values(&h, "幅"), [None, None]);
+        // その後の `Esc` は効く。
+        press(&mut h, egui::Key::Escape);
+        assert!(h.state().session.selection.is_empty(), "選択を外す");
+        super::redo_ids::run(&mut h, "LINE");
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.state().session.has_active_tool(), "コマンドをやめる");
     }
 }

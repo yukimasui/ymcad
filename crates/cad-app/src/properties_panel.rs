@@ -254,7 +254,7 @@ pub struct PropertiesPanel {
     note: Option<Note>,
     /// ドラッグ中の仮の形（このフレームで描く分）。先頭は `editing` の図形。
     preview: Vec<Geometry>,
-    /// 前のフレームで、値の欄の上でボタンを押したままだったか。
+    /// 値の欄の上でボタンを押したままか（[`Self::take_held`]）。
     is_held: bool,
     /// 文字の中身の欄。
     content: ContentField,
@@ -362,9 +362,11 @@ impl PropertiesPanel {
         &self.preview
     }
 
-    /// 値を引いている途中か。欄を押しただけで、まだ動かしていないときも。
-    pub fn is_pulling(&self) -> bool {
-        self.is_held
+    /// 前のフレームで、値を引いている途中だったか。欄を押しただけで、まだ動かしていないときも。
+    ///
+    /// 毎フレーム 1 回呼ぶ。読むと下ろすので、閉じる・たたむ・図面の入れ替えで欄を描かなくなれば、偽になる。
+    pub fn take_held(&mut self) -> bool {
+        std::mem::take(&mut self.is_held)
     }
 
     /// たたむ。閉じたときと同じに、編集中の値を捨てる。
@@ -385,7 +387,6 @@ impl PropertiesPanel {
         // 仮の形はドラッグしているフレームだけ描く。前のフレームの分は、表の表示だけの値
         // （直径・円周・中点など）を仮の形から出すために取っておく（1 フレーム遅れる）。
         let last_preview = std::mem::take(&mut self.preview);
-        self.is_held = false;
         let summary = self.summary.get(input.doc, input.selection).clone();
         let texts = self.selected_with_content(input, &summary);
         let is_dimension = matches!(summary.kinds[..], [(Kind::Dimension, _)]);

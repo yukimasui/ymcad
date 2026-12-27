@@ -89,7 +89,7 @@ pub struct ComponentPanel {
     typing: Option<TypedValue>,
     /// 引いている値。
     pulling: Option<PulledValue>,
-    /// 前のフレームで、値の欄の上でボタンを押したままだったか。
+    /// 値の欄の上でボタンを押したままか（[`Self::take_held`]）。
     is_held: bool,
     /// パラメータの値の欄に打って、入らなかった理由。
     note: Option<ValueNote>,
@@ -172,7 +172,6 @@ impl ComponentPanel {
         }
         // 引いている間に、閉じたか、選択が変わったか、図形が消えた。
         self.pulling.take_if(|p| !self.open || p.targets != targets);
-        self.is_held = false;
         if let Some(pulling) = &mut self.pulling {
             pulling.revision.get_or_insert(doc.revision());
         }
@@ -639,9 +638,11 @@ impl ComponentPanel {
         enter_value(doc, &pulled.targets, &pulled.param, value)
     }
 
-    /// 値を引いている途中か。欄を押しただけで、まだ動かしていないときも。
-    pub fn is_pulling(&self) -> bool {
-        self.is_held
+    /// 前のフレームで、値を引いている途中だったか。欄を押しただけで、まだ動かしていないときも。
+    ///
+    /// 毎フレーム 1 回呼ぶ。読むと下ろすので、閉じる・たたむ・図面の入れ替えで欄を描かなくなれば、偽になる。
+    pub fn take_held(&mut self) -> bool {
+        std::mem::take(&mut self.is_held)
     }
 
     /// 引いている間の形。図面の配置の代わりに描く（図面はまだ変えていない）。
