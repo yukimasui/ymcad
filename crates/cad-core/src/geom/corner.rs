@@ -89,8 +89,13 @@ impl Carrier {
             }
             (Self::Circle(a, r), Self::Circle(b, s)) => {
                 let rim = Rim::of_circle(&Circle::new(a, r));
-                let other = Rim::of_circle(&Circle::new(b, s));
-                rim.meet(&other).into_iter().flatten().collect()
+                let rims = rim.meet(&Rim::of_circle(&Circle::new(b, s)));
+                let found: Vec<Point2> = rims.into_iter().flatten().collect();
+                // 原点から遠い 2 円の中心が近いと、丸めのずれが広がり、触れているのに離れて見える。
+                if found.is_empty() && self.kisses(other) {
+                    return self.contact(other).into_iter().collect();
+                }
+                found
             }
         }
     }
@@ -104,9 +109,32 @@ impl Carrier {
             }
             (Self::Circle(a, r), Self::Circle(b, s)) => {
                 let gap = a.dist(b);
-                !is_zero_len(gap) && (eq_len(gap, r + s) || eq_len(gap, (r - s).abs()))
+                !is_zero_len(gap) && (self.kisses_outside(other) || eq_len(gap, (r - s).abs()))
             }
         }
+    }
+
+    /// 2 円が、互いの外側で触れているか。
+    fn kisses_outside(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Circle(a, r), Self::Circle(b, s)) => eq_len(a.dist(b), r + s),
+            _ => false,
+        }
+    }
+
+    /// 触れている 2 円の接点。中心を結ぶ線の上の、小さい円の周りの点。
+    fn contact(&self, other: &Self) -> Option<Point2> {
+        let (Self::Circle(a, r), Self::Circle(b, s)) = (*self, *other) else {
+            return None;
+        };
+        let (big, small, radius) = if r >= s { (a, b, s) } else { (b, a, r) };
+        let away = (small - big).normalized()?;
+        let side = if self.kisses_outside(other) {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(small + away * (radius * side))
     }
 
     /// `r` だけ離れた点の集まり。両側にあるので 2 つ（円の半径がちょうど `r` なら外側だけ）。
