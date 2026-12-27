@@ -71,6 +71,7 @@ impl CadApp {
     }
 
     /// 引いている途中や囲みの途中の `Esc` は、それだけをやめる。選択もコマンドも残るので、すぐやり直せる。
+    /// パネルの値を引いている途中も同じ。
     pub(super) fn drop_drag_on_escape(&mut self, ctx: &egui::Context) {
         let is_tracing = self.trace.as_ref().is_some_and(|t| t.is_moving);
         let pointer = ctx.input(|i| i.pointer.latest_pos());
@@ -81,12 +82,14 @@ impl CadApp {
         let is_covered =
             self.help.is_open() || cmdline.is_full_history_open() || cmdline.has_input();
         let has_start = self.session.window_start().is_some() && !is_covered;
-        if (is_tracing || is_dragging || has_start)
+        // 値を元に戻すのは、それぞれのパネル。ここでは、選択を外すのに `Esc` を使わせないだけ。
+        let is_pulling = self.component_panel.is_pulling() || self.properties_panel.is_pulling();
+        if (is_tracing || is_dragging || has_start || is_pulling)
             && !self.session.is_composing()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             // ボタンをまだ押していれば、離しても、クリックにしない。
-            self.ignore_release |= ctx.input(|i| i.pointer.primary_down());
+            self.ignore_release |= !is_pulling && ctx.input(|i| i.pointer.primary_down());
             self.trace = None;
             self.rect_drag = None;
             self.session.drop_window_start();

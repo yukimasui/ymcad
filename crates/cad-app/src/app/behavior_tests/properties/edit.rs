@@ -198,7 +198,7 @@ fn dragging_shows_a_preview_and_commits_once_on_release() {
     assert_eq!(line_of(&h, id), before, "U 1 回で戻る");
 }
 
-/// 引いている途中の `Esc` は取り消し。離しても値は入らない。
+/// 引いている途中の `Esc` は取り消し。離しても値は入らない。選択は残り、次の `Esc` で外れる。
 #[test]
 fn escape_while_dragging_changes_nothing() {
     for dynamic in [true, false] {
@@ -214,6 +214,17 @@ fn escape_while_dragging_changes_nothing() {
         assert_eq!(line_of(&h, id), before, "動的入力 {dynamic}");
         assert_eq!(undo_depth(&h), depth);
         assert!(h.state().properties_panel.drag_preview().is_empty());
+        assert!(h.state().session.selection.contains(id), "選択は残る");
+        // 押しただけで、まだ動かしていないときも同じ。すぐ引き直せる。
+        let at = drag_field(&mut h, "長さ", 0.0, 2);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert!(h.state().session.selection.contains(id), "選択は残る");
+        let at = drag_field(&mut h, "長さ", 10.0, 6);
+        release(&mut h, at);
+        assert_ne!(line_of(&h, id), before, "引き直せる");
+        press(&mut h, egui::Key::Escape);
+        assert!(h.state().session.selection.is_empty(), "引いていなければ外す");
     }
 }
 

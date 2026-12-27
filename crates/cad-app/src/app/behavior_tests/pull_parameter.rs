@@ -349,6 +349,23 @@ fn a_pull_given_up_adds_nothing() {
         release(&mut h, at);
         assert_eq!(h.state().doc.revision(), revision, "{dynamic} {slides}");
         assert_eq!(drawn(&h, &ids), start, "{dynamic} {slides}");
+        let selection = &h.state().session.selection;
+        assert_eq!(selection.len(), ids.len(), "{dynamic} {slides}: 選択は残る");
+        // 押しただけで、まだ動かしていないときも同じ。
+        if !slides {
+            let from = field(&h, slides);
+            let at = pull(&mut h, from, 0);
+            press(&mut h, egui::Key::Escape);
+            release(&mut h, at);
+            assert_eq!(h.state().session.selection.len(), ids.len(), "選択は残る");
+        }
+        let from = field(&h, slides);
+        let at = pull(&mut h, from, 5);
+        release(&mut h, at);
+        assert_ne!(drawn(&h, &ids), start, "{dynamic} {slides}: 引き直せる");
+        press(&mut h, egui::Key::Escape);
+        let selection = &h.state().session.selection;
+        assert!(selection.is_empty(), "引いていなければ外す");
     }
     let (mut h, ids) = placed(true);
     let revision = h.state().doc.revision();
