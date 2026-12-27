@@ -1610,6 +1610,87 @@ fn every_truncation_of_a_file_with_arcs_is_an_error() {
     }
 }
 
+/// どの版・どの種類の図形のファイルでも、1 バイト壊れただけで落ちない（Issue #151）。開けたら、画面に出す・
+/// 保存する・DXF に書くまでしても落ちない。
+#[test]
+fn one_broken_byte_never_panics() {
+    use cad_core::command::DefineComponent;
+    use cad_core::component::shown_parts;
+    use cad_core::geom::{Hatch, HatchFill, HatchLine};
+
+    let mut hatches = Document::new();
+    let ring = || vec![Polyline::rectangle(p(0.0, 0.0), p(10.0, 10.0))];
+    let lines = HatchFill::Lines(vec![HatchLine::parallel(p(0.0, 0.0), 0.5, 2.0)]);
+    let filled = [HatchFill::Solid, lines]
+        .map(|fill| Geometry::Hatch(Hatch::new(ring(), fill).expect("塗り")));
+    let filled = filled.map(|g| Entity::new(g, LayerId::ZERO));
+    add(&mut hatches, filled.to_vec());
+    let mut one_part = Document::new();
+    let contents = vec![Entity::new(
+        Geometry::Line(Line::new(p(0.0, 0.0), p(5.0, 0.0))),
+        LayerId::ZERO,
+    )];
+    let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+    one_part.apply(Box::new(define)).expect("定義");
+    // v1 と v2 は、後の版で末尾に足した所（定義の数の 4 バイト、式とパラメータの数の 8 バイト）が無い。
+    let without_end = |doc: &Document, version, added: usize| {
+        let mut bytes = write_as_version(doc, version);
+        bytes.truncate(bytes.len() - added);
+        bytes
+    };
+    let mut files = vec![
+        without_end(&build_sample_doc(), 1, 4),
+        without_end(&one_part, 2, 8),
+        include_bytes!("fixtures/component_inside_itself_v3.ymc").to_vec(),
+        include_bytes!("fixtures/dimensions_v7.ymc").to_vec(),
+        write::write_to_bytes(&hatches),
+    ];
+    for (doc, version) in [
+        (build_component_doc(), 3),
+        (build_parametric_doc(), 3),
+        (build_arc_doc(), 4),
+        (build_text_doc(), 5),
+    ] {
+        files.push(write_as_version(&doc, version));
+        files.push(write::write_to_bytes(&doc));
+    }
+
+    // xorshift64。種が同じなら同じ列になる。
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % n as u64).expect("n より小さい")
+    };
+    for (index, original) in files.iter().enumerate() {
+        assert!(
+            read::read_from_bytes(original).is_ok(),
+            "前提: {index} 番目"
+        );
+        let mut opened = 0;
+        for _ in 0..400 {
+            let mut bytes = original.clone();
+            let at = below(bytes.len());
+            bytes[at] = u8::try_from(below(256)).expect("1 バイト");
+            let Ok(doc) = read::read_from_bytes(&bytes) else {
+                continue;
+            };
+            opened += 1;
+            let shapes = doc.entities().iter();
+            let _ = shapes.fold(0, |n, (_, e)| {
+                n + shown_parts(e, doc.definitions(), doc.layers()).count()
+            });
+            let _ = doc.shown_bbox();
+            let _ = cad_core::dxf::write::write_to_string(&doc);
+            let again = read::read_from_bytes(&write::write_to_bytes(&doc));
+            assert!(again.is_ok(), "{index} 番目の {at}: 保存すると開けない");
+        }
+        // 全部断られるなら、開いた後を試せていない。
+        assert!(opened > 50, "{index} 番目: 開けたのは {opened} 本");
+    }
+}
+
 // ---- 文字（形式 v5） ---------------------------------------------------------
 
 /// 全部の揃え・折り返し・色・グループの文字を、図面にもコンポーネントの中にも置いた図面。

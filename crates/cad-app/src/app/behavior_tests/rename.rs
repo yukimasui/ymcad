@@ -11,9 +11,10 @@ use super::{
     type_text, CadApp, P1, P2,
 };
 use crate::cmdline::LineKind;
+use crate::file_ops::FileOutcome;
 use crate::layer_panel::RENAME_DROPPED_NOTE;
 use cad_core::command::AddLayer;
-use cad_core::{AciColor, LayerId};
+use cad_core::{AciColor, Document, LayerId};
 
 /// レイヤ `L1` を足してレイヤパネルを開く。
 pub(super) fn with_layer(on: bool) -> (Harness<'static, CadApp>, LayerId) {
@@ -355,5 +356,30 @@ fn duplicate_name_keeps_the_field_open() {
         press(&mut h, egui::Key::Enter);
         assert_eq!(name_of(&h, id), "L2X", "動的入力 {on}");
         assert_eq!(h.state().layer_panel.renaming(), None, "動的入力 {on}");
+    }
+}
+
+/// 改名の途中で図面が入れ替わったら（NEW / OPEN）、改名をやめる。続けて `Enter` を押しても、新しい図面の
+/// 同じ番号のレイヤの名前は変わらない（Issue #79）。
+#[test]
+fn replacing_the_drawing_ends_the_rename() {
+    for on in [false, true] {
+        let (mut h, id) = with_layer(on);
+        double_click_layer_name(&mut h, "L1");
+        type_text(&mut h, "WALL");
+        assert_eq!(h.state().layer_panel.renaming(), Some(id), "前提: 改名中");
+
+        let mut next = Document::new();
+        next.apply(Box::new(AddLayer::new("DOOR", AciColor::WHITE)))
+            .expect("レイヤ");
+        assert_eq!(next.layers().by_name("DOOR"), Some(id), "前提: 同じ番号");
+        let app = h.state_mut();
+        app.doc = next;
+        let opened = FileOutcome::Replaced("開きました".to_owned());
+        app.report_file_outcome(opened);
+        settle(&mut h);
+        assert_eq!(h.state().layer_panel.renaming(), None, "動的入力 {on}");
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(name_of(&h, id), "DOOR", "動的入力 {on}");
     }
 }
