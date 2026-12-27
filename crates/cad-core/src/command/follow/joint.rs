@@ -57,22 +57,27 @@ pub(super) fn corners(p: &Polyline) -> Vec<Option<(Point2, bool)>> {
 }
 
 /// 場所で引ける並び。そろえて描いた図面では x が同じ点が多いので、[`near`] のように x だけで絞ると遅い。
-struct Spots<T> {
+pub(super) struct Spots<T> {
     items: Vec<T>,
     /// x の升目、y の順の、`items` の番号。
     sorted: Vec<(f64, f64, usize)>,
 }
 
 impl<T> Spots<T> {
-    fn new(items: Vec<T>, at: impl Fn(&T) -> Point2) -> Self {
+    pub(super) fn new(items: Vec<T>, at: impl Fn(&T) -> Point2) -> Self {
         let places = items.iter().map(at).enumerate();
         let mut sorted: Vec<_> = places.map(|(i, p)| (cell(p.x), p.y, i)).collect();
         sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
         Self { items, sorted }
     }
 
+    /// 作ったときの順の、全部。
+    pub(super) fn items(&self) -> &[T] {
+        &self.items
+    }
+
     /// `p` に重なるかもしれないもの。
-    fn near(&self, p: Point2) -> impl Iterator<Item = &T> {
+    pub(super) fn near(&self, p: Point2) -> impl Iterator<Item = &T> {
         // `eq_len` の幅は両方の値で決まるので、少し広く取る。
         let reach = |v: f64| 2.0 * len_tolerance(v, v);
         let (low, high) = (p.y - reach(p.y), p.y + reach(p.y));
@@ -143,7 +148,7 @@ impl<K: Copy + Ord> Joint<K> {
         is_wanted: impl Fn(Point2) -> bool,
     ) -> Vec<Self> {
         let mut vias: Vec<(K, [Point2; 2], Option<&Arc>)> = Vec::new();
-        let mut line_ends: Vec<(Point2, &Line, K, bool)> = Vec::new();
+        let mut line_ends: Vec<(Ray, K, bool)> = Vec::new();
         for (key, geom) in shapes {
             let arc = match geom {
                 Geometry::Arc(a) => Some(a),
@@ -153,20 +158,26 @@ impl<K: Copy + Ord> Joint<K> {
                 vias.push((key, ends, arc));
             }
             if let Some(line) = as_line(geom) {
-                line_ends.extend([(line.a, line, key, false), (line.b, line, key, true)]);
+                let rays = [false, true].map(|end| Some((ray(line, end)?, key, end)));
+                line_ends.extend(rays.into_iter().flatten());
             }
         }
-        let line_ends = Spots::new(line_ends, |e| e.0);
+        let line_ends = Spots::new(line_ends, |((p, _), ..)| *p);
         let mut joints = Vec::new();
         for (via, [start, end], arc) in vias {
             let at_end = |p: Point2| {
-                let others = line_ends.near(p);
-                let others = others.filter(move |(q, _, key, _)| *key != via && q.eq_tol(p));
-                let rays = others.filter_map(|(_, l, key, end)| Some((ray(l, *end)?, *key, *end)));
-                rays.filter(move |(ray, ..)| arc.is_none_or(|a| is_tangent(*ray, a.center)))
+                let others = line_ends.near(p).copied();
+                let others = others.filter(move |((q, _), key, _)| *key != via && q.eq_tol(p));
+                others.filter(move |(ray, ..)| arc.is_none_or(|a| is_tangent(*ray, a.center)))
             };
+            let mut others = at_end(end).peekable();
+            // 1 点に何千本も集まっていても、反対の端に何もつながっていなければ、角は無い。
+            if others.peek().is_none() {
+                continue;
+            }
+            let others: Vec<_> = others.collect();
             for (one, a, a_end) in at_end(start) {
-                for (other, b, b_end) in at_end(end).filter(|(_, b, _)| *b != a) {
+                for (other, b, b_end) in others.iter().copied().filter(|(_, b, _)| *b != a) {
                     if let Some((at, true)) = crossing(one, other) {
                         if is_wanted(at) {
                             let sides = [(a, a_end), (b, b_end)];
@@ -191,9 +202,9 @@ impl<K: Copy + Ord> Joint<K> {
         crossing(one, other).map(|(at, _)| at)
     }
 
-    /// `key` が、この角の辺か。
-    pub(super) fn is_on(&self, key: K) -> bool {
-        self.sides.iter().any(|(side, _)| *side == key)
+    /// この角の 2 本の辺。
+    pub(super) fn on(&self) -> [K; 2] {
+        self.sides.map(|(side, _)| side)
     }
 }
 
@@ -236,17 +247,19 @@ impl Joint<EntityId> {
             _ => None,
         }
     }
+}
 
-    /// 角の行き先を、2 本の辺の変わり方に足す。
-    pub(super) fn add_to(
-        &self,
-        changes: &mut [Change],
-        targets: &BTreeSet<EntityId>,
-        new: Option<Point2>,
-    ) {
-        for (id, change) in targets.iter().zip(changes) {
-            if self.is_on(*id) {
-                change.add_corner(self.at, new);
+/// 角の行き先を、2 本の辺の変わり方に足す。`changes` は `targets` と同じ順。
+pub(super) fn add_all<'a>(
+    corners: impl Iterator<Item = (&'a Joint<EntityId>, Option<Point2>)>,
+    changes: &mut [Change],
+    targets: &BTreeSet<EntityId>,
+) {
+    let targets: Vec<EntityId> = targets.iter().copied().collect();
+    for (joint, new) in corners {
+        for id in joint.on() {
+            if let Ok(i) = targets.binary_search(&id) {
+                changes[i].add_corner(joint.at, new);
             }
         }
     }
@@ -259,7 +272,7 @@ pub(super) fn with_lines(
 ) -> BTreeSet<EntityId> {
     let mut all = targets.clone();
     for joint in joints {
-        let sides = joint.sides.map(|(id, _)| id);
+        let sides = joint.on();
         if sides
             .iter()
             .chain([&joint.via])
