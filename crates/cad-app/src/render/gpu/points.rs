@@ -795,6 +795,39 @@ mod tests {
         }
     }
 
+    /// 長くなったら図形の切れ目で分け、点は 1 つも抜かさない。
+    #[test]
+    fn long_points_are_split_between_entities() {
+        let area = Aabb::new(Point2::ORIGIN, Point2::new(100.0, 100.0));
+        let mut points = Points::new(&Cover {
+            area,
+            sagitta: 0.1,
+            anchor: Anchor::new(Point2::ORIGIN),
+            scale: 1.0,
+        });
+        let line = Line::new(Point2::new(1.0, 2.0), Point2::new(30.0, 40.0));
+        let pen = Pen::solid(egui::Color32::WHITE, Width::Normal);
+        let (entities, lines) = (300, 1_000);
+        for _ in 0..entities {
+            points.next_entity(&area);
+            (0..lines).for_each(|_| points.segment(&line, pen));
+        }
+        let pieces = points.take();
+        let entity = 2 * BYTES * lines;
+        let all: usize = pieces.iter().map(|p| p.bytes.len()).sum();
+        assert_eq!(all, entity * entities);
+        assert_eq!(pieces.len(), all.div_ceil(LONG));
+        for piece in &pieces {
+            assert!(piece.bytes.len() < LONG + entity && piece.bytes.len() % entity == 0);
+            let mut end = 0;
+            for block in &piece.blocks {
+                assert_eq!(block.points.start, end);
+                end = block.points.end;
+            }
+            assert_eq!(end * BYTES, piece.bytes.len());
+        }
+    }
+
     #[test]
     fn letters_change_at_the_same_height_as_in_the_core() {
         assert_eq!(
