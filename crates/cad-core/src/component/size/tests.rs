@@ -141,6 +141,13 @@ fn empty_parts_are_not_walked_one_by_one() {
         !is_hidden(&entity, defs, layers),
         "隠れているのではなく、無い"
     );
+
+    // 部品の中へ入ったときに見えなくなったものを比べるのも、1 つずつたどらない。
+    let contents = vec![entity.clone(), line(LayerId::ZERO), entity];
+    let outer = define(&mut doc, "空と線", contents.clone());
+    let placed = put(outer, Placement::at(Point2::ORIGIN));
+    let lost = count_lost(&placed, &contents, doc.definitions(), doc.layers());
+    assert_eq!((lost.total, lost.hidden), (1, 0));
 }
 
 /// 多すぎるかは、見えているものだけで決める。全部隠れていれば、枠も出さない。

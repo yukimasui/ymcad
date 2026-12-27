@@ -299,21 +299,24 @@ pub fn count_shapes<'a>(
 
 /// `entity` の図形ごとに、それを隠しているレイヤを `f` へ渡す（見えていれば空）。インスタンスは中身に
 /// 展開する。順番は、定義の中身の順。
-fn each_shape(
-    entity: &Entity,
-    defs: &DefinitionTable,
-    layers: &LayerTable,
-    f: &mut dyn FnMut(&[LayerId]),
-) {
+///
+/// `counter` は、図形の無い入れ子を見分けて飛ばすのに使う。10 個ずつ 12 段重ねただけで、空の入れ子は
+/// 1 兆個になる。
+fn each_shape(entity: &Entity, counter: &mut ShapeCounter<'_>, f: &mut dyn FnMut(&[LayerId])) {
     /// `hiding` は、外側のインスタンスを隠しているレイヤ。
     fn walk(
         entity: &Entity,
         depth: usize,
         hiding: &mut Vec<LayerId>,
-        defs: &DefinitionTable,
-        layers: &LayerTable,
+        counter: &mut ShapeCounter<'_>,
         f: &mut dyn FnMut(&[LayerId]),
     ) {
+        let (defs, layers) = (counter.defs, counter.layers);
+        if let Geometry::Instance(inst) = &entity.geom {
+            if counter.contents(inst.definition, depth).total == 0 {
+                return;
+            }
+        }
         let hides = match depth {
             0 => !layers.is_entity_visible(entity),
             _ => hides_itself(entity, layers),
@@ -325,7 +328,7 @@ fn each_shape(
             let def = defs.get(inst.definition);
             for inner in def.iter().flat_map(|def| &def.entities) {
                 if depth < MAX_NESTING_DEPTH {
-                    walk(inner, depth + 1, hiding, defs, layers, f);
+                    walk(inner, depth + 1, hiding, counter, f);
                 }
             }
         } else {
@@ -335,7 +338,7 @@ fn each_shape(
             hiding.pop();
         }
     }
-    walk(entity, 0, &mut Vec::new(), defs, layers, f);
+    walk(entity, 0, &mut Vec::new(), counter, f);
 }
 
 /// 図面のインスタンス `instance` を、その定義の中身 `contents` に置き換えたら見えなくなった図形。
@@ -357,15 +360,16 @@ pub fn count_lost<'a>(
             return count_lost_nested(instance, inst, contents, defs, layers);
         }
     }
+    let mut counter = ShapeCounter::new(defs, layers);
     let mut was_visible = Vec::new();
-    each_shape(instance, defs, layers, &mut |hiding| {
+    each_shape(instance, &mut counter, &mut |hiding| {
         was_visible.push(hiding.is_empty());
     });
     // 同じ順にたどれば、同じ図形どうしになる。
     let mut was_visible = was_visible.into_iter();
     let mut lost = ShapeCount::default();
     for entity in contents {
-        each_shape(entity, defs, layers, &mut |hiding| {
+        each_shape(entity, &mut counter, &mut |hiding| {
             lost.total += 1;
             if was_visible.next() == Some(true) && !hiding.is_empty() {
                 lost.hidden += 1;
