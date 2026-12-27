@@ -3,15 +3,17 @@
 //! 囲まれた所の中をクリックするか、閉じた図形をクリックするたびに、塗りを 1 つ作る。模様・角度・間隔は
 //! [`ToolCtx::hatch`] で受け取る（`Session` が覚え、作図領域の欄 `hatch_bar.rs` が書き換える）。
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use cad_core::command::{AddEntities, Command, MacroCommand, ReplaceGeometries};
 use cad_core::geom::fill;
 use cad_core::geom::{Aabb, Hatch, Point2, Polyline};
-use cad_core::{Entity, EntityId, Geometry};
+use cad_core::{Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::enclosed::{self, closed_ring};
+use crate::hatch_patterns::HatchSettings;
 
 mod place;
 
@@ -22,6 +24,17 @@ use place::{is_same_ring, Drawn, Place, Swap, Under};
 pub struct HatchTool {
     /// 囲まれた所ではなく、閉じた図形を指す（`S`）。
     by_shape: bool,
+    /// 最後に指していた所の様子。塗りが何千もあると調べるのに時間がかかるので、指す所か図面が変わるまで使う。
+    last_aim: RefCell<Option<Aimed>>,
+}
+
+/// 指している所と、その様子。
+#[derive(Debug, Clone)]
+struct Aimed {
+    /// 調べたときの、図面の版・現在レイヤ・模様の設定。
+    key: (u64, LayerId, HatchSettings),
+    hatch: Hatch,
+    place: Place,
 }
 
 /// まとめて塗ったときの、それぞれの数。
@@ -157,6 +170,23 @@ impl HatchTool {
         Self::filled(loops, ctx).ok()
     }
 
+    /// いまクリックしたらできる塗りと、その所の様子を `read` に渡す。
+    fn read_aim<R>(
+        &self,
+        ctx: &ToolCtx<'_>,
+        read: impl FnOnce(&Hatch, &Place) -> Option<R>,
+    ) -> Option<R> {
+        let hatch = self.aimed(ctx)?;
+        let key = (ctx.doc.revision(), ctx.layer, ctx.hatch);
+        let mut kept = self.last_aim.borrow_mut();
+        let known = kept.take().filter(|a| a.key == key && a.hatch == hatch);
+        let aimed = kept.insert(known.unwrap_or_else(|| {
+            let place = Drawn::new(ctx).place_of(&hatch, ctx, &HashSet::new());
+            Aimed { key, hatch, place }
+        }));
+        read(&aimed.hatch, &aimed.place)
+    }
+
     fn fill_region(at: Point2, ctx: &ToolCtx<'_>) -> StepOutcome {
         match ctx.enclosed.find(at, ctx.doc) {
             Ok(region) => Self::fill_loops(region.loops().to_vec(), ctx),
@@ -269,21 +299,18 @@ impl Tool for HatchTool {
 
     /// カーソルの所を、クリックした後の形で見せる。変わらない所には出さない（塗れたことが分かるように）。
     fn preview(&self, _cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        let hatch = self.aimed(ctx).and_then(|hatch| {
-            let place = Drawn::new(ctx).place_of(&hatch, ctx, &HashSet::new());
-            match place {
-                Place::Empty | Place::Over(_) => Some(hatch),
-                Place::Filled(_, after, _) => Some(after),
-                Place::Same(_) => None,
-            }
+        let hatch = self.read_aim(ctx, |hatch, place| match place {
+            Place::Empty | Place::Over(_) => Some(hatch.clone()),
+            Place::Filled(_, after, _) => Some(after.clone()),
+            Place::Same(_) => None,
         });
         hatch.map(Geometry::Hatch).into_iter().collect()
     }
 
     fn replaced(&self, ctx: &ToolCtx<'_>) -> Option<EntityId> {
-        match Drawn::new(ctx).place_of(&self.aimed(ctx)?, ctx, &HashSet::new()) {
-            Place::Filled(id, ..) => Some(id),
+        self.read_aim(ctx, |_, place| match place {
+            Place::Filled(id, ..) => Some(*id),
             _ => None,
-        }
+        })
     }
 }
