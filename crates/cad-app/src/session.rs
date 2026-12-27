@@ -3127,6 +3127,9 @@ mod grip_tests;
 pub(crate) mod hint_tests;
 
 #[cfg(test)]
+mod typed_click_tests;
+
+#[cfg(test)]
 mod join_tests;
 
 #[cfg(test)]

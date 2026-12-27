@@ -251,6 +251,28 @@ fn a_click_answers_a_prompt_that_only_asks_for_a_value() {
     }
 }
 
+/// 点でも値でも答えられる段階（ZOOM の倍率・文字の折り返しの幅）でも、打った値で決まる。
+#[test]
+fn a_click_settles_a_value_that_could_also_be_pointed_at() {
+    let mut h = drawing(true, &crossing());
+    let before = h.state().viewport.scale();
+    run(&mut h, "Z");
+    type_text(&mut h, "2");
+    click(&mut h, P2);
+    assert!(eq_len(h.state().viewport.scale(), before * 2.0));
+    assert!(!h.state().session.has_active_tool());
+    assert_eq!(typed(&h), "");
+
+    let mut h = drawing(true, &crossing());
+    for text in ["T", "W"] {
+        run(&mut h, text);
+    }
+    type_text(&mut h, "40");
+    click(&mut h, P2);
+    let wrap = h.state().session.tool_settings().text.wrap_width;
+    assert_eq!((wrap, typed(&h).as_str()), (Some(40.0), ""));
+}
+
 /// `Esc` は、どの段階でも、まず文字だけを消す。2 回目で、いつものとおりやめる（1 つ前へ戻る）。
 #[test]
 fn escape_clears_the_text_first_at_every_stage() {
