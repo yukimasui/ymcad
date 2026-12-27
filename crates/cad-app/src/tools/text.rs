@@ -13,7 +13,7 @@ use cad_core::{Command, Entity, EntityId, Geometry, Text};
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::coord;
-use crate::properties::{fmt_compact, fmt_short};
+use crate::properties::{fmt_compact, fmt_short, fmt_trimmed};
 use crate::properties_edit::{display_deg, reason};
 
 /// 位置を聞いている間、カーソルの所に出す見本。
@@ -836,7 +836,7 @@ impl Tool for TextTool {
                     .dir()
                     .map(|d| display_deg(d.angle()));
                 let deg = ctx.typed.or(pointed)?;
-                Some(format!("角度 {}°", fmt_short(deg)))
+                Some(format!("角度 {}°", fmt_trimmed(deg)))
             }
             Stage::WrapTo(from) | Stage::Box(from) => {
                 let frame = WrapBox::new(from, cursor, ctx.settings.text.rotation);
