@@ -12,7 +12,7 @@ use crate::cmdline::LineKind;
 use super::context_menu::drag;
 use super::dim_command::{dims, labels, preview, shows};
 use super::text_entry::{command, double_click};
-use super::{app_with_dynamic, click, hover, press, settle, type_text, CadApp, P1, P2};
+use super::{app_with_dynamic, click, frame, hover, press, settle, type_text, CadApp, P1, P2};
 
 fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
     Geometry::Line(Line::new(Point2::new(a.0, a.1), Point2::new(b.0, b.1)))
@@ -284,11 +284,12 @@ fn the_refusal_goes_away_when_typing_again() {
         shown.is_some_and(|a| a.error)
     };
     run(&mut h, "-5");
-    settle(&mut h);
     assert!(shows_error(&h), "前提: 断られた");
     let said = error_texts(&h);
-    type_text(&mut h, "3");
-    settle(&mut h);
+    h.step();
+    assert!(shows_error(&h), "前提: 時間ではまだ消えない");
+    frame(&mut h, [egui::Event::Text("3".to_owned())]);
+    h.step();
     assert!(!shows_error(&h));
     assert_eq!(error_texts(&h), said, "履歴には残る");
 }
