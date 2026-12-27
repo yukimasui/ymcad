@@ -2,8 +2,9 @@
 
 use cad_core::command::{
     AddEntities, DefineComponent, DeleteEntities, InsertInstance, SetBinding, SetDefinitionParams,
+    SetInstanceOverride,
 };
-use cad_core::component::{Binding, ParamDecl, Placement, Slot};
+use cad_core::component::{Binding, Instance, ParamDecl, Placement, Slot};
 use cad_core::dimension::{DimShape, DimStyle, Dimension};
 use cad_core::expr::{parse, Value};
 use cad_core::geom::tolerance::eq_len;
@@ -200,6 +201,126 @@ fn a_dimension_on_the_part_follows_the_pull() {
     assert_eq!(label(&h), "100", "図面はまだ");
     release(&mut h, at);
     assert_eq!((label(&h), depth(&h)), (shown, before + 1));
+}
+
+/// 離しても引いている間と同じ形のまま、`name` の値が 1 手で入り、1 回の取り消しで元に戻ること。入った値を返す。
+fn settles_in_one_step(
+    h: &mut Harness<'_, CadApp>,
+    ids: &[EntityId],
+    name: &str,
+    pull: impl FnOnce(&mut Harness<'_, CadApp>) -> egui::Pos2,
+) -> f64 {
+    let (before, start) = (values(h, name), drawn(h, ids));
+    let steps = depth(h);
+    let at = pull(h);
+    let shown = drawn(h, ids);
+    assert_ne!(shown, start, "{name}: 前提: 形が追う");
+    assert_eq!(values(h, name), before, "{name}: 図面はまだ");
+    release(h, at);
+    assert_eq!(drawn(h, ids), shown, "{name}: 離しても同じ形");
+    assert_eq!(depth(h), steps + 1, "{name}");
+    let entered = values(h, name).into_iter().zip(&before);
+    let mut entered = entered.filter(|(new, old)| new != *old);
+    let Some((Some(Value::Number(entered)), _)) = entered.next() else {
+        panic!("{name}: 値が入っていない");
+    };
+    h.state_mut().doc.undo().expect("戻せる");
+    settle(h);
+    assert_eq!(values(h, name), before, "{name}: 取り消し");
+    assert_eq!(drawn(h, ids), start, "{name}: 取り消し");
+    h.state_mut().doc.redo().expect("やり直せる");
+    settle(h);
+    assert_eq!(drawn(h, ids), shown, "{name}: やり直し");
+    entered
+}
+
+/// 引いた先で式が計算できない（0 で割る・桁があふれる）か、とても大きくなっても、引いている間と離した後の形は
+/// 同じで、1 手で戻る。計算できない式の所は、定義の中の元の形で描く。
+#[test]
+fn a_pull_through_a_broken_or_huge_expression_is_one_step() {
+    let huge = |zeros: usize| format!("1{}", "0".repeat(zeros));
+    // （式、幅 110 での線の幅。計算できなければ `None`）
+    let cases = [
+        ("1/(幅-110)".to_owned(), None),
+        (format!("(幅-100)*{0}*{0}", huge(200)), None),
+        (format!("(幅-100)*{}", huge(14)), Some(1.0e15)),
+        (format!("(幅-100)*{}", huge(40)), Some(1.0e41)),
+    ];
+    for (expr, expected) in cases {
+        let (mut h, ids) = placed(true);
+        let def = h.state().doc.definitions().by_name("部品").expect("定義");
+        let bind = Binding::new(0, Slot::LineBx, parse(&expr).expect("式"));
+        apply(&mut h, SetBinding::new("BIND", def, bind));
+        settle(&mut h);
+        let from = field(&h, false);
+        let width = settles_in_one_step(&mut h, &ids, "幅", |h| pull(h, from, 6));
+        assert!(eq_len(width, 110.0), "{expr}: 前提: {width}");
+        assert_eq!(values(&h, "幅"), vec![Some(Value::Number(width)); 2]);
+        for (wide, up) in drawn(&h, &ids) {
+            let expected = expected.unwrap_or(100.0);
+            let ratio = wide / expected;
+            assert!(eq_len(ratio, 1.0) && eq_len(up, 50.0), "{expr}: {wide}");
+        }
+    }
+}
+
+/// 部品を中に持つ部品でも、選んだ全部の中身が動く。選んでいない配置は動かない。
+#[test]
+fn a_nested_part_follows_the_pull() {
+    let (mut h, inner) = placed(true);
+    let definitions = h.state().doc.definitions();
+    let part = definitions.by_name("部品").expect("定義");
+    let part = Instance::new(part, Placement::at(Point2::new(10.0, 0.0)));
+    let part = Entity::new(Geometry::Instance(part), LayerId::ZERO);
+    let define = DefineComponent::new("COMPONENT", "外", Point2::ORIGIN, vec![part]);
+    apply(&mut h, define);
+    let outer = h.state().doc.definitions().by_name("外").expect("定義");
+    let params = vec![ParamDecl::number("倍", 100.0).with_range(1.0, 500.0)];
+    apply(&mut h, SetDefinitionParams::new("PARAM", outer, params));
+    let scale = Binding::new(0, Slot::InstanceScale, parse("倍/100").expect("式"));
+    apply(&mut h, SetBinding::new("BIND", outer, scale));
+    for y in [0.0, 90.0] {
+        let at = Placement::at(Point2::new(50.0, y));
+        let insert = InsertInstance::new("INSERT", outer, at, LayerId::ZERO);
+        apply(&mut h, insert);
+    }
+    let ids: Vec<EntityId> = h.state().doc.entities().ids().collect();
+    let outer = &ids[inner.len()..];
+    let app = h.state_mut();
+    app.session.selection.clear();
+    for id in outer {
+        app.session.selection.insert(*id);
+    }
+    settle(&mut h);
+    let still = drawn(&h, &inner);
+    let from = field(&h, true);
+    let percent = settles_in_one_step(&mut h, outer, "倍", |h| {
+        let at = pull(h, from, 5);
+        assert_eq!(drawn(h, &inner), still, "選んでいない配置");
+        at
+    });
+    for (wide, up) in drawn(&h, outer) {
+        assert!(eq_len(wide, percent) && eq_len(up, percent / 2.0), "{wide}");
+    }
+    assert_eq!(drawn(&h, &inner), still);
+}
+
+/// 値の違う配置を選んで引くと、全部が同じ値になる。取り消すと、それぞれの値に戻る。
+#[test]
+fn pulling_different_values_makes_them_the_same() {
+    let (mut h, ids) = placed(true);
+    let other = SetInstanceOverride::set("PSET", ids[1], "幅", Value::Number(200.0));
+    apply(&mut h, other);
+    settle(&mut h);
+    assert_eq!(values(&h, "幅"), [None, Some(Value::Number(200.0))], "前提");
+    let from = field(&h, false);
+    let width = settles_in_one_step(&mut h, &ids, "幅", |h| {
+        let at = pull(h, from, 5);
+        let shown = drawn(h, &ids);
+        assert!(eq_len(shown[0].0, shown[1].0), "引いている間も同じ");
+        at
+    });
+    assert_eq!(values(&h, "幅"), vec![Some(Value::Number(width)); 2]);
 }
 
 /// つまみの棒を 1 回押すのも、1 手。
