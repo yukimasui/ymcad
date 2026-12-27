@@ -199,12 +199,13 @@ mod tests {
     use super::*;
     use crate::command::{
         AddEntities, DefineComponent, EnterDefinitionEdit, ExitDefinitionEdit, InsertInstance,
+        MoveEntities,
     };
     use crate::component::Placement;
     use crate::dimension::DimStyle;
     use crate::document::Document;
     use crate::entity::Entity;
-    use crate::geom::Line;
+    use crate::geom::{Circle, Line, Vec2};
     use crate::layer::LayerId;
 
     /// 斜めに回し、倍率と反転を付けて置いた配置でも、動いていない所の寸法は 1 ビットも変わらない。
@@ -247,6 +248,112 @@ mod tests {
             doc.apply(Box::new(exit)).unwrap();
             assert_eq!(doc.entities().get(dim_id).unwrap().geom, dim);
             assert_eq!(left.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+    }
+
+    /// 倍率と反転を付けて置いた、編集していないほうの配置でも、動かした線の寸法は両端とも線に付いていき、
+    /// 動いていない線と円の寸法は 1 ビットも変わらない。
+    ///
+    /// 置き直した点は計算の誤差だけずれる。それを「動いた」と数えると、角の寸法が、動いていない線のほうに残る。
+    #[test]
+    fn a_dimension_on_the_other_turned_part_follows_the_moved_line() {
+        let p = Point2::new;
+        let line = |a, b| Entity::new(Geometry::Line(Line::new(a, b)), LayerId::ZERO);
+        let length = |[a, b]: [Point2; 2]| {
+            let (angle, line_at) = (None, a);
+            let shape = DimShape::Linear {
+                a,
+                b,
+                angle,
+                line_at,
+            };
+            Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())))
+        };
+        let measured = |doc: &Document, id| match &doc.entities().get(id).unwrap().geom {
+            Geometry::Dimension(d) => d.shape.measured_points(),
+            _ => panic!("寸法のはず"),
+        };
+        for (step, is_nested) in (0..36).flat_map(|i| [(i, false), (i, true)]) {
+            let what = format!("{step} 番目の向き、入れ子 {is_nested}");
+            let turn = 0.17 * f64::from(step) - 3.0;
+            let mut doc = Document::new();
+            let corner = p(200.0, 0.0);
+            let circle = Geometry::Circle(Circle::new(p(61.0, 37.0), 13.0));
+            let circle = Entity::new(circle, LayerId::ZERO);
+            let part = vec![
+                circle,
+                line(Point2::ORIGIN, corner),
+                line(corner, p(200.0, 80.0)),
+            ];
+            let define = DefineComponent::new("TEST", "部品", Point2::ORIGIN, part);
+            doc.apply(Box::new(define)).unwrap();
+            let def = doc.definitions().by_name("部品").unwrap();
+            let mut insert = |def, at, turn, scale, flipped| {
+                let at = Placement::new(at, turn, scale, flipped).unwrap();
+                let insert = InsertInstance::new("TEST", def, at, LayerId::ZERO);
+                doc.apply(Box::new(insert)).unwrap();
+                doc.entities().iter().last().map(|(id, _)| id).unwrap()
+            };
+            let edited = insert(def, p(100.0, 100.0), turn, 0.8, true);
+            let other = insert(def, p(600.0, 300.0), turn, 0.8, true);
+            if is_nested {
+                let inside = vec![doc.entities().get(other).unwrap().clone()];
+                let define = DefineComponent::new("TEST", "親", p(550.0, 280.0), inside);
+                doc.apply(Box::new(define)).unwrap();
+            }
+            let other = match doc.definitions().by_name("親") {
+                None => other,
+                Some(parent) => {
+                    let at = Placement::new(p(900.0, -400.0), 0.4, 1.0, false).unwrap();
+                    let insert = InsertInstance::new("TEST", parent, at, LayerId::ZERO);
+                    doc.apply(Box::new(insert)).unwrap();
+                    doc.entities().ids().last().unwrap()
+                }
+            };
+            let lines = |doc: &Document| {
+                let geom = &doc.entities().get(other).unwrap().geom;
+                let points = Marks::of(geom, doc.definitions()).points;
+                let [.., a, b, c, d] = points[..] else {
+                    panic!("線 2 本の両端があるはず");
+                };
+                [[a.0, b.0], [c.0, d.0]]
+            };
+            let dims = lines(&doc).map(|ends| {
+                let add = AddEntities::one("TEST", Entity::new(length(ends), LayerId::ZERO));
+                doc.apply(Box::new(add)).unwrap();
+                doc.entities().ids().last().unwrap()
+            });
+            let geom = &doc.entities().get(other).unwrap().geom;
+            let (center, radius) = Marks::of(geom, doc.definitions()).circles[0].unwrap();
+            let on = center + Vec2::new(radius, 0.0);
+            let shape = DimShape::Radius { center, on };
+            let round = Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())));
+            let add = AddEntities::one("TEST", Entity::new(round.clone(), LayerId::ZERO));
+            doc.apply(Box::new(add)).unwrap();
+            let round_id = doc.entities().ids().last().unwrap();
+            let [still, _] = dims.map(|id| measured(&doc, id));
+
+            let entrance = (edited, doc.entities().get(edited).unwrap().clone());
+            let enter = EnterDefinitionEdit::new("TEST", edited);
+            doc.apply(Box::new(enter)).unwrap();
+            let mut members: Vec<EntityId> = doc.entities().ids().collect();
+            let members = members.split_off(members.len() - 3);
+            let by = Vec2::new(30.0, 20.0);
+            let shift = MoveEntities::new("TEST", vec![members[2]], by);
+            doc.apply(Box::new(FollowDimensions::new(Box::new(shift))))
+                .unwrap();
+            let kept = (0..3).map(Some).collect();
+            let exit = ExitDefinitionEdit::new("TEST", entrance, members, kept);
+            doc.apply(Box::new(FollowDimensions::new(Box::new(exit))))
+                .unwrap();
+
+            let [across, upright] = dims.map(|id| measured(&doc, id));
+            assert_eq!(across, still, "{what}");
+            assert_eq!(doc.entities().get(round_id).unwrap().geom, round, "{what}");
+            let line = lines(&doc)[1];
+            let is_on = upright.iter().zip(&line).all(|(p, q)| p.eq_tol(*q));
+            assert!(is_on, "{what}: {upright:?} / {line:?}");
+            assert!(eq_len(upright[0].dist(upright[1]), 64.0), "{what}");
         }
     }
 }

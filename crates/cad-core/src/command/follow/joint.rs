@@ -312,7 +312,7 @@ pub(super) fn add_all<'a>(
     for (joint, new) in corners {
         for id in joint.on() {
             if let Ok(i) = targets.binary_search(&id) {
-                changes[i].add_corner(joint.at, new);
+                changes[i].add(joint.at, new);
             }
         }
     }

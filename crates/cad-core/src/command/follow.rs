@@ -425,22 +425,22 @@ impl Change {
             let shift = points().next().map_or(Vec2::ZERO, |(o, n)| n.0 - o.0);
             let is_whole = points().all(|(o, n)| (o.0 + shift).eq_tol(n.0));
             change.whole = is_whole.then_some(shift);
-            let on_shape = points().filter(|(o, _)| o.1);
-            change
-                .points
-                .extend(on_shape.map(|(o, n)| (o.0, Some(n.0))));
-            let circles = old.circles.iter().zip(&new.circles);
-            change
-                .circles
-                .extend(circles.filter_map(|(old, new)| Some(((*old)?, *new))));
+            for (old, new) in points().filter(|(o, _)| o.1) {
+                change.add(old.0, Some(new.0));
+            }
+            for (old, new) in old.circles.iter().zip(&new.circles) {
+                if let Some(old) = old {
+                    change.add_circle(*old, *new);
+                }
+            }
             for (old, new) in old.corners.iter().zip(&new.corners) {
                 if let Some(old) = old.filter(|c| c.is_cut) {
-                    change.add_corner(old.at, old.now(new.as_ref()));
+                    change.add(old.at, old.now(new.as_ref()));
                 }
             }
             for joint in Joint::among(old.parts.iter().enumerate()) {
                 let lines = joint.lines(&|i| old.parts.get(i));
-                change.add_corner(joint.at, joint.now(&|i| new.parts.get(i), lines));
+                change.add(joint.at, joint.now(&|i| new.parts.get(i), lines));
             }
         } else {
             let has = |p: Point2| new.points.iter().any(|(q, is_on)| *is_on && q.eq_tol(p));
@@ -450,7 +450,7 @@ impl Change {
             for circle in old.circles.iter().flatten() {
                 let is_same = |(c, r): &&(Point2, f64)| c.eq_tol(circle.0) && eq_len(*r, circle.1);
                 let same = new.circles.iter().flatten().find(is_same);
-                change.circles.push((*circle, same.copied()));
+                change.add_circle(*circle, same.copied());
             }
         }
         change
@@ -468,10 +468,19 @@ impl Change {
         }
     }
 
-    /// 元の角を足す。計算の誤差だけの動きは、動いていないとみなす。
-    fn add_corner(&mut self, old: Point2, new: Option<Point2>) {
+    /// 点の行き先を足す。計算の誤差だけの動きは、動いていないとみなす。
+    ///
+    /// 斜めに回して置いた配置は、置き直すだけで誤差ぶんずれる。数えると、寸法が、動いていない線に付いていく。
+    fn add(&mut self, old: Point2, new: Option<Point2>) {
         let new = new.map(|p| if p.eq_tol(old) { old } else { p });
         self.points.push((old, new));
+    }
+
+    /// 円の行き先を足す。計算の誤差の扱いは [`Self::add`] と同じ。
+    fn add_circle(&mut self, old: (Point2, f64), new: Option<(Point2, f64)>) {
+        let same = |c: Point2, r: f64| c.eq_tol(old.0) && eq_len(r, old.1);
+        let new = new.map(|(c, r)| if same(c, r) { old } else { (c, r) });
+        self.circles.push((old, new));
     }
 }
 
