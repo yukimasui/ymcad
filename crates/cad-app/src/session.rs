@@ -1229,6 +1229,9 @@ impl Session {
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         let pressed = self.pressed_text.take();
+        if submission != Submission::None {
+            self.drop_window_start();
+        }
         self.settle_submission(submission, doc);
         self.follow_drawing(doc);
         // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って

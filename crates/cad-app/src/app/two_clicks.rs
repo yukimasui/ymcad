@@ -31,7 +31,11 @@ impl CadApp {
         let pointer = ctx.input(|i| i.pointer.latest_pos());
         let dragged = self.rect_drag.zip(pointer);
         let is_dragging = dragged.is_some_and(|(d, to)| d.window(to, DRAG_THRESHOLD_PX).is_some());
-        let has_start = self.session.window_start().is_some();
+        // 打ちかけの文字と、上に開いた窓（`F1`・`F2`）のほうが先。囲みは次の `Esc` でやめる。
+        let cmdline = &self.session.cmdline;
+        let is_covered =
+            self.help.is_open() || cmdline.is_full_history_open() || cmdline.has_input();
+        let has_start = self.session.window_start().is_some() && !is_covered;
         if (is_tracing || is_dragging || has_start)
             && !self.session.is_composing()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

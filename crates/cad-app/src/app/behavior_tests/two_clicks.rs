@@ -4,7 +4,8 @@ use super::hint::hint_actions;
 use super::redo_ids::run;
 use super::window_select::{around, button, flick, middle, selected, three_lines, window_is_shown};
 use super::{
-    app, click, focus_layer_name_field, frame, hover, press, settle, type_text, CadApp, P2,
+    app, app_with_dynamic, click, focus_layer_name_field, frame, hover, input_rect, preedit, press,
+    settle, type_text, CadApp, P1, P2,
 };
 use crate::session::CORNER_PROMPT;
 use cad_core::command::AddEntities;
@@ -155,12 +156,17 @@ fn an_accidental_start_does_not_get_in_the_way() {
     click(&mut h, from);
     assert!(!is_waiting(&h) && selected(&h).is_empty());
 
-    // 文字を打つ。
+    // 文字を打つ。打っている間は残り、決めるか、文字を捨てると消える。
     click(&mut h, from);
     type_text(&mut h, "L");
+    assert!(is_waiting(&h));
+    press(&mut h, egui::Key::Enter);
     assert!(!is_waiting(&h));
+    assert_eq!(h.state().session.active_command(), Some("LINE"));
     press(&mut h, egui::Key::Escape);
-    assert!(!is_waiting(&h));
+    click(&mut h, from);
+    run(&mut h, "QQQ");
+    assert!(!is_waiting(&h), "断られた文字でも");
 
     // キーで全部を選ぶ・ドラッグで囲む。
     click(&mut h, from);
@@ -214,4 +220,90 @@ fn leaving_a_field_does_not_start_a_window() {
     assert!(!is_waiting(&h));
     click(&mut h, P2);
     assert!(is_waiting(&h), "欄を閉じた後のクリックでは始まる");
+}
+
+/// 囲みの途中で文字を打ち始めても、変換を始めてやめても、入力欄は動かない（ADR-0002・0053）。
+///
+/// 画面下の欄は、変換を始めると「変換中」の印の幅だけ右へ寄る。それは囲みが無いときと同じで、それより動かない。
+#[test]
+fn typing_does_not_move_the_input_while_a_window_waits() {
+    // 案内の文は囲みを始めると替わるので、替わった後の場所から測る。
+    let compose = |h: &mut Harness<'_, CadApp>, text| {
+        frame(h, [preedit(text)]);
+        settle(h);
+        input_rect(h).min
+    };
+    for dynamic in [false, true] {
+        for command in ["", "E", "M", "S"] {
+            let what = format!("動的入力 {dynamic} {command:?}");
+            let mut h = app_with_dynamic(dynamic);
+            hover(&mut h, P2);
+            // 選択肢のある案内では印の前後の間隔が違うので、同じく選択肢の無い、何もしていない所で測る。
+            let mark = if dynamic {
+                egui::Vec2::ZERO
+            } else {
+                let plain = input_rect(&h).min;
+                let by = compose(&mut h, "に") - plain;
+                assert_eq!(compose(&mut h, ""), plain, "前提: {what}");
+                by
+            };
+            if !command.is_empty() {
+                run(&mut h, command);
+            }
+            // 動的入力の欄は、何もしていないときは打ち始めてから出る。
+            let is_drawn = !dynamic || !command.is_empty();
+
+            click(&mut h, P2);
+            assert!(is_waiting(&h), "前提: {what}");
+            let before = is_drawn.then(|| input_rect(&h).min);
+            let composing = before.map(|at| at + mark);
+            let first = compose(&mut h, "に");
+            assert_eq!(composing.unwrap_or(first), first, "{what}");
+            assert_eq!(compose(&mut h, "にほ"), first, "{what}");
+            assert!(is_waiting(&h), "{what}");
+            let after = compose(&mut h, "");
+            if let Some(before) = before {
+                assert_eq!(after, before, "{what}");
+            }
+            type_text(&mut h, "x");
+            assert!(is_waiting(&h), "{what}");
+            assert_eq!(input_rect(&h).min, before.unwrap_or(first), "{what}");
+        }
+    }
+}
+
+/// 打ちかけの文字があれば、`Esc` はまず文字だけを消す。
+#[test]
+fn escape_clears_the_text_before_the_window() {
+    let mut h = app();
+    hover(&mut h, P1);
+    run(&mut h, "M");
+    click(&mut h, P2);
+    type_text(&mut h, "x");
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().session.cmdline.input(), "");
+    assert!(is_waiting(&h));
+    press(&mut h, egui::Key::Escape);
+    assert!(!is_waiting(&h));
+    assert_eq!(h.state().session.active_command(), Some("MOVE"));
+}
+
+/// 囲みの途中に `F1`・`F2` で窓を開いたら、`Esc` はまずその窓を閉じる。
+#[test]
+fn escape_closes_what_was_opened_over_the_window() {
+    let is_open = |h: &Harness<'_, CadApp>| {
+        let app = h.state();
+        app.help.is_open() || app.session.cmdline.is_full_history_open()
+    };
+    for key in [egui::Key::F1, egui::Key::F2] {
+        let mut h = app();
+        click(&mut h, P2);
+        press(&mut h, key);
+        assert!(is_open(&h) && is_waiting(&h), "前提: {key:?}");
+        press(&mut h, egui::Key::Escape);
+        assert!(!is_open(&h), "{key:?}");
+        assert!(is_waiting(&h), "{key:?}");
+        press(&mut h, egui::Key::Escape);
+        assert!(!is_waiting(&h), "{key:?}");
+    }
 }

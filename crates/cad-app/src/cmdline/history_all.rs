@@ -33,6 +33,12 @@ impl CommandLine {
         full.opened = full.opened.wrapping_add(u32::from(full.is_open));
     }
 
+    /// 全部見る窓が開いているか。
+    #[must_use]
+    pub fn is_full_history_open(&self) -> bool {
+        self.full_history.is_open
+    }
+
     /// 閉じる。
     pub fn close_full_history(&mut self) {
         self.full_history.is_open = false;
