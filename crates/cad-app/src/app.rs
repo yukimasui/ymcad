@@ -27,6 +27,7 @@ use crate::layer_panel::{LayerPanel, PanelNotice};
 use crate::layer_status;
 use crate::notice::Notice;
 use crate::print::Purpose;
+use crate::properties::fmt_num;
 use crate::properties_panel::{PanelInput, PropertiesPanel};
 use crate::recent::RecentFiles;
 use crate::render;
@@ -661,7 +662,7 @@ impl CadApp {
             self.coord_width = coord_width_for(self.coord_width, self.cursor_model);
             let w = self.coord_width;
             let coords = match self.cursor_model {
-                Some(p) => format!("X {:>w$.4}  Y {:>w$.4}", p.x, p.y),
+                Some(p) => format!("X {:>w$}  Y {:>w$}", fmt_num(p.x), fmt_num(p.y)),
                 None => format!("X {:>w$}  Y {:>w$}", "-", "-"),
             };
             // 情報表示は文字を選ばせない（乗せても I ビームにしない。ほかの部品とそろえる）。
@@ -2479,8 +2480,7 @@ const COORD_MIN_WIDTH: usize = 12;
 /// 約 78px 跳ねる（PR #39 の操作レビュー）。一度広がったら、図面を入れ替えるまで縮めない。
 fn coord_width_for(prev: usize, cursor: Option<Point2>) -> usize {
     cursor.map_or(prev, |p| {
-        prev.max(format!("{:.4}", p.x).len())
-            .max(format!("{:.4}", p.y).len())
+        prev.max(fmt_num(p.x).len()).max(fmt_num(p.y).len())
     })
 }
 

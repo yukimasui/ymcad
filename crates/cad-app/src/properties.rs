@@ -16,8 +16,10 @@
 //! 要約は図面の版番号と選択の版番号（[`Selection::revision`]）をキーに作り直す。
 
 use std::collections::BTreeSet;
+use std::f64::consts::PI;
 
 use cad_core::component::DefinitionTable;
+use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_signed};
 use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, EntityId, Geometry, LayerId};
@@ -163,25 +165,34 @@ impl Item {
 /// [`fmt_num`] で見える、いちばん小さな差。画面で読んだ値を打ち直すと、これだけずれうる。
 pub const SHOWN_STEP: f64 = 0.0001;
 
-/// 数値を小数点以下 4 桁で表示する（ステータスバーの座標と同じ）。`-0.0000` は `0.0000` にする。
+/// 数値を小数点以下 `digits` 桁で表示する。丸めて 0 になる負の値に、`-` は付けない。
+///
+/// 画面に出す長さ・角度・座標は、どれもこれか、これを使う書き方（[`fmt_num`]・[`fmt_short`]・[`fmt_compact`]・
+/// [`fmt_turn`] など）で書く。
+#[must_use]
+pub fn fmt_fixed(v: f64, digits: usize) -> String {
+    let s = format!("{v:.digits$}");
+    match s.strip_prefix('-') {
+        Some(zero) if zero.chars().all(|c| matches!(c, '0' | '.')) => zero.to_owned(),
+        _ => s,
+    }
+}
+
+/// 数値を小数点以下 4 桁で表示する（ステータスバーの座標と同じ）。
 #[must_use]
 pub fn fmt_num(v: f64) -> String {
-    let s = format!("{v:.4}");
-    if s == "-0.0000" {
-        "0.0000".to_owned()
-    } else {
-        s
-    }
+    fmt_fixed(v, 4)
 }
 
 /// 文の中に書く数値。[`fmt_num`] の末尾の 0 を落とす（`10.0000` → `10`、`2.5000` → `2.5`）。
 ///
-/// 4 桁に丸めると 0 になる小さな値は、0 と見分けられるように丸めずに書く。
+/// 4 桁に丸めると 0 になる小さな値は、0 と見分けられるように丸めずに書く。ただし、計算の丸めの分だけ 0 から
+/// ずれた値（[`is_zero_len`]。真横を指した角度の `-0.00000000000005` など）は 0 と書く。
 #[must_use]
 pub fn fmt_short(v: f64) -> String {
     let s = fmt_num(v);
     match s.trim_end_matches('0').trim_end_matches('.') {
-        "0" if v != 0.0 => v.to_string(),
+        "0" if !is_zero_len(v) => v.to_string(),
         short => short.to_owned(),
     }
 }
@@ -242,6 +253,18 @@ pub fn fmt_compact(v: f64) -> String {
         }
         None => long,
     }
+}
+
+/// 回した角度 [rad] を、-180° より大きく 180° までの度で書く。`45°`。半回転は、計算の丸めでどちらへ
+/// ずれていても `180°`。
+#[must_use]
+pub fn fmt_turn(rad: f64) -> String {
+    let turn = if eq_angle(rad, PI) {
+        PI
+    } else {
+        wrap_signed(rad)
+    };
+    format!("{}°", fmt_compact(turn.to_degrees()))
 }
 
 /// 度の値を `45.0000°` の形で表示する（正規化はしない）。数の書き方は `write`。
@@ -744,6 +767,25 @@ mod tests {
         ] {
             assert_eq!(fmt_short(v), text);
         }
+    }
+
+    /// 計算の丸めの分だけ 0 や半回転からずれた値を、そのまま書かない。
+    #[test]
+    fn rounding_errors_are_not_shown() {
+        let noise = 8.0 * f64::EPSILON;
+        for v in [noise, -noise, -0.0] {
+            assert_eq!(fmt_short(v), "0");
+            assert_eq!(fmt_compact(v), "0");
+            assert_eq!(fmt_turn(v), "0°");
+            assert_eq!(fmt_turn(PI + v), "180°");
+            assert_eq!(fmt_turn(v - PI), "180°");
+            assert_eq!(fmt_fixed(v, 2), "0.00");
+            assert_eq!(fmt_fixed(v, 0), "0");
+        }
+        assert_eq!(fmt_fixed(-0.004, 2), "0.00");
+        assert_eq!(fmt_fixed(-0.006, 2), "-0.01");
+        assert_eq!(fmt_turn(-PI / 2.0), "-90°");
+        assert_eq!(fmt_turn(PI * 1.5), "-90°");
     }
 
     /// 丸めると 360 や -0 になる値を、`360.0000°` や `-0.0000` で見せない。

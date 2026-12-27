@@ -17,6 +17,7 @@ use cad_core::geom::{Point2, Vec2};
 
 use super::calc::{self, Typed};
 use super::coord;
+use crate::properties::{fmt_fixed, fmt_num};
 
 /// 寸法入力の欄。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -539,13 +540,13 @@ pub fn live(base: Point2, cursor: Point2) -> Live {
 /// 長さの表示（小数 4 桁。ステータスバーの座標と揃える）。
 #[must_use]
 pub fn format_length(length: f64) -> String {
-    format!("{length:.4}")
+    fmt_num(length)
 }
 
 /// 角度の表示（小数 2 桁）。ごくわずかに下がる右向きの線は、丸めると 360 になる。それは 0 と書く。
 #[must_use]
 pub fn format_angle(angle_deg: f64) -> String {
-    let text = format!("{angle_deg:.2}");
+    let text = fmt_fixed(angle_deg, 2);
     let text = if text == "360.00" { "0.00" } else { &text };
     format!("{text}°")
 }
@@ -939,6 +940,8 @@ mod tests {
         assert_eq!(format_angle(90.0), "90.00°");
         assert_eq!(format_angle(359.999), "0.00°");
         assert_eq!(format_angle(359.99), "359.99°");
+        assert_eq!(format_angle(-0.001), "0.00°");
+        assert_eq!(format_length(-0.0), "0.0000");
         assert_eq!(
             DimKind::LengthAngle.describe(locks(Some(100.0), Some(90.0))),
             "長さ 100.0000 角度 90.00°"
