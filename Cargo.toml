@@ -25,3 +25,8 @@ rfd = "=0.17.2"
 # クレート横断の最適化を効かせる。
 lto = "thin"
 codegen-units = 1
+
+# 絵を比べるテストは、描いた画像を 1 バイトずつ写す所で、時間の多くを使う。そこだけ最適化する（ほかの依存まで
+# 最適化すると、ビルドのほうが長くなる）。debug_assertions などの検査は残る。テストでしか使わない。
+[profile.dev.package.egui_kittest]
+opt-level = 3

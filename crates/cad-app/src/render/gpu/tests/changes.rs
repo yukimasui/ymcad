@@ -130,19 +130,21 @@ fn posed(doc: &Document, scale: f64) -> Vec<(EntityId, Instance)> {
     posed.collect()
 }
 
-/// どんなに速いマシンでも、次の点を 1 コマに 700 個ずつ作る。
+/// どんなに速いマシンでも、次の点を 1 コマに 350 個ずつ作る。
 fn slowly(gpu: &mut Gpu) {
     gpu.slice = Duration::ZERO;
-    gpu.at_once = 700;
+    gpu.at_once = 350;
 }
+
+/// [`slowly`] で作ると、何コマも掛かる図形の数。
+const MANY: u32 = 3_000;
 
 /// 拡大・縮小・移動を続ける間、次の点を何コマかに分けて作っても、絵が欠けない。止まれば、描き直しも止まる。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn nothing_goes_missing_on_the_gpu_while_the_next_points_are_made() {
-    let count = 6_000;
-    let sheet = side(count);
-    let doc = || drawing(Contents::Mixed, count, 161);
+    let sheet = side(MANY);
+    let doc = || drawing(Contents::Mixed, MANY, 161);
     let mut right = Both::new(doc(), 1.0);
     let mut both = Both::tuned(doc(), 1.0, slowly);
     let mut scene = Scene::new(Point2::new(sheet / 2.0, sheet / 2.0), 540.0 / sheet);
@@ -185,9 +187,8 @@ fn nothing_goes_missing_on_the_gpu_while_the_next_points_are_made() {
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn a_sudden_jump_on_the_gpu_shows_everything() {
-    let count = 6_000;
-    let sheet = side(count);
-    let doc = || drawing(Contents::Mixed, count, 161);
+    let sheet = side(MANY);
+    let doc = || drawing(Contents::Mixed, MANY, 161);
     let mut right = Both::new(doc(), 1.0);
     let mut both = Both::tuned(doc(), 1.0, slowly);
     let mut scene = Scene::new(Point2::new(sheet / 2.0, sheet / 2.0), 2700.0 / sheet);
