@@ -12,7 +12,9 @@ pub use shape::{all_corners, between, can_corner, picked_part, within, CornerCha
 
 use std::f64::consts::TAU;
 
-use super::tolerance::{eq_angle, eq_len, gt_len, is_zero_len, wrap_2pi};
+use super::tolerance::{
+    eq_angle, eq_len, gt_len, is_zero_len, wrap_2pi, FARTHEST_CORNER_RATIO, LEANING_RUN,
+};
 use super::{Arc, Circle, Point2, Segment, Vec2};
 
 /// 角の処理の種類。
@@ -462,26 +464,16 @@ fn solve(
     })
 }
 
-/// 直線どうしの角まで延ばしてよい長さ。2 本の長さの和の、この倍まで。
-///
-/// 値を同じとみなす幅ではなく、角とみなす遠さ。座標の丸められた図面では、平行に描いた 2 本が何千万も先で
-/// 交わり、そこまで延ばすと図面から見えなくなる。
-const FARTHEST: f64 = 1000.0;
-
-/// 長さ 1 あたりの開きがこの分の 1 より大きければ、どれだけ遠くても角とみなす。離れて置いた短い線どうしは、
-/// 長さに比べれば角が遠い。長さ 100 の線の端が 0.001 ずれているまでは、平行に描いたものとみなすことになる。
-const LEANING: f64 = 100_000.0;
-
 /// 2 本を延ばした線と円の交点。直線どうしで、遠すぎる所で交わるものは、平行とみなして空。
 fn crossings(a: &Edge, b: &Edge) -> Vec<Point2> {
     let mut found = a.carrier.meet(&b.carrier);
     if let (Carrier::Line(_, d), Carrier::Line(_, e)) = (a.carrier, b.carrier) {
-        let limit = FARTHEST * (a.length() + b.length());
+        let limit = FARTHEST_CORNER_RATIO * (a.length() + b.length());
         let beyond = |edge: &Edge, x: Point2| {
             let at = edge.along(x);
             (-at).max(at - edge.length())
         };
-        let is_leaning = d.cross(e).abs() * LEANING > 1.0;
+        let is_leaning = d.cross(e).abs() * LEANING_RUN > 1.0;
         found.retain(|x| is_leaning || (beyond(a, *x) <= limit && beyond(b, *x) <= limit));
     }
     found
