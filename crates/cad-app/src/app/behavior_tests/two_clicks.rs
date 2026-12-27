@@ -2,16 +2,17 @@
 
 use super::grips::selected_line;
 use super::hint::hint_actions;
-use super::redo_ids::run;
+use super::redo_ids::{enter_edit, errors, run, with_bound_component};
 use super::window_select::{around, button, flick, middle, selected, three_lines, window_is_shown};
 use super::{
     app, app_with_dynamic, click, focus_layer_name_field, frame, hover, input_rect, preedit, press,
     settle, type_text, CadApp, P1, P2,
 };
 use crate::session::CORNER_PROMPT;
-use cad_core::command::AddEntities;
-use cad_core::geom::Point2;
-use cad_core::{AciColor, ColorSpec, Entity};
+use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
+use cad_core::component::Placement;
+use cad_core::geom::{Line, Point2};
+use cad_core::{AciColor, ColorSpec, Entity, Geometry, LayerId};
 use egui_kittest::Harness;
 
 fn is_waiting(h: &Harness<'_, CadApp>) -> bool {
@@ -369,4 +370,45 @@ fn escape_closes_what_was_opened_over_the_window() {
         press(&mut h, egui::Key::Escape);
         assert!(!is_waiting(&h), "{key:?}");
     }
+}
+
+/// ダブルクリックの 1 回目が当て損ねで囲みを始め、2 回目の編集が断られても、囲みは残らない。
+#[test]
+fn a_refused_double_click_leaves_no_window() {
+    let mut h = app();
+    let (_, at) = with_bound_component(&mut h);
+    let doc = &mut h.state_mut().doc;
+    let line = Line::new(Point2::ORIGIN, Point2::new(60.0, 0.0));
+    doc.apply(Box::new(DefineComponent::new(
+        "COMPONENT",
+        "扉",
+        Point2::ORIGIN,
+        vec![Entity::new(Geometry::Line(line), LayerId::ZERO)],
+    )))
+    .expect("定義");
+    let door = doc.definitions().by_name("扉").expect("扉");
+    settle(&mut h);
+    enter_edit(&mut h, at);
+    let place = Placement::at(Point2::new(200.0, 160.0));
+    let app = h.state_mut();
+    let insert = InsertInstance::new("INSERT", door, place, LayerId::ZERO);
+    app.session.apply_external(Box::new(insert), &mut app.doc);
+    settle(&mut h);
+    let on = h
+        .state()
+        .viewport
+        .model_to_screen(Point2::new(230.0, 160.0));
+    for off in [8.0, 3.0] {
+        let at = on + egui::vec2(0.0, off);
+        frame(
+            &mut h,
+            [
+                egui::Event::PointerMoved(at),
+                button(at, true),
+                button(at, false),
+            ],
+        );
+        assert_eq!(is_waiting(&h), off > 5.0);
+    }
+    assert_eq!(errors(&h).len(), 1, "前提: 断られた");
 }

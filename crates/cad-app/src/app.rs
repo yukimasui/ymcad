@@ -1695,6 +1695,8 @@ impl CadApp {
                     .edit_double_clicked(at, pick_tolerance, &mut self.doc, picker)
                 {
                     self.rect_drag = None;
+                    // 断られたときも、1 回目のクリックで始めた囲みは残さない。
+                    self.session.drop_window_start();
                     self.drain_session_actions();
                     return None;
                 }
