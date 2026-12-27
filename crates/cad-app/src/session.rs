@@ -30,6 +30,7 @@ use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
 use crate::tools::break_at::BreakCache;
+use crate::tools::dimension::FrameCache;
 use crate::tools::draw::{check_range, TOO_LARGE};
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
@@ -275,6 +276,8 @@ pub struct Session {
     offsets: OffsetCache,
     /// BREAK で最後に求めた形。
     breaks: BreakCache,
+    /// 部品を枠だけで見せる境目の控え（寸法のツールが使う）。
+    frames: FrameCache,
     /// カーソルの所の、囲まれた所。
     enclosed: Enclosed,
     /// HATCH で次に塗る模様。
@@ -344,6 +347,7 @@ impl Session {
             pointed: None,
             offsets: OffsetCache::default(),
             breaks: BreakCache::default(),
+            frames: FrameCache::default(),
             enclosed: Enclosed::default(),
             hatch: HatchSettings::default(),
             shift: false,
@@ -699,6 +703,7 @@ impl Session {
     pub fn document_replaced(&mut self) {
         self.cancel();
         self.breaks.clear();
+        self.frames.clear();
         self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
@@ -1010,6 +1015,7 @@ impl Session {
             pointed: self.pointed,
             offsets: &self.offsets,
             breaks: &self.breaks,
+            frames: &self.frames,
             enclosed: &self.enclosed,
             hatch: self.hatch,
             shift: self.shift,
@@ -1175,6 +1181,12 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn break_runs(&self) -> u32 {
         self.breaks.runs.get()
+    }
+
+    /// 部品を枠だけで見せる境目を数えた回数。
+    #[cfg(test)]
+    pub(crate) fn frame_runs(&self) -> u32 {
+        self.frames.runs.get()
     }
 
     /// いまのクリックで、吸い付いた点を使うか（[`Tool::uses_snapped`]）。

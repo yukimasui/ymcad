@@ -4,7 +4,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use cad_core::{Document, Geometry};
+use cad_core::command::{AddEntities, DefineComponent};
+use cad_core::component::{DefinitionId, Placement};
+use cad_core::geom::{Line, Point2};
+use cad_core::{Document, Entity, Geometry, Instance, LayerId};
 use egui_kittest::Harness;
 
 use super::file_dialog::{ctrl, lines_of};
@@ -12,6 +15,8 @@ use super::open_file::open;
 use super::redo_ids::{click_model, enter_edit, run};
 use super::{app, lines, press, CadApp};
 use crate::cmdline::LineKind;
+use crate::selection::ScanAll;
+use crate::session::{ClickTarget, Session};
 use crate::test_util::{average_time, TempDir};
 
 /// 線 1 本の部品「段0」を、1 段に 10 個ずつ、`levels` 段重ねた部品を 1 つ置いた DXF。
@@ -209,6 +214,52 @@ fn a_frame_is_not_measured() {
     click_model(&mut h, on_diagonal);
     run(&mut h, "0,-1000");
     assert_eq!(h.state().doc.entities().len(), 1, "寸法は増えない");
+}
+
+fn put(id: DefinitionId) -> Entity {
+    let part = Instance::new(id, Placement::at(Point2::ORIGIN));
+    Entity::new(Geometry::Instance(part), LayerId::ZERO)
+}
+
+fn define(doc: &mut Document, name: &str, contents: Vec<Entity>) -> DefinitionId {
+    let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, contents);
+    doc.apply(Box::new(define)).expect("定義");
+    doc.definitions().by_name(name).expect("作った")
+}
+
+/// 長さ 100 の線。
+fn long_line() -> Entity {
+    let line = Line::new(Point2::ORIGIN, Point2::new(100.0, 0.0));
+    Entity::new(Geometry::Line(line), LayerId::ZERO)
+}
+
+/// 重なった部品の上で寸法のカーソルを動かしても、枠にする部品を決めるために図面を数えるのは 1 回だけ。
+/// 部品 1 つごとに数えると、部品の数の 2 乗の時間がかかる。
+#[test]
+fn parts_under_the_cursor_of_a_dimension_are_counted_once() {
+    let mut doc = Document::new();
+    let id = define(&mut doc, "部品", vec![long_line()]);
+    let add = |doc: &mut Document| {
+        let parts = AddEntities::many("TEST", vec![put(id); 100]);
+        doc.apply(Box::new(parts)).expect("配置");
+    };
+    add(&mut doc);
+    let mut s = Session::new();
+    s.start_command_from_ui("DIM", &mut doc);
+    let hover = |s: &mut Session, doc: &Document| {
+        for x in [20.0, 30.0, 70.0] {
+            let at = Point2::new(x, 0.0);
+            s.set_cursor(Some(at));
+            let target = s.click_target(at, 1.0, false, doc, &mut ScanAll);
+            assert!(matches!(target, ClickTarget::Entity { .. }), "{target:?}");
+        }
+    };
+    hover(&mut s, &doc);
+    assert_eq!(s.frame_runs(), 1);
+    // 図面が変わったら数え直す。
+    add(&mut doc);
+    hover(&mut s, &doc);
+    assert_eq!(s.frame_runs(), 2);
 }
 
 /// 上限までの部品は、これまでどおり中身を見せる。

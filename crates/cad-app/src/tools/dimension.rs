@@ -20,7 +20,7 @@ use crate::cmdline::dimension::DimKind;
 use crate::properties::fmt_short;
 use measure::{distance_of, line_up, resized, target_of, Chain, Target, Turn};
 
-pub use measure::first_scale;
+pub use measure::{first_scale, FrameCache};
 
 /// 近くの寸法線に吸い付く範囲 [px]。
 const LINE_UP_PX: f64 = 8.0;
@@ -159,7 +159,7 @@ impl DimTool {
 
     /// クリックした図形 `entity` で、次に進む段階。この段階で使わない図形なら `None`。
     fn after_shape(&self, entity: &Entity, at: Point2, ctx: &ToolCtx<'_>) -> Option<Stage> {
-        let mut target = target_of(ctx.doc, entity, at)?;
+        let mut target = target_of(ctx, entity, at)?;
         let line = target.line();
         match (&self.stage, self.kind) {
             (Stage::Start { .. }, Kind::Angle) => line.map(|first| Stage::SecondLine { first }),

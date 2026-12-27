@@ -212,6 +212,8 @@ pub struct ToolCtx<'a> {
     pub offsets: &'a offset::OffsetCache,
     /// BREAK の、最後に求めた形。
     pub breaks: &'a break_at::BreakCache,
+    /// 部品を枠だけで見せる境目の控え。
+    pub frames: &'a dimension::FrameCache,
     /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。

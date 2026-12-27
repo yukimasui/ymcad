@@ -9027,7 +9027,7 @@ DXF（R12）では、`DIMTAD`・`DIMTIH`・`DIMTOH`・`DIMTOFL` で表せる。�
   描く・範囲・スナップ・切る境目が同じ枠を見る
 - `dxf/write/blocks.rs` … 置かれ方が多すぎるとき、途中でやめて、どの配置も書けるブロックを指す
 - `app/behavior_tests/huge_parts.rs` … 1 億個の部品のある図面で、開く・全体表示・全部選ぶ・置く・書き出すが、それぞれ 1 秒以内。
-  1000 万個の部品の中へ入ると 10 個の枠になり、知らせる
+  1000 万個の部品の中へ入ると 10 個の枠になり、知らせる。寸法のカーソルの下に部品が重なっていても、図面を数えるのは 1 回
 - `integrity.rs` の `opening_a_deep_nest_looks_at_each_definition_a_few_times` … 深い入れ子で、定義を見る回数が数に比例する
 - `snap/index.rs` の `one_endless_or_distant_shape_does_not_defeat_the_index` … 1 万本の中に作図線や遠い図形が 1 つあっても、
   調べるのは 5% まで

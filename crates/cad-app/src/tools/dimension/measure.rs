@@ -5,7 +5,9 @@ use cad_core::dimension::{DimShape, DimStyle};
 use cad_core::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_signed};
 use cad_core::geom::{Arc, Line, Point2, Segment, Vec2};
 use cad_core::{Document, Entity, EntityId, Geometry};
+use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::rc::Rc;
 
 use crate::tools::ToolCtx;
 
@@ -13,6 +15,38 @@ use crate::tools::ToolCtx;
 const FIRST_TEXT_PX: f64 = 14.0;
 /// 段を重ねるときの、寸法線の間隔（紙の mm）。
 const ROW_GAP: f64 = 7.0;
+
+/// 部品を枠だけで見せる境目（[`Document::frame_limit`]）の控え。
+///
+/// 図面全部を数えるので、カーソルが動くたびに、その下に重なった部品 1 つごとには求めない。
+///
+/// 版番号は同じ図面の中でしか比べられないので、図面を入れ替えたら [`Self::clear`] すること。
+#[derive(Debug, Default)]
+pub struct FrameCache {
+    kept: RefCell<Option<(u64, Rc<FrameLimit>)>>,
+    /// 数えた回数。
+    #[cfg(test)]
+    pub(crate) runs: std::cell::Cell<u32>,
+}
+
+impl FrameCache {
+    fn of(&self, doc: &Document) -> Rc<FrameLimit> {
+        let mut kept = self.kept.borrow_mut();
+        if let Some((_, limit)) = kept.as_ref().filter(|(r, _)| *r == doc.revision()) {
+            return Rc::clone(limit);
+        }
+        #[cfg(test)]
+        self.runs.set(self.runs.get() + 1);
+        let limit = Rc::new(doc.frame_limit());
+        *kept = Some((doc.revision(), Rc::clone(&limit)));
+        limit
+    }
+
+    /// 控えを捨てる。
+    pub fn clear(&self) {
+        *self.kept.borrow_mut() = None;
+    }
+}
 
 /// 測るもの。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -252,14 +286,14 @@ fn nearest_segment(segments: impl Iterator<Item = Segment>, at: Point2) -> Optio
 /// `entity` の `at` の所で測るもの。コンポーネントの配置では、中身のいちばん近い図形。
 ///
 /// 多すぎる中身の代わりの枠は測らない（ADR-0093）。図面に無い線の長さが、部品の寸法として残る。
-pub(super) fn target_of(doc: &Document, entity: &Entity, at: Point2) -> Option<Target> {
-    let defs = doc.definitions();
-    // カーソルが動くたびに来るので、要るときだけ数える。
+pub(super) fn target_of(ctx: &ToolCtx<'_>, entity: &Entity, at: Point2) -> Option<Target> {
+    let defs = ctx.doc.definitions();
+    // 部品の無い図面では、1 回も数えない。
     let limit = match entity.geom {
-        Geometry::Instance(_) => doc.frame_limit(),
-        _ => FrameLimit::default(),
+        Geometry::Instance(_) => ctx.frames.of(ctx.doc),
+        _ => Rc::default(),
     };
-    shown_parts(entity, defs, doc.layers(), &limit)
+    shown_parts(entity, defs, ctx.doc.layers(), &limit)
         .filter(|part| !part.is_frame)
         .filter_map(|part| {
             Some((
