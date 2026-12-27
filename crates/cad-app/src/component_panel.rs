@@ -58,8 +58,8 @@ struct ParamDraft {
     number: f64,
     /// 打ちかけの `number` を、`Esc` でやめたところか。
     is_given_up: bool,
-    /// `number` を引き始める前の値。
-    pulled_from: f64,
+    /// 引いている間だけ、`number` を引き始める前の値。
+    pulled_from: Option<f64>,
     boolean: bool,
     /// 選択肢を `|` で区切ったもの。
     options: String,
@@ -72,7 +72,7 @@ impl Default for ParamDraft {
             ty: DraftType::Number,
             number: 0.0,
             is_given_up: false,
-            pulled_from: 0.0,
+            pulled_from: None,
             boolean: false,
             options: String::new(),
         }
@@ -193,8 +193,10 @@ impl ComponentPanel {
         ui.separator();
         self.show_parameters(ui, doc, &targets, &mut commands);
         // 引いている間に、欄が無くなった。
-        self.pulling
-            .take_if(|_| !ui.input(|i| i.pointer.primary_down()));
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.pulling = None;
+            self.draft.pulled_from = None;
+        }
         let is_left = |t: &TypedValue| !ui.memory(|m| m.has_focus(t.field));
         if self.typing.as_ref().is_some_and(is_left) {
             commands.extend(self.finish_value(doc));
@@ -465,7 +467,7 @@ impl ComponentPanel {
                     );
                     self.is_held |= response.is_pointer_button_down_on();
                     if response.drag_started() {
-                        self.draft.pulled_from = before;
+                        self.draft.pulled_from = Some(before);
                     }
                     // `Esc` でやめたら、打つ前の値のまま。`lost_focus` は次のフレームも真で、そのとき `DragValue` は
                     // 打ちかけの文字をもう一度読む。
@@ -476,8 +478,11 @@ impl ComponentPanel {
                         self.draft.number = v;
                     }
                     // ほかの値の欄と同じに、引いている途中の `Esc` で引く前に戻す。
-                    if response.drag_stopped() && is_drag_canceled(ui) {
-                        self.draft.number = self.draft.pulled_from;
+                    if !response.dragged() {
+                        let from = self.draft.pulled_from.take();
+                        if response.drag_stopped() && is_drag_canceled(ui) {
+                            self.draft.number = from.unwrap_or(before);
+                        }
                     }
                 }
                 DraftType::Bool => {
@@ -676,6 +681,14 @@ impl ComponentPanel {
         std::mem::take(&mut self.is_held)
     }
 
+    /// 引いている値を捨てる（途中の「元に戻す」、たたむ・閉じる）。離しても入らない。
+    pub fn drop_pull(&mut self) {
+        self.pulling = None;
+        if let Some(from) = self.draft.pulled_from.take() {
+            self.draft.number = from;
+        }
+    }
+
     /// 引いている間の形。図面の配置の代わりに描く（図面はまだ変えていない）。
     #[must_use]
     pub fn pulled(&self, doc: &Document) -> Vec<(EntityId, Instance)> {
@@ -758,7 +771,7 @@ impl ComponentPanel {
 
     /// たたむ。引いている値を捨てる。
     pub fn put_away(&mut self) {
-        self.pulling = None;
+        self.drop_pull();
     }
 }
 

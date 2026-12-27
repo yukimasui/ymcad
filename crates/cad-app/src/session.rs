@@ -1337,13 +1337,18 @@ impl Session {
 
     // ---- コマンドラインからの入力 -----------------------------------------
 
+    /// 打った文字が「元に戻す」か。名前や中身を打つ段階では、`U` も文字なので違う。
+    pub(crate) fn is_undo_word(&self, text: &str) -> bool {
+        let word = coord::normalize_ascii(text).trim().to_uppercase();
+        tools::immediate(&word) == Some(Immediate::Undo) && !self.wants_raw_text()
+    }
+
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         let entered = self.cmdline.take_entered_number();
         let pressed = self.pressed_text.take();
         if let Submission::Text(text) = &submission {
-            let word = coord::normalize_ascii(text).trim().to_uppercase();
-            if tools::immediate(&word) == Some(Immediate::Undo) && self.undo_window_start() {
+            if self.is_undo_word(text) && self.undo_window_start() {
                 self.cmdline.push_line(LineKind::Input, format!("> {text}"));
                 return;
             }

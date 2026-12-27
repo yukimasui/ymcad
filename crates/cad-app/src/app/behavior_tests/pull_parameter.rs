@@ -14,7 +14,9 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::basic_keys::{ctrl_z, hold, CTRL};
 use super::context_menu::button;
+use super::redo_ids::run;
 use super::{app_with_dynamic, click, frame, hover, press, settle, type_text, CadApp, P1};
 use crate::properties_panel::STALE_NOTE;
 use crate::render::PREVIEW_COLOR;
@@ -380,6 +382,51 @@ fn a_pull_given_up_adds_nothing() {
     assert_eq!(h.state().doc.revision(), revision);
 }
 
+/// 引いている途中の「元に戻す」は、引いた分だけを捨てる。前の作業（配置）は残り、離しても値は入らない。押したままでも
+/// 離した後でも、次の 1 回からは、いつもどおり。
+#[test]
+fn undo_while_pulling_only_drops_the_pull() {
+    type Undo = fn(&mut Harness<'_, CadApp>);
+    let ways: [(&str, Undo); 3] = [
+        ("Ctrl+Z", ctrl_z),
+        ("U", |h| run(h, "U")),
+        ("押し続け", |h| {
+            hold(h, egui::Key::Z, CTRL, 4);
+            super::basic_keys::release(h, egui::Key::Z);
+        }),
+    ];
+    for (name, undo) in ways {
+        for (dynamic, slides) in [(true, false), (true, true), (false, false), (false, true)] {
+            let what = format!("{name} {dynamic} {slides}");
+            let (mut h, ids) = placed(dynamic);
+            let revision = h.state().doc.revision();
+            let start = drawn(&h, &ids);
+            let from = field(&h, slides);
+            let at = pull(&mut h, from, 5);
+            assert_ne!(drawn(&h, &ids), start, "前提: {what}");
+            undo(&mut h);
+            settle(&mut h);
+            assert_eq!(drawn(&h, &ids), start, "{what}: すぐ元の形");
+            let at = pull_on(&mut h, at, 3);
+            assert_eq!(drawn(&h, &ids), start, "{what}: もう付いてこない");
+            // 離す前でも後でも、同じ。
+            if slides {
+                release(&mut h, at);
+            }
+            assert_eq!(h.state().doc.revision(), revision, "{what}");
+            assert_eq!(h.state().session.selection.len(), ids.len(), "{what}");
+            ctrl_z(&mut h);
+            assert_eq!(h.state().doc.entities().len(), 1, "{what}: 1 手戻る");
+        }
+    }
+    // 押しただけで、まだ引いていなければ、見えているものが無いので、いつもどおり戻す。
+    let (mut h, _) = placed(true);
+    let from = field(&h, false);
+    pull(&mut h, from, 0);
+    ctrl_z(&mut h);
+    assert_eq!(h.state().doc.entities().len(), 1);
+}
+
 /// 引いている間に図面が変わったら、値を入れずに理由を出す。引いていた図形が消えたら、残りにも入れない。図面が
 /// 入れ替わっても入れない。
 #[test]
@@ -507,4 +554,40 @@ fn escape_while_pulling_the_new_default_keeps_the_selection() {
     release(&mut h, at);
     assert_eq!(last(&h).1, value);
     assert_eq!(h.state().session.selection.len(), ids.len());
+}
+
+/// 宣言する既定値の欄でも、引いている途中の「元に戻す」は、引く前の値に戻すだけ。途中で閉じても、引く前の値。
+#[test]
+fn undo_while_pulling_the_new_default_keeps_the_drawing() {
+    type Undo = fn(&mut Harness<'_, CadApp>);
+    let last = |h: &Harness<'_, CadApp>| {
+        let field = h.query_all_by_role(Role::SpinButton).last().expect("欄");
+        (field.rect().center(), field.value())
+    };
+    let ways: [Undo; 2] = [ctrl_z, |h| run(h, "U")];
+    for undo in ways {
+        for dynamic in [true, false] {
+            let (mut h, _) = placed(dynamic);
+            let (from, value) = last(&h);
+            let revision = h.state().doc.revision();
+            let at = pull(&mut h, from, 5);
+            assert_ne!(last(&h).1, value, "前提");
+            undo(&mut h);
+            let at = pull_on(&mut h, at, 3);
+            assert_eq!(last(&h).1, value);
+            release(&mut h, at);
+            assert_eq!(last(&h).1, value);
+            assert_eq!(h.state().doc.revision(), revision);
+            ctrl_z(&mut h);
+            assert_eq!(h.state().doc.entities().len(), 1, "次は 1 手戻る");
+        }
+    }
+    let (mut h, _) = placed(true);
+    let (from, value) = last(&h);
+    let at = pull(&mut h, from, 5);
+    h.state_mut().component_panel.toggle();
+    release(&mut h, at);
+    h.state_mut().component_panel.toggle();
+    settle(&mut h);
+    assert_eq!(last(&h).1, value);
 }

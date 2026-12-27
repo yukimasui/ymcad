@@ -393,6 +393,11 @@ impl PropertiesPanel {
         self.discard_edit();
     }
 
+    /// 引いている値を捨てる（途中の「元に戻す」）。離しても入らない。
+    pub fn drop_pull(&mut self) {
+        self.discard_edit();
+    }
+
     fn discard_edit(&mut self) {
         self.editing = None;
         self.note = None;
