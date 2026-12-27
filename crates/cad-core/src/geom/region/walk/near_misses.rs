@@ -45,6 +45,10 @@ impl Finder<'_> {
 
     /// `outer` の中の、つなげば所が分かれるすき間。広い順。島まで見つけた後に呼ぶ。
     pub(super) fn near_misses(&mut self, outer: &Ring) -> Vec<Gap> {
+        #[cfg(test)]
+        {
+            self.faces.searched += 1;
+        }
         let limit = NEAR_MISS_RATIO * outer.bounds.size().len();
         let mut bridges = Vec::new();
         // 端の開いた線か。

@@ -8,7 +8,7 @@ use std::sync::Arc as Shared;
 
 use super::net::{Net, Step};
 use super::ring::Ring;
-use super::{overlaps, Lines, RegionShape};
+use super::{overlaps, Gap, Lines, RegionShape};
 use crate::geom::point::{Point2, Vec2};
 use crate::geom::tolerance::{wrap_2pi, EPS_LEN};
 use crate::geom::trim::meet::{Blade, Carrier};
@@ -70,6 +70,11 @@ pub(super) struct Faces {
     /// 辺の通し番号（[`Net::number`]）→ `walks` の何番目か + 1。0 はまだ。
     seen: Vec<usize>,
     walks: Vec<Walk>,
+    /// 外側の輪の散歩の番号 → 中の、つなげば所が分かれるすき間。同じ所をカーソルで指す間、探し直さない。
+    near_misses: HashMap<usize, Vec<Gap>>,
+    /// すき間を探した回数。
+    #[cfg(test)]
+    pub(super) searched: usize,
 }
 
 impl Faces {
@@ -78,6 +83,9 @@ impl Faces {
             links,
             seen: Vec::new(),
             walks: Vec::new(),
+            near_misses: HashMap::new(),
+            #[cfg(test)]
+            searched: 0,
         }
     }
 }
@@ -149,7 +157,15 @@ impl<'a> Finder<'a> {
                     if !self.find_islands(outer, &mut holes) {
                         return Outcome::TooComplex;
                     }
-                    near_misses = self.near_misses(outer);
+                    let of = self.walk_through(start);
+                    near_misses = match of.and_then(|of| self.faces.near_misses.get(&of)) {
+                        Some(known) => known.clone(),
+                        None => self.near_misses(outer),
+                    };
+                    if let Some(of) = of {
+                        let known = self.faces.near_misses.entry(of);
+                        known.or_insert_with(|| near_misses.clone());
+                    }
                 }
                 let shape = RegionShape {
                     outer: outer.shape.clone(),

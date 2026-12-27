@@ -189,6 +189,38 @@ fn something_beside_the_end_does_not_hide_the_gap() {
     );
 }
 
+/// 同じ所を指している間は探し直さず、別の所を指せばその所のものを答える。
+#[test]
+fn the_gaps_of_a_place_are_looked_for_once() {
+    let g = [
+        room(),
+        line(2000.0, 0.0, 2000.0, 3000.0),
+        line(1000.0, 0.0, 1000.0, 2990.0),
+        line(3000.0, 0.0, 3000.0, 2985.0),
+        rect(500.0, 500.0, 600.0, 600.0),
+    ];
+    let mut index = RegionIndex::new(&g);
+    for (x, width) in [
+        (200.0, 10.0),
+        (1500.0, 10.0),
+        (450.0, 10.0),
+        (2500.0, 15.0),
+        (700.0, 10.0),
+    ] {
+        let shape = index.preview(p(x, 550.0), 0.0).expect("囲まれている");
+        let found: Vec<f64> = shape
+            .near_misses
+            .iter()
+            .map(super::super::Gap::width)
+            .collect();
+        assert!(
+            found.len() == 1 && (found[0] - width).abs() < super::CLOSE,
+            "{x}: {found:?}"
+        );
+    }
+    assert_eq!(index.faces.searched, 2);
+}
+
 /// 直しても所が分かれない線と、わざと離して描いた線では、何も言わない。
 #[test]
 fn lines_drawn_apart_on_purpose_are_not_told() {
