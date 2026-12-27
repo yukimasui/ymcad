@@ -122,12 +122,12 @@ pub(super) fn answer_line(
                 at: now,
             });
         }
-        response = response.on_hover_text(format!("クリックで {number} を写します"));
+        response = response.on_hover_text(format!("クリックで {number} をコピーします"));
     }
     if let Some(told) = copied.as_ref().filter(|c| c.line == index) {
         let left = told.at + TOLD_SECS - now;
         if left > 0.0 {
-            let text = format!("{} を写しました", told.number);
+            let text = format!("{} をコピーしました", told.number);
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             let at = egui::pos2(right + TOLD_GAP, response.rect.center().y);
             let color = ui.visuals().strong_text_color();
