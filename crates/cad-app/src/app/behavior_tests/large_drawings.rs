@@ -553,7 +553,7 @@ fn a_large_selection_is_moved_on_the_gpu() {
 /// 上限を小さくした GPU に、今までの描き方で渡す。間引かなければ、wgpu が「バッファが大きすぎる」と止める。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
-fn too_many_triangles_are_thinned_instead_of_crashing() {
+fn too_many_triangles_on_the_gpu_are_thinned_instead_of_crashing() {
     let mut setup = default_wgpu_setup();
     let WgpuSetup::CreateNew(create) = &mut setup else {
         panic!("作り方が変わった");

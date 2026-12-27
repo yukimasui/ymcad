@@ -165,7 +165,7 @@ fn estimates_are_not_too_small() {
 /// 上限を引き上げたデバイスを作れる。引き上げないと、どの GPU でも 256MB。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
-fn the_limit_is_raised_as_far_as_the_adapter_allows() {
+fn the_limit_on_the_gpu_is_raised_as_far_as_the_adapter_allows() {
     let mut setup = default_wgpu_setup();
     raise(&mut setup);
     let state = create_render_state(setup, RendererOptions::default());

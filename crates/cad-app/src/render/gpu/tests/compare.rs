@@ -267,6 +267,10 @@ pub fn difference(before: &Picture, after: &Picture, background: egui::Color32) 
     let outside = before.pixels[0];
     let (mut inked, mut sum, mut far, mut most) = (0_u32, 0.0, 0_u32, 0);
     for (a, b) in before.pixels.iter().zip(&after.pixels) {
+        // ほとんどの画素は、地の色のまま。最適化しないテストでも、数えるのに時間を掛けない。
+        if a == b && (*a == ground || *a == outside) {
+            continue;
+        }
         let d = apart(*a, *b);
         most = most.max(d);
         sum += f64::from(d);
@@ -287,14 +291,21 @@ fn save(before: &Picture, after: &Picture, name: &str) {
     let [w, h] = before.size;
     let row = usize::try_from(w).expect("小さい");
     let mut bytes = Vec::with_capacity(3 * 4 * before.pixels.len());
+    let mut apart_by = vec![[0, 0, 0, 255]; row];
     let rows = before.pixels.chunks(row).zip(after.pixels.chunks(row));
     for (a, b) in rows {
         bytes.extend_from_slice(a.as_flattened());
         bytes.extend_from_slice(b.as_flattened());
-        for (a, b) in a.iter().zip(b) {
-            let d = apart(*a, *b).saturating_mul(4);
-            bytes.extend_from_slice(&[d, d, d, 255]);
+        apart_by.fill([0, 0, 0, 255]);
+        if a != b {
+            for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                if a != b {
+                    let d = apart(*a, *b).saturating_mul(4);
+                    apart_by[i] = [d, d, d, 255];
+                }
+            }
         }
+        bytes.extend_from_slice(apart_by.as_flattened());
     }
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/gpu-compare");
     std::fs::create_dir_all(&dir).expect("出力先を作れる");
