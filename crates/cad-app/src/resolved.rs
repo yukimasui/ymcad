@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::parallel;
-use crate::render::{Gpu, GpuDrawing, HatchShapes, Layer};
+use crate::render::{Faces, Gpu, GpuDrawing, HatchShapes, Layer};
 use cad_core::component::{
     self, DefinitionId, DefinitionTable, Instance, Look, Placement, ShownPart,
 };
@@ -69,6 +69,8 @@ pub struct ResolvedInstances {
     pub(crate) drawn: usize,
     /// 塗りを描くための形。
     hatch_shapes: HatchShapes,
+    /// GPU に置く塗りの、台形の控え。
+    faces: Faces,
     /// 仮の形にする定義 → 見えている中身。
     loose: HashMap<DefinitionId, Loose>,
     /// `loose` の中身を展開した回数（テスト用）。
@@ -256,6 +258,11 @@ impl ResolvedInstances {
         Some(Seen { id, entity, bounds })
     }
 
+    /// GPU に置く塗りの、台形の控え。
+    pub fn faces(&self) -> &Faces {
+        &self.faces
+    }
+
     /// 塗りを描くための形を取り出す。描き終えたら [`Self::put_hatch_shapes`] で返す
     /// （描く間は、中身を借りたまま形を作る）。
     pub fn take_hatch_shapes(&mut self) -> HatchShapes {
@@ -278,6 +285,7 @@ impl ResolvedInstances {
         self.lines.clear();
         self.hatched.clear();
         self.hatch_shapes.clear();
+        self.faces.clear();
         self.layer = None;
         self.on_gpu = GpuDrawing::default();
         self.drop_moving();

@@ -37,7 +37,9 @@ pub use layer::Layer;
 use layer::LayerKey;
 pub use limit::{raise as raise_limits, TriangleLimit};
 
-pub use hatch::{draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
+pub use hatch::{
+    draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, Faces, HatchShapes, Tint,
+};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;

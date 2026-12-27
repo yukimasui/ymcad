@@ -1,15 +1,16 @@
 //! 図面や見る所が変わったときに、古い絵が残らず、欠けもしないこと。GPU で描けないときに、今までの描き方へ移ること。
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::super::{points, Drawing, Gpu, Source};
-use super::compare::{all_annotations, difference, render_state, Both, Scene, Way};
+use super::compare::{all_annotations, difference, render_state, Both, Scene, Shared, Way};
 use crate::render::{wants_gpu, InkOptions, LayerKey, Sheet};
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::drawings::{drawing, side, Contents};
 use cad_core::command::{AddEntities, DeleteEntities, SetLayerProperties};
-use cad_core::geom::{Aabb, Hatch, HatchFill, HatchLine, Line, Point2, Polyline};
+use cad_core::geom::{Aabb, Hatch, HatchFill, HatchLine, Line, Point2, Polyline, Vec2};
 use cad_core::{Document, Entity, Geometry, LayerId};
 use eframe::egui_wgpu::wgpu::DeviceType;
 
@@ -43,7 +44,7 @@ fn a_change_shows_on_the_gpu_in_the_next_frame() {
         .ids()
         .nth(5)
         .expect("ある");
-    let mut check = |what: &str, change: &dyn Fn(&mut super::compare::Shared)| {
+    let mut check = |what: &str, change: &dyn Fn(&mut Shared)| {
         change(&mut both.shared.borrow_mut());
         let now = picture(&mut both, what);
         assert!(*seen.last().expect("ある") != now, "{what}: 絵が変わらない");
@@ -216,6 +217,45 @@ fn a_huge_pattern_is_painted_between_the_points_on_the_gpu() {
         both.draw(Way::Real);
         assert_eq!(both.shared.borrow().kept.on_gpu().painted(), 1);
     }
+}
+
+/// 選択を変えても、遠くまで動かしても、塗りの台形は割り直さない。拡大の段階か図面が変われば割り直す。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn the_faces_of_a_hatch_on_the_gpu_are_kept() {
+    let mut both = Both::new(all_annotations(), 1.0);
+    let center = Point2::new(560.3, 235.1);
+    let made = |both: &mut Both| {
+        both.draw(Way::Real);
+        let shared = both.shared.borrow();
+        shared.kept.faces().made.load(Ordering::Relaxed)
+    };
+    both.shared.borrow_mut().scene = Scene::new(center, 0.7);
+    let first = made(&mut both);
+    assert!(first > 0);
+    {
+        let Shared { doc, scene, .. } = &mut *both.shared.borrow_mut();
+        doc.entities().ids().step_by(2).for_each(|id| {
+            scene.selection.insert(id);
+        });
+    }
+    assert_eq!(made(&mut both), first, "選んだ");
+    for step in 1..6 {
+        let to = center + Vec2::new(f64::from(step) * 700.0, 0.0);
+        both.shared.borrow_mut().scene.vp.look_at(to, 0.7);
+        assert_eq!(made(&mut both), first, "動かした");
+    }
+    both.shared.borrow_mut().scene.vp.look_at(center, 2.8);
+    let finer = made(&mut both);
+    assert!(finer > first, "拡大した");
+    both.shared.borrow_mut().doc.undo().expect("戻せる");
+    made(&mut both);
+    both.shared.borrow_mut().doc.redo().expect("やり直せる");
+    let again = made(&mut both);
+    assert!(
+        (1..finer).contains(&again),
+        "図面が変われば、数え直しになる: {again}"
+    );
 }
 
 /// GPU の用意ができなければ、今までの描き方のまま。

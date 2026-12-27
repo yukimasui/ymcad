@@ -5,6 +5,9 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::dimension::clip_convex;
 use super::gpu::{Cover, Pen, Points, Shade, When, Width};
@@ -166,11 +169,9 @@ impl Built {
 
     fn fill(hatch: &Hatch, vp: &Viewport, gave_up: Option<Aabb>) -> Self {
         let level = level_of(vp.scale());
-        // 段階の中でいちばん拡大したときの細かさ。同じ段階の中では、必要より粗くならない。
-        let tolerance = TOLERANCE_PX / 2.0_f64.powi(level);
         Self::Fill {
             level,
-            pieces: trapezoids(hatch, tolerance),
+            pieces: trapezoids(hatch, tolerance_of(level)),
             gave_up,
         }
     }
@@ -197,6 +198,58 @@ impl Built {
             Self::Fill { .. } => 0,
         }
     }
+}
+
+/// GPU に置く塗りの、台形の控え。図面が変わったら捨てる。
+///
+/// 選択を変えたり、遠くまで動かしたりすると点は作り直すが、台形は拡大の段階が同じなら同じ。輪の頂点が何万もある
+/// 塗りでは、割るのに何百 ms も掛かる。
+#[derive(Debug, Default)]
+pub struct Faces {
+    /// 図形と、その中の何番目の塗りか → 台形。手分けして作るので、鍵を掛ける。
+    built: Mutex<HashMap<(EntityId, usize), Face>>,
+    /// 作った回数（テスト用）。
+    #[cfg(test)]
+    pub(crate) made: AtomicUsize,
+}
+
+#[derive(Debug)]
+struct Face {
+    /// 作った拡大の段階。
+    level: i32,
+    pieces: Option<Pieces>,
+}
+
+type Pieces = Arc<[Trapezoid]>;
+
+impl Faces {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// `scale` まで拡大してよい細かさの台形。
+    fn get(&self, key: (EntityId, usize), hatch: &Hatch, scale: f64) -> Option<Pieces> {
+        let level = level_of(scale);
+        let built = || self.built.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(face) = built().get(&key).filter(|face| face.level == level) {
+            return face.pieces.clone();
+        }
+        // 割っている間は、ほかのスレッドを待たせない。
+        let pieces = trapezoids(hatch, tolerance_of(level)).map(Pieces::from);
+        #[cfg(test)]
+        self.made.fetch_add(1, Ordering::Relaxed);
+        let face = Face {
+            level,
+            pieces: pieces.clone(),
+        };
+        built().insert(key, face);
+        pieces
+    }
+}
+
+/// 拡大の段階の中でいちばん拡大したときの細かさ。同じ段階の中では、必要より粗くならない。
+fn tolerance_of(level: i32) -> f64 {
+    TOLERANCE_PX / 2.0_f64.powi(level)
 }
 
 /// 塗る台形。輪が複雑すぎて割れなければ `None`。
@@ -380,10 +433,12 @@ pub fn draw_hatch_sample(
 /// 塗り 1 つを、GPU に渡す点の並びにする。答えは、並べた模様の線の数。
 ///
 /// 線が `most` 本を超えるか、細かすぎて全部は作れない模様は `None`。見えている所の線だけを作るので、[`draw_cached`]
-/// で描く。
+/// で描く。`key` は、図形と、その中の何番目の塗りか。
 pub(super) fn place(
     points: &mut Points,
     cover: &Cover,
+    faces: &Faces,
+    key: (EntityId, usize),
     hatch: &Hatch,
     color: egui::Color32,
     most: usize,
@@ -406,9 +461,10 @@ pub(super) fn place(
     if points.may_show(when, spacing) {
         let shade = shade_of(hatch);
         let (_, most_scale) = cover.shown_scales();
-        match trapezoids(hatch, TOLERANCE_PX / most_scale) {
+        match faces.get(key, hatch, most_scale) {
             Some(pieces) => {
-                for piece in &pieces {
+                points.expect_faces(pieces.len());
+                for piece in pieces.iter() {
                     points.face(piece, color, when, spacing, shade);
                 }
             }

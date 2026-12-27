@@ -293,12 +293,16 @@ pub struct Shade {
 
 impl Shade {
     fn style(self) -> u32 {
-        // 0〜127 に収まる整数を、変換を使わずに数える。
+        // いちばん近い 0〜127 の整数を、変換を使わずに、上の桁から決める。台形ごとに呼ばれる。
         let whole = |v: f64| {
-            (0..=127_u32)
-                .rev()
-                .find(|n| f64::from(*n) <= v + 0.5)
-                .unwrap_or(0)
+            (0..7).rev().fold(0_u32, |n, digit| {
+                let more = n | (1 << digit);
+                if f64::from(more) <= v + 0.5 {
+                    more
+                } else {
+                    n
+                }
+            })
         };
         (whole(self.percent) << SHADE_SHIFT)
             | (whole(self.power * SHADE_POWER_STEPS) << SHADE_POWER_SHIFT)
@@ -317,6 +321,9 @@ pub struct Block {
 const HUGE: f64 = 64.0;
 /// かたまり 1 つの、点の数の目安。
 const BLOCK: usize = 4_096;
+
+/// 塗りの点の並びを分ける長さの目安 [バイト]。
+const LONG: usize = 4 * 1024 * 1024;
 
 /// 集めた点の並び。
 #[derive(Debug, Default)]
@@ -366,8 +373,23 @@ impl Points {
 
     /// 集めた点の並び。
     pub fn finish(mut self) -> Piece {
+        self.take()
+    }
+
+    /// ここまでに集めた点の並び。空から集め直す。次は [`Self::next_entity`] から。
+    pub fn take(&mut self) -> Piece {
         self.close_block();
-        self.piece
+        std::mem::take(&mut self.piece)
+    }
+
+    /// 1 つのバッファに載りきるうちに、分けたほうがよいほど集めたか。
+    pub fn is_long(&self) -> bool {
+        self.piece.bytes.len() >= LONG
+    }
+
+    /// `count` 個の台形を足す前に、場所を用意する。1 つずつ広げると、写し直しに時間が掛かる。
+    pub fn expect_faces(&mut self, count: usize) {
+        self.piece.bytes.reserve(4 * BYTES * count);
     }
 
     /// 次の図形に移る。`bounds` は、その図形の範囲。
@@ -744,6 +766,23 @@ mod tests {
         assert_eq!(fixed(1.0, -900), 0);
         assert_eq!(fixed(f64::INFINITY, 0), 0);
         assert_eq!(halves(0x0123_4567_89ab_cdef), [0x0123_4567, 0x89ab_cdef]);
+    }
+
+    #[test]
+    fn shades_are_rounded_to_the_nearest_step() {
+        let code = |percent, power| Shade { percent, power }.style();
+        for (v, whole) in [
+            (0.0, 0),
+            (0.4, 0),
+            (0.5, 1),
+            (63.6, 64),
+            (100.0, 100),
+            (900.0, 127),
+        ] {
+            assert_eq!(code(v, 0.0), whole << SHADE_SHIFT, "{v}");
+            let power = v / SHADE_POWER_STEPS;
+            assert_eq!(code(0.0, power), whole << SHADE_POWER_SHIFT, "{v}");
+        }
     }
 
     #[test]

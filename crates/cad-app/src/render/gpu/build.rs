@@ -47,7 +47,7 @@ struct Unfinished {
     is_done: bool,
 }
 
-/// 1 つの塗りか、続いた図形の点の並び。
+/// 続いた図形の点の並びか、GPU に置かない塗り。
 enum Made {
     Piece(Piece),
     /// 今までの描き方で描く塗り。
@@ -259,23 +259,38 @@ impl Unfinished {
         let count = AtomicUsize::new(self.pattern_lines);
         let made = parallel::in_chunks_of(HATCH_CHUNK, seen.len(), |range| {
             let mut made = Vec::new();
+            let mut points = super::Points::new(cover);
             for hatched in &seen[range] {
+                points.next_entity(&hatched.bounds);
                 sheet.for_each_hatch(resolved, hatched, |part, shape, stroke| {
-                    let mut points = super::Points::new(cover);
-                    points.next_entity(&hatched.bounds);
                     let left = MOST_PATTERN_LINES.saturating_sub(count.load(Ordering::Relaxed));
-                    let placed = hatch::place(&mut points, cover, shape, stroke.color, left);
-                    let Some(lines) = placed else {
+                    let key = (hatched.id, part);
+                    let color = stroke.color;
+                    let Some(lines) = hatch::place(
+                        &mut points,
+                        cover,
+                        resolved.faces(),
+                        key,
+                        shape,
+                        color,
+                        left,
+                    ) else {
+                        // ここまでと、この先とで分ける。
+                        made.push(Made::Piece(points.take()));
                         made.push(Made::Painted(hatched.id, part));
+                        points.next_entity(&hatched.bounds);
                         return;
                     };
                     count.fetch_add(lines, Ordering::Relaxed);
                     if let Some(pen) = sheet.outline_of(hatched.id) {
                         shape.loops.iter().for_each(|l| points.polyline(l, pen));
                     }
-                    made.push(Made::Piece(points.finish()));
                 });
+                if points.is_long() {
+                    made.push(Made::Piece(points.take()));
+                }
             }
+            made.push(Made::Piece(points.finish()));
             made
         });
         self.pattern_lines = count.into_inner();
