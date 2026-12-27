@@ -416,6 +416,7 @@ fn repeated_failures_are_told_once_and_the_last_good_one_stays() {
     let place = desk.dir.join("autosave").display().to_string();
     assert!(notes[0].1.contains(&place), "どこに書けないか: {notes:?}");
     assert!(notes[0].1.contains("Ctrl+S"), "{notes:?}");
+    assert!(!notes[0].1.contains("os error"), "日本語で: {notes:?}");
     assert_eq!(desk.entities("100-7-1"), 1, "前に書いたものは残る");
 
     std::fs::remove_dir_all(&info).expect("消せる");
@@ -493,5 +494,6 @@ fn without_an_identity_it_is_not_used() {
     let (autosave, recovery, note) = Autosave::open(Some(desk.dir.join("autosave")), error);
     assert!(autosave.place().is_none());
     assert!(recovery.is_none());
-    assert!(note.is_some_and(|n| n.contains("自動保存は使えません")));
+    let expected = "自動保存は使えません（/proc: 読む権限がありません）";
+    assert_eq!(note.as_deref(), Some(expected));
 }

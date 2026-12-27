@@ -30,7 +30,7 @@ mod worker;
 use std::io;
 use std::path::PathBuf;
 
-use cad_core::{Document, Entity};
+use cad_core::{CadError, Document, Entity};
 
 #[cfg(test)]
 pub use launch::FakeProc;
@@ -183,7 +183,10 @@ impl Autosave {
         let launch = match launch {
             Ok(launch) => launch,
             Err(e) => {
-                let note = format!("自動保存は使えません（/proc を読めません: {e}）");
+                let note = format!(
+                    "自動保存は使えません（/proc: {}）",
+                    CadError::cannot_read(&e)
+                );
                 return (Self::default(), None, Some(note));
             }
         };
@@ -192,8 +195,9 @@ impl Autosave {
             Ok(found) => (Recovery::new(place.clone(), found), None),
             Err(e) => {
                 let note = format!(
-                    "前に自動保存した図面があるか確かめられません: {}: {e}",
-                    dir.display()
+                    "前に自動保存した図面があるか確かめられません: {}: {}",
+                    dir.display(),
+                    CadError::cannot_read(&e)
                 );
                 (None, Some(note))
             }

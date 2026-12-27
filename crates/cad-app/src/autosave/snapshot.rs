@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cad_core::{native, Document, Entity};
+use cad_core::{native, CadError, Document, Entity};
 
 use super::launch::Id;
 use super::store::{read_drawing, Component, Info, Place};
@@ -96,7 +96,7 @@ fn write_readable(
     }
     place
         .write(id, info, drawing)
-        .map_err(|e| format!("{}: {e}", place.dir().display()))
+        .map_err(|e| format!("{}: {}", place.dir().display(), CadError::cannot_write(&e)))
 }
 
 #[cfg(test)]

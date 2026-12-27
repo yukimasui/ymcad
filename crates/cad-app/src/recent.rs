@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
+use cad_core::CadError;
+
 use crate::storage;
 
 /// 覚える件数。
@@ -79,7 +81,11 @@ impl RecentFiles {
         let store = self.store.as_deref()?;
         // 読めないファイルは上書きしない。
         let result = storage::read_or_empty(store)
-            .and_then(|_| storage::write_atomic(store, &serialize(&self.list)));
+            .map_err(|e| CadError::cannot_read(&e))
+            .and_then(|_| {
+                let written = storage::write_atomic(store, &serialize(&self.list));
+                written.map_err(|e| CadError::cannot_write(&e))
+            });
         let error = result.err()?;
         let first = !std::mem::replace(&mut self.failed, true);
         first.then(|| {
@@ -161,7 +167,8 @@ mod tests {
         std::fs::write(dir.join("file"), "").expect("書ける");
         // 親がファイルなので、ディレクトリを作れない。
         let mut recent = RecentFiles::load(Some(dir.join("file/recent")));
-        assert!(recent.add(Path::new("/a")).is_some());
+        let note = recent.add(Path::new("/a")).expect("言う");
+        assert!(!note.contains("os error"), "{note}");
         assert_eq!(recent.add(Path::new("/b")), None, "2 回目は黙る");
         assert_eq!(recent.list(), [Path::new("/b"), Path::new("/a")]);
     }

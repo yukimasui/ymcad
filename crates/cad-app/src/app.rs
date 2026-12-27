@@ -1639,6 +1639,18 @@ impl CadApp {
             self.ignore_release = self.trace.take().is_some_and(|t| t.is_moving);
         }
 
+        // 押して、動かして、離すまでが 1 フレームに収まった。egui はクリックともドラッグとも言わないので、
+        // 生の知らせから拾う。
+        let whole = match events[..] {
+            [(from, true), (to, false), ..] if !released && !self.ignore_release => {
+                Some((from, to))
+            }
+            _ => None,
+        };
+        let whole = whole.filter(|(from, _)| {
+            response.rect.contains(*from) && ui.ctx().layer_id_at(*from) == Some(response.layer_id)
+        });
+
         // ---- 離しても何もしないドラッグ（グリップの上か、作図領域の外で押した、なぞるのをやめた） ----
         //
         // グリップは、押してドラッグした時点で掴んでいるので、離したときの解放は確定のクリックにしない
@@ -1690,10 +1702,9 @@ impl CadApp {
             }
             // 押している間に（キーで）コマンドが始まった。離しても選択にしない。
             self.rect_drag = None;
-            if released {
-                if let Some(pos) = released_pos {
-                    self.place_point(pos, shift, pick_tolerance);
-                }
+            let missed = whole.map(|(_, to)| to);
+            if let Some(pos) = released_pos.filter(|_| released).or(missed) {
+                self.place_point(pos, shift, pick_tolerance);
             }
             return None;
         }
@@ -1711,6 +1722,9 @@ impl CadApp {
             // 前のクリックを離したのと同じフレームに押した。egui はそのフレームでは押していると言わず、
             // コマンドの最後の点なら上で戻っているので、下の `pressed` では覚えられていない。
             self.rect_drag = from_press;
+        }
+        if let Some((from, _)) = whole {
+            self.rect_drag = Some(RectDrag { from, shift });
         }
         let is_repeated = is_double || response.triple_clicked_by(egui::PointerButton::Primary);
         let starts_window = !is_repeated && !self.leaves_field;

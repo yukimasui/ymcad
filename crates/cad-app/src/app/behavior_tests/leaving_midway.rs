@@ -283,3 +283,53 @@ fn window_has_preview(h: &Harness<'_, CadApp>) -> bool {
     };
     h.output().shapes.iter().any(|s| is_line(&s.shape))
 }
+
+/// 新しい図面で描いて全部戻せば、閉じるときも新規でも聞かれない。やり直せば聞く。
+#[test]
+fn a_new_drawing_undone_to_the_start_is_not_asked_about() {
+    let (mut h, _) = app_with_fake_dialogs();
+    draw_a_line(&mut h);
+    ctrl_z(&mut h);
+    assert!(h.state().doc.entities().is_empty(), "前提");
+    ctrl(&mut h, egui::Key::Y);
+    request_close(&mut h);
+    assert!(h.state().files.is_confirming());
+    press(&mut h, egui::Key::Escape);
+    ctrl_z(&mut h);
+    request_close(&mut h);
+    assert!(!h.state().files.is_confirming() && h.state().quitting);
+}
+
+/// 押して、動かして、離すまでが 1 フレームに収まっても、点が入り、囲みで選べる。
+#[test]
+fn a_press_that_moves_within_one_frame_is_not_lost() {
+    use super::window_select::{around, button, selected, three_lines};
+    let flick = |h: &mut Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2| {
+        let moved = egui::Event::PointerMoved;
+        frame(
+            h,
+            [
+                moved(from),
+                button(from, true),
+                moved(to),
+                button(to, false),
+            ],
+        );
+        settle(h);
+    };
+    let (mut h, _) = app_with_fake_dialogs();
+    midway(&mut h, "L", [P1]);
+    flick(&mut h, P2 - egui::vec2(40.0, 0.0), P2);
+    let ends = lines(&h)[0];
+    let end = h.state().viewport.model_to_screen(ends.b);
+    assert!(end.distance(P2) < 1.0, "見えている点に入る: {end:?}");
+    let (mut h, ids) = three_lines();
+    let (from, to) = around(&h, &ids);
+    flick(&mut h, from, to);
+    assert_eq!(selected(&h), ids);
+    // 作図領域の外で押したものは使わない。
+    press(&mut h, egui::Key::Escape);
+    let outside = h.state().viewport.rect().center_top() - egui::vec2(0.0, 40.0);
+    flick(&mut h, outside, to);
+    assert!(selected(&h).is_empty());
+}
