@@ -323,7 +323,7 @@ fn selecting_ten_thousand_entities_shows_no_grips_and_says_so() {
     );
     settle(&mut h);
     assert_eq!(h.state().session.selection.len(), 10_000, "前提: 全選択");
-    assert!(h.state().session.grips_suppressed());
+    assert!(h.state().session.grips_suppressed(&h.state().doc));
     assert!(h.state().session.grips(&h.state().doc, 1.0).is_empty());
     assert!(
         h.query_by_label_contains("グリップなし").is_some(),
@@ -725,7 +725,7 @@ fn the_no_grips_status_item_explains_why() {
         .expect("ステータスバーで知らせる")
         .rect()
         .center();
-    let tip = "グリップは選択が 100 個以下のときだけ出ます";
+    let tip = "グリップは選択が 100 個以下のときだけ出ます（グループは 1 個と数えます）";
     assert!(h.query_by_label(tip).is_none(), "前提: 乗せる前は出ない");
     hover(&mut h, item);
     h.run_steps(4);

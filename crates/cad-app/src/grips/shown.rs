@@ -3,8 +3,8 @@
 //! 描く（`render::draw_grips`）のも掴む（[`super::hit`]）のも、ここで作った同じ一覧を使う。
 //! 別々に決めると、見えていない四角を掴んだり、見えている四角を掴めなかったりする。
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use cad_core::component;
@@ -160,6 +160,17 @@ fn thinned(mut grips: Vec<(Grip, Rank)>, spacing: f64) -> Vec<Grip> {
     out
 }
 
+/// 描くための一覧。まとまりのグリップは一員の数だけ同じ所に重なっているので、1 つにする。
+#[must_use]
+pub fn one_per_group(grips: &[Grip]) -> Vec<Grip> {
+    let mut seen = BTreeSet::new();
+    let is_first = |g: &&Grip| match g.handle {
+        Handle::Group(group) => seen.insert(group),
+        _ => true,
+    };
+    grips.iter().filter(is_first).copied().collect()
+}
+
 /// 一覧を作ったときの状態。同じなら作り直さない。
 #[derive(Debug, PartialEq, Eq)]
 struct Key {
@@ -176,9 +187,27 @@ struct Key {
 #[derive(Debug, Default)]
 pub struct ShownGrips {
     last: RefCell<Option<(Key, Rc<[Grip]>)>>,
+    /// 図面と選択の版と、そのときの [`Self::count`]。
+    count: Cell<Option<(u64, u64, usize)>>,
 }
 
 impl ShownGrips {
+    /// 選択の数。丸ごと選ばれているグループは 1 つと数える。
+    pub fn count(&self, doc: &Document, selection: &Selection) -> usize {
+        let (revision, selected) = (doc.revision(), selection.revision());
+        if let Some((r, s, count)) = self.count.get() {
+            if (r, s) == (revision, selected) {
+                return count;
+            }
+        }
+        let wholes = selection::whole_groups_of(doc, selection);
+        let group = |id| doc.entities().get(id).and_then(|e| e.group);
+        let is_loose = |id: &EntityId| group(*id).is_none_or(|g| !wholes.contains(&g));
+        let count = wholes.len() + selection.iter().filter(is_loose).count();
+        self.count.set(Some((revision, selected, count)));
+        count
+    }
+
     /// 選ばれている図形の、画面に出すグリップ。`pick_tolerance` は拾い半径（モデル空間）。
     pub fn get(
         &self,
@@ -206,6 +235,7 @@ impl ShownGrips {
     /// 図面を入れ替えた。前の図面の一覧を持ち続けないように捨てる。
     pub fn clear(&self) {
         self.last.replace(None);
+        self.count.set(None);
     }
 }
 

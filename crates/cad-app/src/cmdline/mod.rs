@@ -1071,6 +1071,10 @@ impl CommandLine {
         {
             self.input_rect = Some(response.rect);
         }
+        // 打ち直し始めたら、前の断りはもう当てはまらない。変換中はまだ何を打つか決まっていないので残す。
+        if response.changed() && !self.composing && self.is_refused() {
+            self.dismiss_error();
+        }
         // キー入力が常にコマンドラインへ流れるよう、他に入力先が無ければ
         // 毎フレーム自分にフォーカスを戻す。
         // モーダルが出ている間は取り直さない（モーダルのボタンにフォーカスを渡すため。Issue #24）。

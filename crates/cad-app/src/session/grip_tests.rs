@@ -93,7 +93,7 @@ fn grab_and_confirm_then_one_undo_restores() {
     assert!(!s.is_gripping(), "確定したら終わる");
     assert_eq!(geom(&doc, id), line_geom(p(0.0, 0.0), p(20.0, 5.0)));
     assert!(s.selection.contains(id), "選択は残る");
-    assert!(s.grips_enabled(), "続けて掴める");
+    assert!(s.grips_enabled(&doc), "続けて掴める");
 
     assert_eq!(
         doc.undo().expect("戻せる"),
@@ -346,7 +346,7 @@ fn no_grips_while_a_command_runs_or_waits_for_a_selection() {
 
     feed(&mut s, &mut doc, "LINE");
     assert!(s.grips(&doc, PICK).is_empty(), "LINE の実行中");
-    assert!(!s.grips_enabled());
+    assert!(!s.grips_enabled(&doc));
     assert_eq!(
         s.click_target(p(10.0, 0.0), PICK, false, &doc, &mut selection::ScanAll),
         ClickTarget::Point(p(10.0, 0.0)),
@@ -398,17 +398,36 @@ fn too_many_selected_entities_show_no_grips() {
     for id in &ids[..MAX_GRIP_SELECTION] {
         s.selection.insert(*id);
     }
-    assert!(s.grips_enabled(), "上限ちょうどは出る");
-    assert!(!s.grips_suppressed());
+    assert!(s.grips_enabled(&doc), "上限ちょうどは出る");
+    assert!(!s.grips_suppressed(&doc));
 
     s.selection.insert(ids[MAX_GRIP_SELECTION]);
-    assert!(!s.grips_enabled(), "上限を超えたら出ない");
-    assert!(s.grips_suppressed(), "知らせる");
+    assert!(!s.grips_enabled(&doc), "上限を超えたら出ない");
+    assert!(s.grips_suppressed(&doc), "知らせる");
     assert!(s.grips(&doc, PICK).is_empty());
     assert!(matches!(
         s.click_target(p(10.0, 0.0), PICK, false, &doc, &mut selection::ScanAll),
         ClickTarget::Select(_)
     ));
+
+    // 線の多い寸法や表のように、1 つのまとまりなら、四角は 1 つなので出る。
+    let group = |doc: &mut Document, name: &str, ids: &[EntityId]| {
+        let create = cad_core::command::CreateGroup::new("GROUP", name, ids.to_vec());
+        doc.apply(Box::new(create)).expect("作れる");
+    };
+    group(&mut doc, "表1", &ids[1..]);
+    assert!(s.grips_enabled(&doc) && !s.grips_suppressed(&doc), "2 個");
+    let drawn = crate::grips::shown::one_per_group(&s.grips(&doc, PICK));
+    let whole = drawn
+        .iter()
+        .filter(|g| matches!(g.handle, crate::grips::Handle::Group(_)));
+    assert_eq!(whole.count(), 1);
+    // 一員を 1 つ外すと、残りは 1 つずつ数える。
+    let extra = add(&mut doc, line_geom(p(0.0, 900.0), p(10.0, 900.0)));
+    s.selection.insert(extra);
+    assert!(s.grips_enabled(&doc));
+    s.selection.remove(ids[1]);
+    assert!(s.grips_suppressed(&doc), "101 個");
 }
 
 /// インプレース編集中、束縛（式）の付いた図形にはグリップを出さない。

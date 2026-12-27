@@ -31,6 +31,8 @@ const NOTICE_ID: &str = "ymcad_long_notice";
 /// 札の下に添える、閉じ方。
 pub const NOTICE_HOW_TO_CLOSE: &str =
     "クリックするかキーを押すと閉じます。あとからは、画面下の履歴で読めます";
+/// 札に入り切らないときに、[`NOTICE_HOW_TO_CLOSE`] の前に添える。
+pub const NOTICE_GOES_ON: &str = "↓ 続きがあります（ホイールで動きます）。";
 
 /// 境目を押したときの様子。
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +56,8 @@ pub(super) struct HistoryView {
     fresh: usize,
     /// 足した行をまだ描いていない。
     added: bool,
+    /// 札の番号。操作のたびに替えて、新しい札を頭から見せる。
+    notice_no: u64,
     /// `fresh` の行が、履歴の高さに収まらない。
     overflows: bool,
     /// 直近に描いた、履歴の矩形と行の間隔（テスト用）。
@@ -71,6 +75,7 @@ impl Default for HistoryView {
             drag: None,
             fresh: 0,
             added: false,
+            notice_no: 0,
             overflows: false,
             #[cfg(test)]
             drawn: None,
@@ -177,6 +182,7 @@ impl CommandLine {
     /// ここまでの行を、札に出す知らせに数えない。
     pub fn notices_read(&mut self) {
         self.view.fresh = 0;
+        self.view.notice_no += 1;
     }
 
     /// 利用者が何か操作したら、それまでの知らせは読んだことにする（札を閉じる）。
@@ -308,6 +314,8 @@ impl CommandLine {
 
     /// 履歴に収まらない新しい知らせを、作図領域の下のほうに重ねて全部見せる。
     ///
+    /// 入り切らないときは頭から見せる。いちばん大事な知らせ（開いた図面で変わったことなど）が先に来る。
+    ///
     /// 作図領域の大きさは変えない。押したクリックは札が受け取り、下の図面には届かない。
     pub fn show_long_notice(&mut self, ctx: &egui::Context, canvas: egui::Rect) {
         #[cfg(test)]
@@ -334,18 +342,30 @@ impl CommandLine {
                     ui.set_max_width((inside.width() - margin.x).max(0.0));
                     let pitch = line_pitch(ui);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    egui::ScrollArea::vertical()
-                        .stick_to_bottom(true)
+                    // 行が短いときも、札の幅のどこででもホイールが効くようにする。
+                    let how = format!("{NOTICE_GOES_ON}{NOTICE_HOW_TO_CLOSE}");
+                    let font = egui::TextStyle::Monospace.resolve(ui.style());
+                    let how = ui.painter().layout_no_wrap(how, font, egui::Color32::WHITE);
+                    let width = how.size().x.min(ui.available_width());
+                    let shown = egui::ScrollArea::vertical()
+                        .id_salt(self.view.notice_no)
                         .max_height(canvas.height() * NOTICE_MAX_PART)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.set_min_width(width);
                             for line in self.history.iter().skip(settled) {
                                 let text = line_text(ui, line, pitch);
                                 ui.add(egui::Label::new(text).selectable(false));
                             }
                         });
                     ui.add_space(LINE_GAP);
-                    let how = egui::RichText::new(NOTICE_HOW_TO_CLOSE)
+                    let below = shown.content_size.y - shown.inner_rect.height();
+                    let more = if below > shown.state.offset.y + pitch / 2.0 {
+                        NOTICE_GOES_ON
+                    } else {
+                        ""
+                    };
+                    let how = egui::RichText::new(format!("{more}{NOTICE_HOW_TO_CLOSE}"))
                         .monospace()
                         .color(ui.visuals().text_color());
                     ui.add(egui::Label::new(how).selectable(false));

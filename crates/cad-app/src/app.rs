@@ -754,10 +754,10 @@ impl CadApp {
     /// （Issue #30 ユーザー判断 4）。
     fn selection_item(&self) -> InfoItem {
         let n = self.session.selection.len();
-        if self.session.grips_suppressed() {
+        if self.session.grips_suppressed(&self.doc) {
             InfoItem {
                 tooltip: Some(format!(
-                    "グリップは選択が {MAX_GRIPS} 個以下のときだけ出ます",
+                    "グリップは選択が {MAX_GRIPS} 個以下のときだけ出ます（グループは 1 個と数えます）",
                     MAX_GRIPS = crate::session::MAX_GRIP_SELECTION
                 )),
                 ..InfoItem::new(format!("選択 {n}（グリップなし）"))
@@ -1381,7 +1381,8 @@ impl CadApp {
         );
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
-        let grips = self.session.grips(&self.doc, pick_tolerance);
+        let grips =
+            crate::grips::shown::one_per_group(&self.session.grips(&self.doc, pick_tolerance));
         let hovered = self.hover.hovered_grip();
         render::draw_grips(
             &painter,

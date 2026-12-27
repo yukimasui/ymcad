@@ -273,6 +273,26 @@ fn a_click_settles_a_value_that_could_also_be_pointed_at() {
     assert_eq!((wrap, typed(&h).as_str()), (Some(40.0), ""));
 }
 
+/// 断りの赤い文は、打ち直し始めたら消える。履歴には残る。
+#[test]
+fn the_refusal_goes_away_when_typing_again() {
+    let mut h = drawing(true, &[]);
+    run(&mut h, "C");
+    run(&mut h, "0,0");
+    let shows_error = |h: &Harness<'_, CadApp>| {
+        let shown = h.state().session.cmdline.attached_shown();
+        shown.is_some_and(|a| a.error)
+    };
+    run(&mut h, "-5");
+    settle(&mut h);
+    assert!(shows_error(&h), "前提: 断られた");
+    let said = error_texts(&h);
+    type_text(&mut h, "3");
+    settle(&mut h);
+    assert!(!shows_error(&h));
+    assert_eq!(error_texts(&h), said, "履歴には残る");
+}
+
 /// `Esc` は、どの段階でも、まず文字だけを消す。2 回目で、いつものとおりやめる（1 つ前へ戻る）。
 #[test]
 fn escape_clears_the_text_first_at_every_stage() {

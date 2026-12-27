@@ -151,6 +151,7 @@ pub(crate) const SELECT_ALL_UNAVAILABLE: &str =
 const SELECT_ALL_WORD: &str = "ALL";
 
 /// グリップを出す選択数の上限（Issue #30 ユーザー判断 4）。超えたら出さず、ステータスバーで知らせる。
+/// 丸ごと選んだグループは、出る四角が 1 つなので 1 個と数える（[`ShownGrips::count`]）。
 ///
 /// グリップの一覧は毎フレーム選択から作るので、全選択（1 万図形）でもフレーム時間が延びないように
 /// 上限で打ち切る。AutoCAD の `GRIPOBJLIMIT` の既定と同じ 100。
@@ -2416,7 +2417,7 @@ impl Session {
         doc: &Document,
         picker: &mut dyn Picker,
     ) -> ClickTarget {
-        if !shift && self.grips_enabled() {
+        if !shift && self.grips_enabled(doc) {
             let shown = self.grips(doc, pick_tolerance);
             if let Some(g) = grips::hit(&shown, model, pick_tolerance) {
                 let group = g.whole_group().and_then(|id| doc.groups().get(id));
@@ -2772,10 +2773,13 @@ impl Session {
     }
 
     /// 選択からグリップを出す条件のうち、ツールの状態以外（選択待ちでない・選択が空でない・上限以下）。
-    fn grips_allowed_for_selection(&self) -> bool {
-        !self.awaiting_selection
-            && !self.selection.is_empty()
-            && self.selection.len() <= MAX_GRIP_SELECTION
+    fn grips_allowed_for_selection(&self, doc: &Document) -> bool {
+        !self.awaiting_selection && !self.selection.is_empty() && !self.has_too_many_grips(doc)
+    }
+
+    fn has_too_many_grips(&self, doc: &Document) -> bool {
+        self.selection.len() > MAX_GRIP_SELECTION
+            && self.shown_grips.count(doc, &self.selection) > MAX_GRIP_SELECTION
     }
 
     /// グリップを掴めるか。何も実行していない（選択待ちでもない）・選択が空でない・
@@ -2783,14 +2787,14 @@ impl Session {
     ///
     /// コマンドの実行中はグリップを出さない（Issue #30 の受け入れ基準）。
     #[must_use]
-    pub fn grips_enabled(&self) -> bool {
-        self.tool.is_none() && self.grips_allowed_for_selection()
+    pub fn grips_enabled(&self, doc: &Document) -> bool {
+        self.tool.is_none() && self.grips_allowed_for_selection(doc)
     }
 
     /// 選択数が上限を超えたためグリップを出していないか（ステータスバーで知らせる。ユーザー判断 4）。
     #[must_use]
-    pub fn grips_suppressed(&self) -> bool {
-        self.tool.is_none() && !self.awaiting_selection && self.selection.len() > MAX_GRIP_SELECTION
+    pub fn grips_suppressed(&self, doc: &Document) -> bool {
+        self.tool.is_none() && !self.awaiting_selection && self.has_too_many_grips(doc)
     }
 
     /// いま描くグリップ。掴める間（[`Self::grips_enabled`]）と、掴んでいる間（掴んだグリップは
@@ -2805,7 +2809,7 @@ impl Session {
     #[must_use]
     pub fn grips(&self, doc: &Document, pick_tolerance: f64) -> Rc<[Grip]> {
         let tool_allows = self.tool.as_ref().is_none_or(|t| t.grip().is_some());
-        if !tool_allows || !self.grips_allowed_for_selection() {
+        if !tool_allows || !self.grips_allowed_for_selection(doc) {
             return Rc::default();
         }
         let bound = match &self.editing {
@@ -2836,7 +2840,7 @@ impl Session {
     /// 何を動かすのか決まらない）。掴めるのは [`Self::grips_enabled`] の間だけ。
     pub fn start_grip(&mut self, group: &GripGroup, doc: &Document) {
         self.discarded.clear();
-        if !self.grips_enabled() {
+        if !self.grips_enabled(doc) {
             return;
         }
         let Some(tool) = GripTool::new(doc, group) else {
