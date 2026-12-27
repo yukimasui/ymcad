@@ -19,6 +19,8 @@
 
 mod repair;
 
+pub use repair::LEFT_NEGATIVE;
+
 use std::path::Path;
 
 use std::collections::BTreeMap;

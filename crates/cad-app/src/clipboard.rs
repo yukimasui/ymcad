@@ -15,7 +15,8 @@ use cad_core::command::paste::{expanded_weight, extract};
 use cad_core::command::PasteEntities;
 use cad_core::component::shown_parts;
 use cad_core::geom::{Point2, Polyline, Vec2};
-use cad_core::native::{read::read_with_warnings, write::write_to_bytes};
+use cad_core::native::read::{read_with_warnings, LEFT_NEGATIVE};
+use cad_core::native::write::write_to_bytes;
 use cad_core::{CadError, DefinitionId, Document, EntityId, Geometry};
 use egui::text_selection::LabelSelectionState;
 
@@ -105,7 +106,7 @@ pub fn decode(text: &str) -> Result<Clip, String> {
     let (Some(x), Some(y)) = (number(x), number(y)) else {
         return Err(broken());
     };
-    // 直して開けた図面も使わない。自分で書いたものは、直す所が無い。
+    // 直して開けた図面も使わない。自分で書いたものは、直す所が無い（直さずに残したものは、元の図面にもある）。
     let (doc, warnings) = read_with_warnings(drawing).map_err(|e| match e {
         // 「新しいバージョンの ymcad」など、壊れているのとは違う理由もある。
         CadError::Format { message, .. } if message.starts_with("新しい") => message,
@@ -113,7 +114,8 @@ pub fn decode(text: &str) -> Result<Clip, String> {
     })?;
     // 範囲を求めるのも中身を開くので、数を先に確かめる。
     let weight = expanded_weight(&doc, MAX_WEIGHT).ok_or_else(|| TOO_BIG.to_owned())?;
-    if !is_near(Point2::new(x, y)) || !warnings.is_empty() || !has_usable_numbers(&doc) {
+    let is_repaired = warnings.iter().any(|w| w != LEFT_NEGATIVE);
+    if !is_near(Point2::new(x, y)) || is_repaired || !has_usable_numbers(&doc) {
         return Err(broken());
     }
     if doc.entities().is_empty() {

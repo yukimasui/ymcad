@@ -601,6 +601,8 @@ fn a_negative_radius_with_bound_values_is_opened_as_the_same_shape() {
         (Slot::ArcStart, "10 * 2", true),
         (Slot::ArcEnd, "-45", true),
         (Slot::ArcR, "3 + 1", false),
+        // 使えない値の式。書いてある半径が出ている。
+        (Slot::ArcR, "3 - 4", true),
     ] {
         let mut doc = Document::new();
         let contents = vec![Entity::new(Geometry::Arc(arc), LayerId::ZERO)];
@@ -621,6 +623,70 @@ fn a_negative_radius_with_bound_values_is_opened_as_the_same_shape() {
             assert!(eq_len(now.dist(was), 0.0), "{expr}: {now:?} {was:?}");
         }
         let again = read::read_with_warnings(&write::write_to_bytes(&loaded));
+        assert_eq!(again.expect("開ける").1, Vec::<String>::new());
+    }
+}
+
+/// 直すと形の変わる円弧は、負の半径のまま残して知らせること。直したことにして、違う形を見せない。図面は開ける。
+#[test]
+fn a_negative_radius_that_cannot_keep_its_shape_is_left_and_told() {
+    use cad_core::command::{DefineComponent, SetBinding, SetDefinitionParams};
+    use cad_core::component::{Binding, ParamDecl, Slot, Value};
+    use cad_core::expr::{parse, Expr, UnOp};
+    use cad_core::{Instance, Placement};
+    use std::collections::BTreeMap;
+
+    let with = |slot, expr: Expr, radii: &[f64]| {
+        let mut doc = Document::new();
+        let arc = Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0);
+        let contents = vec![Entity::new(Geometry::Arc(arc), LayerId::ZERO)];
+        let define = DefineComponent::new("COMPONENT", "弧", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("弧").expect("あるはず");
+        let param = ParamDecl::number("半径", 2.0);
+        doc.apply(Box::new(SetDefinitionParams::new("P", def, vec![param])))
+            .expect("宣言");
+        let bound = Binding::new(0, slot, expr);
+        doc.apply(Box::new(SetBinding::new("BIND", def, bound)))
+            .expect("束縛");
+        for r in radii {
+            let mut inst = Instance::new(def, Placement::at(Point2::ORIGIN));
+            inst.overrides = BTreeMap::from([("半径".to_owned(), Value::Number(*r))]);
+            add(
+                &mut doc,
+                vec![Entity::new(Geometry::Instance(inst), LayerId::ZERO)],
+            );
+        }
+        let mut bytes = write::write_to_bytes(&doc);
+        negate_first(&mut bytes, &[8.5]);
+        bytes
+    };
+    // 式の入れ子を、上限いっぱいの 64 段にする。180 度を足すと 65 段になって、開けなくなる。
+    let negated = |inner, _| Expr::Unary(UnOp::Neg, Box::new(inner));
+    let deepest = (0..63).fold(Expr::number(30.0), negated);
+    let less = (0..62).fold(Expr::number(30.0), negated);
+    let radius = || parse("半径").expect("解析");
+
+    let left = vec![read::LEFT_NEGATIVE.to_owned()];
+    for bytes in [
+        // 半径の値が使える配置と、使えずに書いてある半径が出る配置がある。
+        with(Slot::ArcR, radius(), &[5.0, -1.0]),
+        with(Slot::ArcStart, deepest, &[]),
+    ] {
+        let (doc, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+        assert_eq!(warnings, left);
+        let (_, def) = doc.definitions().iter().next().expect("定義");
+        assert!(matches!(&def.entities[0].geom, Geometry::Arc(a) if a.radius < 0.0));
+        let again = read::read_with_warnings(&write::write_to_bytes(&doc));
+        assert_eq!(again.expect("開ける").1, left);
+    }
+    for bytes in [
+        with(Slot::ArcR, radius(), &[5.0, 1.0]),
+        with(Slot::ArcStart, less, &[]),
+    ] {
+        let (doc, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+        assert!(warnings.len() == 1 && warnings != left, "{warnings:?}");
+        let again = read::read_with_warnings(&write::write_to_bytes(&doc));
         assert_eq!(again.expect("開ける").1, Vec::<String>::new());
     }
 }

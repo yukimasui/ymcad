@@ -9,7 +9,7 @@
 //! | コンポーネントが自分を（直接・間接に）含む | 輪を閉じている配置だけを外す |
 //! | 図形のレイヤの番号が範囲外 | レイヤ 0 に付け直す |
 //! | 塗りの値が使えない（輪の頂点が足りない、数が有限でない、模様の線の間隔が 0 など） | その塗りだけを外す |
-//! | 円・円弧の半径が負 | 同じ形になる、正の半径に直す（円弧の角度が式なら、式に 180 度を足す） |
+//! | 円・円弧の半径が負 | 同じ形になる、正の半径に直す（円弧の角度が式なら、式に 180 度を足す）。直すと形が変わるものは、残して知らせる |
 //!
 //! それ以外（途中で切れている、未知のタグ、定義の番号が範囲外、など）は今までどおり断る。
 //! 何が書いてあったのか分からないので、違う図面を黙って見せることになる。
@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 use super::{DefinitionRecord, EntityRecord, GeomRecord};
-use crate::component::{Binding, Slot};
+use crate::component::{Binding, Definition, Slot, Value};
 use crate::error::quoted_names;
-use crate::expr::{BinOp, Expr};
+use crate::expr::{eval, BinOp, Expr, MAX_LEVELS};
 use crate::geom::tolerance::wrap_2pi;
+use crate::geom::Point2;
 use crate::integrity::{closing_references, Reference};
 use crate::Geometry;
 
@@ -165,52 +166,169 @@ fn missing_layers(definitions: &[DefinitionRecord], entities: &[EntityRecord]) -
 /// 負の半径を、同じ形になる正の半径に直す（Issue #155）。
 ///
 /// 負の半径の点は中心の反対側に来るので、円弧は角度も半周回す。角度が式で決まるなら、式に 180 度を足す。
-/// 半径が式で決まるなら、書いてある半径は形に出ていない（式の値は正のときだけ使う）ので、角度は回さない。
+///
+/// 半径が式で決まるときは、式の値が使えない配置（0 以下・計算できない）にだけ、書いてある負の半径が出る。
+/// どの配置でも式の値が出るなら符号だけを直し、どの配置でも出ないなら式の無いときと同じに直す。配置によって
+/// 違うものは、どう直しても形の変わる配置があるので、直さずに知らせる（[`LEFT_NEGATIVE`]）。
 fn negative_radii(
     definitions: &mut [DefinitionRecord],
     entities: &mut [EntityRecord],
-) -> Option<String> {
-    let mut count = 0;
+) -> Vec<String> {
+    let by_expr = radii_by_expr(definitions, entities);
+    let mut found = Vec::new();
     for rec in entities {
-        count += usize::from(repair_radius(rec, Vec::new()));
+        found.extend(repair_radius(rec, Vec::new(), RadiusFrom::Shape));
     }
-    for def in definitions {
+    for (def_at, def) in definitions.iter_mut().enumerate() {
         let mut bound: BTreeMap<usize, Vec<&mut Binding>> = BTreeMap::new();
         for binding in &mut def.bindings {
             bound.entry(binding.entity).or_default().push(binding);
         }
         for (at, rec) in def.entities.iter_mut().enumerate() {
             let bindings = bound.remove(&at).unwrap_or_default();
-            count += usize::from(repair_radius(rec, bindings));
+            let from = by_expr.get(&(def_at, at)).copied();
+            found.extend(repair_radius(
+                rec,
+                bindings,
+                from.unwrap_or(RadiusFrom::Shape),
+            ));
         }
     }
-    (count > 0).then(|| {
-        format!("半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました")
-    })
+    let count = found.iter().filter(|r| **r == Repaired::Yes).count();
+    let mut notes = Vec::new();
+    if count > 0 {
+        notes.push(format!(
+            "半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました"
+        ));
+    }
+    if found.contains(&Repaired::No) {
+        notes.push(LEFT_NEGATIVE.to_owned());
+    }
+    notes
 }
 
-/// 負の半径を直す。`bindings` は、`rec` の値を決める式。直したら `true`。
-fn repair_radius(rec: &mut EntityRecord, bindings: Vec<&mut Binding>) -> bool {
+/// 直すと形が変わるので、負の半径のまま残した円弧があるときの警告。
+///
+/// 直していないので、書いて読んでも同じ警告が出る。貼り付けは、これだけなら断らない（コピーした部品が、
+/// いつまでも貼れなくなる）。
+pub const LEFT_NEGATIVE: &str =
+    "式の付いた円弧に、半径が負の値のものがあります。直すと形が変わるので、\
+     そのまま開きました。部品を編集して（EDITCOMP）、その円弧を描き直してください";
+
+/// 円弧の半径に、何の値が出るか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RadiusFrom {
+    /// どの配置でも、書いてある値。
+    Shape,
+    /// どの配置でも、式の値。
+    Expr,
+    /// 配置によって違う。
+    Either,
+}
+
+/// 負の半径を直したか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repaired {
+    Yes,
+    /// 直すと形が変わるので、残した。
+    No,
+}
+
+/// 半径に式の付いた、負の半径の円弧（定義の番号と、その中の番号）の半径に、何の値が出るか。
+///
+/// 部品のふつうの形（値を変えずに置いたもの）と、ファイルにある全部の配置で確かめる。
+fn radii_by_expr(
+    definitions: &[DefinitionRecord],
+    entities: &[EntityRecord],
+) -> BTreeMap<(usize, usize), RadiusFrom> {
+    let mut exprs: BTreeMap<(usize, usize), Vec<&Expr>> = BTreeMap::new();
+    for (at, def) in definitions.iter().enumerate() {
+        for b in def.bindings.iter().filter(|b| b.slot == Slot::ArcR) {
+            let geom = def.entities.get(b.entity).map(|rec| &rec.geom);
+            if matches!(geom, Some(GeomRecord::Plain(Geometry::Arc(a))) if a.radius < 0.0) {
+                exprs.entry((at, b.entity)).or_default().push(&b.expr);
+            }
+        }
+    }
+    if exprs.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut placed: BTreeMap<usize, Vec<&BTreeMap<String, Value>>> = BTreeMap::new();
+    let inside = definitions.iter().flat_map(|def| &def.entities);
+    for rec in entities.iter().chain(inside) {
+        if let GeomRecord::Instance {
+            definition_index,
+            overrides,
+            ..
+        } = &rec.geom
+        {
+            if !overrides.is_empty() {
+                placed.entry(*definition_index).or_default().push(overrides);
+            }
+        }
+    }
+
+    let unchanged = BTreeMap::new();
+    let radius_from = |def: usize, exprs: &[&Expr]| {
+        let mut definition = Definition::new(String::new(), Point2::ORIGIN, Vec::new());
+        definition.params.clone_from(&definitions[def].params);
+        let changed = placed.get(&def).into_iter().flatten().copied();
+        let (mut by_expr, mut by_shape) = (false, false);
+        for overrides in std::iter::once(&unchanged).chain(changed) {
+            let env = definition.param_env(overrides);
+            // [`Slot::apply`] と同じ決まり。
+            let is_used = |e: &&Expr| matches!(eval(e, &env), Ok(Value::Number(r)) if r.is_finite() && r > 0.0);
+            if exprs.iter().any(is_used) {
+                by_expr = true;
+            } else {
+                by_shape = true;
+            }
+        }
+        match (by_expr, by_shape) {
+            (true, false) => RadiusFrom::Expr,
+            (true, true) => RadiusFrom::Either,
+            (false, _) => RadiusFrom::Shape,
+        }
+    };
+    let found = exprs.into_iter();
+    found
+        .map(|((def, at), exprs)| ((def, at), radius_from(def, &exprs)))
+        .collect()
+}
+
+/// 負の半径を直す。`bindings` は `rec` の値を決める式、`from` は半径に何の値が出るか。半径が負でなければ
+/// `None`。
+fn repair_radius(
+    rec: &mut EntityRecord,
+    bindings: Vec<&mut Binding>,
+    from: RadiusFrom,
+) -> Option<Repaired> {
     match &mut rec.geom {
         GeomRecord::Plain(Geometry::Circle(c)) if c.radius < 0.0 => c.radius = -c.radius,
         GeomRecord::Plain(Geometry::Arc(a)) if a.radius < 0.0 => {
-            a.radius = -a.radius;
-            if bindings.iter().any(|b| b.slot == Slot::ArcR) {
-                return true;
+            if from == RadiusFrom::Expr {
+                a.radius = -a.radius;
+                return Some(Repaired::Yes);
             }
+            let is_angle = |b: &&mut Binding| matches!(b.slot, Slot::ArcStart | Slot::ArcEnd);
+            let mut angles: Vec<_> = bindings.into_iter().filter(is_angle).collect();
+            // 足すと 1 段深くなる。上限の段数の式に足すと、図面ごと開けなくなる。
+            let is_deepest = |b: &&mut Binding| b.expr.nests_deeper_than(MAX_LEVELS - 1);
+            if from == RadiusFrom::Either || angles.iter().any(is_deepest) {
+                return Some(Repaired::No);
+            }
+            a.radius = -a.radius;
             a.start_angle = wrap_2pi(a.start_angle + PI);
             a.end_angle = wrap_2pi(a.end_angle + PI);
-            for binding in bindings {
-                if matches!(binding.slot, Slot::ArcStart | Slot::ArcEnd) {
-                    let angle = std::mem::replace(&mut binding.expr, Expr::number(180.0));
-                    let half_turn = Expr::number(180.0);
-                    binding.expr = Expr::Binary(BinOp::Add, Box::new(angle), Box::new(half_turn));
-                }
+            for binding in &mut angles {
+                let angle = std::mem::replace(&mut binding.expr, Expr::number(180.0));
+                let half_turn = Expr::number(180.0);
+                binding.expr = Expr::Binary(BinOp::Add, Box::new(angle), Box::new(half_turn));
             }
         }
-        _ => return false,
+        _ => return None,
     }
-    true
+    Some(Repaired::Yes)
 }
 
 /// 同じ名前のグループが 2 つあれば、図形の所属を最初のほうへ寄せる。
