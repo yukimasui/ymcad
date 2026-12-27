@@ -89,16 +89,32 @@ impl Session {
         }
     }
 
-    /// 囲みの途中のクリックを、もう一方の角として使う。使わなければ `false`（ふつうのクリックにする）。
-    pub(super) fn take_corner(
+    /// 囲みの途中のクリックを、もう一方の角として使う。使わなければ `false` で、呼び出し側がふつうのクリックにする。
+    ///
+    /// 角は `to`（離した所）。図形やグリップを押したかは、ふつうのクリックと同じく `pressed`（押した所）で決める。
+    /// `shift` はこのクリックのもので、囲みを選択から外すかは 1 回目のもの。
+    pub fn take_corner(
         &mut self,
-        start: WindowStart,
         to: Point2,
+        pressed: Point2,
+        shift: bool,
         pick_tolerance: f64,
         doc: &mut Document,
         picker: &mut dyn Picker,
     ) -> bool {
+        let Some(start) = self.window_start() else {
+            return false;
+        };
+        self.cmdline.drop_blank_input();
+        if let Some(why) = self.typed_refusal() {
+            self.cmdline.error(why);
+            return true;
+        }
         self.drop_window_start();
+        let target = self.click_target(pressed, pick_tolerance, shift, doc, picker);
+        if matches!(target, ClickTarget::Grip(_)) {
+            return false;
+        }
         let rect = Aabb::new(start.at, to);
         let least = f64::from(DRAG_THRESHOLD_PX) * self.px_len;
         let is_window = rect.width() > least || rect.height() > least;
@@ -108,11 +124,9 @@ impl Session {
         } else {
             Vec::new()
         };
-        if hits.is_empty() {
-            let target = self.click_target(to, pick_tolerance, start.takes_away, doc, picker);
-            if matches!(target, ClickTarget::Select(_) | ClickTarget::Entity { .. }) {
-                return false;
-            }
+        let on_shape = matches!(target, ClickTarget::Select(_) | ClickTarget::Entity { .. });
+        if hits.is_empty() && on_shape {
+            return false;
         }
         if is_window {
             self.window_picked(rect, &hits, mode, start.takes_away, doc);

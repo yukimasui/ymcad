@@ -1731,10 +1731,12 @@ impl CadApp {
         if dragged && self.rect_drag.is_none() {
             // 前のクリックを離したのと同じフレームに押した。egui はそのフレームでは押していると言わず、
             // コマンドの最後の点なら上で戻っているので、下の `pressed` では覚えられていない。
-            self.rect_drag = from_press;
+            if let Some(drag) = from_press {
+                self.press_to_select(drag, pick_tolerance);
+            }
         }
         if let Some((from, _)) = whole {
-            self.rect_drag = Some(RectDrag { from, shift });
+            self.press_to_select(RectDrag { from, shift }, pick_tolerance);
         }
         let is_repeated = is_double || response.triple_clicked_by(egui::PointerButton::Primary);
         let starts_window = !is_repeated && !self.leaves_field;
@@ -1781,21 +1783,20 @@ impl CadApp {
                 self.session
                     .handle_rect_select(model_rect, mode, drag.shift, &mut self.doc);
             } else {
-                // 囲みの角は、見えている所（いまのカーソル）で決める。
-                let at = to.filter(|_| joins).unwrap_or(drag.from);
-                self.pick_or_corner(at, drag.shift, pick_tolerance, starts_window);
+                self.pick_or_corner(drag, to.unwrap_or(drag.from), pick_tolerance, starts_window);
             }
         } else if released {
             // 押して離すまでが 1 フレームに収まったクリックなど。
-            if let Some(pos) = released_at.or(released_pos) {
-                self.pick_or_corner(pos, shift, pick_tolerance, starts_window);
+            if let Some(from) = released_at.or(released_pos) {
+                let drag = RectDrag { from, shift };
+                self.pick_or_corner(drag, from, pick_tolerance, starts_window);
             }
         }
 
         let pressed = response.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-        if pressed {
-            self.rect_drag = from_press;
+        if let Some(drag) = from_press.filter(|_| pressed) {
+            self.press_to_select(drag, pick_tolerance);
         }
         None
     }

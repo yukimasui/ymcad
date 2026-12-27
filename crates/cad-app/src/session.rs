@@ -2593,7 +2593,7 @@ impl Session {
     pub fn handle_click(
         &mut self,
         model: Point2,
-        mut shift: bool,
+        shift: bool,
         pick_tolerance: f64,
         doc: &mut Document,
         picker: &mut dyn Picker,
@@ -2601,11 +2601,8 @@ impl Session {
         self.forget_stale_windows();
         self.shift = shift;
         self.cmdline.drop_blank_input();
-        if let Some(start) = self.window_start() {
-            if self.take_corner(start, model, pick_tolerance, doc, picker) {
-                return;
-            }
-            shift = start.takes_away;
+        if self.take_corner(model, model, shift, pick_tolerance, doc, picker) {
+            return;
         }
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),

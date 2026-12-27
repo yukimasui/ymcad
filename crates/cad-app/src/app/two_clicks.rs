@@ -1,27 +1,72 @@
 //! 2 回のクリックで囲む（Issue #143、ADR-0094）と、囲みをやめる `Esc`。始める・使うは `Session`。
 
-use super::{window_between, CadApp, DRAG_THRESHOLD_PX};
+use super::{window_between, CadApp, RectDrag, DRAG_THRESHOLD_PX};
 use crate::selection::WindowMode;
+use crate::session::ClickTarget;
 
 impl CadApp {
-    /// 選択の段階のクリック。`starts_window` が偽なら、何も無い所でも囲みを始めない。
+    /// 選択の段階で押した。囲みの途中でも、グリップの上なら、引いて掴めるように囲みをやめる。
+    pub(super) fn press_to_select(&mut self, drag: RectDrag, pick_tolerance: f64) {
+        if self.is_window_over_grip(drag.from, drag.shift, pick_tolerance) {
+            self.session.drop_window_start();
+        }
+        self.rect_drag = Some(drag);
+    }
+
+    /// 囲みの途中で、`pos` がグリップの上か。
+    fn is_window_over_grip(&mut self, pos: egui::Pos2, shift: bool, pick_tolerance: f64) -> bool {
+        if self.session.window_start().is_none() || !self.session.grips_enabled(&self.doc) {
+            return false;
+        }
+        let at = self.viewport.screen_to_model(pos);
+        let picker = self.hover.picker();
+        let target = self
+            .session
+            .click_target(at, pick_tolerance, shift, &self.doc, picker);
+        matches!(target, ClickTarget::Grip(_))
+    }
+
+    /// 選択の段階のクリック。`drag` で押して `to` で離した。`starts_window` が偽なら、何も無い所でも囲みを
+    /// 始めない。
+    ///
+    /// 囲みの角は、見えている所（離した所）で決める。図形を選ぶのは押した所。
     pub(super) fn pick_or_corner(
         &mut self,
-        pos: egui::Pos2,
-        shift: bool,
+        drag: RectDrag,
+        to: egui::Pos2,
         pick_tolerance: f64,
         starts_window: bool,
     ) {
-        self.place_point(pos, shift, pick_tolerance);
+        let [corner, pressed] = [to, drag.from].map(|p| self.viewport.screen_to_model(p));
+        let is_idle = !self.session.has_active_tool();
+        let is_corner = self.session.take_corner(
+            corner,
+            pressed,
+            drag.shift,
+            pick_tolerance,
+            &mut self.doc,
+            self.hover.picker(),
+        );
+        if is_corner {
+            self.idle_click = is_idle;
+        } else {
+            self.place_point(drag.from, drag.shift, pick_tolerance);
+        }
         if !starts_window {
             self.session.drop_window_start();
         }
     }
 
     /// 囲みの途中なら、1 つ目の角からカーソルまでの矩形。カーソルが作図領域の外にあっても続ける。
-    pub(super) fn window_to_cursor(&self, ui: &egui::Ui) -> Option<(egui::Rect, WindowMode)> {
+    /// グリップの上では、押せば掴むので出さない。
+    pub(super) fn window_to_cursor(&mut self, ui: &egui::Ui) -> Option<(egui::Rect, WindowMode)> {
         let start = self.session.window_start()?;
-        let to = ui.input(|i| i.pointer.latest_pos())?;
+        let (to, shift) = ui.input(|i| (i.pointer.latest_pos(), i.modifiers.shift));
+        let to = to?;
+        let pick_tolerance = self.viewport.px_to_model_len(super::PICK_RADIUS_PX);
+        if self.is_window_over_grip(to, shift, pick_tolerance) {
+            return None;
+        }
         Some(window_between(self.viewport.model_to_screen(start.at), to))
     }
 

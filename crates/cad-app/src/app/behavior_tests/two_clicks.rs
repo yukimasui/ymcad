@@ -1,5 +1,6 @@
 //! 2 回のクリックで囲む（Issue #143、ADR-0094）と、囲みをやめる `Esc`。
 
+use super::grips::selected_line;
 use super::hint::hint_actions;
 use super::redo_ids::run;
 use super::window_select::{around, button, flick, middle, selected, three_lines, window_is_shown};
@@ -9,6 +10,7 @@ use super::{
 };
 use crate::session::CORNER_PROMPT;
 use cad_core::command::AddEntities;
+use cad_core::geom::Point2;
 use cad_core::{AciColor, ColorSpec, Entity};
 use egui_kittest::Harness;
 
@@ -286,6 +288,67 @@ fn escape_clears_the_text_before_the_window() {
     press(&mut h, egui::Key::Escape);
     assert!(!is_waiting(&h));
     assert_eq!(h.state().session.active_command(), Some("MOVE"));
+}
+
+/// 2 回目が図形の上なら、その図形を足すか外すかは、2 回目の `Shift` で決まる。
+#[test]
+fn shift_of_the_second_click_decides_on_a_shape() {
+    let (mut h, ids) = three_lines();
+    let (from, _) = around(&h, &ids);
+    let on = middle(&h, ids[0]);
+    run(&mut h, "E");
+    with_shift(&mut h, from);
+    assert!(is_waiting(&h));
+    click(&mut h, on);
+    assert_eq!(selected(&h), ids[..1], "足す");
+    click(&mut h, from);
+    assert!(is_waiting(&h));
+    with_shift(&mut h, on);
+    assert!(selected(&h).is_empty(), "外す");
+}
+
+/// 囲みの途中でも、グリップはクリックでもドラッグでも掴める。乗せた時点で、囲みは消える。
+#[test]
+fn a_grip_can_be_held_while_a_window_waits() {
+    for drags in [false, true] {
+        let (mut h, id) = selected_line();
+        let end = h
+            .state()
+            .viewport
+            .model_to_screen(Point2::new(200.0, 100.0));
+        let missed = end + egui::vec2(60.0, 80.0);
+        with_shift(&mut h, missed);
+        assert!(is_waiting(&h));
+        hover(&mut h, end);
+        assert!(!window_is_shown(&h, missed, end));
+        assert!(h.state().hover.hovered_grip().is_some());
+        if drags {
+            frame(&mut h, [button(end, true)]);
+            for by in [4.0, 8.0, 15.0, 50.0] {
+                let to = end + egui::Vec2::splat(by);
+                frame(&mut h, [egui::Event::PointerMoved(to)]);
+                assert!(!window_is_shown(&h, missed, to), "{by}");
+                assert!(!window_is_shown(&h, end, to), "{by}");
+            }
+        } else {
+            click(&mut h, end);
+        }
+        assert!(h.state().session.is_gripping());
+        assert_eq!(selected(&h), [id]);
+    }
+}
+
+/// 図形を押した手が滑っても、囲みに何も入らなければ、押した図形を選ぶ。
+#[test]
+fn a_slip_on_a_shape_still_selects_it() {
+    for slip in [(0.0, -5.0), (0.0, -9.0), (9.0, -9.0), (-9.0, 9.0)] {
+        let (mut h, ids) = three_lines();
+        let (from, _) = around(&h, &ids);
+        click(&mut h, from);
+        let on = middle(&h, ids[0]) - egui::vec2(0.0, 3.0);
+        flick(&mut h, on, on + egui::Vec2::from(slip));
+        assert_eq!(selected(&h), ids[..1], "{slip:?}");
+    }
 }
 
 /// 囲みの途中に `F1`・`F2` で窓を開いたら、`Esc` はまずその窓を閉じる。
