@@ -12,7 +12,7 @@ use cad_core::geom::{Aabb, Hatch, Point2, Polyline};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
-use crate::enclosed::{self, closed_ring};
+use crate::enclosed::{self, closed_ring, near_miss_text};
 use crate::hatch_patterns::HatchSettings;
 
 mod place;
@@ -102,7 +102,9 @@ impl HatchTool {
     }
 
     /// 塗りを図面へ入れて、続ける。もう塗ってある所は、その塗りを差し替える。
-    fn place(fills: Vec<Hatch>, ctx: &ToolCtx<'_>) -> StepOutcome {
+    ///
+    /// `caution` … 塗る所について、いっしょに知らせること。
+    fn place(fills: Vec<Hatch>, caution: Option<String>, ctx: &ToolCtx<'_>) -> StepOutcome {
         let drawn = Drawn::new(ctx);
         let is_one = fills.len() == 1;
         let mut added = Vec::new();
@@ -168,7 +170,8 @@ impl HatchTool {
         } else {
             counts.told()
         };
-        let notes: Vec<_> = note.into_iter().chain(counts.told_left()).collect();
+        let notes = [note, counts.told_left(), caution];
+        let notes: Vec<_> = notes.into_iter().flatten().collect();
         if notes.is_empty() {
             StepOutcome::ApplyAndContinue(command)
         } else {
@@ -176,9 +179,9 @@ impl HatchTool {
         }
     }
 
-    fn fill_loops(loops: Vec<Polyline>, ctx: &ToolCtx<'_>) -> StepOutcome {
+    fn fill_loops(loops: Vec<Polyline>, caution: Option<String>, ctx: &ToolCtx<'_>) -> StepOutcome {
         match Self::filled(loops, ctx) {
-            Ok(hatch) => Self::place(vec![hatch], ctx),
+            Ok(hatch) => Self::place(vec![hatch], caution, ctx),
             Err(why) => StepOutcome::Reject(why),
         }
     }
@@ -213,7 +216,10 @@ impl HatchTool {
 
     fn fill_region(at: Point2, ctx: &ToolCtx<'_>) -> StepOutcome {
         match ctx.enclosed.find(at, ctx.doc) {
-            Ok(region) => Self::fill_loops(region.loops().to_vec(), ctx),
+            Ok(region) => {
+                let caution = near_miss_text(region.near_misses());
+                Self::fill_loops(region.loops().to_vec(), caution, ctx)
+            }
             Err(why) => StepOutcome::Reject(enclosed::refusal(&why)),
         }
     }
@@ -223,7 +229,7 @@ impl HatchTool {
         let Some(ring) = shape.and_then(|e| closed_ring(&e.geom)) else {
             return StepOutcome::Reject(NOT_CLOSED.to_owned());
         };
-        Self::fill_loops(vec![ring], ctx)
+        Self::fill_loops(vec![ring], None, ctx)
     }
 
     /// 始める前に選んであった図形を塗る。
@@ -237,7 +243,7 @@ impl HatchTool {
         if fills.is_empty() {
             return StepOutcome::ContinueAndTell(NO_CLOSED_IN_SELECTION.to_owned());
         }
-        Self::place(fills, ctx)
+        Self::place(fills, None, ctx)
     }
 }
 
@@ -329,6 +335,12 @@ impl Tool for HatchTool {
             Place::Same(_) => None,
         });
         hatch.map(Geometry::Hatch).into_iter().collect()
+    }
+
+    /// 塗る前から、中の線の端が離れていることが分かるように。
+    fn readout(&self, _cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let region = ctx.enclosed.under_cursor().filter(|_| !self.by_shape)?;
+        near_miss_text(region.near_misses())
     }
 
     fn replaced(&self, ctx: &ToolCtx<'_>) -> Option<EntityId> {

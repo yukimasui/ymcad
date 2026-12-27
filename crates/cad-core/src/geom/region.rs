@@ -55,6 +55,10 @@ pub struct RegionShape {
     pub outer: Polyline,
     /// 中の島（穴）。島の中にある図形は入れない。
     pub holes: Vec<Polyline>,
+    /// 中にある、相手のすぐ手前で切れている線の端。広い順。
+    ///
+    /// ここがつながっていれば、この所は 2 つに分かれている。わざと離して描いたものかもしれないので、形は変えない。
+    pub near_misses: Vec<Gap>,
 }
 
 impl RegionShape {

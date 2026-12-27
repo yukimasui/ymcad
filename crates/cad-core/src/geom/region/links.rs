@@ -1,6 +1,6 @@
 //! 開いた端から、いちばん近い相手へのつなぎ。
 
-use std::cell::Cell;
+use std::cell::{Cell, LazyCell};
 
 use super::{overlaps, Curve, Gap, Lines};
 use crate::geom::trim::meet::{along, is_on, Blade};
@@ -48,7 +48,8 @@ pub(super) fn find(index: &Lines) -> Vec<Link> {
         for (side, around) in around[i].iter().enumerate() {
             // 重なった線の端は、代表の 1 本だけから探す。
             if around.as_ref().is_some_and(|a| a.is_loose() && a.leads) {
-                links.extend(nearest(index, &loose, i, s, side));
+                let is_loose = |j: usize, side: usize| loose[j][side];
+                links.extend(nearest(index, &is_loose, i, s, side, f64::INFINITY));
             }
         }
     }
@@ -132,16 +133,40 @@ fn runs_along(index: &Lines, i: usize, j: usize, p: Point2) -> bool {
     starts_here(a) && starts_here(b) && [s.start(), s.midpoint(), s.end()].iter().all(on_long)
 }
 
+/// 開いていると分かっている `own` 番の線の `side` 側（0 = 始点）の端から、幅 `limit` までのつなぎ。図面の線だけを見る。
+pub(super) fn near(index: &Lines, own: usize, side: usize, limit: f64) -> Option<Link> {
+    let Blade::Segment(s) = &index.curves[own].blade else {
+        return None;
+    };
+    let is_loose = |j: usize, side: usize| is_loose(index, j, side);
+    nearest(index, &is_loose, own, s, side, limit)
+}
+
+/// `i` 番の線の `side` 側（0 = 始点）の端に、ほかの線が届いていないか。
+pub(super) fn is_loose(index: &Lines, i: usize, side: usize) -> bool {
+    let ends = index.curves[i].ends();
+    ends.is_some_and(|ends| Around::new(index, i, ends[side]).is_loose())
+}
+
+/// `own` 番の線の `side` 側の端から、端どうしで 1 本ずつつながっている線を反対の端までたどった長さ。
+pub(super) fn run_length(index: &Lines, own: usize, side: usize) -> f64 {
+    let chain = chain(index, own, 1 - side);
+    let own = index.curves[own].length;
+    chain.last().map_or(own, |(_, _, path)| path.max(own))
+}
+
 fn nearest(
     index: &Lines,
-    loose: &[[bool; 2]],
+    is_loose: &dyn Fn(usize, usize) -> bool,
     own: usize,
     s: &Segment,
     side: usize,
+    limit: f64,
 ) -> Option<Link> {
     let from = [s.start(), s.end()][side];
     let join = index.join;
-    let chain = chain(index, own, 1 - side);
+    // 近くに何も無い端では、たどらない。
+    let chain = LazyCell::new(|| chain(index, own, 1 - side));
     let mut best: Option<Link> = None;
     let mut consider = |j: usize| {
         if j == own {
@@ -150,13 +175,13 @@ fn nearest(
         let other = &index.curves[j];
         let to = other.closest_point(from);
         let length = from.dist(to);
-        if length <= join {
-            // 自分と同じ所を走る線。
+        if length <= join || length > limit {
+            // 自分と同じ所を走る線か、遠い線。
             return None;
         }
         let is_loose_end = other.ends().is_some_and(|ends| {
-            let ends = ends.iter().zip(loose[j]);
-            ends.into_iter().any(|(e, l)| l && e.dist(to) <= join)
+            let mut ends = ends.iter().enumerate();
+            ends.any(|(side, e)| e.dist(to) <= join && is_loose(j, side))
         });
         if !is_loose_end {
             // 円と円弧は 2 つに割ってある。片方だけを見ると、割る所の向きで答えが変わる。
@@ -190,7 +215,7 @@ fn nearest(
     index.xlines.iter().for_each(|j| {
         consider(*j);
     });
-    index.tree.nearest(from, consider);
+    index.tree.nearest_within(from, limit, consider);
     best
 }
 

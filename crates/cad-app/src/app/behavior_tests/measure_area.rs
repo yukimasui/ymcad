@@ -578,3 +578,68 @@ fn a_bow_tie_drawn_by_points_is_measured() {
         errors(&h)
     );
 }
+
+/// 400×200 の部屋。間仕切りが、上の壁に `gap` だけ届かない。
+fn nearly_two_rooms(gap: f64) -> Vec<Geometry> {
+    vec![
+        wall(50.0, 40.0, 450.0, 40.0),
+        wall(450.0, 40.0, 450.0, 240.0),
+        wall(450.0, 240.0, 50.0, 240.0),
+        wall(50.0, 240.0, 50.0, 40.0),
+        wall(250.0, 40.0, 250.0, 240.0 - gap),
+    ]
+}
+
+/// 間仕切りがわずかに届かない所は、測れるが、見本の段階から印を付けて知らせる。答えの行にも、後の合計にも残る。
+#[test]
+fn a_partition_that_just_misses_is_told_with_the_area() {
+    let small = Geometry::Circle(Circle::new(p(150.0, 270.0), 10.0));
+    let mut h = with(nearly_two_rooms(2.0).into_iter().chain([small]));
+    let marks = |h: &Harness<'_, CadApp>| h.state().session.gaps().len();
+    let told = "中の線の端が離れています（すき間 2）";
+    run(&mut h, "AA");
+    hover_at(&mut h, p(150.0, 100.0));
+    settle(&mut h);
+    let shown = "囲まれた所 面積 80000 周の長さ 1200";
+    assert_eq!(readout(&h), Some(format!("{shown}\n{told}")));
+    assert_eq!(marks(&h), 1, "クリックする前から");
+    click_at(&mut h, p(150.0, 100.0));
+    assert_eq!(answers(&h), [format!("{shown} {told}")]);
+    assert_eq!(errors(&h), Vec::<String>::new(), "止めない");
+
+    click_at(&mut h, p(150.0, 270.0));
+    let last = answers(&h).pop().expect("答え");
+    assert!(
+        last.ends_with("合計 80314.1593（線の端が離れた所を含む）"),
+        "{last}"
+    );
+    assert_eq!(marks(&h), 1, "ほかの所を測っても残る");
+    // 引いてしまえば、合計には入っていない。
+    shift_click_at(&mut h, p(350.0, 100.0));
+    hover_at(&mut h, p(150.0, 270.0));
+    settle(&mut h);
+    assert_eq!(readout(&h).as_deref(), Some("合計 314.1593"));
+
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(marks(&h), 1, "線を直しに行く目当てになる");
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(marks(&h), 0);
+}
+
+/// つながっている間仕切りと、出入り口の空いた間仕切りでは、何も言わない。
+#[test]
+fn rooms_as_drawn_on_purpose_are_not_told() {
+    for (gap, area) in [(0.0, "40000"), (50.0, "80000")] {
+        let mut h = with(nearly_two_rooms(gap));
+        run(&mut h, "AA");
+        hover_at(&mut h, p(150.0, 100.0));
+        settle(&mut h);
+        assert!(h.state().session.gaps().is_empty(), "{gap}");
+        click_at(&mut h, p(150.0, 100.0));
+        let told = answers(&h).pop().expect("答え");
+        assert!(
+            told.contains(&format!("面積 {area} ")) && !told.contains("離れて"),
+            "{told}"
+        );
+    }
+}

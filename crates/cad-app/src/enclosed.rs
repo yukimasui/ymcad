@@ -63,6 +63,17 @@ pub fn refusal(why: &RegionError) -> String {
     }
 }
 
+/// 囲まれた所の中の線の端が、すぐ手前で切れているという知らせ。無ければ `None`。`gaps` は広い順。
+///
+/// 見た目では 2 つに分かれているのに 1 つの所として塗られ、測られる。分けたいのかは決められないので、止めずに知らせる。
+pub fn near_miss_text(gaps: &[Gap]) -> Option<String> {
+    let width = fmt_short(gaps.first()?.width());
+    Some(match gaps.len() {
+        1 => format!("中の線の端が離れています（すき間 {width}）"),
+        n => format!("中の線の端が {n} か所で離れています（すき間は最大 {width}）"),
+    })
+}
+
 /// 閉じた図形（ポリライン・円）なら、その輪。
 pub fn closed_ring(geom: &Geometry) -> Option<Polyline> {
     match geom {
@@ -75,6 +86,11 @@ pub fn closed_ring(geom: &Geometry) -> Option<Polyline> {
         }
         _ => None,
     }
+}
+
+/// 同じすき間か。探し始めた点によって、向きが変わる。
+fn is_same_gap(a: &Gap, b: &Gap) -> bool {
+    (a.from == b.from && a.to == b.to) || (a.from == b.to && a.to == b.from)
 }
 
 /// カーソルの所の、囲まれた所。
@@ -116,6 +132,8 @@ struct State {
     shown: Option<Rc<Tint>>,
     /// 最後のクリックで見つかった、線が届いていない所と、そのときの図面の版番号。
     gap: Option<(u64, Gap)>,
+    /// クリックした所の中の、すぐ手前で切れている線の端と、図面の版番号。
+    near_misses: (u64, Vec<Gap>),
     /// 最後に指した図形と、そのときの図面の版番号。
     figure: Option<(u64, EntityId, Rc<Tint>)>,
     /// 前に探したとき、長くかかったか。
@@ -135,6 +153,9 @@ impl State {
             return;
         }
         self.forget_results();
+        self.near_misses
+            .1
+            .retain(|_| self.near_misses.0 == doc.revision());
         self.revision = Some(doc.revision());
         self.building = None;
         self.walls = RegionIndex::default();
@@ -192,8 +213,11 @@ impl Enclosed {
     pub fn rest(&self, revision: u64) {
         let state = &mut *self.0.borrow_mut();
         let gap = state.gap.filter(|(of, _)| *of == revision);
+        let mut near_misses = std::mem::take(&mut state.near_misses);
+        near_misses.1.retain(|_| near_misses.0 == revision);
         *state = State {
             gap,
+            near_misses,
             ..State::default()
         };
     }
@@ -261,6 +285,15 @@ impl Enclosed {
             Err(RegionError::Open { gap }) => gap.map(|gap| (doc.revision(), gap)),
             _ => None,
         };
+        if let Ok(shape) = &found {
+            let (of, kept) = &mut state.near_misses;
+            *of = doc.revision();
+            for gap in &shape.near_misses {
+                if !kept.iter().any(|k| is_same_gap(k, gap)) {
+                    kept.push(*gap);
+                }
+            }
+        }
         found.map(|shape| Rc::new(Tint::of_region(shape)))
     }
 
@@ -285,13 +318,41 @@ impl Enclosed {
         }
     }
 
-    /// すき間の印を消す。
+    /// 囲まれていない所の、すき間の印を消す。
     pub fn forget_gap(&self) {
         self.0.borrow_mut().gap = None;
     }
 
+    /// 印を全部消す。
+    pub fn forget_marks(&self) {
+        let state = &mut *self.0.borrow_mut();
+        state.gap = None;
+        state.near_misses.1.clear();
+    }
+
+    /// 塗りを足して図面が `revision` に変わった。線は変わっていないので、中の線の端の印は残す。
+    pub fn keep_near_misses(&self, revision: u64) {
+        self.0.borrow_mut().near_misses.0 = revision;
+    }
+
+    /// 印を付けて見せる、線が届いていない所。クリックした所のものと、カーソルの所のもの。
+    pub fn marks(&self) -> Vec<Gap> {
+        let state = self.0.borrow();
+        let mut marks: Vec<_> = state.gap.iter().map(|(_, gap)| *gap).collect();
+        marks.extend(&state.near_misses.1);
+        let clicked = marks.len();
+        let pointed = state.shown.iter().flat_map(|tint| tint.near_misses());
+        for gap in pointed {
+            if !marks[..clicked].iter().any(|m| is_same_gap(m, gap)) {
+                marks.push(*gap);
+            }
+        }
+        marks
+    }
+
     /// 印を付けておく、線が届いていない所。
-    pub fn gap(&self) -> Option<Gap> {
+    #[cfg(test)]
+    pub(crate) fn gap(&self) -> Option<Gap> {
         self.0.borrow().gap.map(|(_, gap)| gap)
     }
 

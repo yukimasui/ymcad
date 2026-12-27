@@ -10,7 +10,7 @@ use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::app::PICK_RADIUS_PX;
-use crate::enclosed::{self, closed_ring, TintKind, Tinted};
+use crate::enclosed::{self, closed_ring, near_miss_text, TintKind, Tinted};
 use crate::properties::fmt_short;
 use crate::render::Tint;
 
@@ -22,6 +22,8 @@ const ALREADY_ADDED: &str = "もう測った所です（引くなら S か Shift
 const ALREADY_REMOVED: &str = "もう引いた所です";
 const LEFT_OUT: &str = "ここは始めから抜いてあります";
 const PARTLY_ADDED: &str = "足していない所も入っています（足した所を 1 つずつ引いてください）";
+/// 合計に添える。前に測った所の知らせは履歴の上へ流れていくので、合計だけを見ても気づけるように。
+const HAS_NEAR_MISS: &str = "（線の端が離れた所を含む）";
 const NOT_A_POINT: &str = "測る所の中をクリックしてください";
 
 /// AREA。
@@ -160,6 +162,26 @@ impl AreaTool {
         }
     }
 
+    /// 合計の文。`next` … これから測る所の面積と、引くか。
+    fn total_text(&self, next: Option<(f64, bool)>) -> String {
+        let doubtful = if self.counts_near_miss() {
+            HAS_NEAR_MISS
+        } else {
+            ""
+        };
+        format!("合計 {}{doubtful}", area_text(self.total(next)))
+    }
+
+    /// 合計に、中の線の端が離れた所が入っているか。足してから引いた所は、入っていない。
+    fn counts_near_miss(&self) -> bool {
+        let is_doubtful = |part: &&Part| !part.target.tint.near_misses().is_empty();
+        self.parts.iter().filter(is_doubtful).any(|part| {
+            let same = self.parts.iter().filter(|p| part.target.is_same(&p.target));
+            let (removed, added): (Vec<_>, Vec<_>) = same.partition(|p| p.is_removed);
+            added.len() != removed.len()
+        })
+    }
+
     /// `target` と同じ所を、最後に引いたか。まだ測っていなければ `None`。
     fn last_removed(&self, target: &Target) -> Option<bool> {
         let mut parts = self.parts.iter().rev();
@@ -220,8 +242,12 @@ impl AreaTool {
             fmt_short(target.tint.perimeter())
         );
         if !self.parts.is_empty() {
-            let total = self.total(Some((area, is_removed)));
-            text += &format!("{gap}合計 {}", area_text(total));
+            text += gap;
+            text += &self.total_text(Some((area, is_removed)));
+        }
+        if let Some(caution) = near_miss_text(target.tint.near_misses()) {
+            text += gap;
+            text += &caution;
         }
         Some(text)
     }
@@ -499,7 +525,7 @@ impl Tool for AreaTool {
         let Some(why) = self.refusal(&target, is_removed) else {
             return self.describe(&target, is_removed, "\n");
         };
-        let total = format!("合計 {}", area_text(self.total(None)));
+        let total = self.total_text(None);
         Some(if [LEFT_OUT, PARTLY_ADDED].contains(&why) {
             format!("{why}\n{total}")
         } else {

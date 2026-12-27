@@ -1150,3 +1150,37 @@ fn filling_around_a_thousand_filled_columns_does_not_stall() {
     assert!(!told(&h, "下に残って"));
     assert!(took.as_secs() < 20, "{took:?}");
 }
+
+/// 間仕切りがわずかに届かない所は、2 部屋まとめて塗られる。塗る前から印を付けて知らせ、塗るのは止めない。終えても、
+/// 直すまで印が残る。
+#[test]
+fn a_partition_that_just_misses_is_told_and_marked() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add(&mut h, walls(&ROOM, true));
+    add(&mut h, walls(&[(200.0, 50.0), (200.0, 249.0)], false));
+    let marks = |h: &Harness<'_, CadApp>| h.state().session.gaps().len();
+    let text = "中の線の端が離れています（すき間 1）";
+    run(&mut h, "H");
+    hover_model(&mut h, p(150.0, 100.0));
+    let app = h.state();
+    let shown = app.session.readout(app.cursor_model, &app.doc);
+    assert_eq!(shown.as_deref(), Some(text));
+    assert_eq!(marks(&h), 1, "塗る前から");
+    assert!(!told(&h, text));
+    click_model(&mut h, p(150.0, 100.0));
+    assert!(eq_len(area(&hatches(&h)[0]), 40_000.0));
+    assert!(told(&h, text));
+    assert_eq!(errors(&h), Vec::<String>::new());
+    // 塗った所を離れても、終えても残る。
+    hover_model(&mut h, p(400.0, 100.0));
+    assert_eq!(marks(&h), 1);
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    assert_eq!(marks(&h), 1);
+    add(&mut h, walls(&[(200.0, 249.0), (200.0, 250.0)], false));
+    assert_eq!(marks(&h), 0, "直した");
+    run(&mut h, "H");
+    click_model(&mut h, p(150.0, 100.0));
+    assert!(eq_len(area(hatches(&h).last().expect("塗り")), 20_000.0));
+}

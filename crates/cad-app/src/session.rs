@@ -1202,8 +1202,8 @@ impl Session {
     }
 
     /// 線が届いていないと分かった所（[`Enclosed::gap`]）。
-    #[must_use]
-    pub fn region_gap(&self) -> Option<Gap> {
+    #[cfg(test)]
+    pub(crate) fn region_gap(&self) -> Option<Gap> {
         self.enclosed.gap()
     }
 
@@ -1211,10 +1211,9 @@ impl Session {
     #[must_use]
     pub fn gaps(&self) -> Vec<Gap> {
         let own = self.tool.as_ref().map_or(&[][..], |t| t.gaps());
-        self.region_gap()
-            .into_iter()
-            .chain(own.iter().copied())
-            .collect()
+        let mut gaps = self.enclosed.marks();
+        gaps.extend(own);
+        gaps
     }
 
     /// 印を付けて見せる、いま決めたら埋まる所（[`Tool::bridged_gaps`]）。
@@ -1324,7 +1323,7 @@ impl Session {
                 } else {
                     if self.tool.is_none() {
                         // 何もしていないときの `Esc` は、画面を片付ける。
-                        self.enclosed.forget_gap();
+                        self.enclosed.forget_marks();
                     }
                     self.interrupt(doc);
                 }
@@ -1931,7 +1930,7 @@ impl Session {
         self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
         if tool.region_asked().is_some() {
-            self.enclosed.forget_gap();
+            self.enclosed.forget_marks();
         }
         self.steps.clear();
         self.discarded.clear();
@@ -2387,6 +2386,9 @@ impl Session {
             tool.placed(&shown.created(doc));
             if tool.uses_hatch_pattern() {
                 self.hatch.keep_spacing(self.px_len);
+            }
+            if tool.region_asked().is_some() {
+                self.enclosed.keep_near_misses(doc.revision());
             }
             if let Some(new) = scale(doc).filter(|_| scale(doc) != scale_before) {
                 let how = if scale_before.is_none() {
