@@ -3,6 +3,7 @@
 //! 寸法と図形の結び付きは持たない（保存形式を増やさず、よそから来た寸法でも効くように）。測る点が
 //! **動く前の図形の点とぴったり重なっていた**ら、その図形を測っているとみなす（ADR-0069）。
 
+mod entrance;
 mod joint;
 #[cfg(test)]
 mod joint_tests;
@@ -11,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+pub use entrance::Returned;
+
+use entrance::Entrance;
 use joint::{Corner, Joint, Spots};
 
 use super::{Command, EditCtx};
@@ -50,6 +54,18 @@ impl FollowDimensions {
     pub fn left(&self) -> Arc<AtomicUsize> {
         Arc::clone(&self.left)
     }
+
+    /// 付いていった寸法を図面に入れ、付いていけなかった数を足す。
+    fn put(&mut self, ctx: &mut EditCtx<'_>, (moved, left): (Vec<(EntityId, Dimension)>, usize)) {
+        self.left.fetch_add(left, Ordering::Relaxed);
+        for (id, new) in moved {
+            if let Ok(entity) = ctx.entity_mut(id) {
+                let new = Geometry::Dimension(Box::new(new));
+                let old = std::mem::replace(&mut entity.geom, new);
+                self.originals.push((id, old));
+            }
+        }
+    }
 }
 
 impl Command for FollowDimensions {
@@ -59,19 +75,17 @@ impl Command for FollowDimensions {
         let tables = (ctx.entities(), ctx.definitions());
         let reshaped = Reshaped::by(self.inner.as_ref(), tables.0, tables.1);
         let before = Following::before(reshaped, tables, ctx.layers());
+        let entrance = Entrance::new(self.inner.as_ref(), tables.1);
         self.inner.execute(ctx)?;
-        let Some(before) = before else {
-            return Ok(());
-        };
-        let get = |id| ctx.entities().get(id).map(|e| &e.geom);
-        let (followed, left) = before.after((ctx.entities(), ctx.definitions()), &get);
-        self.left.store(left, Ordering::Relaxed);
-        for (id, new) in followed {
-            if let Ok(entity) = ctx.entity_mut(id) {
-                let new = Geometry::Dimension(Box::new(new));
-                let old = std::mem::replace(&mut entity.geom, new);
-                self.originals.push((id, old));
-            }
+        if let Some(before) = before {
+            let get = |id| ctx.entities().get(id).map(|e| &e.geom);
+            let after = before.after((ctx.entities(), ctx.definitions()), &get);
+            self.put(ctx, after);
+        }
+        if let Some((entrance, returned)) = entrance.zip(self.inner.returns()) {
+            let tables = (ctx.entities(), ctx.definitions());
+            let after = entrance.after(returned.dimensions, tables, ctx.layers());
+            self.put(ctx, after);
         }
         Ok(())
     }
@@ -97,6 +111,10 @@ impl Command for FollowDimensions {
 
     fn redefines(&self) -> Vec<Redefined> {
         self.inner.redefines()
+    }
+
+    fn returns(&self) -> Option<Returned<'_>> {
+        self.inner.returns()
     }
 }
 
@@ -272,11 +290,12 @@ pub fn dimensions_after(doc: &Document, changed: &[(EntityId, Geometry)]) -> Vec
     followed.into_iter().map(|(_, d)| d).collect()
 }
 
-/// `cmd` がその場で形を変える図形。定義の変更で形が変わる配置も入る。
+/// `cmd` がその場で形を変える図形。定義の変更で形が変わる配置も、寸法を合わせるために図面へ戻す配置も入る。
 #[must_use]
 pub fn reshaped_by(doc: &Document, cmd: &dyn Command) -> Vec<EntityId> {
     let reshaped = Reshaped::by(cmd, doc.entities(), doc.definitions());
-    reshaped.targets.into_iter().collect()
+    let returned = cmd.returns().map(|r| r.id);
+    reshaped.targets.into_iter().chain(returned).collect()
 }
 
 /// `targets` に入っていない、動かしてよい寸法。

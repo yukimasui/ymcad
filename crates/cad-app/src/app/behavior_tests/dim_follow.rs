@@ -10,6 +10,7 @@ use cad_core::geom::corner::{all_corners, CornerKind};
 use cad_core::geom::{Point2, Polyline};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 
+use super::context_menu::drag;
 use super::dim_command::{add, dims, hover_model, labels, line, p, preview, shows, with};
 use super::redo_ids::{click_model, drawing, run};
 use super::{press, settle};
@@ -180,4 +181,86 @@ fn a_part_carries_its_dimension() {
     run(&mut h, "U");
     run(&mut h, "U");
     assert_eq!(drawing(&h), before);
+}
+
+/// 値を上書きした配置を入口に、部品を編集する。上書きした形を測る寸法は、編集を終えたときに新しい形へ付いていく。
+/// 合わせられなければ知らせる。
+#[test]
+fn an_overridden_part_carries_its_dimension_out_of_the_edit() {
+    let mut h = with(vec![]);
+    let app = h.state_mut();
+    let shapes = [
+        line((0.0, 0.0), (200.0, 0.0)),
+        line((200.0, 0.0), (200.0, 80.0)),
+    ];
+    let contents = shapes.map(|g| Entity::new(g, LayerId::ZERO)).to_vec();
+    let define = DefineComponent::new("COMPONENT", "窓", Point2::ORIGIN, contents);
+    app.session.apply_external(Box::new(define), &mut app.doc);
+    let def = app.doc.definitions().by_name("窓").unwrap();
+    let params = vec![ParamDecl::number("幅", 200.0)];
+    let mut commands: Vec<Box<dyn cad_core::Command>> =
+        vec![Box::new(SetDefinitionParams::new("PARAM", def, params))];
+    for (entity, slot) in [(0, Slot::LineBx), (1, Slot::LineAx), (1, Slot::LineBx)] {
+        let bind = Binding::new(entity, slot, parse("幅").unwrap());
+        commands.push(Box::new(SetBinding::new("BIND", def, bind)));
+    }
+    let at = Placement::at(p(100.0, 100.0));
+    commands.push(Box::new(InsertInstance::new(
+        "INSERT",
+        def,
+        at,
+        LayerId::ZERO,
+    )));
+    for cmd in commands {
+        app.session.apply_external(cmd, &mut app.doc);
+    }
+    let part = drawing(&h)[0].0;
+    let wider = SetInstanceOverride::set("PARAM", part, "幅", Value::Number(350.0));
+    let app = h.state_mut();
+    app.session.apply_external(Box::new(wider), &mut app.doc);
+    let corner = p(450.0, 100.0);
+    let dims = vec![
+        length(p(100.0, 100.0), corner, p(100.0, 60.0)),
+        length(corner, p(450.0, 180.0), p(490.0, 100.0)),
+    ];
+    add(&mut h, dims);
+    let before = drawing(&h);
+
+    // 縦の線の上の端だけを伸ばす。編集中は既定の幅（x = 300）に見えている。
+    let edit = |h: &mut egui_kittest::Harness<'_, super::CadApp>,
+                right_to_left: [Point2; 2],
+                words: [&str; 3]| {
+        h.state_mut().session.selection.insert(part);
+        run(h, "EDITCOMP");
+        let [from, to] = right_to_left.map(|p| h.state().viewport.model_to_screen(p));
+        drag(h, egui::PointerButton::Primary, from, to);
+        for word in words {
+            run(h, word);
+        }
+        press(h, egui::Key::Escape);
+        run(h, "ENDCOMP");
+    };
+    let top = [p(320.0, 200.0), p(280.0, 165.0)];
+    edit(&mut h, top, ["S", "0,0", "0,40"]);
+    assert_eq!(labels(&h), ["350", "120"]);
+    assert!(shows(&h, "寸法 1 つの値が変わりました"));
+    assert!(!shows(&h, "付いてきていません"));
+    for _ in 0..3 {
+        run(&mut h, "U");
+    }
+    assert_eq!(drawing(&h), before);
+
+    // 横の線の左端だけを引く。寸法は編集中に付いていくので、もう一度は動かさない。
+    let left_end = [p(120.0, 120.0), p(80.0, 80.0)];
+    edit(&mut h, left_end, ["S", "0,0", "50,0"]);
+    assert_eq!(labels(&h), ["300", "80"]);
+    assert!(!shows(&h, "付いてきていません"));
+    for _ in 0..3 {
+        run(&mut h, "U");
+    }
+    assert_eq!(drawing(&h), before);
+
+    // 横の線を丸ごと右へ。右端は式の値へ戻るので、一緒に動いた寸法は形と合わなくなる。
+    edit(&mut h, left_end, ["MOVE", "0,0", "50,0"]);
+    assert!(shows(&h, "寸法 1 つは付いてきていません"));
 }
