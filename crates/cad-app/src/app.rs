@@ -417,9 +417,12 @@ impl CadApp {
         }
     }
 
-    /// 図面の線を GPU の頂点バッファに置いて描く（ADR-0092）。用意できなければ、今までの描き方のまま。
-    pub fn use_gpu(&mut self, state: &eframe::egui_wgpu::RenderState) {
-        self.resolved.use_gpu(render::Gpu::new(state));
+    /// 図面を GPU の頂点バッファに置いて描く（ADR-0092）。用意できなければ、今までの描き方のままで `false`。
+    pub fn use_gpu(&mut self, state: &eframe::egui_wgpu::RenderState) -> bool {
+        let gpu = render::Gpu::new(state);
+        let is_ready = gpu.is_some();
+        self.resolved.use_gpu(gpu);
+        is_ready
     }
 
     /// 利用者のファイルを使う（起動時に `main.rs` が呼ぶ）。覚えていた設定を反映する。

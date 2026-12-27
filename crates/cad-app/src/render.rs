@@ -7,15 +7,14 @@
 use crate::drafting::PolarHit;
 use crate::editing::EditSession;
 use crate::grips::{Grip, GripGroup};
-use crate::parallel;
-use crate::resolved::ResolvedInstances;
+use crate::resolved::{ResolvedInstances, Seen};
 use crate::selection::{Selection, WindowMode};
 use crate::session::shape_menu::Doomed;
 use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, Look};
-use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
+use cad_core::geom::{Aabb, Hatch, Line, Point2, Polyline, Segment};
 use cad_core::layer::{AciColor, LayerTable, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry};
@@ -30,9 +29,8 @@ mod ink;
 mod layer;
 mod text;
 
-pub use gpu::can_draw as can_draw_on_gpu;
-use gpu::{Cover, GpuKey, Pen, Points};
-pub use gpu::{Gpu, GpuLayer};
+pub use gpu::{is_wanted as wants_gpu, Drawing as GpuDrawing, Gpu};
+use gpu::{Pen, Points, Width};
 use ink::{Ink, InkOptions, MeshInk};
 pub use layer::Layer;
 use layer::LayerKey;
@@ -305,9 +303,20 @@ pub fn draw_entities(
         ink: InkOptions::of(painter),
     };
     let sheet = Sheet::new(doc, vp, selection, editing, background);
-    if let Some(shape) = lines_on_gpu(&sheet, doc, resolved, &key) {
-        painter.add(shape);
-        return;
+    if let Some(gpu) = resolved.gpu() {
+        let source = gpu::Source {
+            gpu: &gpu,
+            sheet: &sheet,
+            doc,
+        };
+        let mut drawing = resolved.take_on_gpu();
+        let is_drawn = drawing.draw(source, resolved, painter, &key);
+        resolved.put_on_gpu(drawing);
+        if is_drawn {
+            // 同じ絵の三角形は、もう要らない。
+            resolved.drop_layer();
+            return;
+        }
     }
     let painter = layer::apart(painter, 1.0);
     if let Some(shapes) = resolved.layer().and_then(|layer| layer.shapes_for(&key)) {
@@ -331,38 +340,6 @@ pub fn draw_entities(
     let layer = Layer::new(key, shapes);
     layer::extend_apart(&painter, layer.shapes().iter().cloned());
     resolved.keep_layer(layer);
-}
-
-/// GPU に置いた線を描く図形。点の並びは、要るときだけ作り直す。
-///
-/// GPU が使えないか、まだ GPU で描けない図形があれば `None`。
-fn lines_on_gpu(
-    sheet: &Sheet<'_>,
-    doc: &Document,
-    resolved: &mut ResolvedInstances,
-    key: &LayerKey,
-) -> Option<egui::Shape> {
-    let gpu = resolved.gpu_for_this_drawing()?;
-    let vp = sheet.vp;
-    let gpu_key = GpuKey {
-        selection: key.selection,
-        is_editing: key.is_editing,
-        hidden: key.hidden,
-        background: key.background,
-    };
-    let layer = resolved.gpu_layer();
-    if !layer.is_some_and(|layer| layer.is_good_for(&gpu_key, vp)) {
-        let cover = Cover::around(vp, &gpu);
-        let seen: Vec<_> = resolved.lines_in(&cover.area, doc).collect();
-        let pieces = parallel::in_chunks(seen.len(), |range| {
-            let mut points = cover.points();
-            sheet.place_lines(&mut points, resolved, &seen[range]);
-            points.finish()
-        });
-        let layer = GpuLayer::new(&gpu, gpu_key, cover, &pieces);
-        resolved.keep_gpu_layer(layer);
-    }
-    resolved.gpu_layer()?.shape(&gpu, vp, &key.ink)
 }
 
 /// 控えも手分けもせずに、[`draw_entities`] と同じものを 1 つずつ `painter` に描く。描いたものを調べる
@@ -417,29 +394,65 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// `seen` を、GPU に渡す点の並びにする。
-    fn place_lines(
+    /// `seen` の塗りのほかの全部を、GPU に渡す点の並びにする。
+    fn place_lines(&self, points: &mut Points, resolved: &ResolvedInstances, seen: &[Seen<'_>]) {
+        let mut palette = Palette::on(self.background);
+        for Seen { id, entity, bounds } in seen {
+            points.next_entity(bounds);
+            let width = self.width_of(*id);
+            for (geom, look) in resolved.shown(*id, entity, self.layers) {
+                let color = self.stroke_of(&mut palette, *id, look).color;
+                let pen = Pen {
+                    linetype: look.linetype,
+                    ..Pen::solid(color, width)
+                };
+                points.geometry(geom, pen);
+            }
+        }
+    }
+
+    fn width_of(&self, id: EntityId) -> Width {
+        if self.selected.contains_key(&id) {
+            Width::Selected
+        } else {
+            Width::Normal
+        }
+    }
+
+    /// 選んだ塗りの縁の線。
+    fn outline_of(&self, id: EntityId) -> Option<Pen> {
+        let is_selected = self.selected.contains_key(&id);
+        is_selected.then(|| Pen::solid(SELECTED_COLOR, Width::Selected))
+    }
+
+    /// `seen` の中の塗りを、図形の中の番号・色と一緒に `f` へ渡す。
+    fn for_each_hatch(
         &self,
-        points: &mut Points,
         resolved: &ResolvedInstances,
-        seen: &[(EntityId, &Entity)],
+        seen: &Seen<'_>,
+        mut f: impl FnMut(usize, &Hatch, egui::Stroke),
     ) {
         let mut palette = Palette::on(self.background);
-        for &(id, entity) in seen {
-            for (geom, look) in resolved.shown(id, entity, self.layers) {
-                let pen = Pen {
-                    color: self.stroke_of(&mut palette, id, look).color,
-                    is_selected: self.selected.contains_key(&id),
-                    linetype: look.linetype,
-                };
-                match geom {
-                    Geometry::Line(l) => points.segment(l, pen),
-                    Geometry::Polyline(p) => points.polyline(p, pen),
-                    Geometry::Circle(c) => points.circle(c, pen),
-                    Geometry::Arc(a) => points.arc(a, pen),
-                    _ => debug_assert!(false, "`gpu::can_draw` で除いてある"),
-                }
+        let parts = resolved.shown(seen.id, seen.entity, self.layers);
+        for (part, (geom, look)) in parts.enumerate() {
+            if let Geometry::Hatch(h) = geom {
+                f(part, h, self.stroke_of(&mut palette, seen.id, look));
             }
+        }
+    }
+
+    /// 塗り 1 つを、選んだ印の縁と一緒に描く。
+    fn draw_hatch(
+        &self,
+        ink: &impl Ink,
+        shapes: &mut HatchShapes,
+        key: (EntityId, usize),
+        hatch: &Hatch,
+        stroke: egui::Stroke,
+    ) {
+        hatch::draw_cached(ink, self.vp, shapes, key, hatch, stroke.color);
+        if self.selected.contains_key(&key.0) {
+            hatch::draw_outline(ink, self.vp, hatch, stroke);
         }
     }
 
@@ -469,10 +482,7 @@ impl<'a> Sheet<'a> {
             for (part, (geom, look)) in parts.enumerate() {
                 if let Geometry::Hatch(h) = geom {
                     let stroke = self.stroke_of(&mut palette, id, look);
-                    hatch::draw_cached(ink, self.vp, &mut shapes, (id, part), h, stroke.color);
-                    if self.selected.contains_key(&id) {
-                        hatch::draw_outline(ink, self.vp, h, stroke);
-                    }
+                    self.draw_hatch(ink, &mut shapes, (id, part), h, stroke);
                 }
             }
         }

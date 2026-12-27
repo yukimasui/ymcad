@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::parallel;
-use crate::render::{can_draw_on_gpu, Gpu, GpuLayer, HatchShapes, Layer};
+use crate::render::{Gpu, GpuDrawing, HatchShapes, Layer};
 use cad_core::component::{
     self, DefinitionId, DefinitionTable, Instance, Look, Placement, ShownPart,
 };
@@ -58,15 +58,10 @@ pub struct ResolvedInstances {
     hatched: Vec<(EntityId, Aabb)>,
     /// 図面の図形を描いた結果。
     layer: Option<Layer>,
-    /// 図面の線を GPU で描くための用意。使わないなら `None`。
+    /// GPU で描くための用意。使わないなら `None`。
     gpu: Option<Arc<Gpu>>,
-    /// 図面の線を GPU に置いたもの。
-    gpu_layer: Option<GpuLayer>,
-    /// `gpu_layer` を作った回数（テスト用）。
-    #[cfg(test)]
-    pub(crate) placed_on_gpu: usize,
-    /// 見えているものを、どれも GPU で描けるか。
-    is_all_for_gpu: bool,
+    /// 図面を GPU に置いたもの。
+    on_gpu: GpuDrawing,
     /// `layer` を作った回数（テスト用）。
     #[cfg(test)]
     pub(crate) drawn: usize,
@@ -177,31 +172,70 @@ impl ResolvedInstances {
         };
     }
 
-    /// 図面の線を GPU で描く。`None` なら、今までどおり三角形を egui に渡す。
+    /// 図面を GPU で描く。`None` なら、今までどおり三角形を egui に渡す。
     pub fn use_gpu(&mut self, gpu: Option<Arc<Gpu>>) {
         self.gpu = gpu;
-        self.gpu_layer = None;
+        self.on_gpu = GpuDrawing::default();
     }
 
-    /// いまの図面を GPU で描けるなら、そのための用意。
-    pub fn gpu_for_this_drawing(&self) -> Option<Arc<Gpu>> {
-        self.gpu.clone().filter(|_| self.is_all_for_gpu)
+    /// GPU で描くための用意。
+    pub fn gpu(&self) -> Option<Arc<Gpu>> {
+        self.gpu.clone()
     }
 
-    /// 図面の線を GPU に置いたもの。
-    pub fn gpu_layer(&self) -> Option<&GpuLayer> {
-        self.gpu_layer.as_ref()
+    /// 図面を GPU に置いたもの（テスト用）。
+    #[cfg(test)]
+    pub fn on_gpu(&self) -> &GpuDrawing {
+        &self.on_gpu
     }
 
-    /// 図面の線を GPU に置いたものを控える。図面が変わったら捨てる。
-    pub fn keep_gpu_layer(&mut self, layer: GpuLayer) {
-        #[cfg(test)]
-        {
-            self.placed_on_gpu += 1;
+    /// 図面を GPU に置いたものを取り出す。描き終えたら [`Self::put_on_gpu`] で返す。
+    pub fn take_on_gpu(&mut self) -> GpuDrawing {
+        std::mem::take(&mut self.on_gpu)
+    }
+
+    /// [`Self::take_on_gpu`] で取り出したものを返す。
+    pub fn put_on_gpu(&mut self, drawing: GpuDrawing) {
+        self.on_gpu = drawing;
+    }
+
+    /// 見えている図形を `next` 番目から順に見て、`area` に掛かるものを、`most` 個まで集める。`next` は、次に見る
+    /// 番号になる。番号は、図面が変わるまで同じ図形を指す。
+    pub fn seen_from<'a>(
+        &self,
+        kind: HatchedOrLines,
+        next: &mut usize,
+        area: &Aabb,
+        most: usize,
+        doc: &'a Document,
+    ) -> Vec<Seen<'a>> {
+        let list = match kind {
+            HatchedOrLines::Hatched => &self.hatched,
+            HatchedOrLines::Lines => &self.lines,
+        };
+        let mut seen = Vec::new();
+        while let Some((id, bounds)) = list.get(*next).filter(|_| seen.len() < most) {
+            *next += 1;
+            if let Some(entity) = area
+                .intersects(bounds)
+                .then(|| doc.entities().get(*id))
+                .flatten()
+            {
+                seen.push(Seen {
+                    id: *id,
+                    entity,
+                    bounds: *bounds,
+                });
+            }
         }
-        // 同じ絵の三角形は、もう要らない。
-        self.layer = None;
-        self.gpu_layer = Some(layer);
+        seen
+    }
+
+    /// 塗りの入った図形 1 つ。
+    pub fn seen_one<'a>(&self, id: EntityId, doc: &'a Document) -> Option<Seen<'a>> {
+        let bounds = self.hatched.iter().find(|(other, _)| *other == id)?.1;
+        let entity = doc.entities().get(id)?;
+        Some(Seen { id, entity, bounds })
     }
 
     /// 塗りを描くための形を取り出す。描き終えたら [`Self::put_hatch_shapes`] で返す
@@ -227,7 +261,7 @@ impl ResolvedInstances {
         self.hatched.clear();
         self.hatch_shapes.clear();
         self.layer = None;
-        self.gpu_layer = None;
+        self.on_gpu = GpuDrawing::default();
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         let entities: Vec<_> = doc.entities().iter().collect();
@@ -238,7 +272,6 @@ impl ResolvedInstances {
             }
             found
         });
-        self.is_all_for_gpu = !found.iter().any(|found| found.has_more_than_lines);
         for found in found {
             self.lines.extend(found.lines);
             self.hatched.extend(found.hatched);
@@ -292,14 +325,29 @@ impl ResolvedInstances {
     }
 }
 
+/// 見えている図形の、どちらの一覧か。
+#[derive(Debug, Clone, Copy)]
+pub enum HatchedOrLines {
+    /// 塗りと、塗りの入ったインスタンス。
+    Hatched,
+    /// 塗りだけのものを除く全部。
+    Lines,
+}
+
+/// 見えている図形と、その範囲。
+#[derive(Debug, Clone, Copy)]
+pub struct Seen<'a> {
+    pub id: EntityId,
+    pub entity: &'a Entity,
+    pub bounds: Aabb,
+}
+
 /// 図面の一部から求めたもの。それぞれ [`ResolvedInstances`] の `lines`・`hatched`・`map` に入る。
 #[derive(Default)]
 struct Found {
     lines: Vec<(EntityId, Aabb)>,
     hatched: Vec<(EntityId, Aabb)>,
     contents: Vec<(EntityId, Vec<ShownPart<'static>>)>,
-    /// GPU で描けない図形があるか。
-    has_more_than_lines: bool,
 }
 
 impl Found {
@@ -310,18 +358,15 @@ impl Found {
         let inst = match &entity.geom {
             Geometry::Instance(inst) => inst,
             Geometry::Hatch(h) => {
-                self.has_more_than_lines = true;
                 self.hatched.push((id, h.bbox()));
                 return;
             }
             geom => {
-                self.has_more_than_lines |= !can_draw_on_gpu(geom);
                 self.lines.push((id, geom.bbox(defs)));
                 return;
             }
         };
         let parts = component::shown_contents(inst, outer, defs, layers);
-        self.has_more_than_lines |= parts.iter().any(|part| !can_draw_on_gpu(&part.geom));
         let boxes = parts.iter().map(|part| part.geom.bbox(defs));
         let Some(bounds) = boxes.reduce(Aabb::union) else {
             return;

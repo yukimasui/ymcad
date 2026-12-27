@@ -1,31 +1,68 @@
-//! 図面の線を GPU の頂点バッファに置いて描く（Issue #161、ADR-0092）。
+//! 図面を GPU の頂点バッファに置いて描く（Issue #161、ADR-0092）。
 //!
 //! 点の並び（[`points`]）は、図面と選択が変わったときと、見る所が大きく変わったときだけ作る。ふだんのズームと
 //! パンでは、変換の値（[`Viewport::place`]）だけを渡す。線を太らせるのも、縁をぼかすのも、破線に切るのも
 //! シェーダ（`gpu/lines.wgsl`）が画面の長さで行うので、拡大しても作り直さなくてよい。
 //!
-//! 今は線分・ポリライン・円・円弧だけ。ほかの図形のある図面は、[`super::draw_entities`] が今までどおり描く。
+//! 見る所が変わったための作り直しは、前の点で描き続けながら、何コマかに分けて進める（[`build`]）。
 
 use std::future::Future;
+use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use eframe::egui_wgpu::{self, wgpu};
 
 use super::curve::TESSELLATION_SAGITTA_PX;
+use super::hatch::PATTERN_STROKE_PX;
 use super::ink::InkOptions;
+use super::layer::Layer;
 use super::{ENTITY_STROKE_PX, SELECTED_STROKE_PX};
 use crate::viewport::{px_to_f32, Anchor, Viewport};
 use cad_core::geom::Aabb;
-use cad_core::{EntityId, Geometry};
+use cad_core::EntityId;
 
+mod build;
 mod points;
 
-pub use points::{Pen, Points};
-use points::{BYTES, LEAD, STYLES, TRAIL};
+pub use build::Drawing;
+pub(super) use build::Source;
+use points::{Block, Piece, BYTES, LEAD, TRAIL};
+pub use points::{Pen, Points, Shade, When, Width};
 
-/// 作ったときの倍率の、何倍まで拡大・縮小しても使い続けるか。曲線は、拡大しきったときの細かさで割っておく。
+/// 次の点を作るのに、1 コマで使う時間の目安。
+const SLICE: Duration = Duration::from_millis(4);
+/// 1 度に手分けする図形の数。
+const LINES_AT_ONCE: usize = 8_000;
+/// 曲線を、作ったときの倍率の何倍の細かさで割っておくか。
 const ZOOM_ROOM: f64 = 2.0;
+/// 作ったときの倍率の、この倍まで拡大・縮小しても描ける。[`ZOOM_ROOM`] を超えると、曲線が少し粗く見える。
+const ZOOM_LIMIT: f64 = 3.0;
+/// 描ける範囲に、どれだけ余裕があるか。
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    /// 作ったときの倍率の、何倍までか。
+    zoom: f64,
+    /// 余白が、画面の何倍あるか。
+    margin: f64,
+}
+
+/// これより余裕が無くなったら、次の点を作り始める。
+const EARLY: Room = Room {
+    zoom: 1.4,
+    margin: 0.5,
+};
+/// これより余裕が無くなったら、作るのを急ぐ。足りなくなると、残りを 1 コマで作ることになる。
+const URGENT: Room = Room {
+    zoom: 2.0,
+    margin: 0.25,
+};
+/// 次の点を、いまの倍率から何倍まで先に合わせるか。[`EARLY`] より小さくして、できた後に拡大をやめても、作り直しが
+/// 続かないようにする。
+const MOST_AHEAD: f64 = 1.3;
+/// 急ぐときに、1 コマで使う時間（ふだんの何倍か）。
+const HURRY: u32 = 3;
 /// バッファ 1 つの大きさの上限。GPU の上限（ふつう 256MB）より小さくして、1 度に確保しやすくする。
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
 /// シェーダに渡す値の、`f32` の数。`lines.wgsl` の `View`。
@@ -36,19 +73,24 @@ const VIEW_FLOATS: usize = 32;
 pub struct Gpu {
     device: wgpu::Device,
     pipeline: wgpu::RenderPipeline,
-    view: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    layout: wgpu::BindGroupLayout,
     most_bytes: u64,
     /// ふだんは [`ZOOM_ROOM`]。テストだけが変える。
     zoom_room: f64,
+    slice: Duration,
+    at_once: usize,
 }
 
 impl Gpu {
     /// 作れなければ `None`。今までの描き方で描けばよい。
     pub fn new(state: &egui_wgpu::RenderState) -> Option<Arc<Self>> {
+        Self::with_shader(state, include_str!("gpu/lines.wgsl"))
+    }
+
+    fn with_shader(state: &egui_wgpu::RenderState, shader: &str) -> Option<Arc<Self>> {
         let device = &state.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let made = Self::build(device, state.target_format);
+        let made = Self::build(device, state.target_format, shader);
         if let Some(why) = now(scope.pop()) {
             log::warn!("図面の線を GPU で描けないので、今までの描き方で描く: {why}");
             return None;
@@ -56,25 +98,20 @@ impl Gpu {
         Some(Arc::new(made))
     }
 
-    /// 曲線の割り方を変えたもの。`room` が 1 なら、今までの描き方と同じ細かさ（テスト用）。
+    /// 決まりを `change` で変えたもの（テスト用）。
     #[cfg(test)]
-    fn with_zoom_room(state: &egui_wgpu::RenderState, room: f64) -> Arc<Self> {
-        let mut made = Self::build(&state.device, state.target_format);
-        made.zoom_room = room;
+    fn tuned(state: &egui_wgpu::RenderState, change: impl FnOnce(&mut Self)) -> Arc<Self> {
+        let shader = include_str!("gpu/lines.wgsl");
+        let mut made = Self::build(&state.device, state.target_format, shader);
+        change(&mut made);
         Arc::new(made)
     }
 
-    fn build(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let source = format!("{STYLES}{}", include_str!("gpu/lines.wgsl"));
+    fn build(device: &wgpu::Device, format: wgpu::TextureFormat, shader: &str) -> Self {
+        let source = points::styles() + shader;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ymcad lines"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let view = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ymcad view"),
-            size: byte_len(4 * VIEW_FLOATS),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ymcad view"),
@@ -87,14 +124,6 @@ impl Gpu {
                     min_binding_size: None,
                 },
                 count: None,
-            }],
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ymcad view"),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: view.as_entire_binding(),
             }],
         });
         // 同じ点の列を、1 つずつずらして 4 回渡す。
@@ -167,22 +196,42 @@ impl Gpu {
         Self {
             device: device.clone(),
             pipeline,
-            view,
-            bind_group,
+            layout,
             most_bytes: MOST_BYTES.min(device.limits().max_buffer_size),
             zoom_room: ZOOM_ROOM,
+            slice: SLICE,
+            at_once: LINES_AT_ONCE,
         }
     }
 
+    /// シェーダに渡す値の置き場所。
+    fn slot(&self) -> Slot {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ymcad view"),
+            size: byte_len(4 * VIEW_FLOATS),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ymcad view"),
+            layout: &self.layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Slot { buffer, bind_group }
+    }
+
     /// 点の並びを GPU に置く。`pieces` は描く順。載りきらなければ `None`。
-    fn upload(&self, pieces: &[Vec<u8>]) -> Option<Vec<Stored>> {
+    fn upload(&self, pieces: &[Piece]) -> Option<Vec<Stored>> {
         let ends = LEAD.len() + TRAIL.len();
         let mut stored = Vec::new();
         let mut rest = pieces;
         while !rest.is_empty() {
             let mut size = byte_len(ends);
-            let fits = |piece: &&Vec<u8>| {
-                size += byte_len(piece.len());
+            let fits = |piece: &&Piece| {
+                size += byte_len(piece.bytes.len());
                 size <= self.most_bytes
             };
             let count = rest.iter().take_while(fits).count();
@@ -192,20 +241,30 @@ impl Gpu {
             let (these, others) = rest.split_at(count);
             rest = others;
             // 何も見えていない。頭と終わりだけのバッファは、4 つにずらして渡せない（wgpu が止まる）。
-            if these.iter().all(Vec::is_empty) {
+            if these.iter().all(|piece| piece.bytes.is_empty()) {
                 continue;
             }
             let parts = || {
-                let middle = these.iter().map(Vec::as_slice);
+                let middle = these.iter().map(|piece| &piece.bytes[..]);
                 std::iter::once(&LEAD[..])
                     .chain(middle)
                     .chain(std::iter::once(&TRAIL[..]))
             };
             let bytes: usize = parts().map(<[u8]>::len).sum();
-            let points = u32::try_from(bytes / BYTES).ok()?;
+            let mut before = LEAD.len() / BYTES;
+            let mut blocks = Vec::new();
+            for piece in these {
+                for Block { points, area } in &piece.blocks {
+                    // 点 `i` から始まるものは、1 つ前の点から読む組。
+                    let from = u32::try_from(before + points.start - 1).ok()?;
+                    let to = u32::try_from(before + points.end - 1).ok()?;
+                    blocks.push((from..to, *area));
+                }
+                before += piece.bytes.len() / BYTES;
+            }
             stored.push(Stored {
                 buffer: self.filled(bytes, parts())?,
-                points,
+                blocks: blocks.into(),
             });
         }
         Some(stored)
@@ -217,14 +276,18 @@ impl Gpu {
         bytes: usize,
         parts: impl Iterator<Item = &'a [u8]>,
     ) -> Option<wgpu::Buffer> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        // GPU の状態が無くなったときも、止まらずに今までの描き方へ移る。
+        let lost = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let full = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ymcad lines"),
             size: byte_len(bytes),
             usage: wgpu::BufferUsages::VERTEX,
             mapped_at_creation: true,
         });
-        if now(scope.pop()).is_some() {
+        // 作った順の逆に閉じる。
+        let full = now(full.pop());
+        if full.or(now(lost.pop())).is_some() {
             return None;
         }
         {
@@ -268,23 +331,48 @@ fn now<T>(future: impl Future<Output = Option<T>>) -> Option<T> {
     }
 }
 
-/// この図形を GPU で描けるか。インスタンスは、中身を 1 つずつ調べる。
-pub fn can_draw(geom: &Geometry) -> bool {
-    match geom {
-        Geometry::Line(_) | Geometry::Polyline(_) | Geometry::Circle(_) | Geometry::Arc(_) => true,
-        Geometry::Instance(_)
-        | Geometry::Xline(_)
-        | Geometry::Text(_)
-        | Geometry::Dimension(_)
-        | Geometry::Hatch(_) => false,
+/// どちらの描き方にするか。`setting` は環境変数 `YMCAD_GPU`（`1` なら GPU、`0` なら今までの描き方）。
+///
+/// 決めていなければ、本物の GPU があるときだけ GPU で描く。CPU が GPU のまねをする環境では、図形を画面へ移す
+/// 計算をどちらにしても CPU がするので、速くならない。
+pub fn is_wanted(setting: Option<&str>, device: wgpu::DeviceType) -> bool {
+    match setting {
+        Some("1") => true,
+        Some("0") => false,
+        _ => device != wgpu::DeviceType::Cpu,
     }
+}
+
+/// シェーダに渡す値の置き場所。
+#[derive(Debug, Clone)]
+struct Slot {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
 }
 
 /// GPU に置いた点の並び。
 #[derive(Debug, Clone)]
 struct Stored {
     buffer: wgpu::Buffer,
-    points: u32,
+    /// かたまりごとの、描く組の番号と範囲。
+    blocks: Arc<[(Range<u32>, Aabb)]>,
+}
+
+impl Stored {
+    /// `seen` に掛かるかたまりの、描く組。続いたものは 1 つにする。
+    fn seen_in(&self, seen: &Aabb) -> Vec<Range<u32>> {
+        let mut ranges: Vec<Range<u32>> = Vec::new();
+        for (range, area) in self.blocks.iter() {
+            if range.is_empty() || !area.intersects(seen) {
+                continue;
+            }
+            match ranges.last_mut() {
+                Some(last) if last.end == range.start => last.end = range.end,
+                _ => ranges.push(range.clone()),
+            }
+        }
+        ranges
+    }
 }
 
 /// 点の並びを決めるもの。図面そのもの（版番号）は、控えの持ち主が見る。
@@ -304,78 +392,99 @@ pub struct Cover {
     /// 曲線を折れ線に割るときの、許すずれ（図面の長さ）。
     pub sagitta: f64,
     anchor: Anchor,
-    /// 使える倍率。
-    scales: (f64, f64),
+    /// 作ったときの倍率。
+    scale: f64,
 }
 
 impl Cover {
-    /// いま見えている所と、その上下左右に画面 1 つ分ずつ。
-    pub fn around(vp: &Viewport, gpu: &Gpu) -> Self {
+    /// 倍率が `ahead` 倍になったときに見える所と、その上下左右に画面 1 つ分ずつ。いま見えている所も入る。
+    pub fn around(vp: &Viewport, gpu: &Gpu, ahead: f64) -> Self {
         let view = vp.visible_model_rect();
-        let scales = (vp.scale() / gpu.zoom_room, vp.scale() * gpu.zoom_room);
+        let scale = vp.scale() * ahead;
+        let margin = (1.5 / ahead - 0.5).max(1.0);
         Self {
-            area: view.expanded(view.width().max(view.height())),
-            sagitta: f64::from(TESSELLATION_SAGITTA_PX) / scales.1,
+            area: view.expanded(margin * view.width().max(view.height())),
+            sagitta: f64::from(TESSELLATION_SAGITTA_PX) / (scale * gpu.zoom_room),
             anchor: Anchor::new(vp.center()),
-            scales,
+            scale,
         }
     }
 
-    fn holds(&self, vp: &Viewport) -> bool {
-        let seen = vp
-            .visible_model_rect()
-            .expanded(vp.px_to_model_len(2.0 * SELECTED_STROKE_PX));
-        (self.scales.0..=self.scales.1).contains(&vp.scale()) && self.area.contains_aabb(&seen)
+    /// 描ける倍率の範囲。
+    pub fn shown_scales(&self) -> (f64, f64) {
+        (self.scale / ZOOM_LIMIT, self.scale * ZOOM_LIMIT)
     }
 
-    /// この範囲の点を集める入れ物。
-    pub fn points(&self) -> Points {
-        Points::new(self.anchor, self.area, self.sagitta)
+    /// `vp` で見えている所を、欠けずに描けるか。
+    fn can_show(&self, vp: &Viewport) -> bool {
+        let (least, most) = self.shown_scales();
+        (least..=most).contains(&vp.scale()) && self.area.contains_aabb(&seen_in(vp))
+    }
+
+    /// 描けるうえに、まだ `room` の余裕があるか。
+    fn has_room(&self, vp: &Viewport, room: Room) -> bool {
+        let view = vp.visible_model_rect();
+        let margin = room.margin * view.width().max(view.height());
+        let zoomed = vp.scale() / self.scale;
+        (1.0 / room.zoom..=room.zoom).contains(&zoomed)
+            && self.area.contains_aabb(&view.expanded(margin))
     }
 }
 
-/// GPU に置いた図面の線の控え。
+/// 見えている所。線の幅と縁のぼかしの分だけ広い。
+fn seen_in(vp: &Viewport) -> Aabb {
+    let margin = vp.px_to_model_len(2.0 * SELECTED_STROKE_PX);
+    vp.visible_model_rect().expanded(margin)
+}
+
+/// 描く順に並べた、図面の一部。
 #[derive(Debug)]
-pub struct GpuLayer {
-    key: GpuKey,
+enum Part {
+    Points(Stored),
+    /// 線が多すぎて、見えている所の線だけを作る模様。今までの描き方で描く。
+    Painted {
+        id: EntityId,
+        /// 図形の中の何番目か。
+        part: usize,
+        kept: Option<Layer>,
+    },
+}
+
+/// GPU に置いた図面。
+#[derive(Debug)]
+struct GpuLayer {
     cover: Cover,
-    /// 載りきらなかったら `None`。同じものを何度も試さない。
-    stored: Option<Vec<Stored>>,
+    slot: Slot,
+    parts: Vec<Part>,
 }
 
 impl GpuLayer {
-    /// `pieces` は、描く順に並べた [`Points::finish`]。
-    pub fn new(gpu: &Gpu, key: GpuKey, cover: Cover, pieces: &[Vec<u8>]) -> Self {
+    fn new(gpu: &Gpu, cover: Cover) -> Self {
         Self {
-            key,
             cover,
-            stored: gpu.upload(pieces),
+            slot: gpu.slot(),
+            parts: Vec::new(),
         }
     }
 
-    /// GPU に置いたバイト数（テスト用）。
-    #[cfg(test)]
-    pub fn bytes(&self) -> u64 {
-        let stored = self.stored.iter().flatten();
-        stored.map(|s| u64::from(s.points) * byte_len(BYTES)).sum()
-    }
-
-    /// `key` の図面の、`vp` で見えている所を描けるか。
-    pub fn is_good_for(&self, key: &GpuKey, vp: &Viewport) -> bool {
-        self.key == *key && self.cover.holds(vp)
-    }
-
-    /// 置いた線を描く図形。GPU に載っていなければ `None`。
-    pub fn shape(&self, gpu: &Arc<Gpu>, vp: &Viewport, ink: &InkOptions) -> Option<egui::Shape> {
-        let stored = self.stored.clone()?;
-        let feathering = ink.feathering_for_gpu()?;
+    /// 続いた点の並びを描く図形。
+    fn shape(
+        &self,
+        gpu: &Arc<Gpu>,
+        stored: Vec<Stored>,
+        vp: &Viewport,
+        ink: &InkOptions,
+        feathering: f32,
+    ) -> egui::Shape {
+        let seen = seen_in(vp);
         let lines = Lines {
             gpu: Arc::clone(gpu),
+            slot: self.slot.clone(),
+            ranges: stored.iter().map(|s| s.seen_in(&seen)).collect(),
             stored,
             view: view_floats(vp, self.cover.anchor, ink.pixels_per_point, feathering),
         };
-        let callback = egui_wgpu::Callback::new_paint_callback(vp.rect(), lines);
-        Some(egui::Shape::Callback(callback))
+        egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(vp.rect(), lines))
     }
 }
 
@@ -388,6 +497,11 @@ fn view_floats(
 ) -> [f32; VIEW_FLOATS] {
     let placed = vp.place(anchor);
     let seen = vp.rect();
+    let widths = Width::ALL.map(|width| match width {
+        Width::Normal => ENTITY_STROKE_PX,
+        Width::Selected => SELECTED_STROKE_PX,
+        Width::Pattern => PATTERN_STROKE_PX,
+    });
     let mut floats = [0.0; VIEW_FLOATS];
     let head = [
         [0.0, 0.0, placed.pivot.x, placed.pivot.y],
@@ -398,7 +512,7 @@ fn view_floats(
             1.0 / pixels_per_point,
         ],
         [seen.min.x, seen.min.y, seen.max.x, seen.max.y],
-        [ENTITY_STROKE_PX, SELECTED_STROKE_PX, 0.0, feathering],
+        [widths[0], widths[1], widths[2], feathering],
     ];
     floats[..16].copy_from_slice(head.as_flattened());
     for linetype in points::LINETYPES {
@@ -419,7 +533,10 @@ fn view_floats(
 /// egui の描く順の中に差し込む、図面の線。
 struct Lines {
     gpu: Arc<Gpu>,
+    slot: Slot,
     stored: Vec<Stored>,
+    /// `stored` ごとの、描く組。
+    ranges: Vec<Vec<Range<u32>>>,
     view: [f32; VIEW_FLOATS],
 }
 
@@ -437,7 +554,7 @@ impl egui_wgpu::CallbackTrait for Lines {
             *to = px_to_f32(f64::from(pixels)) / screen.pixels_per_point;
         }
         let bytes = view.map(f32::to_ne_bytes);
-        queue.write_buffer(&self.gpu.view, 0, bytes.as_flattened());
+        queue.write_buffer(&self.slot.buffer, 0, bytes.as_flattened());
         Vec::new()
     }
 
@@ -451,13 +568,15 @@ impl egui_wgpu::CallbackTrait for Lines {
         let [width, height] = info.screen_size_px.map(|v| px_to_f32(f64::from(v)));
         pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
         pass.set_pipeline(&self.gpu.pipeline);
-        pass.set_bind_group(0, &self.gpu.bind_group, &[]);
-        for Stored { buffer, points } in &self.stored {
+        pass.set_bind_group(0, &self.slot.bind_group, &[]);
+        for (Stored { buffer, .. }, ranges) in self.stored.iter().zip(&self.ranges) {
             for slot in 0..4 {
                 let from = u64::from(slot) * byte_len(BYTES);
                 pass.set_vertex_buffer(slot, buffer.slice(from..));
             }
-            pass.draw(0..8, 0..points - 3);
+            for range in ranges {
+                pass.draw(0..8, range.clone());
+            }
         }
     }
 }

@@ -9,7 +9,7 @@
 //! GPU へ渡すまで（頂点を写すところ）の合計。GPU が描く時間は入らない。
 //!
 //! GPU へ渡すところを測るので、wgpu のアダプタ（lavapipe でよい）が要る。図面の線を GPU に置く描き方
-//! （ADR-0092）と、`YMCAD_RENDER=painter` で今までの描き方を測れる。
+//! （ADR-0092）で測る。`YMCAD_GPU=0` なら今までの描き方。
 //!
 //! 前後を比べるのは、画面のスレッドが CPU を使った時間（ほかのプログラムが動いていてもぶれにくい）。
 //! 手分けしたほかのスレッドの時間は入らないので、待たされる長さは「経過」で見る。こちらは空いたマシンで測る。
@@ -247,14 +247,43 @@ fn looking(t: &mut Table, h: &mut Harness<'_, CadApp>) {
     h.run_steps(10);
     // GPU に置いた点を使い回せる幅を、毎回越える。
     let middle = h.state().viewport.rect().center();
-    let before = h.state().resolved.placed_on_gpu;
-    t.each("2 倍を超えるズームの 1 コマ", h, |h, i| {
-        let factor = if i % 2 == 0 { 0.4 } else { 2.5 };
+    let before = h.state().resolved.on_gpu().made.0;
+    t.each("3 倍を超えるズームの 1 コマ", h, |h, i| {
+        let factor = if i % 2 == 0 { 0.25 } else { 4.0 };
         h.state_mut().viewport.zoom_about(middle, factor);
         frame(h, []);
     });
-    let placed = h.state().resolved.placed_on_gpu - before;
+    let placed = h.state().resolved.on_gpu().made.0 - before;
     assert!(placed == 0 || placed >= usize::try_from(BATCH * REPEATS).expect("少ない"));
+    h.state_mut().viewport = shown;
+    settle(h);
+    // 拡大し続ける間、次の点を少しずつ作って差し替える。
+    let before = h.state().resolved.on_gpu().made;
+    t.each("少しずつ拡大し続ける 1 コマ", h, |h, i| {
+        let factor = if (i / 20) % 2 == 0 { 1.08 } else { 1.0 / 1.08 };
+        h.state_mut().viewport.zoom_about(middle, factor);
+        frame(h, []);
+    });
+    // 平均では、たまの引っかかりが見えない。
+    let mut frames: Vec<f64> = (0..90)
+        .map(|i| {
+            let factor = if (i / 30) % 2 == 0 { 1.08 } else { 1.0 / 1.08 };
+            h.state_mut().viewport.zoom_about(middle, factor);
+            let from = Instant::now();
+            frame(h, []);
+            ms(from.elapsed())
+        })
+        .collect();
+    frames.sort_by(f64::total_cmp);
+    let after = h.state().resolved.on_gpu().made;
+    println!(
+        "拡大と縮小を続ける 90 コマの経過: 真ん中 {:.1}、9 割め {:.1}、最大 {:.1} ms。その場で {} 回、分けて {} 回作った",
+        frames[45],
+        frames[81],
+        frames[89],
+        after.0 - before.0,
+        after.1 - before.1
+    );
     h.state_mut().viewport = shown;
     settle(h);
     let from = wander(0);
@@ -402,8 +431,8 @@ fn measure(contents: Contents, count: u32) -> Vec<Row> {
     };
     files(&mut t, &doc);
     let mut h = app();
-    if std::env::var("YMCAD_RENDER").as_deref() != Ok("painter") {
-        h.state_mut().use_gpu(&t.state);
+    if std::env::var("YMCAD_GPU").as_deref() != Ok("0") {
+        assert!(h.state_mut().use_gpu(&t.state));
     }
     t.moment("開いた直後の 1 コマ", &mut h, |h| {
         replace(h, doc);
@@ -437,8 +466,9 @@ fn measure(contents: Contents, count: u32) -> Vec<Row> {
 fn kept(app: &CadApp) -> String {
     // 1MB は 100 万バイト。
     let mb = |bytes: u64| Duration::from_micros(bytes).as_secs_f64();
-    if let Some(layer) = app.resolved.gpu_layer() {
-        return format!("GPU に置いて描いている: {:.1} MB", mb(layer.bytes()));
+    let on_gpu = app.resolved.on_gpu();
+    if on_gpu.is_shown() {
+        return format!("GPU に置いて描いている: {:.1} MB", mb(on_gpu.bytes()));
     }
     let shapes = app.resolved.layer().map_or(&[][..], |l| l.shapes());
     let bytes = shapes.iter().map(|shape| match shape {
@@ -452,6 +482,26 @@ fn kept(app: &CadApp) -> String {
 fn chosen(name: &str) -> Option<Vec<String>> {
     let text = std::env::var(name).ok()?;
     Some(text.split(',').map(|s| s.trim().to_owned()).collect())
+}
+
+/// 図面を開き直しても、GPU で描き続ける。1 つ混ざっただけで、今までの描き方に落ちない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn an_opened_drawing_is_drawn_on_the_gpu() {
+    let state = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut h = app();
+    assert!(h.state_mut().use_gpu(&state));
+    for contents in Contents::ALL {
+        replace(&mut h, drawing(contents, 400, 5));
+        settle(&mut h);
+        let resolved = &h.state().resolved;
+        assert!(resolved.on_gpu().is_shown(), "{contents:?}");
+        assert_eq!(resolved.on_gpu().painted(), 0, "{contents:?}");
+        assert!(
+            resolved.layer().is_none(),
+            "{contents:?}: 三角形も持っている"
+        );
+    }
 }
 
 /// 表を出すだけで、何も確かめない。

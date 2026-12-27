@@ -10,7 +10,7 @@ use cad_core::geom::{Aabb, Point2};
 use cad_core::layer::LineType;
 
 /// 矢印がこれより小さく見えるときは描かない [px]。
-const MIN_FILL_PX: f32 = 1.5;
+pub(super) const MIN_FILL_PX: f32 = 1.5;
 /// 黒丸を多角形に割るときの、弧と弦の離れ [px]。
 const DISC_SAGITTA_PX: f32 = 0.2;
 

@@ -127,11 +127,20 @@ fn main() -> eframe::Result<()> {
             let missing_font = font.is_none();
             let mut app = app::CadApp::new(font);
             app.use_storage(storage);
-            // まだ線と曲線だけの図面しか描けないので、試すときだけ使う（ADR-0092 の 1 段目）。
-            let tries_gpu = std::env::var_os("YMCAD_GPU").is_some_and(|v| v == "1");
-            if let Some(state) = cc.wgpu_render_state.as_ref().filter(|_| tries_gpu) {
-                app.use_gpu(state);
-            }
+            let setting = std::env::var("YMCAD_GPU").ok();
+            let device = cc.wgpu_render_state.as_ref();
+            let name = device.map_or("wgpu なし".to_owned(), |s| s.adapter.get_info().name);
+            let is_on_gpu = device.is_some_and(|state| {
+                let kind = state.adapter.get_info().device_type;
+                render::wants_gpu(setting.as_deref(), kind) && app.use_gpu(state)
+            });
+            // 絵や速さがおかしいときに、どちらの描き方かを確かめられるように（ADR-0092）。
+            let way = if is_on_gpu {
+                "GPU"
+            } else {
+                "今までの描き方"
+            };
+            eprintln!("ymcad: 図面の描画: {way}（{name}）");
             if let Some(file) = file {
                 app.open_path(&file);
             }

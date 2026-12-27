@@ -32,8 +32,8 @@ struct Points {
     @location(1) from_: vec2f,
     @location(2) color: vec4f,
     @location(3) style: u32,
-    // 曲線の始点から `from_` までの長さ（図面の長さ）。
-    @location(4) travelled: f32,
+    // 破線なら、曲線の始点から `from_` までの長さ。ほかは `LIMITS` で比べる大きさか、黒丸の半径（図面の長さ）。
+    @location(4) value: f32,
     @location(5) to: vec2f,
     @location(6) to_style: u32,
     @location(7) after: vec2f,
@@ -52,7 +52,22 @@ struct Shaded {
     @location(4) @interpolate(flat) dash: vec3f,
     // 線・隙間・線・隙間の長さ。
     @location(5) @interpolate(flat) pattern: vec4f,
+    // 縁が消えていく幅。
+    @location(6) @interpolate(flat) soft: f32,
+    // 線なら 0、ほかは形（`SHAPE_SHIFT` の値）。
+    @location(7) @interpolate(flat) shape: u32,
+    // 矢印の 3 つの辺から外側への距離。黒丸は、真ん中からの差（x と y）。
+    @location(8) edges: vec3f,
 }
+
+// 小さい字の、前後の線の帯を切り離す角（`text.rs` の `SHARP_TURN`）。
+const SHARP_TURN = -0.2;
+// 小さい字をこれより薄くする高さ（`text.rs` の `FADED_PX`）。
+const FADED_PX = 8.0;
+// 読めない字の代わりの線の濃さ（`text.rs` の `LINE_INSTEAD_OPACITY`）。
+const LINE_INSTEAD_OPACITY = 0.5;
+// 模様の点の半径（`hatch.rs` の `DOT_RADIUS_PX`）。
+const DOT_RADIUS_PX = 1.0;
 
 // これより差が小さければ、ちょうど縦か横の線とみなす [点]。`f32` の丸めで分かれないように。
 const UPRIGHT = 1.0 / 2048.0;
@@ -109,6 +124,10 @@ fn part_inside(p: vec2f, d: vec2f, lo: vec2f, hi: vec2f) -> vec2f {
 fn joint(own: vec2f, next: vec2f, style: u32) -> vec2f {
     let middle = (turned(own) + turned(next)) * 0.5;
     let squared = dot(middle, middle);
+    if ((style >> WHEN_SHIFT) & 7u) == SMALL {
+        // 尖った角は、つながずに切り離す。
+        return select(middle / squared, turned(own), dot(own, next) <= SHARP_TURN);
+    }
     if squared < 0.5 && (style & LOOP) == 0u {
         // 直角より鋭い角は、切り落とす。
         let cut = (turned(own) + normalize(middle)) * 0.5;
@@ -122,6 +141,72 @@ fn on_screen(p: vec2f) -> vec4f {
     return vec4f(2.0 * share.x - 1.0, 1.0 - 2.0 * share.y, 0.0, 1.0);
 }
 
+fn placed(p: vec2f) -> vec2f {
+    return view.at + (p - view.pivot) * view.scale;
+}
+
+// 台形の濃さ（`Shade`）。
+fn shade_of(style: u32, value: f32) -> f32 {
+    let percent = f32((style >> SHADE_SHIFT) & 127u);
+    let power = f32((style >> SHADE_POWER_SHIFT) & 127u) / SHADE_POWER_STEPS;
+    if power == 0.0 {
+        return percent / 100.0;
+    }
+    let grown = percent * pow(MIN_PATTERN_PX / (value * view.scale), power);
+    return clamp(floor(grown), 25.0, 50.0) / 100.0;
+}
+
+// 線のほかの形。
+fn filled(corner: u32, points: Points) -> Shaded {
+    var out: Shaded;
+    out.position = vec4f(0.0, 0.0, 0.0, 1.0);
+    out.shape = (points.style >> SHAPE_SHIFT) & 7u;
+    out.soft = view.feather;
+    out.color = points.color;
+    if out.shape == QUAD {
+        // 帯の順。`before`・`from_`・`to`・`after` の順に並んだ角。
+        var corners = array<vec2f, 4>(points.before, points.from_, points.after, points.to);
+        out.position = on_screen(placed(corners[min(corner, 3u)]));
+        out.color *= shade_of(points.style, points.value);
+        return out;
+    }
+    if out.shape == TRIANGLE {
+        var corners = array<vec2f, 3>(placed(points.before), placed(points.from_), placed(points.to));
+        let turn = (corners[1] - corners[0]).x * (corners[2] - corners[0]).y
+            - (corners[1] - corners[0]).y * (corners[2] - corners[0]).x;
+        let outward = select(-1.0, 1.0, turn > 0.0);
+        let at = min(corner, 2u);
+        let before = corners[(at + 2u) % 3u];
+        let here = corners[at];
+        let after = corners[(at + 1u) % 3u];
+        // 縁のぼかしの分だけ、辺を外へ動かす。角は、動かした辺の交わる所。
+        let sides = turned(normalize(here - before)) + turned(normalize(after - here));
+        let p = here + sides * outward * view.feather / dot(sides, sides);
+        out.position = on_screen(p);
+        for (var i = 0u; i < 3u; i++) {
+            let side = turned(normalize(corners[(i + 1u) % 3u] - corners[i])) * outward;
+            out.edges[i] = dot(p - corners[i], side);
+        }
+        return out;
+    }
+    var radius = DOT_RADIUS_PX;
+    if out.shape == DISC {
+        radius = points.value * view.scale;
+        // 囲む四角の対角線の長さで比べる。
+        if radius * 2.0 * sqrt(2.0) < MIN_FILL_PX {
+            return out;
+        }
+    }
+    // 残りの角は、最後の角に重ねる。
+    let last = min(corner, 3u);
+    let toward = vec2f(select(-1.0, 1.0, (last & 1u) != 0u), select(-1.0, 1.0, last > 1u));
+    let away = toward * (radius + view.feather);
+    out.position = on_screen(placed(points.from_) + away);
+    out.edges = vec3f(away, 0.0);
+    out.line.x = radius;
+    return out;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) corner: u32, points: Points) -> Shaded {
     // どの角も同じ点なら、何も描かれない。
@@ -130,16 +215,42 @@ fn vs_main(@builtin(vertex_index) corner: u32, points: Points) -> Shaded {
     if (points.style & STOP) != 0u {
         return out;
     }
+    let when = (points.style >> WHEN_SHIFT) & 7u;
+    if when != 0u {
+        var limits = LIMITS;
+        let size = points.value * view.scale;
+        if size < limits[when].x || size >= limits[when].y {
+            return out;
+        }
+    }
+    if ((points.style >> SHAPE_SHIFT) & 7u) != 0u {
+        return filled(corner, points);
+    }
     let is_far = (corner & 1u) != 0u;
     let band = corner >> 1u;
     let width = view.widths[(points.style >> WIDTH_SHIFT) & 3u];
+    // 小さい字は、真ん中が濃く、外へ消えていく帯で描く（`text.rs` の `SmallLines`）。
+    let is_small = when == SMALL;
+    if is_small && (points.style & WEDGE) != 0u {
+        return out;
+    }
     // 細い線は、幅を保って薄くする。端のぼかしも付かない。
-    let is_thin = width <= 0.9 * view.feather;
-    let outer = select(0.5 * (width + view.feather), view.feather, is_thin);
+    let is_thin = is_small || width <= 0.9 * view.feather;
+    let outer = select(
+        select(0.5 * (width + view.feather), view.feather, is_thin),
+        0.5 * (width + view.pixel),
+        is_small,
+    );
+    out.soft = select(view.feather, outer, is_small);
     let inner = select(0.5 * (width - view.feather), 0.0, is_thin);
     let across = vec4f(outer, inner, -inner, -outer)[band];
     let cap = select(view.feather, 0.0, is_thin);
-    out.color = points.color * select(1.0, width / view.feather, is_thin);
+    out.color = points.color * select(1.0, width / view.feather, is_thin && !is_small);
+    if is_small {
+        out.color *= min(points.value * view.scale / FADED_PX, 1.0);
+    } else if when == UNREADABLE {
+        out.color *= LINE_INSTEAD_OPACITY;
+    }
 
     // `at` からの差で計算する。
     let start = (points.from_ - view.pivot) * view.scale;
@@ -160,7 +271,7 @@ fn vs_main(@builtin(vertex_index) corner: u32, points: Points) -> Shaded {
         out.position = on_screen(view.at + start + tip * outside * out.across);
         out.line = vec4f(outer, 0.0, 0.0, 0.0);
         out.pattern = view.patterns[(points.style >> LINETYPE_SHIFT) & 3u];
-        out.dash.x = points.travelled * view.scale;
+        out.dash.x = points.value * view.scale;
         return out;
     }
     let a = start + step * part.x;
@@ -257,7 +368,7 @@ fn vs_main(@builtin(vertex_index) corner: u32, points: Points) -> Shaded {
     out.along = dot(p - view.at - a, own);
     let caps = vec2f(f32(starts_here && !is_thin), f32(ends_here && !is_thin));
     out.line = vec4f(outer, distance(a, b), caps);
-    out.dash.x = points.travelled * view.scale + part.x * length(step);
+    out.dash.x = points.value * view.scale + part.x * length(step);
     return out;
 }
 
@@ -301,7 +412,17 @@ fn dashes(in: Shaded) -> f32 {
 }
 
 fn shade(in: Shaded) -> vec4f {
-    var alpha = clamp((in.line.x - abs(in.across)) / view.feather, 0.0, 1.0);
+    if in.shape == QUAD {
+        return in.color;
+    }
+    if in.shape == TRIANGLE {
+        let beyond = max(in.edges.x, max(in.edges.y, in.edges.z));
+        return in.color * clamp(0.5 - beyond / view.feather, 0.0, 1.0);
+    }
+    if in.shape != 0u {
+        return in.color * clamp(0.5 + (in.line.x - length(in.edges.xy)) / view.feather, 0.0, 1.0);
+    }
+    var alpha = clamp((in.line.x - abs(in.across)) / in.soft, 0.0, 1.0);
     if in.line.z > 0.0 {
         alpha = min(alpha, 1.0 + in.along / view.feather);
     }

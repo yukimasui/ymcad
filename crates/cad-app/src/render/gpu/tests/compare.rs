@@ -6,16 +6,21 @@ use egui_kittest::wgpu::WgpuTestRenderer;
 use egui_kittest::Harness;
 
 use super::super::Gpu;
+use crate::editing::EditSession;
 use crate::render::draw_entities;
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::drawings::{drawing, side, Contents};
 use crate::test_util::Lcg;
 use crate::viewport::Viewport;
-use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
-use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2};
+use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetLayerProperties};
+use cad_core::component::{Instance, Placement};
+use cad_core::dimension::{ArrowShape, DimShape, DimStyle, Dimension};
+use cad_core::geom::{
+    Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, PolyVertex, Polyline, Vec2, Xline,
+};
 use cad_core::layer::LineType;
-use cad_core::{AciColor, Document, Entity, Geometry};
+use cad_core::{AciColor, Document, Entity, Geometry, LayerId, Text};
 
 const SCREEN: egui::Vec2 = egui::vec2(900.0, 600.0);
 /// 図を描く所。端数を付けて、画素の境い目からずらす。
@@ -26,14 +31,15 @@ const CANVAS: egui::Rect = egui::Rect {
 
 /// 見る所と、選んだもの。
 #[derive(Clone)]
-struct Scene {
-    vp: Viewport,
-    selection: Selection,
-    background: egui::Color32,
+pub struct Scene {
+    pub vp: Viewport,
+    pub selection: Selection,
+    pub background: egui::Color32,
+    editing: Option<EditSession>,
 }
 
 impl Scene {
-    fn new(center: Point2, scale: f64) -> Self {
+    pub fn new(center: Point2, scale: f64) -> Self {
         let mut vp = Viewport::default();
         vp.set_rect(CANVAS);
         vp.look_at(center, scale);
@@ -41,27 +47,28 @@ impl Scene {
             vp,
             selection: Selection::new(),
             background: egui::Color32::from_gray(10),
+            editing: None,
         }
     }
 }
 
-struct Shared {
-    doc: Document,
-    scene: Scene,
-    kept: ResolvedInstances,
+pub struct Shared {
+    pub doc: Document,
+    pub scene: Scene,
+    pub kept: ResolvedInstances,
 }
 
 /// 描いた絵。画素は左上から横に並ぶ。
-struct Picture {
+pub struct Picture {
     size: [u32; 2],
-    pixels: Vec<[u8; 4]>,
+    pub pixels: Vec<[u8; 4]>,
 }
 
 /// 同じものを 2 通りに描く画面。
-struct Both {
-    harness: Harness<'static>,
-    shared: Rc<RefCell<Shared>>,
-    gpu: std::sync::Arc<Gpu>,
+pub struct Both {
+    pub harness: Harness<'static>,
+    pub shared: Rc<RefCell<Shared>>,
+    pub gpu: std::sync::Arc<Gpu>,
     coarse: std::sync::Arc<Gpu>,
     fine: std::sync::Arc<Gpu>,
     way: Rc<Cell<Way>>,
@@ -69,7 +76,7 @@ struct Both {
 
 /// 描き方。
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Way {
+pub enum Way {
     Before,
     /// GPU。曲線は今までと同じ細かさ。
     Coarse,
@@ -81,12 +88,12 @@ enum Way {
 
 /// 絵の違い。値は 0〜255。
 #[derive(Debug, Clone, Copy)]
-struct Difference {
-    most: u8,
+pub struct Difference {
+    pub most: u8,
     /// 線のある画素（どちらかの絵が背景と違う所）での平均。
     mean: f64,
     /// 線のある画素のうち、`32`（255 段の 8 分の 1）を超えて違う割合。
-    share: f64,
+    pub share: f64,
     /// 線のある画素の数。
     inked: f64,
 }
@@ -119,15 +126,25 @@ impl Difference {
     }
 }
 
+/// アダプタの用意。
+pub fn render_state() -> eframe::egui_wgpu::RenderState {
+    egui_kittest::wgpu::create_render_state(
+        egui_kittest::wgpu::default_wgpu_setup(),
+        eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+    )
+}
+
 impl Both {
-    fn new(doc: Document, pixels_per_point: f32) -> Self {
-        let state = egui_kittest::wgpu::create_render_state(
-            egui_kittest::wgpu::default_wgpu_setup(),
-            eframe::egui_wgpu::RendererOptions::PREDICTABLE,
-        );
-        let gpu = Gpu::new(&state).expect("用意できる");
-        let coarse = Gpu::with_zoom_room(&state, 1.0);
-        let fine = Gpu::with_zoom_room(&state, 64.0);
+    pub fn new(doc: Document, pixels_per_point: f32) -> Self {
+        Self::tuned(doc, pixels_per_point, |_| {})
+    }
+
+    /// ふだんの描き方の決まりを `change` で変えたもの。
+    pub fn tuned(doc: Document, pixels_per_point: f32, change: impl FnOnce(&mut Gpu)) -> Self {
+        let state = render_state();
+        let gpu = Gpu::tuned(&state, change);
+        let coarse = Gpu::tuned(&state, |gpu| gpu.zoom_room = 1.0);
+        let fine = Gpu::tuned(&state, |gpu| gpu.zoom_room = 64.0);
         let shared = Rc::new(RefCell::new(Shared {
             doc,
             scene: Scene::new(Point2::ORIGIN, 1.0),
@@ -150,7 +167,7 @@ impl Both {
                     &scene.vp,
                     &scene.selection,
                     kept,
-                    None,
+                    scene.editing.as_ref(),
                     background,
                 );
             });
@@ -164,7 +181,7 @@ impl Both {
         }
     }
 
-    fn picture(&mut self, way: Way) -> Picture {
+    pub fn picture(&mut self, way: Way) -> Picture {
         self.draw(way);
         let image = self.harness.render().expect("描ける");
         let (pixels, _) = image.as_raw().as_chunks::<4>();
@@ -175,7 +192,7 @@ impl Both {
     }
 
     /// 画面を組み立てる（塗るのは `render`）。
-    fn draw(&mut self, way: Way) {
+    pub fn draw(&mut self, way: Way) {
         if self.way.replace(way) != way {
             let gpu = match way {
                 Way::Before => None,
@@ -187,14 +204,14 @@ impl Both {
         }
         self.harness.step();
         assert_eq!(
-            self.shared.borrow().kept.gpu_layer().is_some(),
+            self.shared.borrow().kept.on_gpu().is_shown(),
             way != Way::Before,
             "頼んだ描き方で描いていない"
         );
     }
 
     /// `scene` を今までと GPU とで描いて比べ、絵を `name` に残す。
-    fn compare(&mut self, scene: Scene, name: &str) {
+    pub fn compare(&mut self, scene: Scene, name: &str) {
         self.shared.borrow_mut().scene = scene;
         let [before, coarse, real, fine] =
             [Way::Before, Way::Coarse, Way::Real, Way::Fine].map(|way| self.picture(way));
@@ -225,7 +242,7 @@ fn apart(a: [u8; 4], b: [u8; 4]) -> u8 {
     pairs.map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)
 }
 
-fn difference(before: &Picture, after: &Picture, background: egui::Color32) -> Difference {
+pub fn difference(before: &Picture, after: &Picture, background: egui::Color32) -> Difference {
     assert_eq!(before.size, after.size);
     let ground = background.to_array();
     let outside = before.pixels[0];
@@ -417,7 +434,7 @@ fn a_faraway_drawing_on_the_gpu_does_not_shift() {
 fn a_large_drawing_on_the_gpu_looks_the_same_while_zooming() {
     let count = 4_000;
     let sheet = side(count);
-    for contents in [Contents::Curves, Contents::Instances] {
+    for contents in [Contents::Curves, Contents::Instances, Contents::Mixed] {
         let count = if contents == Contents::Instances {
             count / 10
         } else {
@@ -444,6 +461,166 @@ fn a_large_drawing_on_the_gpu_looks_the_same_while_zooming() {
     }
 }
 
+/// 文字（字の高さと向きがいろいろ）・寸法（矢印と黒丸）・塗りと模様・作図線・部品の入れ子。
+pub fn all_annotations() -> Document {
+    let mut doc = Document::new();
+    let at = Point2::new;
+    let mut entities = Vec::new();
+    for (i, height) in (0_u8..).zip([1.5, 3.0, 5.0, 8.0, 13.0, 30.0]) {
+        let y = 20.0 + f64::from(i) * 22.0;
+        let mut text = Text::new(at(10.0, y), height, "A4 φ20 部屋 GL+100");
+        entities.push(Geometry::Text(text.clone()));
+        text.position = at(300.0, y);
+        text.rotation = 0.3;
+        entities.push(Geometry::Text(text));
+    }
+    let dimension =
+        |shape| Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())));
+    for (i, arrow) in (0_u8..).zip(ArrowShape::ALL) {
+        let y = 170.0 + 45.0 * f64::from(i);
+        for (x, angle) in [(10.0, Some(0.0)), (190.0, None)] {
+            let shape = DimShape::Linear {
+                a: at(x, y),
+                b: at(x + 120.0, y + 12.0),
+                angle,
+                line_at: at(x + 20.0, y + 28.0),
+            };
+            let style = DimStyle {
+                arrow,
+                ..DimStyle::default()
+            };
+            entities.push(Geometry::Dimension(Box::new(Dimension::new(shape, style))));
+        }
+    }
+    entities.push(dimension(DimShape::Angular {
+        vertex: at(360.0, 180.0),
+        a: at(440.0, 180.0),
+        b: at(420.0, 240.0),
+        arc_at: at(420.0, 200.0),
+    }));
+    let ring = |x: f64, y: f64| {
+        Polyline::rounded_rectangle(at(x, y), at(x + 90.0, y + 60.0), 15.0).expect("丸められる")
+    };
+    let hole =
+        |x: f64, y: f64| Polyline::new(vec![at(x, y), at(x + 25.0, y), at(x, y + 25.0)], true);
+    let lines = |spacing: f64| HatchLine::parallel(Point2::ORIGIN, 0.7, spacing);
+    let dots = HatchLine {
+        dashes: vec![0.0, -7.0],
+        ..HatchLine::parallel(Point2::ORIGIN, 0.0, 7.0)
+    };
+    let fills = [
+        HatchFill::Solid,
+        HatchFill::Lines(vec![lines(6.0)]),
+        HatchFill::Lines(vec![
+            lines(1.5),
+            HatchLine::parallel(Point2::ORIGIN, 2.3, 1.5),
+        ]),
+        HatchFill::Lines(vec![dots]),
+        HatchFill::Lines(vec![lines(0.02)]),
+    ];
+    for (i, fill) in (0_u8..).zip(fills) {
+        let y = 10.0 + 75.0 * f64::from(i);
+        let loops = vec![ring(520.0, y), hole(550.0, y + 15.0)];
+        let hatch = Hatch::new(loops, fill).expect("塗れる");
+        entities.push(Geometry::Hatch(hatch));
+        // 塗りの上に乗る線。
+        entities.push(Geometry::Line(Line::new(
+            at(500.0, y + 40.0),
+            at(640.0, y + 20.0),
+        )));
+    }
+    let entities = entities.into_iter().map(|g| Entity::new(g, LayerId::ZERO));
+    let mut entities: Vec<_> = entities.collect();
+    doc.apply(Box::new(AddLayer::new("CENTER", AciColor(1))))
+        .expect("足せる");
+    let layer = doc.layers().iter().last().expect("足した").0;
+    let linetype = SetLayerProperties::new(layer).linetype(LineType::Center);
+    doc.apply(Box::new(linetype)).expect("変えられる");
+    for angle in [0.0, 0.9] {
+        let xline = Xline::new(at(330.0, 260.0), Vec2::from_angle(angle));
+        entities.push(Entity::new(Geometry::Xline(xline.expect("引ける")), layer));
+    }
+    // 入れ子の部品。
+    let part = entities[0..3]
+        .iter()
+        .chain(&entities[12..14])
+        .chain(&entities[20..24]);
+    define(&mut doc, "内", part.cloned().collect());
+    let inner = doc.definitions().by_name("内").expect("作った");
+    let mut nested = Instance::new(
+        inner,
+        Placement::new(at(5.0, 5.0), 0.4, 0.3, false).expect("置ける"),
+    );
+    let mut parts = vec![entities[4].clone()];
+    for x in [0.0, 120.0] {
+        nested.placement.origin = at(x, 5.0);
+        parts.push(Entity::new(
+            Geometry::Instance(nested.clone()),
+            LayerId::ZERO,
+        ));
+    }
+    define(&mut doc, "外", parts);
+    let outer = doc.definitions().by_name("外").expect("作った");
+    for (x, mirrored) in [(700.0, false), (980.0, true)] {
+        let placement = Placement::new(at(x, 100.0), 0.2, 1.0, mirrored).expect("置ける");
+        let inst = Instance::new(outer, placement);
+        entities.push(Entity::new(Geometry::Instance(inst), LayerId::ZERO));
+    }
+    doc.apply(Box::new(AddEntities::many("TEST", entities)))
+        .expect("足せる");
+    doc
+}
+
+fn define(doc: &mut Document, name: &str, parts: Vec<Entity>) {
+    let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, parts);
+    doc.apply(Box::new(define)).expect("定義できる");
+}
+
+/// 文字・寸法・塗り・作図線・部品の入れ子が、選択中も編集中も、今までと同じに見える。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn annotations_on_the_gpu_look_the_same() {
+    for pixels_per_point in [1.0, 1.25, 2.0] {
+        let doc = all_annotations();
+        let every_third: Vec<_> = doc.entities().ids().step_by(3).collect();
+        let mut both = Both::new(doc, pixels_per_point);
+        for (zoom, center) in [
+            (0.7, Point2::new(560.3, 235.1)),
+            (0.25, Point2::new(560.0, 235.0)),
+            (0.03, Point2::new(560.0, 235.0)),
+            (1.6, Point2::new(280.0, 200.0)),
+            (3.3, Point2::new(560.0, 150.0)),
+            (4.0, Point2::new(130.0, 60.0)),
+            (30.0, Point2::new(135.0, 200.0)),
+            (300.0, Point2::new(550.0, 100.0)),
+        ] {
+            for is_selecting in [false, true] {
+                let mut scene = Scene::new(center, zoom);
+                if is_selecting {
+                    every_third.iter().for_each(|id| {
+                        scene.selection.insert(*id);
+                    });
+                }
+                let name = format!(
+                    "notes_{pixels_per_point}_{zoom}_{}_{is_selecting}",
+                    center.x
+                );
+                both.compare(scene, &name);
+            }
+        }
+        let instance = {
+            let doc = &both.shared.borrow().doc;
+            let mut instances = doc.entities().iter();
+            let found = instances.find(|(_, e)| matches!(e.geom, Geometry::Instance(_)));
+            found.expect("置いた").0
+        };
+        let session = EditSession::enter(&mut both.shared.borrow_mut().doc, instance);
+        let mut scene = Scene::new(Point2::new(560.3, 235.1), 0.7);
+        scene.editing = Some(session.expect("入れる"));
+        both.compare(scene, &format!("editing_{pixels_per_point}"));
+    }
+}
+
 /// 絵にするまで（三角形・GPU への受け渡し・塗り・読み戻し）の、経過した時間。lavapipe は CPU で塗るので、
 /// 本物の GPU の時間ではない。
 #[test]
@@ -451,7 +628,7 @@ fn a_large_drawing_on_the_gpu_looks_the_same_while_zooming() {
 fn how_long_to_paint_on_the_gpu() {
     let count = 100_000;
     let sheet = side(count);
-    for contents in [Contents::Lines, Contents::Curves] {
+    for contents in [Contents::Lines, Contents::Curves, Contents::Mixed] {
         let mut both = Both::new(drawing(contents, count, 161), 1.0);
         for zoom in [1.0, 8.0] {
             let middle = Point2::new(sheet / 2.0, sheet / 2.0);

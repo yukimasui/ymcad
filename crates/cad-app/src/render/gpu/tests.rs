@@ -8,4 +8,5 @@
 //!
 //! 絵は `target/gpu-compare/` に、今までの絵・GPU の絵・差（見やすく強めてある）を横に並べて残す。
 
+mod changes;
 mod compare;

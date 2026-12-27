@@ -1,41 +1,144 @@
 //! 図形を、GPU に渡す点の並びにする。
 //!
-//! 点は、線ごとに続けて並べる。シェーダは、続いた 4 点（前・ここから・ここまで・次）を 1 組として、真ん中の 2 点の
-//! 間を描く。[`STOP`] の点から先は描かない。
+//! 点は、図形ごとに続けて並べる。シェーダは、続いた 4 点（前・ここから・ここまで・次）を 1 組として読む。線は真ん中の
+//! 2 点の間を描き、矢印は初めの 3 点、台形は 4 点を使う。[`STOP`] の点から先は描かない。
 
 use super::super::curve::{is_sharp, turns_back};
+use super::super::dimension::{clip_convex, MIN_FILL_PX};
+use super::super::hatch::MIN_PATTERN_PX;
+use super::Cover;
 use crate::viewport::{px_to_f32, Anchor};
+use cad_core::dimension::{DimFill, DimParts};
 use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Segment};
 use cad_core::layer::LineType;
+use cad_core::text::{COARSE_PX, READABLE_PX};
+use cad_core::Text;
 use std::f64::consts::TAU;
 use std::ops::Range;
 
-/// 点 1 つの大きさ。位置（`f32` 2 つ）・色・印・曲線の始点からの長さ（`f32`）。
+/// 点 1 つの大きさ。位置（`f32` 2 つ）・色・印・値（`f32`）。
+///
+/// 値は、破線なら曲線の始点からの長さ、ほかは [`When`] で比べる大きさか黒丸の半径（どれも図面の長さ）。
 pub const BYTES: usize = 20;
 
 /// この点から次の点までは描かない。
 const STOP: u32 = 1;
 /// 線の端。
-const CAP: u32 = 2;
+const CAP: u32 = 1 << 1;
 /// 1 本だけの線分。縦か横なら、画素に寄せる。
-const SEGMENT: u32 = 4;
+const SEGMENT: u32 = 1 << 2;
 /// 切り落とした鋭い角の、2 本の弦の間を埋める。
-const WEDGE: u32 = 8;
-/// 一周する線。鋭い角は無いことを確かめてあるので、直角のあたりの角を切り落とさない（egui と同じ）。
-const LOOP: u32 = 256;
+const WEDGE: u32 = 1 << 3;
+/// 線の幅（[`Width`]）。2 ビット。
 const WIDTH_SHIFT: u32 = 4;
+/// 線種（[`linetype_index`]）。2 ビット。
 const LINETYPE_SHIFT: u32 = 6;
+/// 一周する線。鋭い角は無いことを確かめてあるので、直角のあたりの角を切り落とさない（egui と同じ）。
+const LOOP: u32 = 1 << 8;
+/// 線のほかの形。`TRIANGLE` から `QUAD` までのどれか。3 ビット。
+const SHAPE_SHIFT: u32 = 9;
+/// 矢印（縁をぼかす三角形）。
+const TRIANGLE: u32 = 1;
+/// 寸法の黒丸。半径は図面の長さ。
+const DISC: u32 = 2;
+/// 模様の点。半径は画面の長さ。
+const DOT: u32 = 3;
+/// 塗りの台形。縁はぼかさない。
+const QUAD: u32 = 4;
+/// いつ見せるか（[`When`]）。3 ビット。
+const WHEN_SHIFT: u32 = 12;
+/// 台形の濃さ（[`Shade`]）。7 ビットずつ。
+const SHADE_SHIFT: u32 = 16;
+const SHADE_POWER_SHIFT: u32 = 23;
+/// [`Shade::power`] の刻み。
+const SHADE_POWER_STEPS: f64 = 32.0;
+
+/// [`READABLE_PX`] と [`COARSE_PX`]。`cad-core` に `f32` は無いので、同じ値を書く（テストで確かめる）。
+const READABLE: f32 = 4.0;
+const COARSE: f32 = 12.0;
+
+/// 画面での大きさ（値 × 倍率）が、この間にあるときだけ見せる。番号の順。
+const LIMITS: [[f32; 2]; 7] = [
+    [f32::NEG_INFINITY, f32::INFINITY],
+    [f32::NEG_INFINITY, READABLE],
+    [READABLE, COARSE],
+    [COARSE, f32::INFINITY],
+    [MIN_PATTERN_PX, f32::INFINITY],
+    [f32::NEG_INFINITY, MIN_PATTERN_PX],
+    [MIN_FILL_PX, f32::INFINITY],
+];
+
+/// いつ見せるか。拡大しただけで変わるものを、点を作り直さずに切り替える。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum When {
+    Always,
+    /// 読めない字の代わりの線。
+    Unreadable,
+    /// 小さい字。
+    Small,
+    /// ふつうの字。
+    Large,
+    /// 間隔が見える模様。
+    Coarse,
+    /// 細かすぎて、面で塗る模様。
+    Fine,
+    /// 点に縮んでいない矢印。
+    Visible,
+}
+
+impl When {
+    fn code(self) -> u32 {
+        match self {
+            Self::Always => 0,
+            Self::Unreadable => 1,
+            Self::Small => 2,
+            Self::Large => 3,
+            Self::Coarse => 4,
+            Self::Fine => 5,
+            Self::Visible => 6,
+        }
+    }
+}
 
 /// 上と同じ値を、シェーダの頭に足す。
-pub const STYLES: &str = "
-const STOP = 1u;
-const CAP = 2u;
-const SEGMENT = 4u;
-const WEDGE = 8u;
-const LOOP = 256u;
-const WIDTH_SHIFT = 4u;
-const LINETYPE_SHIFT = 6u;
-";
+pub fn styles() -> String {
+    let flags = [
+        ("STOP", STOP),
+        ("CAP", CAP),
+        ("SEGMENT", SEGMENT),
+        ("WEDGE", WEDGE),
+        ("LOOP", LOOP),
+        ("WIDTH_SHIFT", WIDTH_SHIFT),
+        ("LINETYPE_SHIFT", LINETYPE_SHIFT),
+        ("SHAPE_SHIFT", SHAPE_SHIFT),
+        ("TRIANGLE", TRIANGLE),
+        ("DISC", DISC),
+        ("DOT", DOT),
+        ("QUAD", QUAD),
+        ("WHEN_SHIFT", WHEN_SHIFT),
+        ("UNREADABLE", When::Unreadable.code()),
+        ("SMALL", When::Small.code()),
+        ("SHADE_SHIFT", SHADE_SHIFT),
+        ("SHADE_POWER_SHIFT", SHADE_POWER_SHIFT),
+    ];
+    let mut text = String::new();
+    for (name, value) in flags {
+        text += &format!("const {name} = {value}u;\n");
+    }
+    // WGSL に無限大の書き方は無い。
+    let limits = LIMITS.map(|pair| {
+        let [from, to] = pair.map(|v| v.clamp(-f32::MAX / 2.0, f32::MAX / 2.0));
+        format!("vec2f({from:?}, {to:?})")
+    });
+    text += &format!(
+        "const LIMITS = array<vec2f, {}>({});\n",
+        limits.len(),
+        limits.join(", ")
+    );
+    text += &format!("const MIN_FILL_PX = {MIN_FILL_PX:?};\n");
+    text += &format!("const MIN_PATTERN_PX = {MIN_PATTERN_PX:?};\n");
+    text + &format!("const SHADE_POWER_STEPS = {SHADE_POWER_STEPS:?};\n")
+}
 
 /// バッファの頭と終わりに置く、何も描かない点。
 pub const LEAD: [u8; BYTES] = nothing();
@@ -78,34 +181,136 @@ pub const fn linetype_index(linetype: LineType) -> usize {
     }
 }
 
+/// 線の幅。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Width {
+    Normal,
+    Selected,
+    Pattern,
+}
+
+impl Width {
+    /// 番号の順。
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Selected, Self::Pattern];
+
+    fn code(self) -> u32 {
+        match self {
+            Self::Normal => 0,
+            Self::Selected => 1,
+            Self::Pattern => 2,
+        }
+    }
+}
+
 /// 線の見た目。
 #[derive(Debug, Clone, Copy)]
 pub struct Pen {
     pub color: egui::Color32,
-    pub is_selected: bool,
+    pub width: Width,
     pub linetype: LineType,
+    pub when: When,
+    /// `when` で比べる大きさ。
+    pub size: f32,
 }
 
 impl Pen {
+    /// いつも見える実線。
+    pub fn solid(color: egui::Color32, width: Width) -> Self {
+        Self {
+            color,
+            width,
+            linetype: LineType::Continuous,
+            when: When::Always,
+            size: 0.0,
+        }
+    }
+
+    /// 大きさ `size`（図面の長さ）が `when` の間にあるときだけ見える実線。
+    pub fn shown(self, when: When, size: f64) -> Self {
+        Self {
+            linetype: LineType::Continuous,
+            when,
+            size: px_to_f32(size),
+            ..self
+        }
+    }
+
     fn style(self) -> u32 {
-        let linetype = match self.linetype {
+        let linetype: u32 = match self.linetype {
             LineType::Continuous => 0,
             LineType::Dashed => 1,
             LineType::Center => 2,
             LineType::Hidden => 3,
         };
-        (linetype << LINETYPE_SHIFT) | (u32::from(self.is_selected) << WIDTH_SHIFT)
+        (linetype << LINETYPE_SHIFT)
+            | (self.width.code() << WIDTH_SHIFT)
+            | (self.when.code() << WHEN_SHIFT)
+    }
+
+    /// 点に入れる値。
+    fn value(self, travelled: f32) -> f32 {
+        if self.linetype == LineType::Continuous {
+            self.size
+        } else {
+            travelled
+        }
     }
 }
 
-/// 図形の線を、GPU に渡す点の並びにして集める。
+/// 台形の濃さ。模様を面で塗るときは、縮小するほど濃くなる（[`cad_core::geom::Hatch::face_percent`]）。
+///
+/// 模様の間隔が [`MIN_PATTERN_PX`] に見えるときの濃さと、そこから縮小したときの増え方で表す。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shade {
+    pub percent: f64,
+    /// 倍率の何乗に反比例するか。0 なら変わらない。
+    pub power: f64,
+}
+
+impl Shade {
+    fn style(self) -> u32 {
+        // 0〜127 に収まる整数を、変換を使わずに数える。
+        let whole = |v: f64| {
+            (0..=127_u32)
+                .rev()
+                .find(|n| f64::from(*n) <= v + 0.5)
+                .unwrap_or(0)
+        };
+        (whole(self.percent) << SHADE_SHIFT)
+            | (whole(self.power * SHADE_POWER_STEPS) << SHADE_POWER_SHIFT)
+    }
+}
+
+/// 続いた図形のひとかたまり。見えないかたまりは、描くときに飛ばす。
+#[derive(Debug, Clone)]
+pub struct Block {
+    /// 並びの中の、点の番号。
+    pub points: Range<usize>,
+    pub area: Aabb,
+}
+
+/// 矢印を切るほど大きいのは、範囲の幅の何倍からか。
+const HUGE: f64 = 64.0;
+/// かたまり 1 つの、点の数の目安。
+const BLOCK: usize = 4_096;
+
+/// 集めた点の並び。
+#[derive(Debug, Default)]
+pub struct Piece {
+    pub bytes: Vec<u8>,
+    pub blocks: Vec<Block>,
+}
+
+/// 図形を、GPU に渡す点の並びにして集める。
 #[derive(Debug)]
 pub struct Points {
     anchor: Anchor,
     /// この外は集めない。
     area: Aabb,
     sagitta: f64,
-    bytes: Vec<u8>,
+    /// 描く倍率の範囲。
+    scales: (f64, f64),
+    piece: Piece,
     /// いま集めている曲線の点と、曲線の始点からの長さ。
     trace: Vec<(egui::Pos2, f32)>,
     /// `trace` の中の、ひと続きの部分。最後のものは、まだ続くことがある。
@@ -115,12 +320,13 @@ pub struct Points {
 }
 
 impl Points {
-    pub fn new(anchor: Anchor, area: Aabb, sagitta: f64) -> Self {
+    pub fn new(cover: &Cover) -> Self {
         Self {
-            anchor,
-            area,
-            sagitta,
-            bytes: Vec::new(),
+            anchor: cover.anchor,
+            area: cover.area,
+            sagitta: cover.sagitta,
+            scales: cover.shown_scales(),
+            piece: Piece::default(),
             trace: Vec::new(),
             runs: Vec::new(),
             travelled: 0.0,
@@ -128,19 +334,54 @@ impl Points {
         }
     }
 
+    pub fn area(&self) -> Aabb {
+        self.area
+    }
+
     /// 集めた点の並び。
-    pub fn finish(self) -> Vec<u8> {
-        self.bytes
+    pub fn finish(mut self) -> Piece {
+        self.close_block();
+        self.piece
+    }
+
+    /// 次の図形に移る。`bounds` は、その図形の範囲。
+    pub fn next_entity(&mut self, bounds: &Aabb) {
+        let count = self.piece.bytes.len() / BYTES;
+        match self.piece.blocks.last_mut() {
+            Some(block) if count - block.points.start < BLOCK => {
+                block.area = block.area.union(*bounds);
+            }
+            _ => {
+                self.close_block();
+                self.piece.blocks.push(Block {
+                    points: count..count,
+                    area: *bounds,
+                });
+            }
+        }
+    }
+
+    fn close_block(&mut self) {
+        let count = self.piece.bytes.len() / BYTES;
+        if let Some(block) = self.piece.blocks.last_mut() {
+            block.points.end = count;
+        }
+    }
+
+    /// 大きさ `size` のものが、描く倍率の範囲のどこかで `when` の間に入るか。
+    pub fn may_show(&self, when: When, size: f64) -> bool {
+        let limits = usize::try_from(when.code()).map(|i| LIMITS[i]);
+        let [from, to] = limits.expect("7 つ").map(f64::from);
+        size * self.scales.1 >= from && size * self.scales.0 < to
     }
 
     pub fn segment(&mut self, line: &Line, pen: Pen) {
         let Some(line) = line.clip_to(self.area) else {
             return;
         };
-        let style = pen.style() | SEGMENT;
-        self.push(self.anchor.offset(line.a), pen.color, style, 0.0);
-        let end = pen.style() | STOP;
-        self.push(self.anchor.offset(line.b), pen.color, end, 0.0);
+        let (style, value) = (pen.style(), pen.value(0.0));
+        self.push(line.a, pen.color, style | SEGMENT, value);
+        self.push(line.b, pen.color, style | STOP, value);
     }
 
     pub fn circle(&mut self, circle: &Circle, pen: Pen) {
@@ -185,6 +426,106 @@ impl Points {
         self.end(polyline.closed, pen);
     }
 
+    /// 文字。倍率で変わる 3 通りの描き方（`text::draw_text`）のうち、使うかもしれないものを全部入れる。
+    pub fn text(&mut self, text: &Text, pen: Pen) {
+        // 1 画素の長さをこれにすると、`Text::for_each_visible_stroke` がその描き方の線を返す。
+        let ways = [
+            (When::Unreadable, 2.0 / READABLE_PX),
+            (When::Small, 1.0 / (1.5 * READABLE_PX)),
+            (When::Large, 1.0 / (2.0 * COARSE_PX)),
+        ];
+        for (when, px) in ways {
+            if self.may_show(when, text.height) {
+                let pen = pen.shown(when, text.height);
+                text.for_each_visible_stroke(px * text.height, |points| {
+                    self.begin();
+                    self.follow(points, 0.0);
+                    self.end(false, pen);
+                });
+            }
+        }
+    }
+
+    /// 展開した寸法（`dimension::draw_parts` と同じ順）。
+    pub fn dimension(&mut self, parts: &DimParts, pen: Pen) {
+        let pen = Pen::solid(pen.color, pen.width);
+        for line in &parts.lines {
+            self.segment(line, pen);
+        }
+        for arc in &parts.arcs {
+            self.arc(arc, pen);
+        }
+        for fill in &parts.fills {
+            match fill {
+                DimFill::Triangle(corners) => self.triangle(*corners, pen.color),
+                DimFill::Disc(c) => {
+                    let radius = px_to_f32(c.radius);
+                    self.push(c.center, pen.color, DISC << SHAPE_SHIFT, radius);
+                }
+            }
+        }
+        self.text(&parts.text, pen);
+    }
+
+    /// 模様の線。長さ 0 の線は点。
+    pub fn pattern_line(&mut self, line: &Line, pen: Pen) {
+        if line.a != line.b {
+            self.segment(line, pen);
+        } else if self.area.contains(line.a) {
+            let style = pen.style() | (DOT << SHAPE_SHIFT);
+            self.push(line.a, pen.color, style, pen.size);
+        }
+    }
+
+    fn triangle(&mut self, corners: [Point2; 3], color: egui::Color32) {
+        let bounds = Aabb::from_points(corners);
+        if !self.area.intersects(&bounds) {
+            return;
+        }
+        // 範囲よりずっと大きいと、遠い角の `f32` の誤差で縁がずれる。切って、縁のぼかしをあきらめる。
+        if bounds.width().max(bounds.height()) > HUGE * self.area.width() {
+            let shade = Shade {
+                percent: 100.0,
+                power: 0.0,
+            };
+            self.face(&corners, color, When::Always, 0.0, shade);
+            return;
+        }
+        let style = (TRIANGLE << SHAPE_SHIFT) | (When::Visible.code() << WHEN_SHIFT);
+        let size = px_to_f32(bounds.size().len());
+        let [a, b, c] = corners;
+        self.push(a, color, STOP, 0.0);
+        self.push(b, color, style, size);
+        self.push(c, color, STOP, 0.0);
+        self.push(c, color, STOP, 0.0);
+    }
+
+    /// 凸な多角形を塗る。`size` が `when` の間に入るときだけ見える。
+    pub fn face(
+        &mut self,
+        corners: &[Point2],
+        color: egui::Color32,
+        when: When,
+        size: f64,
+        shade: Shade,
+    ) {
+        let bounds = Aabb::from_points(corners.iter().copied());
+        if !self.area.intersects(&bounds) {
+            return;
+        }
+        let seen = clip_convex(corners.to_vec(), self.area);
+        let style = (QUAD << SHAPE_SHIFT) | (when.code() << WHEN_SHIFT) | shade.style();
+        // 1 つめの角から、2 つずつの三角形に分ける。
+        for i in (1..seen.len().saturating_sub(1)).step_by(2) {
+            let last = seen.len() - 1;
+            let four = [seen[0], seen[i], seen[i + 1], seen[(i + 2).min(last)]];
+            for (at, corner) in four.into_iter().enumerate() {
+                let style = if at == 1 { style } else { STOP };
+                self.push(corner, color, style, px_to_f32(size));
+            }
+        }
+    }
+
     fn begin(&mut self) {
         self.trace.clear();
         self.runs.clear();
@@ -226,6 +567,10 @@ impl Points {
     /// ひと続きの部分に点を足す。同じ所に重なった点は 1 つにする。
     fn show(&mut self, at: Point2, travelled: f64) {
         let at = self.anchor.offset(at);
+        if !at.is_finite() {
+            // 桁のあふれた点（`curve::add_open` と同じ）。
+            return;
+        }
         let run = self.runs.last_mut().expect("始めてある");
         if run.start == run.end || self.trace[run.end - 1].0 != at {
             self.trace.push((at, px_to_f32(travelled)));
@@ -275,12 +620,12 @@ impl Points {
             return;
         }
         let (style, color) = (pen.style() | LOOP, pen.color);
-        self.push(points[n - 1].0, color, style | STOP, 0.0);
-        for (at, _) in points.iter() {
-            self.push(*at, color, style, 0.0);
+        self.push_at(points[n - 1].0, color, STOP, 0.0);
+        for (at, travelled) in points.iter() {
+            self.push_at(*at, color, style, pen.value(*travelled));
         }
-        self.push(points[0].0, color, style | STOP, 0.0);
-        self.push(points[1].0, color, style | STOP, 0.0);
+        self.push_at(points[0].0, color, STOP, 0.0);
+        self.push_at(points[1].0, color, STOP, 0.0);
     }
 
     /// 端のある線。来た道をちょうど折り返す点では、2 本に分ける（`curve::add_open` と同じ）。
@@ -307,7 +652,7 @@ impl Points {
                 i if i == last => CAP | STOP,
                 _ => 0,
             };
-            self.push(*at, color, style | end, *travelled);
+            self.push_at(*at, color, style | end, pen.value(*travelled));
         }
         // 直角より鋭い角は、シェーダが切り落とす。その間を埋める。シェーダの丸めで分かれないように、直角を
         // 少し超えるものまで入れる（切り落とさない角なら、間は無い）。
@@ -316,21 +661,38 @@ impl Points {
             let (before, after) = (b - a, c - b);
             let dot = before.dot(after);
             if dot <= 0.0 || dot < 0.001 * before.length() * after.length() {
-                self.push(a, color, style | STOP, 0.0);
-                self.push(b, color, style | WEDGE, around[1].1);
-                self.push(b, color, style | STOP, 0.0);
-                self.push(c, color, style | STOP, 0.0);
+                self.push_at(a, color, STOP, 0.0);
+                self.push_at(b, color, style | WEDGE, pen.value(around[1].1));
+                self.push_at(b, color, STOP, 0.0);
+                self.push_at(c, color, STOP, 0.0);
             }
         }
     }
 
-    fn push(&mut self, at: egui::Pos2, color: egui::Color32, style: u32, travelled: f32) {
+    fn push(&mut self, at: Point2, color: egui::Color32, style: u32, value: f32) {
+        self.push_at(self.anchor.offset(at), color, style, value);
+    }
+
+    fn push_at(&mut self, at: egui::Pos2, color: egui::Color32, style: u32, value: f32) {
         let mut point = [0; BYTES];
         point[..4].copy_from_slice(&at.x.to_ne_bytes());
         point[4..8].copy_from_slice(&at.y.to_ne_bytes());
         point[8..12].copy_from_slice(&color.to_array());
         point[12..16].copy_from_slice(&style.to_ne_bytes());
-        point[16..].copy_from_slice(&travelled.to_ne_bytes());
-        self.bytes.extend_from_slice(&point);
+        point[16..].copy_from_slice(&value.to_ne_bytes());
+        self.piece.bytes.extend_from_slice(&point);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_change_at_the_same_height_as_in_the_core() {
+        assert_eq!(
+            [f64::from(READABLE), f64::from(COARSE)],
+            [READABLE_PX, COARSE_PX]
+        );
     }
 }
