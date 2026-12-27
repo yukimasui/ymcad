@@ -23,6 +23,7 @@
 //! [`SpatialIndex`]: cad_core::snap::index::SpatialIndex
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::parallel;
@@ -100,6 +101,12 @@ impl ResolvedInstances {
         }
     }
 
+    /// 図面のものの代わりに描いている配置（テスト用）。
+    #[cfg(test)]
+    pub fn posed(&self) -> &[(EntityId, Instance)] {
+        &self.posed
+    }
+
     /// 見えていないことにしている図形。
     pub fn hidden(&self) -> Option<EntityId> {
         self.hidden
@@ -118,10 +125,31 @@ impl ResolvedInstances {
         entity: &'a Entity,
         layers: &LayerTable,
     ) -> impl Iterator<Item = (&'a Geometry, Look)> {
+        self.shown_in(id, entity, layers, 0..usize::MAX)
+    }
+
+    /// `seen` の、見えている図形のうち `parts` のものと見た目。
+    pub fn shown_of<'a>(
+        &'a self,
+        seen: &Seen<'a>,
+        layers: &LayerTable,
+    ) -> impl Iterator<Item = (&'a Geometry, Look)> {
+        self.shown_in(seen.id, seen.entity, layers, seen.parts.clone())
+    }
+
+    /// [`Self::shown`] の、`range` 番目だけ。インスタンスでなければ、いつもその図形 1 つ。
+    fn shown_in<'a>(
+        &'a self,
+        id: EntityId,
+        entity: &'a Entity,
+        layers: &LayerTable,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (&'a Geometry, Look)> {
         let (itself, contents) = match &entity.geom {
             Geometry::Instance(_) => {
-                let contents = self.map.get(&id);
-                (None, contents.map_or(&[][..], |parts| parts))
+                let contents = self.contents(id);
+                let end = range.end.min(contents.len());
+                (None, &contents[range.start.min(end)..end])
             }
             geom => {
                 let is_shown = self.hidden != Some(id);
@@ -131,6 +159,11 @@ impl ResolvedInstances {
         };
         let contents = contents.iter().map(|part| (&*part.geom, part.look));
         itself.into_iter().chain(contents)
+    }
+
+    /// インスタンス `id` の見えている中身。
+    fn contents(&self, id: EntityId) -> &[ShownPart<'static>] {
+        self.map.get(&id).map_or(&[], |parts| parts)
     }
 
     /// 見えている図形のうち、`area` に掛かるもの（作成順）。塗りだけの図形は入らない。
@@ -223,43 +256,76 @@ impl ResolvedInstances {
         self.moving = GpuDrawing::default();
     }
 
-    /// 見えている図形を `next` 番目から順に見て、`area` に掛かって `is_shown` のものを、`most` 個まで集める。
-    /// `next` は、次に見る番号になる。番号は、図面が変わるまで同じ図形を指す。
+    /// 見えている図形を `next` から順に見て、`area` に掛かって `is_shown` のものを、図形の数で `most` 個ほど集める。
+    /// 部品は中身の数を数え、多ければいくつかに分ける。`next` は、次に見る所になる。図面が変わるまで、同じ図形を指す。
     pub fn seen_from<'a>(
         &self,
         kind: HatchedOrLines,
-        next: &mut usize,
+        next: &mut Place,
         area: &Aabb,
         most: usize,
         doc: &'a Document,
         is_shown: impl Fn(EntityId) -> bool,
     ) -> Vec<Seen<'a>> {
-        let list = match kind {
-            HatchedOrLines::Hatched => &self.hatched,
-            HatchedOrLines::Lines => &self.lines,
-        };
+        let list = self.list(kind);
         let mut seen = Vec::new();
-        while let Some((id, bounds)) = list.get(*next).filter(|_| seen.len() < most) {
-            *next += 1;
-            if let Some(entity) = (area.intersects(bounds) && is_shown(*id))
-                .then(|| doc.entities().get(*id))
-                .flatten()
-            {
-                seen.push(Seen {
-                    id: *id,
-                    entity,
-                    bounds: *bounds,
-                });
+        let mut total = 0;
+        while let Some(&(id, bounds)) = list.get(next.entity).filter(|_| total < most) {
+            let entity = (area.intersects(&bounds) && is_shown(id))
+                .then(|| doc.entities().get(id))
+                .flatten();
+            let Some(entity) = entity else {
+                *next = next.after();
+                continue;
+            };
+            let from = next.part;
+            let (mut parts, mut weight) = (0..1, 1);
+            if matches!(entity.geom, Geometry::Instance(_)) {
+                let left = &self.contents(id)[from..];
+                let of_kind = |part: &&ShownPart<'_>| kind.is(&part.geom);
+                let count = left.len().min(kind.split());
+                parts = from..from + count;
+                weight = left[..count].iter().filter(of_kind).count().max(1);
+                next.part = parts.end;
+                if count == left.len() {
+                    *next = next.after();
+                }
+            } else {
+                *next = next.after();
             }
+            total += weight;
+            seen.push(Seen {
+                id,
+                entity,
+                bounds,
+                parts,
+                weight,
+            });
         }
         seen
     }
 
-    /// 塗りの入った図形 1 つ。
-    pub fn seen_one<'a>(&self, id: EntityId, doc: &'a Document) -> Option<Seen<'a>> {
-        let bounds = self.hatched.iter().find(|(other, _)| *other == id)?.1;
-        let entity = doc.entities().get(id)?;
-        Some(Seen { id, entity, bounds })
+    /// `next` より先に、もう図形が無いか。
+    pub fn is_at_end(&self, kind: HatchedOrLines, next: Place) -> bool {
+        next.entity >= self.list(kind).len()
+    }
+
+    fn list(&self, kind: HatchedOrLines) -> &[(EntityId, Aabb)] {
+        match kind {
+            HatchedOrLines::Hatched => &self.hatched,
+            HatchedOrLines::Lines => &self.lines,
+        }
+    }
+
+    /// 図形 `id` の中の、`part` 番目の塗り 1 つ。
+    pub fn seen_one<'a>(&self, id: EntityId, part: usize, doc: &'a Document) -> Option<Seen<'a>> {
+        Some(Seen {
+            id,
+            entity: doc.entities().get(id)?,
+            bounds: self.hatched.iter().find(|(other, _)| *other == id)?.1,
+            parts: part..part + 1,
+            weight: 1,
+        })
     }
 
     /// GPU に置く塗りの、台形の控え。
@@ -362,12 +428,49 @@ pub enum HatchedOrLines {
     Lines,
 }
 
+impl HatchedOrLines {
+    fn is(self, geom: &Geometry) -> bool {
+        matches!(geom, Geometry::Hatch(_)) == matches!(self, Self::Hatched)
+    }
+
+    /// 部品の中身を分ける数。
+    fn split(self) -> usize {
+        match self {
+            // 塗りは、1 つずつが重い。
+            Self::Hatched => 256,
+            Self::Lines => parallel::CHUNK,
+        }
+    }
+}
+
+/// 見えている図形の一覧の、どこまで見たか。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Place {
+    entity: usize,
+    /// 部品なら、中身の何番目か。
+    part: usize,
+}
+
+impl Place {
+    /// 次の図形の頭。
+    fn after(self) -> Self {
+        Self {
+            entity: self.entity + 1,
+            part: 0,
+        }
+    }
+}
+
 /// 見えている図形と、その範囲。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Seen<'a> {
     pub id: EntityId,
     pub entity: &'a Entity,
     pub bounds: Aabb,
+    /// 部品なら、受け持つ中身の番号。中身の多い部品は、いくつかに分ける。
+    pub parts: Range<usize>,
+    /// 探している種類の図形の数。無くても 1。
+    pub weight: usize,
 }
 
 /// 図面の一部から求めたもの。それぞれ [`ResolvedInstances`] の `lines`・`hatched`・`map` に入る。
@@ -430,7 +533,7 @@ fn within<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
+    use cad_core::command::{AddEntities, DefineComponent, InsertInstance, SetDefinitionContents};
     use cad_core::component::Placement;
     use cad_core::geom::{Line, Point2};
     use cad_core::LayerId;
@@ -496,6 +599,44 @@ mod tests {
         let area = |x| Aabb::new(Point2::new(x, -1.0), Point2::new(x + 1.0, 1.0));
         assert_eq!(shown(&mut cache, &doc, id, area(10.5)).len(), 1);
         assert_eq!(shown(&mut cache, &doc, id, area(0.0)).len(), 0);
+    }
+
+    /// 少しずつ見ていっても、部品の中身を、抜かさず、2 度は数えず、順に全部見る。
+    #[test]
+    fn a_large_part_is_seen_in_pieces_without_gaps() {
+        let (mut doc, _) = doc_with_one_instance();
+        let def = doc.definitions().by_name("部品").expect("作った");
+        let lines: Vec<_> = (0..5_003).map(|i| line(f64::from(i))).collect();
+        let contents = SetDefinitionContents::new("EDITCOMP", def, Point2::ORIGIN, lines);
+        doc.apply(Box::new(contents)).expect("差し替えられる");
+        let around = vec![line(0.0), line(1.0)];
+        doc.apply(Box::new(AddEntities::many("TEST", around)))
+            .expect("足せる");
+        let mut cache = ResolvedInstances::new();
+        cache.refresh(&doc);
+        let kind = HatchedOrLines::Lines;
+        for most in [1, 700, 2_000, 9_000, usize::MAX] {
+            let (mut next, mut seen) = (Place::default(), Vec::new());
+            while !cache.is_at_end(kind, next) {
+                let area = Aabb::UNBOUNDED;
+                let found = cache.seen_from(kind, &mut next, &area, most, &doc, |_| true);
+                assert!(!found.is_empty(), "{most}: 進まない");
+                let weight: usize = found.iter().map(|s| s.weight).sum();
+                assert!(weight < most.saturating_add(2_000), "{most}: {weight}");
+                for part in &found {
+                    let shapes = cache.shown_of(part, doc.layers());
+                    seen.extend(shapes.map(|(geom, _)| std::ptr::from_ref(geom)));
+                }
+            }
+            let all = doc.entities().iter();
+            let all = all.flat_map(|(id, e)| cache.shown(id, e, doc.layers()));
+            let all: Vec<_> = all.map(|(geom, _)| std::ptr::from_ref(geom)).collect();
+            assert_eq!(all.len(), 5_005);
+            assert!(seen == all, "{most}");
+            assert!(cache
+                .seen_from(kind, &mut next, &Aabb::UNBOUNDED, most, &doc, |_| true)
+                .is_empty());
+        }
     }
 
     /// **版が同じ間は作り直さないこと。**

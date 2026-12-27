@@ -654,7 +654,7 @@ pub fn all_annotations() -> Document {
     doc
 }
 
-fn define(doc: &mut Document, name: &str, parts: Vec<Entity>) {
+pub fn define(doc: &mut Document, name: &str, parts: Vec<Entity>) {
     let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, parts);
     doc.apply(Box::new(define)).expect("定義できる");
 }

@@ -12,7 +12,7 @@ use crate::parallel;
 use crate::render::ink::{InkOptions, MeshInk};
 use crate::render::layer::{self, Layer, LayerKey};
 use crate::render::{hatch, Sheet};
-use crate::resolved::{HatchedOrLines, ResolvedInstances, Seen};
+use crate::resolved::{HatchedOrLines, Place, ResolvedInstances, Seen};
 use crate::viewport::Viewport;
 use cad_core::{Document, EntityId, Geometry};
 
@@ -40,9 +40,9 @@ pub struct Drawing {
 #[derive(Debug)]
 struct Unfinished {
     layer: GpuLayer,
-    /// 次に見る、塗りと、ほかの図形の番号。
-    hatched: usize,
-    lines: usize,
+    /// 次に見る、塗りと、ほかの図形。
+    hatched: Place,
+    lines: Place,
     pattern_lines: usize,
     is_done: bool,
 }
@@ -189,8 +189,8 @@ impl Unfinished {
     fn new(gpu: &Gpu, vp: &Viewport, ahead: f64) -> Option<Self> {
         Some(Self {
             layer: GpuLayer::new(gpu, Cover::around(vp, gpu, ahead))?,
-            hatched: 0,
-            lines: 0,
+            hatched: Place::default(),
+            lines: Place::default(),
             pattern_lines: 0,
             is_done: false,
         })
@@ -222,7 +222,7 @@ impl Unfinished {
                 let seen = resolved.seen_from(kind, &mut self.lines, &area, most, from.doc, |id| {
                     from.sheet.shows(id)
                 });
-                self.is_done = seen.len() < most;
+                self.is_done = resolved.is_at_end(kind, self.lines);
                 self.place_lines(from.sheet, resolved, &seen)
             } else {
                 self.place_hatches(from.sheet, resolved, &hatched)
@@ -242,11 +242,17 @@ impl Unfinished {
         seen: &[Seen<'_>],
     ) -> Vec<Made> {
         let cover = &self.layer.cover;
-        parallel::in_chunks(seen.len(), |range| {
-            let mut points = super::Points::new(cover);
-            sheet.place_lines(&mut points, resolved, &seen[range]);
-            Made::Piece(points.finish())
-        })
+        let made = parallel::in_heavy_chunks(
+            parallel::CHUNK,
+            seen,
+            |s| s.weight,
+            |seen| {
+                let mut points = super::Points::new(cover);
+                sheet.place_lines(&mut points, resolved, seen);
+                points.take()
+            },
+        );
+        made.into_iter().flatten().map(Made::Piece).collect()
     }
 
     fn place_hatches(
@@ -257,42 +263,43 @@ impl Unfinished {
     ) -> Vec<Made> {
         let cover = &self.layer.cover;
         let count = AtomicUsize::new(self.pattern_lines);
-        let made = parallel::in_chunks_of(HATCH_CHUNK, seen.len(), |range| {
-            let mut made = Vec::new();
-            let mut points = super::Points::new(cover);
-            for hatched in &seen[range] {
-                points.next_entity(&hatched.bounds);
-                sheet.for_each_hatch(resolved, hatched, |part, shape, stroke| {
-                    let left = MOST_PATTERN_LINES.saturating_sub(count.load(Ordering::Relaxed));
-                    let key = (hatched.id, part);
-                    let color = stroke.color;
-                    let Some(lines) = hatch::place(
-                        &mut points,
-                        cover,
-                        resolved.faces(),
-                        key,
-                        shape,
-                        color,
-                        left,
-                    ) else {
-                        // ここまでと、この先とで分ける。
-                        made.push(Made::Piece(points.take()));
-                        made.push(Made::Painted(hatched.id, part));
+        let made = parallel::in_heavy_chunks(
+            HATCH_CHUNK,
+            seen,
+            |s| s.weight,
+            |seen| {
+                let mut made = Vec::new();
+                let mut points = super::Points::new(cover);
+                for hatched in seen {
+                    sheet.for_each_hatch(resolved, hatched, |part, shape, stroke| {
                         points.next_entity(&hatched.bounds);
-                        return;
-                    };
-                    count.fetch_add(lines, Ordering::Relaxed);
-                    if let Some(pen) = sheet.outline_of(hatched.id) {
-                        shape.loops.iter().for_each(|l| points.polyline(l, pen));
-                    }
-                });
-                if points.is_long() {
-                    made.push(Made::Piece(points.take()));
+                        let left = MOST_PATTERN_LINES.saturating_sub(count.load(Ordering::Relaxed));
+                        let key = (hatched.id, part);
+                        let color = stroke.color;
+                        let Some(lines) = hatch::place(
+                            &mut points,
+                            cover,
+                            resolved.faces(),
+                            key,
+                            shape,
+                            color,
+                            left,
+                        ) else {
+                            // ここまでと、この先とで分ける。
+                            made.extend(points.take().into_iter().map(Made::Piece));
+                            made.push(Made::Painted(hatched.id, part));
+                            return;
+                        };
+                        count.fetch_add(lines, Ordering::Relaxed);
+                        if let Some(pen) = sheet.outline_of(hatched.id) {
+                            shape.loops.iter().for_each(|l| points.polyline(l, pen));
+                        }
+                    });
                 }
-            }
-            made.push(Made::Piece(points.finish()));
-            made
-        });
+                made.extend(points.take().into_iter().map(Made::Piece));
+                made
+            },
+        );
         self.pattern_lines = count.into_inner();
         made.into_iter().flatten().collect()
     }
@@ -342,7 +349,7 @@ impl GpuLayer {
                 continue;
             }
             let ink = MeshInk::new(key.ink);
-            if let Some(seen) = resolved.seen_one(*id, from.doc) {
+            if let Some(seen) = resolved.seen_one(*id, *part, from.doc) {
                 from.sheet
                     .for_each_hatch(resolved, &seen, |at, shape, stroke| {
                         if at == *part {

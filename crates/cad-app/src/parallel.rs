@@ -50,9 +50,44 @@ pub fn in_chunks_of<T: Send>(
     done.into_iter().map(|(_, answer)| answer).collect()
 }
 
+/// `items` を続き番号で区切り、区切りごとの `work` の答えを、番号の順に返す。区切りは、`weight` の合計が `chunk` に
+/// 届くところ。1 つずつの重さが大きく違うときに使う。
+pub fn in_heavy_chunks<I: Sync, T: Send>(
+    chunk: usize,
+    items: &[I],
+    weight: impl Fn(&I) -> usize,
+    work: impl Fn(&[I]) -> T + Sync,
+) -> Vec<T> {
+    let mut ends = vec![0];
+    let mut sum = 0;
+    for (i, item) in items.iter().enumerate() {
+        sum += weight(item);
+        if sum >= chunk || i + 1 == items.len() {
+            ends.push(i + 1);
+            sum = 0;
+        }
+    }
+    in_chunks_of(1, ends.len() - 1, |range| {
+        work(&items[ends[range.start]..ends[range.end]])
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{in_chunks, CHUNK};
+    use super::{in_chunks, in_heavy_chunks, CHUNK};
+
+    #[test]
+    fn heavy_items_are_kept_apart_and_in_order() {
+        for weights in [&[][..], &[1], &[1, 1, 9, 1, 1, 1, 9, 9, 1], &[1; 100]] {
+            let items: Vec<_> = weights.iter().copied().enumerate().collect();
+            let chunks = in_heavy_chunks(5, &items, |(_, w)| *w, <[_]>::to_vec);
+            let is_light =
+                |c: &Vec<(_, usize)>| c.iter().rev().skip(1).map(|c| c.1).sum::<usize>() < 5;
+            let is_split = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+            assert!(!is_split || chunks.iter().all(is_light), "{weights:?}");
+            assert_eq!(chunks.concat(), items);
+        }
+    }
 
     #[test]
     fn answers_come_back_in_order_without_gaps() {

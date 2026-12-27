@@ -333,7 +333,7 @@ const HUGE: f64 = 64.0;
 /// かたまり 1 つの、点の数の目安。
 const BLOCK: usize = 4_096;
 
-/// 塗りの点の並びを分ける長さの目安 [バイト]。
+/// 点の並びを分ける長さの目安 [バイト]。長すぎると、バッファ 1 つに載らない。
 const LONG: usize = 4 * 1024 * 1024;
 
 /// 集めた点の並び。
@@ -354,6 +354,8 @@ pub struct Points {
     scales: (f64, f64),
     dash_bits: i32,
     piece: Piece,
+    /// 長くなったので分けた、`piece` の前のもの。
+    full: Vec<Piece>,
     /// いま集めている曲線の点と、曲線の始点からの長さ。
     trace: Vec<(egui::Pos2, f64)>,
     /// `trace` の中の、ひと続きの部分。最後のものは、まだ続くことがある。
@@ -371,6 +373,7 @@ impl Points {
             scales: cover.shown_scales(),
             dash_bits: cover.dash_bits(),
             piece: Piece::default(),
+            full: Vec::new(),
             trace: Vec::new(),
             runs: Vec::new(),
             travelled: 0.0,
@@ -382,20 +385,11 @@ impl Points {
         self.area
     }
 
-    /// 集めた点の並び。
-    pub fn finish(mut self) -> Piece {
-        self.take()
-    }
-
-    /// ここまでに集めた点の並び。空から集め直す。次は [`Self::next_entity`] から。
-    pub fn take(&mut self) -> Piece {
+    /// ここまでに集めた点の並び（描く順）。空から集め直す。次は [`Self::next_entity`] から。
+    pub fn take(&mut self) -> Vec<Piece> {
         self.close_block();
-        std::mem::take(&mut self.piece)
-    }
-
-    /// 1 つのバッファに載りきるうちに、分けたほうがよいほど集めたか。
-    pub fn is_long(&self) -> bool {
-        self.piece.bytes.len() >= LONG
+        self.full.push(std::mem::take(&mut self.piece));
+        std::mem::take(&mut self.full)
     }
 
     /// `count` 個の台形を足す前に、場所を用意する。1 つずつ広げると、写し直しに時間が掛かる。
@@ -403,8 +397,13 @@ impl Points {
         self.piece.bytes.reserve(4 * BYTES * count);
     }
 
-    /// 次の図形に移る。`bounds` は、その図形の範囲。
+    /// 次の図形に移る。`bounds` は、その図形の範囲。部品の中身は、1 つずつこれを呼ぶ（部品 1 つで、中身が 100 万個に
+    /// なることがある）。
     pub fn next_entity(&mut self, bounds: &Aabb) {
+        if self.piece.bytes.len() >= LONG {
+            self.close_block();
+            self.full.push(std::mem::take(&mut self.piece));
+        }
         let count = self.piece.bytes.len() / BYTES;
         match self.piece.blocks.last_mut() {
             Some(block) if count - block.points.start < BLOCK => {

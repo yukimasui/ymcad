@@ -4,38 +4,46 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::super::{points, Drawing, Gpu, Source};
-use super::compare::{all_annotations, difference, render_state, Both, Scene, Shared, Way};
+use super::compare::{all_annotations, define, difference, render_state, Both, Scene, Shared, Way};
 use crate::render::{wants_gpu, InkOptions, LayerKey, Sheet};
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::drawings::{drawing, side, Contents};
 use cad_core::command::{AddEntities, DeleteEntities, SetLayerProperties};
+use cad_core::component::Placement;
 use cad_core::geom::{Aabb, Hatch, HatchFill, HatchLine, Line, Point2, Polyline, Vec2};
-use cad_core::{Document, Entity, Geometry, LayerId};
+use cad_core::{Document, Entity, EntityId, Geometry, Instance, LayerId};
 use eframe::egui_wgpu::wgpu::DeviceType;
 
 /// 使い回した控えで描いた絵が、まっさらから描いたものと 1 画素も違わないことを確かめ、その絵を返す。
-fn picture(both: &mut Both, what: &str) -> Vec<[u8; 4]> {
-    let kept = both.picture(Way::Real).pixels;
+fn picture(both: &mut Both, way: Way, what: &str) -> Vec<[u8; 4]> {
+    let kept = both.picture(way).pixels;
     let before = std::mem::take(&mut both.shared.borrow_mut().kept);
     {
         let new = &mut both.shared.borrow_mut().kept;
-        new.use_gpu(Some(both.gpu.clone()));
+        new.use_gpu((way == Way::Real).then(|| both.gpu.clone()));
         new.hide(before.hidden());
+        new.pose(before.posed().to_vec());
     }
-    let fresh = both.picture(Way::Real).pixels;
+    let fresh = both.picture(way).pixels;
     both.shared.borrow_mut().kept = before;
-    assert!(kept == fresh, "{what}: 古い絵が残っている");
+    assert!(kept == fresh, "{way:?}、{what}: 古い絵が残っている");
     kept
 }
 
-/// 図面・選択・レイヤ・背景・隠す図形を変えた次のコマで、絵が正しい。
+/// 図面・選択・レイヤ・背景・隠す図形・引いている間の形を変えた次のコマで、絵が正しい。今までの描き方でも。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn a_change_shows_on_the_gpu_in_the_next_frame() {
+    for way in [Way::Real, Way::Before] {
+        changes_show_in_the_next_frame(way);
+    }
+}
+
+fn changes_show_in_the_next_frame(way: Way) {
     let mut both = Both::new(all_annotations(), 1.0);
     both.shared.borrow_mut().scene = Scene::new(Point2::new(560.3, 235.1), 0.7);
-    let mut seen = vec![picture(&mut both, "はじめ")];
+    let mut seen = vec![picture(&mut both, way, "はじめ")];
     let first = both
         .shared
         .borrow()
@@ -46,7 +54,7 @@ fn a_change_shows_on_the_gpu_in_the_next_frame() {
         .expect("ある");
     let mut check = |what: &str, change: &dyn Fn(&mut Shared)| {
         change(&mut both.shared.borrow_mut());
-        let now = picture(&mut both, what);
+        let now = picture(&mut both, way, what);
         assert!(*seen.last().expect("ある") != now, "{what}: 絵が変わらない");
         seen.push(now);
     };
@@ -56,6 +64,10 @@ fn a_change_shows_on_the_gpu_in_the_next_frame() {
     check("選択を外す", &|s| s.scene.selection.clear());
     check("隠す", &|s| s.kept.hide(Some(first)));
     check("隠すのをやめる", &|s| s.kept.hide(None));
+    for scale in [0.7, 0.9] {
+        check("引く", &|s| s.kept.pose(posed(&s.doc, scale)));
+    }
+    check("引くのをやめる", &|s| s.kept.pose(Vec::new()));
     check("背景を変える", &|s| {
         s.scene.background = egui::Color32::WHITE
     });
@@ -85,19 +97,37 @@ fn a_change_shows_on_the_gpu_in_the_next_frame() {
     let same = |a: usize, b: usize| assert!(seen[a] == seen[b], "{a} と {b}");
     same(0, 2);
     same(0, 4);
-    same(0, 6);
-    same(0, 8);
-    same(7, 9);
+    same(0, 7);
+    same(0, 9);
+    same(0, 11);
+    same(10, 12);
+    if way == Way::Before {
+        return;
+    }
     // 窓を、画素の細かい画面へ移す。
     let made = both.shared.borrow().kept.on_gpu().made;
     both.harness.set_pixels_per_point(1.5);
-    let finer = picture(&mut both, "画素の細かさを変える");
-    assert!(finer != seen[9]);
+    let finer = picture(&mut both, way, "画素の細かさを変える");
+    assert!(finer != *seen.last().expect("ある"));
     assert_eq!(
         both.shared.borrow().kept.on_gpu().made,
         made,
         "点は作り直さない"
     );
+}
+
+/// `doc` の部品を全部、`scale` の大きさにした形。
+fn posed(doc: &Document, scale: f64) -> Vec<(EntityId, Instance)> {
+    let entities = doc.entities().iter();
+    let posed = entities.filter_map(|(id, entity)| {
+        let Geometry::Instance(inst) = &entity.geom else {
+            return None;
+        };
+        let mut inst = inst.clone();
+        inst.placement.scale = scale;
+        Some((id, inst))
+    });
+    posed.collect()
 }
 
 /// どんなに速いマシンでも、次の点を 1 コマに 700 個ずつ作る。
@@ -256,6 +286,60 @@ fn the_faces_of_a_hatch_on_the_gpu_are_kept() {
         (1..finer).contains(&again),
         "図面が変われば、数え直しになる: {again}"
     );
+}
+
+/// 中身がとても多い部品 1 つも、いくつかのバッファと何コマかに分けて置く。1 つのバッファに載らないからと、今までの
+/// 描き方に落ちない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn a_part_with_very_many_shapes_on_the_gpu_is_split() {
+    let mut doc = Document::new();
+    let grid = |count: u16, columns: u16, step: Vec2| {
+        (0..count).map(move |i| {
+            let (x, y) = (f64::from(i % columns), f64::from(i / columns));
+            Point2::new(x * step.x, y * step.y)
+        })
+    };
+    let layered = |geom| Entity::new(geom, LayerId::ZERO);
+    let lines = grid(500, 25, Vec2::new(4.0, 4.0));
+    let lines = lines.map(|at| Geometry::Line(Line::new(at, at + Vec2::new(2.7, 1.9))));
+    define(&mut doc, "列", lines.map(layered).collect());
+    let row = doc.definitions().by_name("列").expect("作った");
+    let put = |id, at| layered(Geometry::Instance(Instance::new(id, Placement::at(at))));
+    let rows = grid(400, 20, Vec2::new(100.0, 80.0)).map(|at| put(row, at));
+    define(&mut doc, "重い", rows.collect());
+    let heavy = doc.definitions().by_name("重い").expect("作った");
+    let add = AddEntities::one("TEST", put(heavy, Point2::ORIGIN));
+    doc.apply(Box::new(add)).expect("足せる");
+
+    let mut both = Both::tuned(doc, 1.0, |gpu| {
+        // 線 1 本に 40 バイトなので、全部で 8MB。
+        gpu.most_bytes = 6_000_000;
+        gpu.slice = Duration::ZERO;
+        gpu.at_once = 30_000;
+    });
+    let mut scene = Scene::new(Point2::new(1000.0, 800.0), 0.35);
+    let check = |scene: &Scene, both: &mut Both| {
+        both.shared.borrow_mut().scene = scene.clone();
+        both.draw(Way::Real);
+        let mut frames = 0;
+        while both.shared.borrow().kept.on_gpu().is_building() {
+            both.draw(Way::Real);
+            frames += 1;
+        }
+        let shown = both.picture(Way::Real);
+        let made = both.shared.borrow().kept.on_gpu().made;
+        let found = difference(&both.picture(Way::Before), &shown, scene.background);
+        assert!(found.share < 0.01, "{found:?}");
+        // 今までの描き方へ移ると、GPU に置いたものを捨てる。
+        both.draw(Way::Real);
+        (frames, made)
+    };
+    assert_eq!(check(&scene, &mut both), (0, (1, 0)));
+    scene.vp.zoom_about(egui::pos2(300.0, 200.0), 1.7);
+    let (frames, made) = check(&scene, &mut both);
+    assert_eq!(made, (1, 1));
+    assert!(frames >= 5, "{frames} コマに分けただけ");
 }
 
 /// GPU の用意ができなければ、今までの描き方のまま。

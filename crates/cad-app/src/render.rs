@@ -409,10 +409,11 @@ impl<'a> Sheet<'a> {
     /// `seen` の塗りのほかの全部を、GPU に渡す点の並びにする。
     fn place_lines(&self, points: &mut Points, resolved: &ResolvedInstances, seen: &[Seen<'_>]) {
         let mut palette = Palette::on(self.background);
-        for Seen { id, entity, bounds } in seen {
-            points.next_entity(bounds);
+        for seen in seen {
+            let id = &seen.id;
             let width = self.width_of(*id);
-            for (geom, look) in resolved.shown(*id, entity, self.layers) {
+            for (geom, look) in resolved.shown_of(seen, self.layers) {
+                points.next_entity(&seen.bounds);
                 let color = self.stroke_of(&mut palette, *id, look).color;
                 let pen = Pen {
                     linetype: if self.is_moving {
@@ -454,8 +455,8 @@ impl<'a> Sheet<'a> {
         mut f: impl FnMut(usize, &Hatch, egui::Stroke),
     ) {
         let mut palette = Palette::on(self.background);
-        let parts = resolved.shown(seen.id, seen.entity, self.layers);
-        for (part, (geom, look)) in parts.enumerate() {
+        let parts = resolved.shown_of(seen, self.layers);
+        for (part, (geom, look)) in (seen.parts.start..).zip(parts) {
             if let Geometry::Hatch(h) = geom {
                 f(part, h, self.stroke_of(&mut palette, seen.id, look));
             }
