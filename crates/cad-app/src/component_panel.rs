@@ -23,12 +23,13 @@
 use std::cell::Cell;
 
 use cad_core::command::{MacroCommand, SetDefinitionParams, SetInstanceOverride};
-use cad_core::component::{DefinitionId, ParamDecl};
+use cad_core::component::{DefinitionId, Instance, ParamDecl};
 use cad_core::expr::{ParamType, Value};
 use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
 use crate::properties_edit::read_value;
+use crate::properties_panel::{is_drag_canceled, STALE_NOTE};
 use crate::selection::Selection;
 use crate::tools::component::insert_refusal;
 
@@ -86,6 +87,8 @@ pub struct ComponentPanel {
     draft: ParamDraft,
     /// 打ちかけの値。欄にフォーカスがある間だけある。
     typing: Option<TypedValue>,
+    /// 引いている値。
+    pulling: Option<PulledValue>,
     /// パラメータの値の欄に打って、入らなかった理由。
     note: Option<ValueNote>,
     /// 履歴に残す分の、入らなかった理由（[`Self::take_refused`]）。
@@ -105,6 +108,18 @@ struct TypedValue {
     read: Option<Result<f64, String>>,
     /// 最後に読めた値。欄にはこれを渡し続ける。違う値を渡すと、`DragValue` が打ちかけの文字を捨てる。
     shown: f64,
+}
+
+/// 欄かつまみを引いて動かしている値。**図面へは、離したときに 1 回だけ入れる**（プロパティパネルと同じ。ADR-0041）。
+/// 引いている間は [`ComponentPanel::pulled`] の形を、図面のものの代わりに描く。
+#[derive(Debug)]
+struct PulledValue {
+    targets: Vec<EntityId>,
+    param: String,
+    /// まだ動かしていなければ `None`。
+    value: Option<f64>,
+    /// 引き始めたときの図面の版。打ちかけの値を入れてから引き始めたら、入った後の版になるまで `None`。
+    revision: Option<u64>,
 }
 
 /// 値の欄に打った文字が入らなかった理由。
@@ -130,8 +145,9 @@ impl ComponentPanel {
         self.open
     }
 
-    /// 開閉を切り替える。
+    /// 開閉を切り替える。引いている値は捨てる（閉じている間は [`Self::show`] が呼ばれない）。
     pub fn toggle(&mut self) {
+        self.put_away();
         self.open = !self.open;
     }
 
@@ -152,6 +168,11 @@ impl ComponentPanel {
         if self.typing.as_ref().is_some_and(|t| !stays(t)) {
             commands.extend(self.finish_value(doc));
         }
+        // 引いている間に、閉じたか、選択が変わったか、図形が消えた。
+        self.pulling.take_if(|p| !self.open || p.targets != targets);
+        if let Some(pulling) = &mut self.pulling {
+            pulling.revision.get_or_insert(doc.revision());
+        }
         if !self.open {
             return (commands, request);
         }
@@ -159,6 +180,9 @@ impl ComponentPanel {
         Self::show_definitions(ui, doc, editing, &mut request);
         ui.separator();
         self.show_parameters(ui, doc, &targets, &mut commands);
+        // 引いている間に、欄が無くなった。
+        self.pulling
+            .take_if(|_| !ui.input(|i| i.pointer.primary_down()));
         let is_left = |t: &TypedValue| !ui.memory(|m| m.has_focus(t.field));
         if self.typing.as_ref().is_some_and(is_left) {
             commands.extend(self.finish_value(doc));
@@ -466,7 +490,10 @@ impl ComponentPanel {
         match (&decl.ty, value) {
             (ParamType::Number, Value::Number(n)) => {
                 let typing = self.typing.as_ref().filter(|t| t.param == decl.name);
-                let shown = typing.map_or(*n, |t| t.shown);
+                let pulling = self.pulling.as_ref().filter(|p| p.param == decl.name);
+                let fresh = pulling.filter(|p| p.revision.is_none_or(|r| r == doc.revision()));
+                let pulled = fresh.and_then(|p| p.value).unwrap_or(*n);
+                let shown = typing.map_or(pulled, |t| t.shown);
                 let mut v = shown;
                 // このフレームで打った文字を読んだ結果。
                 let read = Cell::new(None);
@@ -492,6 +519,7 @@ impl ComponentPanel {
                 let read = read.take();
                 // 欄かつまみを引いている。引いてもフォーカスは動かないので、打ちかけの値があれば先に決める。
                 let is_pulled = response.dragged() && read.is_none() && v != shown;
+                let is_typed = self.typing.is_some();
                 if let Some(field) = self.typed_field().filter(|_| is_pulled) {
                     if self.typing.as_ref().is_some_and(is_mine) {
                         // 同じ値を引いて決め直した。
@@ -520,9 +548,17 @@ impl ComponentPanel {
                 if self.typing.is_some() {
                     return None;
                 }
-                // つまみと欄のドラッグは、形を見ながら動かせるように、すぐ入れる。`lost_focus` のフレームでは、
-                // `DragValue` が打ちかけの文字をもう一度読む（`Esc` の後も）ので、値を取らない。
-                let is_moved = response.dragged() || !response.lost_focus();
+                if response.dragged() || response.drag_stopped() {
+                    let moved = (v != shown).then_some(v);
+                    let revision = (!is_typed).then(|| doc.revision());
+                    let command =
+                        self.follow_pull(ui, doc, &response, (targets, decl), moved, revision);
+                    commands.extend(command);
+                    return None;
+                }
+                // `lost_focus` のフレームでは、`DragValue` が打ちかけの文字をもう一度読む（`Esc` の後も）ので、
+                // 値を取らない。
+                let is_moved = !response.lost_focus();
                 (is_moved && response.changed() && v != *n).then_some(Value::Number(v))
             }
             (ParamType::Bool, Value::Bool(b)) => {
@@ -554,6 +590,73 @@ impl ComponentPanel {
 }
 
 impl ComponentPanel {
+    /// 引いている間を追い、離したら値を入れるコマンドを返す。`Esc` でやめたら、値はそのまま。
+    ///
+    /// `moved` … このフレームで動いた後の値。`revision` … 引き始めたときの図面の版（[`PulledValue`]）。
+    fn follow_pull(
+        &mut self,
+        ui: &egui::Ui,
+        doc: &Document,
+        response: &egui::Response,
+        (targets, decl): (&[EntityId], &ParamDecl),
+        moved: Option<f64>,
+        revision: Option<u64>,
+    ) -> Option<Box<dyn Command>> {
+        let is_known = self.pulling.as_ref().is_some_and(|p| p.param == decl.name);
+        if !is_known && response.dragged() {
+            self.note.take_if(|n| n.param == decl.name);
+            self.pulling = Some(PulledValue {
+                targets: targets.to_vec(),
+                param: decl.name.clone(),
+                value: None,
+                revision,
+            });
+        }
+        let pulling = self.pulling.as_mut().filter(|p| p.param == decl.name)?;
+        pulling.value = moved.or(pulling.value);
+        if response.dragged() {
+            return None;
+        }
+        let pulled = self.pulling.take()?;
+        let value = pulled.value?;
+        if is_drag_canceled(ui) {
+            return None;
+        }
+        let now = doc.revision();
+        if pulled.revision.is_some_and(|r| r != now) {
+            self.note = Some(ValueNote {
+                targets: pulled.targets,
+                param: pulled.param,
+                text: STALE_NOTE.to_owned(),
+                revision: now,
+            });
+            return None;
+        }
+        enter_value(doc, &pulled.targets, &pulled.param, value)
+    }
+
+    /// 引いている間の形。図面の配置の代わりに描く（図面はまだ変えていない）。
+    #[must_use]
+    pub fn pulled(&self, doc: &Document) -> Vec<(EntityId, Instance)> {
+        let is_fresh = |p: &&PulledValue| p.revision.is_none_or(|r| r == doc.revision());
+        let Some(pulling) = self.pulling.as_ref().filter(is_fresh) else {
+            return Vec::new();
+        };
+        let Some(value) = pulling.value else {
+            return Vec::new();
+        };
+        let posed = |id: &EntityId| {
+            let Geometry::Instance(inst) = &doc.entities().get(*id)?.geom else {
+                return None;
+            };
+            let mut inst = inst.clone();
+            let name = pulling.param.clone();
+            inst.overrides.insert(name, Value::Number(value));
+            Some((*id, inst))
+        };
+        pulling.targets.iter().filter_map(posed).collect()
+    }
+
     /// 打っている間と取り消しを追う。確定は、欄を離れたときに [`Self::finish_value`] がする。
     ///
     /// `read` … このフレームで打った文字を読んだ結果。`(shown, v)` … 欄の、このフレームの前と後の値。
@@ -587,15 +690,7 @@ impl ComponentPanel {
     pub fn finish_value(&mut self, doc: &Document) -> Option<Box<dyn Command>> {
         let typing = self.typing.take()?;
         match typing.read? {
-            Ok(v) => {
-                let value = Value::Number(v);
-                let differs = |id: &EntityId| {
-                    current_value(doc, *id, &typing.param).is_some_and(|v| v != value)
-                };
-                let targets = typing.targets.iter().copied();
-                let targets: Vec<EntityId> = targets.filter(differs).collect();
-                set_values(&targets, &typing.param, Some(&value))
-            }
+            Ok(v) => enter_value(doc, &typing.targets, &typing.param, v),
             Err(text) => {
                 self.refused = Some(text.clone());
                 self.note = Some(ValueNote {
@@ -620,9 +715,15 @@ impl ComponentPanel {
         self.refused.take()
     }
 
-    /// 図面が入れ替わった。打ちかけの値は、前の図面の配置に結び付いている。
+    /// たたむ。引いている値を捨てる。
+    pub fn put_away(&mut self) {
+        self.pulling = None;
+    }
+
+    /// 図面が入れ替わった。打ちかけの値と引いている値は、前の図面の配置に結び付いている。
     pub fn document_replaced(&mut self) {
         self.typing = None;
+        self.pulling = None;
         self.note = None;
         self.refused = None;
     }
@@ -696,6 +797,20 @@ fn target_definition(
         }
     }
     found
+}
+
+/// `targets` のうち、`param` が `value` でないものだけを `value` にするコマンド。どれも同じなら `None`。
+fn enter_value(
+    doc: &Document,
+    targets: &[EntityId],
+    param: &str,
+    value: f64,
+) -> Option<Box<dyn Command>> {
+    let value = Value::Number(value);
+    let differs =
+        |id: &EntityId| current_value(doc, *id, param).is_some_and(|current| current != value);
+    let targets: Vec<EntityId> = targets.iter().copied().filter(differs).collect();
+    set_values(&targets, param, Some(&value))
 }
 
 /// `targets` の `param` を `value` にする（`None` なら既定値へ戻す）コマンド。いくつ選んでいても、取り消しは 1 回。

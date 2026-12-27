@@ -65,6 +65,7 @@ mod polyline_arcs;
 mod press_and_modal;
 mod print;
 mod properties;
+mod pull_parameter;
 mod redo_ids;
 mod remembered_values;
 mod rename;

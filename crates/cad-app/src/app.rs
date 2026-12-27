@@ -1261,6 +1261,9 @@ impl CadApp {
         for Tinted { tint, kind } in self.session.tints(hover_at, &self.doc) {
             render::draw_tint(&painter, &self.viewport, &tint, kind);
         }
+        // コンポーネントのパネルで値を引いている間の形（図面はまだ変えていない）。
+        let pulled = self.component_panel.pulled(&self.doc);
+        self.resolved.pose(pulled.clone());
         // ホバーの縁取りは図形の下に敷く。上に重ねると線の色（選択色・レイヤ色）が変わり、
         // 「もう選んだか」が乗せている間は見えなくなる（PR #63 の操作レビュー）。
         render::draw_hover(
@@ -1376,6 +1379,22 @@ impl CadApp {
             self.properties_panel.drag_preview(),
             &mut self.resolved,
         );
+        // コンポーネントのパネルで値を引いている間の、付いてくる寸法。つまみを引いているときと同じ見せ方。
+        if !pulled.is_empty() {
+            let posed = pulled.into_iter();
+            let posed = || {
+                posed
+                    .map(|(id, inst)| (id, cad_core::Geometry::Instance(inst)))
+                    .collect()
+            };
+            render::draw_preview(
+                &painter,
+                &self.viewport,
+                &self.doc,
+                &self.session.dimensions_to_follow(&self.doc, posed),
+                &mut self.resolved,
+            );
+        }
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
         let grips = self.session.grips(&self.doc, pick_tolerance);
@@ -2498,7 +2517,7 @@ impl CadApp {
         // 選択の要約。`document_replaced` が選択を空にして選択の版は進むが、版番号が
         // 偶然重なっても古い要約が残らないよう明示的に捨てる。
         properties_panel.invalidate();
-        // パラメータの打ちかけの値と理由（配置の ID を持つ）。開閉と新しいパラメータ名の下書きは残す。
+        // パラメータの打ちかけの値と引いている値、理由（配置の ID を持つ）。開閉と新しいパラメータ名の下書きは残す。
         component_panel.document_replaced();
         *rect_drag = None;
         // 前の図面のグリップを掴んだドラッグ（`document_replaced` がグリップを取り消している）。

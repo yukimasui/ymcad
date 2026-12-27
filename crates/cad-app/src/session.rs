@@ -1086,13 +1086,26 @@ impl Session {
         let to = self.aimed(c);
         let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
-        if self.settings.dimensions_follow && tool.grip().is_some() && follow_limit::is_small(doc) {
-            let changed = tool.grip().map(|g| g.reshaped(to)).unwrap_or_default();
-            let followed = dimensions_after(doc, &changed).into_iter();
-            shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
+        if let Some(grip) = tool.grip() {
+            shapes.extend(self.dimensions_to_follow(doc, || grip.reshaped(to)));
         }
         check_range(&shapes, doc)?;
         Ok(shapes)
+    }
+
+    /// 図形を `changed` の形にしたら付いてくる寸法の、動いた後の形。引いている間に見せる。
+    ///
+    /// 付いてこない設定のときと、毎フレーム求めるには重い図面では空（[`follow_limit`]）。
+    pub fn dimensions_to_follow(
+        &self,
+        doc: &Document,
+        changed: impl FnOnce() -> Vec<(EntityId, Geometry)>,
+    ) -> Vec<Geometry> {
+        if !self.settings.dimensions_follow || !follow_limit::is_small(doc) {
+            return Vec::new();
+        }
+        let followed = dimensions_after(doc, &changed()).into_iter();
+        followed.map(|d| Geometry::Dimension(Box::new(d))).collect()
     }
 
     /// 画面に出るラバーバンド（[`Self::try_preview`]）。断るときは何も出ない。

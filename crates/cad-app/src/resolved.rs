@@ -73,6 +73,8 @@ pub struct ResolvedInstances {
     valid: bool,
     /// いまは描かない図形（[`Self::hide`]）。
     hidden: Option<EntityId>,
+    /// 図面のものの代わりに描く配置（[`Self::pose`]）。
+    posed: Vec<(EntityId, Instance)>,
 }
 
 impl ResolvedInstances {
@@ -85,6 +87,14 @@ impl ResolvedInstances {
     /// この図形（打ち直している文字）を、見えていないことにする。仮の形と重なって読めなくなるため。
     pub fn hide(&mut self, id: Option<EntityId>) {
         self.hidden = id;
+    }
+
+    /// この配置を、図面のものの代わりに描く。値を引いている間、図面を変えずに形だけを動かすため。
+    pub fn pose(&mut self, posed: Vec<(EntityId, Instance)>) {
+        if self.posed != posed {
+            self.posed = posed;
+            self.valid = false;
+        }
     }
 
     /// 見えていないことにしている図形。
@@ -185,10 +195,11 @@ impl ResolvedInstances {
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         let entities: Vec<_> = doc.entities().iter().collect();
+        let posed: HashMap<_, _> = self.posed.iter().map(|(id, inst)| (*id, inst)).collect();
         let found = parallel::in_chunks(entities.len(), |range| {
             let mut found = Found::default();
             for (id, entity) in &entities[range] {
-                found.add(*id, entity, defs, layers);
+                found.add(*id, entity, posed.get(id).copied(), defs, layers);
             }
             found
         });
@@ -254,12 +265,20 @@ struct Found {
 }
 
 impl Found {
-    fn add(&mut self, id: EntityId, entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) {
+    /// `posed` … `entity` の配置の代わりに描くもの。
+    fn add(
+        &mut self,
+        id: EntityId,
+        entity: &Entity,
+        posed: Option<&Instance>,
+        defs: &DefinitionTable,
+        layers: &LayerTable,
+    ) {
         let Some(outer) = Look::of(entity, layers) else {
             return;
         };
         let inst = match &entity.geom {
-            Geometry::Instance(inst) => inst,
+            Geometry::Instance(inst) => posed.unwrap_or(inst),
             Geometry::Hatch(h) => {
                 self.hatched.push((id, h.bbox()));
                 return;
