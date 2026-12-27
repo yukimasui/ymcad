@@ -379,6 +379,8 @@ struct HintView {
     stage: Option<(actions::Stage, actions::Assists)>,
     /// 前のフレームでヒントを置いた側。出していなければ `None`（[`hint::place_hint`]）。
     side: Option<hint::HintSide>,
+    /// カーソルのそばに描いた値の矩形（[`CommandLine::set_cursor_label`]）。
+    label: Option<egui::Rect>,
     // 前のフレームの中身や大きさは持たない。大きさは毎フレーム、見えない `Area` で測り直す
     // （[`SideArea::show`]）。なので動的入力をオフにしたフレーム（`show_floating` が
     // 早めに戻る）にも、片付けるべき状態が残らない。段階 2 で中身の種類が増えても同じ。
@@ -503,6 +505,7 @@ impl CommandLine {
                 enabled: true,
                 stage: None,
                 side: None,
+                label: None,
                 #[cfg(test)]
                 shown: None,
             },
@@ -1555,6 +1558,12 @@ impl CommandLine {
         self.hint.stage = stage;
     }
 
+    /// このフレームで、カーソルのそばに描いた値（`回転角 45°`）の矩形を伝える。ヒントは、これを隠さない所に置く。
+    /// 動的入力を描く前に毎フレーム呼ぶ。描かなければ `None`。
+    pub fn set_cursor_label(&mut self, label: Option<egui::Rect>) {
+        self.hint.label = label;
+    }
+
     /// 動的入力の枠のそばにヒントを出す（Issue #27、ADR-0048）。
     ///
     /// `attached` … このフレームで描いた付属の表示（候補・エラー）の矩形。ヒントはその外側に置く。
@@ -1589,6 +1598,7 @@ impl CommandLine {
             return;
         };
 
+        let label = self.hint.label.map(bounds_of);
         let side = &mut self.hint.side;
         let _shown = HINT_AREA.show(
             ctx,
@@ -1602,6 +1612,7 @@ impl CommandLine {
                 let (at, pos) = hint::place_hint(
                     bounds_of(floating.rect),
                     attached,
+                    label,
                     floating.cursor,
                     size,
                     floating.bounds(),

@@ -1468,7 +1468,7 @@ impl CadApp {
             let now = ui.ctx().input(|i| i.time);
             self.session.readout_at(self.cursor_model, &self.doc, now)
         });
-        if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
+        let label = if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
             let named = near.map(|s| self.viewport.model_to_screen(s.point));
@@ -1476,10 +1476,13 @@ impl CadApp {
             let results = results.flat_map(|r| r.added.iter().chain(&r.made));
             let ghosts = preview.iter().chain(results);
             let shapes = render::shape_boxes(&self.viewport, &self.doc, ghosts);
-            render::draw_readout(&painter, at, text, named, input_box, &shapes);
-        } else if let Some(hit) = &polar {
-            render::draw_polar_label(&painter, &self.viewport, hit, input_box);
-        }
+            let shown = render::draw_readout(&painter, at, text, named, input_box, &shapes);
+            Some(shown)
+        } else {
+            let hit = polar.as_ref();
+            hit.map(|hit| render::draw_polar_label(&painter, &self.viewport, hit, input_box))
+        };
+        self.session.cmdline.set_cursor_label(label);
 
         if let Some(middle) = self.session.middle(self.cursor_model) {
             render::draw_middle(&painter, &self.viewport, middle);

@@ -1190,23 +1190,24 @@ pub fn draw_guide(painter: &egui::Painter, vp: &Viewport, line: &Line) {
 
 /// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。
 ///
-/// `input_box` … 避ける、カーソル横の入力欄の枠。
+/// `input_box` … 避ける、カーソル横の入力欄の枠。描いた矩形を返す。
 pub fn draw_polar_label(
     painter: &egui::Painter,
     vp: &Viewport,
     hit: &PolarHit,
     input_box: Option<egui::Rect>,
-) {
+) -> egui::Rect {
     let at = vp.model_to_screen(hit.point);
     let font = egui::FontId::monospace(12.0);
     let galley = (hit.label(), font, POLAR_GUIDE_COLOR);
-    draw_cursor_label(painter, at, 0.0, galley, input_box, &[]);
+    draw_cursor_label(painter, at, 0.0, galley, input_box, &[])
 }
 
 /// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
 ///
 /// `named` … スナップの名前を出している点。名前と重ならないように、その 1 行上に描く。
 /// `input_box` … 避ける、カーソル横の入力欄の枠。`shapes` … 避ける、仮の形の枠（[`shape_boxes`]）。
+/// 描いた矩形を返す。
 pub fn draw_readout(
     painter: &egui::Painter,
     at: egui::Pos2,
@@ -1214,7 +1215,7 @@ pub fn draw_readout(
     named: Option<egui::Pos2>,
     input_box: Option<egui::Rect>,
     shapes: &[egui::Rect],
-) {
+) -> egui::Rect {
     let lift = named.map_or(0.0, |point| (at.y - point.y).max(0.0) + SNAP_NAME_LINE_PX);
     // 日本語が入るので、幅のそろった字体にはしない。
     let font = egui::FontId::proportional(13.0);
@@ -1225,7 +1226,7 @@ pub fn draw_readout(
         (text, font, PREVIEW_COLOR),
         input_box,
         shapes,
-    );
+    )
 }
 
 /// カーソルのそばの字と、カーソルの間 [px]。
@@ -1347,6 +1348,7 @@ fn lifted_label(
 }
 
 /// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
+/// 下地の矩形を返す。
 fn draw_cursor_label(
     painter: &egui::Painter,
     at: egui::Pos2,
@@ -1354,7 +1356,7 @@ fn draw_cursor_label(
     (text, font, color): (String, egui::FontId, egui::Color32),
     input_box: Option<egui::Rect>,
     shapes: &[egui::Rect],
-) {
+) -> egui::Rect {
     // 下地が端で切れないだけ、内側に収める。
     let area = painter.clip_rect().shrink(4.0);
     let galley = painter.layout(text, font, color, area.width());
@@ -1365,12 +1367,10 @@ fn draw_cursor_label(
     // 避けきれなければ、下の仮の形（同じ色）が透けて字と混ざらないように、下地を濃くする。
     let is_over = shapes.iter().any(|b| b.intersect(label).is_positive());
     let alpha = if is_over { 0xf0 } else { 0xb0 };
-    painter.rect_filled(
-        label.expand(2.0),
-        2.0,
-        egui::Color32::from_black_alpha(alpha),
-    );
+    let back = label.expand(2.0);
+    painter.rect_filled(back, 2.0, egui::Color32::from_black_alpha(alpha));
     painter.galley(label.min, galley, color);
+    back
 }
 
 /// 半直線 `from + dir·t`（t ≥ 0）のうち `rect` の中にある部分。無ければ `None`。

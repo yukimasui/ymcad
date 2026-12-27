@@ -94,6 +94,7 @@ pub enum HintSide {
 ///
 /// - `input_box` … 入力欄の枠（カーソル横の `Area`）の、このフレームの矩形
 /// - `attached` … 枠に付属する表示（コマンド候補とエラー）の、このフレームの矩形。無ければ `None`
+/// - `label` … カーソルのそばに描いた値（`回転角 45°`）の、このフレームの矩形。無ければ `None`
 /// - `cursor` … 枠の基準にしたカーソル位置
 /// - `size` … ヒントの大きさ
 /// - `bounds` … 収める領域（キャンバス）
@@ -110,13 +111,14 @@ pub enum HintSide {
 /// 5. どこにも入らなければ出さない
 ///
 /// カーソルのどちら側にあるかは、合わせた矩形でなく入力欄の枠だけで決める（[`far_sides`]）。
-/// どの置き方でも、**領域の内側**にあり、**入力欄の枠・付属の表示・カーソルの周り**
+/// どの置き方でも、**領域の内側**にあり、**入力欄の枠・付属の表示・値・カーソルの周り**
 /// （[`cursor_zone`]）**のどれにも重ならない**ときだけ採る。`last` にまだ置けるなら、先の置き方に
 /// [`RETURN_MARGIN_PX`] だけ余裕ができるまで、そこに残す。
 #[must_use]
 pub fn place_hint(
     input_box: Bounds,
     attached: Option<Bounds>,
+    label: Option<Bounds>,
     cursor: Point,
     size: Size,
     bounds: Bounds,
@@ -139,7 +141,9 @@ pub fn place_hint(
         let opposite_vertical = Point {
             x: fit_into(input_box.left, size.w, bounds.left, bounds.right),
             y: if below {
-                around.top.min(zone.top - LABEL_ROOM_PX) - GAP_PX - size.h
+                // 仮の形を避けて、値がもっと上に出ていることもある。
+                let label_top = label.map_or(zone.top, |l| l.top);
+                around.top.min(zone.top - LABEL_ROOM_PX).min(label_top) - GAP_PX - size.h
             } else {
                 around.bottom + GAP_PX
             },
@@ -156,6 +160,7 @@ pub fn place_hint(
         bounds.contains(r)
             && !r.overlaps(input_box)
             && !attached.is_some_and(|a| r.overlaps(a))
+            && !label.is_some_and(|l| r.overlaps(l))
             && !r.overlaps(zone)
     };
     let roomy = Size {
@@ -211,7 +216,7 @@ mod tests {
     fn below_the_box_normally() {
         let cursor = pt(300.0, 200.0);
         let b = box_at(cursor, BOX);
-        let p = place_hint(b, None, cursor, HINT, CANVAS, None)
+        let p = place_hint(b, None, None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p, pt(b.left, b.bottom + GAP_PX));
@@ -223,7 +228,7 @@ mod tests {
         let cursor = pt(300.0, 650.0);
         let b = box_at(cursor, BOX);
         assert!(b.bottom < cursor.y, "前提: 枠はカーソルの上");
-        let p = place_hint(b, None, cursor, HINT, CANVAS, None)
+        let p = place_hint(b, None, None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p, pt(b.left, b.top - GAP_PX - HINT.h));
@@ -236,7 +241,7 @@ mod tests {
         let cursor = pt(300.0, 700.0 - BOX.h - CURSOR_OFFSET_PX - 10.0);
         let b = box_at(cursor, BOX);
         assert!(b.top > cursor.y, "前提: 枠はカーソルの下");
-        let p = place_hint(b, None, cursor, HINT, CANVAS, None)
+        let p = place_hint(b, None, None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p.x, b.right + GAP_PX, "枠の右");
@@ -249,7 +254,7 @@ mod tests {
         let cursor = pt(950.0, 700.0 - BOX.h - CURSOR_OFFSET_PX - 10.0);
         let b = box_at(cursor, BOX);
         assert!(b.right < cursor.x, "前提: 枠はカーソルの左");
-        let p = place_hint(b, None, cursor, HINT, CANVAS, None)
+        let p = place_hint(b, None, None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p.x, b.left - GAP_PX - HINT.w, "枠の左");
@@ -269,7 +274,7 @@ mod tests {
         let b = Bounds::at(dynamic::place(cursor, size, narrow), size);
         assert!(b.left > cursor.x && b.top > cursor.y, "前提: 枠は右下");
         let hint = Size { w: 380.0, h: 66.0 };
-        let (side, p) = place_hint(b, None, cursor, hint, narrow, None).expect("入る");
+        let (side, p) = place_hint(b, None, None, cursor, hint, narrow, None).expect("入る");
         assert_eq!(side, HintSide::OppositeHorizontal);
         let left = cursor.x - CURSOR_OFFSET_PX - GAP_PX - hint.w;
         assert_eq!(p, pt(left, b.top));
@@ -285,9 +290,17 @@ mod tests {
         };
         let at = |y: f32, size, last| {
             let cursor = pt(300.0, y);
-            place_hint(box_at(cursor, small), None, cursor, size, CANVAS, last)
-                .expect("入る")
-                .0
+            place_hint(
+                box_at(cursor, small),
+                None,
+                None,
+                cursor,
+                size,
+                CANVAS,
+                last,
+            )
+            .expect("入る")
+            .0
         };
         // ちょうど枠の下に入る、いちばん下の高さ。
         let edge = CANVAS.bottom - HINT.h - GAP_PX - small.h - CURSOR_OFFSET_PX;
@@ -315,7 +328,7 @@ mod tests {
         let wide = Size { w: 600.0, h: 50.0 };
         let cursor = pt(500.0, 200.0);
         let b = box_at(cursor, BOX);
-        let p = place_hint(b, None, cursor, wide, CANVAS, None)
+        let p = place_hint(b, None, None, cursor, wide, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p.x + wide.w, CANVAS.right, "右端に寄せる");
@@ -331,7 +344,7 @@ mod tests {
             right: 400.0,
             bottom: CANVAS.bottom - GAP_PX - HINT.h,
         };
-        let p = place_hint(b, None, pt(80.0, 180.0), HINT, CANVAS, None)
+        let p = place_hint(b, None, None, pt(80.0, 180.0), HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p.y + HINT.h, CANVAS.bottom);
@@ -346,7 +359,7 @@ mod tests {
         };
         let cursor = pt(500.0, 300.0);
         assert_eq!(
-            place_hint(box_at(cursor, BOX), None, cursor, huge, CANVAS, None),
+            place_hint(box_at(cursor, BOX), None, None, cursor, huge, CANVAS, None),
             None
         );
 
@@ -358,7 +371,7 @@ mod tests {
             bottom: 690.0,
         };
         assert_eq!(
-            place_hint(big_box, None, pt(5.0, 35.0), HINT, CANVAS, None),
+            place_hint(big_box, None, None, pt(5.0, 35.0), HINT, CANVAS, None),
             None
         );
     }
@@ -378,7 +391,7 @@ mod tests {
                 for bs in boxes {
                     let b = box_at(cursor, bs);
                     for hs in hints {
-                        if let Some((_, p)) = place_hint(b, None, cursor, hs, CANVAS, None) {
+                        if let Some((_, p)) = place_hint(b, None, None, cursor, hs, CANVAS, None) {
                             shown += 1;
                             assert_clear(Bounds::at(p, hs), b, cursor, &format!("{x},{y}"));
                         }
@@ -401,7 +414,7 @@ mod tests {
         let cursor = pt(300.0, 200.0);
         let b = box_at(cursor, small_box);
         let a = Bounds::at(pt(b.left, b.bottom + GAP_PX), list);
-        let p = place_hint(b, Some(a), cursor, HINT, CANVAS, None)
+        let p = place_hint(b, Some(a), None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p, pt(b.left, a.bottom + GAP_PX), "一覧の下");
@@ -410,7 +423,7 @@ mod tests {
         let b = box_at(cursor, small_box);
         assert!(b.bottom < cursor.y, "前提: 枠はカーソルの上");
         let a = Bounds::at(pt(b.left, b.top - GAP_PX - list.h), list);
-        let p = place_hint(b, Some(a), cursor, HINT, CANVAS, None)
+        let p = place_hint(b, Some(a), None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p, pt(b.left, a.top - GAP_PX - HINT.h), "一覧の上");
@@ -426,7 +439,7 @@ mod tests {
         let list = Size { w: 420.0, h: 200.0 };
         let a = Bounds::at(pt(b.left, cursor.y - CURSOR_OFFSET_PX - list.h), list);
         assert!(b.union(a).center().y < cursor.y, "前提: 合わせた中央は上");
-        let p = place_hint(b, Some(a), cursor, HINT, CANVAS, None)
+        let p = place_hint(b, Some(a), None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p, pt(b.left, b.bottom + GAP_PX));
@@ -445,13 +458,13 @@ mod tests {
         };
 
         let a = list(200.0);
-        let p = place_hint(b, Some(a), cursor, HINT, CANVAS, None)
+        let p = place_hint(b, Some(a), None, cursor, HINT, CANVAS, None)
             .expect("入る")
             .1;
         assert_eq!(p, pt(a.right + GAP_PX, a.top), "一覧の右");
 
         let a = list(420.0);
-        let (side, p) = place_hint(b, Some(a), cursor, HINT, CANVAS, None).expect("入る");
+        let (side, p) = place_hint(b, Some(a), None, cursor, HINT, CANVAS, None).expect("入る");
         assert_eq!(side, HintSide::OppositeVertical, "左にも右にも余地が無い");
         let r = Bounds::at(p, HINT);
         assert!(r.bottom <= a.top - GAP_PX && r.bottom <= cursor.y - 40.0);
@@ -479,7 +492,7 @@ mod tests {
                     for ls in lists {
                         let a = Bounds::at(dynamic::place_attached(b, cursor, ls, CANVAS), ls);
                         for hs in hints {
-                            let at = place_hint(b, Some(a), cursor, hs, CANVAS, None);
+                            let at = place_hint(b, Some(a), None, cursor, hs, CANVAS, None);
                             let what = format!("{x},{y} 一覧 {a:?}");
                             let (side, p) = at.unwrap_or_else(|| panic!("{what}: 出ない"));
                             opposite += usize::from(side >= HintSide::OppositeHorizontal);
