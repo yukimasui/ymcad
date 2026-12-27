@@ -343,26 +343,80 @@ fn what_is_lost_by_opening_a_large_part_is_counted() {
     );
 }
 
-/// 展開しない範囲は、本当の範囲を含む。図形が何億でも、すぐに求まる。
-#[test]
-fn the_rough_bounds_hold_everything_without_expanding() {
-    let mut doc = Document::new();
-    let small = tree(&mut doc, vec![line(LayerId::ZERO)], 2);
-    let turned = Placement::new(p(50.0, 70.0), 0.7, 2.0, true).unwrap();
-    add(&mut doc, put(small, turned));
-    add(&mut doc, line(LayerId::ZERO));
-    let rough = |doc: &Document| {
-        let entities = doc.entities().iter().map(|(_, e)| e);
-        rough_bbox(entities, doc.definitions())
-    };
-    let exact = doc.bbox();
-    assert!(rough(&doc).expanded(EPS_LEN).contains_aabb(&exact));
+fn bbox_within(doc: &Document, most: usize) -> Aabb {
+    let entities = doc.entities().iter().map(|(_, e)| e);
+    turned::within(entities, doc.definitions(), most)
+}
 
+fn is_same_box(a: Aabb, b: Aabb) -> bool {
+    a.min.eq_tol(b.min) && a.max.eq_tol(b.max)
+}
+
+/// 展開せずに求めた範囲は、回し・反転・倍率・基点のずれを重ねても、展開して求めたものと同じ。手間の上限を
+/// 超えたら、大きめになるだけで、欠けはしない。
+#[test]
+fn the_bounds_without_expanding_are_the_real_ones() {
     let mut doc = Document::new();
-    assert!(rough(&doc).is_empty());
-    let huge = tree(&mut doc, vec![line(LayerId::ZERO)], 8);
-    add(&mut doc, put(huge, Placement::at(Point2::ORIGIN)));
+    let circle = Geometry::Circle(crate::geom::Circle::new(p(3.0, -2.0), 1.5));
+    let leaf = vec![line(LayerId::ZERO), Entity::new(circle, LayerId::ZERO)];
+    let small = tree(&mut doc, leaf, 2);
+    let outer = [(0.4, 0.5, true), (-1.1, 3.0, false), (2.5, 1.0, true)];
+    let inside = outer.map(|(turn, scale, flipped)| {
+        put(
+            small,
+            Placement::new(p(turn, 9.0), turn, scale, flipped).unwrap(),
+        )
+    });
+    let define = DefineComponent::new("TEST", "外", p(-7.0, 4.0), inside.to_vec());
+    doc.apply(Box::new(define)).unwrap();
+    let whole = doc.definitions().by_name("外").unwrap();
+    for (turn, scale, flipped) in outer {
+        let at = Placement::new(p(50.0 * turn, 70.0), turn, scale, flipped).unwrap();
+        add(&mut doc, put(whole, at));
+    }
+    add(&mut doc, line(LayerId::ZERO));
+    let exact = doc.bbox();
+    let found = bbox_within(&doc, MAX_CONTENTS);
+    assert!(is_same_box(found, exact), "{found:?} / {exact:?}");
+    for most in [0, 5, 50] {
+        let rough = bbox_within(&doc, most);
+        assert!(rough.expanded(EPS_LEN).contains_aabb(&exact), "{most}");
+    }
+    assert!(!is_same_box(bbox_within(&doc, 0), exact), "前提");
+    assert!(bbox_within(&Document::new(), MAX_CONTENTS).is_empty());
+}
+
+/// 横に長い 1000 万個の部品を、斜めに回して入れ、逆に回して戻しても、高さは変わらない。DXF の図面の範囲も同じ。
+#[test]
+fn turning_a_huge_part_and_back_keeps_its_bounds() {
+    let mut doc = Document::new();
+    let mut id = define(&mut doc, "段0", vec![line(LayerId::ZERO)]);
+    let mut step = 2.0;
+    for level in 1..=7 {
+        let ten = (0..10).map(|n| put(id, Placement::at(p(f64::from(n) * step, 0.0))));
+        let ten = ten.collect();
+        id = define(&mut doc, &format!("段{level}"), ten);
+        step *= 10.0;
+    }
+    let turn = |turn| Placement::new(Point2::ORIGIN, turn, 1.0, false).unwrap();
+    let tilted = define(&mut doc, "斜め", vec![put(id, turn(0.8))]);
+    add(&mut doc, put(tilted, turn(-0.8)));
+
     let start = std::time::Instant::now();
-    assert!(rough(&doc).max.x > 1e8);
+    let bbox = bbox_within(&doc, MAX_CONTENTS);
+    let right = 2.0 * 9_999_999.0 + 1.0;
+    let real = Aabb::new(Point2::ORIGIN, p(right, 1.0));
+    // 1000 万の長さを回して戻すと、計算の誤差が長さに比例して出る。
+    assert!((bbox.min - real.min).len() < 0.001, "{bbox:?}");
+    assert!((bbox.max - real.max).len() < 0.001, "{bbox:?}");
     assert!(start.elapsed() < Duration::from_secs(1));
+
+    let text = crate::dxf::write::write_to_string(&doc).text;
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let height = |name| {
+        let at = lines.iter().position(|l| *l == name).unwrap();
+        lines[at + 4].parse::<f64>().unwrap()
+    };
+    assert!(height("$EXTMIN").abs() < 0.001);
+    assert!((height("$EXTMAX") - 1.0).abs() < 0.001);
 }

@@ -26,7 +26,7 @@ use std::path::Path;
 use super::encoding::CodePage;
 use super::{rad_to_deg, ACAD_VERSION};
 use crate::command::paste::expanded_weight;
-use crate::component::{rough_bbox, MAX_CONTENTS};
+use crate::component::{bbox_without_expanding, MAX_CONTENTS};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
@@ -473,10 +473,11 @@ fn losses(doc: &Document, names: &Names, handles: &Handles) -> Vec<String> {
 /// 図面を DXF R12（AC1009）として書き出す。
 #[must_use]
 pub fn write_to_string(doc: &Document) -> WriteReport {
-    // 作図線の長さを決めるだけなので、重い図面では、部品の中身を展開せずに求めた、大きめの範囲で済ませる。
+    // 図面の範囲（`$EXTMIN`・`$EXTMAX`）・線種の刻み（`$LTSCALE`）・作図線の長さに使う。重い図面では、部品の中身を
+    // 展開せずに求める。1 つずつ開くと、100 万個ごとに 1 秒かかる。
     let bbox = match expanded_weight(doc, MAX_CONTENTS) {
         Some(_) => doc.bbox(),
-        None => rough_bbox(doc.entities().iter().map(|(_, e)| e), doc.definitions()),
+        None => bbox_without_expanding(doc.entities().iter().map(|(_, e)| e), doc.definitions()),
     };
     let blocks = Blocks::new(doc);
     let names = Names::new(doc, &blocks);

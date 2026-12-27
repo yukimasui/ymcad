@@ -536,4 +536,19 @@ mod tests {
         // ふつうの重ね方では、やめない。
         assert!(Blocks::new(&turned(2)).losses().is_none());
     }
+
+    /// 途中でやめたことは、書き出した結果の知らせに載る。
+    #[test]
+    fn giving_up_is_told_in_the_report() {
+        let told = |levels| {
+            let doc = turned(levels);
+            let losses = Blocks::new(&doc).losses();
+            let warnings = super::super::write_to_string(&doc).warnings;
+            (
+                losses.is_some(),
+                losses.is_some_and(|l| warnings.contains(&l)),
+            )
+        };
+        assert_eq!(told(12), (true, true));
+    }
 }

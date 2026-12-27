@@ -214,22 +214,6 @@ pub(super) fn frame(
         .collect()
 }
 
-/// `entities` を全部含む範囲。中身を展開しないので、図形の多い図面でもすぐに求まる。
-///
-/// 作図線は数えない。部品を回して置いていれば、少し大きめになる（[`frame`]）。
-pub(crate) fn rough_bbox<'e>(
-    entities: impl Iterator<Item = &'e Entity>,
-    defs: &DefinitionTable,
-) -> Aabb {
-    let keeps = |_: &Entity| true;
-    let mut extents = Extents::new(defs, &keeps);
-    entities.fold(Aabb::EMPTY, |all, entity| match &entity.geom {
-        Geometry::Xline(_) => all,
-        Geometry::Instance(inst) => extents.placed(inst, 0).map_or(all, |b| all.union(b)),
-        geom => all.union(geom.bbox(defs)),
-    })
-}
-
 /// 定義の中身の範囲。
 struct Extents<'a, F> {
     defs: &'a DefinitionTable,
@@ -304,6 +288,9 @@ fn key_of(overrides: &BTreeMap<String, Value>) -> String {
         format!("{overrides:?}")
     }
 }
+
+mod turned;
+pub(crate) use turned::bbox_without_expanding;
 
 #[cfg(test)]
 mod tests;
