@@ -1,7 +1,8 @@
 //! コンポーネントは、置く前に、置かれる形が見えること（Issue #142）。
 
 use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetLayerProperties};
-use cad_core::component::shown_parts;
+use cad_core::component::{shown_parts, Instance, Placement};
+use cad_core::expr::Value;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, Vec2};
 use cad_core::{AciColor, Entity, Geometry, LayerId};
@@ -480,4 +481,35 @@ fn a_heavy_part_is_expanded_only_once() {
     type_text(&mut h, "3");
     assert_eq!(lines_in_bulk(&h), 10_000);
     assert_eq!(h.state().resolved.expanded, 1);
+}
+
+/// 値の違う同じ部品をまとめて動かしても、中身を展開するのは値ごとに 1 回だけ（Issue #149）。
+#[test]
+fn parts_with_different_values_are_expanded_once_each() {
+    let mut h = drawing(true);
+    let doc = &mut h.state_mut().doc;
+    let define = DefineComponent::new(
+        "COMPONENT",
+        "棚",
+        Point2::ORIGIN,
+        vec![line(1.0, LayerId::ZERO)],
+    );
+    doc.apply(Box::new(define)).expect("定義");
+    let id = doc.definitions().by_name("棚").expect("ある");
+    let shelves = [300.0, 450.0, 300.0].map(|width| {
+        let mut shelf = Instance::new(id, Placement::at(Point2::new(width, 0.0)));
+        shelf
+            .overrides
+            .insert("幅".to_owned(), Value::Number(width));
+        shelf
+    });
+    let app = h.state_mut();
+    for i in 0..5_u8 {
+        for shelf in &shelves {
+            let mut moved = shelf.clone();
+            moved.placement.origin.x += f64::from(i);
+            assert_eq!(app.resolved.placed(&moved, &app.doc).count(), 1);
+        }
+    }
+    assert_eq!(app.resolved.expanded, 2);
 }

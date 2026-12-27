@@ -22,25 +22,16 @@
 //!
 //! [`SpatialIndex`]: cad_core::snap::index::SpatialIndex
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::parallel;
 use crate::render::{HatchShapes, Layer};
 use cad_core::component::{
     self, DefinitionId, DefinitionTable, Instance, Look, Placement, ShownPart,
 };
-use cad_core::expr::Value;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::layer::{LayerTable, LineType};
 use cad_core::{AciColor, Document, Entity, EntityId, Geometry};
-
-/// まだ図面に無いインスタンスの、見えている中身。基点を原点に、等倍・回転なしで置いたときの座標。
-#[derive(Debug)]
-struct Loose {
-    /// 中身の形を決める、パラメータの上書き。
-    overrides: BTreeMap<String, Value>,
-    parts: Vec<Geometry>,
-}
 
 /// 見えている中身のキャッシュ。
 #[derive(Debug, Default)]
@@ -62,8 +53,9 @@ pub struct ResolvedInstances {
     pub(crate) drawn: usize,
     /// 塗りを描くための形。
     hatch_shapes: HatchShapes,
-    /// 仮の形にする定義 → 見えている中身。
-    loose: HashMap<DefinitionId, Loose>,
+    /// まだ図面に無いインスタンスの、定義とパラメータの上書き → 見えている中身。基点を原点に、等倍・回転なしで
+    /// 置いたときの座標。上書きは比べるだけなので、書き出した文字列で持つ（値の `f64` は、そのままでは引けない）。
+    loose: HashMap<(DefinitionId, String), Vec<Geometry>>,
     /// `loose` の中身を展開した回数（テスト用）。
     #[cfg(test)]
     pub(crate) expanded: usize,
@@ -203,15 +195,15 @@ impl ResolvedInstances {
 
     /// まだ図面に無いインスタンス `inst` の、見えている中身。`inst` は、見えているレイヤに置くものとする。
     ///
-    /// 展開は、同じ版の図面で同じ定義なら 1 回だけ。仮の形は、カーソルが動くたびに描き直すため。
+    /// 展開は、同じ版の図面で同じ定義・同じ値なら 1 回だけ。仮の形は、カーソルが動くたびに描き直すため。
     pub fn placed<'a>(
         &'a mut self,
         inst: &'a Instance,
         doc: &Document,
     ) -> impl Iterator<Item = Geometry> + 'a {
         self.refresh(doc);
-        let known = self.loose.get(&inst.definition);
-        if known.is_none_or(|loose| loose.overrides != inst.overrides) {
+        let key = (inst.definition, format!("{:?}", inst.overrides));
+        if !self.loose.contains_key(&key) {
             // 色は仮の形の色で描くので、何でもよい。
             let look = Look {
                 color: AciColor::WHITE,
@@ -222,18 +214,13 @@ impl ResolvedInstances {
             let (defs, layers) = (doc.definitions(), doc.layers());
             let parts = component::shown_contents(&unplaced, look, defs, layers);
             let parts = parts.into_iter().map(|part| part.geom.into_owned());
-            let loose = Loose {
-                overrides: unplaced.overrides,
-                parts: parts.collect(),
-            };
-            self.loose.insert(inst.definition, loose);
+            self.loose.insert(key.clone(), parts.collect());
             #[cfg(test)]
             {
                 self.expanded += 1;
             }
         }
-        let parts = &self.loose[&inst.definition].parts;
-        parts
+        self.loose[&key]
             .iter()
             .map(|geom| component::place(geom, Point2::ORIGIN, inst.placement))
     }
