@@ -504,6 +504,49 @@ fn an_opened_drawing_is_drawn_on_the_gpu() {
     }
 }
 
+/// MOVE と COPY の仮の形を GPU に置いて動かすのは、写しを作るのと同じ量だけ動かすとき。終われば捨てる。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn a_large_selection_is_moved_on_the_gpu() {
+    let state = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let mut h = app();
+    assert!(h.state_mut().use_gpu(&state));
+    replace(&mut h, drawing(Contents::Mixed, 2_500, 5));
+    settle(&mut h);
+    let is_moving = |h: &mut Harness<'_, CadApp>| {
+        let resolved = &mut h.state_mut().resolved;
+        let moving = resolved.take_moving();
+        let is_shown = moving.is_shown();
+        resolved.put_moving(moving);
+        is_shown
+    };
+    for name in ["MOVE", "COPY"] {
+        select_all(&mut h);
+        command(&mut h, name);
+        frame(&mut h, moved(wander(1)));
+        assert!(!is_moving(&mut h), "{name}: 基点がまだ無い");
+        super::click(&mut h, wander(0));
+        frame(&mut h, moved(wander(9)));
+        assert!(is_moving(&mut h), "{name}");
+        let app = h.state();
+        let at = app.cursor_model;
+        let by = app.session.moves_selection_by(at).expect("動かしている");
+        let ids = app.session.selection.iter();
+        let shapes = ids.filter_map(|id| app.doc.entities().get(id));
+        let shapes: Vec<_> = shapes.map(|e| e.geom.translated(by)).collect();
+        assert!(app.session.preview(at, &app.doc) == shapes, "{name}");
+        if name == "COPY" {
+            // 等間隔に並べる途中は、いくつもの写しを見せる。
+            type_text(&mut h, "A");
+            frame(&mut h, key(Key::Enter));
+            frame(&mut h, moved(wander(12)));
+            assert!(!is_moving(&mut h));
+        }
+        escape(&mut h);
+        assert!(!is_moving(&mut h), "{name}: やめた後も持っている");
+    }
+}
+
 /// 表を出すだけで、何も確かめない。
 #[test]
 #[ignore = "測る道具。release で流す"]

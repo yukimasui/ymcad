@@ -19,7 +19,7 @@ use cad_core::{Document, EntityId, Geometry};
 /// 1 度に手分けする塗りの数。
 const HATCHES_AT_ONCE: usize = 256;
 /// 塗りは 1 つずつが重いので、少しずつ受け持つ。
-const HATCH_CHUNK: usize = 16;
+const HATCH_CHUNK: usize = 64;
 /// GPU に置く模様の線の数の合計の上限（40MB）。超えた塗りは、今までの描き方で描く。
 const MOST_PATTERN_LINES: usize = 1_000_000;
 
@@ -211,6 +211,7 @@ impl Unfinished {
                 &area,
                 HATCHES_AT_ONCE,
                 from.doc,
+                |id| from.sheet.shows(id),
             );
             let made = if hatched.is_empty() {
                 let most = if until.is_some() {
@@ -219,7 +220,9 @@ impl Unfinished {
                     usize::MAX
                 };
                 let kind = HatchedOrLines::Lines;
-                let seen = resolved.seen_from(kind, &mut self.lines, &area, most, from.doc);
+                let seen = resolved.seen_from(kind, &mut self.lines, &area, most, from.doc, |id| {
+                    from.sheet.shows(id)
+                });
                 self.is_done = seen.len() < most;
                 self.place_lines(from.sheet, resolved, &seen)
             } else {

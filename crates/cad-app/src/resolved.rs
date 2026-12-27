@@ -62,6 +62,8 @@ pub struct ResolvedInstances {
     gpu: Option<Arc<Gpu>>,
     /// 図面を GPU に置いたもの。
     on_gpu: GpuDrawing,
+    /// 動かしている途中の図形を GPU に置いたもの。
+    moving: GpuDrawing,
     /// `layer` を作った回数（テスト用）。
     #[cfg(test)]
     pub(crate) drawn: usize,
@@ -176,6 +178,7 @@ impl ResolvedInstances {
     pub fn use_gpu(&mut self, gpu: Option<Arc<Gpu>>) {
         self.gpu = gpu;
         self.on_gpu = GpuDrawing::default();
+        self.drop_moving();
     }
 
     /// GPU で描くための用意。
@@ -199,8 +202,23 @@ impl ResolvedInstances {
         self.on_gpu = drawing;
     }
 
-    /// 見えている図形を `next` 番目から順に見て、`area` に掛かるものを、`most` 個まで集める。`next` は、次に見る
-    /// 番号になる。番号は、図面が変わるまで同じ図形を指す。
+    /// 動かしている途中の図形を GPU に置いたものを取り出す。描き終えたら [`Self::put_moving`] で返す。
+    pub fn take_moving(&mut self) -> GpuDrawing {
+        std::mem::take(&mut self.moving)
+    }
+
+    /// [`Self::take_moving`] で取り出したものを返す。
+    pub fn put_moving(&mut self, drawing: GpuDrawing) {
+        self.moving = drawing;
+    }
+
+    /// 動かし終えた。
+    pub fn drop_moving(&mut self) {
+        self.moving = GpuDrawing::default();
+    }
+
+    /// 見えている図形を `next` 番目から順に見て、`area` に掛かって `is_shown` のものを、`most` 個まで集める。
+    /// `next` は、次に見る番号になる。番号は、図面が変わるまで同じ図形を指す。
     pub fn seen_from<'a>(
         &self,
         kind: HatchedOrLines,
@@ -208,6 +226,7 @@ impl ResolvedInstances {
         area: &Aabb,
         most: usize,
         doc: &'a Document,
+        is_shown: impl Fn(EntityId) -> bool,
     ) -> Vec<Seen<'a>> {
         let list = match kind {
             HatchedOrLines::Hatched => &self.hatched,
@@ -216,8 +235,7 @@ impl ResolvedInstances {
         let mut seen = Vec::new();
         while let Some((id, bounds)) = list.get(*next).filter(|_| seen.len() < most) {
             *next += 1;
-            if let Some(entity) = area
-                .intersects(bounds)
+            if let Some(entity) = (area.intersects(bounds) && is_shown(*id))
                 .then(|| doc.entities().get(*id))
                 .flatten()
             {
@@ -262,6 +280,7 @@ impl ResolvedInstances {
         self.hatch_shapes.clear();
         self.layer = None;
         self.on_gpu = GpuDrawing::default();
+        self.drop_moving();
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         let entities: Vec<_> = doc.entities().iter().collect();

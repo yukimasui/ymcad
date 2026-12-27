@@ -1332,10 +1332,25 @@ impl CadApp {
         } else if self.typed_at != pointer || ui.input(has_typed) {
             self.typed_at = None;
         }
-        let preview = if self.typed_at.is_some() {
+        let at = self.cursor_model.or(shown_at);
+        let moved_by = self.session.moves_selection_by(at);
+        let is_moving = moved_by.is_some_and(|by| {
+            let selection = &self.session.selection;
+            render::draw_moving(
+                &painter,
+                &self.viewport,
+                &self.doc,
+                selection,
+                by,
+                &mut self.resolved,
+            )
+        });
+        if moved_by.is_none() {
+            self.resolved.drop_moving();
+        }
+        let preview = if self.typed_at.is_some() || is_moving {
             Vec::new()
         } else {
-            let at = self.cursor_model.or(shown_at);
             let shown = self.session.try_preview(at, &self.doc);
             shown.unwrap_or_else(|why| {
                 too_large = Some(why);

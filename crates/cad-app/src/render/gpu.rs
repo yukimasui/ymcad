@@ -35,6 +35,8 @@ pub use points::{Pen, Points, Shade, When, Width};
 const SLICE: Duration = Duration::from_millis(4);
 /// 1 度に手分けする図形の数。
 const LINES_AT_ONCE: usize = 8_000;
+/// 動かしている図形がこれより少なければ、GPU に置かない。置く手間のほうが高くつく（`render::draw_moving`）。
+const MANY_MOVING: usize = 2_000;
 /// 曲線を、作ったときの倍率の何倍の細かさで割っておくか。
 const ZOOM_ROOM: f64 = 2.0;
 /// 作ったときの倍率の、この倍まで拡大・縮小しても描ける。[`ZOOM_ROOM`] を超えると、曲線が少し粗く見える。
@@ -79,6 +81,7 @@ pub struct Gpu {
     zoom_room: f64,
     slice: Duration,
     at_once: usize,
+    pub many_moving: usize,
 }
 
 impl Gpu {
@@ -201,6 +204,7 @@ impl Gpu {
             zoom_room: ZOOM_ROOM,
             slice: SLICE,
             at_once: LINES_AT_ONCE,
+            many_moving: MANY_MOVING,
         }
     }
 

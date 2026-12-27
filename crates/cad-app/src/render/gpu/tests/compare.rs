@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 
 use super::super::Gpu;
 use crate::editing::EditSession;
-use crate::render::draw_entities;
+use crate::render::{draw_entities, draw_moving, draw_preview};
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::drawings::{drawing, side, Contents};
@@ -36,6 +36,8 @@ pub struct Scene {
     pub selection: Selection,
     pub background: egui::Color32,
     editing: Option<EditSession>,
+    /// 選んだ図形を動かしている途中の、動かした量。
+    pub moved_by: Option<Vec2>,
 }
 
 impl Scene {
@@ -48,6 +50,7 @@ impl Scene {
             selection: Selection::new(),
             background: egui::Color32::from_gray(10),
             editing: None,
+            moved_by: None,
         }
     }
 }
@@ -143,8 +146,14 @@ impl Both {
     pub fn tuned(doc: Document, pixels_per_point: f32, change: impl FnOnce(&mut Gpu)) -> Self {
         let state = render_state();
         let gpu = Gpu::tuned(&state, change);
-        let coarse = Gpu::tuned(&state, |gpu| gpu.zoom_room = 1.0);
-        let fine = Gpu::tuned(&state, |gpu| gpu.zoom_room = 64.0);
+        let coarse = Gpu::tuned(&state, |gpu| {
+            gpu.zoom_room = 1.0;
+            gpu.many_moving = 1;
+        });
+        let fine = Gpu::tuned(&state, |gpu| {
+            gpu.zoom_room = 64.0;
+            gpu.many_moving = 1;
+        });
         let shared = Rc::new(RefCell::new(Shared {
             doc,
             scene: Scene::new(Point2::ORIGIN, 1.0),
@@ -170,6 +179,16 @@ impl Both {
                     scene.editing.as_ref(),
                     background,
                 );
+                let selection = &scene.selection;
+                let Some(by) = scene.moved_by else {
+                    kept.drop_moving();
+                    return;
+                };
+                if !draw_moving(&painter, &scene.vp, doc, selection, by, kept) {
+                    let moved = selection.iter().filter_map(|id| doc.entities().get(id));
+                    let moved: Vec<_> = moved.map(|e| e.geom.translated(by)).collect();
+                    draw_preview(&painter, &scene.vp, doc, &moved, kept);
+                }
             });
         Self {
             harness,
@@ -618,6 +637,42 @@ fn annotations_on_the_gpu_look_the_same() {
         let mut scene = Scene::new(Point2::new(560.3, 235.1), 0.7);
         scene.editing = Some(session.expect("入れる"));
         both.compare(scene, &format!("editing_{pixels_per_point}"));
+    }
+}
+
+/// 選んだ図形を動かしている間の仮の形も、写しを 1 つずつ描いたものと同じに見える。動かす間は、点を作り直さない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn moving_shapes_on_the_gpu_look_the_same() {
+    for pixels_per_point in [1.0, 1.25] {
+        let doc = all_annotations();
+        let every_other: Vec<_> = doc.entities().ids().step_by(2).collect();
+        let mut both = Both::tuned(doc, pixels_per_point, |gpu| gpu.many_moving = 1);
+        let mut scene = Scene::new(Point2::new(560.3, 235.1), 0.7);
+        every_other.iter().for_each(|id| {
+            scene.selection.insert(*id);
+        });
+        for by in [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(33.4, -21.7),
+            Vec2::new(-400.2, 90.0),
+        ] {
+            scene.moved_by = Some(by);
+            both.compare(
+                scene.clone(),
+                &format!("moving_{pixels_per_point}_{}", by.x),
+            );
+        }
+        both.draw(Way::Real);
+        for step in 0..5_u8 {
+            let by = Vec2::new(f64::from(step) * 20.0, 5.0);
+            both.shared.borrow_mut().scene.moved_by = Some(by);
+            both.draw(Way::Real);
+        }
+        let mut shared = both.shared.borrow_mut();
+        let moving = shared.kept.take_moving();
+        assert!(moving.is_shown());
+        assert_eq!(moving.made, (1, 0));
     }
 }
 

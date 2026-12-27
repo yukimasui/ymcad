@@ -14,7 +14,7 @@ use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, Look};
-use cad_core::geom::{Aabb, Hatch, Line, Point2, Polyline, Segment};
+use cad_core::geom::{Aabb, Hatch, Line, Point2, Polyline, Segment, Vec2};
 use cad_core::layer::{AciColor, LayerTable, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry};
@@ -372,6 +372,8 @@ struct Sheet<'a> {
     selected: &'a BTreeMap<EntityId, u64>,
     editing: Option<&'a EditSession>,
     background: egui::Color32,
+    /// 選んだ図形だけを、仮の形として描くか（[`draw_moving`]）。
+    is_moving: bool,
 }
 
 impl<'a> Sheet<'a> {
@@ -391,7 +393,13 @@ impl<'a> Sheet<'a> {
             selected: selection.ids(),
             editing,
             background,
+            is_moving: false,
         }
+    }
+
+    /// 描く図形か。
+    fn shows(&self, id: EntityId) -> bool {
+        !self.is_moving || self.selected.contains_key(&id)
     }
 
     /// `seen` の塗りのほかの全部を、GPU に渡す点の並びにする。
@@ -403,7 +411,11 @@ impl<'a> Sheet<'a> {
             for (geom, look) in resolved.shown(*id, entity, self.layers) {
                 let color = self.stroke_of(&mut palette, *id, look).color;
                 let pen = Pen {
-                    linetype: look.linetype,
+                    linetype: if self.is_moving {
+                        LineType::Continuous
+                    } else {
+                        look.linetype
+                    },
                     ..Pen::solid(color, width)
                 };
                 points.geometry(geom, pen);
@@ -412,7 +424,7 @@ impl<'a> Sheet<'a> {
     }
 
     fn width_of(&self, id: EntityId) -> Width {
-        if self.selected.contains_key(&id) {
+        if self.selected.contains_key(&id) && !self.is_moving {
             Width::Selected
         } else {
             Width::Normal
@@ -421,8 +433,13 @@ impl<'a> Sheet<'a> {
 
     /// 選んだ塗りの縁の線。
     fn outline_of(&self, id: EntityId) -> Option<Pen> {
+        let color = if self.is_moving {
+            PREVIEW_COLOR
+        } else {
+            SELECTED_COLOR
+        };
         let is_selected = self.selected.contains_key(&id);
-        is_selected.then(|| Pen::solid(SELECTED_COLOR, Width::Selected))
+        is_selected.then(|| Pen::solid(color, self.width_of(id)))
     }
 
     /// `seen` の中の塗りを、図形の中の番号・色と一緒に `f` へ渡す。
@@ -457,6 +474,9 @@ impl<'a> Sheet<'a> {
     }
 
     fn stroke_of(&self, palette: &mut Palette, id: EntityId, look: Look) -> egui::Stroke {
+        if self.is_moving {
+            return egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+        }
         if self.selected.contains_key(&id) {
             return egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR);
         }
@@ -593,6 +613,53 @@ pub fn draw_preview(
     }
     draw_loose_lines(painter, vp, &waiting);
     resolved.put_hatch_shapes(shapes);
+}
+
+/// 選んだ図形を `by` だけ動かした仮の形を、GPU に置いて描く。何万個でも、動かす間は変換の値を渡すだけ。
+///
+/// 絵は、動かした図形を [`draw_preview`] に渡したものと同じ。図形が少ないか、GPU で描けなければ、何も描かずに
+/// `false`。
+pub fn draw_moving(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    doc: &Document,
+    selection: &Selection,
+    by: Vec2,
+    resolved: &mut ResolvedInstances,
+) -> bool {
+    let gpu = resolved
+        .gpu()
+        .filter(|gpu| selection.len() >= gpu.many_moving);
+    let Some(gpu) = gpu.filter(|_| !vp.visible_model_rect().is_empty()) else {
+        resolved.drop_moving();
+        return false;
+    };
+    resolved.refresh(doc);
+    // 図形を動かす代わりに、見る所を逆に動かす。
+    let mut vp = *vp;
+    vp.look_at(vp.center() - by, vp.scale());
+    let background = egui::Color32::TRANSPARENT;
+    let key = LayerKey {
+        viewport: vp,
+        selection: selection.revision(),
+        is_editing: false,
+        hidden: resolved.hidden(),
+        background,
+        ink: InkOptions::of(painter),
+    };
+    let sheet = Sheet {
+        is_moving: true,
+        ..Sheet::new(doc, &vp, selection, None, background)
+    };
+    let source = gpu::Source {
+        gpu: &gpu,
+        sheet: &sheet,
+        doc,
+    };
+    let mut drawing = resolved.take_moving();
+    let is_drawn = drawing.draw(source, resolved, painter, &key);
+    resolved.put_moving(drawing);
+    is_drawn
 }
 
 /// 仮の形の線を描く。

@@ -46,7 +46,7 @@ use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
 use cad_core::dimension::TextPlace;
-use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
+use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2, Vec2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
@@ -572,6 +572,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         Vec::new()
+    }
+
+    /// ラバーバンドが、選択中の図形を平行移動しただけのものなら、その量。何万個もの写しを毎コマ作らずに済む
+    /// （[`crate::render::draw_moving`]）。
+    fn moves_selection_by(&self, _cursor: Point2) -> Option<Vec2> {
+        None
     }
 
     /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。
