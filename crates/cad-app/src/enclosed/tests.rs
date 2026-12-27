@@ -1,6 +1,7 @@
 //! 囲まれた所の使い回しと、待ち方。
 
-use cad_core::command::AddEntities;
+use cad_core::command::{AddEntities, DefineComponent};
+use cad_core::component::{Instance, Placement};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, Polyline};
 use cad_core::{Document, Entity, Geometry, LayerId};
@@ -49,6 +50,28 @@ fn the_region_is_searched_again_only_when_needed() {
     assert!(enclosed.under_cursor().is_none());
     enclosed.follow(None, &doc, 0.0);
     assert!(enclosed.under_cursor().is_none());
+}
+
+/// 中身が多すぎる部品の枠は、囲む線にしない（ADR-0093）。図面に無い対角線で、部屋が分かれてしまう。
+#[test]
+fn the_frame_of_a_heavy_part_is_not_a_wall() {
+    let mut doc = room();
+    let line = Geometry::Line(Line::new(p(0.0, 0.0), p(100.0, 100.0)));
+    let mut contents = vec![Entity::new(line, LayerId::ZERO); 10];
+    for level in 0..7 {
+        let name = format!("段{level}");
+        let define = DefineComponent::new("TEST", &*name, Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name(&name).expect("ある");
+        let part = Geometry::Instance(Instance::new(def, Placement::at(Point2::ORIGIN)));
+        contents = vec![Entity::new(part, LayerId::ZERO); 10];
+    }
+    let part = contents.remove(0);
+    doc.apply(Box::new(AddEntities::one("TEST", part)))
+        .expect("配置");
+    let enclosed = Enclosed::default();
+    enclosed.follow(Some(p(60.0, 30.0)), &doc, 0.0);
+    assert!(shown_area(&enclosed).is_some_and(|a| eq_len(a, 10_000.0)));
 }
 
 /// 前に長くかかった図面では、カーソルが止まるまで探さない。

@@ -34,6 +34,10 @@ impl CutEdges {
         let mut parts = Vec::with_capacity(entities.len());
         for (id, entity) in entities.iter() {
             for part in shown_parts(entity, defs, layers, limit) {
+                // 多すぎる中身の代わりの枠も、図面にある線ではない（ADR-0093）。
+                if part.is_frame {
+                    continue;
+                }
                 // 文字・寸法・塗りを境目にしない。字の線や寸法補助線、塗りの下に隠れた縁で切れると、
                 // 何で切れたのか分からない。
                 if matches!(

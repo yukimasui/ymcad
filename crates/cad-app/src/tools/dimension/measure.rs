@@ -250,6 +250,8 @@ fn nearest_segment(segments: impl Iterator<Item = Segment>, at: Point2) -> Optio
 }
 
 /// `entity` の `at` の所で測るもの。コンポーネントの配置では、中身のいちばん近い図形。
+///
+/// 多すぎる中身の代わりの枠は測らない（ADR-0093）。図面に無い線の長さが、部品の寸法として残る。
 pub(super) fn target_of(doc: &Document, entity: &Entity, at: Point2) -> Option<Target> {
     let defs = doc.definitions();
     // カーソルが動くたびに来るので、要るときだけ数える。
@@ -258,6 +260,7 @@ pub(super) fn target_of(doc: &Document, entity: &Entity, at: Point2) -> Option<T
         _ => FrameLimit::default(),
     };
     shown_parts(entity, defs, doc.layers(), limit)
+        .filter(|part| !part.is_frame)
         .filter_map(|part| {
             Some((
                 part.geom.dist_to(defs, at),

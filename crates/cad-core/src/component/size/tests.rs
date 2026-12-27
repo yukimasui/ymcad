@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use super::*;
-use crate::command::{AddEntities, AddLayer, DefineComponent, ExplodeEntities, SetLayerProperties};
+use crate::command::{
+    AddEntities, AddLayer, CutEdges, DefineComponent, ExplodeEntities, SetLayerProperties,
+};
 use crate::component::{
     count_lost, count_shapes, is_hidden, is_shown_as_frame, is_too_large, resolve, shown_parts,
     Placement,
@@ -202,8 +204,8 @@ fn the_total_of_a_drawing_is_limited_too() {
     assert_eq!(framed(&[(pair, 1_500_000)]), [false, true, true, true]);
 }
 
-/// 100 万個の部品が 10 個並ぶ図面（1000 万個の部品の中へ入った状態）。描く・範囲・スナップの
-/// どれも同じ枠を見て、展開しない。
+/// 100 万個の部品が 10 個並ぶ図面（1000 万個の部品の中へ入った状態）。描く・範囲・スナップ・切る境目の
+/// どれも同じ枠を見て、展開しない。枠は、スナップできるが、切る境目にはならない。
 #[test]
 fn ten_parts_of_a_million_are_frames_everywhere() {
     let mut doc = Document::new();
@@ -213,7 +215,7 @@ fn ten_parts_of_a_million_are_frames_everywhere() {
     doc.apply(Box::new(AddEntities::many("TEST", parts)))
         .unwrap();
     let ids: Vec<_> = doc.entities().ids().collect();
-    add(&mut doc, line(LayerId::ZERO));
+    let edge = add(&mut doc, line(LayerId::ZERO));
     let start = std::time::Instant::now();
 
     let limit = doc.frame_limit();
@@ -238,6 +240,9 @@ fn ten_parts_of_a_million_are_frames_everywhere() {
     };
     let snapped = detect_best(&doc, &index, &query).map(|c| (c.kind, c.point));
     assert_eq!(snapped, Some((SnapKind::Endpoint, corner)));
+    let edges = CutEdges::of(&doc);
+    assert_eq!(edges.except(edge).count(), 0, "枠で切らない");
+    assert_eq!(edges.except(ids[0]).count(), 1);
 
     // 一度に全部は分解できない。
     let before = doc.entities().len();

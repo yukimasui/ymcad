@@ -9,7 +9,7 @@ use egui_kittest::Harness;
 
 use super::file_dialog::{ctrl, lines_of};
 use super::open_file::open;
-use super::redo_ids::{enter_edit, run};
+use super::redo_ids::{click_model, enter_edit, run};
 use super::{app, lines, press, CadApp};
 use crate::cmdline::LineKind;
 use crate::test_util::{average_time, TempDir};
@@ -191,6 +191,24 @@ fn parts_that_are_too_many_together_become_frames() {
     let errors = lines_of(&h, LineKind::Error).join("\n");
     assert!(errors.contains("何回かに分けて分解"), "{errors}");
     assert_eq!(h.state().doc.entities().len(), 10);
+}
+
+/// 寸法を付ける図形としては、枠を指せない。図面に無い線の長さが、寸法として残る。
+#[test]
+fn a_frame_is_not_measured() {
+    let dir = TempDir::new("huge_parts_dim");
+    let path = dir.join("1億.dxf");
+    write_tree(&path, 8);
+    let mut h = app();
+    open(&mut h, &path);
+    press(&mut h, egui::Key::Escape);
+    // 対角線の上で、端も中点も交点も無い所。
+    let b = h.state().doc.shown_bbox();
+    let on_diagonal = b.min + (b.max - b.min) * 0.3;
+    run(&mut h, "DIMALIGNED");
+    click_model(&mut h, on_diagonal);
+    run(&mut h, "0,-1000");
+    assert_eq!(h.state().doc.entities().len(), 1, "寸法は増えない");
 }
 
 /// 上限までの部品は、これまでどおり中身を見せる。
