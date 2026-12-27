@@ -385,6 +385,8 @@ struct Marks {
     corners: Vec<Option<Corner>>,
     /// 配置の中身。ばらばらの線でできた角を探すのに使う。
     parts: Vec<Geometry>,
+    /// 中身が多すぎて、代わりに枠を見ている配置か（ADR-0093）。
+    is_frame: bool,
 }
 
 impl Marks {
@@ -423,7 +425,8 @@ impl Marks {
                 }
             }
             Geometry::Instance(i) => {
-                let parts = resolve_within(i, defs.defs, defs.limit);
+                let (parts, is_frame) = resolve_within(i, defs.defs, defs.limit);
+                self.is_frame = is_frame;
                 self.add_parts(i.placement.origin, parts, defs);
             }
             Geometry::Xline(_)
@@ -477,9 +480,14 @@ type Circles = ((Point2, f64), Option<(Point2, f64)>);
 
 impl Change {
     /// `keeps_parts` は、点の並びが前と同じか。違えば、同じ場所に残っている点だけを、動かなかったとみなす。
+    ///
+    /// 片方だけが枠なら、どの点がどこへ行ったかは分からない。何も変わらなかったことにして、寸法を動かさない。
     fn between(old: &Marks, new: &Marks, keeps_parts: bool) -> Self {
         let sizes = |m: &Marks| (m.points.len(), m.circles.len(), m.parts.len());
         let mut change = Self::default();
+        if old.is_frame != new.is_frame {
+            return change;
+        }
         if keeps_parts && sizes(old) == sizes(new) {
             let points = || old.points.iter().zip(&new.points);
             let shift = points().next().map_or(Vec2::ZERO, |(o, n)| n.0 - o.0);

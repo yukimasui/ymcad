@@ -182,3 +182,34 @@ fn leaving_a_frame_does_not_open_its_contents() {
     assert_eq!(left_behind.load(Ordering::Relaxed), 0);
     assert!(start.elapsed() < Duration::from_secs(2));
 }
+
+/// 軽い部品の中に重い部品を入れて編集を終え、枠だけになっても、中身に付けた寸法は動かず、置いていかれたとも
+/// 言わない。同じ部品をほかに置いてある所も同じ。
+#[test]
+fn putting_a_huge_part_into_a_light_one_leaves_its_dimensions_alone() {
+    let mut doc = Document::new();
+    let id = million(&mut doc);
+    let ten = (0..10).map(|n| put(id, p(0.0, f64::from(n) * 5_000_000.0)));
+    let heavy = define(&mut doc, "重い", ten.collect());
+    let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+    let light = define(&mut doc, "軽い", vec![line(a, b)]);
+    let other = Vec2::new(0.0, 500.0);
+    let parts = add(&mut doc, vec![put(light, a), put(light, a + other)]);
+    let dim = length(a, b, p(0.0, -20.0));
+    let dims = vec![dim.clone(), dim.translated(other)];
+    let on = add(&mut doc, dims.clone());
+
+    let entrance = (parts[0], doc.entities().get(parts[0]).unwrap().clone());
+    let enter = EnterDefinitionEdit::new("TEST", parts[0]);
+    doc.apply(Box::new(enter)).unwrap();
+    let mut members = vec![doc.entities().ids().last().unwrap()];
+    members.extend(add(&mut doc, vec![put(heavy, p(200.0, 100.0))]));
+    let exit = ExitDefinitionEdit::new("TEST", entrance, members, vec![Some(0), None]);
+    let cmd = FollowDimensions::new(Box::new(exit));
+    let left_behind = cmd.left();
+    doc.apply(Box::new(cmd)).unwrap();
+    for (id, dim) in on.iter().zip(&dims) {
+        assert_eq!(&doc.entities().get(*id).unwrap().geom, dim);
+    }
+    assert_eq!(left_behind.load(Ordering::Relaxed), 0);
+}

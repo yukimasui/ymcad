@@ -546,14 +546,16 @@ pub fn resolve_entities(inst: &Instance, defs: &DefinitionTable) -> Vec<Entity> 
 }
 
 /// [`resolve`] と同じ。ただし、`limit` が枠にするものも、枠だけを返す。多くの配置の中身を、一度に持つときに使う。
+/// 枠を返したなら、2 つ目が `true`。
 pub(crate) fn resolve_within(
     inst: &Instance,
     defs: &DefinitionTable,
     limit: &FrameLimit,
-) -> Vec<Geometry> {
+) -> (Vec<Geometry>, bool) {
     let expanded = expand(inst, defs, limit, (), &|(), _| Some(()));
     let shapes = expanded.shapes.into_iter();
-    shapes.map(|(entity, ())| entity.geom).collect()
+    let shapes = shapes.map(|(entity, ())| entity.geom).collect();
+    (shapes, expanded.is_frame)
 }
 
 /// `inst` を展開すると図形が [`MAX_CONTENTS`] を超えるか。超えるなら、[`resolve`] は枠だけを返すので、

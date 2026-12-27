@@ -115,6 +115,10 @@ impl Entrance {
         let now = get(self.id).map_or_else(Marks::default, |g| {
             Marks::of(g, Parts::new(defs, &self.limit))
         });
+        // 編集中に入れた部品が重くて、枠だけになった。中身は無くなっていないので、寸法はそのままでよい。
+        if self.before.is_frame != now.is_frame {
+            return (Vec::new(), 0);
+        }
         let (was_on, is_on) = (Places::new(&self.before), Places::new(&now));
         for (id, old) in dimensions {
             let Some(dim) = dimension(entities, *id).filter(|_| !is_locked(*id)) else {
