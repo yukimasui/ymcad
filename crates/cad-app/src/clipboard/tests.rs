@@ -167,7 +167,9 @@ fn too_much_is_refused_before_expanding() {
             doc.apply(Box::new(insert)).expect("配置");
         }
     }
-    assert_eq!(encode(&doc, &all(&doc), None), Err(TOO_BIG.to_owned()));
+    // 1 つだけなら、分けることはできない。
+    let refused = Err(ONE_IS_TOO_BIG.to_owned());
+    assert_eq!(encode(&doc, &all(&doc), None), refused);
     let text = wrap(&payload(&write_to_bytes(&doc)));
     assert_eq!(decode(&text).expect_err("断る"), TOO_BIG);
 }

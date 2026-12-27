@@ -38,7 +38,11 @@ const NOTHING: &str =
     "貼り付けられる図形がありません。先に図形を選んで Ctrl+C でコピーしてください";
 const BROKEN: &str =
     "クリップボードの図形が壊れていて、貼り付けられません。もう一度コピーしてください";
-const TOO_BIG: &str = "図形が多すぎて、クリップボードでは写せません。何回かに分けてください";
+const TOO_BIG: &str = "図形が多すぎて、クリップボードでは写せません。何回かに分けるか、\
+                       同じ図面の中なら複写（COPY）で写してください";
+/// 1 つだけ選んでいるときの [`TOO_BIG`]。分けられない。
+const ONE_IS_TOO_BIG: &str =
+    "中身が多すぎて、クリップボードでは写せません。同じ図面の中なら、複写（COPY）で写せます";
 
 /// クリップボードから読んだ図形。
 #[derive(Debug)]
@@ -63,13 +67,18 @@ pub fn is_clip(text: &str) -> bool {
 /// 写せない場合、その理由（人に見せる文）。
 pub fn encode(doc: &Document, ids: &[EntityId], base: Option<Point2>) -> Result<String, String> {
     let clip = extract(doc, ids).map_err(|e| e.to_string())?;
+    let too_big = if ids.len() == 1 {
+        ONE_IS_TOO_BIG
+    } else {
+        TOO_BIG
+    };
     if expanded_weight(&clip, MAX_WEIGHT).is_none() {
-        return Err(TOO_BIG.to_owned());
+        return Err(too_big.to_owned());
     }
     let base = base.unwrap_or_else(|| lower_left(&clip));
     let drawing = write_to_bytes(&clip);
     if text_len(HEADER + drawing.len()) > MAX_TEXT {
-        return Err(TOO_BIG.to_owned());
+        return Err(too_big.to_owned());
     }
     let mut bytes = vec![VERSION];
     bytes.extend(base.x.to_le_bytes());
