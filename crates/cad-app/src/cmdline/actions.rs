@@ -59,6 +59,8 @@ pub struct Stage {
     pub settles_typed: bool,
     /// 打ちかけの文字があると、`Esc` は文字だけを消す（`Session::escape_clears_typed`）。
     pub escape_clears: bool,
+    /// 打った言葉が、コマンドの名前でも図面の文字になる段階（`Tool::keeps_words_as_typed`）。
+    pub words_become_text: bool,
     /// 始めから入れてある文字を変えてあり、`Esc` はその文字に戻す（`CommandLine::offer_text`）。
     pub escape_restores: bool,
     /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
@@ -324,6 +326,15 @@ pub fn build(
     Actions { items, status }
 }
 
+impl Actions {
+    /// `Enter` で起きることを、`text` に書き換える。
+    pub fn tell_enter(&mut self, text: String) {
+        if let Some(enter) = self.items.iter_mut().find(|a| a.key == "Enter") {
+            enter.text = text;
+        }
+    }
+}
+
 /// 寸法入力の欄の操作（「数字 長さ」と `Tab`）。
 fn dimension_items(d: DimHint) -> Vec<Action> {
     let name = |f| d.kind.name(f);
@@ -418,6 +429,7 @@ mod tests {
         settles_typed: true,
         escape_clears: true,
         escape_restores: false,
+        words_become_text: false,
         esc: None,
     };
 

@@ -414,6 +414,7 @@ impl Session {
             settles_typed: self.settles_typed(),
             escape_clears: self.escape_clears_typed(),
             escape_restores: false,
+            words_become_text: self.tool.as_ref().is_some_and(|t| t.keeps_words_as_typed()),
             can_step_back: self.can_step_back() || self.aim.is_between(),
             esc: self.aim_escape(),
         })

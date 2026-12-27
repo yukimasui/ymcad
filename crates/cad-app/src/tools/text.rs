@@ -157,6 +157,8 @@ pub struct TextEntry {
     original: Option<(EntityId, Text)>,
     /// コンポーネントの式で決まる値があるので、中身のほかは変えさせない。
     pub is_bound: bool,
+    /// 続けて置いている、2 つ目からの文字か。
+    is_next: bool,
     /// 変換中か。
     composing: bool,
     /// 変換中の文字が入る前の中身。
@@ -221,6 +223,7 @@ impl TextEntry {
             text,
             original: None,
             is_bound: false,
+            is_next: false,
             composing: false,
             first_line: None,
             measured: None,
@@ -352,6 +355,15 @@ impl TextEntry {
             Ok(()) => Outcome::Ready(text),
             Err(e) => Outcome::Invalid(reason(&e)),
         }
+    }
+
+    /// 続けて置いている文字の中身が、コマンドの名前と同じなら、その正式な名前。次のコマンドを始めるつもりで
+    /// 打ったのかもしれない。
+    #[must_use]
+    pub fn command_lookalike(&self) -> Option<&'static str> {
+        let is_candidate = self.is_next && !self.composing;
+        let command = super::lookup(&self.settled).filter(|_| is_candidate)?;
+        Some(command.name)
     }
 
     /// いまの形では置けない理由。空の間は `None`（まだ打っていないだけ）。
@@ -529,7 +541,11 @@ impl TextTool {
     /// `text` の所に、入力欄を開く。
     fn open(&mut self, text: Text) -> StepOutcome {
         self.typed_ahead = None;
-        self.stage = Stage::Typing(Box::new(TextEntry::new(text)));
+        let entry = TextEntry {
+            is_next: self.last.is_some(),
+            ..TextEntry::new(text)
+        };
+        self.stage = Stage::Typing(Box::new(entry));
         StepOutcome::Continue
     }
 

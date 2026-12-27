@@ -1397,6 +1397,19 @@ impl CommandLine {
         // 確定すれば送られる文字があるか。
         let typed = buffer != dimension::BufferKind::Empty && !incomplete_number;
         let mut built = actions::build(prompt, stage, dim, typed, assists);
+        // 文字を続けて置いているときに、次のコマンドのつもりで打った `L` は、次の文字になる。
+        let is_option = || {
+            let mut keys = prompt::parse(prompt).options.into_iter().map(|o| o.key);
+            keys.any(|key| key.eq_ignore_ascii_case(self.input.trim()))
+        };
+        if stage.words_become_text && !self.composing && !is_option() {
+            if let Some(command) = tools::lookup(&self.input) {
+                let name = command.name;
+                built.tell_enter(format!(
+                    "次の文字にする（{name} は、空の Enter で終えてから）"
+                ));
+            }
+        }
         // 寸法入力の段階で数値を打ちかけているときの Enter は、空の Enter の意味（`<Enter で終了>` など）にも
         // ならず「不明なオプション」で断られる。Tab と同じく出さない（PR #104 の操作レビュー）。
         if incomplete_number {
