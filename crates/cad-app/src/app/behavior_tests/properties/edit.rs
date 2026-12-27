@@ -255,6 +255,22 @@ fn escape_works_after_the_panel_is_put_away_while_pulling() {
     }
 }
 
+/// 打ちかけの値がある欄の中や、別の欄の上でボタンを押したままでも、`Esc` は打ちかけの値の取り消し。
+#[test]
+fn escape_drops_the_typed_value_while_the_button_is_held() {
+    for held in ["長さ", "角度"] {
+        let (mut h, id) = one_line();
+        let before = line_of(&h, id);
+        click_field(&mut h, "長さ");
+        type_text(&mut h, "777");
+        settle(&mut h);
+        let at = drag_field(&mut h, held, 0.0, 0);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before, "{held}");
+    }
+}
+
 /// 表示を触っただけ・Enter を押しただけでは確定しない（表示は丸めた値なので、そのまま
 /// 確定すると丸めの分だけ図形が動き、履歴も増える）。
 #[test]

@@ -445,3 +445,18 @@ fn putting_the_panel_away_drops_the_pull() {
         assert!(!h.state().session.has_active_tool(), "コマンドをやめる");
     }
 }
+
+/// 打ちかけの値がある欄の中でボタンを押したままでも、`Esc` は打ちかけの値の取り消し。
+#[test]
+fn escape_drops_the_typed_value_while_the_button_is_held() {
+    let (mut h, _) = placed(true);
+    let at = field(&h, false);
+    super::click(&mut h, at);
+    super::type_text(&mut h, "777");
+    settle(&mut h);
+    let at = pull(&mut h, at, 0);
+    press(&mut h, egui::Key::Escape);
+    release(&mut h, at);
+    settle(&mut h);
+    assert_eq!(values(&h, "幅"), [None, None]);
+}
