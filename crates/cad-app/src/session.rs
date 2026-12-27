@@ -2154,6 +2154,22 @@ impl Session {
                     }
                 }
             }
+            StepOutcome::ApplyRememberAndLeave {
+                command,
+                settings,
+                left,
+                note,
+            } => {
+                if self.apply_and_continue(command, tool, before, doc) {
+                    self.settings = settings;
+                    if !left.is_empty() {
+                        self.selection.clear();
+                        self.forget_windows();
+                        self.selection.extend(left);
+                    }
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
             StepOutcome::ApplyAndSelect(cmd, note) => self.apply_and_select(cmd, name, note, doc),
             StepOutcome::Copy { base } => self.copy_selection(Some(base), doc),
             StepOutcome::Done(note) => self.cmdline.info(note),
