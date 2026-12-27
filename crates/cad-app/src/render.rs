@@ -645,6 +645,9 @@ pub fn draw_trace(painter: &egui::Painter, vp: &Viewport, path: &[Point2]) {
 }
 
 /// 図形 1 つを、`stroke` と `linetype` で描く。インスタンスは、見えている中身を全部その 1 色で描く。
+///
+/// インスタンス 1 つごとに、枠だけにするか（ADR-0093）を決めるために図面全部を数える。いくつも描く所では、
+/// [`ResolvedInstances`](crate::resolved::ResolvedInstances) が控えた中身を渡す。
 pub fn draw_geometry(
     painter: &impl Ink,
     vp: &Viewport,
