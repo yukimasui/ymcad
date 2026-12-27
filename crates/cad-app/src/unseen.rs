@@ -275,6 +275,17 @@ impl<'d> Framed<'d> {
     }
 }
 
+/// 枠だけの部品を指したとき・選んだときに言う文。対角線のある四角が何か、開いたときの案内を見逃しても分かるように。
+///
+/// カーソルの横に出すので、個数などの詳しいことは言わない（開いたときに言っている）。
+#[must_use]
+pub fn about_frame(doc: &Document, entity: &Entity, limit: &FrameLimit) -> Option<String> {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let name = part_name(doc, entity)?;
+    component::is_shown_as_frame(entity, defs, layers, limit)
+        .then(|| format!("「{name}」は、中身が多いので枠だけで表示しています"))
+}
+
 /// 枠だけの部品 `framed` を、「「名前」など 3 個の部品は、〜枠だけで表示しています」と言う。無ければ `None`。
 fn name_frames(doc: &Document, framed: &[&Entity], limit: &FrameLimit) -> Option<String> {
     let first = framed.first()?;

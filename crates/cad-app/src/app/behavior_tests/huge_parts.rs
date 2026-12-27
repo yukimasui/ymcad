@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use cad_core::command::{AddEntities, DefineComponent, DeleteEntities};
 use cad_core::component::{DefinitionId, FrameLimit, Placement};
-use cad_core::geom::{Line, Point2};
+use cad_core::geom::{Line, Point2, Vec2};
 use cad_core::{Document, Entity, Geometry, Instance, LayerId};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::dim_command::hover_model;
 use super::file_dialog::{ctrl, lines_of};
 use super::open_file::open;
 use super::redo_ids::{click_model, enter_edit, run};
@@ -288,6 +290,46 @@ fn undoing_back_into_frames_says_so() {
         told.contains("「重い」など 5 個の部品は、図面にある部品の中身が、合わせて多すぎる"),
         "{told}"
     );
+}
+
+/// 枠だけの部品は、乗せたときはカーソルの横で、選んだときはプロパティで、何の枠なのかを言う。ふつうの部品では
+/// 言わない。
+#[test]
+fn a_frame_tells_what_it_is() {
+    let mut h = app();
+    let doc = &mut h.state_mut().doc;
+    let mut id = define(doc, "点", vec![long_line()]);
+    let small = id;
+    for level in 1..=7 {
+        id = define(doc, &format!("点群{level}"), vec![put(id); 10]);
+    }
+    let at = |id, y| {
+        let inst = Instance::new(id, Placement::at(Point2::new(0.0, y)));
+        Entity::new(Geometry::Instance(inst), LayerId::ZERO)
+    };
+    doc.apply(Box::new(AddEntities::many(
+        "ADD",
+        vec![at(id, 0.0), at(small, 50.0)],
+    )))
+    .expect("配置");
+    let about = "「点群7」は、中身が多いので枠だけで表示しています";
+    let ids: Vec<_> = doc.entities().ids().collect();
+    let on_frame = Point2::new(30.0, 0.0);
+    run(&mut h, "PROPERTIES");
+    hover_model(&mut h, on_frame);
+    assert_eq!(h.state().hover.note(), Some(about));
+    assert!(h.query_by_label(about).is_none());
+    click_model(&mut h, on_frame);
+    assert!(h.state().session.selection.iter().eq([ids[0]]), "前提");
+    assert!(h.query_by_label(about).is_some());
+
+    press(&mut h, egui::Key::Escape);
+    let on_small = on_frame + Vec2::new(0.0, 50.0);
+    hover_model(&mut h, on_small);
+    assert_eq!(h.state().hover.note(), None);
+    click_model(&mut h, on_small);
+    assert!(h.state().session.selection.iter().eq([ids[1]]), "前提");
+    assert!(h.query_by_label(about).is_none());
 }
 
 /// 上限までの部品は、これまでどおり中身を見せる。

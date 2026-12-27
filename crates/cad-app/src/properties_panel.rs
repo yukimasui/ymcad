@@ -735,6 +735,9 @@ impl PropertiesPanel {
         let lock_of_item =
             |item: &properties::Item| item.editor.and_then(|e| lock_of(editor_key(e)));
         let items = self.items.get(doc, id, geom).to_vec();
+        if let Some(about) = self.items.about_frame() {
+            ui.add(egui::Label::new(about).wrap());
+        }
         let any_locked = items.iter().any(|item| lock_of_item(item).is_some());
         if any_locked || !vertex_rows.is_empty() {
             ui.colored_label(BOUND_COLOR, BOUND_NOTE);

@@ -12,6 +12,9 @@ use super::PanelRequest;
 use crate::editing::EditSession;
 use crate::tools::component::insert_refusal;
 
+/// 縮めた名前に残す幅 [px]。パネルがとても狭いときも、名前の頭は読めるようにする。
+const MIN_NAME_WIDTH: f32 = 40.0;
+
 /// 並べ直した一覧。図面が変わるまで使い回す（配置を数えるには、図形を全部見る）。
 #[derive(Debug)]
 pub(super) struct DefinitionList {
@@ -129,8 +132,17 @@ impl Row {
             if let Some(reason) = refusal {
                 place.on_disabled_hover_text(reason);
             }
-            ui.label(&def.name);
-            ui.weak(self.details(def));
+            // 長い名前は縮めて、右の数を残す。全文はホバーで出る。
+            let details = self.details(def);
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().weak_text_color();
+            let details = ui.painter().layout_no_wrap(details, font, color);
+            let room = ui.available_width() - details.size().x - ui.spacing().item_spacing.x;
+            ui.scope(|ui| {
+                ui.set_max_width(room.max(MIN_NAME_WIDTH));
+                ui.add(egui::Label::new(&def.name).truncate());
+            });
+            ui.label(details);
         });
     }
 
@@ -171,6 +183,31 @@ mod tests {
     fn add(doc: &mut Document, entities: Vec<Entity>) {
         doc.apply(Box::new(AddEntities::many("TEST", entities)))
             .expect("置ける");
+    }
+
+    /// 長い名前は縮めて、置いた数と要素の数はパネルの中に残す。
+    #[test]
+    fn a_long_name_does_not_push_the_counts_out() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut doc = Document::new();
+        let line = Line::new(Point2::ORIGIN, Point2::new(1.0, 0.0));
+        let line = Entity::new(Geometry::Line(line), LayerId::ZERO);
+        let name = "xref-Bishop-Overland-08-とても長い名前";
+        define(&mut doc, name, vec![line.clone()]);
+        define(&mut doc, "扉", vec![line]);
+        let list = DefinitionList::new(&doc);
+        let size = egui::vec2(260.0, 120.0);
+        let h = egui_kittest::Harness::builder()
+            .with_size(size)
+            .build_ui(|ui| list.show(ui, &doc, None, &mut None));
+        let long = h.get_by_label(name).rect();
+        let counts: Vec<_> = h.get_all_by_label("（未配置 / 要素 1）").collect();
+        assert_eq!(counts.len(), 2);
+        for count in counts {
+            assert!(count.rect().right() <= size.x, "{:?}", count.rect());
+        }
+        assert!(long.width() < 150.0, "縮める: {long:?}");
     }
 
     /// 置いてあるものが先、次に入れ子で使っているもの、使っていないものの順。匿名のものは別にまとめる。

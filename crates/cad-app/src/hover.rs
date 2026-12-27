@@ -35,6 +35,7 @@ use crate::session::{ClickTarget, PickStage, Session};
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::EntityPreview;
 use crate::trace::Trace;
+use crate::unseen;
 
 /// 空間インデックスで候補を絞って拾う。
 ///
@@ -125,6 +126,8 @@ pub struct Hover {
     refusal: Option<String>,
     /// クリックする前に知らせること。
     note: Option<String>,
+    /// 最後に乗せた図形が枠だけの部品なら、その説明。図面の版と図形が鍵（中身の数を数えるので、使い回す）。
+    framed: Option<(u64, EntityId, Option<String>)>,
     /// 計算し直した回数（使い回しのテスト用）。
     #[cfg(test)]
     computed: usize,
@@ -211,6 +214,27 @@ impl Hover {
             .last
             .as_ref()
             .and_then(|(_, target)| session.entity_note(target, doc));
+        if self.note.is_none() {
+            self.note = self.about_frame(doc);
+        }
+    }
+
+    /// 選ぶために乗せている図形が、枠だけの部品なら、その説明。
+    fn about_frame(&mut self, doc: &Document) -> Option<String> {
+        let (_, ClickTarget::Select(ids)) = self.last.as_ref()? else {
+            return None;
+        };
+        // グループなら、代表の 1 つだけを見る。
+        let id = *ids.first()?;
+        let revision = doc.revision();
+        let is_known = |(r, i, _): &(u64, EntityId, Option<String>)| (*r, *i) == (revision, id);
+        if !self.framed.as_ref().is_some_and(is_known) {
+            let index = self.picker.nearby.of(doc);
+            let entity = doc.entities().get(id)?;
+            let about = unseen::about_frame(doc, entity, index.frame_limit());
+            self.framed = Some((revision, id, about));
+        }
+        self.framed.as_ref()?.2.clone()
     }
 
     /// なぞっている間の結果プレビューを決める。強調や理由は出さない（[`Self::update`] に `None` を渡した後に呼ぶ）。

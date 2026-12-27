@@ -1,7 +1,7 @@
 //! コンポーネントパネルの定義の一覧（Issue #112）と、中身が多すぎて枠だけの部品（Issue #114）。
 
 use cad_core::command::{AddEntities, DefineComponent};
-use cad_core::component::{DefinitionId, Placement};
+use cad_core::component::{shown_bbox, DefinitionId, Placement};
 use cad_core::geom::{Circle, Line, Point2};
 use cad_core::{Document, Entity, Geometry, Instance, LayerId};
 use egui_kittest::kittest::Queryable as _;
@@ -82,4 +82,17 @@ fn ui_snapshot_component_list() {
     click(&mut h, folded);
     h.run_steps(20);
     shot(&mut h, "component_list_b_anonymous");
+
+    // 枠だけの部品に乗せる・選ぶ。対角線の交わる所を指す。
+    run(&mut h, "PROPERTIES");
+    let (doc, _) = h.state_mut().parts_mut();
+    let limit = doc.frame_limit();
+    let framed = doc.entities().iter().last().expect("置いた").1.clone();
+    let b = shown_bbox(&framed, doc.definitions(), doc.layers(), &limit).expect("見える");
+    let at = h.state().viewport().model_to_screen(b.center());
+    hover(&mut h, at);
+    shot(&mut h, "component_list_c_frame");
+    click(&mut h, at);
+    h.run_steps(20);
+    shot(&mut h, "component_list_d_frame_selected");
 }
