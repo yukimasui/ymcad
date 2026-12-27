@@ -30,7 +30,9 @@ use cad_core::{Command, Document, EntityId, Geometry};
 use crate::editing::EditSession;
 use crate::properties_edit::read_value;
 use crate::selection::Selection;
-use crate::tools::component::insert_refusal;
+
+mod definitions;
+use definitions::DefinitionList;
 
 /// 数値をドラッグで変えるときの 1 px あたりの変化量。
 ///
@@ -86,6 +88,8 @@ pub struct ComponentPanel {
     draft: ParamDraft,
     /// パラメータの値の欄に打って、入らなかった理由。
     note: Option<ValueNote>,
+    /// 並べ直した定義の一覧。
+    definitions: Option<DefinitionList>,
 }
 
 /// 値の欄に打った文字が入らなかった理由。
@@ -131,7 +135,7 @@ impl ComponentPanel {
             return (commands, request);
         }
 
-        Self::show_definitions(ui, doc, editing, &mut request);
+        self.show_definitions(ui, doc, editing, &mut request);
         ui.separator();
         self.show_parameters(ui, doc, selection, &mut commands);
 
@@ -145,10 +149,22 @@ impl ComponentPanel {
         (commands, request)
     }
 
-    /// 定義の一覧。**名前を打たずに配置できる**ようにする。
-    ///
-    /// 編集中のコンポーネントの中に置けないものは押せなくし、理由をホバーで出す。
+    /// 図面が丸ごと入れ替わった（NEW / OPEN）。前の図面の図形を指すものを捨てる。開閉と、新しいパラメータの
+    /// 下書きは残す。
+    pub fn document_replaced(&mut self) {
+        let Self {
+            open: _,
+            draft: _,
+            note,
+            definitions,
+        } = self;
+        *note = None;
+        *definitions = None;
+    }
+
+    /// 定義の一覧。
     fn show_definitions(
+        &mut self,
         ui: &mut egui::Ui,
         doc: &Document,
         editing: Option<&EditSession>,
@@ -159,25 +175,7 @@ impl ComponentPanel {
             ui.weak("（まだありません。選択して COMPONENT で作れます）");
             return;
         }
-
-        for (id, def) in doc.definitions().iter() {
-            ui.horizontal(|ui| {
-                let refusal = insert_refusal(doc.definitions(), editing, id);
-                let place = ui.add_enabled(refusal.is_none(), egui::Button::new("配置"));
-                if place.clicked() {
-                    *request = Some(PanelRequest::Insert(id));
-                }
-                if let Some(reason) = refusal {
-                    place.on_disabled_hover_text(reason);
-                }
-                ui.label(&def.name);
-                ui.weak(format!(
-                    "（要素 {} / パラメータ {}）",
-                    def.entities.len(),
-                    def.params.len()
-                ));
-            });
-        }
+        DefinitionList::of(&mut self.definitions, doc).show(ui, doc, editing, request);
     }
 
     /// 選択中のインスタンスのパラメータ。

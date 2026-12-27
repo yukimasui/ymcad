@@ -2410,8 +2410,7 @@ impl CadApp {
             shift_flip: _,
             resolved,
             layer_panel,
-            // 開閉と新しいパラメータ名の下書きだけで、図面の ID を持たない。
-            component_panel: _,
+            component_panel,
             properties_panel,
             side,
             ribbon: _,
@@ -2475,6 +2474,8 @@ impl CadApp {
         *hover = Hover::sharing(snap.nearby().clone());
         // 改名中・色見本表示中のレイヤ ID。
         layer_panel.document_replaced();
+        // 定義の一覧（版番号をキーに使い回す）と、値が入らなかった理由。
+        component_panel.document_replaced();
         // 選択の要約と、編集中の値（打ちかけ・ドラッグ中）と理由（#31 段階 2）。編集中の値は版番号に
         // 結び付けているが、版番号は新しい図面と重なりうるので、残すと前の図面で打ちかけた値が
         // 新しい図面の同じ番号の図形へ確定されうる。

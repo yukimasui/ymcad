@@ -23,6 +23,7 @@ mod autosave;
 mod calc;
 mod choices;
 mod clipboard;
+mod component_list;
 mod component_look;
 mod context_menu;
 mod corners;
