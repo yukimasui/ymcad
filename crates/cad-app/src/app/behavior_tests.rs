@@ -19,6 +19,7 @@ mod arrange_typed;
 mod array;
 mod autosave;
 mod basic_keys;
+mod both_ways;
 mod calc;
 mod choices;
 mod clipboard;
