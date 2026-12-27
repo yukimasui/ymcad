@@ -558,6 +558,10 @@ impl GripGroup {
     /// 同じ位置の開いたポリラインの角を動かしても、閉じた形のまま）。
     #[must_use]
     pub fn parts(&self) -> Vec<(EntityId, Vec<Handle>)> {
+        if self.whole_group().is_some() {
+            // 一員ごとに 1 つずつ。下の重なりの調べ方は、数の 2 乗の時間がかかる。
+            return self.grips.iter().map(|g| (g.id, vec![g.handle])).collect();
+        }
         let rep = self.representative();
         let mut out: Vec<(EntityId, Vec<Handle>)> = Vec::new();
         for g in &self.grips {
