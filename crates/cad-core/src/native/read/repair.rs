@@ -198,7 +198,7 @@ fn negative_radii(
     let mut notes = Vec::new();
     if count > 0 {
         notes.push(format!(
-            "半径が負の値だった円・円弧 {count} 個を、同じ形のまま正の半径に直しました"
+            "{REPAIRED_NEGATIVE} {count} 個を、同じ形のまま正の半径に直しました"
         ));
     }
     if found.contains(&Repaired::No) {
@@ -209,11 +209,22 @@ fn negative_radii(
 
 /// 直すと形が変わるので、負の半径のまま残した円弧があるときの警告。
 ///
-/// 直していないので、書いて読んでも同じ警告が出る。貼り付けは、これだけなら断らない（コピーした部品が、
-/// いつまでも貼れなくなる）。
+/// 直していないので、書いて読んでも同じ警告が出る。
 pub const LEFT_NEGATIVE: &str =
     "式の付いた円弧に、半径が負の値のものがあります。直すと形が変わるので、\
      そのまま開きました。部品を編集して（EDITCOMP）、その円弧を描き直してください";
+
+/// 負の半径を直したときの警告の、始まりの文。
+const REPAIRED_NEGATIVE: &str = "半径が負の値だった円・円弧";
+
+/// `warning` は、負の半径を直した・残したことだけを言うものか。
+///
+/// ymcad が書いた図面でも出る。残した円弧のある図面から一部だけを写すと、直せるようになることがあるため。
+/// 貼り付けは、これでは断らない（コピーした部品が、いつまでも貼れなくなる）。
+#[must_use]
+pub fn is_about_negative_radius(warning: &str) -> bool {
+    warning == LEFT_NEGATIVE || warning.starts_with(REPAIRED_NEGATIVE)
+}
 
 /// 円弧の半径に、何の値が出るか。
 #[derive(Clone, Copy, PartialEq, Eq)]

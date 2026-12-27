@@ -19,7 +19,7 @@
 
 mod repair;
 
-pub use repair::LEFT_NEGATIVE;
+pub use repair::{is_about_negative_radius, LEFT_NEGATIVE};
 
 use std::path::Path;
 

@@ -229,3 +229,46 @@ fn many_shapes_are_shown_as_a_frame() {
     let frame = Geometry::Polyline(Polyline::rectangle(p(2.0, 2.0), p(6.0, 7.0)));
     assert_eq!(clip.ghost(Vec2::new(1.0, 0.0)), [frame]);
 }
+
+/// 負の半径を直せずに残した部品（ほかの配置では、直すと形が変わる）も、一部の配置だけを写して貼れる。写した
+/// 図面だけを見ると直せるので、読むときに直したことを知らせる。それは壊れているのとは違う。
+#[test]
+fn a_part_with_a_negative_radius_left_in_it_can_be_pasted() {
+    use cad_core::command::{SetBinding, SetDefinitionParams};
+    use cad_core::component::{ParamDecl, Value};
+    use cad_core::geom::Arc;
+    use cad_core::native::read::LEFT_NEGATIVE;
+
+    let mut doc = Document::new();
+    let arc = Geometry::Arc(Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0));
+    let contents = vec![Entity::new(arc, LayerId::ZERO)];
+    let define = DefineComponent::new("TEST", "弧", Point2::ORIGIN, contents);
+    doc.apply(Box::new(define)).expect("定義");
+    let def = doc.definitions().by_name("弧").expect("作った");
+    let params = vec![ParamDecl::number("半径", 2.0)];
+    doc.apply(Box::new(SetDefinitionParams::new("TEST", def, params)))
+        .expect("宣言");
+    let radius = Binding::new(0, Slot::ArcR, parse("半径").expect("解析"));
+    doc.apply(Box::new(SetBinding::new("TEST", def, radius)))
+        .expect("束縛");
+    // 使える半径の配置と、使えずに書いてある半径が出る配置。
+    let parts = [5.0, -1.0].map(|r| {
+        let mut part = Instance::new(def, Placement::at(Point2::ORIGIN));
+        part.overrides.insert("半径".to_owned(), Value::Number(r));
+        Entity::new(Geometry::Instance(part), LayerId::ZERO)
+    });
+    doc.apply(Box::new(AddEntities::many("TEST", parts.to_vec())))
+        .expect("配置");
+    let mut bytes = write_to_bytes(&doc);
+    let written = 8.5_f64.to_le_bytes();
+    let at = bytes.windows(8).position(|b| b == written).expect("半径");
+    bytes[at..at + 8].copy_from_slice(&(-8.5_f64).to_le_bytes());
+    let (doc, warnings) = read_with_warnings(&bytes).expect("開ける");
+    assert_eq!(warnings, [LEFT_NEGATIVE]);
+
+    let ids = all(&doc);
+    for ids in [&ids[..], &ids[..1], &ids[1..]] {
+        let text = encode(&doc, ids, None).expect("写せる");
+        assert_eq!(decode(&text).expect("貼れる").len(), ids.len());
+    }
+}
