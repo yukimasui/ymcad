@@ -197,12 +197,7 @@ pub(super) fn frame(
     defs: &DefinitionTable,
     keeps: &impl Fn(&Entity) -> bool,
 ) -> Vec<Geometry> {
-    let mut extents = Extents {
-        defs,
-        keeps,
-        known: BTreeMap::new(),
-        evaluated: 0,
-    };
+    let mut extents = Extents::new(defs, keeps);
     let (Some(def), Some(b)) = (defs.get(inst.definition), extents.of(inst, 0)) else {
         return Vec::new();
     };
@@ -219,6 +214,22 @@ pub(super) fn frame(
         .collect()
 }
 
+/// `entities` を全部含む範囲。中身を展開しないので、図形の多い図面でもすぐに求まる。
+///
+/// 作図線は数えない。部品を回して置いていれば、少し大きめになる（[`frame`]）。
+pub(crate) fn rough_bbox<'e>(
+    entities: impl Iterator<Item = &'e Entity>,
+    defs: &DefinitionTable,
+) -> Aabb {
+    let keeps = |_: &Entity| true;
+    let mut extents = Extents::new(defs, &keeps);
+    entities.fold(Aabb::EMPTY, |all, entity| match &entity.geom {
+        Geometry::Xline(_) => all,
+        Geometry::Instance(inst) => extents.placed(inst, 0).map_or(all, |b| all.union(b)),
+        geom => all.union(geom.bbox(defs)),
+    })
+}
+
 /// 定義の中身の範囲。
 struct Extents<'a, F> {
     defs: &'a DefinitionTable,
@@ -229,7 +240,24 @@ struct Extents<'a, F> {
     evaluated: usize,
 }
 
-impl<F: Fn(&Entity) -> bool> Extents<'_, F> {
+impl<'a, F: Fn(&Entity) -> bool> Extents<'a, F> {
+    fn new(defs: &'a DefinitionTable, keeps: &'a F) -> Self {
+        Self {
+            defs,
+            keeps,
+            known: BTreeMap::new(),
+            evaluated: 0,
+        }
+    }
+
+    /// `inst` を置いた先での、中身の範囲。
+    fn placed(&mut self, inst: &Instance, depth: usize) -> Option<Aabb> {
+        let b = self.of(inst, depth)?;
+        let origin = self.defs.get(inst.definition)?.origin;
+        let corners = Geometry::Polyline(Polyline::rectangle(b.min, b.max));
+        Some(place(&corners, origin, inst.placement).bbox(self.defs))
+    }
+
     /// `inst` の定義の座標での、中身の範囲。
     fn of(&mut self, inst: &Instance, depth: usize) -> Option<Aabb> {
         let id = inst.definition;
@@ -252,11 +280,7 @@ impl<F: Fn(&Entity) -> bool> Extents<'_, F> {
         let mut extent: Option<Aabb> = None;
         for entity in def.contents(overrides).iter().filter(|e| (self.keeps)(e)) {
             let bbox = match &entity.geom {
-                Geometry::Instance(inner) => self.of(inner, depth + 1).and_then(|b| {
-                    let origin = self.defs.get(inner.definition)?.origin;
-                    let corners = Geometry::Polyline(Polyline::rectangle(b.min, b.max));
-                    Some(place(&corners, origin, inner.placement).bbox(self.defs))
-                }),
+                Geometry::Instance(inner) => self.placed(inner, depth + 1),
                 // 端の無い線は、通る点だけを囲む。
                 Geometry::Xline(x) => Some(Aabb::new(x.origin, x.origin)),
                 geom => Some(geom.bbox(self.defs)),

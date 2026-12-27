@@ -52,6 +52,7 @@ pub use shown::{
     count_lost, count_shapes, is_hidden, is_shown_as_frame, layer_keeping_looks, layer_to_replace,
     shown_bbox, shown_contents, shown_parts, Look, ShapeCount, ShapeCounter, ShownPart,
 };
+pub(crate) use size::rough_bbox;
 use size::Sizes;
 pub use size::{FrameLimit, MAX_CONTENTS, MAX_SHOWN};
 

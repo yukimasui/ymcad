@@ -342,3 +342,27 @@ fn what_is_lost_by_opening_a_large_part_is_counted() {
         [LayerId::ZERO]
     );
 }
+
+/// 展開しない範囲は、本当の範囲を含む。図形が何億でも、すぐに求まる。
+#[test]
+fn the_rough_bounds_hold_everything_without_expanding() {
+    let mut doc = Document::new();
+    let small = tree(&mut doc, vec![line(LayerId::ZERO)], 2);
+    let turned = Placement::new(p(50.0, 70.0), 0.7, 2.0, true).unwrap();
+    add(&mut doc, put(small, turned));
+    add(&mut doc, line(LayerId::ZERO));
+    let rough = |doc: &Document| {
+        let entities = doc.entities().iter().map(|(_, e)| e);
+        rough_bbox(entities, doc.definitions())
+    };
+    let exact = doc.bbox();
+    assert!(rough(&doc).expanded(EPS_LEN).contains_aabb(&exact));
+
+    let mut doc = Document::new();
+    assert!(rough(&doc).is_empty());
+    let huge = tree(&mut doc, vec![line(LayerId::ZERO)], 8);
+    add(&mut doc, put(huge, Placement::at(Point2::ORIGIN)));
+    let start = std::time::Instant::now();
+    assert!(rough(&doc).max.x > 1e8);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
