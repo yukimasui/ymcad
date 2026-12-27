@@ -114,7 +114,10 @@ impl Entrance {
                 continue;
             };
             let (from, to) = (old.shape.measured_points(), dim.shape.measured_points());
-            if from == to {
+            // 動かして元へ戻した寸法には、計算の誤差だけが残る。動いていないとみなす。
+            let is_still =
+                from.len() == to.len() && from.iter().zip(&to).all(|(p, q)| p.eq_tol(*q));
+            if is_still {
                 untouched.push((*id, dim.clone()));
             } else if circle(&old.shape).is_some_and(|c| was_on.has_circle(c)) {
                 left += usize::from(!circle(&dim.shape).is_some_and(|c| is_on.has_circle(c)));
