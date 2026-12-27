@@ -1048,3 +1048,105 @@ fn a_shape_drawn_twice_is_filled_once() {
     assert_eq!(made.len(), 1);
     assert!(eq_len(area(&made[0]), 40_000.0));
 }
+
+/// `room` の壁の右側を `right` に動かした部屋を、塗ってから塗り直す。
+fn refilled(right: f64, change: impl Fn(&mut Harness<'_, CadApp>)) -> Harness<'static, CadApp> {
+    let mut h = app();
+    hover(&mut h, P1);
+    let room = |right| {
+        let corners = [(100.0, 50.0), (right, 50.0), (right, 250.0), (100.0, 250.0)];
+        walls(&corners, true)
+    };
+    add(&mut h, room(300.0));
+    let ids: Vec<_> = h.state().doc.entities().ids().collect();
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let moved = ids.into_iter().zip(room(right)).collect();
+    let app = h.state_mut();
+    let moved = Box::new(ReplaceGeometries::new("TEST", moved));
+    app.session.apply_external(moved, &mut app.doc);
+    settle(&mut h);
+    change(&mut h);
+    click_model(&mut h, p(130.0, 80.0));
+    h
+}
+
+/// 壁を大きく動かして塗り直すと、前の塗りは差し替わらずに残るので、数を言う。小さく動かしたときは差し替わり、
+/// レイヤか種類を分けて重ねたときは、わざとなので言わない。
+#[test]
+fn a_fill_left_under_a_new_one_is_told() {
+    let left = "前の塗りが 1 つ、下に残っています";
+    for right in [200.0, 480.0] {
+        let mut h = refilled(right, |_| {});
+        assert_eq!(hatches(&h).len(), 2, "{right}");
+        assert!(told(&h, left), "{right}");
+        // 案内のとおりに直せる。
+        run(&mut h, "U");
+        press(&mut h, Key::Escape);
+        ctrl(&mut h, Key::A);
+        assert_eq!(hatches(&h).len(), 1, "{right}");
+    }
+    let h = refilled(320.0, |_| {});
+    assert_eq!(hatches(&h).len(), 1);
+    assert!(!told(&h, "下に残って"));
+    let h = refilled(480.0, |h| {
+        add_layer(h, "上");
+    });
+    assert_eq!(hatches(&h).len(), 2);
+    assert!(!told(&h, "下に残って"), "レイヤを分けた");
+    let h = refilled(480.0, |h| pick(h, HatchPattern::Solid));
+    assert_eq!(hatches(&h).len(), 2);
+    assert!(!told(&h, "下に残って"), "種類が違う");
+}
+
+/// 隣の部屋の塗りが縁に掛かっているだけなら、言わない。壁を外してまとめた部屋では、残った数を全部言う。
+#[test]
+fn only_fills_mostly_covered_are_counted() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add(&mut h, walls(&ROOM, true));
+    let beside = solid(square((295.0, 50.0), (400.0, 250.0)));
+    let inside = [(110.0, 60.0), (150.0, 60.0)];
+    let inside = inside.map(|(x, y)| solid(square((x, y), (x + 30.0, y + 100.0))));
+    h.state_mut()
+        .session
+        .hatch_settings_mut()
+        .pick(HatchPattern::Solid);
+    add(&mut h, vec![beside]);
+    run(&mut h, "H");
+    click_model(&mut h, p(280.0, 80.0));
+    assert_eq!(hatches(&h).len(), 2);
+    assert!(!told(&h, "下に残って"));
+    run(&mut h, "U");
+    add(&mut h, inside.to_vec());
+    click_model(&mut h, p(280.0, 80.0));
+    assert!(told(&h, "前の塗りが 2 つ、下に残っています"));
+}
+
+/// 塗った柱が何千本もある部屋を塗っても、止まって見えない。柱の塗りは穴の中なので数えない。
+#[test]
+fn filling_around_a_thousand_filled_columns_does_not_stall() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut shapes = vec![Geometry::Polyline(square((0.0, 0.0), (500.0, 300.0)))];
+    for i in 0..1000 {
+        let (x, y) = (
+            f64::from(i % 40) * 12.0 + 10.0,
+            f64::from(i / 40) * 11.0 + 10.0,
+        );
+        let column = square((x, y), (x + 5.0, y + 5.0));
+        shapes.extend([solid(column.clone()), Geometry::Polyline(column)]);
+    }
+    add(&mut h, shapes);
+    h.state_mut()
+        .session
+        .hatch_settings_mut()
+        .pick(HatchPattern::Solid);
+    run(&mut h, "H");
+    let start = std::time::Instant::now();
+    click_model(&mut h, p(495.0, 150.0));
+    let took = start.elapsed();
+    assert_eq!(hatches(&h).len(), 1001);
+    assert!(!told(&h, "下に残って"));
+    assert!(took.as_secs() < 20, "{took:?}");
+}

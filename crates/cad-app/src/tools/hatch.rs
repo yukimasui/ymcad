@@ -46,9 +46,19 @@ struct Counts {
     swapped: usize,
     over: usize,
     same: usize,
+    /// 差し替えずに、下に残った前の塗り。
+    left: usize,
 }
 
 impl Counts {
+    /// 重ねて塗ったことと、直し方。気づかないと、前の塗りがはみ出したり、模様が二重になったりする。
+    fn told_left(&self) -> Option<String> {
+        let left = self.left;
+        (left > 0).then(|| {
+            format!("前の塗りが {left} つ、下に残っています（要らなければ、U で戻し、前の塗りを消してから塗ってください）")
+        })
+    }
+
     /// 1 つの文で全部言う。どれもまだ塗っていない所なら、見れば分かるので `None`。
     fn told(&self) -> Option<String> {
         if self.swapped + self.over + self.same == 0 {
@@ -132,6 +142,16 @@ impl HatchTool {
                 }
             }
         }
+        let swaps = swapped.iter().map(|(_, geom)| geom);
+        let fills = added.iter().map(|e| &e.geom).chain(swaps);
+        let fills = fills.filter_map(|geom| match geom {
+            Geometry::Hatch(hatch) => Some(hatch),
+            _ => None,
+        });
+        let left: HashSet<_> = fills
+            .flat_map(|hatch| drawn.left_under(hatch, ctx, &taken))
+            .collect();
+        counts.left = left.len();
         let mut commands: Vec<Box<dyn Command>> = Vec::new();
         if !swapped.is_empty() {
             commands.push(Box::new(ReplaceGeometries::new("HATCH", swapped)));
@@ -148,9 +168,11 @@ impl HatchTool {
         } else {
             counts.told()
         };
-        match note {
-            None => StepOutcome::ApplyAndContinue(command),
-            Some(note) => StepOutcome::ApplyContinueAndTell(command, note),
+        let notes: Vec<_> = note.into_iter().chain(counts.told_left()).collect();
+        if notes.is_empty() {
+            StepOutcome::ApplyAndContinue(command)
+        } else {
+            StepOutcome::ApplyContinueAndTell(command, notes.join("。"))
         }
     }
 
