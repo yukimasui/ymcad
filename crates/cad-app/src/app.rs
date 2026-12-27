@@ -362,6 +362,8 @@ impl CadApp {
     pub fn new(font_status: Option<String>) -> Self {
         let snap = SnapState::new();
         let hover = Hover::sharing(snap.nearby().clone());
+        // 小さい文字を初めて描くときに、画面が引っ掛からないように。始められなくても、描くときに作られる。
+        let _ = std::thread::Builder::new().spawn(cad_core::text::font::prepare_small_glyphs);
         Self {
             doc: Document::new(),
             viewport: Viewport::default(),
