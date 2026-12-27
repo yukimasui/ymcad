@@ -6,7 +6,7 @@ use super::blocks::Blocks;
 use super::text;
 use crate::document::Document;
 use crate::dxf::encoding::{unescape, CodePage};
-use crate::dxf::sanitize_layer_name;
+use crate::dxf::{is_layout_block, sanitize_layer_name};
 use crate::layer::LayerId;
 
 /// DXF に書く名前と、それを書く文字コード（ADR-0076）。
@@ -17,7 +17,9 @@ use crate::layer::LayerId;
 ///    （`扉_幅300`）で始める（[`Blocks`]）
 /// 2. 全部の名前と文字の中身を見て、ファイルの文字コードを決める（[`CodePage::for_names`]）
 /// 3. その文字コードで書ける字にする（[`CodePage::fit`]）
-/// 4. 同じになった名前に `_2`, `_3`, … を付ける（[`Used`]）
+/// 4. 用紙を指すブロックの名前（`$PAPER_SPACE` など）は、頭に `_` を付ける。そのまま書くと、読む側が部品と
+///    みなさず、置いたものごと消える
+/// 5. 同じになった名前に `_2`, `_3`, … を付ける（[`Used`]）
 pub(super) struct Names {
     /// ファイルの文字コード。名前も文字の中身も ASCII だけなら `None`。
     pub code_page: Option<CodePage>,
@@ -48,11 +50,19 @@ impl Names {
 
         // 定義の名前を先に取る。`扉_幅300` という名前の定義がほかにあれば、値を変えた形のほうに番号が付く。
         let mut used = Used::default();
+        let block_name = |name: &str| {
+            let name = fit(name);
+            if is_layout_block(&unescape(&name)) {
+                format!("_{name}")
+            } else {
+                name
+            }
+        };
         let mut names = vec![String::new(); blocks.iter().len()];
         for variants in [false, true] {
             for (name, block) in names.iter_mut().zip(blocks.iter()) {
                 if block.is_variant == variants {
-                    *name = used.unique(fit(&block.name));
+                    *name = used.unique(block_name(&block.name));
                 }
             }
         }
@@ -301,6 +311,26 @@ mod tests {
         let (names, want): (Vec<_>, Vec<_>) = same.into_iter().unzip();
         let (layers, blocks, _) = read_back(&drawing(&names, &names));
         assert_eq!(layers, want);
+        assert_eq!(blocks, want);
+    }
+
+    /// 用紙を指す名前のコンポーネントは、頭に `_` を付けて書く。レイヤの名前はそのまま。
+    #[test]
+    fn parts_named_like_a_sheet_come_back() {
+        let names = [
+            "$Model_Space",
+            "_$MODEL_SPACE",
+            "$PAPER_SPACE0",
+            "*Paper_Space",
+        ];
+        let (layers, blocks, _) = read_back(&drawing(&names[..1], &names));
+        assert_eq!(layers, ["$MODEL_SPACE"]);
+        let want = [
+            "_$MODEL_SPACE",
+            "_$MODEL_SPACE_2",
+            "_$PAPER_SPACE0",
+            "_PAPER_SPACE",
+        ];
         assert_eq!(blocks, want);
     }
 }

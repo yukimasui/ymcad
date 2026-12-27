@@ -9,7 +9,8 @@ use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
 use cad_core::component::Placement;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2};
-use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
+use cad_core::{Document, Entity, EntityId, Geometry, Instance, LayerId};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::{app, hover, press, settle, type_text, CadApp};
@@ -167,4 +168,44 @@ fn picking_and_snapping_share_one_index() {
         press(&mut h, egui::Key::Escape);
         assert_eq!(h.state().snap.nearby().built(), built, "作った回数");
     }
+}
+
+/// 部品の一覧は、版番号が同じでも、入れ替えた図面のものになる（Issue #112）。
+#[test]
+fn the_list_of_parts_is_of_the_new_drawing_after_replacing() {
+    let named = |name: &str| {
+        let mut doc = Document::new();
+        let contents = vec![Entity::new(
+            Geometry::Line(seg(0.0, 0.0, 1.0, 0.0)),
+            LayerId::ZERO,
+        )];
+        let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        // 前の図面の一覧が残っていると、どちらの行の番号も今の図面にあるので、数だけが違って見える。
+        let id = doc.definitions().by_name(name).expect("ある");
+        (doc, id)
+    };
+    let place = |doc: &mut Document, id, copies: u8| {
+        let put = |x| {
+            let at = Placement::at(Point2::new(f64::from(x), 0.0));
+            Entity::new(Geometry::Instance(Instance::new(id, at)), LayerId::ZERO)
+        };
+        let all = (0..copies).map(put).collect();
+        doc.apply(Box::new(AddEntities::many("INSERT", all)))
+            .expect("置ける");
+    };
+    let (mut first, id) = named("扉");
+    place(&mut first, id, 1);
+    let (mut second, id) = named("窓");
+    place(&mut second, id, 3);
+    assert_eq!(first.revision(), second.revision(), "前提: 同じ版番号");
+
+    let mut h = app();
+    replace_drawing(&mut h, first);
+    type_text(&mut h, "COMPONENTS");
+    press(&mut h, egui::Key::Enter);
+    settle(&mut h);
+    h.get_by_label("（配置 1 / 要素 1）");
+    replace_drawing(&mut h, second);
+    h.get_by_label("（配置 3 / 要素 1）");
 }

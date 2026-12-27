@@ -12,7 +12,7 @@ use cad_core::geom::{Aabb, Hatch, Point2, Polyline};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
-use crate::enclosed::{self, closed_ring, near_miss_text};
+use crate::enclosed::{self, closed_ring, near_miss_text, NotFound};
 use crate::hatch_patterns::HatchSettings;
 
 mod place;
@@ -220,7 +220,7 @@ impl HatchTool {
                 let caution = near_miss_text(region.near_misses());
                 Self::fill_loops(region.loops().to_vec(), caution, ctx)
             }
-            Err(why) => StepOutcome::Reject(enclosed::refusal(&why)),
+            Err(why) => StepOutcome::Reject(why_not(&why)),
         }
     }
 
@@ -244,6 +244,17 @@ impl HatchTool {
             return StepOutcome::ContinueAndTell(NO_CLOSED_IN_SELECTION.to_owned());
         }
         Self::place(fills, None, ctx)
+    }
+}
+
+/// 塗れない理由と、次にすること。
+fn why_not(why: &NotFound) -> String {
+    let text = enclosed::refusal(why);
+    match why {
+        NotFound::TooManyLines => format!(
+            "{text}。LAYISO などで要らないレイヤを隠して減らすか、閉じた図形なら S で選んで塗ってください"
+        ),
+        NotFound::Region(_) => text,
     }
 }
 

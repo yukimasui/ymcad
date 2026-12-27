@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use crate::component::{shown_parts, DefinitionTable};
+use crate::component::{shown_parts, DefinitionTable, FrameLimit};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::geom::{Aabb, Point2, Segment};
@@ -33,6 +33,8 @@ pub struct SpatialIndex {
     nodes: Vec<Node>,
     /// 節ごとにまとめて並べた要素。
     items: Vec<Item>,
+    /// 範囲を求めるのに使った、枠にする境目。
+    limit: FrameLimit,
 }
 
 type Item = (EntityId, Aabb);
@@ -86,15 +88,23 @@ impl Builder {
             self.spare[to[*place]] = *item;
             to[*place] += 1;
         }
-        self.items[range.clone()].copy_from_slice(&self.spare[range]);
+        self.items[range.clone()].copy_from_slice(&self.spare[range.clone()]);
 
         let first = self.nodes.len();
         self.nodes[node].items = starts[0]..to[0];
         self.nodes[node].children = Some(first);
         for (i, bounds) in quads(bounds).into_iter().enumerate() {
+            let items = starts[i + 1]..to[i + 1];
+            // 遠くに離れた図形やとても長い線が 1 つあると、残りが 1 つの子に固まり、分ける段数を使い切っても
+            // 絞り込めない。固まったら、担当する領域を、中の要素の範囲まで縮める。
+            let bounds = if items.len() > range.len() / 8 * 7 {
+                around(&self.items[items.clone()])
+            } else {
+                bounds
+            };
             self.nodes.push(Node {
                 bounds,
-                items: starts[i + 1]..to[i + 1],
+                items,
                 children: None,
             });
         }
@@ -102,6 +112,18 @@ impl Builder {
             self.split(child, depth + 1);
         }
     }
+}
+
+/// `items` を囲む範囲。端の無い図形（作図線）は数えない。
+fn around(items: &[Item]) -> Aabb {
+    let finite = items.iter().filter(|(_, bbox)| is_finite(bbox));
+    finite.fold(Aabb::EMPTY, |acc, (_, bbox)| acc.union(*bbox))
+}
+
+fn is_finite(b: &Aabb) -> bool {
+    [b.min.x, b.min.y, b.max.x, b.max.y]
+        .iter()
+        .all(|v| v.is_finite())
 }
 
 /// `bounds` を 4 分割した領域（左下・右下・左上・右上の順）。
@@ -156,12 +178,13 @@ fn snap_bbox(geom: &Geometry, defs: &DefinitionTable) -> Aabb {
 }
 
 /// `bbox` が `bounds` を 4 分割したうちのどれか 1 つに完全に収まるなら、その添字を返す。
-/// 境界をまたぐ場合、または `bbox` が空の場合は `None`。
+/// 境界をまたぐ場合、または `bbox` が空か有限でない場合は `None`。
 ///
 /// 子の並びは [`quads`] と対応させること
 /// （0: 左下, 1: 右下, 2: 左上, 3: 右上）。
 fn child_index_containing(bounds: Aabb, bbox: Aabb) -> Option<usize> {
-    if bbox.is_empty() {
+    // 有限でないものは根に留める。根の領域には入っていない（[`around`]）。
+    if bbox.is_empty() || !is_finite(&bbox) {
         return None;
     }
     let center = bounds.center();
@@ -187,15 +210,23 @@ impl SpatialIndex {
     #[must_use]
     pub fn build(doc: &Document) -> Self {
         let (defs, layers) = (doc.definitions(), doc.layers());
+        let limit = doc.frame_limit();
         let entities = doc.entities().iter();
-        let items = entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers)?)));
-        Self::from_reaches(items.collect())
+        let items =
+            entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers, &limit)?)));
+        Self::from_reaches(items.collect(), limit)
     }
 
     /// [`Self::build`] で使う `entity` の範囲。見えていなければ `None`。
     #[must_use]
-    pub fn reach(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> Option<Aabb> {
-        let boxes = shown_parts(entity, defs, layers).map(|part| snap_bbox(&part.geom, defs));
+    pub fn reach(
+        entity: &Entity,
+        defs: &DefinitionTable,
+        layers: &LayerTable,
+        limit: &FrameLimit,
+    ) -> Option<Aabb> {
+        let parts = shown_parts(entity, defs, layers, limit);
+        let boxes = parts.map(|part| snap_bbox(&part.geom, defs));
         let bbox = boxes.reduce(Aabb::union)?;
         Some(match &entity.geom {
             Geometry::Instance(inst) => bbox.union_point(inst.placement.origin),
@@ -204,13 +235,11 @@ impl SpatialIndex {
     }
 
     /// 図形ごとの [`Self::reach`] を求めてあるときの [`Self::build`]。`items` は `EntityId` の昇順。
+    /// `limit` は、求めるのに使ったもの。
     #[must_use]
-    pub fn from_reaches(items: Vec<(EntityId, Aabb)>) -> Self {
-        let bounds = items
-            .iter()
-            .fold(Aabb::EMPTY, |acc, (_, bbox)| acc.union(*bbox));
+    pub fn from_reaches(items: Vec<(EntityId, Aabb)>, limit: FrameLimit) -> Self {
         let root = Node {
-            bounds,
+            bounds: around(&items),
             items: 0..items.len(),
             children: None,
         };
@@ -224,7 +253,15 @@ impl SpatialIndex {
         Self {
             nodes: builder.nodes,
             items: builder.items,
+            limit,
         }
+    }
+
+    /// 索引を作った図面の、配置を枠だけで見せる境目（[`Document::frame_limit`]）。候補の図形を見るときは、
+    /// 求め直さずにこれを使う。
+    #[must_use]
+    pub fn frame_limit(&self) -> &FrameLimit {
+        &self.limit
     }
 
     /// 登録されている要素数。
@@ -244,23 +281,31 @@ impl SpatialIndex {
     #[must_use]
     pub fn query(&self, area: Aabb) -> Vec<EntityId> {
         let mut out = Vec::new();
-        if !self.nodes.is_empty() {
-            self.query_in(0, area, &mut out);
-        }
+        self.visit(area, &mut |items| {
+            let near = items.iter().filter(|(_, bbox)| bbox.intersects(&area));
+            out.extend(near.map(|(id, _)| *id));
+        });
         out
     }
 
-    fn query_in(&self, node: usize, area: Aabb, out: &mut Vec<EntityId>) {
-        let node = &self.nodes[node];
-        if !node.bounds.intersects(&area) {
-            return;
+    /// `area` に掛かる節の要素を、節ごとに `f` へ渡す。
+    fn visit(&self, area: Aabb, f: &mut impl FnMut(&[Item])) {
+        if !self.nodes.is_empty() {
+            self.visit_from(0, area, f);
         }
-        let near = self.items[node.items.clone()].iter();
-        let near = near.filter(|(_, bbox)| bbox.intersects(&area));
-        out.extend(near.map(|(id, _)| *id));
-        if let Some(first) = node.children {
-            for child in first..first + 4 {
-                self.query_in(child, area, out);
+    }
+
+    fn visit_from(&self, node: usize, area: Aabb, f: &mut impl FnMut(&[Item])) {
+        let Node {
+            ref items,
+            children,
+            ..
+        } = self.nodes[node];
+        f(&self.items[items.clone()]);
+        let children = children.map_or(0..0, |first| first..first + 4);
+        for child in children {
+            if self.nodes[child].bounds.intersects(&area) {
+                self.visit_from(child, area, f);
             }
         }
     }
@@ -275,6 +320,7 @@ impl Default for SpatialIndex {
         Self {
             nodes: Vec::new(),
             items: Vec::new(),
+            limit: FrameLimit::default(),
         }
     }
 }
@@ -292,7 +338,7 @@ mod tests {
     }
     use crate::command::AddEntities;
     use crate::entity::{Entity, Geometry};
-    use crate::geom::{Circle, Line, Polyline};
+    use crate::geom::{Circle, Line, Polyline, Vec2, Xline};
     use crate::layer::{AciColor, Layer, LayerId};
     use crate::snap::test_util::Lcg;
 
@@ -488,6 +534,52 @@ mod tests {
         // superset であること(過剰候補は許容するので contains で確認)。
         for id in &expected {
             assert!(got.contains(id));
+        }
+    }
+
+    /// 作図線・とても長い線・遠くに離れた図形が混ざっても、ほかの図形を絞り込める（Issue #61）。
+    /// 混ぜても、引くたびに調べる数が、全部の図形の 5% に収まること。
+    #[test]
+    fn one_endless_or_distant_shape_does_not_defeat_the_index() {
+        const SIDE: u32 = 100;
+        let grid = || {
+            let at = |n: u32| Point2::new(f64::from(n % SIDE * 10), f64::from(n / SIDE * 10));
+            (0..SIDE * SIDE).map(move |n| point_entity(at(n)))
+        };
+        let far = 1.0e9;
+        let line = |a, b| Entity::new(Geometry::Line(Line::new(a, b)), LayerId::ZERO);
+        let odd = [
+            Vec::new(),
+            vec![Entity::new(
+                Geometry::Xline(Xline::horizontal(Point2::new(0.0, 505.0))),
+                LayerId::ZERO,
+            )],
+            vec![line(Point2::new(-far, 0.0), Point2::new(far, 7.0))],
+            vec![point_entity(Point2::new(far, far))],
+            vec![
+                point_entity(Point2::new(far, far)),
+                point_entity(Point2::new(-far / 1000.0, 0.0)),
+                line(Point2::ORIGIN, Point2::new(0.0, far / 10.0)),
+            ],
+        ];
+        let looked = odd.map(|odd| {
+            let mut doc = Document::new();
+            add_all(&mut doc, odd.into_iter().chain(grid()).collect());
+            let index = SpatialIndex::build(&doc);
+            let mut looked = 0;
+            for n in 0..50_u32 {
+                let at = Point2::new(f64::from(n * 19 % 990), f64::from(n * 37 % 990));
+                let area = Aabb::new(at, at + Vec2::new(8.0, 8.0));
+                index.visit(area, &mut |items| looked += items.len());
+                let mut found = index.query(area);
+                found.sort_unstable();
+                assert_eq!(found, brute_force_query(&doc, area));
+            }
+            looked
+        });
+        let every = 50 * (SIDE * SIDE) as usize;
+        for looked in looked {
+            assert!(looked < every / 20, "{looked} / {every}");
         }
     }
 

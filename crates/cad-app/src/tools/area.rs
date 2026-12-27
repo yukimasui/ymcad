@@ -10,7 +10,7 @@ use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::app::PICK_RADIUS_PX;
-use crate::enclosed::{self, closed_ring, near_miss_text, TintKind, Tinted};
+use crate::enclosed::{self, closed_ring, near_miss_text, NotFound, TintKind, Tinted};
 use crate::properties::fmt_short;
 use crate::render::Tint;
 
@@ -325,10 +325,15 @@ pub fn area_text(area: f64) -> String {
 }
 
 /// 測れない理由と、次にすること。
-fn why_open(why: &RegionError) -> String {
+fn why_open(why: &NotFound) -> String {
     let text = enclosed::refusal(why);
     match why {
-        RegionError::Open { gap: None } => format!("{text}（P で、点を順に指して測れます）"),
+        NotFound::TooManyLines => format!(
+            "{text}。LAYISO などで要らないレイヤを隠して減らすか、閉じた図形なら線の上を、ほかは P で点を順に指してください"
+        ),
+        NotFound::Region(RegionError::Open { gap: None }) => {
+            format!("{text}（P で、点を順に指して測れます）")
+        }
         _ => text,
     }
 }

@@ -15,7 +15,8 @@ use cad_core::command::paste::{expanded_weight, extract};
 use cad_core::command::PasteEntities;
 use cad_core::component::shown_parts;
 use cad_core::geom::{Point2, Polyline, Vec2};
-use cad_core::native::{read::read_with_warnings, write::write_to_bytes};
+use cad_core::native::read::{is_about_negative_radius, read_with_warnings};
+use cad_core::native::write::write_to_bytes;
 use cad_core::{CadError, DefinitionId, Document, EntityId, Geometry};
 use egui::text_selection::LabelSelectionState;
 
@@ -37,7 +38,11 @@ const NOTHING: &str =
     "貼り付けられる図形がありません。先に図形を選んで Ctrl+C でコピーしてください";
 const BROKEN: &str =
     "クリップボードの図形が壊れていて、貼り付けられません。もう一度コピーしてください";
-const TOO_BIG: &str = "図形が多すぎて、クリップボードでは写せません。何回かに分けてください";
+const TOO_BIG: &str = "図形が多すぎて、クリップボードでは写せません。何回かに分けるか、\
+                       同じ図面の中なら複写（COPY）で写してください";
+/// 1 つだけ選んでいるときの [`TOO_BIG`]。分けられない。
+const ONE_IS_TOO_BIG: &str =
+    "中身が多すぎて、クリップボードでは写せません。同じ図面の中なら、複写（COPY）で写せます";
 
 /// クリップボードから読んだ図形。
 #[derive(Debug)]
@@ -62,13 +67,18 @@ pub fn is_clip(text: &str) -> bool {
 /// 写せない場合、その理由（人に見せる文）。
 pub fn encode(doc: &Document, ids: &[EntityId], base: Option<Point2>) -> Result<String, String> {
     let clip = extract(doc, ids).map_err(|e| e.to_string())?;
+    let too_big = if ids.len() == 1 {
+        ONE_IS_TOO_BIG
+    } else {
+        TOO_BIG
+    };
     if expanded_weight(&clip, MAX_WEIGHT).is_none() {
-        return Err(TOO_BIG.to_owned());
+        return Err(too_big.to_owned());
     }
     let base = base.unwrap_or_else(|| lower_left(&clip));
     let drawing = write_to_bytes(&clip);
     if text_len(HEADER + drawing.len()) > MAX_TEXT {
-        return Err(TOO_BIG.to_owned());
+        return Err(too_big.to_owned());
     }
     let mut bytes = vec![VERSION];
     bytes.extend(base.x.to_le_bytes());
@@ -105,7 +115,7 @@ pub fn decode(text: &str) -> Result<Clip, String> {
     let (Some(x), Some(y)) = (number(x), number(y)) else {
         return Err(broken());
     };
-    // 直して開けた図面も使わない。自分で書いたものは、直す所が無い。
+    // 直して開けた図面も使わない。自分で書いたものには、負の半径のほかに直す所が無い。
     let (doc, warnings) = read_with_warnings(drawing).map_err(|e| match e {
         // 「新しいバージョンの ymcad」など、壊れているのとは違う理由もある。
         CadError::Format { message, .. } if message.starts_with("新しい") => message,
@@ -113,7 +123,8 @@ pub fn decode(text: &str) -> Result<Clip, String> {
     })?;
     // 範囲を求めるのも中身を開くので、数を先に確かめる。
     let weight = expanded_weight(&doc, MAX_WEIGHT).ok_or_else(|| TOO_BIG.to_owned())?;
-    if !is_near(Point2::new(x, y)) || !warnings.is_empty() || !has_usable_numbers(&doc) {
+    let is_repaired = warnings.iter().any(|w| !is_about_negative_radius(w));
+    if !is_near(Point2::new(x, y)) || is_repaired || !has_usable_numbers(&doc) {
         return Err(broken());
     }
     if doc.entities().is_empty() {
@@ -212,8 +223,9 @@ fn ghost(doc: &Document, weight: usize) -> Vec<Geometry> {
             return vec![Geometry::Polyline(Polyline::rectangle(b.min, b.max))];
         }
     }
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = doc.entities().iter().take(MAX_GHOST);
-    let parts = entities.flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers()));
+    let parts = entities.flat_map(|(_, e)| shown_parts(e, defs, layers, &limit));
     parts
         .take(MAX_GHOST)
         .map(|part| part.geom.into_owned())

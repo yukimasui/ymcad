@@ -84,6 +84,23 @@ fn frozen_layers_are_hidden() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
 
+/// 色や状態が数値でないレイヤ 1 つのために、ファイルを断らない。既定の色で見えるレイヤにして、知らせる。
+#[test]
+fn a_layer_with_a_broken_color_or_state_is_read_with_the_defaults() {
+    let tables = layer("RED", &g(62, "red"))
+        + &layer("STATE", &(g(70, "?") + &g(62, 3)))
+        + &layer("OK", &g(62, 5));
+    let report = read_ok(&dxf(&tables, &(line("RED", "") + &line("STATE", ""))));
+    assert_eq!(report.document.entities().len(), 2);
+    for (name, color) in [("RED", 7), ("STATE", 3), ("OK", 5)] {
+        let layer = layer_of(&report, name);
+        assert_eq!(layer.color, AciColor(color), "{name}");
+        assert!(layer.visible && !layer.locked, "{name}");
+    }
+    let told = report.warnings.join("\n");
+    assert!(told.contains("読めないレイヤの色か状態 2 件"), "{told}");
+}
+
 /// 1677 万色の値（420）。
 fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r << 16 | g << 8 | b
@@ -355,7 +372,8 @@ fn the_current_layer_on_open_is_one_that_shows_what_is_drawn() {
 /// 図面に見えている図形の、色の番号と線種。ブロックの中の図形も 1 つずつ。
 fn shown_looks(doc: &Document) -> Vec<(u8, LineType)> {
     let shapes = doc.entities().iter();
-    let parts = shapes.flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers()));
+    let parts = shapes
+        .flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers(), &doc.frame_limit()));
     let looks = parts.map(|part| (part.look.color.0, part.look.linetype));
     looks.collect()
 }

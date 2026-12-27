@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use cad_core::component::{self, Slot};
+use cad_core::component::{self, FrameLimit, Slot};
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, EntityId, Geometry, GroupId};
 
@@ -107,17 +107,21 @@ fn whole_groups(doc: &Document, selection: &Selection, bound: &Bound) -> BTreeMa
         }
     }
     selected.retain(|_, ids| ids.len() >= 2 && !bound.iter().any(|(id, _)| ids.contains(id)));
-    let place = |(group, ids): (GroupId, Vec<EntityId>)| Some((group, middle(doc, &ids)?));
+    if selected.is_empty() {
+        return BTreeMap::new();
+    }
+    let limit = doc.frame_limit();
+    let place = |(group, ids): (GroupId, Vec<EntityId>)| Some((group, middle(doc, &ids, &limit)?));
     selected.into_iter().filter_map(place).collect()
 }
 
 /// まとまりのグリップの位置。見えている範囲の真ん中。作図線だけで範囲が無ければ、最初の作図線の通過点。
-fn middle(doc: &Document, ids: &[EntityId]) -> Option<Point2> {
+fn middle(doc: &Document, ids: &[EntityId], limit: &FrameLimit) -> Option<Point2> {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let entities = || ids.iter().filter_map(|id| doc.entities().get(*id));
     let area = entities()
         .filter(|e| e.geom.is_bounded(defs))
-        .filter_map(|e| component::shown_bbox(e, defs, layers))
+        .filter_map(|e| component::shown_bbox(e, defs, layers, limit))
         .reduce(Aabb::union)
         .filter(|area| !area.is_empty());
     match area {

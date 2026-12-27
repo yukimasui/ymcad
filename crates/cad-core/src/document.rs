@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::command::{Applied, Command, EditCtx, UndoStack};
-use crate::component::{shown_parts, DefinitionTable};
+use crate::component::{shown_parts, DefinitionTable, FrameLimit};
 use crate::entity::EntityStore;
 use crate::error::{CadError, Result};
 use crate::geom::Aabb;
@@ -120,12 +120,22 @@ impl Document {
     /// 作図線は、[`Self::bbox`] と同じく数えない。コンポーネントの中身の作図線も、それだけを除く。
     #[must_use]
     pub fn shown_bbox(&self) -> Aabb {
-        let (defs, layers) = (&self.definitions, &self.layers);
+        let (defs, layers, limit) = (&self.definitions, &self.layers, self.frame_limit());
         let entities = self.entities.iter();
-        let shown = entities.flat_map(|(_, e)| shown_parts(e, defs, layers));
+        let shown = entities.flat_map(|(_, e)| shown_parts(e, defs, layers, &limit));
         shown
             .filter(|part| part.geom.is_bounded(defs))
             .fold(Aabb::EMPTY, |all, part| all.union(part.geom.bbox(defs)))
+    }
+
+    /// コンポーネントの配置を枠だけで見せる境目（ADR-0093）。見えている中身を扱うものは、全部これに従う。
+    ///
+    /// 呼ぶたびに図形を全部数える。図形ごとや毎フレームには求めず、版番号をキーに控える
+    /// （空間インデックスが持っている。[`SpatialIndex::frame_limit`](crate::snap::SpatialIndex::frame_limit)）。
+    #[must_use]
+    pub fn frame_limit(&self) -> FrameLimit {
+        let entities = self.entities.iter().map(|(_, e)| e);
+        FrameLimit::of(entities, &self.definitions, &self.layers)
     }
 
     /// 変更のたびに増える版番号。

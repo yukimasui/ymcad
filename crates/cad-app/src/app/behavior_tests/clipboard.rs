@@ -238,7 +238,7 @@ fn everything_needed_goes_to_another_drawing() {
         let doc = &h.state().doc;
         let layer_name = |e: &Entity| doc.layers().get(e.layer).map(|l| l.name.clone());
         let parts = |e: &Entity| {
-            let parts = shown_parts(e, doc.definitions(), doc.layers());
+            let parts = shown_parts(e, doc.definitions(), doc.layers(), &doc.frame_limit());
             let look = parts.map(|part| (part.geom.translated(shift), part.look));
             (layer_name(e), look.collect::<Vec<_>>())
         };
@@ -280,7 +280,7 @@ fn a_component_with_the_same_name_keeps_its_shape() {
     run(&mut h, "100,100");
     let doc = &h.state().doc;
     let pasted = &entities(&h)[1];
-    let mut parts = shown_parts(pasted, doc.definitions(), doc.layers());
+    let mut parts = shown_parts(pasted, doc.definitions(), doc.layers(), &doc.frame_limit());
     let part = parts.next().expect("中身").geom.into_owned();
     assert_eq!(part, line(100.0, 100.0, LayerId::ZERO).geom);
     assert!(

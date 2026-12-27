@@ -119,7 +119,7 @@ mod tests {
             ": &str =",
             "=> (",
         ];
-        /// 同じ形で書くが、`Command` の名前ではないもの（ステータスバーの切り替え・スナップと選択の言葉・環境変数）。
+        /// 同じ形で書くが、`Command` の名前ではないもの（ステータスバーの切り替え・スナップの種類・選択の言葉・環境変数）。
         const OTHERS: [&str; 6] = ["DYN", "HINT", "OSNAP", "NEA", "ALL", "YMCAD_FRAME_STATS"];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut dirs = vec![root.join("src"), root.join("../cad-core/src/command")];

@@ -782,7 +782,7 @@ fn the_header_color_does_not_repaint_leaders_with_a_style() {
     assert_eq!(colors.collect::<Vec<_>>(), expected);
 }
 
-/// 色や面の向きの値が壊れていても、前は読み飛ばしていた種類なので、ファイルは開ける。
+/// 色や面の向きの値が壊れていても、ファイルは開ける（ADR-0070 の決定 4）。
 #[test]
 fn a_broken_color_or_plane_does_not_refuse_the_file() {
     let no_color = spline(S_CURVE, &g(62, "red"));
@@ -791,21 +791,43 @@ fn a_broken_color_or_plane_does_not_refuse_the_file() {
     let report = entities(&(no_color + &no_plane + &endless + &g(230, "inf")));
     let doc = &report.document;
     let colors: Vec<ColorSpec> = doc.entities().iter().map(|(_, e)| e.color).collect();
-    assert_eq!(colors, [ColorSpec::ByLayer], "色の無いものと同じ");
-    let expected = [
-        ("自由曲線", 1),
-        ("値の壊れた塗りつぶし", 1),
-        ("値の壊れた自由曲線", 1),
-    ];
+    assert_eq!(colors, [ColorSpec::ByLayer; 2], "色の無いものと同じ");
+    let expected = [("自由曲線", 2), ("値の壊れた塗りつぶし", 1)];
     assert_eq!(lost(&report), expected);
 
-    // 前から読んでいる種類は、今までどおり、場所を言って断る（ADR-0070 の決定 4）。
-    let text = section(
-        "ENTITIES",
-        &line("0", 1, 0.0).replace("62\n1\n", "62\nred\n"),
+    // 線や円でも同じ。線・3D のポリライン・自由曲線は、ワールド座標なので、面の向きが読めなくても形は変わらない。
+    let red_line = line("0", 1, 0.0).replace("62\n1\n", "62\nred\n") + &g(210, "x");
+    let circle = g(0, "CIRCLE") + &at(10, 0.0, 0.0) + &g(40, 1);
+    let polyline = |flags: i32| {
+        let vertex = |x: f64| g(0, "VERTEX") + &at(10, x, 0.0);
+        let head = g(0, "POLYLINE") + &g(70, flags) + &g(230, "?");
+        head + &vertex(0.0) + &vertex(1.0) + &g(0, "SEQEND")
+    };
+    let shapes = red_line + &polyline(8) + &polyline(0) + &circle + &circle + &g(220, "1,5,0");
+    let report = entities(&shapes);
+    let doc = &report.document;
+    let entities: Vec<&Entity> = doc.entities().iter().map(|(_, e)| e).collect();
+    assert!(entities.iter().all(|e| e.color == ColorSpec::ByLayer));
+    let geoms: Vec<&Geometry> = entities.iter().map(|e| &e.geom).collect();
+
+    assert!(
+        matches!(
+            geoms[..],
+            [
+                Geometry::Line(_),
+                Geometry::Polyline(_),
+                Geometry::Circle(_)
+            ]
+        ),
+        "{geoms:?}"
     );
+    let expected = [("値の壊れた図形", 2)];
+    assert_eq!(lost(&report), expected);
+
+    // 形を決める値は、今までどおり、場所を言って断る。
+    let text = section("ENTITIES", &(g(0, "CIRCLE") + &g(40, "big")));
     let err = read::read_from_str(&(text + &g(0, "EOF"))).expect_err("読めない");
-    assert!(err.to_string().contains("グループコード 62"), "{err}");
+    assert!(err.to_string().contains("グループコード 40"), "{err}");
 }
 
 /// 寸法や表の絵の中で欠けた線は、黙って消えない。文字や、値 0 の倍率のほかの知らせとは別に、件数を 1 行で言う。

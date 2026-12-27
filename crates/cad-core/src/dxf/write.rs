@@ -25,6 +25,8 @@ use std::path::Path;
 
 use super::encoding::CodePage;
 use super::{rad_to_deg, ACAD_VERSION};
+use crate::command::paste::expanded_weight;
+use crate::component::{bbox_without_expanding, MAX_CONTENTS};
 use crate::document::Document;
 use crate::entity::{Entity, Geometry};
 use crate::error::Result;
@@ -471,8 +473,12 @@ fn losses(doc: &Document, names: &Names, handles: &Handles) -> Vec<String> {
 /// 図面を DXF R12（AC1009）として書き出す。
 #[must_use]
 pub fn write_to_string(doc: &Document) -> WriteReport {
-    // 図形の多い図面では時間がかかるので、1 回だけ求める。
-    let bbox = doc.bbox();
+    // 図面の範囲（`$EXTMIN`・`$EXTMAX`）・線種の刻み（`$LTSCALE`）・作図線の長さに使う。重い図面では、部品の中身を
+    // 展開せずに求める。1 つずつ開くと、100 万個ごとに 1 秒かかる。
+    let bbox = match expanded_weight(doc, MAX_CONTENTS) {
+        Some(_) => doc.bbox(),
+        None => bbox_without_expanding(doc.entities().iter().map(|(_, e)| e), doc.definitions()),
+    };
     let blocks = Blocks::new(doc);
     let names = Names::new(doc, &blocks);
     let cx = Context {
@@ -497,7 +503,8 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     write_blocks(&mut blocks, &mut handles, &cx);
     write_entities(&mut entities, &mut handles, doc, &cx);
 
-    let warnings = losses(doc, &cx.names, &handles);
+    let mut warnings = losses(doc, &cx.names, &handles);
+    warnings.extend(cx.blocks.losses());
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
     let header = Header {

@@ -220,6 +220,8 @@ pub struct ToolCtx<'a> {
     pub offsets: &'a offset::OffsetCache,
     /// BREAK の、最後に求めた形。
     pub breaks: &'a break_at::BreakCache,
+    /// 部品を枠だけで見せる境目の控え。
+    pub frames: &'a dimension::FrameCache,
     /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
@@ -593,6 +595,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// カーソル位置に応じたラバーバンド。`Document` には入らない。
     fn preview(&self, _cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         Vec::new()
+    }
+
+    /// ラバーバンドが、選択中の図形を平行移動しただけのものなら、その量。何万個もの写しを毎コマ作らずに済む
+    /// （[`crate::render::draw_moving`]）。
+    fn moves_selection_by(&self, _cursor: Point2) -> Option<Vec2> {
+        None
     }
 
     /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。

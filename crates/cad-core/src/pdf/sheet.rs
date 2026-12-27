@@ -153,11 +153,11 @@ impl Sheet {
             marks: Vec::new(),
             pale: Vec::new(),
         };
-        let (defs, layers) = (doc.definitions(), doc.layers());
+        let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
         // 塗りは、部品の中のものも、ほかの全部の下（画面と同じ）。
         for is_hatch in [true, false] {
             for (_, entity) in doc.entities().iter() {
-                for part in component::shown_parts(entity, defs, layers) {
+                for part in component::shown_parts(entity, defs, layers, &limit) {
                     if matches!(*part.geom, Geometry::Hatch(_)) == is_hatch
                         && walk.rect.intersects(&part.geom.bbox(defs))
                     {

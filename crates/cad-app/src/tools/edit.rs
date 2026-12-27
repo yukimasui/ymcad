@@ -118,6 +118,10 @@ impl Tool for MoveTool {
         }
     }
 
+    fn moves_selection_by(&self, cursor: Point2) -> Option<Vec2> {
+        Some(cursor - self.base?)
+    }
+
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         translated_selection(self.base, cursor, ctx)
     }
@@ -273,6 +277,10 @@ impl Tool for CopyTool {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
         }
+    }
+
+    fn moves_selection_by(&self, cursor: Point2) -> Option<Vec2> {
+        Some(cursor - self.base.filter(|_| self.row.is_none())?)
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {

@@ -3,7 +3,7 @@
 //! ツールは 1 つしか動かせないので、途中のツールを、その段階の状態ごと脇へ置いて ZOOM を動かし、終わったら
 //! 戻す。図面と選択は、ZOOM が変えないので置いていく。
 
-use cad_core::geom::Point2;
+use cad_core::geom::{Point2, Vec2};
 use cad_core::{Document, Geometry};
 
 use super::aim::Aim;
@@ -35,6 +35,12 @@ pub(super) struct Paused {
 impl Paused {
     pub(super) fn tool(&self) -> &dyn Tool {
         self.tool.as_ref()
+    }
+
+    /// 描きかけの形が、選択中の図形を平行移動しただけのものなら、その量（[`Session::moves_selection_by`]）。
+    pub(super) fn moves_selection_by(&self) -> Option<Vec2> {
+        let cursor = self.cursor.filter(|_| !self.awaiting_selection)?;
+        self.tool.moves_selection_by(cursor)
     }
 
     /// 描きかけの形。どこへ寄るかの目当てになるので、窓を引いている間も消さない。

@@ -26,41 +26,42 @@ fn apply(h: &mut Harness<'_, CadApp>, command: impl Command + 'static) {
     app.session.apply_external(Box::new(command), &mut app.doc);
 }
 
-/// 線 1 本の部品を 2 つ置いて選んだところ。`幅`（100）が線の右の端の X、`高`（50、0 から 200）が Y を決める。
 fn placed(dynamic: bool) -> (Harness<'static, CadApp>, Vec<EntityId>) {
     let mut h = app_with_dynamic(dynamic);
-    hover(&mut h, P1);
+    let ids = place(&mut h);
+    (h, ids)
+}
+
+/// 線 1 本の部品を 2 つ置いて選んだところ。`幅`（100）が線の右の端の X、`高`（50、0 から 200）が Y を決める。
+pub(super) fn place(h: &mut Harness<'_, CadApp>) -> Vec<EntityId> {
+    hover(h, P1);
     let line = Line::new(Point2::ORIGIN, Point2::new(100.0, 50.0));
     let leaf = Entity::new(Geometry::Line(line), LayerId::ZERO);
     let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, vec![leaf]);
-    apply(&mut h, define);
+    apply(h, define);
     let def = h.state().doc.definitions().by_name("部品").expect("定義");
     let params = vec![
         ParamDecl::number("幅", 100.0),
         ParamDecl::number("高", 50.0).with_range(0.0, 200.0),
     ];
-    apply(&mut h, SetDefinitionParams::new("PARAM", def, params));
+    apply(h, SetDefinitionParams::new("PARAM", def, params));
     for (slot, name) in [(Slot::LineBx, "幅"), (Slot::LineBy, "高")] {
         let bind = Binding::new(0, slot, parse(name).expect("式"));
-        apply(&mut h, SetBinding::new("BIND", def, bind));
+        apply(h, SetBinding::new("BIND", def, bind));
     }
     for y in [0.0, 300.0] {
         let at = Placement::at(Point2::new(0.0, y));
-        apply(
-            &mut h,
-            InsertInstance::new("INSERT", def, at, LayerId::ZERO),
-        );
+        apply(h, InsertInstance::new("INSERT", def, at, LayerId::ZERO));
     }
     let app = h.state_mut();
     app.session.select_all(&app.doc);
     app.component_panel.toggle();
-    settle(&mut h);
-    let ids = h.state().doc.entities().ids().collect();
-    (h, ids)
+    settle(h);
+    h.state().doc.entities().ids().collect()
 }
 
 /// `幅` の数値の欄か、`高` のつまみ。
-fn field(h: &Harness<'_, CadApp>, slides: bool) -> egui::Pos2 {
+pub(super) fn field(h: &Harness<'_, CadApp>, slides: bool) -> egui::Pos2 {
     if slides {
         return h.get_by_role(Role::Slider).rect().center();
     }
@@ -70,7 +71,7 @@ fn field(h: &Harness<'_, CadApp>, slides: bool) -> egui::Pos2 {
 }
 
 /// 押して、離さずに右へ `steps` 回動かす。
-fn pull(h: &mut Harness<'_, CadApp>, from: egui::Pos2, steps: usize) -> egui::Pos2 {
+pub(super) fn pull(h: &mut Harness<'_, CadApp>, from: egui::Pos2, steps: usize) -> egui::Pos2 {
     frame(
         h,
         [egui::Event::PointerMoved(from), button(from, PRIMARY, true)],
@@ -78,7 +79,7 @@ fn pull(h: &mut Harness<'_, CadApp>, from: egui::Pos2, steps: usize) -> egui::Po
     pull_on(h, from, steps)
 }
 
-fn pull_on(h: &mut Harness<'_, CadApp>, from: egui::Pos2, steps: usize) -> egui::Pos2 {
+pub(super) fn pull_on(h: &mut Harness<'_, CadApp>, from: egui::Pos2, steps: usize) -> egui::Pos2 {
     let mut at = from;
     for _ in 0..steps {
         at.x += 4.0;
@@ -87,7 +88,7 @@ fn pull_on(h: &mut Harness<'_, CadApp>, from: egui::Pos2, steps: usize) -> egui:
     at
 }
 
-fn release(h: &mut Harness<'_, CadApp>, at: egui::Pos2) {
+pub(super) fn release(h: &mut Harness<'_, CadApp>, at: egui::Pos2) {
     frame(h, [button(at, PRIMARY, false)]);
     settle(h);
 }

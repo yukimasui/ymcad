@@ -78,7 +78,7 @@ pub fn extend_apart(painter: &egui::Painter, shapes: impl IntoIterator<Item = eg
 }
 
 /// 描く回数が増えても、写すのを省くほうが得になる頂点の数。
-const LARGE: usize = 4_000;
+pub(super) const LARGE: usize = 4_000;
 /// 1 つにまとめる頂点の数の上限（20MB）。32MB を超える入れ物は、毎コマ OS から取り直すことになり、写すのが倍遅い。
 const MOST: usize = 1_000_000;
 

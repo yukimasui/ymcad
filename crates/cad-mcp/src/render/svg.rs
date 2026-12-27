@@ -166,7 +166,7 @@ fn write_svg(
         hex(background.rgb())
     );
 
-    let (defs, layers) = (doc.definitions(), doc.layers());
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     // 線幅ぶんだけ広げて切る・省く（境界上の図形が消えないように）。
     let cull = fit.view().expanded(fit.px_to_len(STROKE_PX));
     let mut stats = Stats::default();
@@ -174,7 +174,7 @@ fn write_svg(
     let fills_at = out.len();
     for (id, entity) in doc.entities().iter() {
         let before = out.len() + fills.len();
-        for part in component::shown_parts(entity, defs, layers) {
+        for part in component::shown_parts(entity, defs, layers, &limit) {
             if !cull.intersects(&part.geom.bbox(defs)) {
                 continue;
             }

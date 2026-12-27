@@ -28,14 +28,15 @@ fn add(h: &mut Harness<'_, CadApp>, geoms: Vec<Geometry>) {
 }
 
 /// `corners` を順に結ぶ線。`closes` なら、最後と最初も結ぶ。
-fn walls(corners: &[(f64, f64)], closes: bool) -> Vec<Geometry> {
+pub(super) fn walls(corners: &[(f64, f64)], closes: bool) -> Vec<Geometry> {
     let ends = corners.iter().zip(corners.iter().cycle().skip(1));
     let count = corners.len() - usize::from(!closes);
     let line = |(a, b): (&(f64, f64), &(f64, f64))| Line::new(p(a.0, a.1), p(b.0, b.1));
     ends.take(count).map(|e| Geometry::Line(line(e))).collect()
 }
 
-const ROOM: [(f64, f64); 4] = [(100.0, 50.0), (300.0, 50.0), (300.0, 250.0), (100.0, 250.0)];
+pub(super) const ROOM: [(f64, f64); 4] =
+    [(100.0, 50.0), (300.0, 50.0), (300.0, 250.0), (100.0, 250.0)];
 
 /// 線 4 本の部屋（200 × 200）と、その中の円（半径 40、中心 (200, 150)）。
 fn room() -> Harness<'static, CadApp> {

@@ -11,7 +11,7 @@ use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
 use cad_core::dimension::TextPlace;
 use cad_core::geom::tolerance::len_tolerance;
-use cad_core::geom::{Aabb, Gap, Line, Point2};
+use cad_core::geom::{Aabb, Gap, Line, Point2, Vec2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
@@ -30,6 +30,7 @@ use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
 use crate::tools::break_at::BreakCache;
+use crate::tools::dimension::FrameCache;
 use crate::tools::draw::{check_range, TOO_LARGE};
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
@@ -281,6 +282,8 @@ pub struct Session {
     offsets: OffsetCache,
     /// BREAK で最後に求めた形。
     breaks: BreakCache,
+    /// 部品を枠だけで見せる境目の控え（寸法のツールが使う）。
+    frames: FrameCache,
     /// カーソルの所の、囲まれた所。
     enclosed: Enclosed,
     /// HATCH で次に塗る模様。
@@ -357,6 +360,7 @@ impl Session {
             pointed: None,
             offsets: OffsetCache::default(),
             breaks: BreakCache::default(),
+            frames: FrameCache::default(),
             enclosed: Enclosed::default(),
             hatch: HatchSettings::default(),
             shift: false,
@@ -718,6 +722,7 @@ impl Session {
         self.drop_window_start();
         self.cancel();
         self.breaks.clear();
+        self.frames.clear();
         self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
@@ -1075,6 +1080,7 @@ impl Session {
             pointed: self.pointed,
             offsets: &self.offsets,
             breaks: &self.breaks,
+            frames: &self.frames,
             enclosed: &self.enclosed,
             hatch: self.hatch,
             shift: self.shift,
@@ -1084,6 +1090,20 @@ impl Session {
     /// `Shift` を押しているか。毎フレーム伝える（クリックは、押したときの値で上書きする）。
     pub fn set_shift(&mut self, shift: bool) {
         self.shift = shift;
+    }
+
+    /// ラバーバンドが、選択中の図形を平行移動しただけのものなら、その量。[`Self::try_preview`] の代わりに使える。
+    #[must_use]
+    pub fn moves_selection_by(&self, cursor: Option<Point2>) -> Option<Vec2> {
+        // 座標が f64 からあふれて断ることのない長さ。
+        const FAR: f64 = 1.0e15;
+        let near = |by: &Vec2| by.len() < FAR;
+        if let Some(paused) = &self.paused {
+            return paused.moves_selection_by().filter(near);
+        }
+        let is_plain = !self.awaiting_selection && self.middle(cursor).is_none();
+        let tool = self.tool.as_ref().filter(|_| is_plain)?;
+        tool.moves_selection_by(cursor?).filter(near)
     }
 
     /// ラバーバンド。カーソル位置に応じた確定前の図形。
@@ -1267,6 +1287,18 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn break_runs(&self) -> u32 {
         self.breaks.runs.get()
+    }
+
+    /// 部品を枠だけで見せる境目を数えた回数。
+    #[cfg(test)]
+    pub(crate) fn frame_runs(&self) -> u32 {
+        self.frames.runs.get()
+    }
+
+    /// 囲まれた所を調べる線の数の上限を、小さくする。
+    #[cfg(test)]
+    pub(crate) fn limit_region_lines(&mut self, most: usize) {
+        self.enclosed = Enclosed::with_most(most);
     }
 
     /// いまのクリックで、吸い付いた点を使うか（[`Tool::uses_snapped`]）。
@@ -2045,6 +2077,7 @@ impl Session {
         let layers = doc.layers();
         let current = layers.get(layers.current()).filter(|l| l.visible);
         let shown = current.map(|_| layers.current());
+        let before = unseen::Before::new(doc, []);
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -2059,6 +2092,7 @@ impl Session {
                     self.follow_edit_history(cmd);
                 }
                 self.follow_layers(cmd, name, shown, doc);
+                self.tell_unseen(before.newly_framed(doc));
             }
             // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
             Ok(None) => self.info_once(match cmd {
@@ -3188,10 +3222,10 @@ fn layers_of(ids: &[EntityId], doc: &Document) -> Vec<Option<LayerId>> {
 
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
 pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
-    let (defs, layers) = (doc.definitions(), doc.layers());
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     let bounds = |entity: &Entity| {
-        let parts = component::shown_parts(entity, defs, layers);
+        let parts = component::shown_parts(entity, defs, layers, &limit);
         let bounded = parts.filter(|part| part.geom.is_bounded(defs));
         let shown = bounded.map(|part| part.geom.bbox(defs)).reduce(Aabb::union);
         shown.or(match &entity.geom {
