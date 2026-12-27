@@ -62,7 +62,7 @@ fn ghost(h: &Harness<'_, CadApp>) -> Vec<Line> {
 }
 
 /// 画面に出している文字と、その色。
-fn texts(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Color32)> {
+pub(super) fn texts(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Color32)> {
     let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
         egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.fallback_color)),
         _ => None,

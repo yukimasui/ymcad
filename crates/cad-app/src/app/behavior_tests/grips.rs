@@ -14,6 +14,7 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::dim_command::preview;
+use super::insert_ghost::texts;
 use super::redo_ids::errors;
 use super::{
     app, app_with_dynamic, click, frame, hover, input_rect, key_with, preedit, press, settle,
@@ -540,6 +541,16 @@ fn moving_an_edge_of_a_rounded_rectangle_keeps_its_corners() {
     click(&mut h, edge);
     assert!(gripping(&h));
     let inside = screen(&h, p(110.0, 130.0));
+    hover(&mut h, inside);
+    let told = "角の円弧どうしがぶつかるか、となりの辺が無くなります";
+    let shown = |h: &Harness<'_, CadApp>| {
+        let mut painted = texts(h).into_iter();
+        painted.any(|(text, _)| text == told)
+    };
+    assert!(preview(&h).is_empty() && shown(&h), "押す前に理由が出る");
+    let wide = screen(&h, p(150.0, 130.0));
+    hover(&mut h, wide);
+    assert!(!preview(&h).is_empty() && !shown(&h));
     hover(&mut h, inside);
     click(&mut h, inside);
     assert!(gripping(&h), "角どうしがぶつかる所では決まらない");
