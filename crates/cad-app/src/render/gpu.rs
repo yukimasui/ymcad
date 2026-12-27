@@ -33,7 +33,7 @@ pub use points::{Pen, Points, Shade, When, Width};
 
 /// 次の点を作るのに、1 コマで使う時間の目安。
 const SLICE: Duration = Duration::from_millis(4);
-/// 1 度に手分けする図形の数。
+/// 1 度に手分けする図形の重さ（線や曲線 1 つが 1 ほど）。
 const LINES_AT_ONCE: usize = 8_000;
 /// 動かしている図形がこれより少なければ、GPU に置かない。置く手間のほうが高くつく（`render::draw_moving`）。
 const MANY_MOVING: usize = 2_000;

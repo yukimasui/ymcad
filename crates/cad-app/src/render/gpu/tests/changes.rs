@@ -130,10 +130,10 @@ fn posed(doc: &Document, scale: f64) -> Vec<(EntityId, Instance)> {
     posed.collect()
 }
 
-/// どんなに速いマシンでも、次の点を 1 コマに 350 個ずつ作る。
+/// どんなに速いマシンでも、次の点を少しずつ作る。[`MANY`] 個の図面が、10 コマほどで終わる重さずつ。
 fn slowly(gpu: &mut Gpu) {
     gpu.slice = Duration::ZERO;
-    gpu.at_once = 350;
+    gpu.at_once = 1_800;
 }
 
 /// [`slowly`] で作ると、何コマも掛かる図形の数。
