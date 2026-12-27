@@ -120,11 +120,14 @@ impl CadApp {
         }
     }
 
-    fn set_folded(&mut self, part: Part, folded: bool) {
+    pub(super) fn set_folded(&mut self, part: Part, folded: bool) {
         // たたむ前に、打ちかけのものを閉じたときと同じに片づける。
         match part {
             Part::Layers => self.layer_panel.put_away(),
-            Part::Components => self.finish_panel_content(),
+            Part::Components => {
+                self.finish_panel_content();
+                self.component_panel.put_away();
+            }
             Part::Properties => {
                 self.finish_panel_content();
                 self.properties_panel.put_away();

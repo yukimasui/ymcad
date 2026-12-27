@@ -247,8 +247,7 @@ fn nothing_happens_while_composing() {
         frame(&mut h, [preedit("か")]);
         settle(&mut h);
         assert_eq!(button(&h, "Enter で終了"), end, "字も場所も変わらない");
-        // 動的入力がオフなら、`[変換中]` の分だけ動く。
-        assert!(!dynamic || input_rect(&h) == input, "入力欄は動かない");
+        assert_eq!(input_rect(&h), input, "入力欄は動かない");
         click(&mut h, at);
         assert_eq!(lines(&h).len(), 2, "閉じていない");
         assert!(h.state().session.has_active_tool());

@@ -1007,8 +1007,8 @@ impl CommandLine {
             if let Some(note) = &self.note {
                 ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
             }
-            self.show_composing_badge(ui);
             self.show_input(ui, f32::INFINITY, None);
+            self.show_composing_badge(ui);
             pressed
         });
         row.inner
@@ -1053,14 +1053,29 @@ impl CommandLine {
         !self.composing && (self.has_input() || values())
     }
 
-    /// 変換中は確定処理を止めているので、その旨をユーザーに見せる。
-    fn show_composing_badge(&self, ui: &mut egui::Ui) {
-        if self.composing {
-            ui.colored_label(
-                COMPOSING_COLOR,
-                egui::RichText::new(COMPOSING_BADGE).monospace(),
-            );
+    /// 画面下の入力欄の右の端に、変換中の印を重ねる。変換中は確定処理を止めているので、それを見せる。
+    ///
+    /// 欄の場所も大きさも変えない。欄が動くと、日本語入力の候補の窓が跳ねる（ADR-0034 決定 4）。
+    fn show_composing_badge(&self, ui: &egui::Ui) {
+        let (true, Some(field)) = (self.composing, self.input_rect) else {
+            return;
+        };
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let painter = ui.painter();
+        let lay =
+            |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), COMPOSING_COLOR);
+        // 幅を測るだけで、文字は解釈しない（ADR-0002）。
+        let typed = lay(&self.input).size().x;
+        let badge = lay(COMPOSING_BADGE);
+        let size = badge.size();
+        let at = egui::pos2(
+            field.right() - INPUT_MARGIN.rightf() - size.x,
+            field.center().y - size.y / 2.0,
+        );
+        if field.left() + INPUT_MARGIN.leftf() + typed > at.x {
+            return; // 重ねると、いま打っている文字が隠れる。
         }
+        painter.galley(at, badge, COMPOSING_COLOR);
     }
 
     /// 入力欄を描く。**バッファも `TextEdit` の ID も 1 つだけ。**
