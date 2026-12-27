@@ -1101,7 +1101,7 @@ impl Session {
     /// カーソルが止まるのを待っているなら、あと何秒で求めるかを返す。
     pub fn follow_region(&self, cursor: Option<Point2>, doc: &Document, now: f64) -> Option<f64> {
         if !self.aims_at_region() {
-            self.enclosed.clear();
+            self.enclosed.rest(doc.revision());
             return None;
         }
         // 図形を指していれば、クリックで決まるのはその図形になる。打ちかけの文字があれば、クリックは断られる。
@@ -1226,6 +1226,10 @@ impl Session {
                 } else if self.tool.as_deref().is_some_and(|t| t.asks_option()) {
                     self.step_back(doc);
                 } else {
+                    if self.tool.is_none() {
+                        // 何もしていないときの `Esc` は、画面を片付ける。
+                        self.enclosed.forget_gap();
+                    }
                     self.interrupt(doc);
                 }
             }
@@ -1813,6 +1817,9 @@ impl Session {
         // 開いたままだと、作図領域のクリックが履歴に吸われる。
         self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
+        if tool.region_asked().is_some() {
+            self.enclosed.forget_gap();
+        }
         self.steps.clear();
         self.discarded.clear();
         self.foretold = None;

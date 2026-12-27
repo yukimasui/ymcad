@@ -156,6 +156,31 @@ fn an_open_place_is_refused_and_the_gap_is_marked() {
     assert_eq!(h.state().session.region_gap(), None);
 }
 
+/// 開いた所の印は、終えても、ほかのコマンドを始めても残る。直したら（図面が変わったら）消えて、塗れる。
+#[test]
+fn the_gap_stays_marked_until_it_is_mended() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut open = ROOM.to_vec();
+    open.push((100.0, 53.0));
+    add(&mut h, walls(&open, false));
+    run(&mut h, "H");
+    click_model(&mut h, p(200.0, 150.0));
+    press(&mut h, Key::Enter);
+    assert!(!h.state().session.has_active_tool());
+    let is_marked = |h: &Harness<'_, CadApp>| !h.state().session.gaps().is_empty();
+    assert!(is_marked(&h));
+    run(&mut h, "L");
+    run(&mut h, "100,53");
+    assert!(is_marked(&h), "線を引き始めても、場所が分かる");
+    run(&mut h, "100,50");
+    assert!(!is_marked(&h));
+    press(&mut h, Key::Escape);
+    run(&mut h, "H");
+    click_model(&mut h, p(200.0, 150.0));
+    assert_eq!(hatches(&h).len(), 1);
+}
+
 /// 選んでから始めれば、選んだ円がすぐ塗られる。`U` で戻る。中に入った図形は穴になる。
 #[test]
 fn chosen_shapes_are_filled_at_once() {

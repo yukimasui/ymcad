@@ -414,7 +414,8 @@ fn a_figure_is_measured_by_its_line() {
     assert_eq!(answers(&h).last().map(String::as_str), Some(cases[0].1));
 }
 
-/// 囲まれていない所は理由を言って、すき間に印を付ける。印は、次に測れたときか、終えたときに消える。
+/// 囲まれていない所は理由を言って、すき間に印を付ける。印は、次に測れたら消える。終えても残り、
+/// 何もしていないときの `Esc` か、次に測り始めたときに消える。
 #[test]
 fn an_open_room_shows_where_it_leaks() {
     let mut h = with([
@@ -437,6 +438,14 @@ fn an_open_room_shows_where_it_leaks() {
     click_at(&mut h, p(150.0, 150.0));
     assert!(is_marked(&h));
     press(&mut h, egui::Key::Escape);
+    assert!(is_marked(&h), "線を直しに行く目当てになる");
+    press(&mut h, egui::Key::Escape);
+    assert!(!is_marked(&h));
+    run(&mut h, "AA");
+    click_at(&mut h, p(150.0, 150.0));
+    press(&mut h, egui::Key::Enter);
+    assert!(is_marked(&h));
+    run(&mut h, "AA");
     assert!(!is_marked(&h));
 }
 
