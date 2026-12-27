@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cad_core::{Document, Geometry};
 use egui_kittest::Harness;
@@ -12,7 +12,7 @@ use super::open_file::open;
 use super::redo_ids::{enter_edit, run};
 use super::{app, lines, press, CadApp};
 use crate::cmdline::LineKind;
-use crate::test_util::TempDir;
+use crate::test_util::{average_time, TempDir};
 
 /// 線 1 本の部品「段0」を、1 段に 10 個ずつ、`levels` 段重ねた部品を 1 つ置いた DXF。
 fn write_tree(path: &Path, levels: u32) {
@@ -39,12 +39,9 @@ fn write_tree(path: &Path, levels: u32) {
 }
 
 /// `f` が 1 秒以内に終わること。展開すると、何十秒もかかってメモリが尽きる。
-fn at_once<T>(what: &str, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let result = f();
-    let took = start.elapsed();
+fn at_once(what: &str, mut f: impl FnMut()) {
+    let took = average_time(1, &mut f);
     assert!(took < Duration::from_secs(1), "{what}: {took:?}");
-    result
 }
 
 fn warnings(h: &Harness<'_, CadApp>) -> String {
