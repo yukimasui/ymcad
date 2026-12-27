@@ -2422,8 +2422,7 @@ impl CadApp {
             shift_flip: _,
             resolved,
             layer_panel,
-            // 開閉と新しいパラメータ名の下書きだけで、図面の ID を持たない。
-            component_panel: _,
+            component_panel,
             properties_panel,
             side,
             ribbon: _,
@@ -2493,6 +2492,8 @@ impl CadApp {
         // 選択の要約。`document_replaced` が選択を空にして選択の版は進むが、版番号が
         // 偶然重なっても古い要約が残らないよう明示的に捨てる。
         properties_panel.invalidate();
+        // パラメータの打ちかけの値と理由（配置の ID を持つ）。開閉と新しいパラメータ名の下書きは残す。
+        component_panel.document_replaced();
         *rect_drag = None;
         // 前の図面のグリップを掴んだドラッグ（`document_replaced` がグリップを取り消している）。
         *ignore_release = false;
@@ -2860,12 +2861,17 @@ impl CadApp {
 impl CadApp {
     /// パネルで打ちかけている、文字の中身とパラメータの値を、図面に入れる。
     fn finish_panel_content(&mut self) {
-        if let Some(command) = self.component_panel.finish_value(&self.doc) {
-            self.session.apply_external(command, &mut self.doc);
-        }
+        self.finish_parameter();
         if let Some(command) = self.properties_panel.finish_content(&self.doc) {
             self.session.apply_external(command, &mut self.doc);
         }
+    }
+
+    fn finish_parameter(&mut self) {
+        if let Some(command) = self.component_panel.finish_value(&self.doc) {
+            self.session.apply_external(command, &mut self.doc);
+        }
+        self.tell_refused_value();
     }
 
     /// Ctrl+1 でプロパティパネルを開閉する。

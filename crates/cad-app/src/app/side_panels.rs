@@ -38,6 +38,7 @@ impl CadApp {
             }
         });
         self.side = side;
+        self.tell_refused_value();
         let act = self.side.take_act();
         let row_act = self.layer_panel.take_row_act();
         if !later.is_empty() || row_act.is_some() || insert.is_some() || act.is_some() {
@@ -100,11 +101,18 @@ impl CadApp {
     }
 
     /// 打った値を確定できなかった理由（欄の下に出ているもの）。
+    ///
+    /// コンポーネントのパネルの分は [`Self::tell_refused_value`]。
     fn refusal_in_panels(&self) -> Option<String> {
-        let reason = self.properties_panel.reason();
-        reason
-            .or_else(|| self.component_panel.reason())
-            .map(str::to_owned)
+        self.properties_panel.reason().map(str::to_owned)
+    }
+
+    /// パラメータの値が入らなかった理由を、履歴に残す。
+    pub(super) fn tell_refused_value(&mut self) {
+        if let Some(reason) = self.component_panel.take_refused() {
+            let text = format!("打った値は入りませんでした: {reason}");
+            self.session.cmdline.error(text);
+        }
     }
 
     fn set_folded(&mut self, part: Part, folded: bool) {

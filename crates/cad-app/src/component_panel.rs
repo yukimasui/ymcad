@@ -88,6 +88,8 @@ pub struct ComponentPanel {
     typing: Option<TypedValue>,
     /// パラメータの値の欄に打って、入らなかった理由。
     note: Option<ValueNote>,
+    /// 履歴に残す分の、入らなかった理由（[`Self::take_refused`]）。
+    refused: Option<String>,
 }
 
 /// 値の欄に打ちかけている値。**図面へは、打ち終えたときに 1 回だけ入れる**（`Enter`・欄を離れたとき・保存の前）。
@@ -160,6 +162,10 @@ impl ComponentPanel {
         let is_left = |t: &TypedValue| !ui.memory(|m| m.has_focus(t.field));
         if self.typing.as_ref().is_some_and(is_left) {
             commands.extend(self.finish_value(doc));
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                // 目は欄にあり、欄の下の理由が読める。
+                self.refused = None;
+            }
             // 理由の行は、次に描くときに出る。
             ui.ctx().request_repaint();
         }
@@ -314,6 +320,8 @@ impl ComponentPanel {
                     .on_hover_text("定義の既定値へ戻す")
                     .clicked()
             {
+                // 同じ欄に打ちかけていた値は捨てる。後から入ると、戻した値がまた変わる。
+                self.typing.take_if(|t| t.param == decl.name);
                 commands.extend(set_values(targets, &decl.name, None));
             }
         });
@@ -480,13 +488,26 @@ impl ComponentPanel {
                             .custom_parser(typed_value),
                     ),
                 };
+                let is_mine = |t: &TypedValue| t.field == response.id;
+                let read = read.take();
+                // 欄かつまみを引いている。引いてもフォーカスは動かないので、打ちかけの値があれば先に決める。
+                let is_pulled = response.dragged() && read.is_none() && v != shown;
+                if let Some(field) = self.typed_field().filter(|_| is_pulled) {
+                    if self.typing.as_ref().is_some_and(is_mine) {
+                        // 同じ値を引いて決め直した。
+                        self.typing = None;
+                    } else {
+                        commands.extend(self.finish_value(doc));
+                    }
+                    ui.memory_mut(|m| m.surrender_focus(field));
+                }
                 // `Response::has_focus` は、ウィンドウを切り替えただけで偽になる。
                 let has_focus = ui.memory(|m| m.has_focus(response.id));
-                let is_mine = |t: &TypedValue| t.field == response.id;
                 if has_focus && !self.typing.as_ref().is_some_and(is_mine) {
                     // 別の欄を打っている途中で、この欄を押した。
                     commands.extend(self.finish_value(doc));
-                    self.note = None;
+                    // ほかの欄の理由は、まだ読んでいないので残す。
+                    self.note.take_if(|n| n.param == decl.name);
                     self.typing = Some(TypedValue {
                         field: response.id,
                         targets: targets.to_vec(),
@@ -495,7 +516,7 @@ impl ComponentPanel {
                         shown,
                     });
                 }
-                self.follow_typing(ui, &response, read.take(), (shown, v));
+                self.follow_typing(ui, &response, read, (shown, v));
                 if self.typing.is_some() {
                     return None;
                 }
@@ -543,9 +564,6 @@ impl ComponentPanel {
         read: Option<Result<f64, String>>,
         (shown, v): (f64, f64),
     ) {
-        if response.dragged() {
-            self.note = None;
-        }
         let Some(typing) = self.typing.as_mut().filter(|t| t.field == response.id) else {
             return;
         };
@@ -579,6 +597,7 @@ impl ComponentPanel {
                 set_values(&targets, &typing.param, Some(&value))
             }
             Err(text) => {
+                self.refused = Some(text.clone());
                 self.note = Some(ValueNote {
                     targets: typing.targets,
                     param: typing.param,
@@ -590,10 +609,22 @@ impl ComponentPanel {
         }
     }
 
-    /// 打った値が入らなかった理由（欄の下に出しているもの）。
+    /// 打ちかけの値がある欄。
     #[must_use]
-    pub fn reason(&self) -> Option<&str> {
-        self.note.as_ref().map(|n| n.text.as_str())
+    pub fn typed_field(&self) -> Option<egui::Id> {
+        self.typing.as_ref().map(|t| t.field)
+    }
+
+    /// 打った値が入らなかった理由を、1 回だけ返す。履歴に残す（欄の下の理由は、値が変わると消える）。
+    pub fn take_refused(&mut self) -> Option<String> {
+        self.refused.take()
+    }
+
+    /// 図面が入れ替わった。打ちかけの値は、前の図面の配置に結び付いている。
+    pub fn document_replaced(&mut self) {
+        self.typing = None;
+        self.note = None;
+        self.refused = None;
     }
 }
 

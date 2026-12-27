@@ -337,6 +337,112 @@ fn a_parameter_of_two_parts_is_one_step() {
     assert_eq!(width(&h), None);
 }
 
+/// `幅`（900）と `奥`（500）を持つ配置を 1 つ選んだところ。返すのは、それぞれの欄。
+fn with_two_parameters() -> (Harness<'static, CadApp>, egui::Pos2, egui::Pos2) {
+    let (mut h, _) = with_a_parameter();
+    click(&mut h, P1);
+    for text in ["PARAM", "部品", "奥", "500"] {
+        type_text(&mut h, text);
+        press(&mut h, Key::Enter);
+    }
+    press(&mut h, Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    let (first, second) = (field(&h, "900"), field(&h, "500"));
+    (h, first, second)
+}
+
+/// `value` で始まる数値の欄の真ん中。
+fn field(h: &Harness<'_, CadApp>, value: &str) -> egui::Pos2 {
+    let mut fields = h.query_all_by_role(egui::accesskit::Role::SpinButton);
+    let found = fields.find(|n| n.value().is_some_and(|v| v.starts_with(value)));
+    let found = found.unwrap_or_else(|| panic!("{value} の欄が無い: {:?}", history(h)));
+    found.rect().center()
+}
+
+fn overridden(h: &Harness<'_, CadApp>, name: &str) -> Option<Value> {
+    let mut entities = h.state().doc.entities().iter();
+    entities.find_map(|(_, e)| match &e.geom {
+        Geometry::Instance(placed) => placed.overrides.get(name).cloned(),
+        _ => None,
+    })
+}
+
+/// 1 つ目の欄に打ったまま 2 つ目の欄を引くと、1 つ目が決まり、2 つ目は引いた分だけ動く。
+#[test]
+fn dragging_another_field_settles_the_typed_one() {
+    let (mut h, first, second) = with_two_parameters();
+    click(&mut h, first);
+    type_text(&mut h, "1200");
+    let to = second + egui::vec2(60.0, 0.0);
+    super::context_menu::drag(&mut h, egui::PointerButton::Primary, second, to);
+    assert_eq!(overridden(&h, "幅"), Some(Value::Number(1200.0)));
+    let Some(Value::Number(depth)) = overridden(&h, "奥") else {
+        panic!("奥が動いていない");
+    };
+    assert!(depth > 500.0, "{depth}");
+    // 後から打ちかけの値がもう一度入らない。
+    let revision = h.state().doc.revision();
+    click(&mut h, P1);
+    settle(&mut h);
+    assert_eq!(h.state().doc.revision(), revision);
+}
+
+/// 計算できない式のまま隣の欄へ移っても、理由は欄の下にも履歴にも残る。
+#[test]
+fn moving_to_the_next_field_keeps_the_reason() {
+    for by_tab in [true, false] {
+        let (mut h, first, second) = with_two_parameters();
+        click(&mut h, first);
+        type_text(&mut h, "100/0");
+        if by_tab {
+            press(&mut h, Key::Tab);
+        } else {
+            click(&mut h, second);
+        }
+        settle(&mut h);
+        let below = h.query_all_by_label("0 で割れません").count();
+        assert_eq!(below, 1, "Tab {by_tab}: 欄の下");
+        let told = history(&h);
+        let told = told.iter().filter(|t| t.contains("0 で割れません"));
+        assert_eq!(told.count(), 1, "Tab {by_tab}: 履歴");
+        assert_eq!(overridden(&h, "幅"), None);
+    }
+}
+
+/// 打ったまま同じ欄の「戻す」を押すと、打ちかけは捨てて既定値に戻る。取り消しも 1 回。
+#[test]
+fn resetting_drops_what_was_being_typed() {
+    let (mut h, first, _) = with_two_parameters();
+    click(&mut h, first);
+    type_text(&mut h, "1200");
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    let first = field(&h, "1200");
+    click(&mut h, first);
+    type_text(&mut h, "1300");
+    let revision = h.state().doc.revision();
+    let reset = h.get_by_label("戻す").rect().center();
+    click(&mut h, reset);
+    settle(&mut h);
+    assert_eq!(overridden(&h, "幅"), None);
+    assert_eq!(h.state().doc.revision(), revision + 1);
+}
+
+/// 図面が入れ替わったら、前の図面で打ちかけた値は入れない。
+#[test]
+fn a_replaced_drawing_forgets_the_typed_parameter() {
+    let (mut h, first, _) = with_two_parameters();
+    click(&mut h, first);
+    type_text(&mut h, "1200");
+    let app = h.state_mut();
+    app.drop_derived_state();
+    app.finish_panel_content();
+    settle(&mut h);
+    assert_eq!(overridden(&h, "幅"), None);
+}
+
 /// 動的入力がオフでも、打っている間の答えが、画面下の欄に出る。欄は動かず、変換中は出さない。
 #[test]
 fn the_answer_shows_in_the_bottom_field_too() {
