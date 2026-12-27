@@ -48,6 +48,8 @@ pub struct Situation {
     pub dynamic: bool,
     /// カーソル横の枠が見えている（何もしていないときは見えない）。
     pub box_visible: bool,
+    /// 何もしていなくても、案内がいる（2 回のクリックで囲む途中）。
+    pub needs_guide: bool,
     /// IME で変換中。
     pub composing: bool,
     /// モーダル（未保存確認・ファイルダイアログ待ち）が出ている。
@@ -57,13 +59,14 @@ pub struct Situation {
 /// ヒントを出してよいか。
 ///
 /// - `HINT` がオフ・動的入力がオフなら出さない（動的入力のそばに出すものなので）
-/// - 枠が見えていない（何もしていない）なら出さない
+/// - 枠が見えていない（何もしていない）なら出さない。囲みの途中だけは、枠の無いまま出す
 /// - **変換中は出さない。** 変換候補のウィンドウと重なりうるうえ、変換中は
 ///   入力欄の中身を解釈しない（ADR-0002）ので、候補もヒントも止まった状態になる
 /// - モーダルの間は枠ごと隠れているので出さない
 #[must_use]
 pub fn allowed(s: Situation) -> bool {
-    s.enabled && s.dynamic && s.box_visible && !s.composing && !s.modal_open
+    let is_wanted = s.box_visible || s.needs_guide;
+    s.enabled && s.dynamic && is_wanted && !s.composing && !s.modal_open
 }
 
 /// カーソルの上へ回すときに、カーソルの周りのさらに上へ空ける高さ [px]。角度などの値とスナップの名前が、
@@ -503,10 +506,16 @@ mod tests {
             enabled: true,
             dynamic: true,
             box_visible: true,
+            needs_guide: false,
             composing: false,
             modal_open: false,
         };
         assert!(allowed(ok));
+        assert!(allowed(Situation {
+            box_visible: false,
+            needs_guide: true,
+            ..ok
+        }));
         for (s, what) in [
             (
                 Situation {

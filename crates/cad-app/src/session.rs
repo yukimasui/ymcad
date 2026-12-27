@@ -411,10 +411,13 @@ impl Session {
         }
     }
 
-    /// ヒントの「今できること」（Issue #27 段階 2）に渡す、いまの段階。何も実行していなければ `None`。
+    /// ヒントの「今できること」（Issue #27 段階 2）に渡す、いまの段階。何も実行しておらず、囲みの途中でも
+    /// なければ `None`。
     #[must_use]
     pub fn hint_stage(&self) -> Option<crate::cmdline::actions::Stage> {
-        self.tool.as_ref()?;
+        if self.tool.is_none() && self.window_start().is_none() {
+            return None;
+        }
         Some(crate::cmdline::actions::Stage {
             selecting: self.awaiting_selection,
             gripping: self.is_gripping(),

@@ -10,11 +10,13 @@ use super::{
     app, app_with_dynamic, click, focus_layer_name_field, frame, hover, input_rect, preedit, press,
     settle, type_text, CadApp, P1, P2,
 };
+use crate::cmdline::hint::Hint;
 use crate::session::CORNER_PROMPT;
 use cad_core::command::{AddEntities, DefineComponent, InsertInstance};
 use cad_core::component::Placement;
 use cad_core::geom::{Line, Point2};
 use cad_core::{AciColor, ColorSpec, Entity, Geometry, LayerId};
+use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 fn is_waiting(h: &Harness<'_, CadApp>) -> bool {
@@ -293,6 +295,71 @@ fn escape_works_back_to_an_idle_window() {
         let wanted = [("L", true), ("", true), ("", false)];
         assert_eq!(left, wanted.map(|(t, w)| (t.to_owned(), w)), "{dynamic}");
     }
+}
+
+/// 何もしていないときの囲みでも、カーソルのそばに案内が出る。入力欄の枠は出さず、文字を打ち始めたら、
+/// いつもの枠と候補の説明に替わる。`HINT` か動的入力がオフなら出さない。
+#[test]
+fn an_idle_window_says_what_to_do() {
+    let mut h = app_with_dynamic(true);
+    let corners = {
+        let canvas = h.state().viewport.rect().shrink(30.0);
+        [
+            canvas.center(),
+            canvas.left_top(),
+            canvas.right_bottom(),
+            canvas.left_bottom(),
+        ]
+    };
+    for at in corners {
+        hover(&mut h, at);
+        assert_eq!(hint_actions(&h), None, "始める前");
+        click(&mut h, at);
+        assert!(is_waiting(&h), "前提");
+        let told = hint_actions(&h).expect("案内が出ている").items;
+        let told: Vec<String> = told
+            .iter()
+            .map(|a| format!("{} {}", a.key, a.text))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "クリック 囲む（左→右は窓、右→左は交差）",
+                "Esc 囲むのをやめる"
+            ]
+        );
+        let hint = h.state().session.cmdline.hint_rect().expect("見えている");
+        assert!(h.state().viewport.rect().contains_rect(hint), "{at:?}");
+        let (near, far) = (hint.distance_to_pos(at), hint.intersects(around_point(at)));
+        assert!(near < 40.0 && !far, "カーソルのそばで、覆わない: {hint:?}");
+        press(&mut h, egui::Key::Escape);
+        assert_eq!(hint_actions(&h), None, "やめたら消える");
+    }
+
+    click(&mut h, P2);
+    type_text(&mut h, "L");
+    assert!(is_waiting(&h) && hint_actions(&h).is_none());
+    let shown = h.state().session.cmdline.hint_shown();
+    assert!(matches!(shown, Some(Hint::Command { name: "LINE", .. })));
+    press(&mut h, egui::Key::Escape);
+    press(&mut h, egui::Key::Escape);
+    assert!(hint_actions(&h).is_some(), "文字を消したら、また案内");
+
+    let toggle = h.get_by_label("HINT").rect().center();
+    click(&mut h, toggle);
+    click(&mut h, P2);
+    assert!(is_waiting(&h), "前提");
+    assert_eq!(hint_actions(&h), None, "HINT がオフ");
+
+    let mut h = app_with_dynamic(false);
+    click(&mut h, P2);
+    assert!(is_waiting(&h), "前提");
+    assert_eq!(hint_actions(&h), None, "動的入力がオフ");
+}
+
+/// カーソルの周り（スナップの印と十字の範囲より、少し内側）。
+fn around_point(at: egui::Pos2) -> egui::Rect {
+    egui::Rect::from_center_size(at, egui::Vec2::splat(36.0))
 }
 
 /// 囲みが見えている間の「元に戻す」は、囲みだけをやめる。図面も選択もコマンドも変えない。次の 1 回からは

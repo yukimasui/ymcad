@@ -15,6 +15,9 @@ fn ui_snapshot_two_clicks() {
     shot(&mut h, "two_clicks_a_just_started");
     hover(&mut h, right);
     shot(&mut h, "two_clicks_b_window");
+    // 右下の隅では、案内がカーソルの左上へ回る。
+    hover(&mut h, egui::pos2(1000.0, 670.0));
+    shot(&mut h, "two_clicks_d_guide_in_the_corner");
     h.key_press(egui::Key::Escape);
     h.run_steps(STEPS);
 

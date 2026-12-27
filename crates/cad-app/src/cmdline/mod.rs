@@ -1543,7 +1543,7 @@ impl CommandLine {
     }
 
     /// 実行中のコマンドの段階と作図補助の状態を伝える（「今できること」の材料。Issue #27 段階 2）。
-    /// 動的入力を描く前に毎フレーム呼ぶ。何も実行していなければ `None`。
+    /// 動的入力を描く前に毎フレーム呼ぶ。何も実行しておらず、囲みの途中でもなければ `None`。
     pub fn set_hint_stage(&mut self, stage: Option<(actions::Stage, actions::Assists)>) {
         self.hint.stage = stage;
     }
@@ -1566,6 +1566,7 @@ impl CommandLine {
             enabled: self.hint.enabled,
             dynamic: self.dynamic.frame_enabled,
             box_visible: floating.visible,
+            needs_guide: self.hint.stage.is_some(),
             composing: self.composing,
             modal_open: self.modal_open,
         };
@@ -1586,6 +1587,11 @@ impl CommandLine {
             ctx,
             floating,
             |size| {
+                if !floating.visible {
+                    // 枠が見えていないので、枠の代わりに出す。
+                    let pos = dynamic::place(floating.cursor, size, floating.bounds());
+                    return Some(pos);
+                }
                 let (at, pos) = hint::place_hint(
                     bounds_of(floating.rect),
                     attached,
