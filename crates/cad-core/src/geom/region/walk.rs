@@ -1,12 +1,14 @@
 //! 囲まれた所を左に見て、線の上を歩く。
 
+mod near_misses;
+
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc as Shared;
 
 use super::net::{Net, Step};
 use super::ring::Ring;
-use super::{overlaps, Lines, RegionShape};
+use super::{overlaps, Gap, Lines, RegionShape};
 use crate::geom::point::{Point2, Vec2};
 use crate::geom::tolerance::{wrap_2pi, EPS_LEN};
 use crate::geom::trim::meet::{Blade, Carrier};
@@ -54,6 +56,10 @@ struct Rings {
     /// 外側の輪と、それが通ったいちばん長いつなぎ。
     outer: Option<(Ring, Option<usize>)>,
     holes: Vec<Shared<Ring>>,
+    /// 行き止まりに着いた辺。
+    dead_ends: Vec<Step>,
+    /// 歩いた道のり。
+    length: f64,
 }
 
 /// 許すすき間 1 つぶんの、歩き終えた散歩。どの辺も、向きごとにちょうど 1 つの散歩に入る。
@@ -64,6 +70,11 @@ pub(super) struct Faces {
     /// 辺の通し番号（[`Net::number`]）→ `walks` の何番目か + 1。0 はまだ。
     seen: Vec<usize>,
     walks: Vec<Walk>,
+    /// 外側の輪の散歩の番号 → 中の、つなげば所が分かれるすき間。同じ所をカーソルで指す間、探し直さない。
+    near_misses: HashMap<usize, Vec<Gap>>,
+    /// すき間を探した回数。
+    #[cfg(test)]
+    pub(super) searched: usize,
 }
 
 impl Faces {
@@ -72,6 +83,9 @@ impl Faces {
             links,
             seen: Vec::new(),
             walks: Vec::new(),
+            near_misses: HashMap::new(),
+            #[cfg(test)]
+            searched: 0,
         }
     }
 }
@@ -137,15 +151,26 @@ impl<'a> Finder<'a> {
                 if !outer.contains(self.at) || holes.iter().any(|h| h.contains(self.at)) {
                     return Outcome::Unclear;
                 }
+                let mut near_misses = Vec::new();
                 if with_islands {
                     // 光線が当たった島も、この輪の中にある。
                     if !self.find_islands(outer, &mut holes) {
                         return Outcome::TooComplex;
                     }
+                    let of = self.walk_through(start);
+                    near_misses = match of.and_then(|of| self.faces.near_misses.get(&of)) {
+                        Some(known) => known.clone(),
+                        None => self.near_misses(outer),
+                    };
+                    if let Some(of) = of {
+                        let known = self.faces.near_misses.entry(of);
+                        known.or_insert_with(|| near_misses.clone());
+                    }
                 }
                 let shape = RegionShape {
                     outer: outer.shape.clone(),
                     holes: holes.iter().map(|h| h.shape.clone()).collect(),
+                    near_misses,
                 };
                 return Outcome::Found(Found {
                     shape,
@@ -304,13 +329,14 @@ impl<'a> Finder<'a> {
         self.point(step.curve, to) - self.point(step.curve, from)
     }
 
+    fn length(&self, step: Step) -> f64 {
+        let (from, to) = self.span(step);
+        (to - from).abs()
+    }
+
     /// 2 つの辺を見分ける長さ。短いほうの半分。
     fn reach(&self, a: Step, b: Step) -> f64 {
-        let length = |s| {
-            let (from, to) = self.span(s);
-            (to - from).abs()
-        };
-        let short = length(a).min(length(b));
+        let short = self.length(a).min(self.length(b));
         if short.is_finite() {
             0.5 * short
         } else {
@@ -463,6 +489,8 @@ impl<'a> Finder<'a> {
         let mut rings = Rings {
             outer: None,
             holes: Vec::new(),
+            dead_ends: self.dead_ends(steps),
+            length: steps.iter().map(|s| self.length(*s)).sum(),
         };
         let is_edge = |s: &&Step| self.back(**s).and_then(|b| self.walk_through(b)) != Some(own);
         // 同じ節へ戻ったら、そこまでを 1 つの輪として外す。1 点で触れている島も、これで分かれる。

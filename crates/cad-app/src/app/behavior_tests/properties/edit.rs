@@ -200,7 +200,7 @@ fn dragging_shows_a_preview_and_commits_once_on_release() {
     assert_eq!(line_of(&h, id), before, "U 1 回で戻る");
 }
 
-/// 引いている途中の `Esc` は取り消し。離しても値は入らない。
+/// 引いている途中の `Esc` は取り消し。離しても値は入らない。選択は残り、次の `Esc` で外れる。
 #[test]
 fn escape_while_dragging_changes_nothing() {
     for dynamic in [true, false] {
@@ -216,6 +216,60 @@ fn escape_while_dragging_changes_nothing() {
         assert_eq!(line_of(&h, id), before, "動的入力 {dynamic}");
         assert_eq!(undo_depth(&h), depth);
         assert!(h.state().properties_panel.drag_preview().is_empty());
+        assert!(h.state().session.selection.contains(id), "選択は残る");
+        // 押しただけで、まだ動かしていないときも同じ。すぐ引き直せる。
+        let at = drag_field(&mut h, "長さ", 0.0, 2);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert!(h.state().session.selection.contains(id), "選択は残る");
+        let at = drag_field(&mut h, "長さ", 10.0, 6);
+        release(&mut h, at);
+        assert_ne!(line_of(&h, id), before, "引き直せる");
+        press(&mut h, egui::Key::Escape);
+        assert!(
+            h.state().session.selection.is_empty(),
+            "引いていなければ外す"
+        );
+    }
+}
+
+/// 欄を押したままパネルを閉じても、たたんでも、その後の `Esc` は効く。
+#[test]
+fn escape_works_after_the_panel_is_put_away_while_pulling() {
+    use crate::side_column::Part;
+    let away: [fn(&mut CadApp); 2] = [
+        |app| app.toggle_panel(Part::Properties),
+        |app| app.set_folded(Part::Properties, true),
+    ];
+    for put in away {
+        let (mut h, id) = one_line();
+        let before = line_of(&h, id);
+        let at = drag_field(&mut h, "長さ", 10.0, 3);
+        put(h.state_mut());
+        settle(&mut h);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before);
+        press(&mut h, egui::Key::Escape);
+        assert!(h.state().session.selection.is_empty(), "選択を外す");
+        super::super::redo_ids::run(&mut h, "LINE");
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.state().session.has_active_tool(), "コマンドをやめる");
+    }
+}
+
+/// 打ちかけの値がある欄の中や、別の欄の上でボタンを押したままでも、`Esc` は打ちかけの値の取り消し。
+#[test]
+fn escape_drops_the_typed_value_while_the_button_is_held() {
+    for held in ["長さ", "角度"] {
+        let (mut h, id) = one_line();
+        let before = line_of(&h, id);
+        click_field(&mut h, "長さ");
+        type_text(&mut h, "777");
+        settle(&mut h);
+        let at = drag_field(&mut h, held, 0.0, 0);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before, "{held}");
     }
 }
 

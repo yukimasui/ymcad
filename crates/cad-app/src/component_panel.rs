@@ -56,6 +56,8 @@ struct ParamDraft {
     name: String,
     ty: DraftType,
     number: f64,
+    /// `number` を引き始める前の値。
+    pulled_from: f64,
     boolean: bool,
     /// 選択肢を `|` で区切ったもの。
     options: String,
@@ -67,6 +69,7 @@ impl Default for ParamDraft {
             name: String::new(),
             ty: DraftType::Number,
             number: 0.0,
+            pulled_from: 0.0,
             boolean: false,
             options: String::new(),
         }
@@ -91,6 +94,8 @@ pub struct ComponentPanel {
     typing: Option<TypedValue>,
     /// 引いている値。
     pulling: Option<PulledValue>,
+    /// 値の欄の上でボタンを押したままか（[`Self::take_held`]）。
+    is_held: bool,
     /// パラメータの値の欄に打って、入らなかった理由。
     note: Option<ValueNote>,
     /// 並べ直した定義の一覧。
@@ -216,12 +221,14 @@ impl ComponentPanel {
             draft: _,
             typing,
             pulling,
+            is_held,
             note,
             definitions,
             refused,
         } = self;
         *typing = None;
         *pulling = None;
+        *is_held = false;
         *note = None;
         *definitions = None;
         *refused = None;
@@ -445,11 +452,20 @@ impl ComponentPanel {
 
             match self.draft.ty {
                 DraftType::Number => {
-                    ui.add(
+                    let before = self.draft.number;
+                    let response = ui.add(
                         egui::DragValue::new(&mut self.draft.number)
                             .speed(DRAG_SPEED)
                             .custom_parser(typed_value),
                     );
+                    self.is_held |= response.is_pointer_button_down_on();
+                    if response.drag_started() {
+                        self.draft.pulled_from = before;
+                    }
+                    // ほかの値の欄と同じに、`Esc` で引く前に戻す。
+                    if response.drag_stopped() && is_drag_canceled(ui) {
+                        self.draft.number = self.draft.pulled_from;
+                    }
                 }
                 DraftType::Bool => {
                     ui.checkbox(&mut self.draft.boolean, "");
@@ -548,6 +564,7 @@ impl ComponentPanel {
                         shown,
                     });
                 }
+                self.is_held |= response.is_pointer_button_down_on();
                 self.follow_typing(ui, &response, read, (shown, v));
                 if self.typing.is_some() {
                     return None;
@@ -637,6 +654,13 @@ impl ComponentPanel {
             return None;
         }
         enter_value(doc, &pulled.targets, &pulled.param, value)
+    }
+
+    /// 前のフレームで、値を引いている途中だったか。欄を押しただけで、まだ動かしていないときも。
+    ///
+    /// 毎フレーム 1 回呼ぶ。読むと下ろすので、閉じる・たたむ・図面の入れ替えで欄を描かなくなれば、偽になる。
+    pub fn take_held(&mut self) -> bool {
+        std::mem::take(&mut self.is_held)
     }
 
     /// 引いている間の形。図面の配置の代わりに描く（図面はまだ変えていない）。

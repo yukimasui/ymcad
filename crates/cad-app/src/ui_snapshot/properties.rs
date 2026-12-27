@@ -402,6 +402,9 @@ fn ui_snapshot_properties_drag_preview() {
     }
     h.run_steps(STEPS);
     shot(&mut h, "properties_r_drag_preview");
+    // 引くのをやめても、選択とパネルの値は残る。
+    press(&mut h, egui::Key::Escape);
+    shot(&mut h, "properties_r_drag_escaped");
 }
 
 /// 3 枚のパネルを開き、中身が最大になる状態（インスタンスを選び、倍率に不正な値を入れて理由の行を

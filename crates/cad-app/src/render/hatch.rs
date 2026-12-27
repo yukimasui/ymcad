@@ -330,6 +330,8 @@ pub struct Tint {
     built: RefCell<Option<Built>>,
     /// 面積。頂点が多いと重いので、1 回だけ求める。
     area: OnceCell<Option<f64>>,
+    /// 中の、相手のすぐ手前で切れている線の端（[`RegionShape::near_misses`]）。
+    near_misses: Vec<Gap>,
 }
 
 impl Tint {
@@ -339,20 +341,27 @@ impl Tint {
             hatch: Hatch { loops, fill },
             built: RefCell::default(),
             area: OnceCell::new(),
+            near_misses: Vec::new(),
         }
     }
 
     /// 囲まれた所。面積は `region` のものを使う（輪が互いに触れていると、輪から求め直した値はわずかにずれる）。
-    pub fn of_region(region: RegionShape) -> Self {
+    pub fn of_region(mut region: RegionShape) -> Self {
         let area = OnceCell::from(Some(region.area()));
+        let near_misses = std::mem::take(&mut region.near_misses);
         Self {
             area,
+            near_misses,
             ..Self::new(region.into_loops())
         }
     }
 
     pub fn loops(&self) -> &[Polyline] {
         &self.hatch.loops
+    }
+
+    pub fn near_misses(&self) -> &[Gap] {
+        &self.near_misses
     }
 
     /// 面積。輪が複雑すぎれば `None`。

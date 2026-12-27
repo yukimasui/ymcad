@@ -249,10 +249,22 @@ fn clicking_a_number_in_an_answer_copies_it() {
             hover(&mut h, pos);
             let copied = clicked_copy(&mut h, pos);
             assert_eq!(copied.as_deref(), expected, "{is_full} {at}");
+            let told = expected.map(|number| format!("{number} をコピーしました"));
+            assert_eq!(told_beside_answer(&h), told, "{is_full} {at}");
         }
     }
     let now = h.state().session.cmdline.history().count();
     assert_eq!(now, count, "答えの行を押し流さない");
+}
+
+/// 答えの行の右に出た知らせ。
+fn told_beside_answer(h: &Harness<'_, CadApp>) -> Option<String> {
+    h.output().shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text().ends_with("しました") => {
+            Some(t.galley.text().to_owned())
+        }
+        _ => None,
+    })
 }
 
 /// `pos` を押して離したときに、クリップボードへ渡した文字。

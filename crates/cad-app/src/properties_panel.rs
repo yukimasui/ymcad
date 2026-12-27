@@ -255,6 +255,8 @@ pub struct PropertiesPanel {
     note: Option<Note>,
     /// ドラッグ中の仮の形（このフレームで描く分）。先頭は `editing` の図形。
     preview: Vec<Geometry>,
+    /// 値の欄の上でボタンを押したままか（[`Self::take_held`]）。
+    is_held: bool,
     /// 文字の中身の欄。
     content: ContentField,
     /// 前のフレームで、いっしょに変える相手だった図形。
@@ -359,6 +361,13 @@ impl PropertiesPanel {
     #[must_use]
     pub fn drag_preview(&self) -> &[Geometry] {
         &self.preview
+    }
+
+    /// 前のフレームで、値を引いている途中だったか。欄を押しただけで、まだ動かしていないときも。
+    ///
+    /// 毎フレーム 1 回呼ぶ。読むと下ろすので、閉じる・たたむ・図面の入れ替えで欄を描かなくなれば、偽になる。
+    pub fn take_held(&mut self) -> bool {
+        std::mem::take(&mut self.is_held)
     }
 
     /// たたむ。閉じたときと同じに、編集中の値を捨てる。
@@ -966,6 +975,8 @@ impl PropertiesPanel {
                 ui.add(drag)
             })
             .inner;
+
+        self.is_held |= response.is_pointer_button_down_on();
 
         // 編集の始まり。版番号を覚える。
         let started = response.gained_focus() || response.drag_started() || response.clicked();

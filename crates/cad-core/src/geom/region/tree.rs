@@ -136,15 +136,21 @@ impl Tree {
     }
 
     /// 近い範囲から順に `distance` へ渡し、いちばん小さい答えを残す。`None` は相手にしない。
-    pub(in crate::geom) fn nearest(
+    pub(in crate::geom) fn nearest(&self, p: Point2, distance: impl FnMut(usize) -> Option<f64>) {
+        self.nearest_within(p, f64::INFINITY, distance);
+    }
+
+    /// `limit` より近い範囲だけを見る [`Self::nearest`]。
+    pub(in crate::geom) fn nearest_within(
         &self,
         p: Point2,
+        limit: f64,
         mut distance: impl FnMut(usize) -> Option<f64>,
     ) {
         let Some(top) = self.levels.len().checked_sub(1) else {
             return;
         };
-        let mut best = f64::INFINITY;
+        let mut best = limit;
         self.nearest_in(top, 0, p, &mut best, &mut distance);
     }
 
