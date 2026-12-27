@@ -1,8 +1,10 @@
 //! 2 回のクリックで囲む（Issue #143、ADR-0094）と、囲みをやめる `Esc`。
 
+use super::basic_keys::{ctrl_z, hold, press_with, release, CTRL};
 use super::grips::selected_line;
 use super::hint::hint_actions;
 use super::redo_ids::{enter_edit, errors, run, with_bound_component};
+use super::text_rescue::click_quick;
 use super::window_select::{around, button, flick, middle, selected, three_lines, window_is_shown};
 use super::{
     app, app_with_dynamic, click, focus_layer_name_field, frame, hover, input_rect, preedit, press,
@@ -271,6 +273,85 @@ fn typing_does_not_move_the_input_while_a_window_waits() {
             type_text(&mut h, "x");
             assert!(is_waiting(&h), "{what}");
             assert_eq!(input_rect(&h).min, before.unwrap_or(first), "{what}");
+        }
+    }
+}
+
+/// 囲みが見えている間の「元に戻す」は、囲みだけをやめる。図面も選択もコマンドも変えない。次の 1 回からは
+/// いつもどおり。
+#[test]
+fn undo_only_drops_the_window() {
+    type Undo = fn(&mut Harness<'_, CadApp>);
+    let ways: [(&str, Undo); 4] = [
+        ("Ctrl+Z", ctrl_z),
+        ("U", |h| run(h, "U")),
+        ("ボタン", |h| click_quick(h, "UNDO")),
+        ("押し続け", |h| {
+            hold(h, egui::Key::Z, CTRL, 4);
+            release(h, egui::Key::Z);
+        }),
+    ];
+    for (name, undo) in ways {
+        for command in ["", "M"] {
+            let what = format!("{name} {command:?}");
+            let (mut h, ids) = three_lines();
+            let (from, _) = around(&h, &ids);
+            if !command.is_empty() {
+                run(&mut h, command);
+                let on = middle(&h, ids[0]);
+                click(&mut h, on);
+            }
+            let chosen = selected(&h);
+            click(&mut h, from);
+            assert!(is_waiting(&h), "前提: {what}");
+            undo(&mut h);
+            assert!(!is_waiting(&h), "{what}");
+            assert_eq!(h.state().doc.entities().len(), 3, "{what}");
+            assert_eq!(selected(&h), chosen, "{what}");
+            assert_eq!(h.state().session.has_active_tool(), !command.is_empty());
+
+            ctrl_z(&mut h);
+            if command.is_empty() {
+                assert_eq!(h.state().doc.entities().len(), 2, "{what}");
+            } else {
+                assert!(selected(&h).is_empty(), "{what}");
+            }
+        }
+    }
+}
+
+/// ドラッグの囲みが見えている間も同じ。離しても、囲まない。
+#[test]
+fn undo_only_drops_the_dragged_window() {
+    let (mut h, ids) = three_lines();
+    let (from, to) = around(&h, &ids);
+    let moved = egui::Event::PointerMoved;
+    frame(&mut h, [moved(from), button(from, true)]);
+    frame(&mut h, [moved(to)]);
+    assert!(window_is_shown(&h, from, to), "前提");
+    ctrl_z(&mut h);
+    assert!(!window_is_shown(&h, from, to));
+    frame(&mut h, [button(to, false)]);
+    settle(&mut h);
+    assert!(selected(&h).is_empty() && !is_waiting(&h));
+    assert_eq!(h.state().doc.entities().len(), 3);
+}
+
+/// 「やり直す」は囲みを消して、いつもどおりやり直す。やり直すものが無くても、囲みは残らない。
+#[test]
+fn redo_works_over_the_window() {
+    type Redo = fn(&mut Harness<'_, CadApp>);
+    let key: Redo = |h| press_with(h, egui::Key::Y, CTRL);
+    for redo in [key, |h| click_quick(h, "REDO")] {
+        let (mut h, ids) = three_lines();
+        let (from, _) = around(&h, &ids);
+        ctrl_z(&mut h);
+        for _ in 0..2 {
+            click(&mut h, from);
+            assert!(is_waiting(&h), "前提");
+            redo(&mut h);
+            assert_eq!(h.state().doc.entities().len(), 3);
+            assert!(!is_waiting(&h));
         }
     }
 }

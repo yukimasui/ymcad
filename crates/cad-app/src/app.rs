@@ -9,6 +9,7 @@ use cad_core::snap::SnapKind;
 use cad_core::Document;
 
 use crate::autosave::{Autosave, Launch, Recovery};
+use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
@@ -1684,7 +1685,10 @@ impl CadApp {
             // ドラッグの続きと見ていて、外で離した知らせもここへ届ける。
             self.ignore_release = !response.contains_pointer();
             self.leaves_field = !self.session.cmdline.owns_keys();
-            if self.ignore_release {
+            let pressed = events.first().map(|(pos, _)| *pos);
+            let on_undo = pressed.is_some_and(|pos| self.ribbon.undo_buttons().contains(pos));
+            // UNDO のボタンは、囲みだけをやめる（`Session::undo_window_start`）ので、離すまで残しておく。
+            if self.ignore_release && !on_undo {
                 self.session.drop_window_start();
             }
         }
@@ -3139,6 +3143,10 @@ impl eframe::App for CadApp {
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {
             self.leave_parameter(&ctx);
+            if key == DrawingKey::Undo && self.drop_dragged_window(&ctx) {
+                self.session.cmdline.stop_key_repeat();
+                continue;
+            }
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }

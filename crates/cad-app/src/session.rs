@@ -1300,6 +1300,13 @@ impl Session {
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         let pressed = self.pressed_text.take();
+        if let Submission::Text(text) = &submission {
+            let word = coord::normalize_ascii(text).trim().to_uppercase();
+            if tools::immediate(&word) == Some(Immediate::Undo) && self.undo_window_start() {
+                self.cmdline.push_line(LineKind::Input, format!("> {text}"));
+                return;
+            }
+        }
         if submission != Submission::None {
             self.drop_window_start();
         }
@@ -1729,6 +1736,10 @@ impl Session {
             return false;
         }
         let immediate = tools::immediate(name);
+        if immediate == Some(Immediate::Undo) && self.undo_window_start() {
+            return true;
+        }
+        self.drop_window_start();
         if let Some(cmd @ (Immediate::Undo | Immediate::Redo)) = immediate {
             if self.text_entry().is_some() {
                 // 図面は変わらないので、履歴に行を残さない。
@@ -3046,8 +3057,12 @@ impl Session {
             DrawingKey::SelectAll => {
                 self.select_all(doc);
             }
+            DrawingKey::Undo if self.undo_window_start() => {}
             DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
-            DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
+            DrawingKey::Redo => {
+                self.drop_window_start();
+                self.run_immediate(Immediate::Redo, doc);
+            }
             DrawingKey::Erase => self.erase_selection(doc),
             DrawingKey::Copy => self.copy_selection(None, doc),
             DrawingKey::CopyBase => {
