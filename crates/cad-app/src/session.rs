@@ -2800,9 +2800,9 @@ impl Session {
     /// いま描くグリップ。掴める間（[`Self::grips_enabled`]）と、掴んでいる間（掴んだグリップは
     /// [`Self::hot_grips`] で赤く描く）。それ以外は空。
     ///
-    /// 編集できない図形（削除・ロック・非表示）と、インプレース編集中に束縛（式）の付いた図形には
-    /// 出さない。束縛の付いた座標を動かしても、`ENDCOMP` で書き戻すと式の値で上書きされ、
-    /// 動かした形が黙って消えるため（プロパティパネルと同じ。`EditSession::is_bound`）。
+    /// 編集できない図形（削除・ロック・非表示）には出さない。インプレース編集中に束縛（式）の付いた図形には、
+    /// 束縛された値を変えるグリップだけを出さない。束縛の付いた座標を動かしても、`ENDCOMP` で書き戻すと
+    /// 式の値で上書きされ、動かした形が黙って消えるため（プロパティパネルと同じ。`grip_is_bound`）。
     ///
     /// `pick_tolerance` は [`Self::click_target`] に渡すのと同じ拾い半径。混み合ったグリップを間引く
     /// 間隔が決まるので、描くときも同じ値を渡す（見えているものと掴めるものを一致させる）。
@@ -2814,8 +2814,10 @@ impl Session {
         }
         let bound = match &self.editing {
             Some(e) => {
-                let ids = self.selection.iter();
-                ids.filter(|id| e.is_bound(doc, *id)).collect()
+                let slots = |id| e.bindings(doc, id).iter().map(|b| b.slot).collect();
+                let all = self.selection.iter().map(|id| (id, slots(id)));
+                all.filter(|(_, slots): &(_, Vec<_>)| !slots.is_empty())
+                    .collect()
             }
             None => Vec::new(),
         };

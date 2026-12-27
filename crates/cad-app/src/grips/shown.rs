@@ -7,11 +7,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use cad_core::component;
+use cad_core::component::{self, Slot};
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, EntityId, Geometry, GroupId};
 
 use super::{grips_of, Grip, Handle};
+use crate::properties_bind::grip_is_bound;
 use crate::selection::{self, Selection};
 
 /// 間引く間隔。拾い半径（グリップを掴める四角の一辺の半分）の何倍か。
@@ -60,15 +61,18 @@ fn rank(geom: &Geometry, handle: Handle) -> Rank {
     }
 }
 
-/// 選ばれている図形のグリップを、間引く前の順位つきで。`bound` は式の付いた図形で、グリップを出さない。
+/// 式（束縛）の付いた図形と、式で決まる値。
+pub type Bound = Vec<(EntityId, Vec<Slot>)>;
+
+/// 選ばれている図形のグリップを、間引く前の順位つきで。`bound` の値が変わるグリップは出さない。
 ///
 /// 選べる一員が全部選ばれているグループは、まとまりのグリップ 1 つ（[`Handle::Group`]）だけにする。
 /// 一員ごとの点を掴めると、寸法から寸法線だけが抜けるように、まとまりが崩れる。
-fn ranked(doc: &Document, selection: &Selection, bound: &[EntityId]) -> Vec<(Grip, Rank)> {
+fn ranked(doc: &Document, selection: &Selection, bound: &Bound) -> Vec<(Grip, Rank)> {
     let wholes = whole_groups(doc, selection, bound);
     let mut out = Vec::new();
     for id in selection.iter() {
-        if !selection::is_editable(doc, id) || bound.contains(&id) {
+        if !selection::is_editable(doc, id) {
             continue;
         }
         let Some(entity) = doc.entities().get(id) else {
@@ -80,18 +84,17 @@ fn ranked(doc: &Document, selection: &Selection, bound: &[EntityId]) -> Vec<(Gri
             out.push((Grip { id, handle, at }, Rank::Always));
             continue;
         }
+        let slots = bound.iter().find(|(b, _)| *b == id);
+        let slots = slots.map_or(&[][..], |(_, slots)| slots);
         let grips = grips_of(&entity.geom).into_iter();
+        let grips = grips.filter(|(handle, _)| !grip_is_bound(&entity.geom, *handle, slots));
         out.extend(grips.map(|(handle, at)| (Grip { id, handle, at }, rank(&entity.geom, handle))));
     }
     out
 }
 
 /// 選べる一員が全部選ばれていて、それが 2 個以上のグループと、グリップを置く位置。
-fn whole_groups(
-    doc: &Document,
-    selection: &Selection,
-    bound: &[EntityId],
-) -> BTreeMap<GroupId, Point2> {
+fn whole_groups(doc: &Document, selection: &Selection, bound: &Bound) -> BTreeMap<GroupId, Point2> {
     let wholes = selection::whole_groups_of(doc, selection);
     let mut selected: BTreeMap<GroupId, Vec<EntityId>> = BTreeMap::new();
     for id in selection
@@ -103,7 +106,7 @@ fn whole_groups(
             selected.entry(group).or_default().push(id);
         }
     }
-    selected.retain(|_, ids| ids.len() >= 2 && !ids.iter().any(|id| bound.contains(id)));
+    selected.retain(|_, ids| ids.len() >= 2 && !bound.iter().any(|(id, _)| ids.contains(id)));
     let place = |(group, ids): (GroupId, Vec<EntityId>)| Some((group, middle(doc, &ids)?));
     selected.into_iter().filter_map(place).collect()
 }
@@ -177,7 +180,7 @@ struct Key {
     revision: u64,
     selection: u64,
     spacing: u64,
-    bound: Vec<EntityId>,
+    bound: Bound,
 }
 
 /// 画面に出すグリップの一覧。
@@ -213,7 +216,7 @@ impl ShownGrips {
         &self,
         doc: &Document,
         selection: &Selection,
-        bound: Vec<EntityId>,
+        bound: Bound,
         pick_tolerance: f64,
     ) -> Rc<[Grip]> {
         let spacing = pick_tolerance * SPACING;

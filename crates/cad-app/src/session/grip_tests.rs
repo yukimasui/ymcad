@@ -430,56 +430,73 @@ fn too_many_selected_entities_show_no_grips() {
     assert!(s.grips_suppressed(&doc), "101 個");
 }
 
-/// インプレース編集中、束縛（式）の付いた図形にはグリップを出さない。
+/// インプレース編集中、束縛（式）で決まる値を変えるグリップは出さない（Issue #83）。終点の X だけが束縛された
+/// 線分では、始点だけを掴める。置いた向きが違っても同じで、`ENDCOMP` の後も動かした形が残る。
 #[test]
-fn bound_entities_in_a_component_edit_have_no_grips() {
+fn only_the_grips_that_would_change_a_bound_value_are_hidden() {
     use cad_core::command::{DefineComponent, InsertInstance, SetBinding, SetDefinitionParams};
     use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 
-    let mut doc = Document::new();
-    doc.apply(Box::new(DefineComponent::new(
-        "COMPONENT",
-        "窓",
-        Point2::ORIGIN,
-        vec![
-            Entity::new(line_geom(p(0.0, 0.0), p(1.0, 0.0)), LayerId::ZERO),
-            Entity::new(line_geom(p(5.0, 0.0), p(6.0, 0.0)), LayerId::ZERO),
-        ],
-    )))
-    .expect("定義");
-    let def = doc.definitions().by_name("窓").expect("ある");
-    doc.apply(Box::new(SetDefinitionParams::new(
-        "PARAM",
-        def,
-        vec![ParamDecl::number("幅", 1.0)],
-    )))
-    .expect("宣言");
-    doc.apply(Box::new(SetBinding::new(
-        "BIND",
-        def,
-        Binding::new(1, Slot::LineBx, cad_core::expr::parse("幅").expect("解析")),
-    )))
-    .expect("束縛");
-    doc.apply(Box::new(InsertInstance::new(
-        "INSERT",
-        def,
-        Placement::at(Point2::ORIGIN),
-        LayerId::ZERO,
-    )))
-    .expect("配置");
-    let inst = doc.entities().ids().next().expect("ある");
+    for (degrees, flipped) in [(0.0_f64, false), (90.0, false), (30.0, true)] {
+        let what = format!("{degrees} {flipped}");
+        let mut doc = Document::new();
+        let lines = [(-30.0, -10.0), (5.0, 25.0)]
+            .map(|(a, b)| Entity::new(line_geom(p(a, 0.0), p(b, 0.0)), LayerId::ZERO));
+        let define = DefineComponent::new("COMPONENT", "窓", Point2::ORIGIN, lines.to_vec());
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("窓").expect("ある");
+        let width = vec![ParamDecl::number("幅", 25.0)];
+        doc.apply(Box::new(SetDefinitionParams::new("PARAM", def, width)))
+            .expect("宣言");
+        let width = cad_core::expr::parse("幅").expect("解析");
+        let bind = SetBinding::new("BIND", def, Binding::new(1, Slot::LineBx, width));
+        doc.apply(Box::new(bind)).expect("束縛");
+        let place = Placement {
+            rotation: degrees.to_radians(),
+            flipped,
+            ..Placement::at(Point2::ORIGIN)
+        };
+        let insert = InsertInstance::new("INSERT", def, place, LayerId::ZERO);
+        doc.apply(Box::new(insert)).expect("配置");
+        let inst = doc.entities().ids().next().expect("ある");
 
-    let mut s = Session::new();
-    s.editing = Some(EditSession::enter(&mut doc, inst).expect("編集に入る"));
-    let entered: Vec<EntityId> = doc.entities().ids().collect();
-    s.selection.insert(entered[0]);
-    s.selection.insert(entered[1]);
-    let with_grips: Vec<EntityId> = s.grips(&doc, PICK).iter().map(|g| g.id).collect();
-    assert!(with_grips.contains(&entered[0]), "束縛の無い中身には出る");
-    assert!(
-        !with_grips.contains(&entered[1]),
-        "束縛の付いた中身には出ない"
-    );
+        let mut s = Session::new();
+        s.editing = Some(EditSession::enter(&mut doc, inst).expect("編集に入る"));
+        let entered: Vec<EntityId> = doc.entities().ids().collect();
+        s.selection.insert(entered[0]);
+        s.selection.insert(entered[1]);
+        let shown = s.grips(&doc, PICK);
+        let of = |id| {
+            let mine = shown.iter().filter(|g| g.id == id);
+            mine.map(|g| g.handle).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(entered[0]).len(),
+            3,
+            "{what}: 束縛の無い中身には全部出る"
+        );
+        assert_eq!(of(entered[1]), [grips::Handle::LineStart], "{what}");
+
+        // 始点を、定義の (5, 2) に当たる所へ。
+        let Geometry::Line(l) = geom(&doc, entered[1]) else {
+            panic!("線分");
+        };
+        let along = l.dir().expect("長さがある");
+        let side = if flipped { -1.0 } else { 1.0 };
+        let to = l.a + cad_core::geom::Vec2::new(-along.y, along.x) * (2.0 * side);
+        click(&mut s, &mut doc, l.a);
+        click(&mut s, &mut doc, to);
+        assert!(errors(&s).is_empty(), "{what}: {:?}", errors(&s));
+        feed(&mut s, &mut doc, "ENDCOMP");
+        let inner = &doc.definitions().get(def).expect("ある").entities[1].geom;
+        let Geometry::Line(l) = inner else {
+            panic!("線分");
+        };
+        assert!(
+            l.a.eq_tol(p(5.0, 2.0)) && l.b.eq_tol(p(25.0, 0.0)),
+            "{what}: {l:?}"
+        );
+    }
 }
 
 // ---- 前提が崩れたとき ------------------------------------------------------

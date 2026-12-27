@@ -73,8 +73,9 @@ pub fn bends_beside(p: &Polyline, edge: usize) -> bool {
     p.segments().enumerate().any(is_bent)
 }
 
-/// 直線の辺 `edge` と一緒に動く頂点。
-fn moved_with_edge(p: &Polyline, edge: usize) -> Vec<usize> {
+/// 直線の辺 `edge` と一緒に動く頂点（[`move_edge`]）。
+#[must_use]
+pub fn moved_with_edge(p: &Polyline, edge: usize) -> Vec<usize> {
     let n = p.vertices.len();
     let segments: Vec<Segment> = p.segments().collect();
     let ends = vec![edge, (edge + 1) % n];
