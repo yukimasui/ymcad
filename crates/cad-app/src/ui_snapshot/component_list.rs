@@ -1,4 +1,4 @@
-//! コンポーネントパネルの定義の一覧（Issue #112）と、中の図形が多すぎて枠だけの部品（Issue #114）。
+//! コンポーネントパネルの定義の一覧（Issue #112）と、中身が多すぎて枠だけの部品（Issue #114）。
 
 use cad_core::command::{AddEntities, DefineComponent};
 use cad_core::component::{DefinitionId, Placement};

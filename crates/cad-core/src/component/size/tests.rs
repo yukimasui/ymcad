@@ -110,7 +110,7 @@ fn a_hundred_million_shapes_are_handled_at_once() {
     assert!(start.elapsed() < Duration::from_secs(1));
 }
 
-/// 枠は、中身を 1 つずつ回して置いても、中身より小さくならない。
+/// 中身を 1 つずつ回して置いても、枠は中身を囲む。
 #[test]
 fn the_frame_covers_the_contents() {
     let mut doc = Document::new();

@@ -172,7 +172,7 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
     }))
 }
 
-/// 中の図形が多すぎて、画像では枠だけになる配置（ADR-0093）があれば、その説明。
+/// 中身が多すぎて、画像では枠だけになる配置（ADR-0093）があれば、その説明。
 fn framed_parts(doc: &Document) -> Option<String> {
     let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = doc.entities().iter();
@@ -180,8 +180,7 @@ fn framed_parts(doc: &Document) -> Option<String> {
     let count = framed.count();
     (count > 0).then(|| {
         format!(
-            "中の図形が 100 万個を超える部品が {count} 個あり、枠だけで表示します。\
-             中身は図面に残っています（分解はできません）"
+            "中身が多すぎて、枠だけで表示する部品が {count} 個あります。中身は図面に残っています"
         )
     })
 }
@@ -517,7 +516,7 @@ mod tests {
         assert_eq!(r["unread"], json!({}));
     }
 
-    /// 中の図形が多すぎる部品は、枠だけになることを warnings で伝える。
+    /// 中身が多すぎる部品は、枠だけになることを warnings で伝える。
     #[test]
     fn open_reports_parts_shown_as_frames() {
         let dir = TempDir::new("file-open-frame");
@@ -540,7 +539,10 @@ mod tests {
         let mut s = server(&dir);
         let r = ok(&mut s, "open_drawing", json!({"path": "w.dxf"}));
         let told = r["warnings"].as_array().unwrap().last().unwrap();
-        assert!(told.as_str().unwrap().contains("部品が 1 個あり、枠だけ"));
+        assert!(told
+            .as_str()
+            .unwrap()
+            .contains("枠だけで表示する部品が 1 個"));
     }
 
     /// 自分自身を含む定義の入ったファイル（前の版が書いたもの）も、直して開き、直したことを伝える

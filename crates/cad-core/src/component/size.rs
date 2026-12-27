@@ -18,7 +18,7 @@ use crate::expr::Value;
 use crate::geom::{Aabb, HatchFill, Line, Point2, Polyline};
 use crate::layer::LayerTable;
 
-/// 配置 1 つを展開した図形の数（[`weight`] を足したもの）の上限。
+/// 配置 1 つを展開した図形の数（[`extra_weight`] を足したもの）の上限。
 ///
 /// 線分なら 190 MB ほど。DXF の `INSERT` から増やす図形の数の上限も同じ値にしている。
 pub const MAX_CONTENTS: usize = 1_000_000;
@@ -178,7 +178,11 @@ impl<'a, F: Fn(&Entity) -> bool> Sizes<'a, F> {
 
 /// 多すぎる中身の代わりに出す、中身を囲む枠と、その対角線（置いた先の座標）。中身が無ければ空。
 ///
-/// 枠は、中身より小さくなることは無い。回して置いた入れ子があると、少し大きくなる。
+/// 枠は、ふつうは中身をちょうど囲む。ずれるのは、次のとき。
+///
+/// - 回して置いた入れ子は、入れ子を囲む四角ごと回して囲むので、少し大きくなる
+/// - 作図線は端が無いので、通る点だけを囲む
+/// - 値の上書きが違う配置が多すぎるときは、残りを既定の値の形で済ませる。値しだいで、大きくも小さくもなる
 pub(super) fn frame(
     inst: &Instance,
     defs: &DefinitionTable,
