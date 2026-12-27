@@ -17,6 +17,7 @@ use crate::editing::EXIT_COMMAND;
 use crate::enclosed::Tinted;
 use crate::file_ops::{self, FileAction, FileOps, FileOutcome, PendingAction};
 use crate::grid::{self, Grid};
+use crate::grips::{edge_mark, shown, Grip};
 use crate::hatch_bar::HatchBar;
 use crate::help_window::{Chosen, HelpWindow};
 use crate::hover::Hover;
@@ -1381,16 +1382,24 @@ impl CadApp {
         );
 
         // グリップ（Issue #30）。図形と仮の形の上に描く。乗せているものは大きく、掴んでいるものは赤。
-        let grips =
-            crate::grips::shown::one_per_group(&self.session.grips(&self.doc, pick_tolerance));
+        let grips = shown::one_per_group(&self.session.grips(&self.doc, pick_tolerance));
         let hovered = self.hover.hovered_grip();
+        let hot = self.session.hot_grips();
+        // 辺の途中のグリップは、形を変えて描く。
+        let is_square = |g: &Grip| !edge_mark::is_edge(g.handle);
+        let squares: Vec<Grip> = grips.iter().filter(|g| is_square(g)).copied().collect();
         render::draw_grips(
             &painter,
             &self.viewport,
-            &grips,
-            hovered,
-            &self.session.hot_grips(),
+            &squares,
+            hovered.filter(|h| is_square(&h.representative())),
+            if hot.first().is_some_and(is_square) {
+                &hot
+            } else {
+                &[]
+            },
         );
+        edge_mark::draw(&painter, &self.viewport, &self.doc, &grips, hovered, &hot);
         if let Some(g) = hovered {
             render::draw_grip_label(&painter, &self.viewport, g);
         }

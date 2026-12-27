@@ -853,13 +853,13 @@ pub const GRIP_PX: f32 = 8.0;
 /// 乗せているグリップの一辺 [px]。大きくして「掴める」ことを示す。
 pub const GRIP_HOVER_PX: f32 = 12.0;
 /// グリップの色（青）。選択色（水色）の線の上でも見分けられる濃さ。
-const GRIP_COLOR: egui::Color32 = egui::Color32::from_rgb(0x29, 0x62, 0xff);
+pub const GRIP_COLOR: egui::Color32 = egui::Color32::from_rgb(0x29, 0x62, 0xff);
 /// 乗せているグリップの色。ホバーの縁取り（紫）と同じ系統にして「乗せている」をそろえる。
-const GRIP_HOVER_COLOR: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x40, 0xfb);
+pub const GRIP_HOVER_COLOR: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x40, 0xfb);
 /// 掴んでいる（ホット）グリップの色（赤）。
-const GRIP_HOT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x3d, 0x3d);
+pub const GRIP_HOT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x3d, 0x3d);
 /// グリップの縁の色。明るい線や背景の上でも四角の輪郭が読めるように。
-const GRIP_BORDER_COLOR: egui::Color32 = egui::Color32::from_rgb(0x10, 0x10, 0x10);
+pub const GRIP_BORDER_COLOR: egui::Color32 = egui::Color32::from_rgb(0x10, 0x10, 0x10);
 
 /// 選択した図形のグリップを描く。乗せているもの（`hovered`）は大きく紫、掴んでいるもの（`hot`）は赤。
 ///

@@ -1066,7 +1066,7 @@ fn moving_a_shared_corner_keeps_the_rectangle_connected() {
     );
 }
 
-/// 種類が混ざった束は「点を動かす」。線分の端点と円の中心が重なっていれば、端点が動き、円は移動する。
+/// 種類が混ざった束は、それぞれの動きを並べる。線分の端点と円の中心が重なっていれば、端点が動き、円は移動する。
 #[test]
 fn a_mixed_group_moves_each_by_its_own_rule() {
     let mut doc = Document::new();
@@ -1079,7 +1079,7 @@ fn a_mixed_group_moves_each_by_its_own_rule() {
     );
     let group = hit(&grips, p(10.0, 0.0), 0.5).expect("当たる");
     assert_eq!(group.representative().id, ids[1], "代表は円の中心");
-    assert_eq!(group.label(), "点を動かす（2 個）");
+    assert_eq!(group.label(), "図形ごと移動・端点を動かす（2 個）");
     let moved = move_group(&doc, &group, p(10.0, 4.0)).expect("動かせる");
     assert_eq!(
         moved,

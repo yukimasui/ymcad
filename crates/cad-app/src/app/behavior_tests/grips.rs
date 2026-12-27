@@ -14,8 +14,8 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::{
-    app, app_with_dynamic, click, frame, hover, key_with, preedit, press, settle, type_text,
-    CadApp, P1,
+    app, app_with_dynamic, click, frame, hover, input_rect, key_with, preedit, press, settle,
+    type_text, CadApp, P1,
 };
 use crate::grips::Handle;
 use crate::layer_panel::{MOVE_BUSY_NOTE, MOVE_GRIP_NOTE};
@@ -680,6 +680,33 @@ fn a_quadrant_shows_only_a_radius_field() {
     assert!(h.query_by_label("長さ").is_some());
     assert!(h.query_by_label("角度").is_some());
     assert!(h.query_by_label("半径").is_none());
+}
+
+/// 「半径」の 1 欄のとき、変換を始めても、確定しても、入力欄は動かない（IME の候補の窓が跳ねない）。
+#[test]
+fn composing_does_not_move_the_radius_field() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    let circle = cad_core::geom::Circle::new(p(150.0, 150.0), 40.0);
+    add_geom(&mut h, Geometry::Circle(circle));
+    let on_circle = screen(&h, p(150.0, 190.0));
+    click(&mut h, on_circle);
+    let quadrant = screen(&h, p(190.0, 150.0));
+    click(&mut h, quadrant);
+    let somewhere = screen(&h, p(210.0, 170.0));
+    hover(&mut h, somewhere);
+    let radius = |h: &Harness<'_, CadApp>| h.query_by_label("半径").map(|n| n.rect());
+    let (label, field) = (radius(&h), input_rect(&h));
+    assert!(gripping(&h) && label.is_some(), "前提: 半径の 1 欄");
+    for text in ["に", "にほ"] {
+        frame(&mut h, [preedit(text)]);
+        assert_eq!((radius(&h), input_rect(&h)), (label, field), "{text}");
+        settle(&mut h);
+        assert_eq!((radius(&h), input_rect(&h)), (label, field), "{text}");
+    }
+    frame(&mut h, [preedit("")]);
+    settle(&mut h);
+    assert_eq!((radius(&h), input_rect(&h)), (label, field), "取り消した後");
 }
 
 /// 掴んでいる間のプロンプトは「空の Enter・Esc で取り消し」。

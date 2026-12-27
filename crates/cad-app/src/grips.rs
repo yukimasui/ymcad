@@ -30,6 +30,7 @@ use cad_core::geom::{
 };
 use cad_core::{DimShape, Dimension, EntityId, Geometry, GroupId};
 
+pub mod edge_mark;
 pub mod shown;
 
 /// 図形の上のどのグリップか。
@@ -574,21 +575,26 @@ impl GripGroup {
     }
 
     /// 乗せたときにカーソル横へ出す案内。図形が 1 つなら代表の案内（「端点を動かす」など）。
-    /// 複数なら、どれも同じ案内ならそれ、混ざっていれば「点を動かす」に、図形の数を添える
-    /// （「端点を動かす（2 個）」）。
+    /// 複数なら、違う案内を並べて、図形の数を添える（「端点を動かす（2 個）」「端点を動かす・図形ごと移動（2 個）」）。
     #[must_use]
     pub fn label(&self) -> String {
         if let (Some(_), Some(name)) = (self.whole_group(), &self.group_name) {
             return format!("{}（{name}）", self.representative().handle.label());
         }
         let parts = self.parts();
-        let first = parts[0].1[0].label();
-        if parts.len() == 1 {
-            return first.to_owned();
+        let mut labels: Vec<&str> = Vec::new();
+        for (_, handles) in &parts {
+            let label = handles[0].label();
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
         }
-        let same = parts.iter().all(|(_, h)| h[0].label() == first);
-        let label = if same { first } else { "点を動かす" };
-        format!("{label}（{} 個）", parts.len())
+        // 丸ごと動く図形があることは、掴む前に知りたい。
+        let labels = labels.join("・");
+        if parts.len() == 1 {
+            return labels;
+        }
+        format!("{labels}（{} 個）", parts.len())
     }
 
     /// 掴んでいる間のプロンプトに出す案内。グループの名前は入れない。名前は何でも付けられるので、
