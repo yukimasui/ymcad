@@ -183,10 +183,8 @@ fn a_part_carries_its_dimension() {
     assert_eq!(drawing(&h), before);
 }
 
-/// 値を上書きした配置を入口に、部品を編集する。上書きした形を測る寸法は、編集を終えたときに新しい形へ付いていく。
-/// 合わせられなければ知らせる。
-#[test]
-fn an_overridden_part_carries_its_dimension_out_of_the_edit() {
+/// 幅 200 の「窓」（横の線の右端と縦の線が、式「幅」で決まる）を (100, 100) に置いた図面と、その配置。
+fn window() -> (egui_kittest::Harness<'static, super::CadApp>, EntityId) {
     let mut h = with(vec![]);
     let app = h.state_mut();
     let shapes = [
@@ -215,6 +213,84 @@ fn an_overridden_part_carries_its_dimension_out_of_the_edit() {
         app.session.apply_external(cmd, &mut app.doc);
     }
     let part = drawing(&h)[0].0;
+    (h, part)
+}
+
+/// `part` の編集に入り、右から左へ囲んだ図形に `words` を打って、編集を終える。
+fn edit(
+    h: &mut egui_kittest::Harness<'_, super::CadApp>,
+    part: EntityId,
+    right_to_left: [Point2; 2],
+    words: [&str; 3],
+) {
+    h.state_mut().session.selection.insert(part);
+    run(h, "EDITCOMP");
+    let [from, to] = right_to_left.map(|p| h.state().viewport.model_to_screen(p));
+    drag(h, egui::PointerButton::Primary, from, to);
+    for word in words {
+        run(h, word);
+    }
+    press(h, egui::Key::Escape);
+    run(h, "ENDCOMP");
+}
+
+/// 値を上書きしていない配置から編集しても同じ。式で決まる所を動かすと、終えたときに式の値へ戻るので、編集中に
+/// 付いていった寸法も一緒に戻る。
+#[test]
+fn a_dimension_returns_with_the_places_a_formula_decides() {
+    let (mut h, part) = window();
+    let (start, corner, top) = (p(100.0, 100.0), p(300.0, 100.0), p(300.0, 180.0));
+    let dims = vec![
+        length(start, corner, p(100.0, 60.0)),
+        length(corner, top, p(340.0, 100.0)),
+        length(p(500.0, 100.0), p(500.0, 180.0), p(540.0, 100.0)),
+    ];
+    add(&mut h, dims);
+    let before = drawing(&h);
+    let across = [p(120.0, 120.0), p(80.0, 80.0)];
+    let upright = [p(320.0, 200.0), p(280.0, 165.0)];
+    for (what, picked, by, labels_after) in [
+        ("横の線を右へ", across, "50,0", ["150", "80", "80"]),
+        ("縦の線を右へ", upright, "30,0", ["200", "80", "80"]),
+        ("縦の線を上へ", upright, "0,30", ["200", "80", "80"]),
+    ] {
+        edit(&mut h, part, picked, ["MOVE", "0,0", by]);
+        assert_eq!(labels(&h), labels_after, "{what}");
+        if labels_after[0] == "150" {
+            assert!(shows(&h, "寸法 1 つの値が変わりました"), "{what}");
+        }
+        assert!(!shows(&h, "付いてきていません"), "{what}");
+        // 測る点は、どれも戻った配置の点の上にある。
+        let after = drawing(&h);
+        let shape = match &after[0].1.geom {
+            Geometry::Instance(i) => cad_core::component::resolve(i, h.state().doc.definitions()),
+            other => panic!("配置のはず: {other:?}"),
+        };
+        let ends: Vec<Point2> = shape
+            .iter()
+            .flat_map(|g| match g {
+                Geometry::Line(l) => [l.a, l.b],
+                other => panic!("線のはず: {other:?}"),
+            })
+            .collect();
+        for dim in &self::dims(&h)[..2] {
+            for q in dim.shape.measured_points() {
+                assert!(ends.iter().any(|e| e.eq_tol(q)), "{what}: {q:?} {ends:?}");
+            }
+        }
+        assert_eq!(after[3], before[3], "{what}: 関係の無い寸法は動かない");
+        for _ in 0..3 {
+            run(&mut h, "U");
+        }
+        assert_eq!(drawing(&h), before, "{what}");
+    }
+}
+
+/// 値を上書きした配置を入口に、部品を編集する。上書きした形を測る寸法は、編集を終えたときに新しい形へ付いていく。
+/// 合わせられなければ知らせる。
+#[test]
+fn an_overridden_part_carries_its_dimension_out_of_the_edit() {
+    let (mut h, part) = window();
     let wider = SetInstanceOverride::set("PARAM", part, "幅", Value::Number(350.0));
     let app = h.state_mut();
     app.session.apply_external(Box::new(wider), &mut app.doc);
@@ -227,21 +303,8 @@ fn an_overridden_part_carries_its_dimension_out_of_the_edit() {
     let before = drawing(&h);
 
     // 縦の線の上の端だけを伸ばす。編集中は既定の幅（x = 300）に見えている。
-    let edit = |h: &mut egui_kittest::Harness<'_, super::CadApp>,
-                right_to_left: [Point2; 2],
-                words: [&str; 3]| {
-        h.state_mut().session.selection.insert(part);
-        run(h, "EDITCOMP");
-        let [from, to] = right_to_left.map(|p| h.state().viewport.model_to_screen(p));
-        drag(h, egui::PointerButton::Primary, from, to);
-        for word in words {
-            run(h, word);
-        }
-        press(h, egui::Key::Escape);
-        run(h, "ENDCOMP");
-    };
     let top = [p(320.0, 200.0), p(280.0, 165.0)];
-    edit(&mut h, top, ["S", "0,0", "0,40"]);
+    edit(&mut h, part, top, ["S", "0,0", "0,40"]);
     assert_eq!(labels(&h), ["350", "120"]);
     assert!(shows(&h, "寸法 1 つの値が変わりました"));
     assert!(!shows(&h, "付いてきていません"));
@@ -252,7 +315,7 @@ fn an_overridden_part_carries_its_dimension_out_of_the_edit() {
 
     // 横の線の左端だけを引く。寸法は編集中に付いていくので、もう一度は動かさない。
     let left_end = [p(120.0, 120.0), p(80.0, 80.0)];
-    edit(&mut h, left_end, ["S", "0,0", "50,0"]);
+    edit(&mut h, part, left_end, ["S", "0,0", "50,0"]);
     assert_eq!(labels(&h), ["300", "80"]);
     assert!(!shows(&h, "付いてきていません"));
     for _ in 0..3 {
@@ -261,6 +324,6 @@ fn an_overridden_part_carries_its_dimension_out_of_the_edit() {
     assert_eq!(drawing(&h), before);
 
     // 横の線を丸ごと右へ。右端は式の値へ戻るので、一緒に動いた寸法は形と合わなくなる。
-    edit(&mut h, left_end, ["MOVE", "0,0", "50,0"]);
+    edit(&mut h, part, left_end, ["MOVE", "0,0", "50,0"]);
     assert!(shows(&h, "寸法 1 つは付いてきていません"));
 }

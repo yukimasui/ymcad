@@ -16,7 +16,7 @@
 //! （その定義を指す [`InsertInstance`]、そのインスタンスを指す [`SetInstanceOverride`] など）の
 //! 参照が壊れる。
 
-use super::{Command, Created, EditCtx, Redefined, Returned};
+use super::{Command, Created, EditCtx, Redefined, Returned, Since};
 use std::collections::BTreeMap;
 
 use crate::component::{self, Binding, Definition, DefinitionId, Instance, ParamDecl, Placement};
@@ -965,13 +965,21 @@ impl Command for ExitDefinitionEdit {
         self.edited().map(change).into_iter().collect()
     }
 
-    /// 編集に入る前の寸法を渡されたときだけ。
+    /// 値を上書きしていない配置なら、置いてある中身の形と比べる。式の付いた所を動かしていると、式の値へ戻る。
     fn returns(&self) -> Option<Returned<'_>> {
         let (id, entity) = &self.entrance;
-        (!self.dimensions.is_empty()).then_some(Returned {
+        let Geometry::Instance(inst) = &entity.geom else {
+            return None;
+        };
+        let since = if inst.overrides.is_empty() {
+            Since::Members(&self.members)
+        } else {
+            Since::Removed(&self.dimensions)
+        };
+        Some(Returned {
             id: *id,
             before: &entity.geom,
-            dimensions: &self.dimensions,
+            since,
         })
     }
 }

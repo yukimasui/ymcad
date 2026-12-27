@@ -1,13 +1,16 @@
-//! 値を上書きした配置を入口に部品を編集したときの、その配置を測っている寸法（ADR-0069 決定 6）。
+//! 配置を入口に部品を編集したときの、その配置を測っている寸法（ADR-0069 決定 6）。
 //!
-//! 編集中の図面にあるのは既定の形なので、上書きした形を測る寸法は、編集中の動きには付いていけない。編集を終えて
-//! 配置が戻ったときに、入る前の形と比べて合わせる。
+//! 編集を終えて配置が戻ると、式の付いた所は式の値へ戻るので、置いてあった中身と形が変わる。寸法は編集中に
+//! 中身の図形へ付いていっているので、終える直前の中身と、戻った配置を比べて合わせる。
+//!
+//! 値を上書きした配置では、編集中の図面にあるのは既定の形で、上書きした形を測る寸法は編集中の動きに付いて
+//! いけない。入る前の形と比べて合わせる。
 
 use std::collections::BTreeSet;
 
 use super::joint::{Joint, Spots};
-use super::{Command, Following, Marks, Reshaped, Tables};
-use crate::component::DefinitionTable;
+use super::{other_dimensions, Command, Following, Marks, Reshaped, Tables};
+use crate::component::{place, resolve, unplace, DefinitionTable};
 use crate::dimension::{DimShape, Dimension};
 use crate::entity::{EntityId, EntityStore, Geometry};
 use crate::geom::tolerance::eq_len;
@@ -21,8 +24,17 @@ pub struct Returned<'a> {
     pub id: EntityId,
     /// 外す前の形。
     pub before: &'a Geometry,
-    /// 外す前に図面にあった寸法。
-    pub dimensions: &'a [(EntityId, Dimension)],
+    /// 何と比べて寸法を合わせるか。
+    pub since: Since<'a>,
+}
+
+/// 戻した配置の寸法を、いつの形と比べて合わせるか。
+#[derive(Clone, Copy, Debug)]
+pub enum Since<'a> {
+    /// 外す前。外す前に図面にあった寸法。
+    Removed(&'a [(EntityId, Dimension)]),
+    /// 戻す直前。配置の代わりに図面にある、中身の図形（配置の中身と同じ順）。
+    Members(&'a [EntityId]),
 }
 
 /// 入口の配置の、編集を終える前の控え。
@@ -50,23 +62,34 @@ fn circle(shape: &DimShape) -> Option<(Point2, f64)> {
 }
 
 impl Entrance {
-    /// 編集を終える前に呼ぶ。`defs` は、中身を書き戻す前の定義。
-    pub(super) fn new(cmd: &dyn Command, defs: &DefinitionTable) -> Option<Self> {
+    /// 編集を終える前に呼ぶ。`tables` は、中身を書き戻す前のもの。寸法の無い図面では `None`。
+    pub(super) fn new(cmd: &dyn Command, tables: Tables<'_>) -> Option<Self> {
         let returned = cmd.returns()?;
+        let mut shapes = tables.0.iter().map(|(_, e)| &e.geom);
+        if !shapes.any(|g| matches!(g, Geometry::Dimension(_))) {
+            return None;
+        }
+        let (before, keeps_parts) = match returned.since {
+            Since::Removed(_) => (
+                Marks::of(returned.before, tables.1),
+                cmd.redefines().iter().all(|r| r.keeps_parts),
+            ),
+            Since::Members(ids) => (members(returned.before, ids, tables)?, true),
+        };
         Some(Self {
             id: returned.id,
-            before: Marks::of(returned.before, defs),
-            keeps_parts: cmd.redefines().iter().all(|r| r.keeps_parts),
+            before,
+            keeps_parts,
         })
     }
 
     /// 編集を終えた後の、配置に付いていった寸法と、付いていけなかった寸法の数。
     ///
-    /// 編集中に動いた寸法は、もう一度は動かさない。どこから動いたのかが、もう分からない。配置の形と合って
-    /// いなければ数える。
+    /// 外す前と比べるときは、編集中に動いた寸法をもう一度は動かさない。どこから動いたのかが、もう分からない。
+    /// 配置の形と合っていなければ数える。
     pub(super) fn after(
         self,
-        dimensions: &[(EntityId, Dimension)],
+        since: Since<'_>,
         (entities, defs): Tables<'_>,
         layers: &LayerTable,
     ) -> (Vec<(EntityId, Dimension)>, usize) {
@@ -75,9 +98,17 @@ impl Entrance {
             layer.is_none_or(|l| l.locked)
         };
         let get = |id| entities.get(id).map(|e| &e.geom);
+        let targets = BTreeSet::from([self.id]);
+        let (mut untouched, mut left) = (Vec::new(), 0);
+        let dimensions = match since {
+            Since::Removed(dimensions) => dimensions,
+            Since::Members(_) => {
+                untouched = other_dimensions(entities, layers, &targets);
+                &[]
+            }
+        };
         let now = get(self.id).map_or_else(Marks::default, |g| Marks::of(g, defs));
         let (was_on, is_on) = (Places::new(&self.before), Places::new(&now));
-        let (mut untouched, mut left) = (Vec::new(), 0);
         for (id, old) in dimensions {
             let Some(dim) = dimension(entities, *id).filter(|_| !is_locked(*id)) else {
                 continue;
@@ -95,7 +126,6 @@ impl Entrance {
         if untouched.is_empty() {
             return (Vec::new(), left);
         }
-        let targets = BTreeSet::from([self.id]);
         let joints = Joint::measured(entities, &untouched);
         let following = Following {
             lines: joints.iter().map(|j| j.lines(&get)).collect(),
@@ -115,6 +145,28 @@ impl Entrance {
         let (followed, lost) = following.after((entities, defs), &get);
         (followed, left + lost)
     }
+}
+
+/// 配置 `instance` の中身として図面に置いてある図形 `ids` の点と円。[`Marks::of`] と同じ並び。
+///
+/// 定義に書き戻してから置き直すのと同じ計算を通す。戻った配置の形と、計算の誤差でも違わないように。
+fn members(instance: &Geometry, ids: &[EntityId], (entities, defs): Tables<'_>) -> Option<Marks> {
+    let Geometry::Instance(inst) = instance else {
+        return None;
+    };
+    let (origin, placement) = (defs.get(inst.definition)?.origin, inst.placement);
+    let mut parts = Vec::with_capacity(ids.len());
+    for id in ids {
+        let back = unplace(&entities.get(*id)?.geom, origin, placement);
+        let inside = match &back {
+            Geometry::Instance(inner) => resolve(inner, defs),
+            _ => vec![back],
+        };
+        parts.extend(inside.iter().map(|part| place(part, origin, placement)));
+    }
+    let mut marks = Marks::default();
+    marks.add_parts(placement.origin, parts, defs);
+    Some(marks)
 }
 
 /// 図形の、測れる所。
@@ -138,5 +190,63 @@ impl Places {
     fn has_circle(&self, (center, radius): (Point2, f64)) -> bool {
         let mut circles = self.circles.iter();
         circles.any(|(c, r)| c.eq_tol(center) && eq_len(*r, radius))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::FollowDimensions;
+    use super::*;
+    use crate::command::{
+        AddEntities, DefineComponent, EnterDefinitionEdit, ExitDefinitionEdit, InsertInstance,
+    };
+    use crate::component::Placement;
+    use crate::dimension::DimStyle;
+    use crate::document::Document;
+    use crate::entity::Entity;
+    use crate::geom::Line;
+    use crate::layer::LayerId;
+
+    /// 斜めに回し、倍率と反転を付けて置いた配置でも、動いていない所の寸法は 1 ビットも変わらない。
+    #[test]
+    fn a_dimension_on_a_turned_part_stays_exactly() {
+        let p = Point2::new;
+        let mut doc = Document::new();
+        let line = Geometry::Line(Line::new(p(0.1, 0.2), p(70.3, 33.7)));
+        let part = vec![Entity::new(line, LayerId::ZERO)];
+        let define = DefineComponent::new("TEST", "部品", p(3.3, -7.1), part);
+        doc.apply(Box::new(define)).unwrap();
+        let def = doc.definitions().by_name("部品").unwrap();
+        for (turn, scale, flipped) in [(0.7, 2.7, false), (-1.3, 0.3, true)] {
+            let at = Placement::new(p(1234.5, -987.6), turn, scale, flipped).unwrap();
+            let insert = InsertInstance::new("TEST", def, at, LayerId::ZERO);
+            doc.apply(Box::new(insert)).unwrap();
+            let (part, entity) = doc.entities().iter().last().unwrap();
+            let entrance = (part, entity.clone());
+            let marks = Marks::of(&entity.geom, doc.definitions());
+            let [.., a, b] = marks.points[..] else {
+                panic!("線の両端があるはず");
+            };
+            let shape = DimShape::Linear {
+                a: a.0,
+                b: b.0,
+                angle: None,
+                line_at: a.0,
+            };
+            let dim = Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())));
+            let add = AddEntities::one("TEST", Entity::new(dim.clone(), LayerId::ZERO));
+            doc.apply(Box::new(add)).unwrap();
+            let dim_id = doc.entities().ids().last().unwrap();
+
+            doc.apply(Box::new(EnterDefinitionEdit::new("TEST", part)))
+                .unwrap();
+            let member = doc.entities().ids().last().unwrap();
+            let exit = ExitDefinitionEdit::new("TEST", entrance, vec![member], vec![Some(0)]);
+            let exit = FollowDimensions::new(Box::new(exit));
+            let left = exit.left();
+            doc.apply(Box::new(exit)).unwrap();
+            assert_eq!(doc.entities().get(dim_id).unwrap().geom, dim);
+            assert_eq!(left.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
     }
 }

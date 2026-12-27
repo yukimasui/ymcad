@@ -39,7 +39,7 @@ pub use edit_geometry::{
     CornerEntities, CornerKind, CornerTarget, CutEdges, ExtendEntities, Picked, TrimEntities,
 };
 pub use follow::{
-    dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined, Returned,
+    dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined, Returned, Since,
 };
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use join::JoinEntities;
@@ -115,8 +115,8 @@ pub trait Command: std::fmt::Debug {
         Vec::new()
     }
 
-    /// 外してあったコンポーネントの配置を図面に戻すなら、その配置と、外す前に図面にあった寸法。中身が変わって
-    /// いれば配置の形も変わるので、[`FollowDimensions`] が寸法を合わせる。
+    /// 外してあったコンポーネントの配置を図面に戻すなら、その配置と、寸法を合わせるのに比べる形。中身や
+    /// 式の値で配置の形が変わるので、[`FollowDimensions`] が寸法を合わせる。
     fn returns(&self) -> Option<Returned<'_>> {
         None
     }

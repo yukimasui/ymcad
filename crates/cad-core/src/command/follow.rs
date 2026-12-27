@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-pub use entrance::Returned;
+pub use entrance::{Returned, Since};
 
 use entrance::Entrance;
 use joint::{Corner, Joint, Spots};
@@ -75,7 +75,7 @@ impl Command for FollowDimensions {
         let tables = (ctx.entities(), ctx.definitions());
         let reshaped = Reshaped::by(self.inner.as_ref(), tables.0, tables.1);
         let before = Following::before(reshaped, tables, ctx.layers());
-        let entrance = Entrance::new(self.inner.as_ref(), tables.1);
+        let entrance = Entrance::new(self.inner.as_ref(), tables);
         self.inner.execute(ctx)?;
         if let Some(before) = before {
             let get = |id| ctx.entities().get(id).map(|e| &e.geom);
@@ -84,7 +84,7 @@ impl Command for FollowDimensions {
         }
         if let Some((entrance, returned)) = entrance.zip(self.inner.returns()) {
             let tables = (ctx.entities(), ctx.definitions());
-            let after = entrance.after(returned.dimensions, tables, ctx.layers());
+            let after = entrance.after(returned.since, tables, ctx.layers());
             self.put(ctx, after);
         }
         Ok(())
@@ -364,18 +364,22 @@ impl Marks {
                 }
             }
             Geometry::Instance(i) => {
-                self.points.push((i.placement.origin, true));
-                let parts = resolve(i, defs);
-                for part in &parts {
-                    self.add(part, defs);
-                }
-                self.parts = parts;
+                self.add_parts(i.placement.origin, resolve(i, defs), defs);
             }
             Geometry::Xline(_)
             | Geometry::Text(_)
             | Geometry::Dimension(_)
             | Geometry::Hatch(_) => {}
         }
+    }
+
+    /// `origin` に置いた配置の、置いた先の座標にした中身。
+    fn add_parts(&mut self, origin: Point2, parts: Vec<Geometry>, defs: &DefinitionTable) {
+        self.points.push((origin, true));
+        for part in &parts {
+            self.add(part, defs);
+        }
+        self.parts = parts;
     }
 
     /// 測れる点。元の角も入る。
