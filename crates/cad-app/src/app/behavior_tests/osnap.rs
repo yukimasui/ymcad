@@ -474,11 +474,10 @@ fn the_menu_dims_the_tangent_while_a_diameter_is_asked() {
     assert!(tangent_is_dimmed(&mut h), "直径");
 }
 
-/// ヒントの 2 行目に出ている、最近点の案内。
+/// ヒントの最後の行に出ている、最近点の案内。
 fn nearest_hint(h: &Harness<'_, CadApp>) -> Option<String> {
-    let actions = hint_actions(h)?;
-    let mut status = actions.status.into_iter();
-    status.find(|a| a.key == "NEA").map(|a| a.text)
+    let tip = hint_actions(h)?.tip?;
+    Some(format!("{} {}", tip.key, tip.text))
 }
 
 /// 線を指しているのに何にも吸い付いていない間だけ、線の上の点の取り方をヒントに出す。
@@ -492,7 +491,10 @@ fn pointing_beside_a_line_tells_how_to_land_on_it() {
     enter(&mut h, "L");
     hover_model(&mut h, beside);
     assert_eq!(snapped(&h), None, "前提");
-    assert_eq!(nearest_hint(&h).as_deref(), Some("この線の上の点"));
+    assert_eq!(
+        nearest_hint(&h).as_deref(),
+        Some("NEA と打つと、この線の上の最近点に吸い付く")
+    );
     hover_model(&mut h, away);
     assert_eq!(nearest_hint(&h), None, "何も指していない");
     hover_model(&mut h, p(101.0, 101.0));
@@ -503,6 +505,7 @@ fn pointing_beside_a_line_tells_how_to_land_on_it() {
     hover_model(&mut h, beside);
     enter(&mut h, "NEA");
     assert_eq!(nearest_hint(&h), None, "もう絞っている");
+    assert_eq!(note(&h).as_deref(), Some("次の 1 点: 最近点だけ"));
     click_near(&mut h, beside);
     let on_line = p(last_point(&h).x, 100.0);
     assert_point(last_point(&h), on_line, "線の上の点");

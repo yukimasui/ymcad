@@ -67,6 +67,19 @@ impl Session {
         self.window_start = None;
     }
 
+    /// 囲みの途中の「元に戻す」。囲みだけをやめて `true`。図面も選択も戻さない。
+    ///
+    /// 見えている囲みが「いちばん新しい操作」なので、その前の作業まで一緒に戻すと、気づかない。押し続けて
+    /// いても、図面まで戻さずに止まる。
+    pub(crate) fn undo_window_start(&mut self) -> bool {
+        let is_waiting = self.window_start().is_some();
+        if is_waiting {
+            self.drop_window_start();
+            self.cmdline.stop_key_repeat();
+        }
+        is_waiting
+    }
+
     /// ほかの操作をした囲みを捨てる。残すと、選択が同じ中身に戻ったときに、また現れる。毎フレーム呼ぶ。
     pub fn forget_stale_window_start(&mut self, doc: &Document) {
         self.window_start = self

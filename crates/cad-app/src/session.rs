@@ -415,10 +415,13 @@ impl Session {
         }
     }
 
-    /// ヒントの「今できること」（Issue #27 段階 2）に渡す、いまの段階。何も実行していなければ `None`。
+    /// ヒントの「今できること」（Issue #27 段階 2）に渡す、いまの段階。何も実行しておらず、囲みの途中でも
+    /// なければ `None`。
     #[must_use]
     pub fn hint_stage(&self) -> Option<crate::cmdline::actions::Stage> {
-        self.tool.as_ref()?;
+        if self.tool.is_none() && self.window_start().is_none() {
+            return None;
+        }
         Some(crate::cmdline::actions::Stage {
             selecting: self.awaiting_selection,
             gripping: self.is_gripping(),
@@ -1008,7 +1011,9 @@ impl Session {
     /// 始めから入れてある文字は、消さずに元へ戻す（`CommandLine::offer_text`）。
     #[must_use]
     pub fn escape_clears_typed(&self) -> bool {
-        self.tool.is_some() && self.text_entry().is_none()
+        // 囲みの途中も、文字が先で、囲みは次の `Esc`。
+        let can_drop = self.tool.is_some() || self.window_start().is_some();
+        can_drop && self.text_entry().is_none()
     }
 
     /// カーソルの位置が基点と同じでも、点が決まるか（長さか、幅と高さの両方が決まっている）。
@@ -1331,16 +1336,26 @@ impl Session {
 
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
+        let entered = self.cmdline.take_entered_number();
         let pressed = self.pressed_text.take();
+        if let Submission::Text(text) = &submission {
+            let word = coord::normalize_ascii(text).trim().to_uppercase();
+            if tools::immediate(&word) == Some(Immediate::Undo) && self.undo_window_start() {
+                self.cmdline.push_line(LineKind::Input, format!("> {text}"));
+                return;
+            }
+        }
         if submission != Submission::None {
             self.drop_window_start();
         }
         self.settle_submission(submission, doc);
         self.follow_drawing(doc);
-        // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って
-        // `Enter` を押せるように、打った文字を残す。
+        // カーソルが図面の上に無いと、打った長さの向きや、置く側が決まらずに断られる。図面の上へ戻って
+        // `Enter` を押せるように、打った文字を残す。ほかの理由で断られた数字は、残すと次に打つ字とつながる。
+        let entered = entered.filter(|_| self.cmdline.lacks_cursor());
         let is_stuck = self.cursor.is_none() && self.cmdline.is_refused();
-        if let Some(text) = pressed.filter(|_| is_stuck && !self.cmdline.has_input()) {
+        let kept = pressed.or(entered).filter(|_| is_stuck);
+        if let Some(text) = kept.filter(|_| !self.cmdline.has_input()) {
             self.cmdline.put_back(text);
         }
     }
@@ -1446,7 +1461,7 @@ impl Session {
         };
         match self.dimension_kind().resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-            Err(e) => self.cmdline.error(e.message()),
+            Err(e) => self.cmdline.error(self.dimension_kind().explain(e)),
         }
     }
 
@@ -1667,7 +1682,7 @@ impl Session {
         {
             match dimension::direct_distance(base, self.heading_from(base), length) {
                 Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-                Err(e) => self.cmdline.error(e.message()),
+                Err(e) => self.cmdline.error(self.dimension_kind().explain(e)),
             }
             return;
         }
@@ -1761,6 +1776,10 @@ impl Session {
             return false;
         }
         let immediate = tools::immediate(name);
+        if immediate == Some(Immediate::Undo) && self.undo_window_start() {
+            return true;
+        }
+        self.drop_window_start();
         if let Some(cmd @ (Immediate::Undo | Immediate::Redo)) = immediate {
             if self.text_entry().is_some() {
                 // 図面は変わらないので、履歴に行を残さない。
@@ -3080,8 +3099,12 @@ impl Session {
             DrawingKey::SelectAll => {
                 self.select_all(doc);
             }
+            DrawingKey::Undo if self.undo_window_start() => {}
             DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
-            DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
+            DrawingKey::Redo => {
+                self.drop_window_start();
+                self.run_immediate(Immediate::Redo, doc);
+            }
             DrawingKey::Erase => self.erase_selection(doc),
             DrawingKey::Copy => self.copy_selection(None, doc),
             DrawingKey::CopyBase => {

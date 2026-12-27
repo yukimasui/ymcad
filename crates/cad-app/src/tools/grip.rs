@@ -305,7 +305,16 @@ impl Tool for GripTool {
         StepOutcome::Apply(Box::new(ReplaceGeometries::new(GRIP_COMMAND, changed)))
     }
 
-    /// 琥珀色の仮の形。成り立たない位置では何も出さない（クリックしても断られる）。
+    /// 仮の形が出せない位置では、その理由。クリックして断られる前に分かる。
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        // まとまりはどこへでも動く。何万個もあるので、毎フレームもう一度は計算しない。
+        if self.moves_group() {
+            return None;
+        }
+        self.moved(self.settled(cursor, ctx)).err()
+    }
+
+    /// 琥珀色の仮の形。成り立たない位置では何も出さず、理由を出す（[`Tool::readout`]）。
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         self.moved(self.settled(cursor, ctx))
             .map(|m| m.into_iter().map(|(_, g)| g).collect())

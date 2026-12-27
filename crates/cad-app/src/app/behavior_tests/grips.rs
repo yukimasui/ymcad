@@ -14,6 +14,8 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::dim_command::preview;
+use super::insert_ghost::texts;
+use super::redo_ids::errors;
 use super::{
     app, app_with_dynamic, click, frame, hover, input_rect, key_with, preedit, press, settle,
     type_text, CadApp, P1,
@@ -540,6 +542,16 @@ fn moving_an_edge_of_a_rounded_rectangle_keeps_its_corners() {
     assert!(gripping(&h));
     let inside = screen(&h, p(110.0, 130.0));
     hover(&mut h, inside);
+    let told = "角の円弧どうしがぶつかるか、となりの辺が無くなります";
+    let shown = |h: &Harness<'_, CadApp>| {
+        let mut painted = texts(h).into_iter();
+        painted.any(|(text, _)| text == told)
+    };
+    assert!(preview(&h).is_empty() && shown(&h), "押す前に理由が出る");
+    let wide = screen(&h, p(150.0, 130.0));
+    hover(&mut h, wide);
+    assert!(!preview(&h).is_empty() && !shown(&h));
+    hover(&mut h, inside);
     click(&mut h, inside);
     assert!(gripping(&h), "角どうしがぶつかる所では決まらない");
     assert_eq!(geom_of(&h, id), rounded(200.0));
@@ -607,6 +619,36 @@ fn a_rounded_edge_moves_only_squarely() {
             press(&mut h, egui::Key::Enter);
             assert_shape(&[geom_of(&h, id)], 185.0, &what);
         }
+    }
+}
+
+/// カーソルを辺に沿って動かしただけで距離を打つと、どちらへ離せばよいかを言って断る。クリックでも同じ。
+#[test]
+fn a_distance_without_a_side_asks_to_leave_the_edge() {
+    let (a, b) = (p(100.0, 100.0), p(200.0, 160.0));
+    let shape = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    for dynamic in [true, false] {
+        let mut h = app_with_dynamic(dynamic);
+        hover(&mut h, P1);
+        let id = add_geom(&mut h, Geometry::Polyline(shape.clone()));
+        h.state_mut().session.selection.insert(id);
+        settle(&mut h);
+        let edge = screen(&h, p(200.0, 130.0));
+        click(&mut h, edge);
+        assert!(gripping(&h), "前提");
+        // 辺の端に吸い付いて、ちょうど辺の線の上。
+        let along = screen(&h, p(200.0, 150.0));
+        hover(&mut h, along);
+        let told = "向きが決まりません。カーソルを作図領域の上で辺から離してください";
+        type_text(&mut h, "15");
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(errors(&h), [told], "動的入力 {dynamic}");
+        if dynamic {
+            type_text(&mut h, "15");
+            click(&mut h, along);
+            assert_eq!(errors(&h), [told; 2]);
+        }
+        assert!(gripping(&h));
     }
 }
 

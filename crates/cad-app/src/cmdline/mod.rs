@@ -329,6 +329,8 @@ pub struct CommandLine {
     /// [`Self::begin_frame`] で消費したキーが表す確定操作。
     /// [`Self::finish_frame`] で中身を詰めて返す。
     pending: Option<Submission>,
+    /// 直前に `Enter` で決めた、数値の文字（[`Self::take_entered_number`]）。
+    entered_number: Option<String>,
     /// カーソル横の動的入力の状態。
     dynamic: DynamicInput,
     /// カーソル横に出す直近のエラー。
@@ -375,6 +377,10 @@ struct HintView {
     enabled: bool,
     /// 実行中のコマンドの段階と作図補助の状態（[`CommandLine::set_hint_stage`]）。
     stage: Option<(actions::Stage, actions::Assists)>,
+    /// 前のフレームでヒントを置いた側。出していなければ `None`（[`hint::place_hint`]）。
+    side: Option<hint::HintSide>,
+    /// カーソルのそばに描いた値の矩形（[`CommandLine::set_cursor_label`]）。
+    label: Option<egui::Rect>,
     // 前のフレームの中身や大きさは持たない。大きさは毎フレーム、見えない `Area` で測り直す
     // （[`SideArea::show`]）。なので動的入力をオフにしたフレーム（`show_floating` が
     // 早めに戻る）にも、片付けるべき状態が残らない。段階 2 で中身の種類が増えても同じ。
@@ -479,6 +485,7 @@ impl CommandLine {
             keys_owned: false,
             suggestions: Suggestions::default(),
             pending: None,
+            entered_number: None,
             dynamic: DynamicInput {
                 enabled: true,
                 frame_enabled: true,
@@ -497,6 +504,8 @@ impl CommandLine {
             hint: HintView {
                 enabled: true,
                 stage: None,
+                side: None,
+                label: None,
                 #[cfg(test)]
                 shown: None,
             },
@@ -651,6 +660,13 @@ impl CommandLine {
         last.is_some_and(|e| e.kind == LineKind::Error)
     }
 
+    /// いまの操作を、カーソルが作図領域の上に無いので断ったか。
+    #[must_use]
+    pub fn lacks_cursor(&self) -> bool {
+        let last = self.recent_error.as_ref();
+        last.is_some_and(|e| e.text.contains(dimension::NEEDS_CURSOR))
+    }
+
     /// 動的入力（カーソル横の入力欄）がオンか。
     #[must_use]
     pub fn is_dynamic(&self) -> bool {
@@ -709,6 +725,11 @@ impl CommandLine {
     pub fn put_back(&mut self, text: String) {
         self.input = text;
         self.caret_to_end = true;
+    }
+
+    /// 直前の確定で決めた文字が数値（計算できる式も）なら、その文字を取り出す。断ったときに戻すため。
+    pub fn take_entered_number(&mut self) -> Option<String> {
+        self.entered_number.take()
     }
 
     /// 入力欄を空にする。始めから入れてある文字も忘れる。
@@ -1532,9 +1553,15 @@ impl CommandLine {
     }
 
     /// 実行中のコマンドの段階と作図補助の状態を伝える（「今できること」の材料。Issue #27 段階 2）。
-    /// 動的入力を描く前に毎フレーム呼ぶ。何も実行していなければ `None`。
+    /// 動的入力を描く前に毎フレーム呼ぶ。何も実行しておらず、囲みの途中でもなければ `None`。
     pub fn set_hint_stage(&mut self, stage: Option<(actions::Stage, actions::Assists)>) {
         self.hint.stage = stage;
+    }
+
+    /// このフレームで、カーソルのそばに描いた値（`回転角 45°`）の矩形を伝える。ヒントは、これを隠さない所に置く。
+    /// 動的入力を描く前に毎フレーム呼ぶ。描かなければ `None`。
+    pub fn set_cursor_label(&mut self, label: Option<egui::Rect>) {
+        self.hint.label = label;
     }
 
     /// 動的入力の枠のそばにヒントを出す（Issue #27、ADR-0048）。
@@ -1555,9 +1582,15 @@ impl CommandLine {
             enabled: self.hint.enabled,
             dynamic: self.dynamic.frame_enabled,
             box_visible: floating.visible,
+            needs_guide: self.hint.stage.is_some(),
             composing: self.composing,
             modal_open: self.modal_open,
         };
+        // 変換中は消すが、終わったら同じ所に出す。
+        let last = self.hint.side;
+        if !self.composing {
+            self.hint.side = None;
+        }
         if !hint::allowed(situation) {
             return;
         }
@@ -1565,17 +1598,28 @@ impl CommandLine {
             return;
         };
 
+        let label = self.hint.label.map(bounds_of);
+        let side = &mut self.hint.side;
         let _shown = HINT_AREA.show(
             ctx,
             floating,
             |size| {
-                hint::place_hint(
+                if !floating.visible {
+                    // 枠が見えていないので、枠の代わりに出す。
+                    let pos = dynamic::place(floating.cursor, size, floating.bounds());
+                    return Some(pos);
+                }
+                let (at, pos) = hint::place_hint(
                     bounds_of(floating.rect),
                     attached,
+                    label,
                     floating.cursor,
                     size,
                     floating.bounds(),
-                )
+                    last,
+                )?;
+                *side = Some(at);
+                Some(pos)
             },
             |ui| draw_hint(ui, &content),
         );
@@ -1694,6 +1738,7 @@ impl CommandLine {
     }
 
     fn resolve_pending(&mut self) -> Submission {
+        self.entered_number = calc::number(&self.input).map(|_| self.input.clone());
         match self.pending.take() {
             Some(Submission::Cancel) => {
                 self.clear_input();
@@ -2127,6 +2172,10 @@ fn show_actions_hint(ui: &mut egui::Ui, actions: &actions::Actions) {
     action_row(ui, &actions.items, false);
     if !actions.status.is_empty() {
         action_row(ui, &actions.status, true);
+    }
+    // 線を指すたびに出入りするので、ほかの字が動かないように最後に足す。
+    if let Some(tip) = &actions.tip {
+        action_row(ui, std::slice::from_ref(tip), false);
     }
 }
 

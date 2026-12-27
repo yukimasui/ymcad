@@ -70,12 +70,27 @@ impl CadApp {
         Some(window_between(self.viewport.model_to_screen(start.at), to))
     }
 
+    /// ドラッグの囲みが見えているか。
+    fn is_dragging_window(&self, ctx: &egui::Context) -> bool {
+        let pointer = ctx.input(|i| i.pointer.latest_pos());
+        let dragged = self.rect_drag.zip(pointer);
+        dragged.is_some_and(|(d, to)| d.window(to, DRAG_THRESHOLD_PX).is_some())
+    }
+
+    /// ドラッグの囲みが見えている間の `Ctrl+Z` は、`Esc` と同じく囲みだけをやめる。やめたら `true`。
+    pub(super) fn drop_dragged_window(&mut self, ctx: &egui::Context) -> bool {
+        let is_dragging = self.is_dragging_window(ctx);
+        if is_dragging {
+            self.ignore_release |= ctx.input(|i| i.pointer.primary_down());
+            self.rect_drag = None;
+        }
+        is_dragging
+    }
+
     /// 引いている途中や囲みの途中の `Esc` は、それだけをやめる。選択もコマンドも残るので、すぐやり直せる。
     pub(super) fn drop_drag_on_escape(&mut self, ctx: &egui::Context) {
         let is_tracing = self.trace.as_ref().is_some_and(|t| t.is_moving);
-        let pointer = ctx.input(|i| i.pointer.latest_pos());
-        let dragged = self.rect_drag.zip(pointer);
-        let is_dragging = dragged.is_some_and(|(d, to)| d.window(to, DRAG_THRESHOLD_PX).is_some());
+        let is_dragging = self.is_dragging_window(ctx);
         // 打ちかけの文字と、上に開いた窓（`F1`・`F2`）のほうが先。囲みは次の `Esc` でやめる。
         let cmdline = &self.session.cmdline;
         let is_covered =

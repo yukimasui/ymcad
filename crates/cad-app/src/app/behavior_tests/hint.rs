@@ -289,6 +289,81 @@ fn hint_sits_on_the_far_side_of_the_box_from_the_cursor() {
     );
 }
 
+/// カーソルが作図領域のどこにあっても、ヒントは消えず、入力欄にもカーソルの周りにも重ならない。始点待ち（欄が
+/// 1 つ）でも、次の点（欄が 2 つ）でも。
+#[test]
+fn hint_finds_a_place_everywhere() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    type_text(&mut h, "LINE");
+    press(&mut h, egui::Key::Enter);
+    let canvas = h.state().viewport.rect().shrink(3.0);
+    for stage in ["始点", "次の点"] {
+        for iy in 0..=8_u8 {
+            for ix in 0..=6_u8 {
+                let t = egui::vec2(f32::from(ix) / 6.0, f32::from(iy) / 8.0);
+                let at = canvas.min + t * canvas.size();
+                hover(&mut h, at);
+                let what = format!("{stage} {at:?}");
+                assert!(h.state().session.cmdline.hint_rect().is_some(), "{what}");
+                assert_hint_is_clear(&h, at, &what);
+            }
+        }
+        click(&mut h, P1);
+    }
+}
+
+/// 狭い作図領域でも、ヒントはカーソルのそばの値を隠さない。値は、回した仮の形を避けて、カーソルよりずっと上に出る
+/// ことがある。
+#[test]
+fn hint_does_not_cover_the_value_in_a_small_window() {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(640.0, 480.0))
+        .build_eframe(|_cc| CadApp::new(None));
+    settle(&mut h);
+    let canvas = h.state().viewport.rect().shrink(3.0);
+    hover(&mut h, canvas.center());
+    for text in ["REC", "90,20", "250,120", "RO", "ALL", "", "170,110"] {
+        type_text(&mut h, text);
+        press(&mut h, egui::Key::Enter);
+    }
+    assert_eq!(h.state().session.active_command(), Some("ROTATE"), "前提");
+    let (mut values, mut hints, mut lifted) = (0, 0, 0.0_f32);
+    for iy in 0..=16_u8 {
+        for ix in 0..=16_u8 {
+            let t = egui::vec2(f32::from(ix), f32::from(iy)) / 16.0;
+            let at = canvas.min + t * canvas.size();
+            hover(&mut h, at);
+            let Some(value) = value_rect(&h, "回転角 ") else {
+                continue;
+            };
+            values += 1;
+            lifted = lifted.max(at.y - value.bottom());
+            let Some(hint) = h.state().session.cmdline.hint_rect() else {
+                continue;
+            };
+            hints += 1;
+            assert!(
+                !hint.intersect(value).is_positive(),
+                "{at:?}: {hint:?} / {value:?}"
+            );
+        }
+    }
+    assert!(lifted > 60.0, "前提: 値が仮の形を避けて上がる {lifted}");
+    assert!(values > 250 && hints > 250, "{values} / {hints}");
+}
+
+/// 画面に出している、`word` で始まる字の矩形。
+fn value_rect(h: &Harness<'_, CadApp>, word: &str) -> Option<egui::Rect> {
+    let mut shapes = h.output().shapes.iter();
+    shapes.find_map(|shape| match &shape.shape {
+        egui::Shape::Text(t) if t.galley.text().starts_with(word) => {
+            Some(t.galley.rect.translate(t.pos.to_vec2()))
+        }
+        _ => None,
+    })
+}
+
 /// 動的入力がオフなら、ヒントは出ない。オンに戻せば出る。
 #[test]
 fn no_hint_while_dynamic_input_is_off() {

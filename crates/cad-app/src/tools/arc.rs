@@ -9,7 +9,7 @@ use cad_core::Geometry;
 use super::draw::{add_one_and_finish, is_size, COLLINEAR};
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 use crate::cmdline::dimension::DimKind;
-use crate::properties::{fmt_compact, fmt_limit, Limit};
+use crate::properties::{fmt_compact, fmt_fixed, fmt_limit, Limit};
 use crate::selection;
 
 /// 中心角に使えない値を打ったときの案内。
@@ -369,9 +369,9 @@ impl Tool for ArcTool {
         }
         Some(match self.shaped(ctx.typed, Some(cursor)) {
             Ok(arc) => format!(
-                "半径 {} 中心角 {:.2}°",
+                "半径 {} 中心角 {}°",
                 fmt_compact(arc.radius),
-                arc.sweep().to_degrees()
+                fmt_fixed(arc.sweep().to_degrees(), 2)
             ),
             Err(why) => why,
         })

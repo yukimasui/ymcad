@@ -235,6 +235,7 @@ const OTHERS: &[(&str, &[&str])] = &[
             "SetDrawingSettings",
             "SetInstanceOverride",
             "SetLayerProperties",
+            "SharpenCorners",
             "StretchEntities",
             "SwitchLayers",
         ],

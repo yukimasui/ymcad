@@ -63,7 +63,7 @@ fn ghost(h: &Harness<'_, CadApp>) -> Vec<Line> {
 }
 
 /// 画面に出している文字と、その色。
-fn texts(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Color32)> {
+pub(super) fn texts(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Color32)> {
     let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
         egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.fallback_color)),
         _ => None,
@@ -322,7 +322,7 @@ fn a_huge_value_is_shown_short() {
     run(&mut h, "MARU");
     click(&mut h, P1);
     for (typed, angle, scale) in [
-        ("1e300", "回転角 1.000e300°", "倍率 1.000e300"),
+        ("1e300", "回転角 1e300°", "倍率 1e300"),
         ("1234567.5", "回転角 1234567.5°", "倍率 1234567.5"),
     ] {
         type_text(&mut h, typed);

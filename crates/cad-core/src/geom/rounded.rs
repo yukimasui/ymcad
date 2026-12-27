@@ -204,6 +204,38 @@ pub fn with_corner_radius(p: &Polyline, radius: f64) -> Result<Polyline, f64> {
     }
 }
 
+/// 丸めた角をすべて尖った角に戻した形。辺の乗っている線は変わらない。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sharpened {
+    /// 角ごとに頂点が 1 つの形。
+    pub shape: Polyline,
+    /// 元と同じ数の頂点が、角で重なった形。元の点の行き先を、番号で突き合わせるのに使う。
+    pub folded: Polyline,
+}
+
+/// 丸めた角を尖った角に戻す。丸めた角が無ければ `None`。
+///
+/// 角でない円弧（長円の端など）は、そのまま残る。
+#[must_use]
+pub fn without_corners(p: &Polyline) -> Option<Sharpened> {
+    let corners = round_corners(p);
+    if corners.is_empty() {
+        return None;
+    }
+    let folded = with_corner_radius(p, 0.0).ok()?;
+    let n = p.vertices.len();
+    let mut is_kept = vec![true; n];
+    for corner in &corners {
+        for i in run(corner.before.0 + 1, corner.after.0, n) {
+            is_kept[i] = i == corner.after.0;
+        }
+    }
+    let kept = folded.vertices.iter().zip(is_kept);
+    let kept = kept.filter_map(|(v, is_kept)| is_kept.then_some(*v));
+    let shape = Polyline::with_bulges(kept.collect(), p.closed);
+    Some(Sharpened { shape, folded })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,5 +459,56 @@ mod tests {
                 assert!(same(&made, &round([6.0; 4])), "{closed} {flip}: {made:?}");
             }
         }
+    }
+
+    /// 角丸の矩形は、丸める前の矩形に戻る。直角でない角も、重ねて書いた頂点があっても同じ。
+    #[test]
+    fn corners_become_sharp_again() {
+        let (a, b) = (Point2::ORIGIN, Point2::new(100.0, 50.0));
+        let mut repeated = rounded();
+        repeated
+            .vertices
+            .push(PolyVertex::from(repeated.vertices[0].point));
+        for p in [rounded(), repeated] {
+            let made = without_corners(&p).unwrap();
+            assert_eq!(made.folded.vertices.len(), p.vertices.len());
+            assert_eq!(made.shape.vertices.len(), 4, "{:?}", made.shape);
+            assert!(made.shape.vertices.iter().all(|v| v.bulge == 0.0));
+            for corner in [a, Point2::new(b.x, a.y), b, Point2::new(a.x, b.y)] {
+                assert!(made.shape.points().any(|p| p.eq_tol(corner)), "{corner:?}");
+            }
+            assert!(without_corners(&made.shape).is_none());
+        }
+        let sharp = [(0.0, 0.0), (100.0, 0.0), (30.0, 80.0)].map(|(x, y)| Point2::new(x, y));
+        let made = without_corners(&round_off(&sharp, 5.0)).unwrap().shape;
+        assert!(
+            made.points().zip(sharp).all(|(a, b)| a.eq_tol(b)),
+            "{made:?}"
+        );
+    }
+
+    /// 開いた線も、中の角だけが尖る。長円の端のような、角でない円弧は残る。
+    #[test]
+    fn other_arcs_stay_when_corners_become_sharp() {
+        let v = |x, y, bulge| PolyVertex::new(Point2::new(x, y), bulge);
+        let quarter = (std::f64::consts::FRAC_PI_2 / 4.0).tan();
+        let vertices = vec![
+            v(0.0, 0.0, 0.0),
+            v(45.0, 0.0, quarter),
+            v(50.0, 5.0, 0.0),
+            v(50.0, 40.0, 1.0),
+            v(30.0, 40.0, 0.0),
+            v(30.0, 20.0, 0.0),
+        ];
+        let made = without_corners(&Polyline::with_bulges(vertices, false)).unwrap();
+        let wanted = vec![
+            v(0.0, 0.0, 0.0),
+            v(50.0, 0.0, 0.0),
+            v(50.0, 40.0, 1.0),
+            v(30.0, 40.0, 0.0),
+            v(30.0, 20.0, 0.0),
+        ];
+        let wanted = Polyline::with_bulges(wanted, false);
+        assert!(same(&made.shape, &wanted), "{:?}", made.shape);
     }
 }

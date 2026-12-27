@@ -9,6 +9,7 @@ use cad_core::snap::SnapKind;
 use cad_core::Document;
 
 use crate::autosave::{Autosave, Launch, Recovery};
+use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::Submission;
 use crate::component_panel::{ComponentPanel, PanelRequest};
 use crate::context_menu::{self, ContextMenu};
@@ -26,6 +27,7 @@ use crate::layer_panel::{LayerPanel, PanelNotice};
 use crate::layer_status;
 use crate::notice::Notice;
 use crate::print::Purpose;
+use crate::properties::fmt_num;
 use crate::properties_panel::{PanelInput, PropertiesPanel};
 use crate::recent::RecentFiles;
 use crate::render;
@@ -681,7 +683,7 @@ impl CadApp {
             self.coord_width = coord_width_for(self.coord_width, self.cursor_model);
             let w = self.coord_width;
             let coords = match self.cursor_model {
-                Some(p) => format!("X {:>w$.4}  Y {:>w$.4}", p.x, p.y),
+                Some(p) => format!("X {:>w$}  Y {:>w$}", fmt_num(p.x), fmt_num(p.y)),
                 None => format!("X {:>w$}  Y {:>w$}", "-", "-"),
             };
             // 情報表示は文字を選ばせない（乗せても I ビームにしない。ほかの部品とそろえる）。
@@ -1502,7 +1504,7 @@ impl CadApp {
             let now = ui.ctx().input(|i| i.time);
             self.session.readout_at(self.cursor_model, &self.doc, now)
         });
-        if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
+        let label = if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
             let named = near.map(|s| self.viewport.model_to_screen(s.point));
@@ -1510,10 +1512,13 @@ impl CadApp {
             let results = results.flat_map(|r| r.added.iter().chain(&r.made));
             let ghosts = preview.iter().chain(results);
             let shapes = render::shape_boxes(&self.viewport, &self.doc, ghosts);
-            render::draw_readout(&painter, at, text, named, input_box, &shapes);
-        } else if let Some(hit) = &polar {
-            render::draw_polar_label(&painter, &self.viewport, hit, input_box);
-        }
+            let shown = render::draw_readout(&painter, at, text, named, input_box, &shapes);
+            Some(shown)
+        } else {
+            let hit = polar.as_ref();
+            hit.map(|hit| render::draw_polar_label(&painter, &self.viewport, hit, input_box))
+        };
+        self.session.cmdline.set_cursor_label(label);
 
         if let Some(middle) = self.session.middle(self.cursor_model) {
             render::draw_middle(&painter, &self.viewport, middle);
@@ -1720,7 +1725,10 @@ impl CadApp {
             // ドラッグの続きと見ていて、外で離した知らせもここへ届ける。
             self.ignore_release = !response.contains_pointer();
             self.leaves_field = !self.session.cmdline.owns_keys();
-            if self.ignore_release {
+            let pressed = events.first().map(|(pos, _)| *pos);
+            let on_undo = pressed.is_some_and(|pos| self.ribbon.undo_buttons().contains(pos));
+            // UNDO のボタンは、囲みだけをやめる（`Session::undo_window_start`）ので、離すまで残しておく。
+            if self.ignore_release && !on_undo {
                 self.session.drop_window_start();
             }
         }
@@ -2193,7 +2201,10 @@ impl CadApp {
                 &mut self.doc,
                 self.hover.picker(),
             ),
-            Err(e) => self.session.cmdline.error(e.message()),
+            Err(e) => {
+                let why = self.session.dimension_kind().explain(e);
+                self.session.cmdline.error(why);
+            }
         }
         self.snap.release();
     }
@@ -2508,8 +2519,7 @@ const COORD_MIN_WIDTH: usize = 12;
 /// 約 78px 跳ねる（PR #39 の操作レビュー）。一度広がったら、図面を入れ替えるまで縮めない。
 fn coord_width_for(prev: usize, cursor: Option<Point2>) -> usize {
     cursor.map_or(prev, |p| {
-        prev.max(format!("{:.4}", p.x).len())
-            .max(format!("{:.4}", p.y).len())
+        prev.max(fmt_num(p.x).len()).max(fmt_num(p.y).len())
     })
 }
 
@@ -3175,6 +3185,10 @@ impl eframe::App for CadApp {
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {
             self.leave_parameter(&ctx);
+            if key == DrawingKey::Undo && self.drop_dragged_window(&ctx) {
+                self.session.cmdline.stop_key_repeat();
+                continue;
+            }
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }

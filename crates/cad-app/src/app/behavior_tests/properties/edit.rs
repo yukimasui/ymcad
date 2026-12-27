@@ -10,12 +10,14 @@ use super::*;
 use crate::cmdline::LineKind;
 use crate::properties::fmt_num;
 use crate::properties_edit::{
-    CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE, ZERO_SWEEP,
+    has_arcs, ARCS_STAY, CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE,
+    ZERO_SWEEP,
 };
 use crate::properties_panel::{BOUND_NOTE, STALE_NOTE};
 use crate::properties_text::MIXED;
 use cad_core::command::AddEntities;
 use cad_core::geom::{Arc, Circle, PolyVertex, Polyline};
+use cad_core::{DimShape, DimStyle, Dimension};
 
 /// 行の項目名 `label` と同じ高さにある、数値の欄の矩形（ボタン表示でも入力中でも）。
 fn field_rect(h: &Harness<'_, CadApp>, label: &str) -> egui::Rect {
@@ -781,12 +783,128 @@ fn the_corners_of_a_rounded_rectangle_change_together() {
     assert_eq!(geom_of(&h, id), rounded(16.0));
     let reason = h.state().properties_panel.reason().expect("断る");
     assert!(reason.contains("30 より小さい"), "{reason}");
-    enter_value(&mut h, "角の半径", "0");
+    enter_value(&mut h, "角の半径", "-1");
     assert_eq!(geom_of(&h, id), rounded(16.0));
+    let reason = h.state().properties_panel.reason().expect("断る");
+    assert!(reason.contains("0 で角丸なし"), "{reason}");
 
     // 角の無い矩形には、欄が無い。
     let (h, _) = one_geometry(Geometry::Polyline(Polyline::rectangle(a, b)));
     assert!(!editable(&h, "角の半径"));
+}
+
+/// 角の半径を 0 にすると、全部の角が元の尖った角に戻る。測っている寸法も付いてきて、取り消しは 1 手。
+#[test]
+fn a_corner_radius_of_zero_makes_the_corners_sharp() {
+    let (a, b) = (Point2::new(0.0, 0.0), Point2::new(100.0, 60.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    let length = |a: (f64, f64), b: (f64, f64)| {
+        let shape = DimShape::Linear {
+            a: Point2::new(a.0, a.1),
+            b: Point2::new(b.0, b.1),
+            angle: None,
+            line_at: Point2::new(a.0, a.1 - 20.0),
+        };
+        let dim = Dimension::new(shape, DimStyle::default());
+        Entity::new(Geometry::Dimension(Box::new(dim)), LayerId::ZERO)
+    };
+    let (mut h, id) = one_geometry(Geometry::Polyline(rounded));
+    // 弧の端どうしと、元の角どうしを測る寸法。
+    let dims = vec![
+        length((10.0, 0.0), (90.0, 0.0)),
+        length((0.0, 60.0), (100.0, 60.0)),
+    ];
+    external(&mut h, Box::new(AddEntities::many("TEST", dims)));
+    let ids: Vec<EntityId> = h.state().doc.entities().ids().collect();
+    let before: Vec<Geometry> = ids.iter().map(|id| geom_of(&h, *id)).collect();
+    let depth = undo_depth(&h);
+    enter_value(&mut h, "角の半径", "0");
+
+    let Geometry::Polyline(p) = geom_of(&h, id) else {
+        panic!("ポリライン");
+    };
+    assert!(p.vertices.len() == 4 && p.closed, "{p:?}");
+    assert!(!has_arcs(&geom_of(&h, id)));
+    for corner in [a, b, Point2::new(a.x, b.y), Point2::new(b.x, a.y)] {
+        assert!(p.points().any(|v| v.eq_tol(corner)), "{p:?}");
+    }
+    let labels = ids.iter().filter_map(|id| match geom_of(&h, *id) {
+        Geometry::Dimension(d) => Some(d.label()),
+        _ => None,
+    });
+    assert_eq!(labels.collect::<Vec<_>>(), ["100", "100"]);
+    assert!(!editable(&h, "角の半径"), "角が無くなったので欄も無い");
+    assert_eq!(undo_depth(&h), depth + 1);
+    let told = lines_of(&h, LineKind::Warning);
+    assert!(!told.iter().any(|t| t.contains("残っています")), "{told:?}");
+    press_with(&mut h, egui::Key::Z, CTRL);
+    let now: Vec<Geometry> = ids.iter().map(|id| geom_of(&h, *id)).collect();
+    assert_eq!(now, before);
+}
+
+/// 角の丸みを測っていた半径の寸法は、行き先が無い。動かさずに、付いてこなかったと知らせる。
+#[test]
+fn a_radius_dimension_is_left_when_its_corner_becomes_sharp() {
+    let (a, b) = (Point2::new(0.0, 0.0), Point2::new(100.0, 60.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    let radius = DimShape::Radius {
+        center: Point2::new(90.0, 50.0),
+        on: Point2::new(100.0, 50.0),
+    };
+    let radius = Dimension::new(radius, DimStyle::default());
+    let radius = Geometry::Dimension(Box::new(radius));
+    let (mut h, id) = one_geometry(Geometry::Polyline(rounded));
+    let dim = Entity::new(radius.clone(), LayerId::ZERO);
+    external(&mut h, Box::new(AddEntities::one("TEST", dim)));
+    enter_value(&mut h, "角の半径", "0");
+    assert!(!has_arcs(&geom_of(&h, id)));
+    let dim = h.state().doc.entities().ids().last().expect("寸法");
+    assert_eq!(geom_of(&h, dim), radius);
+    let told = lines_of(&h, LineKind::Warning);
+    assert!(
+        told.iter()
+            .any(|t| t.contains("寸法 1 つは付いてきていません")),
+        "{told:?}"
+    );
+}
+
+/// 長円の端のような円弧と、とても鋭い角の丸みは残り、そう知らせる。
+#[test]
+fn arcs_that_are_not_corners_are_told_about() {
+    let v = |x, y, bulge| PolyVertex::new(Point2::new(x, y), bulge);
+    let slot_end = vec![
+        v(0.0, 0.0, 0.0),
+        v(90.0, 0.0, std::f64::consts::FRAC_PI_8.tan()),
+        v(100.0, 10.0, 0.0),
+        v(100.0, 60.0, 1.0),
+        v(80.0, 60.0, 0.0),
+        v(80.0, 30.0, 0.0),
+        v(0.0, 30.0, 0.0),
+    ];
+    // 直角の角と、内角 20 度の角を、どちらも半径 5 で丸めた三角形。
+    let (sin, cos) = 20_f64.to_radians().sin_cos();
+    let (height, reach) = (100.0 * sin / cos, 5.0 / 10_f64.to_radians().tan());
+    let sharp = vec![
+        v(reach * cos, reach * sin, 40_f64.to_radians().tan()),
+        v(reach, 0.0, 0.0),
+        v(95.0, 0.0, std::f64::consts::FRAC_PI_8.tan()),
+        v(100.0, 5.0, 0.0),
+        v(100.0, height, 0.0),
+    ];
+    for vertices in [slot_end, sharp] {
+        let count = vertices.len();
+        let shape = Polyline::with_bulges(vertices, true);
+        let (mut h, id) = one_geometry(Geometry::Polyline(shape));
+        enter_value(&mut h, "角の半径", "0");
+        let Geometry::Polyline(p) = geom_of(&h, id) else {
+            panic!("ポリライン");
+        };
+        assert_eq!(p.vertices.len(), count - 1);
+        assert!(has_arcs(&geom_of(&h, id)));
+        let told = lines_of(&h, LineKind::Warning);
+        assert_eq!(told, [ARCS_STAY]);
+        assert!(told[0].contains("長円の端") && told[0].contains("鋭い角"));
+    }
 }
 
 /// 半径が違えば「（複数）」。触っただけでは変わらず、打つとそろう。

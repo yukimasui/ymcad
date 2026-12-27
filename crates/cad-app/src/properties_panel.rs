@@ -40,7 +40,7 @@
 
 use std::cell::Cell;
 
-use cad_core::command::{MoveEntitiesToLayer, ReplaceGeometries};
+use cad_core::command::{MoveEntitiesToLayer, ReplaceGeometries, SharpenCorners};
 use cad_core::{Command, Document, EntityId, Geometry};
 
 use crate::editing::EditSession;
@@ -53,8 +53,9 @@ use crate::properties::{
 use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_dimension;
 use crate::properties_edit::{
-    display_value, edit_number, edit_toggle, loses_closing_arc, put_number, read_value,
-    same_on_screen, shared_value, Field, Toggle, CLOSING_ARC_LOST, MIXED_VALUE,
+    display_value, edit_number, edit_toggle, has_arcs, loses_closing_arc, put_number, read_value,
+    same_on_screen, shared_value, sharpens, Field, Toggle, ARCS_STAY, CLOSING_ARC_LOST,
+    MIXED_VALUE,
 };
 use crate::properties_narrow;
 use crate::properties_text::{self, ContentField, MIXED};
@@ -1147,9 +1148,16 @@ impl PropertiesPanel {
         match target.edited(field, value, usize::MAX) {
             Ok(edited) => {
                 self.clear_note(id, key);
-                if !edited.is_empty() {
-                    commands.push(Box::new(ReplaceGeometries::new(EDIT_COMMAND, edited)));
+                if edited.is_empty() {
+                    return;
                 }
+                commands.push(if sharpens(field, value) {
+                    self.lost = edited.iter().any(|(_, g)| has_arcs(g)).then_some(ARCS_STAY);
+                    let ids = edited.into_iter().map(|(id, _)| id).collect();
+                    Box::new(SharpenCorners::new(EDIT_COMMAND, ids))
+                } else {
+                    Box::new(ReplaceGeometries::new(EDIT_COMMAND, edited))
+                });
             }
             Err(e) => self.set_note(id, key, revision, e),
         }

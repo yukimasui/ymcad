@@ -22,6 +22,7 @@ pub mod replace_geometry;
 pub mod replace_with_parts;
 mod rework;
 mod settings_ops;
+mod sharpen_corners;
 pub mod stack;
 pub mod stretch;
 pub mod transform;
@@ -53,6 +54,7 @@ pub use paste::PasteEntities;
 pub use replace_geometry::ReplaceGeometries;
 pub use replace_with_parts::ReplaceWithParts;
 pub use settings_ops::SetDrawingSettings;
+pub use sharpen_corners::SharpenCorners;
 pub(crate) use stack::Applied;
 pub use stack::UndoStack;
 pub use stretch::StretchEntities;
@@ -100,6 +102,12 @@ pub trait Command: std::fmt::Debug {
     /// **その場で形を変える**図形（作る・消すだけのものは入れない）。[`FollowDimensions`] が、測っている
     /// 寸法を探すのに使う。既定は空で、寸法は付いてこない。
     fn reshapes(&self) -> Vec<crate::entity::EntityId> {
+        Vec::new()
+    }
+
+    /// 点の数が変わる図形の、前と同じ数の点を持つ形。実行した後に見る。[`FollowDimensions`] は点を番号で
+    /// 突き合わせるので、変えた後の形の代わりにこれと比べる。
+    fn compared(&self) -> Vec<(crate::entity::EntityId, crate::entity::Geometry)> {
         Vec::new()
     }
 
@@ -167,6 +175,10 @@ impl Command for MacroCommand {
 
     fn reshapes(&self) -> Vec<crate::entity::EntityId> {
         self.commands.iter().flat_map(|c| c.reshapes()).collect()
+    }
+
+    fn compared(&self) -> Vec<(crate::entity::EntityId, crate::entity::Geometry)> {
+        self.commands.iter().flat_map(|c| c.compared()).collect()
     }
 
     fn turns(&self) -> Vec<crate::entity::EntityId> {

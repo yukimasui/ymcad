@@ -82,7 +82,10 @@ impl Command for FollowDimensions {
         let entrance = Entrance::new(self.inner.as_ref(), tables, ctx.layers());
         self.inner.execute(ctx)?;
         if let Some(before) = before {
-            let get = |id| ctx.entities().get(id).map(|e| &e.geom);
+            let compared: BTreeMap<EntityId, Geometry> =
+                self.inner.compared().into_iter().collect();
+            let now = |id| ctx.entities().get(id).map(|e| &e.geom);
+            let get = |id| compared.get(&id).or_else(|| now(id));
             let after = before.after((ctx.entities(), ctx.definitions()), &get);
             self.put(ctx, after);
         }
@@ -107,6 +110,10 @@ impl Command for FollowDimensions {
 
     fn reshapes(&self) -> Vec<EntityId> {
         self.inner.reshapes()
+    }
+
+    fn compared(&self) -> Vec<(EntityId, Geometry)> {
+        self.inner.compared()
     }
 
     fn turns(&self) -> Vec<EntityId> {

@@ -22,6 +22,7 @@
 use cad_core::geom::Point2;
 
 use crate::cmdline::dimension;
+use crate::properties::fmt_fixed;
 use crate::render::ON_COLOR;
 use crate::session::Session;
 use crate::shortcuts;
@@ -245,7 +246,7 @@ impl PolarHit {
     /// カーソル近くに出す角度の表示（`45°`）。
     #[must_use]
     pub fn label(self) -> String {
-        format!("{:.0}°", self.angle_deg)
+        format!("{}°", fmt_fixed(self.angle_deg, 0))
     }
 }
 
