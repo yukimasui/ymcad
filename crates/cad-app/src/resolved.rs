@@ -256,8 +256,8 @@ impl ResolvedInstances {
         self.moving = GpuDrawing::default();
     }
 
-    /// 見えている図形を `next` から順に見て、`area` に掛かって `is_shown` のものを、図形の数で `most` 個ほど集める。
-    /// 部品は中身の数を数え、多ければいくつかに分ける。`next` は、次に見る所になる。図面が変わるまで、同じ図形を指す。
+    /// 見えている図形を `next` から順に見て、`area` に掛かって `is_shown` のものを、重さの合計が `most` ほどになるまで
+    /// 集める。部品は中身の重さを数え、重ければいくつかに分ける。`next` は、次に見る所になる。図面が変わるまで、同じ図形を指す。
     pub fn seen_from<'a>(
         &self,
         kind: HatchedOrLines,
@@ -279,13 +279,16 @@ impl ResolvedInstances {
                 continue;
             };
             let from = next.part;
-            let (mut parts, mut weight) = (0..1, 1);
+            let (mut parts, mut weight) = (0..1, kind.weight(&entity.geom));
             if matches!(entity.geom, Geometry::Instance(_)) {
                 let left = &self.contents(id)[from..];
-                let of_kind = |part: &&ShownPart<'_>| kind.is(&part.geom);
-                let count = left.len().min(kind.split());
+                let mut count = 0;
+                weight = 0;
+                while count < left.len() && count.max(weight) < kind.split() {
+                    weight += kind.weight(&left[count].geom);
+                    count += 1;
+                }
                 parts = from..from + count;
-                weight = left[..count].iter().filter(of_kind).count().max(1);
                 next.part = parts.end;
                 if count == left.len() {
                     *next = next.after();
@@ -293,6 +296,7 @@ impl ResolvedInstances {
             } else {
                 *next = next.after();
             }
+            let weight = weight.max(1);
             total += weight;
             seen.push(Seen {
                 id,
@@ -429,11 +433,19 @@ pub enum HatchedOrLines {
 }
 
 impl HatchedOrLines {
-    fn is(self, geom: &Geometry) -> bool {
-        matches!(geom, Geometry::Hatch(_)) == matches!(self, Self::Hatched)
+    /// 点の並びにする手間。線や曲線 1 つが 1 ほど。塗りは、塗り 1 つが 1。探している種類でなければ 0。
+    fn weight(self, geom: &Geometry) -> usize {
+        match (self, geom) {
+            (Self::Hatched, geom) => usize::from(matches!(geom, Geometry::Hatch(_))),
+            (Self::Lines, Geometry::Hatch(_)) => 0,
+            // 字 1 つが、数十の点になる。
+            (Self::Lines, Geometry::Text(text)) => 1 + 8 * text.content.chars().count(),
+            (Self::Lines, Geometry::Dimension(_)) => 25,
+            (Self::Lines, _) => 1,
+        }
     }
 
-    /// 部品の中身を分ける数。
+    /// 部品の中身を分ける重さ。
     fn split(self) -> usize {
         match self {
             // 塗りは、1 つずつが重い。
@@ -469,7 +481,7 @@ pub struct Seen<'a> {
     pub bounds: Aabb,
     /// 部品なら、受け持つ中身の番号。中身の多い部品は、いくつかに分ける。
     pub parts: Range<usize>,
-    /// 探している種類の図形の数。無くても 1。
+    /// 点の並びにする手間（[`HatchedOrLines::weight`]）の合計。少なくとも 1。
     pub weight: usize,
 }
 
@@ -536,7 +548,7 @@ mod tests {
     use cad_core::command::{AddEntities, DefineComponent, InsertInstance, SetDefinitionContents};
     use cad_core::component::Placement;
     use cad_core::geom::{Line, Point2};
-    use cad_core::LayerId;
+    use cad_core::{LayerId, Text};
 
     fn line(x: f64) -> Entity {
         Entity::new(
@@ -599,6 +611,30 @@ mod tests {
         let area = |x| Aabb::new(Point2::new(x, -1.0), Point2::new(x + 1.0, 1.0));
         assert_eq!(shown(&mut cache, &doc, id, area(10.5)).len(), 1);
         assert_eq!(shown(&mut cache, &doc, id, area(0.0)).len(), 0);
+    }
+
+    /// 重い文字は、図形の数が少なくても、いくつかに分けて手分けする。部品の中でも。
+    #[test]
+    fn many_letters_are_heavier_than_lines() {
+        let (mut doc, _) = doc_with_one_instance();
+        let def = doc.definitions().by_name("部品").expect("作った");
+        let note = Text::new(Point2::ORIGIN, 1.0, "部品番号1234");
+        let notes = vec![Entity::new(Geometry::Text(note), LayerId::ZERO); 200];
+        let contents = SetDefinitionContents::new("EDITCOMP", def, Point2::ORIGIN, notes.clone());
+        doc.apply(Box::new(contents)).expect("差し替えられる");
+        doc.apply(Box::new(AddEntities::many("TEST", notes)))
+            .expect("足せる");
+        let mut cache = ResolvedInstances::new();
+        cache.refresh(&doc);
+        let mut next = Place::default();
+        let area = Aabb::UNBOUNDED;
+        let kind = HatchedOrLines::Lines;
+        let seen = cache.seen_from(kind, &mut next, &area, usize::MAX, &doc, |_| true);
+        assert!(cache.is_at_end(kind, next));
+        assert!(seen.iter().map(|s| s.weight).sum::<usize>() > 10 * parallel::CHUNK);
+        assert!(seen.iter().all(|s| s.weight < 2 * parallel::CHUNK));
+        let part = seen.iter().filter(|s| s.id == seen[0].id);
+        assert_eq!(part.map(|s| s.parts.len()).sum::<usize>(), 200);
     }
 
     /// 少しずつ見ていっても、部品の中身を、抜かさず、2 度は数えず、順に全部見る。
