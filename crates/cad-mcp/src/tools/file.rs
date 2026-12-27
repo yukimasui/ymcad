@@ -18,7 +18,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use cad_core::{dxf, native, Document};
+use cad_core::{component, dxf, native, Document};
 use serde_json::json;
 
 use super::{Args, Tool, ToolResult};
@@ -148,6 +148,7 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
     // 読み込みで近似・欠落したもの（ブロックの展開、読まなかった種類など。ADR-0050）と、
     // 壊れた .ymc を直して開いたこと（ADR-0067）。
     warnings.extend(loaded.warnings);
+    warnings.extend(framed_parts(&loaded.doc));
     let discarded = s.doc.is_dirty();
     s.replace_document(
         loaded.doc,
@@ -169,6 +170,20 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
         "unread": loaded.unread,
         "warnings": warnings,
     }))
+}
+
+/// 中の図形が多すぎて、画像では枠だけになる配置（ADR-0093）があれば、その説明。
+fn framed_parts(doc: &Document) -> Option<String> {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let entities = doc.entities().iter();
+    let framed = entities.filter(|(_, e)| component::is_shown_as_frame(e, defs, layers));
+    let count = framed.count();
+    (count > 0).then(|| {
+        format!(
+            "中の図形が 100 万個を超える部品が {count} 個あり、枠だけで表示します。\
+             中身は図面に残っています（分解はできません）"
+        )
+    })
 }
 
 /// 読んだファイル。
@@ -500,6 +515,32 @@ mod tests {
         ok(&mut s, "save_drawing", json!({"path": "w.ymc"}));
         let r = ok(&mut s, "open_drawing", json!({"path": "w.ymc"}));
         assert_eq!(r["unread"], json!({}));
+    }
+
+    /// 中の図形が多すぎる部品は、枠だけになることを warnings で伝える。
+    #[test]
+    fn open_reports_parts_shown_as_frames() {
+        let dir = TempDir::new("file-open-frame");
+        let insert =
+            |name: usize, x: usize| format!("0\nINSERT\n8\n0\n2\nB{name}\n10\n{x}\n20\n0\n");
+        let block = |name: usize, body: String| {
+            format!("0\nBLOCK\n2\nB{name}\n10\n0\n20\n0\n{body}0\nENDBLK\n")
+        };
+        let line = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n".to_owned();
+        let mut blocks = block(0, line);
+        for level in 1..=7 {
+            let ten: String = (0..10).map(|x| insert(level - 1, x)).collect();
+            blocks += &block(level, ten);
+        }
+        let text = format!(
+            "0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n",
+            insert(7, 0) + &insert(2, 0)
+        );
+        std::fs::write(dir.path().join("w.dxf"), text).unwrap();
+        let mut s = server(&dir);
+        let r = ok(&mut s, "open_drawing", json!({"path": "w.dxf"}));
+        let told = r["warnings"].as_array().unwrap().last().unwrap();
+        assert!(told.as_str().unwrap().contains("部品が 1 個あり、枠だけ"));
     }
 
     /// 自分自身を含む定義の入ったファイル（前の版が書いたもの）も、直して開き、直したことを伝える

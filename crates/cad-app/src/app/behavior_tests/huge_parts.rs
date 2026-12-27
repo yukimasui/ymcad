@@ -66,7 +66,20 @@ fn a_part_of_a_hundred_million_shapes_opens_and_saves() {
         "{told}"
     );
     press(&mut h, egui::Key::Escape);
-    at_once("全体表示", || run(&mut h, "ZOOM E"));
+    let fitted = h.state().viewport.scale();
+    let far = h.state().doc.shown_bbox().max;
+    h.state_mut().viewport.zoom_about(super::P1, 50.0);
+    at_once("全体表示", || {
+        run(&mut h, "ZOOM");
+        run(&mut h, "E");
+    });
+    assert!(lines_of(&h, LineKind::Error).is_empty());
+    assert!((h.state().viewport.scale() / fitted - 1.0).abs() < 0.01);
+    let corner = h.state().viewport.model_to_screen(far);
+    assert!(
+        h.state().viewport.rect().contains(corner),
+        "枠の端まで見える"
+    );
     at_once("全部選ぶ", || ctrl(&mut h, egui::Key::A));
     assert_eq!(h.state().session.selection.len(), 1);
     at_once("動かす", || {
