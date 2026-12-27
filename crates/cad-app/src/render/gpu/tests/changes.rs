@@ -89,6 +89,12 @@ fn a_change_shows_on_the_gpu_in_the_next_frame() {
     same(7, 9);
 }
 
+/// どんなに速いマシンでも、次の点を 1 コマに 700 個ずつ作る。
+fn slowly(gpu: &mut Gpu) {
+    gpu.slice = Duration::ZERO;
+    gpu.at_once = 700;
+}
+
 /// 拡大・縮小・移動を続ける間、次の点を何コマかに分けて作っても、絵が欠けない。止まれば、描き直しも止まる。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
@@ -97,11 +103,7 @@ fn nothing_goes_missing_on_the_gpu_while_the_next_points_are_made() {
     let sheet = side(count);
     let doc = || drawing(Contents::Mixed, count, 161);
     let mut right = Both::new(doc(), 1.0);
-    let mut both = Both::tuned(doc(), 1.0, |gpu| {
-        // どんなに速いマシンでも、1 コマに 700 個ずつ。
-        gpu.slice = Duration::ZERO;
-        gpu.at_once = 700;
-    });
+    let mut both = Both::tuned(doc(), 1.0, slowly);
     let mut scene = Scene::new(Point2::new(sheet / 2.0, sheet / 2.0), 540.0 / sheet);
     let mut building = 0;
     for step in 0..60_u8 {
@@ -136,6 +138,37 @@ fn nothing_goes_missing_on_the_gpu_while_the_next_points_are_made() {
         assert!(frames < 30, "描き直しが止まらない");
     }
     assert!(!both.shared.borrow().kept.on_gpu().is_building());
+}
+
+/// 前の点の範囲から一度に飛び出しても、そのコマから欠けない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn a_sudden_jump_on_the_gpu_shows_everything() {
+    let count = 6_000;
+    let sheet = side(count);
+    let doc = || drawing(Contents::Mixed, count, 161);
+    let mut right = Both::new(doc(), 1.0);
+    let mut both = Both::tuned(doc(), 1.0, slowly);
+    let mut scene = Scene::new(Point2::new(sheet / 2.0, sheet / 2.0), 2700.0 / sheet);
+    for (step, (factor, pan)) in [
+        (1.0, 0.0),
+        (1.0, 1500.0),
+        (0.2, 0.0),
+        (9.0, 0.0),
+        (1.0, -2600.0),
+        (0.1, 200.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        scene.vp.zoom_about(egui::pos2(300.0, 200.0), factor);
+        scene.vp.pan_px(egui::vec2(pan, 0.0));
+        both.shared.borrow_mut().scene = scene.clone();
+        right.shared.borrow_mut().scene = scene.clone();
+        let shown = both.picture(Way::Real);
+        let found = difference(&right.picture(Way::Fine), &shown, scene.background);
+        assert!(found.share < 0.02, "{step} 回目: {found:?}");
+    }
 }
 
 /// 線が何百万本にもなる模様だけは、順番の途中で今までの描き方をはさみ、上に乗る線も隠さない。
