@@ -679,6 +679,106 @@ fn table() {
     }
 }
 
+/// 倍率 `scale` で `size` の画面が 2,000 個で埋まる文字を、縦横に `screens` 画面ずつ並べた図面。高さは 10、8 字ずつ。
+fn notes(screens: u32, size: egui::Vec2, scale: f64) -> Document {
+    let (columns, rows) = (20 * screens, 100 * screens);
+    let pitch = size / px_to_f32(scale) / egui::vec2(20.0, 100.0);
+    let notes = (0..columns * rows).map(|i| {
+        let at = Point2::new(
+            f64::from(i % columns) * f64::from(pitch.x),
+            f64::from(i / columns) * f64::from(pitch.y),
+        );
+        let text = Text::new(at, 10.0, format!("部品番号{:04}", i % 10_000));
+        Entity::new(Geometry::Text(text), LayerId::ZERO)
+    });
+    let mut doc = Document::new();
+    let add = AddEntities::many("TEST", notes.collect());
+    doc.apply(Box::new(add)).expect("足せる");
+    doc
+}
+
+/// 拡大と縮小を続ける間の 1 コマずつの長さ。次の点を作りながら描く間に、長いコマが混ざらないか。
+///
+/// ```sh
+/// cargo test --release -p cad-app -- --ignored --nocapture while_zooming
+/// ```
+#[test]
+#[ignore = "測る道具。release で流す"]
+fn while_zooming() {
+    let measure = |what: &str, make: &dyn Fn(egui::Vec2) -> (Document, Option<f64>)| {
+        println!("\n## {what}");
+        // 1 秒 60 コマなら、1 秒で 6 倍・17 倍・100 倍。
+        for factor in [1.03, 1.05, 1.08] {
+            let (_t, mut h) = start();
+            let (doc, scale) = make(h.state().viewport.rect().size());
+            replace(&mut h, doc);
+            settle(&mut h);
+            if let Some(scale) = scale {
+                let app = h.state_mut();
+                let middle = app.doc.shown_bbox().center();
+                app.viewport.look_at(middle, scale);
+            }
+            h.run_steps(10);
+            let middle = h.state().viewport.rect().center();
+            let one = |h: &mut Harness<'_, CadApp>, factor: f64| {
+                h.state_mut().viewport.zoom_about(middle, factor);
+                let from = Instant::now();
+                frame(h, []);
+                ms(from.elapsed())
+            };
+            let before = h.state().resolved.on_gpu().made;
+            let (mut all, mut making) = (Vec::new(), Vec::new());
+            for i in 0..240 {
+                let factor = if (i / 40) % 2 == 0 {
+                    factor
+                } else {
+                    1.0 / factor
+                };
+                let time = one(&mut h, factor);
+                all.push(time);
+                if h.state().resolved.on_gpu().is_building() {
+                    making.push(time);
+                }
+            }
+            let mut left = 0;
+            while h.state().resolved.on_gpu().is_building() {
+                one(&mut h, 1.0);
+                left += 1;
+            }
+            let after = h.state().resolved.on_gpu().made;
+            all.sort_by(f64::total_cmp);
+            making.sort_by(f64::total_cmp);
+            let at = |times: &[f64], percent: usize| {
+                let i = (times.len() * percent / 100).min(times.len().saturating_sub(1));
+                times.get(i).copied().unwrap_or(0.0)
+            };
+            println!(
+                "{factor} 倍ずつ: 作っている {:>3} コマの真ん中 {:>5.1}、9 割め {:>5.1}、最大 {:>5.1}。全 240 コマの最大 {:>5.1}、16ms を超えたのは {:>2}。その場で {} 回、分けて {} 回、止めてから {left} コマ",
+                making.len(),
+                at(&making, 50),
+                at(&making, 90),
+                at(&making, 100),
+                at(&all, 100),
+                all.iter().filter(|t| **t > 16.0).count(),
+                after.0 - before.0,
+                after.1 - before.1,
+            );
+        }
+    };
+    for contents in [Contents::Lines, Contents::Curves, Contents::Mixed] {
+        measure(&format!("{contents:?} 10 万"), &|_| {
+            (drawing(contents, 100_000, 158), None)
+        });
+    }
+    // 1 画面に 2,000 個。18,000 個のほうは、そのまわりの 8 画面にも並べる。
+    for screens in [1, 3] {
+        measure(
+            &format!("文字 {} 個", 2_000 * screens * screens),
+            &|size| (notes(screens, size, 0.5), Some(0.5)),
+        );
+    }
+}
+
 /// 小さい文字 2,000 個・寸法 1 万個が 1 画面に見えている図面（Issue #151・#153）。
 ///
 /// ```sh
@@ -712,21 +812,8 @@ fn a_screenful() {
     };
     for height in [4.0, 5.0, 6.0] {
         measure(&format!("高さ {height} px の文字"), &|size| {
-            // 20 列、100 行で画面が埋まる。図面での高さは 10。
             let scale = height / 10.0;
-            let pitch = size / px_to_f32(scale) / egui::vec2(20.0, 100.0);
-            let notes = (0..2_000_u32).map(|i| {
-                let at = Point2::new(
-                    f64::from(i % 20) * f64::from(pitch.x),
-                    f64::from(i / 20) * f64::from(pitch.y),
-                );
-                let text = Text::new(at, 10.0, format!("部品番号{i:04}"));
-                Entity::new(Geometry::Text(text), LayerId::ZERO)
-            });
-            let mut doc = Document::new();
-            let add = AddEntities::many("TEST", notes.collect());
-            doc.apply(Box::new(add)).expect("足せる");
-            (doc, scale)
+            (notes(1, size, scale), scale)
         });
     }
     // 幅 3,000 の図面が、ちょうど入る。
