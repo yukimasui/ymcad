@@ -332,7 +332,7 @@ impl Session {
     }
 
     /// 直前の点はあるのに、接点が決まらない段階か。
-    fn lacks_tangent(&self) -> bool {
+    pub fn lacks_tangent(&self) -> bool {
         self.snap_base().is_some_and(|base| base.tangent.is_none())
     }
 

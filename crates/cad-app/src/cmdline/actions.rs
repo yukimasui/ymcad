@@ -113,6 +113,8 @@ pub struct Assists {
     pub osnap: Option<SnapStatus>,
     /// グリッドへの吸い付き（F9）が入っていて、効く段階か。切のときは出さない（ふだんは使わない）。
     pub grid: bool,
+    /// 線を指しているのに、最近点がオフなので吸い付いていないか。`NEA` を教える。
+    pub beside_line: bool,
     /// 直交（F8）・極（F10）が効く段階（基準点のある点の指定）なら、その状態。
     pub tracking: Option<Tracking>,
 }
@@ -398,6 +400,10 @@ fn status_items(a: Assists) -> Vec<Action> {
         };
         status.push(Action::new("F10", polar));
     }
+    // 線を指すたびに出入りするので、ほかの字が動かないように最後に足す。
+    if a.beside_line {
+        status.push(Action::new("NEA", "この線の上の点"));
+    }
     status
 }
 
@@ -436,6 +442,7 @@ mod tests {
     const BOTH_ON: Assists = Assists {
         osnap: Some(SnapStatus::On),
         grid: false,
+        beside_line: false,
         tracking: Some(Tracking {
             ortho: false,
             polar: true,
@@ -788,6 +795,7 @@ mod tests {
         let shift = Assists {
             osnap: Some(SnapStatus::Off),
             grid: true,
+            beside_line: false,
             tracking: Some(Tracking {
                 ortho: true,
                 polar: true,
@@ -814,6 +822,7 @@ mod tests {
             Assists {
                 osnap: Some(SnapStatus::On),
                 grid: false,
+                beside_line: false,
                 tracking: None,
             },
         );
@@ -822,6 +831,7 @@ mod tests {
         let no_kinds = Assists {
             osnap: Some(SnapStatus::NoKinds),
             grid: false,
+            beside_line: false,
             tracking: None,
         };
         let a = build("基点を指定:", POINT, None, false, no_kinds);

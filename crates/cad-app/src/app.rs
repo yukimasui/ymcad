@@ -831,10 +831,13 @@ impl CadApp {
             let base = self.session.dimension_base();
             base.map(|base| self.cursor_model.map(|c| kind.live(base, c)))
         };
-        let hint_stage = self
-            .session
-            .hint_stage()
-            .map(|stage| (stage, self.hint_assists()));
+        let hint_stage = self.session.hint_stage().map(|stage| {
+            let mut assists = self.hint_assists();
+            assists.beside_line = assists.osnap == Some(SnapStatus::On)
+                && self.session.cmdline.is_hint_enabled()
+                && self.misses_line();
+            (stage, assists)
+        });
         self.session.cmdline.set_hint_stage(hint_stage);
         self.session.cmdline.set_note(self.session.aim_note());
         self.session.cmdline.set_answer(self.session.typed_answer());
@@ -867,6 +870,8 @@ impl CadApp {
         let ortho = now.is_on(drafting::Mode::Ortho);
         crate::cmdline::actions::Assists {
             osnap: snap_wanted.then(|| self.snap.status()),
+            // 図形の索引を使うので、`misses_line` で別に求める。
+            beside_line: false,
             grid,
             tracking: self
                 .session
@@ -877,6 +882,16 @@ impl CadApp {
                     shift: self.shift_flip_active(),
                 }),
         }
+    }
+
+    /// 線を指しているのに、最近点がオフなので吸い付いていないか。クリックすると、線からわずかにずれた点が入る。
+    fn misses_line(&mut self) -> bool {
+        self.snapped.is_none()
+            && !self.snap.modes().is_enabled(SnapKind::Nearest)
+            && self
+                .session
+                .unsnapped()
+                .is_some_and(|at| self.snap.points_at_shape(&self.doc, at, &self.viewport))
     }
 
     /// オブジェクトスナップを切り替え、履歴に残す。
@@ -1809,6 +1824,7 @@ impl CadApp {
             can_redo: history.can_redo(),
             has_selection: !self.session.selection.is_empty(),
             has_base: self.session.last_point().is_some(),
+            lacks_tangent: self.session.lacks_tangent(),
             path: self.session.path_menu(&self.doc),
             can_join: self.session.can_join_selection(&self.doc),
         };
