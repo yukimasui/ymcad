@@ -16,7 +16,7 @@ use crate::resolved::{HatchedOrLines, ResolvedInstances, Seen};
 use crate::viewport::Viewport;
 use cad_core::{Document, EntityId, Geometry};
 
-/// 1 度に手分けする塗りの数。
+/// 何コマかに分けて作るときの、1 度に手分けする塗りの数。
 const HATCHES_AT_ONCE: usize = 256;
 /// 塗りは 1 つずつが重いので、少しずつ受け持つ。
 const HATCH_CHUNK: usize = 64;
@@ -204,22 +204,20 @@ impl Unfinished {
         until: Option<Instant>,
     ) -> Option<()> {
         let area = self.layer.cover.area;
+        // その場で全部作るなら、1 度に渡す。小分けにすると、そのたびにスレッドを起こすことになる。
+        let at_once = |most: usize| until.map_or(usize::MAX, |_| most);
         while !self.is_done {
             // 塗りは、いつもほかの図形の下に敷く。
             let hatched = resolved.seen_from(
                 HatchedOrLines::Hatched,
                 &mut self.hatched,
                 &area,
-                HATCHES_AT_ONCE,
+                at_once(HATCHES_AT_ONCE),
                 from.doc,
                 |id| from.sheet.shows(id),
             );
             let made = if hatched.is_empty() {
-                let most = if until.is_some() {
-                    from.gpu.at_once
-                } else {
-                    usize::MAX
-                };
+                let most = at_once(from.gpu.at_once);
                 let kind = HatchedOrLines::Lines;
                 let seen = resolved.seen_from(kind, &mut self.lines, &area, most, from.doc, |id| {
                     from.sheet.shows(id)
