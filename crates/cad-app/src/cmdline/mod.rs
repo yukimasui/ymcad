@@ -657,6 +657,13 @@ impl CommandLine {
         last.is_some_and(|e| e.kind == LineKind::Error)
     }
 
+    /// いまの操作を、カーソルが作図領域の上に無いので断ったか。
+    #[must_use]
+    pub fn lacks_cursor(&self) -> bool {
+        let last = self.recent_error.as_ref();
+        last.is_some_and(|e| e.text.contains(dimension::NEEDS_CURSOR))
+    }
+
     /// 動的入力（カーソル横の入力欄）がオンか。
     #[must_use]
     pub fn is_dynamic(&self) -> bool {

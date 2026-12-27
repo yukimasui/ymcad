@@ -344,6 +344,10 @@ pub enum DimError {
     NoCorner,
 }
 
+/// カーソルが作図領域の上に無くて断るときの文に、必ず入れる言葉。断った数字を欄に残すかを、これで見分ける
+/// （[`CommandLine::lacks_cursor`](super::CommandLine::lacks_cursor)）。
+pub const NEEDS_CURSOR: &str = "カーソルを作図領域の上";
+
 impl DimError {
     /// コマンドラインに出す文。
     #[must_use]

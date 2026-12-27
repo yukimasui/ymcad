@@ -260,6 +260,17 @@ fn a_distance_refused_outside_the_canvas_is_kept() {
             assert_eq!(h.state().session.cmdline.input(), "");
         }
     }
+    // 長さの向きが決まらないときも残す。カーソルに関係なく断られた数字は残さない（次に打つ字とつながる）。
+    for (words, kept) in [(["L", "0,0", "50"], "50"), (["DIST", "10,10", "50"], "")] {
+        let mut h = with(room(), true);
+        let outside = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
+        hover(&mut h, outside);
+        for word in words {
+            run(&mut h, word);
+        }
+        assert_eq!(errors(&h).len(), 1, "{words:?}");
+        assert_eq!(h.state().session.cmdline.input(), kept, "{words:?}");
+    }
     // 打ち間違えたコマンド名は残さない。
     let mut h = with(room(), true);
     let outside = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
