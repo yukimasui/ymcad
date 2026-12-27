@@ -97,6 +97,16 @@ impl Segment {
         }
     }
 
+    /// パラメータ `from`〜`to` の部分。端は与えた点にする（沿って求め直した点とのずれを残さない）。
+    /// 端の外まで延ばすのにも使う。
+    pub(super) fn part(&self, from: (f64, Point2), to: (f64, Point2)) -> Self {
+        let bulge = match self {
+            Self::Line(_) => 0.0,
+            Self::Arc(a) => (a.bulge.atan() * (to.0 - from.0)).tan(),
+        };
+        Self::new(from.1, to.1, bulge)
+    }
+
     /// 終点での進む向き（単位ベクトル）。円弧なら接線の向き。長さ 0 の区間には無い。
     #[must_use]
     pub fn end_direction(&self) -> Option<Vec2> {

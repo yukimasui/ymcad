@@ -12,6 +12,7 @@ pub use shape::{all_corners, between, can_corner, picked_part, within, CornerCha
 
 use std::f64::consts::TAU;
 
+use super::intersect::Rim;
 use super::tolerance::{
     eq_angle, eq_len, gt_len, is_zero_len, wrap_2pi, FARTHEST_CORNER_RATIO, LEANING_RUN,
 };
@@ -72,7 +73,7 @@ pub(super) enum Carrier {
 }
 
 impl Carrier {
-    /// 2 つの交点。平行・離れている・同じ中心なら空。
+    /// 2 つの交点。平行・離れている・同じ中心なら空。接するなら 1 つ。円の計算は、切る処理と同じもの（[`Rim`]）。
     pub(super) fn meet(&self, other: &Self) -> Vec<Point2> {
         match (*self, *other) {
             (Self::Line(p, d), Self::Line(q, e)) => {
@@ -83,25 +84,13 @@ impl Carrier {
                 vec![p + d * ((q - p).cross(e) / denom)]
             }
             (Self::Line(p, d), Self::Circle(c, r)) | (Self::Circle(c, r), Self::Line(p, d)) => {
-                let along = (c - p).dot(d);
-                let away = d.cross(c - p).abs();
-                if gt_len(away, r) {
-                    return Vec::new();
-                }
-                let half = ((r - away) * (r + away)).max(0.0).sqrt();
-                both(half, |h| p + d * (along + h))
+                let rim = Rim::of_circle(&Circle::new(c, r));
+                rim.meet_line(p, d).into_iter().flatten().collect()
             }
             (Self::Circle(a, r), Self::Circle(b, s)) => {
-                let Some(d) = (b - a).normalized() else {
-                    return Vec::new();
-                };
-                let gap = a.dist(b);
-                if gt_len(gap, r + s) || gt_len((r - s).abs(), gap) {
-                    return Vec::new();
-                }
-                let along = (gap + (r - s) * (r + s) / gap) / 2.0;
-                let half = ((r - along) * (r + along)).max(0.0).sqrt();
-                both(half, |h| a + d * along + d.perp() * h)
+                let rim = Rim::of_circle(&Circle::new(a, r));
+                let other = Rim::of_circle(&Circle::new(b, s));
+                rim.meet(&other).into_iter().flatten().collect()
             }
         }
     }
@@ -160,15 +149,6 @@ impl Carrier {
             Self::Line(q, d) => Some((d.cross(p - q), d.perp())),
             Self::Circle(c, r) => Some((p.dist(c) - r, (p - c).normalized()?)),
         }
-    }
-}
-
-/// `f(h)` と `f(-h)`。同じ点なら 1 つ。
-fn both(h: f64, f: impl Fn(f64) -> Point2) -> Vec<Point2> {
-    if is_zero_len(h) {
-        vec![f(0.0)]
-    } else {
-        vec![f(h), f(-h)]
     }
 }
 
