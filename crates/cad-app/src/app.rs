@@ -714,6 +714,9 @@ impl CadApp {
                 let isolated = self.session.can_restore_layers(&self.doc);
                 layer_status::menu(&button, isolated, &self.doc)
             });
+            if act.is_some() || end_edit {
+                self.leave_parameter(ui.ctx());
+            }
             if let Some(act) = act {
                 self.session.layer_act(act, &mut self.doc);
             }
@@ -776,6 +779,7 @@ impl CadApp {
         self.session.cmdline.set_choices(more, pressable, on_canvas);
         let pressed = self.session.cmdline.show_bottom(ui, &prompt, history_room);
         if let Some(act) = pressed {
+            self.leave_parameter(ui.ctx());
             self.press_choice(&act);
             ui.ctx().request_repaint();
         }
@@ -1821,6 +1825,7 @@ impl CadApp {
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
         };
+        self.leave_parameter(ctx);
         match item {
             Item::Repeat => self.apply_submission(Submission::Empty),
             Item::Deselect => self.apply_submission(Submission::Cancel),
@@ -1870,6 +1875,7 @@ impl CadApp {
         match self.help.show(ctx, canvas, active, self.files.is_modal()) {
             None => return,
             Some(Chosen::Command(name)) => {
+                self.leave_parameter(ctx);
                 self.session.start_command_from_ui(name, &mut self.doc);
                 self.drain_session_actions();
             }
@@ -2874,6 +2880,19 @@ impl CadApp {
         self.tell_refused_value();
     }
 
+    /// パネルの外からコマンドを走らせる前に呼ぶ。パラメータに打ちかけた値を先に入れ、欄を離れる。
+    ///
+    /// リボンと画面の下は右の列より先に描くので、押したフレームでは、打ちかけの値がまだ残っている。後から入れると、
+    /// UNDO が前の作業を消してやり直しも失い、EDITCOMP や分解では入れる先が無くなる。
+    fn leave_parameter(&mut self, ctx: &egui::Context) {
+        let Some(field) = self.component_panel.typed_field() else {
+            return;
+        };
+        self.finish_parameter();
+        ctx.memory_mut(|m| m.surrender_focus(field));
+        ctx.request_repaint();
+    }
+
     /// Ctrl+1 でプロパティパネルを開閉する。
     ///
     /// キーの持ち主はコマンドラインの扱いに従う（ADR-0035）。日本語の変換中、パネルの入力欄に
@@ -2934,7 +2953,11 @@ impl CadApp {
             let target = self.layer_target();
             let isolated = self.session.can_restore_layers(&self.doc);
             let layers = (&self.doc, target, isolated);
-            match self.ribbon.show(ui, active, self.recent.list(), layers) {
+            let pressed = self.ribbon.show(ui, active, self.recent.list(), layers);
+            if pressed.is_some() {
+                self.leave_parameter(ui.ctx());
+            }
+            match pressed {
                 Some(Press::Command(name)) => {
                     self.session.start_command_from_ui(name, &mut self.doc);
                     self.drain_session_actions();
@@ -3022,6 +3045,7 @@ impl eframe::App for CadApp {
         // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete・Ctrl+C など）。効く段階かは `Session` が決める。
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {
+            self.leave_parameter(&ctx);
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }

@@ -18,6 +18,9 @@ impl CadApp {
         let mut side = std::mem::take(&mut self.side);
         // プロパティに打ちかけた値は、いちばん下のそのパネルを描くときに確定する。上のパネルを押して図面が
         // 先に変わると、値が捨てられるので、適用は全部描いた後にする。
+        // コンポーネントに打ちかけた値は、その中でも先に入れる。後から押したロックが、1 回目の
+        // 取り消しで戻る。図形ごとレイヤを消すと、後からでは入れる先が無い。
+        let mut first = Vec::new();
         let mut later = Vec::new();
         let mut insert = None;
         let had = self.refusal_in_panels();
@@ -28,7 +31,7 @@ impl CadApp {
             }
             Part::Components => {
                 let (commands, request) = self.component_body(ui);
-                later.extend(commands);
+                first.extend(commands);
                 insert = request;
                 0.0
             }
@@ -38,6 +41,8 @@ impl CadApp {
             }
         });
         self.side = side;
+        first.append(&mut later);
+        let later = first;
         self.tell_refused_value();
         let act = self.side.take_act();
         let row_act = self.layer_panel.take_row_act();

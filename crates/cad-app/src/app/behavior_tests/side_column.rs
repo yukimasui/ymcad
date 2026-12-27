@@ -431,8 +431,8 @@ fn an_empty_content_leaves_its_reason_in_the_history() {
     assert_eq!(told(&h, "文字の中身がありません"), 1);
 }
 
-#[test]
-fn a_parameter_that_did_not_go_in_leaves_its_reason_in_the_history() {
+/// パラメータ `幅`（900）を持つ配置を 1 つ選んだところ。返すのは `幅` の欄。
+fn with_a_parameter() -> (Harness<'static, CadApp>, egui::Pos2) {
     let mut h = three_open(1);
     run(&mut h, "L");
     run(&mut h, "0,0");
@@ -451,10 +451,41 @@ fn a_parameter_that_did_not_go_in_leaves_its_reason_in_the_history() {
     let field = fields.find(|n| n.value().is_some_and(|v| v.starts_with("900")));
     let at = field.expect("幅の欄").rect().center();
     drop(fields);
+    (h, at)
+}
+
+#[test]
+fn a_parameter_that_did_not_go_in_leaves_its_reason_in_the_history() {
+    let (mut h, at) = with_a_parameter();
     click(&mut h, at);
     type_text(&mut h, "100/0");
     press_a_layer_box(&mut h);
     assert_eq!(told(&h, "0 で割れません"), 1);
+}
+
+/// 打ったままレイヤをロックしても、値が入ってからロックされる。
+#[test]
+fn locking_the_layer_waits_for_the_typed_parameter() {
+    let (mut h, at) = with_a_parameter();
+    click(&mut h, at);
+    type_text(&mut h, "1200");
+    let locks = h.query_all_by_label("🔓").map(|n| n.rect().center());
+    let first = locks.min_by(|a, b| a.y.total_cmp(&b.y));
+    click(&mut h, first.expect("ロックの欄"));
+    let is_locked = |h: &Harness<'_, CadApp>| {
+        let layer = h.state().doc.layers().get(cad_core::LayerId::ZERO);
+        layer.is_some_and(|l| l.locked)
+    };
+    assert!(is_locked(&h), "前提");
+    // 1 回目の取り消しで戻るのは、後から押したロック。
+    h.state_mut().doc.undo().expect("戻せる");
+    assert!(!is_locked(&h));
+    let mut entities = h.state().doc.entities().iter();
+    let width = entities.find_map(|(_, e)| match &e.geom {
+        cad_core::Geometry::Instance(placed) => placed.overrides.get("幅").cloned(),
+        _ => None,
+    });
+    assert_eq!(width, Some(cad_core::expr::Value::Number(1200.0)));
 }
 
 fn press_all(h: &mut Harness<'_, CadApp>) {
