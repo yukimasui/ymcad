@@ -86,7 +86,7 @@ impl Finder<'_> {
         let (Some(back), Some(node)) = (self.back(end), self.target(end)) else {
             return bridges;
         };
-        if links::run_length(lines, end.curve, side) < LEAST_RUN * limit {
+        if !links::runs_for(lines, end.curve, side, LEAST_RUN * limit) {
             return bridges;
         }
         let from = self.net.place(node);

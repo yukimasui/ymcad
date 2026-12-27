@@ -143,6 +143,37 @@ fn a_partition_made_of_several_lines() {
     assert_widths(&thick(3000.0), (500.0, 1000.0), &[]);
 }
 
+/// T 字や十字の所で線を分けて描いた間仕切りも、続けて測った長さで見る。曲がって続くものは、別の線。
+#[test]
+fn a_partition_cut_at_a_junction_is_one_run() {
+    let stem = |from: f64, to: f64| line(1500.0, from, 1500.0, to);
+    let shelf = line(1500.0, 2900.0, 0.0, 2900.0);
+    let cut = [
+        room(),
+        stem(0.0, 2900.0),
+        stem(2900.0, 2980.0),
+        shelf.clone(),
+    ];
+    assert_widths(&cut, (3000.0, 1000.0), &[20.0]);
+    // T 字が 2 つ。どの 1 本も、向きも、描いた順によらない。
+    let pieces = [
+        line(1500.0, 2980.0, 1500.0, 2900.0),
+        shelf,
+        line(1500.0, 2850.0, 1500.0, 2900.0),
+        line(1500.0, 2850.0, 1600.0, 2850.0),
+        stem(0.0, 2850.0),
+        room(),
+    ];
+    assert_widths(&pieces, (3000.0, 1000.0), &[20.0]);
+    // 壁の途中から出た短い線には、曲がった先の壁の長さを足さない。
+    let shelves = [
+        line(0.0, 2900.0, 1500.0, 2900.0),
+        line(1500.0, 2900.0, 4000.0, 2900.0),
+    ];
+    let peg = [&[room(), stem(2900.0, 2980.0)][..], &shelves].concat();
+    assert_widths(&peg, (500.0, 2950.0), &[]);
+}
+
 /// 横のもののほうが近くても、向いている先の壁までのすき間を言う。
 #[test]
 fn something_beside_the_end_does_not_hide_the_gap() {

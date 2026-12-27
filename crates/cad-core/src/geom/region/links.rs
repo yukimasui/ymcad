@@ -4,7 +4,7 @@ use std::cell::{Cell, OnceCell};
 
 use super::{overlaps, Curve, Gap, Lines};
 use crate::geom::trim::meet::{along, is_on, Blade};
-use crate::geom::{Aabb, Point2, Segment};
+use crate::geom::{Aabb, Point2, Segment, Vec2};
 
 /// 線を伝って行ける相手は、伝う道のりがつなぎの何倍より長ければ相手にするか。
 ///
@@ -20,6 +20,9 @@ const CHAIN: usize = 64;
 
 /// [`near`] が返すつなぎの数の上限。
 const MOST_NEAR: usize = 16;
+
+/// 枝分かれの先へまっすぐ続くとみなす、向きの開きの余弦の下限（およそ 8 度）。
+const STRAIGHT: f64 = 0.99;
 
 /// 開いた端 1 つのつなぎ。
 #[derive(Clone, Copy, Debug)]
@@ -172,11 +175,59 @@ pub(super) fn is_loose(index: &Lines, i: usize, side: usize) -> bool {
     ends.is_some_and(|ends| Around::new(index, i, ends[side]).is_loose())
 }
 
-/// `own` 番の線の `side` 側の端から、端どうしで 1 本ずつつながっている線を反対の端までたどった長さ。
-pub(super) fn run_length(index: &Lines, own: usize, side: usize) -> f64 {
-    let chain = chain(index, own, 1 - side);
-    let own = index.curves[own].length;
-    chain.last().map_or(own, |(_, _, path)| path.max(own))
+/// `own` 番の線の `side` 側の端から反対へ、端どうしでつながっている線をたどった長さが、`least` 以上あるか。
+///
+/// 枝分かれの先は、まっすぐ続く線だけをたどる。T 字の所で線を分けて描いた間仕切りを、短い線とみなさないように。
+pub(super) fn runs_for(index: &Lines, own: usize, side: usize, least: f64) -> bool {
+    let (mut at, mut side) = (own, 1 - side);
+    let mut path = 0.0;
+    for _ in 0..CHAIN {
+        path += index.curves[at].length;
+        if path >= least {
+            return true;
+        }
+        match onward(index, at, side) {
+            Some((next, entered)) if next != own => (at, side) = (next, 1 - entered),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// `i` 番の線の `side` 側の端から続く線と、その入った側。1 本だけなら折れていてもよい。枝分かれなら、まっすぐ続く線の
+/// うち、いちばん長いもの。
+fn onward(index: &Lines, i: usize, side: usize) -> Option<(usize, usize)> {
+    let joint = index.curves[i].ends()?[side];
+    let entry = |j: usize| {
+        let ends = index.curves[j].ends()?;
+        let side = ends.iter().position(|e| e.dist(joint) <= index.join)?;
+        Some((j, side))
+    };
+    let around = Around::new(index, i, joint);
+    if let Some(only) = Some(&around.ways).filter(|w| w.len() == 1) {
+        if let Some(found) = entry(only[0]) {
+            return Some(found);
+        }
+    }
+    let into = leaving(index, i, side)?;
+    let goes_on = |(j, side): &(usize, usize)| {
+        leaving(index, *j, *side).is_some_and(|out| -out.dot(into) >= STRAIGHT)
+    };
+    let next = around.touching.iter().filter_map(|j| entry(*j));
+    let length = |j: usize| index.curves[j].length;
+    next.filter(goes_on)
+        .max_by(|a, b| length(a.0).total_cmp(&length(b.0)))
+}
+
+/// `i` 番の線の `side` 側の端から、線の中へ進む向き。
+fn leaving(index: &Lines, i: usize, side: usize) -> Option<Vec2> {
+    let Blade::Segment(s) = &index.curves[i].blade else {
+        return None;
+    };
+    match side {
+        0 => s.start_direction(),
+        _ => s.end_direction().map(|d| -d),
+    }
 }
 
 fn nearest(
