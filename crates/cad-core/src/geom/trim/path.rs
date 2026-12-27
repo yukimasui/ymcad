@@ -182,31 +182,30 @@ impl Path {
         cuts
     }
 
-    /// 角をはさむ 2 つの切り口の間が、全長に比べて無いも同然なら、角で 1 回切ったことにする。
+    /// 角のすぐそばに切り口が 2 つ以上あり、どれも角までが、全長に比べて無いも同然なら、角で 1 回切ったことにする。
     ///
-    /// 分けたままだと、両側を消したときに、見えも選べもしない切れ端だけが残る。
+    /// 分けたままだと、両側を消したときに、見えも選べもしない切れ端だけが残る。片方の辺に対して急な線では、
+    /// 1 つが角とちょうど同じ所になる。
     fn join_grazes(&self, cuts: &mut Vec<f64>) {
         let total = self.length();
-        let corners = self.starts[1..self.pieces.len()].iter().copied();
-        let seam = self.closed.then_some(total);
-        for corner in corners.chain(seam) {
+        for corner in &self.starts[1..self.pieces.len()] {
             if cuts.len() < 2 {
                 return;
             }
-            // 角の手前の切り口と、角から先の切り口。閉じた形の継ぎ目では、先頭の切り口が先になる。
-            let next = cuts.partition_point(|c| *c < corner);
-            let Some(before) = next.checked_sub(1) else {
-                continue;
-            };
-            let (after, lap) = if next < cuts.len() {
-                (next, 0.0)
-            } else {
-                (0, total)
-            };
-            let is_seam = corner >= total;
-            if (lap > 0.0) == is_seam && is_zero_len((cuts[after] + lap - cuts[before]) / total) {
-                cuts[after] = if is_seam { 0.0 } else { corner };
-                cuts.remove(before);
+            let is_near = |c: &f64| is_zero_len((c - corner) / total);
+            let from = cuts.partition_point(|c| c < corner && !is_near(c));
+            let to = cuts.partition_point(|c| c < corner || is_near(c));
+            if to - from > 1 {
+                cuts.splice(from..to, [*corner]);
+            }
+        }
+        if self.closed {
+            // 閉じた形の継ぎ目では、手前の切り口が並びの終わりに、先の切り口が始めにある。
+            let after = cuts.partition_point(|c| is_zero_len(c / total));
+            let before = cuts.partition_point(|c| !is_zero_len((total - c) / total));
+            if after + (cuts.len() - before) > 1 {
+                cuts.truncate(before);
+                cuts.splice(..after, [0.0]);
             }
         }
     }
