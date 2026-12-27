@@ -264,6 +264,16 @@ impl RegionIndex {
         (!is_stopped()).then_some(index)
     }
 
+    /// `geom` が、索引の中で何本の線になるか。索引を作る前に、多すぎないかを確かめるのに使う。
+    #[must_use]
+    pub fn lines_in(geom: &Geometry) -> usize {
+        let mut count = 0;
+        blades(geom, |blade| {
+            count += halves(blade).into_iter().flatten().count();
+        });
+        count
+    }
+
     fn of(lines: Lines) -> Self {
         Self {
             net: Net::new(&lines),

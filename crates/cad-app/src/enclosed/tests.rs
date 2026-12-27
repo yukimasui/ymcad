@@ -1,12 +1,12 @@
 //! 囲まれた所の使い回しと、待ち方。
 
-use cad_core::command::{AddEntities, DefineComponent};
+use cad_core::command::{AddEntities, DefineComponent, DeleteEntities};
 use cad_core::component::{Instance, Placement};
 use cad_core::geom::tolerance::eq_len;
-use cad_core::geom::{Line, Point2, Polyline};
+use cad_core::geom::{Circle, Line, Point2, Polyline};
 use cad_core::{Document, Entity, Geometry, LayerId};
 
-use super::{fill, Arc, Duration, Enclosed, Ordering, MANY};
+use super::{fill, Arc, Duration, Enclosed, NotFound, Ordering, MANY};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -173,4 +173,67 @@ fn a_large_drawing_is_prepared_in_the_background() {
         "使わなくなった分はやめさせる"
     );
     assert!(follow(&other).is_some_and(|a| eq_len(a, 5000.0)));
+}
+
+/// 線が上限より多ければ、調べずに断る。じかに引いた線・部品の中身・その両方のどれで超えても。
+/// 折れ線は辺の数、円は 2 本に数える。
+#[test]
+fn too_many_lines_are_refused_wherever_they_come_from() {
+    let inside = p(10.0, 50.0);
+    let is_refused = |doc: &Document, most: usize| {
+        let enclosed = Enclosed::with_most(most);
+        let refused = enclosed.find(inside, doc).err() == Some(NotFound::TooManyLines);
+        assert_eq!(enclosed.0.borrow().is_too_many, refused);
+        refused
+    };
+    // 部屋の 4 本。
+    let mut drawn = room();
+    let circle = Geometry::Circle(Circle::new(p(60.0, 50.0), 5.0));
+    let circles = vec![Entity::new(circle, LayerId::ZERO); 3];
+    let all = AddEntities::many("TEST", circles.clone());
+    drawn.apply(Box::new(all)).expect("追加できるはず");
+    assert!(!is_refused(&drawn, 10), "ちょうど上限");
+    assert!(is_refused(&drawn, 9), "じかに引いた線だけ");
+
+    let mut parts = room();
+    let define = DefineComponent::new("TEST", "部品", Point2::ORIGIN, circles);
+    parts.apply(Box::new(define)).expect("定義");
+    let def = parts.definitions().by_name("部品").expect("ある");
+    let part = Geometry::Instance(Instance::new(def, Placement::at(Point2::ORIGIN)));
+    let two = vec![Entity::new(part, LayerId::ZERO); 2];
+    let two = AddEntities::many("TEST", two);
+    parts.apply(Box::new(two)).expect("配置");
+    assert!(!is_refused(&parts, 16));
+    assert!(is_refused(&parts, 15), "合わせて");
+
+    // 部屋の線を消すと、部品の中身だけになる。
+    let walls = parts.entities().ids().next().expect("部屋");
+    let erase = DeleteEntities::new("TEST", vec![walls]);
+    parts.apply(Box::new(erase)).expect("消せる");
+    assert!(!is_refused(&parts, 12));
+    assert!(is_refused(&parts, 11), "部品の中身だけ");
+}
+
+/// 線が多すぎる図面でカーソルを動かしても、図面の線を数えるのは 1 回だけで、探しもしない。
+/// 線が減れば、また答える。
+#[test]
+fn the_lines_of_a_too_large_drawing_are_counted_once() {
+    let mut doc = room();
+    add(&mut doc, &[p(40.0, 0.0), p(40.0, 100.0)], false);
+    let enclosed = Enclosed::with_most(4);
+    for x in [10.0, 20.0, 60.0] {
+        assert_eq!(enclosed.follow(Some(p(x, 50.0)), &doc, 0.0), None);
+        assert!(enclosed.under_cursor().is_none());
+        assert_eq!(
+            enclosed.find(p(x, 50.0), &doc).err(),
+            Some(NotFound::TooManyLines)
+        );
+    }
+    let gathered = || enclosed.0.borrow().gathered;
+    assert_eq!((gathered(), enclosed.runs()), (1, 0));
+
+    doc.undo().expect("戻せるはず");
+    enclosed.follow(Some(p(10.0, 50.0)), &doc, 0.0);
+    assert!(shown_area(&enclosed).is_some_and(|a| eq_len(a, 10_000.0)));
+    assert_eq!((gathered(), enclosed.runs()), (2, 1));
 }

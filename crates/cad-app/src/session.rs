@@ -1189,6 +1189,12 @@ impl Session {
         self.frames.runs.get()
     }
 
+    /// 囲まれた所を調べる線の数の上限を、小さくする。
+    #[cfg(test)]
+    pub(crate) fn limit_region_lines(&mut self, most: usize) {
+        self.enclosed = Enclosed::with_most(most);
+    }
+
     /// いまのクリックで、吸い付いた点を使うか（[`Tool::uses_snapped`]）。
     #[must_use]
     pub fn uses_snapped(&self, doc: &Document) -> bool {
