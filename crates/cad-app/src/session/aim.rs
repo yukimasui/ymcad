@@ -313,8 +313,9 @@ impl Session {
             // 理由は出した。
         } else if let Some(p) = self
             .typed_coord(text)
-            .and_then(|c| c.resolve(self.last_point()))
+            .and_then(|c| c.resolve(self.relative_base()))
         {
+            self.tell_borrowed_base(text);
             self.feed_tool(StepInput::Point(p), doc);
         } else {
             self.cmdline.error(NEEDS_POINT);

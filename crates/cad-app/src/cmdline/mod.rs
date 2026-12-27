@@ -18,6 +18,7 @@ pub mod actions;
 pub mod calc;
 pub mod command_help;
 pub mod coord;
+mod copy_number;
 pub mod dimension;
 pub mod dynamic;
 pub mod hint;

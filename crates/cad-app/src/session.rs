@@ -283,6 +283,8 @@ pub struct Session {
     shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
     aim: aim::Aim,
+    /// 最後に決めた点。コマンドが終わっても覚えておき、次のコマンドの 1 点目の `@` をここから測る。
+    latest_point: Option<Point2>,
     /// クリップボードへ渡す分。
     exchange: clipboard::Exchange,
 }
@@ -330,6 +332,7 @@ impl Session {
             discarded: Vec::new(),
             undo_in_field: None,
             aim: aim::Aim::default(),
+            latest_point: None,
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
@@ -410,6 +413,7 @@ impl Session {
             option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
+            borrows_base: !self.awaiting_selection && self.borrowed_base().is_some(),
             click_confirms: self.click_confirms_typed(),
             settles_typed: self.settles_typed(),
             escape_clears: self.escape_clears_typed(),
@@ -719,6 +723,7 @@ impl Session {
         self.auto_text_height = None;
         self.settings.text.wrap_width = None;
         self.discarded.clear();
+        self.latest_point = None;
     }
 
     /// 実行中のコマンドの外で図面が変わった後に、選択と実行中のツールの前提を確かめる
@@ -766,6 +771,31 @@ impl Session {
     pub fn last_point(&self) -> Option<Point2> {
         let of_tool = || self.tool.as_ref().and_then(|t| t.last_point());
         self.aim.first().or_else(of_tool)
+    }
+
+    /// `@` の座標を測る点。いまのコマンドにまだ点が無ければ、前のコマンドまでで最後に決めた点。
+    pub(super) fn relative_base(&self) -> Option<Point2> {
+        self.last_point().or_else(|| self.borrowed_base())
+    }
+
+    /// いまのコマンドにまだ点が無いときに借りる、前のコマンドまでで最後に決めた点。
+    ///
+    /// 図形をつかんだ後（LENGTHEN の端の行き先）は貸さない。その図形から測ると思って打つので、離れた点から
+    /// 測ると、思わぬ形になる。
+    fn borrowed_base(&self) -> Option<Point2> {
+        let holds = |t: &dyn Tool| !t.held_entities().is_empty();
+        let is_free = self.last_point().is_none() && !self.tool.as_deref().is_some_and(holds);
+        self.latest_point.filter(|_| is_free)
+    }
+
+    /// `text` の `@` を、前のコマンドの点から測るなら、どの点かを言う。どこから測ったかは画面に見えない。
+    pub(super) fn tell_borrowed_base(&mut self, text: &str) {
+        let is_relative = self.typed_coord(text).is_some_and(|c| c.needs_last_point());
+        if let Some(p) = self.borrowed_base().filter(|_| is_relative) {
+            let at = tools::measure::position(p);
+            self.cmdline
+                .info(format!("@ は、前の点 {at} から測りました"));
+        }
     }
 
     /// 垂線・接点のスナップの元になる点（[`Tool::snap_base`]）。
@@ -1494,7 +1524,11 @@ impl Session {
             }
             let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
             let as_typed = self.tool.as_deref().is_some_and(as_typed);
-            match Self::interpret(text, self.last_point(), sum == Sum::Told) {
+            let input = Self::interpret(text, self.relative_base(), sum == Sum::Told);
+            if input.is_ok() {
+                self.tell_borrowed_base(text);
+            }
+            match input {
                 Ok(StepInput::Word(_)) if as_typed => {
                     self.feed_tool(StepInput::Word(text.to_owned()), doc);
                 }
@@ -2045,7 +2079,16 @@ impl Session {
         let is_picked = matches!(input, StepInput::SelectionReady)
             && self.tool.as_ref().is_some_and(|t| t.wants_selection());
         let was_raw = self.wants_raw_text();
+        // 塗る所・測る所の中を指したクリックと、見る範囲の角は、図形の点を決めたのではない。
+        let frames = self.tool.as_ref().is_some_and(|t| t.frames_view());
+        let place = match input {
+            StepInput::Point(p) if !self.aims_at_region() && !frames => Some(p),
+            _ => None,
+        };
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+        if place.is_some() && !self.cmdline.is_refused() {
+            self.latest_point = place;
+        }
         if is_picked && self.is_too_large {
             // 選んだだけで決まるコマンド（EXPLODE など）。打ち直す値が無いので、続けても同じ理由で断られる。
             self.end_tool();

@@ -951,6 +951,8 @@ pub fn draw_grip_label(painter: &egui::Painter, vp: &Viewport, group: &GripGroup
 const SNAP_MARKER_PX: f32 = 9.0;
 /// スナップの名前の 1 行の高さ [px]（少し余らせる）。
 const SNAP_NAME_LINE_PX: f32 = 18.0;
+/// スナップの名前が届く、点からの幅 [px]（いちばん長い「四半円点」に、少し余らせる）。
+const SNAP_NAME_REACH_PX: f32 = 90.0;
 /// マーカーの線幅 [px]。
 const SNAP_MARKER_STROKE_PX: f32 = 1.6;
 /// 「効いている」ことを示す色（黄緑）。スナップマーカーと、ステータスバーの
@@ -1262,12 +1264,20 @@ fn cursor_label_pos(
     };
     // 名前は右上に出る。端で押し戻された字は、その上に重なる。
     let is_off_name = |pos: &&egui::Pos2| {
-        let on_name = lift > 0.0 && pos.y > over && pos.y < at.y && pos.x > at.x;
+        let near = at.x..at.x + SNAP_NAME_REACH_PX;
+        let on_name = lift > 0.0 && pos.y > over && pos.y < at.y && near.contains(&pos.x);
         !on_name
     };
     let mut places = vec![egui::pos2(x, above), egui::pos2(x, below)];
     if left >= area.left() {
         places.extend([egui::pos2(left, above), egui::pos2(left, below)]);
+    }
+    if let Some(b) = input_box {
+        // 左下の隅では、枠がカーソルの上へ回り、名前もその手前に出る。枠の上にはヒントが出るので、枠の横へ。
+        let beside = b.right() + 4.0;
+        if beside + size.x <= area.right() && b.bottom() < at.y {
+            places.push(egui::pos2(beside, b.bottom() - size.y));
+        }
     }
     // 画面の隅で全部は避けられなければ、名前より値を読めるようにする。
     let readable = || places.iter().filter(is_readable);
@@ -1443,6 +1453,13 @@ mod tests {
                     assert!(area.contains_rect(shown), "{what}");
                     assert!(!shown.contains(at), "{what}");
                     assert!(!shown.intersect(input_box).is_positive(), "{what}");
+                    // スナップの名前は、指した点の右上に出る。
+                    let from = at + egui::vec2(9.0, -9.0 - SNAP_NAME_LINE_PX);
+                    let name = egui::Rect::from_min_size(from, egui::vec2(30.0, 14.0));
+                    // 左下の隅では、枠の横へ逃がす。
+                    if lift > 0.0 && x <= 80 && y > 450 {
+                        assert!(!shown.intersect(name).is_positive(), "{what}");
+                    }
                     if (150..=420).contains(&y) {
                         assert!((pos.y - (at.y - lift - 28.0)).abs() < 0.01, "{what}");
                     }
