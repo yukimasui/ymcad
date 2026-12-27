@@ -559,6 +559,17 @@ fn a_large_selection_is_moved_on_the_gpu() {
         let shapes = ids.filter_map(|id| app.doc.entities().get(id));
         let shapes: Vec<_> = shapes.map(|e| e.geom.translated(by)).collect();
         assert!(app.session.preview(at, &app.doc) == shapes, "{name}");
+        // 途中で寄る間も、描きかけの形は同じ。
+        command(&mut h, "'Z");
+        frame(&mut h, moved(wander(20)));
+        let app = h.state();
+        let at = app.cursor_model;
+        assert_eq!(app.session.moves_selection_by(at), Some(by), "{name}");
+        assert!(app.session.preview(at, &app.doc) == shapes, "{name}");
+        assert!(is_moving(&mut h), "{name}: 途中で寄る");
+        press(&mut h, Key::Escape);
+        frame(&mut h, moved(wander(9)));
+        assert!(is_moving(&mut h), "{name}: 続きに戻った");
         if name == "COPY" {
             // 等間隔に並べる途中は、いくつもの写しを見せる。
             type_text(&mut h, "A");

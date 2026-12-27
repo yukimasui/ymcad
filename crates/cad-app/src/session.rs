@@ -1097,10 +1097,13 @@ impl Session {
     pub fn moves_selection_by(&self, cursor: Option<Point2>) -> Option<Vec2> {
         // 座標が f64 からあふれて断ることのない長さ。
         const FAR: f64 = 1.0e15;
+        let near = |by: &Vec2| by.len() < FAR;
+        if let Some(paused) = &self.paused {
+            return paused.moves_selection_by().filter(near);
+        }
         let is_plain = !self.awaiting_selection && self.middle(cursor).is_none();
         let tool = self.tool.as_ref().filter(|_| is_plain)?;
-        let by = tool.moves_selection_by(cursor?)?;
-        (by.len() < FAR).then_some(by)
+        tool.moves_selection_by(cursor?).filter(near)
     }
 
     /// ラバーバンド。カーソル位置に応じた確定前の図形。
