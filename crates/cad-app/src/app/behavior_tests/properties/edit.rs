@@ -197,6 +197,25 @@ fn dragging_shows_a_preview_and_commits_once_on_release() {
     assert_eq!(line_of(&h, id), before, "U 1 回で戻る");
 }
 
+/// 引いている途中の `Esc` は取り消し。離しても値は入らない。
+#[test]
+fn escape_while_dragging_changes_nothing() {
+    for dynamic in [true, false] {
+        let (mut h, id) = one_line();
+        if h.state().session.cmdline.frame_is_dynamic() != dynamic {
+            press(&mut h, egui::Key::F12);
+        }
+        let before = line_of(&h, id);
+        let depth = undo_depth(&h);
+        let at = drag_field(&mut h, "長さ", 10.0, 6);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before, "動的入力 {dynamic}");
+        assert_eq!(undo_depth(&h), depth);
+        assert!(h.state().properties_panel.drag_preview().is_empty());
+    }
+}
+
 /// 表示を触っただけ・Enter を押しただけでは確定しない（表示は丸めた値なので、そのまま
 /// 確定すると丸めの分だけ図形が動き、履歴も増える）。
 #[test]

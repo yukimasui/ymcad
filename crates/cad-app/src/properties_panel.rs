@@ -234,6 +234,14 @@ struct Note {
     text: String,
 }
 
+/// 引くのを `Esc` でやめたか。`Response::drag_stopped` が真のフレームで見る。
+///
+/// egui は `Esc` で引くのをやめる。離したのではないので、ボタンは押したまま。`Esc` のキーはコマンドラインが
+/// 先に取っていることがあるので、キーでは見ない。
+pub fn is_drag_canceled(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.pointer.primary_down())
+}
+
 /// プロパティパネルの状態。
 #[derive(Debug, Default)]
 pub struct PropertiesPanel {
@@ -1010,7 +1018,8 @@ impl PropertiesPanel {
         }
         let session = self.editing.filter(|e| mine(e));
         if response.drag_stopped() {
-            match session.and_then(|e| e.pending) {
+            let pending = session.and_then(|e| e.pending);
+            match pending.filter(|_| !is_drag_canceled(ui)) {
                 Some(p) => self.commit(target, field, p, commands),
                 None => self.end_edit(id, field),
             }
