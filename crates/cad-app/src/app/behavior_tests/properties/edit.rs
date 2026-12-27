@@ -13,8 +13,9 @@ use crate::properties_edit::{
     CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE, ZERO_SWEEP,
 };
 use crate::properties_panel::{BOUND_NOTE, STALE_NOTE};
+use crate::properties_text::MIXED;
 use cad_core::command::AddEntities;
-use cad_core::geom::{Arc, Circle, Polyline};
+use cad_core::geom::{Arc, Circle, PolyVertex, Polyline};
 
 /// 行の項目名 `label` と同じ高さにある、数値の欄の矩形（ボタン表示でも入力中でも）。
 fn field_rect(h: &Harness<'_, CadApp>, label: &str) -> egui::Rect {
@@ -740,6 +741,67 @@ fn closing_a_polyline_is_one_click_and_one_undo() {
             .is_none(),
         "頂点 2 つでは閉じられないので表示だけ"
     );
+}
+
+/// 角丸の矩形は、角の半径を 1 つの欄でまとめて変えられる。大きすぎる半径は理由を言って断る。
+#[test]
+fn the_corners_of_a_rounded_rectangle_change_together() {
+    let (a, b) = (Point2::new(0.0, 10.0), Point2::new(100.0, 70.0));
+    let rounded = |radius| {
+        let shape = Polyline::rounded_rectangle(a, b, radius).expect("丸められる");
+        Geometry::Polyline(shape)
+    };
+    let (mut h, id) = one_geometry(rounded(10.0));
+    let depth = undo_depth(&h);
+    assert_eq!(field_value(&h, "角の半径"), "10.0000");
+    enter_value(&mut h, "角の半径", "16");
+    assert_eq!(geom_of(&h, id), rounded(16.0));
+    assert_eq!(undo_depth(&h), depth + 1);
+
+    enter_value(&mut h, "角の半径", "30");
+    assert_eq!(geom_of(&h, id), rounded(16.0));
+    let reason = h.state().properties_panel.reason().expect("断る");
+    assert!(reason.contains("30 より小さい"), "{reason}");
+    enter_value(&mut h, "角の半径", "0");
+    assert_eq!(geom_of(&h, id), rounded(16.0));
+
+    // 角の無い矩形には、欄が無い。
+    let (h, _) = one_geometry(Geometry::Polyline(Polyline::rectangle(a, b)));
+    assert!(!editable(&h, "角の半径"));
+}
+
+/// 半径が違えば「（複数）」。触っただけでは変わらず、打つとそろう。
+#[test]
+fn uneven_corners_say_so_and_can_be_made_even() {
+    let round = |low: f64, high: f64| {
+        let quarter = std::f64::consts::FRAC_PI_8.tan();
+        let v = |x, y, bulge| PolyVertex::new(Point2::new(x, y), bulge);
+        let vertices = vec![
+            v(0.0, 0.0, 0.0),
+            v(100.0 - low, 0.0, quarter),
+            v(100.0, low, 0.0),
+            v(100.0, 60.0 - high, quarter),
+            v(100.0 - high, 60.0, 0.0),
+            v(0.0, 60.0, 0.0),
+        ];
+        Geometry::Polyline(Polyline::with_bulges(vertices, true))
+    };
+    let (mut h, id) = one_geometry(round(10.0, 20.0));
+    let depth = undo_depth(&h);
+    assert_eq!(field_value(&h, "角の半径"), MIXED);
+    click_field(&mut h, "角の半径");
+    press(&mut h, egui::Key::Enter);
+    let at = drag_field(&mut h, "角の半径", 10.0, 3);
+    release(&mut h, at);
+    assert_eq!(undo_depth(&h), depth);
+    enter_value(&mut h, "角の半径", "15");
+    let (Geometry::Polyline(now), Geometry::Polyline(even)) = (geom_of(&h, id), round(15.0, 15.0))
+    else {
+        panic!("ポリライン");
+    };
+    let mut pairs = now.points().zip(even.points());
+    assert!(pairs.all(|(a, b)| a.eq_tol(b)), "{now:?}");
+    assert_eq!(field_value(&h, "角の半径"), "15.0000");
 }
 
 /// 「閉じ」を外すと先頭へ戻る円弧の区間が無くなるときは、そう断る（閉じ直しても直線になる）。

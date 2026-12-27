@@ -825,10 +825,9 @@ fn an_edge_grip_moves_the_side_of_a_rectangle() {
     );
 }
 
-/// 円弧の隣の辺を掴んだときの断り（`EDGE_BESIDE_AN_ARC`）のとおり STRETCH で角ごと囲むと、角の丸みを
-/// 保ったまま幅が変わる。
+/// 角丸の矩形の右側を STRETCH で角ごと囲むと、角の丸みを保ったまま幅が変わる。
 #[test]
-fn stretch_widens_a_rounded_rectangle_as_the_caution_says() {
+fn stretch_widens_a_rounded_rectangle() {
     let rounded = |width| {
         let shape = Polyline::rounded_rectangle(p(0.0, 0.0), p(width, 20.0), 3.0);
         Geometry::Polyline(shape.expect("丸められる"))

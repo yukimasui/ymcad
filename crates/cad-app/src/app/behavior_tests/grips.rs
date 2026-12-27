@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use cad_core::command::AddEntities;
 use cad_core::geom::tolerance::eq_len;
-use cad_core::geom::{Line, Point2, Polyline};
-use cad_core::{Entity, EntityId, Geometry, LayerId};
+use cad_core::geom::{Line, Point2, PolyVertex, Polyline};
+use cad_core::{DimShape, DimStyle, Dimension, Entity, EntityId, Geometry, LayerId};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
@@ -499,12 +499,61 @@ fn dragging_a_corner_of_four_lines_moves_both_lines() {
     assert_pt(line_of(&h, ids[1]).a, p(200.0, 100.0), "Undo 1 回で戻る");
 }
 
-/// 角丸の矩形の辺を掴むと、角の円弧がゆがむことと、幅を変える方法を 1 行だけ添える。
-/// ふつうの矩形の辺と、角丸の矩形の頂点では出さない。
+/// 角丸の矩形の辺を引くと、角の形はそのままで幅が変わる。測っている寸法も付いてくる。角どうしがぶつかる
+/// 所までは縮められない。
 #[test]
-fn holding_an_edge_beside_an_arc_says_how_to_change_the_width() {
-    let (a, b) = (p(100.0, 100.0), p(200.0, 160.0));
-    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+fn moving_an_edge_of_a_rounded_rectangle_keeps_its_corners() {
+    let rounded = |right| {
+        let shape = Polyline::rounded_rectangle(p(100.0, 100.0), p(right, 160.0), 10.0);
+        Geometry::Polyline(shape.expect("丸められる"))
+    };
+    let dim = |shape| Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())));
+    let mut h = app();
+    hover(&mut h, P1);
+    let id = add_geom(&mut h, rounded(200.0));
+    let width = add_geom(
+        &mut h,
+        dim(DimShape::Linear {
+            a: p(100.0, 160.0),
+            b: p(200.0, 160.0),
+            angle: None,
+            line_at: p(100.0, 200.0),
+        }),
+    );
+    let radius = add_geom(
+        &mut h,
+        dim(DimShape::Radius {
+            center: p(190.0, 110.0),
+            on: p(200.0, 110.0),
+        }),
+    );
+    h.state_mut().session.selection.insert(id);
+    settle(&mut h);
+    let value = |h: &Harness<'_, CadApp>, id| match geom_of(h, id) {
+        Geometry::Dimension(d) => d.value_text(),
+        other => panic!("寸法: {other:?}"),
+    };
+
+    let edge = screen(&h, p(200.0, 130.0));
+    click(&mut h, edge);
+    assert!(gripping(&h));
+    let inside = screen(&h, p(110.0, 130.0));
+    hover(&mut h, inside);
+    click(&mut h, inside);
+    assert!(gripping(&h), "角どうしがぶつかる所では決まらない");
+    assert_eq!(geom_of(&h, id), rounded(200.0));
+    type_text(&mut h, "@50,0");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(geom_of(&h, id), rounded(250.0));
+    assert_eq!(
+        (value(&h, width).as_str(), value(&h, radius).as_str()),
+        ("150", "R10")
+    );
+}
+
+/// 動かすと隣の円弧の形も変わる辺（長円）を掴んだときだけ、そう断る。
+#[test]
+fn holding_an_edge_that_bends_an_arc_says_so() {
     let cautions = |shape: Polyline, at: Point2| {
         let mut h = app();
         hover(&mut h, P1);
@@ -518,11 +567,18 @@ fn holding_an_edge_beside_an_arc_says_how_to_change_the_width() {
         let lines = h.state().session.cmdline.history();
         lines.filter(|l| l.text == EDGE_BESIDE_AN_ARC).count()
     };
-    assert_eq!(cautions(rounded.clone(), p(200.0, 130.0)), 1, "右の辺");
-    assert_eq!(cautions(rounded.clone(), p(150.0, 100.0)), 1, "最初の辺");
-    assert_eq!(cautions(rounded, p(200.0, 110.0)), 0, "頂点");
-    let sharp = Polyline::rectangle(a, b);
-    assert_eq!(cautions(sharp, p(200.0, 130.0)), 0, "ふつうの矩形");
+    let slot = [
+        PolyVertex::from(p(100.0, 100.0)),
+        PolyVertex::new(p(200.0, 100.0), 1.0),
+        PolyVertex::from(p(200.0, 160.0)),
+        PolyVertex::new(p(100.0, 160.0), 1.0),
+    ];
+    let slot = Polyline::with_bulges(slot.to_vec(), true);
+    assert_eq!(cautions(slot.clone(), p(150.0, 100.0)), 1, "長円の辺");
+    assert_eq!(cautions(slot, p(200.0, 100.0)), 0, "頂点");
+    let (a, b) = (p(100.0, 100.0), p(200.0, 160.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    assert_eq!(cautions(rounded, p(200.0, 130.0)), 0, "角丸の矩形");
 }
 
 /// ポリラインの矩形の右の辺の中点を掴んで右へ動かすと、矩形の幅が変わる（頂点の数は 4 のまま）。

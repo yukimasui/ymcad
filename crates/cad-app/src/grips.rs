@@ -25,7 +25,9 @@
 //! 浮動小数点の誤差で元とわずかに違う形になり、「動かしていないのに履歴が 1 件増える」ことになるため。
 
 use cad_core::geom::tolerance::eq_angle;
-use cad_core::geom::{Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2};
+use cad_core::geom::{
+    rounded, Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2,
+};
 use cad_core::{DimShape, Dimension, EntityId, Geometry, GroupId};
 
 pub mod shown;
@@ -152,6 +154,8 @@ pub enum GripError {
     Collinear,
     /// 円弧の両端が重なる（1 周の円弧になってしまう）。
     ArcEndsMeet,
+    /// 角丸の角どうしがぶつかる。
+    CornersMeet,
     /// その他、図形として成り立たない（[`Geometry::validate`] の理由）。
     Invalid(String),
 }
@@ -167,6 +171,7 @@ impl GripError {
             Self::ZeroRadius => "半径が 0 になります".to_owned(),
             Self::Collinear => "3 点が一直線に並ぶため円弧になりません".to_owned(),
             Self::ArcEndsMeet => "円弧の端点が重なります".to_owned(),
+            Self::CornersMeet => "角の円弧どうしがぶつかります".to_owned(),
             Self::Invalid(why) => why.clone(),
         }
     }
@@ -313,26 +318,13 @@ pub fn tracks(handle: Handle) -> bool {
     !matches!(handle, Handle::CircleQuadrant(_))
 }
 
-/// `handle` が直線の辺の中点で、隣が円弧の区間か。
-///
-/// 辺を動かしても隣の区間のふくらみは変わらないので、角丸の矩形では角の円弧が弦に合わせて
-/// ゆがむ（幅は変わるが、角の丸みは崩れる）。
+/// `handle` が直線の辺の中点で、動かすと隣の円弧の形が変わるか（長円の辺など。角丸の角は変わらない）。
 #[must_use]
 pub fn bends_a_neighbor(geom: &Geometry, handle: Handle) -> bool {
     let (Geometry::Polyline(p), Handle::Edge(i)) = (geom, handle) else {
         return false;
     };
-    let is_arc = |j: usize| matches!(p.segments().nth(j), Some(Segment::Arc(_)));
-    let before = match i.checked_sub(1) {
-        Some(j) => Some(j),
-        None => p.closed.then(|| p.segment_count().saturating_sub(1)),
-    };
-    let after = if p.closed {
-        (i + 1) % p.segment_count().max(1)
-    } else {
-        i + 1
-    };
-    before.is_some_and(is_arc) || is_arc(after)
+    rounded::bends_beside(p, i)
 }
 
 /// グリップ `handle` の点が `to` へ行くように形を変えた結果。
@@ -373,14 +365,9 @@ pub fn apply(geom: &Geometry, handle: Handle, to: Point2) -> Result<Geometry, Gr
             moved.vertices[i].point = to;
             polyline(moved)?
         }
-        // 辺の両端の頂点を同じだけ動かす（辺の平行移動。頂点の数は変えない。ADR-0040）。
+        // 辺の平行移動。頂点の数は変えない（ADR-0040）。角丸の角は円弧ごと動く（ADR-0094）。
         (Geometry::Polyline(p), Handle::Edge(i)) => {
-            let d = to - from;
-            let mut moved = p.clone();
-            let n = moved.vertices.len();
-            moved.vertices[i].point += d;
-            moved.vertices[(i + 1) % n].point += d;
-            polyline(moved)?
+            polyline(rounded::move_edge(p, i, to - from).ok_or(GripError::CornersMeet)?)?
         }
         // 両端の頂点はそのままで、`to` を通る弧にする。弦の上まで引けば直線になる。
         (Geometry::Polyline(p), Handle::Bulge(i)) => {
