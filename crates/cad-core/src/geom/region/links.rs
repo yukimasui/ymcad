@@ -1,6 +1,6 @@
 //! 開いた端から、いちばん近い相手へのつなぎ。
 
-use std::cell::{Cell, LazyCell};
+use std::cell::{Cell, OnceCell};
 
 use super::{overlaps, Curve, Gap, Lines};
 use crate::geom::trim::meet::{along, is_on, Blade};
@@ -17,6 +17,9 @@ const FEW: usize = 64;
 
 /// 端から線を伝って戻るときに、たどる本数の上限。
 const CHAIN: usize = 64;
+
+/// [`near`] が返すつなぎの数の上限。
+const MOST_NEAR: usize = 16;
 
 /// 開いた端 1 つのつなぎ。
 #[derive(Clone, Copy, Debug)]
@@ -49,7 +52,7 @@ pub(super) fn find(index: &Lines) -> Vec<Link> {
             // 重なった線の端は、代表の 1 本だけから探す。
             if around.as_ref().is_some_and(|a| a.is_loose() && a.leads) {
                 let is_loose = |j: usize, side: usize| loose[j][side];
-                links.extend(nearest(index, &is_loose, i, s, side, f64::INFINITY));
+                links.extend(nearest(index, &is_loose, i, s, side));
             }
         }
     }
@@ -133,13 +136,34 @@ fn runs_along(index: &Lines, i: usize, j: usize, p: Point2) -> bool {
     starts_here(a) && starts_here(b) && [s.start(), s.midpoint(), s.end()].iter().all(on_long)
 }
 
-/// 開いていると分かっている `own` 番の線の `side` 側（0 = 始点）の端から、幅 `limit` までのつなぎ。図面の線だけを見る。
-pub(super) fn near(index: &Lines, own: usize, side: usize, limit: f64) -> Option<Link> {
+/// 開いていると分かっている `own` 番の線の `side` 側（0 = 始点）の端から、幅 `limit` までのつなぎを、相手の線ごとに。
+/// 近いものから [`MOST_NEAR`] 本まで、短い順。図面の線だけを見る。`is_ahead` … 相手の点と幅から、相手にしてよいか。
+pub(super) fn near(
+    index: &Lines,
+    own: usize,
+    side: usize,
+    limit: f64,
+    is_ahead: &dyn Fn(Point2, f64) -> bool,
+) -> Vec<Link> {
     let Blade::Segment(s) = &index.curves[own].blade else {
-        return None;
+        return Vec::new();
     };
     let is_loose = |j: usize, side: usize| is_loose(index, j, side);
-    nearest(index, &is_loose, own, s, side, limit)
+    let end = OpenEnd::new(index, &is_loose, own, s, side);
+    let mut found: Vec<Link> = Vec::new();
+    let mut consider = |j: usize| {
+        let link = end.link_to(j, |to, length| length <= limit && is_ahead(to, length))?;
+        let after = found.partition_point(|l| l.length <= link.length);
+        found.insert(after, link);
+        found.truncate(MOST_NEAR);
+        // そろったら、いちばん遠いものより先は見ない。
+        found.get(MOST_NEAR - 1).map(|l| l.length)
+    };
+    index.xlines.iter().for_each(|j| {
+        consider(*j);
+    });
+    index.tree.nearest_within(end.from, limit, consider);
+    found
 }
 
 /// `i` 番の線の `side` 側（0 = 始点）の端に、ほかの線が届いていないか。
@@ -161,27 +185,72 @@ fn nearest(
     own: usize,
     s: &Segment,
     side: usize,
-    limit: f64,
 ) -> Option<Link> {
-    let from = [s.start(), s.end()][side];
-    let join = index.join;
-    // 近くに何も無い端では、たどらない。
-    let chain = LazyCell::new(|| chain(index, own, 1 - side));
+    let end = OpenEnd::new(index, is_loose, own, s, side);
     let mut best: Option<Link> = None;
     let mut consider = |j: usize| {
-        if j == own {
+        let link = end.link_to(j, |_, _| true)?;
+        if best.is_none_or(|b| link.length < b.length) {
+            best = Some(link);
+        }
+        Some(link.length)
+    };
+    index.xlines.iter().for_each(|j| {
+        consider(*j);
+    });
+    index.tree.nearest(end.from, consider);
+    best
+}
+
+/// どこへも続いていない端。
+struct OpenEnd<'a> {
+    index: &'a Lines,
+    is_loose: &'a dyn Fn(usize, usize) -> bool,
+    own: usize,
+    s: &'a Segment,
+    side: usize,
+    from: Point2,
+    /// 端から線を伝って行ける相手（[`chain`]）。近くに何も無い端では、たどらない。
+    chain: OnceCell<Vec<(usize, Point2, f64)>>,
+}
+
+impl<'a> OpenEnd<'a> {
+    fn new(
+        index: &'a Lines,
+        is_loose: &'a dyn Fn(usize, usize) -> bool,
+        own: usize,
+        s: &'a Segment,
+        side: usize,
+    ) -> Self {
+        Self {
+            index,
+            is_loose,
+            own,
+            s,
+            side,
+            from: [s.start(), s.end()][side],
+            chain: OnceCell::new(),
+        }
+    }
+
+    /// `j` 番の線へのつなぎ。相手にならなければ `None`。
+    ///
+    /// `accepts` … 相手の点と幅から、相手にしてよいか。残りの調べは重いので、先に聞く。
+    fn link_to(&self, j: usize, accepts: impl Fn(Point2, f64) -> bool) -> Option<Link> {
+        let (index, from, join) = (self.index, self.from, self.index.join);
+        if j == self.own {
             return None;
         }
         let other = &index.curves[j];
         let to = other.closest_point(from);
         let length = from.dist(to);
-        if length <= join || length > limit {
-            // 自分と同じ所を走る線か、遠い線。
+        if length <= join || !accepts(to, length) {
+            // 自分と同じ所を走る線か、相手にしない線。
             return None;
         }
         let is_loose_end = other.ends().is_some_and(|ends| {
             let mut ends = ends.iter().enumerate();
-            ends.any(|(side, e)| e.dist(to) <= join && is_loose(j, side))
+            ends.any(|(side, e)| e.dist(to) <= join && (self.is_loose)(j, side))
         });
         if !is_loose_end {
             // 円と円弧は 2 つに割ってある。片方だけを見ると、割る所の向きで答えが変わる。
@@ -191,32 +260,26 @@ fn nearest(
             if parts.clone().any(is_nearer) {
                 return None;
             }
+            let chain = self
+                .chain
+                .get_or_init(|| chain(index, self.own, 1 - self.side));
             let detour = parts
                 .map(|k| {
                     let by_chain = chain
                         .iter()
                         .filter(|(c, _, _)| *c == k)
                         .map(|(_, entry, path)| path + entry.dist(to));
-                    by_chain.fold(over_crossing(s, from, &index.curves[k], to, join), f64::min)
+                    let crossing = over_crossing(self.s, from, &index.curves[k], to, join);
+                    by_chain.fold(crossing, f64::min)
                 })
                 .fold(f64::INFINITY, f64::min);
             if detour < DETOUR * length {
                 return None;
             }
         }
-        if best.is_none_or(|b| length < b.length) {
-            best = Some(Link {
-                gap: Gap { from, to },
-                length,
-            });
-        }
-        Some(length)
-    };
-    index.xlines.iter().for_each(|j| {
-        consider(*j);
-    });
-    index.tree.nearest_within(from, limit, consider);
-    best
+        let gap = Gap { from, to };
+        Some(Link { gap, length })
+    }
 }
 
 /// 端 `from` から線 `s` を戻り、`other` との交点で乗り換えて `to` へ行く道のり。交わらなければ無限大。

@@ -16,7 +16,7 @@ use super::super::ring::Ring;
 use super::super::Gap;
 use super::{Finder, Walk};
 use crate::geom::tolerance::NEAR_MISS_RATIO;
-use crate::geom::{Aabb, Vec2};
+use crate::geom::{Aabb, Point2, Vec2};
 
 /// 端どうしでつながった線の長さが、すき間とみなす幅のこの倍（囲まれた所の差し渡しの 1/20）より短ければ、間仕切りとは
 /// みなさない。短い印や、破線を 1 本ずつ描いたもの。
@@ -29,16 +29,9 @@ const LEAST_AHEAD: f64 = 0.5;
 struct Bridge {
     /// すき間の両がわの散歩。
     walks: [usize; 2],
+    /// 相手も線の端なら、両がわの節の番号。向かい合った 2 つの端のすき間を、両方の端から 2 つに数えないために使う。
+    ends: Option<(usize, usize)>,
     gap: Gap,
-}
-
-/// 1 回探す間に覚えておくこと。
-#[derive(Default)]
-struct Seen {
-    /// すき間のある端の、節の番号の組。向かい合った 2 つの端のすき間を、両方の端から 2 つに数えない。
-    ends: HashSet<(usize, usize)>,
-    /// 端の開いた線か。
-    loose: HashMap<usize, bool>,
 }
 
 impl Finder<'_> {
@@ -54,7 +47,8 @@ impl Finder<'_> {
     pub(super) fn near_misses(&mut self, outer: &Ring) -> Vec<Gap> {
         let limit = NEAR_MISS_RATIO * outer.bounds.size().len();
         let mut bridges = Vec::new();
-        let mut seen = Seen::default();
+        // 端の開いた線か。
+        let mut loose = HashMap::new();
         for own in 0..self.visited.len() {
             if !self.visited[own] {
                 continue;
@@ -68,47 +62,61 @@ impl Finder<'_> {
             }
             let rings = rings.clone();
             for end in &rings.dead_ends {
-                bridges.extend(self.bridge_from(*end, own, limit, &mut seen));
+                bridges.push(self.bridges_from(*end, own, limit, &mut loose));
             }
         }
-        let mut gaps = on_loops(bridges);
+        let mut gaps = choose(&bridges);
         gaps.sort_by(|a, b| b.width().total_cmp(&a.width()));
         gaps
     }
 
-    /// 散歩 `own` の行き止まり `end` の先にある、短いすき間。
-    fn bridge_from(
+    /// 散歩 `own` の行き止まり `end` の先にある、短いすき間。相手の散歩ごとに、いちばん狭いもの。狭い順。
+    ///
+    /// いちばん近いものだけでは足りない。すぐ横に柱があると、その角のほうが、先の壁より近いことがある。
+    fn bridges_from(
         &mut self,
         end: Step,
         own: usize,
         limit: f64,
-        seen: &mut Seen,
-    ) -> Option<Bridge> {
+        loose: &mut HashMap<usize, bool>,
+    ) -> Vec<Bridge> {
         let lines = self.lines;
         let side = usize::from(end.forward);
+        let mut bridges: Vec<Bridge> = Vec::new();
+        let (Some(back), Some(node)) = (self.back(end), self.target(end)) else {
+            return bridges;
+        };
         if links::run_length(lines, end.curve, side) < LEAST_RUN * limit {
-            return None;
+            return bridges;
         }
-        let gap = links::near(lines, end.curve, side, limit)?.gap;
-        let across = (gap.to - gap.from).normalized()?;
-        let ahead = -self.heading(self.back(end)?);
-        if ahead.dot(across) < LEAST_AHEAD || self.is_beside(end.curve, limit, &mut seen.loose) {
-            return None;
+        let from = self.net.place(node);
+        let ahead = -self.heading(back);
+        let is_ahead = |to: Point2, length: f64| ahead.dot(to - from) >= LEAST_AHEAD * length;
+        let near = links::near(lines, end.curve, side, limit, &is_ahead);
+        if near.is_empty() || self.is_beside(end.curve, limit, loose) {
+            return bridges;
         }
-        let to = self.facing_at(gap, -across)?;
-        let nodes = (self.target(end)?, self.source(to));
-        // 節は、つながる幅の中でまとめてあるので、線の端から少しずれていてよい。
-        let is_end = self.net.place(nodes.1).dist(gap.to) <= 4.0 * lines.join;
-        if is_end
-            && !seen
-                .ends
-                .insert((nodes.0.min(nodes.1), nodes.0.max(nodes.1)))
-        {
-            return None;
+        for link in near {
+            let gap = link.gap;
+            let to = (gap.from - gap.to).normalized();
+            let to = to.and_then(|side| self.facing_at(gap, side));
+            let Some((to, walk)) = to.and_then(|to| Some((to, self.walk_through(to)?))) else {
+                continue;
+            };
+            let is_here = self.visited.get(walk).is_some_and(|v| *v);
+            if !is_here || bridges.iter().any(|b| b.walks[1] == walk) {
+                continue;
+            }
+            let other = self.source(to);
+            // 節は、つながる幅の中でまとめてあるので、線の端から少しずれていてよい。
+            let is_end = self.net.place(other).dist(gap.to) <= 4.0 * lines.join;
+            bridges.push(Bridge {
+                walks: [own, walk],
+                ends: is_end.then_some((node.min(other), node.max(other))),
+                gap,
+            });
         }
-        let walks = [own, self.walk_through(to)?];
-        self.visited.get(walks[1]).filter(|v| **v)?;
-        Some(Bridge { walks, gap })
+        bridges
     }
 
     /// 線 `curve` が、壁のすぐそばに沿っているか。手すりのような線で、つないでも所を細く切り取るだけ。
@@ -146,20 +154,57 @@ impl Finder<'_> {
     }
 }
 
-/// 輪の上にあるすき間。先が行き止まりになるものを、無くなるまで外す。
-fn on_loops(bridges: Vec<Bridge>) -> Vec<Gap> {
+/// 端ごとに 1 つまで選んだ、輪の上にあるすき間。`ends` … 端ごとの、すき間の候補。狭い順。
+///
+/// まず、どの端もいちばん狭いものを試す。それで輪にならない端だけ、ほかの候補も試す。
+fn choose(ends: &[Vec<Bridge>]) -> Vec<Gap> {
+    let mut chosen: Vec<&Bridge> = ends.iter().filter_map(|b| b.first()).collect();
+    let mut kept = on_loops(&chosen);
+    let has_more = ends.iter().any(|b| b.len() > 1);
+    if has_more && kept.contains(&false) {
+        let mut was_kept = kept.iter();
+        let tried = ends.iter().filter(|b| !b.is_empty()).map(|all| {
+            let is_kept = was_kept.next().is_some_and(|k| *k);
+            if is_kept {
+                &all[..1]
+            } else {
+                &all[..]
+            }
+        });
+        let tried: Vec<&[Bridge]> = tried.collect();
+        let pool: Vec<&Bridge> = tried.iter().copied().flatten().collect();
+        let mut on_loop = on_loops(&pool).into_iter();
+        let narrowest = tried.iter().filter_map(|all| {
+            let on_loop: Vec<bool> = on_loop.by_ref().take(all.len()).collect();
+            all.iter().zip(on_loop).find(|(_, k)| *k).map(|(b, _)| b)
+        });
+        chosen = narrowest.collect();
+        kept = on_loops(&chosen);
+    }
+    let mut told = HashSet::new();
+    let kept = chosen.into_iter().zip(kept).filter(|(_, kept)| *kept);
+    let once = kept.filter(|(b, _)| b.ends.is_none_or(|e| told.insert(e)));
+    once.map(|(b, _)| b.gap).collect()
+}
+
+/// それぞれのすき間が、輪の上にあるか。先が行き止まりになるものを、無くなるまで外す。同じ 2 つの端の間のものは、
+/// 1 つとみなす。
+fn on_loops(bridges: &[&Bridge]) -> Vec<bool> {
+    let mut first: HashMap<(usize, usize), usize> = HashMap::new();
+    let same: Vec<usize> = bridges
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b.ends.map_or(i, |e| *first.entry(e).or_insert(i)))
+        .collect();
     let mut at: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, bridge) in bridges.iter().enumerate() {
+    for (i, bridge) in bridges.iter().enumerate().filter(|(i, _)| same[*i] == *i) {
         for walk in bridge.walks {
             at.entry(walk).or_default().push(i);
         }
     }
     let mut ways: HashMap<usize, usize> = at.iter().map(|(w, all)| (*w, all.len())).collect();
-    let mut dead: Vec<usize> = ways
-        .iter()
-        .filter(|(_, n)| **n == 1)
-        .map(|(w, _)| *w)
-        .collect();
+    let single = ways.iter().filter(|(_, n)| **n == 1);
+    let mut dead: Vec<usize> = single.map(|(w, _)| *w).collect();
     let mut is_kept = vec![true; bridges.len()];
     while let Some(walk) = dead.pop() {
         let Some(last) = at[&walk].iter().copied().find(|i| is_kept[*i]) else {
@@ -174,6 +219,5 @@ fn on_loops(bridges: Vec<Bridge>) -> Vec<Gap> {
             }
         }
     }
-    let kept = bridges.into_iter().zip(is_kept).filter(|(_, kept)| *kept);
-    kept.map(|(b, _)| b.gap).collect()
+    same.into_iter().map(|i| is_kept[i]).collect()
 }

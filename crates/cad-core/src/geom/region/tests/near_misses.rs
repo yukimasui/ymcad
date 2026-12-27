@@ -143,6 +143,21 @@ fn a_partition_made_of_several_lines() {
     assert_widths(&thick(3000.0), (500.0, 1000.0), &[]);
 }
 
+/// 横のもののほうが近くても、向いている先の壁までのすき間を言う。
+#[test]
+fn something_beside_the_end_does_not_hide_the_gap() {
+    let wall = |x: f64| line(x, 0.0, x, 2980.0);
+    let pillar = [room(), wall(1500.0), rect(1515.0, 2800.0, 1800.0, 2990.0)];
+    assert_widths(&pillar, (500.0, 1000.0), &[20.0]);
+    let round = [room(), wall(1500.0), circle(1615.0, 2980.0, 100.0)];
+    assert_widths(&round, (500.0, 1000.0), &[20.0]);
+    assert_widths(
+        &[room(), wall(1500.0), wall(1515.0)],
+        (500.0, 1000.0),
+        &[20.0, 20.0],
+    );
+}
+
 /// 直しても所が分かれない線と、わざと離して描いた線では、何も言わない。
 #[test]
 fn lines_drawn_apart_on_purpose_are_not_told() {
