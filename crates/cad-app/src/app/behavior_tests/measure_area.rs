@@ -283,6 +283,28 @@ fn a_room_not_added_yet_is_not_taken_off_with_its_neighbour() {
         .is_some_and(|a| a.ends_with(" 合計 16000")));
 }
 
+/// 部屋を 1 つだけ足したときは、建物の輪郭ごとは引けない。足していない部屋の分まで減る。
+#[test]
+fn a_building_with_a_room_not_added_is_not_taken_off_whole() {
+    let rect = |a, b| Geometry::Polyline(Polyline::rectangle(a, b));
+    let yard = rect(p(100.0, 100.0), p(300.0, 200.0));
+    let house = rect(p(150.0, 130.0), p(250.0, 170.0));
+    let mut h = with([yard, house, wall(200.0, 130.0, 200.0, 170.0)]);
+    run(&mut h, "AA");
+    click_at(&mut h, p(120.0, 120.0));
+    click_at(&mut h, p(175.0, 150.0));
+    let told = answers(&h);
+    shift_click_at(&mut h, p(150.0, 140.0));
+    let error = errors(&h).pop();
+    assert!(error.is_some_and(|e| e.starts_with("足していない所も入っています")));
+    assert_eq!(answers(&h), told, "合計は減らない");
+    // もう 1 つの部屋も足せば引ける。
+    click_at(&mut h, p(225.0, 150.0));
+    shift_click_at(&mut h, p(150.0, 140.0));
+    let last = answers(&h).pop();
+    assert!(last.is_some_and(|a| a.ends_with(" 合計 16000")));
+}
+
 /// 原点から遠くても、中と輪郭で同じ部屋を 2 度足さない。壁が突き当たる所の丸めで、面積がわずかにずれる。
 #[test]
 fn a_room_far_from_the_origin_is_not_counted_twice() {
