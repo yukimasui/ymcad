@@ -11,6 +11,8 @@ use crate::geom::{Aabb, Point2, Vec2};
 ///
 /// 中身を展開しないので、図形の多い図面でもメモリを使わない。向きの違う置き方が何十万もあるときだけ、残りは
 /// 入れ子を囲む四角ごと回して囲むので、大きめになる。
+///
+/// 反転を重ねた中の文字は、わずかにずれる（最大で対角の 0.55%）。
 pub(crate) fn bbox_without_expanding<'e>(
     entities: impl Iterator<Item = &'e Entity>,
     defs: &DefinitionTable,

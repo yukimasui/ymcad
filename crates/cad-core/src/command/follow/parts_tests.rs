@@ -6,11 +6,13 @@ use super::tests::{length, line, p};
 use super::*;
 use crate::command::{
     AddEntities, DefineComponent, EnterDefinitionEdit, ExitDefinitionEdit, MoveEntities,
-    SetDefinitionContents,
+    SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
 };
-use crate::component::{shown_bbox, Instance, Placement, MAX_SHOWN};
+use crate::component::{shown_bbox, Instance, ParamDecl, Placement, MAX_SHOWN};
 use crate::entity::Entity;
+use crate::expr::Value;
 use crate::layer::LayerId;
+use crate::snap::test_util::Lcg;
 use crate::text::Text;
 
 fn define(doc: &mut Document, name: &str, contents: Vec<Geometry>) -> DefinitionId {
@@ -181,4 +183,162 @@ fn leaving_a_frame_does_not_open_its_contents() {
     assert_eq!(doc.entities().get(on).unwrap().geom, dim);
     assert_eq!(left_behind.load(Ordering::Relaxed), 0);
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+/// 軽い部品の中に重い部品を入れて編集を終え、枠だけになっても、中身に付けた寸法は動かず、置いていかれたとも
+/// 言わない。同じ部品をほかに置いてある所も同じ。
+#[test]
+fn putting_a_huge_part_into_a_light_one_leaves_its_dimensions_alone() {
+    let mut doc = Document::new();
+    let id = million(&mut doc);
+    let ten = (0..10).map(|n| put(id, p(0.0, f64::from(n) * 5_000_000.0)));
+    let heavy = define(&mut doc, "重い", ten.collect());
+    let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+    let light = define(&mut doc, "軽い", vec![line(a, b)]);
+    let other = Vec2::new(0.0, 500.0);
+    let parts = add(&mut doc, vec![put(light, a), put(light, a + other)]);
+    let dim = length(a, b, p(0.0, -20.0));
+    let dims = vec![dim.clone(), dim.translated(other)];
+    let on = add(&mut doc, dims.clone());
+
+    let entrance = (parts[0], doc.entities().get(parts[0]).unwrap().clone());
+    let enter = EnterDefinitionEdit::new("TEST", parts[0]);
+    doc.apply(Box::new(enter)).unwrap();
+    let mut members = vec![doc.entities().ids().last().unwrap()];
+    members.extend(add(&mut doc, vec![put(heavy, p(200.0, 100.0))]));
+    let exit = ExitDefinitionEdit::new("TEST", entrance, members, vec![Some(0), None]);
+    let cmd = FollowDimensions::new(Box::new(exit));
+    let left_behind = cmd.left();
+    doc.apply(Box::new(cmd)).unwrap();
+    for (id, dim) in on.iter().zip(&dims) {
+        assert_eq!(&doc.entities().get(*id).unwrap().geom, dim);
+    }
+    assert_eq!(left_behind.load(Ordering::Relaxed), 0);
+}
+
+/// 値を上書きした配置でも同じ。編集中に動いた寸法は、入る前の形と比べるので、別に確かめる。
+#[test]
+fn a_moved_dimension_on_an_overridden_part_that_became_a_frame_is_not_left_behind() {
+    let mut doc = Document::new();
+    let id = million(&mut doc);
+    let ten = (0..10).map(|n| put(id, p(0.0, f64::from(n) * 5_000_000.0)));
+    let heavy = define(&mut doc, "重い", ten.collect());
+    let (a, b) = (p(0.0, 0.0), p(100.0, 0.0));
+    let light = define(&mut doc, "軽い", vec![line(a, b)]);
+    let params = vec![ParamDecl::number("幅", 1.0)];
+    doc.apply(Box::new(SetDefinitionParams::new("TEST", light, params)))
+        .unwrap();
+    let part = add(&mut doc, vec![put(light, a)])[0];
+    let set = SetInstanceOverride::set("TEST", part, "幅", Value::Number(2.0));
+    doc.apply(Box::new(set)).unwrap();
+    let on = add(&mut doc, vec![length(a, b, p(0.0, -20.0))])[0];
+    let Geometry::Dimension(before) = doc.entities().get(on).unwrap().geom.clone() else {
+        panic!("寸法のはず");
+    };
+
+    let entrance = (part, doc.entities().get(part).unwrap().clone());
+    doc.apply(Box::new(EnterDefinitionEdit::new("TEST", part)))
+        .unwrap();
+    let mut members = vec![doc.entities().ids().last().unwrap()];
+    let by = Vec2::new(30.0, 40.0);
+    let shift = MoveEntities::new("TEST", members.clone(), by);
+    doc.apply(Box::new(FollowDimensions::new(Box::new(shift))))
+        .unwrap();
+    let moved = doc.entities().get(on).unwrap().geom.clone();
+    assert!(
+        is_moved_by(&Geometry::Dimension(before.clone()), &moved, by),
+        "前提"
+    );
+    members.extend(add(&mut doc, vec![put(heavy, p(200.0, 100.0))]));
+    let exit = ExitDefinitionEdit::new("TEST", entrance, members, vec![Some(0), None])
+        .with_dimensions(vec![(on, *before)]);
+    let cmd = FollowDimensions::new(Box::new(exit));
+    let left_behind = cmd.left();
+    doc.apply(Box::new(cmd)).unwrap();
+    assert_eq!(doc.entities().get(on).unwrap().geom, moved);
+    assert_eq!(left_behind.load(Ordering::Relaxed), 0);
+}
+
+/// 中身の並びが変わる部品の、前と後の突き合わせ。索引を使っても、全部を順に見たときと同じ答えになる。
+#[test]
+fn matching_changed_contents_agrees_with_looking_at_everything() {
+    /// 全部を順に見る。
+    fn slowly(old: &Marks, new: &Marks) -> (Vec<(Point2, Option<Point2>)>, Vec<Circles>) {
+        let has = |p: Point2| new.points.iter().any(|(q, is_on)| *is_on && q.eq_tol(p));
+        let points = old.still_points().map(|p| (p, has(p).then_some(p)));
+        let circles = old.circles.iter().flatten().map(|old| {
+            let is_same = |(c, r): &&(Point2, f64)| c.eq_tol(old.0) && eq_len(*r, old.1);
+            let found = new.circles.iter().flatten().find(is_same);
+            // 計算の誤差だけの違いは、動いていないとみなす（`Change::add_circle`）。
+            (*old, found.map(|_| *old))
+        });
+        (points.collect(), circles.collect())
+    }
+
+    let mut rng = Lcg::new(114);
+    let (mut kept, mut gone) = (0, 0);
+    // 遠い所では、同じとみなす幅も広い。
+    for far in [0.0, 1000.0, 1.0e6, 1.0e9, 1.0e13] {
+        for _ in 0..200 {
+            let width = len_tolerance(far, far);
+            // 負の側では `-0.0` もできる。`0.0` と同じ場所として扱う。
+            let sign = if rng.next_f64(0.0, 1.0) < 0.5 {
+                -1.0
+            } else {
+                1.0
+            };
+            // 狭い格子に置いて、重なる点・許す幅の内と外・同じ中心の円をたくさん作る。
+            let mut at = |step: f64| {
+                // 半分は、ずらさずに置く。
+                let step = if rng.next_f64(0.0, 1.0) < 0.5 {
+                    step
+                } else {
+                    0.0
+                };
+                let mut one =
+                    || (rng.next_f64(0.0, 4.0).floor() + far) + rng.next_f64(-1.5, 1.5) * step;
+                p(one() * sign, one())
+            };
+            let mut marks = |step: f64| {
+                let mut marks = Marks::default();
+                for n in 0..12 {
+                    marks.points.push((at(step), n % 5 != 0));
+                    let (c, r) = (at(step), 1.0 + f64::from(n % 2));
+                    marks.circles.push((n % 4 != 0).then_some((c, r)));
+                }
+                marks
+            };
+            let (old, new) = (marks(0.0), marks(width));
+            let change = Change::between(&old, &new, false);
+            assert_eq!((change.points, change.circles), slowly(&old, &new), "{far}");
+            let (points, _) = slowly(&old, &new);
+            kept += points.iter().filter(|p| p.1.is_some()).count();
+            gone += points.iter().filter(|p| p.1.is_none()).count();
+        }
+    }
+    assert!(kept > 100 && gone > 100, "前提: {kept} / {gone}");
+}
+
+/// 線が 10 万本の部品の中身を変えても、寸法を合わせるために固まらない。
+#[test]
+fn changing_the_contents_of_a_large_part_is_quick() {
+    let mut doc = Document::new();
+    let at = |n: u32| p(f64::from(n % 1000) * 3.0, f64::from(n / 1000) * 3.0);
+    let lines = (0..100_000).map(|n| line(at(n), at(n) + Vec2::new(1.0, 1.0)));
+    let mut lines: Vec<_> = lines.collect();
+    let id = define(&mut doc, "部品", lines.clone());
+    add(&mut doc, vec![put(id, Point2::ORIGIN)]);
+    let dim = length(at(0), at(1), p(0.0, -5.0));
+    let on = add(&mut doc, vec![dim.clone()])[0];
+    lines.insert(0, line(p(-5.0, 0.0), p(-6.0, 0.0)));
+    let lines = lines.into_iter().map(entity).collect();
+    let edit = SetDefinitionContents::new("BEDIT", id, Point2::ORIGIN, lines);
+    let cmd = FollowDimensions::new(Box::new(edit));
+    let left_behind = cmd.left();
+    let start = Instant::now();
+    doc.apply(Box::new(cmd)).unwrap();
+    // 1 点ずつ全部と比べると、リリースビルドでも 40 秒ほどかかる計算。
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(doc.entities().get(on).unwrap().geom, dim);
+    assert_eq!(left_behind.load(Ordering::Relaxed), 0);
 }

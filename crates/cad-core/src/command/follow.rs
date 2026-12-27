@@ -385,6 +385,8 @@ struct Marks {
     corners: Vec<Option<Corner>>,
     /// 配置の中身。ばらばらの線でできた角を探すのに使う。
     parts: Vec<Geometry>,
+    /// 中身が多すぎて、代わりに枠を見ている配置か（ADR-0093）。
+    is_frame: bool,
 }
 
 impl Marks {
@@ -423,7 +425,8 @@ impl Marks {
                 }
             }
             Geometry::Instance(i) => {
-                let parts = resolve_within(i, defs.defs, defs.limit);
+                let (parts, is_frame) = resolve_within(i, defs.defs, defs.limit);
+                self.is_frame = is_frame;
                 self.add_parts(i.placement.origin, parts, defs);
             }
             Geometry::Xline(_)
@@ -477,9 +480,14 @@ type Circles = ((Point2, f64), Option<(Point2, f64)>);
 
 impl Change {
     /// `keeps_parts` は、点の並びが前と同じか。違えば、同じ場所に残っている点だけを、動かなかったとみなす。
+    ///
+    /// 片方だけが枠なら、どの点がどこへ行ったかは分からない。何も変わらなかったことにして、寸法を動かさない。
     fn between(old: &Marks, new: &Marks, keeps_parts: bool) -> Self {
         let sizes = |m: &Marks| (m.points.len(), m.circles.len(), m.parts.len());
         let mut change = Self::default();
+        if old.is_frame != new.is_frame {
+            return change;
+        }
         if keeps_parts && sizes(old) == sizes(new) {
             let points = || old.points.iter().zip(&new.points);
             let shift = points().next().map_or(Vec2::ZERO, |(o, n)| n.0 - o.0);
@@ -503,14 +511,19 @@ impl Change {
                 change.add(joint.at, joint.now(&|i| new.parts.get(i), lines));
             }
         } else {
-            let has = |p: Point2| new.points.iter().any(|(q, is_on)| *is_on && q.eq_tol(p));
+            // 1 点ずつ全部と比べると、中身が 10 万個の部品で何十秒もかかる。
+            let on_shapes = new.points.iter().filter(|(_, is_on)| *is_on);
+            let points = Spots::new(on_shapes.map(|(p, _)| *p).collect(), |p| *p);
+            let has = |p: Point2| points.near(p).any(|q| q.eq_tol(p));
             for p in old.still_points() {
                 change.points.push((p, has(p).then_some(p)));
             }
+            let circles = new.circles.iter().flatten().copied().collect();
+            let circles = Spots::new(circles, |(center, _)| *center);
             for circle in old.circles.iter().flatten() {
-                let is_same = |(c, r): &&(Point2, f64)| c.eq_tol(circle.0) && eq_len(*r, circle.1);
-                let same = new.circles.iter().flatten().find(is_same);
-                change.add_circle(*circle, same.copied());
+                let is_same = |(c, r): &(Point2, f64)| c.eq_tol(circle.0) && eq_len(*r, circle.1);
+                let is_kept = circles.near(circle.0).any(is_same);
+                change.circles.push((*circle, is_kept.then_some(*circle)));
             }
         }
         change
