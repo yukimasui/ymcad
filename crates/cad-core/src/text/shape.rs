@@ -217,8 +217,8 @@ impl Text {
     fn has_finite_extent(&self) -> bool {
         let mut extent = self.local_frame(&self.layout());
         let glyph = Vec2::new(self.height * self.width_factor, self.height);
-        extent.min = extent.min - glyph;
-        extent.max = extent.max + glyph;
+        extent.min -= glyph;
+        extent.max += glyph;
         let corners = extent.corners().map(|p| self.to_model(p));
         corners.iter().all(|p| p.x.is_finite() && p.y.is_finite())
     }
