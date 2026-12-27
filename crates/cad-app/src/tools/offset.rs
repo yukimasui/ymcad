@@ -11,7 +11,7 @@ use cad_core::geom::{OffsetCorner, Point2, Side};
 use cad_core::{CadError, EntityId, Geometry};
 
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
-use crate::cmdline::dimension::DimKind;
+use crate::cmdline::dimension::{DimKind, NEEDS_CURSOR};
 use crate::properties::fmt_short;
 
 /// 図形を選ぶ → 置く側を指す、を繰り返す。
@@ -185,7 +185,8 @@ impl OffsetTool {
         let sides: Vec<Side> = if fixed {
             self.sides.clone()
         } else {
-            let p = cursor.ok_or("カーソルを作図領域の上に置いて、置く側を決めてください")?;
+            let p =
+                cursor.ok_or_else(|| format!("{NEEDS_CURSOR}に置いて、置く側を決めてください"))?;
             shapes
                 .iter()
                 .map(|g| Side::toward(g, p))

@@ -912,6 +912,27 @@ mod tests {
         assert_eq!(live(BASE, BASE).angle_deg, None, "長さ 0 では向きが無い");
     }
 
+    /// カーソルが無くて断る文は、どれも [`NEEDS_CURSOR`] を含む。含まないと、断った数字が欄に残らない。
+    #[test]
+    fn refusals_for_want_of_a_cursor_say_so() {
+        for (kind, why) in [
+            (DimKind::LengthAngle, DimError::NoDirection),
+            (DimKind::Distance, DimError::NoDirection),
+            (DimKind::WidthHeight, DimError::NoCorner),
+        ] {
+            let text = kind.explain(why);
+            assert!(text.contains(NEEDS_CURSOR), "{kind:?}: {text}");
+        }
+        for why in [
+            DimError::BadLength,
+            DimError::BadAngle,
+            DimError::BadSize,
+            DimError::BehindAngle,
+        ] {
+            assert!(!why.message().contains(NEEDS_CURSOR), "{why:?}");
+        }
+    }
+
     #[test]
     fn formats_follow_the_status_bar() {
         assert_eq!(format_length(100.0), "100.0000");

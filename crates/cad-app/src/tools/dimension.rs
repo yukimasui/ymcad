@@ -17,7 +17,7 @@ use cad_core::{CadError, Command, Entity, EntityId, Geometry};
 
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::coord;
-use crate::cmdline::dimension::DimKind;
+use crate::cmdline::dimension::{DimKind, NEEDS_CURSOR};
 use crate::properties::fmt_short;
 use measure::{distance_of, line_up, resized, target_of, Chain, Target, Turn};
 
@@ -806,9 +806,9 @@ impl Tool for DimTool {
                 }
                 match ctx.cursor {
                     Some(at) => self.place_at(at, Some(d), ctx),
-                    None => StepOutcome::Reject(
-                        "カーソルを作図領域の上に置いて、寸法線を置く側を決めてください".to_owned(),
-                    ),
+                    None => StepOutcome::Reject(format!(
+                        "{NEEDS_CURSOR}に置いて、寸法線を置く側を決めてください"
+                    )),
                 }
             }
             (_, Number(_)) => {
