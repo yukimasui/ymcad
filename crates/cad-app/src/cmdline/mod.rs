@@ -636,6 +636,15 @@ impl CommandLine {
         self.recent_error = None;
     }
 
+    /// 時刻 `now` にカーソル横に出ているエラーか警告。
+    #[must_use]
+    pub fn error_beside_cursor(&self, now: f64) -> Option<&str> {
+        let recent = self.recent_error.as_ref();
+        let recent = recent.filter(|_| self.dynamic.frame_enabled)?;
+        dynamic::error_remaining(recent.shown_at.unwrap_or(now), now)?;
+        Some(&recent.text)
+    }
+
     /// いまの操作を断ったか（[`Self::dismiss_error`] の後に、エラーを出したか）。
     #[must_use]
     pub fn is_refused(&self) -> bool {

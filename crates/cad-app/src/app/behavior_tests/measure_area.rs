@@ -262,6 +262,27 @@ fn a_building_can_be_taken_off_once_its_rooms_are_added() {
         .is_some_and(|a| a.ends_with(" 合計 16000")));
 }
 
+/// 中庭（建物を抜いて測る）と、建物の部屋を 1 つだけ足したとき、まだ足していない隣の部屋は引けない。
+#[test]
+fn a_room_not_added_yet_is_not_taken_off_with_its_neighbour() {
+    let rect = |a, b| Geometry::Polyline(Polyline::rectangle(a, b));
+    let yard = rect(p(100.0, 100.0), p(300.0, 200.0));
+    let house = rect(p(150.0, 130.0), p(250.0, 170.0));
+    let mut h = with([yard, house, wall(200.0, 130.0, 200.0, 170.0)]);
+    run(&mut h, "AA");
+    click_at(&mut h, p(120.0, 120.0));
+    click_at(&mut h, p(175.0, 150.0));
+    let told = answers(&h);
+    shift_click_at(&mut h, p(225.0, 150.0));
+    let error = errors(&h).pop();
+    assert_eq!(error.as_deref(), Some("ここは始めから抜いてあります"));
+    assert_eq!(answers(&h), told, "合計は減らない");
+    shift_click_at(&mut h, p(175.0, 150.0));
+    assert!(answers(&h)
+        .pop()
+        .is_some_and(|a| a.ends_with(" 合計 16000")));
+}
+
 /// 原点から遠くても、中と輪郭で同じ部屋を 2 度足さない。壁が突き当たる所の丸めで、面積がわずかにずれる。
 #[test]
 fn a_room_far_from_the_origin_is_not_counted_twice() {
@@ -326,6 +347,14 @@ fn a_column_left_out_from_the_start_is_not_taken_off_again() {
         click_at(&mut h, at);
         let error = errors(&h).pop();
         assert_eq!(error.as_deref(), Some("ここは始めから抜いてあります"));
+        let shown_at = |h: &Harness<'_, CadApp>, later: f64| {
+            let app = h.state();
+            let now = h.ctx.input(|i| i.time) + later;
+            app.session.readout_at(app.cursor_model, &app.doc, now)
+        };
+        // 断った理由が赤く出ている間は、同じ文を並べない。消えたら、また出す。
+        assert_eq!(shown_at(&h, 0.0).as_deref(), Some("合計 9685.8407"));
+        assert_eq!(shown_at(&h, 60.0).as_deref(), Some(expected));
     }
     assert_eq!(answers(&h).len(), 1);
     click_at(&mut h, p(250.0, 150.0));

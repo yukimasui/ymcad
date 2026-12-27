@@ -175,17 +175,14 @@ impl AreaTool {
 
     /// `target` は測った所の島の中にあり、始めから合計に入っていないか。
     ///
-    /// 島の中に足した所があるか、島も入る測り方（輪郭の図形）をした所があれば、そこから引ける。
+    /// `target` の中に足した所があるか、島も入る測り方（輪郭の図形）をした所があれば、そこから引ける。
+    /// 同じ島の、別の部屋を足してあるだけでは引けない。
     fn leaves_out(&self, target: &Target) -> bool {
         let added = || self.parts.iter().filter(|p| !p.is_removed);
-        let is_in_total = |hole: &Polyline| {
-            let mut kept = added().filter(|p| self.last_removed(&p.target) == Some(false));
-            kept.any(|p| {
-                p.target.is_within(std::slice::from_ref(hole)) || p.target.includes(target)
-            })
-        };
-        let mut holes = added().filter_map(|p| p.target.hole_around(target));
-        holes.any(|hole| !is_in_total(hole))
+        let is_left_out = added().any(|p| p.target.hole_around(target).is_some());
+        let mut kept = added().filter(|p| self.last_removed(&p.target) == Some(false));
+        is_left_out
+            && !kept.any(|p| p.target.is_within(target.tint.loops()) || p.target.includes(target))
     }
 
     /// `target` の答え。2 つ目からは、`gap` で区切って合計も。

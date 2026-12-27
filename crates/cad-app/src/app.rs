@@ -1389,10 +1389,10 @@ impl CadApp {
             .session
             .cmdline
             .floating_box(ui.ctx(), self.viewport.rect());
-        let readout = about
-            .map(str::to_owned)
-            .or(too_large)
-            .or_else(|| self.session.readout(self.cursor_model, &self.doc));
+        let readout = about.map(str::to_owned).or(too_large).or_else(|| {
+            let now = ui.ctx().input(|i| i.time);
+            self.session.readout_at(self.cursor_model, &self.doc, now)
+        });
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());

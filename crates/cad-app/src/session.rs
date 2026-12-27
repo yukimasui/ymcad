@@ -1165,6 +1165,17 @@ impl Session {
         self.tool.as_ref()?.readout(cursor, &self.ctx(doc))
     }
 
+    /// 時刻 `now` に画面へ出す [`Self::readout`]。断った理由がカーソル横に出ている間は、同じ文を並べない。
+    #[must_use]
+    pub fn readout_at(&self, cursor: Option<Point2>, doc: &Document, now: f64) -> Option<String> {
+        let text = self.readout(cursor, doc)?;
+        let Some(told) = self.cmdline.error_beside_cursor(now) else {
+            return Some(text);
+        };
+        let lines: Vec<_> = text.lines().filter(|line| *line != told).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// OFFSET の形を計算した回数。
     #[cfg(test)]
     pub(crate) fn offset_runs(&self) -> u32 {
