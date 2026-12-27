@@ -358,8 +358,7 @@ pub struct CommandLine {
     pub(crate) drawn_choices: Vec<(options::Choice, egui::Rect)>,
     /// 次に入力欄を描くとき、文字の取り消しで戻れる先を捨てる（[`Self::offer_text`]）。
     forget_typing: bool,
-    /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
-    #[cfg(test)]
+    /// 直近に描いた入力欄の矩形。
     input_rect: Option<egui::Rect>,
     /// 直近に描いたカーソル横の枠（`Area`）の矩形（テスト用）。
     #[cfg(test)]
@@ -508,7 +507,6 @@ impl CommandLine {
             #[cfg(test)]
             drawn_choices: Vec::new(),
             forget_typing: false,
-            #[cfg(test)]
             input_rect: None,
             #[cfg(test)]
             floating_rect: None,
@@ -1016,6 +1014,36 @@ impl CommandLine {
         row.inner
     }
 
+    /// 画面下の入力欄に、打ちかけの式の答えを、打った文字に続けて薄く重ねる（動的入力がオフのとき）。
+    ///
+    /// 欄の大きさは変えない。欄が動くと、日本語入力の候補の窓が跳ねる（ADR-0034 決定 4）。
+    pub fn show_answer_below(&self, ui: &egui::Ui) {
+        let answer = self.answer.as_ref().filter(|_| !self.composing);
+        let (Some(answer), Some(field)) = (answer, self.input_rect) else {
+            return;
+        };
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let color = ui.visuals().strong_text_color();
+        let painter = ui.painter();
+        let lay = |text: String| painter.layout_no_wrap(text, font.clone(), color);
+        let typed = lay(self.input.clone()).size().x;
+        let answer = lay(format!("  = {answer}"));
+        let at = egui::pos2(
+            field.left() + INPUT_MARGIN.leftf() + typed,
+            field.center().y - answer.size().y / 2.0,
+        );
+        if at.x + answer.size().x > field.right() {
+            return; // 重ねると、いま打っている文字が隠れる。
+        }
+        painter.galley(at, answer, color);
+    }
+
+    /// 入力欄のそばか中に出す、打ちかけの式の答え（テスト用）。
+    #[cfg(test)]
+    pub fn answer(&self) -> Option<&str> {
+        self.answer.as_deref()
+    }
+
     /// `Enter` が、空の `Enter` の意味（`<Enter で終了>`）でなく、打った文字か固定した値で決めるか。
     fn enter_confirms(&self) -> bool {
         let values = || {
@@ -1087,10 +1115,7 @@ impl CommandLine {
                 .interactive(!self.modal_open)
                 .font(egui::TextStyle::Monospace),
         );
-        #[cfg(test)]
-        {
-            self.input_rect = Some(response.rect);
-        }
+        self.input_rect = Some(response.rect);
         // キー入力が常にコマンドラインへ流れるよう、他に入力先が無ければ
         // 毎フレーム自分にフォーカスを戻す。
         // モーダルが出ている間は取り直さない（モーダルのボタンにフォーカスを渡すため。Issue #24）。

@@ -411,6 +411,74 @@ fn an_unreadable_value_leaves_its_reason_in_the_history() {
     }
 }
 
+/// 文字の中身とパラメータの値も、入らなかった理由が履歴に残る。ほかのパネルを押すと、欄の下の理由は読む前に消える。
+#[test]
+fn an_empty_content_leaves_its_reason_in_the_history() {
+    let mut h = three_open(1);
+    for text in ["TEXT", "0,0", "居間", ""] {
+        run(&mut h, text);
+    }
+    press(&mut h, egui::Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    let field = h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+    let at = field.rect().center();
+    click(&mut h, at);
+    press_all(&mut h);
+    press(&mut h, egui::Key::Backspace);
+    press_a_layer_box(&mut h);
+    assert_eq!(told(&h, "文字の中身がありません"), 1);
+}
+
+#[test]
+fn a_parameter_that_did_not_go_in_leaves_its_reason_in_the_history() {
+    let mut h = three_open(1);
+    run(&mut h, "L");
+    run(&mut h, "0,0");
+    run(&mut h, "100,0");
+    press(&mut h, egui::Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    for text in ["COMPONENT", "0,0", "部品", "PARAM", "部品", "幅", "900"] {
+        run(&mut h, text);
+    }
+    press(&mut h, egui::Key::Escape);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    let mut fields = h.query_all_by_role(egui::accesskit::Role::SpinButton);
+    let field = fields.find(|n| n.value().is_some_and(|v| v.starts_with("900")));
+    let at = field.expect("幅の欄").rect().center();
+    drop(fields);
+    click(&mut h, at);
+    type_text(&mut h, "100/0");
+    press_a_layer_box(&mut h);
+    assert_eq!(told(&h, "0 で割れません"), 1);
+}
+
+fn press_all(h: &mut Harness<'_, CadApp>) {
+    let all = egui::Modifiers::CTRL.plus(egui::Modifiers::COMMAND);
+    h.key_press_modifiers(all, egui::Key::A);
+    settle(h);
+}
+
+/// レイヤパネルの、表示の欄を押す。
+fn press_a_layer_box(h: &mut Harness<'_, CadApp>) {
+    let body = place(h, Part::Layers).1;
+    let checks = h.query_all_by_role(egui::accesskit::Role::CheckBox);
+    let mut checks = checks.map(|n| n.rect().center());
+    let at = checks.find(|at| body.contains(*at)).expect("表示の欄");
+    drop(checks);
+    click(h, at);
+}
+
+fn told(h: &Harness<'_, CadApp>, why: &str) -> usize {
+    let start = format!("打った値は入りませんでした: {why}");
+    let lines = h.state().session.cmdline.history();
+    lines.filter(|l| l.text.starts_with(&start)).count()
+}
+
 fn close_to_length(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.01
 }

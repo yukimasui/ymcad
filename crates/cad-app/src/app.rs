@@ -782,6 +782,9 @@ impl CadApp {
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
         if !self.session.cmdline.frame_is_dynamic() {
+            // 打った文字は、入力欄を描いたときに入る。
+            self.session.cmdline.set_answer(self.session.typed_answer());
+            self.session.cmdline.show_answer_below(ui);
             let submission = self.session.cmdline.finish_frame();
             self.apply_submission(submission);
         }
@@ -2846,8 +2849,11 @@ impl CadApp {
 }
 
 impl CadApp {
-    /// プロパティパネルで打ちかけている文字の中身を、図面に入れる。
+    /// パネルで打ちかけている、文字の中身とパラメータの値を、図面に入れる。
     fn finish_panel_content(&mut self) {
+        if let Some(command) = self.component_panel.finish_value(&self.doc) {
+            self.session.apply_external(command, &mut self.doc);
+        }
         if let Some(command) = self.properties_panel.finish_content(&self.doc) {
             self.session.apply_external(command, &mut self.doc);
         }

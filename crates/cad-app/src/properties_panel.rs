@@ -1090,7 +1090,8 @@ impl PropertiesPanel {
     /// 値を確定できなかった理由（項目の下に出しているもの）。
     #[must_use]
     pub fn reason(&self) -> Option<&str> {
-        self.note.as_ref().map(|n| n.text.as_str())
+        let note = self.note.as_ref().map(|n| n.text.as_str());
+        note.or_else(|| self.content.reason())
     }
 
     /// 直前の [`Self::show`] で押された、選択に残す種類を取り出す。

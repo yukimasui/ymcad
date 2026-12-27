@@ -251,3 +251,102 @@ fn an_unreadable_parameter_value_tells_why() {
         assert!(!told(&h), "{text}: 取り消し");
     }
 }
+
+/// 値の欄は、打ち終えたときに 1 回だけ入る。打っている間は図面を変えず、取り消しも 1 回。
+#[test]
+fn a_parameter_value_goes_in_once_when_done() {
+    let (mut h, field) = with_a_parameter();
+    click(&mut h, field.center());
+    let before = h.state().doc.revision();
+    for part in ["1", "2", "00"] {
+        type_text(&mut h, part);
+        assert_eq!(width(&h), None, "打っている途中");
+    }
+    assert_eq!(h.state().doc.revision(), before);
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    assert_eq!(width(&h), Some(Value::Number(1200.0)));
+    assert_eq!(h.state().doc.revision(), before + 1, "1 手");
+    let app = h.state_mut();
+    app.doc.undo().expect("取り消せる");
+    assert_eq!(width(&h), None);
+
+    // 図面を押して離れたときも入り、`Esc` では入らない。
+    click(&mut h, field.center());
+    type_text(&mut h, "1300");
+    click(&mut h, P1);
+    assert_eq!(width(&h), Some(Value::Number(1300.0)));
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    click(&mut h, field.center());
+    type_text(&mut h, "1400");
+    press(&mut h, Key::Escape);
+    settle(&mut h);
+    assert_eq!(width(&h), Some(Value::Number(1300.0)));
+}
+
+/// 計算できない式では、途中の値が残らない。押しただけで離れても、値は変わらない。
+#[test]
+fn a_broken_expression_leaves_the_parameter_alone() {
+    let (mut h, field) = with_a_parameter();
+    click(&mut h, field.center());
+    for part in ["1", "0", "0", "/", "0"] {
+        type_text(&mut h, part);
+    }
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    assert_eq!(width(&h), None);
+    assert!(h.query_by_label_contains("0 で割れません").is_some());
+
+    click(&mut h, field.center());
+    type_text(&mut h, "100/3");
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    let revision = h.state().doc.revision();
+    click(&mut h, field.center());
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    assert_eq!(width(&h), Some(Value::Number(100.0 / 3.0)), "丸めない");
+    assert_eq!(h.state().doc.revision(), revision);
+}
+
+/// 2 つ選んで変えても、取り消しは 1 回。打ちかけのまま保存や終了へ進んでも、値は図面に入る。
+#[test]
+fn a_parameter_of_two_parts_is_one_step() {
+    let (mut h, _) = with_a_parameter();
+    let app = h.state_mut();
+    let part = app.session.selection.to_vec()[0];
+    let to = cad_core::geom::Vec2::new(0.0, 300.0);
+    let copy = cad_core::command::CopyEntities::new("COPY", vec![part], to);
+    app.doc.apply(Box::new(copy)).expect("写せる");
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    let field = h
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|n| n.value().is_some_and(|v| v.starts_with("900")))
+        .expect("幅の欄")
+        .rect();
+    let before = h.state().doc.revision();
+    click(&mut h, field.center());
+    type_text(&mut h, "700");
+    h.state_mut().finish_panel_content();
+    assert_eq!(h.state().doc.revision(), before + 1);
+    assert_eq!(width(&h), Some(Value::Number(700.0)));
+    h.state_mut().doc.undo().expect("取り消せる");
+    assert_eq!(width(&h), None);
+}
+
+/// 動的入力がオフでも、打っている間の答えが、画面下の欄に出る。欄は動かず、変換中は出さない。
+#[test]
+fn the_answer_shows_in_the_bottom_field_too() {
+    let (mut h, _) = line_with_first_point(false);
+    let shown = |h: &Harness<'_, CadApp>| h.state().session.cmdline.answer().map(str::to_owned);
+    let before = input_rect(&h);
+    type_text(&mut h, "1200-45*2");
+    assert_eq!(shown(&h).as_deref(), Some("1110"));
+    assert_eq!(input_rect(&h), before);
+    press(&mut h, Key::Enter);
+    assert_eq!(shown(&h), None);
+    assert!(eq_len(lines(&h)[0].length(), 1110.0));
+}

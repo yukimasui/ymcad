@@ -20,7 +20,7 @@ impl CadApp {
         // 先に変わると、値が捨てられるので、適用は全部描いた後にする。
         let mut later = Vec::new();
         let mut insert = None;
-        let had_reason = self.properties_panel.reason().is_some();
+        let had = self.refusal_in_panels();
         side.show(ui, &open, |part, ui| match part {
             Part::Layers => {
                 later.extend(self.layer_body(ui));
@@ -43,7 +43,9 @@ impl CadApp {
         if !later.is_empty() || row_act.is_some() || insert.is_some() || act.is_some() {
             ui.ctx().request_repaint();
             // 値を確定できなかった理由は、図面が変わるかパネルが消えると、読む前に消える。
-            let reason = self.properties_panel.reason().filter(|_| !had_reason);
+            let reason = self
+                .refusal_in_panels()
+                .filter(|now| had.as_ref() != Some(now));
             if let Some(reason) = reason {
                 let text = format!("打った値は入りませんでした: {reason}");
                 self.session.cmdline.error(text);
@@ -97,11 +99,19 @@ impl CadApp {
         self.side.forget_content(part);
     }
 
+    /// 打った値を確定できなかった理由（欄の下に出ているもの）。
+    fn refusal_in_panels(&self) -> Option<String> {
+        let reason = self.properties_panel.reason();
+        reason
+            .or_else(|| self.component_panel.reason())
+            .map(str::to_owned)
+    }
+
     fn set_folded(&mut self, part: Part, folded: bool) {
         // たたむ前に、打ちかけのものを閉じたときと同じに片づける。
         match part {
             Part::Layers => self.layer_panel.put_away(),
-            Part::Components => {}
+            Part::Components => self.finish_panel_content(),
             Part::Properties => {
                 self.finish_panel_content();
                 self.properties_panel.put_away();
