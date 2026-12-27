@@ -489,6 +489,8 @@ struct LayerRecord {
     color: AciColor,
     /// 色の指定（420）を、近い番号の色にした。
     is_recolored: bool,
+    /// 色（62）か状態（70）が読めないので、書いていないものとした。
+    is_broken: bool,
     visible: bool,
     locked: bool,
     /// 線種の名前（6）。`LTYPE` テーブルが後ろにあってもよいように、組み立てるときに線種へ直す。
@@ -517,7 +519,9 @@ fn parse_header(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
 
 // ---- TABLES セクション ------------------------------------------------------
 
-fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
+/// 色や状態が読めないレイヤ 1 つのために、ファイルを開けなくしない（図形の色と同じ。ADR-0070 の決定 4）。
+/// 書いていないものとして、白で見えるレイヤにする。
+fn build_layer_record(attrs: &[Pair<'_>]) -> Option<LayerRecord> {
     let mut name = None;
     let mut color = AciColor::WHITE;
     let mut true_color = None;
@@ -526,21 +530,26 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
     let mut locked = false;
     let mut linetype = String::new();
     let mut lineweight = -1;
+    let mut is_broken = false;
 
     for &p in attrs {
         match p.code {
             2 => name = Some(encoding::unescape(p.value)),
-            62 => {
-                let raw = parse_i32_pair(p)?;
-                visible = raw >= 0;
-                color = AciColor(u8::try_from(raw.unsigned_abs()).unwrap_or(AciColor::WHITE.0));
-            }
+            62 => match parse_i32_pair(p) {
+                Ok(raw) => {
+                    visible = raw >= 0;
+                    color = AciColor(u8::try_from(raw.unsigned_abs()).unwrap_or(AciColor::WHITE.0));
+                }
+                Err(_) => is_broken = true,
+            },
             420 => true_color = looks::true_color(p.value),
-            70 => {
-                let flags = parse_i32_pair(p)?;
-                frozen = flags & 1 != 0;
-                locked = flags & 4 != 0;
-            }
+            70 => match parse_i32_pair(p) {
+                Ok(flags) => {
+                    frozen = flags & 1 != 0;
+                    locked = flags & 4 != 0;
+                }
+                Err(_) => is_broken = true,
+            },
             6 => linetype = p.value.to_owned(),
             370 => lineweight = p.value.parse().unwrap_or(lineweight),
             _ => {}
@@ -549,16 +558,17 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
 
     // 1677 万色があるとき、番号の色は、古い CAD のための近い色。
     let (color, is_recolored) = true_color.unwrap_or((color, false));
-    Ok(name.map(|name| LayerRecord {
+    name.map(|name| LayerRecord {
         name,
         color,
         is_recolored,
+        is_broken,
         // ymcad に凍結は無い。見えないことは同じ。
         visible: visible && !frozen,
         locked,
         linetype,
         lineweight,
-    }))
+    })
 }
 
 /// `TABLES` セクションから、レイヤと線種を読む。
@@ -567,7 +577,7 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
     while let Some(p) = reader.next_record()? {
         record.read(reader, p.value)?;
         match record.kind {
-            "LAYER" => out.layers.extend(build_layer_record(&record.attrs)?),
+            "LAYER" => out.layers.extend(build_layer_record(&record.attrs)),
             "LTYPE" => out.linetypes.add(&record.attrs),
             "DIMSTYLE" => reader.dim_styles.add(&record),
             "BLOCK_RECORD" => reader.dim_styles.add_block(&record),
