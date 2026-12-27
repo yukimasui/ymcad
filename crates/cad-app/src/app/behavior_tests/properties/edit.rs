@@ -10,7 +10,8 @@ use super::*;
 use crate::cmdline::LineKind;
 use crate::properties::fmt_num;
 use crate::properties_edit::{
-    has_arcs, CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE, ZERO_SWEEP,
+    has_arcs, ARCS_STAY, CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE,
+    ZERO_SWEEP,
 };
 use crate::properties_panel::{BOUND_NOTE, STALE_NOTE};
 use crate::properties_text::MIXED;
@@ -867,11 +868,11 @@ fn a_radius_dimension_is_left_when_its_corner_becomes_sharp() {
     );
 }
 
-/// 長円の端のような、角でない円弧は残り、そう知らせる。
+/// 長円の端のような円弧と、とても鋭い角の丸みは残り、そう知らせる。
 #[test]
 fn arcs_that_are_not_corners_are_told_about() {
     let v = |x, y, bulge| PolyVertex::new(Point2::new(x, y), bulge);
-    let vertices = vec![
+    let slot_end = vec![
         v(0.0, 0.0, 0.0),
         v(90.0, 0.0, std::f64::consts::FRAC_PI_8.tan()),
         v(100.0, 10.0, 0.0),
@@ -880,17 +881,30 @@ fn arcs_that_are_not_corners_are_told_about() {
         v(80.0, 30.0, 0.0),
         v(0.0, 30.0, 0.0),
     ];
-    let (mut h, id) = one_geometry(Geometry::Polyline(Polyline::with_bulges(vertices, true)));
-    enter_value(&mut h, "角の半径", "0");
-    let Geometry::Polyline(p) = geom_of(&h, id) else {
-        panic!("ポリライン");
-    };
-    assert_eq!(p.vertices.len(), 6);
-    let told = lines_of(&h, LineKind::Warning);
-    assert!(
-        told.len() == 1 && told[0].contains("円弧が残っています"),
-        "{told:?}"
-    );
+    // 直角の角と、内角 20 度の角を、どちらも半径 5 で丸めた三角形。
+    let (sin, cos) = 20_f64.to_radians().sin_cos();
+    let (height, reach) = (100.0 * sin / cos, 5.0 / 10_f64.to_radians().tan());
+    let sharp = vec![
+        v(reach * cos, reach * sin, 40_f64.to_radians().tan()),
+        v(reach, 0.0, 0.0),
+        v(95.0, 0.0, std::f64::consts::FRAC_PI_8.tan()),
+        v(100.0, 5.0, 0.0),
+        v(100.0, height, 0.0),
+    ];
+    for vertices in [slot_end, sharp] {
+        let count = vertices.len();
+        let shape = Polyline::with_bulges(vertices, true);
+        let (mut h, id) = one_geometry(Geometry::Polyline(shape));
+        enter_value(&mut h, "角の半径", "0");
+        let Geometry::Polyline(p) = geom_of(&h, id) else {
+            panic!("ポリライン");
+        };
+        assert_eq!(p.vertices.len(), count - 1);
+        assert!(has_arcs(&geom_of(&h, id)));
+        let told = lines_of(&h, LineKind::Warning);
+        assert_eq!(told, [ARCS_STAY]);
+        assert!(told[0].contains("長円の端") && told[0].contains("鋭い角"));
+    }
 }
 
 /// 半径が違えば「（複数）」。触っただけでは変わらず、打つとそろう。
