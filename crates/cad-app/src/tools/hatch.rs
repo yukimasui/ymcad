@@ -32,6 +32,8 @@ pub struct HatchTool {
 #[derive(Debug, Clone)]
 struct Aimed {
     /// 調べたときの、図面の版・現在レイヤ・模様の設定。
+    ///
+    /// 編集の出入りでツールか図面の版が変わるので、編集中かは鍵に要らない。
     key: (u64, LayerId, HatchSettings),
     hatch: Hatch,
     place: Place,
