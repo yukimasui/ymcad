@@ -87,6 +87,16 @@ fn a_change_shows_on_the_gpu_in_the_next_frame() {
     same(0, 6);
     same(0, 8);
     same(7, 9);
+    // 窓を、画素の細かい画面へ移す。
+    let made = both.shared.borrow().kept.on_gpu().made;
+    both.harness.set_pixels_per_point(1.5);
+    let finer = picture(&mut both, "画素の細かさを変える");
+    assert!(finer != seen[9]);
+    assert_eq!(
+        both.shared.borrow().kept.on_gpu().made,
+        made,
+        "点は作り直さない"
+    );
 }
 
 /// どんなに速いマシンでも、次の点を 1 コマに 700 個ずつ作る。
