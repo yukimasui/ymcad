@@ -116,19 +116,6 @@ impl Limits {
 /// 警告に並べるブロック名の最大数。残りは「ほか N 件」にまとめる。
 const MAX_LISTED_NAMES: usize = 5;
 
-/// モデル空間・ペーパー空間を表すブロック名か。
-pub(super) fn is_layout_block(name: &str) -> bool {
-    let upper = name.to_uppercase();
-    [
-        "*MODEL_SPACE",
-        "*PAPER_SPACE",
-        "$MODEL_SPACE",
-        "$PAPER_SPACE",
-    ]
-    .iter()
-    .any(|prefix| upper.starts_with(prefix))
-}
-
 fn is_anonymous(block: &BlockRecord) -> bool {
     block.name.starts_with('*') || block.flags & ANONYMOUS_FLAG != 0
 }
@@ -545,7 +532,7 @@ impl<'a> BlockTable<'a> {
                 continue;
             }
             let key = b.key;
-            if is_layout_block(&b.name) {
+            if crate::dxf::is_layout_block(&b.name) {
                 log.layouts.absorb(&b.contents.kinds());
                 layouts.insert(key);
                 continue;

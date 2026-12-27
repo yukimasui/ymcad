@@ -1351,7 +1351,7 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
     };
 
     // 用紙の図形は図面に入れないので、種類を数えるだけ。
-    let is_layout = build::is_layout_block(&block.name);
+    let is_layout = super::is_layout_block(&block.name);
     while reader.next.is_some_and(|p| p.value != "BLOCK") {
         let Some(p) = reader.next_record()?.filter(|p| p.value != "ENDBLK") else {
             break;
