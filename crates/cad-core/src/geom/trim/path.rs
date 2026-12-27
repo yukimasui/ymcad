@@ -11,7 +11,7 @@ use crate::entity::Geometry;
 use crate::geom::arc::{Arc, Circle};
 use crate::geom::polyline::{PolyVertex, Polyline};
 use crate::geom::segment::Segment;
-use crate::geom::tolerance::{eq_angle, len_tolerance, wrap_2pi, EPS_ANGLE};
+use crate::geom::tolerance::{eq_angle, is_zero_len, len_tolerance, wrap_2pi, EPS_ANGLE};
 use crate::geom::{Aabb, Line, Point2, Vec2};
 
 /// 切った後に、元の種類の図形へ戻すための控え。
@@ -176,7 +176,39 @@ impl Path {
         }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|a, b| (*a - *b).abs() <= self.least);
+        if matches!(self.source, Source::Polyline) {
+            self.join_grazes(&mut cuts);
+        }
         cuts
+    }
+
+    /// 角をはさむ 2 つの切り口の間が、全長に比べて無いも同然なら、角で 1 回切ったことにする。
+    ///
+    /// 分けたままだと、両側を消したときに、見えも選べもしない切れ端だけが残る。
+    fn join_grazes(&self, cuts: &mut Vec<f64>) {
+        let total = self.length();
+        let corners = self.starts[1..self.pieces.len()].iter().copied();
+        let seam = self.closed.then_some(total);
+        for corner in corners.chain(seam) {
+            if cuts.len() < 2 {
+                return;
+            }
+            // 角の手前の切り口と、角から先の切り口。閉じた形の継ぎ目では、先頭の切り口が先になる。
+            let next = cuts.partition_point(|c| *c < corner);
+            let Some(before) = next.checked_sub(1) else {
+                continue;
+            };
+            let (after, lap) = if next < cuts.len() {
+                (next, 0.0)
+            } else {
+                (0, total)
+            };
+            let is_seam = corner >= total;
+            if (lap > 0.0) == is_seam && is_zero_len((cuts[after] + lap - cuts[before]) / total) {
+                cuts[after] = if is_seam { 0.0 } else { corner };
+                cuts.remove(before);
+            }
+        }
     }
 
     /// 区間の境目と同じ所とみなせる長さなら、その境目の長さ。閉じた形の終わりは 0。
