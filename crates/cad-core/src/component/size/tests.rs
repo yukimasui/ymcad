@@ -9,6 +9,7 @@ use crate::component::{
 use crate::document::Document;
 use crate::geom::tolerance::EPS_LEN;
 use crate::layer::{AciColor, LayerId};
+use crate::snap::{detect_best, SnapKind, SnapModes, SnapQuery, SpatialIndex};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -92,8 +93,9 @@ fn a_hundred_million_shapes_are_handled_at_once() {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let start = std::time::Instant::now();
 
-    assert!(is_shown_as_frame(&entity, defs, layers));
-    assert_eq!(shown_parts(&entity, defs, layers).count(), 3);
+    let limit = FrameLimit::default();
+    assert!(is_shown_as_frame(&entity, defs, layers, limit));
+    assert_eq!(shown_parts(&entity, defs, layers, limit).count(), 3);
     let bbox = entity.bbox(defs);
     assert!(bbox.contains(p(10.0, 20.0)) && bbox.width() > 10_000_000.0);
     assert!(entity.geom.is_bounded(defs));
@@ -135,7 +137,8 @@ fn empty_parts_are_not_walked_one_by_one() {
     let id = tree(&mut doc, Vec::new(), 12);
     let entity = put(id, Placement::at(Point2::ORIGIN));
     let (defs, layers) = (doc.definitions(), doc.layers());
-    assert_eq!(shown_parts(&entity, defs, layers).count(), 0);
+    let limit = FrameLimit::default();
+    assert_eq!(shown_parts(&entity, defs, layers, limit).count(), 0);
     assert_eq!(count_shapes([&entity], defs, layers).total, 0);
     assert!(
         !is_hidden(&entity, defs, layers),
@@ -148,6 +151,117 @@ fn empty_parts_are_not_walked_one_by_one() {
     let placed = put(outer, Placement::at(Point2::ORIGIN));
     let lost = count_lost(&placed, &contents, doc.definitions(), doc.layers());
     assert_eq!((lost.total, lost.hidden), (1, 0));
+}
+
+/// 配置の数だけ並べた図面の、枠にする境目。図面は作らずに数える。
+fn limit_with(doc: &Document, placed: &[(DefinitionId, usize)]) -> FrameLimit {
+    let parts = placed
+        .iter()
+        .map(|(id, _)| put(*id, Placement::at(Point2::ORIGIN)));
+    let parts: Vec<Entity> = parts.collect();
+    let all = parts.iter().zip(placed);
+    let all = all.flat_map(|(part, (_, count))| std::iter::repeat_n(part, *count));
+    FrameLimit::of(all, doc.definitions(), doc.layers())
+}
+
+/// 1 つずつは上限に届かなくても、合わせて多すぎれば、重い定義から枠にする。同じ定義は、全部が同じ扱い。
+#[test]
+fn the_total_of_a_drawing_is_limited_too() {
+    let mut doc = Document::new();
+    let leaf = |n| vec![line(LayerId::ZERO); n];
+    let hundred = define(&mut doc, "百", leaf(100));
+    let half = define(
+        &mut doc,
+        "五十万",
+        vec![put(hundred, Placement::at(Point2::ORIGIN)); 5000],
+    );
+    let two = vec![put(half, Placement::at(Point2::ORIGIN)); 2];
+    let million = define(&mut doc, "百万", two);
+    let pair = define(&mut doc, "二", leaf(2));
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let framed = |placed: &[(DefinitionId, usize)]| {
+        let limit = limit_with(&doc, placed);
+        [pair, hundred, half, million].map(|id| {
+            let part = put(id, Placement::at(Point2::ORIGIN));
+            is_shown_as_frame(&part, defs, layers, limit)
+        })
+    };
+    let none = [false; 4];
+    assert_eq!(framed(&[(million, 2)]), none, "ちょうど上限");
+    assert_eq!(framed(&[(million, 10)]), [false, false, false, true]);
+    // 上限に届かない部品を何十個も。
+    assert_eq!(framed(&[(half, 4), (hundred, 0)]), none);
+    assert_eq!(framed(&[(half, 40)]), [false, false, true, true]);
+    // 軽いものから残す。
+    assert_eq!(
+        framed(&[(million, 1), (half, 2), (hundred, 1)]),
+        [false, false, false, true]
+    );
+    assert_eq!(framed(&[(hundred, 30_000)]), [false, true, true, true]);
+    // 枠より軽いものは、枠にしても減らない。
+    assert_eq!(framed(&[(pair, 1_500_000)]), [false, true, true, true]);
+}
+
+/// 100 万個の部品が 10 個並ぶ図面（1000 万個の部品の中へ入った状態）。描く・範囲・スナップの
+/// どれも同じ枠を見て、展開しない。
+#[test]
+fn ten_parts_of_a_million_are_frames_everywhere() {
+    let mut doc = Document::new();
+    let million = tree(&mut doc, vec![line(LayerId::ZERO)], 6);
+    let parts = (0..10).map(|n| put(million, Placement::at(p(0.0, f64::from(n) * 5_000_000.0))));
+    let parts = parts.collect();
+    doc.apply(Box::new(AddEntities::many("TEST", parts)))
+        .unwrap();
+    let ids: Vec<_> = doc.entities().ids().collect();
+    add(&mut doc, line(LayerId::ZERO));
+    let start = std::time::Instant::now();
+
+    let limit = doc.frame_limit();
+    let index = SpatialIndex::build(&doc);
+    assert_eq!(index.frame_limit(), limit, "スナップも同じ境目");
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let entities = doc.entities().iter();
+    let shown: Vec<_> = entities
+        .flat_map(|(_, e)| shown_parts(e, defs, layers, limit))
+        .collect();
+    assert_eq!(shown.len(), 10 * 3 + 1);
+    assert_eq!(shown.iter().filter(|part| part.is_frame).count(), 10 * 3);
+    let frames = shown.iter().map(|part| part.geom.bbox(defs));
+    assert_eq!(doc.shown_bbox(), frames.reduce(Aabb::union).unwrap());
+
+    let corner = doc.shown_bbox().max;
+    let query = SnapQuery {
+        cursor: corner,
+        radius: 1.0,
+        modes: SnapModes::default(),
+        from: None,
+    };
+    let snapped = detect_best(&doc, &index, &query).map(|c| (c.kind, c.point));
+    assert_eq!(snapped, Some((SnapKind::Endpoint, corner)));
+
+    // 一度に全部は分解できない。
+    let before = doc.entities().len();
+    let explode = ExplodeEntities::new("EXPLODE", ids);
+    assert!(doc.apply(Box::new(explode)).is_err());
+    assert_eq!(doc.entities().len(), before);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+/// 見えていない配置は展開しないので、合計に数えない。
+#[test]
+fn hidden_parts_do_not_count_toward_the_total() {
+    let mut doc = Document::new();
+    let layer = layer(&mut doc, "下書き");
+    let million = tree(&mut doc, vec![line(LayerId::ZERO)], 6);
+    for _ in 0..3 {
+        let mut part = put(million, Placement::at(Point2::ORIGIN));
+        part.layer = layer;
+        add(&mut doc, part);
+    }
+    assert_ne!(doc.frame_limit(), FrameLimit::default());
+    doc.apply(Box::new(SetLayerProperties::new(layer).visible(false)))
+        .unwrap();
+    assert_eq!(doc.frame_limit(), FrameLimit::default());
 }
 
 /// 多すぎるかは、見えているものだけで決める。全部隠れていれば、枠も出さない。
@@ -163,15 +277,16 @@ fn hidden_contents_do_not_make_a_frame() {
     let both = define(&mut doc, "両方", both);
     let [many, both] = [many, both].map(|id| put(id, Placement::at(Point2::ORIGIN)));
 
-    let shown =
-        |doc: &Document, e: &Entity| shown_parts(e, doc.definitions(), doc.layers()).count();
+    let shown = |doc: &Document, e: &Entity| {
+        shown_parts(e, doc.definitions(), doc.layers(), doc.frame_limit()).count()
+    };
     assert_eq!((shown(&doc, &many), shown(&doc, &both)), (3, 3));
     doc.apply(Box::new(SetLayerProperties::new(layer).visible(false)))
         .unwrap();
     assert_eq!(shown(&doc, &many), 0);
     let (defs, layers) = (doc.definitions(), doc.layers());
     assert!(is_hidden(&many, defs, layers) && !is_hidden(&both, defs, layers));
-    assert!(!is_shown_as_frame(&both, defs, layers));
+    assert!(!is_shown_as_frame(&both, defs, layers, doc.frame_limit()));
     let counted = count_shapes([&both], defs, layers);
     assert_eq!((counted.total, counted.hidden), (100_000_001, 100_000_000));
     assert_eq!(counted.hidden_by.into_iter().collect::<Vec<_>>(), [layer]);

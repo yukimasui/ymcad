@@ -138,9 +138,9 @@ impl State {
         self.revision = Some(doc.revision());
         self.building = None;
         self.walls = RegionIndex::default();
-        let (defs, layers) = (doc.definitions(), doc.layers());
+        let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
         let entities = doc.entities().iter();
-        let parts = entities.flat_map(|(_, entity)| shown_parts(entity, defs, layers));
+        let parts = entities.flat_map(|(_, entity)| shown_parts(entity, defs, layers, limit));
         let shapes: Vec<_> = parts.map(|part| part.geom).collect();
         if shapes.len() < MANY {
             self.walls = RegionIndex::new(shapes.iter().map(|g| &**g));

@@ -3,10 +3,12 @@
 //! 非表示のレイヤの図形は、描かれないだけで図面にはある。操作の結果が見えない・見えていたものが
 //! 消えた・開いたのに足りない、のときに黙っていると、失敗したように見える。文は全部ここで作る。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use cad_core::component::{self, DefinitionId, Instance, Placement, ShapeCount, ShapeCounter};
+use cad_core::component::{
+    self, DefinitionId, FrameLimit, Instance, Placement, ShapeCount, ShapeCounter,
+};
 use cad_core::geom::Point2;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
@@ -23,6 +25,8 @@ pub struct Before {
     newest: Option<u32>,
     /// 対象のうち、インスタンス。ほかの図形は、対象に選べたのなら見えている。
     instances: Vec<(EntityId, Entity)>,
+    /// 部品を枠だけで見せる境目。
+    limit: FrameLimit,
 }
 
 impl Before {
@@ -35,6 +39,7 @@ impl Before {
         Self {
             newest: doc.entities().ids().last().map(EntityId::index),
             instances: targets.into_iter().filter_map(instance).collect(),
+            limit: doc.frame_limit(),
         }
     }
 
@@ -45,9 +50,27 @@ impl Before {
     }
 
     /// 適用した後の `doc` で、置いた部品か描いた図形が見えないか、部品を中身に置き換えて見えなくなった
-    /// ものがあれば、その案内。
+    /// ものか、枠だけになった部品があれば、その案内。
     #[must_use]
     pub fn note(&self, doc: &Document) -> Option<String> {
+        self.unseen(doc).or_else(|| self.newly_framed(doc))
+    }
+
+    /// 適用した後の `doc` で、枠だけになった部品の案内。軽い部品を置いただけで、前からある重い部品が枠に
+    /// 変わることもある（ADR-0093）。
+    fn newly_framed(&self, doc: &Document) -> Option<String> {
+        let is_new = |id: EntityId| Some(id.index()) > self.newest;
+        let limit = doc.frame_limit();
+        let may_change = limit < self.limit;
+        let (mut now, mut before) = (Framed::new(doc, limit), Framed::new(doc, self.limit));
+        let framed = doc.entities().iter().filter(|(id, entity)| {
+            (is_new(*id) || may_change) && now.has(entity) && (is_new(*id) || !before.has(entity))
+        });
+        let framed: Vec<_> = framed.map(|(_, entity)| entity).collect();
+        name_frames(doc, &framed, limit)
+    }
+
+    fn unseen(&self, doc: &Document) -> Option<String> {
         let entities = doc.entities();
         let created = entities
             .iter()
@@ -165,7 +188,7 @@ pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<
             "「{part}」{what_was_done}、中に図形が無いので見えません（Ctrl+Z で取り消し）"
         ));
     }
-    if let Some(why) = why_framed(doc, entity) {
+    if let Some(why) = why_framed(doc, entity, doc.frame_limit()) {
         let part = part_name(doc, entity)?;
         return Some(format!("「{part}」{what_was_done}、{why}で表示しています"));
     }
@@ -185,7 +208,10 @@ pub fn before_placing(doc: &Document, def: DefinitionId) -> Option<String> {
             "「{part}」は、中に図形が無いので、置いても見えません"
         ));
     }
-    if let Some(why) = why_framed(doc, &entity) {
+    let placed = doc.entities().iter().map(|(_, e)| e);
+    let with_it = placed.chain(std::iter::once(&entity));
+    let limit = FrameLimit::of(with_it, doc.definitions(), doc.layers());
+    if let Some(why) = why_framed(doc, &entity, limit) {
         let part = part_name(doc, &entity)?;
         return Some(format!("「{part}」は、{why}で表示します"));
     }
@@ -201,13 +227,63 @@ fn part_name<'d>(doc: &'d Document, entity: &Entity) -> Option<&'d str> {
     Some(&doc.definitions().get(inst.definition)?.name)
 }
 
-/// 部品 `entity` が、中の図形が多すぎて枠だけになるなら（ADR-0093）、「〜枠だけ」。
-fn why_framed(doc: &Document, entity: &Entity) -> Option<String> {
+/// 部品 `entity` が、中身が多すぎて枠だけになるなら（ADR-0093）、「〜枠だけ」。`limit` は、枠にする境目。
+fn why_framed(doc: &Document, entity: &Entity, limit: FrameLimit) -> Option<String> {
     let (defs, layers) = (doc.definitions(), doc.layers());
-    component::is_shown_as_frame(entity, defs, layers).then(|| {
-        let shapes = component::count_shapes([entity], defs, layers).total;
-        format!("中の図形が多すぎるので（{}）、枠だけ", roughly(shapes))
-    })
+    let is_framed = |limit| component::is_shown_as_frame(entity, defs, layers, limit);
+    if !is_framed(limit) {
+        return None;
+    }
+    if !is_framed(FrameLimit::default()) {
+        return Some("図面にある部品の中身が、合わせて多すぎるので、枠だけ".to_owned());
+    }
+    let shapes = component::count_shapes([entity], defs, layers).total;
+    // 頂点の多い折れ線や長い文字は、図形 1 つでも重い。数だけを言うと、多く見えないことがある。
+    let but = if shapes > component::MAX_CONTENTS {
+        ""
+    } else {
+        "。頂点や文字の多いものは、多めに数えます"
+    };
+    let shapes = roughly(shapes);
+    Some(format!("中身が多すぎるので（図形は{shapes}{but}）、枠だけ"))
+}
+
+/// 枠だけで見せる部品を見分ける。見えている配置なら、枠になるかは定義で決まるので、定義ごとに 1 回だけ数える。
+struct Framed<'d> {
+    doc: &'d Document,
+    limit: FrameLimit,
+    known: BTreeMap<DefinitionId, bool>,
+}
+
+impl<'d> Framed<'d> {
+    fn new(doc: &'d Document, limit: FrameLimit) -> Self {
+        Self {
+            doc,
+            limit,
+            known: BTreeMap::new(),
+        }
+    }
+
+    fn has(&mut self, entity: &Entity) -> bool {
+        let Geometry::Instance(inst) = &entity.geom else {
+            return false;
+        };
+        let (defs, layers) = (self.doc.definitions(), self.doc.layers());
+        let is_framed = || component::is_shown_as_frame(entity, defs, layers, self.limit);
+        layers.is_entity_visible(entity)
+            && *self.known.entry(inst.definition).or_insert_with(is_framed)
+    }
+}
+
+/// 枠だけの部品 `framed` を、「「名前」など 3 個の部品は、〜枠だけで表示しています」と言う。無ければ `None`。
+fn name_frames(doc: &Document, framed: &[&Entity], limit: FrameLimit) -> Option<String> {
+    let first = framed.first()?;
+    let (why, name) = (why_framed(doc, first, limit)?, part_name(doc, first)?);
+    let others = match framed.len() {
+        1 => String::new(),
+        n => format!("など {n} 個の部品"),
+    };
+    Some(format!("「{name}」{others}は、{why}で表示しています"))
 }
 
 /// 「約 120 万個」のように、桁の多い数を読みやすくしたもの。
@@ -222,29 +298,19 @@ fn roughly(count: usize) -> String {
     }
 }
 
-/// 開いた図面に、中の図形が多すぎて枠だけになる部品があれば、案内に足す。
+/// 開いた図面に、中身が多すぎて枠だけになる部品があれば、案内に足す。
 ///
 /// 描けていないのに黙っていると、読み込みに失敗したように見える。
 pub fn explain_frames(notice: &mut Notice, doc: &Document) {
+    let limit = doc.frame_limit();
+    let mut frames = Framed::new(doc, limit);
     let entities = doc.entities().iter().map(|(_, entity)| entity);
-    let (defs, layers) = (doc.definitions(), doc.layers());
-    let framed: Vec<_> = entities
-        .filter(|entity| component::is_shown_as_frame(entity, defs, layers))
-        .collect();
-    let Some((why, name)) = framed
-        .first()
-        .and_then(|entity| Some((why_framed(doc, entity)?, part_name(doc, entity)?)))
-    else {
-        return;
-    };
-    let others = match framed.len() {
-        1 => String::new(),
-        n => format!("など {n} 個の部品"),
-    };
-    notice.warn(&format!(
-        "「{name}」{others}は、{why}で表示しています。中身は無くなっていません（保存しても残ります。\
-         印刷は枠だけです）"
-    ));
+    let framed: Vec<_> = entities.filter(|entity| frames.has(entity)).collect();
+    if let Some(note) = name_frames(doc, &framed, limit) {
+        notice.warn(&format!(
+            "{note}。中身は無くなっていません（保存しても残ります。印刷は枠だけです）"
+        ));
+    }
 }
 
 /// `entity` が、中に図形の無い部品（文字だけのブロックなど）なら、その名前。

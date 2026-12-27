@@ -3013,10 +3013,10 @@ fn layers_of(ids: &[EntityId], doc: &Document) -> Vec<Option<LayerId>> {
 
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
 pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
-    let (defs, layers) = (doc.definitions(), doc.layers());
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     let bounds = |entity: &Entity| {
-        let parts = component::shown_parts(entity, defs, layers);
+        let parts = component::shown_parts(entity, defs, layers, limit);
         let bounded = parts.filter(|part| part.geom.is_bounded(defs));
         let shown = bounded.map(|part| part.geom.bbox(defs)).reduce(Aabb::union);
         shown.or(match &entity.geom {

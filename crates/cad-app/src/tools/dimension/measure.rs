@@ -1,6 +1,6 @@
 //! 何を測るかと、カーソルの位置から寸法の形を決める計算。画面にもツールの段階にも依存しない。
 
-use cad_core::component::{shown_parts, Slot};
+use cad_core::component::{shown_parts, FrameLimit, Slot};
 use cad_core::dimension::{DimShape, DimStyle};
 use cad_core::geom::tolerance::{eq_angle, eq_len, is_zero_len, wrap_signed};
 use cad_core::geom::{Arc, Line, Point2, Segment, Vec2};
@@ -252,7 +252,12 @@ fn nearest_segment(segments: impl Iterator<Item = Segment>, at: Point2) -> Optio
 /// `entity` の `at` の所で測るもの。コンポーネントの配置では、中身のいちばん近い図形。
 pub(super) fn target_of(doc: &Document, entity: &Entity, at: Point2) -> Option<Target> {
     let defs = doc.definitions();
-    shown_parts(entity, defs, doc.layers())
+    // カーソルが動くたびに来るので、要るときだけ数える。
+    let limit = match entity.geom {
+        Geometry::Instance(_) => doc.frame_limit(),
+        _ => FrameLimit::default(),
+    };
+    shown_parts(entity, defs, doc.layers(), limit)
         .filter_map(|part| {
             Some((
                 part.geom.dist_to(defs, at),

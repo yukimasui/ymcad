@@ -174,9 +174,9 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
 
 /// 中の図形が多すぎて、画像では枠だけになる配置（ADR-0093）があれば、その説明。
 fn framed_parts(doc: &Document) -> Option<String> {
-    let (defs, layers) = (doc.definitions(), doc.layers());
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = doc.entities().iter();
-    let framed = entities.filter(|(_, e)| component::is_shown_as_frame(e, defs, layers));
+    let framed = entities.filter(|(_, e)| component::is_shown_as_frame(e, defs, layers, limit));
     let count = framed.count();
     (count > 0).then(|| {
         format!(

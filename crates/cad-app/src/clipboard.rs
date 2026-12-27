@@ -223,8 +223,9 @@ fn ghost(doc: &Document, weight: usize) -> Vec<Geometry> {
             return vec![Geometry::Polyline(Polyline::rectangle(b.min, b.max))];
         }
     }
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = doc.entities().iter().take(MAX_GHOST);
-    let parts = entities.flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers()));
+    let parts = entities.flat_map(|(_, e)| shown_parts(e, defs, layers, limit));
     parts
         .take(MAX_GHOST)
         .map(|part| part.geom.into_owned())

@@ -669,7 +669,8 @@ pub fn draw_geometry(
         color: AciColor::WHITE,
         linetype,
     };
-    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers()) {
+    let limit = doc.frame_limit();
+    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers(), limit) {
         draw_plain(painter, vp, &part.geom, stroke, linetype);
     }
 }

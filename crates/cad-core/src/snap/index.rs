@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use crate::component::{shown_parts, DefinitionTable};
+use crate::component::{shown_parts, DefinitionTable, FrameLimit};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::geom::{Aabb, Point2, Segment};
@@ -33,6 +33,8 @@ pub struct SpatialIndex {
     nodes: Vec<Node>,
     /// 節ごとにまとめて並べた要素。
     items: Vec<Item>,
+    /// 範囲を求めるのに使った、枠にする境目。
+    limit: FrameLimit,
 }
 
 type Item = (EntityId, Aabb);
@@ -208,15 +210,22 @@ impl SpatialIndex {
     #[must_use]
     pub fn build(doc: &Document) -> Self {
         let (defs, layers) = (doc.definitions(), doc.layers());
+        let limit = doc.frame_limit();
         let entities = doc.entities().iter();
-        let items = entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers)?)));
-        Self::from_reaches(items.collect())
+        let items = entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers, limit)?)));
+        Self::from_reaches(items.collect(), limit)
     }
 
     /// [`Self::build`] で使う `entity` の範囲。見えていなければ `None`。
     #[must_use]
-    pub fn reach(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> Option<Aabb> {
-        let boxes = shown_parts(entity, defs, layers).map(|part| snap_bbox(&part.geom, defs));
+    pub fn reach(
+        entity: &Entity,
+        defs: &DefinitionTable,
+        layers: &LayerTable,
+        limit: FrameLimit,
+    ) -> Option<Aabb> {
+        let parts = shown_parts(entity, defs, layers, limit);
+        let boxes = parts.map(|part| snap_bbox(&part.geom, defs));
         let bbox = boxes.reduce(Aabb::union)?;
         Some(match &entity.geom {
             Geometry::Instance(inst) => bbox.union_point(inst.placement.origin),
@@ -225,8 +234,9 @@ impl SpatialIndex {
     }
 
     /// 図形ごとの [`Self::reach`] を求めてあるときの [`Self::build`]。`items` は `EntityId` の昇順。
+    /// `limit` は、求めるのに使ったもの。
     #[must_use]
-    pub fn from_reaches(items: Vec<(EntityId, Aabb)>) -> Self {
+    pub fn from_reaches(items: Vec<(EntityId, Aabb)>, limit: FrameLimit) -> Self {
         let root = Node {
             bounds: around(&items),
             items: 0..items.len(),
@@ -242,7 +252,15 @@ impl SpatialIndex {
         Self {
             nodes: builder.nodes,
             items: builder.items,
+            limit,
         }
+    }
+
+    /// 索引を作った図面の、配置を枠だけで見せる境目（[`Document::frame_limit`]）。候補の図形を見るときは、
+    /// 求め直さずにこれを使う。
+    #[must_use]
+    pub fn frame_limit(&self) -> FrameLimit {
+        self.limit
     }
 
     /// 登録されている要素数。
@@ -301,6 +319,7 @@ impl Default for SpatialIndex {
         Self {
             nodes: Vec::new(),
             items: Vec::new(),
+            limit: FrameLimit::default(),
         }
     }
 }

@@ -59,7 +59,7 @@ fn a_part_of_a_hundred_million_shapes_opens_and_saves() {
     at_once("開く", || open(&mut h, &path));
     let told = warnings(&h);
     assert!(
-        told.contains("「L8」は、中の図形が多すぎるので（約 1 億個）、枠だけで表示しています"),
+        told.contains("「L8」は、中身が多すぎるので（図形は約 1 億個）、枠だけで表示しています"),
         "{told}"
     );
     press(&mut h, egui::Key::Escape);
@@ -95,7 +95,7 @@ fn a_part_of_a_hundred_million_shapes_opens_and_saves() {
     });
     press(&mut h, egui::Key::Escape);
     assert_eq!(h.state().doc.entities().len(), 2);
-    assert!(warnings(&h).contains("「L8」を置きましたが、中の図形が多すぎる"));
+    assert!(warnings(&h).contains("「L8」を置きましたが、中身が多すぎる"));
 
     let doc = &h.state().doc;
     let contents = |doc: &Document| {
@@ -137,10 +137,7 @@ fn a_framed_part_is_not_exploded_but_can_be_entered() {
     assert_eq!(h.state().doc.entities().len(), 1);
     assert!(lines(&h).is_empty(), "枠を線にしない");
     let errors = lines_of(&h, LineKind::Error).join("\n");
-    assert!(
-        errors.contains("中の図形が多すぎて分解できない"),
-        "{errors}"
-    );
+    assert!(errors.contains("中身が多すぎて分解できない"), "{errors}");
 
     press(&mut h, egui::Key::Escape);
     // 枠の対角線の交わる所。
@@ -153,7 +150,47 @@ fn a_framed_part_is_not_exploded_but_can_be_entered() {
         .all(|(_, e)| matches!(e.geom, Geometry::Instance(_))));
     at_once("終える", || run(&mut h, "ENDCOMP"));
     assert_eq!(h.state().doc.entities().len(), 1);
-    assert!(warnings(&h).contains("「L8」を図面に戻しましたが、中の図形が多すぎる"));
+    assert!(warnings(&h).contains("「L8」を図面に戻しましたが、中身が多すぎる"));
+}
+
+/// 1 つずつは上限までの部品も、合わせて多すぎれば枠にする。1000 万個の部品の中へ案内どおりに入ると、
+/// 100 万個の部品が 10 個並ぶ。動かしている間も枠のままで、減らせば中身が出る。
+#[test]
+fn parts_that_are_too_many_together_become_frames() {
+    let dir = TempDir::new("huge_parts_total");
+    let path = dir.join("1000万.dxf");
+    write_tree(&path, 7);
+    let mut h = app();
+    open(&mut h, &path);
+    press(&mut h, egui::Key::Escape);
+    let middle = h.state().doc.shown_bbox().center();
+    at_once("編集に入る", || enter_edit(&mut h, middle));
+    let told = warnings(&h);
+    assert!(
+        told.contains(
+            "「L6」など 10 個の部品は、図面にある部品の中身が、合わせて多すぎるので、枠だけ"
+        ),
+        "{told}"
+    );
+    let limit = h.state().doc.frame_limit();
+    at_once("動かす", || {
+        ctrl(&mut h, egui::Key::A);
+        run(&mut h, "MOVE");
+        run(&mut h, "0,0");
+        h.run();
+        run(&mut h, "5,5");
+    });
+    assert_eq!(h.state().doc.entities().len(), 10);
+    assert_eq!(h.state().doc.frame_limit(), limit);
+    press(&mut h, egui::Key::Escape);
+
+    at_once("分解", || {
+        ctrl(&mut h, egui::Key::A);
+        run(&mut h, "EXPLODE");
+    });
+    let errors = lines_of(&h, LineKind::Error).join("\n");
+    assert!(errors.contains("何回かに分けて分解"), "{errors}");
+    assert_eq!(h.state().doc.entities().len(), 10);
 }
 
 /// 上限までの部品は、これまでどおり中身を見せる。

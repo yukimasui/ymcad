@@ -4,19 +4,32 @@
 //! 尽きるので、[`MAX_CONTENTS`] を超える配置は、**どこでも、中身を囲む枠 1 つとして扱う**（描く・選ぶ・範囲・
 //! スナップが食い違わないように、展開する 1 か所 `expand` で差し替える）。
 //!
+//! 1 つずつは多すぎなくても、並べれば同じことになる。見えている配置の中身を合わせて [`MAX_SHOWN`] を超える
+//! 図面では、枠にする境目を下げる（[`FrameLimit`]）。
+//!
 //! ここにある計算は、中身を展開しない。同じ深さにある同じ定義は 1 回だけ見る。
 
 use std::collections::BTreeMap;
 
+use super::shown::hides_itself;
 use super::{place, DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
 use crate::entity::{Entity, Geometry};
 use crate::expr::Value;
 use crate::geom::{Aabb, HatchFill, Line, Point2, Polyline};
+use crate::layer::LayerTable;
 
 /// 配置 1 つを展開した図形の数（[`weight`] を足したもの）の上限。
 ///
 /// 線分なら 190 MB ほど。DXF の `INSERT` から増やす図形の数の上限も同じ値にしている。
 pub const MAX_CONTENTS: usize = 1_000_000;
+
+/// 図面の見えている配置を全部展開した図形の数（[`extra_weight`] を足したもの）の上限。
+///
+/// 描く控え・切る境目・塗りの境目が、それぞれ 1 組ずつ持つ。線分なら 1 組が 380 MB ほど。
+pub const MAX_SHOWN: usize = 2_000_000;
+
+/// 枠にした配置の図形の数（[`frame`]）。中身がこれより多くなければ、枠にしても軽くならない。
+const FRAME_SHAPES: usize = 3;
 
 /// 折れ線は、この数の頂点ごとに、図形 1 つぶん多く数える（[`MAX_CONTENTS`] と比べるとき）。
 ///
@@ -44,6 +57,64 @@ pub(crate) fn extra_weight(geom: &Geometry) -> usize {
             (vertices + dashes) / VERTICES_PER_ENTITY
         }
         _ => 0,
+    }
+}
+
+/// 配置を枠だけで見せる境目。中身がこれより多い定義の配置は、どれも枠になる（ADR-0093）。
+///
+/// 図面から決まる。描く・選ぶ・範囲・スナップ・切る・塗る・印刷で同じ図面の同じ値を使うので、食い違わない。
+/// 図面が変わらない間（動かしている間など）は変わらない。同じ定義の配置は、いつも同じ扱いになる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FrameLimit(usize);
+
+impl Default for FrameLimit {
+    /// 配置 1 つだけを見るときの境目（[`MAX_CONTENTS`]）。
+    fn default() -> Self {
+        Self(MAX_CONTENTS)
+    }
+}
+
+impl FrameLimit {
+    /// `entities` を図面に並べたときの境目。図面のものは [`Document::frame_limit`]。
+    ///
+    /// 中身の少ない定義から順に、全部の配置の中身を足していき、[`MAX_SHOWN`] を超えた所の定義から上を枠に
+    /// する。図形 1 つずつは配置の数を数えるだけなので、10 万図形でもすぐに終わる。
+    ///
+    /// [`Document::frame_limit`]: crate::document::Document::frame_limit
+    #[must_use]
+    pub fn of<'e>(
+        entities: impl IntoIterator<Item = &'e Entity>,
+        defs: &DefinitionTable,
+        layers: &LayerTable,
+    ) -> Self {
+        let mut placed: BTreeMap<DefinitionId, usize> = BTreeMap::new();
+        for entity in entities {
+            if let Geometry::Instance(inst) = &entity.geom {
+                if layers.is_entity_visible(entity) {
+                    *placed.entry(inst.definition).or_default() += 1;
+                }
+            }
+        }
+        let keeps = |inner: &Entity| !hides_itself(inner, layers);
+        let mut sizes = Sizes::new(defs, &keeps);
+        // 中身の数 → その数の定義の、配置の数。
+        let mut by_size: BTreeMap<usize, usize> = BTreeMap::new();
+        for (id, count) in placed {
+            *by_size.entry(sizes.of(id, 0)).or_default() += count;
+        }
+        let mut total: usize = 0;
+        for (size, count) in by_size.range(..=MAX_CONTENTS) {
+            total = total.saturating_add(size.saturating_mul(*count));
+            if total > MAX_SHOWN {
+                return Self((size - 1).max(FRAME_SHAPES));
+            }
+        }
+        Self::default()
+    }
+
+    /// 中身の数が `size` の配置を、枠だけにするか。
+    pub(super) fn frames(self, size: usize) -> bool {
+        size > self.0
     }
 }
 

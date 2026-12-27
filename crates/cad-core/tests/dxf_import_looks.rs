@@ -372,7 +372,8 @@ fn the_current_layer_on_open_is_one_that_shows_what_is_drawn() {
 /// 図面に見えている図形の、色の番号と線種。ブロックの中の図形も 1 つずつ。
 fn shown_looks(doc: &Document) -> Vec<(u8, LineType)> {
     let shapes = doc.entities().iter();
-    let parts = shapes.flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers()));
+    let parts = shapes
+        .flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers(), doc.frame_limit()));
     let looks = parts.map(|part| (part.look.color.0, part.look.linetype));
     looks.collect()
 }

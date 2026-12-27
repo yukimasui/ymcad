@@ -68,7 +68,7 @@ fn parts<'a>(
     defs: &DefinitionTable,
     layers: &LayerTable,
 ) -> Vec<ShownPart<'a>> {
-    let parts: Vec<_> = shown_parts(entity, defs, layers).collect();
+    let parts: Vec<_> = shown_parts(entity, defs, layers, FrameLimit::default()).collect();
     let is_empty = match &entity.geom {
         Geometry::Instance(inst) => resolve_entities(inst, defs).is_empty(),
         _ => false,
@@ -76,7 +76,10 @@ fn parts<'a>(
     let hidden = parts.is_empty() && !is_empty;
     assert_eq!(is_hidden(entity, defs, layers), hidden);
     let shown = !parts.is_empty();
-    assert_eq!(shown_bbox(entity, defs, layers).is_some(), shown);
+    assert_eq!(
+        shown_bbox(entity, defs, layers, FrameLimit::default()).is_some(),
+        shown
+    );
     parts
 }
 

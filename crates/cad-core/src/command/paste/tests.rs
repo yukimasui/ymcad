@@ -70,7 +70,8 @@ fn copy_over(source: &Document, target: &mut Document, delta: Vec2) -> Result<()
 /// 図面に見えているもの（コンポーネントは展開する）。形・色・線種。
 fn looks(doc: &Document) -> Vec<String> {
     let entities = doc.entities().iter();
-    let parts = entities.flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers()));
+    let parts = entities
+        .flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers(), doc.frame_limit()));
     parts.map(|part| format!("{part:?}")).collect()
 }
 

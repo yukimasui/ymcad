@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::{
-    expand, is_too_large, DefinitionId, DefinitionTable, Instance, Sizes, MAX_CONTENTS,
+    expand, is_too_large, DefinitionId, DefinitionTable, FrameLimit, Instance, Sizes,
     MAX_NESTING_DEPTH,
 };
 use crate::entity::{Entity, Geometry};
@@ -72,25 +72,37 @@ pub struct ShownPart<'a> {
     pub geom: Cow<'a, Geometry>,
     /// 見た目。
     pub look: Look,
+    /// 多すぎる中身の代わりに出している、枠の線か（ADR-0093）。図面にある線ではないので、切る境目・塗りの
+    /// 境目・測る線にはしない。
+    pub is_frame: bool,
 }
 
 /// `entity` の見えている図形。インスタンスなら見えている中身、それ以外はその図形 1 つ。
 ///
 /// 見えるものが無ければ空。インスタンスの展開は、毎フレーム全部の図形に行うには重いので、`cad-app` は
 /// 結果をためておく（`resolved.rs`）。
+///
+/// `limit` は、図面の枠にする境目（[`Document::frame_limit`]）。図形ごとに求め直さず、まとめて 1 回求める。
+///
+/// [`Document::frame_limit`]: crate::document::Document::frame_limit
 pub fn shown_parts<'a>(
     entity: &'a Entity,
     defs: &DefinitionTable,
     layers: &LayerTable,
+    limit: FrameLimit,
 ) -> impl Iterator<Item = ShownPart<'a>> {
     let (itself, contents) = match (Look::of(entity, layers), &entity.geom) {
         (None, _) => (None, Vec::new()),
         (Some(outer), Geometry::Instance(inst)) => {
-            (None, shown_contents(inst, outer, defs, layers))
+            (None, shown_contents(inst, outer, defs, layers, limit))
         }
         (Some(look), geom) => {
-            let geom = Cow::Borrowed(geom);
-            (Some(ShownPart { geom, look }), Vec::new())
+            let part = ShownPart {
+                geom: Cow::Borrowed(geom),
+                look,
+                is_frame: false,
+            };
+            (Some(part), Vec::new())
         }
     };
     itself.into_iter().chain(contents)
@@ -105,30 +117,38 @@ pub fn shown_contents(
     outer: Look,
     defs: &DefinitionTable,
     layers: &LayerTable,
+    limit: FrameLimit,
 ) -> Vec<ShownPart<'static>> {
     let inside = |outer: Look, entity: &Entity| outer.inside(entity, layers);
-    let contents = expand(inst, defs, outer, &inside);
+    let expanded = expand(inst, defs, limit, outer, &inside);
+    let is_frame = expanded.is_frame;
     let part = |(entity, look): (Entity, Look)| ShownPart {
         geom: Cow::Owned(entity.geom),
         look,
+        is_frame,
     };
-    contents.into_iter().map(part).collect()
+    expanded.shapes.into_iter().map(part).collect()
 }
 
-/// `entity` は、見えている中身が多すぎて、枠だけを見せる配置か（[`super::MAX_CONTENTS`]。ADR-0093）。
+/// `entity` は、見えている中身が多すぎて、枠だけを見せる配置か（[`FrameLimit`]。ADR-0093）。
 #[must_use]
-pub fn is_shown_as_frame(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> bool {
+pub fn is_shown_as_frame(
+    entity: &Entity,
+    defs: &DefinitionTable,
+    layers: &LayerTable,
+    limit: FrameLimit,
+) -> bool {
     let Geometry::Instance(inst) = &entity.geom else {
         return false;
     };
     let keeps = |inner: &Entity| !hides_itself(inner, layers);
     layers.is_entity_visible(entity)
-        && Sizes::new(defs, &keeps).of(inst.definition, 0) > MAX_CONTENTS
+        && limit.frames(Sizes::new(defs, &keeps).of(inst.definition, 0))
 }
 
 /// 定義の中身 `entity` が、置いた側が見えていても、自分のレイヤのせいで見えないか。レイヤ 0 の中身は、
 /// 外と一緒に見え隠れする。
-fn hides_itself(entity: &Entity, layers: &LayerTable) -> bool {
+pub(super) fn hides_itself(entity: &Entity, layers: &LayerTable) -> bool {
     entity.layer != LayerId::ZERO && !layers.is_entity_visible(entity)
 }
 
@@ -187,8 +207,13 @@ impl Hidden<'_> {
 
 /// `entity` の見えている図形の範囲。見えるものが無ければ `None`。
 #[must_use]
-pub fn shown_bbox(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> Option<Aabb> {
-    let boxes = shown_parts(entity, defs, layers).map(|part| part.geom.bbox(defs));
+pub fn shown_bbox(
+    entity: &Entity,
+    defs: &DefinitionTable,
+    layers: &LayerTable,
+    limit: FrameLimit,
+) -> Option<Aabb> {
+    let boxes = shown_parts(entity, defs, layers, limit).map(|part| part.geom.bbox(defs));
     boxes.reduce(Aabb::union)
 }
 

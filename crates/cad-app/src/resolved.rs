@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use crate::parallel;
 use crate::render::{HatchShapes, Layer};
 use cad_core::component::{
-    self, DefinitionId, DefinitionTable, Instance, Look, Placement, ShownPart,
+    self, DefinitionId, DefinitionTable, FrameLimit, Instance, Look, Placement, ShownPart,
 };
 use cad_core::geom::{Aabb, Point2};
 use cad_core::layer::{LayerTable, LineType};
@@ -59,6 +59,8 @@ pub struct ResolvedInstances {
     /// `loose` の中身を展開した回数（テスト用）。
     #[cfg(test)]
     pub(crate) expanded: usize,
+    /// 作ったときの図面の、配置を枠だけで見せる境目。
+    limit: FrameLimit,
     /// キャッシュを作ったときの図面の版番号。
     revision: u64,
     /// まだ一度も作られていないか。
@@ -175,12 +177,13 @@ impl ResolvedInstances {
         self.hatch_shapes.clear();
         self.layer = None;
         self.loose.clear();
-        let (defs, layers) = (doc.definitions(), doc.layers());
+        let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
+        self.limit = limit;
         let entities: Vec<_> = doc.entities().iter().collect();
         let found = parallel::in_chunks(entities.len(), |range| {
             let mut found = Found::default();
             for (id, entity) in &entities[range] {
-                found.add(*id, entity, defs, layers);
+                found.add(*id, entity, defs, layers, limit);
             }
             found
         });
@@ -212,7 +215,7 @@ impl ResolvedInstances {
             let mut unplaced = Instance::new(inst.definition, Placement::at(Point2::ORIGIN));
             unplaced.overrides.clone_from(&inst.overrides);
             let (defs, layers) = (doc.definitions(), doc.layers());
-            let parts = component::shown_contents(&unplaced, look, defs, layers);
+            let parts = component::shown_contents(&unplaced, look, defs, layers, self.limit);
             let parts = parts.into_iter().map(|part| part.geom.into_owned());
             self.loose.insert(key.clone(), parts.collect());
             #[cfg(test)]
@@ -241,7 +244,14 @@ struct Found {
 }
 
 impl Found {
-    fn add(&mut self, id: EntityId, entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) {
+    fn add(
+        &mut self,
+        id: EntityId,
+        entity: &Entity,
+        defs: &DefinitionTable,
+        layers: &LayerTable,
+        limit: FrameLimit,
+    ) {
         let Some(outer) = Look::of(entity, layers) else {
             return;
         };
@@ -256,7 +266,7 @@ impl Found {
                 return;
             }
         };
-        let parts = component::shown_contents(inst, outer, defs, layers);
+        let parts = component::shown_contents(inst, outer, defs, layers, limit);
         let boxes = parts.iter().map(|part| part.geom.bbox(defs));
         let Some(bounds) = boxes.reduce(Aabb::union) else {
             return;
@@ -340,7 +350,8 @@ mod tests {
 
         let resolved = shown(&mut cache, &doc, id, Aabb::UNBOUNDED);
         let entity = doc.entities().get(id).expect("あるはず");
-        let parts = component::shown_parts(entity, doc.definitions(), doc.layers());
+        let parts =
+            component::shown_parts(entity, doc.definitions(), doc.layers(), doc.frame_limit());
         let expected: Vec<_> = parts.map(|p| (p.geom.into_owned(), p.look)).collect();
         assert_eq!(expected.len(), 1, "中身は線分 1 本");
         let resolved: Vec<_> = resolved.into_iter().map(|(g, l)| (g.clone(), l)).collect();

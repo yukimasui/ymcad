@@ -24,6 +24,7 @@
 //! グリップは選択から作るので、結果を使い回す鍵に**選択の版**も入れる（選び直したら、同じ位置でも
 //! 計算し直す）。
 
+use cad_core::component::FrameLimit;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId};
 
@@ -48,9 +49,17 @@ impl PickIndex {
     ///
     /// 拾い半径の 2 倍の正方形で引く。距離の計算の丸めで、境界ぎりぎりの図形を
     /// 落とさないための余裕（候補が少し増えるだけで、結果は `pick_among` が決める）。
-    fn candidates(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Vec<EntityId> {
+    ///
+    /// 一緒に、`doc` の枠にする境目も返す。
+    fn candidates(
+        &mut self,
+        doc: &Document,
+        pos: Point2,
+        tolerance: f64,
+    ) -> (FrameLimit, Vec<EntityId>) {
         let area = Aabb::new(pos, pos).expanded(tolerance * 2.0);
-        self.nearby.of(doc).query(area)
+        let index = self.nearby.of(doc);
+        (index.frame_limit(), index.query(area))
     }
 
     /// 線分 `a`–`b` と交わりうる候補（なぞって指すとき）。
@@ -67,8 +76,8 @@ impl Picker for PickIndex {
         tolerance: f64,
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
-        let candidates = self.candidates(doc, pos, tolerance);
-        selection::pick_among(doc, candidates, pos, tolerance, usable)
+        let (limit, candidates) = self.candidates(doc, pos, tolerance);
+        selection::pick_among(doc, limit, candidates, pos, tolerance, usable)
     }
 
     fn pick_usable_locked(
@@ -78,8 +87,8 @@ impl Picker for PickIndex {
         tolerance: f64,
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
-        let candidates = self.candidates(doc, pos, tolerance);
-        selection::pick_locked_among(doc, candidates, pos, tolerance, usable)
+        let (limit, candidates) = self.candidates(doc, pos, tolerance);
+        selection::pick_locked_among(doc, limit, candidates, pos, tolerance, usable)
     }
 }
 

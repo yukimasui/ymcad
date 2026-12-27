@@ -59,14 +59,14 @@ impl NearbyIndex {
 
 /// [`SpatialIndex::build`] と同じ索引。図形の範囲を求める所を手分けする。
 fn build(doc: &Document) -> SpatialIndex {
-    let (defs, layers) = (doc.definitions(), doc.layers());
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities: Vec<_> = doc.entities().iter().collect();
     let items = parallel::in_chunks(entities.len(), |range| {
         let near = entities[range].iter();
-        near.filter_map(|(id, e)| Some((*id, SpatialIndex::reach(e, defs, layers)?)))
+        near.filter_map(|(id, e)| Some((*id, SpatialIndex::reach(e, defs, layers, limit)?)))
             .collect::<Vec<_>>()
     });
-    SpatialIndex::from_reaches(items.into_iter().flatten().collect())
+    SpatialIndex::from_reaches(items.into_iter().flatten().collect(), limit)
 }
 
 #[cfg(test)]

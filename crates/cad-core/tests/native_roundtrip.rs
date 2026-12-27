@@ -1745,7 +1745,7 @@ fn one_broken_byte_never_panics() {
             opened += 1;
             let shapes = doc.entities().iter();
             let _ = shapes.fold(0, |n, (_, e)| {
-                n + shown_parts(e, doc.definitions(), doc.layers()).count()
+                n + shown_parts(e, doc.definitions(), doc.layers(), doc.frame_limit()).count()
             });
             let _ = doc.shown_bbox();
             let _ = cad_core::dxf::write::write_to_string(&doc);

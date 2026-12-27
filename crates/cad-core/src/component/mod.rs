@@ -53,7 +53,7 @@ pub use shown::{
     shown_bbox, shown_contents, shown_parts, Look, ShapeCount, ShapeCounter, ShownPart,
 };
 use size::Sizes;
-pub use size::MAX_CONTENTS;
+pub use size::{FrameLimit, MAX_CONTENTS, MAX_SHOWN};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -539,38 +539,60 @@ pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
 /// 入れ子では**内側のエンティティの属性が勝つ**。
 #[must_use]
 pub fn resolve_entities(inst: &Instance, defs: &DefinitionTable) -> Vec<Entity> {
-    let contents = expand(inst, defs, (), &|(), _| Some(()));
-    contents.into_iter().map(|(entity, ())| entity).collect()
+    let expanded = expand(inst, defs, FrameLimit::default(), (), &|(), _| Some(()));
+    let shapes = expanded.shapes.into_iter();
+    shapes.map(|(entity, ())| entity).collect()
 }
 
 /// `inst` を展開すると図形が [`MAX_CONTENTS`] を超えるか。超えるなら、[`resolve`] は枠だけを返すので、
 /// 中身そのものが要る操作（分解など）は、先に確かめて断る。
 #[must_use]
 pub fn is_too_large(inst: &Instance, defs: &DefinitionTable) -> bool {
-    Sizes::new(defs, &|_: &Entity| true).of(inst.definition, 0) > MAX_CONTENTS
+    weight_of(inst, defs) > MAX_CONTENTS
 }
 
-/// 中身を、置いた先の座標にして返す。入れ子は中身まで展開する。多すぎれば、代わりに枠を返す。
+/// `inst` を展開した図形の数。頂点の多い折れ線や長い文字は、そのぶん多く数える。[`MAX_CONTENTS`] を超えたら、
+/// そこで数えるのをやめる。
+#[must_use]
+pub fn weight_of(inst: &Instance, defs: &DefinitionTable) -> usize {
+    Sizes::new(defs, &|_: &Entity| true).of(inst.definition, 0)
+}
+
+/// [`expand`] の結果。
+struct Expanded<L> {
+    /// 図形と見た目。
+    shapes: Vec<(Entity, L)>,
+    /// 中身が多すぎて、代わりに枠を出したか。
+    is_frame: bool,
+}
+
+/// 中身を、置いた先の座標にして返す。入れ子は中身まで展開する。`limit` より多ければ、代わりに枠を返す。
 ///
 /// `inside` は、1 つ外側の見た目と中身から、中身の見た目を決める。`None` なら、その中身を飛ばす
 /// （入れ子の配置なら、その中も全部）。飛ばすかどうかは、中身だけで決める（外側の見た目を見ない）。
 fn expand<L: Copy>(
     inst: &Instance,
     defs: &DefinitionTable,
+    limit: FrameLimit,
     outer: L,
     inside: &impl Fn(L, &Entity) -> Option<L>,
-) -> Vec<(Entity, L)> {
+) -> Expanded<L> {
     let keeps = |entity: &Entity| inside(outer, entity).is_some();
     let mut sizes = Sizes::new(defs, &keeps);
-    if sizes.of(inst.definition, 0) > MAX_CONTENTS {
+    if limit.frames(sizes.of(inst.definition, 0)) {
         let frame = size::frame(inst, defs, &keeps).into_iter();
-        return frame
-            .map(|geom| (Entity::new(geom, LayerId::ZERO), outer))
-            .collect();
+        let line = |geom| (Entity::new(geom, LayerId::ZERO), outer);
+        return Expanded {
+            shapes: frame.map(line).collect(),
+            is_frame: true,
+        };
     }
-    let mut out = Vec::new();
-    expand_into(inst, defs, 0, outer, inside, &mut sizes, &mut out);
-    out
+    let mut shapes = Vec::new();
+    expand_into(inst, defs, 0, outer, inside, &mut sizes, &mut shapes);
+    Expanded {
+        shapes,
+        is_frame: false,
+    }
 }
 
 /// 展開の本体。中身を `out` へ積む。
