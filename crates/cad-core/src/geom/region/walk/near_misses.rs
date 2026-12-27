@@ -25,6 +25,11 @@ const LEAST_RUN: f64 = 10.0;
 /// 線の向いている先と、すき間の向きの開きの余弦の下限（60 度）。壁に沿って離して引いた線の端は、ほぼ 90 度になる。
 const LEAST_AHEAD: f64 = 0.5;
 
+/// 1 つの所で答えるすき間の数の上限。これより多ければ、床の目地のように、わざと離して並べた模様とみなす。
+///
+/// 6 部屋に分ける間仕切りが、どれも両端とも届いていないとき（または 2 本線で片方が届いていないとき）で 10。
+const MOST_GAPS: usize = 12;
+
 /// 短いすき間 1 つ。
 struct Bridge {
     /// すき間の両がわの散歩。
@@ -43,7 +48,7 @@ impl Finder<'_> {
         ends.map(|(s, _)| *s).collect()
     }
 
-    /// `outer` の中の、つなげば所が分かれるすき間。広い順。島まで見つけた後に呼ぶ。
+    /// `outer` の中の、つなげば所が分かれるすき間。広い順。[`MOST_GAPS`] より多ければ空。島まで見つけた後に呼ぶ。
     pub(super) fn near_misses(&mut self, outer: &Ring) -> Vec<Gap> {
         #[cfg(test)]
         {
@@ -51,6 +56,7 @@ impl Finder<'_> {
         }
         let limit = NEAR_MISS_RATIO * outer.bounds.size().len();
         let mut bridges = Vec::new();
+        let mut loops = Loops::default();
         // 端の開いた線か。
         let mut loose = HashMap::new();
         for own in 0..self.visited.len() {
@@ -66,10 +72,21 @@ impl Finder<'_> {
             }
             let rings = rings.clone();
             for end in &rings.dead_ends {
-                bridges.push(self.bridges_from(*end, own, limit, &mut loose));
+                let from_end = self.bridges_from(*end, own, limit, &mut loose);
+                if let Some(first) = from_end.first() {
+                    loops.add(first);
+                }
+                // 選ぶすき間は、輪の数より少なくならない。多すぎると分かったら、残りは調べない。
+                if loops.count > MOST_GAPS {
+                    return Vec::new();
+                }
+                bridges.push(from_end);
             }
         }
         let mut gaps = choose(&bridges);
+        if gaps.len() > MOST_GAPS {
+            return Vec::new();
+        }
         gaps.sort_by(|a, b| b.width().total_cmp(&a.width()));
         gaps
     }
@@ -155,6 +172,42 @@ impl Finder<'_> {
         let mut near = near.into_iter();
         let curve = near.find(|i| lines.curves[*i].blade.dist_to(gap.to) <= lines.join)?;
         self.step_facing(curve, gap.to, side)
+    }
+}
+
+/// すき間を 1 つずつ足していったときの、輪の数。
+#[derive(Default)]
+struct Loops {
+    /// 散歩 → つながった散歩。無ければ、それが代表。
+    joined: HashMap<usize, usize>,
+    /// もう足した、2 つの端の間のすき間。
+    known: HashSet<(usize, usize)>,
+    count: usize,
+}
+
+impl Loops {
+    fn add(&mut self, bridge: &Bridge) {
+        if bridge.ends.is_some_and(|ends| !self.known.insert(ends)) {
+            return;
+        }
+        let [a, b] = bridge.walks.map(|walk| self.root(walk));
+        if a == b {
+            self.count += 1;
+        } else {
+            self.joined.insert(a, b);
+        }
+    }
+
+    fn root(&mut self, walk: usize) -> usize {
+        let mut root = walk;
+        while let Some(next) = self.joined.get(&root) {
+            root = *next;
+        }
+        // 次から近道する。
+        if root != walk {
+            self.joined.insert(walk, root);
+        }
+        root
     }
 }
 

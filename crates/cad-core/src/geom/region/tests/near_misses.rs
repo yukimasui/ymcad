@@ -189,6 +189,55 @@ fn something_beside_the_end_does_not_hide_the_gap() {
     );
 }
 
+/// 部屋がいくつもある間取りで、間仕切りが何本も届いていなければ、全部答える。
+#[test]
+fn many_partitions_that_miss_are_all_told() {
+    // 差し渡し 10000 なので、すき間 50 まで。3 × 2 の 6 部屋。
+    let house = rect(0.0, 0.0, 8000.0, 6000.0);
+    let partition = |x: f64, y: f64| line(x, y + 20.0, x, y + 2980.0);
+    let floating = [
+        house.clone(),
+        line(30.0, 3000.0, 7970.0, 3000.0),
+        partition(2700.0, 0.0),
+        partition(5400.0, 0.0),
+        partition(2700.0, 3000.0),
+        partition(5400.0, 3000.0),
+    ];
+    let widths = [&[30.0; 2][..], &[20.0; 8]].concat();
+    assert_widths(&floating, (1000.0, 1000.0), &widths);
+    // 厚みのある間仕切り。片方だけが届いていない。
+    let mut thick = vec![house];
+    thick.extend([3000.0, 3100.0].map(|y| line(0.0, y, 7980.0, y)));
+    for x in [2700.0, 2800.0, 5400.0, 5500.0] {
+        thick.push(line(x, 0.0, x, 2980.0));
+        thick.push(line(x, 6000.0, x, 3120.0));
+    }
+    assert_widths(&thick, (1000.0, 1000.0), &[20.0; 10]);
+}
+
+/// 床の目地のように、わざと離して並べた線では何も言わない。数えるのは、離れた端の数。
+#[test]
+fn a_pattern_of_lines_drawn_apart_is_not_told() {
+    // 上と下が、どちらも `gap` 離れた目地を `count` 本。
+    let joints = |count: u8, gap: f64| {
+        let pitch = 4000.0 / f64::from(count + 1);
+        let at = |i| pitch * f64::from(i);
+        let joint = |i| line(at(i), gap, at(i), 3000.0 - gap);
+        [vec![room()], (1..=count).map(joint).collect()].concat()
+    };
+    assert_widths(&joints(19, 10.0), (3990.0, 5.0), &[]);
+    assert_widths(&joints(7, 10.0), (3990.0, 5.0), &[]);
+    assert_widths(&joints(6, 10.0), (3990.0, 5.0), &[10.0; 12]);
+    for few in 2..=4 {
+        let told = vec![10.0; 2 * usize::from(few)];
+        assert_widths(&joints(few, 10.0), (3990.0, 5.0), &told);
+    }
+    // 線の間隔が、すき間より狭い。
+    let comb = (1..1000).map(|i| line(4.0 * f64::from(i), 0.0, 4.0 * f64::from(i), 2990.0));
+    let comb = [vec![room()], comb.collect()].concat();
+    assert_widths(&comb, (3990.0, 2995.0), &[]);
+}
+
 /// 同じ所を指している間は探し直さず、別の所を指せばその所のものを答える。
 #[test]
 fn the_gaps_of_a_place_are_looked_for_once() {
