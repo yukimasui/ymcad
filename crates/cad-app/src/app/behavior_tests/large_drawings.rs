@@ -8,6 +8,9 @@
 //! 何回か測ったうちの小さいほうで、「1 コマ」は、画面の部品と図形を並べるまで・egui が三角形にするまで・
 //! GPU へ渡すまで（頂点を写すところ）の合計。GPU が描く時間は入らない。
 //!
+//! 小さい図面では、続けて測るコマの数を `YMCAD_BATCH`（例: `51`）で増やす。字や寸法で画面が埋まる図面は
+//! `a_screenful`。
+//!
 //! GPU へ渡すところを測るので、wgpu のアダプタ（lavapipe でよい）が要る。図面の線を GPU に置く描き方
 //! （ADR-0092）で測る。`YMCAD_GPU=0` なら今までの描き方。
 //!
@@ -16,9 +19,9 @@
 
 use std::time::{Duration, Instant};
 
-use cad_core::command::CreateGroup;
+use cad_core::command::{AddEntities, CreateGroup};
 use cad_core::geom::Point2;
-use cad_core::{dxf, native, Document};
+use cad_core::{dxf, native, Document, Entity, Geometry, LayerId, Text};
 use eframe::egui_wgpu::{wgpu, RenderState, RendererOptions, ScreenDescriptor, WgpuSetup};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
@@ -28,8 +31,9 @@ use super::{app, frame, key, key_with, press, settle, type_text, CadApp};
 use crate::editing::ToSave;
 use crate::file_ops::FileOutcome;
 use crate::render::TriangleLimit;
-use crate::test_util::drawings::{drawing, side, Contents};
+use crate::test_util::drawings::{drawing, side, ten_thousand_dimensions, Contents};
 use crate::test_util::{average_time, TempDir};
+use crate::viewport::px_to_f32;
 
 /// 続けて測るコマの数。CPU の時間は 4ms ずつしか進まないことがあるので、まとめて測って割る。
 const BATCH: u32 = 5;
@@ -57,6 +61,8 @@ fn timed(times: u32, f: impl FnMut()) -> (f64, f64) {
 
 struct Table {
     rows: Vec<Row>,
+    /// 続けて測るコマの数。
+    batch: u32,
     state: RenderState,
 }
 
@@ -104,7 +110,7 @@ impl Table {
     ) {
         let mut i = 0;
         let runs = (0..REPEATS).map(|_| {
-            let ui = timed(BATCH, || {
+            let ui = timed(self.batch, || {
                 i += 1;
                 act(h, i);
             });
@@ -129,10 +135,11 @@ impl Table {
 
     /// いま描いたコマを、三角形にして GPU へ渡す。
     fn hand_over(&self, h: &Harness<'_, CadApp>) -> [(f64, f64); 2] {
-        let mut copies: Vec<_> = (0..3).map(|_| h.output().shapes.clone()).collect();
+        let times = self.batch.max(3);
+        let mut copies: Vec<_> = (0..times).map(|_| h.output().shapes.clone()).collect();
         let mut made = Vec::new();
-        let triangles = timed(3, || {
-            let shapes = copies.pop().expect("3 回ぶん");
+        let triangles = timed(times, || {
+            let shapes = copies.pop().expect("その数だけ写した");
             made = h.ctx.tessellate(shapes, 1.0);
         });
         assert!(!made.is_empty());
@@ -143,7 +150,7 @@ impl Table {
         let RenderState { device, queue, .. } = &self.state;
         let mut renderer = self.state.renderer.write();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let upload = timed(3, || {
+        let upload = timed(times, || {
             renderer.update_buffers(device, queue, &mut encoder, &made, &screen);
         });
         queue.submit([encoder.finish()]);
@@ -201,7 +208,7 @@ fn escape(h: &mut Harness<'_, CadApp>) {
 
 /// 作図領域の中を少しずつ動く位置。
 fn wander(i: u32) -> Pos2 {
-    let step = f32::from(u16::try_from(i).expect("少ない"));
+    let step = f32::from(u16::try_from(i % 40).expect("少ない"));
     egui::pos2(500.0 + step * 7.0, 350.0 + step * 5.0)
 }
 
@@ -256,7 +263,7 @@ fn looking(t: &mut Table, h: &mut Harness<'_, CadApp>) {
         frame(h, []);
     });
     let placed = h.state().resolved.on_gpu().made.0 - before;
-    assert!(placed == 0 || placed >= usize::try_from(BATCH * REPEATS).expect("少ない"));
+    assert!(placed == 0 || placed >= usize::try_from(t.batch * REPEATS).expect("少ない"));
     h.state_mut().viewport = shown;
     settle(h);
     // 拡大し続ける間、次の点を少しずつ作って差し替える。
@@ -324,7 +331,8 @@ fn pointing(t: &mut Table, h: &mut Harness<'_, CadApp>) {
 
 fn select_all(h: &mut Harness<'_, CadApp>) {
     frame(h, ctrl(Key::A));
-    assert!(h.state().session.selection.len() > 1000);
+    let app = h.state();
+    assert!(app.session.selection.len() * 2 > app.doc.entities().iter().count());
 }
 
 fn picking(t: &mut Table, h: &mut Harness<'_, CadApp>) {
@@ -334,6 +342,15 @@ fn picking(t: &mut Table, h: &mut Harness<'_, CadApp>) {
         frame(h, moved(wander(i)))
     });
     t.moment("Esc で外した瞬間", h, |h| frame(h, key(Key::Escape)));
+    escape(h);
+    // 小さな図面では、1 回だけの時間は読み取れない。
+    t.each("Ctrl+A と Esc を繰り返す 1 コマ", h, |h, i| {
+        if i % 2 == 1 {
+            select_all(h);
+        } else {
+            frame(h, key(Key::Escape));
+        }
+    });
     escape(h);
     let corner = h.state().viewport.rect().min + egui::vec2(20.0, 20.0);
     frame(h, moved(corner));
@@ -346,7 +363,8 @@ fn picking(t: &mut Table, h: &mut Harness<'_, CadApp>) {
     t.moment("窓選択を離した瞬間", h, |h| {
         frame(h, [button(to, PointerButton::Primary, false)]);
     });
-    assert!(h.state().session.selection.len() > 100);
+    let app = h.state();
+    assert!(app.session.selection.len() * 1000 > app.doc.entities().iter().count());
     escape(h);
 }
 
@@ -477,6 +495,7 @@ fn measure(contents: Contents, count: u32) -> Vec<Row> {
 fn start() -> (Table, Harness<'static, CadApp>) {
     let t = Table {
         rows: Vec::new(),
+        batch: chosen("YMCAD_BATCH").map_or(BATCH, |n| n[0].parse().expect("数")),
         state: create_render_state(default_wgpu_setup(), RendererOptions::default()),
     };
     let mut h = app();
@@ -600,6 +619,7 @@ fn too_many_triangles_on_the_gpu_are_thinned_instead_of_crashing() {
     });
     let t = Table {
         rows: Vec::new(),
+        batch: BATCH,
         state: create_render_state(setup, RendererOptions::default()),
     };
     let mut h = app();
@@ -657,6 +677,62 @@ fn table() {
             print(measure(contents, count));
         }
     }
+}
+
+/// 小さい文字 2,000 個・寸法 1 万個が 1 画面に見えている図面（Issue #151・#153）。
+///
+/// ```sh
+/// cargo test --release -p cad-app -- --ignored --nocapture a_screenful
+/// ```
+#[test]
+#[ignore = "測る道具。release で流す"]
+fn a_screenful() {
+    let measure = |what: &str, make: &dyn Fn(egui::Vec2) -> (Document, f64)| {
+        let (mut t, mut h) = start();
+        let size = h.state().viewport.rect().size();
+        let (doc, scale) = make(size);
+        replace(&mut h, doc);
+        settle(&mut h);
+        let app = h.state_mut();
+        let middle = app.doc.shown_bbox().center();
+        app.viewport.look_at(middle, scale);
+        settle(&mut h);
+        let app = h.state();
+        let view = app.viewport.visible_model_rect();
+        let entities = app.doc.entities().iter();
+        let seen = entities.filter(|(_, e)| {
+            let bounds = e.geom.bbox(app.doc.definitions());
+            view.contains_aabb(&bounds)
+        });
+        println!("\n## {what}、丸ごと見えているもの {} 個", seen.count());
+        println!("{}", kept(app));
+        looking(&mut t, &mut h);
+        picking(&mut t, &mut h);
+        print(t.rows);
+    };
+    for height in [4.0, 5.0, 6.0] {
+        measure(&format!("高さ {height} px の文字"), &|size| {
+            // 20 列、100 行で画面が埋まる。図面での高さは 10。
+            let scale = height / 10.0;
+            let pitch = size / px_to_f32(scale) / egui::vec2(20.0, 100.0);
+            let notes = (0..2_000_u32).map(|i| {
+                let at = Point2::new(
+                    f64::from(i % 20) * f64::from(pitch.x),
+                    f64::from(i / 20) * f64::from(pitch.y),
+                );
+                let text = Text::new(at, 10.0, format!("部品番号{i:04}"));
+                Entity::new(Geometry::Text(text), LayerId::ZERO)
+            });
+            let mut doc = Document::new();
+            let add = AddEntities::many("TEST", notes.collect());
+            doc.apply(Box::new(add)).expect("足せる");
+            (doc, scale)
+        });
+    }
+    // 幅 3,000 の図面が、ちょうど入る。
+    measure("寸法 1 万個", &|size| {
+        (ten_thousand_dimensions(), f64::from(size.x) / 3_010.0)
+    });
 }
 
 /// 丸ごと選んだグループを、グリップで掴んで動かす 1 コマ。`MOVE` の途中と比べる。
