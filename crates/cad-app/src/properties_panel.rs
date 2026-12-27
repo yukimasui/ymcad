@@ -323,10 +323,26 @@ impl PropertiesPanel {
     /// どれも図面の版番号に結び付けているが、版番号は新しい図面と重なりうる。残すと、
     /// 前の図面で打ちかけた値が、新しい図面の同じ番号の図形へ確定されうる。
     pub fn invalidate(&mut self) {
-        self.summary.invalidate();
-        self.items.invalidate();
         self.discard_edit();
-        self.content.forget();
+        let Self {
+            open: _,
+            summary,
+            items,
+            // すぐ上で捨てた。
+            editing: _,
+            note: _,
+            preview: _,
+            content,
+            others,
+            lost,
+            narrow,
+        } = self;
+        summary.invalidate();
+        items.invalidate();
+        content.forget();
+        others.clear();
+        *lost = None;
+        *narrow = None;
     }
 
     /// 打ちかけの文字の中身を、変換しているか。
