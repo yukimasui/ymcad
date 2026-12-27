@@ -1040,12 +1040,13 @@ impl Session {
         cursor: Option<Point2>,
         doc: &Document,
     ) -> Result<Vec<Geometry>, String> {
-        let (Some(tool), Some(c)) = (self.tool.as_ref(), cursor) else {
+        let Some(tool) = self.tool.as_ref().filter(|_| !self.awaiting_selection) else {
             return Ok(Vec::new());
         };
-        if self.awaiting_selection {
-            return Ok(Vec::new());
-        }
+        let Some(c) = cursor else {
+            // 作図領域の外でも、引き終えた区間は出しておく。消えると、失ったように見える。
+            return Ok(tool.drawn().into_iter().collect());
+        };
         let to = self.aimed(c);
         let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
@@ -1359,6 +1360,14 @@ impl Session {
         if self.has_drawn_to_keep(doc) {
             self.interrupt(doc);
         }
+    }
+
+    /// 描きかけのポリラインの、引き終えた分。自動保存の控えにだけ入れる。
+    #[must_use]
+    pub fn drawn(&self, doc: &Document) -> Option<Entity> {
+        let geom = self.tool.as_ref()?.drawn()?;
+        geom.validate().ok()?;
+        Some(Entity::new(geom, self.ctx(doc).layer))
     }
 
     /// 描きかけのうち、形になっているのに、まだ図面に入っていない分があるか（[`Tool::keep_on_cancel`]）。

@@ -319,7 +319,14 @@ fn taking_a_snapshot_of_a_large_drawing_fits_in_a_frame() {
     }
     let id = FakeProc::new().start(100, 7).id(1);
     let avg = average_time(20, || {
-        drop(Snapshot::take(id, None, &doc, &Baseline::default(), None))
+        drop(Snapshot::take(
+            id,
+            None,
+            &doc,
+            &Baseline::default(),
+            None,
+            None,
+        ))
     });
     println!("snapshot of 10,000 entities: {avg:?}");
     assert!(avg.as_millis() < 16, "{avg:?}");

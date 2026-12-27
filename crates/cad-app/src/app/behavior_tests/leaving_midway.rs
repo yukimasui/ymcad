@@ -20,6 +20,7 @@ use super::{
     click, frame, hover, lines, preedit, press, press_ribbon, settle, CadApp, LineKind, P1, P2,
 };
 use crate::file_dialog::{DialogReply, DialogRequest, FakeDialogs};
+use crate::render::PREVIEW_COLOR;
 use crate::test_util::TempDir;
 
 const P3: egui::Pos2 = egui::pos2(800.0, 250.0);
@@ -246,4 +247,39 @@ fn saving_midway_says_what_is_not_in_the_file() {
     click(&mut h, give_up);
     assert!(!h.state().files.is_modal(), "前提");
     warned(&h, 0, "待つのをやめた");
+}
+
+/// カーソルが作図領域の外へ出ても、引き終えた区間は見えている。
+#[test]
+fn the_drawn_segments_stay_while_the_cursor_is_outside() {
+    let (mut h, _) = two_segments_in();
+    let shown = |h: &Harness<'_, CadApp>| {
+        let shapes = h
+            .state()
+            .session
+            .preview(h.state().cursor_model, &h.state().doc);
+        let [Geometry::Polyline(p)] = &shapes[..] else {
+            panic!("1 本: {shapes:?}");
+        };
+        p.vertex_count()
+    };
+    assert_eq!(shown(&h), 4, "カーソルまで");
+    let status = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 12.0);
+    let ribbon = h.state().viewport.rect().center_top() - egui::vec2(0.0, 40.0);
+    for outside in [status, ribbon] {
+        hover(&mut h, outside);
+        assert_eq!(h.state().cursor_model, None, "前提");
+        assert_eq!(shown(&h), 3);
+        assert!(window_has_preview(&h), "描いている");
+    }
+}
+
+/// 仮の形の色の線が画面に出ているか。
+fn window_has_preview(h: &Harness<'_, CadApp>) -> bool {
+    let is_line = |shape: &egui::Shape| match shape {
+        egui::Shape::LineSegment { stroke, .. } => stroke.color == PREVIEW_COLOR,
+        egui::Shape::Path(p) => p.stroke.color == egui::epaint::ColorMode::Solid(PREVIEW_COLOR),
+        _ => false,
+    };
+    h.output().shapes.iter().any(|s| is_line(&s.shape))
 }

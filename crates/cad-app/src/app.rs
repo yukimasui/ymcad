@@ -3088,6 +3088,7 @@ impl eframe::App for CadApp {
     fn on_exit(&mut self) {
         // 終わるときは落ち着くのを待たない。画面はもう無いので、失敗は標準エラーに出す。
         let settings = self.settings_store.flush(self.current_settings());
+        self.autosave.set_drawn(self.session.drawn(&self.doc));
         let editing = self.session.editing();
         let baseline = self.files.baseline();
         let autosave = self
@@ -3118,6 +3119,7 @@ impl CadApp {
         // 隠れている間は egui の時刻が止まる。隠れてからの時間を足さないと、書けなかったときに
         // 試し直す時刻が来ない。
         let hidden = self.hidden_since.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        self.autosave.set_drawn(self.session.drawn(&self.doc));
         let editing = self.session.editing();
         let baseline = self.files.baseline();
         let (note, wait) = self

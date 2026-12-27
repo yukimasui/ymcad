@@ -302,6 +302,10 @@ impl Tool for PolylineTool {
         Some((kept, note))
     }
 
+    fn drawn(&self) -> Option<Geometry> {
+        self.so_far().map(Geometry::Polyline)
+    }
+
     fn preview(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         let mut vertices = self.vertices.clone();
         let Some(last) = vertices.last_mut() else {
