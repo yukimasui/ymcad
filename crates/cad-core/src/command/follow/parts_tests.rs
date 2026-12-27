@@ -11,6 +11,7 @@ use crate::command::{
 use crate::component::{shown_bbox, Instance, Placement, MAX_SHOWN};
 use crate::entity::Entity;
 use crate::layer::LayerId;
+use crate::snap::test_util::Lcg;
 use crate::text::Text;
 
 fn define(doc: &mut Document, name: &str, contents: Vec<Geometry>) -> DefinitionId {
@@ -211,5 +212,89 @@ fn putting_a_huge_part_into_a_light_one_leaves_its_dimensions_alone() {
     for (id, dim) in on.iter().zip(&dims) {
         assert_eq!(&doc.entities().get(*id).unwrap().geom, dim);
     }
+    assert_eq!(left_behind.load(Ordering::Relaxed), 0);
+}
+
+/// 中身の並びが変わる部品の、前と後の突き合わせ。索引を使っても、全部を順に見たときと同じ答えになる。
+#[test]
+fn matching_changed_contents_agrees_with_looking_at_everything() {
+    /// 全部を順に見る。
+    fn slowly(old: &Marks, new: &Marks) -> (Vec<(Point2, Option<Point2>)>, Vec<Circles>) {
+        let has = |p: Point2| new.points.iter().any(|(q, is_on)| *is_on && q.eq_tol(p));
+        let points = old.still_points().map(|p| (p, has(p).then_some(p)));
+        let circles = old.circles.iter().flatten().map(|old| {
+            let is_same = |(c, r): &&(Point2, f64)| c.eq_tol(old.0) && eq_len(*r, old.1);
+            let found = new.circles.iter().flatten().find(is_same);
+            // 計算の誤差だけの違いは、動いていないとみなす（`Change::add_circle`）。
+            (*old, found.map(|_| *old))
+        });
+        (points.collect(), circles.collect())
+    }
+
+    let mut rng = Lcg::new(114);
+    let (mut kept, mut gone) = (0, 0);
+    // 遠い所では、同じとみなす幅も広い。
+    for far in [0.0, 1000.0, 1.0e6, 1.0e9, 1.0e13] {
+        for _ in 0..200 {
+            let width = len_tolerance(far, far);
+            // 負の側では `-0.0` もできる。`0.0` と同じ場所として扱う。
+            let sign = if rng.next_f64(0.0, 1.0) < 0.5 {
+                -1.0
+            } else {
+                1.0
+            };
+            // 狭い格子に置いて、重なる点・許す幅の内と外・同じ中心の円をたくさん作る。
+            let mut at = |step: f64| {
+                // 半分は、ずらさずに置く。
+                let step = if rng.next_f64(0.0, 1.0) < 0.5 {
+                    step
+                } else {
+                    0.0
+                };
+                let mut one =
+                    || (rng.next_f64(0.0, 4.0).floor() + far) + rng.next_f64(-1.5, 1.5) * step;
+                p(one() * sign, one())
+            };
+            let mut marks = |step: f64| {
+                let mut marks = Marks::default();
+                for n in 0..12 {
+                    marks.points.push((at(step), n % 5 != 0));
+                    let (c, r) = (at(step), 1.0 + f64::from(n % 2));
+                    marks.circles.push((n % 4 != 0).then_some((c, r)));
+                }
+                marks
+            };
+            let (old, new) = (marks(0.0), marks(width));
+            let change = Change::between(&old, &new, false);
+            assert_eq!((change.points, change.circles), slowly(&old, &new), "{far}");
+            let (points, _) = slowly(&old, &new);
+            kept += points.iter().filter(|p| p.1.is_some()).count();
+            gone += points.iter().filter(|p| p.1.is_none()).count();
+        }
+    }
+    assert!(kept > 100 && gone > 100, "前提: {kept} / {gone}");
+}
+
+/// 線が 10 万本の部品の中身を変えても、寸法を合わせるために固まらない。
+#[test]
+fn changing_the_contents_of_a_large_part_is_quick() {
+    let mut doc = Document::new();
+    let at = |n: u32| p(f64::from(n % 1000) * 3.0, f64::from(n / 1000) * 3.0);
+    let lines = (0..100_000).map(|n| line(at(n), at(n) + Vec2::new(1.0, 1.0)));
+    let mut lines: Vec<_> = lines.collect();
+    let id = define(&mut doc, "部品", lines.clone());
+    add(&mut doc, vec![put(id, Point2::ORIGIN)]);
+    let dim = length(at(0), at(1), p(0.0, -5.0));
+    let on = add(&mut doc, vec![dim.clone()])[0];
+    lines.insert(0, line(p(-5.0, 0.0), p(-6.0, 0.0)));
+    let lines = lines.into_iter().map(entity).collect();
+    let edit = SetDefinitionContents::new("BEDIT", id, Point2::ORIGIN, lines);
+    let cmd = FollowDimensions::new(Box::new(edit));
+    let left_behind = cmd.left();
+    let start = Instant::now();
+    doc.apply(Box::new(cmd)).unwrap();
+    // 1 点ずつ全部と比べると、リリースビルドでも 40 秒ほどかかる計算。
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(doc.entities().get(on).unwrap().geom, dim);
     assert_eq!(left_behind.load(Ordering::Relaxed), 0);
 }

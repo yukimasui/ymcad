@@ -97,8 +97,10 @@ pub(super) fn corners(p: &Polyline) -> Vec<Option<Corner>> {
 /// 場所で引ける並び。そろえて描いた図面では x が同じ点が多いので、[`near`] のように x だけで絞ると遅い。
 pub(super) struct Spots<T> {
     items: Vec<T>,
-    /// x の升目、y の順の、`items` の番号。
-    sorted: Vec<(f64, f64, usize)>,
+    /// x の升目、y の順の、y と `items` の番号。
+    sorted: Vec<(f64, usize)>,
+    /// 点のある x の升目と、それが `sorted` のどこから始まるか。
+    columns: Vec<(f64, usize)>,
 }
 
 impl<T> Spots<T> {
@@ -106,7 +108,17 @@ impl<T> Spots<T> {
         let places = items.iter().map(at).enumerate();
         let mut sorted: Vec<_> = places.map(|(i, p)| (cell(p.x), p.y, i)).collect();
         sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        Self { items, sorted }
+        let mut columns: Vec<(f64, usize)> = Vec::new();
+        for (start, (x, ..)) in sorted.iter().enumerate() {
+            if columns.last().is_none_or(|(last, _)| last != x) {
+                columns.push((*x, start));
+            }
+        }
+        Self {
+            items,
+            sorted: sorted.into_iter().map(|(_, y, i)| (y, i)).collect(),
+            columns,
+        }
     }
 
     /// 作ったときの順の、全部。
@@ -119,24 +131,25 @@ impl<T> Spots<T> {
         // `eq_len` の幅は両方の値で決まるので、少し広く取る。
         let reach = |v: f64| 2.0 * len_tolerance(v, v);
         let (low, high) = (p.y - reach(p.y), p.y + reach(p.y));
+        // ふつうは 1 つか 2 つの升目に収まる。座標が何億もあると許す幅も広がり、間の升目にもまたがる。
         let (first, last) = (cell(p.x - reach(p.x)), cell(p.x + reach(p.x)));
-        let last = (last > first).then_some(last);
-        [Some(first), last]
-            .into_iter()
-            .flatten()
-            .flat_map(move |x| {
-                let is_before = |s: &(f64, f64, usize)| s.0 < x || (s.0 <= x && s.1 < low);
-                let from = self.sorted.partition_point(is_before);
-                let rest = self.sorted[from..].iter();
-                rest.take_while(move |s| s.0 <= x && s.1 <= high)
-                    .map(|s| &self.items[s.2])
-            })
+        let from = self.columns.partition_point(|(x, _)| *x < first);
+        let columns = self.columns[from..].iter().enumerate();
+        let columns = columns.take_while(move |(_, (x, _))| *x <= last);
+        columns.flat_map(move |(i, (_, start))| {
+            let next = self.columns.get(from + i + 1);
+            let end = next.map_or(self.sorted.len(), |(_, start)| *start);
+            let column = &self.sorted[*start..end];
+            let here = &column[column.partition_point(|(y, _)| *y < low)..];
+            let here = here.iter().take_while(move |(y, _)| *y <= high);
+            here.map(|(_, i)| &self.items[*i])
+        })
     }
 }
 
-/// x の升目。1 を 1024 に分ける。
+/// x の升目。1 を 1024 に分ける。`-0.0` は `0.0` にそろえる（`total_cmp` では別の升目になる）。
 fn cell(x: f64) -> f64 {
-    (x * 1024.0).floor()
+    (x * 1024.0).floor() + 0.0
 }
 
 /// ばらばらの図形でできた、丸め・面取りの角。2 本の線と、その端どうしをつなぐ弧か線。

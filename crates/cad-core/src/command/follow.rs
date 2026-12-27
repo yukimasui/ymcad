@@ -511,14 +511,19 @@ impl Change {
                 change.add(joint.at, joint.now(&|i| new.parts.get(i), lines));
             }
         } else {
-            let has = |p: Point2| new.points.iter().any(|(q, is_on)| *is_on && q.eq_tol(p));
+            // 1 点ずつ全部と比べると、中身が 10 万個の部品で何十秒もかかる。
+            let on_shapes = new.points.iter().filter(|(_, is_on)| *is_on);
+            let points = Spots::new(on_shapes.map(|(p, _)| *p).collect(), |p| *p);
+            let has = |p: Point2| points.near(p).any(|q| q.eq_tol(p));
             for p in old.still_points() {
                 change.points.push((p, has(p).then_some(p)));
             }
+            let circles = new.circles.iter().flatten().copied().collect();
+            let circles = Spots::new(circles, |(center, _)| *center);
             for circle in old.circles.iter().flatten() {
-                let is_same = |(c, r): &&(Point2, f64)| c.eq_tol(circle.0) && eq_len(*r, circle.1);
-                let same = new.circles.iter().flatten().find(is_same);
-                change.add_circle(*circle, same.copied());
+                let is_same = |(c, r): &(Point2, f64)| c.eq_tol(circle.0) && eq_len(*r, circle.1);
+                let is_kept = circles.near(circle.0).any(is_same);
+                change.circles.push((*circle, is_kept.then_some(*circle)));
             }
         }
         change
