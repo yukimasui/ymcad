@@ -12,8 +12,9 @@
 
 use super::dimension::{DimKind, Field};
 use super::prompt::{self, Ask};
-use crate::session::CORNER_PROMPT;
-use crate::snap::SnapStatus;
+use crate::session::{AimChoice, CORNER_PROMPT};
+use crate::snap::{SnapOnce, SnapStatus};
+use cad_core::snap::SnapKind;
 
 /// 操作 1 つ。キーを先に書いて目で拾いやすくする（`C 閉じる`）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +144,8 @@ pub struct Actions {
     pub items: Vec<Action>,
     /// 2 行目に薄く出す作図補助の状態（効かない段階では空）。
     pub status: Vec<Action>,
+    /// 最後の行に、操作と同じ濃さで出す、いま指している所で役に立つもの。
+    pub tip: Option<Action>,
 }
 
 /// プロンプトと段階から「今できること」を組み立てる。
@@ -332,7 +335,11 @@ pub fn build(
     } else {
         Vec::new()
     };
-    Actions { items, status }
+    Actions {
+        items,
+        status,
+        tip: (pointing && assists.beside_line).then(nearest_tip),
+    }
 }
 
 impl Actions {
@@ -407,11 +414,18 @@ fn status_items(a: Assists) -> Vec<Action> {
         };
         status.push(Action::new("F10", polar));
     }
-    // 線を指すたびに出入りするので、ほかの字が動かないように最後に足す。
-    if a.beside_line {
-        status.push(Action::new("NEA", "この線の上の点"));
-    }
     status
+}
+
+/// 線を指しているのに吸い付いていないときの、線の上に入れる方法。打った後の表示（「最近点だけ」）と
+/// OSNAP の一覧と同じ言葉を使う。
+fn nearest_tip() -> Action {
+    let nearest = SnapKind::Nearest;
+    let word = AimChoice::Once(SnapOnce::Only(nearest)).word();
+    Action::new(
+        word,
+        format!("と打つと、この線の上の{}に吸い付く", nearest.label()),
+    )
 }
 
 #[cfg(test)]
@@ -802,6 +816,23 @@ mod tests {
         assert_eq!(find(&borrowing, "@x,y"), Some("前の点から"));
     }
 
+    /// 最近点の案内は、打つものと起きることを 1 つの文で書き、打った後の表示と同じ言葉を使う。点を指す段階だけ。
+    #[test]
+    fn the_nearest_tip_reads_as_a_sentence() {
+        let beside = Assists {
+            beside_line: true,
+            ..Assists::default()
+        };
+        let of = |prompt| build(prompt, Stage::default(), None, false, beside).tip;
+        let tip = of("線分の始点を指定:").expect("点の段階");
+        assert_eq!(
+            format!("{} {}", tip.key, tip.text),
+            "NEA と打つと、この線の上の最近点に吸い付く"
+        );
+        assert!(tip.text.contains(SnapKind::Nearest.label()));
+        assert_eq!(of("名前を入力:"), None);
+    }
+
     /// 2 行目の作図補助: 実際に効いている状態に合わせる（Shift の一時反転・直交の優先）。
     #[test]
     fn assists_reflect_what_is_in_effect() {
@@ -840,6 +871,7 @@ mod tests {
             },
         );
         assert_eq!(first.status, vec![Action::new("F3", "図形スナップ オン")]);
+        assert_eq!(first.tip, None);
 
         let no_kinds = Assists {
             osnap: Some(SnapStatus::NoKinds),

@@ -289,6 +289,30 @@ fn hint_sits_on_the_far_side_of_the_box_from_the_cursor() {
     );
 }
 
+/// カーソルが作図領域のどこにあっても、ヒントは消えず、入力欄にもカーソルの周りにも重ならない。始点待ち（欄が
+/// 1 つ）でも、次の点（欄が 2 つ）でも。
+#[test]
+fn hint_finds_a_place_everywhere() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    type_text(&mut h, "LINE");
+    press(&mut h, egui::Key::Enter);
+    let canvas = h.state().viewport.rect().shrink(3.0);
+    for stage in ["始点", "次の点"] {
+        for iy in 0..=8_u8 {
+            for ix in 0..=6_u8 {
+                let t = egui::vec2(f32::from(ix) / 6.0, f32::from(iy) / 8.0);
+                let at = canvas.min + t * canvas.size();
+                hover(&mut h, at);
+                let what = format!("{stage} {at:?}");
+                assert!(h.state().session.cmdline.hint_rect().is_some(), "{what}");
+                assert_hint_is_clear(&h, at, &what);
+            }
+        }
+        click(&mut h, P1);
+    }
+}
+
 /// 動的入力がオフなら、ヒントは出ない。オンに戻せば出る。
 #[test]
 fn no_hint_while_dynamic_input_is_off() {

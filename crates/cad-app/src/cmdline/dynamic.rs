@@ -137,7 +137,7 @@ fn place_axis(anchor: f32, extent: f32, lo: f32, hi: f32) -> f32 {
 }
 
 /// `start` から長さ `extent` の区間を `lo..hi` に収まるよう寄せる（入らなければ `lo` 側）。
-fn fit_into(start: f32, extent: f32, lo: f32, hi: f32) -> f32 {
+pub(super) fn fit_into(start: f32, extent: f32, lo: f32, hi: f32) -> f32 {
     // 順番が大事。先に右下端で抑え、最後に左上端で抑えると、
     // 領域より大きいときに左上が優先される。
     start.min(hi - extent).max(lo)
@@ -146,7 +146,7 @@ fn fit_into(start: f32, extent: f32, lo: f32, hi: f32) -> f32 {
 /// 枠が、縦・横それぞれカーソルの後ろ側（下・右）にあるか。
 ///
 /// ふだんは両方とも真。下端・右端で回り込むと偽になる（[`place`]）。
-fn behind_cursor(input_box: Bounds, cursor: Point) -> (bool, bool) {
+pub(super) fn behind_cursor(input_box: Bounds, cursor: Point) -> (bool, bool) {
     let c = input_box.center();
     (c.y >= cursor.y, c.x >= cursor.x)
 }

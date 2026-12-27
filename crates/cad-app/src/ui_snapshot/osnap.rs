@@ -201,6 +201,21 @@ fn ui_snapshot_osnap_beside_a_line() {
     h.key_press(egui::Key::Escape);
     h.run_steps(STEPS);
 
+    // 右下の、入力欄の下にも右にも入らない所。
+    let (doc, _) = h.state_mut().parts_mut();
+    let low = Line::new(p(230.0, 22.0), p(330.0, 22.0));
+    doc.apply(Box::new(AddEntities::one(
+        "TEST",
+        Entity::new(Geometry::Line(low), LayerId::ZERO),
+    )))
+    .expect("足せる");
+    enter(&mut h, "L");
+    let beside = screen(&h, p(262.0, 25.0));
+    hover(&mut h, beside);
+    shot(&mut h, "osnap_beside_a_low_line");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(STEPS);
+
     enter(&mut h, "C");
     enter(&mut h, "20,150");
     enter(&mut h, "D");

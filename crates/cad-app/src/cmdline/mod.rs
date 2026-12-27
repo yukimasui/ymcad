@@ -377,6 +377,8 @@ struct HintView {
     enabled: bool,
     /// 実行中のコマンドの段階と作図補助の状態（[`CommandLine::set_hint_stage`]）。
     stage: Option<(actions::Stage, actions::Assists)>,
+    /// 前のフレームでヒントを置いた側。出していなければ `None`（[`hint::place_hint`]）。
+    side: Option<hint::HintSide>,
     // 前のフレームの中身や大きさは持たない。大きさは毎フレーム、見えない `Area` で測り直す
     // （[`SideArea::show`]）。なので動的入力をオフにしたフレーム（`show_floating` が
     // 早めに戻る）にも、片付けるべき状態が残らない。段階 2 で中身の種類が増えても同じ。
@@ -500,6 +502,7 @@ impl CommandLine {
             hint: HintView {
                 enabled: true,
                 stage: None,
+                side: None,
                 #[cfg(test)]
                 shown: None,
             },
@@ -1566,6 +1569,11 @@ impl CommandLine {
             composing: self.composing,
             modal_open: self.modal_open,
         };
+        // 変換中は消すが、終わったら同じ所に出す。
+        let last = self.hint.side;
+        if !self.composing {
+            self.hint.side = None;
+        }
         if !hint::allowed(situation) {
             return;
         }
@@ -1573,17 +1581,21 @@ impl CommandLine {
             return;
         };
 
+        let side = &mut self.hint.side;
         let _shown = HINT_AREA.show(
             ctx,
             floating,
             |size| {
-                hint::place_hint(
+                let (at, pos) = hint::place_hint(
                     bounds_of(floating.rect),
                     attached,
                     floating.cursor,
                     size,
                     floating.bounds(),
-                )
+                    last,
+                )?;
+                *side = Some(at);
+                Some(pos)
             },
             |ui| draw_hint(ui, &content),
         );
@@ -2136,6 +2148,10 @@ fn show_actions_hint(ui: &mut egui::Ui, actions: &actions::Actions) {
     action_row(ui, &actions.items, false);
     if !actions.status.is_empty() {
         action_row(ui, &actions.status, true);
+    }
+    // 線を指すたびに出入りするので、ほかの字が動かないように最後に足す。
+    if let Some(tip) = &actions.tip {
+        action_row(ui, std::slice::from_ref(tip), false);
     }
 }
 
