@@ -240,6 +240,43 @@ fn marks_around_the_drawing_on_the_gpu_come_and_go() {
     });
 }
 
+/// 中の線の端が離れている所の赤い丸。指す前から・塗った後・測った後に出て、線が増えて調べられなくなれば消える。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ends_that_just_miss_are_marked_on_the_gpu() {
+    compare(|r| {
+        let marks = |r: &Run| r.h.state().session.gaps().len();
+        hover(&mut r.h, P1);
+        let mut geoms = walls(&ROOM, true);
+        geoms.extend(walls(&[(200.0, 50.0), (200.0, 249.0)], false));
+        add(&mut r.h, geoms);
+        // いまの 5 本までは調べられる。
+        r.h.state_mut().session.limit_region_lines(5);
+        let (inside, outside) = (p(150.0, 100.0), p(400.0, 200.0));
+        hover_model(&mut r.h, outside);
+        r.take("はじめ");
+        run(&mut r.h, "HATCH");
+        hover_model(&mut r.h, inside);
+        settle(&mut r.h);
+        assert_eq!(marks(r), 1, "前提");
+        r.take("塗る前");
+        click_model(&mut r.h, inside);
+        hover_model(&mut r.h, outside);
+        assert_eq!(marks(r), 1, "前提");
+        r.take("塗った後");
+        press(&mut r.h, Key::Escape);
+        r.take("終えた後");
+        run(&mut r.h, "AREA");
+        click_model(&mut r.h, inside);
+        hover_model(&mut r.h, outside);
+        assert_eq!(marks(r), 1, "前提");
+        r.take("測った後");
+        add(&mut r.h, walls(&[(120.0, 270.0), (280.0, 270.0)], false));
+        assert_eq!(marks(r), 0, "前提");
+        r.take("線が増えた");
+    });
+}
+
 /// 打ち直している文字は、元の字を隠す。やめれば出てくる。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
