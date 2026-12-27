@@ -497,7 +497,8 @@ pub fn write_to_string(doc: &Document) -> WriteReport {
     write_blocks(&mut blocks, &mut handles, &cx);
     write_entities(&mut entities, &mut handles, doc, &cx);
 
-    let warnings = losses(doc, &cx.names, &handles);
+    let mut warnings = losses(doc, &cx.names, &handles);
+    warnings.extend(cx.blocks.losses());
     let linetypes = linetypes::to_define(doc);
     let code_page = cx.names.code_page;
     let header = Header {
