@@ -48,6 +48,8 @@ pub struct GripTool {
     targets: Vec<Target>,
     /// 掴んだ点の元の位置（相対座標 `@` の基準）。
     from: Point2,
+    /// 代表のグリップが決まった向きにしか動かないなら、その向き（[`grips::axis`]）。
+    axis: Option<Vec2>,
     /// プロンプトに出す案内（[`GripGroup::prompt_label`]。「端点を動かす（2 個）」など）。
     label: String,
 }
@@ -76,9 +78,11 @@ impl GripTool {
             Some(_) => rep.at,
             None => grips::position(&targets.first()?.original, rep.handle)?,
         };
+        let axis = grips::axis(&targets.first()?.original, rep.handle);
         Some(Self {
             targets,
             from,
+            axis,
             label: group.prompt_label(),
         })
     }
@@ -235,18 +239,24 @@ impl Tool for GripTool {
         grips::dimension_base(&t.original, self.handle())
     }
 
-    /// 代表が円の四分点なら「半径」1 欄（角度に意味が無い）。
+    /// 代表が円の四分点なら「半径」、角を丸めた形の辺なら「距離」の 1 欄（角度に意味が無い）。
     fn dimension_kind(&self) -> DimKind {
         if matches!(self.handle(), Handle::CircleQuadrant(_)) {
             DimKind::Radius
+        } else if self.axis.is_some() {
+            DimKind::Distance
         } else {
             DimKind::LengthAngle
         }
     }
 
-    /// 直交・極も寸法入力と同じ基点から。代表が円の四分点（半径）なら外す。
+    fn moves_along(&self) -> Option<Vec2> {
+        self.axis
+    }
+
+    /// 直交・極も寸法入力と同じ基点から。代表が円の四分点（半径）か、動く向きの決まった辺なら外す。
     fn tracking_base(&self) -> Option<Point2> {
-        if grips::tracks(self.handle()) {
+        if grips::tracks(self.handle()) && self.axis.is_none() {
             self.dimension_base()
         } else {
             None

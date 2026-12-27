@@ -172,7 +172,7 @@ impl GripError {
             Self::ZeroRadius => "半径が 0 になります".to_owned(),
             Self::Collinear => "3 点が一直線に並ぶため円弧になりません".to_owned(),
             Self::ArcEndsMeet => "円弧の端点が重なります".to_owned(),
-            Self::CornersMeet => "角の円弧どうしがぶつかります".to_owned(),
+            Self::CornersMeet => "角の円弧どうしがぶつかるか、となりの辺が無くなります".to_owned(),
             Self::Invalid(why) => why.clone(),
         }
     }
@@ -319,6 +319,16 @@ pub fn tracks(handle: Handle) -> bool {
     !matches!(handle, Handle::CircleQuadrant(_))
 }
 
+/// 決まった向きにしか動かないグリップの、その向き（長さ 1）。角を丸めた形の辺は、辺に垂直にだけ動く
+/// （[`rounded::edge_axis`]）。
+#[must_use]
+pub fn axis(geom: &Geometry, handle: Handle) -> Option<Vec2> {
+    match (geom, handle) {
+        (Geometry::Polyline(p), Handle::Edge(i)) => rounded::edge_axis(p, i),
+        _ => None,
+    }
+}
+
 /// `handle` が直線の辺の中点で、動かすと隣の円弧の形が変わるか（長円の辺など。角丸の角は変わらない）。
 #[must_use]
 pub fn bends_a_neighbor(geom: &Geometry, handle: Handle) -> bool {
@@ -366,7 +376,7 @@ pub fn apply(geom: &Geometry, handle: Handle, to: Point2) -> Result<Geometry, Gr
             moved.vertices[i].point = to;
             polyline(moved)?
         }
-        // 辺の平行移動。頂点の数は変えない（ADR-0040）。角丸の角は円弧ごと動く（ADR-0094）。
+        // 辺の平行移動。頂点の数は変えない（ADR-0040）。角を丸めた辺は、垂直にだけ動く（ADR-0094）。
         (Geometry::Polyline(p), Handle::Edge(i)) => {
             polyline(rounded::move_edge(p, i, to - from).ok_or(GripError::CornersMeet)?)?
         }

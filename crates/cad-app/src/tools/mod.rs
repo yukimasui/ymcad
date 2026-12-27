@@ -46,7 +46,7 @@ use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
 use cad_core::dimension::TextPlace;
-use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
+use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2, Vec2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
@@ -383,6 +383,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// [`Self::takes_distance`] の欄に出す、いまの値。
     fn distance_now(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Option<f64> {
+        None
+    }
+
+    /// 次の点が、寸法入力の基点を通る決まった向き（長さ 1）の線の上にだけあるなら、その向き。カーソルの位置は、
+    /// 仮の形・欄の値・クリックのどれでも、その線に下ろした足にする（角を丸めた形の辺のグリップ）。
+    fn moves_along(&self) -> Option<Vec2> {
         None
     }
 

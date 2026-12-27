@@ -13,6 +13,7 @@ use cad_core::{DimShape, DimStyle, Dimension, Entity, EntityId, Geometry, LayerI
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::dim_command::preview;
 use super::{
     app, app_with_dynamic, click, frame, hover, input_rect, key_with, preedit, press, settle,
     type_text, CadApp, P1,
@@ -549,6 +550,64 @@ fn moving_an_edge_of_a_rounded_rectangle_keeps_its_corners() {
         (value(&h, width).as_str(), value(&h, radius).as_str()),
         ("150", "R10")
     );
+}
+
+/// 角丸の辺は斜めに引いても垂直にだけ動き、仮の形・欄の値・クリックした結果がそろう。欄は「距離」の 1 つ。
+/// 直交・極は効かない。打った距離は、カーソルのある側へ。
+#[test]
+fn a_rounded_edge_moves_only_squarely() {
+    let rounded = |right| {
+        let shape = Polyline::rounded_rectangle(p(100.0, 100.0), p(right, 160.0), 10.0);
+        Geometry::Polyline(shape.expect("丸められる"))
+    };
+    let assert_shape = |actual: &[Geometry], right: f64, what: &str| {
+        let [Geometry::Polyline(actual)] = actual else {
+            panic!("{what}: {actual:?}");
+        };
+        let Geometry::Polyline(wanted) = rounded(right) else {
+            unreachable!()
+        };
+        assert_eq!(actual.vertices.len(), wanted.vertices.len(), "{what}");
+        for (a, b) in actual.vertices.iter().zip(&wanted.vertices) {
+            assert_pt(a.point, b.point, what);
+            assert!(eq_len(a.bulge, b.bulge), "{what}");
+        }
+    };
+    for dynamic in [true, false] {
+        for mode in [None, Some(egui::Key::F8), Some(egui::Key::F10)] {
+            let what = format!("動的入力 {dynamic} {mode:?}");
+            let mut h = app_with_dynamic(dynamic);
+            hover(&mut h, P1);
+            let id = add_geom(&mut h, rounded(200.0));
+            h.state_mut().session.selection.insert(id);
+            settle(&mut h);
+            if let Some(key) = mode {
+                press(&mut h, key);
+            }
+            let edge = screen(&h, p(200.0, 130.0));
+            click(&mut h, edge);
+            let aside = screen(&h, p(230.0, 141.0));
+            hover(&mut h, aside);
+            let at = cursor(&h);
+            assert!(eq_len(at.y, 130.0) && (at.x - 230.0).abs() < 1.0, "{what}");
+            assert_shape(&preview(&h), at.x, &what);
+            assert_eq!(h.query_by_label("距離").is_some(), dynamic, "{what}");
+            assert!(h.query_by_label("角度").is_none(), "{what}");
+            click(&mut h, aside);
+            assert_shape(&[geom_of(&h, id)], at.x, &what);
+
+            type_text(&mut h, "U");
+            press(&mut h, egui::Key::Enter);
+            let edge = screen(&h, p(200.0, 130.0));
+            click(&mut h, edge);
+            let inside = screen(&h, p(180.0, 150.0));
+            hover(&mut h, inside);
+            type_text(&mut h, "15");
+            assert_shape(&preview(&h), 185.0, &what);
+            press(&mut h, egui::Key::Enter);
+            assert_shape(&[geom_of(&h, id)], 185.0, &what);
+        }
+    }
 }
 
 /// 動かすと隣の円弧の形も変わる辺（長円）を掴んだときだけ、そう断る。

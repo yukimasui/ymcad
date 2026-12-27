@@ -841,14 +841,23 @@ impl Session {
     /// キャンバス上のカーソル位置（スナップ・直交・極トラッキングの後、寸法の固定をかける前）を伝える。
     /// 作図領域の外なら `None`。毎フレーム呼ぶ。
     pub fn set_cursor(&mut self, cursor: Option<Point2>) {
-        self.cursor = cursor;
-        self.toward = cursor;
+        self.cursor = cursor.map(|c| self.on_axis(c));
+        self.toward = self.cursor;
     }
 
     /// グリッドに合わせる**前**の点を、[`Self::set_cursor`] の後に伝える。合わせた後の点が基準点そのものに
     /// なったときの、向きの控え（[`Self::heading_from`]）。
     pub fn set_toward(&mut self, toward: Option<Point2>) {
-        self.toward = toward;
+        self.toward = toward.map(|c| self.on_axis(c));
+    }
+
+    /// 決まった向きにだけ動く点なら、`p` からその線へ下ろした足（[`Tool::moves_along`]）。
+    fn on_axis(&self, p: Point2) -> Point2 {
+        let axis = self.tool.as_ref().and_then(|t| t.moves_along());
+        match self.dimension_base().zip(axis) {
+            Some((base, axis)) => base + axis * (p - base).dot(axis),
+            None => p,
+        }
     }
 
     /// 長さだけを決めたときに、`base` から進む向きの先。見えている線の先と同じ点を使う。グリッドに合わせて
@@ -980,6 +989,7 @@ impl Session {
     /// 固定値からは点が決まらないとき（角度だけ固定してカーソルが反対側にある等）。
     /// 呼び出し側は点を入れずにエラーを出す（`Enter` と同じ扱い）。
     pub fn constrain(&self, p: Point2) -> Result<Point2, dimension::DimError> {
+        let p = self.on_axis(p);
         match (self.dimension_base(), self.dimension_values()) {
             (Some(base), Some(values)) => {
                 let p = self.direction_of(p, base);
@@ -992,6 +1002,7 @@ impl Session {
     /// ラバーバンドの先。点が決まらないときは基点に縮める（[`DimKind::rubber_band`]）。
     #[must_use]
     pub fn rubber_band(&self, p: Point2) -> Point2 {
+        let p = self.on_axis(p);
         match (self.dimension_base(), self.dimension_values()) {
             (Some(base), Some(values)) => {
                 let p = self.direction_of(p, base);
