@@ -342,6 +342,36 @@ fn numbers_of_narrow_dimensions_stay_over_their_own_span() {
     }
 }
 
+/// 狭い寸法の先が少し広く、数字が真ん中に収まるとき、2 つの数字は続けて読めない。同じ高さなら字 1 つ分は離れ、
+/// 離れないなら前の数字が上がる。
+#[test]
+fn a_narrow_number_does_not_run_into_the_next_one() {
+    let mut raised = Vec::new();
+    for width in (20..=80).step_by(6).map(f64::from) {
+        let xs = [100.0, 200.0, 203.0, 203.0 + width];
+        let mut h = with(xs.map(|x| line((x, 100.0), (x, 200.0))).to_vec());
+        run(&mut h, "D");
+        for at in [p(xs[0], 200.0), p(xs[1], 200.0), p(150.0, 260.0)] {
+            click_model(&mut h, at);
+        }
+        for x in &xs[2..] {
+            click_model(&mut h, p(*x, 200.0));
+        }
+        assert_eq!(labels(&h), ["100", "3", format!("{width}").as_str()]);
+        let made = dims(&h);
+        let [narrow, next] = [1, 2].map(|k| made[k].parts().text.bbox());
+        assert!(!narrow.intersects(&next), "{width}: 重ならない");
+        let letter = made[1].style.text_height * made[1].style.scale;
+        let gap = next.min.x - narrow.max.x;
+        let is_raised = made[1].text_at.is_some();
+        // 範囲（bbox）には字の周りの余白が入っているので、測った間は、字の間より少し狭い。
+        assert!(is_raised || gap > 0.5 * letter, "{width}: {gap} {letter}");
+        raised.push(is_raised);
+    }
+    assert!(raised[0], "狭いうちは上がる");
+    assert!(!raised[raised.len() - 1], "十分に広ければ、そのまま");
+}
+
 /// `B` で、同じ端から測る寸法を段にして重ねる。
 #[test]
 fn rows_are_stacked_from_the_same_end() {

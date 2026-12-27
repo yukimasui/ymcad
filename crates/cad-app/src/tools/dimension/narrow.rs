@@ -19,10 +19,12 @@ struct Room {
 }
 
 impl Room {
-    fn overlaps(&self, other: &Self) -> bool {
+    /// 続けて 1 つの数に読めるか。重なっていなくても、寸法線に沿う間が `letter`（字 1 つ分）より狭ければ、
+    /// 「3」と「25」が「325」に見える。
+    fn runs_into(&self, other: &Self, letter: f64) -> bool {
         let apart = other.center - self.center;
         let reach = self.half + other.half;
-        apart.x.abs() < reach.x && apart.y.abs() < reach.y
+        apart.x.abs() < reach.x + letter && apart.y.abs() < reach.y
     }
 }
 
@@ -86,6 +88,7 @@ pub(super) fn raised(doc: &Document, new: &Dimension) -> Vec<(EntityId, Geometry
     };
     let new_room = row.room(new);
     let is_outside = |x: f64, [low, high]: [f64; 2]| x < low || high < x;
+    let letter = new.style.text_height * new.style.scale;
     let is_new_narrow = is_outside(new_room.center.x, span);
 
     let same_row = doc.entities().iter().filter_map(|(id, e)| {
@@ -106,14 +109,14 @@ pub(super) fn raised(doc: &Document, new: &Dimension) -> Vec<(EntityId, Geometry
         let touches = eq_len(at[1], span[0]) || eq_len(at[0], span[1]);
         let is_toward = (room.center.x > at[1]) == (span[0] >= at[0]);
         let is_over = is_outside(room.center.x, at) && is_toward && touches;
-        let is_misread = is_new_narrow || room.overlaps(&new_room);
+        let is_misread = is_new_narrow || room.runs_into(&new_room, letter);
         if !(can_edit && is_over && is_misread && dim.text_at.is_none()) {
             continue;
         }
         let taken = |room: &Room| {
             let rest = others.iter().enumerate().filter(|(k, _)| *k != i);
             let mut rest = rest.map(|(_, other)| &other.4).chain([&new_room]);
-            rest.any(|other| room.overlaps(other))
+            rest.any(|other| room.runs_into(other, letter))
         };
         let dim = raise(dim, &row, at, room.half, taken);
         others[i].4 = row.room(&dim);
