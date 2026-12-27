@@ -587,14 +587,14 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
 ///   （変種を足すのはエンティティモデルの変更になる。ADR-0050）。ブロックの中のレイヤ 0 の図形と、
 ///   ブロック参照の属性は、置いた側の色になるので数えない（ADR-0077・0080）
 /// - `1..=255` は ACI。負の値（エンティティでは本来使わない）は絶対値を取る
-/// - それ以外（`257` = BYOBJECT など）は BYLAYER
-fn color_from_pair(p: Pair<'_>, looks: &mut OwnLooks) -> Result<ColorSpec> {
-    let raw = parse_i32_pair(p)?.unsigned_abs();
-    looks.is_byblock = raw == 0;
-    Ok(match u8::try_from(raw) {
-        Ok(aci @ 1..) => ColorSpec::Aci(AciColor(aci)),
+/// - それ以外（`257` = BYOBJECT など）と、数値として読めない値は BYLAYER
+fn color_from_pair(p: Pair<'_>, looks: &mut OwnLooks) -> ColorSpec {
+    let raw = parse_i32_pair(p).ok().map(i32::unsigned_abs);
+    looks.is_byblock = raw == Some(0);
+    match raw.map(u8::try_from) {
+        Some(Ok(aci @ 1..)) => ColorSpec::Aci(AciColor(aci)),
         _ => ColorSpec::ByLayer,
-    })
+    }
 }
 
 /// 図形が非表示なら 1 になるグループコード。
@@ -613,10 +613,15 @@ enum Ocs {
     MirrorX,
     /// Z 軸から傾いている。2D に落とせない。
     Oblique,
+    /// 値が読めない。どちら向きか分からないので、裏返しに描いてしまうかもしれない。
+    Broken,
 }
 
 impl Ocs {
     fn from_extrusion(e: [f64; 3]) -> Self {
+        if !e.iter().all(|e| e.is_finite()) {
+            return Self::Broken;
+        }
         let len = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
         if !len.is_finite() || is_zero_len(len) {
             // 零ベクトルは不正。既定の向きとして扱う。
@@ -880,16 +885,12 @@ struct CommonAttrs {
     color: ColorSpec,
     ocs: Ocs,
     looks: OwnLooks,
-    /// 押し出し方向の値が読めない。`shapes::KINDS` と `text::KINDS` の図形だけ。
-    is_broken: bool,
 }
 
 impl CommonAttrs {
-    /// 読めない値は、エラーにする（ADR-0070 の決定 4）。ただし、前は読み飛ばしていた種類（`shapes::KINDS` と `text::KINDS`）では、
-    /// 値 1 つのために、開けていたファイルを開けなくしない。色は書いていないものとし、押し出し方向は、その図形だけを
-    /// 値の壊れた図形にする。
-    fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Result<Self> {
-        let is_lenient = shapes::KINDS.contains(&record.kind) || text::KINDS.contains(&record.kind);
+    /// 読めない値 1 つのために、ファイルを開けなくしない（ADR-0070 の決定 4）。色は書いていないものとし、押し出し方向は、
+    /// それが形に効く図形だけを、値の壊れた図形にする。
+    fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Self {
         let mut layer = "0";
         let mut color = ColorSpec::ByLayer;
         let mut true_color = None;
@@ -898,18 +899,11 @@ impl CommonAttrs {
         for &p in shapes::common_attrs(record) {
             match p.code {
                 8 => layer = p.value,
-                62 => match color_from_pair(p, &mut looks) {
-                    Err(_) if is_lenient => {}
-                    read => color = read?,
-                },
+                62 => color = color_from_pair(p, &mut looks),
                 420 => true_color = reader.true_color(p.value),
                 210 | 220 | 230 => {
                     let i = usize::from(p.code >= 220) + usize::from(p.code == 230);
-                    extrusion[i] = if is_lenient {
-                        curve::number(p)
-                    } else {
-                        parse_f64_pair(p)?
-                    };
+                    extrusion[i] = curve::number(p);
                 }
                 _ => looks.take(p),
             }
@@ -919,13 +913,12 @@ impl CommonAttrs {
             looks.is_recolored = is_recolored;
             looks.is_byblock = false;
         }
-        Ok(Self {
+        Self {
             layer: reader.layer_number(layer),
             color,
             ocs: Ocs::from_extrusion(extrusion),
             looks,
-            is_broken: is_lenient && !extrusion.iter().all(|e| e.is_finite()),
-        })
+        }
     }
 }
 
@@ -1216,11 +1209,7 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         return Ok(());
     };
 
-    let mut common = CommonAttrs::read(reader, record)?;
-    if common.is_broken {
-        tally.broken.add(kind);
-        return Ok(());
-    }
+    let mut common = CommonAttrs::read(reader, record);
     reader.curves.start();
     let shape = match kind {
         "LINE" => RawShape::Geom(parse_line(record, &mut common)?),
@@ -1263,6 +1252,10 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         },
         Ocs::Oblique => {
             tally.oblique.add(kind);
+            return Ok(());
+        }
+        Ocs::Broken => {
+            tally.broken.add(kind);
             return Ok(());
         }
     };
