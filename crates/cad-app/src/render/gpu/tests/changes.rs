@@ -276,6 +276,10 @@ fn a_full_or_lost_device_on_the_gpu_is_noticed() {
     assert!(draws(&split, &doc, &mut Drawing::default()));
 
     let gpu = Gpu::new(&state).expect("用意できる");
+    // GPU の上限より大きなバッファは、確保できないと分かる。
+    let most = state.device.limits().max_buffer_size;
+    let most = usize::try_from(most).expect("収まる");
+    assert!(gpu.filled(most + 4, std::iter::empty()).is_none());
     assert!(draws(&gpu, &doc, &mut Drawing::default()));
     state.device.destroy();
     assert!(!draws(&gpu, &doc, &mut Drawing::default()));

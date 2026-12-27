@@ -117,13 +117,13 @@ impl Drawing {
             return Some(());
         }
         let next = self.next.take().filter(|n| n.layer.cover.can_show(vp));
-        let mut next = next.unwrap_or_else(|| {
+        let mut next = next.or_else(|| {
             // 拡大・縮小の途中なら、同じ向きに続くものとして、少し先に合わせる。
             let shown = self.shown.as_ref().filter(|_| can_show);
             let ahead = shown.map_or(1.0, |s| vp.scale() / s.cover.scale);
             let ahead = ahead.clamp(1.0 / MOST_AHEAD, MOST_AHEAD);
             Unfinished::new(from.gpu, vp, ahead)
-        });
+        })?;
         // 前の点では描けなくなったら、残りを全部作る。
         let hurry = if has(&self.shown, URGENT) { 1 } else { HURRY };
         let until = can_show.then(|| Instant::now() + from.gpu.slice * hurry);
@@ -185,14 +185,15 @@ impl Drawing {
 }
 
 impl Unfinished {
-    fn new(gpu: &Gpu, vp: &Viewport, ahead: f64) -> Self {
-        Self {
-            layer: GpuLayer::new(gpu, Cover::around(vp, gpu, ahead)),
+    /// 用意できなければ `None`。
+    fn new(gpu: &Gpu, vp: &Viewport, ahead: f64) -> Option<Self> {
+        Some(Self {
+            layer: GpuLayer::new(gpu, Cover::around(vp, gpu, ahead))?,
             hatched: 0,
             lines: 0,
             pattern_lines: 0,
             is_done: false,
-        }
+        })
     }
 
     /// `until` を過ぎるまで（`None` なら終わりまで）続きを作る。載りきらなければ `None`。

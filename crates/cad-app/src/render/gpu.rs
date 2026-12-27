@@ -95,13 +95,7 @@ impl Gpu {
 
     fn with_shader(state: &egui_wgpu::RenderState, shader: &str) -> Option<Arc<Self>> {
         let device = &state.device;
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let made = Self::build(device, state.target_format, shader);
-        if let Some(why) = now(scope.pop()) {
-            log::warn!("図面の線を GPU で描けないので、今までの描き方で描く: {why}");
-            return None;
-        }
-        Some(Arc::new(made))
+        guarded(device, || Self::build(device, state.target_format, shader)).map(Arc::new)
     }
 
     /// 決まりを `change` で変えたもの（テスト用）。
@@ -216,8 +210,12 @@ impl Gpu {
         }
     }
 
-    /// シェーダに渡す値の置き場所。
-    fn slot(&self) -> Slot {
+    /// シェーダに渡す値の置き場所。用意できなければ `None`。
+    fn slot(&self) -> Option<Slot> {
+        guarded(&self.device, || self.build_slot())
+    }
+
+    fn build_slot(&self) -> Slot {
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ymcad view"),
             size: byte_len(4 * (VIEW_FLOATS + VIEW_TURNS)),
@@ -282,26 +280,20 @@ impl Gpu {
         Some(stored)
     }
 
-    /// `parts` を続けて並べたバッファ。
+    /// `parts` を続けて並べたバッファ。確保できなければ `None`。
     fn filled<'a>(
         &self,
         bytes: usize,
         parts: impl Iterator<Item = &'a [u8]>,
     ) -> Option<wgpu::Buffer> {
-        // GPU の状態が無くなったときも、止まらずに今までの描き方へ移る。
-        let lost = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let full = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ymcad lines"),
-            size: byte_len(bytes),
-            usage: wgpu::BufferUsages::VERTEX,
-            mapped_at_creation: true,
-        });
-        // 作った順の逆に閉じる。
-        let full = now(full.pop());
-        if full.or(now(lost.pop())).is_some() {
-            return None;
-        }
+        let buffer = guarded(&self.device, || {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ymcad lines"),
+                size: byte_len(bytes),
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: true,
+            })
+        })?;
         {
             let mut target = buffer.get_mapped_range_mut(..).ok()?;
             let mut at = 0;
@@ -313,6 +305,26 @@ impl Gpu {
         buffer.unmap();
         Some(buffer)
     }
+}
+
+/// GPU の側のものを `make` で作る。誤りが出たら `None`。
+///
+/// 受け取らなかった誤りは、wgpu がアプリごと止める。どの種類でも、今までの描き方へ移ればよい。シェーダの誤りと
+/// GPU の状態が無くなったこと・メモリ不足・ドライバの中の失敗（シェーダのコンパイルなど）の 3 つに分かれている。
+fn guarded<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Option<T> {
+    use wgpu::ErrorFilter::{Internal, OutOfMemory, Validation};
+    let scopes = [Validation, OutOfMemory, Internal].map(|kind| device.push_error_scope(kind));
+    let made = make();
+    // 作った順の逆に、全部を閉じる。
+    let mut errors = Vec::new();
+    for scope in scopes.into_iter().rev() {
+        errors.extend(now(scope.pop()));
+    }
+    if let Some(why) = errors.first() {
+        log::warn!("図面を GPU に置けないので、今までの描き方で描く: {why}");
+        return None;
+    }
+    Some(made)
 }
 
 fn attribute(
@@ -482,12 +494,13 @@ struct GpuLayer {
 }
 
 impl GpuLayer {
-    fn new(gpu: &Gpu, cover: Cover) -> Self {
-        Self {
+    /// 用意できなければ `None`。
+    fn new(gpu: &Gpu, cover: Cover) -> Option<Self> {
+        Some(Self {
             cover,
-            slot: gpu.slot(),
+            slot: gpu.slot()?,
             parts: Vec::new(),
-        }
+        })
     }
 
     /// 続いた点の並びを描く図形。
