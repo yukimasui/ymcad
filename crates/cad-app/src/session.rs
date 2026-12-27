@@ -1301,7 +1301,8 @@ impl Session {
 
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
-        let pressed = self.pressed_text.take();
+        let entered = self.cmdline.take_entered_number();
+        let entered = self.pressed_text.take().or(entered);
         if let Submission::Text(text) = &submission {
             let word = coord::normalize_ascii(text).trim().to_uppercase();
             if tools::immediate(&word) == Some(Immediate::Undo) && self.undo_window_start() {
@@ -1314,10 +1315,10 @@ impl Session {
         }
         self.settle_submission(submission, doc);
         self.follow_drawing(doc);
-        // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って
+        // カーソルが図面の上に無いと、打った長さの向きや、置く側が決まらずに断られる。図面の上へ戻って
         // `Enter` を押せるように、打った文字を残す。
         let is_stuck = self.cursor.is_none() && self.cmdline.is_refused();
-        if let Some(text) = pressed.filter(|_| is_stuck && !self.cmdline.has_input()) {
+        if let Some(text) = entered.filter(|_| is_stuck && !self.cmdline.has_input()) {
             self.cmdline.put_back(text);
         }
     }

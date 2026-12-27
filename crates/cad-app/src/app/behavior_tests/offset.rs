@@ -233,6 +233,41 @@ fn the_selection_is_used_as_the_source() {
     assert_eq!(shapes(&h).len(), 2);
 }
 
+/// カーソルが作図領域の外にあって断られた距離は、打ったまま残る。戻って `Enter` を押せば、その距離で置ける。
+#[test]
+fn a_distance_refused_outside_the_canvas_is_kept() {
+    for dynamic in [true, false] {
+        for typed in ["15", "10+5"] {
+            let mut h = with(room(), dynamic);
+            add(&mut h, Geometry::Circle(Circle::new(p(300.0, 250.0), 60.0)));
+            run(&mut h, "O");
+            run(&mut h, "30");
+            press(&mut h, egui::Key::Escape);
+            run(&mut h, "SELECTALL");
+            run(&mut h, "O");
+            let outside = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
+            hover(&mut h, outside);
+            type_text(&mut h, typed);
+            press(&mut h, egui::Key::Enter);
+            assert_eq!(errors(&h).len(), 1, "動的入力 {dynamic}");
+            assert_eq!(h.state().session.cmdline.input(), typed, "{dynamic}");
+            assert_eq!(shapes(&h).len(), 2);
+
+            hover_model(&mut h, p(300.0, 150.0));
+            press(&mut h, egui::Key::Enter);
+            let made = shapes(&h);
+            assert_eq!(corners(&made[2]), square(115.0, 115.0, 485.0, 385.0));
+            assert_eq!(h.state().session.cmdline.input(), "");
+        }
+    }
+    // 打ち間違えたコマンド名は残さない。
+    let mut h = with(room(), true);
+    let outside = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
+    hover(&mut h, outside);
+    run(&mut h, "QQQ");
+    assert_eq!(h.state().session.cmdline.input(), "");
+}
+
 /// 対象にできないものは、乗せたときに理由が出て、クリックしても断る。
 #[test]
 fn a_component_says_why_it_cannot_be_offset() {

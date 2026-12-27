@@ -329,6 +329,8 @@ pub struct CommandLine {
     /// [`Self::begin_frame`] で消費したキーが表す確定操作。
     /// [`Self::finish_frame`] で中身を詰めて返す。
     pending: Option<Submission>,
+    /// 直前に `Enter` で決めた、数値の文字（[`Self::take_entered_number`]）。
+    entered_number: Option<String>,
     /// カーソル横の動的入力の状態。
     dynamic: DynamicInput,
     /// カーソル横に出す直近のエラー。
@@ -479,6 +481,7 @@ impl CommandLine {
             keys_owned: false,
             suggestions: Suggestions::default(),
             pending: None,
+            entered_number: None,
             dynamic: DynamicInput {
                 enabled: true,
                 frame_enabled: true,
@@ -709,6 +712,11 @@ impl CommandLine {
     pub fn put_back(&mut self, text: String) {
         self.input = text;
         self.caret_to_end = true;
+    }
+
+    /// 直前の確定で決めた文字が数値（計算できる式も）なら、その文字を取り出す。断ったときに戻すため。
+    pub fn take_entered_number(&mut self) -> Option<String> {
+        self.entered_number.take()
     }
 
     /// 入力欄を空にする。始めから入れてある文字も忘れる。
@@ -1694,6 +1702,7 @@ impl CommandLine {
     }
 
     fn resolve_pending(&mut self) -> Submission {
+        self.entered_number = calc::number(&self.input).map(|_| self.input.clone());
         match self.pending.take() {
             Some(Submission::Cancel) => {
                 self.clear_input();
