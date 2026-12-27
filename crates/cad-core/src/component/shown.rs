@@ -89,7 +89,7 @@ pub fn shown_parts<'a>(
     entity: &'a Entity,
     defs: &DefinitionTable,
     layers: &LayerTable,
-    limit: FrameLimit,
+    limit: &FrameLimit,
 ) -> impl Iterator<Item = ShownPart<'a>> {
     let (itself, contents) = match (Look::of(entity, layers), &entity.geom) {
         (None, _) => (None, Vec::new()),
@@ -117,7 +117,7 @@ pub fn shown_contents(
     outer: Look,
     defs: &DefinitionTable,
     layers: &LayerTable,
-    limit: FrameLimit,
+    limit: &FrameLimit,
 ) -> Vec<ShownPart<'static>> {
     let inside = |outer: Look, entity: &Entity| outer.inside(entity, layers);
     let expanded = expand(inst, defs, limit, outer, &inside);
@@ -136,14 +136,17 @@ pub fn is_shown_as_frame(
     entity: &Entity,
     defs: &DefinitionTable,
     layers: &LayerTable,
-    limit: FrameLimit,
+    limit: &FrameLimit,
 ) -> bool {
     let Geometry::Instance(inst) = &entity.geom else {
         return false;
     };
     let keeps = |inner: &Entity| !hides_itself(inner, layers);
     layers.is_entity_visible(entity)
-        && limit.frames(Sizes::new(defs, &keeps).of(inst.definition, 0))
+        && limit.frames(
+            inst.definition,
+            Sizes::new(defs, &keeps).of(inst.definition, 0),
+        )
 }
 
 /// 定義の中身 `entity` が、置いた側が見えていても、自分のレイヤのせいで見えないか。レイヤ 0 の中身は、
@@ -211,7 +214,7 @@ pub fn shown_bbox(
     entity: &Entity,
     defs: &DefinitionTable,
     layers: &LayerTable,
-    limit: FrameLimit,
+    limit: &FrameLimit,
 ) -> Option<Aabb> {
     let boxes = shown_parts(entity, defs, layers, limit).map(|part| part.geom.bbox(defs));
     boxes.reduce(Aabb::union)

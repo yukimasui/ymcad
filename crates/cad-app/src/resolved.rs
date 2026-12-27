@@ -177,8 +177,8 @@ impl ResolvedInstances {
         self.hatch_shapes.clear();
         self.layer = None;
         self.loose.clear();
-        let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
-        self.limit = limit;
+        self.limit = doc.frame_limit();
+        let (defs, layers, limit) = (doc.definitions(), doc.layers(), &self.limit);
         let entities: Vec<_> = doc.entities().iter().collect();
         let found = parallel::in_chunks(entities.len(), |range| {
             let mut found = Found::default();
@@ -215,7 +215,7 @@ impl ResolvedInstances {
             let mut unplaced = Instance::new(inst.definition, Placement::at(Point2::ORIGIN));
             unplaced.overrides.clone_from(&inst.overrides);
             let (defs, layers) = (doc.definitions(), doc.layers());
-            let parts = component::shown_contents(&unplaced, look, defs, layers, self.limit);
+            let parts = component::shown_contents(&unplaced, look, defs, layers, &self.limit);
             let parts = parts.into_iter().map(|part| part.geom.into_owned());
             self.loose.insert(key.clone(), parts.collect());
             #[cfg(test)]
@@ -250,7 +250,7 @@ impl Found {
         entity: &Entity,
         defs: &DefinitionTable,
         layers: &LayerTable,
-        limit: FrameLimit,
+        limit: &FrameLimit,
     ) {
         let Some(outer) = Look::of(entity, layers) else {
             return;
@@ -351,7 +351,7 @@ mod tests {
         let resolved = shown(&mut cache, &doc, id, Aabb::UNBOUNDED);
         let entity = doc.entities().get(id).expect("あるはず");
         let parts =
-            component::shown_parts(entity, doc.definitions(), doc.layers(), doc.frame_limit());
+            component::shown_parts(entity, doc.definitions(), doc.layers(), &doc.frame_limit());
         let expected: Vec<_> = parts.map(|p| (p.geom.into_owned(), p.look)).collect();
         assert_eq!(expected.len(), 1, "中身は線分 1 本");
         let resolved: Vec<_> = resolved.into_iter().map(|(g, l)| (g.clone(), l)).collect();

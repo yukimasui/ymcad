@@ -122,7 +122,7 @@ impl Document {
     pub fn shown_bbox(&self) -> Aabb {
         let (defs, layers, limit) = (&self.definitions, &self.layers, self.frame_limit());
         let entities = self.entities.iter();
-        let shown = entities.flat_map(|(_, e)| shown_parts(e, defs, layers, limit));
+        let shown = entities.flat_map(|(_, e)| shown_parts(e, defs, layers, &limit));
         shown
             .filter(|part| part.geom.is_bounded(defs))
             .fold(Aabb::EMPTY, |all, part| all.union(part.geom.bbox(defs)))

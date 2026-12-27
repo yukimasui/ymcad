@@ -71,7 +71,7 @@ fn copy_over(source: &Document, target: &mut Document, delta: Vec2) -> Result<()
 fn looks(doc: &Document) -> Vec<String> {
     let entities = doc.entities().iter();
     let parts = entities
-        .flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers(), doc.frame_limit()));
+        .flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers(), &doc.frame_limit()));
     parts.map(|part| format!("{part:?}")).collect()
 }
 

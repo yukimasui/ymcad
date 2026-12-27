@@ -140,7 +140,7 @@ impl State {
         self.walls = RegionIndex::default();
         let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
         let entities = doc.entities().iter();
-        let parts = entities.flat_map(|(_, entity)| shown_parts(entity, defs, layers, limit));
+        let parts = entities.flat_map(|(_, entity)| shown_parts(entity, defs, layers, &limit));
         // 多すぎる中身の代わりの枠は、図面にある線ではない（ADR-0093）。
         let parts = parts.filter(|part| !part.is_frame);
         let shapes: Vec<_> = parts.map(|part| part.geom).collect();

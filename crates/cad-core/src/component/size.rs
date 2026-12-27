@@ -5,11 +5,11 @@
 //! スナップが食い違わないように、展開する 1 か所 `expand` で差し替える）。
 //!
 //! 1 つずつは多すぎなくても、並べれば同じことになる。見えている配置の中身を合わせて [`MAX_SHOWN`] を超える
-//! 図面では、枠にする境目を下げる（[`FrameLimit`]）。
+//! 図面では、いちばん多くを占める部品から枠にする（[`FrameLimit`]）。
 //!
 //! ここにある計算は、中身を展開しない。同じ深さにある同じ定義は 1 回だけ見る。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::shown::hides_itself;
 use super::{place, DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
@@ -25,8 +25,9 @@ pub const MAX_CONTENTS: usize = 1_000_000;
 
 /// 図面の見えている配置を全部展開した図形の数（[`extra_weight`] を足したもの）の上限。
 ///
-/// 描く控え・切る境目・塗りの境目が、それぞれ 1 組ずつ持つ。線分なら 1 組が 380 MB ほど。
-pub const MAX_SHOWN: usize = 2_000_000;
+/// 描く控え・切る境目・塗りの境目が、それぞれ 1 組ずつ持つ。いちばん多く使うのは塗りの境目を並べるときで、この数の
+/// 線分で、アプリ全体が 2 GB 近くになる（ADR-0093 決定 7 に測った値）。
+pub const MAX_SHOWN: usize = 1_500_000;
 
 /// 枠にした配置の図形の数（[`frame`]）。中身がこれより多くなければ、枠にしても軽くならない。
 const FRAME_SHAPES: usize = 3;
@@ -60,25 +61,23 @@ pub(crate) fn extra_weight(geom: &Geometry) -> usize {
     }
 }
 
-/// 配置を枠だけで見せる境目。中身がこれより多い定義の配置は、どれも枠になる（ADR-0093）。
+/// 配置を枠だけで見せる境目。どの定義の配置を枠にするかを決める（ADR-0093）。
 ///
 /// 図面から決まる。描く・選ぶ・範囲・スナップ・切る・塗る・印刷で同じ図面の同じ値を使うので、食い違わない。
 /// 図面が変わらない間（動かしている間など）は変わらない。同じ定義の配置は、いつも同じ扱いになる。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FrameLimit(usize);
-
-impl Default for FrameLimit {
-    /// 配置 1 つだけを見るときの境目（[`MAX_CONTENTS`]）。
-    fn default() -> Self {
-        Self(MAX_CONTENTS)
-    }
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameLimit {
+    /// 中身は [`MAX_CONTENTS`] までなのに、図面の合計が多すぎるので枠にする定義。配置 1 つだけを見るとき
+    /// （既定の値）は空。
+    framed: BTreeSet<DefinitionId>,
 }
 
 impl FrameLimit {
     /// `entities` を図面に並べたときの境目。図面のものは [`Document::frame_limit`]。
     ///
-    /// 中身の少ない定義から順に、全部の配置の中身を足していき、[`MAX_SHOWN`] を超えた所の定義から上を枠に
-    /// する。図形 1 つずつは配置の数を数えるだけなので、10 万図形でもすぐに終わる。
+    /// 全部の配置の中身を合わせて [`MAX_SHOWN`] を超えたら、図面の中で占める数（中身の数 × 置いた数）の多い
+    /// 定義から順に枠にして、収まったらやめる。図形 1 つずつは配置の数を数えるだけなので、10 万図形でも
+    /// すぐに終わる。
     ///
     /// [`Document::frame_limit`]: crate::document::Document::frame_limit
     #[must_use]
@@ -97,24 +96,34 @@ impl FrameLimit {
         }
         let keeps = |inner: &Entity| !hides_itself(inner, layers);
         let mut sizes = Sizes::new(defs, &keeps);
-        // 中身の数 → その数の定義の、配置の数。
-        let mut by_size: BTreeMap<usize, usize> = BTreeMap::new();
-        for (id, count) in placed {
-            *by_size.entry(sizes.of(id, 0)).or_default() += count;
-        }
-        let mut total: usize = 0;
-        for (size, count) in by_size.range(..=MAX_CONTENTS) {
-            total = total.saturating_add(size.saturating_mul(*count));
-            if total > MAX_SHOWN {
-                return Self((size - 1).max(FRAME_SHAPES));
+        // (占める数, 中身の数, 定義)。上限を超える部品は、いつも枠なので数えない。
+        let shares = placed.into_iter().map(|(id, count)| {
+            let size = sizes.of(id, 0);
+            (size.saturating_mul(count), size, id)
+        });
+        let mut shares: Vec<_> = shares
+            .filter(|(_, size, _)| *size <= MAX_CONTENTS)
+            .collect();
+        let mut total: usize = shares.iter().map(|(share, ..)| share).sum();
+        let mut framed = BTreeSet::new();
+        if total > MAX_SHOWN {
+            // 枠より軽いものは、枠にしても減らない。
+            shares.retain(|(_, size, _)| *size > FRAME_SHAPES);
+            shares.sort_unstable_by(|a, b| b.cmp(a));
+            for (share, size, id) in shares {
+                framed.insert(id);
+                total -= share - share / size * FRAME_SHAPES;
+                if total <= MAX_SHOWN {
+                    break;
+                }
             }
         }
-        Self::default()
+        Self { framed }
     }
 
-    /// 中身の数が `size` の配置を、枠だけにするか。
-    pub(super) fn frames(self, size: usize) -> bool {
-        size > self.0
+    /// 定義 `id` の配置を、枠だけにするか。`size` は、中身の数。
+    pub(super) fn frames(&self, id: DefinitionId, size: usize) -> bool {
+        size > MAX_CONTENTS || self.framed.contains(&id)
     }
 }
 

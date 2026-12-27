@@ -61,13 +61,13 @@ impl Before {
     fn newly_framed(&self, doc: &Document) -> Option<String> {
         let is_new = |id: EntityId| Some(id.index()) > self.newest;
         let limit = doc.frame_limit();
-        let may_change = limit < self.limit;
-        let (mut now, mut before) = (Framed::new(doc, limit), Framed::new(doc, self.limit));
+        let may_change = limit != self.limit;
+        let (mut now, mut before) = (Framed::new(doc, &limit), Framed::new(doc, &self.limit));
         let framed = doc.entities().iter().filter(|(id, entity)| {
             (is_new(*id) || may_change) && now.has(entity) && (is_new(*id) || !before.has(entity))
         });
         let framed: Vec<_> = framed.map(|(_, entity)| entity).collect();
-        name_frames(doc, &framed, limit)
+        name_frames(doc, &framed, &limit)
     }
 
     fn unseen(&self, doc: &Document) -> Option<String> {
@@ -188,7 +188,7 @@ pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<
             "「{part}」{what_was_done}、中に図形が無いので見えません（Ctrl+Z で取り消し）"
         ));
     }
-    if let Some(why) = why_framed(doc, entity, doc.frame_limit()) {
+    if let Some(why) = why_framed(doc, entity, &doc.frame_limit()) {
         let part = part_name(doc, entity)?;
         return Some(format!("「{part}」{what_was_done}、{why}で表示しています"));
     }
@@ -211,7 +211,7 @@ pub fn before_placing(doc: &Document, def: DefinitionId) -> Option<String> {
     let placed = doc.entities().iter().map(|(_, e)| e);
     let with_it = placed.chain(std::iter::once(&entity));
     let limit = FrameLimit::of(with_it, doc.definitions(), doc.layers());
-    if let Some(why) = why_framed(doc, &entity, limit) {
+    if let Some(why) = why_framed(doc, &entity, &limit) {
         let part = part_name(doc, &entity)?;
         return Some(format!("「{part}」は、{why}で表示します"));
     }
@@ -228,13 +228,13 @@ fn part_name<'d>(doc: &'d Document, entity: &Entity) -> Option<&'d str> {
 }
 
 /// 部品 `entity` が、中身が多すぎて枠だけになるなら（ADR-0093）、「〜枠だけ」。`limit` は、枠にする境目。
-fn why_framed(doc: &Document, entity: &Entity, limit: FrameLimit) -> Option<String> {
+fn why_framed(doc: &Document, entity: &Entity, limit: &FrameLimit) -> Option<String> {
     let (defs, layers) = (doc.definitions(), doc.layers());
-    let is_framed = |limit| component::is_shown_as_frame(entity, defs, layers, limit);
+    let is_framed = |limit: &FrameLimit| component::is_shown_as_frame(entity, defs, layers, limit);
     if !is_framed(limit) {
         return None;
     }
-    if !is_framed(FrameLimit::default()) {
+    if !is_framed(&FrameLimit::default()) {
         return Some("図面にある部品の中身が、合わせて多すぎるので、枠だけ".to_owned());
     }
     let shapes = component::count_shapes([entity], defs, layers).total;
@@ -251,12 +251,12 @@ fn why_framed(doc: &Document, entity: &Entity, limit: FrameLimit) -> Option<Stri
 /// 枠だけで見せる部品を見分ける。見えている配置なら、枠になるかは定義で決まるので、定義ごとに 1 回だけ数える。
 struct Framed<'d> {
     doc: &'d Document,
-    limit: FrameLimit,
+    limit: &'d FrameLimit,
     known: BTreeMap<DefinitionId, bool>,
 }
 
 impl<'d> Framed<'d> {
-    fn new(doc: &'d Document, limit: FrameLimit) -> Self {
+    fn new(doc: &'d Document, limit: &'d FrameLimit) -> Self {
         Self {
             doc,
             limit,
@@ -276,7 +276,7 @@ impl<'d> Framed<'d> {
 }
 
 /// 枠だけの部品 `framed` を、「「名前」など 3 個の部品は、〜枠だけで表示しています」と言う。無ければ `None`。
-fn name_frames(doc: &Document, framed: &[&Entity], limit: FrameLimit) -> Option<String> {
+fn name_frames(doc: &Document, framed: &[&Entity], limit: &FrameLimit) -> Option<String> {
     let first = framed.first()?;
     let (why, name) = (why_framed(doc, first, limit)?, part_name(doc, first)?);
     let others = match framed.len() {
@@ -303,10 +303,10 @@ fn roughly(count: usize) -> String {
 /// 描けていないのに黙っていると、読み込みに失敗したように見える。
 pub fn explain_frames(notice: &mut Notice, doc: &Document) {
     let limit = doc.frame_limit();
-    let mut frames = Framed::new(doc, limit);
+    let mut frames = Framed::new(doc, &limit);
     let entities = doc.entities().iter().map(|(_, entity)| entity);
     let framed: Vec<_> = entities.filter(|entity| frames.has(entity)).collect();
-    if let Some(note) = name_frames(doc, &framed, limit) {
+    if let Some(note) = name_frames(doc, &framed, &limit) {
         notice.warn(&format!(
             "{note}。中身は無くなっていません（保存しても残ります。印刷は枠だけです）"
         ));

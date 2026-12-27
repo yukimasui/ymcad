@@ -373,7 +373,7 @@ fn the_current_layer_on_open_is_one_that_shows_what_is_drawn() {
 fn shown_looks(doc: &Document) -> Vec<(u8, LineType)> {
     let shapes = doc.entities().iter();
     let parts = shapes
-        .flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers(), doc.frame_limit()));
+        .flat_map(|(_, e)| shown_parts(e, doc.definitions(), doc.layers(), &doc.frame_limit()));
     let looks = parts.map(|part| (part.look.color.0, part.look.linetype));
     looks.collect()
 }

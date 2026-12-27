@@ -212,7 +212,8 @@ impl SpatialIndex {
         let (defs, layers) = (doc.definitions(), doc.layers());
         let limit = doc.frame_limit();
         let entities = doc.entities().iter();
-        let items = entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers, limit)?)));
+        let items =
+            entities.filter_map(|(id, e)| Some((id, Self::reach(e, defs, layers, &limit)?)));
         Self::from_reaches(items.collect(), limit)
     }
 
@@ -222,7 +223,7 @@ impl SpatialIndex {
         entity: &Entity,
         defs: &DefinitionTable,
         layers: &LayerTable,
-        limit: FrameLimit,
+        limit: &FrameLimit,
     ) -> Option<Aabb> {
         let parts = shown_parts(entity, defs, layers, limit);
         let boxes = parts.map(|part| snap_bbox(&part.geom, defs));
@@ -259,8 +260,8 @@ impl SpatialIndex {
     /// 索引を作った図面の、配置を枠だけで見せる境目（[`Document::frame_limit`]）。候補の図形を見るときは、
     /// 求め直さずにこれを使う。
     #[must_use]
-    pub fn frame_limit(&self) -> FrameLimit {
-        self.limit
+    pub fn frame_limit(&self) -> &FrameLimit {
+        &self.limit
     }
 
     /// 登録されている要素数。

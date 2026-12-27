@@ -176,7 +176,7 @@ fn open_drawing(s: &mut Server, a: &Args) -> ToolResult {
 fn framed_parts(doc: &Document) -> Option<String> {
     let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = doc.entities().iter();
-    let framed = entities.filter(|(_, e)| component::is_shown_as_frame(e, defs, layers, limit));
+    let framed = entities.filter(|(_, e)| component::is_shown_as_frame(e, defs, layers, &limit));
     let count = framed.count();
     (count > 0).then(|| {
         format!(

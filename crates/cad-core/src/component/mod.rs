@@ -539,7 +539,7 @@ pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
 /// 入れ子では**内側のエンティティの属性が勝つ**。
 #[must_use]
 pub fn resolve_entities(inst: &Instance, defs: &DefinitionTable) -> Vec<Entity> {
-    let expanded = expand(inst, defs, FrameLimit::default(), (), &|(), _| Some(()));
+    let expanded = expand(inst, defs, &FrameLimit::default(), (), &|(), _| Some(()));
     let shapes = expanded.shapes.into_iter();
     shapes.map(|(entity, ())| entity).collect()
 }
@@ -566,20 +566,20 @@ struct Expanded<L> {
     is_frame: bool,
 }
 
-/// 中身を、置いた先の座標にして返す。入れ子は中身まで展開する。`limit` より多ければ、代わりに枠を返す。
+/// 中身を、置いた先の座標にして返す。入れ子は中身まで展開する。`limit` が枠にするものは、代わりに枠を返す。
 ///
 /// `inside` は、1 つ外側の見た目と中身から、中身の見た目を決める。`None` なら、その中身を飛ばす
 /// （入れ子の配置なら、その中も全部）。飛ばすかどうかは、中身だけで決める（外側の見た目を見ない）。
 fn expand<L: Copy>(
     inst: &Instance,
     defs: &DefinitionTable,
-    limit: FrameLimit,
+    limit: &FrameLimit,
     outer: L,
     inside: &impl Fn(L, &Entity) -> Option<L>,
 ) -> Expanded<L> {
     let keeps = |entity: &Entity| inside(outer, entity).is_some();
     let mut sizes = Sizes::new(defs, &keeps);
-    if limit.frames(sizes.of(inst.definition, 0)) {
+    if limit.frames(inst.definition, sizes.of(inst.definition, 0)) {
         let frame = size::frame(inst, defs, &keeps).into_iter();
         let line = |geom| (Entity::new(geom, LayerId::ZERO), outer);
         return Expanded {

@@ -670,7 +670,7 @@ pub fn draw_geometry(
         linetype,
     };
     let limit = doc.frame_limit();
-    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers(), limit) {
+    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers(), &limit) {
         draw_plain(painter, vp, &part.geom, stroke, linetype);
     }
 }

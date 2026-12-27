@@ -174,7 +174,7 @@ fn write_svg(
     let fills_at = out.len();
     for (id, entity) in doc.entities().iter() {
         let before = out.len() + fills.len();
-        for part in component::shown_parts(entity, defs, layers, limit) {
+        for part in component::shown_parts(entity, defs, layers, &limit) {
             if !cull.intersects(&part.geom.bbox(defs)) {
                 continue;
             }

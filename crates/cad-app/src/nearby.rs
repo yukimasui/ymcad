@@ -63,7 +63,7 @@ fn build(doc: &Document) -> SpatialIndex {
     let entities: Vec<_> = doc.entities().iter().collect();
     let items = parallel::in_chunks(entities.len(), |range| {
         let near = entities[range].iter();
-        near.filter_map(|(id, e)| Some((*id, SpatialIndex::reach(e, defs, layers, limit)?)))
+        near.filter_map(|(id, e)| Some((*id, SpatialIndex::reach(e, defs, layers, &limit)?)))
             .collect::<Vec<_>>()
     });
     SpatialIndex::from_reaches(items.into_iter().flatten().collect(), limit)

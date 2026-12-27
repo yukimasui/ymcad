@@ -186,7 +186,7 @@ fn is_selectable(doc: &Document, entity: &Entity) -> bool {
 fn shown<'a>(
     doc: &Document,
     entity: &'a Entity,
-    limit: FrameLimit,
+    limit: &FrameLimit,
 ) -> impl Iterator<Item = ShownPart<'a>> {
     component::shown_parts(entity, doc.definitions(), doc.layers(), limit)
 }
@@ -249,7 +249,7 @@ impl WindowMode {
 #[must_use]
 pub fn pick_at(doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> {
     let ids = doc.entities().ids();
-    pick_among(doc, doc.frame_limit(), ids, pos, tolerance, &|_| true)
+    pick_among(doc, &doc.frame_limit(), ids, pos, tolerance, &|_| true)
 }
 
 /// 候補の列から、クリック位置で拾われるエンティティを 1 つ選ぶ。
@@ -266,7 +266,7 @@ pub fn pick_at(doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> 
 #[must_use]
 pub fn pick_among(
     doc: &Document,
-    limit: FrameLimit,
+    limit: &FrameLimit,
     candidates: impl IntoIterator<Item = EntityId>,
     pos: Point2,
     tolerance: f64,
@@ -280,7 +280,7 @@ pub fn pick_among(
 #[must_use]
 pub fn pick_locked_among(
     doc: &Document,
-    limit: FrameLimit,
+    limit: &FrameLimit,
     candidates: impl IntoIterator<Item = EntityId>,
     pos: Point2,
     tolerance: f64,
@@ -294,7 +294,7 @@ pub fn pick_locked_among(
 /// `accepts` な候補のうち、`pos` にいちばん近いもの。
 fn nearest(
     doc: &Document,
-    limit: FrameLimit,
+    limit: &FrameLimit,
     candidates: impl IntoIterator<Item = EntityId>,
     pos: Point2,
     tolerance: f64,
@@ -378,7 +378,7 @@ impl Picker for ScanAll {
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
         let ids = doc.entities().ids();
-        pick_among(doc, doc.frame_limit(), ids, pos, tolerance, usable)
+        pick_among(doc, &doc.frame_limit(), ids, pos, tolerance, usable)
     }
 
     fn pick_usable_locked(
@@ -389,7 +389,7 @@ impl Picker for ScanAll {
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
         let ids = doc.entities().ids();
-        pick_locked_among(doc, doc.frame_limit(), ids, pos, tolerance, usable)
+        pick_locked_among(doc, &doc.frame_limit(), ids, pos, tolerance, usable)
     }
 }
 
@@ -511,10 +511,10 @@ pub fn pick_in_rect(doc: &Document, rect: Aabb, mode: WindowMode) -> Vec<EntityI
         .iter()
         .filter(|(_, e)| is_selectable(doc, e))
         .filter(|(_, e)| match mode {
-            WindowMode::Window => component::shown_bbox(e, defs, layers, limit)
+            WindowMode::Window => component::shown_bbox(e, defs, layers, &limit)
                 .is_some_and(|b| rect.contains_aabb(&b)),
             WindowMode::Crossing => {
-                shown(doc, e, limit).any(|part| crosses_rect(&part.geom, rect, defs))
+                shown(doc, e, &limit).any(|part| crosses_rect(&part.geom, rect, defs))
             }
         })
         .map(|(id, _)| id)

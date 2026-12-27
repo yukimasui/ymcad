@@ -59,7 +59,7 @@ impl PickIndex {
     ) -> (FrameLimit, Vec<EntityId>) {
         let area = Aabb::new(pos, pos).expanded(tolerance * 2.0);
         let index = self.nearby.of(doc);
-        (index.frame_limit(), index.query(area))
+        (index.frame_limit().clone(), index.query(area))
     }
 
     /// 線分 `a`–`b` と交わりうる候補（なぞって指すとき）。
@@ -77,7 +77,7 @@ impl Picker for PickIndex {
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
         let (limit, candidates) = self.candidates(doc, pos, tolerance);
-        selection::pick_among(doc, limit, candidates, pos, tolerance, usable)
+        selection::pick_among(doc, &limit, candidates, pos, tolerance, usable)
     }
 
     fn pick_usable_locked(
@@ -88,7 +88,7 @@ impl Picker for PickIndex {
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
         let (limit, candidates) = self.candidates(doc, pos, tolerance);
-        selection::pick_locked_among(doc, limit, candidates, pos, tolerance, usable)
+        selection::pick_locked_among(doc, &limit, candidates, pos, tolerance, usable)
     }
 }
 

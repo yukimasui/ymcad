@@ -108,12 +108,12 @@ fn whole_groups(
         return BTreeMap::new();
     }
     let limit = doc.frame_limit();
-    let place = |(group, ids): (GroupId, Vec<EntityId>)| Some((group, middle(doc, &ids, limit)?));
+    let place = |(group, ids): (GroupId, Vec<EntityId>)| Some((group, middle(doc, &ids, &limit)?));
     selected.into_iter().filter_map(place).collect()
 }
 
 /// まとまりのグリップの位置。見えている範囲の真ん中。作図線だけで範囲が無ければ、最初の作図線の通過点。
-fn middle(doc: &Document, ids: &[EntityId], limit: FrameLimit) -> Option<Point2> {
+fn middle(doc: &Document, ids: &[EntityId], limit: &FrameLimit) -> Option<Point2> {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let entities = || ids.iter().filter_map(|id| doc.entities().get(*id));
     let area = entities()

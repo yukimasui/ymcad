@@ -3016,7 +3016,7 @@ pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     let bounds = |entity: &Entity| {
-        let parts = component::shown_parts(entity, defs, layers, limit);
+        let parts = component::shown_parts(entity, defs, layers, &limit);
         let bounded = parts.filter(|part| part.geom.is_bounded(defs));
         let shown = bounded.map(|part| part.geom.bbox(defs)).reduce(Aabb::union);
         shown.or(match &entity.geom {

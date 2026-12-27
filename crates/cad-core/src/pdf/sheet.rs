@@ -156,7 +156,7 @@ impl Sheet {
         // 塗りは、部品の中のものも、ほかの全部の下（画面と同じ）。
         for is_hatch in [true, false] {
             for (_, entity) in doc.entities().iter() {
-                for part in component::shown_parts(entity, defs, layers, limit) {
+                for part in component::shown_parts(entity, defs, layers, &limit) {
                     if matches!(*part.geom, Geometry::Hatch(_)) == is_hatch
                         && walk.rect.intersects(&part.geom.bbox(defs))
                     {

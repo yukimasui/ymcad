@@ -33,7 +33,7 @@ impl CutEdges {
         let limit = FrameLimit::of(entities.iter().map(|(_, e)| e), defs, layers);
         let mut parts = Vec::with_capacity(entities.len());
         for (id, entity) in entities.iter() {
-            for part in shown_parts(entity, defs, layers, limit) {
+            for part in shown_parts(entity, defs, layers, &limit) {
                 // 多すぎる中身の代わりの枠も、図面にある線ではない（ADR-0093）。
                 if part.is_frame {
                     continue;

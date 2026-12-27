@@ -259,7 +259,7 @@ pub(super) fn target_of(doc: &Document, entity: &Entity, at: Point2) -> Option<T
         Geometry::Instance(_) => doc.frame_limit(),
         _ => FrameLimit::default(),
     };
-    shown_parts(entity, defs, doc.layers(), limit)
+    shown_parts(entity, defs, doc.layers(), &limit)
         .filter(|part| !part.is_frame)
         .filter_map(|part| {
             Some((

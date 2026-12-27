@@ -105,7 +105,7 @@ fn assert_placed(
 fn placed_lines(h: &Harness<'_, CadApp>) -> Vec<Line> {
     let doc = &h.state().doc;
     let (_, entity) = doc.entities().iter().last().expect("置いた");
-    let parts = shown_parts(entity, doc.definitions(), doc.layers(), doc.frame_limit());
+    let parts = shown_parts(entity, doc.definitions(), doc.layers(), &doc.frame_limit());
     let line = |g: &Geometry| match g {
         Geometry::Line(l) => *l,
         other => unreachable!("{other:?}"),

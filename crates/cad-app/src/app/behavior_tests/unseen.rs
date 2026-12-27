@@ -282,7 +282,7 @@ fn a_component_is_made_where_it_can_be_seen_and_picked() {
         let [part] = parts[..] else {
             panic!("1 つの部品になる: {parts:?}");
         };
-        let shown = shown_parts(part, doc.definitions(), doc.layers(), doc.frame_limit());
+        let shown = shown_parts(part, doc.definitions(), doc.layers(), &doc.frame_limit());
         assert_eq!(shown.count(), 2);
         assert_eq!(part.layer, layer(&h, expected));
         assert_eq!(warnings(&h), Vec::<String>::new());
