@@ -13,7 +13,16 @@ const MAX_THREADS: usize = 8;
 ///
 /// すべて終わってから返るので、計算している間に図面は変わらない。
 pub fn in_chunks<T: Send>(count: usize, work: impl Fn(Range<usize>) -> T + Sync) -> Vec<T> {
-    let chunks = count.div_ceil(CHUNK);
+    in_chunks_of(CHUNK, count, work)
+}
+
+/// [`in_chunks`] の、1 度に受け持つ数を決めるもの。1 つずつが重いときは、少なくする。
+pub fn in_chunks_of<T: Send>(
+    chunk: usize,
+    count: usize,
+    work: impl Fn(Range<usize>) -> T + Sync,
+) -> Vec<T> {
+    let chunks = count.div_ceil(chunk);
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let threads = cores.min(MAX_THREADS).min(chunks);
     if threads <= 1 {
@@ -26,7 +35,7 @@ pub fn in_chunks<T: Send>(count: usize, work: impl Fn(Range<usize>) -> T + Sync)
         if i >= chunks {
             return;
         }
-        let answer = work(i * CHUNK..count.min((i + 1) * CHUNK));
+        let answer = work(i * chunk..count.min((i + 1) * chunk));
         let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
         done.push((i, answer));
     };
