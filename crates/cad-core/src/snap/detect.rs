@@ -67,7 +67,7 @@ pub fn detect(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> Vec<SnapCa
         let mut is_shown = false;
         // インスタンスは、見えている中身へ展開する。**候補の `EntityId` はインスタンス自身**なので、
         // スナップしても選択されるのはインスタンス（中身の個別要素ではない）。
-        for part in shown_parts(entity, doc.definitions(), doc.layers()) {
+        for part in shown_parts(entity, doc.definitions(), doc.layers(), index.frame_limit()) {
             is_shown = true;
             collect_point_candidates(&mut found, id, &part.geom);
             if found.wants(SnapKind::Intersection) {
@@ -107,7 +107,7 @@ pub fn detect_on_shapes(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> 
             continue;
         };
         let mut is_pointed = false;
-        for part in shown_parts(entity, doc.definitions(), doc.layers()) {
+        for part in shown_parts(entity, doc.definitions(), doc.layers(), index.frame_limit()) {
             is_pointed |= collect_if_pointed(&mut found, id, &part.geom);
         }
         if let (Geometry::Instance(inst), true) = (&entity.geom, is_pointed) {
@@ -123,7 +123,7 @@ pub fn detect_on_shapes(doc: &Document, index: &SpatialIndex, q: &SnapQuery) -> 
             let Some(entity) = doc.entities().get(id) else {
                 continue;
             };
-            for part in shown_parts(entity, doc.definitions(), doc.layers()) {
+            for part in shown_parts(entity, doc.definitions(), doc.layers(), index.frame_limit()) {
                 push_curves(id, &part.geom, q.cursor, found.reach, area, &mut curves);
             }
         }

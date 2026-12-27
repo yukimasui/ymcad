@@ -31,7 +31,9 @@ use crate::editing::EditSession;
 use crate::properties_edit::read_value;
 use crate::properties_panel::{is_drag_canceled, STALE_NOTE};
 use crate::selection::Selection;
-use crate::tools::component::insert_refusal;
+
+mod definitions;
+use definitions::DefinitionList;
 
 /// 数値をドラッグで変えるときの 1 px あたりの変化量。
 ///
@@ -91,6 +93,8 @@ pub struct ComponentPanel {
     pulling: Option<PulledValue>,
     /// パラメータの値の欄に打って、入らなかった理由。
     note: Option<ValueNote>,
+    /// 並べ直した定義の一覧。
+    definitions: Option<DefinitionList>,
     /// 履歴に残す分の、入らなかった理由（[`Self::take_refused`]）。
     refused: Option<String>,
 }
@@ -177,7 +181,7 @@ impl ComponentPanel {
             return (commands, request);
         }
 
-        Self::show_definitions(ui, doc, editing, &mut request);
+        self.show_definitions(ui, doc, editing, &mut request);
         ui.separator();
         self.show_parameters(ui, doc, &targets, &mut commands);
         // 引いている間に、欄が無くなった。
@@ -204,10 +208,28 @@ impl ComponentPanel {
         (commands, request)
     }
 
-    /// 定義の一覧。**名前を打たずに配置できる**ようにする。
-    ///
-    /// 編集中のコンポーネントの中に置けないものは押せなくし、理由をホバーで出す。
+    /// 図面が丸ごと入れ替わった（NEW / OPEN）。前の図面の図形を指すものを捨てる。開閉と、新しいパラメータの
+    /// 下書きは残す。
+    pub fn document_replaced(&mut self) {
+        let Self {
+            open: _,
+            draft: _,
+            typing,
+            pulling,
+            note,
+            definitions,
+            refused,
+        } = self;
+        *typing = None;
+        *pulling = None;
+        *note = None;
+        *definitions = None;
+        *refused = None;
+    }
+
+    /// 定義の一覧。
     fn show_definitions(
+        &mut self,
         ui: &mut egui::Ui,
         doc: &Document,
         editing: Option<&EditSession>,
@@ -218,25 +240,7 @@ impl ComponentPanel {
             ui.weak("（まだありません。選択して COMPONENT で作れます）");
             return;
         }
-
-        for (id, def) in doc.definitions().iter() {
-            ui.horizontal(|ui| {
-                let refusal = insert_refusal(doc.definitions(), editing, id);
-                let place = ui.add_enabled(refusal.is_none(), egui::Button::new("配置"));
-                if place.clicked() {
-                    *request = Some(PanelRequest::Insert(id));
-                }
-                if let Some(reason) = refusal {
-                    place.on_disabled_hover_text(reason);
-                }
-                ui.label(&def.name);
-                ui.weak(format!(
-                    "（要素 {} / パラメータ {}）",
-                    def.entities.len(),
-                    def.params.len()
-                ));
-            });
-        }
+        DefinitionList::of(&mut self.definitions, doc).show(ui, doc, editing, request);
     }
 
     /// 選択中のインスタンスのパラメータ。
@@ -718,14 +722,6 @@ impl ComponentPanel {
     /// たたむ。引いている値を捨てる。
     pub fn put_away(&mut self) {
         self.pulling = None;
-    }
-
-    /// 図面が入れ替わった。打ちかけの値と引いている値は、前の図面の配置に結び付いている。
-    pub fn document_replaced(&mut self) {
-        self.typing = None;
-        self.pulling = None;
-        self.note = None;
-        self.refused = None;
     }
 }
 

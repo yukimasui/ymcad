@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 
 use super::joint::{Joint, Spots};
-use super::{other_dimensions, Command, Following, Marks, Reshaped, Tables};
-use crate::component::{place, resolve, unplace};
+use super::{limit_of, other_dimensions, Command, Following, Marks, Parts, Reshaped, Tables};
+use crate::component::{is_framed, place, resolve, unplace, FrameLimit, MAX_CONTENTS};
 use crate::dimension::{DimShape, Dimension};
 use crate::entity::{EntityId, EntityStore, Geometry};
 use crate::geom::tolerance::eq_len;
@@ -42,6 +42,8 @@ pub(super) struct Entrance {
     id: EntityId,
     before: Marks,
     keeps_parts: bool,
+    /// 終えた後も同じものを使う（[`Parts`]）。
+    limit: FrameLimit,
 }
 
 fn dimension(entities: &EntityStore, id: EntityId) -> Option<&Dimension> {
@@ -63,23 +65,26 @@ fn circle(shape: &DimShape) -> Option<(Point2, f64)> {
 
 impl Entrance {
     /// 編集を終える前に呼ぶ。`tables` は、中身を書き戻す前のもの。寸法の無い図面では `None`。
-    pub(super) fn new(cmd: &dyn Command, tables: Tables<'_>) -> Option<Self> {
+    pub(super) fn new(cmd: &dyn Command, tables: Tables<'_>, layers: &LayerTable) -> Option<Self> {
         let returned = cmd.returns()?;
         let mut shapes = tables.0.iter().map(|(_, e)| &e.geom);
         if !shapes.any(|g| matches!(g, Geometry::Dimension(_))) {
             return None;
         }
+        let limit = limit_of(tables, layers);
+        let parts = Parts::new(tables.1, &limit);
         let (before, keeps_parts) = match returned.since {
             Since::Removed(_) => (
-                Marks::of(returned.before, tables.1),
+                Marks::of(returned.before, parts),
                 cmd.redefines().iter().all(|r| r.keeps_parts),
             ),
-            Since::Members(ids) => (members(returned.before, ids, tables)?, true),
+            Since::Members(ids) => (members(returned.before, ids, (tables.0, parts))?, true),
         };
         Some(Self {
             id: returned.id,
             before,
             keeps_parts,
+            limit,
         })
     }
 
@@ -107,7 +112,9 @@ impl Entrance {
                 &[]
             }
         };
-        let now = get(self.id).map_or_else(Marks::default, |g| Marks::of(g, defs));
+        let now = get(self.id).map_or_else(Marks::default, |g| {
+            Marks::of(g, Parts::new(defs, &self.limit))
+        });
         let (was_on, is_on) = (Places::new(&self.before), Places::new(&now));
         for (id, old) in dimensions {
             let Some(dim) = dimension(entities, *id).filter(|_| !is_locked(*id)) else {
@@ -144,6 +151,7 @@ impl Entrance {
             targets,
             dims: untouched,
             marks: vec![self.before],
+            limit: self.limit,
         };
         let (followed, lost) = following.after((entities, defs), &get);
         (followed, left + lost)
@@ -153,10 +161,20 @@ impl Entrance {
 /// 配置 `instance` の中身として図面に置いてある図形 `ids` の点と円。[`Marks::of`] と同じ並び。
 ///
 /// 定義に書き戻してから置き直すのと同じ計算を通す。戻った配置の形と、計算の誤差でも違わないように。
-fn members(instance: &Geometry, ids: &[EntityId], (entities, defs): Tables<'_>) -> Option<Marks> {
+///
+/// 配置が枠だけになるなら `None`。中身は見えていないので、比べない（ADR-0093）。
+fn members(
+    instance: &Geometry,
+    ids: &[EntityId],
+    (entities, tables): (&EntityStore, Parts<'_>),
+) -> Option<Marks> {
+    let defs = tables.defs;
     let Geometry::Instance(inst) = instance else {
         return None;
     };
+    if is_framed(inst, defs, tables.limit) {
+        return None;
+    }
     let (origin, placement) = (defs.get(inst.definition)?.origin, inst.placement);
     let mut parts = Vec::with_capacity(ids.len());
     for id in ids {
@@ -166,9 +184,13 @@ fn members(instance: &Geometry, ids: &[EntityId], (entities, defs): Tables<'_>) 
             _ => vec![back],
         };
         parts.extend(inside.iter().map(|part| place(part, origin, placement)));
+        // 編集中に増えて、枠になる。全部を開くと、メモリが足りなくなる。
+        if parts.len() > MAX_CONTENTS {
+            return None;
+        }
     }
     let mut marks = Marks::default();
-    marks.add_parts(placement.origin, parts, defs);
+    marks.add_parts(placement.origin, parts, tables);
     Some(marks)
 }
 
@@ -211,6 +233,10 @@ mod tests {
     use crate::geom::{Circle, Line, Vec2};
     use crate::layer::LayerId;
 
+    fn of(geom: &Geometry, doc: &Document) -> Marks {
+        Marks::of(geom, Parts::new(doc.definitions(), &doc.frame_limit()))
+    }
+
     /// 斜めに回し、倍率と反転を付けて置いた配置でも、動いていない所の寸法は 1 ビットも変わらない。
     #[test]
     fn a_dimension_on_a_turned_part_stays_exactly() {
@@ -227,7 +253,7 @@ mod tests {
             doc.apply(Box::new(insert)).unwrap();
             let (part, entity) = doc.entities().iter().last().unwrap();
             let entrance = (part, entity.clone());
-            let marks = Marks::of(&entity.geom, doc.definitions());
+            let marks = of(&entity.geom, &doc);
             let [.., a, b] = marks.points[..] else {
                 panic!("線の両端があるはず");
             };
@@ -315,7 +341,7 @@ mod tests {
             };
             let lines = |doc: &Document| {
                 let geom = &doc.entities().get(other).unwrap().geom;
-                let points = Marks::of(geom, doc.definitions()).points;
+                let points = of(geom, doc).points;
                 let [.., a, b, c, d] = points[..] else {
                     panic!("線 2 本の両端があるはず");
                 };
@@ -327,7 +353,7 @@ mod tests {
                 doc.entities().ids().last().unwrap()
             });
             let geom = &doc.entities().get(other).unwrap().geom;
-            let (center, radius) = Marks::of(geom, doc.definitions()).circles[0].unwrap();
+            let (center, radius) = of(geom, &doc).circles[0].unwrap();
             let on = center + Vec2::new(radius, 0.0);
             let shape = DimShape::Radius { center, on };
             let round = Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())));

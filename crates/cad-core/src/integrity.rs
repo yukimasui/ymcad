@@ -199,8 +199,21 @@ pub(crate) fn check_document(doc: &Document) -> Result<()> {
         }
     }
 
-    // 循環。`DefinitionTable::iter` は ID の昇順なので、番号は二分探索で引ける。
+    check_no_cycles(defs).map_err(because(String::new()))
+}
+
+// ---- 循環を見つける -------------------------------------------------------------
+
+/// どの定義も、自分自身を（直接・間接に）含まないか。定義の中身を 1 回ずつ見るだけで調べる。
+///
+/// # Errors
+///
+/// 含む定義がある場合 [`CadError::DefinitionCycle`]。
+pub(crate) fn check_no_cycles(defs: &DefinitionTable) -> Result<()> {
+    // `DefinitionTable::iter` は ID の昇順なので、番号は二分探索で引ける。
     let ids: Vec<DefinitionId> = defs.iter().map(|(id, _)| id).collect();
+    #[cfg(test)]
+    crate::component::looked_at::add(ids.len());
     let references = defs.iter().map(|(_, def)| {
         let inner = def.entities.iter().enumerate();
         inner
@@ -209,14 +222,10 @@ pub(crate) fn check_document(doc: &Document) -> Result<()> {
     });
     let references: Vec<Vec<Reference>> = references.collect();
     match closing_references(&references).first() {
-        Some(&(outer, (_, inner))) => {
-            Err(because(String::new())(cycle(ids[outer], ids[inner], defs)))
-        }
+        Some(&(outer, (_, inner))) => Err(cycle(ids[outer], ids[inner], defs)),
         None => Ok(()),
     }
 }
-
-// ---- 循環を見つける -------------------------------------------------------------
 
 /// 定義の中身にあるインスタンス 1 つ。`(中身の中の番号, 参照先の定義の番号)`。
 pub(crate) type Reference = (usize, usize);
@@ -274,7 +283,7 @@ pub(crate) fn closing_references(references: &[Vec<Reference>]) -> Vec<(usize, R
 mod tests {
     use super::*;
     use crate::command::{AddEntities, DefineComponent};
-    use crate::component::{Instance, Placement};
+    use crate::component::{looked_at, Instance, Placement};
     use crate::geom::{Line, Point2};
     use crate::layer::LayerId;
     use std::time::Duration;
@@ -341,6 +350,37 @@ mod tests {
         let mut refs: Vec<Vec<Reference>> = (1..n).map(|to| vec![(0, to)]).collect();
         refs.push(vec![(0, 0)]);
         assert_eq!(closing_references(&refs), [(n - 2, (0, n - 1))]);
+    }
+
+    /// 一列に入れ子にした定義の図面を開くとき、循環を調べる手間が、段数の 2 乗にならないこと。
+    #[test]
+    fn opening_a_deep_nest_looks_at_each_definition_a_few_times() {
+        const LEVELS: usize = 500;
+        let mut doc = Document::new();
+        let line = Line::new(Point2::ORIGIN, Point2::new(1.0, 0.0));
+        let mut inner = Entity::new(Geometry::Line(line), LayerId::ZERO);
+        for n in 0..LEVELS {
+            let name = format!("段{n}");
+            let define = DefineComponent::new("TEST", name.clone(), Point2::ORIGIN, vec![inner]);
+            doc.apply(Box::new(define)).unwrap();
+            let id = doc.definitions().by_name(&name).unwrap();
+            let placed = Instance::new(id, Placement::at(Point2::ORIGIN));
+            inner = Entity::new(Geometry::Instance(placed), LayerId::ZERO);
+        }
+        doc.apply(Box::new(AddEntities::one("TEST", inner)))
+            .unwrap();
+
+        let ymc = crate::native::write::write_to_bytes(&doc);
+        let dxf = crate::dxf::write::write_to_string(&doc).text;
+        let open_ymc = || {
+            crate::native::read::read_from_bytes(&ymc).unwrap();
+        };
+        let open_dxf = || {
+            crate::dxf::read::read_from_str(&dxf).unwrap();
+        };
+        for looked in [looked_at::during(open_ymc), looked_at::during(open_dxf)] {
+            assert!((LEVELS..=4 * LEVELS).contains(&looked), "{looked}");
+        }
     }
 
     /// 1 万図形の図面を書く前の検査が、待たされるほどかからないこと。

@@ -24,6 +24,7 @@
 //! グリップは選択から作るので、結果を使い回す鍵に**選択の版**も入れる（選び直したら、同じ位置でも
 //! 計算し直す）。
 
+use cad_core::component::FrameLimit;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, Entity, EntityId};
 
@@ -34,6 +35,7 @@ use crate::session::{ClickTarget, PickStage, Session};
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::EntityPreview;
 use crate::trace::Trace;
+use crate::unseen;
 
 /// 空間インデックスで候補を絞って拾う。
 ///
@@ -48,9 +50,17 @@ impl PickIndex {
     ///
     /// 拾い半径の 2 倍の正方形で引く。距離の計算の丸めで、境界ぎりぎりの図形を
     /// 落とさないための余裕（候補が少し増えるだけで、結果は `pick_among` が決める）。
-    fn candidates(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Vec<EntityId> {
+    ///
+    /// 一緒に、`doc` の枠にする境目も返す。
+    fn candidates(
+        &mut self,
+        doc: &Document,
+        pos: Point2,
+        tolerance: f64,
+    ) -> (FrameLimit, Vec<EntityId>) {
         let area = Aabb::new(pos, pos).expanded(tolerance * 2.0);
-        self.nearby.of(doc).query(area)
+        let index = self.nearby.of(doc);
+        (index.frame_limit().clone(), index.query(area))
     }
 
     /// 線分 `a`–`b` と交わりうる候補（なぞって指すとき）。
@@ -67,8 +77,8 @@ impl Picker for PickIndex {
         tolerance: f64,
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
-        let candidates = self.candidates(doc, pos, tolerance);
-        selection::pick_among(doc, candidates, pos, tolerance, usable)
+        let (limit, candidates) = self.candidates(doc, pos, tolerance);
+        selection::pick_among(doc, &limit, candidates, pos, tolerance, usable)
     }
 
     fn pick_usable_locked(
@@ -78,8 +88,8 @@ impl Picker for PickIndex {
         tolerance: f64,
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
-        let candidates = self.candidates(doc, pos, tolerance);
-        selection::pick_locked_among(doc, candidates, pos, tolerance, usable)
+        let (limit, candidates) = self.candidates(doc, pos, tolerance);
+        selection::pick_locked_among(doc, &limit, candidates, pos, tolerance, usable)
     }
 }
 
@@ -116,6 +126,8 @@ pub struct Hover {
     refusal: Option<String>,
     /// クリックする前に知らせること。
     note: Option<String>,
+    /// 最後に乗せた図形が枠だけの部品なら、その説明。図面の版と図形が鍵（中身の数を数えるので、使い回す）。
+    framed: Option<(u64, EntityId, Option<String>)>,
     /// 計算し直した回数（使い回しのテスト用）。
     #[cfg(test)]
     computed: usize,
@@ -202,6 +214,27 @@ impl Hover {
             .last
             .as_ref()
             .and_then(|(_, target)| session.entity_note(target, doc));
+        if self.note.is_none() {
+            self.note = self.about_frame(doc);
+        }
+    }
+
+    /// 選ぶために乗せている図形が、枠だけの部品なら、その説明。
+    fn about_frame(&mut self, doc: &Document) -> Option<String> {
+        let (_, ClickTarget::Select(ids)) = self.last.as_ref()? else {
+            return None;
+        };
+        // グループなら、代表の 1 つだけを見る。
+        let id = *ids.first()?;
+        let revision = doc.revision();
+        let is_known = |(r, i, _): &(u64, EntityId, Option<String>)| (*r, *i) == (revision, id);
+        if !self.framed.as_ref().is_some_and(is_known) {
+            let index = self.picker.nearby.of(doc);
+            let entity = doc.entities().get(id)?;
+            let about = unseen::about_frame(doc, entity, index.frame_limit());
+            self.framed = Some((revision, id, about));
+        }
+        self.framed.as_ref()?.2.clone()
     }
 
     /// なぞっている間の結果プレビューを決める。強調や理由は出さない（[`Self::update`] に `None` を渡した後に呼ぶ）。

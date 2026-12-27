@@ -69,6 +69,19 @@ pub fn sanitize_layer_name(name: &str) -> String {
     out
 }
 
+/// モデル空間・ペーパー空間を表すブロック名か。中身は部品ではなく、その空間の図形になる。
+fn is_layout_block(name: &str) -> bool {
+    let upper = name.to_uppercase();
+    [
+        "*MODEL_SPACE",
+        "*PAPER_SPACE",
+        "$MODEL_SPACE",
+        "$PAPER_SPACE",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

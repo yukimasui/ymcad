@@ -7,6 +7,8 @@ mod entrance;
 mod joint;
 #[cfg(test)]
 mod joint_tests;
+#[cfg(test)]
+mod parts_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +20,9 @@ use entrance::Entrance;
 use joint::{Corner, Joint, Spots};
 
 use super::{Command, EditCtx};
-use crate::component::{referenced_definitions, resolve, DefinitionId, DefinitionTable};
+use crate::component::{
+    referenced_definitions, resolve_within, DefinitionId, DefinitionTable, FrameLimit,
+};
 use crate::dimension::{DimShape, Dimension};
 use crate::document::Document;
 use crate::entity::{EntityId, EntityStore, Geometry};
@@ -75,7 +79,7 @@ impl Command for FollowDimensions {
         let tables = (ctx.entities(), ctx.definitions());
         let reshaped = Reshaped::by(self.inner.as_ref(), tables.0, tables.1);
         let before = Following::before(reshaped, tables, ctx.layers());
-        let entrance = Entrance::new(self.inner.as_ref(), tables);
+        let entrance = Entrance::new(self.inner.as_ref(), tables, ctx.layers());
         self.inner.execute(ctx)?;
         if let Some(before) = before {
             let get = |id| ctx.entities().get(id).map(|e| &e.geom);
@@ -180,6 +184,26 @@ fn users_of(changed: DefinitionId, defs: &DefinitionTable) -> BTreeSet<Definitio
 /// 図面の表。
 type Tables<'a> = (&'a EntityStore, &'a DefinitionTable);
 
+/// 配置の中身を求めるのに要るもの。
+///
+/// `limit` は、変える前と後で同じものを使う。変えたせいで枠になる（枠でなくなる）部品があっても、枠と中身を
+/// 取り違えて、寸法を動かさない。
+#[derive(Clone, Copy)]
+struct Parts<'a> {
+    defs: &'a DefinitionTable,
+    limit: &'a FrameLimit,
+}
+
+impl<'a> Parts<'a> {
+    fn new(defs: &'a DefinitionTable, limit: &'a FrameLimit) -> Self {
+        Self { defs, limit }
+    }
+}
+
+fn limit_of((entities, defs): Tables<'_>, layers: &LayerTable) -> FrameLimit {
+    FrameLimit::of(entities.iter().map(|(_, e)| e), defs, layers)
+}
+
 /// 図形を変える前の控え。
 struct Following {
     reshaped: Reshaped,
@@ -190,6 +214,7 @@ struct Following {
     /// 形の変わる図形と、角を通してつながっている辺。
     targets: BTreeSet<EntityId>,
     marks: Vec<Marks>,
+    limit: FrameLimit,
 }
 
 impl Following {
@@ -205,9 +230,12 @@ impl Following {
         let joints = Joint::measured(tables.0, &dims);
         let targets = joint::with_lines(&reshaped.targets, &joints);
         let get = |id| tables.0.get(id).map(|e| &e.geom);
+        let limit = limit_of(tables, layers);
+        let parts = Parts::new(tables.1, &limit);
         Some(Self {
             lines: joints.iter().map(|j| j.lines(&get)).collect(),
-            marks: marks_of(&targets, &get, tables.1),
+            marks: marks_near(&dims, &targets, &get, parts),
+            limit,
             reshaped,
             dims,
             joints,
@@ -221,7 +249,15 @@ impl Following {
         tables: Tables<'_>,
         get: &impl Fn(EntityId) -> Option<&'a Geometry>,
     ) -> (Vec<(EntityId, Dimension)>, usize) {
-        let after = marks_of(&self.targets, get, tables.1);
+        let tables = (tables.0, Parts::new(tables.1, &self.limit));
+        // 控えなかった図形（[`marks_near`]）は、変えた後の形も見ない。
+        let now = |(id, old): (&EntityId, &Marks)| {
+            if old.points.is_empty() {
+                return Marks::default();
+            }
+            marks_of(*id, get, tables.1)
+        };
+        let after: Vec<Marks> = self.targets.iter().zip(&self.marks).map(now).collect();
         let rebuilt = &self.reshaped.rebuilt;
         let pairs = self.targets.iter().zip(self.marks.iter().zip(&after));
         let mut changes: Vec<Change> = pairs
@@ -246,11 +282,34 @@ impl Following {
 }
 
 fn marks_of<'a>(
+    id: EntityId,
+    get: &impl Fn(EntityId) -> Option<&'a Geometry>,
+    defs: Parts<'_>,
+) -> Marks {
+    get(id).map_or_else(Marks::default, |g| Marks::of(g, defs))
+}
+
+/// `ids` の図形の、測れる点と円。どの寸法も測っていない配置は、空にする。
+///
+/// 中身の多い部品を何十個も動かすときに、全部の中身を持つと、動かす前と後の 2 組でメモリが何 GB にもなる。
+fn marks_near<'a>(
+    dims: &[(EntityId, Dimension)],
     ids: &BTreeSet<EntityId>,
     get: &impl Fn(EntityId) -> Option<&'a Geometry>,
-    defs: &DefinitionTable,
+    defs: Parts<'_>,
 ) -> Vec<Marks> {
-    let of = |id: &EntityId| get(*id).map_or_else(Marks::default, |g| Marks::of(g, defs));
+    let measured = dims.iter().flat_map(|(_, d)| d.shape.measured_points());
+    let mut measured: Vec<Point2> = measured.collect();
+    measured.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let is_measured = |p: Point2| near(&measured, p, |q| *q).iter().any(|q| q.eq_tol(p));
+    let of = |id: &EntityId| {
+        let marks = marks_of(*id, get, defs);
+        let is_part = matches!(get(*id), Some(Geometry::Instance(_)));
+        if is_part && !marks.still_points().any(is_measured) {
+            return Marks::default();
+        }
+        marks
+    };
     ids.iter().map(of).collect()
 }
 
@@ -259,7 +318,7 @@ fn plans(
     joints: &[Joint<EntityId>],
     changes: &[Change],
     targets: &BTreeSet<EntityId>,
-    tables: Tables<'_>,
+    tables: (&EntityStore, Parts<'_>),
 ) -> (Moves, Vec<Plan>) {
     let moves = Moves::new(changes);
     let dims = dims.into_iter();
@@ -329,13 +388,13 @@ struct Marks {
 }
 
 impl Marks {
-    fn of(geom: &Geometry, defs: &DefinitionTable) -> Self {
+    fn of(geom: &Geometry, defs: Parts<'_>) -> Self {
         let mut marks = Self::default();
         marks.add(geom, defs);
         marks
     }
 
-    fn add(&mut self, geom: &Geometry, defs: &DefinitionTable) {
+    fn add(&mut self, geom: &Geometry, defs: Parts<'_>) {
         match geom {
             Geometry::Line(l) => self.points.extend([(l.a, true), (l.b, true)]),
             Geometry::Circle(c) => self.add_circle(c.center, c.radius, |_| true),
@@ -364,7 +423,8 @@ impl Marks {
                 }
             }
             Geometry::Instance(i) => {
-                self.add_parts(i.placement.origin, resolve(i, defs), defs);
+                let parts = resolve_within(i, defs.defs, defs.limit);
+                self.add_parts(i.placement.origin, parts, defs);
             }
             Geometry::Xline(_)
             | Geometry::Text(_)
@@ -374,7 +434,7 @@ impl Marks {
     }
 
     /// `origin` に置いた配置の、置いた先の座標にした中身。
-    fn add_parts(&mut self, origin: Point2, parts: Vec<Geometry>, defs: &DefinitionTable) {
+    fn add_parts(&mut self, origin: Point2, parts: Vec<Geometry>, defs: Parts<'_>) {
         self.points.push((origin, true));
         for part in &parts {
             self.add(part, defs);
@@ -767,7 +827,7 @@ impl Plan {
 /// 対象に入っていても動かなかった点（STRETCH で囲まなかった側）は、動かなかった図形の点と同じに扱う。
 fn mark_kept(
     plans: &mut [Plan],
-    (entities, defs): Tables<'_>,
+    (entities, defs): (&EntityStore, Parts<'_>),
     targets: &BTreeSet<EntityId>,
     (changes, joints): (&[Change], &[Joint<EntityId>]),
 ) {
@@ -883,7 +943,9 @@ pub fn dimensions_on(doc: &Document, ids: &[EntityId]) -> Vec<EntityId> {
     let joints = Joint::measured(doc.entities(), &dims);
     let watched = joint::with_lines(&targets, &joints);
     let get = |id| doc.entities().get(id).map(|e| &e.geom);
-    let before = marks_of(&watched, &get, doc.definitions());
+    let limit = limit_of((doc.entities(), doc.definitions()), doc.layers());
+    let parts = Parts::new(doc.definitions(), &limit);
+    let before = marks_near(&dims, &watched, &get, parts);
     // 動いた量は結果に響かないので、図面の大きさに合わせて、どの点も必ず動く量にする。
     let size = before.iter().flat_map(|m| &m.points);
     let size = size.fold(1.0, |s: f64, (p, _)| s.max(p.x.abs()).max(p.y.abs()));
@@ -895,7 +957,7 @@ pub fn dimensions_on(doc: &Document, ids: &[EntityId]) -> Vec<EntityId> {
     let mut changes: Vec<Change> = watched.iter().zip(&before).map(change).collect();
     let corners = joints.iter().map(|j| (j, j.shifted(&targets, by)));
     joint::add_all(corners, &mut changes, &watched);
-    let tables = (doc.entities(), doc.definitions());
+    let tables = (doc.entities(), parts);
     let (moves, plans) = plans(dims, &joints, &changes, &watched, tables);
     let is_left = |p: &&Plan| match p.followed(&moves) {
         Follow::Stays => false,
