@@ -144,6 +144,17 @@ impl Rough {
         }
     }
 
+    /// どの点も `other` から `d` より近いか。近くても偽になることはあるが、逆は無い。
+    ///
+    /// 線分から `d` 以内の範囲は凸なので、両端が入っていれば間も入る。円弧は、弦からふくらみの高さまでしか
+    /// 離れない。
+    fn is_within(&self, other: &Self, d: f64) -> bool {
+        let reach = d - self.sagitta - other.sagitta;
+        [self.chord.a, self.chord.b]
+            .iter()
+            .all(|p| other.chord.dist_to(*p) < reach)
+    }
+
     /// `other` から `d` より離れているか。離れていても偽になることはあるが、逆は無い。
     fn is_beyond(&self, other: &Self, d: f64) -> bool {
         let (a, b) = (&self.chord, &other.chord);
@@ -304,10 +315,17 @@ impl Outline {
         let mut pieces = Vec::new();
         for c in &candidates {
             let mut alive = Alive::new(c, self.tol);
-            let bounds = c.curve.bbox();
-            let rough = Rough::of(&c.curve);
+            let mut bounds = c.curve.bbox();
+            let mut rough = Rough::of(&c.curve);
             // 自分の近くの区間から調べる。たいていはそこで捨てられて、残りを見ずに済む。
             let near = c.owner.map_or(0, |i| i / BLOCK);
+            // 距離が大きいと、ほとんどの候補は 1 つの帯に丸ごと入る。切り分ける前に除く。
+            let below = nearest_block(&self.blocks, c.curve.midpoint()).unwrap_or(near);
+            let is_buried = in_blocks(&band_blocks, bounds, below)
+                .any(|i| c.owner != Some(i) && rough.is_within(&bands[i].rough, self.d - self.tol));
+            if is_buried {
+                continue;
+            }
             for i in in_blocks(&band_blocks, bounds, near) {
                 let band = &bands[i];
                 if c.owner == Some(i)
@@ -316,21 +334,32 @@ impl Outline {
                 {
                     continue;
                 }
-                alive.remove(&band.edges, |m, normal| {
+                let has_changed = alive.remove(&band.edges, |m, normal| {
                     self.is_in_band(c, i, band, used[i].as_ref(), m, normal)
                 });
-                if alive.is_empty() {
-                    break;
+                if has_changed {
+                    // 残りに届かない帯は、もう調べなくてよい。
+                    let Some(rest) = alive.rest() else {
+                        break;
+                    };
+                    (bounds, rough) = (rest.bbox(), Rough::of(&rest));
                 }
             }
             if alive.is_empty() {
                 continue;
             }
             for i in in_blocks(&tip_blocks, bounds, near) {
-                if tips[i].bounds.intersects(&bounds) {
-                    alive.remove(&tips[i].edges, |m, normal| {
-                        self.is_in_tip(c, &tips[i], m, normal)
-                    });
+                if !tips[i].bounds.intersects(&bounds) {
+                    continue;
+                }
+                let has_changed = alive.remove(&tips[i].edges, |m, normal| {
+                    self.is_in_tip(c, &tips[i], m, normal)
+                });
+                if has_changed {
+                    let Some(rest) = alive.rest() else {
+                        break;
+                    };
+                    bounds = rest.bbox();
                 }
             }
             pieces.extend(alive.pieces());
@@ -402,7 +431,12 @@ impl Outline {
             let reach = along.x.abs() * half.y + along.y.abs() * half.x;
             center.abs() > reach + self.tol * along.len()
         };
-        in_blocks(&self.blocks, bounds, tip.owners[0] / BLOCK)
+        let (count, merged) = &self.blocks;
+        let near = tip.owners[0] / BLOCK;
+        (0..merged.len())
+            .map(|k| (near + k) % merged.len())
+            .filter(|k| merged[*k].intersects(&bounds) && !is_aside(&merged[*k]))
+            .flat_map(|k| k * BLOCK..(*count).min((k + 1) * BLOCK))
             .filter(|k| self.boxes[*k].intersects(&bounds) && !is_aside(&self.boxes[*k]))
             .any(|k| {
                 crossings(&sight, &self.segments[k])
@@ -415,13 +449,12 @@ impl Outline {
     fn is_in_tip(&self, c: &Candidate, tip: &Tip, m: Point2, normal: Vec2) -> bool {
         for (side, owner) in tip.sides.iter().zip(tip.owners) {
             if side.dist_to(m) <= self.tol {
-                let hidden = self.is_hidden(tip, m);
                 if c.owner == Some(owner) {
-                    return hidden;
+                    return self.is_hidden(tip, m);
                 }
                 let along = direction_at(side, param_on(side, m)).perp();
                 let covered = along.dot(normal) < 0.0 || c.owner.is_some_and(|own| owner < own);
-                return covered && !hidden;
+                return covered && !self.is_hidden(tip, m);
             }
         }
         tip.contains(m) && !self.is_hidden(tip, m)
@@ -735,8 +768,8 @@ impl<'a> Alive<'a> {
     }
 
     /// `edges` と交わる所で切り分け、真ん中の点が `inside` の部分を捨てる。
-    /// `inside` には、点と、そこでの進行方向の左を渡す。
-    fn remove(&mut self, edges: &[Carrier], inside: impl Fn(Point2, Vec2) -> bool) {
+    /// `inside` には、点と、そこでの進行方向の左を渡す。残りが変わったかを返す。
+    fn remove(&mut self, edges: &[Carrier], inside: impl Fn(Point2, Vec2) -> bool) -> bool {
         let c = self.candidate;
         let mut cuts: Vec<f64> = edges
             .iter()
@@ -766,7 +799,17 @@ impl<'a> Alive<'a> {
                 start = end;
             }
         }
+        let has_changed = self.ranges != kept;
         self.ranges = kept;
+        has_changed
+    }
+
+    /// 残った範囲を全部含む部分。無ければ `None`。
+    fn rest(&self) -> Option<Segment> {
+        let curve = &self.candidate.curve;
+        let (from, to) = (self.ranges.first()?.0, self.ranges.last()?.1);
+        let end = |t: f64| (t, curve.point_at(t));
+        Some(part(curve, end(from), end(to)))
     }
 
     fn pieces(&self) -> impl Iterator<Item = Segment> + '_ {
@@ -785,6 +828,17 @@ fn blocks(bounds: impl ExactSizeIterator<Item = Aabb>) -> (usize, Vec<Aabb>) {
         merged[i / BLOCK] = merged[i / BLOCK].union(b);
     }
     (count, merged)
+}
+
+/// `p` にいちばん近いまとまり。
+fn nearest_block((_, merged): &(usize, Vec<Aabb>), p: Point2) -> Option<usize> {
+    let away = |b: &Aabb| {
+        let half = 0.5 * b.size();
+        let from = p - b.center();
+        let past = |x: f64, half: f64| (x.abs() - half).max(0.0);
+        Vec2::new(past(from.x, half.x), past(from.y, half.y)).len_sq()
+    };
+    (0..merged.len()).min_by(|a, b| away(&merged[*a]).total_cmp(&away(&merged[*b])))
 }
 
 /// `bounds` と重なるまとまりの中の番号。`near` 番目のまとまりから始める。
