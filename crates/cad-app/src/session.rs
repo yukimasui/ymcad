@@ -170,10 +170,12 @@ pub mod layers;
 mod recall;
 pub mod shape_menu;
 mod steps;
+mod two_clicks;
 mod typing;
 
 pub use aim::AimChoice;
 pub use clipboard::Place;
+pub(crate) use two_clicks::CORNER_PROMPT;
 
 /// コマンドラインとツールの実行状態。
 pub struct Session {
@@ -220,6 +222,8 @@ pub struct Session {
     /// 窓との重なりから後で求めると、グループの相方として一緒に選ばれたものや、伸ばした後にもう一度
     /// 伸ばすものを、個別に選んだものと取り違える。
     crossed: Selection,
+    /// 2 回のクリックの囲みの、1 つ目の角。
+    window_start: Option<two_clicks::WindowStart>,
     /// このフレームで発生したビュー操作。
     view_actions: Vec<ViewAction>,
     /// このフレームで発生した UI 要求。
@@ -320,6 +324,7 @@ impl Session {
             dim_text_place: TextPlace::default(),
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
+            window_start: None,
             view_actions: Vec::new(),
             ui_actions: Vec::new(),
             settings: ToolSettings::default(),
@@ -379,6 +384,9 @@ impl Session {
     /// いま表示すべきプロンプト。
     #[must_use]
     pub fn prompt(&self) -> String {
+        if self.window_start().is_some() {
+            return two_clicks::CORNER_PROMPT.to_owned();
+        }
         if self.awaiting_selection {
             let own = self.tool.as_ref().and_then(|t| t.selection_prompt());
             return own.unwrap_or_else(|| SELECT_PROMPT.to_owned());
@@ -697,6 +705,7 @@ impl Session {
     /// 持っている。残すと、新しい図面で同じ番号になった別の図形を指しうる（ID は図面ごとに
     /// 振り直される）。ADR-0039。
     pub fn document_replaced(&mut self) {
+        self.drop_window_start();
         self.cancel();
         self.breaks.clear();
         self.enclosed.clear();
@@ -2560,7 +2569,7 @@ impl Session {
     pub fn handle_click(
         &mut self,
         model: Point2,
-        shift: bool,
+        mut shift: bool,
         pick_tolerance: f64,
         doc: &mut Document,
         picker: &mut dyn Picker,
@@ -2568,8 +2577,17 @@ impl Session {
         self.forget_stale_windows();
         self.shift = shift;
         self.cmdline.drop_blank_input();
+        if let Some(start) = self.window_start() {
+            if self.take_corner(start, model, pick_tolerance, doc, picker) {
+                return;
+            }
+            shift = start.takes_away;
+        }
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
+            ClickTarget::Point(p) if self.wants_window() && !self.cmdline.has_input() => {
+                self.nothing_clicked(p, shift, doc);
+            }
             ClickTarget::Point(p) => self.point_clicked(p, doc),
             ClickTarget::Entity { id, at } => {
                 if let Some(why) = self.typed_refusal() {
@@ -2580,11 +2598,7 @@ impl Session {
                     self.feed_tool(StepInput::Entity { id, at }, doc);
                 }
             }
-            ClickTarget::Nothing => {
-                if !shift && !self.awaiting_selection {
-                    self.drop_selection();
-                }
-            }
+            ClickTarget::Nothing => self.nothing_clicked(model, shift, doc),
             ClickTarget::Select(members) => {
                 let before = self.checkpoint(doc);
                 for member in members {
@@ -2949,24 +2963,38 @@ impl Session {
         shift: bool,
         doc: &mut Document,
     ) {
-        if self.wants_window() {
+        let is_for_tool = self.wants_window();
+        if self.wants_point() && !is_for_tool {
+            return;
+        }
+        if is_for_tool {
             self.cmdline.drop_blank_input();
             if let Some(why) = self.typed_refusal() {
                 self.cmdline.error(why);
                 return;
             }
-            let hits = selection::pick_in_rect(doc, rect, mode);
-            self.advance(false, false, |tool, ctx| tool.window(&hits, ctx), doc);
-            return;
         }
-        if self.wants_point() {
+        let hits = selection::pick_in_rect(doc, rect, mode);
+        self.window_picked(rect, &hits, mode, shift, doc);
+    }
+
+    /// 矩形 `rect` で囲み終えた。`hits` は、`mode` で選ばれる図形。
+    fn window_picked(
+        &mut self,
+        rect: Aabb,
+        hits: &[EntityId],
+        mode: WindowMode,
+        shift: bool,
+        doc: &mut Document,
+    ) {
+        if self.wants_window() {
+            self.advance(false, false, |tool, ctx| tool.window(hits, ctx), doc);
             return;
         }
         self.forget_stale_windows();
         let before = self.checkpoint(doc);
-        let hits = selection::pick_in_rect(doc, rect, mode);
         let hit_any = !hits.is_empty();
-        let members = selection::expand_all_to_groups(doc, &hits);
+        let members = selection::expand_all_to_groups(doc, hits);
         if shift {
             for member in members {
                 self.selection.remove(member);

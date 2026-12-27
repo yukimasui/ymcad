@@ -62,6 +62,7 @@ mod suggestions;
 mod text;
 mod text_entry;
 mod trim_preview;
+mod two_clicks;
 mod view_select;
 mod zoomed_out;
 

@@ -12,6 +12,7 @@
 
 use super::dimension::{DimKind, Field};
 use super::prompt::{self, Ask};
+use crate::session::CORNER_PROMPT;
 use crate::snap::SnapStatus;
 
 /// 操作 1 つ。キーを先に書いて目で拾いやすくする（`C 閉じる`）。
@@ -158,7 +159,9 @@ pub fn build(
     // 点やクリックで決める段階か（作図補助の状態を出すか）。
     let mut pointing = false;
 
-    if stage.selecting || p.ask == Ask::Select {
+    if prompt_text == CORNER_PROMPT {
+        items.push(Action::new("クリック", "囲む（左→右は窓、右→左は交差）"));
+    } else if stage.selecting || p.ask == Ask::Select {
         items.extend([
             Action::new("クリック", "選ぶ"),
             Action::new("左→右ドラッグ", "窓選択"),
