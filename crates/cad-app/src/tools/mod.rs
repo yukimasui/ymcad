@@ -396,6 +396,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         self.dimension_base().or_else(|| self.last_point())
     }
 
+    /// 指した点のうち、ここからの**長さだけ**を使う段階なら、その始まり（円の半径の中心など）。
+    ///
+    /// 向きは結果に効かないので、グリッドに合わせるときは、点でなくこの長さを間隔の倍数にする（ADR-0072）。
+    fn length_from(&self, _to: Point2) -> Option<Point2> {
+        None
+    }
+
     /// ツールが次の手のために覚えている図形（FILLET の 1 本目など）。
     ///
     /// パネルの操作など、実行中のコマンドの外で図面が変わった後に `Session` が確かめ、

@@ -898,6 +898,15 @@ impl Session {
                 && (self.takes_distance() || self.click_confirms_typed()))
     }
 
+    /// `to` を指したときに長さだけを使う段階なら、その長さの始まり（[`Tool::length_from`]）。
+    #[must_use]
+    pub fn length_from(&self, to: Point2) -> Option<Point2> {
+        if !self.wants_point() || self.wants_entity() || self.aim.is_between() {
+            return None;
+        }
+        self.tool.as_ref().and_then(|t| t.length_from(to))
+    }
+
     /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
     pub fn set_snapped(&mut self, snapped: Option<SnapKind>) {
         self.snapped = snapped;

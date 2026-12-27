@@ -987,7 +987,12 @@ impl CadApp {
             .session
             .dimension_base()
             .zip(values.and_then(|v| v.angle_deg));
-        let heading = match (fixed, self.session.tracking_base()) {
+        // 半径のように長さだけを使うなら、向きはカーソルのまま、長さを合わせる。
+        let measured = self.session.length_from(tracked.point).map(|base| {
+            let angle_deg = (tracked.point - base).angle().to_degrees();
+            (base, angle_deg)
+        });
+        let heading = match (measured.or(fixed), self.session.tracking_base()) {
             (Some((base, angle_deg)), _) => grid::Heading::Fixed { base, angle_deg },
             (None, Some(base)) if now.is_on(drafting::Mode::Ortho) => {
                 grid::Heading::Tracked { base }
@@ -2033,7 +2038,11 @@ impl CadApp {
         // 寸法入力で固定した値（錠前）をかける。ラバーバンド（`canvas`）と同じ計算を通すので、
         // 見えている線の先とクリックで入る点が一致する。固定値から点が決まらない位置
         // （角度だけ固定してその反対側など）では、`Enter` と同じく点を入れずにエラーにする。
-        let is_same = |p: Point2| self.session.dimension_base().is_some_and(|b| b.eq_tol(p));
+        let is_same = |p: Point2| {
+            let base = self.session.dimension_base();
+            base.or(self.session.length_from(p))
+                .is_some_and(|b| b.eq_tol(p))
+        };
         let is_flat = is_same(model) && !self.session.has_set_size();
         if step.is_some() && !self.session.is_gripping() && is_flat {
             // 目より小さく動かしただけで、同じ点になる。長さ 0 と断られても、理由が分からない。

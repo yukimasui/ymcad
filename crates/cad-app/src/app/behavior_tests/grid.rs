@@ -171,6 +171,117 @@ fn a_dragged_grip_lands_on_the_grid() {
     );
 }
 
+fn circle_radii(h: &Harness<'_, CadApp>) -> Vec<f64> {
+    let entities = h.state().doc.entities().iter();
+    let radius = |(_, e): (_, &Entity)| match &e.geom {
+        Geometry::Circle(c) => Some(c.radius),
+        _ => None,
+    };
+    entities.filter_map(radius).collect()
+}
+
+fn assert_steps(length: f64, step: f64, count: f64) {
+    let want = step * count;
+    assert!((length - want).abs() < 0.0001, "{length} は {want}");
+}
+
+/// 円の半径と直径は、中心から斜めを指しても間隔の倍数になる。中心の近くを押したら理由を言う。
+/// 半径のグリップも同じ。
+#[test]
+fn a_radius_is_a_multiple_of_the_spacing() {
+    let mut h = app();
+    hover(&mut h, P1);
+    press(&mut h, egui::Key::F9);
+    let step = spacing(&h);
+    let center = p(step * 10.0, step * 10.0);
+    let slanted = |length: f64| center + Vec2::new(0.6, 0.8) * (step * length);
+    enter(&mut h, "C");
+    click_model(&mut h, center);
+    click_model(&mut h, slanted(0.3));
+    let told = |h: &Harness<'_, CadApp>| {
+        let mut lines = h.state().session.cmdline.history();
+        lines.any(|l| l.text.contains("グリッドの同じ目"))
+    };
+    assert!(told(&h) && circle_radii(&h).is_empty());
+    let at = screen(&h, slanted(7.3));
+    hover(&mut h, at);
+    let app = h.state();
+    let shown = app.session.readout(app.cursor_model, &app.doc);
+    let want = format!("半径 {}", crate::properties::fmt_compact(step * 7.0));
+    assert_eq!(shown, Some(want), "決まる半径が見える");
+    click(&mut h, at);
+    assert_steps(circle_radii(&h)[0], step, 7.0);
+
+    enter(&mut h, "C");
+    click_model(&mut h, center);
+    enter(&mut h, "D");
+    click_model(&mut h, slanted(9.2));
+    assert_steps(circle_radii(&h)[1] * 2.0, step, 9.0);
+
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    click_model(&mut h, center + Vec2::new(step * 7.0, 0.0));
+    assert!(h.state().session.is_gripping(), "前提");
+    click_model(&mut h, slanted(12.4));
+    assert_steps(circle_radii(&h)[0], step, 12.0);
+}
+
+/// 端点に吸い付いたら、半径は端点までの長さのまま。切っているときは指した所まで。
+#[test]
+fn a_radius_to_an_end_point_is_left_alone() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let end = p(203.3, 151.7);
+    add_line(&mut h, end, p(300.0, 151.7));
+    press(&mut h, egui::Key::F9);
+    enter(&mut h, "C");
+    enter(&mut h, "100,100");
+    click_model(&mut h, end);
+    let want = p(100.0, 100.0).dist(end);
+    assert_steps(circle_radii(&h)[0], want, 1.0);
+
+    press(&mut h, egui::Key::F9);
+    enter(&mut h, "C");
+    enter(&mut h, "100,100");
+    let at = screen(&h, p(181.3, 221.9));
+    hover(&mut h, at);
+    click(&mut h, at);
+    let want = p(100.0, 100.0).dist(h.state().viewport.screen_to_model(at));
+    assert_steps(circle_radii(&h)[1], want, 1.0);
+}
+
+/// 傾いた矩形の高さも、辺からの長さが間隔の倍数になる。
+#[test]
+fn the_rise_of_a_tilted_rectangle_is_a_multiple_of_the_spacing() {
+    let mut h = app();
+    hover(&mut h, P1);
+    press(&mut h, egui::Key::F9);
+    let step = spacing(&h);
+    let (a, along) = (p(step * 5.0, step * 5.0), Vec2::new(0.8, 0.6));
+    for text in ["REC", "R", &format!("{},{}", a.x, a.y)] {
+        enter(&mut h, text);
+    }
+    let b = a + along * (step * 10.0);
+    enter(&mut h, &format!("{},{}", b.x, b.y));
+    click_model(
+        &mut h,
+        a + along * (step * 3.3) + Vec2::new(-0.6, 0.8) * (step * 6.2),
+    );
+    let made = h
+        .state()
+        .doc
+        .entities()
+        .iter()
+        .next()
+        .map(|(_, e)| e.geom.clone());
+    let Some(Geometry::Polyline(poly)) = made else {
+        panic!("矩形ができる")
+    };
+    let height = poly.vertices[1].point.dist(poly.vertices[2].point);
+    assert_steps(height, step, 6.0);
+}
+
 /// ステータスバーから切り替えられ、間隔が出る。狭い窓でも押せる。F7 は表示だけを切る。
 #[test]
 fn the_status_bar_shows_the_spacing_and_switches() {

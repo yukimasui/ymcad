@@ -159,6 +159,13 @@ impl Tool for CircleTool {
         }
     }
 
+    fn length_from(&self, _to: Point2) -> Option<Point2> {
+        match self.state {
+            CircleState::Radius { center } | CircleState::Diameter { center } => Some(center),
+            _ => None,
+        }
+    }
+
     /// 直径の段階では、円は指した点ではなく真ん中を通る。3 点を通る円は、指した点を通っても触れるとは
     /// 限らない。指した所で相手に触れないので、接点を出さない。
     fn snap_base(&self) -> Option<SnapBase> {
@@ -331,14 +338,22 @@ impl Tool for CircleTool {
         }
     }
 
-    /// 接する円の、カーソルで決まる半径。円が無いときは理由。
+    /// 指している所で決まる半径か直径。欄にもプロンプトにも出ない。接する円が無いときは理由。
     fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
-        matches!(self.state, CircleState::TouchingRadius { .. }).then(|| {
-            match self.touching(cursor, ctx) {
+        let size = |center: Point2| fmt_compact(center.dist(cursor));
+        match self.state {
+            CircleState::Radius { center } if ctx.typed.is_none() => {
+                Some(format!("半径 {}", size(center)))
+            }
+            CircleState::Diameter { center } if ctx.typed.is_none() => {
+                Some(format!("直径 {}", size(center)))
+            }
+            CircleState::TouchingRadius { .. } => Some(match self.touching(cursor, ctx) {
                 Ok(c) => format!("半径 {}", fmt_compact(c.radius)),
                 Err(why) => why,
-            }
-        })
+            }),
+            _ => None,
+        }
     }
 
     fn entity_preview(
