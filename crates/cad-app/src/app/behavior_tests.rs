@@ -382,6 +382,50 @@ fn input_does_not_move_when_composition_starts_from_idle() {
     assert_eq!(input_rect(&h), before, "変換中");
 }
 
+/// 動的入力がオフのときも、変換が始まって画面下の入力欄が動かない。変換中の印は、欄の中の右の端に出る。
+/// 打った文字に重なるなら出さない。
+#[test]
+fn the_bottom_input_does_not_move_when_composition_starts() {
+    let badge = |h: &Harness<'_, CadApp>| {
+        h.output().shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "[変換中]" => {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+    };
+    for command in ["", "LINE"] {
+        let mut h = app_with_dynamic(false);
+        hover(&mut h, P1);
+        if !command.is_empty() {
+            type_text(&mut h, command);
+            press(&mut h, egui::Key::Enter);
+        }
+        let before = input_rect(&h);
+        frame(&mut h, [preedit("に")]);
+        assert_eq!(input_rect(&h), before, "{command}: 変換開始のフレーム");
+        settle(&mut h);
+        assert_eq!(input_rect(&h), before, "{command}: 変換中");
+        let at = badge(&h).expect("印が出る");
+        assert!(before.contains_rect(at), "{at:?} は {before:?} の中");
+        assert!(at.left() > before.center().x, "右の端");
+        frame(&mut h, [preedit(&"に".repeat(200))]);
+        settle(&mut h);
+        assert_eq!(input_rect(&h), before, "{command}: 長い文字");
+        assert_eq!(badge(&h), None, "{command}: 打った文字を隠さない");
+        frame(
+            &mut h,
+            [
+                preedit(""),
+                egui::Event::Ime(egui::ImeEvent::Commit("に".to_owned())),
+            ],
+        );
+        settle(&mut h);
+        assert_eq!(input_rect(&h), before, "{command}: 確定した後");
+        assert_eq!(badge(&h), None, "{command}: 確定した後");
+    }
+}
+
 /// 変換が始まった瞬間に入力欄が 1px も動かないこと（コマンド実行中から）。
 #[test]
 fn input_does_not_move_when_composition_starts_while_a_tool_runs() {
