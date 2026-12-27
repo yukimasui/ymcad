@@ -70,11 +70,13 @@ impl Run {
         assert_eq!(shown, self.is_gpu, "頼んだ描き方で描いていない");
         let image = self.h.render().expect("描ける");
         let canvas = self.h.state().viewport.rect();
-        let pixels = image.enumerate_pixels().filter(|(x, y, _)| {
-            let [x, y] = [*x, *y].map(|v| f32::from(u16::try_from(v).expect("小さい")));
-            canvas.contains(egui::pos2(x + 0.5, y + 0.5))
-        });
-        pixels.map(|(_, _, pixel)| pixel.0).collect()
+        // 1 画素ずつ選ぶと、最適化しないテストでは、描くより時間が掛かる。
+        let width = usize::try_from(image.width()).expect("小さい");
+        let (pixels, _) = image.as_raw().as_chunks::<4>();
+        let columns = inside(width, canvas.x_range());
+        let rows = inside(pixels.len() / width, canvas.y_range());
+        let rows = rows.map(|y| &pixels[y * width..][columns.clone()]);
+        rows.collect::<Vec<_>>().concat()
     }
 
     /// いまの絵を `name` として残す。控えを捨てて描き直しても同じことと、前の絵と違うことを確かめる。
@@ -84,10 +86,13 @@ impl Run {
         self.h.step();
         let fresh = self.picture();
         let way = if self.is_gpu { "GPU" } else { "今まで" };
-        let apart = kept.iter().zip(&fresh).filter(|(a, b)| a != b).count();
-        assert_eq!(apart, 0, "{way}・{name}: 古い絵が残っている");
+        let count = apart(&kept, &fresh);
+        assert_eq!(count, 0, "{way}・{name}: 古い絵が残っている");
         if let Some((before, last)) = self.taken.last() {
-            assert!(*last != kept, "{way}・{name}: {before} から変わらない");
+            assert!(
+                apart(last, &kept) > 0,
+                "{way}・{name}: {before} から変わらない"
+            );
         }
         self.taken.push((name, kept));
     }
@@ -99,10 +104,28 @@ impl Run {
 
     /// 戻したら、絵も元どおり。
     fn same(&self, a: &str, b: &str) {
-        let apart = self.taken(a).iter().zip(self.taken(b));
-        let apart = apart.filter(|(a, b)| a != b).count();
-        assert_eq!(apart, 0, "{a} と {b} が違う");
+        let count = apart(self.taken(a), self.taken(b));
+        assert_eq!(count, 0, "{a} と {b} が違う");
     }
+}
+
+/// 並んだ `count` 個の画素のうち、真ん中が `range` に入るもの。
+fn inside(count: usize, range: egui::Rangef) -> std::ops::Range<usize> {
+    let is_inside = |i: &usize| {
+        let i = u16::try_from(*i).expect("小さい");
+        range.contains(f32::from(i) + 0.5)
+    };
+    let from = (0..count).find(is_inside).expect("画面の中にある");
+    from..from + (from..count).take_while(is_inside).count()
+}
+
+/// 違う画素の数。
+fn apart(a: &Picture, b: &Picture) -> usize {
+    assert_eq!(a.len(), b.len());
+    if a.as_flattened() == b.as_flattened() {
+        return 0;
+    }
+    a.iter().zip(b).filter(|(a, b)| a != b).count()
 }
 
 /// `scene` を 2 つの描き方で動かして、残した絵を比べる。
@@ -116,16 +139,18 @@ fn compare(scene: impl Fn(&mut Run)) {
     for ((name, a), (_, b)) in before.iter().zip(&after) {
         assert_eq!(a.len(), b.len(), "{name}");
         let mut colors = HashMap::new();
-        for color in a {
-            *colors.entry(*color).or_insert(0_u32) += 1;
+        for run in a.chunk_by(|a, b| a == b) {
+            *colors.entry(run[0]).or_insert(0) += run.len();
         }
         let ground = colors.into_iter().max_by_key(|(_, n)| *n);
         let ground = ground.expect("画素がある").0;
         let (mut inked, mut far) = (0_u32, 0_u32);
         for (a, b) in a.iter().zip(b) {
             inked += u32::from(*a != ground || *b != ground);
-            let apart = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
-            far += u32::from(apart > Some(32));
+            if a != b {
+                let apart = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+                far += u32::from(apart > Some(32));
+            }
         }
         println!("{name}: 32 を超えて違う画素 {far}（線 {inked}）");
         assert!(inked > 200, "{name}: 何も描いていない");

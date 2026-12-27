@@ -3,11 +3,12 @@ use crate::render::{draw_entities_directly, draw_geometry};
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::average_time;
+use crate::test_util::drawings::ten_thousand_dimensions;
 use cad_core::command::AddEntities;
 use cad_core::geom::{Line, Point2};
 use cad_core::layer::LineType;
 use cad_core::text::{HAlign, TextAlign, VAlign};
-use cad_core::{DimShape, DimStyle, Dimension, Document, Entity, Geometry, LayerId};
+use cad_core::{Document, Entity, Geometry, LayerId};
 
 /// 1200 × 800 の画面。中央がモデルの原点で、モデルの長さ 1 が `scale` px。
 fn viewport(scale: f64) -> Viewport {
@@ -167,41 +168,6 @@ fn ten_thousand_notes() -> Document {
         let at = Point2::new((column - 50.0) * 30.0, (row - 50.0) * 6.0);
         let text = Text::new(at, 3.0, format!("部品番号{i:04}"));
         Entity::new(Geometry::Text(text), LayerId::ZERO)
-    });
-    let mut doc = Document::new();
-    doc.apply(Box::new(AddEntities::many("TEST", entities.collect())))
-        .expect("追加できる");
-    doc
-}
-
-/// 幅 24、文字の高さ 2.5 の寸法を 1 万個並べた図面。4 個に 1 個は、直径・角度・文字の入らない狭いもの。
-fn ten_thousand_dimensions() -> Document {
-    let entities = (0..10_000_u32).map(|i| {
-        let (column, row) = (f64::from(i % 100), f64::from(i / 100));
-        let a = Point2::new((column - 50.0) * 30.0, (row - 50.0) * 12.0);
-        let at = |x: f64, y: f64| Point2::new(a.x + x, a.y + y);
-        let linear = |width: f64| DimShape::Linear {
-            a,
-            b: at(width, 0.0),
-            angle: Some(0.0),
-            line_at: at(0.0, 5.0),
-        };
-        let shape = match i % 16 {
-            0 => DimShape::Diameter {
-                center: a,
-                on: at(4.0, 2.0),
-            },
-            4 => DimShape::Angular {
-                vertex: a,
-                a: at(6.0, 0.0),
-                b: at(4.0, 4.0),
-                arc_at: at(6.0, 2.0),
-            },
-            8 | 12 => linear(2.0),
-            _ => linear(24.0),
-        };
-        let dim = Dimension::new(shape, DimStyle::default());
-        Entity::new(Geometry::Dimension(Box::new(dim)), LayerId::ZERO)
     });
     let mut doc = Document::new();
     doc.apply(Box::new(AddEntities::many("TEST", entities.collect())))

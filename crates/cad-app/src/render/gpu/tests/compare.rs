@@ -110,22 +110,21 @@ impl Difference {
     /// 曲線を同じ細かさで割ったとき。違うのはシェーダの描き方だけ。
     ///
     /// 図面が十数画素まで縮んだ絵では、鋭い角が 1 画素より小さくなり、縁の数画素が今までと違う。
-    fn check_shader(&self, name: &str) {
-        let is_same = if self.inked < 500.0 {
+    fn is_same_shader(&self) -> bool {
+        if self.inked < 500.0 {
             self.mean < 6.0 && self.share < 0.05
         } else {
             self.mean < 1.5 && self.share < 0.01
-        };
-        assert!(is_same, "{name}: {self:?}");
+        }
     }
 
     /// ふだんの細かさのとき。`self` は正しい曲線との違い、`before` は今までの絵と正しい曲線との違い。
     ///
     /// 今までの絵とじかには比べない。拡大に備えて曲線を細かく割るので、正しい形に近づく分だけ違う。
-    fn check_real(&self, before: &Self, name: &str) {
+    fn is_as_good_as(&self, before: &Self) -> bool {
         let is_nearer = self.mean <= before.mean + 0.1;
         let is_no_rougher = self.is_only_specks() || self.share <= before.share;
-        assert!(is_nearer && is_no_rougher, "{name}: {self:?} {before:?}");
+        is_nearer && is_no_rougher
     }
 }
 
@@ -229,13 +228,12 @@ impl Both {
         );
     }
 
-    /// `scene` を今までと GPU とで描いて比べ、絵を `name` に残す。
+    /// `scene` を今までと GPU とで描いて比べる。
     pub fn compare(&mut self, scene: Scene, name: &str) {
         self.shared.borrow_mut().scene = scene;
         let [before, coarse, real, fine] =
             [Way::Before, Way::Coarse, Way::Real, Way::Fine].map(|way| self.picture(way));
         let background = self.shared.borrow().scene.background;
-        save(&before, &real, name);
         let show = |what: &str, found: Difference| {
             println!(
                 "{name} {what}: 最大 {} 平均 {:.3} 32 を超える画素 {:.3}%（線 {}）",
@@ -251,8 +249,9 @@ impl Both {
         let shader = show("同じ割り方", between(&before, &coarse));
         let old = show("今までと正しい曲線", between(&before, &fine));
         let new = show("GPU と正しい曲線", between(&real, &fine));
-        shader.check_shader(name);
-        new.check_real(&old, name);
+        let is_good = shader.is_same_shader() && new.is_as_good_as(&old);
+        save_unless(is_good, &before, &real, name);
+        assert!(is_good, "{name}: {shader:?} {new:?} {old:?}");
     }
 }
 
@@ -268,7 +267,8 @@ pub fn difference(before: &Picture, after: &Picture, background: egui::Color32) 
     let (mut inked, mut sum, mut far, mut most) = (0_u32, 0.0, 0_u32, 0);
     for (a, b) in before.pixels.iter().zip(&after.pixels) {
         // ほとんどの画素は、地の色のまま。最適化しないテストでも、数えるのに時間を掛けない。
-        if a == b && (*a == ground || *a == outside) {
+        if a == b {
+            inked += u32::from(*a != ground && *a != outside);
             continue;
         }
         let d = apart(*a, *b);
@@ -287,7 +287,11 @@ pub fn difference(before: &Picture, after: &Picture, background: egui::Color32) 
     }
 }
 
-fn save(before: &Picture, after: &Picture, name: &str) {
+/// 絵が `is_good` でないか、頼まれていれば、`name` に残す。
+fn save_unless(is_good: bool, before: &Picture, after: &Picture, name: &str) {
+    if is_good && std::env::var_os("YMCAD_PICTURES").is_none() {
+        return;
+    }
     let [w, h] = before.size;
     let row = usize::try_from(w).expect("小さい");
     let mut bytes = Vec::with_capacity(3 * 4 * before.pixels.len());
@@ -474,8 +478,8 @@ fn dashes_far_along_a_curve_on_the_gpu_stay_in_place() {
         let name = format!("long_dashes_{radius}_{zoom}");
         let before = both.picture(Way::Before);
         let real = both.picture(Way::Real);
-        save(&before, &real, &name);
         let found = difference(&before, &real, background);
+        save_unless(found.share < 0.01, &before, &real, &name);
         assert!(found.share < 0.01, "{name}: {found:?}");
         // 作り直さずに済む分ずつ動かし、そこで作り直したものと比べる。
         for step in 1..4 {

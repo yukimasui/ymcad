@@ -196,7 +196,7 @@ impl Unfinished {
         })
     }
 
-    /// `until` を過ぎるまで（`None` なら終わりまで）続きを作る。載りきらなければ `None`。
+    /// `until` のころまで（`None` なら終わりまで）続きを作る。載りきらなければ `None`。
     fn go_on(
         &mut self,
         from: Source<'_>,
@@ -207,6 +207,7 @@ impl Unfinished {
         // その場で全部作るなら、1 度に渡す。小分けにすると、そのたびにスレッドを起こすことになる。
         let at_once = |most: usize| until.map_or(usize::MAX, |_| most);
         while !self.is_done {
+            let from_here = Instant::now();
             // 塗りは、いつもほかの図形の下に敷く。
             let hatched = resolved.seen_from(
                 HatchedOrLines::Hatched,
@@ -228,7 +229,9 @@ impl Unfinished {
                 self.place_hatches(from.sheet, resolved, &hatched)
             };
             self.keep(from.gpu, made)?;
-            if until.is_some_and(|until| Instant::now() >= until) {
+            // もう 1 度分を作ると半分より多くはみ出すなら、次のコマにする。
+            let now = Instant::now();
+            if until.is_some_and(|until| now + (now - from_here) / 2 >= until) {
                 break;
             }
         }
