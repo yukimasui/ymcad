@@ -751,6 +751,8 @@ pub fn would_create_cycle(
         if !seen.insert(id) {
             continue;
         }
+        #[cfg(test)]
+        looked_at::add(1);
         if id == target {
             return true;
         }
@@ -763,6 +765,25 @@ pub fn would_create_cycle(
         }
     }
     false
+}
+
+/// 循環を調べるために見た定義の数（テスト用）。
+#[cfg(test)]
+pub(crate) mod looked_at {
+    use std::cell::Cell;
+
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+
+    pub(crate) fn add(more: usize) {
+        COUNT.set(COUNT.get() + more);
+    }
+
+    /// `f` の間に見た数。
+    pub(crate) fn during(f: impl FnOnce()) -> usize {
+        let before = COUNT.get();
+        f();
+        COUNT.get() - before
+    }
 }
 
 /// パラメータの既定値どうしが循環していないか調べる。

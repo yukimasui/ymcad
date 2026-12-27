@@ -40,8 +40,8 @@ use super::{
     shapes, BlockRecord, InsertRecord, LayerRecord, Parsed, RawEntity, RawShape, ReadReport, Tally,
 };
 use crate::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents, SetDrawingSettings,
-    SetLayerProperties,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, DefinitionContents, SetDefinitionContents,
+    SetDrawingSettings, SetLayerProperties,
 };
 use crate::component::size::extra_weight;
 use crate::component::{DefinitionId, DefinitionTable, Instance, MAX_CONTENTS, MAX_NESTING_DEPTH};
@@ -1323,6 +1323,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
     }
 
     // 3. 内側が先の順に中身を入れる。循環になる参照は Converter が飛ばす。
+    let mut all_contents = Vec::with_capacity(order.len());
     let mut order_ids = Vec::with_capacity(order.len());
     for b in order {
         let Some(&id) = def_ids.get(&b.key) else {
@@ -1336,14 +1337,16 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
             false,
             &mut contents,
         );
-        doc.apply(Box::new(SetDefinitionContents::new(
-            COMMAND_NAME,
-            id,
-            sound_base(b),
-            contents,
-        )))?;
+        all_contents.push(DefinitionContents {
+            target: id,
+            origin: sound_base(b),
+            entities: contents,
+            bindings: Vec::new(),
+        });
         order_ids.push(id);
     }
+    let fill = SetDefinitionContents::all(COMMAND_NAME, all_contents);
+    doc.apply(Box::new(fill))?;
 
     log.count_stretched();
 

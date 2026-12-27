@@ -30,8 +30,8 @@ pub use align::AlignEntities;
 pub use array::{ArrayEntities, Motion};
 pub use basic::{AddEntities, DeleteEntities};
 pub use component_ops::{
-    DefineComponent, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit, InsertInstance,
-    SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
+    DefineComponent, DefinitionContents, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit,
+    InsertInstance, SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
 };
 pub(crate) use edit_ctx::Created;
 pub use edit_ctx::EditCtx;
