@@ -166,6 +166,31 @@ fn losing_only_looks_does_not_sound_like_losing_shapes() {
     assert_saved(&h, &path);
 }
 
+/// 切り抜いて表示するブロック参照（`XCLIP`）の切り抜きは、図面に無い。上書きすると消えることを、先に見せる。
+#[test]
+fn a_clipped_reference_is_asked_about() {
+    let dir = TempDir::new("overwrite_clip");
+    let path = dir.join("a.dxf");
+    let blocks = format!("0\nBLOCK\n8\n0\n2\nDOOR\n10\n0\n20\n0\n{DXF_LINE}0\nENDBLK\n");
+    let reference = "0\nINSERT\n5\nB1\n8\n0\n2\nDOOR\n10\n0\n20\n0\n";
+    // 参照 → 拡張辞書 → `ACAD_FILTER` の辞書 → 切り抜き。
+    let objects = "0\nDICTIONARY\n5\nC1\n330\nB1\n0\nDICTIONARY\n5\nD1\n330\nC1\n\
+                   0\nSPATIAL_FILTER\n5\nE1\n330\nD1\n71\n1\n";
+    let sections = [
+        ("BLOCKS", &blocks[..]),
+        ("ENTITIES", reference),
+        ("OBJECTS", objects),
+    ];
+    let original = write_dxf(&path, &sections);
+    let (mut h, _) = edit(&path);
+    ctrl(&mut h, egui::Key::S);
+    assert!(asks(&h, LOSES));
+    assert!(asks(&h, "消えるもの: ブロック参照の切り抜き 1"));
+    press(&mut h, egui::Key::Escape);
+    assert_back(&h);
+    assert_eq!(bytes(&path), original);
+}
+
 /// 何行もある文字は、行ごとに分かれて、1 つの文字には戻せない。書いた後に知らせるのでなく、先に聞く。
 /// 1 行に収まる文字だけなら聞かない。
 #[test]

@@ -721,6 +721,10 @@ impl Session {
     /// 実行中のツール（FILLET の 1 本目など）・選択・コンポーネントの編集は前の図面の ID を
     /// 持っている。残すと、新しい図面で同じ番号になった別の図形を指しうる（ID は図面ごとに
     /// 振り直される）。ADR-0039。
+    ///
+    /// ほかのパネルのように全フィールドを分解して書かないのは、約 50 のフィールドの半分以上が捨てなくてよい
+    /// もの（設定・毎フレーム入れ直すもの・`cancel` が捨てるもの）で、`_` の列に埋もれて捨てる側が読めなくなる
+    /// ため。図面の ID・座標・版番号を覚えるフィールドを足したら、ここにも足す。
     pub fn document_replaced(&mut self) {
         self.drop_window_start();
         self.cancel();
@@ -1333,13 +1337,18 @@ impl Session {
 
     // ---- コマンドラインからの入力 -----------------------------------------
 
+    /// 打った文字が「元に戻す」か。名前や中身を打つ段階では、`U` も文字なので違う。
+    pub(crate) fn is_undo_word(&self, text: &str) -> bool {
+        let word = coord::normalize_ascii(text).trim().to_uppercase();
+        tools::immediate(&word) == Some(Immediate::Undo) && !self.wants_raw_text()
+    }
+
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
         let entered = self.cmdline.take_entered_number();
         let pressed = self.pressed_text.take();
         if let Submission::Text(text) = &submission {
-            let word = coord::normalize_ascii(text).trim().to_uppercase();
-            if tools::immediate(&word) == Some(Immediate::Undo) && self.undo_window_start() {
+            if self.is_undo_word(text) && self.undo_window_start() {
                 self.cmdline.push_line(LineKind::Input, format!("> {text}"));
                 return;
             }
@@ -3086,8 +3095,9 @@ impl Session {
         self.select_all_whole(whole);
         self.record_selecting(before, false, doc);
         let excluded = doc.entities().len().saturating_sub(selected + outside_edit);
-        self.cmdline
-            .info(select_all_notice(selected, outside_edit, excluded));
+        let empty = unseen::count_empty(doc, self.selection.iter());
+        let notice = select_all_notice(selected, outside_edit, excluded, empty);
+        self.cmdline.info(notice);
         true
     }
 
@@ -3259,10 +3269,17 @@ pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     entities.filter_map(bounds).fold(Aabb::EMPTY, Aabb::union)
 }
 
-/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数）。
+/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数、選んだうち中身の無い部品の数）。
+///
+/// 中身の無い部品は描かれないので、言わないと、見えている数と合わない。
 ///
 /// 添え書きは 1 組の括弧にまとめる（「（A）（B）」と並ぶと読みにくい）。
-fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> String {
+fn select_all_notice(
+    selected: usize,
+    outside_edit: usize,
+    excluded: usize,
+    empty: usize,
+) -> String {
     let mut notes = Vec::new();
     if outside_edit > 0 {
         notes.push(format!("編集の外の {outside_edit} 個"));
@@ -3270,10 +3287,17 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
     if excluded > 0 {
         notes.push(format!("非表示・ロック中のレイヤの {excluded} 個"));
     }
-    let note = if notes.is_empty() {
+    let mut said = Vec::new();
+    if !notes.is_empty() {
+        said.push(format!("{}は除く", notes.join("と、")));
+    }
+    if empty > 0 {
+        said.push(format!("{empty} 個は、中に図形の無い部品なので見えません"));
+    }
+    let note = if said.is_empty() {
         String::new()
     } else {
-        format!("（{}は除く）", notes.join("と、"))
+        format!("（{}）", said.join("。"))
     };
     if selected == 0 {
         format!("全選択: 選べるオブジェクトがありません{note}")

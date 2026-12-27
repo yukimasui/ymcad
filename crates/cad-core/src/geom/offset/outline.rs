@@ -95,16 +95,6 @@ fn direction_at(s: &Segment, t: f64) -> Vec2 {
     }
 }
 
-/// 区間のうち `from..=to` の部分。端は与えた点にする（弧に沿って求め直した点とのずれを残さない）。
-/// 端の外まで延ばすのにも使う。
-fn part(s: &Segment, from: (f64, Point2), to: (f64, Point2)) -> Segment {
-    let bulge = match s {
-        Segment::Line(_) => 0.0,
-        Segment::Arc(a) => (a.bulge().atan() * (to.0 - from.0)).tan(),
-    };
-    Segment::new(from.1, to.1, bulge)
-}
-
 /// 区間を進行方向の左へ `d` ずらしたもの（`d` が負なら右へ）。半径が残らない円弧は `None`。
 ///
 /// 平らな円弧の半径はいくらでも大きくなるので、中心も半径も求めない（[`crate::geom::segment`]）。
@@ -523,7 +513,7 @@ impl Outline {
         let mut place = vec![None; n];
         for i in 0..n {
             if let (Some(body), Some([from, to])) = (&bodies[i], ends[i]) {
-                if let Some(c) = Candidate::new(part(body, from, to), Some(i)) {
+                if let Some(c) = Candidate::new(body.part(from, to), Some(i)) {
                     place[i] = Some(candidates.len());
                     candidates.push(c);
                 }
@@ -573,8 +563,8 @@ impl Outline {
     fn tip(&self, vertex: Point2, [a, b]: [(usize, &Segment, f64); 2], apex: Point2) -> Tip {
         let (from, to) = (a.1.end(), b.1.start());
         let sides = [
-            part(a.1, (1.0, from), (a.2, apex)),
-            part(b.1, (b.2, apex), (0.0, to)),
+            a.1.part((1.0, from), (a.2, apex)),
+            b.1.part((b.2, apex), (0.0, to)),
         ];
         let spokes = [from, to].map(|p| Segment::Line(Line::new(vertex, p)));
         let bounds = sides
@@ -708,7 +698,7 @@ fn used_bodies(bodies: &[Option<Segment>], candidates: &[Candidate]) -> Vec<Opti
             (0.0, body.start())
         };
         let end = if to < 1.0 { cut(to) } else { (1.0, body.end()) };
-        *body = part(body, start, end);
+        *body = body.part(start, end);
     }
     used
 }
@@ -809,14 +799,14 @@ impl<'a> Alive<'a> {
         let curve = &self.candidate.curve;
         let (from, to) = (self.ranges.first()?.0, self.ranges.last()?.1);
         let end = |t: f64| (t, curve.point_at(t));
-        Some(part(curve, end(from), end(to)))
+        Some(curve.part(end(from), end(to)))
     }
 
     fn pieces(&self) -> impl Iterator<Item = Segment> + '_ {
         let curve = &self.candidate.curve;
         self.ranges
             .iter()
-            .map(|(a, b)| part(curve, (*a, curve.point_at(*a)), (*b, curve.point_at(*b))))
+            .map(|(a, b)| curve.part((*a, curve.point_at(*a)), (*b, curve.point_at(*b))))
     }
 }
 

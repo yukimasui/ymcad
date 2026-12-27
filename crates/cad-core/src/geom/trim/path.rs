@@ -546,8 +546,7 @@ fn part_of(s: &Segment, t0: f64, t1: f64) -> Segment {
     if (t0, t1) == (0.0, 1.0) {
         return *s;
     }
-    let bulge = (bulge_of(s).atan() * (t1 - t0)).tan();
-    Segment::new(s.point_at(t0), s.point_at(t1), bulge)
+    s.part((t0, s.point_at(t0)), (t1, s.point_at(t1)))
 }
 
 /// 続いた区間を、開いたポリラインにする。

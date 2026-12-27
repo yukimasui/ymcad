@@ -14,8 +14,12 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::basic_keys::{ctrl_z, hold, CTRL};
 use super::context_menu::button;
-use super::{app_with_dynamic, frame, hover, press, settle, CadApp, P1};
+use super::redo_ids::run;
+use super::{
+    app_with_dynamic, click, frame, hover, key_with, press, settle, type_text, CadApp, P1,
+};
 use crate::properties_panel::STALE_NOTE;
 use crate::render::PREVIEW_COLOR;
 
@@ -380,6 +384,103 @@ fn a_pull_given_up_adds_nothing() {
     assert_eq!(h.state().doc.revision(), revision);
 }
 
+/// 引いている途中の「元に戻す」は、引いた分だけを捨てる。前の作業（配置）は残り、離しても値は入らない。押したままでも
+/// 離した後でも、次の 1 回からは、いつもどおり。
+#[test]
+fn undo_while_pulling_only_drops_the_pull() {
+    type Undo = fn(&mut Harness<'_, CadApp>);
+    let ways: [(&str, Undo); 3] = [
+        ("Ctrl+Z", ctrl_z),
+        ("U", |h| run(h, "U")),
+        ("押し続け", |h| {
+            hold(h, egui::Key::Z, CTRL, 4);
+            super::basic_keys::release(h, egui::Key::Z);
+        }),
+    ];
+    for (name, undo) in ways {
+        for (dynamic, slides) in [(true, false), (true, true), (false, false), (false, true)] {
+            let what = format!("{name} {dynamic} {slides}");
+            let (mut h, ids) = placed(dynamic);
+            let revision = h.state().doc.revision();
+            let start = drawn(&h, &ids);
+            let from = field(&h, slides);
+            let at = pull(&mut h, from, 5);
+            assert_ne!(drawn(&h, &ids), start, "前提: {what}");
+            undo(&mut h);
+            settle(&mut h);
+            assert_eq!(drawn(&h, &ids), start, "{what}: すぐ元の形");
+            let at = pull_on(&mut h, at, 3);
+            assert_eq!(drawn(&h, &ids), start, "{what}: もう付いてこない");
+            // 離す前でも後でも、同じ。
+            if slides {
+                release(&mut h, at);
+            }
+            assert_eq!(h.state().doc.revision(), revision, "{what}");
+            assert_eq!(h.state().session.selection.len(), ids.len(), "{what}");
+            ctrl_z(&mut h);
+            assert_eq!(h.state().doc.entities().len(), 1, "{what}: 1 手戻る");
+        }
+    }
+    // 押しただけで、まだ値が変わっていなければ、見えているものが無いので、いつもどおり戻す。
+    for slides in [false, true] {
+        let (mut h, ids) = placed(true);
+        let from = field(&h, slides);
+        if slides {
+            // つまみを、押す所まで持ってくる。
+            click(&mut h, from);
+            settle(&mut h);
+        }
+        let (start, before) = (drawn(&h, &ids), depth(&h));
+        pull(&mut h, from, 0);
+        settle(&mut h);
+        assert_eq!(drawn(&h, &ids), start, "前提: {slides}");
+        ctrl_z(&mut h);
+        assert_eq!(depth(&h), before - 1, "{slides}");
+    }
+}
+
+/// `Ctrl+Z` とボタンを離すのが同じフレームに届いても、どちらが先でも、前の作業は残る。
+#[test]
+fn undo_in_the_frame_of_the_release_only_drops_the_pull() {
+    for slides in [false, true] {
+        for undo_first in [false, true] {
+            let what = format!("{slides} {undo_first}");
+            let (mut h, ids) = placed(true);
+            let start = drawn(&h, &ids);
+            let revision = h.state().doc.revision();
+            let from = field(&h, slides);
+            let at = pull(&mut h, from, 5);
+            assert_ne!(drawn(&h, &ids), start, "前提: {what}");
+            let mut events = Vec::from(key_with(egui::Key::Z, CTRL));
+            let up = button(at, PRIMARY, false);
+            events.insert(if undo_first { 2 } else { 0 }, up);
+            frame(&mut h, events);
+            settle(&mut h);
+            assert_eq!(h.state().doc.revision(), revision, "{what}");
+            assert_eq!(drawn(&h, &ids), start, "{what}");
+            assert!(h.query_by_label(STALE_NOTE).is_none(), "{what}");
+        }
+    }
+}
+
+/// 値を引いたままでも、名前を打つ段階の `U` は名前。
+#[test]
+fn a_part_can_be_named_u_while_pulling() {
+    for dynamic in [true, false] {
+        let (mut h, ids) = placed(dynamic);
+        let start = drawn(&h, &ids);
+        run(&mut h, "B");
+        run(&mut h, "0,0");
+        assert!(h.state().session.wants_raw_text(), "前提: 名前待ち");
+        let from = field(&h, false);
+        pull(&mut h, from, 5);
+        assert_ne!(drawn(&h, &ids), start, "前提");
+        run(&mut h, "U");
+        let made = h.state().doc.definitions().by_name("U");
+        assert!(made.is_some(), "動的入力 {dynamic}");
+    }
+}
+
 /// 引いている間に図面が変わったら、値を入れずに理由を出す。引いていた図形が消えたら、残りにも入れない。図面が
 /// 入れ替わっても入れない。
 #[test]
@@ -447,6 +548,36 @@ fn putting_the_panel_away_drops_the_pull() {
     }
 }
 
+/// 「宣言」の既定値の欄も、ほかの欄と同じ。`Esc` なら打つ前の値に戻り、打ってそのままボタンを押せば、その値で宣言する。
+#[test]
+fn a_default_being_typed_is_dropped_by_escape() {
+    let (mut h, _) = placed(true);
+    let default = |h: &Harness<'_, CadApp>| {
+        let mut fields = h.query_all_by_role(Role::SpinButton);
+        let field = fields.rfind(|_| true).expect("いちばん下の欄");
+        (field.value().expect("値"), field.rect().center())
+    };
+    // 名前の欄は、「追加」のすぐ右にある。
+    let label = h.get_by_label("追加").rect();
+    click(&mut h, label.right_center() + egui::vec2(40.0, 0.0));
+    type_text(&mut h, "奥行");
+    let (before, at) = default(&h);
+    click(&mut h, at);
+    type_text(&mut h, "33");
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(default(&h).0, before, "打つ前の値");
+
+    click(&mut h, at);
+    type_text(&mut h, "44");
+    let declare = h.get_by_label("宣言").rect().center();
+    click(&mut h, declare);
+    let def = h.state().doc.definitions().by_name("部品").expect("定義");
+    let params = &h.state().doc.definitions().get(def).expect("ある").params;
+    let made = params.last().expect("宣言した");
+    assert_eq!(made.name, "奥行");
+    assert_eq!(made.default.to_string(), "44");
+}
+
 /// 打ちかけの値がある欄の中でボタンを押したままでも、`Esc` は打ちかけの値の取り消し。
 #[test]
 fn escape_drops_the_typed_value_while_the_button_is_held() {
@@ -477,4 +608,40 @@ fn escape_while_pulling_the_new_default_keeps_the_selection() {
     release(&mut h, at);
     assert_eq!(last(&h).1, value);
     assert_eq!(h.state().session.selection.len(), ids.len());
+}
+
+/// 宣言する既定値の欄でも、引いている途中の「元に戻す」は、引く前の値に戻すだけ。途中で閉じても、引く前の値。
+#[test]
+fn undo_while_pulling_the_new_default_keeps_the_drawing() {
+    type Undo = fn(&mut Harness<'_, CadApp>);
+    let last = |h: &Harness<'_, CadApp>| {
+        let field = h.query_all_by_role(Role::SpinButton).last().expect("欄");
+        (field.rect().center(), field.value())
+    };
+    let ways: [Undo; 2] = [ctrl_z, |h| run(h, "U")];
+    for undo in ways {
+        for dynamic in [true, false] {
+            let (mut h, _) = placed(dynamic);
+            let (from, value) = last(&h);
+            let revision = h.state().doc.revision();
+            let at = pull(&mut h, from, 5);
+            assert_ne!(last(&h).1, value, "前提");
+            undo(&mut h);
+            let at = pull_on(&mut h, at, 3);
+            assert_eq!(last(&h).1, value);
+            release(&mut h, at);
+            assert_eq!(last(&h).1, value);
+            assert_eq!(h.state().doc.revision(), revision);
+            ctrl_z(&mut h);
+            assert_eq!(h.state().doc.entities().len(), 1, "次は 1 手戻る");
+        }
+    }
+    let (mut h, _) = placed(true);
+    let (from, value) = last(&h);
+    let at = pull(&mut h, from, 5);
+    h.state_mut().component_panel.toggle();
+    release(&mut h, at);
+    h.state_mut().component_panel.toggle();
+    settle(&mut h);
+    assert_eq!(last(&h).1, value);
 }

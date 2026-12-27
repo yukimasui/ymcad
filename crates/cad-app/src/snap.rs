@@ -188,10 +188,20 @@ impl SnapState {
     /// 偶然一致すると、[`Self::refresh_index`] が前の図面の索引を使い回してしまう（Issue #65）。
     /// ON/OFF とスナップ種別の設定は利用者の設定なので残す。
     pub fn document_replaced(&mut self) {
-        self.nearby.clear();
-        self.index = Rc::default();
-        self.index_revision = None;
-        self.held = None;
+        let Self {
+            enabled: _,
+            modes: _,
+            nearby,
+            index,
+            index_revision,
+            held,
+            from,
+        } = self;
+        nearby.clear();
+        *index = Rc::default();
+        *index_revision = None;
+        *held = None;
+        *from = None;
     }
 
     /// 使っている索引。`hover` と共有する。

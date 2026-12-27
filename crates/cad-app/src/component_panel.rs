@@ -56,8 +56,10 @@ struct ParamDraft {
     name: String,
     ty: DraftType,
     number: f64,
-    /// `number` を引き始める前の値。
-    pulled_from: f64,
+    /// 打ちかけの `number` を、`Esc` でやめたところか。
+    is_given_up: bool,
+    /// 引いている間だけ、`number` を引き始める前の値。
+    pulled_from: Option<f64>,
     boolean: bool,
     /// 選択肢を `|` で区切ったもの。
     options: String,
@@ -69,7 +71,8 @@ impl Default for ParamDraft {
             name: String::new(),
             ty: DraftType::Number,
             number: 0.0,
-            pulled_from: 0.0,
+            is_given_up: false,
+            pulled_from: None,
             boolean: false,
             options: String::new(),
         }
@@ -190,8 +193,10 @@ impl ComponentPanel {
         ui.separator();
         self.show_parameters(ui, doc, &targets, &mut commands);
         // 引いている間に、欄が無くなった。
-        self.pulling
-            .take_if(|_| !ui.input(|i| i.pointer.primary_down()));
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.pulling = None;
+            self.draft.pulled_from = None;
+        }
         let is_left = |t: &TypedValue| !ui.memory(|m| m.has_focus(t.field));
         if self.typing.as_ref().is_some_and(is_left) {
             commands.extend(self.finish_value(doc));
@@ -453,18 +458,31 @@ impl ComponentPanel {
             match self.draft.ty {
                 DraftType::Number => {
                     let before = self.draft.number;
+                    let mut v = before;
                     let response = ui.add(
-                        egui::DragValue::new(&mut self.draft.number)
+                        egui::DragValue::new(&mut v)
                             .speed(DRAG_SPEED)
-                            .custom_parser(typed_value),
+                            .custom_parser(typed_value)
+                            .update_while_editing(false),
                     );
                     self.is_held |= response.is_pointer_button_down_on();
                     if response.drag_started() {
-                        self.draft.pulled_from = before;
+                        self.draft.pulled_from = Some(before);
                     }
-                    // ほかの値の欄と同じに、`Esc` で引く前に戻す。
-                    if response.drag_stopped() && is_drag_canceled(ui) {
-                        self.draft.number = self.draft.pulled_from;
+                    // `Esc` でやめたら、打つ前の値のまま。`lost_focus` は次のフレームも真で、そのとき `DragValue` は
+                    // 打ちかけの文字をもう一度読む。
+                    let is_leaving = response.lost_focus();
+                    let is_escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    self.draft.is_given_up = is_leaving && (is_escape || self.draft.is_given_up);
+                    if !self.draft.is_given_up {
+                        self.draft.number = v;
+                    }
+                    // ほかの値の欄と同じに、引いている途中の `Esc` で引く前に戻す。
+                    if !response.dragged() {
+                        let from = self.draft.pulled_from.take();
+                        if response.drag_stopped() && is_drag_canceled(ui) {
+                            self.draft.number = from.unwrap_or(before);
+                        }
                     }
                 }
                 DraftType::Bool => {
@@ -663,6 +681,22 @@ impl ComponentPanel {
         std::mem::take(&mut self.is_held)
     }
 
+    /// 引いて変えた、まだ入れていない値があるか。スライダーは、押しただけで引き始めになるので、値で見る。
+    #[must_use]
+    pub fn has_pulled(&self) -> bool {
+        let draft = &self.draft;
+        self.pulling.as_ref().is_some_and(|p| p.value.is_some())
+            || draft.pulled_from.is_some_and(|from| from != draft.number)
+    }
+
+    /// 引いている値を捨てる（途中の「元に戻す」、たたむ・閉じる）。離しても入らない。
+    pub fn drop_pull(&mut self) {
+        self.pulling = None;
+        if let Some(from) = self.draft.pulled_from.take() {
+            self.draft.number = from;
+        }
+    }
+
     /// 引いている間の形。図面の配置の代わりに描く（図面はまだ変えていない）。
     #[must_use]
     pub fn pulled(&self, doc: &Document) -> Vec<(EntityId, Instance)> {
@@ -745,7 +779,7 @@ impl ComponentPanel {
 
     /// たたむ。引いている値を捨てる。
     pub fn put_away(&mut self) {
-        self.pulling = None;
+        self.drop_pull();
     }
 }
 

@@ -325,10 +325,28 @@ impl PropertiesPanel {
     /// どれも図面の版番号に結び付けているが、版番号は新しい図面と重なりうる。残すと、
     /// 前の図面で打ちかけた値が、新しい図面の同じ番号の図形へ確定されうる。
     pub fn invalidate(&mut self) {
-        self.summary.invalidate();
-        self.items.invalidate();
         self.discard_edit();
-        self.content.forget();
+        let Self {
+            open: _,
+            summary,
+            items,
+            // すぐ上で捨てた。
+            editing: _,
+            note: _,
+            preview: _,
+            content,
+            others,
+            lost,
+            narrow,
+            is_held,
+        } = self;
+        summary.invalidate();
+        items.invalidate();
+        content.forget();
+        others.clear();
+        *lost = None;
+        *narrow = None;
+        *is_held = false;
     }
 
     /// 打ちかけの文字の中身を、変換しているか。
@@ -372,6 +390,17 @@ impl PropertiesPanel {
 
     /// たたむ。閉じたときと同じに、編集中の値を捨てる。
     pub fn put_away(&mut self) {
+        self.discard_edit();
+    }
+
+    /// 値の欄を引いて（か、矢印キーで）変えた、まだ入れていない値があるか。
+    #[must_use]
+    pub fn has_pulled(&self) -> bool {
+        self.editing.is_some_and(|e| e.pending.is_some())
+    }
+
+    /// 引いている値を捨てる（途中の「元に戻す」）。離しても入らない。
+    pub fn drop_pull(&mut self) {
         self.discard_edit();
     }
 

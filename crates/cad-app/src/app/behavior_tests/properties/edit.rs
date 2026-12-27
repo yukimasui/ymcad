@@ -233,6 +233,40 @@ fn escape_while_dragging_changes_nothing() {
     }
 }
 
+/// 引いている途中の「元に戻す」は、引いた分だけを捨てる。図面は戻さず、離しても値は入らない。次の 1 回からは、
+/// いつもどおり。
+#[test]
+fn undo_while_dragging_only_drops_the_drag() {
+    use super::super::basic_keys::ctrl_z;
+    use super::super::redo_ids::run;
+    for undo in [ctrl_z, |h: &mut Harness<'_, CadApp>| run(h, "U")] {
+        for dynamic in [true, false] {
+            let (mut h, id) = one_line();
+            if h.state().session.cmdline.frame_is_dynamic() != dynamic {
+                press(&mut h, egui::Key::F12);
+            }
+            let (before, depth) = (line_of(&h, id), undo_depth(&h));
+            let shown = field_value(&h, "長さ");
+            let at = drag_field(&mut h, "長さ", 10.0, 6);
+            assert!(
+                !h.state().properties_panel.drag_preview().is_empty(),
+                "前提"
+            );
+            undo(&mut h);
+            let at = at + egui::vec2(20.0, 0.0);
+            frame(&mut h, [egui::Event::PointerMoved(at)]);
+            assert!(h.state().properties_panel.drag_preview().is_empty());
+            assert_eq!(field_value(&h, "長さ"), shown, "動的入力 {dynamic}");
+            release(&mut h, at);
+            assert_eq!(line_of(&h, id), before, "動的入力 {dynamic}");
+            assert_eq!(undo_depth(&h), depth, "動的入力 {dynamic}");
+            assert!(h.state().session.selection.contains(id), "選択は残る");
+            ctrl_z(&mut h);
+            assert_eq!(undo_depth(&h), depth - 1, "次は 1 手戻る");
+        }
+    }
+}
+
 /// 欄を押したままパネルを閉じても、たたんでも、その後の `Esc` は効く。
 #[test]
 fn escape_works_after_the_panel_is_put_away_while_pulling() {

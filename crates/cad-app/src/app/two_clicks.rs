@@ -1,6 +1,7 @@
 //! 2 回のクリックで囲む（Issue #143、ADR-0094）と、囲みをやめる `Esc`。始める・使うは `Session`。
 
 use super::{window_between, CadApp, RectDrag, DRAG_THRESHOLD_PX};
+use crate::cmdline::{LineKind, Submission};
 use crate::selection::WindowMode;
 use crate::session::ClickTarget;
 
@@ -87,6 +88,35 @@ impl CadApp {
         is_dragging
     }
 
+    /// パネルの値を引いている途中の「元に戻す」は、`Esc` と同じく引くのだけをやめる。やめたら `true`。
+    ///
+    /// 押しただけで、まだ値が変わっていなければ、いつもどおり図面を戻す。ボタンをいま押しているかでは見ない。
+    /// 離した知らせが同じフレームに届いても、値を入れるのはこの後。
+    pub(super) fn drop_pulled_value(&mut self, ctx: &egui::Context) -> bool {
+        let is_pulling = self.is_value_held
+            && (self.component_panel.has_pulled() || self.properties_panel.has_pulled());
+        if is_pulling {
+            // 打った `U` は、パネルを描いた後に来ることがある。egui の知らせを待たせず、ここで捨てる。
+            ctx.stop_dragging();
+            self.component_panel.drop_pull();
+            self.properties_panel.drop_pull();
+            ctx.request_repaint();
+        }
+        is_pulling
+    }
+
+    /// 打って確定したものを実行する。値を引いている途中の `U` は、引くのだけをやめる。
+    pub(super) fn apply_typed(&mut self, ctx: &egui::Context, submission: Submission) {
+        if let Submission::Text(text) = &submission {
+            if self.session.is_undo_word(text) && self.drop_pulled_value(ctx) {
+                let line = format!("> {text}");
+                self.session.cmdline.push_line(LineKind::Input, line);
+                return;
+            }
+        }
+        self.apply_submission(submission);
+    }
+
     /// 引いている途中や囲みの途中の `Esc` は、それだけをやめる。選択もコマンドも残るので、すぐやり直せる。
     /// パネルの値を引いている途中も同じ。
     pub(super) fn drop_drag_on_escape(&mut self, ctx: &egui::Context) {
@@ -99,8 +129,9 @@ impl CadApp {
         let has_start = self.session.window_start().is_some() && !is_covered;
         // 値を元に戻すのは、それぞれのパネル。ここでは、選択を外すのに `Esc` を使わせないだけ。
         // 欄に打っている途中（ボタンを押していても）なら、`Esc` は打ちかけの値を取り消すのに使う。
-        let is_held = self.component_panel.take_held() | self.properties_panel.take_held();
-        let is_pulling = is_held && cmdline.owns_keys() && ctx.input(|i| i.pointer.primary_down());
+        self.is_value_held = self.component_panel.take_held() | self.properties_panel.take_held();
+        let is_pulling =
+            self.is_value_held && cmdline.owns_keys() && ctx.input(|i| i.pointer.primary_down());
         if (is_tracing || is_dragging || has_start || is_pulling)
             && !self.session.is_composing()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

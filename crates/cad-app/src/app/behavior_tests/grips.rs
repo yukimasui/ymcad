@@ -202,6 +202,37 @@ fn escape_releases_locks_then_the_grip_then_the_selection() {
 
 // ---- ドラッグ ------------------------------------------------------------------
 
+/// つまみを引いている途中の「元に戻す」は、掴むのだけをやめる。前の作業は残り、離しても何も起きない。
+/// 次の 1 回からは、いつもどおり。
+#[test]
+fn undo_while_dragging_a_grip_only_lets_go() {
+    use super::basic_keys::ctrl_z;
+    use super::context_menu::button;
+    use super::redo_ids::run;
+    for undo in [ctrl_z, |h: &mut Harness<'_, CadApp>| run(h, "U")] {
+        let (mut h, id) = selected_line();
+        let revision = h.state().doc.revision();
+        let from = screen(&h, p(200.0, 100.0));
+        let to = screen(&h, p(120.0, 160.0));
+        let primary = egui::PointerButton::Primary;
+        let moved = egui::Event::PointerMoved;
+        frame(&mut h, [moved(from), button(from, primary, true)]);
+        for t in [0.5_f32, 1.0] {
+            frame(&mut h, [moved(from.lerp(to, t))]);
+        }
+        assert!(gripping(&h), "前提");
+        undo(&mut h);
+        assert!(!gripping(&h));
+        frame(&mut h, [moved(from), button(from, primary, false)]);
+        settle(&mut h);
+        assert!(!gripping(&h), "離しても掴まない");
+        assert_eq!(h.state().doc.revision(), revision, "図面は戻さない");
+        assert_eq!(h.state().session.selection.to_vec(), vec![id]);
+        ctrl_z(&mut h);
+        assert!(h.state().doc.entities().is_empty(), "次は 1 手戻る");
+    }
+}
+
 /// グリップの上で押してドラッグしても矩形選択にならず、離した時点で掴んだ状態。確定は次のクリック
 /// （ユーザー判断 2）。ドラッグの矩形に掛かる別の線分は選ばれない。
 #[test]

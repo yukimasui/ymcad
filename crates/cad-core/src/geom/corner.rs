@@ -12,6 +12,7 @@ pub use shape::{all_corners, between, can_corner, picked_part, within, CornerCha
 
 use std::f64::consts::TAU;
 
+use super::intersect::Rim;
 use super::tolerance::{
     eq_angle, eq_len, gt_len, is_zero_len, wrap_2pi, FARTHEST_CORNER_RATIO, LEANING_RUN,
 };
@@ -72,7 +73,7 @@ pub(super) enum Carrier {
 }
 
 impl Carrier {
-    /// 2 つの交点。平行・離れている・同じ中心なら空。
+    /// 2 つの交点。平行・離れている・同じ中心なら空。接するなら 1 つ。円の計算は、切る処理と同じもの（[`Rim`]）。
     pub(super) fn meet(&self, other: &Self) -> Vec<Point2> {
         match (*self, *other) {
             (Self::Line(p, d), Self::Line(q, e)) => {
@@ -83,25 +84,18 @@ impl Carrier {
                 vec![p + d * ((q - p).cross(e) / denom)]
             }
             (Self::Line(p, d), Self::Circle(c, r)) | (Self::Circle(c, r), Self::Line(p, d)) => {
-                let along = (c - p).dot(d);
-                let away = d.cross(c - p).abs();
-                if gt_len(away, r) {
-                    return Vec::new();
-                }
-                let half = ((r - away) * (r + away)).max(0.0).sqrt();
-                both(half, |h| p + d * (along + h))
+                let rim = Rim::of_circle(&Circle::new(c, r));
+                rim.meet_line(p, d).into_iter().flatten().collect()
             }
             (Self::Circle(a, r), Self::Circle(b, s)) => {
-                let Some(d) = (b - a).normalized() else {
-                    return Vec::new();
-                };
-                let gap = a.dist(b);
-                if gt_len(gap, r + s) || gt_len((r - s).abs(), gap) {
-                    return Vec::new();
+                let rim = Rim::of_circle(&Circle::new(a, r));
+                let rims = rim.meet(&Rim::of_circle(&Circle::new(b, s)));
+                let found: Vec<Point2> = rims.into_iter().flatten().collect();
+                // 原点から遠い 2 円の中心が近いと、丸めのずれが広がり、触れているのに離れて見える。
+                if found.is_empty() && self.kisses(other) {
+                    return self.contact(other).into_iter().collect();
                 }
-                let along = (gap + (r - s) * (r + s) / gap) / 2.0;
-                let half = ((r - along) * (r + along)).max(0.0).sqrt();
-                both(half, |h| a + d * along + d.perp() * h)
+                found
             }
         }
     }
@@ -115,9 +109,32 @@ impl Carrier {
             }
             (Self::Circle(a, r), Self::Circle(b, s)) => {
                 let gap = a.dist(b);
-                !is_zero_len(gap) && (eq_len(gap, r + s) || eq_len(gap, (r - s).abs()))
+                !is_zero_len(gap) && (self.kisses_outside(other) || eq_len(gap, (r - s).abs()))
             }
         }
+    }
+
+    /// 2 円が、互いの外側で触れているか。
+    fn kisses_outside(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Circle(a, r), Self::Circle(b, s)) => eq_len(a.dist(b), r + s),
+            _ => false,
+        }
+    }
+
+    /// 触れている 2 円の接点。中心を結ぶ線の上の、小さい円の周りの点。
+    fn contact(&self, other: &Self) -> Option<Point2> {
+        let (Self::Circle(a, r), Self::Circle(b, s)) = (*self, *other) else {
+            return None;
+        };
+        let (big, small, radius) = if r >= s { (a, b, s) } else { (b, a, r) };
+        let away = (small - big).normalized()?;
+        let side = if self.kisses_outside(other) {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(small + away * (radius * side))
     }
 
     /// `r` だけ離れた点の集まり。両側にあるので 2 つ（円の半径がちょうど `r` なら外側だけ）。
@@ -160,15 +177,6 @@ impl Carrier {
             Self::Line(q, d) => Some((d.cross(p - q), d.perp())),
             Self::Circle(c, r) => Some((p.dist(c) - r, (p - c).normalized()?)),
         }
-    }
-}
-
-/// `f(h)` と `f(-h)`。同じ点なら 1 つ。
-fn both(h: f64, f: impl Fn(f64) -> Point2) -> Vec<Point2> {
-    if is_zero_len(h) {
-        vec![f(0.0)]
-    } else {
-        vec![f(h), f(-h)]
     }
 }
 

@@ -334,6 +334,8 @@ pub struct CadApp {
     ///   （Issue #30 ユーザー判断 2）
     /// - 作図領域の外で押した … 作図領域への操作ではない（Issue #140）
     ignore_release: bool,
+    /// このフレームの頭で、パネルの値の欄の上でボタンを押したままだったか。
+    is_value_held: bool,
     /// 作図領域の右ボタンと、右クリックのメニュー（Issue #116、ADR-0052）。
     context_menu: ContextMenu,
     /// 届いた貼り付けと、待っている貼り付け。
@@ -413,6 +415,7 @@ impl CadApp {
             rect_drag: None,
             leaves_field: false,
             ignore_release: false,
+            is_value_held: false,
             popup_was_open: false,
             press_spent: false,
             pan_spent: false,
@@ -829,7 +832,7 @@ impl CadApp {
             self.session.cmdline.set_answer(self.session.typed_answer());
             self.session.cmdline.show_answer_below(ui);
             let submission = self.session.cmdline.finish_frame();
-            self.apply_submission(submission);
+            self.apply_typed(ui.ctx(), submission);
         }
     }
 
@@ -898,7 +901,7 @@ impl CadApp {
             // 次のフレームで描かれる。その次のフレームを待たせずに確実に起こす。
             ctx.request_repaint();
         }
-        self.apply_submission(submission);
+        self.apply_typed(ctx, submission);
     }
 
     /// ヒントの 2 行目に出す作図補助の状態（Issue #27 段階 2）。**効く段階のものだけ**、
@@ -2587,6 +2590,7 @@ impl CadApp {
             leaves_field,
             ignore_release,
             // ポインタの操作の状態で、図面の ID を持たない。
+            is_value_held: _,
             popup_was_open: _,
             press_spent: _,
             pan_spent: _,
@@ -3185,7 +3189,9 @@ impl eframe::App for CadApp {
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {
             self.leave_parameter(&ctx);
-            if key == DrawingKey::Undo && self.drop_dragged_window(&ctx) {
+            if key == DrawingKey::Undo
+                && (self.drop_pulled_value(&ctx) || self.drop_dragged_window(&ctx))
+            {
                 self.session.cmdline.stop_key_repeat();
                 continue;
             }

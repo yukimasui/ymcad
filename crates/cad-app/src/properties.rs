@@ -16,10 +16,9 @@
 //! 要約は図面の版番号と選択の版番号（[`Selection::revision`]）をキーに作り直す。
 
 use std::collections::BTreeSet;
-use std::f64::consts::PI;
 
 use cad_core::component::DefinitionTable;
-use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_signed};
+use cad_core::geom::tolerance::{is_zero_len, wrap_signed};
 use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, EntityId, Geometry, LayerId};
@@ -256,16 +255,15 @@ pub fn fmt_compact(v: f64) -> String {
     }
 }
 
-/// 回した角度 [rad] を、-180° より大きく 180° までの度で書く。`45°`。半回転は、計算の丸めでどちらへ
-/// ずれていても `180°`。
+/// 回した角度 [rad] を、-180° より大きく 180° までの度で書く。`45°`。4 桁に丸めて `-180` になるなら `180°`。
+///
+/// 座標が大きいほど、カーソルの向きの丸めの誤差は大きい（座標 100 万で長さ 1 なら 10 億分の 7 度ほど）。値の
+/// 大きさでは見分けられないので、小さな値も [`fmt_trimmed`] で丸める。
 #[must_use]
 pub fn fmt_turn(rad: f64) -> String {
-    let turn = if eq_angle(rad, PI) {
-        PI
-    } else {
-        wrap_signed(rad)
-    };
-    format!("{}°", fmt_compact(turn.to_degrees()))
+    let text = fmt_trimmed(wrap_signed(rad).to_degrees());
+    let text = if text == "-180" { "180" } else { &text };
+    format!("{text}°")
 }
 
 /// 度の値を `45.0000°` の形で表示する（正規化はしない）。数の書き方は `write`。
@@ -784,6 +782,8 @@ mod tests {
     /// 計算の丸めの分だけ 0 や半回転からずれた値を、そのまま書かない。
     #[test]
     fn rounding_errors_are_not_shown() {
+        use std::f64::consts::PI;
+
         let noise = 8.0 * f64::EPSILON;
         for v in [noise, -noise, -0.0] {
             assert_eq!(fmt_short(v), "0");
@@ -797,6 +797,15 @@ mod tests {
         assert_eq!(fmt_fixed(-0.004, 2), "0.00");
         assert_eq!(fmt_fixed(-0.006, 2), "-0.01");
         assert_eq!(fmt_turn(-PI / 2.0), "-90°");
+        assert_eq!(fmt_turn(PI / 7.0), "25.7143°");
+        // 座標 100 万の所で、長さ 1 の横向きの線が、座標の最後の 1 ビットだけずれている。
+        let far = 1_000_000.0_f64;
+        let off = far.next_up() - far;
+        for (x, text) in [(1.0, "0°"), (-1.0, "180°")] {
+            for y in [off, -off] {
+                assert_eq!(fmt_turn(y.atan2(x)), text, "{x} {y}");
+            }
+        }
         assert_eq!(fmt_turn(PI * 1.5), "-90°");
     }
 

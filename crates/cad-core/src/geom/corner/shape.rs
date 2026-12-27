@@ -373,6 +373,7 @@ fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bo
     let fillet = matches!(kind, CornerKind::Fillet { .. });
     let pick = |round, cut| if fillet { round } else { cut };
     let beside = beside(a, b);
+    let is_smooth = a.carrier.kisses(&b.carrier);
     CadError::NotEditable(if fillet && beside == Beside::Apart {
         APART
     } else if kind.is_sharp() {
@@ -383,9 +384,13 @@ fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bo
         pick(PARALLEL_ROUND, PARALLEL_CHAMFER)
     } else if scaled(kind, 0.25).any(fits) {
         pick(TOO_LARGE, TOO_FAR)
+    } else if is_smooth && !a.carrier.kisses_outside(&b.carrier) {
+        // とても大きい半径なら、丸めの誤差だけの短い弧ができる。大きくしてもつながらない。外側で触れる 2 円だけは、
+        // 両方を包む大きい弧で丸められる。
+        ALREADY_SMOOTH
     } else if fillet && scaled(kind, 4.0).any(fits) {
         TOO_SMALL
-    } else if a.carrier.kisses(&b.carrier) {
+    } else if is_smooth {
         ALREADY_SMOOTH
     } else {
         pick(NO_ROUND, NO_CHAMFER)

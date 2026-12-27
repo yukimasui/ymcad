@@ -800,6 +800,53 @@ fn parallel_lines_side_by_side_are_not_joined() {
     assert_eq!(why(made), shape::NOT_NEIGHBORS);
 }
 
+/// `c` を中心とする半径 `r` の円弧と、その内側で触れる、半径が `gap` だけ小さい円弧。どちらも `dir` の接点を通る。
+fn nested_arcs(c: Point2, r: f64, gap: f64, dir: f64) -> (Geometry, Geometry) {
+    let arc = |c, r| Geometry::Arc(Arc::new(c, r, dir - 1.0, dir + 1.0));
+    (arc(c, r), arc(c + Vec2::from_angle(dir) * gap, r - gap))
+}
+
+/// 内側で触れる 2 つの円弧は、中心が近くても、原点から遠くても、触れる点で角になる。
+#[test]
+fn nested_arcs_join_where_they_touch_far_from_the_origin() {
+    for (far, r) in [(0.0, 10.0), (1.0e6, 10.0), (1.0e7, 10.0), (1.0e7, 1000.0)] {
+        for step in 0..60_u8 {
+            let dir = f64::from(step) / 10.0;
+            for gap in [r / 1000.0, r / 100.0, r / 3.0] {
+                let what = format!("{far} {r} {dir} {gap}");
+                let c = p(far, far * 0.7);
+                let (big, small) = nested_arcs(c, r, gap, dir);
+                let on = |c: Point2, r: f64, at: f64| c + Vec2::from_angle(at) * r;
+                let picks = (on(c, r, dir - 0.5), on(on(c, gap, dir), r - gap, dir + 0.5));
+                let made = between(&big, &small, picks.0, picks.1, fillet(0.0));
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let Geometry::Arc(first) = &made.first else {
+                    panic!("{what}: 円弧のはず");
+                };
+                // 接点の向きは、半径の比の平方根のぶん甘く決まる。
+                let off = first.end_point().dist(on(c, r, dir));
+                assert!(off < r / 50.0, "{what}: {off}");
+            }
+        }
+    }
+}
+
+/// もう滑らかにつながっている 2 本には、半径を大きくしてとは言わない。
+#[test]
+fn smooth_arcs_are_never_told_to_grow() {
+    let mut rng = Lcg::new(11);
+    for _ in 0..400 {
+        let r = rng.next_f64(100.0, 1000.0);
+        let (gap, dir) = (r * rng.next_f64(0.1, 0.9), rng.next_f64(0.0, TAU));
+        let (big, small) = nested_arcs(random_point(&mut rng), r, gap, dir);
+        let picks = (point_on(&mut rng, &big), point_on(&mut rng, &small));
+        let kind = fillet(rng.next_f64(10.0, 1000.0));
+        if let Err(why) = between(&big, &small, picks.0, picks.1, kind) {
+            assert!(!why.to_string().contains(shape::TOO_SMALL), "{r} {gap}");
+        }
+    }
+}
+
 /// できない理由は、場合ごとに次にすることを言う。
 #[test]
 fn refusals_say_what_to_do_next() {
