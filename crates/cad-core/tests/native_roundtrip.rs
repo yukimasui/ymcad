@@ -580,19 +580,49 @@ fn a_negative_radius_with_a_bound_center_is_repaired() {
     assert!(matches!(&def.entities[0].geom, Geometry::Arc(a) if a.radius > 0.0));
 }
 
-/// 半径か角度が式で決まる円弧は、片方だけを直すと形が変わるので触らないこと。
-/// 警告もしない（コピーした部品が、貼り付けられなくなる）。
+/// 半径や角度が式で決まる円弧も、見えている形を変えずに直すこと（Issue #156）。直した図面は、書いて読んでも
+/// 警告が出ない（警告があると、コピーした部品を貼り付けられない）。
 #[test]
-fn a_negative_radius_with_bound_angles_is_left_alone() {
-    let mut bytes = write::write_to_bytes(&build_parametric_doc());
-    negate_first(&mut bytes, &[1.0, 0.0, 1.0]);
-    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
-    assert_eq!(warnings, Vec::<String>::new());
-    let (_, def) = loaded.definitions().iter().next().expect("定義");
-    let Geometry::Arc(arc) = &def.entities[1].geom else {
-        panic!("円弧のはず");
+fn a_negative_radius_with_bound_values_is_opened_as_the_same_shape() {
+    use cad_core::command::{DefineComponent, SetBinding};
+    use cad_core::component::{Binding, Slot};
+    use cad_core::expr::{parse, Env};
+
+    let arc = Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0);
+    let shown = |doc: &Document| {
+        let (_, def) = doc.definitions().iter().next().expect("定義");
+        let Geometry::Arc(arc) = def.evaluated_entities(&Env::new())[0].geom else {
+            panic!("円弧のはず");
+        };
+        [0.0, 0.3, 1.0].map(|t| arc.point_at(t))
     };
-    assert!(arc.radius < 0.0);
+    // 書いてある半径を負にしたとき、見えている円弧の点が、中心の反対側に来るか。
+    for (slot, expr, is_opposite) in [
+        (Slot::ArcStart, "10 * 2", true),
+        (Slot::ArcEnd, "-45", true),
+        (Slot::ArcR, "3 + 1", false),
+    ] {
+        let mut doc = Document::new();
+        let contents = vec![Entity::new(Geometry::Arc(arc), LayerId::ZERO)];
+        let define = DefineComponent::new("COMPONENT", "弧", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("弧").expect("あるはず");
+        let bound = Binding::new(0, slot, parse(expr).expect("解析"));
+        doc.apply(Box::new(SetBinding::new("BIND", def, bound)))
+            .expect("束縛");
+        let mut bytes = write::write_to_bytes(&doc);
+        negate_first(&mut bytes, &[8.5]);
+
+        let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        for (was, now) in shown(&doc).into_iter().zip(shown(&loaded)) {
+            let opposite = p(2.0 * arc.center.x - was.x, 2.0 * arc.center.y - was.y);
+            let was = if is_opposite { opposite } else { was };
+            assert!(eq_len(now.dist(was), 0.0), "{expr}: {now:?} {was:?}");
+        }
+        let again = read::read_with_warnings(&write::write_to_bytes(&loaded));
+        assert_eq!(again.expect("開ける").1, Vec::<String>::new());
+    }
 }
 
 /// 同じ名前のレイヤ・グループが 2 つあるファイルは、1 つにまとめて開くこと。
