@@ -273,10 +273,10 @@ fn undoing_back_into_frames_says_so() {
     contents.push(long_line());
     let row = define(doc, "列", contents);
     let heavy = define(doc, "重い", vec![put(row); 1000]);
-    let add = AddEntities::many("ADD", vec![put(heavy); 2]);
+    let add = AddEntities::many("ADD", vec![put(heavy); 5]);
     doc.apply(Box::new(add)).expect("配置");
     assert_ne!(doc.frame_limit(), FrameLimit::default(), "前提");
-    let last = doc.entities().ids().last().expect("2 個ある");
+    let last = doc.entities().ids().last().expect("5 個ある");
     doc.apply(Box::new(DeleteEntities::new("ERASE", vec![last])))
         .expect("消せる");
     assert_eq!(doc.frame_limit(), FrameLimit::default(), "前提");
@@ -285,7 +285,7 @@ fn undoing_back_into_frames_says_so() {
     run(&mut h, "U");
     let told = warnings(&h);
     assert!(
-        told.contains("「重い」など 2 個の部品は、図面にある部品の中身が、合わせて多すぎる"),
+        told.contains("「重い」など 5 個の部品は、図面にある部品の中身が、合わせて多すぎる"),
         "{told}"
     );
 }

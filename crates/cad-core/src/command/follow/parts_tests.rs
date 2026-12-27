@@ -119,7 +119,7 @@ fn only_the_parts_that_are_measured_are_kept() {
 /// いかれたとも言わない。
 #[test]
 fn a_part_that_turns_into_a_frame_leaves_its_dimensions_alone() {
-    const PARTS: usize = 15;
+    const PARTS: usize = 16;
     const TEXTS: usize = 20;
     // 文字は 4 バイトごとに図形 1 つ多く数える。線 1 本と合わせて、全部でちょうど上限。
     let text = |weight: usize| {

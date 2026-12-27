@@ -190,16 +190,16 @@ fn the_total_of_a_drawing_is_limited_too() {
         })
     };
     let none = [false; 4];
-    assert_eq!(framed(&[(million, 1), (half, 1)]), none, "ちょうど上限");
+    assert_eq!(framed(&[(million, 4)]), none, "ちょうど上限");
     assert_eq!(framed(&[(million, 10)]), [false, false, false, true]);
     // 上限に届かない部品を何十個も。
-    assert_eq!(framed(&[(half, 3)]), none);
+    assert_eq!(framed(&[(half, 8)]), none);
     assert_eq!(framed(&[(half, 40)]), [false, false, true, false]);
     // 小さい部品を何万個も置いた図面は、中身を見せる。
-    assert_eq!(framed(&[(hundred, 15_000)]), none);
+    assert_eq!(framed(&[(hundred, 30_000)]), none);
     // いちばん多くを占める部品から枠にして、収まったらやめる。1 つだけの重い部品は巻き込まない。
     assert_eq!(
-        framed(&[(million, 1), (hundred, 45_000)]),
+        framed(&[(million, 1), (half, 1), (hundred, 45_000)]),
         [false, true, false, false]
     );
     assert_eq!(
@@ -207,7 +207,7 @@ fn the_total_of_a_drawing_is_limited_too() {
         [false, false, true, true]
     );
     assert_eq!(
-        framed(&[(million, 3), (half, 2), (hundred, 1)]),
+        framed(&[(million, 3), (half, 4), (hundred, 1)]),
         [false, false, false, true]
     );
     // 枠より軽いものは、枠にしても減らない。
