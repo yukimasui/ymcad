@@ -249,6 +249,62 @@ fn a_huge_pattern_is_painted_between_the_points_on_the_gpu() {
     }
 }
 
+/// 中身の多い部品の中の塗りを、何番目にあっても、ほかの塗りと取り違えない。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn hatches_far_into_a_part_on_the_gpu_keep_their_shapes() {
+    // 256 個ずつに分けて作る。どの区切りにも、頭から数えて同じ所に、違う形の塗りを置く。
+    let hatch = |i: u16| {
+        let (piece, nth) = (i / 256, i % 256);
+        let column = [0, 100, 255].iter().position(|n| *n == nth)?;
+        let column = f64::from(u8::try_from(column).expect("小さい"));
+        let at = Point2::new(column * 100.0, f64::from(piece) * 100.0);
+        let corner = |x: f64, y: f64| at + Vec2::new(x, y);
+        let corners = match piece {
+            0 => vec![corner(0.0, 0.0), corner(80.0, 0.0), corner(0.0, 80.0)],
+            1 => vec![corner(10.0, 40.0), corner(80.0, 0.0), corner(80.0, 80.0)],
+            _ => vec![
+                corner(0.0, 30.0),
+                corner(90.0, 30.0),
+                corner(90.0, 60.0),
+                corner(0.0, 60.0),
+            ],
+        };
+        // 真ん中の列は、細かくて面で塗る模様。
+        let fill = if nth == 100 {
+            HatchFill::Lines(vec![HatchLine::parallel(Point2::ORIGIN, 0.7, 1.0)])
+        } else {
+            HatchFill::Solid
+        };
+        let hatch = Hatch::new(vec![Polyline::new(corners, true)], fill);
+        Some(Geometry::Hatch(hatch.expect("塗れる")))
+    };
+    let parts = (0..3 * 256_u16).map(|i| {
+        let geom = hatch(i).unwrap_or_else(|| {
+            let from = Point2::new(f64::from(i) / 3.0, 290.0);
+            Geometry::Line(Line::new(from, from + Vec2::new(0.0, 5.0)))
+        });
+        Entity::new(geom, LayerId::ZERO)
+    });
+    let mut doc = Document::new();
+    define(&mut doc, "部品", parts.collect());
+    let part = doc.definitions().by_name("部品").expect("作った");
+    let part = Geometry::Instance(Instance::new(part, Placement::at(Point2::ORIGIN)));
+    let add = AddEntities::one("TEST", Entity::new(part, LayerId::ZERO));
+    doc.apply(Box::new(add)).expect("足せる");
+    let mut both = Both::new(doc, 1.0);
+    both.compare(
+        Scene::new(Point2::new(140.3, 145.2), 1.7),
+        "far_into_a_part",
+    );
+    both.draw(Way::Real);
+    let made = |both: &Both| {
+        let shared = both.shared.borrow();
+        shared.kept.faces().made.load(Ordering::Relaxed)
+    };
+    assert!(made(&both) >= 9, "塗りごとに割る");
+}
+
 /// 選択を変えても、遠くまで動かしても、塗りの台形は割り直さない。拡大の段階か図面が変われば割り直す。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
