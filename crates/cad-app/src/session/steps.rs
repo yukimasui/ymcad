@@ -21,7 +21,7 @@
 //! 現在レイヤの切り替えは版番号だけを進め、Undo の履歴には残らない。間に挟まった変更ではないので、同じく
 //! 付け替える（[`Session::follow_revision`]）。
 
-use cad_core::geom::Aabb;
+use cad_core::geom::{Aabb, Point2};
 use cad_core::Document;
 
 use super::aim::Aim;
@@ -58,6 +58,8 @@ pub(super) struct Step {
     /// 交差窓の記録。選択が空になると捨てられる（`Session::forget_stale_windows`）ので、数だけでは戻せない。
     crossing_rects: Vec<Aabb>,
     crossed: Selection,
+    /// 最後に決めた点。取り消した点を、次のコマンドの `@` の基点に残さない。
+    latest_point: Option<Point2>,
     /// その手で図面へコマンドを適用したか（1 手で適用するのは多くても 1 つ）。
     applied: bool,
     /// その手の前の図面の版番号。
@@ -102,6 +104,7 @@ impl Session {
             selection: self.selection.clone(),
             crossing_rects: self.crossing_rects.clone(),
             crossed: self.crossed.clone(),
+            latest_point: self.latest_point,
             applied: false,
             before: doc.revision(),
             after: doc.revision(),
@@ -112,7 +115,11 @@ impl Session {
     /// Undo の履歴に残らない操作で、版番号だけが `before` から進んだ。直前の手（`Esc` で捨てた文字も）の
     /// 後の図面のままなら、そのことが分かるようにする。
     pub(super) fn follow_revision(&mut self, before: u64, doc: &Document) {
-        for steps in [&mut self.steps, &mut self.discarded] {
+        let paused = self.paused.as_mut().map(|p| &mut p.steps);
+        for steps in [&mut self.steps, &mut self.discarded]
+            .into_iter()
+            .chain(paused)
+        {
             if let Some(last) = steps.last_mut().filter(|s| s.after == before) {
                 last.after = doc.revision();
             }
@@ -206,6 +213,9 @@ impl Session {
             return;
         }
         let Some(step) = self.steps.pop() else {
+            if self.resume(doc) {
+                return;
+            }
             self.stop_tool();
             return;
         };
@@ -239,6 +249,7 @@ impl Session {
         self.cmdline.clear_input();
         self.cmdline.reset_dimension();
         self.cmdline.info(STEPPED_BACK);
+        self.latest_point = step.latest_point;
 
         // 控えを取った後に削除・ロック・非表示になった図形は、選択に戻さない。ツールが覚えている
         // 図形がそうなっていたら中断する（ADR-0039）。外れたことは、そのときに案内済み。

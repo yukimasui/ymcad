@@ -33,9 +33,11 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use cad_core::component::{Binding, Placement, Slot};
+use cad_core::geom::rounded;
 use cad_core::geom::tolerance::eq_angle;
 use cad_core::Geometry;
 
+use crate::grips::Handle;
 use crate::properties::{fmt_num, Kind};
 use crate::properties_edit::{Field, Toggle};
 use crate::tools::param::slot_input_name;
@@ -95,6 +97,8 @@ pub enum Source {
         /// 元の値の呼び名（案内に出す）。
         what: &'static str,
     },
+    /// ポリラインの頂点から求める項目（角の半径）。頂点のどれかが束縛されていれば表示だけ。
+    Vertices,
     /// 束縛できる値が無い（ポリラインの閉じ、インスタンスの反転、文字の幅の倍率など）。いつでも編集できる。
     Unbindable,
 }
@@ -139,6 +143,7 @@ pub fn source(kind: Kind, key: Key) -> Option<Source> {
         // 頂点はパネルの項目に無い（数も変えない。ADR-0040）。束縛された頂点は
         // `EntityBindings::vertex_rows` が表示だけの行として出す。
         (Kind::Polyline, T(Toggle::Closed)) => Source::Unbindable,
+        (Kind::Polyline, N(F::CornerRadius)) => Source::Vertices,
 
         (Kind::Xline, N(F::XlineX)) => coord(Slot::XlineOx, Slot::XlineOy, Axis::X),
         (Kind::Xline, N(F::XlineY)) => coord(Slot::XlineOx, Slot::XlineOy, Axis::Y),
@@ -167,6 +172,30 @@ pub fn source(kind: Kind, key: Key) -> Option<Source> {
 
         _ => return None,
     })
+}
+
+/// グリップ `handle` を動かすと、`bound` のどれかの値が変わるか。変わるなら、そのグリップは出さない。
+///
+/// グリップは点を縦にも横にも動かすので、点の X か Y が束縛されていれば動かせない。項目（[`Source`]）と違って、
+/// 配置の回転（[`Frame`]）では変わらない。円弧の端と中点は、3 点から作り直すので円弧の値が全部変わる。
+/// 図形ごとの移動は、半径のように値の変わらないものだけが束縛されていても出さない。
+#[must_use]
+pub fn grip_is_bound(geom: &Geometry, handle: Handle, bound: &[Slot]) -> bool {
+    let any = |slots: &[Slot]| slots.iter().any(|s| bound.contains(s));
+    let vertex =
+        |i: usize| u32::try_from(i).is_ok_and(|i| any(&[Slot::PolylineVx(i), Slot::PolylineVy(i)]));
+    match (handle, geom) {
+        (Handle::LineStart, _) => any(&LINE_ENDS[..2]),
+        (Handle::LineEnd, _) => any(&LINE_ENDS[2..]),
+        (Handle::CircleQuadrant(_), _) => any(&[Slot::CircleR]),
+        (Handle::Vertex(i), _) => vertex(i),
+        (Handle::Edge(i), Geometry::Polyline(p)) => {
+            rounded::moved_with_edge(p, i).into_iter().any(vertex)
+        }
+        // 両端の頂点は動かない。ふくらみは束縛できない。
+        (Handle::Bulge(_), _) => false,
+        _ => !bound.is_empty(),
+    }
 }
 
 /// 図面の軸と定義の軸の対応。
@@ -216,7 +245,8 @@ impl Frame {
 }
 
 impl Source {
-    /// 配置 `frame` のもとで、この項目の値が決まる定義のスロット。
+    /// 配置 `frame` のもとで、この項目の値が決まる定義のスロット。[`Self::Vertices`] は、数が図形によって
+    /// 違うので空（[`EntityBindings::lock`] が見る）。
     #[must_use]
     pub fn slots(self, frame: Frame) -> Vec<Slot> {
         match self {
@@ -228,7 +258,7 @@ impl Source {
             Self::Scalar(s) => vec![s],
             Self::ArcAngle { own, other } => vec![if frame.flipped { other } else { own }],
             Self::Derived { from, .. } => from.to_vec(),
-            Self::Unbindable => Vec::new(),
+            Self::Vertices | Self::Unbindable => Vec::new(),
         }
     }
 }
@@ -375,11 +405,21 @@ impl EntityBindings {
     #[must_use]
     pub fn lock(&self, kind: Kind, key: Key) -> Option<Lock> {
         let source = source(kind, key)?;
-        let exprs = self.bound_among(&source.slots(self.frame));
+        let exprs = if source == Source::Vertices {
+            let is_vertex = |s: &Slot| matches!(s, Slot::PolylineVx(_) | Slot::PolylineVy(_));
+            let bound = self.exprs.iter().filter(|(s, _)| is_vertex(s));
+            bound.cloned().collect()
+        } else {
+            self.bound_among(&source.slots(self.frame))
+        };
         if exprs.is_empty() {
             return None;
         }
         Some(match source {
+            Source::Vertices => Lock::Derived {
+                what: "頂点",
+                exprs,
+            },
             Source::Derived { what, .. } => Lock::Derived { what, exprs },
             _ => Lock::Bound(exprs),
         })
@@ -427,16 +467,13 @@ mod tests {
     use cad_core::geom::{Arc, Circle, Line, Point2, Polyline, Xline};
     use cad_core::{Document, Entity, LayerId};
 
-    /// 種類ごとの図形（ポリラインは閉じを編集できる頂点 3 つ）。
+    /// 種類ごとの図形（ポリラインは、閉じと角の半径を編集できる角丸の矩形）。
     fn geoms() -> Vec<Geometry> {
         vec![
             Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(1.0, 0.0))),
             Geometry::Circle(Circle::new(Point2::ORIGIN, 1.0)),
             Geometry::Arc(Arc::new(Point2::ORIGIN, 1.0, 0.0, 1.0)),
-            Geometry::Polyline(Polyline::new(
-                vec![Point2::ORIGIN, Point2::new(1.0, 0.0), Point2::new(1.0, 1.0)],
-                false,
-            )),
+            rounded(),
             Geometry::Xline(Xline::horizontal(Point2::ORIGIN)),
             instance(),
             Geometry::Text(cad_core::Text::new(Point2::ORIGIN, 1.0, "文字")),
@@ -448,6 +485,11 @@ mod tests {
                 cad_core::DimStyle::default(),
             ))),
         ]
+    }
+
+    fn rounded() -> Geometry {
+        let shape = Polyline::rounded_rectangle(Point2::ORIGIN, Point2::new(8.0, 5.0), 1.0);
+        Geometry::Polyline(shape.expect("丸められる"))
     }
 
     /// インスタンス 1 つ（定義の ID は図面を作って得る）。
@@ -522,6 +564,7 @@ mod tests {
             F::DimFactor,
             F::HatchAngle,
             F::HatchSpacing,
+            F::CornerRadius,
         ];
         // 列挙の漏れを型で検出する（変種を足すとここで網羅されずに落ちる）。
         for f in fields {
@@ -557,7 +600,8 @@ mod tests {
                 | F::DimDecimals
                 | F::DimFactor
                 | F::HatchAngle
-                | F::HatchSpacing => {}
+                | F::HatchSpacing
+                | F::CornerRadius => {}
             }
         }
         let toggles = [Toggle::Closed, Toggle::Flipped];
@@ -786,6 +830,19 @@ mod tests {
         for field in [Field::LineStartX, Field::LineStartY, Field::LineEndY] {
             assert_eq!(b.lock(Kind::Line, Key::Number(field)), None, "{field:?}");
         }
+    }
+
+    /// 頂点のどれかが束縛されていれば、角の半径は表示だけ。半径を変えると頂点が動く。
+    #[test]
+    fn a_bound_vertex_locks_the_corner_radius() {
+        let radius = Key::Number(Field::CornerRadius);
+        for slot in [Slot::PolylineVx(5), Slot::PolylineVy(0)] {
+            let b = with(rotated(30.0, true), &[(slot, "幅")]);
+            let lock = b.lock(Kind::Polyline, radius).expect("表示だけ");
+            assert_eq!(lock.badge(), "← 頂点の式から");
+        }
+        let free = with(Placement::at(Point2::ORIGIN), &[]);
+        assert_eq!(free.lock(Kind::Polyline, radius), None);
     }
 
     /// 束縛できない項目（閉じ・反転）は、ほかのスロットが束縛されていても編集できる。
@@ -1051,5 +1108,51 @@ mod tests {
             shorten(&"い".repeat(EXPR_MAX_CHARS + 1)).chars().count(),
             EXPR_MAX_CHARS
         );
+    }
+
+    /// グリップごとの対応。値の変わらないグリップは残る。
+    #[test]
+    fn each_grip_is_hidden_only_when_it_would_change_a_bound_value() {
+        use cad_core::geom::PolyVertex;
+        let free = |geom: &Geometry, bound: &[Slot]| -> Vec<Handle> {
+            let all = crate::grips::grips_of(geom).into_iter().map(|(h, _)| h);
+            all.filter(|h| !grip_is_bound(geom, *h, bound)).collect()
+        };
+        let circle = Geometry::Circle(Circle::new(Point2::ORIGIN, 5.0));
+        assert_eq!(free(&circle, &[]).len(), 5);
+        assert_eq!(free(&circle, &[Slot::CircleR]), []);
+        let quadrants = [0, 1, 2, 3].map(Handle::CircleQuadrant);
+        assert_eq!(
+            free(&circle, &[Slot::CircleCy]),
+            quadrants,
+            "半径は変えられる"
+        );
+        let arc = Geometry::Arc(Arc::new(Point2::ORIGIN, 5.0, 0.0, 1.0));
+        assert_eq!(free(&arc, &[Slot::ArcEnd]), []);
+
+        // 頂点 1 の Y が束縛された四角。頂点 1 と、その両側の辺だけが出ない。
+        let corners = [(0.0, 0.0), (9.0, 0.0), (9.0, 6.0), (0.0, 6.0)];
+        let corners = corners.map(|(x, y)| Point2::new(x, y));
+        let square = Geometry::Polyline(Polyline::new(corners.to_vec(), true));
+        use Handle::{Bulge, Edge, Vertex};
+        let bound = [Slot::PolylineVy(1)];
+        assert_eq!(
+            free(&square, &bound),
+            [Vertex(0), Vertex(2), Vertex(3), Edge(2), Edge(3)]
+        );
+        // 角丸の辺は、角の円弧の先の頂点も動かす。
+        let rounded = Polyline::rounded_rectangle(corners[0], corners[2], 1.0).expect("作れる");
+        let far = rounded::moved_with_edge(&rounded, 0)
+            .into_iter()
+            .find(|i| *i > 1)
+            .and_then(|i| u32::try_from(i).ok())
+            .expect("先の頂点");
+        let rounded = Geometry::Polyline(rounded);
+        assert!(!free(&rounded, &[Slot::PolylineVx(far)]).contains(&Edge(0)));
+        // ふくらみは、頂点を動かさない。
+        let mut bent = Polyline::new(corners.to_vec(), false);
+        bent.vertices[0] = PolyVertex::new(corners[0], 0.5);
+        let bent = Geometry::Polyline(bent);
+        assert!(free(&bent, &bound).contains(&Bulge(0)));
     }
 }

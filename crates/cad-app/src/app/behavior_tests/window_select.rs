@@ -12,7 +12,7 @@ use super::grips::selected_line;
 use super::redo_ids::run;
 use super::{app, click, frame, hover, press, settle, CadApp, P1, P2, SCREEN};
 
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+pub(super) fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
     egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -22,19 +22,19 @@ fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
 }
 
 /// `from` で押し、**次のフレームでは `to`** にいて、その次で離す。
-fn flick(h: &mut Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) {
+pub(super) fn flick(h: &mut Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) {
     frame(h, [egui::Event::PointerMoved(from), button(from, true)]);
     frame(h, [egui::Event::PointerMoved(to)]);
     frame(h, [button(to, false)]);
     settle(h);
 }
 
-fn selected(h: &Harness<'_, CadApp>) -> Vec<EntityId> {
+pub(super) fn selected(h: &Harness<'_, CadApp>) -> Vec<EntityId> {
     h.state().session.selection.to_vec()
 }
 
 /// 横の線を 3 本。上から 30px ずつ、`P1` のすぐ右下に置く。
-fn three_lines() -> (Harness<'static, CadApp>, Vec<EntityId>) {
+pub(super) fn three_lines() -> (Harness<'static, CadApp>, Vec<EntityId>) {
     let mut h = app();
     hover(&mut h, P1);
     let app = h.state_mut();
@@ -56,7 +56,7 @@ fn screen(h: &Harness<'_, CadApp>, p: Point2) -> egui::Pos2 {
 }
 
 /// 線 `id` のまん中。
-fn middle(h: &Harness<'_, CadApp>, id: EntityId) -> egui::Pos2 {
+pub(super) fn middle(h: &Harness<'_, CadApp>, id: EntityId) -> egui::Pos2 {
     match h.state().doc.entities().get(id).unwrap().geom {
         Geometry::Line(line) => screen(h, line.a.lerp(line.b, 0.5)),
         _ => unreachable!(),
@@ -64,7 +64,7 @@ fn middle(h: &Harness<'_, CadApp>, id: EntityId) -> egui::Pos2 {
 }
 
 /// `from` から `to` への選択の矩形が、画面に出ているか。
-fn window_is_shown(h: &Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) -> bool {
+pub(super) fn window_is_shown(h: &Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) -> bool {
     let window = egui::Rect::from_two_pos(from, to);
     let shapes = &h.output().shapes;
     let is_window = |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if r.rect == window);
@@ -213,7 +213,7 @@ fn clicks_are_not_lost_in_a_slow_frame() {
 }
 
 /// 3 本とも入る囲みの、始点と終点。
-fn around(h: &Harness<'_, CadApp>, ids: &[EntityId]) -> (egui::Pos2, egui::Pos2) {
+pub(super) fn around(h: &Harness<'_, CadApp>, ids: &[EntityId]) -> (egui::Pos2, egui::Pos2) {
     let margin = egui::vec2(75.0, 15.0);
     (middle(h, ids[0]) - margin, middle(h, ids[2]) + margin)
 }

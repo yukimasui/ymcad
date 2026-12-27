@@ -711,12 +711,15 @@ fn dependency_order<'a>(
 /// レイヤ名 → ID。テーブルに無い名前は最初に使われた順に作る。
 struct LayerMap {
     ids: HashMap<String, LayerId>,
+    /// 凍結したレイヤ。
+    frozen: HashSet<LayerId>,
 }
 
 impl LayerMap {
     fn new(doc: &mut Document, records: &[LayerRecord], looks: &mut Looks) -> Result<Self> {
         let mut map = Self {
             ids: HashMap::from([("0".to_owned(), LayerId::ZERO)]),
+            frozen: HashSet::new(),
         };
         // 同じ名前のレコードが 2 つあれば 1 つのレイヤにまとめ、属性は後のものにする。
         for rec in records {
@@ -728,6 +731,11 @@ impl LayerMap {
                 .locked(rec.locked)
                 .linetype(looks.count_layer(rec));
             doc.apply(Box::new(props))?;
+            if rec.frozen {
+                map.frozen.insert(id);
+            } else {
+                map.frozen.remove(&id);
+            }
         }
         Ok(map)
     }
@@ -763,6 +771,8 @@ struct Converter<'a> {
     placements: &'a Placements,
     /// 図形のレイヤと、その色（[`Parsed::layer_names`] の順）。
     layers: &'a [(LayerId, AciColor)],
+    /// 凍結したレイヤ。
+    frozen: &'a HashSet<LayerId>,
     /// 展開しているいちばん内側の参照。展開の外では `None`。
     owner: Option<Owner>,
     limits: Limits,
@@ -924,12 +934,20 @@ impl Converter<'_> {
     }
 
     /// 図形のレイヤ（の番号）と色。展開しているあいだは、置いた側に従うぶんを、置いた側のものにする。
+    ///
+    /// 置いた側のレイヤが凍結なら、中身と属性は、どのレイヤのものでも隠れる。同じレイヤに入れて一緒に隠し、レイヤを
+    /// 表示したときに元の色で出るようにする（ADR-0080 決定 4）。
     fn look(&self, raw: &RawEntity) -> (usize, ColorSpec) {
         let Some(owner) = self.owner else {
             return (raw.layer, raw.color);
         };
         let is_on_zero = self.layers[raw.layer].0 == LayerId::ZERO;
-        let layer = if is_on_zero { owner.layer } else { raw.layer };
+        let is_frozen = self.frozen.contains(&self.layers[owner.layer].0);
+        let layer = if is_on_zero || is_frozen {
+            owner.layer
+        } else {
+            raw.layer
+        };
         let color = match raw.color {
             ColorSpec::Aci(_) => raw.color,
             // BYBLOCK。置いた側の色が、置いた側のレイヤの色のときは、中身も同じレイヤなら従ったままでよい。
@@ -942,6 +960,9 @@ impl Converter<'_> {
             // レイヤ 0 の中身の色は、DXF の決まりでは、置いた側のレイヤの色。ブロック参照では、相似に置いた
             // 隣のインスタンスと同じ色になるように、置いた側の色にする（ADR-0077）。
             ColorSpec::ByLayer if is_on_zero && !owner.is_picture => owner.color,
+            ColorSpec::ByLayer if !is_on_zero && layer != raw.layer => {
+                ColorSpec::Aci(self.layers[raw.layer].1)
+            }
             ColorSpec::ByLayer => ColorSpec::ByLayer,
         };
         (layer, color)
@@ -1287,6 +1308,7 @@ pub(super) fn build_document(parsed: Parsed, limits: Limits) -> Result<ReadRepor
         reaches: &reaches,
         placements: &placements,
         layers: &layer_ids,
+        frozen: &layers.frozen,
         owner: None,
         limits,
         log: &mut log,

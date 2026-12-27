@@ -6,7 +6,7 @@ use cad_core::command::{AddEntities, DefineComponent, ReplaceGeometries};
 use cad_core::component::{Instance, Placement};
 use cad_core::geom::tolerance::{eq_len, EPS_LEN};
 use cad_core::geom::{
-    Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline,
+    rounded, Arc, ArcSegment, Circle, Line, Point2, PolyVertex, Polyline, Segment, Vec2, Xline,
 };
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
@@ -815,11 +815,7 @@ fn naive(geom: &Geometry, handle: Handle, to: Point2) -> Option<Geometry> {
             Geometry::Polyline(Polyline::with_bulges(v, pl.closed))
         }
         (Geometry::Polyline(pl), Handle::Edge(i)) => {
-            let mut v = pl.vertices.clone();
-            let n = v.len();
-            v[i].point += to - from;
-            v[(i + 1) % n].point += to - from;
-            Geometry::Polyline(Polyline::with_bulges(v, pl.closed))
+            Geometry::Polyline(rounded::move_edge(pl, i, to - from)?)
         }
         (Geometry::Polyline(pl), Handle::Bulge(i)) => {
             let mut v = pl.vertices.clone();
@@ -865,8 +861,8 @@ fn arc_ends_meet(geom: &Geometry, handle: Handle, to: Point2, naive: Option<&Geo
 }
 
 /// `apply` が成功する ⇔ 素朴に作った形を実際の図面で `ReplaceGeometries` に渡して成功する
-/// （円弧の両端が重なる場合と 3 点が一直線の場合を除く。前者は図面が 1 周の円弧として受け付けて
-/// しまうので `apply` が意図して断り、後者は形が作れない）。成功したら図面の形は `apply` の結果。
+/// （円弧の両端が重なる・3 点が一直線・角丸の角どうしがぶつかる場合を除く。1 つ目は図面が 1 周の円弧として
+/// 受け付けてしまうので `apply` が意図して断り、ほかは素朴な形も作れない）。成功したら図面の形は `apply` の結果。
 ///
 /// 全種類の図形を混ぜ、乱数の行き先に、断られやすい点（他のグリップの位置・ほぼ重なる点・
 /// 中心・一直線上）を混ぜる。
@@ -899,7 +895,11 @@ fn apply_succeeds_exactly_when_replace_geometries_does() {
                     continue;
                 }
                 let Some(n) = n else {
-                    assert_eq!(ours, Err(GripError::Collinear), "{what}");
+                    let refusals = [GripError::Collinear, GripError::CornersMeet];
+                    assert!(
+                        refusals.iter().any(|e| ours.as_ref().err() == Some(e)),
+                        "{what}"
+                    );
                     arc_refusals += 1;
                     continue;
                 };
@@ -1066,7 +1066,7 @@ fn moving_a_shared_corner_keeps_the_rectangle_connected() {
     );
 }
 
-/// 種類が混ざった束は「点を動かす」。線分の端点と円の中心が重なっていれば、端点が動き、円は移動する。
+/// 種類が混ざった束は、それぞれの動きを並べる。線分の端点と円の中心が重なっていれば、端点が動き、円は移動する。
 #[test]
 fn a_mixed_group_moves_each_by_its_own_rule() {
     let mut doc = Document::new();
@@ -1079,7 +1079,7 @@ fn a_mixed_group_moves_each_by_its_own_rule() {
     );
     let group = hit(&grips, p(10.0, 0.0), 0.5).expect("当たる");
     assert_eq!(group.representative().id, ids[1], "代表は円の中心");
-    assert_eq!(group.label(), "点を動かす（2 個）");
+    assert_eq!(group.label(), "図形ごと移動・端点を動かす（2 個）");
     let moved = move_group(&doc, &group, p(10.0, 4.0)).expect("動かせる");
     assert_eq!(
         moved,
@@ -1334,41 +1334,6 @@ fn apply_group_succeeds_exactly_when_replace_geometries_does() {
         ok > 1000 && refused_by_doc > 50 && excluded > 50,
         "どの場合も十分に試した: ok {ok}, 図面が断った {refused_by_doc}, 円弧 {excluded}"
     );
-}
-
-/// 隣が円弧の直線の辺だけを「幅を変えると角がゆがむ」とみなす。隣は前後どちらでもよく、閉じた
-/// ポリラインでは最初と最後の区間も隣どうし。
-#[test]
-fn only_an_edge_beside_an_arc_bends_a_neighbor() {
-    let bends = |vertices: &[(f64, f64, f64)], closed| -> Vec<bool> {
-        let shape = Geometry::Polyline(arcs(vertices, closed));
-        let edges = 0..vertices.len();
-        edges
-            .map(|i| bends_a_neighbor(&shape, Handle::Edge(i)))
-            .collect()
-    };
-    let second = [
-        (0.0, 0.0, 0.0),
-        (4.0, 0.0, 0.5),
-        (6.0, 2.0, 0.0),
-        (6.0, 6.0, 0.0),
-    ];
-    assert_eq!(bends(&second, false), [true, false, true, false]);
-    assert_eq!(bends(&second, true), [true, false, true, false]);
-    let first = [
-        (0.0, 0.0, 0.5),
-        (4.0, 0.0, 0.0),
-        (4.0, 4.0, 0.0),
-        (0.0, 4.0, 0.0),
-    ];
-    assert_eq!(bends(&first, false), [false, true, false, false]);
-    assert_eq!(
-        bends(&first, true),
-        [false, true, false, true],
-        "最後の辺の隣"
-    );
-    let closed = Geometry::Polyline(arcs(&second, true));
-    assert!(!bends_a_neighbor(&closed, Handle::Vertex(1)), "頂点");
 }
 
 /// 座標が非数や無限大のグリップがあっても落ちず、近くのふつうのグリップを掴む。

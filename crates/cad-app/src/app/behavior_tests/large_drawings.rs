@@ -13,6 +13,7 @@
 
 use std::time::{Duration, Instant};
 
+use cad_core::command::CreateGroup;
 use cad_core::geom::Point2;
 use cad_core::{dxf, native, Document};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
@@ -418,6 +419,60 @@ fn table() {
                     "{total:>9.1} ms （{ui:>8.1} + {triangles:>6.1}） {what}、経過 {elapsed:.1}"
                 );
             }
+        }
+    }
+}
+
+/// 丸ごと選んだグループを、グリップで掴んで動かす 1 コマ。`MOVE` の途中と比べる。
+///
+/// ```sh
+/// cargo test --release -p cad-app -- --ignored --nocapture holding_a_group
+/// ```
+#[test]
+#[ignore = "測る道具。release で流す"]
+fn holding_a_group() {
+    for count in [2_000, 5_000, 10_000, 50_000] {
+        let mut h = app();
+        replace(&mut h, drawing(Contents::Lines, count, 158));
+        h.run_steps(10);
+        let app = h.state_mut();
+        let ids = app.doc.entities().ids().collect();
+        let group = CreateGroup::new("GROUP", "表", ids);
+        app.session.apply_external(Box::new(group), &mut app.doc);
+        select_all(&mut h);
+        settle(&mut h);
+        let mut t = Table(Vec::new());
+        t.each("選んだだけ", &mut h, |h, i| frame(h, moved(wander(i))));
+        let app = h.state();
+        let grips = app
+            .session
+            .grips(&app.doc, app.viewport.px_to_model_len(1.0));
+        let at = app.viewport.model_to_screen(grips[0].at);
+        t.each("乗せている", &mut h, |h, _| frame(h, moved(at)));
+        press_at(&mut h, at);
+        t.moment("掴んだ瞬間", &mut h, |h| {
+            frame(h, [button(at, PointerButton::Primary, false)]);
+        });
+        assert!(h.state().session.is_gripping());
+        t.each("掴んで動かす", &mut h, |h, i| {
+            frame(h, moved(wander(i + 1)));
+        });
+        press_at(&mut h, wander(9));
+        change(
+            &mut t,
+            "離した",
+            &mut h,
+            [button(wander(9), PointerButton::Primary, false)],
+        );
+        command(&mut h, "MOVE");
+        super::click(&mut h, wander(0));
+        t.each("MOVE の途中", &mut h, |h, i| {
+            frame(h, moved(wander(i + 1)));
+        });
+        println!("\n## グループ {count}");
+        for row in t.0 {
+            let total = row.ui + row.triangles;
+            println!("{total:>9.1} ms {}、経過 {:.1}", row.what, row.elapsed);
         }
     }
 }

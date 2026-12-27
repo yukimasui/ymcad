@@ -241,10 +241,15 @@ fn candidates_errors_and_hints_are_clear_everywhere() {
         for across in [0.0, 0.15, 0.35, 0.5, 0.65, 0.85, 1.0] {
             let cursor = inner.lerp_inside(egui::vec2(across, down)).round();
             hover(&mut h, cursor);
-            // エラーを出し、消える前に候補も出す（エラーだけ → 両方）。
+            // エラーだけ → 両方。打ち始めると前のエラーは消えるので、打ちかけの間に断られたことにする
+            // （パネルの操作など）。
             type_text(&mut h, "QQQ");
             for events in [key(egui::Key::Enter).to_vec(), text("S")] {
+                let is_typing = events.len() == 1;
                 frame(&mut h, events);
+                if is_typing {
+                    h.state_mut().session.cmdline.error("断りの文");
+                }
                 for _ in 0..3 {
                     h.step();
                     let what = format!("カーソル {cursor:?}");
@@ -298,6 +303,8 @@ fn nothing_beside_the_cursor_hides_under_a_panel() {
             assert_attached_is_clear(&h, cursor, &format!("{what}: 赤い文"));
             // `S` は、説明のいちばん長い候補が並ぶ。
             type_text(&mut h, "S");
+            h.state_mut().session.cmdline.error(REFUSED);
+            h.run_steps(2);
             let both = attached(&h).expect("出ている");
             assert!(both.suggestions && both.error, "前提: 候補と赤い文");
             let (inside, shown) = (canvas(&h).x_range(), both.area.rect.x_range());
@@ -346,6 +353,7 @@ fn nothing_beside_the_cursor_hides_under_a_panel() {
 fn attached_is_placed_with_the_size_of_its_new_content_in_the_same_frame() {
     let mut h = app_with_dynamic(true);
     hover(&mut h, P1);
+    const REFUSED: &str = "打ちかけの間に断られた";
     // (操作, イベント, 候補があるか, エラーがあるか)
     let steps = [
         ("S", text("S"), true, false),
@@ -354,10 +362,14 @@ fn attached_is_placed_with_the_size_of_its_new_content_in_the_same_frame() {
         ("SCA", text("CA"), true, false),
         ("SCAQ", text("Q"), false, false),
         ("SCAQ を確定", key(egui::Key::Enter).to_vec(), false, true),
-        ("エラーのうちに C", text("C"), true, true),
+        ("打ち直すとエラーは消える", text("C"), true, false),
+        (REFUSED, Vec::new(), true, true),
     ];
     let mut previous: Option<egui::Vec2> = None;
     for (what, events, suggestions, error) in steps {
+        if what == REFUSED {
+            h.state_mut().session.cmdline.error("断りの文");
+        }
         frame(&mut h, events);
         // 候補もエラーも、打った次のフレームの頭で変わる。
         h.step();

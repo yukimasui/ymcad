@@ -2,8 +2,9 @@
 //!
 //! 作図領域に重ねて出す。作図領域の大きさは変えないので図は動かず、境目で決めた行数も変わらない。
 
+use super::copy_number::answer_line;
 use super::history::{line_pitch, line_text, LINE_GAP, NOTICE_MARGIN};
-use super::CommandLine;
+use super::{CommandLine, LineKind};
 use crate::shortcuts;
 
 const ID: &str = "ymcad_full_history";
@@ -31,6 +32,12 @@ impl CommandLine {
         let full = &mut self.full_history;
         full.is_open = !full.is_open;
         full.opened = full.opened.wrapping_add(u32::from(full.is_open));
+    }
+
+    /// 全部見る窓が開いているか。
+    #[must_use]
+    pub fn is_full_history_open(&self) -> bool {
+        self.full_history.is_open
     }
 
     /// 閉じる。
@@ -85,7 +92,12 @@ impl CommandLine {
                         .max_height((size.y - pitch - LINE_GAP).max(pitch))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            for line in &self.history {
+                            for (i, line) in self.history.iter().enumerate() {
+                                if line.kind == LineKind::Answer {
+                                    let copied = &mut self.view.copied;
+                                    answer_line(ui, (i, line), pitch, false, copied);
+                                    continue;
+                                }
                                 let text = line_text(ui, line, pitch);
                                 ui.add(egui::Label::new(text).selectable(false));
                             }

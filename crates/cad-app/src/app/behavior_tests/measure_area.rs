@@ -262,6 +262,49 @@ fn a_building_can_be_taken_off_once_its_rooms_are_added() {
         .is_some_and(|a| a.ends_with(" 合計 16000")));
 }
 
+/// 中庭（建物を抜いて測る）と、建物の部屋を 1 つだけ足したとき、まだ足していない隣の部屋は引けない。
+#[test]
+fn a_room_not_added_yet_is_not_taken_off_with_its_neighbour() {
+    let rect = |a, b| Geometry::Polyline(Polyline::rectangle(a, b));
+    let yard = rect(p(100.0, 100.0), p(300.0, 200.0));
+    let house = rect(p(150.0, 130.0), p(250.0, 170.0));
+    let mut h = with([yard, house, wall(200.0, 130.0, 200.0, 170.0)]);
+    run(&mut h, "AA");
+    click_at(&mut h, p(120.0, 120.0));
+    click_at(&mut h, p(175.0, 150.0));
+    let told = answers(&h);
+    shift_click_at(&mut h, p(225.0, 150.0));
+    let error = errors(&h).pop();
+    assert_eq!(error.as_deref(), Some("ここは始めから抜いてあります"));
+    assert_eq!(answers(&h), told, "合計は減らない");
+    shift_click_at(&mut h, p(175.0, 150.0));
+    assert!(answers(&h)
+        .pop()
+        .is_some_and(|a| a.ends_with(" 合計 16000")));
+}
+
+/// 部屋を 1 つだけ足したときは、建物の輪郭ごとは引けない。足していない部屋の分まで減る。
+#[test]
+fn a_building_with_a_room_not_added_is_not_taken_off_whole() {
+    let rect = |a, b| Geometry::Polyline(Polyline::rectangle(a, b));
+    let yard = rect(p(100.0, 100.0), p(300.0, 200.0));
+    let house = rect(p(150.0, 130.0), p(250.0, 170.0));
+    let mut h = with([yard, house, wall(200.0, 130.0, 200.0, 170.0)]);
+    run(&mut h, "AA");
+    click_at(&mut h, p(120.0, 120.0));
+    click_at(&mut h, p(175.0, 150.0));
+    let told = answers(&h);
+    shift_click_at(&mut h, p(150.0, 140.0));
+    let error = errors(&h).pop();
+    assert!(error.is_some_and(|e| e.starts_with("足していない所も入っています")));
+    assert_eq!(answers(&h), told, "合計は減らない");
+    // もう 1 つの部屋も足せば引ける。
+    click_at(&mut h, p(225.0, 150.0));
+    shift_click_at(&mut h, p(150.0, 140.0));
+    let last = answers(&h).pop();
+    assert!(last.is_some_and(|a| a.ends_with(" 合計 16000")));
+}
+
 /// 原点から遠くても、中と輪郭で同じ部屋を 2 度足さない。壁が突き当たる所の丸めで、面積がわずかにずれる。
 #[test]
 fn a_room_far_from_the_origin_is_not_counted_twice() {
@@ -326,6 +369,14 @@ fn a_column_left_out_from_the_start_is_not_taken_off_again() {
         click_at(&mut h, at);
         let error = errors(&h).pop();
         assert_eq!(error.as_deref(), Some("ここは始めから抜いてあります"));
+        let shown_at = |h: &Harness<'_, CadApp>, later: f64| {
+            let app = h.state();
+            let now = h.ctx.input(|i| i.time) + later;
+            app.session.readout_at(app.cursor_model, &app.doc, now)
+        };
+        // 断った理由が赤く出ている間は、同じ文を並べない。消えたら、また出す。
+        assert_eq!(shown_at(&h, 0.0).as_deref(), Some("合計 9685.8407"));
+        assert_eq!(shown_at(&h, 60.0).as_deref(), Some(expected));
     }
     assert_eq!(answers(&h).len(), 1);
     click_at(&mut h, p(250.0, 150.0));
@@ -414,7 +465,8 @@ fn a_figure_is_measured_by_its_line() {
     assert_eq!(answers(&h).last().map(String::as_str), Some(cases[0].1));
 }
 
-/// 囲まれていない所は理由を言って、すき間に印を付ける。印は、次に測れたときか、終えたときに消える。
+/// 囲まれていない所は理由を言って、すき間に印を付ける。印は、次に測れたら消える。終えても残り、
+/// 何もしていないときの `Esc` か、次に測り始めたときに消える。
 #[test]
 fn an_open_room_shows_where_it_leaks() {
     let mut h = with([
@@ -437,6 +489,14 @@ fn an_open_room_shows_where_it_leaks() {
     click_at(&mut h, p(150.0, 150.0));
     assert!(is_marked(&h));
     press(&mut h, egui::Key::Escape);
+    assert!(is_marked(&h), "線を直しに行く目当てになる");
+    press(&mut h, egui::Key::Escape);
+    assert!(!is_marked(&h));
+    run(&mut h, "AA");
+    click_at(&mut h, p(150.0, 150.0));
+    press(&mut h, egui::Key::Enter);
+    assert!(is_marked(&h));
+    run(&mut h, "AA");
     assert!(!is_marked(&h));
 }
 

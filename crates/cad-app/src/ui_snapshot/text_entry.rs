@@ -75,6 +75,25 @@ fn ui_snapshot_text_entry() {
     }
 }
 
+/// 続けて置いているときに、コマンドの名前と同じ字を打ったところ。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_text_like_a_command() {
+    let mut h = harness();
+    let at = egui::pos2(400.0, 330.0);
+    hover(&mut h, at);
+    run(&mut h, "T");
+    click(&mut h, at);
+    run(&mut h, "居間");
+    let next = egui::pos2(500.0, 400.0);
+    hover(&mut h, next);
+    type_text(&mut h, "REC");
+    shot(&mut h, "text_command_a_before_the_place");
+    press(&mut h, egui::Key::Enter);
+    click(&mut h, next);
+    shot(&mut h, "text_command_b_in_the_field");
+}
+
 /// プロパティパネルの文字の項目。1 つ・中身を打っている途中・そろっていない 2 つ・コマンドの実行中。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]

@@ -563,6 +563,11 @@ pub fn is_too_large(inst: &Instance, defs: &DefinitionTable) -> bool {
     weight_of(inst, defs) > MAX_CONTENTS
 }
 
+/// `limit` を境目にすると、`inst` は枠だけになるか。
+pub(crate) fn is_framed(inst: &Instance, defs: &DefinitionTable, limit: &FrameLimit) -> bool {
+    limit.frames(inst.definition, weight_of(inst, defs))
+}
+
 /// `inst` を展開した図形の数。頂点の多い折れ線や長い文字は、そのぶん多く数える。[`MAX_CONTENTS`] を超えたら、
 /// そこで数えるのをやめる。
 #[must_use]

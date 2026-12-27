@@ -12,6 +12,7 @@
 
 use super::dimension::{DimKind, Field};
 use super::prompt::{self, Ask};
+use crate::session::CORNER_PROMPT;
 use crate::snap::SnapStatus;
 
 /// 操作 1 つ。キーを先に書いて目で拾いやすくする（`C 閉じる`）。
@@ -49,6 +50,8 @@ pub struct Stage {
     pub takes_side: bool,
     /// 相対座標・値をクリックで指すときの基準点がある（`Tool::last_point`）。
     pub has_base: bool,
+    /// いまのコマンドに基準点が無く、相対座標は前のコマンドの点から測る（`Session::relative_base`）。
+    pub borrows_base: bool,
     /// `Ctrl+Z` で 1 手戻れる（戻る手があり、キーが入力欄の文字に取られない。ADR-0052）。
     pub can_step_back: bool,
     /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
@@ -59,6 +62,8 @@ pub struct Stage {
     pub settles_typed: bool,
     /// 打ちかけの文字があると、`Esc` は文字だけを消す（`Session::escape_clears_typed`）。
     pub escape_clears: bool,
+    /// 打った言葉が、コマンドの名前でも図面の文字になる段階（`Tool::keeps_words_as_typed`）。
+    pub words_become_text: bool,
     /// 始めから入れてある文字を変えてあり、`Esc` はその文字に戻す（`CommandLine::offer_text`）。
     pub escape_restores: bool,
     /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
@@ -111,6 +116,8 @@ pub struct Assists {
     pub osnap: Option<SnapStatus>,
     /// グリッドへの吸い付き（F9）が入っていて、効く段階か。切のときは出さない（ふだんは使わない）。
     pub grid: bool,
+    /// 線を指しているのに、最近点がオフなので吸い付いていないか。`NEA` を教える。
+    pub beside_line: bool,
     /// 直交（F8）・極（F10）が効く段階（基準点のある点の指定）なら、その状態。
     pub tracking: Option<Tracking>,
 }
@@ -158,7 +165,9 @@ pub fn build(
     // 点やクリックで決める段階か（作図補助の状態を出すか）。
     let mut pointing = false;
 
-    if stage.selecting || p.ask == Ask::Select {
+    if prompt_text == CORNER_PROMPT {
+        items.push(Action::new("クリック", "囲む（左→右は窓、右→左は交差）"));
+    } else if stage.selecting || p.ask == Ask::Select {
         items.extend([
             Action::new("クリック", "選ぶ"),
             Action::new("左→右ドラッグ", "窓選択"),
@@ -198,6 +207,8 @@ pub fn build(
         // 相対座標は直前の点から数えるので、まだ無ければ（1 点目など）断られる。
         if stage.has_base {
             items.push(Action::new("@x,y", "相対"));
+        } else if stage.borrows_base {
+            items.push(Action::new("@x,y", "前の点から"));
         }
     } else {
         match &p.ask {
@@ -324,6 +335,15 @@ pub fn build(
     Actions { items, status }
 }
 
+impl Actions {
+    /// `Enter` で起きることを、`text` に書き換える。
+    pub fn tell_enter(&mut self, text: String) {
+        if let Some(enter) = self.items.iter_mut().find(|a| a.key == "Enter") {
+            enter.text = text;
+        }
+    }
+}
+
 /// 寸法入力の欄の操作（「数字 長さ」と `Tab`）。
 fn dimension_items(d: DimHint) -> Vec<Action> {
     let name = |f| d.kind.name(f);
@@ -387,6 +407,10 @@ fn status_items(a: Assists) -> Vec<Action> {
         };
         status.push(Action::new("F10", polar));
     }
+    // 線を指すたびに出入りするので、ほかの字が動かないように最後に足す。
+    if a.beside_line {
+        status.push(Action::new("NEA", "この線の上の点"));
+    }
     status
 }
 
@@ -413,17 +437,20 @@ mod tests {
         option_hints: &[],
         takes_side: false,
         has_base: true,
+        borrows_base: false,
         can_step_back: false,
         click_confirms: false,
         settles_typed: true,
         escape_clears: true,
         escape_restores: false,
+        words_become_text: false,
         esc: None,
     };
 
     const BOTH_ON: Assists = Assists {
         osnap: Some(SnapStatus::On),
         grid: false,
+        beside_line: false,
         tracking: Some(Tracking {
             ortho: false,
             polar: true,
@@ -768,6 +795,11 @@ mod tests {
         let of = |stage| build("挿入位置を指定:", stage, None, false, BOTH_ON);
         assert_eq!(keys(&of(Stage::default())), vec!["クリック", "x,y", "Esc"]);
         assert_eq!(keys(&of(POINT)), vec!["クリック", "x,y", "@x,y", "Esc"]);
+        let borrowing = of(Stage {
+            borrows_base: true,
+            ..Stage::default()
+        });
+        assert_eq!(find(&borrowing, "@x,y"), Some("前の点から"));
     }
 
     /// 2 行目の作図補助: 実際に効いている状態に合わせる（Shift の一時反転・直交の優先）。
@@ -776,6 +808,7 @@ mod tests {
         let shift = Assists {
             osnap: Some(SnapStatus::Off),
             grid: true,
+            beside_line: false,
             tracking: Some(Tracking {
                 ortho: true,
                 polar: true,
@@ -802,6 +835,7 @@ mod tests {
             Assists {
                 osnap: Some(SnapStatus::On),
                 grid: false,
+                beside_line: false,
                 tracking: None,
             },
         );
@@ -810,6 +844,7 @@ mod tests {
         let no_kinds = Assists {
             osnap: Some(SnapStatus::NoKinds),
             grid: false,
+            beside_line: false,
             tracking: None,
         };
         let a = build("基点を指定:", POINT, None, false, no_kinds);

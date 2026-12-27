@@ -183,7 +183,7 @@ impl Hover {
             tolerance: tolerance.to_bits(),
             stage: session.pick_stage(),
             selection: session.selection.revision(),
-            grips: session.grips_enabled(),
+            grips: session.grips_enabled(doc),
             shift,
         };
         // 点か図形かは、吸い付いている点と実行中のツールの状態でも決まる。

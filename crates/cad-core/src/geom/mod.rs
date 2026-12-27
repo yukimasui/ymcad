@@ -19,6 +19,7 @@ pub mod offset;
 pub mod point;
 pub mod polyline;
 pub mod region;
+pub mod rounded;
 pub mod segment;
 #[cfg(test)]
 pub(crate) mod test_util;

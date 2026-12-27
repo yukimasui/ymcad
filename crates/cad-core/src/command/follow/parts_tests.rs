@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use super::tests::{length, line, p};
 use super::*;
-use crate::command::{AddEntities, DefineComponent, MoveEntities, SetDefinitionContents};
+use crate::command::{
+    AddEntities, DefineComponent, EnterDefinitionEdit, ExitDefinitionEdit, MoveEntities,
+    SetDefinitionContents,
+};
 use crate::component::{shown_bbox, Instance, Placement, MAX_SHOWN};
 use crate::entity::Entity;
 use crate::layer::LayerId;
@@ -148,4 +151,34 @@ fn a_part_that_turns_into_a_frame_leaves_its_dimensions_alone() {
     assert_ne!(doc.frame_limit(), FrameLimit::default(), "枠になった");
     assert_eq!(doc.entities().get(on).unwrap().geom, dim);
     assert_eq!(left_behind.load(Ordering::Relaxed), 0);
+}
+
+/// 枠だけの部品の中を編集して終えても、枠の角に付けた寸法は動かず、置いていかれたとも言わない。全部の中身を
+/// 開いて比べない。
+#[test]
+fn leaving_a_frame_does_not_open_its_contents() {
+    let mut doc = Document::new();
+    let id = million(&mut doc);
+    let ten = (0..10).map(|n| put(id, p(0.0, f64::from(n) * 5_000_000.0)));
+    let heavy = define(&mut doc, "重い", ten.collect());
+    let part = add(&mut doc, vec![put(heavy, p(3.0, 4.0))])[0];
+    let entrance = (part, doc.entities().get(part).unwrap().clone());
+    let limit = doc.frame_limit();
+    let frame = shown_bbox(&entrance.1, doc.definitions(), doc.layers(), &limit).unwrap();
+    let dim = length(frame.min, frame.max, frame.min - Vec2::new(0.0, 20.0));
+    let on = add(&mut doc, vec![dim.clone()])[0];
+
+    let start = Instant::now();
+    doc.apply(Box::new(EnterDefinitionEdit::new("TEST", part)))
+        .unwrap();
+    let mut members: Vec<EntityId> = doc.entities().ids().collect();
+    let members = members.split_off(members.len() - 10);
+    let kept = (0..10).map(Some).collect();
+    let exit = ExitDefinitionEdit::new("TEST", entrance, members, kept);
+    let cmd = FollowDimensions::new(Box::new(exit));
+    let left_behind = cmd.left();
+    doc.apply(Box::new(cmd)).unwrap();
+    assert_eq!(doc.entities().get(on).unwrap().geom, dim);
+    assert_eq!(left_behind.load(Ordering::Relaxed), 0);
+    assert!(start.elapsed() < Duration::from_secs(2));
 }

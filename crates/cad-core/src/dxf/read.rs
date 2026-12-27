@@ -492,6 +492,8 @@ struct LayerRecord {
     /// 色（62）か状態（70）が読めないので、書いていないものとした。
     is_broken: bool,
     visible: bool,
+    /// 凍結（70 の 1）。`visible` にも入っている。
+    frozen: bool,
     locked: bool,
     /// 線種の名前（6）。`LTYPE` テーブルが後ろにあってもよいように、組み立てるときに線種へ直す。
     linetype: String,
@@ -565,6 +567,7 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Option<LayerRecord> {
         is_broken,
         // ymcad に凍結は無い。見えないことは同じ。
         visible: visible && !frozen,
+        frozen,
         locked,
         linetype,
         lineweight,

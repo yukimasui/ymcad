@@ -144,6 +144,12 @@ impl ContentField {
         })
     }
 
+    /// 確定できなかった理由。
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        self.note.as_ref().map(|(_, _, why)| why.as_str())
+    }
+
     /// 選択が `ids` でなくなっていたら、打ちかけの中身を元の選択に確定する。
     #[must_use]
     pub fn commit_if_left(

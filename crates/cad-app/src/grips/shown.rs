@@ -3,15 +3,16 @@
 //! 描く（`render::draw_grips`）のも掴む（[`super::hit`]）のも、ここで作った同じ一覧を使う。
 //! 別々に決めると、見えていない四角を掴んだり、見えている四角を掴めなかったりする。
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use cad_core::component::{self, FrameLimit};
+use cad_core::component::{self, FrameLimit, Slot};
 use cad_core::geom::{Aabb, Point2};
 use cad_core::{Document, EntityId, Geometry, GroupId};
 
 use super::{grips_of, Grip, Handle};
+use crate::properties_bind::grip_is_bound;
 use crate::selection::{self, Selection};
 
 /// 間引く間隔。拾い半径（グリップを掴める四角の一辺の半分）の何倍か。
@@ -60,15 +61,18 @@ fn rank(geom: &Geometry, handle: Handle) -> Rank {
     }
 }
 
-/// 選ばれている図形のグリップを、間引く前の順位つきで。`bound` は式の付いた図形で、グリップを出さない。
+/// 式（束縛）の付いた図形と、式で決まる値。
+pub type Bound = Vec<(EntityId, Vec<Slot>)>;
+
+/// 選ばれている図形のグリップを、間引く前の順位つきで。`bound` の値が変わるグリップは出さない。
 ///
 /// 選べる一員が全部選ばれているグループは、まとまりのグリップ 1 つ（[`Handle::Group`]）だけにする。
 /// 一員ごとの点を掴めると、寸法から寸法線だけが抜けるように、まとまりが崩れる。
-fn ranked(doc: &Document, selection: &Selection, bound: &[EntityId]) -> Vec<(Grip, Rank)> {
+fn ranked(doc: &Document, selection: &Selection, bound: &Bound) -> Vec<(Grip, Rank)> {
     let wholes = whole_groups(doc, selection, bound);
     let mut out = Vec::new();
     for id in selection.iter() {
-        if !selection::is_editable(doc, id) || bound.contains(&id) {
+        if !selection::is_editable(doc, id) {
             continue;
         }
         let Some(entity) = doc.entities().get(id) else {
@@ -80,18 +84,17 @@ fn ranked(doc: &Document, selection: &Selection, bound: &[EntityId]) -> Vec<(Gri
             out.push((Grip { id, handle, at }, Rank::Always));
             continue;
         }
+        let slots = bound.iter().find(|(b, _)| *b == id);
+        let slots = slots.map_or(&[][..], |(_, slots)| slots);
         let grips = grips_of(&entity.geom).into_iter();
+        let grips = grips.filter(|(handle, _)| !grip_is_bound(&entity.geom, *handle, slots));
         out.extend(grips.map(|(handle, at)| (Grip { id, handle, at }, rank(&entity.geom, handle))));
     }
     out
 }
 
 /// 選べる一員が全部選ばれていて、それが 2 個以上のグループと、グリップを置く位置。
-fn whole_groups(
-    doc: &Document,
-    selection: &Selection,
-    bound: &[EntityId],
-) -> BTreeMap<GroupId, Point2> {
+fn whole_groups(doc: &Document, selection: &Selection, bound: &Bound) -> BTreeMap<GroupId, Point2> {
     let wholes = selection::whole_groups_of(doc, selection);
     let mut selected: BTreeMap<GroupId, Vec<EntityId>> = BTreeMap::new();
     for id in selection
@@ -103,7 +106,7 @@ fn whole_groups(
             selected.entry(group).or_default().push(id);
         }
     }
-    selected.retain(|_, ids| ids.len() >= 2 && !ids.iter().any(|id| bound.contains(id)));
+    selected.retain(|_, ids| ids.len() >= 2 && !bound.iter().any(|(id, _)| ids.contains(id)));
     if selected.is_empty() {
         return BTreeMap::new();
     }
@@ -164,13 +167,24 @@ fn thinned(mut grips: Vec<(Grip, Rank)>, spacing: f64) -> Vec<Grip> {
     out
 }
 
+/// 描くための一覧。まとまりのグリップは一員の数だけ同じ所に重なっているので、1 つにする。
+#[must_use]
+pub fn one_per_group(grips: &[Grip]) -> Vec<Grip> {
+    let mut seen = BTreeSet::new();
+    let is_first = |g: &&Grip| match g.handle {
+        Handle::Group(group) => seen.insert(group),
+        _ => true,
+    };
+    grips.iter().filter(is_first).copied().collect()
+}
+
 /// 一覧を作ったときの状態。同じなら作り直さない。
 #[derive(Debug, PartialEq, Eq)]
 struct Key {
     revision: u64,
     selection: u64,
     spacing: u64,
-    bound: Vec<EntityId>,
+    bound: Bound,
 }
 
 /// 画面に出すグリップの一覧。
@@ -180,15 +194,33 @@ struct Key {
 #[derive(Debug, Default)]
 pub struct ShownGrips {
     last: RefCell<Option<(Key, Rc<[Grip]>)>>,
+    /// 図面と選択の版と、そのときの [`Self::count`]。
+    count: Cell<Option<(u64, u64, usize)>>,
 }
 
 impl ShownGrips {
+    /// 選択の数。丸ごと選ばれているグループは 1 つと数える。
+    pub fn count(&self, doc: &Document, selection: &Selection) -> usize {
+        let (revision, selected) = (doc.revision(), selection.revision());
+        if let Some((r, s, count)) = self.count.get() {
+            if (r, s) == (revision, selected) {
+                return count;
+            }
+        }
+        let wholes = selection::whole_groups_of(doc, selection);
+        let group = |id| doc.entities().get(id).and_then(|e| e.group);
+        let is_loose = |id: &EntityId| group(*id).is_none_or(|g| !wholes.contains(&g));
+        let count = wholes.len() + selection.iter().filter(is_loose).count();
+        self.count.set(Some((revision, selected, count)));
+        count
+    }
+
     /// 選ばれている図形の、画面に出すグリップ。`pick_tolerance` は拾い半径（モデル空間）。
     pub fn get(
         &self,
         doc: &Document,
         selection: &Selection,
-        bound: Vec<EntityId>,
+        bound: Bound,
         pick_tolerance: f64,
     ) -> Rc<[Grip]> {
         let spacing = pick_tolerance * SPACING;
@@ -210,6 +242,7 @@ impl ShownGrips {
     /// 図面を入れ替えた。前の図面の一覧を持ち続けないように捨てる。
     pub fn clear(&self) {
         self.last.replace(None);
+        self.count.set(None);
     }
 }
 
