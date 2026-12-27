@@ -40,7 +40,7 @@ fn answers(h: &Harness<'_, CadApp>) -> Vec<String> {
         .collect()
 }
 
-fn last_line(h: &Harness<'_, CadApp>) -> String {
+pub(super) fn last_line(h: &Harness<'_, CadApp>) -> String {
     let lines = h.state().session.cmdline.history();
     lines.last().expect("履歴がある").text.clone()
 }

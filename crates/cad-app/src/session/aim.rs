@@ -222,9 +222,11 @@ impl Session {
         })
     }
 
-    /// `Esc` がやめるもの。絞り込みも 2 点の中点も無ければ `None`（コマンドの中断）。
+    /// `Esc` がやめるもの。挟んだ ZOOM も絞り込みも 2 点の中点も無ければ `None`（コマンドの中断）。
     pub(super) fn aim_escape(&self) -> Option<&'static str> {
-        if self.snap_once().is_some() {
+        if self.paused.is_some() {
+            Some("元のコマンドに戻る")
+        } else if self.snap_once().is_some() {
             Some("絞り込みをやめる")
         } else {
             self.aim.is_between().then_some("2 点の中点をやめる")

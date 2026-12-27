@@ -422,7 +422,7 @@ struct RecentError {
 
 /// 寸法入力（Issue #20 段階 B）の状態。
 #[derive(Debug, Default)]
-struct DimensionInput {
+pub(crate) struct DimensionInput {
     /// フレームの最初の時点で、寸法入力に参加しているツールの基点。
     /// キー（Tab / Esc / Enter）の扱いを決めるのに使う。
     base: Option<Point2>,
@@ -771,6 +771,16 @@ impl CommandLine {
     /// 次の点へ進むツールがあるので、基点の変化だけでは足りない。
     pub fn reset_dimension(&mut self) {
         self.dim.state.reset();
+    }
+
+    /// 固定した長さ・角度を、ツールの基点ごと取り上げる（[`Self::restore_dimension`] で戻す）。
+    pub(crate) fn hold_dimension(&mut self) -> DimensionInput {
+        std::mem::take(&mut self.dim)
+    }
+
+    /// 取り上げておいた固定を戻す。
+    pub(crate) fn restore_dimension(&mut self, held: DimensionInput) {
+        self.dim = held;
     }
 
     /// このフレームで寸法入力の欄を扱うか（キーの扱いを決める）。

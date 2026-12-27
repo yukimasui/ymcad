@@ -171,6 +171,7 @@ mod recall;
 pub mod shape_menu;
 mod steps;
 mod typing;
+mod zoom_midway;
 
 pub use aim::AimChoice;
 pub use clipboard::Place;
@@ -285,6 +286,8 @@ pub struct Session {
     aim: aim::Aim,
     /// 最後に決めた点。コマンドが終わっても覚えておき、次のコマンドの 1 点目の `@` をここから測る。
     latest_point: Option<Point2>,
+    /// `'Z` を挟んでいる間、脇へ置いたコマンド。
+    paused: Option<zoom_midway::Paused>,
     /// クリップボードへ渡す分。
     exchange: clipboard::Exchange,
 }
@@ -333,6 +336,7 @@ impl Session {
             undo_in_field: None,
             aim: aim::Aim::default(),
             latest_point: None,
+            paused: None,
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
@@ -1061,6 +1065,9 @@ impl Session {
         cursor: Option<Point2>,
         doc: &Document,
     ) -> Result<Vec<Geometry>, String> {
+        if let Some(paused) = &self.paused {
+            return Ok(paused.preview(&self.ctx(doc)));
+        }
         let (Some(tool), Some(c)) = (self.tool.as_ref(), cursor) else {
             return Ok(Vec::new());
         };
@@ -1262,8 +1269,8 @@ impl Session {
         match submission {
             Submission::None => {}
             Submission::Cancel => {
-                if self.drop_aim() {
-                    // 次の 1 点の決め方だけをやめた。
+                if self.resume(doc) || self.drop_aim() {
+                    // 挟んだ ZOOM か、次の 1 点の決め方だけをやめた。
                 } else if self.tool.as_deref().is_some_and(|t| t.asks_option()) {
                     self.step_back(doc);
                 } else {
@@ -1368,6 +1375,7 @@ impl Session {
     /// 描きかけのうち、もう形になっている分があれば図面に残してから（[`Tool::keep_on_cancel`]）、
     /// [`Self::cancel`] する。
     fn interrupt(&mut self, doc: &mut Document) {
+        self.put_back_paused();
         self.cmdline.dismiss_error();
         let kept = self.tool.as_ref().and_then(|tool| {
             let (cmd, note) = tool.keep_on_cancel(&self.ctx(doc))?;
@@ -1401,7 +1409,8 @@ impl Session {
     #[must_use]
     pub fn has_drawn_to_keep(&self, doc: &Document) -> bool {
         let keeps = |tool: &dyn Tool| tool.keep_on_cancel(&self.ctx(doc)).is_some();
-        self.tool.as_deref().is_some_and(keeps)
+        let tool = self.paused.as_ref().map(zoom_midway::Paused::tool);
+        tool.or(self.tool.as_deref()).is_some_and(keeps)
     }
 
     /// 実行中コマンドを中断し、選択を解除する。
@@ -1410,6 +1419,7 @@ impl Session {
     /// 選択の解除は次の `Esc`（何も実行していないときの `Esc`）。リボンやコマンド名で別のコマンドを
     /// 始めたときも同じ経路で取り消すので、選択を残したまま MOVE などへ移れる。
     pub fn cancel(&mut self) {
+        self.put_back_paused();
         let gripping = self.is_gripping();
         self.stop_tool();
         if !gripping {
@@ -1468,7 +1478,7 @@ impl Session {
                 return;
             }
             // `U` は最後のクリック・矩形 1 回ぶんを戻す（Ctrl+Z と同じ）。
-            if self.handle_step_word(text, doc) || self.refuse_zoom_midway(text) {
+            if self.handle_step_word(text, doc) || self.handle_zoom_word(text) {
                 return;
             }
             self.cmdline
@@ -1476,7 +1486,8 @@ impl Session {
             return;
         }
 
-        if self.handle_aim_text(text, doc) {
+        // 点の決め方の途中でも、グリップを掴んでいても、見る範囲だけは変えられる。
+        if self.handle_transparent(text) || self.handle_aim_text(text, doc) {
             return;
         }
 
@@ -1497,7 +1508,7 @@ impl Session {
             // 生の文字列を待っている段階（上）では、名前や式の 1 文字なので奪わない。
             if self.handle_step_word(text, doc)
                 || self.note_already_selected(text)
-                || self.refuse_zoom_midway(text)
+                || self.handle_zoom_word(text)
             {
                 return;
             }
@@ -1825,6 +1836,7 @@ impl Session {
 
     /// コマンド名からツールを起動する。
     fn start(&mut self, name: &str, doc: &mut Document) {
+        let name = zoom_midway::as_command(name).unwrap_or(name);
         if let Some(cmd) = tools::immediate(name) {
             self.run_immediate(cmd, doc);
             // 一覧は、途中で見るだけのもの。空の `Enter` で繰り返すのは、その前のコマンド。
@@ -2278,6 +2290,7 @@ impl Session {
         }
         if self.tool.is_none() {
             self.end_tool();
+            self.resume(doc);
         }
         if !was_typing && self.text_entry().is_some() {
             self.entries_opened += 1;

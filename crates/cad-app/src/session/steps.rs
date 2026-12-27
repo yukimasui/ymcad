@@ -115,7 +115,11 @@ impl Session {
     /// Undo の履歴に残らない操作で、版番号だけが `before` から進んだ。直前の手（`Esc` で捨てた文字も）の
     /// 後の図面のままなら、そのことが分かるようにする。
     pub(super) fn follow_revision(&mut self, before: u64, doc: &Document) {
-        for steps in [&mut self.steps, &mut self.discarded] {
+        let paused = self.paused.as_mut().map(|p| &mut p.steps);
+        for steps in [&mut self.steps, &mut self.discarded]
+            .into_iter()
+            .chain(paused)
+        {
             if let Some(last) = steps.last_mut().filter(|s| s.after == before) {
                 last.after = doc.revision();
             }
@@ -209,6 +213,9 @@ impl Session {
             return;
         }
         let Some(step) = self.steps.pop() else {
+            if self.resume(doc) {
+                return;
+            }
             self.stop_tool();
             return;
         };
