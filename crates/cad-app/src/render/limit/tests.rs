@@ -146,7 +146,9 @@ fn estimates_are_not_too_small() {
         ),
     ];
     let ctx = egui::Context::default();
-    let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    // 使わないまま捨てると、最適化しないビルドの egui が止める。
+    output.textures_delta.clear();
     for shape in shapes {
         let estimate = Amount::of(&shape);
         let made = ctx.tessellate(vec![clipped(shape.clone())], 1.0);
