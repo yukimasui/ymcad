@@ -16,10 +16,11 @@
 //! （その定義を指す [`InsertInstance`]、そのインスタンスを指す [`SetInstanceOverride`] など）の
 //! 参照が壊れる。
 
-use super::{Command, Created, EditCtx, Redefined};
+use super::{Command, Created, EditCtx, Redefined, Returned, Since};
 use std::collections::BTreeMap;
 
 use crate::component::{self, Binding, Definition, DefinitionId, Instance, ParamDecl, Placement};
+use crate::dimension::Dimension;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::Point2;
@@ -93,13 +94,22 @@ impl Command for DefineComponent {
 #[derive(Debug)]
 pub struct SetDefinitionContents {
     name: &'static str,
-    target: DefinitionId,
-    origin: Point2,
-    contents: Vec<Entity>,
+    changes: Vec<DefinitionContents>,
+    /// Undo 用に控えた、差し替え前の中身。`changes` と同じ順。
+    previous: Vec<DefinitionContents>,
+}
+
+/// 定義 1 つに入れる中身。
+#[derive(Debug, Clone)]
+pub struct DefinitionContents {
+    /// 中身を差し替える定義。
+    pub target: DefinitionId,
+    /// 基点。
+    pub origin: Point2,
+    /// 中身。
+    pub entities: Vec<Entity>,
     /// 座標への束縛。**中身と必ず一緒に持ち替える**（添字がずれるため）。
-    bindings: Vec<Binding>,
-    /// Undo 用に控えた差し替え前の基点・中身・束縛。
-    previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
+    pub bindings: Vec<Binding>,
 }
 
 impl SetDefinitionContents {
@@ -126,34 +136,44 @@ impl SetDefinitionContents {
         contents: Vec<Entity>,
         bindings: Vec<Binding>,
     ) -> Self {
-        Self {
-            name,
+        let change = DefinitionContents {
             target,
             origin,
-            contents,
+            entities: contents,
             bindings,
-            previous: None,
+        };
+        Self::all(name, vec![change])
+    }
+
+    /// 定義をいくつもまとめて差し替える。
+    ///
+    /// ファイルを読むときは、1 つずつ差し替えずにこちらを使う。循環の検査は参照先を全部たどるので、
+    /// 1 つずつだと、入れ子の段数や並べた数の 2 乗の時間がかかる。こちらは最後に 1 回だけ調べる。
+    #[must_use]
+    pub fn all(name: &'static str, changes: Vec<DefinitionContents>) -> Self {
+        Self {
+            name,
+            changes,
+            previous: Vec::new(),
         }
     }
 }
 
 impl Command for SetDefinitionContents {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let previous = ctx.replace_definition_contents(
-            self.target,
-            self.origin,
-            self.contents.clone(),
-            self.bindings.clone(),
-        )?;
-        self.previous = Some(previous);
+        self.previous = ctx.replace_all_definition_contents(self.changes.clone())?;
         Ok(())
     }
 
     fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
-        let Some(previous) = self.previous.take() else {
-            return Ok(());
-        };
-        ctx.restore_definition_contents(self.target, previous)
+        // 同じ定義が 2 度あっても、最初の中身に戻るように、逆の順に戻す。
+        while let Some(previous) = self.previous.pop() {
+            ctx.restore_definition_contents(
+                previous.target,
+                (previous.origin, previous.entities, previous.bindings),
+            )?;
+        }
+        Ok(())
     }
 
     fn name(&self) -> &'static str {
@@ -161,10 +181,11 @@ impl Command for SetDefinitionContents {
     }
 
     fn redefines(&self) -> Vec<Redefined> {
-        vec![Redefined {
-            definition: self.target,
+        let changes = self.changes.iter().map(|change| Redefined {
+            definition: change.target,
             keeps_parts: false,
-        }]
+        });
+        changes.collect()
     }
 }
 
@@ -793,6 +814,8 @@ pub struct ExitDefinitionEdit {
     previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
     /// 初めて終えたときの現在レイヤ（[`Self::returning`]）。
     current_layer: Option<LayerId>,
+    /// 編集に入る前の寸法（[`Self::with_dimensions`]）。
+    dimensions: Vec<(EntityId, Dimension)>,
 }
 
 impl ExitDefinitionEdit {
@@ -816,7 +839,18 @@ impl ExitDefinitionEdit {
             removed: Vec::new(),
             previous: None,
             current_layer: None,
+            dimensions: Vec::new(),
         }
+    }
+
+    /// 編集に入る前の寸法を渡す。値を上書きした配置を入口にしたときに要る。
+    ///
+    /// 編集中に図面にあるのは既定の形なので、上書きした形を測っている寸法は、編集中には付いていけない。
+    /// 終えたときに、前の形と比べて合わせる。
+    #[must_use]
+    pub fn with_dimensions(mut self, dimensions: Vec<(EntityId, Dimension)>) -> Self {
+        self.dimensions = dimensions;
+        self
     }
 
     /// 編集していた定義と、入口のインスタンスの配置。
@@ -950,12 +984,31 @@ impl Command for ExitDefinitionEdit {
         };
         self.edited().map(change).into_iter().collect()
     }
+
+    /// 値を上書きしていない配置なら、置いてある中身の形と比べる。式の付いた所を動かしていると、式の値へ戻る。
+    fn returns(&self) -> Option<Returned<'_>> {
+        let (id, entity) = &self.entrance;
+        let Geometry::Instance(inst) = &entity.geom else {
+            return None;
+        };
+        let since = if inst.overrides.is_empty() {
+            Since::Members(&self.members)
+        } else {
+            Since::Removed(&self.dimensions)
+        };
+        Some(Returned {
+            id: *id,
+            before: &entity.geom,
+            since,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::component::DefinitionTable;
+    use crate::document::Document;
     use crate::entity::EntityStore;
     use crate::geom::tolerance::eq_len;
     use crate::geom::{Circle, Line};
@@ -1179,6 +1232,45 @@ mod tests {
     }
 
     // ---- SetDefinitionContents --------------------------------------------
+
+    /// まとめて差し替えるとき、1 つでも入れられなければ、どれも変えない。輪は、どこで閉じても見つける。
+    #[test]
+    fn contents_of_many_definitions_are_replaced_all_or_nothing() {
+        let mut d = Document::new();
+        let [a, b] = ["甲", "乙"].map(|name| {
+            let define = DefineComponent::new("TEST", name, Point2::ORIGIN, Vec::new());
+            d.apply(Box::new(define)).unwrap();
+            d.definitions().by_name(name).unwrap()
+        });
+        let holds = |target, inner| DefinitionContents {
+            target,
+            origin: Point2::ORIGIN,
+            entities: vec![Entity::new(
+                Geometry::Instance(Instance::new(inner, Placement::at(Point2::ORIGIN))),
+                LayerId::ZERO,
+            )],
+            bindings: Vec::new(),
+        };
+        let sizes = |d: &Document| [a, b].map(|id| d.definitions().get(id).unwrap().entities.len());
+
+        let looped = SetDefinitionContents::all("TEST", vec![holds(a, b), holds(b, a)]);
+        let refused = d.apply(Box::new(looped));
+        assert!(matches!(refused, Err(CadError::DefinitionCycle { .. })));
+        assert_eq!(sizes(&d), [0, 0]);
+
+        // まだ中身の無い定義を先に参照していても、輪でなければ入る。
+        let empty = DefinitionContents {
+            entities: Vec::new(),
+            ..holds(b, a)
+        };
+        let fine = SetDefinitionContents::all("TEST", vec![holds(a, b), empty]);
+        d.apply(Box::new(fine)).unwrap();
+        assert_eq!(sizes(&d), [1, 0]);
+        d.undo().unwrap();
+        assert_eq!(sizes(&d), [0, 0]);
+        d.redo().unwrap();
+        assert_eq!(sizes(&d), [1, 0]);
+    }
 
     #[test]
     fn set_contents_replaces_and_undo_restores() {

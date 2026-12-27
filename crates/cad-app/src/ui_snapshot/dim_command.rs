@@ -113,3 +113,30 @@ fn ui_snapshot_dim_command() {
     press(&mut h, egui::Key::Enter);
     shot(&mut h, "dim_command_j_resized");
 }
+
+/// 狭い所の続く寸法。数字は、測っていない隣の上に乗らず、自分の範囲の上に上がる。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_dim_narrow_row() {
+    let mut h = plan();
+    run(&mut h, "D");
+    run(&mut h, "S");
+    run(&mut h, "50");
+    press(&mut h, egui::Key::Enter);
+    let above: &[f64] = &[0.0, 3640.0, 3760.0, 3880.0, 6370.0, 6490.0, 9100.0];
+    let below: &[f64] = &[
+        0.0, 150.0, 300.0, 450.0, 600.0, 3640.0, 3760.0, 4000.0, 9100.0,
+    ];
+    for (y, line_at, xs) in [(3640.0, 4200.0, above), (0.0, -600.0, below)] {
+        run(&mut h, "D");
+        run(&mut h, &format!("{},{y}", xs[0]));
+        run(&mut h, &format!("{},{y}", xs[1]));
+        run(&mut h, &format!("{},{line_at}", xs[1]));
+        for x in &xs[2..] {
+            run(&mut h, &format!("{x},{y}"));
+        }
+        press(&mut h, egui::Key::Enter);
+    }
+    press(&mut h, egui::Key::Escape);
+    shot(&mut h, "dim_command_k_narrow_row");
+}

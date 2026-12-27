@@ -64,7 +64,8 @@ pub enum DimKind {
     /// 「半径」の 1 欄だけ（円の四分点のグリップ。Issue #30 段階 2）。角度は半径に意味が無いので
     /// 出さず、`Tab` でも移らない（`Tab` は半径を固定するだけ）。
     Radius,
-    /// 「距離」の 1 欄だけ（OFFSET）。点ではなく値だけを決める（`Tool::takes_distance`）。
+    /// 「距離」の 1 欄だけ。OFFSET など、点ではなく値だけを決める段階（`Tool::takes_distance`）と、決まった向きに
+    /// だけ動く点（`Tool::moves_along`）。
     Distance,
     /// 「高さ」の 1 欄だけ（傾いた矩形）。[`Self::Distance`] と同じく、値だけを決める。
     Rise,

@@ -2,7 +2,7 @@
 
 use super::rework::{Change, Rework};
 use super::{Command, Created, EditCtx};
-use crate::component::{shown_parts, DefinitionTable};
+use crate::component::{shown_parts, DefinitionTable, FrameLimit};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, EntityStore, Geometry};
 use crate::error::{CadError, Result};
@@ -30,9 +30,14 @@ impl CutEdges {
     }
 
     fn collect(entities: &EntityStore, layers: &LayerTable, defs: &DefinitionTable) -> Self {
+        let limit = FrameLimit::of(entities.iter().map(|(_, e)| e), defs, layers);
         let mut parts = Vec::with_capacity(entities.len());
         for (id, entity) in entities.iter() {
-            for part in shown_parts(entity, defs, layers) {
+            for part in shown_parts(entity, defs, layers, &limit) {
+                // 多すぎる中身の代わりの枠も、図面にある線ではない（ADR-0093）。
+                if part.is_frame {
+                    continue;
+                }
                 // 文字・寸法・塗りを境目にしない。字の線や寸法補助線、塗りの下に隠れた縁で切れると、
                 // 何で切れたのか分からない。
                 if matches!(

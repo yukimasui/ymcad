@@ -189,3 +189,18 @@ fn a_group_is_not_bundled_with_what_happens_to_overlap() {
     selection.remove(ids[4]);
     assert_eq!(held(&doc, &selection), [ids[3], ids[2]], "後から作ったほう");
 }
+
+/// 画面で短い辺では、途中のグリップを出さない（Issue #87）。拾い半径は 6px。頂点だけが残り、当てやすい。
+#[test]
+fn short_edges_have_no_grip_in_the_middle() {
+    let edges = |side: f64| {
+        let square = Polyline::rectangle(p(0.0, 0.0), p(side, side));
+        let (doc, ids) = drawing(vec![Geometry::Polyline(square)]);
+        let shown = shown(&doc, &select(&ids), 6.0);
+        let edges = shown.iter().filter(|g| matches!(g.handle, Handle::Edge(_)));
+        (edges.count(), shown.len())
+    };
+    assert_eq!(edges(24.0), (0, 4));
+    assert_eq!(edges(47.0), (0, 4), "頂点と 24px も離れない");
+    assert_eq!(edges(49.0), (4, 8));
+}

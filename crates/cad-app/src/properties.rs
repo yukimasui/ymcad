@@ -23,9 +23,10 @@ use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, EntityId, Geometry, LayerId};
 
 use crate::hatch_patterns::HatchPattern;
-use crate::properties_edit::{display_value, Field, Toggle};
+use crate::properties_edit::{display_value, Field, Toggle, MIXED_VALUE};
 use crate::selection::Selection;
 use crate::selection_totals::{area_of, Totals};
+use crate::unseen;
 
 /// 何も選んでいないときの案内。
 pub const EMPTY_NOTE: &str = "図形を選ぶと、ここに値が出ます";
@@ -132,7 +133,9 @@ impl Item {
         write: fn(f64) -> String,
     ) -> Self {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
-        let value = if field == Field::TextWrapWidth {
+        let value = if v == MIXED_VALUE {
+            MIXED_LAYER.to_owned()
+        } else if field == Field::TextWrapWidth {
             fmt_wrap(v, write)
         } else if field == Field::DimDecimals {
             format!("{v:.0}")
@@ -347,6 +350,9 @@ pub fn items_with(geom: &Geometry, defs: &DefinitionTable, write: fn(f64) -> Str
             });
             if let Some(arcs) = arcs_text(radii) {
                 v.push(Item::new("円弧の区間", arcs));
+            }
+            if display_value(geom, F::CornerRadius).is_some() {
+                v.push(num("角の半径", F::CornerRadius));
             }
             // 閉じた形になるときだけ変えられる（PLINE の「閉じる」と同じ約束）。
             v.push(if p.can_close() {
@@ -633,6 +639,8 @@ impl SummaryCache {
 pub struct ItemsCache {
     key: Option<(u64, EntityId)>,
     items: Vec<Item>,
+    /// 枠だけの部品なら、その説明。
+    about_frame: Option<String>,
     /// 作り直した回数。
     #[cfg(test)]
     recomputed: usize,
@@ -644,6 +652,9 @@ impl ItemsCache {
         let key = (doc.revision(), id);
         if self.key != Some(key) {
             self.items = items(geom, doc.definitions());
+            let part = doc.entities().get(id);
+            let part = part.filter(|e| matches!(e.geom, Geometry::Instance(_)));
+            self.about_frame = part.and_then(|e| unseen::about_frame(doc, e, &doc.frame_limit()));
             self.key = Some(key);
             #[cfg(test)]
             {
@@ -651,6 +662,12 @@ impl ItemsCache {
             }
         }
         &self.items
+    }
+
+    /// 最後の [`Self::get`] の図形が、枠だけの部品なら、その説明。
+    #[must_use]
+    pub fn about_frame(&self) -> Option<&str> {
+        self.about_frame.as_deref()
     }
 
     /// これまでに作り直した回数（テスト用）。

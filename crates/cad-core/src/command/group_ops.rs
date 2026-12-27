@@ -195,6 +195,33 @@ impl ExplodeEntities {
         self.created.ids()
     }
 
+    /// 分解すると図形が多すぎるなら断る（ADR-0093）。
+    ///
+    /// 多すぎる部品は、展開した形の代わりに枠が返る。枠に分解すると、中身が消える。1 つずつは多すぎなくても、
+    /// 一度に全部を分解すると、メモリが足りなくなることがある。
+    fn refuse_too_many(&self, ctx: &EditCtx<'_>) -> Result<()> {
+        let mut all: usize = 0;
+        for entity in self.targets.iter().filter_map(|id| ctx.entities().get(*id)) {
+            let Geometry::Instance(i) = &entity.geom else {
+                continue;
+            };
+            let weight = component::weight_of(i, ctx.definitions());
+            if weight > component::MAX_CONTENTS {
+                return Err(CadError::NotEditable(
+                    "中身が多すぎて分解できない部品があります。\
+                     中へ入って編集（EDITCOMP）すれば、内側の部品から分解できます",
+                ));
+            }
+            all = all.saturating_add(weight);
+        }
+        if all > component::MAX_SHOWN {
+            return Err(CadError::NotEditable(
+                "選んだ部品の中身が、合わせて多すぎます。何回かに分けて分解してください",
+            ));
+        }
+        Ok(())
+    }
+
     /// 分解した結果の図形。分解できないものは空を返す。
     fn pieces(entity: &Entity, defs: &DefinitionTable) -> Vec<Entity> {
         match &entity.geom {
@@ -279,6 +306,7 @@ impl Command for ExplodeEntities {
     fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
         // Redo で再実行されるので毎回作り直す。
         self.removed.clear();
+        self.refuse_too_many(ctx)?;
 
         for id in &self.targets {
             // `?` で早期リターンすると、それまでに分解した分が残ってしまう。

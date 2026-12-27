@@ -126,6 +126,14 @@ pub enum StepOutcome {
     ///
     /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// [`Self::ApplyAndRemember`] に加えて、適用できたら、できなかった `left` だけを選んだままにし（空なら選択は
+    /// 変えない）、`note` を知らせる（警告の色。OFFSET）。
+    ApplyRememberAndLeave {
+        command: Box<dyn Command>,
+        settings: ToolSettings,
+        left: Vec<EntityId>,
+        note: String,
+    },
     /// [`Self::ApplyAndTell`] に加えて、適用できたら設定も覚える（ARRAY）。
     ApplyRememberAndFinish(Box<dyn Command>, ToolSettings, String),
     /// コマンドを適用して終了し、適用できたら 1 行知らせて、増えた図形を選ぶ（貼り付け）。
@@ -212,6 +220,8 @@ pub struct ToolCtx<'a> {
     pub offsets: &'a offset::OffsetCache,
     /// BREAK の、最後に求めた形。
     pub breaks: &'a break_at::BreakCache,
+    /// 部品を枠だけで見せる境目の控え。
+    pub frames: &'a dimension::FrameCache,
     /// カーソルの所の、囲まれた所（[`Tool::region_asked`]）。
     pub enclosed: &'a Enclosed,
     /// `Shift` を押しているか。
@@ -386,6 +396,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 次の点が、寸法入力の基点を通る決まった向き（長さ 1）の線の上にだけあるなら、その向き。カーソルの位置は、
+    /// 仮の形・欄の値・クリックのどれでも、その線に下ろした足にする（角を丸めた形の辺のグリップ）。
+    fn moves_along(&self) -> Option<Vec2> {
+        None
+    }
+
     /// 直交モード（F8）・極トラッキング（F10）の基準点（ADR-0038）。
     ///
     /// 既定は寸法入力の基点、無ければ直前の点。寸法入力に参加しない
@@ -394,6 +410,13 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// （RECTANGLE の対角は水平・垂直にすると面積 0 になり、必ず断られる）。
     fn tracking_base(&self) -> Option<Point2> {
         self.dimension_base().or_else(|| self.last_point())
+    }
+
+    /// 指した点のうち、ここからの**長さだけ**を使う段階なら、その始まり（円の半径の中心など）。
+    ///
+    /// 向きは結果に効かないので、グリッドに合わせるときは、点でなくこの長さを間隔の倍数にする（ADR-0072）。
+    fn length_from(&self, _to: Point2) -> Option<Point2> {
+        None
     }
 
     /// ツールが次の手のために覚えている図形（FILLET の 1 本目など）。
@@ -716,6 +739,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
     /// 引くたびに図面へ入る LINE は、やめても引いた分が残っているので要らない。
     fn keep_on_cancel(&self, _ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
+        None
+    }
+
+    /// 描きかけのうち、もう引き終えた分。既定は `None`。
+    ///
+    /// カーソルが作図領域の外にある間も出し、自動保存の控えにも入れる。図面にはまだ入っていない分を持つ
+    /// ツールだけが返す（POLYLINE）。
+    fn drawn(&self) -> Option<Geometry> {
         None
     }
 

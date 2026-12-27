@@ -106,6 +106,63 @@ mod tests {
         }
     }
 
+    /// ソースで `Command` に付けている名前は、打って使うコマンドか、表にあるものだけ。どちらでもない名前を付けると、
+    /// `UNDO` や断りの頭にそのまま出る。
+    #[test]
+    fn every_command_name_in_the_source_is_typed_or_labelled() {
+        /// 名前の文字列の直前にあるもの。
+        const HEADS: [&str; 6] = [
+            "::new(",
+            "::one(",
+            "::many(",
+            "&'static str {",
+            ": &str =",
+            "=> (",
+        ];
+        /// 同じ形で書くが、`Command` の名前ではないもの（ステータスバーの切り替え・スナップの種類・選択の言葉・環境変数）。
+        const OTHERS: [&str; 6] = ["DYN", "HINT", "OSNAP", "NEA", "ALL", "YMCAD_FRAME_STATS"];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs = vec![root.join("src"), root.join("../cad-core/src/command")];
+        let mut found = std::collections::BTreeSet::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).expect("読める") {
+                let path = entry.expect("読める").path();
+                let name = path.to_string_lossy().into_owned();
+                if name.contains("test") || name.contains("snapshot") {
+                    continue;
+                }
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("読める");
+                let text = text.split("\nmod tests {").next().unwrap_or_default();
+                let pieces: Vec<&str> = text.split('"').collect();
+                for pair in pieces.windows(2) {
+                    let before = pair[0].trim_end();
+                    let is_name = HEADS.iter().any(|head| before.ends_with(head));
+                    let is_upper = |c: char| c.is_ascii_uppercase() || c == '_';
+                    if is_name && pair[1].len() > 1 && pair[1].chars().all(is_upper) {
+                        found.insert(pair[1].to_owned());
+                    }
+                }
+            }
+        }
+        assert!(found.len() > 40, "前提: 見つけている {found:?}");
+        for internal in ["LAYER_ADD", "PROPERTIES", "GRIP", "ADDVERTEX"] {
+            assert!(found.contains(internal), "前提: {internal} {found:?}");
+        }
+        let is_known = |name: &String| {
+            crate::tools::COMMANDS
+                .iter()
+                .any(|c| c.name == name.as_str())
+                || display_name(name) != name
+                || OTHERS.contains(&name.as_str())
+        };
+        found.retain(|name| !is_known(name));
+        assert!(found.is_empty(), "表（LABELS）に足す: {found:?}");
+    }
+
     /// 図形が 1 本ある図面と、その選択。
     fn setup() -> (Session, Document, EntityId, LayerId) {
         let mut doc = Document::new();

@@ -1,6 +1,7 @@
 //! 編集中の図面を、編集を終えた形で書き出す。
 
-use cad_core::{Document, DocumentCopy};
+use cad_core::command::AddEntities;
+use cad_core::{Document, DocumentCopy, Entity};
 
 use super::{EditSession, Unfinished, EXIT_COMMAND};
 
@@ -16,6 +17,8 @@ use super::{EditSession, Unfinished, EXIT_COMMAND};
 pub struct ToSave {
     drawing: DocumentCopy,
     editing: Option<EditSession>,
+    /// 図面に足して書く、描きかけの図形。
+    drawn: Option<Entity>,
 }
 
 /// 書き出す図面。
@@ -43,13 +46,25 @@ impl ToSave {
         Self {
             drawing: doc.copy(),
             editing: editing.cloned(),
+            drawn: None,
         }
+    }
+
+    /// 描きかけの図形も、描き終えたものとして書く（自動保存だけ）。
+    #[must_use]
+    pub fn with_drawn(mut self, drawn: Option<Entity>) -> Self {
+        self.drawn = drawn;
+        self
     }
 
     /// 編集中なら、写しの上で編集を終える。終えられなければ、編集中の形のまま返す。
     #[must_use]
     pub fn finish(self) -> Finished {
         let mut doc = self.drawing.into_document();
+        if let Some(drawn) = self.drawn {
+            // 足せなくても、ほかの図形は書く。
+            let _ = doc.apply(Box::new(AddEntities::one("POLYLINE", drawn)));
+        }
         let edited = self.editing.map(|session| Edited {
             component: session.component(&doc).to_owned(),
             loose: session.finish(&mut doc).err(),

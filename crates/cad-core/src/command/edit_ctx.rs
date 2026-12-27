@@ -4,6 +4,7 @@ mod created;
 
 pub(crate) use created::Created;
 
+use crate::command::component_ops::DefinitionContents;
 use crate::component::{Binding, Definition, DefinitionId, DefinitionTable, ParamDecl};
 use crate::entity::{Entity, EntityId, EntityStore};
 use crate::error::{CadError, Result};
@@ -269,6 +270,53 @@ impl<'a> EditCtx<'a> {
         integrity::check_contents(Some(id), &entities, &bindings, self)?;
         self.definitions
             .replace_contents(id, origin, entities, bindings)
+    }
+
+    /// [`Self::replace_definition_contents`] を、いくつもの定義にまとめて行う。循環は、最後に 1 回だけ調べる。
+    ///
+    /// # Errors
+    ///
+    /// [`Self::replace_definition_contents`] と同じ。1 つでも入れられなければ、どれも変えない。
+    pub(crate) fn replace_all_definition_contents(
+        &mut self,
+        changes: Vec<DefinitionContents>,
+    ) -> Result<Vec<DefinitionContents>> {
+        // 1 つだけなら、図面の定義を全部見るより、その参照先だけをたどるほうが軽い。
+        let is_single = changes.len() == 1;
+        let mut previous = Vec::with_capacity(changes.len());
+        let mut replaced = Ok(());
+        for change in changes {
+            let entities = without_groups(change.entities);
+            let checked = is_single.then_some(change.target);
+            replaced = integrity::check_contents(checked, &entities, &change.bindings, self)
+                .and_then(|()| {
+                    let (id, origin) = (change.target, change.origin);
+                    self.definitions
+                        .replace_contents(id, origin, entities, change.bindings)
+                })
+                .map(|(origin, entities, bindings)| {
+                    previous.push(DefinitionContents {
+                        target: change.target,
+                        origin,
+                        entities,
+                        bindings,
+                    });
+                });
+            if replaced.is_err() {
+                break;
+            }
+        }
+        if replaced.is_ok() && !is_single {
+            replaced = integrity::check_no_cycles(self.definitions());
+        }
+        if let Err(why) = replaced {
+            while let Some(old) = previous.pop() {
+                let contents = (old.origin, old.entities, old.bindings);
+                self.restore_definition_contents(old.target, contents)?;
+            }
+            return Err(why);
+        }
+        Ok(previous)
     }
 
     /// 差し替える前の中身と束縛へ戻す。Undo で使う。直前まで図面にあったものなので確かめ直さない。

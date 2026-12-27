@@ -172,6 +172,7 @@ pub(super) struct Looks {
     recolored: usize,
     byblock: usize,
     layer_linetypes: usize,
+    broken_layers: usize,
     texts: [usize; TEXT_LOOKS.len()],
 }
 
@@ -188,6 +189,7 @@ impl Looks {
         let (linetype, is_replaced) = self.linetype_table.nearest(&layer.linetype);
         self.layer_linetypes += usize::from(is_replaced);
         self.recolored += usize::from(layer.is_recolored);
+        self.broken_layers += usize::from(layer.is_broken);
         let lineweight = effective_lineweight(layer.lineweight);
         self.layer_lineweights += usize::from(lineweight != DEFAULT_LINEWEIGHT);
         self.layers
@@ -263,6 +265,7 @@ impl Looks {
             ("1677 万色", self.recolored, "255 色のうち近い色"),
             ("ブロックに従う色", self.byblock, "レイヤの色"),
             ("レイヤの線種", self.layer_linetypes, "近い線種"),
+            ("読めないレイヤの色か状態", self.broken_layers, "既定のもの"),
         ];
         let replaced = replaced
             .into_iter()

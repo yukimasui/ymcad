@@ -13,6 +13,8 @@
 //! - `Esc` はコマンドラインが先に奪うので、メニューが閉じずに選択が消える
 //! - メニューの外のクリックは、閉じるのと同時に下の作図領域にも届き、選択や点の指定になる
 
+use cad_core::snap::SnapKind;
+
 use crate::cmdline::keys::DrawingKey;
 use crate::cmdline::options::{Act, Choice};
 use crate::render;
@@ -20,6 +22,7 @@ use crate::session::layers::LayerAct;
 use crate::session::shape_menu::{PathMenu, ShapeAct};
 use crate::session::AimChoice;
 use crate::shortcuts;
+use crate::snap::SnapOnce;
 
 /// 押した位置からこれより大きく動いたら右クリックとして扱わない [px]。
 ///
@@ -75,6 +78,8 @@ pub struct Situation<'a> {
     pub has_selection: bool,
     /// 直前に確定した点があるか。
     pub has_base: bool,
+    /// 直前の点はあるのに、接点が決まらない段階か（円の直径など）。
+    pub lacks_tangent: bool,
     /// レイヤの操作の対象の枚数。選んだ図形か、指したロック中の図形のレイヤ。
     pub layer_count: usize,
     /// 図形を選んだまま、その図形でない所で開いたか。指した所のレイヤに効くと思わせない。
@@ -272,11 +277,13 @@ fn layer_rows(now: &Situation<'_>) -> Vec<Row> {
 
 /// 点を聞かれている間の `Shift`+右クリックで出す、いまの段階の選択肢と、次の 1 点の決め方。
 fn aim_rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
+    let is_tangent = |choice| choice == AimChoice::Once(SnapOnce::Only(SnapKind::Tangent));
     let row = |choice: &AimChoice| Row {
         item: Item::Aim(*choice),
         label: choice.label().to_owned(),
         key: Some(choice.word().to_owned()),
-        enabled: now.has_base || !choice.needs_base(),
+        enabled: (now.has_base || !choice.needs_base())
+            && !(now.lacks_tangent && is_tangent(*choice)),
     };
     let mut groups = vec![choice_rows(now.choices)];
     groups.retain(|group| !group.is_empty());
@@ -572,6 +579,7 @@ mod tests {
         can_redo: true,
         has_selection: true,
         has_base: true,
+        lacks_tangent: false,
         layer_count: 1,
         is_away: false,
         on_locked: false,
@@ -694,6 +702,7 @@ mod tests {
             can_redo: false,
             has_selection: false,
             has_base: false,
+            lacks_tangent: false,
             layer_count: 0,
             is_away: false,
             on_locked: false,

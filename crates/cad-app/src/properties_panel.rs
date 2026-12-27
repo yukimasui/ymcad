@@ -54,7 +54,7 @@ use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_dimension;
 use crate::properties_edit::{
     display_value, edit_number, edit_toggle, loses_closing_arc, put_number, read_value,
-    same_on_screen, Field, Toggle, CLOSING_ARC_LOST,
+    same_on_screen, shared_value, Field, Toggle, CLOSING_ARC_LOST, MIXED_VALUE,
 };
 use crate::properties_narrow;
 use crate::properties_text::{self, ContentField, MIXED};
@@ -93,9 +93,6 @@ const SCALE_STEP: f64 = 0.01;
 /// 寸法の見た目の数字のドラッグの速さ [/px]。
 const PAPER_STEP: f64 = 0.05;
 
-/// 値がそろっていない数値の欄の値。欄には「（複数）」と出す。打てない値なので、どの値を打っても
-/// 「変わった」と分かり、ドラッグしても変わらない。
-const MIXED_VALUE: f64 = f64::MAX;
 /// 仮の形を出す図形の数の上限（たくさん選んでドラッグしても重くならないように）。
 const MAX_PREVIEWS: usize = 300;
 /// 文字だけを複数選んだときに、まとめて変えられる数値。
@@ -232,6 +229,14 @@ struct Note {
     key: Key,
     revision: u64,
     text: String,
+}
+
+/// 引くのを `Esc` でやめたか。`Response::drag_stopped` が真のフレームで見る。
+///
+/// egui は `Esc` で引くのをやめる。離したのではないので、ボタンは押したまま。`Esc` のキーはコマンドラインが
+/// 先に取っていることがあるので、キーでは見ない。
+pub fn is_drag_canceled(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.pointer.primary_down())
 }
 
 /// プロパティパネルの状態。
@@ -738,6 +743,9 @@ impl PropertiesPanel {
         let lock_of_item =
             |item: &properties::Item| item.editor.and_then(|e| lock_of(editor_key(e)));
         let items = self.items.get(doc, id, geom).to_vec();
+        if let Some(about) = self.items.about_frame() {
+            ui.add(egui::Label::new(about).wrap());
+        }
         let any_locked = items.iter().any(|item| lock_of_item(item).is_some());
         if any_locked || !vertex_rows.is_empty() {
             ui.colored_label(BOUND_COLOR, BOUND_NOTE);
@@ -807,7 +815,7 @@ impl PropertiesPanel {
                     ui.end_row();
                 }
             });
-        // 数値の欄があるときだけ（ポリラインはチェックボックスだけなので出さない）。
+        // 数値の欄があるときだけ（角を丸めていないポリラインは、チェックボックスだけ）。
         if has_number {
             ui.weak(EDIT_HINT);
         }
@@ -880,16 +888,12 @@ impl PropertiesPanel {
                         let entity = doc.entities().get(*id)?;
                         display_value(&entity.geom, field)
                     };
-                    let first = value_of(&id).unwrap_or(MIXED_VALUE);
-                    // 画面で同じに見える値は、そろっていると見る。
-                    let shown = fmt_num(first);
-                    let is_same = |v: f64| v == first || fmt_num(v) == shown;
-                    let is_common = target.others.iter().filter_map(value_of).all(is_same);
-                    let value = if is_common { first } else { MIXED_VALUE };
+                    let value = shared_value(ids.iter().filter_map(value_of));
+                    let value = value.unwrap_or(MIXED_VALUE);
                     ui.add(egui::Label::new(label).selectable(false));
                     let lock = lock_of(field);
                     if input.busy || lock.is_some() {
-                        let suffix = if is_common && field.is_angle() {
+                        let suffix = if value != MIXED_VALUE && field.is_angle() {
                             "°"
                         } else {
                             ""
@@ -1010,7 +1014,8 @@ impl PropertiesPanel {
         }
         let session = self.editing.filter(|e| mine(e));
         if response.drag_stopped() {
-            match session.and_then(|e| e.pending) {
+            let pending = session.and_then(|e| e.pending);
+            match pending.filter(|_| !is_drag_canceled(ui)) {
                 Some(p) => self.commit(target, field, p, commands),
                 None => self.end_edit(id, field),
             }
@@ -1090,7 +1095,8 @@ impl PropertiesPanel {
     /// 値を確定できなかった理由（項目の下に出しているもの）。
     #[must_use]
     pub fn reason(&self) -> Option<&str> {
-        self.note.as_ref().map(|n| n.text.as_str())
+        let note = self.note.as_ref().map(|n| n.text.as_str());
+        note.or_else(|| self.content.reason())
     }
 
     /// 直前の [`Self::show`] で押された、選択に残す種類を取り出す。

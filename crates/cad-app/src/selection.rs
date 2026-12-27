@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use cad_core::component::{self, DefinitionTable, ShownPart};
+use cad_core::component::{self, DefinitionTable, FrameLimit, ShownPart};
 use cad_core::geom::{intersect, Aabb, Hatch, Line, Point2, Polyline};
 use cad_core::{Dimension, Document, Entity, EntityId, Geometry, GroupId, Text};
 
@@ -183,8 +183,12 @@ fn is_selectable(doc: &Document, entity: &Entity) -> bool {
 }
 
 /// `entity` の見えている図形（[`component::shown_parts`]）。拾う・選ぶ判定は、これだけを相手にする。
-fn shown<'a>(doc: &Document, entity: &'a Entity) -> impl Iterator<Item = ShownPart<'a>> {
-    component::shown_parts(entity, doc.definitions(), doc.layers())
+fn shown<'a>(
+    doc: &Document,
+    entity: &'a Entity,
+    limit: &FrameLimit,
+) -> impl Iterator<Item = ShownPart<'a>> {
+    component::shown_parts(entity, doc.definitions(), doc.layers(), limit)
 }
 
 /// 図形が見えているか。ロックしているかは問わない。
@@ -244,7 +248,8 @@ impl WindowMode {
 #[cfg(test)]
 #[must_use]
 pub fn pick_at(doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> {
-    pick_among(doc, doc.entities().ids(), pos, tolerance, &|_| true)
+    let ids = doc.entities().ids();
+    pick_among(doc, &doc.frame_limit(), ids, pos, tolerance, &|_| true)
 }
 
 /// 候補の列から、クリック位置で拾われるエンティティを 1 つ選ぶ。
@@ -256,22 +261,26 @@ pub fn pick_at(doc: &Document, pos: Point2, tolerance: f64) -> Option<EntityId> 
 ///
 /// 同じ距離の決め方を候補の並び順に頼らないので、空間インデックスが返す順序
 /// （木の形で変わる）でも全走査でも同じ結果になる（ADR-0042）。候補に重複があってもよい。
+///
+/// `limit` は `doc` の [`Document::frame_limit`]。カーソルが動くたびに呼ぶので、控えたものを渡す。
 #[must_use]
 pub fn pick_among(
     doc: &Document,
+    limit: &FrameLimit,
     candidates: impl IntoIterator<Item = EntityId>,
     pos: Point2,
     tolerance: f64,
     usable: &dyn Fn(&Entity) -> bool,
 ) -> Option<EntityId> {
     let accepts = |entity: &Entity| is_selectable(doc, entity) && usable(entity);
-    nearest(doc, candidates, pos, tolerance, &accepts)
+    nearest(doc, limit, candidates, pos, tolerance, &accepts)
 }
 
 /// [`pick_among`] の、ロックしたレイヤの図形だけを拾う版（LAYULK）。見えないものは拾わない。
 #[must_use]
 pub fn pick_locked_among(
     doc: &Document,
+    limit: &FrameLimit,
     candidates: impl IntoIterator<Item = EntityId>,
     pos: Point2,
     tolerance: f64,
@@ -279,12 +288,13 @@ pub fn pick_locked_among(
 ) -> Option<EntityId> {
     let is_locked = |entity: &Entity| doc.layers().get(entity.layer).is_some_and(|l| l.locked);
     let accepts = |entity: &Entity| is_locked(entity) && is_shown(doc, entity) && usable(entity);
-    nearest(doc, candidates, pos, tolerance, &accepts)
+    nearest(doc, limit, candidates, pos, tolerance, &accepts)
 }
 
 /// `accepts` な候補のうち、`pos` にいちばん近いもの。
 fn nearest(
     doc: &Document,
+    limit: &FrameLimit,
     candidates: impl IntoIterator<Item = EntityId>,
     pos: Point2,
     tolerance: f64,
@@ -300,7 +310,7 @@ fn nearest(
         }
         // 塗りかどうかを先に比べる。塗りの中は距離が 0 なので、距離だけで比べると、
         // 塗りの上の線がどこを指しても選べない。
-        let hits = shown(doc, entity).filter_map(|part| {
+        let hits = shown(doc, entity, limit).filter_map(|part| {
             let d = part.geom.dist_to(doc.definitions(), pos);
             (d <= tolerance).then_some((matches!(*part.geom, Geometry::Hatch(_)), d))
         });
@@ -367,7 +377,8 @@ impl Picker for ScanAll {
         tolerance: f64,
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
-        pick_among(doc, doc.entities().ids(), pos, tolerance, usable)
+        let ids = doc.entities().ids();
+        pick_among(doc, &doc.frame_limit(), ids, pos, tolerance, usable)
     }
 
     fn pick_usable_locked(
@@ -377,7 +388,8 @@ impl Picker for ScanAll {
         tolerance: f64,
         usable: &dyn Fn(&Entity) -> bool,
     ) -> Option<EntityId> {
-        pick_locked_among(doc, doc.entities().ids(), pos, tolerance, usable)
+        let ids = doc.entities().ids();
+        pick_locked_among(doc, &doc.frame_limit(), ids, pos, tolerance, usable)
     }
 }
 
@@ -494,15 +506,16 @@ pub fn members_of(doc: &Document, groups: &BTreeSet<GroupId>) -> Vec<EntityId> {
 /// 矩形に掛かるエンティティを集める。インスタンスは、見えている中身だけで決める。
 #[must_use]
 pub fn pick_in_rect(doc: &Document, rect: Aabb, mode: WindowMode) -> Vec<EntityId> {
-    let (defs, layers) = (doc.definitions(), doc.layers());
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     doc.entities()
         .iter()
         .filter(|(_, e)| is_selectable(doc, e))
         .filter(|(_, e)| match mode {
-            WindowMode::Window => {
-                component::shown_bbox(e, defs, layers).is_some_and(|b| rect.contains_aabb(&b))
+            WindowMode::Window => component::shown_bbox(e, defs, layers, &limit)
+                .is_some_and(|b| rect.contains_aabb(&b)),
+            WindowMode::Crossing => {
+                shown(doc, e, &limit).any(|part| crosses_rect(&part.geom, rect, defs))
             }
-            WindowMode::Crossing => shown(doc, e).any(|part| crosses_rect(&part.geom, rect, defs)),
         })
         .map(|(id, _)| id)
         .collect()

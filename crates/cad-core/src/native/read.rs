@@ -19,12 +19,14 @@
 
 mod repair;
 
+pub use repair::{is_about_negative_radius, LEFT_NEGATIVE};
+
 use std::path::Path;
 
 use std::collections::BTreeMap;
 
 use crate::command::{
-    AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents,
+    AddEntities, AddLayer, CreateGroup, DefineComponent, DefinitionContents, SetDefinitionContents,
     SetDefinitionParams, SetDrawingSettings, SetLayerProperties,
 };
 use crate::component::{Binding, DefinitionId, Instance, ParamDecl, Placement, Slot, Value};
@@ -684,25 +686,23 @@ fn build_document(
             .ok_or(CadError::DefinitionNotFound)?;
         def_ids.push(id);
     }
-    for (rec, id) in definitions.iter().zip(def_ids.iter()) {
+    let mut contents = Vec::with_capacity(definitions.len());
+    for (rec, id) in definitions.into_iter().zip(&def_ids) {
         // **パラメータを先に入れる。** 束縛はパラメータを参照するので、
         // 順序を逆にすると `SetDefinitionContents` の検証に落ちる。
         if !rec.params.is_empty() {
             doc.apply(Box::new(SetDefinitionParams::new(
-                "YMC_LOAD",
-                *id,
-                rec.params.clone(),
+                "YMC_LOAD", *id, rec.params,
             )))?;
         }
-        let contents = build_entities(&rec.entities, &layer_ids, &def_ids)?;
-        doc.apply(Box::new(SetDefinitionContents::with_bindings(
-            "YMC_LOAD",
-            *id,
-            rec.origin,
-            contents,
-            rec.bindings.clone(),
-        )))?;
+        contents.push(DefinitionContents {
+            target: *id,
+            origin: rec.origin,
+            entities: build_entities(&rec.entities, &layer_ids, &def_ids)?,
+            bindings: rec.bindings,
+        });
     }
+    doc.apply(Box::new(SetDefinitionContents::all("YMC_LOAD", contents)))?;
 
     // ---- エンティティ ----------------------------------------------------
     let group_of: Vec<Option<usize>> = entities.iter().map(|e| e.group_index).collect();

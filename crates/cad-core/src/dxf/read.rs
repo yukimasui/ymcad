@@ -489,7 +489,11 @@ struct LayerRecord {
     color: AciColor,
     /// 色の指定（420）を、近い番号の色にした。
     is_recolored: bool,
+    /// 色（62）か状態（70）が読めないので、書いていないものとした。
+    is_broken: bool,
     visible: bool,
+    /// 凍結（70 の 1）。`visible` にも入っている。
+    frozen: bool,
     locked: bool,
     /// 線種の名前（6）。`LTYPE` テーブルが後ろにあってもよいように、組み立てるときに線種へ直す。
     linetype: String,
@@ -517,7 +521,9 @@ fn parse_header(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
 
 // ---- TABLES セクション ------------------------------------------------------
 
-fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
+/// 色や状態が読めないレイヤ 1 つのために、ファイルを開けなくしない（図形の色と同じ。ADR-0070 の決定 4）。
+/// 書いていないものとして、白で見えるレイヤにする。
+fn build_layer_record(attrs: &[Pair<'_>]) -> Option<LayerRecord> {
     let mut name = None;
     let mut color = AciColor::WHITE;
     let mut true_color = None;
@@ -526,21 +532,26 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
     let mut locked = false;
     let mut linetype = String::new();
     let mut lineweight = -1;
+    let mut is_broken = false;
 
     for &p in attrs {
         match p.code {
             2 => name = Some(encoding::unescape(p.value)),
-            62 => {
-                let raw = parse_i32_pair(p)?;
-                visible = raw >= 0;
-                color = AciColor(u8::try_from(raw.unsigned_abs()).unwrap_or(AciColor::WHITE.0));
-            }
+            62 => match parse_i32_pair(p) {
+                Ok(raw) => {
+                    visible = raw >= 0;
+                    color = AciColor(u8::try_from(raw.unsigned_abs()).unwrap_or(AciColor::WHITE.0));
+                }
+                Err(_) => is_broken = true,
+            },
             420 => true_color = looks::true_color(p.value),
-            70 => {
-                let flags = parse_i32_pair(p)?;
-                frozen = flags & 1 != 0;
-                locked = flags & 4 != 0;
-            }
+            70 => match parse_i32_pair(p) {
+                Ok(flags) => {
+                    frozen = flags & 1 != 0;
+                    locked = flags & 4 != 0;
+                }
+                Err(_) => is_broken = true,
+            },
             6 => linetype = p.value.to_owned(),
             370 => lineweight = p.value.parse().unwrap_or(lineweight),
             _ => {}
@@ -549,16 +560,18 @@ fn build_layer_record(attrs: &[Pair<'_>]) -> Result<Option<LayerRecord>> {
 
     // 1677 万色があるとき、番号の色は、古い CAD のための近い色。
     let (color, is_recolored) = true_color.unwrap_or((color, false));
-    Ok(name.map(|name| LayerRecord {
+    name.map(|name| LayerRecord {
         name,
         color,
         is_recolored,
+        is_broken,
         // ymcad に凍結は無い。見えないことは同じ。
         visible: visible && !frozen,
+        frozen,
         locked,
         linetype,
         lineweight,
-    }))
+    })
 }
 
 /// `TABLES` セクションから、レイヤと線種を読む。
@@ -567,7 +580,7 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
     while let Some(p) = reader.next_record()? {
         record.read(reader, p.value)?;
         match record.kind {
-            "LAYER" => out.layers.extend(build_layer_record(&record.attrs)?),
+            "LAYER" => out.layers.extend(build_layer_record(&record.attrs)),
             "LTYPE" => out.linetypes.add(&record.attrs),
             "DIMSTYLE" => reader.dim_styles.add(&record),
             "BLOCK_RECORD" => reader.dim_styles.add_block(&record),
@@ -587,14 +600,14 @@ fn parse_tables(reader: &mut Reader<'_>, out: &mut Parsed) -> Result<()> {
 ///   （変種を足すのはエンティティモデルの変更になる。ADR-0050）。ブロックの中のレイヤ 0 の図形と、
 ///   ブロック参照の属性は、置いた側の色になるので数えない（ADR-0077・0080）
 /// - `1..=255` は ACI。負の値（エンティティでは本来使わない）は絶対値を取る
-/// - それ以外（`257` = BYOBJECT など）は BYLAYER
-fn color_from_pair(p: Pair<'_>, looks: &mut OwnLooks) -> Result<ColorSpec> {
-    let raw = parse_i32_pair(p)?.unsigned_abs();
-    looks.is_byblock = raw == 0;
-    Ok(match u8::try_from(raw) {
-        Ok(aci @ 1..) => ColorSpec::Aci(AciColor(aci)),
+/// - それ以外（`257` = BYOBJECT など）と、数値として読めない値は BYLAYER
+fn color_from_pair(p: Pair<'_>, looks: &mut OwnLooks) -> ColorSpec {
+    let raw = parse_i32_pair(p).ok().map(i32::unsigned_abs);
+    looks.is_byblock = raw == Some(0);
+    match raw.map(u8::try_from) {
+        Some(Ok(aci @ 1..)) => ColorSpec::Aci(AciColor(aci)),
         _ => ColorSpec::ByLayer,
-    })
+    }
 }
 
 /// 図形が非表示なら 1 になるグループコード。
@@ -613,10 +626,15 @@ enum Ocs {
     MirrorX,
     /// Z 軸から傾いている。2D に落とせない。
     Oblique,
+    /// 値が読めない。どちら向きか分からないので、裏返しに描いてしまうかもしれない。
+    Broken,
 }
 
 impl Ocs {
     fn from_extrusion(e: [f64; 3]) -> Self {
+        if !e.iter().all(|e| e.is_finite()) {
+            return Self::Broken;
+        }
         let len = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
         if !len.is_finite() || is_zero_len(len) {
             // 零ベクトルは不正。既定の向きとして扱う。
@@ -880,16 +898,12 @@ struct CommonAttrs {
     color: ColorSpec,
     ocs: Ocs,
     looks: OwnLooks,
-    /// 押し出し方向の値が読めない。`shapes::KINDS` と `text::KINDS` の図形だけ。
-    is_broken: bool,
 }
 
 impl CommonAttrs {
-    /// 読めない値は、エラーにする（ADR-0070 の決定 4）。ただし、前は読み飛ばしていた種類（`shapes::KINDS` と `text::KINDS`）では、
-    /// 値 1 つのために、開けていたファイルを開けなくしない。色は書いていないものとし、押し出し方向は、その図形だけを
-    /// 値の壊れた図形にする。
-    fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Result<Self> {
-        let is_lenient = shapes::KINDS.contains(&record.kind) || text::KINDS.contains(&record.kind);
+    /// 読めない値 1 つのために、ファイルを開けなくしない（ADR-0070 の決定 4）。色は書いていないものとし、押し出し方向は、
+    /// それが形に効く図形だけを、値の壊れた図形にする。
+    fn read<'a>(reader: &mut Reader<'a>, record: &Record<'a>) -> Self {
         let mut layer = "0";
         let mut color = ColorSpec::ByLayer;
         let mut true_color = None;
@@ -898,18 +912,11 @@ impl CommonAttrs {
         for &p in shapes::common_attrs(record) {
             match p.code {
                 8 => layer = p.value,
-                62 => match color_from_pair(p, &mut looks) {
-                    Err(_) if is_lenient => {}
-                    read => color = read?,
-                },
+                62 => color = color_from_pair(p, &mut looks),
                 420 => true_color = reader.true_color(p.value),
                 210 | 220 | 230 => {
                     let i = usize::from(p.code >= 220) + usize::from(p.code == 230);
-                    extrusion[i] = if is_lenient {
-                        curve::number(p)
-                    } else {
-                        parse_f64_pair(p)?
-                    };
+                    extrusion[i] = curve::number(p);
                 }
                 _ => looks.take(p),
             }
@@ -919,13 +926,12 @@ impl CommonAttrs {
             looks.is_recolored = is_recolored;
             looks.is_byblock = false;
         }
-        Ok(Self {
+        Self {
             layer: reader.layer_number(layer),
             color,
             ocs: Ocs::from_extrusion(extrusion),
             looks,
-            is_broken: is_lenient && !extrusion.iter().all(|e| e.is_finite()),
-        })
+        }
     }
 }
 
@@ -1216,11 +1222,7 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         return Ok(());
     };
 
-    let mut common = CommonAttrs::read(reader, record)?;
-    if common.is_broken {
-        tally.broken.add(kind);
-        return Ok(());
-    }
+    let mut common = CommonAttrs::read(reader, record);
     reader.curves.start();
     let shape = match kind {
         "LINE" => RawShape::Geom(parse_line(record, &mut common)?),
@@ -1263,6 +1265,10 @@ fn parse_shape<'a>(reader: &mut Reader<'a>, record: &Record<'a>, out: &mut Conte
         },
         Ocs::Oblique => {
             tally.oblique.add(kind);
+            return Ok(());
+        }
+        Ocs::Broken => {
+            tally.broken.add(kind);
             return Ok(());
         }
     };
@@ -1358,7 +1364,7 @@ fn parse_block(reader: &mut Reader<'_>) -> Result<BlockRecord> {
     };
 
     // 用紙の図形は図面に入れないので、種類を数えるだけ。
-    let is_layout = build::is_layout_block(&block.name);
+    let is_layout = super::is_layout_block(&block.name);
     while reader.next.is_some_and(|p| p.value != "BLOCK") {
         let Some(p) = reader.next_record()?.filter(|p| p.value != "ENDBLK") else {
             break;

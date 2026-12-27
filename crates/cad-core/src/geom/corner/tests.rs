@@ -890,3 +890,121 @@ fn only_the_picked_side_is_marked() {
     let whole = line(0.0, 0.0, 10.0, 0.0);
     assert_eq!(picked_part(&whole, p(5.0, 0.0)), Some(whole));
 }
+
+/// 面取りした形にもう一度 `P`。同じ距離なら、変えずに断る。違う距離なら、もとの角から測り直す（角丸めとそろえる）。
+#[test]
+fn chamfering_all_corners_again_does_not_cut_deeper() {
+    let sharp = Polyline::rectangle(p(0.0, 0.0), p(100.0, 60.0));
+    let all = |p: &Polyline, kind| all_corners(p, kind).map(|c| as_polyline(&c.first));
+    for (kind, start) in [
+        (chamfer(10.0, 10.0), 0),
+        (chamfer(12.0, 5.0), 3),
+        (chamfer(25.0, 25.0), 1),
+    ] {
+        let mut cut = all(&sharp, kind).unwrap();
+        // 面取りの線から始まる並びでも同じ。
+        cut.vertices.rotate_left(start);
+        assert_eq!(
+            why(all_corners(&cut, kind)),
+            shape::SAME_DISTANCE,
+            "{kind:?}"
+        );
+        for again in [chamfer(3.0, 3.0), chamfer(6.0, 15.0)] {
+            let made = all_corners(&cut, again).unwrap();
+            assert_eq!((made.changed, made.skipped), (4, 0), "{kind:?} {again:?}");
+            let (made, expected) = (as_polyline(&made.first), all(&sharp, again).unwrap());
+            assert_eq!(made.vertices.len(), 8);
+            for v in &made.vertices {
+                let mut corners = expected.vertices.iter();
+                assert!(
+                    corners.any(|e| near(e.point, v.point)),
+                    "{kind:?} {again:?} {v:?}"
+                );
+            }
+        }
+    }
+    // 1 か所だけ面取りした形では、残りの 3 つだけが変わる。
+    let one = within(&sharp, p(95.0, 0.0), p(100.0, 5.0), chamfer(10.0, 10.0)).unwrap();
+    let rest = all_corners(&as_polyline(&one.first), chamfer(10.0, 10.0)).unwrap();
+    assert_eq!((rest.changed, rest.skipped), (3, 0));
+    assert_eq!(as_polyline(&rest.first).vertices.len(), 8);
+    // もとから八角形のものは、角が 8 つある。
+    let eighth = std::f64::consts::FRAC_PI_4;
+    let corner = |i: u32| {
+        let (sin, cos) = (f64::from(i) * eighth).sin_cos();
+        (50.0 * cos, 50.0 * sin)
+    };
+    let octagon = poly(&(0..8).map(corner).collect::<Vec<_>>(), true);
+    let made = all_corners(&octagon, chamfer(5.0, 5.0)).unwrap();
+    assert_eq!((made.changed, made.skipped), (8, 0));
+}
+
+/// 少し先細りの長穴に `P`。どちらの端の丸みも、角とはみなさない。鋭い角の小さな丸みは、角のまま。
+#[test]
+fn the_ends_of_a_tapered_slot_are_not_corners() {
+    let slot = |far: f64| {
+        // 半径 10 と `far` の円を、100 離して外から接線でつないだ形。
+        let (near_r, length) = (10.0, 100.0);
+        let tilt = f64::asin((near_r - far) / length);
+        let on = |x: f64, r: f64, side: f64| p(x + r * tilt.sin(), side * r * tilt.cos());
+        let bulge = |turn: f64| (turn / 4.0).tan();
+        let pi = std::f64::consts::PI;
+        let vertices = vec![
+            PolyVertex::new(on(0.0, near_r, -1.0), 0.0),
+            PolyVertex::new(on(length, far, -1.0), bulge(pi - 2.0 * tilt)),
+            PolyVertex::new(on(length, far, 1.0), 0.0),
+            PolyVertex::new(on(0.0, near_r, 1.0), bulge(pi + 2.0 * tilt)),
+        ];
+        Polyline::with_bulges(vertices, true)
+    };
+    for far in [9.9, 9.0, 11.0] {
+        let made = all_corners(&slot(far), fillet(3.0));
+        assert_eq!(why(made), "処理する角がありません", "{far}");
+    }
+    let wedge = poly(&[(0.0, 0.0), (100.0, 0.0), (100.0, 30.0)], true);
+    let round = all_corners(&wedge, fillet(1.0)).unwrap();
+    let again = all_corners(&as_polyline(&round.first), fillet(2.0)).unwrap();
+    assert_eq!((again.changed, again.skipped), (3, 0));
+}
+
+/// わずかに平行でない 2 本（座標の丸められた図面）は、何千万も先の角まで延ばさず、平行な 2 本と同じに扱う。
+#[test]
+fn almost_parallel_lines_are_parallel() {
+    let (a, b) = (line(0.0, 0.0, 100.0, 0.0), line(0.0, 10.0, 100.0, 10.0001));
+    let picks = [p(90.0, 0.0), p(90.0, 10.0)];
+    for kind in [fillet(3.0), fillet(0.0)] {
+        let made = between(&a, &b, picks[0], picks[1], kind).unwrap();
+        assert!(made.half_circle.is_some_and(|r| (r - 5.0).abs() < 0.001));
+        let second = as_line(&made.second.unwrap());
+        assert!((second.length() - 100.0).abs() < 0.001, "{second:?}");
+    }
+    let cut = between(&a, &b, picks[0], picks[1], chamfer(3.0, 3.0));
+    assert_eq!(why(cut), shape::PARALLEL_CHAMFER);
+    // 目で見て分かる傾きなら、これまでどおり角まで延ばす。
+    let tilted = line(0.0, 10.0, 100.0, 9.0);
+    let made = between(&a, &tilted, picks[0], picks[1], fillet(0.0)).unwrap();
+    assert!(near(as_line(&made.first).b, p(1000.0, 0.0)));
+}
+
+/// 重なりがごく短い平行な 2 本。指した側を残す端でつなぐ。長く残るなら、指した端でつなぐ。
+#[test]
+fn a_short_overlap_keeps_the_clicked_side() {
+    let (a, b) = (line(0.0, 0.0, 100.0, 0.0), line(99.5, 10.0, 200.0, 10.0));
+    let made = between(&a, &b, p(98.0, 0.0), p(120.0, 10.0), fillet(3.0)).unwrap();
+    assert!(same_line(
+        as_line(&made.second.unwrap()),
+        0.0,
+        10.0,
+        200.0,
+        10.0
+    ));
+    let longer = line(0.0, 10.0, 120.0, 10.0);
+    let made = between(&a, &longer, p(98.0, 0.0), p(118.0, 10.0), fillet(3.0)).unwrap();
+    assert!(same_line(
+        as_line(&made.second.unwrap()),
+        0.0,
+        10.0,
+        100.0,
+        10.0
+    ));
+}

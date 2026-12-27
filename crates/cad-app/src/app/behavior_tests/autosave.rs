@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use cad_core::command::{AddLayer, InsertInstance};
 use cad_core::component::Placement;
 use cad_core::geom::Point2;
-use cad_core::{dxf, native, AciColor, Document, LayerId};
+use cad_core::{dxf, native, AciColor, Document, Geometry, LayerId};
 use eframe::App as _;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;
@@ -357,6 +357,65 @@ fn an_exit_nobody_confirmed_keeps_the_latest_changes() {
     let kept = pc.drawing("100-7-1");
     let left = (kept.entities().len(), window_parts(&kept));
     assert_eq!(left, (1, 2), "配置 1 つと、描き足した中身");
+}
+
+/// 描きかけのポリラインも、指した点までの線が残る。本物の図面には入れない。
+#[test]
+fn a_polyline_being_drawn_is_kept_up_to_the_last_point() {
+    let vertices = |doc: &Document| match doc.entities().iter().next().map(|(_, e)| &e.geom) {
+        Some(Geometry::Polyline(p)) => p.vertex_count(),
+        other => panic!("ポリライン: {other:?}"),
+    };
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    run(&mut h, "PL");
+    click(&mut h, P1);
+    wait(&mut h);
+    assert!(pc.drawings().is_empty(), "1 点だけでは、線が無い");
+    click(&mut h, P2);
+    wait(&mut h);
+    assert_eq!(vertices(&pc.drawing("100-7-1")), 2);
+    click(&mut h, P1 + egui::vec2(0.0, 120.0));
+    wait(&mut h);
+    assert_eq!(
+        vertices(&pc.drawing("100-7-1")),
+        3,
+        "図面が変わらなくても書く"
+    );
+    let doc = &h.state().doc;
+    assert!(doc.entities().is_empty() && !doc.is_dirty() && doc.history().is_empty());
+
+    pc.kill(100, h);
+    let mut h = pc.start(200, None);
+    push(&mut h, "開く", 0);
+    assert_eq!(vertices(&h.state().doc), 3);
+    pc.kill(200, h);
+
+    // 1 点ずつ戻して線が無くなったら、控えも消える。
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    run(&mut h, "PL");
+    click(&mut h, P1);
+    click(&mut h, P2);
+    wait(&mut h);
+    run(&mut h, "U");
+    wait(&mut h);
+    assert!(pc.drawings().is_empty());
+}
+
+/// コンポーネントの編集中に描きかけなら、編集を終えた形の中身に入る。
+#[test]
+fn a_polyline_drawn_inside_a_component_is_kept_in_it() {
+    let pc = Pc::new();
+    let mut h = pc.start(100, None);
+    let (_, on_window) = with_bound_component(&mut h);
+    enter_edit(&mut h, on_window);
+    run(&mut h, "PL");
+    click(&mut h, P1);
+    click(&mut h, P2);
+    wait(&mut h);
+    let kept = pc.drawing("100-7-1");
+    assert_eq!((kept.entities().len(), window_parts(&kept)), (1, 2));
 }
 
 /// ウィンドウから離れた・隠れたときは、5 秒待たずに書く（戻るまで描き直されないことがある）。

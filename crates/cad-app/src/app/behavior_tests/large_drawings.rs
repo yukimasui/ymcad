@@ -16,6 +16,7 @@
 
 use std::time::{Duration, Instant};
 
+use cad_core::command::CreateGroup;
 use cad_core::geom::Point2;
 use cad_core::{dxf, native, Document};
 use eframe::egui_wgpu::{wgpu, RenderState, RendererOptions, ScreenDescriptor, WgpuSetup};
@@ -424,17 +425,26 @@ fn panels(t: &mut Table, h: &mut Harness<'_, CadApp>) {
     open(h, false);
 }
 
+fn print(rows: Vec<Row>) {
+    for row in rows {
+        let Row {
+            what,
+            ui,
+            triangles,
+            upload,
+            elapsed,
+        } = row;
+        let total = ui + triangles + upload;
+        println!(
+            "{total:>9.1} ms （{ui:>8.1} + {triangles:>6.1} + {upload:>6.1}） {what}、経過 {elapsed:.1}"
+        );
+    }
+}
+
 fn measure(contents: Contents, count: u32) -> Vec<Row> {
     let doc = drawing(contents, count, 158);
-    let mut t = Table {
-        rows: Vec::new(),
-        state: create_render_state(default_wgpu_setup(), RendererOptions::default()),
-    };
+    let (mut t, mut h) = start();
     files(&mut t, &doc);
-    let mut h = app();
-    if std::env::var("YMCAD_GPU").as_deref() != Ok("0") {
-        assert!(h.state_mut().use_gpu(&t.state));
-    }
     t.moment("開いた直後の 1 コマ", &mut h, |h| {
         replace(h, doc);
         frame(h, []);
@@ -461,6 +471,19 @@ fn measure(contents: Contents, count: u32) -> Vec<Row> {
         row.what.insert_str(0, "拡大: ");
     }
     t.rows
+}
+
+/// 測る表と画面。`YMCAD_GPU=0` でなければ GPU で描く。
+fn start() -> (Table, Harness<'static, CadApp>) {
+    let t = Table {
+        rows: Vec::new(),
+        state: create_render_state(default_wgpu_setup(), RendererOptions::default()),
+    };
+    let mut h = app();
+    if std::env::var("YMCAD_GPU").as_deref() != Ok("0") {
+        assert!(h.state_mut().use_gpu(&t.state));
+    }
+    (t, h)
 }
 
 /// どちらの描き方で描いていて、描いた結果をどれだけ持っているか。
@@ -620,19 +643,57 @@ fn table() {
                 count
             };
             println!("\n## {contents:?} {count}");
-            for row in measure(contents, count) {
-                let Row {
-                    what,
-                    ui,
-                    triangles,
-                    upload,
-                    elapsed,
-                } = row;
-                let total = ui + triangles + upload;
-                println!(
-                    "{total:>9.1} ms （{ui:>8.1} + {triangles:>6.1} + {upload:>6.1}） {what}、経過 {elapsed:.1}"
-                );
-            }
+            print(measure(contents, count));
         }
+    }
+}
+
+/// 丸ごと選んだグループを、グリップで掴んで動かす 1 コマ。`MOVE` の途中と比べる。
+///
+/// ```sh
+/// cargo test --release -p cad-app -- --ignored --nocapture holding_a_group
+/// ```
+#[test]
+#[ignore = "測る道具。release で流す"]
+fn holding_a_group() {
+    for count in [2_000, 5_000, 10_000, 50_000] {
+        let (mut t, mut h) = start();
+        replace(&mut h, drawing(Contents::Lines, count, 158));
+        h.run_steps(10);
+        let app = h.state_mut();
+        let ids = app.doc.entities().ids().collect();
+        let group = CreateGroup::new("GROUP", "表", ids);
+        app.session.apply_external(Box::new(group), &mut app.doc);
+        select_all(&mut h);
+        settle(&mut h);
+        t.each("選んだだけ", &mut h, |h, i| frame(h, moved(wander(i))));
+        let app = h.state();
+        let grips = app
+            .session
+            .grips(&app.doc, app.viewport.px_to_model_len(1.0));
+        let at = app.viewport.model_to_screen(grips[0].at);
+        t.each("乗せている", &mut h, |h, _| frame(h, moved(at)));
+        press_at(&mut h, at);
+        t.moment("掴んだ瞬間", &mut h, |h| {
+            frame(h, [button(at, PointerButton::Primary, false)]);
+        });
+        assert!(h.state().session.is_gripping());
+        t.each("掴んで動かす", &mut h, |h, i| {
+            frame(h, moved(wander(i + 1)));
+        });
+        press_at(&mut h, wander(9));
+        change(
+            &mut t,
+            "離した",
+            &mut h,
+            [button(wander(9), PointerButton::Primary, false)],
+        );
+        command(&mut h, "MOVE");
+        super::click(&mut h, wander(0));
+        t.each("MOVE の途中", &mut h, |h, i| {
+            frame(h, moved(wander(i + 1)));
+        });
+        println!("\n## グループ {count}");
+        print(t.rows);
     }
 }

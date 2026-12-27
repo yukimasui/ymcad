@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use cad_core::geom::Aabb;
 use cad_core::pdf::{self, Ink, Paper, Pen, Ratio, Sheet, SvgSize, Zoom, PAPERS};
-use cad_core::Document;
+use cad_core::{CadError, Document};
 
 pub use cups::Cups;
 use cups::Ticket;
@@ -542,8 +542,10 @@ impl PrintDesk {
                     png::write(&sheet, settings.dpi, settings.clear)
                 }
             };
-            let written = made
-                .and_then(|bytes| storage::write_atomic(&path, &bytes).map_err(|e| e.to_string()));
+            let written = made.and_then(|bytes| {
+                storage::write_atomic(&path, &bytes)
+                    .map_err(|e| CadError::cannot_write(&e).to_string())
+            });
             let (name, path) = (kind.name(), path.display());
             written.map_err(|why| format!("{name} を保存できませんでした: {path}: {why}"))?;
             Ok(Notice::new(format!(

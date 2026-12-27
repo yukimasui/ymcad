@@ -227,6 +227,7 @@ fn matches_template(template: &str, actual: &str) -> bool {
 const ASSISTS: Assists = Assists {
     osnap: Some(SnapStatus::On),
     grid: false,
+    beside_line: false,
     tracking: Some(Tracking {
         ortho: false,
         polar: false,
@@ -328,6 +329,7 @@ fn guidance(s: &Session) -> Option<actions::Actions> {
     let assists = Assists {
         osnap: Some(SnapStatus::On),
         grid: false,
+        beside_line: false,
         tracking: s.tracking_base().map(|_| Tracking::default()),
     };
     Some(actions::build(

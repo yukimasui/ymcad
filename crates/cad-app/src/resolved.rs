@@ -22,26 +22,17 @@
 //!
 //! [`SpatialIndex`]: cad_core::snap::index::SpatialIndex
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::parallel;
 use crate::render::{Faces, Gpu, GpuDrawing, HatchShapes, Layer};
 use cad_core::component::{
-    self, DefinitionId, DefinitionTable, Instance, Look, Placement, ShownPart,
+    self, DefinitionId, DefinitionTable, FrameLimit, Instance, Look, Placement, ShownPart,
 };
-use cad_core::expr::Value;
 use cad_core::geom::{Aabb, Point2};
 use cad_core::layer::{LayerTable, LineType};
 use cad_core::{AciColor, Document, Entity, EntityId, Geometry};
-
-/// まだ図面に無いインスタンスの、見えている中身。基点を原点に、等倍・回転なしで置いたときの座標。
-#[derive(Debug)]
-struct Loose {
-    /// 中身の形を決める、パラメータの上書き。
-    overrides: BTreeMap<String, Value>,
-    parts: Vec<Geometry>,
-}
 
 /// 見えている中身のキャッシュ。
 #[derive(Debug, Default)]
@@ -71,17 +62,22 @@ pub struct ResolvedInstances {
     hatch_shapes: HatchShapes,
     /// GPU に置く塗りの、台形の控え。
     faces: Faces,
-    /// 仮の形にする定義 → 見えている中身。
-    loose: HashMap<DefinitionId, Loose>,
+    /// まだ図面に無いインスタンスの、定義とパラメータの上書き → 見えている中身。基点を原点に、等倍・回転なしで
+    /// 置いたときの座標。上書きは比べるだけなので、書き出した文字列で持つ（値の `f64` は、そのままでは引けない）。
+    loose: HashMap<(DefinitionId, String), Vec<Geometry>>,
     /// `loose` の中身を展開した回数（テスト用）。
     #[cfg(test)]
     pub(crate) expanded: usize,
+    /// 作ったときの図面の、配置を枠だけで見せる境目。
+    limit: FrameLimit,
     /// キャッシュを作ったときの図面の版番号。
     revision: u64,
     /// まだ一度も作られていないか。
     valid: bool,
     /// いまは描かない図形（[`Self::hide`]）。
     hidden: Option<EntityId>,
+    /// 図面のものの代わりに描く配置（[`Self::pose`]）。
+    posed: Vec<(EntityId, Instance)>,
 }
 
 impl ResolvedInstances {
@@ -94,6 +90,14 @@ impl ResolvedInstances {
     /// この図形（打ち直している文字）を、見えていないことにする。仮の形と重なって読めなくなるため。
     pub fn hide(&mut self, id: Option<EntityId>) {
         self.hidden = id;
+    }
+
+    /// この配置を、図面のものの代わりに描く。値を引いている間、図面を変えずに形だけを動かすため。
+    pub fn pose(&mut self, posed: Vec<(EntityId, Instance)>) {
+        if self.posed != posed {
+            self.posed = posed;
+            self.valid = false;
+        }
     }
 
     /// 見えていないことにしている図形。
@@ -290,12 +294,14 @@ impl ResolvedInstances {
         self.on_gpu = GpuDrawing::default();
         self.drop_moving();
         self.loose.clear();
-        let (defs, layers) = (doc.definitions(), doc.layers());
+        self.limit = doc.frame_limit();
+        let (defs, layers, limit) = (doc.definitions(), doc.layers(), &self.limit);
         let entities: Vec<_> = doc.entities().iter().collect();
+        let posed: HashMap<_, _> = self.posed.iter().map(|(id, inst)| (*id, inst)).collect();
         let found = parallel::in_chunks(entities.len(), |range| {
             let mut found = Found::default();
             for (id, entity) in &entities[range] {
-                found.add(*id, entity, defs, layers);
+                found.add(*id, entity, posed.get(id).copied(), (defs, layers, limit));
             }
             found
         });
@@ -310,15 +316,15 @@ impl ResolvedInstances {
 
     /// まだ図面に無いインスタンス `inst` の、見えている中身。`inst` は、見えているレイヤに置くものとする。
     ///
-    /// 展開は、同じ版の図面で同じ定義なら 1 回だけ。仮の形は、カーソルが動くたびに描き直すため。
+    /// 展開は、同じ版の図面で同じ定義・同じ値なら 1 回だけ。仮の形は、カーソルが動くたびに描き直すため。
     pub fn placed<'a>(
         &'a mut self,
         inst: &'a Instance,
         doc: &Document,
     ) -> impl Iterator<Item = Geometry> + 'a {
         self.refresh(doc);
-        let known = self.loose.get(&inst.definition);
-        if known.is_none_or(|loose| loose.overrides != inst.overrides) {
+        let key = (inst.definition, format!("{:?}", inst.overrides));
+        if !self.loose.contains_key(&key) {
             // 色は仮の形の色で描くので、何でもよい。
             let look = Look {
                 color: AciColor::WHITE,
@@ -327,20 +333,15 @@ impl ResolvedInstances {
             let mut unplaced = Instance::new(inst.definition, Placement::at(Point2::ORIGIN));
             unplaced.overrides.clone_from(&inst.overrides);
             let (defs, layers) = (doc.definitions(), doc.layers());
-            let parts = component::shown_contents(&unplaced, look, defs, layers);
+            let parts = component::shown_contents(&unplaced, look, defs, layers, &self.limit);
             let parts = parts.into_iter().map(|part| part.geom.into_owned());
-            let loose = Loose {
-                overrides: unplaced.overrides,
-                parts: parts.collect(),
-            };
-            self.loose.insert(inst.definition, loose);
+            self.loose.insert(key.clone(), parts.collect());
             #[cfg(test)]
             {
                 self.expanded += 1;
             }
         }
-        let parts = &self.loose[&inst.definition].parts;
-        parts
+        self.loose[&key]
             .iter()
             .map(|geom| component::place(geom, Point2::ORIGIN, inst.placement))
     }
@@ -378,12 +379,19 @@ struct Found {
 }
 
 impl Found {
-    fn add(&mut self, id: EntityId, entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) {
+    /// `posed` … `entity` の配置の代わりに描くもの。
+    fn add(
+        &mut self,
+        id: EntityId,
+        entity: &Entity,
+        posed: Option<&Instance>,
+        (defs, layers, limit): (&DefinitionTable, &LayerTable, &FrameLimit),
+    ) {
         let Some(outer) = Look::of(entity, layers) else {
             return;
         };
         let inst = match &entity.geom {
-            Geometry::Instance(inst) => inst,
+            Geometry::Instance(inst) => posed.unwrap_or(inst),
             Geometry::Hatch(h) => {
                 self.hatched.push((id, h.bbox()));
                 return;
@@ -393,7 +401,7 @@ impl Found {
                 return;
             }
         };
-        let parts = component::shown_contents(inst, outer, defs, layers);
+        let parts = component::shown_contents(inst, outer, defs, layers, limit);
         let boxes = parts.iter().map(|part| part.geom.bbox(defs));
         let Some(bounds) = boxes.reduce(Aabb::union) else {
             return;
@@ -477,7 +485,8 @@ mod tests {
 
         let resolved = shown(&mut cache, &doc, id, Aabb::UNBOUNDED);
         let entity = doc.entities().get(id).expect("あるはず");
-        let parts = component::shown_parts(entity, doc.definitions(), doc.layers());
+        let parts =
+            component::shown_parts(entity, doc.definitions(), doc.layers(), &doc.frame_limit());
         let expected: Vec<_> = parts.map(|p| (p.geom.into_owned(), p.look)).collect();
         assert_eq!(expected.len(), 1, "中身は線分 1 本");
         let resolved: Vec<_> = resolved.into_iter().map(|(g, l)| (g.clone(), l)).collect();

@@ -188,6 +188,31 @@ fn ui_snapshot_osnap_next_point() {
     shot(&mut h, "osnap_between");
 }
 
+/// 線を指しているのに吸い付いていないときのヒントと、円の直径を決める間のメニュー。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_osnap_beside_a_line() {
+    let mut h = drawing();
+    enter(&mut h, "L");
+    enter(&mut h, "20,150");
+    let beside = screen(&h, p(90.0, 202.0));
+    hover(&mut h, beside);
+    shot(&mut h, "osnap_beside_a_line");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(STEPS);
+
+    enter(&mut h, "C");
+    enter(&mut h, "20,150");
+    enter(&mut h, "D");
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.run_steps(1);
+    let away = screen(&h, p(110.0, 100.0));
+    click(&mut h, away, Secondary);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(STEPS);
+    shot(&mut h, "osnap_menu_diameter");
+}
+
 /// 動的入力がオフのとき。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]

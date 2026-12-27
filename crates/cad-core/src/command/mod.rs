@@ -30,15 +30,17 @@ pub use align::AlignEntities;
 pub use array::{ArrayEntities, Motion};
 pub use basic::{AddEntities, DeleteEntities};
 pub use component_ops::{
-    DefineComponent, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit, InsertInstance,
-    SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
+    DefineComponent, DefinitionContents, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit,
+    InsertInstance, SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
 };
 pub(crate) use edit_ctx::Created;
 pub use edit_ctx::EditCtx;
 pub use edit_geometry::{
     CornerEntities, CornerKind, CornerTarget, CutEdges, ExtendEntities, Picked, TrimEntities,
 };
-pub use follow::{dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined};
+pub use follow::{
+    dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined, Returned, Since,
+};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use join::JoinEntities;
 pub use layer_ops::{
@@ -111,6 +113,12 @@ pub trait Command: std::fmt::Debug {
     /// [`Self::reshapes`] と同じように扱う。
     fn redefines(&self) -> Vec<Redefined> {
         Vec::new()
+    }
+
+    /// 外してあったコンポーネントの配置を図面に戻すなら、その配置と、寸法を合わせるのに比べる形。中身や
+    /// 式の値で配置の形が変わるので、[`FollowDimensions`] が寸法を合わせる。
+    fn returns(&self) -> Option<Returned<'_>> {
+        None
     }
 }
 
