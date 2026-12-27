@@ -254,6 +254,11 @@ impl Tool for GripTool {
         }
     }
 
+    fn length_from(&self, _to: Point2) -> Option<Point2> {
+        let is_radius = matches!(self.handle(), Handle::CircleQuadrant(_));
+        self.dimension_base().filter(|_| is_radius)
+    }
+
     fn held_entities(&self) -> Vec<EntityId> {
         self.targets.iter().map(|t| t.id).collect()
     }

@@ -18,9 +18,12 @@ impl CadApp {
         let mut side = std::mem::take(&mut self.side);
         // プロパティに打ちかけた値は、いちばん下のそのパネルを描くときに確定する。上のパネルを押して図面が
         // 先に変わると、値が捨てられるので、適用は全部描いた後にする。
+        // コンポーネントに打ちかけた値は、その中でも先に入れる。後から押したロックが、1 回目の
+        // 取り消しで戻る。図形ごとレイヤを消すと、後からでは入れる先が無い。
+        let mut first = Vec::new();
         let mut later = Vec::new();
         let mut insert = None;
-        let had_reason = self.properties_panel.reason().is_some();
+        let had = self.refusal_in_panels();
         side.show(ui, &open, |part, ui| match part {
             Part::Layers => {
                 later.extend(self.layer_body(ui));
@@ -28,7 +31,7 @@ impl CadApp {
             }
             Part::Components => {
                 let (commands, request) = self.component_body(ui);
-                later.extend(commands);
+                first.extend(commands);
                 insert = request;
                 0.0
             }
@@ -38,12 +41,17 @@ impl CadApp {
             }
         });
         self.side = side;
+        first.append(&mut later);
+        let later = first;
+        self.tell_refused_value();
         let act = self.side.take_act();
         let row_act = self.layer_panel.take_row_act();
         if !later.is_empty() || row_act.is_some() || insert.is_some() || act.is_some() {
             ui.ctx().request_repaint();
             // 値を確定できなかった理由は、図面が変わるかパネルが消えると、読む前に消える。
-            let reason = self.properties_panel.reason().filter(|_| !had_reason);
+            let reason = self
+                .refusal_in_panels()
+                .filter(|now| had.as_ref() != Some(now));
             if let Some(reason) = reason {
                 let text = format!("打った値は入りませんでした: {reason}");
                 self.session.cmdline.error(text);
@@ -97,11 +105,26 @@ impl CadApp {
         self.side.forget_content(part);
     }
 
+    /// 打った値を確定できなかった理由（欄の下に出ているもの）。
+    ///
+    /// コンポーネントのパネルの分は [`Self::tell_refused_value`]。
+    fn refusal_in_panels(&self) -> Option<String> {
+        self.properties_panel.reason().map(str::to_owned)
+    }
+
+    /// パラメータの値が入らなかった理由を、履歴に残す。
+    pub(super) fn tell_refused_value(&mut self) {
+        if let Some(reason) = self.component_panel.take_refused() {
+            let text = format!("打った値は入りませんでした: {reason}");
+            self.session.cmdline.error(text);
+        }
+    }
+
     fn set_folded(&mut self, part: Part, folded: bool) {
         // たたむ前に、打ちかけのものを閉じたときと同じに片づける。
         match part {
             Part::Layers => self.layer_panel.put_away(),
-            Part::Components => {}
+            Part::Components => self.finish_panel_content(),
             Part::Properties => {
                 self.finish_panel_content();
                 self.properties_panel.put_away();

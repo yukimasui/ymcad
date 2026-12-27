@@ -111,7 +111,12 @@ pub struct IdTool;
 
 /// 座標。入力欄へそのまま写せる形にする。
 fn position_text(p: Point2) -> String {
-    format!("座標 {},{}", value_text(p.x), value_text(p.y))
+    format!("座標 {}", position(p))
+}
+
+/// 入力欄へそのまま写せる座標。
+pub fn position(p: Point2) -> String {
+    format!("{},{}", value_text(p.x), value_text(p.y))
 }
 
 impl Tool for IdTool {

@@ -501,6 +501,40 @@ fn a_later_solid_does_not_hide_a_pattern() {
     assert_eq!(steps, [solid, pattern, diagonal]);
 }
 
+/// 線にすると潰れる模様の薄い面は、後に描いてあっても塗りつぶしの下。上にすると、地の色を付けた所が薄くなる。
+/// 塗りつぶしどうしは、描いた順のまま。
+#[test]
+fn a_clogged_pattern_does_not_hide_a_solid() {
+    let square = |size| vec![Polyline::rectangle(p(0.0, 0.0), p(size, size))];
+    let mut doc = doc_of([hatch(square(40.0), HatchFill::Solid)]);
+    let red = add_layer(&mut doc, "赤", 1);
+    let blue = add_layer(&mut doc, "青", 5);
+    let more = vec![
+        Entity::new(hatch(square(30.0), stripes(0.1)), red),
+        Entity::new(hatch(square(20.0), HatchFill::Solid), blue),
+        Entity::new(hatch(square(10.0), stripes(4.0)), red),
+    ];
+    doc.apply(Box::new(AddEntities::many("TEST", more)))
+        .unwrap();
+    let pen = Pen {
+        ink: Ink::Color,
+        ..PEN
+    };
+    let marks = Sheet::new(&doc, place(&doc, FULL_SIZE), pen, false).marks;
+    let seen: Vec<_> = marks.iter().map(|m| (m.kind, m.rgb)).collect();
+    let face = |rgb| (MarkKind::Fill, rgb);
+    let lines = (MarkKind::Line(&[]), (255, 0, 0));
+    assert_eq!(
+        seen,
+        [
+            face((255, 191, 191)),
+            face((127, 127, 127)),
+            face((127, 127, 255)),
+            lines
+        ]
+    );
+}
+
 /// 大きな塗りの一部だけを出すときは、紙の外の線を作らない。全部を作ると多すぎて、薄い塗りになる。
 #[test]
 fn only_the_lines_on_the_paper_are_made() {

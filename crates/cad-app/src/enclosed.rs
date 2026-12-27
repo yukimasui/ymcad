@@ -114,8 +114,8 @@ struct State {
     is_settled: bool,
     /// `cursor` を囲む所。
     shown: Option<Rc<Tint>>,
-    /// 最後のクリックで見つかった、線が届いていない所。
-    gap: Option<Gap>,
+    /// 最後のクリックで見つかった、線が届いていない所と、そのときの図面の版番号。
+    gap: Option<(u64, Gap)>,
     /// 最後に指した図形と、そのときの図面の版番号。
     figure: Option<(u64, EntityId, Rc<Tint>)>,
     /// 前に探したとき、長くかかったか。
@@ -181,9 +181,21 @@ impl State {
 }
 
 impl Enclosed {
-    /// 覚えているものを全部捨てる。図面を入れ替えたときと、使うコマンドが終わったときに呼ぶ。
+    /// 覚えているものを全部捨てる。図面を入れ替えたときに呼ぶ。
     pub fn clear(&self) {
         self.0.take();
+    }
+
+    /// 使うコマンドが終わった。すき間の印のほかを捨てる。
+    ///
+    /// 印は、線を直しに行くときの目当てになるので、図面が変わるまで残す（Issue #156）。
+    pub fn rest(&self, revision: u64) {
+        let state = &mut *self.0.borrow_mut();
+        let gap = state.gap.filter(|(of, _)| *of == revision);
+        *state = State {
+            gap,
+            ..State::default()
+        };
     }
 
     /// カーソルを追って、囲まれた所を求め直す。毎フレーム呼ぶ。`now` は時刻 [秒]。
@@ -246,7 +258,7 @@ impl Enclosed {
         state.wait();
         let found = state.walls.find(at, ALLOWED_GAP);
         state.gap = match &found {
-            Err(RegionError::Open { gap }) => *gap,
+            Err(RegionError::Open { gap }) => gap.map(|gap| (doc.revision(), gap)),
             _ => None,
         };
         found.map(|shape| Rc::new(Tint::of_region(shape)))
@@ -280,7 +292,7 @@ impl Enclosed {
 
     /// 印を付けておく、線が届いていない所。
     pub fn gap(&self) -> Option<Gap> {
-        self.0.borrow().gap
+        self.0.borrow().gap.map(|(_, gap)| gap)
     }
 
     /// 探した回数。

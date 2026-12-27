@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 
 use egui::emath::GuiRounding as _;
 
+use super::copy_number::{answer_line, Copied};
 use super::{CommandLine, HistoryLine, LineKind, ERROR_COLOR};
 use crate::shortcuts;
 
@@ -56,6 +57,8 @@ pub(super) struct HistoryView {
     added: bool,
     /// `fresh` の行が、履歴の高さに収まらない。
     overflows: bool,
+    /// 答えの行から写した数。
+    pub(super) copied: Option<Copied>,
     /// 直近に描いた、履歴の矩形と行の間隔（テスト用）。
     #[cfg(test)]
     drawn: Option<(egui::Rect, f32)>,
@@ -72,6 +75,7 @@ impl Default for HistoryView {
             fresh: 0,
             added: false,
             overflows: false,
+            copied: None,
             #[cfg(test)]
             drawn: None,
             #[cfg(test)]
@@ -231,7 +235,11 @@ impl CommandLine {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_max_width((area.width() - MORE_WIDTH).max(0.0));
                 for (i, line) in self.history.iter().enumerate() {
-                    let shown = ui.label(line_text(ui, line, pitch));
+                    let shown = if line.kind == LineKind::Answer {
+                        answer_line(ui, (i, line), pitch, true, &mut self.view.copied)
+                    } else {
+                        ui.label(line_text(ui, line, pitch))
+                    };
                     if i >= settled {
                         fresh_height += shown.rect.height();
                     }

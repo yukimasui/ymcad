@@ -151,6 +151,7 @@ impl Sheet {
             path: Vec::new(),
             at: None,
             marks: Vec::new(),
+            pale: Vec::new(),
         };
         let (defs, layers) = (doc.definitions(), doc.layers());
         // 塗りは、部品の中のものも、ほかの全部の下（画面と同じ）。
@@ -165,8 +166,10 @@ impl Sheet {
                 }
             }
             if is_hatch {
-                // 面は透けないので、模様の線より下。並びの順のままだと、後に描いた面が模様を隠す。
+                // 面は透けないので、薄い面、塗りつぶし、模様の線の順。並びの順のままだと、後に描いた面が模様を隠し、
+                // 薄い面が塗りつぶしを隠して、画面では濃く見える重なりが、かえって薄くなる。
                 walk.marks.sort_by_key(|mark| mark.kind != MarkKind::Fill);
+                walk.marks.splice(..0, std::mem::take(&mut walk.pale));
             }
         }
         Self {
@@ -188,6 +191,8 @@ struct Walk {
     /// 書きかけの道のりの終わり（図面の座標）。続けて描けなければ `None`。
     at: Option<Point2>,
     marks: Vec<Mark>,
+    /// 線にすると潰れる模様の代わりの、薄い面。塗りつぶしより下に敷く。
+    pale: Vec<Mark>,
 }
 
 impl Walk {
@@ -276,13 +281,16 @@ impl Walk {
             self.finish(MarkKind::Line(&[]), rgb);
             return;
         }
-        let percent = match h.fill {
-            HatchFill::Solid => SOLID_PERCENT,
-            HatchFill::Lines(_) => FINE_PERCENT,
-        };
         let sagitta = FINEST / 4.0 / self.placed.factor;
         let loops: Vec<_> = h.loops.iter().map(|l| l.tessellate(sagitta)).collect();
-        self.fill(&loops, tint(rgb, percent));
+        match h.fill {
+            HatchFill::Solid => self.fill(&loops, tint(rgb, SOLID_PERCENT)),
+            HatchFill::Lines(_) => {
+                let before = self.marks.len();
+                self.fill(&loops, tint(rgb, FINE_PERCENT));
+                self.pale.extend(self.marks.drain(before..));
+            }
+        }
     }
 
     fn dimension_fill(&mut self, fill: &DimFill, rgb: (u8, u8, u8)) {

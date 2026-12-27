@@ -49,6 +49,8 @@ pub struct Stage {
     pub takes_side: bool,
     /// 相対座標・値をクリックで指すときの基準点がある（`Tool::last_point`）。
     pub has_base: bool,
+    /// いまのコマンドに基準点が無く、相対座標は前のコマンドの点から測る（`Session::relative_base`）。
+    pub borrows_base: bool,
     /// `Ctrl+Z` で 1 手戻れる（戻る手があり、キーが入力欄の文字に取られない。ADR-0052）。
     pub can_step_back: bool,
     /// 数値を打ちかけている間のクリックが、`Enter` と同じくその数値で確定する
@@ -198,6 +200,8 @@ pub fn build(
         // 相対座標は直前の点から数えるので、まだ無ければ（1 点目など）断られる。
         if stage.has_base {
             items.push(Action::new("@x,y", "相対"));
+        } else if stage.borrows_base {
+            items.push(Action::new("@x,y", "前の点から"));
         }
     } else {
         match &p.ask {
@@ -413,6 +417,7 @@ mod tests {
         option_hints: &[],
         takes_side: false,
         has_base: true,
+        borrows_base: false,
         can_step_back: false,
         click_confirms: false,
         settles_typed: true,
@@ -768,6 +773,11 @@ mod tests {
         let of = |stage| build("挿入位置を指定:", stage, None, false, BOTH_ON);
         assert_eq!(keys(&of(Stage::default())), vec!["クリック", "x,y", "Esc"]);
         assert_eq!(keys(&of(POINT)), vec!["クリック", "x,y", "@x,y", "Esc"]);
+        let borrowing = of(Stage {
+            borrows_base: true,
+            ..Stage::default()
+        });
+        assert_eq!(find(&borrowing, "@x,y"), Some("前の点から"));
     }
 
     /// 2 行目の作図補助: 実際に効いている状態に合わせる（Shift の一時反転・直交の優先）。

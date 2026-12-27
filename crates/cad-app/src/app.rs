@@ -714,6 +714,9 @@ impl CadApp {
                 let isolated = self.session.can_restore_layers(&self.doc);
                 layer_status::menu(&button, isolated, &self.doc)
             });
+            if act.is_some() || end_edit {
+                self.leave_parameter(ui.ctx());
+            }
             if let Some(act) = act {
                 self.session.layer_act(act, &mut self.doc);
             }
@@ -776,12 +779,16 @@ impl CadApp {
         self.session.cmdline.set_choices(more, pressable, on_canvas);
         let pressed = self.session.cmdline.show_bottom(ui, &prompt, history_room);
         if let Some(act) = pressed {
+            self.leave_parameter(ui.ctx());
             self.press_choice(&act);
             ui.ctx().request_repaint();
         }
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
         if !self.session.cmdline.frame_is_dynamic() {
+            // 打った文字は、入力欄を描いたときに入る。
+            self.session.cmdline.set_answer(self.session.typed_answer());
+            self.session.cmdline.show_answer_below(ui);
             let submission = self.session.cmdline.finish_frame();
             self.apply_submission(submission);
         }
@@ -984,7 +991,12 @@ impl CadApp {
             .session
             .dimension_base()
             .zip(values.and_then(|v| v.angle_deg));
-        let heading = match (fixed, self.session.tracking_base()) {
+        // 半径のように長さだけを使うなら、向きはカーソルのまま、長さを合わせる。
+        let measured = self.session.length_from(tracked.point).map(|base| {
+            let angle_deg = (tracked.point - base).angle().to_degrees();
+            (base, angle_deg)
+        });
+        let heading = match (measured.or(fixed), self.session.tracking_base()) {
             (Some((base, angle_deg)), _) => grid::Heading::Fixed { base, angle_deg },
             (None, Some(base)) if now.is_on(drafting::Mode::Ortho) => {
                 grid::Heading::Tracked { base }
@@ -1389,10 +1401,10 @@ impl CadApp {
             .session
             .cmdline
             .floating_box(ui.ctx(), self.viewport.rect());
-        let readout = about
-            .map(str::to_owned)
-            .or(too_large)
-            .or_else(|| self.session.readout(self.cursor_model, &self.doc));
+        let readout = about.map(str::to_owned).or(too_large).or_else(|| {
+            let now = ui.ctx().input(|i| i.time);
+            self.session.readout_at(self.cursor_model, &self.doc, now)
+        });
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
@@ -1813,6 +1825,7 @@ impl CadApp {
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
         };
+        self.leave_parameter(ctx);
         match item {
             Item::Repeat => self.apply_submission(Submission::Empty),
             Item::Deselect => self.apply_submission(Submission::Cancel),
@@ -1862,6 +1875,7 @@ impl CadApp {
         match self.help.show(ctx, canvas, active, self.files.is_modal()) {
             None => return,
             Some(Chosen::Command(name)) => {
+                self.leave_parameter(ctx);
                 self.session.start_command_from_ui(name, &mut self.doc);
                 self.drain_session_actions();
             }
@@ -2030,7 +2044,11 @@ impl CadApp {
         // 寸法入力で固定した値（錠前）をかける。ラバーバンド（`canvas`）と同じ計算を通すので、
         // 見えている線の先とクリックで入る点が一致する。固定値から点が決まらない位置
         // （角度だけ固定してその反対側など）では、`Enter` と同じく点を入れずにエラーにする。
-        let is_same = |p: Point2| self.session.dimension_base().is_some_and(|b| b.eq_tol(p));
+        let is_same = |p: Point2| {
+            let base = self.session.dimension_base();
+            base.or(self.session.length_from(p))
+                .is_some_and(|b| b.eq_tol(p))
+        };
         let is_flat = is_same(model) && !self.session.has_set_size();
         if step.is_some() && !self.session.is_gripping() && is_flat {
             // 目より小さく動かしただけで、同じ点になる。長さ 0 と断られても、理由が分からない。
@@ -2410,8 +2428,7 @@ impl CadApp {
             shift_flip: _,
             resolved,
             layer_panel,
-            // 開閉と新しいパラメータ名の下書きだけで、図面の ID を持たない。
-            component_panel: _,
+            component_panel,
             properties_panel,
             side,
             ribbon: _,
@@ -2481,6 +2498,8 @@ impl CadApp {
         // 選択の要約。`document_replaced` が選択を空にして選択の版は進むが、版番号が
         // 偶然重なっても古い要約が残らないよう明示的に捨てる。
         properties_panel.invalidate();
+        // パラメータの打ちかけの値と理由（配置の ID を持つ）。開閉と新しいパラメータ名の下書きは残す。
+        component_panel.document_replaced();
         *rect_drag = None;
         // 前の図面のグリップを掴んだドラッグ（`document_replaced` がグリップを取り消している）。
         *ignore_release = false;
@@ -2846,11 +2865,32 @@ impl CadApp {
 }
 
 impl CadApp {
-    /// プロパティパネルで打ちかけている文字の中身を、図面に入れる。
+    /// パネルで打ちかけている、文字の中身とパラメータの値を、図面に入れる。
     fn finish_panel_content(&mut self) {
+        self.finish_parameter();
         if let Some(command) = self.properties_panel.finish_content(&self.doc) {
             self.session.apply_external(command, &mut self.doc);
         }
+    }
+
+    fn finish_parameter(&mut self) {
+        if let Some(command) = self.component_panel.finish_value(&self.doc) {
+            self.session.apply_external(command, &mut self.doc);
+        }
+        self.tell_refused_value();
+    }
+
+    /// パネルの外からコマンドを走らせる前に呼ぶ。パラメータに打ちかけた値を先に入れ、欄を離れる。
+    ///
+    /// リボンと画面の下は右の列より先に描くので、押したフレームでは、打ちかけの値がまだ残っている。後から入れると、
+    /// UNDO が前の作業を消してやり直しも失い、EDITCOMP や分解では入れる先が無くなる。
+    fn leave_parameter(&mut self, ctx: &egui::Context) {
+        let Some(field) = self.component_panel.typed_field() else {
+            return;
+        };
+        self.finish_parameter();
+        ctx.memory_mut(|m| m.surrender_focus(field));
+        ctx.request_repaint();
     }
 
     /// Ctrl+1 でプロパティパネルを開閉する。
@@ -2913,7 +2953,11 @@ impl CadApp {
             let target = self.layer_target();
             let isolated = self.session.can_restore_layers(&self.doc);
             let layers = (&self.doc, target, isolated);
-            match self.ribbon.show(ui, active, self.recent.list(), layers) {
+            let pressed = self.ribbon.show(ui, active, self.recent.list(), layers);
+            if pressed.is_some() {
+                self.leave_parameter(ui.ctx());
+            }
+            match pressed {
                 Some(Press::Command(name)) => {
                     self.session.start_command_from_ui(name, &mut self.doc);
                     self.drain_session_actions();
@@ -3001,6 +3045,7 @@ impl eframe::App for CadApp {
         // 図面への操作のキー（Ctrl+A・Ctrl+Z・Ctrl+Y・Delete・Ctrl+C など）。効く段階かは `Session` が決める。
         // 確定（Enter）より前に実行する。同じフレームに Ctrl+A と Enter が来たら、選んでから確定する。
         while let Some(key) = self.session.cmdline.next_drawing_key() {
+            self.leave_parameter(&ctx);
             self.session.handle_drawing_key(key, &mut self.doc);
             self.drain_session_actions();
         }

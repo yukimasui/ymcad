@@ -20,3 +20,16 @@ fn ui_snapshot_grid_snap() {
     hover(&mut h, egui::pos2(655.0, 338.0));
     shot(&mut h, "grid_snap_hidden_800");
 }
+
+/// 円の半径を、中心から斜めに指している途中。半径は間隔の倍数で、印は円の上に出る。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_grid_radius() {
+    let mut h = harness();
+    press(&mut h, egui::Key::F9);
+    type_text(&mut h, "C");
+    press(&mut h, egui::Key::Enter);
+    click(&mut h, egui::pos2(503.0, 402.0));
+    hover(&mut h, egui::pos2(598.0, 331.0));
+    shot(&mut h, "grid_radius");
+}

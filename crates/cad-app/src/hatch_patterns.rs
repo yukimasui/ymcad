@@ -182,7 +182,12 @@ impl HatchPattern {
             let HatchFill::Lines(known) = pattern.fill(angle, spacing) else {
                 return false;
             };
-            known.iter().zip(lines).all(|(a, b)| is_alike(a, b))
+            let is_same = |turn: fn(f64, f64) -> f64| {
+                let mut pairs = known.iter().zip(lines);
+                pairs.all(|(a, b)| is_alike(a, turn(a.angle, angle), b))
+            };
+            // 裏返すと、先頭の束から見た向きが逆になる（断熱材・砂利は、裏返しと元が重ならない）。
+            is_same(|a, _| a) || is_same(|a, first| 2.0 * first - a)
         };
         // 斜線と横線、斜め格子と格子は、向きだけが違う。絵のとおりか、直角に回したものを選ぶ。
         let is_upright = |pattern: &Self| {
@@ -239,12 +244,12 @@ fn is_parallel(a: f64, b: f64) -> bool {
     eq_angle(b - a, 0.0) || eq_angle(b - a, PI)
 }
 
-/// 角度と間隔をそろえた 2 つの束が、同じ模様のものか。
+/// 角度と間隔をそろえた 2 つの束が、同じ模様のものか。`angle` … `a` の角度とみなす向き。
 ///
 /// 始まりの点は見ない（動かした塗りも同じ模様）。線の向きは、裏返しと半回転を同じとみなす。
-fn is_alike(a: &HatchLine, b: &HatchLine) -> bool {
+fn is_alike(a: &HatchLine, angle: f64, b: &HatchLine) -> bool {
     let is_same_dash = |(a, b): (&f64, &f64)| eq_len(*a, *b);
-    is_parallel(a.angle, b.angle)
+    is_parallel(angle, b.angle)
         && eq_len(a.spacing(), b.spacing())
         && a.dashes.len() == b.dashes.len()
         && a.dashes.iter().zip(&b.dashes).all(is_same_dash)

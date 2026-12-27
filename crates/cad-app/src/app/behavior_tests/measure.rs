@@ -40,7 +40,7 @@ fn answers(h: &Harness<'_, CadApp>) -> Vec<String> {
         .collect()
 }
 
-fn last_line(h: &Harness<'_, CadApp>) -> String {
+pub(super) fn last_line(h: &Harness<'_, CadApp>) -> String {
     let lines = h.state().session.cmdline.history();
     lines.last().expect("履歴がある").text.clone()
 }
@@ -176,4 +176,103 @@ fn id_tells_the_position_of_a_point() {
     click(&mut h, near);
     assert_eq!(answers(&h), ["座標 350,250"]);
     assert!(!h.state().session.has_active_tool());
+}
+
+/// 調べた点は、次のコマンドの 1 点目で `@` の基点になる。どこから測ったかも言う。
+#[test]
+fn a_point_looked_up_is_the_base_of_the_next_command() {
+    let mut h = with_a_line();
+    run(&mut h, "ID");
+    let corner = p(50.0, 50.0);
+    click_at(&mut h, corner);
+    run(&mut h, "L");
+    run(&mut h, "@100,30");
+    assert!(
+        last_line(&h).contains("前の点 50,50 から"),
+        "{}",
+        last_line(&h)
+    );
+    let last = h.state().session.last_point();
+    assert_eq!(last, Some(p(150.0, 80.0)));
+    // コマンドの中では、いままでどおり直前の点から。
+    run(&mut h, "@10,0");
+    assert_eq!(h.state().session.last_point(), Some(p(160.0, 80.0)));
+    assert!(!last_line(&h).contains("前の点"));
+    press(&mut h, egui::Key::Escape);
+    // 打った点も同じ。
+    run(&mut h, "C");
+    run(&mut h, "@0,20");
+    assert_eq!(h.state().session.last_point(), Some(p(160.0, 100.0)));
+    assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 取り消した点と、面積を測るときに指した所は、基点にならない。
+#[test]
+fn a_point_taken_back_is_not_a_base() {
+    let mut h = with_a_line();
+    for text in ["L", "10,10", "500,10", "U", "", "AA"] {
+        run(&mut h, text);
+    }
+    click_at(&mut h, p(300.0, 100.0));
+    press(&mut h, egui::Key::Escape);
+    run(&mut h, "L");
+    run(&mut h, "@1,2");
+    assert_eq!(h.state().session.last_point(), Some(p(11.0, 12.0)));
+    // 1 点目を取り消すと、その前のコマンドの点に戻る。
+    for text in ["U", "7,7", "U", "@1,2"] {
+        run(&mut h, text);
+    }
+    assert_eq!(h.state().session.last_point(), Some(p(11.0, 12.0)));
+}
+
+/// 履歴の答えの数を押すと、その数だけが写る。画面下でも、`F2` の全部の履歴でも。
+#[test]
+fn clicking_a_number_in_an_answer_copies_it() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = app();
+    for text in ["DIST", "0,0", "300,200", ""] {
+        run(&mut h, text);
+    }
+    let answer = answers(&h).remove(0);
+    let count = h.state().session.cmdline.history().count();
+    for is_full in [false, true] {
+        if is_full {
+            press(&mut h, egui::Key::F2);
+        }
+        let rects: Vec<_> = h.get_all_by_label(&answer).map(|n| n.rect()).collect();
+        assert_eq!(rects.len(), 1 + usize::from(is_full));
+        let top = rects.into_iter().min_by(|a, b| a.top().total_cmp(&b.top()));
+        let row = top.expect("答えの行");
+        // 「長さ 」は 5 桁分の幅。
+        for (at, expected) in [(0.0_f32, None), (0.25, Some("360.5551"))] {
+            let pos = egui::pos2(row.left() + 2.0 + at * row.width(), row.center().y);
+            hover(&mut h, pos);
+            let copied = clicked_copy(&mut h, pos);
+            assert_eq!(copied.as_deref(), expected, "{is_full} {at}");
+        }
+    }
+    let now = h.state().session.cmdline.history().count();
+    assert_eq!(now, count, "答えの行を押し流さない");
+}
+
+/// `pos` を押して離したときに、クリップボードへ渡した文字。
+fn clicked_copy(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) -> Option<String> {
+    let mut copied = None;
+    for pressed in [true, false] {
+        super::frame(
+            h,
+            [egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let commands = &h.output().platform_output.commands;
+        copied = copied.or(commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        }));
+    }
+    copied
 }

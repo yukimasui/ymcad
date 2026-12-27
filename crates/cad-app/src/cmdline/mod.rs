@@ -18,6 +18,7 @@ pub mod actions;
 pub mod calc;
 pub mod command_help;
 pub mod coord;
+mod copy_number;
 pub mod dimension;
 pub mod dynamic;
 pub mod hint;
@@ -357,8 +358,7 @@ pub struct CommandLine {
     pub(crate) drawn_choices: Vec<(options::Choice, egui::Rect)>,
     /// 次に入力欄を描くとき、文字の取り消しで戻れる先を捨てる（[`Self::offer_text`]）。
     forget_typing: bool,
-    /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
-    #[cfg(test)]
+    /// 直近に描いた入力欄の矩形。
     input_rect: Option<egui::Rect>,
     /// 直近に描いたカーソル横の枠（`Area`）の矩形（テスト用）。
     #[cfg(test)]
@@ -421,7 +421,7 @@ struct RecentError {
 
 /// 寸法入力（Issue #20 段階 B）の状態。
 #[derive(Debug, Default)]
-struct DimensionInput {
+pub(crate) struct DimensionInput {
     /// フレームの最初の時点で、寸法入力に参加しているツールの基点。
     /// キー（Tab / Esc / Enter）の扱いを決めるのに使う。
     base: Option<Point2>,
@@ -507,7 +507,6 @@ impl CommandLine {
             #[cfg(test)]
             drawn_choices: Vec::new(),
             forget_typing: false,
-            #[cfg(test)]
             input_rect: None,
             #[cfg(test)]
             floating_rect: None,
@@ -636,6 +635,15 @@ impl CommandLine {
         self.recent_error = None;
     }
 
+    /// 時刻 `now` にカーソル横に出ているエラーか警告。
+    #[must_use]
+    pub fn error_beside_cursor(&self, now: f64) -> Option<&str> {
+        let recent = self.recent_error.as_ref();
+        let recent = recent.filter(|_| self.dynamic.frame_enabled)?;
+        dynamic::error_remaining(recent.shown_at.unwrap_or(now), now)?;
+        Some(&recent.text)
+    }
+
     /// いまの操作を断ったか（[`Self::dismiss_error`] の後に、エラーを出したか）。
     #[must_use]
     pub fn is_refused(&self) -> bool {
@@ -761,6 +769,16 @@ impl CommandLine {
     /// 次の点へ進むツールがあるので、基点の変化だけでは足りない。
     pub fn reset_dimension(&mut self) {
         self.dim.state.reset();
+    }
+
+    /// 固定した長さ・角度を、ツールの基点ごと取り上げる（[`Self::restore_dimension`] で戻す）。
+    pub(crate) fn hold_dimension(&mut self) -> DimensionInput {
+        std::mem::take(&mut self.dim)
+    }
+
+    /// 取り上げておいた固定を戻す。
+    pub(crate) fn restore_dimension(&mut self, held: DimensionInput) {
+        self.dim = held;
     }
 
     /// このフレームで寸法入力の欄を扱うか（キーの扱いを決める）。
@@ -996,6 +1014,36 @@ impl CommandLine {
         row.inner
     }
 
+    /// 画面下の入力欄に、打ちかけの式の答えを、打った文字に続けて薄く重ねる（動的入力がオフのとき）。
+    ///
+    /// 欄の大きさは変えない。欄が動くと、日本語入力の候補の窓が跳ねる（ADR-0034 決定 4）。
+    pub fn show_answer_below(&self, ui: &egui::Ui) {
+        let answer = self.answer.as_ref().filter(|_| !self.composing);
+        let (Some(answer), Some(field)) = (answer, self.input_rect) else {
+            return;
+        };
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let color = ui.visuals().strong_text_color();
+        let painter = ui.painter();
+        let lay = |text: String| painter.layout_no_wrap(text, font.clone(), color);
+        let typed = lay(self.input.clone()).size().x;
+        let answer = lay(format!("  = {answer}"));
+        let at = egui::pos2(
+            field.left() + INPUT_MARGIN.leftf() + typed,
+            field.center().y - answer.size().y / 2.0,
+        );
+        if at.x + answer.size().x > field.right() {
+            return; // 重ねると、いま打っている文字が隠れる。
+        }
+        painter.galley(at, answer, color);
+    }
+
+    /// 入力欄のそばか中に出す、打ちかけの式の答え（テスト用）。
+    #[cfg(test)]
+    pub fn answer(&self) -> Option<&str> {
+        self.answer.as_deref()
+    }
+
     /// `Enter` が、空の `Enter` の意味（`<Enter で終了>`）でなく、打った文字か固定した値で決めるか。
     fn enter_confirms(&self) -> bool {
         let values = || {
@@ -1067,10 +1115,7 @@ impl CommandLine {
                 .interactive(!self.modal_open)
                 .font(egui::TextStyle::Monospace),
         );
-        #[cfg(test)]
-        {
-            self.input_rect = Some(response.rect);
-        }
+        self.input_rect = Some(response.rect);
         // キー入力が常にコマンドラインへ流れるよう、他に入力先が無ければ
         // 毎フレーム自分にフォーカスを戻す。
         // モーダルが出ている間は取り直さない（モーダルのボタンにフォーカスを渡すため。Issue #24）。

@@ -269,7 +269,12 @@ fn insert_can_be_done_as_the_guidance_says() {
         assert_eq!(text_of(&position, "クリック").as_deref(), Some("点"));
         assert_eq!(text_of(&position, "x,y").as_deref(), Some("座標"));
         assert_eq!(text_of(&position, "数字"), None, "数字では決められない");
-        assert_eq!(text_of(&position, "@x,y"), None, "直前の点がまだ無い");
+        let relative = text_of(&position, "@x,y");
+        assert_eq!(
+            relative.as_deref(),
+            Some("前の点から"),
+            "コンポーネントの基点"
+        );
         click(&mut h, P1);
         hover(&mut h, P1 - egui::vec2(0.0, 80.0));
 
