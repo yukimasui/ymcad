@@ -224,7 +224,10 @@ fn escape_while_dragging_changes_nothing() {
         release(&mut h, at);
         assert_ne!(line_of(&h, id), before, "引き直せる");
         press(&mut h, egui::Key::Escape);
-        assert!(h.state().session.selection.is_empty(), "引いていなければ外す");
+        assert!(
+            h.state().session.selection.is_empty(),
+            "引いていなければ外す"
+        );
     }
 }
 
