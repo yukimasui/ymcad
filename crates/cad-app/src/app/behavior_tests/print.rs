@@ -22,7 +22,7 @@ use crate::cmdline::LineKind;
 use crate::drafting::Mode;
 use crate::file_dialog::{DialogReply, DialogRequest, FakeDialogs};
 use crate::print::cups::{fake, fake_after, Cups};
-use crate::print::{PaperChoice, PrintSettings, Range, Target};
+use crate::print::{FileKind, PaperChoice, PrintSettings, Purpose, Range, Target};
 use crate::test_util::TempDir;
 
 /// 線が 1 本ある図面で、印刷の窓を開いたところ。
@@ -34,17 +34,17 @@ fn opened() -> (Harness<'static, CadApp>, FakeDialogs) {
     (h, dialogs)
 }
 
-fn is_open(h: &Harness<'_, CadApp>) -> bool {
+pub(super) fn is_open(h: &Harness<'_, CadApp>) -> bool {
     shows(h, "閉じる (Esc)")
 }
 
-fn click_label(h: &mut Harness<'_, CadApp>, label: &str) {
+pub(super) fn click_label(h: &mut Harness<'_, CadApp>, label: &str) {
     let pos = h.get_by_label(label).rect().center();
     click(h, pos);
 }
 
 /// 裏の仕事が終わって、`text` を含む行が出るのを待つ。
-fn wait_for(h: &mut Harness<'_, CadApp>, kind: LineKind, text: &str) -> String {
+pub(super) fn wait_for(h: &mut Harness<'_, CadApp>, kind: LineKind, text: &str) -> String {
     let start = Instant::now();
     loop {
         settle(h);
@@ -61,7 +61,7 @@ fn wait_for(h: &mut Harness<'_, CadApp>, kind: LineKind, text: &str) -> String {
 }
 
 /// Enter で名前を決めるところへ進み、`path` を選ぶ。
-fn save_as(h: &mut Harness<'_, CadApp>, dialogs: &FakeDialogs, path: &Path) {
+pub(super) fn save_as(h: &mut Harness<'_, CadApp>, dialogs: &FakeDialogs, path: &Path) {
     press(h, egui::Key::Enter);
     assert!(dialogs.reply(DialogReply::Picked(path.to_path_buf())));
     settle(h);
@@ -80,8 +80,11 @@ fn enter_saves_a_pdf_and_the_settings_are_kept() {
     click_label(&mut h, "縦");
     let path = dir.join("図面.pdf");
     save_as(&mut h, &dialogs, &path);
-    let suggested = PathBuf::from("drawing.pdf");
-    assert_eq!(dialogs.opened(), vec![DialogRequest::SavePdf { suggested }]);
+    let (kind, suggested) = (FileKind::Pdf, PathBuf::from("drawing.pdf"));
+    assert_eq!(
+        dialogs.opened(),
+        vec![DialogRequest::Export { kind, suggested }]
+    );
     let said = wait_for(&mut h, LineKind::Info, "PDF に保存しました");
     assert!(
         said.contains("図面.pdf") && said.contains("A3 縦"),
@@ -150,9 +153,12 @@ fn the_suggested_scale_is_one_click() {
 fn an_overflow_tells_the_scale_that_fits() {
     let (mut h, _) = opened();
     press(&mut h, egui::Key::Escape);
-    let mut settings = h.state_mut().files.print().settings();
+    let mut settings = h.state_mut().files.print().settings(Purpose::Print);
     settings.zoom = Zoom::Fixed(Ratio::new(100.0, 1.0));
-    h.state_mut().files.print().set_settings(settings);
+    h.state_mut()
+        .files
+        .print()
+        .set_settings(Purpose::Print, settings);
     ctrl(&mut h, egui::Key::P);
     assert!(shows(&h, "紙に入りません（A3 横で "));
 }
@@ -409,11 +415,11 @@ fn opened_for_printer(
     draw_a_line(&mut h);
     let desk = h.state_mut().files.print();
     desk.set_cups(cups);
-    let mut settings = desk.settings();
+    let mut settings = desk.settings(Purpose::Print);
     settings.target = Target::Printer("Office_A3".to_owned());
     settings.paper = PaperChoice::Named(0);
     change(&mut settings);
-    desk.set_settings(settings);
+    desk.set_settings(Purpose::Print, settings);
     ctrl(&mut h, egui::Key::P);
     (h, dialogs)
 }
@@ -549,9 +555,12 @@ fn a_cut_page_is_printed_only_by_a_click() {
 fn a_cut_pdf_can_be_saved_by_enter() {
     let (mut h, dialogs) = opened();
     press(&mut h, egui::Key::Escape);
-    let mut settings = h.state_mut().files.print().settings();
+    let mut settings = h.state_mut().files.print().settings(Purpose::Print);
     settings.zoom = Zoom::Fixed(Ratio::new(100.0, 1.0));
-    h.state_mut().files.print().set_settings(settings);
+    h.state_mut()
+        .files
+        .print()
+        .set_settings(Purpose::Print, settings);
     ctrl(&mut h, egui::Key::P);
     press(&mut h, egui::Key::Enter);
     assert_eq!(dialogs.opened().len(), 1);
@@ -624,9 +633,9 @@ fn a_missing_printer_is_not_used() {
     let (mut h, dialogs) = opened();
     press(&mut h, egui::Key::Escape);
     let desk = h.state_mut().files.print();
-    let mut settings = desk.settings();
+    let mut settings = desk.settings(Purpose::Print);
     settings.target = Target::Printer("Gone".to_owned());
-    desk.set_settings(settings);
+    desk.set_settings(Purpose::Print, settings);
     ctrl(&mut h, egui::Key::P);
     let start = Instant::now();
     while !shows(&h, "「Gone」には出せません") {
@@ -683,13 +692,36 @@ fn an_area_does_not_outlive_the_drawing() {
     let (mut h, _) = opened();
     let area = Aabb::new(model(&h, P1), model(&h, P2));
     h.state_mut().files.print().picked(Some(area), area);
-    let mut settings = h.state_mut().files.print().settings();
+    let mut settings = h.state_mut().files.print().settings(Purpose::Print);
     settings.range = Range::Window;
     let state = h.state_mut();
-    state.files.print().set_settings(settings);
+    state.files.print().set_settings(Purpose::Print, settings);
     state.files.print().drawing_replaced();
     settle(&mut h);
     ctrl(&mut h, egui::Key::P);
     assert!(is_open(&h));
     assert!(!shows(&h, "この範囲には何もありません"));
+}
+
+/// 図に合わせた紙は、ファイルには出せて、プリンタには出せない。理由を出し、用紙を選べば進める。
+#[test]
+fn a_paper_around_the_drawing_is_only_for_files() {
+    let dir = TempDir::new("print_fitted");
+    let fitted = |s: &mut PrintSettings| s.paper = PaperChoice::Fitted;
+    let (mut h, dialogs) = opened_for_printer(fake(&dir), fitted);
+    wait_for_printer(&mut h);
+    let reason = "「図に合わせる」はファイルだけです";
+    assert!(shows(&h, reason));
+    press(&mut h, egui::Key::Enter);
+    assert!(is_open(&h));
+    press(&mut h, egui::Key::Escape);
+
+    let desk = h.state_mut().files.print();
+    let mut settings = desk.settings(Purpose::Print);
+    settings.target = Target::File(FileKind::Pdf);
+    desk.set_settings(Purpose::Print, settings);
+    ctrl(&mut h, egui::Key::P);
+    assert!(!shows(&h, reason) && shows(&h, "160×"));
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(dialogs.opened().len(), 1);
 }

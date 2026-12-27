@@ -244,7 +244,8 @@ fn an_angle_lock_wins_over_the_flip() {
     hold_shift(&mut h, true);
     assert!(flipping(&h), "前提: 反転は受け付けている");
     hover(&mut h, P2);
-    let expected = crate::cmdline::dimension::constrain(base, model(&h, P2), locks)
+    let expected = crate::cmdline::dimension::DimKind::LengthAngle
+        .constrain(base, model(&h, P2), locks)
         .expect("P2 は 30° の半直線と同じ側");
     assert_point(cursor(&h), expected, "直交ではなく 30° の半直線へ射影");
 }

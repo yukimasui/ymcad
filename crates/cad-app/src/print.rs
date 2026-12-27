@@ -1,13 +1,15 @@
-//! 印刷と、PDF への保存（Issue #128、ADR-0066）。
+//! 印刷と、PDF・SVG・PNG への書き出し（Issue #128、ADR-0066）。
 //!
 //! - [`window`] … 紙の見本と設定の窓。見本と、出てくる紙は、同じ [`Sheet`] から作る
 //! - [`cups`] … プリンタへ送る（`lp`）
+//! - [`png`] … 紙を画像にする
 //! - [`PrintDesk`] … 窓・範囲を選ぶ間・裏で動いている仕事の持ち主。[`crate::file_ops::FileOps`] が持ち、
 //!   窓が出ている間は、ほかの確認の窓と同じくアプリ全体を休ませる（`FileOps::is_modal`）
 //!
 //! 紙に置く計算と PDF の字は `cad_core::pdf`。ここは、選んでもらうことと、書く・送ることだけを持つ。
 
 pub mod cups;
+mod png;
 mod preview;
 pub mod remember;
 mod window;
@@ -17,7 +19,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use cad_core::geom::Aabb;
-use cad_core::pdf::{self, Ink, Paper, Pen, Ratio, Sheet, Zoom, PAPERS};
+use cad_core::pdf::{self, Ink, Paper, Pen, Ratio, Sheet, SvgSize, Zoom, PAPERS};
 use cad_core::Document;
 
 pub use cups::Cups;
@@ -26,6 +28,7 @@ use window::{Press, PrintWindow};
 
 use crate::cmdline::calc;
 use crate::notice::Notice;
+use crate::properties::fmt_short;
 use crate::storage;
 
 /// 用紙。
@@ -35,15 +38,18 @@ pub enum PaperChoice {
     Named(usize),
     /// 大きさを打ったもの。
     Custom(Paper),
+    /// 図面の範囲と余白だけの大きさ。貼る絵のためのもので、プリンタには出せない。
+    Fitted,
 }
 
 impl PaperChoice {
-    /// 大きさ。
+    /// 大きさ。図面で決まるなら `None`。
     #[must_use]
-    pub fn size(self) -> Paper {
+    pub fn size(self) -> Option<Paper> {
         match self {
-            Self::Named(i) => PAPERS[i].1,
-            Self::Custom(paper) => paper,
+            Self::Named(i) => Some(PAPERS[i].1),
+            Self::Custom(paper) => Some(paper),
+            Self::Fitted => None,
         }
     }
 
@@ -53,6 +59,7 @@ impl PaperChoice {
         match self {
             Self::Named(i) => PAPERS[i].0,
             Self::Custom(_) => "任意の大きさ",
+            Self::Fitted => "図に合わせる",
         }
     }
 }
@@ -77,18 +84,80 @@ pub enum Range {
     Window,
 }
 
+/// ファイルの形。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Pdf,
+    Svg,
+    Png,
+}
+
+impl FileKind {
+    /// 窓に並べる順。
+    pub const ALL: [Self; 3] = [Self::Pdf, Self::Svg, Self::Png];
+
+    /// 画面に出す名前。
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pdf => "PDF",
+            Self::Svg => "SVG",
+            Self::Png => "PNG",
+        }
+    }
+
+    /// 拡張子。設定ファイルにも、この言葉で書く。
+    #[must_use]
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Svg => "svg",
+            Self::Png => "png",
+        }
+    }
+
+    /// `path` の拡張子が指す形。
+    #[must_use]
+    pub fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?;
+        let is = |kind: &Self| extension.eq_ignore_ascii_case(kind.extension());
+        Self::ALL.into_iter().find(is)
+    }
+
+    /// 裏の仕事の名前。
+    fn saving(self) -> &'static str {
+        match self {
+            Self::Pdf => "PDF の保存",
+            Self::Svg => "SVG の保存",
+            Self::Png => "PNG の保存",
+        }
+    }
+}
+
 /// どこへ出すか。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    Pdf,
+    File(FileKind),
     Printer(String),
+}
+
+/// 何のために窓を開いたか。設定は、目的ごとに別に覚える。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// `Ctrl+P`。プリンタかファイルへ。
+    Print,
+    /// `EXPORT`。ファイルへ。
+    Export,
 }
 
 /// 覚える設定。部数は入れない（覚えると、次に 1 枚だけ欲しいときも同じ数が出る）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintSettings {
+    /// 出力先。`EXPORT` ではファイルだけ。
     pub target: Target,
     pub paper: PaperChoice,
+    /// 「図に合わせる」紙の、長いほうの辺 \[mm\]。尺度を決めたときは使わない。
+    pub long_side: f64,
     pub turn: Turn,
     pub range: Range,
     pub zoom: Zoom,
@@ -99,14 +168,20 @@ pub struct PrintSettings {
     /// 線の太さ \[mm\]。
     pub line_width: f64,
     pub ink: Ink,
+    /// PNG の解像度 \[dpi\]。
+    pub dpi: f64,
+    /// SVG・PNG の紙の所を、白く塗らずに透明にするか。
+    pub clear: bool,
 }
 
 impl Default for PrintSettings {
     fn default() -> Self {
         Self {
             // 試しに Enter を押しても、紙が減らないほう。
-            target: Target::Pdf,
+            target: Target::File(FileKind::Pdf),
             paper: PaperChoice::Named(1),
+            // A4 の文書の、余白を除いた幅。
+            long_side: 160.0,
             turn: Turn::Auto,
             range: Range::All,
             zoom: Zoom::Fit,
@@ -114,15 +189,33 @@ impl Default for PrintSettings {
             centered: true,
             line_width: 0.18,
             ink: Ink::Black,
+            dpi: 300.0,
+            clear: false,
         }
     }
 }
 
 impl PrintSettings {
+    /// `EXPORT` の初めの値。資料に貼る画像のためのもの（紙に出すなら `Ctrl+P` で足りる）。
+    #[must_use]
+    pub fn for_export() -> Self {
+        Self {
+            target: Target::File(FileKind::Png),
+            paper: PaperChoice::Fitted,
+            margin: 2.0,
+            // 画面で縮めて見ても消えない太さ。300 dpi で 3 画素。
+            line_width: 0.25,
+            ..Self::default()
+        }
+    }
+
     /// 使える余白 \[mm\]。
     pub const MARGINS: std::ops::RangeInclusive<f64> = 0.0..=1000.0;
     /// 使える線の太さ \[mm\]。
     pub const LINE_WIDTHS: std::ops::RangeInclusive<f64> = 0.01..=5.0;
+
+    /// 使える解像度 \[dpi\]。
+    pub const RESOLUTIONS: std::ops::RangeInclusive<f64> = 30.0..=1200.0;
 
     fn pen(&self) -> Pen {
         Pen {
@@ -152,6 +245,10 @@ fn paper_label(choice: PaperChoice, paper: Paper) -> String {
     match choice {
         PaperChoice::Named(_) => format!("{} {turn}", choice.name()),
         PaperChoice::Custom(_) => format!("{}×{}mm", paper.width, paper.height),
+        PaperChoice::Fitted => {
+            let short = |v: f64| fmt_short((v * 10.0).round() / 10.0);
+            format!("{}×{}mm", short(paper.width), short(paper.height))
+        }
     }
 }
 
@@ -194,8 +291,8 @@ fn factor_label(factor: f64) -> String {
 pub enum Decision {
     /// 図面の上で範囲を選んでもらう。
     PickArea,
-    /// PDF の名前を決めてもらう。
-    NamePdf,
+    /// ファイルの名前を決めてもらう。
+    Name(FileKind),
     /// プリンタへ送り始めた。知らせる文。
     Started(Notice),
 }
@@ -209,9 +306,12 @@ struct Job {
 }
 
 /// 印刷の持ち主。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PrintDesk {
-    settings: PrintSettings,
+    /// `Ctrl+P` の設定。
+    print: PrintSettings,
+    /// `EXPORT` の設定。
+    export: PrintSettings,
     window: Option<PrintWindow>,
     /// 図面の上で囲んだ範囲。
     area: Option<Aabb>,
@@ -221,15 +321,35 @@ pub struct PrintDesk {
     jobs: Vec<Job>,
 }
 
+impl Default for PrintDesk {
+    fn default() -> Self {
+        Self {
+            print: PrintSettings::default(),
+            export: PrintSettings::for_export(),
+            window: None,
+            area: None,
+            picking: false,
+            cups: Cups::default(),
+            jobs: Vec::new(),
+        }
+    }
+}
+
 impl PrintDesk {
-    /// 覚えている設定。
+    /// `purpose` の、覚えている設定。
     #[must_use]
-    pub fn settings(&self) -> PrintSettings {
-        self.settings.clone()
+    pub fn settings(&self, purpose: Purpose) -> PrintSettings {
+        match purpose {
+            Purpose::Print => self.print.clone(),
+            Purpose::Export => self.export.clone(),
+        }
     }
 
-    pub fn set_settings(&mut self, settings: PrintSettings) {
-        self.settings = settings;
+    pub fn set_settings(&mut self, purpose: Purpose, settings: PrintSettings) {
+        match purpose {
+            Purpose::Print => self.print = settings,
+            Purpose::Export => self.export = settings,
+        }
     }
 
     /// プリンタへ送る仕組みを差し替える。
@@ -244,29 +364,50 @@ impl PrintDesk {
         self.area = Some(area);
     }
 
+    /// PNG を作り始めたことにする。返したものへ結果を送ると終わる。
+    #[cfg(test)]
+    pub fn pretend_to_make_an_image(&mut self) -> mpsc::Sender<Result<Notice, String>> {
+        let (tx, done) = mpsc::channel();
+        let what = FileKind::Png.saving();
+        self.jobs.push(Job { done, what });
+        tx
+    }
+
     /// 見本に出ている線と塗りの数。
     #[cfg(test)]
     pub fn shown_marks(&self) -> Option<usize> {
         self.window.as_ref()?.shown_marks()
     }
 
-    /// 前の設定で窓を開く。`view` はいまの作図領域、`can_pick` は、図面の上で範囲を選べるか。
+    /// `purpose` のために、前の設定で窓を開く。`view` はいまの作図領域、`can_pick` は、図面の上で範囲を選べるか。
     ///
     /// # Errors
     ///
     /// 印刷するものが無いとき。
-    pub fn open(&mut self, doc: &Document, view: Aabb, can_pick: bool) -> Result<(), String> {
+    pub fn open(
+        &mut self,
+        purpose: Purpose,
+        doc: &Document,
+        view: Aabb,
+        can_pick: bool,
+    ) -> Result<(), String> {
         if doc.entities().iter().next().is_none() {
-            return Err(
-                "印刷する図形がありません。描くか、図面を開いてから印刷してください".into(),
-            );
+            let why = match purpose {
+                Purpose::Print => {
+                    "印刷する図形がありません。描くか、図面を開いてから印刷してください"
+                }
+                Purpose::Export => {
+                    "書き出す図形がありません。描くか、図面を開いてから書き出してください"
+                }
+            };
+            return Err(why.to_owned());
         }
-        let mut settings = self.settings.clone();
+        let mut settings = self.settings(purpose);
         if settings.range == Range::Window && self.area.is_none() {
             settings.range = Range::All;
         }
         self.picking = false;
-        self.window = Some(PrintWindow::new(settings, view, can_pick));
+        self.window = Some(PrintWindow::new(purpose, settings, view, can_pick));
         Ok(())
     }
 
@@ -307,10 +448,11 @@ impl PrintDesk {
         self.area = None;
     }
 
-    /// 窓を描く。決まったら返す。PDF の名前を決めている間も、窓は残っている（やめたら戻る）。
+    /// 窓を描く。決まったら返す。ファイルの名前を決めている間も、窓は残っている（やめたら戻る）。
     pub fn show(&mut self, ctx: &egui::Context, doc: &Document) -> Option<Decision> {
         let window = self.window.as_mut().filter(|_| !self.picking)?;
-        match window.show(ctx, doc, self.area, &self.cups)? {
+        let is_busy = is_making_image(&self.jobs);
+        match window.show(ctx, doc, self.area, &self.cups, is_busy)? {
             Press::Cancel => {
                 self.close();
                 None
@@ -320,7 +462,7 @@ impl PrintDesk {
                 Some(Decision::PickArea)
             }
             Press::Go => match window.target() {
-                Target::Pdf => Some(Decision::NamePdf),
+                Target::File(kind) => Some(Decision::Name(kind)),
                 Target::Printer(printer) => {
                     let notice = Notice::new(format!("プリンタ「{printer}」へ送っています…"));
                     self.print(ctx, printer, doc);
@@ -330,22 +472,25 @@ impl PrintDesk {
         }
     }
 
-    /// 窓を閉じて、紙と、その言い方を取り出す。使った設定を覚える。
-    fn take_sheet(&mut self) -> Option<(Sheet, String, u32)> {
+    /// 窓を閉じて、紙と、その言い方と、使った設定を取り出す。`target` へ出したことにして、設定を覚える。
+    fn take_sheet(&mut self, target: Target) -> Option<(Sheet, String, PrintSettings, u32)> {
         let window = self.window.take()?;
-        let (settings, copies) = (window.settings(), window.copies());
+        let (purpose, copies) = (window.purpose(), window.copies());
+        let mut settings = window.settings();
         let sheet = window.into_sheet()?;
         let label = format!(
             "{}・{}",
             paper_label(settings.paper, sheet.placed.paper),
             factor_label(sheet.placed.factor)
         );
-        self.settings = settings;
-        Some((sheet, label, copies))
+        settings.target = target;
+        self.set_settings(purpose, settings.clone());
+        Some((sheet, label, settings, copies))
     }
 
     fn print(&mut self, ctx: &egui::Context, printer: String, doc: &Document) {
-        let Some((sheet, label, copies)) = self.take_sheet() else {
+        let target = Target::Printer(printer.clone());
+        let Some((sheet, label, _, copies)) = self.take_sheet(target) else {
             return;
         };
         let title = title_of(doc);
@@ -366,20 +511,46 @@ impl PrintDesk {
         });
     }
 
-    /// 窓で決めたとおりの PDF を `path` に書き始める。
-    pub fn save_pdf(&mut self, ctx: &egui::Context, path: PathBuf, doc: &Document) {
-        let Some((sheet, label, _)) = self.take_sheet() else {
-            return;
-        };
+    /// 窓で決めたとおりのファイルを `path` に書き始める。何を書くかは、拡張子で決まる。
+    /// 時間のかかるものは、始めたことを知らせる文を返す。
+    ///
+    /// 前の PNG を作っている間に、別の形を選んで `.png` と名前を付けたときは、始めずに窓へ戻る。窓に理由が出る。
+    pub fn save(&mut self, ctx: &egui::Context, path: PathBuf, doc: &Document) -> Option<Notice> {
+        let kind = FileKind::of(&path).unwrap_or(FileKind::Pdf);
+        if kind == FileKind::Png && is_making_image(&self.jobs) {
+            if let Some(window) = &mut self.window {
+                window.choose(Target::File(kind));
+            }
+            ctx.request_repaint();
+            return None;
+        }
+        let (sheet, label, settings, _) = self.take_sheet(Target::File(kind))?;
         let title = title_of(doc);
-        self.start(ctx, "PDF の保存", move || {
-            storage::write_atomic(&path, &pdf::write(&sheet, &title))
-                .map_err(|e| format!("PDF を保存できませんでした: {}: {e}", path.display()))?;
+        let started = (kind == FileKind::Png).then(|| Notice::new("PNG を作っています…"));
+        self.start(ctx, kind.saving(), move || {
+            let mut label = label;
+            let made = match kind {
+                FileKind::Pdf => Ok(pdf::write(&sheet, &title)),
+                FileKind::Svg => {
+                    let svg = pdf::write_svg(&sheet, &title, SvgSize::Paper, !settings.clear);
+                    Ok(svg.into_bytes())
+                }
+                FileKind::Png => {
+                    if let Ok((w, h)) = png::size(sheet.placed.paper, settings.dpi) {
+                        label = format!("{label}・{w}×{h} 画素");
+                    }
+                    png::write(&sheet, settings.dpi, settings.clear)
+                }
+            };
+            let written = made
+                .and_then(|bytes| storage::write_atomic(&path, &bytes).map_err(|e| e.to_string()));
+            let (name, path) = (kind.name(), path.display());
+            written.map_err(|why| format!("{name} を保存できませんでした: {path}: {why}"))?;
             Ok(Notice::new(format!(
-                "PDF に保存しました: {}（{label}）",
-                path.display()
+                "{name} に保存しました: {path}（{label}）"
             )))
         });
+        started
     }
 
     /// `work` を別のスレッドで始める。結果は [`Self::finished`]。
@@ -417,7 +588,7 @@ impl PrintDesk {
         Some(result)
     }
 
-    /// 残っている仕事が終わるのを待つ（アプリが終わるとき）。書きかけの PDF や、送りかけの印刷を
+    /// 残っている仕事が終わるのを待つ（アプリが終わるとき）。書きかけのファイルや、送りかけの印刷を
     /// 途中で切らない。返すのは、失敗した理由。
     pub fn wait(&mut self) -> Vec<String> {
         /// 返事をしないプリンタサーバのために、終わるのを止め続けない。
@@ -438,6 +609,11 @@ impl PrintDesk {
         });
         results.flatten().collect()
     }
+}
+
+/// PNG を作っている途中か。大きな画像では 1 枚に 1 GB を超えるメモリが要るので、2 枚を同時に作らない。
+fn is_making_image(jobs: &[Job]) -> bool {
+    jobs.iter().any(|job| job.what == FileKind::Png.saving())
 }
 
 /// PDF の題と、印刷の待ち行列に出る名前。

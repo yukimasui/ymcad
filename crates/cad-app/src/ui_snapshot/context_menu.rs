@@ -97,3 +97,75 @@ fn ui_snapshot_step_back_hints() {
     type_text(&mut h, "E");
     shot(&mut h, "step_back_c_suggestions_with_keys");
 }
+
+/// 選んだポリラインの、頂点の上と辺の上で右クリックしたところ。いちばん下に、頂点の増減と開閉が足される。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_menu_on_a_polyline() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    for text in ["PL", "40,60", "180,60", "180,180", "40,180", "C"] {
+        type_text(&mut h, text);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(STEPS);
+    }
+    for (x, y, name) in [
+        (180.0, 60.0, "menu_f_on_a_vertex"),
+        (100.0, 180.0, "menu_g_on_an_edge"),
+    ] {
+        let on = h.state().viewport().model_to_screen(Point2::new(x, y));
+        right_click(&mut h, on);
+        shot(&mut h, name);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(STEPS);
+    }
+}
+
+/// 頂点・辺が無くなる項目に乗せると、それが赤く見える。低い画面では送れて、2 つ選べば「1 本につなぐ」が出る。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_menu_shows_what_is_lost() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    for text in ["PL", "40,60", "180,60", "180,180", "40,180", "C"] {
+        type_text(&mut h, text);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(STEPS);
+    }
+    for (x, y, label, name) in [
+        (180.0, 60.0, "この頂点を消す", "menu_h_vertex_lost"),
+        (100.0, 180.0, "この辺を消して開く", "menu_i_edge_lost"),
+    ] {
+        let on = h.state().viewport().model_to_screen(Point2::new(x, y));
+        right_click(&mut h, on);
+        let row = h.get_by_label(label).rect().center();
+        hover(&mut h, row);
+        shot(&mut h, name);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(STEPS);
+    }
+    for text in ["L", "200,100", "260,100", "260,150", "", "SELECTALL"] {
+        type_text(&mut h, text);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(STEPS);
+    }
+    h.set_size(egui::vec2(1280.0, 560.0));
+    h.run_steps(STEPS);
+    let on = h
+        .state()
+        .viewport()
+        .model_to_screen(Point2::new(230.0, 140.0));
+    right_click(&mut h, on);
+    shot(&mut h, "menu_j_low_screen_top");
+    hover(&mut h, on + egui::vec2(40.0, 20.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(STEPS);
+    h.run_steps(STEPS);
+    shot(&mut h, "menu_k_low_screen_bottom");
+}

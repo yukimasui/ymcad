@@ -16,10 +16,14 @@ const PICK: f64 = 0.5;
 /// 図面の用意（[`stage`]）でも同じ値にしておく（設定は戻さないので、違う値だと打ち直したときの
 /// プロンプトが 1 回目と変わる）。
 const RADIUS: &str = "2";
+const SIDES: &str = "8";
 const FILLET_RADIUS: &str = "1";
 const CHAMFER_DISTANCES: [&str; 2] = ["1", "2"];
 const OFFSET_DISTANCE: &str = "3";
 const TEXT_HEIGHT: &str = "3";
+const JOIN_GAP: &str = "5";
+/// LENGTHEN で足す長さと、全体の長さ。
+const LENGTHS: [&str; 2] = ["3", "7"];
 /// 戻したときに履歴へ残る行。
 const STEPPED: &str = "1 つ戻しました";
 
@@ -27,7 +31,9 @@ fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
+/// 段階の始めに入っている文字（寸法の文字のひな形）があれば、打ち直す。
 fn feed(s: &mut Session, doc: &mut Document, text: &str) {
+    s.cmdline.clear_input();
     s.handle_submission(Submission::Text(text.to_owned()), doc);
 }
 
@@ -126,7 +132,7 @@ fn layer_color(doc: &Document) -> AciColor {
 
 /// 台本の 1 手。
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Act {
+pub(crate) enum Act {
     /// 打って Enter。
     T(&'static str),
     /// 空の Enter。
@@ -166,7 +172,7 @@ pub(super) fn act(s: &mut Session, doc: &mut Document, a: Act) {
 }
 
 /// 比べる状態のすべて。ツールの中身は `Debug` で丸ごと比べる。
-pub(super) fn state(s: &Session, doc: &Document) -> Vec<String> {
+pub(crate) fn state(s: &Session, doc: &Document) -> Vec<String> {
     vec![
         format!("プロンプト {}", s.prompt()),
         format!("ツール {:?}", s.tool),
@@ -203,6 +209,7 @@ pub(super) fn stage() -> (Session, Document) {
     let [d1, d2] = CHAMFER_DISTANCES;
     for values in [
         &["REC", "F", RADIUS][..],
+        &["POL", SIDES, "0,0", "C"],
         &["FILLET", "R", FILLET_RADIUS],
         &["CHAMFER", "D", d1, d2],
         &["OFFSET", OFFSET_DISTANCE],
@@ -211,6 +218,14 @@ pub(super) fn stage() -> (Session, Document) {
         feed_all(&mut s, &mut doc, values);
         esc(&mut s, &mut doc);
     }
+    let [by, total] = LENGTHS;
+    feed_all(&mut s, &mut doc, &["LENGTHEN", "D", by, "T", total]);
+    esc(&mut s, &mut doc);
+    feed_all(&mut s, &mut doc, &["JOIN", "ALL"]);
+    enter(&mut s, &mut doc);
+    feed(&mut s, &mut doc, JOIN_GAP);
+    esc(&mut s, &mut doc);
+    s.selection.clear();
     let circle = Geometry::Circle(Circle::new(p(200.0, -100.0), 10.0));
     let circle = Entity::new(circle, LayerId::ZERO);
     doc.apply(Box::new(AddEntities::one("CIRCLE", circle)))
@@ -245,8 +260,20 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("LINE", vec![T("0,20"), T("@10,0"), T("@0,5"), T("@3<45")]),
         ("CIRCLE", vec![T("0,50"), T("D")]),
         ("CIRCLE", vec![T("2P"), T("0,50")]),
+        ("CIRCLE", vec![T("3P"), T("0,50"), T("4,54")]),
+        // 接する相手: 横線と縦線 → 半径を聞く。3 つ目を待つ所まで。
+        ("CIRCLE", vec![T("TTR"), C(2.0, 0.0), C(5.0, 3.0)]),
+        ("CIRCLE", vec![T("TTT"), C(2.0, 0.0), C(5.0, 3.0)]),
         ("ARC", vec![T("0,60"), T("3,63")]),
+        ("ARC", vec![T("C"), T("0,60"), T("5,60"), T("R")]),
+        ("ARC", vec![T("E"), T("0,60"), T("6,60"), T("A"), T("R")]),
+        // 直前の線（横線の右）から続ける。
+        ("ARC", vec![E]),
         ("RECTANGLE", vec![T("0,70")]),
+        ("RECTANGLE", vec![T("C"), T("0,70")]),
+        ("RECTANGLE", vec![T("R"), T("0,70"), T("8,76")]),
+        ("POLYGON", vec![T(SIDES), T("0,500"), T("C")]),
+        ("POLYGON", vec![E, T("E"), T("0,500")]),
         // 角丸の半径。1 つ目の角の前と後の両方で。
         (
             "RECTANGLE",
@@ -317,6 +344,10 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ("COPYBASE", picked(&[])),
         ("COPY", picked(&[T("0,0"), T("0,100"), T("0,200")])),
         (
+            "COPY",
+            picked(&[T("0,0"), T("A"), T("F"), T("0,100"), T("F")]),
+        ),
+        (
             "STRETCH",
             vec![
                 X((-1.0, -1.0), (1.0, 1.0)),
@@ -329,6 +360,11 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ),
         ("ROTATE", picked(&[T("0,0"), T("C")])),
         ("SCALE", picked(&[T("0,0"), T("C")])),
+        (
+            "ROTATE",
+            picked(&[T("0,0"), T("C"), T("R"), T("0,0"), T("9,9")]),
+        ),
+        ("SCALE", picked(&[T("0,0"), T("R"), T("0,0"), T("9,9")])),
         ("MIRROR", picked(&[T("0,0"), T("0,10")])),
         ("TRIM", vec![C(8.0, 0.0), C(5.0, 3.0)]),
         // 延長: 離れた線を、縦線まで伸ばす。
@@ -407,6 +443,55 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         // 円の中 → 図形を指して、もう 1 つ。
         ("HATCH", vec![C(203.0, -104.0), T("S")]),
         ("HATCH", vec![T("S"), C(210.0, -100.0), T("S")]),
+        ("ARRAY", picked(&[T("0,0"), T("@20,10"), T("3")])),
+        (
+            "ARRAY",
+            picked(&[T("P"), T("0,0"), T("T"), T("A"), T("180"), T("A")]),
+        ),
+        (
+            "ALIGN",
+            picked(&[T("0,0"), T("0,100"), T("10,0"), T("S"), T("S")]),
+        ),
+        // 壁のレイヤの線から写す。
+        (
+            "MATCHPROP",
+            vec![C(205.0, 300.0), C(2.0, 0.0), C(31.0, 0.0)],
+        ),
+        ("JOIN", picked(&[T(JOIN_GAP)])),
+        // 2 点の間 → 長さで → 1 点で → 円の反対側。
+        (
+            "BREAK",
+            vec![
+                C(2.0, 0.0),
+                T("4,0"),
+                C(31.0, 0.0),
+                T("1"),
+                T("S"),
+                C(37.0, 0.0),
+                T("S"),
+                C(210.0, -100.0),
+                T("R"),
+            ],
+        ),
+        ("BREAK", vec![C(2.0, 0.0), T("S")]),
+        // カーソルで → 長さで → 足す長さ → 全体の長さ → カーソルに戻す。
+        (
+            "LENGTHEN",
+            vec![
+                C(2.0, 0.0),
+                T("-3,0"),
+                C(2.0, 0.0),
+                T("5"),
+                T("D"),
+                T(LENGTHS[0]),
+                C(2.0, 0.0),
+                T("T"),
+                T(LENGTHS[1]),
+                C(33.0, 0.0),
+                T("C"),
+                C(38.0, 0.0),
+            ],
+        ),
         ("GROUP", picked(&[])),
         ("UNGROUP", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("EXPLODE", vec![C(2.0, 0.0)]),
@@ -425,6 +510,7 @@ pub(super) fn scripts() -> Vec<(&'static str, Vec<Act>)> {
         ),
         ("AREA", vec![T("P"), T("0,-60"), T("40,-50"), T("@0,20"), E]),
         ("ID", vec![]),
+        ("LIST", vec![C(2.0, 0.0), C(33.0, 0.0)]),
         ("ZOOM", vec![T("0,-60")]),
         ("ZOOM", vec![T("O")]),
         ("PAN", vec![T("0,-60")]),

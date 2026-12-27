@@ -120,6 +120,62 @@ fn fitting_fills_the_paper_inside_the_margin() {
     assert_eq!(fit(800.0, 10.0).fitting, Fitting::Inside);
 }
 
+/// 図に合わせた紙は、長いほうの辺が決めた長さで、縁の線も切れない。
+#[test]
+fn a_paper_around_the_drawing_has_only_the_margin() {
+    let around = |w: f64, h: f64, zoom| {
+        let area = Aabb::new(p(3.0, 4.0), p(3.0 + w, 4.0 + h));
+        Placed::around(area, zoom, 160.0, 2.0, 1.0)
+    };
+    // 余白 2mm ずつと、線の太さの半分ずつ。
+    for (w, h) in [(310.0, 100.0), (100.0, 310.0), (310.0, 310.0)] {
+        let placed = around(w, h, Zoom::Fit).unwrap();
+        let paper = placed.paper;
+        assert!(eq_len(placed.factor, 0.5), "{placed:?}");
+        assert!(eq_len(paper.width, w / 2.0 + 5.0) && eq_len(paper.height, h / 2.0 + 5.0));
+        assert_near(placed.origin, p(2.5, 2.5));
+        assert_eq!(placed.fitting, Fitting::Inside);
+    }
+    // 尺度を決めれば、紙の大きさが変わる。
+    let scaled = around(310.0, 100.0, FULL_SIZE).unwrap();
+    assert!(eq_len(scaled.paper.width, 315.0) && eq_len(scaled.paper.height, 105.0));
+    // 1 本線でも紙になり、線は真ん中を通る。
+    let thin = around(310.0, 0.0, Zoom::Fit).unwrap();
+    assert!(eq_len(thin.paper.height, 10.0) && eq_len(thin.origin.y, 5.0));
+    assert_eq!(thin.fitting, Fitting::Inside);
+
+    // 細長い図も、短いほうの辺が紙に使える大きさを割らない。
+    for ratio in [200.0, 1.0e6] {
+        for (w, h) in [(310.0, 310.0 / ratio), (310.0 / ratio, 310.0)] {
+            let placed = around(w, h, Zoom::Fit).unwrap();
+            let sides = [placed.paper.width, placed.paper.height];
+            assert!(sides.iter().all(|side| Paper::SIDE.contains(side)));
+            assert!(eq_len(sides[0].max(sides[1]), 160.0) && eq_len(placed.factor, 0.5));
+            assert_eq!(placed.fitting, Fitting::Inside);
+            assert!(placed
+                .paper
+                .rect()
+                .contains(placed.area_on_paper().center()));
+        }
+    }
+
+    // 点 1 つは、尺度を決めれば置ける。
+    assert_eq!(around(0.0, 0.0, Zoom::Fit), Err(PlaceError::NoSize));
+    let dot = around(0.0, 0.0, FULL_SIZE).unwrap();
+    assert_eq!(
+        (dot.paper, dot.origin),
+        (Paper::new(10.0, 10.0), p(5.0, 5.0))
+    );
+    let empty = Placed::around(Aabb::EMPTY, Zoom::Fit, 160.0, 2.0, 0.25);
+    assert_eq!(empty, Err(PlaceError::Empty));
+    let endless = around(f64::MAX, f64::MAX, FULL_SIZE);
+    assert!(endless.is_err());
+    assert_eq!(around(6000.0, 10.0, FULL_SIZE), Err(PlaceError::Paper));
+    let area = Aabb::new(p(0.0, 0.0), p(10.0, 10.0));
+    let tight = Placed::around(area, Zoom::Fit, 160.0, 80.0, 0.25);
+    assert_eq!(tight, Err(PlaceError::Margin));
+}
+
 #[test]
 fn without_centering_the_drawing_sits_at_the_margin_corner() {
     let at = |size: f64| {
@@ -609,4 +665,60 @@ fn right_and_up_stay_right_and_up() {
     let moved = placed.to_paper(p(1.0, 2.0)) - placed.to_paper(p(0.0, 0.0));
     assert!(moved.eq_tol(Vec2::new(1.0, 2.0) * placed.factor));
     assert_near(placed.to_model(placed.to_paper(p(3.0, 7.0))), p(3.0, 7.0));
+}
+
+fn svg_text(sheet: &Sheet) -> String {
+    write_svg(sheet, "図 <1> & \u{1}2", SvgSize::Paper, false)
+}
+
+/// 大きさは紙の mm で、上下を裏返して書く。題の記号で壊れない。
+#[test]
+fn the_svg_is_in_millimeters_and_the_right_way_up() {
+    let doc = doc_of([line(0.0, 0.0, 100.0, 50.0)]);
+    let sheet = sheet(&doc, FULL_SIZE);
+    let text = svg_text(&sheet);
+    assert!(text.contains(r#"width="420mm" height="297mm" viewBox="0 0 420 297""#));
+    assert!(text.contains(r#"d="M160 173.5L260 123.5""#), "{text}");
+    assert!(text.contains("<title>図 &lt;1&gt; &amp; 2</title>"));
+    assert!(!text.contains("#ffffff"), "塗らなければ透明");
+    assert!(!text.contains("clip"), "はみ出さなければ切り抜かない");
+
+    let pixels = write_svg(&sheet, "", SvgSize::Pixels(1654, 1169), true);
+    assert!(pixels.contains(r#"width="1654" height="1169" viewBox="0 0 420 297""#));
+    assert!(pixels.contains(r##"<rect width="420" height="297" fill="#ffffff"/>"##));
+}
+
+/// 破線だけ端が平ら。塗りは偶奇。
+#[test]
+fn the_svg_draws_dashes_and_fills_like_the_pdf() {
+    let mut doc = doc_of([hatch(
+        vec![Polyline::rectangle(p(0.0, 0.0), p(40.0, 40.0))],
+        HatchFill::Solid,
+    )]);
+    doc.apply(Box::new(
+        SetLayerProperties::new(LayerId::ZERO).linetype(LineType::Dashed),
+    ))
+    .unwrap();
+    doc.apply(Box::new(AddEntities::many(
+        "ADD",
+        vec![Entity::new(line(0.0, 0.0, 40.0, 40.0), LayerId::ZERO)],
+    )))
+    .unwrap();
+    let text = svg_text(&sheet(&doc, FULL_SIZE));
+    let paths: Vec<&str> = text.lines().filter(|l| l.starts_with("<path")).collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths[0].contains(r#"fill-rule="evenodd""#) && !paths[0].contains("stroke"));
+    let is_dashed = |l: &str| l.contains("stroke-dasharray") && l.contains(r#"linecap="butt""#);
+    assert!(is_dashed(paths[1]), "{}", paths[1]);
+}
+
+/// 選んだ範囲の外へ出る線は、SVG でも切り抜く。
+#[test]
+fn a_chosen_area_is_cut_out_of_the_svg_too() {
+    let doc = doc_of([line(-500.0, 5.0, 500.0, 5.0)]);
+    let area = Aabb::new(p(0.0, 0.0), p(100.0, 10.0));
+    let placed = Placed::new(area, A3, 10.0, FULL_SIZE, true).unwrap();
+    let text = svg_text(&Sheet::new(&doc, placed, PEN, true));
+    assert!(text.contains(r#"<rect x="159.91" y="143.41" width="100.18" height="10.18"/>"#));
+    assert!(text.contains(r#"clip-path="url(#paper)""#), "{text}");
 }

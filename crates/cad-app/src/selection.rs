@@ -1,6 +1,6 @@
 //! 選択とヒットテスト。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use cad_core::component::{self, DefinitionTable, ShownPart};
@@ -9,13 +9,14 @@ use cad_core::{Dimension, Document, Entity, EntityId, Geometry, GroupId, Text};
 
 /// 選択中のエンティティ。
 ///
-/// `BTreeSet` なので走査順は `EntityId` 昇順（= 作成順）で決定的。
+/// `BTreeMap` なので走査順は `EntityId` 昇順（= 作成順）で決定的。
 ///
 /// `clone` は中身を共有する（`Rc`）ので、1 万図形を選んでいても一瞬で済む。コマンドの途中の
 /// 「1 手戻る」が 1 手ごとに写しを取るため（ADR-0052）。中身を変えるときだけ、共有していれば写す。
 #[derive(Debug, Default, Clone)]
 pub struct Selection {
-    ids: Rc<BTreeSet<EntityId>>,
+    /// 値は、選んだ順（[`Self::in_order`]）。
+    ids: Rc<BTreeMap<EntityId, u64>>,
     /// 中身が変わるたびに増える版番号（[`Self::revision`]）。
     revision: u64,
 }
@@ -39,21 +40,35 @@ impl Selection {
         self.ids.is_empty()
     }
 
+    /// 選択中の図形（値は、選んだ順）。`Selection` は別のスレッドに渡せないので、手分けして描くときに使う。
+    #[must_use]
+    pub fn ids(&self) -> &BTreeMap<EntityId, u64> {
+        &self.ids
+    }
+
     /// 含まれているか。
     #[must_use]
     pub fn contains(&self, id: EntityId) -> bool {
-        self.ids.contains(&id)
+        self.ids.contains_key(&id)
     }
 
     /// 走査する。
     pub fn iter(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.ids.iter().copied()
+        self.ids.keys().copied()
     }
 
     /// `Vec` として取り出す。コマンドへ渡すときに使う。
     #[must_use]
     pub fn to_vec(&self) -> Vec<EntityId> {
-        self.ids.iter().copied().collect()
+        self.ids.keys().copied().collect()
+    }
+
+    /// 選んだ順。まとめて選んだものは `EntityId` 昇順。
+    #[must_use]
+    pub fn in_order(&self) -> Vec<EntityId> {
+        let mut ids: Vec<(u64, EntityId)> = self.ids.iter().map(|(id, at)| (*at, *id)).collect();
+        ids.sort_unstable();
+        ids.into_iter().map(|(_, id)| id).collect()
     }
 
     /// 中身が実際に変わるたびに増える版番号。
@@ -68,15 +83,31 @@ impl Selection {
 
     /// 追加する。
     pub fn insert(&mut self, id: EntityId) {
-        if !self.ids.contains(&id) {
-            Rc::make_mut(&mut self.ids).insert(id);
+        if !self.ids.contains_key(&id) {
+            // 版番号は足すたびに増えるので、選んだ順になる。
+            Rc::make_mut(&mut self.ids).insert(id, self.revision);
             self.revision += 1;
         }
     }
 
+    /// まとめて追加する。順に [`Self::insert`] したのと同じで、何万個でも速い。
+    pub fn extend(&mut self, ids: impl IntoIterator<Item = EntityId>) {
+        let new = ids.into_iter().filter(|id| !self.ids.contains_key(id));
+        let mut added: Vec<(EntityId, u64)> = new.zip(self.revision..).collect();
+        let Some((_, last)) = added.last() else {
+            return;
+        };
+        let revision = last + 1;
+        // 同じ図形が 2 度あれば、先のほうを残す。
+        added.sort_by_key(|(id, _)| *id);
+        added.dedup_by_key(|(id, _)| *id);
+        Rc::make_mut(&mut self.ids).append(&mut added.into_iter().collect());
+        self.revision = revision;
+    }
+
     /// 取り除く。
     pub fn remove(&mut self, id: EntityId) {
-        if self.ids.contains(&id) {
+        if self.ids.contains_key(&id) {
             Rc::make_mut(&mut self.ids).remove(&id);
             self.revision += 1;
         }
@@ -375,6 +406,35 @@ pub fn expand_to_group(doc: &Document, id: EntityId) -> Vec<EntityId> {
     members_of(doc, &BTreeSet::from([group]))
 }
 
+/// `ids` それぞれを [`expand_to_group`] で広げて、並べたもの。同じグループは 1 度だけ入る。
+///
+/// 1 つずつ広げると、そのたびに図面を全部たどる。
+#[must_use]
+pub fn expand_all_to_groups(doc: &Document, ids: &[EntityId]) -> Vec<EntityId> {
+    let group_of = |id: &EntityId| doc.entities().get(*id).and_then(|e| e.group);
+    let mut members: BTreeMap<GroupId, Vec<EntityId>> = ids
+        .iter()
+        .filter_map(group_of)
+        .map(|group| (group, Vec::new()))
+        .collect();
+    if !members.is_empty() {
+        for (id, entity) in doc.entities().iter() {
+            let group = entity.group.and_then(|group| members.get_mut(&group));
+            if let Some(group) = group.filter(|_| is_selectable(doc, entity)) {
+                group.push(id);
+            }
+        }
+    }
+    let mut all = Vec::with_capacity(ids.len());
+    for id in ids {
+        match group_of(id) {
+            Some(group) => all.extend(members.remove(&group).into_iter().flatten()),
+            None => all.extend(is_editable(doc, *id).then_some(*id)),
+        }
+    }
+    all
+}
+
 /// `selection` に一員がいるグループ。
 #[must_use]
 pub fn groups_of(doc: &Document, selection: &Selection) -> BTreeSet<GroupId> {
@@ -588,6 +648,69 @@ mod tests {
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Aabb {
         Aabb::new(Point2::new(x0, y0), Point2::new(x1, y1))
+    }
+
+    /// まとめて足しても、1 つずつ足したのと、中身も選んだ順も同じになること。
+    #[test]
+    fn extending_is_the_same_as_inserting_one_by_one() {
+        let line = Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(1.0, 0.0)));
+        let doc = doc_with(vec![line; 40]);
+        let all: Vec<EntityId> = doc.entities().ids().collect();
+        let mut rng = crate::test_util::Lcg::new(3);
+        let (mut bulk, mut single) = (Selection::new(), Selection::new());
+        for round in 0..6 {
+            let some: Vec<EntityId> = (0..20)
+                .map(|_| all[usize::try_from(rng.below(40)).expect("40 未満")])
+                .collect();
+            let before = bulk.revision();
+            let is_new = some.iter().any(|id| !bulk.contains(*id));
+            bulk.extend(some.iter().copied());
+            some.iter().for_each(|id| single.insert(*id));
+            assert_eq!(bulk.to_vec(), single.to_vec(), "{round}");
+            assert_eq!(bulk.in_order(), single.in_order(), "{round}");
+            assert_eq!(bulk.revision() > before, is_new, "{round}");
+        }
+        let before = bulk.revision();
+        bulk.extend(bulk.to_vec());
+        assert_eq!(bulk.revision(), before, "増えなければ版も進まない");
+    }
+
+    /// まとめて広げても、1 つずつ広げて足していったのと同じ順になること。ロック中の一員は入らない。
+    #[test]
+    fn expanding_together_is_the_same_as_one_by_one() {
+        use cad_core::command::{AddLayer, CreateGroup, SetLayerProperties};
+        let mut doc = Document::new();
+        let add_layer = AddLayer::new("L1", cad_core::layer::AciColor::WHITE);
+        doc.apply(Box::new(add_layer)).unwrap();
+        let locked = doc.layers().by_name("L1").unwrap();
+        let entities = (0..35).map(|i| {
+            let layer = if i % 5 == 0 { locked } else { LayerId::ZERO };
+            Entity::new(line(0.0, 0.0, 1.0, 0.0), layer)
+        });
+        let entities = entities.collect();
+        doc.apply(Box::new(AddEntities::many("TEST", entities)))
+            .unwrap();
+        let ids: Vec<EntityId> = doc.entities().ids().collect();
+        for (start, name) in ["a", "b", "c"].into_iter().enumerate() {
+            let members = ids.iter().copied().skip(start).step_by(4).collect();
+            doc.apply(Box::new(CreateGroup::new("GROUP", name, members)))
+                .unwrap();
+        }
+        let lock = SetLayerProperties::new(locked).locked(true);
+        doc.apply(Box::new(lock)).unwrap();
+
+        let mut rng = crate::test_util::Lcg::new(8);
+        for _ in 0..20 {
+            let hits = ids.iter().copied();
+            let hits: Vec<EntityId> = hits.filter(|_| rng.below(6) == 0).collect();
+            let (mut together, mut single) = (Selection::new(), Selection::new());
+            together.extend(expand_all_to_groups(&doc, &hits));
+            for id in hits {
+                let whole = expand_to_group(&doc, id);
+                whole.into_iter().for_each(|id| single.insert(id));
+            }
+            assert_eq!(together.in_order(), single.in_order());
+        }
     }
 
     fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Geometry {

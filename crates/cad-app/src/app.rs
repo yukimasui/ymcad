@@ -24,6 +24,7 @@ use crate::input::{self, ViewAction};
 use crate::layer_panel::{LayerPanel, PanelNotice};
 use crate::layer_status;
 use crate::notice::Notice;
+use crate::print::Purpose;
 use crate::properties_panel::{PanelInput, PropertiesPanel};
 use crate::recent::RecentFiles;
 use crate::render;
@@ -337,6 +338,8 @@ pub struct CadApp {
     typed_at: Option<egui::Pos2>,
     /// 直近フレームのカーソル位置（モデル座標）。
     cursor_model: Option<Point2>,
+    /// 選択肢の `Enter` をボタンで押した所（[`Self::notice_stir`]）。
+    rest_at: Option<egui::Pos2>,
     /// 読み込めた日本語フォントの情報。読み込めなかった場合は `None`。
     font_status: Option<String>,
     /// 描画時間の実測。
@@ -357,12 +360,14 @@ impl CadApp {
     /// 初期状態のアプリを作る。
     #[must_use]
     pub fn new(font_status: Option<String>) -> Self {
+        let snap = SnapState::new();
+        let hover = Hover::sharing(snap.nearby().clone());
         Self {
             doc: Document::new(),
             viewport: Viewport::default(),
             views: ViewHistory::default(),
             session: Session::new(),
-            snap: SnapState::new(),
+            snap,
             drafting: Drafting::new(),
             grid: Grid {
                 is_shown: true,
@@ -384,7 +389,7 @@ impl CadApp {
             title: String::new(),
             quitting: false,
             snapped: None,
-            hover: Hover::new(),
+            hover,
             rect_drag: None,
             ignore_release: false,
             popup_was_open: false,
@@ -401,6 +406,7 @@ impl CadApp {
             idle_click: false,
             typed_at: None,
             cursor_model: None,
+            rest_at: None,
             font_status,
             draw_timer: DrawTimer::new(),
             frame_stats: std::env::var_os(FRAME_STATS).is_some_and(|v| v == "1"),
@@ -453,7 +459,9 @@ impl CadApp {
         self.session.cmdline.set_assists(s.dynamic_input, s.hint);
         self.session.set_tool_settings(s.tools);
         self.autosave.configure(s);
-        self.files.print().set_settings(s.print.clone());
+        let desk = self.files.print();
+        desk.set_settings(Purpose::Print, s.print.clone());
+        desk.set_settings(Purpose::Export, s.export.clone());
         if self.layer_panel.is_open() != s.layer_panel {
             self.layer_panel.toggle();
         }
@@ -497,7 +505,8 @@ impl CadApp {
             tools: self.session.tool_settings(),
             autosave: self.autosave.is_on(),
             autosave_interval: self.autosave.interval(),
-            print: self.files.print_settings(),
+            print: self.files.print_settings(Purpose::Print),
+            export: self.files.print_settings(Purpose::Export),
         }
     }
 
@@ -679,9 +688,12 @@ impl CadApp {
                     ..InfoItem::new(layer_text)
                 },
                 self.selection_item(),
+            ];
+            items.extend(self.total_items());
+            items.extend([
                 InfoItem::new(format!("要素 {}", self.doc.entities().len())),
                 self.width_item(),
-            ];
+            ]);
             if self.font_status.is_none() {
                 // フォントが無いとこの文言自体が □ になるので、英語も併記する。
                 items.push(InfoItem {
@@ -742,17 +754,56 @@ impl CadApp {
         }
     }
 
+    /// 選んだ図形の、長さと面積の合計。
+    fn total_items(&mut self) -> impl Iterator<Item = InfoItem> {
+        let selection = &self.session.selection;
+        let totals = self.properties_panel.totals(&self.doc, selection);
+        let texts = [totals.length_status(), totals.area_status()];
+        texts.into_iter().flatten().map(|(text, tooltip)| InfoItem {
+            tooltip: Some(tooltip),
+            ..InfoItem::new(text)
+        })
+    }
+
     /// `history_room` … 履歴に使ってよい高さ [px]。
     fn command_area(&mut self, ui: &mut egui::Ui, history_room: f32) {
+        self.session.follow_drawing(&self.doc);
         let prompt = self.session.prompt();
         self.session.cmdline.set_note(self.session.aim_note());
-        self.session.cmdline.show_bottom(ui, &prompt, history_room);
+        let more = self.session.more_choices();
+        let pressable = self.session.text_entry().is_none() && !self.files.is_modal();
+        let on_canvas = self.session.enter_needs_cursor();
+        self.session.cmdline.set_choices(more, pressable, on_canvas);
+        let pressed = self.session.cmdline.show_bottom(ui, &prompt, history_room);
+        if let Some(act) = pressed {
+            self.press_choice(&act);
+            ui.ctx().request_repaint();
+        }
         // 動的入力がオンなら入力欄はカーソル横にあり、まだ描いていない。
         // 確定はそちらを描いたあと（`dynamic_input_area`）で行う。
         if !self.session.cmdline.frame_is_dynamic() {
             let submission = self.session.cmdline.finish_frame();
             self.apply_submission(submission);
         }
+    }
+
+    /// 選択肢を押した所からマウスが動いたら、`Session` に伝える。手の震えは数えない。
+    fn notice_stir(&mut self, ctx: &egui::Context) {
+        const SLOP: f32 = 6.0;
+        let pos = ctx.input(|i| i.pointer.latest_pos());
+        let Some(pos) = pos.filter(|_| self.session.is_resting()) else {
+            self.rest_at = None;
+            return;
+        };
+        if self.rest_at.get_or_insert(pos).distance(pos) > SLOP {
+            self.session.stir();
+        }
+    }
+
+    /// プロンプトの選択肢を押した。
+    fn press_choice(&mut self, act: &crate::cmdline::options::Act) {
+        self.session.press_choice(act, &mut self.doc);
+        self.drain_session_actions();
     }
 
     /// カーソル横の入力欄を描き、確定操作を実行する（動的入力がオンのときだけ）。
@@ -763,20 +814,20 @@ impl CadApp {
             return;
         }
         // キャンバスでのクリックでツールが進んでいるかもしれないので、ここで取り直す。
+        self.session.follow_drawing(&self.doc);
         let prompt = self.session.prompt();
         let tool_active = self.session.has_active_tool();
         // 寸法入力の欄のライブ値。固定をかけた後のカーソル（＝ラバーバンドの先）から測る。
         let dimension = if self.session.takes_distance() {
             let distance = self.session.distance_now(self.cursor_model, &self.doc);
-            Some(distance.map(|length| crate::cmdline::dimension::Live {
-                length,
-                angle_deg: None,
+            Some(distance.map(|length| crate::cmdline::dimension::DimValues {
+                length: Some(length),
+                ..Default::default()
             }))
         } else {
-            self.session.dimension_base().map(|base| {
-                self.cursor_model
-                    .map(|c| crate::cmdline::dimension::live(base, c))
-            })
+            let kind = self.session.dimension_kind();
+            let base = self.session.dimension_base();
+            base.map(|base| self.cursor_model.map(|c| kind.live(base, c)))
         };
         let hint_stage = self
             .session
@@ -928,11 +979,11 @@ impl CadApp {
         let Some(step) = step else {
             return tracked;
         };
-        let locks = self.session.cmdline.dimension_locks();
+        let values = self.session.dimension_values();
         let fixed = self
             .session
             .dimension_base()
-            .zip(locks.and_then(|l| l.angle_deg));
+            .zip(values.and_then(|v| v.angle_deg));
         let heading = match (fixed, self.session.tracking_base()) {
             (Some((base, angle_deg)), _) => grid::Heading::Fixed { base, angle_deg },
             (None, Some(base)) if now.is_on(drafting::Mode::Ortho) => {
@@ -1109,6 +1160,9 @@ impl CadApp {
             .hover_pos()
             .map(|p| self.viewport.screen_to_model(p));
 
+        self.notice_stir(ui.ctx());
+        self.session.set_unsnapped(raw_cursor);
+
         // スナップは点の入力を待っているときだけ効かせる。
         // 選択操作中にマーカーが出ると邪魔になるため。
         // 図形を指す段階（TRIM / EXTEND / FILLET / CHAMFER など）でも効かせない。交点へ吸い付くと
@@ -1204,8 +1258,8 @@ impl CadApp {
             self.hover.highlighted(),
             &mut self.resolved,
         );
-        let held = self.session.held_part(&self.doc);
-        render::draw_held(&painter, &self.viewport, &self.doc, held.as_ref());
+        let held = self.session.held_parts(&self.doc);
+        render::draw_held(&painter, &self.viewport, &self.doc, &held);
         let typing = self.session.text_entry();
         let replaced = || self.session.replaced(&self.doc);
         let hidden = typing.and_then(TextEntry::target).or_else(replaced);
@@ -1246,6 +1300,19 @@ impl CadApp {
             self.hover.entity_preview(),
             background,
         );
+        // 大きすぎて決められないときは、仮の形の代わりに理由を出す。
+        let (outcome, mut too_large) = match self.session.try_outcome(self.cursor_model, &self.doc)
+        {
+            Ok(outcome) => (outcome, None),
+            Err(why) => (None, Some(why)),
+        };
+        render::draw_entity_preview(
+            &painter,
+            &self.viewport,
+            &self.doc,
+            outcome.as_ref(),
+            background,
+        );
         if let Some(trace) = traced {
             render::draw_trace(&painter, &self.viewport, trace.path());
         }
@@ -1261,7 +1328,11 @@ impl CadApp {
             Vec::new()
         } else {
             let at = self.cursor_model.or(shown_at);
-            self.session.preview(at, &self.doc)
+            let shown = self.session.try_preview(at, &self.doc);
+            shown.unwrap_or_else(|why| {
+                too_large = Some(why);
+                Vec::new()
+            })
         };
         render::draw_preview(
             &painter,
@@ -1270,8 +1341,16 @@ impl CadApp {
             &preview,
             &mut self.resolved,
         );
-        if let Some(gap) = self.session.region_gap() {
+        for gap in self.session.gaps() {
             render::draw_gap(&painter, &self.viewport, &gap);
+        }
+        if let Some(context_menu::Item::Shape(act)) = self.context_menu.hovered() {
+            if let Some(doomed) = self.session.doomed(act, &self.doc) {
+                render::draw_doomed(&painter, &self.viewport, &self.doc, doomed, background);
+            }
+        }
+        for gap in self.session.bridged_gaps() {
+            render::draw_bridged_gap(&painter, &self.viewport, gap);
         }
         for guide in self.session.guides(self.cursor_model, &self.doc) {
             render::draw_guide(&painter, &self.viewport, &guide);
@@ -1312,12 +1391,17 @@ impl CadApp {
             .floating_box(ui.ctx(), self.viewport.rect());
         let readout = about
             .map(str::to_owned)
+            .or(too_large)
             .or_else(|| self.session.readout(self.cursor_model, &self.doc));
         if let (Some(text), Some(at)) = (readout, response.hover_pos()) {
             // 吸着した点の右上には、スナップの名前が出る。離れた点なら、カーソルのそばとは重ならない。
             let near = self.snapped.filter(|_| reaching.is_none());
             let named = near.map(|s| self.viewport.model_to_screen(s.point));
-            render::draw_readout(&painter, at, text, named, input_box);
+            let results = self.hover.entity_preview().into_iter().chain(&outcome);
+            let results = results.flat_map(|r| r.added.iter().chain(&r.made));
+            let ghosts = preview.iter().chain(results);
+            let shapes = render::shape_boxes(&self.viewport, &self.doc, ghosts);
+            render::draw_readout(&painter, at, text, named, input_box, &shapes);
         } else if let Some(hit) = &polar {
             render::draw_polar_label(&painter, &self.viewport, hit, input_box);
         }
@@ -1334,7 +1418,8 @@ impl CadApp {
         {
             grid::draw_mark(&painter, &self.viewport, at, ui.visuals());
         }
-        if let Some(candidate) = &self.snapped {
+        let is_used = self.session.uses_snapped(&self.doc);
+        if let Some(candidate) = self.snapped.as_ref().filter(|_| is_used) {
             render::draw_snap_marker(&painter, &self.viewport, candidate, true);
         }
 
@@ -1574,7 +1659,8 @@ impl CadApp {
         //
         // この状態では矩形選択に入らないので、離されたら常に点として拾ってよい。
         // 距離の閾値は設けない（手が動いていても拾えるようにするのが目的）。
-        if self.session.wants_point() {
+        // 囲んだ図形も受け取る段階（MATCHPROP）は、選択と同じ扱い（下）。
+        if self.session.wants_point() && !self.session.wants_window() {
             if self.drag_box(response, ui) || self.drag_trace(response, ui, shift, pick_tolerance) {
                 return None;
             }
@@ -1667,7 +1753,7 @@ impl CadApp {
             return;
         }
         if shift && self.session.wants_snap() {
-            self.context_menu.open_aim(pos);
+            self.context_menu.open_aim(pos, &self.session.choices());
             return;
         }
         // ふつうの右クリック（`Enter`）にすると、コマンドが終わる。
@@ -1702,7 +1788,9 @@ impl CadApp {
         let targets = self.session.menu_layers(&self.doc);
         let is_locked = |id| self.doc.layers().get(id).is_some_and(|l| l.locked);
         let history = self.doc.history();
+        let choices = self.session.choices();
         let now = context_menu::Situation {
+            choices: &choices,
             layer_count: targets.len(),
             is_away: self.session.menu_is_away(),
             on_locked: targets.iter().any(|id| is_locked(*id)),
@@ -1719,6 +1807,8 @@ impl CadApp {
             can_redo: history.can_redo(),
             has_selection: !self.session.selection.is_empty(),
             has_base: self.session.last_point().is_some(),
+            path: self.session.path_menu(&self.doc),
+            can_join: self.session.can_join_selection(&self.doc),
         };
         let Some(item) = self.context_menu.show(ctx, &now) else {
             return;
@@ -1741,6 +1831,11 @@ impl CadApp {
                 self.drain_session_actions();
             }
             Item::Aim(choice) => self.session.aim_from_ui(choice),
+            Item::Choice(i) => self.press_choice(&choices[i].act),
+            Item::Shape(act) => {
+                self.session.menu_shape_act(act, &mut self.doc);
+                self.drain_session_actions();
+            }
         }
         // 図面とパネルはもう描き終えているので、結果は次のフレームに出る。
         ctx.request_repaint();
@@ -1929,13 +2024,15 @@ impl CadApp {
         // スナップ点が入力されるのが OSNAP の要点。吸着していなければ直交・極をかける。
         // ラバーバンド（`canvas`）と同じ `track` を通すので、見えている線の先と一致する。
         let raw = self.viewport.screen_to_model(pos);
+        self.session.set_unsnapped(Some(raw));
         let model = self.track(raw).point;
         let step = self.grid_step(raw);
         // 寸法入力で固定した値（錠前）をかける。ラバーバンド（`canvas`）と同じ計算を通すので、
         // 見えている線の先とクリックで入る点が一致する。固定値から点が決まらない位置
         // （角度だけ固定してその反対側など）では、`Enter` と同じく点を入れずにエラーにする。
         let is_same = |p: Point2| self.session.dimension_base().is_some_and(|b| b.eq_tol(p));
-        if step.is_some() && !self.session.is_gripping() && is_same(model) {
+        let is_flat = is_same(model) && !self.session.has_set_size();
+        if step.is_some() && !self.session.is_gripping() && is_flat {
             // 目より小さく動かしただけで、同じ点になる。長さ 0 と断られても、理由が分からない。
             self.session.cmdline.error(
                 "グリッドの同じ目です。もっと離すか、拡大してください（F9 で吸い付きを切れます）",
@@ -2275,7 +2372,7 @@ fn coord_width_for(prev: usize, cursor: Option<Point2>) -> usize {
 const STATUS_NAME_MAX_CHARS: usize = 16;
 
 /// `max_chars` 文字を超えたら、末尾を「…」にして `max_chars` 文字に収める。
-fn ellipsize(text: &str, max_chars: usize) -> String {
+pub(crate) fn ellipsize(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }
@@ -2353,6 +2450,7 @@ impl CadApp {
             typed_at,
             // 次のフレームのポインタ位置で上書きされる。
             cursor_model: _,
+            rest_at: _,
             font_status: _,
             draw_timer: _,
             frame_stats: _,
@@ -2374,7 +2472,7 @@ impl CadApp {
         // インスタンスの展開結果（版番号が重なると前の図面の定義で描かれる）。
         *resolved = ResolvedInstances::new();
         // ピック用の索引・ホバーの結果・結果プレビューの境界の列（PR #63 のレビュー B1）。
-        *hover = Hover::new();
+        *hover = Hover::sharing(snap.nearby().clone());
         // 改名中・色見本表示中のレイヤ ID。
         layer_panel.document_replaced();
         // 選択の要約と、編集中の値（打ちかけ・ドラッグ中）と理由（#31 段階 2）。編集中の値は版番号に
@@ -2436,10 +2534,10 @@ impl CadApp {
         }
         let is_saving = !leaves && self.session.text_entry().is_some();
         if is_saving && self.session.is_composing() {
-            let next = if matches!(request, PendingAction::Run(FileAction::Print)) {
-                "印刷してください"
-            } else {
-                "保存してください"
+            let next = match request {
+                PendingAction::Run(FileAction::Print) => "印刷してください",
+                PendingAction::Run(FileAction::Export) => "書き出してください",
+                _ => "保存してください",
             };
             let why = format!("変換中です。確定するか Esc で取り消してから{next}");
             self.session.cmdline.error(why);
@@ -2456,17 +2554,24 @@ impl CadApp {
             self.session.keep_drawn(&mut self.doc);
         }
         let outcome = match request {
-            PendingAction::Run(FileAction::Print) if self.files.print().is_picking() => {
+            PendingAction::Run(FileAction::Print | FileAction::Export)
+                if self.files.print().is_picking() =>
+            {
                 // 範囲を選んでいる途中の Ctrl+P は、選ぶのをやめて印刷の窓へ戻る。
                 self.session.cancel();
                 let view = self.viewport.visible_model_rect();
                 self.files.print().picked(None, view);
                 return;
             }
-            PendingAction::Run(FileAction::Print) => {
+            PendingAction::Run(action @ (FileAction::Print | FileAction::Export)) => {
+                let purpose = if action == FileAction::Export {
+                    Purpose::Export
+                } else {
+                    Purpose::Print
+                };
                 let view = self.viewport.visible_model_rect();
                 let can_pick = !self.session.has_active_tool();
-                self.files.open_print(&self.doc, view, can_pick)
+                self.files.open_print(purpose, &self.doc, view, can_pick)
             }
             PendingAction::Run(action) => {
                 let editing = self.session.editing();
@@ -2813,6 +2918,10 @@ impl CadApp {
                     self.session.start_command_from_ui(name, &mut self.doc);
                     self.drain_session_actions();
                 }
+                Some(Press::Way { command, key }) => {
+                    self.session.start_way_from_ui(command, key, &mut self.doc);
+                    self.drain_session_actions();
+                }
                 Some(Press::Open(path)) => self.open_recent(&path),
                 Some(Press::Layer(press)) => self.layer_pressed(press),
                 None => {}
@@ -2876,6 +2985,8 @@ impl eframe::App for CadApp {
         self.session
             .cmdline
             .set_dimension_base(dimension_base, dimension_kind);
+        let escape_clears = self.session.escape_clears_typed();
+        self.session.cmdline.set_escape_clears(escape_clears);
         // 文字を打っている間も、モーダルが出ているときと同じくコマンドラインを休ませる。
         let resting = self.files.is_modal() || self.session.text_entry().is_some();
         let raw_text = self.session.wants_raw_text();

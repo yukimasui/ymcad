@@ -6,6 +6,7 @@
 //! - ちょうど水平・垂直な線分だけは egui が画素の境界へ寄せるので、隣の弦と段差になる
 //! - 破線の模様を弦ごとに最初から始めると、弦が模様の 1 周期より短いとき実線に見える
 
+use super::ink::Ink;
 use super::MAX_DASHES_PER_SEGMENT;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::geom::{Aabb, Arc, Circle, Line, Point2, Polyline, Segment};
@@ -30,7 +31,7 @@ fn max_sagitta(vp: &Viewport) -> f64 {
 
 /// 円を描く。
 pub(super) fn draw_circle(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     circle: &Circle,
     stroke: egui::Stroke,
@@ -46,7 +47,7 @@ pub(super) fn draw_circle(
 
 /// 円弧を描く。
 pub(super) fn draw_arc(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     arc: &Arc,
     stroke: egui::Stroke,
@@ -62,7 +63,7 @@ pub(super) fn draw_arc(
 /// 見えている弧だけを細かく割る。弧が数千個ある線を拡大すると、画面にはほとんど入らないのに
 /// 全部の弧が大きくなって、割った点が何十万にもなる。
 pub(super) fn draw_polyline(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     polyline: &Polyline,
     stroke: egui::Stroke,
@@ -113,7 +114,7 @@ impl<'a> SolidLines<'a> {
         }
     }
 
-    pub fn draw(self, painter: &egui::Painter) {
+    pub fn draw(self, painter: &impl Ink) {
         painter.extend(self.shapes);
     }
 }
@@ -197,7 +198,7 @@ impl<'a> Trace<'a> {
     }
 
     /// 集めた部分を描く。`closed` なら、たどり終わった所は始点と同じ点。
-    fn draw(self, painter: &egui::Painter, closed: bool, stroke: egui::Stroke, linetype: LineType) {
+    fn draw(self, painter: &impl Ink, closed: bool, stroke: egui::Stroke, linetype: LineType) {
         let mut runs = self.runs;
         let mut shapes = Vec::new();
         let pattern = linetype.dash_pattern_px();
@@ -251,7 +252,10 @@ fn add_open(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: 
 /// ただし egui は、閉じた線の鋭い角を切り落とさない。角の先へ線が長く伸び出し、折り返しに近いと
 /// 数百 px に、ちょうど折り返すと（画面では点に見える小さな円も）壊れた頂点（NaN）になる。
 /// 開いた線なら切り落とすので、鋭い角があるときは、その角から始めて同じ角で終わる開いた線にする。
+///
+/// 桁のあふれた点は描かない（[`add_open`] と同じ）。egui は、非数の点を比べると止まる。
 fn add_loop(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: egui::Stroke) {
+    points.retain(|p| p.is_finite());
     points.dedup();
     if points.len() > 1 {
         points.pop();
@@ -597,7 +601,7 @@ mod tests {
                     let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("t"));
                     let painter = egui::Painter::new(ctx.clone(), layer, screen);
                     let start = Instant::now();
-                    super::super::draw_entities(
+                    super::super::draw_entities_directly(
                         &painter,
                         &doc,
                         &vp,

@@ -13,7 +13,7 @@ use egui_kittest::Harness;
 
 use super::{harness, shot, CadApp, STEPS};
 use crate::print::cups::fake;
-use crate::print::{PaperChoice, PrintSettings, Target};
+use crate::print::{FileKind, PaperChoice, PrintSettings, Purpose, Target};
 use crate::test_util::TempDir;
 
 /// 1:50 の A3 横にちょうど入るくらいの間取り。壁・通り芯・寸法・室名。
@@ -119,10 +119,14 @@ fn start() -> Harness<'static, CadApp> {
 }
 
 fn set(h: &mut Harness<'_, CadApp>, change: impl FnOnce(&mut PrintSettings)) {
+    set_for(h, Purpose::Print, change);
+}
+
+fn set_for(h: &mut Harness<'_, CadApp>, purpose: Purpose, change: impl FnOnce(&mut PrintSettings)) {
     let desk = h.state_mut().file_ops_mut().print();
-    let mut settings = desk.settings();
+    let mut settings = desk.settings(purpose);
     change(&mut settings);
-    desk.set_settings(settings);
+    desk.set_settings(purpose, settings);
 }
 
 #[test]
@@ -157,7 +161,7 @@ fn ui_snapshot_print() {
 
     // 紙に入らない。
     set(&mut h, |s| {
-        s.target = Target::Pdf;
+        s.target = Target::File(FileKind::Pdf);
         s.paper = PaperChoice::Named(0);
         s.zoom = Zoom::Fixed(Ratio::new(1.0, 30.0));
     });
@@ -190,4 +194,45 @@ fn ui_snapshot_print() {
     h.set_size(egui::vec2(640.0, 480.0));
     h.run_steps(STEPS);
     shot(&mut h, "print_smallest_screen");
+}
+
+/// 書き出しの窓。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_export() {
+    let open = |h: &mut Harness<'_, CadApp>| {
+        super::type_text(h, "EXPORT");
+        super::press(h, egui::Key::Enter);
+        h.run_steps(STEPS);
+    };
+    let mut h = start();
+    open(&mut h);
+    shot(&mut h, "export_first_time");
+    close(&mut h);
+
+    set_for(&mut h, Purpose::Export, |s| {
+        s.zoom = Zoom::Fixed(Ratio::new(1.0, 50.0));
+    });
+    open(&mut h);
+    shot(&mut h, "export_by_scale");
+    close(&mut h);
+
+    set_for(&mut h, Purpose::Export, |s| {
+        s.clear = true;
+        s.ink = Ink::Color;
+        s.paper = PaperChoice::Named(4);
+    });
+    open(&mut h);
+    shot(&mut h, "export_clear_too_large");
+    close(&mut h);
+
+    set_for(&mut h, Purpose::Export, |s| {
+        s.target = Target::File(FileKind::Svg);
+        s.zoom = Zoom::Fit;
+        s.paper = PaperChoice::Fitted;
+    });
+    h.set_size(egui::vec2(640.0, 480.0));
+    h.run_steps(STEPS);
+    open(&mut h);
+    shot(&mut h, "export_svg_smallest_screen");
 }

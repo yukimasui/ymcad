@@ -14,8 +14,10 @@
 //! - メニューの外のクリックは、閉じるのと同時に下の作図領域にも届き、選択や点の指定になる
 
 use crate::cmdline::keys::DrawingKey;
+use crate::cmdline::options::{Act, Choice};
 use crate::render;
 use crate::session::layers::LayerAct;
+use crate::session::shape_menu::{PathMenu, ShapeAct};
 use crate::session::AimChoice;
 use crate::shortcuts;
 
@@ -28,6 +30,10 @@ const RIGHT_CLICK_SLOP_PX: f32 = 12.0;
 const ITEM_MIN_SIZE: egui::Vec2 = egui::vec2(180.0, 24.0);
 /// 項目の頭に印を描く場所の大きさ [px]。
 const MARK_SPACE: egui::Vec2 = egui::vec2(16.0, 16.0);
+/// メニューと、窓の上下の端とのあいだ [px]。メニューの枠も入る。
+const EDGE_SPACE: f32 = 12.0;
+/// 区切り線の高さ [px]（egui の既定）。
+const SEPARATOR: f32 = 6.0;
 /// 項目の左右の余白 [px]。
 const ITEM_PAD: f32 = 6.0;
 
@@ -50,6 +56,10 @@ pub enum Item {
     Layer(LayerAct),
     /// 次の 1 点の決め方を選ぶ。`END` などを打つのと同じ。
     Aim(AimChoice),
+    /// 指したポリラインの頂点を増減する・開閉する。
+    Shape(ShapeAct),
+    /// プロンプトの選択肢を選ぶ（[`Situation::choices`] の番号）。その字を打つのと同じ。
+    Choice(usize),
 }
 
 /// 項目の中身と有効・無効を決める、いまの状態。
@@ -75,6 +85,12 @@ pub struct Situation<'a> {
     pub can_make_current: bool,
     /// レイヤの表示を戻せるか。
     pub layers: LayersShown,
+    /// 指したポリラインの項目。ポリラインを指していなければ `None`。
+    pub path: Option<PathMenu>,
+    /// つなげる図形を 2 つ以上選んでいるか。
+    pub can_join: bool,
+    /// いまの段階の選択肢。
+    pub choices: &'a [Choice],
 }
 
 /// 隠れているレイヤがあるか。
@@ -109,7 +125,9 @@ const EDIT_COMMANDS: &[(&str, &str)] = &[
 
 /// 上から順の項目。区切り線でまとまりに分ける。
 ///
-/// 使えない項目も消さずに薄く出す（状態で並びが変わると、押す場所を覚えられない）。
+/// 使えない項目も消さずに薄く出す（状態で並びが変わると、押す場所を覚えられない）。ポリラインの項目だけは、
+/// ポリラインを指したときに、「1 本につなぐ」は、つなげる図形を 2 つ以上選んだときに出す（両方は出さない）。
+/// いちばん下に足すので、ほかの項目の場所は変わらない。
 fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
     let row = |item, label: &str, key: Option<String>, enabled| Row {
         item,
@@ -143,7 +161,7 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
             now.has_selection,
         )
     }));
-    vec![
+    let mut groups = vec![
         vec![
             row(
                 Item::Repeat,
@@ -181,7 +199,37 @@ fn rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
                 true,
             ),
         ],
+    ];
+    let join = || {
+        let key = shortcuts::main_label("JOIN");
+        vec![row(Item::Command("JOIN"), "1 本につなぐ", key, true)]
+    };
+    groups.extend(match now.path {
+        Some(path) => Some(path_rows(path)),
+        None => now.can_join.then(join),
+    });
+    groups
+}
+
+/// 指したポリラインの項目。
+fn path_rows(path: PathMenu) -> Vec<Row> {
+    let toggle = if path.is_closed {
+        (ShapeAct::Open, "この辺を消して開く", path.can_toggle)
+    } else {
+        (ShapeAct::Close, "閉じる", path.can_toggle)
+    };
+    [
+        (ShapeAct::AddVertex, "ここに頂点を足す", path.can_add),
+        (ShapeAct::RemoveVertex, "この頂点を消す", path.can_remove),
+        toggle,
     ]
+    .map(|(act, label, enabled)| Row {
+        item: Item::Shape(act),
+        label: label.to_owned(),
+        key: None,
+        enabled,
+    })
+    .into()
 }
 
 /// 選んだ図形のレイヤの操作（ADR-0071）。最後の行は、絞っていれば元の表示へ、隠しただけなら全部を出す。
@@ -222,7 +270,7 @@ fn layer_rows(now: &Situation<'_>) -> Vec<Row> {
     .into()
 }
 
-/// 点を聞かれている間の `Shift`+右クリックで出す、次の 1 点の決め方。
+/// 点を聞かれている間の `Shift`+右クリックで出す、いまの段階の選択肢と、次の 1 点の決め方。
 fn aim_rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
     let row = |choice: &AimChoice| Row {
         item: Item::Aim(*choice),
@@ -230,10 +278,24 @@ fn aim_rows(now: &Situation<'_>) -> Vec<Vec<Row>> {
         key: Some(choice.word().to_owned()),
         enabled: now.has_base || !choice.needs_base(),
     };
-    AimChoice::GROUPS
-        .iter()
-        .map(|group| group.iter().map(row).collect())
-        .collect()
+    let mut groups = vec![choice_rows(now.choices)];
+    groups.retain(|group| !group.is_empty());
+    groups.extend(AimChoice::GROUPS.map(|group| group.iter().map(row).collect()));
+    groups
+}
+
+/// プロンプトの選択肢。`Enter` はただの右クリックなので、並べない。
+fn choice_rows(choices: &[Choice]) -> Vec<Row> {
+    let row = |(i, choice): (usize, &Choice)| match &choice.act {
+        Act::Key(key) => Some(Row {
+            item: Item::Choice(i),
+            label: choice.name.clone(),
+            key: Some(key.clone()),
+            enabled: true,
+        }),
+        Act::Enter => None,
+    };
+    choices.iter().enumerate().filter_map(row).collect()
 }
 
 /// 開いているメニュー。
@@ -254,6 +316,8 @@ pub struct ContextMenu {
     open: Option<Open>,
     /// メニューの外を押して閉じ、そのボタンをまだ離していない。
     dismissing: bool,
+    /// 乗せている、使える項目（前のフレーム）。
+    hovered: Option<Item>,
 }
 
 impl ContextMenu {
@@ -263,14 +327,26 @@ impl ContextMenu {
         self.open.is_some()
     }
 
+    /// 乗せている項目。押す前に、図面のどこに効くかを見せる。
+    #[must_use]
+    pub fn hovered(&self) -> Option<Item> {
+        self.hovered.filter(|_| self.is_open())
+    }
+
     /// `at` を左上にして開く。
     pub fn open(&mut self, at: egui::Pos2) {
         self.open_with(rows, at);
     }
 
-    /// 次の 1 点の決め方のメニューを開く。
-    pub fn open_aim(&mut self, at: egui::Pos2) {
-        self.open_with(aim_rows, at);
+    /// いまの段階の選択肢と、次の 1 点の決め方のメニューを開く。
+    ///
+    /// 選択肢の数は段階で変わるので、カーソルより上へ並べる。次の 1 点の決め方は、いつもカーソルの
+    /// 右下の同じ所に出て、場所で覚えられる。
+    pub fn open_aim(&mut self, at: egui::Pos2, choices: &[Choice]) {
+        let rows = choice_rows(choices);
+        let line = if rows.is_empty() { 0.0 } else { SEPARATOR };
+        let above = line + rows.iter().map(|_| ITEM_MIN_SIZE.y).sum::<f32>();
+        self.open_with(aim_rows, at - egui::vec2(0.0, above));
     }
 
     fn open_with(&mut self, rows: fn(&Situation<'_>) -> Vec<Vec<Row>>, at: egui::Pos2) {
@@ -279,6 +355,7 @@ impl ContextMenu {
             at,
             rect: egui::Rect::NOTHING,
         });
+        self.hovered = None;
     }
 
     /// 閉じて、右ボタンの状態も捨てる（図面を入れ替えたとき）。
@@ -373,44 +450,64 @@ impl ContextMenu {
         // 閉じるのは `begin_frame` と、項目を選んだとき。
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks);
 
+        let room = ctx.content_rect().height() - 2.0 * EDGE_SPACE;
         let shown = popup.show(|ui| {
             ui.spacing_mut().button_padding.x = ITEM_PAD;
             // 行のあいだに、押しても何も起きない隙間を作らない。
             ui.spacing_mut().item_spacing.y = 0.0;
-            let mut chosen = None;
-            for (i, group) in (open.rows)(now).iter().enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
-                for row in group {
-                    if show_row(ui, row) {
-                        chosen = Some(row.item);
+            let (mut chosen, mut hovered) = (None, None);
+            let mut list = |ui: &mut egui::Ui| {
+                for (i, group) in (open.rows)(now).iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    for row in group {
+                        let shown = show_row(ui, row);
+                        if shown.clicked() {
+                            chosen = Some(row.item);
+                        }
+                        if row.enabled && shown.hovered() {
+                            hovered = Some(row.item);
+                        }
                     }
                 }
-            }
-            chosen
+            };
+            // 低い画面では、下の項目に届かなくなる。
+            egui::ScrollArea::vertical()
+                .max_height(room)
+                // 指定しないと、下の端のそばで開いたときに、上へずれずに低くなる。
+                .min_scrolled_height(room)
+                .show(ui, |ui| list(ui));
+            (chosen, hovered)
         })?;
         open.rect = shown.response.rect;
         // カーソル横の入力欄やヒントと重なっても、メニューを上に出す。
         ctx.move_to_top(shown.response.layer_id);
-        if shown.inner.is_some() {
+        let (chosen, hovered) = shown.inner;
+        if hovered != self.hovered {
+            // 図面はもう描き終えているので、印は次のフレームに出る。
+            self.hovered = hovered;
+            ctx.request_repaint();
+        }
+        if chosen.is_some() {
             self.open = None;
         }
-        shown.inner
+        chosen
     }
 }
 
-/// 1 行を描き、押されたら真。
+/// 1 行を描く。
 ///
 /// 次の 1 点の決め方には、作図領域と `OSNAP` の一覧に出るのと同じ印を付ける。
 ///
 /// `Sense::click()` は `FOCUSABLE` を含むので、`Sense::CLICK` にする。キーボードのフォーカスは
 /// いつもコマンドラインに置いておく（リボンのボタンと同じ。ADR-0037）。
-fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
+fn show_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
     let label = egui::Atom::from(row.label.as_str());
     let mark_id = egui::Id::new("menu_mark");
     let atoms = match row.item {
-        Item::Aim(_) => vec![egui::Atom::custom(mark_id, MARK_SPACE), label],
+        // 選択肢も、下に続く次の 1 点の決め方と、字の頭をそろえる。
+        Item::Aim(_) | Item::Choice(_) => vec![egui::Atom::custom(mark_id, MARK_SPACE), label],
         _ => vec![label],
     };
     let mut button = egui::Button::new(egui::Atoms::from(atoms))
@@ -433,7 +530,7 @@ fn show_row(ui: &mut egui::Ui, row: &Row) -> bool {
             };
             render::draw_snap_symbol(ui.painter(), rect.center(), kind, color);
         }
-        shown.response.clicked()
+        shown.response
     })
     .inner
 }
@@ -480,6 +577,9 @@ mod tests {
         on_locked: false,
         can_make_current: true,
         layers: LayersShown::Isolated,
+        path: None,
+        can_join: false,
+        choices: &[],
     };
 
     /// 並びを「名前|キー」の行で書き出す。使えない項目は頭に `-`、区切りは空の行。
@@ -539,6 +639,52 @@ mod tests {
         );
     }
 
+    /// ポリラインの項目は、いちばん下に足す。ほかの項目の場所は変わらない。
+    #[test]
+    fn polyline_rows_are_added_at_the_bottom() {
+        let path = PathMenu {
+            is_closed: true,
+            can_add: false,
+            can_remove: true,
+            can_toggle: false,
+        };
+        let on_path = listing(&Situation {
+            path: Some(path),
+            ..EVERYTHING
+        });
+        let usual = listing(&EVERYTHING);
+        assert_eq!(on_path[..usual.len()], usual[..]);
+        assert_eq!(
+            on_path[usual.len()..],
+            [
+                "",
+                "-ここに頂点を足す|",
+                "この頂点を消す|",
+                "-この辺を消して開く|"
+            ]
+        );
+    }
+
+    /// 「1 本につなぐ」もいちばん下。ポリラインの項目が出るときは、そちらだけ。
+    #[test]
+    fn joining_is_offered_below_everything_else() {
+        let can_join = Situation {
+            can_join: true,
+            ..EVERYTHING
+        };
+        let mut wanted = listing(&EVERYTHING);
+        wanted.extend([String::new(), "1 本につなぐ|".to_owned()]);
+        assert_eq!(listing(&can_join), wanted);
+        let path = Some(PathMenu {
+            is_closed: false,
+            can_add: true,
+            can_remove: true,
+            can_toggle: true,
+        });
+        let shown = listing(&Situation { path, ..can_join });
+        assert!(!shown.iter().any(|r| r.contains("つなぐ")), "{shown:?}");
+    }
+
     /// 使えない項目は、消さずに同じ場所で薄くする。
     #[test]
     fn unavailable_rows_stay_in_place() {
@@ -553,6 +699,9 @@ mod tests {
             on_locked: false,
             can_make_current: false,
             layers: LayersShown::All,
+            path: None,
+            can_join: false,
+            choices: &[],
         };
         let off: Vec<String> = listing(&nothing)
             .into_iter()

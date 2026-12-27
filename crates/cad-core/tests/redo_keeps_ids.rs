@@ -14,16 +14,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad_core::command::{
-    AddEntities, AddLayer, CopyEntities, CornerEntities, CornerKind, CreateGroup, DefineComponent,
-    DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit, ExitDefinitionEdit,
-    ExplodeEntities, ExtendEntities, InsertInstance, MacroCommand, MirrorCopyEntities,
-    MirrorEntities, MoveEntities, MoveEntitiesToLayer, OffsetEntities, RenameLayer,
-    ReplaceGeometries, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
-    SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
-    SetLayerProperties, StretchEntities, TrimEntities, Ungroup,
+    AddEntities, AddLayer, ArrayEntities, CopyEntities, CornerEntities, CornerKind, CreateGroup,
+    DefineComponent, DeleteDefinition, DeleteEntities, DeleteLayer, EnterDefinitionEdit,
+    ExitDefinitionEdit, ExplodeEntities, ExtendEntities, InsertInstance, JoinEntities,
+    MacroCommand, MirrorCopyEntities, MirrorEntities, Motion, MoveEntities, MoveEntitiesToLayer,
+    OffsetEntities, RenameLayer, ReplaceGeometries, ReplaceWithParts, RotateCopyEntities,
+    RotateEntities, ScaleCopyEntities, ScaleEntities, SetBinding, SetDefinitionContents,
+    SetDefinitionParams, SetInstanceOverride, SetLayerProperties, StretchEntities, TrimEntities,
+    Ungroup,
 };
 use cad_core::component::{Binding, ParamDecl, Slot};
 use cad_core::expr::{parse, ParamType, Value};
+use cad_core::geom::join::{can_join, Allowance};
+use cad_core::geom::trim::split::split_at;
 use cad_core::geom::{Aabb, Circle, Line, OffsetCorner, Point2, Polyline, Side, Vec2, Xline};
 use cad_core::native::read::read_with_warnings;
 use cad_core::native::write::{write_to_bytes, write_to_file};
@@ -421,6 +424,13 @@ const KINDS: &[(&str, u32, Make)] = &[
         let by = Vec2::new(3.0, 1.0);
         Some(Box::new(CopyEntities::new("COPY", m.targets()?, by)))
     }),
+    ("ArrayEntities", 1, |m| {
+        let places = vec![
+            Motion::shift(Vec2::new(2.0, 1.0)),
+            Motion::turn(m.rng.point(), 0.5),
+        ];
+        Some(Box::new(ArrayEntities::new("ARRAY", m.targets()?, places)))
+    }),
     ("RotateCopyEntities", 1, |m| {
         let (ids, center) = (m.targets()?, m.rng.point());
         Some(Box::new(RotateCopyEntities::new(
@@ -457,6 +467,11 @@ const KINDS: &[(&str, u32, Make)] = &[
         let (id, at) = m.point_on_a_line()?;
         Some(Box::new(TrimEntities::one("TRIM", id, at)))
     }),
+    ("ReplaceWithParts", 3, |m| {
+        let (id, at) = m.point_on_a_line()?;
+        let parts = split_at(&m.doc.entities().get(id)?.geom, at).ok()?;
+        Some(Box::new(ReplaceWithParts::new("BREAK", id, parts.to_vec())))
+    }),
     ("CornerEntities", 4, |m| {
         let ((first, at1), (second, at2)) = (m.point_on_a_line()?, m.point_on_a_line()?);
         let kind = match m.rng.below(3) {
@@ -471,6 +486,15 @@ const KINDS: &[(&str, u32, Make)] = &[
     ("ExtendEntities", 6, |m| {
         let (id, at) = m.point_on_a_line()?;
         Some(Box::new(ExtendEntities::one("EXTEND", id, at)))
+    }),
+    ("JoinEntities", 4, |m| {
+        let lines = m.ids(|g| can_join(g).is_ok());
+        let ids = m.rng.some_of(&lines)?;
+        Some(Box::new(JoinEntities::new(
+            "JOIN",
+            ids,
+            Allowance::any(30.0),
+        )))
     }),
     ("MoveEntities", 4, |m| {
         let by = Vec2::new(1.0, -2.0);

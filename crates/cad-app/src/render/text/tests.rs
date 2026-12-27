@@ -1,5 +1,5 @@
 use super::*;
-use crate::render::{draw_entities, draw_geometry};
+use crate::render::{draw_entities_directly, draw_geometry};
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::average_time;
@@ -214,7 +214,7 @@ fn frame(vp: &Viewport, doc: &Document, resolved: &mut ResolvedInstances) -> Vec
     let selection = Selection::new();
     let background = egui::Color32::BLACK;
     shapes(vp, |painter| {
-        draw_entities(painter, doc, vp, &selection, resolved, None, background);
+        draw_entities_directly(painter, doc, vp, &selection, resolved, None, background);
     })
 }
 

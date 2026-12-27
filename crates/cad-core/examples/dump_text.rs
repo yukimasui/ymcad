@@ -1,4 +1,4 @@
-//! DXF を開いて、図面に置かれた文字を 1 つずつ書き出す。
+//! DXF を開いて、図面に置かれた文字（寸法の文字も）を 1 つずつ書き出す。
 //!
 //! `tools/dxf_corpus/compare_text.py` が、別の実装の読んだ文字と突き合わせるのに使う。
 //!
@@ -33,16 +33,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let doc = &report.document;
     for (_, entity) in doc.entities().iter() {
-        match &entity.geom {
-            Geometry::Text(text) => row(text, &mut out)?,
-            Geometry::Instance(instance) => {
-                for geom in resolve(instance, doc.definitions()) {
-                    if let Geometry::Text(text) = geom {
-                        row(&text, &mut out)?;
-                    }
-                }
+        let geoms = match &entity.geom {
+            Geometry::Instance(instance) => resolve(instance, doc.definitions()),
+            other => vec![other.clone()],
+        };
+        for geom in &geoms {
+            match geom {
+                Geometry::Text(text) => row(text, &mut out)?,
+                Geometry::Dimension(dim) => row(&dim.parts().text, &mut out)?,
+                _ => {}
             }
-            _ => {}
         }
     }
     print!("{out}");

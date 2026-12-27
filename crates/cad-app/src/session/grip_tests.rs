@@ -222,7 +222,7 @@ fn a_quadrant_uses_the_radius_field() {
     s.handle_submission(
         Submission::Dimension(dimension::DimValues {
             length: Some(8.0),
-            angle_deg: None,
+            ..dimension::DimValues::default()
         }),
         &mut doc,
     );

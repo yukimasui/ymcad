@@ -1,23 +1,27 @@
 //! 編集コマンドとビュー操作コマンド。
 
 use cad_core::command::{
-    CopyEntities, CornerEntities, CornerKind, CornerTarget, CreateGroup, CutEdges, DeleteEntities,
-    ExplodeEntities, ExtendEntities, MacroCommand, MirrorCopyEntities, MirrorEntities,
-    MoveEntities, Picked, RotateCopyEntities, RotateEntities, ScaleCopyEntities, ScaleEntities,
-    StretchEntities, TrimEntities, Ungroup,
+    ArrayEntities, CopyEntities, CornerEntities, CornerKind, CornerTarget, CreateGroup, CutEdges,
+    DeleteEntities, ExplodeEntities, ExtendEntities, MacroCommand, MirrorCopyEntities,
+    MirrorEntities, MoveEntities, Picked, RotateCopyEntities, RotateEntities, ScaleCopyEntities,
+    ScaleEntities, StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::geom::corner::{can_corner, picked_part, CornerChange};
-use cad_core::geom::tolerance::is_zero_len;
+use cad_core::geom::tolerance::{is_zero_len, wrap_signed};
 use cad_core::geom::trim::{extend, trim};
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
 use cad_core::{CadError, Command, Document, EntityId, Geometry};
 
 use crate::cmdline::coord;
 use crate::editing::EditSession;
-use crate::properties::fmt_short;
+use crate::properties::{fmt_compact, fmt_short};
 use crate::selection;
 
+use super::array::{all_outer, ghosts, spacing};
+use super::draw::check_range;
 use super::offset::reason;
+use super::reference::{Measure, Reference, Referred};
+use super::row::{Row, RowPlan};
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 
 /// 選択したオブジェクトを削除する。
@@ -124,6 +128,64 @@ impl Tool for MoveTool {
 pub struct CopyTool {
     base: Option<Point2>,
     copies: usize,
+    /// 等間隔に並べる途中（`A`）。
+    row: Option<Row>,
+}
+
+impl CopyTool {
+    /// 等間隔に並べて、続ける。
+    fn put_row(&mut self, plan: &RowPlan, ctx: &ToolCtx<'_>) -> StepOutcome {
+        let sources = ctx.selection.to_vec();
+        if sources.is_empty() {
+            return StepOutcome::Finish;
+        }
+        if let Some(why) = plan.refusal(ctx) {
+            return StepOutcome::Reject(why);
+        }
+        let mut settings = ctx.settings;
+        settings.array.in_a_row = plan.count;
+        let places = plan.places();
+        self.copies += places.len();
+        self.row = None;
+        let cmd = ArrayEntities::new("COPY", sources, places);
+        StepOutcome::ApplyAndRemember(Box::new(cmd), settings)
+    }
+
+    /// 等間隔に並べる途中の入力。
+    fn step_row(
+        &mut self,
+        mut row: Row,
+        base: Point2,
+        input: StepInput,
+        ctx: &ToolCtx<'_>,
+    ) -> StepOutcome {
+        let plan = match input {
+            StepInput::Word(w) if w == "F" => {
+                row.turn_over();
+                self.row = Some(row);
+                return StepOutcome::Continue;
+            }
+            StepInput::Word(w) => return StepOutcome::Reject(format!("不明なオプションです: {w}")),
+            StepInput::Point(p) if !row.is_counting() => {
+                if let Err(why) = row.place(spacing(base, p, ctx)) {
+                    return StepOutcome::Reject(why);
+                }
+                self.row = Some(row);
+                return StepOutcome::Continue;
+            }
+            StepInput::Point(p) => row.plan(None, base, Some(p)),
+            StepInput::Number(n) if row.is_counting() => row.plan(Some(n), base, None),
+            StepInput::Enter => Ok(row.again(&ctx.settings)),
+            StepInput::Number(_) | StepInput::Entity { .. } | StepInput::SelectionReady => {
+                return StepOutcome::Reject("点を指定してください".to_owned());
+            }
+        };
+        match plan {
+            Ok(Some(plan)) => self.put_row(&plan, ctx),
+            Ok(None) => StepOutcome::Finish,
+            Err(why) => StepOutcome::Reject(why),
+        }
+    }
 }
 
 impl Tool for CopyTool {
@@ -136,9 +198,17 @@ impl Tool for CopyTool {
             "基点を指定:".to_owned()
         } else if self.copies == 0 {
             // まだ 1 つも置いていないので、`Enter` で終えると何もしないのと同じになる。
-            "目的点を指定:".to_owned()
+            "目的点を指定 [等間隔に並べる(A)]:".to_owned()
         } else {
-            format!("目的点を指定 <Enter で終了> (複写 {} 個):", self.copies)
+            let n = self.copies;
+            format!("目的点を指定 [等間隔に並べる(A)] <Enter で終了> (複写 {n} 個):")
+        }
+    }
+
+    fn prompt_with(&self, settings: &ToolSettings) -> String {
+        match &self.row {
+            Some(row) => row.prompt_with(settings),
+            None => self.prompt(),
         }
     }
 
@@ -153,9 +223,26 @@ impl Tool for CopyTool {
     /// 基点を指定した後の目的点は、基点からの長さ・角度で指定できる。
     fn dimension_base(&self) -> Option<Point2> {
         self.base
+            .filter(|_| !self.row.is_some_and(|row| row.is_counting()))
+    }
+
+    /// 個数を決める段階のカーソルは、いちばん近い個数を選ぶだけなので、水平・垂直に寄せない（ARRAY と同じ）。
+    fn tracking_base(&self) -> Option<Point2> {
+        self.dimension_base()
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        self.row.is_some_and(|row| row.is_counting())
+    }
+
+    fn asks_option(&self) -> bool {
+        self.row.is_some()
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if let (Some(row), Some(base)) = (self.row, self.base) {
+            return self.step_row(row, base, input, ctx);
+        }
         match input {
             StepInput::SelectionReady => StepOutcome::Continue,
             StepInput::Point(p) => {
@@ -176,6 +263,10 @@ impl Tool for CopyTool {
                 )))
             }
             StepInput::Enter => StepOutcome::Finish,
+            StepInput::Word(w) if w == "A" && self.base.is_some() => {
+                self.row = Some(Row::default());
+                StepOutcome::Continue
+            }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Number(_) => StepOutcome::Reject("点を指定してください".to_owned()),
             StepInput::Entity { .. } => {
@@ -185,7 +276,20 @@ impl Tool for CopyTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        if let (Some(row), Some(base)) = (self.row.filter(Row::is_counting), self.base) {
+            let plan = row.plan(ctx.typed, base, Some(cursor)).ok().flatten();
+            let plan = plan.filter(|plan| plan.refusal(ctx).is_none());
+            return plan.map_or_else(Vec::new, |plan| ghosts(&all_outer(plan.places()), ctx));
+        }
+        let cursor = match (self.row, self.base) {
+            (Some(_), Some(base)) => base + spacing(base, cursor, ctx),
+            _ => cursor,
+        };
         translated_selection(self.base, cursor, ctx)
+    }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        self.row?.readout(self.base?, cursor, ctx)
     }
 }
 
@@ -326,7 +430,7 @@ impl Tool for StretchTool {
 /// 選択中の図形を変換したラバーバンドを返す。
 ///
 /// `base` が未指定なら何も返さない（変換の基準が決まっていないため）。
-fn transformed_selection(
+pub(super) fn transformed_selection(
     ctx: &ToolCtx<'_>,
     transform: impl Fn(&Geometry) -> Geometry,
 ) -> Vec<Geometry> {
@@ -351,6 +455,8 @@ pub struct RotateTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
     copy: bool,
+    /// 今の向きと比べて決める途中（`R`）。
+    reference: Option<Reference>,
 }
 
 impl Tool for RotateTool {
@@ -359,10 +465,13 @@ impl Tool for RotateTool {
     }
 
     fn prompt(&self) -> String {
+        if let Some(reference) = self.reference {
+            return reference.prompt();
+        }
         match (self.base, self.copy) {
             (None, _) => "基点を指定:".to_owned(),
-            (Some(_), false) => "回転角度を指定 [コピー(C)]:".to_owned(),
-            (Some(_), true) => "回転角度を指定 <コピー>:".to_owned(),
+            (Some(_), false) => "回転角度を指定 [今の向きから(R)/コピー(C)]:".to_owned(),
+            (Some(_), true) => "回転角度を指定 [今の向きから(R)] <コピー>:".to_owned(),
         }
     }
 
@@ -371,10 +480,42 @@ impl Tool for RotateTool {
     }
 
     fn last_point(&self) -> Option<Point2> {
-        self.base
+        let base = self.base?;
+        Some(self.reference.map_or(base, |r| r.last_point(base)))
+    }
+
+    fn tracking_base(&self) -> Option<Point2> {
+        self.last_point()
+            .filter(|_| self.reference.is_none_or(|r| r.tracks()))
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        self.base.is_some() && self.reference.is_none_or(|r| r.takes_number())
+    }
+
+    fn asks_option(&self) -> bool {
+        self.reference.is_some()
+    }
+
+    fn guides(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
+        let line = self.reference.and_then(|r| r.guide(cursor));
+        line.into_iter().collect()
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if let (Some(base), Some(reference)) = (self.base, self.reference.as_mut()) {
+            if matches!(&input, StepInput::Word(w) if w == "C") {
+                self.copy = true;
+                reference.keep_original();
+                return StepOutcome::Continue;
+            }
+            return match reference.step(&input, base) {
+                Referred::Asking => StepOutcome::Continue,
+                Referred::Done(angle) => self.commit(base, angle, ctx),
+                Referred::Refused(why) => StepOutcome::Reject(why),
+                Referred::Finish => StepOutcome::Finish,
+            };
+        }
         match input {
             StepInput::SelectionReady => StepOutcome::Continue,
 
@@ -404,6 +545,10 @@ impl Tool for RotateTool {
                 self.copy = true;
                 StepOutcome::Continue
             }
+            StepInput::Word(w) if w == "R" && self.base.is_some() => {
+                self.reference = Some(Reference::new(Measure::Angle, self.copy));
+                StepOutcome::Continue
+            }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Enter => StepOutcome::Finish,
             StepInput::Entity { .. } => {
@@ -413,17 +558,30 @@ impl Tool for RotateTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        let Some(base) = self.base else {
-            return Vec::new();
-        };
-        let Some(angle) = angle_from(base, cursor) else {
+        let (Some(base), Some(angle)) = (self.base, self.angle_now(cursor, ctx)) else {
             return Vec::new();
         };
         transformed_selection(ctx, |g| g.rotated(base, angle))
     }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let angle = self.angle_now(cursor, ctx)?;
+        let degrees = fmt_compact(wrap_signed(angle).to_degrees());
+        Some(format!("回転角 {degrees}°"))
+    }
 }
 
 impl RotateTool {
+    /// いま決めたら回る角度 [rad]。
+    fn angle_now(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<f64> {
+        let base = self.base?;
+        match (self.reference, ctx.typed) {
+            (Some(reference), typed) => reference.result(typed, base, cursor),
+            (None, Some(degrees)) => Some(degrees.to_radians()),
+            (None, None) => angle_from(base, cursor),
+        }
+    }
+
     fn commit(&self, base: Point2, angle: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
         let targets = ctx.selection.to_vec();
         if targets.is_empty() {
@@ -450,6 +608,8 @@ pub struct ScaleTool {
     base: Option<Point2>,
     /// `C` が指定されたら元図形を残す。
     copy: bool,
+    /// 今の長さと比べて決める途中（`R`）。
+    reference: Option<Reference>,
 }
 
 impl Tool for ScaleTool {
@@ -458,10 +618,13 @@ impl Tool for ScaleTool {
     }
 
     fn prompt(&self) -> String {
+        if let Some(reference) = self.reference {
+            return reference.prompt();
+        }
         match (self.base, self.copy) {
             (None, _) => "基点を指定:".to_owned(),
-            (Some(_), false) => "尺度を指定 [コピー(C)]:".to_owned(),
-            (Some(_), true) => "尺度を指定 <コピー>:".to_owned(),
+            (Some(_), false) => "尺度を指定 [今の長さから(R)/コピー(C)]:".to_owned(),
+            (Some(_), true) => "尺度を指定 [今の長さから(R)] <コピー>:".to_owned(),
         }
     }
 
@@ -470,10 +633,42 @@ impl Tool for ScaleTool {
     }
 
     fn last_point(&self) -> Option<Point2> {
-        self.base
+        let base = self.base?;
+        Some(self.reference.map_or(base, |r| r.last_point(base)))
+    }
+
+    fn tracking_base(&self) -> Option<Point2> {
+        self.last_point()
+            .filter(|_| self.reference.is_none_or(|r| r.tracks()))
+    }
+
+    fn click_confirms_typed(&self) -> bool {
+        self.base.is_some() && self.reference.is_none_or(|r| r.takes_number())
+    }
+
+    fn asks_option(&self) -> bool {
+        self.reference.is_some()
+    }
+
+    fn guides(&self, cursor: Point2, _ctx: &ToolCtx<'_>) -> Vec<Line> {
+        let line = self.reference.and_then(|r| r.guide(cursor));
+        line.into_iter().collect()
     }
 
     fn step(&mut self, input: StepInput, ctx: &ToolCtx<'_>) -> StepOutcome {
+        if let (Some(base), Some(reference)) = (self.base, self.reference.as_mut()) {
+            if matches!(&input, StepInput::Word(w) if w == "C") {
+                self.copy = true;
+                reference.keep_original();
+                return StepOutcome::Continue;
+            }
+            return match reference.step(&input, base) {
+                Referred::Asking => StepOutcome::Continue,
+                Referred::Done(factor) => self.commit(base, factor, ctx),
+                Referred::Refused(why) => StepOutcome::Reject(why),
+                Referred::Finish => StepOutcome::Finish,
+            };
+        }
         match input {
             StepInput::SelectionReady => StepOutcome::Continue,
 
@@ -498,6 +693,10 @@ impl Tool for ScaleTool {
                 self.copy = true;
                 StepOutcome::Continue
             }
+            StepInput::Word(w) if w == "R" && self.base.is_some() => {
+                self.reference = Some(Reference::new(Measure::Length, self.copy));
+                StepOutcome::Continue
+            }
             StepInput::Word(w) => StepOutcome::Reject(format!("不明なオプションです: {w}")),
             StepInput::Enter => StepOutcome::Finish,
             StepInput::Entity { .. } => {
@@ -507,28 +706,41 @@ impl Tool for ScaleTool {
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
-        let Some(base) = self.base else {
+        let (Some(base), Some(factor)) = (self.base, self.factor_now(cursor, ctx)) else {
             return Vec::new();
         };
-        let factor = base.dist(cursor);
-        if !Self::is_valid_factor(factor) {
+        if !is_valid_factor(factor) {
             return Vec::new();
         }
         transformed_selection(ctx, |g| g.scaled(base, factor))
     }
+
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let factor = self.factor_now(cursor, ctx)?;
+        Some(format!("尺度 {}", fmt_compact(factor)))
+    }
+}
+
+/// 使える倍率か。
+///
+/// 0 は図形が点に潰れ、負値は鏡像になってしまう。どちらも SCALE の意図ではないので拒否する
+/// （鏡像が欲しいなら MIRROR を使う）。
+pub(super) fn is_valid_factor(factor: f64) -> bool {
+    factor.is_finite() && !is_zero_len(factor) && factor > 0.0
 }
 
 impl ScaleTool {
-    /// 使える倍率か。
-    ///
-    /// 0 は図形が点に潰れ、負値は鏡像になってしまう。どちらも SCALE の意図ではないので拒否する
-    /// （鏡像が欲しいなら MIRROR を使う）。
-    fn is_valid_factor(factor: f64) -> bool {
-        factor.is_finite() && !is_zero_len(factor) && factor > 0.0
+    /// いま決めたら掛かる倍率。
+    fn factor_now(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<f64> {
+        let base = self.base?;
+        match (self.reference, ctx.typed) {
+            (Some(reference), typed) => reference.result(typed, base, cursor),
+            (None, typed) => Some(typed.unwrap_or_else(|| base.dist(cursor))),
+        }
     }
 
     fn commit(&self, base: Point2, factor: f64, ctx: &ToolCtx<'_>) -> StepOutcome {
-        if !Self::is_valid_factor(factor) {
+        if !is_valid_factor(factor) {
             return StepOutcome::Reject(
                 "尺度は 0 より大きい値を指定してください（反転は MIRROR を使います）".to_owned(),
             );
@@ -616,6 +828,10 @@ impl Tool for MirrorTool {
                 let axis = Line::new(first, p);
                 if axis.is_degenerate() {
                     return StepOutcome::Reject("同じ点が指定されました".to_owned());
+                }
+                // 置けないなら、元を消すか聞く前に言う。
+                if let Err(why) = check_range(&self.preview(p, ctx), ctx.doc) {
+                    return StepOutcome::Reject(why);
                 }
                 self.axis = Some(axis);
                 StepOutcome::Continue
@@ -940,7 +1156,7 @@ impl CutTool {
 const BOUND_END: &str = "この端は式で決まっているので、伸ばせません";
 
 /// `id` の形を `before` から `after` に変えても、付いている式の指す所の値が変わらないか。
-fn keeps_bindings(
+pub(super) fn keeps_bindings(
     id: EntityId,
     before: &Geometry,
     after: &Geometry,
@@ -1363,9 +1579,9 @@ impl Tool for CornerTool {
         change.map(|c| c.first).into_iter().collect()
     }
 
-    fn held_part(&self, ctx: &ToolCtx<'_>) -> Option<Geometry> {
-        let (id, at) = self.first?;
-        picked_part(&ctx.doc.entities().get(id)?.geom, at)
+    fn held_parts(&self, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
+        let part = |(id, at)| picked_part(&ctx.doc.entities().get(id)?.geom, at);
+        self.first.and_then(part).into_iter().collect()
     }
 
     /// 収まらない角があるとき、クリックする前に数を言う。
@@ -1457,6 +1673,7 @@ impl Tool for CornerTool {
         Ok(plan.map(|(_, change)| EntityPreview {
             removed: change.removed,
             added: change.added,
+            made: Vec::new(),
         }))
     }
 }

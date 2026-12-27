@@ -1,8 +1,8 @@
 //! 寸法の、線・円弧・塗り・文字への展開。
 
 use super::shape::{angle_span, direction, linear_direction, linear_ends};
-use super::{ArrowShape, DimShape, Dimension};
-use crate::geom::tolerance::{gt_len, is_zero_len};
+use super::{ArrowShape, DimShape, Dimension, TextPlace};
+use crate::geom::tolerance::{gt_len, is_zero_len, wrap_2pi, wrap_signed};
 use crate::geom::{Aabb, Arc, Circle, Line, Point2, Vec2};
 use crate::text::{readable_angle, HAlign, Text, TextAlign, VAlign};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -109,6 +109,8 @@ const MIN_INSIDE: f64 = 2.5;
 const TAIL: f64 = 2.0;
 /// 角度の寸法で、文字を弧の外の続きへ出せる、いちばん大きい延び \[rad\]。
 const MAX_ARC_TAIL: f64 = FRAC_PI_2;
+/// 水平な文字へ折れる線を足す、寸法線の傾き \[rad\]（15 度）。これより寝ていれば、そのまま続ける。
+const MIN_HOOK_TURN: f64 = PI / 12.0;
 
 /// 見た目の大きさ。図面の単位。
 #[derive(Clone, Copy)]
@@ -124,6 +126,7 @@ struct Sizes {
 struct Builder {
     size: Sizes,
     arrow: ArrowShape,
+    place: TextPlace,
     /// 寸法に出す文字。場所と向きは、最後に決まる。
     text: Text,
     width: f64,
@@ -132,6 +135,90 @@ struct Builder {
     lines: Vec<Line>,
     arcs: Vec<Arc>,
     fills: Vec<DimFill>,
+}
+
+/// 線の間の文字のために空ける、四角い所。
+struct Clearing {
+    center: Point2,
+    rotation: f64,
+    /// 真ん中から縁まで。幅の向きと、高さの向き。
+    half: Vec2,
+}
+
+impl Clearing {
+    /// 四角の座標。真ん中が原点で、横が幅の向き。
+    fn local(&self, p: Point2) -> Vec2 {
+        (p - self.center).rotated(-self.rotation)
+    }
+
+    fn corners(&self) -> [Point2; 4] {
+        [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].map(|(x, y)| {
+            let corner = Vec2::new(x * self.half.x, y * self.half.y);
+            self.center + corner.rotated(self.rotation)
+        })
+    }
+
+    /// 線 `a + d * t` が、縁を延ばした 4 本の線を通る `t`。
+    fn line_crossings(&self, a: Point2, d: Vec2) -> Vec<f64> {
+        let (a, d) = (self.local(a), d.rotated(-self.rotation));
+        let edges = [(a.x, d.x, self.half.x), (a.y, d.y, self.half.y)];
+        let edges = edges.into_iter().filter(|(_, d, _)| !is_zero_len(*d));
+        edges
+            .flat_map(|(a, d, half)| [(-half - a) / d, (half - a) / d])
+            .collect()
+    }
+
+    /// 円が、縁を延ばした 4 本の線を通る角度 \[rad\]。
+    fn arc_crossings(&self, center: Point2, radius: f64) -> impl Iterator<Item = f64> {
+        let (c, turn) = (self.local(center), self.rotation);
+        // `acos` は、線が円に届かなければ NaN になる。
+        let upright = [-self.half.x, self.half.x].map(|x| ((x - c.x) / radius).acos());
+        let flat = [-self.half.y, self.half.y].map(|y| ((y - c.y) / radius).acos());
+        let upright = upright.into_iter().flat_map(|a| [a, -a]);
+        let flat = flat
+            .into_iter()
+            .flat_map(|a| [FRAC_PI_2 + a, FRAC_PI_2 - a]);
+        let all = upright.chain(flat).filter(|a| a.is_finite());
+        all.map(move |angle| angle + turn)
+    }
+
+    /// `low` から `high` のうち、四角の外を通る所。`crossings` は、縁を通るかもしれない所。
+    fn outside(
+        &self,
+        [low, high]: [f64; 2],
+        mut crossings: Vec<f64>,
+        point: impl Fn(f64) -> Point2,
+    ) -> Vec<[f64; 2]> {
+        crossings.retain(|t| low < *t && *t < high);
+        crossings.extend([low, high]);
+        crossings.sort_by(f64::total_cmp);
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for pair in crossings.windows(2) {
+            let at = self.local(point(f64::midpoint(pair[0], pair[1])));
+            if at.x.abs() < self.half.x && at.y.abs() < self.half.y {
+                continue;
+            }
+            match out.last_mut() {
+                // 四角の外で縁の延長を通っただけの所は、つなぐ。
+                Some(last) if last[1] == pair[0] => last[1] = pair[1],
+                _ => out.push([pair[0], pair[1]]),
+            }
+        }
+        out
+    }
+}
+
+/// 線の間に文字を置く寸法線の、描く所。`all` は延びを入れた両端、`inside` は矢印の先。
+///
+/// 矢印を外側から当てるときは、間には引かない（DXF の `DIMTOFL` = 0）。間の文字と重ならず、矢印の先が
+/// 2 点を指しているのが分かる。
+fn spans(all: [f64; 2], inside: [f64; 2], is_tight: bool) -> Vec<[f64; 2]> {
+    if is_tight {
+        let ends = [[all[0], inside[0]], [inside[1], all[1]]];
+        ends.into_iter().filter(|[low, high]| low < high).collect()
+    } else {
+        vec![all]
+    }
 }
 
 impl Dimension {
@@ -253,6 +340,7 @@ impl Builder {
         Self {
             size,
             arrow: style.arrow,
+            place: style.text_place,
             text,
             width,
             block,
@@ -323,17 +411,46 @@ impl Builder {
         }
     }
 
-    /// 矢印を外側から内向きに付ける長さか。
-    fn is_tight(&self, length: f64) -> bool {
-        self.arrow.is_pointed() && length < MIN_INSIDE * self.size.arrow
+    /// 文字を、`center` を真ん中にして置く。`along` \[rad\] は、そこでの寸法線の向き。
+    fn center_text(&mut self, center: Point2, along: f64) {
+        self.text.rotation = match self.place {
+            TextPlace::Above | TextPlace::Between => readable_angle(along),
+            TextPlace::Level => 0.0,
+        };
+        self.text.position = center;
     }
 
-    /// 文字が、両側の補助線に触れずに寸法線の上に入るか。
-    fn fits(&self, length: f64) -> bool {
-        self.width + 2.0 * self.size.gap <= length
+    /// 線の間に置いた文字と、そのまわりの離れ。線の上に置くときは `None`。
+    fn clearing(&self) -> Option<Clearing> {
+        (self.place != TextPlace::Above).then(|| Clearing {
+            center: self.text.position,
+            rotation: self.text.rotation,
+            half: Vec2::new(0.5 * self.width, 0.5 * self.block)
+                + Vec2::new(self.size.gap, self.size.gap),
+        })
     }
 
-    /// 狭くて文字が入らないとき、寸法線の端から文字の始まりまでの離れ。
+    /// 向き `d` の寸法線に沿って、文字と両側の離れが占める長さ。
+    fn room(&self, d: Vec2) -> f64 {
+        let gaps = 2.0 * self.size.gap;
+        match self.place {
+            TextPlace::Above | TextPlace::Between => self.width + gaps,
+            // 斜めの線では、四角の角が補助線に当たらない長さ。
+            TextPlace::Level => (self.width + gaps) * d.x.abs() + (self.block + gaps) * d.y.abs(),
+        }
+    }
+
+    /// 矢印を外側から内向きに付ける長さか。`room` は、文字が線の上でふさぐ長さで、`heads` は矢印の数。
+    fn is_tight(&self, length: f64, room: f64, heads: f64) -> bool {
+        let least = match self.place {
+            TextPlace::Above => 0.0,
+            // 線の間の文字は、矢印とも場所を取り合う。
+            TextPlace::Between | TextPlace::Level => room + heads * self.size.arrow,
+        };
+        self.arrow.is_pointed() && length < least.max(MIN_INSIDE * self.size.arrow)
+    }
+
+    /// 狭くて文字が線の上に入らないとき、寸法線の端から文字の始まりまでの離れ。
     fn outside_start(&self, is_tight: bool) -> f64 {
         if is_tight {
             self.size.arrow.max(self.size.gap)
@@ -355,7 +472,9 @@ impl Builder {
     ) -> Point2 {
         let d = direction(from, to).unwrap_or(fallback);
         let length = from.dist(to);
-        let is_tight = self.is_tight(length);
+        let room = self.room(d);
+        let count = heads.iter().filter(|has| **has).count();
+        let is_tight = self.is_tight(length, room, if count == 2 { 2.0 } else { 1.0 });
         let (mut low, mut high) = (0.0, length);
         for (tip, back, has_head) in [(from, d, heads[0]), (to, -d, heads[1])] {
             if has_head {
@@ -368,6 +487,9 @@ impl Builder {
             high += if heads[1] { tail } else { 0.0 };
         }
 
+        if self.place != TextPlace::Above {
+            return self.straight_around(from, d, length, [low, high], is_tight, text_at);
+        }
         let foot = if let Some(at) = text_at {
             // 端の先へ動かした文字の下まで、寸法線を延ばす。線から離したものには延ばさない。
             let (x, away) = ((at - from).dot(d), (at - from).cross(d).abs());
@@ -376,7 +498,7 @@ impl Builder {
                 high = high.max(x + 0.5 * self.width);
             }
             at
-        } else if !self.fits(length) {
+        } else if room > length {
             let start = length + self.outside_start(is_tight);
             high = high.max(start + self.width);
             from + d * (start + 0.5 * self.width)
@@ -386,6 +508,73 @@ impl Builder {
         self.place_text(foot, d.angle(), 0.0);
         self.line(from + d * low, from + d * high);
         foot
+    }
+
+    /// 文字を線の間に置く、まっすぐな寸法線。`from` から向き `d` へ `length`。文字の真ん中を返す。
+    ///
+    /// `reach` は、矢印の外の延びを入れた、線の始まりと終わり。
+    fn straight_around(
+        &mut self,
+        from: Point2,
+        d: Vec2,
+        length: f64,
+        reach: [f64; 2],
+        is_tight: bool,
+        text_at: Option<Point2>,
+    ) -> Point2 {
+        let [mut low, mut high] = reach;
+        // 寝ていない寸法線の外の水平な文字へは、水平に折れる線でつなぐ。
+        let has_hook = self.place == TextPlace::Level && d.y.abs() > MIN_HOOK_TURN.sin();
+        // 縦の線では、上の端なら右、下の端なら左へ。
+        let side = if is_zero_len(d.x) { d.y } else { d.x }.signum();
+        let center = text_at.unwrap_or_else(|| {
+            let room = self.room(d);
+            if room <= length {
+                from + d * (0.5 * length)
+            } else if has_hook {
+                let out = self.size.arrow + self.size.gap + 0.5 * self.width;
+                from + d * (length + TAIL * self.size.arrow) + Vec2::new(side * out, 0.0)
+            } else {
+                from + d * (length + TAIL * self.size.arrow + 0.5 * room)
+            }
+        });
+        self.center_text(center, d.angle());
+
+        // 端の先へ出した文字まで、寸法線を延ばす。線から離したものには延ばさない。
+        let to_center = center - from;
+        let (x, away, max) = if has_hook {
+            let x = to_center.y / d.y;
+            let out = (to_center.x - x * d.x).abs();
+            let reach = TAIL * self.size.arrow + self.size.gap + 0.5 * self.width;
+            (x, out, reach + self.size.text)
+        } else {
+            let max = self.size.gap + self.size.text;
+            (to_center.dot(d), to_center.cross(d).abs(), max)
+        };
+        if away <= max && !(0.0..=length).contains(&x) {
+            low = low.min(x);
+            high = high.max(x);
+            if has_hook {
+                self.line_around(from + d * x, center);
+            }
+        }
+        for [low, high] in spans([low, high], [0.0, length], is_tight) {
+            self.line_around(from + d * low, from + d * high);
+        }
+        center
+    }
+
+    /// 線の間の文字の所を切った線。
+    fn line_around(&mut self, a: Point2, b: Point2) {
+        let length = a.dist(b);
+        let (Some(clearing), Some(d)) = (self.clearing(), direction(a, b)) else {
+            return self.line(a, b);
+        };
+        for [low, high] in
+            clearing.outside([0.0, length], clearing.line_crossings(a, d), |t| a + d * t)
+        {
+            self.line(a + d * low, a + d * high);
+        }
     }
 
     /// 半径・直径。`span` は円の中に引くときの寸法線の両端。
@@ -405,8 +594,11 @@ impl Builder {
         let is_inside = match text_at {
             Some(at) => at.dist(center) < radius,
             None => {
-                let [from, to] = span;
-                from.dist(to) >= self.width + MIN_INSIDE * self.size.arrow
+                let length = span[0].dist(span[1]);
+                let count = if heads == [true, true] { 2.0 } else { 1.0 };
+                let is_tight = self.is_tight(length, self.room(d), count);
+                let is_crowded = self.place != TextPlace::Above && is_tight;
+                length >= self.width + MIN_INSIDE * self.size.arrow && !is_crowded
             }
         };
         if is_inside {
@@ -422,8 +614,15 @@ impl Builder {
             _ => 1.0,
         };
         let along = Vec2::new(side, 0.0);
-        self.line(knee, knee + along * (2.0 * self.size.gap + self.width));
-        self.place_text(knee + along * (self.size.gap + 0.5 * self.width), 0.0, 0.0);
+        let middle = self.size.gap + 0.5 * self.width;
+        if self.place == TextPlace::Above {
+            self.line(knee, knee + along * (2.0 * middle));
+            self.place_text(knee + along * middle, 0.0, 0.0);
+        } else {
+            let end = knee + along * self.size.arrow;
+            self.line(knee, end);
+            self.center_text(end + along * middle, 0.0);
+        }
         knee
     }
 
@@ -446,7 +645,9 @@ impl Builder {
         let point = |angle: f64| vertex + Vec2::polar(angle, radius);
         let (start, end) = (span.start, span.start + span.sweep);
         let length = radius * span.sweep;
-        let is_tight = self.is_tight(length);
+        let middle = start + 0.5 * span.sweep;
+        let room = self.room(Vec2::from_angle(middle).perp());
+        let is_tight = self.is_tight(length, room, 2.0);
         let (mut low, mut high) = (start, end);
 
         // 矢印の根元も円弧の上に来る向き。
@@ -463,12 +664,30 @@ impl Builder {
             high += tail;
         }
 
-        let half = 0.5 * self.width / radius;
-        let middle = start + 0.5 * span.sweep;
+        // 線の間の文字へは、真ん中まで延ばして、文字の所を切る。
+        let (half, past) = if self.place == TextPlace::Above {
+            let half = 0.5 * self.width / radius;
+            (half, self.outside_start(is_tight) / radius + half)
+        } else {
+            // 補助線は中心を向くので、文字の四角がそこに触れない所まで回す。
+            let edge = Vec2::from_angle(if span.b_is_end { end } else { start }).perp();
+            let turn = (0.5 * self.room(edge) / radius).min(1.0).asin();
+            (0.0, TAIL * self.size.arrow / radius + turn)
+        };
+        let has_room = room <= length && {
+            self.center_text(point(middle), middle - FRAC_PI_2);
+            let corners = self.clearing().map(|c| c.corners());
+            // 線の間の文字は、中心へ向けて狭まる補助線の間に、角まで入っていること。
+            let is_between = |p: &Point2| {
+                let turn = wrap_signed((*p - vertex).angle() - middle);
+                turn.abs() <= 0.5 * span.sweep
+            };
+            corners.is_none_or(|corners| corners.iter().all(is_between))
+        };
         let mut lift = 0.0;
         let foot = if let Some(at) = text_at {
             // 弧の先へ動かした文字の下まで、弧を延ばす。
-            let from_middle = crate::geom::tolerance::wrap_signed((at - vertex).angle() - middle);
+            let from_middle = wrap_signed((at - vertex).angle() - middle);
             let away = (at.dist(vertex) - radius).abs();
             let beyond = from_middle.abs() - 0.5 * span.sweep;
             if away <= self.size.gap + self.size.text
@@ -480,8 +699,7 @@ impl Builder {
             }
             at
         } else {
-            let past = self.outside_start(is_tight) / radius + half;
-            if self.fits(length) {
+            if has_room {
                 point(middle)
             } else if past + half < MAX_ARC_TAIL {
                 // 狭い角では、文字を b の側の続きへ。
@@ -495,15 +713,29 @@ impl Builder {
             } else {
                 // 弧が小さすぎて続きにも乗らない。補助線の先より外へ置く。
                 let out = Vec2::from_angle(middle);
-                let half_extent = 0.5 * (self.width * out.x.abs() + self.block * out.y.abs());
+                let level = 0.5 * (self.width * out.x.abs() + self.block * out.y.abs());
+                let half_extent = match self.place {
+                    TextPlace::Above | TextPlace::Level => level,
+                    TextPlace::Between => 0.5 * self.block,
+                };
                 let reach = radius + self.size.overrun + self.size.gap + half_extent;
-                let below = Vec2::new(0.0, self.size.gap + 0.5 * self.block);
-                let foot = vertex + out * reach - below;
-                self.place_text(foot, 0.0, 0.0);
-                self.arc(vertex, radius, low, high);
-                return foot;
+                let center = vertex + out * reach;
+                if self.place == TextPlace::Above {
+                    let foot = center - Vec2::new(0.0, self.size.gap + 0.5 * self.block);
+                    self.place_text(foot, 0.0, 0.0);
+                    self.arc(vertex, radius, [low, high]);
+                    return foot;
+                }
+                center
             }
         };
+        if self.place != TextPlace::Above {
+            self.center_text(foot, (foot - vertex).angle() - FRAC_PI_2);
+            for part in spans([low, high], [start, end], is_tight) {
+                self.arc_around(vertex, radius, part);
+            }
+            return foot;
+        }
         // 弧の内側に乗る文字は、両端が弧に当たらないように、弧のふくらみのぶん離す。
         let along = (foot - vertex).angle() - FRAC_PI_2;
         let is_under = Vec2::from_angle(readable_angle(along))
@@ -515,11 +747,27 @@ impl Builder {
             lift = radius - (radius * radius - half_width * half_width).sqrt();
         }
         self.place_text(foot, along, lift);
-        self.arc(vertex, radius, low, high);
+        self.arc(vertex, radius, [low, high]);
         foot
     }
 
-    fn arc(&mut self, center: Point2, radius: f64, low: f64, high: f64) {
+    /// 線の間の文字の所を切った円弧。
+    fn arc_around(&mut self, center: Point2, radius: f64, [low, high]: [f64; 2]) {
+        let Some(clearing) = self.clearing() else {
+            return self.arc(center, radius, [low, high]);
+        };
+        let high = high.min(low + TAU);
+        let crossings = clearing.arc_crossings(center, radius);
+        let crossings = crossings.map(|angle| low + wrap_2pi(angle - low)).collect();
+        let point = |angle| center + Vec2::polar(angle, radius);
+        for [low, high] in clearing.outside([low, high], crossings, point) {
+            if !is_zero_len(radius * (high - low)) {
+                self.arc(center, radius, [low, high]);
+            }
+        }
+    }
+
+    fn arc(&mut self, center: Point2, radius: f64, [low, high]: [f64; 2]) {
         // 延ばした両端が重なるほど小さい弧では、1 周の円にする。
         if high - low >= TAU {
             self.arcs.push(Arc::new(center, radius, 0.0, TAU));

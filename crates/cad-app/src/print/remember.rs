@@ -4,16 +4,26 @@
 
 use cad_core::pdf::{Ink, Paper, Zoom};
 
-use super::{read_ratio, PaperChoice, PrintSettings, Range, Target, Turn};
+use super::{read_ratio, FileKind, PaperChoice, PrintSettings, Range, Target, Turn};
 
 /// 用紙の名前。[`cad_core::pdf::PAPERS`] の順。
 const PAPER_NAMES: [&str; 8] = ["a4", "a3", "a2", "a1", "a0", "b5", "b4", "hagaki"];
 /// プリンタの名前の前に付ける言葉。
 const PRINTER: &str = "printer ";
+/// 図に合わせる用紙。
+const FITTED: &str = "fitted";
+
+pub fn parse_kind(text: &str) -> Option<FileKind> {
+    FileKind::ALL.into_iter().find(|k| k.extension() == text)
+}
+
+pub fn format_kind(kind: FileKind) -> String {
+    kind.extension().to_owned()
+}
 
 pub fn parse_target(text: &str) -> Option<Target> {
-    if text == "pdf" {
-        return Some(Target::Pdf);
+    if let Some(kind) = parse_kind(text) {
+        return Some(Target::File(kind));
     }
     let name = text.strip_prefix(PRINTER)?.trim();
     (!name.is_empty()).then(|| Target::Printer(name.to_owned()))
@@ -21,13 +31,16 @@ pub fn parse_target(text: &str) -> Option<Target> {
 
 pub fn format_target(target: &Target) -> String {
     match target {
-        Target::Pdf => "pdf".to_owned(),
+        Target::File(kind) => format_kind(*kind),
         Target::Printer(name) => format!("{PRINTER}{name}"),
     }
 }
 
-/// `a3` か、`420x297`（mm）。
+/// `a3` か、`fitted` か、`420x297`（mm）。
 pub fn parse_paper(text: &str) -> Option<PaperChoice> {
+    if text == FITTED {
+        return Some(PaperChoice::Fitted);
+    }
     if let Some(i) = PAPER_NAMES.iter().position(|name| *name == text) {
         return Some(PaperChoice::Named(i));
     }
@@ -41,6 +54,7 @@ pub fn format_paper(paper: PaperChoice) -> String {
     match paper {
         PaperChoice::Named(i) => PAPER_NAMES[i].to_owned(),
         PaperChoice::Custom(paper) => format!("{}x{}", paper.width, paper.height),
+        PaperChoice::Fitted => FITTED.to_owned(),
     }
 }
 
@@ -109,6 +123,11 @@ pub fn format_zoom(zoom: Zoom) -> String {
     }
 }
 
+pub fn parse_side(text: &str) -> Option<f64> {
+    let side = text.parse().ok();
+    side.filter(|v| Paper::SIDE.contains(v))
+}
+
 pub fn parse_margin(text: &str) -> Option<f64> {
     let margin = text.parse().ok();
     margin.filter(|v| PrintSettings::MARGINS.contains(v))
@@ -119,6 +138,11 @@ pub fn parse_line_width(text: &str) -> Option<f64> {
     width.filter(|v| PrintSettings::LINE_WIDTHS.contains(v))
 }
 
+pub fn parse_dpi(text: &str) -> Option<f64> {
+    let dpi = text.parse().ok();
+    dpi.filter(|v| PrintSettings::RESOLUTIONS.contains(v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,7 +151,8 @@ mod tests {
     #[test]
     fn every_choice_reads_back() {
         let custom = PaperChoice::Custom(Paper::new(1000.0, 420.5));
-        for paper in (0..PAPERS.len()).map(PaperChoice::Named).chain([custom]) {
+        let others = [custom, PaperChoice::Fitted];
+        for paper in (0..PAPERS.len()).map(PaperChoice::Named).chain(others) {
             assert_eq!(parse_paper(&format_paper(paper)), Some(paper));
         }
         for (_, turn) in TURNS {
@@ -142,7 +167,9 @@ mod tests {
         for zoom in [Zoom::Fit, Zoom::Fixed(Ratio::new(1.0, 75.0))] {
             assert_eq!(parse_zoom(&format_zoom(zoom)), Some(zoom));
         }
-        for target in [Target::Pdf, Target::Printer("Office_A3".to_owned())] {
+        let files = FileKind::ALL.map(Target::File);
+        let printer = Target::Printer("Office_A3".to_owned());
+        for target in files.into_iter().chain([printer]) {
             assert_eq!(parse_target(&format_target(&target)), Some(target));
         }
         assert_eq!(format_range(Range::Window), "all");
@@ -156,11 +183,17 @@ mod tests {
         for text in ["1:0", "50", "", "1:NaN"] {
             assert_eq!(parse_zoom(text), None, "{text}");
         }
+        for text in ["9.9", "5081", "NaN", "-160"] {
+            assert_eq!(parse_side(text), None, "{text}");
+        }
         for text in ["-1", "NaN", "1001", "十"] {
             assert_eq!(parse_margin(text), None, "{text}");
         }
         for text in ["0", "-0.1", "inf", "6"] {
             assert_eq!(parse_line_width(text), None, "{text}");
+        }
+        for text in ["29", "1201", "NaN", "300dpi"] {
+            assert_eq!(parse_dpi(text), None, "{text}");
         }
         for text in ["", "printer ", "lp"] {
             assert_eq!(parse_target(text), None, "{text}");

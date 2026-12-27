@@ -7,7 +7,7 @@
 
 use cad_core::command::SetDrawingSettings;
 use cad_core::command::{AddEntities, AddLayer, CreateGroup, DeleteLayer, SetLayerProperties};
-use cad_core::dimension::DimStyle;
+use cad_core::dimension::{ArrowShape, DimShape, DimStyle, Dimension, TextPlace};
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 use cad_core::layer::LineType;
@@ -848,7 +848,7 @@ fn reading_an_old_file_and_saving_writes_the_current_version() {
 
     let loaded = read::read_from_bytes(&v1).expect("読めるはず");
     let written = write::write_to_bytes(&loaded);
-    assert_eq!(&written[8..12], &7u32.to_le_bytes(), "書き出しは常に現行版");
+    assert_eq!(&written[8..12], &8u32.to_le_bytes(), "書き出しは常に現行版");
     // 内容は変わらない。
     assert_same_drawing(&loaded, &read::read_from_bytes(&written).expect("読める"));
 }
@@ -1348,7 +1348,7 @@ fn a_drawing_without_arcs_is_written_as_before() {
 
     let mut expected = Vec::new();
     expected.extend_from_slice(b"YMCAD\x1a\0\0");
-    expected.extend_from_slice(&7u32.to_le_bytes());
+    expected.extend_from_slice(&8u32.to_le_bytes());
     // レイヤ 1 件（名前 "0"・白・表示・実線）。
     expected.extend_from_slice(&1u32.to_le_bytes());
     expected.extend_from_slice(&1u32.to_le_bytes());
@@ -1428,6 +1428,96 @@ fn a_version_5_file_is_still_readable() {
     }
 }
 
+/// **形式 v6・v7 のファイルの寸法が読めること。** v7 の ymcad が書いたファイルで、文字の位置は書いていない。
+/// 塗りの無い図面は、版の数字のほかは v6 と同じ。
+#[test]
+fn dimensions_in_a_version_6_or_7_file_have_the_text_above_the_line() {
+    let p = Point2::new;
+    let style = DimStyle {
+        scale: 50.0,
+        decimals: 1,
+        thousands: true,
+        arrow: ArrowShape::Dot,
+        ..DimStyle::default()
+    };
+    assert_eq!(style.text_place, TextPlace::Above);
+    let length = DimShape::Linear {
+        a: p(0.0, 0.0),
+        b: p(4000.0, 0.0),
+        angle: Some(0.0),
+        line_at: p(0.0, 800.0),
+    };
+    let mut moved = Dimension::new(length, style);
+    moved.text_at = Some(p(1000.0, 800.0));
+    moved.text = Some("4-<>".to_owned());
+    let corner = DimShape::Angular {
+        vertex: p(0.0, 0.0),
+        a: p(1000.0, 0.0),
+        b: p(0.0, 1000.0),
+        arc_at: p(1500.0, 1500.0),
+    };
+    let trims = DimStyle {
+        trim_zeros: false,
+        ..style
+    };
+    let dims = [moved, Dimension::new(corner, trims)].map(|d| Geometry::Dimension(Box::new(d)));
+
+    let mut bytes = include_bytes!("fixtures/dimensions_v7.ymc").to_vec();
+    for version in [7u32, 6] {
+        bytes[8..12].copy_from_slice(&version.to_le_bytes());
+        let doc = read::read_from_bytes(&bytes).expect("読めるはず");
+        let shapes: Vec<_> = doc.entities().iter().map(|(_, e)| e.geom.clone()).collect();
+        assert_eq!(shapes, dims, "v{version}");
+        let def = doc.definitions().by_name("部品").expect("あるはず");
+        let def = doc.definitions().get(def).expect("あるはず");
+        let inner: Vec<_> = def.entities.iter().map(|e| e.geom.clone()).collect();
+        assert_eq!(inner, dims, "v{version}");
+        assert_eq!(doc.settings().dim_style, Some(style), "v{version}");
+        // 保存し直すと、いまの版になる。
+        let doc = roundtrip(&doc);
+        let shapes: Vec<_> = doc.entities().iter().map(|(_, e)| e.geom.clone()).collect();
+        assert_eq!(shapes, dims, "v{version}");
+    }
+}
+
+/// 文字の位置は、寸法にも、これから置く寸法の設定にも残る。知らない値は断る。
+#[test]
+fn the_text_place_of_dimensions_survives() {
+    for text_place in TextPlace::ALL {
+        let style = DimStyle {
+            text_place,
+            ..DimStyle::default()
+        };
+        let shape = DimShape::Radius {
+            center: Point2::ORIGIN,
+            on: Point2::new(10.0, 0.0),
+        };
+        let mut doc = Document::new();
+        let dim = Geometry::Dimension(Box::new(Dimension::new(shape, style)));
+        let dim = Entity::new(dim, LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("DIM", dim)))
+            .expect("置ける");
+        let settings = DrawingSettings {
+            dim_style: Some(style),
+        };
+        doc.apply(Box::new(SetDrawingSettings::new("DIM", settings)))
+            .expect("決められる");
+        let opened = roundtrip(&doc);
+        assert_same_drawing(&doc, &opened);
+        assert_eq!(opened.settings().dim_style, Some(style));
+
+        // 設定の最後の 1 バイト。
+        let mut bytes = write::write_to_bytes(&doc);
+        *bytes.last_mut().expect("空ではない") = 3;
+        match read::read_from_bytes(&bytes).expect_err("知らない位置は読めない") {
+            CadError::Format { message, .. } => {
+                assert!(message.contains("文字の位置"), "{message}");
+            }
+            other => panic!("形式エラーのはず: {other:?}"),
+        }
+    }
+}
+
 /// v3 と書いてあるのに種類 6 が出てくるファイルは、版か中身のどちらかが壊れている。
 #[test]
 fn arcs_in_an_older_file_are_rejected() {
@@ -1445,8 +1535,8 @@ fn arcs_in_an_older_file_are_rejected() {
 #[test]
 fn the_very_next_format_version_is_rejected() {
     let mut bytes = write::write_to_bytes(&build_arc_doc());
-    bytes[8..12].copy_from_slice(&8u32.to_le_bytes());
-    match read::read_from_bytes(&bytes).expect_err("v8 はまだ読めない") {
+    bytes[8..12].copy_from_slice(&9u32.to_le_bytes());
+    match read::read_from_bytes(&bytes).expect_err("v9 はまだ読めない") {
         CadError::Format { message, .. } => {
             assert!(message.contains("新しいバージョン"), "{message}");
         }
@@ -1754,7 +1844,7 @@ fn the_dimension_style_of_the_drawing_survives() {
     );
 
     let mut bytes = write::write_to_bytes(&doc);
-    let scale = bytes.len() - 4 - 2 * 8;
+    let scale = bytes.len() - 5 - 2 * 8;
     bytes[scale..scale + 8].copy_from_slice(&0.0f64.to_le_bytes());
     assert!(
         read::read_from_bytes(&bytes).is_err(),

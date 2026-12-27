@@ -9,21 +9,30 @@ use crate::editing::EditSession;
 use crate::grips::{Grip, GripGroup};
 use crate::resolved::ResolvedInstances;
 use crate::selection::{Selection, WindowMode};
+use crate::session::shape_menu::Doomed;
 use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, Look};
 use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
-use cad_core::layer::{AciColor, LineType};
+use cad_core::layer::{AciColor, LayerTable, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
-use cad_core::{Document, EntityId, Geometry};
+use cad_core::{Document, Entity, EntityId, Geometry};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 mod curve;
 mod dimension;
 mod hatch;
+mod ink;
+mod layer;
 mod text;
 
-pub use hatch::{draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
+use ink::{Ink, InkOptions, MeshInk};
+pub use layer::Layer;
+use layer::LayerKey;
+
+pub use hatch::{draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -264,6 +273,8 @@ impl Palette {
 ///
 /// 見えていない図形と、画面外の図形は描かない。
 ///
+/// 描いた結果は `resolved` に控える。図面・見ている所・選択が前と同じなら、控えを渡すだけになる。
+///
 /// `resolved` はコンポーネントインスタンスの、見えている中身のキャッシュ。
 /// インスタンスは中身を持たないので、これを通さないと描けない。
 /// `background` はキャンバスの背景色。沈む色を読める明るさへ寄せる（[`AciColor::rgb_on`]）。
@@ -276,58 +287,145 @@ pub fn draw_entities(
     editing: Option<&EditSession>,
     background: egui::Color32,
 ) {
-    let view = vp.visible_model_rect();
-    if view.is_empty() {
+    if vp.visible_model_rect().is_empty() {
         return;
     }
-    // 線幅ぶんだけ広げてカリングする。境界上の要素が消えないように。
-    let cull = view.expanded(vp.px_to_model_len(SELECTED_STROKE_PX));
-    let mut palette = Palette::on(background);
-
-    // 展開結果はループの前に 1 回だけ用意する。ループの中で `&mut` を取ると
-    // `Document` の借用と衝突し、毎フレーム複製する羽目になる。
     resolved.refresh(doc);
+    let key = LayerKey {
+        viewport: *vp,
+        selection: selection.revision(),
+        is_editing: editing.is_some(),
+        hidden: resolved.hidden(),
+        background,
+        ink: InkOptions::of(painter),
+    };
+    let painter = layer::apart(painter, 1.0);
+    if let Some(shapes) = resolved.layer().and_then(|layer| layer.shapes_for(&key)) {
+        layer::extend_apart(&painter, shapes.iter().cloned());
+        return;
+    }
+    // 三角形は何十 MB にもなる。作る間、前のものを持ち続けない。
+    resolved.drop_layer();
+    let sheet = Sheet::new(doc, vp, selection, editing, background);
+    let ink = MeshInk::new(key.ink);
+    sheet.draw_fills(&ink, doc, resolved);
+    let mut shapes = ink.finish();
+    let seen: Vec<_> = resolved.lines_in(&sheet.cull, doc).collect();
+    let contents = &*resolved;
+    shapes.extend(layer::draw_in_parallel(
+        seen.len(),
+        key.ink,
+        |range, ink| {
+            sheet.draw_lines(ink, contents, &seen[range]);
+        },
+    ));
+    let layer = Layer::new(key, shapes);
+    layer::extend_apart(&painter, layer.shapes().iter().cloned());
+    resolved.keep_layer(layer);
+}
 
-    let mut stroke_of = |id: EntityId, look: Look| {
-        if selection.contains(id) {
+/// 控えも手分けもせずに、[`draw_entities`] と同じものを 1 つずつ `painter` に描く。描いたものを調べる
+/// テストと、控えを確かめるテストに使う。
+#[cfg(test)]
+pub fn draw_entities_directly(
+    painter: &egui::Painter,
+    doc: &Document,
+    vp: &Viewport,
+    selection: &Selection,
+    resolved: &mut ResolvedInstances,
+    editing: Option<&EditSession>,
+    background: egui::Color32,
+) {
+    resolved.refresh(doc);
+    let sheet = Sheet::new(doc, vp, selection, editing, background);
+    sheet.draw_fills(painter, doc, resolved);
+    let seen: Vec<_> = resolved.lines_in(&sheet.cull, doc).collect();
+    sheet.draw_lines(painter, resolved, &seen);
+}
+
+/// 図面のエンティティを描くときの決まり。
+///
+/// `Document` は、やり直しの履歴があって別のスレッドに渡せないので、要るものだけを持つ。
+struct Sheet<'a> {
+    vp: &'a Viewport,
+    /// 描く範囲。境界上の要素が消えないように、線幅ぶんだけ広げてある。
+    cull: Aabb,
+    layers: &'a LayerTable,
+    selected: &'a BTreeMap<EntityId, u64>,
+    editing: Option<&'a EditSession>,
+    background: egui::Color32,
+}
+
+impl<'a> Sheet<'a> {
+    fn new(
+        doc: &'a Document,
+        vp: &'a Viewport,
+        selection: &'a Selection,
+        editing: Option<&'a EditSession>,
+        background: egui::Color32,
+    ) -> Self {
+        Self {
+            vp,
+            cull: vp
+                .visible_model_rect()
+                .expanded(vp.px_to_model_len(SELECTED_STROKE_PX)),
+            layers: doc.layers(),
+            selected: selection.ids(),
+            editing,
+            background,
+        }
+    }
+
+    fn stroke_of(&self, palette: &mut Palette, id: EntityId, look: Look) -> egui::Stroke {
+        if self.selected.contains_key(&id) {
             return egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR);
         }
         let base = palette.color(look.color);
         // コンポーネントを編集している間は、**編集の対象外を淡くする**。
         // モーダルにせずに「いまどこを触っているか」を示すための唯一の手がかり。
-        let dimmed = editing.is_some_and(|s| !s.contains(id));
+        let dimmed = self.editing.is_some_and(|s| !s.contains(id));
         let color = if dimmed {
             base.gamma_multiply(DIMMED_ALPHA)
         } else {
             base
         };
         egui::Stroke::new(ENTITY_STROKE_PX, color)
-    };
+    }
 
-    // 塗りは、いつもほかの図形の下に敷く。
-    let mut shapes = resolved.take_hatch_shapes();
-    shapes.begin_frame();
-    for &id in resolved.hatched() {
-        let Some(entity) = doc.entities().get(id) else {
-            continue;
-        };
-        let parts = resolved.shown_in(&cull, id, entity, doc);
-        for (part, (geom, look)) in parts.enumerate() {
-            if let Geometry::Hatch(h) = geom {
-                let stroke = stroke_of(id, look);
-                hatch::draw_cached(painter, vp, &mut shapes, (id, part), h, stroke.color);
-                if selection.contains(id) {
-                    hatch::draw_outline(painter, vp, h, stroke);
+    /// 塗り。いつもほかの図形の下に敷くので、[`Self::draw_lines`] より先に描く。
+    fn draw_fills(&self, ink: &impl Ink, doc: &Document, resolved: &mut ResolvedInstances) {
+        let mut palette = Palette::on(self.background);
+        let mut shapes = resolved.take_hatch_shapes();
+        shapes.begin_frame();
+        for (id, entity) in resolved.hatched_in(&self.cull, doc) {
+            let parts = resolved.shown(id, entity, self.layers);
+            for (part, (geom, look)) in parts.enumerate() {
+                if let Geometry::Hatch(h) = geom {
+                    let stroke = self.stroke_of(&mut palette, id, look);
+                    hatch::draw_cached(ink, self.vp, &mut shapes, (id, part), h, stroke.color);
+                    if self.selected.contains_key(&id) {
+                        hatch::draw_outline(ink, self.vp, h, stroke);
+                    }
                 }
             }
         }
+        resolved.put_hatch_shapes(shapes);
     }
-    resolved.put_hatch_shapes(shapes);
 
-    for (id, entity) in doc.entities().iter() {
-        for (geom, look) in resolved.shown_in(&cull, id, entity, doc) {
-            if !matches!(geom, Geometry::Hatch(_)) {
-                draw_geometry(painter, vp, doc, geom, stroke_of(id, look), look.linetype);
+    /// `seen` の、塗りのほかの全部。
+    fn draw_lines(
+        &self,
+        ink: &impl Ink,
+        resolved: &ResolvedInstances,
+        seen: &[(EntityId, &Entity)],
+    ) {
+        let mut palette = Palette::on(self.background);
+        for &(id, entity) in seen {
+            for (geom, look) in resolved.shown(id, entity, self.layers) {
+                if !matches!(geom, Geometry::Hatch(_)) {
+                    let stroke = self.stroke_of(&mut palette, id, look);
+                    draw_plain(ink, self.vp, geom, stroke, look.linetype);
+                }
             }
         }
     }
@@ -365,7 +463,7 @@ pub fn draw_hover(
         let Some(entity) = doc.entities().get(id) else {
             continue;
         };
-        for (geom, _) in resolved.shown_in(&Aabb::UNBOUNDED, id, entity, doc) {
+        for (geom, _) in resolved.shown(id, entity, doc.layers()) {
             draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
         }
     }
@@ -377,8 +475,8 @@ const HELD_COLOR: egui::Color32 = SELECTED_COLOR;
 /// 実行中のコマンドが覚えている部分（FILLET の 1 本目に指した辺）に、縁取りを敷く。
 ///
 /// [`draw_hover`] の**後**、[`draw_entities`] の**前**に呼ぶ。同じ図形に乗せていても隠れず、線の色は変わらない。
-pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: Option<&Geometry>) {
-    if let Some(geom) = held {
+pub fn draw_held(painter: &egui::Painter, vp: &Viewport, doc: &Document, held: &[Geometry]) {
+    for geom in held {
         let stroke = egui::Stroke::new(HOVER_STROKE_PX, HELD_COLOR);
         draw_geometry(painter, vp, doc, geom, stroke, LineType::Continuous);
     }
@@ -395,24 +493,50 @@ pub fn draw_preview(
     geoms: &[Geometry],
     resolved: &mut ResolvedInstances,
 ) {
-    let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
     // 図面が変わっていたら、取り出す前に捨てる。
     resolved.refresh(doc);
+    // 図面は、1 つめと 2 つめの範囲を使う。
+    let painter = &layer::apart(painter, 3.0);
     let mut shapes = resolved.take_hatch_shapes();
-    // ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
-    let mut draw = |g: &Geometry| {
-        if let Geometry::Hatch(h) = g {
-            hatch::draw_loose(painter, vp, &mut shapes, h, stroke.color);
-        }
-        draw_geometry(painter, vp, doc, g, stroke, LineType::Continuous);
-    };
+    // まだ描いていないもの。何万個も動かしている間は、まとめて手分けして描く。
+    let mut waiting: Vec<Cow<'_, Geometry>> = Vec::new();
     for g in geoms {
-        match g {
-            Geometry::Instance(inst) => resolved.placed(inst, doc).for_each(|g| draw(&g)),
-            g => draw(g),
+        let parts: Vec<_> = match g {
+            Geometry::Instance(inst) => resolved.placed(inst, doc).map(Cow::Owned).collect(),
+            g => vec![Cow::Borrowed(g)],
+        };
+        for part in parts {
+            if let Geometry::Hatch(h) = &*part {
+                draw_loose_lines(painter, vp, &waiting);
+                waiting.clear();
+                hatch::draw_loose(painter, vp, &mut shapes, h, PREVIEW_COLOR);
+            }
+            waiting.push(part);
         }
     }
+    draw_loose_lines(painter, vp, &waiting);
     resolved.put_hatch_shapes(shapes);
+}
+
+/// 仮の形の線を描く。
+///
+/// ラバーバンドは常に実線。確定前だと分かればよく、線種は関係ない。
+fn draw_loose_lines(painter: &egui::Painter, vp: &Viewport, geoms: &[Cow<'_, Geometry>]) {
+    fn draw(ink: &impl Ink, vp: &Viewport, geoms: &[Cow<'_, Geometry>]) {
+        let stroke = egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+        for g in geoms {
+            draw_plain(ink, vp, g, stroke, LineType::Continuous);
+        }
+    }
+    if geoms.len() < crate::parallel::CHUNK {
+        draw(painter, vp, geoms);
+        return;
+    }
+    let options = InkOptions::of(painter);
+    let shapes = layer::draw_in_parallel(geoms.len(), options, |range, ink| {
+        draw(ink, vp, &geoms[range]);
+    });
+    layer::extend_apart(painter, shapes);
 }
 
 /// 打っている途中の文字の枠の濃さ。
@@ -451,6 +575,7 @@ const REMOVED_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x52, 0x52);
 /// - 消える部分（TRIM）… 下の実線を背景色で消してから、赤の破線を重ねる。
 ///   消さずに重ねると、破線の隙間に元の実線が見えて「消える」ように見えない
 /// - 増える部分（EXTEND）… ラバーバンドと同じ琥珀色の破線
+/// - 今の線に代わって残る形（JOIN）… 下の実線を消してから、琥珀色の実線
 ///
 /// [`draw_entities`] の**後**に呼ぶ（下の線を消すため）。`background` はキャンバスの背景色。
 pub fn draw_entity_preview(
@@ -465,6 +590,13 @@ pub fn draw_entity_preview(
     };
     let erase = egui::Stroke::new(RESULT_ERASE_STROKE_PX, background);
     let removed = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, REMOVED_COLOR);
+    for g in &preview.made {
+        draw_geometry(painter, vp, doc, g, erase, LineType::Continuous);
+    }
+    let made = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, PREVIEW_COLOR);
+    for g in &preview.made {
+        draw_geometry(painter, vp, doc, g, made, LineType::Continuous);
+    }
     for g in &preview.removed {
         draw_geometry(painter, vp, doc, g, erase, LineType::Continuous);
         draw_geometry(painter, vp, doc, g, removed, LineType::Dashed);
@@ -472,6 +604,33 @@ pub fn draw_entity_preview(
     let added = egui::Stroke::new(RESULT_PREVIEW_STROKE_PX, PREVIEW_COLOR);
     for g in &preview.added {
         draw_geometry(painter, vp, doc, g, added, LineType::Dashed);
+    }
+}
+
+/// 消す頂点を囲む丸の半径と線幅 [px]。グリップの四角より大きくする。
+const DOOMED_VERTEX_RADIUS_PX: f32 = 9.0;
+const DOOMED_VERTEX_STROKE_PX: f32 = 2.5;
+
+/// 右クリックのメニューで乗せている項目を押したら、無くなる辺か頂点。
+pub fn draw_doomed(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    doc: &Document,
+    doomed: Doomed,
+    background: egui::Color32,
+) {
+    match doomed {
+        Doomed::Edge(geom) => {
+            let preview = EntityPreview {
+                removed: vec![geom],
+                ..EntityPreview::default()
+            };
+            draw_entity_preview(painter, vp, doc, Some(&preview), background);
+        }
+        Doomed::Vertex(at) => {
+            let stroke = egui::Stroke::new(DOOMED_VERTEX_STROKE_PX, REMOVED_COLOR);
+            painter.circle_stroke(vp.model_to_screen(at), DOOMED_VERTEX_RADIUS_PX, stroke);
+        }
     }
 }
 
@@ -487,33 +646,45 @@ pub fn draw_trace(painter: &egui::Painter, vp: &Viewport, path: &[Point2]) {
 
 /// 図形 1 つを、`stroke` と `linetype` で描く。インスタンスは、見えている中身を全部その 1 色で描く。
 pub fn draw_geometry(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     doc: &Document,
     geom: &Geometry,
     stroke: egui::Stroke,
     linetype: LineType,
 ) {
+    // インスタンスは中身を持たないので、定義を引いて展開する。
+    //
+    // **ここを省くと「何も描かれない」形で静かに壊れる。**
+    // 2026-08-13 に実際に踏んだ: 「`draw_entities` が展開してから渡すので
+    // ここには来ない」と思い込んで空にしたが、`draw_preview` も同じ関数を
+    // 通るため、インスタンスの `MOVE` でラバーバンドが消えていた。
+    // `Aabb::EMPTY` で逃げてはいけないのと同じ話（ADR-0030）。
+    let Geometry::Instance(i) = geom else {
+        draw_plain(painter, vp, geom, stroke, linetype);
+        return;
+    };
+    // 形だけを受け取るので、どのレイヤに置いたかは分からない。見えているものとして扱う。
+    let outer = Look {
+        color: AciColor::WHITE,
+        linetype,
+    };
+    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers()) {
+        draw_plain(painter, vp, &part.geom, stroke, linetype);
+    }
+}
+
+/// [`draw_geometry`] のうち、図面を見なくても描けるもの。インスタンスは、展開してから渡す。
+fn draw_plain(
+    painter: &impl Ink,
+    vp: &Viewport,
+    geom: &Geometry,
+    stroke: egui::Stroke,
+    linetype: LineType,
+) {
     match geom {
         Geometry::Line(l) => draw_clipped_segment(painter, vp, l, stroke, linetype),
-        // インスタンスは中身を持たないので、定義を引いて展開する。
-        //
-        // **ここを空実装にすると「何も描かれない」形で静かに壊れる。**
-        // 2026-08-13 に実際に踏んだ: 「`draw_entities` が展開してから渡すので
-        // ここには来ない」と思い込んで空にしたが、`draw_preview` も同じ関数を
-        // 通るため、インスタンスの `MOVE` でラバーバンドが消えていた。
-        // `Aabb::EMPTY` で逃げてはいけないのと同じ話（ADR-0030）。
-        Geometry::Instance(i) => {
-            // 形だけを受け取るので、どのレイヤに置いたかは分からない。見えているものとして扱う。
-            let outer = Look {
-                color: AciColor::WHITE,
-                linetype,
-            };
-            let (defs, layers) = (doc.definitions(), doc.layers());
-            for part in component::shown_contents(i, outer, defs, layers) {
-                draw_geometry(painter, vp, doc, &part.geom, stroke, linetype);
-            }
-        }
+        Geometry::Instance(_) => debug_assert!(false, "展開してから渡す"),
         // 作図線は無限に伸びるので、表示範囲へクリップした線分として描く。
         // 長さは表示範囲から導かれるので、どれだけズームしても巨大座標にならない。
         Geometry::Xline(x) => {
@@ -544,7 +715,7 @@ pub fn draw_geometry(
 /// 描くと、水平・垂直な直線だけを egui が画素へ寄せるので、弧とのつなぎ目に段差ができる
 /// （[`curve`]）。直線だけのときは、画素に寄せたはっきりした線のまま 1 区間ずつ描く。
 fn draw_polyline(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     polyline: &Polyline,
     stroke: egui::Stroke,
@@ -570,21 +741,19 @@ fn draw_polyline(
 /// パターンは **画面上の px** で与えられるので、ズームしても破線のピッチが
 /// 一定に見える（図面単位で与えると拡大したとき破線が伸びてしまう）。
 fn draw_patterned_segment(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     a: egui::Pos2,
     b: egui::Pos2,
     stroke: egui::Stroke,
     pattern: &[f64],
 ) {
-    if pattern.is_empty() {
+    // 縮小して点になった線には、模様が無い。
+    if pattern.is_empty() || a == b {
         painter.line_segment([a, b], stroke);
         return;
     }
 
     let total = (b - a).length();
-    if total <= 0.0 {
-        return;
-    }
     let dir = (b - a) / total;
 
     let mut pos = 0.0_f32;
@@ -613,7 +782,7 @@ fn draw_patterned_segment(
 /// クリップしないと、極端にズームしたときに画面外の遠い端点が
 /// 巨大なスクリーン座標になり、tessellator が破綻する。
 fn draw_clipped_segment(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     line: &Line,
     stroke: egui::Stroke,
@@ -1029,24 +1198,32 @@ pub fn draw_polar_label(
     let at = vp.model_to_screen(hit.point);
     let font = egui::FontId::monospace(12.0);
     let galley = (hit.label(), font, POLAR_GUIDE_COLOR);
-    draw_cursor_label(painter, at, 0.0, galley, input_box);
+    draw_cursor_label(painter, at, 0.0, galley, input_box, &[]);
 }
 
 /// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
 ///
 /// `named` … スナップの名前を出している点。名前と重ならないように、その 1 行上に描く。
-/// `input_box` … 避ける、カーソル横の入力欄の枠。
+/// `input_box` … 避ける、カーソル横の入力欄の枠。`shapes` … 避ける、仮の形の枠（[`shape_boxes`]）。
 pub fn draw_readout(
     painter: &egui::Painter,
     at: egui::Pos2,
     text: String,
     named: Option<egui::Pos2>,
     input_box: Option<egui::Rect>,
+    shapes: &[egui::Rect],
 ) {
     let lift = named.map_or(0.0, |point| (at.y - point.y).max(0.0) + SNAP_NAME_LINE_PX);
     // 日本語が入るので、幅のそろった字体にはしない。
     let font = egui::FontId::proportional(13.0);
-    draw_cursor_label(painter, at, lift, (text, font, PREVIEW_COLOR), input_box);
+    draw_cursor_label(
+        painter,
+        at,
+        lift,
+        (text, font, PREVIEW_COLOR),
+        input_box,
+        shapes,
+    );
 }
 
 /// カーソルのそばの字と、カーソルの間 [px]。
@@ -1098,6 +1275,67 @@ fn cursor_label_pos(
     *best.unwrap_or(&places[0])
 }
 
+/// 字を避けさせる仮の形の数の上限。毎フレーム枠を求めるので、文字が何千個もあると重い。
+const MAX_DODGED: usize = 300;
+
+/// 仮の形の、画面での枠。限りなく伸びるものと、画面の座標に収まらないものは入れない。
+///
+/// 数が [`MAX_DODGED`] を超えたら 1 つずつは見ず、どこにでもあるものとみなす（字は動かさず、下地を濃くする）。
+pub fn shape_boxes<'a>(
+    vp: &Viewport,
+    doc: &Document,
+    shapes: impl IntoIterator<Item = &'a Geometry>,
+) -> Vec<egui::Rect> {
+    let defs = doc.definitions();
+    let mut boxes = Vec::new();
+    for (i, geom) in shapes.into_iter().enumerate() {
+        if i == MAX_DODGED {
+            return vec![egui::Rect::EVERYTHING];
+        }
+        let b = geom.bbox(defs);
+        let (min, max) = (vp.model_to_screen(b.min), vp.model_to_screen(b.max));
+        if !b.is_empty() && !b.is_unbounded() && min.is_finite() && max.is_finite() {
+            boxes.push(egui::Rect::from_two_pos(min, max));
+        }
+    }
+    boxes
+}
+
+/// カーソルのそばの字を、仮の形を避けて上げる高さの上限 [px]。これより離れると、カーソルの値に見えない。
+const CURSOR_LABEL_LIFT_PX: f32 = 80.0;
+
+/// `label` を、`shapes` に重ならない所まで上げたもの。
+///
+/// カーソルより下に置いた字と、上限までに空いた所が無いとき（大きな仮の形の中など）は `None`。
+fn lifted_label(
+    label: egui::Rect,
+    at: egui::Pos2,
+    area: egui::Rect,
+    input_box: Option<egui::Rect>,
+    shapes: &[egui::Rect],
+) -> Option<egui::Rect> {
+    if label.bottom() > at.y {
+        return None;
+    }
+    let mut lifted = label;
+    // 1 回で 1 つの枠の上へ出て、その枠には戻らない。枠の数だけ試せば足りる。
+    for _ in shapes {
+        let mut boxes = shapes.iter().map(|b| b.expand(2.0));
+        let Some(hit) = boxes.find(|b| b.intersect(lifted).is_positive()) else {
+            break;
+        };
+        let up = lifted.bottom() - hit.top() + 1.0;
+        lifted = lifted.translate(egui::vec2(0.0, -up));
+        // 比べられない値（非数）でも、ここで終わる。
+        let is_close = label.top() - lifted.top() <= CURSOR_LABEL_LIFT_PX;
+        if !is_close {
+            return None;
+        }
+    }
+    let is_clear = !input_box.is_some_and(|b| b.intersect(lifted).is_positive());
+    (is_clear && lifted.top() >= area.top()).then_some(lifted)
+}
+
 /// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
 fn draw_cursor_label(
     painter: &egui::Painter,
@@ -1105,17 +1343,24 @@ fn draw_cursor_label(
     lift: f32,
     (text, font, color): (String, egui::FontId, egui::Color32),
     input_box: Option<egui::Rect>,
+    shapes: &[egui::Rect],
 ) {
     // 下地が端で切れないだけ、内側に収める。
     let area = painter.clip_rect().shrink(4.0);
     let galley = painter.layout(text, font, color, area.width());
     let pos = cursor_label_pos(at, lift, galley.size(), area, input_box);
+    let usual = egui::Rect::from_min_size(pos, galley.size());
+    let lifted = lifted_label(usual, at, area, input_box, shapes);
+    let label = lifted.unwrap_or(usual);
+    // 避けきれなければ、下の仮の形（同じ色）が透けて字と混ざらないように、下地を濃くする。
+    let is_over = shapes.iter().any(|b| b.intersect(label).is_positive());
+    let alpha = if is_over { 0xf0 } else { 0xb0 };
     painter.rect_filled(
-        egui::Rect::from_min_size(pos, galley.size()).expand(2.0),
+        label.expand(2.0),
         2.0,
-        egui::Color32::from_black_alpha(0xb0),
+        egui::Color32::from_black_alpha(alpha),
     );
-    painter.galley(pos, galley, color);
+    painter.galley(label.min, galley, color);
 }
 
 /// 半直線 `from + dir·t`（t ≥ 0）のうち `rect` の中にある部分。無ければ `None`。
@@ -1204,6 +1449,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// カーソルのそばの字は、仮の形の上へ上がる。遠くなりすぎるとき・画面の外へ出るときは、いつもの所。
+    #[test]
+    fn a_label_rises_above_the_ghosts() {
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
+        let at = egui::pos2(100.0, 300.0);
+        let label = egui::Rect::from_min_size(egui::pos2(112.0, 272.0), egui::vec2(120.0, 16.0));
+        let ghost = |top: f32, bottom: f32| {
+            egui::Rect::from_min_max(egui::pos2(90.0, top), egui::pos2(140.0, bottom))
+        };
+        let rise = |shapes: &[egui::Rect]| lifted_label(label, at, area, None, shapes);
+        assert_eq!(rise(&[]), Some(label));
+        assert_eq!(rise(&[ghost(400.0, 450.0)]), Some(label), "離れている");
+        // すぐ上の形を避けた先にも形があれば、それも避ける。
+        let two = [ghost(265.0, 310.0), ghost(240.0, 255.0)];
+        let up = rise(&two).expect("上がる");
+        assert!(up.bottom() < 240.0 && up.left() == label.left(), "{up:?}");
+        assert_eq!(rise(&[ghost(100.0, 310.0)]), None, "遠くなりすぎる");
+        let low = egui::Rect::from_min_max(egui::pos2(0.0, 260.0), area.max);
+        assert_eq!(lifted_label(label, at, low, None, &two), None, "画面の外");
+        let input = Some(egui::Rect::from_min_size(
+            egui::pos2(100.0, 200.0),
+            egui::vec2(300.0, 40.0),
+        ));
+        assert_eq!(lifted_label(label, at, area, input, &two), None, "入力欄");
+    }
+
+    /// 枠の端が非数や無限大でも、字を上げる処理は必ず終わる。数が多ければ、1 つずつは避けない。
+    #[test]
+    fn a_label_never_climbs_forever() {
+        use cad_core::geom::{Line, Point2};
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
+        let at = egui::pos2(100.0, 300.0);
+        let label = egui::Rect::from_min_size(egui::pos2(112.0, 272.0), egui::vec2(120.0, 16.0));
+        for bad in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+            for (top, bottom) in [(bad, 310.0), (265.0, bad), (bad, bad)] {
+                let ghost =
+                    egui::Rect::from_min_max(egui::pos2(90.0, top), egui::pos2(140.0, bottom));
+                let _ = lifted_label(label, at, area, None, &[ghost, ghost]);
+            }
+        }
+
+        let (vp, doc) = (Viewport::default(), Document::new());
+        let line = |far: f64| Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(10.0, far)));
+        let shown = shape_boxes(&vp, &doc, &[line(10.0), line(1e307), line(f64::INFINITY)]);
+        assert_eq!(shown.len(), 1, "画面の座標に収まるものだけ");
+        let many = vec![line(10.0); MAX_DODGED + 1];
+        assert_eq!(shape_boxes(&vp, &doc, &many[1..]).len(), MAX_DODGED);
+        let boxes = shape_boxes(&vp, &doc, &many);
+        assert_eq!(boxes, [egui::Rect::EVERYTHING]);
+        assert_eq!(lifted_label(label, at, area, None, &boxes), None);
     }
 
     #[test]
@@ -1581,7 +1878,7 @@ mod tests {
         let vp = test_viewport();
         let mut resolved = crate::resolved::ResolvedInstances::new();
 
-        draw_entities(
+        draw_entities_directly(
             &painter,
             &doc,
             &vp,
@@ -1602,7 +1899,7 @@ mod tests {
         let vp = test_viewport();
         let mut resolved = crate::resolved::ResolvedInstances::new();
 
-        draw_entities(
+        draw_entities_directly(
             &painter,
             &doc,
             &vp,
@@ -1628,15 +1925,21 @@ mod tests {
         output.textures_delta.clear();
         let mut lines: Vec<(f64, egui::Color32, usize)> = Vec::new();
         for clipped in output.shapes {
-            let egui::Shape::LineSegment { points, stroke } = clipped.shape else {
-                panic!("線分のはず: {:?}", clipped.shape);
+            let (at, color) = match clipped.shape {
+                egui::Shape::LineSegment { points, stroke } => (points[0], stroke.color),
+                // 破線の終わりの、1 画素より短い残り。点になる。太さにより、画素の中心か境目へ寄る。
+                egui::Shape::Mesh(dot) => {
+                    let near = dot.calc_bounds().center() - egui::Vec2::splat(0.25);
+                    (near, dot.vertices[0].color)
+                }
+                other => panic!("線分か点のはず: {other:?}"),
             };
-            let y = vp.screen_to_model(points[0]).y.round();
+            let y = vp.screen_to_model(at).y.round();
             match lines.last_mut() {
-                Some((last, color, count)) if eq_len(*last, y) && *color == stroke.color => {
+                Some((last, before, count)) if eq_len(*last, y) && *before == color => {
                     *count += 1;
                 }
-                _ => lines.push((y, stroke.color, 1)),
+                _ => lines.push((y, color, 1)),
             }
         }
         lines
@@ -1682,7 +1985,7 @@ mod tests {
     fn draw_all(doc: &Document, selection: &Selection) -> Vec<(f64, egui::Color32, usize)> {
         drawn_lines(|painter, vp| {
             let mut resolved = ResolvedInstances::new();
-            draw_entities(painter, doc, vp, selection, &mut resolved, None, BACKGROUND);
+            draw_entities_directly(painter, doc, vp, selection, &mut resolved, None, BACKGROUND);
         })
     }
 
@@ -1807,7 +2110,7 @@ mod tests {
     fn a_long_readout_stays_inside_the_canvas() {
         let (ctx, painter) = painter_for_test();
         let at = egui::pos2(790.0, 300.0);
-        draw_readout(&painter, at, "0123456789".repeat(4), None, None);
+        draw_readout(&painter, at, "0123456789".repeat(4), None, None, &[]);
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
         let boxes = output.shapes.iter().map(|s| s.shape.visual_bounding_rect());

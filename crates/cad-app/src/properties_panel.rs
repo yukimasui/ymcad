@@ -47,8 +47,8 @@ use crate::editing::EditSession;
 use crate::hatch_bar;
 use crate::hatch_patterns::HatchPattern;
 use crate::properties::{
-    self, fmt_num, fmt_wrap, kind_of, CommonLayer, Editor, Kind, Summary, SummaryCache, BUSY_NOTE,
-    EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE, NO_WRAP,
+    self, fmt_num, fmt_wrap, kind_of, CommonLayer, Editor, ItemsCache, Kind, Summary, SummaryCache,
+    BUSY_NOTE, EMPTY_NOTE, MIXED_LAYER, MULTI_NOTE, NO_WRAP,
 };
 use crate::properties_bind::{EntityBindings, Key, Lock};
 use crate::properties_dimension;
@@ -59,6 +59,7 @@ use crate::properties_edit::{
 use crate::properties_narrow;
 use crate::properties_text::{self, ContentField, MIXED};
 use crate::selection::Selection;
+use crate::selection_totals::Totals;
 use crate::text_editor;
 use crate::tools::text::align_name;
 
@@ -160,7 +161,7 @@ fn step_of(field: Field, input: &PanelInput<'_>) -> f64 {
 fn field_text(field: Field, value: f64) -> String {
     match field {
         _ if value == MIXED_VALUE => MIXED.to_owned(),
-        Field::TextWrapWidth => fmt_wrap(value),
+        Field::TextWrapWidth => fmt_wrap(value, fmt_num),
         Field::DimDecimals => format!("{value:.0}"),
         _ => fmt_num(value),
     }
@@ -240,6 +241,8 @@ pub struct PropertiesPanel {
     open: bool,
     /// 選択の要約。図面と選択の版番号をキーに作り直す。
     summary: SummaryCache,
+    /// 1 つ選んだときの表示項目。
+    items: ItemsCache,
     /// 編集中の項目。
     editing: Option<Editing>,
     /// 項目の下に出す理由。
@@ -285,10 +288,21 @@ impl PropertiesPanel {
         summary.layer.map(|layer| (layer, summary.total))
     }
 
+    /// 選んでいる図形の長さと面積の合計。
+    pub fn totals(&mut self, doc: &Document, selection: &Selection) -> Totals {
+        self.summary.get(doc, selection).totals
+    }
+
     /// 選択の要約を作り直した回数（テスト用）。
     #[cfg(test)]
     pub fn summary_recomputed(&self) -> usize {
         self.summary.recomputed()
+    }
+
+    /// 表示項目を作り直した回数（テスト用）。
+    #[cfg(test)]
+    pub fn items_recomputed(&self) -> usize {
+        self.items.recomputed()
     }
 
     /// 編集中の項目か、項目の下の理由か、仮の形を持っているか（テスト用）。
@@ -304,6 +318,7 @@ impl PropertiesPanel {
     /// 前の図面で打ちかけた値が、新しい図面の同じ番号の図形へ確定されうる。
     pub fn invalidate(&mut self) {
         self.summary.invalidate();
+        self.items.invalidate();
         self.discard_edit();
         self.content.forget();
     }
@@ -722,9 +737,8 @@ impl PropertiesPanel {
         }
         let lock_of_item =
             |item: &properties::Item| item.editor.and_then(|e| lock_of(editor_key(e)));
-        let any_locked = properties::items(geom, doc.definitions())
-            .iter()
-            .any(|item| lock_of_item(item).is_some());
+        let items = self.items.get(doc, id, geom).to_vec();
+        let any_locked = items.iter().any(|item| lock_of_item(item).is_some());
         if any_locked || !vertex_rows.is_empty() {
             ui.colored_label(BOUND_COLOR, BOUND_NOTE);
         }
@@ -747,20 +761,18 @@ impl PropertiesPanel {
         // ドラッグ中は、表示だけの項目（円の直径・円周、円弧の掃引角・弧長、線分の中点など）も
         // 仮の形から出す。図形は仮の形に変わって見えるのに、数字だけ元のままになるのを防ぐ。
         // 仮の形を使うのは、いまの編集（同じ図形・同じ版）に結び付いているときだけ。
-        let shown_geom = last_preview
-            .filter(|_| {
-                self.editing.is_some_and(|e| {
-                    e.id == id && e.revision == doc.revision() && e.pending.is_some()
-                })
-            })
-            .unwrap_or(geom);
+        let moved = last_preview.filter(|_| {
+            self.editing
+                .is_some_and(|e| e.id == id && e.revision == doc.revision() && e.pending.is_some())
+        });
+        let items = moved.map_or(items, |geom| properties::items(geom, doc.definitions()));
         let mut has_number = false;
         egui::Grid::new(("properties_items", kind as u8))
             .num_columns(2)
             .min_col_width(LABEL_WIDTH)
             .spacing(GRID_SPACING)
             .show(ui, |ui| {
-                for item in properties::items(shown_geom, doc.definitions()) {
+                for item in items {
                     // 項目の種類と並びは仮の形でも同じ（同じ種類の図形なので）。
                     let lock = lock_of_item(&item);
                     ui.add(egui::Label::new(item.label).selectable(false));

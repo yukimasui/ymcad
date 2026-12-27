@@ -5,9 +5,8 @@
 
 use super::blocks::Placed;
 use super::{text, write_entity_color, Context, Handles, Writer};
-use crate::dimension::{ArrowShape, DimFill, DimParts, DimShape, DimStyle, Dimension};
-use crate::document::Document;
-use crate::dxf::rad_to_deg;
+use crate::dimension::{ArrowShape, DimFill, DimParts, DimShape, DimStyle, Dimension, TextPlace};
+use crate::dxf::{rad_to_deg, DIM_APP};
 use crate::entity::{Entity, Geometry};
 use crate::geom::Point2;
 
@@ -109,6 +108,7 @@ pub(super) fn write_dimension(
     if let Some(content) = dim.template_without_symbols() {
         w.pair(1, cx.names.text(&content).replace('\n', "\\P"));
     }
+    write_own_style(w, &dim.style);
 
     // 絵の中の番号も `handles` から取るので、溜めているものを一度外す。
     let mut blocks = std::mem::take(&mut handles.dimensions.blocks);
@@ -125,6 +125,18 @@ pub(super) fn write_dimension(
     blocks.pair(0, "ENDBLK");
     blocks.pair(8, "0");
     handles.dimensions.blocks = blocks;
+}
+
+/// R12 の寸法スタイルに無い設定を、拡張データに書く（ADR-0085）。ほかの CAD は読み飛ばす。
+///
+/// 絵だけからは決まらない。`100` と出る寸法の桁は 0 とも 2 とも読めて、測る点を動かすと値が変わる。
+fn write_own_style(w: &mut Writer, style: &DimStyle) {
+    let arrow = ArrowShape::ALL.iter().position(|a| *a == style.arrow);
+    w.pair(1001, DIM_APP);
+    w.pair_i32(1070, arrow.and_then(|n| i32::try_from(n).ok()).unwrap_or(0));
+    w.pair_i32(1070, i32::from(style.decimals));
+    w.pair_i32(1070, i32::from(style.angle_decimals));
+    w.pair_i32(1070, i32::from(style.thousands));
 }
 
 /// 絵の中身。レイヤと色は寸法と同じで、線は画面と同じくいつも実線。
@@ -186,10 +198,10 @@ fn write_picture(
     text::write_text(w, handles, &handle, entity, &parts.text, cx);
 }
 
-/// `DIMSTYLE` の表。寸法のある図面だけに書く。
+/// `DIMSTYLE` の表と、拡張データに使う名前の表（`APPID`）。寸法のある図面だけに書く。
 ///
 /// 矢印の形は、塗りつぶしと斜線のほかは R12 の表に書けない（ブロックの名前で指す）。絵のブロックには
-/// どの形も入っているので、開いただけなら変わらない。
+/// どの形も入っているので、開いただけなら変わらない。ymcad は、拡張データから読む。
 pub(super) fn write_style_table(w: &mut Writer, dimensions: &Dimensions) {
     let styles = &dimensions.styles;
     if styles.is_empty() {
@@ -218,27 +230,26 @@ pub(super) fn write_style_table(w: &mut Writer, dimensions: &Dimensions) {
         ] {
             w.pair_f64(code, value);
         }
+        let is_level = i32::from(style.text_place == TextPlace::Level);
+        let is_above = i32::from(style.text_place == TextPlace::Above);
         for (code, value) in [
-            (73, 0),                                    // DIMTIH: 文字は寸法線に沿わせる
-            (74, 0),                                    // DIMTOH
-            (77, 1),                                    // DIMTAD: 文字は寸法線の上
+            (73, is_level),                             // DIMTIH: 補助線の間の文字を水平に
+            (74, is_level),                             // DIMTOH: 補助線の外の文字を水平に
+            (77, is_above),                             // DIMTAD: 文字は寸法線の上
             (78, if style.trim_zeros { 8 } else { 0 }), // DIMZIN
-            (172, 1),                                   // DIMTOFL: 外から指しても寸法線を引く
+            (172, is_above),                            // DIMTOFL: 外から指しても寸法線を引く
         ] {
             w.pair_i32(code, value);
         }
     }
     w.pair(0, "ENDTAB");
-}
 
-/// 寸法のうち、DXF で変わるものの警告。
-pub(super) fn losses(doc: &Document) -> Option<String> {
-    let placed = doc.entities().iter().map(|(_, entity)| entity);
-    let inside = doc.definitions().iter().flat_map(|(_, def)| &def.entities);
-    let count = placed.chain(inside).filter(|e| is_dimension(e)).count();
-    (count > 0).then(|| {
-        format!(
-            "寸法 {count} 個は、ほかの CAD では寸法のままですが、ymcad で開き直すと線と文字のグループになります"
-        )
-    })
+    // 表に無い名前の拡張データがあると、開かない CAD がある。
+    w.pair(0, "TABLE");
+    w.pair(2, "APPID");
+    w.pair_i32(70, 1);
+    w.pair(0, "APPID");
+    w.pair(2, DIM_APP);
+    w.pair_i32(70, 0);
+    w.pair(0, "ENDTAB");
 }

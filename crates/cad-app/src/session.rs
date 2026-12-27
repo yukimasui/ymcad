@@ -9,6 +9,8 @@ use std::rc::Rc;
 
 use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
+use cad_core::dimension::TextPlace;
+use cad_core::geom::tolerance::len_tolerance;
 use cad_core::geom::{Aabb, Gap, Line, Point2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
@@ -16,6 +18,7 @@ use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 use crate::cmdline::coord::CoordInput;
 use crate::cmdline::dimension::{self, DimKind, Field};
 use crate::cmdline::keys::DrawingKey;
+use crate::cmdline::options;
 use crate::cmdline::{answer_line, calc, coord, CommandLine, LineKind, Submission};
 use crate::command_label::display_name;
 use crate::editing::{self, EditHistory, EditSession, Unfinished, EXIT_COMMAND};
@@ -26,6 +29,8 @@ use crate::hatch_patterns::HatchSettings;
 use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
+use crate::tools::break_at::BreakCache;
+use crate::tools::draw::{check_range, TOO_LARGE};
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
 use crate::tools::grip::GripTool;
@@ -163,6 +168,7 @@ pub(crate) mod dimension_notes;
 mod follow_limit;
 pub mod layers;
 mod recall;
+pub mod shape_menu;
 mod steps;
 mod typing;
 
@@ -198,6 +204,12 @@ pub struct Session {
     menu_layer: Option<LayerId>,
     /// 右クリックのメニューを、選んである図形の上でない所で開いたか。
     menu_away: bool,
+    /// 右クリックのメニューを開いたとき指していたポリライン。
+    menu_path: Option<shape_menu::PointedPath>,
+    /// 直前にコマンドを適用したとき、値が大きすぎて断られたか。
+    is_too_large: bool,
+    /// これから付ける寸法の、文字の位置（[`Self::follow_drawing`]）。
+    dim_text_place: TextPlace,
     /// 選択に使われた交差窓の矩形（モデル座標）。
     ///
     /// STRETCH が「どの点を動かすか」を決めるのに使う。窓選択やクリックでは増えない。
@@ -219,8 +231,19 @@ pub struct Session {
     /// 直接距離入力と寸法入力の `Enter` で、向きや欠けた値をカーソルから決めるのに使う。
     /// カーソルが作図領域の外にあるときは `None`。
     cursor: Option<Point2>,
+    /// 描いた円弧と、その描き始めの点（[`Tool::drawn_from`]）。取り消した円弧のものも残る（やり直すと
+    /// 同じ ID で戻る）。
+    drawn_from: Vec<(EntityId, Point2)>,
+    /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか（[`Self::is_resting`]）。
+    is_resting: bool,
+    /// リボンのメニューで選んだ始め方の、打つ字。図形を選ぶ段階があれば、選び終えてから効かせる。
+    way: Option<String>,
+    /// 画面下の `Enter` のボタンで送った文字。断られたら入力欄へ戻す。
+    pressed_text: Option<String>,
     /// カーソルが吸い付いている点の種類。
     snapped: Option<SnapKind>,
+    /// 吸い付く前のカーソル位置（[`Self::set_unsnapped`]）。
+    unsnapped: Option<Point2>,
     /// グリッドに合わせる前のカーソル（[`Self::set_toward`]）。
     toward: Option<Point2>,
     /// 指している点が、グリッドに吸い付いた点か（[`Self::set_on_grid`]）。
@@ -250,6 +273,8 @@ pub struct Session {
     foretold: Option<String>,
     /// OFFSET の、最後に求めた形。
     offsets: OffsetCache,
+    /// BREAK で最後に求めた形。
+    breaks: BreakCache,
     /// カーソルの所の、囲まれた所。
     enclosed: Enclosed,
     /// HATCH で次に塗る模様。
@@ -290,6 +315,9 @@ impl Session {
             ended: Vec::new(),
             menu_layer: None,
             menu_away: false,
+            menu_path: None,
+            is_too_large: false,
+            dim_text_place: TextPlace::default(),
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
             view_actions: Vec::new(),
@@ -305,11 +333,17 @@ impl Session {
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
+            drawn_from: Vec::new(),
+            pressed_text: None,
+            is_resting: false,
+            way: None,
             snapped: None,
+            unsnapped: None,
             toward: None,
             is_on_grid: false,
             pointed: None,
             offsets: OffsetCache::default(),
+            breaks: BreakCache::default(),
             enclosed: Enclosed::default(),
             hatch: HatchSettings::default(),
             shift: false,
@@ -376,7 +410,10 @@ impl Session {
             option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
-            click_confirms: self.tool.as_ref().is_some_and(|t| t.click_confirms_typed()),
+            click_confirms: self.click_confirms_typed(),
+            settles_typed: self.settles_typed(),
+            escape_clears: self.escape_clears_typed(),
+            escape_restores: false,
             can_step_back: self.can_step_back() || self.aim.is_between(),
             esc: self.aim_escape(),
         })
@@ -411,9 +448,13 @@ impl Session {
         self.takes_point() && !self.takes_side() && !frames_view && !self.aims_at_region()
     }
 
-    /// 囲まれた所を指す段階か（[`Tool::aims_at_region`]）。
+    /// 囲まれた所を指す段階か（[`Tool::region_asked`]）。
     pub fn aims_at_region(&self) -> bool {
-        self.takes_point() && self.tool.as_ref().is_some_and(|t| t.aims_at_region())
+        self.takes_point()
+            && self
+                .tool
+                .as_ref()
+                .is_some_and(|t| t.region_asked().is_some())
     }
 
     /// クリックを、点の位置ではなく側だけに使うか（[`Tool::takes_side`]）。
@@ -657,6 +698,7 @@ impl Session {
     /// 振り直される）。ADR-0039。
     pub fn document_replaced(&mut self) {
         self.cancel();
+        self.breaks.clear();
         self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
@@ -668,10 +710,12 @@ impl Session {
         self.isolations = EditHistory::default();
         self.ended.clear();
         self.menu_layer = None;
+        self.menu_path = None;
         // 前の図面のレイヤ名を出した案内は残さない（版番号は新しい図面と重なりうる）。
         self.drop_note = None;
         self.shown_grips.clear();
         self.foretold = None;
+        self.drawn_from.clear();
         self.auto_text_height = None;
         self.settings.text.wrap_width = None;
         self.discarded.clear();
@@ -808,14 +852,16 @@ impl Session {
         self.is_on_grid = is_on_grid;
     }
 
-    /// 長さが、打った値か固定した値で決まっているか（カーソルの位置は、向きか側だけに使う）。
+    /// 長さが、打った値か固定した値で決まっていて、グリッドに合わせないか。
+    ///
+    /// 打ちかけの長さでは、合わせたままにする。吸い付いて水平に見えていた線が、打ち始めた途端に手のずれの
+    /// ぶん傾くため。
     #[must_use]
     pub fn has_set_length(&self) -> bool {
         let locks = self.cmdline.dimension_locks();
-        let confirms = |t: &dyn Tool| t.click_confirms_typed();
         locks.is_some_and(|l| l.length.is_some())
             || (self.typed_value().is_some()
-                && (self.takes_distance() || self.tool.as_deref().is_some_and(confirms)))
+                && (self.takes_distance() || self.click_confirms_typed()))
     }
 
     /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
@@ -828,9 +874,94 @@ impl Session {
         self.pointed = pointed;
     }
 
-    /// 寸法入力で固定した値（錠前）で、クリックした点を拘束する。
+    /// 寸法入力の、固定した値と打ちかけの値。効かない段階では `None`。
+    #[must_use]
+    pub fn dimension_values(&self) -> Option<dimension::DimValues> {
+        self.dimension_base()?;
+        self.cmdline.dimension_values(self.dimension_kind())
+    }
+
+    /// 打ちかけの文字があるときのクリックを、その位置の点や指した図形にしない段階か。
     ///
-    /// ラバーバンド（[`Self::rubber_band`]）と同じ `dimension::constrain` を通すので、
+    /// 位置や図形を使うと、打った文字が次の段階や次のコマンドに残る。値として読めればその値で決め、読めなければ
+    /// 断る（[`Self::settle_typed`]）。名前や文字そのものを打つ段階は含まない（図形を指せる段階なら含む）。
+    #[must_use]
+    pub fn settles_typed(&self) -> bool {
+        let Some(tool) = self.tool.as_deref().filter(|_| self.wants_point()) else {
+            return false;
+        };
+        let is_free = tool.wants_raw_text() || tool.keeps_words_as_typed();
+        self.text_entry().is_none()
+            && (tool.click_confirms_typed() || tool.wants_entity() || !is_free)
+    }
+
+    /// 打ちかけの値があるときのクリックを、その値の確定にするか。[`Tool::click_confirms_typed`] の段階と、
+    /// 値か答えだけを聞いていて、クリックにほかの意味が無い段階（FILLET の半径など）。
+    #[must_use]
+    pub fn click_confirms_typed(&self) -> bool {
+        let Some(tool) = self.tool.as_deref().filter(|_| self.wants_point()) else {
+            return false;
+        };
+        let is_free = tool.wants_raw_text() || tool.keeps_words_as_typed();
+        let only_asks = !tool.takes_point() && !tool.wants_entity() && !is_free;
+        !self.aim.is_between() && (tool.click_confirms_typed() || only_asks)
+    }
+
+    /// 打ちかけの文字があるので、図形を指すクリックを受け付けないなら、その理由。
+    fn typed_refusal(&self) -> Option<String> {
+        let is_read = self.cmdline.has_input() && !self.cmdline.is_composing();
+        (is_read && self.settles_typed() && !self.click_confirms_typed())
+            .then(|| self.why_typed_blocks())
+    }
+
+    /// 打ちかけの文字を、クリックでは決められない理由と、次にすること。
+    fn why_typed_blocks(&self) -> String {
+        let text = self.cmdline.input();
+        if let Some(Err(why)) = self.sum_of(text) {
+            return why;
+        }
+        // 図形や囲まれた所を指す段階で使う数字は、値だけの欄（OFFSET の距離）のものしかない。
+        let region = self.tool.as_deref().and_then(Tool::region_asked);
+        let is_unused = self.cmdline.typed_number().is_some()
+            && (self.wants_entity() || self.takes_shapes() || region.is_some())
+            && !self.takes_distance()
+            && !self.wants_raw_text();
+        if is_unused {
+            let target = region.map_or("図形".to_owned(), |name| format!("{name}の中"));
+            return format!(
+                "打った数字はまだ使いません。Esc で消してから{target}をクリックしてください"
+            );
+        }
+        format!("「{text}」が打ちかけです。Enter で決めるか、Esc で消してからクリックしてください")
+    }
+
+    /// 打ちかけの文字があるときの `Esc` が、何かをやめる代わりに、文字だけを消すか。
+    ///
+    /// 始めから入れてある文字は、消さずに元へ戻す（`CommandLine::offer_text`）。
+    #[must_use]
+    pub fn escape_clears_typed(&self) -> bool {
+        self.tool.is_some() && self.text_entry().is_none()
+    }
+
+    /// カーソルの位置が基点と同じでも、点が決まるか（長さか、幅と高さの両方が決まっている）。
+    #[must_use]
+    pub fn has_set_size(&self) -> bool {
+        self.dimension_values()
+            .is_some_and(dimension::DimValues::has_size)
+    }
+
+    /// 長さの決まった線の向きを決める点。グリッドに合わせて `base` と重なったときは、合わせる前の点
+    /// （`Enter` で決めるときの [`Self::heading_from`] と同じ）。
+    fn direction_of(&self, p: Point2, base: Point2) -> Point2 {
+        let raw = self
+            .toward
+            .filter(|_| p.eq_tol(base) && self.has_set_size());
+        raw.unwrap_or(p)
+    }
+
+    /// 寸法入力で固定した値（錠前）と打ちかけの値で、クリックした点を拘束する。
+    ///
+    /// ラバーバンド（[`Self::rubber_band`]）と同じ `DimKind::constrain` を通すので、
     /// 見えている線の先とクリックで入る点が一致する。
     /// 参加していない・欄が出ていない・固定が無いときはそのまま返す。
     ///
@@ -839,17 +970,23 @@ impl Session {
     /// 固定値からは点が決まらないとき（角度だけ固定してカーソルが反対側にある等）。
     /// 呼び出し側は点を入れずにエラーを出す（`Enter` と同じ扱い）。
     pub fn constrain(&self, p: Point2) -> Result<Point2, dimension::DimError> {
-        match (self.dimension_base(), self.cmdline.dimension_locks()) {
-            (Some(base), Some(locks)) => dimension::constrain(base, p, locks),
+        match (self.dimension_base(), self.dimension_values()) {
+            (Some(base), Some(values)) => {
+                let p = self.direction_of(p, base);
+                self.dimension_kind().constrain(base, p, values)
+            }
             _ => Ok(p),
         }
     }
 
-    /// ラバーバンドの先。点が決まらないときは基点に縮める（[`dimension::rubber_band`]）。
+    /// ラバーバンドの先。点が決まらないときは基点に縮める（[`DimKind::rubber_band`]）。
     #[must_use]
     pub fn rubber_band(&self, p: Point2) -> Point2 {
-        match (self.dimension_base(), self.cmdline.dimension_locks()) {
-            (Some(base), Some(locks)) => dimension::rubber_band(base, p, locks),
+        match (self.dimension_base(), self.dimension_values()) {
+            (Some(base), Some(values)) => {
+                let p = self.direction_of(p, base);
+                self.dimension_kind().rubber_band(base, p, values)
+            }
             _ => p,
         }
     }
@@ -867,9 +1004,12 @@ impl Session {
             editing: self.editing.as_ref(),
             typed: self.typed_value(),
             cursor: self.cursor,
+            drawn_from: &self.drawn_from,
             snapped: self.snapped,
+            is_midpoint: self.aim.is_between(),
             pointed: self.pointed,
             offsets: &self.offsets,
+            breaks: &self.breaks,
             enclosed: &self.enclosed,
             hatch: self.hatch,
             shift: self.shift,
@@ -882,13 +1022,20 @@ impl Session {
     }
 
     /// ラバーバンド。カーソル位置に応じた確定前の図形。
-    #[must_use]
-    pub fn preview(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Geometry> {
+    ///
+    /// # Errors
+    ///
+    /// 値が大きすぎて、決めても断られる形になるとき。その理由。
+    pub fn try_preview(
+        &self,
+        cursor: Option<Point2>,
+        doc: &Document,
+    ) -> Result<Vec<Geometry>, String> {
         let (Some(tool), Some(c)) = (self.tool.as_ref(), cursor) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if self.awaiting_selection {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let to = self.aimed(c);
         let mut shapes = tool.preview(to, &self.ctx(doc));
@@ -898,7 +1045,38 @@ impl Session {
             let followed = dimensions_after(doc, &changed).into_iter();
             shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
         }
-        shapes
+        check_range(&shapes, doc)?;
+        Ok(shapes)
+    }
+
+    /// 画面に出るラバーバンド（[`Self::try_preview`]）。断るときは何も出ない。
+    #[cfg(test)]
+    pub fn preview(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Geometry> {
+        self.try_preview(cursor, doc).unwrap_or_default()
+    }
+
+    /// 画面に出る、決めた後の形（[`Self::try_outcome`]）。断るときは何も出ない。
+    #[cfg(test)]
+    pub fn outcome(&self, cursor: Option<Point2>, doc: &Document) -> Option<EntityPreview> {
+        self.try_outcome(cursor, doc).unwrap_or_default()
+    }
+
+    /// いま決めたら図面がどう変わるか（[`Tool::outcome`]）。
+    ///
+    /// # Errors
+    ///
+    /// [`Self::try_preview`] と同じ。
+    pub fn try_outcome(
+        &self,
+        cursor: Option<Point2>,
+        doc: &Document,
+    ) -> Result<Option<EntityPreview>, String> {
+        let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        let outcome = tool.and_then(|t| t.outcome(cursor.map(|c| self.aimed(c)), &self.ctx(doc)));
+        if let Some(change) = &outcome {
+            check_range(change.added.iter().chain(&change.made), doc)?;
+        }
+        Ok(outcome)
     }
 
     /// ラバーバンドを見せている間、描かない図形（[`Tool::replaced`]）。
@@ -926,8 +1104,9 @@ impl Session {
             self.enclosed.clear();
             return None;
         }
-        // 図形を指していれば、クリックで決まるのはその図形になる。
-        let cursor = cursor.filter(|_| self.pointed.is_none());
+        // 図形を指していれば、クリックで決まるのはその図形になる。打ちかけの文字があれば、クリックは断られる。
+        let is_aimed = self.pointed.is_none() && self.typed_refusal().is_none();
+        let cursor = cursor.filter(|_| is_aimed);
         self.enclosed.follow(cursor, doc, now)
     }
 
@@ -935,6 +1114,8 @@ impl Session {
     #[must_use]
     pub fn tints(&self, cursor: Option<Point2>, doc: &Document) -> Vec<Tinted> {
         let tool = self.tool.as_ref().filter(|_| !self.awaiting_selection);
+        // クリックが断られるなら、そこを指したことにはならない。
+        let cursor = cursor.filter(|_| self.typed_refusal().is_none());
         tool.map_or_else(Vec::new, |t| t.tints(cursor, &self.ctx(doc)))
     }
 
@@ -942,6 +1123,22 @@ impl Session {
     #[must_use]
     pub fn region_gap(&self) -> Option<Gap> {
         self.enclosed.gap()
+    }
+
+    /// 印を付けて見せる、線の届いていない所。囲まれた所のものと、実行中のコマンドのもの（[`Tool::gaps`]）。
+    #[must_use]
+    pub fn gaps(&self) -> Vec<Gap> {
+        let own = self.tool.as_ref().map_or(&[][..], |t| t.gaps());
+        self.region_gap()
+            .into_iter()
+            .chain(own.iter().copied())
+            .collect()
+    }
+
+    /// 印を付けて見せる、いま決めたら埋まる所（[`Tool::bridged_gaps`]）。
+    #[must_use]
+    pub fn bridged_gaps(&self) -> &[Gap] {
+        self.tool.as_ref().map_or(&[], |t| t.bridged_gaps())
     }
 
     /// 塗りの模様を使うコマンドの途中か（[`Tool::uses_hatch_pattern`]）。
@@ -974,26 +1171,53 @@ impl Session {
         self.offsets.runs.get()
     }
 
+    /// BREAK の形を計算した回数。
+    #[cfg(test)]
+    pub(crate) fn break_runs(&self) -> u32 {
+        self.breaks.runs.get()
+    }
+
+    /// いまのクリックで、吸い付いた点を使うか（[`Tool::uses_snapped`]）。
+    #[must_use]
+    pub fn uses_snapped(&self, doc: &Document) -> bool {
+        let pointed = self.tool.as_ref().zip(self.pointed);
+        pointed.is_none_or(|(tool, (id, _))| tool.uses_snapped(id, &self.ctx(doc)))
+    }
+
     /// `target` をクリックする前に知らせること（[`Tool::entity_note`]）。
     pub fn entity_note(&self, target: &ClickTarget, doc: &Document) -> Option<String> {
         let tool = self.tool.as_ref()?;
         match target {
+            ClickTarget::Entity { .. } if self.typed_refusal().is_some() => None,
             ClickTarget::Entity { id, at } => tool.entity_note(*id, *at, &self.ctx(doc)),
             ClickTarget::Select(ids) if self.awaiting_selection => tool.selection_note(ids, doc),
             _ => None,
         }
     }
 
-    /// 実行中のコマンドが覚えている部分（[`Tool::held_part`]）。印を付けておく。
+    /// 実行中のコマンドが覚えている部分（[`Tool::held_parts`]）。印を付けておく。
     #[must_use]
-    pub fn held_part(&self, doc: &Document) -> Option<Geometry> {
-        self.tool.as_ref()?.held_part(&self.ctx(doc))
+    pub fn held_parts(&self, doc: &Document) -> Vec<Geometry> {
+        let tool = self.tool.as_ref();
+        tool.map_or_else(Vec::new, |t| t.held_parts(&self.ctx(doc)))
     }
 
     // ---- コマンドラインからの入力 -----------------------------------------
 
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
+        let pressed = self.pressed_text.take();
+        self.settle_submission(submission, doc);
+        self.follow_drawing(doc);
+        // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って
+        // `Enter` を押せるように、打った文字を残す。
+        let is_stuck = self.cursor.is_none() && self.cmdline.is_refused();
+        if let Some(text) = pressed.filter(|_| is_stuck && !self.cmdline.has_input()) {
+            self.cmdline.put_back(text);
+        }
+    }
+
+    fn settle_submission(&mut self, submission: Submission, doc: &mut Document) {
         match submission {
             Submission::None => {}
             Submission::Cancel => {
@@ -1038,7 +1262,7 @@ impl Session {
             }
             Some(Err(why)) => {
                 self.cmdline.error(why);
-                self.cmdline.fill_input(text.to_owned());
+                self.cmdline.put_back(text.to_owned());
                 Sum::Refused
             }
         }
@@ -1082,13 +1306,13 @@ impl Session {
             self.cmdline.error("いまは長さ・角度で点を指定できません");
             return;
         };
-        // 角度だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
-        let cursor = if values.length.is_some() {
+        // 角度だけ・幅だけなら、見えている線の先（グリッドに合わせた長さ）で決める。
+        let cursor = if values.has_size() {
             self.heading_from(base)
         } else {
             self.cursor
         };
-        match dimension::resolve(base, cursor, values) {
+        match self.dimension_kind().resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
             Err(e) => self.cmdline.error(e.message()),
         }
@@ -1232,7 +1456,8 @@ impl Session {
             {
                 return;
             }
-            let sum = self.settle_sum(text, self.dimension_base().map(|_| Field::Length));
+            let field = self.dimension_kind().fields()[0];
+            let sum = self.settle_sum(text, self.dimension_base().map(|_| field));
             if sum == Sum::Refused {
                 return;
             }
@@ -1247,11 +1472,9 @@ impl Session {
                 dimension::BufferKind::Number(n) => Some(n),
                 _ => None,
             };
-            if let (Some(base), Some(length)) = (self.dimension_base(), number) {
-                match dimension::direct_distance(base, self.heading_from(base), length) {
-                    Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-                    Err(e) => self.cmdline.error(e.message()),
-                }
+            if let (Some(_), Some(value)) = (self.dimension_base(), number) {
+                let values = dimension::DimValues::default().with(field, value);
+                self.handle_dimension(values, doc);
                 return;
             }
             let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
@@ -1379,17 +1602,22 @@ impl Session {
     /// - パネルの「配置」 … [`Self::start_tool_directly`]（名前では作れない、対象の定義が
     ///   決まったツールを渡す）。こちらは何も実行していなくても `interrupt` する
     pub fn start_command_from_ui(&mut self, name: &str, doc: &mut Document) {
+        self.try_start_from_ui(name, doc);
+    }
+
+    /// [`Self::start_command_from_ui`] の中身。断って何もしなかったときは `false`。
+    fn try_start_from_ui(&mut self, name: &str, doc: &mut Document) -> bool {
         if self.is_composing() {
             self.cmdline
                 .error("変換中です。確定するか Esc で取り消してから押してください");
-            return;
+            return false;
         }
         let immediate = tools::immediate(name);
         if let Some(cmd @ (Immediate::Undo | Immediate::Redo)) = immediate {
             if self.text_entry().is_some() {
                 // 図面は変わらないので、履歴に行を残さない。
                 self.run_immediate(cmd, doc);
-                return;
+                return true;
             }
         }
         let busy = self.tool.is_some() || self.awaiting_selection;
@@ -1402,10 +1630,10 @@ impl Session {
         {
             self.cmdline.push_line(LineKind::Input, format!("> {name}"));
             self.run_immediate(cmd, doc);
-            return;
+            return true;
         }
         if self.refuse_unplaceable() {
-            return;
+            return false;
         }
         if busy {
             self.interrupt(doc);
@@ -1414,6 +1642,110 @@ impl Session {
         }
         self.cmdline.push_line(LineKind::Input, format!("> {name}"));
         self.start(name, doc);
+        true
+    }
+
+    /// リボンのメニューから、コマンドの始め方（円の「3 点」など）を選んだ。コマンド名を打ち、続けて
+    /// `key` を打つ（空なら `Enter`）のと同じ。
+    pub fn start_way_from_ui(&mut self, name: &str, key: &str, doc: &mut Document) {
+        if self.try_start_from_ui(name, doc) && self.tool.is_some() {
+            self.way = Some(key.to_owned());
+            if !self.awaiting_selection {
+                self.choose_way(doc);
+            }
+        }
+    }
+
+    /// メニューで選んだ始め方の字を打つ。
+    fn choose_way(&mut self, doc: &mut Document) {
+        let Some(key) = self.way.take().filter(|_| self.tool.is_some()) else {
+            return;
+        };
+        if key.is_empty() {
+            self.is_resting = true;
+            self.handle_submission(Submission::Empty, doc);
+            return;
+        }
+        self.handle_submission(Submission::Text(key), doc);
+    }
+
+    /// 選択肢の `Enter` をボタンで押してから、マウスが動いていないか。メニューは図面に重なるので、閉じた所に
+    /// カーソルがあっても、指した所ではない。動いたら [`Self::stir`] を呼ぶこと。
+    #[must_use]
+    pub fn is_resting(&self) -> bool {
+        self.is_resting
+    }
+
+    /// 選択肢を押した後に、マウスが動いた。
+    pub fn stir(&mut self) {
+        self.is_resting = false;
+    }
+
+    /// プロンプトの選択肢を押した（画面下のボタンと、`Shift`+右クリックのメニュー。ADR-0091）。
+    /// **その字を打って `Enter` を押すのと同じ扱い**。
+    ///
+    /// 打ちかけの文字があれば、断って残す。選択肢を選んだ先の段階で使うつもりか、いまの段階の値の
+    /// つもりかは分からないので、捨てることも、決めることもしない（ADR-0086 の決定 6）。変換中の文字も
+    /// 読まない（ADR-0002）。
+    pub fn press_choice(&mut self, act: &options::Act, doc: &mut Document) {
+        if self.is_composing() {
+            self.cmdline
+                .error("変換中です。確定するか Esc で取り消してから押してください");
+            return;
+        }
+        match act {
+            // 打ちかけの文字があれば、右クリックと同じく、その文字で決まる。
+            options::Act::Enter => {
+                let typed = self.cmdline.is_half_typed();
+                self.pressed_text = typed.then(|| self.cmdline.input().to_owned());
+                self.is_resting = !typed;
+                self.cmdline.press_enter();
+            }
+            options::Act::Key(_) if self.cmdline.is_half_typed() => {
+                let text = self.cmdline.input();
+                self.cmdline.error(format!(
+                    "「{text}」が打ちかけです。Enter で決めるか、Esc で消してから選んでください"
+                ));
+            }
+            options::Act::Key(key) => {
+                self.cmdline.clear_input();
+                self.cmdline.dismiss_error();
+                self.handle_submission(Submission::Text(key.clone()), doc);
+            }
+        }
+    }
+
+    /// いまの段階の選択肢。何も実行していないか、文字を打っている間は空。
+    #[must_use]
+    pub fn choices(&self) -> Vec<options::Choice> {
+        if self.tool.is_none() || self.text_entry().is_some() {
+            return Vec::new();
+        }
+        let mut choices = options::choices(&self.prompt(), self.more_choices());
+        if self.enter_needs_cursor() {
+            choices.retain(|c| c.act != options::Act::Enter);
+        }
+        choices
+    }
+
+    /// 空の `Enter` が、図面の上のカーソルを要るか（[`Tool::enter_needs_cursor`]）。
+    #[must_use]
+    pub fn enter_needs_cursor(&self) -> bool {
+        let tool = self
+            .tool
+            .as_deref()
+            .filter(|_| !self.awaiting_selection && !self.aim.is_between());
+        tool.is_some_and(|t| t.enter_needs_cursor())
+    }
+
+    /// プロンプトに書ききれない選択肢（`Tool::option_hints`）。
+    #[must_use]
+    pub fn more_choices(&self) -> &'static [(&'static str, &'static str)] {
+        let tool = self.tool.as_deref().filter(|_| {
+            // ツールの段階のプロンプトを出していない間。
+            !self.awaiting_selection && !self.aim.is_between()
+        });
+        tool.map_or(&[], |t| t.option_hints())
     }
 
     /// 実行中のコマンドの名前（選択待ちを含む）。何も実行していなければ `None`。
@@ -1684,17 +2016,25 @@ impl Session {
         let settles = match input {
             StepInput::Point(_) => true,
             StepInput::Number(_) => self.tool.as_ref().is_some_and(|t| t.takes_distance()),
+            // 絞ったスナップの点で、図形の上の所を決めた（BREAK）。
+            StepInput::Entity { .. } => self.snap_once().is_some(),
             _ => false,
         };
         if matches!(input, StepInput::SelectionReady) {
             self.remember_selection();
         }
         let is_enter = matches!(input, StepInput::Enter);
+        let is_picked = matches!(input, StepInput::SelectionReady)
+            && self.tool.as_ref().is_some_and(|t| t.wants_selection());
         let was_raw = self.wants_raw_text();
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+        if is_picked && self.is_too_large {
+            // 選んだだけで決まるコマンド（EXPLODE など）。打ち直す値が無いので、続けても同じ理由で断られる。
+            self.end_tool();
+        }
         let first = self.tool.as_ref().and_then(|t| t.first_text());
         if let Some(text) = first.filter(|_| !was_raw) {
-            self.cmdline.fill_input(text);
+            self.cmdline.offer_text(text);
         }
     }
 
@@ -1719,8 +2059,14 @@ impl Session {
         // 選択待ちで届くのは `SelectionReady`（[`Self::finish_selection`]）だけ。ここで選択待ちが終わる。
         let was_selecting = std::mem::take(&mut self.awaiting_selection);
         let was_typing = before.is_typing();
+        let kept = tool.clone_box();
+        self.is_too_large = false;
 
-        let outcome = step(tool.as_mut(), &self.ctx(doc));
+        let mut ctx = self.ctx(doc);
+        if is_enter && self.is_resting {
+            ctx.cursor = None;
+        }
+        let outcome = step(tool.as_mut(), &ctx);
 
         let name = tool.name();
         if settles && !matches!(outcome, StepOutcome::Reject(_)) {
@@ -1762,6 +2108,10 @@ impl Session {
                 let groups = selection::groups_of(doc, &self.selection);
                 let crossed = selection::groups_of(doc, &self.crossed);
                 let applied = self.apply_and_tell(cmd, name, None, doc);
+                if applied {
+                    let drawn = doc.entities().iter().last().map(|(id, _)| id);
+                    self.drawn_from.extend(drawn.zip(tool.drawn_from()));
+                }
                 let note = tool.note_for_groups().filter(|_| applied);
                 if let Some(note) = note.filter(|_| !groups.is_empty()) {
                     self.select_members(&groups, &crossed, doc);
@@ -1770,6 +2120,11 @@ impl Session {
             }
             StepOutcome::ApplyAndTell(cmd, note) => {
                 self.apply_and_tell(cmd, name, Some(note), doc);
+            }
+            StepOutcome::ApplyRememberAndFinish(cmd, settings, note) => {
+                if self.apply_and_tell(cmd, name, Some(note), doc) {
+                    self.settings = settings;
+                }
             }
             StepOutcome::ApplyAndContinue(cmd) => {
                 self.apply_and_continue(cmd, tool, before, doc);
@@ -1856,6 +2211,10 @@ impl Session {
             StepOutcome::Finish if is_enter => self.finish_by_enter(before),
             StepOutcome::Finish => {}
         }
+        if self.is_too_large {
+            // 値を打ち直せるように、決める前の段階へ戻す。
+            self.tool = Some(kept);
+        }
         if self.tool.is_none() {
             self.end_tool();
         }
@@ -1900,7 +2259,7 @@ impl Session {
             self.tell_unseen(shown.note(doc));
         } else if before.is_typing() {
             tool = before.into_tool();
-        } else {
+        } else if !self.is_too_large {
             self.record_refused_step(before, tool.as_ref(), doc);
         }
         self.tool = Some(tool);
@@ -1971,6 +2330,11 @@ impl Session {
                 self.tell_dimensions(notes);
                 true
             }
+            Err(cad_core::CadError::TooLarge) => {
+                self.is_too_large = true;
+                self.cmdline.error(TOO_LARGE);
+                false
+            }
             Err(e) => {
                 // 「TRIM: 編集できません: …」と前置きを重ねない。
                 let why = match e {
@@ -1986,6 +2350,23 @@ impl Session {
     }
 
     // ---- キャンバスからの入力 ---------------------------------------------
+
+    /// 吸い付く前のカーソル位置を伝える。作図領域の外なら `None`。毎フレームとクリックのたびに、
+    /// [`Self::click_target`] より先に呼ぶ。
+    ///
+    /// 図形はこの位置で選ぶ。角や T 字に吸い付いた点では、集まる線がどれも同じ近さになり、描いた順で
+    /// 決まってしまう。
+    pub fn set_unsnapped(&mut self, unsnapped: Option<Point2>) {
+        self.unsnapped = unsnapped;
+        // 値を打っている間に基点が替わると、打った値が捨てられる。
+        let is_typing = self.cmdline.has_input()
+            || self.is_composing()
+            || self.cmdline.dimension_locks().is_some();
+        let is_free = !is_typing && !self.is_resting && self.aim.first().is_none();
+        if let (Some(tool), Some(cursor), true) = (self.tool.as_mut(), unsnapped, is_free) {
+            tool.follow(cursor);
+        }
+    }
 
     /// いまキャンバスをクリックしたら何として扱われるか。
     #[must_use]
@@ -2040,7 +2421,7 @@ impl Session {
                 None => ClickTarget::Point(model),
             },
             PickStage::Point => match self.shape_under(model, pick_tolerance, doc, picker) {
-                Some(id) => ClickTarget::Entity { id, at: model },
+                Some((id, at)) => ClickTarget::Entity { id, at },
                 None => ClickTarget::Point(model),
             },
             // グループの一員を選んだらグループ全体を対象にする（AutoCAD の既定）。
@@ -2057,22 +2438,24 @@ impl Session {
     /// 点か図形のどちらでもよい段階（[`Tool::takes_shapes`]）か。
     #[must_use]
     pub fn takes_shapes(&self) -> bool {
-        // 次の点の決め方を選んでいる間は、点を指すつもりでいる。
-        let aims = self.snap_once().is_some() || self.aim.is_between();
+        // 次の点の決め方を選んでいる間は、点を指すつもりでいる。ただし、どの図形かも要る段階なら、
+        // スナップの種類を絞っただけでは、図形を指すのをやめない。
+        let needs_shape = self.tool.as_deref().is_some_and(Tool::needs_shape);
+        let aims = self.aim.is_between() || (self.snap_once().is_some() && !needs_shape);
         let of_tool = |t: &dyn Tool| t.takes_shapes(self.typed_value());
         (self.wants_snap() || self.aims_at_region())
             && !aims
             && self.tool.as_deref().is_some_and(of_tool)
     }
 
-    /// 点を待っている段階で、図形として使うクリックなら、その図形。
+    /// 点を待っている段階で、図形として使うクリックなら、その図形と、指した位置（吸い付く前）。
     fn shape_under(
         &self,
         model: Point2,
         pick_tolerance: f64,
         doc: &Document,
         picker: &mut dyn Picker,
-    ) -> Option<EntityId> {
+    ) -> Option<(EntityId, Point2)> {
         if self.is_on_grid {
             return None;
         }
@@ -2080,13 +2463,21 @@ impl Session {
         if self.snapped.is_some_and(|kind| !tool.prefers_shape(kind)) {
             return None;
         }
+        let at = self.unsnapped.unwrap_or(model);
+        // 吸い付く距離は拾う距離より長い。吸い付いた図形には届かせる。
+        let reach = if self.snapped.is_some() {
+            pick_tolerance.max(at.dist(model) + len_tolerance(at.x, at.y))
+        } else {
+            pick_tolerance
+        };
         let ctx = self.ctx(doc);
-        let usable = |entity: &Entity| tool.takes_shape(entity, model, &ctx);
-        let free = picker.pick_usable(doc, model, pick_tolerance, &usable);
-        free.or_else(|| {
+        let usable = |entity: &Entity| tool.takes_shape(entity, at, &ctx);
+        let free = picker.pick_usable(doc, at, reach, &usable);
+        let picked = free.or_else(|| {
             let is_wanted = tool.locked_shapes() == LockedShapes::Also;
-            is_wanted.then(|| picker.pick_usable_locked(doc, model, pick_tolerance, &usable))?
-        })
+            is_wanted.then(|| picker.pick_usable_locked(doc, at, reach, &usable))?
+        });
+        picked.map(|id| (id, at))
     }
 
     /// `target`（[`Self::click_target`] の結果）をクリックしたら図面がどう変わるか
@@ -2107,11 +2498,21 @@ impl Session {
         doc: &Document,
         boundaries: &mut Boundaries,
     ) -> Result<Option<EntityPreview>, String> {
+        let is_region = matches!(target, ClickTarget::Point(_)) && self.aims_at_region();
+        if is_region || matches!(target, ClickTarget::Entity { .. }) {
+            if let Some(why) = self.typed_refusal() {
+                return Err(why);
+            }
+        }
         let (ClickTarget::Entity { id, at }, Some(tool)) = (target, &self.tool) else {
             return Ok(None);
         };
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
-        tool.entity_preview(*id, *at, &mut ctx)
+        let shown = tool.entity_preview(*id, *at, &mut ctx)?;
+        if let Some(change) = &shown {
+            check_range(change.added.iter().chain(&change.made), doc)?;
+        }
+        Ok(shown)
     }
 
     /// いまなぞり終えたら図面がどう変わるか。`picked` は、横切った図形と、それぞれの横切った所。
@@ -2121,6 +2522,9 @@ impl Session {
         doc: &Document,
         boundaries: &mut Boundaries,
     ) -> Option<EntityPreview> {
+        if self.typed_refusal().is_some() {
+            return None;
+        }
         let mut ctx = PreviewCtx::new(self.ctx(doc), boundaries);
         self.tool.as_ref()?.trace_preview(picked, &mut ctx)
     }
@@ -2132,9 +2536,21 @@ impl Session {
             && self.tool.as_ref().is_some_and(|t| t.wants_trace())
     }
 
+    /// 実行中のツールが、左ドラッグを、囲んだ図形の指定として受け取るか。
+    #[must_use]
+    pub fn wants_window(&self) -> bool {
+        matches!(self.pick_stage(), PickStage::Entity(_))
+            && self.tool.as_ref().is_some_and(|t| t.wants_window())
+    }
+
     /// なぞり終えた。`picked` は、横切った図形と、それぞれの横切った所。
     pub fn handle_trace(&mut self, picked: Vec<Picked>, shift: bool, doc: &mut Document) {
         self.shift = shift;
+        self.cmdline.drop_blank_input();
+        if let Some(why) = self.typed_refusal() {
+            self.cmdline.error(why);
+            return;
+        }
         self.advance(false, false, |tool, ctx| tool.trace(picked, ctx), doc);
     }
 
@@ -2151,10 +2567,19 @@ impl Session {
     ) {
         self.forget_stale_windows();
         self.shift = shift;
+        self.cmdline.drop_blank_input();
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
             ClickTarget::Point(p) => self.point_clicked(p, doc),
-            ClickTarget::Entity { id, at } => self.feed_tool(StepInput::Entity { id, at }, doc),
+            ClickTarget::Entity { id, at } => {
+                if let Some(why) = self.typed_refusal() {
+                    self.cmdline.error(why);
+                } else if self.cmdline.has_input() && self.click_confirms_typed() {
+                    self.settle_typed(at, doc);
+                } else {
+                    self.feed_tool(StepInput::Entity { id, at }, doc);
+                }
+            }
             ClickTarget::Nothing => {
                 if !shift && !self.awaiting_selection {
                     self.drop_selection();
@@ -2175,54 +2600,73 @@ impl Session {
         }
     }
 
-    /// 点を待っている段階のクリック。数値を打ちかけていれば、見えている仮の形のとおり、その数値で
-    /// 確定する（[`Tool::click_confirms_typed`]）。読めない文字なら、`Enter` と同じように断る。
+    /// 点を待っている段階のクリック。打ちかけの文字があれば、見えている仮の形のとおり、その値で確定する
+    /// （[`Self::settle_typed`]）。
     fn point_clicked(&mut self, p: Point2, doc: &mut Document) {
         if self.text_entry().is_some() {
             self.clicked_outside_entry(p, doc);
             return;
         }
-        let confirms = |tool: &dyn Tool| tool.click_confirms_typed();
+        // 変換中の文字は読まない（ADR-0002）。値で決める段階のほかは、クリックした位置をそのまま使う。
+        let is_read = !self.cmdline.is_composing() || self.click_confirms_typed();
+        if self.cmdline.has_input() && is_read && self.settles_typed() {
+            self.settle_typed(p, doc);
+            return;
+        }
         // `Tab` で固定した距離。入力欄は空になっている。
         let locked = self.typed_value().filter(|_| {
-            self.takes_distance()
-                && !self.cmdline.has_input()
-                && !self.aim.is_between()
-                && self.tool.as_deref().is_some_and(confirms)
+            self.takes_distance() && !self.cmdline.has_input() && self.click_confirms_typed()
         });
         if let Some(distance) = locked {
             self.feed_tool(StepInput::Number(distance), doc);
             return;
         }
-        if !self.cmdline.has_input()
-            || self.aim.is_between()
-            || !self.tool.as_deref().is_some_and(confirms)
-        {
-            // 2 点の中点の 1 つ目は、まだツールへ渡る点ではない。
-            let refusal = self.tool.as_ref().and_then(|t| {
-                let is_first = self.aim.is_between() && self.aim.first().is_none();
-                (!is_first).then(|| t.click_refusal(self.aimed(p), &self.ctx(doc)))?
-            });
-            if let Some(why) = refusal {
-                self.cmdline.error(why);
-                return;
-            }
-            self.feed_tool(StepInput::Point(p), doc);
+        // 2 点の中点の 1 つ目は、まだツールへ渡る点ではない。
+        let refusal = self.tool.as_ref().and_then(|t| {
+            let is_first = self.aim.is_between() && self.aim.first().is_none();
+            (!is_first).then(|| t.click_refusal(self.aimed(p), &self.ctx(doc)))?
+        });
+        if let Some(why) = refusal {
+            self.cmdline.error(why);
             return;
         }
+        self.feed_tool(StepInput::Point(p), doc);
+    }
+
+    /// 打ちかけの文字があるときのクリック。`p` は、打ちかけの長さや幅に従わせた後の点（[`Self::constrain`]）。
+    ///
+    /// - 寸法入力の数値 … `p` に決める（`Enter` と同じ点）
+    /// - 値を聞く段階（[`Self::click_confirms_typed`]）… その値に決める
+    /// - ほか（座標・途中の式など）… 断る。座標の点は仮の形に見えていないので、クリックでは決めない
+    fn settle_typed(&mut self, p: Point2, doc: &mut Document) {
         if self.cmdline.is_composing() {
             self.cmdline
                 .error("変換中です。確定するか Esc で取り消してからクリックしてください");
             return;
         }
+        let text = self.cmdline.input().to_owned();
+        let is_number = matches!(dimension::classify(&text), dimension::BufferKind::Number(_));
+        if let Some(values) = self.dimension_values().filter(|_| is_number) {
+            let described = self.dimension_kind().describe(values);
+            self.cmdline
+                .push_line(LineKind::Input, format!("> {described}"));
+            self.cmdline.use_dimension_input();
+            self.feed_tool(StepInput::Point(p), doc);
+            return;
+        }
+        if !self.click_confirms_typed() || coord::looks_like_point(&text) {
+            self.cmdline.error(self.why_typed_blocks());
+            return;
+        }
         let number = self.cmdline.typed_number();
         let text = self.cmdline.take_input();
         self.cmdline.push_line(LineKind::Input, format!("> {text}"));
-        if self.settle_sum(&text, None) == Sum::Refused {
+        let Some(number) = number else {
+            self.handle_text(&text, doc);
             return;
-        }
-        let input = number.map_or(StepInput::Word(text), StepInput::Number);
-        self.feed_tool(input, doc);
+        };
+        self.settle_sum(&text, None);
+        self.feed_tool(StepInput::Number(number), doc);
     }
 
     /// 選択が空なら、交差窓の記録も捨てる（Issue #139）。
@@ -2251,6 +2695,15 @@ impl Session {
         }
     }
 
+    /// `ids` それぞれに [`Self::select_whole`] をするのと同じ。
+    fn select_all_whole(&mut self, mut ids: Vec<EntityId>) {
+        ids.retain(|id| !self.selection.contains(*id));
+        if !self.crossed.is_empty() {
+            ids.iter().for_each(|id| self.crossed.remove(*id));
+        }
+        self.selection.extend(ids);
+    }
+
     /// `model` を右クリックしてメニューを出す前に、選択を合わせる（ADR-0052）。
     ///
     /// 図形の上で、それが選択に入っていなければ、選択をその図形（グループならグループ全体）に
@@ -2268,6 +2721,7 @@ impl Session {
     ) {
         self.menu_layer = None;
         self.menu_away = false;
+        self.menu_path = shape_menu::PointedPath::find(self, model, pick_tolerance, doc, picker);
         let Some(id) = picker.pick(doc, model, pick_tolerance) else {
             self.menu_away = !self.selection.is_empty();
             if self.selection.is_empty() {
@@ -2405,15 +2859,17 @@ impl Session {
         let before = self.checkpoint(doc);
         let mut selected = 0;
         let mut outside_edit = 0;
+        let mut whole = Vec::new();
         for id in selection::selectable_ids(doc) {
             if self.editing.as_ref().is_none_or(|e| e.contains(id)) {
-                self.select_whole(id);
+                whole.push(id);
                 selected += 1;
             } else {
                 self.selection.remove(id);
                 outside_edit += 1;
             }
         }
+        self.select_all_whole(whole);
         self.record_selecting(before, false, doc);
         let excluded = doc.entities().len().saturating_sub(selected + outside_edit);
         self.cmdline
@@ -2484,6 +2940,8 @@ impl Session {
     }
 
     /// キャンバス上で矩形ドラッグによる選択が行われた。
+    ///
+    /// ツールが囲んだ図形を待っていれば（[`Self::wants_window`]）、選択は変えずにツールへ渡す。
     pub fn handle_rect_select(
         &mut self,
         rect: Aabb,
@@ -2491,6 +2949,16 @@ impl Session {
         shift: bool,
         doc: &mut Document,
     ) {
+        if self.wants_window() {
+            self.cmdline.drop_blank_input();
+            if let Some(why) = self.typed_refusal() {
+                self.cmdline.error(why);
+                return;
+            }
+            let hits = selection::pick_in_rect(doc, rect, mode);
+            self.advance(false, false, |tool, ctx| tool.window(&hits, ctx), doc);
+            return;
+        }
         if self.wants_point() {
             return;
         }
@@ -2498,17 +2966,16 @@ impl Session {
         let before = self.checkpoint(doc);
         let hits = selection::pick_in_rect(doc, rect, mode);
         let hit_any = !hits.is_empty();
-        for id in hits {
-            for member in selection::expand_to_group(doc, id) {
-                if shift {
-                    self.selection.remove(member);
-                } else if mode == WindowMode::Crossing {
-                    self.selection.insert(member);
-                    self.crossed.insert(member);
-                } else {
-                    self.select_whole(member);
-                }
+        let members = selection::expand_all_to_groups(doc, &hits);
+        if shift {
+            for member in members {
+                self.selection.remove(member);
             }
+        } else if mode == WindowMode::Crossing {
+            self.selection.extend(members.iter().copied());
+            self.crossed.extend(members);
+        } else {
+            self.select_all_whole(members);
         }
 
         // STRETCH が使う範囲。交差選択のときだけ、追加選択の場合だけ覚える。
@@ -2534,6 +3001,7 @@ impl Session {
             .info(format!("{} 個のオブジェクトを選択", self.selection.len()));
         // 選択待ちは、ツールへ渡す `feed_tool` が終わらせる（1 手戻ると選択待ちに戻る）。
         self.feed_tool(StepInput::SelectionReady, doc);
+        self.choose_way(doc);
     }
 }
 
@@ -2586,10 +3054,25 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
 mod calc_tests;
 
 #[cfg(test)]
+mod align_tests;
+
+#[cfg(test)]
+mod array_tests;
+
+#[cfg(test)]
+mod match_tests;
+
+#[cfg(test)]
 mod corner_tests;
 
 #[cfg(test)]
+mod reference_tests;
+
+#[cfg(test)]
 mod draw_arc_tests;
+
+#[cfg(test)]
+mod draw_ways_tests;
 
 #[cfg(test)]
 mod edit_history_tests;
@@ -2604,7 +3087,16 @@ mod empty_enter_tests;
 mod grip_tests;
 
 #[cfg(test)]
-mod hint_tests;
+pub(crate) mod hint_tests;
+
+#[cfg(test)]
+mod join_tests;
+
+#[cfg(test)]
+mod break_tests;
+
+#[cfg(test)]
+mod lengthen_tests;
 
 #[cfg(test)]
 mod layers_tests;
@@ -2613,7 +3105,10 @@ mod layers_tests;
 mod select_all_tests;
 
 #[cfg(test)]
-mod step_back_tests;
+mod huge_tests;
+
+#[cfg(test)]
+pub(crate) mod step_back_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5843,7 +6338,7 @@ mod dimension_tests {
             s.cancel();
             feed(&mut s, &mut doc, cmd);
             feed(&mut s, &mut doc, first);
-            let expected = (cmd == "PL").then(|| p(1.0, 1.0));
+            let expected = matches!(cmd, "PL" | "REC").then(|| p(1.0, 1.0));
             assert_eq!(s.dimension_base(), expected, "{cmd}");
         }
     }
@@ -6075,10 +6570,10 @@ mod dimension_tests {
         );
 
         s.cancel();
-        feed(&mut s, &mut doc, "REC");
+        feed(&mut s, &mut doc, "A");
         feed(&mut s, &mut doc, "0,0");
         feed(&mut s, &mut doc, "100");
-        assert!(doc.entities().is_empty(), "RECTANGLE は数値を点にしない");
+        assert!(doc.entities().is_empty(), "ARC の通過点は数値で決まらない");
         assert!(last_error(&s).is_some_and(|e| e.contains("点を指定")));
     }
 }
@@ -6238,7 +6733,7 @@ mod ui_start_tests {
         }
     }
 
-    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と、一覧の窓と、
+    /// 中断しないものは「パネルを開閉するだけ」の 3 つと、レイヤの全表示と、コピーと、保存の 2 つと、印刷と書き出しと、一覧の窓と、
     /// 実行中のコマンドの手を相手にする UNDO / REDO（ADR-0052）だけ。
     #[test]
     fn only_panel_toggles_saves_and_undo_keep_the_running_command() {
@@ -6260,6 +6755,7 @@ mod ui_start_tests {
                 "SAVE",
                 "SAVEAS",
                 "PRINT",
+                "EXPORT",
                 "HELP"
             ]
         );

@@ -62,11 +62,15 @@ fn drawing_with_a_part() -> (Harness<'static, CadApp>, EntityId) {
 /// `from` から描いてある線の色。描いていなければ `None`。
 fn drawn(h: &Harness<'_, CadApp>, from: Point2) -> Option<egui::Color32> {
     let from = h.state().viewport.model_to_screen(from);
-    let color = |clipped: &egui::epaint::ClippedShape| match clipped.shape {
-        egui::Shape::LineSegment { points, stroke } if points[0].distance(from) < 1.0 => {
-            Some(stroke.color)
-        }
-        _ => None,
+    // 図面の線は、1 つの三角形のかたまりになっている。縁の頂点は透けている。
+    let color = |clipped: &egui::epaint::ClippedShape| {
+        let egui::Shape::Mesh(mesh) = &clipped.shape else {
+            return None;
+        };
+        let mut corners = mesh.vertices.iter();
+        let is_at_the_end =
+            |v: &&egui::epaint::Vertex| v.pos.distance(from) < 1.0 && v.color.is_opaque();
+        corners.find(is_at_the_end).map(|v| v.color)
     };
     h.output().shapes.iter().find_map(color)
 }

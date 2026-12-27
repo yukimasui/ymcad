@@ -57,7 +57,7 @@ use crate::file_dialog::{
     unavailable_message, DialogBackend, DialogReply, DialogRequest, Filters, RfdDialogs,
 };
 use crate::notice::Notice;
-use crate::print::{Decision, PrintDesk, PrintSettings};
+use crate::print::{Decision, FileKind, PrintDesk, PrintSettings, Purpose};
 use crate::shortcuts;
 use crate::unseen;
 
@@ -70,9 +70,6 @@ const DXF_EXTENSION: &str = "dxf";
 
 /// ネイティブ形式の拡張子。
 const NATIVE_EXTENSION: &str = native::EXTENSION;
-
-/// PDF の拡張子。
-const PDF_EXTENSION: &str = "pdf";
 
 /// いまの場所に保存できなかったときに、次にすること。
 const SAVE_ELSEWHERE: &str = "別の名前で保存してください（Ctrl+Shift+S）";
@@ -144,6 +141,8 @@ pub enum FileAction {
     SaveAs,
     /// 印刷の窓を開く。
     Print,
+    /// 印刷と同じ窓を、書き出し（PDF・SVG・PNG）のために開く。
+    Export,
     /// アプリを終了する。
     Quit,
 }
@@ -164,6 +163,7 @@ impl FileAction {
             Self::Save => "SAVE",
             Self::SaveAs => "SAVEAS",
             Self::Print => "PRINT",
+            Self::Export => "EXPORT",
             Self::Quit => "QUIT",
         }
     }
@@ -186,6 +186,7 @@ impl PendingAction {
             Self::Run(FileAction::Open) => "開く図面を選びます",
             Self::Run(FileAction::Save | FileAction::SaveAs) => "保存します",
             Self::Run(FileAction::Print) => "印刷します",
+            Self::Run(FileAction::Export) => "書き出します",
             Self::Run(FileAction::Quit) => "終了します",
             Self::OpenPath(path) => {
                 return format!("このあと、「{}」を開きます。", name_of(path));
@@ -228,8 +229,8 @@ enum DialogPurpose {
         /// 保存できた後に続ける操作。
         then: Option<PendingAction>,
     },
-    /// 選んだ名前の PDF を書く。
-    SavePdf,
+    /// 選んだ名前で、PDF・SVG・PNG を書く。
+    Export(FileKind),
 }
 
 /// 開いているファイルダイアログ。
@@ -258,8 +259,8 @@ enum About {
         overwrite: Overwrite,
         next: Option<PendingAction>,
     },
-    /// もうある `path` を、PDF で置き換えてよいか。
-    Pdf { path: PathBuf },
+    /// もうある `path` を、書き出したもので置き換えてよいか。
+    Export { path: PathBuf, kind: FileKind },
 }
 
 /// ファイル操作の状態。
@@ -286,8 +287,8 @@ pub struct FileOps {
     autosaves: Option<autosave::Place>,
     /// 印刷の窓と、裏で動いている印刷（Issue #128）。
     print: PrintDesk,
-    /// 名前の決まった PDF。次に印刷の窓を描くところで書き始める。
-    pdf_path: Option<PathBuf>,
+    /// 書き出すファイルの、決まった名前。次に印刷の窓を描くところで書き始める。
+    export_path: Option<PathBuf>,
 }
 
 impl Default for FileOps {
@@ -321,7 +322,7 @@ impl FileOps {
             reopened: None,
             autosaves: None,
             print: PrintDesk::default(),
-            pdf_path: None,
+            export_path: None,
         }
     }
 
@@ -358,26 +359,32 @@ impl FileOps {
         &mut self.print
     }
 
-    /// 印刷の設定。
+    /// `purpose` の設定。
     #[must_use]
-    pub fn print_settings(&self) -> PrintSettings {
-        self.print.settings()
+    pub fn print_settings(&self, purpose: Purpose) -> PrintSettings {
+        self.print.settings(purpose)
     }
 
-    /// 印刷の窓を開く。`view` はいまの作図領域、`can_pick` は、図面の上で範囲を選べるか。
-    pub fn open_print(&mut self, doc: &Document, view: Aabb, can_pick: bool) -> FileOutcome {
+    /// 印刷の窓を `purpose` のために開く。`view` はいまの作図領域、`can_pick` は、図面の上で範囲を選べるか。
+    pub fn open_print(
+        &mut self,
+        purpose: Purpose,
+        doc: &Document,
+        view: Aabb,
+        can_pick: bool,
+    ) -> FileOutcome {
         if self.is_modal() {
             return FileOutcome::Nothing;
         }
-        match self.print.open(doc, view, can_pick) {
+        match self.print.open(purpose, doc, view, can_pick) {
             Ok(()) => FileOutcome::Nothing,
             Err(why) => FileOutcome::Failed(why),
         }
     }
 
-    /// 印刷の窓を描き、終わった印刷・PDF の保存を知らせる。
+    /// 印刷の窓を描き、終わった印刷・書き出しを知らせる。
     ///
-    /// PDF の名前を決めている間は、窓を描かない。やめたら、同じ設定の窓に戻る。
+    /// ファイルの名前を決めている間は、窓を描かない。やめたら、同じ設定の窓に戻る。
     pub fn show_print(&mut self, ctx: &egui::Context, doc: &Document) -> FileOutcome {
         if let Some(done) = self.print.finished() {
             // 続けて終わったものは、次のフレームで知らせる。
@@ -387,15 +394,14 @@ impl FileOps {
         if self.is_confirming() || self.is_choosing_file() || self.recovery.is_some() {
             return FileOutcome::Nothing;
         }
-        if let Some(path) = self.pdf_path.take() {
-            self.print.save_pdf(ctx, path, doc);
-            return FileOutcome::Nothing;
+        if let Some(path) = self.export_path.take() {
+            let started = self.print.save(ctx, path, doc);
+            return started.map_or(FileOutcome::Nothing, FileOutcome::Ok);
         }
         match self.print.show(ctx, doc) {
             Some(Decision::PickArea) => FileOutcome::PickPrintArea,
-            Some(Decision::NamePdf) => {
-                let suggested = pdf_name(doc);
-                self.start_dialog(DialogPurpose::SavePdf, DialogRequest::SavePdf { suggested });
+            Some(Decision::Name(kind)) => {
+                self.choose_export_name(kind, export_name(doc, kind));
                 FileOutcome::Nothing
             }
             Some(Decision::Started(notice)) => FileOutcome::Ok(notice),
@@ -610,8 +616,8 @@ impl FileOps {
         self.question = Some(Question { about, window });
     }
 
-    /// もうある `path` を、PDF で置き換えてよいか聞く。
-    fn ask_to_replace_pdf(&mut self, path: PathBuf) {
+    /// もうある `path` を、書き出したもので置き換えてよいか聞く。
+    fn ask_to_replace(&mut self, path: PathBuf, kind: FileKind) {
         let window = Confirm {
             title: format!("「{}」はもうあります", name_of(&path)),
             lines: vec!["置き換えると、いまの中身は元に戻せません。".to_owned()],
@@ -619,7 +625,7 @@ impl FileOps {
             safe: "別の名前にする",
             lossy: "置き換える",
         };
-        let about = About::Pdf { path };
+        let about = About::Export { path, kind };
         self.question = Some(Question { about, window });
     }
 
@@ -712,13 +718,13 @@ impl FileOps {
                     .flatten();
                 self.save_to(named, agreed, then, doc, editing)
             }
-            DialogPurpose::SavePdf => {
-                let named = with_pdf_extension(&path);
+            DialogPurpose::Export(kind) => {
+                let named = with_export_extension(&path, kind);
                 // 選んだ名前のままなら、置き換えてよいかは OS のダイアログがもう聞いている。
                 if named != path && named.try_exists().unwrap_or(false) {
-                    self.ask_to_replace_pdf(named);
+                    self.ask_to_replace(named, kind);
                 } else {
-                    self.pdf_path = Some(named);
+                    self.export_path = Some(named);
                 }
                 FileOutcome::Nothing
             }
@@ -729,6 +735,12 @@ impl FileOps {
     fn choose_name(&mut self, suggested: PathBuf, then: Option<PendingAction>) {
         let request = DialogRequest::Save { suggested };
         self.start_dialog(DialogPurpose::SaveAs { then }, request);
+    }
+
+    /// 書き出すファイルの名前を決めるダイアログを頼む。
+    fn choose_export_name(&mut self, kind: FileKind, suggested: PathBuf) {
+        let request = DialogRequest::Export { kind, suggested };
+        self.start_dialog(DialogPurpose::Export(kind), request);
     }
 
     /// ファイルダイアログを頼む。実際に開くのは [`Self::launch`]。
@@ -892,13 +904,12 @@ impl FileOps {
                 },
                 Answer::Lossy,
             ) => self.save_to(path, Some(overwrite), next, doc, editing),
-            (About::Pdf { path }, Answer::Safe) => {
-                let suggested = path;
-                self.start_dialog(DialogPurpose::SavePdf, DialogRequest::SavePdf { suggested });
+            (About::Export { path, kind }, Answer::Safe) => {
+                self.choose_export_name(kind, path);
                 FileOutcome::Nothing
             }
-            (About::Pdf { path }, Answer::Lossy) => {
-                self.pdf_path = Some(path);
+            (About::Export { path, .. }, Answer::Lossy) => {
+                self.export_path = Some(path);
                 FileOutcome::Nothing
             }
         }
@@ -928,34 +939,39 @@ impl FileOps {
                 FileOutcome::Nothing
             }
             // 作図領域が要るので、[`Self::open_print`] で開く。
-            FileAction::Print => FileOutcome::Nothing,
+            FileAction::Print | FileAction::Export => FileOutcome::Nothing,
             FileAction::Quit => FileOutcome::Quit,
         }
     }
 }
 
-/// PDF に保存するダイアログに、最初に入れておく名前。図面と同じ場所の、図面と同じ名前。
-fn pdf_name(doc: &Document) -> PathBuf {
+/// 書き出すダイアログに、最初に入れておく名前。図面と同じ場所の、図面と同じ名前。
+fn export_name(doc: &Document, kind: FileKind) -> PathBuf {
     let Some(path) = doc.path() else {
-        return PathBuf::from(format!("drawing.{PDF_EXTENSION}"));
+        return PathBuf::from(format!("drawing.{}", kind.extension()));
     };
     let stem = if is_drawing(path) {
         path.with_extension("")
     } else {
         path.to_path_buf()
     };
-    with_pdf_extension(&stem)
+    with_extension_added(&stem, kind)
 }
 
-/// `.pdf` で終わらなければ、後ろに足す。「平面図.ymc」と打っても、図面には上書きしない。
-fn with_pdf_extension(path: &Path) -> PathBuf {
-    let is_pdf = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case(PDF_EXTENSION);
-    if path.extension().is_some_and(is_pdf) {
-        return path.to_path_buf();
+/// 書き出せる拡張子（`.pdf`・`.svg`・`.png`）で終わらなければ、選んである形のものを後ろに足す。
+/// 「平面図.ymc」と打っても、図面には上書きしない。PNG を選んで「図.svg」と打てば SVG になる。
+fn with_export_extension(path: &Path, kind: FileKind) -> PathBuf {
+    if FileKind::of(path).is_some() {
+        path.to_path_buf()
+    } else {
+        with_extension_added(path, kind)
     }
+}
+
+fn with_extension_added(path: &Path, kind: FileKind) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".");
-    name.push(PDF_EXTENSION);
+    name.push(kind.extension());
     PathBuf::from(name)
 }
 

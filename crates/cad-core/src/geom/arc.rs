@@ -278,10 +278,10 @@ fn le_angle(a: f64, b: f64) -> bool {
 /// `sweep` 全体を弧長誤差 `max_sagitta` 以下で近似するために必要な分割数を求める。
 ///
 /// サジッタの式 `s = r * (1 - cos(θ/2))` を満たす最小の分割数を、
-/// 下限 [`MIN_TESS_SEGMENTS`] から上限 [`MAX_TESS_SEGMENTS`] までの二分探索で探す
-/// （閉形式の `ceil` 計算では `f64` → 整数の丸め込みキャストが避けられないため、
-/// 整数の範囲を狭めていくことで代替している。サジッタは分割数について単調に減るので、
-/// 1 ずつ増やして探すのと同じ答えになる）。
+/// 下限 [`MIN_TESS_SEGMENTS`] から上限 [`MAX_TESS_SEGMENTS`] までの間で、倍々に増やして行き過ぎてから
+/// 二分探索で探す（引いて見た小さな弧は、はじめの 1 回で決まる）。閉形式の `ceil` 計算では
+/// `f64` → 整数の丸め込みキャストが避けられないため、整数の範囲を狭めていくことで代替している。
+/// サジッタは分割数について単調に減るので、1 ずつ増やして探すのと同じ答えになる。
 ///
 /// 描画のたびに図形 1 つずつ呼ばれる。1 ずつ増やすと分割数と同じ回数の `cos` が要り、
 /// 円が 1 万個ある図面ではこれだけで描画の時間が目に見えて増える。
@@ -291,7 +291,11 @@ pub(super) fn tessellation_segment_count(radius: f64, sweep: f64, max_sagitta: f
         let sagitta = radius * (1.0 - (seg_angle * 0.5).cos());
         !gt_len(sagitta, max_sagitta)
     };
-    let (mut lo, mut hi) = (MIN_TESS_SEGMENTS, MAX_TESS_SEGMENTS);
+    let (mut lo, mut hi) = (MIN_TESS_SEGMENTS, MIN_TESS_SEGMENTS);
+    while hi < MAX_TESS_SEGMENTS && !is_fine_enough(hi) {
+        lo = hi + 1;
+        hi = (2 * hi).min(MAX_TESS_SEGMENTS);
+    }
     while lo < hi {
         let mid = lo.midpoint(hi);
         if is_fine_enough(mid) {

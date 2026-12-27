@@ -7,6 +7,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 
 use super::dimension::clip_convex;
+use super::ink::Ink;
 use super::{draw_clipped_segment, draw_polyline, PREVIEW_COLOR, REMOVED_COLOR, SELECTED_COLOR};
 use crate::enclosed::TintKind;
 use crate::hatch_patterns::HatchPattern;
@@ -217,7 +218,7 @@ fn is_fine(hatch: &Hatch, vp: &Viewport) -> bool {
 
 /// 塗り 1 つを描く。`part` は、同じ図形の中の何番目の塗りか。
 pub(super) fn draw_cached(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     shapes: &mut HatchShapes,
     key: (EntityId, usize),
@@ -232,7 +233,7 @@ pub(super) fn draw_cached(
 /// 覚えるのは 1 つだけ。HATCH の仮の塗りのように止まっているものは 1 つで、いくつも動かしている間は、
 /// どれも毎フレーム変わる。
 pub(super) fn draw_loose(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     shapes: &mut HatchShapes,
     hatch: &Hatch,
@@ -326,12 +327,21 @@ pub fn draw_tint(painter: &egui::Painter, vp: &Viewport, tint: &Tint, kind: Tint
 
 /// 線が届いていない所に印を付ける。狭いすき間も見つけられるように、すき間より大きな丸で囲む。
 pub fn draw_gap(painter: &egui::Painter, vp: &Viewport, gap: &Gap) {
+    draw_gap_in(painter, vp, gap, REMOVED_COLOR);
+}
+
+/// 離れていた端のうち、決めたら埋まる所の印。できあがる線と同じ琥珀色。
+pub fn draw_bridged_gap(painter: &egui::Painter, vp: &Viewport, gap: &Gap) {
+    draw_gap_in(painter, vp, gap, PREVIEW_COLOR);
+}
+
+fn draw_gap_in(painter: &egui::Painter, vp: &Viewport, gap: &Gap, color: egui::Color32) {
     // 画面のはるか外の座標を egui に渡さない。
     let Some(shown) = Line::new(gap.from, gap.to).clip_to(view_of(vp)) else {
         return;
     };
     let (a, b) = (vp.model_to_screen(shown.a), vp.model_to_screen(shown.b));
-    let stroke = egui::Stroke::new(GAP_STROKE_PX, REMOVED_COLOR);
+    let stroke = egui::Stroke::new(GAP_STROKE_PX, color);
     painter.line_segment([a, b], stroke);
     let radius = a.distance(b) / 2.0 + GAP_MARGIN_PX;
     painter.circle_stroke(a.lerp(b, 0.5), radius, stroke);
@@ -362,19 +372,14 @@ pub fn draw_hatch_sample(
 }
 
 /// 塗りの輪だけを描く（縁取り・選択の印）。
-pub(super) fn draw_outline(
-    painter: &egui::Painter,
-    vp: &Viewport,
-    hatch: &Hatch,
-    stroke: egui::Stroke,
-) {
+pub(super) fn draw_outline(painter: &impl Ink, vp: &Viewport, hatch: &Hatch, stroke: egui::Stroke) {
     for l in &hatch.loops {
         draw_polyline(painter, vp, l, stroke, LineType::Continuous);
     }
 }
 
 fn draw_built(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     hatch: &Hatch,
     built: &Built,
@@ -412,7 +417,7 @@ fn draw_built(
 }
 
 fn draw_pieces(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     pieces: &[Trapezoid],
     view: Aabb,

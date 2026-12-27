@@ -23,7 +23,7 @@ pub const MIXED: &str = "（複数）";
 const VALUE_NOTE: &str = "<> の所に測った値が入る（例: 4-<>）。空なら値だけ";
 
 /// 欄に出す中身。中身の無い図形なら `None`。寸法で空なのは、測った値をそのまま出すもの。
-fn content(geom: &Geometry) -> Option<&str> {
+pub fn content(geom: &Geometry) -> Option<&str> {
     match geom {
         Geometry::Text(t) => Some(&t.content),
         Geometry::Dimension(d) => Some(d.text.as_deref().unwrap_or_default()),

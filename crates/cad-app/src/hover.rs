@@ -6,16 +6,14 @@
 //!
 //! # 空間インデックス
 //!
-//! ピック用の [`SpatialIndex`] を `Document::revision()` をキーにここで持つ（ADR-0011）。
-//! スナップ（`snap::SnapState`）の索引は共有しない。スナップは点の入力待ちでしか更新されず、
-//! ホバーは待機中にも要るので、片方の都合で作り直しの時期が決まると取り違えが起きる。
-//! 1 万図形でも作り直しはミリ秒の桁なので、2 つ持っても困らない。
+//! 索引は [`NearbyIndex`]（`Document::revision()` がキー）で、スナップ（`snap::SnapState`）と同じ 1 つを
+//! 使う。10 万図形では作り直しに数十ミリ秒掛かるため（ADR-0089）。
 //!
 //! # 結果プレビュー（段階 2、ADR-0043）
 //!
 //! 図形を指す段階では、強調する図形をクリックしたら図面がどう変わるか（TRIM で消える部分、
 //! EXTEND で伸びる部分）も求める（`Session::entity_preview`）。相手の一覧のキャッシュ
-//! （[`Boundaries`]）もここに持つので、図面を入れ替えたとき（`Hover::new()` で作り直す）に
+//! （[`Boundaries`]）もここに持つので、図面を入れ替えたとき（`Hover::sharing` で作り直す）に
 //! 索引と一緒に捨てられる。
 //!
 //! # グリップ（Issue #30、ADR-0045）
@@ -27,10 +25,10 @@
 //! 計算し直す）。
 
 use cad_core::geom::{Aabb, Point2};
-use cad_core::snap::SpatialIndex;
 use cad_core::{Document, Entity, EntityId};
 
 use crate::grips::GripGroup;
+use crate::nearby::NearbyIndex;
 use crate::selection::{self, Picker};
 use crate::session::{ClickTarget, PickStage, Session};
 use crate::tools::entity_preview::Boundaries;
@@ -42,38 +40,22 @@ use crate::trace::Trace;
 /// 採点は [`selection::pick_among`] なので、全走査（[`selection::pick_at`]）と同じ結果になる。
 #[derive(Debug, Default)]
 pub struct PickIndex {
-    index: SpatialIndex,
-    /// インデックスを作ったときの図面の版番号。
-    revision: u64,
-    /// インデックスがまだ一度も作られていないか。
-    valid: bool,
+    nearby: NearbyIndex,
 }
 
 impl PickIndex {
-    /// 版が変わっていれば作り直す。
-    fn refresh(&mut self, doc: &Document) {
-        if self.valid && self.revision == doc.revision() {
-            return;
-        }
-        self.index = SpatialIndex::build(doc);
-        self.revision = doc.revision();
-        self.valid = true;
-    }
-
     /// `pos` の周りで拾われうる候補。
     ///
     /// 拾い半径の 2 倍の正方形で引く。距離の計算の丸めで、境界ぎりぎりの図形を
     /// 落とさないための余裕（候補が少し増えるだけで、結果は `pick_among` が決める）。
     fn candidates(&mut self, doc: &Document, pos: Point2, tolerance: f64) -> Vec<EntityId> {
-        self.refresh(doc);
         let area = Aabb::new(pos, pos).expanded(tolerance * 2.0);
-        self.index.query(area)
+        self.nearby.of(doc).query(area)
     }
 
     /// 線分 `a`–`b` と交わりうる候補（なぞって指すとき）。
     pub fn along(&mut self, doc: &Document, a: Point2, b: Point2) -> Vec<EntityId> {
-        self.refresh(doc);
-        self.index.query(Aabb::new(a, b))
+        self.nearby.of(doc).query(Aabb::new(a, b))
     }
 }
 
@@ -141,9 +123,18 @@ pub struct Hover {
 
 impl Hover {
     /// 空の状態。
-    #[must_use]
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 空の状態。索引は `nearby` を使う。
+    #[must_use]
+    pub fn sharing(nearby: NearbyIndex) -> Self {
+        Self {
+            picker: PickIndex { nearby },
+            ..Self::default()
+        }
     }
 
     /// クリックで使う拾い手。ホバーと同じ索引を使う。

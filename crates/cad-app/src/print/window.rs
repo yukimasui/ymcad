@@ -1,4 +1,4 @@
-//! 印刷の窓。左に紙の見本、右に設定。
+//! 印刷と書き出しの窓。左に紙の見本、右に設定。`Ctrl+P` と `EXPORT` で違うのは、題と、選べる出力先と、覚えている設定。
 //!
 //! 確認の窓（[`crate::confirm`]）と違って、Enter は「出す」。前と同じ設定なら Ctrl+P → Enter で済む。
 //! 既定の出し先が PDF なので、読まずに Enter を押しても紙は減らず、名前を決めるところで止まれる。
@@ -19,7 +19,8 @@ use cad_core::Document;
 use super::cups::{Cups, Printers, Unusable};
 use super::preview::{self, Picture};
 use super::{
-    factor_label, paper_label, read_ratio, PaperChoice, PrintSettings, Range, Target, Turn,
+    factor_label, paper_label, png, read_ratio, FileKind, PaperChoice, PrintSettings, Purpose,
+    Range, Target, Turn,
 };
 use crate::cmdline::calc;
 use crate::layer_panel::focus_with_all_selected;
@@ -52,9 +53,11 @@ struct Texts {
     copies: String,
     width: String,
     height: String,
+    long_side: String,
     ratio: String,
     margin: String,
     line_width: String,
+    dpi: String,
 }
 
 /// プリンタを探した結果。
@@ -87,6 +90,7 @@ struct Made {
 /// 印刷の窓。
 #[derive(Debug)]
 pub struct PrintWindow {
+    purpose: Purpose,
     settings: PrintSettings,
     /// 任意の大きさの用紙。ほかの用紙を選んでも、打った大きさを残す。
     custom: Paper,
@@ -132,16 +136,17 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 impl PrintWindow {
-    pub fn new(settings: PrintSettings, view: Aabb, can_pick: bool) -> Self {
+    pub fn new(purpose: Purpose, settings: PrintSettings, view: Aabb, can_pick: bool) -> Self {
         let custom = match settings.paper {
             PaperChoice::Custom(paper) => paper,
-            PaperChoice::Named(_) => Paper::new(420.0, 297.0),
+            PaperChoice::Named(_) | PaperChoice::Fitted => Paper::new(420.0, 297.0),
         };
         let (types_ratio, ratio) = match settings.zoom {
             Zoom::Fixed(ratio) => (!RATIOS.contains(&ratio), ratio.to_string()),
             Zoom::Fit => (false, String::new()),
         };
         Self {
+            purpose,
             custom,
             types_ratio,
             copies: 1,
@@ -149,9 +154,11 @@ impl PrintWindow {
                 copies: "1".to_owned(),
                 width: custom.width.to_string(),
                 height: custom.height.to_string(),
+                long_side: settings.long_side.to_string(),
                 ratio,
                 margin: settings.margin.to_string(),
                 line_width: settings.line_width.to_string(),
+                dpi: settings.dpi.to_string(),
             },
             settings,
             view,
@@ -177,6 +184,10 @@ impl PrintWindow {
         self.settings.range = Range::Window;
     }
 
+    pub fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
     /// いまの設定。
     pub fn settings(&self) -> PrintSettings {
         self.settings.clone()
@@ -191,6 +202,11 @@ impl PrintWindow {
         self.settings.target.clone()
     }
 
+    /// 出し先を替える。
+    pub fn choose(&mut self, target: Target) {
+        self.settings.target = target;
+    }
+
     #[cfg(test)]
     pub fn shown_marks(&self) -> Option<usize> {
         let sheet = self.made.as_ref()?.sheet.as_ref();
@@ -202,15 +218,18 @@ impl PrintWindow {
         self.made?.sheet.ok()
     }
 
-    /// 窓を描く。押されたら返す。`area` は、図面の上で囲んだ範囲。
+    /// 窓を描く。押されたら返す。`area` は、図面の上で囲んだ範囲。`is_making_image` は、前の PNG を作っている途中か。
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         doc: &Document,
         area: Option<Aabb>,
         cups: &Cups,
+        is_making_image: bool,
     ) -> Option<Press> {
-        self.search_printers(ctx, cups);
+        if self.purpose == Purpose::Print {
+            self.search_printers(ctx, cups);
+        }
         // 一覧が開いている間の Enter と Esc は、一覧のもの。
         let list_open = egui::Popup::is_any_open(ctx);
         // 押したあとに窓を触った、終わりの確認などで間が空いた、なら出すつもりが変わったとみなす。
@@ -239,7 +258,10 @@ impl PrintWindow {
                     .min(PREVIEW_MAX)
                     .max(PREVIEW_MIN);
                 ui.set_width(room.x + SIDE_WIDTH + 16.0);
-                ui.heading("印刷");
+                ui.heading(match self.purpose {
+                    Purpose::Print => "印刷",
+                    Purpose::Export => "書き出し",
+                });
                 ui.add_space(6.0);
                 self.other_focused = false;
                 let mut problem = None;
@@ -269,7 +291,7 @@ impl PrintWindow {
                     egui::pos2(left.left(), bottom),
                 ));
                 ui.add_space(8.0);
-                let ready = self.status(ui, problem);
+                let ready = self.status(ui, problem, is_making_image);
                 ui.add_space(8.0);
                 self.buttons(ui, ready, enter, &mut press);
             });
@@ -325,6 +347,15 @@ impl PrintWindow {
         }
     }
 
+    /// 図に合わせた紙は、プリンタに入っていない。
+    fn paper_problem(&self) -> Option<String> {
+        let is_printer = matches!(self.settings.target, Target::Printer(_));
+        let is_fitted = self.settings.paper == PaperChoice::Fitted;
+        (is_printer && is_fitted).then(|| {
+            "「図に合わせる」はファイルだけです。プリンタに入れる用紙を選んでください".to_owned()
+        })
+    }
+
     /// 出し先のプリンタが使えるかを、確かめている途中か。
     fn is_checking(&self) -> bool {
         matches!(self.settings.target, Target::Printer(_))
@@ -344,6 +375,9 @@ impl PrintWindow {
             .spacing([10.0, 8.0])
             .show(ui, |ui| {
                 row(ui, "出力先", |ui| self.target_box(ui));
+                if let Target::File(kind) = self.settings.target {
+                    self.picture_rows(ui, kind, problem);
+                }
                 if matches!(self.settings.target, Target::Printer(_)) {
                     row(ui, "部数", |ui| {
                         let mut copies = f64::from(self.copies);
@@ -384,15 +418,26 @@ impl PrintWindow {
                         self.settings.paper = PaperChoice::Custom(*custom);
                     });
                 }
-                row(ui, "向き", |ui| {
-                    let turn = &mut self.settings.turn;
-                    let turns = [
-                        ("自動", Turn::Auto),
-                        ("縦", Turn::Portrait),
-                        ("横", Turn::Landscape),
-                    ];
-                    self.other_focused |= choices(ui, turn, turns);
-                });
+                let is_fitted = self.settings.paper == PaperChoice::Fitted;
+                if is_fitted && self.settings.zoom == Zoom::Fit && !self.types_ratio {
+                    row(ui, "大きさ", |ui| {
+                        let (text, side) =
+                            (&mut self.texts.long_side, &mut self.settings.long_side);
+                        number(ui, ("大きさ", "mm"), text, side, Paper::SIDE, problem);
+                        ui.label("mm（長いほうの辺）");
+                    });
+                }
+                if !is_fitted {
+                    row(ui, "向き", |ui| {
+                        let turn = &mut self.settings.turn;
+                        let turns = [
+                            ("自動", Turn::Auto),
+                            ("縦", Turn::Portrait),
+                            ("横", Turn::Landscape),
+                        ];
+                        self.other_focused |= choices(ui, turn, turns);
+                    });
+                }
                 row(ui, "範囲", |ui| {
                     let range = &mut self.settings.range;
                     let ranges = [("全体", Range::All), ("今の表示", Range::View)];
@@ -406,10 +451,15 @@ impl PrintWindow {
                     };
                     let pick = ui
                         .add_enabled(self.can_pick, egui::Button::selectable(false, label))
-                        .on_hover_text("印刷する所を、図面の上で囲む")
-                        .on_disabled_hover_text(
-                            "コマンドの途中では選べません（終えてから、もう一度 Ctrl+P）",
-                        );
+                        .on_hover_text("紙に出す所を、図面の上で囲む")
+                        .on_disabled_hover_text(match self.purpose {
+                            Purpose::Print => {
+                                "コマンドの途中では選べません（終えてから、もう一度 Ctrl+P）"
+                            }
+                            Purpose::Export => {
+                                "コマンドの途中では選べません（終えてから、もう一度 EXPORT）"
+                            }
+                        });
                     self.other_focused |= pick.has_focus();
                     if pick.clicked() {
                         self.waiting = None;
@@ -436,24 +486,58 @@ impl PrintWindow {
                     let (text, value) = (&mut self.texts.margin, &mut self.settings.margin);
                     number(ui, ("余白", "mm"), text, value, range, problem);
                     ui.label("mm");
-                    let center = ui.checkbox(&mut self.settings.centered, "紙の真ん中に置く");
-                    self.other_focused |= center.has_focus();
+                    if !is_fitted {
+                        let center = ui.checkbox(&mut self.settings.centered, "紙の真ん中に置く");
+                        self.other_focused |= center.has_focus();
+                    }
                 });
             });
+    }
+
+    /// PNG の解像度と、SVG・PNG の背景。
+    fn picture_rows(&mut self, ui: &mut egui::Ui, kind: FileKind, problem: &mut Option<String>) {
+        if kind == FileKind::Png {
+            row(ui, "解像度", |ui| {
+                let (text, dpi) = (&mut self.texts.dpi, &mut self.settings.dpi);
+                let range = PrintSettings::RESOLUTIONS;
+                number(ui, ("解像度", "dpi"), text, dpi, range, problem);
+                ui.label("dpi");
+                for (label, value) in [("150", 150.0), ("300", 300.0), ("600", 600.0)] {
+                    let is_on = text == label;
+                    let button = ui
+                        .selectable_label(is_on, label)
+                        .on_hover_text("大きいほど細かく、ファイルも大きくなる");
+                    self.other_focused |= button.has_focus();
+                    if button.clicked() {
+                        *dpi = value;
+                        label.clone_into(text);
+                    }
+                }
+            });
+        }
+        if kind != FileKind::Pdf {
+            row(ui, "背景", |ui| {
+                let backgrounds = [("白", false), ("透明", true)];
+                self.other_focused |= choices(ui, &mut self.settings.clear, backgrounds);
+            });
+        }
     }
 
     fn target_box(&mut self, ui: &mut egui::Ui) {
         let target = &mut self.settings.target;
         let text = match target {
-            Target::Pdf => "PDF に保存",
-            Target::Printer(name) => name.as_str(),
+            Target::File(kind) => format!("{} に保存", kind.name()),
+            Target::Printer(name) => name.clone(),
         };
         let shown = egui::ComboBox::from_id_salt("print_target")
             .width(210.0)
             .truncate()
-            .selected_text(text.to_owned())
+            .selected_text(text)
             .show_ui(ui, |ui| {
-                ui.selectable_value(target, Target::Pdf, "PDF に保存");
+                for kind in FileKind::ALL {
+                    let label = format!("{} に保存", kind.name());
+                    ui.selectable_value(target, Target::File(kind), label);
+                }
                 let Search::Done(Ok(found)) = &self.printers else {
                     return;
                 };
@@ -472,6 +556,7 @@ impl PrintWindow {
     /// 出力先の欄の下に、プリンタを選べない理由を小さく出す。
     fn printer_note(&self) -> Option<&str> {
         match &self.printers {
+            _ if self.purpose == Purpose::Export => None,
             Search::NotYet | Search::Running(_) => Some("プリンタを探しています…"),
             Search::Done(Err(why)) => Some(why.what),
             Search::Done(Ok(_)) => None,
@@ -488,18 +573,28 @@ impl PrintWindow {
 
     fn paper_box(&mut self, ui: &mut egui::Ui) {
         let label = |choice: PaperChoice| match choice {
-            PaperChoice::Named(_) => {
-                let size = choice.size();
+            PaperChoice::Named(i) => {
+                let size = PAPERS[i].1;
                 format!("{}（{}×{}）", choice.name(), size.width, size.height)
             }
-            PaperChoice::Custom(_) => choice.name().to_owned(),
+            PaperChoice::Custom(_) | PaperChoice::Fitted => choice.name().to_owned(),
         };
+        let is_printer = matches!(self.settings.target, Target::Printer(_));
         let paper = &mut self.settings.paper;
         let shown = egui::ComboBox::from_id_salt("print_paper")
             .width(210.0)
             .height(300.0)
             .selected_text(label(*paper))
             .show_ui(ui, |ui| {
+                let fitted = PaperChoice::Fitted;
+                let item = egui::Button::selectable(*paper == fitted, label(fitted));
+                let item = ui
+                    .add_enabled(!is_printer, item)
+                    .on_hover_text("図の大きさに余白だけを足した紙。資料に貼る絵に")
+                    .on_disabled_hover_text("プリンタに入れる用紙ではないので、ファイルだけです");
+                if item.clicked() {
+                    *paper = fitted;
+                }
                 for i in 0..PAPERS.len() {
                     let choice = PaperChoice::Named(i);
                     ui.selectable_value(paper, choice, label(choice));
@@ -511,17 +606,20 @@ impl PrintWindow {
     }
 
     fn ratio_box(&mut self, ui: &mut egui::Ui, problem: &mut Option<String>) {
-        const FIT: &str = "紙に合わせる";
         const OTHER: &str = "打って決める";
+        let fit = match self.settings.paper {
+            PaperChoice::Fitted => "大きさに合わせる",
+            PaperChoice::Named(_) | PaperChoice::Custom(_) => "紙に合わせる",
+        };
         let zoom = &mut self.settings.zoom;
         let text = match zoom {
             _ if self.types_ratio => OTHER.to_owned(),
-            Zoom::Fit => FIT.to_owned(),
+            Zoom::Fit => fit.to_owned(),
             Zoom::Fixed(ratio) => ratio.to_string(),
         };
         let mut start_typing = false;
         let shown = egui::ComboBox::from_id_salt("print_scale")
-            .width(120.0)
+            .width(130.0)
             .height(420.0)
             .selected_text(text)
             .show_ui(ui, |ui| {
@@ -532,7 +630,7 @@ impl PrintWindow {
                         self.types_ratio = false;
                     }
                 };
-                item(Zoom::Fit, FIT);
+                item(Zoom::Fit, fit);
                 for ratio in RATIOS {
                     item(Zoom::Fixed(ratio), &ratio.to_string());
                 }
@@ -571,8 +669,10 @@ impl PrintWindow {
             revision: doc.revision(),
             area: range,
             settings: PrintSettings {
-                // 出し先は、紙の上の絵を変えない。
-                target: Target::Pdf,
+                // 出し先と画像の細かさは、紙の上の絵を変えない。
+                target: Target::File(FileKind::Pdf),
+                dpi: 0.0,
+                clear: false,
                 ..self.settings.clone()
             },
         };
@@ -581,7 +681,10 @@ impl PrintWindow {
         }
         let s = &self.settings;
         let paper = self.paper(range);
-        let place = |zoom| Placed::new(range, paper, s.margin, zoom, s.centered);
+        let place = |zoom| match paper {
+            Some(paper) => Placed::new(range, paper, s.margin, zoom, s.centered),
+            None => Placed::around(range, zoom, s.long_side, s.margin, s.line_width),
+        };
         let only_area = s.range != Range::All;
         let sheet = place(s.zoom).map(|placed| Sheet::new(doc, placed, s.pen(), only_area));
         self.made = Some(Made {
@@ -592,14 +695,14 @@ impl PrintWindow {
         });
     }
 
-    /// 向きを決めた用紙。
-    fn paper(&self, area: Aabb) -> Paper {
-        let paper = self.settings.paper.size();
-        match self.settings.turn {
+    /// 向きを決めた用紙。図に合わせるなら `None`。
+    fn paper(&self, area: Aabb) -> Option<Paper> {
+        let paper = self.settings.paper.size()?;
+        Some(match self.settings.turn {
             Turn::Auto => paper.turned_for(area),
             Turn::Portrait => paper.portrait(),
             Turn::Landscape => paper.landscape(),
-        }
+        })
     }
 
     fn preview_area(&mut self, ui: &egui::Ui, rect: egui::Rect) {
@@ -611,9 +714,10 @@ impl PrintWindow {
         let paper = match &made.sheet {
             Ok(sheet) => sheet.placed.paper,
             Err(PlaceError::Paper) => return,
-            Err(_) => match self.settings.turn {
-                Turn::Portrait => self.settings.paper.size().portrait(),
-                _ => self.settings.paper.size().landscape(),
+            Err(_) => match (self.settings.paper.size(), self.settings.turn) {
+                (None, _) => return,
+                (Some(paper), Turn::Portrait) => paper.portrait(),
+                (Some(paper), _) => paper.landscape(),
             },
         };
         let over = made
@@ -623,7 +727,9 @@ impl PrintWindow {
             .filter(|sheet| sheet.placed.fitting == Fitting::OverPaper);
         let area = over.map(|sheet| sheet.placed.area_on_paper());
         let view = preview::view(rect.shrink(8.0), paper, area);
-        preview::paint_paper(&painter, &view, paper, self.settings.margin);
+        let is_clear = self.settings.clear
+            && matches!(self.settings.target, Target::File(kind) if kind != FileKind::Pdf);
+        preview::paint_paper(&painter, &view, paper, self.settings.margin, is_clear);
         if let Ok(sheet) = &made.sheet {
             preview::paint_marks(&painter, &view, sheet, &mut made.picture);
             if sheet.placed.fitting == Fitting::OverPaper {
@@ -635,9 +741,15 @@ impl PrintWindow {
     /// 紙の大きさと尺度、直したほうがよいこと。
     ///
     /// 行の数を変えない。変わると、ボタンの場所が動く。
-    fn status(&mut self, ui: &mut egui::Ui, problem: Option<String>) -> Readiness {
+    fn status(
+        &mut self,
+        ui: &mut egui::Ui,
+        problem: Option<String>,
+        is_making_image: bool,
+    ) -> Readiness {
         let (warn, error) = (ui.visuals().warn_fg_color, ui.visuals().error_fg_color);
         let problem = problem.or_else(|| self.printer_problem());
+        let problem = problem.or_else(|| self.paper_problem());
         let mut advice: Option<(egui::Color32, String)> = None;
         let mut offer = None;
         let mut summary = String::new();
@@ -652,6 +764,10 @@ impl PrintWindow {
                     let text = match why {
                         PlaceError::Empty => {
                             "見えている図形がありません（作図線は、大きさに数えません）".to_owned()
+                        }
+                        PlaceError::Paper if self.settings.paper == PaperChoice::Fitted => {
+                            let most = Paper::SIDE.end();
+                            format!("この尺度では {most}mm を超えます。尺度を小さくしてください")
                         }
                         _ => why.to_string(),
                     };
@@ -688,12 +804,27 @@ impl PrintWindow {
                         }
                         Fitting::Inside => {}
                     }
+                    if self.settings.target == Target::File(FileKind::Png) {
+                        match png::size(sheet.placed.paper, self.settings.dpi) {
+                            Ok((w, h)) => summary = format!("{summary}・{w}×{h} 画素"),
+                            Err(why) => {
+                                ready = false;
+                                offer = None;
+                                advice = Some((error, why));
+                            }
+                        }
+                    }
                     if sheet.marks.is_empty() {
                         ready = false;
                         advice = Some((error, "この範囲には何もありません".to_owned()));
                     }
                 }
             }
+        }
+        if ready && is_making_image && self.settings.target == Target::File(FileKind::Png) {
+            ready = false;
+            let text = "前の PNG を作っています。終わると保存できます";
+            advice = Some((warn, text.to_owned()));
         }
         if let Some(problem) = problem {
             advice = Some((error, problem));
@@ -710,7 +841,7 @@ impl PrintWindow {
             if let Some(ratio) = offer {
                 let button = ui
                     .button(format!("{ratio} にする"))
-                    .on_hover_text("この紙に入る、いちばん大きい切りのよい尺度");
+                    .on_hover_text("この大きさに入る、いちばん大きい切りのよい尺度");
                 self.other_focused |= button.has_focus();
                 if button.clicked() {
                     self.settings.zoom = Zoom::Fixed(ratio);
@@ -758,7 +889,7 @@ impl PrintWindow {
         press: &mut Option<Press>,
     ) {
         let go = match self.settings.target {
-            Target::Pdf => "PDF に保存… (Enter)".to_owned(),
+            Target::File(kind) => format!("{} に保存… (Enter)", kind.name()),
             Target::Printer(_) => {
                 let print = match self.copies {
                     1 => "印刷する".to_owned(),

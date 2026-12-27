@@ -3,6 +3,7 @@
 //! 打っている文字はツールが持つ（[`crate::tools::text::TextEntry`]）。入力欄（`text_editor.rs`）は
 //! ここを通して中身を書き換え、打ち終えたこと・捨てることを伝える。
 
+use cad_core::dimension::TextPlace;
 use cad_core::geom::Point2;
 use cad_core::{Document, Geometry};
 
@@ -55,7 +56,15 @@ impl Session {
     pub(super) fn shown_settings(&self) -> ToolSettings {
         let mut shown = self.settings;
         shown.text.height.get_or_insert(self.first_text_height());
+        shown.dim_text_place = self.dim_text_place;
         shown
+    }
+
+    /// 図面が覚えている設定のうち、プロンプトに出すものを写す。プロンプトを読む前に呼ぶ（元に戻したり、
+    /// 別の図面を開いたりしても変わる）。
+    pub fn follow_drawing(&mut self, doc: &Document) {
+        let style = doc.settings().dim_style;
+        self.dim_text_place = style.map_or_else(TextPlace::default, |s| s.text_place);
     }
 
     /// 利用者が高さを決めていないときの、次の文字の高さ。
@@ -204,7 +213,7 @@ impl Session {
         self.tool = Some(tool);
         self.feed_tool(StepInput::Entity { id, at }, doc);
         self.steps.clear();
-        self.cmdline.fill_input(first);
+        self.cmdline.offer_text(first);
         true
     }
 }

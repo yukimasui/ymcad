@@ -169,6 +169,15 @@ impl Document {
                 &mut self.settings,
             );
             command.execute(&mut ctx)?;
+            let out = ctx.out_of_range();
+            if !out.is_empty() {
+                command.undo(&mut ctx)?;
+                // 前の版で作った図面には、始めから収まっていない図形がありうる。レイヤなどは変えられるようにする。
+                if out.iter().any(|id| ctx.is_in_range(*id)) {
+                    return Err(CadError::TooLarge);
+                }
+                command.execute(&mut ctx)?;
+            }
         }
         self.revision += 1;
         // 版番号は戻らないので、中身の番号に使っても重ならない。
@@ -798,5 +807,72 @@ mod tests {
         set_visible(&mut d, LayerId::ZERO, false);
         assert!(d.shown_bbox().is_empty());
         assert!(!d.bbox().is_empty(), "隠しても、図面からは無くならない");
+    }
+
+    /// 図形を、確かめずに書き換えるコマンド。
+    #[derive(Debug)]
+    struct Rewrite(crate::EntityId, Entity);
+
+    impl Command for Rewrite {
+        fn execute(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+            std::mem::swap(ctx.entity_mut(self.0)?, &mut self.1);
+            Ok(())
+        }
+
+        fn undo(&mut self, ctx: &mut EditCtx<'_>) -> Result<()> {
+            self.execute(ctx)
+        }
+
+        fn name(&self) -> &'static str {
+            "REWRITE"
+        }
+    }
+
+    /// どのコマンドでも、座標が f64 に収まらない形にはできない。元に戻り、取り消しの 1 手にもならない。
+    /// 始めから収まっていない図形（前の版で作った図面にありうる）は、ほかの所なら変えられる。
+    #[test]
+    fn no_command_can_leave_a_shape_out_of_range() {
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let mut d = Document::new();
+            add(&mut d, 0.0);
+            let id = d.entities().iter().next().unwrap().0;
+            let before = d.entities().get(id).unwrap().clone();
+            let huge = Entity::new(
+                Geometry::Line(Line::new(Point2::ORIGIN, Point2::new(bad, 0.0))),
+                LayerId::ZERO,
+            );
+            let revision = d.revision();
+            let refused = d.apply(Box::new(Rewrite(id, huge.clone())));
+            assert_eq!(refused, Err(CadError::TooLarge));
+            let refused = d.apply(Box::new(AddEntities::one("LINE", huge.clone())));
+            assert_eq!(refused, Err(CadError::TooLarge));
+            assert_eq!(d.entities().len(), 1);
+            assert_eq!(d.entities().get(id), Some(&before));
+            assert_eq!(d.revision(), revision);
+
+            *d.entities.get_mut(id).unwrap() = huge.clone();
+            let mut moved = huge;
+            moved.color = crate::layer::ColorSpec::Aci(AciColor::RED);
+            let color = moved.color;
+            d.apply(Box::new(Rewrite(id, moved))).unwrap();
+            assert_eq!(d.entities().get(id).unwrap().color, color);
+            d.undo().unwrap();
+            assert_ne!(d.entities().get(id).unwrap().color, color);
+        }
+    }
+
+    /// 配置は、中身を大きくした座標まで見る。
+    #[test]
+    fn a_placement_is_checked_with_its_contents() {
+        let mut d = Document::new();
+        let contents = vec![line(100.0)];
+        let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+        d.apply(Box::new(define)).unwrap();
+        let part = d.definitions().by_name("部品").unwrap();
+        for (scale, fits) in [(1e200, true), (1e305, true), (1e307, false), (1e308, false)] {
+            let at = Placement::new(Point2::ORIGIN, 0.0, scale, false).unwrap();
+            let insert = InsertInstance::new("INSERT", part, at, LayerId::ZERO);
+            assert_eq!(d.apply(Box::new(insert)).is_ok(), fits, "{scale}");
+        }
     }
 }

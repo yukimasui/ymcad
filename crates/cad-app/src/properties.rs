@@ -20,11 +20,12 @@ use std::collections::BTreeSet;
 use cad_core::component::DefinitionTable;
 use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
-use cad_core::{DimShape, Document, Geometry, LayerId};
+use cad_core::{DimShape, Document, EntityId, Geometry, LayerId};
 
 use crate::hatch_patterns::HatchPattern;
 use crate::properties_edit::{display_value, Field, Toggle};
 use crate::selection::Selection;
+use crate::selection_totals::{area_of, Totals};
 
 /// 何も選んでいないときの案内。
 pub const EMPTY_NOTE: &str = "図形を選ぶと、ここに値が出ます";
@@ -124,16 +125,21 @@ impl Item {
     }
 
     /// 数値で編集できる項目。表示は [`display_value`]（角度は度に `°` を付ける）。
-    fn number(label: &'static str, geom: &Geometry, field: Field) -> Self {
+    fn number(
+        label: &'static str,
+        geom: &Geometry,
+        field: Field,
+        write: fn(f64) -> String,
+    ) -> Self {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
         let value = if field == Field::TextWrapWidth {
-            fmt_wrap(v)
+            fmt_wrap(v, write)
         } else if field == Field::DimDecimals {
             format!("{v:.0}")
         } else if field.is_angle() {
-            fmt_deg(v)
+            fmt_deg(v, write)
         } else {
-            fmt_num(v)
+            write(v)
         };
         Self {
             label,
@@ -151,6 +157,9 @@ impl Item {
         }
     }
 }
+
+/// [`fmt_num`] で見える、いちばん小さな差。画面で読んだ値を打ち直すと、これだけずれうる。
+pub const SHOWN_STEP: f64 = 0.0001;
 
 /// 数値を小数点以下 4 桁で表示する（ステータスバーの座標と同じ）。`-0.0000` は `0.0000` にする。
 #[must_use]
@@ -175,6 +184,45 @@ pub fn fmt_short(v: f64) -> String {
     }
 }
 
+/// 「〜以上（以下）にしてください」と言うときの、正の値。言われた値をそのまま打っても通るように、下限なら
+/// 切り上げ、上限なら切り下げる（四捨五入だと、範囲の外の値を案内してしまう）。
+#[must_use]
+pub fn fmt_limit(v: f64, limit: Limit) -> String {
+    /// [`fmt_num`] で書ける、いちばん細かい差。
+    const STEP: f64 = 0.0001;
+    let is_allowed = |text: &str| {
+        text.parse::<f64>().is_ok_and(|told| match limit {
+            Limit::Least => told >= v,
+            Limit::Most => told <= v && told > 0.0,
+        })
+    };
+    let step = match limit {
+        Limit::Least => STEP,
+        Limit::Most => -STEP,
+    };
+    let told = [fmt_short(v), fmt_short(v + step)];
+    // どちらも外れるのは、4 桁では書けない小さな値か、足しても変わらない大きな値。丸めずに書く。
+    let told = told.into_iter().find(|text| is_allowed(text));
+    told.unwrap_or_else(|| v.to_string())
+}
+
+/// 範囲のどちらの端か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// 下限。
+    Least,
+    /// 上限。
+    Most,
+}
+
+/// [`fmt_num`] の末尾の 0 を落とす。[`fmt_short`] と違い、0 と見分けられない値は 0 と書く。計算の丸めで
+/// 0 からわずかにずれた座標に使う（回した図形の座標が `0.00000000000001` になると読めない）。
+#[must_use]
+pub fn fmt_trimmed(v: f64) -> String {
+    let s = fmt_num(v);
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// [`fmt_short`] で長くなりすぎる値は、指数で表す。幅の決まった欄とプロンプトに使う（`1` の後に 0 が
 /// 300 個並ぶと、画面の外まで広がる）。
 #[must_use]
@@ -194,20 +242,22 @@ pub fn fmt_compact(v: f64) -> String {
     }
 }
 
-/// 度の値を `45.0000°` の形で表示する（正規化はしない）。
-#[must_use]
-pub fn fmt_deg(deg: f64) -> String {
-    format!("{}°", fmt_num(deg))
+/// 度の値を `45.0000°` の形で表示する（正規化はしない）。数の書き方は `write`。
+fn fmt_deg(deg: f64, write: fn(f64) -> String) -> String {
+    format!("{}°", write(deg))
 }
+
+/// 面積を計算できない図形の、面積の欄に出す文字。
+pub const TOO_COMPLEX: &str = "形が細かすぎて計算できません";
 
 /// 折り返さない文字の、折り返しの幅の欄に出す文字。
 pub const NO_WRAP: &str = "なし";
 
 /// 折り返しの幅。0 は「折り返さない」。
 #[must_use]
-pub fn fmt_wrap(v: f64) -> String {
+pub fn fmt_wrap(v: f64, write: fn(f64) -> String) -> String {
     if v > 0.0 {
-        fmt_num(v)
+        write(v)
     } else {
         NO_WRAP.to_owned()
     }
@@ -245,8 +295,14 @@ fn yes_no(b: bool) -> String {
 /// 計画の表の「編集」列の項目には [`Editor`] が付く。角度は表示も編集も度。
 #[must_use]
 pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
+    items_with(geom, defs, fmt_num)
+}
+
+/// [`items`] の、数の書き方を `write` にしたもの。
+#[must_use]
+pub fn items_with(geom: &Geometry, defs: &DefinitionTable, write: fn(f64) -> String) -> Vec<Item> {
     use Field as F;
-    let num = |label, field| Item::number(label, geom, field);
+    let num = |label, field| Item::number(label, geom, field, write);
     match geom {
         Geometry::Line(l) => {
             let mid = l.midpoint();
@@ -257,25 +313,29 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 num("終点 Y", F::LineEndY),
                 num("長さ", F::LineLength),
                 num("角度", F::LineAngle),
-                Item::new("中点 X", fmt_num(mid.x)),
-                Item::new("中点 Y", fmt_num(mid.y)),
+                Item::new("中点 X", write(mid.x)),
+                Item::new("中点 Y", write(mid.y)),
             ]
         }
-        Geometry::Circle(c) => vec![
-            num("中心 X", F::CenterX),
-            num("中心 Y", F::CenterY),
-            num("半径", F::Radius),
-            Item::new("直径", fmt_num(c.radius * 2.0)),
-            Item::new("円周", fmt_num(std::f64::consts::TAU * c.radius)),
-        ],
+        Geometry::Circle(c) => {
+            let mut rows = vec![
+                num("中心 X", F::CenterX),
+                num("中心 Y", F::CenterY),
+                num("半径", F::Radius),
+                Item::new("直径", write(c.radius * 2.0)),
+                Item::new("円周", write(std::f64::consts::TAU * c.radius)),
+            ];
+            rows.extend(area_item(geom, write));
+            rows
+        }
         Geometry::Arc(a) => vec![
             num("中心 X", F::CenterX),
             num("中心 Y", F::CenterY),
             num("半径", F::Radius),
             num("開始角", F::ArcStart),
             num("終了角", F::ArcEnd),
-            Item::new("掃引角", fmt_deg(a.sweep().to_degrees())),
-            Item::new("弧長", fmt_num(a.length())),
+            Item::new("掃引角", fmt_deg(a.sweep().to_degrees(), write)),
+            Item::new("弧長", write(a.length())),
         ],
         Geometry::Polyline(p) => {
             // 頂点数は表示だけ（ADR-0040。束縛が頂点を添字で指すため、数は変えない）。
@@ -294,11 +354,8 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             } else {
                 Item::new("閉じ", yes_no(p.closed))
             });
-            v.push(Item::new("長さ", fmt_num(p.length())));
-            // 開いた線は面を囲んでいない。向き（時計回りか）は形に関係しないので符号は落とす。
-            if p.closed {
-                v.push(Item::new("面積", fmt_num(p.area().abs())));
-            }
+            v.push(Item::new("長さ", write(p.length())));
+            v.extend(area_item(geom, write));
             v
         }
         Geometry::Xline(_) => vec![
@@ -338,11 +395,8 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
                 rows.push(num("角度", F::HatchAngle));
                 rows.push(num("間隔", F::HatchSpacing));
             }
-            let area = h
-                .area()
-                .map_or("形が細かすぎて計算できません".into(), fmt_num);
-            rows.push(Item::new("面積", area));
-            rows.push(Item::new("周の長さ", fmt_num(h.perimeter())));
+            rows.extend(area_item(geom, write));
+            rows.push(Item::new("周の長さ", write(h.perimeter())));
             rows
         }
         // 中身と揃えは `properties_text.rs` が出す。
@@ -356,6 +410,13 @@ pub fn items(geom: &Geometry, defs: &DefinitionTable) -> Vec<Item> {
             num("折り返し", F::TextWrapWidth),
         ],
     }
+}
+
+/// 面積の行。閉じていない図形には無い。
+fn area_item(geom: &Geometry, write: fn(f64) -> String) -> Option<Item> {
+    let area = area_of(geom)?;
+    let value = area.map_or_else(|_| TOO_COMPLEX.to_owned(), write);
+    Some(Item::new("面積", value))
 }
 
 /// 塗りの模様の名前。表に無い模様なら、線の向きの数で言う。
@@ -438,7 +499,7 @@ pub enum CommonLayer {
 }
 
 /// 選択の要約。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
     /// 図面に実在する選択の数。
     pub total: usize,
@@ -450,6 +511,8 @@ pub struct Summary {
     pub group: Option<String>,
     /// 塗りだけを選んでいて、どれも同じ模様なら、その模様。
     pub pattern: Option<HatchPattern>,
+    /// 長さと面積の合計（ステータスバーに出す）。
+    pub totals: Totals,
 }
 
 impl Summary {
@@ -471,12 +534,14 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
     let mut layer: Option<CommonLayer> = None;
     let mut total = 0;
     let mut groups = BTreeSet::new();
+    let mut totals = Totals::default();
     for id in selection.iter() {
         let Some(e) = doc.entities().get(id) else {
             continue;
         };
         total += 1;
         groups.insert(e.group);
+        totals.add(&e.geom);
         counts[kind_of(&e.geom) as usize] += 1;
         layer = Some(match layer {
             None => CommonLayer::One(e.layer),
@@ -510,6 +575,7 @@ pub fn summarize(doc: &Document, selection: &Selection) -> Summary {
         layer,
         group: group.map(|g| g.name.clone()),
         pattern: is_hatch.then(|| common_pattern(doc, selection)).flatten(),
+        totals,
     }
 }
 
@@ -556,6 +622,44 @@ impl SummaryCache {
     }
 
     /// 次の `get` で必ず作り直す。図面が丸ごと入れ替わったとき（版番号が重なりうる）に呼ぶ。
+    pub fn invalidate(&mut self) {
+        self.key = None;
+    }
+}
+
+/// 1 つ選んだ図形の表示項目のキャッシュ。頂点の多い輪は面積の計算が重いので、図面か図形が変わったときだけ
+/// 作り直す。
+#[derive(Debug, Default)]
+pub struct ItemsCache {
+    key: Option<(u64, EntityId)>,
+    items: Vec<Item>,
+    /// 作り直した回数。
+    #[cfg(test)]
+    recomputed: usize,
+}
+
+impl ItemsCache {
+    /// `id` の図形 `geom` の [`items`]。
+    pub fn get(&mut self, doc: &Document, id: EntityId, geom: &Geometry) -> &[Item] {
+        let key = (doc.revision(), id);
+        if self.key != Some(key) {
+            self.items = items(geom, doc.definitions());
+            self.key = Some(key);
+            #[cfg(test)]
+            {
+                self.recomputed += 1;
+            }
+        }
+        &self.items
+    }
+
+    /// これまでに作り直した回数（テスト用）。
+    #[cfg(test)]
+    pub fn recomputed(&self) -> usize {
+        self.recomputed
+    }
+
+    /// 次の `get` で必ず作り直す（[`SummaryCache::invalidate`]）。
     pub fn invalidate(&mut self) {
         self.key = None;
     }
@@ -640,7 +744,7 @@ mod tests {
     /// 丸めると 360 や -0 になる値を、`360.0000°` や `-0.0000` で見せない。
     #[test]
     fn rounding_never_shows_360_or_negative_zero() {
-        let fmt_angle = |rad: f64| fmt_deg(crate::properties_edit::display_deg(rad));
+        let fmt_angle = |rad: f64| fmt_deg(crate::properties_edit::display_deg(rad), fmt_num);
         // 360° のすぐ手前（丸めると 360.0000 になる）と、0 のすぐ手前の負の値。
         assert_eq!(fmt_angle(-f64::MIN_POSITIVE), "0.0000°");
         assert_eq!(fmt_angle(std::f64::consts::TAU), "0.0000°");
@@ -651,6 +755,15 @@ mod tests {
         assert_eq!(fmt_num(-f64::MIN_POSITIVE), "0.0000");
         assert_eq!(fmt_num(-0.0), "0.0000");
         assert_eq!(fmt_num(-2.5), "-2.5000");
+        let trimmed = [
+            (100.0, "100"),
+            (-2.5, "-2.5"),
+            (0.0, "0"),
+            (1.0 / 3.0e9, "0"),
+        ];
+        for (v, text) in trimmed {
+            assert_eq!(fmt_trimmed(v), text);
+        }
     }
 
     #[test]
@@ -666,6 +779,7 @@ mod tests {
                 ("半径", "2.0000"),
                 ("直径", "4.0000"),
                 ("円周", "12.5664"),
+                ("面積", "12.5664"),
             ]
         );
     }

@@ -54,6 +54,9 @@ pub enum CadError {
     /// ジオメトリとして成立しない入力（長さ 0 の線分、半径 0 の円、共線な 3 点など）。
     DegenerateGeometry(&'static str),
 
+    /// 値が大きすぎて、できる図形の座標が f64 に収まらない。
+    TooLarge,
+
     /// 操作が許可されていない（ロックされたレイヤ上のエンティティなど）。
     NotEditable(&'static str),
 
@@ -152,6 +155,10 @@ impl fmt::Display for CadError {
             Self::DegenerateGeometry(what) => {
                 write!(f, "ジオメトリとして成立しません: {what}")
             }
+            Self::TooLarge => write!(
+                f,
+                "大きすぎて図形にできません。小さい値か、近い点を指定してください"
+            ),
             Self::NotEditable(why) => write!(f, "編集できません: {why}"),
             Self::Dwg => write!(
                 f,

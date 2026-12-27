@@ -70,7 +70,7 @@ fn menu_open(h: &Harness<'_, CadApp>) -> bool {
 }
 
 /// メニューの項目の矩形と、使えるか。`label` は「名前 キー」（`元に戻す Ctrl+Z`）。
-fn item(h: &Harness<'_, CadApp>, label: &str) -> (egui::Rect, bool) {
+pub(super) fn item(h: &Harness<'_, CadApp>, label: &str) -> (egui::Rect, bool) {
     let node = h
         .query_all_by_role_and_label(egui::accesskit::Role::Button, label)
         .next()

@@ -23,6 +23,10 @@ rfd.workspace = true
 log = "0.4"
 # リボンのアイコン（SVG）を表示するため（ADR-0037）。cad-app だけの依存で、cad-core には入れない。
 egui_extras = { version = "0.36.2", default-features = false, features = ["svg"] }
+# PNG への書き出し（ADR-0066）。どちらも egui_extras が使っている版で、新しいクレートは増えない。
+# SVG を描くのが resvg、解像度を付けて 1 行ずつ符号化するのが png。
+resvg = { version = "0.45", default-features = false }
+png = "0.17"
 
 [lints.clippy]
 # f64 → f32 の縮小変換は viewport.rs の変換関数だけに許す。

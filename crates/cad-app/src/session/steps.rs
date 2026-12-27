@@ -294,6 +294,8 @@ impl Session {
         self.tool = None;
         self.aim = Aim::default();
         self.awaiting_selection = false;
+        self.is_resting = false;
+        self.way = None;
         // 打っている途中の控えが残っているのは、`Esc` で捨てた文字だけ（置けば 1 手にまとめる）。
         if let Some(at) = self.steps.iter().rposition(Step::is_typing) {
             self.steps.truncate(at + 1);

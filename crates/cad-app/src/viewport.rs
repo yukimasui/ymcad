@@ -57,7 +57,7 @@ pub fn px_to_f32(len_px: f64) -> f32 {
 const NOT_PLACED: egui::Rect = egui::Rect::ZERO;
 
 /// モデル空間とスクリーン空間の対応づけ。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     /// `rect` の中心に表示されるモデル座標。
     center: Point2,

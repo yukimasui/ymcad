@@ -7,9 +7,9 @@
 //! 帯の中では線の左右の並びが変わらないので、左から 2 本ずつ組にした間が内側になる。耳を切り取る方法のように、
 //! 穴を橋でつないだり、交わりを先に取り除いたりしなくてよい。
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
-use super::tolerance::CURVE_FIT_RATIO;
+use super::tolerance::{is_zero_len, CURVE_FIT_RATIO};
 use super::{Aabb, ArcSegment, Point2, Polyline, Segment, Vec2};
 
 /// 帯で割る計算の手間（帯ごとの、辺の数の合計）の上限。
@@ -59,6 +59,95 @@ pub fn perimeter(loops: &[Polyline]) -> f64 {
 /// 輪が複雑すぎれば `None`（[`trapezoids`]）。
 #[must_use]
 pub fn area(loops: &[Polyline]) -> Option<f64> {
+    if let [ring] = loops {
+        if let Some(area) = convex_area(ring) {
+            return Some(area);
+        }
+    }
+    swept_area(loops)
+}
+
+/// へこみの無い輪の面積。そうでなければ `None`。
+///
+/// 自分と交わらないので、頂点を 1 度たどるだけで求まる。図面の輪は四角と角丸の四角がほとんどなので、
+/// たくさん選んだときに効く。
+fn convex_area(ring: &Polyline) -> Option<f64> {
+    if !ring.closed {
+        return None;
+    }
+    if ring.has_bulge() {
+        return convex_curved_area(ring);
+    }
+    let sides = || {
+        let sides = ring.segments().map(|s| s.end() - s.start());
+        sides.filter(|side| side.x != 0.0 || side.y != 0.0)
+    };
+    let mut before = sides().next_back()?;
+    let mut goes_right = sides().rfind(|side| side.x != 0.0)?.x > 0.0;
+    let mut turns_left = None;
+    // 左右の向きが変わった回数。同じ側へ曲がり続けて 1 周する輪では 2 回で、星形のように 2 周すると 4 回になる。
+    let mut switches = 0;
+    for side in sides() {
+        let bend = before.cross(side);
+        let is_bent = bend != 0.0;
+        if !is_bent && before.dot(side) < 0.0 {
+            return None;
+        }
+        if is_bent && *turns_left.get_or_insert(bend > 0.0) != (bend > 0.0) {
+            return None;
+        }
+        if side.x != 0.0 && (side.x > 0.0) != goes_right {
+            goes_right = !goes_right;
+            switches += 1;
+        }
+        before = side;
+    }
+    let area = ring.area().abs();
+    (switches <= 2 && area.is_finite()).then_some(area)
+}
+
+/// [`convex_area`] の、円弧の区間がある輪の版。
+///
+/// 接線の向きが同じ側へ曲がり続けて、ちょうど 1 周するなら、へこみが無く自分とも交わらない。
+fn convex_curved_area(ring: &Polyline) -> Option<f64> {
+    let turns_left = ring.vertices.iter().find(|v| v.bulge != 0.0)?.bulge > 0.0;
+    // 曲がり続ける側を正にする。
+    let inward = |bend: f64| if turns_left { bend } else { -bend };
+    let sides = || {
+        let sides = ring.segments();
+        sides.filter_map(|s| Some((s, s.start_direction()?, s.end_direction()?)))
+    };
+    let last = sides().next_back()?;
+    let (mut before, mut before_length) = (last.2, last.0.length());
+    let mut turned = 0.0;
+    for (side, from, to) in sides() {
+        let bend = inward(before.cross(from));
+        // 角丸の継ぎ目は、頂点の座標の丸めでわずかに逆へ曲がる。短いほうの区間の先がずれる長さが無視できるなら、
+        // 真っすぐとみなす。
+        let length = side.length();
+        let is_straight = is_zero_len(bend * length.min(before_length));
+        if is_straight && before.dot(from) < 0.0 || !is_straight && bend < 0.0 {
+            return None;
+        }
+        if !is_straight {
+            turned += bend.atan2(before.dot(from));
+        }
+        if let Segment::Arc(a) = &side {
+            let sweep = inward(a.sweep());
+            if sweep < 0.0 {
+                return None;
+            }
+            turned += sweep;
+        }
+        (before, before_length) = (to, length);
+    }
+    let area = ring.area().abs();
+    // 閉じた輪なので、1 周か 2 周以上のどちらか。間で分ける。
+    (turned < 1.5 * TAU && area.is_finite()).then_some(area)
+}
+
+/// [`area`] の、どんな輪でも求まる版。
+fn swept_area(loops: &[Polyline]) -> Option<f64> {
     let bounds = bounds_of(loops);
     let origin = bounds.center();
     let max_sagitta = bounds.size().len() * CURVE_FIT_RATIO;

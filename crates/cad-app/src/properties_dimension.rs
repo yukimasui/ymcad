@@ -1,14 +1,14 @@
-//! プロパティパネルの、寸法だけの項目（矢印の形・値の書き方・文字の場所。Issue #9、ADR-0068）。
+//! プロパティパネルの、寸法だけの項目（矢印の形・文字の位置・値の書き方。Issue #9、ADR-0068・0090）。
 //!
 //! 文字の欄は `properties_text.rs`、数値の項目は `properties_panel.rs` が出す。どれも、選んでいる寸法を
 //! 全部まとめて変える（1 回の操作 = Undo 1 回）。
 
-use cad_core::dimension::ArrowShape;
+use cad_core::dimension::{ArrowShape, TextPlace};
 use cad_core::{Command, Dimension, Document, EntityId, Geometry};
 
 use crate::properties_text::{change_all, common, MIXED};
 
-/// 矢印の形・値の書き方・文字の場所の行を、表の中に描く。
+/// 矢印の形・文字の位置・値の書き方の行を、表の中に描く。
 pub fn show_rows(
     ui: &mut egui::Ui,
     doc: &Document,
@@ -43,6 +43,22 @@ pub fn show_rows(
     });
     ui.end_row();
 
+    ui.add(egui::Label::new("文字の位置").selectable(false));
+    let current = common(doc, ids, |g| Some(dimension(g)?.style.text_place));
+    ui.add_enabled_ui(editable, |ui| {
+        egui::ComboBox::from_id_salt("properties_dimension_text_place")
+            .selected_text(current.map_or(MIXED, TextPlace::label))
+            .show_ui(ui, |ui| {
+                for place in TextPlace::ALL {
+                    let is_current = current == Some(place);
+                    if ui.selectable_label(is_current, place.label()).clicked() {
+                        change(&|d| d.style.text_place = place);
+                    }
+                }
+            });
+    });
+    ui.end_row();
+
     let trims = common(doc, ids, |g| Some(dimension(g)?.style.trim_zeros));
     if let Some(on) = check(ui, "末尾の 0", "消す", trims, editable) {
         change(&|d| d.style.trim_zeros = on);
@@ -55,7 +71,7 @@ pub fn show_rows(
     let is_moved = |g: &Geometry| dimension(g).is_some_and(|d| d.text_at.is_some());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     if entities.into_iter().any(|e| is_moved(&e.geom)) {
-        ui.add(egui::Label::new("文字の場所").selectable(false));
+        ui.add(egui::Label::new("動かした文字").selectable(false));
         let button = ui.add_enabled(editable, egui::Button::new("元に戻す"));
         if button
             .on_hover_text("動かした文字を、決まりどおりの場所に戻します")

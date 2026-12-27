@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 use super::step_back_tests::{act, scripts, stage, Act};
 use super::*;
 use crate::cmdline::actions::{self, Assists, DimHint, DimTab, Tracking};
-use crate::cmdline::dimension::Field;
 use crate::cmdline::prompt::{self, Ask};
 use crate::snap::SnapStatus;
 use cad_core::command::{AddEntities, SetLayerProperties};
@@ -33,8 +32,12 @@ const HOLE: char = '\u{1}';
 // ---- ソースの走査 ------------------------------------------------------------
 
 /// プロンプトを持つツールのソース。
-const TOOL_SOURCES: [&str; 15] = [
+const TOOL_SOURCES: [&str; 28] = [
     include_str!("../tools/draw.rs"),
+    include_str!("../tools/circle.rs"),
+    include_str!("../tools/arc.rs"),
+    include_str!("../tools/rectangle.rs"),
+    include_str!("../tools/polygon.rs"),
     include_str!("../tools/edit.rs"),
     include_str!("../tools/component.rs"),
     include_str!("../tools/dimension.rs"),
@@ -43,10 +46,19 @@ const TOOL_SOURCES: [&str; 15] = [
     include_str!("../tools/grip.rs"),
     include_str!("../tools/hatch.rs"),
     include_str!("../tools/offset.rs"),
+    include_str!("../tools/align.rs"),
+    include_str!("../tools/array.rs"),
+    include_str!("../tools/reference.rs"),
+    include_str!("../tools/row.rs"),
+    include_str!("../tools/join.rs"),
+    include_str!("../tools/break_at.rs"),
+    include_str!("../tools/lengthen.rs"),
     include_str!("../tools/layer.rs"),
+    include_str!("../tools/match_props.rs"),
     include_str!("../tools/paste.rs"),
     include_str!("../tools/text.rs"),
     include_str!("../tools/similar.rs"),
+    include_str!("../tools/list.rs"),
     include_str!("../tools/view.rs"),
     include_str!("../tools/area.rs"),
 ];
@@ -304,8 +316,12 @@ fn template_matching() {
 fn guidance(s: &Session) -> Option<actions::Actions> {
     let dim = (s.dimension_base().is_some() || s.takes_distance()).then(|| DimHint {
         kind: s.dimension_kind(),
-        field: Some(Field::Length),
-        tab: (!s.takes_distance()).then_some(DimTab::Move(Field::Angle)),
+        field: Some(s.dimension_kind().fields()[0]),
+        tab: s
+            .dimension_kind()
+            .fields()
+            .get(1)
+            .map(|to| DimTab::Move(*to)),
         enter_confirms: false,
         esc: None,
     });
@@ -373,7 +389,9 @@ impl Walk {
         }
     }
 
+    /// 段階の始めに入っている文字（寸法の文字のひな形）があれば、打ち直す。
     fn text(&mut self, t: &str) -> &mut Self {
+        self.s.cmdline.clear_input();
         self.s
             .handle_submission(Submission::Text(t.to_owned()), &mut self.doc);
         self.look();
@@ -429,10 +447,26 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .enter();
     w.text("C").click(0.0, 50.0).text("D").text("5");
     w.text("C").text("2P").click(0.0, 60.0).click(4.0, 60.0);
+    w.text("C").text("3P").click(0.0, 60.0);
+    w.click(4.0, 60.0).click(2.0, 63.0);
+    // 横線と縦線（と離れた線）に接する円。
+    w.text("C").text("TTR").click(2.0, 0.0).click(5.0, 3.0);
+    w.esc().text("C").text("TTT").click(2.0, 0.0);
+    w.click(5.0, 3.0).esc();
     w.text("A")
         .click(0.0, 70.0)
         .click(3.0, 73.0)
         .click(6.0, 70.0);
+    w.text("A").text("C").click(0.0, 70.0).click(3.0, 70.0);
+    w.text("R").text("90");
+    w.text("A").text("E").click(0.0, 70.0).click(6.0, 70.0);
+    w.text("A").text("R").text("5").text("A").enter().esc();
+    for way in ["C", "R"] {
+        w.text("REC").text(way).click(0.0, 70.0);
+        w.click(6.0, 74.0).click(3.0, 76.0).esc();
+    }
+    w.text("POL").text("5").text("E").click(0.0, 70.0).esc();
+    w.text("POL").enter().click(0.0, 70.0).text("C").esc();
     // 角丸の半径を決める前と後（後では、いまの値がプロンプトに入る）。
     w.text("REC").click(-10.0, 80.0).click(-6.0, 84.0);
     w.text("REC")
@@ -440,6 +474,10 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .text("1")
         .click(0.0, 80.0)
         .click(4.0, 84.0);
+    for way in ["C", "R"] {
+        w.text("REC").text(way).click(0.0, 70.0);
+        w.click(6.0, 74.0).click(3.0, 80.0).esc();
+    }
     w.text("PL")
         .click(0.0, 90.0)
         .click(5.0, 90.0)
@@ -540,6 +578,12 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(30.0, 1.0)
         .click(30.0, 2.0)
         .enter();
+    for _ in 0..2 {
+        w.esc().text("CO").text("ALL").enter().click(30.0, 1.0);
+        w.text("A").text("F").text("40,1").text("F").text("3");
+        // 図形を増やしたままにすると、後の「多すぎます」に届いてしまう。
+        w.text("UNDO").esc();
+    }
     w.esc()
         .text("S")
         .text("ALL")
@@ -568,6 +612,46 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
         .click(30.0, 5.0)
         .enter();
     w.esc().text("E").esc();
+    w.esc().text("J").text("ALL").enter().text("F").esc();
+    w.esc().text("L").text("400,0").text("420,0").enter();
+    // もともと離れている 2 本。許す幅を 0 にする。
+    w.esc().text("L").text("470,0").text("490,0").enter();
+    w.text("J").click(415.0, 0.0).click(480.0, 0.0).enter();
+    w.text("0").esc();
+    w.esc().text("BR").text("S").text("S").click(410.0, 0.0);
+    w.esc().text("BR").click(0.0, 55.0).esc();
+    w.esc().text("LEN").text("D").text("3").text("T").text("30");
+    w.text("C").click(418.0, 0.0).esc();
+    // 値を覚える前と後。
+    for _ in 0..2 {
+        for spacing in ["@0,500", "@500,500"] {
+            w.esc().text("AR").text("ALL").enter();
+            w.text("0,0").text(spacing).text("2").text("2");
+        }
+        w.esc().text("AR").text("ALL").enter().text("P");
+        w.text("0,0").text("A").text("90").text("2");
+        w.esc()
+            .text("AR")
+            .text("ALL")
+            .enter()
+            .text("P")
+            .text("R")
+            .esc();
+    }
+    for name in ["RO", "SC"] {
+        w.esc().text(name).text("ALL").enter().text("0,0");
+        w.text("R").text("0,0").text("9,0").esc();
+        w.esc().text(name).text("ALL").enter().text("0,0");
+        w.text("R").text("C").text("0,0").text("9,0").esc().esc();
+    }
+    w.esc()
+        .text("AL")
+        .text("ALL")
+        .enter()
+        .text("0,0")
+        .text("0,9");
+    w.text("9,0").text("S").esc();
+    w.esc().text("MA").click(33.0, 0.0).esc();
     w.esc().text("G").text("ALL").enter().enter();
     w.esc().text("UNG").esc();
     w.esc().text("X").esc();
@@ -576,6 +660,7 @@ fn every_stage_reached_by_running_the_tools_can_be_built() {
     w.esc().text("Z").text("O").esc();
     w.esc().text("P").click(30.0, 1.0).esc();
     w.esc().text("SS").esc();
+    w.esc().text("LI").esc();
     w.esc()
         .text("AA")
         .text("P")
@@ -674,7 +759,7 @@ const CLICKS: [(f64, f64); 13] = [
 const WORDS: [&str; 5] = ["BOX", "新しい名前", "幅", "0", "終点X"];
 
 /// `script` を進めた所。カーソルは、どの図形からも離れた所に置く（数値 1 つで長さを決めるのに要る）。
-pub(super) fn replay(script: &[Act]) -> (Session, Document) {
+pub(crate) fn replay(script: &[Act]) -> (Session, Document) {
     let (mut s, mut doc) = stage();
     s.set_cursor(Some(Point2::new(70.0, -90.0)));
     for a in script {
@@ -696,18 +781,40 @@ fn accepts(script: &[Act], probe: impl FnOnce(&mut Session, &mut Document)) -> b
 }
 
 /// 全部の段階。コマンドとプロンプト（1 行目）ごとに、そこまでの手順を集める。
-pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
+pub(crate) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
     use Act::{C, E, S, T};
     let scripted = scripts()
         .into_iter()
         .map(|(name, script)| [&[T(name)], &script[..]].concat());
     let corner = [T("PL"), T("300,0"), T("320,0"), T("320,20"), E];
+    let picked = [T("AR"), C(2.0, 0.0), E];
+    let array = |rest: &[Act]| [&picked[..], rest].concat();
+    let copied = [T("CO"), C(2.0, 0.0), E, T("0,0"), T("A")];
+    let copies = |rest: &[Act]| [&copied[..], rest].concat();
+    let grid = array(&[T("0,0"), T("@20,3"), T("2"), T("2")]);
+    let ring = array(&[T("P"), T("0,0"), T("2")]);
+    let measured = |name: &'static str, keep: &[Act]| {
+        let begun = [T(name), C(2.0, 0.0), E, T("0,0"), T("R")];
+        [&begun[..], keep, &[T("0,0"), T("9,9")]].concat()
+    };
+    let dashes = [
+        [T("L"), T("500,0"), T("600,0"), E],
+        [T("L"), T("607,0"), T("700,0"), E],
+    ]
+    .concat();
+    let far = [
+        [T("L"), T("500,0"), T("600,0"), E],
+        [T("L"), T("700,0"), T("800,0"), E],
+    ]
+    .concat();
     // コマンドごとの台本に無い段階。
     let more = [
         // グリップ（線を選んで、端点を掴む）。
         vec![C(2.0, 0.0), C(0.0, 0.0)],
         // 角丸の半径が 0 のとき（`stage` では決めてある）。
         vec![T("REC"), T("F"), T("0"), T("0,70")],
+        vec![T("REC"), T("F"), T("0"), T("C"), T("0,70")],
+        vec![T("REC"), T("F"), T("0"), T("R"), T("0,70"), T("8,76")],
         // コンポーネントの編集中に、動かしたい点をクリックで指す。
         vec![T("BE"), C(105.0, 0.0), T("BIND"), C(100.0, 0.0), T("X")],
         // 選んだ図形しだいで確定を断るコマンド。分解できる図形と、グループ（作って選択を外す）を選ぶ。
@@ -722,15 +829,33 @@ pub(super) fn stages() -> BTreeMap<(&'static str, String), Vec<Vec<Act>>> {
             C(2.0, 0.0),
         ],
         vec![T("XL"), T("V")],
+        // 多角形を円の内側に描くとき（`stage` では外側にしてある）。
+        vec![T("POL"), T("0,500"), T("I")],
         // オフセットの距離をまだ決めていないとき（`stage` では決めてある）と、通過点。
         vec![Act::Forget, T("O"), C(2.0, 0.0), T("M")],
         vec![T("O"), T("T"), C(2.0, 0.0)],
         // ポリラインの角をまとめて（`CLICKS` の最後が、その上）。
         [&corner[..], &[T("F"), T("P")]].concat(),
         [&corner[..], &[T("CHA"), T("P")]].concat(),
+        // 並べた後の 2 回目（前の値がある。図形は選んだまま）と、片方の向きだけ。
+        [&grid[..], &[T("AR"), T("0,0"), T("@20,3")]].concat(),
+        [&grid[..], &[T("AR"), T("0,0"), T("@0,3")]].concat(),
+        array(&[T("0,0"), T("@0,3")]),
+        // COPY の等間隔。前の個数が無いときと、あるとき。
+        copies(&[T("F"), T("@20,3")]),
+        copies(&[T("@20,3"), T("3"), T("A"), T("F"), T("@20,3")]),
+        copies(&[T("@20,3"), T("3"), T("A"), T("@20,3")]),
+        [&ring[..], &[T("AR"), T("P"), T("0,0")]].concat(),
+        // 今の向き・長さから決める途中で、元を残す前と後（`scripts` には、片方だけある）。
+        measured("RO", &[]),
+        measured("SC", &[T("C")]),
         // 選んでから始めたとき。
         [&corner[..], &[C(310.0, 0.0), T("F")]].concat(),
         [&corner[..], &[C(310.0, 0.0), T("CHA")]].concat(),
+        // わずかに離れた端（`stage` で決めたすき間より広い）と、それを許してつないだ形。
+        [&dashes[..], &[C(550.0, 0.0), C(650.0, 0.0), T("J"), T("F")]].concat(),
+        // もともと離れている 2 本で、許す幅を 0 にしたところ。
+        [&far[..], &[C(550.0, 0.0), C(750.0, 0.0), T("J"), T("0")]].concat(),
         // 文字を 1 つ置いた後。
         vec![T("T"), T("0,95"), T("居間"), E],
         // 位置を決める前に、文字を打った後。

@@ -4,7 +4,7 @@ use std::f64::consts::FRAC_PI_4;
 use std::time::Duration;
 
 use super::*;
-use crate::render::draw_entities;
+use crate::render::draw_entities_directly;
 use crate::resolved::ResolvedInstances;
 use crate::selection::Selection;
 use crate::test_util::average_time;
@@ -62,7 +62,7 @@ fn draw(doc: &Document, vp: &Viewport, resolved: &mut ResolvedInstances) -> Vec<
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
     let painter = egui::Painter::new(ctx.clone(), layer, screen);
     let none = Selection::new();
-    draw_entities(
+    draw_entities_directly(
         &painter,
         doc,
         vp,

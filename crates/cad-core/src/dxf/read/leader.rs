@@ -1,108 +1,12 @@
 //! 引き出し線（`LEADER`・`MULTILEADER`）を、折れ線・矢印の輪郭・文字にする（ADR-0078・0080）。
 
-use std::collections::HashMap;
-
 use super::curve::{self, Budget};
 use super::mtext::Source;
 use super::text::{Outcome, Styles};
-use super::{CommonAttrs, Pair, Reader, Record};
+use super::{dim_style, CommonAttrs, Pair, Reader, Record};
 use crate::entity::Geometry;
 use crate::geom::{Line, Point2, Polyline, Vec2};
 use crate::layer::{AciColor, ColorSpec};
-
-/// 寸法スタイルのうち、引き出し線の見た目を決めるもの。書いていないものは `None`。
-#[derive(Clone, Copy, Default)]
-struct DimStyle {
-    /// 全体の倍率（`DIMSCALE`）。
-    scale: Option<f64>,
-    /// 矢印の長さ（`DIMASZ`）。
-    arrow: Option<f64>,
-    /// 線の色（`DIMCLRD`）。0 は、引き出し線の色に従う。
-    color: Option<i32>,
-}
-
-impl DimStyle {
-    /// 値を 1 つ受け取る。グループコードは、寸法スタイルの表の番号。
-    fn take(&mut self, code: i32, value: Pair<'_>) {
-        match code {
-            40 => self.scale = Some(curve::number(value)),
-            41 => self.arrow = Some(curve::number(value)),
-            176 => self.color = value.value.parse().ok(),
-            _ => {}
-        }
-    }
-
-    /// 書いていないものを、`base` で補う。
-    fn or(self, base: Self) -> Self {
-        Self {
-            scale: self.scale.or(base.scale),
-            arrow: self.arrow.or(base.arrow),
-            color: self.color.or(base.color),
-        }
-    }
-
-    /// 矢印の長さ。どこにも書いていなければ、CAD の初期値。
-    fn arrow_length(self) -> f64 {
-        // 0 は「用紙に合わせる」の印で、倍率ではない。
-        let scale = self.scale.filter(|scale| *scale != 0.0);
-        self.arrow.unwrap_or(0.18) * scale.unwrap_or(1.0)
-    }
-}
-
-/// 図面の寸法スタイル。
-#[derive(Default)]
-pub(super) struct DimStyles {
-    /// ヘッダに書いてある、今の設定。
-    header: DimStyle,
-    /// 名前（大文字にそろえたもの）→ スタイル。
-    by_name: HashMap<String, DimStyle>,
-}
-
-impl DimStyles {
-    /// `DIMSTYLE` テーブルの 1 レコード。
-    pub(super) fn add(&mut self, record: &Record<'_>) {
-        let mut style = DimStyle::default();
-        for &p in &record.attrs {
-            style.take(p.code, p);
-        }
-        if let Some(name) = record.find(2) {
-            self.by_name.insert(name.value.to_uppercase(), style);
-        }
-    }
-
-    /// ヘッダの変数 1 つ。
-    pub(super) fn take_header(&mut self, name: &str, value: Pair<'_>) {
-        let code = match name {
-            "$DIMSCALE" => 40,
-            "$DIMASZ" => 41,
-            "$DIMCLRD" => 176,
-            _ => return,
-        };
-        self.header.take(code, value);
-    }
-
-    /// 引き出し線の見た目。スタイル（3）の値を、図形に付けた上書き（拡張データの `DSTYLE`）で置き換える。
-    fn of(&self, record: &Record<'_>) -> DimStyle {
-        let mut own = DimStyle::default();
-        let is_start = |p: &&Pair<'_>| (p.code, p.value) == (1000, "DSTYLE");
-        let mut overrides = record.attrs.iter().skip_while(|p| !is_start(p));
-        // 番号（1070）と値が、交互に並ぶ。
-        while let Some(code) = overrides.by_ref().find(|p| p.code == 1070) {
-            let (Ok(code), Some(value)) = (code.value.parse(), overrides.next()) else {
-                break;
-            };
-            own.take(code, *value);
-        }
-        let name = record.find(3).map(|p| p.value.trim().to_uppercase());
-        let style = name.and_then(|name| self.by_name.get(&name));
-        let style = style.map_or(self.header, |style| DimStyle {
-            // スタイルに書いていない色は、引き出し線の色に従う印。ヘッダの色は、これから描く寸法のもの。
-            color: style.color.or(Some(0)),
-            ..style.or(self.header)
-        });
-        own.or(style)
-    }
-}
 
 /// 組が、グループコード `code`（x）と `code + 10`（y）で書く点のものなら、`points` に足す。
 fn take_point(points: &mut Vec<Point2>, p: Pair<'_>, code: i32) {
@@ -118,7 +22,17 @@ pub(super) fn leader(
     common: &mut CommonAttrs,
 ) -> Option<Vec<Geometry>> {
     let style = reader.dim_styles.of(record);
-    match style.color.map(u8::try_from) {
+    // 矢印の長さ。どこにも書いていなければ、CAD の初期値。
+    let arrow = style.find(41).map_or(0.0, dim_style::number) * dim_style::scale(style.find(40));
+    // 線の色（`DIMCLRD`）。0 は、引き出し線の色に従う。スタイルに書いていなければ 0 で、ヘッダの色
+    // （これから描く寸法のもの）は使わない。
+    let color = if style.has_style() {
+        style.own_or_style(176).or(Some("0"))
+    } else {
+        style.find(176)
+    };
+    let color: Option<i32> = color.and_then(|color| color.parse().ok());
+    match color.map(u8::try_from) {
         Some(Ok(aci @ 1..)) => {
             common.color = ColorSpec::Aci(AciColor(aci));
             common.looks.is_byblock = false;
@@ -134,7 +48,7 @@ pub(super) fn leader(
     }
     // 書いていなければ、矢印がある。
     let has_arrow = record.find(71).is_none() || record.is_set(71);
-    let arrow = if has_arrow { style.arrow_length() } else { 0.0 };
+    let arrow = if has_arrow { arrow } else { 0.0 };
     draw(&points, record.is_set(72), arrow, &mut reader.curves)
 }
 

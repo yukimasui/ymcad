@@ -53,17 +53,31 @@ pub fn extract(doc: &Document, ids: &[EntityId]) -> Result<Document> {
 /// 中身が空の定義も、並べた数だけたどることになるので数える。
 #[must_use]
 pub fn expanded_weight(doc: &Document, limit: usize) -> Option<usize> {
-    let defs = doc.definitions();
+    let entities = || doc.entities().iter().map(|(_, e)| e);
+    weigh(entities, doc.definitions(), limit)
+}
+
+/// `ids` の図形だけの、[`expanded_weight`]。
+#[must_use]
+pub fn weight_of(doc: &Document, ids: &[EntityId], limit: usize) -> Option<usize> {
+    let entities = || ids.iter().filter_map(|id| doc.entities().get(*id));
+    weigh(entities, doc.definitions(), limit)
+}
+
+fn weigh<'a, I: Iterator<Item = &'a Entity>>(
+    entities: impl Fn() -> I,
+    defs: &DefinitionTable,
+    limit: usize,
+) -> Option<usize> {
     let mut weights: BTreeMap<DefinitionId, usize> = BTreeMap::new();
-    for id in needed_definitions(doc.entities().iter().map(|(_, e)| e), defs) {
+    for id in needed_definitions(entities(), defs) {
         let Some(def) = defs.get(id) else { continue };
         let own = evaluation_weight(def);
         let weight = weight_with(own, &def.entities, &weights, limit);
         // 重くても、配置が無ければ展開しない。使うところで `limit` を超える。
         weights.insert(id, weight.unwrap_or(usize::MAX));
     }
-    let on_drawing = doc.entities().iter().map(|(_, e)| e);
-    weight_with(0, on_drawing, &weights, limit)
+    weight_with(0, entities(), &weights, limit)
 }
 
 /// `start` に、定義ごとの重さ `weights` で `entities` を展開したときの重さを足す。`limit` を超えたら `None`。

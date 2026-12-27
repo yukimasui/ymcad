@@ -37,10 +37,9 @@ const CHOICE_SEPARATOR: char = '|';
 // 共通のヘルパ
 // ---------------------------------------------------------------------------
 
-/// 定義名を引く。無ければ案内つきで断る。
-fn find_definition(doc: &Document, name: &str) -> Result<DefinitionId, StepOutcome> {
+/// 定義名を引く。無ければ、断る案内。
+fn find_definition(doc: &Document, name: &str) -> Result<DefinitionId, String> {
     super::component::resolve_definition(doc.definitions(), name.trim())
-        .map_err(StepOutcome::Reject)
 }
 
 /// 数値として解釈された入力を名前へ戻す。
@@ -363,7 +362,7 @@ impl Tool for ParamTool {
                     self.state = ParamState::Name { def };
                     StepOutcome::Continue
                 }
-                Err(reject) => reject,
+                Err(why) => StepOutcome::Reject(why),
             },
             ParamState::Name { def } => {
                 if text.trim().is_empty() {
@@ -687,7 +686,7 @@ impl BindTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
         let def = match find_definition(ctx.doc, name) {
             Ok(d) => d,
-            Err(reject) => return reject,
+            Err(why) => return StepOutcome::Reject(why),
         };
         let Some(definition) = ctx.doc.definitions().get(def) else {
             return StepOutcome::Reject("コンポーネントが見つかりません".to_owned());

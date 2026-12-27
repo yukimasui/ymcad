@@ -41,6 +41,17 @@ const CREATING: &[Case] = &[
         },
     },
     Case {
+        command: "ArrayEntities",
+        build: |ctx| {
+            let sources = two_lines(ctx);
+            let places = vec![
+                Motion::shift(Vec2::new(10.0, 0.0)),
+                Motion::turn(p(5.0, 5.0), 1.0),
+            ];
+            Box::new(ArrayEntities::new("TEST", sources, places))
+        },
+    },
+    Case {
         command: "RotateCopyEntities",
         build: |ctx| {
             let sources = two_lines(ctx);
@@ -105,6 +116,14 @@ const CREATING: &[Case] = &[
             let cut = TrimEntities::one("TEST", target, p(5.0, 0.0));
             Box::new(cut.with_new_ids(vec![target]))
         },
+    },
+    Case {
+        command: "ReplaceWithParts",
+        build: |ctx| Box::new(halved(ctx)),
+    },
+    Case {
+        command: "ReplaceWithParts",
+        build: |ctx| Box::new(halved(ctx).with_new_ids()),
     },
     Case {
         command: "CornerEntities",
@@ -198,8 +217,11 @@ const OTHERS: &[(&str, &[&str])] = &[
     (
         "既にある物の中身を変えるだけで、作らない",
         &[
+            "AlignEntities",
             "ExtendEntities",
             "FollowDimensions",
+            "MatchProperties",
+            "JoinEntities",
             "MirrorEntities",
             "MoveEntities",
             "MoveEntitiesToLayer",
@@ -252,6 +274,13 @@ fn segment(a: Point2, b: Point2) -> Entity {
 
 fn line(x: f64) -> Entity {
     segment(p(x, 0.0), p(x, 1.0))
+}
+
+/// 線を 2 つに分けるコマンド。
+fn halved(ctx: &mut EditCtx<'_>) -> ReplaceWithParts {
+    let target = ctx.add_entity(segment(p(0.0, 0.0), p(10.0, 0.0)));
+    let parts = [(0.0, 4.0), (4.0, 10.0)].map(|(a, b)| segment(p(a, 0.0), p(b, 0.0)).geom);
+    ReplaceWithParts::new("TEST", target, parts.to_vec())
 }
 
 fn two_lines(ctx: &mut EditCtx<'_>) -> Vec<EntityId> {

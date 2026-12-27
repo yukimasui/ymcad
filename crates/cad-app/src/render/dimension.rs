@@ -2,6 +2,7 @@
 //!
 //! 寸法線と補助線は細い実線で描くもの（JIS B 0001）なので、線種は使わない。
 
+use super::ink::Ink;
 use super::{curve, draw_clipped_segment, text};
 use crate::viewport::Viewport;
 use cad_core::dimension::DimParts;
@@ -15,7 +16,7 @@ const DISC_SAGITTA_PX: f32 = 0.2;
 
 /// 展開した寸法を描く。
 pub(super) fn draw_parts(
-    painter: &egui::Painter,
+    painter: &impl Ink,
     vp: &Viewport,
     parts: &DimParts,
     stroke: egui::Stroke,

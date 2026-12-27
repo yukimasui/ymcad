@@ -15,9 +15,9 @@ use crate::properties::fmt_short;
 use crate::render::Tint;
 
 /// これ以上の面積には、㎡ に直した値を添える（図面の 1 は 1mm とみなす）。
-const SHOW_SQUARE_METERS_FROM: f64 = 1_000_000.0;
+pub const SHOW_SQUARE_METERS_FROM: f64 = 1_000_000.0;
 
-const TOO_COMPLEX: &str = "形が複雑すぎて、面積を計算できません";
+const TOO_COMPLEX: &str = "形が細かすぎて、面積を計算できません";
 const ALREADY_ADDED: &str = "もう測った所です（引くなら S か Shift+クリック）";
 const ALREADY_REMOVED: &str = "もう引いた所です";
 const LEFT_OUT: &str = "ここは始めから抜いてあります";
@@ -270,7 +270,7 @@ impl AreaTool {
 }
 
 /// 面積の表示。大きければ ㎡ も添え、桁を数えやすいように小数は省く。
-fn area_text(area: f64) -> String {
+pub fn area_text(area: f64) -> String {
     if area.abs() < SHOW_SQUARE_METERS_FROM {
         return fmt_short(area);
     }
@@ -289,7 +289,8 @@ fn why_open(why: &RegionError) -> String {
 /// 点を順に結んだ所。面積が無ければ `None`。
 fn polygon(corners: Vec<Point2>) -> Option<Target> {
     let shape = Polyline::new(corners, true);
-    if !shape.can_close() || eq_len(shape.area().abs() / shape.length(), 0.0) {
+    let area = fill::area(std::slice::from_ref(&shape));
+    if !shape.can_close() || area.is_some_and(|a| eq_len(a / shape.length(), 0.0)) {
         return None;
     }
     Some(Target {
@@ -362,8 +363,13 @@ impl Tool for AreaTool {
         self.has_told
     }
 
-    fn aims_at_region(&self) -> bool {
-        self.corners.is_none()
+    fn region_asked(&self) -> Option<&'static str> {
+        let name = match (self.parts.is_empty(), self.is_removing) {
+            (true, _) => "測る所",
+            (false, true) => "引く所",
+            (false, false) => "足す所",
+        };
+        self.corners.is_none().then_some(name)
     }
 
     fn takes_shapes(&self, _typed: Option<f64>) -> bool {

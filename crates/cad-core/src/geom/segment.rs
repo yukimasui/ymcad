@@ -310,8 +310,11 @@ impl ArcSegment {
     /// `t = 0` と `t = 1` は頂点とビット単位で一致する。
     #[must_use]
     pub fn point_at(&self, t: f64) -> Point2 {
-        let half = self.half_sweep();
-        let (sin, _) = self.half_sin_cos();
+        self.point_with(t, self.half_sweep(), self.half_sin_cos().0)
+    }
+
+    /// [`Self::point_at`] の、中心角の半分 `half` とその `sin` を渡す版。同じ弧の点をたくさん求めるのに使う。
+    fn point_with(&self, t: f64, half: f64, sin: f64) -> Point2 {
         let v = self.vector();
         if t <= 0.5 {
             self.start + v.rotated((t - 1.0) * half) * ((t * half).sin() / sin)
@@ -447,8 +450,9 @@ impl ArcSegment {
     #[must_use]
     pub fn tessellate(&self, max_sagitta: f64) -> Vec<Point2> {
         let n = tessellation_segment_count(self.radius(), self.sweep().abs(), max_sagitta);
+        let (half, (sin, _)) = (self.half_sweep(), self.half_sin_cos());
         (0..=n)
-            .map(|i| self.point_at(f64::from(i) / f64::from(n)))
+            .map(|i| self.point_with(f64::from(i) / f64::from(n), half, sin))
             .collect()
     }
 

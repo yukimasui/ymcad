@@ -18,8 +18,10 @@ use std::path::PathBuf;
 
 use crate::app::CadApp;
 
+mod arrange;
 mod autosave;
 mod calc;
+mod choices;
 mod clipboard;
 mod component_look;
 mod context_menu;
@@ -27,6 +29,7 @@ mod corners;
 mod curves;
 mod dim_command;
 mod dimension;
+mod draw_ways;
 mod dxf_shapes;
 mod editing_mark;
 mod file_dialog;
@@ -36,7 +39,9 @@ mod hatch;
 mod help_window;
 mod hint;
 mod hover;
+mod join_and_break;
 mod layer_tools;
+mod list;
 mod measure;
 mod measure_area;
 mod offset;
@@ -48,7 +53,9 @@ mod polyline_arcs;
 mod print;
 mod properties;
 mod rename;
+mod ribbon_menus;
 mod select_all;
+mod selection_totals;
 mod shift_ortho;
 mod steady_view;
 mod suggestions;
@@ -56,6 +63,7 @@ mod text;
 mod text_entry;
 mod trim_preview;
 mod view_select;
+mod zoomed_out;
 
 /// 画面の大きさ [px]。
 const SCREEN: egui::Vec2 = egui::vec2(1280.0, 800.0);
