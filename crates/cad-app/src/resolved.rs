@@ -433,14 +433,16 @@ pub enum HatchedOrLines {
 }
 
 impl HatchedOrLines {
-    /// 点の並びにする手間。線や曲線 1 つが 1 ほど。塗りは、塗り 1 つが 1。探している種類でなければ 0。
+    /// 点の並びにする手間。線 1 本が 1。塗りは、塗り 1 つが 1。探している種類でなければ 0。
     fn weight(self, geom: &Geometry) -> usize {
         match (self, geom) {
             (Self::Hatched, geom) => usize::from(matches!(geom, Geometry::Hatch(_))),
             (Self::Lines, Geometry::Hatch(_)) => 0,
             // 字 1 つが、数十の点になる。
-            (Self::Lines, Geometry::Text(text)) => 1 + 8 * text.content.chars().count(),
+            (Self::Lines, Geometry::Text(text)) => 1 + 12 * text.content.chars().count(),
             (Self::Lines, Geometry::Dimension(_)) => 25,
+            (Self::Lines, Geometry::Circle(_) | Geometry::Arc(_)) => 3,
+            (Self::Lines, Geometry::Polyline(polyline)) => polyline.vertices.len().max(1),
             (Self::Lines, _) => 1,
         }
     }
