@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use cad_core::geom::Point2;
 use cad_core::{dxf, native, Document};
-use eframe::egui_wgpu::{wgpu, RenderState, RendererOptions, ScreenDescriptor};
+use eframe::egui_wgpu::{wgpu, RenderState, RendererOptions, ScreenDescriptor, WgpuSetup};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use egui_kittest::Harness;
@@ -26,6 +26,7 @@ use egui_kittest::Harness;
 use super::{app, frame, key, key_with, press, settle, type_text, CadApp};
 use crate::editing::ToSave;
 use crate::file_ops::FileOutcome;
+use crate::render::TriangleLimit;
 use crate::test_util::drawings::{drawing, side, Contents};
 use crate::test_util::{average_time, TempDir};
 
@@ -544,6 +545,57 @@ fn a_large_selection_is_moved_on_the_gpu() {
         }
         escape(&mut h);
         assert!(!is_moving(&mut h), "{name}: やめた後も持っている");
+    }
+}
+
+/// 三角形が GPU の上限を超える図面でも、止まらない。間引いて描き、そのことを知らせる（履歴に 1 行だけ）。
+///
+/// 上限を小さくした GPU に、今までの描き方で渡す。間引かなければ、wgpu が「バッファが大きすぎる」と止める。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn too_many_triangles_are_thinned_instead_of_crashing() {
+    let mut setup = default_wgpu_setup();
+    let WgpuSetup::CreateNew(create) = &mut setup else {
+        panic!("作り方が変わった");
+    };
+    let usual = create.device_descriptor.clone();
+    create.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut device = usual(adapter);
+        device.required_limits.max_buffer_size = 32 * 1024 * 1024;
+        device
+    });
+    let t = Table {
+        rows: Vec::new(),
+        state: create_render_state(setup, RendererOptions::default()),
+    };
+    let mut h = app();
+    h.ctx.add_plugin(TriangleLimit::new(&t.state.device));
+    let is_thinning = |h: &Harness<'_, CadApp>| {
+        let limit = |limit: &mut TriangleLimit| limit.is_thinning();
+        h.ctx.with_plugin(limit).expect("ある")
+    };
+    let told = |h: &Harness<'_, CadApp>| {
+        let lines = h.state().session.cmdline.history();
+        lines.filter(|l| l.text.contains("間引いて")).count()
+    };
+    replace(&mut h, drawing(Contents::Curves, 2_000, 5));
+    settle(&mut h);
+    t.hand_over(&h);
+    assert!(!is_thinning(&h));
+    for count in [120_000, 60_000] {
+        replace(&mut h, drawing(Contents::Curves, count, 5));
+        settle(&mut h);
+        t.hand_over(&h);
+        assert!(is_thinning(&h), "{count}");
+        assert_eq!(told(&h), 1, "{count}");
+        select_all(&mut h);
+        settle(&mut h);
+        t.hand_over(&h);
+        assert_eq!(told(&h), 1, "{count}: 何度も知らせている");
+        replace(&mut h, drawing(Contents::Curves, 2_000, 5));
+        settle(&mut h);
+        t.hand_over(&h);
+        assert!(!is_thinning(&h));
     }
 }
 

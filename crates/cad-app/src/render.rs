@@ -27,6 +27,7 @@ mod gpu;
 mod hatch;
 mod ink;
 mod layer;
+mod limit;
 mod text;
 
 pub use gpu::{is_wanted as wants_gpu, Drawing as GpuDrawing, Gpu};
@@ -34,6 +35,7 @@ use gpu::{Pen, Points, Width};
 use ink::{Ink, InkOptions, MeshInk};
 pub use layer::Layer;
 use layer::LayerKey;
+pub use limit::{raise as raise_limits, TriangleLimit};
 
 pub use hatch::{draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
 

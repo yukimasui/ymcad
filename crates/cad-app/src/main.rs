@@ -111,10 +111,11 @@ fn main() -> eframe::Result<()> {
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    render::raise_limits(&mut options.wgpu_options.wgpu_setup);
 
     eframe::run_native(
         APP_ID,
@@ -129,6 +130,10 @@ fn main() -> eframe::Result<()> {
             app.use_storage(storage);
             let setting = std::env::var("YMCAD_GPU").ok();
             let device = cc.wgpu_render_state.as_ref();
+            if let Some(state) = device {
+                let limit = render::TriangleLimit::new(&state.device);
+                cc.egui_ctx.add_plugin(limit);
+            }
             let name = device.map_or("wgpu なし".to_owned(), |s| s.adapter.get_info().name);
             let is_on_gpu = device.is_some_and(|state| {
                 let kind = state.adapter.get_info().device_type;
