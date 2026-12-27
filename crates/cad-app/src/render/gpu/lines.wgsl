@@ -299,7 +299,11 @@ fn vs_main(@builtin(vertex_index) corner: u32, points: Points) -> Shaded {
         return out;
     }
     let a = start + step * part.x;
-    let b = start + step * part.y;
+    var b = start + step * part.y;
+    if part.y == 1.0 {
+        // 次の弦の始点と同じ計算をする。丸めが違うと、つなぎ目に穴が開くか、2 度塗りになる。
+        b = (points.to - view.pivot) * view.scale;
+    }
     out.pattern = view.patterns[(points.style >> LINETYPE_SHIFT) & 3u];
 
     if (points.style & SEGMENT) != 0u {
