@@ -46,7 +46,7 @@ use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
 use cad_core::dimension::TextPlace;
-use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
+use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2, Vec2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
@@ -386,6 +386,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         None
     }
 
+    /// 次の点が、寸法入力の基点を通る決まった向き（長さ 1）の線の上にだけあるなら、その向き。カーソルの位置は、
+    /// 仮の形・欄の値・クリックのどれでも、その線に下ろした足にする（角を丸めた形の辺のグリップ）。
+    fn moves_along(&self) -> Option<Vec2> {
+        None
+    }
+
     /// 直交モード（F8）・極トラッキング（F10）の基準点（ADR-0038）。
     ///
     /// 既定は寸法入力の基点、無ければ直前の点。寸法入力に参加しない
@@ -717,6 +723,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
     /// 引くたびに図面へ入る LINE は、やめても引いた分が残っているので要らない。
     fn keep_on_cancel(&self, _ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
+        None
+    }
+
+    /// 描きかけのうち、もう引き終えた分。既定は `None`。
+    ///
+    /// カーソルが作図領域の外にある間も出し、自動保存の控えにも入れる。図面にはまだ入っていない分を持つ
+    /// ツールだけが返す（POLYLINE）。
+    fn drawn(&self) -> Option<Geometry> {
         None
     }
 

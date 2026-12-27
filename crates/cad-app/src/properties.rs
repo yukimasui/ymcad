@@ -23,7 +23,7 @@ use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, EntityId, Geometry, LayerId};
 
 use crate::hatch_patterns::HatchPattern;
-use crate::properties_edit::{display_value, Field, Toggle};
+use crate::properties_edit::{display_value, Field, Toggle, MIXED_VALUE};
 use crate::selection::Selection;
 use crate::selection_totals::{area_of, Totals};
 
@@ -132,7 +132,9 @@ impl Item {
         write: fn(f64) -> String,
     ) -> Self {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
-        let value = if field == Field::TextWrapWidth {
+        let value = if v == MIXED_VALUE {
+            MIXED_LAYER.to_owned()
+        } else if field == Field::TextWrapWidth {
             fmt_wrap(v, write)
         } else if field == Field::DimDecimals {
             format!("{v:.0}")
@@ -347,6 +349,9 @@ pub fn items_with(geom: &Geometry, defs: &DefinitionTable, write: fn(f64) -> Str
             });
             if let Some(arcs) = arcs_text(radii) {
                 v.push(Item::new("円弧の区間", arcs));
+            }
+            if display_value(geom, F::CornerRadius).is_some() {
+                v.push(num("角の半径", F::CornerRadius));
             }
             // 閉じた形になるときだけ変えられる（PLINE の「閉じる」と同じ約束）。
             v.push(if p.can_close() {

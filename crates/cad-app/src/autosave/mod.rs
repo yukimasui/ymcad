@@ -30,7 +30,7 @@ mod worker;
 use std::io;
 use std::path::PathBuf;
 
-use cad_core::Document;
+use cad_core::{CadError, Document, Entity};
 
 #[cfg(test)]
 pub use launch::FakeProc;
@@ -141,6 +141,11 @@ pub struct Autosave {
     written: bool,
     /// 復帰の窓で開いた、前の起動の自動保存。いまの図面を自分の番号で書き終えたら消す。
     inherited: Option<Id>,
+    /// 描きかけの図形。図面にはまだ無く、写しにだけ入れる。
+    drawn: Option<Entity>,
+    /// 書くものが変わるたびに進める番号と、最後に見た図面の版。
+    changes: u64,
+    revision: Option<u64>,
     schedule: Schedule,
 }
 
@@ -155,6 +160,9 @@ impl Default for Autosave {
             serial: 1,
             written: false,
             inherited: None,
+            drawn: None,
+            changes: 0,
+            revision: None,
             schedule: Schedule::default(),
         }
     }
@@ -175,7 +183,10 @@ impl Autosave {
         let launch = match launch {
             Ok(launch) => launch,
             Err(e) => {
-                let note = format!("自動保存は使えません（/proc を読めません: {e}）");
+                let note = format!(
+                    "自動保存は使えません（/proc: {}）",
+                    CadError::cannot_read(&e)
+                );
                 return (Self::default(), None, Some(note));
             }
         };
@@ -184,8 +195,9 @@ impl Autosave {
             Ok(found) => (Recovery::new(place.clone(), found), None),
             Err(e) => {
                 let note = format!(
-                    "前に自動保存した図面があるか確かめられません: {}: {e}",
-                    dir.display()
+                    "前に自動保存した図面があるか確かめられません: {}: {}",
+                    dir.display(),
+                    CadError::cannot_read(&e)
                 );
                 (None, Some(note))
             }
@@ -229,6 +241,28 @@ impl Autosave {
         self.schedule.hurry = true;
     }
 
+    /// 描きかけの図形が、いまどうなっているか。[`Self::tick`] と [`Self::finish`] の前に毎回伝える。
+    pub fn set_drawn(&mut self, drawn: Option<Entity>) {
+        if self.drawn != drawn {
+            self.drawn = drawn;
+            self.changes += 1;
+        }
+    }
+
+    /// 書くものの版。図面か描きかけの図形が変わると変わる。
+    fn version(&mut self, doc: &Document) -> u64 {
+        if self.revision != Some(doc.revision()) {
+            self.revision = Some(doc.revision());
+            self.changes += 1;
+        }
+        self.changes
+    }
+
+    /// ファイルに無いものがあるか。
+    fn has_unsaved(&self, doc: &Document) -> bool {
+        doc.is_dirty() || self.drawn.is_some()
+    }
+
     /// 毎フレーム呼ぶ。書く時機なら図面を写し、書き込みのスレッドへ渡す。
     ///
     /// `baseline` は一緒に書いておく。ここでは元のファイルを調べ直さない。つながらない共有フォルダに
@@ -244,7 +278,7 @@ impl Autosave {
         now: f64,
     ) -> (Option<String>, Option<f64>) {
         let note = self.receive(now);
-        if !doc.is_dirty() {
+        if !self.has_unsaved(doc) {
             // 保存した（か、まだ何も変えていない、変えたのを取り消して保存したときの図面に戻った）。
             self.discard();
             return (note, None);
@@ -252,7 +286,8 @@ impl Autosave {
         if !self.wants_to_write() {
             return (note, None);
         }
-        let mut wait = self.schedule.wait(doc.revision(), self.interval, now);
+        let version = self.version(doc);
+        let mut wait = self.schedule.wait(version, self.interval, now);
         if wait.is_some_and(|w| w <= 0.0) {
             self.write(doc, baseline, editing);
             wait = Some(POLL_SECONDS);
@@ -276,9 +311,11 @@ impl Autosave {
             self.serial += 1;
         }
         let id = place.launch().id(self.serial);
-        let snapshot = Snapshot::take(id, self.inherited, doc, baseline, editing);
+        let drawn = self.drawn.clone();
+        let snapshot = Snapshot::take(id, self.inherited, doc, baseline, editing, drawn);
         self.written = true;
-        self.schedule.start(doc.revision());
+        let version = self.version(doc);
+        self.schedule.start(version);
         self.send(Job::Write(Box::new(snapshot)));
     }
 
@@ -378,9 +415,10 @@ impl Autosave {
         editing: Option<&EditSession>,
         decided: bool,
     ) -> Option<String> {
-        if decided || !doc.is_dirty() {
+        let version = self.version(doc);
+        if decided || !self.has_unsaved(doc) {
             self.discard();
-        } else if self.wants_to_write() && self.schedule.stored != Some(doc.revision()) {
+        } else if self.wants_to_write() && self.schedule.stored != Some(version) {
             self.write(doc, baseline, editing);
         }
         let mut worker = self.worker.take()?;

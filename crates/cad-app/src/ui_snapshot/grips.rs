@@ -188,3 +188,21 @@ fn ui_snapshot_grips_quadrant_radius_field() {
     hover_model(&mut h, p(295.0, 70.0), egui::Vec2::ZERO);
     shot(&mut h, "grips_n_quadrant_radius_field");
 }
+
+/// 角丸の矩形の右の辺を引いている途中と、プロパティの「角の半径」。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_grips_rounded_rectangle() {
+    let mut h = harness();
+    hover(&mut h, CANVAS_CENTER);
+    let shape = Polyline::rounded_rectangle(p(60.0, 60.0), p(220.0, 180.0), 25.0);
+    let shape = Geometry::Polyline(shape.expect("丸められる"));
+    add_and_select(&mut h, vec![shape]);
+    click_model(&mut h, p(220.0, 120.0));
+    hover_model(&mut h, p(300.0, 120.0), egui::Vec2::ZERO);
+    shot(&mut h, "grips_h_rounded_edge");
+    press(&mut h, egui::Key::Escape);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Num1);
+    h.run_steps(5);
+    shot(&mut h, "grips_h_corner_radius");
+}

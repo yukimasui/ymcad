@@ -626,7 +626,13 @@ impl Tool for TextTool {
     fn click_confirms_typed(&self) -> bool {
         matches!(
             self.stage,
-            Stage::Height | Stage::HeightTo(_) | Stage::Angle | Stage::AngleTo(_)
+            Stage::Height
+                | Stage::HeightTo(_)
+                | Stage::Angle
+                | Stage::AngleTo(_)
+                | Stage::Wrap
+                | Stage::WrapTo(_)
+                | Stage::Box(_)
         )
     }
 

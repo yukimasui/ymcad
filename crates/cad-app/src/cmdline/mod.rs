@@ -1116,6 +1116,10 @@ impl CommandLine {
                 .font(egui::TextStyle::Monospace),
         );
         self.input_rect = Some(response.rect);
+        // 打ち直し始めたら、前の断りはもう当てはまらない。変換中はまだ何を打つか決まっていないので残す。
+        if response.changed() && !self.composing && self.is_refused() {
+            self.dismiss_error();
+        }
         // キー入力が常にコマンドラインへ流れるよう、他に入力先が無ければ
         // 毎フレーム自分にフォーカスを戻す。
         // モーダルが出ている間は取り直さない（モーダルのボタンにフォーカスを渡すため。Issue #24）。
@@ -2252,6 +2256,28 @@ mod tests {
         assert_eq!(c.history().count(), HISTORY_LIMIT);
         // 古い方から捨てられること。
         assert_eq!(c.history().next().unwrap().text, "line 50");
+    }
+
+    /// 欄の見せ方だけが変わっても（円の四分点から同じ点の別のグリップへなど）、固定は残さない。半径のつもりの値が
+    /// 長さになる。
+    #[test]
+    fn changing_how_the_fields_look_drops_the_lock() {
+        let mut c = CommandLine::new();
+        c.dynamic.frame_enabled = true;
+        let base = Some(Point2::new(1.0, 2.0));
+        let lock = |c: &mut CommandLine| {
+            c.set_dimension_base(base, DimKind::Radius);
+            let number = dimension::BufferKind::Number(55.0);
+            c.dim.state.tab_in(DimKind::Radius, number);
+        };
+        lock(&mut c);
+        c.set_dimension_base(base, DimKind::Radius);
+        assert!(c.dimension_locks().is_some(), "同じなら残る");
+        c.set_dimension_base(base, DimKind::LengthAngle);
+        assert_eq!(c.dimension_locks(), None);
+        lock(&mut c);
+        c.set_dimension_base(Some(Point2::ORIGIN), DimKind::Radius);
+        assert_eq!(c.dimension_locks(), None, "基点が変わったとき");
     }
 
     #[test]
