@@ -414,27 +414,40 @@ fn a_part_that_would_be_unseen_is_announced_before_placing() {
     }
 }
 
-/// 中に図形の無い部品（文字だけのブロック）も、位置を聞く前に言う。
+/// 中に図形の無い部品は、置いても見えず、クリックでも選べないので、置かせない。図面にもうあるもの（DXF から来る）は、
+/// 全選択のときに数を言う。選べば原点のグリップで場所が分かり、消せる。
 #[test]
-fn an_empty_part_is_announced_too() {
+fn an_empty_part_is_refused_and_told_when_selecting_all() {
     let mut h = drawing(true);
-    let define = DefineComponent::new("COMPONENT", "文字だけ", Point2::ORIGIN, Vec::new());
+    let define = DefineComponent::new("COMPONENT", "空", Point2::ORIGIN, Vec::new());
     let made = h.state_mut().doc.apply(Box::new(define));
     made.expect("空の定義も作れる（DXF のブロック）");
     run(&mut h, "I");
-    run(&mut h, "文字だけ");
+    run(&mut h, "空");
+    let told = lines_of(&h, LineKind::Error);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].ends_with("「空」は、中に図形が無いので、置いても見えません"));
+    // 続けて別の名前を打てる。
+    run(&mut h, "MARU");
+    assert_eq!(h.state().session.prompt(), "挿入位置を指定:");
+    press(&mut h, egui::Key::Escape);
+    press(&mut h, egui::Key::Escape);
+
+    let doc = &mut h.state_mut().doc;
+    let def = doc.definitions().by_name("空").expect("ある");
+    let placed = Instance::new(def, Placement::at(Point2::ORIGIN));
+    let placed = Entity::new(Geometry::Instance(placed), LayerId::ZERO);
+    doc.apply(Box::new(AddEntities::one("INSERT", placed)))
+        .expect("DXF から来る");
+    settle(&mut h);
+    run(&mut h, "SELECTALL");
+    let told = lines_of(&h, LineKind::Info);
     assert_eq!(
-        lines_of(&h, LineKind::Warning),
-        ["「文字だけ」は、中に図形が無いので、置いても見えません"]
+        told.last().map(String::as_str),
+        Some("全選択: 1 個のオブジェクトを選択（1 個は、中に図形の無い部品なので見えません）")
     );
-    click(&mut h, P1);
-    press(&mut h, egui::Key::Enter);
-    press(&mut h, egui::Key::Enter);
-    assert_eq!(h.state().doc.entities().len(), 1);
-    assert_eq!(
-        lines_of(&h, LineKind::Warning),
-        ["「文字だけ」を置きましたが、中に図形が無いので見えません（Ctrl+Z で取り消し）"]
-    );
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(h.state().doc.entities().len(), 0);
 }
 
 /// まとめて 1 つの三角形のかたまりにした、仮の形の線の数。

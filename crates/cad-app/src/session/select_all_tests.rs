@@ -438,19 +438,23 @@ fn the_ribbon_button_keeps_a_selection_wait_but_interrupts_a_point_input() {
 #[test]
 fn the_notice_puts_the_notes_in_one_pair_of_brackets() {
     assert_eq!(
-        select_all_notice(3, 0, 0),
+        select_all_notice(3, 0, 0, 0),
         "全選択: 3 個のオブジェクトを選択"
     );
     assert_eq!(
-        select_all_notice(3, 1, 0),
+        select_all_notice(3, 1, 0, 0),
         "全選択: 3 個のオブジェクトを選択（編集の外の 1 個は除く）"
     );
     assert_eq!(
-        select_all_notice(3, 1, 2),
+        select_all_notice(3, 1, 2, 0),
         "全選択: 3 個のオブジェクトを選択（編集の外の 1 個と、非表示・ロック中のレイヤの 2 個は除く）"
     );
     assert_eq!(
-        select_all_notice(0, 0, 2),
+        select_all_notice(3, 0, 2, 1),
+        "全選択: 3 個のオブジェクトを選択（非表示・ロック中のレイヤの 2 個は除く。1 個は、中に図形の無い部品なので見えません）"
+    );
+    assert_eq!(
+        select_all_notice(0, 0, 2, 0),
         "全選択: 選べるオブジェクトがありません（非表示・ロック中のレイヤの 2 個は除く）"
     );
 }

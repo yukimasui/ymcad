@@ -203,11 +203,6 @@ pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<
 pub fn before_placing(doc: &Document, def: DefinitionId) -> Option<String> {
     let instance = Instance::new(def, Placement::at(Point2::ORIGIN));
     let entity = Entity::new(Geometry::Instance(instance), doc.layers().current());
-    if let Some(part) = empty_part(doc, &entity) {
-        return Some(format!(
-            "「{part}」は、中に図形が無いので、置いても見えません"
-        ));
-    }
     let placed = doc.entities().iter().map(|(_, e)| e);
     let with_it = placed.chain(std::iter::once(&entity));
     let limit = FrameLimit::of(with_it, doc.definitions(), doc.layers());
@@ -217,6 +212,29 @@ pub fn before_placing(doc: &Document, def: DefinitionId) -> Option<String> {
     }
     let (part, why) = why_hidden(doc, &entity, "現在のレイヤ")?;
     Some(format!("「{part}」は、置いても、{why}。{HOW_TO_SHOW}"))
+}
+
+/// コンポーネント `def` の中に図形が無いので、置くのを断る文。置いても見えず、クリックでも選べない。
+#[must_use]
+pub fn empty_refusal(doc: &Document, def: DefinitionId) -> Option<String> {
+    let instance = Instance::new(def, Placement::at(Point2::ORIGIN));
+    let entity = Entity::new(Geometry::Instance(instance), LayerId::ZERO);
+    empty_part(doc, &entity).map(nothing_inside)
+}
+
+/// [`empty_refusal`] の文。
+#[must_use]
+pub fn nothing_inside(name: &str) -> String {
+    format!("「{name}」は、中に図形が無いので、置いても見えません")
+}
+
+/// `ids` のうち、中に図形の無い部品を置いたものの数。
+#[must_use]
+pub fn count_empty(doc: &Document, ids: impl IntoIterator<Item = EntityId>) -> usize {
+    let mut counter = ShapeCounter::new(doc.definitions(), doc.layers());
+    let entities = ids.into_iter().filter_map(|id| doc.entities().get(id));
+    let parts = entities.filter(|e| matches!(e.geom, Geometry::Instance(_)));
+    parts.filter(|e| counter.count(e).total == 0).count()
 }
 
 /// `entity` が部品なら、その名前。
@@ -324,7 +342,7 @@ pub fn explain_frames(notice: &mut Notice, doc: &Document) {
     }
 }
 
-/// `entity` が、中に図形の無い部品（文字だけのブロックなど）なら、その名前。
+/// `entity` が、中に図形の無い部品なら、その名前。
 fn empty_part<'d>(doc: &'d Document, entity: &Entity) -> Option<&'d str> {
     let (defs, layers) = (doc.definitions(), doc.layers());
     let Geometry::Instance(inst) = &entity.geom else {

@@ -30,6 +30,7 @@ use crate::cmdline::{coord, prompt};
 use crate::drafting::normalize_deg;
 use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
 use crate::properties::fmt_compact;
+use crate::unseen;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -556,7 +557,8 @@ impl InsertTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
         let defs = ctx.doc.definitions();
         let picked = resolve_definition(defs, name).and_then(|def| {
-            match insert_refusal(defs, ctx.editing, def) {
+            let refusal = insert_refusal(defs, ctx.editing, def);
+            match refusal.or_else(|| unseen::empty_refusal(ctx.doc, def)) {
                 Some(reason) => Err(reason),
                 None => Ok(def),
             }

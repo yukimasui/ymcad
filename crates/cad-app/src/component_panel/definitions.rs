@@ -5,12 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cad_core::component::{referenced_definitions, Definition, DefinitionId};
+use cad_core::component::{referenced_definitions, Definition, DefinitionId, ShapeCounter};
 use cad_core::{Document, Geometry};
 
 use super::PanelRequest;
 use crate::editing::EditSession;
 use crate::tools::component::insert_refusal;
+use crate::unseen;
 
 /// 縮めた名前に残す幅 [px]。パネルがとても狭いときも、名前の頭は読めるようにする。
 const MIN_NAME_WIDTH: f32 = 40.0;
@@ -34,6 +35,8 @@ struct Row {
     placed: usize,
     /// ほかの定義の中で使っているか。
     is_nested: bool,
+    /// 中に図形が無いか（DXF から来る）。置いても見えず、クリックでも選べないので、置かせない。
+    is_empty: bool,
 }
 
 impl DefinitionList {
@@ -57,11 +60,13 @@ impl DefinitionList {
             .iter()
             .flat_map(|(_, def)| referenced_definitions(def))
             .collect();
+        let mut counter = ShapeCounter::new(defs, doc.layers());
         let rows = defs.iter().map(|(id, def)| {
             let row = Row {
                 id,
                 placed: placed.get(&id).copied().unwrap_or(0),
                 is_nested: nested.contains(&id),
+                is_empty: def.entities.iter().all(|e| counter.count(e).total == 0),
             };
             (def.name.starts_with('*'), row)
         });
@@ -86,7 +91,7 @@ impl DefinitionList {
 
     /// 一覧を描く。**名前を打たずに配置できる**ようにする。
     ///
-    /// 編集中のコンポーネントの中に置けないものは押せなくし、理由をホバーで出す。
+    /// 編集中のコンポーネントの中に置けないものと、中身の無いものは押せなくし、理由をホバーで出す。
     pub(super) fn show(
         &self,
         ui: &mut egui::Ui,
@@ -124,7 +129,8 @@ impl Row {
         request: &mut Option<PanelRequest>,
     ) {
         ui.horizontal(|ui| {
-            let refusal = insert_refusal(doc.definitions(), editing, self.id);
+            let refusal = insert_refusal(doc.definitions(), editing, self.id)
+                .or_else(|| self.is_empty.then(|| unseen::nothing_inside(&def.name)));
             let place = ui.add_enabled(refusal.is_none(), egui::Button::new("配置"));
             if place.clicked() {
                 *request = Some(PanelRequest::Insert(self.id));
@@ -157,7 +163,12 @@ impl Row {
             0 => String::new(),
             n => format!(" / パラメータ {n}"),
         };
-        format!("（{placed} / 要素 {}{params}）", def.entities.len())
+        let contents = if self.is_empty {
+            "中身なし".to_owned()
+        } else {
+            format!("要素 {}", def.entities.len())
+        };
+        format!("（{placed} / {contents}{params}）")
     }
 }
 
@@ -210,6 +221,32 @@ mod tests {
         assert!(long.width() < 150.0, "縮める: {long:?}");
     }
 
+    /// 中身の無い部品は、置いても見えないので、「配置」を押せない。理由はホバーで出る。
+    #[test]
+    fn an_empty_part_cannot_be_placed() {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+        let mut doc = Document::new();
+        define(&mut doc, "空", Vec::new());
+        let list = DefinitionList::new(&doc);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(300.0, 120.0))
+            .build_ui_state(
+                |ui, request| list.show(ui, &doc, None, request),
+                None::<PanelRequest>,
+            );
+        let place = h.get_by_label("配置");
+        assert!(place.accesskit_node().is_disabled());
+        place.hover();
+        // ツールチップは、ポインタが止まってから出る。
+        for _ in 0..60 {
+            h.step();
+        }
+        assert!(h
+            .query_by_label("「空」は、中に図形が無いので、置いても見えません")
+            .is_some());
+    }
+
     /// 置いてあるものが先、次に入れ子で使っているもの、使っていないものの順。匿名のものは別にまとめる。
     #[test]
     fn placed_parts_come_first_and_anonymous_ones_last() {
@@ -217,6 +254,8 @@ mod tests {
         let line = Line::new(Point2::ORIGIN, Point2::new(1.0, 0.0));
         let line = || vec![Entity::new(Geometry::Line(line), LayerId::ZERO)];
         define(&mut doc, "_ArchTick", line());
+        let blank = define(&mut doc, "空", Vec::new());
+        define(&mut doc, "空の入れ物", vec![put(blank)]);
         let unnamed = define(&mut doc, "*U15", line());
         let handle = define(&mut doc, "取っ手", line());
         let door = define(&mut doc, "扉", vec![put(handle), put(handle)]);
@@ -240,8 +279,10 @@ mod tests {
             [
                 "扉（配置 1 / 要素 2）",
                 "机（配置 2 / 要素 1）",
+                "空（ほかの部品の中 / 中身なし）",
                 "取っ手（ほかの部品の中 / 要素 1）",
                 "_ArchTick（未配置 / 要素 1）",
+                "空の入れ物（未配置 / 中身なし）",
             ]
         );
         assert_eq!(shown(&list.anonymous), ["*U15（配置 1 / 要素 1）"]);

@@ -3088,8 +3088,9 @@ impl Session {
         self.select_all_whole(whole);
         self.record_selecting(before, false, doc);
         let excluded = doc.entities().len().saturating_sub(selected + outside_edit);
-        self.cmdline
-            .info(select_all_notice(selected, outside_edit, excluded));
+        let empty = unseen::count_empty(doc, self.selection.iter());
+        let notice = select_all_notice(selected, outside_edit, excluded, empty);
+        self.cmdline.info(notice);
         true
     }
 
@@ -3261,10 +3262,17 @@ pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     entities.filter_map(bounds).fold(Aabb::EMPTY, Aabb::union)
 }
 
-/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数）。
+/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数、選んだうち中身の無い部品の数）。
+///
+/// 中身の無い部品は描かれないので、言わないと、見えている数と合わない。
 ///
 /// 添え書きは 1 組の括弧にまとめる（「（A）（B）」と並ぶと読みにくい）。
-fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> String {
+fn select_all_notice(
+    selected: usize,
+    outside_edit: usize,
+    excluded: usize,
+    empty: usize,
+) -> String {
     let mut notes = Vec::new();
     if outside_edit > 0 {
         notes.push(format!("編集の外の {outside_edit} 個"));
@@ -3272,10 +3280,17 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
     if excluded > 0 {
         notes.push(format!("非表示・ロック中のレイヤの {excluded} 個"));
     }
-    let note = if notes.is_empty() {
+    let mut said = Vec::new();
+    if !notes.is_empty() {
+        said.push(format!("{}は除く", notes.join("と、")));
+    }
+    if empty > 0 {
+        said.push(format!("{empty} 個は、中に図形の無い部品なので見えません"));
+    }
+    let note = if said.is_empty() {
         String::new()
     } else {
-        format!("（{}は除く）", notes.join("と、"))
+        format!("（{}）", said.join("。"))
     };
     if selected == 0 {
         format!("全選択: 選べるオブジェクトがありません{note}")
