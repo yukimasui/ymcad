@@ -196,8 +196,8 @@ impl Aim {
     }
 }
 
-/// 接点が決まらない段階（CIRCLE の直径）で接点に絞ろうとしたときの断り。
-const NO_TANGENT: &str = "直径を決める間は、接点を使えません（U で半径に戻ると使えます）";
+/// 接点が決まらない段階（CIRCLE の直径・3 点、POLYGON）で接点に絞ろうとしたときの断り。どの段階でも同じ文を出す。
+const NO_TANGENT: &str = "この段階では、接点を使えません（指した点で相手に触れるとは限らないため）";
 
 /// 2 点の中点の途中で、点でないものが来たときの案内。
 const NEEDS_POINT: &str = "2 点の中点: 点をクリックするか、座標を入力してください（Esc でやめる）";
@@ -335,7 +335,7 @@ impl Session {
     }
 
     /// 直前の点はあるのに、接点が決まらない段階か。
-    fn lacks_tangent(&self) -> bool {
+    pub fn lacks_tangent(&self) -> bool {
         self.snap_base().is_some_and(|base| base.tangent.is_none())
     }
 

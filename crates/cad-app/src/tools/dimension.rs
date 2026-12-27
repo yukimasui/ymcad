@@ -6,6 +6,7 @@
 
 pub mod edit;
 mod measure;
+mod narrow;
 
 use cad_core::command::{AddEntities, MacroCommand, ReplaceGeometries, SetDrawingSettings};
 use cad_core::dimension::{DimShape, DimStyle, Dimension, TextPlace};
@@ -244,17 +245,24 @@ impl DimTool {
             });
         }
         let style = dim.style;
+        let raised = narrow::raised(ctx.doc, &dim);
         let entity = Entity::new(Geometry::Dimension(Box::new(dim)), ctx.layer);
         let add = AddEntities::one(self.name(), entity);
         self.stage = Stage::Start { chain: next };
         self.points_only = false;
         self.template = None;
-        if ctx.doc.settings().dim_style.is_some() {
+        let mut all: Vec<Box<dyn Command>> = Vec::new();
+        if ctx.doc.settings().dim_style.is_none() {
+            all.push(Box::new(self.settle(style)));
+        }
+        if !raised.is_empty() {
+            all.push(Box::new(ReplaceGeometries::new(self.name(), raised)));
+        }
+        if all.is_empty() {
             return StepOutcome::ApplyAndContinue(Box::new(add));
         }
-        let decide = self.settle(style);
-        let both: Vec<Box<dyn Command>> = vec![Box::new(decide), Box::new(add)];
-        StepOutcome::ApplyAndContinue(Box::new(MacroCommand::new(self.name(), both)))
+        all.push(Box::new(add));
+        StepOutcome::ApplyAndContinue(Box::new(MacroCommand::new(self.name(), all)))
     }
 
     /// これから置く寸法の見た目を `style` にするコマンド。

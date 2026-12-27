@@ -431,6 +431,7 @@ impl Session {
             settles_typed: self.settles_typed(),
             escape_clears: self.escape_clears_typed(),
             escape_restores: false,
+            words_become_text: self.tool.as_ref().is_some_and(|t| t.keeps_words_as_typed()),
             can_step_back: self.can_step_back() || self.aim.is_between(),
             esc: self.aim_escape(),
         })
@@ -2269,6 +2270,22 @@ impl Session {
                     }
                 }
             }
+            StepOutcome::ApplyRememberAndLeave {
+                command,
+                settings,
+                left,
+                note,
+            } => {
+                if self.apply_and_continue(command, tool, before, doc) {
+                    self.settings = settings;
+                    if !left.is_empty() {
+                        self.selection.clear();
+                        self.forget_windows();
+                        self.selection.extend(left);
+                    }
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
             StepOutcome::ApplyAndSelect(cmd, note) => self.apply_and_select(cmd, name, note, doc),
             StepOutcome::Copy { base } => self.copy_selection(Some(base), doc),
             StepOutcome::Done(note) => self.cmdline.info(note),
@@ -2466,6 +2483,12 @@ impl Session {
     }
 
     // ---- キャンバスからの入力 ---------------------------------------------
+
+    /// 吸い付く前のカーソル位置。作図領域の外なら `None`。
+    #[must_use]
+    pub fn unsnapped(&self) -> Option<Point2> {
+        self.unsnapped
+    }
 
     /// 吸い付く前のカーソル位置を伝える。作図領域の外なら `None`。毎フレームとクリックのたびに、
     /// [`Self::click_target`] より先に呼ぶ。

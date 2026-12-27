@@ -62,6 +62,8 @@ pub struct Stage {
     pub settles_typed: bool,
     /// 打ちかけの文字があると、`Esc` は文字だけを消す（`Session::escape_clears_typed`）。
     pub escape_clears: bool,
+    /// 打った言葉が、コマンドの名前でも図面の文字になる段階（`Tool::keeps_words_as_typed`）。
+    pub words_become_text: bool,
     /// 始めから入れてある文字を変えてあり、`Esc` はその文字に戻す（`CommandLine::offer_text`）。
     pub escape_restores: bool,
     /// `Esc` がコマンドの中断の代わりにすること（次の 1 点の絞り込みをやめる、など）。
@@ -114,6 +116,8 @@ pub struct Assists {
     pub osnap: Option<SnapStatus>,
     /// グリッドへの吸い付き（F9）が入っていて、効く段階か。切のときは出さない（ふだんは使わない）。
     pub grid: bool,
+    /// 線を指しているのに、最近点がオフなので吸い付いていないか。`NEA` を教える。
+    pub beside_line: bool,
     /// 直交（F8）・極（F10）が効く段階（基準点のある点の指定）なら、その状態。
     pub tracking: Option<Tracking>,
 }
@@ -331,6 +335,15 @@ pub fn build(
     Actions { items, status }
 }
 
+impl Actions {
+    /// `Enter` で起きることを、`text` に書き換える。
+    pub fn tell_enter(&mut self, text: String) {
+        if let Some(enter) = self.items.iter_mut().find(|a| a.key == "Enter") {
+            enter.text = text;
+        }
+    }
+}
+
 /// 寸法入力の欄の操作（「数字 長さ」と `Tab`）。
 fn dimension_items(d: DimHint) -> Vec<Action> {
     let name = |f| d.kind.name(f);
@@ -394,6 +407,10 @@ fn status_items(a: Assists) -> Vec<Action> {
         };
         status.push(Action::new("F10", polar));
     }
+    // 線を指すたびに出入りするので、ほかの字が動かないように最後に足す。
+    if a.beside_line {
+        status.push(Action::new("NEA", "この線の上の点"));
+    }
     status
 }
 
@@ -426,12 +443,14 @@ mod tests {
         settles_typed: true,
         escape_clears: true,
         escape_restores: false,
+        words_become_text: false,
         esc: None,
     };
 
     const BOTH_ON: Assists = Assists {
         osnap: Some(SnapStatus::On),
         grid: false,
+        beside_line: false,
         tracking: Some(Tracking {
             ortho: false,
             polar: true,
@@ -789,6 +808,7 @@ mod tests {
         let shift = Assists {
             osnap: Some(SnapStatus::Off),
             grid: true,
+            beside_line: false,
             tracking: Some(Tracking {
                 ortho: true,
                 polar: true,
@@ -815,6 +835,7 @@ mod tests {
             Assists {
                 osnap: Some(SnapStatus::On),
                 grid: false,
+                beside_line: false,
                 tracking: None,
             },
         );
@@ -823,6 +844,7 @@ mod tests {
         let no_kinds = Assists {
             osnap: Some(SnapStatus::NoKinds),
             grid: false,
+            beside_line: false,
             tracking: None,
         };
         let a = build("基点を指定:", POINT, None, false, no_kinds);

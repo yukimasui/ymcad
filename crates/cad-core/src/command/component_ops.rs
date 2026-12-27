@@ -16,10 +16,11 @@
 //! （その定義を指す [`InsertInstance`]、そのインスタンスを指す [`SetInstanceOverride`] など）の
 //! 参照が壊れる。
 
-use super::{Command, Created, EditCtx, Redefined};
+use super::{Command, Created, EditCtx, Redefined, Returned, Since};
 use std::collections::BTreeMap;
 
 use crate::component::{self, Binding, Definition, DefinitionId, Instance, ParamDecl, Placement};
+use crate::dimension::Dimension;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::Point2;
@@ -793,6 +794,8 @@ pub struct ExitDefinitionEdit {
     previous: Option<(Point2, Vec<Entity>, Vec<Binding>)>,
     /// 初めて終えたときの現在レイヤ（[`Self::returning`]）。
     current_layer: Option<LayerId>,
+    /// 編集に入る前の寸法（[`Self::with_dimensions`]）。
+    dimensions: Vec<(EntityId, Dimension)>,
 }
 
 impl ExitDefinitionEdit {
@@ -816,7 +819,18 @@ impl ExitDefinitionEdit {
             removed: Vec::new(),
             previous: None,
             current_layer: None,
+            dimensions: Vec::new(),
         }
+    }
+
+    /// 編集に入る前の寸法を渡す。値を上書きした配置を入口にしたときに要る。
+    ///
+    /// 編集中に図面にあるのは既定の形なので、上書きした形を測っている寸法は、編集中には付いていけない。
+    /// 終えたときに、前の形と比べて合わせる。
+    #[must_use]
+    pub fn with_dimensions(mut self, dimensions: Vec<(EntityId, Dimension)>) -> Self {
+        self.dimensions = dimensions;
+        self
     }
 
     /// 編集していた定義と、入口のインスタンスの配置。
@@ -949,6 +963,24 @@ impl Command for ExitDefinitionEdit {
             keeps_parts,
         };
         self.edited().map(change).into_iter().collect()
+    }
+
+    /// 値を上書きしていない配置なら、置いてある中身の形と比べる。式の付いた所を動かしていると、式の値へ戻る。
+    fn returns(&self) -> Option<Returned<'_>> {
+        let (id, entity) = &self.entrance;
+        let Geometry::Instance(inst) = &entity.geom else {
+            return None;
+        };
+        let since = if inst.overrides.is_empty() {
+            Since::Members(&self.members)
+        } else {
+            Since::Removed(&self.dimensions)
+        };
+        Some(Returned {
+            id: *id,
+            before: &entity.geom,
+            since,
+        })
     }
 }
 

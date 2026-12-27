@@ -12,7 +12,9 @@ pub use shape::{all_corners, between, can_corner, picked_part, within, CornerCha
 
 use std::f64::consts::TAU;
 
-use super::tolerance::{eq_angle, eq_len, gt_len, is_zero_len, wrap_2pi};
+use super::tolerance::{
+    eq_angle, eq_len, gt_len, is_zero_len, wrap_2pi, FARTHEST_CORNER_RATIO, LEANING_RUN,
+};
 use super::{Arc, Circle, Point2, Segment, Vec2};
 
 /// 角の処理の種類。
@@ -375,7 +377,7 @@ fn solve(
     // 1 本目の始点を原点にして解く。図面の原点から遠い小さな形でも桁が落ちない。
     let away = a.start.to_vec();
     let (a, b) = (a.moved(-away), b.moved(-away));
-    let crossings = a.carrier.meet(&b.carrier);
+    let crossings = crossings(&a, &b);
     let mut found = candidates(&a, &b, kind, &crossings);
     // 平行な 2 本。ポリラインの途中の丸い所まで作り直さないように、端どうしをつなぐときだけ。
     let joins_ends = matches!(choice, Choice::Picks(..) | Choice::Close);
@@ -387,6 +389,7 @@ fn solve(
         Choice::Picks(p, q) => c.first.at.dist(p - away) + c.second.at.dist(q - away),
         _ => c.first.at.dist(a.end) + c.second.at.dist(b.start),
     };
+    let both_straight = a.is_straight() && b.is_straight();
     let fits = |c: &Corner| {
         let (first, second) = (
             a.kept(c.first.keep, c.first.at),
@@ -403,9 +406,18 @@ fn solve(
                 let sides = |x: &Point2| {
                     holds(&a, c.first.keep, *x, p - away) && holds(&b, c.second.keep, *x, q - away)
                 };
-                gt_len(first, 0.0)
-                    && gt_len(second, 0.0)
-                    && (corners.is_empty() || corners.iter().any(sides))
+                // 平行な 2 本の半円では、2 本目がほとんど消えるときだけ、指した側が残るかを見る。重なりが
+                // ごく短いと、短い切れ端だけが残って、指した側が消える。
+                let is_kept = || {
+                    let is_much = !both_straight || second * 100.0 > b.length();
+                    is_much || holds(&b, c.second.keep, c.second.at, q - away)
+                };
+                let is_picked = if corners.is_empty() {
+                    is_kept()
+                } else {
+                    corners.iter().any(sides)
+                };
+                gt_len(first, 0.0) && gt_len(second, 0.0) && is_picked
             }
             _ => {
                 let ordered = c.first.keep == Keep::Start && c.second.keep == Keep::End;
@@ -450,6 +462,21 @@ fn solve(
             other => other,
         },
     })
+}
+
+/// 2 本を延ばした線と円の交点。直線どうしで、遠すぎる所で交わるものは、平行とみなして空。
+fn crossings(a: &Edge, b: &Edge) -> Vec<Point2> {
+    let mut found = a.carrier.meet(&b.carrier);
+    if let (Carrier::Line(_, d), Carrier::Line(_, e)) = (a.carrier, b.carrier) {
+        let limit = FARTHEST_CORNER_RATIO * (a.length() + b.length());
+        let beyond = |edge: &Edge, x: Point2| {
+            let at = edge.along(x);
+            (-at).max(at - edge.length())
+        };
+        let is_leaning = d.cross(e).abs() * LEANING_RUN > 1.0;
+        found.retain(|x| is_leaning || (beyond(a, *x) <= limit && beyond(b, *x) <= limit));
+    }
+    found
 }
 
 /// 角 `corner` から見て、`pick` が残る側にあるか。ちょうど角を指していれば、どちらの側でもよい。
@@ -539,7 +566,7 @@ enum Beside {
 }
 
 fn beside(a: &Edge, b: &Edge) -> Beside {
-    if !a.is_straight() || !b.is_straight() || !a.carrier.meet(&b.carrier).is_empty() {
+    if !a.is_straight() || !b.is_straight() || !crossings(a, b).is_empty() {
         return Beside::Neither;
     }
     // ほぼ一直線の 2 本は、向きの誤差だけで少し離れて見える。長さに比べて離れているときだけ。

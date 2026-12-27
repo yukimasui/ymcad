@@ -126,6 +126,14 @@ pub enum StepOutcome {
     ///
     /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// [`Self::ApplyAndRemember`] に加えて、適用できたら、できなかった `left` だけを選んだままにし（空なら選択は
+    /// 変えない）、`note` を知らせる（警告の色。OFFSET）。
+    ApplyRememberAndLeave {
+        command: Box<dyn Command>,
+        settings: ToolSettings,
+        left: Vec<EntityId>,
+        note: String,
+    },
     /// [`Self::ApplyAndTell`] に加えて、適用できたら設定も覚える（ARRAY）。
     ApplyRememberAndFinish(Box<dyn Command>, ToolSettings, String),
     /// コマンドを適用して終了し、適用できたら 1 行知らせて、増えた図形を選ぶ（貼り付け）。
