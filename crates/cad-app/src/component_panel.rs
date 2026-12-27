@@ -56,6 +56,8 @@ struct ParamDraft {
     name: String,
     ty: DraftType,
     number: f64,
+    /// 打ちかけの `number` を、`Esc` でやめたところか。
+    is_given_up: bool,
     boolean: bool,
     /// 選択肢を `|` で区切ったもの。
     options: String,
@@ -67,6 +69,7 @@ impl Default for ParamDraft {
             name: String::new(),
             ty: DraftType::Number,
             number: 0.0,
+            is_given_up: false,
             boolean: false,
             options: String::new(),
         }
@@ -445,11 +448,21 @@ impl ComponentPanel {
 
             match self.draft.ty {
                 DraftType::Number => {
-                    ui.add(
-                        egui::DragValue::new(&mut self.draft.number)
+                    let mut v = self.draft.number;
+                    let response = ui.add(
+                        egui::DragValue::new(&mut v)
                             .speed(DRAG_SPEED)
-                            .custom_parser(typed_value),
+                            .custom_parser(typed_value)
+                            .update_while_editing(false),
                     );
+                    // `Esc` でやめたら、打つ前の値のまま。`lost_focus` は次のフレームも真で、そのとき `DragValue` は
+                    // 打ちかけの文字をもう一度読む。
+                    let is_leaving = response.lost_focus();
+                    let is_escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    self.draft.is_given_up = is_leaving && (is_escape || self.draft.is_given_up);
+                    if !self.draft.is_given_up {
+                        self.draft.number = v;
+                    }
                 }
                 DraftType::Bool => {
                     ui.checkbox(&mut self.draft.boolean, "");

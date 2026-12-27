@@ -15,7 +15,7 @@ use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
 use super::context_menu::button;
-use super::{app_with_dynamic, frame, hover, press, settle, CadApp, P1};
+use super::{app_with_dynamic, click, frame, hover, press, settle, type_text, CadApp, P1};
 use crate::properties_panel::STALE_NOTE;
 use crate::render::PREVIEW_COLOR;
 
@@ -422,4 +422,34 @@ fn putting_the_panel_away_drops_the_pull() {
         assert_eq!(drawn(&h, &ids), start);
         assert_eq!(values(&h, "幅"), [None, None]);
     }
+}
+
+/// 「宣言」の既定値の欄も、ほかの欄と同じ。`Esc` なら打つ前の値に戻り、打ってそのままボタンを押せば、その値で宣言する。
+#[test]
+fn a_default_being_typed_is_dropped_by_escape() {
+    let (mut h, _) = placed(true);
+    let default = |h: &Harness<'_, CadApp>| {
+        let mut fields = h.query_all_by_role(Role::SpinButton);
+        let field = fields.rfind(|_| true).expect("いちばん下の欄");
+        (field.value().expect("値"), field.rect().center())
+    };
+    // 名前の欄は、「追加」のすぐ右にある。
+    let label = h.get_by_label("追加").rect();
+    click(&mut h, label.right_center() + egui::vec2(40.0, 0.0));
+    type_text(&mut h, "奥行");
+    let (before, at) = default(&h);
+    click(&mut h, at);
+    type_text(&mut h, "33");
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(default(&h).0, before, "打つ前の値");
+
+    click(&mut h, at);
+    type_text(&mut h, "44");
+    let declare = h.get_by_label("宣言").rect().center();
+    click(&mut h, declare);
+    let def = h.state().doc.definitions().by_name("部品").expect("定義");
+    let params = &h.state().doc.definitions().get(def).expect("ある").params;
+    let made = params.last().expect("宣言した");
+    assert_eq!(made.name, "奥行");
+    assert_eq!(made.default.to_string(), "44");
 }
