@@ -460,3 +460,20 @@ fn escape_drops_the_typed_value_while_the_button_is_held() {
     settle(&mut h);
     assert_eq!(values(&h, "幅"), [None, None]);
 }
+
+/// 宣言する既定値の欄でも、引いている途中の `Esc` は、引く前の値に戻すだけ。
+#[test]
+fn escape_while_pulling_the_new_default_keeps_the_selection() {
+    let (mut h, ids) = placed(true);
+    let last = |h: &Harness<'_, CadApp>| {
+        let field = h.query_all_by_role(Role::SpinButton).last().expect("欄");
+        (field.rect().center(), field.value())
+    };
+    let (from, value) = last(&h);
+    let at = pull(&mut h, from, 5);
+    assert_ne!(last(&h).1, value, "前提");
+    press(&mut h, egui::Key::Escape);
+    release(&mut h, at);
+    assert_eq!(last(&h).1, value);
+    assert_eq!(h.state().session.selection.len(), ids.len());
+}

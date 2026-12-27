@@ -54,6 +54,8 @@ struct ParamDraft {
     name: String,
     ty: DraftType,
     number: f64,
+    /// `number` を引き始める前の値。
+    pulled_from: f64,
     boolean: bool,
     /// 選択肢を `|` で区切ったもの。
     options: String,
@@ -65,6 +67,7 @@ impl Default for ParamDraft {
             name: String::new(),
             ty: DraftType::Number,
             number: 0.0,
+            pulled_from: 0.0,
             boolean: false,
             options: String::new(),
         }
@@ -443,11 +446,20 @@ impl ComponentPanel {
 
             match self.draft.ty {
                 DraftType::Number => {
-                    ui.add(
+                    let before = self.draft.number;
+                    let response = ui.add(
                         egui::DragValue::new(&mut self.draft.number)
                             .speed(DRAG_SPEED)
                             .custom_parser(typed_value),
                     );
+                    self.is_held |= response.is_pointer_button_down_on();
+                    if response.drag_started() {
+                        self.draft.pulled_from = before;
+                    }
+                    // ほかの値の欄と同じに、`Esc` で引く前に戻す。
+                    if response.drag_stopped() && is_drag_canceled(ui) {
+                        self.draft.number = self.draft.pulled_from;
+                    }
                 }
                 DraftType::Bool => {
                     ui.checkbox(&mut self.draft.boolean, "");
