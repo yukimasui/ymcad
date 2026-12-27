@@ -12,7 +12,7 @@ use crate::cmdline::LineKind;
 use super::context_menu::drag;
 use super::dim_command::{dims, labels, preview, shows};
 use super::text_entry::{command, double_click};
-use super::{app_with_dynamic, click, hover, press, settle, type_text, CadApp, P1, P2};
+use super::{app_with_dynamic, click, frame, hover, press, settle, type_text, CadApp, P1, P2};
 
 fn line(a: (f64, f64), b: (f64, f64)) -> Geometry {
     Geometry::Line(Line::new(Point2::new(a.0, a.1), Point2::new(b.0, b.1)))
@@ -249,6 +249,49 @@ fn a_click_answers_a_prompt_that_only_asks_for_a_value() {
         }
         assert_eq!(settled[0], settled[1], "{commands:?}");
     }
+}
+
+/// 点でも値でも答えられる段階（ZOOM の倍率・文字の折り返しの幅）でも、打った値で決まる。
+#[test]
+fn a_click_settles_a_value_that_could_also_be_pointed_at() {
+    let mut h = drawing(true, &crossing());
+    let before = h.state().viewport.scale();
+    run(&mut h, "Z");
+    type_text(&mut h, "2");
+    click(&mut h, P2);
+    assert!(eq_len(h.state().viewport.scale(), before * 2.0));
+    assert!(!h.state().session.has_active_tool());
+    assert_eq!(typed(&h), "");
+
+    let mut h = drawing(true, &crossing());
+    for text in ["T", "W"] {
+        run(&mut h, text);
+    }
+    type_text(&mut h, "40");
+    click(&mut h, P2);
+    let wrap = h.state().session.tool_settings().text.wrap_width;
+    assert_eq!((wrap, typed(&h).as_str()), (Some(40.0), ""));
+}
+
+/// 断りの赤い文は、打ち直し始めたら消える。履歴には残る。
+#[test]
+fn the_refusal_goes_away_when_typing_again() {
+    let mut h = drawing(true, &[]);
+    run(&mut h, "C");
+    run(&mut h, "0,0");
+    let shows_error = |h: &Harness<'_, CadApp>| {
+        let shown = h.state().session.cmdline.attached_shown();
+        shown.is_some_and(|a| a.error)
+    };
+    run(&mut h, "-5");
+    assert!(shows_error(&h), "前提: 断られた");
+    let said = error_texts(&h);
+    h.step();
+    assert!(shows_error(&h), "前提: 時間ではまだ消えない");
+    frame(&mut h, [egui::Event::Text("3".to_owned())]);
+    h.step();
+    assert!(!shows_error(&h));
+    assert_eq!(error_texts(&h), said, "履歴には残る");
 }
 
 /// `Esc` は、どの段階でも、まず文字だけを消す。2 回目で、いつものとおりやめる（1 つ前へ戻る）。

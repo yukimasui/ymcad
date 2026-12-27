@@ -555,6 +555,61 @@ fn attributes_on_layer_zero_follow_their_block() {
     assert!(report.warnings.iter().any(warned), "{:?}", report.warnings);
 }
 
+/// 凍結したレイヤに置いた部品の属性は、見えるレイヤのものでも、部品と一緒に隠れる。色は元のまま。
+/// 表示を切っただけのレイヤと、凍結していない部品の属性は、今までどおり。
+#[test]
+fn attributes_hide_with_a_block_on_a_frozen_layer() {
+    let layer = |name: &str, flags: i32, color: i32| {
+        g(0, "LAYER") + &g(2, name) + &g(70, flags) + &g(62, color)
+    };
+    let layers = layer("FROZEN", 1, 3) + &layer("OFF", 0, -3) + &layer("TAGS", 0, 5);
+    let attrib = |layer: &str, color: i32| {
+        g(0, "ATTRIB") + &g(8, layer) + &g(62, color) + &at(10, 0.0, 0.0) + &g(40, 1) + &g(1, "A")
+    };
+    let placed = |layer: &str, sy: f64| {
+        g(0, "INSERT")
+            + &g(8, layer)
+            + &g(2, "B")
+            + &g(42, sy)
+            + &attrib("TAGS", 256)
+            + &attrib("TAGS", 0)
+            + &attrib("TAGS", 1)
+            + &attrib("0", 256)
+            + &g(0, "SEQEND")
+    };
+    let read = |layer: &str, sy: f64| {
+        let blocks = block("B", &(line() + &g(8, "TAGS")));
+        let report = drawing(&layers, &blocks, &placed(layer, sy));
+        let doc = &report.document;
+        let look = |(_, e): (_, &cad_core::Entity)| {
+            (doc.layers().get(e.layer).unwrap().name.clone(), e.color)
+        };
+        doc.entities().iter().map(look).collect::<Vec<_>>()
+    };
+    let by_layer = ColorSpec::ByLayer;
+    let [red, green, blue] = [1, 3, 5].map(|c| ColorSpec::Aci(AciColor(c)));
+    let own = |layer: &str, color| (layer.to_owned(), color);
+
+    let hidden = [by_layer, blue, by_layer, red, by_layer].map(|color| own("FROZEN", color));
+    assert_eq!(read("FROZEN", 1.0), hidden);
+    // 縦横の倍率が違うので、線に展開する部品。
+    let mut stretched = hidden;
+    stretched[0].1 = blue;
+    assert_eq!(read("FROZEN", 2.0), stretched);
+
+    for shown in ["OFF", "TAGS"] {
+        let byblock = if shown == "OFF" { green } else { by_layer };
+        let expected = [
+            own(shown, by_layer),
+            own("TAGS", by_layer),
+            own("TAGS", byblock),
+            own("TAGS", red),
+            own(shown, by_layer),
+        ];
+        assert_eq!(read(shown, 1.0), expected, "{shown}");
+    }
+}
+
 /// 並べた参照（MINSERT）の属性は、どのマスにも出る。
 #[test]
 fn attributes_of_an_array_appear_in_every_cell() {

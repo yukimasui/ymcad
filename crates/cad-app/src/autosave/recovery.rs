@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cad_core::Document;
+use cad_core::{CadError, Document};
 
 use super::launch::Id;
 use super::store::{Component, Leftover, Place};
@@ -417,7 +417,8 @@ impl Recovery {
                 match self.place.remove(self.rows[index].id) {
                     Ok(()) => drop(self.rows.remove(index)),
                     Err(e) => {
-                        self.rows[index].problem = Some(format!("捨てられませんでした: {e}"));
+                        let why = CadError::cannot_write(&e);
+                        self.rows[index].problem = Some(format!("捨てられませんでした: {why}"));
                     }
                 }
                 if self.rows.is_empty() {

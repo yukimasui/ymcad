@@ -223,6 +223,12 @@ impl HelpWindow {
         }
     }
 
+    /// 開いているか。
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
     /// 閉じる。閉じていれば何もしない。
     pub fn close(&mut self, ctx: &egui::Context) {
         if !self.is_open {

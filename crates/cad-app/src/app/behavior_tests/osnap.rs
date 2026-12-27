@@ -11,6 +11,7 @@ use egui_kittest::Harness;
 
 use super::basic_keys::ctrl_z;
 use super::context_menu::{choose, drag, right_click};
+use super::hint::hint_actions;
 use super::redo_ids::errors;
 use super::{
     app, app_with_dynamic, assert_point, click, frame, hover, input_lines, press, settle,
@@ -304,7 +305,8 @@ fn a_circle_drawn_to_a_tangent_point_touches_the_other_circle() {
 /// 直径の段階では、円が指した点を通らないので、接点は出さない。絞ろうとすると、使える所を言って断る。
 #[test]
 fn a_diameter_has_no_tangent_point() {
-    const REFUSED: &str = "直径を決める間は、接点を使えません（U で半径に戻ると使えます）";
+    const REFUSED: &str =
+        "この段階では、接点を使えません（指した点で相手に触れるとは限らないため）";
     let foot = p(268.0, 126.0);
     let (mut h, _) = drawing(true);
     enter(&mut h, "C");
@@ -324,6 +326,31 @@ fn a_diameter_has_no_tangent_point() {
     enter(&mut h, "TAN");
     click_near(&mut h, foot);
     assert_touches_the_circle(&newest_circle(&h), "半径へ戻った");
+}
+
+/// 円の直径のほかにも、できる図形が指した点で相手に触れない段階がある。断りは、どの段階の言い方としても合う。
+#[test]
+fn every_stage_without_a_tangent_point_is_refused_in_words_that_fit() {
+    let stages: [&[&str]; 4] = [
+        &["C", "180,60", "D"],
+        &["C", "3P", "180,60"],
+        &["POLYGON", "5", "180,60"],
+        &["POLYGON", "5", "E", "180,60"],
+    ];
+    for words in stages {
+        let (mut h, _) = drawing(true);
+        for word in words {
+            enter(&mut h, word);
+        }
+        enter(&mut h, "TAN");
+        assert_eq!(note(&h), None, "{words:?}");
+        let told = errors(&h);
+        assert_eq!(told.len(), 1, "{words:?} {told:?}");
+        assert!(
+            told[0].starts_with("この段階では、接点を使えません"),
+            "{words:?} {told:?}"
+        );
+    }
 }
 
 /// 円の半径をグリップで変えるときも、中心から測って接する所に吸い付く。
@@ -426,6 +453,64 @@ fn shift_right_click_offers_the_same_choices() {
     // 点を聞かれていなければ、`Shift` を押していてもふだんのメニュー。
     shift_right_click(&mut h, empty);
     assert!(h.query_by_label("全体表示").is_some());
+}
+
+/// 接点が決まらない段階（円の直径）では、メニューの「接点」を薄くする。半径の段階では選べる。
+#[test]
+fn the_menu_dims_the_tangent_while_a_diameter_is_asked() {
+    let (mut h, _) = drawing(true);
+    enter(&mut h, "C");
+    enter(&mut h, "180,60");
+    let tangent_is_dimmed = |h: &mut Harness<'_, CadApp>| {
+        shift_right_click(h, p(250.0, 60.0));
+        let tangent = h.get_by_label("接点 TAN").accesskit_node().is_disabled();
+        let foot = h.get_by_label("垂線 PER").accesskit_node().is_disabled();
+        assert!(!foot, "垂線はどちらでも選べる");
+        press(h, egui::Key::Escape);
+        tangent
+    };
+    assert!(!tangent_is_dimmed(&mut h), "半径");
+    enter(&mut h, "D");
+    assert!(tangent_is_dimmed(&mut h), "直径");
+}
+
+/// ヒントの 2 行目に出ている、最近点の案内。
+fn nearest_hint(h: &Harness<'_, CadApp>) -> Option<String> {
+    let actions = hint_actions(h)?;
+    let mut status = actions.status.into_iter();
+    status.find(|a| a.key == "NEA").map(|a| a.text)
+}
+
+/// 線を指しているのに何にも吸い付いていない間だけ、線の上の点の取り方をヒントに出す。
+#[test]
+fn pointing_beside_a_line_tells_how_to_land_on_it() {
+    let (mut h, _) = drawing(true);
+    let (beside, away) = (p(125.0, 102.0), p(250.0, 60.0));
+    hover_model(&mut h, beside);
+    assert_eq!(nearest_hint(&h), None, "何も実行していない");
+
+    enter(&mut h, "L");
+    hover_model(&mut h, beside);
+    assert_eq!(snapped(&h), None, "前提");
+    assert_eq!(nearest_hint(&h).as_deref(), Some("この線の上の点"));
+    hover_model(&mut h, away);
+    assert_eq!(nearest_hint(&h), None, "何も指していない");
+    hover_model(&mut h, p(101.0, 101.0));
+    assert_eq!(snapped(&h), Some(SnapKind::Endpoint), "前提");
+    assert_eq!(nearest_hint(&h), None, "端点に吸い付いている");
+
+    // そのとおりに打てば、線の上に入る。
+    hover_model(&mut h, beside);
+    enter(&mut h, "NEA");
+    assert_eq!(nearest_hint(&h), None, "もう絞っている");
+    click_near(&mut h, beside);
+    let on_line = p(last_point(&h).x, 100.0);
+    assert_point(last_point(&h), on_line, "線の上の点");
+
+    // スナップを切っている人には勧めない。
+    press(&mut h, egui::Key::F3);
+    hover_model(&mut h, beside);
+    assert_eq!(nearest_hint(&h), None, "全体がオフ");
 }
 
 /// 名前や式を打つ段階では、同じ言葉も名前の一部。

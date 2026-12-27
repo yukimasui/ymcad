@@ -78,7 +78,7 @@ fn ui_snapshot_suggestions_edges() {
     shot(&mut h, "sug_f_bottom_right_corner");
 }
 
-/// エラーだけ（中央・右下の隅）と、エラーが消える前に候補も出したとき。
+/// エラーだけ（中央・右下の隅）と、候補とエラーが両方出たとき。
 #[test]
 #[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
 fn ui_snapshot_suggestions_error() {
@@ -86,7 +86,11 @@ fn ui_snapshot_suggestions_error() {
     hover(&mut h, CANVAS_CENTER);
     make_error(&mut h);
     shot(&mut h, "sug_g_error_center");
+    // 打ち始めると前のエラーは消えるので、打ちかけの間に断られたことにする。
     type_text(&mut h, "L");
+    let session = h.state_mut().parts_mut().1;
+    session.cmdline.error("不明なコマンド: QQQ");
+    h.run_steps(2);
     shot(&mut h, "sug_h_error_with_candidates");
 
     let mut h = harness();

@@ -46,7 +46,7 @@ use std::collections::BTreeSet;
 
 use cad_core::command::Picked;
 use cad_core::dimension::TextPlace;
-use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2};
+use cad_core::geom::{Aabb, Gap, Line, OffsetCorner, Point2, Vec2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Command, DefinitionId, Document, Entity, EntityId, Geometry, LayerId};
 
@@ -126,6 +126,14 @@ pub enum StepOutcome {
     ///
     /// 適用できなければ、設定は覚えない。打っていた文字は、入力欄ごと戻す（打った文字を捨てない）。
     ApplyAndRemember(Box<dyn Command>, ToolSettings),
+    /// [`Self::ApplyAndRemember`] に加えて、適用できたら、できなかった `left` だけを選んだままにし（空なら選択は
+    /// 変えない）、`note` を知らせる（警告の色。OFFSET）。
+    ApplyRememberAndLeave {
+        command: Box<dyn Command>,
+        settings: ToolSettings,
+        left: Vec<EntityId>,
+        note: String,
+    },
     /// [`Self::ApplyAndTell`] に加えて、適用できたら設定も覚える（ARRAY）。
     ApplyRememberAndFinish(Box<dyn Command>, ToolSettings, String),
     /// コマンドを適用して終了し、適用できたら 1 行知らせて、増えた図形を選ぶ（貼り付け）。
@@ -383,6 +391,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
 
     /// [`Self::takes_distance`] の欄に出す、いまの値。
     fn distance_now(&self, _cursor: Option<Point2>, _ctx: &ToolCtx<'_>) -> Option<f64> {
+        None
+    }
+
+    /// 次の点が、寸法入力の基点を通る決まった向き（長さ 1）の線の上にだけあるなら、その向き。カーソルの位置は、
+    /// 仮の形・欄の値・クリックのどれでも、その線に下ろした足にする（角を丸めた形の辺のグリップ）。
+    fn moves_along(&self) -> Option<Vec2> {
         None
     }
 
@@ -717,6 +731,14 @@ pub trait Tool: std::fmt::Debug + ToolClone {
     /// **確定するまで図面に入らないのに、途中まででも形になっている**ツールだけが返す（POLYLINE）。
     /// 引くたびに図面へ入る LINE は、やめても引いた分が残っているので要らない。
     fn keep_on_cancel(&self, _ctx: &ToolCtx<'_>) -> Option<(Box<dyn Command>, String)> {
+        None
+    }
+
+    /// 描きかけのうち、もう引き終えた分。既定は `None`。
+    ///
+    /// カーソルが作図領域の外にある間も出し、自動保存の控えにも入れる。図面にはまだ入っていない分を持つ
+    /// ツールだけが返す（POLYLINE）。
+    fn drawn(&self) -> Option<Geometry> {
         None
     }
 

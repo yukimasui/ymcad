@@ -96,7 +96,8 @@ impl CadError {
     const NAME_TOO_LONG: &str = "名前が長すぎます";
 
     /// ファイルを読めなかった。
-    pub(crate) fn cannot_read(e: &io::Error) -> Self {
+    #[must_use]
+    pub fn cannot_read(e: &io::Error) -> Self {
         use io::ErrorKind as Kind;
         let why = match e.kind() {
             Kind::NotFound | Kind::NotADirectory => "ファイルが見つかりません",
@@ -109,11 +110,13 @@ impl CadError {
     }
 
     /// ファイルを書けなかった。
-    pub(crate) fn cannot_write(e: &io::Error) -> Self {
+    #[must_use]
+    pub fn cannot_write(e: &io::Error) -> Self {
         use io::ErrorKind as Kind;
         let why = match e.kind() {
             Kind::NotFound | Kind::NotADirectory => "保存先のフォルダーが見つかりません",
             Kind::IsADirectory => "同じ名前のフォルダーがあります",
+            Kind::AlreadyExists => "フォルダーを作る所に、同じ名前のファイルがあります",
             Kind::PermissionDenied => "書く権限がありません",
             Kind::ReadOnlyFilesystem => "書き込めない場所です（読み取り専用）",
             Kind::StorageFull | Kind::QuotaExceeded => "空き容量が足りません",

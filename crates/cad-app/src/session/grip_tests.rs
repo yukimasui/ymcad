@@ -93,7 +93,7 @@ fn grab_and_confirm_then_one_undo_restores() {
     assert!(!s.is_gripping(), "確定したら終わる");
     assert_eq!(geom(&doc, id), line_geom(p(0.0, 0.0), p(20.0, 5.0)));
     assert!(s.selection.contains(id), "選択は残る");
-    assert!(s.grips_enabled(), "続けて掴める");
+    assert!(s.grips_enabled(&doc), "続けて掴める");
 
     assert_eq!(
         doc.undo().expect("戻せる"),
@@ -346,7 +346,7 @@ fn no_grips_while_a_command_runs_or_waits_for_a_selection() {
 
     feed(&mut s, &mut doc, "LINE");
     assert!(s.grips(&doc, PICK).is_empty(), "LINE の実行中");
-    assert!(!s.grips_enabled());
+    assert!(!s.grips_enabled(&doc));
     assert_eq!(
         s.click_target(p(10.0, 0.0), PICK, false, &doc, &mut selection::ScanAll),
         ClickTarget::Point(p(10.0, 0.0)),
@@ -398,69 +398,105 @@ fn too_many_selected_entities_show_no_grips() {
     for id in &ids[..MAX_GRIP_SELECTION] {
         s.selection.insert(*id);
     }
-    assert!(s.grips_enabled(), "上限ちょうどは出る");
-    assert!(!s.grips_suppressed());
+    assert!(s.grips_enabled(&doc), "上限ちょうどは出る");
+    assert!(!s.grips_suppressed(&doc));
 
     s.selection.insert(ids[MAX_GRIP_SELECTION]);
-    assert!(!s.grips_enabled(), "上限を超えたら出ない");
-    assert!(s.grips_suppressed(), "知らせる");
+    assert!(!s.grips_enabled(&doc), "上限を超えたら出ない");
+    assert!(s.grips_suppressed(&doc), "知らせる");
     assert!(s.grips(&doc, PICK).is_empty());
     assert!(matches!(
         s.click_target(p(10.0, 0.0), PICK, false, &doc, &mut selection::ScanAll),
         ClickTarget::Select(_)
     ));
+
+    // 線の多い寸法や表のように、1 つのまとまりなら、四角は 1 つなので出る。
+    let group = |doc: &mut Document, name: &str, ids: &[EntityId]| {
+        let create = cad_core::command::CreateGroup::new("GROUP", name, ids.to_vec());
+        doc.apply(Box::new(create)).expect("作れる");
+    };
+    group(&mut doc, "表1", &ids[1..]);
+    assert!(s.grips_enabled(&doc) && !s.grips_suppressed(&doc), "2 個");
+    let drawn = crate::grips::shown::one_per_group(&s.grips(&doc, PICK));
+    let whole = drawn
+        .iter()
+        .filter(|g| matches!(g.handle, crate::grips::Handle::Group(_)));
+    assert_eq!(whole.count(), 1);
+    // 一員を 1 つ外すと、残りは 1 つずつ数える。
+    let extra = add(&mut doc, line_geom(p(0.0, 900.0), p(10.0, 900.0)));
+    s.selection.insert(extra);
+    assert!(s.grips_enabled(&doc));
+    s.selection.remove(ids[1]);
+    assert!(s.grips_suppressed(&doc), "101 個");
 }
 
-/// インプレース編集中、束縛（式）の付いた図形にはグリップを出さない。
+/// インプレース編集中、束縛（式）で決まる値を変えるグリップは出さない（Issue #83）。終点の X だけが束縛された
+/// 線分では、始点だけを掴める。置いた向きが違っても同じで、`ENDCOMP` の後も動かした形が残る。
 #[test]
-fn bound_entities_in_a_component_edit_have_no_grips() {
+fn only_the_grips_that_would_change_a_bound_value_are_hidden() {
     use cad_core::command::{DefineComponent, InsertInstance, SetBinding, SetDefinitionParams};
     use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 
-    let mut doc = Document::new();
-    doc.apply(Box::new(DefineComponent::new(
-        "COMPONENT",
-        "窓",
-        Point2::ORIGIN,
-        vec![
-            Entity::new(line_geom(p(0.0, 0.0), p(1.0, 0.0)), LayerId::ZERO),
-            Entity::new(line_geom(p(5.0, 0.0), p(6.0, 0.0)), LayerId::ZERO),
-        ],
-    )))
-    .expect("定義");
-    let def = doc.definitions().by_name("窓").expect("ある");
-    doc.apply(Box::new(SetDefinitionParams::new(
-        "PARAM",
-        def,
-        vec![ParamDecl::number("幅", 1.0)],
-    )))
-    .expect("宣言");
-    doc.apply(Box::new(SetBinding::new(
-        "BIND",
-        def,
-        Binding::new(1, Slot::LineBx, cad_core::expr::parse("幅").expect("解析")),
-    )))
-    .expect("束縛");
-    doc.apply(Box::new(InsertInstance::new(
-        "INSERT",
-        def,
-        Placement::at(Point2::ORIGIN),
-        LayerId::ZERO,
-    )))
-    .expect("配置");
-    let inst = doc.entities().ids().next().expect("ある");
+    for (degrees, flipped) in [(0.0_f64, false), (90.0, false), (30.0, true)] {
+        let what = format!("{degrees} {flipped}");
+        let mut doc = Document::new();
+        let lines = [(-30.0, -10.0), (5.0, 25.0)]
+            .map(|(a, b)| Entity::new(line_geom(p(a, 0.0), p(b, 0.0)), LayerId::ZERO));
+        let define = DefineComponent::new("COMPONENT", "窓", Point2::ORIGIN, lines.to_vec());
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("窓").expect("ある");
+        let width = vec![ParamDecl::number("幅", 25.0)];
+        doc.apply(Box::new(SetDefinitionParams::new("PARAM", def, width)))
+            .expect("宣言");
+        let width = cad_core::expr::parse("幅").expect("解析");
+        let bind = SetBinding::new("BIND", def, Binding::new(1, Slot::LineBx, width));
+        doc.apply(Box::new(bind)).expect("束縛");
+        let place = Placement {
+            rotation: degrees.to_radians(),
+            flipped,
+            ..Placement::at(Point2::ORIGIN)
+        };
+        let insert = InsertInstance::new("INSERT", def, place, LayerId::ZERO);
+        doc.apply(Box::new(insert)).expect("配置");
+        let inst = doc.entities().ids().next().expect("ある");
 
-    let mut s = Session::new();
-    s.editing = Some(EditSession::enter(&mut doc, inst).expect("編集に入る"));
-    let entered: Vec<EntityId> = doc.entities().ids().collect();
-    s.selection.insert(entered[0]);
-    s.selection.insert(entered[1]);
-    let with_grips: Vec<EntityId> = s.grips(&doc, PICK).iter().map(|g| g.id).collect();
-    assert!(with_grips.contains(&entered[0]), "束縛の無い中身には出る");
-    assert!(
-        !with_grips.contains(&entered[1]),
-        "束縛の付いた中身には出ない"
-    );
+        let mut s = Session::new();
+        s.editing = Some(EditSession::enter(&mut doc, inst).expect("編集に入る"));
+        let entered: Vec<EntityId> = doc.entities().ids().collect();
+        s.selection.insert(entered[0]);
+        s.selection.insert(entered[1]);
+        let shown = s.grips(&doc, PICK);
+        let of = |id| {
+            let mine = shown.iter().filter(|g| g.id == id);
+            mine.map(|g| g.handle).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(entered[0]).len(),
+            3,
+            "{what}: 束縛の無い中身には全部出る"
+        );
+        assert_eq!(of(entered[1]), [grips::Handle::LineStart], "{what}");
+
+        // 始点を、定義の (5, 2) に当たる所へ。
+        let Geometry::Line(l) = geom(&doc, entered[1]) else {
+            panic!("線分");
+        };
+        let along = l.dir().expect("長さがある");
+        let side = if flipped { -1.0 } else { 1.0 };
+        let to = l.a + cad_core::geom::Vec2::new(-along.y, along.x) * (2.0 * side);
+        click(&mut s, &mut doc, l.a);
+        click(&mut s, &mut doc, to);
+        assert!(errors(&s).is_empty(), "{what}: {:?}", errors(&s));
+        feed(&mut s, &mut doc, "ENDCOMP");
+        let inner = &doc.definitions().get(def).expect("ある").entities[1].geom;
+        let Geometry::Line(l) = inner else {
+            panic!("線分");
+        };
+        assert!(
+            l.a.eq_tol(p(5.0, 2.0)) && l.b.eq_tol(p(25.0, 0.0)),
+            "{what}: {l:?}"
+        );
+    }
 }
 
 // ---- 前提が崩れたとき ------------------------------------------------------
@@ -825,10 +861,9 @@ fn an_edge_grip_moves_the_side_of_a_rectangle() {
     );
 }
 
-/// 円弧の隣の辺を掴んだときの断り（`EDGE_BESIDE_AN_ARC`）のとおり STRETCH で角ごと囲むと、角の丸みを
-/// 保ったまま幅が変わる。
+/// 角丸の矩形の右側を STRETCH で角ごと囲むと、角の丸みを保ったまま幅が変わる。
 #[test]
-fn stretch_widens_a_rounded_rectangle_as_the_caution_says() {
+fn stretch_widens_a_rounded_rectangle() {
     let rounded = |width| {
         let shape = Polyline::rounded_rectangle(p(0.0, 0.0), p(width, 20.0), 3.0);
         Geometry::Polyline(shape.expect("丸められる"))

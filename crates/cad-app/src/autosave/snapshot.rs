@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cad_core::{native, Document};
+use cad_core::{native, CadError, Document, Entity};
 
 use super::launch::Id;
 use super::store::{read_drawing, Component, Info, Place};
@@ -34,6 +34,7 @@ impl Snapshot {
         doc: &Document,
         baseline: &Baseline,
         editing: Option<&EditSession>,
+        drawn: Option<Entity>,
     ) -> Self {
         Self {
             id,
@@ -41,7 +42,7 @@ impl Snapshot {
             source: doc.path().map(Path::to_path_buf),
             baseline: baseline.clone(),
             taken_at: clock::now(),
-            drawing: ToSave::new(doc, editing),
+            drawing: ToSave::new(doc, editing).with_drawn(drawn),
         }
     }
 
@@ -95,7 +96,7 @@ fn write_readable(
     }
     place
         .write(id, info, drawing)
-        .map_err(|e| format!("{}: {e}", place.dir().display()))
+        .map_err(|e| format!("{}: {}", place.dir().display(), CadError::cannot_write(&e)))
 }
 
 #[cfg(test)]
@@ -112,7 +113,7 @@ mod tests {
         let launch = FakeProc::new().start(100, 7);
         let id = launch.id(1);
         let place = Place::new(dir.path().to_path_buf(), launch);
-        Snapshot::take(id, None, &drawing(2), &Baseline::default(), None)
+        Snapshot::take(id, None, &drawing(2), &Baseline::default(), None, None)
             .store(&place)
             .expect("書ける");
 

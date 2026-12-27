@@ -106,6 +106,10 @@ impl Tool for ZoomTool {
         true
     }
 
+    fn click_confirms_typed(&self) -> bool {
+        self.stage == ZoomStage::Start
+    }
+
     /// `4/2X`。`X` まで式として読むと「使えない名前」になるので、`X` の前だけを計算する。
     fn reads_ratio(&self, typed: &str) -> bool {
         let typed = coord::normalize_ascii(typed);

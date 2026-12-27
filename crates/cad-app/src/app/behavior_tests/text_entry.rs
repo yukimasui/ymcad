@@ -19,6 +19,7 @@ use super::{
     app, app_with_dynamic, click, frame, hover, key, key_with, lines, model, preedit, press,
     settle, type_text, CadApp, P1, P2,
 };
+use crate::cmdline::hint::Hint;
 use crate::cmdline::LineKind;
 use crate::file_dialog::DialogReply;
 
@@ -763,4 +764,43 @@ fn the_click_that_ends_a_command_does_not_start_an_edit() {
     assert_ne!(lines(&h), before, "前提: 線が動いて終わった");
     assert_eq!(h.state().session.active_command(), None);
     assert_eq!(typing(&h), None);
+}
+
+/// 続けて置いているときに、コマンドの名前と同じ字を打つと、文字になることを決める前に言う。文字として入るのは同じ。
+#[test]
+fn a_command_name_typed_as_the_next_text_is_pointed_out() {
+    let mut h = typing_at_p1(true);
+    type_text(&mut h, "L");
+    let note = "LINE は Esc → Enter の後で";
+    assert!(!shows(&h, note), "1 つ目は、文字を打つつもりで始めている");
+    press(&mut h, egui::Key::Enter);
+
+    let enter = |h: &Harness<'_, CadApp>| match h.state().session.cmdline.hint_shown() {
+        Some(Hint::Actions(actions)) => {
+            let enter = actions.items.iter().find(|a| a.key == "Enter");
+            enter.map(|a| a.text.clone()).unwrap_or_default()
+        }
+        other => panic!("案内が出ている: {other:?}"),
+    };
+    let ahead = "LINE は、空の Enter で終えてから";
+    for (typed, is_command) in [("l", true), ("LINE", true), ("Lx", false), ("h", false)] {
+        type_text(&mut h, typed);
+        assert_eq!(enter(&h).contains(ahead), is_command, "{typed}");
+        press(&mut h, egui::Key::Escape);
+    }
+    run(&mut h, "L");
+    assert!(h.state().session.has_active_tool());
+    let at = P1 + egui::vec2(120.0, 60.0);
+    click(&mut h, at);
+    assert_eq!(typing(&h).as_deref(), Some("L"), "打った字はそのまま入る");
+    assert!(shows(&h, note));
+    // 変換中の字は読まない。
+    type_text(&mut h, "x");
+    assert!(!shows(&h, note));
+    press(&mut h, egui::Key::Escape);
+    press(&mut h, egui::Key::Enter);
+    assert!(
+        !h.state().session.has_active_tool(),
+        "言われたとおりに終わる"
+    );
 }

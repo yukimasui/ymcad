@@ -12,6 +12,7 @@ use cad_core::geom::construct::POLYGON_SIDES;
 use cad_core::geom::offset::MAX_DISTANCE;
 use cad_core::geom::OffsetCorner;
 use cad_core::snap::{SnapKind, SnapModes};
+use cad_core::CadError;
 
 use crate::cmdline::history;
 use crate::print::{remember, PrintSettings, Target};
@@ -660,8 +661,9 @@ impl SettingsStore {
             Err(e) => {
                 // 読めないファイルは上書きしない（置き場所なしのままにする）。
                 let note = format!(
-                    "設定ファイルを読めないので、既定の設定で始めます（今回は保存しません）: {}: {e}",
-                    path.display()
+                    "設定ファイルを読めないので、既定の設定で始めます（今回は保存しません）: {}: {}",
+                    path.display(),
+                    CadError::cannot_read(&e)
                 );
                 return (store, Settings::default(), Some(note));
             }
@@ -731,7 +733,8 @@ impl SettingsStore {
             Err(e) => {
                 self.failed = Some(current);
                 let first = !std::mem::replace(&mut self.warned, true);
-                first.then(|| format!("設定を保存できません: {}: {e}", path.display()))
+                let why = CadError::cannot_write(&e);
+                first.then(|| format!("設定を保存できません: {}: {why}", path.display()))
             }
         }
     }
@@ -975,7 +978,8 @@ mod tests {
         // ディレクトリは読めない（「無い」ではない）。
         let (mut store, settings, note) = SettingsStore::load(Some(dir.path().to_path_buf()));
         assert_eq!(settings, Settings::default());
-        assert!(note.is_some());
+        let note = note.expect("言う");
+        assert!(note.ends_with("ファイルではなく、フォルダーです"), "{note}");
         assert_eq!(store.flush(changed()), None);
         assert!(dir.path().is_dir());
     }
@@ -991,7 +995,8 @@ mod tests {
             ..SettingsStore::default()
         };
         assert!(store.tick(changed(), 0.0).0.is_none());
-        assert!(store.tick(changed(), 2.0).0.is_some(), "1 回目は知らせる");
+        let note = store.tick(changed(), 2.0).0.expect("1 回目は知らせる");
+        assert!(!note.contains("os error"), "{note}");
         assert_eq!(store.tick(changed(), 9.0), (None, None), "繰り返さない");
         assert_eq!(store.flush(changed()), None, "2 回目は黙る");
         // 書けるようになったら、終了時に同じ値でも書く。

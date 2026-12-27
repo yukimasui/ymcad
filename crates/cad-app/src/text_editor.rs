@@ -363,6 +363,10 @@ impl TextEditor {
                 } else if let Some(warning) = size_warning(entry, viewport) {
                     let warning = egui::RichText::new(warning).small();
                     ui.colored_label(ui.visuals().warn_fg_color, warning);
+                } else if let Some(name) = entry.command_lookalike() {
+                    let note = format!("Enter で文字になります（{name} は Esc → Enter の後で）");
+                    let note = egui::RichText::new(note).small();
+                    ui.colored_label(ui.visuals().warn_fg_color, note);
                 } else {
                     ui.weak(egui::RichText::new(KEYS).small());
                 }

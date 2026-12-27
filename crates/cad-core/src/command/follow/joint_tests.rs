@@ -128,6 +128,60 @@ fn a_corner_that_comes_apart_is_reported() {
     assert_eq!(geoms(&doc)[5..], outline());
 }
 
+/// 角を丸めた矩形の、弧の端を引く。辺が傾いて弧と折れたら、元の角は決まらない。触っていない辺の寸法は変えずに知らせる。
+/// 辺を向きを変えずにずらしただけなら、弧が折れていても、外形の値になる。
+#[test]
+fn a_round_corner_that_bends_is_reported() {
+    let sharp = Polyline::rectangle(p(0.0, 0.0), p(100.0, 60.0));
+    let Geometry::Polyline(round) = all_corners(&sharp, FILLET).unwrap().first else {
+        panic!("ポリラインのはず");
+    };
+    let at = |q: Point2| round.vertices.iter().position(|v| v.point.eq_tol(q));
+    let ends = [p(100.0, 50.0), p(100.0, 10.0)].map(|q| at(q).unwrap());
+    let moved = |which: &[usize], by: Vec2| {
+        let mut new = round.clone();
+        for i in which {
+            new.vertices[*i].point += by;
+        }
+        Geometry::Polyline(new)
+    };
+    let [bottom, right] = outline();
+    let top = length(p(0.0, 60.0), p(100.0, 60.0), p(0.0, 80.0));
+    let left = length(p(0.0, 0.0), p(0.0, 60.0), p(-20.0, 0.0));
+    let old = [bottom, right, top, left];
+    let shapes = [vec![Geometry::Polyline(round.clone())], old.to_vec()].concat();
+    let (mut doc, ids) = drawing(shapes);
+    let bent = moved(&ends[..1], Vec2::new(-6.0, 3.0));
+    let cmd = ReplaceGeometries::one("GRIP", ids[0], bent);
+    assert_eq!(left_by(&mut doc, cmd), 3, "左の辺の寸法には関係ない");
+    assert_eq!(geoms(&doc)[1..], old);
+    doc.undo().unwrap();
+
+    let wider = moved(&ends, Vec2::new(20.0, 0.0));
+    let cmd = ReplaceGeometries::one("GRIP", ids[0], wider);
+    assert_eq!(left_by(&mut doc, cmd), 0);
+    assert_eq!(labels(&doc, &ids[1..]), ["120", "60", "120", "60"]);
+}
+
+/// ばらばらの線と弧でも同じ。
+#[test]
+fn a_loose_round_corner_that_bends_is_reported() {
+    let (mut doc, ids) = drawing([room(FILLET), outline().to_vec()].concat());
+    let end = p(108.0, 14.0);
+    let turn = |g: &Geometry, from: Point2| match g {
+        Geometry::Line(l) if l.a.eq_tol(from) => line(end, l.b),
+        Geometry::Line(l) => line(l.a, end),
+        _ => panic!("線のはず"),
+    };
+    let wall = turn(&geoms(&doc)[1], p(100.0, 10.0));
+    // 弧の始点は下の壁の端のまま、終点だけを動かす。
+    let (from, mid) = (p(90.0, 0.0), p(104.0, 4.0));
+    let arc = crate::geom::Arc::from_3_points(from, mid, end).unwrap();
+    let both = vec![(ids[1], wall), (ids[4], Geometry::Arc(arc))];
+    assert_eq!(left_by(&mut doc, ReplaceGeometries::new("GRIP", both)), 2);
+    assert_eq!(geoms(&doc)[5..], outline());
+}
+
 /// 弧も面取りの線も挟んでいない延長の交点は、図形の点ではない。偶然そこにある寸法を引っぱらない。
 #[test]
 fn a_plain_extension_does_not_pull() {
