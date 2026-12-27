@@ -12,7 +12,7 @@ use cad_core::geom::{Aabb, Hatch, Point2, Polyline};
 use cad_core::{Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
-use crate::enclosed::{self, closed_ring, NotFound};
+use crate::enclosed::{self, closed_ring, near_miss_text, NotFound};
 use crate::hatch_patterns::HatchSettings;
 
 mod place;
@@ -46,9 +46,19 @@ struct Counts {
     swapped: usize,
     over: usize,
     same: usize,
+    /// 差し替えずに、下に残った前の塗り。
+    left: usize,
 }
 
 impl Counts {
+    /// 重ねて塗ったことと、直し方。気づかないと、前の塗りがはみ出したり、模様が二重になったりする。
+    fn told_left(&self) -> Option<String> {
+        let left = self.left;
+        (left > 0).then(|| {
+            format!("前の塗りが {left} つ、下に残っています（要らなければ、U で戻し、前の塗りを消してから塗ってください）")
+        })
+    }
+
     /// 1 つの文で全部言う。どれもまだ塗っていない所なら、見れば分かるので `None`。
     fn told(&self) -> Option<String> {
         if self.swapped + self.over + self.same == 0 {
@@ -92,7 +102,9 @@ impl HatchTool {
     }
 
     /// 塗りを図面へ入れて、続ける。もう塗ってある所は、その塗りを差し替える。
-    fn place(fills: Vec<Hatch>, ctx: &ToolCtx<'_>) -> StepOutcome {
+    ///
+    /// `caution` … 塗る所について、いっしょに知らせること。
+    fn place(fills: Vec<Hatch>, caution: Option<String>, ctx: &ToolCtx<'_>) -> StepOutcome {
         let drawn = Drawn::new(ctx);
         let is_one = fills.len() == 1;
         let mut added = Vec::new();
@@ -132,6 +144,16 @@ impl HatchTool {
                 }
             }
         }
+        let swaps = swapped.iter().map(|(_, geom)| geom);
+        let fills = added.iter().map(|e| &e.geom).chain(swaps);
+        let fills = fills.filter_map(|geom| match geom {
+            Geometry::Hatch(hatch) => Some(hatch),
+            _ => None,
+        });
+        let left: HashSet<_> = fills
+            .flat_map(|hatch| drawn.left_under(hatch, ctx, &taken))
+            .collect();
+        counts.left = left.len();
         let mut commands: Vec<Box<dyn Command>> = Vec::new();
         if !swapped.is_empty() {
             commands.push(Box::new(ReplaceGeometries::new("HATCH", swapped)));
@@ -148,15 +170,18 @@ impl HatchTool {
         } else {
             counts.told()
         };
-        match note {
-            None => StepOutcome::ApplyAndContinue(command),
-            Some(note) => StepOutcome::ApplyContinueAndTell(command, note),
+        let notes = [note, counts.told_left(), caution];
+        let notes: Vec<_> = notes.into_iter().flatten().collect();
+        if notes.is_empty() {
+            StepOutcome::ApplyAndContinue(command)
+        } else {
+            StepOutcome::ApplyContinueAndTell(command, notes.join("。"))
         }
     }
 
-    fn fill_loops(loops: Vec<Polyline>, ctx: &ToolCtx<'_>) -> StepOutcome {
+    fn fill_loops(loops: Vec<Polyline>, caution: Option<String>, ctx: &ToolCtx<'_>) -> StepOutcome {
         match Self::filled(loops, ctx) {
-            Ok(hatch) => Self::place(vec![hatch], ctx),
+            Ok(hatch) => Self::place(vec![hatch], caution, ctx),
             Err(why) => StepOutcome::Reject(why),
         }
     }
@@ -191,7 +216,10 @@ impl HatchTool {
 
     fn fill_region(at: Point2, ctx: &ToolCtx<'_>) -> StepOutcome {
         match ctx.enclosed.find(at, ctx.doc) {
-            Ok(region) => Self::fill_loops(region.loops().to_vec(), ctx),
+            Ok(region) => {
+                let caution = near_miss_text(region.near_misses());
+                Self::fill_loops(region.loops().to_vec(), caution, ctx)
+            }
             Err(why) => StepOutcome::Reject(why_not(&why)),
         }
     }
@@ -201,7 +229,7 @@ impl HatchTool {
         let Some(ring) = shape.and_then(|e| closed_ring(&e.geom)) else {
             return StepOutcome::Reject(NOT_CLOSED.to_owned());
         };
-        Self::fill_loops(vec![ring], ctx)
+        Self::fill_loops(vec![ring], None, ctx)
     }
 
     /// 始める前に選んであった図形を塗る。
@@ -215,7 +243,7 @@ impl HatchTool {
         if fills.is_empty() {
             return StepOutcome::ContinueAndTell(NO_CLOSED_IN_SELECTION.to_owned());
         }
-        Self::place(fills, ctx)
+        Self::place(fills, None, ctx)
     }
 }
 
@@ -318,6 +346,12 @@ impl Tool for HatchTool {
             Place::Same(_) => None,
         });
         hatch.map(Geometry::Hatch).into_iter().collect()
+    }
+
+    /// 塗る前から、中の線の端が離れていることが分かるように。
+    fn readout(&self, _cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        let region = ctx.enclosed.under_cursor().filter(|_| !self.by_shape)?;
+        near_miss_text(region.near_misses())
     }
 
     fn replaced(&self, ctx: &ToolCtx<'_>) -> Option<EntityId> {

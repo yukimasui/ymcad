@@ -350,6 +350,23 @@ fn a_pull_given_up_adds_nothing() {
         release(&mut h, at);
         assert_eq!(h.state().doc.revision(), revision, "{dynamic} {slides}");
         assert_eq!(drawn(&h, &ids), start, "{dynamic} {slides}");
+        let selection = &h.state().session.selection;
+        assert_eq!(selection.len(), ids.len(), "{dynamic} {slides}: 選択は残る");
+        // 押しただけで、まだ動かしていないときも同じ。
+        if !slides {
+            let from = field(&h, slides);
+            let at = pull(&mut h, from, 0);
+            press(&mut h, egui::Key::Escape);
+            release(&mut h, at);
+            assert_eq!(h.state().session.selection.len(), ids.len(), "選択は残る");
+        }
+        let from = field(&h, slides);
+        let at = pull(&mut h, from, 5);
+        release(&mut h, at);
+        assert_ne!(drawn(&h, &ids), start, "{dynamic} {slides}: 引き直せる");
+        press(&mut h, egui::Key::Escape);
+        let selection = &h.state().session.selection;
+        assert!(selection.is_empty(), "引いていなければ外す");
     }
     let (mut h, ids) = placed(true);
     let revision = h.state().doc.revision();
@@ -421,6 +438,12 @@ fn putting_the_panel_away_drops_the_pull() {
         release(&mut h, at);
         assert_eq!(drawn(&h, &ids), start);
         assert_eq!(values(&h, "幅"), [None, None]);
+        // その後の `Esc` は効く。
+        press(&mut h, egui::Key::Escape);
+        assert!(h.state().session.selection.is_empty(), "選択を外す");
+        super::redo_ids::run(&mut h, "LINE");
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.state().session.has_active_tool(), "コマンドをやめる");
     }
 }
 
@@ -452,4 +475,36 @@ fn a_default_being_typed_is_dropped_by_escape() {
     let made = params.last().expect("宣言した");
     assert_eq!(made.name, "奥行");
     assert_eq!(made.default.to_string(), "44");
+}
+
+/// 打ちかけの値がある欄の中でボタンを押したままでも、`Esc` は打ちかけの値の取り消し。
+#[test]
+fn escape_drops_the_typed_value_while_the_button_is_held() {
+    let (mut h, _) = placed(true);
+    let at = field(&h, false);
+    super::click(&mut h, at);
+    super::type_text(&mut h, "777");
+    settle(&mut h);
+    let at = pull(&mut h, at, 0);
+    press(&mut h, egui::Key::Escape);
+    release(&mut h, at);
+    settle(&mut h);
+    assert_eq!(values(&h, "幅"), [None, None]);
+}
+
+/// 宣言する既定値の欄でも、引いている途中の `Esc` は、引く前の値に戻すだけ。
+#[test]
+fn escape_while_pulling_the_new_default_keeps_the_selection() {
+    let (mut h, ids) = placed(true);
+    let last = |h: &Harness<'_, CadApp>| {
+        let field = h.query_all_by_role(Role::SpinButton).last().expect("欄");
+        (field.rect().center(), field.value())
+    };
+    let (from, value) = last(&h);
+    let at = pull(&mut h, from, 5);
+    assert_ne!(last(&h).1, value, "前提");
+    press(&mut h, egui::Key::Escape);
+    release(&mut h, at);
+    assert_eq!(last(&h).1, value);
+    assert_eq!(h.state().session.selection.len(), ids.len());
 }

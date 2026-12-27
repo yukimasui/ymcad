@@ -19,6 +19,11 @@ use crate::hatch_patterns::HatchPattern;
 /// 柱や壁を動かした部屋は入り、壁を外して倍の広さになった部屋や、隣の部屋は入らない。
 const REFILL_SHARE: f64 = 0.8;
 
+/// 前の塗りと新しい塗りの、狭いほうの広さのうち重なる分がこれ以上なら、重ねて塗ったことを知らせる。
+///
+/// 壁を大きく動かした部屋は入り、縁がわずかに掛かっただけの隣の部屋は入らない。
+const STACKED_SHARE: f64 = 0.5;
+
 /// 塗ろうとしている所の、いまの様子。
 #[derive(Clone, Debug)]
 pub(super) enum Place {
@@ -149,6 +154,27 @@ impl<'a> Drawn<'a> {
         };
         Place::Filled(old.id, Hatch { loops, fill }, swap)
     }
+
+    /// `hatch` で塗った後に、下に残る前の塗り。`gone` … 差し替えたもの。
+    ///
+    /// 同じ現在レイヤの、同じ種類の塗りだけを数える。地の色と模様や、レイヤを分けた塗りは、わざと重ねている。
+    pub(super) fn left_under<'s>(
+        &'s self,
+        hatch: &'s Hatch,
+        ctx: &ToolCtx<'_>,
+        gone: &'s HashSet<EntityId>,
+    ) -> impl Iterator<Item = EntityId> + 's {
+        let new = Shape::of(&hatch.loops);
+        let ring_boxes: Vec<_> = hatch.loops.iter().map(Polyline::bbox).collect();
+        let is_solid = hatch.fill == HatchFill::Solid;
+        let layer = ctx.layer;
+        let alike = self.0.iter().filter(move |old| {
+            let is_alike = (old.hatch.fill == HatchFill::Solid) == is_solid;
+            is_alike && old.layer == layer && old.is_editable && !gone.contains(&old.id)
+        });
+        let stacked = alike.filter(move |old| new.is_stacked_on(&ring_boxes, old));
+        stacked.map(|old| old.id)
+    }
 }
 
 /// 前の塗り `old` と、これから塗る `new` の模様が同じに見えるか。
@@ -190,6 +216,30 @@ impl<'a> Shape<'a> {
             bounds,
             area: OnceCell::new(),
         }
+    }
+
+    /// `old` の上に重なるか。`ring_boxes` … 輪それぞれの範囲。
+    fn is_stacked_on(&self, ring_boxes: &[Aabb], old: &Old<'_>) -> bool {
+        let shared = shared_box_area(&self.bounds, &old.bounds);
+        if shared <= 0.0 {
+            return false;
+        }
+        let new_area = *self.area.get_or_init(|| fill::area(self.loops));
+        let Some((new_area, old_area)) = new_area.zip(fill::area(&old.hatch.loops)) else {
+            return false;
+        };
+        let enough = STACKED_SHARE * new_area.min(old_area);
+        if shared < enough {
+            return false;
+        }
+        // 離れた所の穴は、重なる分を変えない。柱が何千本あっても軽いように、先に外す。
+        let near = self.loops.iter().zip(ring_boxes);
+        let near = near.filter(|(_, b)| shared_box_area(b, &old.bounds) > 0.0);
+        let near: Vec<_> = near.map(|(l, _)| l.clone()).collect();
+        let both: Vec<_> = near.iter().chain(&old.hatch.loops).cloned().collect();
+        let areas = fill::area(&near).zip(fill::area(&both));
+        // 偶奇で塗るので、輪を全部合わせると、片方だけに入る所の面積になる。
+        areas.is_some_and(|(near, differs)| near + old_area - differs >= 2.0 * enough)
     }
 
     /// `old`（範囲は `old_bounds`）を塗り直すことになるか。

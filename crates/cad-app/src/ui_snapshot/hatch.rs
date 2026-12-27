@@ -2,8 +2,8 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
-use cad_core::command::AddEntities;
-use cad_core::geom::{Circle, Hatch, HatchFill, HatchLine, Line, Point2, Polyline, Vec2};
+use cad_core::command::{AddEntities, ReplaceGeometries};
+use cad_core::geom::{Arc, Circle, Hatch, HatchFill, HatchLine, Line, Point2, Polyline, Vec2};
 use cad_core::{AciColor, ColorSpec, Entity, Geometry, LayerId};
 use egui_kittest::Harness;
 
@@ -194,4 +194,80 @@ fn ui_snapshot_hatch_command() {
     let at = screen(&h, p(12.0, 172.0));
     hover(&mut h, at);
     shot(&mut h, "hatch_i_replace_at_640");
+}
+
+/// 差し渡し 6800 の 2 部屋。間仕切りは、下の壁に 20 届かない。中に、開いた扉。
+fn nearly_two_rooms() -> Vec<Entity> {
+    let line = |a, b| part(Geometry::Line(Line::new(a, b)), 7);
+    let swing = Arc::new(
+        p(6000.0, 3200.0),
+        800.0,
+        std::f64::consts::PI,
+        1.5 * std::f64::consts::PI,
+    );
+    vec![
+        line(p(0.0, 0.0), p(6000.0, 0.0)),
+        line(p(6000.0, 0.0), p(6000.0, 3200.0)),
+        line(p(6000.0, 3200.0), p(0.0, 3200.0)),
+        line(p(0.0, 3200.0), p(0.0, 0.0)),
+        line(p(3000.0, 20.0), p(3000.0, 3200.0)),
+        line(p(6000.0, 2400.0), p(5200.0, 2400.0)),
+        part(Geometry::Arc(swing), 7),
+    ]
+}
+
+/// 間仕切りがわずかに届かない部屋: 塗る前・塗った後・測る前・測った後と、壁を動かして塗り直した後。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_hatch_near_miss() {
+    let mut h = show(nearly_two_rooms());
+    run(&mut h, "Z");
+    run(&mut h, "A");
+    let click_model = |h: &mut Harness<'_, CadApp>, x, y| {
+        let at = screen(h, p(x, y));
+        hover(h, at);
+        click(h, at);
+    };
+    let at = screen(&h, p(1000.0, 1500.0));
+    hover(&mut h, at);
+    run(&mut h, "H");
+    shot(&mut h, "near_miss_a_hatch_hover");
+    click_model(&mut h, 1000.0, 1500.0);
+    shot(&mut h, "near_miss_b_hatch_filled");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(STEPS);
+    let at = screen(&h, p(4000.0, -300.0));
+    hover(&mut h, at);
+    shot(&mut h, "near_miss_c_mark_stays");
+    run(&mut h, "AA");
+    let at = screen(&h, p(1000.0, 1500.0));
+    hover(&mut h, at);
+    shot(&mut h, "near_miss_d_area_hover");
+    click_model(&mut h, 1000.0, 1500.0);
+    // 扉の囲みも足す。合計だけを見ても、離れた所が入っていると分かる。
+    click_model(&mut h, 5800.0, 3000.0);
+    let at = screen(&h, p(-500.0, 1500.0));
+    hover(&mut h, at);
+    shot(&mut h, "near_miss_e_area_answer");
+}
+
+/// 壁を大きく動かして塗り直すと、前の塗りが残る。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_hatch_left_under() {
+    let room = |right| {
+        let ring = Polyline::rectangle(p(0.0, 0.0), p(right, 200.0));
+        Geometry::Polyline(ring)
+    };
+    let mut h = show(vec![part(room(200.0), 7)]);
+    let id = h.state_mut().parts_mut().0.entities().ids().next();
+    let at = screen(&h, p(50.0, 50.0));
+    run(&mut h, "H");
+    click(&mut h, at);
+    let (doc, session) = h.state_mut().parts_mut();
+    let wider = ReplaceGeometries::one("TEST", id.expect("部屋"), room(300.0));
+    session.apply_external(Box::new(wider), doc);
+    h.run_steps(STEPS);
+    click(&mut h, at);
+    shot(&mut h, "hatch_left_under");
 }

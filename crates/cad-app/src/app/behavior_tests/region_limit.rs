@@ -1,13 +1,13 @@
 //! 線が多すぎて、囲まれた所を調べられない図面での HATCH と AREA（ADR-0093 決定 10）。
 
-use cad_core::command::{AddEntities, AddLayer};
+use cad_core::command::{AddEntities, AddLayer, SetLayerProperties};
 use cad_core::geom::{Circle, Line, Point2, Polyline};
 use cad_core::{AciColor, Entity, Geometry, LayerId};
 use egui_kittest::Harness;
 
 use super::file_dialog::lines_of;
 use super::redo_ids::{click_model, run};
-use super::{app, hover, press, CadApp, P1};
+use super::{app, hover, press, settle, CadApp, P1};
 use crate::cmdline::LineKind;
 
 const TOO_MANY: &str = "線が多すぎて、囲まれた所を調べられません（150 万本まで）";
@@ -116,4 +116,47 @@ fn area_says_what_to_do_and_it_works() {
     press(&mut h, egui::Key::Enter);
     assert!(areas(&h) > before, "点を順に");
     assert_eq!(errors(&h).len(), 1);
+}
+
+/// 線が増えて調べられなくなったら、前に見つけた離れた端の印も知らせも、残さない。減らせば、また出る。
+#[test]
+fn the_ends_found_before_the_drawing_got_too_big_are_forgotten() {
+    for name in ["HATCH", "AREA"] {
+        let mut h = crowded();
+        // 部屋の 4 本・円の 2 本と、右の壁にわずかに届かない 1 本。下図の 10 本は隠す。
+        let doc = &mut h.state_mut().doc;
+        let miss = Geometry::Line(Line::new(p(100.0, 230.0), p(299.0, 230.0)));
+        let add = AddEntities::many("TEST", vec![Entity::new(miss, LayerId::ZERO)]);
+        doc.apply(Box::new(add)).expect("追加できる");
+        let under = doc.layers().by_name("下図").expect("ある");
+        let turn = |h: &mut Harness<'_, CadApp>, is_shown: bool| {
+            let change = SetLayerProperties::new(under).visible(is_shown);
+            let doc = &mut h.state_mut().doc;
+            doc.apply(Box::new(change)).expect("変えられる");
+            h.run();
+        };
+        turn(&mut h, false);
+        run(&mut h, name);
+        let marks = |h: &Harness<'_, CadApp>| h.state().session.gaps().len();
+        let caution = |h: &Harness<'_, CadApp>| {
+            let app = h.state();
+            let shown = app.session.readout(app.cursor_model, &app.doc);
+            shown.is_some_and(|text| text.contains("離れています"))
+        };
+        let at = h.state().viewport.model_to_screen(p(130.0, 80.0));
+        hover(&mut h, at);
+        settle(&mut h);
+        assert_eq!((marks(&h), caution(&h)), (1, true), "{name}: 前提");
+        click_model(&mut h, p(130.0, 80.0));
+        assert_eq!(marks(&h), 1, "{name}: 前提");
+        turn(&mut h, true);
+        settle(&mut h);
+        assert_eq!((marks(&h), caution(&h)), (0, false), "{name}");
+        click_model(&mut h, p(130.0, 80.0));
+        assert!(errors(&h).last().is_some_and(|e| e.contains(TOO_MANY)));
+        assert_eq!((marks(&h), caution(&h)), (0, false), "{name}");
+        turn(&mut h, false);
+        click_model(&mut h, p(130.0, 80.0));
+        assert_eq!(marks(&h), 1, "{name}: 減らした後");
+    }
 }
