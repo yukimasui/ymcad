@@ -1003,7 +1003,9 @@ impl Session {
     /// 始めから入れてある文字は、消さずに元へ戻す（`CommandLine::offer_text`）。
     #[must_use]
     pub fn escape_clears_typed(&self) -> bool {
-        self.tool.is_some() && self.text_entry().is_none()
+        // 囲みの途中も、文字が先で、囲みは次の `Esc`。
+        let can_drop = self.tool.is_some() || self.window_start().is_some();
+        can_drop && self.text_entry().is_none()
     }
 
     /// カーソルの位置が基点と同じでも、点が決まるか（長さか、幅と高さの両方が決まっている）。

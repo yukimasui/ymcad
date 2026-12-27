@@ -277,6 +277,24 @@ fn typing_does_not_move_the_input_while_a_window_waits() {
     }
 }
 
+/// 何もしていないときの囲みでも、`Esc` は候補の一覧 → 打った文字 → 囲みの順にやめる。
+#[test]
+fn escape_works_back_to_an_idle_window() {
+    for dynamic in [false, true] {
+        let mut h = app_with_dynamic(dynamic);
+        click(&mut h, P2);
+        type_text(&mut h, "L");
+        let mut left = Vec::new();
+        for _ in 0..3 {
+            press(&mut h, egui::Key::Escape);
+            let text = h.state().session.cmdline.input().to_owned();
+            left.push((text, is_waiting(&h)));
+        }
+        let wanted = [("L", true), ("", true), ("", false)];
+        assert_eq!(left, wanted.map(|(t, w)| (t.to_owned(), w)), "{dynamic}");
+    }
+}
+
 /// 囲みが見えている間の「元に戻す」は、囲みだけをやめる。図面も選択もコマンドも変えない。次の 1 回からは
 /// いつもどおり。
 #[test]
