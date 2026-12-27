@@ -20,9 +20,13 @@
 //! （ほかの CAD では、「ブロックに従う」色の中身だけがその色になる。ymcad には、その色の指定が無い）。
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use super::{expand, DefinitionTable, Instance, MAX_NESTING_DEPTH};
+use super::{
+    expand, is_too_large, DefinitionId, DefinitionTable, Instance, Sizes, MAX_CONTENTS,
+    MAX_NESTING_DEPTH,
+};
 use crate::entity::{Entity, Geometry};
 use crate::geom::Aabb;
 use crate::layer::{AciColor, ColorSpec, Layer, LayerId, LayerTable, LineType};
@@ -102,14 +106,30 @@ pub fn shown_contents(
     defs: &DefinitionTable,
     layers: &LayerTable,
 ) -> Vec<ShownPart<'static>> {
-    let mut out = Vec::new();
     let inside = |outer: Look, entity: &Entity| outer.inside(entity, layers);
-    expand(inst, defs, 0, outer, &inside, &mut out);
+    let contents = expand(inst, defs, outer, &inside);
     let part = |(entity, look): (Entity, Look)| ShownPart {
         geom: Cow::Owned(entity.geom),
         look,
     };
-    out.into_iter().map(part).collect()
+    contents.into_iter().map(part).collect()
+}
+
+/// `entity` は、見えている中身が多すぎて、枠だけを見せる配置か（[`super::MAX_CONTENTS`]。ADR-0093）。
+#[must_use]
+pub fn is_shown_as_frame(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> bool {
+    let Geometry::Instance(inst) = &entity.geom else {
+        return false;
+    };
+    let keeps = |inner: &Entity| !hides_itself(inner, layers);
+    layers.is_entity_visible(entity)
+        && Sizes::new(defs, &keeps).of(inst.definition, 0) > MAX_CONTENTS
+}
+
+/// 定義の中身 `entity` が、置いた側が見えていても、自分のレイヤのせいで見えないか。レイヤ 0 の中身は、
+/// 外と一緒に見え隠れする。
+fn hides_itself(entity: &Entity, layers: &LayerTable) -> bool {
+    entity.layer != LayerId::ZERO && !layers.is_entity_visible(entity)
 }
 
 /// `entity` が隠れているか。図形はあるのに、1 つも見えていない（レイヤを表示にすれば出てくる）。
@@ -118,35 +138,51 @@ pub fn shown_contents(
 /// 聞いてもよい。
 #[must_use]
 pub fn is_hidden(entity: &Entity, defs: &DefinitionTable, layers: &LayerTable) -> bool {
-    /// `look` は `geom` の見た目（見えていなければ `None`）。返すのは、見えている図形が 1 つでも
-    /// あるか。図形が 1 つも無ければ `None`。
-    fn shows(
-        geom: &Geometry,
-        look: Option<Look>,
-        depth: usize,
-        defs: &DefinitionTable,
-        layers: &LayerTable,
-    ) -> Option<bool> {
+    let mut hidden = Hidden {
+        defs,
+        layers,
+        known: BTreeMap::new(),
+    };
+    hidden.shows(&entity.geom, layers.is_entity_visible(entity), 0) == Some(false)
+}
+
+/// [`is_hidden`] の計算。
+struct Hidden<'a> {
+    defs: &'a DefinitionTable,
+    layers: &'a LayerTable,
+    /// (入れ子の深さ, 定義, 置いた側が見えているか) → [`Self::shows`]。入れ子の多い定義を、並べた数だけ
+    /// たどり直さない。
+    known: BTreeMap<(usize, DefinitionId, bool), Option<bool>>,
+}
+
+impl Hidden<'_> {
+    /// 見えている図形が 1 つでもあるか。図形が 1 つも無ければ `None`。`is_visible` は `geom` が見えて
+    /// いるか、`depth` は、その入れ子の深さ。
+    fn shows(&mut self, geom: &Geometry, is_visible: bool, depth: usize) -> Option<bool> {
         let Geometry::Instance(inst) = geom else {
-            return Some(look.is_some());
+            return Some(is_visible);
         };
-        let def = defs.get(inst.definition)?;
+        let def = self.defs.get(inst.definition)?;
         if depth >= MAX_NESTING_DEPTH {
             return None;
+        }
+        let key = (depth, inst.definition, is_visible);
+        if let Some(any) = self.known.get(&key) {
+            return *any;
         }
         // 「無い」「隠れている」「見えている」の順に大きい。いちばん大きいものを返す。
         let mut any = None;
         for entity in &def.entities {
-            let inner = look.and_then(|outer| outer.inside(entity, layers));
-            any = any.max(shows(&entity.geom, inner, depth + 1, defs, layers));
+            let inner = is_visible && !hides_itself(entity, self.layers);
+            any = any.max(self.shows(&entity.geom, inner, depth + 1));
             // 残りを見ても、これより大きくならない。
-            if any == Some(look.is_some()) {
+            if any == Some(is_visible) {
                 break;
             }
         }
+        self.known.insert(key, any);
         any
     }
-    shows(&entity.geom, Look::of(entity, layers), 0, defs, layers) == Some(false)
 }
 
 /// `entity` の見えている図形の範囲。見えるものが無ければ `None`。
@@ -167,6 +203,100 @@ pub struct ShapeCount {
     pub hidden_by: BTreeSet<LayerId>,
 }
 
+/// 図形を、インスタンスは中身に展開した数で数える。
+///
+/// 展開はしない。同じ定義は 1 回だけ数えて使い回すので、続けて数えるときは、同じものを使う。
+#[derive(Debug)]
+pub struct ShapeCounter<'a> {
+    defs: &'a DefinitionTable,
+    layers: &'a LayerTable,
+    /// (入れ子の深さ, 定義) → 見えている側に置いたときの中身。
+    known: BTreeMap<(usize, DefinitionId), Rc<ShapeCount>>,
+}
+
+impl<'a> ShapeCounter<'a> {
+    /// 図面の定義とレイヤで数える。
+    #[must_use]
+    pub fn new(defs: &'a DefinitionTable, layers: &'a LayerTable) -> Self {
+        Self {
+            defs,
+            layers,
+            known: BTreeMap::new(),
+        }
+    }
+
+    /// 図面に置いた `entity` を数える。
+    pub fn count(&mut self, entity: &Entity) -> ShapeCount {
+        let mut counted = ShapeCount::default();
+        let hides = !self.layers.is_entity_visible(entity);
+        self.add(&mut counted, entity, hides, 0);
+        counted
+    }
+
+    /// `entity` を `sum` に足す。`hides` は、置いた側が見えていても `entity` は見えないか。
+    fn add(&mut self, sum: &mut ShapeCount, entity: &Entity, hides: bool, depth: usize) {
+        let Geometry::Instance(inst) = &entity.geom else {
+            sum.total = sum.total.saturating_add(1);
+            if hides {
+                sum.hidden = sum.hidden.saturating_add(1);
+                sum.hidden_by.insert(entity.layer);
+            }
+            return;
+        };
+        let contents = self.contents(inst.definition, depth);
+        if contents.total == 0 {
+            return;
+        }
+        let hidden = if hides {
+            contents.total
+        } else {
+            contents.hidden
+        };
+        sum.total = sum.total.saturating_add(contents.total);
+        sum.hidden = sum.hidden.saturating_add(hidden);
+        sum.hidden_by.extend(&contents.hidden_by);
+        if hides {
+            sum.hidden_by.insert(entity.layer);
+        }
+    }
+
+    fn contents(&mut self, id: DefinitionId, depth: usize) -> Rc<ShapeCount> {
+        if let Some(contents) = self.known.get(&(depth, id)) {
+            return Rc::clone(contents);
+        }
+        let mut contents = ShapeCount::default();
+        if depth < MAX_NESTING_DEPTH {
+            for entity in self.defs.get(id).iter().flat_map(|def| &def.entities) {
+                let hides = hides_itself(entity, self.layers);
+                self.add(&mut contents, entity, hides, depth + 1);
+            }
+        }
+        let contents = Rc::new(contents);
+        self.known.insert((depth, id), Rc::clone(&contents));
+        contents
+    }
+}
+
+/// `entities` の図形を、インスタンスは中身に展開した数で数える（[`ShapeCounter`]）。
+///
+/// 見えなくなった理由を言葉で伝えるのに使う。描く・選ぶの判定は [`shown_parts`] と [`is_hidden`]。
+#[must_use]
+pub fn count_shapes<'a>(
+    entities: impl IntoIterator<Item = &'a Entity>,
+    defs: &DefinitionTable,
+    layers: &LayerTable,
+) -> ShapeCount {
+    let mut counter = ShapeCounter::new(defs, layers);
+    let mut all = ShapeCount::default();
+    for entity in entities {
+        let counted = counter.count(entity);
+        all.total = all.total.saturating_add(counted.total);
+        all.hidden = all.hidden.saturating_add(counted.hidden);
+        all.hidden_by.extend(counted.hidden_by);
+    }
+    all
+}
+
 /// `entity` の図形ごとに、それを隠しているレイヤを `f` へ渡す（見えていれば空）。インスタンスは中身に
 /// 展開する。順番は、定義の中身の順。
 fn each_shape(
@@ -184,9 +314,10 @@ fn each_shape(
         layers: &LayerTable,
         f: &mut dyn FnMut(&[LayerId]),
     ) {
-        // レイヤ 0 の中身は、外と一緒に見え隠れする。
-        let has_own_layer = depth == 0 || entity.layer != LayerId::ZERO;
-        let hides = has_own_layer && !layers.is_entity_visible(entity);
+        let hides = match depth {
+            0 => !layers.is_entity_visible(entity),
+            _ => hides_itself(entity, layers),
+        };
         if hides {
             hiding.push(entity.layer);
         }
@@ -207,26 +338,6 @@ fn each_shape(
     walk(entity, 0, &mut Vec::new(), defs, layers, f);
 }
 
-/// `entities` の図形を、インスタンスは中身に展開して数える。
-///
-/// 見えなくなった理由を言葉で伝えるのに使う。描く・選ぶの判定は [`shown_parts`] と [`is_hidden`]。
-#[must_use]
-pub fn count_shapes<'a>(
-    entities: impl IntoIterator<Item = &'a Entity>,
-    defs: &DefinitionTable,
-    layers: &LayerTable,
-) -> ShapeCount {
-    let mut counted = ShapeCount::default();
-    for entity in entities {
-        each_shape(entity, defs, layers, &mut |hiding| {
-            counted.total += 1;
-            counted.hidden += usize::from(!hiding.is_empty());
-            counted.hidden_by.extend(hiding);
-        });
-    }
-    counted
-}
-
 /// 図面のインスタンス `instance` を、その定義の中身 `contents` に置き換えたら見えなくなった図形。
 /// 前から隠れていたものは数えず、`hidden_by` は、見えなくしたレイヤだけになる。
 ///
@@ -241,6 +352,11 @@ pub fn count_lost<'a>(
     defs: &DefinitionTable,
     layers: &LayerTable,
 ) -> ShapeCount {
+    if let Geometry::Instance(inst) = &instance.geom {
+        if is_too_large(inst, defs) {
+            return count_lost_nested(instance, inst, contents, defs, layers);
+        }
+    }
     let mut was_visible = Vec::new();
     each_shape(instance, defs, layers, &mut |hiding| {
         was_visible.push(hiding.is_empty());
@@ -256,6 +372,37 @@ pub fn count_lost<'a>(
                 lost.hidden_by.extend(hiding);
             }
         });
+    }
+    lost
+}
+
+/// [`count_lost`] の、中身が多すぎて 1 つずつは比べられないとき。`contents` は、入れ子を配置のまま含む
+/// 定義の中身に限る（多すぎる配置は分解できないので、ほかの形にはならない）。
+///
+/// 入れ子の中どうしの見え方は、外へ出しても変わらない。変わるのは、レイヤ 0 の中身が、置いた側に従わなく
+/// なったぶんだけ。
+fn count_lost_nested<'a>(
+    instance: &Entity,
+    inst: &Instance,
+    contents: impl IntoIterator<Item = &'a Entity>,
+    defs: &DefinitionTable,
+    layers: &LayerTable,
+) -> ShapeCount {
+    let mut counter = ShapeCounter::new(defs, layers);
+    let mut lost = ShapeCount::default();
+    let was_placed_visible = layers.is_entity_visible(instance);
+    let inside = defs.get(inst.definition).map_or(&[][..], |d| &d.entities);
+    for (before, after) in inside.iter().zip(contents) {
+        // 見えなくするレイヤを除いて数えるので、`after` の置いた側は見えているものとする。
+        let mut counted = ShapeCount::default();
+        counter.add(&mut counted, after, false, 0);
+        lost.total = lost.total.saturating_add(counted.total);
+        let was_visible = was_placed_visible && !hides_itself(before, layers);
+        let shown = counted.total - counted.hidden;
+        if was_visible && shown > 0 && !layers.is_entity_visible(after) {
+            lost.hidden = lost.hidden.saturating_add(shown);
+            lost.hidden_by.insert(after.layer);
+        }
     }
     lost
 }

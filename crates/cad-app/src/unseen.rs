@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use cad_core::component::{self, DefinitionId, Instance, Placement, ShapeCount};
+use cad_core::component::{self, DefinitionId, Instance, Placement, ShapeCount, ShapeCounter};
 use cad_core::geom::Point2;
 use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
@@ -147,12 +147,16 @@ fn contents_among(part: &Entity, created: &[&Entity], doc: &Document) -> Option<
         let start = runs.position(|run| run.iter().zip(contents).all(same))?;
         Some(start..start + len)
     };
-    // 分解（EXPLODE）は入れ子の中まで開き、編集（EDITCOMP）は入れ子を配置のまま出す。
-    find(&component::resolve_entities(inst, defs))
-        .or_else(|| find(&defs.get(inst.definition)?.entities))
+    // 分解（EXPLODE）は入れ子の中まで開き、編集（EDITCOMP）は入れ子を配置のまま出す。中身が多すぎる部品は、
+    // 分解できず、開いても枠しか返らない。
+    let exploded = (!component::is_too_large(inst, defs))
+        .then(|| find(&component::resolve_entities(inst, defs)))
+        .flatten();
+    exploded.or_else(|| find(&defs.get(inst.definition)?.entities))
 }
 
-/// 図面の部品 `id` が全部隠れているか、中に図形が無ければ、「「名前」`what_was_done`、見えません」という案内。
+/// 図面の部品 `id` が全部隠れているか、中に図形が無いか、多すぎて枠だけなら、「「名前」`what_was_done`、
+/// 見えません」という案内。
 #[must_use]
 pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<String> {
     let entity = doc.entities().get(id)?;
@@ -160,6 +164,10 @@ pub fn hidden_part(doc: &Document, id: EntityId, what_was_done: &str) -> Option<
         return Some(format!(
             "「{part}」{what_was_done}、中に図形が無いので見えません（Ctrl+Z で取り消し）"
         ));
+    }
+    if let Some(why) = why_framed(doc, entity) {
+        let part = part_name(doc, entity)?;
+        return Some(format!("「{part}」{what_was_done}、{why}で表示しています"));
     }
     let (part, why) = why_hidden(doc, entity, "置いたレイヤ")?;
     Some(format!(
@@ -177,8 +185,66 @@ pub fn before_placing(doc: &Document, def: DefinitionId) -> Option<String> {
             "「{part}」は、中に図形が無いので、置いても見えません"
         ));
     }
+    if let Some(why) = why_framed(doc, &entity) {
+        let part = part_name(doc, &entity)?;
+        return Some(format!("「{part}」は、{why}で表示します"));
+    }
     let (part, why) = why_hidden(doc, &entity, "現在のレイヤ")?;
     Some(format!("「{part}」は、置いても、{why}。{HOW_TO_SHOW}"))
+}
+
+/// `entity` が部品なら、その名前。
+fn part_name<'d>(doc: &'d Document, entity: &Entity) -> Option<&'d str> {
+    let Geometry::Instance(inst) = &entity.geom else {
+        return None;
+    };
+    Some(&doc.definitions().get(inst.definition)?.name)
+}
+
+/// 部品 `entity` が、中の図形が多すぎて枠だけになるなら（ADR-0093）、「〜枠だけ」。
+fn why_framed(doc: &Document, entity: &Entity) -> Option<String> {
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    component::is_shown_as_frame(entity, defs, layers).then(|| {
+        let shapes = component::count_shapes([entity], defs, layers).total;
+        format!("中の図形が多すぎるので（{}）、枠だけ", roughly(shapes))
+    })
+}
+
+/// 「約 120 万個」のように、桁の多い数を読みやすくしたもの。
+fn roughly(count: usize) -> String {
+    const MAN: usize = 10_000;
+    const OKU: usize = MAN * MAN;
+    match count {
+        0..MAN => format!("{count} 個"),
+        MAN..OKU => format!("約 {} 万個", count / MAN),
+        _ if count / OKU < MAN => format!("約 {} 億個", count / OKU),
+        _ => "1 兆個以上".to_owned(),
+    }
+}
+
+/// 開いた図面に、中の図形が多すぎて枠だけになる部品があれば、案内に足す。
+///
+/// 描けていないのに黙っていると、読み込みに失敗したように見える。
+pub fn explain_frames(notice: &mut Notice, doc: &Document) {
+    let entities = doc.entities().iter().map(|(_, entity)| entity);
+    let (defs, layers) = (doc.definitions(), doc.layers());
+    let framed: Vec<_> = entities
+        .filter(|entity| component::is_shown_as_frame(entity, defs, layers))
+        .collect();
+    let Some((why, name)) = framed
+        .first()
+        .and_then(|entity| Some((why_framed(doc, entity)?, part_name(doc, entity)?)))
+    else {
+        return;
+    };
+    let others = match framed.len() {
+        1 => String::new(),
+        n => format!("など {n} 個の部品"),
+    };
+    notice.warn(&format!(
+        "「{name}」{others}は、{why}で表示しています。中身は無くなっていません（保存しても残ります。\
+         印刷は枠だけです）"
+    ));
 }
 
 /// `entity` が、中に図形の無い部品（文字だけのブロックなど）なら、その名前。
@@ -230,15 +296,16 @@ pub fn explain_opened(notice: &mut Notice, doc: &Document) {
     let (defs, layers) = (doc.definitions(), doc.layers());
     // 文字だけのブロックの配置のように、何も描かないものは数えない（`count_shapes` でも 0 個）。
     let entities = doc.entities().iter().map(|(_, entity)| entity);
-    let count = |entity| component::count_shapes([entity], defs, layers);
+    let mut counter = ShapeCounter::new(defs, layers);
+    let count = |entity| counter.count(entity);
     let (mut entire, mut all, mut inside) = (0, ShapeCount::default(), 0);
     for counted in entities.map(count) {
-        all.total += counted.total;
-        all.hidden += counted.hidden;
+        all.total = all.total.saturating_add(counted.total);
+        all.hidden = all.hidden.saturating_add(counted.hidden);
         if counted.hidden == counted.total {
             entire += usize::from(counted.total > 0);
         } else {
-            inside += counted.hidden;
+            inside = counted.hidden.saturating_add(inside);
         }
     }
     let mut lines = Vec::new();
@@ -257,7 +324,7 @@ pub fn explain_opened(notice: &mut Notice, doc: &Document) {
         });
     }
     for line in lines {
-        if all.hidden * 2 >= all.total {
+        if all.hidden >= all.total - all.hidden {
             notice.warn(&line);
         } else {
             notice.add(&line);

@@ -1,0 +1,201 @@
+//! 展開すると図形が多くなりすぎる配置（ADR-0093）。
+//!
+//! 入れ子は 1 段ごとに掛け算で増えるので、数 KB のファイルでも、中身は何億にもなる。展開するとメモリが
+//! 尽きるので、[`MAX_CONTENTS`] を超える配置は、**どこでも、中身を囲む枠 1 つとして扱う**（描く・選ぶ・範囲・
+//! スナップが食い違わないように、展開する 1 か所 `expand` で差し替える）。
+//!
+//! ここにある計算は、中身を展開しない。同じ深さにある同じ定義は 1 回だけ見る。
+
+use std::collections::BTreeMap;
+
+use super::{place, DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
+use crate::entity::{Entity, Geometry};
+use crate::expr::Value;
+use crate::geom::{Aabb, HatchFill, Line, Point2, Polyline};
+
+/// 配置 1 つを展開した図形の数（[`weight`] を足したもの）の上限。
+///
+/// 線分なら 190 MB ほど。DXF の `INSERT` から増やす図形の数の上限も同じ値にしている。
+pub const MAX_CONTENTS: usize = 1_000_000;
+
+/// 折れ線は、この数の頂点ごとに、図形 1 つぶん多く数える（[`MAX_CONTENTS`] と比べるとき）。
+///
+/// 図形の数だけでは、頂点の多い折れ線を並べた 700 バイトの DXF で、上限に届く前にメモリが尽きる。
+/// 円も、縦横の倍率が違うと 70 頂点ほどの折れ線になる。
+pub(crate) const VERTICES_PER_ENTITY: usize = 16;
+
+/// 文字は、中身のこの数のバイトごとに、図形 1 つぶん多く数える（[`MAX_CONTENTS`] と比べるとき）。
+///
+/// 1 字ごとに字の線を全部たどって範囲を求めるので、頂点より時間がかかる。10 万字の文字を並べた 300 KB の
+/// DXF で、1 秒ほど。
+pub(crate) const BYTES_PER_ENTITY: usize = 4;
+
+/// 図形の数の上限と比べるときに、図形 1 つに加えて数えるぶん。
+pub(crate) fn extra_weight(geom: &Geometry) -> usize {
+    match geom {
+        Geometry::Polyline(p) => p.vertices.len() / VERTICES_PER_ENTITY,
+        Geometry::Text(t) => t.content.len() / BYTES_PER_ENTITY,
+        Geometry::Hatch(h) => {
+            let vertices: usize = h.loops.iter().map(|l| l.vertices.len()).sum();
+            let dashes: usize = match &h.fill {
+                HatchFill::Solid => 0,
+                HatchFill::Lines(lines) => lines.iter().map(|l| 1 + l.dashes.len()).sum(),
+            };
+            (vertices + dashes) / VERTICES_PER_ENTITY
+        }
+        _ => 0,
+    }
+}
+
+/// 定義の、展開した後の図形の数（[`extra_weight`] を足したもの）。
+pub(super) struct Sizes<'a, F> {
+    defs: &'a DefinitionTable,
+    /// 数える中身（見えているものだけ、など）。
+    keeps: &'a F,
+    /// (入れ子の深さ, 定義) → 数。深さで打ち切るので、同じ定義でも深さごとに違う。
+    known: BTreeMap<(usize, DefinitionId), usize>,
+}
+
+impl<'a, F: Fn(&Entity) -> bool> Sizes<'a, F> {
+    pub(super) fn new(defs: &'a DefinitionTable, keeps: &'a F) -> Self {
+        Self {
+            defs,
+            keeps,
+            known: BTreeMap::new(),
+        }
+    }
+
+    /// 深さ `depth` に置いた定義の、図形の数。1 つも無ければ 0。[`MAX_CONTENTS`] を超えたら、そこで
+    /// 数えるのをやめる。
+    pub(super) fn of(&mut self, id: DefinitionId, depth: usize) -> usize {
+        let Some(def) = self.defs.get(id).filter(|_| depth < MAX_NESTING_DEPTH) else {
+            return 0;
+        };
+        if let Some(size) = self.known.get(&(depth, id)) {
+            return *size;
+        }
+        let mut size: usize = 0;
+        let mut empty = 0;
+        // 同じ物を並べることが多いので、直前のものは引き直さない。
+        let mut last = None;
+        for entity in def.entities.iter().filter(|e| (self.keeps)(e)) {
+            if size > MAX_CONTENTS {
+                break;
+            }
+            let more = match &entity.geom {
+                Geometry::Instance(inner) => match last {
+                    Some((id, more)) if id == inner.definition => more,
+                    _ => {
+                        let more = self.of(inner.definition, depth + 1);
+                        last = Some((inner.definition, more));
+                        more
+                    }
+                },
+                geom => 1 + extra_weight(geom),
+            };
+            empty += usize::from(more == 0);
+            size = size.saturating_add(more);
+        }
+        // 出す図形があれば、この定義は配置ごとにたどる。式を求める手間と、空の入れ子を飛ばす手間も数える。
+        if size > 0 {
+            size = size.saturating_add(def.bindings.len() + empty);
+        }
+        self.known.insert((depth, id), size);
+        size
+    }
+}
+
+/// 多すぎる中身の代わりに出す、中身を囲む枠と、その対角線（置いた先の座標）。中身が無ければ空。
+///
+/// 枠は、中身より小さくなることは無い。回して置いた入れ子があると、少し大きくなる。
+pub(super) fn frame(
+    inst: &Instance,
+    defs: &DefinitionTable,
+    keeps: &impl Fn(&Entity) -> bool,
+) -> Vec<Geometry> {
+    let mut extents = Extents {
+        defs,
+        keeps,
+        known: BTreeMap::new(),
+        evaluated: 0,
+    };
+    let (Some(def), Some(b)) = (defs.get(inst.definition), extents.of(inst, 0)) else {
+        return Vec::new();
+    };
+    let (left_top, right_bottom) = (Point2::new(b.min.x, b.max.y), Point2::new(b.max.x, b.min.y));
+    // 四角だけでは、もともとある図形と見分けられない。
+    let geoms = [
+        Geometry::Polyline(Polyline::rectangle(b.min, b.max)),
+        Geometry::Line(Line::new(b.min, b.max)),
+        Geometry::Line(Line::new(left_top, right_bottom)),
+    ];
+    geoms
+        .iter()
+        .map(|geom| place(geom, def.origin, inst.placement))
+        .collect()
+}
+
+/// 定義の中身の範囲。
+struct Extents<'a, F> {
+    defs: &'a DefinitionTable,
+    keeps: &'a F,
+    /// (入れ子の深さ, 定義, 上書き) → 範囲（定義の座標）。
+    known: BTreeMap<(usize, DefinitionId, String), Option<Aabb>>,
+    /// 式を求め直した中身の数。
+    evaluated: usize,
+}
+
+impl<F: Fn(&Entity) -> bool> Extents<'_, F> {
+    /// `inst` の定義の座標での、中身の範囲。
+    fn of(&mut self, inst: &Instance, depth: usize) -> Option<Aabb> {
+        let id = inst.definition;
+        let def = self.defs.get(id).filter(|_| depth < MAX_NESTING_DEPTH)?;
+        // 上書きの違う配置が何万もあると、そのたびに求め直すことになる。多すぎれば、既定の値の形で済ませる。
+        let no_overrides = BTreeMap::new();
+        let is_affordable = self.evaluated <= MAX_CONTENTS;
+        let overrides = if def.bindings.is_empty() || !is_affordable {
+            &no_overrides
+        } else {
+            &inst.overrides
+        };
+        let key = (depth, id, key_of(overrides));
+        if let Some(extent) = self.known.get(&key) {
+            return *extent;
+        }
+        if !def.bindings.is_empty() {
+            self.evaluated += def.entities.len() + def.bindings.len();
+        }
+        let mut extent: Option<Aabb> = None;
+        for entity in def.contents(overrides).iter().filter(|e| (self.keeps)(e)) {
+            let bbox = match &entity.geom {
+                Geometry::Instance(inner) => self.of(inner, depth + 1).and_then(|b| {
+                    let origin = self.defs.get(inner.definition)?.origin;
+                    let corners = Geometry::Polyline(Polyline::rectangle(b.min, b.max));
+                    Some(place(&corners, origin, inner.placement).bbox(self.defs))
+                }),
+                // 端の無い線は、通る点だけを囲む。
+                Geometry::Xline(x) => Some(Aabb::new(x.origin, x.origin)),
+                geom => Some(geom.bbox(self.defs)),
+            };
+            let bbox = bbox.filter(|b| !b.is_empty());
+            extent = match (extent, bbox) {
+                (Some(a), Some(b)) => Some(a.union(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        self.known.insert(key, extent);
+        extent
+    }
+}
+
+/// 上書きの値が同じかを比べる文字列。`f64` は、書いた文字列から元の値に戻る。
+fn key_of(overrides: &BTreeMap<String, Value>) -> String {
+    if overrides.is_empty() {
+        String::new()
+    } else {
+        format!("{overrides:?}")
+    }
+}
+
+#[cfg(test)]
+mod tests;

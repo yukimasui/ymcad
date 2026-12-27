@@ -45,12 +45,15 @@
 
 pub mod binding;
 mod shown;
+pub(crate) mod size;
 
 pub use binding::{Binding, ParamDecl, Slot};
 pub use shown::{
-    count_lost, count_shapes, is_hidden, layer_keeping_looks, layer_to_replace, shown_bbox,
-    shown_contents, shown_parts, Look, ShapeCount, ShownPart,
+    count_lost, count_shapes, is_hidden, is_shown_as_frame, layer_keeping_looks, layer_to_replace,
+    shown_bbox, shown_contents, shown_parts, Look, ShapeCount, ShapeCounter, ShownPart,
 };
+use size::Sizes;
+pub use size::MAX_CONTENTS;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -517,6 +520,8 @@ impl DefinitionTable {
 /// **失敗しない。** 定義が見つからない・入れ子が深すぎる場合は空を返す
 /// （`Document` に入っている定義は常に妥当なので、通常は起こらない）。
 ///
+/// 中身が [`MAX_CONTENTS`] を超える配置は、中身を囲む枠になる（[`is_too_large`]。ADR-0093）。
+///
 /// 非表示のレイヤにある中身も入る。**描く・選ぶ・スナップするときは、見えている中身だけを返す
 /// [`shown_parts`] を使う。** こちらは、形そのものを問うとき（範囲・距離・分解）に使う。
 #[must_use]
@@ -534,21 +539,52 @@ pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
 /// 入れ子では**内側のエンティティの属性が勝つ**。
 #[must_use]
 pub fn resolve_entities(inst: &Instance, defs: &DefinitionTable) -> Vec<Entity> {
-    let mut out = Vec::new();
-    expand(inst, defs, 0, (), &|(), _| Some(()), &mut out);
-    out.into_iter().map(|(entity, ())| entity).collect()
+    let contents = expand(inst, defs, (), &|(), _| Some(()));
+    contents.into_iter().map(|(entity, ())| entity).collect()
 }
 
-/// 展開の本体。中身を、置いた先の座標にして `out` へ積む。入れ子は中身まで展開する。
+/// `inst` を展開すると図形が [`MAX_CONTENTS`] を超えるか。超えるなら、[`resolve`] は枠だけを返すので、
+/// 中身そのものが要る操作（分解など）は、先に確かめて断る。
+#[must_use]
+pub fn is_too_large(inst: &Instance, defs: &DefinitionTable) -> bool {
+    Sizes::new(defs, &|_: &Entity| true).of(inst.definition, 0) > MAX_CONTENTS
+}
+
+/// 中身を、置いた先の座標にして返す。入れ子は中身まで展開する。多すぎれば、代わりに枠を返す。
 ///
 /// `inside` は、1 つ外側の見た目と中身から、中身の見た目を決める。`None` なら、その中身を飛ばす
-/// （入れ子の配置なら、その中も全部）。`depth` は入れ子の深さ。
+/// （入れ子の配置なら、その中も全部）。飛ばすかどうかは、中身だけで決める（外側の見た目を見ない）。
 fn expand<L: Copy>(
+    inst: &Instance,
+    defs: &DefinitionTable,
+    outer: L,
+    inside: &impl Fn(L, &Entity) -> Option<L>,
+) -> Vec<(Entity, L)> {
+    let keeps = |entity: &Entity| inside(outer, entity).is_some();
+    let mut sizes = Sizes::new(defs, &keeps);
+    if sizes.of(inst.definition, 0) > MAX_CONTENTS {
+        let frame = size::frame(inst, defs, &keeps).into_iter();
+        return frame
+            .map(|geom| (Entity::new(geom, LayerId::ZERO), outer))
+            .collect();
+    }
+    let mut out = Vec::new();
+    expand_into(inst, defs, 0, outer, inside, &mut sizes, &mut out);
+    out
+}
+
+/// 展開の本体。中身を `out` へ積む。
+///
+/// `inside` は、1 つ外側の見た目と中身から、中身の見た目を決める。`None` なら、その中身を飛ばす
+/// （入れ子の配置なら、その中も全部）。`depth` は入れ子の深さ。出す図形の無い入れ子は、`sizes` で見分けて、
+/// たどらない（図形の無い定義を並べた入れ子は、いくらでも大きくできる）。
+fn expand_into<L: Copy>(
     inst: &Instance,
     defs: &DefinitionTable,
     depth: usize,
     outer: L,
     inside: &impl Fn(L, &Entity) -> Option<L>,
+    sizes: &mut Sizes<'_, impl Fn(&Entity) -> bool>,
     out: &mut Vec<(Entity, L)>,
 ) {
     if depth >= MAX_NESTING_DEPTH {
@@ -564,9 +600,10 @@ fn expand<L: Copy>(
         match &entity.geom {
             // 入れ子。内側のインスタンスを先に展開し、その結果に外側の配置をかける。
             // 属性は内側のものをそのまま残す。
+            Geometry::Instance(inner) if sizes.of(inner.definition, depth + 1) == 0 => {}
             Geometry::Instance(inner) => {
                 let start = out.len();
-                expand(inner, defs, depth + 1, look, inside, out);
+                expand_into(inner, defs, depth + 1, look, inside, sizes, out);
                 for (e, _) in &mut out[start..] {
                     e.geom = place(&e.geom, def.origin, inst.placement);
                 }

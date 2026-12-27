@@ -44,8 +44,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use cad_core::component::ShapeCounter;
 use cad_core::geom::Aabb;
-use cad_core::{dxf, native, CadError, Document};
+use cad_core::{dxf, native, CadError, Document, Geometry};
 
 use overwrite::Overwrite;
 
@@ -1015,13 +1016,19 @@ fn load(path: &Path) -> cad_core::Result<(Document, Missing, Notice)> {
         unseen::explain_opened(&mut notice, &loaded);
         explain_dxf(&mut notice, &missing);
     }
+    unseen::explain_frames(&mut notice, &loaded);
     Ok((loaded, missing, notice))
 }
 
 /// 画面に出る形が 1 つも無いか。文字だけのブロックの配置は、図形として数えても何も出ない。
 fn shows_nothing(doc: &Document) -> bool {
     let defs = doc.definitions();
-    doc.entities().iter().all(|(_, e)| e.bbox(defs).is_empty())
+    let mut counter = ShapeCounter::new(defs, doc.layers());
+    doc.entities().iter().all(|(_, e)| match e.geom {
+        // 範囲を求めると中身を全部開くので、数だけを見る。
+        Geometry::Instance(_) => counter.count(e).total == 0,
+        _ => e.bbox(defs).is_empty(),
+    })
 }
 
 /// `path` に書く。上書きしてよいかは、呼ぶ前に確かめておく。

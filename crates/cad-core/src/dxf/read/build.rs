@@ -43,12 +43,13 @@ use crate::command::{
     AddEntities, AddLayer, CreateGroup, DefineComponent, SetDefinitionContents, SetDrawingSettings,
     SetLayerProperties,
 };
-use crate::component::{DefinitionId, DefinitionTable, Instance, MAX_NESTING_DEPTH};
+use crate::component::size::extra_weight;
+use crate::component::{DefinitionId, DefinitionTable, Instance, MAX_CONTENTS, MAX_NESTING_DEPTH};
 use crate::document::Document;
 use crate::entity::{Entity, EntityId, Geometry};
 use crate::error::{CadError, Result};
 use crate::geom::tolerance::is_zero_len;
-use crate::geom::{HatchFill, Point2, Vec2};
+use crate::geom::{Point2, Vec2};
 use crate::layer::{AciColor, ColorSpec, LayerId};
 use crate::settings::DrawingSettings;
 
@@ -76,22 +77,10 @@ const MAX_MINSERT_ITEMS: usize = 100_000;
 /// - MINSERT は、1 件ずつなら [`MAX_MINSERT_ITEMS`] に収まっていても、20 件あれば 200 万図形・370 MB になる
 ///   （1 KB の DXF。Issue #137）
 ///
-/// 線分なら 190 MB、頂点の多い折れ線（[`VERTICES_PER_ENTITY`]）でも 900 MB・1 秒ほどで止まる。
+/// 線分なら 190 MB、頂点の多い折れ線（[`extra_weight`]）でも 900 MB・1 秒ほどで止まる。
 /// 実務の図面は大きくても数十万図形で、増やすのはその一部なので、まともなファイルがこの上限に当たる
 /// ことはまず無い。超えたぶんは読まずに警告する。
-const MAX_EXPANDED_ENTITIES: usize = 1_000_000;
-
-/// 折れ線は、この数の頂点ごとに、図形 1 つぶん多く数える（[`MAX_EXPANDED_ENTITIES`] と比べるとき）。
-///
-/// 図形の数だけでは、頂点の多い折れ線を並べた 700 バイトの DXF で、上限に届く前にメモリが尽きる。
-/// 円も、縦横の倍率が違うと 70 頂点ほどの折れ線になる。
-const VERTICES_PER_ENTITY: usize = 16;
-
-/// 文字は、中身のこの数のバイトごとに、図形 1 つぶん多く数える（[`MAX_EXPANDED_ENTITIES`] と比べるとき）。
-///
-/// 1 字ごとに字の線を全部たどって範囲を求めるので、頂点より時間がかかる。10 万字の文字を並べた 300 KB の
-/// DXF で、1 秒ほど。
-const BYTES_PER_ENTITY: usize = 4;
+const MAX_EXPANDED_ENTITIES: usize = MAX_CONTENTS;
 
 /// 図面全体で、曲線の近似に使った頂点がこの数を超えたら、残りの曲線は粗くする（[`super::curve::Budget`]）。
 ///
@@ -222,7 +211,7 @@ struct Log {
     /// 展開で作る図形が上限に達して、展開を途中で打ち切った `INSERT` の数。
     expansion_truncated: usize,
     /// 展開と MINSERT で増やした図形の数（図面全体。[`Limits::max_expanded`] と比べる）。頂点の多い
-    /// 折れ線は、多めに数える（[`VERTICES_PER_ENTITY`]）。
+    /// 折れ線は、多めに数える（[`extra_weight`]）。
     expanded_entities: usize,
     /// 展開の中で起きたこと。外側の `INSERT` 1 件ごとに 1 回だけ数えるための通し番号。
     hits: ExpansionHits,
@@ -1134,23 +1123,6 @@ impl Converter<'_> {
     }
 }
 
-/// 展開と MINSERT で増やす図形の数に、1 つに加えて数えるぶん。
-fn extra_weight(geom: &Geometry) -> usize {
-    match geom {
-        Geometry::Polyline(p) => p.vertices.len() / VERTICES_PER_ENTITY,
-        Geometry::Text(t) => t.content.len() / BYTES_PER_ENTITY,
-        Geometry::Hatch(h) => {
-            let vertices: usize = h.loops.iter().map(|l| l.vertices.len()).sum();
-            let dashes: usize = match &h.fill {
-                HatchFill::Solid => 0,
-                HatchFill::Lines(lines) => lines.iter().map(|l| 1 + l.dashes.len()).sum(),
-            };
-            (vertices + dashes) / VERTICES_PER_ENTITY
-        }
-        _ => 0,
-    }
-}
-
 impl InsertRecord {
     /// 並べる数。MINSERT でなければ 1。
     fn items(&self) -> usize {
@@ -1563,7 +1535,7 @@ mod tests {
         for shape in [circle, polyline(10, &g(42, 1.0)), polyline(100, "")] {
             let placed = placed(&shape);
             let total: usize = placed.iter().sum();
-            let most = super::VERTICES_PER_ENTITY * limit;
+            let most = crate::component::size::VERTICES_PER_ENTITY * limit;
             // 最後の 1 つは、はみ出してよい。
             assert!((most / 2..=most + placed[0]).contains(&total), "{total}");
         }
@@ -1572,7 +1544,9 @@ mod tests {
     /// 中身の長い文字も、上限を早く使う。
     #[test]
     fn long_texts_use_up_the_limit_sooner() {
-        let label = g(0, "TEXT") + &g(40, 1.0) + &g(1, "x".repeat(super::BYTES_PER_ENTITY * 9));
+        let label = g(0, "TEXT")
+            + &g(40, 1.0)
+            + &g(1, "x".repeat(crate::component::size::BYTES_PER_ENTITY * 9));
         let text = dxf(&block("E", &label), &(minsert("E", 10) + &g(41, 2.0)));
         let report = read_with_limits(&text, few(200)).expect("読める");
         assert_eq!(report.document.entities().len(), 200 / 10);

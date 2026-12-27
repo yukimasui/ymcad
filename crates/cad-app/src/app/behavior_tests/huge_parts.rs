@@ -1,0 +1,158 @@
+//! 入れ子で図形が何億にもなる部品（Issue #114、ADR-0093）。
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use cad_core::{Document, Geometry};
+use egui_kittest::Harness;
+
+use super::file_dialog::{ctrl, lines_of};
+use super::open_file::open;
+use super::redo_ids::{enter_edit, run};
+use super::{app, lines, press, CadApp};
+use crate::cmdline::LineKind;
+use crate::test_util::TempDir;
+
+/// 線 1 本の部品「段0」を、1 段に 10 個ずつ、`levels` 段重ねた部品を 1 つ置いた DXF。
+fn write_tree(path: &Path, levels: u32) {
+    let insert = |level: u32, x: u64| format!("0\nINSERT\n8\n0\n2\nL{level}\n10\n{x}\n20\n0\n");
+    let mut blocks = String::new();
+    let mut block = |level: u32, body: &str| {
+        write!(
+            blocks,
+            "0\nBLOCK\n8\n0\n2\nL{level}\n70\n0\n10\n0\n20\n0\n{body}0\nENDBLK\n"
+        )
+        .expect("文字列に書ける");
+    };
+    block(0, "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n9\n");
+    for level in 1..=levels {
+        let step = 2 * 10_u64.pow(level - 1);
+        let ten: String = (0..10).map(|n| insert(level - 1, n * step)).collect();
+        block(level, &ten);
+    }
+    let placed = insert(levels, 0);
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{placed}0\nENDSEC\n0\nEOF\n"
+    );
+    std::fs::write(path, text).expect("書ける");
+}
+
+/// `f` が 1 秒以内に終わること。展開すると、何十秒もかかってメモリが尽きる。
+fn at_once<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = f();
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(1), "{what}: {took:?}");
+    result
+}
+
+fn warnings(h: &Harness<'_, CadApp>) -> String {
+    lines_of(h, LineKind::Warning).join("\n")
+}
+
+/// 1 億の図形がある部品の図面を、開く・全体表示・全部選ぶ・置く・動かす・書き出すのどれも、すぐに終わる。
+/// 枠だけを見せていることを言い、書き出したファイルには中身が残る。
+#[test]
+fn a_part_of_a_hundred_million_shapes_opens_and_saves() {
+    let dir = TempDir::new("huge_parts");
+    let path = dir.join("1億.dxf");
+    write_tree(&path, 8);
+    let mut h = app();
+    at_once("開く", || open(&mut h, &path));
+    let told = warnings(&h);
+    assert!(
+        told.contains("「L8」は、中の図形が多すぎるので（約 1 億個）、枠だけで表示しています"),
+        "{told}"
+    );
+    press(&mut h, egui::Key::Escape);
+    at_once("全体表示", || run(&mut h, "ZOOM E"));
+    at_once("全部選ぶ", || ctrl(&mut h, egui::Key::A));
+    assert_eq!(h.state().session.selection.len(), 1);
+    at_once("動かす", || {
+        run(&mut h, "MOVE");
+        run(&mut h, "0,0");
+        run(&mut h, "5,5");
+    });
+    press(&mut h, egui::Key::Escape);
+
+    at_once("置く", || {
+        run(&mut h, "INSERT");
+        run(&mut h, "L8");
+        run(&mut h, "0,100");
+        press(&mut h, egui::Key::Enter);
+        press(&mut h, egui::Key::Enter);
+    });
+    press(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().doc.entities().len(), 2);
+    assert!(warnings(&h).contains("「L8」を置きましたが、中の図形が多すぎる"));
+
+    let doc = &h.state().doc;
+    let contents = |doc: &Document| {
+        let shapes = doc.definitions().iter().map(|(_, d)| d.entities.len());
+        shapes.sum::<usize>()
+    };
+    for name in ["out.dxf", "out.ymc"] {
+        let out = dir.join(name);
+        at_once(name, || match name {
+            "out.dxf" => {
+                cad_core::dxf::write::write_to_file(doc, &out).expect("書ける");
+            }
+            _ => cad_core::native::write::write_to_file(doc, &out).expect("書ける"),
+        });
+        let back = match name {
+            "out.dxf" => {
+                cad_core::dxf::read::read_from_file(&out)
+                    .expect("読める")
+                    .document
+            }
+            _ => cad_core::native::read::read_from_file(&out).expect("読める"),
+        };
+        assert_eq!(contents(&back), 81, "{name}");
+        assert_eq!(back.entities().len(), 2, "{name}");
+    }
+}
+
+/// 枠だけの部品は、分解を断る。中へ入って、内側の部品から直していける。
+#[test]
+fn a_framed_part_is_not_exploded_but_can_be_entered() {
+    let dir = TempDir::new("huge_parts_edit");
+    let path = dir.join("1億.dxf");
+    write_tree(&path, 8);
+    let mut h = app();
+    open(&mut h, &path);
+    press(&mut h, egui::Key::Escape);
+    ctrl(&mut h, egui::Key::A);
+    at_once("分解", || run(&mut h, "EXPLODE"));
+    assert_eq!(h.state().doc.entities().len(), 1);
+    assert!(lines(&h).is_empty(), "枠を線にしない");
+    let errors = lines_of(&h, LineKind::Error).join("\n");
+    assert!(
+        errors.contains("中の図形が多すぎて分解できない"),
+        "{errors}"
+    );
+
+    press(&mut h, egui::Key::Escape);
+    // 枠の対角線の交わる所。
+    let middle = h.state().doc.shown_bbox().center();
+    at_once("編集に入る", || enter_edit(&mut h, middle));
+    let inside = h.state().doc.entities();
+    assert_eq!(inside.len(), 10, "内側の部品が 10 個出る");
+    assert!(inside
+        .iter()
+        .all(|(_, e)| matches!(e.geom, Geometry::Instance(_))));
+    at_once("終える", || run(&mut h, "ENDCOMP"));
+    assert_eq!(h.state().doc.entities().len(), 1);
+    assert!(warnings(&h).contains("「L8」を図面に戻しましたが、中の図形が多すぎる"));
+}
+
+/// 上限までの部品は、これまでどおり中身を見せる。
+#[test]
+fn an_ordinary_nest_is_shown_in_full() {
+    let dir = TempDir::new("huge_parts_small");
+    let path = dir.join("千.dxf");
+    write_tree(&path, 3);
+    let mut h = app();
+    open(&mut h, &path);
+    assert!(!warnings(&h).contains("枠だけ"));
+}

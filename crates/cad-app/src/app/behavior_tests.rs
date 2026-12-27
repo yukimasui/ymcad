@@ -45,6 +45,7 @@ mod help_window;
 mod hint;
 mod hint_actions;
 mod hover;
+mod huge_parts;
 mod huge_values;
 mod idle;
 mod insert_ghost;

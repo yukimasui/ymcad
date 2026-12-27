@@ -287,6 +287,16 @@ impl Command for ExplodeEntities {
                 let _ = self.undo(ctx);
                 return Err(CadError::EntityNotFound);
             };
+            if let Geometry::Instance(i) = &entity.geom {
+                // 展開した形の代わりに枠が返る（ADR-0093）。枠に分解すると、中身が消える。
+                if component::is_too_large(i, ctx.definitions()) {
+                    let _ = self.undo(ctx);
+                    return Err(CadError::NotEditable(
+                        "中の図形が多すぎて分解できない部品があります（100 万個まで）。\
+                         中へ入って編集（EDITCOMP）すれば、内側の部品から分解できます",
+                    ));
+                }
+            }
             let pieces = Self::pieces(&entity, ctx.definitions());
             if pieces.is_empty() {
                 // 分解できない種類は触らない。
