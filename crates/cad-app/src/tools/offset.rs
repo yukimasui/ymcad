@@ -11,7 +11,7 @@ use cad_core::geom::{OffsetCorner, Point2, Side};
 use cad_core::{CadError, EntityId, Geometry};
 
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
-use crate::cmdline::dimension::DimKind;
+use crate::cmdline::dimension::{DimKind, NEEDS_CURSOR};
 use crate::properties::fmt_short;
 
 /// 図形を選ぶ → 置く側を指す、を繰り返す。
@@ -38,6 +38,25 @@ struct Plan {
     sources: Vec<(EntityId, Side)>,
     /// 元の図形ごとの、ずらした形。
     made: Vec<Vec<Geometry>>,
+    /// この距離では形が残らず、置かない元の図形。
+    left: Vec<EntityId>,
+}
+
+/// 元の図形ごとの、ずらした形。形が残らないものは空。
+#[derive(Debug, Clone, Default)]
+struct Made {
+    shapes: Vec<Vec<Geometry>>,
+    /// 最初に形が残らなかったものの理由。
+    why: Option<String>,
+}
+
+impl Plan {
+    /// 置かないものがあれば、その数。
+    fn left_note(&self) -> Option<String> {
+        let left = self.left.len();
+        let all = left + self.sources.len();
+        (left > 0).then(|| format!("{all} 個のうち {left} 個は、この距離では形が残りません"))
+    }
 }
 
 /// 最後に求めた形。カーソルが動いても、距離と側が同じなら結果は変わらない。
@@ -54,16 +73,11 @@ struct Cached {
     sources: Vec<(Geometry, Side)>,
     distance: f64,
     corner: OffsetCorner,
-    made: Result<Vec<Vec<Geometry>>, String>,
+    made: Made,
 }
 
 impl OffsetCache {
-    fn get(
-        &self,
-        sources: &[(&Geometry, Side)],
-        distance: f64,
-        corner: OffsetCorner,
-    ) -> Result<Vec<Vec<Geometry>>, String> {
+    fn get(&self, sources: &[(&Geometry, Side)], distance: f64, corner: OffsetCorner) -> Made {
         let mut last = self.last.borrow_mut();
         let is_same = |c: &&mut Cached| {
             c.distance.to_bits() == distance.to_bits()
@@ -79,26 +93,14 @@ impl OffsetCache {
         }
         #[cfg(test)]
         self.runs.set(self.runs.get() + 1);
-        let mut failed = 0;
-        let mut why = None;
-        let mut shapes = Vec::with_capacity(sources.len());
+        let mut made = Made::default();
         for (g, side) in sources {
-            match offset(g, distance, *side, corner) {
-                Ok(made) => shapes.push(made),
-                Err(e) => {
-                    failed += 1;
-                    why.get_or_insert_with(|| reason(&e));
-                }
-            }
+            let shapes = offset(g, distance, *side, corner).unwrap_or_else(|e| {
+                made.why.get_or_insert_with(|| reason(&e));
+                Vec::new()
+            });
+            made.shapes.push(shapes);
         }
-        let made = match why {
-            None => Ok(shapes),
-            Some(why) if sources.len() == 1 => Err(why),
-            Some(_) => Err(format!(
-                "{} 個のうち {failed} 個は、この距離では形が残りません",
-                sources.len()
-            )),
-        };
         *last = Some(Cached {
             sources: sources.iter().map(|(g, s)| ((*g).clone(), *s)).collect(),
             distance,
@@ -183,7 +185,8 @@ impl OffsetTool {
         let sides: Vec<Side> = if fixed {
             self.sides.clone()
         } else {
-            let p = cursor.ok_or("カーソルを作図領域の上に置いて、置く側を決めてください")?;
+            let p =
+                cursor.ok_or_else(|| format!("{NEEDS_CURSOR}に置いて、置く側を決めてください"))?;
             shapes
                 .iter()
                 .map(|g| Side::toward(g, p))
@@ -203,12 +206,28 @@ impl OffsetTool {
         let sided: Vec<(&Geometry, Side)> = shapes.into_iter().zip(sides.iter().copied()).collect();
         let made = ctx
             .offsets
-            .get(&sided, distance, ctx.settings.offset_corner)?;
-        Ok(Plan {
+            .get(&sided, distance, ctx.settings.offset_corner);
+        let mut plan = Plan {
             distance,
-            sources: self.sources.iter().copied().zip(sides).collect(),
-            made,
-        })
+            sources: Vec::new(),
+            made: Vec::new(),
+            left: Vec::new(),
+        };
+        for ((id, side), shapes) in self.sources.iter().zip(sides).zip(made.shapes) {
+            if shapes.is_empty() {
+                plan.left.push(*id);
+            } else {
+                plan.sources.push((*id, side));
+                plan.made.push(shapes);
+            }
+        }
+        match made.why {
+            Some(why) if plan.sources.is_empty() => Err(match plan.left.len() {
+                1 => why,
+                n => format!("選んだ {n} 個とも、この距離では形が残りません"),
+            }),
+            _ => Ok(plan),
+        }
     }
 
     /// 置いて、次の図形を待つ（`M` なら、置いた図形を次の元にする）。
@@ -235,8 +254,26 @@ impl OffsetTool {
         // 次の元は、置けた後に `placed` で受け取る。
         self.sources.clear();
         let corner = settings.offset_corner;
+        let note = plan.left_note();
         let cmd = OffsetEntities::new("OFFSET", plan.sources, plan.distance, corner);
-        StepOutcome::ApplyAndRemember(Box::new(cmd), settings)
+        match note {
+            None => StepOutcome::ApplyAndRemember(Box::new(cmd), settings),
+            Some(note) => {
+                // 続けて置いている途中（`M`）の元は、選んだ図形ではない。
+                let was_selected = plan.left.iter().all(|id| ctx.selection.contains(*id));
+                let (left, more) = if was_selected {
+                    (plan.left, "（選んだままです）")
+                } else {
+                    (Vec::new(), "")
+                };
+                StepOutcome::ApplyRememberAndLeave {
+                    command: Box::new(cmd),
+                    settings,
+                    left,
+                    note: note + more,
+                }
+            }
+        }
     }
 
     fn option(&mut self, word: &str, ctx: &ToolCtx<'_>) -> StepOutcome {
@@ -451,13 +488,16 @@ impl Tool for OffsetTool {
             .unwrap_or_default()
     }
 
-    /// 何も見えないときの理由。
+    /// 何も見えないときの理由。置かないものがあれば、その数。
     fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
         if self.is_picking() {
             return None;
         }
         self.click_refusal(cursor, ctx)
-            .or_else(|| self.plan(ctx.typed, Some(cursor), ctx).err())
+            .or_else(|| match self.plan(ctx.typed, Some(cursor), ctx) {
+                Ok(plan) => plan.left_note(),
+                Err(why) => Some(why),
+            })
     }
 
     fn distance_now(&self, cursor: Option<Point2>, ctx: &ToolCtx<'_>) -> Option<f64> {

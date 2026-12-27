@@ -7,14 +7,14 @@
 use crate::drafting::PolarHit;
 use crate::editing::EditSession;
 use crate::grips::{Grip, GripGroup};
-use crate::resolved::ResolvedInstances;
+use crate::resolved::{ResolvedInstances, Seen};
 use crate::selection::{Selection, WindowMode};
 use crate::session::shape_menu::Doomed;
 use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, Look};
-use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
+use cad_core::geom::{Aabb, Hatch, Line, Point2, Polyline, Segment, Vec2};
 use cad_core::layer::{AciColor, LayerTable, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry};
@@ -23,16 +23,23 @@ use std::collections::BTreeMap;
 
 mod curve;
 mod dimension;
+mod gpu;
 mod hatch;
 mod ink;
 mod layer;
+mod limit;
 mod text;
 
+pub use gpu::{is_wanted as wants_gpu, Drawing as GpuDrawing, Gpu};
+use gpu::{Pen, Points, Width};
 use ink::{Ink, InkOptions, MeshInk};
 pub use layer::Layer;
 use layer::LayerKey;
+pub use limit::{raise as raise_limits, TriangleLimit};
 
-pub use hatch::{draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
+pub use hatch::{
+    draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, Faces, HatchShapes, Tint,
+};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -299,6 +306,22 @@ pub fn draw_entities(
         background,
         ink: InkOptions::of(painter),
     };
+    let sheet = Sheet::new(doc, vp, selection, editing, background);
+    if let Some(gpu) = resolved.gpu() {
+        let source = gpu::Source {
+            gpu: &gpu,
+            sheet: &sheet,
+            doc,
+        };
+        let mut drawing = resolved.take_on_gpu();
+        let is_drawn = drawing.draw(source, resolved, painter, &key);
+        resolved.put_on_gpu(drawing);
+        if is_drawn {
+            // 同じ絵の三角形は、もう要らない。
+            resolved.drop_layer();
+            return;
+        }
+    }
     let painter = layer::apart(painter, 1.0);
     if let Some(shapes) = resolved.layer().and_then(|layer| layer.shapes_for(&key)) {
         layer::extend_apart(&painter, shapes.iter().cloned());
@@ -306,7 +329,6 @@ pub fn draw_entities(
     }
     // 三角形は何十 MB にもなる。作る間、前のものを持ち続けない。
     resolved.drop_layer();
-    let sheet = Sheet::new(doc, vp, selection, editing, background);
     let ink = MeshInk::new(key.ink);
     sheet.draw_fills(&ink, doc, resolved);
     let mut shapes = ink.finish();
@@ -354,6 +376,8 @@ struct Sheet<'a> {
     selected: &'a BTreeMap<EntityId, u64>,
     editing: Option<&'a EditSession>,
     background: egui::Color32,
+    /// 選んだ図形だけを、仮の形として描くか（[`draw_moving`]）。
+    is_moving: bool,
 }
 
 impl<'a> Sheet<'a> {
@@ -373,10 +397,91 @@ impl<'a> Sheet<'a> {
             selected: selection.ids(),
             editing,
             background,
+            is_moving: false,
+        }
+    }
+
+    /// 描く図形か。
+    fn shows(&self, id: EntityId) -> bool {
+        !self.is_moving || self.selected.contains_key(&id)
+    }
+
+    /// `seen` の塗りのほかの全部を、GPU に渡す点の並びにする。
+    fn place_lines(&self, points: &mut Points, resolved: &ResolvedInstances, seen: &[Seen<'_>]) {
+        let mut palette = Palette::on(self.background);
+        for seen in seen {
+            let id = &seen.id;
+            let width = self.width_of(*id);
+            for (geom, look) in resolved.shown_of(seen, self.layers) {
+                points.next_entity(&seen.bounds);
+                let color = self.stroke_of(&mut palette, *id, look).color;
+                let pen = Pen {
+                    linetype: if self.is_moving {
+                        LineType::Continuous
+                    } else {
+                        look.linetype
+                    },
+                    ..Pen::solid(color, width)
+                };
+                points.geometry(geom, pen);
+            }
+        }
+    }
+
+    fn width_of(&self, id: EntityId) -> Width {
+        if self.selected.contains_key(&id) && !self.is_moving {
+            Width::Selected
+        } else {
+            Width::Normal
+        }
+    }
+
+    /// 選んだ塗りの縁の線。
+    fn outline_of(&self, id: EntityId) -> Option<Pen> {
+        let color = if self.is_moving {
+            PREVIEW_COLOR
+        } else {
+            SELECTED_COLOR
+        };
+        let is_selected = self.selected.contains_key(&id);
+        is_selected.then(|| Pen::solid(color, self.width_of(id)))
+    }
+
+    /// `seen` の中の塗りを、図形の中の番号・色と一緒に `f` へ渡す。
+    fn for_each_hatch(
+        &self,
+        resolved: &ResolvedInstances,
+        seen: &Seen<'_>,
+        mut f: impl FnMut(usize, &Hatch, egui::Stroke),
+    ) {
+        let mut palette = Palette::on(self.background);
+        let parts = resolved.shown_of(seen, self.layers);
+        for (part, (geom, look)) in (seen.parts.start..).zip(parts) {
+            if let Geometry::Hatch(h) = geom {
+                f(part, h, self.stroke_of(&mut palette, seen.id, look));
+            }
+        }
+    }
+
+    /// 塗り 1 つを、選んだ印の縁と一緒に描く。
+    fn draw_hatch(
+        &self,
+        ink: &impl Ink,
+        shapes: &mut HatchShapes,
+        key: (EntityId, usize),
+        hatch: &Hatch,
+        stroke: egui::Stroke,
+    ) {
+        hatch::draw_cached(ink, self.vp, shapes, key, hatch, stroke.color);
+        if self.selected.contains_key(&key.0) {
+            hatch::draw_outline(ink, self.vp, hatch, stroke);
         }
     }
 
     fn stroke_of(&self, palette: &mut Palette, id: EntityId, look: Look) -> egui::Stroke {
+        if self.is_moving {
+            return egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+        }
         if self.selected.contains_key(&id) {
             return egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR);
         }
@@ -402,10 +507,7 @@ impl<'a> Sheet<'a> {
             for (part, (geom, look)) in parts.enumerate() {
                 if let Geometry::Hatch(h) = geom {
                     let stroke = self.stroke_of(&mut palette, id, look);
-                    hatch::draw_cached(ink, self.vp, &mut shapes, (id, part), h, stroke.color);
-                    if self.selected.contains_key(&id) {
-                        hatch::draw_outline(ink, self.vp, h, stroke);
-                    }
+                    self.draw_hatch(ink, &mut shapes, (id, part), h, stroke);
                 }
             }
         }
@@ -516,6 +618,53 @@ pub fn draw_preview(
     }
     draw_loose_lines(painter, vp, &waiting);
     resolved.put_hatch_shapes(shapes);
+}
+
+/// 選んだ図形を `by` だけ動かした仮の形を、GPU に置いて描く。何万個でも、動かす間は変換の値を渡すだけ。
+///
+/// 絵は、動かした図形を [`draw_preview`] に渡したものと同じ。図形が少ないか、GPU で描けなければ、何も描かずに
+/// `false`。
+pub fn draw_moving(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    doc: &Document,
+    selection: &Selection,
+    by: Vec2,
+    resolved: &mut ResolvedInstances,
+) -> bool {
+    let gpu = resolved
+        .gpu()
+        .filter(|gpu| selection.len() >= gpu.many_moving);
+    let Some(gpu) = gpu.filter(|_| !vp.visible_model_rect().is_empty()) else {
+        resolved.drop_moving();
+        return false;
+    };
+    resolved.refresh(doc);
+    // 図形を動かす代わりに、見る所を逆に動かす。
+    let mut vp = *vp;
+    vp.look_at(vp.center() - by, vp.scale());
+    let background = egui::Color32::TRANSPARENT;
+    let key = LayerKey {
+        viewport: vp,
+        selection: selection.revision(),
+        is_editing: false,
+        hidden: resolved.hidden(),
+        background,
+        ink: InkOptions::of(painter),
+    };
+    let sheet = Sheet {
+        is_moving: true,
+        ..Sheet::new(doc, &vp, selection, None, background)
+    };
+    let source = gpu::Source {
+        gpu: &gpu,
+        sheet: &sheet,
+        doc,
+    };
+    let mut drawing = resolved.take_moving();
+    let is_drawn = drawing.draw(source, resolved, painter, &key);
+    resolved.put_moving(drawing);
+    is_drawn
 }
 
 /// 仮の形の線を描く。
@@ -645,6 +794,9 @@ pub fn draw_trace(painter: &egui::Painter, vp: &Viewport, path: &[Point2]) {
 }
 
 /// 図形 1 つを、`stroke` と `linetype` で描く。インスタンスは、見えている中身を全部その 1 色で描く。
+///
+/// インスタンス 1 つごとに、枠だけにするか（ADR-0093）を決めるために図面全部を数える。いくつも描く所では、
+/// [`ResolvedInstances`](crate::resolved::ResolvedInstances) が控えた中身を渡す。
 pub fn draw_geometry(
     painter: &impl Ink,
     vp: &Viewport,
@@ -669,7 +821,8 @@ pub fn draw_geometry(
         color: AciColor::WHITE,
         linetype,
     };
-    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers()) {
+    let limit = doc.frame_limit();
+    for part in component::shown_contents(i, outer, doc.definitions(), doc.layers(), &limit) {
         draw_plain(painter, vp, &part.geom, stroke, linetype);
     }
 }
@@ -853,13 +1006,13 @@ pub const GRIP_PX: f32 = 8.0;
 /// 乗せているグリップの一辺 [px]。大きくして「掴める」ことを示す。
 pub const GRIP_HOVER_PX: f32 = 12.0;
 /// グリップの色（青）。選択色（水色）の線の上でも見分けられる濃さ。
-const GRIP_COLOR: egui::Color32 = egui::Color32::from_rgb(0x29, 0x62, 0xff);
+pub const GRIP_COLOR: egui::Color32 = egui::Color32::from_rgb(0x29, 0x62, 0xff);
 /// 乗せているグリップの色。ホバーの縁取り（紫）と同じ系統にして「乗せている」をそろえる。
-const GRIP_HOVER_COLOR: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x40, 0xfb);
+pub const GRIP_HOVER_COLOR: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x40, 0xfb);
 /// 掴んでいる（ホット）グリップの色（赤）。
-const GRIP_HOT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x3d, 0x3d);
+pub const GRIP_HOT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x3d, 0x3d);
 /// グリップの縁の色。明るい線や背景の上でも四角の輪郭が読めるように。
-const GRIP_BORDER_COLOR: egui::Color32 = egui::Color32::from_rgb(0x10, 0x10, 0x10);
+pub const GRIP_BORDER_COLOR: egui::Color32 = egui::Color32::from_rgb(0x10, 0x10, 0x10);
 
 /// 選択した図形のグリップを描く。乗せているもの（`hovered`）は大きく紫、掴んでいるもの（`hot`）は赤。
 ///
@@ -951,6 +1104,8 @@ pub fn draw_grip_label(painter: &egui::Painter, vp: &Viewport, group: &GripGroup
 const SNAP_MARKER_PX: f32 = 9.0;
 /// スナップの名前の 1 行の高さ [px]（少し余らせる）。
 const SNAP_NAME_LINE_PX: f32 = 18.0;
+/// スナップの名前が届く、点からの幅 [px]（いちばん長い「四半円点」に、少し余らせる）。
+const SNAP_NAME_REACH_PX: f32 = 90.0;
 /// マーカーの線幅 [px]。
 const SNAP_MARKER_STROKE_PX: f32 = 1.6;
 /// 「効いている」ことを示す色（黄緑）。スナップマーカーと、ステータスバーの
@@ -1188,23 +1343,24 @@ pub fn draw_guide(painter: &egui::Painter, vp: &Viewport, line: &Line) {
 
 /// 極トラッキングで吸い付いた角度を、吸い付いた点（カーソルの近く）に描く。
 ///
-/// `input_box` … 避ける、カーソル横の入力欄の枠。
+/// `input_box` … 避ける、カーソル横の入力欄の枠。描いた矩形を返す。
 pub fn draw_polar_label(
     painter: &egui::Painter,
     vp: &Viewport,
     hit: &PolarHit,
     input_box: Option<egui::Rect>,
-) {
+) -> egui::Rect {
     let at = vp.model_to_screen(hit.point);
     let font = egui::FontId::monospace(12.0);
     let galley = (hit.label(), font, POLAR_GUIDE_COLOR);
-    draw_cursor_label(painter, at, 0.0, galley, input_box, &[]);
+    draw_cursor_label(painter, at, 0.0, galley, input_box, &[])
 }
 
 /// ラバーバンドの形を決めている値（`回転角 45°`）を、カーソルのそばに描く。
 ///
 /// `named` … スナップの名前を出している点。名前と重ならないように、その 1 行上に描く。
 /// `input_box` … 避ける、カーソル横の入力欄の枠。`shapes` … 避ける、仮の形の枠（[`shape_boxes`]）。
+/// 描いた矩形を返す。
 pub fn draw_readout(
     painter: &egui::Painter,
     at: egui::Pos2,
@@ -1212,7 +1368,7 @@ pub fn draw_readout(
     named: Option<egui::Pos2>,
     input_box: Option<egui::Rect>,
     shapes: &[egui::Rect],
-) {
+) -> egui::Rect {
     let lift = named.map_or(0.0, |point| (at.y - point.y).max(0.0) + SNAP_NAME_LINE_PX);
     // 日本語が入るので、幅のそろった字体にはしない。
     let font = egui::FontId::proportional(13.0);
@@ -1223,7 +1379,7 @@ pub fn draw_readout(
         (text, font, PREVIEW_COLOR),
         input_box,
         shapes,
-    );
+    )
 }
 
 /// カーソルのそばの字と、カーソルの間 [px]。
@@ -1262,12 +1418,20 @@ fn cursor_label_pos(
     };
     // 名前は右上に出る。端で押し戻された字は、その上に重なる。
     let is_off_name = |pos: &&egui::Pos2| {
-        let on_name = lift > 0.0 && pos.y > over && pos.y < at.y && pos.x > at.x;
+        let near = at.x..at.x + SNAP_NAME_REACH_PX;
+        let on_name = lift > 0.0 && pos.y > over && pos.y < at.y && near.contains(&pos.x);
         !on_name
     };
     let mut places = vec![egui::pos2(x, above), egui::pos2(x, below)];
     if left >= area.left() {
         places.extend([egui::pos2(left, above), egui::pos2(left, below)]);
+    }
+    if let Some(b) = input_box {
+        // 左下の隅では、枠がカーソルの上へ回り、名前もその手前に出る。枠の上にはヒントが出るので、枠の横へ。
+        let beside = b.right() + 4.0;
+        if beside + size.x <= area.right() && b.bottom() < at.y {
+            places.push(egui::pos2(beside, b.bottom() - size.y));
+        }
     }
     // 画面の隅で全部は避けられなければ、名前より値を読めるようにする。
     let readable = || places.iter().filter(is_readable);
@@ -1337,6 +1501,7 @@ fn lifted_label(
 }
 
 /// カーソル `at` の右上に、`text` を暗い下地つきで描く。右下はカーソル横の入力欄（ADR-0034）が使う。
+/// 下地の矩形を返す。
 fn draw_cursor_label(
     painter: &egui::Painter,
     at: egui::Pos2,
@@ -1344,7 +1509,7 @@ fn draw_cursor_label(
     (text, font, color): (String, egui::FontId, egui::Color32),
     input_box: Option<egui::Rect>,
     shapes: &[egui::Rect],
-) {
+) -> egui::Rect {
     // 下地が端で切れないだけ、内側に収める。
     let area = painter.clip_rect().shrink(4.0);
     let galley = painter.layout(text, font, color, area.width());
@@ -1355,12 +1520,10 @@ fn draw_cursor_label(
     // 避けきれなければ、下の仮の形（同じ色）が透けて字と混ざらないように、下地を濃くする。
     let is_over = shapes.iter().any(|b| b.intersect(label).is_positive());
     let alpha = if is_over { 0xf0 } else { 0xb0 };
-    painter.rect_filled(
-        label.expand(2.0),
-        2.0,
-        egui::Color32::from_black_alpha(alpha),
-    );
+    let back = label.expand(2.0);
+    painter.rect_filled(back, 2.0, egui::Color32::from_black_alpha(alpha));
     painter.galley(label.min, galley, color);
+    back
 }
 
 /// 半直線 `from + dir·t`（t ≥ 0）のうち `rect` の中にある部分。無ければ `None`。
@@ -1443,6 +1606,13 @@ mod tests {
                     assert!(area.contains_rect(shown), "{what}");
                     assert!(!shown.contains(at), "{what}");
                     assert!(!shown.intersect(input_box).is_positive(), "{what}");
+                    // スナップの名前は、指した点の右上に出る。
+                    let from = at + egui::vec2(9.0, -9.0 - SNAP_NAME_LINE_PX);
+                    let name = egui::Rect::from_min_size(from, egui::vec2(30.0, 14.0));
+                    // 左下の隅では、枠の横へ逃がす。
+                    if lift > 0.0 && x <= 80 && y > 450 {
+                        assert!(!shown.intersect(name).is_positive(), "{what}");
+                    }
                     if (150..=420).contains(&y) {
                         assert!((pos.y - (at.y - lift - 28.0)).abs() < 0.01, "{what}");
                     }

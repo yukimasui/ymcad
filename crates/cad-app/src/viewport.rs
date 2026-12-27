@@ -179,6 +179,25 @@ impl Viewport {
         f64::from(px) / self.scale
     }
 
+    /// `anchor` からの差（[`Anchor::offset`]）を、画面の座標へ移す値。
+    ///
+    /// 差を `f32` にしたときに落ちた桁は戻らないので、`anchor` から画面までの長さ [px] の
+    /// 2^24 分の 1 くらいずれる。**ずれは図形に付いたもので、見る所を動かしても変わらない**（震えない）。
+    #[must_use]
+    pub fn place(&self, anchor: Anchor) -> Placed {
+        // 画面の真ん中に近い点を、`f32` でちょうど表せるように選ぶ。近い差どうしの引き算は桁を落とさない。
+        let pivot = anchor.offset(self.center);
+        let at = Point2::new(
+            anchor.0.x + f64::from(pivot.x),
+            anchor.0.y - f64::from(pivot.y),
+        );
+        Placed {
+            pivot,
+            at: self.model_to_screen(at),
+            scale: self.model_len_to_px(1.0),
+        }
+    }
+
     // ---- ビュー操作 -------------------------------------------------------
 
     /// 現在見えているモデル空間の範囲。描画前のカリングに使う。
@@ -257,6 +276,38 @@ impl Viewport {
         }
         .clamp(MIN_SCALE, MAX_SCALE);
     }
+}
+
+/// 図面の点を `f32` で覚えておくときの、基準の点。GPU に置いた図形に使う（ADR-0092）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor(Point2);
+
+impl Anchor {
+    #[must_use]
+    pub fn new(at: Point2) -> Self {
+        Self(at)
+    }
+
+    /// 基準の点から `p` までの差。長さは図面のまま、向きは画面と同じ（下が正）。
+    #[inline]
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "f64→f32 の縮小はこのモジュールの役目。基準の点を f64 で引いた後に行う"
+    )]
+    pub fn offset(self, p: Point2) -> egui::Pos2 {
+        egui::pos2((p.x - self.0.x) as f32, (self.0.y - p.y) as f32)
+    }
+}
+
+/// [`Anchor::offset`] の差を、画面の座標へ移す値。`at + (差 - pivot) * scale`。
+///
+/// 計算するのは GPU（`render/gpu/lines.wgsl`）。[`Viewport::model_to_screen`] と同じ所へ写る。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub pivot: egui::Pos2,
+    pub at: egui::Pos2,
+    pub scale: f32,
 }
 
 #[cfg(test)]
@@ -494,5 +545,26 @@ mod tests {
         // 戻り値は f32 なので、許容は f32 の分解能（10 px で約 1e-6）に合わせる。
         let px = f64::from(v.model_len_to_px(len));
         assert!((px - 10.0).abs() <= 10.0 * f64::from(f32::EPSILON));
+    }
+
+    /// GPU に渡す値で移しても、同じ所へ写る。図面が原点から遠くても、拡大しても。
+    #[test]
+    fn the_values_for_the_gpu_give_the_same_place() {
+        for center in [Point2::ORIGIN, Point2::new(1e7, -3e7)] {
+            for scale in [0.01, 1.0, 1000.0, 1e6] {
+                let v = vp(center, scale);
+                for away in [0.0, 500.0, 100_000.0] {
+                    // 基準の点は、画面から `away` px 離れている。
+                    let anchor = Anchor::new(center + Vec2::new(away, -away) / scale);
+                    let placed = v.place(anchor);
+                    for (x, y) in [(0.0, 0.0), (-399.3, 299.7), (123.4, -56.7)] {
+                        let p = center + Vec2::new(x, y) / scale;
+                        let on_gpu = placed.at + (anchor.offset(p) - placed.pivot) * placed.scale;
+                        let off = on_gpu.distance(v.model_to_screen(p));
+                        assert!(off < 0.02, "{off} px: {center:?} 倍率 {scale} 離れ {away}");
+                    }
+                }
+            }
+        }
     }
 }

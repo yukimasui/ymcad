@@ -25,6 +25,8 @@ NUMBER = r"-?\d+(?:\.\d+)?"
 ARGS = {"M": 2, "L": 2, "C": 6, "Z": 0}
 # 描いてよい所を越えて書いてよい幅 [mm]（切り抜かれて見えない）。
 SPILL = 10.0
+# 定規の図の塗りの色。黒の 50% と 25%。
+SOLID, PALE = 127, 191
 
 
 def parse_path(data: str) -> list[tuple[str, tuple[float, ...]]]:
@@ -144,11 +146,16 @@ def check_ruler(drawing: Drawing) -> list[str]:
     print(f"  半径 40mm の円: {min(radii):.4f} 〜 {max(radii):.4f}mm")
     if min(radii) < 39.999 or max(radii) > 40.001:
         errors.append("円の半径が 40mm でない")
-    # 上が上のままか: 塗りつぶしは正方形の下から 40〜60mm、左から 30〜50mm。
-    solid = next((m for m in drawing.marks if m[0] == "fill"), None)
-    corner = (min(xs) + 30, max(ys) - 40)
-    if solid is None or min(math.dist(p, corner) for p in points(solid[3])) > 0.001:
-        errors.append(f"塗りつぶしの左下の角が {corner} に無い（上下が逆？）")
+    # 上が上のままか。塗りは、薄い面（潰れる模様）、塗りつぶしの順（薄い面が上だと、塗りつぶしを隠す: ADR-0066）。
+    # 場所は、正方形の左からと下から [mm]。
+    faces = [("潰れる模様", PALE, 78, 46), ("塗りつぶし", SOLID, 30, 40)]
+    fills = [m for m in drawing.marks if m[0] == "fill"]
+    if [m[1] for m in fills] != [(gray,) * 3 for _, gray, _, _ in faces]:
+        return [*errors, f"塗りの色か順が違う: {[m[1] for m in fills]}"]
+    for (name, _, left, up), mark in zip(faces, fills):
+        corner = (min(xs) + left, max(ys) - up)
+        if min(math.dist(p, corner) for p in points(mark[3])) > 0.001:
+            errors.append(f"{name}の左下の角が {corner} に無い（上下が逆？）")
     return errors
 
 

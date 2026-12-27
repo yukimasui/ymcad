@@ -28,14 +28,15 @@ fn add(h: &mut Harness<'_, CadApp>, geoms: Vec<Geometry>) {
 }
 
 /// `corners` を順に結ぶ線。`closes` なら、最後と最初も結ぶ。
-fn walls(corners: &[(f64, f64)], closes: bool) -> Vec<Geometry> {
+pub(super) fn walls(corners: &[(f64, f64)], closes: bool) -> Vec<Geometry> {
     let ends = corners.iter().zip(corners.iter().cycle().skip(1));
     let count = corners.len() - usize::from(!closes);
     let line = |(a, b): (&(f64, f64), &(f64, f64))| Line::new(p(a.0, a.1), p(b.0, b.1));
     ends.take(count).map(|e| Geometry::Line(line(e))).collect()
 }
 
-const ROOM: [(f64, f64); 4] = [(100.0, 50.0), (300.0, 50.0), (300.0, 250.0), (100.0, 250.0)];
+pub(super) const ROOM: [(f64, f64); 4] =
+    [(100.0, 50.0), (300.0, 50.0), (300.0, 250.0), (100.0, 250.0)];
 
 /// 線 4 本の部屋（200 × 200）と、その中の円（半径 40、中心 (200, 150)）。
 fn room() -> Harness<'static, CadApp> {
@@ -154,6 +155,31 @@ fn an_open_place_is_refused_and_the_gap_is_marked() {
     click_model(&mut h, p(400.0, 150.0));
     assert_eq!(hatches(&h).len(), 1);
     assert_eq!(h.state().session.region_gap(), None);
+}
+
+/// 開いた所の印は、終えても、ほかのコマンドを始めても残る。直したら（図面が変わったら）消えて、塗れる。
+#[test]
+fn the_gap_stays_marked_until_it_is_mended() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut open = ROOM.to_vec();
+    open.push((100.0, 53.0));
+    add(&mut h, walls(&open, false));
+    run(&mut h, "H");
+    click_model(&mut h, p(200.0, 150.0));
+    press(&mut h, Key::Enter);
+    assert!(!h.state().session.has_active_tool());
+    let is_marked = |h: &Harness<'_, CadApp>| !h.state().session.gaps().is_empty();
+    assert!(is_marked(&h));
+    run(&mut h, "L");
+    run(&mut h, "100,53");
+    assert!(is_marked(&h), "線を引き始めても、場所が分かる");
+    run(&mut h, "100,50");
+    assert!(!is_marked(&h));
+    press(&mut h, Key::Escape);
+    run(&mut h, "H");
+    click_model(&mut h, p(200.0, 150.0));
+    assert_eq!(hatches(&h).len(), 1);
 }
 
 /// 選んでから始めれば、選んだ円がすぐ塗られる。`U` で戻る。中に入った図形は穴になる。
@@ -630,7 +656,7 @@ fn chosen_shapes_replace_the_fills_they_already_have() {
     assert_eq!(hatches(&h), before);
 }
 
-/// ロックしたレイヤの塗りは差し替えない。
+/// ロックしたレイヤの塗りは差し替えず、残して重ねる。同じ模様なら、重ねても見分けがつかないので断る。
 #[test]
 fn a_locked_fill_is_not_replaced() {
     let mut h = room();
@@ -640,13 +666,127 @@ fn a_locked_fill_is_not_replaced() {
     let app = h.state_mut();
     let lock = SetLayerProperties::new(LayerId::ZERO).locked(true);
     app.session.apply_external(Box::new(lock), &mut app.doc);
-    pick(&mut h, HatchPattern::Grid);
-    hover_model(&mut h, p(135.0, 200.0));
-    assert_eq!(shown(&h), None);
     click_model(&mut h, p(135.0, 200.0));
     assert_eq!(hatches(&h), before);
-    let told = errors(&h);
-    assert!(told.iter().any(|t| t.contains("ロック")), "{told:?}");
+    assert!(told(&h, "同じ模様で塗ってあります"));
+    add_layer(&mut h, "上");
+    pick(&mut h, HatchPattern::Grid);
+    hover_model(&mut h, p(135.0, 200.0));
+    let app = h.state();
+    assert_eq!(app.session.replaced(&app.doc), None);
+    click_model(&mut h, p(135.0, 200.0));
+    let now = hatches(&h);
+    assert_eq!(now.len(), 2);
+    assert_eq!(now[0], before[0]);
+    assert!(told(&h, "ロックしたレイヤの塗りに重ねました"));
+}
+
+/// レイヤ `name` を足して、現在レイヤにする。
+fn add_layer(h: &mut Harness<'_, CadApp>, name: &str) -> LayerId {
+    let red = cad_core::layer::AciColor::RED;
+    let add = cad_core::command::AddLayer::new(name, red);
+    let app = h.state_mut();
+    app.session.apply_external(Box::new(add), &mut app.doc);
+    let id = app.doc.layers().by_name(name).expect("足した");
+    app.session.set_current_layer(id, &mut app.doc);
+    settle(h);
+    id
+}
+
+fn square(a: (f64, f64), b: (f64, f64)) -> Polyline {
+    Polyline::rectangle(p(a.0, a.1), p(b.0, b.1))
+}
+
+fn solid(ring: Polyline) -> Geometry {
+    Geometry::Hatch(Hatch::new(vec![ring], HatchFill::Solid).expect("塗れる"))
+}
+
+/// 壁の外側（200 角）と内側（188 角）の輪は、9 割近く重なる。レイヤを分ければ、どちらも塗れる。同じレイヤなら、
+/// 描き直した形とみなして差し替える。
+#[test]
+fn both_sides_of_a_wall_can_be_filled_on_their_own_layers() {
+    for is_apart in [true, false] {
+        let mut h = app();
+        hover(&mut h, P1);
+        let (outer, inner) = (
+            square((100.0, 50.0), (300.0, 250.0)),
+            square((106.0, 56.0), (294.0, 244.0)),
+        );
+        let walls = [outer.clone(), inner.clone()].map(Geometry::Polyline);
+        add(&mut h, walls.to_vec());
+        run(&mut h, "H");
+        pick(&mut h, HatchPattern::Solid);
+        run(&mut h, "S");
+        click_model(&mut h, p(100.0, 150.0));
+        if is_apart {
+            add_layer(&mut h, "内");
+        }
+        click_model(&mut h, p(106.0, 150.0));
+        let sizes: Vec<_> = hatches(&h).iter().map(area).collect();
+        let (outer, inner) = (outer.area().abs(), inner.area().abs());
+        if is_apart {
+            assert_eq!(sizes.len(), 2, "{sizes:?}");
+            assert!(eq_len(sizes[0], outer) && eq_len(sizes[1], inner));
+            assert!(told(&h, "別のレイヤの塗りに重ねました"));
+        } else {
+            assert_eq!(sizes.len(), 1, "{sizes:?}");
+            assert!(eq_len(sizes[0], inner));
+        }
+    }
+}
+
+/// 選んでまとめて塗ると、足した・差し替えた・重ねた・塗ってあった数を、1 つの文で全部言う。
+#[test]
+fn filling_several_at_once_tells_every_count() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let spots = [100.0, 160.0, 220.0, 280.0].map(|x| square((x, 50.0), (x + 40.0, 90.0)));
+    // 2 つ目には別のレイヤの、3 つ目と 4 つ目には現在レイヤの塗り。
+    add(&mut h, vec![solid(square((160.0, 50.0), (199.0, 90.0)))]);
+    add_layer(&mut h, "上");
+    let app = h.state_mut();
+    let layer = app.doc.layers().current();
+    let old = [square((220.0, 50.0), (259.0, 90.0)), spots[3].clone()];
+    let old = old.map(|ring| Entity::new(solid(ring), layer));
+    let old = AddEntities::many("TEST", old.to_vec());
+    app.session.apply_external(Box::new(old), &mut app.doc);
+    let shapes = spots.map(Geometry::Polyline).to_vec();
+    add(&mut h, shapes);
+    let settings = h.state_mut().session.hatch_settings_mut();
+    settings.pick(HatchPattern::Solid);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    run(&mut h, "H");
+    let want =
+        "1 個を塗り、1 個を差し替え、1 個を前の塗りに重ねました。1 個は同じ模様で塗ってあります";
+    assert!(
+        told(&h, want),
+        "{:?}",
+        h.state().session.cmdline.history().last()
+    );
+    assert_eq!(hatches(&h).len(), 5);
+}
+
+/// ずれて重なる 2 つの図形が、同じ前の塗りに当たるとき、1 つ目が差し替え、2 つ目は新しく塗る。
+#[test]
+fn one_old_fill_is_not_used_for_two_places() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let shapes = [
+        square((100.0, 50.0), (300.0, 250.0)),
+        square((105.0, 45.0), (305.0, 245.0)),
+    ];
+    add(&mut h, vec![solid(square((102.0, 48.0), (302.0, 248.0)))]);
+    add(&mut h, shapes.map(Geometry::Polyline).to_vec());
+    let settings = h.state_mut().session.hatch_settings_mut();
+    settings.pick(HatchPattern::Solid);
+    let app = h.state_mut();
+    app.session.select_all(&app.doc);
+    settle(&mut h);
+    run(&mut h, "H");
+    assert_eq!(hatches(&h).len(), 2);
+    assert!(told(&h, "1 個を塗り、1 個を差し替えました"));
 }
 
 /// 狭い画面でも、見本と欄は 1 行に収まる。2 行になると、図面が大きく隠れる。
@@ -691,9 +831,15 @@ fn a_fill_outside_the_edited_component_is_left_alone() {
     assert!(both.contains(&outside[0]), "外の塗りはそのまま");
 }
 
-/// 中の柱を動かした部屋は、範囲も周の長さも面積も前と同じだが、別の所。古い抜けのまま断ったり差し替えたりしない。
+fn told(h: &Harness<'_, CadApp>, text: &str) -> bool {
+    let mut lines = h.state().session.cmdline.history();
+    lines.any(|l| l.text.contains(text))
+}
+
+/// 塗ってから柱を動かした部屋を塗り直すと、前の塗りがいまの形に変わり、古い抜けのまま下に残らない。
+/// 知らせて、取り消しは 1 回。見せている間は、前の塗りを隠す。
 #[test]
-fn a_room_whose_pillar_moved_is_another_place() {
+fn a_room_whose_pillar_moved_is_filled_in_place_of_the_old_fill() {
     for pattern in [HatchPattern::Slant, HatchPattern::Grid] {
         let mut h = app();
         hover(&mut h, P1);
@@ -703,6 +849,7 @@ fn a_room_whose_pillar_moved_is_another_place() {
         let id = h.state().doc.entities().ids().last().expect("柱");
         run(&mut h, "H");
         click_model(&mut h, p(200.0, 150.0));
+        let fill = h.state().doc.entities().ids().last().expect("塗り");
         press(&mut h, Key::Escape);
         let old = hatches(&h);
         let moved = ReplaceGeometries::one("TEST", id, pillar(250.0, 200.0));
@@ -712,18 +859,24 @@ fn a_room_whose_pillar_moved_is_another_place() {
         pick(&mut h, pattern);
         hover_model(&mut h, p(200.0, 150.0));
         assert!(shown(&h).is_some_and(|g| !g.is_inside(p(250.0, 200.0))));
+        let app = h.state();
+        assert_eq!(app.session.replaced(&app.doc), Some(fill));
         click_model(&mut h, p(200.0, 150.0));
         let now = hatches(&h);
-        assert_eq!(now.len(), 2, "{pattern:?}");
-        assert_eq!(now[0], old[0], "前の塗りはそのまま");
-        assert!(now[1].is_inside(p(150.0, 100.0)) && !now[1].is_inside(p(250.0, 200.0)));
+        assert_eq!(now.len(), 1, "{pattern:?}");
+        assert!(now[0].is_inside(p(150.0, 100.0)) && !now[0].is_inside(p(250.0, 200.0)));
+        assert_eq!(HatchPattern::of(&now[0]), Some(pattern));
+        assert!(told(&h, "いまの形に合わせて差し替えました"));
         assert_eq!(errors(&h), Vec::<String>::new());
+        press(&mut h, Key::Escape);
+        ctrl(&mut h, Key::Z);
+        assert_eq!(hatches(&h), old, "1 回で戻る");
     }
 }
 
-/// 壁にくぼみができた部屋も、別の所。範囲は同じで、前の輪の角はどれも新しい輪の上にある。
+/// 壁にくぼみができた部屋も同じ。範囲は前と同じで、前の輪の角はどれも新しい輪の上にある。
 #[test]
-fn a_room_with_a_new_notch_is_another_place() {
+fn a_room_with_a_new_notch_is_filled_in_place_of_the_old_fill() {
     let mut h = app();
     hover(&mut h, P1);
     add(&mut h, walls(&ROOM, true));
@@ -732,7 +885,149 @@ fn a_room_with_a_new_notch_is_another_place() {
     let notch = [(120.0, 50.0), (120.0, 70.0), (140.0, 70.0), (140.0, 50.0)];
     add(&mut h, walls(&notch, false));
     click_model(&mut h, p(200.0, 150.0));
-    assert_eq!(hatches(&h).len(), 2);
+    let now = hatches(&h);
+    assert_eq!(now.len(), 1);
+    assert!(eq_len(area(&now[0]), 40_000.0 - 400.0));
+}
+
+/// 大きな部屋の壁をわずかに動かしても、「塗ってあります」と断らず、いまの形に合わせる。
+#[test]
+fn a_wall_moved_by_a_hair_is_noticed_in_a_large_room() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let room = |right| {
+        walls(
+            &[(0., 0.), (right, 0.), (right, 50_000.), (0., 50_000.)],
+            true,
+        )
+    };
+    add(&mut h, room(100_000.0));
+    let ids: Vec<_> = h.state().doc.entities().ids().collect();
+    run(&mut h, "Z");
+    run(&mut h, "E");
+    run(&mut h, "H");
+    click_model(&mut h, p(50_000.0, 20_000.0));
+    assert_eq!(hatches(&h).len(), 1);
+    let moved = ids.into_iter().zip(room(100_001.0)).collect();
+    let app = h.state_mut();
+    let moved = Box::new(ReplaceGeometries::new("TEST", moved));
+    app.session.apply_external(moved, &mut app.doc);
+    for x in [50_000.0, 60_000.0] {
+        click_model(&mut h, p(x, 20_000.0));
+        let now = hatches(&h);
+        assert_eq!(now.len(), 1);
+        assert!(eq_len(area(&now[0]), 100_001.0 * 50_000.0));
+    }
+    assert_eq!(errors(&h).len(), 1, "2 回目は、もう同じ所");
+}
+
+/// 壁を外して倍の広さになった部屋と、半分に仕切った部屋は、別の所。前の塗りに手を付けない。
+#[test]
+fn a_room_twice_as_large_is_another_place() {
+    let mut h = room();
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let old = hatches(&h);
+    add(&mut h, walls(&[(160.0, 50.0), (160.0, 250.0)], false));
+    click_model(&mut h, p(130.0, 80.0));
+    let now = hatches(&h);
+    assert_eq!(now.len(), 2);
+    assert_eq!(now[0], old[0]);
+}
+
+/// 辺を共有して並ぶ柱 2 本を選んで抜いた塗りと、中をクリックした塗り（2 本をまとめて抜く）は、同じ所。
+#[test]
+fn pillars_side_by_side_leave_the_same_place() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let ring = |a, b| Geometry::Polyline(Polyline::rectangle(a, b));
+    add(
+        &mut h,
+        vec![
+            ring(p(100.0, 50.0), p(300.0, 250.0)),
+            ring(p(150.0, 100.0), p(170.0, 120.0)),
+            // 高さが違うので、共有する辺は途中まで。
+            ring(p(170.0, 100.0), p(190.0, 140.0)),
+        ],
+    );
+    ctrl(&mut h, Key::A);
+    run(&mut h, "H");
+    let old = hatches(&h);
+    assert!(eq_len(area(&old[0]), 40_000.0 - 400.0 - 800.0));
+    click_model(&mut h, p(250.0, 200.0));
+    assert_eq!(hatches(&h), old);
+    assert_eq!(errors(&h).len(), 1, "同じ模様で塗ってある");
+    pick(&mut h, HatchPattern::Grid);
+    click_model(&mut h, p(250.0, 200.0));
+    assert_eq!(hatches(&h).len(), old.len(), "差し替え");
+}
+
+/// 拡大してから、塗ってある部屋を同じ模様で押しても、間隔は変わらない。間隔を自分で決めたら差し替える。
+#[test]
+fn zooming_in_does_not_change_the_spacing_of_a_filled_room() {
+    let mut h = room();
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    press(&mut h, Key::Escape);
+    let old = hatches(&h);
+    let app = h.state_mut();
+    let at = app.viewport.model_to_screen(p(130.0, 80.0));
+    app.viewport.zoom_about(at, 20.0);
+    app.session.hatch_settings_mut().spacing = None;
+    settle(&mut h);
+    run(&mut h, "H");
+    hover_model(&mut h, p(132.0, 80.0));
+    assert_eq!(shown(&h), None);
+    click_model(&mut h, p(132.0, 80.0));
+    assert_eq!(hatches(&h), old);
+    assert_eq!(errors(&h).len(), 1);
+    h.state_mut().session.hatch_settings_mut().set_spacing(2.0);
+    click_model(&mut h, p(132.0, 80.0));
+    let now = hatches(&h);
+    assert_eq!(now.len(), 1);
+    assert!(now[0].pattern().is_some_and(|(_, s)| eq_len(s, 2.0)));
+}
+
+/// 地の色と模様は、レイヤを分けて塗れば重なる。片方だけの差し替えもできる。同じレイヤなら、重ねずに差し替える。
+#[test]
+fn a_ground_colour_goes_with_a_pattern_on_another_layer() {
+    let mut h = room();
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let lines = hatches(&h);
+    let app = h.state_mut();
+    let red = cad_core::layer::AciColor::RED;
+    let layer = Box::new(cad_core::command::AddLayer::new("地", red));
+    app.session.apply_external(layer, &mut app.doc);
+    let ground = app.doc.layers().by_name("地").expect("足した");
+    app.session.set_current_layer(ground, &mut app.doc);
+    pick(&mut h, HatchPattern::Solid);
+    hover_model(&mut h, p(130.0, 90.0));
+    let app = h.state();
+    assert_eq!(app.session.replaced(&app.doc), None, "模様は見えたまま");
+    click_model(&mut h, p(130.0, 90.0));
+    let both = hatches(&h);
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0], lines[0]);
+    assert!(told(&h, "重ねました"));
+    click_model(&mut h, p(130.0, 90.0));
+    assert_eq!(hatches(&h), both, "2 度は重ねない");
+
+    pick(&mut h, HatchPattern::Grid);
+    click_model(&mut h, p(130.0, 90.0));
+    let now = hatches(&h);
+    assert_eq!(now.len(), 2, "模様どうしの差し替え");
+    assert_eq!(HatchPattern::of(&now[0]), Some(HatchPattern::Grid));
+    assert_eq!(now[1].fill, HatchFill::Solid);
+
+    // 同じレイヤでは差し替えて、重ね方を知らせる。
+    click_model(&mut h, p(200.0, 150.0));
+    pick(&mut h, HatchPattern::Solid);
+    click_model(&mut h, p(200.0, 150.0));
+    let now = hatches(&h);
+    assert_eq!(now.len(), 3);
+    assert_eq!(now[2].fill, HatchFill::Solid);
+    assert!(told(&h, "別のレイヤで塗ってください"));
 }
 
 /// 二重に描かれた矩形を選んで始めても、塗りは 1 つ。
@@ -753,4 +1048,140 @@ fn a_shape_drawn_twice_is_filled_once() {
     let made = hatches(&h);
     assert_eq!(made.len(), 1);
     assert!(eq_len(area(&made[0]), 40_000.0));
+}
+
+/// `room` の壁の右側を `right` に動かした部屋を、塗ってから塗り直す。
+fn refilled(right: f64, change: impl Fn(&mut Harness<'_, CadApp>)) -> Harness<'static, CadApp> {
+    let mut h = app();
+    hover(&mut h, P1);
+    let room = |right| {
+        let corners = [(100.0, 50.0), (right, 50.0), (right, 250.0), (100.0, 250.0)];
+        walls(&corners, true)
+    };
+    add(&mut h, room(300.0));
+    let ids: Vec<_> = h.state().doc.entities().ids().collect();
+    run(&mut h, "H");
+    click_model(&mut h, p(130.0, 80.0));
+    let moved = ids.into_iter().zip(room(right)).collect();
+    let app = h.state_mut();
+    let moved = Box::new(ReplaceGeometries::new("TEST", moved));
+    app.session.apply_external(moved, &mut app.doc);
+    settle(&mut h);
+    change(&mut h);
+    click_model(&mut h, p(130.0, 80.0));
+    h
+}
+
+/// 壁を大きく動かして塗り直すと、前の塗りは差し替わらずに残るので、数を言う。小さく動かしたときは差し替わり、
+/// レイヤか種類を分けて重ねたときは、わざとなので言わない。
+#[test]
+fn a_fill_left_under_a_new_one_is_told() {
+    let left = "前の塗りが 1 つ、下に残っています";
+    for right in [200.0, 480.0] {
+        let mut h = refilled(right, |_| {});
+        assert_eq!(hatches(&h).len(), 2, "{right}");
+        assert!(told(&h, left), "{right}");
+        // 案内のとおりに直せる。
+        run(&mut h, "U");
+        press(&mut h, Key::Escape);
+        ctrl(&mut h, Key::A);
+        assert_eq!(hatches(&h).len(), 1, "{right}");
+    }
+    let h = refilled(320.0, |_| {});
+    assert_eq!(hatches(&h).len(), 1);
+    assert!(!told(&h, "下に残って"));
+    let h = refilled(480.0, |h| {
+        add_layer(h, "上");
+    });
+    assert_eq!(hatches(&h).len(), 2);
+    assert!(!told(&h, "下に残って"), "レイヤを分けた");
+    let h = refilled(480.0, |h| pick(h, HatchPattern::Solid));
+    assert_eq!(hatches(&h).len(), 2);
+    assert!(!told(&h, "下に残って"), "種類が違う");
+}
+
+/// 隣の部屋の塗りが縁に掛かっているだけなら、言わない。壁を外してまとめた部屋では、残った数を全部言う。
+#[test]
+fn only_fills_mostly_covered_are_counted() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add(&mut h, walls(&ROOM, true));
+    let beside = solid(square((295.0, 50.0), (400.0, 250.0)));
+    let inside = [(110.0, 60.0), (150.0, 60.0)];
+    let inside = inside.map(|(x, y)| solid(square((x, y), (x + 30.0, y + 100.0))));
+    h.state_mut()
+        .session
+        .hatch_settings_mut()
+        .pick(HatchPattern::Solid);
+    add(&mut h, vec![beside]);
+    run(&mut h, "H");
+    click_model(&mut h, p(280.0, 80.0));
+    assert_eq!(hatches(&h).len(), 2);
+    assert!(!told(&h, "下に残って"));
+    run(&mut h, "U");
+    add(&mut h, inside.to_vec());
+    click_model(&mut h, p(280.0, 80.0));
+    assert!(told(&h, "前の塗りが 2 つ、下に残っています"));
+}
+
+/// 塗った柱が何千本もある部屋を塗っても、止まって見えない。柱の塗りは穴の中なので数えない。
+#[test]
+fn filling_around_a_thousand_filled_columns_does_not_stall() {
+    let mut h = app();
+    hover(&mut h, P1);
+    let mut shapes = vec![Geometry::Polyline(square((0.0, 0.0), (500.0, 300.0)))];
+    for i in 0..1000 {
+        let (x, y) = (
+            f64::from(i % 40) * 12.0 + 10.0,
+            f64::from(i / 40) * 11.0 + 10.0,
+        );
+        let column = square((x, y), (x + 5.0, y + 5.0));
+        shapes.extend([solid(column.clone()), Geometry::Polyline(column)]);
+    }
+    add(&mut h, shapes);
+    h.state_mut()
+        .session
+        .hatch_settings_mut()
+        .pick(HatchPattern::Solid);
+    run(&mut h, "H");
+    let start = std::time::Instant::now();
+    click_model(&mut h, p(495.0, 150.0));
+    let took = start.elapsed();
+    assert_eq!(hatches(&h).len(), 1001);
+    assert!(!told(&h, "下に残って"));
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
+/// 間仕切りがわずかに届かない所は、2 部屋まとめて塗られる。塗る前から印を付けて知らせ、塗るのは止めない。終えても、
+/// 直すまで印が残る。
+#[test]
+fn a_partition_that_just_misses_is_told_and_marked() {
+    let mut h = app();
+    hover(&mut h, P1);
+    add(&mut h, walls(&ROOM, true));
+    add(&mut h, walls(&[(200.0, 50.0), (200.0, 249.0)], false));
+    let marks = |h: &Harness<'_, CadApp>| h.state().session.gaps().len();
+    let text = "中の線の端が離れています（すき間 1）";
+    run(&mut h, "H");
+    hover_model(&mut h, p(150.0, 100.0));
+    let app = h.state();
+    let shown = app.session.readout(app.cursor_model, &app.doc);
+    assert_eq!(shown.as_deref(), Some(text));
+    assert_eq!(marks(&h), 1, "塗る前から");
+    assert!(!told(&h, text));
+    click_model(&mut h, p(150.0, 100.0));
+    assert!(eq_len(area(&hatches(&h)[0]), 40_000.0));
+    assert!(told(&h, text));
+    assert_eq!(errors(&h), Vec::<String>::new());
+    // 塗った所を離れても、終えても残る。
+    hover_model(&mut h, p(400.0, 100.0));
+    assert_eq!(marks(&h), 1);
+    press(&mut h, Key::Enter);
+    settle(&mut h);
+    assert_eq!(marks(&h), 1);
+    add(&mut h, walls(&[(200.0, 249.0), (200.0, 250.0)], false));
+    assert_eq!(marks(&h), 0, "直した");
+    run(&mut h, "H");
+    click_model(&mut h, p(150.0, 100.0));
+    assert!(eq_len(area(hatches(&h).last().expect("塗り")), 20_000.0));
 }

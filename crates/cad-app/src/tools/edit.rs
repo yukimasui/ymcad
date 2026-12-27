@@ -7,14 +7,14 @@ use cad_core::command::{
     ScaleEntities, StretchEntities, TrimEntities, Ungroup,
 };
 use cad_core::geom::corner::{can_corner, picked_part, CornerChange};
-use cad_core::geom::tolerance::{is_zero_len, wrap_signed};
+use cad_core::geom::tolerance::is_zero_len;
 use cad_core::geom::trim::{extend, trim};
 use cad_core::geom::{Aabb, Line, Point2, Vec2};
 use cad_core::{CadError, Command, Document, EntityId, Geometry};
 
 use crate::cmdline::coord;
 use crate::editing::EditSession;
-use crate::properties::{fmt_compact, fmt_short};
+use crate::properties::{fmt_compact, fmt_short, fmt_turn};
 use crate::selection;
 
 use super::array::{all_outer, ghosts, spacing};
@@ -116,6 +116,10 @@ impl Tool for MoveTool {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
         }
+    }
+
+    fn moves_selection_by(&self, cursor: Point2) -> Option<Vec2> {
+        Some(cursor - self.base?)
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
@@ -273,6 +277,10 @@ impl Tool for CopyTool {
                 StepOutcome::Reject("図形ではなく点を指定してください".to_owned())
             }
         }
+    }
+
+    fn moves_selection_by(&self, cursor: Point2) -> Option<Vec2> {
+        Some(cursor - self.base.filter(|_| self.row.is_none())?)
     }
 
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
@@ -566,8 +574,7 @@ impl Tool for RotateTool {
 
     fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
         let angle = self.angle_now(cursor, ctx)?;
-        let degrees = fmt_compact(wrap_signed(angle).to_degrees());
-        Some(format!("回転角 {degrees}°"))
+        Some(format!("回転角 {}", fmt_turn(angle)))
     }
 }
 

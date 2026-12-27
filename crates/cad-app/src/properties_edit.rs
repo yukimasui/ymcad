@@ -16,12 +16,12 @@
 //! 「採らなかった案」と同じ考え）。最後の砦として [`Geometry::validate`] も通す。
 
 use cad_core::geom::tolerance::{eq_angle, is_zero_len, wrap_2pi};
-use cad_core::geom::{Segment, Vec2};
+use cad_core::geom::{rounded, Segment, Vec2};
 use cad_core::{CadError, DimShape, DimStyle, Geometry};
 
 use crate::cmdline::calc::{self, Typed};
 use crate::cmdline::coord::normalize_ascii;
-use crate::properties::fmt_num;
+use crate::properties::{fmt_num, fmt_short};
 
 /// 数値で編集できる項目。種類ごとの項目の並びは `properties::items` が決める。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +48,8 @@ pub enum Field {
     ArcStart,
     /// 円弧の終了角 [度]。
     ArcEnd,
+    /// ポリラインの、丸めた角すべての半径。
+    CornerRadius,
     /// 作図線の通過点 X。
     XlineX,
     /// 作図線の通過点 Y。
@@ -127,6 +129,7 @@ pub const NOT_FINITE: &str = "有限の数値を入力してください";
 pub const LENGTH_NOT_POSITIVE: &str = "長さは 0 より大きい値にしてください";
 /// 0 以下の半径の理由。
 pub const RADIUS_NOT_POSITIVE: &str = "半径は 0 より大きい値にしてください";
+const CORNER_RADIUS_NEGATIVE: &str = "角の半径は 0 以上の値にしてください（0 で角丸なし）";
 /// 0 以下の倍率の理由。
 pub const SCALE_NOT_POSITIVE: &str = "倍率は 0 より大きい値にしてください";
 /// 0 以下の文字の高さの理由。
@@ -160,7 +163,24 @@ pub fn display_deg(rad: f64) -> f64 {
     }
 }
 
-/// 項目の、いま表示している値（角度は度）。図形の種類に無い項目なら `None`。
+/// そろっていない値の代わり。画面には「（複数）」と出す。打てない値なので、どの値を打っても「変わった」と
+/// 分かり、ドラッグしても変わらない。
+pub const MIXED_VALUE: f64 = f64::MAX;
+
+/// どれも画面で同じに見えるなら、その値。違えば [`MIXED_VALUE`]。空なら `None`。
+pub fn shared_value(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let mut values = values.into_iter();
+    let first = values.next()?;
+    let shown = fmt_num(first);
+    let is_same = |v: f64| v == first || fmt_num(v) == shown;
+    Some(if values.all(is_same) {
+        first
+    } else {
+        MIXED_VALUE
+    })
+}
+
+/// 項目の、いま表示している値（角度は度）。図形に無い項目なら `None`。
 #[must_use]
 pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
     Some(match (geom, field) {
@@ -178,6 +198,7 @@ pub fn display_value(geom: &Geometry, field: Field) -> Option<f64> {
         (Geometry::Arc(a), Field::Radius) => a.radius,
         (Geometry::Arc(a), Field::ArcStart) => display_deg(a.start_angle),
         (Geometry::Arc(a), Field::ArcEnd) => display_deg(a.end_angle),
+        (Geometry::Polyline(p), Field::CornerRadius) => shared_value(rounded::corner_radii(p))?,
         (Geometry::Xline(x), Field::XlineX) => x.origin.x,
         (Geometry::Xline(x), Field::XlineY) => x.origin.y,
         (Geometry::Xline(x), Field::XlineAngle) => display_deg(x.angle()),
@@ -343,6 +364,17 @@ pub fn with_number(geom: &Geometry, field: Field, value: f64) -> Result<Geometry
             let was_full = eq_angle(a.start_angle, a.end_angle);
             set_arc_angle(&mut a.end_angle, a.start_angle, was_full, value)?;
         }
+        (Geometry::Polyline(p), Field::CornerRadius) => {
+            *p = if sharpens(field, value) {
+                rounded::without_corners(p).ok_or(NO_SUCH_FIELD)?.shape
+            } else {
+                positive(value, CORNER_RADIUS_NEGATIVE)?;
+                rounded::with_corner_radius(p, value).map_err(|limit| {
+                    let limit = fmt_short(limit);
+                    format!("半径は {limit} より小さい値にしてください（角どうしがぶつかります）")
+                })?
+            };
+        }
         (Geometry::Xline(x), Field::XlineX) => x.origin.x = value,
         (Geometry::Xline(x), Field::XlineY) => x.origin.y = value,
         (Geometry::Xline(x), Field::XlineAngle) => {
@@ -480,6 +512,23 @@ pub fn edit_toggle(
     }
     g.validate().map_err(|e| reason(&e))?;
     Ok((g != *geom).then_some(g))
+}
+
+/// `field` を `value` にすると、丸めた角が尖った角に戻るか。頂点の数が減る。
+#[must_use]
+pub fn sharpens(field: Field, value: f64) -> bool {
+    field == Field::CornerRadius && is_zero_len(value)
+}
+
+/// 角を尖らせても円弧が残ったときの断り。内角がおよそ 26 度より鋭い角の丸みは、長円の端と見分けないので残る。
+pub const ARCS_STAY: &str =
+    "角に戻せない円弧が残っています（長円の端のような円弧と、とても鋭い角の丸みは戻せません）";
+
+/// 円弧の区間があるポリラインか。
+#[must_use]
+pub fn has_arcs(geom: &Geometry) -> bool {
+    let is_arc = |s: Segment| matches!(s, Segment::Arc(_));
+    matches!(geom, Geometry::Polyline(p) if p.segments().any(is_arc))
 }
 
 /// 「閉じ」を外して、先頭へ戻る円弧が無くなったときの断り。

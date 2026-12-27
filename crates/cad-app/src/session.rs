@@ -11,7 +11,7 @@ use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
 use cad_core::dimension::TextPlace;
 use cad_core::geom::tolerance::len_tolerance;
-use cad_core::geom::{Aabb, Gap, Line, Point2};
+use cad_core::geom::{Aabb, Gap, Line, Point2, Vec2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
@@ -30,6 +30,7 @@ use crate::input::ViewAction;
 use crate::properties::{self, MOVE_TO_LAYER_COMMAND};
 use crate::selection::{self, Picker, Selection, WindowMode};
 use crate::tools::break_at::BreakCache;
+use crate::tools::dimension::FrameCache;
 use crate::tools::draw::{check_range, TOO_LARGE};
 use crate::tools::edit::EraseTool;
 use crate::tools::entity_preview::Boundaries;
@@ -151,6 +152,7 @@ pub(crate) const SELECT_ALL_UNAVAILABLE: &str =
 const SELECT_ALL_WORD: &str = "ALL";
 
 /// グリップを出す選択数の上限（Issue #30 ユーザー判断 4）。超えたら出さず、ステータスバーで知らせる。
+/// 丸ごと選んだグループは、出る四角が 1 つなので 1 個と数える（[`ShownGrips::count`]）。
 ///
 /// グリップの一覧は毎フレーム選択から作るので、全選択（1 万図形）でもフレーム時間が延びないように
 /// 上限で打ち切る。AutoCAD の `GRIPOBJLIMIT` の既定と同じ 100。
@@ -170,10 +172,13 @@ pub mod layers;
 mod recall;
 pub mod shape_menu;
 mod steps;
+mod two_clicks;
 mod typing;
+mod zoom_midway;
 
 pub use aim::AimChoice;
 pub use clipboard::Place;
+pub(crate) use two_clicks::CORNER_PROMPT;
 
 /// コマンドラインとツールの実行状態。
 pub struct Session {
@@ -220,6 +225,8 @@ pub struct Session {
     /// 窓との重なりから後で求めると、グループの相方として一緒に選ばれたものや、伸ばした後にもう一度
     /// 伸ばすものを、個別に選んだものと取り違える。
     crossed: Selection,
+    /// 2 回のクリックの囲みの、1 つ目の角。
+    window_start: Option<two_clicks::WindowStart>,
     /// このフレームで発生したビュー操作。
     view_actions: Vec<ViewAction>,
     /// このフレームで発生した UI 要求。
@@ -275,6 +282,8 @@ pub struct Session {
     offsets: OffsetCache,
     /// BREAK で最後に求めた形。
     breaks: BreakCache,
+    /// 部品を枠だけで見せる境目の控え（寸法のツールが使う）。
+    frames: FrameCache,
     /// カーソルの所の、囲まれた所。
     enclosed: Enclosed,
     /// HATCH で次に塗る模様。
@@ -283,6 +292,10 @@ pub struct Session {
     shift: bool,
     /// 次の 1 点の決め方（1 回だけのスナップ・2 点の中点）。
     aim: aim::Aim,
+    /// 最後に決めた点。コマンドが終わっても覚えておき、次のコマンドの 1 点目の `@` をここから測る。
+    latest_point: Option<Point2>,
+    /// `'Z` を挟んでいる間、脇へ置いたコマンド。
+    paused: Option<zoom_midway::Paused>,
     /// クリップボードへ渡す分。
     exchange: clipboard::Exchange,
 }
@@ -320,6 +333,7 @@ impl Session {
             dim_text_place: TextPlace::default(),
             crossing_rects: Vec::new(),
             crossed: Selection::new(),
+            window_start: None,
             view_actions: Vec::new(),
             ui_actions: Vec::new(),
             settings: ToolSettings::default(),
@@ -330,6 +344,8 @@ impl Session {
             discarded: Vec::new(),
             undo_in_field: None,
             aim: aim::Aim::default(),
+            latest_point: None,
+            paused: None,
             drop_note: None,
             shown_grips: ShownGrips::default(),
             foretold: None,
@@ -344,6 +360,7 @@ impl Session {
             pointed: None,
             offsets: OffsetCache::default(),
             breaks: BreakCache::default(),
+            frames: FrameCache::default(),
             enclosed: Enclosed::default(),
             hatch: HatchSettings::default(),
             shift: false,
@@ -379,6 +396,9 @@ impl Session {
     /// いま表示すべきプロンプト。
     #[must_use]
     pub fn prompt(&self) -> String {
+        if self.window_start().is_some() {
+            return two_clicks::CORNER_PROMPT.to_owned();
+        }
         if self.awaiting_selection {
             let own = self.tool.as_ref().and_then(|t| t.selection_prompt());
             return own.unwrap_or_else(|| SELECT_PROMPT.to_owned());
@@ -395,10 +415,13 @@ impl Session {
         }
     }
 
-    /// ヒントの「今できること」（Issue #27 段階 2）に渡す、いまの段階。何も実行していなければ `None`。
+    /// ヒントの「今できること」（Issue #27 段階 2）に渡す、いまの段階。何も実行しておらず、囲みの途中でも
+    /// なければ `None`。
     #[must_use]
     pub fn hint_stage(&self) -> Option<crate::cmdline::actions::Stage> {
-        self.tool.as_ref()?;
+        if self.tool.is_none() && self.window_start().is_none() {
+            return None;
+        }
         Some(crate::cmdline::actions::Stage {
             selecting: self.awaiting_selection,
             gripping: self.is_gripping(),
@@ -410,10 +433,12 @@ impl Session {
             option_hints: self.tool.as_ref().map_or(&[], |t| t.option_hints()),
             takes_side: self.takes_side(),
             has_base: !self.awaiting_selection && self.last_point().is_some(),
+            borrows_base: !self.awaiting_selection && self.borrowed_base().is_some(),
             click_confirms: self.click_confirms_typed(),
             settles_typed: self.settles_typed(),
             escape_clears: self.escape_clears_typed(),
             escape_restores: false,
+            words_become_text: self.tool.as_ref().is_some_and(|t| t.keeps_words_as_typed()),
             can_step_back: self.can_step_back() || self.aim.is_between(),
             esc: self.aim_escape(),
         })
@@ -696,9 +721,15 @@ impl Session {
     /// 実行中のツール（FILLET の 1 本目など）・選択・コンポーネントの編集は前の図面の ID を
     /// 持っている。残すと、新しい図面で同じ番号になった別の図形を指しうる（ID は図面ごとに
     /// 振り直される）。ADR-0039。
+    ///
+    /// ほかのパネルのように全フィールドを分解して書かないのは、約 50 のフィールドの半分以上が捨てなくてよい
+    /// もの（設定・毎フレーム入れ直すもの・`cancel` が捨てるもの）で、`_` の列に埋もれて捨てる側が読めなくなる
+    /// ため。図面の ID・座標・版番号を覚えるフィールドを足したら、ここにも足す。
     pub fn document_replaced(&mut self) {
+        self.drop_window_start();
         self.cancel();
         self.breaks.clear();
+        self.frames.clear();
         self.enclosed.clear();
         // グリップを掴んでいた場合、`cancel` は選択を残すので明示的に捨てる。
         self.selection.clear();
@@ -719,6 +750,7 @@ impl Session {
         self.auto_text_height = None;
         self.settings.text.wrap_width = None;
         self.discarded.clear();
+        self.latest_point = None;
     }
 
     /// 実行中のコマンドの外で図面が変わった後に、選択と実行中のツールの前提を確かめる
@@ -766,6 +798,31 @@ impl Session {
     pub fn last_point(&self) -> Option<Point2> {
         let of_tool = || self.tool.as_ref().and_then(|t| t.last_point());
         self.aim.first().or_else(of_tool)
+    }
+
+    /// `@` の座標を測る点。いまのコマンドにまだ点が無ければ、前のコマンドまでで最後に決めた点。
+    pub(super) fn relative_base(&self) -> Option<Point2> {
+        self.last_point().or_else(|| self.borrowed_base())
+    }
+
+    /// いまのコマンドにまだ点が無いときに借りる、前のコマンドまでで最後に決めた点。
+    ///
+    /// 図形をつかんだ後（LENGTHEN の端の行き先）は貸さない。その図形から測ると思って打つので、離れた点から
+    /// 測ると、思わぬ形になる。
+    fn borrowed_base(&self) -> Option<Point2> {
+        let holds = |t: &dyn Tool| !t.held_entities().is_empty();
+        let is_free = self.last_point().is_none() && !self.tool.as_deref().is_some_and(holds);
+        self.latest_point.filter(|_| is_free)
+    }
+
+    /// `text` の `@` を、前のコマンドの点から測るなら、どの点かを言う。どこから測ったかは画面に見えない。
+    pub(super) fn tell_borrowed_base(&mut self, text: &str) {
+        let is_relative = self.typed_coord(text).is_some_and(|c| c.needs_last_point());
+        if let Some(p) = self.borrowed_base().filter(|_| is_relative) {
+            let at = tools::measure::position(p);
+            self.cmdline
+                .info(format!("@ は、前の点 {at} から測りました"));
+        }
     }
 
     /// 垂線・接点のスナップの元になる点（[`Tool::snap_base`]）。
@@ -831,14 +888,23 @@ impl Session {
     /// キャンバス上のカーソル位置（スナップ・直交・極トラッキングの後、寸法の固定をかける前）を伝える。
     /// 作図領域の外なら `None`。毎フレーム呼ぶ。
     pub fn set_cursor(&mut self, cursor: Option<Point2>) {
-        self.cursor = cursor;
-        self.toward = cursor;
+        self.cursor = cursor.map(|c| self.on_axis(c));
+        self.toward = self.cursor;
     }
 
     /// グリッドに合わせる**前**の点を、[`Self::set_cursor`] の後に伝える。合わせた後の点が基準点そのものに
     /// なったときの、向きの控え（[`Self::heading_from`]）。
     pub fn set_toward(&mut self, toward: Option<Point2>) {
-        self.toward = toward;
+        self.toward = toward.map(|c| self.on_axis(c));
+    }
+
+    /// 決まった向きにだけ動く点なら、`p` からその線へ下ろした足（[`Tool::moves_along`]）。
+    fn on_axis(&self, p: Point2) -> Point2 {
+        let axis = self.tool.as_ref().and_then(|t| t.moves_along());
+        match self.dimension_base().zip(axis) {
+            Some((base, axis)) => base + axis * (p - base).dot(axis),
+            None => p,
+        }
     }
 
     /// 長さだけを決めたときに、`base` から進む向きの先。見えている線の先と同じ点を使う。グリッドに合わせて
@@ -862,6 +928,15 @@ impl Session {
         locks.is_some_and(|l| l.length.is_some())
             || (self.typed_value().is_some()
                 && (self.takes_distance() || self.click_confirms_typed()))
+    }
+
+    /// `to` を指したときに長さだけを使う段階なら、その長さの始まり（[`Tool::length_from`]）。
+    #[must_use]
+    pub fn length_from(&self, to: Point2) -> Option<Point2> {
+        if !self.wants_point() || self.wants_entity() || self.aim.is_between() {
+            return None;
+        }
+        self.tool.as_ref().and_then(|t| t.length_from(to))
     }
 
     /// カーソルが吸い付いている点の種類を伝える。毎フレーム、[`Self::set_cursor`] といっしょに呼ぶ。
@@ -940,7 +1015,9 @@ impl Session {
     /// 始めから入れてある文字は、消さずに元へ戻す（`CommandLine::offer_text`）。
     #[must_use]
     pub fn escape_clears_typed(&self) -> bool {
-        self.tool.is_some() && self.text_entry().is_none()
+        // 囲みの途中も、文字が先で、囲みは次の `Esc`。
+        let can_drop = self.tool.is_some() || self.window_start().is_some();
+        can_drop && self.text_entry().is_none()
     }
 
     /// カーソルの位置が基点と同じでも、点が決まるか（長さか、幅と高さの両方が決まっている）。
@@ -970,6 +1047,7 @@ impl Session {
     /// 固定値からは点が決まらないとき（角度だけ固定してカーソルが反対側にある等）。
     /// 呼び出し側は点を入れずにエラーを出す（`Enter` と同じ扱い）。
     pub fn constrain(&self, p: Point2) -> Result<Point2, dimension::DimError> {
+        let p = self.on_axis(p);
         match (self.dimension_base(), self.dimension_values()) {
             (Some(base), Some(values)) => {
                 let p = self.direction_of(p, base);
@@ -982,6 +1060,7 @@ impl Session {
     /// ラバーバンドの先。点が決まらないときは基点に縮める（[`DimKind::rubber_band`]）。
     #[must_use]
     pub fn rubber_band(&self, p: Point2) -> Point2 {
+        let p = self.on_axis(p);
         match (self.dimension_base(), self.dimension_values()) {
             (Some(base), Some(values)) => {
                 let p = self.direction_of(p, base);
@@ -1010,6 +1089,7 @@ impl Session {
             pointed: self.pointed,
             offsets: &self.offsets,
             breaks: &self.breaks,
+            frames: &self.frames,
             enclosed: &self.enclosed,
             hatch: self.hatch,
             shift: self.shift,
@@ -1019,6 +1099,20 @@ impl Session {
     /// `Shift` を押しているか。毎フレーム伝える（クリックは、押したときの値で上書きする）。
     pub fn set_shift(&mut self, shift: bool) {
         self.shift = shift;
+    }
+
+    /// ラバーバンドが、選択中の図形を平行移動しただけのものなら、その量。[`Self::try_preview`] の代わりに使える。
+    #[must_use]
+    pub fn moves_selection_by(&self, cursor: Option<Point2>) -> Option<Vec2> {
+        // 座標が f64 からあふれて断ることのない長さ。
+        const FAR: f64 = 1.0e15;
+        let near = |by: &Vec2| by.len() < FAR;
+        if let Some(paused) = &self.paused {
+            return paused.moves_selection_by().filter(near);
+        }
+        let is_plain = !self.awaiting_selection && self.middle(cursor).is_none();
+        let tool = self.tool.as_ref().filter(|_| is_plain)?;
+        tool.moves_selection_by(cursor?).filter(near)
     }
 
     /// ラバーバンド。カーソル位置に応じた確定前の図形。
@@ -1031,22 +1125,39 @@ impl Session {
         cursor: Option<Point2>,
         doc: &Document,
     ) -> Result<Vec<Geometry>, String> {
-        let (Some(tool), Some(c)) = (self.tool.as_ref(), cursor) else {
+        if let Some(paused) = &self.paused {
+            return Ok(paused.preview(&self.ctx(doc)));
+        }
+        let Some(tool) = self.tool.as_ref().filter(|_| !self.awaiting_selection) else {
             return Ok(Vec::new());
         };
-        if self.awaiting_selection {
-            return Ok(Vec::new());
-        }
+        let Some(c) = cursor else {
+            // 作図領域の外でも、引き終えた区間は出しておく。消えると、失ったように見える。
+            return Ok(tool.drawn().into_iter().collect());
+        };
         let to = self.aimed(c);
         let mut shapes = tool.preview(to, &self.ctx(doc));
         shapes.extend(self.aim_preview(c));
-        if self.settings.dimensions_follow && tool.grip().is_some() && follow_limit::is_small(doc) {
-            let changed = tool.grip().map(|g| g.reshaped(to)).unwrap_or_default();
-            let followed = dimensions_after(doc, &changed).into_iter();
-            shapes.extend(followed.map(|d| Geometry::Dimension(Box::new(d))));
+        if let Some(grip) = tool.grip() {
+            shapes.extend(self.dimensions_to_follow(doc, || grip.reshaped(to)));
         }
         check_range(&shapes, doc)?;
         Ok(shapes)
+    }
+
+    /// 図形を `changed` の形にしたら付いてくる寸法の、動いた後の形。引いている間に見せる。
+    ///
+    /// 付いてこない設定のときと、毎フレーム求めるには重い図面では空（[`follow_limit`]）。
+    pub fn dimensions_to_follow(
+        &self,
+        doc: &Document,
+        changed: impl FnOnce() -> Vec<(EntityId, Geometry)>,
+    ) -> Vec<Geometry> {
+        if !self.settings.dimensions_follow || !follow_limit::is_small(doc) {
+            return Vec::new();
+        }
+        let followed = dimensions_after(doc, &changed()).into_iter();
+        followed.map(|d| Geometry::Dimension(Box::new(d))).collect()
     }
 
     /// 画面に出るラバーバンド（[`Self::try_preview`]）。断るときは何も出ない。
@@ -1101,7 +1212,7 @@ impl Session {
     /// カーソルが止まるのを待っているなら、あと何秒で求めるかを返す。
     pub fn follow_region(&self, cursor: Option<Point2>, doc: &Document, now: f64) -> Option<f64> {
         if !self.aims_at_region() {
-            self.enclosed.clear();
+            self.enclosed.rest(doc.revision());
             return None;
         }
         // 図形を指していれば、クリックで決まるのはその図形になる。打ちかけの文字があれば、クリックは断られる。
@@ -1120,8 +1231,8 @@ impl Session {
     }
 
     /// 線が届いていないと分かった所（[`Enclosed::gap`]）。
-    #[must_use]
-    pub fn region_gap(&self) -> Option<Gap> {
+    #[cfg(test)]
+    pub(crate) fn region_gap(&self) -> Option<Gap> {
         self.enclosed.gap()
     }
 
@@ -1129,10 +1240,9 @@ impl Session {
     #[must_use]
     pub fn gaps(&self) -> Vec<Gap> {
         let own = self.tool.as_ref().map_or(&[][..], |t| t.gaps());
-        self.region_gap()
-            .into_iter()
-            .chain(own.iter().copied())
-            .collect()
+        let mut gaps = self.enclosed.marks();
+        gaps.extend(own);
+        gaps
     }
 
     /// 印を付けて見せる、いま決めたら埋まる所（[`Tool::bridged_gaps`]）。
@@ -1165,6 +1275,17 @@ impl Session {
         self.tool.as_ref()?.readout(cursor, &self.ctx(doc))
     }
 
+    /// 時刻 `now` に画面へ出す [`Self::readout`]。断った理由がカーソル横に出ている間は、同じ文を並べない。
+    #[must_use]
+    pub fn readout_at(&self, cursor: Option<Point2>, doc: &Document, now: f64) -> Option<String> {
+        let text = self.readout(cursor, doc)?;
+        let Some(told) = self.cmdline.error_beside_cursor(now) else {
+            return Some(text);
+        };
+        let lines: Vec<_> = text.lines().filter(|line| *line != told).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// OFFSET の形を計算した回数。
     #[cfg(test)]
     pub(crate) fn offset_runs(&self) -> u32 {
@@ -1175,6 +1296,18 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn break_runs(&self) -> u32 {
         self.breaks.runs.get()
+    }
+
+    /// 部品を枠だけで見せる境目を数えた回数。
+    #[cfg(test)]
+    pub(crate) fn frame_runs(&self) -> u32 {
+        self.frames.runs.get()
+    }
+
+    /// 囲まれた所を調べる線の数の上限を、小さくする。
+    #[cfg(test)]
+    pub(crate) fn limit_region_lines(&mut self, most: usize) {
+        self.enclosed = Enclosed::with_most(most);
     }
 
     /// いまのクリックで、吸い付いた点を使うか（[`Tool::uses_snapped`]）。
@@ -1204,15 +1337,33 @@ impl Session {
 
     // ---- コマンドラインからの入力 -----------------------------------------
 
+    /// 打った文字が「元に戻す」か。名前や中身を打つ段階では、`U` も文字なので違う。
+    pub(crate) fn is_undo_word(&self, text: &str) -> bool {
+        let word = coord::normalize_ascii(text).trim().to_uppercase();
+        tools::immediate(&word) == Some(Immediate::Undo) && !self.wants_raw_text()
+    }
+
     /// コマンドラインの確定操作を処理する。
     pub fn handle_submission(&mut self, submission: Submission, doc: &mut Document) {
+        let entered = self.cmdline.take_entered_number();
         let pressed = self.pressed_text.take();
+        if let Submission::Text(text) = &submission {
+            if self.is_undo_word(text) && self.undo_window_start() {
+                self.cmdline.push_line(LineKind::Input, format!("> {text}"));
+                return;
+            }
+        }
+        if submission != Submission::None {
+            self.drop_window_start();
+        }
         self.settle_submission(submission, doc);
         self.follow_drawing(doc);
-        // ボタンの上では、打った長さの向きなどがカーソルから決まらずに断られる。図面の上へ戻って
-        // `Enter` を押せるように、打った文字を残す。
+        // カーソルが図面の上に無いと、打った長さの向きや、置く側が決まらずに断られる。図面の上へ戻って
+        // `Enter` を押せるように、打った文字を残す。ほかの理由で断られた数字は、残すと次に打つ字とつながる。
+        let entered = entered.filter(|_| self.cmdline.lacks_cursor());
         let is_stuck = self.cursor.is_none() && self.cmdline.is_refused();
-        if let Some(text) = pressed.filter(|_| is_stuck && !self.cmdline.has_input()) {
+        let kept = pressed.or(entered).filter(|_| is_stuck);
+        if let Some(text) = kept.filter(|_| !self.cmdline.has_input()) {
             self.cmdline.put_back(text);
         }
     }
@@ -1221,11 +1372,15 @@ impl Session {
         match submission {
             Submission::None => {}
             Submission::Cancel => {
-                if self.drop_aim() {
-                    // 次の 1 点の決め方だけをやめた。
+                if self.resume(doc) || self.drop_aim() {
+                    // 挟んだ ZOOM か、次の 1 点の決め方だけをやめた。
                 } else if self.tool.as_deref().is_some_and(|t| t.asks_option()) {
                     self.step_back(doc);
                 } else {
+                    if self.tool.is_none() {
+                        // 何もしていないときの `Esc` は、画面を片付ける。
+                        self.enclosed.forget_marks();
+                    }
                     self.interrupt(doc);
                 }
             }
@@ -1314,7 +1469,7 @@ impl Session {
         };
         match self.dimension_kind().resolve(base, cursor, values) {
             Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-            Err(e) => self.cmdline.error(e.message()),
+            Err(e) => self.cmdline.error(self.dimension_kind().explain(e)),
         }
     }
 
@@ -1323,6 +1478,7 @@ impl Session {
     /// 描きかけのうち、もう形になっている分があれば図面に残してから（[`Tool::keep_on_cancel`]）、
     /// [`Self::cancel`] する。
     fn interrupt(&mut self, doc: &mut Document) {
+        self.put_back_paused();
         self.cmdline.dismiss_error();
         let kept = self.tool.as_ref().and_then(|tool| {
             let (cmd, note) = tool.keep_on_cancel(&self.ctx(doc))?;
@@ -1352,11 +1508,20 @@ impl Session {
         }
     }
 
+    /// 描きかけのポリラインの、引き終えた分。自動保存の控えにだけ入れる。
+    #[must_use]
+    pub fn drawn(&self, doc: &Document) -> Option<Entity> {
+        let geom = self.tool.as_ref()?.drawn()?;
+        geom.validate().ok()?;
+        Some(Entity::new(geom, self.ctx(doc).layer))
+    }
+
     /// 描きかけのうち、形になっているのに、まだ図面に入っていない分があるか（[`Tool::keep_on_cancel`]）。
     #[must_use]
     pub fn has_drawn_to_keep(&self, doc: &Document) -> bool {
         let keeps = |tool: &dyn Tool| tool.keep_on_cancel(&self.ctx(doc)).is_some();
-        self.tool.as_deref().is_some_and(keeps)
+        let tool = self.paused.as_ref().map(zoom_midway::Paused::tool);
+        tool.or(self.tool.as_deref()).is_some_and(keeps)
     }
 
     /// 実行中コマンドを中断し、選択を解除する。
@@ -1365,6 +1530,7 @@ impl Session {
     /// 選択の解除は次の `Esc`（何も実行していないときの `Esc`）。リボンやコマンド名で別のコマンドを
     /// 始めたときも同じ経路で取り消すので、選択を残したまま MOVE などへ移れる。
     pub fn cancel(&mut self) {
+        self.put_back_paused();
         let gripping = self.is_gripping();
         self.stop_tool();
         if !gripping {
@@ -1423,7 +1589,7 @@ impl Session {
                 return;
             }
             // `U` は最後のクリック・矩形 1 回ぶんを戻す（Ctrl+Z と同じ）。
-            if self.handle_step_word(text, doc) || self.refuse_zoom_midway(text) {
+            if self.handle_step_word(text, doc) || self.handle_zoom_word(text) {
                 return;
             }
             self.cmdline
@@ -1431,7 +1597,8 @@ impl Session {
             return;
         }
 
-        if self.handle_aim_text(text, doc) {
+        // 点の決め方の途中でも、グリップを掴んでいても、見る範囲だけは変えられる。
+        if self.handle_transparent(text) || self.handle_aim_text(text, doc) {
             return;
         }
 
@@ -1452,7 +1619,7 @@ impl Session {
             // 生の文字列を待っている段階（上）では、名前や式の 1 文字なので奪わない。
             if self.handle_step_word(text, doc)
                 || self.note_already_selected(text)
-                || self.refuse_zoom_midway(text)
+                || self.handle_zoom_word(text)
             {
                 return;
             }
@@ -1479,7 +1646,11 @@ impl Session {
             }
             let as_typed = |tool: &dyn Tool| tool.keeps_words_as_typed();
             let as_typed = self.tool.as_deref().is_some_and(as_typed);
-            match Self::interpret(text, self.last_point(), sum == Sum::Told) {
+            let input = Self::interpret(text, self.relative_base(), sum == Sum::Told);
+            if input.is_ok() {
+                self.tell_borrowed_base(text);
+            }
+            match input {
                 Ok(StepInput::Word(_)) if as_typed => {
                     self.feed_tool(StepInput::Word(text.to_owned()), doc);
                 }
@@ -1519,7 +1690,7 @@ impl Session {
         {
             match dimension::direct_distance(base, self.heading_from(base), length) {
                 Ok(p) => self.feed_tool(StepInput::Point(p), doc),
-                Err(e) => self.cmdline.error(e.message()),
+                Err(e) => self.cmdline.error(self.dimension_kind().explain(e)),
             }
             return;
         }
@@ -1613,6 +1784,10 @@ impl Session {
             return false;
         }
         let immediate = tools::immediate(name);
+        if immediate == Some(Immediate::Undo) && self.undo_window_start() {
+            return true;
+        }
+        self.drop_window_start();
         if let Some(cmd @ (Immediate::Undo | Immediate::Redo)) = immediate {
             if self.text_entry().is_some() {
                 // 図面は変わらないので、履歴に行を残さない。
@@ -1776,6 +1951,7 @@ impl Session {
 
     /// コマンド名からツールを起動する。
     fn start(&mut self, name: &str, doc: &mut Document) {
+        let name = zoom_midway::as_command(name).unwrap_or(name);
         if let Some(cmd) = tools::immediate(name) {
             self.run_immediate(cmd, doc);
             // 一覧は、途中で見るだけのもの。空の `Enter` で繰り返すのは、その前のコマンド。
@@ -1813,6 +1989,9 @@ impl Session {
         // 開いたままだと、作図領域のクリックが履歴に吸われる。
         self.cmdline.close_full_history();
         let wants_selection = tool.wants_selection();
+        if tool.region_asked().is_some() {
+            self.enclosed.forget_marks();
+        }
         self.steps.clear();
         self.discarded.clear();
         self.foretold = None;
@@ -1926,6 +2105,7 @@ impl Session {
         let layers = doc.layers();
         let current = layers.get(layers.current()).filter(|l| l.visible);
         let shown = current.map(|_| layers.current());
+        let before = unseen::Before::new(doc, []);
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -1940,6 +2120,7 @@ impl Session {
                     self.follow_edit_history(cmd);
                 }
                 self.follow_layers(cmd, name, shown, doc);
+                self.tell_unseen(before.newly_framed(doc));
             }
             // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
             Ok(None) => self.info_once(match cmd {
@@ -2027,7 +2208,16 @@ impl Session {
         let is_picked = matches!(input, StepInput::SelectionReady)
             && self.tool.as_ref().is_some_and(|t| t.wants_selection());
         let was_raw = self.wants_raw_text();
+        // 塗る所・測る所の中を指したクリックと、見る範囲の角は、図形の点を決めたのではない。
+        let frames = self.tool.as_ref().is_some_and(|t| t.frames_view());
+        let place = match input {
+            StepInput::Point(p) if !self.aims_at_region() && !frames => Some(p),
+            _ => None,
+        };
         self.advance(settles, is_enter, |tool, ctx| tool.step(input, ctx), doc);
+        if place.is_some() && !self.cmdline.is_refused() {
+            self.latest_point = place;
+        }
         if is_picked && self.is_too_large {
             // 選んだだけで決まるコマンド（EXPLODE など）。打ち直す値が無いので、続けても同じ理由で断られる。
             self.end_tool();
@@ -2154,6 +2344,22 @@ impl Session {
                     }
                 }
             }
+            StepOutcome::ApplyRememberAndLeave {
+                command,
+                settings,
+                left,
+                note,
+            } => {
+                if self.apply_and_continue(command, tool, before, doc) {
+                    self.settings = settings;
+                    if !left.is_empty() {
+                        self.selection.clear();
+                        self.forget_windows();
+                        self.selection.extend(left);
+                    }
+                    self.cmdline.warn_near_cursor(note);
+                }
+            }
             StepOutcome::ApplyAndSelect(cmd, note) => self.apply_and_select(cmd, name, note, doc),
             StepOutcome::Copy { base } => self.copy_selection(Some(base), doc),
             StepOutcome::Done(note) => self.cmdline.info(note),
@@ -2217,6 +2423,7 @@ impl Session {
         }
         if self.tool.is_none() {
             self.end_tool();
+            self.resume(doc);
         }
         if !was_typing && self.text_entry().is_some() {
             self.entries_opened += 1;
@@ -2241,6 +2448,9 @@ impl Session {
             tool.placed(&shown.created(doc));
             if tool.uses_hatch_pattern() {
                 self.hatch.keep_spacing(self.px_len);
+            }
+            if tool.region_asked().is_some() {
+                self.enclosed.keep_near_misses(doc.revision());
             }
             if let Some(new) = scale(doc).filter(|_| scale(doc) != scale_before) {
                 let how = if scale_before.is_none() {
@@ -2351,6 +2561,12 @@ impl Session {
 
     // ---- キャンバスからの入力 ---------------------------------------------
 
+    /// 吸い付く前のカーソル位置。作図領域の外なら `None`。
+    #[must_use]
+    pub fn unsnapped(&self) -> Option<Point2> {
+        self.unsnapped
+    }
+
     /// 吸い付く前のカーソル位置を伝える。作図領域の外なら `None`。毎フレームとクリックのたびに、
     /// [`Self::click_target`] より先に呼ぶ。
     ///
@@ -2398,7 +2614,7 @@ impl Session {
         doc: &Document,
         picker: &mut dyn Picker,
     ) -> ClickTarget {
-        if !shift && self.grips_enabled() {
+        if !shift && self.grips_enabled(doc) {
             let shown = self.grips(doc, pick_tolerance);
             if let Some(g) = grips::hit(&shown, model, pick_tolerance) {
                 let group = g.whole_group().and_then(|id| doc.groups().get(id));
@@ -2568,8 +2784,14 @@ impl Session {
         self.forget_stale_windows();
         self.shift = shift;
         self.cmdline.drop_blank_input();
+        if self.take_corner(model, model, shift, pick_tolerance, doc, picker) {
+            return;
+        }
         match self.click_target(model, pick_tolerance, shift, doc, picker) {
             ClickTarget::Grip(g) => self.start_grip(&g, doc),
+            ClickTarget::Point(p) if self.wants_window() && !self.cmdline.has_input() => {
+                self.nothing_clicked(p, shift, doc);
+            }
             ClickTarget::Point(p) => self.point_clicked(p, doc),
             ClickTarget::Entity { id, at } => {
                 if let Some(why) = self.typed_refusal() {
@@ -2580,11 +2802,7 @@ impl Session {
                     self.feed_tool(StepInput::Entity { id, at }, doc);
                 }
             }
-            ClickTarget::Nothing => {
-                if !shift && !self.awaiting_selection {
-                    self.drop_selection();
-                }
-            }
+            ClickTarget::Nothing => self.nothing_clicked(model, shift, doc),
             ClickTarget::Select(members) => {
                 let before = self.checkpoint(doc);
                 for member in members {
@@ -2749,10 +2967,13 @@ impl Session {
     }
 
     /// 選択からグリップを出す条件のうち、ツールの状態以外（選択待ちでない・選択が空でない・上限以下）。
-    fn grips_allowed_for_selection(&self) -> bool {
-        !self.awaiting_selection
-            && !self.selection.is_empty()
-            && self.selection.len() <= MAX_GRIP_SELECTION
+    fn grips_allowed_for_selection(&self, doc: &Document) -> bool {
+        !self.awaiting_selection && !self.selection.is_empty() && !self.has_too_many_grips(doc)
+    }
+
+    fn has_too_many_grips(&self, doc: &Document) -> bool {
+        self.selection.len() > MAX_GRIP_SELECTION
+            && self.shown_grips.count(doc, &self.selection) > MAX_GRIP_SELECTION
     }
 
     /// グリップを掴めるか。何も実行していない（選択待ちでもない）・選択が空でない・
@@ -2760,35 +2981,37 @@ impl Session {
     ///
     /// コマンドの実行中はグリップを出さない（Issue #30 の受け入れ基準）。
     #[must_use]
-    pub fn grips_enabled(&self) -> bool {
-        self.tool.is_none() && self.grips_allowed_for_selection()
+    pub fn grips_enabled(&self, doc: &Document) -> bool {
+        self.tool.is_none() && self.grips_allowed_for_selection(doc)
     }
 
     /// 選択数が上限を超えたためグリップを出していないか（ステータスバーで知らせる。ユーザー判断 4）。
     #[must_use]
-    pub fn grips_suppressed(&self) -> bool {
-        self.tool.is_none() && !self.awaiting_selection && self.selection.len() > MAX_GRIP_SELECTION
+    pub fn grips_suppressed(&self, doc: &Document) -> bool {
+        self.tool.is_none() && !self.awaiting_selection && self.has_too_many_grips(doc)
     }
 
     /// いま描くグリップ。掴める間（[`Self::grips_enabled`]）と、掴んでいる間（掴んだグリップは
     /// [`Self::hot_grips`] で赤く描く）。それ以外は空。
     ///
-    /// 編集できない図形（削除・ロック・非表示）と、インプレース編集中に束縛（式）の付いた図形には
-    /// 出さない。束縛の付いた座標を動かしても、`ENDCOMP` で書き戻すと式の値で上書きされ、
-    /// 動かした形が黙って消えるため（プロパティパネルと同じ。`EditSession::is_bound`）。
+    /// 編集できない図形（削除・ロック・非表示）には出さない。インプレース編集中に束縛（式）の付いた図形には、
+    /// 束縛された値を変えるグリップだけを出さない。束縛の付いた座標を動かしても、`ENDCOMP` で書き戻すと
+    /// 式の値で上書きされ、動かした形が黙って消えるため（プロパティパネルと同じ。`grip_is_bound`）。
     ///
     /// `pick_tolerance` は [`Self::click_target`] に渡すのと同じ拾い半径。混み合ったグリップを間引く
     /// 間隔が決まるので、描くときも同じ値を渡す（見えているものと掴めるものを一致させる）。
     #[must_use]
     pub fn grips(&self, doc: &Document, pick_tolerance: f64) -> Rc<[Grip]> {
         let tool_allows = self.tool.as_ref().is_none_or(|t| t.grip().is_some());
-        if !tool_allows || !self.grips_allowed_for_selection() {
+        if !tool_allows || !self.grips_allowed_for_selection(doc) {
             return Rc::default();
         }
         let bound = match &self.editing {
             Some(e) => {
-                let ids = self.selection.iter();
-                ids.filter(|id| e.is_bound(doc, *id)).collect()
+                let slots = |id| e.bindings(doc, id).iter().map(|b| b.slot).collect();
+                let all = self.selection.iter().map(|id| (id, slots(id)));
+                all.filter(|(_, slots): &(_, Vec<_>)| !slots.is_empty())
+                    .collect()
             }
             None => Vec::new(),
         };
@@ -2813,7 +3036,7 @@ impl Session {
     /// 何を動かすのか決まらない）。掴めるのは [`Self::grips_enabled`] の間だけ。
     pub fn start_grip(&mut self, group: &GripGroup, doc: &Document) {
         self.discarded.clear();
-        if !self.grips_enabled() {
+        if !self.grips_enabled(doc) {
             return;
         }
         let Some(tool) = GripTool::new(doc, group) else {
@@ -2872,8 +3095,9 @@ impl Session {
         self.select_all_whole(whole);
         self.record_selecting(before, false, doc);
         let excluded = doc.entities().len().saturating_sub(selected + outside_edit);
-        self.cmdline
-            .info(select_all_notice(selected, outside_edit, excluded));
+        let empty = unseen::count_empty(doc, self.selection.iter());
+        let notice = select_all_notice(selected, outside_edit, excluded, empty);
+        self.cmdline.info(notice);
         true
     }
 
@@ -2887,8 +3111,12 @@ impl Session {
             DrawingKey::SelectAll => {
                 self.select_all(doc);
             }
+            DrawingKey::Undo if self.undo_window_start() => {}
             DrawingKey::Undo => self.run_immediate(Immediate::Undo, doc),
-            DrawingKey::Redo => self.run_immediate(Immediate::Redo, doc),
+            DrawingKey::Redo => {
+                self.drop_window_start();
+                self.run_immediate(Immediate::Redo, doc);
+            }
             DrawingKey::Erase => self.erase_selection(doc),
             DrawingKey::Copy => self.copy_selection(None, doc),
             DrawingKey::CopyBase => {
@@ -2949,24 +3177,38 @@ impl Session {
         shift: bool,
         doc: &mut Document,
     ) {
-        if self.wants_window() {
+        let is_for_tool = self.wants_window();
+        if self.wants_point() && !is_for_tool {
+            return;
+        }
+        if is_for_tool {
             self.cmdline.drop_blank_input();
             if let Some(why) = self.typed_refusal() {
                 self.cmdline.error(why);
                 return;
             }
-            let hits = selection::pick_in_rect(doc, rect, mode);
-            self.advance(false, false, |tool, ctx| tool.window(&hits, ctx), doc);
-            return;
         }
-        if self.wants_point() {
+        let hits = selection::pick_in_rect(doc, rect, mode);
+        self.window_picked(rect, &hits, mode, shift, doc);
+    }
+
+    /// 矩形 `rect` で囲み終えた。`hits` は、`mode` で選ばれる図形。
+    fn window_picked(
+        &mut self,
+        rect: Aabb,
+        hits: &[EntityId],
+        mode: WindowMode,
+        shift: bool,
+        doc: &mut Document,
+    ) {
+        if self.wants_window() {
+            self.advance(false, false, |tool, ctx| tool.window(hits, ctx), doc);
             return;
         }
         self.forget_stale_windows();
         let before = self.checkpoint(doc);
-        let hits = selection::pick_in_rect(doc, rect, mode);
         let hit_any = !hits.is_empty();
-        let members = selection::expand_all_to_groups(doc, &hits);
+        let members = selection::expand_all_to_groups(doc, hits);
         if shift {
             for member in members {
                 self.selection.remove(member);
@@ -3013,10 +3255,10 @@ fn layers_of(ids: &[EntityId], doc: &Document) -> Vec<Option<LayerId>> {
 
 /// `ids` の、見えている図形の範囲。どこまでも続く作図線は数えない。何も見えていなければ、置いた点。
 pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
-    let (defs, layers) = (doc.definitions(), doc.layers());
+    let (defs, layers, limit) = (doc.definitions(), doc.layers(), doc.frame_limit());
     let entities = ids.iter().filter_map(|id| doc.entities().get(*id));
     let bounds = |entity: &Entity| {
-        let parts = component::shown_parts(entity, defs, layers);
+        let parts = component::shown_parts(entity, defs, layers, &limit);
         let bounded = parts.filter(|part| part.geom.is_bounded(defs));
         let shown = bounded.map(|part| part.geom.bbox(defs)).reduce(Aabb::union);
         shown.or(match &entity.geom {
@@ -3027,10 +3269,17 @@ pub(crate) fn bounds_of(doc: &Document, ids: &[EntityId]) -> Aabb {
     entities.filter_map(bounds).fold(Aabb::EMPTY, Aabb::union)
 }
 
-/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数）。
+/// 全選択の案内（選んだ数、コンポーネントの編集の外の数、選べない数、選んだうち中身の無い部品の数）。
+///
+/// 中身の無い部品は描かれないので、言わないと、見えている数と合わない。
 ///
 /// 添え書きは 1 組の括弧にまとめる（「（A）（B）」と並ぶと読みにくい）。
-fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> String {
+fn select_all_notice(
+    selected: usize,
+    outside_edit: usize,
+    excluded: usize,
+    empty: usize,
+) -> String {
     let mut notes = Vec::new();
     if outside_edit > 0 {
         notes.push(format!("編集の外の {outside_edit} 個"));
@@ -3038,10 +3287,17 @@ fn select_all_notice(selected: usize, outside_edit: usize, excluded: usize) -> S
     if excluded > 0 {
         notes.push(format!("非表示・ロック中のレイヤの {excluded} 個"));
     }
-    let note = if notes.is_empty() {
+    let mut said = Vec::new();
+    if !notes.is_empty() {
+        said.push(format!("{}は除く", notes.join("と、")));
+    }
+    if empty > 0 {
+        said.push(format!("{empty} 個は、中に図形の無い部品なので見えません"));
+    }
+    let note = if said.is_empty() {
         String::new()
     } else {
-        format!("（{}は除く）", notes.join("と、"))
+        format!("（{}）", said.join("。"))
     };
     if selected == 0 {
         format!("全選択: 選べるオブジェクトがありません{note}")
@@ -3088,6 +3344,9 @@ mod grip_tests;
 
 #[cfg(test)]
 pub(crate) mod hint_tests;
+
+#[cfg(test)]
+mod typed_click_tests;
 
 #[cfg(test)]
 mod join_tests;

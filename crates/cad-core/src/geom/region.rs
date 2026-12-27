@@ -55,6 +55,10 @@ pub struct RegionShape {
     pub outer: Polyline,
     /// 中の島（穴）。島の中にある図形は入れない。
     pub holes: Vec<Polyline>,
+    /// 中にある、相手のすぐ手前で切れている線の端。広い順。
+    ///
+    /// ここがつながっていれば、この所は 2 つに分かれている。わざと離して描いたものかもしれないので、形は変えない。
+    pub near_misses: Vec<Gap>,
 }
 
 impl RegionShape {
@@ -262,6 +266,16 @@ impl RegionIndex {
             index.net.stop = None;
         }
         (!is_stopped()).then_some(index)
+    }
+
+    /// `geom` が、索引の中で何本の線になるか。索引を作る前に、多すぎないかを確かめるのに使う。
+    #[must_use]
+    pub fn lines_in(geom: &Geometry) -> usize {
+        let mut count = 0;
+        blades(geom, |blade| {
+            count += halves(blade).into_iter().flatten().count();
+        });
+        count
     }
 
     fn of(lines: Lines) -> Self {
@@ -574,7 +588,8 @@ fn join_width(curves: &[Curve]) -> f64 {
 }
 
 /// `points` のあたりで、線の端がつながっているとみなす幅。
-pub(super) fn join_width_around(points: impl Iterator<Item = Point2>) -> f64 {
+#[must_use]
+pub fn join_width_around(points: impl Iterator<Item = Point2>) -> f64 {
     // 遠い座標では、与えられた点そのものが丸められている。1 つだけ桁違いに遠い図形があっても、ほかの所の
     // 答えが粗くならないように、大きいほうから 1 割は見ない。
     let mut far: Vec<f64> = points.map(|p| p.x.abs().max(p.y.abs())).collect();

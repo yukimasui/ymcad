@@ -26,9 +26,8 @@ use crate::selection;
 /// ツールの名前（Undo の履歴に積む名前）。コマンド表には無い。案内に出すときは `command_label::display_name` を通す。
 pub const GRIP_COMMAND: &str = "GRIP";
 
-/// 角丸の矩形の辺のように、隣が円弧の辺を掴んだときの断り（幅を変えるつもりだと角がゆがむ）。
-pub const EDGE_BESIDE_AN_ARC: &str =
-    "隣の円弧の形も変わります（幅を変えるなら STRETCH で角ごと囲む）";
+/// 動かすと隣の円弧の形が変わる辺（長円の辺など）を掴んだときの断り。
+pub const EDGE_BESIDE_AN_ARC: &str = "隣の円弧の形も変わります";
 
 /// 掴んだ図形 1 つと、動かすグリップと、その図形の元の形。
 #[derive(Debug, Clone)]
@@ -49,6 +48,8 @@ pub struct GripTool {
     targets: Vec<Target>,
     /// 掴んだ点の元の位置（相対座標 `@` の基準）。
     from: Point2,
+    /// 代表のグリップが決まった向きにしか動かないなら、その向き（[`grips::axis`]）。
+    axis: Option<Vec2>,
     /// プロンプトに出す案内（[`GripGroup::prompt_label`]。「端点を動かす（2 個）」など）。
     label: String,
 }
@@ -77,14 +78,16 @@ impl GripTool {
             Some(_) => rep.at,
             None => grips::position(&targets.first()?.original, rep.handle)?,
         };
+        let axis = grips::axis(&targets.first()?.original, rep.handle);
         Some(Self {
             targets,
             from,
+            axis,
             label: group.prompt_label(),
         })
     }
 
-    /// 掴んだときに添える断り。辺を引いて角丸の矩形の幅を変えると、角の円弧がゆがむ。
+    /// 掴んだときに添える断り。
     #[must_use]
     pub fn caution(&self) -> Option<&'static str> {
         let bends = |t: &Target| {
@@ -236,22 +239,33 @@ impl Tool for GripTool {
         grips::dimension_base(&t.original, self.handle())
     }
 
-    /// 代表が円の四分点なら「半径」1 欄（角度に意味が無い）。
+    /// 代表が円の四分点なら「半径」、角を丸めた形の辺なら「距離」の 1 欄（角度に意味が無い）。
     fn dimension_kind(&self) -> DimKind {
         if matches!(self.handle(), Handle::CircleQuadrant(_)) {
             DimKind::Radius
+        } else if self.axis.is_some() {
+            DimKind::Distance
         } else {
             DimKind::LengthAngle
         }
     }
 
-    /// 直交・極も寸法入力と同じ基点から。代表が円の四分点（半径）なら外す。
+    fn moves_along(&self) -> Option<Vec2> {
+        self.axis
+    }
+
+    /// 直交・極も寸法入力と同じ基点から。代表が円の四分点（半径）か、動く向きの決まった辺なら外す。
     fn tracking_base(&self) -> Option<Point2> {
-        if grips::tracks(self.handle()) {
+        if grips::tracks(self.handle()) && self.axis.is_none() {
             self.dimension_base()
         } else {
             None
         }
+    }
+
+    fn length_from(&self, _to: Point2) -> Option<Point2> {
+        let is_radius = matches!(self.handle(), Handle::CircleQuadrant(_));
+        self.dimension_base().filter(|_| is_radius)
     }
 
     fn held_entities(&self) -> Vec<EntityId> {
@@ -291,7 +305,16 @@ impl Tool for GripTool {
         StepOutcome::Apply(Box::new(ReplaceGeometries::new(GRIP_COMMAND, changed)))
     }
 
-    /// 琥珀色の仮の形。成り立たない位置では何も出さない（クリックしても断られる）。
+    /// 仮の形が出せない位置では、その理由。クリックして断られる前に分かる。
+    fn readout(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Option<String> {
+        // まとまりはどこへでも動く。何万個もあるので、毎フレームもう一度は計算しない。
+        if self.moves_group() {
+            return None;
+        }
+        self.moved(self.settled(cursor, ctx)).err()
+    }
+
+    /// 琥珀色の仮の形。成り立たない位置では何も出さず、理由を出す（[`Tool::readout`]）。
     fn preview(&self, cursor: Point2, ctx: &ToolCtx<'_>) -> Vec<Geometry> {
         self.moved(self.settled(cursor, ctx))
             .map(|m| m.into_iter().map(|(_, g)| g).collect())

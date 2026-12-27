@@ -6,6 +6,7 @@
 
 pub mod edit;
 mod measure;
+mod narrow;
 
 use cad_core::command::{AddEntities, MacroCommand, ReplaceGeometries, SetDrawingSettings};
 use cad_core::dimension::{DimShape, DimStyle, Dimension, TextPlace};
@@ -16,11 +17,11 @@ use cad_core::{CadError, Command, Entity, EntityId, Geometry};
 
 use super::{EntityPreview, PreviewCtx, StepInput, StepOutcome, Tool, ToolCtx, ToolSettings};
 use crate::cmdline::coord;
-use crate::cmdline::dimension::DimKind;
+use crate::cmdline::dimension::{DimKind, NEEDS_CURSOR};
 use crate::properties::fmt_short;
 use measure::{distance_of, line_up, resized, target_of, Chain, Target, Turn};
 
-pub use measure::first_scale;
+pub use measure::{first_scale, FrameCache};
 
 /// 近くの寸法線に吸い付く範囲 [px]。
 const LINE_UP_PX: f64 = 8.0;
@@ -159,7 +160,7 @@ impl DimTool {
 
     /// クリックした図形 `entity` で、次に進む段階。この段階で使わない図形なら `None`。
     fn after_shape(&self, entity: &Entity, at: Point2, ctx: &ToolCtx<'_>) -> Option<Stage> {
-        let mut target = target_of(ctx.doc, entity, at)?;
+        let mut target = target_of(ctx, entity, at)?;
         let line = target.line();
         match (&self.stage, self.kind) {
             (Stage::Start { .. }, Kind::Angle) => line.map(|first| Stage::SecondLine { first }),
@@ -244,17 +245,24 @@ impl DimTool {
             });
         }
         let style = dim.style;
+        let raised = narrow::raised(ctx.doc, &dim);
         let entity = Entity::new(Geometry::Dimension(Box::new(dim)), ctx.layer);
         let add = AddEntities::one(self.name(), entity);
         self.stage = Stage::Start { chain: next };
         self.points_only = false;
         self.template = None;
-        if ctx.doc.settings().dim_style.is_some() {
+        let mut all: Vec<Box<dyn Command>> = Vec::new();
+        if ctx.doc.settings().dim_style.is_none() {
+            all.push(Box::new(self.settle(style)));
+        }
+        if !raised.is_empty() {
+            all.push(Box::new(ReplaceGeometries::new(self.name(), raised)));
+        }
+        if all.is_empty() {
             return StepOutcome::ApplyAndContinue(Box::new(add));
         }
-        let decide = self.settle(style);
-        let both: Vec<Box<dyn Command>> = vec![Box::new(decide), Box::new(add)];
-        StepOutcome::ApplyAndContinue(Box::new(MacroCommand::new(self.name(), both)))
+        all.push(Box::new(add));
+        StepOutcome::ApplyAndContinue(Box::new(MacroCommand::new(self.name(), all)))
     }
 
     /// これから置く寸法の見た目を `style` にするコマンド。
@@ -798,9 +806,9 @@ impl Tool for DimTool {
                 }
                 match ctx.cursor {
                     Some(at) => self.place_at(at, Some(d), ctx),
-                    None => StepOutcome::Reject(
-                        "カーソルを作図領域の上に置いて、寸法線を置く側を決めてください".to_owned(),
-                    ),
+                    None => StepOutcome::Reject(format!(
+                        "{NEEDS_CURSOR}に置いて、寸法線を置く側を決めてください"
+                    )),
                 }
             }
             (_, Number(_)) => {

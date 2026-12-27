@@ -6,7 +6,7 @@
 <h2>いまの状況</h2>
 <p class="stamp">2026-12-27 朝・寸法のある DXF、作図と修正のコマンド、SVG・PNG、押せる選択肢、大きな図面の速さ</p>
 <ul>
-<li><b>「直近の 4 つを全部」の分ができた。まだ <code>develop</code> には入れていない</b>（作業用のブランチにある。入れてよいか聞く）:
+<li><b>「直近の 4 つを全部」の分ができて、<code>develop</code> に入れた</b>（<a href="https://github.com/yukimasui/ymcad/pull/160">PR #160</a>。自動検査も全部通った）:
 <ul>
 <li><b>DXF の寸法を、寸法として読む</b>（<a href="https://github.com/yukimasui/ymcad/issues/9">#9</a>）: 集めた DXF の寸法 1,450 件のうち <b>590 件</b>が、直せる・図形に付いてくる本物の寸法になる。残りは、絵が変わってしまわないように、今までどおり線と文字のまとまりで出す。自分の寸法でも、文字を寸法線の間に置けるようになった（プロパティの「文字の位置」）</li>
 <li><b>描く・直すコマンド</b>（<a href="https://github.com/yukimasui/ymcad/issues/129">#129</a>）: 円と円弧の作り方（3 点・接線と半径 ほか）、中心からの矩形、<code>POLYGON</code>（正多角形）、<code>ARRAY</code>（縦横・円形に並べる）、<code>COPY</code> の等間隔、<code>JOIN</code>（つなぐ）、<code>BREAK</code>（切り分ける）、<code>LENGTHEN</code>（長さを変える）、<code>MATCHPROP</code>（見た目を写す）、<code>ALIGN</code>（2 点で合わせる）、<code>ROTATE</code> / <code>SCALE</code> の「今の向き・長さから」</li>
@@ -34,7 +34,7 @@
 <tr><td>ライセンスの書き方</td><td>文字のフォントのデータだけが SIL OFL 1.1（本体は MIT のまま）。配布物にはライセンスの文を入れてある。<code>Cargo.toml</code> とアプリの情報の「MIT」を、正確に <code>MIT AND OFL-1.1</code> と書き直してよいか（公開リポジトリなので確認したい）</td></tr>
 <tr><td><code>CLAUDE.md</code> の「非スコープ」</td><td>OFFSET・ハッチング・寸法・文字・印刷・自動保存は承認をもらったが、<code>CLAUDE.md</code> の「着手しない」の一覧にはまだ載っている。外してよいか</td></tr>
 <tr><td>描き方の土台を変えるか（大きな図面の速さ）</td><td>いまは、画面を描き直すたびに図形を組み立てて渡している。線を画面の部品（グラフィックボード）に預けて使い回せば、10 万図形でも拡大・移動がなめらかになる見込み。描く仕組み（egui の Painter → wgpu の頂点バッファ）を変えることになり、画面が出ないパソコンが出ないかの確かめも要る。進めてよいか（<a href="https://github.com/yukimasui/ymcad/issues/158">#158</a>）</td></tr>
-<tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）・10/13 の分（#97・#99・#100・#101・#103・#104・#107）・12/24〜26 の分（<a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a>・<a href="https://github.com/yukimasui/ymcad/pull/150">PR #150</a>・<a href="https://github.com/yukimasui/ymcad/pull/152">PR #152</a>・<a href="https://github.com/yukimasui/ymcad/pull/154">PR #154</a>・<a href="https://github.com/yukimasui/ymcad/pull/157">PR #157</a>）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
+<tr><td>develop → main のマージ</td><td>10/8〜9 の分（PR 25 本ほど）・10/13 の分（#97・#99・#100・#101・#103・#104・#107）・12/24〜26 の分（<a href="https://github.com/yukimasui/ymcad/pull/144">PR #144</a>・<a href="https://github.com/yukimasui/ymcad/pull/150">PR #150</a>・<a href="https://github.com/yukimasui/ymcad/pull/152">PR #152</a>・<a href="https://github.com/yukimasui/ymcad/pull/154">PR #154</a>・<a href="https://github.com/yukimasui/ymcad/pull/157">PR #157</a>・<a href="https://github.com/yukimasui/ymcad/pull/160">PR #160</a>）がすべて develop にある。main へは確認後。Issue の多くは main に入ったときに自動で閉じる</td></tr>
 </table></div>
 
 <h3>実機で確かめてほしいこと</h3>

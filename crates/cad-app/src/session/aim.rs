@@ -196,8 +196,8 @@ impl Aim {
     }
 }
 
-/// 接点が決まらない段階（CIRCLE の直径）で接点に絞ろうとしたときの断り。
-const NO_TANGENT: &str = "直径を決める間は、接点を使えません（U で半径に戻ると使えます）";
+/// 接点が決まらない段階（CIRCLE の直径・3 点、POLYGON）で接点に絞ろうとしたときの断り。どの段階でも同じ文を出す。
+const NO_TANGENT: &str = "この段階では、接点を使えません（指した点で相手に触れるとは限らないため）";
 
 /// 2 点の中点の途中で、点でないものが来たときの案内。
 const NEEDS_POINT: &str = "2 点の中点: 点をクリックするか、座標を入力してください（Esc でやめる）";
@@ -222,9 +222,11 @@ impl Session {
         })
     }
 
-    /// `Esc` がやめるもの。絞り込みも 2 点の中点も無ければ `None`（コマンドの中断）。
+    /// `Esc` がやめるもの。挟んだ ZOOM も絞り込みも 2 点の中点も無ければ `None`（コマンドの中断）。
     pub(super) fn aim_escape(&self) -> Option<&'static str> {
-        if self.snap_once().is_some() {
+        if self.paused.is_some() {
+            Some("元のコマンドに戻る")
+        } else if self.snap_once().is_some() {
             Some("絞り込みをやめる")
         } else {
             self.aim.is_between().then_some("2 点の中点をやめる")
@@ -313,8 +315,9 @@ impl Session {
             // 理由は出した。
         } else if let Some(p) = self
             .typed_coord(text)
-            .and_then(|c| c.resolve(self.last_point()))
+            .and_then(|c| c.resolve(self.relative_base()))
         {
+            self.tell_borrowed_base(text);
             self.feed_tool(StepInput::Point(p), doc);
         } else {
             self.cmdline.error(NEEDS_POINT);
@@ -332,7 +335,7 @@ impl Session {
     }
 
     /// 直前の点はあるのに、接点が決まらない段階か。
-    fn lacks_tangent(&self) -> bool {
+    pub fn lacks_tangent(&self) -> bool {
         self.snap_base().is_some_and(|base| base.tangent.is_none())
     }
 

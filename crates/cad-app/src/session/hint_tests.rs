@@ -185,7 +185,7 @@ fn fill_holes(lit: &str) -> String {
     out
 }
 
-/// プロンプトの雛形（1 行目）。ツールのソースと、`Session` の選択待ちのプロンプト。
+/// プロンプトの雛形（1 行目）。ツールのソースと、`Session` の選択待ちと囲みの途中のプロンプト。
 fn prompt_templates() -> Vec<String> {
     let mut templates: Vec<String> = TOOL_SOURCES
         .iter()
@@ -193,7 +193,7 @@ fn prompt_templates() -> Vec<String> {
         .filter_map(|lit| lit.lines().next().map(str::trim).map(str::to_owned))
         .filter(|first| first.ends_with(':'))
         .collect();
-    templates.push(SELECT_PROMPT.to_owned());
+    templates.extend([SELECT_PROMPT, CORNER_PROMPT].map(str::to_owned));
     templates.sort();
     templates.dedup();
     templates
@@ -227,6 +227,7 @@ fn matches_template(template: &str, actual: &str) -> bool {
 const ASSISTS: Assists = Assists {
     osnap: Some(SnapStatus::On),
     grid: false,
+    beside_line: false,
     tracking: Some(Tracking {
         ortho: false,
         polar: false,
@@ -328,6 +329,7 @@ fn guidance(s: &Session) -> Option<actions::Actions> {
     let assists = Assists {
         osnap: Some(SnapStatus::On),
         grid: false,
+        beside_line: false,
         tracking: s.tracking_base().map(|_| Tracking::default()),
     };
     Some(actions::build(
@@ -976,9 +978,11 @@ fn the_guidance_matches_what_each_prompt_accepts() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 
-    // どのプロンプトも確かめている（届かないものは、動かして組み立てるテストと同じ理由）。
+    // どのプロンプトも確かめている（届かないものは、動かして組み立てるテストと同じ理由）。囲みの途中は台本に無い。
+    // その案内は `behavior_tests::two_clicks::an_idle_window_says_what_to_do` が見る。
     let missed: Vec<String> = prompt_templates()
         .into_iter()
+        .filter(|t| t != CORNER_PROMPT)
         .filter(|t| !stages.keys().any(|(_, seen)| matches_template(t, seen)))
         .map(|t| t.replace(HOLE, "#"))
         .collect();

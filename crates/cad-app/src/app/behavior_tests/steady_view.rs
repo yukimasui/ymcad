@@ -10,7 +10,7 @@ use super::file_dialog::ctrl;
 use super::open_file::open;
 use super::redo_ids::run;
 use super::{app, app_with_dynamic, click, frame, hover, lines, press, settle, CadApp, P1, P2};
-use crate::cmdline::history::DEFAULT_ROWS;
+use crate::cmdline::history::{DEFAULT_ROWS, NOTICE_GOES_ON};
 use crate::test_util::TempDir;
 
 /// 図面の上の決まった点の、画面での位置。
@@ -306,6 +306,47 @@ fn a_long_notice_is_shown_whole_over_the_canvas() {
     assert!(notice(&h).is_some());
     run(&mut h, "LINE");
     assert_eq!(notice(&h), None);
+}
+
+/// 札にも入り切らないほど長ければ、頭から見せて、続きがあると言う。前の札を下まで読んでいても同じ。
+#[test]
+fn a_notice_too_long_for_the_card_starts_from_the_top() {
+    let mut h = app();
+    draw(&mut h);
+    for round in 0..2 {
+        press(&mut h, egui::Key::Escape);
+        for i in 0..80 {
+            h.state_mut()
+                .session
+                .cmdline
+                .warn(format!("{round} 回目の {i} 行目"));
+        }
+        h.run_steps(4);
+        let card = notice(&h).expect("札が出る");
+        let shown = |h: &Harness<'_, CadApp>, i: usize| {
+            let label = format!("{round} 回目の {i} 行目");
+            let mut found = h.query_all_by_label(&label).map(|n| n.rect());
+            found.any(|r| card.contains_rect(r))
+        };
+        let goes_on = |h: &Harness<'_, CadApp>| {
+            let mut notes = h.query_all_by_label_contains(NOTICE_GOES_ON);
+            notes.next().is_some()
+        };
+        assert!(shown(&h, 0), "{round}: 頭が見える");
+        assert!(goes_on(&h) && !shown(&h, 79), "{round}");
+        hover(&mut h, card.center());
+        for _ in 0..20 {
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -20.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut h, [wheel]);
+        }
+        h.run_steps(20);
+        assert!(shown(&h, 79) && !goes_on(&h), "{round}: 下まで読める");
+    }
 }
 
 /// 札の上のクリックは、札を閉じるだけ。札の外のクリックは、閉じながらそのまま効く。

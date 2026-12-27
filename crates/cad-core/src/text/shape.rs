@@ -126,11 +126,11 @@ impl Extent {
 /// 大文字の高さがこれより小さい文字は、字の代わりに行ごとの線 1 本で描く [px]。
 ///
 /// これより小さいと、漢字はつぶれて読めない。図面全体を表示すると、読めない字の線が何百万本にもなる。
-const READABLE_PX: f64 = 4.0;
+pub const READABLE_PX: f64 = 4.0;
 /// 大文字の高さがこれより小さい文字は、点を間引いた字形（[`font::coarse_glyph`]）で描く [px]。
 ///
 /// 漢字は 1 文字に 50 点ほどあり、小さく見えるときは、ほとんどが同じ画素に重なる。
-const COARSE_PX: f64 = 12.0;
+pub const COARSE_PX: f64 = 12.0;
 
 impl Text {
     /// 行送り。`line_spacing` が 1 のときの、高さに対する倍率。
@@ -204,14 +204,23 @@ impl Text {
                 "文字の中身がありません（空白だけの文字は、見えず、選べなくなります）",
             ));
         }
-        let b = self.bbox();
-        if ![b.min.x, b.min.y, b.max.x, b.max.y]
-            .into_iter()
-            .all(f64::is_finite)
-        {
+        if !self.has_finite_extent() {
             return Err(DegenerateGeometry("文字が大きすぎます"));
         }
         Ok(())
+    }
+
+    /// 範囲を表せる大きさか。
+    ///
+    /// 字の線は、どれも枠から 1 字の大きさより遠くへは出ない。1 本ずつたどると、1 万字を打つ間、1 打ごとに
+    /// 重くなる。
+    fn has_finite_extent(&self) -> bool {
+        let mut extent = self.local_frame(&self.layout());
+        let glyph = Vec2::new(self.height * self.width_factor, self.height);
+        extent.min -= glyph;
+        extent.max += glyph;
+        let corners = extent.corners().map(|p| self.to_model(p));
+        corners.iter().all(|p| p.x.is_finite() && p.y.is_finite())
     }
 
     /// 行の間隔（ベースラインからベースラインまで）。

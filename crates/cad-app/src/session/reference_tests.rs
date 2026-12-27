@@ -70,6 +70,25 @@ fn a_slanted_line_is_made_level() {
     assert!(is_line(made[1], p(10.0, 0.0), p(60.0, 0.0)), "{made:?}");
 }
 
+/// 真横・真上を指したとき、計算の丸めの分のずれを、カーソルのそばの角度に出さない。
+#[test]
+fn a_level_rotation_reads_as_zero() {
+    let (mut s, mut doc) = drawing();
+    feed(&mut s, &mut doc, &["RO", "100.1,200.3"]);
+    let noise = 200.3 * f64::EPSILON;
+    for off in [-noise, 0.0, noise] {
+        for (to, shown) in [
+            (p(250.1, 200.3 + off), "回転角 0°"),
+            (p(100.1 + off, 350.3), "回転角 90°"),
+            (p(-49.9, 200.3 + off), "回転角 180°"),
+            (p(100.1 + off, 50.3), "回転角 -90°"),
+        ] {
+            s.set_cursor(Some(to));
+            assert_eq!(s.readout(Some(to), &doc).as_deref(), Some(shown), "{off:e}");
+        }
+    }
+}
+
 /// 元を残す `C` は、`R` の途中のどの段階でも打てる。
 #[test]
 fn the_original_can_be_kept_at_any_stage() {

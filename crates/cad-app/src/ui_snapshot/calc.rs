@@ -57,3 +57,20 @@ fn ui_snapshot_calc_panel() {
     h.run_steps(STEPS);
     shot(&mut h, "calc_e_panel_refused");
 }
+
+/// 動的入力がオフのときの、画面下の欄の答え。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn ui_snapshot_calc_without_dynamic_input() {
+    let mut h = harness();
+    h.key_press(egui::Key::F12);
+    h.run_steps(STEPS);
+    for text in ["L", "0,0", "1200-45*2"] {
+        type_text(&mut h, text);
+        if text != "1200-45*2" {
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(STEPS);
+    }
+    shot(&mut h, "calc_f_bottom_field");
+}

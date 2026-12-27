@@ -29,7 +29,8 @@ use cad_core::{DefinitionId, Entity, Geometry};
 use crate::cmdline::{coord, prompt};
 use crate::drafting::normalize_deg;
 use crate::editing::{EditSession, ENTER_COMMAND, EXIT_COMMAND};
-use crate::properties::fmt_short;
+use crate::properties::fmt_compact;
+use crate::unseen;
 
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
 
@@ -333,17 +334,6 @@ fn rotation_toward(origin: Point2, to: Point2) -> f64 {
     }
 }
 
-/// カーソルのそばに出す数値。桁が多ければ `1.500e300` の形にする（打ちかけの `1e300` を、数百桁の
-/// 文字にしない）。
-fn fmt_readout(v: f64) -> String {
-    let short = fmt_short(v);
-    if short.len() > 12 {
-        format!("{v:.3e}")
-    } else {
-        short
-    }
-}
-
 /// コンポーネントを配置する。
 ///
 /// 位置・回転角・倍率のどの段階でも、いま確定したら置かれる形を、仮の形で見せる（Issue #142）。
@@ -547,10 +537,10 @@ impl Tool for InsertTool {
                     // カーソルの向きは端数だらけなので、読める桁までにする。
                     normalize_deg((pointed * 10.0).round() / 10.0)
                 });
-                Some(format!("回転角 {}°", fmt_readout(degrees)))
+                Some(format!("回転角 {}°", fmt_compact(degrees)))
             }
             InsertState::Scale { .. } => {
-                Some(format!("倍率 {}", fmt_readout(ctx.typed.unwrap_or(1.0))))
+                Some(format!("倍率 {}", fmt_compact(ctx.typed.unwrap_or(1.0))))
             }
         }
     }
@@ -567,7 +557,8 @@ impl InsertTool {
     fn pick_definition(&mut self, ctx: &ToolCtx<'_>, name: &str) -> StepOutcome {
         let defs = ctx.doc.definitions();
         let picked = resolve_definition(defs, name).and_then(|def| {
-            match insert_refusal(defs, ctx.editing, def) {
+            let refusal = insert_refusal(defs, ctx.editing, def);
+            match refusal.or_else(|| unseen::empty_refusal(ctx.doc, def)) {
                 Some(reason) => Err(reason),
                 None => Ok(def),
             }

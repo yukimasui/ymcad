@@ -371,6 +371,78 @@ fn a_line_grazing_a_corner_never_leaves_an_empty_polyline() {
     assert!(refused > 300, "角で 1 回だけ切れた回数: {refused}");
 }
 
+/// 部屋の角をごくわずかにかすめる線は、角で 1 回切ったことになり、見えない切れ端を残さない。始点の角でも同じ。
+#[test]
+fn a_graze_too_small_to_see_cuts_once() {
+    for turn in 0..4 {
+        let mut corners = vec![
+            p(0.0, 0.0),
+            p(3600.0, 0.0),
+            p(3600.0, 2700.0),
+            p(0.0, 2700.0),
+        ];
+        corners.rotate_left(turn);
+        let room = Geometry::Polyline(Polyline::new(corners, true));
+        let graze = |by: f64| line(-100.0, 100.0 + by, 100.0 + by, -100.0);
+        let tiny = [graze(0.000_001), line(1800.0, -9.0, 1800.0, 9.0)];
+        let bottom = [p(900.0, 0.0)];
+        let made = trim(&room, edges(&tiny), &bottom).unwrap();
+        assert_eq!((made.kept.len(), made.removed.len()), (1, 1), "{turn}");
+        assert_eq!(length(&made.removed[0]), 1800.0, "{turn}");
+        // 角の両側を消しても、切れ端は残らない。
+        let sides = [p(900.0, 0.0), p(0.0, 900.0)];
+        let across = [
+            tiny[0].clone(),
+            tiny[1].clone(),
+            line(-9.0, 1800.0, 9.0, 1800.0),
+        ];
+        let made = trim(&room, edges(&across), &sides).unwrap();
+        assert_eq!(made.kept.len(), 1, "{turn} {:?}", made.kept);
+        assert_eq!(cut(&room, &tiny[..1], bottom[0]), Err(ONE_CROSSING));
+        // 目に見える大きさなら、角の切れ端も残る。
+        let seen = [graze(1.0), tiny[1].clone(), across[2].clone()];
+        let made = trim(&room, edges(&seen), &sides).unwrap();
+        assert_eq!(made.kept.len(), 2, "{turn}");
+    }
+}
+
+/// 片方の辺に対して急な線では、切り口の 1 つが角とちょうど同じ所になる。どちらの辺に対して急でも、切れ端は残らない。
+#[test]
+fn a_steep_graze_cuts_once_too() {
+    for (turn, is_upright, far) in [0, 1, 2, 3]
+        .into_iter()
+        .flat_map(|turn| [(turn, true), (turn, false)])
+        .flat_map(|(turn, up)| [0.000_000_1, 0.000_001, 0.000_01].map(|far| (turn, up, far)))
+    {
+        let mut corners = vec![
+            p(0.0, 0.0),
+            p(3600.0, 0.0),
+            p(3600.0, 2700.0),
+            p(0.0, 2700.0),
+        ];
+        corners.rotate_left(turn);
+        let room = Geometry::Polyline(Polyline::new(corners, true));
+        // 片方の辺とは角から `near`、もう片方とは `far` の所で交わる。
+        let near = 0.000_000_000_2;
+        let long = 100.0 / far;
+        let (a, b) = ((near * (1.0 + long), -100.0), (-near * long, 100.0 + far));
+        let graze = if is_upright {
+            line(a.0, a.1, b.0, b.1)
+        } else {
+            line(a.1, a.0, b.1, b.0)
+        };
+        let across = [
+            graze,
+            line(1800.0, -9.0, 1800.0, 9.0),
+            line(-9.0, 1800.0, 9.0, 1800.0),
+        ];
+        let sides = [p(900.0, 0.0), p(0.0, 900.0)];
+        let made = trim(&room, edges(&across), &sides).unwrap();
+        let what = format!("{turn} {is_upright} {far} {:?}", made.kept);
+        assert_eq!(made.kept.len(), 1, "{what}");
+    }
+}
+
 /// 始点と終点が重なった「開いた」ポリラインは、閉じた形と同じに切れる。1 回のクリックで全部は消えない。
 #[test]
 fn an_open_polyline_that_returns_to_its_start_is_a_ring() {

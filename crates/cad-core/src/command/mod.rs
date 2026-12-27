@@ -22,6 +22,7 @@ pub mod replace_geometry;
 pub mod replace_with_parts;
 mod rework;
 mod settings_ops;
+mod sharpen_corners;
 pub mod stack;
 pub mod stretch;
 pub mod transform;
@@ -30,15 +31,17 @@ pub use align::AlignEntities;
 pub use array::{ArrayEntities, Motion};
 pub use basic::{AddEntities, DeleteEntities};
 pub use component_ops::{
-    DefineComponent, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit, InsertInstance,
-    SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
+    DefineComponent, DefinitionContents, DeleteDefinition, EnterDefinitionEdit, ExitDefinitionEdit,
+    InsertInstance, SetBinding, SetDefinitionContents, SetDefinitionParams, SetInstanceOverride,
 };
 pub(crate) use edit_ctx::Created;
 pub use edit_ctx::EditCtx;
 pub use edit_geometry::{
     CornerEntities, CornerKind, CornerTarget, CutEdges, ExtendEntities, Picked, TrimEntities,
 };
-pub use follow::{dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined};
+pub use follow::{
+    dimensions_after, dimensions_on, reshaped_by, FollowDimensions, Redefined, Returned, Since,
+};
 pub use group_ops::{CreateGroup, ExplodeEntities, Ungroup};
 pub use join::JoinEntities;
 pub use layer_ops::{
@@ -51,6 +54,7 @@ pub use paste::PasteEntities;
 pub use replace_geometry::ReplaceGeometries;
 pub use replace_with_parts::ReplaceWithParts;
 pub use settings_ops::SetDrawingSettings;
+pub use sharpen_corners::SharpenCorners;
 pub(crate) use stack::Applied;
 pub use stack::UndoStack;
 pub use stretch::StretchEntities;
@@ -101,6 +105,12 @@ pub trait Command: std::fmt::Debug {
         Vec::new()
     }
 
+    /// 点の数が変わる図形の、前と同じ数の点を持つ形。実行した後に見る。[`FollowDimensions`] は点を番号で
+    /// 突き合わせるので、変えた後の形の代わりにこれと比べる。
+    fn compared(&self) -> Vec<(crate::entity::EntityId, crate::entity::Geometry)> {
+        Vec::new()
+    }
+
     /// **その場で回す・大きさを変える・裏返す**図形。測っている寸法は付いてこないので、置いていかれる寸法を
     /// 知らせるのに使う（[`dimensions_on`]）。
     fn turns(&self) -> Vec<crate::entity::EntityId> {
@@ -111,6 +121,12 @@ pub trait Command: std::fmt::Debug {
     /// [`Self::reshapes`] と同じように扱う。
     fn redefines(&self) -> Vec<Redefined> {
         Vec::new()
+    }
+
+    /// 外してあったコンポーネントの配置を図面に戻すなら、その配置と、寸法を合わせるのに比べる形。中身や
+    /// 式の値で配置の形が変わるので、[`FollowDimensions`] が寸法を合わせる。
+    fn returns(&self) -> Option<Returned<'_>> {
+        None
     }
 }
 
@@ -159,6 +175,10 @@ impl Command for MacroCommand {
 
     fn reshapes(&self) -> Vec<crate::entity::EntityId> {
         self.commands.iter().flat_map(|c| c.reshapes()).collect()
+    }
+
+    fn compared(&self) -> Vec<(crate::entity::EntityId, crate::entity::Geometry)> {
+        self.commands.iter().flat_map(|c| c.compared()).collect()
     }
 
     fn turns(&self) -> Vec<crate::entity::EntityId> {

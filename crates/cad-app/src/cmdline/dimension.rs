@@ -17,6 +17,7 @@ use cad_core::geom::{Point2, Vec2};
 
 use super::calc::{self, Typed};
 use super::coord;
+use crate::properties::{fmt_fixed, fmt_num};
 
 /// 寸法入力の欄。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,7 +65,8 @@ pub enum DimKind {
     /// 「半径」の 1 欄だけ（円の四分点のグリップ。Issue #30 段階 2）。角度は半径に意味が無いので
     /// 出さず、`Tab` でも移らない（`Tab` は半径を固定するだけ）。
     Radius,
-    /// 「距離」の 1 欄だけ（OFFSET）。点ではなく値だけを決める（`Tool::takes_distance`）。
+    /// 「距離」の 1 欄だけ。OFFSET など、点ではなく値だけを決める段階（`Tool::takes_distance`）と、決まった向きに
+    /// だけ動く点（`Tool::moves_along`）。
     Distance,
     /// 「高さ」の 1 欄だけ（傾いた矩形）。[`Self::Distance`] と同じく、値だけを決める。
     Rise,
@@ -171,6 +173,17 @@ impl DimKind {
         locks: DimValues,
     ) -> Result<Point2, DimError> {
         self.resolve(base, Some(cursor), locks)
+    }
+
+    /// 点を決められなかった理由の文。辺から測る「距離」では、辺に沿って動かしても向きは決まらない。
+    #[must_use]
+    pub fn explain(self, why: DimError) -> &'static str {
+        match (self, why) {
+            (Self::Distance, DimError::NoDirection) => {
+                "向きが決まりません。カーソルを作図領域の上で辺から離してください"
+            }
+            _ => why.message(),
+        }
     }
 
     /// ラバーバンドの先。[`Self::constrain`] と同じ点で、決まらないときは基点に縮める。
@@ -331,6 +344,10 @@ pub enum DimError {
     /// 幅か高さの片方が無く、カーソルの位置も無い。
     NoCorner,
 }
+
+/// カーソルが作図領域の上に無くて断るときの文に、必ず入れる言葉。断った数字を欄に残すかを、これで見分ける
+/// （[`CommandLine::lacks_cursor`](super::CommandLine::lacks_cursor)）。
+pub const NEEDS_CURSOR: &str = "カーソルを作図領域の上";
 
 impl DimError {
     /// コマンドラインに出す文。
@@ -523,13 +540,13 @@ pub fn live(base: Point2, cursor: Point2) -> Live {
 /// 長さの表示（小数 4 桁。ステータスバーの座標と揃える）。
 #[must_use]
 pub fn format_length(length: f64) -> String {
-    format!("{length:.4}")
+    fmt_num(length)
 }
 
 /// 角度の表示（小数 2 桁）。ごくわずかに下がる右向きの線は、丸めると 360 になる。それは 0 と書く。
 #[must_use]
 pub fn format_angle(angle_deg: f64) -> String {
-    let text = format!("{angle_deg:.2}");
+    let text = fmt_fixed(angle_deg, 2);
     let text = if text == "360.00" { "0.00" } else { &text };
     format!("{text}°")
 }
@@ -896,12 +913,35 @@ mod tests {
         assert_eq!(live(BASE, BASE).angle_deg, None, "長さ 0 では向きが無い");
     }
 
+    /// カーソルが無くて断る文は、どれも [`NEEDS_CURSOR`] を含む。含まないと、断った数字が欄に残らない。
+    #[test]
+    fn refusals_for_want_of_a_cursor_say_so() {
+        for (kind, why) in [
+            (DimKind::LengthAngle, DimError::NoDirection),
+            (DimKind::Distance, DimError::NoDirection),
+            (DimKind::WidthHeight, DimError::NoCorner),
+        ] {
+            let text = kind.explain(why);
+            assert!(text.contains(NEEDS_CURSOR), "{kind:?}: {text}");
+        }
+        for why in [
+            DimError::BadLength,
+            DimError::BadAngle,
+            DimError::BadSize,
+            DimError::BehindAngle,
+        ] {
+            assert!(!why.message().contains(NEEDS_CURSOR), "{why:?}");
+        }
+    }
+
     #[test]
     fn formats_follow_the_status_bar() {
         assert_eq!(format_length(100.0), "100.0000");
         assert_eq!(format_angle(90.0), "90.00°");
         assert_eq!(format_angle(359.999), "0.00°");
         assert_eq!(format_angle(359.99), "359.99°");
+        assert_eq!(format_angle(-0.001), "0.00°");
+        assert_eq!(format_length(-0.0), "0.0000");
         assert_eq!(
             DimKind::LengthAngle.describe(locks(Some(100.0), Some(90.0))),
             "長さ 100.0000 角度 90.00°"

@@ -63,12 +63,25 @@ pub(super) const COARSE_SAG: f64 = 0.04;
 ///
 /// 初めて呼んだときに、全部の字をまとめて間引く。
 pub(super) fn coarse_glyph(c: char) -> Glyph {
-    static COARSE: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
     if is_invisible(c) {
         return NOTHING;
     }
+    coarse().find(c).unwrap_or(TOFU)
+}
+
+/// 間引いた字形。初めて呼んだときに作る（リリースビルドで 25〜50 ミリ秒）。
+fn coarse() -> Font {
+    static COARSE: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
     let (index, data) = COARSE.get_or_init(|| BUILTIN.thinned(COARSE_SAG));
-    Font { index, data }.find(c).unwrap_or(TOFU)
+    Font { index, data }
+}
+
+/// 小さく描くときの字形を、先に作っておく。
+///
+/// 作らなくても、初めて要るときに作られる。その 1 回だけ画面が引っ掛かるので、画面のあるアプリは、起動の後に
+/// 別のスレッドで呼んでおく。
+pub fn prepare_small_glyphs() {
+    coarse();
 }
 
 /// 文字 `c` を豆腐にせずに出せるか。

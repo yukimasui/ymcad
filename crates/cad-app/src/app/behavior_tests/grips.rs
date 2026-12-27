@@ -8,14 +8,17 @@ use std::time::{Duration, Instant};
 
 use cad_core::command::AddEntities;
 use cad_core::geom::tolerance::eq_len;
-use cad_core::geom::{Line, Point2, Polyline};
-use cad_core::{Entity, EntityId, Geometry, LayerId};
+use cad_core::geom::{Line, Point2, PolyVertex, Polyline};
+use cad_core::{DimShape, DimStyle, Dimension, Entity, EntityId, Geometry, LayerId};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
 
+use super::dim_command::preview;
+use super::insert_ghost::texts;
+use super::redo_ids::errors;
 use super::{
-    app, app_with_dynamic, click, frame, hover, key_with, preedit, press, settle, type_text,
-    CadApp, P1,
+    app, app_with_dynamic, click, frame, hover, input_rect, key_with, preedit, press, settle,
+    type_text, CadApp, P1,
 };
 use crate::grips::Handle;
 use crate::layer_panel::{MOVE_BUSY_NOTE, MOVE_GRIP_NOTE};
@@ -199,6 +202,37 @@ fn escape_releases_locks_then_the_grip_then_the_selection() {
 
 // ---- ドラッグ ------------------------------------------------------------------
 
+/// つまみを引いている途中の「元に戻す」は、掴むのだけをやめる。前の作業は残り、離しても何も起きない。
+/// 次の 1 回からは、いつもどおり。
+#[test]
+fn undo_while_dragging_a_grip_only_lets_go() {
+    use super::basic_keys::ctrl_z;
+    use super::context_menu::button;
+    use super::redo_ids::run;
+    for undo in [ctrl_z, |h: &mut Harness<'_, CadApp>| run(h, "U")] {
+        let (mut h, id) = selected_line();
+        let revision = h.state().doc.revision();
+        let from = screen(&h, p(200.0, 100.0));
+        let to = screen(&h, p(120.0, 160.0));
+        let primary = egui::PointerButton::Primary;
+        let moved = egui::Event::PointerMoved;
+        frame(&mut h, [moved(from), button(from, primary, true)]);
+        for t in [0.5_f32, 1.0] {
+            frame(&mut h, [moved(from.lerp(to, t))]);
+        }
+        assert!(gripping(&h), "前提");
+        undo(&mut h);
+        assert!(!gripping(&h));
+        frame(&mut h, [moved(from), button(from, primary, false)]);
+        settle(&mut h);
+        assert!(!gripping(&h), "離しても掴まない");
+        assert_eq!(h.state().doc.revision(), revision, "図面は戻さない");
+        assert_eq!(h.state().session.selection.to_vec(), vec![id]);
+        ctrl_z(&mut h);
+        assert!(h.state().doc.entities().is_empty(), "次は 1 手戻る");
+    }
+}
+
 /// グリップの上で押してドラッグしても矩形選択にならず、離した時点で掴んだ状態。確定は次のクリック
 /// （ユーザー判断 2）。ドラッグの矩形に掛かる別の線分は選ばれない。
 #[test]
@@ -323,7 +357,7 @@ fn selecting_ten_thousand_entities_shows_no_grips_and_says_so() {
     );
     settle(&mut h);
     assert_eq!(h.state().session.selection.len(), 10_000, "前提: 全選択");
-    assert!(h.state().session.grips_suppressed());
+    assert!(h.state().session.grips_suppressed(&h.state().doc));
     assert!(h.state().session.grips(&h.state().doc, 1.0).is_empty());
     assert!(
         h.query_by_label_contains("グリップなし").is_some(),
@@ -499,12 +533,159 @@ fn dragging_a_corner_of_four_lines_moves_both_lines() {
     assert_pt(line_of(&h, ids[1]).a, p(200.0, 100.0), "Undo 1 回で戻る");
 }
 
-/// 角丸の矩形の辺を掴むと、角の円弧がゆがむことと、幅を変える方法を 1 行だけ添える。
-/// ふつうの矩形の辺と、角丸の矩形の頂点では出さない。
+/// 角丸の矩形の辺を引くと、角の形はそのままで幅が変わる。測っている寸法も付いてくる。角どうしがぶつかる
+/// 所までは縮められない。
 #[test]
-fn holding_an_edge_beside_an_arc_says_how_to_change_the_width() {
+fn moving_an_edge_of_a_rounded_rectangle_keeps_its_corners() {
+    let rounded = |right| {
+        let shape = Polyline::rounded_rectangle(p(100.0, 100.0), p(right, 160.0), 10.0);
+        Geometry::Polyline(shape.expect("丸められる"))
+    };
+    let dim = |shape| Geometry::Dimension(Box::new(Dimension::new(shape, DimStyle::default())));
+    let mut h = app();
+    hover(&mut h, P1);
+    let id = add_geom(&mut h, rounded(200.0));
+    let width = add_geom(
+        &mut h,
+        dim(DimShape::Linear {
+            a: p(100.0, 160.0),
+            b: p(200.0, 160.0),
+            angle: None,
+            line_at: p(100.0, 200.0),
+        }),
+    );
+    let radius = add_geom(
+        &mut h,
+        dim(DimShape::Radius {
+            center: p(190.0, 110.0),
+            on: p(200.0, 110.0),
+        }),
+    );
+    h.state_mut().session.selection.insert(id);
+    settle(&mut h);
+    let value = |h: &Harness<'_, CadApp>, id| match geom_of(h, id) {
+        Geometry::Dimension(d) => d.value_text(),
+        other => panic!("寸法: {other:?}"),
+    };
+
+    let edge = screen(&h, p(200.0, 130.0));
+    click(&mut h, edge);
+    assert!(gripping(&h));
+    let inside = screen(&h, p(110.0, 130.0));
+    hover(&mut h, inside);
+    let told = "角の円弧どうしがぶつかるか、となりの辺が無くなります";
+    let shown = |h: &Harness<'_, CadApp>| {
+        let mut painted = texts(h).into_iter();
+        painted.any(|(text, _)| text == told)
+    };
+    assert!(preview(&h).is_empty() && shown(&h), "押す前に理由が出る");
+    let wide = screen(&h, p(150.0, 130.0));
+    hover(&mut h, wide);
+    assert!(!preview(&h).is_empty() && !shown(&h));
+    hover(&mut h, inside);
+    click(&mut h, inside);
+    assert!(gripping(&h), "角どうしがぶつかる所では決まらない");
+    assert_eq!(geom_of(&h, id), rounded(200.0));
+    type_text(&mut h, "@50,0");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(geom_of(&h, id), rounded(250.0));
+    assert_eq!(
+        (value(&h, width).as_str(), value(&h, radius).as_str()),
+        ("150", "R10")
+    );
+}
+
+/// 角丸の辺は斜めに引いても垂直にだけ動き、仮の形・欄の値・クリックした結果がそろう。欄は「距離」の 1 つ。
+/// 直交・極は効かない。打った距離は、カーソルのある側へ。
+#[test]
+fn a_rounded_edge_moves_only_squarely() {
+    let rounded = |right| {
+        let shape = Polyline::rounded_rectangle(p(100.0, 100.0), p(right, 160.0), 10.0);
+        Geometry::Polyline(shape.expect("丸められる"))
+    };
+    let assert_shape = |actual: &[Geometry], right: f64, what: &str| {
+        let [Geometry::Polyline(actual)] = actual else {
+            panic!("{what}: {actual:?}");
+        };
+        let Geometry::Polyline(wanted) = rounded(right) else {
+            unreachable!()
+        };
+        assert_eq!(actual.vertices.len(), wanted.vertices.len(), "{what}");
+        for (a, b) in actual.vertices.iter().zip(&wanted.vertices) {
+            assert_pt(a.point, b.point, what);
+            assert!(eq_len(a.bulge, b.bulge), "{what}");
+        }
+    };
+    for dynamic in [true, false] {
+        for mode in [None, Some(egui::Key::F8), Some(egui::Key::F10)] {
+            let what = format!("動的入力 {dynamic} {mode:?}");
+            let mut h = app_with_dynamic(dynamic);
+            hover(&mut h, P1);
+            let id = add_geom(&mut h, rounded(200.0));
+            h.state_mut().session.selection.insert(id);
+            settle(&mut h);
+            if let Some(key) = mode {
+                press(&mut h, key);
+            }
+            let edge = screen(&h, p(200.0, 130.0));
+            click(&mut h, edge);
+            let aside = screen(&h, p(230.0, 141.0));
+            hover(&mut h, aside);
+            let at = cursor(&h);
+            assert!(eq_len(at.y, 130.0) && (at.x - 230.0).abs() < 1.0, "{what}");
+            assert_shape(&preview(&h), at.x, &what);
+            assert_eq!(h.query_by_label("距離").is_some(), dynamic, "{what}");
+            assert!(h.query_by_label("角度").is_none(), "{what}");
+            click(&mut h, aside);
+            assert_shape(&[geom_of(&h, id)], at.x, &what);
+
+            type_text(&mut h, "U");
+            press(&mut h, egui::Key::Enter);
+            let edge = screen(&h, p(200.0, 130.0));
+            click(&mut h, edge);
+            let inside = screen(&h, p(180.0, 150.0));
+            hover(&mut h, inside);
+            type_text(&mut h, "15");
+            assert_shape(&preview(&h), 185.0, &what);
+            press(&mut h, egui::Key::Enter);
+            assert_shape(&[geom_of(&h, id)], 185.0, &what);
+        }
+    }
+}
+
+/// カーソルを辺に沿って動かしただけで距離を打つと、どちらへ離せばよいかを言って断る。クリックでも同じ。
+#[test]
+fn a_distance_without_a_side_asks_to_leave_the_edge() {
     let (a, b) = (p(100.0, 100.0), p(200.0, 160.0));
-    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    let shape = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    for dynamic in [true, false] {
+        let mut h = app_with_dynamic(dynamic);
+        hover(&mut h, P1);
+        let id = add_geom(&mut h, Geometry::Polyline(shape.clone()));
+        h.state_mut().session.selection.insert(id);
+        settle(&mut h);
+        let edge = screen(&h, p(200.0, 130.0));
+        click(&mut h, edge);
+        assert!(gripping(&h), "前提");
+        // 辺の端に吸い付いて、ちょうど辺の線の上。
+        let along = screen(&h, p(200.0, 150.0));
+        hover(&mut h, along);
+        let told = "向きが決まりません。カーソルを作図領域の上で辺から離してください";
+        type_text(&mut h, "15");
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(errors(&h), [told], "動的入力 {dynamic}");
+        if dynamic {
+            type_text(&mut h, "15");
+            click(&mut h, along);
+            assert_eq!(errors(&h), [told; 2]);
+        }
+        assert!(gripping(&h));
+    }
+}
+
+/// 動かすと隣の円弧の形も変わる辺（長円）を掴んだときだけ、そう断る。
+#[test]
+fn holding_an_edge_that_bends_an_arc_says_so() {
     let cautions = |shape: Polyline, at: Point2| {
         let mut h = app();
         hover(&mut h, P1);
@@ -518,11 +699,18 @@ fn holding_an_edge_beside_an_arc_says_how_to_change_the_width() {
         let lines = h.state().session.cmdline.history();
         lines.filter(|l| l.text == EDGE_BESIDE_AN_ARC).count()
     };
-    assert_eq!(cautions(rounded.clone(), p(200.0, 130.0)), 1, "右の辺");
-    assert_eq!(cautions(rounded.clone(), p(150.0, 100.0)), 1, "最初の辺");
-    assert_eq!(cautions(rounded, p(200.0, 110.0)), 0, "頂点");
-    let sharp = Polyline::rectangle(a, b);
-    assert_eq!(cautions(sharp, p(200.0, 130.0)), 0, "ふつうの矩形");
+    let slot = [
+        PolyVertex::from(p(100.0, 100.0)),
+        PolyVertex::new(p(200.0, 100.0), 1.0),
+        PolyVertex::from(p(200.0, 160.0)),
+        PolyVertex::new(p(100.0, 160.0), 1.0),
+    ];
+    let slot = Polyline::with_bulges(slot.to_vec(), true);
+    assert_eq!(cautions(slot.clone(), p(150.0, 100.0)), 1, "長円の辺");
+    assert_eq!(cautions(slot, p(200.0, 100.0)), 0, "頂点");
+    let (a, b) = (p(100.0, 100.0), p(200.0, 160.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    assert_eq!(cautions(rounded, p(200.0, 130.0)), 0, "角丸の矩形");
 }
 
 /// ポリラインの矩形の右の辺の中点を掴んで右へ動かすと、矩形の幅が変わる（頂点の数は 4 のまま）。
@@ -626,6 +814,33 @@ fn a_quadrant_shows_only_a_radius_field() {
     assert!(h.query_by_label("半径").is_none());
 }
 
+/// 「半径」の 1 欄のとき、変換を始めても、確定しても、入力欄は動かない（IME の候補の窓が跳ねない）。
+#[test]
+fn composing_does_not_move_the_radius_field() {
+    let mut h = app_with_dynamic(true);
+    hover(&mut h, P1);
+    let circle = cad_core::geom::Circle::new(p(150.0, 150.0), 40.0);
+    add_geom(&mut h, Geometry::Circle(circle));
+    let on_circle = screen(&h, p(150.0, 190.0));
+    click(&mut h, on_circle);
+    let quadrant = screen(&h, p(190.0, 150.0));
+    click(&mut h, quadrant);
+    let somewhere = screen(&h, p(210.0, 170.0));
+    hover(&mut h, somewhere);
+    let radius = |h: &Harness<'_, CadApp>| h.query_by_label("半径").map(|n| n.rect());
+    let (label, field) = (radius(&h), input_rect(&h));
+    assert!(gripping(&h) && label.is_some(), "前提: 半径の 1 欄");
+    for text in ["に", "にほ"] {
+        frame(&mut h, [preedit(text)]);
+        assert_eq!((radius(&h), input_rect(&h)), (label, field), "{text}");
+        settle(&mut h);
+        assert_eq!((radius(&h), input_rect(&h)), (label, field), "{text}");
+    }
+    frame(&mut h, [preedit("")]);
+    settle(&mut h);
+    assert_eq!((radius(&h), input_rect(&h)), (label, field), "取り消した後");
+}
+
 /// 掴んでいる間のプロンプトは「空の Enter・Esc で取り消し」。
 #[test]
 fn the_grip_prompt_says_an_empty_enter_cancels() {
@@ -669,7 +884,7 @@ fn the_no_grips_status_item_explains_why() {
         .expect("ステータスバーで知らせる")
         .rect()
         .center();
-    let tip = "グリップは選択が 100 個以下のときだけ出ます";
+    let tip = "グリップは選択が 100 個以下のときだけ出ます（グループは 1 個と数えます）";
     assert!(h.query_by_label(tip).is_none(), "前提: 乗せる前は出ない");
     hover(&mut h, item);
     h.run_steps(4);

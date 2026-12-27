@@ -35,7 +35,7 @@ fn click_value(h: &mut Harness<'_, CadApp>, n: usize) {
     click(h, at.center());
 }
 
-fn click_quick(h: &mut Harness<'_, CadApp>, name: &str) {
+pub(super) fn click_quick(h: &mut Harness<'_, CadApp>, name: &str) {
     let buttons = &h.state().ribbon.probe().buttons;
     let at = buttons.iter().find(|b| b.name == name).expect(name).rect;
     click(h, at.center());

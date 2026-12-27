@@ -10,11 +10,14 @@ use super::*;
 use crate::cmdline::LineKind;
 use crate::properties::fmt_num;
 use crate::properties_edit::{
-    CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE, ZERO_SWEEP,
+    has_arcs, ARCS_STAY, CLOSING_ARC_LOST, LENGTH_NOT_POSITIVE, NOT_A_NUMBER, NOT_FINITE,
+    ZERO_SWEEP,
 };
 use crate::properties_panel::{BOUND_NOTE, STALE_NOTE};
+use crate::properties_text::MIXED;
 use cad_core::command::AddEntities;
-use cad_core::geom::{Arc, Circle, Polyline};
+use cad_core::geom::{Arc, Circle, PolyVertex, Polyline};
+use cad_core::{DimShape, DimStyle, Dimension};
 
 /// 行の項目名 `label` と同じ高さにある、数値の欄の矩形（ボタン表示でも入力中でも）。
 fn field_rect(h: &Harness<'_, CadApp>, label: &str) -> egui::Rect {
@@ -195,6 +198,113 @@ fn dragging_shows_a_preview_and_commits_once_on_release() {
     type_text(&mut h, "U");
     press(&mut h, egui::Key::Enter);
     assert_eq!(line_of(&h, id), before, "U 1 回で戻る");
+}
+
+/// 引いている途中の `Esc` は取り消し。離しても値は入らない。選択は残り、次の `Esc` で外れる。
+#[test]
+fn escape_while_dragging_changes_nothing() {
+    for dynamic in [true, false] {
+        let (mut h, id) = one_line();
+        if h.state().session.cmdline.frame_is_dynamic() != dynamic {
+            press(&mut h, egui::Key::F12);
+        }
+        let before = line_of(&h, id);
+        let depth = undo_depth(&h);
+        let at = drag_field(&mut h, "長さ", 10.0, 6);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before, "動的入力 {dynamic}");
+        assert_eq!(undo_depth(&h), depth);
+        assert!(h.state().properties_panel.drag_preview().is_empty());
+        assert!(h.state().session.selection.contains(id), "選択は残る");
+        // 押しただけで、まだ動かしていないときも同じ。すぐ引き直せる。
+        let at = drag_field(&mut h, "長さ", 0.0, 2);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert!(h.state().session.selection.contains(id), "選択は残る");
+        let at = drag_field(&mut h, "長さ", 10.0, 6);
+        release(&mut h, at);
+        assert_ne!(line_of(&h, id), before, "引き直せる");
+        press(&mut h, egui::Key::Escape);
+        assert!(
+            h.state().session.selection.is_empty(),
+            "引いていなければ外す"
+        );
+    }
+}
+
+/// 引いている途中の「元に戻す」は、引いた分だけを捨てる。図面は戻さず、離しても値は入らない。次の 1 回からは、
+/// いつもどおり。
+#[test]
+fn undo_while_dragging_only_drops_the_drag() {
+    use super::super::basic_keys::ctrl_z;
+    use super::super::redo_ids::run;
+    for undo in [ctrl_z, |h: &mut Harness<'_, CadApp>| run(h, "U")] {
+        for dynamic in [true, false] {
+            let (mut h, id) = one_line();
+            if h.state().session.cmdline.frame_is_dynamic() != dynamic {
+                press(&mut h, egui::Key::F12);
+            }
+            let (before, depth) = (line_of(&h, id), undo_depth(&h));
+            let shown = field_value(&h, "長さ");
+            let at = drag_field(&mut h, "長さ", 10.0, 6);
+            assert!(
+                !h.state().properties_panel.drag_preview().is_empty(),
+                "前提"
+            );
+            undo(&mut h);
+            let at = at + egui::vec2(20.0, 0.0);
+            frame(&mut h, [egui::Event::PointerMoved(at)]);
+            assert!(h.state().properties_panel.drag_preview().is_empty());
+            assert_eq!(field_value(&h, "長さ"), shown, "動的入力 {dynamic}");
+            release(&mut h, at);
+            assert_eq!(line_of(&h, id), before, "動的入力 {dynamic}");
+            assert_eq!(undo_depth(&h), depth, "動的入力 {dynamic}");
+            assert!(h.state().session.selection.contains(id), "選択は残る");
+            ctrl_z(&mut h);
+            assert_eq!(undo_depth(&h), depth - 1, "次は 1 手戻る");
+        }
+    }
+}
+
+/// 欄を押したままパネルを閉じても、たたんでも、その後の `Esc` は効く。
+#[test]
+fn escape_works_after_the_panel_is_put_away_while_pulling() {
+    use crate::side_column::Part;
+    let away: [fn(&mut CadApp); 2] = [
+        |app| app.toggle_panel(Part::Properties),
+        |app| app.set_folded(Part::Properties, true),
+    ];
+    for put in away {
+        let (mut h, id) = one_line();
+        let before = line_of(&h, id);
+        let at = drag_field(&mut h, "長さ", 10.0, 3);
+        put(h.state_mut());
+        settle(&mut h);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before);
+        press(&mut h, egui::Key::Escape);
+        assert!(h.state().session.selection.is_empty(), "選択を外す");
+        super::super::redo_ids::run(&mut h, "LINE");
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.state().session.has_active_tool(), "コマンドをやめる");
+    }
+}
+
+/// 打ちかけの値がある欄の中や、別の欄の上でボタンを押したままでも、`Esc` は打ちかけの値の取り消し。
+#[test]
+fn escape_drops_the_typed_value_while_the_button_is_held() {
+    for held in ["長さ", "角度"] {
+        let (mut h, id) = one_line();
+        let before = line_of(&h, id);
+        click_field(&mut h, "長さ");
+        type_text(&mut h, "777");
+        settle(&mut h);
+        let at = drag_field(&mut h, held, 0.0, 0);
+        press(&mut h, egui::Key::Escape);
+        release(&mut h, at);
+        assert_eq!(line_of(&h, id), before, "{held}");
+    }
 }
 
 /// 表示を触っただけ・Enter を押しただけでは確定しない（表示は丸めた値なので、そのまま
@@ -740,6 +850,183 @@ fn closing_a_polyline_is_one_click_and_one_undo() {
             .is_none(),
         "頂点 2 つでは閉じられないので表示だけ"
     );
+}
+
+/// 角丸の矩形は、角の半径を 1 つの欄でまとめて変えられる。大きすぎる半径は理由を言って断る。
+#[test]
+fn the_corners_of_a_rounded_rectangle_change_together() {
+    let (a, b) = (Point2::new(0.0, 10.0), Point2::new(100.0, 70.0));
+    let rounded = |radius| {
+        let shape = Polyline::rounded_rectangle(a, b, radius).expect("丸められる");
+        Geometry::Polyline(shape)
+    };
+    let (mut h, id) = one_geometry(rounded(10.0));
+    let depth = undo_depth(&h);
+    assert_eq!(field_value(&h, "角の半径"), "10.0000");
+    enter_value(&mut h, "角の半径", "16");
+    assert_eq!(geom_of(&h, id), rounded(16.0));
+    assert_eq!(undo_depth(&h), depth + 1);
+
+    enter_value(&mut h, "角の半径", "30");
+    assert_eq!(geom_of(&h, id), rounded(16.0));
+    let reason = h.state().properties_panel.reason().expect("断る");
+    assert!(reason.contains("30 より小さい"), "{reason}");
+    enter_value(&mut h, "角の半径", "-1");
+    assert_eq!(geom_of(&h, id), rounded(16.0));
+    let reason = h.state().properties_panel.reason().expect("断る");
+    assert!(reason.contains("0 で角丸なし"), "{reason}");
+
+    // 角の無い矩形には、欄が無い。
+    let (h, _) = one_geometry(Geometry::Polyline(Polyline::rectangle(a, b)));
+    assert!(!editable(&h, "角の半径"));
+}
+
+/// 角の半径を 0 にすると、全部の角が元の尖った角に戻る。測っている寸法も付いてきて、取り消しは 1 手。
+#[test]
+fn a_corner_radius_of_zero_makes_the_corners_sharp() {
+    let (a, b) = (Point2::new(0.0, 0.0), Point2::new(100.0, 60.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    let length = |a: (f64, f64), b: (f64, f64)| {
+        let shape = DimShape::Linear {
+            a: Point2::new(a.0, a.1),
+            b: Point2::new(b.0, b.1),
+            angle: None,
+            line_at: Point2::new(a.0, a.1 - 20.0),
+        };
+        let dim = Dimension::new(shape, DimStyle::default());
+        Entity::new(Geometry::Dimension(Box::new(dim)), LayerId::ZERO)
+    };
+    let (mut h, id) = one_geometry(Geometry::Polyline(rounded));
+    // 弧の端どうしと、元の角どうしを測る寸法。
+    let dims = vec![
+        length((10.0, 0.0), (90.0, 0.0)),
+        length((0.0, 60.0), (100.0, 60.0)),
+    ];
+    external(&mut h, Box::new(AddEntities::many("TEST", dims)));
+    let ids: Vec<EntityId> = h.state().doc.entities().ids().collect();
+    let before: Vec<Geometry> = ids.iter().map(|id| geom_of(&h, *id)).collect();
+    let depth = undo_depth(&h);
+    enter_value(&mut h, "角の半径", "0");
+
+    let Geometry::Polyline(p) = geom_of(&h, id) else {
+        panic!("ポリライン");
+    };
+    assert!(p.vertices.len() == 4 && p.closed, "{p:?}");
+    assert!(!has_arcs(&geom_of(&h, id)));
+    for corner in [a, b, Point2::new(a.x, b.y), Point2::new(b.x, a.y)] {
+        assert!(p.points().any(|v| v.eq_tol(corner)), "{p:?}");
+    }
+    let labels = ids.iter().filter_map(|id| match geom_of(&h, *id) {
+        Geometry::Dimension(d) => Some(d.label()),
+        _ => None,
+    });
+    assert_eq!(labels.collect::<Vec<_>>(), ["100", "100"]);
+    assert!(!editable(&h, "角の半径"), "角が無くなったので欄も無い");
+    assert_eq!(undo_depth(&h), depth + 1);
+    let told = lines_of(&h, LineKind::Warning);
+    assert!(!told.iter().any(|t| t.contains("残っています")), "{told:?}");
+    press_with(&mut h, egui::Key::Z, CTRL);
+    let now: Vec<Geometry> = ids.iter().map(|id| geom_of(&h, *id)).collect();
+    assert_eq!(now, before);
+}
+
+/// 角の丸みを測っていた半径の寸法は、行き先が無い。動かさずに、付いてこなかったと知らせる。
+#[test]
+fn a_radius_dimension_is_left_when_its_corner_becomes_sharp() {
+    let (a, b) = (Point2::new(0.0, 0.0), Point2::new(100.0, 60.0));
+    let rounded = Polyline::rounded_rectangle(a, b, 10.0).expect("丸められる");
+    let radius = DimShape::Radius {
+        center: Point2::new(90.0, 50.0),
+        on: Point2::new(100.0, 50.0),
+    };
+    let radius = Dimension::new(radius, DimStyle::default());
+    let radius = Geometry::Dimension(Box::new(radius));
+    let (mut h, id) = one_geometry(Geometry::Polyline(rounded));
+    let dim = Entity::new(radius.clone(), LayerId::ZERO);
+    external(&mut h, Box::new(AddEntities::one("TEST", dim)));
+    enter_value(&mut h, "角の半径", "0");
+    assert!(!has_arcs(&geom_of(&h, id)));
+    let dim = h.state().doc.entities().ids().last().expect("寸法");
+    assert_eq!(geom_of(&h, dim), radius);
+    let told = lines_of(&h, LineKind::Warning);
+    assert!(
+        told.iter()
+            .any(|t| t.contains("寸法 1 つは付いてきていません")),
+        "{told:?}"
+    );
+}
+
+/// 長円の端のような円弧と、とても鋭い角の丸みは残り、そう知らせる。
+#[test]
+fn arcs_that_are_not_corners_are_told_about() {
+    let v = |x, y, bulge| PolyVertex::new(Point2::new(x, y), bulge);
+    let slot_end = vec![
+        v(0.0, 0.0, 0.0),
+        v(90.0, 0.0, std::f64::consts::FRAC_PI_8.tan()),
+        v(100.0, 10.0, 0.0),
+        v(100.0, 60.0, 1.0),
+        v(80.0, 60.0, 0.0),
+        v(80.0, 30.0, 0.0),
+        v(0.0, 30.0, 0.0),
+    ];
+    // 直角の角と、内角 20 度の角を、どちらも半径 5 で丸めた三角形。
+    let (sin, cos) = 20_f64.to_radians().sin_cos();
+    let (height, reach) = (100.0 * sin / cos, 5.0 / 10_f64.to_radians().tan());
+    let sharp = vec![
+        v(reach * cos, reach * sin, 40_f64.to_radians().tan()),
+        v(reach, 0.0, 0.0),
+        v(95.0, 0.0, std::f64::consts::FRAC_PI_8.tan()),
+        v(100.0, 5.0, 0.0),
+        v(100.0, height, 0.0),
+    ];
+    for vertices in [slot_end, sharp] {
+        let count = vertices.len();
+        let shape = Polyline::with_bulges(vertices, true);
+        let (mut h, id) = one_geometry(Geometry::Polyline(shape));
+        enter_value(&mut h, "角の半径", "0");
+        let Geometry::Polyline(p) = geom_of(&h, id) else {
+            panic!("ポリライン");
+        };
+        assert_eq!(p.vertices.len(), count - 1);
+        assert!(has_arcs(&geom_of(&h, id)));
+        let told = lines_of(&h, LineKind::Warning);
+        assert_eq!(told, [ARCS_STAY]);
+        assert!(told[0].contains("長円の端") && told[0].contains("鋭い角"));
+    }
+}
+
+/// 半径が違えば「（複数）」。触っただけでは変わらず、打つとそろう。
+#[test]
+fn uneven_corners_say_so_and_can_be_made_even() {
+    let round = |low: f64, high: f64| {
+        let quarter = std::f64::consts::FRAC_PI_8.tan();
+        let v = |x, y, bulge| PolyVertex::new(Point2::new(x, y), bulge);
+        let vertices = vec![
+            v(0.0, 0.0, 0.0),
+            v(100.0 - low, 0.0, quarter),
+            v(100.0, low, 0.0),
+            v(100.0, 60.0 - high, quarter),
+            v(100.0 - high, 60.0, 0.0),
+            v(0.0, 60.0, 0.0),
+        ];
+        Geometry::Polyline(Polyline::with_bulges(vertices, true))
+    };
+    let (mut h, id) = one_geometry(round(10.0, 20.0));
+    let depth = undo_depth(&h);
+    assert_eq!(field_value(&h, "角の半径"), MIXED);
+    click_field(&mut h, "角の半径");
+    press(&mut h, egui::Key::Enter);
+    let at = drag_field(&mut h, "角の半径", 10.0, 3);
+    release(&mut h, at);
+    assert_eq!(undo_depth(&h), depth);
+    enter_value(&mut h, "角の半径", "15");
+    let (Geometry::Polyline(now), Geometry::Polyline(even)) = (geom_of(&h, id), round(15.0, 15.0))
+    else {
+        panic!("ポリライン");
+    };
+    let mut pairs = now.points().zip(even.points());
+    assert!(pairs.all(|(a, b)| a.eq_tol(b)), "{now:?}");
+    assert_eq!(field_value(&h, "角の半径"), "15.0000");
 }
 
 /// 「閉じ」を外すと先頭へ戻る円弧の区間が無くなるときは、そう断る（閉じ直しても直線になる）。

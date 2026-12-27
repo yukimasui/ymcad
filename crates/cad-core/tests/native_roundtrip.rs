@@ -580,19 +580,115 @@ fn a_negative_radius_with_a_bound_center_is_repaired() {
     assert!(matches!(&def.entities[0].geom, Geometry::Arc(a) if a.radius > 0.0));
 }
 
-/// 半径か角度が式で決まる円弧は、片方だけを直すと形が変わるので触らないこと。
-/// 警告もしない（コピーした部品が、貼り付けられなくなる）。
+/// 半径や角度が式で決まる円弧も、見えている形を変えずに直すこと（Issue #156）。直した図面は、書いて読んでも
+/// 警告が出ない（警告があると、コピーした部品を貼り付けられない）。
 #[test]
-fn a_negative_radius_with_bound_angles_is_left_alone() {
-    let mut bytes = write::write_to_bytes(&build_parametric_doc());
-    negate_first(&mut bytes, &[1.0, 0.0, 1.0]);
-    let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
-    assert_eq!(warnings, Vec::<String>::new());
-    let (_, def) = loaded.definitions().iter().next().expect("定義");
-    let Geometry::Arc(arc) = &def.entities[1].geom else {
-        panic!("円弧のはず");
+fn a_negative_radius_with_bound_values_is_opened_as_the_same_shape() {
+    use cad_core::command::{DefineComponent, SetBinding};
+    use cad_core::component::{Binding, Slot};
+    use cad_core::expr::{parse, Env};
+
+    let arc = Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0);
+    let shown = |doc: &Document| {
+        let (_, def) = doc.definitions().iter().next().expect("定義");
+        let Geometry::Arc(arc) = def.evaluated_entities(&Env::new())[0].geom else {
+            panic!("円弧のはず");
+        };
+        [0.0, 0.3, 1.0].map(|t| arc.point_at(t))
     };
-    assert!(arc.radius < 0.0);
+    // 書いてある半径を負にしたとき、見えている円弧の点が、中心の反対側に来るか。
+    for (slot, expr, is_opposite) in [
+        (Slot::ArcStart, "10 * 2", true),
+        (Slot::ArcEnd, "-45", true),
+        (Slot::ArcR, "3 + 1", false),
+        // 使えない値の式。書いてある半径が出ている。
+        (Slot::ArcR, "3 - 4", true),
+    ] {
+        let mut doc = Document::new();
+        let contents = vec![Entity::new(Geometry::Arc(arc), LayerId::ZERO)];
+        let define = DefineComponent::new("COMPONENT", "弧", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("弧").expect("あるはず");
+        let bound = Binding::new(0, slot, parse(expr).expect("解析"));
+        doc.apply(Box::new(SetBinding::new("BIND", def, bound)))
+            .expect("束縛");
+        let mut bytes = write::write_to_bytes(&doc);
+        negate_first(&mut bytes, &[8.5]);
+
+        let (loaded, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        for (was, now) in shown(&doc).into_iter().zip(shown(&loaded)) {
+            let opposite = p(2.0 * arc.center.x - was.x, 2.0 * arc.center.y - was.y);
+            let was = if is_opposite { opposite } else { was };
+            assert!(eq_len(now.dist(was), 0.0), "{expr}: {now:?} {was:?}");
+        }
+        let again = read::read_with_warnings(&write::write_to_bytes(&loaded));
+        assert_eq!(again.expect("開ける").1, Vec::<String>::new());
+    }
+}
+
+/// 直すと形の変わる円弧は、負の半径のまま残して知らせること。直したことにして、違う形を見せない。図面は開ける。
+#[test]
+fn a_negative_radius_that_cannot_keep_its_shape_is_left_and_told() {
+    use cad_core::command::{DefineComponent, SetBinding, SetDefinitionParams};
+    use cad_core::component::{Binding, ParamDecl, Slot, Value};
+    use cad_core::expr::{parse, Expr, UnOp};
+    use cad_core::{Instance, Placement};
+    use std::collections::BTreeMap;
+
+    let with = |slot, expr: Expr, radii: &[f64]| {
+        let mut doc = Document::new();
+        let arc = Arc::new(p(3.0, 4.0), 8.5, 0.5, 2.0);
+        let contents = vec![Entity::new(Geometry::Arc(arc), LayerId::ZERO)];
+        let define = DefineComponent::new("COMPONENT", "弧", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("弧").expect("あるはず");
+        let param = ParamDecl::number("半径", 2.0);
+        doc.apply(Box::new(SetDefinitionParams::new("P", def, vec![param])))
+            .expect("宣言");
+        let bound = Binding::new(0, slot, expr);
+        doc.apply(Box::new(SetBinding::new("BIND", def, bound)))
+            .expect("束縛");
+        for r in radii {
+            let mut inst = Instance::new(def, Placement::at(Point2::ORIGIN));
+            inst.overrides = BTreeMap::from([("半径".to_owned(), Value::Number(*r))]);
+            add(
+                &mut doc,
+                vec![Entity::new(Geometry::Instance(inst), LayerId::ZERO)],
+            );
+        }
+        let mut bytes = write::write_to_bytes(&doc);
+        negate_first(&mut bytes, &[8.5]);
+        bytes
+    };
+    // 式の入れ子を、上限いっぱいの 64 段にする。180 度を足すと 65 段になって、開けなくなる。
+    let negated = |inner, _| Expr::Unary(UnOp::Neg, Box::new(inner));
+    let deepest = (0..63).fold(Expr::number(30.0), negated);
+    let less = (0..62).fold(Expr::number(30.0), negated);
+    let radius = || parse("半径").expect("解析");
+
+    let left = vec![read::LEFT_NEGATIVE.to_owned()];
+    for bytes in [
+        // 半径の値が使える配置と、使えずに書いてある半径が出る配置がある。
+        with(Slot::ArcR, radius(), &[5.0, -1.0]),
+        with(Slot::ArcStart, deepest, &[]),
+    ] {
+        let (doc, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+        assert_eq!(warnings, left);
+        let (_, def) = doc.definitions().iter().next().expect("定義");
+        assert!(matches!(&def.entities[0].geom, Geometry::Arc(a) if a.radius < 0.0));
+        let again = read::read_with_warnings(&write::write_to_bytes(&doc));
+        assert_eq!(again.expect("開ける").1, left);
+    }
+    for bytes in [
+        with(Slot::ArcR, radius(), &[5.0, 1.0]),
+        with(Slot::ArcStart, less, &[]),
+    ] {
+        let (doc, warnings) = read::read_with_warnings(&bytes).expect("開ける");
+        assert!(warnings.len() == 1 && warnings != left, "{warnings:?}");
+        let again = read::read_with_warnings(&write::write_to_bytes(&doc));
+        assert_eq!(again.expect("開ける").1, Vec::<String>::new());
+    }
 }
 
 /// 同じ名前のレイヤ・グループが 2 つあるファイルは、1 つにまとめて開くこと。
@@ -1577,6 +1673,87 @@ fn every_truncation_of_a_file_with_arcs_is_an_error() {
             "{n} バイトに切り詰めたものが読めてしまった（完全な長さは {}）",
             bytes.len()
         );
+    }
+}
+
+/// どの版・どの種類の図形のファイルでも、1 バイト壊れただけで落ちない（Issue #151）。開けたら、画面に出す・
+/// 保存する・DXF に書くまでしても落ちない。
+#[test]
+fn one_broken_byte_never_panics() {
+    use cad_core::command::DefineComponent;
+    use cad_core::component::shown_parts;
+    use cad_core::geom::{Hatch, HatchFill, HatchLine};
+
+    let mut hatches = Document::new();
+    let ring = || vec![Polyline::rectangle(p(0.0, 0.0), p(10.0, 10.0))];
+    let lines = HatchFill::Lines(vec![HatchLine::parallel(p(0.0, 0.0), 0.5, 2.0)]);
+    let filled = [HatchFill::Solid, lines]
+        .map(|fill| Geometry::Hatch(Hatch::new(ring(), fill).expect("塗り")));
+    let filled = filled.map(|g| Entity::new(g, LayerId::ZERO));
+    add(&mut hatches, filled.to_vec());
+    let mut one_part = Document::new();
+    let contents = vec![Entity::new(
+        Geometry::Line(Line::new(p(0.0, 0.0), p(5.0, 0.0))),
+        LayerId::ZERO,
+    )];
+    let define = DefineComponent::new("COMPONENT", "部品", Point2::ORIGIN, contents);
+    one_part.apply(Box::new(define)).expect("定義");
+    // v1 と v2 は、後の版で末尾に足した所（定義の数の 4 バイト、式とパラメータの数の 8 バイト）が無い。
+    let without_end = |doc: &Document, version, added: usize| {
+        let mut bytes = write_as_version(doc, version);
+        bytes.truncate(bytes.len() - added);
+        bytes
+    };
+    let mut files = vec![
+        without_end(&build_sample_doc(), 1, 4),
+        without_end(&one_part, 2, 8),
+        include_bytes!("fixtures/component_inside_itself_v3.ymc").to_vec(),
+        include_bytes!("fixtures/dimensions_v7.ymc").to_vec(),
+        write::write_to_bytes(&hatches),
+    ];
+    for (doc, version) in [
+        (build_component_doc(), 3),
+        (build_parametric_doc(), 3),
+        (build_arc_doc(), 4),
+        (build_text_doc(), 5),
+    ] {
+        files.push(write_as_version(&doc, version));
+        files.push(write::write_to_bytes(&doc));
+    }
+
+    // xorshift64。種が同じなら同じ列になる。
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % n as u64).expect("n より小さい")
+    };
+    for (index, original) in files.iter().enumerate() {
+        assert!(
+            read::read_from_bytes(original).is_ok(),
+            "前提: {index} 番目"
+        );
+        let mut opened = 0;
+        for _ in 0..400 {
+            let mut bytes = original.clone();
+            let at = below(bytes.len());
+            bytes[at] = u8::try_from(below(256)).expect("1 バイト");
+            let Ok(doc) = read::read_from_bytes(&bytes) else {
+                continue;
+            };
+            opened += 1;
+            let shapes = doc.entities().iter();
+            let _ = shapes.fold(0, |n, (_, e)| {
+                n + shown_parts(e, doc.definitions(), doc.layers(), &doc.frame_limit()).count()
+            });
+            let _ = doc.shown_bbox();
+            let _ = cad_core::dxf::write::write_to_string(&doc);
+            let again = read::read_from_bytes(&write::write_to_bytes(&doc));
+            assert!(again.is_ok(), "{index} 番目の {at}: 保存すると開けない");
+        }
+        // 全部断られるなら、開いた後を試せていない。
+        assert!(opened > 50, "{index} 番目: 開けたのは {opened} 本");
     }
 }
 

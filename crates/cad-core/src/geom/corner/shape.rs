@@ -2,10 +2,10 @@
 
 use std::f64::consts::PI;
 
-use super::{beside, solve, Beside, Choice, Corner, CornerKind, Cut, Edge, Join, Keep};
+use super::{beside, crossings, solve, Beside, Choice, Corner, CornerKind, Cut, Edge, Join, Keep};
 use crate::entity::Geometry;
 use crate::error::{CadError, Result};
-use crate::geom::tolerance::{eq_len, gt_len, is_zero_len};
+use crate::geom::tolerance::{eq_len, gt_len, is_zero_len, lt_len};
 use crate::geom::{Arc, Line, Point2, PolyVertex, Polyline, Segment};
 
 pub(super) const NO_ROUND: &str = "この角は丸められません";
@@ -24,6 +24,8 @@ pub(super) const ALREADY_SMOOTH: &str =
     "もう滑らかです。丸め直すなら、丸い所の両どなりの辺を指してください";
 pub(super) const SAME_RADIUS: &str =
     "角は、もうこの半径で丸まっています。変えるなら R で半径を指定してください";
+pub(super) const SAME_DISTANCE: &str =
+    "角は、もうこの距離で面取りしてあります。変えるなら D で距離を指定してください";
 pub(super) const STRAIGHT_ONLY: &str = "面取りは、まっすぐな線どうしにだけ使えます";
 pub(super) const ROUND_PART: &str = "丸い所は面取りできません。両どなりの辺を指してください";
 pub(super) const CLOSED: &str =
@@ -216,10 +218,8 @@ pub fn within(
         return Err(CadError::NotEditable(ALREADY_SMOOTH));
     } else {
         let (across, closing) = (nearest(&|a, b| step(a, 2) == Some(b)), nearest(&ends));
-        let meets = across.is_some_and(|(a, b, _)| {
-            let (a, b) = (&pieces.edges[a].carrier, &pieces.edges[b].carrier);
-            !a.meet(b).is_empty()
-        });
+        let meets = across
+            .is_some_and(|(a, b, _)| !crossings(&pieces.edges[a], &pieces.edges[b]).is_empty());
         let mut made = None;
         if let Some((a, b, kind)) = across.filter(|_| meets) {
             let between = (a + 1) % count;
@@ -258,8 +258,8 @@ pub fn within(
 
 /// ポリラインの角ぜんぶ。収まらない角は飛ばして数える。
 ///
-/// 2 本の線の間の丸い所も角とみなし、`kind` が角丸めなら半径を変える（面取りでは、そのまま残す）。
-/// ほかの、滑らかにつながっている所は、角とみなさない。
+/// 前に丸めた所・面取りした所も角とみなし、`kind` が同じ種類なら、半径・距離を変える。違う種類なら、丸い所は
+/// そのまま残し、面取りの線はほかの辺と同じに扱う。ほかの、滑らかにつながっている所は、角とみなさない。
 ///
 /// たどる順に 1 つずつ決めるので、1 辺に 2 つの角が収まらないときは、先の角だけが変わる。
 ///
@@ -284,18 +284,22 @@ pub fn all_corners(p: &Polyline, kind: CornerKind) -> Result<CornerChange> {
         skipped: 0,
         half_circle: None,
     };
+    let cuts = pieces.chamfers(kind);
+    // 面取りの線は、角の間に挟んだもの。次の辺との角は無い。
+    let is_cut = |i: usize| cuts.iter().any(|c| (c.0 + 1) % count == i);
     let mut same = false;
     for a in 0..count {
         let b = (a + 1) % count;
-        if (b == 0 && !p.closed) || a == b || !pieces.kept[a] {
+        if (b == 0 && !p.closed) || a == b || !pieces.kept[a] || is_cut(a) {
             continue;
         }
-        // 間の丸い所を取りはずして、その先の辺と作り直す。
-        let round = pieces
-            .rounding(a)
-            .filter(|_| matches!(kind, CornerKind::Fillet { .. }));
-        let made = if let Some((next, own)) = round {
-            if matches!(kind, CornerKind::Fillet { radius } if eq_len(radius, own)) {
+        // 前に丸めた所・面取りした所は、取りはずして、その先の辺と作り直す。
+        let own = match kind {
+            CornerKind::Fillet { .. } => pieces.rounding(a),
+            CornerKind::Chamfer { .. } => cuts.iter().find(|c| c.0 == a).map(|c| (c.1, c.2)),
+        };
+        let made = if let Some((next, own)) = own {
+            if is_same(own, kind) {
                 same = true;
                 continue;
             }
@@ -324,7 +328,8 @@ pub fn all_corners(p: &Polyline, kind: CornerKind) -> Result<CornerChange> {
     }
     if total.changed == 0 {
         return Err(CadError::NotEditable(match (total.skipped, kind) {
-            (0, _) if same => SAME_RADIUS,
+            (0, CornerKind::Fillet { .. }) if same => SAME_RADIUS,
+            (0, CornerKind::Chamfer { .. }) if same => SAME_DISTANCE,
             (0, _) => "処理する角がありません",
             (_, CornerKind::Fillet { .. }) => TOO_LARGE,
             (_, CornerKind::Chamfer { .. }) => TOO_FAR,
@@ -333,6 +338,17 @@ pub fn all_corners(p: &Polyline, kind: CornerKind) -> Result<CornerChange> {
     total.first = Geometry::Polyline(pieces.polyline());
     total.first.validate()?;
     Ok(total)
+}
+
+/// もう同じ半径・距離になっているか。
+fn is_same(own: CornerKind, kind: CornerKind) -> bool {
+    match (own, kind) {
+        (CornerKind::Fillet { radius: a }, CornerKind::Fillet { radius: b }) => eq_len(a, b),
+        (CornerKind::Chamfer { d1: a, d2: b }, CornerKind::Chamfer { d1, d2 }) => {
+            eq_len(a, d1) && eq_len(b, d2)
+        }
+        _ => false,
+    }
 }
 
 /// 値を `by` 倍ずつ、だんだん変えたもの。どの向きに変えればできるかを探すのに使う。
@@ -357,6 +373,7 @@ fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bo
     let fillet = matches!(kind, CornerKind::Fillet { .. });
     let pick = |round, cut| if fillet { round } else { cut };
     let beside = beside(a, b);
+    let is_smooth = a.carrier.kisses(&b.carrier);
     CadError::NotEditable(if fillet && beside == Beside::Apart {
         APART
     } else if kind.is_sharp() {
@@ -367,9 +384,13 @@ fn refusal(a: &Edge, b: &Edge, kind: CornerKind, fits: &dyn Fn(CornerKind) -> bo
         pick(PARALLEL_ROUND, PARALLEL_CHAMFER)
     } else if scaled(kind, 0.25).any(fits) {
         pick(TOO_LARGE, TOO_FAR)
+    } else if is_smooth && !a.carrier.kisses_outside(&b.carrier) {
+        // とても大きい半径なら、丸めの誤差だけの短い弧ができる。大きくしてもつながらない。外側で触れる 2 円だけは、
+        // 両方を包む大きい弧で丸められる。
+        ALREADY_SMOOTH
     } else if fillet && scaled(kind, 4.0).any(fits) {
         TOO_SMALL
-    } else if a.carrier.kisses(&b.carrier) {
+    } else if is_smooth {
         ALREADY_SMOOTH
     } else {
         pick(NO_ROUND, NO_CHAMFER)
@@ -551,23 +572,101 @@ impl Pieces {
         }
     }
 
-    /// 辺 `a` の次が、2 本の線の間の丸い所（前に丸めた角）なら、その先の辺と、いまの半径。
-    fn rounding(&self, a: usize) -> Option<(usize, f64)> {
+    /// 辺 `a` の次と、その次の辺。
+    fn next_two(&self, a: usize) -> Option<(usize, usize)> {
         let count = self.edges.len();
         let step = |i: usize| (self.closed || i + 1 < count).then_some((i + 1) % count);
         let middle = step(a)?;
-        let next = step(middle)?;
+        Some((middle, step(middle)?))
+    }
+
+    /// 前に面取りした所。手前の辺・その先の辺・いまの距離の組。
+    ///
+    /// 面取りの線は、形だけでは、もとからある辺と見分けられない。次のどちらかのときだけ、面取りとみなす。
+    ///
+    /// - 距離が、いま指定した距離と同じ
+    /// - 閉じた形の 1 つおきの辺が、どれも同じ距離の面取りに見える（全部の角を面取りした形）。どちらの組も
+    ///   そう見えれば、短いほう。正八角形のように長さも同じ形は、面取りした形とはみなさない
+    fn chamfers(&self, kind: CornerKind) -> Vec<(usize, usize, CornerKind)> {
+        let CornerKind::Chamfer { d1, d2 } = kind else {
+            return Vec::new();
+        };
+        let count = self.edges.len();
+        let is_pair = |(a, b): (f64, f64), (c, d): (f64, f64)| {
+            (eq_len(a, c) && eq_len(b, d)) || (eq_len(a, d) && eq_len(b, c))
+        };
+        let cuts: Vec<Option<(f64, f64)>> = (0..count)
+            .map(|a| {
+                let (middle, next) = self.next_two(a)?;
+                self.chamfer(a, middle, next)
+            })
+            .collect();
+        // `first` から 1 つおきの辺の次が、全部同じ面取りか。
+        let alternate = |first: usize| {
+            let mut found = cuts.iter().skip(first).step_by(2);
+            let one = cuts.get(first).copied().flatten();
+            one.is_some_and(|one| found.all(|c| c.is_some_and(|c| is_pair(c, one))))
+        };
+        let is_even = self.closed && count.is_multiple_of(2);
+        let length = |first: usize| {
+            let sides = self.edges.iter().skip(first).step_by(2);
+            sides.map(Edge::length).sum::<f64>()
+        };
+        let every = [0, 1].into_iter().filter(|_| is_even).find(|&first| {
+            // 面取りの線は、手前の辺 `first` の次から 1 つおき。
+            let is_only = !alternate(1 - first) || lt_len(length(1 - first), length(first));
+            alternate(first) && is_only
+        });
+        let found = (0..count).filter_map(|a| {
+            let own = cuts[a]?;
+            let is_one = every.map_or_else(|| is_pair(own, (d1, d2)), |first| a % 2 == first);
+            let (_, next) = self.next_two(a)?;
+            let own = CornerKind::Chamfer {
+                d1: own.0,
+                d2: own.1,
+            };
+            is_one.then_some((a, next, own))
+        });
+        found.collect()
+    }
+
+    /// 辺 `middle` を、両どなりの辺の角の面取りとみたときの、角からの距離。面取りに見えなければ `None`。
+    fn chamfer(&self, a: usize, middle: usize, next: usize) -> Option<(f64, f64)> {
+        let (before, after) = (&self.edges[a], &self.edges[next]);
+        let is_straight = [a, middle, next]
+            .iter()
+            .all(|i| self.edges[*i].is_straight());
+        if !is_straight || a == next {
+            return None;
+        }
+        let [x] = crossings(before, after)[..] else {
+            return None;
+        };
+        let distances = (before.along(x) - before.length(), -after.along(x));
+        (gt_len(distances.0, 0.0) && gt_len(distances.1, 0.0)).then_some(distances)
+    }
+
+    /// 辺 `a` の次が、2 本の線の間の丸い所（前に丸めた角）なら、その先の辺と、いまの半径。
+    fn rounding(&self, a: usize) -> Option<(usize, CornerKind)> {
+        /// これより鋭い角（30 度）の丸みは、少し先細りの長穴の端かもしれない。
+        const SHARP: f64 = PI / 6.0;
+        let (middle, next) = self.next_two(a)?;
         let (before, after) = (&self.edges[a], &self.edges[next]);
         let super::Carrier::Circle(_, radius) = self.edges[middle].carrier else {
             return None;
         };
         // 平行な線の間の半円は、角ではない。
+        let turn = self.edges[middle].sweep?.abs();
         let corner = before.is_straight()
             && after.is_straight()
-            && !before.carrier.meet(&after.carrier).is_empty()
-            && self.edges[middle].sweep.is_some_and(|s| s.abs() < PI);
-        (next != a && corner && self.is_smooth(a, middle) && self.is_smooth(middle, next))
-            .then_some((next, radius))
+            && !crossings(before, after).is_empty()
+            && turn < PI;
+        // 先細りの長穴の端も、角ではない。もとの角が、両どなりのどちらの辺の長さよりも先にある。
+        let ahead = radius * (turn / 2.0).tan();
+        let is_slot = PI - turn < SHARP && ahead > before.length().max(after.length());
+        let is_smooth = self.is_smooth(a, middle) && self.is_smooth(middle, next);
+        (next != a && corner && !is_slot && is_smooth)
+            .then_some((next, CornerKind::Fillet { radius }))
     }
 
     /// 辺 `a` の終わりと辺 `b` の始まりの間に、角を作れるか。

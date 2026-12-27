@@ -7,7 +7,7 @@ use cad_core::Geometry;
 
 use super::edit::{is_valid_factor, transformed_selection};
 use super::{StepInput, StepOutcome, Tool, ToolCtx};
-use crate::properties::fmt_compact;
+use crate::properties::{fmt_compact, fmt_turn};
 
 /// 元の点と先の点。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,7 +206,7 @@ impl Tool for AlignTool {
             return None;
         };
         let motion = self.motion(first, from, cursor)?;
-        let angle = format!("回転角 {}°", fmt_compact(motion.angle.to_degrees()));
+        let angle = format!("回転角 {}", fmt_turn(motion.angle));
         Some(if self.sizes {
             format!("{angle}・尺度 {}", fmt_compact(motion.factor))
         } else {

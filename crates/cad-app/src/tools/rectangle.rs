@@ -150,6 +150,13 @@ impl Tool for RectangleTool {
         self.height(ctx.typed, cursor).map(f64::abs)
     }
 
+    /// 傾けて描くときの高さは、辺の線から測る。
+    fn length_from(&self, to: Point2) -> Option<Point2> {
+        let (a, b) = (self.first?, self.second.filter(|_| self.takes_distance())?);
+        let edge = Line::new(a, b);
+        Some(edge.point_at(edge.closest_param(to)))
+    }
+
     /// 対角の点と向かいの辺は、向きではなく位置で決まる。直交にすると面積 0 の矩形になって
     /// 必ず断られるので、直交・極トラッキングから外す（ADR-0038）。傾ける辺には効く。
     fn tracking_base(&self) -> Option<Point2> {

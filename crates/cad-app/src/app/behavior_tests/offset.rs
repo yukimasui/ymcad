@@ -233,6 +233,52 @@ fn the_selection_is_used_as_the_source() {
     assert_eq!(shapes(&h).len(), 2);
 }
 
+/// カーソルが作図領域の外にあって断られた距離は、打ったまま残る。戻って `Enter` を押せば、その距離で置ける。
+#[test]
+fn a_distance_refused_outside_the_canvas_is_kept() {
+    for dynamic in [true, false] {
+        for typed in ["15", "10+5"] {
+            let mut h = with(room(), dynamic);
+            add(&mut h, Geometry::Circle(Circle::new(p(300.0, 250.0), 60.0)));
+            run(&mut h, "O");
+            run(&mut h, "30");
+            press(&mut h, egui::Key::Escape);
+            run(&mut h, "SELECTALL");
+            run(&mut h, "O");
+            let outside = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
+            hover(&mut h, outside);
+            type_text(&mut h, typed);
+            press(&mut h, egui::Key::Enter);
+            assert_eq!(errors(&h).len(), 1, "動的入力 {dynamic}");
+            assert_eq!(h.state().session.cmdline.input(), typed, "{dynamic}");
+            assert_eq!(shapes(&h).len(), 2);
+
+            hover_model(&mut h, p(300.0, 150.0));
+            press(&mut h, egui::Key::Enter);
+            let made = shapes(&h);
+            assert_eq!(corners(&made[2]), square(115.0, 115.0, 485.0, 385.0));
+            assert_eq!(h.state().session.cmdline.input(), "");
+        }
+    }
+    // 長さの向きが決まらないときも残す。カーソルに関係なく断られた数字は残さない（次に打つ字とつながる）。
+    for (words, kept) in [(["L", "0,0", "50"], "50"), (["DIST", "10,10", "50"], "")] {
+        let mut h = with(room(), true);
+        let outside = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
+        hover(&mut h, outside);
+        for word in words {
+            run(&mut h, word);
+        }
+        assert_eq!(errors(&h).len(), 1, "{words:?}");
+        assert_eq!(h.state().session.cmdline.input(), kept, "{words:?}");
+    }
+    // 打ち間違えたコマンド名は残さない。
+    let mut h = with(room(), true);
+    let outside = h.state().viewport.rect().center_bottom() + egui::vec2(0.0, 30.0);
+    hover(&mut h, outside);
+    run(&mut h, "QQQ");
+    assert_eq!(h.state().session.cmdline.input(), "");
+}
+
 /// 対象にできないものは、乗せたときに理由が出て、クリックしても断る。
 #[test]
 fn a_component_says_why_it_cannot_be_offset() {
@@ -671,9 +717,9 @@ fn a_typed_point_close_to_the_source_is_accepted() {
     }
 }
 
-/// いくつも選んで一部の形が残らないとき、いくつ残らないかを言う。
+/// いくつも選んで一部の形が残らないときは、置けるものだけを置いて、残りを数で言い、選んだままにする。
 #[test]
-fn the_refusal_counts_the_shapes_that_vanish() {
+fn shapes_that_vanish_are_left_selected() {
     let circle = |x: f64, r: f64| Geometry::Circle(Circle::new(p(x, 200.0), r));
     let mut h = with(circle(200.0, 60.0), true);
     // 真ん中が同じなので、カーソルはどの円の内側にもある。
@@ -683,8 +729,47 @@ fn the_refusal_counts_the_shapes_that_vanish() {
     run(&mut h, "SELECTALL");
     run(&mut h, "O");
     hover_model(&mut h, p(203.0, 200.0));
+    type_text(&mut h, "30");
+    assert_eq!(preview(&h).len(), 1, "置けるものは見える");
+    let app = h.state();
+    let said = app.session.readout(app.cursor_model, &app.doc);
+    assert!(
+        said.is_some_and(|s| s.contains("3 個のうち 2 個は")),
+        "決める前にも言う"
+    );
+    press(&mut h, egui::Key::Enter);
+    let told = |h: &Harness<'_, CadApp>, word: &str| {
+        let mut lines = h.state().session.cmdline.history();
+        lines.any(|l| l.text.contains(word))
+    };
+    assert!(told(&h, "3 個のうち 2 個は"));
+    assert_eq!(shapes(&h)[3..], [circle(200.0, 30.0)]);
+    let ids: Vec<_> = h.state().doc.entities().ids().collect();
+    assert_eq!(h.state().session.selection.to_vec(), ids[1..3]);
+    // 残りは選んだままなので、終えてから距離を変えてやり直せる。
+    press(&mut h, egui::Key::Enter);
+    run(&mut h, "O");
+    hover_model(&mut h, p(203.0, 200.0));
+    run(&mut h, "4");
+    assert_eq!(shapes(&h)[4..], [circle(200.0, 6.0), circle(200.0, 16.0)]);
+    press(&mut h, egui::Key::Enter);
+    run(&mut h, "U");
+    run(&mut h, "U");
+    assert_eq!(shapes(&h).len(), 3, "1 回ずつ戻る");
+}
+
+/// 1 つも形が残らなければ、何も置かずに断る。
+#[test]
+fn nothing_is_placed_when_every_shape_vanishes() {
+    let circle = |r: f64| Geometry::Circle(Circle::new(p(200.0, 200.0), r));
+    let mut h = with(circle(10.0), true);
+    add(&mut h, circle(20.0));
+    run(&mut h, "SELECTALL");
+    run(&mut h, "O");
+    hover_model(&mut h, p(203.0, 200.0));
     run(&mut h, "30");
     let last = errors(&h).pop().expect("断る");
-    assert!(last.contains("3 個のうち 2 個は"), "{last}");
-    assert_eq!(shapes(&h).len(), 3);
+    assert!(last.contains("2 個とも"), "{last}");
+    assert_eq!(shapes(&h).len(), 2);
+    assert_eq!(h.state().session.selection.len(), 2);
 }

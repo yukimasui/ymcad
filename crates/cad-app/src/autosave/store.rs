@@ -8,7 +8,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
-use cad_core::{native, Document};
+use cad_core::{native, CadError, Document};
 
 use super::launch::{Id, Launch};
 use crate::baseline::{Baseline, Gone, Missing};
@@ -315,7 +315,7 @@ impl Place {
         match std::fs::read(self.path(id, native::EXTENSION)) {
             Ok(bytes) => Some(read_drawing(&bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => Some(Err(e.to_string())),
+            Err(e) => Some(Err(CadError::cannot_read(&e).to_string())),
         }
     }
 

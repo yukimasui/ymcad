@@ -18,6 +18,7 @@ pub mod actions;
 pub mod calc;
 pub mod command_help;
 pub mod coord;
+mod copy_number;
 pub mod dimension;
 pub mod dynamic;
 pub mod hint;
@@ -328,6 +329,8 @@ pub struct CommandLine {
     /// [`Self::begin_frame`] で消費したキーが表す確定操作。
     /// [`Self::finish_frame`] で中身を詰めて返す。
     pending: Option<Submission>,
+    /// 直前に `Enter` で決めた、数値の文字（[`Self::take_entered_number`]）。
+    entered_number: Option<String>,
     /// カーソル横の動的入力の状態。
     dynamic: DynamicInput,
     /// カーソル横に出す直近のエラー。
@@ -357,8 +360,7 @@ pub struct CommandLine {
     pub(crate) drawn_choices: Vec<(options::Choice, egui::Rect)>,
     /// 次に入力欄を描くとき、文字の取り消しで戻れる先を捨てる（[`Self::offer_text`]）。
     forget_typing: bool,
-    /// 直近に描いた入力欄の矩形。変換開始で入力欄が動かないことのテストに使う。
-    #[cfg(test)]
+    /// 直近に描いた入力欄の矩形。
     input_rect: Option<egui::Rect>,
     /// 直近に描いたカーソル横の枠（`Area`）の矩形（テスト用）。
     #[cfg(test)]
@@ -375,6 +377,10 @@ struct HintView {
     enabled: bool,
     /// 実行中のコマンドの段階と作図補助の状態（[`CommandLine::set_hint_stage`]）。
     stage: Option<(actions::Stage, actions::Assists)>,
+    /// 前のフレームでヒントを置いた側。出していなければ `None`（[`hint::place_hint`]）。
+    side: Option<hint::HintSide>,
+    /// カーソルのそばに描いた値の矩形（[`CommandLine::set_cursor_label`]）。
+    label: Option<egui::Rect>,
     // 前のフレームの中身や大きさは持たない。大きさは毎フレーム、見えない `Area` で測り直す
     // （[`SideArea::show`]）。なので動的入力をオフにしたフレーム（`show_floating` が
     // 早めに戻る）にも、片付けるべき状態が残らない。段階 2 で中身の種類が増えても同じ。
@@ -421,7 +427,7 @@ struct RecentError {
 
 /// 寸法入力（Issue #20 段階 B）の状態。
 #[derive(Debug, Default)]
-struct DimensionInput {
+pub(crate) struct DimensionInput {
     /// フレームの最初の時点で、寸法入力に参加しているツールの基点。
     /// キー（Tab / Esc / Enter）の扱いを決めるのに使う。
     base: Option<Point2>,
@@ -479,6 +485,7 @@ impl CommandLine {
             keys_owned: false,
             suggestions: Suggestions::default(),
             pending: None,
+            entered_number: None,
             dynamic: DynamicInput {
                 enabled: true,
                 frame_enabled: true,
@@ -497,6 +504,8 @@ impl CommandLine {
             hint: HintView {
                 enabled: true,
                 stage: None,
+                side: None,
+                label: None,
                 #[cfg(test)]
                 shown: None,
             },
@@ -507,7 +516,6 @@ impl CommandLine {
             #[cfg(test)]
             drawn_choices: Vec::new(),
             forget_typing: false,
-            #[cfg(test)]
             input_rect: None,
             #[cfg(test)]
             floating_rect: None,
@@ -636,11 +644,27 @@ impl CommandLine {
         self.recent_error = None;
     }
 
+    /// 時刻 `now` にカーソル横に出ているエラーか警告。
+    #[must_use]
+    pub fn error_beside_cursor(&self, now: f64) -> Option<&str> {
+        let recent = self.recent_error.as_ref();
+        let recent = recent.filter(|_| self.dynamic.frame_enabled)?;
+        dynamic::error_remaining(recent.shown_at.unwrap_or(now), now)?;
+        Some(&recent.text)
+    }
+
     /// いまの操作を断ったか（[`Self::dismiss_error`] の後に、エラーを出したか）。
     #[must_use]
     pub fn is_refused(&self) -> bool {
         let last = self.recent_error.as_ref();
         last.is_some_and(|e| e.kind == LineKind::Error)
+    }
+
+    /// いまの操作を、カーソルが作図領域の上に無いので断ったか。
+    #[must_use]
+    pub fn lacks_cursor(&self) -> bool {
+        let last = self.recent_error.as_ref();
+        last.is_some_and(|e| e.text.contains(dimension::NEEDS_CURSOR))
     }
 
     /// 動的入力（カーソル横の入力欄）がオンか。
@@ -703,6 +727,11 @@ impl CommandLine {
         self.caret_to_end = true;
     }
 
+    /// 直前の確定で決めた文字が数値（計算できる式も）なら、その文字を取り出す。断ったときに戻すため。
+    pub fn take_entered_number(&mut self) -> Option<String> {
+        self.entered_number.take()
+    }
+
     /// 入力欄を空にする。始めから入れてある文字も忘れる。
     pub fn clear_input(&mut self) {
         self.input.clear();
@@ -761,6 +790,16 @@ impl CommandLine {
     /// 次の点へ進むツールがあるので、基点の変化だけでは足りない。
     pub fn reset_dimension(&mut self) {
         self.dim.state.reset();
+    }
+
+    /// 固定した長さ・角度を、ツールの基点ごと取り上げる（[`Self::restore_dimension`] で戻す）。
+    pub(crate) fn hold_dimension(&mut self) -> DimensionInput {
+        std::mem::take(&mut self.dim)
+    }
+
+    /// 取り上げておいた固定を戻す。
+    pub(crate) fn restore_dimension(&mut self, held: DimensionInput) {
+        self.dim = held;
     }
 
     /// このフレームで寸法入力の欄を扱うか（キーの扱いを決める）。
@@ -989,11 +1028,41 @@ impl CommandLine {
             if let Some(note) = &self.note {
                 ui.colored_label(NOTE_COLOR, egui::RichText::new(note).monospace());
             }
-            self.show_composing_badge(ui);
             self.show_input(ui, f32::INFINITY, None);
+            self.show_composing_badge(ui);
             pressed
         });
         row.inner
+    }
+
+    /// 画面下の入力欄に、打ちかけの式の答えを、打った文字に続けて薄く重ねる（動的入力がオフのとき）。
+    ///
+    /// 欄の大きさは変えない。欄が動くと、日本語入力の候補の窓が跳ねる（ADR-0034 決定 4）。
+    pub fn show_answer_below(&self, ui: &egui::Ui) {
+        let answer = self.answer.as_ref().filter(|_| !self.composing);
+        let (Some(answer), Some(field)) = (answer, self.input_rect) else {
+            return;
+        };
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let color = ui.visuals().strong_text_color();
+        let painter = ui.painter();
+        let lay = |text: String| painter.layout_no_wrap(text, font.clone(), color);
+        let typed = lay(self.input.clone()).size().x;
+        let answer = lay(format!("  = {answer}"));
+        let at = egui::pos2(
+            field.left() + INPUT_MARGIN.leftf() + typed,
+            field.center().y - answer.size().y / 2.0,
+        );
+        if at.x + answer.size().x > field.right() {
+            return; // 重ねると、いま打っている文字が隠れる。
+        }
+        painter.galley(at, answer, color);
+    }
+
+    /// 入力欄のそばか中に出す、打ちかけの式の答え（テスト用）。
+    #[cfg(test)]
+    pub fn answer(&self) -> Option<&str> {
+        self.answer.as_deref()
     }
 
     /// `Enter` が、空の `Enter` の意味（`<Enter で終了>`）でなく、打った文字か固定した値で決めるか。
@@ -1005,14 +1074,29 @@ impl CommandLine {
         !self.composing && (self.has_input() || values())
     }
 
-    /// 変換中は確定処理を止めているので、その旨をユーザーに見せる。
-    fn show_composing_badge(&self, ui: &mut egui::Ui) {
-        if self.composing {
-            ui.colored_label(
-                COMPOSING_COLOR,
-                egui::RichText::new(COMPOSING_BADGE).monospace(),
-            );
+    /// 画面下の入力欄の右の端に、変換中の印を重ねる。変換中は確定処理を止めているので、それを見せる。
+    ///
+    /// 欄の場所も大きさも変えない。欄が動くと、日本語入力の候補の窓が跳ねる（ADR-0034 決定 4）。
+    fn show_composing_badge(&self, ui: &egui::Ui) {
+        let (true, Some(field)) = (self.composing, self.input_rect) else {
+            return;
+        };
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let painter = ui.painter();
+        let lay =
+            |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), COMPOSING_COLOR);
+        // 幅を測るだけで、文字は解釈しない（ADR-0002）。
+        let typed = lay(&self.input).size().x;
+        let badge = lay(COMPOSING_BADGE);
+        let size = badge.size();
+        let at = egui::pos2(
+            field.right() - INPUT_MARGIN.rightf() - size.x,
+            field.center().y - size.y / 2.0,
+        );
+        if field.left() + INPUT_MARGIN.leftf() + typed > at.x {
+            return; // 重ねると、いま打っている文字が隠れる。
         }
+        painter.galley(at, badge, COMPOSING_COLOR);
     }
 
     /// 入力欄を描く。**バッファも `TextEdit` の ID も 1 つだけ。**
@@ -1067,9 +1151,10 @@ impl CommandLine {
                 .interactive(!self.modal_open)
                 .font(egui::TextStyle::Monospace),
         );
-        #[cfg(test)]
-        {
-            self.input_rect = Some(response.rect);
+        self.input_rect = Some(response.rect);
+        // 打ち直し始めたら、前の断りはもう当てはまらない。変換中はまだ何を打つか決まっていないので残す。
+        if response.changed() && !self.composing && self.is_refused() {
+            self.dismiss_error();
         }
         // キー入力が常にコマンドラインへ流れるよう、他に入力先が無ければ
         // 毎フレーム自分にフォーカスを戻す。
@@ -1397,6 +1482,19 @@ impl CommandLine {
         // 確定すれば送られる文字があるか。
         let typed = buffer != dimension::BufferKind::Empty && !incomplete_number;
         let mut built = actions::build(prompt, stage, dim, typed, assists);
+        // 文字を続けて置いているときに、次のコマンドのつもりで打った `L` は、次の文字になる。
+        let is_option = || {
+            let mut keys = prompt::parse(prompt).options.into_iter().map(|o| o.key);
+            keys.any(|key| key.eq_ignore_ascii_case(self.input.trim()))
+        };
+        if stage.words_become_text && !self.composing && !is_option() {
+            if let Some(command) = tools::lookup(&self.input) {
+                let name = command.name;
+                built.tell_enter(format!(
+                    "次の文字にする（{name} は、空の Enter で終えてから）"
+                ));
+            }
+        }
         // 寸法入力の段階で数値を打ちかけているときの Enter は、空の Enter の意味（`<Enter で終了>` など）にも
         // ならず「不明なオプション」で断られる。Tab と同じく出さない（PR #104 の操作レビュー）。
         if incomplete_number {
@@ -1455,9 +1553,15 @@ impl CommandLine {
     }
 
     /// 実行中のコマンドの段階と作図補助の状態を伝える（「今できること」の材料。Issue #27 段階 2）。
-    /// 動的入力を描く前に毎フレーム呼ぶ。何も実行していなければ `None`。
+    /// 動的入力を描く前に毎フレーム呼ぶ。何も実行しておらず、囲みの途中でもなければ `None`。
     pub fn set_hint_stage(&mut self, stage: Option<(actions::Stage, actions::Assists)>) {
         self.hint.stage = stage;
+    }
+
+    /// このフレームで、カーソルのそばに描いた値（`回転角 45°`）の矩形を伝える。ヒントは、これを隠さない所に置く。
+    /// 動的入力を描く前に毎フレーム呼ぶ。描かなければ `None`。
+    pub fn set_cursor_label(&mut self, label: Option<egui::Rect>) {
+        self.hint.label = label;
     }
 
     /// 動的入力の枠のそばにヒントを出す（Issue #27、ADR-0048）。
@@ -1478,9 +1582,15 @@ impl CommandLine {
             enabled: self.hint.enabled,
             dynamic: self.dynamic.frame_enabled,
             box_visible: floating.visible,
+            needs_guide: self.hint.stage.is_some(),
             composing: self.composing,
             modal_open: self.modal_open,
         };
+        // 変換中は消すが、終わったら同じ所に出す。
+        let last = self.hint.side;
+        if !self.composing {
+            self.hint.side = None;
+        }
         if !hint::allowed(situation) {
             return;
         }
@@ -1488,17 +1598,28 @@ impl CommandLine {
             return;
         };
 
+        let label = self.hint.label.map(bounds_of);
+        let side = &mut self.hint.side;
         let _shown = HINT_AREA.show(
             ctx,
             floating,
             |size| {
-                hint::place_hint(
+                if !floating.visible {
+                    // 枠が見えていないので、枠の代わりに出す。
+                    let pos = dynamic::place(floating.cursor, size, floating.bounds());
+                    return Some(pos);
+                }
+                let (at, pos) = hint::place_hint(
                     bounds_of(floating.rect),
                     attached,
+                    label,
                     floating.cursor,
                     size,
                     floating.bounds(),
-                )
+                    last,
+                )?;
+                *side = Some(at);
+                Some(pos)
             },
             |ui| draw_hint(ui, &content),
         );
@@ -1617,6 +1738,7 @@ impl CommandLine {
     }
 
     fn resolve_pending(&mut self) -> Submission {
+        self.entered_number = calc::number(&self.input).map(|_| self.input.clone());
         match self.pending.take() {
             Some(Submission::Cancel) => {
                 self.clear_input();
@@ -2051,6 +2173,10 @@ fn show_actions_hint(ui: &mut egui::Ui, actions: &actions::Actions) {
     if !actions.status.is_empty() {
         action_row(ui, &actions.status, true);
     }
+    // 線を指すたびに出入りするので、ほかの字が動かないように最後に足す。
+    if let Some(tip) = &actions.tip {
+        action_row(ui, std::slice::from_ref(tip), false);
+    }
 }
 
 /// 操作を 1 段落に並べる。`weak` なら全体を薄く小さく。
@@ -2207,6 +2333,28 @@ mod tests {
         assert_eq!(c.history().count(), HISTORY_LIMIT);
         // 古い方から捨てられること。
         assert_eq!(c.history().next().unwrap().text, "line 50");
+    }
+
+    /// 欄の見せ方だけが変わっても（円の四分点から同じ点の別のグリップへなど）、固定は残さない。半径のつもりの値が
+    /// 長さになる。
+    #[test]
+    fn changing_how_the_fields_look_drops_the_lock() {
+        let mut c = CommandLine::new();
+        c.dynamic.frame_enabled = true;
+        let base = Some(Point2::new(1.0, 2.0));
+        let lock = |c: &mut CommandLine| {
+            c.set_dimension_base(base, DimKind::Radius);
+            let number = dimension::BufferKind::Number(55.0);
+            c.dim.state.tab_in(DimKind::Radius, number);
+        };
+        lock(&mut c);
+        c.set_dimension_base(base, DimKind::Radius);
+        assert!(c.dimension_locks().is_some(), "同じなら残る");
+        c.set_dimension_base(base, DimKind::LengthAngle);
+        assert_eq!(c.dimension_locks(), None);
+        lock(&mut c);
+        c.set_dimension_base(Some(Point2::ORIGIN), DimKind::Radius);
+        assert_eq!(c.dimension_locks(), None, "基点が変わったとき");
     }
 
     #[test]

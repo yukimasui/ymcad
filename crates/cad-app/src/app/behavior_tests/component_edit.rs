@@ -15,9 +15,10 @@ use cad_core::command::{
 };
 use cad_core::component::{Binding, ParamDecl, Placement, Slot};
 use cad_core::expr::{parse, Value};
+use cad_core::geom::tolerance::{eq_angle, eq_len};
 use cad_core::geom::{Line, Point2};
 use cad_core::{
-    native, AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId,
+    native, AciColor, ColorSpec, Document, Entity, EntityId, Geometry, Instance, LayerId, Text,
 };
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::Harness;
@@ -375,6 +376,61 @@ fn an_edit_without_changes_leaves_the_drawing_as_it_was() {
     run(&mut h, "U");
     assert_eq!(groups(&h), 0, "編集の前の操作が戻る");
     assert_eq!(errors(&h), Vec::<String>::new());
+}
+
+/// 裏返して回した配置から入っても、終えたときに、中の文字と式は変わらない（Issue #151）。何も変えないときも、
+/// 線を足したとき（中身を定義の座標へ戻す）も。
+#[test]
+fn editing_through_a_flipped_placement_keeps_the_text_and_the_bindings() {
+    for draws in [false, true] {
+        let (mut doc, _) = dressed_frame();
+        let mut text = Text::new(Point2::new(3.0, 7.0), 2.5, "玄関");
+        text.rotation = 0.4;
+        let note = Entity::new(Geometry::Text(text.clone()), LayerId::ZERO);
+        let contents = vec![line(30.0, LayerId::ZERO), note];
+        let define = DefineComponent::new("COMPONENT", "札", Point2::ORIGIN, contents);
+        doc.apply(Box::new(define)).expect("定義");
+        let def = doc.definitions().by_name("札").expect("作った");
+        for (entity, slot, expr) in [(0, Slot::LineBx, "10 * 3"), (1, Slot::TextHeight, "5 / 2")] {
+            let bound = Binding::new(entity, slot, parse(expr).expect("式"));
+            doc.apply(Box::new(SetBinding::new("BIND", def, bound)))
+                .expect("束縛");
+        }
+        let at = Placement::new(Point2::new(200.0, 60.0), 0.9, 2.0, true).expect("置ける");
+        let placed = Entity::new(Geometry::Instance(Instance::new(def, at)), LayerId::ZERO);
+        doc.apply(Box::new(AddEntities::one("INSERT", placed)))
+            .expect("置ける");
+        let before = doc.definitions().get(def).expect("ある").clone();
+
+        let mut h = app_with_dynamic(false);
+        h.state_mut().doc = doc;
+        settle(&mut h);
+        let on_line =
+            cad_core::component::place(&line(20.0, LayerId::ZERO).geom, Point2::ORIGIN, at);
+        let Geometry::Line(on_line) = on_line else {
+            panic!("線のはず");
+        };
+        enter_edit(&mut h, on_line.b);
+        if draws {
+            draw_inside(&mut h);
+        }
+        run(&mut h, "ENDCOMP");
+        assert_eq!(errors(&h), Vec::<String>::new());
+
+        let after = h.state().doc.definitions().get(def).expect("ある");
+        assert_eq!(after.bindings, before.bindings);
+        if !draws {
+            assert_eq!(after.entities, before.entities);
+            continue;
+        }
+        assert_eq!(after.entities.len(), 3);
+        let Geometry::Text(now) = &after.entities[1].geom else {
+            panic!("文字のはず");
+        };
+        assert!(now.position.eq_tol(text.position), "{now:?}");
+        assert!(eq_len(now.height, text.height) && eq_angle(now.rotation, text.rotation));
+        assert_eq!((&now.content, now.align), (&text.content, text.align));
+    }
 }
 
 /// 中を見ただけでは、タイトルに `*` が付かない。変えて終えれば付く。変えたのを取り消してから終えても付かない。

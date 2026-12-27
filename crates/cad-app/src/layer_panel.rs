@@ -354,7 +354,31 @@ impl LayerPanel {
     /// （改名の確定が別のレイヤに掛かる）。開閉と、新規レイヤ名の下書きは残す。
     pub fn document_replaced(&mut self) {
         self.clear_transient();
-        self.filter.clear();
+        let Self {
+            open: _,
+            // すぐ上で捨てた。
+            rename_target: _,
+            rename_focus_pending: _,
+            color_picker_for: _,
+            row_act: _,
+            // 改名を始めるときに入れ直す。
+            rename_buffer: _,
+            new_layer_name: _,
+            // 前の図面でしたことの案内で、レイヤの ID を持たない。
+            notice: _,
+            chosen,
+            filter,
+            row_menu,
+            // 描く前に渡される。
+            isolated: _,
+            // 次に描くときに測り直す。
+            below: _,
+            move_rows: _,
+            hidden: _,
+        } = self;
+        *chosen = None;
+        filter.clear();
+        *row_menu = None;
     }
 
     /// たたむ。閉じたときと同じに、編集中の状態を捨てる。

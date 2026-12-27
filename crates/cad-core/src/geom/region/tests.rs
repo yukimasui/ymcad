@@ -5,6 +5,7 @@ use super::{RegionError, RegionIndex, RegionShape};
 use crate::entity::Geometry;
 use crate::geom::{Arc, Circle, Line, Point2, PolyVertex, Polyline, Vec2, Xline};
 
+mod near_misses;
 mod random;
 
 /// 手計算の面積との差の上限。

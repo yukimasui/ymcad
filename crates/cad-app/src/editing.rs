@@ -36,6 +36,7 @@ use std::fmt;
 
 use cad_core::command::{EnterDefinitionEdit, ExitDefinitionEdit};
 use cad_core::component::{would_create_cycle, Binding, DefinitionId, Placement};
+use cad_core::dimension::Dimension;
 use cad_core::{CadError, Document, Entity, EntityId, Geometry};
 
 use crate::session::dimension_notes::{self, Notes};
@@ -67,6 +68,8 @@ pub struct EditSession {
     /// これより大きい番号の要素は「あとから作られた」と判定できる
     /// （スロット番号は再利用されない）。
     watermark: u32,
+    /// 入る前にあった寸法。入口の配置が値を上書きしているときだけ持つ（`ExitDefinitionEdit::with_dimensions`）。
+    dimensions: Vec<(EntityId, Dimension)>,
     /// 終えて形の変わった配置に、測っている寸法が付いてくるか（`settings.conf` の `dimensions_follow`）。
     pub follows: bool,
 }
@@ -84,6 +87,13 @@ impl EditSession {
             return Err(CadError::NotEditable("コンポーネントの配置ではありません"));
         };
         let (definition, placement) = (inst.definition, inst.placement);
+        let mut dimensions = Vec::new();
+        if !inst.overrides.is_empty() {
+            dimensions.extend(doc.entities().iter().filter_map(|(id, e)| match &e.geom {
+                Geometry::Dimension(d) => Some((id, (**d).clone())),
+                _ => None,
+            }));
+        }
 
         // `ids` はスロット番号の昇順なので、これより後ろが置かれた要素になる。
         let newest = doc.entities().ids().last().unwrap_or(instance).index();
@@ -96,6 +106,7 @@ impl EditSession {
             placement,
             watermark: entered.last().map_or(newest, |id| id.index()),
             entered,
+            dimensions,
             follows: true,
         })
     }
@@ -114,6 +125,7 @@ impl EditSession {
         }
         let entrance = self.entrance.clone();
         let exit = ExitDefinitionEdit::new(EXIT_COMMAND, entrance, members, origins);
+        let exit = exit.with_dimensions(self.dimensions.clone());
         dimension_notes::apply(doc, Box::new(exit), self.follows).map_err(Unfinished::Refused)
     }
 
@@ -243,8 +255,7 @@ impl EditSession {
 
     /// この図形を指す束縛が 1 つでもあるか。
     ///
-    /// グリップ編集（Issue #30）は、束縛の付いた中身にグリップを出さない（項目ごとではなく
-    /// 図形ごとに判定する。束縛の付いた形を動かしても `ENDCOMP` で式の値に戻るため）。
+    /// グリップは、値ごとに見る（`properties_bind::grip_is_bound`）。
     #[must_use]
     pub fn is_bound(&self, doc: &Document, id: EntityId) -> bool {
         !self.bindings(doc, id).is_empty()

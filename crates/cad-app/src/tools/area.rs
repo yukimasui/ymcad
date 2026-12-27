@@ -10,7 +10,7 @@ use cad_core::{Document, Entity, EntityId, Geometry, LayerId};
 
 use super::{LockedShapes, StepInput, StepOutcome, Tool, ToolCtx};
 use crate::app::PICK_RADIUS_PX;
-use crate::enclosed::{self, closed_ring, TintKind, Tinted};
+use crate::enclosed::{self, closed_ring, near_miss_text, NotFound, TintKind, Tinted};
 use crate::properties::fmt_short;
 use crate::render::Tint;
 
@@ -21,6 +21,9 @@ const TOO_COMPLEX: &str = "形が細かすぎて、面積を計算できませ�
 const ALREADY_ADDED: &str = "もう測った所です（引くなら S か Shift+クリック）";
 const ALREADY_REMOVED: &str = "もう引いた所です";
 const LEFT_OUT: &str = "ここは始めから抜いてあります";
+const PARTLY_ADDED: &str = "足していない所も入っています（足した所を 1 つずつ引いてください）";
+/// 合計に添える。前に測った所の知らせは履歴の上へ流れていくので、合計だけを見ても気づけるように。
+const HAS_NEAR_MISS: &str = "（線の端が離れた所を含む）";
 const NOT_A_POINT: &str = "測る所の中をクリックしてください";
 
 /// AREA。
@@ -125,10 +128,14 @@ fn covers_same(a: &Tint, b: &Tint) -> bool {
         let mut points = a.loops().iter().flat_map(Polyline::points);
         points.all(|p| is_on(b.loops(), p))
     };
-    // 線の位置がずれてよい分だけ、面積もずれてよい。原点から遠いほど大きい。
-    let points = a.loops().iter().flat_map(Polyline::points);
+    (area - other).abs() <= area_slack(a) && runs_on(a, b) && runs_on(b, a)
+}
+
+/// 同じ面積とみなすずれ。線の位置がずれてよい分だけ、面積もずれてよい。原点から遠いほど大きい。
+fn area_slack(tint: &Tint) -> f64 {
+    let points = tint.loops().iter().flat_map(Polyline::points);
     let near = points.map(|p| len_tolerance(p.x, p.y)).fold(0.0, f64::max);
-    (area - other).abs() <= near * a.perimeter() && runs_on(a, b) && runs_on(b, a)
+    near * tint.perimeter()
 }
 
 impl AreaTool {
@@ -155,6 +162,26 @@ impl AreaTool {
         }
     }
 
+    /// 合計の文。`next` … これから測る所の面積と、引くか。
+    fn total_text(&self, next: Option<(f64, bool)>) -> String {
+        let doubtful = if self.counts_near_miss() {
+            HAS_NEAR_MISS
+        } else {
+            ""
+        };
+        format!("合計 {}{doubtful}", area_text(self.total(next)))
+    }
+
+    /// 合計に、中の線の端が離れた所が入っているか。足してから引いた所は、入っていない。
+    fn counts_near_miss(&self) -> bool {
+        let is_doubtful = |part: &&Part| !part.target.tint.near_misses().is_empty();
+        self.parts.iter().filter(is_doubtful).any(|part| {
+            let same = self.parts.iter().filter(|p| part.target.is_same(&p.target));
+            let (removed, added): (Vec<_>, Vec<_>) = same.partition(|p| p.is_removed);
+            added.len() != removed.len()
+        })
+    }
+
     /// `target` と同じ所を、最後に引いたか。まだ測っていなければ `None`。
     fn last_removed(&self, target: &Target) -> Option<bool> {
         let mut parts = self.parts.iter().rev();
@@ -168,24 +195,40 @@ impl AreaTool {
         match (self.last_removed(target), is_removed) {
             (Some(true), true) => Some(ALREADY_REMOVED),
             (Some(false), false) => Some(ALREADY_ADDED),
-            (None, true) if self.leaves_out(target) => Some(LEFT_OUT),
+            (None, true) => self.left_out(target),
             _ => None,
         }
     }
 
-    /// `target` は測った所の島の中にあり、始めから合計に入っていないか。
+    /// `target` が測った所の島の中にあり、全部か一部が合計に入っていないので引けない、という理由。
     ///
-    /// 島の中に足した所があるか、島も入る測り方（輪郭の図形）をした所があれば、そこから引ける。
-    fn leaves_out(&self, target: &Target) -> bool {
+    /// `target` の広さの分だけ中の部屋を足してあるか、島も入る測り方（輪郭の図形）をした所があれば、引ける。
+    /// 一部しか足していないのに引くと、足していない分まで減る。
+    fn left_out(&self, target: &Target) -> Option<&'static str> {
         let added = || self.parts.iter().filter(|p| !p.is_removed);
-        let is_in_total = |hole: &Polyline| {
-            let mut kept = added().filter(|p| self.last_removed(&p.target) == Some(false));
-            kept.any(|p| {
-                p.target.is_within(std::slice::from_ref(hole)) || p.target.includes(target)
-            })
-        };
-        let mut holes = added().filter_map(|p| p.target.hole_around(target));
-        holes.any(|hole| !is_in_total(hole))
+        let is_left_out = added().any(|p| p.target.hole_around(target).is_some());
+        if !is_left_out {
+            return None;
+        }
+        let kept = added().filter(|p| self.last_removed(&p.target) == Some(false));
+        let (mut inside, mut slack) = (0.0, area_slack(&target.tint));
+        for part in kept {
+            if part.target.includes(target) {
+                return None;
+            }
+            if part.target.is_within(target.tint.loops()) {
+                inside += part.area;
+                slack += area_slack(&part.target.tint);
+            }
+        }
+        // 面積の無い所は、測る前に断ってある。
+        if inside + slack >= target.tint.area()? {
+            None
+        } else if inside > 0.0 {
+            Some(PARTLY_ADDED)
+        } else {
+            Some(LEFT_OUT)
+        }
     }
 
     /// `target` の答え。2 つ目からは、`gap` で区切って合計も。
@@ -199,8 +242,12 @@ impl AreaTool {
             fmt_short(target.tint.perimeter())
         );
         if !self.parts.is_empty() {
-            let total = self.total(Some((area, is_removed)));
-            text += &format!("{gap}合計 {}", area_text(total));
+            text += gap;
+            text += &self.total_text(Some((area, is_removed)));
+        }
+        if let Some(caution) = near_miss_text(target.tint.near_misses()) {
+            text += gap;
+            text += &caution;
         }
         Some(text)
     }
@@ -278,10 +325,15 @@ pub fn area_text(area: f64) -> String {
 }
 
 /// 測れない理由と、次にすること。
-fn why_open(why: &RegionError) -> String {
+fn why_open(why: &NotFound) -> String {
     let text = enclosed::refusal(why);
     match why {
-        RegionError::Open { gap: None } => format!("{text}（P で、点を順に指して測れます）"),
+        NotFound::TooManyLines => format!(
+            "{text}。LAYISO などで要らないレイヤを隠して減らすか、閉じた図形なら線の上を、ほかは P で点を順に指してください"
+        ),
+        NotFound::Region(RegionError::Open { gap: None }) => {
+            format!("{text}（P で、点を順に指して測れます）")
+        }
         _ => text,
     }
 }
@@ -478,8 +530,8 @@ impl Tool for AreaTool {
         let Some(why) = self.refusal(&target, is_removed) else {
             return self.describe(&target, is_removed, "\n");
         };
-        let total = format!("合計 {}", area_text(self.total(None)));
-        Some(if why == LEFT_OUT {
+        let total = self.total_text(None);
+        Some(if [LEFT_OUT, PARTLY_ADDED].contains(&why) {
             format!("{why}\n{total}")
         } else {
             total

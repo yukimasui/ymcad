@@ -13,4 +13,4 @@ mod shape;
 
 pub use layout::{Layout, TextLine};
 pub(crate) use shape::readable_angle;
-pub use shape::{HAlign, Text, TextAlign, VAlign};
+pub use shape::{HAlign, Text, TextAlign, VAlign, COARSE_PX, READABLE_PX};

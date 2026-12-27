@@ -18,14 +18,16 @@
 use std::collections::BTreeSet;
 
 use cad_core::component::DefinitionTable;
+use cad_core::geom::tolerance::{is_zero_len, wrap_signed};
 use cad_core::geom::{Hatch, HatchFill, Segment};
 use cad_core::layer::Layer;
 use cad_core::{DimShape, Document, EntityId, Geometry, LayerId};
 
 use crate::hatch_patterns::HatchPattern;
-use crate::properties_edit::{display_value, Field, Toggle};
+use crate::properties_edit::{display_value, Field, Toggle, MIXED_VALUE};
 use crate::selection::Selection;
 use crate::selection_totals::{area_of, Totals};
+use crate::unseen;
 
 /// 何も選んでいないときの案内。
 pub const EMPTY_NOTE: &str = "図形を選ぶと、ここに値が出ます";
@@ -132,7 +134,9 @@ impl Item {
         write: fn(f64) -> String,
     ) -> Self {
         let v = display_value(geom, field).unwrap_or(f64::NAN);
-        let value = if field == Field::TextWrapWidth {
+        let value = if v == MIXED_VALUE {
+            MIXED_LAYER.to_owned()
+        } else if field == Field::TextWrapWidth {
             fmt_wrap(v, write)
         } else if field == Field::DimDecimals {
             format!("{v:.0}")
@@ -161,25 +165,34 @@ impl Item {
 /// [`fmt_num`] で見える、いちばん小さな差。画面で読んだ値を打ち直すと、これだけずれうる。
 pub const SHOWN_STEP: f64 = 0.0001;
 
-/// 数値を小数点以下 4 桁で表示する（ステータスバーの座標と同じ）。`-0.0000` は `0.0000` にする。
+/// 数値を小数点以下 `digits` 桁で表示する。丸めて 0 になる負の値に、`-` は付けない。
+///
+/// 画面に出す長さ・角度・座標は、どれもこれか、これを使う書き方（[`fmt_num`]・[`fmt_short`]・[`fmt_compact`]・
+/// [`fmt_turn`] など）で書く。
+#[must_use]
+pub fn fmt_fixed(v: f64, digits: usize) -> String {
+    let s = format!("{v:.digits$}");
+    match s.strip_prefix('-') {
+        Some(zero) if zero.chars().all(|c| matches!(c, '0' | '.')) => zero.to_owned(),
+        _ => s,
+    }
+}
+
+/// 数値を小数点以下 4 桁で表示する（ステータスバーの座標と同じ）。
 #[must_use]
 pub fn fmt_num(v: f64) -> String {
-    let s = format!("{v:.4}");
-    if s == "-0.0000" {
-        "0.0000".to_owned()
-    } else {
-        s
-    }
+    fmt_fixed(v, 4)
 }
 
 /// 文の中に書く数値。[`fmt_num`] の末尾の 0 を落とす（`10.0000` → `10`、`2.5000` → `2.5`）。
 ///
-/// 4 桁に丸めると 0 になる小さな値は、0 と見分けられるように丸めずに書く。
+/// 4 桁に丸めると 0 になる小さな値は、0 と見分けられるように丸めずに書く。ただし、計算の丸めの分だけ 0 から
+/// ずれた値（[`is_zero_len`]。真横を指した角度の `-0.00000000000005` など）は 0 と書く。
 #[must_use]
 pub fn fmt_short(v: f64) -> String {
     let s = fmt_num(v);
     match s.trim_end_matches('0').trim_end_matches('.') {
-        "0" if v != 0.0 => v.to_string(),
+        "0" if !is_zero_len(v) => v.to_string(),
         short => short.to_owned(),
     }
 }
@@ -240,6 +253,17 @@ pub fn fmt_compact(v: f64) -> String {
         }
         None => long,
     }
+}
+
+/// 回した角度 [rad] を、-180° より大きく 180° までの度で書く。`45°`。4 桁に丸めて `-180` になるなら `180°`。
+///
+/// 座標が大きいほど、カーソルの向きの丸めの誤差は大きい（座標 100 万で長さ 1 なら 10 億分の 7 度ほど）。値の
+/// 大きさでは見分けられないので、小さな値も [`fmt_trimmed`] で丸める。
+#[must_use]
+pub fn fmt_turn(rad: f64) -> String {
+    let text = fmt_trimmed(wrap_signed(rad).to_degrees());
+    let text = if text == "-180" { "180" } else { &text };
+    format!("{text}°")
 }
 
 /// 度の値を `45.0000°` の形で表示する（正規化はしない）。数の書き方は `write`。
@@ -347,6 +371,9 @@ pub fn items_with(geom: &Geometry, defs: &DefinitionTable, write: fn(f64) -> Str
             });
             if let Some(arcs) = arcs_text(radii) {
                 v.push(Item::new("円弧の区間", arcs));
+            }
+            if display_value(geom, F::CornerRadius).is_some() {
+                v.push(num("角の半径", F::CornerRadius));
             }
             // 閉じた形になるときだけ変えられる（PLINE の「閉じる」と同じ約束）。
             v.push(if p.can_close() {
@@ -633,6 +660,8 @@ impl SummaryCache {
 pub struct ItemsCache {
     key: Option<(u64, EntityId)>,
     items: Vec<Item>,
+    /// 枠だけの部品なら、その説明。
+    about_frame: Option<String>,
     /// 作り直した回数。
     #[cfg(test)]
     recomputed: usize,
@@ -644,6 +673,9 @@ impl ItemsCache {
         let key = (doc.revision(), id);
         if self.key != Some(key) {
             self.items = items(geom, doc.definitions());
+            let part = doc.entities().get(id);
+            let part = part.filter(|e| matches!(e.geom, Geometry::Instance(_)));
+            self.about_frame = part.and_then(|e| unseen::about_frame(doc, e, &doc.frame_limit()));
             self.key = Some(key);
             #[cfg(test)]
             {
@@ -651,6 +683,12 @@ impl ItemsCache {
             }
         }
         &self.items
+    }
+
+    /// 最後の [`Self::get`] の図形が、枠だけの部品なら、その説明。
+    #[must_use]
+    pub fn about_frame(&self) -> Option<&str> {
+        self.about_frame.as_deref()
     }
 
     /// これまでに作り直した回数（テスト用）。
@@ -739,6 +777,36 @@ mod tests {
         ] {
             assert_eq!(fmt_short(v), text);
         }
+    }
+
+    /// 計算の丸めの分だけ 0 や半回転からずれた値を、そのまま書かない。
+    #[test]
+    fn rounding_errors_are_not_shown() {
+        use std::f64::consts::PI;
+
+        let noise = 8.0 * f64::EPSILON;
+        for v in [noise, -noise, -0.0] {
+            assert_eq!(fmt_short(v), "0");
+            assert_eq!(fmt_compact(v), "0");
+            assert_eq!(fmt_turn(v), "0°");
+            assert_eq!(fmt_turn(PI + v), "180°");
+            assert_eq!(fmt_turn(v - PI), "180°");
+            assert_eq!(fmt_fixed(v, 2), "0.00");
+            assert_eq!(fmt_fixed(v, 0), "0");
+        }
+        assert_eq!(fmt_fixed(-0.004, 2), "0.00");
+        assert_eq!(fmt_fixed(-0.006, 2), "-0.01");
+        assert_eq!(fmt_turn(-PI / 2.0), "-90°");
+        assert_eq!(fmt_turn(PI / 7.0), "25.7143°");
+        // 座標 100 万の所で、長さ 1 の横向きの線が、座標の最後の 1 ビットだけずれている。
+        let far = 1_000_000.0_f64;
+        let off = far.next_up() - far;
+        for (x, text) in [(1.0, "0°"), (-1.0, "180°")] {
+            for y in [off, -off] {
+                assert_eq!(fmt_turn(y.atan2(x)), text, "{x} {y}");
+            }
+        }
+        assert_eq!(fmt_turn(PI * 1.5), "-90°");
     }
 
     /// 丸めると 360 や -0 になる値を、`360.0000°` や `-0.0000` で見せない。

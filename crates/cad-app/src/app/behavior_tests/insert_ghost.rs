@@ -1,7 +1,8 @@
 //! コンポーネントは、置く前に、置かれる形が見えること（Issue #142）。
 
 use cad_core::command::{AddEntities, AddLayer, DefineComponent, SetLayerProperties};
-use cad_core::component::shown_parts;
+use cad_core::component::{shown_parts, Instance, Placement};
+use cad_core::expr::Value;
 use cad_core::geom::tolerance::eq_len;
 use cad_core::geom::{Line, Point2, Vec2};
 use cad_core::{AciColor, Entity, Geometry, LayerId};
@@ -62,7 +63,7 @@ fn ghost(h: &Harness<'_, CadApp>) -> Vec<Line> {
 }
 
 /// 画面に出している文字と、その色。
-fn texts(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Color32)> {
+pub(super) fn texts(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Color32)> {
     let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
         egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.fallback_color)),
         _ => None,
@@ -104,7 +105,7 @@ fn assert_placed(
 fn placed_lines(h: &Harness<'_, CadApp>) -> Vec<Line> {
     let doc = &h.state().doc;
     let (_, entity) = doc.entities().iter().last().expect("置いた");
-    let parts = shown_parts(entity, doc.definitions(), doc.layers());
+    let parts = shown_parts(entity, doc.definitions(), doc.layers(), &doc.frame_limit());
     let line = |g: &Geometry| match g {
         Geometry::Line(l) => *l,
         other => unreachable!("{other:?}"),
@@ -321,7 +322,7 @@ fn a_huge_value_is_shown_short() {
     run(&mut h, "MARU");
     click(&mut h, P1);
     for (typed, angle, scale) in [
-        ("1e300", "回転角 1.000e300°", "倍率 1.000e300"),
+        ("1e300", "回転角 1e300°", "倍率 1e300"),
         ("1234567.5", "回転角 1234567.5°", "倍率 1234567.5"),
     ] {
         type_text(&mut h, typed);
@@ -413,27 +414,40 @@ fn a_part_that_would_be_unseen_is_announced_before_placing() {
     }
 }
 
-/// 中に図形の無い部品（文字だけのブロック）も、位置を聞く前に言う。
+/// 中に図形の無い部品は、置いても見えず、クリックでも選べないので、置かせない。図面にもうあるもの（DXF から来る）は、
+/// 全選択のときに数を言う。選べば原点のグリップで場所が分かり、消せる。
 #[test]
-fn an_empty_part_is_announced_too() {
+fn an_empty_part_is_refused_and_told_when_selecting_all() {
     let mut h = drawing(true);
-    let define = DefineComponent::new("COMPONENT", "文字だけ", Point2::ORIGIN, Vec::new());
+    let define = DefineComponent::new("COMPONENT", "空", Point2::ORIGIN, Vec::new());
     let made = h.state_mut().doc.apply(Box::new(define));
     made.expect("空の定義も作れる（DXF のブロック）");
     run(&mut h, "I");
-    run(&mut h, "文字だけ");
+    run(&mut h, "空");
+    let told = lines_of(&h, LineKind::Error);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].ends_with("「空」は、中に図形が無いので、置いても見えません"));
+    // 続けて別の名前を打てる。
+    run(&mut h, "MARU");
+    assert_eq!(h.state().session.prompt(), "挿入位置を指定:");
+    press(&mut h, egui::Key::Escape);
+    press(&mut h, egui::Key::Escape);
+
+    let doc = &mut h.state_mut().doc;
+    let def = doc.definitions().by_name("空").expect("ある");
+    let placed = Instance::new(def, Placement::at(Point2::ORIGIN));
+    let placed = Entity::new(Geometry::Instance(placed), LayerId::ZERO);
+    doc.apply(Box::new(AddEntities::one("INSERT", placed)))
+        .expect("DXF から来る");
+    settle(&mut h);
+    run(&mut h, "SELECTALL");
+    let told = lines_of(&h, LineKind::Info);
     assert_eq!(
-        lines_of(&h, LineKind::Warning),
-        ["「文字だけ」は、中に図形が無いので、置いても見えません"]
+        told.last().map(String::as_str),
+        Some("全選択: 1 個のオブジェクトを選択（1 個は、中に図形の無い部品なので見えません）")
     );
-    click(&mut h, P1);
-    press(&mut h, egui::Key::Enter);
-    press(&mut h, egui::Key::Enter);
-    assert_eq!(h.state().doc.entities().len(), 1);
-    assert_eq!(
-        lines_of(&h, LineKind::Warning),
-        ["「文字だけ」を置きましたが、中に図形が無いので見えません（Ctrl+Z で取り消し）"]
-    );
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(h.state().doc.entities().len(), 0);
 }
 
 /// まとめて 1 つの三角形のかたまりにした、仮の形の線の数。
@@ -480,4 +494,35 @@ fn a_heavy_part_is_expanded_only_once() {
     type_text(&mut h, "3");
     assert_eq!(lines_in_bulk(&h), 10_000);
     assert_eq!(h.state().resolved.expanded, 1);
+}
+
+/// 値の違う同じ部品をまとめて動かしても、中身を展開するのは値ごとに 1 回だけ（Issue #149）。
+#[test]
+fn parts_with_different_values_are_expanded_once_each() {
+    let mut h = drawing(true);
+    let doc = &mut h.state_mut().doc;
+    let define = DefineComponent::new(
+        "COMPONENT",
+        "棚",
+        Point2::ORIGIN,
+        vec![line(1.0, LayerId::ZERO)],
+    );
+    doc.apply(Box::new(define)).expect("定義");
+    let id = doc.definitions().by_name("棚").expect("ある");
+    let shelves = [300.0, 450.0, 300.0].map(|width| {
+        let mut shelf = Instance::new(id, Placement::at(Point2::new(width, 0.0)));
+        shelf
+            .overrides
+            .insert("幅".to_owned(), Value::Number(width));
+        shelf
+    });
+    let app = h.state_mut();
+    for i in 0..5_u8 {
+        for shelf in &shelves {
+            let mut moved = shelf.clone();
+            moved.placement.origin.x += f64::from(i);
+            assert_eq!(app.resolved.placed(&moved, &app.doc).count(), 1);
+        }
+    }
+    assert_eq!(app.resolved.expanded, 2);
 }

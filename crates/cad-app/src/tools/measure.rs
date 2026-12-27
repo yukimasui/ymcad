@@ -46,11 +46,6 @@ impl DistTool {
     }
 }
 
-/// 座標の値の表示。計算の丸めの分だけ 0 からずれた値は、0 と書く。
-fn value_text(v: f64) -> String {
-    fmt_short(if is_zero_len(v) { 0.0 } else { v })
-}
-
 impl Tool for DistTool {
     fn name(&self) -> &'static str {
         "DIST"
@@ -111,7 +106,12 @@ pub struct IdTool;
 
 /// 座標。入力欄へそのまま写せる形にする。
 fn position_text(p: Point2) -> String {
-    format!("座標 {},{}", value_text(p.x), value_text(p.y))
+    format!("座標 {}", position(p))
+}
+
+/// 入力欄へそのまま写せる座標。
+pub fn position(p: Point2) -> String {
+    format!("{},{}", fmt_short(p.x), fmt_short(p.y))
 }
 
 impl Tool for IdTool {

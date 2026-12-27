@@ -45,12 +45,16 @@
 
 pub mod binding;
 mod shown;
+pub(crate) mod size;
 
 pub use binding::{Binding, ParamDecl, Slot};
 pub use shown::{
-    count_lost, count_shapes, is_hidden, layer_keeping_looks, layer_to_replace, shown_bbox,
-    shown_contents, shown_parts, Look, ShapeCount, ShownPart,
+    count_lost, count_shapes, is_hidden, is_shown_as_frame, layer_keeping_looks, layer_to_replace,
+    shown_bbox, shown_contents, shown_parts, Look, ShapeCount, ShapeCounter, ShownPart,
 };
+pub(crate) use size::bbox_without_expanding;
+use size::Sizes;
+pub use size::{FrameLimit, MAX_CONTENTS, MAX_SHOWN};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -517,6 +521,8 @@ impl DefinitionTable {
 /// **失敗しない。** 定義が見つからない・入れ子が深すぎる場合は空を返す
 /// （`Document` に入っている定義は常に妥当なので、通常は起こらない）。
 ///
+/// 中身が [`MAX_CONTENTS`] を超える配置は、中身を囲む枠になる（[`is_too_large`]。ADR-0093）。
+///
 /// 非表示のレイヤにある中身も入る。**描く・選ぶ・スナップするときは、見えている中身だけを返す
 /// [`shown_parts`] を使う。** こちらは、形そのものを問うとき（範囲・距離・分解）に使う。
 #[must_use]
@@ -534,21 +540,92 @@ pub fn resolve(inst: &Instance, defs: &DefinitionTable) -> Vec<Geometry> {
 /// 入れ子では**内側のエンティティの属性が勝つ**。
 #[must_use]
 pub fn resolve_entities(inst: &Instance, defs: &DefinitionTable) -> Vec<Entity> {
-    let mut out = Vec::new();
-    expand(inst, defs, 0, (), &|(), _| Some(()), &mut out);
-    out.into_iter().map(|(entity, ())| entity).collect()
+    let expanded = expand(inst, defs, &FrameLimit::default(), (), &|(), _| Some(()));
+    let shapes = expanded.shapes.into_iter();
+    shapes.map(|(entity, ())| entity).collect()
 }
 
-/// 展開の本体。中身を、置いた先の座標にして `out` へ積む。入れ子は中身まで展開する。
+/// [`resolve`] と同じ。ただし、`limit` が枠にするものも、枠だけを返す。多くの配置の中身を、一度に持つときに使う。
+/// 枠を返したなら、2 つ目が `true`。
+pub(crate) fn resolve_within(
+    inst: &Instance,
+    defs: &DefinitionTable,
+    limit: &FrameLimit,
+) -> (Vec<Geometry>, bool) {
+    let expanded = expand(inst, defs, limit, (), &|(), _| Some(()));
+    let shapes = expanded.shapes.into_iter();
+    let shapes = shapes.map(|(entity, ())| entity.geom).collect();
+    (shapes, expanded.is_frame)
+}
+
+/// `inst` を展開すると図形が [`MAX_CONTENTS`] を超えるか。超えるなら、[`resolve`] は枠だけを返すので、
+/// 中身そのものが要る操作（分解など）は、先に確かめて断る。
+#[must_use]
+pub fn is_too_large(inst: &Instance, defs: &DefinitionTable) -> bool {
+    weight_of(inst, defs) > MAX_CONTENTS
+}
+
+/// `limit` を境目にすると、`inst` は枠だけになるか。
+pub(crate) fn is_framed(inst: &Instance, defs: &DefinitionTable, limit: &FrameLimit) -> bool {
+    limit.frames(inst.definition, weight_of(inst, defs))
+}
+
+/// `inst` を展開した図形の数。頂点の多い折れ線や長い文字は、そのぶん多く数える。[`MAX_CONTENTS`] を超えたら、
+/// そこで数えるのをやめる。
+#[must_use]
+pub fn weight_of(inst: &Instance, defs: &DefinitionTable) -> usize {
+    Sizes::new(defs, &|_: &Entity| true).of(inst.definition, 0)
+}
+
+/// [`expand`] の結果。
+struct Expanded<L> {
+    /// 図形と見た目。
+    shapes: Vec<(Entity, L)>,
+    /// 中身が多すぎて、代わりに枠を出したか。
+    is_frame: bool,
+}
+
+/// 中身を、置いた先の座標にして返す。入れ子は中身まで展開する。`limit` が枠にするものは、代わりに枠を返す。
 ///
 /// `inside` は、1 つ外側の見た目と中身から、中身の見た目を決める。`None` なら、その中身を飛ばす
-/// （入れ子の配置なら、その中も全部）。`depth` は入れ子の深さ。
+/// （入れ子の配置なら、その中も全部）。飛ばすかどうかは、中身だけで決める（外側の見た目を見ない）。
 fn expand<L: Copy>(
+    inst: &Instance,
+    defs: &DefinitionTable,
+    limit: &FrameLimit,
+    outer: L,
+    inside: &impl Fn(L, &Entity) -> Option<L>,
+) -> Expanded<L> {
+    let keeps = |entity: &Entity| inside(outer, entity).is_some();
+    let mut sizes = Sizes::new(defs, &keeps);
+    if limit.frames(inst.definition, sizes.of(inst.definition, 0)) {
+        let frame = size::frame(inst, defs, &keeps).into_iter();
+        let line = |geom| (Entity::new(geom, LayerId::ZERO), outer);
+        return Expanded {
+            shapes: frame.map(line).collect(),
+            is_frame: true,
+        };
+    }
+    let mut shapes = Vec::new();
+    expand_into(inst, defs, 0, outer, inside, &mut sizes, &mut shapes);
+    Expanded {
+        shapes,
+        is_frame: false,
+    }
+}
+
+/// 展開の本体。中身を `out` へ積む。
+///
+/// `inside` は、1 つ外側の見た目と中身から、中身の見た目を決める。`None` なら、その中身を飛ばす
+/// （入れ子の配置なら、その中も全部）。`depth` は入れ子の深さ。出す図形の無い入れ子は、`sizes` で見分けて、
+/// たどらない（図形の無い定義を並べた入れ子は、いくらでも大きくできる）。
+fn expand_into<L: Copy>(
     inst: &Instance,
     defs: &DefinitionTable,
     depth: usize,
     outer: L,
     inside: &impl Fn(L, &Entity) -> Option<L>,
+    sizes: &mut Sizes<'_, impl Fn(&Entity) -> bool>,
     out: &mut Vec<(Entity, L)>,
 ) {
     if depth >= MAX_NESTING_DEPTH {
@@ -564,9 +641,10 @@ fn expand<L: Copy>(
         match &entity.geom {
             // 入れ子。内側のインスタンスを先に展開し、その結果に外側の配置をかける。
             // 属性は内側のものをそのまま残す。
+            Geometry::Instance(inner) if sizes.of(inner.definition, depth + 1) == 0 => {}
             Geometry::Instance(inner) => {
                 let start = out.len();
-                expand(inner, defs, depth + 1, look, inside, out);
+                expand_into(inner, defs, depth + 1, look, inside, sizes, out);
                 for (e, _) in &mut out[start..] {
                     e.geom = place(&e.geom, def.origin, inst.placement);
                 }
@@ -714,6 +792,8 @@ pub fn would_create_cycle(
         if !seen.insert(id) {
             continue;
         }
+        #[cfg(test)]
+        looked_at::add(1);
         if id == target {
             return true;
         }
@@ -726,6 +806,25 @@ pub fn would_create_cycle(
         }
     }
     false
+}
+
+/// 循環を調べるために見た定義の数（テスト用）。
+#[cfg(test)]
+pub(crate) mod looked_at {
+    use std::cell::Cell;
+
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+
+    pub(crate) fn add(more: usize) {
+        COUNT.set(COUNT.get() + more);
+    }
+
+    /// `f` の間に見た数。
+    pub(crate) fn during(f: impl FnOnce()) -> usize {
+        let before = COUNT.get();
+        f();
+        COUNT.get() - before
+    }
 }
 
 /// パラメータの既定値どうしが循環していないか調べる。

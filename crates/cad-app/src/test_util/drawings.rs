@@ -221,3 +221,38 @@ fn annotation(side: f64, rng: &mut Lcg) -> Geometry {
         }
     }
 }
+
+/// 幅 24、文字の高さ 2.5 の寸法を 1 万個並べた図面。4 個に 1 個は、直径・角度・文字の入らない狭いもの。
+pub fn ten_thousand_dimensions() -> Document {
+    let entities = (0..10_000_u32).map(|i| {
+        let (column, row) = (f64::from(i % 100), f64::from(i / 100));
+        let a = Point2::new((column - 50.0) * 30.0, (row - 50.0) * 12.0);
+        let at = |x: f64, y: f64| Point2::new(a.x + x, a.y + y);
+        let linear = |width: f64| DimShape::Linear {
+            a,
+            b: at(width, 0.0),
+            angle: Some(0.0),
+            line_at: at(0.0, 5.0),
+        };
+        let shape = match i % 16 {
+            0 => DimShape::Diameter {
+                center: a,
+                on: at(4.0, 2.0),
+            },
+            4 => DimShape::Angular {
+                vertex: a,
+                a: at(6.0, 0.0),
+                b: at(4.0, 4.0),
+                arc_at: at(6.0, 2.0),
+            },
+            8 | 12 => linear(2.0),
+            _ => linear(24.0),
+        };
+        let dim = Dimension::new(shape, DimStyle::default());
+        Entity::new(Geometry::Dimension(Box::new(dim)), LayerId::ZERO)
+    });
+    let mut doc = Document::new();
+    doc.apply(Box::new(AddEntities::many("TEST", entities.collect())))
+        .expect("追加できる");
+    doc
+}

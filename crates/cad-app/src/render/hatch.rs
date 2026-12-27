@@ -5,24 +5,28 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::dimension::clip_convex;
+use super::gpu::{Cover, Pen, Points, Shade, When, Width};
 use super::ink::Ink;
 use super::{draw_clipped_segment, draw_polyline, PREVIEW_COLOR, REMOVED_COLOR, SELECTED_COLOR};
 use crate::enclosed::TintKind;
 use crate::hatch_patterns::HatchPattern;
-use crate::viewport::Viewport;
+use crate::viewport::{px_to_f32, Viewport};
 use cad_core::geom::fill::{self, Trapezoid};
 use cad_core::geom::{Aabb, Gap, Hatch, HatchFill, Line, Point2, Polyline, RegionShape};
 use cad_core::layer::LineType;
 use cad_core::EntityId;
 
 /// 模様の繰り返しがこれより細かく見えるときは、線にしない [px]。
-const MIN_PATTERN_PX: f32 = 3.0;
+pub(super) const MIN_PATTERN_PX: f32 = 3.0;
 /// 模様の線の幅 [px]。図形の線より細くして、縁の線を目立たせる。
-const PATTERN_STROKE_PX: f32 = 1.0;
+pub(super) const PATTERN_STROKE_PX: f32 = 1.0;
 /// 模様の点の半径 [px]。
-const DOT_RADIUS_PX: f32 = 1.0;
+pub(super) const DOT_RADIUS_PX: f32 = 1.0;
 /// 覚えておく模様の線の数の合計の上限（およそ 64 MB）。
 const MAX_KEPT_LINES: usize = 2_000_000;
 /// 塗るために輪を簡単にするときの、もとの形からのずれ [px]。
@@ -165,15 +169,9 @@ impl Built {
 
     fn fill(hatch: &Hatch, vp: &Viewport, gave_up: Option<Aabb>) -> Self {
         let level = level_of(vp.scale());
-        // 段階の中でいちばん拡大したときの細かさ。同じ段階の中では、必要より粗くならない。
-        let tolerance = TOLERANCE_PX / 2.0_f64.powi(level);
-        let rings = hatch.loops.iter().map(|l| {
-            let points = l.tessellate(tolerance);
-            simplified(&points, tolerance)
-        });
         Self::Fill {
             level,
-            pieces: fill::trapezoids(&rings.collect::<Vec<_>>()),
+            pieces: trapezoids(hatch, tolerance_of(level)),
             gave_up,
         }
     }
@@ -200,6 +198,67 @@ impl Built {
             Self::Fill { .. } => 0,
         }
     }
+}
+
+/// GPU に置く塗りの、台形の控え。図面が変わったら捨てる。
+///
+/// 選択を変えたり、遠くまで動かしたりすると点は作り直すが、台形は拡大の段階が同じなら同じ。輪の頂点が何万もある
+/// 塗りでは、割るのに何百 ms も掛かる。
+#[derive(Debug, Default)]
+pub struct Faces {
+    /// 図形と、その中の何番目の塗りか → 台形。手分けして作るので、鍵を掛ける。
+    built: Mutex<HashMap<(EntityId, usize), Face>>,
+    /// 作った回数（テスト用）。
+    #[cfg(test)]
+    pub(crate) made: AtomicUsize,
+}
+
+#[derive(Debug)]
+struct Face {
+    /// 作った拡大の段階。
+    level: i32,
+    pieces: Option<Pieces>,
+}
+
+type Pieces = Arc<[Trapezoid]>;
+
+impl Faces {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// `scale` まで拡大してよい細かさの台形。
+    fn get(&self, key: (EntityId, usize), hatch: &Hatch, scale: f64) -> Option<Pieces> {
+        let level = level_of(scale);
+        let built = || self.built.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(face) = built().get(&key).filter(|face| face.level == level) {
+            return face.pieces.clone();
+        }
+        // 割っている間は、ほかのスレッドを待たせない。
+        let pieces = trapezoids(hatch, tolerance_of(level)).map(Pieces::from);
+        #[cfg(test)]
+        self.made.fetch_add(1, Ordering::Relaxed);
+        let face = Face {
+            level,
+            pieces: pieces.clone(),
+        };
+        built().insert(key, face);
+        pieces
+    }
+}
+
+/// 拡大の段階の中でいちばん拡大したときの細かさ。同じ段階の中では、必要より粗くならない。
+fn tolerance_of(level: i32) -> f64 {
+    TOLERANCE_PX / 2.0_f64.powi(level)
+}
+
+/// 塗る台形。輪が複雑すぎて割れなければ `None`。
+fn trapezoids(hatch: &Hatch, tolerance: f64) -> Option<Vec<Trapezoid>> {
+    let rings = hatch.loops.iter().map(|l| {
+        let points = l.tessellate(tolerance);
+        simplified(&points, tolerance)
+    });
+    fill::trapezoids(&rings.collect::<Vec<_>>())
 }
 
 /// あきらめた模様を、もう一度線にしてみるほど、見える範囲が変わったか。
@@ -271,6 +330,8 @@ pub struct Tint {
     built: RefCell<Option<Built>>,
     /// 面積。頂点が多いと重いので、1 回だけ求める。
     area: OnceCell<Option<f64>>,
+    /// 中の、相手のすぐ手前で切れている線の端（[`RegionShape::near_misses`]）。
+    near_misses: Vec<Gap>,
 }
 
 impl Tint {
@@ -280,20 +341,27 @@ impl Tint {
             hatch: Hatch { loops, fill },
             built: RefCell::default(),
             area: OnceCell::new(),
+            near_misses: Vec::new(),
         }
     }
 
     /// 囲まれた所。面積は `region` のものを使う（輪が互いに触れていると、輪から求め直した値はわずかにずれる）。
-    pub fn of_region(region: RegionShape) -> Self {
+    pub fn of_region(mut region: RegionShape) -> Self {
         let area = OnceCell::from(Some(region.area()));
+        let near_misses = std::mem::take(&mut region.near_misses);
         Self {
             area,
+            near_misses,
             ..Self::new(region.into_loops())
         }
     }
 
     pub fn loops(&self) -> &[Polyline] {
         &self.hatch.loops
+    }
+
+    pub fn near_misses(&self) -> &[Gap] {
+        &self.near_misses
     }
 
     /// 面積。輪が複雑すぎれば `None`。
@@ -369,6 +437,73 @@ pub fn draw_hatch_sample(
     };
     let built = Built::new(&sample, &vp, false);
     draw_built(&painter.with_clip_rect(rect), &vp, &sample, &built, color);
+}
+
+/// 塗り 1 つを、GPU に渡す点の並びにする。答えは、並べた模様の線の数。
+///
+/// 線が `most` 本を超えるか、細かすぎて全部は作れない模様は `None`。見えている所の線だけを作るので、[`draw_cached`]
+/// で描く。`key` は、図形と、その中の何番目の塗りか。
+pub(super) fn place(
+    points: &mut Points,
+    cover: &Cover,
+    faces: &Faces,
+    key: (EntityId, usize),
+    hatch: &Hatch,
+    color: egui::Color32,
+    most: usize,
+) -> Option<usize> {
+    let mut count = 0;
+    let spacing = hatch.min_spacing();
+    if let Some(spacing) = spacing.filter(|s| points.may_show(When::Coarse, *s)) {
+        let lines = hatch.pattern_lines_in(cover.area)?;
+        count = lines.len();
+        if count > most {
+            return None;
+        }
+        let pen = Pen::solid(color, Width::Pattern).shown(When::Coarse, spacing);
+        for line in &lines {
+            points.pattern_line(line, pen);
+        }
+    }
+    // 模様を面で塗るのは、間隔が見えないときだけ。
+    let (when, spacing) = spacing.map_or((When::Always, 0.0), |s| (When::Fine, s));
+    if points.may_show(when, spacing) {
+        let shade = shade_of(hatch);
+        let (_, most_scale) = cover.shown_scales();
+        match faces.get(key, hatch, most_scale) {
+            Some(pieces) => {
+                points.expect_faces(pieces.len());
+                for piece in pieces.iter() {
+                    points.face(piece, color, when, spacing, shade);
+                }
+            }
+            None => {
+                let color = color.gamma_multiply(px_to_f32(shade.percent) / 100.0);
+                let pen = Pen::solid(color, Width::Pattern).shown(when, spacing);
+                for l in &hatch.loops {
+                    points.polyline(l, pen);
+                }
+            }
+        }
+    }
+    Some(count)
+}
+
+/// 面で塗るときの濃さの変わり方。
+fn shade_of(hatch: &Hatch) -> Shade {
+    let shade = hatch.min_spacing().and_then(|spacing| {
+        // 線に見えなくなる所での線の太さと、そこから 2 倍に縮小した所での太さ。
+        let width = spacing * f64::from(PATTERN_STROKE_PX / MIN_PATTERN_PX);
+        let (from, to) = (hatch.line_share(width)?, hatch.line_share(2.0 * width)?);
+        Some(Shade {
+            percent: (100.0 * from).min(127.0),
+            power: (to / from).log2(),
+        })
+    });
+    shade.unwrap_or(Shade {
+        percent: f64::from(hatch.face_percent(0.0)),
+        power: 0.0,
+    })
 }
 
 /// 塗りの輪だけを描く（縁取り・選択の印）。
