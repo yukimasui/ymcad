@@ -57,8 +57,8 @@ impl Before {
     }
 
     /// 適用した後の `doc` で、枠だけになった部品の案内。軽い部品を置いただけで、前からある重い部品が枠に
-    /// 変わることもある（ADR-0093）。
-    fn newly_framed(&self, doc: &Document) -> Option<String> {
+    /// 変わることもある（ADR-0093）。取り消し・やり直しの後にも使う。
+    pub fn newly_framed(&self, doc: &Document) -> Option<String> {
         let is_new = |id: EntityId| Some(id.index()) > self.newest;
         let limit = doc.frame_limit();
         let may_change = limit != self.limit;

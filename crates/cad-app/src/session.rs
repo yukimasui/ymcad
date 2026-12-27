@@ -1938,6 +1938,7 @@ impl Session {
         let layers = doc.layers();
         let current = layers.get(layers.current()).filter(|l| l.visible);
         let shown = current.map(|_| layers.current());
+        let before = unseen::Before::new(doc, []);
         let result = match cmd {
             Immediate::Undo => doc.undo(),
             Immediate::Redo => doc.redo(),
@@ -1952,6 +1953,7 @@ impl Session {
                     self.follow_edit_history(cmd);
                 }
                 self.follow_layers(cmd, name, shown, doc);
+                self.tell_unseen(before.newly_framed(doc));
             }
             // キーを押し続けると毎回ここへ来るので、同じ行を重ねない。
             Ok(None) => self.info_once(match cmd {

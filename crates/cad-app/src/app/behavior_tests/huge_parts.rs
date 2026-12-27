@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use cad_core::command::{AddEntities, DefineComponent};
-use cad_core::component::{DefinitionId, Placement};
+use cad_core::command::{AddEntities, DefineComponent, DeleteEntities};
+use cad_core::component::{DefinitionId, FrameLimit, Placement};
 use cad_core::geom::{Line, Point2};
 use cad_core::{Document, Entity, Geometry, Instance, LayerId};
 use egui_kittest::Harness;
@@ -260,6 +260,34 @@ fn parts_under_the_cursor_of_a_dimension_are_counted_once() {
     add(&mut doc);
     hover(&mut s, &doc);
     assert_eq!(s.frame_runs(), 2);
+}
+
+/// 消した部品を取り消しで戻して、合計が多すぎるようになったときも、枠だけになったことを言う。
+#[test]
+fn undoing_back_into_frames_says_so() {
+    let mut h = app();
+    let doc = &mut h.state_mut().doc;
+    // 図形の無い入れ子も、たどる手間を数える。線は 1000 本でも、重さは 100 万ほど。
+    let empty = define(doc, "空", Vec::new());
+    let mut contents = vec![put(empty); 998];
+    contents.push(long_line());
+    let row = define(doc, "列", contents);
+    let heavy = define(doc, "重い", vec![put(row); 1000]);
+    let add = AddEntities::many("ADD", vec![put(heavy); 2]);
+    doc.apply(Box::new(add)).expect("配置");
+    assert_ne!(doc.frame_limit(), FrameLimit::default(), "前提");
+    let last = doc.entities().ids().last().expect("2 個ある");
+    doc.apply(Box::new(DeleteEntities::new("ERASE", vec![last])))
+        .expect("消せる");
+    assert_eq!(doc.frame_limit(), FrameLimit::default(), "前提");
+    h.run();
+    assert_eq!(warnings(&h), "");
+    run(&mut h, "U");
+    let told = warnings(&h);
+    assert!(
+        told.contains("「重い」など 2 個の部品は、図面にある部品の中身が、合わせて多すぎる"),
+        "{told}"
+    );
 }
 
 /// 上限までの部品は、これまでどおり中身を見せる。
