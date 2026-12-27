@@ -305,7 +305,8 @@ fn a_circle_drawn_to_a_tangent_point_touches_the_other_circle() {
 /// 直径の段階では、円が指した点を通らないので、接点は出さない。絞ろうとすると、使える所を言って断る。
 #[test]
 fn a_diameter_has_no_tangent_point() {
-    const REFUSED: &str = "直径を決める間は、接点を使えません（U で半径に戻ると使えます）";
+    const REFUSED: &str =
+        "この段階では、接点を使えません（指した点で相手に触れるとは限らないため）";
     let foot = p(268.0, 126.0);
     let (mut h, _) = drawing(true);
     enter(&mut h, "C");
@@ -325,6 +326,31 @@ fn a_diameter_has_no_tangent_point() {
     enter(&mut h, "TAN");
     click_near(&mut h, foot);
     assert_touches_the_circle(&newest_circle(&h), "半径へ戻った");
+}
+
+/// 円の直径のほかにも、できる図形が指した点で相手に触れない段階がある。断りは、どの段階の言い方としても合う。
+#[test]
+fn every_stage_without_a_tangent_point_is_refused_in_words_that_fit() {
+    let stages: [&[&str]; 4] = [
+        &["C", "180,60", "D"],
+        &["C", "3P", "180,60"],
+        &["POLYGON", "5", "180,60"],
+        &["POLYGON", "5", "E", "180,60"],
+    ];
+    for words in stages {
+        let (mut h, _) = drawing(true);
+        for word in words {
+            enter(&mut h, word);
+        }
+        enter(&mut h, "TAN");
+        assert_eq!(note(&h), None, "{words:?}");
+        let told = errors(&h);
+        assert_eq!(told.len(), 1, "{words:?} {told:?}");
+        assert!(
+            told[0].starts_with("この段階では、接点を使えません"),
+            "{words:?} {told:?}"
+        );
+    }
 }
 
 /// 円の半径をグリップで変えるときも、中心から測って接する所に吸い付く。
