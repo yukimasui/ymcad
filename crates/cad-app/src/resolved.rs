@@ -23,9 +23,10 @@
 //! [`SpatialIndex`]: cad_core::snap::index::SpatialIndex
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::parallel;
-use crate::render::{HatchShapes, Layer};
+use crate::render::{can_draw_on_gpu, Gpu, GpuLayer, HatchShapes, Layer};
 use cad_core::component::{
     self, DefinitionId, DefinitionTable, Instance, Look, Placement, ShownPart,
 };
@@ -57,6 +58,15 @@ pub struct ResolvedInstances {
     hatched: Vec<(EntityId, Aabb)>,
     /// 図面の図形を描いた結果。
     layer: Option<Layer>,
+    /// 図面の線を GPU で描くための用意。使わないなら `None`。
+    gpu: Option<Arc<Gpu>>,
+    /// 図面の線を GPU に置いたもの。
+    gpu_layer: Option<GpuLayer>,
+    /// `gpu_layer` を作った回数（テスト用）。
+    #[cfg(test)]
+    pub(crate) placed_on_gpu: usize,
+    /// 見えているものを、どれも GPU で描けるか。
+    is_all_for_gpu: bool,
     /// `layer` を作った回数（テスト用）。
     #[cfg(test)]
     pub(crate) drawn: usize,
@@ -159,6 +169,41 @@ impl ResolvedInstances {
         self.layer = None;
     }
 
+    /// 図面が入れ替わった。前の図面のものは捨て、GPU の用意だけを残す。
+    pub fn document_replaced(&mut self) {
+        *self = Self {
+            gpu: self.gpu.take(),
+            ..Self::default()
+        };
+    }
+
+    /// 図面の線を GPU で描く。`None` なら、今までどおり三角形を egui に渡す。
+    pub fn use_gpu(&mut self, gpu: Option<Arc<Gpu>>) {
+        self.gpu = gpu;
+        self.gpu_layer = None;
+    }
+
+    /// いまの図面を GPU で描けるなら、そのための用意。
+    pub fn gpu_for_this_drawing(&self) -> Option<Arc<Gpu>> {
+        self.gpu.clone().filter(|_| self.is_all_for_gpu)
+    }
+
+    /// 図面の線を GPU に置いたもの。
+    pub fn gpu_layer(&self) -> Option<&GpuLayer> {
+        self.gpu_layer.as_ref()
+    }
+
+    /// 図面の線を GPU に置いたものを控える。図面が変わったら捨てる。
+    pub fn keep_gpu_layer(&mut self, layer: GpuLayer) {
+        #[cfg(test)]
+        {
+            self.placed_on_gpu += 1;
+        }
+        // 同じ絵の三角形は、もう要らない。
+        self.layer = None;
+        self.gpu_layer = Some(layer);
+    }
+
     /// 塗りを描くための形を取り出す。描き終えたら [`Self::put_hatch_shapes`] で返す
     /// （描く間は、中身を借りたまま形を作る）。
     pub fn take_hatch_shapes(&mut self) -> HatchShapes {
@@ -182,6 +227,7 @@ impl ResolvedInstances {
         self.hatched.clear();
         self.hatch_shapes.clear();
         self.layer = None;
+        self.gpu_layer = None;
         self.loose.clear();
         let (defs, layers) = (doc.definitions(), doc.layers());
         let entities: Vec<_> = doc.entities().iter().collect();
@@ -192,6 +238,7 @@ impl ResolvedInstances {
             }
             found
         });
+        self.is_all_for_gpu = !found.iter().any(|found| found.has_more_than_lines);
         for found in found {
             self.lines.extend(found.lines);
             self.hatched.extend(found.hatched);
@@ -251,6 +298,8 @@ struct Found {
     lines: Vec<(EntityId, Aabb)>,
     hatched: Vec<(EntityId, Aabb)>,
     contents: Vec<(EntityId, Vec<ShownPart<'static>>)>,
+    /// GPU で描けない図形があるか。
+    has_more_than_lines: bool,
 }
 
 impl Found {
@@ -261,15 +310,18 @@ impl Found {
         let inst = match &entity.geom {
             Geometry::Instance(inst) => inst,
             Geometry::Hatch(h) => {
+                self.has_more_than_lines = true;
                 self.hatched.push((id, h.bbox()));
                 return;
             }
             geom => {
+                self.has_more_than_lines |= !can_draw_on_gpu(geom);
                 self.lines.push((id, geom.bbox(defs)));
                 return;
             }
         };
         let parts = component::shown_contents(inst, outer, defs, layers);
+        self.has_more_than_lines |= parts.iter().any(|part| !can_draw_on_gpu(&part.geom));
         let boxes = parts.iter().map(|part| part.geom.bbox(defs));
         let Some(bounds) = boxes.reduce(Aabb::union) else {
             return;

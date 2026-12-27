@@ -127,6 +127,11 @@ fn main() -> eframe::Result<()> {
             let missing_font = font.is_none();
             let mut app = app::CadApp::new(font);
             app.use_storage(storage);
+            // まだ線と曲線だけの図面しか描けないので、試すときだけ使う（ADR-0092 の 1 段目）。
+            let tries_gpu = std::env::var_os("YMCAD_GPU").is_some_and(|v| v == "1");
+            if let Some(state) = cc.wgpu_render_state.as_ref().filter(|_| tries_gpu) {
+                app.use_gpu(state);
+            }
             if let Some(file) = file {
                 app.open_path(&file);
             }

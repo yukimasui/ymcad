@@ -417,6 +417,11 @@ impl CadApp {
         }
     }
 
+    /// 図面の線を GPU の頂点バッファに置いて描く（ADR-0092）。用意できなければ、今までの描き方のまま。
+    pub fn use_gpu(&mut self, state: &eframe::egui_wgpu::RenderState) {
+        self.resolved.use_gpu(render::Gpu::new(state));
+    }
+
     /// 利用者のファイルを使う（起動時に `main.rs` が呼ぶ）。覚えていた設定を反映する。
     ///
     /// 呼ばなければ何も読み書きしない（テストはこれ）。
@@ -2470,7 +2475,7 @@ impl CadApp {
         snap.document_replaced();
         *snapped = None;
         // インスタンスの展開結果（版番号が重なると前の図面の定義で描かれる）。
-        *resolved = ResolvedInstances::new();
+        resolved.document_replaced();
         // ピック用の索引・ホバーの結果・結果プレビューの境界の列（PR #63 のレビュー B1）。
         *hover = Hover::sharing(snap.nearby().clone());
         // 改名中・色見本表示中のレイヤ ID。
