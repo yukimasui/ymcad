@@ -29,7 +29,7 @@ fn every_pattern_makes_a_fill_with_the_asked_angle_and_spacing() {
     }
 }
 
-/// 動かす・回す・大きさを変えるの後も、どの模様か分かる。表に無い模様は分からない。
+/// 動かす・回す・大きさを変える・裏返すの後も、どの模様か分かる。表に無い模様は分からない。
 #[test]
 fn a_pattern_is_recognised_after_moving_and_turning() {
     for pattern in HatchPattern::ALL {
@@ -54,12 +54,7 @@ fn a_pattern_is_recognised_after_moving_and_turning() {
         let Geometry::Hatch(mirrored) = Geometry::Hatch(moved).mirrored(&axis) else {
             panic!("塗りのまま");
         };
-        let is_lost = matches!(pattern, HatchPattern::Insulation | HatchPattern::Gravel);
-        assert_eq!(
-            HatchPattern::of(&mirrored).is_none(),
-            is_lost,
-            "{pattern:?}"
-        );
+        assert_eq!(HatchPattern::of(&mirrored), Some(pattern), "裏返した");
     }
     let odd = HatchFill::Lines(vec![HatchLine {
         dashes: vec![0.3, -5.0],

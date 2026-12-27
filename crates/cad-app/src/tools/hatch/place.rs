@@ -1,0 +1,259 @@
+//! これから塗る所に、もう塗りがあるか（ADR-0062 決定 9・13・14）。
+//!
+//! 塗りは縁の線と結び付いていないので、線を動かしても前の形のまま残る。塗り直したときに古い塗りが下に
+//! 残らないよう、ほとんど重なる塗りがあれば、足さずにそれを差し替える。
+
+use std::cell::OnceCell;
+
+use cad_core::geom::region::join_width_around;
+use cad_core::geom::tolerance::{eq_angle, CURVE_FIT_RATIO};
+use cad_core::geom::{fill, Aabb, Hatch, HatchFill, Point2, Polyline, Segment};
+use cad_core::{EntityId, Geometry, LayerId};
+
+use super::super::ToolCtx;
+use crate::hatch_patterns::HatchPattern;
+
+/// 前の塗りと新しい塗りの、合わせた広さのうち重なる分がこれ以上なら、同じ所を塗り直しているとみなす。
+///
+/// 柱や壁を動かした部屋は入り、壁を外して倍の広さになった部屋や、隣の部屋は入らない。
+const REFILL_SHARE: f64 = 0.8;
+
+/// 塗ろうとしている所の、いまの様子。
+pub(super) enum Place {
+    /// まだ塗っていない。
+    Empty,
+    /// 塗りつぶしと模様を重ねる。前の塗りは別のレイヤにある。
+    Over,
+    /// 前の塗りと、差し替えた後の形。
+    Filled(EntityId, Hatch, Swap),
+    /// もう同じ模様で塗ってある。
+    Same,
+    /// 差し替える塗りが、ロックしたレイヤにある。
+    Locked,
+}
+
+/// 前の塗りの、何が変わるか。
+#[derive(Clone, Copy)]
+pub(super) enum Swap {
+    /// 模様・角度・間隔。
+    Pattern,
+    /// 塗りつぶしが模様に、または模様が塗りつぶしに。
+    Kind,
+    /// 縁の形。
+    Shape,
+}
+
+/// 図面にある塗り 1 つ。
+struct Old<'a> {
+    id: EntityId,
+    hatch: &'a Hatch,
+    bounds: Aabb,
+    layer: LayerId,
+    is_editable: bool,
+}
+
+/// 図面にある塗り。見えない塗りと、コンポーネントの編集中はその中身でない塗りは、数えない。
+pub(super) struct Drawn<'a>(Vec<Old<'a>>);
+
+impl<'a> Drawn<'a> {
+    pub(super) fn new(ctx: &ToolCtx<'a>) -> Self {
+        let layers = ctx.doc.layers();
+        let entities = ctx.doc.entities().iter();
+        let hatches = entities.filter_map(|(id, e)| {
+            let Geometry::Hatch(hatch) = &e.geom else {
+                return None;
+            };
+            let is_outside = ctx.editing.is_some_and(|session| !session.contains(id));
+            (layers.is_entity_visible(e) && !is_outside).then(|| Old {
+                id,
+                hatch,
+                bounds: hatch.bbox(),
+                layer: e.layer,
+                is_editable: layers.is_entity_editable(e),
+            })
+        });
+        Self(hatches.collect())
+    }
+
+    /// `hatch` で塗ろうとしている所の様子。
+    pub(super) fn place_of(&self, hatch: &Hatch, ctx: &ToolCtx<'_>) -> Place {
+        let new = Shape::of(&hatch.loops);
+        let is_solid = |h: &Hatch| h.fill == HatchFill::Solid;
+        // 塗りつぶしと模様が重ねてあれば、差し替えるのは同じ種類のほう。どちらも、上に見えているもの。
+        let (mut alike, mut other) = (None, None);
+        for old in &self.0 {
+            let Some(overlap) = new.overlap(&old.hatch.loops, old.bounds) else {
+                continue;
+            };
+            if is_solid(old.hatch) != is_solid(hatch) {
+                other = Some((old, overlap));
+                continue;
+            }
+            if overlap == Overlap::Same && has_same_look(old.hatch, hatch, ctx) {
+                return Place::Same;
+            }
+            alike = Some((old, overlap));
+        }
+        let Some((old, overlap)) = alike.or(other) else {
+            return Place::Empty;
+        };
+        let changes_kind = alike.is_none();
+        if changes_kind && old.layer != ctx.layer {
+            return Place::Over;
+        }
+        if !old.is_editable {
+            return Place::Locked;
+        }
+        let loops = match overlap {
+            Overlap::Same => old.hatch.loops.clone(),
+            Overlap::Most => hatch.loops.clone(),
+        };
+        // 模様を選び直していなければ、前の間隔と目地の位置のまま。
+        let fill = if has_same_look(old.hatch, hatch, ctx) {
+            old.hatch.fill.clone()
+        } else {
+            hatch.fill.clone()
+        };
+        let swap = match overlap {
+            Overlap::Most => Swap::Shape,
+            Overlap::Same if changes_kind => Swap::Kind,
+            Overlap::Same => Swap::Pattern,
+        };
+        Place::Filled(old.id, Hatch { loops, fill }, swap)
+    }
+}
+
+/// 前の塗り `old` と、これから塗る `new` の模様が同じに見えるか。
+///
+/// 間隔は、利用者が決めたのでなければ、いまの表示の大きさから選んだ値。違っていても、変えたいのではない。
+fn has_same_look(old: &Hatch, new: &Hatch, ctx: &ToolCtx<'_>) -> bool {
+    if old.fill == new.fill {
+        return true;
+    }
+    let (Some((was, _)), Some((now, _))) = (old.pattern(), new.pattern()) else {
+        return false;
+    };
+    !ctx.hatch.is_spacing_typed
+        && eq_angle(was, now)
+        && HatchPattern::of(old) == Some(ctx.hatch.pattern)
+}
+
+/// 前の塗りとの重なり方。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Overlap {
+    /// 同じ所。
+    Same,
+    /// ほとんどが重なる。
+    Most,
+}
+
+/// これから塗る所。
+struct Shape<'a> {
+    loops: &'a [Polyline],
+    bounds: Aabb,
+    area: OnceCell<Option<f64>>,
+}
+
+impl<'a> Shape<'a> {
+    fn of(loops: &'a [Polyline]) -> Self {
+        let bounds = loops.iter().fold(Aabb::EMPTY, |b, l| b.union(l.bbox()));
+        Self {
+            loops,
+            bounds,
+            area: OnceCell::new(),
+        }
+    }
+
+    /// `old`（範囲は `old_bounds`）を塗り直すことになるか。
+    fn overlap(&self, old: &[Polyline], old_bounds: Aabb) -> Option<Overlap> {
+        // 塗りが何千あっても軽いように、範囲で分かるものを先に外す。
+        let shared = shared_box_area(&self.bounds, &old_bounds);
+        if shared <= 0.0 {
+            return None;
+        }
+        let new_area = (*self.area.get_or_init(|| fill::area(self.loops)))?;
+        if shared < REFILL_SHARE * new_area {
+            return None;
+        }
+        let old_area = fill::area(old)?;
+        if new_area.min(old_area) < REFILL_SHARE * new_area.max(old_area) {
+            return None;
+        }
+        // 偶奇で塗るので、輪を全部合わせると、片方だけに入る所の面積になる。
+        let both: Vec<_> = self.loops.iter().chain(old).cloned().collect();
+        let differs = fill::area(&both)?;
+        let total = new_area + old_area;
+        if total - differs < REFILL_SHARE * (total + differs) {
+            return None;
+        }
+        let points = self.loops.iter().chain(old).flat_map(Polyline::points);
+        let slack = join_width_around(points);
+        let is_same = lies_along(self.loops, old, slack) && lies_along(old, self.loops, slack);
+        Some(if is_same {
+            Overlap::Same
+        } else {
+            Overlap::Most
+        })
+    }
+}
+
+/// 2 つの範囲の、重なる所の面積。
+fn shared_box_area(a: &Aabb, b: &Aabb) -> f64 {
+    let width = a.max.x.min(b.max.x) - a.min.x.max(b.min.x);
+    let height = a.max.y.min(b.max.y) - a.min.y.max(b.min.y);
+    width.max(0.0) * height.max(0.0)
+}
+
+/// `path` の縁の区間の始まりと真ん中が、どれも `other` の線の上にあるか。
+///
+/// 並んだ柱が共有する辺は、`path` の中で 2 つの輪が通る。塗った所の縁ではないので、`other` に無くてよい。
+fn lies_along(path: &[Polyline], other: &[Polyline], slack: f64) -> bool {
+    let other: Vec<_> = other.iter().flat_map(Polyline::segments).collect();
+    let mut last = 0;
+    let rings: Vec<Vec<_>> = path.iter().map(|l| l.segments().collect()).collect();
+    rings.iter().enumerate().all(|(i, ring)| {
+        points_along(ring).all(|p| {
+            let is_shared = || {
+                let others = rings.iter().enumerate().filter(|(j, _)| *j != i);
+                let mut sides = others.flat_map(|(_, ring)| ring);
+                sides.any(|s| s.dist_to(p) <= slack)
+            };
+            find_near(p, &other, &mut last, slack) || is_shared()
+        })
+    })
+}
+
+/// 2 つの輪が、同じ線をたどるか。それぞれの範囲を添えて渡す。二重に描かれた図形を見分ける。
+///
+/// 幅は輪の大きさに比例させる。端数を丸めた写しと重なっていても、間の細いすき間を塗らないように。
+pub(super) fn is_same_ring(
+    (a, a_bounds): (&Polyline, Aabb),
+    (b, b_bounds): (&Polyline, Aabb),
+) -> bool {
+    let slack = a_bounds.size().len() * CURVE_FIT_RATIO;
+    if a_bounds.min.dist(b_bounds.min) > slack || a_bounds.max.dist(b_bounds.max) > slack {
+        return false;
+    }
+    let (a, b): (Vec<_>, Vec<_>) = (a.segments().collect(), b.segments().collect());
+    let runs_along = |path: &[Segment], ring: &[Segment]| {
+        let mut last = 0;
+        points_along(path).all(|p| find_near(p, ring, &mut last, slack))
+    };
+    // 片方だけでは、くぼみのある輪と無い輪を見分けられない。
+    runs_along(&a, &b) && runs_along(&b, &a)
+}
+
+fn points_along(path: &[Segment]) -> impl Iterator<Item = Point2> + '_ {
+    path.iter().flat_map(|s| [s.start(), s.midpoint()])
+}
+
+/// `p` が `ring` のどれかの上にあるか。`last` … 前の点が乗っていた区間。
+fn find_near(p: Point2, ring: &[Segment], last: &mut usize, slack: f64) -> bool {
+    let count = ring.len();
+    // 同じ線をたどっているなら、次の点は前の区間のすぐ隣にある。頂点が何千あっても、全部とは比べない。
+    let mut around =
+        (0..=count / 2).flat_map(|d| [(*last + d) % count, (*last + count - d) % count]);
+    let found = around.find(|i| ring[*i].dist_to(p) <= slack);
+    *last = found.unwrap_or(*last);
+    found.is_some()
+}

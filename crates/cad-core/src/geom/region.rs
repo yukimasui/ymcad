@@ -574,7 +574,8 @@ fn join_width(curves: &[Curve]) -> f64 {
 }
 
 /// `points` のあたりで、線の端がつながっているとみなす幅。
-pub(super) fn join_width_around(points: impl Iterator<Item = Point2>) -> f64 {
+#[must_use]
+pub fn join_width_around(points: impl Iterator<Item = Point2>) -> f64 {
     // 遠い座標では、与えられた点そのものが丸められている。1 つだけ桁違いに遠い図形があっても、ほかの所の
     // 答えが粗くならないように、大きいほうから 1 割は見ない。
     let mut far: Vec<f64> = points.map(|p| p.x.abs().max(p.y.abs())).collect();
