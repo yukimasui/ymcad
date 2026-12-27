@@ -141,7 +141,7 @@ fn a_round_corner_that_bends_is_reported() {
     let moved = |which: &[usize], by: Vec2| {
         let mut new = round.clone();
         for i in which {
-            new.vertices[*i].point = new.vertices[*i].point + by;
+            new.vertices[*i].point += by;
         }
         Geometry::Polyline(new)
     };

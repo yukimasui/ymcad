@@ -713,7 +713,7 @@ impl Plan {
         let by = moved().next().map(|m| m.first.by);
         let is_whole = |m: &Place| m.first_partial.is_none() && m.is_together;
         let shift = by.filter(|by| moved().all(|m| is_whole(m) && m.first.by.eq_tol(*by)));
-        is_measuring.then(|| Self {
+        is_measuring.then_some(Self {
             id,
             dim,
             shift,
@@ -802,13 +802,13 @@ impl Measuring {
         let mut points: Vec<(Point2, (usize, usize))> = points.collect();
         points.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
         let places = points.chunk_by(|(a, _), (b, _)| a == b).enumerate();
-        let spot = |(number, here): (usize, &[(Point2, (usize, usize))])| Spot {
+        let spots = places.map(|(number, here)| Spot {
             number,
             at: here[0].0,
             measured: here.iter().map(|(_, m)| *m).collect(),
-        };
+        });
         Self {
-            spots: Spots::new(places.map(spot).collect(), |s| s.at),
+            spots: Spots::new(spots.collect(), |s| s.at),
             checked: BTreeSet::new(),
         }
     }
