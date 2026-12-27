@@ -5,8 +5,11 @@
 //! ```
 //!
 //! 図形の数は `YMCAD_COUNTS`（例: `10000,100000`）、中身は `YMCAD_CONTENTS`（例: `Lines,Mixed`）で絞れる。
-//! 何回か測ったうちの小さいほうで、「1 コマ」は、画面の部品と図形を並べるまでと、egui が三角形にするまでの
-//! 合計。GPU へ送って描く時間は入らない。
+//! 何回か測ったうちの小さいほうで、「1 コマ」は、画面の部品と図形を並べるまで・egui が三角形にするまで・
+//! GPU へ渡すまで（頂点を写すところ）の合計。GPU が描く時間は入らない。
+//!
+//! GPU へ渡すところを測るので、wgpu のアダプタ（lavapipe でよい）が要る。図面の線を GPU に置く描き方
+//! （ADR-0092）と、`YMCAD_RENDER=painter` で今までの描き方を測れる。
 //!
 //! 前後を比べるのは、画面のスレッドが CPU を使った時間（ほかのプログラムが動いていてもぶれにくい）。
 //! 手分けしたほかのスレッドの時間は入らないので、待たされる長さは「経過」で見る。こちらは空いたマシンで測る。
@@ -15,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use cad_core::geom::Point2;
 use cad_core::{dxf, native, Document};
+use eframe::egui_wgpu::{wgpu, RenderState, RendererOptions, ScreenDescriptor};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use egui_kittest::Harness;
 
 use super::{app, frame, key, key_with, press, settle, type_text, CadApp};
@@ -35,7 +40,9 @@ struct Row {
     ui: f64,
     /// egui が三角形にするまで。
     triangles: f64,
-    /// 両方の、経過した時間。
+    /// GPU へ渡すまで。
+    upload: f64,
+    /// 全部の、経過した時間。
     elapsed: f64,
 }
 
@@ -46,25 +53,32 @@ fn timed(times: u32, f: impl FnMut()) -> (f64, f64) {
     (ms(cpu), ms(from.elapsed() / times))
 }
 
-struct Table(Vec<Row>);
+struct Table {
+    rows: Vec<Row>,
+    state: RenderState,
+}
+
+/// 1 コマの、部品を並べるまで・三角形にするまで・GPU へ渡すまでの、CPU の時間と経過した時間。
+type Frame = [(f64, f64); 3];
 
 fn ms(time: Duration) -> f64 {
     time.as_secs_f64() * 1000.0
 }
 
 impl Table {
-    /// `runs` は、部品を並べるまでと、三角形にするまで。いちばん小さいものを採る。
-    fn add(&mut self, what: &str, runs: &[[(f64, f64); 2]]) {
-        let least = |of: fn(&[(f64, f64); 2]) -> f64| {
+    /// `runs` のうち、いちばん小さいものを採る。
+    fn add(&mut self, what: &str, runs: &[Frame]) {
+        let least = |of: fn(&Frame) -> f64| {
             let by_time = |a: &&_, b: &&_| of(a).total_cmp(&of(b));
             runs.iter().min_by(by_time).expect("1 回は測った")
         };
-        let [ui, triangles] = least(|[ui, triangles]| ui.0 + triangles.0);
-        let elapsed = |[ui, triangles]: &[(f64, f64); 2]| ui.1 + triangles.1;
-        self.0.push(Row {
+        let [ui, triangles, upload] = least(|parts| parts.iter().map(|p| p.0).sum());
+        let elapsed = |parts: &Frame| parts.iter().map(|p| p.1).sum();
+        self.rows.push(Row {
             what: what.to_owned(),
             ui: ui.0,
             triangles: triangles.0,
+            upload: upload.0,
             elapsed: elapsed(least(elapsed)),
         });
     }
@@ -74,7 +88,7 @@ impl Table {
         let runs = (0..REPEATS).map(|_| {
             let mut made = Vec::new();
             // 捨てる時間は入れない。
-            [timed(3, || made.push(f())), (0.0, 0.0)]
+            [timed(3, || made.push(f())), (0.0, 0.0), (0.0, 0.0)]
         });
         self.add(what, &runs.collect::<Vec<_>>());
     }
@@ -92,7 +106,8 @@ impl Table {
                 i += 1;
                 act(h, i);
             });
-            [ui, tessellate(h)]
+            let [triangles, upload] = self.hand_over(h);
+            [ui, triangles, upload]
         });
         self.add(what, &runs.collect::<Vec<_>>());
     }
@@ -106,16 +121,35 @@ impl Table {
     ) {
         let mut act = Some(act);
         let ui = timed(1, || (act.take().expect("1 回だけ"))(h));
-        self.add(what, &[[ui, tessellate(h)]]);
+        let [triangles, upload] = self.hand_over(h);
+        self.add(what, &[[ui, triangles, upload]]);
     }
-}
 
-fn tessellate(h: &Harness<'_, CadApp>) -> (f64, f64) {
-    let mut copies: Vec<_> = (0..3).map(|_| h.output().shapes.clone()).collect();
-    timed(3, || {
-        let shapes = copies.pop().expect("3 回ぶん");
-        assert!(!h.ctx.tessellate(shapes, 1.0).is_empty());
-    })
+    /// いま描いたコマを、三角形にして GPU へ渡す。
+    fn hand_over(&self, h: &Harness<'_, CadApp>) -> [(f64, f64); 2] {
+        let mut copies: Vec<_> = (0..3).map(|_| h.output().shapes.clone()).collect();
+        let mut made = Vec::new();
+        let triangles = timed(3, || {
+            let shapes = copies.pop().expect("3 回ぶん");
+            made = h.ctx.tessellate(shapes, 1.0);
+        });
+        assert!(!made.is_empty());
+        let screen = ScreenDescriptor {
+            size_in_pixels: [1280, 800],
+            pixels_per_point: 1.0,
+        };
+        let RenderState { device, queue, .. } = &self.state;
+        let mut renderer = self.state.renderer.write();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let upload = timed(3, || {
+            renderer.update_buffers(device, queue, &mut encoder, &made, &screen);
+        });
+        queue.submit([encoder.finish()]);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("終わる");
+        [triangles, upload]
+    }
 }
 
 fn replace(h: &mut Harness<'_, CadApp>, next: Document) {
@@ -211,6 +245,18 @@ fn looking(t: &mut Table, h: &mut Harness<'_, CadApp>) {
     });
     // 滑らかに動き終わるまで。
     h.run_steps(10);
+    // GPU に置いた点を使い回せる幅を、毎回越える。
+    let middle = h.state().viewport.rect().center();
+    let before = h.state().resolved.placed_on_gpu;
+    t.each("2 倍を超えるズームの 1 コマ", h, |h, i| {
+        let factor = if i % 2 == 0 { 0.4 } else { 2.5 };
+        h.state_mut().viewport.zoom_about(middle, factor);
+        frame(h, []);
+    });
+    let placed = h.state().resolved.placed_on_gpu - before;
+    assert!(placed == 0 || placed >= usize::try_from(BATCH * REPEATS).expect("少ない"));
+    h.state_mut().viewport = shown;
+    settle(h);
     let from = wander(0);
     frame(h, [button(from, PointerButton::Middle, true)]);
     frame(h, moved(from + egui::vec2(20.0, 0.0)));
@@ -350,15 +396,22 @@ fn panels(t: &mut Table, h: &mut Harness<'_, CadApp>) {
 
 fn measure(contents: Contents, count: u32) -> Vec<Row> {
     let doc = drawing(contents, count, 158);
-    let mut t = Table(Vec::new());
+    let mut t = Table {
+        rows: Vec::new(),
+        state: create_render_state(default_wgpu_setup(), RendererOptions::default()),
+    };
     files(&mut t, &doc);
     let mut h = app();
+    if std::env::var("YMCAD_RENDER").as_deref() != Ok("painter") {
+        h.state_mut().use_gpu(&t.state);
+    }
     t.moment("開いた直後の 1 コマ", &mut h, |h| {
         replace(h, doc);
         frame(h, []);
     });
     // 全体表示が落ち着くまで。
     h.run_steps(10);
+    println!("{}", kept(h.state()));
     looking(&mut t, &mut h);
     pointing(&mut t, &mut h);
     picking(&mut t, &mut h);
@@ -371,13 +424,29 @@ fn measure(contents: Contents, count: u32) -> Vec<Row> {
         count
     });
     look_at_middle(&mut h, sheet, 0.05);
-    let first = t.0.len();
+    let first = t.rows.len();
     looking(&mut t, &mut h);
     pointing(&mut t, &mut h);
-    for row in &mut t.0[first..] {
+    for row in &mut t.rows[first..] {
         row.what.insert_str(0, "拡大: ");
     }
-    t.0
+    t.rows
+}
+
+/// どちらの描き方で描いていて、描いた結果をどれだけ持っているか。
+fn kept(app: &CadApp) -> String {
+    // 1MB は 100 万バイト。
+    let mb = |bytes: u64| Duration::from_micros(bytes).as_secs_f64();
+    if let Some(layer) = app.resolved.gpu_layer() {
+        return format!("GPU に置いて描いている: {:.1} MB", mb(layer.bytes()));
+    }
+    let shapes = app.resolved.layer().map_or(&[][..], |l| l.shapes());
+    let bytes = shapes.iter().map(|shape| match shape {
+        egui::Shape::Mesh(mesh) => size_of_val(&mesh.vertices[..]) + size_of_val(&mesh.indices[..]),
+        _ => 0,
+    });
+    let bytes = u64::try_from(bytes.sum::<usize>()).expect("収まる");
+    format!("今までの描き方で描いている: 三角形 {:.1} MB", mb(bytes))
 }
 
 fn chosen(name: &str) -> Option<Vec<String>> {
@@ -411,11 +480,12 @@ fn table() {
                     what,
                     ui,
                     triangles,
+                    upload,
                     elapsed,
                 } = row;
-                let total = ui + triangles;
+                let total = ui + triangles + upload;
                 println!(
-                    "{total:>9.1} ms （{ui:>8.1} + {triangles:>6.1}） {what}、経過 {elapsed:.1}"
+                    "{total:>9.1} ms （{ui:>8.1} + {triangles:>6.1} + {upload:>6.1}） {what}、経過 {elapsed:.1}"
                 );
             }
         }
