@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use super::joint::{Joint, Spots};
 use super::{other_dimensions, Command, Following, Marks, Reshaped, Tables};
-use crate::component::{place, resolve, unplace, DefinitionTable};
+use crate::component::{place, resolve, unplace};
 use crate::dimension::{DimShape, Dimension};
 use crate::entity::{EntityId, EntityStore, Geometry};
 use crate::geom::tolerance::eq_len;
