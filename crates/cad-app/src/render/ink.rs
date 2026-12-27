@@ -77,6 +77,13 @@ impl InkOptions {
         }
     }
 
+    /// 縁のぼかしの幅。GPU で同じ見た目にできない設定（ぼかさない・画素に寄せない）なら `None`。
+    pub fn feathering_for_gpu(&self) -> Option<f32> {
+        let feathering = self.feathering();
+        let is_usual = feathering > 0.0 && self.tessellation.round_line_segments_to_pixels;
+        is_usual.then_some(feathering)
+    }
+
     /// egui が画素に合わせた後の、線の両端。
     ///
     /// ちょうど縦か横の線だけは、にじまないように画素へ寄せられる。

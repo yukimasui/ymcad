@@ -280,8 +280,20 @@ impl Hatch {
     pub fn face_percent(&self, line_width: f64) -> u8 {
         const PALEST: u8 = 25;
         const SOLID: u8 = 50;
-        let HatchFill::Lines(lines) = &self.fill else {
+        let Some(share) = self.line_share(line_width) else {
             return SOLID;
+        };
+        let covered = 100.0 * share;
+        let fitting = (PALEST..=SOLID).rev().find(|p| f64::from(*p) <= covered);
+        fitting.unwrap_or(PALEST)
+    }
+
+    /// 太さ `line_width` の線で描いたとき、模様の線が占める割合（重なりは引かないので、1 を超えることがある）。
+    /// 塗りつぶしなら `None`。
+    #[must_use]
+    pub fn line_share(&self, line_width: f64) -> Option<f64> {
+        let HatchFill::Lines(lines) = &self.fill else {
+            return None;
         };
         let share = |l: &HatchLine| {
             let period: f64 = l.dashes.iter().map(|d| d.abs()).sum();
@@ -295,9 +307,7 @@ impl Hatch {
             };
             line_width / l.spacing() * along
         };
-        let covered = 100.0 * lines.iter().map(share).sum::<f64>();
-        let fitting = (PALEST..=SOLID).rev().find(|p| f64::from(*p) <= covered);
-        fitting.unwrap_or(PALEST)
+        Some(lines.iter().map(share).sum())
     }
 
     /// 模様の、いちばん狭い繰り返し（線の間隔か、破線の 1 回り）。塗りつぶしなら `None`。

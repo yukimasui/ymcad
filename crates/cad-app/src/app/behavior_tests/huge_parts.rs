@@ -8,7 +8,9 @@ use cad_core::command::{AddEntities, DefineComponent, DeleteEntities};
 use cad_core::component::{DefinitionId, FrameLimit, Placement};
 use cad_core::geom::{Line, Point2, Vec2};
 use cad_core::{Document, Entity, Geometry, Instance, LayerId};
+use eframe::egui_wgpu::RendererOptions;
 use egui_kittest::kittest::Queryable as _;
+use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
 use egui_kittest::Harness;
 
 use super::dim_command::hover_model;
@@ -130,6 +132,39 @@ fn a_part_of_a_hundred_million_shapes_opens_and_saves() {
     }
 }
 
+/// GPU の描き方でも、中身を開かずに枠だけを置く。動かしている途中も。
+#[test]
+#[ignore = "GPU(またはソフトウェア Vulkan)が必要。--ignored で明示実行する"]
+fn a_part_of_a_hundred_million_shapes_opens_at_once_on_the_gpu() {
+    let state = create_render_state(default_wgpu_setup(), RendererOptions::default());
+    let dir = TempDir::new("huge_parts_gpu");
+    let path = dir.join("1億.dxf");
+    write_tree(&path, 8);
+    let mut h = app();
+    assert!(h.state_mut().use_gpu(&state));
+    let is_small = |h: &Harness<'_, CadApp>, what: &str| {
+        let on_gpu = h.state().resolved.on_gpu();
+        assert!(on_gpu.is_shown(), "{what}");
+        assert!(on_gpu.bytes() < 10_000, "{what}: {}", on_gpu.bytes());
+    };
+    at_once("開く", || open(&mut h, &path));
+    is_small(&h, "開いた");
+    press(&mut h, egui::Key::Escape);
+    at_once("選んで動かす", || {
+        ctrl(&mut h, egui::Key::A);
+        run(&mut h, "MOVE");
+        run(&mut h, "0,0");
+        h.run();
+        is_small(&h, "動かす途中");
+        run(&mut h, "5,5");
+    });
+    let middle = h.state().doc.shown_bbox().center();
+    press(&mut h, egui::Key::Escape);
+    at_once("編集に入る", || enter_edit(&mut h, middle));
+    assert_eq!(h.state().doc.entities().len(), 10);
+    is_small(&h, "中に入った");
+}
+
 /// 枠だけの部品は、分解を断る。中へ入って、内側の部品から直していける。
 #[test]
 fn a_framed_part_is_not_exploded_but_can_be_entered() {
@@ -218,19 +253,19 @@ fn a_frame_is_not_measured() {
     assert_eq!(h.state().doc.entities().len(), 1, "寸法は増えない");
 }
 
-fn put(id: DefinitionId) -> Entity {
+pub(super) fn put(id: DefinitionId) -> Entity {
     let part = Instance::new(id, Placement::at(Point2::ORIGIN));
     Entity::new(Geometry::Instance(part), LayerId::ZERO)
 }
 
-fn define(doc: &mut Document, name: &str, contents: Vec<Entity>) -> DefinitionId {
+pub(super) fn define(doc: &mut Document, name: &str, contents: Vec<Entity>) -> DefinitionId {
     let define = DefineComponent::new("COMPONENT", name, Point2::ORIGIN, contents);
     doc.apply(Box::new(define)).expect("定義");
     doc.definitions().by_name(name).expect("作った")
 }
 
 /// 長さ 100 の線。
-fn long_line() -> Entity {
+pub(super) fn long_line() -> Entity {
     let line = Line::new(Point2::ORIGIN, Point2::new(100.0, 0.0));
     Entity::new(Geometry::Line(line), LayerId::ZERO)
 }

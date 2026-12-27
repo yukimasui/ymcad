@@ -11,7 +11,7 @@ use cad_core::command::{dimensions_after, Picked};
 use cad_core::component;
 use cad_core::dimension::TextPlace;
 use cad_core::geom::tolerance::len_tolerance;
-use cad_core::geom::{Aabb, Gap, Line, Point2};
+use cad_core::geom::{Aabb, Gap, Line, Point2, Vec2};
 use cad_core::snap::{SnapBase, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry, GroupId, LayerId};
 
@@ -1090,6 +1090,20 @@ impl Session {
     /// `Shift` を押しているか。毎フレーム伝える（クリックは、押したときの値で上書きする）。
     pub fn set_shift(&mut self, shift: bool) {
         self.shift = shift;
+    }
+
+    /// ラバーバンドが、選択中の図形を平行移動しただけのものなら、その量。[`Self::try_preview`] の代わりに使える。
+    #[must_use]
+    pub fn moves_selection_by(&self, cursor: Option<Point2>) -> Option<Vec2> {
+        // 座標が f64 からあふれて断ることのない長さ。
+        const FAR: f64 = 1.0e15;
+        let near = |by: &Vec2| by.len() < FAR;
+        if let Some(paused) = &self.paused {
+            return paused.moves_selection_by().filter(near);
+        }
+        let is_plain = !self.awaiting_selection && self.middle(cursor).is_none();
+        let tool = self.tool.as_ref().filter(|_| is_plain)?;
+        tool.moves_selection_by(cursor?).filter(near)
     }
 
     /// ラバーバンド。カーソル位置に応じた確定前の図形。

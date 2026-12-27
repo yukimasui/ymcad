@@ -142,6 +142,9 @@ const DROP_REFUSED_HINT: &str = ".ymc か .dxf を落としてください";
 
 /// `1` にして起動すると、ステータスバーに描画時間を出す環境変数。
 const FRAME_STATS: &str = "YMCAD_FRAME_STATS";
+/// 三角形が多すぎて間引いたことの知らせ（[`render::TriangleLimit`]）。
+const THINNED: &str =
+    "注意: 図形が多すぎて描ききれないので、線を間引いて表示しています。図面は変わっていません";
 
 /// 直近の描画時間を保持して平均と最大を出す。
 ///
@@ -430,6 +433,24 @@ impl CadApp {
             fitting: None,
             maximize: Maximize::Done,
             coord_width: COORD_MIN_WIDTH,
+        }
+    }
+
+    /// 図面を GPU の頂点バッファに置いて描く（ADR-0092）。用意できなければ、今までの描き方のままで `false`。
+    pub fn use_gpu(&mut self, state: &eframe::egui_wgpu::RenderState) -> bool {
+        let gpu = render::Gpu::new(state);
+        let is_ready = gpu.is_some();
+        self.resolved.use_gpu(gpu);
+        is_ready
+    }
+
+    /// 三角形が多すぎて間引き始めたら、知らせる。黙って欠けた絵を見せない。
+    fn tell_thinned(&mut self, ctx: &egui::Context) {
+        let has_begun = ctx.with_plugin(|limit: &mut render::TriangleLimit| limit.take_begun());
+        if has_begun == Some(true) {
+            // MOVE のたびに間引くこともある。同じ知らせで履歴を埋めない。
+            let cmdline = &mut self.session.cmdline;
+            cmdline.warn_moving_down(THINNED.to_owned());
         }
     }
 
@@ -1372,10 +1393,25 @@ impl CadApp {
         } else if self.typed_at != pointer || ui.input(has_typed) {
             self.typed_at = None;
         }
-        let preview = if self.typed_at.is_some() {
+        let at = self.cursor_model.or(shown_at);
+        let moved_by = self.session.moves_selection_by(at);
+        let is_moving = moved_by.is_some_and(|by| {
+            let selection = &self.session.selection;
+            render::draw_moving(
+                &painter,
+                &self.viewport,
+                &self.doc,
+                selection,
+                by,
+                &mut self.resolved,
+            )
+        });
+        if moved_by.is_none() {
+            self.resolved.drop_moving();
+        }
+        let preview = if self.typed_at.is_some() || is_moving {
             Vec::new()
         } else {
-            let at = self.cursor_model.or(shown_at);
             let shown = self.session.try_preview(at, &self.doc);
             shown.unwrap_or_else(|why| {
                 too_large = Some(why);
@@ -2579,7 +2615,7 @@ impl CadApp {
         snap.document_replaced();
         *snapped = None;
         // インスタンスの展開結果（版番号が重なると前の図面の定義で描かれる）。
-        *resolved = ResolvedInstances::new();
+        resolved.document_replaced();
         // ピック用の索引・ホバーの結果・結果プレビューの境界の列（PR #63 のレビュー B1）。
         *hover = Hover::sharing(snap.nearby().clone());
         // 改名中・色見本表示中のレイヤ ID。
@@ -3071,6 +3107,7 @@ impl eframe::App for CadApp {
         let ctx = ui.ctx().clone();
         // どの操作の処理よりも先。このフレームの操作で出た知らせを、前の知らせと分ける。
         self.session.cmdline.note_user_action(&ctx);
+        self.tell_thinned(&ctx);
         self.take_pasted_shapes(&ctx);
         // 順序に依存する: `handle_file_input` が先でなければ、このフレームで開いた
         // モーダルを `begin_frame` が知らず、1 フレーム分キーを奪ってしまう（Issue #24）。

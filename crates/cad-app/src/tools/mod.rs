@@ -597,6 +597,12 @@ pub trait Tool: std::fmt::Debug + ToolClone {
         Vec::new()
     }
 
+    /// ラバーバンドが、選択中の図形を平行移動しただけのものなら、その量。何万個もの写しを毎コマ作らずに済む
+    /// （[`crate::render::draw_moving`]）。
+    fn moves_selection_by(&self, _cursor: Point2) -> Option<Vec2> {
+        None
+    }
+
     /// ラバーバンドが代わりになる図形。見せている間は描かない（HATCH で模様を差し替えるとき）。
     fn replaced(&self, _ctx: &ToolCtx<'_>) -> Option<EntityId> {
         None

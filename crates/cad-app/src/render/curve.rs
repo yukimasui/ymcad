@@ -22,7 +22,7 @@ use std::f64::consts::TAU;
 /// 0.3 では半径 120 px の円が 45 角形になり、頂点ごとの 8 度の折れが目で分かった。
 /// 0.1 なら 77 角形（4.7 度）で折れが読めない。分割数は誤差の平方根に反比例するので、
 /// 細かくしても 1.7 倍で済み、半径 5 px の小さな円は 16 角形にとどまる。
-const TESSELLATION_SAGITTA_PX: f32 = 0.1;
+pub(super) const TESSELLATION_SAGITTA_PX: f32 = 0.1;
 
 /// いまの拡大率で、折れ線近似に許す誤差（モデル空間の長さ）。
 fn max_sagitta(vp: &Viewport) -> f64 {
@@ -278,7 +278,7 @@ fn add_loop(shapes: &mut Vec<egui::Shape>, mut points: Vec<egui::Pos2>, stroke: 
 ///
 /// 直角ちょうどの角は閉じた線のままでよい（伸び出しは線の半分の太さの 1.4 倍で済む）。
 /// 画素座標の丸めで鋭い側へ出たり入ったりしないように、1 度あまり余裕を見る。
-fn is_sharp(before: egui::Vec2, after: egui::Vec2) -> bool {
+pub(super) fn is_sharp(before: egui::Vec2, after: egui::Vec2) -> bool {
     let dot = before.dot(after);
     // 弧の中の折れはみな鈍い。円の多い図面では毎フレーム何十万回も通るので、長さは要るときだけ求める。
     dot < 0.0 && dot < -0.02 * before.length() * after.length()
@@ -289,7 +289,7 @@ fn is_sharp(before: egui::Vec2, after: egui::Vec2) -> bool {
 /// egui は折れる点の線幅の向きを、前後の線の横向きの和で決める。折り返しでは和がほとんど 0 になり、
 /// 画素座標の丸めだけで向きが決まるので、拡大率や位置によって先端が太くなったり、長く伸びたり、
 /// 薄く消えたりする。45 度の線では壊れた頂点（NaN）にもなる。
-fn turns_back(before: egui::Vec2, after: egui::Vec2) -> bool {
+pub(super) fn turns_back(before: egui::Vec2, after: egui::Vec2) -> bool {
     let dot = before.dot(after);
     let cross = before.rot90().dot(after);
     dot < 0.0 && cross.abs() < 0.001 * before.length() * after.length()

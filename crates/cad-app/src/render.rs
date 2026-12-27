@@ -7,14 +7,14 @@
 use crate::drafting::PolarHit;
 use crate::editing::EditSession;
 use crate::grips::{Grip, GripGroup};
-use crate::resolved::ResolvedInstances;
+use crate::resolved::{ResolvedInstances, Seen};
 use crate::selection::{Selection, WindowMode};
 use crate::session::shape_menu::Doomed;
 use crate::tools::text::TextEntry;
 use crate::tools::EntityPreview;
 use crate::viewport::{px_to_f32, Viewport};
 use cad_core::component::{self, Look};
-use cad_core::geom::{Aabb, Line, Point2, Polyline, Segment};
+use cad_core::geom::{Aabb, Hatch, Line, Point2, Polyline, Segment, Vec2};
 use cad_core::layer::{AciColor, LayerTable, LineType};
 use cad_core::snap::{SnapCandidate, SnapKind};
 use cad_core::{Document, Entity, EntityId, Geometry};
@@ -23,16 +23,23 @@ use std::collections::BTreeMap;
 
 mod curve;
 mod dimension;
+mod gpu;
 mod hatch;
 mod ink;
 mod layer;
+mod limit;
 mod text;
 
+pub use gpu::{is_wanted as wants_gpu, Drawing as GpuDrawing, Gpu};
+use gpu::{Pen, Points, Width};
 use ink::{Ink, InkOptions, MeshInk};
 pub use layer::Layer;
 use layer::LayerKey;
+pub use limit::{raise as raise_limits, TriangleLimit};
 
-pub use hatch::{draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, HatchShapes, Tint};
+pub use hatch::{
+    draw_bridged_gap, draw_gap, draw_hatch_sample, draw_tint, Faces, HatchShapes, Tint,
+};
 
 /// 細グリッドの目標間隔 [px]。この値に最も近い 1/2/5 系列の刻みを選ぶ。
 const MINOR_GRID_TARGET_PX: f32 = 12.0;
@@ -299,6 +306,22 @@ pub fn draw_entities(
         background,
         ink: InkOptions::of(painter),
     };
+    let sheet = Sheet::new(doc, vp, selection, editing, background);
+    if let Some(gpu) = resolved.gpu() {
+        let source = gpu::Source {
+            gpu: &gpu,
+            sheet: &sheet,
+            doc,
+        };
+        let mut drawing = resolved.take_on_gpu();
+        let is_drawn = drawing.draw(source, resolved, painter, &key);
+        resolved.put_on_gpu(drawing);
+        if is_drawn {
+            // 同じ絵の三角形は、もう要らない。
+            resolved.drop_layer();
+            return;
+        }
+    }
     let painter = layer::apart(painter, 1.0);
     if let Some(shapes) = resolved.layer().and_then(|layer| layer.shapes_for(&key)) {
         layer::extend_apart(&painter, shapes.iter().cloned());
@@ -306,7 +329,6 @@ pub fn draw_entities(
     }
     // 三角形は何十 MB にもなる。作る間、前のものを持ち続けない。
     resolved.drop_layer();
-    let sheet = Sheet::new(doc, vp, selection, editing, background);
     let ink = MeshInk::new(key.ink);
     sheet.draw_fills(&ink, doc, resolved);
     let mut shapes = ink.finish();
@@ -354,6 +376,8 @@ struct Sheet<'a> {
     selected: &'a BTreeMap<EntityId, u64>,
     editing: Option<&'a EditSession>,
     background: egui::Color32,
+    /// 選んだ図形だけを、仮の形として描くか（[`draw_moving`]）。
+    is_moving: bool,
 }
 
 impl<'a> Sheet<'a> {
@@ -373,10 +397,91 @@ impl<'a> Sheet<'a> {
             selected: selection.ids(),
             editing,
             background,
+            is_moving: false,
+        }
+    }
+
+    /// 描く図形か。
+    fn shows(&self, id: EntityId) -> bool {
+        !self.is_moving || self.selected.contains_key(&id)
+    }
+
+    /// `seen` の塗りのほかの全部を、GPU に渡す点の並びにする。
+    fn place_lines(&self, points: &mut Points, resolved: &ResolvedInstances, seen: &[Seen<'_>]) {
+        let mut palette = Palette::on(self.background);
+        for seen in seen {
+            let id = &seen.id;
+            let width = self.width_of(*id);
+            for (geom, look) in resolved.shown_of(seen, self.layers) {
+                points.next_entity(&seen.bounds);
+                let color = self.stroke_of(&mut palette, *id, look).color;
+                let pen = Pen {
+                    linetype: if self.is_moving {
+                        LineType::Continuous
+                    } else {
+                        look.linetype
+                    },
+                    ..Pen::solid(color, width)
+                };
+                points.geometry(geom, pen);
+            }
+        }
+    }
+
+    fn width_of(&self, id: EntityId) -> Width {
+        if self.selected.contains_key(&id) && !self.is_moving {
+            Width::Selected
+        } else {
+            Width::Normal
+        }
+    }
+
+    /// 選んだ塗りの縁の線。
+    fn outline_of(&self, id: EntityId) -> Option<Pen> {
+        let color = if self.is_moving {
+            PREVIEW_COLOR
+        } else {
+            SELECTED_COLOR
+        };
+        let is_selected = self.selected.contains_key(&id);
+        is_selected.then(|| Pen::solid(color, self.width_of(id)))
+    }
+
+    /// `seen` の中の塗りを、図形の中の番号・色と一緒に `f` へ渡す。
+    fn for_each_hatch(
+        &self,
+        resolved: &ResolvedInstances,
+        seen: &Seen<'_>,
+        mut f: impl FnMut(usize, &Hatch, egui::Stroke),
+    ) {
+        let mut palette = Palette::on(self.background);
+        let parts = resolved.shown_of(seen, self.layers);
+        for (part, (geom, look)) in (seen.parts.start..).zip(parts) {
+            if let Geometry::Hatch(h) = geom {
+                f(part, h, self.stroke_of(&mut palette, seen.id, look));
+            }
+        }
+    }
+
+    /// 塗り 1 つを、選んだ印の縁と一緒に描く。
+    fn draw_hatch(
+        &self,
+        ink: &impl Ink,
+        shapes: &mut HatchShapes,
+        key: (EntityId, usize),
+        hatch: &Hatch,
+        stroke: egui::Stroke,
+    ) {
+        hatch::draw_cached(ink, self.vp, shapes, key, hatch, stroke.color);
+        if self.selected.contains_key(&key.0) {
+            hatch::draw_outline(ink, self.vp, hatch, stroke);
         }
     }
 
     fn stroke_of(&self, palette: &mut Palette, id: EntityId, look: Look) -> egui::Stroke {
+        if self.is_moving {
+            return egui::Stroke::new(ENTITY_STROKE_PX, PREVIEW_COLOR);
+        }
         if self.selected.contains_key(&id) {
             return egui::Stroke::new(SELECTED_STROKE_PX, SELECTED_COLOR);
         }
@@ -402,10 +507,7 @@ impl<'a> Sheet<'a> {
             for (part, (geom, look)) in parts.enumerate() {
                 if let Geometry::Hatch(h) = geom {
                     let stroke = self.stroke_of(&mut palette, id, look);
-                    hatch::draw_cached(ink, self.vp, &mut shapes, (id, part), h, stroke.color);
-                    if self.selected.contains_key(&id) {
-                        hatch::draw_outline(ink, self.vp, h, stroke);
-                    }
+                    self.draw_hatch(ink, &mut shapes, (id, part), h, stroke);
                 }
             }
         }
@@ -516,6 +618,53 @@ pub fn draw_preview(
     }
     draw_loose_lines(painter, vp, &waiting);
     resolved.put_hatch_shapes(shapes);
+}
+
+/// 選んだ図形を `by` だけ動かした仮の形を、GPU に置いて描く。何万個でも、動かす間は変換の値を渡すだけ。
+///
+/// 絵は、動かした図形を [`draw_preview`] に渡したものと同じ。図形が少ないか、GPU で描けなければ、何も描かずに
+/// `false`。
+pub fn draw_moving(
+    painter: &egui::Painter,
+    vp: &Viewport,
+    doc: &Document,
+    selection: &Selection,
+    by: Vec2,
+    resolved: &mut ResolvedInstances,
+) -> bool {
+    let gpu = resolved
+        .gpu()
+        .filter(|gpu| selection.len() >= gpu.many_moving);
+    let Some(gpu) = gpu.filter(|_| !vp.visible_model_rect().is_empty()) else {
+        resolved.drop_moving();
+        return false;
+    };
+    resolved.refresh(doc);
+    // 図形を動かす代わりに、見る所を逆に動かす。
+    let mut vp = *vp;
+    vp.look_at(vp.center() - by, vp.scale());
+    let background = egui::Color32::TRANSPARENT;
+    let key = LayerKey {
+        viewport: vp,
+        selection: selection.revision(),
+        is_editing: false,
+        hidden: resolved.hidden(),
+        background,
+        ink: InkOptions::of(painter),
+    };
+    let sheet = Sheet {
+        is_moving: true,
+        ..Sheet::new(doc, &vp, selection, None, background)
+    };
+    let source = gpu::Source {
+        gpu: &gpu,
+        sheet: &sheet,
+        doc,
+    };
+    let mut drawing = resolved.take_moving();
+    let is_drawn = drawing.draw(source, resolved, painter, &key);
+    resolved.put_moving(drawing);
+    is_drawn
 }
 
 /// 仮の形の線を描く。
