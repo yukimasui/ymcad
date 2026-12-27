@@ -1042,6 +1042,9 @@ UI を変えたらこれで撮って目で見る。比較（差分で落とす�
 - **CI の依存方向検査は fail-closed にすること。**
   `cargo tree -p cad-core -i egui` の「失敗を期待する」形は、ネットワークエラーやパッケージ名の typo でも
   非ゼロ終了するため通過してしまう（fail-open）。フラットな依存リストを出して禁止クレート名を grep する形にする。
+- **PR の前に、`.github/workflows/ci.yml` の段を全部手元で流すこと。** 本ファイルや `CLAUDE.md` の「検証コマンド」には
+  PDF・SVG・文字コードの表の検査が入っていない。塗りの重ね順を変えた（#156）ときに `tools/validate_svg.py` を直し忘れ、
+  PR #166 の CI で初めて落ちた。**書き出す順や色を変えたら、`tools/` の検査も合わせる。**
 - **`slotmap` には「指定した key で再挿入する API」が無い。**
   `remove` 後に再挿入すると別の key になるため、`ERASE` → `UNDO` で `EntityId` が変わり、
   Undo スタックに残る他コマンドの参照が壊れる。自前アリーナに `restore(id, e)` を持たせる理由。
